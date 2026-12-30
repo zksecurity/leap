@@ -286,7 +286,7 @@ pub struct Observed {
     /// `IO.Process.setCurrentDir`): the checkout path itself, outside any file it read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cwd: bool,
-    /// Whether Lean code read a clock (`IO.monoNanosNow`, `Std.Time.Timestamp.now`).
+    /// Whether Lean code read a clock (`IO.monoNanosNow`, `Std.Time.Timestamp.now`) or random bytes (`IO.getRandomBytes`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clock: bool,
     /// Exact values captured at the moment each observation occurred (populated only when value capture is active,
@@ -2258,6 +2258,7 @@ crate::prim! {
 
 crate::prim! {
     pub(crate) fn get_pid(rt, _w: Erased) -> u32 {
+        super::sys::differs_between_processes(rt)?;
         Ok(std::process::id())
     }
 }
@@ -2751,6 +2752,7 @@ pub fn run_interruptible_process<H: Host>(
 crate::prim! {
     /// `Std.Time.Timestamp.now`: { second, nano : Int } since the epoch.
     pub(crate) fn current_time(rt, _w: Erased) -> Obj {
+        super::sys::differs_between_processes(rt)?;
         observe(rt, |o| o.clock = true);
         let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         let int = |x: i64| Obj::<crate::containers::Int>::of_i64(x).erase();

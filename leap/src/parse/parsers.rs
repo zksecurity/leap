@@ -684,16 +684,14 @@ impl Parsers {
     }
 
     /// Return an already-compiled parser declaration without re-checking importer visibility or categories
-    /// (used by the pretty printer, which initializes only builtin categories).
-    pub fn cached_decl(&self, src: &Src, decl: Name) -> Option<(bool, Pid)> {
-        let (const_id, owner) = match src.env_decl_id(decl) {
-            Some(x) => x,
-            None => {
-                let i = src.boot().and_then(|(_, benv)| benv.index_of(decl))?;
-                ((i as u32) | BOOT_ID_BIT, Name::ANON)
-            }
-        };
-        self.decl_get(decl, const_id, owner)
+    /// (used by the pretty printer, which initializes only builtin categories). A builtin one is its category's:
+    /// `Lean.Parser.Command.declaration`, with the parsers of every declaration in it, is large to compile again.
+    pub fn cached_decl(&self, src: &Src, decl: Name) -> Option<Pid> {
+        src.env_decl_id(decl)
+            .or_else(|| src.boot().and_then(|(_, benv)| benv.index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON)))
+            .and_then(|(const_id, owner)| self.decl_get(decl, const_id, owner))
+            .map(|(_, p)| p)
+            .or_else(|| self.builtin.cats.values().find_map(|c| c.decls.get(&decl).copied()))
     }
 
     fn decl_insert(&mut self, decl: Name, const_id: u32, owner: Name, r: (bool, Pid)) {
@@ -2322,6 +2320,27 @@ mod tests {
         assert_eq!(&*ps.builtin.cats[&cat].tables.leading_table["x"], &[(7, 25)]);
         assert_eq!(&*restored.cats[&cat].tables.leading_table["x"], &[(7, 25), (3, 100)]);
         assert_eq!(&*saved.cats[&cat].tables.leading_table["x"], &[(3, 100)]);
+    }
+
+    /// The pretty printer finds a builtin parser in its category, and one that was read, of the name, before it.
+    #[test]
+    fn a_builtin_parser_is_not_compiled_again() {
+        let mut st = crate::env::Store::empty();
+        let mut ps = Parsers::empty(&mut st.names);
+        let [cat, declaration, other] = ["command", "Lean.Parser.Command.declaration", "Other"].map(|n| st.names.of(n));
+        ps.builtin.apply(&Scoped::Category(cat, Category {
+            decl: cat, behavior: Behavior::Default, antiquot: 0, decls: Default::default(), tables: Tables::default(),
+        }.into()));
+        let p = ps.g.add(P::SymbolNoAntiquot("def".into()));
+        add_parser(&mut ps.g, &mut ps.builtin, cat, declaration, true, p, 1000).unwrap_or_else(|e| panic!("{e}"));
+        let constant = crate::env::Const { name: declaration, lparams: vec![], ty: st.prop(), unsafe_: false, kind: crate::env::Kind::Axiom };
+        let env = Env::new(vec![constant]);
+        let mut host = PlainStore { st: &mut st, env: &env, ns: &TopScope };
+        let src = Src::new(&mut host, None);
+        assert_eq!(ps.cached_decl(&src, declaration), Some(p));
+        assert_eq!(ps.cached_decl(&src, other), None);
+        ps.decl_insert(declaration, 0, Name::ANON, (true, p + 1));
+        assert_eq!(ps.cached_decl(&src, declaration), Some(p + 1));
     }
 
     #[test]

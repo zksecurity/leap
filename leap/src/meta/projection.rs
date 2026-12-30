@@ -349,12 +349,17 @@ impl Dependencies {
 
 }
 
-#[derive(PartialEq, Eq)]
+/// A metavariable: its ID, declaration, assignment and delayed assignment.
+pub(crate) type ExprVariable = (u32, MVarDecl, Option<Expr>, Option<Delayed>);
+/// A universe metavariable: its ID, depth and assignment.
+pub(crate) type LevelVariable = (u32, u32, Option<Level>);
+
+#[derive(Default, PartialEq, Eq)]
 pub(crate) struct Metavariables {
     pub depth: u32,
     pub level_assign_depth: u32,
-    pub exprs: Vec<(u32, MVarDecl, Option<Expr>, Option<Delayed>)>,
-    pub levels: Vec<(u32, u32, Option<Level>)>,
+    pub exprs: Vec<ExprVariable>,
+    pub levels: Vec<LevelVariable>,
     pub fvar_assignments: im::OrdMap<u32, Expr>,
 }
 

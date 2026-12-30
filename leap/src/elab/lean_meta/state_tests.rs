@@ -2446,13 +2446,12 @@ fn level_inspection_of_a_snapshot_leaves_live_inputs_alone() {
 
 #[test]
 #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
-fn trace_projections_share_only_the_same_universe_assignment() {
+fn diagnostics_share_only_the_same_universe_assignment() {
     level_input_fixture(|rt| {
         use super::super::{handles, phm};
         let u = rt.elab().m.new_lmvar();
         let crate::level::LNode::MVar(i) = rt.elab().m.st.lv.get(u) else { unreachable!() };
         let id = handles::level_name(&mut rt.host, i);
-        let mut projection = TraceProjection::default();
         let variables = |assignment| crate::meta::projection::Metavariables {
             depth: 0,
             level_assign_depth: 0,
@@ -2460,14 +2459,70 @@ fn trace_projections_share_only_the_same_universe_assignment() {
             levels: vec![(i, 0, assignment)],
             fvar_assignments: Default::default(),
         };
-        let first = projection.capture(rt, variables(None)).unwrap();
-        let second = projection.capture(rt, variables(None)).unwrap();
+        let first = diagnostic_context(rt, variables(None)).unwrap();
+        let second = diagnostic_context(rt, variables(None)).unwrap();
         assert!(first.borrow().same(second.borrow()));
-        let assigned = projection.capture(rt, variables(Some(crate::level::Level(0)))).unwrap();
+        let assigned = diagnostic_context(rt, variables(Some(crate::level::Level(0)))).unwrap();
         assert!(phm::id_value(assigned.borrow().l_assignment(), id.borrow()).is_some());
         assert!(phm::id_value(first.borrow().l_assignment(), id.borrow()).is_none());
-        let restored = projection.capture(rt, variables(None)).unwrap();
+        let restored = diagnostic_context(rt, variables(None)).unwrap();
         assert!(phm::id_value(restored.borrow().l_assignment(), id.borrow()).is_none());
+    });
+}
+
+/// Diagnostics of the same variables, at other depths and under other counters, as those of a forwarded command: each
+/// context has its own diagnostic's, also after later ones.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn a_diagnostic_context_keeps_its_counters_and_depths() {
+    level_input_fixture(|rt| {
+        let levels: Vec<_> = (0..3).map(|_| {
+            let u = rt.elab().m.new_lmvar();
+            let crate::level::LNode::MVar(i) = rt.elab().m.st.lv.get(u) else { unreachable!() };
+            (i, 0, None)
+        }).collect();
+        let first = projection_counters(rt);
+        let past = levels.iter().map(|l| rt.host.sync.level_indices.get(l.0).unwrap() + 1).max().unwrap();
+        let mut made = Vec::new();
+        for (counters, depth, level_assign_depth) in [(first, 0, 0), (first, 2, 1), ((first.0 + 40, first.1 + 50), 2, 1), ((0, 0), 1, 1), (first, 0, 0)] {
+            replace_projection_counters(rt, counters);
+            let variables = crate::meta::projection::Metavariables { depth, level_assign_depth, levels: levels.clone(), ..Default::default() };
+            let context = diagnostic_context(rt, variables).unwrap();
+            made.push((context, [counters.0, counters.1.max(past), depth as usize, level_assign_depth as usize]));
+            for (context, expected) in &made {
+                let c = context.borrow();
+                let own = [c.mvar_counter(), c.lmvar_counter(), c.depth(), c.level_assign_depth()].map(|n| n.to_machine::<usize>().unwrap());
+                assert_eq!(own, *expected);
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn a_diagnostic_context_has_only_its_own_variables() {
+    level_input_fixture(|rt| {
+        use super::super::{handles, phm};
+        let made: Vec<u32> = (0..4).map(|_| {
+            let u = rt.elab().m.new_lmvar();
+            let crate::level::LNode::MVar(i) = rt.elab().m.st.lv.get(u) else { unreachable!() };
+            i
+        }).collect();
+        // Each context continues the last one's or starts over: more variables, others after the first, fewer, none in
+        // common, and another assignment of the first.
+        for (own, assigned) in [(vec![0, 1], None), (vec![0, 1, 2], None), (vec![0, 1, 3], None), (vec![0, 3], None),
+            (vec![0], None), (vec![2, 3], None), (vec![0, 1], None), (vec![0, 1], Some(0)), (vec![0, 1, 2], Some(0)), (vec![0, 1, 2], None)] {
+            let variables = crate::meta::projection::Metavariables {
+                levels: own.iter().map(|&k| (made[k], 0, (Some(k) == assigned).then_some(crate::level::Level(0)))).collect(),
+                ..Default::default()
+            };
+            let context = diagnostic_context(rt, variables).unwrap();
+            for (k, &i) in made.iter().enumerate() {
+                let id = handles::level_name(&mut rt.host, i);
+                assert_eq!(phm::id_value(context.borrow().l_decls(), id.borrow()).is_some(), own.contains(&k), "{own:?}: declaration of {k}");
+                assert_eq!(phm::id_value(context.borrow().l_assignment(), id.borrow()).is_some(), Some(k) == assigned, "{own:?}: assignment of {k}");
+            }
+        }
     });
 }
 
@@ -2506,6 +2561,8 @@ fn cheap_instantiate_sync_classifies_same_small_and_large_disjoint() {
         renamed: super::super::handles::Renames::default(),
         clamped: false,
         scan_open: false,
+        maps_empty: true,
+        is_empty: false,
     });
     assert!(sync.cheap_instantiate_sync(base.borrow()), "identical address is cheap");
 

@@ -609,13 +609,11 @@ impl Meta {
     /// Lean's `isOffset?`: `e` as `a + k` for a ground `k` (`Nat.succ`, `Nat.add`, and `Add.add` and `HAdd.hAdd` with
     /// `Nat`'s instances).
     pub fn is_nat_offset(&mut self, e: Expr) -> R<Option<(Expr, u64)>> {
-        // `match_expr`'s `cleanupAnnotations`: a pattern's annotations, say, do not hide the offset.
-        let e = self.cleanup_annotations(e);
-        let c = crate::or_none!(self.st.head_const(e));
+        let c = crate::or_none!(self.match_expr_const(e));
         if c != self.k.nat_succ && c != self.k.nat_add && c != self.k.hadd && c != self.k.add_add {
             return Ok(None);
         }
-        let (_, args) = self.st.app_args(e);
+        let (_, args) = self.match_expr(e);
         if c == self.k.nat_succ && args.len() == 1 {
             let (a, k) = self.is_nat_offset(args[0])?.unwrap_or((args[0], 0));
             return Ok(k.checked_add(1).map(|k| (a, k)));
@@ -1560,7 +1558,7 @@ impl Meta {
     /// `match`-expressions in disguise; when the condition reduces to `true` or `false`, return
     /// the selected branch so smart unfolding does not visit a stuck `match` in the discarded branch.
     fn reduce_smart_unfolding_cond(&mut self, e: Expr) -> R<Option<Expr>> {
-        let (f, args) = self.st.app_args(e);
+        let (f, args) = self.match_expr(e);
         let Some(c) = self.st.const_name(f) else { return Ok(None) };
         let bool_and = self.n("Bool.and");
         let bool_or = self.n("Bool.or");

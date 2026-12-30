@@ -2921,4 +2921,48 @@ mod tests {
         assert_eq!(m.get_instances(goal_opaque).unwrap().len(), 2);
         assert_eq!(m.get_instances(goal_wrap_opaque).unwrap().len(), 1);
     }
+
+    /// A variable declared again as `let x := v`, as Qq does for `$x =Q v`, has the candidates of each `v`, not those
+    /// of the declaration it had before.
+    #[test]
+    fn candidates_of_a_variable_declared_again_follow_its_value() {
+        use crate::env::{Const, Kind};
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let one = m.st.lv.one();
+        let (type0, prop) = (m.st.sort(one), m.st.prop());
+        let axiom = |m: &mut Meta, name: &str, ty: Expr| {
+            let name = m.n(name);
+            m.env.push(Const { name, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false });
+            m.st.cnst(name, &[])
+        };
+        let tag = axiom(&mut m, "Tag", type0);
+        let values = [axiom(&mut m, "t1", tag), axiom(&mut m, "t2", tag)];
+        let class_ty = m.st.pi(Name::ANON, BI::Default, tag, prop);
+        let class = axiom(&mut m, "C", class_ty);
+        let class_name = m.n("C");
+        m.info.classes.insert(class_name, crate::info::ClassInfo::default());
+        for (value, name) in values.into_iter().zip(["t1", "t2"]) {
+            let ty = m.st.app(class, value);
+            add_test_inst(&mut m, &format!("inst_{name}"), class_name, ty, 1000, vec![], vec!["const:C:1".into(), format!("const:{name}:0")]);
+        }
+        m.prepare_instance_indexes();
+
+        let outside = m.lctx;
+        let x_name = m.n("x");
+        let x = m.push_local(x_name, tag, None, BI::Default, false);
+        let (original, x) = (m.lctx, m.fvar_id(x));
+        let mut candidates = |value: Option<Expr>| {
+            m.lctx = outside;
+            let again = m.push_local_alias(original, x, tag, value, false);
+            let goal = m.st.app(class, again);
+            m.get_instances(goal).unwrap().into_iter().map(|c| match c.val {
+                CandVal::Const(n, _) => m.st.names.display(n).to_string(),
+                CandVal::FVar(_) => unreachable!(),
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(candidates(Some(values[0])), ["inst_t1"]);
+        assert_eq!(candidates(Some(values[1])), ["inst_t2"]);
+        assert!(candidates(None).is_empty());
+        assert_eq!(candidates(Some(values[0])), ["inst_t1"]);
+    }
 }

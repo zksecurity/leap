@@ -2055,7 +2055,6 @@ private theorem strengthen_structEta
     {S_new : U32 → Bool}
     {F_ok : Nat → Prop}
     (hSub : WorldSubClosed W₀ W S_new)
-    (hl : W₀.level = W.level)
     {Δ : Ctx}
     {induct : U32}
     {m : CVal}
@@ -2091,7 +2090,6 @@ private theorem strengthen_structEta
     (h2 : m.EtaGrade g)
     (h6 : W.decl induct = some dx9)
     (h7 : dx9.kind = env.Kind.Inductive paramsx10 ni ctors rec refl nst all res idx)
-    (h8 : isProp = true ∨ ∃ lv, W.level res = some lv ∧ (lv.under (CEnv.root dx9.params ls)).Positive)
     (h9 : ctors.val[OfNat.ofNat 0]? = some ctor)
     (h10 : W.decl ctor = some cd)
     (h11 : cd.kind = env.Kind.Constructor cparent cparams fields)
@@ -2147,9 +2145,6 @@ private theorem strengthen_structEta
     (by obtain ⟨d, p, cts, rfl_, ns, al, rs, ix, hd, hk_, hlen⟩ := h1
         exact ⟨d, p, cts, rfl_, ns, al, rs, ix, (hSub.decl_clean _ hfi).trans hd, hk_, hlen⟩)
     (mask_etaGrade h2) d1 d2 d3 hd0 h7
-    (by rcases h8 with h | ⟨lv, hlv, hpos⟩
-        · exact .inl h
-        · exact .inr ⟨lv, hl.symm ▸ hlv, hpos⟩)
     h9 hcd0 h11 (by rw [maskSpine_length]; exact h12) h13' d4 d5⟩
 
 private theorem strengthen_proofOnly
@@ -4464,8 +4459,8 @@ theorem derives_strengthen_stage1 {W₀ W : World} {S_new : Std.U32 → Bool} {F
     exact ⟨trivial, .quotFamily d1 d2 d3⟩
   | kCtor _ _ h3 h4 h5 h6 h7 h8 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
     exact strengthen_kCtor hSub h3 h4 h5 h6 h7 h8 ih1 ih2 ih3 ih4 ih5 ih6 hLoc hin
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    exact strengthen_structEta hSub hl h1 h2 h6 h7 h8 h9 h10 h11 h12 h13 ih1 ih2 ih3 ih4 ih5 hLoc
+  | structEta h1 h2 _ _ _ h6 h7 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    exact strengthen_structEta hSub h1 h2 h6 h7 h9 h10 h11 h12 h13 ih1 ih2 ih3 ih4 ih5 hLoc
       hin
   | etaNotProp _ ih => exact ⟨trivial, .etaNotProp (ih hLoc hin.1).2⟩
   | etaProofOnly _ _ ih1 ih2 =>

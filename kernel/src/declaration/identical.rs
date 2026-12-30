@@ -359,8 +359,8 @@ impl Input {
 
     /// False denotes a fresh name. An occupied name must match every source
     /// field; partial blocks and conflicting names fail before any mutation.
-    /// A redeclared theorem is fingerprinted with fingerprints of its own,
-    /// so that the check leaves the input unchanged.
+    /// When the stored theorem has a fingerprint, compute the new one
+    /// with a private memo so the check leaves the input unchanged.
     pub(super) fn identical_redeclaration(&self, new: &Declaration) -> Result<bool> {
         if let Declaration::Inductive(block) = new {
             return self.identical_block(block);

@@ -655,7 +655,8 @@ def build_shard(work, targets, checkpoints, results):
     (src / 'lean-toolchain').write_text(f'{lean_version.TOOLCHAIN}\n')
     env = dict(os.environ, LEAN_PATH=f'{phb}:{LIB}', PATH=f'{TOOLCHAIN / "bin"}:{os.environ["PATH"]}',
                LEAN_TOOLCHAIN=lean_version.TOOLCHAIN,
-               LEAP_LEAN_PATH=f'{phb}:{LIB}:{ROOT / "leap/lean-meta/.lake/build/lib/lean"}')
+               LEAP_LEAN_PATH=f'{phb}:{LIB}:{ROOT / "leap/lean-meta/.lake/build/lib/lean"}',
+               LEAP_VERIFY_LS_INDEX='1')
     # LEAP_BUILD_CHECKPOINTS is the shard's own result store (lane-run's), not a dependency run's: a build that sees
     # it runs as one of a dependency run's lanes.
     env.pop('LEAP_BUILD_CHECKPOINTS', None)

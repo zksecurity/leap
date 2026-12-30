@@ -427,7 +427,7 @@ theorem reset_keeping_verdicts_spec {before after : nbe.Store}
     (hs : nbe.Store.reset_keeping_verdicts before = Result.ok after) :
     (∃ fresh, nbe.Store.Insts.CoreDefaultDefault.default = Result.ok fresh ∧
       after = { fresh with
-          seed := before.seed, speculative := before.speculative, native := before.native, verdict_known := before.verdict_known }) ∧
+          seed := before.seed, speculative := before.speculative, proof_eta := before.proof_eta, native := before.native, verdict_known := before.verdict_known }) ∧
     (∀ W ev, NativeOK W ⟨after, ev⟩ → StoreInv W Ghost.init after ev) := by
   unfold nbe.Store.reset_keeping_verdicts at hs
   simp only [core.option.Option.take, Aeneas.Std.uncurry_apply_pair] at hs

@@ -174,7 +174,9 @@ impl Meta {
         toks.push(u32::MAX);
         for &(fv, i) in vars.iter() {
             if fv {
-                let d = &self.fvars[i as usize];
+                // `ser` numbers a variable by its root: a context can declare it again as a `let`.
+                let declared = if self.st.fvar_alias.is_empty() { i } else { self.local_fvar(self.lctx, i).unwrap_or(i) };
+                let d = &self.fvars[declared as usize];
                 if d.val.is_some() && !d.nondep {
                     return None;
                 }

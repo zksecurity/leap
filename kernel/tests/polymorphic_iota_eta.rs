@@ -82,15 +82,17 @@ fn recursor_at_variable(instance: fn(&mut Input, u32, u32) -> u32) -> Result<(),
     input.flush()
 }
 
-/// `Poly.{u}` can be a proposition, so its variable is not η-expanded, as in con-leche, and
-/// the recursor stays stuck. Stock Lean expands it and accepts the definition.
+/// At a variable level the family may be a proposition. Its recursor permits large
+/// elimination and its sole constructor has no fields, so the proof-field check succeeds.
 #[test]
-fn recursor_at_a_variable_major_needs_a_never_zero_instance() {
-    let error = recursor_at_variable(|_, parameter, _| parameter).unwrap_err();
-    assert!(
-        matches!(error.exception(), leap_kernel::error::KernelException::DeclTypeMismatch { .. }),
-        "{error}"
-    );
+fn recursor_at_a_variable_major_of_a_polymorphic_instance_reduces() {
+    recursor_at_variable(|_, parameter, _| parameter).unwrap();
+}
+
+/// At level zero the major is a proof. The same fieldless constructor witnesses η.
+#[test]
+fn recursor_at_a_variable_major_of_a_proposition_reduces() {
+    recursor_at_variable(|input, _, _| input.level(Univ::Zero)).unwrap();
 }
 
 /// `Poly.{1}` is data, so its variable is η-expanded and the recursor reduces.

@@ -156,6 +156,11 @@ def compare(stock_file, leap, out):
             for line in status.read_text().splitlines():
                 r = json.loads(line)
                 rows[r['module']] = (r, status.parent / f'{r["module"]}.messages')
+    # What only plugins need in a cold build (bench/file-build/mathlib-cold/mathlib-cold.sh) is not compared with stock.
+    plugins = Path(leap) / 'plugins.jsonl'
+    if plugins.is_file():
+        for line in plugins.read_text().splitlines():
+            del rows[json.loads(line)['module']]
     with open(out, 'w') as f:
         for module, (r, messages) in rows.items():
             if r['status'] != 'built':

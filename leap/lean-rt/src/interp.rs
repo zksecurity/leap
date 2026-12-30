@@ -1873,10 +1873,6 @@ thread_local! {
     static COMMAND_RUNTIME: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Whether `ST.Ref` undo tracking is currently armed on this thread (disables the `Bi::RefTake` fast path).
-#[inline(always)]
-pub(crate) fn ref_cross_runtime() -> bool { COMMAND_RUNTIME.get() != 0 }
-
 /// A native environment lookup can await another command while it
 /// borrows the runtime. Park its task manager for the duration, just as
 /// when waiting for a worker's reply with the runtime borrowed mutably.
@@ -2642,7 +2638,8 @@ impl<H: Host> Rt<H> {
             }
         }
         self.native_for_added(id, d.addr());
-        self.learn_decl(id, d.addr());
+        // An `extern` can be all that this process's module sees of a function that later modules see the body of.
+        if d.erase().tag() == 0 { self.learn_decl(id, d.addr()); }
         None
     }
 
@@ -4309,7 +4306,7 @@ impl<H: Host> Rt<H> {
                 self.check_shared_ref_write(r)?;
             }
             let value = r.read_ref_cell(take).into_raw();
-            if take && (r.is_shared_cell() || r.cell_context() == crate::obj::ESCAPED_CONTEXT) {
+            if take && (r.is_shared_cell() || r.cell_context() != *H::cell_context(self)) {
                 self.taken.insert(r.addr(), value as usize);
             }
             return Ok(value as u64);
@@ -5292,6 +5289,26 @@ mod tests {
         assert!(!rt.has_value(printing) && rt.fns[printing as usize].const_failed);
         rt.absorbing = true;
         assert_eq!(rt.call(print, &[]).unwrap_err().0, "a constant computed ahead uses a standard stream");
+        rt.absorbing = false;
+        // Nor is one made from what differs between processes learned, or, learned wrongly, computed.
+        fn draw(rt: &mut Rt<TestHost>, _: &[u64]) -> R<u64> { extern_of("IO.getRandomBytes")(rt, &[8, bx(0) as u64]) }
+        fn extern_of(name: &str) -> Prim<TestHost> { crate::externs::table::<TestHost>().into_iter().find(|e| e.lean == name).unwrap().imp }
+        let drawing = constant(&mut rt, "drawing", Some("draw"));
+        let drawn = rt.fun_id_of(Obj::<Name>::of_str("draw").borrow());
+        rt.fns[drawn as usize].kind = Kind::prim(draw, Own::Decl);
+        rt.fns[drawn as usize].host = true;
+        rt.absorb(&[learned("drawing"), learned("draw")]);
+        assert!(!rt.has_value(drawing) && rt.fns[drawing as usize].const_failed);
+        for name in ["IO.getRandomBytes", "IO.getTID", "IO.monoMsNow", "IO.monoNanosNow", "IO.Process.getPID", "Std.Time.Timestamp.now",
+            "Std.Internal.UV.System.hrtime", "Std.Internal.UV.System.uptime", "Std.Internal.UV.System.osGetPid", "Std.Internal.UV.System.osGetPpid"] {
+            let args: &[u64] = if name == "IO.getRandomBytes" { &[8, bx(0) as u64] } else { &[bx(0) as u64] };
+            let before = crate::obj::impure_epoch();
+            assert!(extern_of(name)(&mut rt, args).is_ok(), "{name}");
+            assert_ne!(crate::obj::impure_epoch(), before, "{name}: a constant made from it is not learned");
+            rt.absorbing = true;
+            assert_eq!(extern_of(name)(&mut rt, args).unwrap_err().0, "a constant computed ahead uses what differs between processes", "{name}");
+            rt.absorbing = false;
+        }
     }
 
     #[test]
@@ -6536,6 +6553,36 @@ mod tests {
     fn extern_decl(name: &str) -> Obj<crate::views::IrDecl> {
         Obj::ctor(1, [Obj::<crate::views::Name>::of_str(name).erase(), Obj::array(std::iter::empty()), Obj::scalar(7), Obj::scalar(0)], 0)
             .downcast().unwrap()
+    }
+
+    /// A process that builds several modules reports a function's body whether or not an earlier module saw the function without it,
+    /// and nothing for one that it never saw the body of: the process that takes the report resolves that one itself.
+    #[test]
+    fn a_function_seen_without_its_body_is_not_reported() {
+        use crate::views::{IrArg, IrDecl, IrDeclInfo, IrFnBody, IrParam, IrType, Name};
+        let id = Obj::<crate::view::Nat>::small;
+        let body = |name| Obj::<IrDecl>::fdecl(Obj::<Name>::of_str(name), Obj::array_of(std::iter::empty::<Obj<IrParam>>()), Obj::<IrType>::object(),
+            Obj::<IrFnBody>::ret(Obj::<IrArg>::erased()), Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(1))).persist();
+        let mut lane = Rt::new(TestHost);
+        lane.learning = Some(Default::default());
+        for name in ["Seen.later", "Seen.never"] {
+            let without = extern_decl(name).persist();
+            lane.add_ir_decl(without);
+            let f = lane.fun_id_of(without.erase().field(0).downcast::<Name>().unwrap());
+            lane.reset_fun_for_rebind(f);
+        }
+        let later = body("Seen.later");
+        lane.add_ir_decl(later);
+        let learned = lane.learned();
+        let address = |name: &str| {
+            let name = crate::native::encode_name(Obj::<Name>::of_str(name).borrow());
+            learned.iter().find(|(n, _, _)| *n == name).map_or(0, |&(_, address, _)| address)
+        };
+        assert_eq!((address("Seen.later"), address("Seen.never")), (later.addr(), 0));
+        let mut parent = Rt::new(TestHost);
+        parent.absorb(&learned);
+        let head = |name| parent.find_str(name).and_then(|f| parent.fns[f as usize].head.as_ref().map(|h| h.is_extern()));
+        assert_eq!((head("Seen.later"), head("Seen.never")), (Some(false), None));
     }
 
     #[test]

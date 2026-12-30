@@ -846,7 +846,7 @@ impl Input {
             let d = self
                 .env
                 .decls()
-                .get(&n)
+                .get_uncached(&n)
                 .ok_or("unexposed definition has no installed declaration")?;
             if !matches!(d.kind, Kind::Definition { .. }) || d.partial {
                 return Err("unexposed definition must name a non-partial definition".into());
@@ -858,7 +858,7 @@ impl Input {
                 return Err("unexposed definition is already registered".into());
             }
             max_name = max_name.max(n as usize);
-            resolved.push((n, !d.unsafe_ && crate::native::Op::of(&self.env.names()[n as usize]).is_some()));
+            resolved.push((n, !d.unsafe_ && crate::native::Op::of(self.env.names().get_uncached(n as usize).as_ref()).is_some()));
         }
         let tag = owner.checked_add(1).ok_or("module ordinal overflow")?;
         Ok((tag, resolved, max_name))

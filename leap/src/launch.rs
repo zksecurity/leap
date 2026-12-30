@@ -10,12 +10,15 @@ use crate::artifact::{Hash, hex, of_hex};
 use crate::build::deps::DependencySet;
 use std::path::{Path, PathBuf};
 
-/// Write the program executable `file`: the `leap-launch` beside this binary, followed by `payload`.
+/// Write the program executable `file`: the `leap-launch` beside this binary, followed by `payload`. An executable file with these
+/// very bytes stays as it is, for modules that look at it as they are built.
 pub fn write_executable(file: &Path, payload: &Payload) {
     use std::os::unix::fs::PermissionsExt;
     let launcher = leap_sys::process::current_exe().expect("this executable").with_file_name("leap-launch");
     let mut bytes = std::fs::read(&launcher).unwrap_or_else(|e| fail(&format!("{}: {e}", launcher.display())));
     format::append(&mut bytes, payload);
+    let is_executable = std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 == 0o111);
+    if is_executable && std::fs::read(file).is_ok_and(|kept| kept == bytes) { return; }
     std::fs::create_dir_all(file.parent().expect("the executable's directory")).unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
     // Written beside its place and renamed into it, so that a running program's file is never rewritten in place.
     crate::cli::publish_file(file, |staging| {

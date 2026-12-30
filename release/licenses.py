@@ -114,7 +114,22 @@ def pinned(paths: list[str]) -> dict[str, str]:
     return fixed | {p.removeprefix("release/"): p for p in paths if p.startswith("release/third-party/")}
 
 
+def target_triples(platform_or_arch: str) -> tuple[str, str]:
+    """Return `(leap_target, leantar_target)` for a platform (`linux-x86_64`, `linux-aarch64`, `darwin-aarch64`)
+    or legacy arch (`x86_64`, `aarch64`)."""
+    match platform_or_arch:
+        case "linux-x86_64" | "x86_64":
+            return ("x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl")
+        case "linux-aarch64" | "aarch64":
+            return ("aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl")
+        case "darwin-aarch64":
+            return ("aarch64-apple-darwin", "aarch64-apple-darwin")
+        case _:
+            raise Refused(f"unsupported platform or arch: {platform_or_arch}")
+
+
 def collect(checkout: Path, stock: Path, root: Path, arch: str) -> dict[str, str]:
+    leap_target, leantar_target = target_triples(arch)
     def rust(*cmd: str) -> str:  # the checkout's pinned toolchain applies in leap/
         return subprocess.run(cmd, cwd=checkout / "leap", stdout=subprocess.PIPE, text=True, check=True).stdout
 
@@ -138,8 +153,8 @@ def collect(checkout: Path, stock: Path, root: Path, arch: str) -> dict[str, str
         (Path(d) / "leantar/src").mkdir()
         for f in ("lib.rs", "main.rs", "tar.rs"):  # cargo wants the targets' files
             (Path(d) / "leantar/src" / f).touch()
-        users = {"leap": graph(checkout / "leap/Cargo.toml", f"{arch}-unknown-linux-gnu"),
-                 "leantar": graph(Path(d) / "leantar/Cargo.toml", f"{arch}-unknown-linux-musl")}
+        users = {"leap": graph(checkout / "leap/Cargo.toml", leap_target),
+                 "leantar": graph(Path(d) / "leantar/Cargo.toml", leantar_target)}
     (third / "README.md").write_text(README + crates(users, third / "crates"))
     for binary, user in zip(BINARIES, ("leap", "leap", "leantar")):
         if unknown := embedded((root / binary).read_bytes()) - {f"{p['name']}-{p['version']}" for p in users[user]}:

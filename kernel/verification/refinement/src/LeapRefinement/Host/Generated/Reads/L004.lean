@@ -146,6 +146,8 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.Engine.binds_unused
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.Engine.const_levels
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.Engine.exact_vars_loop0
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.Engine.large_elimination_loop0
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.Engine.large_elimination_loop1
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.Engine.level_eq
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.Engine.new
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.Engine.same_closure
@@ -232,6 +234,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nati
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.Engine.absent_arguments
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.Engine.exact_vars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.Engine.is_level_zero
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.Engine.large_elimination
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.Engine.levels_eq_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.Engine.pi_uses_binder
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.nbe.Engine.scan_word_loop

@@ -8,10 +8,14 @@
 # packages' code: as unprivileged.sh runs it.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-tag=$1 caches=$(realpath "$2") out=$(realpath -m "$3")
+real_path() { python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+tag=$1 caches=$(real_path "$2") out=$(real_path "$3")
 sh "$here/../../install.sh" "$tag"
 leap=$HOME/.leap/bin/leap
-mapfile -t leans < <(awk -v t="$tag" '$1 == t {print $2}' "$here/../tags.txt" | sort -V)
+leans=()
+while IFS= read -r l; do
+  [ -n "$l" ] && leans+=("$l")
+done < <(awk -v t="$tag" '$1 == t {print $2}' "$here/../tags.txt" | sort -V)
 [ "${#leans[@]}" -gt 0 ] || { echo "release/aarch64/user.sh: no Lean version for $tag in release/tags.txt" >&2; exit 1; }
 work=$(mktemp -d)
 server=
@@ -55,7 +59,11 @@ for lean in "${leans[@]}"; do
         echo "release/aarch64/user.sh ($lean): building the program $program made modules of the dependencies again" >&2
         exit 1
       fi
-      timeout 60 ".lake/build/bin/$program" > "$pout/$program.out" ||
+      if command -v timeout > /dev/null 2>&1; then
+        timeout 60 ".lake/build/bin/$program" > "$pout/$program.out"
+      else
+        python3 -c 'import subprocess, sys; subprocess.run([sys.argv[1]], check=True, timeout=60)' ".lake/build/bin/$program" > "$pout/$program.out"
+      fi ||
         { echo "release/aarch64/user.sh ($lean): the program $program ended with exit $?" >&2; exit 1; }
       diff <(echo 1/2) "$pout/$program.out" ||
         { echo "release/aarch64/user.sh ($lean): the program $program does not print 1/2" >&2; exit 1; }

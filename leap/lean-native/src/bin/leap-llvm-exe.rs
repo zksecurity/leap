@@ -175,25 +175,25 @@ fn main() {
         }
         match core_layer(&info.module_name) {
             Some(CoreLayer::Init) => {
-                world.stock_core_modules.insert(info.module_name);
+                world.mark_stock_core(&info.module_name);
             }
             Some(CoreLayer::Std) => {
                 if is_rt {
                     has_std = true;
                 }
-                world.stock_core_modules.insert(info.module_name);
+                world.mark_stock_core(&info.module_name);
             }
             Some(CoreLayer::Lean) => {
                 if is_rt {
                     has_lean = true;
                 }
-                world.stock_core_modules.insert(info.module_name);
+                world.mark_stock_core(&info.module_name);
             }
             Some(CoreLayer::Lake) => {
                 if is_rt {
                     has_lake = true;
                 }
-                world.stock_core_modules.insert(info.module_name);
+                world.mark_stock_core(&info.module_name);
             }
             None => {
                 if is_rt {

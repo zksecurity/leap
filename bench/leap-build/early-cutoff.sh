@@ -75,7 +75,7 @@ lean_lib Proj where
 EOF
 
 python3 - "$leap" "$proj" <<'PY'
-import json, os, subprocess, sys
+import json, os, shutil, subprocess, sys
 
 leap, proj = sys.argv[1], sys.argv[2]
 
@@ -441,6 +441,43 @@ os.symlink(tc_src, os.path.join(clean_home, ".cache/leap/toolchains", tc_name))
 r_clean_fail = build("low-limit clean failure", expect_ok=False, env_overrides={"HOME": clean_home}, env_unset=("LEAP_ELAB_SYNC", "LEAP_BUILD_CACHE", "LEAP_TEST_COLOR"))
 assert r_clean_fail["Proj.TooDeep"]["status"] == "failed", f"expected TooDeep failure cleanly: {r_clean_fail['Proj.TooDeep']}"
 assert r_clean_fail["Proj.LowLimit"]["status"] == "built" and r_clean_fail["Proj.ScopedLimit"]["status"] == "built"
+
+# 14. Files that a module reads, in two checkouts of a project. Each has its own file at a path from the module's place, be it
+# a relative path of `include_str` or one that Lean code makes. A path that the source spells out is one file for both.
+one, two = (os.path.join(os.path.dirname(proj), "checkouts", c) for c in "ab")
+READERS = {
+    "Fixed": f'def fixed := include_str "{one}/M/fixed.txt"\n#eval "fixed " ++ fixed\n',
+    "Relative": 'def relative := include_str "relative.txt"\n#eval "relative " ++ relative\n',
+    "Made": """import Lean
+run_cmd do
+  let some dir := (System.FilePath.mk (← Lean.getFileName)).parent | return
+  let text ← IO.FS.readFile (dir / "made.txt")
+  Lean.logInfo ("made " ++ text)
+""",
+}
+for checkout in (one, two):
+    os.makedirs(f"{checkout}/M")
+    shutil.copy(os.path.join(proj, "lean-toolchain"), checkout)
+    with open(f"{checkout}/lakefile.toml", "w") as f: f.write('name = "p"\ndefaultTargets = ["M"]\n[[lean_lib]]\nname = "M"\nglobs = ["M.+"]\n')
+    for m, text in READERS.items():
+        with open(f"{checkout}/M/{m}.lean", "w") as f: f.write(text)
+        with open(f"{checkout}/M/{m.lower()}.txt", "w") as f: f.write("one")
+def reads(what, checkout, fixed, relative, made, cached):
+    done = subprocess.run(["leap", "build", "--offline"], executable=leap, cwd=checkout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert done.returncode == 0, done.stdout
+    for text in (f"fixed {fixed}", f"relative {relative}", f"made {made}"): assert text in done.stdout, (what, text, done.stdout)
+    built = {m for m in READERS if f"Built M.{m} " in done.stdout}
+    assert built == set(READERS) - set(cached), (what, built, done.stdout)
+def put(checkout, name, text):
+    with open(f"{checkout}/M/{name}.txt", "w") as f: f.write(text)
+reads("the first checkout", one, "one", "one", "one", [])
+reads("the second checkout", two, "one", "one", "one", READERS)
+for name in ("fixed", "relative", "made"): put(one, name, "two")
+reads("the second one, after a change in the first", two, "two", "one", "one", ["Relative", "Made"])
+reads("the first one, after its change", one, "two", "two", "two", ["Fixed"])
+put(two, "relative", "three")
+# The cache has one entry for a module's text, now with the files of the first checkout.
+reads("the second one, after its own change", two, "two", "three", "one", ["Fixed"])
 
 print("leap-build early-cutoff: pass")
 PY

@@ -25,8 +25,16 @@ for src in "$here"/regressions/*.lean; do
   [[ $refused != *" $file "* ]] || continue
   cp "$src" .
   status=0
-  timeout -k 5 120 ./leap lean "$file" > log 2>&1 || status=$?
+  rm -f report
+  python3 -B "$here/limited.py" 120 report ./leap lean "$file" > log 2>&1 || status=$?
   [ "$status" = 0 ] || { echo "leap lean $file exited $status"; tail -40 log; failed=1; }
+  # It took too long. Whether that is the file's doing, or the machine's at that moment, a second run tells.
+  [ ! -e report ] || {
+    timeout 20 c++filt < report || cat report
+    status=0 begun=$SECONDS
+    timeout -k 5 120 ./leap lean "$file" > log 2>&1 || status=$?
+    echo "leap lean $file, once more: exited $status after $((SECONDS - begun)) s"
+  }
 done
 [ "$failed" = 0 ] || exit 1
 echo "leap-build regressions: pass"

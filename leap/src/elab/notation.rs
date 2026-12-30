@@ -1535,14 +1535,14 @@ impl<C: Core> Elab<C> {
         false
     }
 
-    fn has_homogeneous_instance(&mut self, f: Expr, max: Expr) -> bool {
-        let Some(fname) = self.m.st().const_name(f) else { return false };
+    fn has_homogeneous_instance(&mut self, f: Expr, max: Expr) -> R<bool> {
+        let Some(fname) = self.m.st().const_name(f) else { return Ok(false) };
         let class = self.m.st().names.prefix(fname);
         let saved = self.m.save();
         let result = self.mk_app_m_of(class, &[max, max, max])
             .and_then(|ty| self.m.synth_instance(ty));
         self.m.restore(saved);
-        matches!(result, Ok(Some(_)))
+        Ok(crate::meta::none_on_error(result)?.is_some())
     }
 
     fn apply_coe(&mut self, t: Tree, max: Expr, is_pred: bool) -> R<Tree> {
@@ -1559,7 +1559,7 @@ impl<C: Core> Elab<C> {
                 Ok(Tree::BinOp(reference, OpKind::RightAct, g, Box::new(l), r))
             }
             Tree::BinOp(reference, kind, g, l, r) => {
-                if is_pred || self.has_homogeneous_instance(g, max) {
+                if is_pred || self.has_homogeneous_instance(g, max)? {
                     let l = self.apply_coe_go(*l, max, Some(g), true, false)?;
                     let r = self.apply_coe_go(*r, max, Some(g), false, false)?;
                     Ok(Tree::BinOp(reference, kind, g, Box::new(l), Box::new(r)))

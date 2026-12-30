@@ -1,42 +1,42 @@
 # Mathlib benchmarks
 
-The figures in the main README, in full. leap 4.37-0.16 as released (0268ff4d28), against stock Lean 4.37.0, with Mathlib at b19a33db3379. The machine is an AMD Ryzen 9 7950X3D (16 cores, 128 GB RAM), Linux 7.0.0, with nothing else running. leap and stock run on the same cores: one hardware thread on each of all 16, or on the 8 that share 32 MB of L3 cache, as on most processors; the other 8 share 96 MB. The README has the figures for 8 cores. A ratio is stock divided by leap, so above 1 means leap is faster or uses less memory.
+The figures in the main README, in full. leap 4.37-0.18 as released (8d38275314), against stock Lean 4.37.0, with Mathlib at b19a33db3379. The machine is an AMD Ryzen 9 7950X3D (16 cores, 128 GB RAM), Linux 7.0.0, with nothing else running. leap and stock run on the same cores: one hardware thread on each of all 16, or on the 8 that share 32 MB of L3 cache, as on most processors; the other 8 share 96 MB. The README has the figures for 8 cores. A ratio is stock divided by leap, so above 1 means leap is faster or uses less memory.
 
-leap was measured on 2026-12-28 and the new project, both by leap and by stock, on 2026-12-29. Stock's other figures were measured on 2026-12-28, with the same Lean, Mathlib, machine and scripts: they are kept for as long as none of those changes and a repeated build of stock's agrees.
+leap was measured on 2026-12-29 and the new project, both by leap and by stock, on 2026-12-29. Stock's other figures were measured on 2026-12-28, with the same Lean, Mathlib, machine and scripts: they are kept for as long as none of those changes and a repeated build of stock's agrees.
 
 ## 8 cores
 
 | Time | Stock Lean | leap | Ratio |
 | --- | ---: | ---: | ---: |
-| Mathlib from source, as the workspace | 30m 07s | 13m 38s | 2.21× |
-| Mathlib from source, as a project's dependency | 29m 48s | 13m 32s | 2.20× |
-| Rebuild after an edit in a single file over Mathlib | 5.0s | 0.9s | 5.76× |
-| Rebuild after an edit inside a real project | 15.4s | 7.4s | 2.07× |
-| New project importing Mathlib, cache download + build | 23.2s | 18.7s | 1.24× |
+| Mathlib from source, as the workspace | 30m 07s | 13m 36s | 2.21× |
+| Mathlib from source, as a project's dependency | 29m 48s | 13m 34s | 2.20× |
+| Rebuild after an edit in a single file over Mathlib | 5.0s | 0.9s | 5.72× |
+| Rebuild after an edit inside a real project | 15.4s | 7.0s | 2.19× |
+| New project importing Mathlib, cache download + build | 25.2s | 17.3s | 1.46× |
 
 | Peak memory | Stock Lean | leap | Ratio |
 | --- | ---: | ---: | ---: |
-| Mathlib from source, as the workspace | 3.76 GiB | 1.87 GiB | 2.01× |
-| Mathlib from source, as a project's dependency | 2.45 GiB | 1.89 GiB | 1.30× |
-| New project importing Mathlib, cache download + build | 0.54 GiB | 0.61 GiB | 0.88× |
+| Mathlib from source, as the workspace | 3.76 GiB | 1.88 GiB | 2.00× |
+| Mathlib from source, as a project's dependency | 2.45 GiB | 1.92 GiB | 1.27× |
+| New project importing Mathlib, cache download + build | 0.55 GiB | 0.50 GiB | 1.08× |
 
-Stock's peak memory for Mathlib as the workspace is one build's, and it varies: another build with the same Lean, Mathlib and machine peaked at 2.80 GiB, 1.50× leap's.
+Stock's peak memory for Mathlib as the workspace is one build's, and it varies: another build with the same Lean, Mathlib and machine peaked at 2.80 GiB, 1.48× leap's.
 
 ## 16 cores
 
 | Time | Stock Lean | leap | Ratio |
 | --- | ---: | ---: | ---: |
-| Mathlib from source, as the workspace | 15m 16s | 7m 07s | 2.15× |
-| Mathlib from source, as a project's dependency | 15m 45s | 7m 11s | 2.19× |
-| Rebuild after an edit in a single file over Mathlib | 5.1s | 0.9s | 5.95× |
-| Rebuild after an edit inside a real project | 15.3s | 7.3s | 2.09× |
-| New project importing Mathlib, cache download + build | 24.3s | 17.8s | 1.37× |
+| Mathlib from source, as the workspace | 15m 16s | 7m 06s | 2.15× |
+| Mathlib from source, as a project's dependency | 15m 45s | 7m 11s | 2.20× |
+| Rebuild after an edit in a single file over Mathlib | 5.1s | 0.9s | 6.01× |
+| Rebuild after an edit inside a real project | 15.3s | 7.1s | 2.17× |
+| New project importing Mathlib, cache download + build | 24.6s | 15.7s | 1.56× |
 
 | Peak memory | Stock Lean | leap | Ratio |
 | --- | ---: | ---: | ---: |
-| Mathlib from source, as the workspace | 4.35 GiB | 2.86 GiB | 1.52× |
-| Mathlib from source, as a project's dependency | 4.69 GiB | 2.95 GiB | 1.59× |
-| New project importing Mathlib, cache download + build | 0.53 GiB | 0.63 GiB | 0.84× |
+| Mathlib from source, as the workspace | 4.35 GiB | 2.97 GiB | 1.46× |
+| Mathlib from source, as a project's dependency | 4.69 GiB | 3.04 GiB | 1.54× |
+| New project importing Mathlib, cache download + build | 0.54 GiB | 0.50 GiB | 1.07× |
 
 ## Method
 

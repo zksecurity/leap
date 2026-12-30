@@ -8,7 +8,6 @@ public import LeapRefinement.Host.Twin.Recovers.L001_7
 public import LeapRefinement.Host.Twin.Recovers.L002_0
 public import LeapRefinement.Host.Twin.Recovers.L003_4
 public import LeapRefinement.Host.Twin.Recovers.L004_5
-public import LeapRefinement.Host.Twin.Recovers.L006_3
 public import LeapRefinement.Host.Twin.Recovers.L006_4
 public import LeapRefinement.Host.Twin.Recovers.L006_5
 import all Aeneas.Std.Alloc.Vec.IntoIter

@@ -11,7 +11,7 @@
 # the one it stopped in never ran. Exits 1 when a unit's cargo failed (a compiler error or a failing test) or its log could not be
 # read, so that a run outside the CI says so too.
 set -uo pipefail
-out=$(realpath -m "$1")
+out=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1")
 failed=0 parsed=0
 repo=$(pwd)
 here=$(cd "$(dirname "$0")" && pwd)

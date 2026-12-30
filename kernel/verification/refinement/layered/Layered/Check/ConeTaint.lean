@@ -1542,7 +1542,7 @@ theorem derives_goodVal {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr
   | litSame => exact fun hm => hm
   | litNat hnc => exact fun hallow => case_litNat hW hnc hallow
   | litStr _ _ ihc ihw => exact fun hm => ihw hLoc (ihc hLoc hm)
-  | structEta hns _ _ _ _ hd hk _ hctor hcd hck _ hcc hap hef _ _ _ _ ihef =>
+  | structEta hns _ _ _ _ hd hk hctor hcd hck _ hcc hap hef _ _ _ _ ihef =>
     exact case_structEta hW hns hd hk hctor hcd hck hcc hap hef (ihef hLoc)
   | etaFieldsDone => exact fun _ _ _ _ _ _ _ hacc _ => .inr ⟨[], by simpa using hacc, by simp, trivial⟩
   | etaFieldsNext hlt _ hap hef ihp _ ihef => exact case_etaFieldsNext hlt hap hef (ihp hLoc) (ihef hLoc)

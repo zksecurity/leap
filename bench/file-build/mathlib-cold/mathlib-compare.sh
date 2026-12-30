@@ -62,8 +62,11 @@ if [ "$pin" = "$shared_mathlib" ]; then
 fi
 reference=$work/reference
 python3 -B "$here/stock-reference.py" "$build" "$shared" "$mathlib_parser" "$format" "$reference"
+# Modules that only plugins need (mathlib-cold.sh) are not compared, but the set has them too: with another status than `built`, their rows
+# still say which of them are conversions of stock's .olean files.
+{ cat "$build/status.jsonl"; jq -c '.status = "plugin"' "$build/plugins.jsonl"; } > "$work/status.jsonl"
 LEAP_BUILD_CACHE="$work/cache" LEAP_EQUIV_STOCK_VARIANTS="$repo/bench/file-build/stock_variants" /usr/bin/time -f 'wall=%e user=%U sys=%S maxrss_kib=%M' -o "$out/time.txt" \
-  "$repo/leap/target/release/leap-elab" compare-artifacts "$set" "$build/status.jsonl" \
+  "$repo/leap/target/release/leap-elab" compare-artifacts "$set" "$work/status.jsonl" \
     "$reference/modules" "$reference/meta" "$reference/parser.jsonl" "$work/comparison" \
     > "$out/compare.log" 2>&1
 cp "$work/comparison/status.jsonl" "$out/status.jsonl"

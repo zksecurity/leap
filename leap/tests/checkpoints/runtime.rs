@@ -3283,3 +3283,57 @@ fn lean_cli_options_match_stock() {
         assert!(lerr.lines().count() > 5, "expected usage text on stderr for {bad_args:?}: {lerr}");
     }
 }
+
+/// Random bytes are real wherever leap runs Lean code: in a program (started directly, by `leap exe` and by `lean --run`), in a
+/// script that is the test driver, in `#eval` and in the editor, two calls and two runs give different ones. So do an initializer and a task.
+/// In programs, `IO.rand` draws other numbers in each run, the monotonic clock is the system's, and a thread has its id.
+#[test]
+fn random_bytes_differ_between_calls_and_runs() {
+    use std::fs;
+    let fixture = Project::temporary("random-bytes");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let dir = root.join("p");
+    fs::create_dir(&dir).unwrap();
+    for (path, text) in [
+        ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+        ("lakefile.lean", "import Lake\nopen Lake DSL\npackage p\nlean_lib Draw\nlean_lib First\nlean_lib Second\nlean_exe draw where\n  root := `Main\n\
+            @[test_driver]\nscript drawing do\n  IO.println s!\"drawn {(← IO.getRandomBytes 8).toList} {(← IO.getRandomBytes 8).toList}|{← IO.rand 0 (2^60)}|{← IO.monoNanosNow}|{← IO.getTID}\"\n  return 0\n"),
+        ("Draw.lean", "initialize atStart : List UInt8 ← return (← IO.getRandomBytes 8).toList\n\
+            def draw : IO Unit := do\n  let task ← IO.asTask do return (← IO.getRandomBytes 8).toList\n  let made ← IO.ofExcept (← IO.wait task)\n  \
+            IO.println s!\"drawn {atStart} {(← IO.getRandomBytes 8).toList} {(← IO.getRandomBytes 8).toList} {made}|{← IO.rand 0 (2^60)}|{← IO.monoNanosNow}|{← IO.getTID}\"\n"),
+        ("Main.lean", "import Draw\ndef main : IO Unit := draw\n"),
+        ("Eval.lean", "import Draw\n#eval draw\n"), ("First.lean", "import Draw\n#eval draw\n"), ("Second.lean", "import Draw\n#eval draw\n"),
+    ] { fs::write(dir.join(path), text).unwrap(); }
+    let run = |program: &std::path::Path, args: &[&str]| {
+        let mut command = Command::new(program);
+        command.args(args).current_dir(&dir).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false")
+            .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE");
+        let out = run_fixture_command(&mut command);
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{} {args:?}:\n{text}", program.display());
+        text.lines().filter_map(|l| l.split_once("drawn ")).map(|(_, l)| l.to_owned()).collect::<Vec<_>>()
+    };
+    let twice = |program: &std::path::Path, args: &[&str]| [run(program, args), run(program, args)].concat();
+    let built = run(&leap, &["build", "First", "Second", "draw"]);
+    let editor = std::fs::canonicalize("tests/fixtures/random_bytes_editor.py").unwrap();
+    let editor = [editor.to_str().unwrap(), leap.to_str().unwrap(), dir.to_str().unwrap(), "Eval.lean"];
+    let is_program = [true, true, true, true, false, false, false];
+    let mut seen = std::collections::BTreeSet::new();
+    for ((what, lines), is_program) in [
+        ("the program", twice(&dir.join(".lake/build/bin/draw"), &[])), ("leap exe", twice(&leap, &["exe", "draw"])),
+        ("lean --run", twice(&leap, &["env", "lean", "--run", "Main.lean"])), ("a script of the lakefile", twice(&leap, &["test"])),
+        ("#eval in a file", twice(&leap, &["env", "lean", "Eval.lean"])), ("#eval in a build", built),
+        ("#eval in the editor", run(std::path::Path::new("python3"), &[&["-B"][..], &editor].concat())),
+    ].into_iter().zip(is_program) {
+        assert_eq!(lines.len(), 2, "{what}: {lines:?}");
+        let of: Vec<Vec<&str>> = lines.iter().map(|l| l.split('|').collect()).collect();
+        for bytes in of.iter().flat_map(|f| f[0].split_inclusive(']')) {
+            assert!(seen.insert(bytes.trim().to_owned()), "{what}: {bytes} twice");
+        }
+        assert_eq!(of[0][1] == of[1][1], !is_program, "{what}: IO.rand gives {} and {}", of[0][1], of[1][1]);
+        let clock = |i: usize| of[i][2].parse::<u64>().unwrap();
+        assert!(clock(0) > 1_000_000_000 && clock(0) != clock(1), "{what}: the clock gives {} and {}", clock(0), clock(1));
+        assert!(of.iter().all(|f| f[3].trim() != "0"), "{what}: {lines:?}");
+    }
+}

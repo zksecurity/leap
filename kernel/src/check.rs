@@ -3,7 +3,7 @@ use crate::{
     declaration::{Declaration, Safety, Signature},
     env::*,
     error::{Error, KernelException, LocalContext},
-    nbe::{Engine, Store},
+    nbe::{Engine, ProofEta, Store},
     term::*,
 };
 pub(crate) type Result<T> = std::result::Result<T, crate::error::Error>;
@@ -18,7 +18,9 @@ pub(crate) type Result<T> = std::result::Result<T, crate::error::Error>;
 /// speculation gets one fresh ordinary pass unless interrupted. If that pass reaches
 /// a limit after exhausting an argument comparison, try once more with full
 /// comparisons for regular definitions. Each pass has the original limits.
-/// Only success or interruption supersedes the ordinary pass's refusal.
+/// A plain refusal can get one clean pass with proof-only eta. A limit
+/// or interruption rules out that pass. Only success or interruption
+/// supersedes the ordinary refusal.
 pub(crate) fn check_declaration(
     mut t: Terms,
     env: &Environment,
@@ -34,7 +36,10 @@ pub(crate) fn check_declaration(
     let mut discarded = None;
     let mut exhausted = false;
     let mut refusal = None;
+    let mut skipped = false;
+    let mut hit_limit = false;
     let r = loop {
+        let expand = store.proof_eta == ProofEta::Expand;
         let frozen = t.frozen();
         let mut en = Engine::new(
             limits.config,
@@ -51,7 +56,7 @@ pub(crate) fn check_declaration(
         if discarded.is_none() {
             en.enable_wide_inference();
             en.enable_probe_pool();
-        } else if refusal.is_some() {
+        } else if refusal.is_some() && !expand {
             en.compare_full_spines();
         }
         en.limit_recursion(limits.max_rec_depth());
@@ -74,23 +79,33 @@ pub(crate) fn check_declaration(
                 let frames = en.budget.frames_exhausted();
                 (t, store) = en.into_parts();
                 let Err(error) = r else { break Ok(()) };
-                let next_refusal = if discarded.is_none() {
+                if refusal.is_some() || matches!(error.exception(), KernelException::Interrupted) {
+                    break Err(error);
+                }
+                skipped |= store.proof_eta == ProofEta::Skipped;
+                let limit = retry_limit(&error, frames);
+                hit_limit |= limit || matches!(error.exception(), KernelException::ExcessiveMemory);
+                let mut retry_eta = false;
+                let next_refusal = if discarded.is_none() && (limit || store.speculative) {
                     // A speculative check can reach a hard error on a discarded argument.
-                    if !retry_limit(&error, frames)
-                        && (!store.speculative || matches!(error.exception(), KernelException::Interrupted))
-                    {
-                        break Err(error);
-                    }
                     drop(error);
                     None
-                } else if refusal.is_none() && exhausted && retry_limit(&error, frames) {
-                    // Only resource diagnostics survive rewinding the term arena.
+                } else if discarded.is_some() && exhausted && limit {
+                    Some(error)
+                } else if !hit_limit && skipped {
+                    // The diagnostic can refer to terms about to be rewound.
+                    let mut error = declaration_error(error, &t, d, value);
+                    error.attach(&mut t, env);
+                    retry_eta = true;
                     Some(error)
                 } else {
                     break Err(error);
                 };
                 let (clean, peak, poll) = rewind_pass(&mut t, base, store, context, limits, discarded);
                 store = clean;
+                if retry_eta {
+                    store.proof_eta = ProofEta::Expand;
+                }
                 discarded = Some(peak);
                 if let Err(interrupted) = poll {
                     break Err(interrupted);

@@ -7,8 +7,9 @@
 //! and `main`'s return type), and hashes every field into object cache keys.
 #![forbid(unsafe_code)]
 
+use crate::exe_borrow::{BorrowDeclInput, BorrowWorkerSummary, FnExcl, ParamAps, analyze_module_borrow};
 use lean_rt::images::Images;
-use lean_rt::ir::{Ty, decode_head};
+use lean_rt::ir::{Resolve, Ty, decode_code, decode_head};
 use lean_rt::name::to_string as name_string;
 use lean_rt::obj::Ref;
 use lean_rt::region::module_data;
@@ -462,10 +463,73 @@ pub struct FlatBaseWorld {
     strings_off: usize,
 }
 
-const FLAT_BASE_MAGIC: &[u8; 8] = b"LEAPBW02";
+const FLAT_BASE_MAGIC: &[u8; 8] = b"LEAPBW04";
 const FLAT_BASE_HEADER: usize = 120;
 const FLAT_MOD_ENTRY: usize = 24;
 const FLAT_DECL_ENTRY: usize = 20;
+
+fn encode_exe_name_bytes(name: &ExeName) -> Result<Vec<u8>, String> {
+    let n = u16::try_from(name.0.len()).map_err(|_| "ExeName too many segments".to_owned())?;
+    let mut out = Vec::with_capacity(2 + name.0.len() * 8);
+    out.extend_from_slice(&n.to_le_bytes());
+    for seg in &name.0 {
+        match seg {
+            NameSeg::Str(s) => {
+                let len = u16::try_from(s.len()).map_err(|_| "ExeName segment too long".to_owned())?;
+                out.push(0);
+                out.extend_from_slice(&len.to_le_bytes());
+                out.extend_from_slice(s.as_bytes());
+            }
+            NameSeg::Num(k) => {
+                out.push(1);
+                out.extend_from_slice(&k.to_le_bytes());
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn decode_exe_name_bytes(bytes: &[u8]) -> Option<ExeName> {
+    if bytes.len() < 2 {
+        return None;
+    }
+    let n = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
+    let mut pos = 2;
+    let mut segs = Vec::with_capacity(n);
+    for _ in 0..n {
+        let tag = *bytes.get(pos)?;
+        pos += 1;
+        match tag {
+            0 => {
+                let len = u16::from_le_bytes([*bytes.get(pos)?, *bytes.get(pos + 1)?]) as usize;
+                pos += 2;
+                let s = std::str::from_utf8(bytes.get(pos..pos + len)?).ok()?;
+                pos += len;
+                segs.push(NameSeg::Str(s.to_owned()));
+            }
+            1 => {
+                let k = u64::from_le_bytes(bytes.get(pos..pos + 8)?.try_into().ok()?);
+                pos += 8;
+                segs.push(NameSeg::Num(k));
+            }
+            _ => return None,
+        }
+    }
+    (pos == bytes.len()).then_some(ExeName(segs))
+}
+
+fn read_u64_le(buf: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes([
+        buf[off],
+        buf[off + 1],
+        buf[off + 2],
+        buf[off + 3],
+        buf[off + 4],
+        buf[off + 5],
+        buf[off + 6],
+        buf[off + 7],
+    ])
+}
 
 fn exe_name_key(name: &ExeName) -> [u8; 16] {
     let mut h = blake3::Hasher::new();
@@ -496,8 +560,11 @@ impl FlatBaseWorld {
             pkg: Option<String>,
             export: Option<String>,
             params: Vec<Ty>,
+            orig_borrow: u64,
             ret: Ty,
             extern_kind: Option<ExternEntryKind>,
+            fn_excl: FnExcl,
+            closed_pap: Option<ExeName>,
         }
 
         let mut mods_map: FxHashMap<ExeName, (Option<String>, bool, bool)> = FxHashMap::default();
@@ -516,9 +583,18 @@ impl FlatBaseWorld {
             for (d, k) in &delta.extern_attrs {
                 local_externs.insert(d, k);
             }
+            let mut local_excl: FxHashMap<&ExeName, FnExcl> = FxHashMap::default();
+            for (d, e) in &delta.fn_excl {
+                local_excl.insert(d, *e);
+            }
+            let mut local_pap: FxHashMap<&ExeName, &ExeName> = FxHashMap::default();
+            for (d, t) in &delta.closed_pap {
+                local_pap.insert(d, t);
+            }
             for IrDeclSummary {
                 name: fname,
                 params: ptys,
+                orig_borrow,
                 ret,
                 first_ext_sym,
             } in &delta.ir_decls
@@ -545,8 +621,11 @@ impl FlatBaseWorld {
                         pkg: delta.pkg.clone(),
                         export,
                         params: ptys.clone(),
+                        orig_borrow: *orig_borrow,
                         ret: *ret,
                         extern_kind,
+                        fn_excl: local_excl.get(fname).copied().unwrap_or(FnExcl::MayTest),
+                        closed_pap: local_pap.get(fname).map(|t| (*t).clone()),
                     },
                 );
             }
@@ -559,8 +638,11 @@ impl FlatBaseWorld {
                         pkg: None,
                         export: Some(s.clone()),
                         params: Vec::new(),
+                        orig_borrow: 0,
                         ret: Ty::Object,
                         extern_kind: None,
+                        fn_excl: FnExcl::MayTest,
+                        closed_pap: None,
                     });
             }
             for (fname, kind) in &delta.extern_attrs {
@@ -576,24 +658,27 @@ impl FlatBaseWorld {
                         pkg: None,
                         export: local_exports.get(fname).map(|s| (*s).to_owned()),
                         params: Vec::new(),
+                        orig_borrow: 0,
                         ret: Ty::Object,
                         extern_kind: Some(kind.clone()),
+                        fn_excl: FnExcl::MayTest,
+                        closed_pap: None,
                     });
             }
         }
 
         let mut strings: Vec<u8> = Vec::new();
-        let mut string_intern: FxHashMap<String, (u32, u16)> = FxHashMap::default();
-        let mut intern = |s: &str| -> Result<(u32, u16), String> {
-            if let Some(&pos) = string_intern.get(s) {
+        let mut string_intern: FxHashMap<Vec<u8>, (u32, u16)> = FxHashMap::default();
+        let mut intern_bytes = |b: &[u8]| -> Result<(u32, u16), String> {
+            if let Some(&pos) = string_intern.get(b) {
                 return Ok(pos);
             }
             let off = u32::try_from(strings.len())
                 .map_err(|_| "base world string pool exceeded u32::MAX".to_owned())?;
-            let len = u16::try_from(s.len())
-                .map_err(|_| format!("base world string too long ({} bytes)", s.len()))?;
-            strings.extend_from_slice(s.as_bytes());
-            string_intern.insert(s.to_owned(), (off, len));
+            let len = u16::try_from(b.len())
+                .map_err(|_| format!("base world blob too long ({} bytes)", b.len()))?;
+            strings.extend_from_slice(b);
+            string_intern.insert(b.to_vec(), (off, len));
             Ok((off, len))
         };
 
@@ -601,7 +686,7 @@ impl FlatBaseWorld {
         for (mname, (pkg, is_module, uses_lean)) in &mods_map {
             let key = exe_name_key(mname);
             let (pkg_off, pkg_len) = match pkg.as_deref() {
-                Some(p) => intern(p)?,
+                Some(p) => intern_bytes(p.as_bytes())?,
                 None => (u32::MAX, 0),
             };
             let flags = u8::from(*is_module) | (u8::from(*uses_lean) << 1);
@@ -638,32 +723,57 @@ impl FlatBaseWorld {
                 Some(ExternEntryKind::Adhoc) => 3,
                 Some(ExternEntryKind::Opaque) => 4,
             };
+            let has_fn_excl = rec.fn_excl != FnExcl::MayTest;
+            let has_closed_pap = rec.closed_pap.is_some();
             let flags: u8 = u8::from(rec.pkg.is_some())
                 | (u8::from(rec.export.is_some()) << 1)
                 | (ext_tag << 2)
-                | (u8::from(rec.has_ir) << 5);
+                | (u8::from(rec.has_ir) << 5)
+                | (u8::from(has_fn_excl) << 6)
+                | (u8::from(has_closed_pap) << 7);
             let nparams = u16::try_from(rec.params.len())
                 .map_err(|_| "base world decl has > u16::MAX params".to_owned())?;
             payload.push(flags);
             payload.push(ty_serde::to_u8(rec.ret));
             payload.extend_from_slice(&nparams.to_le_bytes());
-            for ty in &rec.params {
-                payload.push(ty_serde::to_u8(*ty));
+            for (i, ty) in rec.params.iter().enumerate() {
+                let borrow_bit = if i < 64 && (rec.orig_borrow & (1u64 << i)) != 0 {
+                    0x80u8
+                } else {
+                    0u8
+                };
+                payload.push(ty_serde::to_u8(*ty) | borrow_bit);
             }
             if let Some(pkg) = rec.pkg.as_deref() {
-                let (off, len) = intern(pkg)?;
+                let (off, len) = intern_bytes(pkg.as_bytes())?;
                 payload.extend_from_slice(&off.to_le_bytes());
                 payload.extend_from_slice(&len.to_le_bytes());
             }
             if let Some(exp) = rec.export.as_deref() {
-                let (off, len) = intern(exp)?;
+                let (off, len) = intern_bytes(exp.as_bytes())?;
                 payload.extend_from_slice(&off.to_le_bytes());
                 payload.extend_from_slice(&len.to_le_bytes());
             }
             if let Some(ExternEntryKind::Standard(sym) | ExternEntryKind::Inline(sym)) =
                 &rec.extern_kind
             {
-                let (off, len) = intern(sym)?;
+                let (off, len) = intern_bytes(sym.as_bytes())?;
+                payload.extend_from_slice(&off.to_le_bytes());
+                payload.extend_from_slice(&len.to_le_bytes());
+            }
+            if has_fn_excl {
+                match rec.fn_excl {
+                    FnExcl::OnlyVia(p) if p.is_empty() => payload.push(0),
+                    FnExcl::OnlyVia(p) => {
+                        payload.push(1);
+                        payload.extend_from_slice(&p.to_u64().to_le_bytes());
+                    }
+                    FnExcl::MayTest => unreachable!(),
+                }
+            }
+            if let Some(target) = &rec.closed_pap {
+                let encoded = encode_exe_name_bytes(target)?;
+                let (off, len) = intern_bytes(&encoded)?;
                 payload.extend_from_slice(&off.to_le_bytes());
                 payload.extend_from_slice(&len.to_le_bytes());
             }
@@ -743,11 +853,14 @@ impl FlatBaseWorld {
         &self.bytes
     }
 
-    fn get_str(&self, off: u32, len: u16) -> Option<&str> {
+    fn get_blob(&self, off: u32, len: u16) -> Option<&[u8]> {
         let start = self.strings_off.checked_add(off as usize)?;
         let end = start.checked_add(len as usize)?;
-        let slice = self.bytes.get(start..end)?;
-        std::str::from_utf8(slice).ok()
+        self.bytes.get(start..end)
+    }
+
+    fn get_str(&self, off: u32, len: u16) -> Option<&str> {
+        std::str::from_utf8(self.get_blob(off, len)?).ok()
     }
 
     fn find_mod(&self, name: &ExeName) -> Option<usize> {
@@ -816,7 +929,20 @@ impl FlatBaseWorld {
             .is_some_and(|off| (self.bytes[off] & 32) != 0)
     }
 
-    fn decode_decl(&self, name: &ExeName) -> Option<(Vec<Ty>, Ty, Option<&str>, Option<&str>, Option<ExternEntryKind>)> {
+    #[allow(clippy::type_complexity)]
+    fn decode_decl(
+        &self,
+        name: &ExeName,
+    ) -> Option<(
+        Vec<Ty>,
+        Option<u64>,
+        Ty,
+        Option<&str>,
+        Option<&str>,
+        Option<ExternEntryKind>,
+        FnExcl,
+        Option<ExeName>,
+    )> {
         let off = self.find_decl_payload(name)?;
         let flags = self.bytes[off];
         let ret = ty_serde::from_u8(self.bytes[off + 1]).ok()?;
@@ -826,9 +952,15 @@ impl FlatBaseWorld {
             return None;
         }
         let mut params = Vec::with_capacity(nparams);
+        let mut orig_borrow_mask = 0u64;
         for i in 0..nparams {
-            params.push(ty_serde::from_u8(self.bytes[pos + i]).ok()?);
+            let b = self.bytes[pos + i];
+            if (b & 0x80) != 0 && i < 64 {
+                orig_borrow_mask |= 1u64 << i;
+            }
+            params.push(ty_serde::from_u8(b & 0x7f).ok()?);
         }
+        let orig_borrow = (nparams <= 64).then_some(orig_borrow_mask);
         pos += nparams;
         let pkg = if (flags & 1) != 0 {
             if pos + 6 > self.strings_off {
@@ -861,6 +993,7 @@ impl FlatBaseWorld {
                 }
                 let so = read_u32_le(&self.bytes, pos);
                 let sl = read_u16_le(&self.bytes, pos + 4);
+                pos += 6;
                 let s = self.get_str(so, sl)?.to_owned();
                 Some(if ext_tag == 1 {
                     ExternEntryKind::Standard(s)
@@ -872,7 +1005,39 @@ impl FlatBaseWorld {
             4 => Some(ExternEntryKind::Opaque),
             _ => return None,
         };
-        Some((params, ret, pkg, export, extern_kind))
+        let fn_excl = if (flags & 0x40) != 0 {
+            if pos >= self.strings_off {
+                return None;
+            }
+            let tag = self.bytes[pos];
+            pos += 1;
+            match tag {
+                0 => FnExcl::FREE,
+                1 => {
+                    if pos + 8 > self.strings_off {
+                        return None;
+                    }
+                    let m = read_u64_le(&self.bytes, pos);
+                    pos += 8;
+                    FnExcl::OnlyVia(ParamAps::from_u64(m)?)
+                }
+                _ => return None,
+            }
+        } else {
+            FnExcl::MayTest
+        };
+        let closed_pap = if (flags & 0x80) != 0 {
+            if pos + 6 > self.strings_off {
+                return None;
+            }
+            let so = read_u32_le(&self.bytes, pos);
+            let sl = read_u16_le(&self.bytes, pos + 4);
+            let blob = self.get_blob(so, sl)?;
+            Some(decode_exe_name_bytes(blob)?)
+        } else {
+            None
+        };
+        Some((params, orig_borrow, ret, pkg, export, extern_kind, fn_excl, closed_pap))
     }
 
     pub fn arity(&self, name: &ExeName) -> Option<usize> {
@@ -888,8 +1053,26 @@ impl FlatBaseWorld {
         if (self.bytes[off] & 32) == 0 {
             return None;
         }
-        let (params, ret, _, _, _) = self.decode_decl(name)?;
+        let (params, _, ret, _, _, _, _, _) = self.decode_decl(name)?;
         Some((params, ret))
+    }
+
+    pub fn orig_borrow(&self, name: &ExeName) -> Option<u64> {
+        let off = self.find_decl_payload(name)?;
+        if (self.bytes[off] & 32) == 0 {
+            return None;
+        }
+        let (_, ob, _, _, _, _, _, _) = self.decode_decl(name)?;
+        ob
+    }
+
+    pub fn fn_excl(&self, name: &ExeName) -> FnExcl {
+        self.decode_decl(name)
+            .map_or(FnExcl::MayTest, |(_, _, _, _, _, _, e, _)| e)
+    }
+
+    pub fn closed_pap(&self, name: &ExeName) -> Option<ExeName> {
+        self.decode_decl(name).and_then(|(_, _, _, _, _, _, _, p)| p)
     }
 
     pub fn nullary_ty(&self, name: &ExeName) -> Option<Ty> {
@@ -910,13 +1093,13 @@ impl FlatBaseWorld {
     }
 
     pub fn c_extern(&self, name: &ExeName) -> Option<CExternSig> {
-        let (params, ret, _, _, extern_kind) = self.decode_decl(name)?;
+        let (params, _, ret, _, _, extern_kind, _, _) = self.decode_decl(name)?;
         let kind = extern_kind?;
         Some(CExternSig { kind, params, ret })
     }
 
     pub fn decl_export_and_pkg(&self, name: &ExeName) -> Option<(Option<&str>, Option<&str>)> {
-        let (_, _, pkg, export, _) = self.decode_decl(name)?;
+        let (_, _, _, pkg, export, _, _, _) = self.decode_decl(name)?;
         Some((export, pkg))
     }
 }
@@ -981,7 +1164,7 @@ pub fn verify_flat_base_parity(
     all_decls.extend(ref_world.c_externs.keys());
     all_decls.extend(ref_world.decl_export.keys());
     all_decls.extend(ref_world.decl_pkg.keys());
-    all_decls.extend(ref_world.decl_module.keys());
+    all_decls.extend(ref_world.decl_module_id.keys());
 
     for d in all_decls {
         if flat_world.arity(d) != ref_world.arity(d) {
@@ -1005,24 +1188,94 @@ pub fn verify_flat_base_parity(
         if flat_world.is_stock_core_decl(d) != ref_world.is_stock_core_decl(d) {
             return Err(format!("is_stock_core_decl mismatch for {d}"));
         }
+        if flat_world.orig_borrow_in_closure(d, None) != ref_world.orig_borrow_in_closure(d, None) {
+            return Err(format!("orig_borrow mismatch for {d}"));
+        }
+        if flat_world.fn_excl_in_closure(d, None) != ref_world.fn_excl_in_closure(d, None) {
+            return Err(format!("fn_excl mismatch for {d}"));
+        }
+        if flat_world.closed_pap_in_closure(d, None) != ref_world.closed_pap_in_closure(d, None) {
+            return Err(format!("closed_pap mismatch for {d}"));
+        }
     }
     Ok((num_mods, num_decls, byte_len, verify_dur))
 }
 
-/// Extract `(ModuleWorldDelta, uses_lean)` entries for every module in `images`, using the same
-/// `extract_world_delta` path used by `.oleap` builds.
+/// Compact bitset of module IDs assigned by `ExeWorld::intern_module`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModSet {
+    words: Vec<u64>,
+}
+
+impl ModSet {
+    #[inline]
+    pub fn insert(&mut self, id: u32) {
+        let wi = (id as usize) >> 6;
+        if wi >= self.words.len() {
+            self.words.resize(wi + 1, 0);
+        }
+        self.words[wi] |= 1u64 << (id & 63);
+    }
+
+    #[inline]
+    pub fn contains(&self, id: u32) -> bool {
+        let wi = (id as usize) >> 6;
+        wi < self.words.len() && (self.words[wi] & (1u64 << (id & 63))) != 0
+    }
+
+    #[inline]
+    pub fn union_with(&mut self, other: &Self) {
+        if other.words.len() > self.words.len() {
+            self.words.resize(other.words.len(), 0);
+        }
+        for (dst, &src) in self.words.iter_mut().zip(other.words.iter()) {
+            *dst |= src;
+        }
+    }
+
+    pub fn iter_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.words.iter().enumerate().flat_map(|(wi, &w)| {
+            let base = (wi as u32) << 6;
+            let mut rem = w;
+            std::iter::from_fn(move || {
+                if rem == 0 {
+                    None
+                } else {
+                    let tz = rem.trailing_zeros();
+                    rem &= rem - 1;
+                    Some(base + tz)
+                }
+            })
+        })
+    }
+}
+
+/// Extract `(ModuleWorldDelta, uses_lean)` entries for every module in `images` in topological
+/// import order, computing `FnExcl`, `closed_pap`, and finalized borrow workers using each
+/// module's exact transitive import closure.
 pub fn extract_world_deltas_from_images(images: &Images) -> Vec<(ModuleWorldDelta, bool)> {
+    let nmods = images.modules().len();
     let mut known: FxHashSet<ExeName> = FxHashSet::default();
     let mut empty_pkgs: FxHashMap<ExeName, Option<String>> = FxHashMap::default();
-    for idx in 0..images.modules().len() {
+    let mut world = ExeWorld::default();
+    let mut mod_names = Vec::with_capacity(nmods);
+    for idx in 0..nmods {
         let mname = ExeName::from_lean(images.module_name(idx));
+        world.intern_module(&mname);
         known.insert(mname.clone());
-        empty_pkgs.insert(mname, None);
+        empty_pkgs.insert(mname.clone(), None);
+        mod_names.push(mname);
     }
-    let mut entries = Vec::with_capacity(images.modules().len());
-    let mut uses_lean: FxHashMap<ExeName, bool> = FxHashMap::default();
+    let mut entries = Vec::with_capacity(nmods);
+    let mut uses_lean = vec![false; nmods];
+    let mut closures: Vec<ModSet> = vec![ModSet::default(); nmods];
+
     for (idx, m) in images.modules().iter().enumerate() {
-        let mname = ExeName::from_lean(images.module_name(idx));
+        let mname = &mod_names[idx];
+        let is_core = mname.is_in_namespace("Init")
+            || mname.is_in_namespace("Std")
+            || mname.is_in_namespace("Lean")
+            || mname.is_in_namespace("Lake");
         let mut is_mod = read_is_module(m.ir.root());
         let olean_parts = images.olean(idx).ok();
         let olean_slice = olean_parts.as_ref().map_or(&[][..], |p| p.as_slice());
@@ -1046,10 +1299,30 @@ pub fn extract_world_deltas_from_images(images: &Images) -> Vec<(ModuleWorldDelt
         let ul = imps.iter().any(|imp| {
             !imp.is_meta
                 && (imp.module.is_in_namespace("Lean")
-                    || uses_lean.get(&imp.module).copied().unwrap_or(false))
+                    || world
+                        .module_id(&imp.module)
+                        .is_some_and(|id| uses_lean[id as usize]))
         });
-        uses_lean.insert(mname.clone(), ul);
-        let delta = extract_world_delta(mname, is_mod, &tables, &ir_decls);
+        uses_lean[idx] = ul;
+
+        let mut closure = ModSet::default();
+        for imp in &imps {
+            if let Some(id) = world.module_id(&imp.module) {
+                closure.insert(id);
+                closure.union_with(&closures[id as usize]);
+            }
+        }
+        let delta = extract_world_delta_with_borrow(
+            mname.clone(),
+            is_mod,
+            &tables,
+            &ir_decls,
+            &world,
+            Some(&closure),
+            is_core,
+        );
+        world.apply_delta(&delta, is_core);
+        closures[idx] = closure;
         entries.push((delta, ul));
     }
     entries
@@ -1068,8 +1341,14 @@ pub struct ExeWorld {
     pub decl_sigs: FxHashMap<ExeName, (Vec<Ty>, Ty)>,
     /// Owning package (`modPkgExt`) of every known declaration (for `getSymbolStem`).
     pub decl_pkg: FxHashMap<ExeName, Option<String>>,
-    /// Owning module name of every known declaration (for stock core archive dispatch).
-    pub decl_module: FxHashMap<ExeName, ExeName>,
+    /// Dense integer ID per known module, used for O(1) bitset import-closure checks.
+    #[serde(skip)]
+    pub module_ids: FxHashMap<ExeName, u32>,
+    #[serde(skip)]
+    pub module_names: Vec<ExeName>,
+    /// Owning module ID of every known declaration.
+    #[serde(skip)]
+    pub decl_module_id: FxHashMap<ExeName, u32>,
     /// `@[export]` C symbol of every exported declaration across all modules.
     pub decl_export: FxHashMap<ExeName, String>,
     /// Lean names of declarations backed by C extern entries (including empty/inline externs).
@@ -1085,7 +1364,20 @@ pub struct ExeWorld {
     pub module_is_module: FxHashMap<ExeName, bool>,
     /// Modules supplied by stock prebuilt core archives (`libInit.a`/`libStd.a`/`libLean.a`/`libLake.a`),
     /// called via stock C ABI (`ccc` + `zeroext`) instead of internal `@t_*` entries.
-    pub stock_core_modules: FxHashSet<ExeName>,
+    #[serde(skip)]
+    pub stock_core_mod_ids: ModSet,
+    /// Original IR `Param.borrow` bitmask for every known declaration with `arity <= 64`.
+    pub orig_borrows: FxHashMap<ExeName, u64>,
+    /// Whole-function exclusivity summary for every known non-`MayTest` declaration.
+    pub fn_excls: FxHashMap<ExeName, FnExcl>,
+    /// Target declaration for nullary closed-term `Pap(target, [])` definitions.
+    pub closed_paps: FxHashMap<ExeName, ExeName>,
+    /// Finalized, ownership-verified borrowed-argument workers emitted by user modules.
+    pub borrow_workers: FxHashMap<ExeName, BorrowWorkerSummary>,
+    /// Per-module finalized borrow workers recorded by `apply_delta`, allowing emission to skip
+    /// re-running module-wide `FnExcl` + candidate discovery.
+    #[serde(skip)]
+    pub module_borrow_workers: FxHashMap<ExeName, Vec<(ExeName, BorrowWorkerSummary)>>,
 }
 
 /// Serializable IR declaration signature summary for `ModuleWorldDelta`.
@@ -1094,6 +1386,8 @@ pub struct IrDeclSummary {
     pub name: ExeName,
     #[serde(with = "ty_serde::vec")]
     pub params: Vec<Ty>,
+    /// Original IR `Param.borrow` bitmask (bits `0..params.len()` when `params.len() <= 64`).
+    pub orig_borrow: u64,
     #[serde(with = "ty_serde")]
     pub ret: Ty,
     pub first_ext_sym: Option<String>,
@@ -1109,9 +1403,43 @@ pub struct ModuleWorldDelta {
     pub decl_export: Vec<(ExeName, String)>,
     pub extern_attrs: Vec<(ExeName, ExternEntryKind)>,
     pub ir_decls: Vec<IrDeclSummary>,
+    pub fn_excl: Vec<(ExeName, FnExcl)>,
+    pub closed_pap: Vec<(ExeName, ExeName)>,
+    pub borrow_workers: Vec<(ExeName, BorrowWorkerSummary)>,
 }
 
 impl ExeWorld {
+    /// Intern a module name into a dense `u32` ID for `ModSet` import-closure bitsets.
+    pub fn intern_module(&mut self, name: &ExeName) -> u32 {
+        if let Some(&id) = self.module_ids.get(name) {
+            return id;
+        }
+        let id = self.module_names.len() as u32;
+        self.module_names.push(name.clone());
+        self.module_ids.insert(name.clone(), id);
+        id
+    }
+
+    #[inline]
+    pub fn module_id(&self, name: &ExeName) -> Option<u32> {
+        self.module_ids.get(name).copied()
+    }
+
+    pub fn mark_stock_core(&mut self, name: &ExeName) {
+        let id = self.intern_module(name);
+        self.stock_core_mod_ids.insert(id);
+    }
+
+    pub fn build_mod_set<'a>(&self, names: impl IntoIterator<Item = &'a ExeName>) -> ModSet {
+        let mut set = ModSet::default();
+        for n in names {
+            if let Some(id) = self.module_ids.get(n) {
+                set.insert(*id);
+            }
+        }
+        set
+    }
+
     /// Merge a module's world delta into `self`, marking it as a stock core module when `is_stock_core` is true.
     /// Register local overlay declarations (flattened workers and their closed terms) in `world`
     /// so `emit_exe_module` sees their arities, signatures, nullary types, and closed-term status.
@@ -1136,12 +1464,13 @@ impl ExeWorld {
     }
 
     pub fn apply_delta(&mut self, delta: &ModuleWorldDelta, is_stock_core: bool) {
+        let mod_id = self.intern_module(&delta.module_name);
         self.module_pkgs
             .insert(delta.module_name.clone(), delta.pkg.clone());
         self.module_is_module
             .insert(delta.module_name.clone(), delta.is_module);
         if is_stock_core {
-            self.stock_core_modules.insert(delta.module_name.clone());
+            self.stock_core_mod_ids.insert(mod_id);
         }
         for (d, s) in &delta.decl_export {
             self.decl_export.insert(d.clone(), s.clone());
@@ -1153,15 +1482,23 @@ impl ExeWorld {
         for IrDeclSummary {
             name: fname,
             params: ptys,
+            orig_borrow,
             ret,
             first_ext_sym,
         } in &delta.ir_decls
         {
             self.arities.insert(fname.clone(), ptys.len());
             self.decl_sigs.insert(fname.clone(), (ptys.clone(), *ret));
+            if ptys.len() <= 64 {
+                self.orig_borrows.insert(fname.clone(), *orig_borrow);
+            } else {
+                self.orig_borrows.remove(fname);
+            }
             self.decl_pkg.insert(fname.clone(), delta.pkg.clone());
-            self.decl_module
-                .insert(fname.clone(), delta.module_name.clone());
+            self.decl_module_id.insert(fname.clone(), mod_id);
+            self.fn_excls.remove(fname);
+            self.closed_paps.remove(fname);
+            self.borrow_workers.remove(fname);
             if ptys.is_empty() {
                 self.nullary_types.insert(fname.clone(), *ret);
                 if fname.is_closed_term() {
@@ -1204,6 +1541,17 @@ impl ExeWorld {
                 );
             }
         }
+        for (fname, excl) in &delta.fn_excl {
+            self.fn_excls.insert(fname.clone(), *excl);
+        }
+        for (fname, target) in &delta.closed_pap {
+            self.closed_paps.insert(fname.clone(), target.clone());
+        }
+        for (fname, ws) in &delta.borrow_workers {
+            self.borrow_workers.insert(fname.clone(), *ws);
+        }
+        self.module_borrow_workers
+            .insert(delta.module_name.clone(), delta.borrow_workers.clone());
     }
     /// Create an `ExeWorld` backed by a read-only `FlatBaseWorld` for toolchain modules.
     pub fn with_base(base: FlatBaseWorld) -> Self {
@@ -1211,6 +1559,122 @@ impl ExeWorld {
             base: Some(base),
             ..Self::default()
         }
+    }
+
+    #[inline]
+    fn decl_in_allowed(&self, name: &ExeName, allowed_mods: Option<&ModSet>) -> bool {
+        let Some(allowed) = allowed_mods else {
+            return true;
+        };
+        if let Some(&mid) = self.decl_module_id.get(name) {
+            return allowed.contains(mid) || self.stock_core_mod_ids.contains(mid);
+        }
+        self.base.as_ref().is_some_and(|b| b.contains_ir_decl(name))
+    }
+
+    pub fn arity_in_closure(&self, name: &ExeName, allowed_mods: Option<&ModSet>) -> Option<usize> {
+        if !self.decl_in_allowed(name, allowed_mods) {
+            return None;
+        }
+        self.arity(name)
+    }
+
+    pub fn decl_sig_in_closure(
+        &self,
+        name: &ExeName,
+        allowed_mods: Option<&ModSet>,
+    ) -> Option<(Vec<Ty>, Ty)> {
+        if !self.decl_in_allowed(name, allowed_mods) {
+            return None;
+        }
+        self.decl_sig(name)
+    }
+
+    pub fn orig_borrow_in_closure(
+        &self,
+        name: &ExeName,
+        allowed_mods: Option<&ModSet>,
+    ) -> Option<u64> {
+        if !self.decl_in_allowed(name, allowed_mods) {
+            return None;
+        }
+        if self.decl_sigs.contains_key(name) {
+            self.orig_borrows.get(name).copied()
+        } else {
+            self.base.as_ref().and_then(|b| b.orig_borrow(name))
+        }
+    }
+
+    pub fn fn_excl_in_closure(&self, name: &ExeName, allowed_mods: Option<&ModSet>) -> FnExcl {
+        if !self.decl_in_allowed(name, allowed_mods) {
+            return FnExcl::MayTest;
+        }
+        if self.decl_sigs.contains_key(name) {
+            self.fn_excls.get(name).copied().unwrap_or(FnExcl::MayTest)
+        } else {
+            self.base
+                .as_ref()
+                .map_or(FnExcl::MayTest, |b| b.fn_excl(name))
+        }
+    }
+
+    pub fn closed_pap_in_closure(
+        &self,
+        name: &ExeName,
+        allowed_mods: Option<&ModSet>,
+    ) -> Option<ExeName> {
+        if !self.decl_in_allowed(name, allowed_mods) {
+            return None;
+        }
+        if self.decl_sigs.contains_key(name) {
+            self.closed_paps.get(name).cloned()
+        } else {
+            self.base.as_ref().and_then(|b| b.closed_pap(name))
+        }
+    }
+
+    /// Combined single-check lookup of `(arity, fn_excl, closed_pap)` for one callee restricted to
+    /// `allowed_mods`, avoiding repeated `ExeName` hashing in `analyze_module_borrow`.
+    pub fn callee_borrow_info(
+        &self,
+        name: &ExeName,
+        allowed_mods: Option<&ModSet>,
+    ) -> (Option<usize>, FnExcl, Option<ExeName>) {
+        if !self.decl_in_allowed(name, allowed_mods) {
+            return (None, FnExcl::MayTest, None);
+        }
+        if let Some(&arity) = self.arities.get(name) {
+            let excl = self.fn_excls.get(name).copied().unwrap_or(FnExcl::MayTest);
+            let cp = if arity == 0 {
+                self.closed_paps.get(name).cloned()
+            } else {
+                None
+            };
+            return (Some(arity), excl, cp);
+        }
+        if let Some(base) = &self.base {
+            let arity = base.arity(name);
+            let excl = base.fn_excl(name);
+            let cp = if arity == Some(0) {
+                base.closed_pap(name)
+            } else {
+                None
+            };
+            return (arity, excl, cp);
+        }
+        (None, FnExcl::MayTest, None)
+    }
+
+    pub fn borrow_worker_in_closure(
+        &self,
+        name: &ExeName,
+        allowed_mods: Option<&ModSet>,
+    ) -> Option<BorrowWorkerSummary> {
+        let ws = self.borrow_workers.get(name).copied()?;
+        if !self.decl_in_allowed(name, allowed_mods) {
+            return None;
+        }
+        Some(ws)
     }
 
     pub fn arity(&self, name: &ExeName) -> Option<usize> {
@@ -1295,8 +1759,8 @@ impl ExeWorld {
 
     /// Whether `decl_name` is defined in a module linked from stock's prebuilt core archives.
     pub fn is_stock_core_decl(&self, decl_name: &ExeName) -> bool {
-        if let Some(m) = self.decl_module.get(decl_name) {
-            return self.stock_core_modules.contains(m);
+        if let Some(&mid) = self.decl_module_id.get(decl_name) {
+            return self.stock_core_mod_ids.contains(mid);
         }
         self.base
             .as_ref()
@@ -1305,7 +1769,11 @@ impl ExeWorld {
 
     /// Hash world-level ABI decisions referenced by a module into its object cache key.
     pub fn hash_global_abi(&self, h: &mut blake3::Hasher) {
-        let mut stock_mods: Vec<&ExeName> = self.stock_core_modules.iter().collect();
+        let mut stock_mods: Vec<&ExeName> = self
+            .stock_core_mod_ids
+            .iter_ids()
+            .filter_map(|id| self.module_names.get(id as usize))
+            .collect();
         stock_mods.sort();
         h.update(&(stock_mods.len() as u64).to_le_bytes());
         for m in stock_mods {
@@ -1886,13 +2354,59 @@ pub fn has_postponed_compile_entries(entries: Ref<'_>) -> bool {
         .is_some_and(|es| es.array_size() > 0)
 }
 
+#[derive(Default)]
+struct DeltaCallees {
+    by_name: FxHashMap<ExeName, u32>,
+    names: Vec<ExeName>,
+}
+
+impl Resolve for DeltaCallees {
+    fn fun(&mut self, n: Ref<'_, Name>) -> u32 {
+        let name = ExeName::from_lean(n);
+        if let Some(&id) = self.by_name.get(&name) {
+            id
+        } else {
+            let id = self.names.len() as u32;
+            self.names.push(name.clone());
+            self.by_name.insert(name, id);
+            id
+        }
+    }
+}
+
 /// Extract a serializable `ModuleWorldDelta` from a module's raw entries tables (`.oleap`
-/// `Section::Ir` and `Section::Entries` parts) and decoded IR declarations.
+/// `Section::Ir` and `Section::Entries` parts) and decoded IR declarations, without borrow
+/// analysis (used only when no import world is available).
 pub fn extract_world_delta(
     module_name: ExeName,
     is_module: bool,
     entry_tables: &[Ref<'_>],
     ir_decls: &[Ref<'_, IrDecl>],
+) -> ModuleWorldDelta {
+    let empty_world = ExeWorld::default();
+    extract_world_delta_with_borrow(
+        module_name,
+        is_module,
+        entry_tables,
+        ir_decls,
+        &empty_world,
+        None,
+        true,
+    )
+}
+
+/// Extract a finalized `ModuleWorldDelta` including `orig_borrow`, whole-function `FnExcl`,
+/// nullary `closed_pap`, and `ownership::check`-verified `borrow_workers` resolved strictly
+/// against `world` restricted to `allowed_mods` (this module's transitive import closure).
+/// Matches `exe.rs`'s `last_idx` deduplication for duplicate IR declarations.
+pub fn extract_world_delta_with_borrow(
+    module_name: ExeName,
+    is_module: bool,
+    entry_tables: &[Ref<'_>],
+    ir_decls: &[Ref<'_, IrDecl>],
+    world: &ExeWorld,
+    allowed_mods: Option<&ModSet>,
+    is_stock_core: bool,
 ) -> ModuleWorldDelta {
     let mut pkg = None;
     let mut export_map: FxHashMap<ExeName, String> = FxHashMap::default();
@@ -1906,19 +2420,68 @@ pub fn extract_world_delta(
         }
         read_extern_attr_from_entries(tbl, &mut extern_map);
     }
-    let mut decls = Vec::with_capacity(ir_decls.len());
-    for &d in ir_decls {
+
+    // Match `exe.rs` `last_idx` deduplication so world summaries match emitted definitions.
+    let mut last_idx: FxHashMap<ExeName, usize> = FxHashMap::default();
+    let mut decoded_heads = Vec::with_capacity(ir_decls.len());
+    for (i, &d) in ir_decls.iter().enumerate() {
         let head = decode_head(d);
         let fname = ExeName::from_lean(head.name());
+        last_idx.insert(fname.clone(), i);
+        decoded_heads.push((fname, head));
+    }
+
+    let mut callees = DeltaCallees::default();
+    let mut decls = Vec::with_capacity(decoded_heads.len());
+    let mut borrow_rows: Vec<(ExeName, lean_rt::ir::DeclHead, Option<lean_rt::ir::Code>)> =
+        Vec::with_capacity(decoded_heads.len());
+    for (i, (fname, head)) in decoded_heads.into_iter().enumerate() {
+        if last_idx.get(&fname) != Some(&i) {
+            continue;
+        }
         let ptys: Vec<Ty> = head.params.iter().map(|p| p.ty).collect();
-        let first_ext_sym = head.ext.and_then(|v| v.into_iter().next());
+        let mut orig_borrow = 0u64;
+        if head.params.len() <= 64 {
+            for (pi, p) in head.params.iter().enumerate() {
+                if p.borrow {
+                    orig_borrow |= 1u64 << pi;
+                }
+            }
+        }
+        let first_ext_sym = head.ext.as_ref().and_then(|v| v.first().cloned());
         decls.push(IrDeclSummary {
-            name: fname,
+            name: fname.clone(),
             params: ptys,
+            orig_borrow,
             ret: head.ret,
             first_ext_sym,
         });
+        let code = if head.ext.is_none() && head.body().is_some() {
+            Some(decode_code(&head, &mut callees))
+        } else {
+            None
+        };
+        borrow_rows.push((fname, head, code));
     }
+
+    let borrow_inputs: Vec<BorrowDeclInput<'_>> = borrow_rows
+        .iter()
+        .map(|(name, head, code)| BorrowDeclInput {
+            name,
+            head,
+            code: code.as_ref(),
+            ext_kind: extern_map.get(name),
+        })
+        .collect();
+    let analysis = analyze_module_borrow(
+        &borrow_inputs,
+        &callees.names,
+        world,
+        allowed_mods,
+        is_stock_core,
+    );
+
+    decls.sort_by(|a, b| a.name.cmp(&b.name));
     let mut decl_export: Vec<(ExeName, String)> = export_map.into_iter().collect();
     decl_export.sort_by(|a, b| a.0.cmp(&b.0));
     let mut extern_attrs: Vec<(ExeName, ExternEntryKind)> = extern_map.into_iter().collect();
@@ -1930,6 +2493,9 @@ pub fn extract_world_delta(
         decl_export,
         extern_attrs,
         ir_decls: decls,
+        fn_excl: analysis.fn_excl,
+        closed_pap: analysis.closed_pap,
+        borrow_workers: analysis.workers,
     }
 }
 
@@ -1991,91 +2557,17 @@ pub fn extract_exe_program<'a>(
     images: &'a Images,
     root_mod: &ExeName,
 ) -> (ExeWorld, Vec<ExeModuleInfo<'a>>) {
+    // Pass 1: extract topological module deltas (including exact `orig_borrow`, `FnExcl`,
+    // `closed_pap`, and ownership-verified `borrow_workers` scoped to each module's import closure).
     let mut world = ExeWorld::default();
     let mut known_modules: FxHashSet<ExeName> = FxHashSet::default();
-    let mut all_extern_attrs: FxHashMap<ExeName, ExternEntryKind> = FxHashMap::default();
-
-    // Pass 1: discover modules, packages, `isModule`, exports, extern attrs, and IR heads.
-    for (idx, m) in images.modules().iter().enumerate() {
-        let mname = ExeName::from_lean(images.module_name(idx));
-        known_modules.insert(mname.clone());
-
-        let mut pkg = read_mod_pkg(m.ir.root());
-        let mut is_mod = read_is_module(m.ir.root());
-        let mut scan_root = |root: Ref<'_>| {
-            if pkg.is_none() {
-                pkg = read_mod_pkg(root);
-            }
-            if !is_mod {
-                is_mod = read_is_module(root);
-            }
-            for (d, s) in read_export_attr(root) {
-                world.decl_export.insert(d, s);
-            }
-            read_extern_attr(root, &mut all_extern_attrs);
-        };
-        scan_root(m.ir.root());
-        if let Ok(parts) = images.olean(idx) {
-            for part in parts {
-                scan_root(part.root());
-            }
-        }
-        world.module_pkgs.insert(mname.clone(), pkg.clone());
-        world.module_is_module.insert(mname.clone(), is_mod);
-
-        if let Some(arr) = Images::ir_decls(m) {
-            for d in arr.iter() {
-                let head = decode_head(d);
-                let fname = ExeName::from_lean(head.name());
-                let ptys: Vec<Ty> = head.params.iter().map(|p| p.ty).collect();
-                world.arities.insert(fname.clone(), ptys.len());
-                world.decl_sigs.insert(fname.clone(), (ptys.clone(), head.ret));
-                world.decl_pkg.insert(fname.clone(), pkg.clone());
-                world.decl_module.insert(fname.clone(), mname.clone());
-                if ptys.is_empty() {
-                    world.nullary_types.insert(fname.clone(), head.ret);
-                    if fname.is_closed_term() {
-                        world.closed_terms.insert(fname.clone());
-                    }
-                }
-                if let Some(syms) = head.ext {
-                    let sym_opt = syms.into_iter().next();
-                    let kind = match (all_extern_attrs.get(&fname).cloned(), sym_opt) {
-                        (Some(ExternEntryKind::Adhoc), Some(c_sym)) => ExternEntryKind::Standard(c_sym),
-                        (Some(k), _) => k,
-                        (None, Some(c_sym)) => ExternEntryKind::Standard(c_sym),
-                        (None, None) => ExternEntryKind::Opaque,
-                    };
-                    world.c_externs.insert(
-                        fname,
-                        CExternSig {
-                            kind,
-                            params: ptys,
-                            ret: head.ret,
-                        },
-                    );
-                }
-            }
-        }
-    }
-
-    // Reconcile extern attrs that had empty entries (`IR/ToIR.lean:198-205`) and were omitted from IR.
-    for (fname, kind) in &all_extern_attrs {
-        if !world.c_externs.contains_key(fname) {
-            let (ptys, ret) = world
-                .decl_sigs
-                .get(fname)
-                .cloned()
-                .unwrap_or_else(|| (Vec::new(), Ty::Object));
-            world.c_externs.insert(
-                fname.clone(),
-                CExternSig {
-                    kind: kind.clone(),
-                    params: ptys,
-                    ret,
-                },
-            );
-        }
+    for (delta, _) in extract_world_deltas_from_images(images) {
+        let is_core = delta.module_name.is_in_namespace("Init")
+            || delta.module_name.is_in_namespace("Std")
+            || delta.module_name.is_in_namespace("Lean")
+            || delta.module_name.is_in_namespace("Lake");
+        known_modules.insert(delta.module_name.clone());
+        world.apply_delta(&delta, is_core);
     }
 
     // Pass 2: assemble complete per-module `ExeModuleInfo` records.
@@ -2318,22 +2810,28 @@ mod tests {
                 IrDeclSummary {
                     name: fn_add.clone(),
                     params: vec![Ty::Object, Ty::Object],
+                    orig_borrow: 0b11,
                     ret: Ty::Object,
                     first_ext_sym: None,
                 },
                 IrDeclSummary {
                     name: fn_null.clone(),
                     params: Vec::new(),
+                    orig_borrow: 0,
                     ret: Ty::U32,
                     first_ext_sym: None,
                 },
                 IrDeclSummary {
                     name: fn_ext.clone(),
                     params: vec![Ty::U64],
+                    orig_borrow: 0,
                     ret: Ty::U8,
                     first_ext_sym: Some("c_extern_fn".into()),
                 },
             ],
+            fn_excl: vec![(fn_add.clone(), FnExcl::FREE)],
+            closed_pap: vec![(fn_null.clone(), fn_add.clone())],
+            borrow_workers: Vec::new(),
         };
         let d2 = ModuleWorldDelta {
             module_name: m_lean.clone(),
@@ -2344,9 +2842,13 @@ mod tests {
             ir_decls: vec![IrDeclSummary {
                 name: fn_exp.clone(),
                 params: vec![Ty::Object],
+                orig_borrow: 0,
                 ret: Ty::Object,
                 first_ext_sym: None,
             }],
+            fn_excl: vec![(fn_exp.clone(), FnExcl::only_via_one(0, 2))],
+            closed_pap: Vec::new(),
+            borrow_workers: Vec::new(),
         };
 
         let mut ref_world = ExeWorld::default();
@@ -2397,9 +2899,13 @@ mod tests {
             ir_decls: vec![IrDeclSummary {
                 name: fn_add.clone(),
                 params: vec![Ty::U64],
+                orig_borrow: 0,
                 ret: Ty::U64,
                 first_ext_sym: None,
             }],
+            fn_excl: Vec::new(),
+            closed_pap: Vec::new(),
+            borrow_workers: Vec::new(),
         };
         flat_world.apply_delta(&ws_delta, false);
         assert!(!flat_world.is_stock_core_decl(&fn_add));

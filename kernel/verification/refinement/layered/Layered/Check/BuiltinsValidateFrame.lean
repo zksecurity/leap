@@ -2317,8 +2317,6 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     (hDeclValLt : ∀ n d val hints, W₁.decl n = some d → d.kind = .Definition val hints → val.val < N)
     (hDeclRhsLt : ∀ n d np ni nm nmin rules k ind rule, W₁.decl n = some d →
       d.kind = .Recursor np ni nm nmin rules k ind → rule ∈ rules.val → rule.rhs.val < N)
-    (hDeclResLt : ∀ n d np ni ctors rec refl nst all res idx, W₁.decl n = some d →
-      d.kind = .Inductive np ni ctors rec refl nst all res idx → res.val < L)
     (hAgreeDown : ∀ e σ σ', e.val < N → Agree W₁ e σ σ' →
       Agree ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }) e σ σ')
     (hPiAvoidsDown : ∀ P, InBaseVal N P → PiAvoids W₁ P →
@@ -2579,7 +2577,7 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     have p_d4 := ih4 hLoc p_d3.2
     exact ⟨.kCtor p_d1.1 p_d2.1 h3 h4 h5 h6 h7 p8.1 p_d3.1 p_d4.1
       (fun ht => (ih5 ht hLoc ⟨p_d4.2, p_d2.2⟩).1) (fun hf => (ih6 hf hLoc ⟨p_d2.2, p_d4.2⟩).1), p_d3.2⟩
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
+  | structEta h1 h2 _ _ _ h6 h7 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro hLoc hm
     have p_d1 := ih1 (localsInBase_rescope hLoc) hm
     have p_d2 := ih2 hLoc p_d1.2
@@ -2588,7 +2586,6 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     have p_d4 := ih4 hLoc ⟨p13.2, inBaseList_take _ p_d2.2.2⟩
     have p_d5 := ih5 hLoc ⟨hm, p_d4.2⟩
     exact ⟨.structEta h1 h2 p_d1.1 p_d2.1 p_d3.1 h6 h7
-      (h8.imp id fun ⟨lv, hlv, hpos⟩ => ⟨lv, by change lv₀ _ = _; rw [← hLvlDown (hDeclResLt _ _ _ _ _ _ _ _ _ _ _ h6 h7)]; exact hlv, hpos⟩)
       h9 h10 h11 h12 p13.1 p_d4.1 p_d5.1, p_d5.2⟩
   | etaNotProp _ ih => intro hLoc ⟨hty, _⟩; exact ⟨.etaNotProp (ih hLoc hty).1, trivial⟩
   | etaProofOnly _ _ ih1 ih2 =>
@@ -3275,7 +3272,7 @@ theorem derives_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.Environment}
     (fun hl => staticWorld_level_eq_of_lt hlw0 hxL hl)
     (fun hus h => by rw [← hW0Eq]; exact args_down hlw0 hxL hus h)
     (fun h hl => by rw [← hW0Eq]; exact levelUsesOnly_down hlw0 hxL h hl)
-    hDeclTyLt hDeclValLt hDeclRhsLt hDeclResLt
+    hDeclTyLt hDeclValLt hDeclRhsLt
     (fun e σ σ' he ⟨hs, hc⟩ => by
       rw [← hW0Eq]
       exact ⟨hs, fun i hna => hc i (fun ha => hna ((avoids_iff_of_lt hok0 hxN he).mpr ha))⟩)
@@ -3387,7 +3384,7 @@ theorem store_release_values_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.
   obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
   obtain ⟨hpost, _, _, _⟩ := store_default_spec hs1
-  have hpost' : StorePostInit { s1 with seed := s.seed, speculative := s.speculative, native := hm.1, signatures := hm1.1, generation := s.generation, verdict_known := s.verdict_known } := by
+  have hpost' : StorePostInit { s1 with seed := s.seed, speculative := s.speculative, proof_eta := s.proof_eta, native := hm.1, signatures := hm1.1, generation := s.generation, verdict_known := s.verdict_known } := by
     cases hpost with
     | mk hcl hemp hvals hspines hsa henvs hfv hlists hnats hsubsts hlocals hlids =>
       exact ⟨by cases hcl; constructor <;> assumption,

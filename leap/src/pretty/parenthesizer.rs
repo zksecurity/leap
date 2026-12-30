@@ -568,14 +568,14 @@ impl<'a, 'b, 'c> Parenthesizer<'a, 'b, 'c> {
         } else {
             k
         };
-        let (_, p) = match self.ps.cached_decl(self.src, decl) {
-            Some(r) => r,
+        let p = match self.ps.cached_decl(self.src, decl) {
+            Some(p) => p,
             None => {
                 if self.cats.is_empty() {
                     self.cats = self.ps.builtin.cats.keys().copied().collect();
                 }
                 let cats = self.cats.clone();
-                self.ps.parser_of_decl(self.src, &cats, decl).map_err(|e| Fail::Error(format!("no parenthesizer for kind {}: {e}", self.names().display(k))))?
+                self.ps.parser_of_decl(self.src, &cats, decl).map_err(|e| Fail::Error(format!("no parenthesizer for kind {}: {e}", self.names().display(k))))?.1
             }
         };
         self.run(p)

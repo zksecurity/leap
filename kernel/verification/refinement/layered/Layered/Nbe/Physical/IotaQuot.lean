@@ -3572,8 +3572,8 @@ theorem iota_stepP {W : World} {cl : PureClosures} {own : Option InputId} {cc : 
       KConstructorSpec W (fun a1 a2 a3 a4 =>
         atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.k_constructor.index) q (a1, a2, a3, a4)))
     (hStructEta : ∀ q, AllReplies (LegalReply cl own) q →
-      StructureEtaSpec W (fun a1 a2 a3 a4 =>
-        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.structure_eta.index) q (a1, a2, a3, a4)))
+      StructureEtaSpec W (fun a1 a2 a3 a4 a5 a6 =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.structure_eta.index) q (a1, a2, a3, a4, a5, a6)))
     (hWhnf : ∀ q, AllReplies (LegalReply cl own) q →
       WhnfSpec W (fun en v =>
         atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.whnf.index) q (en, v)))

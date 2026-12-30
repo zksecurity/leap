@@ -1338,6 +1338,16 @@ impl<'a> CacheInputs<'a> {
     fn inputs(&self, m: &str) -> Option<&'a str> {
         self.native_keys.get(m)?.inputs.as_deref()
     }
+
+    /// Module `k`'s key ([`super::driver::module_cache_key`]), and whether the cache has builds of it. The digest of a source that has not changed
+    /// since it was last read is the file-stamp store's, which spares a build of many cached modules reading all their sources.
+    fn module_key(&self, layout: &Layout, k: usize, canon_ws: &Path) -> (crate::artifact::Hash, bool) {
+        let settings = self.settings.get(&layout.names[k]).map_or("", |raw| raw.get());
+        let native_key = self.native_keys.get(&layout.names[k]).map(|n| n.key.as_str());
+        let key = self.cache.module_key_for_file(&layout.files[k], &self.base, &layout.names[k], settings, native_key, canon_ws)
+            .unwrap_or_else(|| super::driver::module_cache_key(layout, &self.base, k, settings, native_key));
+        (key, self.cache.has_module(&key))
+    }
 }
 
 pub(super) struct Zygote<'a> {
@@ -1834,23 +1844,18 @@ impl<'a> Zygote<'a> {
             (pre.module_keys, pre.unrecorded, Some(pre.hits), pre.baseline_overrides, pre.baseline_consistent, pre.canon_ws, pre.source_paths)
         } else {
             let to_key: Vec<usize> = (layout.deps..n).filter(|&k| cache.is_some() && selected[k]).collect();
-            let keys = super::par::map(&to_key, |&k| {
-                let c = cache.as_ref().expect("the user's cache");
-                let settings = c.settings.get(&layout.names[k]).map_or("", |raw| raw.get());
-                let native_key = c.native_keys.get(&layout.names[k]).map(|n| n.key.as_str());
-                let key = super::driver::module_cache_key(layout, &c.base, k, settings, native_key);
-                (key, c.cache.has_module(&key))
-            });
-            let (mut module_keys, mut unrecorded) = (vec![None; n], vec![false; n]);
-            for (&k, (key, recorded)) in to_key.iter().zip(keys) {
-                module_keys[k] = Some(key);
-                unrecorded[k] = !recorded;
-            }
             let canon_ws = if cache.is_some() {
                 super::user_cache::canonical_path(&std::env::current_dir().unwrap_or_default())
             } else {
                 std::path::PathBuf::new()
             };
+            let keys = super::par::map(&to_key, |&k| cache.as_ref().expect("the user's cache").module_key(layout, k, &canon_ws));
+            if let Some(c) = &cache { c.cache.flush_and_release_stamps(); }
+            let (mut module_keys, mut unrecorded) = (vec![None; n], vec![false; n]);
+            for (&k, (key, recorded)) in to_key.iter().zip(keys) {
+                module_keys[k] = Some(key);
+                unrecorded[k] = !recorded;
+            }
             (module_keys, unrecorded, None, vec![None; n], vec![false; n], canon_ws, vec![None; n])
         };
         let mut module_digests = vec![None; n];
@@ -6403,20 +6408,18 @@ pub(super) fn precompute_user_cache(
 ) -> PrecomputedUserCache {
     let n = layout.names.len();
     let to_key: Vec<usize> = (layout.deps..n).filter(|&k| selected[k]).collect();
-    let keys = super::par::map(&to_key, |&k| {
-        let settings = c.settings.get(&layout.names[k]).map_or("", |raw| raw.get());
-        let native_key = c.native_keys.get(&layout.names[k]).map(|n| n.key.as_str());
-        let key = super::driver::module_cache_key(layout, &c.base, k, settings, native_key);
-        (key, c.cache.has_module(&key))
-    });
+    let workspace = std::env::current_dir().unwrap_or_default();
+    let canon_ws = super::user_cache::canonical_path(&workspace);
+    if to_key.len() >= 8 && c.cache.has_index_entries() {
+        c.cache.preload_stamps(&canon_ws);
+    }
+    let keys = super::par::map(&to_key, |&k| c.module_key(layout, k, &canon_ws));
     let mut module_keys = vec![None; n];
     let mut unrecorded = vec![false; n];
     for (&k, (key, recorded)) in to_key.iter().zip(keys) {
         module_keys[k] = Some(key);
         unrecorded[k] = !recorded;
     }
-    let workspace = std::env::current_dir().unwrap_or_default();
-    let canon_ws = super::user_cache::canonical_path(&workspace);
     let raw_paths: Vec<&Path> = to_key.iter().map(|&k| layout.files[k].as_path()).collect();
     let resolved_paths = super::user_cache::canonicalize_sources(&raw_paths);
     let mut source_paths: Vec<Option<(std::path::PathBuf, std::path::PathBuf)>> = vec![None; n];
@@ -8162,7 +8165,8 @@ mod tests {
         };
         let hit = |artifact: Hash, from_iface: bool, self_d: SelfDigests| Some(Some(PrecomputedHit {
             entry: super::super::user_cache::Entry { artifact, messages: String::new(), reads: Vec::new(), missing_reads: Vec::new(), stock_files: Vec::new(),
-                path_dependent: false, has_external_abs: false, stand_in: None, no_interface: false, self_digests: Some(self_d) },
+                path_dependent: false, has_external_abs: false, stand_in: None,
+                sealed: None, no_interface: false, self_digests: Some(self_d) },
             from_iface, iface_key: None,
             digests: ModuleDigests { self_d, trans_d: TransDigests { pub_hash: [0; 32], meta_hash: [0; 32], all_hash: [0; 32], legacy_hash: [0; 32] } },
         }));
@@ -8334,6 +8338,7 @@ mod tests {
                     path_dependent: false,
                     has_external_abs: false,
                     stand_in: None,
+                    sealed: None,
                     no_interface: false,
                     self_digests: Some(self_d),
                 },
@@ -8528,6 +8533,7 @@ mod tests {
             path_dependent: false,
             has_external_abs: false,
             stand_in: None,
+            sealed: None,
             no_interface: false,
             self_digests: None,
         };

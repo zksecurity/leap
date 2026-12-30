@@ -3,8 +3,8 @@
 (POLICIES.md), as origin/main has them: the one main builds, and each older one whose branch release/old-branches.txt
 lists. It runs in a checkout of main as it is on origin.
 
-BUILD is a directory release/build.sh made: of one platform (linux-x86_64, which every Lean version has, or
-linux-aarch64), of its Lean version's one commit, which is on that version's line (main or lean-X.Y). The builds of Lean
+BUILD is a directory release/build.sh made: of one platform (linux-x86_64, which every Lean version has, linux-aarch64,
+or darwin-aarch64), of its Lean version's one commit, which is on that version's line (main or lean-X.Y). The builds of Lean
 X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is ready:
 
 1. Checked: this checkout's release scripts, lists and CHANGELOG are origin/main's; exactly the maintained Lean versions
@@ -30,6 +30,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import fcntl
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -47,7 +48,7 @@ import licenses
 
 REPO = "zksecurity/leap"
 HERE = Path(__file__).resolve().parent
-PLATFORMS = ("linux-x86_64", "linux-aarch64")
+PLATFORMS = ("linux-x86_64", "linux-aarch64", "darwin-aarch64")
 INPUTS = ("release", "CHANGELOG.md", "leap/lean-meta/lean-toolchain", "leap/lean-meta/lean-patches.tsv")  # what of the checkout a publication reads
 POLL = 60.0  # seconds between two looks at the lists' pull request
 
@@ -288,7 +289,11 @@ def lacking(release: Release, out: Path) -> list[str]:
     platforms = list(release.builds)  # linux-x86_64 first
     whole, listed = platforms, assets.pop("SHA256SUMS", None)
     if listed is not None:
-        known = {f"sha256:{hashlib.sha256(sums(release, out, ps).encode()).hexdigest()}": ps for ps in (platforms[:n] for n in range(1, len(platforms) + 1))}
+        subsets = (
+            [platforms[0], *(p for p, keep in zip(platforms[1:], mask, strict=True) if keep)]
+            for mask in itertools.product((False, True), repeat=len(platforms) - 1)
+        )
+        known = {f"sha256:{hashlib.sha256(sums(release, out, ps).encode()).hexdigest()}": ps for ps in subsets}
         if listed not in known:
             raise Refused(f"{release.tag} is published without this SHA256SUMS")
         whole = known[listed]

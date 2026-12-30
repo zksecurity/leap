@@ -43,3 +43,4 @@ a992bc6b7a365bba04851abacc78d764aa9b9b05922da1e7e8ae568f1185d4a4	linux-aarch64	l
 -> libgcc_s.so.1	linux-aarch64	lib/libgcc_s.so
 a8a1f52f29c686142b28d2d25654dfe5d2312a061da14e5361c1964261afa926	linux-aarch64	lib/libgcc_s.so.1
 7a32f40cb08cb1b00d71482acdc294f94cb6c4dc624592f9329a9fc4ac334cf0	linux-aarch64	lib/libgmp.a
+47fa73d0802763b2ffd902cad91e5e79ba666eb1263e6dc2740b9f4a3e67a535	darwin-aarch64	lib/libgmp.a

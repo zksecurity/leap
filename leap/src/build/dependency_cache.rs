@@ -743,7 +743,9 @@ fn download_from(server: &str, key: &Hash, cache: &Path, derived: Option<(&Depen
                     .filter(|_| entry["reads"].is_array() && entry["messages"].is_string())
                     .ok_or_else(|| format!("{url}: {name}: not an index entry"))?;
                 let to = index.join(crate::artifact::hex(&key));
-                std::fs::write(&to, serde_json::to_vec(entry).expect("an index entry")).map_err(|e| format!("{}: {e}", to.display()))?;
+                let mut entry = (*entry).clone();
+                super::user_cache::Facts::remove(&mut entry);
+                std::fs::write(&to, serde_json::to_vec(&entry).expect("an index entry")).map_err(|e| format!("{}: {e}", to.display()))?;
                 Ok((key, artifact))
             }).into_iter().collect::<Result<_, String>>()?;
         }
@@ -1706,7 +1708,12 @@ pub(super) mod tests {
         let key = [7; 32];
         let out = root.join("out");
         let (id, _) = write_pack(&from, std::slice::from_ref(&artifact), &out, 2).unwrap();
-        let index = [own, other].iter().map(|k| (crate::artifact::hex(k), entry(&hash))).collect();
+        let claiming = {
+            let mut entry = entry(&hash);
+            (entry["stand_in"], entry["facts"]) = (true.into(), "00".into());
+            entry
+        };
+        let index = [own, other].iter().map(|k| (crate::artifact::hex(k), claiming.clone())).collect();
         write_manifest(&key, &Manifest { packs: vec![id.clone()], index, derived: None }, &out).unwrap();
         // A manifest once written stays: another under its key is refused.
         assert!(write_manifest(&key, &Manifest::default(), &out).is_err());
@@ -1733,7 +1740,8 @@ pub(super) mod tests {
         }
         let taken = root.join("taken");
         assert!(matches!(admitted(&taken, "P", &[(own, "P"), (other, "P")]), Ok(Got::Unpacked { .. })));
-        assert!(taken.join("index").join(crate::artifact::hex(&other)).exists());
+        let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(taken.join("index").join(crate::artifact::hex(&other))).unwrap()).unwrap();
+        assert_eq!(kept, entry(&hash), "what a package says of its artifacts is not taken");
         let lettered = crate::artifact::hex(&[0xab; 32]);
         for (name, value) in [(lettered.to_uppercase(), entry(&hash)), ("k".to_string(), entry(&hash)), ("../../x".to_string(), entry(&hash)), (lettered, serde_json::json!({"artifact": "a"}))] {
             let out = root.join("out-bad");

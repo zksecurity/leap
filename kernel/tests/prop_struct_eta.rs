@@ -1,7 +1,5 @@
-//! The recursor of a proposition structure with proof fields does not reduce
-//! at a stuck major: the specification η-rescues a propositional major only
-//! for `And` (and by K at a fieldless one), and the reference kernel only at a
-//! structure whose sort is never zero.
+//! A structure in Prop with only proof fields permits large elimination. Its recursor
+//! reduces at a variable major by η-expansion, independently of the structure's name.
 use leap_kernel::{
     declaration::{Constructor, Declaration, Inductive, InductiveBlock, Safety, Signature},
     env::{Hints, Kind},
@@ -23,17 +21,21 @@ fn plain(name: Name, ty: Expr) -> Signature {
 }
 
 #[test]
-fn proof_structure_recursor_stays_stuck_at_a_variable_major() {
-    assert!(!accepts(false), "the recursor of a proof structure reduces at a variable major");
+fn proof_structure_recursor_reduces_at_a_variable_major() {
+    check_definition(false).unwrap();
 }
 
 /// The same definition at an opaque function of the major, which never reduces.
 #[test]
 fn opaque_function_of_the_major_stays_stuck() {
-    assert!(!accepts(true));
+    let error = check_definition(true).unwrap_err();
+    assert!(
+        matches!(error.exception(), leap_kernel::error::KernelException::DeclTypeMismatch { .. }),
+        "{error}"
+    );
 }
 
-fn accepts(stuck_control: bool) -> bool {
+fn check_definition(stuck_control: bool) -> Result<(), leap_kernel::error::Error> {
     let mut input = Input::new(NonZeroUsize::MIN);
     let zero = input.level(Univ::Zero);
     let one = input.level(Univ::Succ(zero));
@@ -118,6 +120,16 @@ fn accepts(stuck_control: bool) -> bool {
     } else {
         apps(&mut input, rec, &[b4, b3, motive, minor, b2])
     };
+    // Queries use ordinary conversion, even when a declaration can retry.
+    let mut under_binders = |mut body| {
+        for binder in [x_type, p_type, h_type, prop, prop] {
+            body = input.node(Node::Lam(binder, body));
+        }
+        body
+    };
+    let lhs = under_binders(reduced);
+    let rhs = under_binders(t0);
+    assert!(!input.is_def_eq_under(vec![], lhs, rhs, 5)?);
     let result = input.node(Node::App(b1, reduced));
     let ty = {
         let x = input.node(Node::Pi(x_type, result));
@@ -134,8 +146,11 @@ fn accepts(stuck_control: bool) -> bool {
         input.node(Node::Lam(prop, b))
     };
     let name = input.str_name(0, "k");
-    input
-        .declare(Declaration::Definition { signature: plain(name, ty), value, hints: Hints::Abbrev, safety: Safety::Safe })
-        .is_ok()
-        && input.flush().is_ok()
+    input.declare(Declaration::Definition {
+        signature: plain(name, ty),
+        value,
+        hints: Hints::Abbrev,
+        safety: Safety::Safe,
+    })?;
+    input.flush()
 }

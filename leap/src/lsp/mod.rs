@@ -18,20 +18,45 @@ pub mod worker;
 
 use std::fs::File;
 use std::io::{self, BufWriter};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 
-static LSP_CANCELLED: AtomicBool = AtomicBool::new(false);
-
-/// Set cooperative cancellation for an in-flight LSP worker elaboration.
-pub(crate) fn set_cancelled(cancelled: bool) {
-    LSP_CANCELLED.store(cancelled, Ordering::Release);
+/// Which passes of the worker over its document a newer version, or the end, has cancelled. A cancellation names the versions
+/// it is for, so one that comes late, when the next pass runs already, doesn't stop that.
+struct Cancellation {
+    /// The version whose pass runs, or ran last.
+    pass: AtomicI64,
+    /// Passes of versions before this one are cancelled.
+    before: AtomicI64,
 }
+
+impl Cancellation {
+    /// Before the first pass only the end cancels.
+    const fn new() -> Self {
+        Self { pass: AtomicI64::new(i64::MAX - 1), before: AtomicI64::new(i64::MIN) }
+    }
+
+    fn start_pass(&self, version: i64) { self.pass.store(version, Ordering::Release); }
+
+    fn cancel_before(&self, version: i64) { self.before.fetch_max(version, Ordering::Release); }
+
+    #[inline]
+    fn is_cancelled(&self) -> bool { self.before.load(Ordering::Relaxed) > self.pass.load(Ordering::Relaxed) }
+}
+
+static CANCELLATION: Cancellation = Cancellation::new();
+
+/// A pass over `version` begins.
+pub(crate) fn start_pass(version: i64) { CANCELLATION.start_pass(version) }
+
+/// Cancel the pass that runs if its version is before `version`, and those to come.
+pub(crate) fn cancel_before(version: i64) { CANCELLATION.cancel_before(version) }
+
+/// The worker ends: nothing it does is needed any more.
+pub(crate) fn cancel_all() { CANCELLATION.cancel_before(i64::MAX) }
 
 /// Fast check polled by `Meta::over_heartbeats()` to abort stale elaborations immediately.
 #[inline]
-pub(crate) fn is_cancelled() -> bool {
-    LSP_CANCELLED.load(Ordering::Relaxed)
-}
+pub(crate) fn is_cancelled() -> bool { CANCELLATION.is_cancelled() }
 
 /// Detach the JSON-RPC protocol stream from fd 1 (`stdout`) and redirect fd 1 -> fd 2 (`stderr`),
 /// setting `FD_CLOEXEC` on the protocol handle so neither stray stdout writes nor child processes
@@ -51,4 +76,32 @@ pub fn serve(args: &[String], lake_mode: bool) -> i32 {
 /// Entry point for `leap-elab lsp-worker` and `lean --worker`.
 pub fn worker(args: &[String]) -> i32 {
     worker::run(args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cancellation;
+
+    /// The reader can be held up between the edit it passes on and its cancellation. The pass over that edit goes on.
+    #[test]
+    fn a_late_cancellation_spares_the_pass_over_the_edit_it_came_with() {
+        let c = Cancellation::new();
+        assert!(!c.is_cancelled(), "before the first pass");
+        c.start_pass(1);
+        assert!(!c.is_cancelled());
+        c.cancel_before(2);
+        assert!(c.is_cancelled());
+        c.start_pass(3);
+        c.cancel_before(3);
+        c.cancel_before(2);
+        assert!(!c.is_cancelled(), "a cancellation of versions before 3 stopped 3");
+        c.cancel_before(4);
+        assert!(c.is_cancelled());
+        c.start_pass(4);
+        assert!(!c.is_cancelled());
+        c.cancel_before(i64::MAX);
+        assert!(c.is_cancelled());
+        c.start_pass(5);
+        assert!(c.is_cancelled(), "the worker's end is for every pass");
+    }
 }

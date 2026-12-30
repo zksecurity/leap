@@ -179,7 +179,7 @@ pub(super) struct Selection {
     added_at: BoundConstants,
     main_module: Option<ModuleId>,
     order: crate::shared::Shared<Vec<(ModuleId, bool)>>,
-    scope_log: Shared<Vec<super::LoggedScopeOp>>,
+    scope_log: super::ScopeLog,
     scope_seen: Shared<FxHashMap<usize, usize>>,
     initial: Shared<rustc_hash::FxHashSet<usize>>,
     replay_local: Shared<rustc_hash::FxHashSet<usize>>,
@@ -255,9 +255,23 @@ impl View {
     /// A realization starts its own record layer. Its caller supplies the
     /// declaration map of the environment being frozen, absent at import.
     fn for_context(exts: &Exts, declared: Option<State>) -> Self {
+        thread_local! {
+            static EMPTY_RECORD_LAYERS: Shared<super::RecordLayers> = Default::default();
+            static EMPTY_LAYERED_BASES: Shared<FxHashMap<usize, super::LayeredBase>> = Default::default();
+        }
+        let record_layers = if exts.record_layers.bound.is_empty() && exts.record_layers.selected.is_empty() && exts.record_layers.frame_selection.is_none() {
+            exts.record_layers.clone()
+        } else {
+            EMPTY_RECORD_LAYERS.with(Clone::clone)
+        };
+        let layered_bases = if exts.layered_bases.is_empty() {
+            exts.layered_bases.clone()
+        } else {
+            EMPTY_LAYERED_BASES.with(Clone::clone)
+        };
         Self {
             declared, forwarded_prefix: None, forwarded_exts: None,
-            record_layers: Default::default(), layered_bases: Default::default(),
+            record_layers, layered_bases,
             ..Self::capture(exts)
         }
     }
@@ -282,7 +296,7 @@ impl View {
         self.base.ptr_eq(&exts.base) && self.forwarded_exts == exts.forwarded_exts
             && self.dependency_layer == exts.dependency_layer && self.layers_ready == exts.layers_ready
             && self.main_module == exts.main_module && Shared::ptr_eq(&self.order, &exts.order) && self.scoped_dependency_layer == exts.scoped_dependency_layer
-            && self.scoped_entries_layer == exts.scoped_entries_layer && Shared::ptr_eq(&self.scope_log, &exts.scope_log)
+            && self.scoped_entries_layer == exts.scoped_entries_layer && super::ScopeLog::same(&self.scope_log, &exts.scope_log)
             && Shared::ptr_eq(&self.scope_seen, &exts.scope_seen) && Shared::ptr_eq(&self.initial, &exts.initial)
             && Shared::ptr_eq(&self.replay_local, &exts.replay_local) && self.record_module == exts.record_module
             && same(&self.visible, &exts.visible) && self.module_error == exts.module_error
@@ -299,7 +313,7 @@ impl View {
         self.declared == exts.realizations.declared && self.base.ptr_eq(&exts.base) && self.current_epoch == exts.current_epoch && self.frames_epoch == exts.frames_epoch && self.forwarded_prefix == exts.forwarded_prefix && self.forwarded_exts == exts.forwarded_exts && self.added_at.ptr_eq(&exts.added_at)
             && self.dependency_layer == exts.dependency_layer && self.layers_ready == exts.layers_ready
             && self.main_module == exts.main_module && Shared::ptr_eq(&self.order, &exts.order) && self.scoped_dependency_layer == exts.scoped_dependency_layer
-            && self.scoped_entries_layer == exts.scoped_entries_layer && Shared::ptr_eq(&self.scope_log, &exts.scope_log)
+            && self.scoped_entries_layer == exts.scoped_entries_layer && super::ScopeLog::same(&self.scope_log, &exts.scope_log)
             && Shared::ptr_eq(&self.scope_seen, &exts.scope_seen) && Shared::ptr_eq(&self.initial, &exts.initial)
             && Shared::ptr_eq(&self.replay_local, &exts.replay_local) && self.record_module == exts.record_module
             && same(&self.visible, &exts.visible) && self.module_error == exts.module_error
@@ -365,6 +379,11 @@ pub(in crate::elab::lean_meta) fn transient<C: Core, T: lean_rt::verified::Shape
 /// Make a borrowed value lasting, preserving immutable or persistent objects and copying shared mutable objects.
 pub(in crate::elab::lean_meta) fn owned<C: Core, T: lean_rt::verified::Shape + lean_rt::obj::Erasable>(rt: &mut Rt<H<C>>, value: Ref<'_, T>) -> R<Obj<T>> {
     owned_state(rt, value.erase())?.0.downcast::<T>().map_err(Trap)
+}
+
+/// Like [`owned`], diffing against an already-certified predecessor `previous` (or scalar `0` if none).
+pub(in crate::elab::lean_meta) fn owned_delta<C: Core, T: lean_rt::verified::Shape + lean_rt::obj::Erasable>(rt: &mut Rt<H<C>>, value: Ref<'_, T>, previous: Ref<'_>) -> R<Obj<T>> {
+    updated_state(rt, value.erase(), previous)?.0.downcast::<T>().map_err(Trap)
 }
 
 fn owned_state<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>) -> R<(Obj, bool)> {

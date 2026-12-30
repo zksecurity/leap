@@ -581,9 +581,9 @@ theorem step.Engine_structure_eta {W : World} {o : Option InputId} (x : In Engin
   have hpre : ∀ i x q w mid, cc i x q = ok (w, mid) → ∃ u, q = u ++ mid :=
     fun i x q w mid h => (hcc i x q w mid h).1
   refine ⟨member_prefix hpre _ _ run, fun hleg => ?_⟩
-  have hS : StructureEtaSpec W (fun a1 a2 a3 a4 => atCursor
+  have hS : StructureEtaSpec W (fun a1 a2 a3 a4 a5 a6 => atCursor
       (fun arg => (Engine.structure_eta.member arg).evalWith cc (Engine.structure_eta.member arg).entry) q
-      (show In Engine.structure_eta.index from (a1, a2, a3, a4))) :=
+      (show In Engine.structure_eta.index from (a1, a2, a3, a4, a5, a6))) :=
     Layered.Nbe.Physical.structure_eta_stepP
       hpre
       (fun q hq => of_post.Engine_checked_type (fun x w mid h => (hcc Engine.checked_type.index x q w mid h).2 hq))
@@ -595,8 +595,6 @@ theorem step.Engine_structure_eta {W : World} {o : Option InputId} (x : In Engin
       (fun q hq => of_post.Engine_apply_many (fun x w mid h => (hcc Engine.apply_many.index x q w mid h).2 hq))
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.view_nonrec_structure_src (by assumption) (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.decl_src (by assumption) (by assumption) hb)
-      (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.terms_positive_src (by assumption) (by assumption) hb)
-      (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.positive_instance_src (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.constant_src (by assumption) (by assumption) hb)
       q
       hleg

@@ -13,7 +13,6 @@
 //!   hard failure in the parent.
 
 use super::const_section::{ConstSection, RawConstKind};
-use super::module_data::ModuleData as LeapModuleData;
 use super::olean_safe::{ObjRef, OleanBufPool, SafeOlean, Val};
 use super::plan::Import as PlanImport;
 use crate::artifact::{Artifact, Hash, Section as ArtifactSection};
@@ -398,16 +397,111 @@ struct FastModHeader {
     visibility: FastModVis,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum JsonNameSeg {
+    Str(String),
+    Num(u64),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum JsonName {
+    Dotted(String),
+    Parts(Vec<JsonNameSeg>),
+}
+
+impl JsonName {
+    fn into_key(self) -> Vec<(bool, u64, String)> {
+        match self {
+            JsonName::Dotted(s) => s.split('.').map(|seg| (false, 0, seg.to_string())).collect(),
+            JsonName::Parts(parts) => parts
+                .into_iter()
+                .map(|p| match p {
+                    JsonNameSeg::Str(s) => (false, 0, s),
+                    JsonNameSeg::Num(n) => (true, n, String::new()),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+struct FastModVisFull {
+    #[serde(default)]
+    module: bool,
+    #[serde(default)]
+    axioms: Vec<JsonName>,
+    #[serde(default)]
+    absent: Vec<JsonName>,
+}
+
+#[derive(serde::Deserialize)]
+struct FastModVisWrap {
+    #[serde(default)]
+    visibility: FastModVisFull,
+}
+
+fn collect_oleap_unexposed_defs(
+    module: &str,
+    art: &Artifact,
+    consts: &[ModConst],
+    arena: &ModArena,
+) -> Result<Vec<u32>, String> {
+    let mut by_key: FxHashMap<Vec<(bool, u64, String)>, u32> = FxHashMap::default();
+    for c in consts {
+        if matches!(c.kind, ModKind::Def { partial: false, .. }) && !c.unsafe_ {
+            let mut key = Vec::new();
+            let mut cur = c.name;
+            while cur != 0 {
+                match &arena.names[cur as usize] {
+                    ModName::Str(pre, s) => {
+                        key.push((false, 0, s.to_string()));
+                        cur = *pre;
+                    }
+                    ModName::Num(pre, k) => {
+                        key.push((true, *k, String::new()));
+                        cur = *pre;
+                    }
+                    ModName::Anon => break,
+                }
+            }
+            key.reverse();
+            by_key.insert(key, c.name);
+        }
+    }
+    if by_key.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mod_bytes = art.section_lazy(ArtifactSection::Module).map_err(|e| format!("{module}: {e}"))?;
+    let md: FastModVisWrap =
+        serde_json::from_slice(mod_bytes).map_err(|e| format!("{module}: decode ModuleData: {e}"))?;
+    if !md.visibility.module {
+        return Ok(Vec::new());
+    }
+    let mut unexposed_defs = Vec::new();
+    let mut seen_unexp = FxHashSet::default();
+    for v in md.visibility.axioms.into_iter().chain(md.visibility.absent.into_iter()) {
+        let k = v.into_key();
+        if let Some(&nid) = by_key.get(&k)
+            && seen_unexp.insert(nid)
+        {
+            unexposed_defs.push(nid);
+        }
+    }
+    Ok(unexposed_defs)
+}
+
 fn read_module_meta(
     module: &str,
     source: &ChildModSource,
     all_parts: bool,
     scan_index: bool,
-    pool: &mut OleanBufPool,
+    olean_pool: &mut OleanBufPool,
 ) -> Result<(bool, Vec<PlanImport>, Option<Vec<ImportedConstEntry>>), String> {
     match source {
         ChildModSource::Olean(olean) => {
-            let olean_img = SafeOlean::open_lazy_parts(olean, all_parts || scan_index, &STOCK_TOOLCHAIN, pool)?;
+            let olean_img = SafeOlean::open_with_pool(olean, all_parts || scan_index, &STOCK_TOOLCHAIN, olean_pool)?;
             let n = olean_img.num_parts();
             let (mut is_module, imp0) =
                 olean_img.module_header(0).map_err(|e| format!("{module} part 0: {e}"))?;
@@ -474,10 +568,6 @@ fn decode_oleap_mod_direct(
     if !skip_thm_proofs && art.is_partial() {
         art = super::partial::whole_artifact(art).map_err(|e| format!("{module}: complete partial artifact: {e}"))?;
     }
-    let mod_bytes = art.section_lazy(ArtifactSection::Module).map_err(|e| format!("{module}: {e}"))?;
-    let md: LeapModuleData =
-        serde_json::from_slice(mod_bytes).map_err(|e| format!("{module}: decode ModuleData: {e}"))?;
-    let is_module = md.visibility.get("module").and_then(|v| v.as_bool()).unwrap_or(false);
 
     let sec = ConstSection::of_artifact(&art).map_err(|e| format!("{module}: {e}"))?;
     let num_names = sec.name_count();
@@ -733,73 +823,13 @@ fn decode_oleap_mod_direct(
         consts.push(ModConst { name, lparams, ty, kind, unsafe_: rec.unsafe_, used_consts: Vec::new() });
     }
 
-    let mut unexposed_defs = Vec::new();
-    if is_module {
-        let mut by_key: FxHashMap<Vec<(bool, u64, String)>, u32> = FxHashMap::default();
-        for c in &consts {
-            if matches!(c.kind, ModKind::Def { partial: false, .. }) && !c.unsafe_ {
-                let mut key = Vec::new();
-                let mut cur = c.name;
-                while cur != 0 {
-                    match &arena.names[cur as usize] {
-                        ModName::Str(pre, s) => {
-                            key.push((false, 0, s.to_string()));
-                            cur = *pre;
-                        }
-                        ModName::Num(pre, k) => {
-                            key.push((true, *k, String::new()));
-                            cur = *pre;
-                        }
-                        ModName::Anon => break,
-                    }
-                }
-                key.reverse();
-                by_key.insert(key, c.name);
-            }
-        }
-        if !by_key.is_empty() {
-            let mut seen_unexp = FxHashSet::default();
-            for vis_key in ["axioms", "absent"] {
-                if let Some(arr) = md.visibility.get(vis_key).and_then(|v| v.as_array()) {
-                    for v in arr {
-                        let parsed = parse_json_name_key(v);
-                        if let Some(k) = parsed
-                            && let Some(&nid) = by_key.get(&k)
-                            && seen_unexp.insert(nid)
-                        {
-                            unexposed_defs.push(nid);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let unexposed_defs = collect_oleap_unexposed_defs(module, &art, &consts, &arena)?;
 
     Ok(DecodedMod { consts, arena, unexposed_defs })
 }
 
-fn parse_json_name_key(v: &serde_json::Value) -> Option<Vec<(bool, u64, String)>> {
-    if let Some(s) = v.as_str() {
-        return Some(s.split('.').map(|seg| (false, 0, seg.to_string())).collect());
-    }
-    if let Some(arr) = v.as_array() {
-        let mut out = Vec::with_capacity(arr.len());
-        for seg in arr {
-            if let Some(s) = seg.as_str() {
-                out.push((false, 0, s.to_string()));
-            } else if let Some(n) = seg.as_u64() {
-                out.push((true, n, String::new()));
-            } else {
-                return None;
-            }
-        }
-        return Some(out);
-    }
-    None
-}
-
-struct ModOleanDecoder<'a, 'b> {
-    img: &'b SafeOlean<'b>,
+struct ModOleanDecoder<'a, 'b, 'o> {
+    img: &'b SafeOlean<'o>,
     arena: &'a mut ModArena,
     name_memo: FxHashMap<u64, u32>,
     level_memo: FxHashMap<u64, u32>,
@@ -807,8 +837,8 @@ struct ModOleanDecoder<'a, 'b> {
     skip_thm_proofs: bool,
 }
 
-impl<'a, 'b> ModOleanDecoder<'a, 'b> {
-    fn new(img: &'b SafeOlean<'b>, arena: &'a mut ModArena, skip_thm_proofs: bool) -> Self {
+impl<'a, 'b, 'o> ModOleanDecoder<'a, 'b, 'o> {
+    fn new(img: &'b SafeOlean<'o>, arena: &'a mut ModArena, skip_thm_proofs: bool) -> Self {
         Self {
             img,
             arena,
@@ -1333,12 +1363,12 @@ fn decode_module_child(
     module: &str,
     source: &ChildModSource,
     skip_thm_proofs: bool,
-    pool: &mut OleanBufPool,
+    olean_pool: &mut OleanBufPool,
 ) -> Result<DecodedMod, String> {
     match source {
         ChildModSource::Oleap { path, hash } => decode_oleap_mod_direct(module, path, hash, skip_thm_proofs),
         ChildModSource::Olean(olean) => {
-            let img = SafeOlean::open_lazy_parts(olean, true, &STOCK_TOOLCHAIN, pool)?;
+            let img = SafeOlean::open_with_pool(olean, true, &STOCK_TOOLCHAIN, olean_pool)?;
             let n = img.num_parts();
             let mut part_consts = Vec::with_capacity(n);
             let mut is_module = false;
@@ -1467,7 +1497,7 @@ fn child_discover_topo(
             let resolver_mx = &resolver_mx;
             let target_set = &target_set;
             s.spawn(move || {
-                let mut pool = OleanBufPool::default();
+                let mut olean_pool = OleanBufPool::default();
                 loop {
                 let task = {
                     let mut g = state.lock().unwrap();
@@ -1487,7 +1517,7 @@ fn child_discover_topo(
                     }
                 };
                 let (name, src, scan) = task;
-                let res = read_module_meta(&name, &src, all_parts, scan, &mut pool);
+                let res = read_module_meta(&name, &src, all_parts, scan, &mut olean_pool);
                 match res {
                     Ok((is_module, imports, pre_idx)) => {
                         // Identify newly discovered imports under `state`, resolve their paths under `resolver_mx`.
@@ -2371,7 +2401,7 @@ fn scan_olean_index_from_safe(
 fn scan_import_index_child(
     module: &str,
     src: &ChildModSource,
-    pool: &mut OleanBufPool,
+    olean_pool: &mut OleanBufPool,
 ) -> Result<Vec<ImportedConstEntry>, String> {
     match src {
         ChildModSource::Oleap { path, hash } => {
@@ -2379,7 +2409,7 @@ fn scan_import_index_child(
             scan_oleap_index_from_art(module, &art)
         }
         ChildModSource::Olean(olean) => {
-            let img = SafeOlean::open_lazy_parts(olean, true, &STOCK_TOOLCHAIN, pool)?;
+            let img = SafeOlean::open_with_pool(olean, true, &STOCK_TOOLCHAIN, olean_pool)?;
             scan_olean_index_from_safe(module, &img, img.num_parts() - 1)
         }
     }
@@ -2632,31 +2662,340 @@ impl<'a> OleapSubsetDecoder<'a> {
     }
 }
 
-fn decode_subset_child(
+enum CachedMod {
+    Oleap(Artifact),
+    Olean(SafeOlean<'static>),
+}
+
+const MAX_OPEN_MOD_CACHE: usize = 1024;
+/// Bound cached `.oleap` `Artifact` handles (each keeps an open `std::fs::File`) well below Linux's
+/// default soft `RLIMIT_NOFILE = 1024` so large `.oleap` runs never hit `EMFILE`.
+const MAX_CACHED_OLEAP_FDS: usize = 256;
+const MAX_CACHED_OLEAN_BYTES: usize = 128 << 20;
+
+#[derive(Default)]
+struct OpenModCache {
+    map: FxHashMap<u32, Arc<CachedMod>>,
+    oleap_count: usize,
+    olean_bytes: usize,
+}
+
+fn open_cached_mod(
+    m: u32,
+    module: &str,
+    src: &ChildModSource,
+    need_full_proof: bool,
+    cache: &Mutex<OpenModCache>,
+) -> Result<Arc<CachedMod>, String> {
+    {
+        let g = cache.lock().unwrap();
+        if let Some(entry) = g.map.get(&m) {
+            let needs_upgrade = matches!(entry.as_ref(), CachedMod::Oleap(art) if need_full_proof && art.is_partial());
+            if !needs_upgrade {
+                return Ok(Arc::clone(entry));
+            }
+        }
+    }
+    let (opened, is_oleap, add_bytes) = match src {
+        ChildModSource::Oleap { path, hash } => {
+            let mut art = open_regular_artifact(module, path, hash)?;
+            if need_full_proof && art.is_partial() {
+                art = super::partial::whole_artifact(art)
+                    .map_err(|e| format!("{module}: complete partial artifact: {e}"))?;
+            }
+            (Arc::new(CachedMod::Oleap(art)), true, 0usize)
+        }
+        ChildModSource::Olean(olean) => {
+            let img = SafeOlean::open_owned(olean, true, &STOCK_TOOLCHAIN)?;
+            let sz = img.byte_len();
+            (Arc::new(CachedMod::Olean(img)), false, sz)
+        }
+    };
+    let mut g = cache.lock().unwrap();
+    if g.map.contains_key(&m) {
+        g.map.insert(m, Arc::clone(&opened));
+    } else if g.map.len() < MAX_OPEN_MOD_CACHE {
+        if is_oleap {
+            if g.oleap_count < MAX_CACHED_OLEAP_FDS {
+                g.oleap_count += 1;
+                g.map.insert(m, Arc::clone(&opened));
+            }
+        } else if g.olean_bytes.saturating_add(add_bytes) <= MAX_CACHED_OLEAN_BYTES {
+            g.olean_bytes = g.olean_bytes.saturating_add(add_bytes);
+            g.map.insert(m, Arc::clone(&opened));
+        }
+    }
+    Ok(opened)
+}
+
+fn collect_oleap_refs_direct(
+    module: &str,
+    art: &Artifact,
+    wanted_cis: &[u32],
+    skip_thm_proofs: bool,
+    full_proof_cis: Option<&FxHashSet<u32>>,
+    out: &mut Vec<NameKey>,
+) -> Result<(), String> {
+    let sec = ConstSection::of_artifact(art).map_err(|e| format!("{module}: {e}"))?;
+    let need_any_full_proof =
+        !skip_thm_proofs || full_proof_cis.is_some_and(|set| wanted_cis.iter().any(|ci| set.contains(ci)));
+    let node_limit = if !need_any_full_proof { sec.non_proof_node_count() } else { sec.total_node_count() };
+    let mut name_ids: FxHashSet<u32> = FxHashSet::default();
+    let mut expr_seen: FxHashSet<u32> = FxHashSet::default();
+    let mut stack: Vec<u32> = Vec::with_capacity(256);
+
+    for &ci in wanted_cis {
+        let rec = sec.raw_const_record(ci as usize)?;
+        if rec.unsafe_ || matches!(rec.kind, RawConstKind::Def { partial: true, .. }) {
+            continue;
+        }
+        stack.push(rec.ty);
+        let skip_this_thm = skip_thm_proofs && !full_proof_cis.is_some_and(|s| s.contains(&ci));
+        match rec.kind {
+            RawConstKind::Def { value, .. } | RawConstKind::Opaque { value, .. } => stack.push(value),
+            RawConstKind::Thm { value, .. } => {
+                if !skip_this_thm {
+                    stack.push(value);
+                }
+            }
+            RawConstKind::Ctor { induct, .. } => {
+                name_ids.insert(induct);
+            }
+            RawConstKind::Rec { all, rules, .. } => {
+                for a in all {
+                    name_ids.insert(a);
+                }
+                for (ctor, _, rhs) in rules {
+                    name_ids.insert(ctor);
+                    stack.push(rhs);
+                }
+            }
+            RawConstKind::Axiom | RawConstKind::Quot(_) | RawConstKind::Induct { .. } => {}
+        }
+    }
+
+    while let Some(id) = stack.pop() {
+        if !expr_seen.insert(id) {
+            continue;
+        }
+        if (id as usize) >= node_limit {
+            return Err(format!("{module}: expr {id} out of range {node_limit}"));
+        }
+        match sec.raw_expr_node(id)? {
+            E::Const(n, _) => {
+                name_ids.insert(n.0);
+            }
+            E::App(f, a) | E::Lam(_, _, f, a) | E::Pi(_, _, f, a) => {
+                stack.push(f.0);
+                stack.push(a.0);
+            }
+            E::Let(_, t, v, b, _) => {
+                stack.push(t.0);
+                stack.push(v.0);
+                stack.push(b.0);
+            }
+            E::MData(_, inner) => stack.push(inner.0),
+            E::Proj(s, _, inner) => {
+                name_ids.insert(s.0);
+                stack.push(inner.0);
+            }
+            _ => {}
+        }
+    }
+
+    let mut ncache: FxHashMap<u32, NameKey> = FxHashMap::default();
+    for nid in name_ids {
+        if nid != 0 {
+            out.push(name_key_from_oleap(&sec, nid, &mut ncache)?);
+        }
+    }
+    Ok(())
+}
+
+fn collect_olean_refs_direct(
+    module: &str,
+    img: &SafeOlean<'_>,
+    wanted_cis: &[u32],
+    skip_thm_proofs: bool,
+    full_proof_cis: Option<&FxHashSet<u32>>,
+    out: &mut Vec<NameKey>,
+) -> Result<(), String> {
+    let last = img.num_parts() - 1;
+    let (_, last_cs) = img.module_constants(last).map_err(|e| format!("{module} part {last}: {e}"))?;
+    let last_len = img.array_len(last_cs)?;
+    let mut ncache: FxHashMap<u64, NameKey> = FxHashMap::default();
+    let mut seen_expr: FxHashSet<u64> = FxHashSet::default();
+    let mut expr_stack: Vec<Val> = Vec::with_capacity(256);
+    let mut push_name = |v: Val, ncache: &mut FxHashMap<u64, NameKey>, out: &mut Vec<NameKey>| -> Result<(), String> {
+        if !matches!(v, Val::Scalar(0)) {
+            out.push(name_key_from_safe_olean(img, v, ncache)?);
+        }
+        Ok(())
+    };
+
+    for &ci in wanted_cis {
+        if (ci as usize) >= last_len {
+            return Err(format!("{module}: const index {ci} out of range"));
+        }
+        let Val::Heap(info) = img.array_get(last_cs, ci as usize)? else {
+            return Err(format!("{module}: scalar ConstantInfo at {ci}"));
+        };
+        if info.tag > 7 || info.objs != 1 || info.cs_sz < 16 {
+            return Err(format!("{module}: invalid ConstantInfo at {ci}"));
+        }
+        let v = img.field_heap(info, 0, "ConstantInfo.val")?;
+        let cv = img.expect_ctor(img.field(v, 0)?, 0, 3, 32, "Lean.ConstantVal")?;
+        let ty = img.field(cv, 2)?;
+        let skip_this_thm = skip_thm_proofs && !full_proof_cis.is_some_and(|s| s.contains(&ci));
+        match info.tag {
+            0 => {
+                img.check_ctor(v, 0, 1, 17, "Lean.AxiomVal")?;
+                if img.scalar_u8(v, 0) == 0 {
+                    expr_stack.push(ty);
+                }
+            }
+            1 => {
+                img.check_ctor(v, 0, 4, 41, "Lean.DefinitionVal")?;
+                let s = img.scalar_u8(v, 0);
+                if s != 0 && s != 2 {
+                    expr_stack.push(ty);
+                    expr_stack.push(img.field(v, 1)?);
+                }
+            }
+            2 => {
+                img.check_ctor(v, 0, 3, 32, "Lean.TheoremVal")?;
+                expr_stack.push(ty);
+                if !skip_this_thm {
+                    expr_stack.push(img.field(v, 1)?);
+                }
+            }
+            3 => {
+                img.check_ctor(v, 0, 3, 33, "Lean.OpaqueVal")?;
+                if img.scalar_u8(v, 0) == 0 {
+                    expr_stack.push(ty);
+                    expr_stack.push(img.field(v, 1)?);
+                }
+            }
+            4 => {
+                img.check_ctor(v, 0, 1, 17, "Lean.QuotVal")?;
+                expr_stack.push(ty);
+            }
+            5 => {
+                img.check_ctor(v, 0, 6, 59, "Lean.InductiveVal")?;
+                if img.scalar_u8(v, 1) == 0 {
+                    expr_stack.push(ty);
+                }
+            }
+            6 => {
+                img.check_ctor(v, 0, 5, 49, "Lean.ConstructorVal")?;
+                if img.scalar_u8(v, 0) == 0 {
+                    expr_stack.push(ty);
+                    push_name(img.field(v, 1)?, &mut ncache, out)?;
+                }
+            }
+            7 => {
+                img.check_ctor(v, 0, 7, 66, "Lean.RecursorVal")?;
+                if img.scalar_u8(v, 1) == 0 {
+                    expr_stack.push(ty);
+                    img.for_each_list(img.field(v, 1)?, |a| push_name(a, &mut ncache, out))?;
+                    img.for_each_list(img.field(v, 6)?, |rval| {
+                        let r = img.expect_ctor(rval, 0, 3, 32, "Lean.RecursorRule")?;
+                        push_name(img.field(r, 0)?, &mut ncache, out)?;
+                        expr_stack.push(img.field(r, 2)?);
+                        Ok(())
+                    })?;
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    while let Some(ev) = expr_stack.pop() {
+        let Val::Heap(o) = ev else {
+            return Err(format!("{module}: scalar Expr in .olean"));
+        };
+        if !seen_expr.insert(o.addr) {
+            continue;
+        }
+        match o.tag {
+            4 => {
+                img.check_ctor(o, 4, 2, 32, "Lean.Expr.const")?;
+                push_name(img.field(o, 0)?, &mut ncache, out)?;
+            }
+            5 => {
+                img.check_ctor(o, 5, 2, 32, "Lean.Expr.app")?;
+                expr_stack.push(img.field(o, 0)?);
+                expr_stack.push(img.field(o, 1)?);
+            }
+            6 => {
+                img.check_ctor(o, 6, 3, 41, "Lean.Expr.lam")?;
+                expr_stack.push(img.field(o, 1)?);
+                expr_stack.push(img.field(o, 2)?);
+            }
+            7 => {
+                img.check_ctor(o, 7, 3, 41, "Lean.Expr.forallE")?;
+                expr_stack.push(img.field(o, 1)?);
+                expr_stack.push(img.field(o, 2)?);
+            }
+            8 => {
+                img.check_ctor(o, 8, 4, 49, "Lean.Expr.letE")?;
+                expr_stack.push(img.field(o, 1)?);
+                expr_stack.push(img.field(o, 2)?);
+                expr_stack.push(img.field(o, 3)?);
+            }
+            10 => {
+                img.check_ctor(o, 10, 2, 32, "Lean.Expr.mdata")?;
+                expr_stack.push(img.field(o, 1)?);
+            }
+            11 => {
+                img.check_ctor(o, 11, 3, 40, "Lean.Expr.proj")?;
+                push_name(img.field(o, 0)?, &mut ncache, out)?;
+                expr_stack.push(img.field(o, 2)?);
+            }
+            0 | 1 | 2 | 3 | 9 => {}
+            t => return Err(format!("{module}: unexpected Expr tag {t} in .olean")),
+        }
+    }
+    Ok(())
+}
+
+fn collect_refs_subset_child(
+    m: u32,
     module: &str,
     src: &ChildModSource,
     wanted_cis: &[u32],
     skip_thm_proofs: bool,
     full_proof_cis: Option<&FxHashSet<u32>>,
-    pool: &mut OleanBufPool,
+    cache: &Mutex<OpenModCache>,
+    out: &mut Vec<NameKey>,
+) -> Result<(), String> {
+    if wanted_cis.is_empty() {
+        return Ok(());
+    }
+    let need_any_full_proof =
+        !skip_thm_proofs || full_proof_cis.is_some_and(|set| wanted_cis.iter().any(|ci| set.contains(ci)));
+    let opened = open_cached_mod(m, module, src, need_any_full_proof, cache)?;
+    match opened.as_ref() {
+        CachedMod::Oleap(art) => collect_oleap_refs_direct(module, art, wanted_cis, skip_thm_proofs, full_proof_cis, out),
+        CachedMod::Olean(img) => collect_olean_refs_direct(module, img, wanted_cis, skip_thm_proofs, full_proof_cis, out),
+    }
+}
+
+fn decode_subset_child_from_opened(
+    module: &str,
+    opened: &CachedMod,
+    wanted_cis: &[u32],
+    skip_thm_proofs: bool,
+    full_proof_cis: Option<&FxHashSet<u32>>,
 ) -> Result<DecodedMod, String> {
     if wanted_cis.is_empty() {
         return Ok(DecodedMod { consts: Vec::new(), arena: ModArena::new(), unexposed_defs: Vec::new() });
     }
     let need_any_full_proof =
         !skip_thm_proofs || full_proof_cis.is_some_and(|set| wanted_cis.iter().any(|ci| set.contains(ci)));
-    match src {
-        ChildModSource::Oleap { path, hash } => {
-            let mut art = open_regular_artifact(module, path, hash)?;
-            if need_any_full_proof && art.is_partial() {
-                art = super::partial::whole_artifact(art)
-                    .map_err(|e| format!("{module}: complete partial artifact: {e}"))?;
-            }
-            let mod_bytes = art.section_lazy(ArtifactSection::Module).map_err(|e| format!("{module}: {e}"))?;
-            let md: LeapModuleData =
-                serde_json::from_slice(mod_bytes).map_err(|e| format!("{module}: decode ModuleData: {e}"))?;
-            let is_module = md.visibility.get("module").and_then(|v| v.as_bool()).unwrap_or(false);
-            let sec = ConstSection::of_artifact(&art).map_err(|e| format!("{module}: {e}"))?;
+    match opened {
+        CachedMod::Oleap(art) => {
+            let sec = ConstSection::of_artifact(art).map_err(|e| format!("{module}: {e}"))?;
             let mut dec = OleapSubsetDecoder::new(module, &sec, !need_any_full_proof);
             let mut consts = Vec::with_capacity(wanted_cis.len());
             for &ci in wanted_cis {
@@ -2744,50 +3083,10 @@ fn decode_subset_child(
                 consts.push(ModConst { name, lparams, ty, kind, unsafe_: rec.unsafe_, used_consts: Vec::new() });
             }
             let arena = dec.arena;
-            let mut unexposed_defs = Vec::new();
-            if is_module {
-                let mut by_key: FxHashMap<Vec<(bool, u64, String)>, u32> = FxHashMap::default();
-                for c in &consts {
-                    if matches!(c.kind, ModKind::Def { partial: false, .. }) && !c.unsafe_ {
-                        let mut key = Vec::new();
-                        let mut cur = c.name;
-                        while cur != 0 {
-                            match &arena.names[cur as usize] {
-                                ModName::Str(pre, s) => {
-                                    key.push((false, 0, s.to_string()));
-                                    cur = *pre;
-                                }
-                                ModName::Num(pre, k) => {
-                                    key.push((true, *k, String::new()));
-                                    cur = *pre;
-                                }
-                                ModName::Anon => break,
-                            }
-                        }
-                        key.reverse();
-                        by_key.insert(key, c.name);
-                    }
-                }
-                if !by_key.is_empty() {
-                    let mut seen_unexp = FxHashSet::default();
-                    for vis_key in ["axioms", "absent"] {
-                        if let Some(arr) = md.visibility.get(vis_key).and_then(|v| v.as_array()) {
-                            for v in arr {
-                                if let Some(k) = parse_json_name_key(v)
-                                    && let Some(&nid) = by_key.get(&k)
-                                    && seen_unexp.insert(nid)
-                                {
-                                    unexposed_defs.push(nid);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            let unexposed_defs = collect_oleap_unexposed_defs(module, art, &consts, &arena)?;
             Ok(DecodedMod { consts, arena, unexposed_defs })
         }
-        ChildModSource::Olean(olean) => {
-            let img = SafeOlean::open_lazy_parts(olean, true, &STOCK_TOOLCHAIN, pool)?;
+        CachedMod::Olean(img) => {
             let n = img.num_parts();
             let mut part_consts = Vec::with_capacity(n);
             let mut is_module = false;
@@ -2871,6 +3170,29 @@ fn decode_subset_child(
             Ok(DecodedMod { consts: private_consts, arena, unexposed_defs })
         }
     }
+}
+
+fn decode_subset_child(
+    module: &str,
+    src: &ChildModSource,
+    wanted_cis: &[u32],
+    skip_thm_proofs: bool,
+    full_proof_cis: Option<&FxHashSet<u32>>,
+) -> Result<DecodedMod, String> {
+    let need_any_full_proof =
+        !skip_thm_proofs || full_proof_cis.is_some_and(|set| wanted_cis.iter().any(|ci| set.contains(ci)));
+    let opened = match src {
+        ChildModSource::Oleap { path, hash } => {
+            let mut art = open_regular_artifact(module, path, hash)?;
+            if need_any_full_proof && art.is_partial() {
+                art = super::partial::whole_artifact(art)
+                    .map_err(|e| format!("{module}: complete partial artifact: {e}"))?;
+            }
+            CachedMod::Oleap(art)
+        }
+        ChildModSource::Olean(olean) => CachedMod::Olean(SafeOlean::open_owned(olean, true, &STOCK_TOOLCHAIN)?),
+    };
+    decode_subset_child_from_opened(module, &opened, wanted_cis, skip_thm_proofs, full_proof_cis)
 }
 
 fn collect_mod_refs(dm: &DecodedMod, include_own_names: bool, out: &mut Vec<NameKey>) {
@@ -2980,7 +3302,7 @@ fn run_decode_child_cone<W: Write>(
                 let import_entries = &import_entries;
                 let first_err = &first_err;
                 s.spawn(move || {
-                    let mut pool = OleanBufPool::default();
+                    let mut olean_pool = OleanBufPool::default();
                     loop {
                     if first_err.lock().unwrap().is_some() {
                         break;
@@ -2992,7 +3314,7 @@ fn run_decode_child_cone<W: Write>(
                     if t < target_indices.len() {
                         let i = target_indices[t];
                         let node = &topo[i];
-                        match decode_module_child(&node.name, &node.source, false, &mut pool) {
+                        match decode_module_child(&node.name, &node.source, false, &mut olean_pool) {
                             Ok(dm) => {
                                 decoded_targets.lock().unwrap().insert(i, dm);
                             }
@@ -3007,7 +3329,7 @@ fn run_decode_child_cone<W: Write>(
                     } else {
                         let i = import_indices[t - target_indices.len()];
                         let node = &topo[i];
-                        match scan_import_index_child(&node.name, &node.source, &mut pool) {
+                        match scan_import_index_child(&node.name, &node.source, &mut olean_pool) {
                             Ok(entries) => {
                                 import_entries.lock().unwrap().push((i, entries));
                             }
@@ -3089,7 +3411,9 @@ fn run_decode_child_cone<W: Write>(
         }
     }
 
-    // Step 4: iterative BFS cone expansion (batched per round, parallel across touched modules).
+    // Step 4: iterative BFS cone expansion (batched per round, parallel across touched modules),
+    // caching opened handles across rounds and into Step 5 so active modules are opened once.
+    let open_cache: Mutex<OpenModCache> = Mutex::new(OpenModCache::default());
     let mut all_wanted: FxHashMap<u32, FxHashSet<u32>> = FxHashMap::default();
     while !worklist.is_empty() {
         let mut round_new: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
@@ -3118,19 +3442,19 @@ fn run_decode_child_cone<W: Write>(
         let new_refs: Mutex<Vec<NameKey>> = Mutex::new(Vec::new());
         let batch_err: Mutex<Option<String>> = Mutex::new(None);
         if batch.len() < 4 || workers <= 1 {
-            let mut pool = OleanBufPool::default();
             for (m, cis) in batch {
                 let node = &topo[m as usize];
-                let dm = decode_subset_child(
+                tmp_refs.clear();
+                collect_refs_subset_child(
+                    m,
                     &node.name,
                     &node.source,
                     &cis,
                     skip_import_proofs,
                     dup_thm_cis_by_mod.get(&m),
-                    &mut pool,
+                    &open_cache,
+                    &mut tmp_refs,
                 )?;
-                tmp_refs.clear();
-                collect_mod_refs(&dm, false, &mut tmp_refs);
                 for k in tmp_refs.drain(..) {
                     push_key(k, &mut seen_keys, &mut worklist);
                 }
@@ -3139,6 +3463,7 @@ fn run_decode_child_cone<W: Write>(
             let bnext = AtomicUsize::new(0);
             let b_workers = workers.min(batch.len());
             let dup_ref = &dup_thm_cis_by_mod;
+            let open_cache_ref = &open_cache;
             std::thread::scope(|s| {
                 for _ in 0..b_workers {
                     let bnext = &bnext;
@@ -3147,7 +3472,6 @@ fn run_decode_child_cone<W: Write>(
                     let batch_err = &batch_err;
                     s.spawn(move || {
                         let mut local_refs = Vec::new();
-                        let mut pool = OleanBufPool::default();
                         loop {
                             if batch_err.lock().unwrap().is_some() {
                                 break;
@@ -3158,22 +3482,21 @@ fn run_decode_child_cone<W: Write>(
                             }
                             let (m, ref cis) = batch[idx];
                             let node = &topo[m as usize];
-                            match decode_subset_child(
+                            if let Err(e) = collect_refs_subset_child(
+                                m,
                                 &node.name,
                                 &node.source,
                                 cis,
                                 skip_import_proofs,
                                 dup_ref.get(&m),
-                                &mut pool,
+                                open_cache_ref,
+                                &mut local_refs,
                             ) {
-                                Ok(dm) => collect_mod_refs(&dm, false, &mut local_refs),
-                                Err(e) => {
-                                    let mut g = batch_err.lock().unwrap();
-                                    if g.is_none() {
-                                        *g = Some(e);
-                                    }
-                                    break;
+                                let mut g = batch_err.lock().unwrap();
+                                if g.is_none() {
+                                    *g = Some(e);
                                 }
+                                break;
                             }
                         }
                         if !local_refs.is_empty() {
@@ -3191,7 +3514,8 @@ fn run_decode_child_cone<W: Write>(
         }
     }
 
-    // Step 5: decode final subsets for touched import modules in parallel, then stream 0..n in topological order.
+    // Step 5: decode final subsets for touched import modules in parallel (reusing cached handles),
+    // then drop the handle cache and stream 0..n in topological order.
     let mut touched_imports: Vec<(u32, Vec<u32>)> = all_wanted
         .into_iter()
         .map(|(m, set)| {
@@ -3206,23 +3530,19 @@ fn run_decode_child_cone<W: Write>(
     let dec_err: Mutex<Option<String>> = Mutex::new(None);
     if touched_imports.len() < 4 || workers <= 1 {
         let mut map = decoded_imports.lock().unwrap();
-        let mut pool = OleanBufPool::default();
         for (m, cis) in &touched_imports {
             let node = &topo[*m as usize];
-            let dm = decode_subset_child(
-                &node.name,
-                &node.source,
-                cis,
-                skip_import_proofs,
-                dup_thm_cis_by_mod.get(m),
-                &mut pool,
-            )?;
+            let dup = dup_thm_cis_by_mod.get(m);
+            let need_full = !skip_import_proofs || dup.is_some_and(|set| cis.iter().any(|ci| set.contains(ci)));
+            let opened = open_cached_mod(*m, &node.name, &node.source, need_full, &open_cache)?;
+            let dm = decode_subset_child_from_opened(&node.name, &opened, cis, skip_import_proofs, dup)?;
             map.insert(*m, dm);
         }
     } else {
         let inext = AtomicUsize::new(0);
         let i_workers = workers.min(touched_imports.len());
         let dup_ref = &dup_thm_cis_by_mod;
+        let open_cache_ref = &open_cache;
         std::thread::scope(|s| {
             for _ in 0..i_workers {
                 let inext = &inext;
@@ -3230,7 +3550,6 @@ fn run_decode_child_cone<W: Write>(
                 let decoded_imports = &decoded_imports;
                 let dec_err = &dec_err;
                 s.spawn(move || {
-                    let mut pool = OleanBufPool::default();
                     loop {
                     if dec_err.lock().unwrap().is_some() {
                         break;
@@ -3241,14 +3560,12 @@ fn run_decode_child_cone<W: Write>(
                     }
                     let (m, ref cis) = touched[idx];
                     let node = &topo[m as usize];
-                    match decode_subset_child(
-                        &node.name,
-                        &node.source,
-                        cis,
-                        skip_import_proofs,
-                        dup_ref.get(&m),
-                        &mut pool,
-                    ) {
+                    let dup = dup_ref.get(&m);
+                    let need_full =
+                        !skip_import_proofs || dup.is_some_and(|set| cis.iter().any(|ci| set.contains(ci)));
+                    let res = open_cached_mod(m, &node.name, &node.source, need_full, open_cache_ref)
+                        .and_then(|opened| decode_subset_child_from_opened(&node.name, &opened, cis, skip_import_proofs, dup));
+                    match res {
                         Ok(dm) => {
                             decoded_imports.lock().unwrap().insert(m, dm);
                         }
@@ -3268,6 +3585,7 @@ fn run_decode_child_cone<W: Write>(
             return Err(e);
         }
     }
+    drop(open_cache);
     let mut decoded_imports = decoded_imports.into_inner().unwrap();
 
     let empty_dm = DecodedMod { consts: Vec::new(), arena: ModArena::new(), unexposed_defs: Vec::new() };
@@ -3308,10 +3626,10 @@ fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) ->
     if skip_import_proofs && n_imports > 0 {
         run_decode_child_cone(writer, &mut topo, true, n_threads)?;
     } else if n <= 2 {
-        let mut pool = OleanBufPool::default();
+        let mut olean_pool = OleanBufPool::default();
         for (i, node) in topo.iter().enumerate() {
             let skip_proofs = skip_import_proofs && !node.is_target;
-            let dm = decode_module_child(&node.name, &node.source, skip_proofs, &mut pool)?;
+            let dm = decode_module_child(&node.name, &node.source, skip_proofs, &mut olean_pool)?;
             writer.write_module(i as u32, &dm).map_err(|e| format!("child pipe write: {e}"))?;
         }
     } else {
@@ -3330,7 +3648,7 @@ fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) ->
                 let cancelled = &cancelled;
                 let topo_ref = &topo;
                 s.spawn(move || {
-                    let mut pool = OleanBufPool::default();
+                    let mut olean_pool = OleanBufPool::default();
                     loop {
                     if cancelled.load(Ordering::Relaxed) {
                         break;
@@ -3349,7 +3667,7 @@ fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) ->
                     }
                     let node = &topo_ref[i];
                     let skip_proofs = skip_import_proofs && !node.is_target;
-                    let res = decode_module_child(&node.name, &node.source, skip_proofs, &mut pool);
+                    let res = decode_module_child(&node.name, &node.source, skip_proofs, &mut olean_pool);
                     if tx.send((i, res)).is_err() {
                         break;
                     }
@@ -4641,6 +4959,9 @@ impl FlatOwners {
     fn visible_in(&self, kn: kt::Name, trans: &ModBitSet) -> bool {
         self.owners.get(&kn).is_some_and(|list| list.iter().any(|(m, _)| trans.contains(*m)))
     }
+    fn first_visible_owner(&self, kn: kt::Name, trans: &ModBitSet) -> Option<u32> {
+        self.owners.get(&kn)?.iter().find(|(m, _)| trans.contains(*m)).map(|(m, _)| *m)
+    }
     fn all_visible_match_thm(&self, kn: kt::Name, trans: &ModBitSet, k_all: &[kt::Name]) -> bool {
         let Some(list) = self.owners.get(&kn) else {
             return false;
@@ -4679,9 +5000,32 @@ struct ParentTimings {
 
 const FALLBACK_SENTINEL: &str = "__LEANCHECKER_FALLBACK_VIEWS__";
 
+fn conflict_err(
+    input: &Input,
+    owners: &FlatOwners,
+    trans_imports: Option<&ModBitSet>,
+    mod_headers: &[PipeHeaderMod],
+    mod_idx: u32,
+    kn: kt::Name,
+) -> String {
+    let decl = input.name_text(kn);
+    let cur_mod = mod_headers.get(mod_idx as usize).map_or("<unknown>", |m| m.name.as_str());
+    if let Some(prev_idx) = trans_imports.and_then(|t| owners.first_visible_owner(kn, t))
+        && let Some(prev_mod) = mod_headers.get(prev_idx as usize)
+    {
+        format!(
+            "environment already contains '{decl}' (already declared in module '{}', redeclared in module '{cur_mod}')",
+            prev_mod.name
+        )
+    } else {
+        format!("environment already contains '{decl}' (in module '{cur_mod}')")
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn feed_module_flat(
     mod_idx: u32,
+    mod_headers: &[PipeHeaderMod],
     pm: &PipeMod,
     k_names: &[kt::Name],
     k_levels: &[kt::Level],
@@ -4723,6 +5067,8 @@ fn feed_module_flat(
     fn replay_one(
         kn: kt::Name,
         ci: usize,
+        mod_idx: u32,
+        mod_headers: &[PipeHeaderMod],
         consts: &[ModConst],
         tr: &mut PipeTranslator<'_>,
         input: &mut Input,
@@ -4734,6 +5080,7 @@ fn feed_module_flat(
         quot_declared: &mut bool,
         eq_name: kt::Name,
         is_fresh: bool,
+        in_view: bool,
         emit_timing: bool,
         timings: &mut ParentTimings,
     ) -> Result<(), String> {
@@ -4750,6 +5097,8 @@ fn feed_module_flat(
                     replay_one(
                         dep_kn,
                         dep_ci as usize,
+                        mod_idx,
+                        mod_headers,
                         consts,
                         tr,
                         input,
@@ -4761,6 +5110,7 @@ fn feed_module_flat(
                         quot_declared,
                         eq_name,
                         is_fresh,
+                        in_view,
                         emit_timing,
                         timings,
                     )?;
@@ -4783,10 +5133,10 @@ fn feed_module_flat(
         let res: Result<(), String> = (|| match &c.kind {
             ModKind::Axiom => {
                 if already_declared {
-                    if is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(kn, t)) {
+                    if !in_view && (is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(kn, t))) {
                         return Err(FALLBACK_SENTINEL.into());
                     }
-                    return Err(format!("environment already contains '{}'", input.name_text(kn)));
+                    return Err(conflict_err(input, owners, trans_imports, mod_headers, mod_idx, kn));
                 }
                 let t0 = emit_timing.then(Instant::now);
                 let sig = tr.make_sig(input, c);
@@ -4802,10 +5152,10 @@ fn feed_module_flat(
             }
             ModKind::Def { value, hints, .. } => {
                 if already_declared {
-                    if is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(kn, t)) {
+                    if !in_view && (is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(kn, t))) {
                         return Err(FALLBACK_SENTINEL.into());
                     }
-                    return Err(format!("environment already contains '{}'", input.name_text(kn)));
+                    return Err(conflict_err(input, owners, trans_imports, mod_headers, mod_idx, kn));
                 }
                 let t0 = emit_timing.then(Instant::now);
                 let sig = tr.make_sig(input, c);
@@ -4857,10 +5207,10 @@ fn feed_module_flat(
                     {
                         return Ok(());
                     }
-                    if !visible_clash {
+                    if !in_view && !visible_clash {
                         return Err(FALLBACK_SENTINEL.into());
                     }
-                    return Err(format!("environment already contains '{}'", input.name_text(kn)));
+                    return Err(conflict_err(input, owners, trans_imports, mod_headers, mod_idx, kn));
                 }
                 // Imported theorem in default mode: declare its statement as an Axiom so its type is checked
                 // without decoding or checking its proof term.
@@ -4913,10 +5263,10 @@ fn feed_module_flat(
                         });
                         return Ok(());
                     }
-                    if is_fresh || !visible_clash {
+                    if !in_view && (is_fresh || !visible_clash) {
                         return Err(FALLBACK_SENTINEL.into());
                     }
-                    return Err(format!("environment already contains '{}'", input.name_text(kn)));
+                    return Err(conflict_err(input, owners, trans_imports, mod_headers, mod_idx, kn));
                 }
                 let t0 = emit_timing.then(Instant::now);
                 let sig = tr.make_sig(input, c);
@@ -4933,10 +5283,10 @@ fn feed_module_flat(
             }
             ModKind::Opaque { value, .. } => {
                 if already_declared {
-                    if is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(kn, t)) {
+                    if !in_view && (is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(kn, t))) {
                         return Err(FALLBACK_SENTINEL.into());
                     }
-                    return Err(format!("environment already contains '{}'", input.name_text(kn)));
+                    return Err(conflict_err(input, owners, trans_imports, mod_headers, mod_idx, kn));
                 }
                 let t0 = emit_timing.then(Instant::now);
                 let sig = tr.make_sig(input, c);
@@ -4961,10 +5311,10 @@ fn feed_module_flat(
                 for &an in all {
                     let akn = tr.name(an);
                     if input.declared(akn) {
-                        if is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(akn, t)) {
+                        if !in_view && (is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(akn, t))) {
                             return Err(FALLBACK_SENTINEL.into());
                         }
-                        return Err(format!("environment already contains '{}'", input.name_text(akn)));
+                        return Err(conflict_err(input, owners, trans_imports, mod_headers, mod_idx, akn));
                     }
                     let &ti = by_kname
                         .get(&akn)
@@ -4996,6 +5346,8 @@ fn feed_module_flat(
                                 replay_one(
                                     dep_kn,
                                     dep_ci as usize,
+                                    mod_idx,
+                                    mod_headers,
                                     consts,
                                     tr,
                                     input,
@@ -5007,6 +5359,7 @@ fn feed_module_flat(
                                     quot_declared,
                                     eq_name,
                                     is_fresh,
+                                    in_view,
                                     emit_timing,
                                     timings,
                                 )?;
@@ -5025,6 +5378,8 @@ fn feed_module_flat(
                                     replay_one(
                                         dep_kn,
                                         dep_ci as usize,
+                                        mod_idx,
+                                        mod_headers,
                                         consts,
                                         tr,
                                         input,
@@ -5036,6 +5391,7 @@ fn feed_module_flat(
                                         quot_declared,
                                         eq_name,
                                         is_fresh,
+                                        in_view,
                                         emit_timing,
                                         timings,
                                     )?;
@@ -5163,6 +5519,8 @@ fn feed_module_flat(
                     replay_one(
                         eq_name,
                         eq_ci as usize,
+                        mod_idx,
+                        mod_headers,
                         consts,
                         tr,
                         input,
@@ -5174,6 +5532,7 @@ fn feed_module_flat(
                         quot_declared,
                         eq_name,
                         is_fresh,
+                        in_view,
                         emit_timing,
                         timings,
                     )?;
@@ -5201,6 +5560,8 @@ fn feed_module_flat(
             replay_one(
                 prelude_kn,
                 ci as usize,
+                mod_idx,
+                mod_headers,
                 &pm.consts,
                 &mut tr,
                 input,
@@ -5212,6 +5573,7 @@ fn feed_module_flat(
                 quot_declared,
                 eq_name,
                 is_fresh,
+                in_view,
                 emit_timing,
                 timings,
             )?;
@@ -5224,6 +5586,8 @@ fn feed_module_flat(
             replay_one(
                 kn,
                 ci as usize,
+                mod_idx,
+                mod_headers,
                 &pm.consts,
                 &mut tr,
                 input,
@@ -5235,6 +5599,7 @@ fn feed_module_flat(
                 quot_declared,
                 eq_name,
                 is_fresh,
+                in_view,
                 emit_timing,
                 timings,
             )?;
@@ -5302,15 +5667,17 @@ fn kill_child(mut child: std::process::Child) {
 }
 
 /// Isolated per-module view path (used when an `is_module` target hides unexposed import definitions or
-/// when a non-theorem sibling collision occurs). Skips empty non-cone import modules so large Mathlib
-/// closures only open/commit the small active cone, passing each active module's minimal direct active
-/// import frontier to `begin_module_artifact` so kernel views match Lean's exact import closure.
+/// when a non-theorem sibling collision occurs, including multi-target `--fresh` and `leap check`).
+/// Skips empty non-cone import modules so large Mathlib closures only open/commit the small active cone,
+/// passing each active module's minimal direct active import frontier to `begin_module_artifact` so
+/// kernel views match Lean's exact import closure.
 fn replay_views_isolated(
     req: &DecodeRequest,
     verbose: bool,
     silent: bool,
     k_threads: std::num::NonZeroUsize,
-) -> Result<bool, String> {
+    allowed_axioms_opt: Option<&[&str]>,
+) -> Result<AxiomCheckResult, String> {
     let t_total = Instant::now();
     let emit_timing = std::env::var_os("LEAP_CHECKER_TIMING").is_some();
     let (child, mut reader) = spawn_decoder_child(req)?;
@@ -5321,7 +5688,18 @@ fn replay_views_isolated(
             return Err(e);
         }
     };
-    replay_views_isolated_from(child, reader, header, req, verbose, silent, t_total, emit_timing, k_threads)
+    replay_views_isolated_from(
+        child,
+        reader,
+        header,
+        req,
+        verbose,
+        silent,
+        t_total,
+        emit_timing,
+        k_threads,
+        allowed_axioms_opt,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5335,7 +5713,42 @@ fn replay_views_isolated_from(
     t_total: Instant,
     emit_timing: bool,
     k_threads: std::num::NonZeroUsize,
-) -> Result<bool, String> {
+    allowed_axioms_opt: Option<&[&str]>,
+) -> Result<AxiomCheckResult, String> {
+    let mut child = Some(child);
+    let res = replay_views_stream(
+        &mut reader,
+        header,
+        req,
+        verbose,
+        silent,
+        t_total,
+        emit_timing,
+        k_threads,
+        allowed_axioms_opt,
+        |r| finish_child(child.take().unwrap(), r),
+    );
+    if res.is_err()
+        && let Some(c) = child.take()
+    {
+        kill_child(c);
+    }
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replay_views_stream<R: Read>(
+    reader: &mut WireReader<R>,
+    header: PipeHeader,
+    req: &DecodeRequest,
+    verbose: bool,
+    silent: bool,
+    t_total: Instant,
+    emit_timing: bool,
+    k_threads: std::num::NonZeroUsize,
+    allowed_axioms_opt: Option<&[&str]>,
+    on_eof: impl FnOnce(&mut WireReader<R>) -> Result<(), String>,
+) -> Result<AxiomCheckResult, String> {
     let mut input = Input::new(k_threads);
     let mut k_names: Vec<kt::Name> = vec![0];
     let mut k_levels: Vec<kt::Level> = vec![input.level(KUniv::Zero)];
@@ -5347,12 +5760,17 @@ fn replay_views_isolated_from(
     let eq_name = input.str_name(0, "Eq");
     let quot_name = input.str_name(0, "Quot");
 
+    let allowed_axiom_knames: FxHashSet<kt::Name> = allowed_axioms_opt
+        .map(|list| list.iter().map(|s| intern_dotted_kname(&mut input, s)).collect())
+        .unwrap_or_default();
+    let mut axiom_gids: FxHashMap<u32, SmallVec<[u32; 1]>> = FxHashMap::default();
+    let mut axiom_best_ref: FxHashMap<kt::Name, kt::Name> = FxHashMap::default();
+    let mut has_illegal_axiom = false;
+    let mut deferred_kernel_err: Option<String> = None;
+
     let n_mods = header.mods.len();
     for (i, m) in header.mods.iter().enumerate() {
-        if let Err(e) = input.name_native_module(i as u32, &m.name) {
-            kill_child(child);
-            return Err(e.to_string());
-        }
+        input.name_native_module(i as u32, &m.name).map_err(|e| e.to_string())?;
     }
 
     // Precompute transitive imports, `import all` closures, and which modules are ever `import all`'d or depended on.
@@ -5376,15 +5794,17 @@ fn replay_views_isolated_from(
     }
     let mut ever_hidden: Vec<bool> = vec![false; n_mods];
     let mut ever_exposed_via_ia: Vec<bool> = vec![false; n_mods];
-    for idx in 0..n_mods {
-        if !header.mods[idx].is_module {
-            continue;
-        }
-        for j in trans_imports[idx].to_vec() {
-            if import_all_closure[idx].contains(j) {
-                ever_exposed_via_ia[j as usize] = true;
-            } else {
-                ever_hidden[j as usize] = true;
+    if !req.fresh {
+        for idx in 0..n_mods {
+            if !header.mods[idx].is_module {
+                continue;
+            }
+            for j in trans_imports[idx].to_vec() {
+                if import_all_closure[idx].contains(j) {
+                    ever_exposed_via_ia[j as usize] = true;
+                } else {
+                    ever_hidden[j as usize] = true;
+                }
             }
         }
     }
@@ -5407,17 +5827,30 @@ fn replay_views_isolated_from(
         let m = &header.mods[idx];
         let allow_omit = !req.fresh && req.skip_import_thm_proofs && !m.is_target;
         let t_r = emit_timing.then(Instant::now);
-        let mut pm = match reader.next_module(&mut input, &mut k_names, &mut k_levels, idx as u32, allow_omit) {
-            Ok(StreamEvent::Module(pm)) => pm,
-            Ok(StreamEvent::Eof { .. }) => {
-                kill_child(child);
+        let mut pm = match reader.next_module(&mut input, &mut k_names, &mut k_levels, idx as u32, allow_omit)? {
+            StreamEvent::Module(pm) => pm,
+            StreamEvent::Eof { .. } => {
                 return Err("decoder stream ended before all modules were sent".into());
             }
-            Err(e) => {
-                kill_child(child);
-                return Err(e);
-            }
         };
+
+        if allowed_axioms_opt.is_some() {
+            let _ = record_module_used_axioms(
+                idx as u32,
+                &pm,
+                &k_names,
+                &input,
+                &trans_imports[idx],
+                &mut axiom_gids,
+                &mut axiom_best_ref,
+                &allowed_axiom_knames,
+                &mut has_illegal_axiom,
+            );
+            if has_illegal_axiom || deferred_kernel_err.is_some() {
+                // Keep scanning remaining modules for complete axiom reporting without spending kernel work.
+                continue;
+            }
+        }
 
         let mut direct_active: Vec<u32> = Vec::new();
         for &(j, _) in &m.imports {
@@ -5448,7 +5881,7 @@ fn replay_views_isolated_from(
             timings.read_and_deps += t.elapsed();
         }
 
-        let expose_all = !m.is_module;
+        let expose_all = req.fresh || !m.is_module;
         let expose_private_vec: Vec<u32> = if expose_all {
             Vec::new()
         } else {
@@ -5477,15 +5910,19 @@ fn replay_views_isolated_from(
         let cp = match input.begin_module_artifact(&k_mod) {
             Ok(cp) => cp,
             Err(e) => {
-                kill_child(child);
-                if m.is_target {
+                let msg = format!("{}: {e}", m.name);
+                if allowed_axioms_opt.is_some() {
+                    deferred_kernel_err = Some(msg);
+                    continue;
+                }
+                if !req.fresh && m.is_target {
                     eprintln!("leanchecker found a problem in {}", m.name);
                 }
-                return Err(e.to_string());
+                return Err(msg);
             }
         };
 
-        if verbose {
+        if verbose && !req.fresh {
             if m.is_target {
                 println_unless_silent(&format!("replaying {}", m.name), silent);
             } else {
@@ -5497,6 +5934,7 @@ fn replay_views_isolated_from(
         let mut quot_declared = input.get_decl(input.visible_constant(quot_name)).is_ok();
         let feed_res = feed_module_flat(
             idx as u32,
+            &header.mods,
             &pm,
             &k_names,
             &k_levels,
@@ -5516,9 +5954,14 @@ fn replay_views_isolated_from(
             &mut timings,
         );
         if let Err(e) = feed_res {
+            if allowed_axioms_opt.is_some() {
+                // Do not roll back `cp`: rolling back pops `Input`'s name arena and invalidates `k_names`
+                // needed while finishing the remaining axiom-only scan.
+                deferred_kernel_err = Some(e);
+                continue;
+            }
             let _ = input.rollback_module_artifact(cp);
-            kill_child(child);
-            if m.is_target {
+            if !req.fresh && m.is_target {
                 eprintln!("leanchecker found a problem in {}", m.name);
             }
             return Err(e);
@@ -5537,9 +5980,12 @@ fn replay_views_isolated_from(
             }
         }
         if let Err(e) = res {
+            if allowed_axioms_opt.is_some() {
+                deferred_kernel_err = Some(e);
+                continue;
+            }
             let _ = input.rollback_module_artifact(cp);
-            kill_child(child);
-            if m.is_target {
+            if !req.fresh && m.is_target {
                 eprintln!("leanchecker found a problem in {}", m.name);
             }
             return Err(e);
@@ -5548,26 +5994,14 @@ fn replay_views_isolated_from(
         // Only roll back on the final leaf target: rolling back an earlier module pops `Input`'s name/level
         // arenas and would invalidate stream-global `k_names`/`k_levels` interned before it.
         if idx + 1 == n_mods && m.is_target && !has_dependent[idx] {
-            if let Err(e) = input.rollback_module_artifact(cp) {
-                kill_child(child);
-                return Err(e.to_string());
-            }
+            input.rollback_module_artifact(cp).map_err(|e| e.to_string())?;
         } else {
-            let section = match input.commit_module_artifact(cp, &k_mod, Provenance::StandIn) {
-                Ok(s) => s,
-                Err(e) => {
-                    kill_child(child);
-                    return Err(e.to_string());
-                }
-            };
+            let section = input.commit_module_artifact(cp, &k_mod, Provenance::StandIn).map_err(|e| e.to_string())?;
             if has_dependent[idx] {
                 section_hashes[idx] = Some(section.hash);
                 if !pm.unexposed_defs.is_empty() && ever_hidden[idx] {
                     let unexp_knames: Vec<kt::Name> = pm.unexposed_defs.iter().map(|&gid| k_names[gid as usize]).collect();
-                    if let Err(e) = input.register_unexposed_defs(idx as u32, &unexp_knames) {
-                        kill_child(child);
-                        return Err(format!("{}: {e}", m.name));
-                    }
+                    input.register_unexposed_defs(idx as u32, &unexp_knames).map_err(|e| format!("{}: {e}", m.name))?;
                     if ever_exposed_via_ia[idx] {
                         exposable_mods.push(idx as u32);
                     }
@@ -5577,22 +6011,23 @@ fn replay_views_isolated_from(
     }
 
     let (discover_ms, decode_ms, child_rss_kib) =
-        match reader.next_module(&mut input, &mut k_names, &mut k_levels, n_mods as u32, false) {
-            Ok(StreamEvent::Eof { n_mods: eof_n, discover_ms, decode_ms, child_rss_kib })
+        match reader.next_module(&mut input, &mut k_names, &mut k_levels, n_mods as u32, false)? {
+            StreamEvent::Eof { n_mods: eof_n, discover_ms, decode_ms, child_rss_kib }
                 if eof_n as usize == n_mods =>
             {
                 (discover_ms, decode_ms, child_rss_kib)
             }
-            Ok(_) => {
-                kill_child(child);
+            _ => {
                 return Err("decoder stream module count mismatch at EOF".into());
             }
-            Err(e) => {
-                kill_child(child);
-                return Err(e);
-            }
         };
-    finish_child(child, &mut reader)?;
+    on_eof(reader)?;
+
+    let (used_axioms, illegal_axioms) = if allowed_axioms_opt.is_some() {
+        finalize_axioms(&input, axiom_best_ref, &allowed_axiom_knames)
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
     if emit_timing {
         let parent_rss_mib = current_vm_hwm_kib() as f64 / 1024.0;
@@ -5614,7 +6049,12 @@ fn replay_views_isolated_from(
         );
     }
 
-    Ok(header.used_release_core)
+    Ok(AxiomCheckResult {
+        used_release_core: header.used_release_core,
+        used_axioms,
+        kernel_error: if illegal_axioms.is_empty() { deferred_kernel_err } else { None },
+        illegal_axioms,
+    })
 }
 
 /// Result of `run_isolated_check_for_lake_check` (`leap check` / `lake check` over `.oleap` / `.olean`).
@@ -5661,29 +6101,43 @@ fn cmp_kname(input: &Input, a: kt::Name, b: kt::Name) -> std::cmp::Ordering {
 
 /// Record direct references to any declared `Axiom` constant from safe non-partial declarations in `pm`,
 /// matching `Lake.Check.usedAxioms` (`Lake/Check/Axioms.lean:62-75`).
+///
+/// Returns `true` if any safe non-partial declaration in `pm` references a name that is declared as
+/// a safe `Axiom` only in modules outside `mod_idx` and `trans_imports`. On the flat path (where the
+/// kernel shares one environment across modules), the caller treats `true` as a views-fallback trigger
+/// so the kernel enforces each module's exact import closure before accepting or ignoring the reference.
+#[allow(clippy::too_many_arguments)]
 fn record_module_used_axioms(
+    mod_idx: u32,
     pm: &PipeMod,
     k_names: &[kt::Name],
     input: &Input,
-    axiom_gids: &mut FxHashSet<u32>,
+    trans_imports: &ModBitSet,
+    axiom_gids: &mut FxHashMap<u32, SmallVec<[u32; 1]>>,
     axiom_best_ref: &mut FxHashMap<kt::Name, kt::Name>,
     allowed_axioms: &FxHashSet<kt::Name>,
     has_illegal_axiom: &mut bool,
-) {
+) -> bool {
     for c in &pm.consts {
         if !c.unsafe_ && matches!(c.kind, ModKind::Axiom) {
-            axiom_gids.insert(c.name);
+            axiom_gids.entry(c.name).or_default().push(mod_idx);
         }
     }
     if axiom_gids.is_empty() {
-        return;
+        return false;
     }
+    let is_visible_ax = |n: u32| -> bool {
+        let Some(mods) = axiom_gids.get(&n) else {
+            return false;
+        };
+        mods.iter().any(|&m| m == mod_idx || trans_imports.contains(m))
+    };
     // Single forward pass over `pm.exprs` (wire order guarantees `child < parent`).
     let mut has_ax = vec![false; pm.exprs.len()];
     let mut any_ax = false;
     for (i, ex) in pm.exprs.iter().enumerate() {
         let hit = match ex {
-            ModExpr::Const(n, _, _) => axiom_gids.contains(n),
+            ModExpr::Const(n, _, _) => axiom_gids.contains_key(n),
             ModExpr::App(f, a) | ModExpr::Lam(f, a) | ModExpr::Pi(f, a) => {
                 has_ax[*f as usize] || has_ax[*a as usize]
             }
@@ -5697,9 +6151,10 @@ fn record_module_used_axioms(
         any_ax |= hit;
     }
     if !any_ax {
-        return;
+        return false;
     }
 
+    let mut saw_out_of_scope_ax = false;
     let mut stack: Vec<u32> = Vec::new();
     let mut seen_expr: Vec<u32> = vec![0; pm.exprs.len()];
     let mut stamp: u32 = 0;
@@ -5742,19 +6197,25 @@ fn record_module_used_axioms(
             seen_expr[eid as usize] = stamp;
             match &pm.exprs[eid as usize] {
                 ModExpr::Const(n, _, _) => {
-                    if *n != c.name && axiom_gids.contains(n) {
-                        let ax_kn = k_names[*n as usize];
-                        if !allowed_axioms.contains(&ax_kn) {
-                            *has_illegal_axiom = true;
-                        }
-                        axiom_best_ref
-                            .entry(ax_kn)
-                            .and_modify(|cur| {
-                                if cmp_kname(input, ref_kn, *cur) == std::cmp::Ordering::Less {
-                                    *cur = ref_kn;
+                    if axiom_gids.contains_key(n) {
+                        if is_visible_ax(*n) {
+                            if *n != c.name {
+                                let ax_kn = k_names[*n as usize];
+                                if !allowed_axioms.contains(&ax_kn) {
+                                    *has_illegal_axiom = true;
                                 }
-                            })
-                            .or_insert(ref_kn);
+                                axiom_best_ref
+                                    .entry(ax_kn)
+                                    .and_modify(|cur| {
+                                        if cmp_kname(input, ref_kn, *cur) == std::cmp::Ordering::Less {
+                                            *cur = ref_kn;
+                                        }
+                                    })
+                                    .or_insert(ref_kn);
+                            }
+                        } else {
+                            saw_out_of_scope_ax = true;
+                        }
                     }
                 }
                 ModExpr::App(f, a) | ModExpr::Lam(f, a) | ModExpr::Pi(f, a) => {
@@ -5785,6 +6246,93 @@ fn record_module_used_axioms(
             }
         }
     }
+    saw_out_of_scope_ax
+}
+
+fn finalize_axioms(
+    input: &Input,
+    axiom_best_ref: FxHashMap<kt::Name, kt::Name>,
+    allowed_axiom_knames: &FxHashSet<kt::Name>,
+) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    let mut pairs: Vec<(kt::Name, kt::Name)> = axiom_best_ref.into_iter().collect();
+    pairs.sort_by(|(a, _), (b, _)| cmp_kname(input, *a, *b));
+    let mut used_axioms = Vec::with_capacity(pairs.len());
+    let mut illegal_axioms = Vec::new();
+    for (ax_kn, ref_kn) in pairs {
+        let ax_s = input.name_text(ax_kn).to_string();
+        let ref_s = input.name_text(ref_kn).to_string();
+        if !allowed_axiom_knames.contains(&ax_kn) {
+            illegal_axioms.push((ax_s.clone(), ref_s.clone()));
+        }
+        used_axioms.push((ax_s, ref_s));
+    }
+    (used_axioms, illegal_axioms)
+}
+
+/// Complete any partial `.oleap` artifacts in `req.oleap_set_dir` that will need full theorem proofs,
+/// in the unsandboxed parent before spawning any decoder child (which `leap check` confines with
+/// read-only Landlock and no network).
+fn complete_oleap_set_for_request(req: &DecodeRequest) -> Result<(), String> {
+    let Some(ref set_dir) = req.oleap_set_dir else {
+        return Ok(());
+    };
+    let need_closure = req.fresh || !req.skip_import_thm_proofs;
+    if super::deps::DependencySet::is_complete(set_dir) {
+        let set = super::deps::DependencySet::load(set_dir);
+        let index: FxHashMap<&str, usize> = set.names().enumerate().map(|(k, n)| (n, k)).collect();
+        let mut seen = vec![false; set.modules.len()];
+        let mut order = Vec::new();
+        fn visit(
+            set: &super::deps::DependencySet,
+            index: &FxHashMap<&str, usize>,
+            k: usize,
+            seen: &mut [bool],
+            order: &mut Vec<usize>,
+        ) {
+            if std::mem::replace(&mut seen[k], true) {
+                return;
+            }
+            for d in &set.modules[k].header.direct {
+                if let Some(&i) = index.get(d.module.as_str()) {
+                    visit(set, index, i, seen, order);
+                }
+            }
+            order.push(k);
+        }
+        for t in &req.targets {
+            if let Some(&k) = index.get(t.as_str()) {
+                if need_closure {
+                    visit(&set, &index, k, &mut seen, &mut order);
+                } else if !std::mem::replace(&mut seen[k], true) {
+                    order.push(k);
+                }
+            }
+        }
+        let mods: Vec<&super::deps::Module> = order.iter().map(|&k| &set.modules[k]).collect();
+        return super::partial::complete_modules(&mods);
+    }
+    if !set_dir.join("modules.txt").is_file() {
+        return Ok(());
+    }
+    let map = load_set_index(set_dir)?;
+    let target_set: FxHashSet<&str> = req.targets.iter().map(String::as_str).collect();
+    let mut items = Vec::new();
+    for (module, (path, hash)) in map {
+        if !need_closure && !target_set.contains(module.as_str()) {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if crate::artifact::recorded_cut(&hash)
+            .ok()
+            .flatten()
+            .is_some_and(|cut| cut as u64 == meta.len())
+        {
+            items.push((path, hash, Some(module)));
+        }
+    }
+    super::partial::complete_set_artifacts(&items)
 }
 
 /// Run the isolated parent/child checker (both default mode and `--fresh` mode).
@@ -5794,6 +6342,7 @@ pub(super) fn run_isolated_check(
     verbose: bool,
     silent: bool,
 ) -> Result<bool, String> {
+    complete_oleap_set_for_request(req)?;
     let total_threads = kernel_threads();
     if !req.fresh && req.skip_import_thm_proofs && req.targets.len() >= 16 && total_threads.get() >= 2 {
         return run_isolated_check_sharded(req, verbose, silent, total_threads.get());
@@ -5806,11 +6355,11 @@ pub(super) fn run_isolated_check(
 }
 
 /// Parallel sharding for multi-target default-mode runs (e.g. `leanchecker Init`, `leanchecker Std`,
-/// or multi-module `module`-system projects): distributes sorted targets round-robin across
-/// `n_workers` independent isolated decoder+kernel pairs so heavy namespaces balance evenly while
-/// shared base imports are only replayed `n_workers` times. Every target module is checked in full
-/// in exactly one shard; non-owned imports use cone-pruning with imported theorem proofs omitted
-/// (matching stock).
+/// or multi-module `module`-system projects): partitions sorted targets into `n_workers` contiguous
+/// equal-weight slices across independent isolated decoder+kernel pairs so namespace locality keeps
+/// each shard's import cone small while proof-checking work stays balanced. Every target module is
+/// checked in full in exactly one shard; non-owned imports use cone-pruning with imported theorem
+/// proofs omitted (matching stock).
 fn run_isolated_check_sharded(
     req: &DecodeRequest,
     verbose: bool,
@@ -5828,9 +6377,64 @@ fn run_isolated_check_sharded(
     let n_workers = total_threads.min(8).min((n_targets / 4).max(1)).max(1);
     let k_per_worker = std::num::NonZeroUsize::new((total_threads / n_workers).max(1)).unwrap();
 
-    let mut buckets: Vec<Vec<String>> = (0..n_workers).map(|_| Vec::new()).collect();
-    for (i, m) in sorted.into_iter().enumerate() {
-        buckets[i % n_workers].push(m);
+    // Partition sorted target names into `n_workers` contiguous equal-weight slices using exact
+    // min-max binary search over proof artifact sizes (`.olean.private` when present, else `.olean`
+    // or `.oleap`). Keeping targets contiguous by name preserves namespace locality so each shard
+    // replays a much smaller import cone while balancing proof checking work across workers.
+    // Reading the set index here is purely a scheduling hint; each child validates the set index itself.
+    let oleap_map = req
+        .oleap_set_dir
+        .as_deref()
+        .and_then(|d| load_set_index(d).ok())
+        .unwrap_or_default();
+    let weighted: Vec<(String, u64)> = sorted
+        .into_iter()
+        .map(|m| {
+            let w = if let Some((p, _)) = oleap_map.get(&m) {
+                fs::metadata(p).map(|md| md.len()).unwrap_or(1)
+            } else if let Some(ol) = find_olean_on_path(&m, &req.lean_path) {
+                let priv_p = super::leanchecker::adjust_olean_level(&ol, ".private");
+                fs::metadata(&priv_p)
+                    .or_else(|_| fs::metadata(&ol))
+                    .map(|md| md.len())
+                    .unwrap_or(1)
+            } else {
+                1
+            };
+            (m, w.max(1))
+        })
+        .collect();
+
+    let mut lo = weighted.iter().map(|(_, w)| *w).max().unwrap_or(1);
+    let mut hi: u64 = weighted.iter().fold(0u64, |acc, (_, w)| acc.saturating_add(*w)).max(lo);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let mut cnt = 1usize;
+        let mut cur = 0u64;
+        for &(_, w) in &weighted {
+            if cur.saturating_add(w) > mid {
+                cnt += 1;
+                cur = w;
+            } else {
+                cur = cur.saturating_add(w);
+            }
+        }
+        if cnt <= n_workers {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+
+    let mut buckets: Vec<Vec<String>> = vec![Vec::new()];
+    let mut cur_w = 0u64;
+    for (m, w) in weighted {
+        if !buckets.last().unwrap().is_empty() && cur_w.saturating_add(w) > lo && buckets.len() < n_workers {
+            buckets.push(Vec::new());
+            cur_w = 0;
+        }
+        buckets.last_mut().unwrap().push(m);
+        cur_w = cur_w.saturating_add(w);
     }
     buckets.retain(|b| !b.is_empty());
     let num_chunks = buckets.len();
@@ -5914,6 +6518,7 @@ pub(super) fn run_isolated_check_for_lake_check(
     if !req.fresh || req.skip_import_thm_proofs {
         return Err("leap check requires fresh mode with all theorem proofs checked".into());
     }
+    complete_oleap_set_for_request(req)?;
     run_isolated_check_inner(req, false, true, Some(allowed_axioms), kernel_threads())
 }
 
@@ -5923,6 +6528,11 @@ fn intern_dotted_kname(input: &mut Input, dotted: &str) -> kt::Name {
         cur = input.str_name(cur, seg);
     }
     cur
+}
+
+enum FlatStreamOutcome {
+    Done(AxiomCheckResult),
+    NeedViewsFallback,
 }
 
 fn run_isolated_check_inner(
@@ -5947,13 +6557,11 @@ fn run_isolated_check_inner(
         }
     };
 
-    let n_mods = header.mods.len();
-    let total_imports = header.mods.iter().filter(|m| !m.is_target).count();
     let any_module_target = !req.fresh && header.mods.iter().any(|m| m.is_target && m.is_module);
     // Module-system targets use exact per-module views directly (reusing the already-spawned
     // decoder child) so hidden definitions and `import all` visibility are checked in one pass.
     if allowed_axioms_opt.is_none() && any_module_target {
-        let used_core = replay_views_isolated_from(
+        return replay_views_isolated_from(
             child,
             reader,
             header,
@@ -5963,17 +6571,57 @@ fn run_isolated_check_inner(
             t_total,
             emit_timing,
             k_threads,
-        )?;
-        return Ok(AxiomCheckResult {
-            used_release_core: used_core,
-            used_axioms: Vec::new(),
-            illegal_axioms: Vec::new(),
-            kernel_error: None,
-        });
+            None,
+        );
     }
 
+    let mut child = Some(child);
+    match replay_flat_stream(
+        &mut reader,
+        header,
+        req,
+        verbose,
+        silent,
+        t_total,
+        emit_timing,
+        k_threads,
+        allowed_axioms_opt,
+        |r| finish_child(child.take().unwrap(), r),
+    ) {
+        Ok(FlatStreamOutcome::Done(res)) => Ok(res),
+        Ok(FlatStreamOutcome::NeedViewsFallback) => {
+            if let Some(c) = child.take() {
+                kill_child(c);
+            }
+            replay_views_isolated(req, verbose, silent, k_threads, allowed_axioms_opt)
+        }
+        Err(e) => {
+            if let Some(c) = child.take() {
+                kill_child(c);
+            }
+            Err(e)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replay_flat_stream<R: Read>(
+    reader: &mut WireReader<R>,
+    header: PipeHeader,
+    req: &DecodeRequest,
+    verbose: bool,
+    silent: bool,
+    t_total: Instant,
+    emit_timing: bool,
+    k_threads: std::num::NonZeroUsize,
+    allowed_axioms_opt: Option<&[&str]>,
+    on_eof: impl FnOnce(&mut WireReader<R>) -> Result<(), String>,
+) -> Result<FlatStreamOutcome, String> {
+    let n_mods = header.mods.len();
+    let total_imports = header.mods.iter().filter(|m| !m.is_target).count();
+
     let mut mod_trans_imports: Vec<ModBitSet> = Vec::new();
-    if !req.fresh {
+    if !req.fresh || allowed_axioms_opt.is_some() {
         mod_trans_imports = vec![ModBitSet::new(n_mods); n_mods];
         for (idx, m) in header.mods.iter().enumerate() {
             let mut trans = ModBitSet::new(n_mods);
@@ -5998,7 +6646,7 @@ fn run_isolated_check_inner(
     let allowed_axiom_knames: FxHashSet<kt::Name> = allowed_axioms_opt
         .map(|list| list.iter().map(|s| intern_dotted_kname(&mut input, s)).collect())
         .unwrap_or_default();
-    let mut axiom_gids: FxHashSet<u32> = FxHashSet::default();
+    let mut axiom_gids: FxHashMap<u32, SmallVec<[u32; 1]>> = FxHashMap::default();
     let mut axiom_best_ref: FxHashMap<kt::Name, kt::Name> = FxHashMap::default();
     let mut has_illegal_axiom = false;
     let mut deferred_kernel_err: Option<String> = None;
@@ -6012,7 +6660,6 @@ fn run_isolated_check_inner(
 
     let mut checked_imports = 0usize;
     let mut last_progress = Instant::now();
-    let mut need_views_fallback = false;
     let mut pending_fresh_decls = 0usize;
     const FRESH_FLUSH_CHUNK: usize = 8_000;
 
@@ -6021,27 +6668,27 @@ fn run_isolated_check_inner(
         let allow_omit = !req.fresh && req.skip_import_thm_proofs && !m.is_target;
         let trans_ref = if req.fresh { None } else { Some(&mod_trans_imports[idx]) };
         let t_r = emit_timing.then(Instant::now);
-        let mut pm = match reader.next_module(&mut input, &mut k_names, &mut k_levels, idx as u32, allow_omit) {
-            Ok(StreamEvent::Module(pm)) => pm,
-            Ok(StreamEvent::Eof { .. }) => {
-                kill_child(child);
+        let mut pm = match reader.next_module(&mut input, &mut k_names, &mut k_levels, idx as u32, allow_omit)? {
+            StreamEvent::Module(pm) => pm,
+            StreamEvent::Eof { .. } => {
                 return Err("decoder stream ended before all modules were sent".into());
-            }
-            Err(e) => {
-                kill_child(child);
-                return Err(e);
             }
         };
         if allowed_axioms_opt.is_some() {
-            record_module_used_axioms(
+            let saw_out_of_scope_ax = record_module_used_axioms(
+                idx as u32,
                 &pm,
                 &k_names,
                 &input,
+                &mod_trans_imports[idx],
                 &mut axiom_gids,
                 &mut axiom_best_ref,
                 &allowed_axiom_knames,
                 &mut has_illegal_axiom,
             );
+            if saw_out_of_scope_ax {
+                return Ok(FlatStreamOutcome::NeedViewsFallback);
+            }
             if has_illegal_axiom || deferred_kernel_err.is_some() {
                 // Keep scanning remaining modules for complete axiom reporting without spending kernel work.
                 continue;
@@ -6064,6 +6711,7 @@ fn run_isolated_check_inner(
 
         let feed_res = feed_module_flat(
             idx as u32,
+            &header.mods,
             &pm,
             &k_names,
             &k_levels,
@@ -6085,15 +6733,13 @@ fn run_isolated_check_inner(
         match feed_res {
             Ok(()) => {}
             Err(e) if e == FALLBACK_SENTINEL => {
-                need_views_fallback = true;
-                break;
+                return Ok(FlatStreamOutcome::NeedViewsFallback);
             }
             Err(e) => {
                 if allowed_axioms_opt.is_some() {
                     deferred_kernel_err = Some(e);
                     continue;
                 }
-                kill_child(child);
                 if !req.fresh && m.is_target {
                     eprintln!("leanchecker found a problem in {}", m.name);
                 }
@@ -6111,7 +6757,6 @@ fn run_isolated_check_inner(
                         deferred_kernel_err = Some(e);
                         continue;
                     }
-                    kill_child(child);
                     return Err(e);
                 }
                 timings.flush += t_fl.elapsed();
@@ -6121,7 +6766,6 @@ fn run_isolated_check_inner(
                         deferred_kernel_err = Some(e);
                         continue;
                     }
-                    kill_child(child);
                     return Err(e);
                 }
                 timings.post += t_post.elapsed();
@@ -6137,67 +6781,41 @@ fn run_isolated_check_inner(
         }
     }
 
-    if need_views_fallback {
-        kill_child(child);
-        if req.fresh {
-            return Err("fresh replay encountered conflicting non-theorem declarations across modules".into());
-        }
-        let used_core = replay_views_isolated(req, verbose, silent, k_threads)?;
-        return Ok(AxiomCheckResult {
-            used_release_core: used_core,
-            used_axioms: Vec::new(),
-            illegal_axioms: Vec::new(),
-            kernel_error: None,
-        });
-    }
-
     let (discover_ms, decode_ms, child_rss_kib) =
-        match reader.next_module(&mut input, &mut k_names, &mut k_levels, n_mods as u32, false) {
-            Ok(StreamEvent::Eof { n_mods: eof_n, discover_ms, decode_ms, child_rss_kib })
+        match reader.next_module(&mut input, &mut k_names, &mut k_levels, n_mods as u32, false)? {
+            StreamEvent::Eof { n_mods: eof_n, discover_ms, decode_ms, child_rss_kib }
                 if eof_n as usize == n_mods =>
             {
                 (discover_ms, decode_ms, child_rss_kib)
             }
-            Ok(_) => {
-                kill_child(child);
+            _ => {
                 return Err("decoder stream module count mismatch at EOF".into());
             }
-            Err(e) => {
-                kill_child(child);
-                return Err(e);
-            }
         };
-    finish_child(child, &mut reader)?;
+    on_eof(reader)?;
 
     // Build sorted `usedAxioms` / `illegalAxioms` before freeing maps or flushing kernel.
-    let mut used_axioms = Vec::new();
-    let mut illegal_axioms = Vec::new();
+    let (used_axioms, illegal_axioms) = if allowed_axioms_opt.is_some() {
+        finalize_axioms(&input, axiom_best_ref, &allowed_axiom_knames)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     if allowed_axioms_opt.is_some() {
-        let mut pairs: Vec<(kt::Name, kt::Name)> = axiom_best_ref.into_iter().collect();
-        pairs.sort_by(|(a, _), (b, _)| cmp_kname(&input, *a, *b));
-        for (ax_kn, ref_kn) in pairs {
-            let ax_s = input.name_text(ax_kn).to_string();
-            let ref_s = input.name_text(ref_kn).to_string();
-            if !allowed_axiom_knames.contains(&ax_kn) {
-                illegal_axioms.push((ax_s.clone(), ref_s.clone()));
-            }
-            used_axioms.push((ax_s, ref_s));
-        }
         if !illegal_axioms.is_empty() {
-            return Ok(AxiomCheckResult {
+            return Ok(FlatStreamOutcome::Done(AxiomCheckResult {
                 used_release_core: header.used_release_core,
                 used_axioms,
                 illegal_axioms,
                 kernel_error: None,
-            });
+            }));
         }
         if let Some(err) = deferred_kernel_err {
-            return Ok(AxiomCheckResult {
+            return Ok(FlatStreamOutcome::Done(AxiomCheckResult {
                 used_release_core: header.used_release_core,
                 used_axioms,
                 illegal_axioms,
                 kernel_error: Some(err),
-            });
+            }));
         }
     }
 
@@ -6214,12 +6832,12 @@ fn run_isolated_check_inner(
     let t_fl = Instant::now();
     if let Err(e) = input.flush().map_err(|e| e.to_string()) {
         if allowed_axioms_opt.is_some() {
-            return Ok(AxiomCheckResult {
+            return Ok(FlatStreamOutcome::Done(AxiomCheckResult {
                 used_release_core: header.used_release_core,
                 used_axioms,
                 illegal_axioms,
                 kernel_error: Some(e),
-            });
+            }));
         }
         if !req.fresh && let Some(t) = req.targets.first() {
             eprintln!("leanchecker found a problem in {t}");
@@ -6231,12 +6849,12 @@ fn run_isolated_check_inner(
     let t_post = Instant::now();
     if let Err(e) = verify_post_checks(&mut input, &post) {
         if allowed_axioms_opt.is_some() {
-            return Ok(AxiomCheckResult {
+            return Ok(FlatStreamOutcome::Done(AxiomCheckResult {
                 used_release_core: header.used_release_core,
                 used_axioms,
                 illegal_axioms,
                 kernel_error: Some(e),
-            });
+            }));
         }
         if !req.fresh && let Some(t) = req.targets.first() {
             eprintln!("leanchecker found a problem in {t}");
@@ -6265,12 +6883,12 @@ fn run_isolated_check_inner(
         );
     }
 
-    Ok(AxiomCheckResult {
+    Ok(FlatStreamOutcome::Done(AxiomCheckResult {
         used_release_core: header.used_release_core,
         used_axioms,
         illegal_axioms,
         kernel_error: None,
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -6519,12 +7137,551 @@ mod tests {
             );
             assert!(scan_oleap_index_from_art("BadMod", &art).is_err(), "{label}: scan_oleap_index_from_art must fail");
             let src = ChildModSource::Oleap { path: art_path, hash };
-            let mut pool = OleanBufPool::default();
             assert!(
-                decode_subset_child("BadMod", &src, &[0], false, None, &mut pool).is_err(),
+                decode_subset_child("BadMod", &src, &[0], false, None).is_err(),
                 "{label}: decode_subset_child must fail"
             );
             let _ = std::fs::remove_dir_all(&tmp);
         }
+    }
+
+    #[test]
+    fn complete_oleap_set_completes_for_fresh_and_skips_import_proofs_in_default() {
+        let name = "build::leanchecker_stream::tests::complete_oleap_set_completes_for_fresh_and_skips_import_proofs_in_default";
+        super::super::partial::tests::in_home(name, 0, &[], || {
+            let cache = crate::artifact::user_cache();
+            let store = cache.join("artifacts");
+            let root = cache.parent().unwrap().join("lc-partial-test");
+            let served = root.join("served");
+            std::fs::create_dir_all(&served).unwrap();
+            let url = format!("{}/pack", super::super::dependency_cache::tests::serve(served.clone()));
+
+            // Build Dep (with a theorem proof so it splits cleanly into prefix + deferred suffix)
+            // and Top (importing Dep).
+            let mut st = crate::env::Store::empty();
+            let (p_name, h_name, t_name) = (st.names.of("P"), st.names.of("h"), st.names.of("T"));
+            let prop = st.prop();
+            let pe = st.cnst(p_name, &[]);
+            let he = st.cnst(h_name, &[]);
+            let p_ax = crate::env::Const {
+                name: p_name,
+                lparams: vec![],
+                ty: prop,
+                kind: crate::env::Kind::Axiom,
+                unsafe_: false,
+            };
+            let h_ax = crate::env::Const {
+                name: h_name,
+                lparams: vec![],
+                ty: pe,
+                kind: crate::env::Kind::Axiom,
+                unsafe_: false,
+            };
+            let thm = crate::env::Const {
+                name: t_name,
+                lparams: vec![],
+                ty: pe,
+                kind: crate::env::Kind::Thm {
+                    value: crate::env::LazyExpr::ready(he),
+                    all: crate::env::Block::Alone,
+                },
+                unsafe_: false,
+            };
+            let dep_consts = crate::build::const_section::write(&st, &[&p_ax, &h_ax, &thm], &crate::env::Env::new(Vec::new()));
+            let dep_hdr = crate::artifact::Header {
+                module: "Dep".into(),
+                origin: crate::artifact::Origin::Built,
+                base: [0; 32],
+                direct: vec![],
+            };
+            let dep_hash = crate::artifact::store(
+                &store,
+                &dep_hdr,
+                &[],
+                &[
+                    (ArtifactSection::Constants, &dep_consts),
+                    (ArtifactSection::Records, b"records"),
+                    (ArtifactSection::Module, br#"{"imports":[],"parser":null,"visibility":{},"renames":[],"recursion":null}"#),
+                    (ArtifactSection::Kernel, b"kernel"),
+                ],
+            )
+            .unwrap();
+
+            let top_consts = crate::build::const_section::write(&st, &[], &crate::env::Env::new(Vec::new()));
+            let top_hdr = crate::artifact::Header {
+                module: "Top".into(),
+                origin: crate::artifact::Origin::Built,
+                base: [0; 32],
+                direct: vec![crate::artifact::DirectImport {
+                    module: "Dep".into(),
+                    public: true,
+                    all: true,
+                    meta: false,
+                }],
+            };
+            let top_hash = crate::artifact::store(
+                &store,
+                &top_hdr,
+                &[],
+                &[
+                    (ArtifactSection::Constants, &top_consts),
+                    (ArtifactSection::Records, b"records"),
+                    (ArtifactSection::Module, br#"{"imports":[],"parser":null,"visibility":{},"renames":[],"recursion":null}"#),
+                    (ArtifactSection::Kernel, b"kernel"),
+                ],
+            )
+            .unwrap();
+
+            let (dep_partial_store, dep_whole_bytes, frame) =
+                super::super::partial::tests::install(&cache, &dep_hash, &url, false);
+            let top_store_path = crate::artifact::path(&store, &top_hash);
+
+            let mk_set = |dir: &Path| {
+                let arts = dir.join("artifacts");
+                std::fs::create_dir_all(&arts).unwrap();
+                std::fs::write(dir.join("format"), format!("{}\n", crate::artifact::hex(&crate::artifact::toolchain()))).unwrap();
+                std::fs::write(
+                    dir.join("modules.txt"),
+                    format!("Dep {}\nTop {}\n", crate::artifact::hex(&dep_hash), crate::artifact::hex(&top_hash)),
+                )
+                .unwrap();
+                std::fs::write(dir.join("head.jsonl"), "").unwrap();
+                std::fs::write(dir.join("builtin-parser.json"), "{}").unwrap();
+                let dep_dst = crate::artifact::path(&arts, &dep_hash);
+                let top_dst = crate::artifact::path(&arts, &top_hash);
+                std::fs::hard_link(&dep_partial_store, &dep_dst).unwrap();
+                std::fs::hard_link(&top_store_path, &top_dst).unwrap();
+                dep_dst
+            };
+
+            let set_live = root.join("set-live");
+            let set_stale = root.join("set-stale");
+            let dep_live = mk_set(&set_live);
+            let dep_stale = mk_set(&set_stale);
+
+            // 1. Default mode (`skip_import_thm_proofs: true`) with target `Top` leaves partial import `Dep`
+            //    untouched (no pack served yet) and still decodes `Dep`'s non-proof prefix cleanly.
+            let default_req = DecodeRequest {
+                fresh: false,
+                skip_import_thm_proofs: true,
+                targets: vec!["Top".into()],
+                oleap_set_dir: Some(set_live.clone()),
+                lean_path: vec![],
+                release_core_dir: None,
+                report_target_err: false,
+                decode_threads: None,
+                sandbox_ro_paths: None,
+            };
+            complete_oleap_set_for_request(&default_req).unwrap();
+            assert!(crate::artifact::Artifact::map(&dep_live, &dep_hash).unwrap().is_partial());
+            let dm = decode_oleap_mod_direct("Dep", &dep_live, &dep_hash, true).unwrap();
+            assert_eq!(dm.consts.len(), 3);
+
+            // 2. Fresh mode (`leap check` / `leanchecker --fresh`) completes `Dep` in the unsandboxed parent
+            //    before spawning any sandboxed decoder child.
+            std::fs::write(served.join("pack"), &frame).unwrap();
+            let fresh_req = DecodeRequest { fresh: true, skip_import_thm_proofs: false, ..default_req.clone() };
+            complete_oleap_set_for_request(&fresh_req).unwrap();
+            assert!(!crate::artifact::Artifact::map(&dep_live, &dep_hash).unwrap().is_partial());
+            assert_eq!(std::fs::read(&dep_live).unwrap(), dep_whole_bytes);
+            let dm_full = decode_oleap_mod_direct("Dep", &dep_live, &dep_hash, false).unwrap();
+            assert_eq!(dm_full.consts.len(), 3);
+
+            // 3. Stale set hard-linked to the old partial inode after `~/.cache/leap/artifacts/<hash>` was
+            //    already completed links the whole artifact into the set without touching the network.
+            std::fs::remove_file(served.join("pack")).unwrap();
+            assert!(crate::artifact::Artifact::map(&dep_stale, &dep_hash).unwrap().is_partial());
+            let stale_req = DecodeRequest { oleap_set_dir: Some(set_stale), ..fresh_req };
+            complete_oleap_set_for_request(&stale_req).unwrap();
+            assert!(!crate::artifact::Artifact::map(&dep_stale, &dep_hash).unwrap().is_partial());
+            assert_eq!(std::fs::read(&dep_stale).unwrap(), dep_whole_bytes);
+        });
+    }
+
+    #[test]
+    fn crafted_unimported_axiom_triggers_views_and_is_rejected() {
+        fn build_stream(mods: &[(&str, DecodedMod)]) -> Vec<u8> {
+            let hdr_specs: Vec<(&str, bool, bool)> = mods.iter().map(|(n, _)| (*n, false, true)).collect();
+            let mut bytes = encode_header(&hdr_specs);
+            let mut w = WireWriter::new(&mut bytes);
+            for (i, (_, dm)) in mods.iter().enumerate() {
+                w.write_module(i as u32, dm).unwrap();
+            }
+            w.write_eof(mods.len() as u32, 0, 0, 0).unwrap();
+            bytes
+        }
+
+        fn mk_unused_axiom_mod(ax_name: &str) -> DecodedMod {
+            let mut arena = ModArena::new();
+            let n = arena.intern_name(ModName::Str(0, ax_name.into()));
+            let l0 = arena.push_level(ModLevel::Zero);
+            let prop = arena.push_expr(ModExpr::Sort(l0));
+            let b0 = arena.push_expr(ModExpr::BVar(0));
+            let false_ty = arena.push_expr(ModExpr::Pi(prop, b0)); // ∀ (p : Prop), p
+            DecodedMod {
+                consts: vec![ModConst {
+                    name: n,
+                    lparams: vec![],
+                    ty: false_ty,
+                    kind: ModKind::Axiom,
+                    unsafe_: false,
+                    used_consts: vec![],
+                }],
+                arena,
+                unexposed_defs: vec![],
+            }
+        }
+
+        fn mk_crafted_use_mod(thm_name: &str, ax_name: &str) -> DecodedMod {
+            let mut arena = ModArena::new();
+            let tn = arena.intern_name(ModName::Str(0, thm_name.into()));
+            let an = arena.intern_name(ModName::Str(0, ax_name.into()));
+            let l0 = arena.push_level(ModLevel::Zero);
+            let prop = arena.push_expr(ModExpr::Sort(l0));
+            let b0 = arena.push_expr(ModExpr::BVar(0));
+            let false_ty = arena.push_expr(ModExpr::Pi(prop, b0));
+            let ax_ref = arena.push_expr(ModExpr::Const(an, 0, 0));
+            DecodedMod {
+                consts: vec![ModConst {
+                    name: tn,
+                    lparams: vec![],
+                    ty: false_ty,
+                    kind: ModKind::Thm { value: ax_ref, all: vec![tn] },
+                    unsafe_: false,
+                    used_consts: vec![an],
+                }],
+                arena,
+                unexposed_defs: vec![],
+            }
+        }
+
+        fn mk_honest_def_sibling_mod(def_name: &str, thm_name: &str) -> DecodedMod {
+            let mut arena = ModArena::new();
+            let dn = arena.intern_name(ModName::Str(0, def_name.into()));
+            let tn = arena.intern_name(ModName::Str(0, thm_name.into()));
+            let l0 = arena.push_level(ModLevel::Zero);
+            let prop = arena.push_expr(ModExpr::Sort(l0));
+            let b0 = arena.push_expr(ModExpr::BVar(0));
+            let false_ty = arena.push_expr(ModExpr::Pi(prop, b0));
+            let def_ref = arena.push_expr(ModExpr::Const(dn, 0, 0));
+            let id_ty = arena.push_expr(ModExpr::Pi(def_ref, def_ref)); // foo → foo
+            let id_val = arena.push_expr(ModExpr::Lam(def_ref, b0)); // fun h => h
+            DecodedMod {
+                consts: vec![
+                    ModConst {
+                        name: dn,
+                        lparams: vec![],
+                        ty: prop,
+                        kind: ModKind::Def { value: false_ty, hints: Hints::Opaque, all: vec![dn], partial: false },
+                        unsafe_: false,
+                        used_consts: vec![],
+                    },
+                    ModConst {
+                        name: tn,
+                        lparams: vec![],
+                        ty: id_ty,
+                        kind: ModKind::Thm { value: id_val, all: vec![tn] },
+                        unsafe_: false,
+                        used_consts: vec![dn],
+                    },
+                ],
+                arena,
+                unexposed_defs: vec![],
+            }
+        }
+
+        let one = std::num::NonZeroUsize::new(1).unwrap();
+        let run_flat_and_views = |bytes: &[u8], targets: &[&str], allowed: &[&str]| -> (bool, AxiomCheckResult) {
+            let req = DecodeRequest {
+                fresh: true,
+                skip_import_thm_proofs: false,
+                targets: targets.iter().map(|s| (*s).to_string()).collect(),
+                oleap_set_dir: None,
+                lean_path: vec![],
+                release_core_dir: None,
+                report_target_err: false,
+                decode_threads: Some(1),
+                sandbox_ro_paths: None,
+            };
+            let mut r1 = WireReader::new(bytes);
+            let h1 = r1.read_header(&req.targets).unwrap();
+            match replay_flat_stream(&mut r1, h1, &req, false, true, Instant::now(), false, one, Some(allowed), |_| Ok(())).unwrap() {
+                FlatStreamOutcome::Done(res) => (false, res),
+                FlatStreamOutcome::NeedViewsFallback => {
+                    let mut r2 = WireReader::new(bytes);
+                    let h2 = r2.read_header(&req.targets).unwrap();
+                    let res = replay_views_stream(&mut r2, h2, &req, false, true, Instant::now(), false, one, Some(allowed), |_| Ok(())).unwrap();
+                    (true, res)
+                }
+            }
+        };
+
+        // 1. Crafted artifact: `A` declares unused `axiom cheat`, `M` (not importing `A`) declares
+        //    `theorem bad := cheat`. Flat mode must fall back to views, and views must reject `bad`.
+        let hostile = build_stream(&[("A", mk_unused_axiom_mod("cheat")), ("M", mk_crafted_use_mod("bad", "cheat"))]);
+        for allowed in [&[][..], &["cheat"][..]] {
+            let (fell_back, res) = run_flat_and_views(&hostile, &["A", "M"], allowed);
+            assert!(fell_back, "flat mode must fall back to views on out-of-scope axiom ref (allowed={allowed:?})");
+            let err = res.kernel_error.as_deref().expect("views mode must reject unimported axiom ref");
+            assert!(err.contains("unknown constant 'cheat'"), "unexpected error: {err}");
+        }
+
+        // 2. Honest sibling: `A` declares unused `axiom foo`, `B` (not importing `A`) declares
+        //    `def foo` + `theorem ok : foo → foo`. Both orders fall back to views and are accepted.
+        let order_ab = build_stream(&[("A", mk_unused_axiom_mod("foo")), ("B", mk_honest_def_sibling_mod("foo", "ok"))]);
+        let order_ba = build_stream(&[("B", mk_honest_def_sibling_mod("foo", "ok")), ("A", mk_unused_axiom_mod("foo"))]);
+        for (label, stream, targets) in [
+            ("A,B", &order_ab[..], &["A", "B"][..]),
+            ("B,A", &order_ba[..], &["B", "A"][..]),
+        ] {
+            let (fell_back, res) = run_flat_and_views(stream, targets, &[]);
+            assert!(fell_back, "{label}: flat mode must fall back to views");
+            assert!(res.kernel_error.is_none(), "{label}: unexpected kernel error: {:?}", res.kernel_error);
+            assert!(res.illegal_axioms.is_empty(), "{label}: unexpected illegal axioms: {:?}", res.illegal_axioms);
+            assert!(res.used_axioms.is_empty(), "{label}: unexpected used axioms: {:?}", res.used_axioms);
+        }
+    }
+
+    /// Build a minimal valid `.olean` file containing one `ConstantInfo.axiomInfo` constant
+    /// named `const_name` whose type is `Expr.const(ref_name, [])`, matching `SafeOlean`'s exact
+    /// header, alignment, DAG-order, and trailer checks.
+    fn make_single_axiom_olean(const_name: &str, ref_name: &str, is_module: bool) -> Vec<u8> {
+        const HEADER: usize = 88;
+        const DATA_OFFSET: usize = HEADER + 8;
+        const BASE: u64 = 0x1000_0000;
+        const SCALAR_ZERO: u64 = 1; // tagged scalar 0 (Name.anonymous / List.nil)
+
+        let mut data: Vec<u8> = vec![0u8; 8]; // slot for root pointer at DATA_OFFSET
+        let push_align = |buf: &mut Vec<u8>| {
+            while buf.len() % 8 != 0 {
+                buf.push(0);
+            }
+        };
+        let ptr_of = |off_in_data: usize| -> u64 { BASE + (DATA_OFFSET + off_in_data) as u64 };
+        let push_string = |buf: &mut Vec<u8>, s: &str| -> u64 {
+            push_align(buf);
+            let off = buf.len();
+            let n = s.len() + 1;
+            let cap = (n + 7) & !7;
+            buf.resize(off + 32 + cap, 0);
+            buf[off + 7] = 249; // STRING_TAG
+            buf[off + 8..off + 16].copy_from_slice(&(n as u64).to_le_bytes());
+            buf[off + 16..off + 24].copy_from_slice(&(cap as u64).to_le_bytes());
+            buf[off + 24..off + 32].copy_from_slice(&(s.chars().count() as u64).to_le_bytes());
+            buf[off + 32..off + 32 + s.len()].copy_from_slice(s.as_bytes());
+            ptr_of(off)
+        };
+        let push_name_str = |buf: &mut Vec<u8>, s_ptr: u64| -> u64 {
+            push_align(buf);
+            let off = buf.len();
+            buf.resize(off + 32, 0);
+            buf[off + 4..off + 6].copy_from_slice(&32u16.to_le_bytes());
+            buf[off + 6] = 2; // objs
+            buf[off + 7] = 1; // Name.str
+            buf[off + 8..off + 16].copy_from_slice(&SCALAR_ZERO.to_le_bytes());
+            buf[off + 16..off + 24].copy_from_slice(&s_ptr.to_le_bytes());
+            ptr_of(off)
+        };
+
+        // Empty array (24 bytes)
+        let empty_arr_off = data.len();
+        data.resize(empty_arr_off + 24, 0);
+        data[empty_arr_off + 7] = 246; // ARRAY_TAG
+        let empty_arr_ptr = ptr_of(empty_arr_off);
+
+        let const_str_ptr = push_string(&mut data, const_name);
+        let const_name_ptr = push_name_str(&mut data, const_str_ptr);
+        let ref_str_ptr = push_string(&mut data, ref_name);
+        let ref_name_ptr = push_name_str(&mut data, ref_str_ptr);
+
+        // Expr.const(ref_name, []): tag=4, objs=2, cs_sz=32
+        let expr_off = data.len();
+        data.resize(expr_off + 32, 0);
+        data[expr_off + 4..expr_off + 6].copy_from_slice(&32u16.to_le_bytes());
+        data[expr_off + 6] = 2;
+        data[expr_off + 7] = 4;
+        data[expr_off + 8..expr_off + 16].copy_from_slice(&ref_name_ptr.to_le_bytes());
+        data[expr_off + 16..expr_off + 24].copy_from_slice(&SCALAR_ZERO.to_le_bytes());
+        let expr_ptr = ptr_of(expr_off);
+
+        // ConstantVal(const_name, [], expr): tag=0, objs=3, cs_sz=32
+        let cv_off = data.len();
+        data.resize(cv_off + 32, 0);
+        data[cv_off + 4..cv_off + 6].copy_from_slice(&32u16.to_le_bytes());
+        data[cv_off + 6] = 3;
+        data[cv_off + 7] = 0;
+        data[cv_off + 8..cv_off + 16].copy_from_slice(&const_name_ptr.to_le_bytes());
+        data[cv_off + 16..cv_off + 24].copy_from_slice(&SCALAR_ZERO.to_le_bytes());
+        data[cv_off + 24..cv_off + 32].copy_from_slice(&expr_ptr.to_le_bytes());
+        let cv_ptr = ptr_of(cv_off);
+
+        // AxiomVal(cv, isUnsafe=false): tag=0, objs=1, cs_sz=17 (padded to 24)
+        let ax_off = data.len();
+        data.resize(ax_off + 24, 0);
+        data[ax_off + 4..ax_off + 6].copy_from_slice(&17u16.to_le_bytes());
+        data[ax_off + 6] = 1;
+        data[ax_off + 7] = 0;
+        data[ax_off + 8..ax_off + 16].copy_from_slice(&cv_ptr.to_le_bytes());
+        let ax_ptr = ptr_of(ax_off);
+
+        // ConstantInfo.axiomInfo(ax): tag=0, objs=1, cs_sz=16
+        let ci_off = data.len();
+        data.resize(ci_off + 16, 0);
+        data[ci_off + 4..ci_off + 6].copy_from_slice(&16u16.to_le_bytes());
+        data[ci_off + 6] = 1;
+        data[ci_off + 7] = 0;
+        data[ci_off + 8..ci_off + 16].copy_from_slice(&ax_ptr.to_le_bytes());
+        let ci_ptr = ptr_of(ci_off);
+
+        // Array[const_name] and Array[const_info] (32 bytes each)
+        let names_arr_off = data.len();
+        data.resize(names_arr_off + 32, 0);
+        data[names_arr_off + 7] = 246;
+        data[names_arr_off + 8..names_arr_off + 16].copy_from_slice(&1u64.to_le_bytes());
+        data[names_arr_off + 16..names_arr_off + 24].copy_from_slice(&1u64.to_le_bytes());
+        data[names_arr_off + 24..names_arr_off + 32].copy_from_slice(&const_name_ptr.to_le_bytes());
+        let names_arr_ptr = ptr_of(names_arr_off);
+
+        let consts_arr_off = data.len();
+        data.resize(consts_arr_off + 32, 0);
+        data[consts_arr_off + 7] = 246;
+        data[consts_arr_off + 8..consts_arr_off + 16].copy_from_slice(&1u64.to_le_bytes());
+        data[consts_arr_off + 16..consts_arr_off + 24].copy_from_slice(&1u64.to_le_bytes());
+        data[consts_arr_off + 24..consts_arr_off + 32].copy_from_slice(&ci_ptr.to_le_bytes());
+        let consts_arr_ptr = ptr_of(consts_arr_off);
+
+        // ModuleData: tag=0, objs=7, cs_sz=72
+        let root_off = data.len();
+        data.resize(root_off + 72, 0);
+        data[root_off + 4..root_off + 6].copy_from_slice(&72u16.to_le_bytes());
+        data[root_off + 6] = 7;
+        data[root_off + 7] = 0;
+        let fields = [
+            empty_arr_ptr,
+            names_arr_ptr,
+            consts_arr_ptr,
+            empty_arr_ptr,
+            empty_arr_ptr,
+            empty_arr_ptr,
+            empty_arr_ptr,
+        ];
+        for (f, ptr) in fields.into_iter().enumerate() {
+            let p = root_off + 8 + f * 8;
+            data[p..p + 8].copy_from_slice(&ptr.to_le_bytes());
+        }
+        data[root_off + 8 + 7 * 8] = u8::from(is_module);
+
+        // Root pointer at data[0..8]
+        let root_ptr = ptr_of(root_off);
+        data[0..8].copy_from_slice(&root_ptr.to_le_bytes());
+
+        let data_size = data.len();
+        let mut buf = vec![0u8; DATA_OFFSET + data_size + 8];
+        buf[0..5].copy_from_slice(b"olean");
+        buf[5] = 4; // VERSION
+        buf[6] = 1; // GMP
+        let ver = STOCK_TOOLCHAIN.version.as_bytes();
+        buf[7..7 + ver.len()].copy_from_slice(ver);
+        buf[40..80].copy_from_slice(STOCK_TOOLCHAIN.githash.as_bytes());
+        buf[80..88].copy_from_slice(&BASE.to_le_bytes());
+        buf[HEADER..DATA_OFFSET].copy_from_slice(&(data_size as u64).to_le_bytes());
+        buf[DATA_OFFSET..DATA_OFFSET + data_size].copy_from_slice(&data);
+        // Trailer (num_closures=0, num_libs=0) is already zeroed.
+        buf
+    }
+
+    fn name_str_of(arena: &ModArena, id: u32) -> String {
+        match &arena.names[id as usize] {
+            ModName::Anon => String::new(),
+            ModName::Str(pre, s) => {
+                let p = name_str_of(arena, *pre);
+                if p.is_empty() { s.to_string() } else { format!("{p}.{s}") }
+            }
+            ModName::Num(pre, n) => {
+                let p = name_str_of(arena, *pre);
+                if p.is_empty() { n.to_string() } else { format!("{p}.{n}") }
+            }
+        }
+    }
+
+    #[test]
+    fn safe_olean_copy_isolates_from_on_disk_mutation() {
+        let tmp = std::env::temp_dir().join(format!(
+            "leap-olean-copy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let olean = tmp.join("Snap.olean");
+        std::fs::write(&olean, make_single_axiom_olean("AxiomA", "RefA", false)).unwrap();
+
+        let src = ChildModSource::Olean(olean.clone());
+        let cache = Mutex::new(OpenModCache::default());
+
+        // Step 4 opens the file into the cache and walks constant 0.
+        let mut refs = Vec::new();
+        collect_refs_subset_child(0, "Snap", &src, &[0], true, None, &cache, &mut refs).unwrap();
+        assert_eq!(refs, vec![name_key_from_str("RefA")]);
+
+        // Replace the on-disk file with a DIFFERENT valid `.olean` between Step 4 and Step 5.
+        std::fs::write(&olean, make_single_axiom_olean("AxiomB", "RefB", false)).unwrap();
+
+        // Cached Step 5 decodes the exact owned snapshot from Step 4 ("AxiomA"), not "AxiomB".
+        let opened = open_cached_mod(0, "Snap", &src, false, &cache).unwrap();
+        let dm = decode_subset_child_from_opened("Snap", &opened, &[0], true, None).unwrap();
+        assert_eq!(dm.consts.len(), 1);
+        assert_eq!(name_str_of(&dm.arena, dm.consts[0].name), "AxiomA");
+        drop(opened);
+
+        // Replace on disk with garbage: cached snapshot still holds "AxiomA", while an uncached open rejects it.
+        std::fs::write(&olean, b"corrupted-after-open").unwrap();
+        let still_cached = open_cached_mod(0, "Snap", &src, false, &cache).unwrap();
+        let dm2 = decode_subset_child_from_opened("Snap", &still_cached, &[0], true, None).unwrap();
+        assert_eq!(name_str_of(&dm2.arena, dm2.consts[0].name), "AxiomA");
+        assert!(
+            SafeOlean::open_owned(&olean, true, &STOCK_TOOLCHAIN).is_err(),
+            "uncached open must reject on-disk corruption"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cone_step5_revalidates_on_disk_mutation_between_bfs_and_final_decode() {
+        let tmp = std::env::temp_dir().join(format!(
+            "leap-cone-toctou-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let olean = tmp.join("Mut.olean");
+        std::fs::write(&olean, make_single_axiom_olean("MutA", "DepA", false)).unwrap();
+
+        // Full (0-remaining) cache forces Step 5 to re-read from disk after Step 4 runs on constant 0.
+        let src = ChildModSource::Olean(olean.clone());
+        let full_cache = Mutex::new(OpenModCache {
+            map: FxHashMap::default(),
+            oleap_count: 0,
+            olean_bytes: MAX_CACHED_OLEAN_BYTES,
+        });
+        let mut refs = Vec::new();
+        collect_refs_subset_child(0, "Mut", &src, &[0], true, None, &full_cache, &mut refs).unwrap();
+        assert_eq!(refs, vec![name_key_from_str("DepA")], "Step 4 must actually read and walk constant 0");
+
+        // Case 1: Replace on disk with a different valid `.olean` between Step 4 and Step 5.
+        // Step 5 re-opens, validates, and decodes the replacement ("MutB") rather than trusting Step 4.
+        std::fs::write(&olean, make_single_axiom_olean("MutB", "DepB", false)).unwrap();
+        let opened_b = open_cached_mod(0, "Mut", &src, false, &full_cache).unwrap();
+        let dm_b = decode_subset_child_from_opened("Mut", &opened_b, &[0], true, None).unwrap();
+        assert_eq!(dm_b.consts.len(), 1);
+        assert_eq!(name_str_of(&dm_b.arena, dm_b.consts[0].name), "MutB");
+
+        // Case 2: Replace on disk with corrupted bytes between Step 4 and Step 5.
+        // Step 5 re-opens and rejects the tampered file.
+        std::fs::write(&olean, b"tampered-between-passes").unwrap();
+        assert!(
+            open_cached_mod(0, "Mut", &src, false, &full_cache).is_err(),
+            "Step 5 must reject file mutated on disk after Step 4"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -457,6 +457,7 @@ Kernel.Funs	abbrev	Kernel.nbe.List.Insts.CoreCmpPartialEqList	public
 Kernel.Funs	abbrev	Kernel.nbe.List.Insts.CoreDefaultDefault	public
 Kernel.Funs	abbrev	Kernel.nbe.List.Insts.CoreHashHash	public
 Kernel.Funs	abbrev	Kernel.nbe.List.Insts.CoreMarkerCopy	public
+Kernel.Funs	abbrev	Kernel.nbe.ProofEta.Insts.CoreCmpPartialEqProofEta	public
 Kernel.Funs	abbrev	Kernel.nbe.PrunedSlot.Insts.CoreCloneClone	public
 Kernel.Funs	abbrev	Kernel.nbe.Slot.Insts.CoreCloneClone	public
 Kernel.Funs	abbrev	Kernel.nbe.Slot.Insts.CoreMarkerCopy	public
@@ -2056,6 +2057,10 @@ Kernel.Funs	def	Kernel.nbe.Engine.is_wide_frame	public
 Kernel.Funs	def	Kernel.nbe.Engine.k_constructor_open	public
 Kernel.Funs	def	Kernel.nbe.Engine.lam_domain	public
 Kernel.Funs	def	Kernel.nbe.Engine.lam_domain_open	public
+Kernel.Funs	def	Kernel.nbe.Engine.large_elimination	public
+Kernel.Funs	def	Kernel.nbe.Engine.large_elimination_loop0	public
+Kernel.Funs	def	Kernel.nbe.Engine.large_elimination_loop0.mutual	public
+Kernel.Funs	def	Kernel.nbe.Engine.large_elimination_loop1	public
 Kernel.Funs	def	Kernel.nbe.Engine.level_eq	public
 Kernel.Funs	def	Kernel.nbe.Engine.level_of_sort	public
 Kernel.Funs	def	Kernel.nbe.Engine.levels_eq	public
@@ -2266,6 +2271,7 @@ Kernel.Funs	def	Kernel.nbe.NONE	public
 Kernel.Funs	def	Kernel.nbe.Native.Insts.CoreCmpPartialEqNative.eq	public
 Kernel.Funs	def	Kernel.nbe.PROBE_BUDGET	public
 Kernel.Funs	def	Kernel.nbe.PRUNED_CACHE_BITS	public
+Kernel.Funs	def	Kernel.nbe.ProofEta.Insts.CoreCmpPartialEqProofEta.eq	public
 Kernel.Funs	def	Kernel.nbe.PrunedCache.Insts.CoreDefaultDefault.default	public
 Kernel.Funs	def	Kernel.nbe.PrunedCache.alloc	public
 Kernel.Funs	def	Kernel.nbe.PrunedCache.clear	public
@@ -4170,6 +4176,9 @@ Kernel.Types	constructor	Kernel.nbe.Native.Recorded	public
 Kernel.Types	constructor	Kernel.nbe.Pi.Closure	public
 Kernel.Types	constructor	Kernel.nbe.Pi.Term	public
 Kernel.Types	constructor	Kernel.nbe.Pi.Value	public
+Kernel.Types	constructor	Kernel.nbe.ProofEta.Expand	public
+Kernel.Types	constructor	Kernel.nbe.ProofEta.Ordinary	public
+Kernel.Types	constructor	Kernel.nbe.ProofEta.Skipped	public
 Kernel.Types	constructor	Kernel.nbe.PrunedCache.mk	public
 Kernel.Types	constructor	Kernel.nbe.PrunedSlot.mk	public
 Kernel.Types	constructor	Kernel.nbe.Signature.mk	public
@@ -4472,6 +4481,7 @@ Kernel.Types	def	Kernel.nbe.Engine.telescope_signature.closure	public
 Kernel.Types	def	Kernel.nbe.Engine.value_type.closure	public
 Kernel.Types	def	Kernel.nbe.Head.read_discriminant	public
 Kernel.Types	def	Kernel.nbe.Native.read_discriminant	public
+Kernel.Types	def	Kernel.nbe.ProofEta.read_discriminant	public
 Kernel.Types	def	Kernel.nbe.reduction.Engine.scoped_eval.closure	public
 Kernel.Types	def	Kernel.nbe.reduction.ReductionCheckpoint.restore.closure	public
 Kernel.Types	def	Kernel.nbe.reduction.ReductionCheckpoint.restore.closure_2	public
@@ -4856,6 +4866,7 @@ Kernel.Types	field	Kernel.nbe.Store.native	public
 Kernel.Types	field	Kernel.nbe.Store.nats	public
 Kernel.Types	field	Kernel.nbe.Store.nats_bytes	public
 Kernel.Types	field	Kernel.nbe.Store.neus	public
+Kernel.Types	field	Kernel.nbe.Store.proof_eta	public
 Kernel.Types	field	Kernel.nbe.Store.prop_val	public
 Kernel.Types	field	Kernel.nbe.Store.props	public
 Kernel.Types	field	Kernel.nbe.Store.pruned_cache	public
@@ -5405,6 +5416,7 @@ Kernel.Types	inductive	Kernel.nbe.LookupErr	public
 Kernel.Types	inductive	Kernel.nbe.Mismatch	public
 Kernel.Types	inductive	Kernel.nbe.Native	public
 Kernel.Types	inductive	Kernel.nbe.Pi	public
+Kernel.Types	inductive	Kernel.nbe.ProofEta	public
 Kernel.Types	inductive	Kernel.nbe.PrunedCache	public
 Kernel.Types	inductive	Kernel.nbe.PrunedSlot	public
 Kernel.Types	inductive	Kernel.nbe.Signature	public
@@ -7120,6 +7132,9 @@ LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nb
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.exact_vars	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.exact_vars_loop0	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.is_level_zero	public
+LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.large_elimination	public
+LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.large_elimination_loop0	public
+LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.large_elimination_loop1	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.level_eq	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.levels_eq	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.levels_eq_loop	public

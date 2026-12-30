@@ -38,6 +38,13 @@ pub struct Layout {
     pub oleans: Vec<Option<PathBuf>>,
 }
 
+/// What a module's plan does not take from its file's header, as a setup file says it (`lean --setup`).
+#[derive(Clone, Copy, Default)]
+pub(super) struct Given {
+    pub(super) imports: bool,
+    pub(super) module: bool,
+}
+
 impl Layout {
     /// The layout of a build of the project checked out at `project` over the dependency set `deps`: the set's modules
     /// in its order, then the project's own modules (those of the stock export `export` whose source is in the
@@ -354,6 +361,44 @@ impl Layout {
         Some(old_to_new)
     }
 
+    /// Why the header of module `k`'s source, as the parser read it (whether it says `module`, and its imports), does not fit the one that the build was planned with, for its
+    /// user: none when it has the same imports in the same order, which a program sees, apart from what is `given`. `with_lang` is
+    /// the source if it has a `#lang` line, which the parser does not get.
+    pub(super) fn header_changed(&self, k: usize, header: &(bool, Vec<super::plan::Import>), with_lang: Option<&str>, given: Given) -> Option<String> {
+        use std::collections::BTreeSet;
+        if self.sourceless[k] { return None; }
+        let planned: Vec<(&str, &str)> = self.imports[k].iter().map(|&(j, flags)| (self.names[j].as_str(), flags)).collect();
+        let fits = |(is_module, imports): &(bool, Vec<super::plan::Import>)| (given.module || *is_module == self.module[k])
+            && (given.imports || imports.iter().map(|i| (i.module.as_str(), i.flags())).eq(planned.iter().copied()));
+        if fits(header) { return None; }
+        let now: BTreeSet<&str> = header.1.iter().map(|i| i.module.as_str()).collect();
+        let before: BTreeSet<&str> = planned.iter().map(|(m, _)| *m).collect();
+        let only_in = |a: &BTreeSet<&str>, b: &BTreeSet<&str>| a.difference(b).map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ");
+        let (added, removed) = (only_in(&now, &before), only_in(&before, &now));
+        if with_lang.is_some_and(|s| super::plan::lake_imports(s).is_ok_and(|header| fits(&header))) {
+            let imports = if added.is_empty() { String::new() } else { format!(": it imports {added}") };
+            return Some(format!("the file's header is below its `#lang` line, where Lake does not read it{imports}"));
+        }
+        let what = match (added.is_empty(), removed.is_empty()) {
+            (false, false) => format!("it imports {added} now, and no longer {removed}"),
+            (false, true) => format!("it also imports {added} now"),
+            (true, false) => format!("it no longer imports {removed}"),
+            (true, true) => "it imports the same modules in another way now".to_owned(),
+        };
+        Some(format!("the file's header changed after this build began: {what}. Run the build again to build the file as it is now."))
+    }
+
+    /// Module `k`'s planned imports as the parser takes them, each module once for its terms and its code.
+    pub(super) fn parser_imports(&self, k: usize) -> Vec<crate::parse::state::Import> {
+        let mut imports: Vec<crate::parse::state::Import> = Vec::new();
+        for &(j, flags) in &self.imports[k] {
+            let (module, exported, all) = (&self.names[j], flags.contains('p'), flags.contains('a'));
+            if imports.iter().any(|i| i.module == *module && i.exported == exported && i.all == all) { continue; }
+            imports.push(crate::parse::state::Import { module: module.clone(), exported, all });
+        }
+        imports
+    }
+
     /// The modules that are built before module `k`: those it imports, and its library's plugins.
     pub fn dependencies(&self, k: usize) -> impl Iterator<Item = usize> + '_ {
         self.imports[k].iter().map(|&(j, _)| j).chain(self.plugins.get(&k).into_iter().flatten().copied())
@@ -644,6 +689,42 @@ mod tests {
         assert_eq!(layout.canonical_roots(&[7], 1, 1), vec!["WsMath"]);
         // Reachable closure of TargetPure excludes external deps and unrelated ws modules.
         assert_eq!(layout.reachable(&[6]), vec![true, false, false, false, true, false, true, false]);
+    }
+
+    #[test]
+    fn a_header_fits_its_plan_with_the_same_imports_in_the_same_order() {
+        let mut layout = test_layout(1, &[("A", &[0]), ("B", &[0]), ("C", &[0, 0, 1, 2])]);
+        layout.names[0] = "Init".into();
+        // As Lake reads `import A` and `import B`: Init twice, once for its code.
+        layout.imports[3] = vec![(0, "p"), (0, "pm"), (1, "p"), (2, "p")];
+        let none = Given::default();
+        let read = |text: &str| crate::parse::module::parse_raw_header(text).unwrap();
+        let changed = |layout: &Layout, text: &str| layout.header_changed(3, &read(text), None, none);
+        for same in ["import A\nimport B\n", "/- x -/ import A\nimport B\n\ntheorem t := x\n", "import A\nimport B\ndef a := 1"] { assert_eq!(changed(&layout, same), None, "{same}"); }
+        for (text, what) in [("import A\nimport B\nimport C.D\n", "it also imports `C.D` now"), ("import B\n", "it no longer imports `A`"),
+            ("import A\nimport E\nimport F\n", "it imports `E`, `F` now, and no longer `B`"), ("prelude\nimport A\nimport B\n", "it no longer imports `Init`"),
+            ("import B\nimport A\n", "it imports the same modules in another way now"), ("import A\nimport B\nimport A\n", "it imports the same modules in another way now"),
+            ("module\nimport A\nimport B\n", "it imports the same modules in another way now")]
+        {
+            assert!(changed(&layout, text).is_some_and(|reason| reason.contains(&format!(": {what}. Run"))), "{text}: {:?}", changed(&layout, text));
+        }
+        // What a setup file gives is not the header's, and the rest is.
+        let (imports, module) = (Given { imports: true, module: false }, Given { imports: false, module: true });
+        assert_eq!(layout.header_changed(3, &read("import E\n"), None, imports), None);
+        assert!(layout.header_changed(3, &read("module\nimport E\n"), None, imports).is_some());
+        layout.module[3] = true;
+        assert_eq!(layout.header_changed(3, &read("import A\nimport B\n"), None, module), None);
+        assert!(layout.header_changed(3, &read("import A\n"), None, module).is_some());
+        layout.module[3] = false;
+        // Lake sees no imports below a `#lang` line, and the parser does.
+        let (text, with_lang) = ("\nimport A\nimport B\n", "#lang lean4\nimport A\nimport B\n");
+        assert_eq!(layout.header_changed(3, &read(text), Some(with_lang), none), None, "planned as `lean` reads it");
+        layout.imports[3].truncate(2);
+        assert!(layout.header_changed(3, &read(text), Some(with_lang), none).is_some_and(|reason| reason.ends_with("does not read it: it imports `A`, `B`")));
+        assert!(layout.header_changed(3, &read("\nmodule\n"), Some("#lang lean4\nmodule\n"), none).is_some_and(|reason| reason.ends_with("does not read it")));
+        assert_eq!(layout.header_changed(3, &read("\ndef a := 1\n"), Some("#lang lean4\ndef a := 1\n"), none), None);
+        layout.sourceless[3] = true;
+        assert_eq!(changed(&layout, "import B\n"), None);
     }
 
     #[test]

@@ -27,12 +27,23 @@ def generate(root: Path):
                          ("Probe", "probeRepeatedHead"), ("Tail", "tailEq")):
         source = KERNEL / "tests" / "slices" / (module + ".lean")
         (slices / (name + ".ndjson")).write_bytes(export(source, [name]))
+    (slices / "proof-structure.ndjson").write_bytes(
+        export(KERNEL / "tests/slices/ProofStructure.lean", ["readWitness_eq", "unitZero", "unitAny", "nestedEta"])
+    )
+    (slices / "warm-iff.ndjson").write_bytes(
+        export(KERNEL / "tests/slices/WarmIff.lean", ["warmIff", "readIff_eq"])
+    )
     gate = KERNEL / "tests" / "lean-deviations" / "Gate.lean"
     # Stock Lean 4.37 no longer unfolds opaque theorem major premises for Acc.rec iota, so Gate.lean's
     # historical 4.35/4.36 deviation fixture must be exported with the 4.36 pin.
     (tests / "opaque-theorem-major.ndjson").write_bytes(
         export(gate, ["Issue.gateT"], toolchain=LEGACY_TOOLCHAIN)
     )
+    acc = KERNEL / "tests" / "lean-deviations" / "AccMajor.lean"
+    (tests / "acc-major.ndjson").write_bytes(export(acc, ["viaKernel"], toolchain=LEGACY_TOOLCHAIN))
+    redex = KERNEL / "tests" / "lean-deviations" / "AccMajorRedex.lean"
+    for major in ("directMajor", "betaMajor"):
+        (tests / (major + ".ndjson")).write_bytes(export(redex, [major + ".eq"], toolchain=LEGACY_TOOLCHAIN))
     nat_alias = KERNEL / "tests" / "lean-deviations" / "NatAlias.lean"
     (tests / "nat-alias-conversion.ndjson").write_bytes(export(nat_alias, ["t"], toolchain=LEGACY_TOOLCHAIN))
     nat_big_alias = KERNEL / "tests" / "lean-deviations" / "NatBigAlias.lean"

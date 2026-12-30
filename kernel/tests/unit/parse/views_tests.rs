@@ -2191,3 +2191,83 @@ fn matching_helper_references_require_every_universe_argument() {
         }
     }
 }
+
+#[test]
+fn registration_owner_spelling_and_mapped_rows() {
+    use crate::declaration::Safety;
+    use crate::env::Hints;
+    for mapped in [false, true] {
+        let Base { mut input, p, hp, .. } = base();
+        let nat = input.str_name(0, "Nat");
+        let add = input.str_name(nat, "add");
+        let sub = input.str_name(nat, "sub");
+        let one = input.str_name(0, "Nat.add");
+        let numeral = input.num_name(nat, 17u32.into());
+        let letters = input.str_name(nat, "17");
+        assert_ne!(add, one);
+        assert_eq!(input.name_text(one), "«Nat.add»");
+        let a = input.str_name(0, "«a");
+        let first = input.str_name(a, "b»");
+        let second = input.str_name(0, "«a».«b»");
+        assert_ne!(first, second);
+        assert_eq!(input.name_text(first), input.name_text(second));
+        assert_ne!(numeral, letters);
+        let mut copy = 0;
+        for owner in [0, 1] {
+            module(&mut input, owner, &[], |input| {
+                let name = input.declaration_name(add);
+                if owner == 1 { copy = name; }
+                for n in if owner == 1 { vec![name] } else { vec![name, sub, one, numeral, letters, first, second] } {
+                    input.declare(Declaration::Definition {
+                        signature: Signature { name: n, params: vec![], ty: p },
+                        value: hp, hints: Hints::Regular(1),
+                        safety: if n == sub { Safety::Unsafe } else { Safety::Safe },
+                    })?;
+                }
+                input.flush()
+            }).unwrap();
+        }
+        assert_ne!(copy, add);
+        if mapped {
+            input.env = crate::snapshot::mapped_env(&input);
+        }
+        assert_eq!(input.str_name(0, "Nat.add"), one);
+        assert_eq!(input.str_name(nat, "add"), add);
+        assert_eq!(input.num_name(nat, 17u32.into()), numeral);
+        assert_eq!(input.str_name(nat, "17"), letters);
+        assert_eq!(input.str_name(a, "b»"), first);
+        assert_eq!(input.str_name(0, "«a».«b»"), second);
+        let missing = input.str_name(nat, "absent");
+        assert_eq!(input.str_name(nat, "absent"), missing);
+        let cp = input.checkpoint().unwrap();
+        for (owner, batch, err) in [
+            (0, vec![one, missing], "unexposed definition has no installed declaration"),
+            (1, vec![add, sub], "unexposed definition has no installed declaration"),
+            (1, vec![add, add], "duplicate unexposed definition"),
+        ] {
+            assert_eq!(input.register_unexposed_defs(owner, &batch).unwrap_err().to_string(), err);
+            assert!(input.views.unexposed_native.is_empty());
+            assert!(input.views.unexposed_undo.is_empty());
+        }
+        input.register_unexposed_defs(1, &[add]).unwrap();
+        assert_eq!(input.views.unexposed_owner[copy as usize], 2);
+        assert!(input.views.unexposed_native.is_empty());
+        input.register_unexposed_defs(0, &[add, sub, one, numeral, letters, first, second]).unwrap();
+        assert_eq!(input.views.unexposed_native, [add]);
+        assert_eq!(input.views.unexposed_undo, [copy, add, sub, one, numeral, letters, first, second]);
+        assert!(input.register_unexposed_defs(0, &[one]).is_err());
+        input.rollback(cp).unwrap();
+        assert!(input.views.unexposed_native.is_empty());
+        assert!(input.views.unexposed_undo.is_empty());
+        let mut override_decl = (**input.env.decls().get(&sub).unwrap()).clone();
+        override_decl.partial = true;
+        input.env.decls_mut().insert(sub, Arc::new(override_decl));
+        assert_eq!(input.register_unexposed_defs(0, &[sub]).unwrap_err().to_string(),
+                   "unexposed definition must name a non-partial definition");
+        input.env.decls_mut().remove(&one);
+        assert_eq!(input.register_unexposed_defs(0, &[one]).unwrap_err().to_string(),
+                   "unexposed definition has no installed declaration");
+        input.register_unexposed_defs(0, &[add]).unwrap();
+        assert_eq!(input.views.unexposed_native, [add]);
+    }
+}

@@ -79,6 +79,50 @@ elab "#pp_src " t:term : command => do
     let f2 ← Elab.Command.liftCoreM <| PrettyPrinter.ppTerm ⟨stx⟩
     IO.println s!"comments|fmt={repr f1.pretty}|pp={repr f2.pretty}"
 
+-- Every kind of declaration, and other builtin commands, whose parsers are the categories' own.
+#eval show Elab.Command.CommandElabM Unit from do
+  let cmds : Array (TSyntax `command) := #[
+    ← `(command| theorem sampleThm {α : Type u} (x : α) (h : x = x) : x = x := by first | exact h | rfl),
+    ← `(command| @[simp, inline] private noncomputable abbrev sampleAbbrev : Nat → Nat := fun n => n),
+    ← `(command| /-- Its doc. -/ structure SampleStruct (α : Type u) extends Inhabited α where
+        a : Nat := 0
+        b : α
+        deriving Repr),
+    ← `(command| class SampleClass (α : Type u) : Type u where op : α → α → α),
+    ← `(command| inductive SampleInd : Nat → Type where
+        | zero : SampleInd 0
+        | succ {n : Nat} (_ : SampleInd n) : SampleInd (n + 1)),
+    ← `(command| instance (priority := low) : Inhabited Nat := ⟨0⟩),
+    ← `(command| example (p q : Prop) (hp : p) (hq : q) : p ∧ q := ⟨hp, hq⟩),
+    ← `(command| axiom sampleAx : 1 + 1 = 2),
+    ← `(command| opaque sampleOpaque (n : Nat) : Nat),
+    ← `(command| partial def sampleRec (n : Nat) : Nat := if n = 0 then 0 else sampleRec (n - 1)),
+    ← `(command| def sampleMatch : Nat → Nat
+        | 0 => 1
+        | n + 1 => sampleMatch n
+        termination_by n => n),
+    ← `(command| mutual def sampleA : Nat := 1
+        theorem sampleB : True := trivial end),
+    ← `(command| variable {α : Type u} [Inhabited α]),
+    ← `(command| open Lean Meta in set_option autoImplicit false in #check Nat),
+    ← `(command| attribute [local simp] Nat.add_comm)]
+  for cmd in cmds do
+    let cmd := cmd.raw.unsetTrailing
+    logInfo m!"{← Elab.Command.liftCoreM <| PrettyPrinter.ppCommand ⟨cmd⟩}"
+    logInfo m!"{← Elab.Command.liftCoreM <| PrettyPrinter.parenthesizeCommand cmd}"
+
+-- Doc comments of source text keep the whitespace before their end.
+#eval show Elab.Command.CommandElabM Unit from do
+  for src in #["/-- One line. -/ def a := 1", "/-- Two\nlines.\n-/\ntheorem b : True := trivial", "/--Tight-/ def c := 1", "/-- -/ def d := 1",
+      "/-- A type. -/\ninductive T where\n  /-- One. -/\n  | one\n  /-- Two,\n  with more. -/\n  | two", "/-- S. -/ structure S where\n  /-- F. -/\n  f : Nat -- after"] do
+    match Parser.runParserCategory (← getEnv) `command src with
+    | .error e => logError e
+    | .ok stx => IO.println s!"doc={repr (← Elab.Command.liftCoreM <| PrettyPrinter.ppCommand ⟨stx⟩).pretty}"
+/-- The doc comment of this file's own declaration.  -/
+elab "#pp_own " c:command : command => do logInfo m!"{← Elab.Command.liftCoreM <| PrettyPrinter.ppCommand ⟨c⟩}"
+#pp_own /-- Its own
+  text.   -/ def own (n : Nat) : Nat := n
+
 -- Categories other than `term`: `tactic`, `command`, `level`.
 #eval show Elab.Command.CommandElabM Unit from do
   let tac : TSyntax `tactic ← `(tactic| exact Nat.add_comm a b)

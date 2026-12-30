@@ -16,7 +16,7 @@
   ones, must be accepted; the others declare a reserved name with the wrong kind or as unsafe or
   partial, and must be rejected.
 - `slices/`: standalone modular arithmetic, borrow and enumeration proofs exported from stock Lean.
-- `lean-deviations/`: conversions where Leap differs from stock Lean (opaque theorem unfolding, and numeral-limit conversion order).
+- `lean-deviations/`: version-sensitive proof majors and numeral-limit conversion order.
 
 A rejected input that declares unsafe or partial constants may be declined instead: this
 checker does not vouch for unsafe code, and declining does not accept it.
@@ -131,6 +131,10 @@ def generated_cases(root):
             yield expected, f"{group}/{path.name}", path, TIMEOUT
     for path in fixtures((root / "reserved").glob("*.ndjson"), root / "reserved"):
         yield ACCEPT if path.name == "prelude.ndjson" else REJECT, f"reserved/{path.name}", path, TIMEOUT
+    yield REJECT, "proof-field-other.ndjson", root / "proof-field-other.ndjson", TIMEOUT
+    yield ACCEPT, "lean-deviations/directMajor.ndjson", root / "directMajor.ndjson", TIMEOUT
+    yield REJECT, "lean-deviations/betaMajor.ndjson", root / "betaMajor.ndjson", TIMEOUT
+    yield REJECT, "lean-deviations/acc-major.ndjson", root / "acc-major.ndjson", TIMEOUT
     yield REJECT, "lean-deviations/opaque-theorem-major.ndjson", root / "opaque-theorem-major.ndjson", TIMEOUT
     yield ACCEPT, "lean-deviations/nat-alias-conversion.ndjson", root / "nat-alias-conversion.ndjson", TIMEOUT
     yield ACCEPT, "lean-deviations/nat-big-alias-conversion.ndjson", root / "nat-big-alias-conversion.ndjson", TIMEOUT

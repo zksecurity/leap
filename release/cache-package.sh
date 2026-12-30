@@ -17,7 +17,7 @@
 # network and, for Mathlib, the room and cores of a large machine.
 set -euo pipefail
 tag=$1 lean=$2 name=$3
-out=$(realpath -m "$4")
+out=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$4")
 here=$(cd "$(dirname "$0")" && pwd)
 awk -v t="$tag" -v l="$lean" '$1 == t && $2 == l {found=1} END {exit !found}' "$here/tags.txt" ||
   { echo "release/cache-package.sh: $tag for Lean $lean is not in release/tags.txt" >&2; exit 1; }
@@ -76,7 +76,7 @@ start=$SECONDS
 # longer, the packages' sources without any build, first `@NAME`, whose modules outside MODULE's imports count too.
 if [ "$(printf '%s\n' "${tag##*-}" 0.16 | sort -V | tail -n 1)" = 0.16 ]; then
   mkdir "${dir}2"
-  tar -C "$dir" --exclude=./.lake/build --exclude='./.lake/packages/*/.lake' -cf - . | tar -C "${dir}2" -xf -
+  COPYFILE_DISABLE=1 tar -C "$dir" --exclude=./.lake/build --exclude='./.lake/packages/*/.lake' -cf - . | tar -C "${dir}2" -xf -
   dir=${dir}2
   (cd "$dir" && "$leap" build "@$name") >> "$log" 2>&1 || { echo "release/cache-package.sh: $name did not build again ($log)" >&2; exit 4; }
 fi

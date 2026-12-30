@@ -89,7 +89,7 @@ mod tests {
     }
 
     /// `input` encoded into memory through the base writer, and loaded back.
-    fn encoded(input: &Input) -> Arc<Image> {
+    pub(super) fn encoded(input: &Input) -> Arc<Image> {
         let bytes = encode(input, &[], &[], (0, 0), io::Cursor::new(Vec::new())).unwrap().into_inner();
         Image::load(flat::owned(&bytes), (0, 0)).unwrap()
     }
@@ -1737,4 +1737,9 @@ mod tests {
         assert!(!err.to_string().is_empty());
         assert_eq!(mapped2.env.names().base().decoded_pages(), 0);
     }
+}
+
+/// Keep a test input's views and replace its environment with the corresponding image-backed tables.
+pub(crate) fn mapped_env(input: &Input) -> crate::env::Environment {
+    from_image(tests::encoded(input), NonZeroUsize::MIN).unwrap().env
 }

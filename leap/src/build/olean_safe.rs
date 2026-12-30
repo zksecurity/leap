@@ -11,8 +11,8 @@
 
 use lean_rt::verified::Toolchain;
 use num_bigint::BigUint;
-use std::fs::File;
-use std::io::Read;
+use std::borrow::Cow;
+use std::io::{self, Read};
 use std::path::Path;
 
 const HEADER: usize = 88;
@@ -32,10 +32,17 @@ pub(super) struct OleanBufPool {
 }
 
 struct SafePart<'a> {
-    bytes: &'a [u8],
+    bytes: Cow<'a, [u8]>,
     base: usize,
     data_end: usize,
     root: usize,
+}
+
+impl<'a> SafePart<'a> {
+    #[inline(always)]
+    fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -87,14 +94,14 @@ fn read_u64(b: &[u8], off: usize) -> u64 {
     ])
 }
 
-fn read_file_into(path: &Path, buf: &mut Vec<u8>) -> Result<(), String> {
+fn read_regular_file_into(path: &Path, buf: &mut Vec<u8>) -> Result<bool, String> {
     use std::os::unix::fs::OpenOptionsExt;
     buf.clear();
-    let mut f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut f = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
     let meta = f.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
     if !meta.is_file() {
         return Err(format!("{}: not a regular file", path.display()));
@@ -104,10 +111,20 @@ fn read_file_into(path: &Path, buf: &mut Vec<u8>) -> Result<(), String> {
         buf.reserve(sz - buf.len());
     }
     f.read_to_end(buf).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(())
+    Ok(true)
 }
 
-fn parse_part<'a>(bytes: &'a [u8], path: &Path, toolchain: &Toolchain<'_>, earlier: &[SafePart<'a>]) -> Result<SafePart<'a>, String> {
+fn read_regular_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let mut buf = Vec::new();
+    if read_regular_file_into(path, &mut buf)? { Ok(Some(buf)) } else { Ok(None) }
+}
+
+fn parse_part<'a>(
+    bytes: Cow<'a, [u8]>,
+    path: &Path,
+    toolchain: &Toolchain<'_>,
+    earlier: &[SafePart<'a>],
+) -> Result<SafePart<'a>, String> {
     let at = |what: String| format!("{}: {what}", path.display());
     let len = bytes.len();
     if len < DATA_OFFSET + 16 || len % 8 != 0 {
@@ -134,16 +151,16 @@ fn parse_part<'a>(bytes: &'a [u8], path: &Path, toolchain: &Toolchain<'_>, earli
             toolchain.githash
         )));
     }
-    let base = read_u64(bytes, 80) as usize;
-    let data_size = read_u64(bytes, HEADER) as usize;
+    let base = read_u64(&bytes, 80) as usize;
+    let data_size = read_u64(&bytes, HEADER) as usize;
     if data_size < 8 || data_size % 8 != 0 {
         return Err(at(format!("data_size {data_size:#x}")));
     }
     let Some(data_end) = DATA_OFFSET.checked_add(data_size).filter(|&end| end + 8 == len) else {
         return Err(at(format!("data_size {data_size:#x} does not match image length {len:#x}")));
     };
-    let num_closures = read_u32(bytes, data_end);
-    let num_libs = read_u32(bytes, data_end + 4);
+    let num_closures = read_u32(&bytes, data_end);
+    let num_libs = read_u32(&bytes, data_end + 4);
     if num_closures != 0 || num_libs != 0 {
         return Err(at(format!("image trailer has {num_closures} closures and {num_libs} libs")));
     }
@@ -156,54 +173,87 @@ fn parse_part<'a>(bytes: &'a [u8], path: &Path, toolchain: &Toolchain<'_>, earli
     if data_end > u32::MAX as usize {
         return Err(at(format!("{data_end} bytes, more than a part holds")));
     }
-    let root = read_u64(bytes, DATA_OFFSET) as usize;
+    let root = read_u64(&bytes, DATA_OFFSET) as usize;
     Ok(SafePart { bytes, base, data_end, root })
 }
 
 impl<'a> SafeOlean<'a> {
-    /// Open `olean`, plus `.server`/`.private` when `load_extra_if_module` is true and part 0 has `is_module = true`
-    /// (avoiding unnecessary `stat` syscalls on legacy non-module `.olean` files).
-    pub(super) fn open_lazy_parts<'p>(
+    /// Read `olean` into reusable per-thread scratch buffers, plus `.server`/`.private` when
+    /// `load_extra_if_module` is true and part 0 has `is_module = true`. Copying into private buffers
+    /// isolates a single open's snapshot from concurrent on-disk edits during decode without repeated
+    /// heap allocations across large discovery / index-scan passes.
+    pub(super) fn open_with_pool<'p>(
         olean: &Path,
         load_extra_if_module: bool,
         toolchain: &Toolchain<'_>,
         pool: &'p mut OleanBufPool,
     ) -> Result<SafeOlean<'p>, String> {
-        read_file_into(olean, &mut pool.bufs[0])?;
+        if !read_regular_file_into(olean, &mut pool.bufs[0])? {
+            return Err(format!("{}: file not found", olean.display()));
+        }
         let mut s_path_opt = None;
         let mut p_path_opt = None;
-        {
-            let p0 = parse_part(pool.bufs[0].as_slice(), olean, toolchain, &[])?;
-            let probe = SafeOlean { parts: vec![p0] };
-            let (is_module, _) = probe.module_header(0)?;
-            if load_extra_if_module && is_module {
+        if load_extra_if_module {
+            let is_module = {
+                let p0 = parse_part(Cow::Borrowed(pool.bufs[0].as_slice()), olean, toolchain, &[])?;
+                let probe = SafeOlean { parts: vec![p0] };
+                probe.module_header(0)?.0
+            };
+            if is_module {
                 let s_file = super::leanchecker::adjust_olean_level(olean, ".server");
-                if s_file.is_file() {
+                if read_regular_file_into(&s_file, &mut pool.bufs[1])? {
                     let p_file = super::leanchecker::adjust_olean_level(olean, ".private");
-                    let has_p = p_file.is_file();
-                    s_path_opt = Some(s_file);
-                    if has_p {
+                    if read_regular_file_into(&p_file, &mut pool.bufs[2])? {
                         p_path_opt = Some(p_file);
+                    }
+                    s_path_opt = Some(s_file);
+                }
+            }
+        }
+        let [b0, b1, b2] = &pool.bufs;
+        let mut parts: Vec<SafePart<'p>> = Vec::with_capacity(3);
+        parts.push(parse_part(Cow::Borrowed(b0.as_slice()), olean, toolchain, &parts)?);
+        if let Some(ref sf) = s_path_opt {
+            parts.push(parse_part(Cow::Borrowed(b1.as_slice()), sf, toolchain, &parts)?);
+        }
+        if let Some(ref pf) = p_path_opt {
+            parts.push(parse_part(Cow::Borrowed(b2.as_slice()), pf, toolchain, &parts)?);
+        }
+        Ok(SafeOlean { parts })
+    }
+
+    /// Read `olean` into owned immutable buffers, plus `.server`/`.private` when `load_extra_if_module`
+    /// is true and part 0 has `is_module = true`. Copying into private buffers isolates this open's
+    /// snapshot from concurrent on-disk edits while the cached image is held across cone passes.
+    pub(super) fn open_owned(
+        olean: &Path,
+        load_extra_if_module: bool,
+        toolchain: &Toolchain<'_>,
+    ) -> Result<SafeOlean<'static>, String> {
+        let b0 = read_regular_file(olean)?.ok_or_else(|| format!("{}: file not found", olean.display()))?;
+        let p0 = parse_part(Cow::Owned(b0), olean, toolchain, &[])?;
+        let mut olean_img = SafeOlean { parts: Vec::with_capacity(3) };
+        olean_img.parts.push(p0);
+        if load_extra_if_module {
+            let (is_module, _) = olean_img.module_header(0)?;
+            if is_module {
+                let s_file = super::leanchecker::adjust_olean_level(olean, ".server");
+                if let Some(b1) = read_regular_file(&s_file)? {
+                    let p1 = parse_part(Cow::Owned(b1), &s_file, toolchain, &olean_img.parts)?;
+                    olean_img.parts.push(p1);
+                    let p_file = super::leanchecker::adjust_olean_level(olean, ".private");
+                    if let Some(b2) = read_regular_file(&p_file)? {
+                        let p2 = parse_part(Cow::Owned(b2), &p_file, toolchain, &olean_img.parts)?;
+                        olean_img.parts.push(p2);
                     }
                 }
             }
         }
-        if let Some(ref sf) = s_path_opt {
-            read_file_into(sf, &mut pool.bufs[1])?;
-        }
-        if let Some(ref pf) = p_path_opt {
-            read_file_into(pf, &mut pool.bufs[2])?;
-        }
-        let [b0, b1, b2] = &pool.bufs;
-        let mut parts: Vec<SafePart<'p>> = Vec::with_capacity(3);
-        parts.push(parse_part(b0.as_slice(), olean, toolchain, &parts)?);
-        if let Some(ref sf) = s_path_opt {
-            parts.push(parse_part(b1.as_slice(), sf, toolchain, &parts)?);
-        }
-        if let Some(ref pf) = p_path_opt {
-            parts.push(parse_part(b2.as_slice(), pf, toolchain, &parts)?);
-        }
-        Ok(SafeOlean { parts })
+        Ok(olean_img)
+    }
+
+    pub(super) fn byte_len(&self) -> usize {
+        self.parts.iter().map(|p| p.bytes.len()).sum()
     }
 
     pub(super) fn num_parts(&self) -> usize {
@@ -253,13 +303,14 @@ impl<'a> SafeOlean<'a> {
                 return Err(format!("olean pointer {ptr:#x} outside valid earlier object span"));
             };
             let p = &self.parts[part];
-            let rc = read_i32(p.bytes, off);
+            let pb = p.bytes();
+            let rc = read_i32(pb, off);
             if rc != 0 {
                 return Err(format!("olean object at {off:#x} has rc={rc}, expected 0"));
             }
-            let cs_sz = read_u16(p.bytes, off + 4) as usize;
-            let objs = p.bytes[off + 6] as usize;
-            let tag = p.bytes[off + 7];
+            let cs_sz = read_u16(pb, off + 4) as usize;
+            let objs = pb[off + 6] as usize;
+            let tag = pb[off + 7];
             if tag == THUNK_TAG {
                 thunk_depth += 1;
                 if thunk_depth > 64 {
@@ -268,10 +319,10 @@ impl<'a> SafeOlean<'a> {
                 if off + 24 > p.data_end {
                     return Err("truncated olean thunk".into());
                 }
-                if read_u64(p.bytes, off + 16) != 0 {
+                if read_u64(pb, off + 16) != 0 {
                     return Err("unforced thunk in olean".into());
                 }
-                let val = read_u64(p.bytes, off + 8);
+                let val = read_u64(pb, off + 8);
                 if val == 0 {
                     return Err("null thunk value in olean".into());
                 }
@@ -313,7 +364,7 @@ impl<'a> SafeOlean<'a> {
     pub(super) fn field(&self, o: ObjRef, idx: usize) -> Result<Val, String> {
         debug_assert!(idx < o.objs);
         let p = &self.parts[o.part];
-        let ptr = read_u64(p.bytes, o.off + 8 + 8 * idx);
+        let ptr = read_u64(p.bytes(), o.off + 8 + 8 * idx);
         self.resolve_ptr(ptr, o.part, o.off)
     }
 
@@ -328,13 +379,13 @@ impl<'a> SafeOlean<'a> {
     #[inline(always)]
     pub(super) fn scalar_u8(&self, o: ObjRef, byte_off: usize) -> u8 {
         let p = &self.parts[o.part];
-        p.bytes[o.off + 8 + 8 * o.objs + byte_off]
+        p.bytes()[o.off + 8 + 8 * o.objs + byte_off]
     }
 
     #[inline(always)]
     pub(super) fn scalar_u32(&self, o: ObjRef, byte_off: usize) -> u32 {
         let p = &self.parts[o.part];
-        read_u32(p.bytes, o.off + 8 + 8 * o.objs + byte_off)
+        read_u32(p.bytes(), o.off + 8 + 8 * o.objs + byte_off)
     }
 
     #[inline]
@@ -347,8 +398,8 @@ impl<'a> SafeOlean<'a> {
         if rest < 24 {
             return Err("truncated olean Array".into());
         }
-        let n = read_u64(p.bytes, o.off + 8) as usize;
-        let cap = read_u64(p.bytes, o.off + 16) as usize;
+        let n = read_u64(p.bytes(), o.off + 8) as usize;
+        let cap = read_u64(p.bytes(), o.off + 16) as usize;
         if n > cap || cap.checked_mul(8).and_then(|b| b.checked_add(24)).is_none_or(|s| s > rest) {
             return Err(format!("invalid olean Array len={n} cap={cap}"));
         }
@@ -358,12 +409,12 @@ impl<'a> SafeOlean<'a> {
     #[inline(always)]
     pub(super) fn array_get(&self, arr: ObjRef, idx: usize) -> Result<Val, String> {
         let p = &self.parts[arr.part];
-        let ptr = read_u64(p.bytes, arr.off + 24 + 8 * idx);
+        let ptr = read_u64(p.bytes(), arr.off + 24 + 8 * idx);
         self.resolve_ptr(ptr, arr.part, arr.off)
     }
 
     #[inline]
-    pub(super) fn string_str(&self, val: Val) -> Result<&'a str, String> {
+    pub(super) fn string_str(&self, val: Val) -> Result<&str, String> {
         let Val::Heap(o) = val else {
             return Err("expected String, got scalar".into());
         };
@@ -375,12 +426,12 @@ impl<'a> SafeOlean<'a> {
         if rest < 32 {
             return Err("truncated olean String".into());
         }
-        let n = read_u64(p.bytes, o.off + 8) as usize;
-        let cap = read_u64(p.bytes, o.off + 16) as usize;
+        let n = read_u64(p.bytes(), o.off + 8) as usize;
+        let cap = read_u64(p.bytes(), o.off + 16) as usize;
         if n == 0 || n > cap || cap.checked_add(32).is_none_or(|s| s > rest) {
             return Err(format!("invalid olean String len={n} cap={cap}"));
         }
-        let data = &p.bytes[o.off + 32..o.off + 32 + n];
+        let data = &p.bytes()[o.off + 32..o.off + 32 + n];
         if data[n - 1] != 0 {
             return Err("unterminated olean String".into());
         }
@@ -418,7 +469,7 @@ impl<'a> SafeOlean<'a> {
         if rest < 24 {
             return Err("truncated olean MPZ".into());
         }
-        let limbs_signed = read_i32(p.bytes, o.off + 12);
+        let limbs_signed = read_i32(p.bytes(), o.off + 12);
         if limbs_signed < 0 {
             return Err("negative nat literal in .olean".into());
         }
@@ -429,10 +480,10 @@ impl<'a> SafeOlean<'a> {
         if limbs.checked_mul(8).and_then(|b| b.checked_add(24)).is_none_or(|s| s > rest) {
             return Err(format!("invalid olean MPZ limbs {limbs}"));
         }
-        if read_u64(p.bytes, o.off + 16) as usize != p.base + o.off + 24 {
+        if read_u64(p.bytes(), o.off + 16) as usize != p.base + o.off + 24 {
             return Err("olean MPZ limbs not its own".into());
         }
-        Ok(BigUint::from_bytes_le(&p.bytes[o.off + 24..o.off + 24 + limbs * 8]))
+        Ok(BigUint::from_bytes_le(&p.bytes()[o.off + 24..o.off + 24 + limbs * 8]))
     }
 
     /// Read `(is_module, imports_array_obj)` from `ModuleData` root of `part_idx`.
@@ -457,7 +508,7 @@ impl<'a> SafeOlean<'a> {
 
     /// Format a `Lean.Name` into dotted text (for module import names).
     pub(super) fn name_to_string(&self, val: Val) -> Result<String, String> {
-        let mut segs: Vec<Result<&'a str, u64>> = Vec::new();
+        let mut segs: Vec<Result<&str, u64>> = Vec::new();
         let mut cur = val;
         loop {
             match cur {

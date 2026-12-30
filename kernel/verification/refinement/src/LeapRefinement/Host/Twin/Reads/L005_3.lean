@@ -3,17 +3,21 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L005_3
 public import LeapRefinement.Host.ReadsWithin
+public import LeapRefinement.Host.Twin.Reads.L000_3
 public import LeapRefinement.Host.Twin.Reads.L001_2
 public import LeapRefinement.Host.Twin.Reads.L003_6
 public import LeapRefinement.Host.Twin.Reads.L004_3
 public import LeapRefinement.Host.Twin.Reads.L004_4
 public import LeapRefinement.Host.Twin.Reads.L004_6
+public import LeapRefinement.Host.Twin.Reads.L004_7
 public import LeapRefinement.Host.Twin.Reads.L004_8
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_3 Kernel.nbe.Engine.level_eq
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_3 Kernel.nbe.Engine.new
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_3 Kernel.nbe.Engine.same_closure
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_3 Kernel.nbe.Engine.subst_level
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_3 Kernel.nbe.Store.for_context
@@ -24,6 +28,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_3 Kernel.nbe.literal_
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_3 Kernel.nbe.string_schema.ground
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_3 Kernel.nbe.string_schema.matches_schema.closure_10.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_3 Kernel.nbe.string_schema.matches_schema.closure_10.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_3 Kernel.nbe.string_schema.matches_schema.closure_11.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_3 Kernel.nbe.string_schema.matches_schema.closure_12.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L005_3

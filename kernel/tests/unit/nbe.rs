@@ -1811,6 +1811,9 @@ mod tests {
 
     /// Whether η expands a local of structure `n`, and whether two such locals are convertible.
     fn structure_eta_at_a_local(input: &mut crate::parse::Input, n: Name) -> (bool, bool) {
+        let rec_name = input.env.str_name(n, "rec");
+        let rec = input.env.get(rec_name).unwrap();
+        let Kind::Recursor { params, ref rules, .. } = rec.kind else { unreachable!() };
         let ty = input.t.constant(n, &[]);
         let mut ck =
             crate::check::Checker::new(crate::limits::Config::DEFAULT, std::mem::take(&mut input.t), &input.env, &crate::synthetic::Context::LIVE, Store::default(), vec![]);
@@ -1818,7 +1821,7 @@ mod tests {
         let b = ck.local(ty, None, None);
         let convertible = ck.defeq(a, b).unwrap();
         let major = ck.en.eval_term(a).unwrap();
-        let expanded = ck.en.structure_eta(n, major, true).ok().unwrap() != major;
+        let expanded = ck.en.structure_eta(n, major, rules.len() == 1, rec.ty, params).ok().unwrap() != major;
         input.t = ck.into_parts().0;
         (expanded, convertible)
     }

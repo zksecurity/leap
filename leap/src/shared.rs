@@ -134,6 +134,10 @@ impl<T: Clone> AppendVec<T> {
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.base.iter().chain(self.chunks.iter().flat_map(|c| c.iter())).chain(self.tail.iter())
     }
+    pub fn iter_from(&self, start: usize) -> impl Iterator<Item = &T> {
+        let len = self.len();
+        (start.min(len)..len).map(|i| &self[i])
+    }
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
         self.base.iter_mut().chain(self.chunks.iter_mut().flat_map(|c| c.iter_mut())).chain(self.tail.iter_mut())
     }
@@ -716,6 +720,8 @@ mod tests {
         let encoded = bincode::serialize(&snap).expect("bincode serialize AppendVec");
         let decoded: AppendVec<u32> = bincode::deserialize(&encoded).expect("bincode deserialize AppendVec");
         assert_eq!(decoded.iter().copied().collect::<Vec<_>>(), (0..2500u32).collect::<Vec<_>>());
+        assert_eq!(snap.iter_from(2495).copied().collect::<Vec<_>>(), vec![2495, 2496, 2497, 2498, 2499]);
+        assert_eq!(snap.iter_from(3000).count(), 0);
     }
 }
 

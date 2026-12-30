@@ -302,8 +302,12 @@ impl<C: Core> Elab<C> {
         // `elabMutualDef` instantiates elaborated values again after `elabFunValues` (`MutualDef.lean:1404`),
         // resolving delayed metavariables whose pending values became mvar-free during the first pass's write-back.
         x = self.m.instantiate_mvars(x);
-        if !vars.is_empty() && self.m.st_ref().has_fvar(x) {
-            return Err("elaboration: the value depends on a section variable".into());
+        if self.m.st_ref().has_fvar(x) {
+            if !vars.is_empty() { return Err("elaboration: the value depends on a section variable".into()); }
+            return Err(match self.open_term_refusal(decl, &[x]).map(|refusal| refusal.expect("a value with a free variable").report_message()) {
+                Ok(Ok(m)) => self.error_text(&m).to_string(),
+                _ => "elaboration: the value has a free variable".into(),
+            }.into());
         }
         let (mut lparams, mut ty, mut aux_before, mut custom_hints) = (Vec::new(), ty, None, None);
         let mut groups = Vec::new();

@@ -603,7 +603,6 @@ inductive Derives (W : World) : Ctx → Form → Prop
       Derives W Δ (.whnf ty (.neutral (.const induct ls ci) targs)) →
       Derives W Δ (.etaProp (.neutral (.const induct ls ci) targs) induct ls targs isProp) →
       W.decl induct = some d → d.kind = .Inductive params ni ctors rec refl nst all res idx →
-      (isProp = true ∨ ∃ lv, W.level res = some lv ∧ (lv.under (CEnv.root d.params ls)).Positive) →
       ctors.val[0]? = some ctor → W.decl ctor = some cd →
       cd.kind = .Constructor cparent cparams fields → params.val ≤ targs.length →
       W.Named ctor ls cc → Derives W Δ (.applySpine cc (targs.take params.val) r0) →
@@ -1121,8 +1120,8 @@ theorem Derives.mono_locals {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ 
   | quotFamily _ _ _ ih1 ih2 ih3 => intro _ hE; exact .quotFamily (ih1 hE) (ih2 hE) (ih3 hE)
   | kCtor _ _ h3 h4 h5 h6 h7 h8 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
     intro _ hE; exact .kCtor (ih1 hE) (ih2 hE) h3 h4 h5 h6 h7 h8 (ih3 hE) (ih4 hE) (fun hd => ih5 hd hE) (fun hd => ih6 hd hE)
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    intro _ hE; exact .structEta h1 h2 (ih1 hE) (ih2 hE) (ih3 hE) h6 h7 h8 h9 h10 h11 h12 h13 (ih4 hE) (ih5 hE)
+  | structEta h1 h2 _ _ _ h6 h7 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro _ hE; exact .structEta h1 h2 (ih1 hE) (ih2 hE) (ih3 hE) h6 h7 h9 h10 h11 h12 h13 (ih4 hE) (ih5 hE)
   | etaNotProp _ ih => intro _ hE; exact .etaNotProp (ih hE)
   | etaProofOnly _ _ ih1 ih2 => intro _ hE; exact .etaProofOnly (ih1 hE) (ih2 hE)
   | etaFieldsDone => intro _ _; exact .etaFieldsDone

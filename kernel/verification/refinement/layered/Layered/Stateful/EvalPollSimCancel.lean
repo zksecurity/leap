@@ -2,6 +2,7 @@ import Model.ProofParts
 import Layered.Nbe.Physical.WideInferTwin
 import Layered.Nbe.WideDispatch
 import Layered.Nbe.Probe
+import Layered.Stateful.EvalPollSimSlice3
 import Layered.Stateful.EvalPollSimL014
 import Layered.Stateful.EvalPollSimRecMutual
 import Layered.Stateful.EvalPollSimArbitrary
@@ -11889,45 +11890,26 @@ private theorem l014_cancel_conv_delta_step (own : Option InputId) (x : In Engin
   iterate 2 delta_side
   exact delta_probe_cancel own x _ calls ih _ _ _ run legal ready
 
-open Lean Meta Elab Term in
-local elab "eta_part " phase:ident : term => do
-  let some e := (← getConstInfo ``Engine.structure_eta.member).value? | throwError "missing eta body"
-  let step := (``MBody.bind, 0)
-  let start := (``MBody.bind, 1)
-  let left := (``Sum.casesOn, 1)
-  let success := (``core.result.Result.casesOn, 1)
-  let neutral := (``nbe.Val.casesOn, 7)
-  let no := (``dite, 0)
-  let typed := [step, step, neutral, step, step, (``dite, 1), step, step, left]
-  let induct := typed ++ [step, success, step, step, neutral, (``nbe.Head.casesOn, 0), no, step,
-    success, step, success, (``env.Kind.casesOn, 3)]
-  let ctor := induct ++ [step, left, step, left, step, step, success, (``env.Kind.casesOn, 2)]
-  match phase.getId with
-  | `typed => cancelContinuation e typed
-  | `induct => cancelContinuation e induct
-  | `ctor => cancelContinuation e ctor
-  | `test => cancelContinuation e (ctor ++ [step, step, step, no, start])
-  | `finish => cancelContinuation e (ctor ++ [step, step, step, no, step, left])
-  | _ => throwError "unknown eta phase"
-
-private noncomputable def etaTyped := eta_part typed
-private noncomputable def etaInduct := eta_part induct
-private noncomputable def etaCtor := eta_part ctor
-private noncomputable def etaTest := eta_part test
-private noncomputable def etaFinish := eta_part finish
 private abbrev EtaInput := In Engine.structure_eta.index
 private abbrev EtaAnswer := Out Engine.structure_eta.index
 private def etaExit (p : EtaAnswer) := cancelExit (resultFailed p.1) p.2
 private def etaRoute (s : nbe.Engine ⊕ EtaAnswer) := s.elim (cancelExit false) etaExit
 
+private theorem eta_quiet_then {exit : CancelMemberExit} {q mid rest : Cursor pureSignature}
+    (quiet : Eta.QuietPrefix q mid) (suffix : ∃ used, mid = used ++ rest)
+    (post : CancelMemberPost exit mid rest) : CancelMemberPost exit q rest := by
+  obtain ⟨pre, cut, noPoll⟩ := quiet
+  exact cancel_compose_after_false cut ((allFalsePolls_iff_not_hasTruePoll _).mpr
+    (no_true_poll_of_no_poll noPoll)) suffix post
+
 private theorem eta_finish_cancel (own : Option InputId) (x : EtaInput) (sp : U32) (ls : nbe.List)
     (params : Usize) (ctor : U32) (fields : Usize) (en : nbe.Engine) :
     MBodySpec (L014CancelSpec own)
       (fun q out rest => AllReplies (LegalReply pureClosures own) q → en.aborted = false →
-        CancelMemberPost (etaExit out) q rest) (etaFinish x sp ls params ctor fields en) := by
+        CancelMemberPost (etaExit out) q rest) (Eta.etaFinish x sp ls params ctor fields en) := by
   intro calls ih q out rest run legal ready
   have consumed := fun j y q₁ w q₂ r => (ih j y q₁ w q₂ r).1
-  unfold etaFinish at run
+  unfold Eta.etaFinish at run
   obtain ⟨⟨_, _⟩, _, mk, run⟩ := bind_body_ok run
   refine quiet_read_then_member ?_ mk (member_prefix consumed _ _ run) ?_
   · reads_within
@@ -11957,22 +11939,25 @@ local macro "cancel_reject " test:term : tactic => `(tactic| (
   replace run := (evalWith_dite_neg reject).symm.trans run))
 
 private theorem eta_test_cancel (own : Option InputId) (x : EtaInput) (sp : U32) (ls : nbe.List)
-    (prop : Bool) (params : Usize) (result : U32) (en : nbe.Engine) (d : env.Decl)
+    (prop : Bool) (params : Usize) (result : U32) (proofFields : Bool) (en : nbe.Engine) (d : env.Decl)
     (parent : U32) (arity fields len : Usize) :
     MBodySpec (L014CancelSpec own)
       (fun q out rest => AllReplies (LegalReply pureClosures own) q → en.aborted = false →
         CancelMemberPost (etaRoute out) q rest)
-      (etaTest x sp ls prop params result (.Ok d, en) d parent arity fields len) := by
+      (Eta.etaTest x sp ls prop params result proofFields (.Ok d, en) d parent arity fields len) := by
   intro calls ih q out rest run legal ready
   have consumed := fun j y q₁ w q₂ r => (ih j y q₁ w q₂ r).1
-  unfold etaTest at run
-  step_require (prop = true)
-  step_require (x.2.2.2 = true)
-  cancel_stop_if_true
-  cancel_quiet_read zero
-  step_require (zero = true)
+  unfold Eta.etaTest at run
+  step_require (proofFields = true)
+  step_require (x.2.2.2.1 = true)
+  obtain ⟨_, _, guardRun, run⟩ := MBody.evalWith_bind_ok run
+  obtain ⟨quiet, guardPost⟩ := Eta.guard_post x prop result d en fields guardRun
+  refine eta_quiet_then quiet (member_prefix consumed _ _ run) ?_
+  obtain ⟨_, cut, _⟩ := quiet
+  have legal := allReplies_suffix (cut ▸ legal)
+  rcases guardPost with rfl | rfl
+  · family_stop
   cancel_reject ((parent != x.2.1) = true)
-  cancel_reject ((fields != 2#usize) = true)
   cancel_reject ((arity != params) = true)
   cancel_reject ((len != params) = true)
   obtain ⟨_, _, run⟩ := bind_lift_ok run
@@ -11981,20 +11966,20 @@ private theorem eta_test_cancel (own : Option InputId) (x : EtaInput) (sp : U32)
   step_compare
 
 private theorem eta_ctor_cancel (own : Option InputId) (x : EtaInput) (sp : U32) (ls : nbe.List)
-    (prop : Bool) (params : Usize) (result ctor : U32) (en : nbe.Engine) (d : env.Decl)
+    (prop : Bool) (params : Usize) (result : U32) (proofFields : Bool) (ctor : U32) (en : nbe.Engine) (d : env.Decl)
     (parent : U32) (arity fields : Usize) :
     MBodySpec (L014CancelSpec own)
       (fun q out rest => AllReplies (LegalReply pureClosures own) q → en.aborted = false →
         CancelMemberPost (etaExit out) q rest)
-      (etaCtor x sp ls prop params result ctor (.Ok d, en) d parent arity fields) := by
+      (Eta.etaCtor x sp ls prop params result proofFields ctor (.Ok d, en) d parent arity fields) := by
   intro calls ih q out rest run legal ready
   have consumed := fun j y q₁ w q₂ r => (ih j y q₁ w q₂ r).1
-  unfold etaCtor at run
+  unfold Eta.etaCtor at run
   iterate 2 obtain ⟨_, _, run⟩ := bind_lift_ok run
   obtain ⟨len, _, run⟩ := bind_lift_ok run
   cancel_reject (len < params)
   obtain ⟨s, _, test, finish⟩ := MBody.evalWith_bind_ok run
-  have post := eta_test_cancel own x sp ls prop params result en d parent arity fields len calls ih _ _ _ test legal ready
+  have post := eta_test_cancel own x sp ls prop params result proofFields en d parent arity fields len calls ih _ _ _ test legal ready
   cases s
   case inr =>
     obtain ⟨ret, rfl⟩ := MBody.evalWith_lift_ok finish
@@ -12011,10 +11996,10 @@ private theorem eta_induct_cancel (own : Option InputId) (x : EtaInput) (sp : U3
     MBodySpec (L014CancelSpec own)
       (fun q out rest => AllReplies (LegalReply pureClosures own) q → en.aborted = false →
         CancelMemberPost (etaExit out) q rest)
-      (etaInduct x sp ls prop (.Ok info, en) info params indices ctors a b n aux result last) := by
+      (Eta.etaInduct x sp ls prop (.Ok info, en) info params indices ctors a b n aux result last) := by
   intro calls ih q out rest run legal ready
   have consumed := fun j y q₁ w q₂ r => (ih j y q₁ w q₂ r).1
-  unfold etaInduct at run
+  unfold Eta.etaInduct at run
   obtain ⟨s, mid, test, run⟩ := MBody.evalWith_bind_ok run
   have post : CancelMemberPost (etaRoute s) q mid := by
     have run := test
@@ -12034,47 +12019,34 @@ private theorem eta_induct_cancel (own : Option InputId) (x : EtaInput) (sp : U3
   refine cancel_compose_after_false cut (post.false_of_success cut rfl) (member_prefix consumed _ _ run) ?_
   have legal := allReplies_suffix (cut ▸ legal)
   have ready : first.aborted = false := post.1 rfl
-  obtain ⟨choice, pos, branch, run⟩ := MBody.evalWith_bind_ok run
-  have post : CancelMemberPost (choice.elim (fun _ => cancelExit false first) etaExit) mid pos := by
-    have run := branch
-    by_cases isProp : prop = true
-    · replace run := (evalWith_dite_pos isProp).symm.trans run
-      family_stop
-    replace run := (evalWith_dite_neg isProp).symm.trans run
-    cancel_quiet_read positive
-    obtain ⟨s, _, testPositive, done⟩ := MBody.evalWith_bind_ok run
-    obtain ⟨ret, rfl⟩ := MBody.evalWith_lift_ok done
-    have same : s = choice := by cases s <;> exact Result.ok_injective ret
-    subst choice
-    by_cases yes : positive = true
-    · replace run := (evalWith_dite_pos yes).symm.trans testPositive
-      family_stop
-    obtain ⟨instanceOk, _, check, run⟩ := bind_body_ok ((evalWith_dite_neg yes).symm.trans testPositive)
-    obtain ⟨ret, rfl⟩ := MBody.evalWith_lift_ok run
-    cases instanceOk <;> cases Result.ok_injective ret <;> exact .quiet (by reads_within) check (fun _ => ready)
-  cases choice
-  case inr =>
-    obtain ⟨ret, rfl⟩ := MBody.evalWith_lift_ok run
-    cases Result.ok_injective ret
-    exact post
-  obtain ⟨_, cut⟩ := member_prefix consumed _ _ branch
-  refine cancel_compose_after_false cut (post.false_of_success cut rfl) (member_prefix consumed _ _ run) ?_
+  obtain ⟨proofFields, _, check, run⟩ := MBody.evalWith_bind_ok run
+  have quiet := Eta.fields_quiet ls prop info result first check
+  refine eta_quiet_then quiet (member_prefix consumed _ _ run) ?_
+  obtain ⟨_, cut, _⟩ := quiet
   have legal := allReplies_suffix (cut ▸ legal)
+  obtain ⟨_, _, branch, run⟩ := MBody.evalWith_bind_ok run
+  obtain ⟨quiet, gate⟩ := Eta.gate_post x prop first proofFields branch
+  refine eta_quiet_then quiet (member_prefix consumed _ _ run) ?_
+  obtain ⟨_, cut, _⟩ := quiet
+  have legal := allReplies_suffix (cut ▸ legal)
+  rcases gate with rfl | rfl | rfl
+  · family_stop
+  · family_stop
   obtain ⟨ctor, _, run⟩ := bind_lift_ok run
   cancel_decl_read
   dsimp only at run
   cases kind : d.kind <;> rw [kind] at run
   case Constructor parent arity fields =>
-    exact eta_ctor_cancel own x sp ls prop params result ctor first d parent arity fields calls ih _ _ _ run legal ready
+    exact eta_ctor_cancel own x sp ls prop params result proofFields ctor first d parent arity fields calls ih _ _ _ run legal ready
   all_goals family_stop
 
 private theorem eta_typed_cancel (own : Option InputId) (x : EtaInput) (p : nbe.Engine × nbe.V) :
     MBodySpec (L014CancelSpec own)
       (fun q out rest => AllReplies (LegalReply pureClosures own) q → p.1.aborted = false →
-        CancelMemberPost (etaExit out) q rest) (etaTyped x p) := by
+        CancelMemberPost (etaExit out) q rest) (Eta.etaTyped x p) := by
   intro calls ih q out rest run legal ready
   have consumed := fun j y q₁ w q₂ r => (ih j y q₁ w q₂ r).1
-  unfold etaTyped at run
+  unfold Eta.etaTyped at run
   checked_child
   obtain ⟨_, _, run⟩ := bind_lift_ok run
   obtain ⟨val, _, run⟩ := bind_lift_ok run
@@ -12651,11 +12623,11 @@ local macro "iota_continue" : tactic => `(tactic| (
   have ready : p.1.aborted = false := post.1 rfl))
 
 private theorem iota_major_cancel (own : Option InputId) (x : IotaInput)
-    (params motives minors : Usize) (rules : alloc.vec.Vec env.Rule) (k : Bool) (ind : U32)
+    (d : env.Decl) (params motives minors : Usize) (rules : alloc.vec.Vec env.Rule) (k : Bool) (ind : U32)
     (idx : Usize) (pair : nbe.Engine × nbe.V) :
     MBodySpec (L014CancelSpec own)
       (fun q out rest => AllReplies (LegalReply pureClosures own) q → pair.1.aborted = false →
-        CancelMemberPost (quotExit out) q rest) (iotaMajor x params motives minors rules k ind idx pair) := by
+        CancelMemberPost (quotExit out) q rest) (iotaMajor x d params motives minors rules k ind idx pair) := by
   intro calls ih q out rest run legal ready
   have consumed := fun j y q₁ w q₂ r => (ih j y q₁ w q₂ r).1
   unfold iotaMajor at run
@@ -12722,7 +12694,7 @@ private theorem iota_recursor_cancel (own : Option InputId) (x : IotaInput) (d :
     cases Result.ok_injective ret
     exact (ih _ _ _ _ _ call).2 legal ready
   iota_continue
-  exact iota_major_cancel own x params motives minors rules k ind idx p calls ih _ _ _ run legal ready
+  exact iota_major_cancel own x d params motives minors rules k ind idx p calls ih _ _ _ run legal ready
 
 private theorem l014_cancel_iota_step (own : Option InputId) (x : IotaInput) :
     MBodySpec (L014CancelSpec own) (L014CancelSpec own Engine.iota.index x)

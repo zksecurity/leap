@@ -57,6 +57,17 @@ pub(crate) fn take_name_component(s: &str) -> Option<(NameComponent<'_>, &str)> 
     }
 }
 
+/// `Syntax.splitNameLit`: the places of the components of the name literal `s`, with their `«…»`. `None` when it isn't one.
+pub(crate) fn split_name_lit(s: &str) -> Option<Vec<std::ops::Range<usize>>> {
+    let (mut places, mut rest) = (Vec::new(), s);
+    loop {
+        let (_, tail) = take_name_component(rest)?;
+        places.push(s.len() - rest.len()..s.len() - tail.len());
+        if tail.is_empty() { return Some(places); }
+        rest = tail.strip_prefix('.')?;
+    }
+}
+
 /// Fold the components of a complete name literal in source order (`Init.Meta.Defs.splitNameLitAux`).
 pub(crate) fn fold_name_lit<T>(mut rest: &str, mut acc: T, mut f: impl FnMut(T, NameComponent<'_>) -> T) -> Option<T> {
     loop {

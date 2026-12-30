@@ -911,7 +911,7 @@ fn read_events(
             Ok(Some(Message::Notification { method, params })) => match method.as_str() {
                 "exit" => {
                     reader_exiting.store(true, Ordering::Release);
-                    crate::lsp::set_cancelled(true);
+                    crate::lsp::cancel_all();
                     let _ = tx.send(WorkerEvent::Exit);
                     break;
                 }
@@ -926,7 +926,7 @@ fn read_events(
                         }
                         reader_latest.store(next_v, Ordering::Release);
                         if !code_action_holds.holds_before(next_v) {
-                            crate::lsp::set_cancelled(true);
+                            crate::lsp::cancel_before(next_v);
                         }
                         if tx.send(WorkerEvent::DidChange(change)).is_err() {
                             break;
@@ -937,9 +937,9 @@ fn read_events(
                     if let Ok(cancel) = serde_json::from_value::<CancelParams>(params) {
                         if let Some(held_v) = code_action_holds.remove(&cancel.id)
                             && reader_latest.load(Ordering::Acquire) > held_v
-                            && !code_action_holds.holds_version(held_v)
+                            && !code_action_holds.holds_before(held_v + 1)
                         {
-                            crate::lsp::set_cancelled(true);
+                            crate::lsp::cancel_before(held_v + 1);
                         }
                         let _ = tx.send(WorkerEvent::Cancel(cancel.id));
                     }
@@ -1023,7 +1023,7 @@ fn read_events(
             Ok(Some(_)) => {}
             Ok(None) | Err(_) => {
                 reader_exiting.store(true, Ordering::Release);
-                crate::lsp::set_cancelled(true);
+                crate::lsp::cancel_all();
                 let _ = tx.send(WorkerEvent::Exit);
                 break;
             }
@@ -1386,6 +1386,8 @@ trait SessionBackend {
     fn kernel_failure(&self) -> Option<&str>;
     fn save_learned(&self);
     fn step_module_refs(&mut self, version: i64) -> Result<ModuleRefsStep, String>;
+    /// The finished pass is also the one over `version`, whose text is the same.
+    fn adopt_version(&mut self, _version: i64) {}
     fn add_sticky_diagnostic(&mut self, msg: String);
     fn rpc_keep_alive(&mut self, params_json: &str) -> Result<(), String>;
     fn rpc_release(&mut self, params_json: &str) -> Result<(), String>;
@@ -1442,6 +1444,10 @@ impl SessionBackend for LspSession {
 
     fn step_module_refs(&mut self, version: i64) -> Result<ModuleRefsStep, String> {
         LspSession::step_module_refs(self, version)
+    }
+
+    fn adopt_version(&mut self, version: i64) {
+        LspSession::adopt_version(self, version)
     }
 
     fn add_sticky_diagnostic(&mut self, msg: String) {
@@ -1521,6 +1527,8 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
     // preempt every step so goals, hover, and completion never wait behind refs or cleanup.
     let mut learned_saved = false;
     let mut pending_refs_version: Option<i64> = None;
+    // Whether the last pass ended without references.
+    let mut refs_failed = false;
     let mut pending_save_learned = false;
     let mut pending_initial_finish = false;
     let mut pending_memory_release = false;
@@ -1540,6 +1548,8 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
 
     crate::build::lsp_env::lsp_phase("worker: session open");
     let mut need_elaborate = session.is_some();
+    // Whether the text as it is now has no pass that got to its end.
+    let mut unfinished = false;
     let mut is_initial = true;
 
     loop {
@@ -1550,12 +1560,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
             };
             if superseded() || exiting.load(Ordering::Acquire) {
                 need_elaborate = false;
-            } else {
-                crate::lsp::set_cancelled(false);
-                if superseded() || exiting.load(Ordering::Acquire) {
-                    crate::lsp::set_cancelled(true);
-                    need_elaborate = false;
-                }
+                unfinished = true;
             }
         }
 
@@ -1620,7 +1625,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                     |_cmd_start, token_end, raw_end| {
                         let still_held = holds_ref.enter_command(my_version, token_end, raw_end);
                         if !still_held && latest_ref.load(Ordering::Acquire) > my_version {
-                            crate::lsp::set_cancelled(true);
+                            crate::lsp::cancel_before(my_version + 1);
                         }
                     },
                     |elaborated_end| {
@@ -1666,7 +1671,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                         && latest_ref.load(Ordering::Acquire) > my_version
                                         && !holds_ref.holds_version(my_version)
                                     {
-                                        crate::lsp::set_cancelled(true);
+                                        crate::lsp::cancel_before(my_version + 1);
                                     }
                                     // Always defer so `drop_code_action_doc` runs even if elaboration exits
                                     // before `coop_notifications` is drained.
@@ -1759,7 +1764,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                             && latest_ref.load(Ordering::Acquire) > my_version
                             && !holds_ref.holds_version(my_version)
                         {
-                            crate::lsp::set_cancelled(true);
+                            crate::lsp::cancel_before(my_version + 1);
                         }
                     },
                 );
@@ -1787,6 +1792,8 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
             let was_initial = is_initial;
             is_initial = false;
             need_elaborate = false;
+            unfinished = matches!(outcome, ElaborateOutcome::Cancelled { .. });
+            refs_failed = matches!(outcome, ElaborateOutcome::Fatal);
 
             match outcome {
                 ElaborateOutcome::Done { reused_commands, elaborated_commands, kernel_resubmitted } => {
@@ -2000,10 +2007,18 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                         } else {
                             need_elaborate = true;
                         }
+                    } else if unfinished && session.is_some() && !restart_for_header {
+                        // The new version cancelled the pass, or kept it from starting, without changing the text.
+                        need_elaborate = true;
                     } else if version > processed_version && !need_elaborate && !restart_for_header {
                         processed_version = version;
-                        if pending_refs_version.is_some() {
-                            pending_refs_version = Some(version);
+                        // Clients wait for the references of a version, too.
+                        match session.as_mut().filter(|_| !refs_failed) {
+                            Some(sess) => {
+                                sess.adopt_version(version);
+                                pending_refs_version = Some(version);
+                            }
+                            None => { let _ = io_out.emit_module_refs_failure(version, &module_name); }
                         }
                         let _ = flush_waiters(&io_out, &mut waiters, processed_version);
                     }
@@ -2775,6 +2790,76 @@ mod tests {
                     && (params["textDocument"]["version"].as_i64() == Some(1)
                         || params["version"].as_i64() == Some(1))
         )), "superseded v1 progress/diagnostics must not be emitted after didChange: {msgs:?}");
+    }
+
+    /// A new version without a change of a finished file has its references, whether those of the version before were sent
+    /// already or not.
+    #[test]
+    fn a_version_without_a_change_gets_its_references() {
+        let buf = SharedBuf::default();
+        let (l, tx, latest, _exiting) = test_loop(&buf);
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+        let tx_refs = tx.clone();
+        let mock = MockSession {
+            log: log.clone(),
+            total_ref_steps: 0,
+            ref_steps_done: 0,
+            on_elab_done: Box::new(|_| {}),
+            on_ref_step: Box::new(move |_step, v| {
+                if v == 3 {
+                    tx_refs.send(WorkerEvent::Exit).unwrap();
+                    return;
+                }
+                latest.store(v + 1, Ordering::Release);
+                tx_refs.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(v + 1) },
+                    content_changes: Vec::new(),
+                })).unwrap();
+            }),
+            on_dispatch: Box::new(|_| {}),
+        };
+        drop(tx);
+        assert_eq!(serve_with(l, Some(mock)), 0);
+        let elaborated: Vec<String> = log.lock().unwrap().iter().filter(|e| e.starts_with("elab")).cloned().collect();
+        assert_eq!(elaborated, ["elab:v1"]);
+        let versions: Vec<i64> = read_all_messages(&buf).iter().filter_map(|m| match m {
+            Message::Notification { method, params } if method == "$/leap/moduleRefs" => params["version"].as_i64(),
+            _ => None,
+        }).collect();
+        assert_eq!(versions, [1, 2, 3]);
+    }
+
+    /// A new version without a change cancels the pass like any other. The text still needs one that gets to its end before a
+    /// client that waits for that version is told so.
+    #[test]
+    fn a_version_without_a_change_finishes_the_pass_it_cancelled() {
+        let buf = SharedBuf::default();
+        let (l, tx, latest, _exiting) = test_loop(&buf);
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (tx_elab, waiting) = (tx.clone(), buf.clone());
+        let mock = MidElabSession {
+            log: log.clone(),
+            on_elab: Box::new(move |v, is_cancelled, _emit, _on_cmd, _poll_action, _send_response| {
+                if v == 1 {
+                    latest.store(2, Ordering::Release);
+                    tx_elab.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
+                        text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
+                        content_changes: Vec::new(),
+                    })).unwrap();
+                    tx_elab.send(WorkerEvent::WaitForDiagnostics { id: RequestId::Int(7), version: 2 }).unwrap();
+                    assert!(is_cancelled());
+                    return ElaborateOutcome::Cancelled { valid_end: 0, interrupted_request: None };
+                }
+                assert!(read_all_messages(&waiting).iter().all(|m| !matches!(m, Message::Response { .. })), "answered before the pass");
+                tx_elab.send(WorkerEvent::Exit).unwrap();
+                ElaborateOutcome::Done { reused_commands: 0, elaborated_commands: 1, kernel_resubmitted: 0 }
+            }),
+            on_dispatch: Box::new(|_, _| {}),
+        };
+        drop(tx);
+        assert_eq!(serve_with(l, Some(mock)), 0);
+        assert_eq!(log.lock().unwrap().clone(), ["elab:v1", "elab:v2"]);
+        assert!(read_all_messages(&buf).iter().any(|m| matches!(m, Message::Response { id: RequestId::Int(7), .. })));
     }
 
     #[test]

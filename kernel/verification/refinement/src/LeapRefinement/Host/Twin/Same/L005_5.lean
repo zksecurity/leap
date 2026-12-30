@@ -21,6 +21,8 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.literal_dependencies
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.live_known
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.new
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.release_checking_memory_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnOnceTupleShared1StrOptionU32.call_once
@@ -31,6 +33,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.artifact.dec
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.artifact.decls.write_names
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.query.check_levels_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.transaction.Input.checkpoint_after_flush
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.transaction.Input.clear_checking_stores_for_mask
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.views.Input.check_quotient_bucket_loop
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L005_5

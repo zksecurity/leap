@@ -1300,7 +1300,7 @@ theorem derives_swap_nat_known
     obtain ⟨cct, d4⟩ := ih4 hLoc cc
     exact ⟨cc, .kCtor d1 d2 h3 h4 (hDecl ▸ h5) h6 h7 h8' d3 d4
       (fun hd => (ih5 hd hLoc ⟨cct, cw⟩).2) (fun hd => (ih6 hd hLoc ⟨cw, cct⟩).2)⟩
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
+  | structEta h1 h2 _ _ _ h6 h7 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
     obtain ⟨cty, d1⟩ := ih1 (noNatLocals_rescope hLoc _ _ _ _) hin.2
     obtain ⟨cw, d2⟩ := ih2 hLoc cty
     have d3 := (ih3 hLoc ⟨cw, hin.1, cw.2⟩).2
@@ -1309,7 +1309,7 @@ theorem derives_swap_nat_known
     obtain ⟨cr0, d4⟩ := ih4 hLoc ⟨ccc, noNatSpine_take cw.2 _⟩
     obtain ⟨cr, d5⟩ := ih5 hLoc ⟨hin.2, hin.1, cr0⟩
     exact ⟨cr, .structEta (hnrs _ h1) h2 d1 d2 d3 (hDecl ▸ h6) h7
-      (h8.imp id fun ⟨lv, hlv, hp⟩ => ⟨lv, hLvl ▸ hlv, hp⟩) h9 (hDecl ▸ h10) h11 h12 h13' d4 d5⟩
+      h9 (hDecl ▸ h10) h11 h12 h13' d4 d5⟩
   | etaNotProp _ ih => exact ⟨trivial, .etaNotProp (ih hLoc hin.1).2⟩
   | etaProofOnly _ _ ih1 ih2 => exact ⟨trivial, .etaProofOnly (ih1 hLoc hin.1).2 (ih2 hLoc hin.2).2⟩
   | etaFieldsDone => exact ⟨hin.2.2, .etaFieldsDone⟩

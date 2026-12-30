@@ -121,6 +121,11 @@ pub fn exempt(name: &str) -> bool {
 /// Check `code`, of parameters `params`; `callee` gives a called function's parameters, `name` its name: whether every
 /// path was checked (none past the budget), or the first violation found and its path.
 pub fn check(code: &Code, params: &[Param], callee: &dyn Fn(u32) -> Option<Vec<Param>>, name: &dyn Fn(u32) -> String) -> Result<bool, String> {
+    check_with_budget(code, params, callee, name, BUDGET)
+}
+
+/// Like [`check`], with an explicit per-function block exploration budget (returns `Ok(false)` when exceeded).
+pub fn check_with_budget(code: &Code, params: &[Param], callee: &dyn Fn(u32) -> Option<Vec<Param>>, name: &dyn Fn(u32) -> String, budget: u32) -> Result<bool, String> {
     let mut counted_vars = FxHashSet::default();
     let mut st = State { next: code.nvars, ..State::default() };
     for p in params {
@@ -143,7 +148,7 @@ pub fn check(code: &Code, params: &[Param], callee: &dyn Fn(u32) -> Option<Vec<P
         }
         if !changed { break; }
     }
-    let mut c = Check { code, counted: counted_vars, shared: FxHashMap::default(), params: callee, name, depth: 0, budget: BUDGET, exceeded: false, reads: jp_reads, seen: FxHashSet::default(), path: Vec::new() };
+    let mut c = Check { code, counted: counted_vars, shared: FxHashMap::default(), params: callee, name, depth: 0, budget, exceeded: false, reads: jp_reads, seen: FxHashSet::default(), path: Vec::new() };
     c.block(&code.body, st).map(|()| !c.exceeded).map_err(|e| {
         let steps: Vec<String> = c.path.iter().map(|&(x, a)| match (x, a) {
             (u32::MAX, Some(j)) => format!("jmp({})", code.jps[j as usize].params.iter().map(|p| format!("x_{}", p.x)).collect::<Vec<_>>().join(" ")),

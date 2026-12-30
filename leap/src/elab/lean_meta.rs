@@ -999,6 +999,7 @@ impl<C: Core> Host for MetaHost<C> {
                 if found || found_addr != 0 {
                     env::note_code_runs(rt, id, found_addr);
                 }
+                if ir.erase().tag() == 1 { env::note_extern_resolved(rt, id); }
                 if (id as usize) < rt.fns.imported_len() {
                     env::note_build_decl_resolved(rt, id);
                 }
@@ -3240,6 +3241,10 @@ enum RuntimeInitialization<C: Core> {
     Replay(lean_rt::interp::SharedImports<MetaHost<C>>, ReplayImports, Option<std::sync::Arc<[bool]>>),
 }
 
+/// The seed of `IO.rand`'s generator where Lean code is elaborated, so that a file's commands that draw random examples do so again in
+/// its next build. A program starts with a new one ([`env::seed_program`]).
+const BUILD_RAND_SEED: u64 = 0x329B_046D_D63F_A811;
+
 impl<C: Core> Meta<C> {
     fn load() -> Option<Box<Meta<C>>> {
         let path = runtime_search_path()?;
@@ -3600,6 +3605,7 @@ impl<C: Core> Meta<C> {
                 let out = lean_rt::calls::init_runtime(&mut rt, initialized_modules.borrow(), lean_rt::typed::Erased)
                     .unwrap_or_else(|t| panic!("meta layer: Leap.initRuntime: {}", t.0));
                 io_value(&mut rt, out, "the import runtime").unwrap_or_else(|t| panic!("meta layer: {}", t.0));
+                env::set_rand_seed(&mut rt, BUILD_RAND_SEED).unwrap_or_else(|t| panic!("meta layer: IO.setRandSeed: {}", t.0));
             }
         }
         log_meta("resolve_and_inits");
@@ -6752,6 +6758,7 @@ mod run_cache_tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn proc_locks_check_survives_concurrent_flock_churn() {
         use super::pid_holds_flock_via_proc_locks;
         use std::sync::Arc;
@@ -10739,39 +10746,35 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    /// The first of a declaration's `terms`, its type and value, that has metavariables or free variables, and which of
+    /// them the kernel refuses it for (`declHasMVars`, 3, or `declHasFVars`, 4), as `check_no_metavar_no_fvar` finds them.
+    fn open_term(&self, terms: impl IntoIterator<Item = crate::expr::Expr>) -> Option<(usize, crate::expr::Expr)> {
+        let ex = &self.m.st_ref().ex;
+        terms.into_iter().find_map(|e| if ex.has_any_mvar(e) { Some((3, e)) } else { ex.has_fvar(e).then_some((4, e)) })
+    }
+
     pub(super) fn native_decl_term_refusal(&mut self, c: &crate::env::Const) -> R<Option<(String, env::State)>> {
-        let st = self.m.st_ref();
-        let Some(term) = std::iter::once(c.ty).chain(c.eager_value()).find(|&e| st.ex.has_any_mvar(e)) else { return Ok(None) };
+        let Some((kind, term)) = self.open_term(std::iter::once(c.ty).chain(c.eager_value())) else { return Ok(None) };
         let mut meta = Meta::enter(self).ok_or_else(|| crate::meta::Ex::error("kernel refusal without the meta layer"))?;
         let rt = &mut meta.rt;
         let opts = options::caller(rt).map_err(crate::meta::Ex::trap)?;
-        let text = kernel_exception::decl_term_text(rt, 3, c.name, term, opts.borrow()).map_err(crate::meta::Ex::trap)?;
+        let text = kernel_exception::decl_term_text(rt, kind, c.name, term, opts.borrow()).map_err(crate::meta::Ex::trap)?;
         let info = env::preliminary_constant(rt, c).map_err(crate::meta::Ex::trap)?;
         Ok(Some((text, info)))
     }
 
-    /// Reject a declaration carrying metavariables or free variables before sending it to the kernel,
-    /// matching stock Lean's `declHasMVars` / `declHasFVars` kernel exceptions.
-    pub(super) fn native_decl_open_refusal(&mut self, c: &crate::env::Const) -> R<Option<crate::meta::Ex>> {
-        let st = self.m.st_ref();
-        let found = std::iter::once(c.ty).chain(c.eager_value()).find_map(|e| {
-            if st.ex.has_any_mvar(e) {
-                Some((3usize, e, "declaration has metavariables"))
-            } else if st.ex.has_fvar(e) {
-                Some((4usize, e, "declaration has free variables"))
-            } else {
-                None
-            }
-        });
-        let Some((kind, term, fallback)) = found else { return Ok(None) };
+    /// Stock Lean's `declHasMVars` or `declHasFVars` kernel exception for a declaration `name` of `terms` that never gets to
+    /// the kernel.
+    pub(super) fn open_term_refusal(&mut self, name: crate::name::Name, terms: &[crate::expr::Expr]) -> R<Option<crate::meta::Ex>> {
+        let Some((kind, term)) = self.open_term(terms.iter().copied()) else { return Ok(None) };
         if let Some(mut meta) = Meta::enter(self) {
             let rt = &mut meta.rt;
             let opts = options::caller(rt).map_err(crate::meta::Ex::trap)?;
-            let text = kernel_exception::decl_term_text(rt, kind, c.name, term, opts.borrow()).map_err(crate::meta::Ex::trap)?;
+            let text = kernel_exception::decl_term_text(rt, kind, name, term, opts.borrow()).map_err(crate::meta::Ex::trap)?;
             return Ok(Some(crate::meta::Ex::error(format!("(kernel) {text}"))));
         }
-        let name = self.m.st_ref().names.display(c.name);
-        Ok(Some(crate::meta::Ex::error(format!("(kernel) {fallback} '{name}'"))))
+        let has = if kind == 3 { "metavariables" } else { "free variables" };
+        Ok(Some(crate::meta::Ex::error(format!("(kernel) declaration has {has} '{}'", self.m.st_ref().names.display(name)))))
     }
 
     pub(super) fn preliminary_decl_info(&mut self, c: &crate::env::Const) -> R<env::State> {

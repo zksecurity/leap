@@ -5,7 +5,8 @@
 # build the modules again. Then the worst case, in which a reader has only the artifact's own version to go by: the sets name
 # this format and the index leads to the old artifacts. Each command refuses them or builds the modules again. The indexes of
 # the sets are gone there: they name artifacts by their hashes, in which an earlier version's differ, and a reader takes an
-# indexed file for the one it names.
+# indexed file for the one it names. So are the facts of the artifacts in the cache's index, which are sealed for the format of
+# the version that wrote them.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -24,7 +25,7 @@ mkdir -p "$(dirname "$base")" "$work/proj/Proj"
 ln -s "$scratch/deps/leap/$name" "$base"
 cp "$here/root/lean-toolchain" "$work/proj/lean-toolchain"
 python3 -B - "$leap" "$work" <<'PY'
-import os, shutil, struct, subprocess, sys
+import json, os, shutil, struct, subprocess, sys
 from pathlib import Path
 
 leap, work = sys.argv[1], Path(sys.argv[2])
@@ -96,6 +97,10 @@ def age(formats):
         for root in (proj / ".lake/leap", cache):
             for f in [f for name in ("set-index.bin", "dep-digests.bin") for f in root.rglob(name)]: f.unlink()
         shutil.rmtree(cache / "set-indices", ignore_errors=True)
+        entries = [(f, json.loads(f.read_text())) for f in (cache / "index").iterdir() if f.is_file()]
+        assert sum("facts" in entry for _, entry in entries) >= len(MODULES)
+        for f, entry in entries:
+            if entry.pop("facts", None) is not None: replace(f, json.dumps(entry).encode())
     assert set(versions().values()) == {CURRENT - 1}
 
 REFUSED = f"artifact format {CURRENT - 1}, not {CURRENT}"

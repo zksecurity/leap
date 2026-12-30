@@ -1929,13 +1929,14 @@ def StructureEtaLoopSpec (W : World)
             (.project m induct (iter.start.val + j) (projVals[j]'hj))))
 
 def StructureEtaSpec (W : World)
-    (fn : nbe.Engine → U32 → nbe.V → Bool →
+    (fn : nbe.Engine → U32 → nbe.V → Bool → U32 → Usize →
       Result ((core.result.Result nbe.V nbe.Fail) × nbe.Engine)) : Prop :=
   ∀ {G Δ} {en en' : nbe.Engine} {induct : U32} {major : nbe.V} {singleRule : Bool}
+    {recTy : U32} {recParams : Usize}
     {m : CVal} {r : core.result.Result nbe.V nbe.Fail},
     Inv W G Δ en → ReadsVal (EngineRd en) major m → m.Below en.d.val →
     (G.handles.val major).Allows Δ →
-    fn en induct major singleRule = ok (r, en') →
+    fn en induct major singleRule recTy recParams = ok (r, en') →
     ∃ G', EnginePost W G Δ en en' G' ∧
       match r with
       | .Err f => FailureIn W G' Δ en' f

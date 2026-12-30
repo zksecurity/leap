@@ -11,7 +11,7 @@
 # the archive already, nothing is built.
 set -euo pipefail
 tag=$1 lean=$2 name=$3 url=$4 rev=$5 subdir=$6
-out=$(realpath -m "$7")
+out=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$7")
 here=$(cd "$(dirname "$0")" && pwd)
 awk -v t="$tag" -v l="$lean" '$1 == t && $2 == l {found=1} END {exit !found}' "$here/tags.txt" ||
   { echo "release/cache-dependency.sh: $tag for Lean $lean is not in release/tags.txt" >&2; exit 1; }
@@ -59,7 +59,7 @@ start=$SECONDS
 # Up to leap 0.16 again at a path one character longer, the packages' sources without any build, as cache-package.sh does.
 if [ "$(printf '%s\n' "${tag##*-}" 0.16 | sort -V | tail -n 1)" = 0.16 ]; then
   mkdir "${dir}2"
-  tar -C "$dir" --exclude=./.lake/build --exclude='./.lake/packages/*/.lake' -cf - . | tar -C "${dir}2" -xf -
+  COPYFILE_DISABLE=1 tar -C "$dir" --exclude=./.lake/build --exclude='./.lake/packages/*/.lake' -cf - . | tar -C "${dir}2" -xf -
   dir=${dir}2
   (cd "$dir" && "$leap" build "@$name") >> "$log" 2>&1 || { echo "release/cache-dependency.sh: $name did not build again ($log)" >&2; exit 4; }
 fi

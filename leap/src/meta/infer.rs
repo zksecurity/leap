@@ -777,6 +777,35 @@ impl Meta {
         }
     }
 
+    /// The head and arguments of `e` as Lean's `match_expr` and `let_expr` see them: without the annotations of `e` and of each function
+    /// of its spine (`appFnCleanup`), such as the syntax of a function in a pattern.
+    pub(crate) fn match_expr(&self, e: Expr) -> (Expr, crate::term::Args) {
+        if !self.is_annotated(self.st.app_fn(e)) { return self.st.app_args(e); }
+        let mut args = crate::term::Args::new();
+        let mut f = self.cleanup_annotations(e);
+        while let E::App(g, a) = self.st.get(f) {
+            args.push(a);
+            f = self.cleanup_annotations(g);
+        }
+        args.reverse();
+        (f, args)
+    }
+
+    /// The constant at the head of [`Self::match_expr`].
+    pub(crate) fn match_expr_const(&self, e: Expr) -> Option<Name> {
+        let f = self.st.app_fn(e);
+        self.st.const_name(if self.is_annotated(f) { self.match_expr(e).0 } else { f })
+    }
+
+    /// Whether `f`, the end of a spine, is an annotation: metadata or a type annotation's constant.
+    fn is_annotated(&self, f: Expr) -> bool {
+        match self.st.get(f) {
+            E::MData(..) => true,
+            E::Const(c, _) => [self.k.opt_param, self.k.auto_param, self.k.out_param, self.k.semi_out_param].contains(&c),
+            _ => false,
+        }
+    }
+
     /// Strip `optParam`, `autoParam`, `outParam` and `semiOutParam`.
     pub fn consume_type_annotations(&self, mut e: Expr) -> Expr {
         loop {

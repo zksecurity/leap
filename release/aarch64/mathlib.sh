@@ -58,6 +58,7 @@ print(f"{len(rows)} modules built, {len(planned & tracked)} of Mathlib's {len(tr
 if bad or {m["name"] for m in plan["modules"]} != rows.keys() or not tracked or tracked - planned:
     sys.exit(f"not built from source: {bad[:20]}; Mathlib's sources left out: {sorted(tracked - planned)[:20]}")
 (build / "status.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows.values()))
+(build / "plugins.jsonl").write_text("")  # Mathlib's libraries have no plugins
 (build / "plan.json").write_text(json.dumps(plan))
 (build / "artifact-set.txt").write_text(f"{state / 'set'}\n")
 PY

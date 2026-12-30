@@ -32,6 +32,10 @@ The only changes that specifically target old-version branches are when they nee
 
 Each branch's kernel implements the kernel rules of that branch's Lean version, and only those: every leap release ships its own kernel build for its Lean version. `next` carries its Lean version's kernel rule changes on top of `main`'s kernel until it becomes `main`, and when `main` moves to a new Lean version, the previous version's branch keeps the kernel rules of its version.
 
+Work for the next Lean version goes straight onto `next`. When `main` moves to a new Lean version, `next` starts on the one after it the same day and follows Lean's `master` in small steps. While `next` holds a version that is ready but not yet released by Lean, work for the version after it goes onto a temporary branch, which moves to `next` when `main` moves.
+
+Changes to the kernel may land on `next` before their proof is finished. The proof has to be finished before `main` moves to that version.
+
 ## Compatibility
 
 What works with stock Lean should work with leap: projects build, proofs check, programs and tools run. A difference is worth fixing when it breaks a project or affects soundness; differing from stock Lean isn't a bug by itself. leap doesn't match Lean's internal details, such as the unique IDs of free variables, metavariables and universe names, auxiliary declaration numbering, private name mangling and the shapes of proof terms, unless a difference breaks building a project.
@@ -47,4 +51,6 @@ These are the ones that matter most:
 - **Kernel heartbeats count only work done.** leap's kernel charges heartbeats for the checking work it performs and adds no timeouts to match stock's counts. A check that times out in stock Lean can complete within the same budget in leap.
 - **A refused inductive declaration leaves nothing behind.** When a metaprogram catches the error of a refused inductive declaration, stock Lean can leave its namespace and a placeholder axiom in the environment; leap leaves neither.
 - **`grind` skips printing hidden pattern suggestions.** With `grind.param.codeAction` off, leap infers the same patterns and picks the same theorem, but a project's custom printers do not run for discarded suggestion text. This can save heartbeats. Attribute suggestions and enabled parameter suggestions still use Lean's printers.
+- **Mathlib's update hook is skipped.** After an update of a project that depends on Mathlib, stock Lake runs Mathlib's `post_update` hook, which downloads Mathlib's builds for stock Lean. leap has its own cache (`leap cache get`) and leaves out the hooks of a dependency whose package is named `mathlib`. If you set `MATHLIB_NO_CACHE_ON_UPDATE` yourself, the hook runs and reads the value as with stock Lake. The hooks of all other packages run.
+- **`IO.rand` repeats in builds.** Where leap elaborates a file, `IO.rand` starts from the same seed each time, so that commands and tactics that draw random examples draw the same ones in the next build. Programs start from a new seed in each run, and `IO.getRandomBytes` is random everywhere.
 - **Compiled programs count only the allocations they make.** Where leap compiles a loop with flattened state and allocates less than stock Lean, its heartbeat count is deterministic and at or below stock's rather than equal to stock's.

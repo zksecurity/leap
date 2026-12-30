@@ -425,7 +425,7 @@ impl<'f, 'a, 'b, 'c, 's> FormatterRun<'f, 'a, 'b, 'c, 's> {
             PView::Lit { kind, .. } => self.visit_atom(Some(kind)),
             PView::HexnumNoAntiquot => self.visit_atom(Some(self.fmt.k.hexnum)),
             PView::FieldIdxFn => self.visit_atom(Some(self.fmt.k.field_idx)),
-            PView::CommentBody => self.visit_atom(None),
+            PView::CommentBody => self.comment_body(),
             PView::IdentNoAntiquot => self.ident(false),
             PView::RawIdentNoAntiquot | PView::IdentEq(_) => self.ident(true),
             PView::HygieneInfoNoAntiquot(_) | PView::PushNone => {
@@ -598,6 +598,25 @@ impl<'f, 'a, 'b, 'c, 's> FormatterRun<'f, 'a, 'b, 'c, 's> {
         };
         self.push_token(info, v, false)?;
         self.st.trav.left();
+        Ok(())
+    }
+
+    /// `commentBody.formatter` within its node: the closing `-/`, then the text with the whitespace between them, its trailing whitespace in the
+    /// source.
+    fn comment_body(&mut self) -> R<()> {
+        self.visit_atom(None)?;
+        let (info, text): (Info, &'s str) = match self.cur() {
+            Stx::Atom(info, v) => (*info, v),
+            _ => return err("not an atom"),
+        };
+        let space = match info {
+            Info::Orig { end, trail, .. } => self.fmt.text.get(end as usize..trail as usize).unwrap_or(""),
+            _ => " ",
+        };
+        let token = format!("{text}{space}");
+        self.push_token(info, &token, false)?;
+        self.st.trav.left();
+        self.push_line();
         Ok(())
     }
 
@@ -792,14 +811,14 @@ impl<'f, 'a, 'b, 'c, 's> FormatterRun<'f, 'a, 'b, 'c, 's> {
         } else {
             k
         };
-        let (_, p) = match self.fmt.ps.cached_decl(self.fmt.src, decl) {
-            Some(r) => r,
+        let p = match self.fmt.ps.cached_decl(self.fmt.src, decl) {
+            Some(p) => p,
             None => {
                 if self.fmt.cats.is_empty() {
                     self.fmt.cats = self.fmt.ps.builtin.cats.keys().copied().collect();
                 }
                 let cats = self.fmt.cats.clone();
-                self.fmt.ps.parser_of_decl(self.fmt.src, &cats, decl).map_err(|e| Fail::Error(format!("no formatter for kind {}: {e}", self.names().display(k))))?
+                self.fmt.ps.parser_of_decl(self.fmt.src, &cats, decl).map_err(|e| Fail::Error(format!("no formatter for kind {}: {e}", self.names().display(k))))?.1
             }
         };
         let pos = Self::expr_pos(self.cur());

@@ -61,6 +61,9 @@ pub fn run(set_dir: &std::path::Path, waiting: &std::path::Path, modules: &[Stri
             return Err(format!("unknown module '{m}': not built in {}", set_dir.display()));
         }
     }
+    // Complete any partial dependency artifacts in batch and link them whole into the set before mapping Constants.
+    let ordered_mods: Vec<&super::deps::Module> = order.iter().map(|&k| &set.modules[k]).collect();
+    super::partial::complete_modules(&ordered_mods)?;
     // A closure can hold more modules than a process may keep files open.
     let maps = order.iter().map(|&k| set.modules[k].open().into_section(Section::Constants)).collect::<Result<Vec<_>, _>>()?;
     let names: Vec<String> = order.iter().map(|&k| set.modules[k].header.module.clone()).collect();
@@ -915,5 +918,101 @@ mod tests {
             Source::new(ConstSection::parse(&b).unwrap()),
         ], &modules[..2]).unwrap();
         assert_eq!(kept.at[&t].0, 0, "the theorem, not the axiom it subsumes");
+    }
+
+    #[test]
+    fn export_completes_partial_artifacts_and_matches_whole() {
+        let name = "build::export::tests::export_completes_partial_artifacts_and_matches_whole";
+        super::super::partial::tests::in_home(name, 0, &[], || {
+            let cache = crate::artifact::user_cache();
+            let store = cache.join("artifacts");
+            let root = cache.parent().unwrap().join("export-partial-test");
+            let served = root.join("served");
+            std::fs::create_dir_all(&served).unwrap();
+            let url = format!("{}/pack", super::super::dependency_cache::tests::serve(served.clone()));
+
+            // Build a real artifact with a theorem proof so it has a non-empty deferred suffix.
+            let mut st = Store::empty();
+            let (p_name, h_name, t_name) = (st.names.of("P"), st.names.of("h"), st.names.of("T"));
+            let prop = st.prop();
+            let pe = st.cnst(p_name, &[]);
+            let he = st.cnst(h_name, &[]);
+            let p_ax = Const { name: p_name, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+            let h_ax = Const { name: h_name, lparams: vec![], ty: pe, kind: Kind::Axiom, unsafe_: false };
+            let thm = Const {
+                name: t_name,
+                lparams: vec![],
+                ty: pe,
+                kind: Kind::Thm { value: LazyExpr::ready(he), all: Block::Alone },
+                unsafe_: false,
+            };
+            let constants = super::super::const_section::write(&st, &[&p_ax, &h_ax, &thm], &KernelEnv::new(Vec::new()));
+            let hdr = crate::artifact::Header {
+                module: "M".into(),
+                origin: crate::artifact::Origin::Built,
+                base: [0; 32],
+                direct: vec![],
+            };
+            let hash = crate::artifact::store(
+                &store,
+                &hdr,
+                &[],
+                &[
+                    (Section::Constants, &constants),
+                    (Section::Records, b"records"),
+                    (Section::Module, br#"{}"#),
+                    (Section::Kernel, b"kernel"),
+                ],
+            )
+            .unwrap();
+
+            let mk_set = |dir: &std::path::Path, src: &std::path::Path| {
+                let arts = dir.join("artifacts");
+                std::fs::create_dir_all(&arts).unwrap();
+                std::fs::write(dir.join("format"), format!("{}\n", crate::artifact::hex(&crate::artifact::toolchain()))).unwrap();
+                std::fs::write(dir.join("modules.txt"), format!("M {}\n", crate::artifact::hex(&hash))).unwrap();
+                let dst = crate::artifact::path(&arts, &hash);
+                let _ = std::fs::remove_file(&dst);
+                std::fs::hard_link(src, &dst).unwrap();
+                dst
+            };
+
+            // 1. Whole baseline export.
+            let whole_set = root.join("set-whole");
+            let waiting = root.join("waiting");
+            let store_path = crate::artifact::path(&store, &hash);
+            mk_set(&whole_set, &store_path);
+            let mut whole_out = Vec::new();
+            super::run(&whole_set, &waiting, &["M".into()], Some(&["T".into()]), Options::default(), &mut whole_out).unwrap();
+
+            // 2. Make the artifact partial in the user cache and hard-link that partial inode into two sets.
+            let (partial_store_path, whole_bytes, frame) = super::super::partial::tests::install(&cache, &hash, &url, false);
+            std::fs::write(served.join("pack"), &frame).unwrap();
+            let partial_set_live = root.join("set-partial-live");
+            let partial_set_stale = root.join("set-partial-stale");
+            let live_path = mk_set(&partial_set_live, &partial_store_path);
+            let stale_path = mk_set(&partial_set_stale, &partial_store_path);
+
+            // Guard: Artifact::into_section must reject a partial artifact rather than returning an out-of-bounds range.
+            let raw_art = crate::artifact::Artifact::map(&live_path, &hash).unwrap();
+            assert!(raw_art.is_partial());
+            assert!(raw_art.into_section(Section::Constants).is_err());
+
+            // 3. Export from a set whose artifact is partial both in the set and in `~/.cache/leap/artifacts`.
+            let mut live_out = Vec::new();
+            super::run(&partial_set_live, &waiting, &["M".into()], Some(&["T".into()]), Options::default(), &mut live_out).unwrap();
+            assert_eq!(live_out, whole_out);
+            assert_eq!(std::fs::read(&live_path).unwrap(), whole_bytes);
+
+            // 4. Now `~/.cache/leap/artifacts/<hash>` is already complete, while `partial_set_stale` still holds
+            //    a hard link to the old partial inode. Export must link the completed file without fetching.
+            assert!(std::fs::metadata(&stale_path).unwrap().len() < whole_bytes.len() as u64);
+            // Replace the served pack with 404/empty to prove no network download is attempted.
+            std::fs::remove_file(served.join("pack")).unwrap();
+            let mut stale_out = Vec::new();
+            super::run(&partial_set_stale, &waiting, &["M".into()], Some(&["T".into()]), Options::default(), &mut stale_out).unwrap();
+            assert_eq!(stale_out, whole_out);
+            assert_eq!(std::fs::read(&stale_path).unwrap(), whole_bytes);
+        });
     }
 }

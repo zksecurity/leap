@@ -23,8 +23,14 @@ COMPONENTS = {
     "linux-x86_64": ("glibc-2.26.tar.xz", "gcc-7.3.0.tar.xz", "gmp-6.3.0.tar.bz2", "nixpkgs-18.03/nixexprs.tar.xz"),
     "linux-aarch64": ("glibc-2.27.tar.xz", "gcc-7.4.0.tar.xz", "gmp-6.3.0.tar.bz2", "nixpkgs-19.03/nixexprs.tar.xz", "nixpkgs-19.03/locale-C.diff",
                       "nixpkgs-19.03/config.guess", "nixpkgs-19.03/config.sub"),
+    "darwin-aarch64": ("gmp-6.3.0.tar.bz2", "homebrew/gmp.rb"),
 }
 RECIPES = ("flake.nix", "flake.lock", "script/prepare-llvm-linux.sh", "src/CMakeLists.txt", ".github/workflows/ci.yml", ".github/workflows/build-template.yml")
+DARWIN_RECIPES = ("flake.nix", "flake.lock", "script/prepare-llvm-macos.sh", "src/CMakeLists.txt", ".github/workflows/ci.yml", ".github/workflows/build-template.yml")
+
+
+def recipes_for(platform: str) -> tuple[str, ...]:
+    return DARWIN_RECIPES if platform.startswith("darwin-") else RECIPES
 
 
 class Refused(Exception):
@@ -47,7 +53,7 @@ def rows(platform: str, patches: list[str]) -> list[Source]:
     known = {s.place: s for s in listed}
     if len(known) != len(listed):
         raise Refused("release/kit-sources/sources.tsv has a place twice")
-    places = [*COMPONENTS[platform], *(f"lean-{patch}/{f}" for patch in patches for f in RECIPES)]
+    places = [*COMPONENTS[platform], *(f"lean-{patch}/{f}" for patch in patches for f in recipes_for(platform))]
     if lacks := [place for place in places if place not in known]:
         raise Refused(f"release/kit-sources/sources.tsv lacks {', '.join(lacks)}")
     return [known[place] for place in places]

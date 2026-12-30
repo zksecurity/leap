@@ -88,7 +88,7 @@ theorem derives_sound {W : World} {g : GenContextC} {Δ : Ctx} {f : Form}
   | quotFamily _ _ _ _ _ _ =>
     exact sound_quotFamily
   | kCtor _ _ h3 h4 h5 h6 h7 h8 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 => exact sound_kCtor ih1 ih2 h3 h4 h5 h6 h7 h8 ih3 ih4 ih5 ih6
-  | structEta h1 _ _ _ _ h6 h7 _ h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 => exact sound_structEta h1 ih1 ih2 ih3 h6 h7 h9 h10 h11 h12 h13 ih4 ih5
+  | structEta h1 _ _ _ _ h6 h7 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 => exact sound_structEta h1 ih1 ih2 ih3 h6 h7 h9 h10 h11 h12 h13 ih4 ih5
   | etaNotProp _ ih => exact sound_etaNotProp ih
   | etaProofOnly _ _ ih1 ih2 => exact sound_etaProofOnly ih1 ih2
   | etaFieldsDone => exact sound_etaFieldsDone

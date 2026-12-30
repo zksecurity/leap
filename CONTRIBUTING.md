@@ -12,3 +12,15 @@ A performance regression fails the second check when both the medians and at lea
 # Cached packages
 
 `leap cache get` serves the packages listed in [`release/cached-packages.txt`](release/cached-packages.txt). To get a package cached, open a pull request that adds its line there. [release/README.md](release/README.md#binary-cache) explains what the line holds, what the builder does and when the cache appears.
+
+# Changelog
+
+A change that users notice gets its entry in a new file, `changelog.d/TOPIC.md`, named after the branch or the topic. Don't edit [CHANGELOG.md](CHANGELOG.md) for it: the files of two pull requests never conflict. Leave the files of other changes as they are.
+
+The file has one entry or more, each on one line:
+
+```md
+- `leap cache get` in a project that depends on Mathlib is about 1 s faster: 13.4 s instead of 14.5 s for a new project (#1408).
+```
+
+Say what is different for a user, and before what. Details can follow below an entry, as indented lines that start with `- `. A release moves the entries into its section of the changelog. It marks one with `**4.37 only**` when just that Lean version's release has it.

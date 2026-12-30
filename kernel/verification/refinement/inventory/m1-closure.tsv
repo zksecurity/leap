@@ -8,7 +8,7 @@ type	core.cell.Cell	H	host-thread-local	1	1	1	generated/Kernel/TypesExternal.lea
 type	core.io.error.Error	D	linked-model-def	1	1	1	models/KernelModel/CollectionsTypes.lean	Kernel.parse.Input.dispatch_loop	Kernel.parse.Input.dispatch_loop	12	axiom-free
 type	flat.mapped.Mapped	D	linked-model-def	1	1	1	generated/Kernel/TypesExternal.lean	Kernel.flat.Data.bytes	Kernel.flat.Data.bytes	9	axiom-free
 type	alloc.collections.vec_deque.VecDeque	D	linked-model-def	1	1	1	models/KernelModel/CollectionsTypes.lean	Kernel.storage.page_cache.Residents.mk	Kernel.storage.page_cache.Residents.mk	7	axiom-free
-type	std.collections.hash.map.HashMap	D	linked-model-def	1	1	1	models/KernelModel/CollectionsTypes.lean	Kernel.parse.Input.new	Kernel.parse.Input.new	604	axiom-free
+type	std.collections.hash.map.HashMap	D	linked-model-def	1	1	1	models/KernelModel/CollectionsTypes.lean	Kernel.parse.Input.new	Kernel.parse.Input.new	609	axiom-free
 type	std.sync.poison.mutex.Mutex	D	linked-model-def	1	1	1	generated/Kernel/TypesExternal.lean	Kernel.parse.Work.run	Kernel.parse.Work.run	37	axiom-free
 type	std.sync.once_lock.OnceLock	D	linked-model-def	1	1	1	generated/Kernel/TypesExternal.lean	Kernel.storage.page_cache.Cache.get	Kernel.storage.page_cache.Cache.get	18	axiom-free
 type	std.collections.hash.set.HashSet	D	linked-model-def	1	1	1	models/KernelModel/CollectionsTypes.lean	std.collections.hash.set.HashSet.contains	std.collections.hash.set.HashSet.contains	280	axiom-free
@@ -250,7 +250,7 @@ fun	core.ops.range.Range.Insts.CoreOpsRangeRangeBounds.start_bound	D	linked-mode
 fun	core.option.Option.Insts.CoreCloneClone.clone	D	linked-model-def	1	1	1	models/KernelModel/Std.lean	Kernel.synthetic.Context.refreshed_mask	Kernel.synthetic.Context.refreshed_mask	8	axiom-free
 fun	core.option.Option.Insts.CoreFmtDebug.fmt	H	host-fmt-diagnostic	0	0	1	generated/Kernel/FunsExternal.lean	-	Kernel.core.option.Option.Insts.CoreFmtDebug	1	-
 fun	core.option.Option.Insts.CoreHashHash.hash	H	host-hash-primitive	1	1	1	models/KernelModel/HashExternal.lean	Kernel.core.option.Option.Insts.CoreHashHash	Kernel.core.option.Option.Insts.CoreHashHash	1	-
-fun	core.option.Option.Insts.CoreCmpPartialEqOption.eq	D	linked-model-def	1	1	1	models/KernelModel/Std.lean	Kernel.core.option.Option.Insts.CoreCmpPartialEqOption	Kernel.parse.transaction.Input.owns_checkpoint	32	axiom-free
+fun	core.option.Option.Insts.CoreCmpPartialEqOption.eq	D	linked-model-def	1	1	1	models/KernelModel/Std.lean	Kernel.core.option.Option.Insts.CoreCmpPartialEqOption	Kernel.parse.transaction.Input.owns_checkpoint	34	axiom-free
 fun	core.option.Option.Some.constructor	U	unreachable-from-roots	0	0	0	models/KernelModel/Std.lean	-	-	0	-
 fun	core.option.Option.Some.Insts.CoreOpsFunctionFnOnceTupleTOption.call_once	D	linked-model-def	1	1	1	models/KernelModel/Std.lean	Kernel.core.option.Option.Some.Insts.CoreOpsFunctionFnOnceTupleTOption	Kernel.core.option.Option.Some.Insts.CoreOpsFunctionFnOnceTupleTOption	1	axiom-free
 fun	core.option.Option.is_some0Mut1T0	D	linked-model-def	1	1	1	models/KernelModel/StdExtra.lean	Kernel.nbe.diagnostic.exception_loop0_loop0.mutual	Kernel.nbe.diagnostic.exception_loop0_loop0.mutual	2	axiom-free

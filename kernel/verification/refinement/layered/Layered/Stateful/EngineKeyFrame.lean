@@ -180,9 +180,12 @@ private partial def proveKey (facts : Array (Expr × Expr)) (goal : Expr) : Meta
           for projection in [``keyEnv, ``keyKnown, ``keyContext, ``keyParams, ``keyLocals] do
             let p ← mkAppM projection #[proof]
             if ← withDefault <| isDefEq (← inferType p) goal then return some p
-    if let some (_, lhs, rhs) := goal.eq? then
+    if let some (ty, lhs, rhs) := goal.eq? then
       if ← isDefEq lhs rhs then return some (← mkEqRefl lhs)
-      if lhs.isAppOf ``Prod.mk && (← isDefEq (← inferType lhs) (mkConst ``EngineKey)) then
+      -- Project the key before comparing fields so store updates stay opaque.
+      if (lhs.isAppOf ``Prod.mk || lhs.isAppOf ``engineKey) && (← isDefEq ty (mkConst ``EngineKey)) then
+        let lhs ← withDefault <| whnf lhs
+        let goal ← mkEq lhs rhs
         let theoremExpr ← mkConstWithFreshMVarLevels ``eq_key
         let (args, _, concl) ← forallMetaTelescope (← inferType theoremExpr)
         if !(← isDefEq concl goal) then return none

@@ -261,6 +261,11 @@ pub fn take_pending() -> Option<Runtime> {
     take_parts().map(|parts| Runtime { parts: Some(parts) })
 }
 
+/// Drop the runtime exception a swallow left pending, at a boundary past which nothing of its computation is kept.
+pub fn forget_pending() {
+    take_parts();
+}
+
 /// Whether a swallowed runtime exception waits to be raised again.
 pub fn has_pending() -> bool {
     HAS_PENDING.with(Cell::get)
@@ -311,6 +316,11 @@ impl Ex {
     /// A failure of the Lean runtime as an error, for `map_err`.
     pub fn trap(lean_rt::interp::Trap(text): lean_rt::interp::Trap) -> Ex {
         Ex::error(text)
+    }
+
+    /// Consumed with the work it ended, of which nothing is kept.
+    pub(crate) fn forget(self) {
+        if let Repr::Runtime(r) = self.0 { r.disarm(); }
     }
 
     /// The catchable exception, or the runtime exception to propagate or consume.

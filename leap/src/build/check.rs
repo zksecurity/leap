@@ -49,7 +49,7 @@ const STANDARD_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
 const BUILTIN_KERNEL_NAME: &str = "Lean default";
 
 pub(crate) const CHECK_HELP: &str = "\
-Check this project against Leap's kernel
+Check an untrusted project against Leap's kernel
 
 USAGE:
   leap check [OPTIONS]
@@ -59,14 +59,19 @@ OPTIONS:
   -d, --dir=DIR               Use DIR as the workspace directory
   --from-export=FILE          Check a pre-generated NDJSON export file instead of building
   --paranoid                  Also run bundled external checkers (exports NDJSON)
-  --inadvisably-no-sandbox    Run without the Landlock/seccomp sandbox (not trustworthy)
+  --inadvisably-no-sandbox    Run without the sandbox (not trustworthy for untrusted code)
   -J, --json                  Print a machine-readable JSON report instead of progress lines
   -h, --help                  Print this help message
 
-Resolves dependencies and builds the project's default targets inside a Landlock + seccomp
-sandbox, then verifies every declaration and theorem proof from scratch in a clean process
-using Leap's kernel (with isolated file decoding) and rejects any axiom outside
-[propext, Classical.choice, Quot.sound].";
+Normal `leap build` trusts the code of the project and its dependencies. To check a project
+you do not trust, run `leap check` on Linux on a clean checkout (with `lake-manifest.json`)
+before running any normal build on it.
+
+A passing check means every exported declaration and proof of the listed default targets was
+replayed from scratch by Leap's kernel using only [propext, Classical.choice, Quot.sound].
+It does not guarantee that those declarations match the unexpanded source files if the project
+uses hostile build scripts or macros; inspect the target statements or use `--from-export`
+when source fidelity matters.";
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CheckOpts {
@@ -137,6 +142,8 @@ struct CheckReport {
 struct LakeCheckReport {
     version: &'static str,
     sandboxed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    targets: Option<Vec<String>>,
     report: CheckReport,
     judgement: Judgement,
 }
@@ -389,7 +396,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     // 3. Require `lake-manifest.json` when building a project (matching stock `Check.lean:878-884`).
     if from_export.is_none() && !project_dir.join("lake-manifest.json").exists() {
         return cannot_run(&format!(
-            "'{}' has no `lake-manifest.json`, and `{cmd_name}` resolves dependencies inside a sandbox that cannot write to the project directory. Run `leap build` there first.",
+            "'{}' has no `lake-manifest.json`, and `{cmd_name}` resolves dependencies inside a sandbox that cannot write to the project directory. A project checked with `{cmd_name}` must already include `lake-manifest.json`.",
             project_dir.display()
         ));
     }
@@ -447,6 +454,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
 
     let emit_final = |accepted: bool,
                       err_msg: Option<&str>,
+                      targets: Option<Vec<String>>,
                       resolve_rep: StepReport,
                       build_rep: StepReport,
                       axioms_rep: StepReport,
@@ -456,6 +464,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
             let report = LakeCheckReport {
                 version: "0.1.0",
                 sandboxed,
+                targets,
                 report: CheckReport {
                     resolve_dependencies: resolve_rep,
                     build_report: build_rep,
@@ -576,7 +585,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
                 Ok(r) => r,
                 Err(e) => {
                     axioms_rep = StepReport::str_fail(&e);
-                    return emit_final(false, Some(&e), resolve_rep, build_rep, axioms_rep, kernel_reps);
+                    return emit_final(false, Some(&e), None, resolve_rep, build_rep, axioms_rep, kernel_reps);
                 }
             };
 
@@ -585,7 +594,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         if !illegal_axioms.is_empty() {
             let err = format_illegal_axioms(&illegal_axioms);
             axioms_rep = StepReport::str_fail(&err);
-            return emit_final(false, Some(&err), resolve_rep, build_rep, axioms_rep, kernel_reps);
+            return emit_final(false, Some(&err), None, resolve_rep, build_rep, axioms_rep, kernel_reps);
         }
         axioms_rep = StepReport::str_ok(&ax_msg);
 
@@ -624,6 +633,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         return emit_final(
             first_kernel_err.is_none(),
             first_kernel_err.as_deref(),
+            None,
             resolve_rep,
             build_rep,
             axioms_rep,
@@ -647,16 +657,29 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     }
 
     // Step 1: resolve_dependencies (sandboxed, network = true; base seccomp + AF_UNIX blocked + Landlock writes confined).
+    // `targets_tmp` is a separate private dir writable only in Phase 1 and never mounted in Phase 2, so
+    // build-phase `#eval`/macros/early-exit cannot overwrite the target list passed to Phase 3.
+    let targets_tmp = match TempDirGuard::new("leap-check-targets") {
+        Ok(t) => t,
+        Err(e) => return cannot_run(&e),
+    };
+    let targets_file = targets_tmp.path().join("targets.txt");
     progress("Resolving dependencies");
+    let mut resolve_rw = base_rw.clone();
+    resolve_rw.push(targets_tmp.path().to_path_buf());
     let resolve_policy = SandboxPolicy {
         ro_paths: base_ro.clone(),
-        rw_paths: base_rw.clone(),
+        rw_paths: resolve_rw,
         allow_network: true,
         allow_whole_proc: true,
     };
     let resolve_out = match run_maybe_sandboxed(
         &current_exe,
-        &[OsString::from("--leap-check-resolve"), project_dir.as_os_str().to_os_string()],
+        &[
+            OsString::from("--leap-check-resolve"),
+            project_dir.as_os_str().to_os_string(),
+            targets_file.as_os_str().to_os_string(),
+        ],
         &make_sandbox_env(),
         &project_dir,
         &resolve_policy,
@@ -665,7 +688,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         Ok(o) => o,
         Err(e) => {
             resolve_rep = StepReport::str_fail(&e);
-            return emit_final(false, Some(&e), resolve_rep, build_rep, axioms_rep, kernel_reps);
+            return emit_final(false, Some(&e), None, resolve_rep, build_rep, axioms_rep, kernel_reps);
         }
     };
     let res_stdout = String::from_utf8_lossy(&resolve_out.stdout).into_owned();
@@ -683,12 +706,30 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         }
         let code = resolve_out.exit_code;
         let msg = format!("dependency resolution failed with exit code {code}");
-        return emit_final(false, Some(&msg), resolve_rep, build_rep, axioms_rep, kernel_reps);
+        return emit_final(false, Some(&msg), None, resolve_rep, build_rep, axioms_rep, kernel_reps);
     }
 
-    // Step 2: build_report (sandboxed, network = false, all AF_UNIX socket/connect/bind/listen/accept denied).
+    // Read the resolved target list into the outer process and remove `targets_tmp` from disk
+    // before Phase 2 starts, so the target list checked in Phase 3 is fixed in outer memory.
+    let targets: Vec<String> = match fs::read_to_string(&targets_file) {
+        Ok(s) => s.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
+        Err(e) => {
+            drop(targets_tmp);
+            let msg = format!("failed to read default targets from resolution: {e}");
+            resolve_rep = StepReport::str_fail(&msg);
+            return emit_final(false, Some(&msg), None, resolve_rep, build_rep, axioms_rep, kernel_reps);
+        }
+    };
+    drop(targets_tmp);
+    if targets.is_empty() {
+        let msg = "project has no default targets to check";
+        build_rep = StepReport::str_fail(msg);
+        return emit_final(false, Some(msg), Some(targets), resolve_rep, build_rep, axioms_rep, kernel_reps);
+    }
+
+    // Step 2: build_report (sandboxed, network = false, all AF_UNIX socket/connect/bind/listen/accept denied;
+    // `targets_tmp` is already removed and was never in `build_policy`).
     progress("Building and exporting");
-    let targets_file = sandbox_tmp.path().join("targets.txt");
     let build_policy = SandboxPolicy {
         ro_paths: base_ro.clone(),
         rw_paths: base_rw.clone(),
@@ -700,7 +741,6 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         &[
             OsString::from("--leap-check-build"),
             project_dir.as_os_str().to_os_string(),
-            targets_file.as_os_str().to_os_string(),
         ],
         &make_sandbox_env(),
         &project_dir,
@@ -710,7 +750,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         Ok(o) => o,
         Err(e) => {
             build_rep = StepReport::str_fail(&e);
-            return emit_final(false, Some(&e), resolve_rep, build_rep, axioms_rep, kernel_reps);
+            return emit_final(false, Some(&e), Some(targets), resolve_rep, build_rep, axioms_rep, kernel_reps);
         }
     };
     let b_stdout = String::from_utf8_lossy(&build_out.stdout).into_owned();
@@ -728,22 +768,10 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         }
         let code = build_out.exit_code;
         let msg = format!("build failed with exit code {code}");
-        return emit_final(false, Some(&msg), resolve_rep, build_rep, axioms_rep, kernel_reps);
+        return emit_final(false, Some(&msg), Some(targets), resolve_rep, build_rep, axioms_rep, kernel_reps);
     }
 
-    let targets: Vec<String> = match fs::read_to_string(&targets_file) {
-        Ok(s) => s.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
-        Err(e) => {
-            let msg = format!("failed to read default targets from build: {e}");
-            build_rep = StepReport::str_fail(&msg);
-            return emit_final(false, Some(&msg), resolve_rep, build_rep, axioms_rep, kernel_reps);
-        }
-    };
-    if targets.is_empty() {
-        let msg = "project has no default targets to check";
-        build_rep = StepReport::str_fail(msg);
-        return emit_final(false, Some(msg), resolve_rep, build_rep, axioms_rep, kernel_reps);
-    }
+    progress(&format!("Checking targets: {}", targets.join(", ")));
 
     // Step 3: Clean outer process runs isolated `--leanchecker-decode-child` (`Section::Module` + `Section::Constants`
     // only, never `Section::Kernel`) + `usedAxioms` + full `--fresh` replay through `leap_kernel::parse::Input`.
@@ -783,7 +811,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         Ok(r) => r,
         Err(e) => {
             axioms_rep = StepReport::str_fail(&e);
-            return emit_final(false, Some(&e), resolve_rep, build_rep, axioms_rep, kernel_reps);
+            return emit_final(false, Some(&e), Some(targets), resolve_rep, build_rep, axioms_rep, kernel_reps);
         }
     };
 
@@ -792,7 +820,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     if !check_res.illegal_axioms.is_empty() {
         let err = format_illegal_axioms(&check_res.illegal_axioms);
         axioms_rep = StepReport::str_fail(&err);
-        return emit_final(false, Some(&err), resolve_rep, build_rep, axioms_rep, kernel_reps);
+        return emit_final(false, Some(&err), Some(targets), resolve_rep, build_rep, axioms_rep, kernel_reps);
     }
     axioms_rep = StepReport::str_ok(&ax_msg);
 
@@ -854,6 +882,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     emit_final(
         first_kernel_err.is_none(),
         first_kernel_err.as_deref(),
+        Some(targets),
         resolve_rep,
         build_rep,
         axioms_rep,
@@ -1008,6 +1037,7 @@ mod tests {
         let rep = LakeCheckReport {
             version: "0.1.0",
             sandboxed: false,
+            targets: None,
             report: CheckReport {
                 resolve_dependencies: StepReport::skipped(),
                 build_report: StepReport::skipped(),
@@ -1019,6 +1049,7 @@ mod tests {
         let v = serde_json::to_value(&rep).unwrap();
         assert_eq!(v["version"], "0.1.0");
         assert_eq!(v["sandboxed"], false);
+        assert!(v.get("targets").is_none(), "from-export JSON must omit targets for stock parity");
         assert_eq!(v["judgement"], "failure");
         assert_eq!(v["report"]["check_axioms"]["output"]["str"]["string"], "Uses axioms: propext");
         assert_eq!(v["report"]["check_axioms"]["judgement"], "success");
@@ -1026,5 +1057,12 @@ mod tests {
         assert_eq!(v["report"]["kernel_reports"]["Lean default"]["judgement"], "failure");
         assert_eq!(v["report"]["resolve_dependencies"]["judgement"], "skipped");
         assert_eq!(v["report"]["build_report"]["judgement"], "skipped");
+
+        let proj_rep = LakeCheckReport {
+            targets: Some(vec!["Clean".to_string()]),
+            ..rep
+        };
+        let pv = serde_json::to_value(&proj_rep).unwrap();
+        assert_eq!(pv["targets"], serde_json::json!(["Clean"]));
     }
 }

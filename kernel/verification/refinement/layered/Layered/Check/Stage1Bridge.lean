@@ -1106,7 +1106,7 @@ theorem derives_rekind_stage1 {W : World} {S_new : Std.U32 → Bool}
       (hS1.named_retag h8)
       (by simpa [RekindMotive, retagForm, retagSpine_take] using ih3)
       ih4 ih5 ih6
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
+  | structEta h1 h2 _ _ _ h6 h7 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
     have hmem : _ ∈ _ := List.mem_of_getElem? h9
     have hfi := hS1.not_new_of_ind_ctor_decl h6 h7 hmem (by simp [h10])
     have hfc := hS1.not_new_of_nonInd h10 (by intro _ _ _ _ _ _ _ _ _ h'; rw [h11] at h'; cases h')
@@ -1114,7 +1114,7 @@ theorem derives_rekind_stage1 {W : World} {S_new : Std.U32 → Bool}
       (by obtain ⟨d, p, cts, rfl_, ns, al, rs, ix, hd, hk, hlen⟩ := h1
           exact ⟨d, p, cts, rfl_, ns, al, rs, ix, by rw [rekindWorld_decl_false hfi]; exact hd, hk, hlen⟩)
       (etaGrade_retag h2) ih1 ih2 ih3
-      (by rw [rekindWorld_decl_false hfi]; exact h6) h7 h8 h9
+      (by rw [rekindWorld_decl_false hfi]; exact h6) h7 h9
       (by rw [rekindWorld_decl_false hfc]; exact h10) h11
       (by simpa using h12) (hS1.named_retag h13)
       (by simpa [RekindMotive, retagForm, retagSpine_take] using ih4) ih5

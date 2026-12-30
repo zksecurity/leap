@@ -573,8 +573,8 @@ private def mkPreInitStore (p1 : StorePreInit1) (p2 : StorePreInit2)
     (lastScope : alloc.vec.Vec U32 × Bool × Bool × U32)
     (native : std.collections.hash.map.HashMap U32 Bool rustc_hash.FxBuildHasher alloc.alloc.Global)
     (signatures : std.collections.hash.map.HashMap U32 nbe.Signature rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (generation : Option U64) (verdictKnown : nbe.Known) (seed : Option Seed) (speculative : Bool) : nbe.Store :=
-  { seed, speculative, discarded_peak := 0#usize, wide := none, support := ⟨0#usize, 0#usize⟩,
+    (generation : Option U64) (verdictKnown : nbe.Known) (seed : Option Seed) (speculative : Bool) (proofEta : nbe.ProofEta) : nbe.Store :=
+  { seed, speculative, proof_eta := proofEta, discarded_peak := 0#usize, wide := none, support := ⟨0#usize, 0#usize⟩,
     u := p1.u, level_eqs := p1.level_eqs, imported := p1.imported, vals := p1.vals,
     spines := p1.spines, spine_args := p1.spine_args, envs := p1.envs,
     frame_values := p1.frame_values, frame_ids := p1.frame_ids, pruned_cache := p1.pruned_cache,
@@ -595,8 +595,8 @@ private def mkPreInitStore (p1 : StorePreInit1) (p2 : StorePreInit2)
     generation := generation, verdict_known := verdictKnown }
 
 private theorem store_preInit_clearable (p1 : StorePreInit1) (p2 : StorePreInit2)
-    (lastScope native signatures generation verdictKnown seed speculative) :
-    StoreClearable (mkPreInitStore p1 p2 lastScope native signatures generation verdictKnown seed speculative) :=
+    (lastScope native signatures generation verdictKnown seed speculative proofEta) :
+    StoreClearable (mkPreInitStore p1 p2 lastScope native signatures generation verdictKnown seed speculative proofEta) :=
   ⟨p1.importedR, p1.frame_idsR, p1.sparse_keysR, p1.complete_envsR, p1.list1R, p1.list2R, p1.neusR,
    p1.headsR, p1.varsR, p1.instsR, p1.sortsR, p2.extendedR, p2.subst_idsR, p2.subst_levelsR,
    p2.subst_listsR, p2.evalR, p2.constsR, p2.const_inferR, p2.const_listsR, p2.const_subst_listsR,
@@ -608,8 +608,8 @@ private theorem store_preInit_clearable (p1 : StorePreInit1) (p2 : StorePreInit2
 
 private theorem store_preInit_empty (p1 : StorePreInit1) (p2 : StorePreInit2)
     (lastScope : alloc.vec.Vec U32 × Bool × Bool × U32) (hls : lastScope.2.2.2 = 0#u32)
-    (native signatures generation verdictKnown seed speculative) :
-    StoreCachesEmpty (mkPreInitStore p1 p2 lastScope native signatures generation verdictKnown seed speculative) :=
+    (native signatures generation verdictKnown seed speculative proofEta) :
+    StoreCachesEmpty (mkPreInitStore p1 p2 lastScope native signatures generation verdictKnown seed speculative proofEta) :=
   ⟨p1.level_eqsE, p1.importedE, p1.frame_idsE, p1.exact_varsE, p1.sparse_envsE, p1.sparse_keysE,
    p1.complete_envsE, rfl, p1.list1E, p1.list2E, p1.nat_idsE, p1.neusE, p1.headsE, p1.varsE,
    p1.instsE, p1.sortsE, rfl, p2.extendedE, p2.subst_idsE, p2.local_idsE, rfl, p2.literalsE,
@@ -620,12 +620,12 @@ private theorem store_preInit_empty (p1 : StorePreInit1) (p2 : StorePreInit2)
 
 private theorem store_preInit_init (p1 : StorePreInit1) (p2 : StorePreInit2)
     {lastScope : alloc.vec.Vec U32 × Bool × Bool × U32} (hls : lastScope.2.2.2 = 0#u32)
-    {native signatures generation verdictKnown seed speculative s'}
-    (h : nbe.Store.init (mkPreInitStore p1 p2 lastScope native signatures generation verdictKnown seed speculative) = ok s') :
+    {native signatures generation verdictKnown seed speculative proofEta s'}
+    (h : nbe.Store.init (mkPreInitStore p1 p2 lastScope native signatures generation verdictKnown seed speculative proofEta) = ok s') :
     StorePostInit s' ∧ s'.signatures = signatures ∧ s'.native = native ∧ s'.generation = generation ∧ s'.seed = seed :=
   store_init_spec
-    (store_preInit_clearable p1 p2 lastScope native signatures generation verdictKnown seed speculative)
-    (store_preInit_empty p1 p2 lastScope hls native signatures generation verdictKnown seed speculative)
+    (store_preInit_clearable p1 p2 lastScope native signatures generation verdictKnown seed speculative proofEta)
+    (store_preInit_empty p1 p2 lastScope hls native signatures generation verdictKnown seed speculative proofEta)
     p1.valsE p1.spinesE p1.spine_argsE p1.envsE p1.frame_valuesE
     p1.listsE p1.natsE p1.substsE p1.localsE p1.list_idsE h
 
@@ -852,7 +852,7 @@ theorem store_default_spec {s : nbe.Store}
   obtain ⟨p1, h⟩ := store_default_part1 h
   obtain ⟨p2, native, signatures, hNativeE, hSignaturesE, h⟩ := store_default_part2 h
   have hinit := store_preInit_init p1 p2 (lastScope := (alloc.vec.Vec.new _, false, false, 0#u32)) rfl
-    (seed := none) (speculative := false) h
+    (seed := none) (speculative := false) (proofEta := .Ordinary) h
   exact ⟨hinit.1, hinit.2.1 ▸ hSignaturesE, hinit.2.2.1 ▸ hNativeE, hinit.2.2.2⟩
 
 private theorem store_clear_part1 {s s' : nbe.Store} (hcl : StoreClearable s)
@@ -1080,7 +1080,7 @@ private theorem store_clear_part2 {s s' : nbe.Store} (hcl : StoreClearable s) (p
      hashmap_clear_entries hscopes⟩
   exact store_preInit_init p1 p2 (lastScope := (ls_v, ls_b, ls_b1, 0#u32)) rfl
     (native := s.native) (signatures := s.signatures) (generation := s.generation)
-    (verdictKnown := s.verdict_known) (seed := s.seed) (speculative := s.speculative) h
+    (verdictKnown := s.verdict_known) (seed := s.seed) (speculative := s.speculative) (proofEta := s.proof_eta) h
 
 /-- `nbe.Store.clear` on a clearable store re-establishes `StorePostInit` while preserving
 `signatures`, `native`, `generation` and the image seed verbatim. -/
@@ -1144,7 +1144,7 @@ theorem store_for_context_spec {s s' : nbe.Store} {ctx : synthetic.Context}
       (∀ g, s.generation = some g → g ≠ ctx.generation →
         ∃ fresh, nbe.Store.Insts.CoreDefaultDefault.default = ok fresh ∧
           base = { fresh with
-            seed := s.seed, speculative := s.speculative, native := s.native, verdict_known := s.verdict_known }) ∧
+            seed := s.seed, speculative := s.speculative, proof_eta := s.proof_eta, native := s.native, verdict_known := s.verdict_known }) ∧
       (s.verdict_known = k → vs = s.native) ∧
       (s.verdict_known ≠ k → std.collections.hash.map.HashMap.clear s.native = ok vs) ∧
       s' = { base with native := vs, generation := some ctx.generation, verdict_known := k } := by
@@ -1153,7 +1153,7 @@ theorem store_for_context_spec {s s' : nbe.Store} {ctx : synthetic.Context}
       (∀ g, s.generation = some g → g ≠ ctx.generation →
         ∃ fresh, nbe.Store.Insts.CoreDefaultDefault.default = ok fresh ∧
           base = { fresh with
-            seed := s.seed, speculative := s.speculative, native := s.native, verdict_known := s.verdict_known }) ∧
+            seed := s.seed, speculative := s.speculative, proof_eta := s.proof_eta, native := s.native, verdict_known := s.verdict_known }) ∧
       base.native = s.native ∧ base.verdict_known = s.verdict_known ∧
       (do let k ← synthetic.Context.impl.known ctx
           let out ← nbe.Store.keep_verdicts_for base k

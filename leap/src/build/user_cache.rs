@@ -673,6 +673,9 @@ struct RawIndexEntry {
     workspace: RawOptString,
     #[serde(default, deserialize_with = "deserialize_opt_bool")]
     stand_in: Option<bool>,
+    /// [`Facts::seal`].
+    #[serde(default, deserialize_with = "deserialize_raw_opt_string")]
+    facts: RawOptString,
     #[serde(default, deserialize_with = "deserialize_opt_bool")]
     untracked: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_vec")]
@@ -703,6 +706,7 @@ pub(crate) struct CandidateEntry {
     pub(crate) from_stand_in: bool,
     no_interface: bool,
     stand_in: Option<bool>,
+    sealed: Option<std::sync::Arc<Sealed>>,
     pub(crate) self_digests: Option<crate::build::interface::SelfDigests>,
 }
 
@@ -711,6 +715,94 @@ impl CandidateEntry {
     pub(crate) fn needs_file_stamps(&self) -> bool {
         !self.stock_files.is_empty()
             || self.reads.iter().any(|r| matches!(r, RawReadItem::Obj(e) if matches!(e.hash, RawReadHash::Str(_))))
+    }
+}
+
+/// What an index entry says of its artifact besides its hash, which spares a build of many cached modules opening every artifact. An entry
+/// without it is as good: the artifact is read.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Facts {
+    /// Whether the artifact and its whole import closure are leap's own builds ([`leap_built`]).
+    leap_built: bool,
+    pub(crate) header: crate::artifact::Header,
+    pub(crate) directory: crate::artifact::Directory,
+    /// [`super::deps::cold_exts`].
+    pub(crate) cold_exts: Option<Vec<String>>,
+}
+
+impl Facts {
+    /// What the artifact `artifact` in the store `store` says itself.
+    fn read(store: &Path, artifact: &Hash) -> Result<Facts, String> {
+        let a = crate::artifact::Artifact::open(store, artifact)?;
+        Ok(Facts { leap_built: is_leap_built(&a)?, header: a.header.clone(), directory: a.directory().clone(), cold_exts: super::deps::cold_exts(&a)? })
+    }
+
+    /// Whether the artifact is made of stock's build ([`crate::artifact::Origin::StandIn`]).
+    pub(crate) fn is_stand_in(&self) -> bool {
+        self.header.origin == crate::artifact::Origin::StandIn
+    }
+
+    fn checksum(format: &str, artifact: &Hash, bytes: &[u8]) -> Hash {
+        let mut h = blake3::Hasher::new_derive_key("leap index entry v1: the facts of an artifact");
+        // Of an artifact of another format this version says itself that it can't read it.
+        h.update(format.as_bytes());
+        h.update(artifact);
+        h.update(bytes);
+        *h.finalize().as_bytes()
+    }
+
+    /// The facts of the artifact `artifact` as its entry has them: in hexadecimal digits, after a checksum over them, the artifact's hash
+    /// and the format that this version reads.
+    fn seal(&self, artifact: &Hash) -> String {
+        let bytes = bincode::serialize(self).expect("the facts of an artifact");
+        Self::checksum(crate::artifact::FORMAT_DIGEST, artifact, &bytes).iter().chain(&bytes).flat_map(|b| [b >> 4, b & 15]).map(|d| char::from_digit(d.into(), 16).expect("a digit")).collect()
+    }
+
+    /// The facts `text` of the artifact `artifact`, whose file has `len` bytes: none when they are not sealed for it, or it has another length.
+    fn unseal(text: &str, artifact: &Hash, len: u64) -> Option<Facts> {
+        let digit = |b: u8| char::from(b).to_digit(16).map(|d| d as u8);
+        let digits = text.as_bytes();
+        if digits.len() % 2 != 0 { return None; }
+        let bytes = digits.chunks_exact(2).map(|d| Some(digit(d[0])? << 4 | digit(d[1])?)).collect::<Option<Vec<u8>>>()?;
+        let (checksum, bytes) = bytes.split_first_chunk::<32>()?;
+        if *checksum != Self::checksum(crate::artifact::FORMAT_DIGEST, artifact, bytes) { return None; }
+        let facts: Facts = bincode::deserialize(bytes).ok()?;
+        facts.directory.readable(artifact, usize::try_from(len).ok()?).is_ok().then_some(facts)
+    }
+
+    /// Make `entry` one of the artifact `artifact`, which `store` has: what the entry said of another goes, and it says only what is read
+    /// of this one now, so nothing when that fails.
+    fn name(entry: &mut serde_json::Value, store: &Path, artifact: &Hash) {
+        entry["artifact"] = crate::artifact::hex(artifact).into();
+        Self::remove(entry);
+        let Ok(facts) = Self::read(store, artifact) else { return };
+        entry["stand_in"] = facts.is_stand_in().into();
+        entry["facts"] = facts.seal(artifact).into();
+    }
+
+    /// Take out of `entry` what it says of its artifact, as of one that a package brings or takes along: a machine believes only what it read
+    /// of an artifact itself.
+    pub(crate) fn remove(entry: &mut serde_json::Value) {
+        if let Some(entry) = entry.as_object_mut() {
+            entry.remove("stand_in");
+            entry.remove("facts");
+        }
+    }
+}
+
+/// An entry's facts as the entry has them, unsealed when one is asked for: a build that opens no artifact for them asks for none.
+#[derive(Debug)]
+pub(crate) struct Sealed {
+    text: String,
+    artifact: Hash,
+    /// The length of the artifact's file.
+    len: u64,
+    facts: std::sync::OnceLock<Option<Facts>>,
+}
+
+impl Sealed {
+    pub(crate) fn facts(&self) -> Option<&Facts> {
+        self.facts.get_or_init(|| Facts::unseal(&self.text, &self.artifact, self.len)).as_ref()
     }
 }
 
@@ -732,11 +824,19 @@ pub(crate) struct Entry {
     pub(crate) has_external_abs: bool,
     /// Cached stand-in origin flag (`Origin::StandIn`) when recorded in the index entry, avoiding per-hit artifact opens.
     pub(crate) stand_in: Option<bool>,
+    pub(crate) sealed: Option<std::sync::Arc<Sealed>>,
     /// Whether elaboration dynamically imported modules (`Lean.importModules`) outside `import_trace`:
     /// exact-key lookup must not reuse this entry over a baseline-substituted import (`on_baseline_override`).
     pub(crate) no_interface: bool,
     /// Cached per-level interface digests (`pub`, `meta`, `all`) when recorded by the producer.
     pub(crate) self_digests: Option<crate::build::interface::SelfDigests>,
+}
+
+impl Entry {
+    /// What the entry says of its artifact, if that is sealed for it.
+    pub(crate) fn facts(&self) -> Option<&Facts> {
+        self.sealed.as_ref()?.facts()
+    }
 }
 
 enum StandInLookup {
@@ -937,7 +1037,7 @@ impl UserCache {
         Self::module_key_with_natives_from_digest(base, module, &source_digest, settings, native_key)
     }
 
-    fn module_key_with_natives_from_digest(
+    pub(crate) fn module_key_with_natives_from_digest(
         base: &Hash,
         module: &str,
         source_digest: &Hash,
@@ -1155,7 +1255,7 @@ impl UserCache {
                     inputs,
                     self.is_lean_file(norm_src),
                 )
-                && (!leap_only || leap_built_artifact(self, &cand.artifact))
+                && (!leap_only || cand.sealed.as_ref().and_then(|sealed| sealed.facts()).map_or_else(|| leap_built_artifact(self, &cand.artifact), |facts| facts.leap_built))
             {
                 return Some(cand);
             }
@@ -1268,13 +1368,7 @@ impl UserCache {
             let canon_mod_root = mod_root.as_ref().map(|r| canonical_path(r));
             [Some(normalize_source(workspace)), mod_root, canon_mod_root].into_iter().flatten().collect::<Vec<_>>()
         };
-        let mut untracked = observed.files.untracked;
-        let mut recorded = |reads: &[ObservedRead]| -> Vec<serde_json::Value> {
-            let rows: Vec<_> = reads.iter().filter_map(|read| recorded_read(read, &norm_src, &canon_ws, &roots)).collect();
-            untracked |= rows.len() < reads.len();
-            rows
-        };
-        let (reads, linter_reads) = (recorded(&observed.files.files), recorded(&observed.files.linter_files));
+        let (reads, linter_reads, untracked) = recorded_reads(observed.files, &norm_src, &canon_ws, &roots);
         let mut entry = serde_json::json!({
             "check_only": true,
             "messages": messages,
@@ -1330,6 +1424,7 @@ impl UserCache {
             path_dependent: cand.path_dependent,
             has_external_abs,
             stand_in: cand.stand_in,
+            sealed: cand.sealed.clone(),
             no_interface: cand.no_interface,
             self_digests: cand.self_digests,
         })
@@ -1376,9 +1471,14 @@ impl UserCache {
         let artifact = crate::artifact::of_hex(entry.artifact.as_str().expect("an index entry's artifact"))
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let stored = crate::artifact::path(&self.read_store, &artifact);
-        if regular_file(&stored).is_none() || crate::build::partial::evicted(&artifact, &stored) {
+        let file = regular_file(&stored)?;
+        if crate::build::partial::evicted(&artifact, &stored) {
             return None;
         }
+        let sealed = match entry.facts {
+            RawOptString::Str(text) => Some(std::sync::Arc::new(Sealed { text, artifact, len: file.len(), facts: Default::default() })),
+            RawOptString::Missing | RawOptString::Other => None,
+        };
         let mut reads = entry.reads.expect("an index entry's reads");
         if strict { reads.extend(entry.linter_reads.unwrap_or_default()); }
         let messages = match entry.messages {
@@ -1401,6 +1501,7 @@ impl UserCache {
             from_stand_in,
             no_interface: entry.no_interface == Some(true),
             stand_in,
+            sealed,
             self_digests,
         })
     }
@@ -1626,20 +1727,14 @@ impl UserCache {
             let canon_mod_root = mod_root.as_ref().map(|r| canonical_path(r));
             [Some(normalize_source(workspace)), mod_root, canon_mod_root].into_iter().flatten().collect::<Vec<_>>()
         };
-        // A read that no lookup could check is untracked, as the rest of what elaboration took from outside.
-        let mut untracked = observed.files.untracked;
-        let mut recorded = |reads: &[ObservedRead]| -> Vec<serde_json::Value> {
-            let rows: Vec<_> = reads.iter().filter_map(|read| recorded_read(read, &norm_src, &canon_ws, &roots)).collect();
-            untracked |= rows.len() < reads.len();
-            rows
-        };
-        let (reads, linter_reads) = (recorded(&observed.files.files), recorded(&observed.files.linter_files));
+        let (reads, linter_reads, untracked) = recorded_reads(observed.files, &norm_src, &canon_ws, &roots);
         let target = crate::artifact::path(&self.store, artifact);
         if let Err(e) = link(&crate::artifact::path(build, artifact), &target) {
             output::cache_failure(&target, e);
             return false;
         }
-        let mut entry = serde_json::json!({"artifact": crate::artifact::hex(artifact), "messages": messages, "reads": reads});
+        let mut entry = serde_json::json!({"messages": messages, "reads": reads});
+        Facts::name(&mut entry, &self.store, artifact);
         if !linter_reads.is_empty() { entry["linter_reads"] = linter_reads.into(); }
         if untracked { entry["untracked"] = true.into(); }
         if observed.files.path_observed {
@@ -1651,9 +1746,6 @@ impl UserCache {
             if !imported.is_empty() {
                 entry["imported"] = imported.iter().map(|(m, hash)| serde_json::json!([m, crate::artifact::hex(hash)])).collect();
             }
-        }
-        if let Ok(origin) = crate::artifact::Artifact::read_origin(&crate::artifact::path(&self.store, artifact)) {
-            entry["stand_in"] = (origin == crate::artifact::Origin::StandIn).into();
         }
         if let Some(d) = self_digests {
             entry["self_digests"] = serde_json::to_value(d).expect("self_digests");
@@ -1778,7 +1870,6 @@ impl UserCache {
         let norm_src = normalize_source(source);
         let real_src = canonical_path(&norm_src);
         let old_hex = crate::artifact::hex(old_artifact);
-        let new_hex = crate::artifact::hex(new_artifact);
 
         // Locate the original index entry at `iface_key` (portable, path-dependent, or stand-in).
         enum Kind {
@@ -1818,19 +1909,19 @@ impl UserCache {
         }
         match kind {
             Kind::Portable(mut e) => {
-                e["artifact"] = serde_json::Value::String(new_hex);
+                Facts::name(&mut e, &self.store, new_artifact);
                 self.write_index(exact_key, &e);
                 self.write_index(iface_key, &e);
             }
             Kind::PathScoped(mut e) => {
-                e["artifact"] = serde_json::Value::String(new_hex);
+                Facts::name(&mut e, &self.store, new_artifact);
                 self.write_index(&key_for_path(exact_key, &norm_src, &real_src), &e);
                 self.write_index(exact_key, &serde_json::json!({"path_dependent": true}));
                 self.write_index(&key_for_path(iface_key, &norm_src, &real_src), &e);
                 self.write_index(iface_key, &serde_json::json!({"path_dependent": true}));
             }
             Kind::StandIn(mut e) => {
-                e["artifact"] = serde_json::Value::String(new_hex);
+                Facts::name(&mut e, &self.store, new_artifact);
                 self.write_index(&stand_in_key(exact_key, &canon_ws, &norm_src, &real_src), &e);
                 self.write_index(&stand_in_key(iface_key, &canon_ws, &norm_src, &real_src), &e);
             }
@@ -1860,6 +1951,38 @@ impl UserCache {
     }
 }
 
+/// The index entry's rows of the files that the elaboration of the module of source `norm_src` read and of those that only its
+/// linters did ([`recorded_read`]), and whether anything it took from outside is untracked: also a read that no lookup could check.
+///
+/// Lean code gets the absolute path of a file in the checkout from the module's own place, or it is written out: then the
+/// module reads that very file in every checkout. A source that spells out its checkout's path may do either, so the entry
+/// has both files, with one hash. A linter's path is not the source's.
+fn recorded_reads(files: &FileReads, norm_src: &Path, canon_ws: &Path, roots: &[PathBuf]) -> (Vec<serde_json::Value>, Vec<serde_json::Value>, bool) {
+    // As the build decodes it. One that is gone could have had any path.
+    let source = std::cell::LazyCell::new(|| std::fs::read(norm_src).ok().map(|bytes| super::driver::decode_lossy_utf8(&bytes)));
+    let is_spelled_out = |read: &ObservedRead| {
+        if read.source_relative || !read.raw.is_absolute() { return false; }
+        let checkout = read.raw.ancestors().take_while(|dir| in_checkout(&normalize_source(dir), norm_src, canon_ws, roots)).last();
+        checkout.is_some_and(|checkout| source.as_ref().is_none_or(|source| source.contains(&*checkout.to_string_lossy())))
+    };
+    let mut untracked = files.untracked;
+    let mut recorded = |reads: &[ObservedRead], by_linters: bool| -> Vec<serde_json::Value> {
+        let rows: Vec<_> = reads.iter().filter_map(|read| recorded_read(read, norm_src, canon_ws, roots).map(|row| (read, row))).collect();
+        untracked |= rows.len() < reads.len();
+        rows.into_iter().flat_map(|(read, row)| {
+            let fixed = (!by_linters && is_spelled_out(read)).then(|| serde_json::json!({"kind": "external_abs", "path": normalize_source(&read.abs).to_string_lossy(), "hash": row["hash"]}));
+            [Some(row), fixed].into_iter().flatten()
+        }).collect()
+    };
+    let (reads, linter_reads) = (recorded(&files.files, false), recorded(&files.linter_files, true));
+    (reads, linter_reads, untracked)
+}
+
+/// Whether `file` is in the workspace, in the module's directory or in one of `roots`.
+fn in_checkout(file: &Path, norm_src: &Path, canon_ws: &Path, roots: &[PathBuf]) -> bool {
+    file.starts_with(canon_ws) || file.starts_with(norm_src.parent().expect("a source's directory")) || roots.iter().any(|r| file.starts_with(r))
+}
+
 /// The index entry's row of the file `read` that the module of source `norm_src` in the workspace `canon_ws` read, with the
 /// file's current hash: by its path from the workspace when it was read by a relative one, else from the module's directory when
 /// it is in one of `roots` or the workspace. None when a lookup could not tell which file it is, or it cannot be hashed.
@@ -1873,7 +1996,7 @@ fn recorded_read(read: &ObservedRead, norm_src: &Path, canon_ws: &Path, roots: &
         // After a change of the current directory, by its path from the workspace.
         let raw_at = normalize_source(&canon_ws.join(&read.raw));
         ("cwd", if raw_at == file { read.raw.clone() } else { file.strip_prefix(canon_ws).ok()?.to_owned() })
-    } else if !read.source_relative && !file.starts_with(canon_ws) && !file.starts_with(dir) && !roots.iter().any(|r| file.starts_with(r)) {
+    } else if !read.source_relative && !in_checkout(&file, norm_src, canon_ws, roots) {
         // Outside the workspace and the package (e.g. the toolchain's `cadical`): the same file for every checkout on this
         // machine, omitted from packs.
         ("external_abs", file.clone())
@@ -2094,16 +2217,17 @@ pub(crate) fn stand_in(cache: &UserCache, entry: &Entry) -> bool {
 
 fn leap_built_artifact(cache: &UserCache, artifact: &Hash) -> bool {
     let path = crate::artifact::path(cache.store(), artifact);
-    crate::artifact::Artifact::map(&path, artifact).and_then(|a| {
-        let own = a.header.origin != crate::artifact::Origin::StandIn;
-        Ok(own && a.manifest()?.iter().all(|i| !i.stand_in))
-    }).unwrap_or(false)
+    crate::artifact::Artifact::map(&path, artifact).and_then(|a| is_leap_built(&a)).unwrap_or(false)
+}
+
+fn is_leap_built(artifact: &crate::artifact::Artifact) -> Result<bool, String> {
+    Ok(artifact.header.origin != crate::artifact::Origin::StandIn && !artifact.imports_a_stand_in()?)
 }
 
 /// Whether the artifact of `entry` is leap's own build over leap's own builds: not a stand-in of stock's build of the
 /// module, and none in its import closure (its manifest's `stand_in` marks).
 pub(crate) fn leap_built(cache: &UserCache, entry: &Entry) -> bool {
-    leap_built_artifact(cache, &entry.artifact)
+    entry.facts().map_or_else(|| leap_built_artifact(cache, &entry.artifact), |facts| facts.leap_built)
 }
 
 /// `path` (absolute) relative to the directory `dir` (absolute): `..` for each of `dir`'s components past their common
@@ -3156,7 +3280,8 @@ mod tests {
         std::fs::write(wt2.join("deps/mathlib/scripts/forbiddenDirs.json"), "{\"a\": []}\n").unwrap();
         assert!(cache.lookup_in(&key_hdr, &src2, &wt2.join("app"), false).is_none());
 
-        // 2. An in-tree absolute read not marked `source_relative` is checked in each checkout's own tree too.
+        // 2. An in-tree absolute read not marked `source_relative` is checked in each checkout's own tree too, and by its very
+        // path when the source spells that out.
         let lit_file = wt1.join("deps/mathlib/scripts/forbiddenDirs.json");
         let src_lit1 = wt1.join("deps/mathlib/Mathlib/Data/Lit.lean");
         let src_lit2 = wt2.join("deps/mathlib/Mathlib/Data/Lit.lean");
@@ -3171,7 +3296,7 @@ mod tests {
             None,
             &art,
             "",
-            &[abs_read(lit_file)],
+            &[abs_read(lit_file.clone())],
             &src_lit1,
             &wt1.join("app"),
             Some("Mathlib.Data.Lit"),
@@ -3179,6 +3304,34 @@ mod tests {
         ));
         assert!(cache.lookup_in(&key_lit, &src_lit1, &wt1.join("app"), false).is_some());
         assert!(cache.lookup_in(&key_lit, &src_lit2, &wt2.join("app"), false).is_none(), "wt2's file is another");
+        let lit_text = std::fs::read(&lit_file).unwrap();
+        std::fs::write(wt2.join("deps/mathlib/scripts/forbiddenDirs.json"), &lit_text).unwrap();
+        assert!(cache.lookup_in(&key_lit, &src_lit2, &wt2.join("app"), false).expect("both files are the same").has_external_abs);
+        std::fs::write(&lit_file, "{\"b\": []}\n").unwrap();
+        assert!(cache.lookup_in(&key_lit, &src_lit2, &wt2.join("app"), false).is_none(), "the file that the source names has changed");
+        std::fs::write(&lit_file, &lit_text).unwrap();
+        // Also a source that isn't UTF-8 spells it out, and one that is gone may have.
+        let rows = |read: std::path::PathBuf| {
+            let files = FileReads { files: vec![abs_read(read)], ..Default::default() };
+            let (rows, _, untracked) = super::recorded_reads(&files, &src_lit1, &wt1.join("app"), &[wt1.join("deps/mathlib")]);
+            assert!(!untracked && rows.iter().all(|row| row["hash"] == rows[0]["hash"]));
+            rows.iter().map(|row| row["kind"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        std::fs::write(&src_lit1, [lit_body.as_bytes(), b"-- \xff\n"].concat()).unwrap();
+        assert_eq!(rows(lit_file.clone()), ["parent_rel", "external_abs"]);
+        assert_eq!(rows(tool_bin.clone()), ["external_abs"]);
+        std::fs::write(&src_lit1, "def p := 1\n").unwrap();
+        assert_eq!(rows(lit_file.clone()), ["parent_rel"]);
+        std::fs::remove_file(&src_lit1).unwrap();
+        assert_eq!(rows(lit_file.clone()), ["parent_rel", "external_abs"]);
+        // Lean code made the path from the source's place: the file of the other checkout doesn't matter.
+        let key_made = [86; 32];
+        assert!(cache.record_with_interface(
+            &[87; 32], &key_made, None, None, &art, "", &[abs_read(lit_file.clone())], &src1, &wt1.join("app"), Some("Mathlib.Data.Foo"), &build,
+        ));
+        std::fs::remove_file(&lit_file).unwrap();
+        assert!(!cache.lookup_in(&key_made, &src2, &wt2.join("app"), false).expect("wt2's file is the same").has_external_abs);
+        std::fs::write(&lit_file, &lit_text).unwrap();
 
         // 3. Out-of-tree fixed binary read (toolchain `cadical`) hits across worktrees with `has_external_abs = true`
         // and invalidates when the binary changes.
@@ -3333,6 +3486,123 @@ mod tests {
         assert_eq!(hit_legacy.stand_in, None);
         assert!(super::stand_in(&cache, &hit_legacy));
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A lookup, also one that takes only leap's own builds, and the set of a build need no artifact opened whose entry says what they ask.
+    #[test]
+    fn an_entry_says_what_a_build_needs_of_its_artifact() {
+        use crate::artifact::{Artifact, DirectImport, Header, Import, Origin, Section};
+        let root = std::env::temp_dir().join(format!("leap-user-cache-facts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = UserCache::open_in(root.clone(), None);
+        let (build, ws) = (root.join("build"), root.join("ws"));
+        for dir in [&cache.store, &cache.index, &cache.modules, &build, &ws] { std::fs::create_dir_all(dir).unwrap(); }
+        let src = ws.join("M.lean");
+        std::fs::write(&src, "def m := 1\n").unwrap();
+        let header = Header { module: "M".into(), origin: Origin::Built, base: [1; 32], direct: vec![DirectImport { module: "N".into(), public: true, all: false, meta: true }] };
+        let made = |stand_in: bool, body: &[u8]| {
+            crate::artifact::store(&build, &header, &[Import { module: "N".into(), hash: [2; 32], stand_in }], &[(Section::Constants, body)]).unwrap()
+        };
+        let (own, over_stock) = (made(false, b"own"), made(true, b"over stock"));
+        let directory = Artifact::header(&crate::artifact::path(&build, &own), &own).unwrap().1;
+        assert!(cache.record(&[9; 32], &[10; 32], &own, "", &[], &src, &ws, &build, false));
+        assert!(cache.record(&[9; 32], &[11; 32], &over_stock, "", &[], &src, &ws, &build, false));
+
+        // The artifact's bytes are gone, its length is not: whoever opens it fails.
+        let stored = crate::artifact::path(&cache.store, &own);
+        let bytes = std::fs::read(&stored).unwrap();
+        let put = |bytes: &[u8]| { std::fs::remove_file(&stored).unwrap(); std::fs::write(&stored, bytes).unwrap(); };
+        put(&vec![0; bytes.len()]);
+        let hit = cache.lookup_in(&[10; 32], &src, &ws, true).expect("leap's own build over leap's own");
+        super::super::deps::keep_facts(hit.sealed.clone().map(|sealed| (own, sealed)).into_iter());
+        let kept = super::super::deps::kept_facts(&own).unwrap();
+        let kept = kept.facts().unwrap();
+        assert_eq!((&kept.header, format!("{:?}", kept.directory)), (&header, format!("{directory:?}")));
+        // A file of another length is not what the entry speaks of.
+        put(&bytes[..bytes.len() - 1]);
+        assert!(cache.lookup_in(&[10; 32], &src, &ws, true).is_none(), "a file cut short");
+        put(&bytes);
+
+        // The extensions of the cold entries, which the module data names, are among the facts.
+        let cold = crate::artifact::store(&build, &header, &[], &[(Section::Module, br#"{"cold_entries_exts":["someExt"]}"#), (Section::ColdEntries, b"cold")]).unwrap();
+        assert!(cache.record(&[9; 32], &[19; 32], &cold, "", &[], &src, &ws, &build, false));
+        assert_eq!(cache.lookup_in(&[19; 32], &src, &ws, true).unwrap().facts().unwrap().cold_exts.as_deref(), Some(&["someExt".to_string()][..]));
+
+        // What an entry says holds of its very artifact, and only whole: else it says nothing, and the artifact is read.
+        let file = |key: u8| cache.index.join(crate::artifact::hex(&[key; 32]));
+        let entry = |key: u8| -> serde_json::Value { serde_json::from_slice(&std::fs::read(file(key)).unwrap()).unwrap() };
+        let facts = |key: u8| cache.lookup_in(&[key; 32], &src, &ws, false).unwrap().sealed.filter(|sealed| sealed.facts().is_some());
+        assert!(facts(10).is_some() && facts(11).is_some());
+        let (of_own, of_other) = (entry(10), entry(11));
+        let with = |facts: &serde_json::Value| { let mut entry = of_other.clone(); entry["facts"] = facts.clone(); cache.write_index(&[11; 32], &entry); };
+        with(&of_own["facts"]);
+        assert!(facts(11).is_none(), "the facts of another build of the module");
+        assert!(cache.lookup_in(&[11; 32], &src, &ws, true).is_none(), "a build over stock's that claims to be leap's own");
+        let text = of_other["facts"].as_str().unwrap().to_owned();
+        for (format, is_ours) in [(crate::artifact::FORMAT_DIGEST, true), ("another", false)] {
+            let bytes: Vec<u8> = (64..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap()).collect();
+            with(&format!("{}{}", crate::artifact::hex(&super::Facts::checksum(format, &over_stock, &bytes)), &text[64..]).into());
+            assert_eq!(facts(11).is_some(), is_ours, "the same facts, sealed for the format {format}");
+        }
+        for at in [0, 63, 64, text.len() / 2, text.len() - 1] {
+            let mut digits = text.clone().into_bytes();
+            digits[at] = if digits[at] == b'0' { b'1' } else { b'0' };
+            with(&String::from_utf8(digits).unwrap().into());
+            assert!(facts(11).is_none(), "digit {at} changed");
+        }
+        for short in ["", "0", "00", &text[..text.len() - 2], &text[..64]] {
+            with(&short.into());
+            assert!(facts(11).is_none(), "cut to {} digits", short.len());
+        }
+        for no_text in [serde_json::Value::Null, serde_json::json!(false), serde_json::json!(1), serde_json::json!([]), serde_json::json!({})] {
+            with(&no_text);
+            assert!(facts(11).is_none(), "{no_text}");
+        }
+        // They speak for themselves on stock's builds, whatever the entry says beside them.
+        let mut contrary = of_other.clone();
+        contrary["stand_in"] = true.into();
+        cache.write_index(&[11; 32], &contrary);
+        assert!(!cache.lookup_in(&[11; 32], &src, &ws, false).unwrap().facts().unwrap().is_stand_in());
+        with(&of_other["facts"]);
+        assert!(facts(11).is_some());
+
+        assert!(cache.lookup_in(&[11; 32], &src, &ws, false).is_some());
+        assert!(cache.lookup_in(&[11; 32], &src, &ws, true).is_none(), "a build over stock's");
+
+        // Checked again over other imports, a module gets another artifact, and the entry says what holds of that one.
+        let portable = made(false, b"by its interface");
+        assert!(cache.record(&[9; 32], &[12; 32], &portable, "", &[], &src, &ws, &build, false));
+        assert!(cache.lookup_in(&[12; 32], &src, &ws, true).is_some());
+        assert!(cache.record_repacked(&[9; 32], &[13; 32], &[12; 32], &portable, &over_stock, &src, &ws, &build, true));
+        assert!(cache.lookup_in(&[13; 32], &src, &ws, false).is_some_and(|hit| hit.artifact == over_stock));
+        assert!(cache.lookup_in(&[13; 32], &src, &ws, true).is_none(), "checked again over stock's build");
+
+        // The new artifact cannot be read as the entry is written: nothing that was said of the old one stays.
+        let unread = made(true, b"over stock, unread");
+        let place = crate::artifact::path(&cache.store, &unread);
+        std::fs::write(&place, vec![0; std::fs::metadata(crate::artifact::path(&build, &unread)).unwrap().len() as usize]).unwrap();
+        assert!(cache.record(&[9; 32], &[16; 32], &portable, "", &[], &src, &ws, &build, false));
+        assert!(cache.record_repacked(&[9; 32], &[17; 32], &[16; 32], &portable, &unread, &src, &ws, &build, true));
+        std::fs::remove_file(&place).unwrap();
+        std::fs::copy(crate::artifact::path(&build, &unread), &place).unwrap();
+        assert!(cache.lookup_in(&[17; 32], &src, &ws, true).is_none(), "the old closure's answer");
+        let hit = cache.lookup_in(&[17; 32], &src, &ws, false).unwrap();
+        assert!(hit.artifact == unread && hit.facts().is_none(), "what was said of the old artifact");
+
+        // A run that caches apart from the home cache has the new artifact in its own store alone.
+        let split = UserCache::open_in(root.join("run"), Some(root.clone()));
+        for dir in [&split.store, &split.index, &split.modules] { std::fs::create_dir_all(dir).unwrap(); }
+        let apart = made(false, b"apart");
+        assert!(split.record(&[9; 32], &[18; 32], &apart, "", &[], &src, &ws, &build, false));
+        let entry: serde_json::Value = serde_json::from_slice(&std::fs::read(split.index.join(crate::artifact::hex(&[18; 32]))).unwrap()).unwrap();
+        assert!(super::Facts::unseal(entry["facts"].as_str().unwrap(), &apart, std::fs::metadata(crate::artifact::path(&split.store, &apart)).unwrap().len()).unwrap().leap_built, "{entry}");
+
+        // An entry that says nothing of it: the artifact is read.
+        cache.write_index(&[14; 32], &serde_json::json!({"artifact": crate::artifact::hex(&portable), "messages": "", "reads": []}));
+        assert!(cache.lookup_in(&[14; 32], &src, &ws, true).is_some());
+        cache.write_index(&[15; 32], &serde_json::json!({"artifact": crate::artifact::hex(&over_stock), "messages": "", "reads": []}));
+        assert!(cache.lookup_in(&[15; 32], &src, &ws, true).is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 

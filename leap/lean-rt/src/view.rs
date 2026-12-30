@@ -484,7 +484,7 @@ impl<'a, T> Ref<'a, StRef<T>> {
         let cell = self.erase_any();
         rt.check_shared_ref_write(cell)?;
         let value = cell.read_ref_cell(true);
-        if cell.is_shared_cell() || cell.cell_context() == ESCAPED_CONTEXT {
+        if cell.is_shared_cell() || cell.cell_context() != *H::cell_context(rt) {
             rt.taken.insert(cell.addr(), value.borrow().addr());
         }
         // SAFETY: a `StRef<T>` cell holds values of type `T`.

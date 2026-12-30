@@ -3,7 +3,6 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L005_2
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L000_3
 public import LeapRefinement.Host.Twin.Reads.L001_2
 public import LeapRefinement.Host.Twin.Reads.L002_2
 public import LeapRefinement.Host.Twin.Reads.L003_1
@@ -11,7 +10,6 @@ public import LeapRefinement.Host.Twin.Reads.L003_6
 public import LeapRefinement.Host.Twin.Reads.L004_1
 public import LeapRefinement.Host.Twin.Reads.L004_2
 public import LeapRefinement.Host.Twin.Reads.L004_3
-public import LeapRefinement.Host.Twin.Reads.L004_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
@@ -27,6 +25,6 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.nbe.Engine.a
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.nbe.Engine.binds_unused
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.nbe.Engine.const_levels
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.nbe.Engine.exact_vars_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.nbe.Engine.level_eq
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.nbe.Engine.new
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.nbe.Engine.large_elimination_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.nbe.Engine.large_elimination_loop1
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L005_2

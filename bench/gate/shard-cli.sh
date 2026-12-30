@@ -28,8 +28,14 @@ export LEAP_TOOLCHAIN="$toolchain" BASE_LEAP_TOOLCHAIN="$base_toolchain"
 (cd "$tree/$(base_crate)" && LEAP_TOOLCHAIN=$base_toolchain ./native.sh)
 ln -sf leap-elab "$tree/$(base_crate)/target/release/leap"
 ln -sf leap-elab "$PWD/leap/target/release/leap"
+# What the builds wrote has to be on the disk first. Else each script waits for it with its own first write to its cache, and one that starts
+# leap with a limit of time can reach that without leap having done anything.
+behind=$(awk '/^(Dirty|Writeback):/ {kb += $2} END {print int(kb / 1024)}' /proc/meminfo)
+begun=$(date +%s%N)
+sync
+echo "shard-cli: $behind MB waited to be written to the disk, for $((($(date +%s%N) - begun) / 1000000)) ms"
 # Each has directories and a HOME of its own. A failed one leaves the contributor the measurements and the others' results.
-scripts=(smoke regressions early-cutoff baseline exact-manifests readonly-dist plan-cache process unusable-artifacts old-version long-check waiting-root artifact-changes foreign-proc lost-builds flat-loop)
+scripts=(smoke regressions early-cutoff baseline exact-manifests readonly-dist plan-cache process unusable-artifacts old-version long-check waiting-root artifact-changes foreign-proc lost-builds edited-files flat-loop)
 pids=()
 for script in "${scripts[@]}"; do
   bash "bench/leap-build/$script.sh" > "$tmp/$script.log" 2>&1 & pids+=($!)

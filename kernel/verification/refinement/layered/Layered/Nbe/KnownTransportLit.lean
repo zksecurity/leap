@@ -409,14 +409,14 @@ theorem Derives.lit_transport {W : World} {g : LitGate} {F : Nat → Prop} {k' :
     obtain ⟨o10, d10⟩ := ih10 hΔ o9
     exact ⟨o9, .kCtor d1 d2 h3 h4 h5 h6 h7 h8 d9 d10 (fun hd => (ih11 hd hΔ ⟨o10, o2⟩).2)
       (fun hd => (ih12 hd hΔ ⟨o2, o10⟩).2)⟩
-  case structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih3 ih4 ih5 ih14 ih15 =>
+  case structEta h1 h2 _ _ _ h6 h7 h9 h10 h11 h12 h13 _ _ ih3 ih4 ih5 ih14 ih15 =>
     intro hΔ hin
     obtain ⟨o3, d3⟩ := ih3 hΔ hin
     obtain ⟨o4, d4⟩ := ih4 hΔ o3
     obtain ⟨-, d5⟩ := ih5 hΔ ⟨o4, o4.2⟩
     obtain ⟨o14, d14⟩ := ih14 hΔ ⟨Named.lit h13, o4.2.take _⟩
     obtain ⟨o15, d15⟩ := ih15 hΔ ⟨hin, o14⟩
-    exact ⟨o15, .structEta h1 h2 d3 d4 d5 h6 h7 h8 h9 h10 h11 h12 h13 d14 d15⟩
+    exact ⟨o15, .structEta h1 h2 d3 d4 d5 h6 h7 h9 h10 h11 h12 h13 d14 d15⟩
   case etaNotProp _ ih =>
     intro hΔ hin
     obtain ⟨-, d⟩ := ih hΔ hin.1

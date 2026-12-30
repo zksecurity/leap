@@ -44999,23 +44999,23 @@ private theorem fromImageCalls {img : alloc.sync.Arc flat.Image} {s : parse.Inpu
                     env := ev, count := img.count } false).entry qRef = .ok (s, rest) := by
   rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.from_image.eq_body] at call
   obtain ⟨packed, q1, hpacked, hq1, call⟩ := fromImage_arena_step
-    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i2320189867.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body] at h; exact thawedBase_of_read hq h) call
+    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i2320189867.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body] at h; exact thawedBase_of_read hq h) call
   obtain ⟨extra, q2, hextra, hq2, call⟩ := fromImage_arena_step
-    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i737426373.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body] at h; exact thawedBase_of_read hq1 h) call
+    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i737426373.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body] at h; exact thawedBase_of_read hq1 h) call
   obtain ⟨args, q3, hargs, hq3, call⟩ := fromImage_arena_step
-    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i1775435334.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body] at h; exact thawedBase_of_read hq2 h) call
+    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i1775435334.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body] at h; exact thawedBase_of_read hq2 h) call
   obtain ⟨masks, q4, hmasks, hq4, call⟩ := fromImage_arena_step
-    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i2177402146.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body] at h; exact thawedBase_of_read hq3 h) call
+    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i2177402146.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body] at h; exact thawedBase_of_read hq3 h) call
   obtain ⟨nats, q5, hnats, hq5, call⟩ := fromImage_arena_step
-    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i3064813227.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body] at h; exact thawedBase_of_read hq4 h) call
+    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i3064813227.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body] at h; exact thawedBase_of_read hq4 h) call
   obtain ⟨strs, q6, hstrs, hq6, call⟩ := fromImage_arena_step
-    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i3464820253.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body] at h; exact thawedBase_of_read hq5 h) call
+    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i3464820253.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body] at h; exact thawedBase_of_read hq5 h) call
   obtain ⟨a6, ha6, call⟩ := Leap.Host.PureRun.body_bind_lift_ok call; obtain rfl := fromImage_cloneOk ha6
   obtain ⟨hints, hHints, call⟩ := Leap.Host.PureRun.body_bind_lift_ok call
   obtain ⟨levels, q7, hlevels, hq7, call⟩ := fromImage_arena_step
-    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i4230875002.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body] at h; exact thawedBase_of_read hq6 h) call
+    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i4230875002.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body] at h; exact thawedBase_of_read hq6 h) call
   obtain ⟨levelTable, q8, hlevelTable, hq8, call⟩ := fromImage_hashmap_step
-    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i3823517280.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body] at h; exact thawedBase_of_read hq7 h) call
+    (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i3823517280.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body] at h; exact thawedBase_of_read hq7 h) call
   obtain ⟨terms, q9, htRun, call⟩ := Leap.Host.PureRun.body_bind_ok call
   have ht := Leap.Host.Transfer.terms_new_src hq8 htRun
   have hq9 := freeze_cursor_after hq8 htRun
@@ -45031,15 +45031,15 @@ private theorem fromImageCalls {img : alloc.sync.Arc flat.Image} {s : parse.Inpu
   | Ok sc =>
     obtain ⟨levelMap, hlm, call⟩ := Leap.Host.PureRun.body_bind_lift_ok call
     obtain ⟨names, q11, hnames, hq11, call⟩ := fromImage_arena_step
-      (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i3652997580.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body] at h; exact thawedBase_of_read hq10 h) call
+      (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i3652997580.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body] at h; exact thawedBase_of_read hq10 h) call
     obtain ⟨keys, q12, hkeys, hq12, call⟩ := fromImage_arena_step
-      (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i3336110650.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body] at h; exact thawedBase_of_read hq11 h) call
+      (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i3336110650.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body] at h; exact thawedBase_of_read hq11 h) call
     obtain ⟨displayTable, q13, hdisplay, hq13, call⟩ := fromImage_hashmap_step
-      (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i2617647199.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body] at h; exact thawedBase_of_read hq12 h) call
+      (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i2617647199.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body] at h; exact thawedBase_of_read hq12 h) call
     obtain ⟨nameTable, q14, hnameTable, hq14, call⟩ := fromImage_hashmap_step
-      (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i1560864556.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body] at h; exact thawedBase_of_read hq13 h) call
+      (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i1560864556.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body] at h; exact thawedBase_of_read hq13 h) call
     obtain ⟨decls, q15, hdecls, hq15, call⟩ := fromImage_dense_step
-      (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i890055022.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body] at h; exact thawedBase_of_read hq14 h) call
+      (fun _ _ _ h => by rw [Leap.Host.Twin.Body.Kernel.snapshot.thaw.base.i890055022.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body] at h; exact thawedBase_of_read hq14 h) call
     obtain ⟨init, q16, hiRun, call⟩ := Leap.Host.PureRun.body_bind_ok call
     have hi := Leap.Host.Transfer.input_new_src hq15 hiRun
     have hq16 := freeze_cursor_after hq15 hiRun

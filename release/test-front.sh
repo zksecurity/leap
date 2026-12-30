@@ -13,12 +13,29 @@ unpack=$(dirname "$elab")/leap-unpack
 [ -x "$unpack" ] || { echo "release/test-front.sh: missing leap-unpack beside $elab" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 python3 -B "$here/test-unpack.py" "$unpack"
-platform=linux-$(uname -m)
+os=$(uname -s)
+arch=$(uname -m)
+case "$os-$arch" in
+  Linux-*) platform=linux-$arch ;;
+  Darwin-arm64) platform=darwin-aarch64 ;;
+  *) echo "release/test-front.sh: unsupported platform $os-$arch" >&2; exit 1 ;;
+esac
+sha256_sum() {
+  if command -v sha256sum > /dev/null 2>&1; then
+    sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi
+}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 site=$tmp/site
 export HOME=$tmp/home LEAP_RELEASE_URL=file://$site LEAP_DOWNLOAD_URL=file://$site/download LEAP_TEST_ELAB=$elab
-export PATH=/usr/local/bin:/usr/bin:/bin
+if [ "$os" = Darwin ]; then
+  export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+else
+  export PATH=/usr/local/bin:/usr/bin:/bin
+fi
 unset LEAP_HOME ELAN_HOME LEAP_GITHUB_TOKEN
 mkdir -p "$site/release" "$site/download" "$HOME"
 cp "$here/../install.sh" "$site/"
@@ -55,11 +72,11 @@ STUB
   if [ "$tag" = 4.35-0.7 ]; then
     cp "$unpack" "$root/bin/leap-unpack"
     cp "$unpack" "$dir/leap-unpack-$tag-$platform"
-    tar -C "$tmp/build" --zstd -cf "$dir/$name.tar.zst" "$name"
-    (cd "$dir" && sha256sum "$name.tar.zst" "leap-unpack-$tag-$platform" "$name.debug" > SHA256SUMS)
+    COPYFILE_DISABLE=1 tar -C "$tmp/build" -cf - "$name" | zstd -q -o "$dir/$name.tar.zst"
+    (cd "$dir" && sha256_sum "$name.tar.zst" "leap-unpack-$tag-$platform" "$name.debug" > SHA256SUMS)
   else
-    tar -C "$tmp/build" -czf "$dir/$name.tar.gz" "$name"
-    (cd "$dir" && sha256sum "$name.tar.gz" "$name.debug" > SHA256SUMS)
+    COPYFILE_DISABLE=1 tar -C "$tmp/build" -czf "$dir/$name.tar.gz" "$name"
+    (cd "$dir" && sha256_sum "$name.tar.gz" "$name.debug" > SHA256SUMS)
   fi
   # Neither installation nor update needs to fetch this asset.
   rm "$dir/$name.debug"
@@ -97,8 +114,8 @@ STUB
   cp "$root/bin/leap" "$root/bin/lean"
   cp "$root/bin/leap" "$root/bin/lake"
   cp "$launch" "$root/bin/leap-launch"
-  tar -C "$tmp/build" -czf "$dir/$name.tar.gz" "$name"
-  (cd "$dir" && sha256sum "$name.tar.gz" > SHA256SUMS)
+  COPYFILE_DISABLE=1 tar -C "$tmp/build" -czf "$dir/$name.tar.gz" "$name"
+  (cd "$dir" && sha256_sum "$name.tar.gz" > SHA256SUMS)
   bash "$here/index.sh" "$site/release" "$tag" "$@"
 }
 
@@ -123,7 +140,11 @@ ln -s ../current/bin/leap "$HOME/.leap/bin/leap"
 sh "$site/install.sh" 4.35-0.6 > /dev/null
 leap=$HOME/.leap/bin/leap
 [ -f "$leap" ] && [ ! -L "$leap" ] || fail "bin/leap is not the front"
-[ "$(head -c 4 "$leap" | od -An -c | tr -d ' ')" = '177ELF' ] || fail "bin/leap is not an ELF binary"
+if [ "$os" = Linux ]; then
+  [ "$(head -c 4 "$leap" | od -An -c | tr -d ' ')" = '177ELF' ] || fail "bin/leap is not an ELF binary"
+else
+  [ "$(head -c 4 "$leap" | od -An -tx1 | tr -d ' \n')" = 'cffaedfe' ] || fail "bin/leap is not a Mach-O 64-bit binary"
+fi
 [ ! -e "$HOME/.leap/releases" ] && [ -x "$HOME/.leap/toolchains/4.35.0/v0.1.5/bin/leap" ] || fail "releases/ did not move"
 expect "$(readlink "$HOME/.leap/current")" toolchains/4.35.0/4.35-0.6 "current after the update"
 for command in leap lean lake; do

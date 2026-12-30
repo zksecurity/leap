@@ -13,7 +13,7 @@ import tempfile
 from typing import Any
 import unittest
 
-from kit_sources import COMPONENTS, RECIPES
+from kit_sources import COMPONENTS, recipes_for
 from test_licenses import GMP, IM, KIT_PINNED, PINNED, kit_files, license_files, pack_kit
 
 HERE = Path(__file__).resolve().parent
@@ -116,7 +116,8 @@ class Publish(unittest.TestCase):
         there = self.t / "there"
         there.mkdir()
         rows: list[str] = []
-        for place in sorted({place for places in COMPONENTS.values() for place in places} | {f"lean-{v}/{f}" for v in ("4.36.0", "4.37.0", "4.37.1") for f in RECIPES}):
+        all_recipes = {f for p in COMPONENTS for f in recipes_for(p)}
+        for place in sorted({place for places in COMPONENTS.values() for place in places} | {f"lean-{v}/{f}" for v in ("4.36.0", "4.37.0", "4.37.1") for f in all_recipes}):
             f = there / str(len(rows))
             f.write_text(f"the original {place}\n")
             rows.append(f"{hashlib.sha256(f.read_bytes()).hexdigest()}\t{place}\t{f.as_uri()}\n")
@@ -626,12 +627,16 @@ class Publish(unittest.TestCase):
         self.assertIn("4.37-0.15 4.37.1\n", tags)
         self.assertIn("Leap for Lean 4.37.0, 4.37.1.", self.releases()["4.37-0.15"]["notes"])
         arm = self.build(rev, "4.37.0", "linux-aarch64", patches=["4.37.0", "4.37.1"])
-        self.assertEqual(self.again(self.b36, good, arm), (0, ""))
-        for patch, entry in json.loads((arm / "metadata.json").read_text())["executableKits"].items():
-            kit = store / f"leap-kit-4.37-0.15-{patch}-linux-aarch64.tar.zst"
-            self.assertEqual(hashlib.sha256(kit.read_bytes()).hexdigest(), entry["sha256"])
+        mac = self.build(rev, "4.37.0", "darwin-aarch64", patches=["4.37.0", "4.37.1"])
+        # Add darwin-aarch64 first, then linux-aarch64, verifying arbitrary platform addition order.
+        self.assertEqual(self.again(self.b36, good, mac), (0, ""))
+        self.assertEqual(self.again(self.b36, good, arm, mac), (0, ""))
+        for platform, b in (("linux-aarch64", arm), ("darwin-aarch64", mac)):
+            for patch, entry in json.loads((b / "metadata.json").read_text())["executableKits"].items():
+                kit = store / f"leap-kit-4.37-0.15-{patch}-{platform}.tar.zst"
+                self.assertEqual(hashlib.sha256(kit.read_bytes()).hexdigest(), entry["sha256"])
         self.assertEqual(subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=store).returncode, 0)
-        self.assertEqual(len((store / "SHA256SUMS").read_text().splitlines()), 12)
+        self.assertEqual(len((store / "SHA256SUMS").read_text().splitlines()), 18)
         for platform, components in COMPONENTS.items():
             packed = subprocess.check_output(["tar", "-tf", store / f"leap-kit-sources-4.37-0.15-{platform}.tar"], text=True).splitlines()
             self.assertEqual({p.split("/")[1] for p in packed}, {"README.md", "libraries.tsv", "sources.tsv", *(c.split("/")[0] for c in components), "lean-4.37.0", "lean-4.37.1"})

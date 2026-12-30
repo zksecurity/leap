@@ -632,18 +632,11 @@ pub fn eval_bi_obj(bi: Bi, a: &[u64]) -> Option<u64> {
             }
             Some(arr.rotate_insert(i, j).into_raw() as u64)
         }
-        Bi::RefGet | Bi::RefTake | Bi::StrGet { has_proof: true } | Bi::StrNext { has_proof: true } | Bi::ByteGet { .. } => {
+        Bi::RefGet | Bi::StrGet { has_proof: true } | Bi::StrNext { has_proof: true } | Bi::ByteGet { .. } => {
             // SAFETY: builtin arguments are valid Lean objects for the call.
             unsafe {
                 match bi {
                     Bi::RefGet => Some(Ref::from_word(a[2]).read_ref_cell(false).into_raw() as u64),
-                    Bi::RefTake => {
-                        let reference = Ref::from_word(a[2]);
-                        if reference.is_shared_cell() && crate::interp::ref_cross_runtime() {
-                            return None;
-                        }
-                        Some(reference.read_ref_cell(true).into_raw() as u64)
-                    }
                     Bi::StrGet { .. } => {
                         if a[1] & 1 == 0 { return None; }
                         let s: Ref<'_, crate::view::Str> = Ref::from_word(a[0]).cast();
@@ -676,7 +669,7 @@ pub fn eval_bi_obj(bi: Bi, a: &[u64]) -> Option<u64> {
                 }
             }
         }
-        Bi::RefPut | Bi::RefSwap => None,
+        Bi::RefTake | Bi::RefPut | Bi::RefSwap => None,
         _ => unreachable!("{bi:?} is a scalar inline form"),
     }
 }

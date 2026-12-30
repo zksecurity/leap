@@ -746,8 +746,8 @@ theorem derives_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
   | quotFamily _ _ _ ih1 ih2 ih3 => exact .quotFamily ih1 ih2 ih3
   | kCtor _ _ h3 h4 h5 h6 h7 h8 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
     exact .kCtor ih1 ih2 h3 h4 h5 h6 h7 h8 ih3 ih4 ih5 ih6
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    exact .structEta h1 h2 ih1 ih2 ih3 h6 h7 h8 h9 h10 h11 h12 h13 ih4 ih5
+  | structEta h1 h2 _ _ _ h6 h7 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    exact .structEta h1 h2 ih1 ih2 ih3 h6 h7 h9 h10 h11 h12 h13 ih4 ih5
   | etaNotProp _ ih => exact .etaNotProp ih
   | etaProofOnly _ _ ih1 ih2 => exact .etaProofOnly ih1 ih2
   | etaFieldsDone => exact .etaFieldsDone

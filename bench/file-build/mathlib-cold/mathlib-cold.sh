@@ -117,21 +117,32 @@ def sources(names):
     files = (Path(graph[name]["file"]) for name in names)
     return {str(file.relative_to(project)) for file in files if counted(file)}
 
-closure = set()
 missing = set()
-todo = [name for target in plan["targets"] for name in target["modules"]]
-while todo:
-    name = todo.pop()
-    if name in closure:
-        continue
-    if name not in graph:
-        missing.add(name)
-        continue
-    closure.add(name)
-    todo.extend(
-        imp["module"] for imp in graph[name]["imports"]
-        if imp["module"] not in base or imp["module"] in graph
-    )
+
+def needed(plugins):
+    """What the targets need: their modules and all that these import, with PLUGINS also the plugins of each and what those need."""
+    found = set()
+    todo = [name for target in plan["targets"] for name in target["modules"]]
+    while todo:
+        name = todo.pop()
+        if name in found:
+            continue
+        if name not in graph:
+            missing.add(name)
+            continue
+        found.add(name)
+        todo.extend(
+            imp["module"] for imp in graph[name]["imports"]
+            if imp["module"] not in base or imp["module"] in graph
+        )
+        if plugins:
+            todo.extend(graph[name].get("plugins", ()))
+    return found
+
+closure = needed(False)
+# A library's plugins are built before its modules, which don't import them: they are no part of the targets, and the stock exports, made
+# from the targets, have none of them.
+plugins = needed(True) - closure
 
 pathspecs = ["Mathlib.lean", "Mathlib"] if kind == "mathlib" else ["*.lean"]
 tracked = subprocess.check_output(["git", "-C", project, "ls-files", "-z", "--", *pathspecs]).decode().split("\0")
@@ -155,9 +166,10 @@ for part in ("dependencies", "build"):
                  if not (row.get("cached") and rows.get(name, {}).get("status") == "built" and not rows[name].get("cached"))}
     rows.update(by_module)
     message_files.update({name: directory / f"{name}.messages" for name in by_module})
-with (out / "status.jsonl").open("w") as status:
-    for row in rows.values():
-        print(json.dumps(row), file=status)
+# status.jsonl is what is compared with stock.
+with (out / "status.jsonl").open("w") as status, (out / "plugins.jsonl").open("w") as others:
+    for name, row in rows.items():
+        print(json.dumps(row), file=others if name in plugins else status)
 planned = set(graph)
 coverage = dict(
     scope=scope,
@@ -172,7 +184,7 @@ coverage = dict(
     duplicate_targets=len(plan["targets"]) - len(resolved),
     empty_targets=sorted(target["target"] for target in plan["targets"] if not target["modules"]),
     missing_imports=sorted(missing),
-    extra_plan_modules=sorted(planned - closure),
+    extra_plan_modules=sorted(planned - closure - plugins),
     planned=len(planned),
     duplicate_plan_rows=len(plan["modules"]) - len(planned),
     recorded=len(rows),

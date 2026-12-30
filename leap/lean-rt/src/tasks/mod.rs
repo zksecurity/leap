@@ -407,6 +407,18 @@ fn complete<H: Host>(rt: &mut Rt<H>, t: Ref<'_>, v: Obj) -> R<()> {
         TaskLocalPublish::Published => {
             if lasting { t.task_mark_result_converted(); }
         }
+        TaskLocalPublish::Escaped(v) => {
+            let v = stored(rt, t, v)?;
+            t.task_mark_result_converted();
+            match t.task_try_publish_escaped(v) {
+                TaskLocalPublish::Published => {}
+                TaskLocalPublish::Observed(v) => {
+                    v.mark_mt();
+                    if t.task_publish(v) { notify_shared_completion(); }
+                }
+                TaskLocalPublish::Escaped(_) | TaskLocalPublish::AlreadyResolved => panic!("a task resolves once"),
+            }
+        }
         TaskLocalPublish::Observed(v) => {
             let v = stored(rt, t, v)?;
             v.mark_mt();
@@ -1074,6 +1086,22 @@ pub fn resolve<H: Host>(rt: &mut Rt<H>, p: Ref<'_, Promise>, v: Obj) -> R<()> {
     match task.task_try_publish_local(r) {
         TaskLocalPublish::Published => {
             if lasting { task.task_mark_result_converted(); }
+        }
+        TaskLocalPublish::Escaped(r) => {
+            let result = stored(rt, task, r)?;
+            task.task_mark_result_converted();
+            match task.task_try_publish_escaped(result) {
+                TaskLocalPublish::Published => {}
+                TaskLocalPublish::Observed(result) => {
+                    result.mark_mt();
+                    let Some(observed) = task.task_try_publish(result) else {
+                        return Ok(());
+                    };
+                    if observed { notify_shared_completion(); }
+                }
+                TaskLocalPublish::AlreadyResolved => return Ok(()),
+                TaskLocalPublish::Escaped(_) => unreachable!(),
+            }
         }
         TaskLocalPublish::Observed(r) => {
             let result = stored(rt, task, r)?;

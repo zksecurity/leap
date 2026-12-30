@@ -269,10 +269,10 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
     exact .kCtor (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) h3 h4 h5 h6 h7 h8
       (ih3 ps sc u p trivial) (ih4 ps sc u p trivial)
       (fun hd => ih5 hd ps sc u p trivial) (fun hd => ih6 hd ps sc u p trivial)
-  | structEta h1 h2 hv _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ _ ihW ihE ihS ihF =>
+  | structEta h1 h2 hv _ _ h6 h7 h9 h10 h11 h12 h13 _ _ _ ihW ihE ihS ihF =>
     intro ps sc u p _
     exact .structEta h1 h2 (by simpa [Ctx.rescope] using hv) (ihW ps sc u p trivial)
-      (ihE ps sc u p trivial) h6 h7 h8 h9 h10 h11 h12 h13 (ihS ps sc u p trivial) (ihF ps sc u p trivial)
+      (ihE ps sc u p trivial) h6 h7 h9 h10 h11 h12 h13 (ihS ps sc u p trivial) (ihF ps sc u p trivial)
   | etaNotProp _ ih => intro ps sc u p _; exact .etaNotProp (ih ps sc u p trivial)
   | etaProofOnly _ _ ih1 ih2 => intro ps sc u p _; exact .etaProofOnly (ih1 ps sc u p trivial) (ih2 ps sc u p trivial)
   | etaFieldsDone => intro _ _ _ _ _; exact .etaFieldsDone

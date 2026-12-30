@@ -185,6 +185,7 @@ impl<T: Copy> MapAllocation<T> {
     }
 
     fn try_reserve(cap: usize) -> io::Result<Arc<Self>> {
+        assert!(align_of::<T>() <= page_size(), "mapped elements must fit the OS page alignment");
         let bytes = cap.checked_mul(size_of::<T>()).expect("mapped array size");
         #[cfg(target_os = "linux")]
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
@@ -238,24 +239,21 @@ impl<T: Copy> MapAllocation<T> {
 
     /// Return whole pages in `[min_byte, end_byte)` of this private mapping to the OS; returns the OS page size.
     fn release_pages(&self, min_byte: usize, end_byte: usize) -> usize {
-        // SAFETY: `sysconf` queries the OS page size; `madvise` operates on whole pages of this private mapping
-        // strictly beyond the live prefix (`T: Copy`, no drop glue).
-        unsafe {
-            let page = libc::sysconf(libc::_SC_PAGESIZE);
-            assert!(page > 0, "the OS page size");
-            let page = page as usize;
-            let begin = min_byte.div_ceil(page) * page;
-            let end = end_byte.div_ceil(page) * page;
-            if begin < end {
-                #[cfg(target_os = "macos")]
-                let advice = libc::MADV_FREE_REUSABLE;
-                #[cfg(not(target_os = "macos"))]
-                let advice = libc::MADV_DONTNEED;
-                let result = libc::madvise((self.ptr as *mut u8).add(begin).cast(), end - begin, advice);
-                assert_eq!(result, 0, "release unused term pages: {}", io::Error::last_os_error());
-            }
-            page
+        let page = page_size();
+        let begin = min_byte.div_ceil(page) * page;
+        let end = end_byte / page * page;
+        if begin < end {
+            assert!(end <= self.bytes, "release beyond mapped array");
+            #[cfg(target_os = "macos")]
+            let advice = libc::MADV_FREE_REUSABLE;
+            #[cfg(not(target_os = "macos"))]
+            let advice = libc::MADV_DONTNEED;
+            // SAFETY: only whole pages within the unused range are released. A partial page at either
+            // end may also contain live elements of the local prefix or the adjacent persistent segment.
+            let result = unsafe { libc::madvise((self.ptr as *mut u8).add(begin).cast(), end - begin, advice) };
+            assert_eq!(result, 0, "release unused term pages: {}", io::Error::last_os_error());
         }
+        page
     }
 }
 
@@ -838,6 +836,34 @@ mod tests {
         assert!(!reads_ahead_with(None));
         assert!(!reads_ahead_with(Some((4 << 30) - 1)));
         assert!(reads_ahead_with(Some(4 << 30)));
+    }
+
+    #[test]
+    #[should_panic(expected = "mapped elements must fit the OS page alignment")]
+    fn mapped_elements_cannot_require_more_alignment_than_a_page() {
+        #[repr(align(131072))]
+        #[derive(Clone, Copy)]
+        struct OverAligned { _byte: u8 }
+        let _ = MapVec::<OverAligned, 1>::default();
+    }
+
+    #[test]
+    #[should_panic(expected = "release beyond mapped array")]
+    fn release_pages_checks_the_reservation_size() {
+        let page = page_size();
+        let mapping = MapAllocation::<u8>::reserve(page - 1);
+        mapping.release_pages(0, page);
+    }
+
+    #[test]
+    fn reclaiming_an_unaligned_slab_keeps_the_adjacent_persistent_segment() {
+        const LOCAL_CAP: usize = (2 << 20) + 1;
+        let mut slab = Slab::<u8, LOCAL_CAP>::new(1);
+        for _ in 0..LOCAL_CAP { slab.push(1); }
+        slab.persist(42);
+        slab.truncate(0);
+        slab.release_unused();
+        assert_eq!(slab.persisted(), &[42]);
     }
 
     #[test]

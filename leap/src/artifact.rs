@@ -880,9 +880,29 @@ impl Artifact {
             if flags > 1 { return Err(format!("import flags {flags}")); }
             Ok(Import { module: r.str()?, hash, stand_in: flags != 0 })
         }).collect::<Result<Manifest, String>>()?;
-        let directory_at = self.directory.header_len - 8 - 56 * self.directory.entries.len();
-        if r.at != directory_at { return Err(format!("{}: its manifest ends at {}, not at the directory, {directory_at}", self.path.display(), r.at)); }
+        self.manifest_ends(r.at)?;
         Ok(manifest)
+    }
+
+    /// The manifest, read up to `at`, has to end where the directory begins.
+    fn manifest_ends(&self, at: usize) -> Result<(), String> {
+        let directory_at = self.directory.header_len - 8 - 56 * self.directory.entries.len();
+        if at == directory_at { return Ok(()); }
+        Err(format!("{}: its manifest ends at {at}, not at the directory, {directory_at}", self.path.display()))
+    }
+
+    /// Whether the manifest names a stand-in, without allocating the imports' names.
+    pub fn imports_a_stand_in(&self) -> Result<bool, String> {
+        let mut r = R { b: &self.map[..self.directory.header_len], at: self.directory.manifest_at };
+        let n = r.u32()?;
+        let mut any = false;
+        for _ in 0..n {
+            r.hash()?;
+            any |= match r.u32()? { 0 => false, 1 => true, flags => return Err(format!("import flags {flags}")) };
+            r.str_slice()?;
+        }
+        self.manifest_ends(r.at)?;
+        Ok(any)
     }
 
     /// Whether the artifact's manifest equals `expected` (in order), without allocating strings or a `Vec<Import>`.
@@ -906,10 +926,7 @@ impl Artifact {
                 }
             }
         }
-        let directory_at = self.directory.header_len - 8 - 56 * self.directory.entries.len();
-        if r.at != directory_at {
-            return Err(format!("{}: its manifest ends at {}, not at the directory, {directory_at}", self.path.display(), r.at));
-        }
+        self.manifest_ends(r.at)?;
         Ok(matched && expected.next().is_none())
     }
 
@@ -1025,7 +1042,7 @@ impl Artifact {
     /// The mapping and the range of `section` in it, the file closed: for a reader that keeps more sections mapped than
     /// it may hold files open.
     pub fn into_section(self, section: Section) -> Result<(memmap2::Mmap, std::ops::Range<usize>), String> {
-        let e = self.entry(section)?;
+        let e = self.readable_entry(section)?;
         let range = e.offset..e.offset + e.len;
         Ok((self.map, range))
     }
@@ -1190,6 +1207,16 @@ mod tests {
         a.verify().unwrap();
         assert_eq!(a.header, header());
         assert_eq!(a.manifest().unwrap(), manifest());
+        assert!(a.imports_a_stand_in().unwrap());
+        // A manifest that counts one import less, without the stand-in after it: none of its readers takes it.
+        let (whole, at) = (path(&dir, &hash), a.directory().manifest_at);
+        let mut bytes = std::fs::read(&whole).unwrap();
+        assert_eq!(bytes[at..at + 4], 2u32.to_le_bytes());
+        bytes[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
+        let short = dir.join("short.oleap");
+        std::fs::write(&short, bytes).unwrap();
+        let shortened = Artifact::map(&short, &hash).unwrap();
+        assert!(shortened.imports_a_stand_in().is_err() && shortened.manifest().is_err() && shortened.manifest_matches([].into_iter()).is_err());
         let expected = manifest();
         assert!(a.manifest_matches(expected.iter().map(|i| (i.module.as_str(), i.hash, i.stand_in))).unwrap());
         assert!(!a.manifest_matches(expected[..1].iter().map(|i| (i.module.as_str(), i.hash, i.stand_in))).unwrap());

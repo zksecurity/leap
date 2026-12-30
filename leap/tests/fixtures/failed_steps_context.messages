@@ -1,0 +1,222 @@
+68:2-68:17: info: failed to synthesize
+  Missing (Fin a)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+68:2-68:17: info: failed to synthesize
+  Missing (Fin a)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+71:2-71:19: info: failed to synthesize
+  Missing (Fin a)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+71:2-71:19: info: failed to synthesize
+  Missing (Fin a)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+71:2-71:19: info: failed to synthesize
+  Missing (Fin a)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+71:2-71:19: info: failed to synthesize
+  Missing (Fin a)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+73:2-73:17: info: failed to synthesize
+  Missing (Fin a)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+73:2-73:17: info: failed to synthesize
+  Missing (Fin a)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+74:2-74:20: info: failed to synthesize
+  Missing (Fin ?size)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+74:2-74:20: info: open: size ?size, element ?element, goal a b : Nat
+h : a = b
+two : [a, b].length = [a, b].length
+three : [a, b, a].length = [a, b, a].length
+four : [a, b, a, b].length = [a, b, a, b].length
+⊢ a = b
+74:2-74:20: info: failed to synthesize
+  Missing (Fin 3)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+74:2-74:20: info: assigned: size 3, element ?element, goal a b : Nat
+h : a = b
+two : [a, b].length = [a, b].length
+three : [a, b, a].length = [a, b, a].length
+four : [a, b, a, b].length = [a, b, a, b].length
+⊢ a = b
+74:2-74:20: info: failed to synthesize
+  Missing (Fin 3)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+74:2-74:20: info: goal renamed: size 3, element ?element, goal case renamed
+a b : Nat
+h : a = b
+two : [a, b].length = [a, b].length
+three : [a, b, a].length = [a, b, a].length
+four : [a, b, a, b].length = [a, b, a, b].length
+⊢ a = b
+74:2-74:20: info: failed to synthesize
+  Missing (Fin ?size)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+74:2-74:20: info: restored: size ?size, element ?element, goal a b : Nat
+h : a = b
+two : [a, b].length = [a, b].length
+three : [a, b, a].length = [a, b, a].length
+four : [a, b, a, b].length = [a, b, a, b].length
+⊢ a = b
+74:2-74:20: info: failed to synthesize
+  Missing (Fin b)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+74:2-74:20: info: assigned again: size b, element ?element, goal a b : Nat
+h : a = b
+two : [a, b].length = [a, b].length
+three : [a, b, a].length = [a, b, a].length
+four : [a, b, a, b].length = [a, b, a, b].length
+⊢ a = b
+79:4-79:22: info: failed to synthesize
+  Missing (Fin ?size)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+79:4-79:22: info: open: size ?size, element ?element, goal case left
+a b : Nat
+h : a = b
+⊢ a = b
+79:4-79:22: info: failed to synthesize
+  Missing (Fin 3)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+79:4-79:22: info: assigned: size 3, element ?element, goal case left
+a b : Nat
+h : a = b
+⊢ a = b
+79:4-79:22: info: failed to synthesize
+  Missing (Fin 3)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+79:4-79:22: info: goal renamed: size 3, element ?element, goal case renamed
+a b : Nat
+h : a = b
+⊢ a = b
+79:4-79:22: info: failed to synthesize
+  Missing (Fin ?size)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+79:4-79:22: info: restored: size ?size, element ?element, goal case left
+a b : Nat
+h : a = b
+⊢ a = b
+79:4-79:22: info: failed to synthesize
+  Missing (Fin b)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+79:4-79:22: info: assigned again: size b, element ?element, goal case left
+a b : Nat
+h : a = b
+⊢ a = b
+81:4-81:19: info: failed to synthesize
+  Missing (Fin a)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+81:4-81:19: info: failed to synthesize
+  Missing (Fin a)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+83:4-83:19: info: failed to synthesize
+  Missing (Fin a)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+83:4-83:19: info: failed to synthesize
+  Missing (Fin a)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+84:4-84:16: info: failed to synthesize
+  Missing (Fin a)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+84:4-84:16: info: failed to synthesize
+  Missing (Fin inner)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+84:4-84:16: info: failed to synthesize
+  Missing (Fin a)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+85:4-85:22: info: failed to synthesize
+  Missing (Fin ?size)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+85:4-85:22: info: open: size ?size, element ?element, goal case right
+a b : Nat
+h : a = b
+c : b = a
+⊢ b = a
+85:4-85:22: info: failed to synthesize
+  Missing (Fin 3)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+85:4-85:22: info: assigned: size 3, element ?element, goal case right
+a b : Nat
+h : a = b
+c : b = a
+⊢ b = a
+85:4-85:22: info: failed to synthesize
+  Missing (Fin 3)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+85:4-85:22: info: goal renamed: size 3, element ?element, goal case renamed
+a b : Nat
+h : a = b
+c : b = a
+⊢ b = a
+85:4-85:22: info: failed to synthesize
+  Missing (Fin ?size)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+85:4-85:22: info: restored: size ?size, element ?element, goal case right
+a b : Nat
+h : a = b
+c : b = a
+⊢ b = a
+85:4-85:22: info: failed to synthesize
+  Missing (Fin b)
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+85:4-85:22: info: assigned again: size b, element ?element, goal case right
+a b : Nat
+h : a = b
+c : b = a
+⊢ b = a
+93:10-93:18: error: Type mismatch
+  hp
+has type
+  p
+but is expected to have type
+  q
+99:9-99:21: error: Tactic `rewrite` failed: Did not find an occurrence of the pattern
+  ?n + ?m
+in the target expression
+  0 = 1
+
+f : Nat → Nat
+h : ∀ (x : Nat), f x = 0
+⊢ 0 = 1
+104:63-104:90: error: Type mismatch
+  ih
+has type
+  xs.length = 0
+but is expected to have type
+  (x :: xs).length = 0
+108:63-108:68: error: don't know how to synthesize placeholder
+context:
+case rest
+a b c : Nat
+h : a < b
+⊢ b ≤ c

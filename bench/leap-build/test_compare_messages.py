@@ -145,6 +145,23 @@ class CompareMessagesTest(unittest.TestCase):
                                           inputs_text=inputs_text)
             self.assertFalse(results['Proof.Audit.Axioms']['messagesCompatible'])
 
+    def test_a_module_that_only_plugins_need_is_not_compared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / '.lake/leap/build'
+            state.mkdir(parents=True)
+            for module in ('Lib.A', 'Plugin'):
+                with (state / 'status.jsonl').open('a') as rows:
+                    rows.write(json.dumps({'module': module, 'status': 'built'}) + '\n')
+                (state / f'{module}.messages').write_text('')
+            (root / 'stock.jsonl').write_text(json.dumps({'module': 'Lib.A', 'messages': []}) + '\n')
+            for plugins, compared in ((None, {'Lib.A': True, 'Plugin': False}), ('Plugin', {'Lib.A': True})):
+                if plugins:
+                    (root / 'plugins.jsonl').write_text(json.dumps({'module': plugins, 'status': 'built'}) + '\n')
+                compare_messages.compare(root / 'stock.jsonl', root, root / 'out.jsonl')
+                rows = map(json.loads, (root / 'out.jsonl').read_text().splitlines())
+                self.assertEqual({r['module']: r['messagesCompatible'] for r in rows}, compared)
+
 
 if __name__ == '__main__':
     unittest.main()

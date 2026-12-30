@@ -34,6 +34,9 @@ pub struct Plan {
     /// no `irArts` job for them unless a module it builds imports them.
     #[serde(default)]
     pub elab_only_targets: Vec<String>,
+    /// What the planned modules' libraries need built before them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<Needs>,
     /// Resolved native library mappings for this build invocation, embedded directly into a per-invocation plan file
     /// so child builds never race on a shared `natives.json` and `--olean-only` builds never panic when natives are
     /// absent or stale.
@@ -268,6 +271,17 @@ pub struct Target {
     pub exe: Option<Exe>,
 }
 
+/// The Lean code of the workspace that a library, or an executable, needs built before its first module (`needs`,
+/// `extraDepTargets`, its package's).
+#[derive(Deserialize, Serialize, Clone)]
+pub struct Needs {
+    /// The modules of the plan that wait for it: the library's, or the executable's root.
+    pub waiting: Vec<String>,
+    /// The needed libraries and executables as `leap build` takes them, those of a group in one build. A plan has one module of a
+    /// name, so executables with roots of the same name are in different groups.
+    pub builds: Vec<Vec<String>>,
+}
+
 /// Native C-compilation specification of a workspace module (matching Lake's `Module.recBuildLeanCToOExport`
 /// and `LakeOptions.executable` checks).
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -312,6 +326,12 @@ pub struct Module {
     pub module: bool,
     /// Its header's imports (Lean's `HeaderSyntax.imports`), the toolchain's included.
     pub imports: Vec<Import>,
+    /// Whether `imports` are another's than its file's header's: a setup file's (`lean --setup`).
+    #[serde(default, rename = "givenImports", skip_serializing_if = "is_false")]
+    pub given_imports: bool,
+    /// Whether a setup file makes it a module of the module system, whatever its file's header says.
+    #[serde(default, rename = "givenModule", skip_serializing_if = "is_false")]
+    pub given_module: bool,
     /// The modules of its library's plugins ([`PluginMeta::module`]), whose initializers run before its imports' do. The module does not
     /// import them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -389,8 +409,8 @@ impl Module {
     }
 }
 
-const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0011";
-const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0011";
+const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0012";
+const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0012";
 
 /// Extra metadata carried alongside a per-invocation run plan (`RUN_PLAN_BIN_MAGIC`) so trimmed workspace run plans
 /// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
@@ -438,6 +458,7 @@ pub(crate) struct PlanBin {
     custom_targets: Vec<CustomTarget>,
     #[serde(default)]
     elab_only_targets: Vec<String>,
+    needs: Vec<Needs>,
     native_files: Option<Vec<NativeFileBin>>,
     root_lean_options: Option<String>,
     root_lean_args: Vec<String>,
@@ -470,6 +491,8 @@ struct ModuleBin {
     cli_defines: Vec<(String, String)>,
     raw_lean: bool,
     by_src_owner: bool,
+    given_imports: bool,
+    given_module: bool,
     native: Option<NativeCompileSpec>,
 }
 
@@ -501,6 +524,8 @@ impl PlanBin {
                     cli_defines: m.cli_defines.clone(),
                     raw_lean: m.raw_lean,
                     by_src_owner: m.by_src_owner,
+                    given_imports: m.given_imports,
+                    given_module: m.given_module,
                     native: m.native.clone(),
                 })
                 .collect(),
@@ -523,6 +548,7 @@ impl PlanBin {
             olean_only: plan.olean_only,
             custom_targets: plan.custom_targets.clone(),
             elab_only_targets: plan.elab_only_targets.clone(),
+            needs: plan.needs.clone(),
             native_files: plan.native_files.as_ref().map(|rows| {
                 rows.iter()
                     .map(|r| NativeFileBin {
@@ -572,6 +598,8 @@ impl PlanBin {
                 cli_defines: m.cli_defines,
                 raw_lean: m.raw_lean,
                 by_src_owner: m.by_src_owner,
+                given_imports: m.given_imports,
+                given_module: m.given_module,
                 native: m.native,
             });
         }
@@ -599,6 +627,7 @@ impl PlanBin {
             olean_only: self.olean_only,
             custom_targets: self.custom_targets,
             elab_only_targets: self.elab_only_targets,
+            needs: self.needs,
             native_files: self.native_files.map(|rows| {
                 rows.into_iter()
                     .map(|r| NativeFile {
@@ -1844,6 +1873,8 @@ pub struct WorkspaceMeta {
     #[serde(default)]
     pub custom_targets: Vec<CustomTarget>,
     #[serde(default)]
+    pub needs: Vec<NeedsMeta>,
+    #[serde(default)]
     pub elab_only_targets: Vec<String>,
     #[serde(default)]
     pub root_lean_options: Option<Box<RawValue>>,
@@ -1876,6 +1907,8 @@ pub struct WorkspaceCatalog {
     pub libs: Vec<LibMeta>,
     pub exes: Vec<ExeMeta>,
     pub packages: Vec<PkgMeta>,
+    #[serde(default)]
+    pub needs: Vec<NeedsMeta>,
     pub env: Vec<(String, Option<String>)>,
     #[serde(default)]
     pub root_lean_options: Option<Box<RawValue>>,
@@ -1899,6 +1932,7 @@ impl WorkspaceMeta {
             libs: self.libs.clone(),
             exes: self.exes.clone(),
             packages: self.packages.clone(),
+            needs: self.needs.clone(),
             env: self.env.clone(),
             root_lean_options: self.root_lean_options.clone(),
             root_lean_args: self.root_lean_args.clone(),
@@ -1971,6 +2005,16 @@ pub struct SeedModuleMeta {
     /// something besides its modules ([`NativeKey::inputs`]).
     pub exe_inputs: bool,
     pub native: Option<NativeCompileSpec>,
+}
+
+/// The Lean code of the workspace that a library needs first (`needs`, `extraDepTargets`, its package's), or an executable, as the
+/// library that its root is of.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct NeedsMeta {
+    pub package: String,
+    pub library: String,
+    /// The needed libraries and executables as `leap build` takes them, an executable with its root module.
+    pub targets: Vec<(String, Option<String>)>,
 }
 
 /// A plugin of a library.
@@ -2928,6 +2972,8 @@ fn resolve_from_meta_with_kept(
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner,
+            given_imports: false,
+            given_module: false,
             native,
         });
         Ok(())
@@ -2953,6 +2999,37 @@ fn resolve_from_meta_with_kept(
             row_natives.drain(prev_len..);
         }
     }
+
+    // What the planned modules' libraries need first.
+    let needs: FxHashMap<(&str, &str), &NeedsMeta> = meta.needs.iter().map(|n| ((n.package.as_str(), n.library.as_str()), n)).collect();
+    let mut waiting: Vec<(&NeedsMeta, Vec<String>)> = Vec::new();
+    for row in rows.iter().filter(|_| !needs.is_empty()) {
+        let owner = match seed_idx.get(row.name.as_str()) {
+            Some(&i) => (meta.seed_modules[i].pkg_base_name.as_str(), meta.seed_modules[i].lib_name.as_str()),
+            None => {
+                let i = find_ws_lib(&row.name).expect("a planned module's library");
+                (meta.libs[i].pkg_base_name.as_str(), meta.libs[i].name.as_str())
+            }
+        };
+        let Some(&n) = needs.get(&owner) else { continue };
+        match waiting.iter_mut().find(|(m, _)| std::ptr::eq(*m, n)) {
+            Some((_, waiting)) => waiting.push(row.name.clone()),
+            None => waiting.push((n, vec![row.name.clone()])),
+        }
+    }
+    let planned_needs = waiting.into_iter().map(|(n, waiting)| {
+        let mut builds: Vec<(Vec<String>, Vec<&str>)> = Vec::new();
+        for (target, root) in &n.targets {
+            let root = root.as_deref();
+            let i = builds.iter().position(|(_, roots)| root.is_none_or(|root| !roots.contains(&root))).unwrap_or_else(|| {
+                builds.push(Default::default());
+                builds.len() - 1
+            });
+            builds[i].0.push(target.clone());
+            builds[i].1.extend(root);
+        }
+        Needs { waiting, builds: builds.into_iter().map(|(targets, _)| targets).collect() }
+    }).collect();
 
     // Group planned modules whose library has native inputs (`hasNatives`).
     let standalone_by_pkg: FxHashMap<&str, StandaloneNativePkg> = meta
@@ -2989,6 +3066,7 @@ fn resolve_from_meta_with_kept(
         olean_only: false,
         custom_targets: meta.custom_targets,
         elab_only_targets: meta.elab_only_targets,
+        needs: planned_needs,
         native_files: None,
         root_lean_options: meta.root_lean_options.filter(|o| o.get() != "[]"),
         root_lean_args: meta.root_lean_args,
@@ -3555,6 +3633,7 @@ pub fn resolve_targets_from_catalog(
         libs: catalog.libs.clone(),
         exes: catalog.exes.clone(),
         packages: catalog.packages.clone(),
+        needs: catalog.needs.clone(),
         env: catalog.env.clone(),
         custom_targets: Vec::new(),
         root_lean_options: catalog.root_lean_options.clone(),
@@ -3931,7 +4010,7 @@ mod tests {
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -3959,6 +4038,7 @@ mod tests {
             olean_only: true,
             custom_targets: Vec::new(),
             elab_only_targets: Vec::new(),
+            needs: Vec::new(),
             native_files: None,
             root_lean_options: None,
             root_lean_args: Vec::new(),
@@ -4087,7 +4167,7 @@ mod tests {
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -4123,6 +4203,7 @@ mod tests {
             ],
             custom_targets: Vec::new(),
             elab_only_targets: Vec::new(),
+            needs: Vec::new(),
             leap_only: false,
             olean_only: false,
             native_files: None,
@@ -4186,6 +4267,7 @@ mod tests {
             natives: vec![Natives { package: "r".into(), library: "N0".into(), modules: vec!["N0".into()], standalone: None }],
             custom_targets: Vec::new(),
             elab_only_targets: Vec::new(),
+            needs: Vec::new(),
             leap_only: false,
             olean_only: false,
             native_files: None,
@@ -4284,7 +4366,7 @@ mod tests {
                     untraced_olean: false,
                     cli_defines: Vec::new(),
                     raw_lean: false,
-                    by_src_owner: false,
+                    by_src_owner: false, given_imports: false, given_module: false,
                     plugins: Vec::new(),
                     native: None,
                 },
@@ -4306,7 +4388,7 @@ mod tests {
                     untraced_olean: false,
                     cli_defines: Vec::new(),
                     raw_lean: false,
-                    by_src_owner: false,
+                    by_src_owner: false, given_imports: false, given_module: false,
                     plugins: Vec::new(),
                     native: None,
                 },
@@ -4328,7 +4410,7 @@ mod tests {
                     untraced_olean: false,
                     cli_defines: Vec::new(),
                     raw_lean: false,
-                    by_src_owner: false,
+                    by_src_owner: false, given_imports: false, given_module: false,
                     plugins: Vec::new(),
                     native: None,
                 },
@@ -4339,6 +4421,7 @@ mod tests {
             olean_only: false,
             custom_targets: Vec::new(),
             elab_only_targets: Vec::new(),
+            needs: Vec::new(),
             native_files: None,
             root_lean_options: Some(RawValue::from_string(
                 r#"[{"name":"pp.proofs","value":true,"frontend":true}]"#.into(),
@@ -5389,6 +5472,7 @@ mod tests {
             olean_only: false,
             custom_targets: Vec::new(),
             elab_only_targets: Vec::new(),
+            needs: Vec::new(),
             native_files: None,
             root_lean_options: None,
             root_lean_args: Vec::new(),
@@ -5414,7 +5498,7 @@ mod tests {
         let plan = |package: &str, package_of: rustc_hash::FxHashMap<String, Option<String>>| super::Plan {
             package_of,
             root: Some("app".into()), targets: Vec::new(), modules: vec![module(package)], env: Vec::new(), natives: Vec::new(), leap_only: false, olean_only: false,
-            custom_targets: Vec::new(), elab_only_targets: Vec::new(), native_files: None, root_lean_options: None, root_lean_args: Vec::new(),
+            custom_targets: Vec::new(), elab_only_targets: Vec::new(), needs: Vec::new(), native_files: None, root_lean_options: None, root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(), root_server_options: None, git_checkouts: Vec::new(), lean_version: lean_rt::patches::base().version.to_owned(),
             workspace: super::WorkspaceLayout::default(), source_hash: None,
         };
@@ -5452,7 +5536,7 @@ mod tests {
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -5474,7 +5558,7 @@ mod tests {
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -5503,6 +5587,7 @@ mod tests {
             olean_only: false,
             custom_targets: Vec::new(),
             elab_only_targets: Vec::new(),
+            needs: Vec::new(),
             native_files: Some(vec![native_row]),
             root_lean_options: None,
             root_lean_args: Vec::new(),
@@ -5618,6 +5703,7 @@ mod tests {
             olean_only: false,
             custom_targets: Vec::new(),
             elab_only_targets: Vec::new(),
+            needs: Vec::new(),
             native_files: None,
             root_lean_options: None,
             root_lean_args: Vec::new(),

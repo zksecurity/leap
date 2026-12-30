@@ -918,6 +918,11 @@ thread_local! {
         std::cell::RefCell::new(RawHeaderGrammar::new());
 }
 
+/// Whether a parsed header without errors is a module's of the module system, and its imports, as a plan has them.
+pub(crate) fn header_of(names: &mut Names, stx: &Stx) -> Result<(bool, Vec<crate::build::plan::Import>), Vec<(usize, Option<usize>, String)>> {
+    finish_raw_header(names, stx, Vec::new())
+}
+
 /// Extract `(is_module, imports)` or diagnostics from a parsed `Lean.Parser.Module.header` tree
 /// (`Lean/Parser/Module.lean:67–115`, `Lean/Elab/Import.lean:29–42,162`).
 fn finish_raw_header(

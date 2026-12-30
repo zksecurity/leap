@@ -160,7 +160,7 @@ impl Captures {
 pub(super) fn freeze<C: Core>(rt: &mut Rt<MetaHost<C>>) {
     let captures = std::mem::take(&mut rt.elab().pending_diagnostics);
     for msg in captures.0.into_iter().filter_map(|m| m.upgrade()).map(StructuredMessage) {
-        if let Err(Trap(error)) = msg.materialize(rt, &mut state::TraceProjection::default()) {
+        if let Err(Trap(error)) = msg.materialize(rt) {
             *msg.0.borrow_mut() = Diagnostic::Invalid(error);
         }
     }
@@ -336,7 +336,7 @@ impl StructuredMessage {
         })
     }
 
-    fn materialize<C: Core>(&self, rt: &mut Rt<MetaHost<C>>, projection: &mut state::TraceProjection) -> RuntimeResult<()> {
+    fn materialize<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<()> {
         let live_thrown = match &*self.0.borrow() {
             Diagnostic::LiveThrown(data, environment) => Some((data.clone(), environment.clone())),
             _ => None,
@@ -367,7 +367,7 @@ impl StructuredMessage {
         let recursive_locals = std::mem::replace(&mut rt.elab().aux_rec_decls, deferred.recursive_locals.clone());
         let context = (|| {
             Ok::<_, Trap>((
-                projection.capture(rt, ctx.variables)?,
+                state::diagnostic_context(rt, ctx.variables)?,
                 state::lean_insts(rt, ctx.local)?,
                 state::lean_lctx(rt, ctx.local)?,
             ))
@@ -402,17 +402,11 @@ impl StructuredMessage {
     }
 
     pub(super) fn data<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<Obj<lean::MessageData>> {
-        self.in_projection(rt, &mut state::TraceProjection::default())
-    }
-
-    pub(super) fn in_projection<C: Core>(
-        &self, rt: &mut Rt<MetaHost<C>>, projection: &mut state::TraceProjection,
-    ) -> RuntimeResult<Obj<lean::MessageData>> {
         if self.needs_reader() {
             let reference = rt.elab().get_ref().clone();
             self.bind(rt, &reference)?;
         }
-        self.materialize(rt, projection)?;
+        self.materialize(rt)?;
         let pending = match &*self.0.borrow() {
             Diagnostic::Native(..) | Diagnostic::Deferred(_) | Diagnostic::LiveThrown(..) => unreachable!("materialized diagnostic"),
             Diagnostic::Ready(data) | Diagnostic::Thrown(data, _) => return Ok(data.clone()),

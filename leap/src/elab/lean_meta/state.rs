@@ -164,6 +164,10 @@ pub struct Version<P> {
     /// An open variable may already have a native assignment at `point`. The trail
     /// after the point alone cannot tell the next write-back which ones to publish.
     scan_open: bool,
+    /// Cached emptiness of `obj` (set when indexed in `Sync`): `maps_empty` is true when all five
+    /// persistent hash maps of `obj` are empty; `is_empty` additionally requires both counters to be 0.
+    maps_empty: bool,
+    is_empty: bool,
 }
 
 impl<P: Clone> Version<P> {
@@ -187,7 +191,8 @@ impl<P: Clone> Version<P> {
     fn retained(&self) -> Self {
         Version { obj: self.obj.clone(), point: self.point.clone(), seq: self.seq, mvars: self.mvars, open: self.open.clone(),
             lmvars: self.lmvars.clone(), lopen: self.lopen.clone(), depth: self.depth,
-            declared: self.declared.clone(), renamed: self.renamed.clone(), clamped: self.clamped, scan_open: self.scan_open }
+            declared: self.declared.clone(), renamed: self.renamed.clone(), clamped: self.clamped, scan_open: self.scan_open,
+            maps_empty: self.maps_empty, is_empty: self.is_empty }
     }
 
     /// Give a clamped version a fresh `MetavarContext` identity before it escapes its callback.
@@ -422,6 +427,7 @@ pub struct Sync<C: Core> {
     base_watermark: u64,
     /// Floors owned by active in-frame native-to-Lean calls, innermost last.
     floors: Vec<CallFloor>,
+    diagnostics: DiagnosticContexts,
 }
 
 /// A cached projection of a version's universe maps. Reuse requires the exact
@@ -777,6 +783,7 @@ impl<C: Core> Sync<C> {
             base_floor: 0,
             base_watermark: 0,
             floors: Vec::new(),
+            diagnostics: Default::default(),
         }
     }
 
@@ -808,7 +815,8 @@ impl<C: Core> Sync<C> {
         let fork = |v: &Version<C::Point>| {
             let obj = if v.clamped { v.obj.as_ref().map(|o| o.borrow().copy_ctor()) } else { v.obj.clone() };
             Version { obj, point: v.point.clone(), seq: v.seq, mvars: v.mvars, open: v.open.clone(), lmvars: v.lmvars.clone(),
-                lopen: v.lopen.clone(), depth: v.depth, declared: v.declared.clone(), renamed: v.renamed.clone(), clamped: false, scan_open: v.scan_open }
+                lopen: v.lopen.clone(), depth: v.depth, declared: v.declared.clone(), renamed: v.renamed.clone(), clamped: false, scan_open: v.scan_open,
+                maps_empty: v.maps_empty, is_empty: v.is_empty }
         };
         s.versions = self.versions.iter().map(fork).collect();
         s.rebuild_version_index();
@@ -963,9 +971,17 @@ impl<C: Core> Sync<C> {
         }
     }
 
-    fn push_version(&mut self, v: Version<C::Point>) {
+    fn push_version(&mut self, mut v: Version<C::Point>) {
         let idx = self.versions.len();
-        let addr = v.obj.as_ref().map(|o| o.borrow().addr());
+        let addr = if let Some(o) = v.obj.as_ref() {
+            let b = o.borrow();
+            let (me, ie) = ctx_emptiness(b);
+            v.maps_empty = me;
+            v.is_empty = ie;
+            Some(b.addr())
+        } else {
+            None
+        };
         self.versions.push(v);
         if let Some(addr) = addr {
             self.index_version(idx, addr);
@@ -1056,7 +1072,7 @@ impl<C: Core> Sync<C> {
         self.push_version(version);
         if self.until_collection == 0 {
             self.collect_versions();
-            self.until_collection = self.versions.len().max(4096);
+            self.until_collection = (self.live_versions.len() + self.held.len() + self.compressed.len()).max(64);
         }
         self.until_collection -= 1;
     }
@@ -1166,6 +1182,7 @@ impl<C: Core> Sync<C> {
         self.active_ctx_alts = None;
         self.active_rc_alts = None;
         self.callbacks.entries.clear();
+        self.diagnostics = Default::default();
     }
 }
 
@@ -1994,56 +2011,133 @@ fn same_decl<C: Core>(
 }
 
 
-/// A diagnostic projects the native variables its terms reach. Sibling trace nodes often
-/// describe the same declarations, including their assignments at the point of the trace.
-/// Only one emission shares these projections, while the caller's indices and names are live.
+/// The Lean context of the last diagnostic, whose first variables the next one's context usually starts with: a tactic
+/// that tries steps fails in one state many times, and each failure adds only the variables of its own step. Both
+/// contexts have their variables in the order of their IDs, so one continued here is the one built from the start.
+///
+/// It belongs to the declaration's names and indices ([`Sync`]).
 #[derive(Default)]
-pub(super) struct TraceProjection(Option<RetainedProjection>);
-
-struct RetainedProjection {
+struct DiagnosticContexts {
     variables: crate::meta::projection::Metavariables,
-    counters: (usize, usize),
     recursive: Rc<Vec<(u32, crate::name::Name)>>,
-    context: Obj<lean::MetavarContext>,
+    /// The context, owned, of the first `kept` variables of `variables` (terms' and universes'), and the counters past
+    /// their indices. Its own depths and counters are the last diagnostic's.
+    context: Option<Obj<lean::MetavarContext>>,
+    kept: (usize, usize),
+    counters: (usize, usize),
+    /// What Lean calls the kept variables, with their indices.
+    names: (Vec<(Obj<lean::Name>, Option<usize>)>, Vec<(Obj<lean::Name>, Option<usize>)>),
+    /// The local contexts and instances of the kept declarations.
+    locals: FxHashMap<Ctx, (Obj<lean::LocalContext>, Obj<Array<lean::LocalInstance>>)>,
 }
 
-impl TraceProjection {
-    pub(super) fn capture<C: Core>(
-        &mut self, rt: &mut Rt<MetaHost<C>>, variables: crate::meta::projection::Metavariables,
-    ) -> R<Obj<lean::MetavarContext>> {
-        let counters = projection_counters(rt);
-        let recursive = &rt.elab().aux_rec_decls;
-        if let Some(old) = &self.0 && old.counters == counters
-            && Rc::ptr_eq(&old.recursive, recursive) && old.variables == variables
-        {
-            return Ok(old.context.clone());
+/// The context of the variables a diagnostic reaches (`variables`), as they were when it arose: its own copy, which
+/// outlives the declaration.
+pub(super) fn diagnostic_context<C: Core>(
+    rt: &mut Rt<MetaHost<C>>, variables: crate::meta::projection::Metavariables,
+) -> R<Obj<lean::MetavarContext>> {
+    let counters = projection_counters(rt);
+    let recursive = rt.elab().aux_rec_decls.clone();
+    let mut last = std::mem::take(&mut rt.host.sync.diagnostics);
+    let same = |a: usize, b: usize, eq: &dyn Fn(usize) -> bool| (0..a.min(b)).take_while(|&k| eq(k)).count();
+    let shared = if Rc::ptr_eq(&last.recursive, &recursive) {
+        (same(last.variables.exprs.len(), variables.exprs.len(), &|k| last.variables.exprs[k] == variables.exprs[k]),
+            same(last.variables.levels.len(), variables.levels.len(), &|k| last.variables.levels[k] == variables.levels[k]))
+    } else { (0, 0) };
+    if last.context.is_none() || last.kept.0 > shared.0 || last.kept.1 > shared.1 || !last.current(rt)? {
+        let empty = with_counters(rt.host.sync.f.empty_mctx(), 0, 0);
+        last = DiagnosticContexts { context: Some(super::env::retain_value(rt, empty.borrow())?), ..Default::default() };
+    }
+    // The variables this diagnostic and the last one have in common are kept, for the next one, or all of a first one.
+    let every = (variables.exprs.len(), variables.levels.len());
+    last.extend(rt, &variables, if shared == (0, 0) { every } else { shared })?;
+    let kept = last.context.clone().expect("the kept context");
+    let mut all = kept.clone();
+    let mut top = last.counters;
+    if last.kept != every {
+        all = extend_context(rt, all, &variables.exprs[last.kept.0..], &variables.levels[last.kept.1..], &mut top)?;
+    }
+    let all = with_depth(all, variables.depth, variables.level_assign_depth);
+    let mut all = with_counters(all, top.0.max(counters.0), top.1.max(counters.1));
+    if !all.borrow().same(kept.borrow()) {
+        all = super::env::retain_value(rt, all.borrow())?;
+        // The next diagnostic of the same variables shares this context.
+        if last.kept == every { last.context = Some(all.clone()); }
+    }
+    last.variables = variables;
+    last.recursive = recursive;
+    rt.host.sync.diagnostics = last;
+    Ok(all)
+}
+
+impl DiagnosticContexts {
+    /// Whether the kept variables and local contexts are still what Lean knows them as.
+    fn current<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> R<bool> {
+        for (k, (name, index)) in self.names.0.iter().enumerate() {
+            let i = self.variables.exprs[k].0;
+            if !mvar_name(&mut rt.host, i).borrow().eq(name.borrow()) || rt.host.sync.expr_indices.get(i) != *index { return Ok(false); }
         }
-        let recursive = recursive.clone();
-        let base = with_counters(rt.host.sync.f.empty_mctx(), counters.0, counters.1);
-        let context = extend_captured_context(rt, base, &variables)?;
-        let context = super::env::retain_value(rt, context.borrow())?;
-        self.0 = Some(RetainedProjection { variables, counters, recursive, context: context.clone() });
-        Ok(context)
+        for (k, (name, index)) in self.names.1.iter().enumerate() {
+            let i = self.variables.levels[k].0;
+            if !super::handles::level_name(&mut rt.host, i).borrow().eq(name.borrow()) || rt.host.sync.level_indices.get(i) != *index { return Ok(false); }
+        }
+        for (c, (lctx, insts)) in &self.locals {
+            if !lean_lctx(rt, *c)?.borrow().same(lctx.borrow()) || !lean_insts(rt, *c)?.borrow().same(insts.borrow()) { return Ok(false); }
+        }
+        Ok(true)
+    }
+
+    /// Keep the first `to` of `variables`, which begin with those kept so far.
+    fn extend<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, variables: &crate::meta::projection::Metavariables, to: (usize, usize)) -> R<()> {
+        if to == self.kept { return Ok(()); }
+        let (exprs, levels) = (&variables.exprs[self.kept.0..to.0], &variables.levels[self.kept.1..to.1]);
+        let context = self.context.take().expect("the kept context");
+        let context = extend_context(rt, context, exprs, levels, &mut self.counters)?;
+        self.context = Some(super::env::retain_value(rt, context.borrow())?);
+        for (i, decl, ..) in exprs {
+            let index = rt.host.sync.expr_indices.get(*i);
+            self.names.0.push((mvar_name(&mut rt.host, *i), index));
+            if decl.declared() && !self.locals.contains_key(&decl.lctx) {
+                let local = (lean_lctx(rt, decl.lctx)?, lean_insts(rt, decl.lctx)?);
+                self.locals.insert(decl.lctx, local);
+            }
+        }
+        for (i, ..) in levels {
+            let index = rt.host.sync.level_indices.get(*i);
+            self.names.1.push((super::handles::level_name(&mut rt.host, *i), index));
+        }
+        self.kept = to;
+        Ok(())
     }
 }
 
+/// Context `m` with the variables of `ctx`.
 pub(super) fn extend_captured_context<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>, ctx: &crate::meta::projection::Metavariables) -> R<Obj<lean::MetavarContext>> {
     let mut m = with_depth(m, ctx.depth, ctx.level_assign_depth);
-    let (mut counter, mut lcounter) = (
+    let mut counters = (
         nat_of(m.borrow().mvar_counter(), "metavariable index out of range")?,
         nat_of(m.borrow().lmvar_counter(), "metavariable index out of range")?,
     );
-    for &(i, depth, value) in &ctx.levels {
+    m = extend_context(rt, m, &ctx.exprs, &ctx.levels, &mut counters)?;
+    Ok(with_counters(m, counters.0, counters.1))
+}
+
+/// Context `m` with the captured variables `exprs` and `levels`, in this order, whose indices move `counters` past them.
+fn extend_context<C: Core>(
+    rt: &mut Rt<MetaHost<C>>, mut m: Obj<lean::MetavarContext>, exprs: &[crate::meta::projection::ExprVariable],
+    levels: &[crate::meta::projection::LevelVariable], counters: &mut (usize, usize),
+) -> R<Obj<lean::MetavarContext>> {
+    for &(i, depth, value) in levels {
         let id = super::handles::level_name(&mut rt.host, i);
-        m = project_level_decl(m, id.borrow(), depth, || rt.host.sync.level_indices.declare(i, &mut lcounter));
+        m = project_level_decl(m, id.borrow(), depth, || rt.host.sync.level_indices.declare(i, &mut counters.1));
         if let Some(v) = value {
             let value = super::handles::level(&mut rt.host, v);
             m = assign_level(m, id.borrow(), value);
         }
     }
-    for (i, decl, value, delayed) in &ctx.exprs {
+    for (i, decl, value, delayed) in exprs {
         if decl.declared() {
-            let index = rt.host.sync.expr_indices.declare(*i, &mut counter);
+            let index = rt.host.sync.expr_indices.declare(*i, &mut counters.0);
             m = add_captured_decl(rt, m, *i, decl, index)?;
         } else {
             let id = mvar_name(&mut rt.host, *i);
@@ -2058,7 +2152,7 @@ pub(super) fn extend_captured_context<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<
             m = assign_expr(m, id.borrow(), value);
         }
     }
-    Ok(with_counters(m, counter, lcounter))
+    Ok(m)
 }
 
 /// The counters of a frame's base context: every native metavariable made so far has its index.
@@ -2249,7 +2343,7 @@ pub fn callback_context<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr]) -> R<
     let sync = &mut rt.host.sync;
     sync.depth = depth;
     sync.record(Version { obj: Some(base), point: Some(point), seq: 0, mvars: n, open: IdSet::default(), lmvars: IdSet::default(),
-        lopen: IdSet::default(), depth, declared: IdSet::default(), renamed, clamped: false, scan_open: false });
+        lopen: IdSet::default(), depth, declared: IdSet::default(), renamed, clamped: false, scan_open: false, maps_empty: false, is_empty: false });
     rt.host.sync.push_version(last);
     rt.host.sync.scanned_revision = None;
     let r = hand_over(rt, obj, roots)?;
@@ -2498,7 +2592,7 @@ pub(super) fn record_base<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Meta
     begin_level_scope(rt);
     let retained = m.clone();
     let renamed = rt.host.hs.renames();
-    rt.host.sync.record(Version { obj: Some(retained), point: Some(point), seq: 0, mvars: n, open: IdSet::default(), lmvars: IdSet::default(), lopen: IdSet::default(), depth, declared: IdSet::default(), renamed, clamped: false, scan_open: false });
+    rt.host.sync.record(Version { obj: Some(retained), point: Some(point), seq: 0, mvars: n, open: IdSet::default(), lmvars: IdSet::default(), lopen: IdSet::default(), depth, declared: IdSet::default(), renamed, clamped: false, scan_open: false, maps_empty: false, is_empty: false });
     rt.host.sync.scanned_revision = None;
     Ok(m)
 }
@@ -2921,6 +3015,14 @@ fn maps_empty(m: Ref<'_, lean::MetavarContext>) -> bool {
     none(m.decls()) && none(m.e_assignment()) && none(m.d_assignment()) && none(m.l_decls()) && none(m.l_assignment())
 }
 
+/// Whether context `m` has empty maps, and whether it is a context made from nothing (both counters at zero and
+/// all five maps empty).
+fn ctx_emptiness(m: Ref<'_, lean::MetavarContext>) -> (bool, bool) {
+    let me = maps_empty(m);
+    let ie = me && m.mvar_counter().to_machine::<u64>() == Some(0) && m.lmvar_counter().to_machine::<u64>() == Some(0);
+    (me, ie)
+}
+
 /// Whether context `m` is a context made from nothing: its counters at zero and its maps empty. Every declaration
 /// counts, so a context with a nonzero counter is decided at once, and a non-empty map at its first entry.
 fn is_empty(m: Ref<'_, lean::MetavarContext>) -> bool {
@@ -3200,6 +3302,8 @@ fn restore_compressed_alias<C: Core>(
             renamed,
             clamped: false,
             scan_open,
+            maps_empty: false,
+            is_empty: false,
         });
         rt.host.sync.scanned_revision = None;
     }
@@ -3245,14 +3349,16 @@ fn base_of<'m, C: Core>(
     floor: usize,
     watermark: u64,
 ) -> R<Base<'m>> {
-    let floor_maps_empty = maps_empty(rt.host.sync.versions[floor].context());
+    let floor_maps_empty = rt.host.sync.versions[floor].maps_empty;
+    let (m_maps_empty, m_empty) = ctx_emptiness(m);
     let mut sibling = false;
     // Check `versions[top]` first, then probe live compressed aliases before walking any older
     // version `i < top`, so a Lean-side extension of a compressed alias never rolls back past it
     // even when `versions[top]` has no object or is empty.
     if top >= floor {
-        if let Some(base) = rt.host.sync.versions[top].obj.as_ref()
-            && !(top > floor && is_empty(base.borrow()))
+        let v = &rt.host.sync.versions[top];
+        if !(top > floor && v.is_empty) && !(m_maps_empty && !v.maps_empty)
+            && let Some(base) = v.obj.as_ref()
         {
             if let Some(mut a) = extension(base.borrow(), m) {
                 if !a.reassigns() || equal_reassignments(rt, &mut a)? {
@@ -3276,9 +3382,12 @@ fn base_of<'m, C: Core>(
         if i == floor && floor_maps_empty && top > floor {
             break;
         }
-        let Some(base) = rt.host.sync.versions[i].obj.as_ref() else { continue };
+        let v = &rt.host.sync.versions[i];
         // Every context extends an empty one: skip detached empty versions above the floor.
-        if i > floor && is_empty(base.borrow()) { continue; }
+        if i > floor && v.is_empty { continue; }
+        // An empty-maps context `m` cannot monotonically extend any version with non-empty maps.
+        if m_maps_empty && !v.maps_empty { continue; }
+        let Some(base) = v.obj.as_ref() else { continue };
         if let Some(mut a) = extension(base.borrow(), m) {
             if !a.reassigns() || equal_reassignments(rt, &mut a)? {
                 return Ok(Base::Extend(i, a));
@@ -3304,8 +3413,8 @@ fn base_of<'m, C: Core>(
     // Recognize detached `MetaM` runs (started from `{}`) before matching a map-empty floor or
     // reconciling against `versions[floor]`, preserving newer post-floor state on the active path.
     if (top > floor || !floor_maps_empty) && !names_engine_mctx(&rt.host.hs, m) {
-        let detached = if maps_empty(m) {
-            is_empty(m)
+        let detached = if m_maps_empty {
+            m_empty
         } else if floor_maps_empty {
             starts_at_zero(m)
         } else {
@@ -3695,7 +3804,7 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
     let point = rt.elab().m.point();
     let mvars = rt.elab().m.num_mvars();
     let renamed = rt.host.hs.renames();
-    rt.host.sync.record(Version { obj: Some(mc.to_owned()), point: Some(point), seq: 0, mvars, open, lmvars, lopen, depth, declared, renamed, clamped, scan_open });
+    rt.host.sync.record(Version { obj: Some(mc.to_owned()), point: Some(point), seq: 0, mvars, open, lmvars, lopen, depth, declared, renamed, clamped, scan_open, maps_empty: false, is_empty: false });
     rt.host.sync.scanned_revision = None;
     Ok(())
 }
@@ -3768,7 +3877,7 @@ fn record_now<C: Core>(rt: &mut Rt<MetaHost<C>>, c: Ref<lean::MetavarContext>) -
     let point = rt.elab().m.point();
     let retained = c.to_owned();
     let renamed = rt.host.hs.renames();
-    rt.host.sync.record(Version { obj: Some(retained), point: Some(point), seq: 0, mvars: n, open, lmvars, lopen, depth, declared, renamed, clamped: false, scan_open: false });
+    rt.host.sync.record(Version { obj: Some(retained), point: Some(point), seq: 0, mvars: n, open, lmvars, lopen, depth, declared, renamed, clamped: false, scan_open: false, maps_empty: false, is_empty: false });
     rt.host.sync.scanned_revision = None;
     Ok(())
 }
@@ -3987,7 +4096,7 @@ fn write_back_go<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>
     let point = rt.elab().m.point();
     let retained = m.clone();
     let renamed = rt.host.hs.renames();
-    rt.host.sync.record(Version { obj: Some(retained), point: Some(point), seq: 0, mvars: n, open, lmvars, lopen, depth, declared, renamed, clamped: false, scan_open: false });
+    rt.host.sync.record(Version { obj: Some(retained), point: Some(point), seq: 0, mvars: n, open, lmvars, lopen, depth, declared, renamed, clamped: false, scan_open: false, maps_empty: false, is_empty: false });
     rt.host.sync.scanned_revision = None;
     Ok(m)
 }
@@ -4184,6 +4293,8 @@ pub(super) fn record_compression<C: Core>(
                 renamed,
                 clamped: false,
                 scan_open,
+                maps_empty: false,
+                is_empty: false,
             });
             rt.host.sync.scanned_revision = None;
         }
@@ -4479,6 +4590,8 @@ mod pa_tests {
                 renamed: Default::default(),
                 clamped: false,
                 scan_open: false,
+                maps_empty: false,
+                is_empty: false,
             }
         };
 
@@ -4532,5 +4645,47 @@ mod pa_tests {
         assert_eq!(sync.find_version_by_addr(a3), None);
         assert_eq!(sync.live_versions, vec![0]);
         drop(pin1);
+    }
+
+    #[test]
+    fn transient_empty_versions_stay_bounded_and_flag_empty() {
+        use super::{IdSet, Sync, Version};
+        use lean_rt::obj::Obj;
+        use super::super::metam::testing::empty_map;
+
+        let mk_mctx = || -> Obj<super::lean::MetavarContext> {
+            Obj::<super::lean::MetavarContext>::new(
+                Obj::small(0), Obj::small(0), Obj::small(0), Obj::small(0),
+                empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), empty_map(),
+            )
+        };
+        let mk_ver = |obj: Obj<super::lean::MetavarContext>| -> Version<std::rc::Rc<crate::meta::Point>> {
+            Version {
+                obj: Some(obj),
+                point: None,
+                seq: 0,
+                mvars: 0,
+                open: IdSet::default(),
+                lmvars: IdSet::default(),
+                lopen: IdSet::default(),
+                depth: 0,
+                declared: IdSet::default(),
+                renamed: Default::default(),
+                clamped: false,
+                scan_open: false,
+                maps_empty: false,
+                is_empty: false,
+            }
+        };
+
+        let mut sync: Sync<crate::meta::Meta> = Sync::new(Default::default());
+        for _ in 0..2000 {
+            sync.record(mk_ver(mk_mctx()));
+        }
+        // `until_collection` scales with live versions (not total append-only `versions.len()`),
+        // so transient empty contexts are collected promptly and never accumulate into thousands.
+        assert!(sync.live_versions.len() < 128, "live_versions grew unbounded: {}", sync.live_versions.len());
+        let last = sync.versions.last().unwrap();
+        assert!(last.maps_empty && last.is_empty);
     }
 }

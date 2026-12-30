@@ -2360,7 +2360,7 @@ impl Fun<'_> {
                 self.line(&format!("{r} = icmp ult i64 {i}, {n}"));
                 r
             }
-            Form::RefGet | Form::RefTake => {
+            Form::RefGet => {
                 let rc = self.load_rc(&vs[2]);
                 let local = self.t();
                 self.line(&format!("{local} = icmp sgt i32 {rc}, 0"));
@@ -2389,7 +2389,7 @@ impl Fun<'_> {
                 self.line(&format!("{c} = and i1 {e}, {inb}"));
                 c
             }
-            Form::RefPut | Form::RefSwap => {
+            Form::RefTake | Form::RefPut | Form::RefSwap => {
                 // A cell of this thread with a context word, then that word against the host's current context.
                 let rc = self.load_rc(&vs[2]);
                 let local = self.t();

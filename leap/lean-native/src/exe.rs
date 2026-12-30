@@ -13,6 +13,10 @@
 //!   `lean.h`, `SimpleGroundExpr.lean`, and `EmitC.lean`.
 #![forbid(unsafe_code)]
 
+use crate::exe_borrow::{
+    BorrowDeclInput, BorrowWorkerSummary, CalleeTarget, analyze_module_borrow, borrow_worker_sym,
+    rewrite_caller_calls, rewrite_precomputed_workers,
+};
 use crate::exe_lean_h::emit_lean_h_inline;
 use lean_rt::ir::*;
 use lean_rt::layout;
@@ -33,7 +37,7 @@ const LEAN_RC_STICKY_I32: i32 = i32::MIN + 0x1000_0000;
 
 pub use crate::exe_meta::{
     CExternSig, ExeImport, ExeModuleInfo, ExeName, ExeWorld, ExternEntryKind, InitEntry, InitPhase,
-    NameSeg, mk_module_init_fn, to_c_name,
+    ModSet, NameSeg, mk_module_init_fn, to_c_name,
 };
 
 /// Internal function symbol for direct calls between compiled modules.
@@ -247,11 +251,13 @@ impl Resolve for Callees {
 struct ModuleEmitter<'a> {
     world: &'a ExeWorld,
     defined_fns: FxHashSet<ExeName>,
+    defined_borrow_workers: FxHashSet<(ExeName, BorrowWorkerSummary)>,
     local_sigs: FxHashMap<ExeName, (Vec<Ty>, Ty)>,
     defined_globals: FxHashMap<ExeName, Ty>,
     local_closed_terms: FxHashMap<ExeName, Ty>,
     static_ground: FxHashMap<ExeName, String>,
     extern_fn_decls: BTreeSet<(ExeName, usize)>,
+    extern_borrow_decls: BTreeSet<(ExeName, BorrowWorkerSummary, usize)>,
     extern_public_c_decls: BTreeSet<String>,
     extern_global_decls: BTreeSet<(String, &'static str)>,
     extern_c_decls: FxHashMap<String, String>,
@@ -270,11 +276,13 @@ impl<'a> ModuleEmitter<'a> {
         Self {
             world,
             defined_fns: FxHashSet::default(),
+            defined_borrow_workers: FxHashSet::default(),
             local_sigs: FxHashMap::default(),
             defined_globals: FxHashMap::default(),
             local_closed_terms: FxHashMap::default(),
             static_ground: FxHashMap::default(),
             extern_fn_decls: BTreeSet::new(),
+            extern_borrow_decls: BTreeSet::new(),
             extern_public_c_decls: BTreeSet::new(),
             extern_global_decls: BTreeSet::new(),
             extern_c_decls: FxHashMap::default(),
@@ -402,8 +410,8 @@ fn compute_var_is_ptr(head: &DeclHead, code: &Code) -> Vec<bool> {
 
 pub(crate) struct ExeFun<'a, 'b> {
     m: &'a mut ModuleEmitter<'b>,
-    me_name: &'a ExeName,
-    callees: &'a [ExeName],
+    me_target: CalleeTarget,
+    callees: &'a [CalleeTarget],
     code: &'a Code,
     var_is_ptr: Vec<bool>,
     known_ctor_objs: Vec<Option<u32>>,
@@ -914,7 +922,7 @@ impl ExeFun<'_, '_> {
         if self.m.world.is_stock_core_decl(name) {
             return self.call_stock_core_fn(name, vs);
         }
-        self.call_tail_fn(name, vs, tail)
+        self.call_tail_fn(name, None, vs, tail)
     }
 
     /// Call a function defined in stock's prebuilt `libInit.a`/`libStd.a`/`libLean.a`/`libLake.a`
@@ -966,12 +974,28 @@ impl ExeFun<'_, '_> {
         }
     }
 
-    fn call_tail_fn(&mut self, name: &ExeName, vs: &[(String, bool)], tail: bool) -> (String, bool) {
-        let sym = fn_sym(name);
+    fn call_tail_fn(
+        &mut self,
+        name: &ExeName,
+        worker: Option<BorrowWorkerSummary>,
+        vs: &[(String, bool)],
+        tail: bool,
+    ) -> (String, bool) {
         let arity = vs.len();
-        if !self.m.defined_fns.contains(name) {
-            self.m.extern_fn_decls.insert((name.clone(), arity));
-        }
+        let sym = match worker {
+            None => {
+                if !self.m.defined_fns.contains(name) {
+                    self.m.extern_fn_decls.insert((name.clone(), arity));
+                }
+                fn_sym(name)
+            }
+            Some(ws) => {
+                if !self.m.defined_borrow_workers.contains(&(name.clone(), ws)) {
+                    self.m.extern_borrow_decls.insert((name.clone(), ws, arity));
+                }
+                borrow_worker_sym(name, ws)
+            }
+        };
         let (ptys, ret) = self.m.fn_sig(name, arity);
         let shimmed = exe_tail_shimmed(arity);
         let mut args = Vec::with_capacity(arity + 1);
@@ -1088,7 +1112,21 @@ impl ExeFun<'_, '_> {
                 )
             }
             Expr::Fap(k, ys) => {
-                let callee = self.callees[*k as usize].clone();
+                if let CalleeTarget::BorrowWorker(callee, ws) = &self.callees[*k as usize] {
+                    let callee = callee.clone();
+                    let ws = *ws;
+                    let (ptys, _) = self.m.fn_sig(&callee, ys.len());
+                    let vs: Vec<(String, bool)> = ys
+                        .iter()
+                        .zip(ptys.iter().chain(std::iter::repeat(&Ty::Object)))
+                        .map(|(a, pty)| {
+                            let wp = is_ptr_ty(pty);
+                            (self.arg_as(a, wp), wp)
+                        })
+                        .collect();
+                    return self.call_tail_fn(&callee, Some(ws), &vs, tail);
+                }
+                let callee = self.callees[*k as usize].name().clone();
                 if let Some(sig) = self.m.world.c_extern(&callee) {
                     let vs: Vec<(String, bool)> = ys
                         .iter()
@@ -1167,7 +1205,7 @@ impl ExeFun<'_, '_> {
                 self.call_lean_fn(&callee, &vs, tail)
             }
             Expr::Pap(k, ys) => {
-                let callee = self.callees[*k as usize].clone();
+                let callee = self.callees[*k as usize].name().clone();
                 let arity = self.m.world.arity(&callee).unwrap_or_else(|| {
                     panic!("lean-native exe: missing arity for Pap callee '{callee}'")
                 });
@@ -1337,7 +1375,7 @@ impl ExeFun<'_, '_> {
                     // Self-tail-call loop lowering.
                     if is_tail_vdecl
                         && let Expr::Fap(k, ys) = e
-                        && &self.callees[*k as usize] == self.me_name
+                        && self.callees[*k as usize] == self.me_target
                         && ys.len() == self.nparams
                         && self.nparams > 0
                     {
@@ -1758,13 +1796,23 @@ fn emit_unbox_init_value(body_out: &mut String, step: usize, boxed_ptr: &str, ty
 
 /// Emit standalone LLVM IR for one module.
 pub fn emit_exe_module(info: &ExeModuleInfo<'_>, world: &ExeWorld) -> String {
-    emit_exe_module_with_refs(info, world).0
+    emit_exe_module_with_refs_in_closure(info, world, None).0
 }
 
 /// Emit standalone LLVM IR for one module along with the sorted, deduplicated public C symbol
 /// names (`world.c_name`) of all external IR declarations referenced by this module (matching
 /// `EmitC`'s `references` list for `abi.tsv` / `loaders.tsv` validation).
 pub fn emit_exe_module_with_refs(info: &ExeModuleInfo<'_>, world: &ExeWorld) -> (String, Vec<String>) {
+    emit_exe_module_with_refs_in_closure(info, world, None)
+}
+
+/// Emit standalone LLVM IR for one module, restricting cross-module borrow-worker resolution
+/// strictly to `allowed_mods` (this module's transitive import closure plus stock base world).
+pub fn emit_exe_module_with_refs_in_closure(
+    info: &ExeModuleInfo<'_>,
+    world: &ExeWorld,
+    allowed_mods: Option<&ModSet>,
+) -> (String, Vec<String>) {
     let mut m = ModuleEmitter::new(world);
     let mut callees = Callees::default();
     let mut fdecls: Vec<(DeclHead, Code, ExeName)> = Vec::new();
@@ -1788,6 +1836,7 @@ pub fn emit_exe_module_with_refs(info: &ExeModuleInfo<'_>, world: &ExeWorld) -> 
     let mut ground_aux_idx: usize = 0;
 
     let mut raw_decls: Vec<(DeclHead, Code, ExeName)> = Vec::new();
+    let mut extern_heads: Vec<(DeclHead, ExeName)> = Vec::new();
     for (i, &d) in info.decls.iter().enumerate() {
         let head = decode_head(d);
         let fname = ExeName::from_lean(head.name());
@@ -1796,11 +1845,75 @@ pub fn emit_exe_module_with_refs(info: &ExeModuleInfo<'_>, world: &ExeWorld) -> 
         }
         ordered_decls.push((fname.clone(), head.params.is_empty(), head.ret));
         if head.ext.is_some() {
+            extern_heads.push((head, fname));
             continue;
         }
         let code = decode_code(&head, &mut callees);
         raw_decls.push((head, code, fname));
     }
+
+    // Reconstruct or finalize this module's borrowed-argument workers using strictly `allowed_mods`
+    // (its own import closure) and require `lean_rt::ownership::check == Ok(true)` on every emitted
+    // worker. When `world` already recorded this module's finalized workers via `apply_delta`,
+    // skip module-wide `FnExcl` + candidate discovery completely (empty for ~95% of modules).
+    let mut local_workers_map: FxHashMap<ExeName, BorrowWorkerSummary> = FxHashMap::default();
+    let worker_bodies: FxHashMap<ExeName, (BorrowWorkerSummary, Code, Vec<CalleeTarget>)> =
+        if let Some(precomputed) = world.module_borrow_workers.get(&info.module_name) {
+            if precomputed.is_empty() {
+                FxHashMap::default()
+            } else {
+                let inputs: Vec<BorrowDeclInput<'_>> = raw_decls
+                    .iter()
+                    .map(|(head, code, fname)| BorrowDeclInput {
+                        name: fname,
+                        head,
+                        code: Some(code),
+                        ext_kind: None,
+                    })
+                    .collect();
+                let bodies = rewrite_precomputed_workers(
+                    &inputs,
+                    &callees.names,
+                    world,
+                    allowed_mods,
+                    precomputed,
+                );
+                for (wname, (ws, _, _)) in &bodies {
+                    local_workers_map.insert(wname.clone(), *ws);
+                    m.defined_borrow_workers.insert((wname.clone(), *ws));
+                }
+                bodies
+            }
+        } else {
+            let extern_kinds: Vec<Option<ExternEntryKind>> = extern_heads
+                .iter()
+                .map(|(_, fname)| world.c_extern(fname).map(|s| s.kind))
+                .collect();
+            let mut inputs: Vec<BorrowDeclInput<'_>> =
+                Vec::with_capacity(raw_decls.len() + extern_heads.len());
+            for (head, code, fname) in &raw_decls {
+                inputs.push(BorrowDeclInput {
+                    name: fname,
+                    head,
+                    code: Some(code),
+                    ext_kind: None,
+                });
+            }
+            for ((head, fname), ext_kind) in extern_heads.iter().zip(extern_kinds.iter()) {
+                inputs.push(BorrowDeclInput {
+                    name: fname,
+                    head,
+                    code: None,
+                    ext_kind: ext_kind.as_ref(),
+                });
+            }
+            let analysis = analyze_module_borrow(&inputs, &callees.names, world, allowed_mods, false);
+            for (wname, ws) in &analysis.workers {
+                local_workers_map.insert(wname.clone(), *ws);
+                m.defined_borrow_workers.insert((wname.clone(), *ws));
+            }
+            analysis.worker_bodies
+        };
 
     // `Lean.IR.declMapExt` exports declarations sorted by `Name.quickLt`, not declaration order
     // (`IR/CompilerM.lean:91`), so e.g. `table` precedes `table._closed_0`. Run a fixed-point pass
@@ -1844,6 +1957,44 @@ pub fn emit_exe_module_with_refs(info: &ExeModuleInfo<'_>, world: &ExeWorld) -> 
         if !progress {
             break;
         }
+    }
+
+    // Record static local callee edges for every declaration in this module (including declarations
+    // promoted to `static_ground`, such as static constructors and 0-capture closures) so module
+    // initialization can initialize pure non-closed nullary globals before any init hook or other
+    // global that reaches them through a static ground closure or constructor.
+    fn collect_block_callees(blk: &Block, callees: &[ExeName], out: &mut Vec<ExeName>) {
+        for ins in &blk.instrs {
+            if let Instr::VDecl(_, _, expr) = ins {
+                match expr {
+                    Expr::Fap(k, _) | Expr::Pap(k, _) => {
+                        if let Some(name) = callees.get(*k as usize) {
+                            out.push(name.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Term::Case(_, _, _, alts) = &*blk.term {
+            for (_, _, sub) in alts {
+                collect_block_callees(sub, callees, out);
+            }
+        }
+    }
+    let mut local_deps: FxHashMap<ExeName, Vec<ExeName>> = FxHashMap::default();
+    let mut local_decl_set: FxHashSet<ExeName> = FxHashSet::default();
+    for (_, _, fname) in &raw_decls {
+        local_decl_set.insert(fname.clone());
+    }
+    for (_, code, fname) in &raw_decls {
+        let mut deps = Vec::new();
+        collect_block_callees(&code.body, &callees.names, &mut deps);
+        for jp in &code.jps {
+            collect_block_callees(&jp.body, &callees.names, &mut deps);
+        }
+        deps.retain(|d| local_decl_set.contains(d));
+        local_deps.insert(fname.clone(), deps);
     }
 
     for (idx, (head, code, fname)) in raw_decls.into_iter().enumerate() {
@@ -1928,13 +2079,51 @@ pub fn emit_exe_module_with_refs(info: &ExeModuleInfo<'_>, world: &ExeWorld) -> 
         let _ = writeln!(body_out, "@closed.{mang}.val = internal global {ct} {init_lit}, align {align}");
     }
 
-    for (head, code, fname) in &fdecls {
+    let normal_targets: Vec<CalleeTarget> =
+        callees.names.iter().cloned().map(CalleeTarget::Normal).collect();
+    let mut local_orig_borrows: FxHashMap<ExeName, u64> = FxHashMap::default();
+    let mut local_all_sigs: FxHashMap<ExeName, (Vec<Ty>, Ty)> = m.local_sigs.clone();
+    for (head, _, fname) in &fdecls {
+        if head.params.len() <= 64 {
+            let mut ob = 0u64;
+            for (pi, p) in head.params.iter().enumerate() {
+                if p.borrow {
+                    ob |= 1u64 << pi;
+                }
+            }
+            local_orig_borrows.insert(fname.clone(), ob);
+        }
+    }
+    for (head, fname) in &extern_heads {
+        local_all_sigs.insert(
+            fname.clone(),
+            (head.params.iter().map(|p| p.ty).collect(), head.ret),
+        );
+        if head.params.len() <= 64 {
+            let mut ob = 0u64;
+            for (pi, p) in head.params.iter().enumerate() {
+                if p.borrow {
+                    ob |= 1u64 << pi;
+                }
+            }
+            local_orig_borrows.insert(fname.clone(), ob);
+        }
+    }
+
+    let emit_ir_fn = |m: &mut ModuleEmitter<'_>,
+                      body_out: &mut String,
+                      head: &DeclHead,
+                      code: &Code,
+                      me_target: CalleeTarget,
+                      fn_targets: &[CalleeTarget],
+                      sym: &str,
+                      linkage: &str| {
         let nparams = head.params.len();
         let var_is_ptr = compute_var_is_ptr(head, code);
         let mut f = ExeFun {
-            m: &mut m,
-            me_name: fname,
-            callees: &callees.names,
+            m,
+            me_target,
+            callees: fn_targets,
             code,
             var_is_ptr: var_is_ptr.clone(),
             known_ctor_objs: vec![None; code.nvars as usize],
@@ -1957,12 +2146,6 @@ pub fn emit_exe_module_with_refs(info: &ExeModuleInfo<'_>, world: &ExeWorld) -> 
         let buf = f.buf;
         let wide_tail = f.wide_tail;
 
-        let sym = if nparams == 0 {
-            format!("@initval_{}", fname.mangle(""))
-        } else {
-            fn_sym(fname)
-        };
-        let linkage = if nparams == 0 { "internal " } else { "dso_local hidden " };
         let noinline = if wide_tail { "noinline " } else { "" };
         let mut params: Vec<String> = head
             .params
@@ -2010,6 +2193,136 @@ pub fn emit_exe_module_with_refs(info: &ExeModuleInfo<'_>, world: &ExeWorld) -> 
         let _ = writeln!(body_out, "  br label %start");
         body_out.push_str(&fn_body);
         body_out.push_str("}\n");
+    };
+
+    let lookup_sig = |n: &ExeName| -> Option<(Vec<Ty>, Ty)> {
+        if let Some(s) = local_all_sigs.get(n) {
+            Some(s.clone())
+        } else {
+            world.decl_sig_in_closure(n, allowed_mods)
+        }
+    };
+    let lookup_ob = |n: &ExeName| -> Option<u64> {
+        if let Some(&ob) = local_orig_borrows.get(n) {
+            Some(ob)
+        } else {
+            world.orig_borrow_in_closure(n, allowed_mods)
+        }
+    };
+    let lookup_worker = |n: &ExeName| -> Option<BorrowWorkerSummary> {
+        if let Some(&ws) = local_workers_map.get(n) {
+            Some(ws)
+        } else {
+            world.borrow_worker_in_closure(n, allowed_mods)
+        }
+    };
+    let normal_target_workers: Vec<Option<BorrowWorkerSummary>> = normal_targets
+        .iter()
+        .map(|t| match t {
+            CalleeTarget::Normal(n) => lookup_worker(n),
+            CalleeTarget::BorrowWorker(_, _) => None,
+        })
+        .collect();
+    let module_has_worker_callee = normal_target_workers.iter().any(Option::is_some);
+
+    for (head, code, fname) in &fdecls {
+        let nparams = head.params.len();
+        let sym = if nparams == 0 {
+            format!("@initval_{}", fname.mangle(""))
+        } else {
+            fn_sym(fname)
+        };
+        let linkage = if nparams == 0 { "internal " } else { "dso_local hidden " };
+
+        // Emit the full owned-convention `@t_<mangled>` body (redirecting eligible non-tail /
+        // zero-dec calls to verified `@b_*` workers when `ownership::check == Ok(true)`).
+        let caller_rewritten = if nparams > 0 && module_has_worker_callee {
+            rewrite_caller_calls(
+                &head.params,
+                code,
+                &normal_targets,
+                Some(&normal_target_workers),
+                &lookup_sig,
+                &lookup_ob,
+                &lookup_worker,
+            )
+        } else {
+            None
+        };
+        if let Some((rc, rt)) = &caller_rewritten {
+            emit_ir_fn(
+                &mut m,
+                &mut body_out,
+                head,
+                rc,
+                CalleeTarget::Normal(fname.clone()),
+                rt,
+                &sym,
+                linkage,
+            );
+        } else {
+            emit_ir_fn(
+                &mut m,
+                &mut body_out,
+                head,
+                code,
+                CalleeTarget::Normal(fname.clone()),
+                &normal_targets,
+                &sym,
+                linkage,
+            );
+        }
+
+        // Emit the second `dso_local hidden` `@b_<orig>_<eff>_<mangled>` worker body if finalized.
+        if let Some((ws, wcode, wtargets)) = worker_bodies.get(fname) {
+            let wsym = borrow_worker_sym(fname, *ws);
+            let worker_params: Vec<Param> = head
+                .params
+                .iter()
+                .enumerate()
+                .map(|(pi, p)| Param {
+                    x: p.x,
+                    ty: p.ty,
+                    borrow: p.borrow || ((ws.add_borrow & (1u64 << pi)) != 0),
+                })
+                .collect();
+            let w_caller = if module_has_worker_callee {
+                rewrite_caller_calls(
+                    &worker_params,
+                    wcode,
+                    wtargets,
+                    None,
+                    &lookup_sig,
+                    &lookup_ob,
+                    &lookup_worker,
+                )
+            } else {
+                None
+            };
+            if let Some((rc, rt)) = &w_caller {
+                emit_ir_fn(
+                    &mut m,
+                    &mut body_out,
+                    head,
+                    rc,
+                    CalleeTarget::BorrowWorker(fname.clone(), *ws),
+                    rt,
+                    &wsym,
+                    "dso_local hidden ",
+                );
+            } else {
+                emit_ir_fn(
+                    &mut m,
+                    &mut body_out,
+                    head,
+                    wcode,
+                    CalleeTarget::BorrowWorker(fname.clone(), *ws),
+                    wtargets,
+                    &wsym,
+                    "dso_local hidden ",
+                );
+            }
+        }
 
         // For local closed terms, emit the `ccc` init thunk `@closed.<m>.init`.
         if nparams == 0 && m.local_closed_terms.contains_key(fname) {
@@ -2130,7 +2443,7 @@ pub fn emit_exe_module_with_refs(info: &ExeModuleInfo<'_>, world: &ExeWorld) -> 
         } else if let Some(sig) = world.c_extern(&callee) {
             let mut f = ExeFun {
                 m: &mut m,
-                me_name: &callee,
+                me_target: CalleeTarget::Normal(callee.clone()),
                 callees: &[],
                 code: &empty_code,
                 var_is_ptr: Vec::new(),
@@ -2173,42 +2486,6 @@ pub fn emit_exe_module_with_refs(info: &ExeModuleInfo<'_>, world: &ExeWorld) -> 
         }
     }
 
-    // Record static local callee edges for every declaration in this module so module
-    // initialization can initialize pure non-closed nullary globals (such as compiler-generated
-    // `___boxed__const__N` constants) before any init hook or other global that references them.
-    fn collect_block_callees(blk: &Block, callees: &[ExeName], out: &mut Vec<ExeName>) {
-        for ins in &blk.instrs {
-            if let Instr::VDecl(_, _, expr) = ins {
-                match expr {
-                    Expr::Fap(k, _) | Expr::Pap(k, _) => {
-                        if let Some(name) = callees.get(*k as usize) {
-                            out.push(name.clone());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if let Term::Case(_, _, _, alts) = &*blk.term {
-            for (_, _, sub) in alts {
-                collect_block_callees(sub, callees, out);
-            }
-        }
-    }
-    let mut local_deps: FxHashMap<ExeName, Vec<ExeName>> = FxHashMap::default();
-    let mut local_decl_set: FxHashSet<ExeName> = FxHashSet::default();
-    for (_, _, fname) in &fdecls {
-        local_decl_set.insert(fname.clone());
-    }
-    for (_, code, fname) in &fdecls {
-        let mut deps = Vec::new();
-        collect_block_callees(&code.body, &callees.names, &mut deps);
-        for jp in &code.jps {
-            collect_block_callees(&jp.body, &callees.names, &mut deps);
-        }
-        deps.retain(|d| local_decl_set.contains(d));
-        local_deps.insert(fname.clone(), deps);
-    }
     let init_target_set: FxHashSet<ExeName> = info
         .inits
         .iter()
@@ -2641,6 +2918,22 @@ pub fn emit_exe_module_with_refs(info: &ExeModuleInfo<'_>, world: &ExeWorld) -> 
             out,
             "declare dso_local hidden {cc}{rty} {}({}) nounwind",
             fn_sym(name),
+            ps.join(", ")
+        );
+    }
+    // External compiled borrowed-argument worker declarations.
+    for (name, ws, arity) in &m.extern_borrow_decls {
+        let (ptys, ret) = m.fn_sig(name, *arity);
+        let mut ps: Vec<&str> = ptys.iter().map(|t| exe_fn_param_ty(*arity, t)).collect();
+        if exe_tail_padded(*arity) {
+            ps.push("i64");
+        }
+        let cc = exe_fn_cc(*arity);
+        let rty = exe_fn_ret_ty(*arity, &ret);
+        let _ = writeln!(
+            out,
+            "declare dso_local hidden {cc}{rty} {}({}) nounwind",
+            borrow_worker_sym(name, *ws),
             ps.join(", ")
         );
     }
@@ -3670,11 +3963,11 @@ mod tests {
         let mut m = ModuleEmitter::new(&world);
         let me = ExeName::from_strs(&["Test", "f"]);
         let nat_add = ExeName::from_strs(&["Nat", "add"]);
-        let callees = vec![nat_add.clone()];
+        let callees = vec![CalleeTarget::Normal(nat_add.clone())];
         let make_fun = |m: &mut ModuleEmitter<'_>, code: &Code| {
             let mut f = ExeFun {
                 m,
-                me_name: &me,
+                me_target: CalleeTarget::Normal(me.clone()),
                 callees: &callees,
                 code,
                 var_is_ptr: vec![true; code.nvars as usize],
@@ -3781,7 +4074,7 @@ mod tests {
         };
         let mut f_jp = ExeFun {
             m: &mut m,
-            me_name: &me,
+            me_target: CalleeTarget::Normal(me.clone()),
             callees: &callees,
             code: &code_jp,
             var_is_ptr: vec![true; code_jp.nvars as usize],
@@ -3894,7 +4187,7 @@ mod tests {
         //    collapse the scalar checks into a `select`.
         let mut f = ExeFun {
             m: &mut m,
-            me_name: &me,
+            me_target: CalleeTarget::Normal(me.clone()),
             callees: &callees,
             code: &code_ctor,
             var_is_ptr: vec![true; 4],
@@ -3912,4 +4205,44 @@ mod tests {
             .expect("lean_nat_add inline");
         assert_eq!(f.out.matches("call ptr @lean_nat_big_add(").count(), 2, "{}", f.out);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_emit_lean_h_inline_ir(c_sym: &str) -> Option<String> {
+    let world = ExeWorld::default();
+    let mut m = ModuleEmitter::new(&world);
+    let me = ExeName::from_strs(&["Test", "inlineProbe"]);
+    let callees: Vec<CalleeTarget> = Vec::new();
+    let code = Code {
+        params: vec![0, 1, 2, 3],
+        nvars: 4,
+        jps: Vec::new(),
+        body: Block {
+            instrs: Vec::new(),
+            term: Box::new(Term::Ret(Arg::Var(0))),
+        },
+    };
+    let mut f = ExeFun {
+        m: &mut m,
+        me_target: CalleeTarget::Normal(me),
+        callees: &callees,
+        code: &code,
+        var_is_ptr: vec![false; 4],
+        known_ctor_objs: vec![None; 4],
+        nparams: 4,
+        ret_ty: Ty::Object,
+        out: String::from("start:\n"),
+        cur_block: String::from("start"),
+        tmp: 0,
+        label: 0,
+        buf: 0,
+        wide_tail: false,
+    };
+    let dummy_args = [
+        "%a0".to_owned(),
+        "%a1".to_owned(),
+        "%a2".to_owned(),
+        "%a3".to_owned(),
+    ];
+    emit_lean_h_inline(&mut f, c_sym, &dummy_args, Ty::Object).map(|_| f.out)
 }

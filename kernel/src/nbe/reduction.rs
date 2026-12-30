@@ -105,6 +105,7 @@ impl ReductionCheckpoint {
             sparse_keys,
             complete_envs,
             speculative: _,
+            proof_eta: _,
             discarded_peak: _,
             wide: _,
             support: _,

@@ -83,36 +83,97 @@ theorem worker_job_calls {t ev store job out}
 
 abbrev WorkerError := error_ast.Error error.Diagnostic
 
-/-- A restart without a saved error is the ordinary pass. Only the full comparison
-pass carries a refusal, which is the resource error from the ordinary pass. -/
+/-- The selected store is fresh even when the cancellation poll stops the job. -/
+def workerRetryStore (selected : nbe.Store) (expand : Bool) : nbe.Store :=
+  { selected with proof_eta := if expand then .Expand else selected.proof_eta }
+
+/-- A clean retry carries the evidence accumulated by the deciding passes.
+Only full comparison and proof expansion save a refusal. -/
 inductive WorkerChoice where
   | stop
-  | retry (refusal : Option WorkerError)
+  | retry (refusal : Option WorkerError) (expand skipped hitLimit : Bool)
 
-/-- The first pass can retry a speculative failure or a resource error. The
-ordinary pass can retry only a resource error after an argument trial expired.
-Native discovery accumulates this evidence within a pass. -/
-def WorkerDecision (peak : Option Usize) (refusal : Option WorkerError) (expired : Bool)
-    (r : WorkerVerdict) (frames speculative : Bool) (choice : WorkerChoice) : Prop :=
+def workerExpanding (s : nbe.Store) : Bool :=
+  match s.proof_eta with
+  | .Expand => true
+  | _ => false
+
+theorem worker_expanding (s : nbe.Store) :
+    nbe.ProofEta.Insts.CoreCmpPartialEqProofEta.eq s.proof_eta .Expand = ok (workerExpanding s) := by
+  unfold workerExpanding
+  cases s.proof_eta <;> simp [nbe.ProofEta.Insts.CoreCmpPartialEqProofEta.eq, nbe.ProofEta.read_discriminant]
+
+def workerSkipped (s : nbe.Store) : Bool :=
+  match s.proof_eta with
+  | .Skipped => true
+  | _ => false
+
+theorem worker_skipped (s : nbe.Store) :
+    nbe.ProofEta.Insts.CoreCmpPartialEqProofEta.eq s.proof_eta .Skipped = ok (workerSkipped s) := by
+  unfold workerSkipped
+  cases s.proof_eta <;> simp [nbe.ProofEta.Insts.CoreCmpPartialEqProofEta.eq, nbe.ProofEta.read_discriminant]
+
+/-- A refusal may refer to syntax owned by the current pass. Record both
+operations on that syntax before the terms checkpoint is restored. -/
+def WorkerFormat (t : term.Terms) (ev : env.Environment) (d : env.Decl) (value : Option U32)
+    (err saved : WorkerError) : Prop :=
+  ∃ shaped, check.declaration_error err t d value = ok shaped ∧
+    error.ErrorDiagnostic.attach shaped t ev = ok saved
+
+private def workerInterrupted : error.KernelException → Bool
+  | .Interrupted => true
+  | _ => false
+
+private def workerMemory : error.KernelException → Bool
+  | .ExcessiveMemory => true
+  | _ => false
+
+/-- The gate uses the marker in the returned store. A frame limit can enable
+full comparison. Even a memory error without frame exhaustion bars expansion. -/
+def WorkerDecision (t : term.Terms) (ev : env.Environment) (d : env.Decl) (value : Option U32)
+    (peak : Option Usize) (refusal : Option WorkerError) (expired skipped hitLimit : Bool)
+    (r : WorkerVerdict) (frames : Bool) (s : nbe.Store) (choice : WorkerChoice) : Prop :=
   match r with
   | .Ok _ => choice = .stop
-  | .Err e =>
-    match peak, refusal with
-    | none, _ =>
-      ∃ limit, check.retry_limit e frames = ok limit ∧
-        if limit then choice = .retry none
-        else if speculative then
-          ∃ kind, error.ErrorDiagnostic.exception e = ok kind ∧
-            choice = match kind with
-            | .Interrupted => .stop
-            | _ => .retry none
-        else choice = .stop
-    | some _, none =>
-      if expired then
-        ∃ limit, check.retry_limit e frames = ok limit ∧
-          choice = if limit then .retry (some e) else .stop
-      else choice = .stop
-    | some _, some _ => choice = .stop
+  | .Err err =>
+    match refusal with
+    | some _ => choice = .stop
+    | none =>
+      ∃ kind, error.ErrorDiagnostic.exception err = ok kind ∧
+        if workerInterrupted kind then choice = .stop else
+        ∃ limit, check.retry_limit err frames = ok limit ∧
+          let marked := skipped || workerSkipped s
+          let blocked := hitLimit || (limit || workerMemory kind)
+          if peak.isNone && (limit || s.speculative) then choice = .retry none false marked blocked
+          else if peak.isSome && expired && limit then choice = .retry (some err) false marked blocked
+          else if !blocked && marked then
+            ∃ saved, WorkerFormat t ev d value err saved ∧ choice = .retry (some saved) true marked blocked
+          else choice = .stop
+
+theorem WorkerDecision.saved {t ev d value peak refusal expired skipped hitLimit err frames s}
+    {next expand marked blocked}
+    (decision : WorkerDecision t ev d value peak refusal expired skipped hitLimit (.Err err) frames s
+      (.retry next expand marked blocked)) :
+    ∀ e, next = some e → (expand = false ∧ e = err) ∨ (expand = true ∧ WorkerFormat t ev d value err e) := by
+  rintro e rfl
+  cases refusal with
+  | some _ => cases decision
+  | none =>
+    obtain ⟨_, _, h⟩ := decision
+    split at h
+    · cases h
+    obtain ⟨_, _, h⟩ := h
+    dsimp only at h
+    split at h
+    · cases h
+    split at h
+    · cases h
+      exact .inl ⟨rfl, rfl⟩
+    split at h
+    · obtain ⟨_, formatted, eq⟩ := h
+      cases eq
+      exact .inr ⟨rfl, formatted⟩
+    · cases h
 
 /-- Every native attempt gets a new budget. Only the first pass enables speculation. -/
 def WorkerAttempt (ev : env.Environment) (ctx : synthetic.Context) (d : env.Decl)
@@ -126,7 +187,8 @@ def WorkerAttempt (ev : env.Environment) (ctx : synthetic.Context) (d : env.Decl
     (if core.option.Option.is_none peak then do
        let wide ← nbe.Engine.enable_wide_inference demand
        nbe.Engine.enable_probe_pool wide
-     else if core.option.Option.is_some refusal then nbe.Engine.compare_full_spines demand
+     else if core.option.Option.is_some refusal then
+       if workerExpanding s then ok demand else nbe.Engine.compare_full_spines demand
      else ok demand) = ok enabled ∧
     limits.Limits.impl.max_rec_depth lim = Result.ok depth ∧
     nbe.Engine.limit_recursion enabled depth = Result.ok limited ∧ limits.Budget.from lim = Result.ok budget ∧
@@ -156,45 +218,50 @@ def WorkerRewind (ctx : synthetic.Context) (lim : limits.Limits) (base : term.Te
     limits.Budget.check_cancel budget = ok (poll, after)
 
 /-- Native discovery carries the expiration flag across attempts in the same pass.
-A successful rewind starts the next pass with a fresh flag. A cancelled
+A rewind clears expiration and carries the skip and limit flags. A cancelled
 rewind returns the interruption without installing a saved refusal. -/
 inductive WorkerAttempts (ev : env.Environment) (ctx : synthetic.Context) (d : env.Decl)
     (value : Option U32) (thm : Bool) (lim : limits.Limits) (base : term.TermsCheckpoint) :
-    term.Terms → nbe.Store → Option Usize → Bool → Option WorkerError → WorkerOutput → Prop
-  | done {t s peak prior refusal expired checked r frames nextTerms saved} :
+    term.Terms → nbe.Store → Option Usize → Bool → Option WorkerError → Bool → Bool → WorkerOutput → Prop
+  | done {t s peak prior refusal skipped hitLimit expired checked r frames nextTerms saved} :
       WorkerAttempt ev ctx d value thm lim t s peak refusal prior expired checked r none →
       limits.Budget.frames_exhausted checked.budget = ok frames →
       nbe.Engine.into_parts checked = ok (nextTerms, saved) →
-      WorkerDecision peak refusal expired r frames saved.speculative .stop →
-      WorkerAttempts ev ctx d value thm lim base t s peak prior refusal (nextTerms, saved, d, lim, peak, refusal, r)
-  | decide {t s peak prior refusal expired next checked r frames nextTerms saved fresh selected size out} :
+      WorkerDecision nextTerms ev d value peak refusal expired skipped hitLimit r frames saved .stop →
+      WorkerAttempts ev ctx d value thm lim base t s peak prior refusal skipped hitLimit
+        (nextTerms, saved, d, lim, peak, refusal, r)
+  | decide {t s peak prior refusal skipped hitLimit expired next expand marked blocked checked r frames nextTerms saved fresh selected size out} :
       WorkerAttempt ev ctx d value thm lim t s peak refusal prior expired checked r none →
       limits.Budget.frames_exhausted checked.budget = ok frames →
       nbe.Engine.into_parts checked = ok (nextTerms, saved) →
-      WorkerDecision peak refusal expired r frames saved.speculative (.retry next) →
+      WorkerDecision nextTerms ev d value peak refusal expired skipped hitLimit r frames saved
+        (.retry next expand marked blocked) →
       WorkerRewind ctx lim base nextTerms saved peak fresh selected size (.Ok ()) →
-      WorkerAttempts ev ctx d value thm lim base fresh selected (some size) false next out →
-      WorkerAttempts ev ctx d value thm lim base t s peak prior refusal out
-  | cancelled {t s peak prior refusal expired next checked r frames nextTerms saved fresh selected size e} :
+      WorkerAttempts ev ctx d value thm lim base fresh (workerRetryStore selected expand) (some size) false next marked blocked out →
+      WorkerAttempts ev ctx d value thm lim base t s peak prior refusal skipped hitLimit out
+  | cancelled {t s peak prior refusal skipped hitLimit expired next expand marked blocked checked r frames nextTerms saved fresh selected size e} :
       WorkerAttempt ev ctx d value thm lim t s peak refusal prior expired checked r none →
       limits.Budget.frames_exhausted checked.budget = ok frames →
       nbe.Engine.into_parts checked = ok (nextTerms, saved) →
-      WorkerDecision peak refusal expired r frames saved.speculative (.retry next) →
+      WorkerDecision nextTerms ev d value peak refusal expired skipped hitLimit r frames saved
+        (.retry next expand marked blocked) →
       WorkerRewind ctx lim base nextTerms saved peak fresh selected size (.Err e) →
-      WorkerAttempts ev ctx d value thm lim base t s peak prior refusal (fresh, selected, d, lim, some size, refusal, .Err e)
-  | native {t s peak prior refusal expired checked r op budget nextTerms saved vs back b resumed updated out} :
+      WorkerAttempts ev ctx d value thm lim base t s peak prior refusal skipped hitLimit
+        (fresh, workerRetryStore selected expand, d, lim, some size, refusal, .Err e)
+  | native {t s peak prior refusal skipped hitLimit expired checked r op budget nextTerms saved vs back b resumed updated out} :
       WorkerAttempt ev ctx d value thm lim t s peak refusal prior expired checked r (some op) →
       limits.Budget.check_cancel checked.budget = ok (.Ok (), budget) →
       nbe.Engine.into_native_retry { checked with budget } = ok (nextTerms, saved) →
       nbe.Store.verdicts saved = ok (vs, back) →
       native.authorized nextTerms ev ctx vs op = ok (b, resumed, updated) →
-      WorkerAttempts ev ctx d value thm lim base resumed (back updated) peak expired refusal out →
-      WorkerAttempts ev ctx d value thm lim base t s peak prior refusal out
-  | interrupted {t s peak prior refusal expired checked r op budget nextTerms saved e} :
+      WorkerAttempts ev ctx d value thm lim base resumed (back updated) peak expired refusal skipped hitLimit out →
+      WorkerAttempts ev ctx d value thm lim base t s peak prior refusal skipped hitLimit out
+  | interrupted {t s peak prior refusal skipped hitLimit expired checked r op budget nextTerms saved e} :
       WorkerAttempt ev ctx d value thm lim t s peak refusal prior expired checked r (some op) →
       limits.Budget.check_cancel checked.budget = ok (.Err e, budget) →
       nbe.Engine.into_parts { checked with budget } = ok (nextTerms, saved) →
-      WorkerAttempts ev ctx d value thm lim base t s peak prior refusal (nextTerms, saved, d, lim, peak, refusal, .Err e)
+      WorkerAttempts ev ctx d value thm lim base t s peak prior refusal skipped hitLimit
+        (nextTerms, saved, d, lim, peak, refusal, .Err e)
 
 private theorem worker_rewind_calls {t mark s ctx lim peak clean size poll fresh}
     (run : check.rewind_pass t mark s ctx lim peak = ok ((clean, size, poll), fresh)) :
@@ -211,122 +278,145 @@ private theorem worker_rewind_calls {t mark s ctx lim peak clean size poll fresh
   cases Result.ok_injective run
   exact ⟨current, seed, raw, budget, after, measured, rfl, hseed, rewind, init, select, hb, hpoll⟩
 
-/-- The worker's short-circuit tests keep the current store or request a clean pass. -/
-def workerChoice (peak : Option Usize) (refusal : Option WorkerError)
-    (expired frames : Bool) (err : WorkerError) (s : nbe.Store) :
-    Result ((nbe.Store × Option WorkerError) ⊕ nbe.Store) :=
-    if core.option.Option.is_none peak then do
-      let limit ← check.retry_limit err frames
-      let action ← if limit then ok (Sum.inl s : nbe.Store ⊕ nbe.Store) else do
-        let stop ← if s.speculative then do
-          let kind ← error.ErrorDiagnostic.exception err
-          let interrupted ← match kind with
-            | .Interrupted => ok true
-            | _ => ok false
-          if interrupted then ok (Sum.inl s : nbe.Store ⊕ nbe.Store) else ok (Sum.inr s)
-        else ok (Sum.inl s)
-        match stop with
-        | Sum.inl st => ok (Sum.inr st)
-        | Sum.inr st => ok (Sum.inl st)
-      match action with
-      | Sum.inl st => do
-        core.mem.drop err
-        ok (Sum.inl (st, none))
-      | Sum.inr st => ok (Sum.inr st)
-    else do
-      let action ← if core.option.Option.is_none refusal then
-          if expired then do
-            let limit ← check.retry_limit err frames
-            if limit then ok (Sum.inr (s, some err) : Unit ⊕ (nbe.Store × Option WorkerError)) else ok (Sum.inl ())
-          else ok (Sum.inl ())
-        else ok (Sum.inl ())
-      match action with
-      | Sum.inl _ => ok (Sum.inr s)
-      | Sum.inr p => ok (Sum.inl p)
+def workerSpeculation (peak : Option Usize) (limit speculative : Bool) (err : WorkerError) :
+    Result (Unit ⊕ (Bool × Option WorkerError)) :=
+  if core.option.Option.is_none peak then do
+    let choice : Unit ⊕ Unit ← if limit then ok (.inl ())
+      else if speculative then ok (.inl ()) else ok (.inr ())
+    match choice with
+    | .inl _ =>
+      core.mem.drop err
+      ok (.inr (false, none))
+    | .inr _ => ok (.inl ())
+  else ok (.inl ())
 
-theorem worker_choice {peak : Option Usize} {refusal : Option WorkerError}
-    {expired frames : Bool} {err : WorkerError} {s : nbe.Store}
-    {out : (nbe.Store × Option WorkerError) ⊕ nbe.Store}
-    (run : workerChoice peak refusal expired frames err s = ok out) :
-    (out = .inr s ∧ WorkerDecision peak refusal expired (.Err err) frames s.speculative .stop) ∨
-    ∃ next, out = .inl (s, next) ∧
-      WorkerDecision peak refusal expired (.Err err) frames s.speculative (.retry next) := by
+theorem workerSpeculation_eq (peak : Option Usize) (limit speculative : Bool) (err : WorkerError) :
+    workerSpeculation peak limit speculative err =
+      ok (if peak.isNone && (limit || speculative) then .inr (false, none) else .inl ()) := by
+  cases peak <;> cases limit <;> cases speculative <;>
+    simp [workerSpeculation, core.option.Option.is_none, core.mem.drop]
+
+def workerFull (peak : Option Usize) (expired limit : Bool) (err : WorkerError) :
+    Result (Unit ⊕ (Bool × WorkerError)) :=
+  if core.option.Option.is_some peak then do
+    let choice : Unit ⊕ (Bool × WorkerError) ← if expired then
+        if limit then ok (Sum.inr (false, err) : Unit ⊕ (Bool × WorkerError)) else ok (.inl ())
+      else ok (.inl ())
+    match choice with
+    | .inl _ => ok (.inl ())
+    | .inr _ => ok choice
+  else ok (.inl ())
+
+theorem workerFull_eq (peak : Option Usize) (expired limit : Bool) (err : WorkerError) :
+    workerFull peak expired limit err =
+      ok (if peak.isSome && expired && limit then .inr (false, err) else .inl ()) := by
+  cases peak <;> cases expired <;> cases limit <;> simp [workerFull, core.option.Option.is_some]
+
+private abbrev WorkerStop := term.Terms × nbe.Store × Option Usize × WorkerError
+
+/-- Only the last alternative shapes and attaches the original error. -/
+private noncomputable def workerChoice (t : term.Terms) (ev : env.Environment) (d : env.Decl) (value : Option U32)
+    (peak : Option Usize) (expired limit marked blocked : Bool) (err : WorkerError) (s : nbe.Store) :
+    Result ((Bool × Option WorkerError) ⊕ WorkerStop) := do
+  let first ← workerSpeculation peak limit s.speculative err
+  match first with
+  | .inl _ =>
+    let full ← workerFull peak expired limit err
+    let action : (Bool × WorkerError) ⊕ WorkerStop ← match full with
+      | .inl _ => do
+        let last : Unit ⊕ (Bool × WorkerError) ← if blocked then ok (.inl ())
+          else if marked then do
+            let shaped ← check.declaration_error err t d value
+            let saved ← error.ErrorDiagnostic.attach shaped t ev
+            ok (.inr (true, saved))
+          else ok (.inl ())
+        match last with
+        | .inl _ => ok (.inr (t, s, peak, err))
+        | .inr p => ok (.inl p)
+      | .inr p => ok (.inl p)
+    match action with
+    | .inl p => ok (.inl (p.1, some p.2))
+    | .inr p => ok (.inr p)
+  | .inr p => ok (.inl p)
+
+private theorem worker_choice {t ev d value peak expired limit skipped hitLimit err frames s kind memory out}
+    (hk : error.ErrorDiagnostic.exception err = ok kind)
+    (hi : workerInterrupted kind = false)
+    (hl : check.retry_limit err frames = ok limit)
+    (hm : memory = (limit || workerMemory kind))
+    (run : workerChoice t ev d value peak expired limit (skipped || workerSkipped s)
+        (hitLimit || memory) err s = ok out) :
+    (out = .inr (t, s, peak, err) ∧
+      WorkerDecision t ev d value peak none expired skipped hitLimit (.Err err) frames s .stop) ∨
+    ∃ next expand, out = .inl (expand, next) ∧
+      WorkerDecision t ev d value peak none expired skipped hitLimit (.Err err) frames s
+        (.retry next expand (skipped || workerSkipped s) (hitLimit || memory)) := by
   unfold workerChoice at run
-  cases peak with
-  | none =>
-    simp only [core.option.Option.is_none] at run
-    obtain ⟨limit, hl, run⟩ := bind_eq_ok run
-    cases limit
-    · cases hs : s.speculative
-      · simp only [hs, Bool.false_eq_true, ↓reduceIte, bind_ok] at run
-        exact .inl ⟨(Result.ok_injective run).symm, false, hl, by simp⟩
-      · simp only [hs, Bool.false_eq_true, ↓reduceIte] at run
-        obtain ⟨_, branch, run⟩ := bind_eq_ok run
-        obtain ⟨_, test, branch⟩ := bind_eq_ok branch
-        obtain ⟨kind, hk, test⟩ := bind_eq_ok test
-        split at test
-        · rw [bind_ok] at test
-          cases Result.ok_injective test
-          cases Result.ok_injective branch
-          exact .inl ⟨(Result.ok_injective run).symm, false, hl, by simp [hk]⟩
-        · rw [bind_ok] at test
-          cases Result.ok_injective test
-          cases Result.ok_injective branch
-          obtain ⟨_, _, run⟩ := bind_eq_ok run
-          refine .inr ⟨none, (Result.ok_injective run).symm, false, hl, ?_⟩
-          simp only [Bool.false_eq_true, ↓reduceIte]
-          refine ⟨kind, hk, ?_⟩
-          split
-          · contradiction
-          · rfl
-    · simp only [↓reduceIte, bind_ok, core.mem.drop] at run
-      exact .inr ⟨none, (Result.ok_injective run).symm, true, hl, rfl⟩
-  | some size =>
-    cases refusal with
-    | some _ =>
-      exact .inl ⟨by simpa [core.option.Option.is_none, bind_ok] using run.symm, rfl⟩
-    | none =>
-      cases expired
-      · exact .inl ⟨by simpa [core.option.Option.is_none, bind_ok] using run.symm, rfl⟩
-      · simp only [core.option.Option.is_none, ↓reduceIte] at run
-        obtain ⟨_, branch, run⟩ := bind_eq_ok run
-        obtain ⟨limit, hl, branch⟩ := bind_eq_ok branch
-        cases limit
-        · cases Result.ok_injective branch
-          exact .inl ⟨(Result.ok_injective run).symm, false, hl, rfl⟩
-        · cases Result.ok_injective branch
-          exact .inr ⟨some err, (Result.ok_injective run).symm, true, hl, rfl⟩
+  rw [workerSpeculation_eq, bind_ok] at run
+  by_cases first : (peak.isNone && (limit || s.speculative)) = true
+  · rw [ite_eq_left first] at run
+    exact .inr ⟨none, false, (Result.ok_injective run).symm, kind, hk, by
+      rw [hi, ite_eq_right Bool.false_ne_true]
+      exact ⟨limit, hl, by simp only [first, ↓reduceIte, ← hm]⟩⟩
+  rw [ite_eq_right first] at run
+  dsimp only at run
+  rw [workerFull_eq, bind_ok] at run
+  by_cases full : (peak.isSome && expired && limit) = true
+  · rw [ite_eq_left full] at run
+    simp only [bind_ok] at run
+    exact .inr ⟨some err, false, (Result.ok_injective run).symm, kind, hk, by
+      rw [hi, ite_eq_right Bool.false_ne_true]
+      exact ⟨limit, hl, by simp only [first, full, Bool.false_eq_true, ↓reduceIte, ← hm]⟩⟩
+  rw [ite_eq_right full] at run
+  dsimp only at run
+  by_cases last : (!(hitLimit || memory) && (skipped || workerSkipped s)) = true
+  · obtain ⟨allow, mark⟩ := Bool.and_eq_true_iff.mp last
+    have clear : (hitLimit || memory) = false := by simpa only [Bool.not_eq_true'] using allow
+    simp only [clear, Bool.false_eq_true, mark, ↓reduceIte] at run
+    obtain ⟨_, action, run⟩ := bind_eq_ok run
+    obtain ⟨_, attach, action⟩ := bind_eq_ok action
+    obtain ⟨shaped, shape, attach⟩ := bind_eq_ok attach
+    obtain ⟨saved, save, attach⟩ := bind_eq_ok attach
+    cases Result.ok_injective attach
+    cases Result.ok_injective action
+    refine .inr ⟨some saved, true, (Result.ok_injective run).symm, kind, hk, ?_⟩
+    rw [hi, ite_eq_right Bool.false_ne_true]
+    refine ⟨limit, hl, ?_⟩
+    simp only [first, full, Bool.false_eq_true, ↓reduceIte, ← hm, last]
+    exact ⟨saved, ⟨shaped, shape, save⟩, rfl⟩
+  · have stop : out = .inr (t, s, peak, err) := by
+      cases hb : hitLimit || memory <;> cases hs : skipped || workerSkipped s <;>
+        simp only [hb, hs, Bool.not_false, Bool.not_true, Bool.true_and, Bool.false_and,
+          Bool.false_eq_true, ↓reduceIte, bind_ok] at last run
+      all_goals first | contradiction | exact (Result.ok_injective run).symm
+    refine .inl ⟨stop, kind, hk, ?_⟩
+    rw [hi, ite_eq_right Bool.false_ne_true]
+    refine ⟨limit, hl, ?_⟩
+    simp only [first, full, Bool.false_eq_true, ↓reduceIte, ← hm, last]
 
-theorem WorkerDecision.saved {peak refusal expired err frames speculative next}
-    (decision : WorkerDecision peak refusal expired (.Err err) frames speculative (.retry next)) :
-    ∀ e, next = some e → e = err := by
-  rintro e rfl
-  cases peak with
-  | none =>
-    obtain ⟨limit, _, h⟩ := decision
-    split at h
-    · cases h
-    split at h
-    · obtain ⟨_, _, h⟩ := h
-      split at h <;> cases h
-    · cases h
-  | some _ =>
-    cases refusal with
-    | some _ => cases decision
-    | none =>
-      cases expired with
-      | false => cases decision
-      | true =>
-        obtain ⟨limit, _, h⟩ := decision
-        split at h <;> cases h
-        rfl
+private theorem worker_interruption {k b}
+    (h : (match k with
+      | error.KernelException.Interrupted => ok true
+      | _ => ok false) = ok b) : workerInterrupted k = b := by
+  unfold workerInterrupted
+  split at h <;> exact Result.ok_injective h
+
+private theorem worker_memory {k b}
+    (h : (match k with
+      | error.KernelException.ExcessiveMemory => ok true
+      | _ => ok false) = ok b) : workerMemory k = b := by
+  unfold workerMemory
+  split at h <;> exact Result.ok_injective h
 
 theorem worker_attempts_of_loop (ev ctx d value thm lim base) :
-    ∀ t s peak prior refusal out,
-       check.check_declaration_loop t ev ctx s d value thm lim base peak prior refusal = Result.ok out →
-      WorkerAttempts ev ctx d value thm lim base t s peak prior refusal out := by
+    ∀ t s peak prior refusal skipped hitLimit out,
+       check.check_declaration_loop t ev ctx s d value thm lim base peak prior refusal skipped hitLimit = Result.ok out →
+      WorkerAttempts ev ctx d value thm lim base t s peak prior refusal skipped hitLimit out := by
   partial_induct check.check_declaration_loop
-  intro loop ih t s peak prior refusal out run
+  intro loop ih t s peak prior refusal skipped hitLimit out run
+  obtain ⟨expand, hx, run⟩ := bind_eq_ok run
+  rw [worker_expanding] at hx
+  cases Result.ok_injective hx
   obtain ⟨frozen, hf, run⟩ := bind_eq_ok run
   obtain ⟨ps, hp, run⟩ := bind_eq_ok run
   obtain ⟨en, he, run⟩ := bind_eq_ok run
@@ -355,7 +445,7 @@ theorem worker_attempts_of_loop (ev ctx d value thm lim base) :
       obtain ⟨⟨b, resumed, updated⟩, ha, branch⟩ := bind_eq_ok branch
       cases Result.ok_injective branch
       rw [bind_ok] at run
-      exact .native attempt hpoll hs hv ha (ih _ _ _ _ _ _ run)
+      exact .native attempt hpoll hs hv ha (ih _ _ _ _ _ _ _ _ run)
     | Err e =>
       obtain ⟨⟨nextTerms, saved⟩, hs, branch⟩ := bind_eq_ok branch
       cases Result.ok_injective branch
@@ -377,47 +467,89 @@ theorem worker_attempts_of_loop (ev ctx d value thm lim base) :
       cases Result.ok_injective run
       exact .done attempt hf hs rfl
     | Err err =>
-      obtain ⟨choice, decide, choose⟩ := bind_eq_ok choose
-      rcases worker_choice (peak := peak) (refusal := refusal) (expired := prior || observed)
-          (frames := frames) (err := err) (s := saved) decide with
-        ⟨rfl, stop⟩ | ⟨next, rfl, retry⟩
-      · simp only [bind_ok] at choose
-        cases Result.ok_injective choose
+      obtain ⟨step, decision, choose⟩ := bind_eq_ok choose
+      have stop (endStep : step = .inl () ∨ step = .inr (.inl (nextTerms, saved, peak, err)))
+          (gate : WorkerDecision nextTerms ev d value peak refusal (prior || observed) skipped hitLimit
+            (.Err err) frames saved .stop) :
+          WorkerAttempts ev ctx d value thm lim base t s peak prior refusal skipped hitLimit out := by
+        have direct : action = .inl (nextTerms, saved, peak, .Err err) := by
+          rcases endStep with rfl | rfl <;> simp only [bind_ok] at choose <;> exact (Result.ok_injective choose).symm
+        cases direct
         cases Result.ok_injective branch
         obtain ⟨_, final, run⟩ := bind_eq_ok run
         cases Result.ok_injective final
         cases Result.ok_injective run
-        exact .done attempt hf hs stop
-      · obtain ⟨_, rewind, choose⟩ := bind_eq_ok choose
-        obtain ⟨⟨⟨clean, size, poll⟩, fresh⟩, reset, rewind⟩ := bind_eq_ok rewind
-        have post := worker_rewind_calls reset
-        cases poll with
-        | Ok u =>
-          cases u
-          cases Result.ok_injective rewind
-          simp only [bind_ok] at choose
-          cases Result.ok_injective choose
-          cases Result.ok_injective branch
-          rw [bind_ok] at run
-          exact .decide attempt hf hs retry post (ih _ _ _ _ _ _ run)
-        | Err e =>
-          cases Result.ok_injective rewind
-          simp only [bind_ok] at choose
-          cases Result.ok_injective choose
-          cases Result.ok_injective branch
-          obtain ⟨_, final, run⟩ := bind_eq_ok run
-          cases Result.ok_injective final
-          cases Result.ok_injective run
-          exact .cancelled attempt hf hs retry post
+        exact .done attempt hf hs gate
+      cases refusal with
+      | some ordinary => exact stop (.inl (Result.ok_injective decision).symm) rfl
+      | none =>
+        obtain ⟨kind, hk, decision⟩ := bind_eq_ok decision
+        obtain ⟨interrupted, test, decision⟩ := bind_eq_ok decision
+        have hi := worker_interruption (k := kind) test
+        cases interrupted with
+        | true =>
+          refine stop (.inl (Result.ok_injective decision).symm) ⟨kind, hk, ?_⟩
+          rw [hi, ite_eq_left rfl]
+        | false =>
+          obtain ⟨seen, seenEq, decision⟩ := bind_eq_ok decision
+          rw [worker_skipped] at seenEq
+          cases Result.ok_injective seenEq
+          obtain ⟨limit, hl, decision⟩ := bind_eq_ok decision
+          obtain ⟨memory, mem, decision⟩ := bind_eq_ok decision
+          have hm : memory = (limit || workerMemory kind) := by
+            cases limit
+            · obtain ⟨kind', hk', mem⟩ := bind_eq_ok mem
+              rw [hk] at hk'
+              cases Result.ok_injective hk'
+              exact (worker_memory (k := kind) mem).symm
+            · exact (Result.ok_injective mem).symm
+          obtain ⟨first, startChoice, decision⟩ := bind_eq_ok decision
+          obtain ⟨choice, lastChoice, decision⟩ := bind_eq_ok decision
+          have pick : workerChoice nextTerms ev d value peak (prior || observed) limit
+              (skipped || workerSkipped saved) (hitLimit || memory) err saved = ok choice := by
+            unfold workerChoice
+            rw [show workerSpeculation peak limit saved.speculative err = ok first from startChoice, bind_ok]
+            exact lastChoice
+          rcases worker_choice (skipped := skipped) (hitLimit := hitLimit) hk hi hl hm pick with
+            ⟨rfl, gate⟩ | ⟨next, expand, rfl, retry⟩
+          · simp only [bind_ok] at decision
+            exact stop (.inr (Result.ok_injective decision).symm) gate
+          obtain ⟨_, rewind, decision⟩ := bind_eq_ok decision
+          obtain ⟨⟨⟨clean, size, poll⟩, fresh⟩, reset, rewind⟩ := bind_eq_ok rewind
+          obtain ⟨updated, setMode, rewind⟩ := bind_eq_ok rewind
+          have mode : updated = workerRetryStore clean expand := by
+            cases expand <;> exact (Result.ok_injective setMode).symm
+          subst updated
+          have post := worker_rewind_calls reset
+          cases poll with
+          | Ok u =>
+            cases u
+            cases Result.ok_injective rewind
+            cases Result.ok_injective decision
+            simp only [bind_ok] at choose
+            cases Result.ok_injective choose
+            cases Result.ok_injective branch
+            rw [bind_ok] at run
+            exact .decide attempt hf hs retry post (ih _ _ _ _ _ _ _ _ run)
+          | Err e =>
+            cases Result.ok_injective rewind
+            cases Result.ok_injective decision
+            simp only [bind_ok] at choose
+            cases Result.ok_injective choose
+            cases Result.ok_injective branch
+            obtain ⟨_, final, run⟩ := bind_eq_ok run
+            cases Result.ok_injective final
+            cases Result.ok_injective run
+            exact .cancelled attempt hf hs retry post
 
-private theorem WorkerAttempts.fixed {ev ctx d value thm lim base t s peak prior refusal out}
-    (h : WorkerAttempts ev ctx d value thm lim base t s peak prior refusal out) :
+private theorem WorkerAttempts.fixed {ev ctx d value thm lim base t s peak prior refusal skipped hitLimit out}
+    (h : WorkerAttempts ev ctx d value thm lim base t s peak prior refusal skipped hitLimit out) :
     out.2.2.1 = d ∧ out.2.2.2.1 = lim := by
   induction h with
   | native _ _ _ _ _ _ ih | decide _ _ _ _ _ _ ih => exact ih
   | done | interrupted | cancelled => exact ⟨rfl, rfl⟩
 
-/-- After full comparison the wrapper discards the search state, polls and
+/-- After a deciding recovery pass the wrapper discards the search state, polls and
 selects the result before attaching a diagnostic. The declaration and limits
 are the original ones throughout the chain. -/
 theorem worker_declaration_calls {t ev ctx s d value thm lim nextTerms saved r}
@@ -425,7 +557,7 @@ theorem worker_declaration_calls {t ev ctx s d value thm lim nextTerms saved r}
     synthetic.Context.impl.live ctx = Result.ok false ∧
     ∃ base child used peak refusal result lastStore capacity last,
       term.Terms.checkpoint t = ok base ∧
-      WorkerAttempts ev ctx d value thm lim base t s none false none
+      WorkerAttempts ev ctx d value thm lim base t s none false none false false
         (child, used, d, lim, peak, refusal, result) ∧
       (match refusal with
         | none => (child, used, peak, result) = (nextTerms, lastStore, capacity, last)
@@ -446,7 +578,7 @@ theorem worker_declaration_calls {t ev ctx s d value thm lim nextTerms saved r}
   refine ⟨dead ▸ test, ?_⟩
   obtain ⟨base, mark, run⟩ := bind_eq_ok run
   obtain ⟨⟨child, used, decl, limits', peak, refusal, result⟩, hl, run⟩ := bind_eq_ok run
-  have attempts := worker_attempts_of_loop _ _ _ _ _ _ _ _ _ _ _ _ _ hl
+  have attempts := worker_attempts_of_loop _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hl
   obtain ⟨hdecl, hlim⟩ := attempts.fixed
   change decl = d at hdecl
   change limits' = lim at hlim

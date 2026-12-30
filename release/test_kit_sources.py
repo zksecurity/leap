@@ -138,7 +138,7 @@ class KitSources(unittest.TestCase):
         self.tables(sources=whole)
         table = kit_sources.TABLES / "sources.tsv"
         for platform, places in kit_sources.COMPONENTS.items():
-            recipes = [f"lean-4.37.1/{f}" for f in kit_sources.RECIPES]
+            recipes = [f"lean-4.37.1/{f}" for f in kit_sources.recipes_for(platform)]
             self.assertEqual([s.place for s in kit_sources.rows(platform, ["4.37.1"])], [*places, *recipes])
             for place in (*places, *recipes):
                 with self.subTest(platform, place=place):
@@ -155,10 +155,11 @@ class KitSources(unittest.TestCase):
         for platform in kit_sources.COMPONENTS:
             kit_sources.rows(platform, patches)
             libraries = [(what, place) for what, of, place in kit_sources.table("libraries.tsv") if of == platform]
-            self.assertEqual((len(libraries), len({place for _, place in libraries})), (22, 22))
+            expected = 1 if platform.startswith("darwin-") else 22
+            self.assertEqual((len(libraries), len({place for _, place in libraries})), (expected, expected))
             self.assertTrue(all(kit_sources.GNU.fullmatch(place) for _, place in libraries))
         for row in kit_sources.table("libraries.tsv"):
-            self.assertRegex("\t".join(row), r"^([0-9a-f]{64}|-> [^\t/]+)\tlinux-\w+\tlib/[^\t]+$")
+            self.assertRegex("\t".join(row), r"^([0-9a-f]{64}|-> [^\t/]+)\t(linux|darwin)-\w+\tlib/[^\t]+$")
         for row in kit_sources.table("sources.tsv"):
             self.assertRegex("\t".join(row), r"^[0-9a-f]{64}\t[^/\t][^\t]*\thttps://[^\t]+$")
 

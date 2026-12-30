@@ -183,21 +183,51 @@ type IndexRow<'a> = (&'a Hash, &'a Header, &'a crate::artifact::Directory, &'a C
 impl SetIndexEntry {
     fn row(&self) -> IndexRow<'_> { (&self.hash, &self.header, &self.directory, &self.cold_exts) }
 
-    /// Of `module`, whose artifact is `hash` in the directory `artifacts` of the set at `dir`, read from it.
+    /// Of `module`, whose artifact is `hash` in the directory `artifacts` of the set at `dir`: as an entry of the cache says it of the
+    /// artifact ([`keep_facts`]), else read from it.
     fn read(dir: &Path, artifacts: &Path, module: &str, hash: &Hash) -> Self {
-        #[derive(serde::Deserialize)]
-        struct Cold { #[serde(default)] cold_entries_exts: Option<Vec<String>> }
-        let path = crate::artifact::path(artifacts, hash);
-        let (header, directory) = Artifact::header(&path, hash).unwrap_or_else(|e| panic!("{module}: {e}"));
+        let kept = kept_facts(hash);
+        let (header, directory, cold_exts) = match kept.as_ref().and_then(|sealed| sealed.facts()) {
+            Some(facts) => (facts.header.clone(), facts.directory.clone(), facts.cold_exts.clone()),
+            None => {
+                let path = crate::artifact::path(artifacts, hash);
+                let (header, directory) = Artifact::header(&path, hash).unwrap_or_else(|e| panic!("{module}: {e}"));
+                let cold = if may_have_cold_exts(&directory) {
+                    Artifact::remap(&path, hash, &header, &directory).and_then(|a| cold_exts(&a)).unwrap_or_else(|e| panic!("{module}: {e}"))
+                } else {
+                    None
+                };
+                (header, directory, cold)
+            }
+        };
         assert_eq!(header.module, *module, "{}: modules.txt names {module} for artifact {}", dir.display(), crate::artifact::hex(hash));
-        let cold_exts = (directory.has_section(Section::ColdEntries) && directory.has_section(Section::Module)).then(|| {
-            let a = Artifact::remap(&path, hash, &header, &directory).unwrap_or_else(|e| panic!("{module}: {e}"));
-            let data = a.section(Section::Module).unwrap_or_else(|e| panic!("{module}: {e}"));
-            let cold: Cold = crate::json::from_slice_deep(data).unwrap_or_else(|e| panic!("{module}: its module data: {e}"));
-            cold.cold_entries_exts.map(std::sync::Arc::new)
-        }).flatten();
-        SetIndexEntry { hash: *hash, header, directory, cold_exts }
+        SetIndexEntry { hash: *hash, header, directory, cold_exts: cold_exts.map(std::sync::Arc::new) }
     }
+}
+
+fn may_have_cold_exts(directory: &crate::artifact::Directory) -> bool {
+    directory.has_section(Section::ColdEntries) && directory.has_section(Section::Module)
+}
+
+/// The extensions of `artifact`'s cold entries, as its module data names them.
+pub(crate) fn cold_exts(artifact: &Artifact) -> Result<Option<Vec<String>>, String> {
+    #[derive(serde::Deserialize)]
+    struct Cold { #[serde(default)] cold_entries_exts: Option<Vec<String>> }
+    if !may_have_cold_exts(artifact.directory()) { return Ok(None); }
+    let cold: Cold = crate::json::from_slice_deep(artifact.section(Section::Module)?).map_err(|e| format!("its module data: {e}"))?;
+    Ok(cold.cold_entries_exts)
+}
+
+/// What the cache's entries say of their artifacts, by the artifacts' hashes, for the sets this process writes: a set takes a header from
+/// here where it would open each of a workspace's artifacts.
+static FACTS: std::sync::Mutex<Option<rustc_hash::FxHashMap<Hash, std::sync::Arc<super::user_cache::Sealed>>>> = std::sync::Mutex::new(None);
+
+pub(crate) fn keep_facts(facts: impl Iterator<Item = (Hash, std::sync::Arc<super::user_cache::Sealed>)>) {
+    FACTS.lock().expect("the entries' facts").get_or_insert_default().extend(facts);
+}
+
+pub(crate) fn kept_facts(hash: &Hash) -> Option<std::sync::Arc<super::user_cache::Sealed>> {
+    FACTS.lock().expect("the entries' facts").as_ref()?.get(hash).cloned()
 }
 
 fn cache_index_path(manifest_hash: &Hash) -> PathBuf {

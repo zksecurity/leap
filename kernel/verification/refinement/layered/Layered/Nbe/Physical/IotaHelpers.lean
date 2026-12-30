@@ -877,14 +877,14 @@ private def etaProofOnlyResult (major : nbe.V) (r : core.result.Result Bool nbe.
   | .Ok false => .inr (.Ok major, en)
   | .Ok true => .inl en
 
-private theorem etaPropPost_of_proof_only {W G G₀ G₁ Δ en en₀ en₁ major ty induct us args r}
+private theorem etaPropPost_of_proof_only {W G G₀ G₁ Δ en en₀ en₁ major ty induct us args r isProp}
     (prior : EnginePost W G Δ en en₀ G₀) (post : EnginePost W G₀ Δ en₀ en₁ G₁)
-    (propEv : Evidence W G₀.locals (G.handles.val major) (.isProp ty true))
+    (propEv : Evidence W G₀.locals (G.handles.val major) (.isProp ty isProp))
     (result : match r with
       | .Err e => FailureIn W G₁ Δ en₁ e
       | .Ok false => True
       | .Ok true => Evidence W G₁.locals (G.handles.val major) (.proofOnly induct us args)) :
-    EtaPropPost W G G₀ Δ en en₀ major ty induct us args true (etaProofOnlyResult major r en₁) := by
+    EtaPropPost W G G₀ Δ en en₀ major ty induct us args isProp (etaProofOnlyResult major r en₁) := by
   cases r with
   | Err err =>
     exact ⟨(fun _ _ h => by cases h; exact ⟨G₁, prior.trans post, .inr ⟨err, rfl, result⟩⟩),
@@ -897,8 +897,11 @@ private theorem etaPropPost_of_proof_only {W G G₀ G₁ Δ en en₀ en₁ major
     | true =>
       refine ⟨(fun _ _ h => by cases h), fun _ h => ?_⟩
       cases h
-      exact ⟨G₁, post, fun Δ' current allowed =>
-        .etaProofOnly ((propEv.mono_locals post.ghost.locals) Δ' current allowed) (result Δ' current allowed)⟩
+      refine ⟨G₁, post, fun Δ' current allowed => ?_⟩
+      have ev := (propEv.mono_locals post.ghost.locals) Δ' current allowed
+      cases isProp with
+      | false => exact .etaNotProp ev
+      | true => exact .etaProofOnly ev (result Δ' current allowed)
 
 private theorem eta_spines_of_applySpine {W Δ m i params n start out} {targs projections : List CVal}
     (length : projections.length = n)
@@ -948,7 +951,8 @@ private theorem eta_decline_result {W G Δ en en' i major m}
     (post.ghost.valOrigin reads).symm ▸ (fun _ h => h), .inl rfl⟩
 
 #decompose Proof.Core.structure_eta.body EtaSource.split
-  argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 2 (lam 2 (argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 3 (argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 2 (lam 1 (argArg 3 (lam 2 (argArg 3 (argArg 3 (lam 2 (argArg 2 (lam 1 (argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 2 (lam 2 (argArg 2 (lam 3 (argArg 4 (argArg 3 (argArg 3 (lam 2 (argArg 2 (lam 1 (argArg 3 (argArg 3 (lam 2 (argArg 2 (lam 1 (argArg 2 (lam 9 (argArg 3 (lam 1 (argArg 2 (lam 1 (argArg 3 (lam 1 (argArg 2 (lam 1 (argArg 3 (lam 1 (argArg 3 (argArg 3 (lam 2 (argArg 2 (lam 1 (argArg 2 (lam 3 (argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 4 (argArg 3 (lam 1 (argArg 2 (lam 1 (full))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) => EtaSource.expand
+  argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 2 (lam 2 (argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 3 (argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 2 (lam 1 (argArg 3 (lam 2 (argArg 3 (argArg 3 (lam 2 (argArg 2 (lam 1 (argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 2 (lam 2 (argArg 2 (lam 3 (argArg 4 (argArg 3 (argArg 3 (lam 2 (argArg 2 (lam 1 (argArg 3 (argArg 3 (lam 2 (argArg 2 (lam 1 (argArg 2 (lam 9 (argArg 3 (lam 1 (argArg 2 (lam 1 (argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 2 (lam 1 (argArg 3 (lam 2 (argArg 3 (lam 1 (argArg 3 (argArg 3 (lam 2 (argArg 2 (lam 1 (argArg 2 (lam 3 (argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 4 (argArg 3 (lam 1 (argArg 2 (lam 1 (full))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) => EtaSource.expand
+  argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 2 (lam 2 (argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 3 (argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 2 (lam 1 (argArg 3 (lam 2 (argArg 3 (argArg 3 (lam 2 (argArg 2 (lam 1 (argArg 3 (lam 1 (argArg 3 (lam 1 (argArg 2 (lam 2 (argArg 2 (lam 3 (argArg 4 (argArg 3 (argArg 3 (lam 2 (argArg 2 (lam 1 (full)))))))))))))))))))))))))))))))))))))) => EtaSource.checkDecl
 
 private theorem eta_expand_source {W : World} {fs : Proof.Core.Functions}
     (ih : CoreContract W fs)
@@ -974,8 +978,6 @@ private theorem eta_expand_source {W : World} {fs : Proof.Core.Functions}
     (hNonrec : NonrecStructure W i) (hGrade : m.EtaGrade g)
     (hdi : W.decl i = some di)
     (hdiKind : di.kind = .Inductive params ni ctors rec refl nst all res idx)
-    (hPosOrProp : isProp = true ∨ ∃ lv, W.level res = some lv ∧
-      (lv.under (CEnv.root di.params us)).Positive)
     (hctorAt : ctors.val[0]? = some ctor)
     (hcd : W.decl ctor = some cd) (hcdKind : cd.kind = .Constructor cparent cparams fields)
     (hparamsLe : params.val ≤ bvs.length)
@@ -1093,15 +1095,277 @@ private theorem eta_expand_source {W : World} {fs : Proof.Core.Functions}
       exact .structEta hNonrec hGrade htyDer
         ((hWhnfEv.mono_locals hloc27) Δ' hcur hallow)
         ((hEtaPropEv.mono_locals hloc47) Δ' hcur hallow)
-        hdi hdiKind hPosOrProp hctorAt hcd hcdKind
+        hdi hdiKind hctorAt hcd hcdKind
         (hforBvs.length_eq ▸ hparamsLe) ⟨cCls, hFitsC, rfl⟩
         hAppPre hEtaFields
+
+private theorem eta_check_decl_source {W : World} {fs : Proof.Core.Functions}
+    (ih : CoreContract W fs)
+    {G G1 G2 G3 : Ghost} {Δ : Ctx} {en self2 self3 en' : nbe.Engine}
+    {major : nbe.V} {i sp : U32} {ls : nbe.List} {us : List Lvl} {ci : nbe.Class}
+    {singleRule isProp : Bool} {recTy : U32} {recParams : Usize}
+    {m ty : CVal} {bvs : List nbe.V} {targs : List CVal}
+    {g r}
+    (hRead : ReadsVal (EngineRd en) major m)
+    (hmB : m.Below en.d.val) (hmA : (G.handles.val major).Allows Δ)
+    (hp3 : EnginePost W G2 Δ self2 self3 G3) (hp13 : EnginePost W G Δ en self3 G3)
+    (hloc13 : LocalTable.Grows G1.locals G3.locals)
+    (hlvls : (EngineRd self2).LvlsReads ls us)
+    (hspR : Reads (EngineRd self2) .spine sp targs)
+    (hbvs : SpineHandles (EngineRd self2) sp bvs)
+    (hforBvs : List.Forall₂ (ReadsVal (EngineRd self2)) bvs targs)
+    (hBvsU : ∀ u ∈ bvs, UsableBy (G.handles.val major) (G2.handles.val u))
+    (htargsB : ∀ k, m.Below k → ∀ a ∈ targs, a.Below k)
+    (htyEv : ∀ Δ' : Ctx, FrameCurrent Δ' G1.locals → (G.handles.val major).Allows Δ' →
+      ∃ ps sc u pa, Derives W (Δ'.rescope ps sc u pa) (.vtype g m ty))
+    (hWhnfEv : Evidence W G2.locals (G.handles.val major) (.whnf ty (.neutral (.const i us ci) targs)))
+    (hPropEv : Evidence W G3.locals (G.handles.val major) (.isProp (.neutral (.const i us ci) targs) isProp))
+    (hNonrec : NonrecStructure W i) (hGrade : m.EtaGrade g)
+    (h : EtaSource.checkDecl fs i major singleRule recTy recParams sp ls self3 isProp = ok (r, en')) :
+    EtaStepResult W G Δ en en' i major m r := by
+  core_opaque dsimp only [EtaSource.checkDecl] at h
+  let hdecline2 := @eta_decline_result W G Δ en en' i major m hRead
+  obtain ⟨vw4, hvw4⟩ : ∃ vw, nbe.Engine.view self3 = ok vw := ⟨_, rfl⟩
+  obtain ⟨⟨rDecl, enD⟩, hrDecl, h⟩ := bind_eq_ok h
+  obtain ⟨hpD, hokD⟩ := hp3.inv.of_decl hrDecl
+  cases rDecl with
+  | Err e =>
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    exact ⟨G3, hp13.trans hpD, FailureIn.of_plain (engine_decl_err hrDecl)⟩
+  | Ok dInd =>
+    obtain ⟨henD, hgetInd⟩ := hokD dInd rfl
+    subst enD
+    dsimp only [uncurry] at h
+    cases hkind : dInd.kind with
+    | Inductive params ni ctors rec refl nst all res idx =>
+      rw [hkind] at h
+      obtain ⟨di, hdi, _, _, hdiKind, _, _⟩ := decl_info_spec hp3.inv hvw4 hgetInd
+      rw [hkind] at hdiKind
+      obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
+      have hs1Post :
+          (∀ res1 en1, s1 = .inr (res1, en1) →
+            res1 = .Ok major ∧ en1 = self3) ∧
+          (∀ e5, s1 = .inl e5 → e5 = self3) := by
+        cases isProp with
+        | true =>
+          simp only [↓reduceIte] at hs1
+          cases Result.ok_injective hs1
+          exact ⟨(fun _ _ hc => by cases hc), (fun _ hc => by cases hc; rfl)⟩
+        | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte] at hs1
+          obtain ⟨b2, _, hs1⟩ := bind_eq_ok hs1
+          cases b2 with
+          | true =>
+            simp only [↓reduceIte] at hs1
+            cases Result.ok_injective hs1
+            exact ⟨(fun _ _ hc => by cases hc; exact ⟨rfl, rfl⟩), (fun _ hc => by cases hc)⟩
+          | false =>
+            simp only [Bool.false_eq_true, ↓reduceIte] at hs1
+            cases Result.ok_injective hs1
+            exact ⟨(fun _ _ hc => by cases hc), (fun _ hc => by cases hc; rfl)⟩
+      cases s1 with
+      | inr p1 =>
+        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+        exact hdecline2 hp13 (hs1Post.1 _ _ rfl)
+      | inl e5 =>
+        have he5 := hs1Post.2 e5 rfl
+        subst e5
+        dsimp only at h
+        obtain ⟨proofFields, hfields, h⟩ := bind_eq_ok h
+        have hfieldsProp : isProp = true → proofFields = true := by
+          intro prop
+          rw [ite_eq_left prop] at hfields
+          exact (Result.ok_injective hfields).symm
+        obtain ⟨s2, hs2, h⟩ := bind_eq_ok h
+        have hs2Post :
+            s2 = .inr (.Ok major, self3) ∨
+            s2 = .inr (.Ok major, { self3 with s := { self3.s with proof_eta := .Skipped } }) ∨
+            s2 = .inl (self3.s, self3.known) := by
+          by_cases check : proofFields = true
+          · rw [ite_eq_left check] at hs2
+            obtain ⟨gate, hg, hs2⟩ := bind_eq_ok hs2
+            have hgPost : gate = .inl self3.known ∨ gate = .inr (self3.s, self3.known) := by
+              by_cases prop : isProp = true
+              · rw [ite_eq_left prop] at hg
+                obtain ⟨b, _, hg⟩ := bind_eq_ok hg
+                cases b
+                · exact .inr (Result.ok_injective hg).symm
+                · exact .inl (Result.ok_injective hg).symm
+              · rw [ite_eq_right prop] at hg
+                exact .inl (Result.ok_injective hg).symm
+            rcases hgPost with rfl | rfl
+            · obtain ⟨large, _, hs2⟩ := bind_eq_ok hs2
+              by_cases big : large = true
+              · rw [ite_eq_left big] at hs2
+                obtain ⟨mark, _, hs2⟩ := bind_eq_ok hs2
+                cases mark
+                · exact .inr (.inr (Result.ok_injective hs2).symm)
+                · exact .inr (.inl (Result.ok_injective hs2).symm)
+              · rw [ite_eq_right big] at hs2
+                exact .inl (Result.ok_injective hs2).symm
+            · exact .inr (.inr (Result.ok_injective hs2).symm)
+          · rw [ite_eq_right check] at hs2
+            exact .inr (.inr (Result.ok_injective hs2).symm)
+        rcases hs2Post with rfl | rfl | rfl
+        · exact hdecline2 hp13 (Prod.mk.inj (Result.ok_injective h).symm)
+        · exact hdecline2 (hp13.trans hp3.inv.skipProofEta) (Prod.mk.inj (Result.ok_injective h).symm)
+        · dsimp only at h
+          obtain ⟨ctor, hctor, h⟩ := bind_eq_ok h
+          have hctorAt : ctors.val[0]? = some ctor := vec_index_usize_eq hctor
+          obtain ⟨⟨rCtor, enC⟩, hrCtor, h⟩ := bind_eq_ok h
+          obtain ⟨hpC, hokC⟩ := hp3.inv.of_decl hrCtor
+          cases rCtor with
+          | Err e =>
+            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+            exact ⟨G3, hp13.trans hpC, FailureIn.of_plain (engine_decl_err hrCtor)⟩
+          | Ok dCtor =>
+            obtain ⟨henC, hgetCtor⟩ := hokC dCtor rfl
+            subst enC
+            dsimp only [uncurry] at h
+            cases hckind : dCtor.kind with
+            | Constructor cparent cparams fields =>
+              rw [hckind] at h
+              obtain ⟨cd, hcd, _, _, hcdKind, _, _⟩ :=
+                decl_info_spec hp3.inv hvw4 hgetCtor
+              rw [hckind] at hcdKind
+              simp only [hvw4, bind_ok] at h
+              obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
+              simp only [lift, bind_ok] at h
+              have hi1Eq : i1.val = bvs.length :=
+                view_spine_len_spec hvw4 (hbvs.mono hp3.ext) hi1
+              by_cases hlt : UScalar.cast .Usize i1 < params
+              · rw [ite_eq_left hlt] at h
+                exact hdecline2 hp13 (Prod.mk.inj (Result.ok_injective h).symm)
+              · rw [ite_eq_right hlt] at h
+                have hparamsLe : params.val ≤ bvs.length := by
+                  have hnot : ¬ (UScalar.cast .Usize i1).val < params.val := by
+                    rwa [UScalar.lt_equiv] at hlt
+                  rw [cast_u32_usize_val, hi1Eq] at hnot; omega
+                obtain ⟨s3, hs3, h⟩ := bind_eq_ok h
+                have hG3bvsU : ∀ u ∈ bvs,
+                    UsableBy (G.handles.val major) (G3.handles.val u) := fun u hu => by
+                  obtain ⟨_, hru2⟩ := forall₂_mem_readsVal hforBvs hu
+                  rw [hp3.ghost.valOrigin hru2]
+                  exact hBvsU u hu
+                have hs3Post : EtaPropPost W G G3 Δ en self3 major
+                    (.neutral (.const i us ci) targs) i us targs isProp s3 := by
+                  have decline (eq : s3 = .inr (.Ok major, self3)) :
+                      EtaPropPost W G G3 Δ en self3 major
+                        (.neutral (.const i us ci) targs) i us targs isProp s3 :=
+                    EtaPropPost.decline hp13 eq
+                  cases proofFields with
+                  | false =>
+                    have hp : isProp = false := by cases isProp <;> first | rfl | exact False.elim (Bool.false_ne_true (hfieldsProp rfl))
+                    subst isProp
+                    simp only [Bool.false_eq_true, ↓reduceIte] at hs3
+                    cases Result.ok_injective hs3
+                    refine ⟨(fun _ _ hc => by cases hc), fun self4 hc => ?_⟩
+                    cases hc
+                    refine ⟨G3, EnginePost.refl hp3.inv, fun Δ' hcur hallow => ?_⟩
+                    exact .etaNotProp (hPropEv Δ' hcur hallow)
+                  | true =>
+                    simp only [↓reduceIte] at hs3
+                    cases singleRule with
+                    | false =>
+                      simp only [Bool.false_eq_true, ↓reduceIte] at hs3
+                      exact decline (Result.ok_injective hs3).symm
+                    | true =>
+                      simp only [↓reduceIte] at hs3
+                      obtain ⟨guard, hg, hs3⟩ := bind_eq_ok hs3
+                      have hgPost : guard = .inr (.Ok major, self3) ∨ guard = .inl self3.known := by
+                        by_cases prop : isProp = true
+                        · rw [ite_eq_left prop] at hg
+                          obtain ⟨isAnd, _, hg⟩ := bind_eq_ok hg
+                          obtain ⟨test, ht, hg⟩ := bind_eq_ok hg
+                          have htPost : test = .inr (.Ok major, self3) ∨ test = .inl () := by
+                            by_cases conj : isAnd = true
+                            · rw [ite_eq_left conj] at ht
+                              obtain ⟨zero, _, ht⟩ := bind_eq_ok ht
+                              split at ht
+                              · split at ht
+                                · exact .inl (Result.ok_injective ht).symm
+                                · exact .inr (Result.ok_injective ht).symm
+                              · exact .inl (Result.ok_injective ht).symm
+                            · rw [ite_eq_right conj] at ht
+                              exact .inr (Result.ok_injective ht).symm
+                          rcases htPost with rfl | rfl
+                          · exact .inl (Result.ok_injective hg).symm
+                          · exact .inr (Result.ok_injective hg).symm
+                        · rw [ite_eq_right prop] at hg
+                          exact .inr (Result.ok_injective hg).symm
+                      rcases hgPost with rfl | rfl
+                      · exact decline (Result.ok_injective hs3).symm
+                      · dsimp only at hs3
+                        by_cases wrongParent : (cparent != i) = true
+                        · rw [ite_eq_left wrongParent] at hs3
+                          exact decline (Result.ok_injective hs3).symm
+                        · rw [ite_eq_right wrongParent] at hs3
+                          by_cases wrongParams : (cparams != params) = true
+                          · rw [ite_eq_left wrongParams] at hs3
+                            exact decline (Result.ok_injective hs3).symm
+                          · rw [ite_eq_right wrongParams] at hs3
+                            by_cases wrongSpine : (UScalar.cast .Usize i1 != params) = true
+                            · rw [ite_eq_left wrongSpine] at hs3
+                              exact decline (Result.ok_injective hs3).symm
+                            · rw [ite_eq_right wrongSpine] at hs3
+                              obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
+                              obtain ⟨levels, _, hs3⟩ := bind_eq_ok hs3
+                              by_cases wrongLevels : (levels.len != dCtor.params.len) = true
+                              · rw [ite_eq_left wrongLevels] at hs3
+                                exact decline (Result.ok_injective hs3).symm
+                              · rw [ite_eq_right wrongLevels] at hs3
+                                obtain ⟨⟨r4, self4⟩, hpo, hs3⟩ := bind_eq_ok hs3
+                                have htargsB3 : ∀ a ∈ targs, a.Below self3.d.val :=
+                                  htargsB _ (hp13.sameD.symm ▸ hmB)
+                                have hparamsPre : ∀ d' params' ni' ctors' rec' refl' nst' all' res' idx',
+                                    W.decl i = some d' →
+                                    d'.kind = .Inductive params' ni' ctors' rec' refl' nst' all' res' idx' →
+                                    params'.val ≤ targs.length := by
+                                  intro d' params' ni' ctors' rec' refl' nst' all' res' idx' hd' hk'
+                                  rw [hdi] at hd'; cases hd'
+                                  rw [hdiKind] at hk'; cases hk'
+                                  exact hforBvs.length_eq ▸ hparamsLe
+                                obtain ⟨G4, hp4, hpoPost⟩ := ih.proof_only_structure hp3.inv
+                                  (lvlsReads_mono hlvls hp3.ext) (hspR.mono hp3.ext) (hbvs.mono hp3.ext)
+                                  htargsB3 hparamsPre hmA hG3bvsU hpo
+                                have packed : ok (etaProofOnlyResult major r4 self4) = ok s3 := by
+                                  cases r4 with
+                                  | Err _ => exact hs3
+                                  | Ok b => cases b <;> exact hs3
+                                rw [← Result.ok_injective packed]
+                                exact etaPropPost_of_proof_only hp13 hp4
+                                  (fun Δ' hcur hallow => hPropEv Δ' hcur hallow)
+                                  hpoPost
+                unfold EtaPropPost at hs3Post
+                cases s3 with
+                | inr p1 =>
+                  rcases p1 with ⟨r1, en1⟩
+                  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+                  obtain ⟨G4, hp14, hok | ⟨e, rfl, hfe⟩⟩ := hs3Post.1 _ _ rfl
+                  · exact hdecline2 hp14 ⟨hok, rfl⟩
+                  · exact ⟨G4, hp14, hfe⟩
+                | inl self4 =>
+                  obtain ⟨G4, hp34, hEtaPropEv⟩ := hs3Post.2 self4 rfl
+                  exact eta_expand_source ih hRead hmB hmA
+                    (hp3.trans hp34) (hp13.trans hp34)
+                    (fun k j a h => hp34.ghost.locals k j a (hloc13 k j a h)) hlvls hbvs hforBvs
+                    hBvsU
+                    htargsB htyEv
+                    hWhnfEv
+                    hEtaPropEv hNonrec hGrade hdi hdiKind
+                    hctorAt hcd hcdKind hparamsLe h
+            | _ =>
+              rw [hckind] at h
+              exact hdecline2 hp13 (Prod.mk.inj (Result.ok_injective h).symm)
+    | _ =>
+      rw [hkind] at h
+      exact hdecline2 hp13 (Prod.mk.inj (Result.ok_injective h).symm)
 
 theorem structure_eta_step {W : World} {fs : Proof.Core.Functions}
     (ih : CoreContract W fs) :
     StructureEtaSpec W (Proof.Core.structure_eta (Proof.Core.body fs)) := by
   unfold StructureEtaSpec
-  intro G Δ en en' induct major singleRule m r hinv hRead hmB hmA h
+  intro G Δ en en' induct major singleRule recTy recParams m r hinv hRead hmB hmA h
   rw [Proof.Core.structure_eta.eq_body] at h
   core_opaque dsimp only [Proof.Core.structure_eta.body] at h
   obtain ⟨vw, hvw, h⟩ := bind_eq_ok h
@@ -1197,246 +1461,13 @@ theorem structure_eta_step {W : World} {fs : Proof.Core.Functions}
                       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
                       exact ⟨G3, hp13, hisPropPost⟩
                     | Ok isProp =>
-                      obtain ⟨vw4, hvw4⟩ : ∃ vw, nbe.Engine.view self3 = ok vw := ⟨_, rfl⟩
-                      obtain ⟨⟨rDecl, enD⟩, hrDecl, h⟩ := bind_eq_ok h
-                      obtain ⟨hpD, hokD⟩ := hp3.inv.of_decl hrDecl
-                      cases rDecl with
-                      | Err e =>
-                        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-                        exact ⟨G3, hp13.trans hpD, FailureIn.of_plain (engine_decl_err hrDecl)⟩
-                      | Ok dInd =>
-                        obtain ⟨henD, hgetInd⟩ := hokD dInd rfl
-                        subst enD
-                        dsimp only [uncurry] at h
-                        cases hkind : dInd.kind with
-                        | Inductive params ni ctors rec refl nst all res idx =>
-                          rw [hkind] at h
-                          obtain ⟨di, hdi, hdiParams, _, hdiKind, _, _⟩ := decl_info_spec hp3.inv hvw4 hgetInd
-                          rw [hkind] at hdiKind
-                          obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
-                          have hs1Post :
-                              (∀ res1 en1, s1 = .inr (res1, en1) →
-                                res1 = .Ok major ∧ en1 = self3) ∧
-                              (∀ e5, s1 = .inl e5 → e5 = self3) := by
-                            cases isProp with
-                            | true =>
-                              simp only [↓reduceIte] at hs1
-                              cases Result.ok_injective hs1
-                              exact ⟨(fun _ _ hc => by cases hc), (fun _ hc => by cases hc; rfl)⟩
-                            | false =>
-                              simp only [Bool.false_eq_true, ↓reduceIte] at hs1
-                              obtain ⟨b2, _, hs1⟩ := bind_eq_ok hs1
-                              cases b2 with
-                              | true =>
-                                simp only [↓reduceIte] at hs1
-                                cases Result.ok_injective hs1
-                                exact ⟨(fun _ _ hc => by cases hc; exact ⟨rfl, rfl⟩), (fun _ hc => by cases hc)⟩
-                              | false =>
-                                simp only [Bool.false_eq_true, ↓reduceIte] at hs1
-                                cases Result.ok_injective hs1
-                                exact ⟨(fun _ _ hc => by cases hc), (fun _ hc => by cases hc; rfl)⟩
-                          cases s1 with
-                          | inr p1 =>
-                            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-                            exact hdecline2 hp13 (hs1Post.1 _ _ rfl)
-                          | inl e5 =>
-                            have he5 := hs1Post.2 e5 rfl
-                            subst e5
-                            dsimp only at h
-                            obtain ⟨s2, hs2, h⟩ := bind_eq_ok h
-                            have hs2Post :
-                                (∀ res1 en1, s2 = .inr (res1, en1) →
-                                  res1 = .Ok major ∧ en1 = self3) ∧
-                                (s2 = .inl () →
-                                  isProp = true ∨
-                                    ∃ lv, W.level res = some lv ∧
-                                      (lv.under (CEnv.root di.params us)).Positive) := by
-                              cases isProp with
-                              | true =>
-                                simp only [↓reduceIte] at hs2
-                                cases Result.ok_injective hs2
-                                exact ⟨(fun _ _ hc => by cases hc), fun _ => .inl rfl⟩
-                              | false =>
-                                simp only [Bool.false_eq_true, ↓reduceIte] at hs2
-                                obtain ⟨b2, hb2, hs2⟩ := bind_eq_ok hs2
-                                obtain ⟨s3, hs3, hs2⟩ := bind_eq_ok hs2
-                                obtain ⟨hreslt, hsome⟩ :=
-                                  hp3.inv.world.indResLevel i di params ni ctors rec refl nst all res idx hdi hdiKind
-                                obtain ⟨lv, hlv⟩ := Option.isSome_iff_exists.mp hsome
-                                cases b2 with
-                                | true =>
-                                  simp only [↓reduceIte] at hs3
-                                  cases Result.ok_injective hs3
-                                  cases Result.ok_injective hs2
-                                  have hpos : lv.Positive := terms_positive_sound hp3.inv hreslt hlv hb2
-                                  exact ⟨(fun _ _ hc => by cases hc),
-                                    fun _ => .inr ⟨lv, hlv, fun φ => hpos _⟩⟩
-                                | false =>
-                                  simp only [Bool.false_eq_true, ↓reduceIte] at hs3
-                                  obtain ⟨b3, hb3, hs3⟩ := bind_eq_ok hs3
-                                  cases b3 with
-                                  | true =>
-                                    simp only [↓reduceIte] at hs3
-                                    cases Result.ok_injective hs3
-                                    cases Result.ok_injective hs2
-                                    have hpos := positive_instance_sound hp3.inv hreslt hlv
-                                      (lvlsReads_mono hlvls hp3.ext) hb3
-                                    refine ⟨(fun _ _ hc => by cases hc), fun _ => .inr ⟨lv, hlv, ?_⟩⟩
-                                    simpa [hdiParams, alloc.vec.Vec.deref] using hpos
-                                  | false =>
-                                    simp only [Bool.false_eq_true, ↓reduceIte] at hs3
-                                    cases Result.ok_injective hs3
-                                    cases Result.ok_injective hs2
-                                    exact ⟨(fun _ _ hc => by cases hc; exact ⟨rfl, rfl⟩),
-                                      fun hc => by cases hc⟩
-                            cases s2 with
-                            | inr p1 =>
-                              obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-                              exact hdecline2 hp13 (hs2Post.1 _ _ rfl)
-                            | inl _ =>
-                              have hPosOrProp := hs2Post.2 rfl
-                              obtain ⟨ctor, hctor, h⟩ := bind_eq_ok h
-                              have hctorAt : ctors.val[0]? = some ctor := vec_index_usize_eq hctor
-                              obtain ⟨⟨rCtor, enC⟩, hrCtor, h⟩ := bind_eq_ok h
-                              obtain ⟨hpC, hokC⟩ := hp3.inv.of_decl hrCtor
-                              cases rCtor with
-                              | Err e =>
-                                obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-                                exact ⟨G3, hp13.trans hpC, FailureIn.of_plain (engine_decl_err hrCtor)⟩
-                              | Ok dCtor =>
-                                obtain ⟨henC, hgetCtor⟩ := hokC dCtor rfl
-                                subst enC
-                                dsimp only [uncurry] at h
-                                cases hckind : dCtor.kind with
-                                | Constructor cparent cparams fields =>
-                                  rw [hckind] at h
-                                  obtain ⟨cd, hcd, _, _, hcdKind, _, _⟩ :=
-                                    decl_info_spec hp3.inv hvw4 hgetCtor
-                                  rw [hckind] at hcdKind
-                                  simp only [hvw4, bind_ok] at h
-                                  obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
-                                  simp only [lift, bind_ok] at h
-                                  have hi1Eq : i1.val = bvs.length :=
-                                    view_spine_len_spec hvw4 (hbvs.mono hp3.ext) hi1
-                                  by_cases hlt : UScalar.cast .Usize i1 < params
-                                  · rw [ite_eq_left hlt] at h
-                                    exact hdecline2 hp13 (Prod.mk.inj (Result.ok_injective h).symm)
-                                  · rw [ite_eq_right hlt] at h
-                                    have hparamsLe : params.val ≤ bvs.length := by
-                                      have hnot : ¬ (UScalar.cast .Usize i1).val < params.val := by
-                                        rwa [UScalar.lt_equiv] at hlt
-                                      rw [cast_u32_usize_val, hi1Eq] at hnot; omega
-                                    obtain ⟨s3, hs3, h⟩ := bind_eq_ok h
-                                    have hty'U3 : UsableBy (G.handles.val major) (G3.handles.val tyW) :=
-                                      (hp3.ghost.valOrigin (Reads.neutral hsv3 (.const hlvls) hspR)).symm ▸ hty'U0
-                                    have hG3bvsU : ∀ u ∈ bvs,
-                                        UsableBy (G.handles.val major) (G3.handles.val u) := fun u hu => by
-                                      obtain ⟨_, hru2⟩ := forall₂_mem_readsVal hforBvs hu
-                                      rw [hp3.ghost.valOrigin hru2]
-                                      exact usableBy_trans hty'U0 (hNeuU u hu)
-                                    have hs3Post : EtaPropPost W G G3 Δ en self3 major
-                                        (.neutral (.const i us ci) targs) i us targs isProp s3 := by
-                                      have decline (eq : s3 = .inr (.Ok major, self3)) :
-                                          EtaPropPost W G G3 Δ en self3 major
-                                            (.neutral (.const i us ci) targs) i us targs isProp s3 :=
-                                        EtaPropPost.decline hp13 eq
-                                      cases isProp with
-                                      | false =>
-                                        simp only [Bool.false_eq_true, ↓reduceIte] at hs3
-                                        cases Result.ok_injective hs3
-                                        refine ⟨(fun _ _ hc => by cases hc), fun self4 hc => ?_⟩
-                                        cases hc
-                                        refine ⟨G3, EnginePost.refl hp3.inv, fun Δ' hcur hallow => ?_⟩
-                                        exact .etaNotProp (hisPropPost Δ' hcur (hty'U0 Δ' hallow))
-                                      | true =>
-                                        simp only [↓reduceIte] at hs3
-                                        cases singleRule with
-                                        | false =>
-                                          simp only [Bool.false_eq_true, ↓reduceIte] at hs3
-                                          exact decline (Result.ok_injective hs3).symm
-                                        | true =>
-                                          simp only [↓reduceIte] at hs3
-                                          obtain ⟨b2, _, hs3⟩ := bind_eq_ok hs3
-                                          cases b2 with
-                                          | true =>
-                                            simp only [↓reduceIte] at hs3
-                                            exact decline (Result.ok_injective hs3).symm
-                                          | false =>
-                                            simp only [Bool.false_eq_true, ↓reduceIte] at hs3
-                                            obtain ⟨b3, _, hs3⟩ := bind_eq_ok hs3
-                                            cases b3 with
-                                            | false =>
-                                              simp only [Bool.false_eq_true, ↓reduceIte] at hs3
-                                              exact decline (Result.ok_injective hs3).symm
-                                            | true =>
-                                              simp only [↓reduceIte] at hs3
-                                              by_cases wrongParent : (cparent != i) = true
-                                              · rw [ite_eq_left wrongParent] at hs3
-                                                exact decline (Result.ok_injective hs3).symm
-                                              · rw [ite_eq_right wrongParent] at hs3
-                                                by_cases wrongFields : (fields != 2#usize) = true
-                                                · rw [ite_eq_left wrongFields] at hs3
-                                                  exact decline (Result.ok_injective hs3).symm
-                                                · rw [ite_eq_right wrongFields] at hs3
-                                                  by_cases wrongParams : (cparams != params) = true
-                                                  · rw [ite_eq_left wrongParams] at hs3
-                                                    exact decline (Result.ok_injective hs3).symm
-                                                  · rw [ite_eq_right wrongParams] at hs3
-                                                    by_cases wrongSpine : (UScalar.cast .Usize i1 != params) = true
-                                                    · rw [ite_eq_left wrongSpine] at hs3
-                                                      exact decline (Result.ok_injective hs3).symm
-                                                    · rw [ite_eq_right wrongSpine] at hs3
-                                                      obtain ⟨levels, _, hs3⟩ := bind_eq_ok hs3
-                                                      by_cases wrongLevels : (levels.len != dCtor.params.len) = true
-                                                      · rw [ite_eq_left wrongLevels] at hs3
-                                                        exact decline (Result.ok_injective hs3).symm
-                                                      · rw [ite_eq_right wrongLevels] at hs3
-                                                        obtain ⟨⟨r4, self4⟩, hpo, hs3⟩ := bind_eq_ok hs3
-                                                        have htargsB3 : ∀ a ∈ targs, a.Below self3.d.val :=
-                                                          neutral_args_below (hty'Sc _ (htySc _ (hp13.sameD.symm ▸ hmB)))
-                                                        have hparamsPre : ∀ d' params' ni' ctors' rec' refl' nst' all' res' idx',
-                                                            W.decl i = some d' →
-                                                            d'.kind = .Inductive params' ni' ctors' rec' refl' nst' all' res' idx' →
-                                                            params'.val ≤ targs.length := by
-                                                          intro d' params' ni' ctors' rec' refl' nst' all' res' idx' hd' hk'
-                                                          rw [hdi] at hd'; cases hd'
-                                                          rw [hdiKind] at hk'; cases hk'
-                                                          exact hforBvs.length_eq ▸ hparamsLe
-                                                        obtain ⟨G4, hp4, hpoPost⟩ := ih.proof_only_structure hp3.inv
-                                                          (lvlsReads_mono hlvls hp3.ext) (hspR.mono hp3.ext) (hbvs.mono hp3.ext)
-                                                          htargsB3 hparamsPre hmA hG3bvsU hpo
-                                                        have packed : ok (etaProofOnlyResult major r4 self4) = ok s3 := by
-                                                          cases r4 with
-                                                          | Err _ => exact hs3
-                                                          | Ok b => cases b <;> exact hs3
-                                                        rw [← Result.ok_injective packed]
-                                                        exact etaPropPost_of_proof_only hp13 hp4
-                                                          (fun Δ' hcur hallow => hisPropPost Δ' hcur (hty'U0 Δ' hallow))
-                                                          hpoPost
-                                    unfold EtaPropPost at hs3Post
-                                    cases s3 with
-                                    | inr p1 =>
-                                      rcases p1 with ⟨r1, en1⟩
-                                      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-                                      obtain ⟨G4, hp14, hok | ⟨e, rfl, hfe⟩⟩ := hs3Post.1 _ _ rfl
-                                      · exact hdecline2 hp14 ⟨hok, rfl⟩
-                                      · exact ⟨G4, hp14, hfe⟩
-                                    | inl self4 =>
-                                      obtain ⟨G4, hp34, hEtaPropEv⟩ := hs3Post.2 self4 rfl
-                                      exact eta_expand_source ih hRead hmB hmA
-                                        (hp3.trans hp34) (hp13.trans hp34)
-                                        (hp2.trans (hp3.trans hp34)).ghost.locals hlvls hbvs hforBvs
-                                        (fun u hu => usableBy_trans hty'U0 (hNeuU u hu))
-                                        (fun k hk => neutral_args_below (hty'Sc k (htySc k hk))) htyEv
-                                        (fun Δ' hcur hallow => hty'Ev Δ' hcur (htyU Δ' hallow))
-                                        hEtaPropEv hNonrec hGrade hdi hdiKind hPosOrProp
-                                        hctorAt hcd hcdKind hparamsLe h
-                                | _ =>
-                                  rw [hckind] at h
-                                  exact hdecline2 hp13 (Prod.mk.inj (Result.ok_injective h).symm)
-                        | _ =>
-                          rw [hkind] at h
-                          exact hdecline2 hp13 (Prod.mk.inj (Result.ok_injective h).symm)
+                      exact eta_check_decl_source ih hRead hmB hmA
+                        hp3 hp13 (hp2.trans hp3).ghost.locals hlvls hspR hbvs hforBvs
+                        (fun u hu => usableBy_trans hty'U0 (hNeuU u hu))
+                        (fun k hk => neutral_args_below (hty'Sc k (htySc k hk))) htyEv
+                        (fun Δ' hcur hallow => hty'Ev Δ' hcur (htyU Δ' hallow))
+                        (fun Δ' hcur hallow => hisPropPost Δ' hcur (hty'U0 Δ' hallow))
+                        hNonrec hGrade h
                 | _ =>
                   rename_i hsv3'
                   rw [hsv3] at hsv3'; cases hsv3'
@@ -3147,7 +3178,7 @@ private noncomputable abbrev structureEtaMember :=
   Leap.Host.Twin.Body.Kernel.nbe.Engine.structure_eta.member
 
 #decompose Leap.Host.Twin.Body.Kernel.nbe.Engine.structure_eta.member EtaTwin.split
-  argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 2 (lam 2 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 3 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 2 (lam 2 (argArg 7 (lam 3 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 5 (lam 9 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 6 (lam 3 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (full)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) => EtaTwin.expand
+  argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 2 (lam 2 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 3 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 2 (lam 2 (argArg 7 (lam 3 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 5 (lam 9 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 6 (lam 3 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (full)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) => EtaTwin.expand
   argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 2 (lam 2 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 3 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 2 (lam 2 (argArg 7 (lam 3 (argArg 4 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (full)))))))))))))))))))))))))))))))))))) => EtaTwin.checkDecl
 
 private theorem eta_expand_twin {W : World} {cl : PureClosures} {own : Option InputId}
@@ -3162,7 +3193,8 @@ private theorem eta_expand_twin {W : World} {cl : PureClosures} {own : Option In
         atCursor (cc Twin.Body.Kernel.nbe.Engine.apply_many.index) q (en, v, args)))
     (hConstantSrc : ∀ {G Δ en n ls q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
       bodyAt (Twin.Body.Kernel.nbe.Engine.constant en n ls) q = ok out → nbe.Engine.constant en n ls = ok out)
-    {initial : nbe.Engine} {singleRule : Bool} {qS3 rest : Cursor pureSignature}
+    {initial : nbe.Engine} {singleRule : Bool} {recTy : U32} {recParams : Usize}
+    {qS3 rest : Cursor pureSignature}
     {G G1 G2 G4 : Ghost} {Δ : Ctx} {en self2 self4 en' : nbe.Engine}
     {major : nbe.V} {i sp ctor : U32} {ls : nbe.List} {us : List Lvl} {ci : nbe.Class}
     {m ty : CVal} {bvs : List nbe.V} {targs : List CVal}
@@ -3185,14 +3217,12 @@ private theorem eta_expand_twin {W : World} {cl : PureClosures} {own : Option In
     (hNonrec : NonrecStructure W i) (hGrade : m.EtaGrade g)
     (hdi : W.decl i = some di)
     (hdiKind : di.kind = .Inductive params ni ctors rec refl nst all res idx)
-    (hPosOrProp : isProp = true ∨ ∃ lv, W.level res = some lv ∧
-      (lv.under (CEnv.root di.params us)).Positive)
     (hctorAt : ctors.val[0]? = some ctor)
     (hcd : W.decl ctor = some cd) (hcdKind : cd.kind = .Constructor cparent cparams fields)
     (hparamsLe : params.val ≤ bvs.length)
     (legalS3 : AllReplies (LegalReply cl own) qS3)
-    (afterS3 : (EtaTwin.expand (initial, i, major, singleRule) sp ls params ctor fields self4).evalWith cc
-      (EtaTwin.expand (initial, i, major, singleRule) sp ls params ctor fields self4).entry qS3 =
+    (afterS3 : (EtaTwin.expand (initial, i, major, singleRule, recTy, recParams) sp ls params ctor fields self4).evalWith cc
+      (EtaTwin.expand (initial, i, major, singleRule, recTy, recParams) sp ls params ctor fields self4).entry qS3 =
         ok ((r, en'), rest)) :
     EtaStepResult W G Δ en en' i major m r := by
   unfold EtaTwin.expand at afterS3
@@ -3315,7 +3345,7 @@ private theorem eta_expand_twin {W : World} {cl : PureClosures} {own : Option In
       exact .structEta hNonrec hGrade htyDer
         ((hWhnfEv.mono_locals hloc27) Δ' hcur hallow)
         ((hEtaPropEv.mono_locals hloc47) Δ' hcur hallow)
-        hdi hdiKind hPosOrProp hctorAt hcd hcdKind
+        hdi hdiKind hctorAt hcd hcdKind
         (hforBvs.length_eq ▸ hparamsLe) ⟨cCls, hFitsC, rfl⟩
         hAppPre hEtaFields
 
@@ -3334,16 +3364,12 @@ private theorem eta_check_decl_twin {W : World} {cl : PureClosures} {own : Optio
         atCursor (cc Twin.Body.Kernel.nbe.Engine.proof_only_structure.index) q (en, n, levels, sp)))
     (hDeclSrc : ∀ {G Δ en n q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
       bodyAt (Twin.Body.Kernel.nbe.Engine.decl en n) q = ok out → nbe.Engine.decl en n = ok out)
-    (hPositiveSrc : ∀ {G Δ en l q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
-      bodyAt (Twin.Body.Kernel.term.Terms.positive en.t l) q = ok out → term.Terms.positive en.t l = ok out)
-    (hPositiveInstSrc : ∀ {G Δ en l params ls q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
-      bodyAt (Twin.Body.Kernel.nbe.Engine.positive_instance en l params ls) q = ok out →
-        nbe.Engine.positive_instance en l params ls = ok out)
     (hConstantSrc : ∀ {G Δ en n ls q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
       bodyAt (Twin.Body.Kernel.nbe.Engine.constant en n ls) q = ok out → nbe.Engine.constant en n ls = ok out)
     {G G1 G2 G3 : Ghost} {Δ : Ctx} {en self2 self3 en' : nbe.Engine}
     {major : nbe.V} {i sp : U32} {ls : nbe.List} {us : List Lvl} {ci : nbe.Class}
-    {singleRule isProp : Bool} {m ty : CVal} {bvs : List nbe.V} {targs : List CVal}
+    {singleRule isProp : Bool} {recTy : U32} {recParams : Usize}
+    {m ty : CVal} {bvs : List nbe.V} {targs : List CVal}
     {g r} {qProp rest : Cursor pureSignature}
     (hRead : ReadsVal (EngineRd en) major m)
     (hmB : m.Below en.d.val) (hmA : (G.handles.val major).Allows Δ)
@@ -3361,8 +3387,8 @@ private theorem eta_check_decl_twin {W : World} {cl : PureClosures} {own : Optio
     (hPropEv : Evidence W G3.locals (G.handles.val major) (.isProp (.neutral (.const i us ci) targs) isProp))
     (hNonrec : NonrecStructure W i) (hGrade : m.EtaGrade g)
     (legalProp : AllReplies (LegalReply cl own) qProp)
-    (afterProp : (EtaTwin.checkDecl (en, i, major, singleRule) sp ls (.Ok isProp, self3) isProp).evalWith cc
-      (EtaTwin.checkDecl (en, i, major, singleRule) sp ls (.Ok isProp, self3) isProp).entry qProp =
+    (afterProp : (EtaTwin.checkDecl (en, i, major, singleRule, recTy, recParams) sp ls (.Ok isProp, self3) isProp).evalWith cc
+      (EtaTwin.checkDecl (en, i, major, singleRule, recTy, recParams) sp ls (.Ok isProp, self3) isProp).entry qProp =
         ok ((r, en'), rest)) :
     EtaStepResult W G Δ en en' i major m r := by
   dsimp only [EtaTwin.checkDecl] at afterProp
@@ -3387,7 +3413,7 @@ private theorem eta_check_decl_twin {W : World} {cl : PureClosures} {own : Optio
     | Inductive params ni ctors rec refl nst all res idx =>
       rw [hkind] at afterDecl
       dsimp only at afterDecl
-      obtain ⟨di, hdi, hdiParams, _, hdiKind, _, _⟩ := decl_info_spec hp3.inv hvw4 hgetInd
+      obtain ⟨di, hdi, _, _, hdiKind, _, _⟩ := decl_info_spec hp3.inv hvw4 hgetInd
       rw [hkind] at hdiKind
       obtain ⟨s1, qS1, hs1, afterS1⟩ := MBody.evalWith_bind_ok afterDecl
       have legalS1 : AllReplies (LegalReply cl own) qS1 := by
@@ -3422,72 +3448,55 @@ private theorem eta_check_decl_twin {W : World} {cl : PureClosures} {own : Optio
       | inl e5 =>
         have he5 := hs1Post.2 e5 rfl
         subst e5
-        obtain ⟨s2, qS2, hs2, afterS2⟩ := MBody.evalWith_bind_ok afterS1
+        obtain ⟨proofFields, qFields, hfields, afterFields⟩ := MBody.evalWith_bind_ok afterS1
+        have legalFields : AllReplies (LegalReply cl own) qFields := by
+          obtain ⟨front, rfl⟩ := member_prefix hpre _ _ hfields
+          exact allReplies_suffix legalS1
+        have hfieldsProp : isProp = true → proofFields = true := by
+          intro prop
+          replace hfields := (evalWith_dite_pos prop).symm.trans hfields
+          exact (Result.ok_injective (MBody.evalWith_lift_ok hfields).1).symm
+        obtain ⟨s2, qS2, hs2, afterS2⟩ := MBody.evalWith_bind_ok afterFields
         have legalS2 : AllReplies (LegalReply cl own) qS2 := by
           obtain ⟨front, rfl⟩ := member_prefix hpre _ _ hs2
-          exact allReplies_suffix legalS1
+          exact allReplies_suffix legalFields
         have hs2Post :
-            (∀ res1 en1, s2 = .inr (res1, en1) →
-              res1 = .Ok major ∧ en1 = self3) ∧
-            (s2 = .inl () →
-              isProp = true ∨
-                ∃ lv, W.level res = some lv ∧
-                  (lv.under (CEnv.root di.params us)).Positive) := by
-          cases isProp with
-          | true =>
-            replace hs2 := (evalWith_dite_pos (p := ((true : Bool) = true)) rfl).symm.trans hs2
-            obtain ⟨eq, _⟩ := MBody.evalWith_lift_ok hs2
-            cases Result.ok_injective eq
-            exact ⟨(fun _ _ hc => by cases hc), fun _ => .inl rfl⟩
-          | false =>
-            replace hs2 := (evalWith_dite_neg (p := ((false : Bool) = true)) Bool.false_ne_true).symm.trans hs2
-            obtain ⟨b2, q2, positiveRun, hs2⟩ := bind_body_ok hs2
-            have hb2 := hPositiveSrc hp3.inv legalS1 (bodyAt_of positiveRun)
-            have legal₂ : AllReplies (LegalReply cl own) q2 := by
-              obtain ⟨front, rfl⟩ := body_prefix _ _ positiveRun
-              exact allReplies_suffix legalS1
-            obtain ⟨s3, _, hs3, hs2⟩ := MBody.evalWith_bind_ok hs2
-            obtain ⟨hreslt, hsome⟩ :=
-              hp3.inv.world.indResLevel i di params ni ctors rec refl nst all res idx hdi hdiKind
-            obtain ⟨lv, hlv⟩ := Option.isSome_iff_exists.mp hsome
-            cases b2 with
-            | true =>
-              replace hs3 := (evalWith_dite_pos (p := ((true : Bool) = true)) rfl).symm.trans hs3
-              obtain ⟨eq, _⟩ := MBody.evalWith_lift_ok hs3
-              cases Result.ok_injective eq
-              obtain ⟨eq, _⟩ := MBody.evalWith_lift_ok hs2
-              cases Result.ok_injective eq
-              have hpos : lv.Positive := terms_positive_sound hp3.inv hreslt hlv hb2
-              exact ⟨(fun _ _ hc => by cases hc),
-                fun _ => .inr ⟨lv, hlv, fun φ => hpos _⟩⟩
-            | false =>
-              replace hs3 := (evalWith_dite_neg (p := ((false : Bool) = true)) Bool.false_ne_true).symm.trans hs3
-              obtain ⟨b3, _, positiveInstRun, hs3⟩ := bind_body_ok hs3
-              have hb3 := hPositiveInstSrc hp3.inv legal₂ (bodyAt_of positiveInstRun)
-              obtain ⟨eq, _⟩ := MBody.evalWith_lift_ok hs3
-              cases b3 with
-              | true =>
-                cases Result.ok_injective eq
-                obtain ⟨eq, _⟩ := MBody.evalWith_lift_ok hs2
-                cases Result.ok_injective eq
-                have hpos := positive_instance_sound hp3.inv hreslt hlv
-                  (lvlsReads_mono hlvls hp3.ext) hb3
-                refine ⟨(fun _ _ hc => by cases hc), fun _ => .inr ⟨lv, hlv, ?_⟩⟩
-                simpa [hdiParams, alloc.vec.Vec.deref] using hpos
-              | false =>
-                cases Result.ok_injective eq
-                obtain ⟨eq, _⟩ := MBody.evalWith_lift_ok hs2
-                cases Result.ok_injective eq
-                exact ⟨(fun _ _ hc => by cases hc; exact ⟨rfl, rfl⟩),
-                  fun hc => by cases hc⟩
-        cases s2 with
-        | inr p1 =>
-          obtain ⟨h, _⟩ := MBody.evalWith_lift_ok afterS2
-          obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-          exact hdecline2 hp13 (hs2Post.1 _ _ rfl)
-        | inl _ =>
-          have hPosOrProp := hs2Post.2 rfl
-          obtain ⟨ctor, hctor, afterS2⟩ := bind_lift_ok afterS2
+            s2 = .inr (.Ok major, self3) ∨
+            s2 = .inr (.Ok major, { self3 with s := { self3.s with proof_eta := .Skipped } }) ∨
+            s2 = .inl (self3.s, self3.known) := by
+          by_cases check : proofFields = true
+          · replace hs2 := (evalWith_dite_pos check).symm.trans hs2
+            obtain ⟨gate, hg, hs2⟩ := bind_lift_ok hs2
+            have hgPost : gate = .inl self3.known ∨ gate = .inr (self3.s, self3.known) := by
+              by_cases prop : isProp = true
+              · rw [ite_eq_left prop] at hg
+                obtain ⟨b, _, hg⟩ := bind_eq_ok hg
+                cases b
+                · exact .inr (Result.ok_injective hg).symm
+                · exact .inl (Result.ok_injective hg).symm
+              · rw [ite_eq_right prop] at hg
+                exact .inl (Result.ok_injective hg).symm
+            rcases hgPost with rfl | rfl
+            · obtain ⟨large, _, _, hs2⟩ := bind_body_ok hs2
+              obtain ⟨hs2, _⟩ := MBody.evalWith_lift_ok hs2
+              by_cases big : large = true
+              · rw [ite_eq_left big] at hs2
+                obtain ⟨mark, _, hs2⟩ := bind_eq_ok hs2
+                cases mark
+                · exact .inr (.inr (Result.ok_injective hs2).symm)
+                · exact .inr (.inl (Result.ok_injective hs2).symm)
+              · rw [ite_eq_right big] at hs2
+                exact .inl (Result.ok_injective hs2).symm
+            · exact .inr (.inr (Result.ok_injective (MBody.evalWith_lift_ok hs2).1).symm)
+          · replace hs2 := (evalWith_dite_neg check).symm.trans hs2
+            obtain ⟨hs2, _⟩ := MBody.evalWith_lift_ok hs2
+            exact .inr (.inr (Result.ok_injective hs2).symm)
+        rcases hs2Post with rfl | rfl | rfl
+        · obtain ⟨h, _⟩ := MBody.evalWith_lift_ok afterS2
+          exact hdecline2 hp13 (Prod.mk.inj (Result.ok_injective h).symm)
+        · obtain ⟨h, _⟩ := MBody.evalWith_lift_ok afterS2
+          exact hdecline2 (hp13.trans hp3.inv.skipProofEta) (Prod.mk.inj (Result.ok_injective h).symm)
+        · obtain ⟨ctor, hctor, afterS2⟩ := bind_lift_ok afterS2
           have hctorAt : ctors.val[0]? = some ctor := vec_index_usize_eq hctor
           obtain ⟨⟨rCtor, enC⟩, qCtor, ctorRun, afterCtor⟩ := bind_body_ok afterS2
           have hrCtor := hDeclSrc hp3.inv legalS2 (bodyAt_of ctorRun)
@@ -3542,8 +3551,10 @@ private theorem eta_check_decl_twin {W : World} {cl : PureClosures} {own : Optio
                       EtaPropPost W G G3 Δ en self3 major
                         (.neutral (.const i us ci) targs) i us targs isProp s3 :=
                     EtaPropPost.decline hp13 eq
-                  cases isProp with
+                  cases proofFields with
                   | false =>
+                    have hp : isProp = false := by cases isProp <;> first | rfl | exact False.elim (Bool.false_ne_true (hfieldsProp rfl))
+                    subst isProp
                     replace hs3 := (evalWith_dite_neg (p := ((false : Bool) = true)) Bool.false_ne_true).symm.trans hs3
                     obtain ⟨eq, _⟩ := MBody.evalWith_lift_ok hs3
                     cases Result.ok_injective eq
@@ -3555,63 +3566,74 @@ private theorem eta_check_decl_twin {W : World} {cl : PureClosures} {own : Optio
                     replace hs3 := (evalWith_dite_pos (p := ((true : Bool) = true)) rfl).symm.trans hs3
                     by_cases single : singleRule = true
                     · replace hs3 := (evalWith_dite_pos single).symm.trans hs3
-                      obtain ⟨b2, _, hs3⟩ := bind_lift_ok hs3
-                      by_cases notAnd : b2 = true
-                      · replace hs3 := (evalWith_dite_pos notAnd).symm.trans hs3
-                        exact decline (Result.ok_injective (MBody.evalWith_lift_ok hs3).1).symm
-                      · replace hs3 := (evalWith_dite_neg notAnd).symm.trans hs3
-                        obtain ⟨b3, qEq, eqRun, hs3⟩ := bind_body_ok hs3
-                        have legalEq : AllReplies (LegalReply cl own) qEq := by
-                          obtain ⟨front, rfl⟩ := body_prefix _ _ eqRun
-                          exact allReplies_suffix legalCtor
-                        by_cases zero : b3 = true
-                        · replace hs3 := (evalWith_dite_pos zero).symm.trans hs3
-                          by_cases wrongParent : (cparent != i) = true
-                          · replace hs3 := (evalWith_dite_pos wrongParent).symm.trans hs3
-                            exact decline (Result.ok_injective (MBody.evalWith_lift_ok hs3).1).symm
-                          · replace hs3 := (evalWith_dite_neg wrongParent).symm.trans hs3
-                            by_cases wrongFields : (fields != 2#usize) = true
-                            · replace hs3 := (evalWith_dite_pos wrongFields).symm.trans hs3
-                              exact decline (Result.ok_injective (MBody.evalWith_lift_ok hs3).1).symm
-                            · replace hs3 := (evalWith_dite_neg wrongFields).symm.trans hs3
-                              by_cases wrongParams : (cparams != params) = true
-                              · replace hs3 := (evalWith_dite_pos wrongParams).symm.trans hs3
-                                exact decline (Result.ok_injective (MBody.evalWith_lift_ok hs3).1).symm
-                              · replace hs3 := (evalWith_dite_neg wrongParams).symm.trans hs3
-                                by_cases wrongSpine : (UScalar.cast .Usize i1 != params) = true
-                                · replace hs3 := (evalWith_dite_pos wrongSpine).symm.trans hs3
-                                  exact decline (Result.ok_injective (MBody.evalWith_lift_ok hs3).1).symm
-                                · replace hs3 := (evalWith_dite_neg wrongSpine).symm.trans hs3
-                                  obtain ⟨_, _, hs3⟩ := bind_lift_ok hs3
-                                  obtain ⟨levels, _, hs3⟩ := bind_lift_ok hs3
-                                  by_cases wrongLevels : (levels.len != dCtor.params.len) = true
-                                  · replace hs3 := (evalWith_dite_pos wrongLevels).symm.trans hs3
-                                    exact decline (Result.ok_injective (MBody.evalWith_lift_ok hs3).1).symm
-                                  · replace hs3 := (evalWith_dite_neg wrongLevels).symm.trans hs3
-                                    obtain ⟨⟨r4, self4⟩, _, hpo, hs3⟩ := bind_call_ok hs3
-                                    have htargsB3 : ∀ a ∈ targs, a.Below self3.d.val :=
-                                      htargsB _ (hp13.sameD.symm ▸ hmB)
-                                    have hparamsPre : ∀ d' params' ni' ctors' rec' refl' nst' all' res' idx',
-                                        W.decl i = some d' →
-                                        d'.kind = .Inductive params' ni' ctors' rec' refl' nst' all' res' idx' →
-                                        params'.val ≤ targs.length := by
-                                      intro d' params' ni' ctors' rec' refl' nst' all' res' idx' hd' hk'
-                                      rw [hdi] at hd'; cases hd'
-                                      rw [hdiKind] at hk'; cases hk'
-                                      exact hforBvs.length_eq ▸ hparamsLe
-                                    obtain ⟨G4, hp4, hpoPost⟩ := hProofOnly qEq legalEq hp3.inv
-                                      (lvlsReads_mono hlvls hp3.ext) (hspR.mono hp3.ext) (hbvs.mono hp3.ext)
-                                      htargsB3 hparamsPre hmA hG3bvsU (atCursor_of hpo)
-                                    have packed : ok (etaProofOnlyResult major r4 self4) = ok s3 := by
-                                      cases r4 with
-                                      | Err _ => exact (MBody.evalWith_lift_ok hs3).1
-                                      | Ok b => cases b <;> exact (MBody.evalWith_lift_ok hs3).1
-                                    rw [← Result.ok_injective packed]
-                                    exact etaPropPost_of_proof_only hp13 hp4
-                                      (fun Δ' hcur hallow => hPropEv Δ' hcur hallow)
-                                      hpoPost
-                        · replace hs3 := (evalWith_dite_neg zero).symm.trans hs3
+                      obtain ⟨guard, qEq, hg, hs3⟩ := MBody.evalWith_bind_ok hs3
+                      have legalEq : AllReplies (LegalReply cl own) qEq := by
+                        obtain ⟨front, rfl⟩ := member_prefix hpre _ _ hg
+                        exact allReplies_suffix legalCtor
+                      have hgPost : guard = .inr (.Ok major, self3) ∨ guard = .inl self3.known := by
+                        by_cases prop : isProp = true
+                        · replace hg := (evalWith_dite_pos prop).symm.trans hg
+                          obtain ⟨isAnd, _, hg⟩ := bind_lift_ok hg
+                          obtain ⟨test, _, ht, hg⟩ := MBody.evalWith_bind_ok hg
+                          have htPost : test = .inr (.Ok major, self3) ∨ test = .inl () := by
+                            by_cases conj : isAnd = true
+                            · replace ht := (evalWith_dite_pos conj).symm.trans ht
+                              obtain ⟨zero, _, _, ht⟩ := bind_body_ok ht
+                              obtain ⟨ht, _⟩ := MBody.evalWith_lift_ok ht
+                              split at ht
+                              · split at ht
+                                · exact .inl (Result.ok_injective ht).symm
+                                · exact .inr (Result.ok_injective ht).symm
+                              · exact .inl (Result.ok_injective ht).symm
+                            · replace ht := (evalWith_dite_neg conj).symm.trans ht
+                              exact .inr (Result.ok_injective (MBody.evalWith_lift_ok ht).1).symm
+                          rcases htPost with rfl | rfl
+                          · exact .inl (Result.ok_injective (MBody.evalWith_lift_ok hg).1).symm
+                          · exact .inr (Result.ok_injective (MBody.evalWith_lift_ok hg).1).symm
+                        · replace hg := (evalWith_dite_neg prop).symm.trans hg
+                          exact .inr (Result.ok_injective (MBody.evalWith_lift_ok hg).1).symm
+                      rcases hgPost with rfl | rfl
+                      · exact decline (Result.ok_injective (MBody.evalWith_lift_ok hs3).1).symm
+                      · by_cases wrongParent : (cparent != i) = true
+                        · replace hs3 := (evalWith_dite_pos wrongParent).symm.trans hs3
                           exact decline (Result.ok_injective (MBody.evalWith_lift_ok hs3).1).symm
+                        · replace hs3 := (evalWith_dite_neg wrongParent).symm.trans hs3
+                          by_cases wrongParams : (cparams != params) = true
+                          · replace hs3 := (evalWith_dite_pos wrongParams).symm.trans hs3
+                            exact decline (Result.ok_injective (MBody.evalWith_lift_ok hs3).1).symm
+                          · replace hs3 := (evalWith_dite_neg wrongParams).symm.trans hs3
+                            by_cases wrongSpine : (UScalar.cast .Usize i1 != params) = true
+                            · replace hs3 := (evalWith_dite_pos wrongSpine).symm.trans hs3
+                              exact decline (Result.ok_injective (MBody.evalWith_lift_ok hs3).1).symm
+                            · replace hs3 := (evalWith_dite_neg wrongSpine).symm.trans hs3
+                              obtain ⟨_, _, hs3⟩ := bind_lift_ok hs3
+                              obtain ⟨levels, _, hs3⟩ := bind_lift_ok hs3
+                              by_cases wrongLevels : (levels.len != dCtor.params.len) = true
+                              · replace hs3 := (evalWith_dite_pos wrongLevels).symm.trans hs3
+                                exact decline (Result.ok_injective (MBody.evalWith_lift_ok hs3).1).symm
+                              · replace hs3 := (evalWith_dite_neg wrongLevels).symm.trans hs3
+                                obtain ⟨⟨r4, self4⟩, _, hpo, hs3⟩ := bind_call_ok hs3
+                                have htargsB3 : ∀ a ∈ targs, a.Below self3.d.val :=
+                                  htargsB _ (hp13.sameD.symm ▸ hmB)
+                                have hparamsPre : ∀ d' params' ni' ctors' rec' refl' nst' all' res' idx',
+                                    W.decl i = some d' →
+                                    d'.kind = .Inductive params' ni' ctors' rec' refl' nst' all' res' idx' →
+                                    params'.val ≤ targs.length := by
+                                  intro d' params' ni' ctors' rec' refl' nst' all' res' idx' hd' hk'
+                                  rw [hdi] at hd'; cases hd'
+                                  rw [hdiKind] at hk'; cases hk'
+                                  exact hforBvs.length_eq ▸ hparamsLe
+                                obtain ⟨G4, hp4, hpoPost⟩ := hProofOnly qEq legalEq hp3.inv
+                                  (lvlsReads_mono hlvls hp3.ext) (hspR.mono hp3.ext) (hbvs.mono hp3.ext)
+                                  htargsB3 hparamsPre hmA hG3bvsU (atCursor_of hpo)
+                                have packed : ok (etaProofOnlyResult major r4 self4) = ok s3 := by
+                                  cases r4 with
+                                  | Err _ => exact (MBody.evalWith_lift_ok hs3).1
+                                  | Ok b => cases b <;> exact (MBody.evalWith_lift_ok hs3).1
+                                rw [← Result.ok_injective packed]
+                                exact etaPropPost_of_proof_only hp13 hp4
+                                  (fun Δ' hcur hallow => hPropEv Δ' hcur hallow)
+                                  hpoPost
                     · replace hs3 := (evalWith_dite_neg single).symm.trans hs3
                       exact decline (Result.ok_injective (MBody.evalWith_lift_ok hs3).1).symm
                 unfold EtaPropPost at hs3Post
@@ -3625,13 +3647,14 @@ private theorem eta_check_decl_twin {W : World} {cl : PureClosures} {own : Optio
                   · exact ⟨G4, hp14, hfe⟩
                 | inl self4 =>
                   obtain ⟨G4, hp34, hEtaPropEv⟩ := hs3Post.2 self4 rfl
-                  exact eta_expand_twin (initial := en) (singleRule := singleRule) hpre hLoop hApply hConstantSrc hRead hmB hmA
+                  exact eta_expand_twin (initial := en) (singleRule := singleRule)
+                    (recTy := recTy) (recParams := recParams) hpre hLoop hApply hConstantSrc hRead hmB hmA
                     (hp3.trans hp34) (hp13.trans hp34)
                     (fun k j a h => hp34.ghost.locals k j a (hloc13 k j a h)) hlvls hbvs hforBvs
                     hBvsU
                     htargsB htyEv
                     hWhnfEv
-                    hEtaPropEv hNonrec hGrade hdi hdiKind hPosOrProp
+                    hEtaPropEv hNonrec hGrade hdi hdiKind
                     hctorAt hcd hcdKind hparamsLe legalS3 afterS3
             | _ =>
               rw [hckind] at afterCtor
@@ -3669,18 +3692,13 @@ theorem structure_eta_stepP {W : World} {cl : PureClosures} {own : Option InputI
         nbe.View.nonrec_structure vw n = ok out)
     (hDeclSrc : ∀ {G Δ en n q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
       bodyAt (Twin.Body.Kernel.nbe.Engine.decl en n) q = ok out → nbe.Engine.decl en n = ok out)
-    (hPositiveSrc : ∀ {G Δ en l q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
-      bodyAt (Twin.Body.Kernel.term.Terms.positive en.t l) q = ok out → term.Terms.positive en.t l = ok out)
-    (hPositiveInstSrc : ∀ {G Δ en l params ls q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
-      bodyAt (Twin.Body.Kernel.nbe.Engine.positive_instance en l params ls) q = ok out →
-        nbe.Engine.positive_instance en l params ls = ok out)
     (hConstantSrc : ∀ {G Δ en n ls q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
       bodyAt (Twin.Body.Kernel.nbe.Engine.constant en n ls) q = ok out → nbe.Engine.constant en n ls = ok out) :
     ∀ q, AllReplies (LegalReply cl own) q →
-      StructureEtaSpec W (fun en n major singleRule =>
+      StructureEtaSpec W (fun en n major singleRule recTy recParams =>
         atCursor (fun arg => (structureEtaMember arg).evalWith cc (structureEtaMember arg).entry)
-          q (en, n, major, singleRule)) := by
-  intro q hq G Δ en en' induct major singleRule m r hinv hRead hmB hmA h
+          q (en, n, major, singleRule, recTy, recParams)) := by
+  intro q hq G Δ en en' induct major singleRule recTy recParams m r hinv hRead hmB hmA h
   obtain ⟨rest, h⟩ := of_atCursor h
   dsimp only [structureEtaMember] at h
   rw [Twin.Body.Kernel.nbe.Engine.structure_eta.member.eq_body] at h
@@ -3796,7 +3814,7 @@ theorem structure_eta_stepP {W : World} {cl : PureClosures} {own : Option InputI
                       exact ⟨G3, hp13, hisPropPost⟩
                     | Ok isProp =>
                       exact eta_check_decl_twin hpre hLoop hApply hProofOnly hDeclSrc
-                        hPositiveSrc hPositiveInstSrc hConstantSrc hRead hmB hmA
+                        hConstantSrc hRead hmB hmA
                         hp3 hp13 (hp2.trans hp3).ghost.locals hlvls hspR hbvs hforBvs
                         (fun u hu => usableBy_trans hty'U0 (hNeuU u hu))
                         (fun k hk => neutral_args_below (hty'Sc k (htySc k hk))) htyEv

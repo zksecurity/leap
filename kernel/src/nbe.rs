@@ -567,6 +567,7 @@ pub(crate) struct Store {
     /// Keep the mark with the store, including across clears that retain
     /// signatures or native decisions.
     pub(crate) speculative: bool,
+    pub(crate) proof_eta: ProofEta,
     /// Peak capacity of discarded passes, charged at job completion.
     discarded_peak: usize,
     /// Support belongs to one declaration, including its native retries.
@@ -642,6 +643,16 @@ pub(crate) struct Store {
     verdict_known: Known,
 }
 
+/// A cached reduction can hide a skipped expansion from a later job.
+/// Keep that evidence with the store. Only a fresh retry uses Expand
+/// and its store is discarded before the job returns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProofEta {
+    Ordinary,
+    Skipped,
+    Expand,
+}
+
 pub(crate) type NativeSeed = Arc<(Known, FxHashMap<Name, bool>)>;
 
 impl Default for Store {
@@ -664,6 +675,7 @@ impl Default for Store {
             complete_envs: Default::default(),
             sparse_bytes: 0,
             speculative: false,
+            proof_eta: ProofEta::Ordinary,
             discarded_peak: 0,
             wide: None,
             support: wide::Usage::default(),
@@ -748,6 +760,7 @@ impl Store {
             complete_envs,
             sparse_bytes,
             speculative: _,
+            proof_eta: _,
             discarded_peak,
             wide,
             support,
@@ -869,6 +882,7 @@ impl Store {
         *self = Self {
             seed: self.seed.take(),
             speculative: self.speculative,
+            proof_eta: self.proof_eta,
             native: std::mem::take(&mut self.native),
             signatures: std::mem::take(&mut self.signatures),
             generation: self.generation,
@@ -883,6 +897,7 @@ impl Store {
         *self = Self {
             seed: self.seed.take(),
             speculative: self.speculative,
+            proof_eta: self.proof_eta,
             native: std::mem::take(&mut self.native),
             verdict_known: self.verdict_known,
             ..Self::default()
@@ -1022,6 +1037,7 @@ impl Store {
             complete_envs,
             sparse_bytes,
             speculative: _,
+            proof_eta: _,
             discarded_peak: _,
             wide: _,
             support,
@@ -1167,6 +1183,7 @@ impl Store {
             complete_envs,
             sparse_bytes,
             speculative: _,
+            proof_eta: _,
             discarded_peak: _,
             wide: _,
             support,
@@ -5080,7 +5097,7 @@ impl<'a> Engine<'a> {
         // it is reduced: the result is the same (eta holds for structures),
         // and a major premise without a weak head normal form needs none.
         if !self.view().is_constructor(major) {
-            major = self.structure_eta(induct, major, rules.len() == 1)?;
+            major = self.structure_eta(induct, major, rules.len() == 1, d.ty, params)?;
         }
         // Skip folding a fitting `Nat.succ (Val::Nat(n))` to `Val::Nat(n + 1)` only to
         // unfold it right back to `Nat.succ (Val::Nat(n))` in `nat_constructor` below.
@@ -5245,9 +5262,31 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// The generated first motive ends in Sort u for large elimination
+    /// and Prop otherwise. This also works for auxiliary nested recursors,
+    /// whose major family can have different universes from the block.
+    fn large_elimination(&self, mut ty: Expr, params: usize) -> bool {
+        for _ in 0..params {
+            let NodeView::Pi(_, body) = self.view().view_node(ty) else {
+                return false;
+            };
+            ty = body;
+        }
+        let NodeView::Pi(mut motive, _) = self.view().view_node(ty) else {
+            return false;
+        };
+        while let NodeView::Pi(_, body) = self.view().view_node(motive) {
+            motive = body;
+        }
+        matches!(self.view().view_node(motive), NodeView::Sort(l) if l != 0)
+    }
+
     /// A structure's major premise as its constructor applied to projections.
-    /// For propositions, this expansion requires the two proof slots of `And`.
-    fn structure_eta(&mut self, induct: Name, major: V, single_rule: bool) -> Result<V> {
+    /// The ordinary pass expands only `And` among propositions. A retry
+    /// can expand a structure with large elimination and proof-only fields.
+    fn structure_eta(
+        &mut self, induct: Name, major: V, single_rule: bool, rec_ty: Expr, rec_params: usize,
+    ) -> Result<V> {
         let Val::Neutral(major_head, _) = self.view().val(major) else {
             return Ok(major);
         };
@@ -5279,14 +5318,19 @@ impl<'a> Engine<'a> {
         else {
             return Ok(major);
         };
-        // A data expansion needs the instance's result level to be positive, as con-leche's
-        // eta needs a never-zero result sort: a level that can be zero can be a proposition.
-        // A stored level that is identically zero is zero at every instance.
         if !is_prop && self.t.level_eq(result, 0) {
             return Ok(major);
         }
-        if !is_prop && !self.t.positive(result) && !self.positive_instance(result, &declaration.params, ls) {
-            return Ok(major);
+        let proof_fields = is_prop
+            || (!self.t.positive(result) && !self.positive_instance(result, &declaration.params, ls));
+        if proof_fields && (!is_prop || self.known.and != Some(induct)) {
+            if !self.large_elimination(rec_ty, rec_params) {
+                return Ok(major);
+            }
+            if self.s.proof_eta != ProofEta::Expand {
+                self.s.proof_eta = ProofEta::Skipped;
+                return Ok(major);
+            }
         }
         let ctor = ctors[0];
         let constructor = self.decl(ctor)?;
@@ -5297,12 +5341,11 @@ impl<'a> Engine<'a> {
         if sp_len < params {
             return Ok(major);
         }
-        if is_prop
+        if proof_fields
             && (!single_rule
-                || self.known.and != Some(induct)
-                || !self.t.level_eq(result, 0)
+                || (is_prop && self.known.and == Some(induct)
+                    && (!self.t.level_eq(result, 0) || fields != 2))
                 || parent != induct
-                || fields != 2
                 || ctor_params != params
                 || sp_len != params
                 || self.view().levels(ls).len() != constructor.params.len()

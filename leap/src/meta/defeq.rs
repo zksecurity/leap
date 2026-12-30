@@ -2032,7 +2032,7 @@ impl Meta {
             E::App(..) => {}
             _ => return None,
         }
-        let c = self.st.head_const(e)?;
+        let c = self.match_expr_const(e)?;
         let k = &self.k;
         // Only the operations below evaluate; the head decides before the spine is read.
         let ops = [k.nat_succ, k.nat_add, k.nat_sub, k.nat_mul, k.nat_div, k.nat_mod, k.nat_pow, k.of_nat, k.add_add, k.sub_sub,
@@ -2040,13 +2040,13 @@ impl Meta {
         if !ops.contains(&c) {
             return None;
         }
-        let (_, args) = self.st.app_args(e);
+        let (_, args) = self.match_expr(e);
         let k = &self.k;
-        let is = |me: &Self, i: Expr, c: Name| me.st.is_const_of(i, c);
+        let is = |me: &Self, i: Expr, c: Name| me.st.is_const_of(me.cleanup_annotations(i), c);
         // `instHOp _ i` with `i` the given instance constant.
         let is_h = |me: &Self, i: Expr, h: Name, c: Name| {
-            let (f, xs) = me.st.app_args(i);
-            me.st.is_const_of(f, h) && xs.len() == 2 && me.st.is_const_of(xs[1], c)
+            let (f, xs) = me.match_expr(i);
+            me.st.is_const_of(f, h) && xs.len() == 2 && is(me, xs[1], c)
         };
         let bin = |me: &mut Self, a: Expr, b: Expr| -> Option<(BigUint, BigUint)> { Some((me.eval_nat(a)?, me.eval_nat(b)?)) };
         let (op, a, b) = match args.len() {
@@ -2058,7 +2058,7 @@ impl Meta {
             2 if c == k.nat_mod => ('%', args[0], args[1]),
             2 if c == k.nat_pow => ('^', args[0], args[1]),
             3 if c == k.of_nat => {
-                let (f, xs) = self.st.app_args(args[2]);
+                let (f, xs) = self.match_expr(args[2]);
                 return (self.st.is_const_of(f, self.k.inst_of_nat_nat) && xs.len() == 1).then(|| self.eval_nat(args[1])).flatten();
             }
             4 if c == k.add_add && is(self, args[1], k.inst_add_nat) => ('+', args[2], args[3]),
@@ -2068,8 +2068,8 @@ impl Meta {
             4 if c == k.mod_mod && is(self, args[1], k.inst_mod_nat) => ('%', args[2], args[3]),
             4 if c == k.nat_pow_pow && is(self, args[1], k.inst_nat_pow_nat) => ('^', args[2], args[3]),
             5 if c == k.pow_pow && {
-                let (f, xs) = self.st.app_args(args[2]);
-                self.st.is_const_of(f, k.inst_pow_nat) && xs.len() == 2 && self.st.is_const_of(xs[1], k.inst_nat_pow_nat)
+                let (f, xs) = self.match_expr(args[2]);
+                self.st.is_const_of(f, k.inst_pow_nat) && xs.len() == 2 && is(self, xs[1], k.inst_nat_pow_nat)
             } => ('^', args[3], args[4]),
             6 if c == k.hadd && is_h(self, args[3], k.inst_hadd, k.inst_add_nat) => ('+', args[4], args[5]),
             6 if c == k.hsub && is_h(self, args[3], k.inst_hsub, k.inst_sub_nat) => ('-', args[4], args[5]),
@@ -2077,9 +2077,9 @@ impl Meta {
             6 if c == k.hdiv && is_h(self, args[3], k.inst_hdiv, k.inst_div_nat) => ('/', args[4], args[5]),
             6 if c == k.hmod && is_h(self, args[3], k.inst_hmod, k.inst_mod_nat) => ('%', args[4], args[5]),
             6 if c == k.hpow && {
-                let (f, xs) = self.st.app_args(args[3]);
-                let (g, ys) = if xs.len() == 3 { self.st.app_args(xs[2]) } else { (f, Vec::new().into()) };
-                self.st.is_const_of(f, k.inst_hpow) && xs.len() == 3 && self.st.is_const_of(g, k.inst_pow_nat) && ys.len() == 2 && self.st.is_const_of(ys[1], k.inst_nat_pow_nat)
+                let (f, xs) = self.match_expr(args[3]);
+                let (g, ys) = if xs.len() == 3 { self.match_expr(xs[2]) } else { (f, Vec::new().into()) };
+                self.st.is_const_of(f, k.inst_hpow) && xs.len() == 3 && self.st.is_const_of(g, k.inst_pow_nat) && ys.len() == 2 && is(self, ys[1], k.inst_nat_pow_nat)
             } => ('^', args[4], args[5]),
             _ => return None,
         };
@@ -2671,8 +2671,7 @@ impl Meta {
     }
 
     fn get_of_nat_lit_value(&mut self, e: Expr, type_name: Name) -> R<Option<BigUint>> {
-        let e = self.strip_mdata(e);
-        let (f, args) = self.st.app_args(e);
+        let (f, args) = self.match_expr(e);
         if self.st.const_name(f) != Some(self.k.of_nat) || args.len() != 3 {
             return Ok(None);
         }

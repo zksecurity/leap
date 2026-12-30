@@ -1075,6 +1075,7 @@ impl Core for Meta {
         &self.info
     }
     fn info_mut(&mut self) -> &mut Info {
+        self.open_journal(self.record_layer);
         self.environment_generation += 1;
         &mut self.info
     }

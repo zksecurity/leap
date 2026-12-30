@@ -179,6 +179,22 @@ impl Meta {
         self.take_in_view(layer, Take::Entry(r.clone()), visible);
     }
 
+    /// Keep the entries as they are now, before the first change of a Lean layer at the overlay depth, to go back to: whether a change
+    /// of layer `layer` is journaled. A change that isn't a `Take` calls this too, before it is made: going back drops it.
+    pub(crate) fn open_journal(&mut self, layer: RecordLayer) -> bool {
+        if layer == MODULE_LAYER && self.entry_journals.is_empty() { return false; }
+        self.promote_simp_only();
+        let depth = self.overlay_entries.len();
+        if self.entry_journals.last().is_none_or(|j| j.depth != depth) {
+            let base = Rc::new(self.save_entries());
+            self.entry_journals.push(EntryJournal {
+                depth, base, takes: im::Vector::new(), hidden: RecordLayerMask::default(),
+                base_xcache: None, base_xcache_dirty: false,
+            });
+        }
+        true
+    }
+
     /// Make change `t` of layer `layer` to the entries, journaled at the overlay depth once a Lean layer has made one
     /// there (or at any enclosing depth, so replaying an outer journal preserves inner takes): whether it changed them.
     pub(crate) fn take(&mut self, layer: RecordLayer, t: Take) -> bool {
@@ -187,20 +203,11 @@ impl Meta {
 
     fn take_in_view(&mut self, layer: RecordLayer, t: Take, visible: bool) -> bool {
         self.promote_simp_only();
-        let depth = self.overlay_entries.len();
-        let journaled = self.entry_journals.last().is_some_and(|j| j.depth == depth);
-        let need_journal = layer != MODULE_LAYER || !self.entry_journals.is_empty();
+        let journaled = self.open_journal(layer);
         if layer != MODULE_LAYER && layer == self.record_layer {
             self.layer_used = true;
         }
-        if need_journal && !journaled {
-            let base = Rc::new(self.save_entries());
-            self.entry_journals.push(EntryJournal {
-                depth, base, takes: im::Vector::new(), hidden: RecordLayerMask::default(),
-                base_xcache: None, base_xcache_dirty: false,
-            });
-        }
-        if visible && take_affects_synth(&t) && (journaled || need_journal) {
+        if visible && take_affects_synth(&t) && journaled {
             if layer == MODULE_LAYER {
                 let journal = self.entry_journals.last_mut().expect("the overlay depth's journal");
                 journal.base_xcache = None;
@@ -218,7 +225,7 @@ impl Meta {
             }
         }
         let changed = visible && self.apply_take(&t);
-        if journaled || need_journal {
+        if journaled {
             let journal = self.entry_journals.last_mut().expect("the overlay depth's journal");
             if !visible { journal.hidden.set(layer, false); }
             journal.takes.push_back((layer, t));

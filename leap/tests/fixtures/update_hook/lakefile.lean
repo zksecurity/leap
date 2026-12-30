@@ -21,5 +21,6 @@ target seen pkg : FilePath := Job.async do
 lean_lib Root where
   extraDepTargets := #[`seen]
 
+@[test_driver]
 lean_exe app where
   root := `App

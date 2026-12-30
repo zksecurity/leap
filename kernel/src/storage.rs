@@ -474,6 +474,54 @@ impl<K: Hash + Eq + StableHash + Clone, V> VacantEntry<'_, K, V> {
         }
     }
 }
+
+// Both reads use the same probe and compare the complete key. A cached hit can borrow
+// its value, while a single-record hit must copy it before the decoded row is dropped.
+macro_rules! lookup_base {
+    (@read cached, $flat:ident, $i:expr, $k:ident, $v:ident) => {
+        let ($k, $v) = &$flat.entries[$i];
+    };
+    (@read uncached, $flat:ident, $i:expr, $k:ident, $v:ident) => {
+        let row = $flat.entries.get_uncached($i);
+        let ($k, $v) = row.as_ref();
+    };
+    (@value cached, $v:ident) => { $v };
+    (@value uncached, $v:ident) => { $v.clone() };
+    ($mode:ident, $flat:ident, $key:ident) => {{
+        let slots = match &$flat.lookup {
+            Lookup::MappedHash(slots) => slots.as_slice(),
+            Lookup::MappedDense(index) => {
+                let id = *index.as_slice().get($key.dense_id()?)?;
+                if id == 0 {
+                    return None;
+                }
+                lookup_base!(@read $mode, $flat, id as usize - 1, k, v);
+                return if k.borrow() == $key { Some(lookup_base!(@value $mode, v)) } else { None };
+            }
+        };
+        let hash = $key.stable_hash();
+        let mut s = slot(hash, slots.len());
+        // A malformed trusted file cannot make probing loop forever.
+        let mut remaining = slots.len();
+        while remaining > 0 {
+            let entry = slots[s];
+            if entry == 0 {
+                return None;
+            }
+            if (entry >> 32) as u32 == hash {
+                let id = (entry as u32).checked_sub(1).expect("invalid flat slot");
+                lookup_base!(@read $mode, $flat, id as usize, k, v);
+                if k.borrow() == $key {
+                    return Some(lookup_base!(@value $mode, v));
+                }
+            }
+            s = (s + 1) & (slots.len() - 1);
+            remaining -= 1;
+        }
+        None
+    }};
+}
+
 impl<K: Hash + Eq + StableHash + Clone, V: Clone> Map<K, V>
 where
     (K, V): PageRecord,
@@ -583,37 +631,22 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
         (K, V): PageRecord,
     {
         let flat = self.flat.as_ref()?;
-        let slots = match &flat.lookup {
-            Lookup::MappedHash(slots) => slots.as_slice(),
-            Lookup::MappedDense(index) => {
-                let id = *index.as_slice().get(key.dense_id()?)?;
-                if id == 0 {
-                    return None;
-                }
-                let (k, v) = &flat.entries[id as usize - 1];
-                return if k.borrow() == key { Some(v) } else { None };
-            }
-        };
-        let hash = key.stable_hash();
-        let mut s = slot(hash, slots.len());
-        // A malformed trusted file cannot make probing loop forever.
-        let mut remaining = slots.len();
-        while remaining > 0 {
-            let entry = slots[s];
-            if entry == 0 {
-                return None;
-            }
-            if (entry >> 32) as u32 == hash {
-                let id = (entry as u32).checked_sub(1).expect("invalid flat slot");
-                let (k, v) = &flat.entries[id as usize];
-                if k.borrow() == key {
-                    return Some(v);
-                }
-            }
-            s = (s + 1) & (slots.len() - 1);
-            remaining -= 1;
+        lookup_base!(cached, flat, key)
+    }
+    /// One record at a time for sparse, one-pass reads of the mapped base.
+    pub(crate) fn get_uncached(&self, key: &K) -> Option<V>
+    where
+        (K, V): PageRecord,
+        V: Clone,
+    {
+        if let Some(value) = self.local.get(key) {
+            return Some(value.clone());
         }
-        None
+        let flat = self.flat.as_ref()?;
+        if self.removed.contains(key) {
+            return None;
+        }
+        lookup_base!(uncached, flat, key)
     }
     pub(crate) fn contains_key<Q: Hash + Eq + StableHash + ?Sized>(&self, key: &Q) -> bool
     where

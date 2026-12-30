@@ -72,6 +72,7 @@ crate::prim! {
     /// `System.uptime`: whole seconds.
     pub(crate) fn uptime(rt, _w: Erased) -> Obj {
         rt.check_reader_side_effect()?;
+        crate::prims::sys::differs_between_processes(rt)?;
         match ffi::uptime() {
             Ok(t) => ok_value(box_u64(t as u64)),
             Err(r) => uv_fail(r),
@@ -81,12 +82,14 @@ crate::prim! {
 crate::prim! {
     pub(crate) fn os_getpid(rt, _w: Erased) -> Obj {
         rt.check_reader_side_effect()?;
+        crate::prims::sys::differs_between_processes(rt)?;
         ok_value(box_u64(ffi::getpid() as u64))
     }
 }
 crate::prim! {
     pub(crate) fn os_getppid(rt, _w: Erased) -> Obj {
         rt.check_reader_side_effect()?;
+        crate::prims::sys::differs_between_processes(rt)?;
         ok_value(box_u64(ffi::getppid() as u64))
     }
 }
@@ -250,6 +253,7 @@ crate::prim! {
 crate::prim! {
     pub(crate) fn hrtime(rt, _w: Erased) -> Obj {
         rt.check_reader_side_effect()?;
+        crate::prims::sys::differs_between_processes(rt)?;
         ok_value(box_u64(ffi::hrtime()))
     }
 }
@@ -277,6 +281,7 @@ crate::prim! {
     /// `System.random (size)`: the promise of `size` random bytes.
     pub(crate) fn random(rt, size: u64, _w: Erased) -> Obj {
         rt.check_reader_side_effect()?;
+        crate::prims::sys::differs_between_processes(rt)?;
         // libuv rejects larger requests with `UV_E2BIG`; checking first avoids allocating the buffer.
         if size > 0x7FFF_FFFF {
             return uv_fail(-libc::E2BIG);

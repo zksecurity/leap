@@ -109,8 +109,8 @@ crate::prim! {
         rt.check_shared_ref_write(r)?;
         mark_impure();
         let value = r.read_ref_cell(true);
-        // A converted cell's next write replaces what this takes (`Ref.modify` takes, then puts).
-        if r.is_shared_cell() || r.cell_context() == ESCAPED_CONTEXT {
+        // A converted or outer-context cell's next write replaces what this takes (`Ref.modify` takes, then puts).
+        if r.is_shared_cell() || r.cell_context() != *H::cell_context(rt) {
             rt.taken.insert(r.addr(), value.borrow().addr());
         }
         Ok(value)
@@ -196,11 +196,34 @@ crate::prim! {
 }
 
 crate::prim! {
-    /// `IO.getRandomBytes (n)`: deterministic bytes (they seed `IO.stdGenRef`), so that runs repeat.
+    /// `IO.getRandomBytes (n)`: bytes from the system's random source.
     pub(crate) fn random_bytes(rt, n: usize, _w: Erased) -> Obj {
-        let bytes: Vec<u8> = (0..n).map(|i| (i as u8).wrapping_mul(151).wrapping_add(17)).collect();
-        Ok(io_ok(Obj::<ByteArray>::of_slice(&bytes).erase()))
+        rt.check_reader_side_effect()?;
+        differs_between_processes(rt)?;
+        super::io::observe(rt, |o| o.clock = true);
+        let mut bytes = vec![0u8; n];
+        match system_random(&mut bytes) {
+            Ok(()) => Ok(io_ok(Obj::<ByteArray>::of_slice(&bytes).erase())),
+            Err(e) => super::io::fail(super::io::io_error(e.raw_os_error().unwrap_or(libc::EIO), None)),
+        }
     }
+}
+/// The running function gives what is another in each process or at each call: random bytes, a time, an id. A constant made from it
+/// is not computed ahead for the processes forked later, which would all have the one value.
+pub(crate) fn differs_between_processes<H: Host>(rt: &mut Rt<H>) -> R<()> {
+    crate::obj::mark_impure();
+    if rt.absorbing { return crate::interp::trap("a constant computed ahead uses what differs between processes"); }
+    Ok(())
+}
+/// Fill `bytes` from the system's random source, `/dev/urandom` as in stock Lean.
+fn system_random(bytes: &mut [u8]) -> std::io::Result<()> {
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, bytes)
+}
+/// A new seed for `IO.rand`'s generator, from the system's random source.
+pub fn random_seed() -> std::io::Result<u64> {
+    let mut seed = [0u8; 8];
+    system_random(&mut seed)?;
+    Ok(u64::from_le_bytes(seed))
 }
 /// `f (u : Unit) : Nat`, a constant.
 macro_rules! konst {
@@ -277,27 +300,29 @@ crate::prim! {
         Ok(Obj::scalar(0))
     }
 }
-/// The clock shared with interpreted IO.monoNanosNow.
+/// The system's monotonic clock, which `IO.monoNanosNow` reads: the same one in every process.
 pub fn nanos() -> u64 {
-    use std::sync::OnceLock;
-    static START: OnceLock<std::time::Instant> = OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+    leap_sys::uv::hrtime()
 }
 crate::prim! {
     pub(crate) fn mono_nanos(rt, _w: Erased) -> Obj {
+        differs_between_processes(rt)?;
         super::io::observe(rt, |o| o.clock = true);
         Ok(Obj::<Nat>::of_u64(nanos()).erase())
     }
 }
 crate::prim! {
     pub(crate) fn mono_ms(rt, _w: Erased) -> Obj {
+        differs_between_processes(rt)?;
         super::io::observe(rt, |o| o.clock = true);
         Ok(Obj::<Nat>::of_u64(nanos() / 1_000_000).erase())
     }
 }
 crate::prim! {
+    /// `IO.getTID`: the system's id of the thread that runs the code.
     pub(crate) fn get_tid(rt, _w: Erased) -> u64 {
-        Ok(0)
+        differs_between_processes(rt)?;
+        Ok(leap_sys::process::thread_id())
     }
 }
 crate::prim! {

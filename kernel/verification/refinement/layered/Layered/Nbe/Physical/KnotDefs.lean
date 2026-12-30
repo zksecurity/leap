@@ -559,7 +559,7 @@ def Post.Engine_constructor_of_family (W : World) (x : In Engine.constructor_of_
 
 /-- `structure_eta` satisfies `StructureEtaSpec` at one call. -/
 def Post.Engine_structure_eta (W : World) (x : In Engine.structure_eta.index) (w : Out Engine.structure_eta.index) : Prop :=
-  StructureEtaSpec W (fun a1 a2 a3 a4 => point x w (show In Engine.structure_eta.index from (a1, a2, a3, a4)))
+  StructureEtaSpec W (fun a1 a2 a3 a4 a5 a6 => point x w (show In Engine.structure_eta.index from (a1, a2, a3, a4, a5, a6)))
 
 /-- `structure_eta_loop` satisfies `StructureEtaLoopSpec` at one call. -/
 def Post.Engine_structure_eta_loop (W : World) (x : In Engine.structure_eta_loop.index) (w : Out Engine.structure_eta_loop.index) : Prop :=
@@ -3679,7 +3679,7 @@ theorem of_post.Engine_constructor_of_family {W : World} {F : In Engine.construc
 
 theorem post_of.Engine_structure_eta {W : World} {F : In Engine.structure_eta.index → Core pureSignature (Out Engine.structure_eta.index)}
     {q mid : Cursor pureSignature} {x : In Engine.structure_eta.index} {w : Out Engine.structure_eta.index}
-    (hS : StructureEtaSpec W (fun a1 a2 a3 a4 => atCursor F q (show In Engine.structure_eta.index from (a1, a2, a3, a4)))) (hF : F x q = ok (w, mid)) : Post.Engine_structure_eta W x w := by
+    (hS : StructureEtaSpec W (fun a1 a2 a3 a4 a5 a6 => atCursor F q (show In Engine.structure_eta.index from (a1, a2, a3, a4, a5, a6)))) (hF : F x q = ok (w, mid)) : Post.Engine_structure_eta W x w := by
   unfold Post.Engine_structure_eta StructureEtaSpec at *
   intros
   rename_i hp
@@ -3690,7 +3690,7 @@ theorem post_of.Engine_structure_eta {W : World} {F : In Engine.structure_eta.in
 
 theorem of_post.Engine_structure_eta {W : World} {F : In Engine.structure_eta.index → Core pureSignature (Out Engine.structure_eta.index)}
     {q : Cursor pureSignature}
-    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.structure_eta.index x w) : StructureEtaSpec W (fun a1 a2 a3 a4 => atCursor F q (show In Engine.structure_eta.index from (a1, a2, a3, a4))) := by
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.structure_eta.index x w) : StructureEtaSpec W (fun a1 a2 a3 a4 a5 a6 => atCursor F q (show In Engine.structure_eta.index from (a1, a2, a3, a4, a5, a6))) := by
   unfold StructureEtaSpec
   intros
   rename_i hfn

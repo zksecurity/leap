@@ -1528,8 +1528,22 @@ fn value_fingerprints_are_forgotten_on_rollback() {
 }
 
 #[test]
-fn typed_theorems_redeclare_by_value_fingerprint() {
+fn typed_theorems_redeclare_by_body_outside_modules() {
+    check_theorem_redeclaration(&mut input());
+}
+
+#[test]
+fn typed_theorems_redeclare_by_fingerprint_in_modules() {
     let mut i = input();
+    i.name_native_module(0, "M").unwrap();
+    let _module = i.checkpoint().unwrap();
+    i.enter_module(0, "M", &[]).unwrap();
+    check_theorem_redeclaration(&mut i);
+}
+
+fn check_theorem_redeclaration(i: &mut Input) {
+    use crate::env::Identity;
+
     let prop = i.t.node(Node::Sort(0));
     let (b0, b1) = (i.t.node(Node::Bound(0)), i.t.node(Node::Bound(1)));
     let implication = i.t.node(Node::Pi(b0, b1));
@@ -1543,8 +1557,17 @@ fn typed_theorems_redeclare_by_value_fingerprint() {
     let theorem = |value| Declaration::Theorem { signature: Signature { name, params: vec![], ty }, value };
     i.declare(theorem(value)).unwrap();
     i.flush().unwrap();
+    let identity = i.env.get(name).unwrap().identity.as_deref();
+    if i.in_module() {
+        assert!(matches!(identity, Some(Identity::Theorem { .. })));
+    } else {
+        assert!(matches!(identity, Some(Identity::Body { value: v, theorem: true }) if *v == value));
+    }
     let count = i.count;
     i.declare(theorem(value)).unwrap();
+    let copy = i.t.import_node_with_hints(Node::Lam(prop, id), false);
+    assert_ne!(copy, value);
+    i.declare(theorem(copy)).unwrap();
     assert_eq!(i.count, count, "an identical proof is a no-op");
     let error = i.declare(theorem(other)).unwrap_err();
     assert!(error.to_string().contains("conflicting duplicate"), "{error}");

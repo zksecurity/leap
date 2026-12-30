@@ -166,10 +166,12 @@ private theorem declare_constant_lowerP {s s' : parse.Input} {k : Model.K}
         obtain ⟨lowerPrefix, hLower⟩ := body_prefix _ _ lower
         dsimp only at afterLower
         rw [Twin.Body.Kernel.parse.Input.typed_theorem.eq_body] at afterLower
-        exact .inr ⟨.theorem signature body, row, some value, true, true,
-          pre ++ checkedPrefix ++ lowerPrefix, q₁, ⟨rawSig, bodyRead⟩,
+        obtain ⟨fp, q₂, mode, afterLower⟩ := body_bind_ok afterLower
+        obtain ⟨modePrefix, hMode⟩ := body_prefix _ _ mode
+        exact .inr ⟨.theorem signature body, row, some value, true, fp,
+          pre ++ checkedPrefix ++ lowerPrefix ++ modePrefix, q₂, ⟨rawSig, bodyRead⟩,
           ⟨value, rowSig, nodup, bodyRead, kindEq, unsafeEq, partialEq, identityEq, rfl, rfl⟩,
-          by simp, by simp, by simp, by rw [hPre, hChecked, hLower]; simp only [List.append_assoc],
+          by simp, by simp, by simp, by rw [hPre, hChecked, hLower, hMode]; simp only [List.append_assoc],
           bodyAt_of afterLower⟩
   | Opaque sig value flag =>
     obtain ⟨checked, midValue, valid, run⟩ := body_bind_ok run

@@ -45,7 +45,7 @@ private def markConfigDiagnostics (config : LoadConfig) : IO Unit := do
     IO.FS.writeFile (dir / "has-messages") ""
 
 /-- Stream the command's output as Lake does. Both loading and updating can elaborate lakefiles. -/
-private def runConfigLocked (config : LoadConfig) (act : LoggerIO α) : IO α := do
+private def runConfigLogged (config : LoadConfig) (act : LoggerIO α) : IO α := do
   let logger ← ({} : LogConfig).getLogger (m := BaseIO)
   let reported ← IO.mkRef false
   let result ← act.run?' fun e => do
@@ -56,43 +56,23 @@ private def runConfigLocked (config : LoadConfig) (act : LoggerIO α) : IO α :=
   return a
 
 private def runConfigCLI (config : LoadConfig) (act : LoggerIO α) : IO α :=
-  withWorkspaceLock config.wsDir (runConfigLocked config act)
+  withWorkspaceLock config.wsDir (runConfigLogged config act)
 
 /-- The declaration `name` that Lake's module `mod` keeps to itself. -/
 elab "lakeInternal% " mod:ident name:ident : term =>
   return .const (mkPrivateNameCore mod.getId name.getId) []
 
-/-- Lake's `Package.runPostUpdateHooks`, but for the hook of a dependency on Mathlib: it fetches the builds of stock's
-Lean, with a program that Lake can't build with leap (#1464). It runs when the user has set its switch, `MATHLIB_NO_CACHE_ON_UPDATE`. -/
+/-- Lake's `Package.runPostUpdateHooks`, but for the hook of a dependency on Mathlib: it downloads the builds of stock's
+Lean, and leap has a cache of its own. It runs when the user has set its switch, `MATHLIB_NO_CACHE_ON_UPDATE`. -/
 def runPostUpdateHooks (pkg : Package) : LakeT LoggerIO PUnit := do
   if !pkg.isRoot && pkg.baseName == `mathlib && (← IO.getEnv "MATHLIB_NO_CACHE_ON_UPDATE").isNone then return
   (lakeInternal% Lake.Load.Resolve Lake.Package.runPostUpdateHooks) pkg
-
-/-- Lake's `Workspace.updateAndMaterialize` on the workspace `ws`, of which only the root is loaded, with leap's
-`runPostUpdateHooks`. -/
-def updateRoot (ws : Workspace) (config : LoadConfig) (toUpdate : NameSet) : LoggerIO Workspace := do
-  let (ws, entries) ← (lakeInternal% Lake.Load.Resolve Lake.Workspace.updateAndMaterializeCore)
-    ws toUpdate config.leanOpts config.updateToolchain
-  (lakeInternal% Lake.Load.Resolve Lake.Workspace.writeManifest) ws entries
-  ws.runLakeT do ws.packages.forM runPostUpdateHooks
-  return ws
-
-/-- Lake's `updateManifest`: the workspace with its dependencies updated, all or `toUpdate`. -/
-def updateWorkspace (config : LoadConfig) (toUpdate : NameSet) : LoggerIO Workspace := do
-  updateRoot (← Lake.loadWorkspaceRoot config) config toUpdate
-
-/-- Lake's `loadWorkspace`, which updates a workspace without a manifest. -/
-def loadOrUpdateWorkspace (config : LoadConfig) : LoggerIO Workspace := do
-  if !config.updateDeps && (← (config.wsDir / defaultManifestFile).pathExists) then
-    Lake.loadWorkspace config
-  else
-    updateWorkspace config {}
 
 /-- The workspace in the current directory as Lake loads it, with the toolchain installed at `installPath`. -/
 unsafe def loadWorkspaceHere (installPath : String) : IO Workspace := do
   let config ← loadConfigHere installPath
   let (ws?, log) ← withWorkspaceLock config.wsDir do
-    let (ws?, log) ← (loadOrUpdateWorkspace config).run?
+    let (ws?, log) ← (Lake.loadWorkspace config).run?
     if log.maxLv ≥ .info then markConfigDiagnostics config
     return (ws?, log)
   let some ws := ws? | throw <| IO.userError s!"could not load Lake workspace {config.wsDir}: {log}"
@@ -135,7 +115,7 @@ unsafe def loadStandaloneWorkspace (installPath pkgDir relCfg optsJson : String)
 Internal queries such as `options` return only their machine-readable output. -/
 unsafe def loadWorkspaceForCLI (installPath : String) : IO Workspace := do
   let config ← loadConfigHere installPath
-  runConfigCLI config (loadOrUpdateWorkspace config)
+  runConfigCLI config (Lake.loadWorkspace config)
 
 /-- Fetch a missing dependency under the caller's workspace lock. Lake's manifest
 decoder, package URL mapping and Git operations are the ones used by loadWorkspace. -/
@@ -150,16 +130,37 @@ unsafe def fetchSource (installPath name : String) : IO Unit := do
   let some _ ← (entry.materialize config.lakeEnv config.wsDir dir).run?' (@MonadLog.logEntry _ logger)
     | IO.Process.exit 1
 
+/-- `ws` with its executables built by leap (`lake build PACKAGE/EXECUTABLE` in the workspace, `lake` that of the
+workspace's Lean). Lake's own build of one compiles its modules with options of `lean` that leap's does not have. -/
+def withLeapExecutables (ws : Workspace) : Workspace :=
+  let build : LeanExeFacetConfig LeanExe.exeFacet := mkFacetJobConfig fun exe =>
+    withRegisterJob s!"{exe.name}:exe" <| Job.async do
+      let target := s!"{exe.pkg.baseName.toString (escape := false)}/{exe.name.toString (escape := false)}"
+      let child ← IO.Process.spawn {
+        cmd := ws.lakeEnv.lake.lake.toString, args := #["build", target], cwd := ws.root.dir
+        -- What leap sets for this program, and not for the commands it starts.
+        env := #[("LEAN_GITHASH", none), ("LEAP_BUILD_LANES", none)] }
+      let code ← child.wait
+      unless code == 0 do error s!"building {target} failed with exit code {code}"
+      return exe.file
+  ws.addFacetConfig build.toFacetConfig
+
 /-- `lake update PACKAGE…` in the current directory, with the toolchain installed at `installPath` and Lake build
-hooks using `nativesSysroot`: `updateWorkspace`, which resolves the root's dependencies (all, or `packages`
+hooks using `nativesSysroot`: Lake's `updateManifest`, which resolves the root's dependencies (all, or `packages`
 and what they require), materializes them, writes the manifest and runs the packages' post-update hooks, its log
-printed as Lake prints it. Exits 1 when it fails. -/
+printed as Lake prints it. The hooks run once the workspace is unlocked: they can start `lake` in it. Exits 1 when it
+fails. -/
 unsafe def update (installPath nativesSysroot : String) (packages : List String) : IO Unit := do
   let config ← loadConfigHere installPath
   let install ← LeanInstall.get (System.FilePath.mk nativesSysroot) (collocated := true)
   let config := { config with lakeEnv := { config.lakeEnv with lean := install, lake := .ofLean install, noCache := true } }
   let toUpdate := packages.foldl (·.insert <| stringToLegalOrSimpleName ·) {}
-  discard <| runConfigCLI config (updateWorkspace config toUpdate)
+  let ws ← runConfigCLI config do
+    let (ws, entries) ← (lakeInternal% Lake.Load.Resolve Lake.Workspace.updateAndMaterializeCore)
+      (← Lake.loadWorkspaceRoot config) toUpdate config.leanOpts config.updateToolchain
+    (lakeInternal% Lake.Load.Resolve Lake.Workspace.writeManifest) ws entries
+    return ws
+  runConfigLogged config do (withLeapExecutables ws).runLakeT do ws.packages.forM runPostUpdateHooks
 
 /-- Sorted JSON array of every Lean frontend option name registered in `getOptionDecls`. -/
 def frontendOptionsJson (frontend : OptionDecls) : String :=
@@ -543,6 +544,36 @@ def leanDynlib? (ws : Workspace) (pkg : Package) (key : PartialBuildKey) : Optio
   | .facet (.module mod) `dynlib => .inr <$> ws.findModule? mod
   | _ => none
 
+/-- The executable or library of the workspace whose Lean code the target `key` of a library or executable of `pkg` builds. -/
+def leanTarget? (ws : Workspace) (pkg : Package) (key : PartialBuildKey) : Option (LeanExe ⊕ LeanLib) :=
+  let find (owner name : Name) := do
+    let p ← if owner.isAnonymous then some pkg else ws.packages.find? fun p => p.keyName == owner || p.baseName == owner
+    (.inl <$> p.findLeanExe? name) <|> (.inr <$> p.findLeanLib? name)
+  match (key : BuildKey) with
+  | .packageTarget owner name => find owner name
+  | .facet (.packageTarget owner name) facet =>
+    if #[`default, `leanArts, `elabArts, `irArts, `exe].contains facet then find owner name else none
+  | _ => none
+
+/-- What library `lib` needs first (`needs`, `extraDepTargets`, its package's), as `LeanLib.extraDep` fetches it. That of an
+executable is its root's (`LeanExe.toLeanLib`). -/
+def neededTargets (lib : LeanLib) : Array PartialBuildKey :=
+  let named (name : Name) : PartialBuildKey := .mk (.packageTarget .anonymous name)
+  lib.pkg.extraDepTargets.map named ++ lib.extraDepTargets.map named ++ lib.config.needs
+
+/-- The libraries and executables of the workspace among what library `lib` needs first, each as a target that `leap build` takes, an
+executable with its root module. leap builds them before the modules of `lib`. None when it needs none. -/
+def needsJ? (ws : Workspace) (lib : LeanLib) : Option Json := do
+  let targets := (neededTargets lib).filterMap fun key => do
+    let facet := match (key : BuildKey) with
+      | .facet _ facet => if facet == `default then "" else s!":{facet.toString false}"
+      | _ => ""
+    match ← leanTarget? ws lib.pkg key with
+    | .inl exe => return toJson (s!"@{exe.pkg.baseName.toString false}/{exe.name.toString false}{facet}", some exe.root.name.toString)
+    | .inr lib => return toJson (s!"@{lib.pkg.baseName.toString false}/{lib.name.toString false}{facet}", (none : Option String))
+  if targets.isEmpty then none
+  return Json.mkObj [("package", toJson lib.pkg.baseName), ("library", toJson lib.name), ("targets", Json.arr targets)]
+
 /-- Whether the shared library of `lib` has its module `name`: one of its globs' modules, or one that those import
 (`LeanLib.recCollectLocalModules`). -/
 def isLinked (ws : Workspace) (lib : LeanLib) (name : Name) : IO Bool := do
@@ -581,6 +612,65 @@ def pluginsJ (ws : Workspace) (lib : LeanLib) : IO Json :=
       ("lean", toJson dynlib.isSome),
       ("module", toJson <| module.map fun mod =>
         Json.mkObj [("name", toJson mod.name.toString), ("file", toJson mod.leanFile.toString)])]
+
+/-- A job with the trace of what Lake's builds of the modules `mods` depend on, which builds no Lean code: for each of them and of the
+modules that they import, its source and what `Module.recFetchPreSetup` hashes, with what its library needs first and loads. A plugin
+that is Lean code of the workspace stands for its modules in turn. For the program `exe?`, with these modules linked, also what
+`LeanExe.recBuildExe` takes. -/
+def traceLeanCode (ws : Workspace) (mods : Array Lake.Module) (exe? : Option LeanExe) : FetchM (Job Unit) := ensureJob do
+  let mut todo := mods
+  let mut all : OrdModuleSet := .empty
+  let mut libs : Array LeanLib := #[]
+  let mut jobs : Array OpaqueJob := #[]
+  while let some next := todo.back? do
+    todo := todo.pop
+    if all.toHashSet.contains next then continue
+    let some imports ← (← next.transImports.fetch).waitUnlessCanceled?
+      | error s!"bad imports (see the '{next.name.toString}' job for details)"
+    for mod in imports.push next do
+      all := all.insert mod
+      let lib := mod.lib
+      if libs.any fun l => l.pkg.baseName == lib.pkg.baseName && l.name == lib.name then continue
+      libs := libs.push lib
+      jobs := jobs.push (← lib.extraDep.fetch).toOpaque
+      for target in lib.dynlibs ++ lib.plugins do
+        match leanDynlib? ws lib.pkg target.key with
+        | some (.inl lib) => todo := todo ++ (← lib.getModuleArray)
+        | some (.inr mod) => todo := todo.push mod
+        | none => jobs := jobs.push (← target.fetchIn lib.pkg).toOpaque
+      if exe?.isSome then
+        for target in lib.moreLinkObjs do jobs := jobs.push (← target.fetchIn lib.pkg).toOpaque
+        for target in lib.moreLinkLibs do jobs := jobs.push (← target.fetchIn lib.pkg).toOpaque
+  if let some exe := exe? then
+    for pkg in (← (← exe.pkg.transDeps.fetch).await).push exe.pkg do
+      for lib in pkg.externLibs do jobs := jobs.push (← lib.static.fetch).toOpaque
+  let overrides ← getLeanOptOverrides
+  (Job.mixArray jobs "needs").mapM fun _ => do
+    if let some exe := exe? then
+      addPureTrace (exe.exeOnlyLinkArgs ++ exe.root.linkArgs) "LeanExe.linkArgs"
+    for mod in all.toArray do
+      addTrace (← computeTrace (TextFilePath.mk mod.leanFile))
+      let options := (mod.leanOptions ++ (overrides.find? mod.pkg.baseName |>.getD {})).values.foldl (init := #[]) fun options name value =>
+        options.push s!"-D{name}={value.asCliFlagValue}"
+      addPureTrace mod.name "Module.name"
+      addPureTrace mod.pkg.id? "Package.id?"
+      addPureTrace mod.platformIndependent "Module.platformIndependent"
+      addPureTrace options "options"
+      addPureTrace mod.leanArgs "Module.leanArgs"
+      if exe?.isSome || mod.shouldPrecompile then addPureTrace mod.leancArgs "Module.leancArgs"
+
+/-- `ws` in which a library or executable stands for its Lean code (`traceLeanCode`): fetching one builds none. leap builds the Lean code
+that a library needs itself, before (`needsJ?`). -/
+def withLeanSources (ws : Workspace) : Workspace :=
+  let library := fun (lib : LeanLib) => do traceLeanCode ws (← lib.getModuleArray) none
+  let elabArts : LibraryFacetConfig LeanLib.elabArtsFacet := mkFacetJobConfig library
+  let irArts : LibraryFacetConfig LeanLib.irArtsFacet := mkFacetJobConfig library
+  let exe : LeanExeFacetConfig LeanExe.exeFacet := mkFacetJobConfig fun (exe : LeanExe) => do
+    (← traceLeanCode ws #[exe.root] (some exe)).mapM fun _ => do
+      unless ← exe.file.pathExists do
+        error s!"the executable {exe.name} is not built: a library or executable whose targets run it has to name it in `needs`"
+      return exe.file
+  ws.addFacetConfig elabArts.toFacetConfig |>.addFacetConfig irArts.toFacetConfig |>.addFacetConfig exe.toFacetConfig
 
 /-- What library `lib` takes that Lake hashes into the trace of each of its modules, built (`Module.recFetchPreSetup`): the
 hashes of the traces of its `extraDep` facet and its `dynlibs`. leap builds no shared libraries of the workspace's Lean code:
@@ -680,6 +770,12 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
     ("src", depSrcJ d.src?),
     ("opts", nameMapStrJ d.opts)
   ]
+  -- Whether a library or executable may need Lean code of the workspace, which this package alone doesn't tell of another's target.
+  let mayNeedLean := (pkg.leanLibs ++ pkg.leanExes.map (·.toLeanLib)).any fun lib => (neededTargets lib).any fun key =>
+    match (key : BuildKey) with
+    | .packageTarget owner name | .facet (.packageTarget owner name) _ =>
+      !owner.isAnonymous || (pkg.findLeanExe? name).isSome || (pkg.findLeanLib? name).isSome
+    | _ => true
   Json.mkObj [
     ("pkgDir", toJson pkg.dir.toString),
     ("relConfigFile", toJson pkg.relConfigFile.toString),
@@ -698,6 +794,7 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
       ("precompileImports", toJson pkg.precompileImports),
       ("moreGlobalServerArgs", toJson pkg.moreGlobalServerArgs),
       ("hasExtraDepTargets", toJson (!pkg.extraDepTargets.isEmpty)),
+      ("mayNeedLean", toJson mayNeedLean),
       ("hasExternLibs", toJson (!pkg.externLibs.isEmpty)),
       ("hasNativeExeMeta", toJson true),
       ("enableArtifactCache", toJson pkg.enableArtifactCache?),
@@ -716,7 +813,7 @@ while it materializes missing Git sources for this configuration. Lake still res
 dependency against the same manifest, without elaborating the root a second time. -/
 unsafe def loadWorkspaceWithSources (installPath out : String) : IO Workspace := do
   let config ← loadConfigHere installPath
-  runConfigLocked config do
+  runConfigLogged config do
     let ws ← Lake.loadWorkspaceRoot config
     if !config.updateDeps then
       if let some manifest ← Manifest.load? ws.manifestFile then
@@ -727,7 +824,7 @@ unsafe def loadWorkspaceWithSources (installPath out : String) : IO Workspace :=
           IO.FS.rename tmp out
           if (← (← IO.getStdin).getLine) != "continue\n" then failure
         return ← ws.materializeDeps manifest config.leanOpts config.reconfigure config.packageOverrides
-    updateRoot ws config {}
+    ws.updateAndMaterialize {} config.leanOpts config.updateToolchain
 
 /-- Evaluate a single standalone `lakefile.lean` package with `lakeOpts` and write `pkgConfigJ` to `out`. -/
 unsafe def pkgConfig (installPath out lakefile optsJson : String) : IO Unit := do
@@ -931,7 +1028,7 @@ unsafe def buildNativesLines (ws : Workspace) (lines : Array String) (out : Syst
   let envStart := System.FilePath.mk (out.toString ++ ".env-start")
   IO.FS.writeFile envStartTmp ""
   IO.FS.rename envStartTmp envStart
-  let rows ← ws.runBuild do
+  let rows ← (withLeanSources ws).runBuild do
     let jobs ← libs.mapM fun (lib, links) => withCurrPackage lib.pkg do
       let dep ← fetchModuleInputs lib
       let objs ← if links then lib.moreLinkObjs.mapM (·.fetchIn lib.pkg) else pure #[]
@@ -1004,7 +1101,7 @@ unsafe def nativesCheckLines (ws : Workspace) (nativesSysroot : System.FilePath)
   for (lib, links) in libs do
     -- Resolve `nativesSysroot` inside each library's observation segment so `LEAN_CC`/`CC`/`LEAN_AR`/`AR`
     -- and bundled tool probes invalidate per-library `natives-check` rows without polluting workspace plans.
-    let wsNat ← withNativesSysroot ws nativesSysroot
+    let wsNat := withLeanSources (← withNativesSysroot ws nativesSysroot)
     let jobs ← mkJobQueue
     let bctx ← mkNoBuildContext wsNat jobs
     let fetch : FetchM (Job (Array String × Array String × String)) := withCurrPackage lib.pkg do
@@ -1277,6 +1374,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         optsByPkg := optsByPkg.insert dep.name dep.opts
   let mut libs : Array Json := #[]
   let mut exes : Array Json := #[]
+  let mut needs : Array Json := #[]
   let mut packages : Array Json := #[]
   let mut pkgConfigs : Array Json := #[]
   for pkg in ws.packages do
@@ -1317,7 +1415,9 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet))),
         ("native", libNativeSpecJ lib)
       ]
+      if let some row := needsJ? ws lib then needs := needs.push row
     for exe in pkg.leanExes.reverse do
+      if let some row := needsJ? ws exe.toLeanLib then needs := needs.push row
       exes := exes.push <| Json.mkObj [
         ("pkgBaseName", toJson pkg.baseName),
         ("pkgKeyName", toJson pkg.keyName),
@@ -1348,6 +1448,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
     ("gitCheckouts", toJson (← gitCheckouts ws)),
     ("env", Json.arr env),
     ("customTargets", Json.arr customTargets),
+    ("needs", Json.arr needs),
     ("elabOnlyTargets", toJson elabOnlyMods),
     ("rootLeanOptions", leanOptionsJ frontend ws.leanOptions),
     ("rootLeanArgs", toJson ws.leanArgs),

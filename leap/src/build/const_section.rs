@@ -1683,6 +1683,36 @@ impl<'a> ConstSection<'a> {
         id == 0 || matches!(self.level_node(id).tag, 2 | 3)
     }
 
+    /// Whether level node `id` is syntactically `Level.succ _`, hence strictly positive under every
+    /// universe instantiation.
+    #[inline]
+    pub(crate) fn level_is_succ(&self, id: u32) -> bool {
+        id != 0 && self.level_node(id).tag == 1
+    }
+
+    /// Whether level node `id` satisfies `Level.isAlwaysZero` (`Zero`, `Max` of two always-zero
+    /// levels, or `IMax` whose second argument is always zero).
+    #[inline]
+    pub(crate) fn level_is_always_zero(&self, id: u32) -> bool {
+        self.level_is_always_zero_depth(id, 0)
+    }
+
+    fn level_is_always_zero_depth(&self, id: u32, depth: u8) -> bool {
+        if id == 0 {
+            return true;
+        }
+        if depth >= 16 {
+            return true;
+        }
+        let n = self.level_node(id);
+        match n.tag {
+            0 => true,
+            2 => self.level_is_always_zero_depth(n.a, depth + 1) && self.level_is_always_zero_depth(n.b, depth + 1),
+            3 => self.level_is_always_zero_depth(n.b, depth + 1),
+            _ => false,
+        }
+    }
+
     /// Canonical structural key of name `id` for duplicate-name detection without interning into `Names`.
     pub(crate) fn name_key(&self, id: u32) -> Vec<(bool, u64, &[u8])> {
         let mut chain = Vec::new();

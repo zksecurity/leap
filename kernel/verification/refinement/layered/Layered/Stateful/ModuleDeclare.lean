@@ -11775,12 +11775,15 @@ private theorem declare_unflagged_inner_run {blake3 : List UInt8 → Model.Diges
         obtain ⟨_, hpreL⟩ := body_prefix _ _ hlowRun
         dsimp only at run
         rw [Twin.Body.Kernel.parse.Input.typed_theorem.eq_body] at run
+        obtain ⟨_, _, mode, run⟩ := body_bind_ok run
+        obtain ⟨_, hpreMode⟩ := body_prefix _ _ mode
+        have hqL := allReplies_suffix (hpreL ▸ hqV)
         have ⟨hnv, htv⟩ := hsingleNames hnames (.inr (.inr (.inl ⟨val, rfl⟩)))
         have hrn : row.name = sig.name := hintoName hlowSrc
         exact hfinishLower (d := .«theorem» msig vTm)
           ⟨hrawSig, hvDen⟩
           ⟨val, hrowSig, hnd, hvDen, hkd, hu, hp', hidN, rfl, rfl⟩
-          (by simp [Model.Immediate]) (fun _ => rfl) (hrn ▸ hnv) htv (allReplies_suffix (hpreL ▸ hqV)) run
+          (by simp [Model.Immediate]) (fun _ => rfl) (hrn ▸ hnv) htv (allReplies_suffix (hpreMode ▸ hqL)) run
   · obtain ⟨vChk, _, hvRun, run⟩ := body_bind_ok run
     have hvSrc := Leap.Host.Transfer.declaration.Input.valid_expr_src hwf hqMid hvRun
     cases vChk with

@@ -86,8 +86,8 @@ theorem Derives.with_context {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ
   | quotFamily _ _ _ ih1 ih2 ih3 => intro c; exact .quotFamily (ih1 c) (ih2 c) (ih3 c)
   | kCtor _ _ h3 h4 h5 h6 h7 h8 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
     intro c; exact .kCtor (ih1 c) (ih2 c) h3 h4 h5 h6 h7 h8 (ih3 c) (ih4 c) (fun hd => ih5 hd c) (fun hd => ih6 hd c)
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    intro c; exact .structEta h1 h2 (ih1 c) (ih2 c) (ih3 c) h6 h7 h8 h9 h10 h11 h12 h13 (ih4 c) (ih5 c)
+  | structEta h1 h2 _ _ _ h6 h7 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro c; exact .structEta h1 h2 (ih1 c) (ih2 c) (ih3 c) h6 h7 h9 h10 h11 h12 h13 (ih4 c) (ih5 c)
   | etaNotProp _ ih => intro c; exact .etaNotProp (ih c)
   | etaProofOnly _ _ ih1 ih2 => intro c; exact .etaProofOnly (ih1 c) (ih2 c)
   | etaFieldsDone => intro c; exact .etaFieldsDone
@@ -380,7 +380,7 @@ theorem store_release_values_inv {W : World} {G : Ghost} {s s' : nbe.Store}
   obtain ⟨hpost, _, _, _⟩ := store_default_spec hs1
   have hpost' :
       StorePostInit { s1 with
-        seed := s.seed, speculative := s.speculative,
+        seed := s.seed, speculative := s.speculative, proof_eta := s.proof_eta,
         native := s.native, signatures := s.signatures,
         generation := s.generation, verdict_known := s.verdict_known } := by
     cases hpost with

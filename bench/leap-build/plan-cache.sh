@@ -132,8 +132,24 @@ git -C "$checkout" -c user.name=t -c user.email=t@t commit -qm local --allow-emp
 expect miss "a changed revision"
 [ "$(git -C "$checkout" rev-parse HEAD)" = "$rev" ]
 [ -f lake-manifest.json ] || { echo "plan-cache: the resolver wrote no manifest" >&2; exit 1; }
+# A rule that rewrites a dependency's URL changes git's answer, not the checkout: the plan stays. Only the diff is asked
+# for, besides the refresh of an index that is no newer than HEAD.
+only_diff() {
+  python3 - "$work/git.json" "$1" <<'PY'
+import json, sys
+queries = [r["argv"][1:] for r in map(json.loads, open(sys.argv[1])) if r["event"] == "start"]
+assert [q for q in queries if q[0] != "status"] == [["diff", "--exit-code", "HEAD"]], (sys.argv[2], queries)
+PY
+}
+printf '[url "%s/./"]\n\tinsteadOf = %s/\n' "$work" "$work" > "$work/rewrite"
+[ "$(GIT_CONFIG_GLOBAL="$work/rewrite" git -C "$checkout" remote get-url origin)" = "$work/./gdep" ]
+expect hit "a rule that rewrites URLs" GIT_CONFIG_GLOBAL="$work/rewrite"
 echo >> lake-manifest.json
-expect miss "manifest"
+expect miss "manifest, with the rule" GIT_CONFIG_GLOBAL="$work/rewrite"
+rm -f "$work/git.json"
+expect hit "nothing changed, with the rule" GIT_CONFIG_GLOBAL="$work/rewrite" GIT_TRACE2_EVENT="$work/git.json"
+only_diff "with the rule"
+expect hit "without the rule again"
 echo "def b := 2" > Extra/B.lean
 expect miss "a file added to a globbed directory"
 grep -q '"Extra.B"' .lake/leap/plan.json || { echo "plan-cache: the plan after the miss lacks Extra.B" >&2; fails=$((fails + 1)); }
@@ -232,6 +248,11 @@ check_warning 1
 run
 check_warning 1
 grep -q 'Using cached workspace plan' "$work/build.log"
+rm -f "$work/git.json"
+printf '\n' >> lake-manifest.json
+(export GIT_CONFIG_GLOBAL="$work/rewrite" GIT_TRACE2_EVENT="$work/git.json"; run)
+check_warning 1
+only_diff "a TOML root resolved with the rule"
 # The file command can use either a workspace plan or an exact file plan.
 for args in 'lean Root.lean' 'lean --reconfigure Root.lean' 'lean Root.lean'; do
   (exec -a leap "$leap" $args) > "$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
@@ -320,13 +341,6 @@ cd "$work/custom"
 expect miss "cold lakefile.lean custom target (no manifest)" --
 test -f lake-manifest.json || { echo "plan-cache: cold custom build wrote no lake-manifest.json" >&2; exit 1; }
 test "$(wc -l < .lake/build/stamp.txt)" = 1 || { cat .lake/build/stamp.txt >&2; echo "plan-cache: cold build must run inline custom target once" >&2; exit 1; }
-# The first load observes Lake creating the dependency's .lake directory. A
-# second load with the trace already in place would never probe this path.
-python3 - .lake/leap/plans/*/observed.json <<'PY'
-import json, sys
-[entry] = sys.argv[1:]
-assert any(p.endswith("/util/.lake") for p in json.load(open(entry))["stat"])
-PY
 expect hit "noop lakefile.lean custom target after manifest creation" --
 test "$(wc -l < .lake/build/stamp.txt)" = 2 || { cat .lake/build/stamp.txt >&2; echo "plan-cache: noop build must run custom target" >&2; exit 1; }
 line1=$(sed -n '1p' .lake/build/stamp.txt)

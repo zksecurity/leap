@@ -1474,7 +1474,7 @@ theorem install_rules_ok {t : term.Terms} {ctx : synthetic.Context} {inp inp' : 
       inp'.env.name_keys = inp.env.name_keys ∧ inp'.env.name_intern = inp.env.name_intern ∧
       (∃ fresh, nbe.Store.Insts.CoreDefaultDefault.default = Result.ok fresh ∧
         checks' = { fresh with
-          seed := checks.seed, speculative := checks.speculative, native := checks.native, verdict_known := checks.verdict_known }) ∧
+          seed := checks.seed, speculative := checks.speculative, proof_eta := checks.proof_eta, native := checks.native, verdict_known := checks.verdict_known }) ∧
       (∀ W ev, NativeOK W ⟨checks', ev⟩ → StoreInv W Ghost.init checks' ev) ∧
       EnvOK t inp'.env ctx (recs.val.foldl (fun r d => Function.update r d.name (some d)) rows) ∧
       inp' = { inp with env := inp'.env } := by

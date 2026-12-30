@@ -216,11 +216,11 @@ fn exprs<C: Core>(h: &mut MetaHost<C>, es: &[Expr]) -> Obj<lean_rt::view::Array<
 
 fn meta_entry<C: Core>(
     rt: &mut Rt<MetaHost<C>>, reference: Ref<'_, lean::Syntax>,
-    projection: &mut super::state::TraceProjection, event: crate::meta::trace::Event,
+    event: crate::meta::trace::Event,
 ) -> lean_rt::interp::R<Obj<lean::TraceElem>> {
     event.message.bind(rt, reference)?;
-    let data = event.message.in_projection(rt, projection)?;
-    let children = event.children.into_iter().map(|child| meta_entry(rt, reference, projection, child))
+    let data = event.message.data(rt)?;
+    let children = event.children.into_iter().map(|child| meta_entry(rt, reference, child))
         .collect::<lean_rt::interp::R<Vec<_>>>()?;
     let children = Obj::array_of(children.into_iter());
     let class = Obj::<lean_rt::views::Name>::of_str(event.class.name());
@@ -237,8 +237,7 @@ pub(super) fn emit_meta<C: Core>(
     // Reconstruct diagnostic contexts without running a caller's unfolding
     // predicate, which can re-enter MetaM and change the bindings being projected.
     let suspended = rt.elab().m.suspend_can_unfold();
-    let mut projection = super::state::TraceProjection::default();
-    let entries = events.into_iter().map(|event| meta_entry(rt, reference, &mut projection, event))
+    let entries = events.into_iter().map(|event| meta_entry(rt, reference, event))
         .collect::<lean_rt::interp::R<Vec<_>>>();
     rt.elab().m.resume_can_unfold(suspended);
     let entries = entries?;

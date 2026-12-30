@@ -591,7 +591,7 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
       · exact .ofKey (.inl hy)
       · exact (ihV y hy).of_sub (fun z hz => by
           rcases hz with hz | hz; exact .inl hz; exact .inr (.inr hz))
-  | structEta _ _ _ _ _ hdecl hkind _ hctor _ _ _ hnamed _ _ ihV ihW _ ihS ihF =>
+  | structEta _ _ _ _ _ hdecl hkind hctor _ _ _ hnamed _ _ ihV ihW _ ihS ihF =>
     intro c hc
     have hCtorMem : _ ∈ _ := List.mem_of_getElem? hctor
     refine (ihF c hc).mono ?_

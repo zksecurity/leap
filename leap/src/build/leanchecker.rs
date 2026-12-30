@@ -1827,7 +1827,7 @@ fn cmp_st_name(names: &crate::name::Names, a: Name, b: Name) -> std::cmp::Orderi
 
 /// Collect all axioms referenced by any other constant in an exported environment, sorted by Lean `Name.cmp`,
 /// each paired with the least referring constant by Lean `Name.cmp` (`Lake/Check/Axioms.lean:62-75`).
-fn export_used_axioms(st: &Store, consts: &FxHashMap<Name, Const>) -> Vec<(String, String)> {
+fn export_used_axioms(st: &Store, consts: &FxHashMap<Name, Const>) -> Vec<(Name, Name)> {
     let mut best_ref: FxHashMap<Name, Name> = FxHashMap::default();
     let mut stack: Vec<Expr> = Vec::new();
     let mut seen: FxHashSet<Expr> = FxHashSet::default();
@@ -1881,9 +1881,14 @@ fn export_used_axioms(st: &Store, consts: &FxHashMap<Name, Const>) -> Vec<(Strin
     let mut pairs: Vec<(Name, Name)> = best_ref.into_iter().collect();
     pairs.sort_by(|(a, _), (b, _)| cmp_st_name(&st.names, *a, *b));
     pairs
-        .into_iter()
-        .map(|(ax, rf)| (st.names.display(ax), st.names.display(rf)))
-        .collect()
+}
+
+fn find_dotted_st_name(names: &crate::name::Names, dotted: &str) -> Option<Name> {
+    let mut cur = Name::ANON;
+    for seg in dotted.split('.') {
+        cur = names.find_str(cur, seg)?;
+    }
+    Some(cur)
 }
 
 /// Outcome of `check_export_for_lake_check` (`leap check --from-export`).
@@ -1900,15 +1905,31 @@ pub(super) fn check_export_for_lake_check(
     allowed_axioms: &[&str],
 ) -> Result<ExportAxiomCheckResult, String> {
     let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut st = Store::empty();
-    let orig_consts = parse_export_reader(&mut st, BufReader::new(file))?;
+    check_export_reader_for_lake_check(BufReader::new(file), allowed_axioms)
+}
 
-    let used_axioms = export_used_axioms(&st, &orig_consts);
-    let illegal_axioms: Vec<(String, String)> = used_axioms
+fn check_export_reader_for_lake_check<R: BufRead>(
+    reader: R,
+    allowed_axioms: &[&str],
+) -> Result<ExportAxiomCheckResult, String> {
+    let mut st = Store::empty();
+    let orig_consts = parse_export_reader(&mut st, reader)?;
+
+    let allowed_names: FxHashSet<Name> = allowed_axioms
         .iter()
-        .filter(|(ax, _)| !allowed_axioms.contains(&ax.as_str()))
-        .cloned()
+        .filter_map(|s| find_dotted_st_name(&st.names, s))
         .collect();
+    let used_pairs = export_used_axioms(&st, &orig_consts);
+    let mut used_axioms = Vec::with_capacity(used_pairs.len());
+    let mut illegal_axioms = Vec::new();
+    for (ax, rf) in used_pairs {
+        let ax_s = st.names.display(ax);
+        let rf_s = st.names.display(rf);
+        if !allowed_names.contains(&ax) {
+            illegal_axioms.push((ax_s.clone(), rf_s.clone()));
+        }
+        used_axioms.push((ax_s, rf_s));
+    }
     if !illegal_axioms.is_empty() {
         return Ok(ExportAxiomCheckResult { used_axioms, illegal_axioms, kernel_error: None });
     }
@@ -2110,5 +2131,52 @@ mod tests {
         let mut to = ToKernel::new();
         let err = replay_consts(&mut st3, &mut inp, &mut to, &consts, true).unwrap_err();
         assert!(err.contains("not listed in its own `all`"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn check_export_rejects_single_component_spoofed_standard_axiom() {
+        let standard = &["propext", "Classical.choice", "Quot.sound"];
+        for spoof in ["Quot.sound", "Classical.choice"] {
+            let export = format!(
+                concat!(
+                    "{{\"meta\":{{\"format\":{{\"version\":\"3.1.1\"}}}}}}\n",
+                    "{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"{spoof}\"}}}}\n",
+                    "{{\"in\":2,\"str\":{{\"pre\":0,\"str\":\"p\"}}}}\n",
+                    "{{\"in\":3,\"str\":{{\"pre\":0,\"str\":\"bad\"}}}}\n",
+                    "{{\"ie\":0,\"sort\":0}}\n",
+                    "{{\"ie\":1,\"bvar\":0}}\n",
+                    "{{\"ie\":2,\"forallE\":{{\"name\":2,\"type\":0,\"body\":1,\"binderInfo\":\"default\"}}}}\n",
+                    "{{\"ie\":3,\"const\":{{\"name\":1,\"us\":[]}}}}\n",
+                    "{{\"axiom\":{{\"name\":1,\"levelParams\":[],\"type\":2,\"isUnsafe\":false}}}}\n",
+                    "{{\"thm\":{{\"name\":3,\"levelParams\":[],\"type\":2,\"value\":3,\"all\":[3]}}}}\n",
+                ),
+                spoof = spoof,
+            );
+            let res = check_export_reader_for_lake_check(export.as_bytes(), standard).unwrap();
+            assert_eq!(
+                res.illegal_axioms,
+                vec![(spoof.to_string(), "bad".to_string())],
+                "single-component `{spoof}` must be rejected as an illegal axiom",
+            );
+        }
+
+        // Properly structured multi-component name is permitted when listed in `allowed_axioms`,
+        // while a single-component name with the same display string is rejected.
+        let structured_ok = concat!(
+            "{\"meta\":{\"format\":{\"version\":\"3.1.1\"}}}\n",
+            "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"Foo\"}}\n",
+            "{\"in\":2,\"str\":{\"pre\":1,\"str\":\"bar\"}}\n",
+            "{\"in\":3,\"str\":{\"pre\":0,\"str\":\"p\"}}\n",
+            "{\"in\":4,\"str\":{\"pre\":0,\"str\":\"thm\"}}\n",
+            "{\"ie\":0,\"sort\":0}\n",
+            "{\"ie\":1,\"bvar\":0}\n",
+            "{\"ie\":2,\"forallE\":{\"name\":3,\"type\":0,\"body\":1,\"binderInfo\":\"default\"}}\n",
+            "{\"ie\":3,\"const\":{\"name\":2,\"us\":[]}}\n",
+            "{\"axiom\":{\"name\":2,\"levelParams\":[],\"type\":2,\"isUnsafe\":false}}\n",
+            "{\"thm\":{\"name\":4,\"levelParams\":[],\"type\":2,\"value\":3,\"all\":[4]}}\n",
+        );
+        let res_ok = check_export_reader_for_lake_check(structured_ok.as_bytes(), &["Foo.bar"]).unwrap();
+        assert!(res_ok.illegal_axioms.is_empty(), "structured Foo.bar should be allowed: {:?}", res_ok.illegal_axioms);
+        assert!(res_ok.kernel_error.is_none(), "unexpected kernel error: {:?}", res_ok.kernel_error);
     }
 }
