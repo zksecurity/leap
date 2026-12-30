@@ -13596,7 +13596,7 @@ fn script_set(
         None => {
             std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
             let plan = serde_json::to_value(&plan).expect("a script's plan");
-            let built = build_program(&base_set.dir, &work, module, Some(&file), file_name_override, json_file, emit_ilean, lake_env, &plan, &[]).inspect_err(|e| e.keep_log(&mut cleanup))?;
+            let built = build_program(&base_set.dir, &work, module, Some(&file), file_name_override, json_file, emit_ilean, lake_env, &plan, &[], false).inspect_err(|e| e.keep_log(&mut cleanup))?;
             let msgs = std::fs::read_to_string(work.join("build").join(format!("{module}.messages"))).unwrap_or_default();
             let jmsgs = json_file.and_then(|_| std::fs::read_to_string(work.join("build").join(format!("{module}.messages.json"))).ok());
             (built, msgs, jmsgs)
@@ -13622,7 +13622,7 @@ fn build_program_set(
         "isExported": i.is_exported, "isMeta": i.is_meta})).collect();
     let plan = serde_json::json!({"targets": [], "env": [], "natives": [], "leanVersion": lean_ver, "modules": [{"name": module, "file": file, "package": null, "module": is_module,
         "imports": imports, "settings": [], "precompile": false}]});
-    let built = build_program(&base_set.dir, &work, module, None, None, None, None, &[], &plan, env).inspect_err(|e| e.keep_log(&mut cleanup))?;
+    let built = build_program(&base_set.dir, &work, module, None, None, None, None, &[], &plan, env, false).inspect_err(|e| e.keep_log(&mut cleanup))?;
     write_program_set(base_set, &work, &built, dir)?;
     Ok(dir.join("set"))
 }
@@ -13637,7 +13637,7 @@ fn write_program_set(base_set: &crate::build::deps::DependencySet, work: &Path, 
 
 /// Build `module`, the one of `plan`, over the set `base` into `work`/build: its artifact. `script` is its source when `lean` runs it.
 #[allow(clippy::too_many_arguments)]
-fn build_program(base: &Path, work: &Path, module: &str, script: Option<&Path>, file_name_override: Option<&str>, json_messages: Option<&str>, emit_ilean: Option<&Path>, lake_env: &[(String, Option<String>)], plan: &serde_json::Value, env: &[(&str, String)]) -> Result<Vec<(String, crate::artifact::Hash)>, ProgramError> {
+fn build_program(base: &Path, work: &Path, module: &str, script: Option<&Path>, file_name_override: Option<&str>, json_messages: Option<&str>, emit_ilean: Option<&Path>, lake_env: &[(String, Option<String>)], plan: &serde_json::Value, env: &[(&str, String)], split_base: bool) -> Result<Vec<(String, crate::artifact::Hash)>, ProgramError> {
     let plan_path = work.join("plan.json");
     std::fs::write(&plan_path, plan.to_string()).map_err(|e| format!("{}: {e}", plan_path.display()))?;
     let out = work.join("build");
@@ -13657,6 +13657,7 @@ fn build_program(base: &Path, work: &Path, module: &str, script: Option<&Path>, 
     let mut build = Command::new(exe);
     own_build(&mut build);
     build.arg("build").arg("--plan").arg(plan_path).arg(base).arg(&out);
+    if split_base { build.arg("--split-base").arg("--no-user-cache"); }
     if let Some(file) = script { build.arg("--lean-file").arg(file); }
     if let Some(name) = file_name_override { build.arg("--file-name").arg(name); }
     if let Some(name) = json_messages { build.arg("--json-messages").arg(name); }
@@ -14026,13 +14027,32 @@ fn fetch_sources(
 }
 
 /// Run standalone `LeapExeFlatLoop` over `candidates` in `ws_set` (without modifying `ws_set` or
-/// `LeapMeta`) and return the temporary `.oleap` artifact containing `Leap.ExeFlatLoop.overlayExt`.
+/// `LeapMeta`) and return the temporary `.oleap` artifact containing `Leap.ExeFlatLoop.overlayExt`,
+/// or `Ok(None)` if no candidate still matches its expected artifact hash in `ws_set`.
 pub(super) fn run_exe_flat_loop(
     ws_set: &Path,
     base: &Path,
-    candidates: &[&str],
+    candidates: &[(&str, crate::artifact::Hash)],
     out_dir: &Path,
-) -> Result<(PathBuf, crate::artifact::Hash), String> {
+) -> Result<Option<(PathBuf, crate::artifact::Hash)>, String> {
+    let mut ws_dep = crate::build::deps::DependencySet::load(ws_set);
+    let set_indices: rustc_hash::FxHashMap<&str, usize> = ws_dep
+        .modules
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.header.module.as_str(), i))
+        .collect();
+    let matched: Vec<(&str, usize)> = candidates
+        .iter()
+        .filter_map(|&(name, expected)| {
+            let &idx = set_indices.get(name)?;
+            (ws_dep.modules[idx].hash == expected).then_some((name, idx))
+        })
+        .collect();
+    if matched.is_empty() {
+        return Ok(None);
+    }
+
     let on = ("LEAP_TOOLCHAIN", base.display().to_string());
     let flat_set = program_set(base, "exe-flat-loop", "LeapExeFlatLoop", LEAP_EXE_FLAT_LOOP, &[on.clone()])
         .map_err(|e| format!("preparing LeapExeFlatLoop: {}", e.message()))?;
@@ -14043,17 +14063,58 @@ pub(super) fn run_exe_flat_loop(
         .find_map(|(n, h)| (n == "LeapExeFlatLoop").then_some(*h))
         .ok_or_else(|| "LeapExeFlatLoop missing from helper program set".to_owned())?;
 
-    let ws_dep = crate::build::deps::DependencySet::load(ws_set);
-    let temp = TempDir::try_new("leap-exe-flat")?;
-    let work = temp.path();
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+    let work_dir = out_dir.join(format!("exe-flat-work-{}", leap_sys::fs::unique_name()));
+    std::fs::create_dir_all(&work_dir).map_err(|e| format!("{}: {e}", work_dir.display()))?;
+    let _work_guard = TempPath::new(work_dir.clone());
+    let work = work_dir.as_path();
     let overlay_set = work.join("set");
+
+    // Keep the cached base prefix unchanged so `--split-base` reuses its snapshot and kernel image,
+    // and include only the workspace suffix modules transitively imported by `matched` plus `LeapExeFlatLoop`.
+    let split = ws_dep
+        .layers
+        .map_or(ws_dep.modules.len(), |l| l.base)
+        .min(ws_dep.modules.len());
+    let mut suffix_modules: Vec<(String, crate::artifact::Hash)> = Vec::new();
+    if split < ws_dep.modules.len() {
+        let edges = ws_dep.import_edges();
+        let mut needed = vec![false; ws_dep.modules.len()];
+        let mut stack: Vec<usize> = matched.iter().map(|&(_, idx)| idx).collect();
+        while let Some(idx) = stack.pop() {
+            if idx < split || needed[idx] {
+                continue;
+            }
+            needed[idx] = true;
+            for &(dep, _, _, _) in &edges[idx] {
+                let dep = dep as usize;
+                if dep >= split && !needed[dep] {
+                    stack.push(dep);
+                }
+            }
+        }
+        for (idx, m) in ws_dep.modules.iter().enumerate().skip(split) {
+            if needed[idx] {
+                suffix_modules.push((m.header.module.clone(), m.hash));
+            }
+        }
+    }
+    let matched_names: Vec<String> = matched.iter().map(|&(name, _)| name.to_owned()).collect();
+    ws_dep.modules.truncate(split);
+    suffix_modules.push((String::from("LeapExeFlatLoop"), flat_hash));
+    let layers = ws_dep
+        .layers
+        .map(|l| crate::build::deps::Layers { toolchain: l.toolchain.min(split), base: split })
+        .or_else(|| Some(crate::build::deps::Layers::over(&ws_dep)));
+    let ws_artifacts = ws_set.join("artifacts");
+    let flat_artifacts = flat_set.join("artifacts");
     crate::build::deps::DependencySet::write_from_stores(
         &overlay_set,
         &ws_dep,
-        &[&flat_set.join("artifacts")],
-        &[(String::from("LeapExeFlatLoop"), flat_hash)],
+        &[&ws_artifacts, &flat_artifacts],
+        &suffix_modules,
         &base.join("head.jsonl"),
-        Some(crate::build::deps::Layers::over(&ws_dep)),
+        layers,
     )?;
 
     let run_main = {
@@ -14067,11 +14128,11 @@ pub(super) fn run_exe_flat_loop(
             .join(".")
     };
     let mut src = String::from("import LeapExeFlatLoop\n");
-    for &c in candidates {
+    for c in &matched_names {
         src.push_str(&format!("import {}\n", quote_mod(c)));
     }
     src.push_str("run_meta Leap.ExeFlatLoop.recordModules #[");
-    for (i, &c) in candidates.iter().enumerate() {
+    for (i, c) in matched_names.iter().enumerate() {
         if i > 0 {
             src.push_str(", ");
         }
@@ -14089,7 +14150,7 @@ pub(super) fn run_exe_flat_loop(
         import("Init", false, true),
         import("LeapExeFlatLoop", false, false),
     ];
-    for &c in candidates {
+    for c in &matched_names {
         imports.push(import(c, true, false));
     }
     let plan = serde_json::json!({
@@ -14107,17 +14168,16 @@ pub(super) fn run_exe_flat_loop(
             "precompile": false,
         }]
     });
-    let built = build_program(&overlay_set, work, &run_main, None, None, None, None, &[], &plan, &[on])
+    let built = build_program(&overlay_set, work, &run_main, None, None, None, None, &[], &plan, &[on], true)
         .map_err(|e| format!("running LeapExeFlatLoop: {}", e.message()))?;
     let (_, hash) = built
         .into_iter()
         .find(|(n, _)| n == &run_main)
         .ok_or_else(|| format!("LeapExeFlatLoop produced no artifact for {run_main}"))?;
     let src_art = crate::artifact::path(&work.join("build/artifacts"), &hash);
-    std::fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
     let dst_art = out_dir.join(format!("exe-flat-{}.oleap", leap_sys::fs::unique_name()));
     std::fs::copy(&src_art, &dst_art).map_err(|e| format!("{}: {e}", dst_art.display()))?;
-    Ok((dst_art, hash))
+    Ok(Some((dst_art, hash)))
 }
 
 /// Run Leap's internal `LakeOptions` resolver in workspace `cwd`, isolating its Lake config cache under

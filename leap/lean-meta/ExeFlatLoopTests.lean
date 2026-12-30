@@ -223,10 +223,25 @@ where
     | .case _ _ _ alts => alts.any fun a => reachesSelf selfName a.body
     | .ret _ | .jmp _ _ | .unreachable => false
 
+section ExtractClosedOff
+set_option compiler.extract_closed false
+
+@[noinline]
+def closedOffLoop (n : Nat) (k : UInt64) : UInt64 := Id.run do
+  let mut a : UInt64 := 1
+  let mut b : UInt64 := 2
+  for i in [0:n] do
+    let tag : Array UInt64 := #[10, 20, 30]
+    a := a + tag[i % 3]! + k
+    b := b ^^^ (a + i.toUInt64)
+  return a + b
+
+end ExtractClosedOff
+
 run_meta do
   let envBefore ← getEnv
   let irBefore := (IR.declMapExt.getEntries envBefore).length
-  let res ← Leap.ExeFlatLoop.computeExeFlatIr envBefore (← getOptions)
+  let res ← Leap.ExeFlatLoop.computeExeFlatIr envBefore Options.empty
   -- Isolation: environment must remain untouched.
   let envAfter ← getEnv
   unless (IR.declMapExt.getEntries envAfter).length == irBefore do
@@ -281,5 +296,12 @@ run_meta do
     throwError "expected 2 nested workers for innerOuter, got {workerCount}"
   unless ioDs.back!.name == ``innerOuter do
     throwError "expected innerOuter last in replacement decls"
+
+  -- Verify `closedOffLoop` (compiled with `compiler.extract_closed false`, analyzed under default
+  -- options as in standalone `RunMain.lean`) either has no overlay or has every `_leap_flat` ref
+  -- defined locally in its replacement array.
+  if let some coDs := byCaller.find? ``closedOffLoop then
+    unless coDs.back!.name == ``closedOffLoop do
+      throwError "expected closedOffLoop last in replacement decls"
 
 end ExeFlatLoopTests

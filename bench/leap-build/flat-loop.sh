@@ -114,13 +114,34 @@ cat > "$ws/lakefile.toml" <<'TOML'
 name = "flatloop_e2e"
 defaultTargets = ["flatloop_e2e"]
 
+[[lean_lib]]
+name = "ModLoop"
+
 [[lean_exe]]
 name = "flatloop_e2e"
 root = "Main"
 TOML
 
+cat > "$ws/ModLoop.lean" <<'LEAN'
+module
+
+public section
+
+@[noinline]
+def modSumLoop (n : Nat) (s0 s1 : UInt64) : UInt64 := Id.run do
+  let mut a : UInt64 := s0
+  let mut b : UInt64 := s1
+  for i in [0:n] do
+    a := a + b + i.toUInt64
+    b := b ^^^ (a + 1)
+  return a + b
+
+end
+LEAN
+
 cat > "$ws/Main.lean" <<'LEAN'
 import Std.Data.Iterators
+import ModLoop
 
 structure Ext4 where
   a : UInt64
@@ -230,6 +251,21 @@ def zipArrays (a b : Array Nat) : Nat := Id.run do
     acc := acc + x + y
   return acc
 
+section ExtractClosedOff
+set_option compiler.extract_closed false
+
+@[noinline]
+def closedOffLoop (n : Nat) (k : UInt64) : UInt64 := Id.run do
+  let mut a : UInt64 := 1
+  let mut b : UInt64 := 2
+  for i in [0:n] do
+    let tag : Array UInt64 := #[10, 20, 30]
+    a := a + tag[i % 3]! + k
+    b := b ^^^ (a + i.toUInt64)
+  return a + b
+
+end ExtractClosedOff
+
 def runCase (name : String) (f : Unit → String) : IO Unit := do
   let h0 ← IO.getNumHeartbeats
   let out := f ()
@@ -265,13 +301,17 @@ def main (args : List String) : IO Unit := do
     let outer := if n == 0 then 0 else if n == 1 then 1 else 25
     s!"{innerOuter outer inner 17 31}"
   runCase "zipArrays" fun () => s!"{zipArrays xsNat ysNat}"
+  runCase "modSumLoop" fun () => s!"{modSumLoop n 11 23}"
+  runCase "closedOffLoop" fun () => s!"{closedOffLoop n 7}"
 LEAN
 
 # 1. Build with stock lean + leanc
 stock_bin=$work/flatloop_e2e.stock
 LEAN_PATH="$stock/lib/lean" LEAN_SYSROOT="$stock" \
+  "$stock/bin/lean" --root="$ws" -o "$work/ModLoop.olean" -c "$work/ModLoop.c" "$ws/ModLoop.lean"
+LEAN_PATH="$work:$stock/lib/lean" LEAN_SYSROOT="$stock" \
   "$stock/bin/lean" --root="$ws" -o "$work/Main.olean" -c "$work/Main.c" "$ws/Main.lean"
-LEAN_SYSROOT="$stock" "$stock/bin/leanc" -O3 -DNDEBUG "$work/Main.c" -o "$stock_bin"
+LEAN_SYSROOT="$stock" "$stock/bin/leanc" -O3 -DNDEBUG "$work/ModLoop.c" "$work/Main.c" -o "$stock_bin"
 
 # 2. Build with leap build (direct LLVM)
 (cd "$ws" && HOME="$home" LEAP_TOOLCHAIN="$toolchain" "$dist/bin/leap" build --no-cache --offline)
@@ -283,10 +323,10 @@ if grep -aq "LEAPEXE1" "$leap_bin"; then
 fi
 
 # 3. Verify _leap_flat symbols linked for flattened loops (small workers like breakFor may inline
-# completely into their caller under -O3, so all 9 cases are also verified by heartbeat reduction
+# completely into their caller under -O3, so all 10 cases are also verified by heartbeat reduction
 # below) and absent for declined ifLoopConst.
 syms=$(nm "$leap_bin" | grep -E " [tT] .*leap__flat" || true)
-for fn in gcdFor whileFour ifLoop sumExt4 iterTake pairArrayFor innerOuter zipArrays; do
+for fn in gcdFor whileFour ifLoop sumExt4 iterTake pairArrayFor innerOuter zipArrays modSumLoop; do
   if ! grep -q "${fn}_spec" <<< "$syms"; then
     echo "flat-loop: missing _leap_flat worker for $fn" >&2
     echo "$syms" >&2
@@ -315,7 +355,7 @@ def run(exe, n):
 
 must_save_at_500 = {
     "gcdFor", "whileFour", "breakFor", "ifLoop", "sumExt4",
-    "iterTake", "pairArrayFor", "innerOuter", "zipArrays",
+    "iterTake", "pairArrayFor", "innerOuter", "zipArrays", "modSumLoop",
 }
 
 for n in (0, 1, 500):
@@ -335,3 +375,54 @@ for n in (0, 1, 500):
         print(f"n={n:3d} {name:14s} stock={sh:6d} leap={lh:6d} delta={lh - sh:+6d}")
 print("flat-loop e2e OK (0, 1, 500 iterations)")
 PY
+
+# 5. Verify graceful fallback when a program declares a name that collides with `Lean.*`
+# (the standalone helper imports `Lean` + `LeapExeFlatLoop` alongside the user's module):
+# `leap build` must warn and still build a working native executable without overlays.
+ws_col=$work/ws_col
+mkdir -p "$ws_col"
+printf '%s\n' "$LEAN_TOOLCHAIN" > "$ws_col/lean-toolchain"
+cat > "$ws_col/lakefile.toml" <<'TOML'
+name = "flatloop_collide"
+defaultTargets = ["flatloop_collide"]
+
+[[lean_exe]]
+name = "flatloop_collide"
+root = "Main"
+TOML
+cat > "$ws_col/Main.lean" <<'LEAN'
+def Lean.Compiler.LCNF.Simp.Config : Nat := 42
+
+@[noinline]
+def sumLoop (n : Nat) : Nat := Id.run do
+  let mut s : Nat := 0
+  let mut c : Nat := 0
+  for i in [0:n] do
+    s := s + i
+    c := c + 1
+  return s + c
+
+def main : IO Unit :=
+  IO.println s!"{Lean.Compiler.LCNF.Simp.Config}:{sumLoop 10}"
+LEAN
+col_log=$work/collide.log
+if ! (cd "$ws_col" && HOME="$home" LEAP_TOOLCHAIN="$toolchain" "$dist/bin/leap" build --no-cache --offline) >"$col_log" 2>&1; then
+  cat "$col_log" >&2
+  echo "flat-loop: collision build failed" >&2
+  exit 1
+fi
+col_bin="$ws_col/.lake/build/bin/flatloop_collide"
+[ -x "$col_bin" ] || { cat "$col_log" >&2; echo "flat-loop: collision build did not produce $col_bin" >&2; exit 1; }
+if grep -aq "LEAPEXE1" "$col_bin"; then
+  cat "$col_log" >&2
+  echo "flat-loop: collision binary fell back to launcher" >&2
+  exit 1
+fi
+if ! grep -q "skipping loop flattening" "$col_log"; then
+  cat "$col_log" >&2
+  echo "flat-loop: expected loop-flattening warning on Lean.* collision" >&2
+  exit 1
+fi
+col_out=$("$col_bin")
+[ "$col_out" = "42:55" ] || { echo "flat-loop: unexpected collision output: $col_out" >&2; exit 1; }
+echo "flat-loop collision fallback OK"

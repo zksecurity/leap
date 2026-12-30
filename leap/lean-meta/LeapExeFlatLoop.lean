@@ -1807,12 +1807,13 @@ initialize overlayExt :
   }
 
 /-- Compute and record flattened-loop IR overlays for imported modules `modNames` into `overlayExt`. -/
-def recordModules (modNames : Array String) : CoreM Unit := do
-  for m in modNames do
-    let modName := m.toName
-    let overlays ← computeExeFlatIrForModule modName
-    if !overlays.isEmpty then
-      modifyEnv fun env => overlayExt.addEntry env (modName, overlays)
+def recordModules (modNames : Array String) : CoreM Unit :=
+  withTheReader Core.Context (fun ctx => { ctx with maxHeartbeats := 0 }) do
+    for m in modNames do
+      let modName := m.toName
+      let overlays ← computeExeFlatIrForModule modName
+      if !overlays.isEmpty then
+        modifyEnv fun env => overlayExt.addEntry env (modName, overlays)
 
 /-- Entrypoint for testing `computeExeFlatIrCore` on a local module environment. -/
 def computeExeFlatIr (env : Environment) (opts : Options) : IO (Array (Name × Array IR.Decl)) := do

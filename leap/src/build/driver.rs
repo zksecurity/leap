@@ -386,9 +386,9 @@ fn build_with(
         Option<(super::plan::Plan, super::plan::RunPlanMeta)>,
     )>,
 ) -> Option<i32> {
-    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path, lean_file, file_name, json_messages, emit_c_path, emit_ilean_path, lean_env, no_user_cache, dynlibs, check_only } = targets;
-    let (only, parser_bootstrap, lake_workspace, toolchain, header_references, run_main, app_path, file_name, json_messages, emit_c_path, emit_ilean_path, no_user_cache, check_only) =
-        (only.as_slice(), *parser_bootstrap, *lake_workspace, *toolchain, *header_references, *run_main, *app_path, *file_name, *json_messages, *emit_c_path, *emit_ilean_path, *no_user_cache, *check_only);
+    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path, lean_file, file_name, json_messages, emit_c_path, emit_ilean_path, lean_env, no_user_cache, dynlibs, check_only, split_base } = targets;
+    let (only, parser_bootstrap, lake_workspace, toolchain, header_references, run_main, app_path, file_name, json_messages, emit_c_path, emit_ilean_path, no_user_cache, check_only, split_base) =
+        (only.as_slice(), *parser_bootstrap, *lake_workspace, *toolchain, *header_references, *run_main, *app_path, *file_name, *json_messages, *emit_c_path, *emit_ilean_path, *no_user_cache, *check_only, *split_base);
     let check_only = check_only
         && matches!(inputs, super::Inputs::Plan { .. })
         && !toolchain
@@ -461,7 +461,7 @@ fn build_with(
     // parser caches and restoring the suffix from its artifacts avoids rebuilding a full snapshot per executable or edit.
     let mut program_extra: Vec<(super::deps::Module, bool)> = Vec::new();
     let program_extra_store = set.dir.join("artifacts");
-    if run_main.is_some()
+    if (run_main.is_some() || split_base)
         && matches!(inputs, super::Inputs::Plan { .. })
         && lanes.is_none()
         && parser_bootstrap.is_none()
@@ -1070,7 +1070,7 @@ fn build_with(
     // before any workspace names are interned.
     let shared_base_ps = if matches!(inputs, super::Inputs::Plan { .. }) && bootstrap.is_none() && !toolchain {
         m.modules = Some(modules);
-        let (meta, ps, restored) = base_parsers(m, &snap, &export_key, &pexport, run_main.is_none())
+        let (meta, ps, restored) = base_parsers(m, &snap, &export_key, &pexport, run_main.is_none() && program_extra.is_empty())
             .expect("read startup parser aliases");
         m = meta;
         modules = m.modules.take().expect("the dependency modules");

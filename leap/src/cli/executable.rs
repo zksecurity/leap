@@ -1836,8 +1836,7 @@ impl Programs {
             let mut uses_lean: FxHashMap<lean_native::exe_meta::ExeName, bool> = FxHashMap::default();
 
             let mut mod_uses_lean: Vec<bool> = vec![false; tasks.len()];
-            let flat_key = super::exe_flat_loop_key();
-        for &idx in &topo_indices {
+            for &idx in &topo_indices {
                 let delta = deltas[idx].take().expect("delta stored");
                 let mname = delta.module_name.clone();
                 let ul = direct_imports[idx].iter().any(|imp| {
@@ -1856,31 +1855,48 @@ impl Programs {
                 world.apply_delta(&delta, false);
             }
 
-            let flat_candidates: Vec<&str> = dirty_indices
+            struct TempFileGuard(PathBuf);
+            impl Drop for TempFileGuard {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_file(&self.0);
+                }
+            }
+
+            let flat_candidates: Vec<(&str, Hash)> = dirty_indices
                 .iter()
                 .filter_map(|&idx| {
                     let t = &tasks[idx];
-                    llvm::artifact_has_self_call_mono(&t.art_path, &t.art_hash).then_some(t.name)
+                    llvm::artifact_has_self_call_mono(&t.art_path, &t.art_hash)
+                        .then_some((t.name, t.art_hash))
                 })
                 .collect();
-            let mut flat_overlay_file: Option<(PathBuf, Hash)> = None;
+            let mut flat_overlay_file: Option<(TempFileGuard, Hash)> = None;
             let mut flat_overlay_mods: rustc_hash::FxHashSet<lean_native::exe_meta::ExeName> =
                 rustc_hash::FxHashSet::default();
             if !flat_candidates.is_empty() {
                 match super::run_exe_flat_loop(&ws.set(), &ws.base, &flat_candidates, &ir_dir) {
-                    Ok((ov_path, ov_hash)) => {
-                        match llvm::register_flat_overlays_in_world(&ov_path, &ov_hash, &mut world) {
+                    Ok(Some((ov_path, ov_hash))) => {
+                        let guard = TempFileGuard(ov_path);
+                        match llvm::register_flat_overlays_in_world(&guard.0, &ov_hash, &mut world) {
                             Ok(mods) => {
                                 flat_overlay_mods = mods;
-                                flat_overlay_file = Some((ov_path, ov_hash));
+                                flat_overlay_file = Some((guard, ov_hash));
                             }
                             Err(e) => {
-                                let _ = std::fs::remove_file(&ov_path);
-                                fail(&format!("building {}: reading loop overlays: {e}", file.display()));
+                                log_warn(
+                                    cfg,
+                                    &format!("warning: {}: skipping loop flattening: reading loop overlays: {e}", exe.root),
+                                );
                             }
                         }
                     }
-                    Err(e) => fail(&format!("building {}: {e}", file.display())),
+                    Ok(None) => {}
+                    Err(e) => {
+                        log_warn(
+                            cfg,
+                            &format!("warning: {}: skipping loop flattening: {e}", exe.root),
+                        );
+                    }
                 }
             }
 
@@ -1893,7 +1909,7 @@ impl Programs {
             let next_dirty = AtomicUsize::new(0);
             let symbols = &self.symbols;
             let world_ref = &world;
-            let flat_overlay_ref = flat_overlay_file.as_ref().map(|(p, h)| (p.as_path(), h));
+            let flat_overlay_ref = flat_overlay_file.as_ref().map(|(g, h)| (g.0.as_path(), h));
             let flat_overlay_mods_ref = &flat_overlay_mods;
             let outcomes: Vec<Option<LlvmOutcome>> = std::thread::scope(|s| {
                 let worker_count = jobs.min(dirty_indices.len()).max(1);
@@ -1987,9 +2003,7 @@ impl Programs {
                 ordered
             });
 
-            if let Some((ov_path, _)) = flat_overlay_file {
-                let _ = std::fs::remove_file(&ov_path);
-            }
+            drop(flat_overlay_file);
             for outcome in outcomes.into_iter().flatten() {
                 match outcome {
                     LlvmOutcome::Ok => {}
