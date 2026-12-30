@@ -14214,9 +14214,9 @@ pub(super) fn run_exe_flat_loop(
             .collect::<Vec<_>>()
             .join(".")
     };
-    let mut src = String::from("import LeapExeFlatLoop\n");
+    let mut src = String::from("module\nmeta import LeapExeFlatLoop\n");
     for c in &matched_names {
-        src.push_str(&format!("import {}\n", quote_mod(c)));
+        src.push_str(&format!("import all {}\n", quote_mod(c)));
     }
     src.push_str("run_meta Leap.ExeFlatLoop.recordModules #[");
     for (i, c) in matched_names.iter().enumerate() {
@@ -14229,17 +14229,19 @@ pub(super) fn run_exe_flat_loop(
     let file = work.join("RunMain.lean");
     write_atomic(&file, src.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
 
-    let import = |m: &str, all: bool, meta: bool| {
-        serde_json::json!({"module": m, "importAll": all, "isExported": true, "isMeta": meta})
-    };
-    let mut imports = vec![
-        import("Init", false, false),
-        import("Init", false, true),
-        import("LeapExeFlatLoop", false, false),
-    ];
-    for c in &matched_names {
-        imports.push(import(c, true, false));
-    }
+    let (is_module, parsed_imports) = crate::build::plan::parse_imports(&src)
+        .map_err(|(_, e)| format!("{run_main}'s header: {e}"))?;
+    let imports: Vec<serde_json::Value> = parsed_imports
+        .iter()
+        .map(|i| {
+            serde_json::json!({
+                "module": i.module,
+                "importAll": i.import_all,
+                "isExported": i.is_exported,
+                "isMeta": i.is_meta,
+            })
+        })
+        .collect();
     let plan = serde_json::json!({
         "targets": [],
         "env": [],
@@ -14249,7 +14251,7 @@ pub(super) fn run_exe_flat_loop(
             "name": run_main,
             "file": file,
             "package": null,
-            "module": false,
+            "module": is_module,
             "imports": imports,
             "settings": [],
             "precompile": false,
