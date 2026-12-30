@@ -1440,10 +1440,10 @@ impl ExeWorld {
         set
     }
 
-    /// Merge a module's world delta into `self`, marking it as a stock core module when `is_stock_core` is true.
     /// Register local overlay declarations (flattened workers and their closed terms) in `world`
     /// so `emit_exe_module` sees their arities, signatures, nullary types, and closed-term status.
     pub fn register_overlay_decls(&mut self, module_name: &ExeName, decls: &[Ref<'_, IrDecl>]) {
+        let mod_id = self.intern_module(module_name);
         let pkg = self.module_pkgs.get(module_name).cloned().flatten();
         for &d in decls {
             let head = decode_head(d);
@@ -1453,7 +1453,7 @@ impl ExeWorld {
             self.arities.insert(fname.clone(), ptys.len());
             self.decl_sigs.insert(fname.clone(), (ptys.clone(), ret));
             self.decl_pkg.insert(fname.clone(), pkg.clone());
-            self.decl_module.insert(fname.clone(), module_name.clone());
+            self.decl_module_id.insert(fname.clone(), mod_id);
             if ptys.is_empty() {
                 self.nullary_types.insert(fname.clone(), ret);
                 if fname.is_closed_term() {
@@ -1463,6 +1463,7 @@ impl ExeWorld {
         }
     }
 
+    /// Merge a module's world delta into `self`, marking it as a stock core module when `is_stock_core` is true.
     pub fn apply_delta(&mut self, delta: &ModuleWorldDelta, is_stock_core: bool) {
         let mod_id = self.intern_module(&delta.module_name);
         self.module_pkgs
