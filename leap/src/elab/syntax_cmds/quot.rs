@@ -1039,7 +1039,7 @@ fn quote_str(s: &str) -> String {
 }
 
 /// `Name.escapePart` without forcing: the part as an identifier writes it, `None` when it cannot be written.
-fn escape_part(s: &str) -> Option<String> {
+pub(crate) fn escape_part(s: &str) -> Option<String> {
     use crate::parse::chars::{is_id_first, is_id_rest};
     let mut cs = s.chars();
     let plain = cs.next().is_some_and(is_id_first) && cs.all(is_id_rest);

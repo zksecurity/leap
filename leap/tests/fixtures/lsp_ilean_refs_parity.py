@@ -139,7 +139,8 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict:
                 for c in (outg_box.get("result") or [])
             )
 
-        # 5. Watching `.ilean` deletion removes the module's references; re-creating restores them.
+        # 5. Watching `.ilean` deletion removes the references that it gave; re-creating restores them. leap has those of its own
+        # build of the module, which stay.
         dep_ilean = project_dir / ".lake" / "build" / "lib" / "lean" / "App" / "Dep.ilean"
         dep_ilean_uri = dep_ilean.resolve().as_uri()
         saved_ilean = dep_ilean.read_bytes()
@@ -188,7 +189,6 @@ for key in (
     "ch_incoming",
     "ch_outgoing",
     "ch_box_outgoing",
-    "ws_after_delete",
     "ws_after_recreate",
 ):
     assert leap_res[key] == stock_res[key], (
@@ -201,5 +201,6 @@ assert len(leap_res["refs"]) == 3  # def in Dep, call in Dep, call in Main
 assert any(u == dep_uri for _, u, _ in leap_res["ch_incoming"])
 assert any(u == dep_uri for _, u, _ in leap_res["ch_outgoing"])
 assert any(name == "Nat" for name, _, _ in leap_res["ch_box_outgoing"])
-assert leap_res["ws_after_delete"] == []
+assert stock_res["ws_after_delete"] == []
+assert leap_res["ws_after_delete"] == leap_res["ws_after_recreate"], leap_res["ws_after_delete"]
 assert leap_res["ws_after_recreate"] == ["IleanTest.unopenedCaller"]

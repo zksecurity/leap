@@ -762,7 +762,7 @@ fn install_prefetched_artifact_timed(
             (Section::Module, artifact.section(Section::Module).unwrap_or_else(|e| panic!("{module}: {e}"))),
             (Section::Kernel, &new_kernel_bytes),
         ];
-        for sec_kind in [Section::Entries, Section::ColdEntries, Section::Ir] {
+        for sec_kind in [Section::Entries, Section::ColdEntries, Section::Ir, Section::Ilean] {
             if let Ok(bytes) = artifact.section(sec_kind) {
                 sections.push((sec_kind, bytes));
             }
@@ -3239,7 +3239,7 @@ impl<'a> Zygote<'a> {
         let mut sections: Vec<(Section, &[u8])> = [Section::Constants, Section::Records, Section::Module]
             .map(|kind| (kind, old.section(kind).unwrap_or_else(|e| panic!("{m}: {e}")))).to_vec();
         sections.push((Section::Kernel, kernel));
-        sections.extend([Section::Entries, Section::ColdEntries, Section::Ir].into_iter().filter_map(|kind| Some((kind, old.section(kind).ok()?))));
+        sections.extend([Section::Entries, Section::ColdEntries, Section::Ir, Section::Ilean].into_iter().filter_map(|kind| Some((kind, old.section(kind).ok()?))));
         let hash = crate::artifact::store_refs(&artifacts.dir, &artifacts.header(k, old.header.origin), &artifacts.manifest_refs(k), &sections)
             .unwrap_or_else(|e| output::fatal(format_args!("store repacked artifact for {m} in {}", artifacts.dir.display()), e));
         Artifact::open(&artifacts.dir, &hash).unwrap_or_else(|e| panic!("{m}: opening repacked artifact: {e}"))

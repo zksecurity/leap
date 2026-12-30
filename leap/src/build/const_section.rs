@@ -4,9 +4,11 @@
 //!   the directory header and name table prefix without touching constant bodies or expression nodes.
 //! - Expression nodes are partitioned with all non-proof nodes first (`0..num_non_proof_nodes`) and theorem-proof-only
 //!   nodes second (`num_non_proof_nodes..num_total_nodes`), so decoding types and definitions never faults in proof pages.
+//!   A node is two words ([`pack_node`]), with what does not fit them in pairs of words: those of the non-proof nodes before
+//!   the nodes, those of the proof nodes after them, at the section's end.
 //! - Each constant, `WfEqnInfo`, and `StructuralEqnInfo` has an O(1) offset for on-demand decoding in a lane.
 use crate::env::{Block, Const, Env, Hints, Kind, LazyExpr, RecRule, Store, StructuralEqnInfo, WfEqnInfo};
-use crate::expr::{E, Expr, KV, KVal, Node, ProjIndex};
+use crate::expr::{E, Expr, KV, KVal, Node, ProjIndex, T_APP, T_LAM, T_LET, T_PI};
 use crate::level::{LNode, Level, LevelStore, Levels};
 use crate::name::{Name, Part};
 use bytemuck::{Pod, Zeroable};
@@ -17,8 +19,67 @@ use rustc_hash::FxHashMap;
 pub(crate) const UNDECODED_TYPE: Expr = Expr(u32::MAX);
 
 pub(crate) const MAGIC: &[u8; 8] = b"leapcst\0";
-const VERSION: u32 = 1;
-const HEADER_LEN: usize = 128;
+pub(crate) const VERSION: u32 = 2;
+const HEADER_WORDS: usize = 33;
+const HEADER_LEN: usize = 8 + 4 * HEADER_WORDS;
+
+/// A node in the section, or a pair that belongs to one.
+type Words = [u32; 2];
+/// The bits of a node's first word, or a pair's, below its kind or binder information.
+const LOW: u32 = (1 << 28) - 1;
+/// The kind of a node whose fields fit no other form.
+const WHOLE: u32 = 15;
+
+/// The node `n` in two words, the first of its kind above 28 bits, pushing on `pairs` what they do not hold:
+/// - a function or function type: its pair's place | its body, and the pair (name, binder information above it | type);
+/// - a `let`: its first pair's place | its body, and the pairs (name, flag above it | type), (value | 0);
+/// - a node of at most two fields, the first below 2^28: them;
+/// - any other ([`WHOLE`]): its first pair's place | its tag, and its four fields.
+#[inline]
+fn pack_node(n: &Node, pairs: &mut Vec<Words>) -> Words {
+    let (kind, info) = (n.tag & 0xff, n.tag >> 8);
+    // Where the pairs that the node gets begin.
+    let at = pairs.len();
+    let place = || u32::try_from(at).ok().filter(|&at| at <= LOW).expect("a module's functions, function types and lets, and the pairs that hold them, under 2^28");
+    let binder = n.a <= LOW && info < 16;
+    match kind {
+        T_APP => if n.a <= LOW && info == 0 { return [kind << 28 | n.a, n.b]; },
+        T_LAM | T_PI => if binder && n.d == 0 {
+            pairs.push([info << 28 | n.a, n.b]);
+            return [kind << 28 | place(), n.c];
+        },
+        T_LET => if binder {
+            pairs.extend([[info << 28 | n.a, n.b], [n.c, 0]]);
+            return [kind << 28 | place(), n.d];
+        },
+        _ => if n.tag < WHOLE && n.a <= LOW && n.c == 0 && n.d == 0 { return [kind << 28 | n.a, n.b]; },
+    }
+    let (c, d) = if kind == T_APP { (0, 0) } else { (n.c, n.d) };
+    pairs.extend([[n.a, n.b], [c, d]]);
+    [WHOLE << 28 | place(), n.tag]
+}
+
+/// The node that [`pack_node`] made `words` of, `pair` reading the pair at a place, or why it has none: the one reading of a node, of
+/// a build's own artifacts as of files nothing is known of.
+#[inline(always)]
+fn unpack_node<E>([head, b]: Words, pair: impl Fn(u32) -> Result<Words, E>) -> Result<Node, E> {
+    let (kind, x) = (head >> 28, head & LOW);
+    Ok(match kind {
+        T_LAM | T_PI => {
+            let [name, ty] = pair(x)?;
+            Node { tag: kind | (name >> 28) << 8, a: name & LOW, b: ty, c: b, d: 0 }
+        }
+        T_LET => {
+            let ([name, ty], [value, _]) = (pair(x)?, pair(x + 1)?);
+            Node { tag: kind | (name >> 28) << 8, a: name & LOW, b: ty, c: value, d: b }
+        }
+        WHOLE => {
+            let ([a, b1], [c, d]) = (pair(x)?, pair(x + 1)?);
+            Node { tag: b, a, b: b1, c, d }
+        }
+        _ => Node { tag: kind, a: x, b, c: 0, d: 0 },
+    })
+}
 
 #[inline]
 pub(crate) fn is_const_section(bytes: &[u8]) -> bool {
@@ -701,8 +762,7 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
         len += 4 + bytes.len();
     }
     psub[3] = pool(&mut out, &[]);
-    let nodes = bytemuck::cast_slice(&w.nodes);
-    out.reserve_exact(len.next_multiple_of(4) + 4 * w.kv_offsets.len() + w.kv_bytes.len().next_multiple_of(4) + nodes.len());
+    out.reserve_exact(len.next_multiple_of(4) + 4 * w.kv_offsets.len() + w.kv_bytes.len().next_multiple_of(4) + size_of::<Words>() * w.nodes.len());
     for bytes in &w.strings {
         push_u32(&mut out, u32::try_from(bytes.len()).expect("literal under 4 GiB"));
         out.extend_from_slice(bytes);
@@ -712,12 +772,22 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
     let start = off_pools as usize;
     out[start..start + 24].copy_from_slice(bytemuck::cast_slice(&psub));
 
-    let off_nodes = emit(&mut out, 4, nodes);
-    pad(&mut out, 4);
+    let (non_proof, proof) = w.nodes.split_at(num_non_proof_nodes as usize);
+    let mut pairs = Vec::new();
+    let mut nodes: Vec<Words> = Vec::with_capacity(w.nodes.len());
+    nodes.extend(non_proof.iter().map(|n| pack_node(n, &mut pairs)));
+    let num_non_proof_pairs = pairs.len();
+    nodes.extend(proof.iter().map(|n| pack_node(n, &mut pairs)));
+    drop(std::mem::take(&mut w.nodes));
+    let num_nodes = nodes.len() as u32;
+    let off_pairs = emit(&mut out, 4, bytemuck::cast_slice(&pairs[..num_non_proof_pairs]));
+    let off_packed_nodes = emit(&mut out, 4, bytemuck::cast_slice(&nodes));
+    // Where the proof nodes' pairs lie follows from the nodes.
+    out.extend_from_slice(bytemuck::cast_slice(&pairs[num_non_proof_pairs..]));
 
-    // Fill 128-byte header.
+    // Fill the header.
     out[0..8].copy_from_slice(MAGIC);
-    let header_words: [u32; 30] = [
+    let header_words: [u32; HEADER_WORDS] = [
         VERSION,
         const_meta.len() as u32,
         wf_names.len() as u32,
@@ -731,7 +801,7 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
         w.strings.len() as u32,
         w.kv_offsets.len() as u32,
         num_non_proof_nodes,
-        w.nodes.len() as u32,
+        num_nodes,
         off_const_names,
         off_wf_names,
         off_structural_names,
@@ -747,7 +817,10 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
         off_level_lists,
         off_level_list_data,
         off_pools,
-        off_nodes,
+        off_packed_nodes,
+        num_non_proof_pairs as u32,
+        pairs.len() as u32,
+        off_pairs,
     ];
     out[8..HEADER_LEN].copy_from_slice(bytemuck::cast_slice(&header_words));
     out
@@ -784,7 +857,10 @@ pub(crate) struct ConstSectionLayout {
     off_level_lists: usize,
     off_level_list_data: usize,
     off_pools: usize,
-    off_nodes: usize,
+    off_packed_nodes: usize,
+    num_non_proof_pairs: usize,
+    num_total_pairs: usize,
+    off_pairs: usize,
 }
 
 impl ConstSectionLayout {
@@ -792,9 +868,22 @@ impl ConstSectionLayout {
     /// nodes begin, which end it.
     pub(crate) fn proof_nodes_at(bytes: &[u8], len: usize) -> Result<usize, String> {
         let s = Self::parse_in(bytes, len)?;
-        let end = s.num_total_nodes.checked_mul(size_of::<Node>()).and_then(|n| s.off_nodes.checked_add(n)).ok_or("nodes: overflow")?;
+        s.ends_at(len)?;
+        Ok(s.proofs())
+    }
+
+    /// Where the first theorem-proof node lies.
+    fn proofs(&self) -> usize { self.off_packed_nodes + self.num_non_proof_nodes * size_of::<Words>() }
+
+    /// Where the theorem-proof nodes' pairs lie: after the nodes, at the section's end.
+    #[inline]
+    fn off_proof_pairs(&self) -> usize { self.off_packed_nodes + self.num_total_nodes * size_of::<Words>() }
+
+    /// Whether the nodes and the theorem-proof nodes' pairs end the section, of `len` bytes.
+    fn ends_at(&self, len: usize) -> Result<(), String> {
+        let end = self.off_proof_pairs() + (self.num_total_pairs - self.num_non_proof_pairs) * size_of::<Words>();
         if end != len { return Err(format!("nodes end at {end}, the section at {len}")); }
-        Ok(s.off_nodes + s.num_non_proof_nodes * size_of::<Node>())
+        Ok(())
     }
 
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
@@ -810,12 +899,9 @@ impl ConstSectionLayout {
     /// at the section's first theorem-proof node.
     pub(crate) fn parse_prefix(bytes: &[u8], declared_len: usize) -> Result<Self, String> {
         let s = Self::parse_in(bytes, declared_len)?;
-        let at = |n: usize| n.checked_mul(size_of::<Node>()).and_then(|n| s.off_nodes.checked_add(n)).ok_or("nodes: overflow");
-        if at(s.num_total_nodes)? != declared_len {
-            return Err(format!("nodes end at {}, the section at {declared_len}", at(s.num_total_nodes)?));
-        }
-        if at(s.num_non_proof_nodes)? != bytes.len() {
-            return Err(format!("the prefix ends at {}, not at the first proof node {}", bytes.len(), at(s.num_non_proof_nodes)?));
+        s.ends_at(declared_len)?;
+        if s.proofs() != bytes.len() {
+            return Err(format!("the prefix ends at {}, not at the first proof node {}", bytes.len(), s.proofs()));
         }
         Ok(s)
     }
@@ -826,7 +912,7 @@ impl ConstSectionLayout {
         if bytes.len() < HEADER_LEN || &bytes[..8] != MAGIC {
             return Err("not a random-access constants section".into());
         }
-        let mut w = [0u32; 30];
+        let mut w = [0u32; HEADER_WORDS];
         for (i, slot) in w.iter_mut().enumerate() {
             let off = 8 + i * 4;
             *slot = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
@@ -863,7 +949,10 @@ impl ConstSectionLayout {
             off_level_lists: w[26] as usize,
             off_level_list_data: w[27] as usize,
             off_pools: w[28] as usize,
-            off_nodes: w[29] as usize,
+            off_packed_nodes: w[29] as usize,
+            num_non_proof_pairs: w[30] as usize,
+            num_total_pairs: w[31] as usize,
+            off_pairs: w[32] as usize,
         };
         let within = |limit: usize| move |off: usize, count: usize, elem: usize, what: &str| -> Result<(), String> {
             let end = count.checked_mul(elem).and_then(|n| off.checked_add(n)).ok_or_else(|| format!("{what}: overflow"))?;
@@ -883,10 +972,13 @@ impl ConstSectionLayout {
         check(s.off_level_lists, s.num_level_lists, 8, "level_lists")?;
         check(s.off_level_list_data, s.num_level_list_data, 4, "level_list_data")?;
         check(s.off_pools, 6, 4, "pools")?;
-        within(len)(s.off_nodes, s.num_total_nodes, size_of::<Node>(), "nodes")?;
+        check(s.off_pairs, s.num_non_proof_pairs, size_of::<Words>(), "node pairs")?;
+        within(len)(s.off_packed_nodes, s.num_total_nodes, size_of::<Words>(), "nodes")?;
         if s.num_non_proof_nodes > s.num_total_nodes {
             return Err("non_proof_nodes exceeds total_nodes".into());
         }
+        let proof_pairs = s.num_total_pairs.checked_sub(s.num_non_proof_pairs).ok_or("non_proof_pairs exceeds total_pairs")?;
+        within(len)(s.off_proof_pairs(), proof_pairs, size_of::<Words>(), "proof node pairs")?;
         Ok(s)
     }
 }
@@ -1045,17 +1137,9 @@ impl<'a> ConstSection<'a> {
         Ok(())
     }
 
+    /// Term `id`'s node, with the numbers of its parts as the section has them, or why there is none ([`ConstSection::node`]).
     pub(crate) fn raw_expr_node(&self, id: u32) -> Result<E, String> {
-        let p = self
-            .off_nodes
-            .checked_add((id as usize).checked_mul(size_of::<Node>()).ok_or("node offset overflow")?)
-            .ok_or("node offset overflow")?;
-        let end = p.checked_add(size_of::<Node>()).ok_or("node offset overflow")?;
-        if end > self.bytes.len() {
-            return Err(format!("constants section: expr node {id} past readable prefix ({end} > {})", self.bytes.len()));
-        }
-        let node: Node = bytemuck::pod_read_unaligned(&self.bytes[p..end]);
-        Ok(node.view())
+        self.node(id).map(|n| n.view()).map_err(|why| format!("constants section: term {id}: {why}"))
     }
 
     fn checked_u32_at(&self, off: usize, i: usize) -> Result<u32, String> {
@@ -1349,10 +1433,38 @@ impl<'a> ConstSection<'a> {
         bytemuck::pod_read_unaligned(&self.bytes[p..p + size_of::<LocalLevel>()])
     }
 
+    /// Where node `id` lies.
+    #[inline]
+    fn node_at(&self, id: u32) -> usize { self.off_packed_nodes + (id as usize) * size_of::<Words>() }
+
+    /// Where pair `pair` of the nodes lies.
+    #[inline]
+    fn pair_at(&self, pair: u32) -> usize {
+        match (pair as usize).checked_sub(self.num_non_proof_pairs) {
+            None => self.off_pairs + (pair as usize) * size_of::<Words>(),
+            Some(of_proofs) => self.off_proof_pairs() + of_proofs * size_of::<Words>(),
+        }
+    }
+
+    /// Node `id`, or why there is none: past the section's nodes, with pairs that are not of its part of them (the non-proof nodes', the
+    /// proof nodes'), or past the bytes that there are.
+    #[inline]
+    fn node(&self, id: u32) -> Result<Node, &'static str> {
+        let words = |p: usize| -> Result<Words, &'static str> {
+            self.bytes.get(p..p + size_of::<Words>()).map(bytemuck::pod_read_unaligned).ok_or("past the bytes that there are")
+        };
+        if id as usize >= self.num_total_nodes { return Err("past the section's terms"); }
+        let pairs = if (id as usize) < self.num_non_proof_nodes { 0..self.num_non_proof_pairs } else { self.num_non_proof_pairs..self.num_total_pairs };
+        unpack_node(words(self.node_at(id))?, |pair| if pairs.contains(&(pair as usize)) { words(self.pair_at(pair)) } else { Err("a pair of words that is not its part's") })
+    }
+
+    /// Node `id` of a section that is trusted to have it.
     #[inline]
     fn expr_node(&self, id: u32) -> Node {
-        let p = self.off_nodes + (id as usize) * size_of::<Node>();
-        bytemuck::pod_read_unaligned(&self.bytes[p..p + size_of::<Node>()])
+        #[cold]
+        #[inline(never)]
+        fn refused(id: u32, why: &str) -> ! { panic!("constants section: term {id}: {why}") }
+        self.node(id).unwrap_or_else(|why| refused(id, why))
     }
 
     pub(crate) fn decode_name(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Name {
@@ -2035,6 +2147,7 @@ pub(crate) fn read_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::expr::T_MDATA;
 
     #[test]
     fn string_pool_offsets_count_bytes_and_include_each_length_prefix() {
@@ -2133,6 +2246,91 @@ mod tests {
         let result = sec.decode_expr(root, &mut sink, &mut memo);
         assert_eq!(sec.decode_expr(root, &mut sink, &mut memo), result);
         assert_eq!((c.ty, result), terms(&mut reader));
+    }
+
+    /// Every form of a node, with fields at the bounds of its form and past them, is read as it was packed.
+    #[test]
+    fn packed_nodes_unpack_as_they_were() {
+        let edge = [0, 1, LOW, LOW + 1, u32::MAX];
+        let mut nodes = Vec::new();
+        // Kinds that a term may get one day have to survive too, those that the forms' own number, `WHOLE`, or four bits leave no room for.
+        for kind in (0..=T_MDATA).chain([T_MDATA + 1, WHOLE, WHOLE + 1, 0xff]) {
+            for info in [0, 1, 15, 16, 200] {
+                for a in edge { for b in edge { for c in edge { for d in edge {
+                    let (c, d) = if kind == T_APP { (0, 0) } else { (c, d) };
+                    nodes.push(Node { tag: kind | info << 8, a, b, c, d });
+                } } } }
+            }
+        }
+        let mut pairs = Vec::new();
+        let packed: Vec<Words> = nodes.iter().map(|n| pack_node(n, &mut pairs)).collect();
+        for (n, words) in nodes.iter().zip(packed) {
+            assert_eq!(unpack_node(words, |i| pairs.get(i as usize).copied().ok_or(())), Ok(*n));
+        }
+        // A pair that is not there is an error, whatever form names it.
+        for kind in [T_LAM, T_PI, T_LET, WHOLE] {
+            assert_eq!(unpack_node([kind << 28 | 7, 0], |i| if i == 7 && matches!(kind, T_LET | WHOLE) { Ok([0, 0]) } else { Err(i) }),
+                Err(if matches!(kind, T_LET | WHOLE) { 8 } else { 7 }));
+        }
+        // The forms that terms have take two words and a pair at most, but for `let`.
+        for (n, len) in [(Node { tag: T_APP, a: 5, b: 6, c: 0, d: 0 }, 0), (Node { tag: T_LAM | 1 << 8, a: 5, b: 6, c: 7, d: 0 }, 1),
+            (Node { tag: T_LET, a: 5, b: 6, c: 7, d: 8 }, 2)] {
+            let mut pairs = Vec::new();
+            pack_node(&n, &mut pairs);
+            assert_eq!(pairs.len(), len);
+        }
+    }
+
+    /// A definition's and a proof's functions and `let`s: whole, and in the prefix that a partial artifact has, where the proof's are past the
+    /// cut. A damaged node or number names a pair of the other part, or one past all, and is refused the same in both, never read as another.
+    #[test]
+    fn nodes_and_pairs_are_read_within_their_part_of_the_section() {
+        use crate::expr::BI;
+        fn values(st: &mut Store) -> (Expr, [Expr; 2]) {
+            let nat = st.names.of("Nat");
+            let nat = st.cnst(nat, &[]);
+            (nat, [("x", 1), ("y", 2)].map(|(name, lit)| {
+                let (name, lit, var) = (st.names.of(name), st.nat_lit(lit), st.bvar(0));
+                let body = st.mk(E::Let(name, nat, lit, var, true));
+                st.lam(name, BI::Implicit, nat, body)
+            }))
+        }
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let (nat, [of_def, of_proof]) = values(&mut st);
+        let def = Const { name: st.names.of("M.d"), lparams: vec![], ty: nat, unsafe_: false,
+            kind: Kind::Def { value: of_def, hints: Hints::Regular(1), all: Block::Alone, partial: false } };
+        let thm = Const { name: st.names.of("M.t"), lparams: vec![], ty: prop, unsafe_: false, kind: Kind::Thm { value: LazyExpr::ready(of_proof), all: Block::Alone } };
+        let bytes = write(&st, &[&def, &thm], &Env::new(Vec::new()));
+        let layout = ConstSectionLayout::parse(&bytes).unwrap();
+        let (own, total) = (layout.num_non_proof_nodes as u32, layout.num_total_nodes as u32);
+        assert_eq!((layout.num_non_proof_pairs, layout.num_total_pairs), (3, 6), "a function has one pair, a `let` two");
+        let cut = ConstSectionLayout::proof_nodes_at(&bytes, bytes.len()).unwrap();
+        let whole = |bytes: &[u8], id: u32| ConstSection::from_layout(bytes, ConstSectionLayout::parse(bytes).unwrap()).node(id);
+        let prefix = |bytes: &[u8], id: u32| ConstSection::from_layout(&bytes[..cut], ConstSectionLayout::parse_prefix(&bytes[..cut], bytes.len()).unwrap()).node(id);
+        for id in 0..own { assert_eq!(prefix(&bytes, id), Ok(whole(&bytes, id).unwrap())); }
+        for id in own..total { assert_eq!((whole(&bytes, id).is_ok(), prefix(&bytes, id)), (true, Err("past the bytes that there are"))); }
+        // The number after the last node's is where the proofs' first pair lies.
+        for id in [total, total + 1, u32::MAX] { assert_eq!([whole(&bytes, id), prefix(&bytes, id)], [Err("past the section's terms"); 2]); }
+        // Each part's function and `let`, their pairs put where the other part has its own, half there, past all, and at the end of the numbers.
+        for id in 0..total {
+            let at = layout.off_packed_nodes + id as usize * size_of::<Words>();
+            let [head, _]: Words = bytemuck::pod_read_unaligned(&bytes[at..at + size_of::<Words>()]);
+            let len = match head >> 28 { T_LAM => 1, T_LET => 2, _ => continue };
+            let part = if id < own { 0..3 } else { 3..6 };
+            for place in [0, 1, 2, 3, 4, 5, 6, 7, LOW - 1, LOW] {
+                let mut damaged = bytes.clone();
+                damaged[at..at + 4].copy_from_slice(&((head & !LOW) | place).to_le_bytes());
+                assert_eq!(whole(&damaged, id).is_ok(), part.start <= place && place + len <= part.end, "term {id}, pairs {place}..+{len}");
+                assert_eq!(prefix(&damaged, id), if id < own { whole(&damaged, id) } else { Err("past the bytes that there are") });
+            }
+        }
+        // The terms that are read are those that were written.
+        let sec = ConstSection::parse(&bytes).unwrap();
+        let mut reader = Store::empty();
+        let mut memo = DecodeMemo::default();
+        let decoded = [0, 1].map(|i| sec.decode_expr(sec.value_nodes(i)[0], &mut SharedStoreSink { st: &reader }, &mut memo));
+        assert_eq!(decoded, values(&mut reader).1);
     }
 
     #[test]

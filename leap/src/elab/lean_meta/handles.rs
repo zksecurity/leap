@@ -72,8 +72,18 @@ fn handle_store_id(o: Ref<'_>) -> u32 {
     o.external_word().map_or(0, |(k, _)| (k >> 32) as u32)
 }
 
+/// The store expression a `K_EXPR` external handle with constructor tag `expected_tag` stands for, if `o` is one.
+#[inline(always)]
+pub(crate) fn expr_handle_with_tag(o: Ref<'_>, expected_tag: usize) -> Option<Expr> {
+    let (k_full, _) = o.external_word()?;
+    if (k_full & 0xff) != K_EXPR || handle_tag(k_full) != expected_tag {
+        return None;
+    }
+    Some(Expr(handle_store_id(o)))
+}
+
 /// Lean's constructor indices of `Expr` and `Level`.
-pub(super) mod tags {
+pub(crate) mod tags {
     pub const BVAR: usize = 0;
     pub const FVAR: usize = 1;
     pub const MVAR: usize = 2;

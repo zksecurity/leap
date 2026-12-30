@@ -124,9 +124,18 @@ const LAYERS: &str = "layers";
 impl Layers {
     pub fn read(dir: &Path) -> Option<Layers> {
         let text = std::fs::read_to_string(dir.join(LAYERS)).ok()?;
-        let count = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(' ')?.parse().ok())
-            .unwrap_or_else(|| panic!("{}: no `{key}` count", dir.join(LAYERS).display()));
-        Some(Layers { toolchain: count("toolchain"), base: count("base") })
+        Some(Self::parse(&text).unwrap_or_else(|| panic!("{}: no `toolchain` and `base` counts", dir.join(LAYERS).display())))
+    }
+
+    /// Those of the set `dir`, which another process may be writing or removing: none unless their file is there and whole.
+    pub fn read_meanwhile(dir: &Path) -> Option<Layers> {
+        Self::parse(&std::fs::read_to_string(dir.join(LAYERS)).ok()?)
+    }
+
+    fn parse(text: &str) -> Option<Layers> {
+        let count = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(' ')?.parse().ok());
+        text.ends_with('\n').then_some(())?;
+        Some(Layers { toolchain: count("toolchain")?, base: count("base")? })
     }
 
     /// The layers of a set written over `base`.

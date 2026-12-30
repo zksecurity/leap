@@ -11,10 +11,10 @@ use crate::lsp::protocol::*;
 use crate::lsp::refs::{
     CallHierarchyIncomingCallsParams, CallHierarchyOutgoingCallsParams,
     CallHierarchyPrepareParams, IleanModule, LeanModuleHierarchyImportedByParams,
-    LeanModuleHierarchyImportsParams, LeanPrepareModuleHierarchyParams,
+    Build, BuildUpdate, LeanModuleHierarchyImportsParams, LeanPrepareModuleHierarchyParams,
     ModuleRefsNotification, PrepareRenameParams, ReferenceIndex, ReferenceParams,
     RenameParams, WaitForILeansParams, WorkspaceSymbolParams,
-    collect_ilean_and_src_dirs, load_ileans_from_dirs, parse_ilean_file,
+    build_set, collect_ilean_and_src_dirs, load_ileans_from_dirs, parse_ilean_file,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
@@ -81,11 +81,16 @@ enum Event {
         modules: Vec<crate::lsp::refs::WorkspaceModuleInfo>,
         ilean_dirs: Vec<std::path::PathBuf>,
         src_dirs: Vec<std::path::PathBuf>,
+        /// The directory of leap's build of the workspace.
+        set: Option<std::path::PathBuf>,
     },
-    /// Unopened modules' `.ilean` references loaded asynchronously at startup.
-    IleansLoaded(Vec<IleanModule>),
+    /// Unopened modules' references loaded asynchronously at startup: from `.ilean` files, with what the scan began with
+    /// ([`ReferenceIndex::begin_scan`]), and from leap's builds.
+    IleansLoaded(u64, Vec<IleanModule>, Vec<BuildUpdate>),
+    /// The references of leap's build of a newly discovered workspace, or of one of which more has been downloaded.
+    BuildLoaded(BuildUpdate),
     /// Additional `.ilean` references loaded from newly discovered Lake `Plan` directories.
-    IleansAdded(Vec<IleanModule>),
+    IleansAdded(u64, Vec<IleanModule>),
 }
 
 enum WorkerSink {
@@ -434,6 +439,28 @@ impl Watchdog {
         self.pending_wait_for_ileans = keep;
     }
 
+    /// Take the references of the modules that leap has built since the last request that needs them. The first read of a
+    /// build is the background's, and so is that of a finished download, which can be all of Mathlib's: a later request has it. An edit waits
+    /// for it (`is_edit`), as it would leave a use as it was.
+    fn read_changed_builds(&mut self, is_edit: bool) {
+        if !self.refs.read().unwrap().ileans_loaded() { return; }
+        let changed = self.refs.read().unwrap().changed_builds();
+        for build in changed {
+            let update = build.read();
+            self.refs.write().unwrap().update_build(update);
+        }
+        let completed = self.refs.write().unwrap().completed_builds(is_edit);
+        for build in completed {
+            if is_edit {
+                let update = build.read();
+                self.refs.write().unwrap().update_build(update);
+                continue;
+            }
+            let tx = self.tx.clone();
+            thread::spawn(move || { let _ = tx.send(Event::BuildLoaded(build.read())); });
+        }
+    }
+
     fn flush_wait_for_ileans(&mut self) -> io::Result<()> {
         let refs = self.refs.read().unwrap();
         if !refs.ileans_loaded() {
@@ -618,18 +645,10 @@ impl Watchdog {
                                 // `FileChangeType`: 1 = Created, 2 = Changed, 3 = Deleted
                                 // (`Watchdog.lean:1292-1310`).
                                 if change.kind == 3 {
-                                    self.refs.write().unwrap().remove_ilean_by_path(&path);
+                                    self.refs.write().unwrap().ilean_changed(&path, None);
                                 } else if self.refs.read().unwrap().is_ilean_in_search_path(&path) {
                                     let parsed = parse_ilean_file(&path);
-                                    let mut refs = self.refs.write().unwrap();
-                                    if change.kind == 2 {
-                                        refs.remove_ilean_by_path(&path);
-                                    }
-                                    if let Some(m) = parsed {
-                                        refs.add_ileans(vec![m]);
-                                    } else {
-                                        refs.remove_ilean_by_path(&path);
-                                    }
+                                    self.refs.write().unwrap().ilean_changed(&path, parsed);
                                 }
                             }
                             _ => {}
@@ -648,6 +667,14 @@ impl Watchdog {
             self.close_all_workers();
             self.write_client(&Message::response(id, Value::Null))?;
             return Ok(true);
+        }
+        if matches!(method.as_str(), "textDocument/references" | "textDocument/prepareRename" | "textDocument/rename" | "workspace/symbol"
+            | "textDocument/prepareCallHierarchy" | "callHierarchy/incomingCalls" | "callHierarchy/outgoingCalls"
+            | "$/lean/prepareModuleHierarchy" | "$/lean/moduleHierarchy/imports" | "$/lean/moduleHierarchy/importedBy"
+            | "textDocument/definition" | "textDocument/declaration" | "textDocument/typeDefinition"
+            | "textDocument/codeAction" | "codeAction/resolve")
+        {
+            self.read_changed_builds(method == "textDocument/rename");
         }
         match method.as_str() {
             "textDocument/references" => {
@@ -1010,15 +1037,13 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
     let mut initial_refs = ReferenceIndex::default();
     initial_refs.add_src_search_dirs(initial_src_dirs);
     initial_refs.add_ilean_dirs(ilean_dirs.clone());
-    if ilean_dirs.is_empty() {
-        initial_refs.mark_ileans_loaded();
-    } else {
-        let ilean_tx = tx.clone();
-        thread::spawn(move || {
-            let loaded = load_ileans_from_dirs(&ilean_dirs);
-            let _ = ilean_tx.send(Event::IleansLoaded(loaded));
-        });
-    }
+    initial_refs.add_build(build_set(std::path::Path::new(&workspace_dir)));
+    let (builds, began) = (initial_refs.changed_builds(), initial_refs.begin_scan());
+    let ilean_tx = tx.clone();
+    thread::spawn(move || {
+        let loaded = load_ileans_from_dirs(&ilean_dirs);
+        let _ = ilean_tx.send(Event::IleansLoaded(began, loaded, builds.into_iter().map(Build::read).collect()));
+    });
 
     let mut wd = Watchdog {
         out: stdout,
@@ -1223,12 +1248,12 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                             wd.workspace_modules_requested = true;
                             let (tx, dir, lake_mode) = (wd.tx.clone(), std::path::PathBuf::from(&wd.workspace_dir), wd.lake_mode);
                             thread::spawn(move || {
-                                let (modules, ilean_dirs, src_dirs) =
+                                let (modules, ilean_dirs, src_dirs, set) =
                                     crate::cli::lsp_workspace_modules(&file, &dir, lake_mode);
                                 // The workspace's plan was parsed whole to list its modules; the watchdog then mostly
                                 // waits, so its freed pages go back now.
                                 crate::elab::return_freed_memory();
-                                let _ = tx.send(Event::WorkspaceModules { modules, ilean_dirs, src_dirs });
+                                let _ = tx.send(Event::WorkspaceModules { modules, ilean_dirs, src_dirs, set });
                             });
                         }
                     }
@@ -1453,27 +1478,33 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 // it cleanly or `Event::WorkerEof` fails it if the worker crashed.
                 let _ = w.send(&Message::request(id, finish_method, finish_params));
             }
-            Event::WorkspaceModules { modules, ilean_dirs, src_dirs } => {
-                let new_dirs = {
+            Event::WorkspaceModules { modules, ilean_dirs, src_dirs, set } => {
+                if let Some(set) = set && wd.refs.write().unwrap().add_build(set.clone()) {
+                    let tx = wd.tx.clone();
+                    thread::spawn(move || { let _ = tx.send(Event::BuildLoaded(Build::new(set).read())); });
+                }
+                let (new_dirs, began) = {
                     let mut refs = wd.refs.write().unwrap();
                     refs.add_workspace_modules(&modules);
                     refs.add_src_search_dirs(src_dirs);
-                    refs.add_ilean_dirs(ilean_dirs)
+                    (refs.add_ilean_dirs(ilean_dirs), refs.begin_scan())
                 };
                 if !new_dirs.is_empty() {
                     let ilean_tx = wd.tx.clone();
                     thread::spawn(move || {
                         let loaded = load_ileans_from_dirs(&new_dirs);
                         if !loaded.is_empty() {
-                            let _ = ilean_tx.send(Event::IleansAdded(loaded));
+                            let _ = ilean_tx.send(Event::IleansAdded(began, loaded));
                         }
                     });
                 }
             }
-            Event::IleansLoaded(modules) => {
+            Event::BuildLoaded(update) => wd.refs.write().unwrap().update_build(update),
+            Event::IleansLoaded(began, modules, builds) => {
                 {
                     let mut refs = wd.refs.write().unwrap();
-                    refs.add_ileans(modules);
+                    refs.add_scanned(began, modules);
+                    for update in builds { refs.update_build(update); }
                     refs.mark_ileans_loaded();
                 }
                 crate::elab::return_freed_memory();
@@ -1482,10 +1513,10 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     return 1;
                 }
             }
-            Event::IleansAdded(modules) => {
+            Event::IleansAdded(began, modules) => {
                 // `$/lean/waitForILeans` releases after the initial search-path scan (`IleansLoaded`),
                 // while Lake plan-discovered directories (e.g. path dependencies) merge in asynchronously here.
-                wd.refs.write().unwrap().add_ileans(modules);
+                wd.refs.write().unwrap().add_scanned(began, modules);
                 crate::elab::return_freed_memory();
             }
             Event::WorkerStream { uri, generation, reader_id, mut stream } => {

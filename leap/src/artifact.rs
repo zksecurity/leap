@@ -13,7 +13,7 @@ use std::{io::{self, Write}, path::{Path, PathBuf}};
 const MAGIC: &[u8; 8] = b"leapmod\0";
 /// The version of the container and of every section's encoding. Raised also where an artifact written before must not be
 /// read although its layout is the same, since a reader refuses every file of another version.
-const VERSION: u32 = 5;
+const VERSION: u32 = 7;
 /// The Lean version (`leap/lean-meta/lean-toolchain`), NUL-padded.
 const LEAN: &[u8; 32] = &{
     let (v, mut a, mut i) = (env!("LEAN_VERSION").as_bytes(), [0u8; 32], 0);
@@ -39,9 +39,9 @@ pub type Hash = [u8; 32];
 /// are the artifacts' format: a change that keeps the bytes keeps it, one that changes them makes every dependency set
 /// of the old format unreadable (`bench/artifact-format.py`).
 pub const FORMAT: [(&str, &str); 6] = [
-    ("container", "133370b9c7d21e07b2ec79cd415f4696acb10a39b114f90621f9b0a20b0c0fc5"),
+    ("container", "e0a581c81dde538af755564b60ad8884a57a830c7ac5035116bd82227e63c1a8"),
     ("entries", "7d1751a009f297ede637ebe0e726325306d0dbe338a5971388d6815ccd03f917"),
-    ("constants", "e7308e45322134fd0d0abaa24f05c8ce169a811ac3c9c531e708da1ec3d12542"),
+    ("constants", "9028a060340d482e11e18cff9b917dcb2cd8a54d835bf8781a77f573e0f7df2d"),
     ("records", "c5bbd43c92d5b90603275ead7d0da0c92c7c900e7c28e3147984fca24d47e837"),
     ("module", "ef773ea0d975e4f35e3d6f1e4966c662c4589a7a18b37389994b9e0d5d015f7e"),
     ("kernel", "389a12c32fa3478993641e9f211e2392efef3d4accb12577918bf8c8fa28f113"),
@@ -62,7 +62,7 @@ fn format_digest() -> blake3::Hash {
 
 /// `bench/artifact-format.py` reads this digest to compare revisions without running BLAKE3.
 /// A test checks it against [`format_digest`].
-pub const FORMAT_DIGEST: &str = "3a3678012fa81aa71ab6d0fdf028e9644c5e72711a069ad0c99cd9f5061491df";
+pub const FORMAT_DIGEST: &str = "11f4e98886e123ca5cd9ee31fea765c4faba68bd6de1191f48535e3e83b8abe9";
 
 /// Derive the toolchain identity for a format digest on `(os, arch)`.
 fn toolchain_for(digest: &Hash, os: &str, arch: &str) -> Hash {
@@ -139,16 +139,21 @@ pub enum Section {
     States = 7,
     /// The compacted region of cold compiler and LSP/documentation extension entries (`.olean` parts, page-aligned so it maps lazily).
     ColdEntries = 8,
+    /// The module's references for the language server: the JSON of Lean's `.ilean` file, compressed (`build::ilean`).
+    Ilean = 10,
 }
 
 /// The order of an artifact's sections in its file: what an importing build reads, then the Constants section, whose
-/// theorem-proof nodes end it, then the Kernel and ColdEntries sections. A prefix of the file ending at the first proof
-/// node thus holds everything an importing build reads but proofs, the kernel's declarations and cold entries
-/// (`build::dependency_cache`'s deferred tier).
-const FILE_ORDER: [Section; 8] = [
+/// theorem-proof nodes end it, then the Kernel, ColdEntries and Ilean sections. A prefix of the file ending at the first
+/// proof node thus holds everything an importing build reads but proofs, the kernel's declarations, cold entries and
+/// references (`build::dependency_cache`'s deferred tier).
+const FILE_ORDER: [Section; 9] = [
     Section::Records, Section::Module, Section::Entries, Section::Ir, Section::States,
-    Section::Constants, Section::Kernel, Section::ColdEntries,
+    Section::Constants, Section::Kernel, Section::ColdEntries, Section::Ilean,
 ];
+
+/// Whether `section` follows the cut of a partial artifact whole (`build::partial`).
+fn is_deferred(section: Section) -> bool { file_position(section) > file_position(Section::Constants) }
 
 /// Where `section` lies in [`FILE_ORDER`].
 fn file_position(section: Section) -> usize {
@@ -162,10 +167,13 @@ fn in_file_order<'a>(sections: &[(Section, &'a [u8])]) -> Vec<(Section, &'a [u8]
     ordered
 }
 
-const SECTIONS: [Section; 8] = [
+const SECTIONS: [Section; 9] = [
     Section::Constants, Section::Records, Section::Entries, Section::Module, Section::Kernel,
-    Section::Ir, Section::States, Section::ColdEntries,
+    Section::Ir, Section::States, Section::ColdEntries, Section::Ilean,
 ];
+
+/// One more than the largest code of a section.
+const SECTION_CODES: usize = Section::Ilean as usize + 1;
 
 impl Section {
     #[inline]
@@ -179,6 +187,7 @@ impl Section {
             6 => Some(Section::Ir),
             7 => Some(Section::States),
             8 => Some(Section::ColdEntries),
+            10 => Some(Section::Ilean),
             _ => None,
         }
     }
@@ -498,7 +507,7 @@ pub struct Directory {
     entries: Vec<Entry>,
     /// 1-based index into `entries` by `Section as usize` (`0` = absent), for O(1) section lookup.
     #[serde(skip)]
-    section_idx: [u8; 9],
+    section_idx: [u8; SECTION_CODES],
 }
 
 impl<'de> serde::Deserialize<'de> for Directory {
@@ -516,7 +525,7 @@ impl<'de> serde::Deserialize<'de> for Directory {
 
 impl Directory {
     fn new(manifest_at: usize, header_len: usize, entries: Vec<Entry>) -> Self {
-        let mut section_idx = [0u8; 9];
+        let mut section_idx = [0u8; SECTION_CODES];
         for (i, e) in entries.iter().enumerate() {
             let slot = &mut section_idx[e.section as usize];
             if *slot == 0 && i < u8::MAX as usize {
@@ -528,7 +537,7 @@ impl Directory {
 
     pub fn clear(&mut self) {
         self.entries = Vec::new();
-        self.section_idx = [0; 9];
+        self.section_idx = [0; SECTION_CODES];
     }
 
     pub fn encode_flat(&self, out: &mut Vec<u8>) {
@@ -690,6 +699,13 @@ impl Artifact {
     /// The header and directory of the artifact at `path`, named by `hash`, read without mapping it, for
     /// [`Artifact::remap`]: a build reads every dependency's header and maps the few artifacts whose sections it reads.
     pub fn header(path: &Path, hash: &Hash) -> Result<(Header, Directory), String> {
+        let (header, directory, _) = Self::header_file(path, hash)?;
+        Ok((header, directory))
+    }
+
+    /// Like [`Artifact::header`], returning the opened file handle so callers can `read_exact_at` a single
+    /// small section without mapping or unmapping the artifact.
+    pub fn header_file(path: &Path, hash: &Hash) -> Result<(Header, Directory, std::fs::File), String> {
         use std::os::unix::fs::FileExt;
         let fail = |e: String| format!("{}: {e}", path.display());
         let file = std::fs::File::open(path).map_err(|e| fail(leap_sys::mmap::unless_limit(e).to_string()))?;
@@ -712,7 +728,7 @@ impl Artifact {
         let tail_at = header_len.saturating_sub(8 + 56 * SECTIONS.len());
         let tail = if header_len <= head.len() { head[tail_at..header_len].to_vec() } else { read(tail_at, header_len - tail_at)? };
         let (header, manifest_at, entries, header_len) = Self::read_header_of(hash, &head, &tail, tail_at, len).map_err(fail)?;
-        Ok((header, Directory::new(manifest_at, header_len, entries)))
+        Ok((header, Directory::new(manifest_at, header_len, entries), file))
     }
 
     /// Map the artifact at `path`, named by `hash`, whose header and directory an earlier read took ([`Artifact::header`],
@@ -729,7 +745,7 @@ impl Artifact {
     /// Check `bytes`, the prefix up to `cut` of the artifact named `hash` (`build::partial`): its header and directory
     /// hash to `hash`, every section that ends by the cut has its directory hash, the cut is at the Constants section's
     /// first theorem-proof node (`proof_at`: where in a Constants section of the given length, of which the bytes are
-    /// a prefix holding the node tables, the proof nodes begin), and only the Kernel and ColdEntries sections follow.
+    /// a prefix holding the node tables, the proof nodes begin), and only sections that [`is_deferred`] names follow.
     pub fn check_prefix(bytes: &[u8], hash: &Hash, cut: usize, proof_at: impl Fn(&[u8], usize) -> Result<usize, String>) -> Result<(), String> {
         if bytes.len() != cut { return Err(format!("{} bytes, not the cut {cut}", bytes.len())); }
         let (_, _, header_len) = Self::read_head(bytes)?;
@@ -750,7 +766,7 @@ impl Artifact {
                 if blake3::hash(&bytes[e.offset..end]).as_bytes() != &e.hash { return Err(format!("section {:?} is not its directory's", e.section)); }
             } else if e.offset < cut && e.section != Section::Constants {
                 return Err(format!("the cut falls in section {:?}", e.section));
-            } else if e.offset >= cut && !matches!(e.section, Section::Kernel | Section::ColdEntries) {
+            } else if e.offset >= cut && !is_deferred(e.section) {
                 return Err(format!("section {:?} after the cut", e.section));
             }
         }
@@ -984,7 +1000,7 @@ impl Artifact {
     /// The directory of `n` sections that ends the header of `header_len` bytes of a file of `extent`, after the
     /// manifest at `manifest_at`, from `tail`, the file's bytes from `tail_at`: when it reads back as one, its sections
     /// lie in [`FILE_ORDER`] from the header to the file's end, or, for a partial artifact's prefix, past its cut, which
-    /// lies within the Constants section, the Kernel and ColdEntries sections after.
+    /// lies within the Constants section, the Kernel, ColdEntries and Ilean sections after.
     fn read_directory(tail: &[u8], tail_at: usize, extent: Extent, header_len: usize, n: usize, manifest_at: usize) -> Result<Vec<Entry>, String> {
         let at = header_len.checked_sub(8 + 56 * n).filter(|&at| at >= manifest_at + 4 && at >= tail_at).ok_or("no room for the directory")?;
         let mut r = R { b: tail.get(..header_len - tail_at).ok_or("artifact header truncated")?, at: at - tail_at };
@@ -1126,11 +1142,11 @@ impl Directory {
     }
 
     /// Whether `cut` may end a partial artifact of this directory: within its Constants section, every section after
-    /// that the Kernel's or the ColdEntries'.
+    /// that a deferred one ([`is_deferred`]).
     fn cut_at(&self, cut: usize) -> bool {
         let Ok(c) = self.entry(Section::Constants) else { return false };
         c.offset < cut && cut <= c.offset + c.len
-            && self.entries.iter().all(|e| e.offset + e.len <= c.offset + c.len || matches!(e.section, Section::Kernel | Section::ColdEntries))
+            && self.entries.iter().all(|e| e.offset + e.len <= c.offset + c.len || is_deferred(e.section))
     }
 
     /// Whether the bytes of `section`, which the artifact has, lie within the file's first `readable` bytes
@@ -1278,19 +1294,19 @@ mod tests {
         assert_ne!(h, other_import);
     }
 
-    /// A partial artifact's prefix reads back as one only cut within its Constants section, the Kernel and ColdEntries
-    /// sections after.
+    /// A partial artifact's prefix reads back as one only cut within its Constants section, the Kernel, ColdEntries and
+    /// Ilean sections after.
     #[test]
     fn a_prefix_reads_back_cut_in_its_constants_section() {
-        let sections: [(Section, &[u8]); 4] =
-            [(Section::Records, b"records"), (Section::Constants, &[5; 300]), (Section::Kernel, b"kernel"), (Section::ColdEntries, &[6; 5000])];
+        let sections: [(Section, &[u8]); 5] = [(Section::Ilean, b"references"), (Section::Records, b"records"),
+            (Section::Constants, &[5; 300]), (Section::Kernel, b"kernel"), (Section::ColdEntries, &[6; 5000])];
         let (bytes, _) = encode(&header(), &manifest(), &sections);
         let (_, _, entries, _) = Artifact::read_header(&bytes, &bytes, 0, Extent::Whole(bytes.len())).unwrap();
         let at = |s| entries.iter().find(|e: &&Entry| e.section == s).unwrap().offset;
         let cut = |n: usize| Artifact::read_header(&bytes[..n], &bytes[..n], 0, Extent::Cut(n));
         assert!(cut(at(Section::Constants) + 100).is_ok());
         assert!(cut(at(Section::Constants) + 300).is_ok());
-        for n in [at(Section::Constants), at(Section::Records) + 3, at(Section::Kernel) + 2, at(Section::ColdEntries) + 10] {
+        for n in [at(Section::Constants), at(Section::Records) + 3, at(Section::Kernel) + 2, at(Section::ColdEntries) + 10, at(Section::Ilean) + 4] {
             assert!(cut(n).is_err(), "cut at {n}");
         }
         assert!(Artifact::read_header(&bytes[..at(Section::Constants) + 100], &bytes, 0, Extent::Whole(at(Section::Constants) + 100)).is_err());

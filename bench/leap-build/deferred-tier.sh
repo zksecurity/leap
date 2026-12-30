@@ -96,14 +96,15 @@ git -C "$work/dep" init -q -b main
 git -C "$work/dep" add -A
 git -C "$work/dep" -c user.name=t -c user.email=t@t commit -qm dep
 # The workspace: Root states a theorem about Dep's definition, which no compiler reads (compiling a definition that
-# calls Dep's reads Dep's cold entries); Proof prints Dep.thm, its proof with it.
+# calls Dep's reads Dep's cold entries); Proof prints theorems of both of Dep's modules, their proofs with
+# them, so that a frame of their deferred parts with one byte flipped has something wrong in it that the build reads.
 mkdir -p "$work/ws"
 cp "$repo/bench/leap-build/root/lean-toolchain" "$work/ws/"
 printf 'import Lake\nopen Lake DSL\n\npackage ws\n\nrequire dep from git "%s" @ "main"\n\nlean_lib Root\nlean_lib Proof\nlean_lib Compiled\n' "$work/dep" > "$work/ws/lakefile.lean"
 # Root, the default target, gives `cache get` the dependency modules it looks for in the user's cache.
 sed -i 's/^lean_lib Root$/@[default_target]\nlean_lib Root/' "$work/ws/lakefile.lean"
 printf 'import Dep\n\ntheorem Root.val : Dep.val = 41 := rfl\n' > "$work/ws/Root.lean"
-printf 'import Dep\n\n#print Dep.thm\n' > "$work/ws/Proof.lean"
+printf 'import Dep\n\n#print Dep.thm\n#print Dep.val_pos\n' > "$work/ws/Proof.lean"
 printf 'import Dep\n\ndef Compiled.val : Nat := Dep.val + 1\n\n#eval Compiled.val\n' > "$work/ws/Compiled.lean"
 
 # The producer: builds the workspace and packs its dependency.

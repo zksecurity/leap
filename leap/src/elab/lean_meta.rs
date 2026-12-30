@@ -41,6 +41,7 @@ mod lrat;
 pub(crate) use guard_msgs::guard_char_case;
 mod discr_tree;
 mod handles;
+pub(crate) use handles::{expr_handle_with_tag, tags as expr_tags};
 mod info;
 mod ir_compare;
 pub use ir_compare::executable::compare as compare_executable_abi;

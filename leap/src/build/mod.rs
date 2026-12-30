@@ -23,6 +23,7 @@ pub(crate) mod executable;
 pub(crate) mod found;
 #[cfg(test)]
 mod format_fixtures;
+pub(crate) mod ilean;
 pub(crate) mod interface;
 pub mod layout;
 pub mod leanchecker;

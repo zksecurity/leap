@@ -1,7 +1,7 @@
 //! Partial artifacts, the leap cache's base tier: an artifact whose file ends at its first theorem-proof node
-//! ([`cut`]). The artifact format puts the Constants section's proof nodes, the Kernel section and the ColdEntries
-//! section last (`artifact::FILE_ORDER`), so the prefix holds everything an importing build reads but theorem proofs,
-//! the kernel's declarations and cold entries; the rest, the artifact's deferred suffix, is a frame of the archive's
+//! ([`cut`]). The artifact format puts the Constants section's proof nodes, the Kernel section, the ColdEntries
+//! section and the Ilean section last (`artifact::FILE_ORDER`), so the prefix holds everything an importing build reads but
+//! theorem proofs, the kernel's declarations, cold entries and references; the rest, the artifact's deferred suffix, is a frame of the archive's
 //! deferred pack on the server. `leap cache get` writes a partial artifact at its place in the user's store with its
 //! record beside the store (`partial/HASH.json`, [`Record`]), from the archive, whose SHA-256 the server's `.sha256`
 //! names: the record binds the artifact, its cut and the digests of its prefix and suffix. The record admits the prefix
@@ -373,8 +373,8 @@ pub(crate) fn check_prefix(bytes: &[u8], hash: &Hash, record: &Record) -> Result
     Artifact::check_prefix(bytes, hash, cut, super::const_section::ConstSectionLayout::proof_nodes_at)
 }
 
-/// Where the artifact `a`'s deferred suffix begins: its Constants section's first theorem-proof node, which the Kernel
-/// and ColdEntries sections follow to the end of the file.
+/// Where the artifact `a`'s deferred suffix begins: its Constants section's first theorem-proof node, which the Kernel,
+/// ColdEntries and Ilean sections follow to the end of the file.
 pub(crate) fn cut(a: &Artifact) -> Result<usize, String> {
     let (at, len, _) = a.place(Section::Constants)?;
     let proofs = super::const_section::ConstSectionLayout::proof_nodes_at(a.section_lazy(Section::Constants)?, len)?;
@@ -824,7 +824,7 @@ pub(crate) mod tests {
     use crate::env::{Block, Const, Env, Kind, Store};
 
     /// An artifact whose Constants section has a theorem, so proof nodes end it, with the Records section `records` and
-    /// Kernel and ColdEntries sections.
+    /// Kernel, ColdEntries and Ilean sections.
     pub(in crate::build) fn artifact(store: &Path, records: &[u8]) -> Hash {
         artifact_with(store, records, &[4u8; 5000])
     }
@@ -911,7 +911,8 @@ pub(crate) mod tests {
         let constants = super::super::const_section::write(&st, &[&c, &hidden], &Env::new(vec![]));
         let header = crate::artifact::Header { module: module.into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![] };
         crate::artifact::store(store, &header, &[], &[(Section::Constants, &constants), (Section::Records, records),
-            (Section::Module, br#"{"cold_entries_exts":["Lean.declRangeExt"]}"#), (Section::Kernel, b"kernel"), (Section::ColdEntries, cold)]).unwrap()
+            (Section::Module, br#"{"cold_entries_exts":["Lean.declRangeExt"]}"#), (Section::Kernel, b"kernel"), (Section::ColdEntries, cold),
+            (Section::Ilean, &super::super::ilean::encode_section(b"{}"))]).unwrap()
     }
 
     /// Frames of a deferred pack each beginning where the one before ends make one run, fetched by one range request.
@@ -1119,7 +1120,7 @@ pub(crate) mod tests {
             let a = Artifact::map(&path, &hash).unwrap();
             assert!(a.is_partial());
             assert_eq!(a.section(Section::Records).unwrap(), b"records");
-            for s in [Section::Constants, Section::Kernel, Section::ColdEntries] {
+            for s in [Section::Constants, Section::Kernel, Section::ColdEntries, Section::Ilean] {
                 assert!(a.section(s).is_err() && a.section_lazy(s).is_err(), "{s:?}");
             }
             let (offset, _, _) = a.place(Section::Constants).unwrap();
@@ -1181,9 +1182,11 @@ pub(crate) mod tests {
             std::fs::write(served.join("deferred"), &frame).unwrap();
             assert!(std::fs::metadata(&path).unwrap().len() < bytes.len() as u64);
             assert_eq!(read().unwrap(), bytes);
-            std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+            let (offset, len, _) = directory.place(Section::ColdEntries).unwrap();
+            let cut = offset + len - 1;
+            std::fs::write(&path, &bytes[..cut]).unwrap();
             assert!(read().unwrap_err().cause.contains("without its ColdEntries"));
-            assert_eq!(std::fs::metadata(&path).unwrap().len(), bytes.len() as u64 - 1, "left as it is");
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), cut as u64, "left as it is");
         });
     }
 

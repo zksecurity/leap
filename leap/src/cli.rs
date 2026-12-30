@@ -12784,27 +12784,28 @@ fn workspace_module_infos(plan: &Plan) -> Vec<crate::lsp::refs::WorkspaceModuleI
 
 /// The workspace's modules plus Lake's `LEAN_PATH` / `LEAN_SRC_PATH` directories (including path
 /// dependencies and custom build dirs), resolved in memory via the plan cache without writing any
-/// shared `plan.json`. Empty outside a workspace or when it does not resolve.
+/// shared `plan.json`, and the directory of leap's build of it. Empty outside a workspace or when it does not resolve.
 pub(crate) fn lsp_workspace_modules(
     file: &Path,
     workspace_dir: &Path,
     lake_mode: bool,
-) -> (Vec<crate::lsp::refs::WorkspaceModuleInfo>, Vec<PathBuf>, Vec<PathBuf>) {
-    let Ok(base) = try_toolchain_set() else { return (Vec::new(), Vec::new(), Vec::new()) };
+) -> (Vec<crate::lsp::refs::WorkspaceModuleInfo>, Vec<PathBuf>, Vec<PathBuf>, Option<PathBuf>) {
+    let Ok(base) = try_toolchain_set() else { return Default::default() };
     let text = std::fs::read_to_string(file).unwrap_or_default();
     let imports = crate::build::plan::import_names(&text);
     let Ok(Some(project)) = lsp_project(file, workspace_dir, lake_mode, &imports, &base, &mut |_| {}) else {
-        return (Vec::new(), Vec::new(), Vec::new());
+        return Default::default();
     };
+    let set = crate::lsp::refs::build_set(&project.imports);
     let plan = project.plan.or_else(|| {
         let ws = lsp_open_workspace(&project.imports, &base).ok()?;
         try_workspace_plan_with_progress(&ws, &[], &mut |_| {}).ok()
     });
     plan.map_or_else(
-        || (Vec::new(), Vec::new(), Vec::new()),
+        Default::default,
         |plan| {
-            let (ilean_dirs, src_dirs) = crate::lsp::refs::collect_ilean_and_src_dirs_from_env(&plan.env);
-            (workspace_module_infos(&plan), ilean_dirs, src_dirs)
+            let (ilean_dirs, src_dirs) = crate::lsp::refs::collect_ilean_and_src_dirs_from_env(&project.imports, &plan.env);
+            (workspace_module_infos(&plan), ilean_dirs, src_dirs, Some(set))
         },
     )
 }

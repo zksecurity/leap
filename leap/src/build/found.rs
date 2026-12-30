@@ -37,7 +37,7 @@ const PACKAGE_ID: &str = ".lake/leap/package-id";
 const PARTS: [&str; 5] = ["olean", "olean.server", "olean.private", "ir.sig", "ir"];
 
 /// A digest of which of a module's files are there, and which files they are: zero when there are none.
-type Files = [u8; 16];
+pub(crate) type Files = [u8; 16];
 
 /// A package's directory that a build was made in: by the ID that it holds, and its `leanLibDir`, relative to the workspace when it is
 /// in there, as the workspace may move.
@@ -167,7 +167,11 @@ struct Manifest {
 
 impl Manifest {
     fn of(set: &Path, text: String) -> Manifest {
-        let (toolchain, base) = super::deps::Layers::read(set).map_or((0, 0), |layers| (layers.toolchain, layers.base));
+        Manifest::with(super::deps::Layers::read(set), text)
+    }
+
+    fn with(layers: Option<super::deps::Layers>, text: String) -> Manifest {
+        let (toolchain, base) = layers.map_or((0, 0), |layers| (layers.toolchain, layers.base));
         let base_len = base.checked_sub(1).map_or(0, |last| text.match_indices('\n').nth(last).map_or(text.len(), |(at, _)| at + 1));
         Manifest { text, toolchain, base, base_len }
     }
@@ -404,6 +408,39 @@ fn has_root_of_lean(dir: &Path, root: &str, libs: &[PathBuf]) -> bool {
     let olean = format!("{root}.olean");
     libs.iter().any(|lib| [root, &olean].iter().all(|file| real(dir.join(file)) == real(lib.join(file))))
         || real(dir.to_path_buf()).is_some_and(|dir| dir.ends_with("lib/lean") && dir.join("../../bin/lean").is_file()) && crate::cli::is_stock_build(&dir.join("Init.olean"))
+}
+
+/// Which files a set's builds and the record of their places are in: others after each change of one.
+pub(crate) fn stamp(set: &Path) -> [Option<Files>; 3] {
+    ["modules.txt", BASE_PLACES, PLACES].map(|name| identity([set.join(name)], None).filter(|files| *files != Files::default()))
+}
+
+/// leap's last build of a module ([`last_builds`]).
+pub(crate) struct LastBuild {
+    pub module: String,
+    pub artifact: Hash,
+    /// The `.ilean` file of stock's build, when stock has built the module since.
+    pub later: Option<PathBuf>,
+}
+
+/// leap's last build of each module of the set `set` of the workspace `dir` but the toolchain's, and of those that the set has lost. This is
+/// for a reader that has no plan: whether the workspace still has a build's package is not asked. Another process may be writing the set or
+/// removing it: a file that is not there or not whole makes no build of what it is about.
+pub(crate) fn last_builds(set: &Path, dir: &Path) -> Vec<LastBuild> {
+    let Some(layers) = super::deps::Layers::read_meanwhile(set) else { return Vec::new() };
+    let manifest = Manifest::with(Some(layers), std::fs::read_to_string(set.join("modules.txt")).unwrap_or_default());
+    let places = Places::load(set, &manifest);
+    let rows = places.base.iter().chain(&places.own).copied().chain(std::iter::repeat(None));
+    let mut builds: Vec<(&str, Hash, Option<Row>)> = modules_of(&manifest.text).zip(rows).skip(manifest.toolchain)
+        .filter_map(|((module, artifact), row)| Some((module, crate::artifact::of_hex(artifact).ok()?, row))).collect();
+    let in_set: rustc_hash::FxHashSet<&str> = if places.lost.is_empty() { Default::default() } else { builds.iter().map(|(module, ..)| *module).collect() };
+    builds.extend(places.lost.iter().filter(|l| !in_set.contains(l.module.as_str())).map(|l| (l.module.as_str(), l.artifact, Some(l.row))));
+    let libs: Vec<PathBuf> = places.packages.iter().map(|package| dir.join(&package.lib)).collect();
+    let placed: Vec<(usize, Row)> = builds.iter().enumerate().filter_map(|(k, (_, _, row))| Some((k, (*row)?))).collect();
+    let files = files_of_all(&placed.iter().map(|(k, row)| (builds[*k].0, libs[row.package as usize].as_path())).collect::<Vec<_>>(), None);
+    let mut later: FxHashMap<usize, PathBuf> = placed.into_iter().zip(files).filter(|((_, row), files)| files.is_some_and(|files| files != row.files))
+        .map(|((k, row), _)| (k, libs[row.package as usize].join(crate::name::module_file(builds[k].0, "ilean")))).filter(|(_, ilean)| ilean.is_file()).collect();
+    builds.iter().enumerate().map(|(k, (module, artifact, _))| LastBuild { module: (*module).to_owned(), artifact: *artifact, later: later.remove(&k) }).collect()
 }
 
 /// The builds of a workspace's set as `lean` finds them, on the search path of a plan.
@@ -798,6 +835,46 @@ mod tests {
         for (package, there) in [("a", [true, false]), ("b", [false, true])] {
             f.build_plan(&both, vec![("Dep", &f.dir.join(package).join("Dep.lean"))], 1, SystemTime::now() + Duration::from_secs(1));
             assert_eq!([("a", "Dep"), ("b", "Dep")].map(|(p, m)| f.has(&f.layout(&[(p, &[m])]), "Dep")), there, "of {package}");
+        }
+    }
+
+    /// Of each module, leap's last build, also of one that the set has lost, and whether stock has built the module since.
+    #[test]
+    fn the_last_build_of_a_module_is_known_without_a_plan() {
+        let f = Fixture::new("last");
+        let ws = f.layout(&[("ws", &["Lib"])]);
+        let set = f.dir.join("ws/set");
+        let last = || {
+            let mut last: Vec<_> = last_builds(&set, &f.dir.join("ws")).into_iter().map(|b| (b.module, b.artifact[31], b.later.is_some())).collect();
+            last.sort();
+            last
+        };
+        let is = |rows: &[(&str, u8, bool)]| assert_eq!(last(), rows.iter().map(|(m, version, later)| ((*m).to_owned(), *version, *later)).collect::<Vec<_>>());
+        is(&[]);
+        std::fs::write(set.join("layers"), "toolchain 0\nbase 0\n").unwrap();
+        f.build(&ws, &["Lib", "Lib.A"], 1);
+        is(&[("Lib", 1, false), ("Lib.A", 1, false)]);
+        // A build of stock's without references can't stand in for leap's.
+        f.stock("ws", "Lib/A.olean", "1");
+        is(&[("Lib", 1, false), ("Lib.A", 1, false)]);
+        f.stock("ws", "Lib/A.ilean", "1");
+        is(&[("Lib", 1, false), ("Lib.A", 1, true)]);
+        // The same build of leap's once more, as from the cache.
+        f.build(&ws, &["Lib.A"], 1);
+        is(&[("Lib", 1, false), ("Lib.A", 1, false)]);
+        f.stock("ws", "Lib/A.olean", "2, and later");
+        is(&[("Lib", 1, false), ("Lib.A", 1, true)]);
+        std::fs::remove_dir_all(f.lib("ws")).unwrap();
+        is(&[("Lib", 1, false), ("Lib.A", 1, false)]);
+        // The set has it no more, as after a build that kept it over another build of an import.
+        let earlier = Earlier::read(&set);
+        std::fs::write(set.join("modules.txt"), format!("Lib {}\n", artifact(2))).unwrap();
+        record(&set, &earlier, &Made { dir: &f.dir.join("ws"), workspace: &ws, sources: &Sources::default(), names: &Default::default(), left_out: &Default::default(), begun: SystemTime::now() }).unwrap();
+        is(&[("Lib", 2, false), ("Lib.A", 1, false)]);
+        // A set that is being written or removed.
+        for layers in ["toolchain 0\nba", ""] {
+            std::fs::write(set.join("layers"), layers).unwrap();
+            is(&[]);
         }
     }
 
