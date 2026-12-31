@@ -792,7 +792,7 @@ pub fn table<H: Host>() -> Vec<Extern<H>> {
         t("lean_task_bind", "Task.bind", Definition, tasks::task_bind()),
         t("lean_task_get_own", "Task.get", Definition, tasks::task_get_own()),
         t("lean_task_map", "Task.map", Definition, tasks::task_map()),
-        t("lean_task_pure", "Task.pure", Constructor, tasks::task_pure()),
+        p("lean_task_pure", "Task.pure", Constructor, tasks::task_pure()),
         t("lean_task_spawn", "Task.spawn", Definition, tasks::task_spawn()),
         t("lean_thunk_get_own", "Thunk.get", Definition, sys::thunk_get()).cell(),
         t("lean_mk_thunk", "Thunk.mk", Constructor, sys::thunk_mk()).cell(),
