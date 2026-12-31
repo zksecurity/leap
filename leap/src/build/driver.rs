@@ -819,6 +819,19 @@ fn build_with(
             });
         }
     }
+    // Loading an image resolves its exports against the kernel's paged name and declaration
+    // tables. Avoid that speculative read when all selected modules may be published already.
+    // The zygote makes the final decision after publishing hits and checking for exact repacks.
+    let capture = started_list.is_capture();
+    let expect_kernel_work = lanes.as_ref().is_none_or(|lanes| {
+        if capture || is_ws_set || !program_extra.is_empty() { return true; }
+        if *startup_only { return false; }
+        let stripe = Stripe::lane(lanes.checkpoints.clone(), 0, lanes.count);
+        order.iter().any(|&k| {
+            !precomputed_user_cache.as_ref().is_some_and(|pre| matches!(pre.hits[k], Some(Some(_))))
+                && !stripe.published(k)
+        })
+    });
     let early_live_ws = is_ws_set
         && program_extra.is_empty()
         && stripe.is_none()
@@ -826,6 +839,7 @@ fn build_with(
         && !*startup_only
         && preselected_ws_kernel.is_none()
         && kernel_worker.is_ok();
+    let mut skip_startup_only_kernel_image = false;
     if early_live_ws {
         if set.layers.is_some()
             && let Some(plan) = packed_kernel_image_plan(&set, &layout, &[], cache_source, true)
@@ -839,6 +853,35 @@ fn build_with(
             if let Some(dep_img) = try_cached_ws_bootstrap(&set, &placed, cache_source) {
                 early_kernel_hashes = Some(placed.iter().enumerate().map(|(k, at)| (k as u32, at.hash)).collect());
                 bootstrap_lease_early = Some(dep_img);
+            } else {
+                pending_live_ws_placed = Some(placed);
+            }
+        }
+    } else if !is_ws_set
+        && set.layers.is_some()
+        && matches!(inputs, super::Inputs::Plan { .. })
+        && !toolchain
+        && parser_bootstrap.is_none()
+        && !*exact_image
+        && program_extra.is_empty()
+        && stripe.is_none()
+        && run_main.is_none()
+        && preselected_ws_kernel.is_none()
+        && kernel_worker.is_ok()
+        && (expect_kernel_work || *startup_only)
+    {
+        let placed = place_kernel_sections(&set);
+        if try_cached_ws_bootstrap(&set, &placed, cache_source).is_none()
+            && packed_kernel_image_plan(&set, &layout, &[], cache_source, false).is_none()
+            && let Some((_, base_secs, _)) = find_base_kernel_image(&set, cache_source, &placed)
+            && placed.len().saturating_sub(base_secs.len()) < LIVE_WS_RESTAGE_MIN_SUFFIX
+            && placed[base_secs.len()..].iter().all(|at| {
+                std::fs::metadata(&at.path)
+                    .is_ok_and(|meta| at.offset.saturating_add(at.len) <= meta.len())
+            })
+        {
+            if *startup_only {
+                skip_startup_only_kernel_image = true;
             } else {
                 pending_live_ws_placed = Some(placed);
             }
@@ -885,19 +928,6 @@ fn build_with(
     {
         *dep_partial_axioms_len = artifacts.partial_axioms().len();
     }
-    // Loading an image resolves its exports against the kernel's paged name and declaration
-    // tables. Avoid that speculative read when all selected modules may be published already.
-    // The zygote makes the final decision after publishing hits and checking for exact repacks.
-    let capture = started_list.is_capture();
-    let expect_kernel_work = lanes.as_ref().is_none_or(|lanes| {
-        if capture || is_ws_set || !program_extra.is_empty() { return true; }
-        if *startup_only { return false; }
-        let stripe = Stripe::lane(lanes.checkpoints.clone(), 0, lanes.count);
-        order.iter().any(|&k| {
-            !precomputed_user_cache.as_ref().is_some_and(|pre| matches!(pre.hits[k], Some(Some(_))))
-                && !stripe.published(k)
-        })
-    });
     if expect_kernel_work && let Ok(kernel) = kernel_worker.as_mut() {
         if let Some(pre) = &preselected_ws_kernel {
             let path = pre.dir.join("kernel.image");
@@ -960,6 +990,7 @@ fn build_with(
         || deferred_dep_replay.is_some()
         || preselected_dep_lease.is_some()
         || preselected_ws_fallback_dep.is_some()
+        || skip_startup_only_kernel_image
     {
         None
     } else if kernel_worker.is_ok() {
@@ -1250,7 +1281,7 @@ fn build_with(
         && deferred_dep_replay.is_none()
         && (projected_replay.is_empty() || *startup_only)
         && !(is_ws_set && has_early_bootstrap);
-    if !defer_kernel_init {
+    if !defer_kernel_init && !skip_startup_only_kernel_image {
         if let Some(replay) = deferred_dep_replay.take() {
             if cx.e.m.kernel.is_some() {
                 deferred_dep_write = finish_live_ws_bootstrap(
@@ -1311,10 +1342,14 @@ fn build_with(
     let out: &Path = if let Some(lanes) = lanes.as_deref() {
         assert!(memory.is_none(), "the lanes' parent forks before starting a sampler");
         let dep_toolchain_len = set.layers.map_or(layout.deps, |l| l.toolchain);
-        // The next build replays a few new dependencies over the image of the others ([`packed_kernel_image_plan`]). Not that of a project of
-        // many modules: this build also makes an image of these, which is only of builds over the dependencies' own.
-        let next_projects = layout.names.len() - layout.dep_end < super::checkpoint::MIN_WS_KERNEL_IMAGE_MODULES
-            && layout.deps - dep_toolchain_len >= super::checkpoint::workspace_projection_min_matches(layout.dep_end - dep_toolchain_len);
+        // The next build replays a few new dependencies over the image of the others ([`packed_kernel_image_plan`]),
+        // or live-replays a small dependency suffix in memory. Not that of a project of many modules:
+        // this build also makes an image of these, which is only of builds over the dependencies' own.
+        let next_projects = should_skip_dep_kernel_save(
+            layout.names.len() - layout.dep_end,
+            layout.deps - dep_toolchain_len,
+            layout.dep_end - layout.deps,
+        );
         let can_save_dep_kernel = matches!(inputs, super::Inputs::Plan { .. })
             && !next_projects
             && !toolchain
@@ -3954,6 +3989,19 @@ fn should_start_live_ws_restage(
         && (suffix_len >= LIVE_WS_RESTAGE_MIN_SUFFIX || await_elapsed >= LIVE_WS_RESTAGE_MIN_AWAIT)
 }
 
+/// Skip materializing a full dependency `kernel.image` after an incremental dependency build when
+/// the next build can either project the cached prefix image or live-replay the small suffix in memory.
+/// Projects with many own modules (`>= MIN_WS_KERNEL_IMAGE_MODULES`) still capture an exact dependency
+/// image so workspace-prefix images can build over it.
+fn should_skip_dep_kernel_save(own_modules: usize, dep_cached: usize, dep_new: usize) -> bool {
+    let dep_total = dep_cached.saturating_add(dep_new);
+    own_modules < super::checkpoint::MIN_WS_KERNEL_IMAGE_MODULES
+        && (dep_cached >= super::checkpoint::workspace_projection_min_matches(dep_total)
+            || (dep_cached > 0
+                && dep_new < super::checkpoint::MIN_WS_KERNEL_IMAGE_MODULES
+                && dep_total < LIVE_WS_RESTAGE_MIN_SUFFIX))
+}
+
 fn finish_live_ws_bootstrap(
     cx: &mut Cx,
     replay: DeferredDepKernelReplay,
@@ -3998,6 +4046,13 @@ fn finish_live_ws_bootstrap(
     *base_lease_slot = replay.base_lease;
     let kernel = cx.e.m.kernel.as_mut().expect("the build's kernel");
     let suffix_len = replay.suffix_imported.len();
+    if std::env::var_os("LEAP_LOG_STARTUP").is_some() {
+        eprintln!(
+            "  kernel.image: live-replayed {suffix_len} modules over {} (await {:.1} ms)",
+            replay.base_image.1.len(),
+            await_elapsed.as_secs_f64() * 1000.0,
+        );
+    }
     cx.e.m.root_kernels.sources.image = Some(replay.base_image);
     cx.e.m.root_kernels.sources.registered.extend(replay.suffix_registered);
     seed_live_replayed_suffix(&mut cx.e.m.kernel_replayed, &replay.suffix_imported);
@@ -8587,6 +8642,27 @@ mod tests {
             super::merge_base_dep_order(&placed, None),
             vec![(0, [1; 32]), (1, [2; 32]), (2, [3; 32]), (3, [4; 32])]
         );
+    }
+
+    #[test]
+    fn dep_kernel_save_skip_policy_covers_small_and_large_dep_sets() {
+        // Cold builds (no cached dependencies yet) always save the initial dependency image.
+        assert!(!super::should_skip_dep_kernel_save(1, 0, 10));
+        assert!(!super::should_skip_dep_kernel_save(1, 0, 61));
+        assert!(!super::should_skip_dep_kernel_save(1, 0, 64));
+        // Incremental dependency edits with < 16 dirty modules skip rewriting the ~500 MiB image,
+        // both above and below the 16/64-module range.
+        assert!(super::should_skip_dep_kernel_save(1, 9, 1));
+        assert!(super::should_skip_dep_kernel_save(1, 12, 3));
+        assert!(super::should_skip_dep_kernel_save(1, 58, 3));
+        assert!(super::should_skip_dep_kernel_save(1, 71, 1));
+        assert!(super::should_skip_dep_kernel_save(1, 5047, 3));
+        // Adding >= 16 new dependency modules still materializes an image once.
+        assert!(!super::should_skip_dep_kernel_save(1, 64, 16));
+        assert!(!super::should_skip_dep_kernel_save(1, 71, 21));
+        // Workspaces with >= 16 own modules still materialize an exact dependency image.
+        assert!(!super::should_skip_dep_kernel_save(16, 58, 3));
+        assert!(!super::should_skip_dep_kernel_save(16, 71, 1));
     }
 
     #[test]

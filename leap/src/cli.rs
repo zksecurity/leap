@@ -5872,11 +5872,13 @@ impl Workspace {
         } else {
             ExactSet::None
         };
+        let mut pack_deps = false;
         let base_dir = if !matches!(dep_match, DependencySetMatch::Complete(_)) && dep_count > 0 {
             // Cold or partial-cache dependency build: build remaining dependencies and workspace targets together
-            // in one process over either the cached dependency prefix set (when a substantial downward-closed
-            // subset of dependencies is already cached, e.g. Mathlib behind fresh downstream deps) or `self.base`.
-            // The complete dependency set is packed from `UserCache` afterwards for subsequent builds and LSP.
+            // in one process over either the cached dependency prefix set (when a downward-closed subset of
+            // dependencies is already cached) or `self.base`.
+            // The complete dependency set is packed from `UserCache` afterwards (overlapped with native
+            // executable linking when possible) for subsequent builds and LSP.
             let (base_path, packed_msgs, cached_covered) = match dep_match {
                 DependencySetMatch::Partial { packed, covered } => (packed.dir, packed.messages, Some(covered)),
                 DependencySetMatch::None => (toolchain.to_path_buf(), Vec::new(), None),
@@ -5927,18 +5929,8 @@ impl Workspace {
                 exe_programs,
                 &mut exe_handoff,
             );
-            let full = self.dependency_set(plan, &native_keys, cfg.no_olean, true);
-            if full.is_some() && !has_ad_hoc {
-                let dep_mods = plan.dependencies_unordered();
-                self.keep(&dep_mods);
-            }
-            if failed.is_empty() && !cfg.olean_only && let Some(ref packed) = full
-                && plan.dependencies_unordered().len() >= 32 && crate::build::deps::DependencySet::is_complete(&packed.dir)
-                && !has_snapshot(&packed.dir)
-            {
-                self.ready_in_background(&packed.dir);
-            }
-            full.map(|p| p.dir).unwrap_or(base_path)
+            pack_deps = true;
+            base_path
         } else {
             let base = match dep_match {
                 DependencySetMatch::Complete(p) => Some(p),
@@ -6028,17 +6020,37 @@ impl Workspace {
         #[cfg(not(target_os = "linux"))]
         let overlap_targets: Vec<(usize, &crate::build::plan::Exe, PathBuf)> = Vec::new();
 
+        let mut pending_ready: Option<PathBuf> = None;
         let run_post_elab = |built_raw: Vec<(String, crate::artifact::Hash)>,
                              left_out: rustc_hash::FxHashMap<String, crate::artifact::Hash>,
                              from_oleans: &mut usize,
-                             refused: &mut Vec<(String, Vec<String>)>| {
+                             refused: &mut Vec<(String, Vec<String>)>,
+                             pending_ready: &mut Option<PathBuf>| -> Option<PathBuf> {
+            let packed_full = if pack_deps {
+                let full = self.dependency_set(plan, &native_keys, cfg.no_olean, true);
+                if full.is_some() && !has_ad_hoc {
+                    let dep_mods = plan.dependencies_unordered();
+                    self.keep(&dep_mods);
+                }
+                if failed.is_empty() && !cfg.olean_only && let Some(ref packed) = full
+                    && plan.dependencies_unordered().len() >= 32
+                    && crate::build::deps::DependencySet::is_complete(&packed.dir)
+                    && !has_snapshot(&packed.dir)
+                {
+                    *pending_ready = Some(packed.dir.clone());
+                }
+                full.map(|p| p.dir)
+            } else {
+                None
+            };
+            let set_base = packed_full.as_deref().unwrap_or(&base);
             if do_set_update {
                 let _set_lock = lock_file(&self.state.join(".set.lock"), true)
                     .unwrap_or_else(|e| fail(&format!("{}: {e}", self.state.join(".set.lock").display())));
                 let set_dir = self.built_set();
                 let run_store = run_out.join("artifacts");
                 let user_store = crate::build::user_cache::UserCache::open().store().to_path_buf();
-                let head = base.join("head.jsonl");
+                let head = set_base.join("head.jsonl");
                 let is_own = set_dir != self.set();
                 let mut sources = self.sources.take();
                 sources.add(plan.modules.iter().map(|m| (m.name.as_str(), m.file.as_path())));
@@ -6050,13 +6062,13 @@ impl Workspace {
                 long_phase(cfg, count, |since| format!("Writing the workspace's set of {count} builds ({} s)...", since.as_secs()), || {
                     if is_own || !crate::build::deps::DependencySet::try_update_incremental(
                         &set_dir,
-                        &base,
+                        set_base,
                         &[run_store.as_path(), user_store.as_path()],
                         &built_raw,
                         &waiting,
                         &head,
                     ) {
-                        let base_set = load_set(&base);
+                        let base_set = load_set(set_base);
                         let in_base: rustc_hash::FxHashSet<&str> = base_set.names().collect();
                         let built: Vec<_> = built_raw.into_iter().filter(|(m, _)| !in_base.contains(m.as_str())).collect();
                         let made = self.with_earlier(&base_set, built, &waiting);
@@ -6083,6 +6095,7 @@ impl Workspace {
             *from_oleans = std::fs::read_to_string(run_out.join("status.jsonl"))
                 .map_or(0, |text| text.lines().filter(|l| l.contains("\"olean\":true")).count());
             *refused = olean_refusals(&[run_out.with_extension("log")]);
+            packed_full
         };
 
         #[cfg(target_os = "linux")]
@@ -6093,8 +6106,9 @@ impl Workspace {
             // wins over `built_raw`, and `built_raw` supplies all non-base modules built in this
             // run. Keeping `base_manifest` alive across the scope holds `base`'s reader lease;
             // neither `base/artifacts`, `run_store`, nor `user_store` is pruned by the concurrent
-            // `ws.set()` update. Targets needing any module outside `base ∪ built_raw` fall back
-            // to the post-update `SetManifest::load(self.set())` path.
+            // `dependency_set` / `ws.set()` update. Targets needing any module outside `base ∪ built_raw`
+            // (or where the concurrently packed full dependency set selected a different artifact) fall
+            // back to the post-update `SetManifest::load(self.set())` path.
             let run_store = run_out.join("artifacts");
             let user_store = crate::build::user_cache::UserCache::open().store().to_path_buf();
             let base_store = base.join("artifacts");
@@ -6132,7 +6146,7 @@ impl Workspace {
                 .collect();
             if covered_targets.is_empty() {
                 drop(base_manifest);
-                run_post_elab(built_raw, left_out, &mut from_oleans, &mut refused);
+                run_post_elab(built_raw, left_out, &mut from_oleans, &mut refused, &mut pending_ready);
             } else {
                 let link_paths = executable::DirectLinkPaths {
                     dir: self.dir.clone(),
@@ -6141,7 +6155,7 @@ impl Workspace {
                 };
                 let linked_res = std::sync::Mutex::new(Vec::with_capacity(covered_targets.len()));
                 let mut overlap_handoff = exe_handoff.take();
-                leap_sys::process::scope(|s| {
+                let packed_full = leap_sys::process::scope(|s| {
                     s.spawn(|| {
                         let mut out = Vec::with_capacity(covered_targets.len());
                         for &(idx, exe, ref file) in &covered_targets {
@@ -6167,20 +6181,28 @@ impl Workspace {
                         }
                         *linked_res.lock().expect("overlapped direct-LLVM link lock") = out;
                     });
-                    run_post_elab(built_raw, left_out, &mut from_oleans, &mut refused);
+                    run_post_elab(built_raw, left_out, &mut from_oleans, &mut refused, &mut pending_ready)
                 });
                 drop(base_manifest);
-                for (idx, file, res, warns) in linked_res.into_inner().expect("overlapped direct-LLVM link") {
-                    prelinked.insert(idx, (file, res, warns));
+                let artifacts_match = packed_full.as_ref().is_none_or(|dir| {
+                    let full_manifest = crate::build::deps::SetManifest::load(dir);
+                    full_manifest.modules.iter().all(|(m, h)| {
+                        pre_artifacts.get(m).is_some_and(|(ph, _)| ph == h)
+                    })
+                });
+                if artifacts_match {
+                    for (idx, file, res, warns) in linked_res.into_inner().expect("overlapped direct-LLVM link") {
+                        prelinked.insert(idx, (file, res, warns));
+                    }
                 }
             }
         } else {
-            run_post_elab(built_raw, left_out, &mut from_oleans, &mut refused);
+            run_post_elab(built_raw, left_out, &mut from_oleans, &mut refused, &mut pending_ready);
         }
         #[cfg(not(target_os = "linux"))]
         {
             let _ = &overlap_targets;
-            run_post_elab(built_raw, left_out, &mut from_oleans, &mut refused);
+            run_post_elab(built_raw, left_out, &mut from_oleans, &mut refused, &mut pending_ready);
         }
 
         // Publish this invocation's build directory and log to `.lake/leap/build` and `.lake/leap/build.log` under a
@@ -6247,6 +6269,9 @@ impl Workspace {
                     }
                 }
             }
+        }
+        if let Some(dir) = pending_ready {
+            self.ready_in_background(&dir);
         }
         // `lake lean` ends as `lean` does: the messages say what failed.
         if lean_file.is_some() && failed == modules { return true; }
@@ -8354,7 +8379,7 @@ impl Workspace {
         };
         let hits = cached_prefix(&cache, crate::build::deps::SetView::Full(&base), &dependencies, &settings, native_keys, &self.dir, None, leap_only, check_stock_oleans, false, &preferred_stand_ins, &Default::default());
         if hits.len() < dependencies.len() {
-            if !allow_partial || hits.len() < PARTIAL_DEP_MIN_MODULES {
+            if !allow_partial || hits.is_empty() {
                 return DependencySetMatch::None;
             }
             let dep_by_name: rustc_hash::FxHashMap<&str, &crate::build::plan::Module> =
@@ -12870,9 +12895,6 @@ fn dep_memo_fast_key(
 
 /// Minimum number of exact-hit cached workspace modules before packing a reusable workspace-prefix dependency set.
 const WS_PREFIX_MIN_MODULES: usize = 16;
-
-/// Minimum number of cached dependency modules before packing a partial external dependency set.
-const PARTIAL_DEP_MIN_MODULES: usize = 64;
 
 /// Maximum number of cached workspace-prefix dependency sets retained per workspace (LRU by `ws-meta.bin` mtime).
 const WS_SETS_PER_WORKSPACE: usize = 3;
