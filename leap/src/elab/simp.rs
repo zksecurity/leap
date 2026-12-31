@@ -1557,7 +1557,7 @@ impl<C: Core> Elab<C> {
                     }
                     // Lean's issue #2042 rule: partial applications only with `unfoldPartialApp` or smart unfolding.
                     let sunfold = self.m.st().names.str(c, "_sunfold");
-                    let partial_ok = ctx.cfg.unfold_partial_app || self.m.find(sunfold).is_some();
+                    let partial_ok = ctx.cfg.unfold_partial_app || (self.m.opts().smart_unfolding && self.m.find(sunfold).is_some());
                     if (partial_ok || arity <= args.len()) && self.m.info().red(c) != crate::info::Red::Irreducible {
                         if let Some(r) = self.m.unfold_definition_any(e)? {
                             self.trace_unfold(ctx, c, e, r)?;

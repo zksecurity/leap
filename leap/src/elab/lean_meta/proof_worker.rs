@@ -712,7 +712,7 @@ impl Job {
         e.suppress_elab_errors = frame.suppress;
         e.parser_view = frame.parser.clone();
         e.replace_ref(frame.reference.clone());
-        e.m.opts = frame.opts;
+        e.m.set_opts(frame.opts);
         Ok(())
     }
 

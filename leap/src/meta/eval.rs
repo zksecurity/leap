@@ -609,7 +609,7 @@ impl Meta {
                                         continue;
                                     }
                                     super::whnf::Matcher::Partial | super::whnf::Matcher::Stuck(_) => {
-                                        if smart_steps.is_none() || self.smart_unfolding {
+                                        if smart_steps.is_none() || self.opts.smart_unfolding {
                                             let kind = if unfolds > 0 { WhnfKind::Unfolded(unfolds) } else { WhnfKind::Core };
                                             return Ok(EvalOut { val: Val::closed(cur_e), spine: Spine::new(), orig: Some(cur_e), kind });
                                         }
@@ -749,7 +749,7 @@ impl Meta {
                             }
                             break;
                         }
-                        if !spine.is_empty() && self.smart_unfolding && self.info.matchers.contains_key(&c) {
+                        if !spine.is_empty() && self.opts.smart_unfolding && self.info.matchers.contains_key(&c) {
                             break;
                         }
                         if let Some(sc) = self.smart_unfolding(c)

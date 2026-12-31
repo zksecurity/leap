@@ -1682,7 +1682,7 @@ impl<C: Core> Elab<C> {
         // A file's declaration elaborates with its scope's options.
         if self.in_file {
             for (k, v) in self.command.scope.options.iter() {
-                self.m.opts_mut().set(k, v);
+                self.m.set_option(k, v);
             }
         }
         lean_meta::forget_terms::<C>();
@@ -2844,7 +2844,7 @@ impl<C: Core> Elab<C> {
         self.m.set_lctx(lctx);
         let opens = std::mem::replace(&mut self.command.scope.opens, context.opens.clone());
         let scope_options = std::mem::replace(&mut self.command.scope.options, context.scope_options.clone());
-        let options = std::mem::replace(self.m.opts_mut(), context.options);
+        let options = self.m.replace_opts(context.options);
         let levels = std::mem::replace(&mut self.level_names, context.level_names.clone());
         let decl = std::mem::replace(&mut self.decl_name, context.decl_name);
         let recover = std::mem::replace(&mut self.err_to_sorry, context.err_to_sorry);
@@ -2856,7 +2856,7 @@ impl<C: Core> Elab<C> {
         self.err_to_sorry = recover;
         self.decl_name = decl;
         self.level_names = levels;
-        *self.m.opts_mut() = options;
+        self.m.set_opts(options);
         self.command.scope.options = scope_options;
         self.command.scope.opens = opens;
         self.m.set_lctx(outer);
