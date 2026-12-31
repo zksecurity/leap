@@ -903,8 +903,8 @@ impl<H: Host> Rt<H> {
                 other.init_order.is_empty(),
             ));
         }
-        if self.uninit.len() != other.uninit.len() {
-            return Err(format!("uninit.len differs: {} vs {}", self.uninit.len(), other.uninit.len()));
+        if self.uninitialized.len() != other.uninitialized.len() {
+            return Err(format!("uninitialized.len differs: {} vs {}", self.uninitialized.len(), other.uninitialized.len()));
         }
         let mut ext_a: Vec<u32> = self.externs_reached.iter().copied().filter(|&id| (id as usize) < imported).collect();
         let mut ext_b: Vec<u32> = other.externs_reached.iter().copied().filter(|&id| (id as usize) < imported).collect();
@@ -963,10 +963,10 @@ fn compare_graph(
     checked_refs: &mut usize,
 ) -> Result<(), String> {
     if a.is_scalar() || b.is_scalar() {
-        return if a.word() == b.word() {
+        return if a.same(b) {
             Ok(())
         } else {
-            Err(format!("scalar mismatch: {:#x} vs {:#x}", a.word(), b.word()))
+            Err(format!("scalar mismatch: {:#x} vs {:#x}", a.addr(), b.addr()))
         };
     }
     if a.addr() == b.addr() || !seen.insert((a.addr(), b.addr())) {
@@ -1010,12 +1010,13 @@ fn compare_graph(
             }
             Ok(())
         }
-        ObjKind::Mpz => {
+        ObjKind::BigNum => {
             if a.big_number() != b.big_number() {
-                return Err("mpz mismatch".into());
+                return Err("bignum mismatch".into());
             }
             Ok(())
         }
+        ObjKind::Scalar | ObjKind::StructArray => Err(format!("unexpected {ka:?} in kept startup graph")),
         ObjKind::Closure => {
             let (ia, ib) = (a.closure_info(), b.closure_info());
             if ia != ib {
