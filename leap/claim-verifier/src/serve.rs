@@ -6,7 +6,7 @@
 //!   detail (u32), the detail.
 //!
 //! Yes means: the claim proves, from nothing and under the keys of that version, a theorem of exactly this address and
-//! info, from exactly the axioms allowed. A stream that breaks the format ends the process, which leap-kernel takes for
+//! info, and the axioms that it says the proof may use are exactly those allowed. A stream that breaks the format ends the process, which leap-kernel takes for
 //! a no.
 use crate::{AXIOMS, Opening, Reason, Refusal, check, refused};
 use std::io::{Read, Write};

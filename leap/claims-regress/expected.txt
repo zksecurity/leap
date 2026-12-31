@@ -1,7 +1,7 @@
 == Demo/Bad.lean
 error: Demo/Bad.lean:5:63: There is no file `nothere.vclaim`. The path starts at the folder of this source file. If this project has proved `A.double_even` before, `leap succinct open` writes the claim again.
 
-Claims in that folder: `changed.vclaim`, `cut.vclaim`, `double_even.vclaim`, `folder.vclaim`, `format.vclaim`, `pointer.vclaim`, `publication.vclaim`, `several-reversed.vclaim`, `several.vclaim`, `text.vclaim`, `version.vclaim`
+Claims in that folder: `changed.vclaim`, `cut.vclaim`, `double_even.vclaim`, `folder.vclaim`, `format.vclaim`, `given.vclaim`, `pointer.vclaim`, `publication.vclaim`, `several-reversed.vclaim`, `several.vclaim`, `text.vclaim`, `version.vclaim`
 error: Demo/Bad.lean:11:57: `double_even.vclaim` does not prove `C.other`. It proves `double_even`. Use the claim that was made for `C.other`, or make one.
 error: Demo/Bad.lean:15:63: `pointer.vclaim` is a Git LFS pointer, not the claim itself. Fetch the claim with `git lfs pull`.
 error: Demo/Bad.lean:16:64: The claim `cut.vclaim` is damaged or incomplete. Restore the file, or open the claim again.
@@ -118,3 +118,13 @@ error: Demo/Statement.lean:3:59: `double_even.vclaim` proves a different stateme
 Either this statement has changed since the claim was made, or a definition it uses has. Undo the change, or bring back the theorem's proof and make a new claim. An update of Lean, leap or a library can also change a definition.
 == Demo/Tactic.lean
 info: Demo/Tactic.lean:6:0: 'double_even' depends on axioms: [propext, Quot.sound, VLean.sound]
+== Demo/Using.lean
+info: Demo/Using.lean:16:0: 'Given.uses' depends on axioms: [VLean.sound]
+error: Demo/Using.lean:19:15: `given.vclaim` does not prove `Given.other_order`. It proves `Given.uses._given`, `Given.uses_universe._given`, `Given.uses_neither`. Use the claim that was made for `Given.other_order`, or make one.
+
+A theorem whose name ends in `_given` is proved from the statements of others. For the theorem without that ending, name those after the claim, all of them and in the order in which the claim was made: `vlean_verify "FILE.vclaim" using A, B`.
+error: Demo/Using.lean:22:15: `given.vclaim` does not prove `Given.without`. It proves `Given.uses._given`, `Given.uses_universe._given`, `Given.uses_neither`. Use the claim that was made for `Given.without`, or make one.
+
+A theorem whose name ends in `_given` is proved from the statements of others. For the theorem without that ending, name those after the claim, all of them and in the order in which the claim was made: `vlean_verify "FILE.vclaim" using A, B`.
+error: Demo/Using.lean:25:36: `Nat.succ` is no theorem.
+error: Demo/Using.lean:28:36: `same` is about every universe, and a hypothesis of a claim is about one.

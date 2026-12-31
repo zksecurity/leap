@@ -7,7 +7,7 @@
 //! hashes, until its standard input ends ([`serve`]).
 //!
 //! `leap-claim-verifier --keys` prints the SHA-256 of the verifying keys in it, for the release's check that they are those
-//! that leap-kernel pins.
+//! that leap-kernel pins. `leap-claim-verifier --releases` prints the [`RELEASES`] that it takes.
 //!
 //! The process gives up the file system, the network and everything else but computing before it reads a claim ([`confine`]).
 #![forbid(unsafe_code)]
@@ -17,7 +17,8 @@ mod serve;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use vlean_verify::Verifier;
-use vlean_verify::wire::{Document, Hex, Kind, Record};
+use vlean_verify::bundle::{self, Bundle};
+use vlean_verify::wire::{Declaration, Document, Hex, Kind, Record};
 
 /// What a claim shows, or why it shows nothing. `leap/src/claims/verifier.rs` reads it.
 #[derive(Serialize)]
@@ -100,8 +101,35 @@ fn refused<T>(reason: Reason, detail: impl std::fmt::Display) -> Result<T, Refus
     Err(Refusal { reason, detail: detail.to_string() })
 }
 
-/// The version of the format of claims.
+/// The version of the format of claims that show their proof's axioms and place, and of zero-knowledge ones, which vlean calls bundles.
 const FORMAT: u32 = 2;
+const BUNDLE: u32 = bundle::VERSION;
+
+/// The proof systems of zero-knowledge claims that this program takes, by vlean's numbers. Number 0 is a stand-in for tests: its proofs are
+/// checked like all others, but hide nothing.
+const RELEASES: &[u32] = if cfg!(feature = "clear-release") { &[0] } else { &[] };
+
+/// What `decl` states, when it is a theorem.
+fn theorem(decl: &Declaration) -> Option<Theorem> {
+    (decl[0].0 == vlean_hash::tag::ADDR_THM).then(|| Theorem { statement: decl[0].2[1], universes: decl[0].1[0] })
+}
+
+/// The theorems that the zero-knowledge claim `claim` proves from nothing: what the last of the claims in it states. Each one assumes only
+/// what those before it state, and all are checked. The axioms are those that the claim permits: the proofs may use fewer.
+fn check_bundle(verifier: &Verifier, claim: &[u8]) -> Result<Vec<Opening>, Refusal> {
+    let bundle = Bundle::read(claim).or_else(|e| refused(Reason::Damaged, format!("{e:#}")))?;
+    if let Some(node) = bundle.nodes().iter().find(|node| !RELEASES.contains(&node.release)) {
+        return refused(Reason::OtherVersion, format!("a proof of release {}, not of {RELEASES:?}", node.release));
+    }
+    let statements = verifier.verify_bundle(&bundle).or_else(|e| refused(Reason::Unproven, format!("{e:#}")))?;
+    Ok(statements.iter().map(|s| Opening {
+        name: s.name.clone(),
+        address: s.entry.address,
+        info: s.entry.info,
+        theorem: theorem(&s.decl),
+        axioms: s.entry.axioms.addresses(),
+    }).collect())
+}
 
 /// The declarations that `claim` proves from nothing.
 fn check(verifier: &Verifier, claim: &[u8]) -> Result<Vec<Opening>, Refusal> {
@@ -118,8 +146,10 @@ fn check(verifier: &Verifier, claim: &[u8]) -> Result<Vec<Opening>, Refusal> {
     if header.kind != Kind::Claim {
         return refused(Reason::OtherKind, header.kind);
     }
-    if header.version != FORMAT {
-        return refused(Reason::OtherFormat, format!("version {}, not {FORMAT}", header.version));
+    match header.version {
+        FORMAT => {}
+        BUNDLE => return check_bundle(verifier, claim),
+        version => return refused(Reason::OtherFormat, format!("version {version}, not {FORMAT} or {BUNDLE}")),
     }
     let document = Document::read(claim).or_else(|e| refused(Reason::Damaged, format!("{e:#}")))?;
     if document.before != Hex::empty() {
@@ -141,10 +171,7 @@ fn check(verifier: &Verifier, claim: &[u8]) -> Result<Vec<Opening>, Refusal> {
             name: name.clone(),
             address: *address,
             info: *info,
-            theorem: (decl[0].0 == vlean_hash::tag::ADDR_THM).then(|| Theorem {
-                statement: decl[0].2[1],
-                universes: decl[0].1[0],
-            }),
+            theorem: theorem(decl),
             axioms: sets[*set].clone(),
         }),
         _ => None,
@@ -152,10 +179,10 @@ fn check(verifier: &Verifier, claim: &[u8]) -> Result<Vec<Opening>, Refusal> {
     Ok(openings.collect())
 }
 
-/// The SHA-256 of the keys that [`Verifier::local`] takes, as vlean writes them.
-fn keys() -> String {
+/// The SHA-256 of the keys that `verifier` checks proofs with, as vlean writes them.
+fn keys(verifier: &Verifier) -> String {
     use sha2::Digest;
-    let keys = vlean_join::VerifyingKeys::embedded().and_then(|keys| keys.to_bytes()).expect("the embedded keys");
+    let keys = verifier.key_bytes().expect("the embedded keys");
     sha2::Sha256::digest(keys).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -163,8 +190,9 @@ fn main() {
     let serving = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [] => false,
         [mode] if mode == "--serve-socket" => true,
-        [mode] if mode == "--keys" => return println!("{}", keys()),
-        _ => panic!("usage: leap-claim-verifier [--serve-socket | --keys]"),
+        [mode] if mode == "--keys" => return println!("{}", keys(&Verifier::local().expect("the embedded keys"))),
+        [mode] if mode == "--releases" => return println!("{}", RELEASES.iter().map(u32::to_string).collect::<Vec<_>>().join(" ")),
+        _ => panic!("usage: leap-claim-verifier [--serve-socket | --keys | --releases]"),
     };
     let verifier = Verifier::local().expect("the embedded keys");
     confine::confine().expect("giving up the system's calls");

@@ -21,6 +21,9 @@ containing it. The theorem relies on the axiom `VLean.sound`. The path is relati
 
 The claim has to be for exactly this statement, with the definitions it rests on. The name of the theorem can differ.
 The tactic is the whole proof of a named `theorem`. `succinct theorem` says the same in one line.
+
+`vlean_verify "file.vclaim" using A, B` takes a claim that proves the statement from those of the theorems `A` and `B`. The theorem
+then relies on their proofs too.
 == Good: changes
 another claim of the same name: []
 its claim, written as it was: []

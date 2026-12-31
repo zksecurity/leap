@@ -9,10 +9,13 @@ edition = "2024"
 publish = false
 description = "Checks the proof in a vlean claim for leap-elab, which reads its answer"
 
+[features]
+# Takes the stand-in for zero-knowledge proofs that vlean has for tests. No release has it (release/verifier-keys.py).
+clear-release = ["vlean-verify/clear-release"]
+
 [dependencies]
-vlean-hash = { git = "https://github.com/zksecurity/vlean", rev = "9a7147272dc75bccfa7258d43f52bde6168419c3" }
-vlean-join = { git = "https://github.com/zksecurity/vlean", rev = "9a7147272dc75bccfa7258d43f52bde6168419c3" }
-vlean-verify = { git = "https://github.com/zksecurity/vlean", rev = "9a7147272dc75bccfa7258d43f52bde6168419c3" }
+vlean-hash = { git = "https://github.com/zksecurity/vlean", rev = "97551a0868fd79f1857ad223a0b2801717907556" }
+vlean-verify = { git = "https://github.com/zksecurity/vlean", rev = "97551a0868fd79f1857ad223a0b2801717907556" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
@@ -23,7 +26,7 @@ landlock = "0.4"
 seccompiler = "0.5"
 
 [patch."https://github.com/openvm-org/stark-backend.git"]
-openvm-cpu-backend = { git = "https://github.com/zksecurity/vlean", rev = "9a7147272dc75bccfa7258d43f52bde6168419c3" }
+openvm-cpu-backend = { git = "https://github.com/zksecurity/vlean", rev = "97551a0868fd79f1857ad223a0b2801717907556" }
 
 # The package of this version on crates.io is under the BOSL, whose exception for linking is for Zcash's projects. Here is the same version
 # under MIT OR Apache-2.0, at the commit of halo2_proofs 0.1.0. zkhash-axiom names the crate, which has no code, and does not use it.

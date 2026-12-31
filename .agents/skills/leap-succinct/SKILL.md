@@ -33,6 +33,10 @@ Put related theorems into one claim: they share one proof, and the file hardly g
 
 **Large jobs.** Proofs that would take hours can be made on a machine with a GPU: `--gpu HOST`, where `ssh HOST` works without a question. Add `--dry-run` first: the report says whether the machine is ready (`gpu` in the JSON), and if it isn't set up, the command for that. Everything but the proving still happens here, so this computer needs its 10 GB of memory too. For a few small theorems leave it out: the CPU is simpler and faster. If the connection is lost, give the same command again: the machine has gone on meanwhile. **Ask the user before you use a machine:** the kernel export goes there, with the statements and proofs of the selected theorems and of all they rest on, and the project's proofs so far. No sources go there. What comes back is checked here as always.
 
+**Hiding proofs.** An ordinary claim is short but hides nothing on purpose. With `--zk`, a claim shows its statements and that they have proofs, and permits all three standard axioms whichever the proofs use. It has a copy of each zero-knowledge claim that it builds on, and everybody can see those: `claim.cites` in the JSON names their theorems. Tell the user if that list is not empty. What builds on a zero-knowledge claim needs `--zk` too. Publish the sources without the helpers and old proofs, and remember that version control still has them.
+
+**From another theorem.** `--assume NAME` makes the claim independent of how NAME is proved: it proves that NAME's statement implies the selected ones. The edits then say `vlean_verify "FILE.vclaim" using NAME`. Use it when NAME will get another proof later, or when a `--zk` claim should not have NAME's claim in it.
+
 **Selecting.** `--theorem FULL.NAME`, `--module MODULE` and `--file FILE` can be repeated and mixed. A module or file stands for the theorems written in it, private ones too. Definitions and instances stay in the source. `--exclude NAME` takes a theorem or module out. If two modules have private theorems of one name, the refusal lists their whole names, such as `_private.My.Module.0.helper`. Select by those, also with `open`.
 
 **Editing by script.** With `--json`, `edits` has each change as `file`, `start`, `end` (UTF-8 byte offsets) and `replacement`, for the file with the checksum `sha256`. Within a file they are ordered from the end to the start, so apply them in the order given:
@@ -48,7 +52,7 @@ for e in edits:
     path.write_bytes(text[:e["start"]] + e["replacement"].encode() + text[e["end"]:])
 ```
 
-The rest of the report: `theorems` has every selected theorem with its `axioms` (`null` in a dry run) and `status`, which is `edit`, `byHand` (with the `reason`) or `alreadyClaimed`. `possiblyUnused` has helpers that can perhaps go, `claim` the file that was written (`null` in a dry run), `declarations` how many were reused and how many are new, and `notes` remarks such as an excluded theorem that is proved anyway.
+The rest of the report: `theorems` has every selected theorem with its `axioms` (`null` in a dry run), `using` (the assumed theorems that its new proof names) and `status`, which is `edit`, `byHand` (with the `reason`) or `alreadyClaimed`. `possiblyUnused` has helpers that can perhaps go, `claim` the file that was written (`null` in a dry run), `declarations` how many were reused and how many are new, and `notes` remarks such as an excluded theorem that is proved anyway.
 
 **Helpers.** The command lists declarations that nothing names any more once the proofs are replaced. It has looked at all sources in the project's folder, but not at other projects, and a tactic can use something that no source names. So remove them one at a time and build everything after each.
 
@@ -58,7 +62,7 @@ The rest of the report: `theorems` has every selected theorem with its `axioms` 
 - **A theorem is renamed or moved:** nothing to do. A claim proves its statement under any name.
 - **A statement or a definition it uses changes:** the claim no longer fits, and the build says that it proves a different statement. Bring back the original proof from version control, make it work again, build, and commit that: it is the proof to go back to next time. Then run `prove` again with the same `-o`. The outdated claim can stay there until the new one replaces it.
 - **More theorems for an existing claim file:** select the old ones too. The command refuses to write a claim that would lose a theorem, and names those that are missing.
-- **A claim file is lost:** `leap succinct open --theorem NAME… -o FILE.vclaim` writes it again from the project's proofs in `.lake/succinct`, without building, for the statement that was selected last. The next `leap build` compares it with the sources. Search all sources for the file's name first to find its theorems: the build stops at the first file and does not report the later ones. If those are gone too, take the file or the original proof from version control.
+- **A claim file is lost:** `leap succinct open --theorem NAME… -o FILE.vclaim` writes it again from the project's proofs in `.lake/succinct`, without building, for the statement that was selected last. For a zero-knowledge claim add `--zk`. One that builds on others is not kept: bring back the original proof and run `prove --zk` again. The next `leap build` compares it with the sources. Search all sources for the file's name first to find its theorems: the build stops at the first file and does not report the later ones. If those are gone too, take the file or the original proof from version control.
 
 `leap clean` keeps `.lake/succinct`. Do not delete it: later runs start from it, and it can hold hours of work. After a fresh clone the committed claims are enough to go on.
 
@@ -74,6 +78,8 @@ Errors say what to do. With `--json`, stdout is `{"error": {"code", "message", "
 | `axiom` | A proof uses `sorry`, `native_decide` or an axiom of the project. The message has the path to it |
 | `unprovable` | vlean cannot prove a declaration that a selected theorem needs. Exclude that theorem, or change the proof |
 | `leanVersion` | A selected theorem or its proof rests on a definition that vlean has built in and that this version of Lean has changed. Find the theorem by a dry run of each, and exclude it or prove it without that definition, for example without `omega` |
+| `assumption` | A theorem of `--assume` cannot be a hypothesis of a selected one, or is not used by any. The message says why. Leave it out |
+| `sealed` | An ordinary claim would build on a zero-knowledge one, or replace one, or show more of a proof that was made for one. Add `--zk`, or do what the message says |
 | `wouldLoseTheorems` | The file at `-o` proves more than the new claim would. Use another path, or select those theorems too |
 | `notProved` | `open` has no proof of the theorem. The message has the `prove` command |
 | `busy` | Another run works in this project |

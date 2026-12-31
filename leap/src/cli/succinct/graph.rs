@@ -1,17 +1,20 @@
 //! What the selected theorems rest on, in the environment that the build made.
 use super::source::{File, Selection, waiting};
-use super::{Refusal, Workspace};
+use super::{Refusal, Workspace, implication, refuse};
 use crate::build::export::{Decl, Env, Options, export_names, with_env};
-use crate::elab::decl_places::FullName;
-use crate::env::Kind;
+use crate::elab::decl_places::{Component, FullName};
+use crate::env::{Const, Kind};
 use crate::name::Name;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 pub(super) struct Found {
-    /// The selected theorems' names as vlean writes them.
+    /// The names of the theorems to prove as vlean writes them, one for each selected one: with hypotheses, it is another
+    /// theorem ([`implication`]).
     pub names: Vec<String>,
+    /// The assumed theorems that each has for hypotheses.
+    pub hypotheses: Vec<Vec<FullName>>,
     /// Which of them a claim proves already.
     pub is_claimed: Vec<bool>,
     /// The theorems that claims prove among all that the selected ones rest on: under which name, and the claim's text.
@@ -24,8 +27,9 @@ pub(super) struct Found {
     pub unused: Vec<(usize, usize)>,
 }
 
-/// Look into the environment of the selected modules, and write the kernel export of the theorems `picked` to `export`.
-pub(super) fn read(ws: &Workspace, selection: &Selection, picked: &[(usize, usize)], excluded: &[(usize, usize)], export: &Path) -> Result<Found, Refusal> {
+/// Look into the environment of the selected modules, and write the kernel export of the theorems `picked` to `export`, with those
+/// of `assumed` that they use for hypotheses.
+pub(super) fn read(ws: &Workspace, selection: &Selection, picked: &[(usize, usize)], excluded: &[(usize, usize)], assumed: &[FullName], export: &Path) -> Result<Found, Refusal> {
     let failed = |message: String| Refusal { code: "internal", message, names: Vec::new() };
     let found = with_env(&ws.set(), &waiting(ws), &selection.modules(), |mut env, modules| {
         let own = own_constants(&env, &selection.files, modules);
@@ -34,6 +38,14 @@ pub(super) fn read(ws: &Workspace, selection: &Selection, picked: &[(usize, usiz
             let name = selection.files[file].places[place].name.user();
             roots.push(*own[file].get(&name).ok_or_else(|| format!("{name} is not in the build of {}", selection.files[file].module))?);
         }
+        let (hypotheses, theorems) = match assume(&mut env, selection, picked, assumed, modules, &mut roots) {
+            Ok(assumed) => assumed,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let module = env.module_of(&theorems);
+        let mut env = env.with(&module)?;
+        let used: Vec<Name> = hypotheses.iter().flatten().copied().collect();
+        let hypotheses = hypotheses.iter().map(|of| of.iter().map(|&n| FullName::of(&env.st.names, n)).collect()).collect();
         let mut names = Vec::new();
         for &root in &roots {
             names.push(crate::claims::spelled(&env.st.names, root).ok_or_else(|| format!("vlean cannot write the name {}", env.st.names.display(root)))?);
@@ -47,14 +59,50 @@ pub(super) fn read(ws: &Workspace, selection: &Selection, picked: &[(usize, usiz
             let n = *own[file].get(&name).filter(|n| reached.from.contains_key(n) && !reached.claimed.contains(n))?;
             Some((name.to_string(), reached.path(&env, n).swap_remove(0)))
         }).collect();
-        let unused = if other_axioms.is_empty() { unused(&mut env, selection, picked, &own) } else { Vec::new() };
+        let unused = if other_axioms.is_empty() { unused(&mut env, selection, picked, &own, &used) } else { Vec::new() };
         if other_axioms.is_empty() {
             let mut out = std::fs::File::create(export).map_err(|e| format!("{}: {e}", export.display()))?;
             export_names(env, roots, Options::default(), &mut out)?;
         }
-        Ok(Found { names, is_claimed, claims: reached.claims, other_axioms, still_proved, unused })
+        Ok(Ok(Found { names, hypotheses, is_claimed, claims: reached.claims, other_axioms, still_proved, unused }))
     });
-    found.map_err(|e| failed(e.into()))
+    found.map_err(|e| failed(e.into()))?
+}
+
+/// The hypotheses of each of `roots`, the theorems `picked`, among those that the caller calls `assumed`, and the theorems that
+/// have them, which take the places of theirs in `roots`. A theorem that a claim proves keeps it.
+fn assume(env: &mut Env, selection: &Selection, picked: &[(usize, usize)], assumed: &[FullName], modules: &[String], roots: &mut [Name]) -> Result<(Vec<Vec<Name>>, Vec<Const>), Refusal> {
+    let mut names = Vec::new();
+    for wanted in assumed {
+        let n = implication::assumed(env, wanted)?;
+        if roots.contains(&n) { return refuse("assumption", format!("{wanted} is selected and assumed. Leave out one of the two.")).map_err(|r: Refusal| r.about([wanted.to_string()])); }
+        if !names.contains(&n) { names.push(n); }
+    }
+    let (mut hypotheses, mut theorems) = (vec![Vec::new(); roots.len()], Vec::new());
+    if names.is_empty() { return Ok((hypotheses, theorems)); }
+    for (k, root) in roots.iter_mut().enumerate() {
+        let d = env.find(*root).expect("a selected theorem");
+        if env.certificate(d.module, d.values[0]).is_some() { continue; }
+        let Some(new) = implication::of(env, *root, &names)? else { continue };
+        let file = &selection.files[picked[k].0];
+        for &n in &new.hypotheses {
+            // The source names them.
+            let (name, of) = (FullName::of(&env.st.names, n), &modules[env.at[&n].0 as usize]);
+            if name.user() != name && *of != file.module {
+                return refuse("assumption", format!("{} is private to {of}, so that {} cannot name it. Leave it out of `--assume`, or make it public.", name.user(), file.module));
+            }
+        }
+        if env.at.contains_key(&new.theorem.name) {
+            return refuse("assumption", format!("there is a theorem {} already, which is the name that this proof needs", FullName::of(&env.st.names, new.theorem.name).user()));
+        }
+        *root = new.theorem.name;
+        hypotheses[k] = new.hypotheses;
+        theorems.push(new.theorem);
+    }
+    if let Some(k) = names.iter().position(|n| !hypotheses.iter().flatten().any(|h| h == n)) {
+        return refuse("assumption", format!("none of the selected theorems uses {} in its proof, or only by way of a claim. Leave it out of `--assume`.", FullName::of(&env.st.names, names[k]).user()));
+    }
+    Ok((hypotheses, theorems))
 }
 
 /// Which of the theorems `picked` rest on one of the declarations that vlean shows as `labels`.
@@ -66,7 +114,8 @@ pub(super) fn needing(ws: &Workspace, selection: &Selection, picked: &[(usize, u
             let Some(&root) = own[file].get(&selection.files[file].places[place].name.user()) else { continue };
             let mut reached = Reached::default();
             reached.from(&mut env, root)?;
-            if reached.from.keys().any(|&n| labels.contains(FullName::of(&env.st.names, n).unquoted().as_str())) { needing.push(k); }
+            let with_hypotheses = FullName([&*FullName::of(&env.st.names, root).0, &[Component::Str(implication::GIVEN.into())]].concat());
+            if labels.contains(with_hypotheses.unquoted().as_str()) || reached.from.keys().any(|&n| labels.contains(FullName::of(&env.st.names, n).unquoted().as_str())) { needing.push(k); }
         }
         Ok(needing)
     });
@@ -126,7 +175,7 @@ impl Reached {
 }
 
 /// The constants that the declaration `n` names, without its value when `of_type_alone`.
-fn uses(env: &mut Env, n: Name, of_type_alone: bool) -> Vec<Name> {
+pub(super) fn uses(env: &mut Env, n: Name, of_type_alone: bool) -> Vec<Name> {
     let Some(Decl { c, module, ty, values }) = env.find(n) else { return Vec::new() };
     let mut used = env.used_constants(module, ty);
     match &c.kind {
@@ -142,8 +191,8 @@ fn uses(env: &mut Env, n: Name, of_type_alone: bool) -> Vec<Name> {
 
 /// The declarations of the files that nothing uses once the proofs of the theorems `picked` are gone: neither another
 /// declaration of theirs, as far as the kernel sees it, nor any text of the project outside of those proofs. Something that
-/// is not built can still need one without naming it.
-fn unused(env: &mut Env, selection: &Selection, picked: &[(usize, usize)], own: &[FxHashMap<FullName, Name>]) -> Vec<(usize, usize)> {
+/// is not built can still need one without naming it. The new sources name `named`.
+fn unused(env: &mut Env, selection: &Selection, picked: &[(usize, usize)], own: &[FxHashMap<FullName, Name>], named: &[Name]) -> Vec<(usize, usize)> {
     type Place = (usize, usize);
     let files = &selection.files;
     let picked: BTreeSet<Place> = picked.iter().copied().collect();
@@ -177,6 +226,7 @@ fn unused(env: &mut Env, selection: &Selection, picked: &[(usize, usize)], own: 
             }
         }
     }
+    for &n in named { if let Some(place) = owner(env, n) { users.entry(place).or_default().insert(None); } }
     let mut left: BTreeSet<Place> = BTreeSet::new();
     let mut queue: Vec<Place> = by_proofs.values().flatten().copied().collect();
     while let Some(place) = queue.pop() {

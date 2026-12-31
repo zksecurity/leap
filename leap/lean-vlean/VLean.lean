@@ -132,8 +132,8 @@ nothing. -/
 @[extern "leap_vlean_open_claim"] opaque openClaim (path : @& String) (cancel : @& Option IO.CancelToken) :
   BaseIO (Except Problem Claim)
 
-/-- Whether leap-kernel takes `certificate` for the whole proof of `currentTheorem`. -/
-@[extern "leap_vlean_ask_kernel"] opaque askKernel (certificate : @& Expr) : BaseIO Reply
+/-- Whether leap-kernel takes `certificate` for the whole proof of `sig`. For `currentTheorem`, it is then its proof. -/
+@[extern "leap_vlean_ask_kernel"] opaque askKernel (sig : @& Signature) (certificate : @& Expr) : BaseIO Reply
 
 private def code (s : String) : MessageData := m!"`{s}`"
 
@@ -148,6 +148,13 @@ def certificate (sig : Signature) (name claim : String) (axioms : Array Name) : 
     let info ← getConstInfo a
     let levels := info.levelParams.map fun _ => Level.one
     return .letE a (info.instantiateTypeLevelParams levels) (mkConst a levels) body (nondep := false)
+
+/-- What a claim proves for `sig` when its proof may use the theorems `hypotheses`: that their statements imply that of `sig`.
+Without any, it is `sig` itself. -/
+def given (sig : Signature) (hypotheses : Array Name) : CoreM Signature := do
+  if hypotheses.isEmpty then return sig
+  let type ← hypotheses.foldrM (init := sig.type) fun h type => return .forallE `h (← getConstInfo h).type type .default
+  return { sig with name := .str sig.name "_given", type }
 
 section
 open PrettyPrinter.Delaborator SubExpr
@@ -189,7 +196,7 @@ def prove (sig : Signature) (claim : Claim) : CoreM (Except Problem (Opening × 
   let ask (o : Opening) := do
     let axioms := standardAxioms.filter (o.axioms.contains <| toString ·)
     let proof ← certificate sig o.name claim.text axioms
-    return ((o, axioms, proof), ← askKernel proof)
+    return ((o, axioms, proof), ← askKernel sig proof)
   let theorems := claim.openings.filter (·.theorem?.any (·.levelParams == sig.levelParams.size))
   let (named, others) := theorems.partition (own == some ·.name)
   let (usable, unusable) := (named ++ others).partition (foreign · |>.isEmpty)
@@ -274,8 +281,11 @@ def Problem.message (sig : Signature) (path : String) (problem : Problem) : Mess
   | .absent names =>
     let shown := (names.toList.take 5).map code
     let shown := if names.size > 5 then shown ++ [m!"{names.size - 5} more"] else shown
+    let given := if names.any (·.endsWith "._given") then m!"\n\nA theorem whose name ends in `_given` is proved from the statements of \
+      others. For the theorem without that ending, name those after the claim, all of them and in the order in which the claim was made: \
+      `vlean_verify \"FILE.vclaim\" using A, B`." else m!""
     m!"{claim} does not prove {thm}. It proves {MessageData.joinSep shown ", "}. Use the claim that was made for {thm}, \
-      or make one."
+      or make one.{given}"
   | .unhashable (.unsafeConstant name) =>
     m!"No claim can prove {thm}: its statement uses `{.ofConstName name}`, which is `unsafe` or `partial`."
   | .unhashable (.otherAxiom name) =>
@@ -290,8 +300,8 @@ def Problem.message (sig : Signature) (path : String) (problem : Problem) : Mess
   | .failed _ => m!"leap could not verify the claim {claim}. `set_option trace.vlean true` before the theorem shows why."
   | .otherSystem why => m!"{why}, so {claim} cannot stand for a proof here."
 
-/-- The hover of a claim's path: what the claim shows. -/
-private def addClaimInfo (path : TSyntax `str) (sig : Signature) (claim : Claim) (used : Opening) (axioms : Array Name) :
+/-- The hover of a claim's path: what the claim shows. It stands for the proof of the theorem `name`, by a certificate for `sig`. -/
+private def addClaimInfo (path : TSyntax `str) (name : Name) (sig : Signature) (claim : Claim) (used : Opening) (axioms : Array Name) :
     TacticM Unit := do
   let axioms := if axioms.isEmpty then "no standard axioms" else
     "the standard axioms " ++ ", ".intercalate (axioms.toList.map (s!"`{·}`"))
@@ -300,7 +310,7 @@ private def addClaimInfo (path : TSyntax `str) (sig : Signature) (claim : Claim)
     | 1 => ""
     | 2 => " The claim proves one other declaration."
     | n => s!" The claim proves {n - 1} other declarations."
-  let doc := s!"leap verified this claim for `{sig.name}`.{provedAs}{others}\n\n\
+  let doc := s!"leap verified this claim for `{name}`.{provedAs}{others}\n\n\
     The theorem relies on `VLean.sound`. The claim permits {axioms}."
   pushInfoLeaf <| .ofDelabTermInfo {
     elaborator := .anonymous, stx := path, lctx := {}, expectedType? := none, expr := toExpr path.getString
@@ -324,8 +334,20 @@ containing it. The theorem relies on the axiom `VLean.sound`. The path is relati
 
 The claim has to be for exactly this statement, with the definitions it rests on. The name of the theorem can differ.
 The tactic is the whole proof of a named `theorem`. `succinct theorem` says the same in one line.
+
+`vlean_verify "file.vclaim" using A, B` takes a claim that proves the statement from those of the theorems `A` and `B`. The theorem
+then relies on their proofs too.
 -/
-syntax (name := vleanVerify) "vlean_verify " str : tactic
+syntax (name := vleanVerify) "vlean_verify " str (" using " ident,+)? : tactic
+
+/-- The theorem that `id` names, for a hypothesis of a claim. -/
+private def hypothesis (id : Ident) : TacticM Name := do
+  let name ← realizeGlobalConstNoOverloadWithInfo id
+  let info ← getConstInfo name
+  unless info.levelParams.isEmpty do
+    throwErrorAt id "`{.ofConstName name}` is about every universe, and a hypothesis of a claim is about one."
+  unless ← isProp info.type do throwErrorAt id "`{.ofConstName name}` is no theorem."
+  return name
 
 @[tactic vleanVerify] def evalVLeanVerify : Tactic := fun stx => do
   let path : TSyntax `str := ⟨stx[1]⟩
@@ -337,6 +359,9 @@ syntax (name := vleanVerify) "vlean_verify " str : tactic
     | throwError "`vlean_verify` proves a whole theorem, not a step of its proof. This goal is not the statement of \
         {code (toString sig.name)}:{indentExpr (← getMainTarget)}\n\n\
         State the goal as a theorem of its own, prove that one with a claim, and use it here."
+  let hypotheses ← (stx[2][1].getSepArgs.map (⟨·⟩)).mapM hypothesis
+  let goal := sig
+  let sig ← given sig hypotheses
   let file := path.getString
   let opened ← if file.endsWith ".vclaim" then openClaim file (← readThe Core.Context).cancelTk? else pure (.error .otherName)
   Core.checkInterrupted
@@ -347,9 +372,14 @@ syntax (name := vleanVerify) "vlean_verify " str : tactic
   | .error problem =>
     if let some detail := problem.detail? then
       withRef path do trace[vlean] "{file}: {detail}"
-    throwErrorAt path (problem.message sig file)
+    throwErrorAt path (problem.message { sig with name := goal.name } file)
   | .ok (claim, opening, axioms, proof) =>
-    addClaimInfo path sig claim opening axioms
+    addClaimInfo path goal.name sig claim opening axioms
+    let mut proof := proof
+    unless hypotheses.isEmpty do
+      -- A certificate is the whole proof of a theorem, so the claim's has one of its own.
+      addDecl <| .thmDecl { name := sig.name, levelParams := sig.levelParams.toList, type := sig.type, value := proof }
+      proof := mkAppN (mkConst sig.name (goal.levelParams.toList.map .param)) (hypotheses.map (mkConst ·))
     (← getMainGoal).assign (mkAppN proof xs)
     replaceMainGoal []
 
