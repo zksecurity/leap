@@ -1,0 +1,1 @@
+- A quotation that names a scoped parser of another module, such as `` `(Foo.parser| …) ``, no longer fails with `expected token` where the namespace isn't open ([#1624](https://github.com/zksecurity/leap/issues/1624)).

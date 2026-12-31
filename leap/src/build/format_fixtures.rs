@@ -2,7 +2,8 @@
 //! encoding, so that a change to the bytes any of them writes is a change to the format. The kernel section's are the
 //! kernel worker's (`kernel::worker`'s tests).
 #![forbid(unsafe_code)]
-use crate::artifact::{DirectImport, Header, Import, Origin, Section, assert_format, path, store};
+use crate::artifact::{DirectImport, Header, Import, Origin, Section, assert_format, path};
+        use crate::kernel::recorded::store_for_test as store;
 use crate::env::{Block, Const, Env, Hints, Kind, RecRule, Store};
 use crate::expr::{BI, E, KVal};
 use crate::name::Name;
@@ -19,16 +20,21 @@ fn container() {
     let states_region = vec![5u8; 16];
     let cold_region = vec![3u8; 4096 + 2];
     let ilean_section = b"ilean";
-    let sections: [(Section, &[u8]); 9] = [
+    let sections: [(Section, &[u8]); 10] = [
         (Section::Constants, b"c"), (Section::Records, b""), (Section::Entries, &region),
         (Section::Module, b"{}"), (Section::Kernel, b"kernel"),
-        (Section::Ir, &ir_region), (Section::States, &states_region), (Section::ColdEntries, &cold_region),
+        (Section::Ir, &ir_region), (Section::States, &states_region), (Section::ColdEntries, &cold_region), (Section::Rows, b"rows"),
         (Section::Ilean, &ilean_section[..]),
     ];
     let hash = store(&dir, &header, &manifest, &sections).unwrap();
     let bytes = std::fs::read(path(&dir, &hash)).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert_format("container", &bytes);
+}
+
+#[test]
+fn rows() {
+    assert_format("rows", &crate::kernel::recorded::rows_fixture());
 }
 
 #[test]

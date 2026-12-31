@@ -22,6 +22,7 @@ use lean_rt::views::{self as lean, InfoTreeView, InfoView, PartialContextInfoVie
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::rc::Rc;
 
 /// Half-open UTF-16 LSP range (`(start_line, start_char, end_line, end_char)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -33,31 +34,60 @@ struct LspRange {
 }
 
 impl LspRange {
-    fn from_bytes(fm: &FileMap, start: usize, end: usize) -> Self {
+    fn from_bytes(fm: &FileMap, (start, end): (usize, usize)) -> Self {
         let Position { line: start_line, character: start_char } = fm.utf8_to_lsp(start);
         let Position { line: end_line, character: end_char } = fm.utf8_to_lsp(end);
         Self { start_line, start_char, end_line, end_char }
     }
 }
 
+/// The text of a name, which many references share.
+type Text = Rc<str>;
+
+/// The name of a free variable. Only which ones are the same matters: none is written.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum FVarName {
+    /// `_uniq.N`, as nearly all are.
+    Unique(u64),
+    Other(Text),
+}
+
+impl FVarName {
+    fn of(name: Ref<'_, lean::Name>) -> Self {
+        if let lean::NameView::Num(n) = name.view()
+            && let lean::NameView::Str(s) = n.pre().view()
+            && s.str().as_str() == "_uniq"
+            && matches!(s.pre().view(), lean::NameView::Anonymous)
+            && let Some(i) = n.i().small()
+        {
+            return Self::Unique(i as u64);
+        }
+        Self::Other(lean_name_to_string(name).into())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum RawIdent {
-    Const { module: String, name: String },
-    FVar { module: String, id: String },
+    Const { module: Text, name: Text },
+    FVar(FVarName),
 }
+
+/// The bytes of the file that a reference's syntax takes, from the start to the end, each where a character starts or at the end of the file:
+/// so they are the same, and order, as their [`LspRange`]s.
+type ByteRange = (usize, usize);
 
 #[derive(Clone, Debug)]
 struct RawRef {
     ident: RawIdent,
-    range: LspRange,
-    parent_decl: Option<String>,
+    range: ByteRange,
+    parent_decl: Option<Text>,
     is_binder: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RefLoc {
-    range: LspRange,
-    parent_decl: Option<String>,
+    range: ByteRange,
+    parent_decl: Option<Text>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -109,33 +139,40 @@ pub(crate) fn collect_header_imports(names: &crate::name::Names, header: &Stx) -
 
 /// Streaming per-module `.ilean` v6 reference collector.
 pub(crate) struct IleanCollector {
-    module_name: String,
+    module_name: Text,
     file_map: FileMap,
     direct_imports: Vec<DirectImport>,
     raw_refs: Vec<RawRef>,
-    fvar_aliases: Vec<(String, String)>,
+    fvar_aliases: Vec<(FVarName, FVarName)>,
+    /// The constants that the command at hand refers to. The next command can give a name another number.
+    constants: FxHashMap<crate::name::Name, RawIdent>,
+    /// The names of the modules that declare constants referred to, by their numbers.
+    modules: FxHashMap<u32, Text>,
 }
 
 impl IleanCollector {
     pub(crate) fn new(module_name: String, source_text: &str, direct_imports: Vec<DirectImport>) -> Self {
         Self {
-            module_name,
+            module_name: module_name.into(),
             file_map: FileMap::new(source_text),
             direct_imports,
             raw_refs: Vec::new(),
             fvar_aliases: Vec::new(),
+            constants: FxHashMap::default(),
+            modules: FxHashMap::default(),
         }
     }
 
     /// Extract all references and `FVarAliasInfo` pairs from one command's `CommandInfo`.
     pub(crate) fn collect_command(&mut self, elab: &Elab<Meta>, info: &CommandInfo) {
+        self.constants.clear();
         let trees = info.complete();
         for tree in trees.borrow().iter() {
             self.visit_tree(elab, tree, None);
         }
     }
 
-    fn visit_tree(&mut self, elab: &Elab<Meta>, tree: Ref<'_, lean::InfoTree>, parent_decl: Option<&str>) {
+    fn visit_tree(&mut self, elab: &Elab<Meta>, tree: Ref<'_, lean::InfoTree>, parent_decl: Option<&Text>) {
         match tree.view() {
             InfoTreeView::Context(ctx) => {
                 match ctx.i().view() {
@@ -143,7 +180,7 @@ impl IleanCollector {
                         self.visit_tree(elab, ctx.t(), parent_decl);
                     }
                     PartialContextInfoView::ParentDeclCtx(p) => {
-                        let name = lean_name_to_string(p.parent_decl());
+                        let name = lean_name_to_string(p.parent_decl()).into();
                         self.visit_tree(elab, ctx.t(), Some(&name));
                     }
                 }
@@ -164,7 +201,7 @@ impl IleanCollector {
         &mut self,
         elab: &Elab<Meta>,
         node: Ref<'_, lean::PersistentArrayNode<lean::InfoTree>>,
-        parent_decl: Option<&str>,
+        parent_decl: Option<&Text>,
     ) {
         match node.view() {
             PersistentArrayNodeView::Node(n) => {
@@ -180,16 +217,14 @@ impl IleanCollector {
         }
     }
 
-    fn visit_info(&mut self, elab: &Elab<Meta>, info: Ref<'_, lean::Info>, parent_decl: Option<&str>) {
+    fn visit_info(&mut self, elab: &Elab<Meta>, info: Ref<'_, lean::Info>, parent_decl: Option<&Text>) {
         match info.view() {
             InfoView::OfFVarAliasInfo(ai) => {
-                let id = lean_name_to_string(ai.i().id_());
-                let base_id = lean_name_to_string(ai.i().base_id());
-                self.fvar_aliases.push((id, base_id));
+                self.fvar_aliases.push((FVarName::of(ai.i().id_()), FVarName::of(ai.i().base_id())));
             }
             InfoView::OfTermInfo(ti) => {
                 let ti = ti.i();
-                let Some((start, end)) = original_canonical_range(ti.to_elab_info().stx()) else {
+                let Some(range) = original_canonical_range(ti.to_elab_info().stx()) else {
                     return;
                 };
                 let Some(ident) = self.expr_ident(elab, ti.expr()) else {
@@ -197,47 +232,47 @@ impl IleanCollector {
                 };
                 self.raw_refs.push(RawRef {
                     ident,
-                    range: LspRange::from_bytes(&self.file_map, start, end),
-                    parent_decl: parent_decl.map(str::to_owned),
+                    range: self.within_text(range),
+                    parent_decl: parent_decl.cloned(),
                     is_binder: ti.is_binder(),
                 });
             }
             InfoView::OfFieldInfo(fi) => {
                 let fi = fi.i();
-                let Some((start, end)) = original_canonical_range(fi.stx()) else {
+                let Some(range) = original_canonical_range(fi.stx()) else {
                     return;
                 };
                 let ident = self.const_ident_from_lean_name(elab, fi.proj_name());
                 self.raw_refs.push(RawRef {
                     ident,
-                    range: LspRange::from_bytes(&self.file_map, start, end),
-                    parent_decl: parent_decl.map(str::to_owned),
+                    range: self.within_text(range),
+                    parent_decl: parent_decl.cloned(),
                     is_binder: false,
                 });
             }
             InfoView::OfOptionInfo(oi) => {
                 let o: Ref<'_, Any> = oi.i();
                 let Ok(stx) = o.field(0).downcast::<lean::Syntax>() else { return };
-                let Some((start, end)) = original_canonical_range(stx) else { return };
+                let Some(range) = original_canonical_range(stx) else { return };
                 let Ok(decl_name) = o.field(2).downcast::<lean::Name>() else { return };
                 let ident = self.const_ident_from_lean_name(elab, decl_name);
                 self.raw_refs.push(RawRef {
                     ident,
-                    range: LspRange::from_bytes(&self.file_map, start, end),
-                    parent_decl: parent_decl.map(str::to_owned),
+                    range: self.within_text(range),
+                    parent_decl: parent_decl.cloned(),
                     is_binder: false,
                 });
             }
             InfoView::OfDocElabInfo(dei) => {
                 let o: Ref<'_, Any> = dei.i();
                 let Ok(stx) = o.field(0).field(1).downcast::<lean::Syntax>() else { return };
-                let Some((start, end)) = original_canonical_range(stx) else { return };
+                let Some(range) = original_canonical_range(stx) else { return };
                 let Ok(decl_name) = o.field(1).downcast::<lean::Name>() else { return };
                 let ident = self.const_ident_from_lean_name(elab, decl_name);
                 self.raw_refs.push(RawRef {
                     ident,
-                    range: LspRange::from_bytes(&self.file_map, start, end),
-                    parent_decl: parent_decl.map(str::to_owned),
+                    range: self.within_text(range),
+                    parent_decl: parent_decl.cloned(),
                     is_binder: false,
                 });
             }
@@ -245,7 +280,14 @@ impl IleanCollector {
         }
     }
 
-    fn expr_ident(&self, elab: &Elab<Meta>, expr: Ref<'_, lean::Expr>) -> Option<RawIdent> {
+    /// An elaborator can give any position to its syntax: one in the middle of a character or past the end is the one before it in the
+    /// file, as in an [`LspRange`].
+    fn within_text(&self, (start, end): (usize, usize)) -> ByteRange {
+        let text = self.file_map.text();
+        (text.floor_char_boundary(start), text.floor_char_boundary(end))
+    }
+
+    fn expr_ident(&mut self, elab: &Elab<Meta>, expr: Ref<'_, lean::Expr>) -> Option<RawIdent> {
         let raw = expr.erase();
         if raw.is_scalar() {
             return None;
@@ -273,27 +315,29 @@ impl IleanCollector {
             }
             expr_tags::FVAR => {
                 let id = raw.field(0).downcast::<lean::Name>().ok()?;
-                Some(RawIdent::FVar {
-                    module: self.module_name.clone(),
-                    id: lean_name_to_string(id),
-                })
+                Some(RawIdent::FVar(FVarName::of(id)))
             }
             _ => None,
         }
     }
 
-    fn const_ident_from_lean_name(&self, elab: &Elab<Meta>, name: Ref<'_, lean::Name>) -> RawIdent {
-        let name_str = lean_name_to_string(name);
-        let module = lookup_lean_decl_module(elab, name)
-            .unwrap_or_else(|| self.module_name.clone());
-        RawIdent::Const { module, name: name_str }
+    fn const_ident_from_lean_name(&mut self, elab: &Elab<Meta>, name: Ref<'_, lean::Name>) -> RawIdent {
+        match lookup_native_name(&elab.m.st.names, name) {
+            Some(native) => self.const_ident_from_native_name(elab, native),
+            None => RawIdent::Const { module: self.module_name.clone(), name: lean_name_to_string(name).into() },
+        }
     }
 
-    fn const_ident_from_native_name(&self, elab: &Elab<Meta>, name: crate::name::Name) -> RawIdent {
-        let name_str = native_name_to_string(&elab.m.st.names, name);
-        let module = lookup_native_decl_module(elab, name)
-            .unwrap_or_else(|| self.module_name.clone());
-        RawIdent::Const { module, name: name_str }
+    fn const_ident_from_native_name(&mut self, elab: &Elab<Meta>, name: crate::name::Name) -> RawIdent {
+        if let Some(ident) = self.constants.get(&name) { return ident.clone(); }
+        let names = &elab.m.st.names;
+        let module = match declaring_module(elab, name) {
+            Some((modules, m)) => self.modules.entry(m).or_insert_with(|| native_name_to_string(names, modules.name(m)).into()).clone(),
+            None => self.module_name.clone(),
+        };
+        let ident = RawIdent::Const { module, name: native_name_to_string(names, name).into() };
+        self.constants.insert(name, ident.clone());
+        ident
     }
 
     /// Finalize references (`combineIdents` + `dedupReferences` + drop local `fvar`s), attach
@@ -317,28 +361,23 @@ impl IleanCollector {
                 );
             }
         }
-        build_ilean_json(&self.module_name, &self.direct_imports, self.raw_refs, self.fvar_aliases, &decl_ranges)
+        build_ilean_json(&self.module_name, &self.direct_imports, self.raw_refs, self.fvar_aliases, &decl_ranges, |range| LspRange::from_bytes(&self.file_map, range))
     }
 }
 
-/// Look up the declaring module of `name` (`Lean.Server.getModuleContainingDecl?`).
-fn lookup_native_decl_module(elab: &Elab<Meta>, name: crate::name::Name) -> Option<String> {
+/// The imported module that declares `name` (`Lean.Server.getModuleContainingDecl?`), if one does.
+fn declaring_module(elab: &Elab<Meta>, name: crate::name::Name) -> Option<(&crate::modules::Modules, u32)> {
     let modules = elab.m.modules.as_ref()?;
     let idx = match elab.m.resolve(name) {
         Some(crate::meta::Resolved::Aux(_)) => return None,
         Some(crate::meta::Resolved::Indexed { i, .. }) => i,
-        None => elab.m.env.index_of(name)?,
+        None => elab.m.env.unseen_index_of(name)?,
     };
     let loaded = modules.current.map(|cur| modules.loaded(cur));
     let owner = modules
         .holders(loaded.as_ref(), idx)
         .find(|&m| m != crate::info::ALWAYS && Some(m) != modules.current)?;
-    Some(native_name_to_string(&elab.m.st.names, modules.name(owner)))
-}
-
-fn lookup_lean_decl_module(elab: &Elab<Meta>, name: Ref<'_, lean::Name>) -> Option<String> {
-    let native = lookup_native_name(&elab.m.st.names, name)?;
-    lookup_native_decl_module(elab, native)
+    Some((modules, owner))
 }
 
 /// Non-mutating lookup of a Lean `Name` in Leap's `Names` interner.
@@ -471,8 +510,8 @@ fn insert_union(id_map: &mut FxHashMap<RawIdent, RawIdent>, id: RawIdent, base_i
     }
 }
 
-fn combine_idents(module_name: &str, refs: Vec<RawRef>, fvar_aliases: Vec<(String, String)>) -> Vec<RawRef> {
-    let mut pos_map: FxHashMap<LspRange, RawIdent> = FxHashMap::default();
+fn combine_idents(refs: Vec<RawRef>, fvar_aliases: Vec<(FVarName, FVarName)>) -> Vec<RawRef> {
+    let mut pos_map: FxHashMap<ByteRange, RawIdent> = FxHashMap::default();
     for r in &refs {
         if r.is_binder {
             pos_map.insert(r.range, r.ident.clone());
@@ -481,16 +520,14 @@ fn combine_idents(module_name: &str, refs: Vec<RawRef>, fvar_aliases: Vec<(Strin
 
     let mut raw_map: FxHashMap<RawIdent, RawIdent> = FxHashMap::default();
     for r in &refs {
-        if let Some(id) = pos_map.get(&r.range) {
+        if let Some(id) = pos_map.get(&r.range)
+            && *id != r.ident
+        {
             insert_union(&mut raw_map, id.clone(), r.ident.clone());
         }
     }
     for (id, base_id) in fvar_aliases {
-        insert_union(
-            &mut raw_map,
-            RawIdent::FVar { module: module_name.to_owned(), id },
-            RawIdent::FVar { module: module_name.to_owned(), id: base_id },
-        );
+        insert_union(&mut raw_map, RawIdent::FVar(id), RawIdent::FVar(base_id));
     }
 
     // `useConstRepresentatives`: collect equivalence classes and prefer a `Const` representative.
@@ -537,13 +574,14 @@ fn build_ilean_json(
     module_name: &str,
     direct_imports: &[DirectImport],
     raw_refs: Vec<RawRef>,
-    fvar_aliases: Vec<(String, String)>,
+    fvar_aliases: Vec<(FVarName, FVarName)>,
     decl_ranges: &FxHashMap<String, [u32; 8]>,
+    lsp_range: impl Fn(ByteRange) -> LspRange,
 ) -> Vec<u8> {
-    let combined = combine_idents(module_name, raw_refs, fvar_aliases);
+    let combined = combine_idents(raw_refs, fvar_aliases);
 
     // `dedupReferences (allowSimultaneousBinderUse := false)` + `localVars := false`.
-    let mut by_id_and_range: FxHashMap<(String, String, LspRange), RawRef> = FxHashMap::default();
+    let mut by_id_and_range: FxHashMap<(Text, Text, ByteRange), RawRef> = FxHashMap::default();
     for r in combined {
         let RawIdent::Const { ref module, ref name } = r.ident else {
             continue;
@@ -555,7 +593,7 @@ fn build_ilean_json(
     let mut deduped: Vec<RawRef> = by_id_and_range.into_values().collect();
     deduped.sort_by_key(|r| r.range);
 
-    let mut module_refs: BTreeMap<(String, String), RefInfo> = BTreeMap::new();
+    let mut module_refs: BTreeMap<(Text, Text), RefInfo> = BTreeMap::new();
     for r in deduped {
         let RawIdent::Const { module, name } = r.ident else { continue };
         let loc = RefLoc { range: r.range, parent_decl: r.parent_decl };
@@ -563,21 +601,13 @@ fn build_ilean_json(
     }
 
     let mut used_decls: BTreeMap<&str, [u32; 8]> = BTreeMap::new();
-    let mut record_parent = |parent: Option<&str>| {
-        if let Some(p) = parent
-            && !used_decls.contains_key(p)
-            && let Some((k, &info)) = decl_ranges.get_key_value(p)
-        {
-            used_decls.insert(k.as_str(), info);
-        }
-    };
-    for info in module_refs.values() {
-        if let Some(def) = &info.definition {
-            record_parent(def.parent_decl.as_deref());
-        }
-        for u in &info.usages {
-            record_parent(u.parent_decl.as_deref());
-        }
+    // References that follow one another are mostly in the same declaration.
+    let mut last: Option<&Text> = None;
+    for loc in module_refs.values().flat_map(|info| info.definition.iter().chain(&info.usages)) {
+        let Some(parent) = &loc.parent_decl else { continue };
+        if last.is_some_and(|l| Rc::ptr_eq(l, parent)) { continue; }
+        last = Some(parent);
+        if let Some((decl, &ranges)) = decl_ranges.get_key_value(&**parent) { used_decls.insert(decl.as_str(), ranges); }
     }
 
     // Serialize `.ilean` v6 JSON directly with keys sorted lexicographically (`decls`, `directImports`,
@@ -620,7 +650,7 @@ fn build_ilean_json(
         write_json_str(&mut buf, n);
         buf.extend_from_slice(b"],{\"definition\":");
         match &info.definition {
-            Some(loc) => write_loc(&mut buf, loc),
+            Some(loc) => write_loc(&mut buf, loc, lsp_range(loc.range)),
             None => buf.extend_from_slice(b"null"),
         }
         buf.extend_from_slice(b",\"usages\":[");
@@ -628,7 +658,7 @@ fn build_ilean_json(
             if u_idx > 0 {
                 buf.push(b',');
             }
-            write_loc(&mut buf, loc);
+            write_loc(&mut buf, loc, lsp_range(loc.range));
         }
         buf.extend_from_slice(b"]}");
     }
@@ -672,9 +702,8 @@ fn write_json_str(out: &mut Vec<u8>, s: &str) {
     serde_json::to_writer(&mut *out, s).expect("json string serialization");
 }
 
-fn write_loc(out: &mut Vec<u8>, loc: &RefLoc) {
+fn write_loc(out: &mut Vec<u8>, loc: &RefLoc, r: LspRange) {
     use std::io::Write;
-    let r = loc.range;
     let _ = write!(out, "[{},{},{},{}", r.start_line, r.start_char, r.end_line, r.end_char);
     if let Some(parent) = &loc.parent_decl
         && !parent.is_empty()
@@ -729,14 +758,23 @@ mod tests {
     }
 
     #[test]
+    fn positions_within_a_character_are_those_of_its_start() {
+        let c = IleanCollector::new("M".into(), "𝕜x", Vec::new());
+        for (range, within) in [((0, 4), (0, 4)), ((1, 4), (0, 4)), ((3, 5), (0, 5)), ((4, 6), (4, 5)), ((9, 9), (5, 5))] {
+            assert_eq!(c.within_text(range), within);
+            assert_eq!(LspRange::from_bytes(&c.file_map, range), LspRange::from_bytes(&c.file_map, within));
+        }
+    }
+
+    #[test]
     fn ilean_v6_combines_fvar_aliases_drops_locals_and_round_trips() {
-        let range_def = LspRange { start_line: 3, start_char: 4, end_line: 3, end_char: 10 };
-        let range_use1 = LspRange { start_line: 4, start_char: 12, end_line: 4, end_char: 18 };
-        let range_use2 = LspRange { start_line: 5, start_char: 2, end_line: 5, end_char: 6 };
+        let source = "\n\n\ndef helper where\ndef caller := helper -- a use\n  𝕜 local\n";
+        let at = |text: &str, nth: usize| { let (start, _) = source.match_indices(text).nth(nth).unwrap(); (start, start + text.len()) };
+        let (range_def, range_use1, range_use2) = (at("helper", 0), at("helper", 1), at("local", 0));
         let raw_refs = vec![
             // Local `where`-style definition with both FVar and Const binder at the same range.
             RawRef {
-                ident: RawIdent::FVar { module: "App.Dep".into(), id: "_fv.1".into() },
+                ident: RawIdent::FVar(FVarName::Unique(1)),
                 range: range_def,
                 parent_decl: Some("App.Dep.helper".into()),
                 is_binder: true,
@@ -749,20 +787,20 @@ mod tests {
             },
             // Usage via aliased FVar should collapse onto `App.Dep.helper` via `FVarAliasInfo`!
             RawRef {
-                ident: RawIdent::FVar { module: "App.Dep".into(), id: "_fv.2".into() },
+                ident: RawIdent::FVar(FVarName::Unique(2)),
                 range: range_use1,
                 parent_decl: Some("App.Dep.caller".into()),
                 is_binder: false,
             },
             // Purely local FVar should be dropped (`localVars := false`).
             RawRef {
-                ident: RawIdent::FVar { module: "App.Dep".into(), id: "_fv.99".into() },
+                ident: RawIdent::FVar(FVarName::Unique(99)),
                 range: range_use2,
                 parent_decl: Some("App.Dep.caller".into()),
                 is_binder: false,
             },
         ];
-        let aliases = vec![("_fv.2".to_owned(), "_fv.1".to_owned())];
+        let aliases = vec![(FVarName::Unique(2), FVarName::Unique(1))];
         let mut decl_ranges = FxHashMap::default();
         decl_ranges.insert("App.Dep.helper".to_owned(), [3, 0, 3, 25, 3, 4, 3, 10]);
         decl_ranges.insert("App.Dep.caller".to_owned(), [4, 0, 4, 30, 4, 4, 4, 10]);
@@ -774,7 +812,7 @@ mod tests {
             is_meta: false,
         }];
 
-        let bytes = build_ilean_json("App.Dep", &imports, raw_refs, aliases, &decl_ranges);
+        let bytes = { let map = FileMap::new(source); build_ilean_json("App.Dep", &imports, raw_refs, aliases, &decl_ranges, |range| LspRange::from_bytes(&map, range)) };
         // Verify exact sorted key order matching stock Lean's `Json.compress`.
         let text = std::str::from_utf8(&bytes).expect("utf-8");
         assert!(text.starts_with("{\"decls\":{"));
@@ -789,7 +827,7 @@ mod tests {
                 [0, "App.Dep", "App.Dep.helper"],
                 {
                     "definition": [3, 4, 3, 10, "App.Dep.helper"],
-                    "usages": [[4, 12, 4, 18, "App.Dep.caller"]]
+                    "usages": [[4, 14, 4, 20, "App.Dep.caller"]]
                 }
             ])
         );

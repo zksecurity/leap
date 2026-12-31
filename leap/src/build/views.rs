@@ -63,8 +63,8 @@ impl View {
         let importer = closure.last().expect("an importer");
         let has_parsers: FxHashMap<&str, bool> = closure.iter().map(|node| (node.module.as_str(), node.has_parsers)).collect();
         View {
-            modules: modules.effective_imports(at[importer.module.as_str()]).into_iter()
-                .map(|EffectiveImport { module, import_all, is_exported, is_meta, ir_phases, has_data, needs_ir_trans }|
+            modules: modules.effective_imports(at[importer.module.as_str()]).iter()
+                .map(|&EffectiveImport { module, import_all, is_exported, is_meta, ir_phases, has_data, needs_ir_trans }|
                     (closure[module as usize].module.clone(), Flags { import_all, is_exported, is_meta, ir_phases, has_data, needs_ir_trans })).collect(),
             parsers: parsers.parser_sources(&parser_imports(importer), importer.is_module).into_iter().filter(|module| has_parsers[module]).map(str::to_owned).collect(),
         }
@@ -107,12 +107,27 @@ pub(crate) fn command(toolchain: &Path) {
             let hash = crate::artifact::of_hex(&path.file_stem().expect("an artifact").to_string_lossy()).expect("an artifact");
             let importer = Artifact::map(path, &hash).expect("an artifact");
             assert_eq!(importer.header.base, base, "{} is over another toolchain", importer.header.module);
-            let below: Vec<(String, std::path::PathBuf, Hash)> = importer.manifest().expect("a manifest").into_iter()
-                .map(|import| (import.module, crate::artifact::path(path.parent().expect("a directory"), &import.hash), import.hash)).collect();
-            let closure: Vec<Rc<Node>> = own.iter().cloned()
-                .chain(below.iter().map(|(_, path, hash)| nodes.entry(*hash).or_insert_with(|| node(Artifact::map(path, hash).expect("an artifact"))).clone()))
-                .chain([node(importer)]).collect();
-            (below.into_iter().map(|(module, path, hash)| (module, (path, hash))).collect::<FxHashMap<_, _>>(), View::of(&closure))
+            let of = |a: &Artifact| a.imports().unwrap_or_else(|e| panic!("{}: {e}", a.header.module)).direct().iter().rev().cloned().collect::<Vec<_>>();
+            // The modules below it, each after its own imports, which are taken in their order.
+            let mut below: FxHashMap<String, (std::path::PathBuf, Hash)> = FxHashMap::default();
+            let mut closure: Vec<Rc<Node>> = own.clone();
+            let mut stack: Vec<(Option<Rc<Node>>, Vec<crate::artifact::Import>)> = vec![(None, of(&importer))];
+            while let Some((_, imports)) = stack.last_mut() {
+                let Some(import) = imports.pop() else {
+                    closure.extend(stack.pop().and_then(|(done, _)| done));
+                    continue;
+                };
+                let path = crate::artifact::path(path.parent().expect("a directory"), &import.hash);
+                if let Some((_, had)) = below.get(&import.module) {
+                    assert_eq!(*had, import.hash, "{} is over two artifacts of {}", importer.header.module, import.module);
+                    continue;
+                }
+                let artifact = Artifact::map(&path, &import.hash).expect("an artifact");
+                stack.push((Some(nodes.entry(import.hash).or_insert_with(|| Rc::new(Node::of(&artifact).unwrap_or_else(|e| panic!("{}: {e}", import.module)))).clone()), of(&artifact)));
+                below.insert(import.module, (path, import.hash));
+            }
+            closure.push(node(importer));
+            (below, View::of(&closure))
         });
         if let Some(difference) = old_view.difference(&new_view) { println!("{}", serde_json::json!({"view": difference})); continue; }
         let changed: serde_json::Map<String, serde_json::Value> = old_view.levels().filter_map(|(module, level)| {

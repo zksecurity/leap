@@ -1,2 +1,0 @@
-- Errors in the bodies of `elab`, `macro`, `macro_rules` and `elab_rules` commands are stock Lean's: the full message at its place. Before, leap could say only `elaboration: Application type mismatch` at the start of the command, or add an error such as `the value has metavariables left` (#1460).
-- A definition that the kernel refuses because an elaborator returned a wrong term always ends with the kernel's error, as in stock Lean, also a structure field's default value and a mutual `unsafe` block. Before, leap could stay silent or crash (#1460).

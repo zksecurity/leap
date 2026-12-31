@@ -603,11 +603,11 @@ mod tests {
             fn env(&self) -> &Env { &self.env }
             fn env_get(&self, n: Name) -> Option<&crate::env::Const> { self.env.get(self.st, n) }
             fn env_get_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
-                let i = self.env.index_of(n)?;
+                let i = self.env.unseen_index_of(n)?;
                 Some((i as u32, Name::ANON, self.env.at(self.st, i)))
             }
             fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
-                self.env.index_of(n).map(|i| (i as u32, Name::ANON))
+                self.env.unseen_index_of(n).map(|i| (i as u32, Name::ANON))
             }
             fn resolve_global(&mut self, _: Name, _: &[Name]) -> Vec<(Name, Vec<Name>)> { Vec::new() }
             fn runs_lean(&self) -> bool { true }

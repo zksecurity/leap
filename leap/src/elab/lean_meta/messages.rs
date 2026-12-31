@@ -1187,7 +1187,7 @@ fn render<C: Core>(
     let cap = msg.caption().as_str();
     let caption = (!cap.is_empty()).then(|| cap.to_owned());
     let lean = Some(LeanMessage { message: msg.to_owned(), environment: Some(environment.clone()).into() });
-    Ok(Rc::new(Message { severity, line, column, end, name, kind, caption, silent, flags, text: Default::default(), lean, reported }))
+    Ok(Rc::new(Message { severity, line, column, end, name, kind, caption, silent, flags, text: Default::default(), interactive: Default::default(), lean, reported }))
 }
 
 /// `Lean.MessageData.kind` (`Lean/Message.lean`): outermost `tagged` / `trace` name, unwrapping contexts.
@@ -1280,6 +1280,7 @@ fn extract_message_flags(message: Ref<'_, lean::BaseMessage<lean::MessageData>>)
 /// live environment it was logged in, which its environment objects read as they did then, as Lean's message keeps
 /// its environment value. A formatter that fails leaves its error as the text, as `messageText` does for an `IO` error.
 pub(super) fn render_texts<C: Core>(rt: &mut Rt<MetaHost<C>>) {
+    let form = rt.elab().message_form.clone();
     let unrendered: Vec<Rc<Message>> = rt.elab().messages.iter().filter(|m| m.text.get().is_none()).cloned().collect();
     for m in unrendered {
         let lean = m.lean.as_ref().expect("a message without text is Lean's");
@@ -1287,14 +1288,22 @@ pub(super) fn render_texts<C: Core>(rt: &mut Rt<MetaHost<C>>) {
         // Formatting can run code, so that each occurrence is formatted once.
         let early = &mut rt.elab().rendered_early;
         if let Some(at) = early.iter().position(|e| e.lean.as_ref().is_some_and(|e| e.message().same(lean.message()))) {
-            m.text.set(early.remove(at).text().to_owned()).expect("the message's text is unset");
+            let early = early.remove(at);
+            m.text.set(early.text().to_owned()).expect("the message's text is unset");
+            if let Some(interactive) = early.interactive.get() {
+                assert!(m.interactive.set(interactive.clone()).is_ok(), "the message is written once");
+            }
             continue;
         }
-        let text = environment.with(rt, |rt| lean_rt::calls::message_text(rt, lean.message.clone(), Erased));
-        let text = match text {
-            Ok(text) => text.borrow().as_str().to_owned(),
-            Err(Trap(e)) => e,
-        };
+        let text = environment.with(rt, |rt| match &form {
+            None => Ok(lean_rt::calls::message_text(rt, lean.message.clone(), Erased)?.borrow().as_str().to_owned()),
+            Some((file_map, widgets)) => {
+                let (interactive, text) = super::lsp_server::write_message(rt, file_map.borrow(), lean.message(), *widgets).map_err(Trap)?;
+                assert!(m.interactive.set(interactive).is_ok(), "the message is written once");
+                Ok(text)
+            }
+        });
+        let text = text.unwrap_or_else(|Trap(e)| e);
         m.text.set(text).expect("the message's text is unset");
     }
 }

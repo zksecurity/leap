@@ -23,6 +23,13 @@ enum DirectVal {
     Alt(usize),
 }
 
+/// The key in `whnf_memo` of `e`'s reduction at `transparency` under the settings `bits` ([`Meta::whnf_cache_bits`]).
+fn whnf_memo_key(e: Expr, transparency: T, bits: u32) -> u64 {
+    let (flags, config) = (bits >> 30, bits & 0x3FFF_FFFF);
+    debug_assert!((transparency as u64) < 8 && config < 1 << 27);
+    e.0 as u64 | (transparency as u64) << 32 | (config as u64) << 35 | (flags as u64) << 62
+}
+
 impl Meta {
     pub(super) fn whnf_cache_bits(&self) -> u32 {
         self.cfg.whnf_bits() | ((!self.opts.reducible_class_field as u32) << 31) | ((self.at_matcher as u32) << 30)
@@ -590,15 +597,16 @@ impl Meta {
     /// Lean's `cleanupNatOffsetMajor`: `n + k` becomes `Nat.succ (n + (k-1))`, and `n + 0` its base `n`.
     fn cleanup_nat_offset(&mut self, e: Expr) -> R<Expr> {
         if let Some((a, k)) = self.is_nat_offset(e)? {
-            if k == 0 {
+            if k == BigUint::ZERO {
                 return Ok(a);
             }
             let s = self.k.nat_succ;
             let s = self.st.cnst(s, &[]);
-            let inner = if k == 1 {
+            let k = k - 1u32;
+            let inner = if k == BigUint::ZERO {
                 a
             } else {
-                let lit = self.mk_nat_lit(BigUint::from(k - 1));
+                let lit = self.mk_nat_lit(k);
                 crate::core::Core::mk_nat_add(self, a, lit)
             };
             return Ok(self.st.app(s, inner));
@@ -608,15 +616,15 @@ impl Meta {
 
     /// Lean's `isOffset?`: `e` as `a + k` for a ground `k` (`Nat.succ`, `Nat.add`, and `Add.add` and `HAdd.hAdd` with
     /// `Nat`'s instances).
-    pub fn is_nat_offset(&mut self, e: Expr) -> R<Option<(Expr, u64)>> {
+    pub fn is_nat_offset(&mut self, e: Expr) -> R<Option<(Expr, BigUint)>> {
         let c = crate::or_none!(self.match_expr_const(e));
         if c != self.k.nat_succ && c != self.k.nat_add && c != self.k.hadd && c != self.k.add_add {
             return Ok(None);
         }
         let (_, args) = self.match_expr(e);
         if c == self.k.nat_succ && args.len() == 1 {
-            let (a, k) = self.is_nat_offset(args[0])?.unwrap_or((args[0], 0));
-            return Ok(k.checked_add(1).map(|k| (a, k)));
+            let (a, k) = self.is_nat_offset(args[0])?.unwrap_or((args[0], BigUint::ZERO));
+            return Ok(Some((a, k + 1u32)));
         }
         let (a, b) = if c == self.k.nat_add && args.len() == 2 {
             (args[0], args[1])
@@ -639,9 +647,9 @@ impl Meta {
             return Ok(None);
         };
         // `isOffset?`'s `evalNat`: a ground `Nat` expression (`2 * 1 + 1`), not only a literal.
-        let k = crate::or_none!(u64::try_from(crate::or_none!(self.eval_nat(b))).ok());
-        let (a2, k2) = self.is_nat_offset(a)?.unwrap_or((a, 0));
-        Ok(k2.checked_add(k).map(|k| (a2, k)))
+        let k = crate::or_none!(self.eval_nat(b));
+        let (a, k2) = self.is_nat_offset(a)?.unwrap_or((a, BigUint::ZERO));
+        Ok(Some((a, k2 + k)))
     }
     /// Lean's `matchesInstance`: `e` defeq to `inst` at instances transparency, assigning no metavariable.
     fn matches_instance(&mut self, e: Expr, inst: Expr) -> R<bool> {
@@ -1932,7 +1940,6 @@ impl Meta {
         // distinguishes the entire Meta configuration, even flags immaterial to the result.
         let diagnostics = self.opts.diagnostics;
         let bits = self.whnf_cache_bits();
-        let variant = bits != 0 || self.can_unfold_custom.is_some() || diagnostics;
         let use_cache = (self.can_unfold_custom.is_none() || self.at_matcher) && if diagnostics {
             !self.st.ex.has_mvar(e) && !self.st.ex.has_fvar(e)
         } else {
@@ -1943,7 +1950,9 @@ impl Meta {
             let config = crate::core::Core::meta_config_key(self) | ((!self.opts.reducible_class_field as u64) << 63);
             self.caches.diagnostic_whnf.key(&self.st, e, config)
         });
-        let memo_key = e.0 as u64 | (self.transparency as u64) << 32;
+        // A term with metavariables is reduced once in each state of them: a match can be reduced in two ways, one after
+        // the other, and stuck discriminants nest. A custom unfolding predicate can answer differently each time it is asked.
+        let memo_key = (!diagnostics && self.can_unfold_custom.is_none()).then(|| whnf_memo_key(e, self.transparency, bits));
         if use_cache {
             crate::units::unit(crate::units::Path::Whnf);
             let cached = match diagnostic {
@@ -1954,7 +1963,7 @@ impl Meta {
                 return Ok(r);
             }
         }
-        if !variant && let Some(r) = self.read_memo(self.whnf_memo.get(memo_key)) {
+        if let Some(key) = memo_key && let Some(r) = self.read_memo(self.whnf_memo.get(key)) {
             // A syntactically metavariable-free term reaches this memo through a let value. Its callers must
             // retain that dependency rather than putting their result in the permanent cache.
             self.whnf_let_mvar |= use_cache;
@@ -1980,8 +1989,8 @@ impl Meta {
             } else {
                 self.caches.whnf.insert((e, self.transparency, bits), r);
             }
-        } else if !variant {
-            self.whnf_memo.put(memo_key, self.memo_result(r));
+        } else if let Some(key) = memo_key {
+            self.whnf_memo.put(key, self.memo_result(r));
         }
         Ok(r)
     }
@@ -2736,26 +2745,27 @@ mod tests {
     }
 
     #[test]
-    fn nat_succ_offset_respects_u64_boundary() {
+    fn a_nat_succ_offset_can_exceed_u64() {
         let (mut m, n) = nat_variable();
         let succ = m.st.cnst(m.k.nat_succ, &[]);
         let near = add(&mut m, n, u64::MAX - 1);
         let last = m.st.app(succ, near);
-        assert_eq!(m.is_nat_offset(last).unwrap(), Some((n, u64::MAX)));
-        let overflow = m.st.app(succ, last);
-        assert_eq!(m.is_nat_offset(overflow).unwrap(), None);
-        assert_eq!(m.cleanup_nat_offset(overflow).unwrap(), overflow);
+        assert_eq!(m.is_nat_offset(last).unwrap(), Some((n, u64::MAX.into())));
+        let beyond = m.st.app(succ, last);
+        assert_eq!(m.is_nat_offset(beyond).unwrap(), Some((n, BigUint::from(u64::MAX) + 1u32)));
     }
 
     #[test]
-    fn nested_nat_add_offset_respects_u64_boundary() {
+    fn a_nested_nat_add_offset_can_exceed_u64() {
         let (mut m, n) = nat_variable();
         let near = add(&mut m, n, u64::MAX - 1);
         let last = add(&mut m, near, 1);
-        assert_eq!(m.is_nat_offset(last).unwrap(), Some((n, u64::MAX)));
-        let overflow = add(&mut m, last, 1);
-        assert_eq!(m.is_nat_offset(overflow).unwrap(), None);
-        assert_eq!(m.cleanup_nat_offset(overflow).unwrap(), overflow);
+        assert_eq!(m.is_nat_offset(last).unwrap(), Some((n, u64::MAX.into())));
+        let beyond = add(&mut m, last, 1);
+        assert_eq!(m.is_nat_offset(beyond).unwrap(), Some((n, BigUint::from(u64::MAX) + 1u32)));
+        let succ = m.cleanup_nat_offset(beyond).unwrap();
+        assert_eq!(m.is_nat_offset(succ).unwrap(), Some((n, BigUint::from(u64::MAX) + 1u32)));
+        assert!(m.st.is_const_of(m.st.app_fn(succ), m.k.nat_succ));
     }
 
     #[test]

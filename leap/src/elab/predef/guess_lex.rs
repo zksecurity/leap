@@ -592,7 +592,7 @@ impl<C: Core> Elab<C> {
                 for m in solution {
                     args.push(match m {
                         MutualMeasure::Args(idxs) => self.m.st().beta(measuress[fidx][idxs[fidx]].fn_, &params),
-                        MutualMeasure::Func(f) => self.mk_nat_lit_of(if *f == fidx { 1 } else { 0 }),
+                        MutualMeasure::Func(f) => self.mk_nat_lit_of(if *f == fidx { 1u32 } else { 0 }),
                     });
                 }
                 let body = self.mk_prod_elem(&args)?;
@@ -605,8 +605,8 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `mkNatLit`: `OfNat.ofNat Nat n (instOfNatNat n)`.
-    pub(super) fn mk_nat_lit_of(&mut self, n: u64) -> Expr {
-        let r = self.m.st().nat_lit(n);
+    pub(super) fn mk_nat_lit_of(&mut self, n: impl Into<num_bigint::BigUint>) -> Expr {
+        let r = self.m.mk_nat_big(n.into());
         let nat = self.m.k().nat;
         let nat = self.cnst(nat, &[]);
         let of = self.m.n("OfNat.ofNat");

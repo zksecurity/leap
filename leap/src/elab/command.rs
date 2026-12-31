@@ -500,8 +500,8 @@ impl<C: Core> Elab<C> {
         // A command of the file sees no auxiliary declaration of an earlier command's overlay, as a declaration starts
         // without one (`Meta::reset`): those the module keeps are its constants, the others left with the Lean
         // environments that had them (`#eval`'s matchers). A command Lean code runs keeps its caller's, which the
-        // caller's messages may still show.
-        if !super::lean_meta::in_forwarded_command::<C>() {
+        // caller's messages may still show, and those of a suspended task's native calls stay with their terms.
+        if !super::lean_meta::keeps_terms::<C>() {
             self.m.truncate_aux(0);
         }
         // The section variables' locals are the declaration's (`runTermElabM`'s `sectionFVars`).
@@ -1240,7 +1240,7 @@ impl<C: Core> Elab<C> {
     /// Hide preloaded declarations while replaying a command. In a source build, earlier declarations
     /// under the new name's namespace are already in scope, including their generated auxiliaries.
     pub(super) fn hide_existing_file_targets(&mut self, names: &[Name]) {
-        let existing: Vec<_> = names.iter().copied().filter(|&n| self.m.env().index_of(n).is_some()).collect();
+        let existing: Vec<_> = names.iter().copied().filter(|&n| self.m.env().unseen_index_of(n).is_some()).collect();
         self.note_code_left(&existing);
         self.m.set_hidden(&existing);
     }
@@ -1930,6 +1930,8 @@ impl<C: Core> Elab<C> {
                 return err("Invalid modifier: Inductive declarations cannot be marked as `partial`");
             }
         }
+        // `elabInductives` makes the views in a `runTermElabM` of their own.
+        self.elab_section_vars_ahead(command_view)?;
         let users = names.clone();
         if coinductive {
             let mut hidden = users.clone();
@@ -1998,7 +2000,7 @@ impl<C: Core> Elab<C> {
             if !coinductive && let Some(mono) = ds.iter().find_map(|d| (d.arg(7).nargs() > 0).then(|| d.arg(7).arg(0))) {
                 return self.with_ref(&mono, |_| err("`monotonicity_by` is only allowed on `coinductive` predicates, or on `inductive` predicates in a `mutual` block together with a `coinductive` predicate"));
             }
-            self.elab_inductives(&views, &vars, unsafe_ && !coinductive)
+            self.elab_inductives(&views, &vars, unsafe_ && !coinductive, command_view)
         })();
         r.and_then(|block| self.declare_inductive_block(cmds, &ds, users, names, attrs, block, &views[0].d, private, coinductive, command_view, inherit_meta, command_lctx, before_aux))
     }
@@ -2923,6 +2925,7 @@ impl<C: Core> Elab<C> {
     pub(super) fn install_const_with_limit(
         &mut self, c: crate::env::Const, exported: crate::modules::Exported, limits: crate::kernel::worker::CheckLimit,
     ) -> R<()> {
+        self.ensure_free(c.name)?;
         self.note_added(c.name);
         self.supersede_hidden_names(&[c.name])?;
         // A deferred kernel check belongs to this declaration's scope, even after a
@@ -2933,10 +2936,17 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
+    /// The kernel's error when the environment has a constant `n` already.
+    fn ensure_free(&self, n: Name) -> R<()> {
+        if !self.m.sees_name_in_view(n) { return Ok(()); }
+        err(format!("(kernel) constant has already been declared '{}'", self.m.st_ref().names.display(n)))
+    }
+
     pub(super) fn install_const_held_with_limit(
         &mut self, c: crate::env::Const, exported: crate::modules::Exported,
         limits: crate::kernel::worker::CheckLimit, replacement: crate::env::Const,
     ) -> R<()> {
+        self.ensure_free(c.name)?;
         self.note_added(c.name);
         self.supersede_hidden_names(&[c.name])?;
         let name = c.name;

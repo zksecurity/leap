@@ -100,6 +100,14 @@ test "$("$file" two words)" = 'hello two words'
 test -f .lake/leap/executables/"$LEAP_TEST_PATCH"/*/stamp.json
 test -f .lake/leap/executables/"$LEAP_TEST_PATCH"/*/program.rsp
 test ! -e .lake/leap/executables/"$LEAP_TEST_PATCH"/*/request.json
+if [ "$(uname -s)" = Linux ]; then
+  # On Linux, the first native build must load the bundled programs/exe-world-base.bin directly
+  # rather than falling back to rebuilding a per-user cache file under $HOME/.cache/leap/.
+  if find "$HOME/.cache/leap" -maxdepth 1 -name 'exe-world-base-*.bin' | grep -q .; then
+    echo 'unexpected per-user exe-world-base cache file; bundled programs/exe-world-base.bin was not used' >&2
+    exit 1
+  fi
+fi
 id=$(file_inode "$file")
 build hello
 run three | grep -Fx 'hello three'

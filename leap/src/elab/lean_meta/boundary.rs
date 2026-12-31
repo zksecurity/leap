@@ -514,7 +514,7 @@ fn enter_caller_view<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>, exported: 
         let (p, cfg) = (custom.to_owned(), mctx.keyed_config().config().to_owned());
         let (core_ctx, csref) = (m.cctx.to_owned(), m.csref.to_owned());
         let el = rt.elab();
-        let (module, module_file, kinds) = (el.module, el.module_file, el.k.clone());
+        let (module, module_file, in_file, kinds) = (el.module, el.module_file, el.in_file, el.k.clone());
         // The elaborators the predicate's calls hold the lending engine's data in, pooled on `MetaHost` across calls.
         let held = std::rc::Rc::clone(&rt.host.can_unfold_elabs);
         let f = std::rc::Rc::new(move |engine: &mut crate::meta::Meta, n: crate::name::Name| {
@@ -524,12 +524,14 @@ fn enter_caller_view<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>, exported: 
                 Some(mut el) => {
                     el.module = module;
                     el.module_file = module_file;
+                    el.in_file = in_file;
                     el
                 }
                 None => {
                     let mut el = Box::new(crate::elab::Elab::with_kinds(C::vacant(engine), kinds.clone()));
                     el.module = module;
                     el.module_file = module_file;
+                    el.in_file = in_file;
                     el
                 }
             };
@@ -1025,7 +1027,7 @@ fn whnf_unchanged<C: Core>(rt: &mut Rt<H<C>>, term: Ref<'_, lean::Expr>, m: Meta
                     } else {
                         let native = native_hint.unwrap_or_else(|| super::syntax::native_name_ref(&mut rt.host, name));
                         let meta = &rt.elab().m;
-                        let imported = meta.env().index_of(native).is_some_and(|i| i < meta.env().imported_len());
+                        let imported = meta.const_index(native).is_some_and(|i| i < meta.env().imported_len());
                         if !imported || meta.is_hidden(native) || meta.info().matchers.contains_key(&native) || meta.info().aux_recursors.contains(&native) {
                             false
                         } else if mode == 4 {
@@ -1326,7 +1328,7 @@ fn whnf_core_unchanged<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: Me
                 V::DefnInfo(_) => {
                     let native = super::syntax::native_name_ref(&mut rt.host, name.borrow());
                     let meta = &rt.elab().m;
-                    let imported = meta.env().index_of(native).is_some_and(|i| i < meta.env().imported_len());
+                    let imported = meta.const_index(native).is_some_and(|i| i < meta.env().imported_len());
                     Ok(imported && !meta.info().matchers.contains_key(&native) && !meta.info().aux_recursors.contains(&native))
                 }
                 V::RecInfo(_) | V::QuotInfo(_) => Ok(false),
@@ -1365,7 +1367,7 @@ pub(super) fn discr_step_unchanged<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::
                     }
                     let native = super::syntax::native_name_ref(&mut rt.host, name.borrow());
                     let meta = &rt.elab().m;
-                    let imported = meta.env().index_of(native).is_some_and(|i| i < meta.env().imported_len());
+                    let imported = meta.const_index(native).is_some_and(|i| i < meta.env().imported_len());
                     if !imported || meta.is_hidden(native) || meta.info().matchers.contains_key(&native) || meta.info().aux_recursors.contains(&native) {
                         return Ok(false);
                     }
@@ -3215,6 +3217,8 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
         let used = Contexts::of_names(state.used_quot_ctxts());
         (enter_command_state(module, CommandQuotation { used, next }), rt.elab().enter_lean_reader(context, scope))
     };
+    // The command changes state that the tasks share: those suspended now go on after it.
+    let turn = rt.tasks.begin_command();
     // The Lean caller's state, which it goes on with whatever the command does (its declarations keep the engine's
     // terms: `Elab::reset` defers to the command the Lean code runs in).
     let outer = rt.host.sync.suspend_command();
@@ -3273,6 +3277,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let next = Obj::<Nat>::of_u64(crate::elab::hygiene::next_scope());
     rt.elab().leave_lean_reader(reader);
     crate::elab::hygiene::leave_command_state(caller);
+    rt.tasks.end_command(turn);
     let used = used?;
     csref.modify(rt, |st| {
         let mut st = st.into_mut();
@@ -3358,6 +3363,9 @@ fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>,
                         }
                     }
                     el.report_command_kernel_refusals(consts0)?;
+                    if el.isolated_realization {
+                        el.isolated_flushed_consts = el.effects.consts.len();
+                    }
                     Ok(None)
                 })
             })

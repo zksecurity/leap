@@ -532,3 +532,19 @@ elab "#evalX" : command => do
   logInfo m!"{n}"
 --- use
 #evalX
+
+--- kind generated_code
+@[noinline] def X {α : Type} (f : α → α) (a : α) (n : Nat) : List α := (List.range n).map fun i => if i = 0 then a else f a
+--- use
+#eval X (· + 1) 3 2
+def useCode : List Nat := X Nat.succ 1 3
+#eval useCode
+
+--- kind names_of_generated_code
+def X._redArg : Nat := 1
+def X._lam_0 : Nat := 2
+def X._redArg._lam_0 : Nat := 3
+def X._closed_0 : Nat := 4
+def X._boxed : Nat := 5
+--- use
+#eval X._redArg + X._lam_0 + X._redArg._lam_0 + X._closed_0 + X._boxed

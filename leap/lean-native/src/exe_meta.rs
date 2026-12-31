@@ -555,6 +555,24 @@ impl FlatBaseWorld {
         base_key: &[u8; 32],
         entries: &[(ModuleWorldDelta, bool)],
     ) -> Result<Self, String> {
+        let mut world = ExeWorld::default();
+        let mut uses_lean: FxHashMap<ExeName, bool> = FxHashMap::default();
+        uses_lean.reserve(entries.len());
+        for (delta, ul) in entries {
+            world.apply_delta(delta, true);
+            uses_lean.insert(delta.module_name.clone(), *ul);
+        }
+        Self::from_exe_world(build_id, base_key, world, &uses_lean)
+    }
+
+    /// Build a `FlatBaseWorld` by consuming a populated `ExeWorld` directly, releasing its hash
+    /// maps as entries are drained so peak memory stays bounded by one copy of the base tables.
+    pub fn from_exe_world(
+        build_id: &str,
+        base_key: &[u8; 32],
+        mut world: ExeWorld,
+        uses_lean: &FxHashMap<ExeName, bool>,
+    ) -> Result<Self, String> {
         struct DeclRec {
             has_ir: bool,
             pkg: Option<String>,
@@ -567,105 +585,15 @@ impl FlatBaseWorld {
             closed_pap: Option<ExeName>,
         }
 
-        let mut mods_map: FxHashMap<ExeName, (Option<String>, bool, bool)> = FxHashMap::default();
-        let mut decls_map: FxHashMap<ExeName, DeclRec> = FxHashMap::default();
-
-        for (delta, uses_lean) in entries {
-            mods_map.insert(
-                delta.module_name.clone(),
-                (delta.pkg.clone(), delta.is_module, *uses_lean),
-            );
-            let mut local_exports: FxHashMap<&ExeName, &str> = FxHashMap::default();
-            for (d, s) in &delta.decl_export {
-                local_exports.insert(d, s.as_str());
-            }
-            let mut local_externs: FxHashMap<&ExeName, &ExternEntryKind> = FxHashMap::default();
-            for (d, k) in &delta.extern_attrs {
-                local_externs.insert(d, k);
-            }
-            let mut local_excl: FxHashMap<&ExeName, FnExcl> = FxHashMap::default();
-            for (d, e) in &delta.fn_excl {
-                local_excl.insert(d, *e);
-            }
-            let mut local_pap: FxHashMap<&ExeName, &ExeName> = FxHashMap::default();
-            for (d, t) in &delta.closed_pap {
-                local_pap.insert(d, t);
-            }
-            for IrDeclSummary {
-                name: fname,
-                params: ptys,
-                orig_borrow,
-                ret,
-                first_ext_sym,
-            } in &delta.ir_decls
-            {
-                let extern_kind = if first_ext_sym.is_some() || local_externs.contains_key(fname) {
-                    Some(
-                        match (local_externs.get(fname).copied(), first_ext_sym.as_deref()) {
-                            (Some(ExternEntryKind::Adhoc), Some(c_sym)) => {
-                                ExternEntryKind::Standard(c_sym.to_owned())
-                            }
-                            (Some(k), _) => k.clone(),
-                            (None, Some(c_sym)) => ExternEntryKind::Standard(c_sym.to_owned()),
-                            (None, None) => ExternEntryKind::Opaque,
-                        },
-                    )
-                } else {
-                    None
-                };
-                let export = local_exports.get(fname).map(|s| (*s).to_owned());
-                decls_map.insert(
-                    fname.clone(),
-                    DeclRec {
-                        has_ir: true,
-                        pkg: delta.pkg.clone(),
-                        export,
-                        params: ptys.clone(),
-                        orig_borrow: *orig_borrow,
-                        ret: *ret,
-                        extern_kind,
-                        fn_excl: local_excl.get(fname).copied().unwrap_or(FnExcl::MayTest),
-                        closed_pap: local_pap.get(fname).map(|t| (*t).clone()),
-                    },
-                );
-            }
-            for (d, s) in &delta.decl_export {
-                decls_map
-                    .entry(d.clone())
-                    .and_modify(|r| r.export = Some(s.clone()))
-                    .or_insert_with(|| DeclRec {
-                        has_ir: false,
-                        pkg: None,
-                        export: Some(s.clone()),
-                        params: Vec::new(),
-                        orig_borrow: 0,
-                        ret: Ty::Object,
-                        extern_kind: None,
-                        fn_excl: FnExcl::MayTest,
-                        closed_pap: None,
-                    });
-            }
-            for (fname, kind) in &delta.extern_attrs {
-                decls_map
-                    .entry(fname.clone())
-                    .and_modify(|r| {
-                        if r.extern_kind.is_none() {
-                            r.extern_kind = Some(kind.clone());
-                        }
-                    })
-                    .or_insert_with(|| DeclRec {
-                        has_ir: false,
-                        pkg: None,
-                        export: local_exports.get(fname).map(|s| (*s).to_owned()),
-                        params: Vec::new(),
-                        orig_borrow: 0,
-                        ret: Ty::Object,
-                        extern_kind: Some(kind.clone()),
-                        fn_excl: FnExcl::MayTest,
-                        closed_pap: None,
-                    });
-            }
-        }
+        // Release maps not encoded into `FlatBaseWorld` before allocating index/payload buffers.
+        world.arities = FxHashMap::default();
+        world.nullary_types = FxHashMap::default();
+        world.closed_terms = FxHashSet::default();
+        world.module_ids = FxHashMap::default();
+        world.module_names = Vec::new();
+        world.decl_module_id = FxHashMap::default();
+        world.borrow_workers = FxHashMap::default();
+        world.module_borrow_workers = FxHashMap::default();
 
         let mut strings: Vec<u8> = Vec::new();
         let mut string_intern: FxHashMap<Vec<u8>, (u32, u16)> = FxHashMap::default();
@@ -682,16 +610,20 @@ impl FlatBaseWorld {
             Ok((off, len))
         };
 
-        let mut mod_rows: Vec<([u8; 16], u32, u16, u8)> = Vec::with_capacity(mods_map.len());
-        for (mname, (pkg, is_module, uses_lean)) in &mods_map {
-            let key = exe_name_key(mname);
+        let mut mod_rows: Vec<([u8; 16], u32, u16, u8)> = Vec::with_capacity(world.module_pkgs.len());
+        for (mname, pkg) in world.module_pkgs.drain() {
+            let key = exe_name_key(&mname);
             let (pkg_off, pkg_len) = match pkg.as_deref() {
                 Some(p) => intern_bytes(p.as_bytes())?,
                 None => (u32::MAX, 0),
             };
-            let flags = u8::from(*is_module) | (u8::from(*uses_lean) << 1);
+            let is_module = world.module_is_module.remove(&mname).unwrap_or(false);
+            let ul = uses_lean.get(&mname).copied().unwrap_or(false);
+            let flags = u8::from(is_module) | (u8::from(ul) << 1);
             mod_rows.push((key, pkg_off, pkg_len, flags));
         }
+        world.module_pkgs = FxHashMap::default();
+        world.module_is_module = FxHashMap::default();
         mod_rows.sort_unstable_by_key(|r| r.0);
         for w in mod_rows.windows(2) {
             if w[0].0 == w[1].0 {
@@ -699,10 +631,69 @@ impl FlatBaseWorld {
             }
         }
 
-        let mut decl_items: Vec<([u8; 16], DeclRec)> = decls_map
-            .into_iter()
-            .map(|(n, r)| (exe_name_key(&n), r))
-            .collect();
+        let mut decl_items: Vec<([u8; 16], DeclRec)> = Vec::with_capacity(
+            world.decl_sigs.len() + world.decl_export.len() + world.c_externs.len(),
+        );
+        for (fname, (params, ret)) in world.decl_sigs.drain() {
+            let key = exe_name_key(&fname);
+            let orig_borrow = world.orig_borrows.remove(&fname).unwrap_or(0);
+            let pkg = world.decl_pkg.remove(&fname).flatten();
+            let export = world.decl_export.remove(&fname);
+            let extern_kind = world.c_externs.remove(&fname).map(|c| c.kind);
+            let fn_excl = world.fn_excls.remove(&fname).unwrap_or(FnExcl::MayTest);
+            let closed_pap = world.closed_paps.remove(&fname);
+            decl_items.push((
+                key,
+                DeclRec {
+                    has_ir: true,
+                    pkg,
+                    export,
+                    params,
+                    orig_borrow,
+                    ret,
+                    extern_kind,
+                    fn_excl,
+                    closed_pap,
+                },
+            ));
+        }
+        for (fname, export) in world.decl_export.drain() {
+            let key = exe_name_key(&fname);
+            let extern_kind = world.c_externs.remove(&fname).map(|c| c.kind);
+            decl_items.push((
+                key,
+                DeclRec {
+                    has_ir: false,
+                    pkg: None,
+                    export: Some(export),
+                    params: Vec::new(),
+                    orig_borrow: 0,
+                    ret: Ty::Object,
+                    extern_kind,
+                    fn_excl: FnExcl::MayTest,
+                    closed_pap: None,
+                },
+            ));
+        }
+        for (fname, cext) in world.c_externs.drain() {
+            let key = exe_name_key(&fname);
+            decl_items.push((
+                key,
+                DeclRec {
+                    has_ir: false,
+                    pkg: None,
+                    export: None,
+                    params: Vec::new(),
+                    orig_borrow: 0,
+                    ret: Ty::Object,
+                    extern_kind: Some(cext.kind),
+                    fn_excl: FnExcl::MayTest,
+                    closed_pap: None,
+                },
+            ));
+        }
+        drop(world);
+
         decl_items.sort_unstable_by_key(|r| r.0);
         for w in decl_items.windows(2) {
             if w[0].0 == w[1].0 {

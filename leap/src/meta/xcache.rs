@@ -714,7 +714,7 @@ impl Meta {
         if e.overlay_red_hash != self.overlay_red_hash {
             if e.overlay_red_hash != 0
                 || !self.overlay_red_changes.iter().all(|&(name, _)| {
-                    self.env.index_of(name).is_none_or(|idx| idx >= e.consts as usize)
+                    self.env.unseen_index_of(name).is_none_or(|idx| idx >= e.consts as usize)
                         && self.env.copies(name).is_none_or(|cs| cs.iter().all(|&c| c >= e.consts))
                 })
             {
@@ -729,9 +729,9 @@ impl Meta {
             (None, false) => true,
             (None, true) => self.branch_view.iter().all(|(&n, &ov)| {
                 !f.contains(n) || match ov {
-                    None => self.env.index_of(n).is_none_or(|i| i >= e.consts as usize)
+                    None => self.env.unseen_index_of(n).is_none_or(|i| i >= e.consts as usize)
                         && self.env.copies(n).is_none_or(|cs| cs.iter().all(|&c| c >= e.consts)),
-                    Some(old) => old < e.consts && self.env.index_of(n).is_some_and(|i| i >= e.consts as usize),
+                    Some(old) => old < e.consts && self.env.unseen_index_of(n).is_some_and(|i| i >= e.consts as usize),
                 }
             }),
             (Some(ebv), true) if std::sync::Arc::ptr_eq(ebv, &self.branch_view) || ebv == &self.branch_view => true,

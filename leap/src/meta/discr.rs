@@ -5,6 +5,7 @@ use super::{Ex, MKind, Meta, R, Transparency as T};
 use crate::expr::{E, Expr};
 use crate::name::{Name, Names};
 use crate::shared::Shared;
+use num_bigint::BigUint;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
@@ -2149,28 +2150,41 @@ impl Meta {
     }
 
     /// The key of a numeral: a literal, `Nat.zero`, `Nat.succ` of a numeral, or `OfNat.ofNat _ n _`.
-    fn numeral_key(&mut self, e: Expr) -> Option<Key> {
-        match self.st.get(e) {
-            E::Nat(k) => Some(Key::Lit(k)),
-            E::BigNat(i) => Some(self.big_lit_key(i)),
-            _ => {
-                let (f, args) = self.st.app_args(e);
-                let c = self.st.const_name(f)?;
-                if c == self.k.nat_succ && args.len() == 1 {
-                    return match self.numeral_key(args[0])? {
-                        Key::Lit(k) => k.checked_add(1).map(Key::Lit),
-                        _ => None,
-                    };
+    fn numeral_key(&mut self, mut e: Expr) -> Option<Key> {
+        let mut succs = 0u64;
+        let small = loop {
+            match self.st.get(e) {
+                E::Nat(k) => break k,
+                E::BigNat(i) if succs == 0 => return Some(self.big_lit_key(i)),
+                E::BigNat(i) => {
+                    let n = &self.st.ex.bignats[i as usize] + succs;
+                    return Some(self.big_nat_key(n));
                 }
-                if c == self.k.of_nat && args.len() == 3 {
-                    return self.numeral_key(args[1]);
-                }
-                if c == self.k.nat_zero && args.is_empty() {
-                    return Some(Key::Lit(0));
-                }
-                None
+                _ => {}
             }
-        }
+            let (f, args) = self.st.app_args(e);
+            let c = self.st.const_name(f)?;
+            if c == self.k.nat_succ && args.len() == 1 {
+                succs += 1;
+                e = args[0];
+            } else if c == self.k.of_nat && args.len() == 3 {
+                e = args[1];
+            } else if c == self.k.nat_zero && args.is_empty() {
+                break 0;
+            } else {
+                return None;
+            }
+        };
+        Some(match small.checked_add(succs) {
+            Some(n) => Key::Lit(n),
+            None => self.big_nat_key(BigUint::from(small) + succs),
+        })
+    }
+
+    /// The key of a natural number beyond `u64`.
+    fn big_nat_key(&mut self, n: BigUint) -> Key {
+        let i = self.st.ex.bignats.intern(n);
+        self.big_lit_key(i)
     }
 
     /// The key of a big literal: its index in the literal table, which a literal no key named before joins, so that

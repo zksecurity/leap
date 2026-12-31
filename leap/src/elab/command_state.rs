@@ -344,6 +344,17 @@ impl Realizations {
         self.tasks.get(n).cloned()
     }
 
+    pub(super) fn set_snapshot(&mut self, n: Name, task: Option<lean_rt::obj::Obj>) {
+        if !self.entries.contains_key(&n) {
+            return;
+        }
+        if let Some(task) = task {
+            self.tasks.insert(n, task);
+        } else {
+            self.tasks.remove(&n);
+        }
+    }
+
     pub(super) fn remove(&mut self, n: &Name) {
         self.entries.remove(n);
         self.tasks.remove(n);

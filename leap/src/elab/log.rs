@@ -42,6 +42,9 @@ pub(crate) struct Message {
     pub flags: MessageFlags,
     /// The text: a Lean message's is formatted when the message is first read (`Elab::render_message_texts`).
     pub text: std::cell::OnceCell<String>,
+    /// The message as the editor's info view has it (`Lean.Widget.InteractiveDiagnostic`), which its text is then made of
+    /// (`Elab::message_form`).
+    pub interactive: std::cell::OnceCell<lean_rt::obj::Obj>,
     pub lean: Option<LeanMessage>,
     /// Whether Lean's log has it among its reported messages (`MessageLog.reported`): another log reported it already
     /// (a snapshot task's, which `markAllReported` gave the messages before it), so the module does not report it again.
@@ -354,6 +357,14 @@ impl MessageLog {
         let log = Rc::make_mut(self.entries.get_or_insert_with(Default::default));
         log.errors += usize::from(message.severity == Severity::Error);
         log.items.push_back(message);
+    }
+
+    /// Back to the messages of `saved` (`Core.resetMessageLog`). Only the messages go: what was logged since as a snapshot
+    /// task, or recorded of a refusal by the kernel, stays.
+    pub(super) fn reset_messages(&mut self, saved: MessageLog) {
+        self.entries = saved.entries;
+        self.lean = saved.lean;
+        self.reported_errors = saved.reported_errors;
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Rc<Message>> { self.entries.iter().flat_map(|log| &log.items) }
@@ -688,6 +699,7 @@ impl<C: Core> Elab<C> {
             silent: false,
             flags: Default::default(),
             text: text.into(),
+            interactive: Default::default(),
             lean: None,
             reported: false,
         }
@@ -1072,7 +1084,7 @@ impl<C: Core> Elab<C> {
     /// Omit every constant of a kernel-rejected outermost `realizeConst` group from the kernel environment
     /// and module constants list (matching Lean 4.37's `Environment.realizeConst`, which leaves `env.checked`
     /// at the pre-realization kernel environment without adding axioms).
-    fn omit_realized_kernel_group(&mut self, group: &[crate::name::Name], consts: &mut Vec<crate::env::Const>) {
+    pub(crate) fn omit_realized_kernel_group(&mut self, group: &[crate::name::Name], consts: &mut Vec<crate::env::Const>) {
         let _ = self.m.retract_declarations(group);
         for &c in group {
             if self.m.env_get(c).is_some() {

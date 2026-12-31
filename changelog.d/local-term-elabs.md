@@ -1,0 +1,1 @@
+- A `local` term elaborator for syntax of Lean's own, as `local elab_rules` or `@[local term_elab …]` declare it, is no longer ignored, and neither is a macro for parentheses or for a type ascription. The terms kept Lean's meaning before, without a message ([#1472](https://github.com/zksecurity/leap/issues/1472)).

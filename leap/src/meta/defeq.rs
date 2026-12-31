@@ -2109,11 +2109,11 @@ impl Meta {
     }
     /// Lean's `mkOffset`: `e + k` as `HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat) e k`, `k`
     /// itself when `e` evaluates to zero.
-    pub(crate) fn mk_offset(&mut self, e: Expr, k: u64) -> Expr {
-        if k == 0 {
+    pub(crate) fn mk_offset(&mut self, e: Expr, k: BigUint) -> Expr {
+        if k == BigUint::ZERO {
             return e;
         }
-        let lit = self.mk_nat_lit(BigUint::from(k));
+        let lit = self.mk_nat_lit(k);
         if self.eval_nat(e).is_some_and(|v| v == BigUint::default()) {
             return lit;
         }
@@ -2159,7 +2159,7 @@ impl Meta {
                     if !is_nat(self, s)? {
                         return Ok(LB::Undef);
                     }
-                    if v >= BigUint::from(k1) {
+                    if v >= k1 {
                         let lit = self.mk_nat_lit(v - k1);
                         Ok(lb(self.defeq(s1, lit)?))
                     } else {
@@ -2173,7 +2173,7 @@ impl Meta {
                     if !is_nat(self, t)? {
                         return Ok(LB::Undef);
                     }
-                    if v >= BigUint::from(k2) {
+                    if v >= k2 {
                         let lit = self.mk_nat_lit(v - k2);
                         Ok(lb(self.defeq(lit, t1)?))
                     } else {

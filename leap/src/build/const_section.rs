@@ -864,6 +864,8 @@ pub(crate) struct ConstSectionLayout {
 }
 
 impl ConstSectionLayout {
+    pub(crate) fn const_count(&self) -> usize { self.num_consts }
+
     /// Where in a Constants section of `len` bytes, of which `bytes` is a prefix holding its tables, its theorem-proof
     /// nodes begin, which end it.
     pub(crate) fn proof_nodes_at(bytes: &[u8], len: usize) -> Result<usize, String> {
@@ -1543,10 +1545,7 @@ impl<'a> ConstSection<'a> {
 
     pub(crate) fn decode_bignat(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> u32 {
         if let Some(&i) = memo.bignats.get(&id) { return i; }
-        let off = self.u32_at(self.pool_base(0), id as usize) as usize;
-        let mut c = Cursor(self.bytes, self.pool_base(1) + off);
-        let len = c.u32() as usize;
-        let n = BigUint::from_bytes_le(c.take(len));
+        let n = BigUint::from_bytes_le(self.bignat(id));
         let i = sink.intern_bignat(n);
         memo.bignats.insert(id, i);
         i
@@ -1554,10 +1553,7 @@ impl<'a> ConstSection<'a> {
 
     pub(crate) fn decode_str_lit(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> u32 {
         if let Some(&i) = memo.strs.get(&id) { return i; }
-        let off = self.u32_at(self.pool_base(2), id as usize) as usize;
-        let mut c = Cursor(self.bytes, self.pool_base(3) + off);
-        let len = c.u32() as usize;
-        let s: Box<str> = std::str::from_utf8(c.take(len)).expect("UTF-8 literal").into();
+        let s: Box<str> = std::str::from_utf8(self.str_lit(id)).expect("UTF-8 literal").into();
         let i = sink.intern_str(s);
         memo.strs.insert(id, i);
         i
@@ -1631,8 +1627,10 @@ impl<'a> ConstSection<'a> {
     pub(crate) fn decode_expr(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Expr {
         // Postorder traversal of the section DAG. A visit supplies one result, either
         // from the memo or from interning the node after all its children. Carry those
-        // results to the parent so finishing it needs no further memo lookups.
+        // results to the parent so finishing it needs no further memo lookups. A node is
+        // unpacked once: those whose children are under way wait in `open`, the last on top.
         let mut stack = smallvec::SmallVec::<[(u32, bool); 16]>::new();
+        let mut open = smallvec::SmallVec::<[Node; 16]>::new();
         let mut values = smallvec::SmallVec::<[Expr; 8]>::new();
         stack.push((id, false));
         while let Some((x, ready)) = stack.pop() {
@@ -1640,16 +1638,19 @@ impl<'a> ConstSection<'a> {
                 values.push(e);
                 continue;
             }
-            let node = self.expr_node(x).view();
+            let read = if ready { open.pop().expect("a node whose children are done") } else { self.expr_node(x) };
+            let node = read.view();
             if !ready {
                 match node {
                     E::App(f, a) | E::Lam(_, _, f, a) | E::Pi(_, _, f, a) => {
+                        open.push(read);
                         stack.push((x, true));
                         stack.push((a.0, false));
                         stack.push((f.0, false));
                         continue;
                     }
                     E::Let(_, t, v, b, _) => {
+                        open.push(read);
                         stack.push((x, true));
                         stack.push((b.0, false));
                         stack.push((v.0, false));
@@ -1657,6 +1658,7 @@ impl<'a> ConstSection<'a> {
                         continue;
                     }
                     E::Proj(_, _, y) | E::MData(_, y) => {
+                        open.push(read);
                         stack.push((x, true));
                         stack.push((y.0, false));
                         continue;
@@ -1756,6 +1758,129 @@ impl<'a> ConstSection<'a> {
     pub(crate) fn is_non_partial_def(&self, idx: usize) -> bool {
         let flags = self.record_head(idx).flags;
         (flags & 0xff) == 1 && (flags & (1 << 9)) == 0
+    }
+
+    pub(crate) fn layout(&self) -> ConstSectionLayout { self.layout }
+
+    /// Level node `id`, its operands and name as nodes of the section.
+    pub(crate) fn level_view(&self, id: u32) -> LNode {
+        if id == 0 { return LNode::Zero; }
+        let LocalLevel { tag, a, b } = self.level_node(id);
+        match tag {
+            1 => LNode::Succ(Level(a)),
+            2 => LNode::Max(Level(a), Level(b)),
+            3 => LNode::IMax(Level(a), Level(b)),
+            4 => LNode::Param(Name(a)),
+            t => panic!("unknown local level tag {t}"),
+        }
+    }
+
+    /// The level nodes of the list `id`.
+    pub(crate) fn level_list(&self, id: u32) -> impl ExactSizeIterator<Item = u32> + use<'a> {
+        let section = *self;
+        let (start, len) = if id == 0 { (0, 0) } else {
+            let entry = self.off_level_lists + id as usize * 8;
+            (self.u32_at(entry, 0) as usize, self.u32_at(entry, 1) as usize)
+        };
+        (start..start + len).map(move |i| section.u32_at(section.off_level_list_data, i))
+    }
+
+    /// The bytes of the big number `id`, from the lowest.
+    pub(crate) fn bignat(&self, id: u32) -> &'a [u8] { self.pooled(0, id) }
+
+    /// The bytes of the string literal `id`.
+    pub(crate) fn str_lit(&self, id: u32) -> &'a [u8] { self.pooled(2, id) }
+
+    /// Entry `id` of the pool whose offsets are at `slot` and whose bytes follow them.
+    fn pooled(&self, slot: usize, id: u32) -> &'a [u8] {
+        let offset = self.u32_at(self.pool_base(slot), id as usize) as usize;
+        let mut c = Cursor(self.bytes, self.pool_base(slot + 1) + offset);
+        let len = c.u32() as usize;
+        c.take(len)
+    }
+
+    /// The node of theorem `idx`'s proof.
+    pub(crate) fn proof(&self, idx: usize) -> Option<u32> {
+        let RecordHead { flags, rest: mut c, .. } = self.record_head(idx);
+        (flags & 0xff == 2).then(|| c.u32())
+    }
+
+    /// The nodes of constant `idx`'s terms, but for a theorem's proof, a rule's constructor by its name's node.
+    pub(crate) fn terms(&self, idx: usize) -> crate::kernel::recorded::Terms<u32> {
+        let RecordHead { ty, flags, rest: mut c, .. } = self.record_head(idx);
+        let mut terms = crate::kernel::recorded::Terms { ty, value: None, rules: Vec::new() };
+        match flags & 0xff {
+            1 | 3 => terms.value = Some(c.u32()),
+            7 => {
+                c.take(4 * 4);
+                c.u32s();
+                terms.rules = (0..c.u32()).map(|_| {
+                    let constructor = c.u32();
+                    c.u32();
+                    (constructor, c.u32())
+                }).collect();
+            }
+            _ => {}
+        }
+        terms
+    }
+
+    /// Name node `id`'s prefix, a node before it, and its last component. Node 0 is the anonymous name.
+    pub(crate) fn name_part(&self, id: u32) -> (u32, crate::kernel::recorded::Part<'a>) {
+        let node = self.name_node(id);
+        (node.pre, if node.num == 0 { crate::kernel::recorded::Part::Str(self.sym_str(node.val as u32)) } else { crate::kernel::recorded::Part::Num(node.val) })
+    }
+
+    /// The name and the number of universe parameters in constant `idx`'s record, which its entry in the index repeats.
+    pub(crate) fn record_name_and_lparams(&self, idx: usize) -> (u32, u32) {
+        let mut head = self.record_head(idx);
+        (head.name, head.lparams.u32())
+    }
+
+    /// Where constant `idx`'s flags word is in the section.
+    pub(crate) fn flags_at(&self, idx: usize) -> usize {
+        self.record_head(idx).rest.1 - 4
+    }
+
+    /// What the section records of constant `idx` but its terms and its block, its names' nodes as `name` numbers them.
+    pub(crate) fn recorded(&self, idx: usize, mut name: impl FnMut(u32, crate::kernel::recorded::Role) -> u32) -> crate::kernel::recorded::Recorded {
+        use crate::kernel::recorded::{Kind, Recorded, Role::{Declaration, Parameter}};
+        let RecordHead { mut lparams, flags, rest: mut c, .. } = self.record_head(idx);
+        let lparams = lparams.u32s().into_iter().map(|id| name(id, Parameter)).collect();
+        let kind = match flags & 0xff {
+            0 => Kind::Axiom,
+            1 => {
+                c.u32();
+                let hints = match (flags >> 10) & 3 {
+                    0 => Hints::Opaque,
+                    1 => Hints::Abbrev,
+                    _ => Hints::Regular(c.u32()),
+                };
+                Kind::Definition { partial: flags & (1 << 9) != 0, hints }
+            }
+            2 => Kind::Theorem,
+            3 => Kind::Opaque,
+            4 => Kind::Quotient(((flags >> 16) & 0xff) as u8),
+            5 => {
+                let (params, indices, nested) = (c.u32(), c.u32(), c.u32());
+                let all = c.u32s().into_iter().map(|id| name(id, Declaration)).collect();
+                let constructors = c.u32s().into_iter().map(|id| name(id, Declaration)).collect();
+                Kind::Inductive { params, indices, nested, recursive: flags & (1 << 9) != 0, reflexive: flags & (1 << 10) != 0, all, constructors }
+            }
+            6 => Kind::Constructor { induct: name(c.u32(), Declaration), index: c.u32(), params: c.u32(), fields: c.u32() },
+            7 => {
+                let (params, indices, motives, minors) = (c.u32(), c.u32(), c.u32(), c.u32());
+                c.u32s();
+                let rules = (0..c.u32()).map(|_| {
+                    let rule = (name(c.u32(), Declaration), c.u32());
+                    c.u32();
+                    rule
+                }).collect();
+                Kind::Recursor { params, indices, motives, minors, k: flags & (1 << 9) != 0, rules }
+            }
+            t => panic!("unknown constant kind tag {t}"),
+        };
+        Recorded { lparams, unsafe_: flags & (1 << 8) != 0, kind }
     }
 
     /// Decode name node `id` into a [`crate::kernel::worker::WireName`] without interning into `Names`.
