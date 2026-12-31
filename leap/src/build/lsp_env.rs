@@ -153,6 +153,8 @@ struct CommandSnapshot {
     raw_end: usize,
     /// Byte offset where the command's last token ended (`stx.tail_pos()`), or `raw_end` for post-header.
     token_end: usize,
+    /// How the command was parsed; none for the header, which every edit parses again.
+    parsed: Option<crate::parse::module::Parsed>,
     elab: CommandElabSnapshot,
     linters: FrontendLinterCheckpoint,
     kernel: Option<crate::kernel::worker::KernelCommandCheckpoint>,
@@ -1515,6 +1517,7 @@ impl LspSession {
         let snap0 = CommandSnapshot {
             terminal: false,
             raw_end: header_end,
+            parsed: None,
             token_end: header_end,
             elab: cx.e.save_command_snapshot(),
             linters: lean_meta::save_frontend_linters(&mut cx.e),
@@ -1655,6 +1658,42 @@ impl LspSession {
         Ok((keep, resubmitted))
     }
 
+    /// The commands that an edit whose first change is at `diff_pos` leaves as they are: up to the first number, those whose
+    /// own text, trailing whitespace included, ends before it. Up to the second, also what the parser read behind them does.
+    /// What a parser function in Lean read isn't known: as stock's server, take it to be no more than the next two commands.
+    fn commands_before(&self, diff_pos: usize) -> (usize, usize) {
+        // Nothing goes on after a command that ends the file.
+        let own = self.snapshots[1..].iter().take_while(|s| !s.terminal && s.kernel_checked && s.raw_end < diff_pos && s.token_end < diff_pos);
+        let own: Vec<_> = own.enumerate().map(|(i, s)| s.parsed.as_ref().is_some_and(|p| {
+            p.looked_to <= diff_pos && (!p.opaque || self.snapshots.get(i + 3).is_some_and(|after| after.raw_end < diff_pos))
+        })).collect();
+        (own.len(), own.iter().take_while(|&&sure| sure).count())
+    }
+
+    /// The first command after `sure`, up to `keep`, that the edited text has otherwise: a word after a command can go on
+    /// with it (`dsimp o`, completed to `dsimp only`). The session is at `keep`, where a command that changed the parser
+    /// since can't be parsed again, so that it counts as changed.
+    fn first_parsed_anew(&mut self, sure: usize, keep: usize) -> Option<usize> {
+        let mut anew = None;
+        for i in sure + 1..=keep {
+            let (before, end, snap) = (&self.snapshots[i - 1], &self.snapshots[keep], &self.snapshots[i]);
+            let parsed = snap.parsed.expect("a command's parse");
+            let same_parser = before.parser_entries_len == end.parser_entries_len
+                && before.registered_parser_decls_len == end.registered_parser_decls_len && before.fe_saved.same(&end.fe_saved);
+            let mut src = Src::new(&mut self.cx.e, None);
+            let again = if same_parser { self.fe.parses_again(&mut self.cx.ps, &mut src, before.file_mark, snap.file_mark, &parsed) } else { None };
+            let Some(again) = again else {
+                anew = Some(i);
+                break;
+            };
+            self.snapshots[i].parsed = Some(again);
+        }
+        self.fe.file.rewind(self.snapshots[keep].file_mark);
+        self.fe.file.errors.clear();
+        self.fe.file.unsupported.clear();
+        anew
+    }
+
     /// End a pass that a newer edit has cancelled, at the snapshot `keep`: nothing the pass did after it is left.
     fn cancelled(
         &mut self, keep: usize, new_text: &str,
@@ -1762,20 +1801,11 @@ impl LspSession {
                 snap.cached_semantic_tokens = None;
                 0
             } else {
-                // Keep all commands whose trailing whitespace ended strictly before `diff_pos`
-                // (so appending comments/whitespace right at `raw_end` reparses that command's
-                // trailing trivia cleanly instead of seeing raw comment text at `has_leading`).
-                let mut keep = 0usize;
-                for i in 1..self.snapshots.len() {
-                    let s = &self.snapshots[i];
-                    // Nothing goes on after a command that ends the file.
-                    if !s.terminal && s.kernel_checked && s.raw_end < diff_pos && s.token_end < diff_pos {
-                        keep = i;
-                    } else {
-                        break;
-                    }
-                }
-                match self.rollback_to(keep, new_text, false) {
+                let (keep, sure) = self.commands_before(diff_pos);
+                match self.rollback_to(keep, new_text, false).and_then(|(keep, n)| match self.first_parsed_anew(sure, keep) {
+                    None => Ok((keep, n)),
+                    Some(anew) => self.rollback_to(anew - 1, new_text, false).map(|(keep, more)| (keep, n + more)),
+                }) {
                     Ok((actual_keep, n)) => {
                         kernel_resubmitted = n;
                         actual_keep
@@ -2276,6 +2306,7 @@ impl LspSession {
                 self.fe.next_command(&mut self.cx.ps, &mut src)
             };
             let cmd_raw_end = self.fe.file.pos as usize;
+            let cmd_parsed = self.fe.file.parsed(&stx);
             let cmd_token_end = stx
                 .tail_info()
                 .and_then(crate::parse::stx::Info::end)
@@ -2710,6 +2741,7 @@ impl LspSession {
             let snap = CommandSnapshot {
                 terminal,
                 raw_end: cmd_raw_end,
+                parsed: Some(cmd_parsed),
                 token_end: cmd_token_end,
                 elab: self.cx.e.save_command_snapshot(),
                 linters: lean_meta::save_frontend_linters(&mut self.cx.e),
@@ -2997,15 +3029,8 @@ impl LspSession {
         if diff_pos <= self.header_end {
             return Ok(lean_meta::encode_semantic_tokens_envelope(&[], Some(false)));
         }
-        let mut keep = 0usize;
-        for i in 1..self.snapshots.len() {
-            let s = &self.snapshots[i];
-            if s.kernel_checked && s.raw_end < diff_pos && s.token_end < diff_pos {
-                keep = i;
-            } else {
-                break;
-            }
-        }
+        // Of the later ones, the edited text may have other commands.
+        let (_, keep) = self.commands_before(diff_pos);
         let data = self.collect_semantic_tokens_up_to(pre_edit_file_map, keep + 1, 0, None)?;
         Ok(lean_meta::encode_semantic_tokens_envelope(&data, Some(false)))
     }
@@ -3863,6 +3888,78 @@ mod tests {
         }
         assert!(cancelled > ROUNDS / 2, "only {cancelled} passes were cancelled");
         println!("{MARKER}{}", serde_json::to_string(&wrong).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Text typed one character after the other, and deleted again, has the messages of the same text elaborated from the
+    /// start after each of them. What is typed goes on with the command above it, ends it, or begins one of its own, and
+    /// which of these can change with every character (`dsimp o`, `dsimp only`).
+    #[test]
+    fn typed_text_has_the_messages_of_a_fresh_elaboration() {
+        const CHILD: &str = "LEAP_TEST_TYPED_TEXT_CHILD";
+        const MARKER: &str = "TYPED_TEXT_MESSAGES=";
+        type Messages = Vec<(String, Diags)>;
+        let Ok(mode) = std::env::var(CHILD) else {
+            let Some(run_child) = session_child("typed_text_has_the_messages_of_a_fresh_elaboration", CHILD, MARKER) else { return };
+            let [typed, fresh] = std::thread::scope(|scope| {
+                ["typed", "fresh"].map(|mode| scope.spawn(|| serde_json::from_str::<Messages>(&run_child(mode)).unwrap())).map(|t| t.join().unwrap())
+            });
+            assert_eq!(typed.len(), fresh.len());
+            for (typed, fresh) in typed.iter().zip(&fresh) { assert_eq!(typed, fresh, "typed, and elaborated from the start"); }
+            return;
+        };
+        let proof = "theorem below (a b : Nat) (h : (fun x => x + 0) a = b) : a = b ∧ True := by\n  have k := h\n";
+        // A command whose parser, written in Lean, fails when a `!` comes anywhere after it.
+        let reads_ahead = "open Lean Parser Elab Command\n\
+            def quiet : Parser := { fn := fun c s => if (c.extract s.pos c.endPos).contains '!' then s.mkError \"quiet\" else s }\n\
+            @[combinator_formatter quiet] def quiet.formatter : PrettyPrinter.Formatter := pure ()\n\
+            @[combinator_parenthesizer quiet] def quiet.parenthesizer : PrettyPrinter.Parenthesizer := pure ()\n\
+            @[command_parser] def ahead := leading_parser \"#ahead\" >> quiet\n\
+            @[command_elab ahead] def elabAhead : CommandElab := fun _ => logInfo \"quiet\"\n\
+            #ahead\n";
+        // The text above, the typed text and the text below.
+        let documents = [
+            (proof, "  dsimp only at h", "\n  exact ⟨h, trivial⟩\n"),
+            (proof, "  simp only [Nat.add_zero] at h ⊢", "\n  exact ⟨h, trivial⟩\n"),
+            (proof, "  obtain rfl | hn := Nat.eq_zero_or_pos a <;> simp_all", "\n\nexample : 1 = 1 := rfl\n"),
+            (proof, "  refine ⟨?_, trivial⟩; exact h", ""),
+            (proof, "  constructor\n  · exact h\n  · trivial", "\n\ntheorem last : True := trivial\n"),
+            (proof, "  exact ⟨by rw [← h], trivial⟩ -- done", "\n\ndef last := 1\n"),
+            ("structure S where\n  x : Nat\n", "  y : Nat := x\n  deriving Repr", "\n\n#check S.y\n"),
+            ("inductive T where\n  | a\n", "  | b (n : Nat) : T", "\n\n#check T.b\n"),
+            ("def f : Nat → Nat\n  | 0 => 0\n", "  | n + 1 => f n\ntermination_by n => n", "\n\n#eval f 3\n"),
+            ("def g (n : Nat) : Nat := go n\n", "where go (n : Nat) : Nat := n + 1", "\n\n#eval g 3\n"),
+            ("def v := 1\n\n", "@[simp] theorem v_eq : v = 1 := rfl", ""),
+            ("structure P where\n  x : Nat\n\n", "/-- A note. -/ @[simp] ", "theorem v_eq : 1 = 1 := rfl\n"),
+            ("def w := 1\n", "open Nat in\nset_option maxRecDepth 100 in", "\ntheorem w_eq : w = 1 := rfl\n"),
+            ("#check Nat.succ 1", " /- open -/", "\n"),
+            ("axiom a : List Nat", " /- open -/", "\n\n#check a\n"),
+            ("def s := \"a\"", " ++ \"b\" ++ s!\"{1}\"", "\n\n#eval s\n"),
+            (reads_ahead, "def x := 1\n-- !", "\n"),
+            ("notation \"⟪\" a \"⟫\" => a + 1\n", "example : ⟪1⟫ = 2 := rfl", "\n"),
+        ];
+        let dir = std::env::temp_dir().join(format!("leap-typed-text-{}", std::process::id()));
+        // A change in the header takes every command back.
+        let text = |header: usize, (above, typed, below): (&str, &str, &str)| format!("import Lean -- {header}\ntheorem first : 1 + 1 = 2 := by\n  decide\n\n{above}{typed}{below}");
+        let header = |version: usize| if mode == "fresh" { version } else { 0 };
+        let mut session = open_session(&dir, &text(header(1), (documents[0].0, "", documents[0].2)));
+        let mut messages = Messages::new();
+        for document in documents {
+            let ends: Vec<usize> = document.1.char_indices().map(|(i, _)| i).chain([document.1.len()]).collect();
+            for &end in ends.iter().chain(ends.iter().rev()) {
+                let version = messages.len() + 1;
+                let typed = &document.1[..end];
+                let text = text(header(version), (document.0, typed, document.2));
+                let mut diags = Diags::new();
+                let outcome = session.elaborate(
+                    &super::FileMap::new(&text), version as i64, version == 1, &|| false, |ev| collect_diags(ev, &mut diags),
+                    |_, _, _| {}, |_| None, |_, _| {},
+                );
+                assert!(matches!(outcome, super::ElaborateOutcome::Done { .. }), "{outcome:?}");
+                messages.push((typed.to_owned(), diags));
+            }
+        }
+        println!("{MARKER}{}", serde_json::to_string(&messages).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

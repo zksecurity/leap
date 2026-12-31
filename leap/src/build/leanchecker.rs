@@ -1754,7 +1754,7 @@ fn check_export(args: &[String], silent: bool) -> Result<i32, String> {
         .map(|(_, c)| c.clone())
         .collect();
 
-    let mut input = Input::new(kernel_threads());
+    let mut input = Input::new(kernel_threads(), false);
     let mut to = ToKernel::new();
     if let Err(e) = replay_consts(&mut st, &mut input, &mut to, &replay_list, false) {
         println_unless_silent(&format!("Lean default kernel rejects the solution: {e}"), silent);
@@ -1948,7 +1948,7 @@ fn check_export_reader_for_lake_check<R: BufRead>(
         .map(|(_, c)| c.clone())
         .collect();
 
-    let mut input = Input::new(kernel_threads());
+    let mut input = Input::new(kernel_threads(), false);
     let mut to = ToKernel::new();
     if let Err(e) = replay_consts(&mut st, &mut input, &mut to, &replay_list, false) {
         return Ok(ExportAxiomCheckResult {
@@ -2057,7 +2057,7 @@ mod tests {
         let mut st = Store::empty();
         let cs = parse_export_reader(&mut st, good.as_bytes()).unwrap();
         let list: Vec<Const> = cs.into_values().collect();
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new(NonZeroUsize::MIN, false);
         let mut to = ToKernel::new();
         replay_consts(&mut st, &mut input, &mut to, &list, true).expect("good proof");
 
@@ -2073,7 +2073,7 @@ mod tests {
         let mut st2 = Store::empty();
         let cs2 = parse_export_reader(&mut st2, bad.as_bytes()).unwrap();
         let list2: Vec<Const> = cs2.into_values().collect();
-        let mut input2 = Input::new(NonZeroUsize::MIN);
+        let mut input2 = Input::new(NonZeroUsize::MIN, false);
         let mut to2 = ToKernel::new();
         assert!(replay_consts(&mut st2, &mut input2, &mut to2, &list2, true).is_err());
     }
@@ -2129,7 +2129,7 @@ mod tests {
                 unsafe_: false,
             },
         ];
-        let mut inp = Input::new(NonZeroUsize::MIN);
+        let mut inp = Input::new(NonZeroUsize::MIN, false);
         let mut to = ToKernel::new();
         let err = replay_consts(&mut st3, &mut inp, &mut to, &consts, true).unwrap_err();
         assert!(err.contains("not listed in its own `all`"), "unexpected error: {err}");

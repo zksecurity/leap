@@ -1,0 +1,2 @@
+- `rename (_ < _) => h` no longer fails with "typeclass instance problem is stuck" at the end of the proof ([#1653](https://github.com/zksecurity/leap/issues/1653)).
+- `decide +kernel` reports the kernel's error, which `first` and `fail_if_success` catch, also when the elaborator reaches `maxRecDepth` while it looks for a better explanation. `constructor`, `contradiction` and `injection` report that limit as stock Lean does ([#1654](https://github.com/zksecurity/leap/issues/1654)).

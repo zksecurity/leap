@@ -1304,7 +1304,7 @@ impl Kernel {
     /// A kernel without declarations.
     pub fn empty(threads: std::num::NonZeroUsize) -> Kernel {
         configure_rules();
-        Self::from_input(Input::new(threads))
+        Self::from_input(Input::new(threads, false))
     }
     /// Declare the constants `cs` and check them, as one transaction (see [`ToKernel::constants`]).
     pub fn check(&mut self, st: &Store, cs: &[&Const]) -> Result<(), String> {
@@ -2310,7 +2310,7 @@ mod kernel_query_tests {
         let prop = st.prop();
         let term = st.cnst(c, &[]);
         st.ex.set_checkpoint();
-        let mut k = Input::new(NonZeroUsize::MIN);
+        let mut k = Input::new(NonZeroUsize::MIN, false);
         let mut to = ToKernel::new();
         let p = to.expr(&st, &mut k, prop);
         let cp = k.checkpoint().unwrap();
@@ -2343,7 +2343,7 @@ mod kernel_query_tests {
         st.ex.set_checkpoint();
         st.lv.checkpoint();
 
-        let mut k = Input::new(NonZeroUsize::MIN);
+        let mut k = Input::new(NonZeroUsize::MIN, false);
         k.name_native_module(0, "HiddenA").unwrap();
         k.name_native_module(1, "TargetB").unwrap();
         let mod_a = ArtifactModule { index: 0, name: "HiddenA", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
@@ -2401,7 +2401,7 @@ mod kernel_query_tests {
         st.ex.set_checkpoint();
         st.lv.checkpoint();
 
-        let mut k = Input::new(NonZeroUsize::MIN);
+        let mut k = Input::new(NonZeroUsize::MIN, false);
         k.name_native_module(0, "HiddenA").unwrap();
         k.name_native_module(1, "TargetB").unwrap();
         let mod_a = ArtifactModule { index: 0, name: "HiddenA", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
@@ -2596,7 +2596,7 @@ mod kernel_query_tests {
             // Do not call `configure_rules()` on this worker thread: it must see the parent's configuration.
             let mut st = Store::empty();
             let prop = st.prop();
-            let mut k = Kernel::from_input(Input::new(NonZeroUsize::MIN));
+            let mut k = Kernel::from_input(Input::new(NonZeroUsize::MIN, false));
             let ans = k.query(&mut st, &[], &[], &[prop], 0, Op::Check).unwrap();
             assert!(matches!(ans, Answer::Checked));
             let mut m = Meta::new(Store::empty(), crate::env::Env::new(Vec::new()), Default::default());

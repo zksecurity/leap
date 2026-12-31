@@ -91,6 +91,31 @@ impl Stx {
             _ => false,
         }
     }
+    /// A hash of the tree with its source information.
+    pub fn fingerprint(&self) -> u64 {
+        fn add(stx: &Stx, h: &mut rustc_hash::FxHasher) {
+            use std::hash::Hash;
+            std::mem::discriminant(stx).hash(h);
+            match stx {
+                Stx::Missing => {}
+                Stx::Atom(i, v) => (i, v).hash(h),
+                Stx::Ident(i, raw, n, pre) => {
+                    (i, n, pre).hash(h);
+                    match raw {
+                        IdentRaw::Span(a, b) => (a, b).hash(h),
+                        IdentRaw::Text(t) => t.hash(h),
+                    }
+                }
+                Stx::Node(i, k, args) => {
+                    (i, k, args.len()).hash(h);
+                    args.iter().for_each(|a| add(a, h));
+                }
+            }
+        }
+        let mut h = Default::default();
+        add(self, &mut h);
+        std::hash::Hasher::finish(&h)
+    }
     pub fn args(&self) -> &[Stx] {
         match self {
             Stx::Node(_, _, a) => a,

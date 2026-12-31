@@ -83,7 +83,8 @@ impl<C: Core> Elab<C> {
         let Some(h) = stx.arg(3).ident_name() else { return err("rename: identifier expected") };
         let lctx = self.m.lctx();
         let fvars = self.m.ctx_fvars(lctx);
-        let saved = self.m.save();
+        // `withoutModifyingState`: the pattern's instances that wait for a type go with it.
+        let saved = self.save_elab();
         let saved_level_depth = self.m.enter_depth();
         // `withoutRecover`: an elaboration error is the tactic's, not a `sorry` whose type no hypothesis has.
         let found = (|| {
@@ -108,7 +109,7 @@ impl<C: Core> Elab<C> {
             self.throw_msg(crate::md!["Failed to find a hypothesis with type", crate::meta::msg_data::MsgData::Indent(t)])
         })();
         self.m.exit_depth(saved_level_depth);
-        self.m.restore(saved);
+        self.restore_elab(&saved);
         self.m.set_lctx(lctx);
         let x = found?;
         goals[0] = self.rename_hyps(g, &fvars, &[(x, h)])?;
@@ -1018,12 +1019,7 @@ impl<C: Core> Elab<C> {
         if !kernel {
             let t = if self.m.transparency() == T::All { T::All } else { T::Default };
             let r = self.m.with_transparency(t, |m| m.whnf(d))?;
-            if self.m.take_rec_depth_exceeded() {
-                return Err(crate::meta::Runtime::limit(
-                    crate::meta::RuntimeLimit::RecDepth,
-                    crate::meta::MAX_REC_DEPTH_MESSAGE,
-                ).raise());
-            }
+            self.check_limits()?;
             if r != tru {
                 // `doElab`'s lazily diagnosed failure.
                 let goal = self.m.st().mvar(g);
@@ -1113,7 +1109,7 @@ impl<C: Core> Elab<C> {
         // `tryCatchRuntimeEx … fun _ => return ex.toMessageData`: a diagnosis that fails, a runtime limit included,
         // gives the kernel's message; an interrupt goes on.
         let reduced = match self.m.with_transparency(t, |m| m.whnf(d)) {
-            Ok(r) => Some(r),
+            Ok(r) => (!self.m.take_rec_depth_exceeded()).then_some(r),
             Err(e) => {
                 e.catch_runtime()?;
                 None
@@ -1128,10 +1124,13 @@ impl<C: Core> Elab<C> {
             Some(report) => self.kernel_refusal_exception(report)?,
             None => ex,
         };
-        if reduced.is_none() || !kernel.is_error() {
+        if !kernel.is_error() {
             return Err(kernel);
         }
         let Ok(kernel) = kernel.into_error() else { unreachable!("an error") };
+        if reduced.is_none() {
+            return self.throw_msg(crate::md![MsgData::Captured(kernel.clone())]);
+        }
         let decidable = self.m.n("Decidable");
         self.throw_msg(crate::md![
             "Tactic `decide` failed. The elaborator is able to reduce the `", MsgData::ConstName(decidable),

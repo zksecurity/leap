@@ -5244,7 +5244,7 @@ fn publish_frozen(
     replayed_count: usize,
 ) -> Result<(), String> {
     let threads = std::num::NonZeroUsize::MIN;
-    let input = std::mem::replace(&mut kernel.input, leap_kernel::parse::Input::new(threads));
+    let input = std::mem::replace(&mut kernel.input, leap_kernel::parse::Input::new(threads, false));
     match leap_kernel::snapshot::freeze(input) {
         Ok(f) => {
             // Release previous `Arc<Frozen>` references before thawing so old and new frozen overlays do not overlap.
@@ -6048,7 +6048,7 @@ fn requests(
                 endpoint.imports_since_image_trim = 0;
                 endpoint.imports_since_collect = 0;
                 endpoint.image = None;
-                kernel.replace_input(leap_kernel::parse::Input::new_root(std::num::NonZeroUsize::MIN));
+                kernel.replace_input(leap_kernel::parse::Input::new_root(std::num::NonZeroUsize::MIN, false));
                 Ok(Vec::new())
             }
             Request::EnterRoot { index, name, imports, partial_axioms, expose_all, expose_private_of } => {
@@ -6965,7 +6965,7 @@ fn load_bootstrap_image_with(
     advice: memmap2::Advice,
 ) -> Result<(leap_kernel::parse::Input, std::sync::Arc<memmap2::Mmap>), String> {
     let map = map_image_with(path, advice)?;
-    let input = leap_kernel::snapshot::load_bootstrap_mapped(map.clone(), sections, crate::artifact::toolchain(), bootstrap_threads())
+    let input = leap_kernel::snapshot::load_bootstrap_mapped(map.clone(), sections, crate::artifact::toolchain(), bootstrap_threads(), false)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok((input, map))
 }
@@ -6981,7 +6981,7 @@ fn load_root_image(path: &std::path::Path, sections: &[(u32, crate::artifact::Ha
             m
         }
     };
-    let input = leap_kernel::snapshot::load_bootstrap_mapped_root(map.clone(), sections, crate::artifact::toolchain(), std::num::NonZeroUsize::MIN)
+    let input = leap_kernel::snapshot::load_bootstrap_mapped_root(map.clone(), sections, crate::artifact::toolchain(), std::num::NonZeroUsize::MIN, false)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok((input, map))
 }
@@ -7931,7 +7931,7 @@ mod tests {
     fn test_kernel() -> Kernel {
         super::super::configure_rules();
         Endpoint::local();
-        Kernel::from_input(leap_kernel::parse::Input::new(std::num::NonZeroUsize::MIN))
+        Kernel::from_input(leap_kernel::parse::Input::new(std::num::NonZeroUsize::MIN, false))
     }
 
     /// Wrap a `NativeModule` with no partial axioms as a `WireModule` for direct `Request` tests.
@@ -10081,15 +10081,15 @@ mod tests {
             vec![], vec![Num(u64::MAX)], vec![Num(u64::MAX), Str(String::new())],
         ];
         let hidden = HiddenNames::from(names.clone());
-        let mut reference = Input::new(std::num::NonZeroUsize::MIN);
+        let mut reference = Input::new(std::num::NonZeroUsize::MIN, false);
         let expected: Vec<_> = names.iter().map(|name| kernel_name(&mut reference, name)).collect();
-        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = Input::new(std::num::NonZeroUsize::MIN, false);
         assert_eq!(hidden.intern(&mut input, 7).unwrap(), expected);
         assert_eq!(input.name_count(), reference.name_count());
         for (name, n) in names.iter().zip(expected) {
             assert_eq!(kernel_name(&mut input, name), n);
         }
-        let mut fresh = Input::new(std::num::NonZeroUsize::MIN);
+        let mut fresh = Input::new(std::num::NonZeroUsize::MIN, false);
         let count = fresh.name_count();
         HiddenNames::default().register(&mut fresh, 7).unwrap();
         let encoded_empty = bincode::serialize(&Vec::<WireName>::new()).unwrap();

@@ -943,3 +943,26 @@ fn big_numbers_are_offsets() {
 fn big_numbers_are_literals() {
     check_project(&[("CompPoly", include_str!("../fixtures/big_nat_literals.lean"))]);
 }
+
+/// `rename` leaves nothing of its pattern behind, whose instances may still wait for a type, and `decide +kernel`'s error can be
+/// caught where the elaborator reaches `maxRecDepth`.
+#[test]
+fn rename_forgets_its_pattern() {
+    check_project(&[("CompPoly", include_str!("../fixtures/rename_patterns.lean"))]);
+}
+
+/// A tactic that fails where `whnf` reached `maxRecDepth` reports the limit, which `first` and `try … catch` let through and
+/// `tryCatchRuntimeEx` catches, and `decide +kernel` the kernel's error.
+#[test]
+fn tactics_report_the_recursion_limit() {
+    for (module, source, expected) in [
+        ("CompPoly", include_str!("../fixtures/errors_at_rec_depth.lean"), include_str!("../fixtures/errors_at_rec_depth.messages")),
+        ("Aeneas", include_str!("../fixtures/limits_in_lean_code.lean"), include_str!("../fixtures/limits_in_lean_code.messages")),
+    ] {
+        let project = fixture_failing(&[(module, source)]);
+        let out = project.0.join("out");
+        let stderr = run_build(&project, &out, module, &[]);
+        let messages = std::fs::read_to_string(out.join(format!("{module}.messages"))).unwrap_or_else(|e| panic!("{e}: {stderr}"));
+        assert_eq!(messages, expected, "{module}");
+    }
+}

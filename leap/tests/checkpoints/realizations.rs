@@ -1901,3 +1901,9 @@ run_meta do
 fn restored_states_forget_reused_realizations() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/reused_realizations_after_restore.lean"))]);
 }
+
+/// The equations of a `match` are proved where a sparse `casesOn` is applied to an offset such as `n + 1`, a constructor application.
+#[test]
+fn a_match_with_a_literal_and_an_offset_has_its_equations() {
+    check_project(&[("CompPoly", include_str!("../fixtures/match_literal_equations.lean"))]);
+}

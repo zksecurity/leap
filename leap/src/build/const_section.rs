@@ -1631,8 +1631,10 @@ impl<'a> ConstSection<'a> {
     pub(crate) fn decode_expr(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Expr {
         // Postorder traversal of the section DAG. A visit supplies one result, either
         // from the memo or from interning the node after all its children. Carry those
-        // results to the parent so finishing it needs no further memo lookups.
+        // results to the parent so finishing it needs no further memo lookups. A node is
+        // unpacked once: those whose children are under way wait in `open`, the last on top.
         let mut stack = smallvec::SmallVec::<[(u32, bool); 16]>::new();
+        let mut open = smallvec::SmallVec::<[Node; 16]>::new();
         let mut values = smallvec::SmallVec::<[Expr; 8]>::new();
         stack.push((id, false));
         while let Some((x, ready)) = stack.pop() {
@@ -1640,16 +1642,19 @@ impl<'a> ConstSection<'a> {
                 values.push(e);
                 continue;
             }
-            let node = self.expr_node(x).view();
+            let read = if ready { open.pop().expect("a node whose children are done") } else { self.expr_node(x) };
+            let node = read.view();
             if !ready {
                 match node {
                     E::App(f, a) | E::Lam(_, _, f, a) | E::Pi(_, _, f, a) => {
+                        open.push(read);
                         stack.push((x, true));
                         stack.push((a.0, false));
                         stack.push((f.0, false));
                         continue;
                     }
                     E::Let(_, t, v, b, _) => {
+                        open.push(read);
                         stack.push((x, true));
                         stack.push((b.0, false));
                         stack.push((v.0, false));
@@ -1657,6 +1662,7 @@ impl<'a> ConstSection<'a> {
                         continue;
                     }
                     E::Proj(_, _, y) | E::MData(_, y) => {
+                        open.push(read);
                         stack.push((x, true));
                         stack.push((y.0, false));
                         continue;
