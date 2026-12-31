@@ -1,7 +1,7 @@
 module
 
 public meta import Lean
-public import LeapRefinement.Host.PagesRelCoarse
+public import LeapRefinement.Host.JobPred
 public import LeapRefinement.Host.Twin.Bodies
 public import LeapRefinement.Host.Twin.Bodies.Sites
 public import LeapRefinement.Host.Twin.Reads
@@ -11,7 +11,8 @@ public import LeapRefinement.Host.Twin.Reads
 
 Derives kernel-checked `Body.RelOK (A_coarse P) (R_coarse P) (RetOK P)` theorems for `Twin.Body.*`
 cores and `ResultOK (RetOK P)` theorems for pure `Kernel.*` helpers returning any `Pages`-containing
-type, without tactic search or hardcoded monomorphization hashes.
+type, without tactic search or hardcoded monomorphization hashes. The job derivation uses the
+same proof rules with a different interpretation of the named types and host operations.
 -/
 
 public meta section
@@ -41,6 +42,7 @@ def namedPreds : Std.HashMap Name (Name × Nat) :=
     (`Kernel.term.Terms, (``TermsOK, 0)),
     (`Kernel.term.Frozen, (``TermFrozenOK, 0)),
     (`Kernel.env.Environment, (``EnvironmentOK, 0)),
+    (`Kernel.vlean.hasher.StatementHasher, (``StatementHasherOK, 0)),
     (`Kernel.env.SavedDecls, (``SavedDeclsOK, 0)),
     (`Kernel.snapshot.thaw.Frozen, (``FrozenOK, 0)),
     (`Kernel.parse.views.ModuleViews, (``ModuleViewsOK, 0)),
@@ -64,6 +66,35 @@ def namedPreds : Std.HashMap Name (Name × Nat) :=
     (`Kernel.parse.artifact.arena.Encoder, (``EncoderOK, 0)),
     (`Kernel.parse.checkers.Task, (``TaskOK, 0))
   ]
+
+inductive Relation where
+  | pages
+  | jobs
+  deriving BEq, Inhabited
+
+def jobPreds : Std.HashMap Name (Name × Nat) :=
+  Std.HashMap.ofList [
+    (`Kernel.parse.Job, (``Jobs.JobOK, 0)),
+    (`Kernel.parse.Input, (``Jobs.InputOK, 0)),
+    (`Kernel.parse.Work, (``Jobs.WorkOK, 0)),
+    (`Kernel.parse.Batch, (``Jobs.BatchOK, 0)),
+    (`Kernel.parse.RecheckState, (``Jobs.RecheckOK, 0)),
+    (`Kernel.parse.artifact.arena.Encoder, (``Jobs.EncoderOK, 0))
+  ]
+
+def Relation.param (r : Relation) : Name := if r == .jobs then ``Jobs.Pred else ``PagesPred
+def Relation.arg (r : Relation) : Name := if r == .jobs then ``Jobs.ArgOK else ``A_coarse
+def Relation.reply (r : Relation) : Name := if r == .jobs then ``Jobs.ReplyOK else ``R_coarse
+def Relation.trivialSite (r : Relation) : Name :=
+  if r == .jobs then ``Jobs.trivialSite else ``trivialArgSite
+def Relation.readsLemma (r : Relation) : Name :=
+  if r == .jobs then ``Jobs.of_readsWithin else ``Body.RelOK.of_readsWithin
+
+structure Parameter where
+  rel : Relation
+  val : Expr
+
+instance : Coe Parameter Expr := ⟨Parameter.val⟩
 
 def mkTrivialPred (ty : Expr) : Expr :=
   Expr.lam `_ ty (.const ``True []) .default
@@ -106,7 +137,7 @@ partial def peelAbbrev (ty : Expr) : MetaM Expr := do
          (c.toString.endsWith ".In" || c.toString.endsWith ".Out") then
         let ty' ← whnf ty
         if ty' != ty then return ← peelAbbrev ty'
-      if (`Kernel).isPrefixOf c && !namedPreds.contains c then
+      if (`Kernel).isPrefixOf c && !namedPreds.contains c && !jobPreds.contains c then
         if let some (.defnInfo _) := (← getEnv).find? c then
           let ty' ← whnf ty
           if ty' != ty then return ← peelAbbrev ty'
@@ -117,14 +148,15 @@ def levelOfType (ty : Expr) : MetaM Level := do
   | .sort (.succ u) => return u
   | _ => return Level.zero
 
-partial def predFor (P : Expr) (ty : Expr) : MetaM (Expr × Bool) := do
+partial def predFor (P : Parameter) (ty : Expr) : MetaM (Expr × Bool) := do
   let ty ← peelAbbrev ty
   let fn := ty.getAppFn
   let args := ty.getAppArgs
-  if fn.isConstOf `Kernel.storage.page_cache.Pages && args.size == 1 then
-    return (mkApp P args[0]!, true)
+  if P.rel == .pages && fn.isConstOf `Kernel.storage.page_cache.Pages && args.size == 1 then
+    return (mkApp2 (.const ``PagesPred.cache []) P args[0]!, true)
   if let .const c _ := fn then
-    if let some (predNm, numParams) := namedPreds[c]? then
+    let preds := if P.rel == .jobs then jobPreds else namedPreds
+    if let some (predNm, numParams) := preds[c]? then
       if args.size == numParams then
         let mut res := mkApp (.const predNm []) P
         for a in args do
@@ -248,8 +280,8 @@ partial def predFor (P : Expr) (ty : Expr) : MetaM (Expr × Bool) := do
       return (mkTrivialPred ty, false)
   if fn.isConstOf `Leap.Host.Occurrence.Body && args.size == 2 then
     let (q, _) ← predFor P args[1]!
-    let aC := mkApp (.const ``A_coarse []) P
-    let rC := mkApp (.const ``R_coarse []) P
+    let aC := mkApp (.const P.rel.arg []) P
+    let rC := mkApp (.const P.rel.reply []) P
     return (mkApp5 (.const ``Body.RelOK []) args[0]! args[1]! aC rC q, true)
   if let .forallE _ dom cod _ := ty then
     if !cod.hasLooseBVars then
@@ -276,7 +308,7 @@ structure MutCtx where
   outOK : Expr
 
 structure RelCtx where
-  predP : Expr
+  predP : Parameter
   aCoarse : Expr
   rCoarse : Expr
   hyps : FVarIdMap Expr := {}
@@ -285,10 +317,10 @@ structure RelCtx where
   alts : FVarIdMap (Expr × Array Bool) := {}
   mutCtx : Option MutCtx := none
 
-def RelCtx.mkInit (P : Expr) : RelCtx :=
+def RelCtx.mkInit (P : Parameter) : RelCtx :=
   { predP := P
-    aCoarse := mkApp (.const ``A_coarse []) P
-    rCoarse := mkApp (.const ``R_coarse []) P }
+    aCoarse := mkApp (.const P.rel.arg []) P
+    rCoarse := mkApp (.const P.rel.reply []) P }
 
 def RelCtx.withHyp (ctx : RelCtx) (x hx : Expr) : RelCtx :=
   match x with
@@ -301,8 +333,12 @@ def RelCtx.withExtra (ctx : RelCtx) (e pf : Expr) : RelCtx :=
 def bodyRelName (fn : Name) : Name :=
   `Leap.Host.PagesRel.Body ++ fn.replacePrefix `Leap.Host.Twin.Body .anonymous
 
-def pureRelName (fn : Name) : Name :=
-  `Leap.Host.PagesRel.Pure ++ fn
+def Relation.bodyName (r : Relation) (fn : Name) : Name :=
+  if r == .pages then bodyRelName fn
+  else `Leap.Host.PagesRel.Jobs.Body ++ fn.replacePrefix `Leap.Host.Twin.Body .anonymous
+
+def Relation.pureName (r : Relation) (fn : Name) : Name :=
+  (if r == .jobs then `Leap.Host.PagesRel.Jobs.Pure else `Leap.Host.PagesRel.Pure) ++ fn
 
 def membersRelName (fn : Name) : Name :=
   `Leap.Host.PagesRel.Members ++ fn.replacePrefix `Leap.Host.Twin.Body .anonymous
@@ -318,39 +354,40 @@ def memberOutOKName (fn : Name) : Name :=
 
 /-! ### 3. O(1) `ReadsWithin` check, conjunction helpers, and balanced families -/
 
-def isRelevantPureSite (c : Name) : Bool :=
+def isRelevantPureSite (rel : Relation) (c : Name) : Bool :=
   c == `Leap.Statement.PureSite.checkersRun ||
   c == `Leap.Statement.PureSite.catchWorker ||
-  c == `Leap.Statement.PureSite.arcGetMut ||
-  c == `Leap.Statement.PureSite.pagesGet ||
-  c == `Leap.Statement.PureSite.pagesTrim ||
-  c == `Leap.Statement.PureSite.pagesShare ||
-  c == `Leap.Statement.PureSite.pagesRenewed ||
-  c == `Leap.Statement.PureSite.pagesBytes ||
-  c == `Leap.Statement.PureSite.pagesIsShared
+  (rel == .pages && (
+    c == `Leap.Statement.PureSite.arcGetMut ||
+    c == `Leap.Statement.PureSite.pagesGet ||
+    c == `Leap.Statement.PureSite.pagesTrim ||
+    c == `Leap.Statement.PureSite.pagesShare ||
+    c == `Leap.Statement.PureSite.pagesRenewed ||
+    c == `Leap.Statement.PureSite.pagesBytes ||
+    c == `Leap.Statement.PureSite.pagesIsShared))
 
 def twinReadsName (core : Name) : Name :=
   `Leap.Host.Twin.Reads ++ core.replacePrefix `Leap.Host.Twin.Body .anonymous
 
-def hasTrivialReadsThm (env : Environment) (fn : Name) : Option (Name × Expr) := do
+def hasTrivialReadsThm (rel : Relation) (env : Environment) (fn : Name) : Option (Name × Expr) := do
   let rnm := twinReadsName fn
   let snm := rnm ++ `sites
   guard (env.contains rnm)
   let some (.defnInfo sd) := env.find? snm | none
-  guard (!sd.value.getUsedConstants.any isRelevantPureSite)
+  guard (!sd.value.getUsedConstants.any (isRelevantPureSite rel))
   return (rnm, sd.value)
 
-partial def buildAllPTrivial (sitesExpr : Expr) : MetaM Expr := do
+partial def buildAllPTrivial (rel : Relation) (sitesExpr : Expr) : MetaM Expr := do
   let e := sitesExpr.consumeMData
   let p := Expr.lam `s (.const `Leap.Statement.PureSite [])
-    (← mkEq (mkApp (.const ``trivialArgSite []) (.bvar 0)) (.const ``true [])) .default
+    (← mkEq (mkApp (.const rel.trivialSite []) (.bvar 0)) (.const ``true [])) .default
   if e.isAppOfArity ``List.nil 1 then
     return mkApp2 (.const ``AllP.nil []) (.const `Leap.Statement.PureSite []) p
   if e.isAppOfArity ``List.cons 3 then
     let head := e.appFn!.appArg!
     let tail := e.appArg!
     let pfHead ← mkEqRefl (.const ``true [])
-    let pfTail ← buildAllPTrivial tail
+    let pfTail ← buildAllPTrivial rel tail
     return mkAppN (.const ``AllP.cons []) #[.const `Leap.Statement.PureSite [], p, head, tail, pfHead, pfTail]
   throwError "buildAllPTrivial: unexpected site list {e}"
 
@@ -518,13 +555,14 @@ partial def buildBalancedPredFamily (P : Expr) (iVar : Expr) (tyTree : Expr) : M
       .default
     return mkAppN (.const ``Bool.casesOn [1]) #[motive, cond, pFalse, pTrue]
   else
-    let (q, _) ← predFor P e
+    let (q, _) ← predFor ⟨.pages, P⟩ e
     return q
 
 /-! ### 4. Modular proof-term helpers (outside `mutual` for fast compilation) -/
 
 /-- Callback bundle passed to modular helpers so each helper compiles independently under 20k. -/
 structure Provers where
+  rel : Relation
   proveVal : RelCtx → Expr → Expr → MetaM Expr
   proveBody : RelCtx → Expr → Expr → MetaM Expr
   proveMBody : RelCtx → Expr → Expr → MetaM Expr
@@ -1547,6 +1585,9 @@ def proveValStep (pr : Provers) (ctx : RelCtx) (e : Expr) (expectedQ : Expr) : M
 
 def proveReadArg (pr : Provers) (ctx : RelCtx) (k a : Expr) : MetaM Expr := do
   let k := k.consumeMData
+  if pr.rel == .jobs && !k.isConstOf `Leap.Statement.PureSite.checkersRun &&
+      !k.isAppOfArity `Leap.Statement.PureSite.catchWorker 1 then
+    return .const ``True.intro []
   if k.isAppOfArity `Leap.Statement.PureSite.pagesGet 1 ||
      k.isAppOfArity `Leap.Statement.PureSite.pagesTrim 1 then
     let aTy ← peelAbbrev (← inferType a)
@@ -1567,7 +1608,8 @@ def proveReadArg (pr : Provers) (ctx : RelCtx) (k a : Expr) : MetaM Expr := do
   if k.isConstOf `Leap.Statement.PureSite.checkersRun then
     let aTy ← peelAbbrev (← inferType a)
     let sndE ← reduceCtorProj (mkApp3 (.const ``Prod.snd [0, 0]) aTy.appFn!.appArg! aTy.appArg! a)
-    return ← pr.proveVal ctx sndE (mkApp (.const ``WorkOK []) ctx.predP)
+    let (q, _) ← predFor ctx.predP aTy.appArg!
+    return ← pr.proveVal ctx sndE q
   if k.isAppOfArity `Leap.Statement.PureSite.catchWorker 1 then
     let aTy ← peelAbbrev (← inferType a)
     let fstE ← reduceCtorProj (mkApp3 (.const ``Prod.fst [0, 0]) aTy.appFn!.appArg! aTy.appArg! a)
@@ -1581,6 +1623,8 @@ def proveReadReply (pr : Provers) (ctx : RelCtx) (k a expectedQ pfA : Expr) : Me
     withLocalDeclD `hv (mkApp3 ctx.rCoarse k a v) fun hv => do
       if isTrivialPred expectedQ then
         mkLambdaFVars #[v, hv] (.const ``True.intro [])
+      else if pr.rel == .jobs then
+        throwError "job flow requires a restriction on the reply of {k}"
       else if k.isAppOfArity `Leap.Statement.PureSite.arcGetMut 1 then
         let elemTy := mkApp (.const `Leap.Statement.PureArcKind.Val []) k.appArg!
         let (qElem, _) ← predFor ctx.predP elemTy
@@ -1897,18 +1941,29 @@ def proveMBodyStep (pr : Provers) (ctx : RelCtx) (m : Expr) (expectedQ : Expr) :
     return pf
   throwError "DerivePagesRel.proveMBody: cannot prove MBody\n  {← ppExpr m}"
 
+/-- Only the mode argument of constructors and mapped loads carries a mode obligation.
+All other Boolean arguments, including flags that control checking, are unrestricted. -/
+def modeEntry (fn : Name) : Bool :=
+  [`Leap.Host.Twin.Body.Kernel.parse.Input.new,
+   `Leap.Host.Twin.Body.Kernel.parse.Input.new_root,
+   `Leap.Host.Twin.Body.Kernel.snapshot.thaw.from_image,
+   `Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped,
+   `Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped_root].contains fn
+
 def ensureBodyStep (pr : Provers) (fn : Name) : MetaM Name := do
-  let thmNm := bodyRelName fn
+  let thmNm := pr.rel.bodyName fn
   let env ← getEnv
   if env.contains thmNm then return thmNm
   let some (.defnInfo d) := env.find? fn | throwError "ensureBodyDerived: unknown {fn}"
-  let (thmType, thmVal) ← withLocalDeclD `P (.const ``PagesPred []) fun P => do
-    let ctx0 := RelCtx.mkInit P
+  let (thmType, thmVal) ← withLocalDeclD `P (.const pr.rel.param []) fun P => do
+    let ctx0 := RelCtx.mkInit ⟨pr.rel, P⟩
     lambdaTelescope d.value fun params bodyExpr => do
       let rec go (idx : Nat) (ctx : RelCtx) (binders : Array Expr) : MetaM (Expr × Expr) := do
         if idx < params.size then
           let x := params[idx]!
-          let (qX, ntX) ← predFor P (← inferType x)
+          let (qX, ntX) ← if pr.rel == .pages && modeEntry fn && idx + 1 == params.size then
+            pure (mkApp (.const ``PagesPred.mode []) P, true)
+          else predFor ctx.predP (← inferType x)
           if ntX then
             withLocalDeclD `hx (qX.beta #[x]) fun hx =>
               go (idx + 1) (ctx.withHyp x hx) (binders.push x |>.push hx)
@@ -1917,16 +1972,16 @@ def ensureBodyStep (pr : Provers) (fn : Name) : MetaM Name := do
         else
           let bodyTy ← inferType bodyExpr
           let sig := bodyTy.getAppArgs[0]!; let retTy := bodyTy.getAppArgs[1]!
-          let (qRet, ntRet) ← predFor P retTy
+          let (qRet, ntRet) ← predFor ctx.predP retTy
           let fnApp := mkAppN (.const fn []) params
           let goal := mkApp6 (.const ``Body.RelOK []) sig retTy ctx.aCoarse ctx.rCoarse qRet fnApp
           let pf ← if !ntRet then
-            if let some (rnm, sitesVal) := hasTrivialReadsThm (← getEnv) fn then
+            if let some (rnm, sitesVal) := hasTrivialReadsThm pr.rel (← getEnv) fn then
               let pTriv := Expr.lam `s (.const `Leap.Statement.PureSite [])
-                (← mkEq (mkApp (.const ``trivialArgSite []) (.bvar 0)) (.const ``true [])) .default
-              let hAll ← buildAllPTrivial sitesVal
+                (← mkEq (mkApp (.const pr.rel.trivialSite []) (.bvar 0)) (.const ``true [])) .default
+              let hAll ← buildAllPTrivial pr.rel sitesVal
               let hrw := mkAppN (mkApp2 (.const rnm []) pTriv hAll) params
-              pure (mkAppN (.const ``Body.RelOK.of_readsWithin []) #[retTy, fnApp, P, hrw])
+              pure (mkAppN (.const pr.rel.readsLemma []) #[retTy, fnApp, P, hrw])
             else
               pr.proveBody ctx bodyExpr qRet
           else
@@ -1937,12 +1992,12 @@ def ensureBodyStep (pr : Provers) (fn : Name) : MetaM Name := do
   return thmNm
 
 def ensurePureStep (pr : Provers) (fn : Name) : MetaM Name := do
-  let thmNm := pureRelName fn
+  let thmNm := pr.rel.pureName fn
   let env ← getEnv
   if env.contains thmNm then return thmNm
   let some (.defnInfo d) := env.find? fn | throwError "ensurePureDerived: unknown {fn}"
-  let (thmType, thmVal) ← withLocalDeclD `P (.const ``PagesPred []) fun P => do
-    let ctx0 := RelCtx.mkInit P
+  let (thmType, thmVal) ← withLocalDeclD `P (.const pr.rel.param []) fun P => do
+    let ctx0 := RelCtx.mkInit ⟨pr.rel, P⟩
     lambdaTelescope d.value fun params bodyExpr => do
       let rec go (idx : Nat) (ctx : RelCtx) (binders : Array Expr) : MetaM (Expr × Expr) := do
         if idx < params.size then
@@ -1950,7 +2005,7 @@ def ensurePureStep (pr : Provers) (fn : Name) : MetaM Name := do
           let xTy ← inferType x
           let xSort ← whnf (← inferType xTy)
           if xSort == .sort .one then
-            let (qX, ntX) ← predFor P xTy
+            let (qX, ntX) ← predFor ctx.predP xTy
             if ntX then
               withLocalDeclD `hx (qX.beta #[x]) fun hx =>
                 go (idx + 1) (ctx.withHyp x hx) (binders.push x |>.push hx)
@@ -1959,7 +2014,7 @@ def ensurePureStep (pr : Provers) (fn : Name) : MetaM Name := do
           else
             go (idx + 1) ctx (binders.push x)
         else
-          let (qRet, _) ← predFor P (← inferType bodyExpr)
+          let (qRet, _) ← predFor ctx.predP (← inferType bodyExpr)
           let fnApp := mkAppN (.const fn (d.levelParams.map Level.param)) params
           let goal := qRet.beta #[fnApp]
           let pf ← pr.proveVal ctx bodyExpr qRet
@@ -2017,7 +2072,7 @@ def ensureMemberArm (pr : Provers) (memNm : Name) (arms : Array Expr) (k : Nat) 
       | _ => pure armFn
     | _ => pure armFn
   let (armTy, armVal) ← withLocalDeclD `P (.const ``PagesPred []) fun P => do
-    let ctx0 := RelCtx.mkInit P
+    let ctx0 := RelCtx.mkInit ⟨.pages, P⟩
     let inOK := mkApp (.const inOKNm []) P
     let outOK := mkApp (.const outOKNm []) P
     let mctx : MutCtx := { idxTy := finTy, inFam := .const inNm [], outFam := .const outNm [], inOK, outOK }
@@ -2053,7 +2108,7 @@ def ensureMembersStep (pr : Provers) (memNm : Name) : MetaM (Name × Name × Nam
   for k in [:m] do
     armThms := armThms.push (← ensureMemberArm pr memNm arms k)
   let (memTy, memVal) ← withLocalDeclD `P (.const ``PagesPred []) fun P => do
-    let ctx0 := RelCtx.mkInit P
+    let ctx0 := RelCtx.mkInit ⟨.pages, P⟩
     let inOK := mkApp (.const inOKNm []) P
     let outOK := mkApp (.const outOKNm []) P
     let mot ← withLocalDeclD `i finTy fun i => do
@@ -2126,7 +2181,7 @@ def isBodyDefType (ty : Expr) : Bool :=
     | e => e.isAppOf `Leap.Host.Occurrence.Body
   go ty
 
-partial def visitPending (env : Environment) (derived : NameSet) (c : Name) : StateT CollectState MetaM Unit := do
+partial def visitPending (rel : Relation) (env : Environment) (derived : NameSet) (c : Name) : StateT CollectState MetaM Unit := do
   if (← get).visited.contains c then return
   modify fun st => { st with visited := st.visited.insert c }
   let present (n : Name) : Bool := derived.contains n || env.contains n
@@ -2142,30 +2197,30 @@ partial def visitPending (env : Environment) (derived : NameSet) (c : Name) : St
           | .const cn _ => match env.find? cn with | some (.defnInfo da) => da.value | _ => arms[k]!
           | other => other
         for dep in collectExprBodies armExpr do
-          visitPending env derived dep
+          visitPending rel env derived dep
         modify fun st => { st with tasks := st.tasks.push (.memberArm c k arms), totalPending := st.totalPending + 1 }
     modify fun st => { st with tasks := st.tasks.push (.members c), totalPending := st.totalPending + 1 }
     return
-  if present (bodyRelName c) then return
+  if present (rel.bodyName c) then return
   let some (.defnInfo d) := env.find? c | return
   if !isBodyDefType d.type then return
   let skipCallees ←
-    if (hasTrivialReadsThm env c).isSome then
-      withLocalDeclD `P (.const ``PagesPred []) fun P =>
+    if (hasTrivialReadsThm rel env c).isSome then
+      withLocalDeclD `P (.const rel.param []) fun P =>
         forallTelescope d.type fun _ ret => do
           if ret.isAppOfArity `Leap.Host.Occurrence.Body 2 then
-            let (_, nt) ← predFor P ret.appArg!
+            let (_, nt) ← predFor ⟨rel, P⟩ ret.appArg!
             return !nt
           return false
     else
       pure false
   if !skipCallees then
     for dep in collectExprBodies d.value do
-      visitPending env derived dep
+      visitPending rel env derived dep
   modify fun st => { st with tasks := st.tasks.push (.body c), totalPending := st.totalPending + 1 }
 
 def collectPendingTasksWith (env : Environment) (derived : NameSet) (root : Name) : MetaM (Array RelTask × Nat) := do
-  let (_, st) ← (visitPending env derived root).run {}
+  let (_, st) ← (visitPending .pages env derived root).run {}
   return (st.tasks, st.totalPending)
 
 def collectPendingTasks (root : Name) : MetaM (Array RelTask × Nat) := do
@@ -2177,17 +2232,18 @@ def RelTask.declName : RelTask → Name
   | .memberArm c k _ => memberArmRelName c k
   | .members c => membersRelName c
 
-partial def mkStrictProvers (_ : Unit) : Provers :=
-  { proveVal := fun ctx e q => proveValStep (mkStrictProvers ()) ctx e q
-    proveBody := fun ctx b q => proveBodyStep (mkStrictProvers ()) ctx b q
-    proveMBody := fun ctx m q => proveMBodyStep (mkStrictProvers ()) ctx m q
+partial def mkStrictProvers (rel : Relation) : Provers :=
+  { rel, proveVal := fun ctx e q => proveValStep (mkStrictProvers rel) ctx e q
+    proveBody := fun ctx b q => proveBodyStep (mkStrictProvers rel) ctx b q
+    proveMBody := fun ctx m q => proveMBodyStep (mkStrictProvers rel) ctx m q
     ensureBody := fun fn => do
-      let nm := bodyRelName fn
+      let nm := rel.bodyName fn
       unless (← getEnv).contains nm do
         throwError "derive_pages_rel: missing derived body theorem {nm}; emit its derive_pages_rel_body command before this one"
       return nm
-    ensurePure := fun fn => ensurePureStep (mkStrictProvers ()) fn
+    ensurePure := fun fn => ensurePureStep (mkStrictProvers rel) fn
     ensureMembers := fun fn => do
+      if rel == .jobs then throwError "unexpected mutual job dependency {fn}"
       let env ← getEnv
       let inOK := memberInOKName fn
       let outOK := memberOutOKName fn
@@ -2200,12 +2256,25 @@ partial def mkStrictProvers (_ : Unit) : Provers :=
         throwError "derive_pages_rel: missing derived members theorem {nm}; emit its derive_pages_rel_members command before this one"
       return (inOK, outOK, nm) }
 
+elab "derive_jobs_body " fn:ident : command => liftTermElabM do
+  let _ ← ensureBodyStep (mkStrictProvers .jobs) (← resolveGlobalConstNoOverload fn)
+
+/-- Derive the reachable subgraph in dependency order, stopping at helpers that neither
+return jobs nor dispatch work. Each proof is a separate declaration. -/
+elab "derive_jobs " root:ident : command => do
+  let tasks ← liftTermElabM do
+    let (_, st) ← (visitPending .jobs (← getEnv) {} (← resolveGlobalConstNoOverload root)).run {}
+    pure st.tasks
+  for task in tasks do
+    let .body c := task | throwError "unexpected mutual dependency of {root}"
+    elabCommand (← `(derive_jobs_body $(mkIdent c)))
+
 elab "derive_pages_rel_body " fn:ident : command => liftTermElabM do
   let fnNm ← resolveGlobalConstNoOverload fn
   let thmNm := bodyRelName fnNm
   if (← getEnv).contains thmNm then
     throwError "derive_pages_rel_body: {thmNm} is already derived"
-  let _ ← ensureBodyStep (mkStrictProvers ()) fnNm
+  let _ ← ensureBodyStep (mkStrictProvers .pages) fnNm
   logInfo m!"derived {thmNm}"
 
 elab "derive_pages_rel_member_setup " memNm:ident : command => liftTermElabM do
@@ -2230,7 +2299,7 @@ elab "derive_pages_rel_member_arm " memNm:ident idx:num : command => liftTermEla
   let arms ← extractMemberArms mem
   unless k < arms.size do
     throwError "derive_pages_rel_member_arm: arm index {k} out of range for {mem} ({arms.size} arms)"
-  let _ ← ensureMemberArm (mkStrictProvers ()) mem arms k
+  let _ ← ensureMemberArm (mkStrictProvers .pages) mem arms k
   logInfo m!"derived {armNm}"
 
 elab "derive_pages_rel_members " memNm:ident : command => liftTermElabM do
@@ -2246,7 +2315,7 @@ elab "derive_pages_rel_members " memNm:ident : command => liftTermElabM do
     let armNm := memberArmRelName mem k
     unless env.contains armNm do
       throwError "derive_pages_rel_members: missing derived arm theorem {armNm}"
-  let _ ← ensureMembersStep (mkStrictProvers ()) mem
+  let _ ← ensureMembersStep (mkStrictProvers .pages) mem
   logInfo m!"derived {thmNm}"
 
 elab "derive_pages_rel " fn:ident : command => liftTermElabM do
@@ -2267,7 +2336,7 @@ elab "derive_pages_rel " fn:ident : command => liftTermElabM do
     throwError "derive_pages_rel {fnNm}: missing derived declaration {nm} before root"
   if tasks.size != 1 then
     throwError "derive_pages_rel {fnNm}: expected only the root task, found {tasks.size} pending tasks"
-  let _ ← ensureBodyStep (mkStrictProvers ()) fnNm
+  let _ ← ensureBodyStep (mkStrictProvers .pages) fnNm
   logInfo m!"derived {thmNm}"
 
 elab "check_pages_rel_roots " roots:(ppSpace ident)* : command => liftTermElabM do

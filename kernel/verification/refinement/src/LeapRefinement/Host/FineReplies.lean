@@ -152,6 +152,7 @@ theorem gread_ok {σ : Signature} {k : σ.Site} {arg : σ.Arg k} {v : σ.Reply k
 rows: memory, the claim queue, `BufWriter::new`, the mapped image, Arc operations, the page cache except `pagesGet`,
 and limits. -/
 def keepsReplyState : PureSite → Bool
+  | .verifierAcquire | .verifierExchange | .verifierFinish
   | .vecCapacity _ | .mapCapacity _ | .storeSize | .claimRange | .claimQueueNew | .bufNew | .mappedAligned
   | .stagingLockNew | .stagingLock | .stagingUnlock
   | .arcGetMut _ | .arcStrongCount _ | .arcPtrEqImage | .idleMutexNew
@@ -186,6 +187,9 @@ theorem fineOp_replyOK_stateless (closures : PureClosures) (owner : Option Input
   case pagesShare kind => exact .pagesShare (FinePages.pagesShare_rule kind h)
   case pagesRenewed kind =>
     exact .pagesRenewed (FinePages.pagesRenewed_rule kind h (fun r hr => (hq r hr).mutexNewOK))
+  case verifierAcquire => exact .verifierAcquire
+  case verifierExchange => exact .verifierExchange
+  case verifierFinish => exact .verifierFinish
   case storeSize => exact .storeSize
   case claimRange => exact .claimRange
   case claimQueueNew => exact .claimQueueNew

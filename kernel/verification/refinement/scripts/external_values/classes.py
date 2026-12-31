@@ -5,8 +5,8 @@ premise on the stamped image:
 
 * `boundary delegation`: the body only hands its arguments to an I/O or dispatch boundary. The `rfl` equation in
   `BoundaryDelegations.lean` (elaborated by the gate) states the delegation for all arguments, and the probe's
-  `classed_properties` asserts on the Rust side that the delegating function agrees with its target (`String` and
-  `Vec` hashing under one hasher, `Arc<T>` and `&T` formatting as `T`, `BigUint`'s formatters as `pad_integral` of the
+  `classed_properties` asserts on the Rust side that the delegating function agrees with its target (`String`,
+  `Vec` and array hashing under one hasher, `Arc<T>` and `&T` formatting as `T`, `BigUint`'s formatters as `pad_integral` of the
   decimal digits under width, fill, zero, `+` and `#` flags against a `pad` control, the derived `Debug` of
   `ParseBigIntError`).
 * `contract row`: the value is an opaque subtype constant whose only content is its contract (a capacity at least the
@@ -42,6 +42,7 @@ def refused_symbols():
 DELEGATIONS = {
     "alloc.string.String.Insts.CoreHashHash.hash": "string_hash",
     "alloc.vec.Vec.Insts.CoreHashHash.hash": "vec_hash",
+    "Array.Insts.CoreHashHash.hash": "array_hash",
     "alloc.sync.Arc.Insts.CoreFmtDisplay.fmt": "arc_display",
     "Shared0T.Insts.CoreFmtDisplay.fmt": "ref_display",
     "alloc.sync.Arc.Insts.CoreFmtDebug.fmt": "arc_debug",
@@ -97,7 +98,8 @@ CONTRACTS = {
     "std.collections.hash.map.HashMap.keys": "OrderSites: every permutation",
     "SharedAHashSet.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter": "OrderSites: every permutation",
 }
-PROOF_DEVICES = {
+TRANSPORT = {f"vlean.verifier.transport.{op}" for op in ("acquire", "exchange", "finish")}
+PROOF_DEVICES = TRANSPORT | {
     "alloc.sync.Arc.get_mut", "alloc.vec.Vec.capacity", "core.sync.atomic.AtomicBoolAlign1U8.load",
     "std.sync.once_lock.OnceLock.new", "std.sync.once_lock.OnceLock.get_or_init",
     "std.sync.once_lock.OnceLock.get_mut", "std.sync.once_lock.OnceLock.take",
@@ -160,6 +162,7 @@ def classes():
 # The walked constants are the generated declarations; the control is a template they call.
 CONTROL = "std.collections.hash.map.HashMap.get"
 UNUSED_CHECK = """module
+import all Kernel.TypesExternal
 import all Kernel.Types
 import all Kernel.Funs
 import Lean
@@ -169,11 +172,14 @@ open Lean Elab Command
 run_cmd do
   let env ← getEnv
   -- A field is read by naming its projection, through a projection node or by eliminating its structure.
-  let structs : List Name := [@STRUCTS@]
+  -- Session handles may be threaded through calls but never constructed or inspected by generated code.
+  let structs : List Name := [``vlean.verifier.transport.Session, @STRUCTS@]
   let mut watched : List Name := [
     @NAMES@]
   for st in structs do
     let some (.inductInfo i) := env.find? st | throwError "expected the structure {st}"
+    let some info := getStructureInfo? env st | throwError "missing structure information for {st}"
+    watched := watched ++ (info.fieldInfo.toList.map (·.projFn))
     watched := watched ++ i.ctors ++ ([`rec, `casesOn, `recOn].map (st ++ ·)).filter env.contains
   let control : Name := ``@CONTROL@
   let mut found := false
@@ -352,6 +358,16 @@ def refusal_premise(output):
         expected = "alloc.sync.Arc.get_mut"
         if proc.returncode != 1 or (f"reaches the refused symbol {expected}" not in proc.stdout):
             errors.append(f"refusal control {label} was accepted: {proc.stdout[-500:]}")
+    # Probe each root directly. A wrapper around a carrier can also mention its source in its type.
+    control = output / "RefusalControlTransport.lean"
+    targets = [(op, op + suffix) for op in sorted(TRANSPORT) for suffix in ("", ".source", ".sealed")]
+    control.write_text(REFUSAL_PRELUDE + "".join(
+        f"refuse_in_cores [{op}] with [{target}]\n" for op, target in targets))
+    proc = subprocess.run(["lake", "env", "lean", "-DmaxHeartbeats=20000", str(control)], cwd=ROOT, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    for _, target in targets:
+        if proc.returncode != 1 or f"{target} reaches the refused symbol {target}:" not in proc.stdout:
+            errors.append(f"transport refusal control failed for {target}: {proc.stdout[-500:]}")
     return errors
 
 def missing_host_evidence(required, checked, host_rows):

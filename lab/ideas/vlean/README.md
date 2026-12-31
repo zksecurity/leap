@@ -30,7 +30,7 @@ vlean's kernel circuit pins the primitives of Lean 4.36. On `main`, with Lean 4.
 ## Documents
 
 - [plan.md](plan.md): the design in short, measurements, and what is left before and after landing.
-- [kernel.md](kernel.md): how `leap-kernel` admits a claim, and how its soundness proof covers that.
+- [kernel.md](kernel.md): how `leap-kernel` admits a claim, what its soundness proof covers, and how it is to cover claims.
 - [succinct.md](succinct.md): `leap succinct`, the command that makes claims.
 - [typing-rules.md](typing-rules.md): how vlean's typing rules compare with those of leap's soundness proof, and which could be relaxed.
 - [lean-versions.md](lean-versions.md): what moving vlean to another Lean version takes.

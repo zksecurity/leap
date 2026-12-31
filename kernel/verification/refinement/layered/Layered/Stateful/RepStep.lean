@@ -42,7 +42,7 @@ open scoped Model.ProofParts
 
 /-! ### 1. `RepFieldsEq` and `RepStep` -/
 
-/-- Exact equality of every `parse.Input` field read by `Rep` / `RepFailed` (outside
+/-- Exact equality of the vlean mode and every `parse.Input` field read by `Rep` / `RepFailed` (outside
 `string_package`, which is tracked via `LiteralAdmission` in `RepStep`). Leaves the seven
 universe-scope/stream memo caches (`level_param_ids`, `level_masks`, `param_mask_table`,
 `param_mask_ids`, `expr_param_ok`, `param_todo`, `stream_memo`) as well as `count`, `checkers`,
@@ -69,10 +69,10 @@ structure RepFieldsEq (s s' : parse.Input) : Prop where
   views : s'.views = s.views
   fingerprints : s'.fingerprints = s.fingerprints
   root : s'.root = s.root
+  mode : s'.vlean_enabled = s.vlean_enabled
 
 theorem RepFieldsEq.refl (s : parse.Input) : RepFieldsEq s s :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-    rfl, rfl, rfl⟩
+  (by constructor <;> rfl)
 
 theorem RepFieldsEq.trans {a b c : parse.Input} (h₁ : RepFieldsEq a b) (h₂ : RepFieldsEq b c) :
     RepFieldsEq a c :=
@@ -84,7 +84,7 @@ theorem RepFieldsEq.trans {a b c : parse.Input} (h₁ : RepFieldsEq a b) (h₂ :
     h₂.dependencies.trans h₁.dependencies, h₂.transaction.trans h₁.transaction,
     h₂.dependency_undo.trans h₁.dependency_undo, h₂.transaction_failed.trans h₁.transaction_failed,
     h₂.clique.trans h₁.clique, h₂.views.trans h₁.views, h₂.fingerprints.trans h₁.fingerprints,
-    h₂.root.trans h₁.root⟩
+    h₂.root.trans h₁.root, h₂.mode.trans h₁.mode⟩
 
 theorem RepFieldsEq.of_restoreUniverseScopeCaches {s s' : parse.Input}
     (h : restoreUniverseScopeCaches s s' = s) : RepFieldsEq s s' :=
@@ -92,14 +92,13 @@ theorem RepFieldsEq.of_restoreUniverseScopeCaches {s s' : parse.Input}
     by rw [← h]; rfl, by rw [← h]; rfl, by rw [← h]; rfl, by rw [← h]; rfl, by rw [← h]; rfl,
     by rw [← h]; rfl, by rw [← h]; rfl, by rw [← h]; rfl, by rw [← h]; rfl, by rw [← h]; rfl,
     by rw [← h]; rfl, by rw [← h]; rfl, by rw [← h]; rfl, by rw [← h]; rfl, by rw [← h]; rfl,
-    by rw [← h]; rfl⟩
+    by rw [← h]; rfl, by rw [← h]; rfl⟩
 
 theorem RepFieldsEq.of_count {s : parse.Input} (c : Usize) :
     RepFieldsEq s { s with count := c } :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-    rfl, rfl, rfl⟩
+  (by constructor <;> rfl)
 
-/-- Full `Rep`-preserving step between two `parse.Input` states: all 21 `RepFieldsEq` fields are
+/-- Full `Rep`-preserving step between two `parse.Input` states: all `RepFieldsEq` fields are
 unchanged and `LiteralAdmission` transfers (handling `string_package` turning `true` after
 `string_literal_support` certifies the canonical `String` package). -/
 structure RepStep (s s' : parse.Input) : Prop where
@@ -343,7 +342,7 @@ theorem RepJobs.of_repFields {s s' : parse.Input} {k : Model.K} {g : RepGhost}
       ⟨hjo.dead.1, by rw [hf.generations]; exact hjo.dead.2⟩,
       by rw [hf.env]; exact hjo.known,
       by rw [hf.t, hf.env]; exact hjo.env,
-      ⟨by rw [hf.t]; exact hjo.closed.1, fun e he => by rw [hf.t]; exact hjo.closed.2 e he⟩⟩
+      ⟨by rw [hf.t]; exact hjo.closed.1, fun e he => by rw [hf.t]; exact hjo.closed.2 e he⟩, hjo.uncertified⟩
   · rw [hf.jobs]; exact h.gens
   · rw [hf.jobs, hf.context]; exact h.gensCached
   · obtain ⟨hlen, hmap⟩ := h.model
@@ -399,7 +398,7 @@ theorem Rep.of_repStep {s s' : parse.Input} {k : Model.K} {g : RepGhost} {ctr : 
 
 /-! ### 2. Per-pass frames for `Declare` -/
 
-/-- `string_literal_support` preserves all 21 `RepFieldsEq` fields and transfers `LiteralAdmission`
+/-- `string_literal_support` preserves all `RepFieldsEq` fields and transfers `LiteralAdmission`
 (certifying `Spelled` and `StringPackageAdmitted` when flipping `string_package` to `true`). -/
 theorem string_literal_support_repStep {s s' : parse.Input}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
@@ -413,8 +412,7 @@ theorem string_literal_support_repStep {s s' : parse.Input}
     cases Result.ok_injective hcall
     first
     | exact RepStep.refl s
-    | (refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-          rfl, rfl, rfl, rfl, rfl⟩, fun hr hlit => ?_,
+    | (refine ⟨(by constructor <;> rfl), fun hr hlit => ?_,
           fun _ => Or.inr (string_literal_support_admitted hnt (by cases hs : s.string_package <;> simp_all) hcall'),
           fun _ => rfl⟩
        refine ⟨fun _ => string_support_spelled (input := s) hnt hlit.cached hcall', fun root nm hdep hlt => ?_⟩
@@ -861,8 +859,7 @@ private theorem string_literal_support_fields {s s' : parse.Input}
   unwind h
   all_goals
     cases Result.ok_injective h
-    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-      rfl, rfl, rfl, rfl⟩
+    exact (by constructor <;> rfl)
 
 private structure DependencyFields (s s' : parse.Input) : Prop where
   fields : ∀ deps undo, RepFieldsEq { s with dependencies := deps, dependency_undo := undo }
@@ -874,7 +871,7 @@ private theorem DependencyFields.of_fields {s s' : parse.Input} (h : RepFieldsEq
     DependencyFields s s' :=
   ⟨fun _ _ => ⟨h.t, h.env, h.names, h.levels, h.exprs, h.threads, h.jobs, h.recording_deps,
     h.stores, h.package_verdicts, h.base_verdicts, h.context, h.generations, rfl, h.transaction,
-    rfl, h.transaction_failed, h.clique, h.views, h.fingerprints, h.root⟩,
+    rfl, h.transaction_failed, h.clique, h.views, h.fingerprints, h.root, h.mode⟩,
     fun ht => h.dependencies.symm ▸ ht, fun _ => h.dependency_undo⟩
 
 private theorem DependencyFields.trans {s m s' : parse.Input}
@@ -887,8 +884,7 @@ private theorem DependencyFields.update (s : parse.Input) (deps : node_memo.Node
     (htail : MemoTailClear s.dependencies → MemoTailClear deps)
     (hundo : s.transaction = none → undo = s.dependency_undo) :
     DependencyFields s { s with dependencies := deps, dependency_undo := undo, dep_todo := todo } :=
-  ⟨fun _ _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-    rfl, rfl, rfl, rfl, rfl⟩, htail, hundo⟩
+  ⟨fun _ _ => (by constructor <;> rfl), htail, hundo⟩
 
 private theorem dependency_transaction_present {s : parse.Input}
     (flag : core.option.Option.is_some s.transaction = true) (h : s.transaction = none) : False := by
@@ -1080,6 +1076,13 @@ private theorem check_dependencies_fields {s s' : parse.Input} {e : U32}
     cases Result.ok_injective hcall
     exact hf.trans ((DependencyFields.update marked _ _ rest id (fun _ => rfl)).trans
       ((dep_loop_fields _ _ _ hwalk).trans (DependencyFields.update visited _ _ remaining id (fun _ => rfl))))
+
+theorem check_dependencies_mode {s s' : parse.Input} {e : U32}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (hrec : s.recording_deps = false)
+    (hcall : parse.Input.check_dependencies s e = .ok (r, s')) :
+    s'.vlean_enabled = s.vlean_enabled :=
+  ((check_dependencies_fields hrec hcall).fields s.dependencies s.dependency_undo).mode
 
 /-- `check_dependencies` in non-recording mode (`s.recording_deps = false`) leaves every `Rep`
 field except `dependencies`, `dependency_undo`, and `string_package` identically equal, preserves
@@ -1318,7 +1321,7 @@ theorem env_new_fresh_facts {ev : env.Environment} (he : env.Environment.new = .
 `checking_cache = none`, `hints.packed = none`, `base_len = 0#usize`, `root = false`,
 and `root_view = none`. -/
 theorem input_new_fresh_facts {threads : Leap.Statement.NonZeroUsize} {s : parse.Input}
-    (hcall : parse.Input.new threads = .ok s) :
+    {enabled : Bool} (hcall : parse.Input.new threads enabled = .ok s) :
     Unleased s ∧
     s.env.compact_name_intern = none ∧
     s.env.checking_cache = none ∧
@@ -1340,8 +1343,8 @@ theorem input_new_fresh_facts {threads : Leap.Statement.NonZeroUsize} {s : parse
 
 /-- `parse.Input.new_root` delegates to `parse.Input.new` and flips only `root := true`. -/
 theorem input_new_root_eq {threads : Leap.Statement.NonZeroUsize} {s : parse.Input}
-    (hcall : parse.Input.new_root threads = .ok s) :
-    ∃ s₀, parse.Input.new threads = .ok s₀ ∧ s = { s₀ with root := true } := by
+    {enabled : Bool} (hcall : parse.Input.new_root threads enabled = .ok s) :
+    ∃ s₀, parse.Input.new threads enabled = .ok s₀ ∧ s = { s₀ with root := true } := by
   unfold parse.Input.new_root at hcall
   obtain ⟨s₀, h0, hcall⟩ := bind_eq_ok hcall
   unfold parse.Input.into_root at hcall
@@ -1689,7 +1692,8 @@ theorem rep_after_name_builder {s s' : parse.Input} {k : Model.K} {g : RepGhost}
             known := fun i text o ht hkn => by
               rw [resolve_nonlive_env hj0.dead.1]; exact hj0.known i text o ht hkn
             env := henvOK g.rows job.context hj0.env
-            closed := by rw [htEq]; exact hj0.closed }
+            closed := by rw [htEq]; exact hj0.closed
+            uncertified := hj0.uncertified }
       · rw [hjobsEq]; exact hj.gens
       · rw [hjobsEq, show s'.context = s.context by rw [hshape]]; exact hj.gensCached
       · refine ⟨by rw [hjobsEq]; exact hj.model.lenEq, fun i hi => ?_⟩

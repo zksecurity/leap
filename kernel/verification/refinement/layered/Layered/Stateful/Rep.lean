@@ -243,6 +243,8 @@ structure JobOK (s : parse.Input) (rows : U32 → Option env.Decl) (job : parse.
   known : KnownResolutions s.env job.context job.context.known
   env : EnvOK s.t s.env job.context rows
   closed : TermClosed s.t job.decl.ty ∧ ∀ e ∈ job.value.toList, TermClosed s.t e
+  /-- Capture is decided at installation, even when the job runs under a later environment. -/
+  uncertified : job.cert = none
 
 /-- Part 4: queued jobs (no batch is in flight between calls). -/
 structure RepJobs (s : parse.Input) (k : Model.K) (g : RepGhost) : Prop where

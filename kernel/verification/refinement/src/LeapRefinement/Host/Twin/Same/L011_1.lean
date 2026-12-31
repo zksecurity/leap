@@ -4,11 +4,22 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L011_1
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_11
+public import LeapRefinement.Host.Twin.Same.L000_3
+public import LeapRefinement.Host.Twin.Same.L001_9
+public import LeapRefinement.Host.Twin.Same.L002_8
+public import LeapRefinement.Host.Twin.Same.L003_7
+public import LeapRefinement.Host.Twin.Same.L004_9
 public import LeapRefinement.Host.Twin.Same.L010_1
+public import LeapRefinement.Host.Twin.Same.L010_2
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L011_1 Kernel.term.Terms.node
+derive_same_for LeapRefinement.Host.Twin.Bodies.L011_1 Kernel.vlean.cert.capture_cone_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L011_1 Kernel.vlean.hasher.StatementHasher.build_block_interface_loop0_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L011_1 Kernel.vlean.hasher.StatementHasher.build_block_structure
+derive_same_for LeapRefinement.Host.Twin.Bodies.L011_1 Kernel.vlean.hasher.StatementHasher.check_certified_member
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L011_1

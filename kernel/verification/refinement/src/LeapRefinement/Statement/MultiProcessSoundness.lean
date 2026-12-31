@@ -32,9 +32,15 @@ namespace Leap.Statement.MultiProcess
 /-! ### Per-process runs -/
 
 /-- The calls and returns of one process in a multi-process build `b`, in return order, for a
-concurrent run whose relied-on snapshot writes satisfy `ExternalStagingUnmodified`. -/
-def Runs (b : BuildIdentity) (relied : Nat → Prop) (tr : Transcript) : Prop :=
-  ∃ pref, (∃ σ, ExecToConcurrent b relied pref σ) ∧ tr = pref.map fun ev => ⟨ev.call, ev.ret⟩
+concurrent run in the family's scope whose relied-on snapshot writes satisfy `ExternalStagingUnmodified`. -/
+def Runs (b : BuildIdentity) (scope : ExecutionScope) (relied : Nat → Prop) (tr : Transcript) : Prop :=
+  ∃ pref, (∃ σ, ExecToConcurrent b relied pref σ ∧ scope.covers pref σ) ∧
+    tr = pref.map fun ev => ⟨ev.call, ev.ret⟩
+
+/-- Either all processes construct and load inputs with vlean off, or `VLean.sound` is absent
+from every input's raw declaration table at every return prefix of every process. Each condition uses the run that produced the transcript. -/
+def FamilyRuns (b : BuildIdentity) {F : List Transcript} (W : ArtifactProvenance F) : Prop :=
+  ∃ scope, ∀ (k : Nat) tr, F[k]? = some tr → Runs b scope (UsedSnapshotWrite W k) tr
 
 /-! ### Checkpoints, rollbacks, and BLAKE3 collisions -/
 
@@ -154,11 +160,11 @@ structure ValidFamilyInterp (F : List Transcript) (W : ArtifactProvenance F)
       ms k (i + 1) iid' = ms k j iidF
   loadInherits : ∀ (k i : Nat) (trK : Transcript) (ev : Event)
       (bytes : List UInt8) (secsL secsW : List (U32 × Model.Digest))
-      (tcL tcW : Model.Digest) (threads : NonZeroUsize) (iid' : InputId)
+      (tcL tcW : Model.Digest) (threads : NonZeroUsize) (vleanEnabled : Bool) (iid' : InputId)
       (t : Model.EventPos) (trJ : Transcript) (iidJ : InputId) (pathJ : String),
       F[k]? = some trK → trK[i]? = some ev →
-      (ev = ⟨.loadBootstrapMapped bytes secsL tcL threads, .Ok iid'⟩ ∨
-       ev = ⟨.loadBootstrapMappedRoot bytes secsL tcL threads, .Ok iid'⟩) →
+      (ev = ⟨.loadBootstrapMapped bytes secsL tcL threads vleanEnabled, .Ok iid'⟩ ∨
+       ev = ⟨.loadBootstrapMappedRoot bytes secsL tcL threads vleanEnabled, .Ok iid'⟩) →
       W.snapshotSrc ⟨k, i⟩ = some t → F[t.run]? = some trJ →
       trJ[t.step]? = some (⟨.writeBootstrap iidJ pathJ secsW tcW, .Ok bytes⟩ : Event) →
       ms k (i + 1) iid' = ms t.run t.step iidJ
@@ -373,7 +379,7 @@ process transcript sound. -/
 def KernelSoundConclusion (b : BuildIdentity) : Prop :=
   AdmitsAcceptingAndRejectingRuns (Leap.Statement.Runs b) ∧
   ∀ (F : List Transcript) (W : ArtifactProvenance F),
-    (∀ (k : Nat) tr, F[k]? = some tr → Runs b (UsedSnapshotWrite W k) tr) →
+    FamilyRuns b W →
     HasBlake3Collision F ∨
     ∃ (ms : Nat → Nat → InputId → HandleInterp)
       (importRen : Model.EventPos → Model.Renaming),

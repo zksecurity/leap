@@ -4,15 +4,14 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L040_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_5
 public import LeapRefinement.Host.Twin.Same.L004_3
 public import LeapRefinement.Host.Twin.Same.L005_0
 public import LeapRefinement.Host.Twin.Same.L005_1
 public import LeapRefinement.Host.Twin.Same.L007_1
+public import LeapRefinement.Host.Twin.Same.L007_3
 public import LeapRefinement.Host.Twin.Same.L008_0
 public import LeapRefinement.Host.Twin.Same.L010_0
 public import LeapRefinement.Host.Twin.Same.L011_0
-public import LeapRefinement.Host.Twin.Same.L020_1
 public import LeapRefinement.Host.Twin.Same.L024_0
 public import LeapRefinement.Host.Twin.Same.L024_1
 public import LeapRefinement.Host.Twin.Same.L025_0
@@ -29,5 +28,5 @@ meta import LeapRefinement.Host.SameCores
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L040_0 Kernel.inductive.generate_nested
-derive_same_for LeapRefinement.Host.Twin.Bodies.L040_0 Kernel.parse.Input.settle_batch
+derive_same_for LeapRefinement.Host.Twin.Bodies.L040_0 Kernel.parse.Input.recheck
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L040_0

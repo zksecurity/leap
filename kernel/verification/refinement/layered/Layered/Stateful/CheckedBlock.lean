@@ -1164,7 +1164,7 @@ private theorem generate_nested_post_deps_twin {cfg : limits.Config} {s₀ input
         (arenaLen_le_of_extends hstage4.store.terms.store.terms.store.packed phys.terms.store.terms.store.packed grow.2.2.1.packed)
         (arenaLen_le_of_extends hstage4.store.terms.levels.mem phys.terms.levels.mem grow.2.2.2.1) dt, nq⟩
   obtain ⟨⟨r16, input10⟩, _, dRecRun, hrun⟩ := body_bind_ok hrun
-  have hdRecSrc := Leap.Host.Transfer.inductive.declare_src hphys9.keys.tables.1 hphys9.nameMap hphys9.declMap
+  have hdRecSrc := Leap.Host.Transfer.inductive.declare_src hphys9.keys.tables.1 hphys9.keys.tables.2.1.base hphys9.nameMap hphys9.declMap
     hviews9.closures leg10m dRecRun
   obtain ⟨_, preDRec⟩ := body_prefix _ _ dRecRun
   have leg11 := allReplies_suffix (preDRec ▸ leg10m)
@@ -1379,7 +1379,7 @@ private theorem generate_nested_post_zero_rank_twin {cfg : limits.Config} {s₀ 
   have hidx5 : ∀ l ∈ (alloc.vec.Vec.deref index_levels).val, l.val < arenaLen input5.t.u.levels :=
     fun l hl => (hidx4 l (by simpa [vec_deref_val] using hl)).trans_le hlv45
   obtain ⟨⟨r6, input6⟩, _, diRun, hrun⟩ := body_bind_ok hrun
-  have hdiSrc := Leap.Host.Transfer.inductive.declare_inductives_src hstage5.store.keys.tables.1 hstage5.store.nameMap
+  have hdiSrc := Leap.Host.Transfer.inductive.declare_inductives_src hstage5.store.keys.tables.1 hstage5.store.keys.tables.2.1.base hstage5.store.nameMap
     hstage5.store.declMap hstage5.views.closures hqR diRun
   obtain ⟨_, preDi⟩ := body_prefix _ _ diRun
   have leg6 := allReplies_suffix (preDi ▸ hqR)
@@ -1479,7 +1479,7 @@ private theorem generate_nested_post_zero_rank_twin {cfg : limits.Config} {s₀ 
         -- Step 11: declare_constructors
         obtain ⟨i0, _, hrun⟩ := body_bind_lift_ok hrun
         obtain ⟨⟨r12, input9⟩, _, dcRun, hrun⟩ := body_bind_ok hrun
-        have hdcSrc := Leap.Host.Transfer.inductive.declare_constructors_src hphys8.keys.tables.1 hphys8.nameMap
+        have hdcSrc := Leap.Host.Transfer.inductive.declare_constructors_src hphys8.keys.tables.1 hphys8.keys.tables.2.1.base hphys8.nameMap
           hphys8.declMap
           (fun c => by rw [show input8.views = input7.views by rw [hsh8], show input7.views = input6.views by rw [hsh7], h6v]; exact hstage5.views.closures c)
           leg8m dcRun
@@ -1876,7 +1876,7 @@ private theorem generate_nested_accepted_post_deps {cfg : limits.Config} {input9
   dsimp only [postDepsBody, mapErrBody] at hrun
   obtain ⟨vWr, hvWr, hrun⟩ := body_bind_lift_ok hrun
   obtain ⟨⟨r16, input10⟩, _, decRun, hrun⟩ := body_bind_ok hrun
-  have hdecSrc := Leap.Host.Transfer.inductive.declare_src wf9.names wf9.nameMap wf9.decls wf9.closures hq decRun
+  have hdecSrc := Leap.Host.Transfer.inductive.declare_src wf9.names wf9.nameKeys wf9.nameMap wf9.decls wf9.closures hq decRun
   obtain ⟨_, preDec⟩ := body_prefix _ _ decRun
   have leg13 := allReplies_suffix (preDec ▸ hq)
   obtain ⟨r17, _, mapDecRun, hrun⟩ := body_bind_ok hrun
@@ -1995,7 +1995,7 @@ private theorem generate_nested_accepted_post_zero_rank {cfg : limits.Config} {s
       storeLevels := hL4
       storeMap := hM4 }
   obtain ⟨⟨r6, input6⟩, _, diRun, hrun⟩ := body_bind_ok hrun
-  have hdiSrc := Leap.Host.Transfer.inductive.declare_inductives_src wf5.names wf5.nameMap wf5.decls wf5.closures legR diRun
+  have hdiSrc := Leap.Host.Transfer.inductive.declare_inductives_src wf5.names wf5.nameKeys wf5.nameMap wf5.decls wf5.closures legR diRun
   obtain ⟨_, preDi⟩ := body_prefix _ _ diRun
   have leg8 := allReplies_suffix (preDi ▸ legR)
   obtain ⟨r7, _, mapDiRun, hrun⟩ := body_bind_ok hrun
@@ -2060,7 +2060,7 @@ private theorem generate_nested_accepted_post_zero_rank {cfg : limits.Config} {s
             closures := hviews8.symm ▸ wf7.closures, storeLevels := hL6, storeMap := hM6 }
         obtain ⟨i0, hi0, hrun⟩ := body_bind_lift_ok hrun
         obtain ⟨⟨r12, input9⟩, _, dcRun, hrun⟩ := body_bind_ok hrun
-        have hdcSrc := Leap.Host.Transfer.inductive.declare_constructors_src wf8.names wf8.nameMap
+        have hdcSrc := Leap.Host.Transfer.inductive.declare_constructors_src wf8.names wf8.nameKeys wf8.nameMap
           wf8.decls wf8.closures leg10m dcRun
         obtain ⟨_, preDc⟩ := body_prefix _ _ dcRun
         have leg11 := allReplies_suffix (preDc ▸ leg10m)

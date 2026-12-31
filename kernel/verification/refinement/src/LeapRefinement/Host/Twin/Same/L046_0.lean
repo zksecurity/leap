@@ -5,14 +5,21 @@ public import LeapRefinement.Host.Twin.Bodies.L046_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_0
-public import LeapRefinement.Host.Twin.Same.L000_6
 public import LeapRefinement.Host.Twin.Same.L001_0
+public import LeapRefinement.Host.Twin.Same.L001_1
+public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L002_3
 public import LeapRefinement.Host.Twin.Same.L003_0
+public import LeapRefinement.Host.Twin.Same.L003_3
+public import LeapRefinement.Host.Twin.Same.L004_3
+public import LeapRefinement.Host.Twin.Same.L004_5
+public import LeapRefinement.Host.Twin.Same.L005_5
 public import LeapRefinement.Host.Twin.Same.L005_6
+public import LeapRefinement.Host.Twin.Same.L006_4
+public import LeapRefinement.Host.Twin.Same.L007_0
 public import LeapRefinement.Host.Twin.Same.L007_4
-public import LeapRefinement.Host.Twin.Same.L014_1
-public import LeapRefinement.Host.Twin.Same.L015_1
+public import LeapRefinement.Host.Twin.Same.L016_2
+public import LeapRefinement.Host.Twin.Same.L032_0
 public import LeapRefinement.Host.Twin.Same.L045_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
@@ -23,7 +30,7 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.core.result.Result
 derive_same_for LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.declaration.Input.declare
 derive_same_for LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.declaration.Input.declare.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.declaration.Input.declare.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.parse.artifact.Input.commit_artifact_checkpoint
-derive_same_for LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.parse.artifact.Input.open_module_artifact
-derive_same_for LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.parse.query.Input.query'
+derive_same_for LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.parse.query.Input.query_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.parse.transaction.Input.checkpoint
+derive_same_for LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.parse.transaction.Input.commit_checkpoint
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L046_0

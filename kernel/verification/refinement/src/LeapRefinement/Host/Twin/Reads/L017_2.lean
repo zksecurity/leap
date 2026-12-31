@@ -9,10 +9,12 @@ public import LeapRefinement.Host.Twin.Reads.L012_0
 public import LeapRefinement.Host.Twin.Reads.L012_1
 public import LeapRefinement.Host.Twin.Reads.L014_1
 public import LeapRefinement.Host.Twin.Reads.L016_0
+public import LeapRefinement.Host.Twin.Reads.L016_2
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_2 Kernel.quotient.check_eq
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_2 Kernel.vlean.hasher.StatementHasher.resolve_cone
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L017_2

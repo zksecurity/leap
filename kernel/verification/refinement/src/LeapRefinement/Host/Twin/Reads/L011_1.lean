@@ -3,11 +3,22 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L011_1
 public import LeapRefinement.Host.ReadsWithin
+public import LeapRefinement.Host.Twin.Reads.L000_11
+public import LeapRefinement.Host.Twin.Reads.L000_3
+public import LeapRefinement.Host.Twin.Reads.L001_9
+public import LeapRefinement.Host.Twin.Reads.L002_8
+public import LeapRefinement.Host.Twin.Reads.L003_7
+public import LeapRefinement.Host.Twin.Reads.L004_9
 public import LeapRefinement.Host.Twin.Reads.L010_1
+public import LeapRefinement.Host.Twin.Reads.L010_2
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L011_1 Kernel.term.Terms.node
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L011_1 Kernel.vlean.cert.capture_cone_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L011_1 Kernel.vlean.hasher.StatementHasher.build_block_interface_loop0_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L011_1 Kernel.vlean.hasher.StatementHasher.build_block_structure
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L011_1 Kernel.vlean.hasher.StatementHasher.check_certified_member
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L011_1

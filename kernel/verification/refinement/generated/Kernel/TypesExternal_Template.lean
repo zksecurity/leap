@@ -386,3 +386,7 @@ axiom alloc.io.buffered.IntoInnerError (W : Type _) : Type
 @[rust_type "num_bigint::ParseBigIntError"]
 axiom num_bigint.ParseBigIntError : Type
 
+/-- [leap_kernel::vlean::verifier::transport::Session]
+    Source: 'src/vlean/verifier.rs', lines 333:4-337:5 -/
+axiom vlean.verifier.transport.Session : Type
+

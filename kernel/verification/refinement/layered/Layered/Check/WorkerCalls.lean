@@ -70,8 +70,8 @@ theorem validate_signature_calls {t ev ctx decl r out}
     cases Result.ok_injective run
     exact ⟨base, _, mark, hb, hv, hm, .inl ⟨Classical.byContradiction fun ne => h (cmp.2 ne), rfl⟩⟩
 
-/-- A job selects the store of its context and checks its declaration. -/
-theorem worker_job_calls {t ev store job out}
+/-- An uncertified job selects the store of its context and checks its declaration. -/
+theorem worker_job_calls {t ev store out} {job : parse.Job} (ordinary : job.cert = none)
     (run : parse.check_job t ev store job = Result.ok out) :
     ∃ selected, nbe.Store.for_context store job.context = Result.ok selected ∧
       check.check_declaration t ev job.context selected job.decl job.value job.theorem
@@ -79,6 +79,11 @@ theorem worker_job_calls {t ev store job out}
   unfold parse.check_job at run
   simp only [lift, alloc.sync.Arc.deref, bind_ok] at run
   obtain ⟨selected, hs, run⟩ := bind_eq_ok run
+  rw [ordinary] at run
+  obtain ⟨cert, hc, run⟩ := bind_eq_ok run
+  change Result.ok (none : Option vlean.cert.CertifiedJob) = .ok cert at hc
+  cases Result.ok_injective hc
+  dsimp only at run
   exact ⟨selected, hs, run⟩
 
 abbrev WorkerError := error_ast.Error error.Diagnostic

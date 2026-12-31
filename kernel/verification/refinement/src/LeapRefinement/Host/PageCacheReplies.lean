@@ -3,6 +3,7 @@ module
 public import LeapRefinement.Host.PageCacheOps
 public import LeapRefinement.Host.TwinPagesRel
 public import LeapRefinement.Host.SessionPoolBody
+public import LeapRefinement.Host.UncertifiedRequests
 public import LeapRefinement.Host.SessionCatch
 public import LeapRefinement.Host.EntrySameHistories
 public import LeapRefinement.Host.ProcessStart
@@ -71,6 +72,38 @@ private theorem body_step_stuck {σ : Signature} {α : Type} {b : Body σ α}
   · simp [Body.step, hn] at hs
   · simp [Body.step, hn] at hs
   · simp [Body.step, hn] at hs
+
+/-- A successful evaluation preserves the result predicate when every consumed reply
+satisfies the relation. The cursor may have an unused suffix. -/
+theorem eval_relOK {σ : Signature} {α : Type} {b : Body σ α} {A R Q}
+    (rel : Body.RelOK A R Q b) {q rest : Cursor σ} {x : α}
+    (ev : b.eval b.entry q = ok (x, rest))
+    (replies : AllReplies (fun r : ReplyAt σ => R r.site r.arg r.val) q) : Q x := by
+  have reach : ∀ {f g : b.Frame} {q mid : Cursor σ}, StepsTo b.step f q g mid →
+      Body.ReachesWith R b f →
+      AllReplies (fun r : ReplyAt σ => R r.site r.arg r.val) q → Body.ReachesWith R b g := by
+    intro f g q mid steps
+    induction steps with
+    | refl => exact fun hr _ => hr
+    | @step f f₁ g q q₁ _ hs _ ih =>
+      intro hr valid
+      cases hnf : b.next f with
+      | reduce fn =>
+        have heq := (body_step_reduce hnf).symm.trans hs
+        obtain ⟨hsum, hq⟩ := Prod.mk.inj (Result.ok_injective heq)
+        cases Sum.inr.inj hsum
+        subst hq
+        exact ih (.reduce hr hnf) valid
+      | read k a res =>
+        obtain ⟨v, t, rfl, rfl⟩ := body_step_read_inv hnf hs
+        exact ih (.read hr hnf (valid _ List.mem_cons_self)) (fun r h => valid r (List.mem_cons_of_mem _ h))
+      | done _ => exact (body_step_done_ne_inr hnf hs).elim
+      | fail e => exact ((body_step_stuck hs).1 e hnf).elim
+      | unwind e => exact ((body_step_stuck hs).2.1 e hnf).elim
+      | abort e => exact ((body_step_stuck hs).2.2.1 e hnf).elim
+      | diverge => exact ((body_step_stuck hs).2.2.2 hnf).elim
+  obtain ⟨g, steps, done⟩ := Body.eval_to_stepsTo b _ _ _ _ ev
+  exact rel.2 g x (reach steps .entry replies) done
 
 private theorem stepsTo_to_bodyPrefix_aux {α : Type} {b : Body Generated.signature α} :
     ∀ {f g : b.Frame} {q mid : Cursor Generated.signature},
@@ -432,6 +465,9 @@ theorem ReplyPageOK.mono {t₁ t₂ : PageTags} (hle : t₁.Le t₂) :
   | ⟨.vecCapacity _, _, _, _⟩, _ => trivial
   | ⟨.hintTailCapacity, _, _, _⟩, _ => trivial
   | ⟨.cacheCapacity, _, _, _⟩, _ => trivial
+  | ⟨.verifierAcquire, _, _, _⟩, _ => trivial
+  | ⟨.verifierExchange, _, _, _⟩, _ => trivial
+  | ⟨.verifierFinish, _, _, _⟩, _ => trivial
   | ⟨.storeSize, _, _, _⟩, _ => trivial
   | ⟨.decodedBytes _, _, _, _⟩, _ => trivial
   | ⟨.onceLockNew _ _, _, _, _⟩, _ => trivial
@@ -1179,8 +1215,8 @@ structure PagesABI (A : ABI) (p : Nat) (ops : PublicOps A p)
   sameHistories : ∀ c a, Body.SameHistories (entry c a).body ((coarseBody c a).expand Twin.fineOp)
   relOK : ∀ P c a, ArgsOK P c a →
     Body.RelOK (A_coarse P) (R_coarse P) (RetOK P c a) (coarseBody c a)
-  enter_ok : ∀ P history act limits c a s t,
-    StateOK P s → ops.enter history act limits c a s = some t →
+  enter_ok : ∀ (P : PagesPred) history act limits c a s t,
+    (∀ enabled, P.mode enabled) → StateOK P s → ops.enter history act limits c a s = some t →
     StateOK P t ∧ ArgsOK P c a
   leave_ok : ∀ P history act c a r out s t,
     StateOK P s → RetOK P c a ((entry c a).pack ⟨r, out⟩) →
@@ -1224,6 +1260,9 @@ theorem SavedEntryOK.mono {A : ABI} {p : Nat} {ops : PublicOps A p}
   | .site (.vecCapacity _) _, _ => trivial
   | .site .hintTailCapacity _, _ => trivial
   | .site .cacheCapacity _, _ => trivial
+  | .site .verifierAcquire _, _ => trivial
+  | .site .verifierExchange _, _ => trivial
+  | .site .verifierFinish _, _ => trivial
   | .site .storeSize _, _ => trivial
   | .site (.decodedBytes _) _, _ => trivial
   | .site (.onceLockNew _ _) _, _ => trivial
@@ -1511,7 +1550,7 @@ private theorem bodyPrefix_waiting_leave_read {α : Type} {b : Body Generated.si
   cases h with
   | leave atBind _ => exact ⟨_, atBind⟩
 
-private theorem parent_beginSite_read {A p} {code : CodeTable A} {history : List (Label A p)}
+theorem parent_beginSite_read {A p} {code : CodeTable A} {history : List (Label A p)}
     {owner : Activation p} {ancestor : Option (Activation p)} {e : Entry A}
     {f : CursorState (code e).body.Frame} {g : (code e).body.Frame}
     {t : ResourceId p .invocation} {site : Generated.Site} {arg : Generated.Arg site}
@@ -1528,6 +1567,111 @@ private theorem parent_beginSite_read {A p} {code : CodeTable A} {history : List
     cases List.cons.inj hev |>.1
     subst hpair
     exact ⟨res', hp0, hnr⟩
+
+/-- Read the suspended thread and its request from the same step of the process log. -/
+theorem thread_beginSite {A : ABI} {p : Nat} {code : CodeTable A} {history : List (Label A p)}
+    {s s' : Activations code p} {owner : Activation p} {t : ResourceId p .invocation}
+    {site : Generated.Site} {arg : Generated.Arg site} {start : ThreadStart}
+    (hist : ActivationHistory history s) (step : ActivationStep s ⟨owner, .beginSite t site arg⟩ s')
+    (parent : (s.stack owner.lane).head?.map Saved.entry = some (.thread start)) :
+    ∃ (ancestor : Option (Activation p)) (f : CursorState (code (.thread start)).body.Frame)
+      (g : (code (.thread start)).body.Frame) (drops : List DropItem),
+      SuspendedAt (⟨owner, ancestor, .thread start, f, false, drops⟩ : Saved code p) history ∧
+      BodyPrefix (code (.thread start)).body f [.enter t.serial site arg] (.waiting g t.serial) := by
+  have cur := step.current
+  change BracketStep code owner _ (s.stack owner.lane) (some (.beginSite t site arg)) _ (s'.stack owner.lane) at cur
+  have frames := hist.frames owner.lane
+  generalize hs : s.stack owner.lane = stack at cur frames parent
+  generalize s'.stack owner.lane = next at cur
+  generalize s'.nextTicket = ticket at cur
+  cases cur with
+  | beginSite _ _ call =>
+    simp only [List.head?_cons, Option.map_some, Option.some.injEq] at parent
+    subst_vars
+    cases frames with
+    | cons _ _ suspended _ => exact ⟨_, _, _, _, suspended, call⟩
+
+/-- A worker entering a catch has received a task sent by an earlier call. Recover the
+actual work and the job slice from the suspended thread, before the catch replies. -/
+theorem thread_catch_origin {A : ABI} (pool : PoolCellTrace A) {code : CodeTable A} {entry}
+    {j : Nat} {owner : Activation pool.p} {ancestor : Option (Activation pool.p)}
+    {start : ThreadStart} {f : CursorState (code (.thread start)).body.Frame}
+    {g : (code (.thread start)).body.Frame} {t : ResourceId pool.p .invocation}
+    {site : Generated.Site} {arg : Generated.Arg site} {drops : List DropItem}
+    (pinned : CodePinned code entry)
+    (suspended : SuspendedAt ⟨owner, ancestor, .thread start, f, false, drops⟩ (pool.log.take j))
+    (enter : BodyPrefix (code (.thread start)).body f [.enter t.serial site arg] (.waiting g t.serial))
+    (kind : CatchKind) (a : kind.Arg) (req : catchRequest t.serial kind a = .enter t.serial site arg) :
+    ∃ (work : parse.Work) (i : Nat) (hi : i < pool.log.length) (act : Activation pool.p)
+      (th : std.sync.mpsc.Sender parse.checkers.Task) (tx : std.sync.mpsc.Sender WorkerValue) (tk : Nat),
+      i < j ∧ pool.log[i] = ⟨act, .returnSite ⟨.send .task, (th, .Check work tx), .Ok (), tk⟩⟩ ∧
+      catchJobs kind a = work.jobs.val ∧
+      (OrdinaryDispatch (Leap.Host.Generated.Body.Kernel.parse.Work.run work) →
+        (catchFineBody kind a).ReadsWithin OutsideTransport) := by
+  obtain ⟨res, pref, read⟩ := parent_beginSite_read suspended enter
+  obtain ⟨fr, resume, hp, hn⟩ := stepsTo_of_eq_entry (pinned.thread start) pref read
+  have steps := BodyPrefix.to_stepsTo hp []
+  have ev : (Entry.thread (A := A) start).events owner (pool.log.take j) = bindEvents owner (pool.log.take j) := rfl
+  rw [ev, bindEvents_replies, List.append_nil] at steps
+  have sites : site ≠ .recv .task ∧ isDeliverTailSite site = false := by
+    cases kind <;> cases req <;> exact ⟨(fun h => nomatch h), rfl⟩
+  obtain ⟨queue, work, tx, received, _, q, frame, reply, mem, _, path, next⟩ :=
+    serveLoop_stepsTo_workRun steps sites.1 sites.2 hn
+  obtain ⟨label, hl, hr⟩ := List.mem_filterMap.mp mem
+  obtain ⟨n, hn, rfl⟩ := List.getElem_of_mem hl
+  simp only [List.length_take, Nat.lt_min] at hn
+  rw [List.getElem_take] at hr
+  have recv : pool.log[n]'hn.2 = ⟨owner, .returnSite ⟨.recv .task, queue, .Ok (.Check work tx), received⟩⟩ := by
+    generalize h : pool.log[n]'hn.2 = lab at hr
+    obtain ⟨who, obs⟩ := lab
+    cases obs <;> simp only [directReply, reduceCtorEq] at hr
+    case returnSite r =>
+      split at hr
+      · rename_i eq
+        cases Option.some.inj hr
+        subst eq
+        rfl
+      · cases hr
+  obtain ⟨i, lt, act, th, tk, sent⟩ := pool.taskChannel_origin hn.2 recv
+  refine ⟨work, i, lt.trans hn.2, act, th, tx, tk, lt.trans hn.1, sent, ?_⟩
+  obtain ⟨events, _, workPath⟩ := StepsTo.to_bodyPrefix path
+  have waiting := workPath.append (BodyPrefix.enter (t := t.serial) next (.stop _))
+  have request : catchRequest t.serial kind a ∈ events ++ [.enter t.serial site arg] := by
+    rw [req]; exact List.mem_append_right _ List.mem_cons_self
+  exact ⟨catchJobs_eq (work_catch_from work) waiting kind a request,
+    fun dispatch => dispatch waiting kind a request⟩
+
+/-- Recover the caller's checkersRun operation from a live thread at catch entry,
+including work whose handle is subsequently lost. -/
+theorem session_thread_catch_dispatch {b : BuildIdentity} {H : Host sessionABI}
+    (host : WellBehavedHost H) (r : Run b H)
+    {j : Nat} (hj : j < r.log.length) {owner : Activation r.p} {start : ThreadStart}
+    {t : ResourceId r.p .invocation} {site : Generated.Site} {arg : Generated.Arg site}
+    (label : r.log[j] = ⟨owner, .beginSite t site arg⟩)
+    (parent : ((r.states j).activations.stack owner.lane).head?.map Saved.entry = some (.thread start))
+    (kind : CatchKind) (a : kind.Arg) (req : catchRequest t.serial kind a = .enter t.serial site arg) :
+    ∃ (work : parse.Work) (i : Nat) (hi : i < r.log.length) (act : Activation r.p) (tx : std.sync.mpsc.Sender WorkerValue),
+      i < j ∧ catchJobs kind a = work.jobs.val ∧
+      (OrdinaryDispatch (Leap.Host.Generated.Body.Kernel.parse.Work.run work) →
+        (catchFineBody kind a).ReadsWithin OutsideTransport) ∧
+    ∃ (c1 : Call) (a1 : SessionArgs c1) (anc1 : Option (Activation r.p))
+      (f1 : CursorState (r.code (.abi c1 a1)).body.Frame)
+      (p_ch' : Nat) (_ : p_ch' < i)
+      (rx' : std.sync.mpsc.Receiver WorkerValue) (t_ch' : Nat)
+      (c' : parse.checkers.Checkers) (res' : PureSite.Reply .checkersRun → (coarseEntry c1 a1).body.Frame),
+      ∃ u1 drops1, ⟨act, anc1, .abi c1 a1, f1, u1, drops1⟩ ∈ (r.states i).activations.stack act.lane ∧
+      r.log[p_ch']'(by omega) = ⟨act, .returnSite ⟨.channelNew .result, (), (tx, rx'), t_ch'⟩⟩ ∧
+      StepsTo ((coarseEntry c1 a1).body.expand Twin.fineOp).step
+        (.caller (coarseEntry c1 a1).body.entry)
+        (cursorFor act (r.log.take p_ch'))
+        (.inOp .checkersRun (c', work) res' (Twin.fineOp .checkersRun (c', work)).entry) [] := by
+  have step := (r.step j hj).stack
+  rw [label] at step
+  obtain ⟨_, _, _, _, suspended, enter⟩ :=
+    Leap.Host.PageCacheReplies.thread_beginSite (r.history j hj.le) step parent
+  obtain ⟨work, i, hi, act, _, tx, _, lt, sent, same, safe⟩ :=
+    Leap.Host.PageCacheReplies.thread_catch_origin (r.toPoolCellTrace host) r.pinned suspended enter kind a req
+  exact ⟨work, i, hi, act, tx, lt, same, safe, abi_sendTask_origin host r hi sent⟩
 
 /-- Sites tracked by the page-cache replay invariant (excluded from `stagedDrop`, `nonBodySite`,
 and `atomicUpdate`). -/
@@ -1758,7 +1902,7 @@ private theorem parent_read_origin {A : ABI} {p : Nat} {code : CodeTable A} {ops
 
 /-! #### Per-step preservation lemmas -/
 
-private theorem fineOp_catchWorker_stepsTo_read (ck : CatchKind) (a : ck.Arg)
+theorem fineOp_catchWorker_stepsTo_read (ck : CatchKind) (a : ck.Arg)
     {q : Cursor Generated.signature} {g : (Twin.fineOp (.catchWorker ck) a).Frame}
     {site : Generated.Site} {arg : Generated.Arg site} {res}
     (hst : StepsTo (Twin.fineOp (.catchWorker ck) a).step
@@ -2722,6 +2866,7 @@ private theorem step_returnSite_sameTags {A : ABI} {p : Nat} {code : CodeTable A
   | localKeyGet | atomicBoolLoad | vecCapacity _ | hintTailCapacity | cacheCapacity =>
     obtain ⟨_, ht, _⟩ := heff
     exact ⟨inv.cells.of_eq (t := t.cells) (by rw [ht]) (by rw [ht]) (by rw [ht]), trivial⟩
+  | verifierAcquire | verifierExchange | verifierFinish
   | atomicUpdate | mappedAligned | arcStrongCount _ | arcPtrEqImage | storeSize | decodedBytes _ =>
     obtain ⟨ht, _⟩ := heff
     exact ⟨inv.cells.of_eq (t := t.cells) (by rw [ht]) (by rw [ht]) (by rw [ht]), trivial⟩
@@ -3007,7 +3152,7 @@ private theorem PageReplayInv.step_other {A : ABI} {p : Nat} {code : CodeTable A
     obtain ⟨_, ⟨_, _, ht, _⟩, _⟩ := hstep.cells.heapAndAtomic
     have hcells' := inv.cells.of_eq (t := t.cells) (by rw [ht]) (by rw [ht]) (by rw [ht])
     obtain ⟨limits, _, hop_ent⟩ := hstep.publicEffect
-    obtain ⟨hpub', hargs⟩ := abi.enter_ok (PagesValid tags) history owner limits c args s.public t.public inv.pubOK hop_ent
+    obtain ⟨hpub', hargs⟩ := abi.enter_ok (PagesValid tags) history owner limits c args s.public t.public (fun _ => trivial) inv.pubOK hop_ent
     change BracketStep code owner _ _ (some (.enter c args)) _ _ at hact
     cases hact with
     | enter fresh =>

@@ -6,6 +6,7 @@ public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L016_2
 public import LeapRefinement.Host.Twin.Same.L017_1
+public import LeapRefinement.Host.Twin.Same.L017_2
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
@@ -13,4 +14,5 @@ meta import LeapRefinement.Host.SameCores
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L018_2 Kernel.parse.Input.check_dependencies
 derive_same_for LeapRefinement.Host.Twin.Bodies.L018_2 Kernel.parse.query.open
+derive_same_for LeapRefinement.Host.Twin.Bodies.L018_2 Kernel.vlean.hasher.StatementHasher.address_with_budget
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L018_2

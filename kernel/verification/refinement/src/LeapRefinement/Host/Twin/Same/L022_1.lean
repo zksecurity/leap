@@ -4,11 +4,17 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L022_1
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_11
+public import LeapRefinement.Host.Twin.Same.L000_3
+public import LeapRefinement.Host.Twin.Same.L001_9
+public import LeapRefinement.Host.Twin.Same.L002_7
+public import LeapRefinement.Host.Twin.Same.L010_1
 public import LeapRefinement.Host.Twin.Same.L015_0
 public import LeapRefinement.Host.Twin.Same.L016_1
 public import LeapRefinement.Host.Twin.Same.L017_1
 public import LeapRefinement.Host.Twin.Same.L020_0
 public import LeapRefinement.Host.Twin.Same.L021_0
+public import LeapRefinement.Host.Twin.Same.L021_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
@@ -20,4 +26,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L022_1 Kernel.nbe.Engine.types_a
 derive_same_for LeapRefinement.Host.Twin.Bodies.L022_1 Kernel.nbe.Engine.weak_head
 derive_same_for LeapRefinement.Host.Twin.Bodies.L022_1 Kernel.parse.Input.declaration
 derive_same_for LeapRefinement.Host.Twin.Bodies.L022_1 Kernel.parse.Input.typed_theorem
+derive_same_for LeapRefinement.Host.Twin.Bodies.L022_1 Kernel.vlean.cert.check_certified_job
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L022_1

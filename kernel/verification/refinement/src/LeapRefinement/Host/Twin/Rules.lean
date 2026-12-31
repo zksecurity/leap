@@ -44,6 +44,15 @@ def catchWorker.workerShared : ∀ s o f, BodyImplementation Leap.Host.Twin.sour
 def catchWorker.recheck : ∀ s o f, BodyImplementation Leap.Host.Twin.sourceCall (parse.catch_worker parse.recheck_run.Insts.CoreOpsFunctionFnOncePairRecheckStateMut1ProgressPairOptionPairUsizeErrorDiagnosticStore s o f) :=
   fun s o f => BodyImplementation.read (source := Leap.Host.Twin.sourceCall) (PureSite.catchWorker .recheck) (s, o, f)
 
+def verifierAcquire : BodyImplementation Leap.Host.Twin.sourceCall (vlean.verifier.transport.acquire) :=
+  BodyImplementation.read (source := Leap.Host.Twin.sourceCall) PureSite.verifierAcquire ()
+
+def verifierExchange : ∀ (s : vlean.verifier.transport.Session) (bytes : Slice U8), BodyImplementation Leap.Host.Twin.sourceCall (vlean.verifier.transport.exchange s bytes) :=
+  fun s bytes => BodyImplementation.read (source := Leap.Host.Twin.sourceCall) PureSite.verifierExchange (s, bytes)
+
+def verifierFinish : ∀ (s : vlean.verifier.transport.Session) (reuse : Bool), BodyImplementation Leap.Host.Twin.sourceCall (vlean.verifier.transport.finish s reuse) :=
+  fun s reuse => BodyImplementation.read (source := Leap.Host.Twin.sourceCall) PureSite.verifierFinish (s, reuse)
+
 def stagedCreate (p : Leap.Host.Twin.Arg PureSite.stagedCreate) : BodyImplementation Leap.Host.Twin.sourceCall (snapshot.Staged.create p) :=
   BodyImplementation.read (source := Leap.Host.Twin.sourceCall) PureSite.stagedCreate p
 

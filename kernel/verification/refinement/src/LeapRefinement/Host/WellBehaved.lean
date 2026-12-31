@@ -43,13 +43,14 @@ inductive LawGroup where
   | files
   /-- `Arc::get_mut`, `Arc::strong_count` and `Arc::ptr_eq`. -/
   | refcount
-  /-- Public entries, returns, caller drops and site entries. -/
+  /-- Public entries, returns, caller drops, site entries and verifier transport replies. -/
   | boundary
   deriving DecidableEq
 
 /-- The law group of a site's reply. -/
 def _root_.Leap.Host.Generated.Site.group : Site → LawGroup
   | .vecCapacity _ | .hintTailCapacity | .cacheCapacity | .storeSize | .decodedBytes _ | .mappedAligned => .memory
+  | .verifierAcquire | .verifierExchange | .verifierFinish => .boundary
   | .spawn => .threads
   | .catchWorker_parse_worker_entry_0 | .catchWorker_parse_worker_entry_1 | .catchWorker_parse_Input_recheck_0 =>
       .unwinding

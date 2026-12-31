@@ -1,13 +1,15 @@
 # leap-kernel
 
-`leap-kernel` is Leap's kernel: a fast Lean 4 kernel in safe Rust, with a [machine-checked proof](verification/README.md) that it is sound and consistent. Leap uses it to check every declaration it builds and every `.olean` it converts.
+`leap-kernel` is Leap's Lean 4 kernel, written in safe Rust. Leap uses it to check every declaration it builds and every `.olean` it converts.
 
-- **Sound:** every safe declaration it accepts follows Lean's typing rules, as formalized in [metalean](https://github.com/intgrah/metalean).
-- **Consistent:** with only Lean's three standard axioms, you can't prove `False`, and everything you prove is true in a set-theoretic model.
-- **Fast:** it checks all of Mathlib in under 30 seconds on the [Lean Kernel Arena](https://arena.lean-lang.org/), using 4 threads. The official kernel takes 11 minutes.
-- **The real thing:** the proof is about the optimized Rust code that Leap runs, not a slower reference version.
+The [proof](verification/README.md) covers a build if vlean stays off everywhere, including in the processes that wrote its caches. You can also mix modes if no kernel state contains a declaration named `VLean.sound` when a call returns. Even a pending declaration counts. See [which histories are covered](verification/ASSUMPTIONS.md#which-histories-are-covered) for the precise rule.
 
-The proof covers the kernel as Leap calls it, through its [Rust API](#rust-library-api). The standalone command-line reader for exported files is not covered. The [proof page](verification/README.md) has the exact statements and assumptions.
+- **Sound** — In a covered build, under the [documented assumptions](verification/ASSUMPTIONS.md), every safe declaration the kernel [accepts](verification/ASSUMPTIONS.md#what-a-successful-check-means) follows Lean's typing rules as formalized in [metalean](https://github.com/intgrah/metalean).
+- **Consistent** — In a covered build with only Lean's three standard safe axioms at their standard types, you can't prove `False`, and every proposition you prove is true in a set-theoretic model. This result assumes inaccessible cardinals.
+- **Fast** — It checks all of Mathlib in under 30 seconds on the [Lean Kernel Arena](https://arena.lean-lang.org/), using 4 threads. The official kernel takes 11 minutes.
+- **The real thing** — The proof covers the optimized Rust code that Leap runs.
+
+Both guarantees for [multi-process builds](verification/ASSUMPTIONS.md#multi-process-builds) assume that distinct committed sections have distinct BLAKE3 hashes. The proof covers the [Rust API](#rust-library-api) Leap calls. The standalone command-line reader for exported files is outside its scope.
 
 ## Theory
 
@@ -17,7 +19,7 @@ Upstream [metalean](https://github.com/intgrah/metalean) had already proved diag
 
 Building on metalean with zero `sorry`s, Leap adds a substantial extension of the domain-model soundness proof and set model to nested inductive types (across `Type u`, `Prop`, and `Sort u`) and generalized structure eta. Upstream's inversion and unique-typing proofs carried over almost unchanged, while weak-head subject reduction was extended to the new rules.
 
-Every safe inductive block accepted by the Rust engine is covered by the consistency theorem. See [verification/README.md#theory](verification/README.md#theory) for the Lean theorem snippets, full breakdown, open questions, and narrow admission corner cases.
+In [covered histories](verification/ASSUMPTIONS.md#which-histories-are-covered), the consistency theorem includes every safe inductive block the Rust engine accepts. See [verification/README.md#theory](verification/README.md#theory) for the Lean theorem snippets, full breakdown, open questions, and narrow admission corner cases.
 
 ## Relation to other verified checkers
 

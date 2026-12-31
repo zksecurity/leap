@@ -346,7 +346,7 @@ private theorem repM_of_views_change_marks {s : parse.Input} {mv' : parse.views.
   have hjobs : RepJobs s' k.toK ⟨rows, marks'⟩ :=
     { jobs := fun job hj =>
         let j := hrep.jobs.jobs job hj
-        ⟨j.row, j.safe, j.params, j.dead, j.known, j.env, j.closed⟩
+        ⟨j.row, j.safe, j.params, j.dead, j.known, j.env, j.closed, j.uncertified⟩
       gens := hrep.jobs.gens
       gensCached := hrep.jobs.gensCached
       model := {

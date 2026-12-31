@@ -88,7 +88,7 @@ private theorem synthetic_context_new_call_none {s : Str} {res : Option U32}
 footprint predicate `K`. -/
 theorem input_new_worldAgreesC {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
     {inp : parse.Input} {kn : nbe.Known} {K : U32 → Prop}
-    (hnew : parse.Input.new threads = Result.ok inp)
+    {enabled : Bool} (hnew : parse.Input.new threads enabled = Result.ok inp)
     (hkn : nbe.Known.new inp.env inp.context = Result.ok kn) :
     WorldAgreesC (staticWorld inp.t inp.env inp.context kn) emptyGen K
       (initLogicalWorld inputNewSrcLevels) := by

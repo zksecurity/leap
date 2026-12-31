@@ -101,6 +101,18 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.term
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.verified_leaf_scope.parameters
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.verified_level_store.make_imax
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.verified_universe.less_or_equal
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.cert.format_hash_error
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.cert.is_canonical_vlean_accepted
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.cert.is_canonical_vlean_sound
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.cert.parse_decimal_biguint_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.cert.record_original_name_chain_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.hasher.StatementHasher.hash_level_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.hasher.StatementHasher.hash_name_with_budget_loop0_loop0
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.hasher.StatementHasher.lookup_expr
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.hasher.StatementHasher.push_block_ctors
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.hasher.StatementHasher.push_block_recs
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.hasher.StatementHasher.unit
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.hasher.decl_name_equals_parts
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.declaration.Input.root_declaration
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.declaration.identical.Fingerprints.level_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.env.Environment.num_name
@@ -196,4 +208,12 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.term
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.term.Universes.param_levels
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.verified_level_subst.substitute
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.verified_universe.equivalent
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.cert.env_has_canonical_vlean_sound_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.cert.parse_decimal_biguint
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.cert.record_original_name_chain
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.cert.resolve_canonical_implicit_pin
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.cert.scan_recursors_and_accepted_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.hasher.StatementHasher.block_members_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.hasher.StatementHasher.hash_level
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.vlean.hasher.StatementHasher.hash_name_with_budget_loop0
 derive_reads_within Generated LeapRefinement.Host.Generated.Bodies.L002

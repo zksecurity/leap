@@ -7335,7 +7335,7 @@ private theorem generate_inner_stage45_during_save {cfg : limits.Config} {s₀ s
       cases uDep
       obtain ⟨v4, hv4, run⟩ := body_bind_lift_ok run
       obtain ⟨⟨r3, input3⟩, _, decRun, run⟩ := body_bind_ok run
-      have hdec := inductive.declare_src h4.store.keys.tables.1 h4.store.nameMap h4.store.declMap
+      have hdec := inductive.declare_src h4.store.keys.tables.1 h4.store.keys.tables.2.1.base h4.store.nameMap h4.store.declMap
         h4.views.closures leg5 decRun
       obtain ⟨_, preDec⟩ := body_prefix _ _ decRun
       have leg6 := allReplies_suffix (preDec ▸ leg5)
@@ -7535,7 +7535,7 @@ private theorem generate_inner_stage3_during_save {cfg : limits.Config} {s₀ s 
     exact ⟨⟨rowsMid, h3, hgrow3⟩, (fun _ _ _ _ _ hc => by cases hc), leg5⟩
   | Ok val2 =>
     obtain ⟨⟨rD, declared⟩, _, dRun, run⟩ := body_bind_ok run
-    have hd := inductive.declare_constructors_src h3.store.keys.tables.1 h3.store.nameMap h3.store.declMap
+    have hd := inductive.declare_constructors_src h3.store.keys.tables.1 h3.store.keys.tables.2.1.base h3.store.nameMap h3.store.declMap
       h3.views.closures leg5 dRun
     obtain ⟨_, preD⟩ := body_prefix _ _ dRun
     have legD := allReplies_suffix (preD ▸ leg5)
@@ -7946,7 +7946,7 @@ private theorem generate_inner_during_save_twin_frame {cfg : limits.Config} {s�
     obtain ⟨_, preR⟩ := body_prefix _ _ recRun
     have leg6 := allReplies_suffix (preR ▸ leg5)
     obtain ⟨⟨r1, input1⟩, _, d1Run, run⟩ := body_bind_ok run
-    have hd1 := inductive.declare_checked_inductives_src h1.store.terms.levels.mem h1.store.keys.tables.1
+    have hd1 := inductive.declare_checked_inductives_src h1.store.terms.levels.mem h1.store.keys.tables.1 h1.store.keys.tables.2.1.base
       h1.store.nameMap h1.store.declMap h1.views.closures leg6 d1Run
     obtain ⟨_, preD1⟩ := body_prefix _ _ d1Run
     have leg7 := allReplies_suffix (preD1 ▸ leg6)
@@ -11462,7 +11462,7 @@ private theorem flat_generate_stage45_twin {cfg : limits.Config} {s₀ cur out :
       have hbareVal : bare.val = val4.val.map clearRules := by
         simpa [alloc.vec.Vec.deref] using without_rules_val hwr
       obtain ⟨⟨r3, input3⟩, _, d3Run, run⟩ := body_bind_ok run
-      have hd3 := inductive.declare_src h4.store.keys.tables.1 h4.store.nameMap h4.store.declMap
+      have hd3 := inductive.declare_src h4.store.keys.tables.1 h4.store.keys.tables.2.1.base h4.store.nameMap h4.store.declMap
         h4.views.closures leg4d d3Run
       obtain ⟨_, preD3⟩ := body_prefix _ _ d3Run
       have leg5 := allReplies_suffix (preD3 ▸ leg4d)
@@ -11652,7 +11652,7 @@ private theorem flat_generate_stage3_twin {cfg : limits.Config} {s₀ cur out : 
     exact ⟨hgrow3, h3.core, h3.packed, (fun _ _ _ _ _ hc => by cases hc), leg5⟩
   | Ok val2 =>
     obtain ⟨⟨rD, declared⟩, _, dRun, run⟩ := body_bind_ok run
-    have hd := inductive.declare_constructors_src h3.store.keys.tables.1 h3.store.nameMap h3.store.declMap
+    have hd := inductive.declare_constructors_src h3.store.keys.tables.1 h3.store.keys.tables.2.1.base h3.store.nameMap h3.store.declMap
       h3.views.closures leg5 dRun
     obtain ⟨_, preD⟩ := body_prefix _ _ dRun
     have legD := allReplies_suffix (preD ▸ leg5)
@@ -11997,7 +11997,7 @@ theorem inductive_generate_twin_frame {cfg : limits.Config} {s₀ s s' : parse.I
       obtain ⟨_, preR⟩ := body_prefix _ _ recRun
       have leg6 := allReplies_suffix (preR ▸ leg5)
       obtain ⟨⟨r1, input1d⟩, _, d1Run, innerRun⟩ := body_bind_ok innerRun
-      have hd1 := inductive.declare_checked_inductives_src h1.store.terms.levels.mem h1.store.keys.tables.1
+      have hd1 := inductive.declare_checked_inductives_src h1.store.terms.levels.mem h1.store.keys.tables.1 h1.store.keys.tables.2.1.base
         h1.store.nameMap h1.store.declMap h1.views.closures leg6 d1Run
       obtain ⟨_, preD1⟩ := body_prefix _ _ d1Run
       have leg7 := allReplies_suffix (preD1 ▸ leg6)

@@ -29,6 +29,9 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLo
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.catchWorker_workerCursor
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.catchWorker_workerShared
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.catchWorker_recheck
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.verifierAcquire
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.verifierExchange
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.verifierFinish
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.stagedCreate
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.bufNew
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.bufWriteAll

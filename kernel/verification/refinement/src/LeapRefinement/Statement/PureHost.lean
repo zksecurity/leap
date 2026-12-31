@@ -18,7 +18,7 @@ public API (`Statement.KernelAPI`).
 No mutex locks, channels, `OnceLock`, `File::open`, or thread spawn appear in `PureSite`; only the
 claim-queue `Mutex::new` called by `dispatch_batch` before `Checkers::run`.
 
-Every reply a rule leaves free (a capacity above length, a limit read, a cancellation poll, a lost worker,
+The transport sites allow arbitrary typed replies. The worker proof excludes these sites for jobs with no certificate, including prefixes that end in a caught panic. Every other reply a rule leaves free (a capacity above length, a limit read, a cancellation poll, a lost worker,
 any `Err` of a file operation) can only make the kernel refuse; that is proved by `pure_kernel_sound`, not
 assumed as a rule here.
 -/
@@ -147,6 +147,10 @@ inductive PureSite where
   | claimQueueNew
   -- Unwinding
   | catchWorker (k : CatchKind)
+  -- Verifier transport
+  | verifierAcquire
+  | verifierExchange
+  | verifierFinish
   -- Files
   | stagedCreate
   | bufNew
@@ -193,6 +197,9 @@ def PureSite.Arg : PureSite → Type
   | .claimRange => Slice (std.sync.poison.mutex.Mutex (Usize × Usize)) × Usize
   | .claimQueueNew => Usize × Usize
   | .catchWorker k => k.Arg
+  | .verifierAcquire => Unit
+  | .verifierExchange => vlean.verifier.transport.Session × Slice U8
+  | .verifierFinish => vlean.verifier.transport.Session × Bool
   | .stagedCreate => std.path.Path
   | .bufNew => Usize × std.fs.File
   | .bufWriteAll => alloc.io.buffered.bufwriter.BufWriter std.fs.File × Slice U8
@@ -232,6 +239,10 @@ def PureSite.Reply : PureSite → Type
   | .claimRange => Option (Usize × Usize)
   | .claimQueueNew => std.sync.poison.mutex.Mutex (Usize × Usize)
   | .catchWorker k => core.result.Result k.OkVal Unit × parse.Progress
+  | .verifierAcquire => core.result.Result (vlean.verifier.transport.Session × U64) String
+  | .verifierExchange =>
+      core.result.Result ((Array U8 18#usize) × alloc.vec.Vec U8) String × vlean.verifier.transport.Session
+  | .verifierFinish => Unit
   | .stagedCreate => core.result.Result (snapshot.Staged × std.fs.File) core.io.error.Error
   | .bufNew => alloc.io.buffered.bufwriter.BufWriter std.fs.File
   | .bufWriteAll => core.result.Result Unit core.io.error.Error × alloc.io.buffered.bufwriter.BufWriter std.fs.File
@@ -281,6 +292,9 @@ def pureSourceCall : (k : PureSite) → PureSite.Arg k → Result (PureSite.Repl
       parse.catch_worker (parse.worker_run.Insts.CoreOpsFunctionFnOncePairWorkerStateMut1ProgressTupleResultTuplePairUsizeErrorDiagnosticStoreVecPairUsizeUsize parse.Shared.Insts.Leap_kernelParseRanges) s o f
   | .catchWorker .recheck, (s, o, f) =>
       parse.catch_worker parse.recheck_run.Insts.CoreOpsFunctionFnOncePairRecheckStateMut1ProgressPairOptionPairUsizeErrorDiagnosticStore s o f
+  | .verifierAcquire, () => vlean.verifier.transport.acquire
+  | .verifierExchange, (s, bytes) => vlean.verifier.transport.exchange s bytes
+  | .verifierFinish, (s, reuse) => vlean.verifier.transport.finish s reuse
   | .stagedCreate, p => snapshot.Staged.create p
   | .bufNew, (n, f) => alloc.io.buffered.bufwriter.BufWriter.with_capacity std.fs.File.Insts.CoreIoWriteWrite n f
   | .bufWriteAll, (w, bs) => alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.write_all std.fs.File.Insts.CoreIoWriteWrite w bs
@@ -413,6 +427,13 @@ inductive ReplyOK (closures : PureClosures)
       ReplyOK closures owner σ ⟨.catchWorker k, a, (.Ok res, out'), t⟩ σ'
   | catchErr {σ k a out' t} :
       ReplyOK closures owner σ ⟨.catchWorker k, a, (.Err (), out'), t⟩ σ
+  -- The verifier can return any typed reply, including the updated session on either exchange outcome.
+  | verifierAcquire {σ a r t} :
+      ReplyOK closures owner σ ⟨.verifierAcquire, a, r, t⟩ σ
+  | verifierExchange {σ a r t} :
+      ReplyOK closures owner σ ⟨.verifierExchange, a, r, t⟩ σ
+  | verifierFinish {σ a r t} :
+      ReplyOK closures owner σ ⟨.verifierFinish, a, r, t⟩ σ
   -- 5. Files
   | stagedCreateOk {σ a x t} :
       ReplyOK closures owner σ ⟨.stagedCreate, a, .Ok x, t⟩
@@ -568,7 +589,7 @@ def SimpleState.dropToken (st : SimpleState) (tid : TokenId) : SimpleState :=
 
 /-- Resolved entry arguments for each session `Call`. -/
 def SimpleArgs : Call → Type
-  | .newInput _ => Unit
+  | .newInput .. => Unit
   | .mkStrName _ _ s => Subtype (fun _ : parse.Input => s.toUTF8.size ≤ Usize.max)
   | .whnfUnder _ ps _ _ | .inferUnder _ ps _ _ | .defEqUnder _ ps _ _ _ =>
       Subtype (fun _ : parse.Input => ps.length ≤ Usize.max)
@@ -587,14 +608,14 @@ def SimpleWriteback (c : Call) (_args : SimpleArgs c) (_ret : CallReturn c) : Ty
 
 /-- Raw output type of the extracted kernel entry function for each session `Call`. -/
 def SimpleOutput : Call → Type
-  | .newInput _ => parse.Input
+  | .newInput .. => parse.Input
   | .inspect _ op => op.Ret
   | .checkpoint _ => core.result.Result parse.transaction.Checkpoint KernelError × parse.Input
   | c => CallReturn c × parse.Input
 
 def simplePack : (c : Call) → (args : SimpleArgs c) → (ret : CallReturn c) →
     SimpleWriteback c args ret → SimpleOutput c
-  | .newInput _, _, _, inp' => inp'
+  | .newInput .., _, _, inp' => inp'
   | .inspect .., _, ret, _ => ret
   | .checkpoint _, _, _, (inp', raw) => (raw, inp')
   | .mkStrName .., _, ret, inp' | .mkNumName .., _, ret, inp' | .level .., _, ret, inp'
@@ -606,7 +627,7 @@ def simplePack : (c : Call) → (args : SimpleArgs c) → (ret : CallReturn c) �
 
 /-- The extracted `Kernel.Funs` entry function for each session `Call`. -/
 def sessionSourceCall : (c : Call) → SimpleArgs c → Result (SimpleOutput c)
-  | .newInput threads, () => parse.Input.new threads
+  | .newInput threads vleanEnabled, () => parse.Input.new threads vleanEnabled
   | .mkStrName _ pfx s, ⟨inp, h⟩ => parse.Input.str_name inp pfx (utf8Slice s h)
   | .mkNumName _ pfx k, inp => parse.Input.num_name inp pfx k
   | .level _ u, inp => parse.Input.level inp u
@@ -638,7 +659,7 @@ def sessionSourceCall : (c : Call) → SimpleArgs c → Result (SimpleOutput c)
 
 /-- Resolve a session call's handles in `st`. -/
 def simpleArgsAt (st : SimpleState) : (c : Call) → Option (SimpleArgs c)
-  | .newInput _ => some ()
+  | .newInput .. => some ()
   | .mkStrName i _ s => do
       let inp ← st.inputs i
       if h : s.toUTF8.size ≤ Usize.max then some ⟨inp, h⟩ else none
@@ -659,7 +680,7 @@ def simpleLeaveState (st : SimpleState) : (c : Call) → (args : SimpleArgs c) �
     (ret : CallReturn c) → SimpleWriteback c args ret → Option SimpleState := by
   classical
   exact fun c args ret out => match c, args, ret, out with
-  | .newInput _, _, retId, inp' =>
+  | .newInput .., _, retId, inp' =>
       if retId = st.nextInputId then some (st.allocInput inp') else none
   | .inspect .., _, _, () => some st
   | .checkpoint iid, _, ret, (inp', raw) =>
