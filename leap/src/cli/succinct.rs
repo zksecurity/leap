@@ -434,7 +434,8 @@ fn sealing(args: &Arguments) -> Result<Vec<String>, Refusal> {
     match *releases().map_err(|message| Refusal { code: "setup", message, names: Vec::new() })? {
         [] => refuse("setup", "this version of leap cannot check zero-knowledge claims yet, so it makes none. Leave out `--zk`."),
         [STAND_IN] => Ok(vec!["This leap is built for tests: its zero-knowledge claims hide nothing.".to_owned()]),
-        _ => Ok(Vec::new()),
+        [.., last] if crate::claims::is_released(last) => Ok(Vec::new()),
+        _ => Ok(vec!["The proof system of these zero-knowledge claims is not reviewed. Do not rely on it to hide anything, and no released leap takes them.".to_owned()]),
     }
 }
 
