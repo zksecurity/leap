@@ -64,7 +64,7 @@ impl<H: Host> Rt<H> {
                 if st.fallback.is_none() {
                     st.fallback = Some(format!("deferred initializer invoked host action {what}"));
                 }
-                Err(Trap(String::new()))
+                trap(String::new())
             }
             _ => Ok(()),
         }
