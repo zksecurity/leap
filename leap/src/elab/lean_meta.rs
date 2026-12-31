@@ -2740,25 +2740,29 @@ pub(crate) fn has_startup_pack(set: &crate::build::deps::DependencySet) -> bool 
 
 /// Pre-build the startup region pack on disk for a toolchain dependency set while the resolver runs.
 pub fn prewarm_startup_pack_from_set(set: &crate::build::deps::DependencySet) {
-    prewarm_startup_pack_with_threads(set, 4);
+    if region_packs_off() {
+        return;
+    }
+    let _ = prewarm_startup_pack_with_threads(set, 4);
 }
 
 /// Pre-build the startup region pack on disk for a complete dependency set directory (e.g. during installation).
-pub fn prewarm_startup_pack_dir(dir: &std::path::Path) {
+/// Returns `true` when the pack exists or was written.
+pub fn prewarm_startup_pack_dir(dir: &std::path::Path) -> bool {
     if region_packs_off() || !crate::build::deps::DependencySet::is_complete(dir) {
-        return;
+        return false;
     }
     let set = crate::build::deps::DependencySet::load(dir);
-    prewarm_startup_pack_with_threads(&set, 16);
+    prewarm_startup_pack_with_threads(&set, 16)
 }
 
-fn prewarm_startup_pack_with_threads(set: &crate::build::deps::DependencySet, max_threads: usize) {
-    if region_packs_off() || set.modules.len() < 32 {
-        return;
+fn prewarm_startup_pack_with_threads(set: &crate::build::deps::DependencySet, max_threads: usize) -> bool {
+    if set.modules.len() < 32 {
+        return false;
     }
     let raw = toolchain_sections(set);
-    if raw.is_empty() { return; }
-    let _ = write_startup_pack_if_missing(raw, max_threads);
+    if raw.is_empty() { return false; }
+    write_startup_pack_if_missing(raw, max_threads).is_some()
 }
 
 thread_local! {
@@ -2855,14 +2859,16 @@ fn visit_startup_pack_sections(
     mod_count
 }
 
-/// Whether a build may create a new shared region pack in `~/.cache/leap/region-packs/`.
+/// Whether `prepare_startup_pack` may build a new shared region pack inline during a build.
 ///
-/// On 4 KiB-page hosts, individual `.oleap` sections (`artifact::PAGE = 4096`) already fixed-map
-/// read-only without CoW relocation, so pack creation is limited to multi-module builds and shared
-/// workspace-prefix sets. On hosts with larger pages (e.g. Apple Silicon macOS at 16 KiB or 64 KiB
-/// aarch64 Linux), most 4 KiB-aligned sections cannot fixed-map and would otherwise be displaced and
-/// CoW-relocated into ~1.2 GiB of private anonymous memory on every small-project build, so creating
-/// the pack once pays off immediately even for single-module builds.
+/// On 4 KiB-page hosts, standalone single-module builds reuse the toolchain pack prewarmed during
+/// installation or background workspace setup (`start_pack_prewarm`), while inline pack creation in
+/// `prepare_startup_pack` stays limited to multi-module builds and shared workspace-prefix sets so a
+/// single-file check never blocks writing a new pack. On hosts with larger pages (e.g. Apple Silicon
+/// macOS at 16 KiB or 64 KiB aarch64 Linux), most 4 KiB-aligned sections cannot fixed-map and would
+/// otherwise be displaced and CoW-relocated into ~1.2 GiB of private anonymous memory on every
+/// small-project build, so creating the pack once inline pays off immediately even for single-module
+/// builds.
 fn should_create_startup_pack(multi_module: bool, allow_ws_prefix: bool, page_size: usize) -> bool {
     multi_module || allow_ws_prefix || page_size > crate::artifact::PAGE
 }
@@ -2940,6 +2946,11 @@ fn prepare_startup_pack(roots: &[String]) -> StartupPackMatch {
         } else {
             keys.iter().all(|(h, _)| pack.entries.contains_key(h))
         };
+        if std::env::var_os("LEAP_LOG_STARTUP").is_some() {
+            let kind = if exact_hit { "exact" } else { "subpack" };
+            let cov = if all_covered { "full" } else { "partial" };
+            eprintln!("  meta.region_pack: {kind}/{cov} ({} entries)", pack.entries.len());
+        }
         STARTUP_PACK.with(|cell| *cell.borrow_mut() = Some(pack));
         return if all_covered { StartupPackMatch::Full } else { StartupPackMatch::Partial };
     }
@@ -12618,6 +12629,6 @@ mod region_header_cache_tests {
     #[test]
     fn prewarm_startup_pack_dir_skips_incomplete_dir() {
         let dir = crate::cli::TempDir::new("leap-prewarm-incomplete");
-        prewarm_startup_pack_dir(dir.path());
+        assert!(!prewarm_startup_pack_dir(dir.path()));
     }
 }

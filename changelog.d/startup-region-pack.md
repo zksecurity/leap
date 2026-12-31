@@ -1,0 +1,1 @@
+- Prewarm the shared toolchain region pack (~597 MiB) into `~/.cache/leap/region-packs` during installation and standalone workspace startup, and unify 4 KiB-page Linux pack retention on the 8 GiB byte budget instead of a two-pack cap.

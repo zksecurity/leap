@@ -3459,3 +3459,85 @@ fn capi_dynlib_matches_stock_lean() {
         String::from_utf8_lossy(&out.stderr),
     );
 }
+
+/// `leap-elab prewarm-pack` writes the shared toolchain region pack into `XDG_CACHE_HOME/leap/region-packs`,
+/// and a subsequent standalone single-file build with no imports maps that pack without writing a new one.
+#[test]
+fn prewarm_pack_is_reused_by_standalone_file_with_no_imports() {
+    use std::fs;
+    let fixture = Project::temporary("prewarm-pack-reuse");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let xdg_cache = leap_home.join(".cache");
+    let packs_dir = xdg_cache.join("leap/region-packs");
+    let tc = toolchain_set();
+
+    // 1. Prewarm the shared toolchain pack via `leap-elab prewarm-pack <toolchain>`.
+    let mut prewarm = Command::new(env!("CARGO_BIN_EXE_leap-elab"));
+    prewarm
+        .args(["prewarm-pack"])
+        .arg(&tc)
+        .env("HOME", &leap_home)
+        .env("XDG_CACHE_HOME", &xdg_cache)
+        .env_remove("LEAP_NO_REGION_PACK");
+    let prewarm_out = run_fixture_command(&mut prewarm);
+    assert!(
+        prewarm_out.status.success(),
+        "prewarm-pack failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&prewarm_out.stdout),
+        String::from_utf8_lossy(&prewarm_out.stderr),
+    );
+
+    let list_packs = |dir: &std::path::Path| -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("region-packs dir")
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let n = e.file_name().to_str()?.to_owned();
+                n.ends_with(".pack").then_some(n)
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    let packs_before = list_packs(&packs_dir);
+    assert_eq!(packs_before.len(), 1, "expected 1 prewarmed .pack file in {}, found {packs_before:?}", packs_dir.display());
+
+    // 2. Build a standalone file with NO imports and assert it maps the prewarmed pack without writing another.
+    fs::write(root.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        root.join("lakefile.toml"),
+        "name = \"prewarm_reuse\"\ndefaultTargets = [\"Test\"]\n\n[[lean_lib]]\nname = \"Test\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("Test.lean"), "theorem ok : 1 + 1 = 2 := rfl\n").unwrap();
+
+    let mut build = Command::new(&leap);
+    build
+        .args(["build", "--no-olean", "--offline"])
+        .current_dir(root)
+        .env("HOME", &leap_home)
+        .env("XDG_CACHE_HOME", &xdg_cache)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_TOOLCHAIN", &tc)
+        .env("LEAP_LOG_STARTUP", "1")
+        .env("LEAP_BUILD_LANES", "1")
+        .env_remove("LEAP_NO_REGION_PACK")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .env_remove("LEAP_BUILD_CACHE");
+    let build_out = run_fixture_command(&mut build);
+    let build_log = fs::read_to_string(root.join(".lake/leap/build.log")).unwrap_or_default();
+    assert!(
+        build_out.status.success(),
+        "standalone build failed:\nstdout:\n{}\nstderr:\n{}\nlog:\n{build_log}",
+        String::from_utf8_lossy(&build_out.stdout),
+        String::from_utf8_lossy(&build_out.stderr),
+    );
+    assert!(
+        build_log.contains("meta.region_pack:"),
+        "expected standalone no-import build to map the prewarmed region pack; build.log:\n{build_log}",
+    );
+    let packs_after = list_packs(&packs_dir);
+    assert_eq!(packs_after, packs_before, "standalone build must reuse the prewarmed pack without writing a new one");
+}
