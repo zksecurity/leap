@@ -951,7 +951,6 @@ enum Shape {
     /// A cell, with whether it is a thunk (vs `ST.Ref`) and whether it has a value and a function.
     Cell { is_thunk: bool, value: bool, fun: bool },
     Task { convert: bool },
-    PendingTask,
     Promise,
     Extensions { immutable_version: bool },
 }
@@ -1735,11 +1734,7 @@ impl Objects {
             lean_rt::obj::GraphNode::Task => {
                 let state = o.task_state();
                 if !state.completed {
-                    if ALLOW_REFS
-                        && state.owner == owner_id
-                        && o.task_action_owned().borrow().is_scalar()
-                        && o.task_observe_escaped()
-                    {
+                    if ALLOW_REFS && state.owner == owner_id && o.task_observe_escaped() {
                         self.note_escaped_pending_task(o.addr());
                         if is_root || o.ref_count() != 1 {
                             self.escaped_with_refs.insert(Root::of(o));
@@ -1936,7 +1931,6 @@ impl Objects {
             Cell { cell: Obj, value: Option<Obj>, fun: Option<Obj> },
             TaskConvert { task: Obj, result: Obj, stable: bool },
             TaskStable { task: Obj },
-            PendingTaskAction { task: Obj, action: Obj },
             Persistent(usize),
             Published(Obj),
             Stable { key: usize, orig: Obj, out: Obj },
@@ -2092,80 +2086,31 @@ impl Objects {
                         lean_rt::obj::GraphNode::Task => {
                             let mut state = o.task_state();
                             if !state.completed {
-                                if state.owner == rt.tasks.owner_id() && o.ref_count() > 0 {
-                                    let act = o.task_action_owned();
-                                    if !act.borrow().is_scalar() {
-                                        let mut owned = smallvec::SmallVec::new();
-                                        owned.push(holder.keep(act));
-                                        values.insert(key, Out::UnchangedUnstable);
-                                        (Shape::PendingTask, Children::Owned(owned))
-                                    } else {
-                                        if PUBLISH && !defer_mutations && o.task_observe_escaped() {
-                                            self.note_escaped_pending_task(key);
-                                            if o.same(root) || rc != 1 {
-                                                self.escaped_with_refs.insert(Root::of(o));
-                                            }
-                                            values.insert(key, Out::UnchangedEscapedRef);
-                                            continue;
-                                        }
-                                        state = o.task_state();
-                                        if !state.completed {
-                                            values.insert(key, Out::UnchangedUnstable);
-                                            continue;
-                                        }
-                                        let convert = !state.converted;
-                                        if !convert && state.stable {
-                                            (Shape::Plain, Children::Slice(&[]))
-                                        } else {
-                                            if convert {
-                                                assert_eq!(state.owner, rt.tasks.owner_id(), "an unpublished task belongs to this runtime");
-                                            }
-                                            let mut owned = smallvec::SmallVec::new();
-                                            owned.push(holder.keep(o.task_result_owned().expect("a completed task's result")));
-                                            values.insert(key, Out::UnchangedUnstable);
-                                            (Shape::Task { convert }, Children::Owned(owned))
-                                        }
+                                if PUBLISH && !defer_mutations && state.owner == rt.tasks.owner_id() && o.task_observe_escaped() {
+                                    self.note_escaped_pending_task(key);
+                                    if o.same(root) || rc != 1 {
+                                        self.escaped_with_refs.insert(Root::of(o));
                                     }
-                                } else {
-                                    if PUBLISH && !defer_mutations && state.owner == rt.tasks.owner_id() && o.task_observe_escaped() {
-                                        self.note_escaped_pending_task(key);
-                                        if o.same(root) || rc != 1 {
-                                            self.escaped_with_refs.insert(Root::of(o));
-                                        }
-                                        values.insert(key, Out::UnchangedEscapedRef);
-                                        continue;
-                                    }
-                                    state = o.task_state();
-                                    if !state.completed {
-                                        values.insert(key, Out::UnchangedUnstable);
-                                        continue;
-                                    }
-                                    let convert = !state.converted;
-                                    if !convert && state.stable {
-                                        (Shape::Plain, Children::Slice(&[]))
-                                    } else {
-                                        if convert {
-                                            assert_eq!(state.owner, rt.tasks.owner_id(), "an unpublished task belongs to this runtime");
-                                        }
-                                        let mut owned = smallvec::SmallVec::new();
-                                        owned.push(holder.keep(o.task_result_owned().expect("a completed task's result")));
-                                        values.insert(key, Out::UnchangedUnstable);
-                                        (Shape::Task { convert }, Children::Owned(owned))
-                                    }
+                                    values.insert(key, Out::UnchangedEscapedRef);
+                                    continue;
                                 }
-                            } else {
-                                let convert = !state.converted;
-                                if !convert && state.stable {
-                                    (Shape::Plain, Children::Slice(&[]))
-                                } else {
-                                    if convert {
-                                        assert_eq!(state.owner, rt.tasks.owner_id(), "an unpublished task belongs to this runtime");
-                                    }
-                                    let mut owned = smallvec::SmallVec::new();
-                                    owned.push(holder.keep(o.task_result_owned().expect("a completed task's result")));
+                                state = o.task_state();
+                                if !state.completed {
                                     values.insert(key, Out::UnchangedUnstable);
-                                    (Shape::Task { convert }, Children::Owned(owned))
+                                    continue;
                                 }
+                            }
+                            let convert = !state.converted;
+                            if !convert && state.stable {
+                                (Shape::Plain, Children::Slice(&[]))
+                            } else {
+                                if convert {
+                                    assert_eq!(state.owner, rt.tasks.owner_id(), "an unpublished task belongs to this runtime");
+                                }
+                                let mut owned = smallvec::SmallVec::new();
+                                owned.push(holder.keep(o.task_result_owned().expect("a completed task's result")));
+                                values.insert(key, Out::UnchangedUnstable);
+                                (Shape::Task { convert }, Children::Owned(owned))
                             }
                         }
                         lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk if o.ref_count() <= 0 => {
@@ -2279,14 +2224,14 @@ impl Objects {
                 };
                 let forced_thunk = matches!(node.shape, Shape::Cell { is_thunk: true, value: true, fun: false });
                 let mut stable = !node.had_escaped_child && !node.had_escaped_ref_child
-                    && !matches!(node.shape, Shape::Cell { is_thunk: false, .. } | Shape::Cell { fun: true, .. } | Shape::PendingTask | Shape::Promise | Shape::Extensions { .. });
+                    && !matches!(node.shape, Shape::Cell { is_thunk: false, .. } | Shape::Cell { fun: true, .. } | Shape::Promise | Shape::Extensions { .. });
                 let mut escaped_thunk_safe = !node.had_escaped_ref_child && match node.shape {
                     Shape::Compound | Shape::Native { .. } | Shape::Cell { is_thunk: true, .. } | Shape::Task { .. } | Shape::Plain => true,
                     Shape::Extensions { immutable_version } => immutable_version,
-                    Shape::Cell { is_thunk: false, .. } | Shape::PendingTask | Shape::Promise => false,
+                    Shape::Cell { is_thunk: false, .. } | Shape::Promise => false,
                 };
                 let mut escaped_ref_safe = match node.shape {
-                    Shape::Compound | Shape::Native { .. } | Shape::Cell { .. } | Shape::Task { .. } | Shape::PendingTask | Shape::Plain => true,
+                    Shape::Compound | Shape::Native { .. } | Shape::Cell { .. } | Shape::Task { .. } | Shape::Plain => true,
                     Shape::Extensions { immutable_version } => immutable_version,
                     Shape::Promise => false,
                 };
@@ -2507,30 +2452,6 @@ impl Objects {
                         }
                         continue;
                     }
-                    Shape::PendingTask => {
-                        let new_act = out_obj(child_slice[0], &values);
-                        let changed = !new_act.borrow().same(child_slice[0]);
-                        if defer_mutations {
-                            if changed {
-                                deferred.push(Deferred::PendingTaskAction { task: o.to_owned(), action: new_act });
-                            }
-                            values.insert(key, Out::UnchangedUnstable);
-                        } else {
-                            if changed {
-                                drop(o.task_replace_action(new_act));
-                            }
-                            if PUBLISH && o.task_observe_escaped() {
-                                self.note_escaped_pending_task(key);
-                                if o.same(root) || o.ref_count() != 1 {
-                                    self.escaped_with_refs.insert(Root::of(o));
-                                }
-                                values.insert(key, Out::UnchangedEscapedRef);
-                            } else {
-                                values.insert(key, Out::UnchangedUnstable);
-                            }
-                        }
-                        continue;
-                    }
                     Shape::Task { convert } => {
                         let result = out_obj(child_slice[0], &values);
                         if convert {
@@ -2664,9 +2585,6 @@ impl Objects {
                         task.borrow().convert_task_result(rt.tasks.owner_id(), result, stable);
                     }
                     Deferred::TaskStable { task } => task.borrow().task_mark_result_stable(),
-                    Deferred::PendingTaskAction { task, action } => {
-                        drop(task.borrow().task_replace_action(action));
-                    }
                     Deferred::Persistent(key) => { self.persistent.insert(key); }
                     Deferred::Published(obj) => self.published.retain(obj.borrow()),
                     Deferred::Stable { key, orig, out } => { self.stable.insert(key, (orig, out)); }
@@ -3741,35 +3659,6 @@ mod tests {
             objects.published.collect_fixpoint(&mut objects.persistent);
             assert!(!objects.published.nodes.contains(&id), "fixpoint sweep should release dead wrapper");
             assert!(probe.borrow().is_sole_reference(), "backing big array should be released with its dead wrapper");
-        });
-    }
-
-    #[test]
-    fn pending_task_action_converts_captured_completed_task_before_mark_persistent() {
-        type Native = crate::meta::Meta;
-        let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
-        let mut elab = crate::elab::Elab::new(Native::new(
-            crate::env::Store::empty(),
-            crate::env::Env::new(Vec::new()),
-            crate::info::Info::default(),
-        ));
-        rt.with_test_elab(&mut elab, |rt| {
-            let mut objects = Objects::default();
-            let ty = rt.elab().m.st().prop();
-            let mvar = rt.elab().m.new_mvar(ty, crate::meta::MKind::Natural);
-            let local = expr(&mut rt.host, mvar);
-            let inner = Obj::completed_task(Obj::ctor(0, [local], 0), rt.tasks.owner_id());
-            let action = Obj::ctor(0, [inner.clone()], 0);
-            let pending = Obj::pending_task(action, rt.tasks.owner_id());
-
-            let copied = objects.copy(rt, pending.borrow()).unwrap();
-            assert!(copied.borrow().same(pending.borrow()));
-            assert!(inner.borrow().task_state().converted, "completed task inside pending task action must be converted");
-            let inner_res = inner.borrow().task_result_owned().unwrap();
-            assert!(!local_handle(inner_res.borrow().field(0)));
-            // `mark_persistent` walks pending task actions; this panics if `inner` was not converted first.
-            copied.mark_persistent();
-            assert!(inner.borrow().is_persistent());
         });
     }
 }
