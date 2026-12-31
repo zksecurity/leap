@@ -4,8 +4,17 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L010_1
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_1
+public import LeapRefinement.Host.Twin.Same.L000_11
+public import LeapRefinement.Host.Twin.Same.L001_6
+public import LeapRefinement.Host.Twin.Same.L001_9
 public import LeapRefinement.Host.Twin.Same.L002_7
+public import LeapRefinement.Host.Twin.Same.L005_8
+public import LeapRefinement.Host.Twin.Same.L006_5
+public import LeapRefinement.Host.Twin.Same.L006_6
+public import LeapRefinement.Host.Twin.Same.L007_4
 public import LeapRefinement.Host.Twin.Same.L009_1
+public import LeapRefinement.Host.Twin.Same.L009_2
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
@@ -18,4 +27,9 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backend.Stor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backend.Storage.intern_binary
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backend.Storage.intern_bound
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.snapshot.load_bootstrap_mapped_root
+derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.vlean.cert.capture_one_decl
+derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.vlean.cert.validate_certificate_grammar
+derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.vlean.hasher.StatementHasher.build_block_structure_loop1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.vlean.hasher.StatementHasher.check_quot_header_pin
+derive_same_for LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.vlean.hasher.StatementHasher.dependencies
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L010_1

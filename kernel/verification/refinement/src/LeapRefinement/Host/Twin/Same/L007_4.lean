@@ -4,20 +4,24 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L007_4
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L000_6
 public import LeapRefinement.Host.Twin.Same.L000_9
 public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L003_4
+public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L004_5
+public import LeapRefinement.Host.Twin.Same.L004_8
+public import LeapRefinement.Host.Twin.Same.L004_9
 public import LeapRefinement.Host.Twin.Same.L006_4
 public import LeapRefinement.Host.Twin.Same.L006_5
+public import LeapRefinement.Host.Twin.Same.L006_6
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.nbe.Engine.scan_word
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.declaration_name
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.quotient_member
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.register_installed
@@ -25,4 +29,9 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.TheoremPairs.matches
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.scope_backend.Storage.meta_of
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.snapshot.write_bootstrap
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.vlean.cert.capture_inductive_block_recursors_loop0_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.vlean.cert.is_classical_choice_level1_type
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.vlean.cert.is_propext_type
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.vlean.cert.is_quot_sound_level1_type
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.vlean.hasher.StatementHasher.collect_constants_for_roots
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L007_4

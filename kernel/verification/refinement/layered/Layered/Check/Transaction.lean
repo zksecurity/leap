@@ -1269,7 +1269,7 @@ theorem builderRun_inv {rows : U32 → Option env.Decl} {inp inp' : parse.Input}
 
 
 theorem input_new_env {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
-    {inp : parse.Input} (h : parse.Input.new threads = Result.ok inp) : env.Environment.new = Result.ok inp.env := by
+    {inp : parse.Input} {enabled : Bool} (h : parse.Input.new threads enabled = Result.ok inp) : env.Environment.new = Result.ok inp.env := by
   unfold parse.Input.new at h
   obtain ⟨t, -, h1⟩ := bind_eq_ok h
   obtain ⟨e, he, h2⟩ := bind_eq_ok h1
@@ -1309,7 +1309,7 @@ private theorem env_commit_compact_none {ev ev' : env.Environment}
   exact hc
 
 private theorem input_new_base_len {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
-    {inp : parse.Input} (h : parse.Input.new threads = Result.ok inp) :
+    {inp : parse.Input} {enabled : Bool} (h : parse.Input.new threads enabled = Result.ok inp) :
     inp.t.scope.base_len = 0#usize := by
   unfold parse.Input.new at h
   obtain ⟨t, ht, h⟩ := bind_eq_ok h
@@ -1465,7 +1465,7 @@ outside any transaction again. -/
 theorem nested_transaction_trace
     {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
     {i0 i1 i2 i3 i4 i5 i6 i7 : parse.Input} {cp cq : parse.transaction.Checkpoint} {kn0 kn : nbe.Known}
-    (hnew : parse.Input.new threads = Result.ok i0) (hkn0 : nbe.Known.new i0.env i0.context = Result.ok kn0)
+    {enabled : Bool} (hnew : parse.Input.new threads enabled = Result.ok i0) (hkn0 : nbe.Known.new i0.env i0.context = Result.ok kn0)
     (hc1 : parse.transaction.Input.checkpoint i0 = Result.ok (.Ok cp, i1)) (hb1 : BuilderRun i1 i2)
     (hc2 : parse.transaction.Input.checkpoint i2 = Result.ok (.Ok cq, i3)) (hb2 : BuilderRun i3 i4)
     (hcm : parse.transaction.Input.commit_checkpoint i4 cq = Result.ok (.Ok (), i5)) (hb3 : BuilderRun i5 i6)

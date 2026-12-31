@@ -59,7 +59,7 @@ theorem inventoryModeledM6_iff (b : BuildIdentity) :
       exact ⟨.session c, rfl⟩
     · right
       cases e <;> simp at hmem
-      · exact ⟨.newRoot (.mkUsize ⟨1#usize, by decide⟩), rfl⟩
+      · exact ⟨.newRoot (.mkUsize ⟨1#usize, by decide⟩) false, rfl⟩
       · exact ⟨.nameNativeModule 0 0#u32 "", rfl⟩
       · exact ⟨.enterRootView 0 0#u32 "" List.nil List.nil true List.nil, rfl⟩
       · exact ⟨.beginModuleArtifact 0
@@ -71,8 +71,8 @@ theorem inventoryModeledM6_iff (b : BuildIdentity) :
           { index := 0#u32, «name» := "", toolchain := Vector.replicate 32 0, imports := [], partialAxioms := [], exposeAll := true, exposePrivateOf := [] }
           ([]) (Vector.replicate 32 0), rfl⟩
       · exact ⟨.writeBootstrap 0 "" ([]) (Vector.replicate 32 0), rfl⟩
-      · exact ⟨.loadBootstrapMapped ([]) ([]) (Vector.replicate 32 0) (.mkUsize ⟨1#usize, by decide⟩), rfl⟩
-      · exact ⟨.loadBootstrapMappedRoot ([]) ([]) (Vector.replicate 32 0) (.mkUsize ⟨1#usize, by decide⟩), rfl⟩
+      · exact ⟨.loadBootstrapMapped ([]) ([]) (Vector.replicate 32 0) (.mkUsize ⟨1#usize, by decide⟩) false, rfl⟩
+      · exact ⟨.loadBootstrapMappedRoot ([]) ([]) (Vector.replicate 32 0) (.mkUsize ⟨1#usize, by decide⟩) false, rfl⟩
       · exact ⟨.freeze 0, rfl⟩
       · exact ⟨.thaw 0 (.mkUsize ⟨1#usize, by decide⟩), rfl⟩
       · exact ⟨.checkerPool "", rfl⟩

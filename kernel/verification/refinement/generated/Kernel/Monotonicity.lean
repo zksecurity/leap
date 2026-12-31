@@ -1,6 +1,7 @@
 module
 public import Lean.Elab.Tactic.Monotonicity
 public import Aeneas.Std.Primitives
+public import Aeneas.Std.Scalar.Notations
 public meta import Lean
 
 @[expose] public section
@@ -8,6 +9,13 @@ public meta import Lean
 open Lean Meta Elab Tactic
 
 namespace Kernel.Monotonicity
+
+-- Large extracted tables contain hundreds of u32 literals in a single declaration. Supply the
+-- same bound by reduction, avoiding a separate tactic invocation for each numeral.
+macro_rules
+  | `($n:num#u32) => do
+    unless (`Kernel.Funs).isPrefixOf (← Lean.MonadQuotation.getContext) do Lean.Macro.throwUnsupported
+    `(Aeneas.Std.U32.ofNat $n (of_decide_eq_true rfl))
 
 /-- A tuple pattern in a loop tail elaborates to nested applications of
 `uncurry`. Expose the projected arguments for the pointwise order proof. -/

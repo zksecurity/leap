@@ -3397,7 +3397,7 @@ theorem sep_B3_rollbackScan_pos (inp0 inp1 inp2 inp3 inp4 : Kernel.parse.Input)
       droppedInputs := [], droppedTokens := [], limitsBefore := { cancel := false, maxRecDepth := none },
       installedDelta := [], removedKeys := []
     }
-    let ev0 : CallEvent := ⟨.newInput threads, Leap.Statement.HostState.empty, (0 : Leap.Statement.InputId), st0, obsEmpty⟩
+    let ev0 : CallEvent := ⟨.newInput threads inp0.vlean_enabled, Leap.Statement.HostState.empty, (0 : Leap.Statement.InputId), st0, obsEmpty⟩
     let ev1 : CallEvent := ⟨.checkpoint 0, st0, (.Ok (0, 0) : core.result.Result Leap.Statement.TokenId Leap.Statement.KernelError), st1, obsEmpty⟩
     let ev2 : CallEvent := ⟨.declare 0 decl1, st1, (.Ok () : core.result.Result Unit Leap.Statement.KernelError), st2,
       { @obsEmpty (.declare 0 decl1) with installedDelta := [(10#u32, dX1)] }⟩

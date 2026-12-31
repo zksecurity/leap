@@ -2,6 +2,7 @@ module
 
 public import LeapRefinement.Statement.MultiProcessAPI
 public import LeapRefinement.Host.ProcessStart
+public import LeapRefinement.EndStatement.Calls
 public import LeapRefinement.Host.SessionProgram
 public import LeapRefinement.Host.Concurrent
 
@@ -43,7 +44,7 @@ inductive Drop where
 /-- The operands a multi-process call resolves at entry, beyond those in its call tag. -/
 def Args : Call → Type 1
   | .session c => ULift (SessionArgs c)
-  | .newRoot _ => PUnit
+  | .newRoot .. => PUnit
   | .nameNativeModule _ _ nm => ULift (Subtype (fun _ : parse.Input => nm.toUTF8.size ≤ Usize.max))
   | .registerUnexposedDefs _ _ names => ULift (Subtype (fun _ : parse.Input => names.length ≤ Usize.max))
   | .enterRootView _ _ nm imports mask _ exposed => ULift (Subtype (fun _ : parse.Input =>
@@ -74,7 +75,7 @@ def Writeback : (c : Call) → Args c → CallReturn c → Type
   | .loadBootstrapMapped .., _, _ | .loadBootstrapMappedRoot .., _, _ => core.result.Result parse.Input IoError
   | .freeze _, _, _ => core.result.Result (alloc.sync.Arc snapshot.thaw.Frozen) (IoError × parse.Input)
   | .checkerPool _, _, _ | .cloneCheckers _, _, _ => parse.checkers.Checkers
-  | .newRoot _, _, _ | .nameNativeModule .., _, _ | .registerUnexposedDefs .., _, _ | .enterRootView .., _, _ | .rollbackModuleArtifact .., _, _
+  | .newRoot .., _, _ | .nameNativeModule .., _, _ | .registerUnexposedDefs .., _, _ | .enterRootView .., _, _ | .rollbackModuleArtifact .., _, _
   | .thaw .., _, _ | .bindCheckers .., _, _ => parse.Input
 
 /-- Process-log ABI bundle for the multi-process kernel interface (`HostState`, `Drop`, `Call`,
@@ -87,7 +88,7 @@ def abi : ABI := ⟨HostState, Drop, Call, Args, CallReturn, Writeback⟩
 noncomputable def entryCode (c : Call) (args : Args c) : EntryCode (Entry.abi (A := abi) c args) := by
   cases c with
   | session c => exact ⟨(sessionEntryCode c args.down).Output, (sessionEntryCode c args.down).body, (sessionEntryCode c args.down).pack⟩
-  | newRoot threads => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.new_root threads) (Leap.Host.Generated.Body.Kernel.parse.Input.new_root.recovers threads)).body, fun p => p.2⟩
+  | newRoot threads vleanEnabled => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.new_root threads vleanEnabled) (Leap.Host.Generated.Body.Kernel.parse.Input.new_root.recovers threads vleanEnabled)).body, fun p => p.2⟩
   | nameNativeModule _ idx nm => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.views.Input.name_native_module args.down.val idx (stringToStr nm args.down.property)) (Leap.Host.Generated.Body.Kernel.parse.views.Input.name_native_module.recovers args.down.val idx (stringToStr nm args.down.property))).body, fun p => (p.1, p.2)⟩
   | registerUnexposedDefs _ idx names => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.views.Input.register_unexposed_defs args.down.val idx (abiSlice names args.down.property)) (Leap.Host.Generated.Body.Kernel.parse.views.Input.register_unexposed_defs.recovers args.down.val idx (abiSlice names args.down.property))).body, fun p => (p.1, p.2)⟩
   | enterRootView _ idx nm imports mask exposeAll exposed => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.views.Input.enter_root_view args.down.val idx (stringToStr nm args.down.property.1) (abiSlice imports args.down.property.2.1) (abiSlice mask args.down.property.2.2.1) exposeAll (abiSlice exposed args.down.property.2.2.2)) (Leap.Host.Generated.Body.Kernel.parse.views.Input.enter_root_view.recovers args.down.val idx (stringToStr nm args.down.property.1) (abiSlice imports args.down.property.2.1) (abiSlice mask args.down.property.2.2.1) exposeAll (abiSlice exposed args.down.property.2.2.2))).body, fun p => (p.1, p.2)⟩
@@ -96,8 +97,8 @@ noncomputable def entryCode (c : Call) (args : Args c) : EntryCode (Entry.abi (A
   | rollbackModuleArtifact _ _ => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.artifact.Input.rollback_module_artifact args.down.1 args.down.2) (Leap.Host.Generated.Body.Kernel.parse.artifact.Input.rollback_module_artifact.recovers args.down.1 args.down.2)).body, fun p => (p.1, p.2)⟩
   | importModuleArtifact _ _ bytes hash => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.artifact.io.Input.import_module_artifact args.down.1 args.down.2.1.val (abiBytes bytes args.down.2.2.down) (abiDigest hash)) (Leap.Host.Generated.Body.Kernel.parse.artifact.io.Input.import_module_artifact.recovers args.down.1 args.down.2.1.val (abiBytes bytes args.down.2.2.down) (abiDigest hash))).body, fun p => (p.2.2, p.2.1)⟩
   | writeBootstrap _ path sections toolchain => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.snapshot.write_bootstrap args.down.1 (pathOfString path) (abiSections sections args.down.2.down) (abiDigest toolchain)) (Leap.Host.Generated.Body.Kernel.snapshot.write_bootstrap.recovers args.down.1 (pathOfString path) (abiSections sections args.down.2.down) (abiDigest toolchain))).body, fun p => p.2⟩
-  | loadBootstrapMapped _ sections toolchain threads => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.snapshot.load_bootstrap_mapped args.1.val (abiSections sections args.2.down) (abiDigest toolchain) threads) (Leap.Host.Generated.Body.Kernel.snapshot.load_bootstrap_mapped.recovers args.1.val (abiSections sections args.2.down) (abiDigest toolchain) threads)).body, fun p => p.2⟩
-  | loadBootstrapMappedRoot _ sections toolchain threads => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.snapshot.load_bootstrap_mapped_root args.1.val (abiSections sections args.2.down) (abiDigest toolchain) threads) (Leap.Host.Generated.Body.Kernel.snapshot.load_bootstrap_mapped_root.recovers args.1.val (abiSections sections args.2.down) (abiDigest toolchain) threads)).body, fun p => p.2⟩
+  | loadBootstrapMapped _ sections toolchain threads vleanEnabled => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.snapshot.load_bootstrap_mapped args.1.val (abiSections sections args.2.down) (abiDigest toolchain) threads vleanEnabled) (Leap.Host.Generated.Body.Kernel.snapshot.load_bootstrap_mapped.recovers args.1.val (abiSections sections args.2.down) (abiDigest toolchain) threads vleanEnabled)).body, fun p => p.2⟩
+  | loadBootstrapMappedRoot _ sections toolchain threads vleanEnabled => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.snapshot.load_bootstrap_mapped_root args.1.val (abiSections sections args.2.down) (abiDigest toolchain) threads vleanEnabled) (Leap.Host.Generated.Body.Kernel.snapshot.load_bootstrap_mapped_root.recovers args.1.val (abiSections sections args.2.down) (abiDigest toolchain) threads vleanEnabled)).body, fun p => p.2⟩
   | freeze _ => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.snapshot.thaw.freeze args.down) (Leap.Host.Generated.Body.Kernel.snapshot.thaw.freeze.recovers args.down)).body, fun p => p.2⟩
   | thaw _ threads => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.snapshot.thaw.thaw' args.down threads) (Leap.Host.Generated.Body.Kernel.snapshot.thaw.thaw'.recovers args.down threads)).body, fun p => p.2⟩
   | checkerPool nm => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.checkers.pool nm) (Leap.Host.Generated.Body.Kernel.parse.checkers.pool.recovers nm)).body, fun p => p.2⟩
@@ -108,7 +109,7 @@ noncomputable def entryCode (c : Call) (args : Args c) : EntryCode (Entry.abi (A
 
 /-- Resolve a session call's public handles at entry. -/
 noncomputable def sessionArgsAt (st : HostState) : (c : Leap.Statement.Call) → Option (SessionArgs c)
-  | .newInput _ => some ()
+  | .newInput .. => some ()
   | .mkStrName i _ s => do
     let x ← st.inputs i
     if h : s.toUTF8.size ≤ Usize.max then some ⟨x, h⟩ else none
@@ -125,7 +126,7 @@ noncomputable def sessionArgsAt (st : HostState) : (c : Leap.Statement.Call) →
 /-- `args` are the operands the handles of `c` name in `st`. -/
 def argsAt (st : HostState) : (c : Call) → Args c → Prop
   | .session c, args => sessionArgsAt st c = some args.down
-  | .newRoot _, _ => True
+  | .newRoot .., _ => True
   | .nameNativeModule i .., args => st.inputs i = some args.down.val
   | .registerUnexposedDefs i .., args => st.inputs i = some args.down.val
   | .enterRootView i .., args => st.inputs i = some args.down.val
@@ -147,7 +148,7 @@ open Classical in
 noncomputable def sessionLeaveState (st : HostState) (c : Leap.Statement.Call) (args : SessionArgs c) (ret : Leap.Statement.CallReturn c)
     (out : SessionWriteback c args ret) : Option HostState :=
   match c, args, ret, out with
-  | .newInput _, _, retId, inp' => if retId = st.nextInputId then some (st.allocInput inp') else none
+  | .newInput .., _, retId, inp' => if retId = st.nextInputId then some (st.allocInput inp') else none
   | .inspect _ _, _, _, _ => some st
   | .checkpoint iid, _, .Ok tid, (inp', .Ok cp) =>
       if tid = (st.nextTokenEvent, 0) then some ((st.updateInput iid inp').allocToken cp) else none
@@ -182,7 +183,7 @@ noncomputable def leaveState (st : HostState) (c : Call) (args : Args c) (ret : 
     (out : Writeback c args ret) : Option HostState :=
   match c, args, ret, out with
   | .session c, args, ret, out => sessionLeaveState st c args.down ret out
-  | .newRoot _, _, ret, inp' => if ret = st.nextInputId then some (st.allocInput inp') else none
+  | .newRoot .., _, ret, inp' => if ret = st.nextInputId then some (st.allocInput inp') else none
   | .thaw .., _, ret, inp' => if ret = st.nextInputId then some (st.allocInput inp') else none
   | .nameNativeModule iid .., _, _, inp' => some (st.updateInput iid inp')
   | .registerUnexposedDefs iid .., _, _, inp' => some (st.updateInput iid inp')
@@ -441,5 +442,32 @@ def ExecToConcurrent (b : BuildIdentity) (relied : Nat → Prop) (pref : List Ca
       ∀ iid path sections toolchain bytes, (⟨ev.call, ev.ret⟩ : Event) = ⟨.writeBootstrap iid path sections toolchain, .Ok bytes⟩ →
         RenamedContent σ owner (prior ++ [⟨owner, .enterABI ev.call args⟩]) inner
           (⟨owner, .leaveABI ev.call args ev.ret out⟩ :: later) (pathOfString path) bytes (relied k)
+
+/-- Only fresh inputs and mapped loads choose a mode. A thaw inherits its frozen mode. -/
+def Call.offAtCreation : Call → Prop
+  | .session (.newInput _ enabled) | .newRoot _ enabled
+  | .loadBootstrapMapped _ _ _ _ enabled | .loadBootstrapMappedRoot _ _ _ _ enabled =>
+    enabled = false
+  | _ => True
+
+/-- Check the actual entries, including open calls and loads that fail. -/
+def ConcurrentRuntime.AllOff (σ : ConcurrentRuntime) : Prop :=
+  ∀ owner c args, ⟨owner, .enterABI c args⟩ ∈ σ.log → Call.offAtCreation c
+
+/-- Every input's raw declaration map at every return, including errors, before subsequent
+caller drops. A frozen snapshot has a producing input and thaw publishes a fresh input. -/
+def NoRawSound (pref : List CallEvent) : Prop :=
+  ∀ n, n ≤ pref.length → ∀ i input, (endState (pref.take n)).inputs i = some input →
+    ¬ Leap.EndStatement.HasVLeanSound input.env
+
+/-- The selected condition applies to the whole wired family, including every cache producer. -/
+inductive ExecutionScope
+  | allOff
+  | noRawSound
+
+def ExecutionScope.covers (scope : ExecutionScope) (pref : List CallEvent) (σ : ConcurrentRuntime) : Prop :=
+  match scope with
+  | .allOff => σ.AllOff
+  | .noRawSound => NoRawSound pref
 
 end Leap.Statement.MultiProcess

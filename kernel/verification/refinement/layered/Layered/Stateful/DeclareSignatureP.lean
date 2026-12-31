@@ -1,3 +1,4 @@
+import LeapRefinement.Transfer.Twin.CertificateSignature
 import LeapRefinement.Transfer.Twin.BuiltinsM4
 import LeapRefinement.Transfer.Twin.NbeStore
 import Layered.Stateful.DeclareExpectedP
@@ -208,11 +209,100 @@ private theorem fresh_default_store {st : nbe.Store}
 
 private abbrev ReservedVerdict := core.result.Result Unit (error_ast.Error error.Diagnostic)
 
+private theorem require_string_src {ev : env.Environment} {ctx : synthetic.Context} {r}
+    {o : Option InputId} {q rest : Cursor pureSignature}
+    (names : ArenaWF ev.names) (nameMap : Layered.Stateful.EvalPollSim.NameMapFlatOK ev)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (h : let b := Twin.Body.Kernel.synthetic.require ev ctx (toStr "String")
+         b.eval b.entry q = Result.ok (r, rest)) :
+    synthetic.require ev ctx (toStr "String") = Result.ok r ∧ AllReplies (LegalReply pureClosures o) rest := by
+  dsimp only at h
+  obtain ⟨_, pre⟩ := body_prefix _ _ h
+  refine ⟨synthetic.require_src ?_ names legal h, allReplies_suffix (pre ▸ legal)⟩
+  intro m hm
+  cases Result.ok_injective hm
+  exact nameMap
+
+#decompose Twin.Body.Kernel.builtins.validate ValTwin.split
+  argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 3 (full))))))))))))))))))))))))) => ValTwin.guard
+
+private theorem vlean_guard_src {ev : env.Environment} {ctx : synthetic.Context}
+    {t : term.Terms} {row : env.Decl} {nm : Str} {step : Unit ⊕ ReservedVerdict × term.Terms}
+    {o : Option InputId} {q rest : Cursor pureSignature}
+    {arity : Usize} {shape : builtins.Shape}
+    (which : shape = .VLeanAccepted ∨ shape = .VLeanSound)
+    (names : ArenaWF ev.names)
+    (nameMap : Layered.Stateful.EvalPollSim.NameMapFlatOK ev)
+    (keys : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev.name_keys.base)
+    (declMap : ∀ fm, ev.decls.flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (terms : TermStoreWF t.scope) (levels : Leap.Refinement.Levels.LevelArenaWF t.u.levels)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (shapeMatch : let b := ValTwin.guard t ev ctx row nm (arity, shape)
+                  b.eval b.entry q = Result.ok (step, rest)) :
+    Layered.Check.ValC.guard t ev ctx row nm shape = Result.ok step := by
+  dsimp only at shapeMatch
+  revert shapeMatch
+  unfold ValTwin.guard Layered.Check.ValC.guard
+  rcases which with rfl | rfl
+  ·
+    cases hKind : row.kind with
+    | Opaque =>
+      intro shapeMatch; dsimp only at shapeMatch ⊢
+      obtain ⟨ident, read, shapeMatch⟩ := body_bind_lift_ok shapeMatch
+      rw [read, bind_ok]
+      cases ident
+      case none => exact (body_lift_ok shapeMatch).1
+      rename_i id
+      cases id <;> try exact (body_lift_ok shapeMatch).1
+      rename_i value isThm
+      cases isThm
+      case true => exact (body_lift_ok shapeMatch).1
+      simp only [Bool.false_eq_true, ↓reduceIte] at shapeMatch ⊢
+      obtain ⟨r, _, req, shapeMatch⟩ := body_bind_ok shapeMatch
+      obtain ⟨src, legal⟩ := require_string_src names nameMap legal req
+      rw [src, bind_ok]
+      cases r
+      case Err => exact (body_lift_ok shapeMatch).1
+      obtain ⟨matchesType, _, check, shapeMatch⟩ := body_bind_ok shapeMatch
+      dsimp only
+      rw [vlean.cert.is_vlean_accepted_type_src terms.packed.base terms.extra.base levels.mem.base legal check, bind_ok]
+      cases matchesType
+      case false => exact (body_lift_ok shapeMatch).1
+      obtain ⟨_, pre⟩ := body_prefix _ _ check
+      replace legal := allReplies_suffix (pre ▸ legal)
+      simp only [↓reduceIte] at shapeMatch ⊢
+      obtain ⟨_, _, check, shapeMatch⟩ := body_bind_ok shapeMatch
+      rw [vlean.cert.is_vlean_accepted_body_src terms.packed.base terms.extra.base levels.mem.base legal check, bind_ok]
+      exact (body_lift_ok shapeMatch).1
+    | _ => intro shapeMatch; exact (body_lift_ok shapeMatch).1
+  · cases hKind : row.kind with
+    | Axiom =>
+      intro shapeMatch; dsimp only at shapeMatch ⊢
+      obtain ⟨r, _, req, shapeMatch⟩ := body_bind_ok shapeMatch
+      obtain ⟨src, legal⟩ := require_string_src names nameMap legal req
+      rw [src, bind_ok]
+      cases r
+      case Err => exact (body_lift_ok shapeMatch).1
+      obtain ⟨_, _, checked, shapeMatch⟩ := body_bind_ok shapeMatch
+      dsimp only
+      rw [vlean.cert.is_vlean_sound_type_src declMap keys terms.packed.base terms.extra.base
+        levels.mem.base legal checked, bind_ok]
+      exact (body_lift_ok shapeMatch).1
+    | _ => intro shapeMatch; exact (body_lift_ok shapeMatch).1
+
+private theorem validation_step {α β} {x : Result α} {y : α} {f : α → Result β} {out : β}
+    (first : x = .ok y) (next : f y = .ok out) : Aeneas.Std.bind x f = .ok out := by
+  rw [first, bind_ok]
+  exact next
+
 /-- Replay validation of an axiom once the canonical signature builder is available. -/
 theorem builtins.validate_axiom_of_signature_src {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {row : env.Decl} {out : ReservedVerdict × term.Terms}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (isAxiom : row.kind = .Axiom) (names : ArenaWF ev.names) (unpacked : ev.name_map.flat = none)
+    (keys : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev.name_keys.base)
+    (unpackedDecls : ev.decls.flat = none)
     (wf : TermReplayOK t)
     (signatureSrc : ∀ {ck : check.Checker} {nm : Str} {u : U32}
         {out : ReservedVerdict × check.Checker} {q rest : Cursor pureSignature},
@@ -227,7 +317,7 @@ theorem builtins.validate_axiom_of_signature_src {t : term.Terms} {ev : env.Envi
     (run : (Twin.Body.Kernel.builtins.validate t ev ctx row).eval
       (Twin.Body.Kernel.builtins.validate t ev ctx row).entry q = Result.ok (out, rest)) :
     builtins.validate t ev ctx row = Result.ok out := by
-  rw [Twin.Body.Kernel.builtins.validate.eq_body] at run
+  rw [ValTwin.split] at run
   rw [builtins.validate.eq_def]
   obtain ⟨pool, getNames, run⟩ := body_bind_lift_ok run
   have nameEq : ev.names = pool := Result.ok_injective getNames
@@ -272,8 +362,19 @@ theorem builtins.validate_axiom_of_signature_src {t : term.Terms} {ev : env.Envi
       erw [ite_eq_right arityMismatch]
       replace run := (body_dite_neg arityMismatch).symm.trans run
       obtain ⟨step, mid, shapeMatch, run⟩ := body_bind_ok run
+      by_cases which : kind = .VLeanAccepted ∨ kind = .VLeanSound
+      · have src := vlean_guard_src (ctx := ctx) (row := row) (arity := arity) (nm := nm) which names
+          (fun fm eq => by change ev.name_map.flat = some fm at eq; rw [unpacked] at eq; cases eq) keys
+          (fun fm eq => by rw [unpackedDecls] at eq; cases eq)
+          wf.phys.store.terms.store wf.phys.levels legal shapeMatch
+        obtain ⟨r, rfl⟩ := Layered.Check.ValC.vlean_terms which src
+        refine validation_step src ?_
+        exact (body_lift_ok run).1
+      unfold ValTwin.guard at shapeMatch
       rw [isAxiom] at shapeMatch ⊢
-      cases kind <;> dsimp only at shapeMatch ⊢
+      cases kind <;> try exact (which (.inl rfl)).elim
+      all_goals try exact (which (.inr rfl)).elim
+      all_goals dsimp only at shapeMatch ⊢
       all_goals
         obtain ⟨checkedShape, rfl⟩ := body_lift_ok shapeMatch
         erw [checkedShape, bind_ok]
@@ -2355,12 +2456,13 @@ theorem builtins.validate_axiom_unpacked_src {t : term.Terms} {ev : env.Environm
     {ctx : synthetic.Context} {row : env.Decl} {out : Verdict × term.Terms}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (isAxiom : row.kind = .Axiom) (names : ArenaWF ev.names) (unpackedNames : ev.name_map.flat = none)
+    (keys : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev.name_keys.base)
     (unpackedDecls : ev.decls.flat = none) (pre : TermReplayOK t)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (run : (Twin.Body.Kernel.builtins.validate t ev ctx row).eval
       (Twin.Body.Kernel.builtins.validate t ev ctx row).entry q = Result.ok (out, rest)) :
     builtins.validate t ev ctx row = Result.ok out := by
-  refine builtins.validate_axiom_of_signature_src isAxiom names unpackedNames pre ?_ legal run
+  refine builtins.validate_axiom_of_signature_src isAxiom names unpackedNames keys unpackedDecls pre ?_ legal run
   intro ck nm u out q rest shape wf sameEnv legal signature
   refine (check_signature_for_budget_of_expected_post (budget := sourceBudget) (fun _ => True) ?_ legal signature).1
   intro q rest r next legal expected
@@ -3284,7 +3386,8 @@ private theorem expected_type_axiom_flat_src {ck : check.Checker} {nm : Str} {u 
 
 private theorem reserved_inductive_name_of_shape {nm : Str} {arity : Usize} {shape : builtins.Shape}
     (call : builtins.reserved_shape nm = Result.ok (some (arity, shape)))
-    (inductiveShape : shape ≠ .Axiom) : builtins.ReservedInductiveName nm := by
+    (inductiveShape : shape ≠ .Axiom)
+    (standard : ¬ (shape = .VLeanAccepted ∨ shape = .VLeanSound)) : builtins.ReservedInductiveName nm := by
   have nameEq := fun {n : Str} (eq : Str.Insts.CoreCmpPartialEqStr.eq nm n = Result.ok true) => by
     change Str.Insts.CoreCmpEq.partialEqInst.eq nm n = Result.ok true at eq
     rw [Layered.Check.lawfulEq_str] at eq
@@ -3299,12 +3402,13 @@ private theorem reserved_inductive_name_of_shape {nm : Str} {arity : Usize} {sha
     · first | exact Or.inl (nameEq eq) | exact nameEq eq
     simp only [Bool.false_eq_true, ↓reduceIte] at call
     try right)
-  iterate 4 (
+  iterate 6 (
     obtain ⟨same, _, call⟩ := bind_eq_ok call
     cases same
     swap
     · simp only [↓reduceIte] at call
-      exact (inductiveShape (Prod.mk.inj (Option.some.inj (Result.ok_injective call))).2.symm).elim
+      have eq := (Prod.mk.inj (Option.some.inj (Result.ok_injective call))).2.symm
+      first | exact (inductiveShape eq).elim | exact (standard (.inl eq)).elim | exact (standard (.inr eq)).elim
     simp only [Bool.false_eq_true, ↓reduceIte] at call)
   cases Result.ok_injective call
 
@@ -3354,18 +3458,6 @@ theorem bind5_err_inr {A B C D E F G : Type} {t : term.Terms}
   cases Result.ok_injective h
   exact ⟨_, rfl, rfl⟩
 
-private theorem bind5_inr_terms {A B C D E F G : Type} {t : term.Terms}
-    {x1 : Result A} {f2 : A → Result B} {f3 : B → Result C} {f4 : C → Result D} {f5 : D → Result E}
-    {mk : E → F} {step : Sum G (F × term.Terms)}
-    (h : Aeneas.Std.bind x1 (fun a1 => Aeneas.Std.bind (f2 a1) (fun a2 =>
-      Aeneas.Std.bind (f3 a2) (fun a3 => Aeneas.Std.bind (f4 a3) (fun a4 =>
-        Aeneas.Std.bind (f5 a4) (fun a5 => Result.ok (Sum.inr (mk a5, t))))))) = Result.ok step) :
-    ∀ fb, step = Sum.inr fb → fb.2 = t := by
-  obtain ⟨fb', hstep, ht⟩ := bind5_err_inr h
-  intro fb hfb
-  cases Sum.inr.inj (hstep.symm.trans hfb)
-  exact ht
-
 private theorem fromShape_spec {t : term.Terms} {quotient1 : Bool}
     {shapeFound : Option (Usize × builtins.Shape)}
     {route : Sum (Option (Usize × builtins.Shape)) (ReservedVerdict × term.Terms)}
@@ -3412,6 +3504,7 @@ private theorem validate_flat_after_shape {t : term.Terms} {ev : env.Environment
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (terms : TermStoreWF t.scope) (levels : LevelArenaWF t.u.levels)
     (levelMap : Layered.Nbe.LevelMapFlatOK t.u)
+    (standard : ¬ (shape = .VLeanAccepted ∨ shape = .VLeanSound))
     (hshapeEq : builtins.reserved_shape nm = Result.ok (some (arity, shape)))
     (legal : AllReplies (LegalReply pureClosures o) q)
     (run : let b : Body pureSignature (ReservedVerdict × term.Terms) :=
@@ -3507,7 +3600,7 @@ private theorem validate_flat_after_shape {t : term.Terms} {ev : env.Environment
           (budget := sourceBudget) ⟨arity, hax ▸ hshapeEq⟩ wf (initialTerms.symm ▸ nextLevels) legal expected
         exact ⟨eq, fun _ _ => post.storeWF, post.termLevelMapFlat⟩
       · obtain ⟨eq, post, _⟩ := builtins.expected_type_inductive_flat_src
-          (budget := sourceBudget) (reserved_inductive_name_of_shape hshapeEq hax)
+          (budget := sourceBudget) (reserved_inductive_name_of_shape hshapeEq hax standard)
           wf (initialTerms.symm ▸ nextLevels) legal expected
         exact ⟨eq, fun _ _ => post.storeWF, post.termLevelMapFlat⟩) legal signatureRun
   rw [signature, bind_ok]
@@ -3519,12 +3612,81 @@ private theorem validate_flat_after_shape {t : term.Terms} {ev : env.Environment
   cases Result.ok_injective returned
   exact checkedMap
 
--- Replay each reserved shape and track the backing of the returned universe map.
+private theorem guard_src {ev : env.Environment} {ctx : synthetic.Context}
+    {t : term.Terms} {row : env.Decl} {nm : Str} {step : Unit ⊕ ReservedVerdict × term.Terms}
+    {o : Option InputId} {q rest : Cursor pureSignature}
+    {arity : Usize} {shape : builtins.Shape}
+    (names : ArenaWF ev.names)
+    (nameMap : Layered.Stateful.EvalPollSim.NameMapFlatOK ev)
+    (keys : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev.name_keys.base)
+    (declMap : ∀ fm, ev.decls.flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (terms : TermStoreWF t.scope) (levels : Leap.Refinement.Levels.LevelArenaWF t.u.levels)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (shapeMatch : let b := ValTwin.guard t ev ctx row nm (arity, shape)
+                  b.eval b.entry q = Result.ok (step, rest)) :
+    Layered.Check.ValC.guard t ev ctx row nm shape = Result.ok step := by
+  dsimp only at shapeMatch
+  by_cases which : shape = .VLeanAccepted ∨ shape = .VLeanSound
+  · exact vlean_guard_src (arity := arity) which names nameMap keys declMap terms levels legal shapeMatch
+  revert shapeMatch
+  unfold ValTwin.guard Layered.Check.ValC.guard
+  cases shape with
+  | VLeanSound => exact (which (.inr rfl)).elim
+  | VLeanAccepted => exact (which (.inl rfl)).elim
+  | Axiom => cases row.kind <;> intro shapeMatch <;> exact (body_lift_ok shapeMatch).1
+  | Constructor parent np nf =>
+    cases hKind : row.kind with
+    | Constructor induct params fields =>
+      intro shapeMatch; dsimp only at shapeMatch ⊢
+      obtain ⟨pool', hp', shapeMatch⟩ := body_bind_lift_ok shapeMatch
+      rw [hp', bind_ok]
+      obtain rfl := Result.ok_injective hp'
+      obtain ⟨idx, hidx, shapeMatch⟩ := body_bind_lift_ok shapeMatch
+      rw [hidx, bind_ok]
+      obtain ⟨arcNm, _, readNm, shapeMatch⟩ := body_bind_ok shapeMatch
+      erw [arena_index_transfer .ArcStr names.base legal readNm, bind_ok]
+      exact (body_lift_ok shapeMatch).1
+    | _ =>
+      intro shapeMatch; exact (body_lift_ok shapeMatch).1
+  | Inductive np ni expected =>
+    cases hKind : row.kind with
+    | Inductive params indices ctors _ _ _ all _ _ =>
+      intro shapeMatch; dsimp only at shapeMatch ⊢
+      by_cases h1 : (params != np) = true
+      · erw [ite_eq_left h1]
+        have hret := (body_lift_ok ((body_dite_pos h1).symm.trans shapeMatch)).1
+        exact hret
+      · erw [ite_eq_right h1]
+        replace shapeMatch := (body_dite_neg h1).symm.trans shapeMatch
+        by_cases h2 : (indices != ni) = true
+        · erw [ite_eq_left h2]
+          have hret := (body_lift_ok ((body_dite_pos h2).symm.trans shapeMatch)).1
+          exact hret
+        · erw [ite_eq_right h2]
+          replace shapeMatch := (body_dite_neg h2).symm.trans shapeMatch
+          obtain ⟨s2, hs2, shapeMatch⟩ := body_bind_lift_ok shapeMatch
+          rw [hs2, bind_ok]
+          obtain ⟨neAll, hneAll, shapeMatch⟩ := body_bind_lift_ok shapeMatch
+          rw [hneAll, bind_ok]
+          by_cases h3 : neAll = true
+          · rw [ite_eq_left h3]
+            have hret := (body_lift_ok ((body_dite_pos h3).symm.trans shapeMatch)).1
+            exact hret
+          · rw [ite_eq_right h3]
+            replace shapeMatch := (body_dite_neg h3).symm.trans shapeMatch
+            obtain ⟨okCtors, _, ctorsRun, shapeMatch⟩ := body_bind_ok shapeMatch
+            rw [builtins.ctors_match_src names legal ctorsRun, bind_ok]
+            exact (body_lift_ok shapeMatch).1
+    | _ =>
+      intro shapeMatch; exact (body_lift_ok shapeMatch).1
+
 /-- Replay mapped validation of any row (including reserved axioms) and keep the backing of the universe map. -/
 theorem builtins.validate_flat_run {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {row : env.Decl} {out : ReservedVerdict × term.Terms}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (names : ArenaWF ev.names) (nameMap : NameMapFlatOK ev)
+    (keys : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev.name_keys.base)
     (declMap : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (terms : TermStoreWF t.scope) (levels : LevelArenaWF t.u.levels)
@@ -3533,7 +3695,7 @@ theorem builtins.validate_flat_run {t : term.Terms} {ev : env.Environment}
     (run : (Twin.Body.Kernel.builtins.validate t ev ctx row).eval
       (Twin.Body.Kernel.builtins.validate t ev ctx row).entry q = Result.ok (out, rest)) :
     builtins.validate t ev ctx row = Result.ok out ∧ Layered.Nbe.LevelMapFlatOK out.2.u := by
-  rw [Twin.Body.Kernel.builtins.validate.eq_body] at run
+  rw [ValTwin.split] at run
   rw [builtins.validate.eq_def]
   obtain ⟨pool, getNames, run⟩ := body_bind_lift_ok run
   have nameEq : ev.names = pool := Result.ok_injective getNames
@@ -3606,110 +3768,32 @@ theorem builtins.validate_flat_run {t : term.Terms} {ev : env.Environment}
       erw [ite_eq_right arityMismatch]
       replace run := (body_dite_neg arityMismatch).symm.trans run
       obtain ⟨step, _, shapeMatch, run⟩ := body_bind_ok run
-      suffices hShape : _ = Result.ok step ∧ (∀ fb, step = Sum.inr fb → fb.2 = t) by
-        refine validation_bind_post hShape.1 ?_
+      suffices hShape : Layered.Check.ValC.guard t ev ctx row nm shape = Result.ok step by
+        refine validation_bind_post hShape ?_
         replace legal := legal_after_body legal shapeMatch
         cases step with
         | inr fallback =>
           have returned := (body_lift_ok run).1
           refine ⟨returned, ?_⟩
           cases Result.ok_injective returned
-          rw [hShape.2 out rfl]
+          rw [Layered.Check.ValC.guard_inr_terms hShape]
           exact levelMap
         | inl _ =>
           have hshapeEq : builtins.reserved_shape nm = Result.ok (some (arity, shape)) :=
             shapeRun.trans (congrArg Result.ok (hRouteInl _ rfl))
-          exact validate_flat_after_shape names nameMap declMap terms levels levelMap hshapeEq legal run
-      clear run
-      revert shapeMatch
-      cases shape with
-      | Axiom =>
-        cases hKind : row.kind with
-        | Axiom =>
-          intro shapeMatch; dsimp only at shapeMatch ⊢
-          have h1 := (body_lift_ok shapeMatch).1
-          exact ⟨h1, fun _ hfb => by have hcontra := (Result.ok_injective h1).trans hfb; cases hcontra⟩
-        | _ =>
-          intro shapeMatch; dsimp only at shapeMatch ⊢
-          have h1 := (body_lift_ok shapeMatch).1
-          exact ⟨h1, bind5_inr_terms h1⟩
-      | Constructor parent np nf =>
-        cases hKind : row.kind with
-        | Constructor induct params fields =>
-          intro shapeMatch; dsimp only at shapeMatch ⊢
-          obtain ⟨pool', hp', shapeMatch⟩ := body_bind_lift_ok shapeMatch
-          obtain rfl := Result.ok_injective hp'
-          rw [bind_ok]
-          obtain ⟨idx, hidx, shapeMatch⟩ := body_bind_lift_ok shapeMatch
-          rw [hidx, bind_ok]
-          obtain ⟨arcNm, _, readNm, shapeMatch⟩ := body_bind_ok shapeMatch
-          erw [arena_index_transfer .ArcStr names.base legal readNm, bind_ok]
-          have hret := (body_lift_ok shapeMatch).1
-          refine ⟨hret, ?_⟩
-          obtain ⟨_, _, hret⟩ := bind_eq_ok hret
-          obtain ⟨nePar, _, hret⟩ := bind_eq_ok hret
-          by_cases h1 : nePar = true
-          · rw [ite_eq_left h1] at hret
-            exact bind5_inr_terms hret
-          · rw [ite_eq_right h1] at hret
-            by_cases h2 : (params != np) = true
-            · rw [ite_eq_left h2] at hret
-              exact bind5_inr_terms hret
-            · rw [ite_eq_right h2] at hret
-              by_cases h3 : (fields != nf) = true
-              · rw [ite_eq_left h3] at hret
-                exact bind5_inr_terms hret
-              · rw [ite_eq_right h3] at hret
-                exact fun _ hfb => by have hcontra := (Result.ok_injective hret).trans hfb; cases hcontra
-        | _ =>
-          intro shapeMatch; dsimp only at shapeMatch ⊢
-          have h1 := (body_lift_ok shapeMatch).1
-          exact ⟨h1, bind5_inr_terms h1⟩
-      | Inductive np ni expected =>
-        cases hKind : row.kind with
-        | Inductive params indices ctors _ _ _ all _ _ =>
-          intro shapeMatch; dsimp only at shapeMatch ⊢
-          by_cases h1 : (params != np) = true
-          · erw [ite_eq_left h1]
-            have hret := (body_lift_ok ((body_dite_pos h1).symm.trans shapeMatch)).1
-            exact ⟨hret, bind5_inr_terms hret⟩
-          · erw [ite_eq_right h1]
-            replace shapeMatch := (body_dite_neg h1).symm.trans shapeMatch
-            by_cases h2 : (indices != ni) = true
-            · erw [ite_eq_left h2]
-              have hret := (body_lift_ok ((body_dite_pos h2).symm.trans shapeMatch)).1
-              exact ⟨hret, bind5_inr_terms hret⟩
-            · erw [ite_eq_right h2]
-              replace shapeMatch := (body_dite_neg h2).symm.trans shapeMatch
-              obtain ⟨s2, hs2, shapeMatch⟩ := body_bind_lift_ok shapeMatch
-              rw [hs2, bind_ok]
-              obtain ⟨neAll, hneAll, shapeMatch⟩ := body_bind_lift_ok shapeMatch
-              rw [hneAll, bind_ok]
-              by_cases h3 : neAll = true
-              · rw [ite_eq_left h3]
-                have hret := (body_lift_ok ((body_dite_pos h3).symm.trans shapeMatch)).1
-                exact ⟨hret, bind5_inr_terms hret⟩
-              · rw [ite_eq_right h3]
-                replace shapeMatch := (body_dite_neg h3).symm.trans shapeMatch
-                obtain ⟨okCtors, _, ctorsRun, shapeMatch⟩ := body_bind_ok shapeMatch
-                rw [builtins.ctors_match_src names legal ctorsRun, bind_ok]
-                have hret := (body_lift_ok shapeMatch).1
-                refine ⟨hret, ?_⟩
-                by_cases h4 : okCtors = true
-                · rw [ite_eq_left h4] at hret
-                  exact fun _ hfb => by have hcontra := (Result.ok_injective hret).trans hfb; cases hcontra
-                · rw [ite_eq_right h4] at hret
-                  exact bind5_inr_terms hret
-        | _ =>
-          intro shapeMatch; dsimp only at shapeMatch ⊢
-          have h1 := (body_lift_ok shapeMatch).1
-          exact ⟨h1, bind5_inr_terms h1⟩
+          have standard : ¬ (shape = .VLeanAccepted ∨ shape = .VLeanSound) := by
+            intro which
+            obtain ⟨_, absurd⟩ := Layered.Check.ValC.vlean_terms which hShape
+            cases absurd
+          exact validate_flat_after_shape names nameMap declMap terms levels levelMap standard hshapeEq legal run
+      exact guard_src (arity := arity) names nameMap keys declMap terms levels legal shapeMatch
 
 /-- Replay validation of any row (including reserved axioms) with guarded reads of the mapped store. -/
 theorem builtins.validate_flat_src {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {row : env.Decl} {out : ReservedVerdict × term.Terms}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (names : ArenaWF ev.names) (nameMap : NameMapFlatOK ev)
+    (keys : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev.name_keys.base)
     (declMap : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (terms : TermStoreWF t.scope) (levels : LevelArenaWF t.u.levels)
@@ -3718,7 +3802,7 @@ theorem builtins.validate_flat_src {t : term.Terms} {ev : env.Environment}
     (run : (Twin.Body.Kernel.builtins.validate t ev ctx row).eval
       (Twin.Body.Kernel.builtins.validate t ev ctx row).entry q = Result.ok (out, rest)) :
     builtins.validate t ev ctx row = Result.ok out :=
-  (builtins.validate_flat_run names nameMap declMap terms levels levelMap legal run).1
+  (builtins.validate_flat_run names nameMap keys declMap terms levels levelMap legal run).1
 
 end MappedInductiveSignature
 

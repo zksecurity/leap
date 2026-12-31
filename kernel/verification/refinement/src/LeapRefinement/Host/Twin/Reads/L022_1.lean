@@ -3,11 +3,17 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L022_1
 public import LeapRefinement.Host.ReadsWithin
+public import LeapRefinement.Host.Twin.Reads.L000_11
+public import LeapRefinement.Host.Twin.Reads.L000_3
+public import LeapRefinement.Host.Twin.Reads.L001_9
+public import LeapRefinement.Host.Twin.Reads.L002_7
+public import LeapRefinement.Host.Twin.Reads.L010_1
 public import LeapRefinement.Host.Twin.Reads.L015_0
 public import LeapRefinement.Host.Twin.Reads.L016_1
 public import LeapRefinement.Host.Twin.Reads.L017_1
 public import LeapRefinement.Host.Twin.Reads.L020_0
 public import LeapRefinement.Host.Twin.Reads.L021_0
+public import LeapRefinement.Host.Twin.Reads.L021_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
@@ -19,4 +25,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_1 Kernel.nbe.Engine.t
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_1 Kernel.nbe.Engine.weak_head
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_1 Kernel.parse.Input.declaration
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_1 Kernel.parse.Input.typed_theorem
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_1 Kernel.vlean.cert.check_certified_job
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L022_1

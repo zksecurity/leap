@@ -237,7 +237,7 @@ inputs are already erased, implementing every M1–M3 row of the table. Produces
 `discrepancy` observation on missing IDs or incompatible frame effects. -/
 noncomputable def advanceAt (s : Journal) (idx : Nat) (ev : CallEvent) : Journal × List Obs :=
   match ev with
-  | ⟨.newInput _, _, iid, post, _⟩ =>
+  | ⟨.newInput .., _, iid, post, _⟩ =>
     match post.inputs iid with
     | none => (s, [.discrepancy idx "newInput returned missing InputId in post-state"])
     | some inp =>

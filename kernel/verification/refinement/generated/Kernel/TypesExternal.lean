@@ -180,3 +180,8 @@ structure std.fs.OpenOptions where
   truncateFlag : Bool
   createFlag : Bool
   createNewFlag : Bool
+
+/-- A verifier session is a handle passed between host calls. Only the host supplies handles. -/
+structure vlean.verifier.transport.Session where
+  private mk ::
+  private token : Nat

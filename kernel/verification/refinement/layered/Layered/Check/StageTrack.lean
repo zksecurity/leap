@@ -62,8 +62,8 @@ theorem CacheTrack.insert_decl_arc {cap inp out : parse.Input} {d : alloc.sync.A
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)} (T : CacheTrack cap inp)
     (h : parse.Input.insert_decl_arc inp d = Result.ok (r, out)) :
     ∃ cap', CacheTrack cap' out ∧ ∀ text, SpellingText text → nameGet cap'.env text = nameGet cap.env text := by
-  unfold parse.Input.insert_decl_arc at h
-  simp only [lift, alloc.sync.Arc.deref, bind_ok] at h
+  rcases insert_decl_arc_cases h with ⟨_, -, rfl⟩ | h
+  · exact ⟨cap, T, fun _ _ => rfl⟩
   obtain ⟨⟨answer, ev⟩, hia, h⟩ := bind_eq_ok h
   have hi : env.Environment.insert inp.env d = Result.ok (answer, ev) := by
     simpa only [env.Environment.insert, lift, alloc.sync.Arc.new, bind_ok] using hia
@@ -650,8 +650,8 @@ theorem insert_decl_compact {inp out : parse.Input} {d : env.Decl}
     out.env.compact_name_intern = inp.env.compact_name_intern := by
   unfold parse.Input.insert_decl at h
   simp only [lift, bind_ok] at h
-  unfold parse.Input.insert_decl_arc at h
-  simp only [lift, alloc.sync.Arc.deref, bind_ok] at h
+  rcases insert_decl_arc_cases h with ⟨_, -, rfl⟩ | h
+  · rfl
   obtain ⟨w, hins, h⟩ := bind_eq_ok h
   have he := env_insert_arc_compact hins
   obtain ⟨rr, e⟩ := w

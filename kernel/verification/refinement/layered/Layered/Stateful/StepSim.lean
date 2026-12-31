@@ -446,7 +446,7 @@ private theorem env_new_name_keys_only_root {e : env.Environment}
     omega
 
 theorem meaningOfInput_new {threads : NonZeroUsize} {s : parse.Input}
-    (hcall : parse.Input.new threads = .ok s) :
+    {enabled : Bool} (hcall : parse.Input.new threads enabled = .ok s) :
     meaningOfInput s = defaultMeaning := by
   have hrep := rep_init (ctr := 0) hcall
   have hp : RepPhysFailed s (fun _ => none) := hrep.2.2.1.core
@@ -931,7 +931,7 @@ theorem stepGraph_sim_newInput {st : HostState} {ev : CallEvent}
     {msPre : InputId → HandleInterp} {k : InputId → Model.K} {g : InputId → RepGhost}
     {tids : InputId → List TokenId} {ownerOf : Nat → U64} {ctr : InputId → Nat}
     {threads : NonZeroUsize}
-    (hcall : ev.call = .newInput threads)
+    {enabled : Bool} (hcall : ev.call = .newInput threads enabled)
     (hsim : HostSim st k g tids ownerOf ctr) (hms : MeaningMatchesState st msPre)
     (hstep : StepGraph st ev) :
     StepSimPost st ev msPre (stepMeaningPost msPre ev.post) k g tids ownerOf ctr := by
@@ -1872,7 +1872,7 @@ theorem stepGraph_sim {st : HostState} {ev : CallEvent}
     exact stepGraph_sim_viewOp hc hsim hms hstep
   | .releaseCheckingMemory _ | .takeRelease _ =>
     exact stepGraph_sim_memory (by rw [hc]; trivial) hsim hms hstep
-  | .newInput _ | .declare _ _ | .flush _ | .checkpoint _ | .commitCheckpoint _ _ | .rollbackCheckpoint _ _
+  | .newInput .. | .declare _ _ | .flush _ | .checkpoint _ | .commitCheckpoint _ _ | .rollbackCheckpoint _ _
   | .whnfUnder .. | .inferUnder .. | .defEqUnder .. =>
     rw [hc] at hpure
     exact hpure.elim

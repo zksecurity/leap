@@ -6,7 +6,7 @@ open Aeneas Aeneas.Std Leap.EndStatement
 
 /-- One inhabitant of each call constructor. Only its ABI entry is used. -/
 private def representativeCalls : List Leap.Statement.Call :=
-  [.newInput (.mkUsize ⟨1#usize, by decide⟩),
+  [.newInput (.mkUsize ⟨1#usize, by decide⟩) false,
    .mkStrName 0 0#u32 "", .mkNumName 0 0#u32 ⟨0⟩, .level 0 .Zero, .node 0 (.Bound 0#u32),
    .appendNode 0 (.Bound 0#u32),
    .declare 0 (.Axiom ⟨0#u32, Leap.Statement.listToVec [] (Nat.zero_le _), 0#u32⟩ false),

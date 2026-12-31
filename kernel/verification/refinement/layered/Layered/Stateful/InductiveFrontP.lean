@@ -540,7 +540,7 @@ local macro "validate_all_tail " X:term:max legalX:ident : tactic => `(tactic| (
   obtain rfl : d = d2 := Result.ok_injective (dRun.symm.trans d2Run)
   rw [bind_ok]
   obtain ⟨⟨r2, t'⟩, mid5, valRun, run0⟩ := bind_body_ok run0
-  have valSrc := builtins.validate_flat_src namesX nameMapX declMapX tstoreX.terms.store tlevelsX tmapX
+  have valSrc := builtins.validate_flat_src namesX nameMapX (envX ▸ store.keys.tables.2.1.base) declMapX tstoreX.terms.store tlevelsX tmapX
     $legalX valRun
   obtain ⟨_, cut5⟩ := body_prefix _ _ valRun
   have legal5 := allReplies_suffix (cut5 ▸ $legalX)

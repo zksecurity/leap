@@ -12,4 +12,5 @@ meta import LeapRefinement.Host.SameCores
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L021_1 Kernel.parse.Input.mutual_definitions
+derive_same_for LeapRefinement.Host.Twin.Bodies.L021_1 Kernel.vlean.hasher.StatementHasher.certify_theorem
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L021_1

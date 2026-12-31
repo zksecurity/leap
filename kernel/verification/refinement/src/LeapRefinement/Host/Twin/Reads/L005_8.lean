@@ -3,16 +3,27 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L005_8
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L001_6
-public import LeapRefinement.Host.Twin.Reads.L002_2
-public import LeapRefinement.Host.Twin.Reads.L004_3
+public import LeapRefinement.Host.Twin.Reads.L001_9
+public import LeapRefinement.Host.Twin.Reads.L002_7
+public import LeapRefinement.Host.Twin.Reads.L003_6
+public import LeapRefinement.Host.Twin.Reads.L004_6
 public import LeapRefinement.Host.Twin.Reads.L004_8
+public import LeapRefinement.Host.Twin.Reads.L004_9
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.nbe.Engine.scan_step
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.verified_structural.head_arity
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.verified_structural.spine
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.RecursorResolver.ensure_scan
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.certificate_candidate_head
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.collect_expr_consts
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.const_has_single_level_one
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.extract_cert_value_roots
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.is_vlean_accepted_body
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.is_vlean_accepted_type
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.is_vlean_sound_type
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.parse_claim_name_with_budget_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.hasher.StatementHasher.collect_expr_constants
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L005_8

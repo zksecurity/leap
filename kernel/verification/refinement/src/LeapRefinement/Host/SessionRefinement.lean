@@ -551,22 +551,20 @@ private theorem Run.simpleReplies_of_draws (hH : WellBehavedHost H) (r : Run b H
             (fun y hy => hnpg y (List.mem_cons_of_mem _ hy))
             rfl base hfd' hfresh h2 hrem hcoarse_next (hexp_step hrem) hpool_tail hlives')
 
-/-- Each returned public call `k` in a `WellBehavedHost` run with a `WellBehavedCaller` is a `SimpleStep` of
-`pureSessionProgram`. -/
-theorem Run.simpleStep (hH : WellBehavedHost H) (r : Run b H) (hc : r.WellBehavedCaller)
-    {k : Nat} (hk : k < r.transcript.length) :
-    SimpleStep pureSessionProgram (r.drawsBefore k)
-      (r.states (r.leavePos k)).public.toSimple r.transcript[k]
-      (r.states (r.leavePos k + 1)).public.toSimple (r.drawsBefore (k + 1)) := by
-  set j := r.leavePos k
+/-- The actual return has one coarse cursor witnessing both the packed writeback
+and the host reply rules, including replies consumed by checking workers. -/
+theorem Run.coarseStep (hH : WellBehavedHost H) (r : Run b H) (hc : r.WellBehavedCaller)
+    {k : Nat} (hk : k < r.transcript.length)
+    {owner : Activation r.p} {c : Call} {a : SessionArgs c}
+    {ret : CallReturn c} {out : SessionWriteback c a ret}
+    (hl : r.log[r.leavePos k]'(r.leavePos_lt hk) = ⟨owner, .leaveABI c a ret out⟩) :
+    ∃ cs, (coarseEntry c a).body.eval (coarseEntry c a).body.entry cs =
+        .ok ((sessionEntryCode c a).pack ⟨ret, out⟩, []) ∧
+      SimpleReplies pureSessionProgram.closures (Call.targetInput c)
+        ⟨r.drawsBefore k, [], none, none⟩ cs ⟨r.drawsBefore (k + 1), [], none, none⟩ := by
+  let j := r.leavePos k
   have hj : j < r.log.length := r.leavePos_lt hk
-  obtain ⟨owner, c, a, ret, out, hl⟩ := r.leavePos_isLeave hk
-  have htr_eq : r.transcript[k] = ⟨c, ret⟩ := r.transcript_getElem_eq hk hl
-  rw [htr_eq]
   obtain ⟨cs, hcs, hreal⟩ := r.coarseCursor hj hl (coarseEntry c a).body (sessionEntry_sameHistories c a)
-  have hpure := (coarseEntry c a).pure cs ret out hcs
-  have hargs := r.simpleArgsAtLeave hc hj hl
-  have hleave := r.simpleLeave hj hl
   have habi := r.abi_mem_at_leave hj hl
   have hsites : AllReplies (fun x => sessionCoarseSite x.site = true) cs := by
     obtain ⟨pre, hpre_eq, hpre⟩ := (coarseEntry_sessionSites c a).eval_consumed hcs
@@ -585,7 +583,7 @@ theorem Run.simpleStep (hH : WellBehavedHost H) (r : Run b H) (hc : r.WellBehave
     exact .refl _ _
   have hlives0 : ∀ hw ∈ ([] : List (WorkHandle × parse.Work)),
       ∃ lh : LiveHandle r owner c a hw.1 hw.2, lh.mutexPos < 0 := fun _ h => by cases h
-  refine SimpleStep.intro (SessionArgs.toSimple c a) cs (SessionWriteback.toSimple c a ret out) none hargs hpure ?_ hleave
+  refine ⟨cs, hcs, ?_⟩
   change SimpleReplies pureSessionProgram.closures (Call.targetInput c)
     ⟨r.drawsBefore k, [], none, none⟩ cs
     ⟨(r.callDraws j).reverse ++ r.drawsBefore k, [], none, none⟩
@@ -605,6 +603,24 @@ theorem Run.simpleStep (hH : WellBehavedHost H) (r : Run b H) (hc : r.WellBehave
       (r.drawsBefore k) hfd ?_ (Nat.zero_le j) hcur0 hcoarse hexp0 hpool hlives0
     intro m o hm
     exact r.callDraws_fresh hH hc hk hl hti hm
+
+/-- Each returned public call `k` in a `WellBehavedHost` run with a `WellBehavedCaller` is a `SimpleStep` of
+`pureSessionProgram`. -/
+theorem Run.simpleStep (hH : WellBehavedHost H) (r : Run b H) (hc : r.WellBehavedCaller)
+    {k : Nat} (hk : k < r.transcript.length) :
+    SimpleStep pureSessionProgram (r.drawsBefore k)
+      (r.states (r.leavePos k)).public.toSimple r.transcript[k]
+      (r.states (r.leavePos k + 1)).public.toSimple (r.drawsBefore (k + 1)) := by
+  set j := r.leavePos k
+  have hj : j < r.log.length := r.leavePos_lt hk
+  obtain ⟨owner, c, a, ret, out, hl⟩ := r.leavePos_isLeave hk
+  have htr_eq : r.transcript[k] = ⟨c, ret⟩ := r.transcript_getElem_eq hk hl
+  rw [htr_eq]
+  obtain ⟨cs, hcs, replies⟩ := r.coarseStep hH hc hk hl
+  have hpure := (coarseEntry c a).pure cs ret out hcs
+  have hargs := r.simpleArgsAtLeave hc hj hl
+  have hleave := r.simpleLeave hj hl
+  exact SimpleStep.intro (SessionArgs.toSimple c a) cs (SessionWriteback.toSimple c a ret out) none hargs hpure replies hleave
 
 /-- Single-process host refinement `(B)`: every run of a pinned kernel on any `WellBehavedHost` under a
 `WellBehavedCaller` produces a transcript accepted by the simple host (`SimpleHost.RunsOf pureSessionProgram`). -/

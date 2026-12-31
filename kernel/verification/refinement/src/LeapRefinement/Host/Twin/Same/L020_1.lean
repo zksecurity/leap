@@ -10,12 +10,15 @@ public import LeapRefinement.Host.Twin.Same.L003_3
 public import LeapRefinement.Host.Twin.Same.L004_5
 public import LeapRefinement.Host.Twin.Same.L006_5
 public import LeapRefinement.Host.Twin.Same.L007_3
+public import LeapRefinement.Host.Twin.Same.L007_4
+public import LeapRefinement.Host.Twin.Same.L009_2
 public import LeapRefinement.Host.Twin.Same.L012_0
 public import LeapRefinement.Host.Twin.Same.L014_0
 public import LeapRefinement.Host.Twin.Same.L015_0
 public import LeapRefinement.Host.Twin.Same.L016_1
 public import LeapRefinement.Host.Twin.Same.L016_2
 public import LeapRefinement.Host.Twin.Same.L017_1
+public import LeapRefinement.Host.Twin.Same.L017_2
 public import LeapRefinement.Host.Twin.Same.L019_0
 public import LeapRefinement.Host.Twin.Same.L019_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -28,4 +31,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.nbe.diagnostic.exc
 derive_same_for LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.parse.Input.mutual_definitions_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.parse.Input.settle_batch.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.parse.validate_signature
+derive_same_for LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.vlean.hasher.StatementHasher.certify_theorem_loop
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L020_1

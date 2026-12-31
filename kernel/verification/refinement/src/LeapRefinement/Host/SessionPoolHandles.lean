@@ -684,8 +684,8 @@ private theorem check_queued_closure_balanced (c : parse.Input.check_queued_with
     exact ⟨p₁, hq1, hst1⟩
 
 private theorem guarded_check_queued_balanced (self : parse.Input) (f : parse.Input.check_queued_with_order.closure) :
-    HandlesBalanced (Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0 self f) := by
-  unfold Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0
+    HandlesBalanced (Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L043_0 self f) := by
+  unfold Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L043_0
   exact HandlesBalanced.bind (check_queued_closure_balanced f _) fun _ => HandlesBalanced.lift _
 
 theorem check_queued_with_order_balanced (self : parse.Input) (store_budget : Usize × Usize) (use_ns_lex : Bool) :
@@ -838,7 +838,7 @@ theorem coarseEntry_handlesBalanced (c : Call) (a : SessionArgs c) :
   | whnfUnder _ params e n => exact whnf_under_balanced a.val (listToVec params a.property) e n
   | inferUnder _ params e n => exact infer_under_balanced a.val (listToVec params a.property) e n
   | defEqUnder _ params x y n => exact is_def_eq_under_balanced a.val (listToVec params a.property) x y n
-  | newInput _ | mkStrName _ _ _ | mkNumName _ _ _ | level _ _ | node _ _ | appendNode _ _ | declare _ _ | rollbackCheckpoint _ _ | releaseCheckingMemory _ =>
+  | newInput _ _ | mkStrName _ _ _ | mkNumName _ _ _ | level _ _ | node _ _ | appendNode _ _ | declare _ _ | rollbackCheckpoint _ _ | releaseCheckingMemory _ =>
     exact HandlesBalanced.of_readsWithin (by dsimp [coarseEntry]; reads_within)
   | inspect _ op =>
     cases op <;> exact HandlesBalanced.of_readsWithin (by dsimp [coarseEntry]; reads_within)

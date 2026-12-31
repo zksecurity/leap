@@ -18,6 +18,9 @@ from check_external_templates import linked_declarations, parse_template_decls, 
 # Monomorphic host operations. The receiver of a wait is selected by the
 # generated Dispatched field, including the complete worker outcome type.
 BOUNDARIES = {
+    "vlean.verifier.transport.acquire": "verifierAcquire",
+    "vlean.verifier.transport.exchange": "verifierExchange",
+    "vlean.verifier.transport.finish": "verifierFinish",
     "parse.catch_worker": "catchWorker",
 }
 
@@ -25,6 +28,9 @@ BOUNDARIES = {
 # Proof-device externals and site-only kernel functions: no generated body core or arm equation may call them, so
 # every runtime reach goes through a wired host site.
 REFUSED = {
+    "vlean.verifier.transport.acquire",
+    "vlean.verifier.transport.exchange",
+    "vlean.verifier.transport.finish",
     "alloc.sync.Arc.get_mut",
     "alloc.sync.Arc.strong_count",
     "alloc.sync.Arc.ptr_eq",
@@ -490,15 +496,12 @@ def instructions(bodies):
         expected = {c for t, c in edges if t == target and "._proof_" not in c}
         if seen != expected:
             raise ValueError(f"unmatched compiler edge for {target}: {expected ^ seen}")
-    # A target called at several places without a callback dictionary is one site: its calls share one argument and
-    # reply type, so a label per caller would carry no information.
-    plain = {}
-    for tag, target, caller in sites:
-        if not callback_instances(target, caller, bodies[caller], bodies):
-            plain.setdefault(target, []).append(tag)
-    merged = {target for target, tags in plain.items() if len(tags) > 1}
-    return [(BOUNDARIES[target], target, None) for target in sorted(merged)] + [
-        site for site in sites if site[1] not in merged]
+    # Only callbacks need distinct sites for the dictionaries at different calls.
+    plain = {target for _, target, caller in sites
+             if not callback_instances(target, caller, bodies[caller], bodies)}
+    return [(BOUNDARIES[target], target, None) for target in sorted(plain)] + [
+        site for site in sites if site[1] not in plain]
+
 
 
 def top_split(text, sep):

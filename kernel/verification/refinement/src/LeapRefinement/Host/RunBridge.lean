@@ -65,14 +65,68 @@ theorem ConcurrentRuntime.toRun_transcript (σ : ConcurrentRuntime) (b : Leap.St
 theorem ConcurrentRuntime.toRun_caller (σ : ConcurrentRuntime) (b : Leap.Statement.BuildIdentity) :
     (σ.toRun b).WellBehavedCaller := σ.caller
 
-/-- Every return-ordered projection of a concurrent pinned execution is a `Runs` transcript on the
-reference host. -/
-theorem runs_of_execPinnedConcurrent {b : Leap.Statement.BuildIdentity} {pref : RustPrefix}
-    (h : ExecPinnedConcurrent b pref) :
-    Leap.Statement.Runs b (pref.map fun ev => (⟨ev.call, ev.ret⟩ : Leap.Statement.Event)) := by
-  obtain ⟨σ, hconc⟩ := h
+open Leap.Statement
+
+/-- Each return in the witness updates one receiver whose raw table omits VLean.sound. -/
+def CleanReturn (c : Call) (args : SessionArgs c) (ret : CallReturn c)
+    (out : SessionWriteback c args ret) : Prop :=
+  ∀ pre post, sessionLeaveState pre c args ret out = some post →
+    ∃ i inp, post.inputs = setKey pre.inputs i (some inp) ∧ ¬ HasVLeanSound inp.env
+
+def CleanReturns {p : Nat} (log : List (Label sessionABI p)) : Prop :=
+  ∀ owner c args ret out, ⟨owner, .leaveABI c args ret out⟩ ∈ log → CleanReturn c args ret out
+
+def ExecPinnedClean (b : BuildIdentity) (pref : RustPrefix) : Prop :=
+  ∃ σ : ConcurrentRuntime, ExecToConcurrent b pref σ ∧ CleanReturns σ.log
+
+private theorem clean_states {b : BuildIdentity} {H : Host sessionABI} (r : Run b H)
+    (hc : CleanReturns r.log) : r.NoRawSound := by
+  intro i hi
+  induction i with
+  | zero =>
+    rw [r.start.public]
+    intro _ _ present
+    cases present
+  | succ j ih =>
+    have lt : j < r.log.length := hi
+    intro id s present
+    have step := (r.step j lt).publicEffect
+    have mem : r.log[j] ∈ r.log := List.getElem_mem lt
+    unfold PublicStep at step
+    generalize r.log[j] = l at mem step
+    obtain ⟨owner, obs⟩ := l
+    cases obs with
+    | leaveABI c a ret out =>
+      obtain ⟨k, inp, hset, clean⟩ := hc owner c a ret out mem _ _ step
+      rw [hset, setKey] at present
+      split at present
+      · cases present; exact clean
+      · exact ih lt.le id s present
+    | enterABI c a =>
+      obtain ⟨_, _, he⟩ := step
+      simp only [sessionPublicOps] at he
+      split at he
+      · rw [← Option.some.inj he] at present
+        exact ih lt.le id s present
+      · cases he
+    | dropPublic d =>
+      cases d <;> simp only [sessionPublicOps, sessionDropState] at step <;>
+        rw [← Option.some.inj step] at present
+      · simp only [setKey] at present
+        split at present
+        · cases present
+        · exact ih lt.le id s present
+      · exact ih lt.le id s present
+    | _ =>
+      rw [step] at present
+      exact ih lt.le id s present
+
+theorem runs_of_execPinnedClean {b : BuildIdentity} {pref : RustPrefix}
+    (h : ExecPinnedClean b pref) :
+    Runs b (pref.map fun ev => (⟨ev.call, ev.ret⟩ : Event)) := by
+  obtain ⟨σ, hconc, clean⟩ := h
   refine ⟨refHost sessionABI, refHost_wellBehaved sessionABI, σ.toRun b,
-    hconc.1, σ.toRun_caller b, ?_⟩
+    hconc.1, σ.toRun_caller b, .inr (clean_states _ clean), ?_⟩
   rw [σ.toRun_transcript b, ← hconc.2.1, List.map_map]
   rfl
 

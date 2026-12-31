@@ -4,12 +4,24 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L001_9
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_0
+public import LeapRefinement.Host.Twin.Same.L000_11
 public import LeapRefinement.Host.Twin.Same.L000_3
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.nbe.wide.WideReads.step
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.nbe.wide.Words.insert_loop0_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.vlean.cert.format_named_error
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.vlean.cert.format_vlean_refusal_message
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.vlean.cert.is_canonical_one_part
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.vlean.cert.is_canonical_two_part
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.vlean.cert.is_level_one
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.vlean.cert.next_original_name_step
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.vlean.cert.poll_grammar_cancel
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.vlean.cert.recursor_key
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.vlean.hasher.StatementHasher.build_block_structure_loop1_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.vlean.hasher.StatementHasher.original_two_part_name
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.vlean.hasher.StatementHasher.push_block_ctors_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.vlean.hasher.StatementHasher.push_block_recs_loop
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_9

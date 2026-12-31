@@ -4,10 +4,10 @@ import LeapRefinement.Models.Host
 /-!
 # Models that delegate to a boundary
 
-Thirteen linked models in the checked theorems' reach do nothing but hand their argument to an I/O or dispatch boundary
+The linked models below in the checked theorems' reach do nothing but hand their argument to an I/O or dispatch boundary
 that the host rows interpret, so there is no value of theirs to compare by evaluation:
 
-* `String`'s and `Vec`'s `Hash::hash` call the primitive `str` and slice `Hash::hash` boundaries
+* `String`'s, `Vec`'s and arrays' `Hash::hash` call the primitive `str` and slice `Hash::hash` boundaries
   (`HashExternal.lean`): the typed writes those make are erased from the `Hasher` dictionary.
 * `Arc<T>`'s and `&T`'s `Display::fmt`, and `Arc<T>`'s `Debug::fmt`, call `T`'s, with the formatter passed through.
 * `BigUint`'s `Display::fmt` and `Debug::fmt` call the `Formatter::pad_integral` boundary `padUnsignedDecimal` on its
@@ -34,6 +34,11 @@ theorem vec_hash {T A H : Type} (hash : core.hash.Hash T) (hasher : core.hash.Ha
     (v : alloc.vec.Vec T) (state : H) :
     alloc.vec.Vec.Insts.CoreHashHash.hash A hash hasher v state =
       Slice.Insts.CoreHashHash.hash hash hasher v.slice state := rfl
+
+theorem array_hash {T H : Type} {N : Std.Usize} (hash : core.hash.Hash T) (hasher : core.hash.Hasher H)
+    (a : Array T N) (state : H) :
+    Array.Insts.CoreHashHash.hash hash hasher a state =
+      Slice.Insts.CoreHashHash.hash hash hasher (Array.to_slice a) state := rfl
 
 theorem arc_display {T A : Type} (display : core.fmt.Display T) (x : alloc.sync.Arc T)
     (f : core.fmt.Formatter) :

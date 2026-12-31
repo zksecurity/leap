@@ -88,12 +88,12 @@ def WriteBootstrapBytes (inp : parse.Input) (secs : List (U32 × Model.Digest))
 
 /-- What `snapshot::load_bootstrap_mapped{,_root}` runs (`snapshot.rs:118-145`). -/
 def LoadBootstrapStep (isRoot : Bool) (backing : MultiProcess.Backing) (secs : List (U32 × Model.Digest))
-    (tc : Model.Digest) (threads : NonZeroUsize)
+    (tc : Model.Digest) (threads : NonZeroUsize) (enabled : Bool)
     (res : core.result.Result parse.Input MultiProcess.IoError) : Prop :=
   ∃ (hsecs : secs.length ≤ Usize.max),
     (if isRoot then snapshot.load_bootstrap_mapped_root
      else snapshot.load_bootstrap_mapped)
-      backing (MultiProcess.abiSections secs hsecs) (MultiProcess.abiDigest tc) threads = .ok res
+      backing (MultiProcess.abiSections secs hsecs) (MultiProcess.abiDigest tc) threads enabled = .ok res
 
 /-! ### 2. Well-foundedness helpers on `ArtifactProvenance` -/
 

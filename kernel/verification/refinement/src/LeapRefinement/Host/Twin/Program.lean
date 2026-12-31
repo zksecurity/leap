@@ -61,7 +61,7 @@ def pureClosures : PureClosures where
 
 /-- A session call's entry. -/
 def pureSessionImpl : (c : Call) → (args : SimpleArgs c) → Implementation (σ := pureSignature) pureSourceCall (sessionSourceCall c args)
-  | .newInput threads, () => (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.Input.new threads) (Leap.Host.Twin.Body.Kernel.parse.Input.new.recovers threads)).implementation
+  | .newInput threads vleanEnabled, () => (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.Input.new threads vleanEnabled) (Leap.Host.Twin.Body.Kernel.parse.Input.new.recovers threads vleanEnabled)).implementation
   | .mkStrName _ pfx s, ⟨inp, h⟩ => (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.Input.str_name inp pfx (utf8Slice s h)) (Leap.Host.Twin.Body.Kernel.parse.Input.str_name.recovers inp pfx (utf8Slice s h))).implementation
   | .mkNumName _ pfx k, inp => (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.Input.num_name inp pfx k) (Leap.Host.Twin.Body.Kernel.parse.Input.num_name.recovers inp pfx k)).implementation
   | .level _ u, inp => (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.Input.level inp u) (Leap.Host.Twin.Body.Kernel.parse.Input.level.recovers inp u)).implementation
