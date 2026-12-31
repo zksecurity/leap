@@ -2277,13 +2277,23 @@ pub(crate) fn renames(data: &[SetModuleData], names: &mut crate::name::Names) ->
     data.iter().map(|d| d.renames.iter().map(|(stock, ours)| (crate::info::name(names, stock), crate::info::name(names, ours))).collect()).collect()
 }
 
-impl Module {
-    /// Whether the module was built over the modules `prefix` (name to artifact) a set holds below it: of origin
-    /// `Built`, its manifest names each of them it imports with that artifact.
-    pub(super) fn built_over(&self, prefix: &rustc_hash::FxHashMap<&str, Hash>) -> bool {
-        self.header.origin == crate::artifact::Origin::Built
-            && Artifact::map(&self.path, &self.hash).and_then(|a| a.manifest())
-                .is_ok_and(|m| m.iter().all(|i| prefix.get(i.module.as_str()).is_none_or(|h| *h == i.hash)))
+impl DependencySet {
+    /// Whether leap built the modules at the places `which` over the set's modules: each over those of its import closure, with the artifacts
+    /// that the set has of them.
+    pub(super) fn built_over_itself(&self, which: &[usize]) -> bool {
+        let Some(&first) = which.iter().min() else { return true };
+        // Without layers, or below the toolchain's end, a module is one of the toolchain's, or its toolchain is unknown here.
+        let Some(toolchain) = self.layers.map(|l| l.toolchain).filter(|&toolchain| first >= toolchain) else { return false };
+        let core: rustc_hash::FxHashSet<&str> = self.modules[..toolchain].iter().map(|m| m.header.module.as_str()).collect();
+        let nodes = self.modules[toolchain..].iter().map(|m| super::import_closure::Node {
+            module: &m.header.module, hash: m.hash, stand_in: m.header.origin == crate::artifact::Origin::StandIn, direct: &m.header.direct,
+        }).collect();
+        let Ok(closures) = super::import_closure::Closures::of(nodes, which.iter().map(|k| k - toolchain), |m| core.contains(m)) else { return false };
+        which.iter().all(|&k| {
+            let m = &self.modules[k];
+            m.header.origin == crate::artifact::Origin::Built
+                && Artifact::map(&m.path, &m.hash).and_then(|a| a.imports()).is_ok_and(|had| had == closures.imports(k - toolchain))
+        })
     }
 }
 
@@ -2392,7 +2402,7 @@ mod tests {
                 base: [0; 32],
                 direct: Vec::new(),
             };
-            crate::artifact::store(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
+            crate::kernel::recorded::store_for_test(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
         };
         let h1 = make_art("Mod.Shared", b"v1");
         let h2 = make_art("Mod.Shared", b"v2");
@@ -2452,7 +2462,7 @@ mod tests {
                 base: [0; 32],
                 direct: Vec::new(),
             };
-            let h = crate::artifact::store(&store, &header, &[], &[(Section::Module, name.as_bytes())]).unwrap();
+            let h = crate::kernel::recorded::store_for_test(&store, &header, &[], &[(Section::Module, name.as_bytes())]).unwrap();
             mods.push((name, h));
         }
 
@@ -2563,7 +2573,7 @@ mod tests {
         std::fs::create_dir_all(&store).unwrap();
         let mk = |name: &str, origin: Origin| {
             let header = Header { module: name.to_string(), origin, base: [0; 32], direct: Vec::new() };
-            crate::artifact::store(&store, &header, &[], &[(Section::Module, name.as_bytes())]).unwrap()
+            crate::kernel::recorded::store_for_test(&store, &header, &[], &[(Section::Module, name.as_bytes())]).unwrap()
         };
         let h_built = mk("BuiltMod", Origin::Built);
         let h_olean = mk("OleanMod", Origin::StandIn);
@@ -2587,7 +2597,7 @@ mod tests {
         let extra_store = dir.join("extra-store");
         std::fs::create_dir_all(&extra_store).unwrap();
         let extra_hdr = Header { module: "ExtraBuilt".into(), origin: Origin::Built, base: [0; 32], direct: Vec::new() };
-        let h_extra = crate::artifact::store(&extra_store, &extra_hdr, &[], &[(Section::Module, b"ExtraBuilt")]).unwrap();
+        let h_extra = crate::kernel::recorded::store_for_test(&extra_store, &extra_hdr, &[], &[(Section::Module, b"ExtraBuilt")]).unwrap();
         let set2 = dir.join("set2");
         DependencySet::update(&set2, &loaded1, &[&extra_store], &[("ExtraBuilt".into(), h_extra)], &head);
         let loaded2 = DependencySet::load(&set2);
@@ -2635,7 +2645,7 @@ mod tests {
         std::fs::create_dir_all(&store).unwrap();
         let mk = |name: &str, origin: Origin, body: &[u8]| -> Hash {
             let header = Header { module: name.to_string(), origin, base: [0; 32], direct: Vec::new() };
-            crate::artifact::store(&store, &header, &[], &[(Section::Module, body)]).unwrap()
+            crate::kernel::recorded::store_for_test(&store, &header, &[], &[(Section::Module, body)]).unwrap()
         };
         let h_si = mk("Mod.StandIn", Origin::StandIn, b"si");
         let h_si_built = mk("Mod.StandIn", Origin::Built, b"built-replacement");
@@ -2703,7 +2713,7 @@ mod tests {
         let module = |name: &str, imports: &[&str], body: &[u8]| -> (String, Hash) {
             let direct = imports.iter().map(|i| DirectImport { module: (*i).to_owned(), public: true, all: false, meta: false }).collect();
             let header = Header { module: name.to_owned(), origin: Origin::Built, base: toolchain.toolchain_key(), direct };
-            (name.to_owned(), crate::artifact::store(&store, &header, &[], &[(Section::Module, body)]).unwrap())
+            (name.to_owned(), crate::kernel::recorded::store_for_test(&store, &header, &[], &[(Section::Module, body)]).unwrap())
         };
         let (sub, lib, other) = (module("Lib.Sub", &[], b"sub"), module("Lib", &["Lib.Sub"], b"lib"), module("Other", &[], b"other"));
         let set_dir = dir.join("set");
@@ -2720,6 +2730,48 @@ mod tests {
         let own = DependencySet::load(&own);
         assert_eq!(own.modules.iter().map(|m| (m.header.module.clone(), m.hash)).collect::<Vec<_>>(), [sub, lib]);
         assert!(own.modules.iter().all(|m| m.path.is_file()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A layer of a set was built over the set when each of its modules was over the set's modules, those of the layer itself included, wherever
+    /// below it a module is another one; and not when it is a stand-in.
+    #[test]
+    fn a_layer_is_built_over_the_set_or_not() {
+        use super::*;
+        use crate::artifact::{DirectImport, Header, Import, Origin, Section};
+        let dir = std::env::temp_dir().join(format!("leap-deps-built-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // The toolchain's `Init`, the layer `Low`, and the layer of `Mid`, over it, and `Top`, over both.
+        let make = |name: &str, origin: Origin, body: &[u8], imports: &[&str], below: &[&Module]| {
+            let direct = imports.iter().map(|i| DirectImport { module: (*i).to_owned(), public: true, all: false, meta: false }).collect();
+            let closure: Vec<Import> = below.iter().map(|m| Import { module: m.header.module.clone(), hash: m.hash, stand_in: m.header.origin == Origin::StandIn }).collect();
+            let hash = crate::kernel::recorded::store_for_test(&dir, &Header { module: name.to_owned(), origin, base: [7; 32], direct }, &closure, &[(Section::Module, body)]).unwrap();
+            let path = crate::artifact::path(&dir, &hash);
+            let (header, directory) = Artifact::header(&path, &hash).unwrap();
+            Module { header, hash, path, directory, cold_exts: None }
+        };
+        let init = || make("Init", Origin::Built, b"", &[], &[]);
+        let low = |body: &[u8], origin| make("Low", origin, body, &["Init"], &[]);
+        let mid = |body: &[u8], low: &Module| make("Mid", Origin::Built, body, &["Low"], &[low]);
+        let top = |origin, below: &[&Module]| make("Top", origin, b"", &["Init", "Mid"], below);
+        let built = |modules: Vec<Module>, which: &[usize]| {
+            DependencySet { dir: dir.clone(), modules, layers: Some(Layers { toolchain: 1, base: 2 }), lossy_modules: Vec::new(), reader_lease: None }.built_over_itself(which)
+        };
+        let (l, l2) = (low(b"1", Origin::Built), low(b"2", Origin::Built));
+        let (m, m2) = (mid(b"1", &l), mid(b"2", &l));
+        let set = |l: &[u8], t: Module| vec![init(), low(l, Origin::Built), mid(b"1", &low(b"1", Origin::Built)), t];
+        assert!(built(set(b"1", top(Origin::Built, &[&l, &m])), &[2, 3]));
+        assert!(!built(set(b"2", top(Origin::Built, &[&l, &m])), &[2, 3]), "another module in the layer below");
+        assert!(!built(set(b"2", top(Origin::Built, &[&l2, &m])), &[2, 3]), "`Mid` is over another one than `Top`");
+        assert!(built(set(b"2", top(Origin::Built, &[&l2, &m])), &[3]), "`Top` is over the set's");
+        assert!(!built(set(b"1", top(Origin::Built, &[&l, &m2])), &[3]), "another module in its own layer");
+        assert!(!built(set(b"1", top(Origin::Built, &[&m])), &[3]), "a list without one below");
+        assert!(!built(set(b"1", top(Origin::StandIn, &[&l, &m])), &[3]), "a stand-in");
+        assert!(built(set(b"1", top(Origin::StandIn, &[&l, &m])), &[2]) && built(set(b"1", top(Origin::StandIn, &[&l, &m])), &[]));
+        assert!(!built(vec![init(), mid(b"1", &l)], &[1]), "a module that the set doesn't have");
+        let stand_in = low(b"1", Origin::StandIn);
+        let over = mid(b"1", &stand_in);
+        assert!(built(vec![init(), stand_in, over], &[2]), "over a stand-in that the set has");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2993,7 +3045,7 @@ mod tests {
                     .map(|m| crate::artifact::DirectImport { module: m.into(), all: false, public: true, meta: false })
                     .collect(),
             };
-            crate::artifact::store(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
+            crate::kernel::recorded::store_for_test(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
         };
 
         let tc_dir = dir.join("tc");
@@ -3163,7 +3215,7 @@ mod tests {
             base: [0x44u8; 32],
             direct: vec![],
         };
-        let hash1 = crate::artifact::store(&store, &h1, &[], &[(Section::Constants, b"c1")]).unwrap();
+        let hash1 = crate::kernel::recorded::store_for_test(&store, &h1, &[], &[(Section::Constants, b"c1")]).unwrap();
         let (_, dir1) = crate::artifact::Artifact::header(&crate::artifact::path(&store, &hash1), &hash1).unwrap();
 
         let h2 = Header {
@@ -3185,7 +3237,7 @@ mod tests {
                 },
             ],
         };
-        let hash2 = crate::artifact::store(
+        let hash2 = crate::kernel::recorded::store_for_test(
             &store,
             &h2,
             &[],
@@ -3301,7 +3353,7 @@ mod tests {
                 base: [0; 32],
                 direct: Vec::new(),
             };
-            crate::artifact::store(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
+            crate::kernel::recorded::store_for_test(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
         };
         let h1 = write_art("Init.A", b"a");
         let h2 = write_art("Dep.B", b"b");

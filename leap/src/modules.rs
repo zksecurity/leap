@@ -386,6 +386,7 @@ mod tests {
 
         let stand_in = modules.stand_in(src);
         assert!(modules.is_stand_in(stand_in));
+        assert_eq!([src, stand_in].map(|m| modules.original(m)), [src, src]);
         assert_eq!(modules.index(src_name), Some(stand_in));
         assert!(modules.visible(imp).contains(stand_in));
         assert!(!modules.visible(imp).contains(src));
@@ -2509,6 +2510,16 @@ impl Modules {
     pub fn is_stand_in(&self, m: u32) -> bool {
         let target = self.names[m as usize];
         self.names.iter().take(m as usize).any(|&n| n == target)
+    }
+    /// The module that `m` stands in for, which is a build's module at its place in the build's order; `m` itself if it stands in for none.
+    pub(crate) fn original(&self, m: u32) -> u32 {
+        if self.by_name.len() == self.names.len() { return m; }
+        let target = self.names[m as usize];
+        self.names.iter().position(|&n| n == target).expect("a module's name") as u32
+    }
+    /// Whether `a` and `b` are one module, or a module and its stand-in, which has its name.
+    pub(crate) fn is_same_module(&self, a: u32, b: u32) -> bool {
+        self.names[a as usize] == self.names[b as usize]
     }
     /// Note the environment's `i`-th constant, `c`, just added, as a constant of module `m` that importers not
     /// seeing `m`'s private part see as `export` says.

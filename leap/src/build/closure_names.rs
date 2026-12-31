@@ -633,7 +633,7 @@ mod tests {
             declare(&mut k);
             let section = k.commit_module_artifact(checkpoint, &module, native::Provenance::Source).unwrap();
             let header = crate::artifact::Header { module: name.into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: Vec::new() };
-            artifacts.push((name, crate::artifact::store(dir, &header, &[], &[(Section::Kernel, &section.bytes)]).unwrap()));
+            artifacts.push((name, crate::kernel::recorded::store_for_test(dir, &header, &[], &[(Section::Kernel, &section.bytes)]).unwrap()));
             sections.push(section.hash);
         }
         let imports = imports_of(&mut (0..sources.len() as u32), &sections);

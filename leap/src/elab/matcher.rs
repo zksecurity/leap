@@ -10,6 +10,7 @@ use crate::level::{LNode, Level};
 use crate::meta::{MKind, R, err, msg_data::MsgData};
 use crate::name::Name;
 use crate::syntax::Syntax;
+use num_bigint::{BigInt, BigUint, Sign};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Lean's `Match.Pattern`.
@@ -435,12 +436,9 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `getOfNatValue?`: `OfNat.ofNat T n _` with `n` a literal and `T` reducing (`whnfD`) to an application
     /// of `decl`, as `(n, T reduced)`.
-    fn of_nat_lit_value(&mut self, e: Expr, decl: &str) -> R<Option<(u64, Expr)>> {
+    fn of_nat_lit_value(&mut self, e: Expr, decl: &str) -> R<Option<(BigUint, Expr)>> {
         let (n, ty) = crate::or_none!(self.of_nat_literal(e, decl)?);
-        Ok(match self.m.st_ref().get(n) {
-            E::Nat(n) => Some((n, ty)),
-            _ => None,
-        })
+        Ok(self.sym_raw_nat(n).map(|n| (n, ty)))
     }
 
     fn of_nat_literal(&mut self, e: Expr, decl: &str) -> R<Option<(Expr, Expr)>> {
@@ -467,25 +465,21 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `getNatValue?`: a raw literal or `OfNat.ofNat Nat n _`.
-    pub(super) fn nat_value(&mut self, e: Expr) -> R<Option<u64>> {
-        let n = crate::or_none!(self.nat_value_expr(e)?);
-        Ok(match self.m.st_ref().get(n) {
-            E::Nat(n) => Some(n),
-            _ => None,
-        })
+    pub(super) fn nat_value(&mut self, e: Expr) -> R<Option<BigUint>> {
+        Ok(self.nat_value_expr(e)?.and_then(|n| self.sym_raw_nat(n)))
     }
 
     /// Lean's `getIntValue?`: `OfNat.ofNat Int n _`, or its negation.
-    pub(super) fn int_value(&mut self, e: Expr) -> R<Option<i128>> {
+    pub(super) fn int_value(&mut self, e: Expr) -> R<Option<BigInt>> {
         if let Some((n, _)) = self.of_nat_lit_value(e, "Int")? {
-            return Ok(Some(n as i128));
+            return Ok(Some(n.into()));
         }
         let e = self.m.st().strip_mdata(e);
         let (f, args) = self.m.st_ref().app_args(e);
         if self.m.st_ref().const_name(f) != Some(self.m.n("Neg.neg")) || args.len() != 3 {
             return Ok(None);
         }
-        Ok(self.of_nat_lit_value(args[2], "Int")?.map(|(n, _)| -(n as i128)))
+        Ok(self.of_nat_lit_value(args[2], "Int")?.map(|(n, _)| -BigInt::from(n)))
     }
 
     fn whnf_default(&mut self, e: Expr) -> R<Expr> {
@@ -501,20 +495,21 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `getFinValue?`: `OfNat.ofNat (Fin n) k _` with `n` reducing to a positive literal, as `(n, k mod n)`.
-    pub(super) fn fin_value(&mut self, e: Expr) -> R<Option<(u64, u64)>> {
+    pub(super) fn fin_value(&mut self, e: Expr) -> R<Option<(BigUint, BigUint)>> {
         let (k, ty) = crate::or_none!(self.of_nat_lit_value(e, "Fin")?);
         let n = crate::or_none!(self.type_arg(ty));
         let n = self.whnf_default(n)?;
         let n = crate::or_none!(self.nat_value(n)?);
-        if n == 0 {
+        if n == BigUint::ZERO {
             return Ok(None);
         }
-        Ok(Some((n, k % n)))
+        let k = k % &n;
+        Ok(Some((n, k)))
     }
 
     /// Lean's `getBitVecValue?`: `BitVec.ofNat w k`, `BitVec.ofNatLT w k _` or `OfNat.ofNat (BitVec w) k _` with `w`
     /// reducing to a literal, as `(w, k mod 2^w)`. Returns `None` if `w` is not safe to evaluate (`isSafeBitVecWidth`).
-    fn bitvec_value(&mut self, e: Expr) -> R<Option<(u64, u64)>> {
+    fn bitvec_value(&mut self, e: Expr) -> R<Option<(u32, BigUint)>> {
         let e = self.m.st().strip_mdata(e);
         let (f, args) = self.m.st_ref().app_args(e);
         let head = self.m.st_ref().const_name(f);
@@ -522,39 +517,34 @@ impl<C: Core> Elab<C> {
             || head == Some(self.m.n("BitVec.ofNatLT")) && args.len() == 3
         {
             let w = crate::or_none!(self.nat_value(args[0])?);
-            if u32::try_from(w).is_err() {
-                return Ok(None);
-            }
             (w, crate::or_none!(self.nat_value(args[1])?))
         } else {
             let (k, ty) = crate::or_none!(self.of_nat_lit_value(e, "BitVec")?);
             let w = crate::or_none!(self.type_arg(ty));
             let w = self.whnf_default(w)?;
-            let w = crate::or_none!(self.nat_value(w)?);
-            if u32::try_from(w).is_err() {
-                return Ok(None);
-            }
-            (w, k)
+            (crate::or_none!(self.nat_value(w)?), k)
         };
-        Ok(Some((w, if w >= 64 { k } else { k % (1u64 << w) })))
+        let w = crate::or_none!(u32::try_from(w).ok());
+        Ok(Some((w, if k.bits() <= u64::from(w) { k } else { k % (BigUint::from(1u32) << w) })))
     }
 
-    /// Lean's `getCharValue?`: `Char.ofNat n`.
-    fn char_value(&mut self, e: Expr) -> R<Option<u64>> {
+    /// Lean's `getCharValue?`: `Char.ofNat n`, whose code is 0 when `n` is none.
+    fn char_value(&mut self, e: Expr) -> R<Option<u32>> {
         let e = self.m.st().strip_mdata(e);
         let (f, args) = self.m.st_ref().app_args(e);
         let c = self.m.n("Char.ofNat");
         if self.m.st_ref().const_name(f) != Some(c) || args.len() != 1 {
             return Ok(None);
         }
-        self.nat_value(args[0])
+        let n = crate::or_none!(self.nat_value(args[0])?);
+        Ok(Some(u32::try_from(n).ok().and_then(char::from_u32).map_or(0, u32::from)))
     }
 
     /// Lean's `getUIntNValue?`: `OfNat.ofNat UIntN k _`, with the type's name.
-    fn uint_value(&mut self, e: Expr) -> R<Option<(&'static str, u64)>> {
-        for t in ["UInt8", "UInt16", "UInt32", "UInt64"] {
+    fn uint_value(&mut self, e: Expr) -> R<Option<(&'static str, BigUint)>> {
+        for (t, bits) in [("UInt8", 8), ("UInt16", 16), ("UInt32", 32), ("UInt64", 64)] {
             if let Some((n, _)) = self.of_nat_lit_value(e, t)? {
-                return Ok(Some((t, n)));
+                return Ok(Some((t, n % (BigUint::from(1u32) << bits))));
             }
         }
         Ok(None)
@@ -569,23 +559,18 @@ impl<C: Core> Elab<C> {
         }
         if let Some(i) = self.int_value(e)? {
             let int = self.mk_const_app("Int", &[], &[]);
-            let r = self.m.st().nat_lit(i.unsigned_abs() as u64);
+            let (sign, n) = i.into_parts();
+            let r = self.m.mk_nat_big(n);
             let inst = self.mk_const_app("instOfNat", &[], &[r]);
             let n = self.mk_const_app("OfNat.ofNat", &[z], &[int, r, inst]);
-            if i >= 0 {
+            if sign != Sign::Minus {
                 return Ok(n);
             }
             let neg = self.mk_const_app("Int.instNegInt", &[], &[]);
             return Ok(self.mk_const_app("Neg.neg", &[z], &[int, neg, n]));
         }
         if let Some((n, k)) = self.fin_value(e)? {
-            let ne = self.mk_nat_lit(n);
-            let fin = self.mk_const_app("Fin", &[], &[ne]);
-            let r = self.m.st().nat_lit(k);
-            let pred = self.mk_nat_lit(n - 1);
-            let nz = self.mk_const_app("Nat.instNeZeroSucc", &[], &[pred]);
-            let inst = self.mk_const_app("Fin.instOfNat", &[], &[ne, nz, r]);
-            return Ok(self.mk_const_app("OfNat.ofNat", &[z], &[fin, r, inst]));
+            return Ok(self.mk_fin_lit(n, k));
         }
         if let Some((w, k)) = self.bitvec_value(e)? {
             let (we, ke) = (self.mk_nat_lit(w), self.mk_nat_lit(k));
@@ -595,12 +580,12 @@ impl<C: Core> Elab<C> {
             return Ok(e);
         }
         if let Some(c) = self.char_value(e)? {
-            let r = self.m.st().nat_lit(c);
+            let r = self.m.st().nat_lit(u64::from(c));
             return Ok(self.mk_const_app("Char.ofNat", &[], &[r]));
         }
         if let Some((t, n)) = self.uint_value(e)? {
             let ty = self.mk_const_app(t, &[], &[]);
-            let r = self.m.st().nat_lit(n);
+            let r = self.m.mk_nat_big(n);
             let inst = self.mk_const_app(&format!("{t}.instOfNat"), &[], &[r]);
             return Ok(self.mk_const_app("OfNat.ofNat", &[z], &[ty, r, inst]));
         }
@@ -1468,10 +1453,10 @@ impl<C: Core> Elab<C> {
             if let Some(Pattern::Val(v)) = a.patterns.first() {
                 let v = *v;
                 if let Some(n) = self.nat_value(v)? {
-                    a.patterns[0] = if n == 0 {
+                    a.patterns[0] = if n == BigUint::ZERO {
                         Pattern::Ctor(self.m.n("Nat.zero"), Vec::new(), Vec::new(), Vec::new())
                     } else {
-                        let lit = self.mk_nat_lit(n - 1);
+                        let lit = self.mk_nat_lit(n - 1u32);
                         Pattern::Ctor(self.m.n("Nat.succ"), Vec::new(), Vec::new(), vec![Pattern::Val(lit)])
                     };
                 }
@@ -1487,11 +1472,12 @@ impl<C: Core> Elab<C> {
             if let Some(Pattern::Val(v)) = a.patterns.first() {
                 let v = *v;
                 if let Some(i) = self.int_value(v)? {
-                    a.patterns[0] = if i >= 0 {
-                        let lit = self.mk_nat_lit(i as u64);
+                    let (sign, n) = i.into_parts();
+                    a.patterns[0] = if sign != Sign::Minus {
+                        let lit = self.mk_nat_lit(n);
                         Pattern::Ctor(self.m.n("Int.ofNat"), Vec::new(), Vec::new(), vec![Pattern::Val(lit)])
                     } else {
-                        let lit = self.mk_nat_lit((-(i + 1)) as u64);
+                        let lit = self.mk_nat_lit(n - 1u32);
                         Pattern::Ctor(self.m.n("Int.negSucc"), Vec::new(), Vec::new(), vec![Pattern::Val(lit)])
                     };
                 }
@@ -1526,12 +1512,7 @@ impl<C: Core> Elab<C> {
             if let Some(Pattern::Val(v)) = a.patterns.first() {
                 let v = *v;
                 if let Some((w, k)) = self.bitvec_value(v)? {
-                    let n = if w >= 64 { return Ok(q) } else { 1u64 << w };
-                    let fin_n = self.mk_nat_lit(n);
-                    let fin = self.mk_const_app("Fin", &[], &[fin_n]);
-                    let lit = self.m.st().nat_lit(k);
-                    let inst = self.mk_const_app("Fin.instOfNat", &[], &[fin_n]);
-                    let fv = self.mk_const_app("OfNat.ofNat", &[crate::level::LevelStore::ZERO], &[fin, lit, inst]);
+                    let fv = self.mk_fin_lit(BigUint::from(1u32) << w, k);
                     a.patterns[0] = Pattern::Ctor(self.m.n("BitVec.ofFin"), Vec::new(), Vec::new(), vec![Pattern::Val(fv)]);
                 }
             }
@@ -1540,11 +1521,22 @@ impl<C: Core> Elab<C> {
     }
 
     /// `toExpr (n : Nat)`: `OfNat.ofNat Nat n (instOfNatNat n)`.
-    pub(super) fn mk_nat_lit(&mut self, n: u64) -> Expr {
-        let lit = self.m.st().nat_lit(n);
+    pub(super) fn mk_nat_lit(&mut self, n: impl Into<BigUint>) -> Expr {
+        let lit = self.m.mk_nat_big(n.into());
         let nat = self.mk_const_app("Nat", &[], &[]);
         let inst = self.mk_const_app("instOfNatNat", &[], &[lit]);
         self.mk_const_app("OfNat.ofNat", &[crate::level::LevelStore::ZERO], &[nat, lit, inst])
+    }
+
+    /// `toExpr (k : Fin n)` for a positive `n`.
+    fn mk_fin_lit(&mut self, n: BigUint, k: BigUint) -> Expr {
+        let pred = self.mk_nat_lit(&n - 1u32);
+        let n = self.mk_nat_lit(n);
+        let fin = self.mk_const_app("Fin", &[], &[n]);
+        let k = self.m.mk_nat_big(k);
+        let nz = self.mk_const_app("Nat.instNeZeroSucc", &[], &[pred]);
+        let inst = self.mk_const_app("Fin.instOfNat", &[], &[n, nz, k]);
+        self.mk_const_app("OfNat.ofNat", &[crate::level::LevelStore::ZERO], &[fin, k, inst])
     }
 
     /// Lean's `isExFalsoTransition`.
@@ -2931,9 +2923,9 @@ mod tests {
         };
 
         let small = mk_of_nat_bv(&mut el, 8, 257);
-        assert_eq!(el.bitvec_value(small).unwrap(), Some((8, 1)));
+        assert_eq!(el.bitvec_value(small).unwrap(), Some((8, 1u32.into())));
         let max_safe = mk_of_nat_bv(&mut el, u64::from(u32::MAX), 1);
-        assert_eq!(el.bitvec_value(max_safe).unwrap(), Some((u64::from(u32::MAX), 1)));
+        assert_eq!(el.bitvec_value(max_safe).unwrap(), Some((u32::MAX, 1u32.into())));
 
         let unsafe_w = 1u64 << 32;
         let bv_of_nat = mk_bv_of_nat(&mut el, unsafe_w, 1);

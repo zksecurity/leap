@@ -27,17 +27,13 @@ impl<C: Core> Elab<C> {
         let id = decl_id.arg(0).ident_name().unwrap_or(Name::ANON);
         let short = self.short_decl_name(&decl_id, id, mods.arg(3).has_atom("protected"))?;
         self.check_not_section_var(c, short)?;
-        let mut user_univs = self.command.scope.univs.clone();
-        if decl_id.arg(1).nargs() > 0 {
-            user_univs.extend(decl_id.arg(1).arg(1).args().iter().filter_map(|u| u.ident_name()));
-        }
-        let saved_univs = std::mem::replace(&mut self.level_names, user_univs.clone());
+        let saved_univs = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
         self.command.scope.sync(&mut self.m);
         let lctx = self.m.lctx();
         let before = self.aux_decls.len();
         let attrs = self.elab_decl_attrs(&mods.arg(1).arg(0))?;
         // A public axiom's type is a signature: elaborated in the public scope, as stock's `withExporting`.
-        let r = self.with_public_def_view(|me| me.axiom_type(&d.arg(1), &d.arg(2), short, &user_univs, &attrs));
+        let r = self.with_public_def_view(|me| me.axiom_type(&d.arg(1), &d.arg(2), short, &attrs));
         self.m.set_lctx(lctx);
         self.level_names = saved_univs;
         let (lparams, ty) = r?;
@@ -70,25 +66,17 @@ impl<C: Core> Elab<C> {
 
     /// The axiom's type and universe parameters from its signature `sig` (`declSig`).
     /// The axiom's type, its own name `short` not bound implicitly in it (`withAutoBoundImplicitForbiddenPred`).
-    fn axiom_type(&mut self, decl_id: &Syntax, sig: &Syntax, short: Name, user_univs: &[Name], attrs: &[Syntax]) -> R<(Vec<Name>, Expr)> {
+    fn axiom_type(&mut self, decl_id: &Syntax, sig: &Syntax, short: Name, attrs: &[Syntax]) -> R<(Vec<Name>, Expr)> {
         let vars = self.command.scope.vars.clone();
-        let (var_fvars, var_autos) = self.with_auto_bound(|me| {
-            let mut xs = Vec::new();
-            for v in &vars {
-                let t = me.elab_type(&v.ty)?;
-                me.synthesize(Postpone::Yes)?;
-                let x = me.m.push_local(v.name, t, None, v.bi, false);
-                me.section_fvars.push((v.uid, x));
-                xs.push(x);
-            }
-            me.synthesize(Postpone::No)?;
-            Ok(xs)
-        })?;
+        let (var_fvars, var_autos) = self.with_command_aux_names(|me| me.elab_section_vars(&vars, vars.len(), None))?;
+        // After all of them (`sectionFVars`): the type of one that a notation makes of another has `sorry` for it, as in stock.
+        self.section_fvars.extend(vars.iter().map(|v| v.uid).zip(var_fvars.iter().copied()));
         let var_fvars = self.add_auto_bound_inferring_names(var_autos, var_fvars, &mut [])?;
         self.decl_doc_lctx = Some((self.m.lctx(), self.reset_generation));
-        // `scopeLevelNames`: those of the scope and the section variables, not the axiom's own.
-        let explicit = &user_univs[self.command.scope.univs.len()..];
-        let scope_univs: Vec<Name> = self.level_names.iter().copied().filter(|u| !explicit.contains(u)).collect();
+        // `scopeLevelNames`: those of the scope and the section variables; then the axiom's own.
+        let scope_univs = self.level_names.clone();
+        self.add_decl_univs(decl_id)?;
+        let user_univs = self.level_names.clone();
         let binders: Vec<Syntax> = sig.arg(0).args().to_vec();
         let ty_stx = sig.arg(1).arg(1);
         let decl_name = self.decl_name;
@@ -107,7 +95,7 @@ impl<C: Core> Elab<C> {
         if self.m.st().ex.has_any_mvar(ty) {
             return self.throw_msg(crate::md!["don't know how to synthesize placeholder in the axiom's type: ", ty]);
         }
-        let lparams = self.sort_level_params(&scope_univs, user_univs, &[ty])?;
+        let lparams = self.sort_level_params(&scope_univs, &user_univs, &[ty])?;
         Ok((lparams, ty))
     }
 
@@ -119,27 +107,11 @@ impl<C: Core> Elab<C> {
         // `expandDeclId`'s `mkDeclName`: private in a module file unless `public` (`applyVisibility`).
         let name = self.file_decl_name_ex(&c, true)?;
         // `runTermElabM` elaborates the section variables before `elabMutualDef`'s `withoutModifyingEnv`, under
-        // `elabDeclaration`'s `withExporting (isExporting := scope.isPublic)`: what they record is kept. An error is the
-        // declaration's, reported where it elaborates them again.
-        self.reset();
-        let vars = self.command.scope.vars.clone();
-        let lctx = self.m.lctx();
+        // `elabDeclaration`'s `withExporting (isExporting := scope.isPublic)`: what they record is kept.
+        // The definition elaborates them again, and what that logs is reported.
         let messages = self.messages.clone();
-        // `runTermElabM`'s universe names: the scope's.
-        let level_names = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
-        let saved = self.save_elab();
-        let before = self.aux_decls.len();
-        let var_res = self.with_command_aux_names(|me| {
-            me.with_exporting(me.command.scope.public, |me| me.elab_section_vars(&vars, vars.len(), None))
-        });
-        if var_res.is_ok() {
-            self.publish_aux_decls_from(before)?;
-        } else {
-            self.restore_elab(&saved);
-            self.messages = messages;
-        }
-        self.level_names = level_names;
-        self.m.set_lctx(lctx);
+        self.elab_section_vars_ahead(self.command.scope.public)?;
+        self.messages = messages;
         self.reset();
         self.m.set_hidden(&[]);
         self.decl_name = name;

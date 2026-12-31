@@ -8942,9 +8942,8 @@ impl Workspace {
         let base = load_set(&self.base);
         let toolchain: std::collections::HashSet<&str> = base.modules.iter().map(|m| m.header.module.as_str()).collect();
         let store = cache.join("artifacts");
-        // Each module's import closure outside the toolchain, as the set's positions of its modules.
         let index: std::collections::HashMap<&str, usize> = dependencies.iter().enumerate().map(|(k, m)| (m.name.as_str(), k)).collect();
-        let mut closures: Vec<Vec<u64>> = Vec::with_capacity(dependencies.len());
+        let mut own: Vec<(crate::artifact::Header, crate::artifact::Imports)> = Vec::with_capacity(dependencies.len());
         let mut hashes: Vec<crate::artifact::Hash> = Vec::with_capacity(dependencies.len());
         let mut modules = Vec::with_capacity(dependencies.len());
         let refuse = |m: &str, why: String| -> ! { fail(&format!("the baseline {id}: module {m}: {why}")) };
@@ -8955,25 +8954,24 @@ impl Workspace {
             if a.header.origin != crate::artifact::Origin::Built { refuse(&m.name, "an artifact not built from source".into()); }
             if a.header.base != producer_base { refuse(&m.name, "an artifact over another toolchain set than the producer's".into()); }
             if !direct_imports_are(&a.header.direct, &m.imports) { refuse(&m.name, "an artifact of other imports than the workspace's source".into()); }
-            let mut closure = vec![0u64; dependencies.len().div_ceil(64)];
             for d in &a.header.direct {
                 if toolchain.contains(d.module.as_str()) {
                     if d.module.starts_with("LeapMeta") { refuse(&m.name, format!("it imports {}, which is the producer's own", d.module)); }
-                } else if let Some(&j) = index.get(d.module.as_str()).filter(|&&j| j < k) {
-                    closure[j / 64] |= 1 << (j % 64);
-                    for (w, v) in closure.iter_mut().zip(&closures[j]) { *w |= v; }
-                } else {
+                } else if index.get(d.module.as_str()).is_none_or(|&j| j >= k) {
                     refuse(&m.name, format!("it imports {}, which is not before it in the set", d.module));
                 }
             }
-            let imports = a.manifest().unwrap_or_else(|e| refuse(&m.name, e));
-            if !manifest_is_closure(&imports, &closure, &index, &hashes) {
-                refuse(&m.name, "an artifact of another import closure than the set's".into());
-            }
-            closures.push(closure);
             hashes.push(hash);
             modules.push((m.name.clone(), hash));
+            let imports = a.imports().unwrap_or_else(|e| refuse(&m.name, e));
+            own.push((a.header, imports));
         }
+        match other_closure(&own, &hashes, |m| toolchain.contains(m)) {
+            Ok(None) => {}
+            Ok(Some(m)) => refuse(m, "an artifact of another import closure than the set's".into()),
+            Err(e) => fail(&format!("the baseline {id}: {e}")),
+        }
+        drop(own);
         // Whole, so that a build over the set fetches nothing.
         crate::build::partial::complete_all(&cache, &hashes).unwrap_or_else(|e| fail(&format!("the baseline {id}: {e}")));
         let name = baseline_set_name(&base, &hashes);
@@ -10268,19 +10266,13 @@ fn direct_imports_are(direct: &[crate::artifact::DirectImport], planned: &[crate
     })
 }
 
-/// Whether an artifact's manifest `imports` is the import closure `closure` (positions in the set, a bit each, of the
-/// modules `index` names) with each module's artifact of `hashes`, each once, none a stand-in.
-fn manifest_is_closure(imports: &[crate::artifact::Import], closure: &[u64], index: &std::collections::HashMap<&str, usize>,
-    hashes: &[crate::artifact::Hash]) -> bool
-{
-    let mut seen = vec![0u64; closure.len()];
-    for i in imports {
-        let Some(&j) = index.get(i.module.as_str()) else { return false };
-        let (w, bit) = (j / 64, 1u64 << (j % 64));
-        if i.stand_in || closure[w] & bit == 0 || seen[w] & bit != 0 || hashes.get(j) != Some(&i.hash) { return false; }
-        seen[w] |= bit;
-    }
-    seen == closure
+/// The first of the modules `set`, each with what its artifact in `hashes` was built over, that was not built over its import closure among them
+/// (outside the toolchain, whose modules `in_toolchain` names) with these artifacts, none of them a stand-in.
+fn other_closure<'a>(set: &'a [(crate::artifact::Header, crate::artifact::Imports)], hashes: &[crate::artifact::Hash], in_toolchain: impl Fn(&str) -> bool) -> Result<Option<&'a str>, String> {
+    use crate::build::import_closure::{Closures, Node};
+    let nodes = set.iter().zip(hashes).map(|((h, _), &hash)| Node { module: &h.module, hash, stand_in: false, direct: &h.direct }).collect();
+    let closures = Closures::of(nodes, 0..set.len(), in_toolchain)?;
+    Ok(set.iter().enumerate().find(|(k, (_, imports))| *imports != closures.imports(*k)).map(|(_, (h, _))| h.module.as_str()))
 }
 
 /// Packed workspace dependency set directory together with the sparse non-empty diagnostic messages
@@ -17369,8 +17361,8 @@ mod tests {
         ]);
     }
 
-    /// A baseline artifact's direct imports are the plan's, in order, repeats and flags included; its manifest is the set's
-    /// closure, each module once with the set's artifact.
+    /// A baseline artifact's direct imports are the plan's, in order, repeats and flags included; it is built over the set's
+    /// closure, each module with the set's artifact.
     #[test]
     fn a_baseline_artifact_is_of_the_workspace_imports_and_the_set_closure() {
         use crate::artifact::{DirectImport, Import};
@@ -17380,16 +17372,29 @@ mod tests {
         assert!(!super::direct_imports_are(&[direct("Base", true), direct("Init", false)], &[planned("Init", false), planned("Base", true)]));
         assert!(!super::direct_imports_are(&[direct("Base", false)], &[planned("Base", true)]));
         assert!(!super::direct_imports_are(&[direct("Base", true), direct("Base", true)], &[planned("Base", true)]));
-        let index: std::collections::HashMap<&str, usize> = [("Base", 0), ("Dep.Basic", 1)].into();
-        let hashes = [[1u8; 32], [2u8; 32]];
         let import = |m: &str, h: u8| Import { module: m.into(), hash: [h; 32], stand_in: false };
-        let both = [0b11u64];
-        assert!(super::manifest_is_closure(&[import("Base", 1), import("Dep.Basic", 2)], &both, &index, &hashes));
-        assert!(!super::manifest_is_closure(&[import("Base", 1), import("Base", 1)], &both, &index, &hashes), "a module twice");
-        assert!(!super::manifest_is_closure(&[import("Base", 1)], &both, &index, &hashes), "a module missing");
-        assert!(!super::manifest_is_closure(&[import("Base", 1), import("Dep.Basic", 3)], &both, &index, &hashes), "another artifact");
-        assert!(!super::manifest_is_closure(&[Import { stand_in: true, ..import("Base", 1) }], &[0b1], &index, &hashes), "a stand-in");
-        assert!(!super::manifest_is_closure(&[import("Other", 1)], &[0b1], &index, &hashes), "a module not in the set");
+        let header = |m: &str, imports: &[&str]| crate::artifact::Header { module: m.into(), origin: crate::artifact::Origin::Built, base: [0; 32],
+            direct: imports.iter().map(|m| direct(m, true)).collect() };
+        // `Top` imports `Dep.Basic` alone, which imports `Base`.
+        let other = |had: &[Import], hashes: [u8; 3]| {
+            let over = |header: crate::artifact::Header, closure: &[Import]| {
+                let closure = closure.iter().map(|i| crate::artifact::ImportRef { module: &i.module, hash: i.hash, stand_in: i.stand_in }).collect();
+                let imports = crate::artifact::Imports::over_unsorted(&header.direct, closure);
+                (header, imports)
+            };
+            let set = [over(header("Base", &["Init"]), &[]), over(header("Dep.Basic", &["Base"]), &[import("Base", hashes[0])]), over(header("Top", &["Init", "Dep.Basic"]), had)];
+            super::other_closure(&set, &hashes.map(|h| [h; 32]), |m| m == "Init").unwrap().map(str::to_owned)
+        };
+        let both = [import("Base", 1), import("Dep.Basic", 2)];
+        assert_eq!(other(&both, [1, 2, 3]), None);
+        for (had, why) in [
+            (vec![import("Dep.Basic", 2)], "a module missing"),
+            (vec![import("Base", 1), import("Dep.Basic", 3)], "another artifact of a direct import"),
+            (vec![import("Base", 3), import("Dep.Basic", 2)], "another artifact below one"),
+            (vec![Import { stand_in: true, ..import("Base", 1) }, import("Dep.Basic", 2)], "a stand-in"),
+            (vec![import("Base", 1), import("Dep.Basic", 2), import("Other", 1)], "a module not in the set"),
+        ] { assert_eq!(other(&had, [1, 2, 3]).as_deref(), Some("Top"), "{why}"); }
+        assert_eq!(other(&both, [1, 3, 3]).as_deref(), Some("Top"), "another artifact in the set");
     }
 
     #[test]
@@ -18588,7 +18593,7 @@ package dep
             base: [0; 32],
             direct: Vec::new(),
         };
-        let hash = crate::artifact::store(&store, &header, &[], &[(crate::artifact::Section::Module, b"v1")]).unwrap();
+        let hash = crate::kernel::recorded::store_for_test(&store, &header, &[], &[(crate::artifact::Section::Module, b"v1")]).unwrap();
         let hex = crate::artifact::hex(&hash);
 
         let manifest = super::BundledProgramManifest {
@@ -20059,7 +20064,7 @@ package dep
 
         let make_art = |module: &str, payload: &[u8], origin: Origin| -> crate::artifact::Hash {
             let header = Header { module: module.into(), origin, base: [0; 32], direct: Vec::new() };
-            crate::artifact::store(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
+            crate::kernel::recorded::store_for_test(&store, &header, &[], &[(Section::Module, payload)]).unwrap()
         };
         let mk_entry = |artifact: crate::artifact::Hash, sd: Option<SelfDigests>| Entry {
             artifact,
@@ -20261,7 +20266,7 @@ package dep
                 (Section::Records, &[][..]),
                 (Section::Module, &b"{\"renames\":[],\"recursion\":{},\"visibility\":{\"module\":false}}"[..]),
             ];
-            crate::artifact::store(&store, &header, &[], &secs).unwrap()
+            crate::kernel::recorded::store_for_test(&store, &header, &[], &secs).unwrap()
         };
         let mk_entry = |artifact: crate::artifact::Hash, msg: &str| crate::build::user_cache::Entry {
             artifact,
@@ -20680,7 +20685,7 @@ package dep
                 base: [0; 32],
                 direct: Vec::new(),
             };
-            crate::artifact::store(
+            crate::kernel::recorded::store_for_test(
                 cache.store(),
                 &hdr,
                 &[],
@@ -20845,7 +20850,7 @@ package dep
                     .map(|m| DirectImport { module: (*m).into(), public: true, all: false, meta: false })
                     .collect(),
             };
-            crate::artifact::store(cache.store(), &hdr, &[], &[(Section::Constants, tag)]).expect("store")
+            crate::kernel::recorded::store_for_test(cache.store(), &hdr, &[], &[(Section::Constants, tag)]).expect("store")
         };
 
         // Toolchain set (unlayered, layers == None): even an Origin::StandIn module in the toolchain must not
@@ -21238,7 +21243,7 @@ package dep
                 base: [0; 32],
                 direct: Vec::new(),
             };
-            crate::artifact::store(cache.store(), &hdr, &[], &[(crate::artifact::Section::Constants, payload)])
+            crate::kernel::recorded::store_for_test(cache.store(), &hdr, &[], &[(crate::artifact::Section::Constants, payload)])
                 .expect("store artifact")
         };
         let mk_mod = |name: &str, warnings: &[&str]| crate::build::plan::Module {
@@ -21982,7 +21987,7 @@ package dep
                 base: tc_set.key(),
                 direct: Vec::new(),
             };
-            crate::artifact::store(&build_artifacts, &hdr, &[], &[(Section::Constants, tag)]).unwrap()
+            crate::kernel::recorded::store_for_test(&build_artifacts, &hdr, &[], &[(Section::Constants, tag)]).unwrap()
         };
         let h_built = store_art(Origin::Built, b"built");
         let h_standin = store_art(Origin::StandIn, b"standin");

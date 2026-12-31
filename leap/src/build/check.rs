@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! `leap check` / `lake check`: sandboxed build and full `--fresh` kernel verification of a Lean project
-//! (matching stock Lean 4.37.0 `lake check` CLI, options, exit codes, axiom checks, and JSON report).
+//! with Leap’s kernel.
 //!
 //! Pipeline:
 //! 1. `resolve_dependencies`: runs workspace dependency resolution inside a Landlock + base-seccomp
@@ -28,9 +28,8 @@
 //!   `/proc/<pid>/{cmdline,status,stat}` remain readable there while Landlock's ptrace restriction
 //!   denies ptrace-gated `/proc/<pid>/{environ,maps,mem}` of processes outside the sandbox domain.
 //!   `/dev` is narrowed to safe device nodes (`/dev/null`, `/dev/zero`, `/dev/urandom`,
-//!   `/dev/random`) in every phase, and Phase 3 (`--leanchecker-decode-child`) and `--paranoid`
-//!   external checkers additionally narrow `/proc` to `/proc/self` + fixed system pseudo-files with
-//!   zero writable paths.
+//!   `/dev/random`) in every phase. Phase 3 (`--leanchecker-decode-child`) additionally narrows
+//!   `/proc` to `/proc/self` and fixed system pseudo-files with zero writable paths.
 //!
 //! With `--from-export FILE`, steps 1 and 2 are skipped and `FILE` (lean4export NDJSON) is checked directly.
 
@@ -41,7 +40,6 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -58,7 +56,6 @@ USAGE:
 OPTIONS:
   -d, --dir=DIR               Use DIR as the workspace directory
   --from-export=FILE          Check a pre-generated NDJSON export file instead of building
-  --paranoid                  Also run bundled external checkers (exports NDJSON)
   --inadvisably-no-sandbox    Run without the sandbox (not trustworthy for untrusted code)
   -J, --json                  Print a machine-readable JSON report instead of progress lines
   -h, --help                  Print this help message
@@ -77,7 +74,6 @@ when source fidelity matters.";
 pub(crate) struct CheckOpts {
     pub(crate) dir: Option<PathBuf>,
     pub(crate) from_export: Option<PathBuf>,
-    pub(crate) paranoid: bool,
     pub(crate) inadvisably_no_sandbox: bool,
     pub(crate) json: bool,
     pub(crate) wants_help: bool,
@@ -153,7 +149,7 @@ fn cannot_run(msg: &str) -> i32 {
     2
 }
 
-/// Parse `leap check` / `lake check` arguments, matching stock Lake 4.37.0's options only.
+/// Parse `leap check` / `lake check` arguments.
 pub(crate) fn parse_check_args(args: &[String], initial_dir: Option<PathBuf>) -> Result<CheckOpts, String> {
     let mut opts = CheckOpts { dir: initial_dir, ..CheckOpts::default() };
     let mut i = 0;
@@ -161,7 +157,6 @@ pub(crate) fn parse_check_args(args: &[String], initial_dir: Option<PathBuf>) ->
         let a = args[i].as_str();
         match a {
             "-h" | "--help" => opts.wants_help = true,
-            "--paranoid" => opts.paranoid = true,
             "--inadvisably-no-sandbox" => opts.inadvisably_no_sandbox = true,
             "-J" | "--json" => opts.json = true,
             "-d" | "--dir" => {
@@ -280,47 +275,6 @@ fn manifest_in_tree_path_deps(project_dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn find_exe_on_path(name: &str) -> Option<PathBuf> {
-    let p = Path::new(name);
-    if p.is_absolute() || name.contains(std::path::MAIN_SEPARATOR) {
-        return p.is_file().then(|| p.to_path_buf());
-    }
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let cand = dir.join(name);
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    None
-}
-
-/// Resolve bundled paranoid checkers matching stock `Lake/CLI/Check.lean:892-901`.
-fn resolve_bundled_paranoid_kernels(elan_bin: Option<&Path>) -> Result<Vec<(String, Vec<String>)>, String> {
-    let specs: &[(&str, &str, &[&str])] = &[
-        ("Lean paranoid", "leanchecker-paranoid", &["--silent", "--from-export"]),
-        ("lean4lean", "lean4lean", &["--import"]),
-        ("nanoda", "nanoda_bin", &[]),
-        ("con-leche", "con-leche", &[]),
-        ("con-ron", "con-ron", &[]),
-    ];
-    let mut out = Vec::with_capacity(specs.len());
-    for &(label, bin, extra) in specs {
-        let found = elan_bin
-            .map(|d| d.join(bin))
-            .filter(|p| p.is_file())
-            .or_else(|| find_exe_on_path(bin));
-        let Some(exe) = found else {
-            return Err(format!("`--paranoid` requires `{bin}` (for `{label}`), which was not found"));
-        };
-        let mut cmd = Vec::with_capacity(1 + extra.len());
-        cmd.push(exe.display().to_string());
-        cmd.extend(extra.iter().map(|s| s.to_string()));
-        out.push((label.to_string(), cmd));
-    }
-    Ok(out)
-}
-
 fn run_maybe_sandboxed(
     program: &Path,
     args: &[OsString],
@@ -410,29 +364,6 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         None
     };
 
-    let elan_bin = toolchain_set
-        .as_deref()
-        .and_then(|s| s.join("bin").is_dir().then(|| s.join("bin")))
-        .or_else(|| {
-            std::env::var_os("ELAN_HOME")
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".elan")))
-                .map(|elan| {
-                    let tc_name = env!("LEAN_TOOLCHAIN").replace('/', "--").replace(':', "---");
-                    elan.join("toolchains").join(tc_name).join("bin")
-                })
-                .filter(|p| p.is_dir())
-        });
-
-    let bundled_kernels = if opts.paranoid {
-        match resolve_bundled_paranoid_kernels(elan_bin.as_deref()) {
-            Ok(ks) => ks,
-            Err(e) => return cannot_run(&e),
-        }
-    } else {
-        Vec::new()
-    };
-
     if !opts.json {
         eprintln!("{cmd_name}: using leap's kernel");
     }
@@ -440,12 +371,6 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     let mut resolve_rep = StepReport::skipped();
     let mut build_rep = StepReport::skipped();
     let mut axioms_rep = StepReport::skipped();
-    let mut kernel_reps: BTreeMap<String, StepReport> = BTreeMap::new();
-    for (name, _) in &bundled_kernels {
-        kernel_reps.insert(name.clone(), StepReport::skipped());
-    }
-    kernel_reps.insert(BUILTIN_KERNEL_NAME.to_string(), StepReport::skipped());
-
     let progress = |msg: &str| {
         if !opts.json {
             println!("{msg}");
@@ -458,7 +383,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
                       resolve_rep: StepReport,
                       build_rep: StepReport,
                       axioms_rep: StepReport,
-                      kernel_reps: BTreeMap<String, StepReport>|
+                      kernel: StepReport|
      -> i32 {
         if opts.json {
             let report = LakeCheckReport {
@@ -469,7 +394,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
                     resolve_dependencies: resolve_rep,
                     build_report: build_rep,
                     check_axioms: axioms_rep,
-                    kernel_reports: kernel_reps,
+                    kernel_reports: BTreeMap::from([(BUILTIN_KERNEL_NAME.to_string(), kernel)]),
                 },
                 judgement: if accepted { Judgement::Accepted } else { Judgement::Failure },
             };
@@ -478,6 +403,16 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
             eprintln!("error: {msg}");
         }
         if accepted { 0 } else { 1 }
+    };
+
+    let finish = |kernel_error: Option<String>, targets, resolve_rep, build_rep, axioms_rep| {
+        progress(&format!("Running {BUILTIN_KERNEL_NAME} kernel on solution"));
+        let accepted = kernel_error.is_none();
+        let verdict = if accepted { "accepts" } else { "rejected" };
+        progress(&format!("{BUILTIN_KERNEL_NAME} kernel {verdict} the solution"));
+        let kernel = StepReport::proc(accepted, String::new(), kernel_error.unwrap_or_default());
+        let msg = (!accepted).then(|| format!("{BUILTIN_KERNEL_NAME} exited with 1"));
+        emit_final(accepted, msg.as_deref(), targets, resolve_rep, build_rep, axioms_rep, kernel)
     };
 
     let current_exe = match std::env::current_exe().and_then(fs::canonicalize) {
@@ -549,11 +484,6 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     if let Some(ref tc_dir) = host_elan_toolchains {
         base_ro.push(tc_dir.clone());
     }
-    if let Some(ref eb) = elan_bin
-        && let Some(tc_root) = eb.parent()
-    {
-        base_ro.push(tc_root.to_path_buf());
-    }
     let path_deps = manifest_in_tree_path_deps(&project_dir);
     let mut base_rw: Vec<PathBuf> = vec![sandbox_tmp.path().to_path_buf()];
 
@@ -585,7 +515,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
                 Ok(r) => r,
                 Err(e) => {
                     axioms_rep = StepReport::str_fail(&e);
-                    return emit_final(false, Some(&e), None, resolve_rep, build_rep, axioms_rep, kernel_reps);
+                    return emit_final(false, Some(&e), None, resolve_rep, build_rep, axioms_rep, StepReport::skipped());
                 }
             };
 
@@ -594,51 +524,11 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         if !illegal_axioms.is_empty() {
             let err = format_illegal_axioms(&illegal_axioms);
             axioms_rep = StepReport::str_fail(&err);
-            return emit_final(false, Some(&err), None, resolve_rep, build_rep, axioms_rep, kernel_reps);
+            return emit_final(false, Some(&err), None, resolve_rep, build_rep, axioms_rep, StepReport::skipped());
         }
         axioms_rep = StepReport::str_ok(&ax_msg);
 
-        let mut first_kernel_err: Option<String> = None;
-        for (kname, kcmd) in &bundled_kernels {
-            if let Some(err) = run_external_checker(
-                kname,
-                kcmd,
-                export_path,
-                &base_ro,
-                sandbox_tmp.path(),
-                sandboxed,
-                opts.json,
-                &mut kernel_reps,
-            ) && first_kernel_err.is_none()
-            {
-                first_kernel_err = Some(err);
-            }
-        }
-
-        progress(&format!("Running {BUILTIN_KERNEL_NAME} kernel on solution"));
-        if let Some(err) = kernel_error {
-            progress(&format!("{BUILTIN_KERNEL_NAME} kernel rejected the solution"));
-            kernel_reps.insert(BUILTIN_KERNEL_NAME.to_string(), StepReport::proc(false, String::new(), err));
-            if first_kernel_err.is_none() {
-                first_kernel_err = Some(format!("{BUILTIN_KERNEL_NAME} exited with 1"));
-            }
-        } else {
-            progress(&format!("{BUILTIN_KERNEL_NAME} kernel accepts the solution"));
-            kernel_reps.insert(
-                BUILTIN_KERNEL_NAME.to_string(),
-                StepReport::proc(true, String::new(), String::new()),
-            );
-        }
-
-        return emit_final(
-            first_kernel_err.is_none(),
-            first_kernel_err.as_deref(),
-            None,
-            resolve_rep,
-            build_rep,
-            axioms_rep,
-            kernel_reps,
-        );
+        return finish(kernel_error, None, resolve_rep, build_rep, axioms_rep);
     }
 
     // -----------------------------------------------------------------------
@@ -688,7 +578,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         Ok(o) => o,
         Err(e) => {
             resolve_rep = StepReport::str_fail(&e);
-            return emit_final(false, Some(&e), None, resolve_rep, build_rep, axioms_rep, kernel_reps);
+            return emit_final(false, Some(&e), None, resolve_rep, build_rep, axioms_rep, StepReport::skipped());
         }
     };
     let res_stdout = String::from_utf8_lossy(&resolve_out.stdout).into_owned();
@@ -706,7 +596,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         }
         let code = resolve_out.exit_code;
         let msg = format!("dependency resolution failed with exit code {code}");
-        return emit_final(false, Some(&msg), None, resolve_rep, build_rep, axioms_rep, kernel_reps);
+        return emit_final(false, Some(&msg), None, resolve_rep, build_rep, axioms_rep, StepReport::skipped());
     }
 
     // Read the resolved target list into the outer process and remove `targets_tmp` from disk
@@ -717,14 +607,14 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
             drop(targets_tmp);
             let msg = format!("failed to read default targets from resolution: {e}");
             resolve_rep = StepReport::str_fail(&msg);
-            return emit_final(false, Some(&msg), None, resolve_rep, build_rep, axioms_rep, kernel_reps);
+            return emit_final(false, Some(&msg), None, resolve_rep, build_rep, axioms_rep, StepReport::skipped());
         }
     };
     drop(targets_tmp);
     if targets.is_empty() {
         let msg = "project has no default targets to check";
         build_rep = StepReport::str_fail(msg);
-        return emit_final(false, Some(msg), Some(targets), resolve_rep, build_rep, axioms_rep, kernel_reps);
+        return emit_final(false, Some(msg), Some(targets), resolve_rep, build_rep, axioms_rep, StepReport::skipped());
     }
 
     // Step 2: build_report (sandboxed, network = false, all AF_UNIX socket/connect/bind/listen/accept denied;
@@ -750,7 +640,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         Ok(o) => o,
         Err(e) => {
             build_rep = StepReport::str_fail(&e);
-            return emit_final(false, Some(&e), Some(targets), resolve_rep, build_rep, axioms_rep, kernel_reps);
+            return emit_final(false, Some(&e), Some(targets), resolve_rep, build_rep, axioms_rep, StepReport::skipped());
         }
     };
     let b_stdout = String::from_utf8_lossy(&build_out.stdout).into_owned();
@@ -768,7 +658,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         }
         let code = build_out.exit_code;
         let msg = format!("build failed with exit code {code}");
-        return emit_final(false, Some(&msg), Some(targets), resolve_rep, build_rep, axioms_rep, kernel_reps);
+        return emit_final(false, Some(&msg), Some(targets), resolve_rep, build_rep, axioms_rep, StepReport::skipped());
     }
 
     progress(&format!("Checking targets: {}", targets.join(", ")));
@@ -811,7 +701,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         Ok(r) => r,
         Err(e) => {
             axioms_rep = StepReport::str_fail(&e);
-            return emit_final(false, Some(&e), Some(targets), resolve_rep, build_rep, axioms_rep, kernel_reps);
+            return emit_final(false, Some(&e), Some(targets), resolve_rep, build_rep, axioms_rep, StepReport::skipped());
         }
     };
 
@@ -820,74 +710,11 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     if !check_res.illegal_axioms.is_empty() {
         let err = format_illegal_axioms(&check_res.illegal_axioms);
         axioms_rep = StepReport::str_fail(&err);
-        return emit_final(false, Some(&err), Some(targets), resolve_rep, build_rep, axioms_rep, kernel_reps);
+        return emit_final(false, Some(&err), Some(targets), resolve_rep, build_rep, axioms_rep, StepReport::skipped());
     }
     axioms_rep = StepReport::str_ok(&ax_msg);
 
-    let mut first_kernel_err: Option<String> = None;
-
-    // Optional `--paranoid`: export `.lake/leap/set` to a temp NDJSON file and run bundled checkers in strict sandbox.
-    if !bundled_kernels.is_empty() {
-        let export_file_path = sandbox_tmp.path().join("export.ndjson");
-        let export_res = (|| -> Result<(), String> {
-            let f = fs::File::create(&export_file_path)
-                .map_err(|e| format!("{}: {e}", export_file_path.display()))?;
-            let mut w = std::io::BufWriter::new(f);
-            let waiting = set_dir.parent().unwrap_or(&set_dir).join("waiting");
-            crate::build::export::run(&set_dir, &waiting, &targets, None, Default::default(), &mut w)?;
-            w.flush().map_err(|e| e.to_string())
-        })();
-        match export_res {
-            Ok(()) => {
-                for (kname, kcmd) in &bundled_kernels {
-                    if let Some(err) = run_external_checker(
-                        kname,
-                        kcmd,
-                        &export_file_path,
-                        &base_ro,
-                        sandbox_tmp.path(),
-                        sandboxed,
-                        opts.json,
-                        &mut kernel_reps,
-                    ) && first_kernel_err.is_none()
-                    {
-                        first_kernel_err = Some(err);
-                    }
-                }
-            }
-            Err(e) => {
-                for (kname, _) in &bundled_kernels {
-                    kernel_reps.insert(kname.clone(), StepReport::str_fail(&e));
-                }
-                first_kernel_err = Some(e);
-            }
-        }
-    }
-
-    progress(&format!("Running {BUILTIN_KERNEL_NAME} kernel on solution"));
-    if let Some(err) = check_res.kernel_error {
-        progress(&format!("{BUILTIN_KERNEL_NAME} kernel rejected the solution"));
-        kernel_reps.insert(BUILTIN_KERNEL_NAME.to_string(), StepReport::proc(false, String::new(), err));
-        if first_kernel_err.is_none() {
-            first_kernel_err = Some(format!("{BUILTIN_KERNEL_NAME} exited with 1"));
-        }
-    } else {
-        progress(&format!("{BUILTIN_KERNEL_NAME} kernel accepts the solution"));
-        kernel_reps.insert(
-            BUILTIN_KERNEL_NAME.to_string(),
-            StepReport::proc(true, String::new(), String::new()),
-        );
-    }
-
-    emit_final(
-        first_kernel_err.is_none(),
-        first_kernel_err.as_deref(),
-        Some(targets),
-        resolve_rep,
-        build_rep,
-        axioms_rep,
-        kernel_reps,
-    )
+    finish(check_res.kernel_error, Some(targets), resolve_rep, build_rep, axioms_rep)
 }
 
 fn format_used_axioms(used: &[(String, String)]) -> String {
@@ -907,120 +734,19 @@ fn format_illegal_axioms(illegal: &[(String, String)]) -> String {
         .join("\n")
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_external_checker(
-    kernel_name: &str,
-    kernel_cmd: &[String],
-    export_path: &Path,
-    base_ro: &[PathBuf],
-    sandbox_tmp: &Path,
-    sandboxed: bool,
-    json: bool,
-    kernel_reps: &mut BTreeMap<String, StepReport>,
-) -> Option<String> {
-    if !json {
-        println!("Running {kernel_name} kernel on solution");
-    }
-    let cfg_path = sandbox_tmp.join(format!("checker-{}.json", kernel_name.replace(' ', "_")));
-    let cfg_json = serde_json::json!({
-        "use_stdin": false,
-        "export_file_path": export_path.display().to_string(),
-        "permitted_axioms": STANDARD_AXIOMS,
-        "unpermitted_axiom_hard_error": false,
-        "num_threads": 4,
-        "nat_extension": true,
-        "string_extension": true,
-    });
-    if let Err(e) = fs::write(&cfg_path, cfg_json.to_string()) {
-        let msg = format!("Error while interacting with {kernel_name} kernel: {e}");
-        kernel_reps.insert(kernel_name.to_string(), StepReport::str_fail(&msg));
-        return Some(msg);
-    }
-
-    let exe = PathBuf::from(&kernel_cmd[0]);
-    let mut args: Vec<OsString> = kernel_cmd[1..].iter().map(OsString::from).collect();
-    if kernel_name.contains("noda") {
-        args.push(cfg_path.as_os_str().to_os_string());
-    } else {
-        args.push(export_path.as_os_str().to_os_string());
-    }
-
-    let mut ro = base_ro.to_vec();
-    ro.push(export_path.to_path_buf());
-    ro.push(cfg_path.clone());
-    if let Some(parent) = exe.parent() {
-        ro.push(parent.to_path_buf());
-    }
-    let policy = SandboxPolicy {
-        ro_paths: ro,
-        rw_paths: Vec::new(),
-        allow_network: false,
-        allow_whole_proc: false,
-    };
-    let mut envs = vec![
-        (OsString::from("LEAN_ABORT_ON_PANIC"), OsString::from("1")),
-        (OsString::from("HOME"), sandbox_tmp.as_os_str().to_os_string()),
-        (OsString::from("TMPDIR"), sandbox_tmp.as_os_str().to_os_string()),
-    ];
-    if let Some(t) = std::env::var_os("LEAN_NUM_THREADS") {
-        envs.push((OsString::from("LEAN_NUM_THREADS"), t));
-    }
-
-    match run_maybe_sandboxed(&exe, &args, &envs, sandbox_tmp, &policy, sandboxed) {
-        Ok(out) if out.success() => {
-            if !json {
-                println!("{kernel_name} kernel accepts the solution");
-            }
-            kernel_reps.insert(
-                kernel_name.to_string(),
-                StepReport::proc(
-                    true,
-                    String::from_utf8_lossy(&out.stdout).into_owned(),
-                    String::from_utf8_lossy(&out.stderr).into_owned(),
-                ),
-            );
-            None
-        }
-        Ok(out) => {
-            let code = out.exit_code;
-            if !json {
-                println!("{kernel_name} kernel rejected the solution");
-            }
-            let msg = format!("{kernel_name} exited with {code}");
-            kernel_reps.insert(
-                kernel_name.to_string(),
-                StepReport::proc(
-                    false,
-                    String::from_utf8_lossy(&out.stdout).into_owned(),
-                    String::from_utf8_lossy(&out.stderr).into_owned(),
-                ),
-            );
-            Some(msg)
-        }
-        Err(e) => {
-            if !json {
-                println!("Error while interacting with {kernel_name} kernel");
-            }
-            let msg = format!("Error while interacting with {kernel_name} kernel: {e}");
-            kernel_reps.insert(kernel_name.to_string(), StepReport::str_fail(&msg));
-            Some(msg)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn parses_exact_stock_check_flags_and_rejects_unknown() {
-        let args: Vec<String> = ["--from-export=a.ndjson", "--paranoid", "--inadvisably-no-sandbox", "-J", "-d", "proj"]
+    fn parses_check_flags_and_rejects_unknown() {
+        let args: Vec<String> = ["--from-export=a.ndjson", "--inadvisably-no-sandbox", "-J", "-d", "proj"]
             .iter()
             .map(|s| s.to_string())
             .collect();
         let o = parse_check_args(&args, None).expect("valid args");
         assert_eq!(o.from_export, Some(PathBuf::from("a.ndjson")));
-        assert!(o.paranoid && o.inadvisably_no_sandbox && o.json);
+        assert!(o.inadvisably_no_sandbox && o.json);
         assert_eq!(o.dir, Some(PathBuf::from("proj")));
 
         let bad_flag = vec!["--no-sandbox".to_string()];

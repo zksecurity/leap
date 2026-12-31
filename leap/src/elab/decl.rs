@@ -1695,11 +1695,37 @@ impl<C: Core> Elab<C> {
         r
     }
 
+    /// The section variables of a `runTermElabM` that runs before the one a declaration is elaborated in, in the public scope if
+    /// `exporting`: the auxiliary declarations and snapshot tasks are kept.
+    pub(super) fn elab_section_vars_ahead(&mut self, exporting: bool) -> R<()> {
+        self.reset();
+        let vars = self.command.scope.vars.clone();
+        let lctx = self.m.lctx();
+        // `runTermElabM`'s universe names: the scope's.
+        let level_names = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
+        let before = self.aux_decls.len();
+        let elaborated = self.with_command_aux_names(|me| {
+            me.with_exporting(exporting, |me| me.elab_section_vars(&vars, vars.len(), None))
+        });
+        self.level_names = level_names;
+        self.m.set_lctx(lctx);
+        elaborated?;
+        self.publish_aux_decls_from(before)
+    }
+
     /// `runTermElabM`'s section variables: their tactic defaults declared, then `elabBinders` of each (its name by
     /// `expandOptIdent`, then its type), under `withAutoBoundImplicit`; the locals and the auto-bound implicits.
     /// `runTermElabM`'s section variables `vars`: the messages elaborating `vars[..kept]` logs are dropped
     /// (`Core.resetMessageLog`), the `variable` commands that declared them having logged them.
     pub(super) fn elab_section_vars(&mut self, vars: &[Var], kept: usize, inlay_hint_pos: Option<u32>) -> R<(Vec<Expr>, Vec<Expr>)> {
+        // `runTermElabM` elaborates them outside the declaration's `withDeclName`.
+        let decl_name = std::mem::replace(&mut self.decl_name, Name::ANON);
+        let r = self.elab_section_vars_core(vars, kept, inlay_hint_pos);
+        self.decl_name = decl_name;
+        r
+    }
+
+    fn elab_section_vars_core(&mut self, vars: &[Var], kept: usize, inlay_hint_pos: Option<u32>) -> R<(Vec<Expr>, Vec<Expr>)> {
         let var_tys = self.section_var_types(vars)?;
         let messages = self.messages.clone();
         let (existing, added) = vars.split_at(kept);
@@ -1720,13 +1746,19 @@ impl<C: Core> Elab<C> {
             me.synthesize(Postpone::No)?;
             Ok(xs)
         })?;
-        self.messages = messages;
+        self.messages.reset_messages(messages);
         if !added.is_empty() {
             // `elabVariable`: the new binders have their own auto-bound scope. Its `withSynthesize`
-            // runs the postponed elaborators after that scope has been left.
-            let (more, more_autos) = self.with_synthesize(|me| {
+            // runs the postponed elaborators after that scope has been left. What a notation or macro calls a section
+            // variable is one of the existing ones here (`sectionFVars`). Where the binders are elaborated again, for a
+            // declaration, it is not known yet, and stock leaves `sorry` in the type, without a message.
+            let section = existing.iter().map(|v| v.uid).zip(xs.iter().copied()).collect();
+            let outer = std::mem::replace(&mut self.section_fvars, section);
+            let new = self.with_synthesize(|me| {
                 me.with_auto_bound(|me| push(me, added, added_types))
-            })?;
+            });
+            self.section_fvars = outer;
+            let (more, more_autos) = new?;
             if let Some(pos) = inlay_hint_pos {
                 self.push_auto_bound_inlay_hint(&more_autos, pos);
             }

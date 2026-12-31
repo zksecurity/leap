@@ -11,7 +11,7 @@
 //!   (`setup.options` overrides CLI `-D`, `isModule = setup.isModule || header.is_module`,
 //!   `imports = setup.imports.unwrap_or(header.imports)`). Every `importArts` path must resolve to a member
 //!   of one verified [`DependencySet`] over the active toolchain with matching hash, complete import closure,
-//!   and chaining manifest digests; loose files and entries spanning multiple sets are refused. The child runs
+//!   and built over the others given ([`crate::artifact::Imports`]); loose files and entries spanning multiple sets are refused. The child runs
 //!   with `--no-user-cache` over an ephemeral `write_part` view (symlinked artifact store containing only the
 //!   active toolchain plus the verified `importArts`), so built target modules are still elaborated and no
 //!   built modules, artifacts, or workspace set updates are written (loading a set only takes a reader lease
@@ -499,8 +499,9 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
 struct VerifiedImportArt {
     module: String,
     hash: Hash,
-    direct: Vec<String>,
-    manifest: crate::artifact::Manifest,
+    stand_in: bool,
+    direct: Vec<crate::artifact::DirectImport>,
+    imports: crate::artifact::Imports,
 }
 
 /// Validate every `importArts` entry against one complete [`DependencySet`] over `base_set`, verify every
@@ -626,47 +627,27 @@ fn verify_setup_import_arts(
             .map_err(|e| format!("importArts `{mod_name}`: {e}"))?;
         crate::build::partial::verify(&art)
             .map_err(|e| format!("importArts `{mod_name}` failed integrity verification: {e}"))?;
-        let manifest = art
-            .manifest()
-            .map_err(|e| format!("importArts `{mod_name}` failed manifest verification: {e}"))?;
-
-        let direct = mod_entry.header.direct.iter().map(|d| d.module.clone()).collect();
+        let imports = art.imports().map_err(|e| format!("importArts `{mod_name}` does not say what it was built over: {e}"))?;
+        let direct = mod_entry.header.direct.clone();
+        let stand_in = mod_entry.header.origin == crate::artifact::Origin::StandIn;
         selected.insert(
             mod_name.clone(),
-            VerifiedImportArt { module: mod_name.clone(), hash, direct, manifest },
+            VerifiedImportArt { module: mod_name.clone(), hash, stand_in, direct, imports },
         );
     }
 
-    // Verify complete import closure and exact digest chaining across `base_set ∪ selected`.
-    let mut all_hashes: FxHashMap<&str, Hash> = base_hashes.clone();
-    for (name, item) in &selected {
-        all_hashes.insert(name.as_str(), item.hash);
-    }
-    for (name, item) in &selected {
-        for dep in &item.direct {
-            if !all_hashes.contains_key(dep.as_str()) {
-                return Err(format!(
-                    "importArts closure is incomplete: `{name}` imports `{dep}`, which is missing from importArts"
-                ));
-            }
-        }
-        for imp in &item.manifest {
-            match all_hashes.get(imp.module.as_str()) {
-                Some(&actual) if actual == imp.hash => {}
-                Some(_) => {
-                    return Err(format!(
-                        "importArts digest mismatch: `{name}` was built over a different artifact for `{}`",
-                        imp.module
-                    ));
-                }
-                None => {
-                    return Err(format!(
-                        "importArts closure is incomplete: `{name}` depends transitively on `{}`, which is missing",
-                        imp.module
-                    ));
-                }
-            }
-        }
+    // Each was built over the others: over all of its import closure outside the toolchain, with these artifacts.
+    let given: Vec<&VerifiedImportArt> = selected.values().collect();
+    let nodes = given.iter()
+        .map(|i| crate::build::import_closure::Node { module: &i.module, hash: i.hash, stand_in: i.stand_in, direct: &i.direct }).collect();
+    let closures = crate::build::import_closure::Closures::of(nodes, 0..given.len(), |m| base_hashes.contains_key(m))
+        .map_err(|e| format!("importArts closure is incomplete or has a cycle: {e}"))?;
+    for (k, item) in given.iter().enumerate() {
+        let is = closures.imports(k);
+        if item.imports == is { continue; }
+        let other = item.imports.direct().iter().find(|i| !is.direct().contains(i))
+            .map_or_else(|| "one of the modules below it".to_owned(), |i| format!("`{}`", i.module));
+        return Err(format!("importArts digest mismatch: `{}` was built over a different artifact for {other}", item.module));
     }
 
     // Preserve the verified source set's build order for `DependencySet::write_part`.

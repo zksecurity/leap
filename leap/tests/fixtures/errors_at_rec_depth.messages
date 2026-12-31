@@ -1,0 +1,34 @@
+7:34-7:48: error: (kernel) application type mismatch
+  id (Eq.refl true)
+argument has type
+  true = true
+but function has type
+  decide (loopNat 100 = 101) = true → decide (loopNat 100 = 101) = true
+8:35-8:49: error: (kernel) application type mismatch
+  id (Eq.refl true)
+argument has type
+  true = true
+but function has type
+  (decide ¬loopNat 100 = 100) = true → (decide ¬loopNat 100 = 100) = true
+9:49-9:63: error: (kernel) application type mismatch
+  id (Eq.refl true)
+argument has type
+  true = true
+but function has type
+  decide (∀ (n : Nat), n < 1 → loopNat (n + 100) = 101) = true →
+    decide (∀ (n : Nat), n < 1 → loopNat (n + 100) = 101) = true
+10:34-10:40: error: maximum recursion depth has been reached
+use `set_option maxRecDepth <num>` to increase limit
+use `set_option diagnostics true` to get diagnostic information
+11:54-11:67: error: maximum recursion depth has been reached
+use `set_option maxRecDepth <num>` to increase limit
+use `set_option diagnostics true` to get diagnostic information
+12:54-12:66: error: maximum recursion depth has been reached
+use `set_option maxRecDepth <num>` to increase limit
+use `set_option diagnostics true` to get diagnostic information
+13:47-13:60: error: maximum recursion depth has been reached
+use `set_option maxRecDepth <num>` to increase limit
+use `set_option diagnostics true` to get diagnostic information
+14:34-14:45: error: maximum recursion depth has been reached
+use `set_option maxRecDepth <num>` to increase limit
+use `set_option diagnostics true` to get diagnostic information

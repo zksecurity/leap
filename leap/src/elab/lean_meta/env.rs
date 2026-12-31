@@ -450,6 +450,8 @@ pub struct PendingModuleColdEntries {
 /// `SPEC_CACHE_EXT` is intentionally excluded: its entries are small `(Expr, Name)` pairs folded
 /// across all private imports by `specCacheExt.getState`, so storing it in `Section::ColdEntries`
 /// forces every lane that compiles a definition to map hundreds of cold LCNF/docstring sections.
+/// `Lean.Meta.completionBlackListExt` is excluded, too: a few names, which a library search and the editor's completion ask for
+/// each candidate (`allowCompletion`), and so of every module that has some.
 pub(crate) fn is_cold_entry_ext(name: &str) -> bool {
     name != SPEC_CACHE_EXT
         && (name.starts_with("Lean.Compiler.LCNF.")
@@ -461,7 +463,6 @@ pub(crate) fn is_cold_entry_ext(name: &str) -> bool {
                     | "Lean.docStringExt"
                     | "_private.Lean.DocString.Extension.0.Lean.moduleDocExt"
                     | "Lean.versoDocStringExt"
-                    | "Lean.Meta.completionBlackListExt"
             ))
 }
 
@@ -21531,7 +21532,6 @@ mod import_tests {
             "Lean.docStringExt",
             "_private.Lean.DocString.Extension.0.Lean.moduleDocExt",
             "Lean.versoDocStringExt",
-            "Lean.Meta.completionBlackListExt",
         ] {
             assert!(is_cold_entry_ext(ext), "expected cold: {ext}");
         }
@@ -21544,6 +21544,7 @@ mod import_tests {
             "_private.Lean.Util.CollectAxioms.0.Lean.exportedAxiomsExt",
             "_private.Lean.Compiler.MetaAttr.0.Lean.declMetaExt",
             "Lean.IR.declMapExt",
+            "Lean.Meta.completionBlackListExt",
             SPEC_CACHE_EXT,
         ] {
             assert!(!is_cold_entry_ext(ext), "expected hot: {ext}");

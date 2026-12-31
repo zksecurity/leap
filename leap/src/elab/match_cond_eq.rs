@@ -351,7 +351,7 @@ impl<C: Core> Elab<C> {
         let (_, args) = self.m.st_ref().app_args(lhs);
         if args.len() < info.arity as usize { return err("not enough arguments for sparse casesOn"); }
         let major = args[info.major_pos as usize];
-        if let Some(ctor) = self.m.is_constructor_app(major) {
+        if let Some((ctor, _)) = self.ctor_args(major)? {
             if info.ctors.contains(&ctor) { return self.unfold_sparse_lhs(g); }
             let Some(Kind::Ctor { cidx, .. }) = self.m.const_kind(ctor) else { return err("constructor expected") };
             let cidx = *cidx as u64;

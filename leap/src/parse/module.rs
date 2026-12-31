@@ -31,6 +31,13 @@ pub struct File {
     /// The errors parsing the last command reported (`parseCommand`'s messages): where each is, where its range ends,
     /// and its text.
     pub errors: Vec<(u32, Option<u32>, String)>,
+    /// Where the text ends that decided how the last command was parsed: text that is the same up to there gives the same
+    /// command. What comes after a command can be part of it, or end it.
+    pub looked_to: usize,
+    /// Whether the last command ran a parser function in Lean ([`St::opaque`]): `looked_to` leaves out what that read.
+    opaque: bool,
+    /// Whether names were resolved in the elaborator's environment to parse the last command ([`St::resolves`]).
+    resolves: bool,
     /// The options `doc.verso` and `doc.verso.module` of the scope the next command is parsed in (the parser
     /// context's `options`).
     pub verso: bool,
@@ -38,16 +45,36 @@ pub struct File {
 }
 
 /// Where a file's next command starts, to parse it again.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Mark {
     pos: u32,
     recovering: bool,
     has_leading: bool,
 }
 
+/// How a command was parsed, to tell whether an edited text still has it.
+#[derive(Clone, Copy)]
+pub struct Parsed {
+    /// [`File::looked_to`].
+    pub looked_to: usize,
+    /// [`File::opaque`].
+    pub opaque: bool,
+    syntax: u64,
+    /// Whether it can't be told from parsing it again that it is the same: it has parse errors, which can name what comes
+    /// after it, ran a parser that isn't supported, or one in Lean, which can read anything, or names were resolved in an
+    /// environment that later commands can have changed.
+    unsure: bool,
+    verso: (bool, Option<bool>),
+}
+
 impl File {
     pub fn new(src: &str) -> File {
-        File { src: src.into(), lines: line_starts(src), pos: 0, recovering: false, has_leading: true, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_unsupported: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new(), errors: Vec::new(), verso: false, verso_module: None }
+        File { src: src.into(), lines: line_starts(src), pos: 0, recovering: false, has_leading: true, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_unsupported: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new(), errors: Vec::new(), looked_to: 0, opaque: false, resolves: false, verso: false, verso_module: None }
+    }
+
+    /// How the last command was parsed.
+    pub fn parsed(&self, stx: &Stx) -> Parsed {
+        Parsed { looked_to: self.looked_to, opaque: self.opaque, syntax: stx.fingerprint(), unsure: !self.errors.is_empty() || !self.unsupported.is_empty() || self.opaque || self.resolves, verso: (self.verso, self.verso_module) }
     }
 
     pub fn mark(&self) -> Mark {
@@ -102,6 +129,7 @@ impl File {
         e.dep_check = dep_check;
         let mut stx;
         self.errors.clear();
+        let (mut reached, mut opaque, mut resolves) = (self.pos, false, false);
         loop {
             if self.pos as usize >= self.src.len() {
                 let p = self.pos;
@@ -115,6 +143,9 @@ impl File {
             if !s.has_error() {
                 e.run(ps.command, &c, &mut s);
             }
+            reached = reached.max(s.reached).max(s.pos);
+            opaque |= s.opaque;
+            resolves |= s.resolves;
             for (pos, trailing, err) in s.recovered.drain(..) {
                 self.errors.push(err.report(pos, trailing));
             }
@@ -141,6 +172,9 @@ impl File {
                 break;
             }
         }
+        reached = reached.max(self.pos);
+        (self.opaque, self.resolves) = (opaque, resolves);
+        self.looked_to = super::lex::Lexer::new(&self.src, &scope.tokens).looks_to(reached as usize);
         self.lean_error = e.lean_error.take();
         self.needed = std::mem::take(&mut e.needed);
         self.needed_unsupported = std::mem::take(&mut e.needed_unsupported);
@@ -233,6 +267,14 @@ pub struct Saved {
     scopes: Vec<Arc<Scope>>,
     delimits_local: Vec<bool>,
     imported_cats: rustc_hash::FxHashSet<Name>,
+}
+
+impl Saved {
+    /// Whether a command is parsed the same in both states.
+    pub fn same(&self, o: &Saved) -> bool {
+        self.scopes.len() == o.scopes.len() && self.scopes.iter().zip(&o.scopes).all(|(a, b)| Arc::ptr_eq(a, b))
+            && self.delimits_local == o.delimits_local && self.imported_cats == o.imported_cats
+    }
 }
 
 impl Frontend {
@@ -413,6 +455,20 @@ impl Frontend {
             delimits_local: self.delimits_local.clone(),
             imported_cats: self.imported_cats.clone(),
         }
+    }
+
+    /// Whether the command that begins at `start` in the file's text now is the one `before` was, which ended at `end`, in the
+    /// parser state that it was parsed in: then how it is parsed now.
+    pub fn parses_again(&mut self, ps: &mut Parsers, src: &mut Src, start: Mark, end: Mark, before: &Parsed) -> Option<Parsed> {
+        if before.unsure { return None; }
+        let state = self.save();
+        self.file.rewind(start);
+        self.file.unsupported.clear();
+        (self.file.verso, self.file.verso_module) = before.verso;
+        let stx = self.next_command(ps, src);
+        let now = self.file.parsed(&stx);
+        // The command can bring entries of a namespace into force that weren't when it was first parsed.
+        (!now.unsure && now.syntax == before.syntax && self.file.mark() == end && self.save().same(&state)).then_some(now)
     }
 
     /// Go back to the parser state `save` gave.

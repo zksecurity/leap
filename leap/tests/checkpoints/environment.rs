@@ -549,7 +549,7 @@ fn incompatible_module_is_stood_in() {
     let root = row("CompPoly");
     assert_eq!((&root["status"], &root["onStandIns"]), (&"built".into(), &true.into()), "{root}");
     let imports = leap_elab::artifact::Artifact::open(&out.join("artifacts"), &leap_elab::artifact::of_hex(root["artifact"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(imports.manifest().unwrap().iter().find(|i| i.module == "CompPoly.Data.Classes.LawfulBEq").map(|i| (i.hash, i.stand_in)), Some((hash, true)));
+    assert_eq!(imports.imports().unwrap().direct().iter().find(|i| i.module == "CompPoly.Data.Classes.LawfulBEq").map(|i| (i.hash, i.stand_in)), Some((hash, true)));
 }
 
 /// A project module that imports only Lean sees Lean's notations alone, as stock does, though modules of its project
@@ -11186,4 +11186,41 @@ fn staged_add_decl_rejects_already_declared_under_async() {
 #[test]
 fn instances_of_a_variable_declared_again_follow_its_value() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/redeclared_let_instances.lean"))]);
+}
+
+/// `leanchecker` takes modules of the toolchain as stock Lean wrote them, and refuses damaged ones. (`leanchecker-regress.sh` compares it with
+/// stock's on projects.)
+#[test]
+fn leanchecker_reads_stock_modules_and_refuses_damaged_ones() {
+    use std::fs;
+    let fixture = Project::temporary("leanchecker-stock");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = elan.join("toolchains").join(env!("LEAN_ELAN"));
+    let (checker, lib) = (leap.with_file_name("leanchecker"), toolchain.join("lib/lean"));
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_leap-elab"), &checker).unwrap();
+    let copy = root.join("copy");
+    let run = |args: &[&str]| {
+        let out = run_fixture_command(Command::new(&checker).current_dir(root).args(args).env("HOME", &leap_home).env("ELAN_HOME", &elan)
+            .env("LEAN_PATH", format!("{}:{}", copy.display(), lib.display())).env_remove("LEAP_LEAN_PATH").env_remove("LEAP_TOOLCHAIN"));
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    for args in [&["--fresh", "Init.Prelude"][..], &["Init.Data.Nat.Basic", "Std.Data.HashMap.Basic"]] {
+        let (accepted, text) = run(args);
+        assert!(accepted, "{args:?}: {text}");
+    }
+    let name = "Init/Data/Nat/Basic.olean";
+    fs::create_dir_all(copy.join(name).parent().unwrap()).unwrap();
+    for part in ["", ".server", ".private"] { fs::write(copy.join(format!("{name}{part}")), fs::read(lib.join(format!("{name}{part}"))).unwrap()).unwrap(); }
+    let whole = fs::read(copy.join(name)).unwrap();
+    let other = |at: usize, bytes: &[u8]| { let mut data = whole.clone(); data[at..at + bytes.len()].copy_from_slice(bytes); data };
+    let half = whole[..whole.len() / 16 * 8].to_vec();
+    // The header's format, its build of Lean, and the words after it.
+    for (data, refused) in [(whole.clone(), false), (half, true), (other(5, &[9]), true), (other(45, b"?"), true), (other(88, &[16; 16]), true)] {
+        fs::write(copy.join(name), &data).unwrap();
+        for args in [&["Init.Data.Nat.Basic"][..], &["--fresh", "Init.Data.Nat.Basic"]] {
+            let (accepted, text) = run(args);
+            assert!(accepted != refused && (accepted || text.contains("error: ") && !text.contains("panic")), "{:?} {args:?}: {text}", &data[..104]);
+        }
+    }
 }

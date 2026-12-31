@@ -214,16 +214,17 @@ impl FlatTrie {
         nodes[idx].end != 0
     }
 
-    pub fn longest_match(&self, src: &[u8], i: usize) -> Option<usize> {
+    /// The longest match at `i`, and the first byte that no token goes on with.
+    fn walk(&self, src: &[u8], i: usize) -> (Option<usize>, usize) {
         let nodes = self.nodes();
         if nodes.is_empty() {
-            return None;
+            return (None, i);
         }
         let mut best = (nodes[0].end != 0).then_some(0);
-        let Some(&first) = src.get(i) else { return best };
+        let Some(&first) = src.get(i) else { return (best, i) };
         let next = self.inner.root_next[first as usize];
         if next == u32::MAX {
-            return best;
+            return (best, i);
         }
         let edges = self.edges();
         let mut idx = next as usize;
@@ -233,7 +234,7 @@ impl FlatTrie {
             if n.end != 0 {
                 best = Some(j - i);
             }
-            let Some(&b) = src.get(j) else { return best };
+            let Some(&b) = src.get(j) else { return (best, j) };
             let s = n.edge_start as usize;
             let slice = &edges[s..s + n.edge_len as usize];
             match find_flat_edge(slice, b) {
@@ -241,7 +242,7 @@ impl FlatTrie {
                     idx = target;
                     j += 1;
                 }
-                None => return best,
+                None => return (best, j),
             }
         }
     }
@@ -413,9 +414,18 @@ impl TokenTable {
 
     /// The byte length of the longest token that `src[i..]` starts with (Lean's `Trie.matchPrefix`).
     pub fn longest_match(&self, src: &[u8], i: usize) -> Option<usize> {
-        let base_best = self.base.as_ref().and_then(|b| b.longest_match(src, i));
-        let dyn_best = if self.set.is_empty() {
-            None
+        self.walk(src, i).0
+    }
+
+    /// The first byte from `i` on that no token goes on with.
+    pub fn looks_to(&self, src: &[u8], i: usize) -> usize {
+        self.walk(src, i).1
+    }
+
+    fn walk(&self, src: &[u8], i: usize) -> (Option<usize>, usize) {
+        let (base_best, base_end) = self.base.as_ref().map_or((None, i), |b| b.walk(src, i));
+        let (dyn_best, dyn_end) = if self.set.is_empty() {
+            (None, i)
         } else {
             let mut node = &*self.root;
             let mut best = None;
@@ -424,21 +434,17 @@ impl TokenTable {
                 if node.end {
                     best = Some(j - i);
                 }
-                let Some(&b) = src.get(j) else { break best };
+                let Some(&b) = src.get(j) else { break (best, j) };
                 match node.next.binary_search_by_key(&b, |&(c, _)| c) {
                     Ok(k) => {
                         node = &node.next[k].1;
                         j += 1;
                     }
-                    Err(_) => break best,
+                    Err(_) => break (best, j),
                 }
             }
         };
-        match (base_best, dyn_best) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (Some(a), None) | (None, Some(a)) => Some(a),
-            (None, None) => None,
-        }
+        (base_best.max(dyn_best), base_end.max(dyn_end))
     }
 }
 
@@ -522,7 +528,7 @@ mod tests {
         }
         for probe in ["", "z", "a", "a5x", "amx", "azx", "where!", "when?", "wher", "-->", "→+!", "→-"] {
             assert_eq!(
-                flat.longest_match(probe.as_bytes(), 0),
+                flat.walk(probe.as_bytes(), 0).0,
                 table.longest_match(probe.as_bytes(), 0),
                 "longest_match mismatch for {probe:?}"
             );

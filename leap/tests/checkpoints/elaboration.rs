@@ -2898,3 +2898,53 @@ fn a_syntax_has_the_tokens_of_an_imported_parser() {
     let out = run_fixture_command(&mut command);
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
+
+/// A `variable` whose type is a notation for an earlier section variable is no error, and has no message where a declaration, an inductive
+/// type or an axiom elaborates it again (#1632).
+#[test]
+fn a_variable_can_have_a_notation_for_another_as_its_type() {
+    let project = check_project(&[("Aeneas", include_str!("../fixtures/section_variable_notation.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/Aeneas.messages")).unwrap();
+    assert!(!messages.contains("Unknown constant"), "{messages}");
+    assert_eq!(messages.matches("declaration uses `sorry`").count(), 2, "{messages}");
+    for said in ["A : List sorry", "'used' depends on axioms: [sorryAx]", "ax : ∀ (x : List sorry), x = x", "i : Inhabited sorry"] {
+        assert!(messages.contains(said), "{said}: {messages}");
+    }
+}
+
+/// Of elaborating the section variables again for a declaration, only the messages are dropped: a snapshot task's error is reported, and an
+/// instance binder whose type is no class then refuses every kind of declaration.
+#[test]
+fn errors_of_section_variables_elaborated_again_refuse_a_declaration() {
+    let project = fixture_failing(&[("Aeneas", include_str!("../fixtures/section_variables_again_errors.lean"))]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).into_iter().find(|r| r["module"] == "Aeneas").unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!(row["status"], "failed", "{row}\n{stderr}");
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
+    // An inductive type elaborates the section variables twice.
+    for (said, times) in [("from a snapshot", 6), ("Unknown constant `F✝`", 4), ("invalid binder annotation", 5)] {
+        assert_eq!(messages.matches(said).count(), times, "{said}: {messages}");
+    }
+    for refused in ["four", "five", "Six", "Seven", "eight", "nine", "Ten", "Eleven"] {
+        assert!(messages.contains(&format!("Unknown identifier `{refused}`")), "{refused}: {messages}");
+    }
+}
+
+/// The section variables of every kind of declaration are elaborated outside its `withDeclName`.
+#[test]
+fn section_variables_are_elaborated_outside_the_declaration() {
+    check_project(&[("Aeneas", include_str!("../fixtures/section_variables_outside_declaration.lean"))]);
+}
+
+/// A declaration elaborates the section variables in its command's visibility and with the scope's universe names.
+#[test]
+fn section_variables_are_elaborated_in_the_visibility_of_the_command() {
+    let project = check_project(&[("Aeneas", include_str!("../fixtures/section_variables_visibility.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/Aeneas.messages")).unwrap();
+    let said: Vec<&str> = messages.lines().filter_map(|line| line.strip_suffix(" [w]")?.split_whitespace().last()).collect();
+    // Two of each inductive type and structure, in the order of the fixture's commands.
+    let public_section = ["true", "true", "false", "false", "true"];
+    let expected = ["true", "true", "false", "false", "true", "true", "false", "false", "false", "false", "true", "false", "false", "false", "false"];
+    assert_eq!(said, [&expected[..], &public_section[..]].concat(), "{messages}");
+}

@@ -1,0 +1,2 @@
+- A `variable` whose type is a local notation or macro for an earlier section variable, such as `variable {A : Bi}` after `local notation "Bi" => List F`, no longer fails with ``Unknown constant `F✝` `` ([#1632](https://github.com/zksecurity/leap/issues/1632)).
+- An `axiom` or inductive type over a section variable with a default, such as `variable (h : a = a := by simp)`, keeps the default in its type, as in stock.

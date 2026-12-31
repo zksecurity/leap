@@ -3,7 +3,7 @@
 //! hash), a directory of sections (kind, offset, length, BLAKE3 of the bytes) and the sections, each at a 64-byte
 //! boundary, the Lean entries region at a page boundary so that it maps in place. The artifact's hash is BLAKE3 over
 //! the header and the directory, which name every section's hash: it pins every byte of the artifact and, through the
-//! manifest, its imports' artifacts. Artifacts are named by their hash in a store directory and replaced only by
+//! imports' artifacts ([`Imports`]). Artifacts are named by their hash in a store directory and replaced only by
 //! rename, so a mapped artifact never changes. A store's files are checked against their hashes where they enter it
 //! from elsewhere ([`Artifact::verify`]: a dependency set's write, a checkpoint's restore); readers of a store take
 //! its files as named, so a build maps its dependencies' sections without reading them, and the kernel checks its own
@@ -13,7 +13,7 @@ use std::{io::{self, Write}, path::{Path, PathBuf}};
 const MAGIC: &[u8; 8] = b"leapmod\0";
 /// The version of the container and of every section's encoding. Raised also where an artifact written before must not be
 /// read although its layout is the same, since a reader refuses every file of another version.
-const VERSION: u32 = 7;
+const VERSION: u32 = 9;
 /// The Lean version (`leap/lean-meta/lean-toolchain`), NUL-padded.
 const LEAN: &[u8; 32] = &{
     let (v, mut a, mut i) = (env!("LEAN_VERSION").as_bytes(), [0u8; 32], 0);
@@ -33,18 +33,19 @@ pub const PAGE: usize = 4096;
 pub type Hash = [u8; 32];
 
 /// What each encoding of an artifact's content writes for its fixtures, as BLAKE3 hashes of the bytes: the container
-/// (header, manifest, directory), the Lean entries region, the constants, the records, the module data and the kernel
-/// section. Each encoding's test (`build::format_fixtures`'s, and the kernel section's beside the kernel worker) writes its
+/// (header, imports, directory), the Lean entries region, the constants, the records, the module data, the kernel
+/// section and the rows. Each encoding's test (`build::format_fixtures`'s, and the kernel section's beside the kernel worker) writes its
 /// fixtures and fails until its hash here is the bytes'; the fixtures cover every case of their encoding. The hashes
 /// are the artifacts' format: a change that keeps the bytes keeps it, one that changes them makes every dependency set
 /// of the old format unreadable (`bench/artifact-format.py`).
-pub const FORMAT: [(&str, &str); 6] = [
-    ("container", "e0a581c81dde538af755564b60ad8884a57a830c7ac5035116bd82227e63c1a8"),
-    ("entries", "7d1751a009f297ede637ebe0e726325306d0dbe338a5971388d6815ccd03f917"),
+pub const FORMAT: [(&str, &str); 7] = [
+    ("container", "7a2495ade3abec13f1cf28d0d99f8674ce998854bf9e212ac31273c47e9d6b90"),
+    ("entries", "4462302d1a39a5da6399034d2e3884b9138276ba161ee562fa94c250ef401766"),
     ("constants", "9028a060340d482e11e18cff9b917dcb2cd8a54d835bf8781a77f573e0f7df2d"),
     ("records", "c5bbd43c92d5b90603275ead7d0da0c92c7c900e7c28e3147984fca24d47e837"),
     ("module", "ef773ea0d975e4f35e3d6f1e4966c662c4589a7a18b37389994b9e0d5d015f7e"),
     ("kernel", "389a12c32fa3478993641e9f211e2392efef3d4accb12577918bf8c8fa28f113"),
+    ("rows", "33ff013154fc8c871ef40ae40e6f3212a9be4c3cadc2b1a1fcfc8f84649718d1"),
 ];
 
 /// The digest of the artifacts' format: the Lean version the stack implements, the container's version and [`FORMAT`].
@@ -62,7 +63,7 @@ fn format_digest() -> blake3::Hash {
 
 /// `bench/artifact-format.py` reads this digest to compare revisions without running BLAKE3.
 /// A test checks it against [`format_digest`].
-pub const FORMAT_DIGEST: &str = "11f4e98886e123ca5cd9ee31fea765c4faba68bd6de1191f48535e3e83b8abe9";
+pub const FORMAT_DIGEST: &str = "8dd4e6bb6c34eb7edfeae0264411d43e32764bf1604257b0723480c5ea4c8545";
 
 /// Derive the toolchain identity for a format digest on `(os, arch)`.
 fn toolchain_for(digest: &Hash, os: &str, arch: &str) -> Hash {
@@ -139,6 +140,8 @@ pub enum Section {
     States = 7,
     /// The compacted region of cold compiler and LSP/documentation extension entries (`.olean` parts, page-aligned so it maps lazily).
     ColdEntries = 8,
+    /// Which constant of the Constants section each row of the Kernel section is (`kernel::recorded`).
+    Rows = 9,
     /// The module's references for the language server: the JSON of Lean's `.ilean` file, compressed (`build::ilean`).
     Ilean = 10,
 }
@@ -147,9 +150,9 @@ pub enum Section {
 /// theorem-proof nodes end it, then the Kernel, ColdEntries and Ilean sections. A prefix of the file ending at the first
 /// proof node thus holds everything an importing build reads but proofs, the kernel's declarations, cold entries and
 /// references (`build::dependency_cache`'s deferred tier).
-const FILE_ORDER: [Section; 9] = [
+const FILE_ORDER: [Section; 10] = [
     Section::Records, Section::Module, Section::Entries, Section::Ir, Section::States,
-    Section::Constants, Section::Kernel, Section::ColdEntries, Section::Ilean,
+    Section::Rows, Section::Constants, Section::Kernel, Section::ColdEntries, Section::Ilean,
 ];
 
 /// Whether `section` follows the cut of a partial artifact whole (`build::partial`).
@@ -167,9 +170,9 @@ fn in_file_order<'a>(sections: &[(Section, &'a [u8])]) -> Vec<(Section, &'a [u8]
     ordered
 }
 
-const SECTIONS: [Section; 9] = [
+const SECTIONS: [Section; 10] = [
     Section::Constants, Section::Records, Section::Entries, Section::Module, Section::Kernel,
-    Section::Ir, Section::States, Section::ColdEntries, Section::Ilean,
+    Section::Ir, Section::States, Section::ColdEntries, Section::Rows, Section::Ilean,
 ];
 
 /// One more than the largest code of a section.
@@ -187,6 +190,7 @@ impl Section {
             6 => Some(Section::Ir),
             7 => Some(Section::States),
             8 => Some(Section::ColdEntries),
+            9 => Some(Section::Rows),
             10 => Some(Section::Ilean),
             _ => None,
         }
@@ -218,7 +222,7 @@ pub struct Import {
     pub stand_in: bool,
 }
 
-/// Borrowed view of an [`Import`], avoiding `String` clones when encoding a manifest.
+/// Borrowed view of an [`Import`], avoiding `String` clones for a whole import closure.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ImportRef<'a> {
     pub module: &'a str,
@@ -235,7 +239,7 @@ pub struct DirectImport {
     pub meta: bool,
 }
 
-/// What an artifact says about its module, before its manifest and sections.
+/// What an artifact says about its module, before what it was built over and its sections.
 #[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Header {
     pub module: String,
@@ -245,9 +249,61 @@ pub struct Header {
     pub direct: Vec<DirectImport>,
 }
 
-/// The module's import closure among the build's modules, in canonical order (Kahn's topological order of the import
-/// graph, ties broken by module name): the artifact's manifest, after its header.
-pub type Manifest = Vec<Import>;
+/// What a module was built over: its direct imports outside the toolchain, each with its artifact; one hash that binds every module of its
+/// import closure outside the toolchain, each with its artifact and whether that is a stand-in's; and whether any of them is. An artifact is
+/// one of a module over given imports when its `Imports` equal those made of them ([`Imports::over`]), all three parts.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Imports {
+    /// Each distinct module once, in the order in which the header first names it.
+    direct: Vec<Import>,
+    closure: Hash,
+    stand_ins: bool,
+}
+
+impl Imports {
+    /// Those of a module whose header names the imports `direct`, in order, and whose import closure outside the toolchain is `closure`,
+    /// sorted by module name: an order that the toolchain's modules have no part in, so that everyone who knows the closure makes the same
+    /// hash.
+    pub fn over<'a>(direct: impl Iterator<Item = &'a str>, closure: impl ExactSizeIterator<Item = ImportRef<'a>>) -> Self {
+        // The distinct direct imports by name, each with its place among them and what is found of it.
+        let mut wanted: Vec<(&str, usize, Option<Import>)> = direct.enumerate().map(|(place, module)| (module, place, None)).collect();
+        wanted.sort_unstable_by_key(|(module, place, _)| (*module, *place));
+        wanted.dedup_by_key(|(module, ..)| *module);
+        let mut next = 0;
+        // Hashed in one go: a closure can have thousands of modules, and a build makes this for each module.
+        let mut bytes = Vec::with_capacity(8 + 96 * closure.len());
+        bytes.extend_from_slice(&(closure.len() as u64).to_le_bytes());
+        let (mut stand_ins, mut before) = (false, None);
+        for i in closure {
+            assert!(before.is_none_or(|b| b < i.module), "an import closure sorted by name, each module once: {} after {before:?}", i.module);
+            before = Some(i.module);
+            bytes.extend_from_slice(&i.hash);
+            bytes.push(u8::from(i.stand_in));
+            bytes.extend_from_slice(&(i.module.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(i.module.as_bytes());
+            stand_ins |= i.stand_in;
+            while wanted.get(next).is_some_and(|(module, ..)| *module < i.module) { next += 1; }
+            if let Some((_, _, found)) = wanted.get_mut(next).filter(|(module, ..)| *module == i.module) {
+                *found = Some(Import { module: i.module.to_owned(), hash: i.hash, stand_in: i.stand_in });
+            }
+        }
+        wanted.sort_unstable_by_key(|(_, place, _)| *place);
+        let direct = wanted.into_iter().filter_map(|(.., found)| found).collect();
+        Imports { direct, closure: blake3::derive_key("leap module artifact: import closure", &bytes), stand_ins }
+    }
+
+    /// [`Imports::over`] of the header's imports `direct` and `closure` in any order.
+    pub fn over_unsorted(direct: &[DirectImport], mut closure: Vec<ImportRef<'_>>) -> Self {
+        closure.sort_unstable_by_key(|i| i.module);
+        Self::over(direct.iter().map(|d| d.module.as_str()), closure.into_iter())
+    }
+
+    /// The direct imports outside the toolchain, each distinct module once, in the order in which the header first names it.
+    pub fn direct(&self) -> &[Import] { &self.direct }
+
+    /// Whether the artifact of any module of the import closure is a stand-in's.
+    pub fn stand_ins(&self) -> bool { self.stand_ins }
+}
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Entry {
@@ -274,19 +330,15 @@ impl W {
     }
 }
 
-/// The header, manifest and directory. Payloads can be written from their producer buffers.
-fn directory(header: &Header, manifest: &[Import], sections: &[(Section, &[u8])]) -> (Vec<u8>, Vec<Entry>) {
-    let refs: Vec<ImportRef<'_>> = manifest.iter().map(|i| ImportRef { module: &i.module, hash: i.hash, stand_in: i.stand_in }).collect();
-    directory_refs(header, &refs, sections)
-}
-
-fn directory_refs(header: &Header, manifest: &[ImportRef<'_>], sections: &[(Section, &[u8])]) -> (Vec<u8>, Vec<Entry>) {
+/// The header with what the module was built over, and the directory. Payloads can be written from their producer buffers.
+#[cfg(test)]
+fn directory(header: &Header, imports: &Imports, sections: &[(Section, &[u8])]) -> (Vec<u8>, Vec<Entry>) {
     let sections: Vec<(Section, &[u8], Option<Hash>)> = sections.iter().map(|&(s, b)| (s, b, None)).collect();
-    directory_refs_prehashed(header, manifest, &sections)
+    directory_prehashed(header, imports, &sections)
 }
 
-fn directory_refs_prehashed(header: &Header, manifest: &[ImportRef<'_>], sections: &[(Section, &[u8], Option<Hash>)]) -> (Vec<u8>, Vec<Entry>) {
-    let mut w = W(Vec::with_capacity(256 + manifest.len() * 80));
+fn directory_prehashed(header: &Header, imports: &Imports, sections: &[(Section, &[u8], Option<Hash>)]) -> (Vec<u8>, Vec<Entry>) {
+    let mut w = W(Vec::with_capacity(1024 + (header.direct.len() + imports.direct.len()) * 80));
     w.bytes(MAGIC);
     w.u32(VERSION);
     w.u32(0); // the header length, below
@@ -299,11 +351,13 @@ fn directory_refs_prehashed(header: &Header, manifest: &[ImportRef<'_>], section
         w.u32(u32::from(i.public) | u32::from(i.all) << 1 | u32::from(i.meta) << 2);
         w.str(&i.module);
     }
-    w.u32(u32::try_from(manifest.len()).expect("import closure length"));
-    for i in manifest {
+    w.bytes(&imports.closure);
+    w.u32(u32::from(imports.stand_ins));
+    w.u32(u32::try_from(imports.direct.len()).expect("direct import count"));
+    for i in &imports.direct {
         w.bytes(&i.hash);
         w.u32(u32::from(i.stand_in));
-        w.str(i.module);
+        w.str(&i.module);
     }
     w.u32(sections.len() as u32);
     w.u32(0);
@@ -408,24 +462,32 @@ pub fn of_hex(s: &str) -> Result<Hash, String> {
     Ok(out)
 }
 
-/// Store the artifact of `header` and `manifest` with `sections` in `dir` under its hash, which it returns. An
-/// artifact of that hash already there has these bytes and stays.
-pub fn store(dir: &Path, header: &Header, manifest: &[Import], sections: &[(Section, &[u8])]) -> std::io::Result<Hash> {
-    let refs: Vec<ImportRef<'_>> = manifest.iter().map(|i| ImportRef { module: &i.module, hash: i.hash, stand_in: i.stand_in }).collect();
-    store_refs(dir, header, &refs, sections)
+/// Bytes with their BLAKE3.
+#[derive(Clone, Copy, Debug)]
+pub struct Hashed<'a> {
+    bytes: &'a [u8],
+    hash: Hash,
 }
 
-/// Like [`store`], borrowing manifest module names instead of requiring owned `String`s.
-pub fn store_refs(dir: &Path, header: &Header, manifest: &[ImportRef<'_>], sections: &[(Section, &[u8])]) -> std::io::Result<Hash> {
-    let sections: Vec<(Section, &[u8], Option<Hash>)> = sections.iter().map(|&(s, b)| (s, b, None)).collect();
-    store_refs_prehashed(dir, header, manifest, &sections)
+impl<'a> Hashed<'a> {
+    pub fn of(bytes: &'a [u8]) -> Self {
+        Self { bytes, hash: *blake3::hash(bytes).as_bytes() }
+    }
+    pub fn hash(&self) -> Hash { self.hash }
+    /// The hash, of `bytes`: the same ones, where they are.
+    pub fn of_these(&self, bytes: &[u8]) -> Hash {
+        assert!(std::ptr::eq(self.bytes, bytes), "a hash of other bytes");
+        self.hash
+    }
 }
 
-/// Like [`store_refs`], reusing caller-computed BLAKE3 hashes for sections that were already hashed.
-pub fn store_refs_prehashed(dir: &Path, header: &Header, manifest: &[ImportRef<'_>], sections: &[(Section, &[u8], Option<Hash>)]) -> std::io::Result<Hash> {
+/// Store the artifact of `header`, over `imports`, with `sections`, each with its BLAKE3 when the caller has it, in `dir` under
+/// its hash, which it returns. An artifact of that hash already there has these bytes and stays. Nothing compares the
+/// sections here: leap-elab stores a module's through `kernel::recorded`, which does.
+pub fn store_raw(dir: &Path, header: &Header, imports: &Imports, sections: &[(Section, &[u8], Option<Hash>)]) -> std::io::Result<Hash> {
     let mut ordered = sections.to_vec();
     ordered.sort_by_key(|&(section, _, _)| file_position(section));
-    let (header, entries) = directory_refs_prehashed(header, manifest, &ordered);
+    let (header, entries) = directory_prehashed(header, imports, &ordered);
     let hash = *blake3::hash(&header).as_bytes();
     let path = path(dir, &hash);
     if path.try_exists()? { return Ok(hash); }
@@ -498,11 +560,11 @@ pub struct Artifact {
     directory: Directory,
 }
 
-/// Where an artifact's manifest begins, where its header and directory end, and its directory: read once, so that a
+/// Where an artifact's [`Imports`] begin, where its header and directory end, and its directory: read once, so that a
 /// reader that keeps it maps the artifact again without reading its header ([`Artifact::remap`]).
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct Directory {
-    manifest_at: usize,
+    imports_at: usize,
     header_len: usize,
     entries: Vec<Entry>,
     /// 1-based index into `entries` by `Section as usize` (`0` = absent), for O(1) section lookup.
@@ -514,17 +576,17 @@ impl<'de> serde::Deserialize<'de> for Directory {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(serde::Deserialize)]
         struct Raw {
-            manifest_at: usize,
+            imports_at: usize,
             header_len: usize,
             entries: Vec<Entry>,
         }
         let raw = Raw::deserialize(deserializer)?;
-        Ok(Self::new(raw.manifest_at, raw.header_len, raw.entries))
+        Ok(Self::new(raw.imports_at, raw.header_len, raw.entries))
     }
 }
 
 impl Directory {
-    fn new(manifest_at: usize, header_len: usize, entries: Vec<Entry>) -> Self {
+    fn new(imports_at: usize, header_len: usize, entries: Vec<Entry>) -> Self {
         let mut section_idx = [0u8; SECTION_CODES];
         for (i, e) in entries.iter().enumerate() {
             let slot = &mut section_idx[e.section as usize];
@@ -532,7 +594,7 @@ impl Directory {
                 *slot = (i + 1) as u8;
             }
         }
-        Self { manifest_at, header_len, entries, section_idx }
+        Self { imports_at, header_len, entries, section_idx }
     }
 
     pub fn clear(&mut self) {
@@ -541,7 +603,7 @@ impl Directory {
     }
 
     pub fn encode_flat(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&(self.manifest_at as u64).to_le_bytes());
+        out.extend_from_slice(&(self.imports_at as u64).to_le_bytes());
         out.extend_from_slice(&(self.header_len as u64).to_le_bytes());
         let count = u8::try_from(self.entries.len()).expect("artifact section count fits in u8");
         out.push(count);
@@ -567,7 +629,7 @@ impl Directory {
             *cur = tail;
             Some(head)
         }
-        let manifest_at = usize::try_from(u64::from_le_bytes(take(cur, 8)?.try_into().ok()?)).ok()?;
+        let imports_at = usize::try_from(u64::from_le_bytes(take(cur, 8)?.try_into().ok()?)).ok()?;
         let header_len = usize::try_from(u64::from_le_bytes(take(cur, 8)?.try_into().ok()?)).ok()?;
         let count = take(cur, 1)?[0] as usize;
         let raw = take(cur, count.checked_mul(49)?)?;
@@ -579,7 +641,7 @@ impl Directory {
             let hash: Hash = rec[17..49].try_into().unwrap();
             entries.push(Entry { section, offset, len, hash });
         }
-        Some(Directory::new(manifest_at, header_len, entries))
+        Some(Directory::new(imports_at, header_len, entries))
     }
 }
 
@@ -665,8 +727,8 @@ impl Artifact {
         let fail = |e: String| format!("{}: {e}", path.display());
         let map = map_immutable(&file).map_err(|e| fail(e.to_string()))?;
         advise(&map).map_err(|e| fail(e.to_string()))?;
-        let (header, manifest_at, entries, header_len) = Self::read_header_of(hash, &map, &map, 0, map.len()).map_err(fail)?;
-        Ok(Artifact { path: path.to_path_buf(), file, map, hash: *hash, header, directory: Directory::new(manifest_at, header_len, entries) })
+        let (header, imports_at, entries, header_len) = Self::read_header_of(hash, &map, &map, 0, map.len()).map_err(fail)?;
+        Ok(Artifact { path: path.to_path_buf(), file, map, hash: *hash, header, directory: Directory::new(imports_at, header_len, entries) })
     }
 
     /// Read only the [`Origin`] byte from an artifact's fixed header prefix without mapping the file or parsing
@@ -717,8 +779,7 @@ impl Artifact {
             file.read_exact_at(&mut b, at as u64).map_err(|e| fail(e.to_string()))?;
             Ok(b)
         };
-        // The header's first page and the directory at its end; the manifest between them, a module's import closure,
-        // is not read. The header's length follows the magic and the format version.
+        // The header's first page and the directory at its end; what the module was built over, between them, is not read. The header's length follows the magic and the format version.
         let mut head = read(0, len.min(PAGE))?;
         let header_len = head.get(12..16).map_or(0, |l| u32::from_le_bytes(l.try_into().unwrap()) as usize).min(len);
         if head.len() < header_len && Self::read_head(&head).is_err() {
@@ -727,8 +788,8 @@ impl Artifact {
         }
         let tail_at = header_len.saturating_sub(8 + 56 * SECTIONS.len());
         let tail = if header_len <= head.len() { head[tail_at..header_len].to_vec() } else { read(tail_at, header_len - tail_at)? };
-        let (header, manifest_at, entries, header_len) = Self::read_header_of(hash, &head, &tail, tail_at, len).map_err(fail)?;
-        Ok((header, Directory::new(manifest_at, header_len, entries), file))
+        let (header, imports_at, entries, header_len) = Self::read_header_of(hash, &head, &tail, tail_at, len).map_err(fail)?;
+        Ok((header, Directory::new(imports_at, header_len, entries), file))
     }
 
     /// Map the artifact at `path`, named by `hash`, whose header and directory an earlier read took ([`Artifact::header`],
@@ -774,7 +835,7 @@ impl Artifact {
         Ok(())
     }
 
-    /// The header that `bytes`, a file's first bytes up to its manifest at least, begin with.
+    /// The header that `bytes`, a file's first bytes up to its imports at least, begin with.
     pub fn head(bytes: &[u8]) -> Result<Header, String> {
         Self::read_head(bytes).map(|(header, _, _)| header)
     }
@@ -886,64 +947,21 @@ impl Artifact {
         Ok(())
     }
 
-    /// The artifact's manifest.
-    pub fn manifest(&self) -> Result<Manifest, String> {
-        let mut r = R { b: &self.map[..self.directory.header_len], at: self.directory.manifest_at };
-        let n = r.u32()?;
-        let manifest = (0..n).map(|_| {
+    /// What the module was built over.
+    pub fn imports(&self) -> Result<Imports, String> {
+        let mut r = R { b: &self.map[..self.directory.header_len], at: self.directory.imports_at };
+        let flag = |r: &mut R<'_>| match r.u32()? { x @ 0..=1 => Ok(x != 0), x => Err(format!("import flags {x}")) };
+        let closure = r.hash()?;
+        let stand_ins = flag(&mut r)?;
+        let direct = (0..r.u32()?).map(|_| {
             let hash = r.hash()?;
-            let flags = r.u32()?;
-            if flags > 1 { return Err(format!("import flags {flags}")); }
-            Ok(Import { module: r.str()?, hash, stand_in: flags != 0 })
-        }).collect::<Result<Manifest, String>>()?;
-        self.manifest_ends(r.at)?;
-        Ok(manifest)
-    }
-
-    /// The manifest, read up to `at`, has to end where the directory begins.
-    fn manifest_ends(&self, at: usize) -> Result<(), String> {
+            let stand_in = flag(&mut r)?;
+            Ok(Import { module: r.str()?, hash, stand_in })
+        }).collect::<Result<Vec<Import>, String>>()?;
         let directory_at = self.directory.header_len - 8 - 56 * self.directory.entries.len();
-        if at == directory_at { return Ok(()); }
-        Err(format!("{}: its manifest ends at {at}, not at the directory, {directory_at}", self.path.display()))
-    }
-
-    /// Whether the manifest names a stand-in, without allocating the imports' names.
-    pub fn imports_a_stand_in(&self) -> Result<bool, String> {
-        let mut r = R { b: &self.map[..self.directory.header_len], at: self.directory.manifest_at };
-        let n = r.u32()?;
-        let mut any = false;
-        for _ in 0..n {
-            r.hash()?;
-            any |= match r.u32()? { 0 => false, 1 => true, flags => return Err(format!("import flags {flags}")) };
-            r.str_slice()?;
-        }
-        self.manifest_ends(r.at)?;
-        Ok(any)
-    }
-
-    /// Whether the artifact's manifest equals `expected` (in order), without allocating strings or a `Vec<Import>`.
-    /// Validates the manifest's binary framing identically to [`Artifact::manifest`].
-    pub fn manifest_matches<'a>(
-        &self,
-        mut expected: impl Iterator<Item = (&'a str, Hash, bool)>,
-    ) -> Result<bool, String> {
-        let mut r = R { b: &self.map[..self.directory.header_len], at: self.directory.manifest_at };
-        let n = r.u32()? as usize;
-        let mut matched = true;
-        for _ in 0..n {
-            let hash = r.hash()?;
-            let flags = r.u32()?;
-            if flags > 1 { return Err(format!("import flags {flags}")); }
-            let module = r.str_slice()?;
-            if matched {
-                match expected.next() {
-                    Some((em, eh, es)) if em == module && eh == hash && es == (flags != 0) => {}
-                    _ => matched = false,
-                }
-            }
-        }
-        self.manifest_ends(r.at)?;
-        Ok(matched && expected.next().is_none())
+        if !stand_ins && direct.iter().any(|i| i.stand_in) { return Err(format!("{}: it is over no stand-in, and a direct import is one", self.path.display())); }
+        if r.at != directory_at { return Err(format!("{}: its imports end at {}, not at the directory, {directory_at}", self.path.display(), r.at)); }
+        Ok(Imports { direct, closure, stand_ins })
     }
 
     /// [`Artifact::read_header`] of the file of `len` bytes of the artifact `hash`: complete, or else the partial
@@ -955,22 +973,21 @@ impl Artifact {
         })
     }
 
-    /// The header, where its manifest begins, the directory and the header's length, of the file of `extent` that
+    /// The header, where its imports begin, the directory and the header's length, of the file of `extent` that
     /// `head` begins, `tail` holding its bytes from `tail_at` to at least the header's end. The directory ends the header,
-    /// so it is read from the header's end and the manifest between them is not touched: a module's import closure is
-    /// large, and a build reads its dependencies' headers alone ([`Artifact::manifest`] reads it).
+    /// so it is read from the header's end and the imports between them are not touched ([`Artifact::imports`] reads them).
     fn read_header(head: &[u8], tail: &[u8], tail_at: usize, extent: Extent) -> Result<(Header, usize, Vec<Entry>, usize), String> {
-        let (header, manifest_at, header_len) = Self::read_head(head)?;
+        let (header, imports_at, header_len) = Self::read_head(head)?;
         if header_len > extent.len() { return Err("artifact header length exceeds file".into()); }
         // The directory: its section count and a reserved word, then 56 bytes per section, up to the header's end. Of the
         // section counts the format allows, exactly one reads back as a directory that lays out the whole file.
         let directories: Vec<Vec<Entry>> = (1..=SECTIONS.len())
-            .filter_map(|n| Self::read_directory(tail, tail_at, extent, header_len, n, manifest_at).ok()).collect();
+            .filter_map(|n| Self::read_directory(tail, tail_at, extent, header_len, n, imports_at).ok()).collect();
         let [entries] = <[Vec<Entry>; 1]>::try_from(directories).map_err(|d| format!("{} readings of the section directory", d.len()))?;
-        Ok((header, manifest_at, entries, header_len))
+        Ok((header, imports_at, entries, header_len))
     }
 
-    /// The header up to its manifest, where the manifest begins and the header's length, from `b`, which begins the
+    /// The header up to its imports, where the imports begin and the header's length, from `b`, which begins the
     /// file and holds at least that much of it.
     fn read_head(b: &[u8]) -> Result<(Header, usize, usize), String> {
         let mut r = R { b, at: 0 };
@@ -998,11 +1015,11 @@ impl Artifact {
     }
 
     /// The directory of `n` sections that ends the header of `header_len` bytes of a file of `extent`, after the
-    /// manifest at `manifest_at`, from `tail`, the file's bytes from `tail_at`: when it reads back as one, its sections
+    /// imports at `imports_at`, from `tail`, the file's bytes from `tail_at`: when it reads back as one, its sections
     /// lie in [`FILE_ORDER`] from the header to the file's end, or, for a partial artifact's prefix, past its cut, which
     /// lies within the Constants section, the Kernel, ColdEntries and Ilean sections after.
-    fn read_directory(tail: &[u8], tail_at: usize, extent: Extent, header_len: usize, n: usize, manifest_at: usize) -> Result<Vec<Entry>, String> {
-        let at = header_len.checked_sub(8 + 56 * n).filter(|&at| at >= manifest_at + 4 && at >= tail_at).ok_or("no room for the directory")?;
+    fn read_directory(tail: &[u8], tail_at: usize, extent: Extent, header_len: usize, n: usize, imports_at: usize) -> Result<Vec<Entry>, String> {
+        let at = header_len.checked_sub(8 + 56 * n).filter(|&at| at >= imports_at + 4 && at >= tail_at).ok_or("no room for the directory")?;
         let mut r = R { b: tail.get(..header_len - tail_at).ok_or("artifact header truncated")?, at: at - tail_at };
         if r.u32()? as usize != n || r.u32()? != 0 { return Err("not the directory's count".into()); }
         let mut entries: Vec<Entry> = Vec::new();
@@ -1023,7 +1040,7 @@ impl Artifact {
             end = offset + size;
             entries.push(Entry { section, offset, len: size, hash });
         }
-        let directory = Directory::new(manifest_at, header_len, entries);
+        let directory = Directory::new(imports_at, header_len, entries);
         match extent {
             Extent::Whole(len) if directory.end() != len => Err("trailing module artifact bytes".into()),
             Extent::Cut(cut) if !(cut < directory.end() && directory.cut_at(cut)) => Err(format!("no partial artifact's cut at {cut}")),
@@ -1060,6 +1077,14 @@ impl Artifact {
     pub fn into_section(self, section: Section) -> Result<(memmap2::Mmap, std::ops::Range<usize>), String> {
         let e = self.readable_entry(section)?;
         let range = e.offset..e.offset + e.len;
+        Ok((self.map, range))
+    }
+
+    /// [`Artifact::into_section`] of the bytes of `section` the file has, as [`Artifact::section_prefix`] gives them.
+    pub fn into_section_prefix(self, section: Section) -> Result<(memmap2::Mmap, std::ops::Range<usize>), String> {
+        let e = self.entry(section)?;
+        let end = (e.offset + e.len).min(self.map.len());
+        let range = e.offset.min(end)..end;
         Ok((self.map, range))
     }
 
@@ -1186,9 +1211,17 @@ pub fn canonical_order(closure: &[usize], imports: &dyn Fn(usize) -> Vec<usize>,
 mod tests {
     use super::*;
 
-    fn encode(header: &Header, manifest: &[Import], sections: &[(Section, &[u8])]) -> (Vec<u8>, Hash) {
+    fn store_over(dir: &Path, header: &Header, imports: &Imports, sections: &[(Section, &[u8])]) -> std::io::Result<Hash> {
+        store_raw(dir, header, imports, &sections.iter().map(|&(s, b)| (s, b, None)).collect::<Vec<_>>())
+    }
+
+    fn store(dir: &Path, header: &Header, closure: &[Import], sections: &[(Section, &[u8])]) -> std::io::Result<Hash> {
+        store_over(dir, header, &over(header, closure), sections)
+    }
+
+    fn encode(header: &Header, closure: &[Import], sections: &[(Section, &[u8])]) -> (Vec<u8>, Hash) {
         let sections = &in_file_order(sections)[..];
-        let (header, entries) = directory(header, manifest, sections);
+        let (header, entries) = directory(header, &over(header, closure), sections);
         let mut bytes = Vec::new();
         write_image(&mut bytes, &header, &entries, sections).unwrap();
         (bytes, *blake3::hash(&header).as_bytes())
@@ -1201,7 +1234,38 @@ mod tests {
                 DirectImport { module: "A".into(), public: false, all: true, meta: true }] }
     }
 
-    fn manifest() -> Manifest {
+    fn over(header: &Header, closure: &[Import]) -> Imports {
+        Imports::over_unsorted(&header.direct, closure.iter().map(|i| ImportRef { module: &i.module, hash: i.hash, stand_in: i.stand_in }).collect())
+    }
+
+    /// What a module's import closure decides of its artifact: each part, whatever the order it is given in.
+    #[test]
+    fn imports_bind_the_closure_s_modules_and_artifacts() {
+        let import = |module: &str, n: u8, stand_in| Import { module: module.into(), hash: [n; 32], stand_in };
+        let base = [import("A", 1, false), import("Deep.B", 2, false), import("Z", 3, false)];
+        let is = over(&header(), &base);
+        // `A`, which the header names twice, is a direct import once; no other module is one.
+        assert_eq!((is.direct(), is.stand_ins()), (&base[..1], false));
+        for order in [[2, 1, 0], [1, 0, 2]] { assert_eq!(over(&header(), &order.map(|i| base[i].clone())), is); }
+        let other = |change: &dyn Fn(&mut Vec<Import>)| { let mut closure = base.to_vec(); change(&mut closure); over(&header(), &closure) };
+        for at in 0..3 {
+            for changed in [other(&|c| c[at].hash[31] ^= 1), other(&|c| c[at].stand_in = true), other(&|c| { c.remove(at); })] { assert_ne!(changed, is); }
+            assert!(other(&|c| c[at].stand_in = true).stand_ins());
+        }
+        assert_ne!(other(&|c| c.push(import("Y", 4, false))), is);
+        // Two artifacts that change places.
+        assert_ne!(other(&|c| { let (a, b) = (c[1].hash, c[2].hash); c[1].hash = b; c[2].hash = a; }), is);
+        // A toolchain module that the header names is no import here, and changes nothing.
+        let mut more = header();
+        more.direct.insert(0, DirectImport { module: "Init".into(), public: true, all: false, meta: false });
+        assert_eq!(over(&more, &base), is);
+        // The direct imports come in the header's order.
+        more.direct.insert(0, DirectImport { module: "Z".into(), public: true, all: false, meta: false });
+        assert_eq!(over(&more, &base).direct().iter().map(|i| i.module.as_str()).collect::<Vec<_>>(), ["Z", "A"]);
+        assert!(std::panic::catch_unwind(|| over(&header(), &[base[0].clone(), base[0].clone()])).is_err(), "a module twice");
+    }
+
+    fn manifest() -> Vec<Import> {
         vec![Import { module: "A".into(), hash: [1; 32], stand_in: false }, Import { module: "Z.Y".into(), hash: [2; 32], stand_in: true }]
     }
 
@@ -1222,22 +1286,17 @@ mod tests {
         let a = Artifact::open(&dir, &hash).unwrap();
         a.verify().unwrap();
         assert_eq!(a.header, header());
-        assert_eq!(a.manifest().unwrap(), manifest());
-        assert!(a.imports_a_stand_in().unwrap());
-        // A manifest that counts one import less, without the stand-in after it: none of its readers takes it.
-        let (whole, at) = (path(&dir, &hash), a.directory().manifest_at);
-        let mut bytes = std::fs::read(&whole).unwrap();
-        assert_eq!(bytes[at..at + 4], 2u32.to_le_bytes());
-        bytes[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(a.imports().unwrap(), over(&header(), &manifest()));
+        assert_ne!(a.imports().unwrap(), over(&header(), &manifest()[..1]));
+        // Imports that count one less than there are, with it before the directory: refused by their reader itself.
+        let at = a.directory().imports_at + 32 + 4;
+        let mut bytes = std::fs::read(path(&dir, &hash)).unwrap();
+        assert_eq!(bytes[at..at + 4], 1u32.to_le_bytes());
+        bytes[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
         let short = dir.join("short.oleap");
         std::fs::write(&short, bytes).unwrap();
-        let shortened = Artifact::map(&short, &hash).unwrap();
-        assert!(shortened.imports_a_stand_in().is_err() && shortened.manifest().is_err() && shortened.manifest_matches([].into_iter()).is_err());
-        let expected = manifest();
-        assert!(a.manifest_matches(expected.iter().map(|i| (i.module.as_str(), i.hash, i.stand_in))).unwrap());
-        assert!(!a.manifest_matches(expected[..1].iter().map(|i| (i.module.as_str(), i.hash, i.stand_in))).unwrap());
-        assert!(!a.manifest_matches(expected.iter().rev().map(|i| (i.module.as_str(), i.hash, i.stand_in))).unwrap());
-        assert!(!a.manifest_matches(expected.iter().map(|i| (i.module.as_str(), i.hash, !i.stand_in))).unwrap());
+        let error = Artifact::map(&short, &hash).unwrap().imports().unwrap_err();
+        assert!(error.contains("not at the directory"), "{error}");
         assert_eq!(a.section(Section::Constants).unwrap(), b"consts");
         assert_eq!(a.section(Section::Entries).unwrap(), &region[..]);
         assert_eq!(a.section(Section::Records).unwrap(), b"");
@@ -1319,26 +1378,26 @@ mod tests {
             assert!(Artifact::read_header(&bytes[..cut], &bytes[..cut], 0, Extent::Whole(cut)).is_err(), "cut at {cut}");
         }
         let mut other = bytes.clone();
-        other[8] = 9;
+        other[8] = VERSION as u8 + 1;
         assert!(Artifact::read_header(&other, &other, 0, Extent::Whole(other.len())).is_err());
     }
 
     #[test]
     fn a_header_read_without_mapping_is_the_mapping_s() {
         let dir = std::env::temp_dir().join(format!("leap-artifact-header-{}", std::process::id()));
-        // A header within a page; a manifest longer than a page, which is not read; and direct imports past the first
+        // A header within a page; imports longer than a page, which are not read; and direct imports past the first
         // page, which a second read takes.
-        let long: Manifest = (0..200u8).map(|i| Import { module: format!("Some.Long.Module.Name.{i}"), hash: [i; 32], stand_in: false }).collect();
+        let long: Vec<Import> = (0..200u8).map(|i| Import { module: format!("Some.Long.Module.Name.{i}"), hash: [i; 32], stand_in: false }).collect();
         let mut wide = header();
         wide.direct = (0..200u8).map(|i| DirectImport { module: format!("Some.Long.Module.Name.{i}"), public: i % 2 == 0, all: false, meta: i % 3 == 0 }).collect();
-        for (header, manifest) in [(header(), manifest()), (header(), long.clone()), (wide, long)] {
+        for (header, closure) in [(header(), manifest()), (header(), long.clone()), (wide, long)] {
             let sections: [(Section, &[u8]); 2] = [(Section::Constants, b"consts"), (Section::Entries, &[3; 5000])];
-            let hash = store(&dir, &header, &manifest, &sections).unwrap();
+            let hash = store(&dir, &header, &closure, &sections).unwrap();
             let a = Artifact::open(&dir, &hash).unwrap();
             let (h, d) = Artifact::header(&path(&dir, &hash), &hash).unwrap();
             assert_eq!(h, a.header);
             assert_eq!(format!("{d:?}"), format!("{:?}", a.directory()));
-            assert_eq!(Artifact::remap(&a.path, &hash, &h, &d).unwrap().manifest().unwrap(), manifest);
+            assert_eq!(Artifact::remap(&a.path, &hash, &h, &d).unwrap().imports().unwrap(), over(&header, &closure));
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1400,9 +1459,9 @@ mod tests {
         let err = Artifact::open(&dir, &hash).unwrap().verify_with_buf(&mut buf).unwrap_err();
         assert!(err.contains("its header hashes to"), "unexpected header err: {err}");
 
-        // 2. Corrupt manifest (import hash byte) -> header hash mismatch.
+        // 2. A byte of an import's hash -> header hash mismatch.
         let mut bad_man = orig.clone();
-        bad_man[a.directory.manifest_at + 4] ^= 1;
+        bad_man[a.directory.imports_at + 4] ^= 1;
         std::fs::write(&art_path, &bad_man).unwrap();
         let err = Artifact::open(&dir, &hash).unwrap().verify_with_buf(&mut buf).unwrap_err();
         assert!(err.contains("its header hashes to"), "unexpected manifest err: {err}");
@@ -1544,7 +1603,7 @@ mod tests {
     }
 
     #[test]
-    fn store_refs_prehashed_matches_store_refs() {
+    fn a_given_section_hash_gives_the_same_artifact() {
         let base = std::env::temp_dir().join(format!("leap-artifact-prehashed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let dir1 = base.join("a");
@@ -1555,15 +1614,15 @@ mod tests {
             module: "Test.Prehashed".to_owned(),
             direct: vec![DirectImport { module: "Init".to_owned(), public: true, all: false, meta: false }],
         };
-        let manifest = [ImportRef { module: "Init", hash: [9u8; 32], stand_in: false }];
+        let imports = over(&header, &[Import { module: "A".into(), hash: [9u8; 32], stand_in: false }]);
         let c_bytes = b"constants-payload";
         let r_bytes = b"records-payload";
         let m_bytes = b"{\"module\":false}";
         let k_bytes = b"kernel-payload";
-        let h1 = store_refs(
+        let h1 = store_over(
             &dir1,
             &header,
-            &manifest,
+            &imports,
             &[
                 (Section::Constants, c_bytes),
                 (Section::Records, r_bytes),
@@ -1572,10 +1631,10 @@ mod tests {
             ],
         )
         .unwrap();
-        let h2 = store_refs_prehashed(
+        let h2 = store_raw(
             &dir2,
             &header,
-            &manifest,
+            &imports,
             &[
                 (Section::Constants, c_bytes, Some(*blake3::hash(c_bytes).as_bytes())),
                 (Section::Records, r_bytes, Some(*blake3::hash(r_bytes).as_bytes())),

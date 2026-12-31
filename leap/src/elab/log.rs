@@ -356,6 +356,14 @@ impl MessageLog {
         log.items.push_back(message);
     }
 
+    /// Back to the messages of `saved` (`Core.resetMessageLog`). Only the messages go: what was logged since as a snapshot
+    /// task, or recorded of a refusal by the kernel, stays.
+    pub(super) fn reset_messages(&mut self, saved: MessageLog) {
+        self.entries = saved.entries;
+        self.lean = saved.lean;
+        self.reported_errors = saved.reported_errors;
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &Rc<Message>> { self.entries.iter().flat_map(|log| &log.items) }
 
     /// Keep the first `n` messages.

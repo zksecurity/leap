@@ -1930,6 +1930,8 @@ impl<C: Core> Elab<C> {
                 return err("Invalid modifier: Inductive declarations cannot be marked as `partial`");
             }
         }
+        // `elabInductives` makes the views in a `runTermElabM` of their own.
+        self.elab_section_vars_ahead(command_view)?;
         let users = names.clone();
         if coinductive {
             let mut hidden = users.clone();
@@ -1998,7 +2000,7 @@ impl<C: Core> Elab<C> {
             if !coinductive && let Some(mono) = ds.iter().find_map(|d| (d.arg(7).nargs() > 0).then(|| d.arg(7).arg(0))) {
                 return self.with_ref(&mono, |_| err("`monotonicity_by` is only allowed on `coinductive` predicates, or on `inductive` predicates in a `mutual` block together with a `coinductive` predicate"));
             }
-            self.elab_inductives(&views, &vars, unsafe_ && !coinductive)
+            self.elab_inductives(&views, &vars, unsafe_ && !coinductive, command_view)
         })();
         r.and_then(|block| self.declare_inductive_block(cmds, &ds, users, names, attrs, block, &views[0].d, private, coinductive, command_view, inherit_meta, command_lctx, before_aux))
     }

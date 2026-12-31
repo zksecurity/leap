@@ -2151,6 +2151,9 @@ fn with_region_headers<R>(f: impl FnOnce(&mut RegionHeaderCache) -> R) -> R {
     })
 }
 
+/// Read the known region headers now, for a process that forks others: each that maps a module's cold parts looks them up there.
+pub(crate) fn load_region_headers() { with_region_headers(|_| ()); }
+
 fn cached_region_header(hash: &[u8; 32]) -> Option<CachedSectionMeta> {
     with_region_headers(|cache| cache.entries.get(hash).copied())
 }
@@ -3988,8 +3991,27 @@ impl<C: Core> Meta<C> {
         )
     }
 
-    /// Run a Lean command.
+    /// Run a Lean command in a frame of its own, which `frame` makes. The tactic or term the engine elaborates can need one
+    /// (`open … in tac` runs the linter of `open`) while Lean code waits for it: that code's contexts are set aside
+    /// meanwhile.
     fn run_lean_command_impl<T>(
+        &mut self,
+        frame: impl FnOnce(&mut Rt<MetaHost<C>>) -> lean_rt::interp::R<Obj<lean_rt::views::FrameSpec>>,
+        run: impl FnMut(&mut Rt<MetaHost<C>>, Obj<lean_rt::views::FrameSpec>) -> lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
+        complete: impl FnOnce(&mut Rt<MetaHost<C>>, &env::State, Ref<'_>, (usize, usize)) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        let generation = self.rt.elab().reset_generation;
+        let caller = self.rt.host.sync.suspend();
+        let result = self.run_lean_command_framed(frame, run, complete);
+        // In a task, the caller's declaration can end meanwhile, and its contexts' terms with it.
+        if self.rt.elab().reset_generation == generation {
+            state::resume(&mut self.rt, caller);
+        }
+        result
+    }
+
+    /// `run_lean_command_impl` outside every other frame.
+    fn run_lean_command_framed<T>(
         &mut self,
         frame: impl FnOnce(&mut Rt<MetaHost<C>>) -> lean_rt::interp::R<Obj<lean_rt::views::FrameSpec>>,
         mut run: impl FnMut(&mut Rt<MetaHost<C>>, Obj<lean_rt::views::FrameSpec>) -> lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
@@ -4021,7 +4043,7 @@ impl<C: Core> Meta<C> {
         }
         let spec = spec.into_obj();
         let quotation = super::hygiene::command_quotation(module_n);
-        rt.host.command = true;
+        let command = std::mem::replace(&mut rt.host.command, true);
         let queued = rt.elab().aux_decls.len();
         let commits_before = rt.elab().command_aux_commits.len();
         let parser_before = rt.elab().effects.parser.len();
@@ -4038,7 +4060,7 @@ impl<C: Core> Meta<C> {
         scope_frame.end_state();
         rt.host.exts.frames_epoch = frames0;
         rt.host.command_aux = aux;
-        rt.host.command = false;
+        rt.host.command = command;
         rt.elab().command_aux_commits.truncate(commits_before);
         let r = r.map_err(|t| trap_message(rt, t));
         if rt.elab().reset_generation == generation {

@@ -1,0 +1,1 @@
+- The language server's messages are those of the text as it is, also when a line is typed in pieces. Before, errors of the unfinished line could stay after it was completed, for example "unsolved goals" after `dsimp o` had become `dsimp only at h`, or errors of the completed line could be missing (#1643).
