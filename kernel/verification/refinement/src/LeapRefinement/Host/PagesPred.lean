@@ -10,8 +10,8 @@ Defines:
 1. `Body.ReachesWith`, `Body.RelOK`, `MBody.ReachesWith`, `MBody.RelOK` — the value-carrying
    generalization of `Body.ReadsWithin` (`ReadsWithin.lean`), with structural rules for `lift`,
    `read`, `bind`, `dite`, `ite`, `ofBody`, `call`, and `Body.mutual`.
-2. `PagesPred` (an arbitrary predicate `∀ {T : Type}, storage.page_cache.Pages T → Prop`) and
-   the lifted value predicates across all 36 `Types.lean` types that transitively contain `Pages`,
+2. `PagesPred` pairs predicates on page caches and the vlean mode. Both lift through the
+   extracted types that carry these values,
    plus polymorphic container combinators (`Option`, `List`, `Array`, `Slice`, `Vec`, `Prod`, `Sum`,
    `Result`, `core.result.Result`, `Arc`).
 -/
@@ -600,10 +600,13 @@ theorem Body.RelOK.block
 
 end MRelRules
 
-/-! ### 3. Polymorphic container combinators and the 36 `Types.lean` value predicates -/
+/-! ### 3. Polymorphic container combinators and the `Types.lean` value predicates -/
 
-/-- Any predicate on `storage.page_cache.Pages T` (uniform across record element types `T`). -/
-abbrev PagesPred := ∀ {T : Type}, storage.page_cache.Pages T → Prop
+/-- The page and input-mode predicates are independent. Tracking both in the same relation
+also covers modes stored in frozen inputs and modes returned along error paths. -/
+structure PagesPred where
+  cache : ∀ {T : Type}, storage.page_cache.Pages T → Prop
+  mode : Bool → Prop
 
 def OptionOK.{u} {α : Type u} (Q : α → Prop) : Option α → Prop
   | none => True
@@ -646,10 +649,10 @@ def ErrorAstOK.{u} {E : Type u} (Q : E → Prop) : error_ast.Error E → Prop
 def FunOK.{u, v} {α : Type u} {β : Type v} (Q₁ : α → Prop) (Q₂ : β → Prop) (f : α → β) : Prop :=
   ∀ a, Q₁ a → Q₂ (f a)
 
-/-! #### The 36 `Types.lean` types containing `Pages` -/
+/-! #### Extracted types carrying page caches or the vlean mode -/
 
 def FlatOK (P : PagesPred) {T : Type} (x : storage.Flat T) : Prop :=
-  OptionOK P x.pages
+  OptionOK P.cache x.pages
 
 def BaseOK (P : PagesPred) {T : Type} (x : storage.Base T) : Prop :=
   OptionOK (FlatOK P) x.flat
@@ -703,6 +706,9 @@ def EnvironmentOK (P : PagesPred) (x : env.Environment) : Prop :=
   MapOK P x.decls ∧ ArenaOK P x.names ∧ MapOK P x.name_map ∧
   ArenaOK P x.name_keys ∧ MapOK P x.name_intern
 
+def StatementHasherOK (P : PagesPred) (x : vlean.hasher.StatementHasher) : Prop :=
+  EnvironmentOK P x.env ∧ TermsOK P x.terms
+
 def SavedDeclsOK (P : PagesPred) (x : env.SavedDecls) : Prop :=
   OptionOK (MapOK P) x.map
 
@@ -716,7 +722,7 @@ def ModuleViewsOK (P : PagesPred) (x : parse.views.ModuleViews) : Prop :=
 def FrozenOK (P : PagesPred) (x : snapshot.thaw.Frozen) : Prop :=
   FrozenStorageOK P x.storage ∧ BaseOK P x.levels ∧ MapOK P x.level_map ∧
   BaseOK P x.names ∧ BaseOK P x.name_keys ∧ MapOK P x.name_map ∧
-  MapOK P x.name_intern ∧ MapOK P x.decls ∧ ModuleViewsOK P x.views
+  MapOK P x.name_intern ∧ MapOK P x.decls ∧ ModuleViewsOK P x.views ∧ P.mode x.vlean_enabled
 
 def ErrorStorageOK (P : PagesPred) (x : error.Storage) : Prop :=
   TermsOK P x.terms
@@ -761,7 +767,7 @@ def BatchOK (P : PagesPred) (x : parse.Batch) : Prop :=
   EnvironmentOK P x.env
 
 def InputOK (P : PagesPred) (x : parse.Input) : Prop :=
-  TermsOK P x.t ∧ EnvironmentOK P x.env ∧ VecOK (StoreOK P) x.stores ∧ ModuleViewsOK P x.views
+  TermsOK P x.t ∧ EnvironmentOK P x.env ∧ VecOK (StoreOK P) x.stores ∧ ModuleViewsOK P x.views ∧ P.mode x.vlean_enabled
 
 def RecheckStateOK (P : PagesPred) (x : parse.RecheckState) : Prop :=
   TermsOK P x.terms ∧ StoreOK P x.store ∧ BatchOK P x.batch
@@ -788,9 +794,10 @@ def MsgOK (P : PagesPred) : (k : MessageKind) → k.Msg → Prop
 
 /-! ### 4. Monotonicity in `PagesPred` -/
 
-/-- Pointwise implication between page-cache predicates. -/
+/-- Pointwise implication between page and mode predicates. -/
 def PagesPred.Le (P Q : PagesPred) : Prop :=
-  ∀ {T : Type} (p : storage.page_cache.Pages T), P p → Q p
+  (∀ {T : Type} (p : storage.page_cache.Pages T), P.cache p → Q.cache p) ∧
+  ∀ b, P.mode b → Q.mode b
 
 theorem OptionOK.mono {α : Type} {Q₁ Q₂ : α → Prop} (h : ∀ x, Q₁ x → Q₂ x) :
     ∀ {o : Option α}, OptionOK Q₁ o → OptionOK Q₂ o
@@ -803,7 +810,7 @@ theorem VecOK.mono {α : Type} {Q₁ Q₂ : α → Prop} (h : ∀ x, Q₁ x → 
 
 theorem FlatOK.mono {P Q : PagesPred} (h : PagesPred.Le P Q) {T : Type} {x : storage.Flat T}
     (hx : FlatOK P x) : FlatOK Q x :=
-  OptionOK.mono (fun p hp => h p hp) hx
+  OptionOK.mono (fun p hp => h.1 p hp) hx
 
 theorem BaseOK.mono {P Q : PagesPred} (h : PagesPred.Le P Q) {T : Type} {x : storage.Base T}
     (hx : BaseOK P x) : BaseOK Q x :=
@@ -868,7 +875,7 @@ theorem FrozenOK.mono {P Q : PagesPred} (h : PagesPred.Le P Q) {x : snapshot.tha
   ⟨FrozenStorageOK.mono h hx.1, BaseOK.mono h hx.2.1, MapOK.mono h hx.2.2.1,
    BaseOK.mono h hx.2.2.2.1, BaseOK.mono h hx.2.2.2.2.1, MapOK.mono h hx.2.2.2.2.2.1,
    MapOK.mono h hx.2.2.2.2.2.2.1, MapOK.mono h hx.2.2.2.2.2.2.2.1,
-   ModuleViewsOK.mono h hx.2.2.2.2.2.2.2.2⟩
+   ModuleViewsOK.mono h hx.2.2.2.2.2.2.2.2.1, h.2 _ hx.2.2.2.2.2.2.2.2.2⟩
 
 theorem StoreOK.mono {P Q : PagesPred} (h : PagesPred.Le P Q) {x : nbe.Store}
     (hx : StoreOK P x) : StoreOK Q x :=
@@ -881,7 +888,7 @@ theorem BatchOK.mono {P Q : PagesPred} (h : PagesPred.Le P Q) {x : parse.Batch}
 theorem InputOK.mono {P Q : PagesPred} (h : PagesPred.Le P Q) {x : parse.Input}
     (hx : InputOK P x) : InputOK Q x :=
   ⟨TermsOK.mono h hx.1, EnvironmentOK.mono h hx.2.1,
-   VecOK.mono (fun _ => StoreOK.mono h) hx.2.2.1, ModuleViewsOK.mono h hx.2.2.2⟩
+   VecOK.mono (fun _ => StoreOK.mono h) hx.2.2.1, ModuleViewsOK.mono h hx.2.2.2.1, h.2 _ hx.2.2.2.2⟩
 
 theorem RecheckStateOK.mono {P Q : PagesPred} (h : PagesPred.Le P Q) {x : parse.RecheckState}
     (hx : RecheckStateOK P x) : RecheckStateOK Q x :=

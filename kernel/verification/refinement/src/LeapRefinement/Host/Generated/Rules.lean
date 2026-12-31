@@ -9,6 +9,15 @@ noncomputable section
 open Aeneas Aeneas.Std Result Kernel Leap.Host.Generated Leap.Host.Occurrence
 namespace Leap.Host.Generated.Rule
 
+def verifierAcquire : BodyImplementation Leap.Host.Generated.sourceCall (vlean.verifier.transport.acquire) :=
+  BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.verifierAcquire ()
+
+def verifierExchange : ∀ a0 a1, BodyImplementation Leap.Host.Generated.sourceCall (vlean.verifier.transport.exchange a0 a1) :=
+  fun a0 a1 => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.verifierExchange (a0, a1)
+
+def verifierFinish : ∀ a0 a1, BodyImplementation Leap.Host.Generated.sourceCall (vlean.verifier.transport.finish a0 a1) :=
+  fun a0 a1 => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.verifierFinish (a0, a1)
+
 def catchWorker_parse_worker_entry_0 : ∀ s o f, BodyImplementation Leap.Host.Generated.sourceCall (parse.catch_worker (parse.worker_run.Insts.CoreOpsFunctionFnOncePairWorkerStateMut1ProgressTupleResultTuplePairUsizeErrorDiagnosticStoreVecPairUsizeUsize parse.Cursor.Insts.Leap_kernelParseRanges) s o f) :=
   fun s o f => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.catchWorker_parse_worker_entry_0 (s, o, f)
 

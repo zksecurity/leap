@@ -78,6 +78,8 @@ def ShapeKind (ev : env.Environment) (d : env.Decl) : builtins.Shape → Prop
       all.val = [d.name] ∧ builtins.ctors_match ev (alloc.vec.Vec.deref ctors) expected = Result.ok true
   | .Constructor _ _ _ => ∃ induct params fields, d.kind = .Constructor induct params fields
   | .Axiom => True
+  | .VLeanAccepted => d.kind = .Opaque
+  | .VLeanSound => d.kind = .Axiom
 
 /-- `builtins::validate` (`builtins.rs:88-120`): an accepted declaration with a reserved shape has the
 shape's kind; an inductive is its own single-member family with the reserved constructor names. -/
@@ -110,6 +112,14 @@ theorem validate_shape_kind {t t' : term.Terms} {ev : env.Environment} {ctx : sy
   obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
   cases sh with
   | Axiom => trivial
+  | VLeanAccepted | VLeanSound =>
+    simp only at hs1
+    split at hs1
+    · rename_i kind; exact kind
+    · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+      cases Result.ok_injective hs1
+      simp only at h
+      cases (Prod.mk.inj (Result.ok_injective h)).1
   | Constructor parent np nf =>
     simp only at hs1
     split at hs1

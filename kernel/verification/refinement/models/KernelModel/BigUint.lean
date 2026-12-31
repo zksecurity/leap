@@ -222,6 +222,12 @@ def num_bigint.biguint.BigUint.Insts.CoreOpsArithMulBigUintBigUint.mul (a b : nu
     num_bigint.biguint.BigUint :=
   .ok ⟨a.val * b.val⟩
 
+@[rust_fun
+  "num_bigint::biguint::multiplication::{core::ops::arith::Mul<num_bigint::biguint::BigUint, &'0 num_bigint::biguint::BigUint, num_bigint::biguint::BigUint>}::mul"]
+def num_bigint.biguint.BigUint.Insts.CoreOpsArithMulShared0BigUintBigUint.mul :
+    num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint :=
+  num_bigint.biguint.BigUint.Insts.CoreOpsArithMulBigUintBigUint.mul
+
 @[simp] theorem num_bigint.biguint.BigUint.Insts.CoreOpsArithMulBigUintBigUint.mul_spec (a b : num_bigint.biguint.BigUint) :
     num_bigint.biguint.BigUint.Insts.CoreOpsArithMulBigUintBigUint.mul a b =
       (.ok ⟨a.val * b.val⟩) := rfl

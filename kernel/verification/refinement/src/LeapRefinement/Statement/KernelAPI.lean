@@ -75,7 +75,7 @@ inductive ViewCallOp where
 /-- The public calls of one kernel session. -/
 inductive Call where
   -- Tier 1: creation, builders, declaration submission, flush
-  | newInput (threads : NonZeroUsize)
+  | newInput (threads : NonZeroUsize) (vleanEnabled : Bool)
   | mkStrName (iid : InputId) («prefix» : U32) (s : String)
   | mkNumName (iid : InputId) («prefix» : U32) (k : BigUint)
   | level (iid : InputId) (u : Kernel.level_ast.Univ)
@@ -99,7 +99,7 @@ inductive Call where
 
 /-- Dependent ABI return type of every normally returning call. -/
 abbrev CallReturn : Call → Type
-  | .newInput _          => InputId
+  | .newInput ..          => InputId
   | .mkStrName _ _ _       => U32
   | .mkNumName _ _ _       => U32
   | .level _ _           => U32
@@ -130,7 +130,7 @@ abbrev Transcript := List Event
 
 /-- The input targeted by a call (`none` for `newInput`, whose created `InputId` is its return). -/
 def Call.targetInput : Call → Option InputId
-  | .newInput _ => none
+  | .newInput .. => none
   | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _ | .appendNode iid _
   | .declare iid _ | .flush iid
   | .checkpoint iid | .commitCheckpoint iid _ | .rollbackCheckpoint iid _
@@ -141,7 +141,7 @@ def Call.targetInput : Call → Option InputId
 /-- The kernel state identifier associated with an event (the created handle for `newInput`, otherwise the call's target handle). -/
 def Event.input (ev : Event) : InputId :=
   match ev.call, ev.ret with
-  | .newInput _, iid => iid
+  | .newInput .., iid => iid
   | c, _ => (Call.targetInput c).getD 0
 
 end Leap.Statement

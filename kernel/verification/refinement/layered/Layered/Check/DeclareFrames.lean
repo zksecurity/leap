@@ -46,14 +46,15 @@ theorem input_install_safe_calls
     (h : parse.Input.install inp d value thm fp = Result.ok (.Ok (), inp')) :
     TermClosed inp.t d.ty ∧ (∀ v, value = some v → TermClosed inp.t v) ∧
     ∃ (self2 : parse.Input) (ctx3 : synthetic.Context) (t1 : term.Terms) (self3 : parse.Input)
-      (idOpt : Option (alloc.sync.Arc env.Identity)) (lim : limits.Limits) (vJobs : alloc.vec.Vec parse.Job),
+      (idOpt : Option (alloc.sync.Arc env.Identity)) (lim : limits.Limits)
+      (cert : Option vlean.cert.CertifiedJob) (vJobs : alloc.vec.Vec parse.Job),
       let d1 : env.Decl := { d with kind := d.kind, identity := idOpt }
       InputInstallCoreEq self2 inp ∧
       parse.views.Input.context self2 = Result.ok ctx3 ∧
       parse.validate_signature self2.t self2.env ctx3 d1 = Result.ok (.Ok (), t1) ∧
       parse.Input.insert_decl_arc { self2 with t := t1 } d1 = Result.ok (.Ok (), self3) ∧
       limits.Limits.declaring = Result.ok lim ∧
-      alloc.vec.Vec.push self3.jobs ⟨d1, value, thm, lim, ctx3⟩ = Result.ok vJobs ∧
+      alloc.vec.Vec.push self3.jobs ⟨d1, value, thm, lim, ctx3, cert⟩ = Result.ok vJobs ∧
       inp' = { self3 with count := inp'.count, jobs := vJobs } := by
   unfold parse.Input.install at h
   obtain ⟨r0, _, h⟩ := bind_eq_ok h
@@ -198,15 +199,25 @@ theorem input_install_safe_calls
                 | Err _ => cases (Prod.mk.inj (Result.ok_injective hAfter1)).1
                 | Ok u2 =>
                   cases u2
+                  obtain ⟨lim, hlim, hAfter1⟩ := bind_eq_ok hAfter1
+                  obtain ⟨selected, capture, hAfter1⟩ := bind_eq_ok hAfter1
+                  have shape : (∃ cert, selected = Sum.inl (t1, value2, cert)) ∨
+                      ∃ e state, selected = Sum.inr (.Err e, state) := by
+                    unwind capture
+                    all_goals first
+                      | (cases Result.ok_injective capture; exact .inl ⟨_, rfl⟩)
+                      | (cases Result.ok_injective capture; exact .inr ⟨_, _, rfl⟩)
+                  rcases shape with ⟨cert, rfl⟩ | ⟨_, _, rfl⟩
+                  swap
+                  · cases (Prod.mk.inj (Result.ok_injective hAfter1)).1
                   obtain ⟨⟨r3, self3⟩, hins, hAfter1⟩ := bind_eq_ok hAfter1
                   cases r3 with
                   | Err _ => cases (Prod.mk.inj (Result.ok_injective hAfter1)).1
                   | Ok u3 =>
                     cases u3
-                    obtain ⟨lim, hlim, hAfter1⟩ := bind_eq_ok hAfter1
                     obtain ⟨vJobs, hvJobs, hAfter1⟩ := bind_eq_ok hAfter1
                     obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective hAfter1)
-                    exact ⟨hTyClosed, hValClosed, self2, ctx3, t1, self3, idOpt, lim, vJobs,
+                    exact ⟨hTyClosed, hValClosed, self2, ctx3, t1, self3, idOpt, lim, cert, vJobs,
                       hCore20, hctx3, hvalidate, hins, hlim, hvJobs, rfl⟩
 
 /-- The dependency tables of two inputs agree. -/
@@ -231,24 +242,25 @@ private def BlockExtraFields (a b : parse.Input) : Prop :=
   a.count = b.count ∧ a.threads = b.threads ∧ a.checkers = b.checkers ∧
   a.recording_deps = b.recording_deps ∧ a.import_hints = b.import_hints ∧
   a.stream_memo = b.stream_memo ∧ a.large_checking_release = b.large_checking_release ∧
-  a.fingerprints = b.fingerprints ∧ a.root = b.root ∧ a.root_view = b.root_view
+  a.fingerprints = b.fingerprints ∧ a.root = b.root ∧ a.root_view = b.root_view ∧
+  a.vlean_enabled = b.vlean_enabled
 
 private theorem BlockExtraFields.refl (a : parse.Input) : BlockExtraFields a a :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 private theorem BlockExtraFields.trans {a b c : parse.Input}
     (h1 : BlockExtraFields a b) (h2 : BlockExtraFields b c) : BlockExtraFields a c := by
-  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10⟩ := h1
-  obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9, b10⟩ := h2
+  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h1
+  obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11⟩ := h2
   exact ⟨a1.trans b1, a2.trans b2, a3.trans b3, a4.trans b4, a5.trans b5, a6.trans b6, a7.trans b7,
-    a8.trans b8, a9.trans b9, a10.trans b10⟩
+    a8.trans b8, a9.trans b9, a10.trans b10, a11.trans b11⟩
 
 private theorem blockInputFrame_of_outer_extra {a b : parse.Input}
     (ho : InputOuterEq a b) (he : BlockExtraFields a b) : BlockInputFrame b a := by
   cases a; cases b
   simp only [InputOuterEq, BlockExtraFields, BlockInputFrame] at ho he ⊢
   rcases ho with ⟨rfl, rfl, rfl, rfl, _, rfl, rfl, rfl, rfl, rfl⟩
-  rcases he with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  rcases he with ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   rfl
 
 /-- `GenFrame` extended with `BlockExtraFields` (giving `BlockInputFrame`) and unchanged `context`

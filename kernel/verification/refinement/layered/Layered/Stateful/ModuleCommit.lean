@@ -408,7 +408,7 @@ private theorem flush_body_root_view_local {s s' : parse.Input}
         rw [← hOut]
       | false =>
         rw [dite_eq_right Bool.false_ne_true] at hcheck
-        erw [Leap.Host.Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0.eq_body] at hcheck
+        erw [Leap.Host.Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at hcheck
         obtain ⟨⟨_, g1⟩, hbody, hret⟩ := BodyRun.bind_lift hcheck
         simp only [core.mem.replace] at hret
         obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hret)
@@ -498,7 +498,7 @@ private theorem flushInput_congr_blocks {s : parse.Input} {blks : alloc.vec.Vec 
       constant := h.caches.constant }
     jobs := ⟨fun job hj =>
         have h0 := h.jobs.jobs job hj
-        ⟨h0.row, h0.safe, h0.params, h0.dead, h0.known, h0.env, h0.closed⟩,
+        ⟨h0.row, h0.safe, h0.params, h0.dead, h0.known, h0.env, h0.closed, h0.uncertified⟩,
       h.jobs.gens, h.jobs.gensCached,
       ⟨h.jobs.model.lenEq, fun j hj => by
         obtain ⟨e, he, hchk, ⟨r, her, hgr, hdnR⟩, hbody, hment, hres, hspE⟩ := h.jobs.model.entries j hj
@@ -5643,7 +5643,7 @@ theorem flush_when_empty_twin {s s' : parse.Input}
   obtain ⟨rfl, rfl⟩ := hcqEq
   obtain ⟨res, _, hat, hrun5⟩ := body_bind_ok hrun4
   have hresOk : res = .Ok () := by
-    rw [Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at hat
+    rw [Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L044_0.eq_body] at hat
     dsimp only at hat
     obtain ⟨⟨r2, b2⟩, _, hclWrap, hrestHat⟩ := body_bind_ok hat
     obtain ⟨r3, _, hcl, hclFin⟩ := body_bind_ok hclWrap
@@ -7489,9 +7489,9 @@ private theorem encode_of_prepublish
     (hrep : RepMPrePublish s k M g ctr)
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (hrun :
-      (Twin.Body.Kernel.parse.artifact.encode.i3339980759.LeapRefinement.Host.Twin.Bodies.L047_0
+      (Twin.Body.Kernel.parse.artifact.encode.i3339980759.LeapRefinement.Host.Twin.Bodies.L048_0
         s rawMod rawProv imports blocks ()).eval
-      (Twin.Body.Kernel.parse.artifact.encode.i3339980759.LeapRefinement.Host.Twin.Bodies.L047_0
+      (Twin.Body.Kernel.parse.artifact.encode.i3339980759.LeapRefinement.Host.Twin.Bodies.L048_0
         s rawMod rawProv imports blocks ()).entry q = .ok (rEnc, [])) :
     parse.artifact.encode
       parse.artifact.io.Blake3.Insts.Leap_kernelParseArtifactSectionHasher
@@ -7586,7 +7586,7 @@ theorem commit_encodes
     cases uPub
     have hsRootFalse : s.root = false := ensure_publishes_root hPub
     -- Step 1: Peel `commit_hashed_artifact.i39615072.L046_0.eq_body`
-    rw [Twin.Body.Kernel.parse.artifact.Input.commit_hashed_artifact.i39615072.LeapRefinement.Host.Twin.Bodies.L047_0.eq_body] at hrun
+    rw [Twin.Body.Kernel.parse.artifact.Input.commit_hashed_artifact.i39615072.LeapRefinement.Host.Twin.Bodies.L048_0.eq_body] at hrun
     obtain ⟨rOwn, hOwn, hrun⟩ := BodyRun.lift_bind hrun
     cases rOwn with
     | Err errOwn =>

@@ -1,3 +1,4 @@
+import LeapRefinement.Transfer.Twin.Certificate
 import LeapRefinement.Transfer.Twin.EnvInstallM4
 import LeapRefinement.Transfer.Twin.InductiveRecursorNames
 import LeapRefinement.Transfer.Twin.ParseViewsLoops
@@ -21,6 +22,7 @@ theorem parse.Input.insert_decl_arc_src {s out : parse.Input} {row : alloc.sync.
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     {own : Option InputId} {q rest : Cursor pureSignature}
     (names : ArenaWF s.env.names)
+    (keyBase : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord s.env.name_keys.base)
     (nameMap : ∀ fm, s.env.name_map.deref.flat = some fm →
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (declMap : ∀ fm, s.env.decls.deref.flat = some fm →
@@ -33,6 +35,16 @@ theorem parse.Input.insert_decl_arc_src {s out : parse.Input} {row : alloc.sync.
     s.insert_decl_arc row = .ok (r, out) := by
   rw [Twin.Body.Kernel.parse.Input.insert_decl_arc.eq_body] at run
   rw [parse.Input.insert_decl_arc.eq_def]
+  obtain ⟨step, _, guardRun, run⟩ := body_bind_ok run
+  have gate := insertion_gate (s := s) (row := row) keyBase legal guardRun
+  dsimp only at gate
+  rw [gate, bind_ok]
+  obtain ⟨_, pre⟩ := body_prefix _ _ guardRun
+  replace legal := allReplies_suffix (pre ▸ legal)
+  cases step
+  case inr => exact (body_lift_ok run).1
+  rename_i u
+  cases u
   obtain ⟨_, getRow, run⟩ := body_bind_lift_ok run
   rw [getRow, bind_ok]
   obtain ⟨⟨verdict, ev⟩, _, insert, run⟩ := body_bind_ok run
@@ -75,6 +87,7 @@ theorem parse.Input.insert_decl_src {s out : parse.Input} {row : env.Decl}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     {own : Option InputId} {q rest : Cursor pureSignature}
     (names : ArenaWF s.env.names)
+    (keyBase : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord s.env.name_keys.base)
     (nameMap : ∀ fm, s.env.name_map.deref.flat = some fm →
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (declMap : ∀ fm, s.env.decls.deref.flat = some fm →
@@ -89,10 +102,11 @@ theorem parse.Input.insert_decl_src {s out : parse.Input} {row : env.Decl}
   rw [parse.Input.insert_decl.eq_def]
   obtain ⟨_, rowEq, run⟩ := body_bind_lift_ok run
   rw [rowEq, bind_ok]
-  exact parse.Input.insert_decl_arc_src names nameMap declMap closures legal run
+  exact parse.Input.insert_decl_arc_src names keyBase nameMap declMap closures legal run
 
 private structure InsertReads (s : parse.Input) : Prop where
   names : ArenaWF s.env.names
+  keyBase : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord s.env.name_keys.base
   nameMap : ∀ fm, s.env.name_map.deref.flat = some fm →
     FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries
   declMap : ∀ fm, s.env.decls.deref.flat = some fm →
@@ -105,11 +119,11 @@ private theorem InsertReads.after_insert {s out : parse.Input} {row : env.Decl}
   have envEq := insert_decl_env source
   have arcEq : s.env.insert_arc (alloc.sync.Arc.new row) = Result.ok (.Ok (), out.env) := by
     simpa only [env.Environment.insert, lift, bind_ok] using envEq
-  obtain ⟨namesEq, mapEq, _, _⟩ := env_insert_arc_name_tables arcEq
+  obtain ⟨namesEq, mapEq, keysEq, _⟩ := env_insert_arc_name_tables arcEq
   have declsEq := env_insert_decls_flat_ok envEq
   obtain ⟨frame, _⟩ := insert_decl_frame source
   have viewsEq : out.views = s.views := congrArg (·.views) frame
-  exact ⟨namesEq.symm ▸ wf.names, mapEq.symm ▸ wf.nameMap, declsEq.symm ▸ wf.declMap,
+  exact ⟨namesEq.symm ▸ wf.names, keysEq.symm ▸ wf.keyBase, mapEq.symm ▸ wf.nameMap, declsEq.symm ▸ wf.declMap,
     viewsEq.symm ▸ wf.closures⟩
 
 private abbrev FamilyIter :=
@@ -123,6 +137,7 @@ theorem inductive.declare_checked_inductives_loop_src
     {own : Option InputId} {q rest : Cursor pureSignature}
     {out : Sum parse.Input (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input)}
     (names : ArenaWF s.env.names)
+    (keyBase : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord s.env.name_keys.base)
     (nameMap : ∀ fm, s.env.name_map.deref.flat = some fm →
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (declMap : ∀ fm, s.env.decls.deref.flat = some fm →
@@ -144,7 +159,7 @@ theorem inductive.declare_checked_inductives_loop_src
     InsertReads input → AllReplies (LegalReply pureClosures own) cursor →
       inductive.declare_checked_inductives_loop inds ctors familyNames iter input recursive result = Result.ok out
   refine Body.mutual_spec (spec := spec) _ ?_ () (inds, ctors, familyNames, iter, s, recursive, result)
-    q out rest run ⟨names, nameMap, declMap, closures⟩ legal
+    q out rest run ⟨names, keyBase, nameMap, declMap, closures⟩ legal
   intro _ ⟨inds, ctors, familyNames, iter, s, recursive, result⟩ calls ih cursor out tail run wf legal
   dsimp only at wf run ⊢
   rw [inductive.declare_checked_inductives_loop.eq_def]
@@ -187,7 +202,7 @@ theorem inductive.declare_checked_inductives_loop_src
       obtain ⟨_, namesVec, check⟩ := bind_lift_ok check
       rw [namesVec, bind_ok]
       obtain ⟨⟨verdict, next⟩, _, insert, check⟩ := bind_body_ok check
-      have source := parse.Input.insert_decl_src wf.names wf.nameMap wf.declMap wf.closures legal insert
+      have source := parse.Input.insert_decl_src wf.names wf.keyBase wf.nameMap wf.declMap wf.closures legal insert
       rw [source, bind_ok]
       simp only [Aeneas.Std.uncurry_apply_pair]
       obtain ⟨stepEq, rfl⟩ := MBody.evalWith_lift_ok check
@@ -215,6 +230,7 @@ theorem inductive.declare_checked_inductives_src
     {own : Option InputId} {q rest : Cursor pureSignature}
     (levels : ArenaWF s.t.u.levels)
     (names : ArenaWF s.env.names)
+    (keyBase : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord s.env.name_keys.base)
     (nameMap : ∀ fm, s.env.name_map.deref.flat = some fm →
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (declMap : ∀ fm, s.env.decls.deref.flat = some fm →
@@ -246,7 +262,7 @@ theorem inductive.declare_checked_inductives_src
       obtain ⟨_, pureStep, run⟩ := body_bind_lift_ok run
       rw [pureStep, bind_ok]
     obtain ⟨_, _, loop, run⟩ := body_bind_ok run
-    rw [inductive.declare_checked_inductives_loop_src names nameMap declMap closures
+    rw [inductive.declare_checked_inductives_loop_src names keyBase nameMap declMap closures
       (allReplies_suffix (pre ▸ legal)) loop, bind_ok]
     exact (body_lift_ok run).1
 
@@ -258,6 +274,7 @@ theorem inductive.declare_inductives_loop_src
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     {own : Option InputId} {q rest : Cursor pureSignature}
     (names : ArenaWF s.env.names)
+    (keyBase : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord s.env.name_keys.base)
     (nameMap : ∀ fm, s.env.name_map.deref.flat = some fm →
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (declMap : ∀ fm, s.env.decls.deref.flat = some fm →
@@ -275,7 +292,7 @@ theorem inductive.declare_inductives_loop_src
     InsertReads input → AllReplies (LegalReply pureClosures own) cursor →
       inductive.declare_inductives_loop inds iter input recursive result familyNames = Result.ok out
   refine Body.mutual_spec (spec := spec) _ ?_ () (inds, iter, s, recursive, result, familyNames)
-    q (r, out) rest run ⟨names, nameMap, declMap, closures⟩ legal
+    q (r, out) rest run ⟨names, keyBase, nameMap, declMap, closures⟩ legal
   intro _ ⟨inds, iter, s, recursive, result, familyNames⟩ calls ih cursor out tail run wf legal
   dsimp only at wf run ⊢
   rw [inductive.declare_inductives_loop.eq_def]
@@ -302,7 +319,7 @@ theorem inductive.declare_inductives_loop_src
     obtain ⟨_, allEq, run⟩ := bind_lift_ok run
     rw [allEq, bind_ok]
     obtain ⟨⟨verdict, next⟩, _, insert, run⟩ := bind_body_ok run
-    have source := parse.Input.insert_decl_src wf.names wf.nameMap wf.declMap wf.closures legal insert
+    have source := parse.Input.insert_decl_src wf.names wf.keyBase wf.nameMap wf.declMap wf.closures legal insert
     rw [source, bind_ok]
     simp only [Aeneas.Std.uncurry_apply_pair]
     cases verdict with
@@ -319,6 +336,7 @@ theorem inductive.declare_inductives_src
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     {own : Option InputId} {q rest : Cursor pureSignature}
     (names : ArenaWF s.env.names)
+    (keyBase : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord s.env.name_keys.base)
     (nameMap : ∀ fm, s.env.name_map.deref.flat = some fm →
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (declMap : ∀ fm, s.env.decls.deref.flat = some fm →
@@ -342,7 +360,7 @@ theorem inductive.declare_inductives_src
   rw [bind_ok]
   obtain ⟨_, zipEq, run⟩ := body_bind_lift_ok run
   rw [zipEq, bind_ok]
-  exact inductive.declare_inductives_loop_src names nameMap declMap closures legal run
+  exact inductive.declare_inductives_loop_src names keyBase nameMap declMap closures legal run
 
 /-- Replay each declaration insertion and stop on the first refusal. -/
 theorem inductive.declare_constructors_loop_src
@@ -351,6 +369,7 @@ theorem inductive.declare_constructors_loop_src
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     {own : Option InputId} {q rest : Cursor pureSignature}
     (names : ArenaWF s.env.names)
+    (keyBase : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord s.env.name_keys.base)
     (nameMap : ∀ fm, s.env.name_map.deref.flat = some fm →
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (declMap : ∀ fm, s.env.decls.deref.flat = some fm →
@@ -368,7 +387,7 @@ theorem inductive.declare_constructors_loop_src
     InsertReads input → AllReplies (LegalReply pureClosures own) cursor →
       inductive.declare_constructors_loop iter input np = Result.ok out
   refine Body.mutual_spec (spec := spec) _ ?_ () (iter, s, np)
-    q (r, out) rest run ⟨names, nameMap, declMap, closures⟩ legal
+    q (r, out) rest run ⟨names, keyBase, nameMap, declMap, closures⟩ legal
   intro _ ⟨iter, s, np⟩ calls ih cursor out tail run wf legal
   dsimp only at wf run ⊢
   rw [inductive.declare_constructors_loop.eq_def]
@@ -382,7 +401,7 @@ theorem inductive.declare_constructors_loop_src
     obtain ⟨_, rowEq, run⟩ := bind_lift_ok run
     rw [rowEq, bind_ok]
     obtain ⟨⟨verdict, next⟩, _, insert, run⟩ := bind_body_ok run
-    have source := parse.Input.insert_decl_src wf.names wf.nameMap wf.declMap wf.closures legal insert
+    have source := parse.Input.insert_decl_src wf.names wf.keyBase wf.nameMap wf.declMap wf.closures legal insert
     rw [source, bind_ok]
     simp only [Aeneas.Std.uncurry_apply_pair]
     cases verdict with
@@ -399,6 +418,7 @@ theorem inductive.declare_constructors_src
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     {own : Option InputId} {q rest : Cursor pureSignature}
     (names : ArenaWF s.env.names)
+    (keyBase : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord s.env.name_keys.base)
     (nameMap : ∀ fm, s.env.name_map.deref.flat = some fm →
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (declMap : ∀ fm, s.env.decls.deref.flat = some fm →
@@ -413,7 +433,7 @@ theorem inductive.declare_constructors_src
   rw [inductive.declare_constructors.eq_def]
   obtain ⟨_, stepEq, run⟩ := body_bind_lift_ok run
   rw [stepEq, bind_ok]
-  exact inductive.declare_constructors_loop_src names nameMap declMap closures legal run
+  exact inductive.declare_constructors_loop_src names keyBase nameMap declMap closures legal run
 
 /-- Replay each recursor declaration insertion and stop on the first refusal. -/
 theorem inductive.declare_loop_src
@@ -421,6 +441,7 @@ theorem inductive.declare_loop_src
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     {own : Option InputId} {q rest : Cursor pureSignature}
     (names : ArenaWF s.env.names)
+    (keyBase : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord s.env.name_keys.base)
     (nameMap : ∀ fm, s.env.name_map.deref.flat = some fm →
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (declMap : ∀ fm, s.env.decls.deref.flat = some fm →
@@ -438,7 +459,7 @@ theorem inductive.declare_loop_src
     InsertReads input → AllReplies (LegalReply pureClosures own) cursor →
       inductive.declare_loop iter input = Result.ok out
   refine Body.mutual_spec (spec := spec) _ ?_ () (iter, s)
-    q (r, out) rest run ⟨names, nameMap, declMap, closures⟩ legal
+    q (r, out) rest run ⟨names, keyBase, nameMap, declMap, closures⟩ legal
   intro _ ⟨iter, s⟩ calls ih cursor out tail run wf legal
   dsimp only at wf run ⊢
   rw [inductive.declare_loop.eq_def]
@@ -452,7 +473,7 @@ theorem inductive.declare_loop_src
     obtain ⟨_, rowEq, run⟩ := bind_lift_ok run
     rw [rowEq, bind_ok]
     obtain ⟨⟨verdict, next⟩, _, insert, run⟩ := bind_body_ok run
-    have source := parse.Input.insert_decl_src wf.names wf.nameMap wf.declMap wf.closures legal insert
+    have source := parse.Input.insert_decl_src wf.names wf.keyBase wf.nameMap wf.declMap wf.closures legal insert
     rw [source, bind_ok]
     simp only [Aeneas.Std.uncurry_apply_pair]
     cases verdict with
@@ -469,6 +490,7 @@ theorem inductive.declare_src
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     {own : Option InputId} {q rest : Cursor pureSignature}
     (names : ArenaWF s.env.names)
+    (keyBase : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord s.env.name_keys.base)
     (nameMap : ∀ fm, s.env.name_map.deref.flat = some fm →
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (declMap : ∀ fm, s.env.decls.deref.flat = some fm →
@@ -483,7 +505,7 @@ theorem inductive.declare_src
   rw [inductive.declare.eq_def]
   obtain ⟨_, stepEq, run⟩ := body_bind_lift_ok run
   rw [stepEq, bind_ok]
-  exact inductive.declare_loop_src names nameMap declMap closures legal run
+  exact inductive.declare_loop_src names keyBase nameMap declMap closures legal run
 
 /-- A legal twin run of `inductive::fresh_universe` gives the source result, preserves the
 environment's name backing, and transports `ArenaWF` on `names`. -/

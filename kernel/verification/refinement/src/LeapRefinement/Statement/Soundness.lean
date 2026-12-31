@@ -235,7 +235,7 @@ def AdmitsAcceptingAndRejectingRuns (runs : Transcript → Prop) : Prop :=
       ⟨nD, alloc.vec.Vec.from List.nil (by simp [Usize.max]), eType⟩
     let d : Kernel.declaration.Declaration := .Definition sig eProp .Abbrev .Safe
     runs ([
-      ⟨.newInput threads, iid⟩,
+      ⟨.newInput threads false, iid⟩,
       ⟨.mkStrName iid 0#u32 "D", nD⟩,
       ⟨.level iid (.Succ 0#u32), l1⟩,
       ⟨.node iid (.«Sort» 0#u32), eProp⟩,
@@ -248,7 +248,7 @@ def AdmitsAcceptingAndRejectingRuns (runs : Transcript → Prop) : Prop :=
       ⟨nD, alloc.vec.Vec.from List.nil (by simp [Usize.max]), eProp⟩
     let d : Kernel.declaration.Declaration := .Definition sig eProp .Abbrev .Safe
     runs ([
-      ⟨.newInput threads, iid⟩,
+      ⟨.newInput threads false, iid⟩,
       ⟨.mkStrName iid 0#u32 "D", nD⟩,
       ⟨.node iid (.«Sort» 0#u32), eProp⟩,
       ⟨.declare iid d, .Ok ()⟩,

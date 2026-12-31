@@ -1,3 +1,4 @@
+import Layered.Session.CertificateP
 import Model.ProofParts
 import SessionTheory.ListLemmas
 import LeapRefinement.Transfer.Twin.EnvInstallM4
@@ -207,13 +208,13 @@ theorem deferred_install_queueP {after s' : parse.Input}
     (run : bodyAt ((Body.read (σ := pureSignature) .limitsDeclaring ()).bind fun limits =>
       Body.lift (do
         let jobs ← alloc.vec.Vec.push after.jobs
-          ({ decl := row, value, «theorem» := isThm, limits, context := ctx } : parse.Job)
+          ({ decl := row, value, «theorem» := isThm, limits, context := ctx, cert := none } : parse.Job)
         let count ← lift (Usize.wrapping_add after.count 1#usize)
         Result.ok ((.Ok () : DeclareResult), { after with jobs, count }))) q = Result.ok (result, s')) :
     result = .Ok () ∧
     ∃ limits,
       s'.jobs.val = after.jobs.val ++
-        [⟨row, value, isThm, limits, ctx⟩] ∧ s' = { after with count := s'.count, jobs := s'.jobs } := by
+        [⟨row, value, isThm, limits, ctx, none⟩] ∧ s' = { after with count := s'.count, jobs := s'.jobs } := by
   obtain ⟨_, run⟩ := of_bodyAt run
   obtain ⟨limits, _, _, run⟩ := body_bind_ok run
   have source := (body_lift_ok run).1
@@ -255,16 +256,18 @@ private structure InstallPrefix (s a : parse.Input) (k : Model.K) (g : RepGhost)
   terms : a.t = s.t
   environment : a.env = s.env
   views : a.views = s.views
+  mode : a.vlean_enabled = s.vlean_enabled
 
 private theorem InstallPrefix.extend {s a b : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     (h : InstallPrefix s a k g ctr) (step : InstallPrefix a b k g ctr) :
     InstallPrefix s b k g ctr :=
-  ⟨step.rep, step.terms.trans h.terms, step.environment.trans h.environment, step.views.trans h.views⟩
+  ⟨step.rep, step.terms.trans h.terms, step.environment.trans h.environment, step.views.trans h.views,
+    step.mode.trans h.mode⟩
 
 private theorem InstallPrefix.of_repStep {s a b : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     (h : InstallPrefix s a k g ctr) (step : RepStep a b) :
     InstallPrefix s b k g ctr :=
-  h.extend ⟨h.rep.of_repStep step, step.fields.t, step.fields.env, step.fields.views⟩
+  h.extend ⟨h.rep.of_repStep step, step.fields.t, step.fields.env, step.fields.views, step.fields.mode⟩
 
 private theorem InstallPrefix.growth {s a : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     (h : InstallPrefix s a k g ctr) : ArenasExtend s a :=
@@ -322,7 +325,7 @@ private theorem install_dependenciesP {s s' : parse.Input} {k : Model.K} {g : Re
   have literals := (plain_dependencies_literals caches.constant.1 phys.keys.tables
     phys.terms.store.terms.store phys.terms.store.cellsDecode caches.entry.1.2.2 caches.literals success).2.2
   refine ⟨?_, ⟨fun n reach => .inl (dep.2.2.2.2.2.1 n reach), literals⟩,
-    ⟨(good settledDecls).2, terms, environment, dep.2.2.1⟩⟩
+    ⟨(good settledDecls).2, terms, environment, dep.2.2.1, check_dependencies_mode caches.constant.1 call⟩⟩
   intro other otherDen
   refine ⟨fun nm mem => (good settledDecls).1 nm ((DenotesTerm.functional den otherDen).symm ▸ mem),
     fun hstr => by
@@ -347,7 +350,7 @@ private theorem install_uninterpretedP {s s' : parse.Input} {k : Model.K} {g : R
     (fun fm hf => by change s.env.decls.flat = some fm at hf; rw [decls] at hf; cases hf)
     (fun _ hc => by rw [views.current] at hc; cases hc) legal run
   have step := check_uninterpreted_expr_repStep phys.keys.tables call
-  refine ⟨⟨hrep.of_repStep step, step.fields.t, step.fields.env, step.fields.views⟩, ?_⟩
+  refine ⟨⟨hrep.of_repStep step, step.fields.t, step.fields.env, step.fields.views, step.fields.mode⟩, ?_⟩
   intro settledDecls self onlySelf
   obtain ⟨_, _, constants, literals⟩ := uninterp_ok phys.keys.tables phys.terms.store.terms.store
     hrep.2.2.2.2.2.1.literals.cached (settledDecls ▸ call)
@@ -384,7 +387,7 @@ private theorem install_arc_src {s out : parse.Input} {k : Model.K} {g : RepGhos
   have phys := hrep.2.2.1.core
   have views := hrep.2.2.2.2.1.views
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, names, _, decls⟩ := phys.unpacked
-  exact parse.Input.insert_decl_arc_src phys.keys.tables.1
+  exact parse.Input.insert_decl_arc_src phys.keys.tables.1 phys.keys.tables.2.1.base
     (fun fm hf => by change s.env.name_map.flat = some fm at hf; rw [names] at hf; cases hf)
     (fun fm hf => by change s.env.decls.flat = some fm at hf; rw [decls] at hf; cases hf)
     (fun _ hc => by rw [views.current] at hc; cases hc) legal run
@@ -442,10 +445,34 @@ private theorem InstallIdentity.of_nonopaque {row : env.Decl} {value : Option U3
   generalize row.kind = kind at h ⊢
   cases kind <;> first | rfl | exact False.elim (h rfl)
 
+private theorem install_group_kind (row : env.Decl) (kind : env.Kind × Bool)
+    (classified :
+      (match row.kind with
+        | .Axiom => Result.ok (.Axiom, false)
+        | .Definition .. => Result.ok (row.kind, true)
+        | .Opaque => Result.ok (.Opaque, false)
+        | _ => Result.ok (row.kind, false)) = Result.ok kind) :
+    kind.1 = row.kind := by
+  generalize atKind : row.kind = actual at classified ⊢
+  cases actual <;> cases Result.ok_injective classified <;> rfl
+
+private theorem install_flagged (row : env.Decl) {flagged : Bool}
+    (run : (if row.unsafe_ = true then Result.ok true else Result.ok row.partial) = Result.ok flagged) :
+    flagged = (row.unsafe_ || row.partial) := by
+  cases h : row.unsafe_ <;> simp only [h, ↓reduceIte, Bool.false_eq_true] at run <;>
+    simpa only [Bool.true_or, Bool.false_or] using (Result.ok_injective run).symm
+
+private theorem install_opaque_kind (kind : env.Kind) {flag : Bool}
+    (classified : (match kind with
+      | .Opaque => Result.ok true
+      | _ => Result.ok false) = Result.ok flag) :
+    flag = true ↔ kind = .Opaque := by
+  cases kind <;> cases Result.ok_injective classified <;> simp
+
 private theorem install_run_pass {s s' : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     {row : env.Decl} {value : Option U32} {isThm fp : Bool} {result : Verdict}
     {o : Option InputId} {q : Cursor pureSignature}
-    (hrep : Rep s k g ctr) (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
+    (ordinary : OrdinaryReceiver s) (hrep : Rep s k g ctr) (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (scopeReplay : UniverseScopeReplay o) (signatureReplay : SignatureReplay o)
     (kind : InstallKind row) (identity : row.identity = none)
     (opaqueValue : row.kind = .Opaque → ∃ v, value = some v)
@@ -529,16 +556,6 @@ private theorem install_run_pass {s s' : parse.Input} {k : Model.K} {g : RepGhos
         intro flagged flagsRun continuation
         refine runStep continuation ?_
         intro phase _ checked afterChecks
-        have groupKind (kind : env.Kind × Bool)
-            (classified :
-              (match row.kind with
-                | .Axiom => Result.ok (.Axiom, false)
-                | .Definition .. => Result.ok (row.kind, true)
-                | .Opaque => Result.ok (.Opaque, false)
-                | _ => Result.ok (row.kind, false)) = Result.ok kind) :
-            kind.1 = row.kind := by
-          generalize atKind : row.kind = actual at classified ⊢
-          cases actual <;> cases Result.ok_injective classified <;> rfl
         have beforeSuffix :
             (∃ err a, phase = .inr (.Err err, a) ∧ IndFailCore s k g ctr a) ∨
             ∃ a, phase = .inl (a, row.kind, value) ∧ InstallPrefix s a k g ctr ∧
@@ -617,7 +634,7 @@ private theorem install_run_pass {s s' : parse.Input} {k : Model.K} {g : RepGhos
                   refine .inr ⟨afterValue, ?_, ready, tyRoot,
                     (fun w h => Option.some.inj h ▸ afterTy.root valueRoot),
                     fun falseFlag => by simp [immediate] at falseFlag⟩
-                  simpa only [groupKind kind classified] using
+                  simpa only [install_group_kind row kind classified] using
                     (Result.ok_injective (body_lift_ok checked).1).symm
           · replace checked := (body_dite_neg immediate).symm.trans checked
             refine runPair checked ?_
@@ -696,12 +713,13 @@ private theorem install_run_pass {s s' : parse.Input} {k : Model.K} {g : RepGhos
                       | Ok settledDecls =>
                         cases settledDecls
                         refine .inr ⟨afterValueScope, ?_, afterValScope, tyRoot, valueRoot, fun _ => dependencies⟩
-                        simpa only [groupKind kind classified] using
+                        simpa only [install_group_kind row kind classified] using
                           (Result.ok_injective (body_lift_ok checked).1).symm
                     · replace checked := (body_dite_neg definitionScope).symm.trans checked
                       refine .inr ⟨afterValue, ?_, ready, tyRoot, valueRoot, fun _ => dependencies⟩
-                      simpa only [groupKind kind classified] using
+                      simpa only [install_group_kind row kind classified] using
                         (Result.ok_injective (body_lift_ok checked).1).symm
+        clear checkValue typeCheck screen root takenRun continuation run hrun
         rcases beforeSuffix with ⟨err, a, stop, core⟩ | ⟨a, ready, preChecks, tyRoot, valueRoot, deps⟩
         · rw [stop] at afterChecks
           obtain ⟨returned, _⟩ := body_lift_ok afterChecks
@@ -711,15 +729,11 @@ private theorem install_run_pass {s s' : parse.Input} {k : Model.K} {g : RepGhos
           replace hq := allReplies_suffix (front ▸ hq)
           rw [ready] at afterChecks
           dsimp only at afterChecks
-          have isFlagged : flagged = (row.unsafe_ || row.partial) := by
-            cases unsafeFlag : row.unsafe_ <;>
-              simp only [unsafeFlag, ↓reduceIte, Bool.false_eq_true] at flagsRun <;>
-              simpa only [Bool.true_or, Bool.false_or] using (Result.ok_injective flagsRun).symm
+          clear checked
+          have isFlagged := install_flagged row flagsRun
           refine runLift afterChecks ?_
           intro opaqueFlag classified afterChecks
-          have opaqueKind : opaqueFlag = true ↔ row.kind = .Opaque := by
-            generalize eq : row.kind = kind at classified ⊢
-            cases kind <;> cases Result.ok_injective classified <;> simp
+          have opaqueKind := install_opaque_kind row.kind classified
           refine runStep afterChecks ?_
           intro phase _ buildIdentity afterIdentity
           have identityPrepared :
@@ -748,7 +762,7 @@ private theorem install_run_pass {s s' : parse.Input} {k : Model.K} {g : RepGhos
                 have call := fingerprintReplay preChecks.rep hq computed
                 have fields := (Layered.Check.fingerprint_of_valid call).1
                 have ready := preChecks.extend (b := b) ⟨keepFingerprint call preChecks.rep,
-                  by rw [fields], by rw [fields], by rw [fields]⟩
+                  by rw [fields], by rw [fields], by rw [fields], by rw [fields]⟩
                 cases digest with
                 | Err err =>
                   cases Result.ok_injective (body_lift_ok build).1
@@ -786,6 +800,7 @@ private theorem install_run_pass {s s' : parse.Input} {k : Model.K} {g : RepGhos
             replace hq := allReplies_suffix (front ▸ hq)
             rw [ready] at afterIdentity
             dsimp only at afterIdentity
+            clear buildIdentity afterChecks
             refine runLift afterIdentity ?_
             intro captured ctxRun afterIdentity
             have ctxEq : captured = b.context := by
@@ -848,6 +863,23 @@ private theorem install_run_pass {s s' : parse.Input} {k : Model.K} {g : RepGhos
                   · intro both
                     simp [both.1, both.2, immediate] at isFlagged
               · replace finish := (body_dite_neg immediate).symm.trans finish
+                refine runStep finish ?_
+                intro limits _ limitRun finish
+                obtain ⟨_, preLimit⟩ := body_prefix _ _ limitRun
+                replace hq := allReplies_suffix (preLimit ▸ hq)
+                refine runStep finish ?_
+                intro selected _ selection finish
+                have current : OrdinaryReceiver b := ordinary.frame preValidation.mode
+                  (congrArg (·.name_keys) preValidation.environment) (congrArg (·.decls) preValidation.environment)
+                have store := preValidation.rep.2.2.1.core
+                obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, noFlat⟩ := store.unpacked
+                have selectedEq := select_uncertified (t := checkedT) (value := value) (d := row)
+                  (isThm := isThm) current store.keys.tables.2.2.2.1 store.keys.tables.2.1.base
+                  (fun fm hf => by rw [noFlat] at hf; cases hf) hq (fun _ => rfl) selection
+                obtain ⟨_, preSelection⟩ := body_prefix _ _ selection
+                replace hq := allReplies_suffix (preSelection ▸ hq)
+                rw [selectedEq] at finish
+                clear selection
                 refine runLift finish ?_
                 intro arc allocated finish
                 have arcEq : arc = alloc.sync.Arc.new installed := (Result.ok_injective allocated).symm
@@ -871,8 +903,6 @@ private theorem install_run_pass {s s' : parse.Input} {k : Model.K} {g : RepGhos
                   exact ⟨fun _ _ => IndFailCore.of_rep_extend grown represented, (fun bad => nomatch bad)⟩
                 | Ok settledDecls =>
                   cases settledDecls
-                  refine runStep finish ?_
-                  intro limits _ _ finish
                   have returned := (body_lift_ok finish).1
                   obtain ⟨_, appended, returned⟩ := bind_eq_ok returned
                   obtain ⟨_, _, returned⟩ := bind_eq_ok returned
@@ -943,7 +973,7 @@ private theorem install_input_facts {s : parse.Input} {row : env.Decl} {val : Op
 private theorem declare_constant_armP {s s' : parse.Input} {k : Model.K}
     {g : RepGhost} {ctr : Nat} {raw : declaration.Declaration}
     {o : Option InputId} {q : Cursor pureSignature} {result : DeclareResult}
-    (hrep : Rep s k g ctr) (hinv : Model.Inv k) (single : IsSingleConstant raw)
+    (ordinary : OrdinaryReceiver s) (hrep : Rep s k g ctr) (hinv : Model.Inv k) (single : IsSingleConstant raw)
     (hid : declaration.identical.Input.identical_redeclaration s raw = .ok (.Ok false))
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (hrun : bodyAt (Twin.Body.Kernel.declaration.Input.declare_inner s raw) q = .ok (result, s')) :
@@ -952,7 +982,7 @@ private theorem declare_constant_armP {s s' : parse.Input} {k : Model.K}
     ⟨err, rfl, rfl⟩ | ⟨d, row, val, isThm, fp, pre, q₁, rawDen, den, hfp, nonInd, nonQuot, cursor, run⟩
   · exact ⟨ArenasExtend.refl _, (fun bad => nomatch bad), fun _ _ => IndFailCore.of_rep hrep⟩
   obtain ⟨kind, noId, opaqueValue, noFp, typeDen, valueDen, flags⟩ := install_input_facts den hfp
-  obtain ⟨refused, settledDecls⟩ := install_run_pass hrep (allReplies_suffix (cursor ▸ hq))
+  obtain ⟨refused, settledDecls⟩ := install_run_pass ordinary hrep (allReplies_suffix (cursor ▸ hq))
     install_scope_src parse.validate_signature_constant_src kind noId opaqueValue noFp
     insert_decl_refused
     (fun rep legal run =>
@@ -994,49 +1024,49 @@ private theorem declare_constant_armP {s s' : parse.Input} {k : Model.K}
 theorem declare_axiom_armP {s s' : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     {o : Option InputId} {q : Cursor pureSignature} {result : DeclareResult}
     {signature : declaration.Signature} {unsafeFlag : Bool}
-    (hrep : Rep s k g ctr) (hinv : Model.Inv k)
+    (ordinary : OrdinaryReceiver s) (hrep : Rep s k g ctr) (hinv : Model.Inv k)
     (hid : declaration.identical.Input.identical_redeclaration s (.Axiom signature unsafeFlag) = .ok (.Ok false))
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (hrun : bodyAt (Twin.Body.Kernel.declaration.Input.declare_inner s (.Axiom signature unsafeFlag)) q =
       .ok (result, s')) :
     DeclareInnerPost s k g ctr (.Axiom signature unsafeFlag) result s' :=
-  declare_constant_armP hrep hinv trivial hid hq hrun
+  declare_constant_armP ordinary hrep hinv trivial hid hq hrun
 
 -- Replay lowering, validation, and installation.
 theorem declare_definition_armP {s s' : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     {o : Option InputId} {q : Cursor pureSignature} {result : DeclareResult}
     {signature : declaration.Signature} {value : U32} {hints : env.Hints} {safety : declaration.Safety}
-    (hrep : Rep s k g ctr) (hinv : Model.Inv k)
+    (ordinary : OrdinaryReceiver s) (hrep : Rep s k g ctr) (hinv : Model.Inv k)
     (hid : declaration.identical.Input.identical_redeclaration s (.Definition signature value hints safety) = .ok (.Ok false))
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (hrun : bodyAt (Twin.Body.Kernel.declaration.Input.declare_inner s (.Definition signature value hints safety)) q =
       .ok (result, s')) :
     DeclareInnerPost s k g ctr (.Definition signature value hints safety) result s' :=
-  declare_constant_armP hrep hinv trivial hid hq hrun
+  declare_constant_armP ordinary hrep hinv trivial hid hq hrun
 
 -- Replay lowering, validation, and installation.
 theorem declare_theorem_armP {s s' : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     {o : Option InputId} {q : Cursor pureSignature} {result : DeclareResult}
     {signature : declaration.Signature} {value : U32}
-    (hrep : Rep s k g ctr) (hinv : Model.Inv k)
+    (ordinary : OrdinaryReceiver s) (hrep : Rep s k g ctr) (hinv : Model.Inv k)
     (hid : declaration.identical.Input.identical_redeclaration s (.Theorem signature value) = .ok (.Ok false))
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (hrun : bodyAt (Twin.Body.Kernel.declaration.Input.declare_inner s (.Theorem signature value)) q =
       .ok (result, s')) :
     DeclareInnerPost s k g ctr (.Theorem signature value) result s' :=
-  declare_constant_armP hrep hinv trivial hid hq hrun
+  declare_constant_armP ordinary hrep hinv trivial hid hq hrun
 
 -- Replay lowering, validation, and installation.
 theorem declare_opaque_armP {s s' : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     {o : Option InputId} {q : Cursor pureSignature} {result : DeclareResult}
     {signature : declaration.Signature} {value : U32} {unsafeFlag : Bool}
-    (hrep : Rep s k g ctr) (hinv : Model.Inv k)
+    (ordinary : OrdinaryReceiver s) (hrep : Rep s k g ctr) (hinv : Model.Inv k)
     (hid : declaration.identical.Input.identical_redeclaration s (.Opaque signature value unsafeFlag) = .ok (.Ok false))
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (hrun : bodyAt (Twin.Body.Kernel.declaration.Input.declare_inner s (.Opaque signature value unsafeFlag)) q =
       .ok (result, s')) :
     DeclareInnerPost s k g ctr (.Opaque signature value unsafeFlag) result s' :=
-  declare_constant_armP hrep hinv trivial hid hq hrun
+  declare_constant_armP ordinary hrep hinv trivial hid hq hrun
 
 
 /-! ### The quotient arm on the generated run -/
@@ -2368,6 +2398,7 @@ private noncomputable def quotientMemberAt (q : Cursor pureSignature) (s : parse
 private theorem quotient_insert_src {s out : parse.Input} {d : env.Decl}
     {r : QuotVerdict} {owner : Option InputId} {q rest : Cursor pureSignature}
     (names : ArenaWF s.env.names)
+    (keyBase : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord s.env.name_keys.base)
     (noFlat : s.env.decls.flat = none) (nameMapFlat : s.env.name_map.flat = none)
     (idle : s.views.current = none)
     (legal : AllReplies (LegalReply pureClosures owner) q)
@@ -2378,7 +2409,7 @@ private theorem quotient_insert_src {s out : parse.Input} {d : env.Decl}
   rw [parse.Input.insert_decl.eq_def]
   obtain ⟨arc, lifted, run⟩ := body_bind_lift_ok run
   rw [lifted, bind_ok]
-  exact parse.Input.insert_decl_arc_src names
+  exact parse.Input.insert_decl_arc_src names keyBase
     (fun fm hf => by change s.env.name_map.flat = some fm at hf; rw [nameMapFlat] at hf; cases hf)
     (fun fm hf => by change s.env.decls.flat = some fm at hf; rw [noFlat] at hf; cases hf)
     (fun _ hc => by rw [idle] at hc; cases hc) legal run
@@ -2734,7 +2765,7 @@ finish_proof quotientDeclareReplay := by
   | Err err => exact (body_lift_ok run).1
   | Ok validOk =>
   have unpacked₅ := rep₅.2.2.1.core.unpacked
-  exact quotient_insert_src rep₅.2.2.1.core.keys.tables.1
+  exact quotient_insert_src rep₅.2.2.1.core.keys.tables.1 rep₅.2.2.1.core.keys.tables.2.1.base
     unpacked₅.2.2.2.2.2.2.2.2.2.2.2.2.2 unpacked₅.2.2.2.2.2.2.2.2.2.2.2.1 rep₅.2.2.2.2.1.views.current
     legal₁₂ run
 

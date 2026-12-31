@@ -1637,6 +1637,7 @@ structure RepFrozen (fr : snapshot.thaw.Frozen) (k : Model.FrozenK) (s₀ : pars
   inv : Model.KM.Inv k
   producerRep : ∃ g ctr, RepM s₀ k g ctr
   countEq : fr.count = s₀.count
+  modeEq : fr.vlean_enabled = s₀.vlean_enabled
   packedNodes : BaseMatchesArena scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord
     fr.storage.packed s₀.t.scope.packed
   extra : BaseMatchesArena ArrayU322.Insts.Leap_kernelStoragePageRecord
@@ -2017,7 +2018,7 @@ theorem lawfulEq_universe : LawfulEq level_ast.Univ.Insts.CoreCmpEq := by
 
 /-- `Input::new` starts with the default fingerprints. -/
 theorem inputDefaultFingerprints {threads : NonZeroUsize} {init : parse.Input}
-    (made : parse.Input.new threads = .ok init) :
+    {enabled : Bool} (made : parse.Input.new threads enabled = .ok init) :
     declaration.identical.Fingerprints.Insts.CoreDefaultDefault.default = .ok init.fingerprints := by
   unfold parse.Input.new at made
   iterate 17 obtain ⟨_, _, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
@@ -2027,7 +2028,7 @@ theorem inputDefaultFingerprints {threads : NonZeroUsize} {init : parse.Input}
   exact hf
 
 theorem inputDefaultViews {threads : NonZeroUsize} {init : parse.Input}
-    (made : parse.Input.new threads = .ok init) :
+    {enabled : Bool} (made : parse.Input.new threads enabled = .ok init) :
     parse.views.ModuleViews.Insts.CoreDefaultDefault.default = .ok init.views := by
   unfold parse.Input.new at made
   iterate 17 obtain ⟨_, _, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
@@ -2039,7 +2040,7 @@ theorem inputDefaultViews {threads : NonZeroUsize} {init : parse.Input}
 /-! ### 2. `RepPacked` at a fresh input -/
 
 theorem inputCliqueAndDeps {threads : NonZeroUsize} {init : parse.Input}
-    (hnew : parse.Input.new threads = .ok init) : init.clique = none ∧ DepClosed init := by
+    {enabled : Bool} (hnew : parse.Input.new threads enabled = .ok init) : init.clique = none ∧ DepClosed init := by
   unfold parse.Input.new at hnew
   iterate 11 obtain ⟨_, _, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
   obtain ⟨nm, hnm, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
@@ -2054,7 +2055,7 @@ theorem inputCliqueAndDeps {threads : NonZeroUsize} {init : parse.Input}
     fun u hm => by simp [MarkedB, memoFlag, alloc.vec.Vec.new] at hm, fun _ _ => rfl⟩
 
 theorem inputNewEntryPhys {threads : NonZeroUsize} {inp₀ : parse.Input}
-    (hnew : parse.Input.new threads = .ok inp₀) : EntryPhys inp₀ := by
+    {enabled : Bool} (hnew : parse.Input.new threads enabled = .ok inp₀) : EntryPhys inp₀ := by
   obtain ⟨ht, he, notFailed, noTx, noUndo, viewsIdle, hnIdx, hlIdx, heIdx, cached, packageHolder,
     baseHolder, noStores, noJobs, literals, fingerprints, notRecording⟩ := input_new_rep hnew
   obtain ⟨hnt, -⟩ := env_new_tables he
@@ -2080,7 +2081,7 @@ theorem inputNewEntryPhys {threads : NonZeroUsize} {inp₀ : parse.Input}
   exact ⟨⟨⟨namesOK, levelsOK, exprsOK⟩, notRecording, hdeps⟩, hclique⟩
 
 theorem inputNewMemoTailClear {threads : NonZeroUsize} {init : parse.Input}
-    (hnew : parse.Input.new threads = .ok init) : MemoTailClear init.dependencies := by
+    {enabled : Bool} (hnew : parse.Input.new threads enabled = .ok init) : MemoTailClear init.dependencies := by
   have closed := (inputNewEntryPhys hnew).1.2.2
   unfold DepClosed at closed
   split at closed
@@ -2088,7 +2089,7 @@ theorem inputNewMemoTailClear {threads : NonZeroUsize} {init : parse.Input}
   · exact closed.tail
 
 theorem repPacked_new (isRoot : Bool) {threads : NonZeroUsize} {init : parse.Input}
-    (hnew : parse.Input.new threads = .ok init) :
+    {enabled : Bool} (hnew : parse.Input.new threads enabled = .ok init) :
     RepPacked { init with root := isRoot } (fun _ => none) := by
   obtain ⟨ht, he, notFailed, noTx, noUndo, viewsIdle, hnIdx, hlIdx, heIdx, cached, packageHolder,
     baseHolder, noStores, noJobs, literals, fingerprints, notRecording⟩ := input_new_rep hnew
@@ -2252,7 +2253,7 @@ theorem mvDefault {mv : parse.views.ModuleViews}
 /-! ### 4. `RepViews` at the root input -/
 
 theorem repViews_new (isRoot : Bool) {threads : NonZeroUsize} {init : parse.Input}
-    (hnew : parse.Input.new threads = .ok init) :
+    {enabled : Bool} (hnew : parse.Input.new threads enabled = .ok init) :
     RepViews { init with root := isRoot } (Model.KM.init isRoot) (fun _ => none) := by
   obtain ⟨ht, he, notFailed, noTx, noUndo, viewsIdle, hnIdx, hlIdx, heIdx, cached, packageHolder,
     baseHolder, noStores, noJobs, literals, fingerprints, notRecording⟩ := input_new_rep hnew
@@ -2488,7 +2489,7 @@ theorem repJobsModel_init (isRoot : Bool) {s : parse.Input} (hjobs : s.jobs.val 
 /-! ### 6. `RepMarksM`, `RepCaches`, `RepJobs` and the assembly -/
 
 theorem repMarksM_new (isRoot : Bool) {threads : NonZeroUsize} {init : parse.Input}
-    (hnew : parse.Input.new threads = .ok init) :
+    {enabled : Bool} (hnew : parse.Input.new threads enabled = .ok init) :
     RepMarksM { init with root := isRoot } (Model.KM.init isRoot) ⟨fun _ => none, []⟩ 0 := by
   obtain ⟨ht, he, notFailed, noTx, noUndo, viewsIdle, hnIdx, hlIdx, heIdx, cached, packageHolder,
     baseHolder, noStores, noJobs, literals, fingerprints, notRecording⟩ := input_new_rep hnew
@@ -2531,7 +2532,7 @@ theorem repMarksM_new (isRoot : Bool) {threads : NonZeroUsize} {init : parse.Inp
     simp at hm
 
 theorem repCaches_new (isRoot : Bool) {threads : NonZeroUsize} {init : parse.Input}
-    (hnew : parse.Input.new threads = .ok init) :
+    {enabled : Bool} (hnew : parse.Input.new threads enabled = .ok init) :
     RepCaches { init with root := isRoot } ⟨fun _ => none, []⟩ := by
   obtain ⟨ht, he, notFailed, noTx, noUndo, viewsIdle, hnIdx, hlIdx, heIdx, cached, packageHolder,
     baseHolder, noStores, noJobs, literals, fingerprints, notRecording⟩ := input_new_rep hnew
@@ -2574,7 +2575,7 @@ theorem repCaches_new (isRoot : Bool) {threads : NonZeroUsize} {init : parse.Inp
   · exact ⟨literals.1, literals.2⟩
 
 theorem repJobs_new (isRoot : Bool) {threads : NonZeroUsize} {init : parse.Input}
-    (hnew : parse.Input.new threads = .ok init) :
+    {enabled : Bool} (hnew : parse.Input.new threads enabled = .ok init) :
     RepJobs { init with root := isRoot } (Model.KM.init isRoot).toK ⟨fun _ => none, []⟩ := by
   obtain ⟨ht, he, notFailed, noTx, noUndo, viewsIdle, hnIdx, hlIdx, heIdx, cached, packageHolder,
     baseHolder, noStores, noJobs, literals, fingerprints, notRecording⟩ := input_new_rep hnew
@@ -2592,7 +2593,7 @@ attribute [local instance] Classical.propDecidable
 /-- `Input::new` establishes `RepM` at `KM.init false` with empty ghost marks
 (supplying the `.session (.newInput _)` arm of `dag_step_local_concurrent`). -/
 theorem new_sim {threads : NonZeroUsize} {s : parse.Input}
-    (hcall : parse.Input.new threads = .ok s) :
+    {enabled : Bool} (hcall : parse.Input.new threads enabled = .ok s) :
     RepM s (Model.KM.init false) ⟨fun _ => none, []⟩ 0 := by
   have hroot : s.root = false := (input_new_fresh_facts hcall).2.2.2.2.2.2.1
   have hs : s = { s with root := false } := by
@@ -2611,7 +2612,7 @@ theorem new_sim {threads : NonZeroUsize} {s : parse.Input}
 
 /-- `Input::new_root` establishes `RepM` at `KM.init true` with empty ghost marks. -/
 theorem new_root_sim {threads : NonZeroUsize} {s : parse.Input}
-    (hcall : parse.Input.new_root threads = .ok s) :
+    {enabled : Bool} (hcall : parse.Input.new_root threads enabled = .ok s) :
     RepM s (Model.KM.init true) ⟨fun _ => none, []⟩ 0 := by
   unfold parse.Input.new_root at hcall
   obtain ⟨init, hnew, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
@@ -3572,7 +3573,7 @@ theorem repJobs_registry_frame {s : parse.Input}
   refine ⟨?_, prior.gens, prior.gensCached, repJobsModel_frame prior.model⟩
   intro job hj
   have p := prior.jobs job hj
-  exact ⟨p.row, p.safe, p.params, p.dead, p.known, p.env, p.closed⟩
+  exact ⟨p.row, p.safe, p.params, p.dead, p.known, p.env, p.closed, p.uncertified⟩
 
 theorem repMarksM_native_frame {s : parse.Input}
     {modules : storage.Map U32 (alloc.sync.Arc Str)} {names : storage.Map (alloc.sync.Arc Str) U32}
@@ -6955,7 +6956,8 @@ theorem repM_error_rollback {s : parse.Input} {k : Model.KM} {g : RepGhost} {ctr
         dead := hj.dead
         known := fun i text o ht ho => by rw [resolve_name_map hnd1.2.1]; exact hj.known i text o ht ho
         env := envOK_of_fullMask hj.env hrows1 hnd1 hframe0
-        closed := hj.closed }
+        closed := hj.closed
+        uncertified := hj.uncertified }
     gens := hrep.jobs.gens
     gensCached := hrep.jobs.gensCached
     model := {
@@ -9361,7 +9363,8 @@ private theorem enter_jobs
             rw [hs'T, hs'Env]
             dsimp only [g']; rw [hrowsEq]
             exact envOK_of_fullMask hj.env (hrowsEq ▸ hrows') hnd' hframe0'
-          closed := by rw [hs'T]; exact hj.closed }
+          closed := by rw [hs'T]; exact hj.closed
+          uncertified := hj.uncertified }
       gens := by rw [hs'Jobs]; exact hrep.jobs.gens
       gensCached := fun job hjob hgenEq => by
         rw [hs'Jobs] at hjob
@@ -10731,7 +10734,7 @@ theorem repM_root_view_transport {s : parse.Input} {k1 k' : Model.KM} {g : RepGh
   have hjobs : RepJobs s' k'.toK g := {
     jobs := fun job hj =>
       let j := hrep.jobs.jobs job hj
-      ⟨j.row, j.safe, j.params, j.dead, j.known, j.env, j.closed⟩
+      ⟨j.row, j.safe, j.params, j.dead, j.known, j.env, j.closed, j.uncertified⟩
     gens := hrep.jobs.gens
     gensCached := hrep.jobs.gensCached
     model := by
@@ -12694,7 +12697,8 @@ theorem repCaches_jobs_nameStep {s s' : parse.Input} {k : Model.KM} {g : RepGhos
           known := fun i text o ht hkn => by
             rw [resolve_nonlive_env hj0.dead.1]; exact hj0.known i text o ht hkn
           env := henvOK g.rows job.context hj0.env
-          closed := by rw [htEq]; exact hj0.closed }
+          closed := by rw [htEq]; exact hj0.closed
+          uncertified := hj0.uncertified }
     · rw [hjobsEq]; exact hjobs.gens
     · rw [hjobsEq, show s'.context = s.context by rw [hshape]]; exact hjobs.gensCached
     · refine ⟨by rw [hjobsEq]; exact hjobs.model.lenEq, fun i hi => ?_⟩
@@ -16007,7 +16011,7 @@ private theorem viewNameState_repJobs {s s' : parse.Input} {k : Model.KM} {g : R
         rw [resolve_nonlive_env hjo.dead.1 text (ev := s.env)]
         exact hjo.known i text o h1 h2,
       EnvOK.nonlive_grow hjo.dead.1 hjo.env hlive' grow.2.2.2.2.1,
-      by rw [ht]; exact hjo.closed⟩
+      by rw [ht]; exact hjo.closed, hjo.uncertified⟩
   · intro job hj hgenEq
     rw [hjobsEq] at hj
     rcases hctxProg with hsame | hadv
@@ -21435,7 +21439,7 @@ theorem registration_keeps_jobs {s out : parse.Input} {k : Model.K} {g : RepGhos
     have old := prior.jobs j mem
     exact ⟨old.row, old.safe, old.params, ⟨old.dead.1, old.dead.2.trans newer⟩,
       env.symm ▸ old.known, by rw [env, terms]; exact old.env,
-      ⟨terms.symm ▸ old.closed.1, fun e found => terms.symm ▸ old.closed.2 e found⟩⟩
+      ⟨terms.symm ▸ old.closed.1, fun e found => terms.symm ▸ old.closed.2 e found⟩, old.uncertified⟩
   · simpa only [jobs] using prior.gens
   · intro j mem eq
     rw [jobs] at mem
@@ -34826,7 +34830,8 @@ private theorem freezeRawRep {s : parse.Input} {k : Model.KM} {g : RepGhost} {ct
     (sealViews : parse.Input.freeze_views { s with
       t := { t with scope := scope, u := { levels, map := levelMap } }
       env := sealedEnv } = .ok (fr.views, out))
-    (count : fr.count = s.count) (verdicts : fr.verdicts = (known, recorded)) :
+    (count : fr.count = s.count) (verdicts : fr.verdicts = (known, recorded))
+    (mode : fr.vlean_enabled = s.vlean_enabled) :
     RepFrozen fr k s := by
   have columns := freezeStorageColumns record.phys sealScope
   have ⟨_, freeNames⟩ := freezeStorageCaches record.phys.store sealScope
@@ -34867,6 +34872,7 @@ private theorem freezeRawRep {s : parse.Input} {k : Model.KM} {g : RepGhost} {ct
     inv
     producerRep := ⟨g, ctr, rep⟩
     countEq := count
+    modeEq := mode
     packedNodes := matchArenaOfValues oldStore.packed newStore.packed record.arenas.packed columns.packed
     extra := matchArenaOfValues oldStore.extra newStore.extra record.arenas.extra columns.extra
     levelArgs := matchArenaOfValues oldStore.level_args newStore.level_args record.arenas.level_args columns.levelArgs
@@ -35030,7 +35036,7 @@ private theorem thawInputCalls {f : snapshot.thaw.Frozen} {k : Model.KM} {s₀ s
       (levels : verified_arena.Arena level_ast.Univ) (levelMap : verified_interner.Interner level_ast.Univ U32)
       (names : verified_arena.Arena (alloc.sync.Arc Str))
       (keys : verified_arena.Arena env.NameKey) (ev : env.Environment),
-      parse.Input.new threads = .ok init ∧ term.Terms.new = .ok terms ∧
+      parse.Input.new threads f.vlean_enabled = .ok init ∧ term.Terms.new = .ok terms ∧
       scope_backend.Storage.from_frozen f.storage = .ok scope ∧
       levels = frozenArena f.levels ∧ names = frozenArena f.names ∧ keys = frozenArena f.name_keys ∧
       verified_interner.Interner.from_base level_ast.Univ.Insts.CoreHashHash
@@ -35888,6 +35894,7 @@ private inductive FreezeSealsRun (s : parse.Input) (t : term.Terms) (known : nbe
         {s with t := {t with scope, u := {levels, map}}, env := ev})
         afterEnv (raw.views, viewOut) afterViews)
       (count : raw.count = viewOut.count) (key : raw.verdicts = (known, verdicts))
+      (mode : raw.vlean_enabled = viewOut.vlean_enabled)
       (size : FreezeCall (Leap.Host.Twin.Body.Kernel.snapshot.thaw.Frozen.shared_page_bytes raw)
         afterViews bytes afterSize)
       (renew : (fr = raw ∧ afterSize = rest) ∨
@@ -36017,9 +36024,9 @@ private theorem freezeWithin_record_run {s : parse.Input} {budget : Usize} {r : 
             obtain ⟨_, _, run⟩ := body_bind_lift_ok run
             obtain ⟨bytes, afterSize, size, run⟩ := body_bind_ok run
             let raw : snapshot.thaw.Frozen := ⟨storage, sealedLevels, sealedMap,
-              names, keys, nm, ni, decls, views, viewOut.count, known, after⟩
+              names, keys, nm, ni, decls, views, viewOut.count, (known, after), viewOut.vlean_enabled⟩
             obtain ⟨fr, rfl, renewed⟩ := freezeWithin_finish raw (budget := budget) (bytes := bytes) (r := r) (q := afterSize) (rest := rest) run
-            exact .frozen (raw := raw) sealScope sealLevels sealMap sealEnv freezeViews rfl rfl size renewed
+            exact .frozen (raw := raw) sealScope sealLevels sealMap sealEnv freezeViews rfl rfl rfl size renewed
 
 section FreezeTwinSeals
 
@@ -36772,13 +36779,14 @@ private structure FrozenSamePages (a b : snapshot.thaw.Frozen) : Prop where
   views : ViewsSamePages a.views b.views
   count : b.count = a.count
   verdicts : b.verdicts = a.verdicts
+  mode : b.vlean_enabled = a.vlean_enabled
 
 private theorem FrozenSamePages.trans {a b c : snapshot.thaw.Frozen}
     (h1 : FrozenSamePages a b) (h2 : FrozenSamePages b c) : FrozenSamePages a c :=
   ⟨h1.storage.trans h2.storage, h1.levels.trans h2.levels, h1.levelMap.trans h2.levelMap,
     h1.names.trans h2.names, h1.nameKeys.trans h2.nameKeys, h1.nameMap.trans h2.nameMap,
     h1.nameIntern.trans h2.nameIntern, h1.decls.trans h2.decls, h1.views.trans h2.views,
-    h2.count.trans h1.count, h2.verdicts.trans h1.verdicts⟩
+    h2.count.trans h1.count, h2.verdicts.trans h1.verdicts, h2.mode.trans h1.mode⟩
 
 private theorem FrozenSamePages.repFrozen {fr fr' : snapshot.thaw.Frozen} {k : Model.FrozenK}
     {s₀ : parse.Input} (hfr : RepFrozen fr k s₀) (same : FrozenSamePages fr fr') :
@@ -36799,6 +36807,7 @@ private theorem FrozenSamePages.repFrozen {fr fr' : snapshot.thaw.Frozen} {k : M
   refine {
     hfr with
     countEq := same.count.trans hfr.countEq
+    modeEq := same.mode.trans hfr.modeEq
     packedNodes := same.storage.packed.matchesArena hfr.packedNodes
     extra := same.storage.extra.matchesArena hfr.extra
     levelArgs := same.storage.levelArgs.matchesArena hfr.levelArgs
@@ -38053,7 +38062,7 @@ private theorem freeze_views_twin {o : Option InputId} {inp outInp : parse.Input
     (legal : AllReplies (LegalReply pureClosures o) q)
     (run : FreezeCall (Leap.Host.Twin.Body.Kernel.parse.Input.freeze_views inp) q (v, outInp) rest) :
     ∃ vSrc, parse.Input.freeze_views inp = .ok (vSrc, outInp) ∧
-      ViewsSamePages vSrc v ∧ outInp.count = inp.count := by
+      ViewsSamePages vSrc v ∧ outInp.count = inp.count ∧ outInp.vlean_enabled = inp.vlean_enabled := by
   dsimp only [FreezeCall] at run
   rw [Leap.Host.Twin.Body.Kernel.parse.Input.freeze_views.eq_body] at run
   unfold parse.Input.freeze_views
@@ -38062,7 +38071,7 @@ private theorem freeze_views_twin {o : Option InputId} {inp outInp : parse.Input
   obtain ⟨shared, _, hsh, run⟩ := body_bind_ok run
   cases Result.ok_injective (body_lift_ok run).1
   obtain ⟨vSrc, hvSrc, hvSame⟩ := freeze_views_share_twin legal hsh
-  exact ⟨vSrc, by rw [hvSrc, bind_ok], hvSame, rfl⟩
+  exact ⟨vSrc, by rw [hvSrc, bind_ok], hvSame, rfl, rfl⟩
 
 private theorem freeze_base_renew_packed {o : Option InputId} {b out : storage.Base scope_backend.PackedNode}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
@@ -38214,7 +38223,7 @@ private theorem freeze_frozen_renew_pages {o : Option InputId} {fr out : snapsho
   obtain ⟨ni, _, h7, run⟩ := body_bind_ok run; have hni := freeze_map_renew_name_intern legal h7; have legal := freeze_cursor_after legal h7
   obtain ⟨dc, _, h8, run⟩ := body_bind_ok run; have hdc := freeze_map_renew_decls legal h8
   cases Result.ok_injective (body_lift_ok run).1
-  exact ⟨hst, hlv, hlm, hnm, hnk, hnmp, hni, hdc, .refl _, rfl, rfl⟩
+  exact ⟨hst, hlv, hlm, hnm, hnk, hnmp, hni, hdc, .refl _, rfl, rfl, rfl⟩
 
 /-- Sealing and optional renewal establish the frozen state, or restore a ready input with the
 same visible arena cells on a seal refusal. -/
@@ -38291,7 +38300,7 @@ private theorem freezeSeals_post {s : parse.Input} {k : Model.KM} {g : RepGhost}
         | none =>
           exact (freezeRefusalFrame ready record (.env hSc hLv hMap hEv)).toRep ready quiet marks jobs
   | @frozen scope levels map ev raw fr viewOut _ _ _ _ _ _ _
-      sealScope sealLevels sealMap sealEnv views count key size renew =>
+      sealScope sealLevels sealMap sealEnv views count key mode size renew =>
     refine ⟨fun _ h => ?_, (fun _ _ h => by cases h)⟩
     cases h
     obtain ⟨oS, hSc, hrelS⟩ := freeze_storage_seal_shared hPackedBase legal sealScope
@@ -38302,7 +38311,7 @@ private theorem freezeSeals_post {s : parse.Input} {k : Model.KM} {g : RepGhost}
     have legal := freeze_cursor_after legal sealMap
     obtain ⟨oE, hEv, hrelE⟩ := freeze_env_tables_twin legal sealEnv
     have legal := freeze_cursor_after legal sealEnv
-    obtain ⟨vSrc, hViews, hvSame, hViewCount⟩ := freeze_views_twin legal views
+    obtain ⟨vSrc, hViews, hvSame, hViewCount, hViewMode⟩ := freeze_views_twin legal views
     have legal := freeze_cursor_after legal views
     have legal := freeze_cursor_after legal size
     cases oS with
@@ -38320,14 +38329,14 @@ private theorem freezeSeals_post {s : parse.Input} {k : Model.KM} {g : RepGhost}
             { storage := stSrc, levels := lvSrc, level_map := raw.level_map,
               names := nSrc, name_keys := kSrc, name_map := nmSrc,
               name_intern := niSrc, decls := dSrc, views := vSrc,
-              count := raw.count, verdicts := raw.verdicts }
+              count := raw.count, verdicts := raw.verdicts, vlean_enabled := raw.vlean_enabled }
           have hRawRep : RepFrozen rawSrc k s :=
             freezeRawRep ready inv quiet marks record
               (fun mid hfl => record.normalizes ready.packed.terms.phys hfl)
-              hSc hLv hMap hEv hViews (count.trans hViewCount) key
+              hSc hLv hMap hEv hViews (count.trans hViewCount) key (mode.trans hViewMode)
           have hRawSame : FrozenSamePages rawSrc raw :=
             ⟨hrelS, hrelL, .refl _, hnSame, hkSame, hnmEq ▸ .refl _, hniEq ▸ .refl _,
-              hdEq ▸ .refl _, hvSame, rfl, rfl⟩
+              hdEq ▸ .refl _, hvSame, rfl, rfl, rfl⟩
           rcases renew with ⟨rfl, _⟩ | renewed
           · exact hRawSame.repFrozen hRawRep
           · exact (hRawSame.trans (freeze_frozen_renew_pages legal renewed)).repFrozen hRawRep
@@ -38421,8 +38430,11 @@ theorem thaw_body_before_refresh {fr : snapshot.thaw.Frozen} {k : Model.FrozenK}
   have hfr6Eq : fr6 = fr := (Result.ok_injective hfr6).symm; subst fr6
   obtain ⟨lmC, hlmC, run⟩ := body_bind_lift_ok run
   obtain ⟨lm, hlm, run⟩ := body_bind_lift_ok run
+  obtain ⟨base, baseRead, run⟩ := body_bind_lift_ok run
+  have baseEq : base = fr := (Result.ok_injective baseRead).symm
+  subst base
   obtain ⟨init, _, hinitRun, run⟩ := body_bind_ok run
-  have hinitSrc : parse.Input.new threads = .ok init := Leap.Host.Transfer.input_new_src legal hinitRun
+  have hinitSrc : parse.Input.new threads fr.vlean_enabled = .ok init := Leap.Host.Transfer.input_new_src legal hinitRun
   have legal := freeze_cursor_after legal hinitRun
   obtain ⟨fr10, hfr10, run⟩ := body_bind_lift_ok run
   have hfr10Eq : fr10 = fr := (Result.ok_injective hfr10).symm; subst fr10
@@ -38481,7 +38493,7 @@ theorem thaw_body_before_refresh {fr : snapshot.thaw.Frozen} {k : Model.FrozenK}
       levels := blv, names := bnm, name_keys := bnk, views := vOut }
   have hsame : FrozenSamePages fr frOut :=
     ⟨⟨hbpSame, hbeSame, hblSame, hbwSame, hbnSame, hbsSame, hbfSame, rfl, rfl⟩,
-     hblvSame, .refl _, hbnmSame, hbnkSame, .refl _, .refl _, .refl _, hvSame, rfl, rfl⟩
+     hblvSame, .refl _, hbnmSame, hbnkSame, .refl _, .refl _, .refl _, hvSame, rfl, rfl, rfl⟩
   have hfrOut : RepFrozen frOut k s₀ := hsame.repFrozen hfr
   have hscSrc : scope_backend.Storage.from_frozen frOut.storage = .ok sc := by
     unfold scope_backend.Storage.from_frozen
@@ -38601,7 +38613,7 @@ private theorem hintDefaultsReadFields {h : scope_backend.TermHints}
       (interner_default_leases hp)⟩
 
 private theorem thawSeedFields {threads : NonZeroUsize} {init : parse.Input}
-    (call : parse.Input.new threads = .ok init) :
+    {enabled : Bool} (call : parse.Input.new threads enabled = .ok init) :
     ContextBuilt init ∧ init.package_verdicts.2.contents.entries = [] ∧ init.string_package = false ∧
     init.dependencies.pages.val = [] ∧ init.clique = none ∧
     declaration.identical.Fingerprints.Insts.CoreDefaultDefault.default = .ok init.fingerprints := by
@@ -38640,7 +38652,8 @@ theorem thaw_sim {fr : alloc.sync.Arc snapshot.thaw.Frozen} {k : Model.FrozenK} 
     {threads : NonZeroUsize} {s' : parse.Input}
     (hfr : RepFrozen fr k s₀)
     (hcall : snapshot.thaw.thaw' fr threads = .ok s') :
-    ∃ g', TermsCellsEq s'.t s₀.t ∧ NamesCellsEq s'.env s₀.env ∧ RepM s' k.thaw g' 0 := by
+    ∃ g', TermsCellsEq s'.t s₀.t ∧ NamesCellsEq s'.env s₀.env ∧
+      s'.vlean_enabled = s₀.vlean_enabled ∧ RepM s' k.thaw g' 0 := by
   obtain ⟨init, terms, sc, levels, lm, names, keys, ev, hi, ht, hsc, lvEq, nmEq, keyEq, hlm, hev, refresh⟩ :=
     thawInputCalls hfr hcall
   obtain ⟨pEq, eEq, lEq, wEq, nEq, sEq, fbEq, hintsEq, _, defaults, _⟩ := thawedScope hfr hsc
@@ -38690,7 +38703,7 @@ theorem thaw_sim {fr : alloc.sync.Arc snapshot.thaw.Frozen} {k : Model.FrozenK} 
     ⟨fun i x h => by rwa [nodes] at h, fun i x h => by rwa [nodes],
       pRead.len, lRead.vals oldL.mem⟩
   have nameCells : NamesCellsEq out.env s₀.env := ⟨nameRead.vals oldN, keyRead.vals oldK⟩
-  refine ⟨⟨rows, []⟩, cells, nameCells, ?_⟩
+  refine ⟨⟨rows, []⟩, cells, nameCells, (Leap.Image.input_new_mode hi).trans hfr.modeEq, ?_⟩
   change RepM out k.thaw ⟨rows, []⟩ 0
   have levelsWF := thawedLevelWF oldL lRead
   have displayLookup (n : Str) : nameGet ev n = nameGet s₀.env n := by
@@ -43700,7 +43713,7 @@ private theorem loadedHintFields {all : Slice U8} {d : Directory} {img : flat.Im
     exact loaded.2.1
 
 private theorem freshOwnerMapOK {init : parse.Input} {threads : NonZeroUsize}
-    (call : parse.Input.new threads = .ok init) : OwnerMapOK init.views.owners := by
+    {enabled : Bool} (call : parse.Input.new threads enabled = .ok init) : OwnerMapOK init.views.owners := by
   unfold parse.Input.new at call
   iterate 17 obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨views, madeViews, call⟩ := bind_eq_ok call
@@ -44942,11 +44955,11 @@ private theorem fromImage_dense_step {β : Type}
   exact ⟨decls, q', ⟨n, b, di, hcount, hthaw, hdi, hdecls⟩, hq', call7⟩
 
 private theorem fromImageCalls {img : alloc.sync.Arc flat.Image} {s : parse.Input}
-    {threads : NonZeroUsize} {own : Option InputId}
+    {threads : NonZeroUsize} {enabled : Bool} {own : Option InputId}
     {q rest : Leap.Host.Cursor Leap.Statement.pureSignature}
     (hq : Leap.Host.AllReplies (Leap.Host.PureRun.LegalReply Leap.Statement.pureClosures own) q)
-    (call : (Leap.Host.Twin.Body.Kernel.snapshot.thaw.from_image img threads).eval
-      (Leap.Host.Twin.Body.Kernel.snapshot.thaw.from_image img threads).entry q = .ok (.Ok s, rest)) :
+    (call : (Leap.Host.Twin.Body.Kernel.snapshot.thaw.from_image img threads enabled).eval
+      (Leap.Host.Twin.Body.Kernel.snapshot.thaw.from_image img threads enabled).entry q = .ok (.Ok s, rest)) :
     ∃ (init : parse.Input) (terms : term.Terms) (scope : scope_backend.Storage)
       (levels : verified_arena.Arena level_ast.Univ) (levelMap : verified_interner.Interner level_ast.Univ U32)
       (names : verified_arena.Arena (alloc.sync.Arc Str))
@@ -44961,7 +44974,7 @@ private theorem fromImageCalls {img : alloc.sync.Arc flat.Image} {s : parse.Inpu
       (displayTable : storage.Map (alloc.sync.Arc Str) U32)
       (nameTable : storage.Map env.NameKey U32) (decls : storage.Map U32 (alloc.sync.Arc env.Decl))
       (qRef : Leap.Host.Cursor Leap.Statement.pureSignature),
-      parse.Input.new threads = .ok init ∧ term.Terms.new = .ok terms ∧
+      parse.Input.new threads enabled = .ok init ∧ term.Terms.new = .ok terms ∧
       ImageArena scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord img flat.PACKED_NODES packed ∧
       ImageArena ArrayU322.Insts.Leap_kernelStoragePageRecord img flat.EXTRA extra ∧
       ImageArena U32.Insts.Leap_kernelStoragePageRecord img flat.LEVEL_ARGS args ∧
@@ -45055,7 +45068,7 @@ private theorem fromImageCalls {img : alloc.sync.Arc flat.Image} {s : parse.Inpu
 
 /-- Successful flat loading retains the producer's declaration and arena relations.
 The bootstrap registry is restored on top of these physical tables. -/
-structure FromImageRep (img : flat.Image) (threads : NonZeroUsize) (s₀ s : parse.Input)
+structure FromImageRep (img : flat.Image) (threads : NonZeroUsize) (enabled : Bool) (s₀ s : parse.Input)
     (rows : U32 → Option env.Decl) : Prop where
   packed : RepPacked s rows
   terms : TermsCellsEq s.t s₀.t
@@ -45073,26 +45086,26 @@ structure FromImageRep (img : flat.Image) (threads : NonZeroUsize) (s₀ s : par
   absentSlot : ∀ di, storage.packed.DenseIndex.new img flat.DECL_INDEX = .ok di →
     ∀ words, storage.packed.DenseIndex.as_slice di = .ok words →
     ∀ h, rows h = none → words.val[h.val]?.getD 0#u32 = 0#u32
-  seed : ∃ init ctx gen, parse.Input.new threads = .ok init ∧
+  seed : ∃ init ctx gen, parse.Input.new threads enabled = .ok init ∧
     s = { init with t := s.t, env := s.env, count := s.count, context := ctx, generations := gen } ∧
     s.root = false ∧ EnvJournaled s.env (List.nil : List env.Environment) ∧ s.env.written = none
 
 /-- Bootstrap image helper (`snapshot.thaw.from_image`): decodes a flat image satisfying
 certified `ImageEncodesInput img s₀ bootstrap` (from a quiescent `RepM s₀ k₀ g₀ ctr₀` producer)
-into a fresh `parse.Input` satisfying `FromImageRep img threads s₀ s' g₀.rows`. -/
+into a fresh `parse.Input` satisfying `FromImageRep img threads enabled s₀ s' g₀.rows`. -/
 theorem from_image_sim (w64 : System.Platform.numBits = 64)
     (hsize : ∀ T : Type, ∃ n, _root_.core.mem.size_of T = Result.ok n)
     (hsizeUsize : _root_.core.mem.size_of Usize = Result.ok 8#usize)
     {img : alloc.sync.Arc flat.Image} {s₀ s' : parse.Input}
     {k₀ : Model.KM} {g₀ : RepGhost} {ctr₀ : Nat} {bootstrap : List UInt8}
-    {threads : NonZeroUsize} {own : Option InputId}
+    {threads : NonZeroUsize} {enabled : Bool} {own : Option InputId}
     {q rest : Leap.Host.Cursor Leap.Statement.pureSignature}
     (hrep₀ : RepM s₀ k₀ g₀ ctr₀)
     (henc : ImageEncodesInput img s₀ bootstrap)
     (hlegal : Leap.Host.AllReplies (Leap.Host.PureRun.LegalReply Leap.Statement.pureClosures own) q)
-    (hcall : (Leap.Host.Twin.Body.Kernel.snapshot.thaw.from_image img threads).eval
-      (Leap.Host.Twin.Body.Kernel.snapshot.thaw.from_image img threads).entry q = .ok (.Ok s', rest)) :
-    FromImageRep img threads s₀ s' g₀.rows := by
+    (hcall : (Leap.Host.Twin.Body.Kernel.snapshot.thaw.from_image img threads enabled).eval
+      (Leap.Host.Twin.Body.Kernel.snapshot.thaw.from_image img threads enabled).entry q = .ok (.Ok s', rest)) :
+    FromImageRep img threads enabled s₀ s' g₀.rows := by
   obtain ⟨all, fmt, d, v, image, projected, derived, tables, written, sections⟩ := henc.certified
   have checked := image
   obtain ⟨_, _, _, decodedDir, _⟩ := checked
@@ -45329,7 +45342,7 @@ theorem from_image_sim (w64 : System.Platform.numBits = 64)
       t := out.t
       env := out.env
       count := out.count }) built refresh).2.2.1
-  have hSeed : ∃ init ctx gen, parse.Input.new threads = .ok init ∧
+  have hSeed : ∃ init ctx gen, parse.Input.new threads enabled = .ok init ∧
       out = { init with t := out.t, env := out.env, count := out.count, context := ctx, generations := gen } ∧
       out.root = false ∧ EnvJournaled out.env (List.nil : List env.Environment) ∧ out.env.written = none := by
     obtain ⟨_, _, _, _, _, _, mapCall⟩ := hdisplayTable
@@ -50485,7 +50498,7 @@ private theorem bootstrapFinalOwners (w64 : System.Platform.numBits = 64)
 /-! ### Loaded input representation -/
 
 private theorem bootstrapInputSeedFields {threads : NonZeroUsize} {init : parse.Input}
-    (call : parse.Input.new threads = .ok init) :
+    {enabled : Bool} (call : parse.Input.new threads enabled = .ok init) :
     ContextBuilt init ∧ init.package_verdicts.2.contents.entries = [] ∧
     init.base_verdicts.2.contents.entries = [] ∧ init.string_package = false ∧
     init.dependencies.pages.val = [] ∧ init.clique = none ∧
@@ -50546,7 +50559,7 @@ private structure BootstrapViewUndoClear (out : parse.Input) : Prop where
 
 private theorem bootstrapRepAfterViews {init out : parse.Input} {threads : NonZeroUsize}
     {k : Model.KM} {rows : U32 → Option env.Decl} {root : Bool}
-    (initial : parse.Input.new threads = .ok init)
+    {enabled : Bool} (initial : parse.Input.new threads enabled = .ok init)
     (fresh : FreshLoadedFields init out) (quiet : k.Quiescent)
     (packed : RepPacked out rows) (live : EnvOK out.t out.env synthetic.Context.LIVE rows)
     (partialShape : PartialShape out.env) (declsClosed : DeclsClosed out.t out.env)
@@ -50681,11 +50694,11 @@ private theorem bootstrapRepAfterViews {init out : parse.Input} {threads : NonZe
 
 private theorem mappedBootstrapCalls {backing : MultiProcess.Backing}
     {sections : Slice (U32 × BootstrapDigest)} {toolchain : BootstrapDigest}
-    {threads : NonZeroUsize} {out : parse.Input} {own : Option InputId}
+    {threads : NonZeroUsize} {enabled : Bool} {out : parse.Input} {own : Option InputId}
     {q rest : Leap.Host.Cursor Leap.Statement.pureSignature}
     (hq : Leap.Host.AllReplies (Leap.Host.PureRun.LegalReply Leap.Statement.pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped backing sections toolchain threads).eval
-      (Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped backing sections toolchain threads).entry q =
+    (h : (Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped backing sections toolchain threads enabled).eval
+      (Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped backing sections toolchain threads enabled).entry q =
       .ok (.Ok out, rest)) :
     ∃ (img : alloc.sync.Arc flat.Image) (input : parse.Input)
       (q1 q2 q3 : Leap.Host.Cursor Leap.Statement.pureSignature),
@@ -50693,8 +50706,8 @@ private theorem mappedBootstrapCalls {backing : MultiProcess.Backing}
         (Leap.Host.Twin.Body.Kernel.flat.Image.load backing snapshot.BOOTSTRAP_SOURCE).entry q =
         .ok (.Ok img, q1) ∧
       Leap.Host.AllReplies (Leap.Host.PureRun.LegalReply Leap.Statement.pureClosures own) q1 ∧
-      (Leap.Host.Twin.Body.Kernel.snapshot.thaw.from_image img threads).eval
-        (Leap.Host.Twin.Body.Kernel.snapshot.thaw.from_image img threads).entry q1 =
+      (Leap.Host.Twin.Body.Kernel.snapshot.thaw.from_image img threads enabled).eval
+        (Leap.Host.Twin.Body.Kernel.snapshot.thaw.from_image img threads enabled).entry q1 =
         .ok (.Ok input, q2) ∧
       Leap.Host.AllReplies (Leap.Host.PureRun.LegalReply Leap.Statement.pureClosures own) q2 ∧
       (Leap.Host.Twin.Body.Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry input img sections toolchain).eval
@@ -50729,6 +50742,20 @@ private theorem mappedBootstrapCalls {backing : MultiProcess.Backing}
         cases Result.ok_injective hlift
       | Ok u =>
         cases u
+        obtain ⟨gate, _, scan, h⟩ := Leap.Host.PureRun.body_bind_ok h
+        have pass : gate = Sum.inl inpDec := by
+          by_cases on : enabled = true
+          · rw [dite_eq_left on] at scan
+            exact (Result.ok_injective (Leap.Host.PureRun.body_lift_ok scan).1).symm
+          rw [dite_eq_right on] at scan
+          obtain ⟨found, _, _, tail⟩ := Leap.Host.PureRun.body_bind_ok scan
+          have result := (Leap.Host.PureRun.body_lift_ok tail).1
+          split at result
+          · obtain ⟨_, _, result⟩ := bind_eq_ok result
+            cases Result.ok_injective result
+            cases Result.ok_injective (Leap.Host.PureRun.body_lift_ok h).1
+          exact (Result.ok_injective result).symm
+        subst gate
         obtain ⟨rQuot, q4, _, h⟩ := Leap.Host.PureRun.body_bind_ok h
         have hlift := (Leap.Host.PureRun.body_lift_ok h).1
         cases rQuot with
@@ -50741,23 +50768,23 @@ private theorem mappedBootstrapCalls {backing : MultiProcess.Backing}
 
 private theorem mappedBootstrapRootCalls {backing : MultiProcess.Backing}
     {sections : Slice (U32 × BootstrapDigest)} {toolchain : BootstrapDigest}
-    {threads : NonZeroUsize} {out : parse.Input} {root : Bool}
+    {threads : NonZeroUsize} {enabled : Bool} {out : parse.Input} {root : Bool}
     {q rest : Leap.Host.Cursor Leap.Statement.pureSignature}
     (h : ((if root then Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped_root
         else Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped)
-      backing sections toolchain threads).eval
+      backing sections toolchain threads enabled).eval
       ((if root then Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped_root
         else Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped)
-      backing sections toolchain threads).entry q = .ok (.Ok out, rest)) :
+      backing sections toolchain threads enabled).entry q = .ok (.Ok out, rest)) :
     ∃ (plain : parse.Input),
-      (Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped backing sections toolchain threads).eval
-        (Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped backing sections toolchain threads).entry q =
+      (Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped backing sections toolchain threads enabled).eval
+        (Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped backing sections toolchain threads enabled).entry q =
         .ok (.Ok plain, rest) ∧
       out = if root then { plain with root := true } else plain := by
   cases root
   · exact ⟨out, h, rfl⟩
-  · change (Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped_root backing sections toolchain threads).eval
-      (Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped_root backing sections toolchain threads).entry q =
+  · change (Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped_root backing sections toolchain threads enabled).eval
+      (Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped_root backing sections toolchain threads enabled).entry q =
       .ok (.Ok out, rest) at h
     rw [Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped_root.eq_body] at h
     obtain ⟨r, mid, loaded, h⟩ := Leap.Host.PureRun.body_bind_ok h
@@ -51393,7 +51420,7 @@ theorem load_bootstrap_mapped_sim (w64 : System.Platform.numBits = 64)
     {rawTcW rawTcL : Array Std.U8 32#usize}
     {reg : alloc.vec.Vec Std.U8}
     {r : Layered.Check.PtrEqReplies} {ioErr : core.io.error.Error} {buf : ByteBuf}
-    {threads : NonZeroUsize} (isRoot : Bool) {own : Option InputId}
+    {threads : NonZeroUsize} {enabled : Bool} (isRoot : Bool) {own : Option InputId}
     {q rest : Leap.Host.Cursor Leap.Statement.pureSignature}
     (hrep₀ : RepM s₀ k₀ g₀ ctr₀) (hinv₀ : Model.KM.Inv k₀) (hq₀ : k₀.Quiescent)
     (hregEnc : parse.artifact.io.bootstrap.encode_bootstrap_registry_head s₀ rawSecsW rawTcW = .ok (.Ok reg))
@@ -51403,15 +51430,15 @@ theorem load_bootstrap_mapped_sim (w64 : System.Platform.numBits = 64)
     (hlegal : Leap.Host.AllReplies (Leap.Host.PureRun.LegalReply Leap.Statement.pureClosures own) q)
     (hload : ((if isRoot then Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped_root
         else Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped)
-      backing rawSecsL rawTcL threads).eval
+      backing rawSecsL rawTcL threads enabled).eval
       ((if isRoot then Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped_root
         else Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped)
-      backing rawSecsL rawTcL threads).entry q = .ok (.Ok s', rest)) :
+      backing rawSecsL rawTcL threads enabled).entry q = .ok (.Ok s', rest)) :
     (rawSecsL.val.map fun p => (UInt32.ofNat p.1.val, MultiProcess.digestOfArray p.2)) =
       (rawSecsW.val.map fun p => (UInt32.ofNat p.1.val, MultiProcess.digestOfArray p.2)) ∧
     MultiProcess.digestOfArray rawTcL = MultiProcess.digestOfArray rawTcW ∧
     ∃ g', TermsCellsEq s'.t s₀.t ∧ NamesCellsEq s'.env s₀.env ∧
-      RepM s' (k₀.loadBootstrap isRoot) g' 0 := by
+      s'.vlean_enabled = enabled ∧ RepM s' (k₀.loadBootstrap isRoot) g' 0 := by
   obtain ⟨plain, call, rootShape⟩ := mappedBootstrapRootCalls hload
   obtain ⟨img, input, q1, q2, q3, imageCall, hq1, fromImage, hq2, registryRun⟩ :=
     mappedBootstrapCalls hlegal call
@@ -51547,9 +51574,16 @@ theorem load_bootstrap_mapped_sim (w64 : System.Platform.numBits = 64)
     bootstrapDeclsClosed termsEq namesEq packed hrep₀.packed hrep₀.caches.declsClosed partialShape
   have journalPlain : EnvJournaled plain.env (List.nil : List env.Environment) := envKeep.symm ▸ journal
   have writtenPlain : plain.env.written = none := envKeep.symm ▸ written
-  refine ⟨rfl, toolchainEq, ⟨g₀.rows, List.nil⟩, ?_, ?_, ?_⟩
+  have mode : plain.vlean_enabled = enabled := by
+    rw [core.shape]
+    change input.vlean_enabled = enabled
+    rw [inputShape]
+    change init.vlean_enabled = enabled
+    exact Leap.Image.input_new_mode made
+  refine ⟨rfl, toolchainEq, ⟨g₀.rows, List.nil⟩, ?_, ?_, ?_, ?_⟩
   · rw [rootShape]; cases isRoot <;> exact termsEq
   · rw [rootShape]; cases isRoot <;> exact namesEq
+  · rw [rootShape]; cases isRoot <;> exact mode
   · rw [rootShape]
     cases isRoot
     · exact bootstrapRepAfterViews made fresh hq₀ packed live partialShape declsClosedPlain views

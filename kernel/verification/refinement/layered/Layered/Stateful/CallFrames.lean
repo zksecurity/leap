@@ -940,7 +940,7 @@ private theorem env_new_decls_none {e : env.Environment} (he : env.Environment.n
 
 /-- `Input::new` (`parse.rs`) starts with a dependency memo whose cells past its length read `false`. -/
 theorem input_new_depsTail {threads : Leap.Statement.NonZeroUsize} {s : parse.Input}
-    (hnew : parse.Input.new threads = Result.ok s) : MemoTailClear s.dependencies := by
+    {enabled : Bool} (hnew : parse.Input.new threads enabled = Result.ok s) : MemoTailClear s.dependencies := by
   obtain ⟨⟨-, hrec, hdc⟩, -⟩ := input_new_entryPhys hnew
   unfold DepClosed at hdc
   rw [hrec] at hdc
@@ -950,7 +950,7 @@ theorem input_new_depsTail {threads : Leap.Statement.NonZeroUsize} {s : parse.In
 index maps, no transaction, a clean spelling context, empty package and base verdicts, no pooled
 store, no job, admitted literals and valid fingerprints. -/
 theorem input_new_rep {threads : Leap.Statement.NonZeroUsize} {s : parse.Input}
-    (hnew : parse.Input.new threads = Result.ok s) :
+    {enabled : Bool} (hnew : parse.Input.new threads enabled = Result.ok s) :
     term.Terms.new = Result.ok s.t ∧ env.Environment.new = Result.ok s.env ∧
     s.transaction_failed = false ∧ s.transaction = none ∧ s.dependency_undo.val = [] ∧
     ViewsIdle s 0 ∧ IndexIdle s.names ([0#u32]) 0 ∧ IndexIdle s.levels ([0#u32]) 0 ∧

@@ -16,6 +16,8 @@ READS = "src/LeapRefinement/Statement/Reads.lean"
 READING = "src/LeapRefinement/Statement/Reading.lean"
 KERNEL_API = "src/LeapRefinement/Statement/KernelAPI.lean"
 HOST = "src/LeapRefinement/Statement/Host.lean"
+RUNS = "src/LeapRefinement/Statement/Runs.lean"
+MULTI_PROCESS_HOST = "src/LeapRefinement/Statement/MultiProcessHost.lean"
 
 
 def reader(edits):
@@ -112,4 +114,11 @@ reject("identical blob row twice", {MANIFEST: lambda t: t + next(
 reject("line endings", {THEOREM: lambda t: t.replace("\n", "\r\n")}, "differs from the reviewed blob")
 reject("caller premise weakened", {HOST: replaced("CallerBorrowing D log ∧ CallReturnPairing log", "CallReturnPairing log")},
        "differs from the reviewed blob")
+reject("session guard removed", {RUNS: replaced("(r.AllOff ∨ r.NoRawSound) ∧ r.transcript", "r.transcript")},
+       "differs from the reviewed blob")
+reject("raw map checked only at the end", {MULTI_PROCESS_HOST: replaced(
+    "n ≤ pref.length → ∀ i input", "n = pref.length → ∀ i input")}, "differs from the reviewed blob")
+reject("scope chosen separately for each process", {MULTI_PROCESS_SOUNDNESS: replaced(
+    "∃ scope, ∀ (k : Nat) tr, F[k]? = some tr → Runs b scope",
+    "∀ (k : Nat) tr, F[k]? = some tr → ∃ scope, Runs b scope")}, "differs from the reviewed blob")
 print("all planted changes rejected")

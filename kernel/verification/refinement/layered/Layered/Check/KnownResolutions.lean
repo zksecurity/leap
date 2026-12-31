@@ -197,6 +197,40 @@ theorem KnownResolutions.knownOK {ev : env.Environment} {ctx : synthetic.Context
   · exact h 10 _ _ rfl rfl
   · exact h 11 _ _ rfl rfl
 
+/-- A reserved-name refusal returns the original input. Every other return goes through
+the environment insertion and its spelling refresh. -/
+theorem insert_decl_arc_cases {inp out : parse.Input} {d : alloc.sync.Arc env.Decl}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (h : parse.Input.insert_decl_arc inp d = ok (r, out)) :
+    (∃ e, r = .Err e ∧ out = inp) ∨
+    (do
+      let (answer, ev) ← env.Environment.insert_arc inp.env d
+      match answer with
+      | .Ok _ =>
+        let spelling ← synthetic.is_spelling ev d.name
+        if spelling then
+          let refreshed ← parse.views.Input.refresh_context { inp with env := ev } false
+          ok (.Ok (), refreshed)
+        else ok (.Ok (), { inp with env := ev })
+      | .Err _ => ok (answer, { inp with env := ev })) = ok (r, out) := by
+  unfold parse.Input.insert_decl_arc at h
+  simp only [lift, alloc.sync.Arc.deref, bind_ok] at h
+  obtain ⟨step, gate, h⟩ := bind_eq_ok h
+  cases step with
+  | inl u =>
+    cases u
+    exact .inr h
+  | inr pair =>
+    cases Result.ok_injective h
+    split at gate
+    · cases Result.ok_injective gate
+    obtain ⟨enabled, _, gate⟩ := bind_eq_ok gate
+    cases enabled
+    · cases Result.ok_injective gate
+    obtain ⟨err, _, gate⟩ := bind_eq_ok gate
+    cases Result.ok_injective gate
+    exact .inl ⟨err, rfl, rfl⟩
+
 /-- An accepted `Input::insert_decl` is an accepted `Environment::insert` of the same row: both wrap the row in an `Arc`
 and call `insert_arc`, and the refresh after a spelling does not change the environment. Route: unfold both sides to
 `insert_arc`; `refresh_context_progress` for the spelling branch's record. -/
@@ -206,8 +240,8 @@ theorem insert_decl_env {inp out : parse.Input} {d : env.Decl}
   unfold parse.Input.insert_decl at h
   unfold env.Environment.insert
   simp only [lift, bind_ok] at h ⊢
-  unfold parse.Input.insert_decl_arc at h
-  simp only [lift, alloc.sync.Arc.deref, bind_ok] at h
+  rcases insert_decl_arc_cases h with ⟨_, refused, rfl⟩ | h
+  · cases refused
   obtain ⟨⟨r, e⟩, hins, h⟩ := bind_eq_ok h
   rw [hins]
   cases r with

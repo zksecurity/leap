@@ -3,8 +3,17 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L010_1
 public import LeapRefinement.Host.ReadsWithin
+public import LeapRefinement.Host.Twin.Reads.L000_1
+public import LeapRefinement.Host.Twin.Reads.L000_11
+public import LeapRefinement.Host.Twin.Reads.L001_6
+public import LeapRefinement.Host.Twin.Reads.L001_9
 public import LeapRefinement.Host.Twin.Reads.L002_7
+public import LeapRefinement.Host.Twin.Reads.L005_8
+public import LeapRefinement.Host.Twin.Reads.L006_5
+public import LeapRefinement.Host.Twin.Reads.L006_6
+public import LeapRefinement.Host.Twin.Reads.L007_4
 public import LeapRefinement.Host.Twin.Reads.L009_1
+public import LeapRefinement.Host.Twin.Reads.L009_2
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
@@ -17,4 +26,9 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backen
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backend.Storage.intern_binary
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backend.Storage.intern_bound
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.snapshot.load_bootstrap_mapped_root
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.vlean.cert.capture_one_decl
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.vlean.cert.validate_certificate_grammar
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.vlean.hasher.StatementHasher.build_block_structure_loop1
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.vlean.hasher.StatementHasher.check_quot_header_pin
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.vlean.hasher.StatementHasher.dependencies
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L010_1

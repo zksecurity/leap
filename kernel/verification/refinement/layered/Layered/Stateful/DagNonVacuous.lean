@@ -10,9 +10,9 @@ import Aeneas.Std.Alloc.Vec.IntoIter
 
 Exhibits a concrete two-process family `[tr₀, tr₁]` with rank-based `DagWiring [tr₀, tr₁]` over an
 empty module `M` (index `0`, fixed toolchain digest, no imports, no partial axioms, source provenance):
-process 0 creates an ordinary input (`newInput oneThread`), names module `0` as `"M"`, opens the
+process 0 creates an ordinary input (`newInput oneThread false`), names module `0` as `"M"`, opens the
 module artifact (`beginModuleArtifact`), and commits it (`commitModuleArtifact`), emitting `(bytes, hash)`;
-process 1 creates an ordinary input (`newInput oneThread`), names module `0` as `"M"`, and imports
+process 1 creates an ordinary input (`newInput oneThread false`), names module `0` as `"M"`, and imports
 the exact same `(bytes, hash)` (`importModuleArtifact`), returning `.source`.
 
 This witness establishes that the hypotheses of `Leap.Statement.MultiProcess.kernel_sound` are jointly satisfiable on a
@@ -35,8 +35,7 @@ satisfying `RunsM6`, `DagWiring`, and `¬ HasBlake3CollisionM6`. This exhibits a
 module import over an empty module and makes no claim about replaying a declaration. -/
 def TwoProcessCommitImportWitness (b : BuildIdentity) : Prop :=
   ∃ (tr₀ tr₁ : MultiProcess.Transcript) (W : MultiProcess.ArtifactProvenance [tr₀, tr₁]),
-    (∀ (k : Nat) (tr : MultiProcess.Transcript), ([tr₀, tr₁] : List MultiProcess.Transcript)[k]? = some tr →
-      MultiProcess.Runs b (MultiProcess.UsedSnapshotWrite W k) tr) ∧
+    MultiProcess.FamilyRuns b W ∧
     ¬ MultiProcess.HasBlake3Collision [tr₀, tr₁] ∧
     ∃ (iCommit iImport : Nat) (iid₀ iid₁ : InputId) (cp : MultiProcess.ModuleTokenId)
       (arg : MultiProcess.AbiModuleArg) (bytes : List UInt8) (hash : Model.Digest) (prov : Model.Provenance),
@@ -76,6 +75,7 @@ and all lanes are idle. -/
 private structure CallerSerialM6 (b : BuildIdentity) (relied : Nat → Prop)
     (pref : List MultiProcess.CallEvent) (σ : MultiProcess.ConcurrentRuntime) where
   exec : MultiProcess.ExecToConcurrent b relied pref σ
+  off : σ.AllOff
   lane₀ : ResourceId σ.p .lane
   tls₀ : ThreadLocal σ.p
   tls₀Init : tls₀.limits = ScopedLimits.initial σ.p
@@ -134,7 +134,7 @@ private theorem callerSerialM6_nil {b : BuildIdentity} {relied : Nat → Prop}
         fun pre l h => absurd h (hnil pre l)⟩,
       noReuse := fun pre l post h => by simp at h }
   refine ⟨σ, rfl, ⟨⟨⟨hb, rfl, fun k hk => absurd hk (Nat.not_lt_zero _)⟩,
-      callerLane, tls₀, rfl, rfl, rfl, rfl, rfl, rfl,
+      (fun _ _ _ h => (nomatch h)), callerLane, tls₀, rfl, rfl, rfl, rfl, rfl, rfl,
       fun _ _ => rfl, ?_, rfl, rfl, rfl,
       fun _ h => (nomatch h),
       fun _ h => (nomatch h),
@@ -494,6 +494,7 @@ private theorem callerSerialM6_snoc {b : BuildIdentity} {relied : Nat → Prop}
     (hs : CallerSerialM6 b relied pref σ)
     {c : MultiProcess.Call} {args : MultiProcess.Args c} {ret : MultiProcess.CallReturn c}
     {out : MultiProcess.Writeback c args ret} {post : MultiProcess.HostState} {c1 : UInt64}
+    (hoff : c.offAtCreation)
     (hnotWrite : ∀ iid path secs tc bytes,
       (⟨c, ret⟩ : MultiProcess.Event) ≠ ⟨.writeBootstrap iid path secs tc, .Ok bytes⟩)
     (hargs : MultiProcess.argsAt (MultiProcess.endState pref) c args)
@@ -804,7 +805,21 @@ private theorem callerSerialM6_snoc {b : BuildIdentity} {relied : Nat → Prop}
       exact hs.noWrite k hlt iid path secs tc bytes
     · rw [show (pref ++ [ev])[pref.length]'(by simp) = ev by simp]
       exact hnotWrite iid path secs tc bytes
-  exact ⟨σ', hcnt', ⟨⟨hExecConc, hs.lane₀, hs.tls₀, hs.tls₀Init,
+  have off : σ'.AllOff := by
+    intro actor call actual mem
+    rcases List.mem_append.mp mem with old | added
+    · exact hs.off actor call actual old
+    rcases List.mem_cons.mp added with enter | rest
+    · have eq := congrArg Label.observation enter
+      dsimp only [l_enter] at eq
+      cases eq
+      exact hoff
+    rcases List.mem_append.mp rest with inner | leave
+    · cases hlabelsNoAbi _ inner
+    · have eq := congrArg Label.observation (List.mem_singleton.mp leave)
+      dsimp only [l_leave] at eq
+      cases eq
+  exact ⟨σ', hcnt', ⟨⟨hExecConc, off, hs.lane₀, hs.tls₀, hs.tls₀Init,
     hs.heapEq, hs.threadsEq, hs.onceLocksEq, hs.mutexesEq, hs.filesEq,
     huniss', hs.lane₀Reg, hOpenPubFinal, hOpenPoolFinal, hEndPost.symm,
     hTickets, hNoUnw, hs.siteCode, hs.allIdle, hNoWrite'⟩⟩⟩
@@ -874,33 +889,33 @@ private theorem abiDigest_witnessHash : MultiProcess.abiDigest witnessHash = wit
   simp only [Array.from_val]
   exact map_u8OfUInt8_bytesOfU8List witnessHashArr.val
 
-/-- Shared two-step prefix for both processes: `newInput witnessOneThread` (returning input `0`)
+/-- Shared two-step prefix for both processes: `newInput witnessOneThread false` (returning input `0`)
 followed by `nameNativeModule 0 0 "M"` (returning `.Ok ()`), ending at checkpoint counter `0`. -/
 private theorem witness_shared_prefix {b : BuildIdentity} (hb : b.kernel = extractedImage)
     {inp0 inp1 : parse.Input}
     (hnew : ∀ {p : Nat} {tls : ThreadLocal p},
-      QDEval tls 0 (Body.Kernel.parse.Input.new witnessOneThread) inp0 0)
+      QDEval tls 0 (Body.Kernel.parse.Input.new witnessOneThread false) inp0 0)
     (hname : ∀ {p : Nat} {tls : ThreadLocal p},
       QDEval tls 0 (Body.Kernel.parse.views.Input.name_native_module inp0 0#u32 strM) (.Ok (), inp1) 0) :
     ∃ (pref : List MultiProcess.CallEvent) (σ : MultiProcess.ConcurrentRuntime),
       σ.now.cells.draws.counter = 0 ∧
       MultiProcess.endState pref = (MultiProcess.HostState.empty.allocInput inp1) ∧
       (pref.map (fun ev => (⟨ev.call, ev.ret⟩ : MultiProcess.Event))) = [
-        ⟨.session (.newInput witnessOneThread), 0⟩,
+        ⟨.session (.newInput witnessOneThread false), 0⟩,
         ⟨.nameNativeModule 0 0#u32 "M", .Ok ()⟩
       ] ∧
       Nonempty (CallerSerialM6 b (fun _ => False) pref σ) := by
   obtain ⟨σ₀, hcnt0, ⟨hs₀⟩⟩ := callerSerialM6_nil (b := b) (relied := fun _ => False) hb
-  -- Step 1: `.session (.newInput witnessOneThread)` -> `0`
+  -- Step 1: `.session (.newInput witnessOneThread false)` -> `0`
   let st1 : MultiProcess.HostState := MultiProcess.HostState.empty.allocInput inp0
   have hev1 : QDM6EntryEval hs₀.tls₀ σ₀.now.cells.draws.counter
-      (.session (.newInput witnessOneThread)) (ULift.up ()) 0 inp0 0 := by
+      (.session (.newInput witnessOneThread false)) (ULift.up ()) 0 inp0 0 := by
     rw [hcnt0]
     obtain ⟨q, hq, hev⟩ := hnew (tls := hs₀.tls₀) []
     rw [List.append_nil] at hev
     exact ⟨q, hev, hq⟩
-  obtain ⟨σ₁, hcnt1, ⟨hs₁⟩⟩ := callerSerialM6_snoc hs₀
-    (c := .session (.newInput witnessOneThread)) (args := ULift.up ()) (ret := 0) (out := inp0)
+  obtain ⟨σ₁, hcnt1, ⟨hs₁⟩⟩ := callerSerialM6_snoc hs₀ rfl
+    (c := .session (.newInput witnessOneThread false)) (args := ULift.up ()) (ret := 0) (out := inp0)
     (post := st1) (c1 := 0)
     (fun _ _ _ _ _ h => by cases h)
     (by simp [MultiProcess.argsAt, MultiProcess.sessionArgsAt])
@@ -919,7 +934,7 @@ private theorem witness_shared_prefix {b : BuildIdentity} (hb : b.kernel = extra
     obtain ⟨q, hq, hev⟩ := hname (tls := hs₁.tls₀) []
     rw [List.append_nil] at hev
     exact ⟨q, hev, hq⟩
-  obtain ⟨σ₂, hcnt2, ⟨hs₂⟩⟩ := callerSerialM6_snoc hs₁
+  obtain ⟨σ₂, hcnt2, ⟨hs₂⟩⟩ := callerSerialM6_snoc hs₁ trivial
     (c := .nameNativeModule 0 0#u32 "M") (args := ULift.up ⟨inp0, strM_fits⟩)
     (ret := .Ok ()) (out := inp1) (post := st2) (c1 := 0)
     (fun _ _ _ _ _ h => by cases h)
@@ -927,7 +942,7 @@ private theorem witness_shared_prefix {b : BuildIdentity} (hb : b.kernel = extra
     (by simp [MultiProcess.endState, serialEventM6, MultiProcess.leaveState, st2])
     hev2
   have hst2End : MultiProcess.endState
-      ([serialEventM6 MultiProcess.HostState.empty (.session (.newInput witnessOneThread)) 0 st1] ++
+      ([serialEventM6 MultiProcess.HostState.empty (.session (.newInput witnessOneThread false)) 0 st1] ++
        [serialEventM6 st1 (.nameNativeModule 0 0#u32 "M") (.Ok ()) st2]) =
       MultiProcess.HostState.empty.allocInput inp1 := by
     simp [MultiProcess.endState, serialEventM6, hst2_eq]
@@ -936,7 +951,7 @@ private theorem witness_shared_prefix {b : BuildIdentity} (hb : b.kernel = extra
 private theorem witness_run0 {b : BuildIdentity} (hb : b.kernel = extractedImage)
     {inp0 inp1 inpOpened : parse.Input} {modCp : parse.artifact.ModuleCheckpoint}
     (hnew : ∀ {p : Nat} {tls : ThreadLocal p},
-      QDEval tls 0 (Body.Kernel.parse.Input.new witnessOneThread) inp0 0)
+      QDEval tls 0 (Body.Kernel.parse.Input.new witnessOneThread false) inp0 0)
     (hname : ∀ {p : Nat} {tls : ThreadLocal p},
       QDEval tls 0 (Body.Kernel.parse.views.Input.name_native_module inp0 0#u32 strM) (.Ok (), inp1) 0)
     (hbegin : ∀ {p : Nat} {tls : ThreadLocal p},
@@ -946,8 +961,8 @@ private theorem witness_run0 {b : BuildIdentity} (hb : b.kernel = extractedImage
       ∃ inpFinal0, QDEval tls 2 (Body.Kernel.parse.artifact.io.Input.commit_module_artifact
           inpOpened modCp witnessRawModule .Source)
         (.Ok { bytes := witnessBytesVec, hash := witnessHashArr }, inpFinal0) 2) :
-    MultiProcess.Runs b (fun _ => False) ([
-      ⟨.session (.newInput witnessOneThread), 0⟩,
+    MultiProcess.Runs b .allOff (fun _ => False) ([
+      ⟨.session (.newInput witnessOneThread false), 0⟩,
       ⟨.nameNativeModule 0 0#u32 "M", .Ok ()⟩,
       ⟨.beginModuleArtifact 0 witnessArg, .Ok 0⟩,
       ⟨.commitModuleArtifact 0 0 witnessArg .source, .Ok (witnessBytes, witnessHash)⟩
@@ -965,7 +980,7 @@ private theorem witness_run0 {b : BuildIdentity} (hb : b.kernel = extractedImage
     refine ⟨q, ?_, hq⟩
     dsimp only [MultiProcess.entryCode]
     exact hev
-  obtain ⟨σ₃, hcnt3, ⟨hs₃⟩⟩ := callerSerialM6_snoc hs₂
+  obtain ⟨σ₃, hcnt3, ⟨hs₃⟩⟩ := callerSerialM6_snoc hs₂ trivial
     (c := .beginModuleArtifact 0 witnessArg)
     (args := ULift.up (inp1, ⟨witnessRawModule, witnessRawModule_atABI⟩))
     (ret := .Ok 0) (out := (inpOpened, .Ok modCp)) (post := st3) (c1 := 2)
@@ -986,7 +1001,7 @@ private theorem witness_run0 {b : BuildIdentity} (hb : b.kernel = extractedImage
     refine ⟨q, ?_, hq⟩
     dsimp only [MultiProcess.entryCode, MultiProcess.abiProvenance]
     exact hev
-  obtain ⟨σ₄, _, ⟨hs₄⟩⟩ := callerSerialM6_snoc hs₃
+  obtain ⟨σ₄, _, ⟨hs₄⟩⟩ := callerSerialM6_snoc hs₃ trivial
     (c := .commitModuleArtifact 0 0 witnessArg .source)
     (args := ULift.up (inpOpened, modCp, ⟨witnessRawModule, witnessRawModule_atABI⟩))
     (ret := .Ok (witnessBytes, witnessHash))
@@ -997,21 +1012,21 @@ private theorem witness_run0 {b : BuildIdentity} (hb : b.kernel = extractedImage
           MultiProcess.HostState.updateInput, MultiProcess.HostState.allocInput, MultiProcess.HostState.empty, MultiProcess.setFn])
     (by simp [MultiProcess.endState, serialEventM6, MultiProcess.leaveState, st4, witnessBytes, witnessBytesVec, witnessHash])
     hev4
-  refine ⟨_, ⟨σ₄, hs₄.exec⟩, ?_⟩
+  refine ⟨_, ⟨σ₄, hs₄.exec, hs₄.off⟩, ?_⟩
   simp [hMap2, serialEventM6]
 
 private theorem witness_run1 {b : BuildIdentity} (hb : b.kernel = extractedImage)
     {inp0 inp1 : parse.Input}
     (hnew : ∀ {p : Nat} {tls : ThreadLocal p},
-      QDEval tls 0 (Body.Kernel.parse.Input.new witnessOneThread) inp0 0)
+      QDEval tls 0 (Body.Kernel.parse.Input.new witnessOneThread false) inp0 0)
     (hname : ∀ {p : Nat} {tls : ThreadLocal p},
       QDEval tls 0 (Body.Kernel.parse.views.Input.name_native_module inp0 0#u32 strM) (.Ok (), inp1) 0)
     (himport : ∀ {p : Nat} {tls : ThreadLocal p},
       ∃ inpFinal1, QDEval tls 0 (Body.Kernel.parse.artifact.io.Input.import_module_artifact
           inp1 witnessRawModule (Slice.from witnessBytesU8 witnessBytesU8_fits) witnessHashArr)
         (.Ok .Source, inpFinal1) 2) :
-    MultiProcess.Runs b (fun _ => False) ([
-      ⟨.session (.newInput witnessOneThread), 0⟩,
+    MultiProcess.Runs b .allOff (fun _ => False) ([
+      ⟨.session (.newInput witnessOneThread false), 0⟩,
       ⟨.nameNativeModule 0 0#u32 "M", .Ok ()⟩,
       ⟨.importModuleArtifact 0 witnessArg witnessBytes witnessHash, .Ok .source⟩
     ]) := by
@@ -1030,7 +1045,7 @@ private theorem witness_run1 {b : BuildIdentity} (hb : b.kernel = extractedImage
     dsimp only [MultiProcess.entryCode]
     rw [abiBytes_witnessBytes, abiDigest_witnessHash]
     exact hev
-  obtain ⟨σ₃, _, ⟨hs₃⟩⟩ := callerSerialM6_snoc hs₂
+  obtain ⟨σ₃, _, ⟨hs₃⟩⟩ := callerSerialM6_snoc hs₂ trivial
     (c := .importModuleArtifact 0 witnessArg witnessBytes witnessHash)
     (args := ULift.up (inp1, ⟨witnessRawModule, witnessRawModule_atABI⟩, PLift.up witnessBytes_fits))
     (ret := .Ok .source) (out := (inpFinal1, .Ok .Source)) (post := st3) (c1 := 2)
@@ -1038,25 +1053,25 @@ private theorem witness_run1 {b : BuildIdentity} (hb : b.kernel = extractedImage
     (by rw [hEnd2]; simp [MultiProcess.argsAt, MultiProcess.HostState.allocInput, MultiProcess.HostState.empty, MultiProcess.setFn])
     (by rw [hEnd2]; simp [MultiProcess.leaveState, st3, MultiProcess.provenanceOfRaw])
     hev3
-  refine ⟨_, ⟨σ₃, hs₃.exec⟩, ?_⟩
+  refine ⟨_, ⟨σ₃, hs₃.exec, hs₃.off⟩, ?_⟩
   simp [hMap2, serialEventM6]
 
 /-- Helper: wiring and collision-absence assembly from the two concrete transcripts. -/
 private theorem twoProcess_wiring_and_noCollision {b : BuildIdentity}
     {tr₀ tr₁ : MultiProcess.Transcript}
     (htr₀ : tr₀ = [
-      ⟨.session (.newInput witnessOneThread), 0⟩,
+      ⟨.session (.newInput witnessOneThread false), 0⟩,
       ⟨.nameNativeModule 0 0#u32 "M", .Ok ()⟩,
       ⟨.beginModuleArtifact 0 witnessArg, .Ok 0⟩,
       ⟨.commitModuleArtifact 0 0 witnessArg .source, .Ok (witnessBytes, witnessHash)⟩
     ])
     (htr₁ : tr₁ = [
-      ⟨.session (.newInput witnessOneThread), 0⟩,
+      ⟨.session (.newInput witnessOneThread false), 0⟩,
       ⟨.nameNativeModule 0 0#u32 "M", .Ok ()⟩,
       ⟨.importModuleArtifact 0 witnessArg witnessBytes witnessHash, .Ok .source⟩
     ])
-    (hrun₀ : MultiProcess.Runs b (fun _ => False) tr₀)
-    (hrun₁ : MultiProcess.Runs b (fun _ => False) tr₁) :
+    (hrun₀ : MultiProcess.Runs b .allOff (fun _ => False) tr₀)
+    (hrun₁ : MultiProcess.Runs b .allOff (fun _ => False) tr₁) :
     TwoProcessCommitImportWitness b := by
   let W : MultiProcess.ArtifactProvenance [tr₀, tr₁] :=
     { rank := fun s => 4 * s.run + s.step
@@ -1094,7 +1109,7 @@ private theorem twoProcess_wiring_and_noCollision {b : BuildIdentity}
           | n + 3 => simp at hi
         | n + 2 => simp at hk
       snapshotMatch := by
-        intro k i trK ev bytes secsL tcL threads iid' hk hi hev
+        intro k i trK ev bytes secsL tcL threads enabled iid' hk hi hev
         subst htr₀ htr₁
         match k with
         | 0 =>
@@ -1124,7 +1139,7 @@ private theorem twoProcess_wiring_and_noCollision {b : BuildIdentity}
     · rintro ⟨_, _, _, hsnap, _⟩; simp [W] at hsnap
     · exact False.elim
   have hruns : ∀ (k : Nat) (tr : MultiProcess.Transcript), ([tr₀, tr₁] : List MultiProcess.Transcript)[k]? = some tr →
-      MultiProcess.Runs b (MultiProcess.UsedSnapshotWrite W k) tr := by
+      MultiProcess.Runs b .allOff (MultiProcess.UsedSnapshotWrite W k) tr := by
     intro k tr hk
     rw [hrelEq k]
     match k with
@@ -1135,12 +1150,12 @@ private theorem twoProcess_wiring_and_noCollision {b : BuildIdentity}
     rintro ⟨s₁, hs₁, s₂, hs₂, hne, _⟩
     subst htr₀ htr₁
     have hem : MultiProcess.emittedSections [[
-        ⟨.session (.newInput witnessOneThread), 0⟩,
+        ⟨.session (.newInput witnessOneThread false), 0⟩,
         ⟨.nameNativeModule 0 0#u32 "M", .Ok ()⟩,
         ⟨.beginModuleArtifact 0 witnessArg, .Ok 0⟩,
         ⟨.commitModuleArtifact 0 0 witnessArg .source, .Ok (witnessBytes, witnessHash)⟩
       ], [
-        ⟨.session (.newInput witnessOneThread), 0⟩,
+        ⟨.session (.newInput witnessOneThread false), 0⟩,
         ⟨.nameNativeModule 0 0#u32 "M", .Ok ()⟩,
         ⟨.importModuleArtifact 0 witnessArg witnessBytes witnessHash, .Ok .source⟩
       ]] = [witnessBytes] := by
@@ -1148,12 +1163,12 @@ private theorem twoProcess_wiring_and_noCollision {b : BuildIdentity}
     rw [hem] at hs₁ hs₂
     simp only [List.mem_singleton] at hs₁ hs₂
     exact hne (hs₁.trans hs₂.symm)
-  exact ⟨tr₀, tr₁, W, hruns, hnoColl,
+  exact ⟨tr₀, tr₁, W, ⟨.allOff, hruns⟩, hnoColl,
     3, 2, 0, 0, 0, witnessArg, witnessBytes, witnessHash, .source,
     by rw [htr₀]; rfl, by rw [htr₁]; rfl, rfl⟩
 
 /-- Concrete two-process non-vacuity witness for `Leap.Statement.MultiProcess.kernel_sound` over an empty module `"M"`:
-process 0 creates an ordinary input (`newInput witnessOneThread`), names module `0` as `"M"`,
+process 0 creates an ordinary input (`newInput witnessOneThread false`), names module `0` as `"M"`,
 opens and commits the empty module artifact (`beginModuleArtifact` + `commitModuleArtifact`), and
 process 1 creates an ordinary input, names module `0` as `"M"`, and imports the exact same bytes
 and BLAKE3 digest (`importModuleArtifact`), returning `.source`. Both transcripts satisfy

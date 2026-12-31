@@ -114,6 +114,12 @@ noncomputable def alloc.string.String.Insts.CoreHashHash.hash
     let bytes ← alloc.string.String.Insts.CoreOpsDerefDerefStr.deref value
     Str.Insts.CoreHashHash.hash corehashHasherInst bytes state
 
+@[rust_fun "core::array::{core::hash::Hash<[@T; @N]>}::hash"]
+noncomputable def Array.Insts.CoreHashHash.hash
+    {T H : Type _} {N : Std.Usize} (hash : core.hash.Hash T) (hasher : core.hash.Hasher H) :
+    Array T N → H → Result H :=
+  fun a => Slice.Insts.CoreHashHash.hash hash hasher (Array.to_slice a)
+
 @[rust_fun "alloc::vec::{core::hash::Hash<alloc::vec::Vec<@T, @A>>}::hash"]
 noncomputable def alloc.vec.Vec.Insts.CoreHashHash.hash
   {T : Type _} (_ : Type _) {H : Type _}

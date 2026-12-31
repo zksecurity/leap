@@ -9,12 +9,15 @@ public import LeapRefinement.Host.Twin.Reads.L003_3
 public import LeapRefinement.Host.Twin.Reads.L004_5
 public import LeapRefinement.Host.Twin.Reads.L006_5
 public import LeapRefinement.Host.Twin.Reads.L007_3
+public import LeapRefinement.Host.Twin.Reads.L007_4
+public import LeapRefinement.Host.Twin.Reads.L009_2
 public import LeapRefinement.Host.Twin.Reads.L012_0
 public import LeapRefinement.Host.Twin.Reads.L014_0
 public import LeapRefinement.Host.Twin.Reads.L015_0
 public import LeapRefinement.Host.Twin.Reads.L016_1
 public import LeapRefinement.Host.Twin.Reads.L016_2
 public import LeapRefinement.Host.Twin.Reads.L017_1
+public import LeapRefinement.Host.Twin.Reads.L017_2
 public import LeapRefinement.Host.Twin.Reads.L019_0
 public import LeapRefinement.Host.Twin.Reads.L019_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -27,4 +30,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.nbe.diagnost
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.parse.Input.mutual_definitions_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.parse.Input.settle_batch.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.parse.validate_signature
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.vlean.hasher.StatementHasher.certify_theorem_loop
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L020_1

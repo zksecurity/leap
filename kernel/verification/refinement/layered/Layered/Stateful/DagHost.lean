@@ -49,7 +49,7 @@ private theorem m6SessionLeaveState_pools {st post : Leap.Statement.MultiProcess
     (h : Leap.Statement.MultiProcess.sessionLeaveState st c args ret out = some post) :
     post.pools = st.pools ∧ post.nextPoolId = st.nextPoolId := by
   cases c with
-  | newInput _ =>
+  | newInput _ _ =>
     simp only [Leap.Statement.MultiProcess.sessionLeaveState] at h
     split at h <;> cases h; exact ⟨rfl, rfl⟩
   | inspect _ _ =>
@@ -86,7 +86,7 @@ theorem m6LeaveState_pool_props {st post : Leap.Statement.MultiProcess.HostState
     obtain ⟨hp, hn⟩ := m6SessionLeaveState_pools h
     exact ⟨hn ▸ Nat.le_refl _, fun hlt pid ch hch => hn ▸ hlt pid ch (hp ▸ hch),
       fun _ _ _ => congrFun hp _⟩
-  | newRoot _ | thaw _ _ =>
+  | newRoot _ _ | thaw _ _ =>
     simp only [Leap.Statement.MultiProcess.leaveState] at h; split at h <;> cases h
     exact ⟨Nat.le_refl _, fun hlt => hlt, fun _ _ _ => rfl⟩
   | nameNativeModule _ _ _ | registerUnexposedDefs _ _ _ | enterRootView _ _ _ _ _ _ _ | rollbackModuleArtifact _ _ =>
@@ -108,7 +108,7 @@ theorem m6LeaveState_pool_props {st post : Leap.Statement.MultiProcess.HostState
     cases ret <;> cases out <;> simp only [Leap.Statement.MultiProcess.leaveState] at h <;> try cases h
     · exact ⟨Nat.le_refl _, fun hlt => hlt, fun _ _ _ => rfl⟩
     · split at h <;> cases h; exact ⟨Nat.le_refl _, fun hlt => hlt, fun _ _ _ => rfl⟩
-  | loadBootstrapMapped _ _ _ _ | loadBootstrapMappedRoot _ _ _ _ =>
+  | loadBootstrapMapped _ _ _ _ _ | loadBootstrapMappedRoot _ _ _ _ _ =>
     obtain ⟨hp, hn⟩ := loadLeaveState_pools h
     exact ⟨hn ▸ Nat.le_refl _, fun hlt pid ch hch => hn ▸ hlt pid ch (hp ▸ hch),
       fun _ _ _ => congrFun hp _⟩

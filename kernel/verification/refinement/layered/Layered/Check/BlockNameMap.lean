@@ -372,7 +372,10 @@ private theorem env_insert_arc_name_map {ev : env.Environment} {d : alloc.sync.A
 private theorem insert_decl_name_map {inp out : parse.Input} {d : env.Decl} {r}
     (h : parse.Input.insert_decl inp d = Result.ok (r, out)) :
     out.env.name_map = inp.env.name_map := by
-  unfold parse.Input.insert_decl parse.Input.insert_decl_arc at h
+  unfold parse.Input.insert_decl at h
+  simp only [lift, bind_ok] at h
+  rcases insert_decl_arc_cases h with ⟨_, -, rfl⟩ | h
+  · rfl
   have refresh {inside after : parse.Input} {force : Bool}
       (run : parse.views.Input.refresh_context inside force = Result.ok after) :
       after.env.name_map = inside.env.name_map := by

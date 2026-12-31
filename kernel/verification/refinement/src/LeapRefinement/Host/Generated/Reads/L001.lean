@@ -120,4 +120,18 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.veri
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.verified_level_store.rewind
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.verified_level_subst.identity
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.verified_universe.compare
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.vlean.cert.format_named_error
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.vlean.cert.format_vlean_refusal_message
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.vlean.cert.is_canonical_one_part
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.vlean.cert.is_canonical_two_part
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.vlean.cert.is_level_one
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.vlean.cert.next_original_name_step
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.vlean.cert.poll_grammar_cancel
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.vlean.cert.recursor_key
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.vlean.hasher.StatementHasher.build_block_structure_loop1_loop0
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.vlean.hasher.StatementHasher.original_two_part_name
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.vlean.hasher.StatementHasher.push_block_ctors_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.vlean.hasher.StatementHasher.push_block_recs_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.vlean.hasher.decl_name_equals_parts_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.vlean.hasher.poll_cancel
 derive_reads_within Generated LeapRefinement.Host.Generated.Bodies.L001

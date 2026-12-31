@@ -12,13 +12,13 @@ open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint
 open Leap.Host Leap.Host.Occurrence Leap.Host.PureRun Leap.Statement Leap.EndStatement
 open Leap.Refinement.Terms
 
--- Reads `decls` (guarded flat map) in shard `L000_7` used by `L007_2`.
-derive_transfer_source Leap.Host.Transfer.storage.Map.get_base_decls_L000_7_may_have_nested_src
-  from Leap.Host.Twin.Body.Kernel.storage.Map.get_base.i668714140.LeapRefinement.Host.Twin.Bodies.L000_7
+-- Reads `decls` (guarded flat map) in shard `L000_11` used by `L007_2`.
+derive_transfer_source Leap.Host.Transfer.storage.Map.get_base_decls_L000_11_may_have_nested_src
+  from Leap.Host.Twin.Body.Kernel.storage.Map.get_base.i668714140.LeapRefinement.Host.Twin.Bodies.L000_11
   with "0"
 
-derive_transfer_source Leap.Host.Transfer.storage.Map.get_decls_L000_7_may_have_nested_src
-  from Leap.Host.Twin.Body.Kernel.storage.Map.get.i1676951880.LeapRefinement.Host.Twin.Bodies.L000_7
+derive_transfer_source Leap.Host.Transfer.storage.Map.get_decls_L000_11_may_have_nested_src
+  from Leap.Host.Twin.Body.Kernel.storage.Map.get.i1676951880.LeapRefinement.Host.Twin.Bodies.L000_11
   with "0"
 
 -- Agreement checks the declarations reached by the fixed mention predicate.

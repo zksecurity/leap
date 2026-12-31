@@ -4,6 +4,10 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L036_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_4
+public import LeapRefinement.Host.Twin.Same.L003_2
+public import LeapRefinement.Host.Twin.Same.L004_3
+public import LeapRefinement.Host.Twin.Same.L006_5
 public import LeapRefinement.Host.Twin.Same.L007_0
 public import LeapRefinement.Host.Twin.Same.L023_0
 public import LeapRefinement.Host.Twin.Same.L023_1
@@ -15,6 +19,5 @@ meta import LeapRefinement.Host.SameCores
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.inductive.generate_auxiliary
-derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.parse.check_positions_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.parse.recheck_run_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.parse.check_one
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L036_0

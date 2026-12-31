@@ -19,6 +19,8 @@ import Layered.Check.QuotientSteps
 import Layered.Check.CheckEq
 import Layered.Check.BuiltinsValidateFrame
 import Layered.Session.Spelling
+import Layered.Session.Certificate
+import Layered.Session.Ordinary
 import Layered.Stateful.Rep
 import Model.Reserved
 import Model.Restrict
@@ -713,7 +715,7 @@ private theorem fields_reverse {s s' : parse.Input} (h : RepFieldsEq s s') : Rep
   ⟨h.t.symm, h.env.symm, h.names.symm, h.levels.symm, h.exprs.symm, h.threads.symm, h.jobs.symm,
     h.recording_deps.symm, h.stores.symm, h.package_verdicts.symm, h.base_verdicts.symm, h.context.symm,
     h.generations.symm, h.dependencies.symm, h.transaction.symm, h.dependency_undo.symm,
-    h.transaction_failed.symm, h.clique.symm, h.views.symm, h.fingerprints.symm, h.root.symm⟩
+    h.transaction_failed.symm, h.clique.symm, h.views.symm, h.fingerprints.symm, h.root.symm, h.mode.symm⟩
 
 /-- `parse.Input.check_dependencies` marks every constant reached by `e` in `s.dependencies`
 (recording `dependency_undo`), verifying every mentioned constant is installed and visible in
@@ -805,7 +807,7 @@ theorem check_dependencies_rep_frame {s s' : parse.Input} {k : Model.K} {g : Rep
     dependency_undo := s'.dependency_undo
     string_package := s'.string_package }
   have fields : RepFieldsEq mid s' := ⟨ht, he, hn, hl, hx, th, jobs, plain'.trans plain.symm,
-    st, pk, base, ctx, gen, rfl, tx, rfl, tf, cl, views, fp, rt⟩
+    st, pk, base, ctx, gen, rfl, tx, rfl, tf, cl, views, fp, rt, check_dependencies_mode (s := s) plain hcall⟩
   have reframe : RepStep mid s' := RepStep.of_fields_string fields rfl
   have core : RepPhysFailed mid g.rows :=
     { hp.core with depsTail := tail }
@@ -878,7 +880,7 @@ theorem check_dependencies_rep_frame {s s' : parse.Input} {k : Model.K} {g : Rep
     have j : RepJobs mid k g := by
       refine ⟨fun job mem => ?_, hj.gens, hj.gensCached, hj.model.1, ?_⟩
       · have checked := hj.jobs job mem
-        exact ⟨checked.row, checked.safe, checked.params, checked.dead, checked.known, checked.env, checked.closed⟩
+        exact ⟨checked.row, checked.safe, checked.params, checked.dead, checked.known, checked.env, checked.closed, checked.uncertified⟩
       · intro i bounded
         obtain ⟨ent, index, checked, ⟨row, mem, slot, den⟩, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL⟩ := hj.model.2 i bounded
         refine ⟨ent, index, checked, ⟨row, mem, slot, den.mono grow⟩, ?_, mentions, ?_, ?_, hnatC, hboolC, hnatL, hstrL⟩
@@ -1758,7 +1760,7 @@ theorem insert_decl_keeps_jobs_of_rows {s s' : parse.Input} {k : Model.K} {g : R
   · intro j mem
     have good := jobs.jobs j (jh ▸ mem)
     refine ⟨keep _ _ good.row, good.safe, good.params, ⟨good.dead.1, good.dead.2.trans progress.1⟩,
-      ?_, th.symm ▸ good.env.insert ins admissible, th.symm ▸ good.closed⟩
+      ?_, th.symm ▸ good.env.insert ins admissible, th.symm ▸ good.closed, good.uncertified⟩
     intro i text o keys hknown
     rw [resolve_nonlive_env good.dead.1 text (ev := s.env)]
     exact good.known i text o keys hknown
@@ -1841,8 +1843,10 @@ abbrev ImmediateInstallPass {s s' : parse.Input} {k : Model.K} {g : RepGhost} {c
 
 theorem insert_decl_refused {a b : parse.Input} {row : env.Decl} {err : error_ast.Error error.Diagnostic}
     (call : parse.Input.insert_decl a row = .ok (.Err err, b)) : b = a := by
-  unfold parse.Input.insert_decl parse.Input.insert_decl_arc at call
-  simp only [lift, alloc.sync.Arc.new, alloc.sync.Arc.deref, bind_ok] at call
+  unfold parse.Input.insert_decl at call
+  simp only [lift, bind_ok] at call
+  rcases insert_decl_arc_cases call with ⟨_, -, same⟩ | call
+  · exact same
   obtain ⟨⟨r, ev⟩, ins, call⟩ := bind_eq_ok call
   cases r with
   | Err err₁ =>
@@ -2309,7 +2313,7 @@ theorem fingerprint_of_rep {a b : parse.Input} {k : Model.K} {g : RepGhost} {ctr
       | queued hj => exact atReader _ _ (.queued hj) num
   · refine ⟨fun job mem => ?_, jobs.gens, jobs.gensCached, jobs.model.lenEq, fun i bounded => ?_⟩
     · have h := jobs.jobs job mem
-      exact ⟨h.row, h.safe, h.params, h.dead, h.known, h.env, h.closed⟩
+      exact ⟨h.row, h.safe, h.params, h.dead, h.known, h.env, h.closed, h.uncertified⟩
     · obtain ⟨entry, index, checked, ⟨row, one, hit, read⟩, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL⟩ :=
         jobs.model.entries i bounded
       refine ⟨entry, index, checked, ⟨row, one, hit, read.mono grow⟩, ?_, mentions, ?_, ?_, hnatC, hboolC, hnatL, hstrL⟩
@@ -2350,7 +2354,7 @@ abbrev DeferredInstallPass {s s' : parse.Input} {k : Model.K} {g : RepGhost} {ct
       | .Opaque, some v => if fp then ∃ fpv, o = some (alloc.sync.Arc.new (.Theorem fpv))
           else o = some (alloc.sync.Arc.new (.Body v isThm))
       | _, _ => o = none) ∧
-    s'.jobs.val = out.jobs.val ++ [⟨alloc.sync.Arc.new { rawRow with identity := o }, val, isThm, lim, a.context⟩] ∧
+    s'.jobs.val = out.jobs.val ++ [⟨alloc.sync.Arc.new { rawRow with identity := o }, val, isThm, lim, a.context, none⟩] ∧
     s' = { out with count := s'.count, jobs := s'.jobs }
 
 private abbrev InstallExit := core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input
@@ -2431,6 +2435,65 @@ private noncomputable def installRowIdentity (s : parse.Input) (d : env.Decl) (o
     else Result.ok (.inl (s, d.identity))
   else Result.ok (.inl (s, d.identity))
 
+private theorem raw_candidate {s : parse.Input} {t : term.Terms} {v n : U32}
+    (root : arenaCell s.env.name_keys (0#u32).val = some .Root)
+    (run : vlean.cert.certificate_candidate_head s.env t v = .ok (some n)) :
+    HasVLeanSound s.env := by
+  unfold vlean.cert.certificate_candidate_head at run
+  simp only [env.Environment.impl.decls, bind_ok] at run
+  unwind run
+  all_goals cases Result.ok_injective run
+  all_goals try contradiction
+  subst_vars
+  exact hasVLeanSound_of_tests (n := n) root (by assumption) (by assumption)
+
+private noncomputable def installCapture (s : parse.Input) (t : term.Terms) (row : env.Decl)
+    (value : Option U32) (isThm : Bool) (context : synthetic.Context) (lim : limits.Limits) :
+    Result (Sum (term.Terms × Option U32 × Option vlean.cert.CertifiedJob) InstallExit) := do
+  if s.vlean_enabled then
+    if isThm then
+      if row.unsafe_ then Result.ok (.inl (t, value, none))
+      else if row.partial then Result.ok (.inl (t, value, none))
+      else match value with
+        | none => Result.ok (.inl (t, none, none))
+        | some v =>
+          let head ← vlean.cert.certificate_candidate_head s.env t v
+          let picked : Sum (Option vlean.cert.CertifiedJob) InstallExit ← match head with
+            | none => Result.ok (.inl none)
+            | some sound =>
+              let r ← vlean.cert.capture_certified_job { s with t } row v sound context lim
+              match r with
+              | .Ok cert => Result.ok (.inl (some cert))
+              | .Err e => Result.ok (.inr (.Err e, { s with t }))
+          match picked with
+          | .inl cert => Result.ok (.inl (t, value, cert))
+          | .inr p => Result.ok (.inr p)
+    else Result.ok (.inl (t, value, none))
+  else Result.ok (.inl (t, value, none))
+
+private theorem installCapture_eq {s : parse.Input} {t : term.Terms} {row : env.Decl} {value : Option U32}
+    {isThm : Bool} {context : synthetic.Context} {lim : limits.Limits} {out}
+    (ordinary : OrdinaryReceiver s) (root : arenaCell s.env.name_keys (0#u32).val = some .Root)
+    (run : installCapture s t row value isThm context lim = .ok out) :
+    out = .inl (t, value, none) := by
+  unfold installCapture at run
+  split at run
+  · rename_i enabled
+    split at run
+    · split at run
+      · exact (Result.ok_injective run).symm
+      split at run
+      · exact (Result.ok_injective run).symm
+      cases value with
+      | none => exact (Result.ok_injective run).symm
+      | some v =>
+        obtain ⟨head, found, run⟩ := bind_eq_ok run
+        cases head with
+        | none => simp only [bind_ok] at run; exact (Result.ok_injective run).symm
+        | some n => exact (ordinary.absent enabled (raw_candidate root found)).elim
+    · exact (Result.ok_injective run).symm
+  · exact (Result.ok_injective run).symm
+
 private noncomputable def installValidatedRow (s : parse.Input) (row : env.Decl) (val : Option U32)
     (isThm flagged : Bool) : Result InstallExit := do
   let context ← parse.views.Input.context s
@@ -2443,14 +2506,19 @@ private noncomputable def installValidatedRow (s : parse.Input) (row : env.Decl)
       | .Ok _ => Result.ok (.Ok (), { out with count := Usize.wrapping_add out.count 1#usize })
       | .Err _ => Result.ok (ir, out)
     else
-      let decl := alloc.sync.Arc.new row
-      let (ir, out) ← parse.Input.insert_decl_arc { s with t } (alloc.sync.Arc.clone decl)
-      match ir with
-      | .Ok _ =>
-        let lim ← limits.Limits.declaring
-        let jobs ← alloc.vec.Vec.push out.jobs (⟨decl, val, isThm, lim, context⟩ : parse.Job)
-        Result.ok (.Ok (), { out with count := Usize.wrapping_add out.count 1#usize, jobs })
-      | .Err _ => Result.ok (ir, out)
+      let lim ← limits.Limits.declaring
+      let picked ← installCapture s t row val isThm context.deref lim
+      match picked with
+      | .inl p =>
+        let (t', value, cert) := p
+        let decl := alloc.sync.Arc.new row
+        let (ir, out) ← parse.Input.insert_decl_arc { s with t := t' } (alloc.sync.Arc.clone decl)
+        match ir with
+        | .Ok _ =>
+          let jobs ← alloc.vec.Vec.push out.jobs (⟨decl, value, isThm, lim, context, cert⟩ : parse.Job)
+          Result.ok (.Ok (), { out with count := Usize.wrapping_add out.count 1#usize, jobs })
+        | .Err _ => Result.ok (ir, out)
+      | .inr p => Result.ok p
   | .Err _ => Result.ok (r, { s with t })
 
 private noncomputable def installPicked (a : parse.Input) (d : env.Decl) (kind : env.Kind)
@@ -2518,7 +2586,8 @@ private theorem install_after_closed {s out : parse.Input} {d : env.Decl} {val :
     exact .inr ⟨hclosed, by intro x hx; cases hx; exact checked, run⟩
 
 private abbrev InstallState (s : parse.Input) (k : Model.K) (g : RepGhost) (ctr : Nat) (a : parse.Input) :=
-  ArenasExtend s a ∧ Rep a k g ctr ∧ a.t = s.t ∧ a.env = s.env ∧ a.views = s.views
+  ArenasExtend s a ∧ Rep a k g ctr ∧ a.t = s.t ∧ a.env = s.env ∧ a.views = s.views ∧
+    a.vlean_enabled = s.vlean_enabled
 
 private theorem installFailed {s a : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     (grow : ArenasExtend s a) (rep : Rep a k g ctr) : IndFailCore s k g ctr a :=
@@ -2536,7 +2605,7 @@ private theorem flagged_checks {s : parse.Input} {k : Model.K} {g : RepGhost} {c
     ∃ a, checked = .inl (a, d.kind, val) ∧ InstallState s k g ctr a ∧ RootOK s d.name d.ty ∧
       ∀ v, val = some v → RootOK s d.name v := by
   let Good := InstallState s k g ctr
-  have here : Good s := ⟨ArenasExtend.refl s, hrep, rfl, rfl, rfl⟩
+  have here : Good s := ⟨ArenasExtend.refl s, hrep, rfl, rfl, rfl, rfl⟩
   have walk {a b : parse.Input} {e : U32} {params : Slice U32} {scope : Slice (U32 × Usize)}
       {rejects : Bool} {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
       (call : parse.Input.check_uninterpreted_expr a e params scope rejects = .ok (r, b)) :
@@ -2544,7 +2613,8 @@ private theorem flagged_checks {s : parse.Input} {k : Model.K} {g : RepGhost} {c
     intro h
     have step := check_uninterpreted_expr_repStep h.2.1.2.2.1.core.keys.tables call
     exact ⟨h.1.trans (ArenasExtend.of_repFields step.fields), h.2.1.of_repStep step,
-      step.fields.t.trans h.2.2.1, step.fields.env.trans h.2.2.2.1, step.fields.views.trans h.2.2.2.2⟩
+      step.fields.t.trans h.2.2.1, step.fields.env.trans h.2.2.2.1, step.fields.views.trans h.2.2.2.2.1,
+      step.fields.mode.trans h.2.2.2.2.2⟩
   have uninterpRoot {a b : parse.Input} {e : U32} {params : Slice U32} {scope : Slice (U32 × Usize)}
       {rejects : Bool} (ha : Good a)
       (hscope : ∀ p ∈ scope.val, p.1 = d.name)
@@ -2555,7 +2625,7 @@ private theorem flagged_checks {s : parse.Input} {k : Model.K} {g : RepGhost} {c
     obtain ⟨_, _, hreach, hlits⟩ := uninterp_ok hnt ha.2.1.2.2.1.core.terms.store.terms.store hlit call
     have ht := ha.2.2.1
     have he := ha.2.2.2.1
-    have hv := ha.2.2.2.2
+    have hv := ha.2.2.2.2.1
     refine ⟨fun n hr => ?_, fun nm hl => he ▸ hlits nm (ht.symm ▸ hl)⟩
     rcases hreach n (ht.symm ▸ hr) with hd | ⟨p, hp, hpn⟩
     · exact .inl ((declared_congr (inp := s) (inp' := a) hv he).mp hd)
@@ -2607,7 +2677,7 @@ private theorem safe_checks {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr 
       (installMentions s k rawRow.ty ∧ RootOK s rawRow.name rawRow.ty) ∧
       ∀ v, val = some v → installMentions s k v ∧ RootOK s rawRow.name v := by
   let Good := InstallState s k g ctr
-  have here : Good s := ⟨ArenasExtend.refl s, hrep, rfl, rfl, rfl⟩
+  have here : Good s := ⟨ArenasExtend.refl s, hrep, rfl, rfl, rfl, rfl⟩
   have scopeCheck {a b : parse.Input} {root nm : U32} {params : Slice U32}
       {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
       (call : parse.Input.check_universe_scope a root params nm = .ok (r, b)) :
@@ -2615,7 +2685,8 @@ private theorem safe_checks {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr 
     intro h
     have hs := check_universe_scope_repStep h.2.1.2.2.1.core.keys.tables call
     exact ⟨h.1.trans (ArenasExtend.of_repFields hs.fields), h.2.1.of_repStep hs,
-      hs.fields.t.trans h.2.2.1, hs.fields.env.trans h.2.2.2.1, hs.fields.views.trans h.2.2.2.2⟩
+      hs.fields.t.trans h.2.2.1, hs.fields.env.trans h.2.2.2.1, hs.fields.views.trans h.2.2.2.2.1,
+      hs.fields.mode.trans h.2.2.2.2.2⟩
   have depFailed {a b : parse.Input} {root : U32} {err : error_ast.Error error.Diagnostic}
       (call : parse.Input.check_dependencies a root = .ok (.Err err, b))
       (operand : ∃ tm, DenotesTerm s root tm) (pre : Good a) : IndFailCore s k g ctr b := by
@@ -2647,16 +2718,17 @@ private theorem safe_checks {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr 
         stableT.symm ▸ TermArenasExtend.refl a.t.scope,
         stableT.symm ▸ ArenaExtends.refl _, stableE.symm ▸ ArenaExtends.refl _, stableE.symm ▸ ArenaExtends.refl _⟩
     have rootOK : RootOK s rawRow.name root := by
-      refine ⟨fun n hr => .inl ((declared_congr (inp := s) (inp' := a) pre.2.2.2.2 pre.2.2.2.1).mp
+      refine ⟨fun n hr => .inl ((declared_congr (inp := s) (inp' := a) pre.2.2.2.2.1 pre.2.2.2.1).mp
         (dep.2.2.2.2.2.1 n (pre.2.2.1.symm ▸ hr))),
         fun nm hl => pre.2.2.2.1 ▸ hlits nm (pre.2.2.1.symm ▸ hl)⟩
     refine ⟨⟨pre.1.trans grow, (success rfl).2,
-        stableT.trans pre.2.2.1, stableE.trans pre.2.2.2.1, dep.2.2.1.trans pre.2.2.2.2⟩,
+        stableT.trans pre.2.2.1, stableE.trans pre.2.2.2.1, dep.2.2.1.trans pre.2.2.2.2.1,
+        (check_dependencies_mode pre.2.1.2.2.2.2.2.1.constant.1 call).trans pre.2.2.2.2.2⟩,
       fun tm denote => ⟨fun nm mem => (success rfl).1 nm ((DenotesTerm.functional den denote).symm ▸ mem),
         fun hstr => by
           obtain ⟨eStr, xStr, hnb, hcell⟩ := denotesTerm_hasStr_nodeBelow (denote.mono pre.1) hstr
           exact StringPackageAdmitted.congr (stableE.trans pre.2.2.2.1).symm
-            (dep.2.2.1.trans pre.2.2.2.2).symm (hsp eStr xStr hnb hcell)⟩, rootOK⟩
+            (dep.2.2.1.trans pre.2.2.2.2.1).symm (hsp eStr xStr hnb hcell)⟩, rootOK⟩
   unfold installSafeChecks at run
   obtain ⟨⟨r, a⟩, tyRun, run⟩ := bind_eq_ok run
   cases r
@@ -2721,7 +2793,8 @@ private theorem install_picked {s a out : parse.Input} {k : Model.K} {g : RepGho
       have grow : ArenasExtend a b := by rw [eq]; exact ArenasExtend.refl a
       have hb : InstallState s k g ctr b :=
         ⟨ha.1.trans grow, fingerprint_of_rep fingerprint ha.2.1, (by rw [eq] : b.t = a.t).trans ha.2.2.1,
-         (by rw [eq] : b.env = a.env).trans ha.2.2.2.1, (by rw [eq] : b.views = a.views).trans ha.2.2.2.2⟩
+         (by rw [eq] : b.env = a.env).trans ha.2.2.2.1, (by rw [eq] : b.views = a.views).trans ha.2.2.2.2.1,
+         (by rw [eq] : b.vlean_enabled = a.vlean_enabled).trans ha.2.2.2.2.2⟩
       cases verdict with
       | Err err =>
         simp only [Aeneas.Std.uncurry_apply_pair, bind_ok] at run
@@ -2737,6 +2810,7 @@ private theorem install_picked {s a out : parse.Input} {k : Model.K} {g : RepGho
 private theorem install_validate_error {s a out : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     {row : env.Decl} {val : Option U32} {isThm flagged : Bool} {err}
     (ha : InstallState s k g ctr a)
+    (guard : flagged = false → OrdinaryReceiver a)
     (run : installValidatedRow a row val isThm flagged = .ok (.Err err, out)) :
     IndFailCore s k g ctr out := by
   unfold installValidatedRow at run
@@ -2750,10 +2824,14 @@ private theorem install_validate_error {s a out : parse.Input} {k : Model.K} {g 
     exact failed
   cases flagged
   · simp only [Aeneas.Std.uncurry_apply_pair, Bool.false_eq_true, ↓reduceIte, alloc.sync.Arc.clone] at run
+    obtain ⟨lim, _, run⟩ := bind_eq_ok run
+    obtain ⟨picked, capture, run⟩ := bind_eq_ok run
+    have eq := installCapture_eq (guard rfl) ha.2.1.2.2.1.core.keys.tables.2.2.2.1 capture
+    subst picked
+    dsimp only at run
     obtain ⟨⟨ir, b⟩, insert, run⟩ := bind_eq_ok run
     cases ir
     case Ok =>
-      obtain ⟨_, _, run⟩ := bind_eq_ok run
       obtain ⟨_, _, run⟩ := bind_eq_ok run
       cases (Prod.mk.inj (Result.ok_injective run)).1
     obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective run)
@@ -2791,7 +2869,7 @@ private theorem install_immediate_result {s out : parse.Input} {k : Model.K} {g 
       (out := out) (r := r) run with ⟨⟨_, rfl⟩, failed⟩ | ⟨b, o, hb, selected, validated⟩
   · exact failed
   cases r
-  case Err => exact install_validate_error hb validated
+  case Err => exact install_validate_error hb (fun h => by cases h) validated
   have row : { d with identity := o } = immediateRow d val isThm := by
     unfold immediateRow
     unfold SelectedIdentity at selected
@@ -2807,11 +2885,11 @@ private theorem install_immediate_result {s out : parse.Input} {k : Model.K} {g 
   case Err => cases (Prod.mk.inj (Result.ok_injective validated)).1
   have result := (Prod.mk.inj (Result.ok_injective validated)).2.symm
   exact ⟨tyClosed, valClosed, tyRoot, valRoot, b, ctx.deref, t, final,
-    hb.1, hb.2.1, hb.2.2.1, hb.2.2.2.1, hb.2.2.2.2, validate, insert, by rw [result]⟩
+    hb.1, hb.2.1, hb.2.2.1, hb.2.2.2.1, hb.2.2.2.2.1, validate, insert, by rw [result]⟩
 
 private theorem install_deferred_result {s out : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     {d : env.Decl} {val : Option U32} {isThm fp : Bool} {r}
-    (hrep : Rep s k g ctr) (safe : d.unsafe_ = false ∧ d.«partial» = false)
+    (hrep : Rep s k g ctr) (ordinary : OrdinaryReceiver s) (safe : d.unsafe_ = false ∧ d.«partial» = false)
     (identity : d.identity = none) (opaqueValue : d.kind = .Opaque → ∃ v, val = some v)
     (hty : ∃ ty, DenotesTerm s d.ty ty) (hval : ∀ v, val = some v → ∃ term, DenotesTerm s v term)
     (call : s.install d val isThm fp = .ok (r, out)) :
@@ -2831,23 +2909,29 @@ private theorem install_deferred_result {s out : parse.Input} {k : Model.K} {g :
   rcases install_picked ha identity opaqueValue (isThm := isThm) (fp := fp) (flagged := false)
       (out := out) (r := r) run with ⟨⟨_, rfl⟩, failed⟩ | ⟨b, o, hb, selected, validated⟩
   · exact failed
+  have current : OrdinaryReceiver b := ordinary.frame hb.2.2.2.2.2
+    (congrArg (·.name_keys) hb.2.2.2.1) (congrArg (·.decls) hb.2.2.2.1)
   cases r
-  case Err => exact install_validate_error hb validated
+  case Err => exact install_validate_error hb (fun _ => current) validated
   unfold installValidatedRow at validated
   simp only [parse.views.Input.context, alloc.sync.Arc.deref, alloc.sync.Arc.clone,
     Bool.false_eq_true, ↓reduceIte, bind_ok] at validated
   obtain ⟨⟨verdict, t⟩, validate, validated⟩ := bind_eq_ok validated
   cases verdict
   case Err => cases (Prod.mk.inj (Result.ok_injective validated)).1
+  obtain ⟨lim, _, validated⟩ := bind_eq_ok validated
+  obtain ⟨picked, capture, validated⟩ := bind_eq_ok validated
+  have eq := installCapture_eq current hb.2.1.2.2.1.core.keys.tables.2.2.2.1 capture
+  subst picked
+  dsimp only at validated
   obtain ⟨⟨ir, final⟩, insert, validated⟩ := bind_eq_ok validated
   cases ir
   case Err => cases (Prod.mk.inj (Result.ok_injective validated)).1
-  obtain ⟨lim, _, validated⟩ := bind_eq_ok validated
   obtain ⟨jobs, appended, validated⟩ := bind_eq_ok validated
   have result := (Prod.mk.inj (Result.ok_injective validated)).2.symm
   have jobEq : out.jobs = jobs := by rw [result]
   exact ⟨tyClosed, valClosed, ty.1, fun v h => (body v h).1, ty.2, fun v h => (body v h).2,
-    b, t, final, lim, o, hb.1, hb.2.1, hb.2.2.1, hb.2.2.2.1, hb.2.2.2.2, validate, insert,
+    b, t, final, lim, o, hb.1, hb.2.1, hb.2.2.1, hb.2.2.2.1, hb.2.2.2.2.1, validate, insert,
     selected, jobEq.symm ▸ vec_push_eq appended, by rw [result]⟩
 
 theorem deferred_install_inputs {s : parse.Input} {raw : env.Decl} {value : Option U32}
@@ -3080,7 +3164,7 @@ theorem deferred_jobs_append {out : parse.Input} {jobs : alloc.vec.Vec parse.Job
   have grow : ArenasExtend out { out with jobs := jobs } := ArenasExtend.refl out
   have keepJob (j : parse.Job) (owned : JobOK out g.rows j) :
       JobOK { out with jobs := jobs } g.rows j :=
-    ⟨owned.row, owned.safe, owned.params, owned.dead, owned.known, owned.env, owned.closed⟩
+    ⟨owned.row, owned.safe, owned.params, owned.dead, owned.known, owned.env, owned.closed, owned.uncertified⟩
   have keepRow (j : parse.Job) (entry : Model.Entry)
       (read : ∃ r, entry.rows = [r] ∧ g.rows j.decl.name = some j.decl ∧ DenotesRow out j.decl r) :
       ∃ r, entry.rows = [r] ∧ g.rows j.decl.name = some j.decl ∧
@@ -3193,7 +3277,7 @@ private theorem install_deferred_single {s out : parse.Input} {jobs : alloc.vec.
     (strSafe : row.safe = true → Model.RowHasStrTree row →
       ∀ nm ∈ Model.strLitNames, nm ∈ (Model.logical k.entries).map (·.name))
     (append : jobs.val = out.jobs.val ++ [job])
-    (isDecl : job.decl = d) (context : job.context = s.context)
+    (isDecl : job.decl = d) (context : job.context = s.context) (uncertified : job.cert = none)
     (safe : d.unsafe_ = false ∧ d.«partial» = false) (params : d.params.val.Nodup)
     (closed : TermClosed s.t d.ty ∧ ∀ e ∈ job.value.toList, TermClosed s.t e)
     (jobBody : JobBodyMatches s job entry.decl)
@@ -3265,7 +3349,7 @@ private theorem install_deferred_single {s out : parse.Input} {jobs : alloc.vec.
   have jobGood : JobOK out rows'.rows job := by
     refine ⟨rowLookup, isDecl.symm ▸ safe, isDecl.symm ▸ params,
       ⟨dead, Nat.le_trans (context.symm ▸ caches.cached.2.2.1) progress.1⟩,
-      ?_, terms.symm ▸ captured.insert ins admissible, closed'⟩
+      ?_, terms.symm ▸ captured.insert ins admissible, closed', uncertified⟩
     have oldKnown : KnownResolutions s.env job.context job.context.known := context.symm ▸ caches.cached.1
     intro i text key hs hm
     rw [resolve_nonlive_env dead text (ev := s.env)]
@@ -4540,7 +4624,7 @@ theorem install_deferred_sim_of_pass {s s' : parse.Input} {k : Model.K} {g : Rep
         (NameMapTotal.of_unpacked repA.2.2.1.core.unpacked.2.2.2.2.2.2.2.2.2.2.2.1)
         repA.2.2.2.2.1.views text slot n).mp resolved)
     ((rowDen o).mono growA) ordinary closedAtValidation flags validated
-  let job : parse.Job := ⟨alloc.sync.Arc.new rowRaw, val, isThm, lim, a.context⟩
+  let job : parse.Job := ⟨alloc.sync.Arc.new rowRaw, val, isThm, lim, a.context, none⟩
   have body : JobBodyMatches s job d := deferred_job_body hden hnotImm rfl rfl
   have bodyPrep : JobBodyMatches prepared job d := by
     cases d <;> try exact body
@@ -4736,7 +4820,7 @@ theorem install_deferred_sim_of_pass {s s' : parse.Input} {k : Model.K} {g : Rep
   let entry : Model.Entry := ⟨d, [row], false, sp⟩
   obtain ⟨growOut, repOut⟩ := install_deferred_single (entry := entry) (job := job)
       repT ins names handles ordinary admitted denPrep rfl rfl ((identityOK o id k.entries sp).of_arenasExtend growPrep)
-      strSafeRow appended rfl rfl flags params closed bodyPrep mentions
+      strSafeRow appended rfl rfl rfl flags params closed bodyPrep mentions
       (fun text fixed h hr => (spec text fixed h).mp hr) (fun nm _ => spelled nm)
       hNatC hBoolC hNatL hStrL ctx hdcOut
   have countStep : RepStep { out with jobs := s'.jobs } s' := result.symm ▸ RepStep.of_count s'.count
@@ -4754,7 +4838,7 @@ theorem install_deferred_sim_of_pass {s s' : parse.Input} {k : Model.K} {g : Rep
 theorem install_deferred_sim {s s' : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     {rawRow : env.Decl} {val : Option U32} {isThm fp : Bool}
     {d : Model.Decl} {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (hrep : Rep s k g ctr) (hinv : Model.Inv k)
+    (hrep : Rep s k g ctr) (hinv : Model.Inv k) (receiver : OrdinaryReceiver s)
     (hden : DenotesInstallInput s rawRow val isThm d)
     (hfp : fp = true → isThm = true)
     (hnotImm : ¬ Model.Immediate d)
@@ -4772,13 +4856,13 @@ theorem install_deferred_sim {s s' : parse.Input} {k : Model.K} {g : RepGhost} {
   have typeDen : ∃ ty, DenotesTerm s rawRow.ty ty := ⟨sig.type, denSig.2.2⟩
   cases r with
   | Err err =>
-    have fail : IndFailCore s k g ctr s' := install_deferred_result hrep flags identity opaqueValue typeDen denValue hcall
+    have fail : IndFailCore s k g ctr s' := install_deferred_result hrep receiver flags identity opaqueValue typeDen denValue hcall
     exact ⟨fail.2.1, (fun h => by cases h), fun _ h => by cases h; exact fail⟩
   | Ok u =>
     cases u
     obtain ⟨grow, sp, rs, g', subset, rows, _, rep⟩ :=
       install_deferred_sim_of_pass hrep hinv hden hfp hnotImm
-        (install_deferred_result hrep flags identity opaqueValue typeDen denValue hcall)
+        (install_deferred_result hrep receiver flags identity opaqueValue typeDen denValue hcall)
     exact ⟨grow, fun _ => ⟨sp, rs, g', subset, rows, rep⟩, fun _ h => by cases h⟩
 
 /-- The model step and represented state after the checks and insertion of a immediate declaration. -/
@@ -4814,7 +4898,7 @@ theorem install_immediate_sim_of_pass {s s' : parse.Input} {k : Model.K} {g : Re
       growPrep.2.2.1.cells
   have safe (text : Str) (named : arenaCell prepared.env.names rowRaw.name.val = some text)
       (reserved : text ∈ reservedTexts) : rowRaw.unsafe_ = false ∧ rowRaw.«partial» = false := by
-    obtain ⟨read, atName, _, noneShape⟩ := flagged_validation_name flag validated
+    obtain ⟨read, atName, _, noneShape⟩ := flagged_validation_name (d := rowRaw) flag validated
     have eq := Option.some.inj (named.symm.trans atName)
     subst read
     obtain ⟨_, shape⟩ := reserved_shape_reserved reserved
@@ -5294,7 +5378,7 @@ private theorem RepOpen.of_count {s : parse.Input} {k : Model.K} {g : RepGhost} 
       | captured => exact atReader _ _ .captured num
       | queued hj => exact atReader _ _ (.queued hj) num
   · have hj := jobs.jobs job mem
-    exact ⟨hj.row, hj.safe, hj.params, hj.dead, hj.known, hj.env, hj.closed⟩
+    exact ⟨hj.row, hj.safe, hj.params, hj.dead, hj.known, hj.env, hj.closed, hj.uncertified⟩
   · obtain ⟨entry, index, checked, ⟨row, one, hit, read⟩, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL⟩ :=
       jobs.model.entries i bounded
     refine ⟨entry, index, checked, ⟨row, one, hit, read.mono ext⟩, ?_, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL⟩

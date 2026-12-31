@@ -33,7 +33,7 @@ theorem indexMap_default_ok {P : U32 → Prop} {m : parse.IndexMap}
 /-- `Input::new` (`parse.rs:378-430`) starts with the tables of an entry point: the index maps hold the root name
 and level, nothing is recorded, and no mutual block is open. -/
 theorem input_new_entryPhys {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
-    {inp₀ : parse.Input} (hnew : parse.Input.new threads = Result.ok inp₀) : EntryPhys inp₀ := by
+    {inp₀ : parse.Input} {enabled : Bool} (hnew : parse.Input.new threads enabled = Result.ok inp₀) : EntryPhys inp₀ := by
   unfold parse.Input.new at hnew
   obtain ⟨t, ht, hnew⟩ := bind_eq_ok hnew
   obtain ⟨e, he, hnew⟩ := bind_eq_ok hnew

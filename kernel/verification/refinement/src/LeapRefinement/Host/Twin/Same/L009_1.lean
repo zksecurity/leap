@@ -12,7 +12,6 @@ public import LeapRefinement.Host.Twin.Same.L001_5
 public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L002_3
-public import LeapRefinement.Host.Twin.Same.L002_7
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L004_7
 public import LeapRefinement.Host.Twin.Same.L004_8
@@ -28,7 +27,6 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.nbe.Engine.wide_key
 derive_same_for LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.Input.dispatch_batch
 derive_same_for LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.Input.params_within_fast_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.artifact.arena.Encoder.term_loop
@@ -39,4 +37,6 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.scope_backend.Stor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.scope_backend.Storage.intern_bound_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.scope_backend.Storage.node
 derive_same_for LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.snapshot.load_bootstrap_mapped
+derive_same_for LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.vlean.cert.capture_inductive_block_recursors
+derive_same_for LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.vlean.cert.validate_certificate_grammar_loop
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L009_1

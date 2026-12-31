@@ -325,6 +325,7 @@ fn big_uint_arithmetic() {
         for (method, value) in [
             ("CoreOpsArithAddBigUintBigUint.add", a.clone() + b.clone()),
             ("CoreOpsArithMulBigUintBigUint.mul", a.clone() * b.clone()),
+            ("CoreOpsArithMulShared0BigUintBigUint.mul", a.clone() * &b),
             ("CoreOpsBitBitAndBigUintBigUint.bitand", a.clone() & b.clone()),
             ("CoreOpsBitBitOrBigUintBigUint.bitor", a.clone() | b.clone()),
             ("CoreOpsBitBitXorBigUintBigUint.bitxor", a.clone() ^ b.clone()),
@@ -1191,7 +1192,7 @@ fn classed_properties() {
     use std::sync::Arc;
     let mut cases = 0usize;
 
-    // `String` and `Vec` hash as their `str` and slice under one hasher.
+    // Strings hash as str, vectors and arrays as slices under one hasher.
     fn hashed<B: BuildHasher>(build: &B, x: &(impl Hash + ?Sized)) -> u64 {
         let mut h = build.build_hasher();
         x.hash(&mut h);
@@ -1208,6 +1209,11 @@ fn classed_properties() {
     for v in [vec![], vec![0u32], vec![1, 2, 3], vec![u32::MAX; 9]] {
         assert_eq!(hashed(&fx, &v), hashed(&fx, v.as_slice()));
         assert_eq!(hashed(&std_build, &v), hashed(&std_build, v.as_slice()));
+        cases += 2;
+    }
+    for a in [[0u8; 32], [u8::MAX; 32], std::array::from_fn(|i| i as u8)] {
+        assert_eq!(hashed(&fx, &a), hashed(&fx, a.as_slice()));
+        assert_eq!(hashed(&std_build, &a), hashed(&std_build, a.as_slice()));
         cases += 2;
     }
     // `&T` hashes as `T`, and `hash_one` is build_hasher, hash, finish.
@@ -1976,6 +1982,8 @@ fn texts_and_vecs() {
         ] {
             guard(name, format!("returns ({name} {lo}) (· == {})", lstr(v)));
         }
+        let name = "alloc.string.String.is_empty";
+        guard(name, format!("returns ({name} {lo}) (· == {})", owned.is_empty()));
         let name = "alloc.string.String.Insts.CoreCloneClone.clone";
         guard(name, format!("returns ({name} {lo}) (· == \"{}\")", owned.clone()));
         let mut pushed = owned.clone();
@@ -2050,6 +2058,9 @@ fn texts_and_vecs() {
         let lv = vec32(xs);
         let name = "alloc.vec.Vec.as_slice";
         guard(name, format!("returns ({name} Unit {lv}) (fun s => s.val == {})", words(v.as_slice())));
+        let name = "alloc.vec.Vec.Insts.CoreBorrowBorrowSlice.borrow";
+        let borrowed: &[u32] = std::borrow::Borrow::borrow(&v);
+        guard(name, format!("returns ({name} Unit {lv}) (fun s => s.val == {})", words(borrowed)));
         let name = "alloc.vec.Vec.is_empty";
         guard(name, format!("returns ({name} Unit {lv}) (· == {})", v.is_empty()));
         let mut c = v.clone();
@@ -2087,6 +2098,19 @@ fn texts_and_vecs() {
             e.extend(Script(script.iter().copied().collect()));
             let name = "alloc.vec.Vec.Insts.CoreIterTraitsCollectExtend.extend";
             guard(name, format!("returns ({name} Unit scriptInto {lv} {}) (fun v => v.val == {})", opts32(script), words(&e)));
+        }
+    }
+    // Separate runs of equal elements survive. A singleton never calls the comparison.
+    for xs in [&[][..], &[8u32][..], &[8, 8, 8][..], &[1, 1, 8, 8, 1, 1, 3][..]] {
+        let name = "alloc.vec.Vec.dedup";
+        let mut v = xs.to_vec();
+        v.dedup();
+        guard(name, format!("returns ({name} Unit core.cmp.PartialEqU32 {}) (fun out => out.val == {})", vec32(xs), words(&v)));
+        let call = format!("{name} Unit (eqFailingAt 8#u32) {}", vec32(xs));
+        let mut probes: Vec<_> = xs.iter().map(|&x| Probe(x, 8)).collect();
+        match panicked(|| probes.dedup()) {
+            Some(()) => guard(name, format!("returns ({call}) (fun out => out.val == {})", words(&v))),
+            None => guard(name, format!("panics ({call})")),
         }
     }
     // Vec != slice, through an element whose eq panics on one operand.

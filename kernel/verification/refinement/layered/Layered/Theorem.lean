@@ -9,7 +9,7 @@ import Layered.Stateful.KernelSound
 For every build `b` compiled from the extracted kernel and run on a host that obeys the host premises:
 - `b` has a run that accepts a well-typed definition and a run that refuses an ill-typed one
   (`AdmitsAcceptingAndRejectingRuns`);
-- every transcript a run of `b` shows is sound (`SoundTranscript`): everything accepted on an input is realized by a
+- every transcript covered by `Runs b` is sound (`SoundTranscript`): everything accepted on an input is realized by a
   well-formed environment `E` that answers the transcript's inspections and queries as it says, and every
   dependency-closed part of it that uses only the standard axioms is realized by a well-formed, consistent
   environment `E'`, possibly different from `E`.

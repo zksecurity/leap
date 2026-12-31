@@ -1,3 +1,4 @@
+import Layered.Check.ValidateGuard
 import Layered.Check.TermsPrivExt
 import Layered.Check.CheckSoundness
 import Layered.Check.NativeAuthorization
@@ -883,9 +884,6 @@ theorem builtins_expected_type_priv_ext {t₀ : term.Terms} {ck ck' : check.Chec
     rw [ite_eq_right Bool.false_ne_true] at h
     exact expected_type_b7Tail_priv_ext hCk3 hpropLt3 hsortLt3 h
 
-#decompose builtins.validate ValC.split
-  afterLets (branch 0 (branch 1 (branch 1 (branch 1 (full))))) => ValC.someShape
-
 private theorem builtins_validate_someShape_priv_ext {t t' : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {d : env.Decl} {nm : Str} {p : Usize × builtins.Shape}
     (hok : StoreOK t.u.levels t.scope) (hlw : LevelArenaWF t.u.levels) (hinst : InstOK t)
@@ -903,59 +901,10 @@ private theorem builtins_validate_someShape_priv_ext {t t' : term.Terms} {ev : e
   obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
   cases s1 with
   | inr p1 =>
-    -- Every `Sum.inr` return from the `shape2` match refuses with the original terms:
-    have hErr : ∀ r1 t1', p1 = (r1, t1') → t1' = t := by
-      intro r1 t1' hEq
-      cases shape2 with
-      | Inductive np ni expected =>
-        dsimp only at hs1
-        split at hs1
-        · split at hs1
-          · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-          split at hs1
-          · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-          obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-          obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-          split at hs1
-          · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-          obtain ⟨bAll, _, hs1⟩ := bind_eq_ok hs1
-          cases bAll with
-          | true => rw [ite_eq_left rfl] at hs1; rw [hEq] at hs1; cases Result.ok_injective hs1
-          | false =>
-            rw [ite_eq_right Bool.false_ne_true] at hs1
-            iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-        · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-          rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-      | Constructor parent np nf =>
-        dsimp only at hs1
-        split at hs1
-        · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-          split at hs1
-          · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-          split at hs1
-          · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-          split at hs1
-          · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-          · rw [hEq] at hs1; cases Result.ok_injective hs1
-        · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-          rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-      | Axiom =>
-        dsimp only at hs1
-        split at hs1
-        · rw [hEq] at hs1; cases Result.ok_injective hs1
-        · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-          rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-    have hp1 := hErr p1.1 p1.2 rfl
-    cases Result.ok_injective h
-    have hp1' : t' = t := hp1
-    rw [hp1']
+    have same := ValC.guard_inr_terms (shape := shape2) (t := t) (ev := ev)
+      (ctx := ctx) (d := d) (nm := nm) hs1
+    have eq : t' = t := (Prod.mk.inj (Result.ok_injective h)).2.symm.trans same
+    rw [eq]
     exact hBase
   | inl _ =>
     obtain ⟨⟨t1, u⟩, ht1, h⟩ := bind_eq_ok h

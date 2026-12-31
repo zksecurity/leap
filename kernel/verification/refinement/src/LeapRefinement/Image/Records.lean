@@ -84,7 +84,7 @@ def uAll : Nat := 2 ^ 32 - 1
 def u16Max : Nat := 2 ^ 16 - 1
 def freeSat : Nat := 127
 
-/-- A validated v10 packed node record `[a, b, u, metaWord]` of `PACKED_NODES`. -/
+/-- A validated v11 packed node record `[a, b, u, metaWord]` of `PACKED_NODES`. -/
 structure PackedRecord where
   a : Nat
   b : Nat
@@ -154,7 +154,7 @@ def decodePacked (b : ByteArray) (d : Directory) (i : Nat) : Option PackedRecord
   | _ => pure ()
   pure ⟨a, b', u, kind, flags, rng⟩
 
-/-- `decode_node`: v10 packed node at `PACKED_NODES[i]` projected to `NodeView Nat`. -/
+/-- `decode_node`: v11 packed node at `PACKED_NODES[i]` projected to `NodeView Nat`. -/
 def decodeNode (b : ByteArray) (d : Directory) (i : Nat) : Option (NodeView Nat) := do
   let p ← decodePacked b d i
   match p.kind with
@@ -191,7 +191,7 @@ structure WireMeta where
   poly : Bool
   deriving DecidableEq, Repr
 
-/-- `decode_meta`: v10 metadata decoded from `PACKED_NODES[i]`, resolving `WIDE_MASKS` and
+/-- `decode_meta`: v11 metadata decoded from `PACKED_NODES[i]`, resolving `WIDE_MASKS` and
 `FREE_BOUNDS` (`scope_backend.rs::meta_from_packed`, `meta_slow`). -/
 def decodeMeta (b : ByteArray) (d : Directory) (i : Nat) : Option WireMeta := do
   let p ← decodePacked b d i

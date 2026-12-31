@@ -1141,9 +1141,7 @@ private theorem bindEvents_append_other {A : ABI} {p : Nat} {owner : Activation 
     bindEvents owner (hist ++ [l]) = bindEvents owner hist := by
   rw [bindEvents_append]
   suffices h : bindEvents owner [l] = [] by rw [h, List.append_nil]
-  obtain ⟨act, obs⟩ := l
-  dsimp only at hne
-  cases obs <;> simp [bindEvents, hne]
+  simp [bindEvents, hne]
 
 private theorem bindEvents_append_nonReturn {A : ABI} {p : Nat} {owner : Activation p}
     {hist : List (Label A p)} {l : Label A p}
@@ -2841,6 +2839,7 @@ private theorem regSite_fineOp_readsWithin {k : PureSite} (hk : regSite k = true
   cases k with
   | vecCapacity vk => cases vk <;> reads_within
   | mapCapacity mk => cases mk <;> reads_within
+  | verifierAcquire | verifierExchange | verifierFinish
   | storeSize | claimRange | claimQueueNew | mappedAligned | arcPtrEqImage | idleMutexNew
   | limitsDeclaring | cancelNever | cancelPoll => reads_within
   | arcGetMut ak => cases ak <;> reads_within

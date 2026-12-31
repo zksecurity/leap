@@ -52,7 +52,7 @@ def fineDecodeUncached : (k : PageRecordKind) → (p : storage.page_cache.Pages 
 
 /-- A session call's entry. -/
 def fineSessionImpl : (c : Call) → (args : SimpleArgs c) → Implementation Leap.Host.Generated.sourceCall (sessionSourceCall c args)
-  | .newInput threads, () => Leap.Host.Twin.fineImpl (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.Input.new threads) (Leap.Host.Twin.Body.Kernel.parse.Input.new.recovers threads))
+  | .newInput threads vleanEnabled, () => Leap.Host.Twin.fineImpl (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.Input.new threads vleanEnabled) (Leap.Host.Twin.Body.Kernel.parse.Input.new.recovers threads vleanEnabled))
   | .mkStrName _ pfx s, ⟨inp, h⟩ => Leap.Host.Twin.fineImpl (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.Input.str_name inp pfx (utf8Slice s h)) (Leap.Host.Twin.Body.Kernel.parse.Input.str_name.recovers inp pfx (utf8Slice s h)))
   | .mkNumName _ pfx k, inp => Leap.Host.Twin.fineImpl (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.Input.num_name inp pfx k) (Leap.Host.Twin.Body.Kernel.parse.Input.num_name.recovers inp pfx k))
   | .level _ u, inp => Leap.Host.Twin.fineImpl (BodyImplementation.mk (Leap.Host.Twin.Body.Kernel.parse.Input.level inp u) (Leap.Host.Twin.Body.Kernel.parse.Input.level.recovers inp u))

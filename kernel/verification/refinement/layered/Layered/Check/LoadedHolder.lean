@@ -20,8 +20,8 @@ theorem holderOK_of_empty {t : term.Terms} {ev : env.Environment} {k : nbe.Known
 
 theorem from_image_holder {img : alloc.sync.Arc Kernel.flat.Image}
     {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
-    {input : parse.Input}
-    (h : Kernel.snapshot.thaw.from_image img threads = Result.ok (.Ok input)) :
+    {input : parse.Input} {enabled : Bool}
+    (h : Kernel.snapshot.thaw.from_image img threads enabled = Result.ok (.Ok input)) :
     HolderOK input.t input.env input.base_verdicts.1 input.base_verdicts.2 :=
   holderOK_of_empty (Leap.Image.from_image_seed h).1
 

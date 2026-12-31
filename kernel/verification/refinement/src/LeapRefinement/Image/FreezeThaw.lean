@@ -23,11 +23,11 @@ namespace Leap.Image
 
 open Aeneas Aeneas.Std Result Leap.EndStatement
 
-/-- A thaw's declaration map is its frozen product's. -/
+/-- A thaw inherits both the mode and the declaration map of its frozen product. -/
 theorem thaw_decls {base : alloc.sync.Arc Kernel.snapshot.thaw.Frozen}
     {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
     {inp : Kernel.parse.Input} (h : Kernel.snapshot.thaw.thaw' base threads = Result.ok inp) :
-    inp.env.decls = base.decls := by
+    inp.vlean_enabled = base.vlean_enabled ∧ inp.env.decls = base.decls := by
   unfold Kernel.snapshot.thaw.thaw' at h
   obtain ⟨terms, e_terms, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   obtain ⟨f, e_f, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
@@ -38,6 +38,8 @@ theorem thaw_decls {base : alloc.sync.Arc Kernel.snapshot.thaw.Frozen}
   obtain ⟨f2, e_f2, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   obtain ⟨m, e_m, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   obtain ⟨i, e_i, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+  obtain ⟨modeSource, hmode, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+  cases Result.ok_injective hmode
   obtain ⟨input, e_input, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   obtain ⟨f3, e_f3, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   obtain ⟨b1, e_b1, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
@@ -71,8 +73,9 @@ theorem thaw_decls {base : alloc.sync.Arc Kernel.snapshot.thaw.Frozen}
   unfold Kernel.parse.Input.thaw_views at e_input1
   obtain ⟨mv, -, e_input1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok e_input1
   cases Result.ok_injective e_input1
-  rw [refresh_context_env hfin]
-  rfl
+  obtain ⟨_, _, eq⟩ := refresh_context_shape hfin
+  rw [eq]
+  exact ⟨input_new_mode (input := input) e_input, rfl⟩
 
 /-- A refused branch of a freeze returns no frozen product. -/
 macro "refused_branch" h:ident : tactic =>
@@ -122,7 +125,7 @@ noncomputable abbrev renewDecls (m : Kernel.storage.Map U32 (alloc.sync.Arc Kern
 
 theorem frozen_renew_decls {x y : Kernel.snapshot.thaw.Frozen}
     (h : Kernel.snapshot.thaw.Frozen.renew_pages x = Result.ok y) :
-    renewDecls x.decls = Result.ok y.decls := by
+    y.vlean_enabled = x.vlean_enabled ∧ renewDecls x.decls = Result.ok y.decls := by
   unfold Kernel.snapshot.thaw.Frozen.renew_pages at h
   obtain ⟨_, -, h0⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   obtain ⟨_, -, h1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h0
@@ -133,7 +136,7 @@ theorem frozen_renew_decls {x y : Kernel.snapshot.thaw.Frozen}
   obtain ⟨_, -, h6⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h5
   obtain ⟨m3, e3, h7⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h6
   cases Result.ok_injective h7
-  exact e3
+  exact ⟨rfl, e3⟩
 
 private theorem freeze_renew_result {frozen : Kernel.snapshot.thaw.Frozen}
     {bytes budget : Usize} {fr : alloc.sync.Arc Kernel.snapshot.thaw.Frozen}
@@ -145,26 +148,28 @@ private theorem freeze_renew_result {frozen : Kernel.snapshot.thaw.Frozen}
           let result ← lift (alloc.sync.Arc.new frozen)
           Result.ok (.Ok result)) =
       Result.ok (.Ok fr : core.result.Result _ (core.io.error.Error × Kernel.parse.Input))) :
-    fr.decls = frozen.decls ∨ renewDecls frozen.decls = Result.ok fr.decls := by
+    fr.vlean_enabled = frozen.vlean_enabled ∧
+    (fr.decls = frozen.decls ∨ renewDecls frozen.decls = Result.ok fr.decls) := by
   split at h
   · obtain ⟨renewed, hren, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
     obtain ⟨result, ha, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
     have resultEq := core.result.Result.Ok.inj (Result.ok_injective h)
     subst fr
     cases Result.ok_injective ha
-    exact .inr (frozen_renew_decls hren)
+    exact ⟨(frozen_renew_decls hren).1, .inr (frozen_renew_decls hren).2⟩
   · obtain ⟨result, ha, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
     have resultEq := core.result.Result.Ok.inj (Result.ok_injective h)
     subst fr
     cases Result.ok_injective ha
-    exact .inl rfl
+    exact ⟨rfl, .inl rfl⟩
 
 /-- A returning freeze's declaration map is its input's, renewed when the freeze's shared page
 usage exceeds its budget. -/
 theorem freeze_decls {input : Kernel.parse.Input} {budget : Usize}
     {fr : alloc.sync.Arc Kernel.snapshot.thaw.Frozen}
     (h : Kernel.snapshot.thaw.freeze_within input budget = Result.ok (.Ok fr)) :
-    fr.decls = input.env.decls ∨ renewDecls input.env.decls = Result.ok fr.decls := by
+    fr.vlean_enabled = input.vlean_enabled ∧
+    (fr.decls = input.env.decls ∨ renewDecls input.env.decls = Result.ok fr.decls) := by
   unfold Kernel.snapshot.thaw.freeze_within at h
   obtain ⟨r, -, h0⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   split at h0
@@ -213,11 +218,16 @@ theorem freeze_decls {input : Kernel.parse.Input} {budget : Usize}
   obtain ⟨names, keys, nm, ni, decls⟩ := t1
   have hdecls : decls = input.env.decls := freeze_tables_decls hft
   simp only [uncurry_apply_pair] at h16
-  obtain ⟨⟨views, input1⟩, -, h17⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h16
+  obtain ⟨⟨views, input1⟩, hviews, h17⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h16
   simp only [uncurry_apply_pair] at h17
   obtain ⟨_, -, h18⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h17
   obtain ⟨_, -, h19⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h18
-  exact (freeze_renew_result h19).imp (fun heq => heq.trans hdecls) (fun hren => hdecls ▸ hren)
+  obtain ⟨mode, rows⟩ := freeze_renew_result h19
+  refine ⟨?_, rows.imp (fun heq => heq.trans hdecls) (fun hren => hdecls ▸ hren)⟩
+  unfold Kernel.parse.Input.freeze_views at hviews
+  iterate 2 obtain ⟨_, -, hviews⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hviews
+  cases (Prod.mk.inj (Result.ok_injective hviews)).2
+  exact mode
 
 /-- A packed base over `n` records reading through the cache `p`, as `Base::from_packed` builds one
 and `Base::share`/`Base::renew_pages` keep it. -/
@@ -437,7 +447,7 @@ theorem frozen_at_return {img : alloc.sync.Arc Kernel.flat.Image} {n : Usize}
     (h : Kernel.snapshot.thaw.freeze_within input budget = Result.ok (.Ok fr)) :
     (∀ k, observe (lookupDeclInMap fr.decls k) = observe (lookupDeclInMap input.env.decls k)) ∧
       DeclsShape img n fr.decls := by
-  rcases freeze_decls h with heq | hren
+  rcases (freeze_decls h).2 with heq | hren
   · rw [heq]; exact ⟨fun _ => rfl, hshape⟩
   rcases hshape with hnone | ⟨fa, p, di, hfa, hl, hpk, hp⟩
   · unfold renewDecls Kernel.storage.Map.renew_pages at hren
@@ -463,7 +473,7 @@ theorem thaw_at_return {base : alloc.sync.Arc Kernel.snapshot.thaw.Frozen}
     {img : alloc.sync.Arc Kernel.flat.Image} {n : Usize} (hshape : DeclsShape img n base.decls) :
     (∀ k, observe (lookupDeclInMap inp.env.decls k) = observe (lookupDeclInMap base.decls k)) ∧
       DeclsShape img n inp.env.decls := by
-  rw [thaw_decls h]
+  rw [(thaw_decls h).2]
   exact ⟨fun _ => rfl, hshape⟩
 
 /-- The declarations of an input `from_image` returned over a loaded image have the dense shape on
@@ -472,7 +482,7 @@ theorem from_image_shape (w64 : System.Platform.numBits = 64) {all : Slice U8} {
     {img : alloc.sync.Arc Kernel.flat.Image} (hL : Loaded all d img)
     {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
     {input : Kernel.parse.Input}
-    (h : Kernel.snapshot.thaw.from_image img threads = Result.ok (.Ok input)) :
+    {enabled : Bool} (h : Kernel.snapshot.thaw.from_image img threads enabled = Result.ok (.Ok input)) :
     ∃ n, Kernel.flat.Image.records img Kernel.flat.DECLS = Result.ok n ∧ n.val + 64 ≤ Usize.max ∧
       DeclsShape img n input.env.decls := by
   obtain ⟨n, pages, b, di, hn, hp, hb, hdi, hm⟩ := from_image_decl_pages h

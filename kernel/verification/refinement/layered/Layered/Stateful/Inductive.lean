@@ -12589,58 +12589,10 @@ private theorem validate_someShape_names {t t' : term.Terms} {ev : env.Environme
   obtain ⟨s1, hs1, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   cases s1 with
   | inr p1 =>
-    have hErr : ∀ r1 t1', p1 = (r1, t1') → t1' = t := by
-      intro r1 t1' hEq
-      cases shape2 with
-      | Inductive np ni expected =>
-        dsimp only at hs1
-        split at hs1
-        · split at hs1
-          · iterate 5 obtain ⟨_, _, hs1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1
-            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-          split at hs1
-          · iterate 5 obtain ⟨_, _, hs1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1
-            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-          obtain ⟨_, _, hs1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1
-          obtain ⟨_, _, hs1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1
-          split at hs1
-          · iterate 5 obtain ⟨_, _, hs1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1
-            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-          obtain ⟨bAll, _, hs1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1
-          cases bAll with
-          | true => rw [ite_eq_left rfl] at hs1; rw [hEq] at hs1; cases Result.ok_injective hs1
-          | false =>
-            rw [ite_eq_right Bool.false_ne_true] at hs1
-            iterate 5 obtain ⟨_, _, hs1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1
-            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-        · iterate 5 obtain ⟨_, _, hs1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1
-          rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-      | Constructor parent np nf =>
-        dsimp only at hs1
-        split at hs1
-        · iterate 5 obtain ⟨_, _, hs1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1
-          split at hs1
-          · iterate 5 obtain ⟨_, _, hs1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1
-            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-          split at hs1
-          · iterate 5 obtain ⟨_, _, hs1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1
-            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-          split at hs1
-          · iterate 5 obtain ⟨_, _, hs1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1
-            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-          · rw [hEq] at hs1; cases Result.ok_injective hs1
-        · iterate 5 obtain ⟨_, _, hs1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1
-          rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-      | Axiom =>
-        dsimp only at hs1
-        split at hs1
-        · rw [hEq] at hs1; cases Result.ok_injective hs1
-        · iterate 5 obtain ⟨_, _, hs1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1
-          rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-    have same : p1.2 = t := hErr p1.1 p1.2 rfl
-    cases Result.ok_injective h
-    have same' : t' = t := same
-    rw [same']
+    have same := ValC.guard_inr_terms (shape := shape2) (t := t) (ev := ev)
+      (ctx := ctx) (d := d) (nm := nm) hs1
+    have eq : t' = t := (Prod.mk.inj (Result.ok_injective h)).2.symm.trans same
+    rw [eq]
     exact names
   | inl _ =>
     obtain ⟨⟨t1, u⟩, ht1, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
@@ -15384,22 +15336,8 @@ private theorem insert_decl_existing_rows {inp out : parse.Input} {d : env.Decl}
     InsertedRows rows out.env := by
   cases r with
   | Err err =>
-    unfold parse.Input.insert_decl parse.Input.insert_decl_arc at run
-    simp only [lift, alloc.sync.Arc.new, alloc.sync.Arc.deref, bind_ok] at run
-    obtain ⟨⟨verdict, ev⟩, inserted, run⟩ := bind_eq_ok run
-    cases verdict with
-    | Err e =>
-      cases Result.ok_injective run
-      have unchanged := env_insert_err (d := d) (by
-        unfold env.Environment.insert
-        simpa only [lift, alloc.sync.Arc.new, bind_ok] using inserted)
-      exact ⟨rows, unchanged.symm ▸ table, fun _ _ h => h⟩
-    | Ok u =>
-      obtain ⟨b, _, run⟩ := bind_eq_ok run
-      cases b
-      · cases Result.ok_injective run
-      · obtain ⟨_, _, run⟩ := bind_eq_ok run
-        cases Result.ok_injective run
+    cases insert_decl_refused run
+    exact ⟨rows, table, fun _ _ h => h⟩
   | Ok u =>
     cases u
     obtain ⟨absent, table', _⟩ := env_insert_rows table (insert_decl_env run)
@@ -98717,7 +98655,7 @@ private theorem block_finish_rep_jobs
     refine ⟨hkeep _ _ hgood.row, hgood.safe, hgood.params, ⟨hgood.dead.1, hgood.dead.2.trans hprog.1⟩,
       fun i text o hk hkn => by rw [resolve_nonlive_env hgood.dead.1 text (ev := s₁.env)]; exact hgood.known i text o hk hkn,
       EnvOK.nonlive_grow hgood.dead.1 hgood.env hlive harenasS1S'.2.2.2.2.1,
-      ⟨termClosed_mono hgood.closed.1 harenasS1S'.2.2.1, fun e he => termClosed_mono (hgood.closed.2 e he) harenasS1S'.2.2.1⟩⟩
+      ⟨termClosed_mono hgood.closed.1 harenasS1S'.2.2.1, fun e he => termClosed_mono (hgood.closed.2 e he) harenasS1S'.2.2.1⟩, hgood.uncertified⟩
   · rw [hs'Jobs]; exact hin.jobs.gens
   · intro job hmem hsame
     have hold : job ∈ s₁.jobs.val := hs'Jobs ▸ hmem
