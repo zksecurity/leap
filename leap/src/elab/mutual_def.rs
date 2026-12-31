@@ -271,7 +271,7 @@ impl<C: Core> Elab<C> {
         for (i, (header, _)) in headers.iter_mut().enumerate() {
             self.level_names = header_levels[i].clone();
             if views[i].kind == DeclKind::Theorem || self.m.is_prop(*header)? {
-                *header = self.level_mvar_to_param(*header, true);
+                *header = self.level_mvar_to_param(*header);
                 header_levels[i] = self.level_names.clone();
             }
             *header = self.m.instantiate_mvars(*header);
@@ -289,8 +289,7 @@ impl<C: Core> Elab<C> {
             self.instance_header_reducibility(v.kind, v.name, header, &v.modifiers.attrs)?;
         }
         // Lean's `allUserLevelNames`: the headers' universe names.
-        let user_univs = header_levels.into_iter().next().unwrap_or(scope_univs);
-        self.level_names = user_univs.clone();
+        let user_univs = header_levels.first().cloned().unwrap_or(scope_univs);
         // `withFunLocalDecls`: every function a local under its short name, for the calls between them.
         let saved = self.m.lctx();
         let mut fun_locals = smallvec::SmallVec::<[u32; 1]>::new();
@@ -321,6 +320,7 @@ impl<C: Core> Elab<C> {
                 me.m.set_lctx(funs_lctx);
                 me.decl_name = v.name;
                 me.decl_short = v.short;
+                me.level_names = header_levels[i].clone();
                 let included = if me.restrict_theorem_section_vars(v.kind) {
                     let used = me.header_sec_vars(&var_ids, header)?;
                     let erase: Vec<_> = var_ids.iter().copied().filter(|id| !used.contains(id)).collect();
@@ -369,6 +369,7 @@ impl<C: Core> Elab<C> {
             }
             Ok((values, theorem_vars))
         })();
+        self.level_names = user_univs.clone();
         self.in_example = block_example;
         let (mut values, theorem_vars) = match elaborated {
             Ok(r) => r,
@@ -474,9 +475,7 @@ impl<C: Core> Elab<C> {
         }
         self.m.set_lctx(saved);
         // `levelMVarToParamTypesPreDecls` and `fixLevelParams`: the level parameters of all the definitions.
-        for p in preds.iter_mut() {
-            p.ty = self.level_mvar_to_param(p.ty, false);
-        }
+        self.type_level_mvars_to_params(&user_univs, preds.iter_mut().map(|p| &mut p.ty));
         for p in preds.iter_mut() {
             p.ty = self.m.instantiate_mvars(p.ty);
             p.value = self.m.instantiate_mvars(p.value);

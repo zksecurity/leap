@@ -184,7 +184,6 @@ pub(crate) struct TaskTerm {
     aux_name_idx: usize,
     aux_name_parents: Vec<usize>,
     scope_level_names: Vec<Name>,
-    extra_level_names: Vec<Name>,
     section_fvars: Vec<(Name, Expr)>,
     aux_rec_decls: std::rc::Rc<Vec<(u32, Name)>>,
     /// The namespace and `open`s that names resolve in, and whether the section is noncomputable.
@@ -900,7 +899,6 @@ impl<C: Core> Elab<C> {
             aux_name_idx: self.aux_name_idx,
             aux_name_parents: self.aux_name_parents.clone(),
             scope_level_names: self.scope_level_names.clone(),
-            extra_level_names: self.extra_level_names.clone(),
             section_fvars: self.section_fvars.clone(),
             aux_rec_decls: self.aux_rec_decls.clone(),
             names: (self.command.scope.ns, self.command.scope.opens.clone(), self.command.scope.noncomputable),
@@ -1018,7 +1016,7 @@ impl<C: Core> Elab<C> {
             term_reader, auto_bound, auto_bound_forbidden, in_pattern, holes_as_synthetic_opaque, ignore_tc_failures,
             save_rec_app_syntax, suppress_elab_errors, pattern_refinement, linter_realized,
             module_marks, aux_decls, module_aux_lemmas, module_matchers, command_aux_commits,
-            decl_name, decl_short, aux_name_base, aux_name_idx, aux_name_parents, scope_level_names, extra_level_names,
+            decl_name, decl_short, aux_name_base, aux_name_idx, aux_name_parents, scope_level_names,
             section_fvars, aux_rec_decls);
         swap(&mut self.let_recs_to_lift, &mut t.let_recs);
         // A scope that others share is copied when it is written.

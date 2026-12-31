@@ -731,8 +731,6 @@ pub struct Elab<C: Core> {
     /// Lean's `scopeLevelNames` of the declaration: its universe names before its own `.{…}`, the scope's and those
     /// its section variables bound.
     pub scope_level_names: Vec<Name>,
-    /// Parameters made from level metavariables of the final declaration.
-    pub extra_level_names: Vec<Name>,
     pub next_param_idx: u32,
     mvar_errors: mvar_errors::MVarErrors,
     pub may_postpone: bool,
@@ -1211,7 +1209,6 @@ impl<C: Core> Elab<C> {
             stuck_tc_mvars: StuckTCMVars::default(),
             level_names: Vec::new(),
             scope_level_names: Vec::new(),
-            extra_level_names: Vec::new(),
             next_param_idx: 1,
             mvar_errors: Default::default(),
             may_postpone: true,
@@ -1701,7 +1698,6 @@ impl<C: Core> Elab<C> {
         self.synth_refs.clear();
         self.stuck_tc_mvars.clear();
         self.level_names.clear();
-        self.extra_level_names.clear();
         self.next_param_idx = 1;
         self.mvar_errors = Default::default();
         self.may_postpone = true;
@@ -3437,17 +3433,22 @@ impl<C: Core> Elab<C> {
     /// assigned metavariable followed (its value applied to the arguments, head-beta-reduced), each unassigned
     /// universe metavariable a fresh parameter `u_i` not among the level names, and every `max`/`imax` of a level it
     /// visits rebuilt by `mkLevelMax'`/`mkLevelIMax'` (`updateMax!`); then instantiated. The new parameters join the
-    /// level names when `record`, the extra ones otherwise.
-    pub fn level_mvar_to_param(&mut self, e: Expr, record: bool) -> Expr {
+    /// level names.
+    pub fn level_mvar_to_param(&mut self, e: Expr) -> Expr {
         let mut taken: Vec<Name> = Vec::new();
         let mut cache = rustc_hash::FxHashMap::default();
         let r = self.l2p_main(e, &mut taken, &mut cache);
-        if record {
-            self.level_names.extend(taken);
-        } else {
-            self.extra_level_names.extend(taken);
-        }
+        self.level_names.extend(taken);
         self.m.instantiate_mvars(r)
+    }
+
+    /// Lean's `withLevelNames allUserLevelNames <| levelMVarToParamTypesPreDecls`: [`Self::level_mvar_to_param`] of the types of
+    /// definitions whose headers have the universe names `header`. A name that a body made is free again, as `u_1` of a
+    /// `Type*` in it: a universe that the header left open can get it, and is the same then.
+    pub(in crate::elab) fn type_level_mvars_to_params<'a>(&mut self, header: &[Name], types: impl IntoIterator<Item = &'a mut Expr>) {
+        let body = std::mem::replace(&mut self.level_names, header.to_vec());
+        for ty in types { *ty = self.level_mvar_to_param(*ty); }
+        self.level_names = body;
     }
 
     fn l2p_main(&mut self, e: Expr, taken: &mut Vec<Name>, cache: &mut rustc_hash::FxHashMap<Expr, Expr>) -> Expr {

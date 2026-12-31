@@ -841,6 +841,10 @@ impl Meta {
         if args.len() < prefix + nalts {
             return Ok(Matcher::Partial);
         }
+        // `getConstInfo`: the matcher of a definition whose body isn't exposed is known, but is no constant of the exported view.
+        if self.const_kind_tag(c).is_none() {
+            return Err(self.unknown_constant(c));
+        }
         // Lean's `reduceMatcher?` names a local for each alternative (`forallBoundedTelescope`).
         self.lean_fresh += nalts as u64;
         // The alternative taken and its arguments depend on the matcher's application to its parameters, motive
@@ -1429,6 +1433,12 @@ impl Meta {
         self.unfold_definition_core(e, true)
     }
 
+    /// Lean's `throwUnknownConstantAt` for the reference in force.
+    fn unknown_constant(&self, c: Name) -> Ex {
+        let text = format!("Unknown constant `{}`", self.st.names.display(c));
+        Ex::error(ErrMsg::deferred_throw(text, Msg::Throw { lean: LeanThrow::UnknownConstant(c), args: Vec::new() }))
+    }
+
     fn unfold_definition_core(&mut self, e: Expr, ignore_transparency: bool) -> R<Option<Expr>> {
         match self.st.get(e) {
             E::App(..) => {
@@ -1437,11 +1447,7 @@ impl Meta {
                 // `matchConstAux` uses `getUnfoldableConst?` for applications, which throws on a missing head.
                 // With `ignoreTransparency` it instead uses the optional environment lookup.
                 let unfoldable = match self.const_kind_tag(c) {
-                    None if !ignore_transparency => {
-                        let text = format!("Unknown constant `{}`", self.st.names.display(c));
-                        let msg = Msg::Throw { lean: LeanThrow::UnknownConstant(c), args: Vec::new() };
-                        return Err(Ex::error(ErrMsg::deferred_throw(text, msg)));
-                    }
+                    None if !ignore_transparency => return Err(self.unknown_constant(c)),
                     Some(Kind::DEFINITION) => ignore_transparency || self.can_unfold_name(c),
                     Some(Kind::THEOREM) => ignore_transparency,
                     Some(Kind::AXIOM) if ignore_transparency => {
@@ -2645,6 +2651,8 @@ mod tests {
             num_params: 0, num_discrs: 1, alt_num_params: vec![0], alt_infos: vec![],
             uelim_pos: None, discr_hnames: vec![None], overlaps: vec![],
         });
+        let ty = m.st.prop();
+        m.env.push(crate::env::Const { name: matcher, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false });
         let f = m.st.cnst(matcher, &[]);
         let prefix = m.st.apps(f, &[x, x]);
         m.sync_reducibility();
