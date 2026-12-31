@@ -495,8 +495,10 @@ pub(super) struct Job<'a> {
 struct Taken {
     file: PathBuf,
     places: Vec<usize>,
-    /// Whether it is a zero-knowledge claim. Its proof cannot become a part of another one: that one assumes its theorems, and a
-    /// claim made of that has this one in it.
+    /// Their names.
+    names: Vec<String>,
+    /// Whether it is a zero-knowledge claim. Its proof cannot become a part of another one: that one assumes its theorems, and
+    /// the claim made of that proves them by this one.
     is_sealed: bool,
 }
 
@@ -512,6 +514,9 @@ pub(super) struct Plan {
 impl Plan {
     /// Whether the proof assumes theorems of other claims.
     fn is_conditional(&self) -> bool { self.taken.iter().any(|t| t.is_sealed) }
+
+    /// The theorems of zero-knowledge claims that the proof builds on.
+    pub fn builds_on(&self) -> Vec<String> { self.taken.iter().filter(|t| t.is_sealed).flat_map(|t| t.names.iter().cloned()).collect() }
 }
 
 /// The proof of everything that a run is for.
@@ -575,7 +580,7 @@ impl Job<'_> {
         let mut texts: Vec<&str> = self.claims.iter().map(|c| &*c.1).collect();
         texts.sort_unstable();
         texts.dedup();
-        let mut is_sealed = Vec::new();
+        let (mut is_sealed, mut stated_names) = (Vec::new(), Vec::new());
         for (k, text) in texts.iter().enumerate() {
             let names: Vec<&String> = self.claims.iter().filter(|c| c.1 == *text).map(|c| &c.0).collect();
             let wrong = |why: String| Refusal { code: "claim", message: format!("the claim for {}: {why}", names[0]), names: names.iter().map(|n| (*n).clone()).collect() };
@@ -584,6 +589,7 @@ impl Job<'_> {
             let crate::claims::verifier::Answer::Openings(checked) = &*checked else { return Err(wrong(format!("{checked:?}"))) };
             if checked.len() != claim.openings.len() { return Err(wrong("leap reads it otherwise than its verifier".into())); }
             is_sealed.push(claim.cited.is_some());
+            stated_names.push(claim.openings.iter().map(|o| o.name.clone()).collect::<Vec<_>>());
             // A claim can prove several statements under one name. The export has one of them.
             let mut stated: std::collections::HashMap<&str, String> = Default::default();
             for &name in &names {
@@ -603,7 +609,8 @@ impl Job<'_> {
             places.sort_unstable();
             let file = self.dir.join(format!("claim-{}.vclaim", k + 1));
             write_atomic(&file, text.as_bytes()).map_err(at(&file))?;
-            taken.push(Taken { file, places, is_sealed: is_sealed[k] });
+            let names = places.iter().map(|&place| stated_names[k][place].clone()).collect();
+            taken.push(Taken { file, places, names, is_sealed: is_sealed[k] });
         }
         Ok(taken)
     }

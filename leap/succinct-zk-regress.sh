@@ -7,12 +7,20 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/succinct-regress/common.sh" "$1" "$2"
 verifier=$(dirname "$(realpath "$leap")")/leap-claim-verifier
-case $("$verifier" --releases) in 0) says='hide nothing' ;; 1) says='is not reviewed' ;; *) fail "$verifier is not built for this test" ;; esac
+# Whether claims show what they build on.
+case $("$verifier" --releases) in 0) says='hide nothing'; shows=1 ;; "1 2") says='is not reviewed'; shows= ;; *) fail "$verifier is not built for this test" ;; esac
 [ -z "$("$3" --releases)" ] || fail "$3 is built for this test"
 # The same leap with that verifier.
 mkdir "$out/released"; cp "$(realpath "$leap")" "$out/released/leap-elab"; ln -s leap-elab "$out/released/leap"; cp "$3" "$out/released/leap-claim-verifier"
 ln -s "$(dirname "$(realpath "$leap")")/native" "$out/released/native"; released=$out/released/leap
 nodes() { grep -c '^{"k":"node"' "$1"; }
+# built CLAIM NODES CITED ON: the last claim, CLAIM, has NODES proofs in it and theorems CITED if claims show what they build on, and otherwise
+# one proof and none. The report says for both that it builds on the theorems ON. Both are lists of Python.
+built() {
+  local n=$2 cited=$3; [ -n "$shows" ] || { n=1; cited='[]'; }
+  has "$out/report.json" "sorted(r['claim']['cites']) == $cited and sorted(r['claim']['buildsOn']) == $4"
+  [ "$(nodes "$1")" = "$n" ] || fail "$(nodes "$1") proofs in $1"
+}
 cp -r "$here/succinct-zk-regress/alice" "$out/work"; mkdir "$out/public"; cp -r "$here/succinct-zk-regress/bob" "$out/public/bob"
 
 # Alice proves two theorems with one claim. It permits all standard axioms for both, and says nothing about the lemma.
@@ -68,9 +76,9 @@ echo "Alice: published"
 cd "$out/public/bob"
 refused sealed prove --theorem Bob.first -o Bob/no.vclaim; has "$out/refused.json" "'Alice.even' in r['error']['message'] and '--zk' in r['error']['message']"
 prove --zk --theorem Bob.first -o Bob/first.vclaim
-has "$out/report.json" "r['claim']['theorems'] == ['Bob.first'] and r['claim']['cites'] == ['Alice.even', 'Alice.decided']"
-[ "$(nodes Bob/first.vclaim)" = 2 ] || fail "the claims in Bob's first"
-python3 - ../alice/Alice/alice.vclaim Bob/first.vclaim <<'PY' || fail "Alice's proof is not in Bob's claim as she wrote it"
+has "$out/report.json" "r['claim']['theorems'] == ['Bob.first']"
+built Bob/first.vclaim 2 "['Alice.decided', 'Alice.even']" "['Alice.even']"
+[ -z "$shows" ] || python3 - ../alice/Alice/alice.vclaim Bob/first.vclaim <<'PY' || fail "Alice's proof is not in Bob's claim as she wrote it"
 import sys
 alice, bob = (open(p).read().split('\n', 1)[1] for p in sys.argv[1:]); sys.exit(not bob.startswith(alice))
 PY
@@ -98,16 +106,20 @@ refused sealed open --theorem Bob.plain -o Bob/plain.vclaim
 rm Bob/sealed.vclaim
 rm -rf .lake/succinct
 prove --zk --theorem Bob.both -o Bob/both.vclaim
-has "$out/report.json" "r['claim']['theorems'] == ['Bob.both'] and sorted(r['claim']['cites']) == ['Alice.decided', 'Alice.even', 'Bob.first', 'Bob.second']"
-[ "$(nodes Bob/both.vclaim)" = 4 ] || fail "Alice's claim is not there once"
+has "$out/report.json" "r['claim']['theorems'] == ['Bob.both']"
+built Bob/both.vclaim 4 "['Alice.decided', 'Alice.even', 'Bob.first', 'Bob.second']" "['Bob.first', 'Bob.second']"
 [ -n "$finished" ] && [ -z "$(ls .lake/succinct/proofs)" ] || fail "later proofs would go on from one that assumes something"
 apply; build
-echo "Bob: built on them, also on both sides of a diamond"
+prove --zk --theorem Bob.direct -o Bob/direct.vclaim
+built Bob/direct.vclaim 3 "['Alice.decided', 'Alice.even', 'Bob.first']" "['Alice.even', 'Bob.first']"
+apply; build
+echo "Bob: built on them, also on both sides of a diamond, and on one that builds on another"
 
 # From Alice's theorem for a hypothesis, the claim has nothing of hers.
 prove --zk --theorem Bob.given --assume Alice.even -o Bob/given.vclaim
-has "$out/report.json" "r['claim']['cites'] == [] and r['theorems'][0]['using'] == ['Alice.even']"
-[ "$(nodes Bob/given.vclaim)" = 1 ] && ! grep -q Alice.even Bob/given.vclaim || fail "Alice's theorem in the claim"
+has "$out/report.json" "r['theorems'][0]['using'] == ['Alice.even']"
+built Bob/given.vclaim 1 "[]" "[]"
+! grep -q Alice.even Bob/given.vclaim || fail "Alice's theorem in the claim"
 apply; build
 printf 'import Bob.Main\n#print axioms Bob.both\n#print axioms Bob.given\n' > Axioms.lean
 "$leap" lean Axioms.lean > "$out/axioms.log" 2>&1 || { cat "$out/axioms.log" >&2; fail "the axioms"; }
@@ -115,20 +127,15 @@ printf 'import Bob.Main\n#print axioms Bob.both\n#print axioms Bob.given\n' > Ax
 echo "Bob: from a hypothesis"
 
 # Changed files.
-python3 "$here/succinct-zk-regress/tamper.py" "$verifier" Bob/both.vclaim
+python3 "$here/succinct-zk-regress/tamper.py" "$verifier" Bob/both.vclaim ../alice/Alice/alice.vclaim
 # A proof tells nothing by its length, and is another one each time.
-[ "$says" = 'hide nothing' ] || python3 - Bob/both.vclaim Bob/given.vclaim ../alice/Alice/alice.vclaim <<'PY' || fail "proofs that differ in length, or do not differ"
+[ "$says" = 'hide nothing' ] || python3 - ../alice/Alice/alice.vclaim Bob/{first,second,both,given}.vclaim <<'PY' || fail "proofs that differ in length, or do not differ"
 import json, sys
 proofs = {json.loads(line)['data'] for path in sys.argv[1:] for line in open(path) if line.startswith('{"k":"proof"')}
 sys.exit(len(proofs) != 5 or len({len(p) for p in proofs}) != 1)
 PY
-cp Bob/both.vclaim "$out/both.vclaim"
-python3 - Bob/both.vclaim <<'PY'
-import sys
-lines = open(sys.argv[1]).readlines(); at = [i for i, l in enumerate(lines) if l.startswith('{"k":"node"')]
-open(sys.argv[1], 'w').writelines(lines[:at[0]] + lines[at[1]:])
-PY
-if "$leap" build --no-cache > "$out/build.log" 2>&1; then fail "a claim without what it builds on"; fi
-grep -q "is damaged or incomplete" "$out/build.log" || { cat "$out/build.log" >&2; fail "the message about a claim without what it builds on"; }
+cp Bob/both.vclaim "$out/both.vclaim"; sed -i 2d Bob/both.vclaim
+if "$leap" build --no-cache > "$out/build.log" 2>&1; then fail "a claim without its second line"; fi
+grep -q "is damaged or incomplete" "$out/build.log" || { cat "$out/build.log" >&2; fail "the message about a claim without its second line"; }
 cp "$out/both.vclaim" Bob/both.vclaim; build
 echo "changed claims: refused"

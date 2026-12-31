@@ -289,6 +289,8 @@ struct Written {
     theorems: Vec<String>,
     /// Of a zero-knowledge claim: the theorems whose claims are in it for everybody to see.
     cited: Option<Vec<String>>,
+    /// The theorems of zero-knowledge claims that a new one builds on, whether it shows that or not.
+    builds_on: Vec<String>,
 }
 
 struct Report {
@@ -351,7 +353,7 @@ impl Report {
             json!({"file": file.relative, "sha256": file.sha256, "start": file.in_file(start), "end": file.in_file(end), "replacement": file.with_endings(&text), "theorem": theorem})
         }).collect();
         let unused: Vec<Value> = self.unused.iter().map(|(file, line, name)| json!({"name": name, "file": self.files[*file].relative, "line": line})).collect();
-        let claim = self.written.as_ref().map(|w| json!({"file": self.output.shown, "bytes": w.bytes, "theorems": w.theorems, "axioms": w.axioms, "cites": w.cited}));
+        let claim = self.written.as_ref().map(|w| json!({"file": self.output.shown, "bytes": w.bytes, "theorems": w.theorems, "axioms": w.axioms, "cites": w.cited, "buildsOn": w.builds_on}));
         let counts = self.counts.as_ref().map(|c| json!({"library": c.library, "earlier": c.earlier, "new": c.new}));
         let mut report = json!({"version": VERSION, "claim": claim, "theorems": theorems, "edits": edits, "possiblyUnused": unused, "declarations": counts,
             "notes": self.notes, "seconds": (self.seconds * 10.0).round() / 10.0});
@@ -368,7 +370,8 @@ impl Report {
             let axioms = if w.axioms.is_empty() { "no axioms".to_owned() } else { format!("axioms {}", w.axioms.iter().cloned().collect::<Vec<_>>().join(", ")) };
             let _ = writeln!(out, "{} {} ({}) in {:.0} s. Verified: {}, {axioms}.", if w.is_new { "Wrote" } else { "Replaced" }, self.output.shown, format_bytes(w.bytes as u64), self.seconds, count(w.theorems.len(), "theorem"));
             match w.cited.as_deref() {
-                Some([]) => { let _ = writeln!(out, "It is a zero-knowledge claim, and cites no other."); }
+                Some([]) if w.builds_on.is_empty() => { let _ = writeln!(out, "It is a zero-knowledge claim, and builds on no other."); }
+                Some([]) => { let _ = writeln!(out, "It is a zero-knowledge claim. The proofs build on the claims of: {}. The file does not show that.", w.builds_on.join(", ")); }
                 Some(cited) => { let _ = writeln!(out, "It is a zero-knowledge claim. Whoever has it can see that the proofs build on the claims of: {}.", cited.join(", ")); }
                 None => {}
             }
@@ -549,7 +552,7 @@ fn prove(ws: &Workspace, args: &Arguments, opts: &CliOptions) -> Result<Report, 
         publish(ws, &args.output, old.as_ref(), &claim)?;
         job.finish()?;
         for (t, o) in theorems.iter_mut().zip(&claim.openings) { t.axioms = Some(o.axioms.clone()); }
-        Some(written(&claim, old.is_none()))
+        Some(Written { builds_on: plan.builds_on(), ..written(&claim, old.is_none()) })
     };
     notes.extend(found.still_proved.iter().map(|(name, by)| format!("{name} is not in the claim, but it is proved too, because {by} uses it.")));
     let unused = found.unused.iter().map(|&(file, place)| {
@@ -560,7 +563,7 @@ fn prove(ws: &Workspace, args: &Arguments, opts: &CliOptions) -> Result<Report, 
 }
 
 fn written(claim: &Claim, is_new: bool) -> Written {
-    Written { is_new, bytes: claim.text.len(), cited: claim.cited.clone(), axioms: claim.openings.iter().flat_map(|o| o.axioms.iter().cloned()).collect(),
+    Written { is_new, bytes: claim.text.len(), cited: claim.cited.clone(), builds_on: Vec::new(), axioms: claim.openings.iter().flat_map(|o| o.axioms.iter().cloned()).collect(),
         theorems: claim.openings.iter().map(|o| source::of_vlean(&o.name).map_or_else(|| o.name.clone(), |n| n.to_string())).collect() }
 }
 

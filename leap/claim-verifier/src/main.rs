@@ -106,12 +106,13 @@ const FORMAT: u32 = 2;
 const BUNDLE: u32 = bundle::VERSION;
 
 /// The proof systems of zero-knowledge claims that this program takes, by vlean's numbers. Number 0 is a stand-in for tests: its proofs are
-/// checked like all others, but hide nothing. Number 1 is the first that is made to hide something.
+/// checked like all others, but hide nothing. Those of number 1 are made to hide something, but a claim shows which others it builds on.
+/// Number 2 hides that as well.
 const RELEASES: &[u32] = match (cfg!(feature = "clear-release"), cfg!(feature = "draft-release")) {
     (false, false) => &[],
     (true, false) => &[0],
-    (false, true) => &[1],
-    (true, true) => &[0, 1],
+    (false, true) => &[1, 2],
+    (true, true) => &[0, 1, 2],
 };
 
 /// What `decl` states, when it is a theorem.
