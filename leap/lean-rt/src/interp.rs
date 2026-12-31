@@ -5602,6 +5602,22 @@ mod tests {
         while crate::prims::uv::run_once(&mut rt).unwrap() {}
     }
 
+    /// Has `waits` told once this thread waits: only a wait dispatches the event that does.
+    fn tell_when_waiting(waits: std::sync::mpsc::Sender<()>) {
+        use crate::prims::uv::UvHandle;
+        thread_local! {
+            static WAITS: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
+        }
+        extern "C" fn tell(handle: *mut leap_sys::uv::uv_handle_t) {
+            UvHandle::of_callback(handle).close();
+            let waits = WAITS.with(|w| w.borrow_mut().take());
+            // The other thread can have given up.
+            let _ = waits.map(|waits| waits.send(()));
+        }
+        WAITS.with(|w| *w.borrow_mut() = Some(waits));
+        assert_eq!(UvHandle::timer().unwrap().timer_start(tell, 0, 0), 0);
+    }
+
     #[test]
     fn pending_promise_tasks_cross_runtimes() {
         use std::sync::mpsc::channel;
@@ -5612,17 +5628,17 @@ mod tests {
         let promise = crate::tasks::new_promise(&mut owner);
         // SAFETY: pending promise task carries no thread-local host handles and is marked shared by `PublishedObj::new`.
         let task = unsafe { PublishedObj::new(promise.borrow().task().to_owned()) };
-        let (ready, waiting) = channel();
+        let (waits, waiting) = channel();
         let worker = std::thread::spawn(move || {
             let mut foreign = Rt::new(TestHost);
-            ready.send(()).unwrap();
             let task = task.into_obj();
+            tell_when_waiting(waits);
             let result = obj_word((crate::tasks::io_wait().imp)(&mut foreign, &[0, task.into_raw() as u64, 0]).unwrap());
             assert_eq!(result.borrow().field(0).unbox(), 41);
             drop(result);
+            while crate::prims::uv::run_once(&mut foreign).unwrap() {}
         });
-        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
         crate::tasks::resolve(&mut owner, promise.borrow(), Obj::scalar(41)).unwrap();
         worker.join().unwrap();
 
@@ -5630,16 +5646,19 @@ mod tests {
         let task = promise.borrow().task().to_owned();
         // SAFETY: promise carries no thread-local host handles and is marked shared by `PublishedObj::new`.
         let promise = unsafe { PublishedObj::new(promise) };
+        let (waits, waiting) = channel();
         let worker = std::thread::spawn(move || {
             let mut foreign = Rt::new(TestHost);
             let promise = promise.into_obj();
-            std::thread::sleep(Duration::from_millis(20));
+            waiting.recv_timeout(Duration::from_secs(10)).unwrap();
             crate::tasks::resolve(&mut foreign, promise.borrow(), Obj::scalar(42)).unwrap();
         });
+        tell_when_waiting(waits);
         let result = obj_word((crate::tasks::io_wait().imp)(&mut owner, &[0, task.into_raw() as u64, 0]).unwrap());
         assert_eq!(result.borrow().field(0).unbox(), 42);
         drop(result);
         worker.join().unwrap();
+        while crate::prims::uv::run_once(&mut owner).unwrap() {}
     }
 
     #[test]

@@ -1417,6 +1417,12 @@ fn comparisons_with_instance_searches_follow_the_local_instances() {
     check_project(&[("CompPoly", include_str!("../fixtures/instance_search_in_a_comparison.lean"))]);
 }
 
+/// An instance's size is the one Lean counts, whatever answers earlier searches left for its parts.
+#[test]
+fn an_instance_has_the_same_size_after_a_search_for_a_part_of_it() {
+    check_project(&[("CompPoly", include_str!("../fixtures/instance_size_limit.lean"))]);
+}
+
 /// A comparison's results end with its call in the caches of every setting, those the call switches to among them.
 #[test]
 fn comparisons_forget_an_earlier_calls_results_in_every_setting() {
