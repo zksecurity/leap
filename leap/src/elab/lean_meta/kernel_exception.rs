@@ -395,7 +395,9 @@ fn provisional_kinds(m: &mut impl Core, source: &RefusalSource, first: Name, ins
     });
     let mut fields = types.iter().flat_map(|t| &t.ctors).flat_map(|&(_, ty)| domains(ty));
     let is_rec = fields.any(mentions);
-    if !all[own..].iter().any(|t| installed.contains(t)) { all.truncate(own); }
+    let restored_nested = types.len() > own && !all[own..].iter().any(|t| installed.contains(t));
+    if restored_nested { all.truncate(own); }
+    let has_ctor = types.iter().flat_map(|t| &t.ctors).any(|&(c, _)| installed.contains(&c));
     let mut kinds = FxHashMap::default();
     for t in &types {
         for (cidx, &(name, ty)) in t.ctors.iter().enumerate() {
@@ -403,8 +405,15 @@ fn provisional_kinds(m: &mut impl Core, source: &RefusalSource, first: Name, ins
             kinds.insert(name, (Kind::Ctor { induct: t.name, cidx: cidx as u32, nparams, nfields }, unsafe_));
         }
         let ctors = t.ctors.iter().map(|&(name, _)| name).collect();
-        kinds.insert(t.name, (Kind::Induct { nparams, nindices: t.nindices, all: all.clone(), ctors, is_rec, flags: t.flags,
-            nnested: (types.len() - own) as u32 }, unsafe_));
+        // Inductive formers are declared as temporary axioms while checking constructors, and become
+        // `Induct` declarations only after constructor checks pass or nested types are restored.
+        let kind = if restored_nested || has_ctor {
+            Kind::Induct { nparams, nindices: t.nindices, all: all.clone(), ctors, is_rec, flags: t.flags,
+                nnested: (types.len() - own) as u32 }
+        } else {
+            Kind::Axiom
+        };
+        kinds.insert(t.name, (kind, unsafe_));
     }
     kinds
 }

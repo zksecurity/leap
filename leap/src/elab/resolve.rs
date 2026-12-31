@@ -402,9 +402,9 @@ impl<C: Core> Elab<C> {
                 out.push((c, fs));
                 continue;
             }
-            if self.exporting() && self.m.module_of(c).is_some() {
-                // Imported into the private scope only, so there is nothing to realize for the public scope
-                // (`Lean/ReservedNameAction.lean`).
+            if self.exporting() && !self.m.module_holders(c).is_empty() {
+                // Imported into the private scope only (`(env.setExporting false).isImportedConst c`), so there is
+                // nothing to realize for the public scope (`Lean/ReservedNameAction.lean`).
                 continue;
             }
             match self.realize_reserved(c) {

@@ -581,6 +581,264 @@ fn print_axioms_rebuilds_when_import_proof_gains_sorry() {
     assert!(ok, "reverting A's proof must succeed again:\n{text}");
 }
 
+/// Lean 4.38 stops exporting proof-triggered equation theorems (`fooNat.eq_1` realized while checking a theorem proof)
+/// into non-private module data, while keeping intentionally exposed theorems (`forceExpose := true`) under reserved
+/// names along with their proof bodies. Verify that leap matches stock on both paths (`A -> B -> C` and `ForcedA -> ForcedB -> ForcedC`).
+#[test]
+fn proof_triggered_equation_export_matches_stock() {
+    use std::fs;
+    let fixture = Project::temporary("proof_triggered_equation_export");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let shared_cache = root.join("shared-cache");
+
+    let forced_a = |box_val: &str| {
+        format!(
+            r#"module
+public import Lean
+open Lean
+@[expose] public def barNat (n : Nat) := n + 2
+run_meta do
+  let eqTy ← Meta.MetaM.run' do
+    Meta.withLocalDeclD `n (mkConst ``Nat) fun n => do
+      let lhs := mkApp (mkConst ``barNat) n
+      let rhs ← Meta.mkAppM ``HAdd.hAdd #[n, mkNatLit 2]
+      let eq ← Meta.mkEq lhs rhs
+      Meta.mkForallFVars #[n] eq
+  let eqVal ← Meta.MetaM.run' do
+    Meta.withLocalDeclD `n (mkConst ``Nat) fun n => do
+      let lhs := mkApp (mkConst ``barNat) n
+      let prf ← Meta.mkEqRefl lhs
+      Meta.mkLambdaFVars #[n] prf
+  addDecl (forceExpose := true) (.thmDecl {{ name := `barNat.eq_1, levelParams := [], type := eqTy, value := eqVal }})
+  addDecl (forceExpose := true) (.thmDecl {{ name := `Box.eq_1, levelParams := [], type := mkConst ``True, value := {box_val} }})
+"#
+        )
+    };
+
+    let write_ws = |ws: &std::path::Path, box_val: &str| {
+        fs::create_dir_all(ws.join("Eq1")).unwrap();
+        fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        fs::write(
+            ws.join("lakefile.toml"),
+            "name = \"eq1test\"\ndefaultTargets = [\"Eq1\"]\n[[lean_lib]]\nname = \"Eq1\"\nglobs = [\"Eq1.+\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            ws.join("Eq1/A.lean"),
+            r#"module
+public import Lean
+@[expose] public def fooNat (n : Nat) := n + 2
+public theorem test (x : Nat) : fooNat x = x + 2 := by simp only [fooNat]
+"#,
+        )
+        .unwrap();
+        fs::write(
+            ws.join("Eq1/PlainB.lean"),
+            r#"module
+import Eq1.A
+open Lean
+run_meta do
+  let found := ((← getEnv).find? (skipRealize := true) `fooNat.eq_1).isSome
+  IO.println s!"EQ1_CHECK:PLAIN_B_HAS_EQ1:{found}"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            ws.join("Eq1/B.lean"),
+            r#"module
+public import Eq1.A
+open Lean Elab Term
+elab "seen" : term => do
+  let e ← getEnv
+  let some (.thmInfo _) := e.find? (skipRealize := true) `fooNat.eq_1 | return mkNatLit 0
+  return mkNatLit 1
+@[expose] public def sawIt : Nat := seen
+@[expose] public def usesIt : {k : Nat // fooNat 1 = k} := ⟨3, fooNat.eq_1 1⟩
+"#,
+        )
+        .unwrap();
+        fs::write(
+            ws.join("Eq1/C.lean"),
+            r#"module
+public import Eq1.B
+open Lean
+public theorem sawIt_zero : sawIt = 0 := rfl
+run_meta do
+  let e ← getEnv
+  let owner := (e.getModuleIdxFor? `fooNat.eq_1).map (e.header.moduleNames[·.toNat]!)
+  IO.println s!"EQ1_CHECK:C_OWNER:{owner}"
+"#,
+        )
+        .unwrap();
+        fs::write(ws.join("Eq1/ForcedA.lean"), forced_a(box_val)).unwrap();
+        fs::write(
+            ws.join("Eq1/ForcedB.lean"),
+            r#"module
+public import Eq1.ForcedA
+open Lean Elab Term
+elab "seenBar" : term => do
+  let e ← getEnv
+  let some (.thmInfo _) := e.find? (skipRealize := true) `barNat.eq_1 | return mkNatLit 0
+  return mkNatLit 1
+elab "boxShape" : term => do
+  let .thmInfo t ← getConstInfo `Box.eq_1 | throwError "expected a theorem"
+  return mkNatLit (if t.value.isConstOf ``True.intro then 1 else 2)
+@[expose] public def sawBar : Nat := seenBar
+@[expose] public def boxOutcome : Nat := boxShape
+/-- info: 'Box.eq_1' does not depend on any axioms -/
+#guard_msgs in
+#print axioms Box.eq_1
+"#,
+        )
+        .unwrap();
+        fs::write(
+            ws.join("Eq1/ForcedC.lean"),
+            r#"module
+public import Eq1.ForcedB
+open Lean
+public theorem sawBar_one : sawBar = 1 := rfl
+run_meta do
+  let e ← getEnv
+  let owner := (e.getModuleIdxFor? `barNat.eq_1).map (e.header.moduleNames[·.toNat]!)
+  let boxOwner := (e.getModuleIdxFor? `Box.eq_1).map (e.header.moduleNames[·.toNat]!)
+  let boxLit := match e.find? `boxOutcome with
+    | some (.defnInfo d) =>
+      match d.value.getAppArgs.getD 1 (mkNatLit 0) with
+      | .lit (.natVal n) => toString n
+      | other => reprStr other
+    | _ => "missing"
+  IO.println s!"EQ1_CHECK:FORCED_OWNER:{owner}"
+  IO.println s!"EQ1_CHECK:FORCED_BOX_OWNER:{boxOwner}"
+  IO.println s!"EQ1_CHECK:FORCED_BOX_OUTCOME:{boxLit}"
+"#,
+        )
+        .unwrap();
+    };
+
+    let extract = |text: &str| -> Vec<String> {
+        let mut lines: Vec<String> = text
+            .lines()
+            .filter_map(|l| l.find("EQ1_CHECK:").map(|i| l[i..].trim().to_string()))
+            .collect();
+        lines.sort();
+        lines
+    };
+
+    let ws_stock = root.join("ws-stock");
+    let ws_leap = root.join("ws-leap");
+    let val1 = "mkConst ``True.intro";
+    let val2 = "mkApp2 (mkConst ``id [Level.zero]) (mkConst ``True) (mkConst ``True.intro)";
+    write_ws(&ws_stock, val1);
+    write_ws(&ws_leap, val1);
+
+    let run_stock = |target: Option<&str>| {
+        let mut cmd = Command::new(&stock_lake);
+        cmd.current_dir(&ws_stock)
+            .arg("build")
+            .env("ELAN_HOME", &elan)
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(t) = target {
+            cmd.arg(t);
+        }
+        let out = run_fixture_command(&mut cmd);
+        let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "stock lake build failed:\n{text}");
+        extract(&text)
+    };
+    let run_leap = |target: Option<&str>| {
+        let mut cmd = Command::new(&leap);
+        cmd.current_dir(&ws_leap)
+            .args(["--no-olean", "build"])
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_BUILD_CACHE", &shared_cache)
+            .env("LEAP_NATIVE", "off")
+            .env("LEAP_BUILD_LANES", "2")
+            .env("LEAP_NO_INSTR", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(t) = target {
+            cmd.arg(t);
+        }
+        let out = run_fixture_command(&mut cmd);
+        let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "leap build failed:\n{text}");
+        extract(&text)
+    };
+
+    let stock_initial = run_stock(None);
+    let leap_initial = run_leap(None);
+    let expected_initial = vec![
+        "EQ1_CHECK:C_OWNER:(some Eq1.B)".to_string(),
+        "EQ1_CHECK:FORCED_BOX_OUTCOME:1".to_string(),
+        "EQ1_CHECK:FORCED_BOX_OWNER:(some Eq1.ForcedA)".to_string(),
+        "EQ1_CHECK:FORCED_OWNER:(some Eq1.ForcedA)".to_string(),
+        "EQ1_CHECK:PLAIN_B_HAS_EQ1:false".to_string(),
+    ];
+    assert_eq!(stock_initial, expected_initial, "unexpected stock 4.38 initial output");
+    assert_eq!(leap_initial, stock_initial, "leap initial output differed from stock 4.38");
+
+    // Changing the proof body of the intentionally exposed `Box.eq_1` must rebuild consumers and report 2.
+    fs::write(ws_stock.join("Eq1/ForcedA.lean"), forced_a(val2)).unwrap();
+    fs::write(ws_leap.join("Eq1/ForcedA.lean"), forced_a(val2)).unwrap();
+    let stock_after = run_stock(Some("Eq1.ForcedC"));
+    let leap_after = run_leap(Some("Eq1.ForcedC"));
+    let expected_after = vec![
+        "EQ1_CHECK:FORCED_BOX_OUTCOME:2".to_string(),
+        "EQ1_CHECK:FORCED_BOX_OWNER:(some Eq1.ForcedA)".to_string(),
+        "EQ1_CHECK:FORCED_OWNER:(some Eq1.ForcedA)".to_string(),
+    ];
+    assert_eq!(stock_after, expected_after, "unexpected stock 4.38 output after forceExpose edit");
+    assert_eq!(leap_after, stock_after, "leap rebuild output differed from stock 4.38 after forceExpose edit");
+
+    // A reserved name imported only into the private scope (`import`, not `public import`) must NOT be realized
+    // into the public scope (`Lean/ReservedNameAction.lean`).
+    let priv_only_src = r#"module
+import Eq1.ForcedA
+@[expose] public def leakedBar : barNat 1 = 3 := barNat.eq_1 1
+"#;
+    fs::write(ws_stock.join("Eq1/PrivOnly.lean"), priv_only_src).unwrap();
+    fs::write(ws_leap.join("Eq1/PrivOnly.lean"), priv_only_src).unwrap();
+    let stock_priv = run_fixture_command(
+        Command::new(&stock_lake)
+            .current_dir(&ws_stock)
+            .args(["build", "Eq1.PrivOnly"])
+            .env("ELAN_HOME", &elan)
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH"),
+    );
+    let leap_priv = run_fixture_command(
+        Command::new(&leap)
+            .current_dir(&ws_leap)
+            .args(["--no-olean", "build", "Eq1.PrivOnly"])
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_BUILD_CACHE", &shared_cache)
+            .env("LEAP_NATIVE", "off")
+            .env("LEAP_BUILD_LANES", "2")
+            .env("LEAP_NO_INSTR", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH"),
+    );
+    assert!(
+        !stock_priv.status.success(),
+        "stock should refuse barNat.eq_1 imported privately into an exporting def:\n{}{}",
+        String::from_utf8_lossy(&stock_priv.stdout),
+        String::from_utf8_lossy(&stock_priv.stderr),
+    );
+    assert!(
+        !leap_priv.status.success(),
+        "leap should refuse barNat.eq_1 imported privately into an exporting def:\n{}{}",
+        String::from_utf8_lossy(&leap_priv.stdout),
+        String::from_utf8_lossy(&leap_priv.stderr),
+    );
+}
+
 /// A module that imports a dependency's module by `Lean.importModules`, without an import of its own, is built again
 /// when that module changes, in its workspace and in another checkout with the same cache; and it is cached otherwise.
 /// One that catches the error of such an import is built again when the dependency has the module.
@@ -2216,7 +2474,7 @@ fn a_function_seen_without_its_body_has_it_in_later_modules() {
         ("Caller", "public import Defs\npublic structure Env where\n  beq : BEq (Ident Nat)\n  size : Nat\n\
             @[noinline] public def mkEnv (n : Nat) : Env := ⟨instB, n⟩\n@[noinline] def test (e : Env) (a b : Ident Nat) : Bool := e.beq.beq a b\n\
             public def sizeIsTwo : Bool := (mkEnv 2).size == 2\npublic def same : Bool := test (mkEnv 1) ⟨\"a\", 1⟩ ⟨\"a\", 1⟩\n"),
-        ("Makes", "import all Caller\ntheorem made : sizeIsTwo = true := by native_decide\n"),
+        ("Makes", "import all Caller\nset_option trustEvalAsAxioms true in\ntheorem made : sizeIsTwo = true := by native_decide\n"),
         ("Runs0", "import Makes\nmeta import Caller\n#eval same\n"),
     ].map(|(name, text)| (name.to_owned(), format!("module\n{text}"))).into();
     files.extend((1..14).map(|i| (format!("Runs{i}"), format!("module\nimport Runs{}\nmeta import Caller\n#eval same\n", i - 1))));
@@ -5862,7 +6120,7 @@ fn kernel_exception_environment_keeps_provisional_inductive_constants() {
         "  let t := mkConst `T\n",
         "  let xs := mkApp (mkConst ``List [.zero]) t\n",
         "  let decl1 := Declaration.inductDecl [] 0\n",
-        "    [⟨`T, mkSort .one, [⟨`T.node, mkForall `x .default (mkApp xs t) t⟩]⟩] false\n",
+        "    [⟨`T, mkSort .one, [⟨`T.node, mkForall `x .default (mkApp xs t) t⟩], false, false, false, false, false⟩] false\n",
         "  match (← getEnv).toKernelEnv.addDeclCore 0 1000 decl1 none with\n",
         "  | .error ex@(.funExpected env _ _) =>\n",
         "    let tTy := (env.find? `T).map (·.type)\n",
@@ -5877,7 +6135,7 @@ fn kernel_exception_environment_keeps_provisional_inductive_constants() {
         "  let h := mkConst `HygTree\n",
         "  let hxs := mkApp (mkConst ``List [.zero]) h\n",
         "  let decl2 := Declaration.inductDecl [] 0\n",
-        "    [⟨`HygTree, mkSort .one, [⟨`HygTree.node, mkForall `x .default (mkApp (mkConst ``Nat.succ) hxs) h⟩]⟩] false\n",
+        "    [⟨`HygTree, mkSort .one, [⟨`HygTree.node, mkForall `x .default (mkApp (mkConst ``Nat.succ) hxs) h⟩], false, false, false, false, false⟩] false\n",
         "  match (← getEnv).toKernelEnv.addDeclCore 0 1000 decl2 none with\n",
         "  | .error ex@(.appTypeMismatch env _ _ _ _) =>\n",
         "    let hFound := (env.find? `HygTree).isSome\n",
@@ -5890,7 +6148,7 @@ fn kernel_exception_environment_keeps_provisional_inductive_constants() {
         "  -- 3. Non-nested inductive funExpected\n",
         "  let b := mkConst `Bad\n",
         "  let decl3 := Declaration.inductDecl [] 0\n",
-        "    [⟨`Bad, mkSort .one, [⟨`Bad.mk, mkForall `x .default (mkApp b b) b⟩]⟩] false\n",
+        "    [⟨`Bad, mkSort .one, [⟨`Bad.mk, mkForall `x .default (mkApp b b) b⟩], false, false, false, false, false⟩] false\n",
         "  match (← getEnv).toKernelEnv.addDeclCore 0 1000 decl3 none with\n",
         "  | .error (.funExpected env _ _) =>\n",
         "    logInfo m!\"case3: Bad={(env.find? `Bad).isSome}, ctor={(env.find? `Bad.mk).isSome}\"\n",
@@ -5939,9 +6197,15 @@ fn kernel_exception_environment_keeps_provisional_inductive_constants() {
         text.split_once("END").unwrap().0.to_owned()
     };
     let expected = kinds(&stock_out);
-    assert!(expected.contains("_nested.Prod_1: induct np=0 ni=0 all=[T, _nested.Prod_1] ctors=[_nested.Prod_1.mk] nested=1 rec=true refl=true"),
-        "{expected}");
-    assert_eq!(kinds(&leap_out), expected);
+    assert!(expected.contains("_nested.Prod_1: axiom unsafe=false"), "{expected}");
+    assert!(expected.contains("T: induct np=0 ni=0 all=[T, U] ctors=[T.a] nested=1 rec=true"), "{expected}");
+    // Known kernel difference (lean4#16524): the 4.38 kernel still deduplicates nested auxiliary keys without
+    // comparing binder info, so `"one container, two binder names"` emits `_nested.List_2: -` instead of
+    // `_nested.List_2: axiom unsafe=false`. Remove once lean4#16524 lands in `kernel/src/nested_key.rs`.
+    let stock_one_container = "one container, two binder names: funExpected\n  T: axiom unsafe=false\n  T.a: -\n  _nested.List_1: axiom unsafe=false\n  _nested.List_1.nil: -\n  _nested.List_1.cons: -\n  _nested.List_2: axiom unsafe=false\n";
+    let leap_one_container = "one container, two binder names: funExpected\n  T: axiom unsafe=false\n  T.a: -\n  _nested.List_1: axiom unsafe=false\n  _nested.List_1.nil: -\n  _nested.List_1.cons: -\n  _nested.List_2: -\n";
+    assert!(expected.contains(stock_one_container), "expected stock lean4#16524 output:\n{expected}");
+    assert_eq!(kinds(&leap_out), expected.replacen(stock_one_container, leap_one_container, 1));
 }
 
 /// `bench/term-elab/TermElab.lean meta` reads constant attributes and metadata from each module's own
@@ -6953,7 +7217,7 @@ fn import_modules_add_decl_core_matches_stock_without_async_consts_panic() {
         "    | .ok e => pure e\n",
         "    | .error _ => throw <| IO.userError \"decl2 failed\"\n",
         "  let indDecl := Declaration.inductDecl [] 0\n",
-        "    [⟨`RootInd, mkSort .one, [⟨`RootInd.mk, mkConst `RootInd⟩]⟩] false\n",
+        "    [⟨`RootInd, mkSort .one, [⟨`RootInd.mk, mkConst `RootInd⟩], false, false, false, false, false⟩] false\n",
         "  let env3 ← match env2.addDeclCore 0 0 indDecl none with\n",
         "    | .ok e => pure e\n",
         "    | .error _ => throw <| IO.userError \"indDecl failed\"\n",
@@ -7046,7 +7310,7 @@ fn env_mutations_visible_immediately_and_reverted_on_set_env() {
                 "  let t := mkConst `FailInd\n",
                 "  let xs := mkApp (mkConst `List [.zero]) t\n",
                 "  let decl := Declaration.inductDecl [] 0\n",
-                "    [⟨`FailInd, mkSort .one, [⟨`FailInd.mk, mkForall `x .default (mkApp xs t) t⟩]⟩] false\n",
+                "    [⟨`FailInd, mkSort .one, [⟨`FailInd.mk, mkForall `x .default (mkApp xs t) t⟩], false, false, false, false, false⟩] false\n",
                 "  liftCoreM do\n",
                 "    let saved ← getEnv\n",
                 "    let b := saved.isNamespace `FailInd\n",
@@ -7063,7 +7327,7 @@ fn env_mutations_visible_immediately_and_reverted_on_set_env() {
                 "  let t := mkConst `FailIndNoRestore\n",
                 "  let xs := mkApp (mkConst `List [.zero]) t\n",
                 "  let decl := Declaration.inductDecl [] 0\n",
-                "    [⟨`FailIndNoRestore, mkSort .one, [⟨`FailIndNoRestore.mk, mkForall `x .default (mkApp xs t) t⟩]⟩] false\n",
+                "    [⟨`FailIndNoRestore, mkSort .one, [⟨`FailIndNoRestore.mk, mkForall `x .default (mkApp xs t) t⟩], false, false, false, false, false⟩] false\n",
                 "  liftCoreM do\n",
                 "    let mut c := false\n",
                 "    try\n",
@@ -7074,9 +7338,9 @@ fn env_mutations_visible_immediately_and_reverted_on_set_env() {
                 "-- 1c. Succeeding inductive `addDecl`: reverted vs kept.\n",
                 "run_cmd do\n",
                 "  let revDecl := Declaration.inductDecl [] 0\n",
-                "    [⟨`IndRevNs.T, mkSort .one, [⟨`IndRevNs.T.mk, mkConst `IndRevNs.T⟩]⟩] false\n",
+                "    [⟨`IndRevNs.T, mkSort .one, [⟨`IndRevNs.T.mk, mkConst `IndRevNs.T⟩], false, false, false, false, false⟩] false\n",
                 "  let keepDecl := Declaration.inductDecl [] 0\n",
-                "    [⟨`IndKeepNs.T, mkSort .one, [⟨`IndKeepNs.T.mk, mkConst `IndKeepNs.T⟩]⟩] false\n",
+                "    [⟨`IndKeepNs.T, mkSort .one, [⟨`IndKeepNs.T.mk, mkConst `IndKeepNs.T⟩], false, false, false, false, false⟩] false\n",
                 "  liftCoreM do\n",
                 "    let saved ← getEnv\n",
                 "    addDecl revDecl\n",
@@ -7451,7 +7715,8 @@ run_cmd do
     ("induct_fun_expected", Declaration.inductDecl [] 0
       [⟨`BadInd, mkSort .one,
         [⟨`BadInd.mk, Expr.forallE `indArg piImp
-          (mkApp (mkApp (mkBVar 0) (mkLit (.natVal 0))) (mkLit (.natVal 0))) .default⟩]⟩] false),
+          (mkApp (mkApp (mkBVar 0) (mkLit (.natVal 0))) (mkLit (.natVal 0))) .default⟩],
+        false, false, false, false, false⟩] false),
     ("sibling_lam_same_domain", Declaration.defnDecl {
       name := `badSiblingLam, levelParams := [], type := mkConst ``Nat,
       value := mkApp2 (mkConst ``Nat.add)

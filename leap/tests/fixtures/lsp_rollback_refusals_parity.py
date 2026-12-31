@@ -107,7 +107,7 @@ build = subprocess.run(
 assert build.returncode != 0, f"expected leap build to fail:\n{build.stdout}\n{build.stderr}"
 combined_build = build.stdout + build.stderr
 assert "(kernel) deterministic timeout" in combined_build, combined_build
-assert "(kernel) unknown constant 'boundedHb'" in combined_build, combined_build
+assert "(kernel) unknown constant 'boundedHb'" not in combined_build, combined_build
 
 # 2. Heartbeat limit case: didOpen, edit below, and append at EOF (need_kernel == false path).
 hb_v1 = HB_BODY
@@ -117,8 +117,11 @@ clear_ws_kernels()
 stock_hb = run_sequence([stock_lake, "serve", "--", str(stock_proj)], stock_proj, "import Dep.Base", [hb_v1, hb_v2, hb_v3], extra_env=stock_env)
 leap_hb = run_sequence([leap_bin, "serve"], leap_proj, "import Dep", [hb_v1, hb_v2, hb_v3])
 assert leap_hb == stock_hb, f"maxHeartbeats mismatch:\nstock={stock_hb}\nleap={leap_hb}"
-assert any("unknown constant 'boundedHb'" in m for _, _, m in leap_hb[1]), leap_hb[1]
-assert sum(1 for _, _, m in leap_hb[2] if "unknown constant 'boundedHb'" in m) == 2, leap_hb[2]
+assert all(
+    any("deterministic timeout" in m for _, _, m in v)
+    and all("unknown constant 'boundedHb'" not in m and "already been declared" not in m for _, _, m in v)
+    for v in leap_hb
+), leap_hb
 
 # 3. Recursion depth limit case: didOpen and edit below (must not emit spurious already-declared).
 rec_v1 = REC_BODY
@@ -136,8 +139,7 @@ clear_ws_kernels()
 stock_comb = run_sequence([stock_lake, "serve", "--", str(stock_proj)], stock_proj, "import Dep.Base", [comb_v1, comb_v2], extra_env=stock_env)
 leap_comb = run_sequence([leap_bin, "serve"], leap_proj, "import Dep", [comb_v1, comb_v2])
 assert leap_comb == stock_comb, f"combined mismatch:\nstock={stock_comb}\nleap={leap_comb}"
-assert any("unknown constant 'boundedHb'" in m for _, _, m in leap_comb[1]), leap_comb[1]
-assert all("already been declared" not in m for _, _, m in leap_comb[1]), leap_comb[1]
+assert all("unknown constant 'boundedHb'" not in m and "already been declared" not in m for _, _, m in leap_comb[1]), leap_comb[1]
 
 # 5. Refused default values of structures, opaque constants and mutual blocks: didOpen and append at EOF.
 refused_v1 = Path(__file__).with_name("refused_declarations.lean").read_text().removeprefix("import Lean\n")

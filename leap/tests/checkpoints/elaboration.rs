@@ -1595,8 +1595,8 @@ fn inductive_aux_rec_name_collision() {
 #[test]
 fn forwarded_deprecated_attribute_suppresses_warnings() {
     check_project(&[
-        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/forwarded_deprecated_attr_producer.lean")),
-        ("CompPoly", include_str!("../fixtures/forwarded_deprecated_attr_consumer.lean")),
+        ("AeneasMeta", include_str!("../fixtures/forwarded_deprecated_attr_producer.lean")),
+        ("Aeneas", include_str!("../fixtures/forwarded_deprecated_attr_consumer.lean")),
     ]);
 }
 

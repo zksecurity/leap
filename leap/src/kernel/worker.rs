@@ -6590,18 +6590,15 @@ fn check_recovering_with(
         if matches!(c.kind, Kind::Induct { .. } | Kind::Ctor { .. } | Kind::Rec { .. } | Kind::Quot(..)) {
             return Err(message);
         }
-        // Lean retries in the same task. Only the individual declaration's
-        // failure (or its own replacement's) can exhaust its recovery budget.
+        // Lean 4.38 resets the kernel's heartbeat budget per `addDeclCore` call, so `addAsAxiom`
+        // retries `AtType` and `Sorry` with a fresh budget even after a deterministic timeout.
         let mut fallback = Fallback::None;
-        if !report.as_ref().is_some_and(super::report::Report::exhausted) {
-            for form in [Fallback::AtType, Fallback::Sorry] {
-                if form == Fallback::AtType && !matches!(c.kind, Kind::Def { .. } | Kind::Thm { .. }) { continue }
-                let a = form.replacement(st, c).unwrap();
-                match attempt(kernel, st, &[&a], budget)? {
-                    Ok(()) => { fallback = form; break }
-                    Err((_, Some(r))) if r.exhausted() => break,
-                    Err(_) => {}
-                }
+        for form in [Fallback::AtType, Fallback::Sorry] {
+            if form == Fallback::AtType && !matches!(c.kind, Kind::Def { .. } | Kind::Thm { .. }) { continue }
+            let a = form.replacement(st, c).unwrap();
+            if attempt(kernel, st, &[&a], budget)?.is_ok() {
+                fallback = form;
+                break;
             }
         }
         refused.push(Refusal { name: name(st, c.name), message, report, fallback });
@@ -8298,12 +8295,15 @@ mod tests {
         assert_eq!(refused.len(), 1, "{refused:?}");
         assert_eq!(refused[0].name(&mut st), c.name);
         assert!(refused[0].report.as_ref().is_some_and(crate::kernel::report::Report::exhausted));
-        assert_eq!(refused[0].fallback, Fallback::None);
-        // The rejected declaration was not installed. An independent unlimited
-        // declaration with its name can use the sibling checked in this batch.
-        let ty = st.cnst(sibling.name, &[]);
-        let retry = Const { ty, kind: Kind::Axiom, ..c };
-        assert!(check_recovering(&mut kernel, &mut st, &[&retry], &[h(0)]).unwrap().is_empty());
+        // With Lean 4.38's per-`addDeclCore` kernel budget, `addAsAxiom` tries `AtType` with a fresh
+        // budget; if the type itself fits in `h(1)` it installs `Fallback::AtType`, otherwise `None`.
+        if refused[0].fallback == Fallback::None {
+            let ty = st.cnst(sibling.name, &[]);
+            let retry = Const { ty, kind: Kind::Axiom, ..c };
+            assert!(check_recovering(&mut kernel, &mut st, &[&retry], &[h(0)]).unwrap().is_empty());
+        } else {
+            assert_eq!(refused[0].fallback, Fallback::AtType);
+        }
     }
 
     #[test]
