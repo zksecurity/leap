@@ -218,6 +218,7 @@ mod tests {
                 let (images_rec, _) = load_images_with_names(&path, roots.clone());
                 let (mut rec_rt, _) = load_rt::<Native>(images_rec, None);
                 rec_rt.resolve_calls().unwrap();
+                rec_rt.init_origins.clear();
                 let rec = rec_rt.run_inits_recording(BASE);
                 assert!(rec.failed.is_empty(), "cold recording init failures: {:?}", rec.failed);
                 let img = rec.image.unwrap_or_else(|| {
@@ -232,6 +233,7 @@ mod tests {
                 let (images_warm, _) = load_images_with_names(&path, roots.clone());
                 let (mut warm_rt, _) = load_rt::<Native>(images_warm, None);
                 warm_rt.resolve_calls().unwrap();
+                warm_rt.init_origins.clear();
                 let file = std::fs::File::open(&img_path).unwrap();
                 let region = lean_rt::region::map_kept(&file).unwrap().expect("mapped kept region");
                 let hb_warm_before = lean_rt::obj::heartbeats();
@@ -243,6 +245,7 @@ mod tests {
                 let (images_cold, _) = load_images_with_names(&path, roots);
                 let (mut cold_rt, _) = load_rt::<Native>(images_cold, None);
                 cold_rt.resolve_calls().unwrap();
+                cold_rt.init_origins.clear();
                 let hb_cold_before = lean_rt::obj::heartbeats();
                 let cold_failed = cold_rt.run_inits();
                 let hb_cold_delta = lean_rt::obj::heartbeats() - hb_cold_before;
