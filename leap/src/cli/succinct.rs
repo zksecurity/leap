@@ -462,9 +462,9 @@ fn stays_sealed(args: &Arguments, state: &State, old: Option<&Claim>) -> Result<
     Ok(())
 }
 
-/// What to say when a zero-knowledge claim is the first one from proofs that ordinary claims could be made from until now.
+/// What to say with every zero-knowledge claim from proofs that ordinary claims could once be made from.
 fn seen_before(state: &State) -> Result<Option<String>, Refusal> {
-    Ok((state.has_proofs() && !state.is_hidden()?).then(|| "This project had proofs before its first zero-knowledge claim. An ordinary claim that was made from them \
+    Ok(state.was_open()?.then(|| "This project had proofs before its first zero-knowledge claim. An ordinary claim that was made from them \
         has a hash of those: if it is public, a guess of what they use can be checked by it.".to_owned()))
 }
 
@@ -540,9 +540,9 @@ fn prove(ws: &Workspace, args: &Arguments, opts: &CliOptions) -> Result<Report, 
         if plan.counts.new > 0 { eprintln!("This can take a while. If it is interrupted, the same command goes on from there."); }
         let proof = job.prove(&plan, &shown, args.machine.as_ref())?;
         let claim = job.claim(ws, &selection.modules(), &plan, &proof, &found, &addresses, args.is_sealed)?;
-        if args.is_sealed { notes.extend(seen_before(&state)?); }
         // The proofs are finished, whatever becomes of the claim's file.
         let publication = job.keep(proof, args.is_sealed)?;
+        if args.is_sealed { notes.extend(seen_before(&state)?); }
         for file in &selection.files { file.is_unchanged()?; }
         if let Some(publication) = publication { state.record(&publication, &selection, &picked, &found, &addresses)?; }
         publish(ws, &args.output, old.as_ref(), &claim)?;
@@ -643,8 +643,8 @@ fn open(ws: &Workspace, args: &Arguments) -> Result<Report, Refusal> {
     loses_nothing(&args.output, old.as_ref(), &names)?;
     let claim = state.open(&tools, &names, &addresses, args.is_sealed)?;
     if args.is_sealed {
-        notes.extend(seen_before(&state)?);
         state.hide()?;
+        notes.extend(seen_before(&state)?);
     }
     publish(ws, &args.output, old.as_ref(), &claim)?;
     notes.push("The proof is verified. `leap build` compares the statements with the sources.".into());

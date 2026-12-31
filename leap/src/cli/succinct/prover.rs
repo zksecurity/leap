@@ -290,14 +290,24 @@ impl State {
     /// From now on, make no ordinary claim from the finished proofs, nor from any that go on from them. This is on the disk before
     /// anything that relies on it.
     pub fn hide(&self) -> Result<(), Refusal> {
+        use std::io::Write;
+        if self.is_hidden()? { return Ok(()); }
         let folder = self.dir.join("proofs");
         let path = folder.join(HIDDEN);
-        let file = std::fs::File::options().append(true).create(true).open(&path);
-        file.and_then(|f| f.sync_all()).and_then(|()| std::fs::File::open(&folder)?.sync_all()).map_err(at(&path))
+        let written = super::super::publish_file(&path, |new| {
+            let mut file = std::fs::File::create_new(new)?;
+            writeln!(file, "{}", self.layers.borrow().len())?;
+            file.sync_all()
+        });
+        written.and_then(|()| std::fs::File::open(&folder)?.sync_all()).map_err(at(&path))
     }
 
-    /// Whether there are finished proofs.
-    pub fn has_proofs(&self) -> bool { !self.layers.borrow().is_empty() }
+    /// Whether there are finished proofs that ordinary claims could be made from, now or before they were hidden.
+    pub fn was_open(&self) -> Result<bool, Refusal> {
+        if !self.is_hidden()? { return Ok(!self.layers.borrow().is_empty()); }
+        let path = self.dir.join("proofs").join(HIDDEN);
+        Ok(std::fs::read_to_string(&path).map_err(at(&path))?.trim() != "0")
+    }
 
     /// The records of the runs, from the last.
     fn records(&self) -> Result<Vec<Record>, Refusal> {
@@ -449,7 +459,8 @@ fn key(files: &[&Path]) -> Result<String, Refusal> {
 const EXPORT: &str = "export.ndjson";
 const OPEN: &str = "open";
 
-/// The empty file among the finished proofs that says that they are hidden ([`State::is_hidden`]). It goes where they go.
+/// The file among the finished proofs that says that they are hidden ([`State::is_hidden`]), and how many there were before. It goes
+/// where they go.
 const HIDDEN: &str = "hidden";
 
 /// Of the records of runs.

@@ -27,7 +27,7 @@ refused sealed open --theorem Alice.even -o Alice/alice.vclaim
 prove --zk --theorem Alice.even --theorem Alice.decided -o Alice/alice.vclaim
 has "$out/report.json" "r['claim']['theorems'] == ['Alice.even', 'Alice.decided'] and r['claim']['cites'] == [] and len(r['claim']['axioms']) == 3"
 has "$out/report.json" "[len(t['axioms']) for t in r['theorems']] == [3, 3] and [u['name'] for u in r['possiblyUnused']] == ['Alice.hidden_lemma']"
-has "$out/report.json" "any('hide nothing' in n for n in r['notes'])"
+has "$out/report.json" "any('hide nothing' in n for n in r['notes']) and not any('had proofs before' in n for n in r['notes'])"
 [ "$(nodes Alice/alice.vclaim)" = 1 ] && ! grep -q hidden_lemma Alice/alice.vclaim || fail "Alice's claim"
 apply; sed -i '/hidden_lemma/d' Alice/Even.lean; build
 # No later build takes what this one makes of the claim: a leap that takes no such proofs refuses it before and after, in the same project,
@@ -84,10 +84,16 @@ WRONG=tight refused prover prove --zk --theorem Bob.plain -o Bob/plain.vclaim; h
 [ ! -e Bob/plain.vclaim ] && [ -z "$(find .lake/succinct/proofs .lake/succinct/runs -type f 2> /dev/null)" ] || fail "a wrong claim was taken"
 prove --theorem Bob.plain -o Bob/plain.vclaim; apply; build
 finished=$(ls .lake/succinct/proofs)
-# From a proof that was made for an ordinary claim: that is said, and no ordinary one comes after it.
+# From a proof that was made for an ordinary claim: that is said, also after a run that ended without a claim, and no ordinary one comes
+# after it.
 "$leap" succinct open --theorem Bob.plain -o Bob/plain.vclaim > "$out/open.log" 2>&1 || { cat "$out/open.log" >&2; fail "open"; }
-"$leap" succinct open --zk --theorem Bob.plain -o Bob/sealed.vclaim > "$out/open.log" 2>&1 || { cat "$out/open.log" >&2; fail "open --zk"; }
-grep -q "had proofs before its first zero-knowledge claim" "$out/open.log" || { cat "$out/open.log" >&2; fail "the note about ordinary claims"; }
+WRONG=meddle refused output open --zk --theorem Bob.plain -o Bob/sealed.vclaim
+[ "$(cat Bob/sealed.vclaim)" = other ] && [ -e .lake/succinct/proofs/hidden ] || fail "the test of a run without a claim"
+rm Bob/sealed.vclaim
+for _ in 1 2; do
+  "$leap" succinct open --zk --theorem Bob.plain -o Bob/sealed.vclaim > "$out/open.log" 2>&1 || { cat "$out/open.log" >&2; fail "open --zk"; }
+  grep -q "had proofs before its first zero-knowledge claim" "$out/open.log" || { cat "$out/open.log" >&2; fail "the note about ordinary claims"; }
+done
 refused sealed open --theorem Bob.plain -o Bob/plain.vclaim
 rm Bob/sealed.vclaim
 rm -rf .lake/succinct

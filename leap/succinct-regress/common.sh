@@ -26,6 +26,7 @@ case "\$WRONG \$2" in
     args=(); while [ \$# -gt 0 ]; do case \$1 in seal) args+=(open) ;; --axioms|--with) shift ;; *) args+=("\$1") ;; esac; shift; done
     set -- "\${args[@]}" ;;
   "tight seal") args=("\$@"); for i in "\${!args[@]}"; do [ "\${args[i]}" != --axioms ] || args[i+1]=none; done; set -- "\${args[@]}" ;;
+  "meddle seal") echo other > Bob/sealed.vclaim ;;
   "late seal") echo "-- changed" >> "$out/work/Alice/Even.lean" ;;
   "touch plan") echo "-- changed" >> "$out/demo/Demo/Use.lean" ;;
   "relink open") ln -sfn B "$out/demo/link" ;;
