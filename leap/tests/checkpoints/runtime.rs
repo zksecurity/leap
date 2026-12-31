@@ -3435,3 +3435,161 @@ run_meta do
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "Test.lean failed:\n{text}");
 }
+
+/// Kept startup initializers save a two-segment image on cold start, hit it on warm start while re-running
+/// deferred `Observe`-only initializers against the warm process's environment (`LEAN_MANUAL_ROOT`), match
+/// `LEAP_NO_KEPT_INITS=1` output byte-for-byte, and cleanly re-exec cold when a deferred initializer traps
+/// on warm fallback.
+#[test]
+fn kept_inits_saves_reuses_recomputes_deferred_and_reexecs_on_warm_fallback() {
+    use std::fs;
+    let fixture = Project::temporary("kept-inits-e2e");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let xdg_cache = leap_home.join(".cache");
+    let src = r#"import Lean
+#eval Lean.manualRoot
+theorem ok : 1 + 1 = 2 := rfl
+"#;
+    fs::write(root.join("Test.lean"), src).unwrap();
+
+    let run = |manual_root: &str, disable_kept: bool| {
+        let mut cmd = Command::new(&leap);
+        cmd.args(["env", "lean", "Test.lean"])
+            .current_dir(root)
+            .env("HOME", &leap_home)
+            .env("XDG_CACHE_HOME", &xdg_cache)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", toolchain_set())
+            .env("LEAP_LOG_STARTUP", "1")
+            .env("LEAN_MANUAL_ROOT", manual_root)
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE");
+        if disable_kept {
+            cmd.env("LEAP_NO_KEPT_INITS", "1");
+        } else {
+            cmd.env_remove("LEAP_NO_KEPT_INITS");
+        }
+        run_fixture_command(&mut cmd)
+    };
+
+    let collect_logs = |dir: &std::path::Path| -> String {
+        let mut out = String::new();
+        let mut stack = vec![dir.join(".lake")];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().and_then(|s| s.to_str()) == Some("log")
+                    && let Ok(t) = fs::read_to_string(&p)
+                {
+                    out.push_str(&t);
+                    out.push('\n');
+                }
+            }
+        }
+        out
+    };
+    let clear_logs = |dir: &std::path::Path| {
+        let mut stack = vec![dir.join(".lake")];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().and_then(|s| s.to_str()) == Some("log") {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+        }
+    };
+
+    // 1. Cold run: records and saves initialized-*.bin.
+    let cold = run("https://cold.example", false);
+    let cold_stdout = String::from_utf8_lossy(&cold.stdout);
+    let cold_stderr = String::from_utf8_lossy(&cold.stderr);
+    assert!(cold.status.success(), "cold run failed:\n{cold_stdout}\n{cold_stderr}");
+    assert!(cold_stdout.contains("https://cold.example/"), "expected cold manualRoot:\n{cold_stdout}");
+
+    let mut kept_files = Vec::new();
+    let startup_dir = xdg_cache.join("leap/startup");
+    for entry in fs::read_dir(&startup_dir).expect("startup cache dir") {
+        let sub = entry.unwrap().path();
+        if sub.is_dir() {
+            for f in fs::read_dir(&sub).unwrap() {
+                let p = f.unwrap().path();
+                if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("initialized-") && n.ends_with(".bin")) {
+                    kept_files.push(p);
+                }
+            }
+        }
+    }
+    assert_eq!(kept_files.len(), 1, "expected 1 kept-init image under {}, found {kept_files:?}", startup_dir.display());
+    let kept_path = &kept_files[0];
+
+    // 2. Warm run with changed LEAN_MANUAL_ROOT: hits kept image and recomputes deferred Lean.manualRoot.
+    clear_logs(root);
+    let warm = run("https://warm.example", false);
+    let warm_stdout = String::from_utf8_lossy(&warm.stdout);
+    let warm_stderr = String::from_utf8_lossy(&warm.stderr);
+    let warm_logs = format!("{warm_stderr}\n{}", collect_logs(root));
+    assert!(warm.status.success(), "warm run failed:\n{warm_stdout}\n{warm_logs}");
+    assert!(warm_stdout.contains("https://warm.example/"), "expected warm manualRoot:\n{warm_stdout}");
+    assert!(!warm_stdout.contains("https://cold.example/"), "stale cold manualRoot leaked:\n{warm_stdout}");
+    assert!(warm_logs.contains("meta.kept_inits: warm hit"), "expected warm hit log:\n{warm_logs}");
+
+    // 3. Cold reference with LEAP_NO_KEPT_INITS=1 matches warm stdout byte-for-byte.
+    let reference = run("https://warm.example", true);
+    let ref_stdout = String::from_utf8_lossy(&reference.stdout);
+    let ref_stderr = String::from_utf8_lossy(&reference.stderr);
+    assert!(reference.status.success(), "reference run failed:\n{ref_stdout}\n{ref_stderr}");
+    assert_eq!(warm_stdout, ref_stdout, "warm kept output differed from cold reference");
+
+    // 4. Subprocess WarmFallback re-exec: patch the deferred list inside the kept image's meta ByteArray
+    //    so a deferred initializer writes an older IO.Ref, forcing `WarmFallback` -> `reexec_without_kept_inits`.
+    let mut bytes = fs::read(kept_path).expect("read kept image");
+    assert_eq!(&bytes[..8], b"LEAPKI01");
+    let data_len = usize::from_le_bytes(bytes[16..24].try_into().unwrap());
+    let root_ptr = usize::from_le_bytes(bytes[40..48].try_into().unwrap());
+    let base = usize::from_le_bytes(bytes[8..16].try_into().unwrap());
+    let root_off = root_ptr - base;
+    let meta_ptr = usize::from_le_bytes(bytes[root_off + 16..root_off + 24].try_into().unwrap());
+    let meta_off = meta_ptr - base;
+    let meta_len = usize::from_le_bytes(bytes[meta_off + 8..meta_off + 16].try_into().unwrap());
+    let meta_data_off = meta_off + 24;
+    assert!(meta_data_off + meta_len <= data_len);
+    let rd_u32 = |buf: &[u8], off: usize| u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+    let mut cur = meta_data_off;
+    let obj_len = rd_u32(&bytes, cur) as usize;
+    cur += 4 + obj_len * 4;
+    let scalar_len = rd_u32(&bytes, cur) as usize;
+    cur += 4 + scalar_len * 12;
+    let deferred_len = rd_u32(&bytes, cur) as usize;
+    assert!(deferred_len >= 1, "expected at least one deferred initializer in Lean 4.37");
+    let deferred_ids_off = cur + 4;
+    cur = deferred_ids_off + deferred_len * 4;
+    let order_len = rd_u32(&bytes, cur) as usize;
+    assert!(order_len > 100, "expected full startup_order, got {order_len}");
+    // Pick a late initializer from startup_order (registers into an older IO.Ref, triggering WarmFallback).
+    let writer_id = rd_u32(&bytes, cur + 4 + (order_len - 1) * 4);
+    bytes[deferred_ids_off..deferred_ids_off + 4].copy_from_slice(&writer_id.to_le_bytes());
+    let payload_hash = *blake3::hash(&bytes[104..]).as_bytes();
+    bytes[48..80].copy_from_slice(&payload_hash);
+    fs::write(kept_path, &bytes).expect("write patched kept image");
+
+    clear_logs(root);
+    let fallback = run("https://fallback.example", false);
+    let fb_stdout = String::from_utf8_lossy(&fallback.stdout);
+    let fb_stderr = String::from_utf8_lossy(&fallback.stderr);
+    let fb_logs = format!("{fb_stderr}\n{}", collect_logs(root));
+    assert!(fallback.status.success(), "warm-fallback re-exec failed:\n{fb_stdout}\n{fb_logs}");
+    assert!(fb_stdout.contains("https://fallback.example/"), "expected fallback manualRoot after re-exec:\n{fb_stdout}");
+    assert!(
+        fb_logs.contains("meta.kept_inits: warm fallback") && fb_logs.contains("re-execing cold"),
+        "expected warm-fallback re-exec log:\n{fb_logs}",
+    );
+}

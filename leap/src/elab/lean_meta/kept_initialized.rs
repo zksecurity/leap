@@ -198,3 +198,62 @@ fn reexec_without_kept_inits(reason: &str) -> ! {
 fn reexec_without_kept_inits(reason: &str) -> ! {
     panic!("kept initializers warm fallback in unit test process: {reason}");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elab::lean_meta::{load_images_with_names, load_rt, runtime_search_path};
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn kept_inits_differential_parity_against_cold_startup() {
+        std::thread::Builder::new()
+            .stack_size(crate::stack::STACK_BYTES)
+            .spawn(|| {
+                type Native = crate::meta::Meta;
+                let path = runtime_search_path().expect("LEAP_LEAN_PATH");
+                let roots = vec!["Lean".to_string()];
+
+                // 1. Cold recording run -> produces the kept-initializer image.
+                let (images_rec, _) = load_images_with_names(&path, roots.clone());
+                let (mut rec_rt, _) = load_rt::<Native>(images_rec, None);
+                let rec = rec_rt.run_inits_recording(BASE);
+                assert!(rec.failed.is_empty(), "cold recording init failures: {:?}", rec.failed);
+                let img = rec.image.unwrap_or_else(|| {
+                    panic!("expected kept image from Lean 4.37 startup, aborted: {:?}", rec.abort_reason)
+                });
+                let tmp = crate::cli::TempDir::new("leap-kept-inits-diff");
+                let img_path = tmp.path().join("initialized.bin");
+                std::fs::write(&img_path, &img.bytes).unwrap();
+                drop(rec_rt);
+
+                // 2. Warm load from the kept-initializer image.
+                let (images_warm, _) = load_images_with_names(&path, roots.clone());
+                let (mut warm_rt, _) = load_rt::<Native>(images_warm, None);
+                let file = std::fs::File::open(&img_path).unwrap();
+                let region = lean_rt::region::map_kept(&file).unwrap().expect("mapped kept region");
+                let hb_warm_before = lean_rt::obj::heartbeats();
+                let n_deferred = warm_rt.install_kept_initialized(region).expect("warm install");
+                let hb_warm_delta = lean_rt::obj::heartbeats() - hb_warm_before;
+                assert_eq!(n_deferred, img.deferred.len());
+
+                // 3. Cold reference load (normal `run_inits`).
+                let (images_cold, _) = load_images_with_names(&path, roots);
+                let (mut cold_rt, _) = load_rt::<Native>(images_cold, None);
+                let hb_cold_before = lean_rt::obj::heartbeats();
+                let cold_failed = cold_rt.initialize_shared(|rt| rt.run_inits());
+                let hb_cold_delta = lean_rt::obj::heartbeats() - hb_cold_before;
+                assert!(cold_failed.is_empty(), "cold reference init failures: {cold_failed:?}");
+
+                assert_eq!(hb_warm_delta, hb_cold_delta, "heartbeat delta mismatch between warm and cold startup");
+                let (consts, refs) = warm_rt
+                    .structural_parity_against(&cold_rt)
+                    .expect("warm kept runtime must match cold startup identically");
+                assert!(consts > 10_000, "expected full Lean startup constants, got {consts}");
+                assert!(refs > 50, "expected Lean IO.Ref cells, got {refs}");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}

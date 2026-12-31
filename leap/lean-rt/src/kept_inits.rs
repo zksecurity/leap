@@ -880,6 +880,174 @@ impl<H: Host> Rt<H> {
         self.initialized_startup.extend(startup_order);
         Ok(deferred.len())
     }
+
+    /// Deep structural parity check between two runtimes initialized over the same imports (e.g. a warm
+    /// kept-initializer runtime vs. a cold `LEAP_NO_KEPT_INITS=1` reference). Verifies every initialized
+    /// `Entry::Const`, every reachable `IO.Ref` cell, and the tracked `Rt` tables (`fns`, `by_name`,
+    /// `uninit`, `init_order`, `externs_reached`, `io`, `tasks`). Returns `(checked_consts, checked_refs)`.
+    pub fn structural_parity_against(&self, other: &Self) -> Result<(usize, usize), String> {
+        let imported = self.fns.imported_len();
+        if imported != other.fns.imported_len() {
+            return Err(format!("imported_len differs: {} vs {}", imported, other.fns.imported_len()));
+        }
+        if self.fns.len() != other.fns.len() {
+            return Err(format!("fns.len differs: {} vs {}", self.fns.len(), other.fns.len()));
+        }
+        if self.by_name.len() != other.by_name.len() {
+            return Err(format!("by_name.len differs: {} vs {}", self.by_name.len(), other.by_name.len()));
+        }
+        if self.init_order.is_empty() != other.init_order.is_empty() {
+            return Err(format!(
+                "init_order.is_empty differs: {} vs {}",
+                self.init_order.is_empty(),
+                other.init_order.is_empty(),
+            ));
+        }
+        if self.uninit.len() != other.uninit.len() {
+            return Err(format!("uninit.len differs: {} vs {}", self.uninit.len(), other.uninit.len()));
+        }
+        let mut ext_a: Vec<u32> = self.externs_reached.iter().copied().filter(|&id| (id as usize) < imported).collect();
+        let mut ext_b: Vec<u32> = other.externs_reached.iter().copied().filter(|&id| (id as usize) < imported).collect();
+        ext_a.sort_unstable();
+        ext_b.sort_unstable();
+        if ext_a != ext_b {
+            return Err(format!("externs_reached differs: {} vs {}", ext_a.len(), ext_b.len()));
+        }
+        if !self.io.is_clean_for_kept() || !other.io.is_clean_for_kept() {
+            return Err("io state not clean after startup".into());
+        }
+        if self.tasks.has_pending() || other.tasks.has_pending() {
+            return Err("tasks pending after startup".into());
+        }
+
+        let mut seen: FxHashSet<(usize, usize)> = FxHashSet::default();
+        let mut checked_consts = 0usize;
+        let mut checked_refs = 0usize;
+        for id in 0..imported {
+            let a = self.initialized_value(id, self.entry[id]);
+            let b = other.initialized_value(id, other.entry[id]);
+            match (a, b) {
+                (None, None) => {}
+                (Some((va, oa)), Some((vb, ob))) => {
+                    checked_consts += 1;
+                    match (oa, ob) {
+                        (None, None) => {
+                            let wa = match va { InitializedValue::Persistent(w) | InitializedValue::Shared(w) => w };
+                            let wb = match vb { InitializedValue::Persistent(w) | InitializedValue::Shared(w) => w };
+                            if wa != wb {
+                                return Err(format!("scalar const {} differs: {wa:#x} vs {wb:#x}", self.name_of(id as u32)));
+                            }
+                        }
+                        (Some(oa), Some(ob)) => {
+                            compare_graph(oa.borrow(), ob.borrow(), &mut seen, &mut checked_refs)
+                                .map_err(|e| format!("const {}: {e}", self.name_of(id as u32)))?;
+                        }
+                        (Some(_), None) | (None, Some(_)) => {
+                            return Err(format!("const {} scalar/obj mismatch", self.name_of(id as u32)));
+                        }
+                    }
+                }
+                (Some(_), None) | (None, Some(_)) => {
+                    return Err(format!("const {} initialized in only one runtime", self.name_of(id as u32)));
+                }
+            }
+        }
+        Ok((checked_consts, checked_refs))
+    }
+}
+
+fn compare_graph(
+    a: Ref<'_>,
+    b: Ref<'_>,
+    seen: &mut FxHashSet<(usize, usize)>,
+    checked_refs: &mut usize,
+) -> Result<(), String> {
+    if a.is_scalar() || b.is_scalar() {
+        return if a.word() == b.word() {
+            Ok(())
+        } else {
+            Err(format!("scalar mismatch: {:#x} vs {:#x}", a.word(), b.word()))
+        };
+    }
+    if a.addr() == b.addr() || !seen.insert((a.addr(), b.addr())) {
+        return Ok(());
+    }
+    let (ka, kb) = (a.object_kind(), b.object_kind());
+    if ka != kb {
+        return Err(format!("kind mismatch: {ka:?} vs {kb:?}"));
+    }
+    match ka {
+        ObjKind::Ctor(tag) => {
+            if a.num_objs() != b.num_objs() {
+                return Err(format!("ctor tag {tag} num_objs {} vs {}", a.num_objs(), b.num_objs()));
+            }
+            if a.scalars() != b.scalars() {
+                return Err(format!("ctor tag {tag} scalar bytes differ"));
+            }
+            for (ca, cb) in a.children().zip(b.children()) {
+                compare_graph(ca, cb, seen, checked_refs)?;
+            }
+            Ok(())
+        }
+        ObjKind::Array => {
+            if a.array_size() != b.array_size() {
+                return Err(format!("array len {} vs {}", a.array_size(), b.array_size()));
+            }
+            for (ca, cb) in a.children().zip(b.children()) {
+                compare_graph(ca, cb, seen, checked_refs)?;
+            }
+            Ok(())
+        }
+        ObjKind::ScalarArray => {
+            if a.scalar_array() != b.scalar_array() {
+                return Err("scalar array bytes differ".into());
+            }
+            Ok(())
+        }
+        ObjKind::String => {
+            if a.bytes() != b.bytes() {
+                return Err(format!("string mismatch: {:?} vs {:?}", a.str(), b.str()));
+            }
+            Ok(())
+        }
+        ObjKind::Mpz => {
+            if a.big_number() != b.big_number() {
+                return Err("mpz mismatch".into());
+            }
+            Ok(())
+        }
+        ObjKind::Closure => {
+            let (ia, ib) = (a.closure_info(), b.closure_info());
+            if ia != ib {
+                return Err(format!("closure info mismatch: {ia:?} vs {ib:?}"));
+            }
+            for (ca, cb) in a.children().zip(b.children()) {
+                compare_graph(ca, cb, seen, checked_refs)?;
+            }
+            Ok(())
+        }
+        ObjKind::Ref => {
+            *checked_refs += 1;
+            let va = a.read_ref_cell(false);
+            let vb = b.read_ref_cell(false);
+            compare_graph(va.borrow(), vb.borrow(), seen, checked_refs)
+        }
+        ObjKind::Thunk => {
+            match (a.thunk_value_owned(), b.thunk_value_owned()) {
+                (Some(va), Some(vb)) => compare_graph(va.borrow(), vb.borrow(), seen, checked_refs),
+                (None, None) => Ok(()),
+                _ => Err("thunk forced state mismatch".into()),
+            }
+        }
+        ObjKind::Task => {
+            match (a.task_result(), b.task_result()) {
+                (Some(va), Some(vb)) => compare_graph(va, vb, seen, checked_refs),
+                (None, None) => Ok(()),
+                _ => Err("task completion state mismatch".into()),
+            }
+        }
+        ObjKind::External | ObjKind::Promise => Err(format!("unexpected {ka:?} in kept startup graph")),
+    }
 }
 
 #[cfg(test)]
