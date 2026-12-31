@@ -304,7 +304,7 @@ theorem modelEventSim_step {ms : Nat → InputId → HandleInterp} {iid : InputI
   have keep : ∀ {c' : Model.Call} {o : Model.Outcome}, Step k c' o k' → ¬ (c' = .rollback ∧ o = .ok) →
       k' = k ∨ ∃ c o, Step k c o k' ∧ ¬ (c = .rollback ∧ o = .ok) := fun hs hn => .inr ⟨_, _, hs, hn⟩
   cases c with
-  | newInput t => simp [Call.targetInput] at hT
+  | newInput t _ => simp [Call.targetInput] at hT
   | mkStrName iid' p str | mkNumName iid' p n | level iid' u | node iid' e | appendNode iid' e | viewOp iid' op
   | releaseCheckingMemory iid' | takeRelease iid' | inspect iid' op =>
     simp only [Call.targetInput, Option.some.injEq] at hT

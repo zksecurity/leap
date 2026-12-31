@@ -4892,20 +4892,12 @@ private theorem declarationReadKeys {block input group start reader decoded tail
 
 private abbrev BlockVerdict := core.result.Result Unit (error_ast.Error error.Diagnostic)
 
-private theorem insert_decl_env_err {inp out : parse.Input} {d : env.Decl} {e : error_ast.Error error.Diagnostic}
-    (call : inp.insert_decl d = Result.ok (.Err e, out)) :
-    inp.env.insert d = Result.ok (.Err e, out.env) := by
-  unfold parse.Input.insert_decl parse.Input.insert_decl_arc at call
-  simp only [lift, bind_ok, alloc.sync.Arc.new, alloc.sync.Arc.deref] at call
-  obtain ⟨⟨status, environment⟩, inserted, call⟩ := bind_eq_ok call
+private theorem insert_decl_env_or_same {inp out : parse.Input} {d : env.Decl} {status : BlockVerdict}
+    (call : inp.insert_decl d = Result.ok (status, out)) :
+    out = inp ∨ inp.env.insert d = Result.ok (status, out.env) := by
   cases status with
-  | Err err =>
-    cases Result.ok_injective call
-    simpa only [env.Environment.insert, lift, bind_ok, alloc.sync.Arc.new] using inserted
-  | Ok _ =>
-    unwind call
-    all_goals have impossible := (Prod.mk.inj (Result.ok_injective call)).1
-    all_goals cases impossible
+  | Err _ => exact .inl (insert_decl_refused call)
+  | Ok done => cases done; exact .inr (insert_decl_env call)
 
 private def BlockInsertResult (input : parse.Input) (prior : U32 → Option env.Decl)
     (declarations : List env.Decl) :
@@ -4957,7 +4949,7 @@ private theorem insertBlockRowsPacked {directory : parse.artifact.decls.Director
     cases status with
     | Err e =>
       cases Result.ok_injective call
-      have env := env_insert_err (insert_decl_env_err inserted)
+      have env := congrArg parse.Input.env (insert_decl_refused inserted)
       have unchanged := insert_decl_frame inserted
       have terms : insertedInput.t = input.t := congrArg (·.t) unchanged.1
       have owners : insertedInput.views.owners = input.views.owners :=
@@ -5082,7 +5074,7 @@ private theorem insertRecheckedRows {names : alloc.vec.Vec U32} {scope : alloc.v
     cases status with
     | Err err =>
       cases Result.ok_injective call
-      have env := env_insert_err (insert_decl_env_err inserted)
+      have env := congrArg parse.Input.env (insert_decl_refused inserted)
       have unchanged := insert_decl_frame inserted
       exact ⟨(by intro bad; cases bad), .unchanged env
         (congrArg (·.t) unchanged.1) (congrArg (·.views) unchanged.1)
@@ -12538,10 +12530,8 @@ private theorem replayInsert_marks {s s' : parse.Input} {k : Model.KM} {g : RepG
       s'.views.native_modules = s.views.native_modules ∧ s'.views.native_indices = s.views.native_indices ∧
       RepMarksM s' k g ctr ∧ RepCachesFailed s' := by
   have shape := ReplayNameState.of_core core progress
-  have inserted : s.env.insert d = .ok (status, s'.env) := by
-    cases status with
-    | Err _ => exact insert_decl_env_err call
-    | Ok done => cases done; exact insert_decl_env call
+  rcases insert_decl_env_or_same call with rfl | inserted
+  · exact ⟨rfl, rfl, rfl, prior, caches⟩
   exact ⟨congrArg (·.transaction) core, congrArg (·.views.native_modules) core,
     congrArg (·.views.native_indices) core,
     replayMarks_names prior grow shape (.of_insert inserted) (env_insert_journaled prior.journaled inserted),
@@ -12570,11 +12560,9 @@ private theorem ReplayMutualInvariant.insert {start input output : parse.Input}
     (prior : ReplayMutualInvariant start input k g ctr)
     (call : input.insert_decl d = .ok (status, output)) :
     ReplayMutualInvariant start output k g ctr := by
+  rcases insert_decl_env_or_same call with rfl | inserted
+  · exact prior
   obtain ⟨marks, tables, written, views, rec, verdicts, data⟩ := prior
-  have inserted : input.env.insert d = .ok (status, output.env) := by
-    cases status with
-    | Err _ => exact insert_decl_env_err call
-    | Ok done => cases done; exact insert_decl_env call
   obtain ⟨names, named, keys, intern⟩ := env_insert_name_tables inserted
   change output.env.names = input.env.names at names
   change output.env.name_keys = input.env.name_keys at keys
@@ -12830,7 +12818,7 @@ private theorem replayInsertBlock {directory : parse.artifact.decls.Directory}
     cases status with
     | Err _ =>
       cases Result.ok_injective call
-      have env := env_insert_err (insert_decl_env_err inserted)
+      have env := congrArg parse.Input.env (insert_decl_refused inserted)
       have grow : ArenasExtend input ins := by
         simpa only [ArenasExtend, env, terms] using ArenasExtend.refl input
       have packed := before.store_congr env terms owners (congrArg (·.dependencies) unchanged)
@@ -14893,7 +14881,7 @@ private theorem replay_block_loop_run {owner : Option InputId}
                     obtain ⟨installed, _, publish, run⟩ := bind_body_ok run
                     have placed := parse.artifact.decls.BlockReader.read_block_loop0_loop1_src
                       (input := { ready with count })
-                      phys.keys.keys.tables.1
+                      phys.keys.keys.tables.1 phys.keys.keys.tables.2.1.base
                       (fun fm hf => (phys.nameMapFlat.flatOK fm hf).1)
                       (fun fm hf => (phys.declsFlat.flatOK fm hf).1)
                       phys.packedNodesBase phys.extraBase phys.levelArgsBase phys.natsBase phys.strsBase phys.levelsBase

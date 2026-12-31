@@ -13,6 +13,7 @@ public import LeapRefinement.Host.Twin.Reads.L016_1
 public import LeapRefinement.Host.Twin.Reads.L017_1
 public import LeapRefinement.Host.Twin.Reads.L018_0
 public import LeapRefinement.Host.Twin.Reads.L018_1
+public import LeapRefinement.Host.Twin.Reads.L018_2
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
@@ -23,4 +24,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.native.Verif
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.native.Verifier.start
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.Engine.check_value
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.diagnostic.build_diagnostic
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.vlean.hasher.StatementHasher.check_permission_axiom
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L019_1

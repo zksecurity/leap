@@ -9,8 +9,10 @@ public import LeapRefinement.Host.Twin.Reads.L003_3
 public import LeapRefinement.Host.Twin.Reads.L004_4
 public import LeapRefinement.Host.Twin.Reads.L004_5
 public import LeapRefinement.Host.Twin.Reads.L004_7
+public import LeapRefinement.Host.Twin.Reads.L004_9
 public import LeapRefinement.Host.Twin.Reads.L005_5
 public import LeapRefinement.Host.Twin.Reads.L006_5
+public import LeapRefinement.Host.Twin.Reads.L011_1
 public import LeapRefinement.Host.Twin.Reads.L013_0
 public import LeapRefinement.Host.Twin.Reads.L013_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -25,4 +27,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.term.Terms.a
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.term.Terms.apps
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.term.Terms.subst_at
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.term.scope_adapter.many
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.vlean.hasher.StatementHasher.define_block
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L014_1

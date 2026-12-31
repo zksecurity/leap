@@ -1581,7 +1581,10 @@ private theorem env_insert_arc_checkpoint {ev : env.Environment} {d : alloc.sync
 private theorem insert_decl_checkpoint {inp out : parse.Input} {d : env.Decl} {r}
     (h : parse.Input.insert_decl inp d = Result.ok (r, out)) :
     DeclCheckpointKeeps inp.env.decls out.env.decls := by
-  unfold parse.Input.insert_decl parse.Input.insert_decl_arc at h
+  unfold parse.Input.insert_decl at h
+  simp only [lift, bind_ok] at h
+  rcases insert_decl_arc_cases h with ⟨_, -, rfl⟩ | h
+  · exact DeclCheckpointKeeps.refl _
   have refresh {inside after : parse.Input} {force : Bool}
       (run : parse.views.Input.refresh_context inside force = Result.ok after) :
       DeclCheckpointKeeps inside.env.decls after.env.decls := by

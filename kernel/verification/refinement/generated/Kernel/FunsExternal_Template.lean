@@ -331,6 +331,16 @@ axiom core.array.from_fn
   core.ops.function.FnMut F Std.Usize T) :
   F → Result (Array T N)
 
+/-- [core::array::{impl core::hash::Hash for [T; N]}::hash]:
+    Source: '/rustc/library/core/src/array/mod.rs', lines 348:4-348:50
+    Name pattern: [core::array::{core::hash::Hash<[@T; @N]>}::hash]
+    Visibility: public -/
+@[rust_fun "core::array::{core::hash::Hash<[@T; @N]>}::hash"]
+axiom Array.Insts.CoreHashHash.hash
+  {T : Type _} {H : Type _} {N : Std.Usize} (hashHashInst : core.hash.Hash T)
+  (hashHasherInst : core.hash.Hasher H) :
+  Array T N → H → Result H
+
 /-- [core::slice::iter::{impl core::iter::traits::iterator::Iterator<&'a T> for core::slice::iter::Iter<'a, T>}::fold]:
     Source: '/rustc/library/core/src/slice/iter/macros.rs', lines 254:12-256:49; this code is generated from a macro invocation at: '/rustc/library/core/src/slice/iter.rs', lines 140:0-148:2
     Name pattern: [core::slice::iter::{core::iter::traits::iterator::Iterator<core::slice::iter::Iter<'a, @T>, &'a @T>}::fold]
@@ -5727,6 +5737,22 @@ axiom alloc.slice.Slice.sort_by
   core.ops.function.FnMut F (T × T) Ordering) :
   Slice T → F → Result (Slice T)
 
+/-- [alloc::slice::{impl core::borrow::Borrow<[T]> for alloc::vec::Vec<T>}::borrow]:
+    Source: '/rustc/library/alloc/src/slice.rs', lines 807:4-807:28
+    Name pattern: [alloc::slice::{core::borrow::Borrow<alloc::vec::Vec<@T>, [@T]>}::borrow]
+    Visibility: public -/
+@[rust_fun
+  "alloc::slice::{core::borrow::Borrow<alloc::vec::Vec<@T>, [@T]>}::borrow"]
+axiom alloc.vec.Vec.Insts.CoreBorrowBorrowSlice.borrow
+  {T : Type _} (A : Type _) : alloc.vec.Vec T → Result (Slice T)
+
+/-- [alloc::string::{alloc::string::String}::is_empty]:
+    Source: '/rustc/library/alloc/src/string.rs', lines 1922:4-1922:40
+    Name pattern: [alloc::string::{alloc::string::String}::is_empty]
+    Visibility: public -/
+@[rust_fun "alloc::string::{alloc::string::String}::is_empty"]
+axiom alloc.string.String.is_empty : String → Result Bool
+
 /-- [alloc::string::{impl core::cmp::PartialEq<&'_0 str> for alloc::string::String}::ne]:
     Source: '/rustc/library/alloc/src/string.rs', lines 2744:12-2744:46; this code is generated from a macro invocation at: '/rustc/library/alloc/src/string.rs', lines 2764:0-2764:25
     Name pattern: [alloc::string::{core::cmp::PartialEq<alloc::string::String, &'0 str>}::ne]
@@ -5836,6 +5862,15 @@ axiom alloc.vec.Vec.append
   alloc.vec.Vec T → alloc.vec.Vec T → Result ((alloc.vec.Vec T) ×
     (alloc.vec.Vec T))
 
+/-- [alloc::vec::{alloc::vec::Vec<T>}::dedup]:
+    Source: '/rustc/library/alloc/src/vec/mod.rs', lines 3802:4-3802:27
+    Name pattern: [alloc::vec::{alloc::vec::Vec<@T>}::dedup]
+    Visibility: public -/
+@[rust_fun "alloc::vec::{alloc::vec::Vec<@T>}::dedup"]
+axiom alloc.vec.Vec.dedup
+  {T : Type _} (A : Type _) (corecmpPartialEqInst : core.cmp.PartialEq T T) :
+  alloc.vec.Vec T → Result (alloc.vec.Vec T)
+
 /-- [memchr::memchr::memchr]:
     Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/memchr-2.8.3/src/memchr.rs', lines 27:0-27:59
     Name pattern: [memchr::memchr::memchr]
@@ -5903,6 +5938,17 @@ axiom
   Str → Result (core.result.Result num_bigint.biguint.BigUint
     num_bigint.ParseBigIntError)
 
+/-- [num_bigint::biguint::multiplication::{impl core::ops::arith::Mul<&'_0 num_bigint::biguint::BigUint, num_bigint::biguint::BigUint> for num_bigint::biguint::BigUint}::mul]:
+    Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/biguint/multiplication.rs', lines 474:12-474:50; this code is generated from a macro invocation at: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/biguint/multiplication.rs', lines 488:0-493:1
+    Name pattern: [num_bigint::biguint::multiplication::{core::ops::arith::Mul<num_bigint::biguint::BigUint, &'0 num_bigint::biguint::BigUint, num_bigint::biguint::BigUint>}::mul]
+    Visibility: public -/
+@[rust_fun
+  "num_bigint::biguint::multiplication::{core::ops::arith::Mul<num_bigint::biguint::BigUint, &'0 num_bigint::biguint::BigUint, num_bigint::biguint::BigUint>}::mul"]
+axiom num_bigint.biguint.BigUint.Insts.CoreOpsArithMulShared0BigUintBigUint.mul
+  :
+  num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result
+    num_bigint.biguint.BigUint
+
 /-- [num_bigint::biguint::{impl core::fmt::Debug for num_bigint::biguint::BigUint}::fmt]:
     Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/biguint.rs', lines 116:4-116:60
     Name pattern: [num_bigint::biguint::{core::fmt::Debug<num_bigint::biguint::BigUint>}::fmt]
@@ -5943,8 +5989,28 @@ axiom flat.mapped.Mapped.Insts.CoreCloneClone.clone
 axiom parse.artifact.io.section_hash
   : Slice Std.U8 → Result (Array Std.U8 32#usize)
 
+/-- [leap_kernel::vlean::verifier::transport::finish]:
+    Source: 'src/vlean/verifier.rs', lines 563:4-592:5 -/
+axiom vlean.verifier.transport.finish
+  : vlean.verifier.transport.Session → Bool → Result Unit
+
+/-- [leap_kernel::vlean::verifier::transport::exchange]:
+    Source: 'src/vlean/verifier.rs', lines 538:4-559:5 -/
+axiom vlean.verifier.transport.exchange
+  :
+  vlean.verifier.transport.Session → Slice Std.U8 → Result ((core.result.Result
+    ((Array Std.U8 18#usize) × (alloc.vec.Vec Std.U8)) String) ×
+    vlean.verifier.transport.Session)
+
+/-- [leap_kernel::vlean::verifier::transport::acquire]:
+    Source: 'src/vlean/verifier.rs', lines 456:4-534:5 -/
+axiom vlean.verifier.transport.acquire
+  :
+  Result (core.result.Result (vlean.verifier.transport.Session × Std.U64)
+    String)
+
 /-- [leap_kernel::parse::catch_worker]:
-    Source: 'src/parse.rs', lines 3563:0-3565:1 -/
+    Source: 'src/parse.rs', lines 3603:0-3605:1 -/
 axiom parse.catch_worker
   {S : Type _} {O : Type _} {R : Type _} {F : Type _}
   (coreopsfunctionFnOnceFPairSMut0ORInst : core.ops.function.FnOnce F (S × O)
@@ -6111,29 +6177,29 @@ axiom limits.CancelToken.Insts.CoreCloneClone.clone
   : limits.CancelToken → Result limits.CancelToken
 
 /-- [leap_kernel::main]:
-    Source: 'src/main.rs', lines 5:0-95:1 -/
+    Source: 'src/main.rs', lines 5:0-96:1 -/
 axiom main : Result Unit
 
 /-- [leap_kernel::snapshot::thaw::refused]:
-    Source: 'src/snapshot/thaw.rs', lines 94:0-96:1 -/
+    Source: 'src/snapshot/thaw.rs', lines 97:0-99:1 -/
 axiom snapshot.thaw.refused : Str → Result core.io.error.Error
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_lines_block]:
-    Source: 'src/parse.rs', lines 1087:4-1150:5 -/
+    Source: 'src/parse.rs', lines 1107:4-1170:5 -/
 axiom parse.Input.fast_lines_block
   :
   parse.Input → Slice Std.U8 → Std.U64 → Bool → Bool → String → Result (Bool ×
     parse.Input × (Slice Std.U8) × Std.U64 × String)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_line_other]:
-    Source: 'src/parse.rs', lines 1234:4-1440:5 -/
+    Source: 'src/parse.rs', lines 1254:4-1460:5 -/
 axiom parse.Input.fast_line_other
   :
   parse.Input → Slice Std.U8 → Bool → Bool → String → Result ((Option ((Slice
     Std.U8) × Bool)) × parse.Input × String)
 
 /-- [leap_kernel::snapshot::path]:
-    Source: 'src/snapshot.rs', lines 44:0-49:1
+    Source: 'src/snapshot.rs', lines 45:0-50:1
     Visibility: public -/
 axiom snapshot.path : std.path.Path → Result std.path.PathBuf
 

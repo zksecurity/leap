@@ -4,8 +4,11 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L002_7
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_0
 public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L000_3
+public import LeapRefinement.Host.Twin.Same.L001_10
+public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L001_8
 public import LeapRefinement.Host.Twin.Same.L001_9
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -13,10 +16,16 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.nbe.Engine.wide_step
-derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.nbe.wide.Words.insert_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.term.Universes.succ
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.verified_leaf_scope.parameters
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.verified_level_store.make_imax
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.verified_universe.less_or_equal
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.cert.format_hash_error
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.cert.is_canonical_vlean_accepted
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.cert.is_canonical_vlean_sound
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.cert.parse_decimal_biguint_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.cert.record_original_name_chain_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.hasher.StatementHasher.hash_level_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.hasher.StatementHasher.hash_name_with_budget_loop0_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.hasher.StatementHasher.lookup_expr
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L002_7

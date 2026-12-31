@@ -133,7 +133,7 @@ public theorem strM_fits : ("M" : String).toUTF8.size ≤ Usize.max := by
 
 @[expose] public def witnessBytesU8 : List U8 :=
   parse.artifact.wire.MAGIC.val ++
-  [2#u8, 0#u8, 0#u8, 0#u8] ++
+  [3#u8, 0#u8, 0#u8, 0#u8] ++
   List.replicate 32 0#u8 ++
   [0#u8] ++
   [1#u8, 0#u8, 0#u8, 0#u8, 77#u8] ++
@@ -155,14 +155,14 @@ private def witnessViews1 : parse.views.ModuleViews :=
     native_indices := singletonMap strM 0#u32 }
 
 private def witnessInp1M6 : parse.Input :=
-  { witnessInp0 with views := witnessViews1 }
+  { witnessInp0 false with views := witnessViews1 }
 
 private theorem qdeval_newInput {p : Nat} {tls : ThreadLocal p} :
-    QDEval tls 0 (Body.Kernel.parse.Input.new witnessOneThread) witnessInp0 0 :=
+    QDEval tls 0 (Body.Kernel.parse.Input.new witnessOneThread false) (witnessInp0 false) 0 :=
   QDEval.of_quiet quietEval_newInput
 
 private theorem qdeval_nameNativeModule {p : Nat} {tls : ThreadLocal p} :
-    QDEval tls 0 (Body.Kernel.parse.views.Input.name_native_module witnessInp0 0#u32 strM)
+    QDEval tls 0 (Body.Kernel.parse.views.Input.name_native_module (witnessInp0 false) 0#u32 strM)
       (.Ok (), witnessInp1M6) 0 := by
   unfold Body.Kernel.parse.views.Input.name_native_module
   apply QDEval.bind (QDEval.lift (v := .Ok ()) (by
@@ -2085,7 +2085,7 @@ private theorem magic_len : parse.artifact.wire.MAGIC.val.length = 19 := by
   unfold parse.artifact.wire.MAGIC; rfl
 
 private theorem ver_le_bytes :
-    (core.num.U32.to_le_bytes parse.artifact.wire.VERSION).val = [2#u8, 0#u8, 0#u8, 0#u8] := by
+    (core.num.U32.to_le_bytes parse.artifact.wire.VERSION).val = [3#u8, 0#u8, 0#u8, 0#u8] := by
   rw [u32_to_le_bytes_eq]; unfold parse.artifact.wire.VERSION; simp [BitVec.toLEBytes]; decide
 
 private theorem u32_1_le_bytes :
@@ -2097,7 +2097,7 @@ private theorem u32_0_le_bytes :
   rw [u32_to_le_bytes_eq]; simp [BitVec.toLEBytes]; decide
 
 private def witnessManifestBytes : List U8 :=
-  parse.artifact.wire.MAGIC.val ++ [2#u8, 0#u8, 0#u8, 0#u8] ++ List.replicate 32 0#u8 ++
+  parse.artifact.wire.MAGIC.val ++ [3#u8, 0#u8, 0#u8, 0#u8] ++ List.replicate 32 0#u8 ++
     [0#u8, 1#u8, 0#u8, 0#u8, 0#u8, 77#u8] ++ List.replicate 8 0#u8
 
 private theorem witnessManifestBytes_len : witnessManifestBytes.length = 69 := by
@@ -2108,7 +2108,7 @@ private theorem witnessManifestBytes_fits : witnessManifestBytes.length ≤ Usiz
   have := witnessManifestBytes_len; have := usize_max_ge_1000; omega
 
 private def witnessTablesBytes : List U8 :=
-  parse.artifact.wire.MAGIC.val ++ [2#u8, 0#u8, 0#u8, 0#u8] ++ List.replicate 32 0#u8 ++
+  parse.artifact.wire.MAGIC.val ++ [3#u8, 0#u8, 0#u8, 0#u8] ++ List.replicate 32 0#u8 ++
     [0#u8, 1#u8, 0#u8, 0#u8, 0#u8, 77#u8] ++ List.replicate 16 0#u8
 
 private theorem witnessTablesBytes_len : witnessTablesBytes.length = 77 := by
@@ -2130,7 +2130,7 @@ private theorem vec_push_u8_eq (v : alloc.vec.Vec U8) (b : U8) (hv : v.val.lengt
   rw [dite_eq_left_of_eq_true (eq_true hcond)]
 
 private def witnessManifestPrefixBytes : List U8 :=
-  parse.artifact.wire.MAGIC.val ++ [2#u8, 0#u8, 0#u8, 0#u8] ++ List.replicate 32 0#u8 ++ [0#u8]
+  parse.artifact.wire.MAGIC.val ++ [3#u8, 0#u8, 0#u8, 0#u8] ++ List.replicate 32 0#u8 ++ [0#u8]
 
 private theorem witnessManifestPrefixBytes_len : witnessManifestPrefixBytes.length = 56 := by
   simp only [witnessManifestPrefixBytes, List.length_append, magic_len, List.length_replicate,
@@ -2572,7 +2572,7 @@ private theorem manifest_read_witness :
   let s_mlen : List U8 := [1#u8, 0#u8, 0#u8, 0#u8] ++ s_m
   let s_prov : List U8 := [0#u8] ++ s_mlen
   let s_tc : List U8 := List.replicate 32 0#u8 ++ s_prov
-  let s_ver : List U8 := [2#u8, 0#u8, 0#u8, 0#u8] ++ s_tc
+  let s_ver : List U8 := [3#u8, 0#u8, 0#u8, 0#u8] ++ s_tc
   have hsplit1 : witnessBytesU8 = parse.artifact.wire.MAGIC.val ++ s_ver := by
     unfold witnessBytesU8 s_ver s_tc s_prov s_mlen s_m s_dir witnessTail20 parse.artifact.wire.MAGIC; rfl
   have h19 : Slice.len parse.artifact.wire.MAGIC = 19#usize := by
@@ -2605,8 +2605,8 @@ private theorem manifest_read_witness :
       slice_ext (by simp [])
     rw [hsfm]; exact partialEqSlice_u8_ne_self parse.artifact.wire.MAGIC
   simp only [hmagic_ne, bind_ok, Bool.false_eq_true, ↓reduceIte]
-  -- Read VERSION = 2#u32
-  rw [reader_u32_eq 2#u8 0#u8 0#u8 0#u8 s_tc parse.artifact.wire.VERSION
+  -- Read VERSION = 3#u32
+  rw [reader_u32_eq 3#u8 0#u8 0#u8 0#u8 s_tc parse.artifact.wire.VERSION
     (by omega) (by change s_ver.length ≤ Usize.max; omega)
     (by unfold parse.artifact.wire.VERSION; decide), bind_tc_ok_pair]
   simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
@@ -2853,7 +2853,7 @@ private theorem qdeval_import_module_artifact {p : Nat} {tls : ThreadLocal p} :
 public theorem witness_qdeval_steps :
     ∃ (inp0 inp1 inpOpened : parse.Input) (modCp : parse.artifact.ModuleCheckpoint),
       ∀ {p : Nat} {tls : ThreadLocal p},
-        QDEval tls 0 (Body.Kernel.parse.Input.new witnessOneThread) inp0 0 ∧
+        QDEval tls 0 (Body.Kernel.parse.Input.new witnessOneThread false) inp0 0 ∧
         QDEval tls 0 (Body.Kernel.parse.views.Input.name_native_module inp0 0#u32 strM) (.Ok (), inp1) 0 ∧
         QDEval tls 0 (Body.Kernel.parse.artifact.Input.begin_module_artifact inp1 witnessRawModule)
           (.Ok modCp, inpOpened) 2 ∧
@@ -2863,7 +2863,7 @@ public theorem witness_qdeval_steps :
         (∃ inpFinal1, QDEval tls 0 (Body.Kernel.parse.artifact.io.Input.import_module_artifact
             inp1 witnessRawModule (Slice.from witnessBytesU8 witnessBytesU8_fits) witnessHashArr)
           (.Ok .Source, inpFinal1) 2) :=
-  ⟨witnessInp0, witnessInp1M6, witnessInpOpened, witnessModCp,
+  ⟨witnessInp0 false, witnessInp1M6, witnessInpOpened, witnessModCp,
     fun {_ _} => ⟨qdeval_newInput, qdeval_nameNativeModule, qdeval_begin_module_artifact,
       qdeval_commit_module_artifact, qdeval_import_module_artifact⟩⟩
 

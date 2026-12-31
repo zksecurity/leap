@@ -727,7 +727,7 @@ private theorem diagnostic_attach_flat_src
     obtain ⟨⟨pres, leg1, nms1⟩, _, presRun, run⟩ := body_bind_ok run
     refine (substitute_bind (a := (pres, leg1, nms1)) (P := fun _ => True) (Q := fun _ => True) ?_ (fun _ => ?_)).1
     · cases hp : d.presentation with
-      | Text s =>
+      | Text _ | VleanRefusal _ =>
         rw [hp] at presRun; dsimp only at presRun ⊢
         exact ⟨(body_lift_ok presRun).1, trivial⟩
       | Application app arg dom aty i1 =>

@@ -9,7 +9,7 @@ public import LeapRefinement.Statement.Host
 
 Extends the serial session host graph to overlapping public spans on distinct receivers under
 the caller's discipline (`Leap.Statement.WellBehavedCaller sessionDiscipline`), instantiating
-`PublicOps sessionABI`, `ConcurrentRuntime`, `ExecToConcurrent`, `ExecPinnedConcurrent`, and
+`PublicOps sessionABI`, `ConcurrentRuntime`, and `ExecToConcurrent`, and
 proving the concurrent adequacy / projection bridges (`ExecToConcurrent.to_bodyEq`,
 `ExecToSerial`, `ExecToSerial.toConcurrent`, and serial replay helpers for `NonVacuous`).
 -/
@@ -34,7 +34,7 @@ inductive ReceiverAccess where
 /-- Access mode determined by the Rust parameter signature of `c` (`&Input` for all read-only
 inspections, `&mut Input` for mutating calls, `.none` for `newInput`). -/
 def receiverAccess : Leap.Statement.Call → ReceiverAccess
-  | .newInput _ => .none
+  | .newInput .. => .none
   | .inspect iid _ => .shared iid
   | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _ | .appendNode iid _
   | .declare iid _ | .flush iid
@@ -47,7 +47,7 @@ def receiverAccess : Leap.Statement.Call → ReceiverAccess
 /-- The handles a session call uses: its receiver input (`&Input` for inspections, `&mut Input` otherwise), and the
 checkpoint token that `commit_checkpoint` borrows (`&Checkpoint`) and `rollback` consumes. -/
 def sessionUses : Leap.Statement.Call → List (SessionDrop × Leap.Statement.Use)
-  | .newInput _ => []
+  | .newInput .. => []
   | .inspect iid _ => [(.input iid, .shared)]
   | .commitCheckpoint iid tid => [(.input iid, .exclusive), (.token tid, .shared)]
   | .rollbackCheckpoint iid tid => [(.input iid, .exclusive), (.token tid, .moved)]
@@ -58,14 +58,14 @@ def sessionUses : Leap.Statement.Call → List (SessionDrop × Leap.Statement.Us
 
 /-- The handles a session return makes live: `newInput`'s input and an `Ok` checkpoint's token. -/
 def sessionReturned : (c : Leap.Statement.Call) → Leap.Statement.CallReturn c → List SessionDrop
-  | .newInput _, iid => [.input iid]
+  | .newInput .., iid => [.input iid]
   | .checkpoint _, .Ok tid => [.token tid]
   | _, _ => []
 
 /-- The receiver handle invalidated for later public calls if a session call leaves unwound:
 the call's receiver `Input` (never a borrowed `Checkpoint` token, and empty for `newInput`). -/
 def sessionRetiredOnUnwind : Leap.Statement.Call → List SessionDrop
-  | .newInput _ => []
+  | .newInput .. => []
   | .inspect iid _ | .commitCheckpoint iid _ | .rollbackCheckpoint iid _
   | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _ | .appendNode iid _
   | .declare iid _ | .flush iid | .checkpoint iid
@@ -135,7 +135,7 @@ def setKey {α β : Type} [DecidableEq α] (f : α → β) (k : α) (v : β) : �
 noncomputable def sessionLeaveState (st : Leap.Statement.HostState) (c : Leap.Statement.Call) (args : SessionArgs c)
     (ret : Leap.Statement.CallReturn c) (out : SessionWriteback c args ret) : Option Leap.Statement.HostState :=
   match c, args, ret, out with
-  | .newInput _, _, retId, inp' =>
+  | .newInput .., _, retId, inp' =>
       if retId = st.nextInputId then
         some { st with
           inputs := setKey st.inputs st.nextInputId (some inp')
@@ -400,9 +400,14 @@ def ExecToConcurrent (b : Leap.Statement.BuildIdentity) (pref : RustPrefix) (σ 
       (projectLeaveReturns (prior ++ ⟨owner, .enterABI ev.call args⟩ :: inner)).length = k ∧
       RetainedFrame ev (sessionArmWitness ev.call args ev.ret out)
 
-/-- Concurrent pinned execution predicate. -/
-def ExecPinnedConcurrent (b : Leap.Statement.BuildIdentity) (pref : RustPrefix) : Prop :=
-  ∃ σ : ConcurrentRuntime, ExecToConcurrent b pref σ
+/-- The mode is chosen only at construction. -/
+def _root_.Leap.Statement.Call.offAtCreation : Leap.Statement.Call → Prop
+  | .newInput _ enabled => enabled = false
+  | _ => True
+
+/-- Include calls that have entered but have not yet returned. -/
+def OffEntries {p : Nat} (log : List (Label sessionABI p)) : Prop :=
+  ∀ owner c args, ⟨owner, .enterABI c args⟩ ∈ log → Leap.Statement.Call.offAtCreation c
 
 /-! ### Concurrent host lemmas and adequacy bridges (ready for wave 2b) -/
 
@@ -419,7 +424,7 @@ private theorem sessionLeaveState_nextInputId_le {st st' : Leap.Statement.HostSt
     (h : sessionLeaveState st c args ret out = some st') :
     st.nextInputId ≤ st'.nextInputId := by
   cases c with
-  | newInput _ =>
+  | newInput _ _ =>
     simp only [sessionLeaveState] at h
     split at h
     · cases h; exact Nat.le_succ _
@@ -457,7 +462,7 @@ private theorem sessionLeaveState_none_ge {st st' : Leap.Statement.HostState} {c
     (hacc : ∀ iid, receiverAccess c = .exclusive iid → iid < st.nextInputId) :
     ∀ id, st'.nextInputId ≤ id → st'.inputs id = none := by
   cases c with
-  | newInput _ =>
+  | newInput _ _ =>
     simp only [sessionLeaveState] at h
     split at h
     · cases h
@@ -533,7 +538,7 @@ private theorem sessionLeaveState_preserves_input {st st' : Leap.Statement.HostS
     (hlt : iid < st.nextInputId) :
     st'.inputs iid = st.inputs iid := by
   cases c with
-  | newInput _ =>
+  | newInput _ _ =>
     simp only [sessionLeaveState] at h
     split at h
     · cases h; dsimp only; exact setKey_ne (Nat.ne_of_lt hlt)

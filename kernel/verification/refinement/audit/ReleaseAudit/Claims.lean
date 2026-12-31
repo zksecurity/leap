@@ -2,6 +2,7 @@ import Layered.Check.Transaction
 import Layered.Check.FootprintConsistent
 import Layered.Check.ParseSoundness
 import Layered.Stateful.DagNonVacuous
+import Layered.Stateful.NoTransport
 import LeapRefinement
 import KernelModel
 import ReleaseAudit.Check
@@ -19,8 +20,8 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms
 
 #audit_export nested_transaction_trace :
     ∀ {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
-    {i0 i1 i2 i3 i4 i5 i6 i7 : parse.Input} {cp cq : parse.transaction.Checkpoint} {kn0 kn : nbe.Known},
-    auditArg% hnew (parse.Input.new threads = Result.ok i0) → auditArg% hkn0 (nbe.Known.new i0.env i0.context = Result.ok kn0) →
+    {i0 i1 i2 i3 i4 i5 i6 i7 : parse.Input} {cp cq : parse.transaction.Checkpoint} {kn0 kn : nbe.Known} {enabled : Bool},
+    auditArg% hnew (parse.Input.new threads enabled = Result.ok i0) → auditArg% hkn0 (nbe.Known.new i0.env i0.context = Result.ok kn0) →
     auditArg% hc1 (parse.transaction.Input.checkpoint i0 = Result.ok (.Ok cp, i1)) → auditArg% hb1 (BuilderRun i1 i2) →
     auditArg% hc2 (parse.transaction.Input.checkpoint i2 = Result.ok (.Ok cq, i3)) → auditArg% hb2 (BuilderRun i3 i4) →
     auditArg% hcm (parse.transaction.Input.commit_checkpoint i4 cq = Result.ok (.Ok (), i5)) → auditArg% hb3 (BuilderRun i5 i6) →
@@ -94,6 +95,23 @@ open Leap.EndStatement
 #audit_export two_process_commit_import_witness :
   ∀ (b : Leap.Statement.BuildIdentity), auditArg% host (Leap.Statement.StdLibAndImagePremises b) →
     TwoProcessCommitImportWitness b
+
+open Leap.Statement
+
+#audit_export session_no_transport :
+  ∀ {b : BuildIdentity} {H : Host sessionABI} (r : Run b H),
+    auditArg% host (WellBehavedHost H) → auditArg% caller r.WellBehavedCaller →
+    auditArg% covered (r.AllOff ∨ r.NoRawSound) → NoTransport r.log
+
+#audit_export family_no_transport :
+  ∀ {b : BuildIdentity} {F : List MultiProcess.Transcript}
+    {W : MultiProcess.ArtifactProvenance F}, auditArg% laws StdLibraryLaws →
+    ∀ {scope : MultiProcess.ExecutionScope},
+    auditArg% runs (∀ k tr, F[k]? = some tr → MultiProcess.Runs b scope (MultiProcess.UsedSnapshotWrite W k) tr) →
+    ∀ {index : Nat} {pref : List MultiProcess.CallEvent} {σ : MultiProcess.ConcurrentRuntime},
+    auditArg% atIndex (F[index]? = some (pref.map fun ev => ⟨ev.call, ev.ret⟩)) →
+    auditArg% run (MultiProcess.ExecToConcurrent b (MultiProcess.UsedSnapshotWrite W index) pref σ) →
+    auditArg% covered (scope.covers pref σ) → MultiProcess.HasBlake3Collision F ∨ NoTransport σ.log
 
 end Layered.Stateful
 

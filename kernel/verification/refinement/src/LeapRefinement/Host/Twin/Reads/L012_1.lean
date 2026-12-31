@@ -36,4 +36,6 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.i
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.instantiate_levels.go
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.instantiate_levels.subst_levels
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.instantiate_levels.subst_levels_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.vlean.cert.capture_cone
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.vlean.hasher.StatementHasher.build_block_interface_loop0
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L012_1

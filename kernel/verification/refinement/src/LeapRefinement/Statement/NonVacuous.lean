@@ -8,6 +8,7 @@ public import LeapRefinement.Host.WorkerProgram
 public import LeapRefinement.Host.RunBridge
 import LeapRefinement.Host.SessionPoolCells
 import LeapRefinement.Terms.NodeEq
+import LeapRefinement.Terms.Arena
 import all Aeneas.Std.Core.Core
 import all Aeneas.Std.Scalar.EqOrd
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -68,6 +69,7 @@ idle. Because `atom` is not pinned beyond `σ.log.length`, appending a call upda
 `≥ σ.log.length`. -/
 structure CallerSerial (b : BuildIdentity) (pref : RustPrefix) (σ : ConcurrentRuntime) where
   serial : ExecToSerial b pref σ
+  clean : CleanReturns σ.log
   lane₀ : ResourceId σ.p .lane
   tls₀ : ThreadLocal σ.p
   tls₀Init : tls₀.limits = ScopedLimits.initial σ.p
@@ -133,7 +135,7 @@ theorem callerSerial_nil {b : BuildIdentity} (hb : b.kernel = extractedImage) :
         fun pre l post h => by simp at h⟩ }
   refine ⟨σ, ⟨⟨⟨hb, rfl, fun k hk => absurd hk (Nat.not_lt_zero _)⟩,
       fun pre l h => absurd h (hnil pre l)⟩,
-      callerLane, tls₀, rfl, rfl, ?_, rfl, rfl, rfl,
+      fun _ _ _ _ _ h => (nomatch h), callerLane, tls₀, rfl, rfl, ?_, rfl, rfl, rfl,
       fun _ h => (nomatch h),
       fun _ h => absurd rfl h,
       fun _ h => absurd rfl h,
@@ -468,7 +470,7 @@ private theorem sessionArgsAt_uses_present {st : HostState} {c : Call} {args : S
     | .input i => st.inputs i ≠ none
     | .token t => st.tokens t ≠ none := by
   cases c with
-  | newInput _ => simp [sessionUses] at hmem
+  | newInput _ _ => simp [sessionUses] at hmem
   | commitCheckpoint iid tid =>
     simp only [sessionUses, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hmem
     rcases hmem with ⟨rfl, _⟩ | ⟨rfl, _⟩
@@ -548,7 +550,7 @@ private theorem sessionLeaveState_live {p : Nat} {st post : HostState}
   constructor
   · intro i hi
     cases c with
-    | newInput _ =>
+    | newInput _ _ =>
       simp only [sessionLeaveState] at hleave
       split at hleave
       · rename_i hretEq
@@ -598,7 +600,7 @@ private theorem sessionLeaveState_live {p : Nat} {st post : HostState}
       cases hleave; exact hkeepIn i _ out rfl (by simp [sessionUses]) hi
   · intro t ht
     cases c with
-    | newInput _ =>
+    | newInput _ _ =>
       simp only [sessionLeaveState] at hleave
       split at hleave
       · cases hleave; exact live_append_call (hTk t ht) hlabels (by simp [sessionUses])
@@ -709,6 +711,7 @@ invariants on the appended log. -/
 private theorem extendRuntime_of_suffix {b : BuildIdentity} {pref : RustPrefix} {σ : ConcurrentRuntime}
     (hs : CallerSerial b pref σ) {c : Call} {args : SessionArgs c} {ret : CallReturn c}
     {out : SessionWriteback c args ret} {post : HostState} {delta : List (U32 × Kernel.env.Decl)}
+    (hclean : CleanReturn c args ret out)
     (hret : RetainedFrame (serialEvent (endState pref) c ret post delta)
       (sessionArmWitness c args ret out))
     (hargs : sessionArgsAt (endState pref) c = some args)
@@ -732,6 +735,7 @@ private theorem extendRuntime_of_suffix {b : BuildIdentity} {pref : RustPrefix} 
         { p := σ.p, code := σ.code, atom := atom', base := σ.base, now := R_final,
           log := σ.log ++ suffix, replay := hrep, start := σ.start, pinned := σ.pinned,
           caller := hcaller } ∧
+      CleanReturns (σ.log ++ suffix) ∧
       SerialLog (σ.log ++ suffix) ∧
       OpenPublic (σ.log ++ suffix) = [] ∧
       Leap.Statement.OpenCalls (σ.log ++ suffix) = [] ∧
@@ -918,7 +922,19 @@ private theorem extendRuntime_of_suffix {b : BuildIdentity} {pref : RustPrefix} 
         rw [h1, List.append_nil]
       change (projectLeaveReturns (σ.log ++ l_enter :: mid)).length = pref.length
       rw [h2, ← hs.serial.1.2.1, List.length_map]
-  exact ⟨hrepAll, hcaller, hExecConc, hSerialLog, hOpenPubFinal, hOpenCallsFinal, hNoUnw⟩
+  have clean : CleanReturns (σ.log ++ suffix) := by
+    intro actor call actual result writeback mem
+    rcases List.mem_append.mp mem with old | added
+    · exact hs.clean actor call actual result writeback old
+    rcases List.mem_cons.mp added with enter | rest
+    · cases congrArg Label.observation enter
+    rcases List.mem_append.mp rest with inner | leave
+    · cases hmidNoAbi _ inner
+    · have eq := congrArg Label.observation (List.mem_singleton.mp leave)
+      dsimp only [l_leave] at eq
+      cases eq
+      exact hclean
+  exact ⟨hrepAll, hcaller, hExecConc, clean, hSerialLog, hOpenPubFinal, hOpenCallsFinal, hNoUnw⟩
 
 /-- Appends one quiet serial call event `ev = serialEvent (endState pref) c ret post delta`
 (evaluated directly by `QuietEntryEval` with no worker dispatch) to a `CallerSerial` runtime,
@@ -932,6 +948,7 @@ theorem callerSerial_snoc_entry {b : BuildIdentity} {pref : RustPrefix} {σ : Co
     (hleave : sessionLeaveState (endState pref) c args ret out = some post)
     (hret : RetainedFrame (serialEvent (endState pref) c ret post delta)
       (sessionArmWitness c args ret out))
+    (hclean : CleanReturn c args ret out)
     (heval : QuietEntryEval hs.tls₀ c args ret out) :
     ∃ (σ' : ConcurrentRuntime), Nonempty (CallerSerial b (pref ++ [serialEvent (endState pref) c ret post delta]) σ') := by
   obtain ⟨q, hEvalSess, hcur⟩ := heval
@@ -1055,8 +1072,8 @@ theorem callerSerial_snoc_entry {b : BuildIdentity} {pref : RustPrefix} {σ : Co
   have hlabelsNoAbi : ∀ l ∈ labels, l.isABI = false := fun l hl => (hlabelsProp l hl).2.1
   have hlabelsNoDrop : ∀ l ∈ labels, ∀ d, l.observation ≠ .dropPublic d := fun l hl => (hlabelsProp l hl).2.2
   have hlabelsAct : ∀ l ∈ labels, l.activation = owner := fun l hl => (hlabelsProp l hl).1
-  obtain ⟨hrepAll, hcaller, hExecConc, hSerialLog, hOpenPubFinal, hOpenCallsFinal, hNoUnw⟩ :=
-    extendRuntime_of_suffix hs hret hargs (atom' := atom')
+  obtain ⟨hrepAll, hcaller, hExecConc, clean, hSerialLog, hOpenPubFinal, hOpenCallsFinal, hNoUnw⟩ :=
+    extendRuntime_of_suffix hs hclean hret hargs (atom' := atom')
       (fun pos hpos => by dsimp only [atom', n0]; rw [ite_eq_left hpos]) rfl
       hlabelsNoAbi hlabelsNoDrop (fun l hl _ => hlabelsAct l hl)
       (.cons hstepEnter (hrepPairs.append (.cons hstepLeave (.nil _ _))))
@@ -1080,7 +1097,7 @@ theorem callerSerial_snoc_entry {b : BuildIdentity} {pref : RustPrefix} {σ : Co
         · rw [hlabelsAct l hlab]; change j0 < j0 + 1 + q.length; omega
         · simp only [List.mem_singleton] at hlv; subst hlv
           change j0 < j0 + 1 + q.length; omega
-  exact ⟨σ', ⟨⟨⟨hExecConc, hSerialLog⟩, hs.lane₀, hs.tls₀, hs.tls₀Init, hs.cellsEq, hs.lane₀Reg,
+  exact ⟨σ', ⟨⟨⟨hExecConc, hSerialLog⟩, clean, hs.lane₀, hs.tls₀, hs.tls₀Init, hs.cellsEq, hs.lane₀Reg,
     hOpenPubFinal, hOpenCallsFinal, hEndPost.symm, hTickets,
     fun i hi => hLivePost.1 i (hEndPost ▸ hi),
     fun t ht => hLivePost.2 t (hEndPost ▸ ht),
@@ -2091,9 +2108,9 @@ def initEnv : env.Environment :=
     decls_ledger := emptyMapLedger, names_ledger := label1MapLedger,
     last_label := 1#u64, saved_decls_undo := 0#usize, written := none }
 
-def witnessInp0 : parse.Input :=
+def witnessInp0 (enabled : Bool) : parse.Input :=
   { t := initTerms, env := initEnv, names := initIndexMap, levels := initIndexMap, exprs := emptyIndexMap,
-    count := 0#usize, threads := oneThread, checkers := parse.checkers.Checkers.Process,
+    count := 0#usize, threads := oneThread, vlean_enabled := enabled, checkers := parse.checkers.Checkers.Process,
     jobs := alloc.vec.Vec.new parse.Job, recording_deps := false, import_hints := true,
     stream_memo := emptyStreamMemo, large_checking_release := false, stores := alloc.vec.Vec.new nbe.Store,
     package_verdicts := (nbe.Known.NONE, emptyHashMap U32 Bool),
@@ -2245,8 +2262,8 @@ theorem quietEval_env_new {p : Nat} {tls : ThreadLocal p} :
       exact QuietEval.lift rfl
     · exact QuietEval.lift rfl
 
-theorem quietEval_newInput {p : Nat} {tls : ThreadLocal p} :
-    QuietEval tls (Body.Kernel.parse.Input.new oneThread) witnessInp0 := by
+theorem quietEval_newInput {enabled : Bool} {p : Nat} {tls : ThreadLocal p} :
+    QuietEval tls (Body.Kernel.parse.Input.new oneThread enabled) (witnessInp0 enabled) := by
   unfold Body.Kernel.parse.Input.new
   apply QuietEval.bind quietEval_terms_new
   apply QuietEval.bind quietEval_env_new
@@ -2273,7 +2290,7 @@ def env1 : env.Environment :=
     names_ledger := label2MapLedger,
     last_label := 2#u64 }
 
-def witnessInp1 : parse.Input := { witnessInp0 with env := env1 }
+def witnessInp1 (enabled : Bool) : parse.Input := { (witnessInp0 enabled) with env := env1 }
 
 theorem needs_escape_strD : env.needs_escape strD = Result.ok false := by
   have hb : core.str.Str.as_bytes strD = Result.ok (Slice.from (List.cons 68#u8 List.nil) (by simp; scalar_tac)) := by
@@ -2307,8 +2324,8 @@ theorem needs_escape_strD : env.needs_escape strD = Result.ok false := by
   rw [hloop1]
   exact Aeneas.Std.bind_ok (Sum.inr ()) _
 
-theorem quietEval_strName_D {p : Nat} {tls : ThreadLocal p} :
-    QuietEval tls (Body.Kernel.parse.Input.str_name witnessInp0 0#u32 strD) (1#u32, witnessInp1) := by
+theorem quietEval_strName_D {enabled : Bool} {p : Nat} {tls : ThreadLocal p} :
+    QuietEval tls (Body.Kernel.parse.Input.str_name (witnessInp0 enabled) 0#u32 strD) (1#u32, (witnessInp1 enabled)) := by
   unfold Body.Kernel.parse.Input.str_name
   apply QuietEval.bind (a := (1#u32, env1))
   · unfold Body.Kernel.env.Environment.str_name
@@ -2475,10 +2492,10 @@ def universes2 : term.Universes :=
 def terms2 : term.Terms :=
   { initTerms with u := universes2 }
 
-def witnessInp2 : parse.Input := { witnessInp1 with t := terms2 }
+def witnessInp2 (enabled : Bool) : parse.Input := { (witnessInp1 enabled) with t := terms2 }
 
-theorem quietEval_level_one {p : Nat} {tls : ThreadLocal p} :
-    QuietEval tls (Body.Kernel.parse.Input.level witnessInp1 (.Succ 0#u32)) (1#u32, witnessInp2) := by
+theorem quietEval_level_one {enabled : Bool} {p : Nat} {tls : ThreadLocal p} :
+    QuietEval tls (Body.Kernel.parse.Input.level (witnessInp1 enabled) (.Succ 0#u32)) (1#u32, (witnessInp2 enabled)) := by
   unfold Body.Kernel.parse.Input.level Body.Kernel.term.Terms.level
     Body.Kernel.term.Universes.level Body.Kernel.verified_level_store.intern
   dsimp only
@@ -2607,14 +2624,14 @@ def scope2 : scope_backend.Storage :=
       heads := { scope1.hints.heads with base := pairMap tagSort0 0#u32 tagSort1 1#u32 }
       min_id := 0#u32 } }
 
-def witnessInp3_good : parse.Input :=
-  { witnessInp2 with t := { witnessInp2.t with scope := scope1 } }
+def witnessInp3_good (enabled : Bool) : parse.Input :=
+  { (witnessInp2 enabled) with t := { (witnessInp2 enabled).t with scope := scope1 } }
 
-def witnessInp4_good : parse.Input :=
-  { witnessInp3_good with t := { witnessInp3_good.t with scope := scope2 } }
+def witnessInp4_good (enabled : Bool) : parse.Input :=
+  { (witnessInp3_good enabled) with t := { (witnessInp3_good enabled).t with scope := scope2 } }
 
 def witnessInp2_bad : parse.Input :=
-  { witnessInp1 with t := { witnessInp1.t with scope := scope1 } }
+  { (witnessInp1 false) with t := { (witnessInp1 false).t with scope := scope1 } }
 
 theorem fingerprint_sort0 :
     verified_node_eq.fingerprint (.Sort 0#u32) = Result.ok hashSort0 := by
@@ -3027,12 +3044,12 @@ theorem quietEval_storage_construct_type {p : Nat} {tls : ThreadLocal p} :
       · rename_i hno; exact absurd rfl hno
   · rename_i hno; exact absurd rfl hno
 
-theorem quietEval_node_prop_good {p : Nat} {tls : ThreadLocal p} :
-    QuietEval tls (Body.Kernel.parse.Input.node witnessInp2 (.Sort 0#u32)) (0#u32, witnessInp3_good) := by
+theorem quietEval_node_prop_good {enabled : Bool} {p : Nat} {tls : ThreadLocal p} :
+    QuietEval tls (Body.Kernel.parse.Input.node (witnessInp2 enabled) (.Sort 0#u32)) (0#u32, (witnessInp3_good enabled)) := by
   unfold Body.Kernel.parse.Input.node
   apply QuietEval.bind (a := ())
   · exact QuietEval.lift (by simp [Kernel.parse.Input.check_node_name])
-  · apply QuietEval.bind (a := (0#u32, witnessInp3_good.t))
+  · apply QuietEval.bind (a := (0#u32, (witnessInp3_good enabled).t))
     · unfold Body.Kernel.term.Terms.node
       apply QuietEval.bind (quietEval_storage_construct_prop univArena2.tail
         (by simp [univArena2])
@@ -3040,19 +3057,19 @@ theorem quietEval_node_prop_good {p : Nat} {tls : ThreadLocal p} :
       exact QuietEval.lift (by simp [core.option.Option.expect, witnessInp3_good])
     · exact QuietEval.lift rfl
 
-theorem quietEval_node_type_good {p : Nat} {tls : ThreadLocal p} :
-    QuietEval tls (Body.Kernel.parse.Input.node witnessInp3_good (.Sort 1#u32)) (1#u32, witnessInp4_good) := by
+theorem quietEval_node_type_good {enabled : Bool} {p : Nat} {tls : ThreadLocal p} :
+    QuietEval tls (Body.Kernel.parse.Input.node (witnessInp3_good enabled) (.Sort 1#u32)) (1#u32, (witnessInp4_good enabled)) := by
   unfold Body.Kernel.parse.Input.node
   apply QuietEval.bind (a := ())
   · exact QuietEval.lift (by simp [Kernel.parse.Input.check_node_name])
-  · apply QuietEval.bind (a := (1#u32, witnessInp4_good.t))
+  · apply QuietEval.bind (a := (1#u32, (witnessInp4_good enabled).t))
     · unfold Body.Kernel.term.Terms.node
       apply QuietEval.bind quietEval_storage_construct_type
       exact QuietEval.lift (by simp [core.option.Option.expect, witnessInp4_good])
     · exact QuietEval.lift rfl
 
 theorem quietEval_node_prop_bad {p : Nat} {tls : ThreadLocal p} :
-    QuietEval tls (Body.Kernel.parse.Input.node witnessInp1 (.Sort 0#u32)) (0#u32, witnessInp2_bad) := by
+    QuietEval tls (Body.Kernel.parse.Input.node (witnessInp1 false) (.Sort 0#u32)) (0#u32, witnessInp2_bad) := by
   unfold Body.Kernel.parse.Input.node
   apply QuietEval.bind (a := ())
   · exact QuietEval.lift (by simp [Kernel.parse.Input.check_node_name])
@@ -3089,10 +3106,10 @@ def env2 (tyId : U32) : env.Environment :=
 
 def jobDef (tyId : U32) (lim : limits.Limits) : parse.Job :=
   { decl := envDeclDef tyId, value := some 0#u32, «theorem» := false,
-    limits := lim, context := witnessInp0.context }
+    limits := lim, context := initContext, cert := none }
 
-def witnessInp5_good : parse.Input :=
-  { witnessInp4_good with
+def witnessInp5_good (enabled : Bool) : parse.Input :=
+  { (witnessInp4_good enabled) with
     env := env2 1#u32
     count := 1#usize
     jobs := alloc.vec.Vec.from (List.cons (jobDef 1#u32 witnessLimits) List.nil) (by simp; scalar_tac) }
@@ -3247,28 +3264,62 @@ theorem termsCheckpoint_ne_self (tc : term.TermsCheckpoint) :
   | vis e k => rw [h] at hsp; exact False.elim ((WP.spec_vis e k).mp hsp)
   | div => rw [h] at hsp; exact False.elim (WP.spec_div.mp hsp)
 
+private theorem quietEval_name_key_D {p : Nat} {tls : ThreadLocal p} :
+    QuietEval tls (Body.Kernel.env.Environment.name_key env1 1#u32) nameKeyD := by
+  unfold Body.Kernel.env.Environment.name_key
+    Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i2810137615
+    Body.Kernel.verified_arena.Arena.get.i3747521414
+    Body.Kernel.storage.Base.get_with_tail.i997096790
+  apply QuietEval.bind (QuietEval.lift (v := 1#usize) (by
+    simp only [lift]; exact congrArg Result.ok (cast_u32_to_usize_eq rfl)))
+  apply QuietEval.bind (QuietEval.lift (v := emptyBase env.NameKey) (by simp [env1, initEnv, alloc.sync.Arc.deref, lift]))
+  apply QuietEval.bind (a := some nameKeyD)
+  · apply QuietEval.bind (QuietEval.lift (v := none) (by
+      unfold emptyBase core.slice.Slice.get core.slice.index.SliceIndexUsizeSlice core.slice.index.Usize.get
+      simp [alloc.vec.Vec.deref]))
+    apply QuietEval.bind (QuietEval.lift (v := 1#usize) (by unfold emptyBase; simp [lift, usize_wrapping_sub_zero]))
+    apply QuietEval.bind (QuietEval.lift (v := some nameKeyD) (by
+      unfold env1 core.slice.Slice.get core.slice.index.SliceIndexUsizeSlice core.slice.index.Usize.get
+      simp [alloc.vec.Vec.deref]))
+    exact QuietEval.lift rfl
+  · exact QuietEval.lift (by simp [core.option.Option.expect])
+
+private theorem quietEval_canonical_D {p : Nat} {tls : ThreadLocal p} :
+    QuietEval tls (Body.Kernel.vlean.cert.is_canonical_vlean_sound env1 1#u32) false := by
+  unfold Body.Kernel.vlean.cert.is_canonical_vlean_sound Body.Kernel.vlean.cert.is_canonical_two_part
+  apply QuietEval.bind (QuietEval.lift (v := 1#usize) (by
+    simp only [lift]; exact congrArg Result.ok (cast_u32_to_usize_eq rfl)))
+  apply QuietEval.bind (QuietEval.lift (v := env1.name_keys) (by simp [env.Environment.impl.name_keys]))
+  apply QuietEval.bind (QuietEval.lift (v := 2#usize) (by
+    unfold verified_arena.Arena.len storage.Base.impl.len
+    simp only [env1, initEnv, emptyBase, alloc.sync.Arc.deref, alloc.vec.Vec.len, lift, bind_ok]
+    exact congrArg Result.ok (usize_wrapping_add_eq (by simp only [Usize.ofNatCore_val_eq]; rfl))))
+  rw [dite_eq_right (show ¬ (1#usize ≥ 2#usize) by decide)]
+  apply QuietEval.bind quietEval_name_key_D
+  apply QuietEval.bind (QuietEval.lift (v := strD) rfl)
+  apply QuietEval.bind (QuietEval.lift (v := true) (by
+    have hne := strD_ne_toStr "sound" (by decide)
+    have h := strD_eq_toStr_false "sound" (by decide)
+    change core.cmp.PartialEq.ne.default Str.Insts.CoreCmpPartialEqStr.eq strD (toStr "sound") = _
+    have hsp := core.cmp.PartialEq.ne.default.spec
+      Str.Insts.CoreCmpPartialEqStr.eq strD (toStr "sound") (by rw [h]; simp [WP.spec_ok, hne])
+    cases hr : core.cmp.PartialEq.ne.default Str.Insts.CoreCmpPartialEqStr.eq strD (toStr "sound") with
+    | ret b =>
+      change _ = Result.ok b at hr; rw [hr] at hsp
+      have hiff := (WP.spec_ok b).mp hsp
+      cases b
+      · simp [hne] at hiff
+      · rfl
+    | vis e k => rw [hr] at hsp; exact False.elim ((WP.spec_vis e k).mp hsp)
+    | div => rw [hr] at hsp; exact False.elim (WP.spec_div.mp hsp)))
+  rw [dite_eq_left (show true = true from rfl)]
+  exact QuietEval.lift rfl
+
 theorem quietEval_has_copy_component_D {p : Nat} {tls : ThreadLocal p} :
     QuietEval tls (Body.Kernel.parse.views.has_copy_component env1 1#u32) false := by
   unfold Body.Kernel.parse.views.has_copy_component Body.Kernel.parse.views.has_copy_component_loop
   apply QuietEval.ofMutual
-  apply MQuietEval.bind (MQuietEval.ofBody (v := nameKeyD) (by
-    unfold Body.Kernel.env.Environment.name_key
-      Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i2810137615
-      Body.Kernel.verified_arena.Arena.get.i3747521414
-      Body.Kernel.storage.Base.get_with_tail.i997096790
-    apply QuietEval.bind (QuietEval.lift (v := 1#usize) (by
-      simp only [lift]; exact congrArg Result.ok (cast_u32_to_usize_eq rfl)))
-    apply QuietEval.bind (QuietEval.lift (v := emptyBase env.NameKey) (by simp [env1, initEnv, alloc.sync.Arc.deref, lift]))
-    apply QuietEval.bind (a := some nameKeyD)
-    · apply QuietEval.bind (QuietEval.lift (v := none) (by
-        unfold emptyBase core.slice.Slice.get core.slice.index.SliceIndexUsizeSlice core.slice.index.Usize.get
-        simp [alloc.vec.Vec.deref]))
-      apply QuietEval.bind (QuietEval.lift (v := 1#usize) (by unfold emptyBase; simp [lift, usize_wrapping_sub_zero]))
-      apply QuietEval.bind (QuietEval.lift (v := some nameKeyD) (by
-        unfold env1 core.slice.Slice.get core.slice.index.SliceIndexUsizeSlice core.slice.index.Usize.get
-        simp [alloc.vec.Vec.deref]))
-      exact QuietEval.lift rfl
-    · exact QuietEval.lift (by simp [core.option.Option.expect])))
+  apply MQuietEval.bind (MQuietEval.ofBody quietEval_name_key_D)
   apply MQuietEval.bind (MQuietEval.lift (v := Sum.inl 0#u32) (by
     unfold nameKeyD
     have hcopy : parse.views.COPY = toStr "_leap_copy" := by unfold parse.views.COPY; rfl
@@ -4207,7 +4258,7 @@ private theorem quietEval_parse_declaration_D {p : Nat} {tls : ThreadLocal p}
     (inp inp1 inp2 inpOut : parse.Input) (tyId tyU : U32)
     (henv : inp.env = env1)
     (hviews : inp.views = emptyModuleViews)
-    (hctx : inp.context = witnessInp0.context)
+    (hctx : inp.context = initContext)
     (hcnt : inp.count = 0#usize)
     (hjobs : inp.jobs = alloc.vec.Vec.new parse.Job)
     (hpbase : inp.t.scope.packed.base = emptyBase scope_backend.PackedNode)
@@ -4276,10 +4327,24 @@ private theorem quietEval_parse_declaration_D {p : Nat} {tls : ThreadLocal p}
                 · dsimp only
                   split
                   · rename_i hno; exact absurd hno Bool.false_ne_true
-                  · apply QuietEval.bind (QuietEval.lift (v := envDeclDef tyId) (by unfold envDeclDef; rfl))
+                  · apply QuietEval.bind (a := witnessLimits)
+                    · apply QuietEval.bind (QuietEval.lift (v := ⟨0⟩) (by unfold limits.DECLARING; rfl))
+                      exact QuietEval.localKeyGet_init hinit
+                    apply QuietEval.bind (a := Sum.inl (inp2.t, some 0#u32, none))
+                    · split <;> exact QuietEval.lift rfl
+                    dsimp only
+                    apply QuietEval.bind (QuietEval.lift (v := envDeclDef tyId) (by unfold envDeclDef; rfl))
                     apply QuietEval.bind (QuietEval.lift (v := envDeclDef tyId) (by simp [alloc.sync.Arc.clone, lift]))
                     apply QuietEval.bind (a := (.Ok (), { inp2 with env := env2 tyId }))
                     · unfold Body.Kernel.parse.Input.insert_decl_arc
+                      apply QuietEval.bind (a := Sum.inl ())
+                      · split
+                        · exact QuietEval.lift rfl
+                        · apply QuietEval.bind (QuietEval.lift (v := envDeclDef tyId) rfl)
+                          apply QuietEval.bind (a := false)
+                          · rw [h2e, henv]; exact quietEval_canonical_D
+                          exact QuietEval.lift rfl
+                      dsimp only
                       apply QuietEval.bind (QuietEval.lift (v := envDeclDef tyId) (by simp [alloc.sync.Arc.deref, lift]))
                       apply QuietEval.bind (a := (.Ok (), env2 tyId))
                       · rw [h2e, henv]; exact quietEval_env_insert_arc_D tyId
@@ -4289,21 +4354,18 @@ private theorem quietEval_parse_declaration_D {p : Nat} {tls : ThreadLocal p}
                         · split
                           · rename_i hno; exact absurd hno Bool.false_ne_true
                           · exact QuietEval.lift rfl
-                    · dsimp only
-                      apply QuietEval.bind (a := witnessLimits)
-                      · apply QuietEval.bind (QuietEval.lift (v := ⟨0⟩) (by unfold limits.DECLARING; rfl))
-                        exact QuietEval.localKeyGet_init hinit
-                      · exact QuietEval.lift (by
-                          have hpush : inp2.jobs.push (jobDef tyId witnessLimits) =
-                              Result.ok (alloc.vec.Vec.from (List.cons (jobDef tyId witnessLimits) List.nil) (by simp; scalar_tac)) := by
-                            rw [h2j, hjobs, vec_push_eq (h := by rw [vec_new_val]; simp; scalar_tac)]
-                            congr 1
-                          have hadd : Usize.wrapping_add inp2.count 1#usize = 1#usize := by
-                            rw [h2cnt, hcnt]; exact usize_wrapping_add_eq (by scalar_tac)
-                          rw [hOut]
-                          unfold jobDef at hpush
-                          rw [h2c, hctx]
-                          rw [hpush, bind_ok, lift, hadd, bind_ok]; rfl)
+                    · exact QuietEval.lift (by
+                        have hpush : inp2.jobs.push (jobDef tyId witnessLimits) =
+                            Result.ok (alloc.vec.Vec.from (List.cons (jobDef tyId witnessLimits) List.nil) (by simp; scalar_tac)) := by
+                          rw [h2j, hjobs, vec_push_eq (h := by rw [vec_new_val]; simp; scalar_tac)]
+                          congr 1
+                        have hadd : Usize.wrapping_add inp2.count 1#usize = 1#usize := by
+                          rw [h2cnt, hcnt]; exact usize_wrapping_add_eq (by scalar_tac)
+                        rw [hOut]
+                        unfold jobDef at hpush
+                        rw [h2c, hctx]
+                        simp only [Aeneas.Std.uncurry_apply_pair]
+                        rw [hpush, bind_ok, lift, hadd, bind_ok]; rfl)
 
 theorem quietEval_declare_def_on {p : Nat} {tls : ThreadLocal p}
     (hinit : tls.limits = ScopedLimits.initial p)
@@ -4312,7 +4374,7 @@ theorem quietEval_declare_def_on {p : Nat} {tls : ThreadLocal p}
     (hfail : inp.transaction_failed = false)
     (hroot : inp.root = false)
     (hviews : inp.views = emptyModuleViews)
-    (hctx : inp.context = witnessInp0.context)
+    (hctx : inp.context = initContext)
     (hcnt : inp.count = 0#usize)
     (hjobs : inp.jobs = alloc.vec.Vec.new parse.Job)
     (hrec : inp.recording_deps = false)
@@ -4364,12 +4426,12 @@ theorem quietEval_declare_def_on {p : Nat} {tls : ThreadLocal p}
           henv hviews hctx hcnt hjobs hpbase hget0 hgetTy
           ⟨rfl, rfl, rfl, rfl, rfl⟩ ⟨rfl, rfl, rfl, rfl, rfl⟩ hcd1 hcd2 rfl
 
-theorem quietEval_declare_def_good {p : Nat} {tls : ThreadLocal p}
+theorem quietEval_declare_def_good {enabled : Bool} {p : Nat} {tls : ThreadLocal p}
     (hinit : tls.limits = ScopedLimits.initial p) :
     ∃ dep, QuietEval tls
-      (Body.Kernel.declaration.Input.declare witnessInp4_good (declDef 1#u32))
-      (.Ok (), { witnessInp5_good with dependencies := dep, dep_todo := alloc.vec.Vec.new U32 }) :=
-  quietEval_declare_def_on hinit witnessInp4_good 1#u32 1#u32 rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (Body.Kernel.declaration.Input.declare (witnessInp4_good enabled) (declDef 1#u32))
+      (.Ok (), { (witnessInp5_good enabled) with dependencies := dep, dep_todo := alloc.vec.Vec.new U32 }) :=
+  quietEval_declare_def_on hinit (witnessInp4_good enabled) 1#u32 1#u32 rfl rfl rfl rfl rfl rfl rfl rfl rfl
     (Or.inl (by simp [witnessInp4_good, witnessInp3_good, witnessInp2, witnessInp1, witnessInp0]))
     rfl rfl
     (by simp [witnessInp4_good, scope2])
@@ -4422,6 +4484,29 @@ theorem lookupDeclInMap_singleton (k0 : U32) (d : env.Decl) (k : U32) :
       unfold core.cmp.impls.PartialEqU32.eq
       simp [Ne.symm h]
     simp [h, hne, bind_ok]
+
+private theorem noRaw_empty {ev : env.Environment}
+    (empty : ev.decls = emptyMap U32 (alloc.sync.Arc env.Decl)) : ¬ HasVLeanSound ev := by
+  rintro ⟨n, row, _, found⟩
+  rw [empty, lookupDeclInMap_empty] at found
+  cases Result.ok_injective found
+
+/-- Freezing moves the two name keys from the tail to the base, preserving their order. -/
+private theorem noRaw_D {ev : env.Environment}
+    (wf : Leap.Refinement.Terms.InMemoryArenaWF ev.name_keys)
+    (keys : ev.name_keys.base.values.val ++ ev.name_keys.tail.val = [.Root, nameKeyD]) :
+    ¬ HasVLeanSound ev := by
+  rintro ⟨n, _, hn, _⟩
+  cases hn with
+  | str cell _ parent =>
+    rw [Leap.Refinement.Terms.arenaCell_eq_append wf, keys] at cell
+    have mem := List.mem_of_getElem? cell
+    simp only [List.mem_cons, List.not_mem_nil, or_false, reduceCtorEq, false_or, nameKeyD] at mem
+    obtain ⟨rfl, _⟩ := mem
+    cases parent with
+    | str parCell _ _ =>
+      rw [Leap.Refinement.Terms.arenaCell_eq_append wf, keys] at parCell
+      cases parCell
 
 theorem mapDeltaMatches_declDef (tyId : U32) :
     MapDeltaMatches (emptyMap U32 (alloc.sync.Arc env.Decl))
@@ -9377,6 +9462,7 @@ theorem quietEval_check_one_good {p : Nat} {tls : ThreadLocal p}
     (job : parse.Job) (cp : term.TermsCheckpoint) (budget : parse.CheckingBudget)
     (hs : StoreInitFields s)
     (hctx : job.context = initContext)
+    (hcert : job.cert = none)
     (hdecl : job.decl = envDeclDef 1#u32)
     (hval : job.value = some 0#u32)
     (hthm : job.theorem = false)
@@ -9444,6 +9530,8 @@ theorem quietEval_check_one_good {p : Nat} {tls : ThreadLocal p}
   · unfold Body.Kernel.parse.check_job
     apply QuietEval.bind (QuietEval.lift (v := initContext) (by simp [lift, alloc.sync.Arc.deref, hctx]))
     apply QuietEval.bind hfc
+    apply QuietEval.bind (QuietEval.lift (v := none) (by rw [hcert]; rfl))
+    dsimp only
     apply QuietEval.bind (QuietEval.lift (v := initContext) (by simp [lift, alloc.sync.Arc.deref, hctx]))
     apply QuietEval.bind (QuietEval.lift (v := envDeclDef 1#u32) (by simp [lift, alloc.sync.Arc.deref, hdecl]))
     rw [hval, hthm, hlim]
@@ -9461,6 +9549,7 @@ theorem quietEval_check_one_bad {p : Nat} {tls : ThreadLocal p}
     (job : parse.Job) (cp : term.TermsCheckpoint) (budget : parse.CheckingBudget)
     (hs : StoreInitFields s)
     (hctx : job.context = initContext)
+    (hcert : job.cert = none)
     (hdecl : job.decl = envDeclDef 0#u32)
     (hval : job.value = some 0#u32)
     (hthm : job.theorem = false)
@@ -9536,6 +9625,8 @@ theorem quietEval_check_one_bad {p : Nat} {tls : ThreadLocal p}
   · unfold Body.Kernel.parse.check_job
     apply QuietEval.bind (QuietEval.lift (v := initContext) (by simp [lift, alloc.sync.Arc.deref, hctx]))
     apply QuietEval.bind hfc
+    apply QuietEval.bind (QuietEval.lift (v := none) (by rw [hcert]; rfl))
+    dsimp only
     apply QuietEval.bind (QuietEval.lift (v := initContext) (by simp [lift, alloc.sync.Arc.deref, hctx]))
     apply QuietEval.bind (QuietEval.lift (v := envDeclDef 0#u32) (by simp [lift, alloc.sync.Arc.deref, hdecl]))
     rw [hval, hthm, hlim]
@@ -10009,10 +10100,10 @@ private theorem quietEval_storage_freeze_gen {p : Nat} {tls : ThreadLocal p}
                     · exact QuietEval.lift rfl
     · exact QuietEval.lift rfl
 
-theorem quietEval_terms_freeze_good {p : Nat} {tls : ThreadLocal p} :
-    QuietEval tls (Body.Kernel.term.Terms.freeze witnessInp5_good.t) termsFrozen_good := by
+theorem quietEval_terms_freeze_good {enabled : Bool} {p : Nat} {tls : ThreadLocal p} :
+    QuietEval tls (Body.Kernel.term.Terms.freeze (witnessInp5_good enabled).t) termsFrozen_good := by
   unfold Body.Kernel.term.Terms.freeze
-  have hsc : QuietEval tls (Body.Kernel.scope_backend.Storage.freeze witnessInp5_good.t.scope)
+  have hsc : QuietEval tls (Body.Kernel.scope_backend.Storage.freeze (witnessInp5_good enabled).t.scope)
       (true, termsFrozen_good.scope) :=
     quietEval_storage_freeze_gen _ (x := packedSort 0#u32) (xs := [packedSort 1#u32]) rfl 2#usize (by decide) _
   apply QuietEval.bind hsc
@@ -12061,7 +12152,7 @@ private theorem flush_cursorEval_gen {p : Nat} {tls : ThreadLocal p}
             r1 = .Err (0#usize, e) ∧ covered1 = alloc.vec.Vec.new (Usize × Usize) ∧
             ∃ e', CursorEval (Body.Kernel.error.ErrorDiagnostic.import e tFrozen) qPost (e', tFinal) ∧
               retFinal = .Err e')) →
-        ∃ inp' : parse.Input,
+        ∃ inp' : parse.Input, ¬ HasVLeanSound inp'.env ∧
           CursorEval (Body.Kernel.parse.Input.flush inp) (qPre ++ qDisp ++ qWait ++ qPost) (retFinal, inp')) := by
   obtain ⟨qFreeze, hqFreeze, hcFreeze⟩ := ht_freeze.toCursorEval
   obtain ⟨envW, snapLease, envL, cc, hsnap, hretireSnap, hcc, hnbLen, hntail, hget0, hget1⟩ :=
@@ -12137,8 +12228,9 @@ private theorem flush_cursorEval_gen {p : Nat} {tls : ThreadLocal p}
       cursorEval_settle_batch_one inp inpMid job tL tFrozen tFinal envL envRet batch tLease resRx handleM
         r1 store1 largeRel covered1 qPost qWait retFinal hstores rfl rfl rfl rfl rfl rfl hretireT hretireSnap hcase rfl
     -- Step 3: assemble flush_with_order -> check_queued_with_order -> guarded -> and_then -> transaction_result
-    exact ⟨_, cursorEval_flush_wrap_one inp inpMid inpSettled job tFinal envRet dispVec batch
+    refine ⟨_, ?_, cursorEval_flush_wrap_one inp inpMid inpSettled job tFinal envRet dispVec batch
       (qFreeze ++ qSnap ++ qPool) qDisp qWait qPost retFinal hjobs htf hclique hdisp hsettle⟩
+    cases retFinal <;> exact noRaw_D ⟨rfl, rfl, by change 2 ≤ Usize.max; scalar_tac⟩ rfl
 
 /-! ### Two-lane concurrent replay infrastructure for `flush` -/
 
@@ -13358,7 +13450,7 @@ private theorem flush_oneWorker_atom_events {p : Nat}
       (by simp [allEvents, List.append_assoc]; rfl) (by simp [wbase, base, evDisp, evWorkerPost, evWait, quietEvents_length]; omega)
 
 private theorem flush_oneWorker_replay {b : BuildIdentity} {pref : RustPrefix} {σ : ConcurrentRuntime}
-    (hs : CallerSerial b pref σ) (inp inpFinal : parse.Input)
+    (hs : CallerSerial b pref σ) (inp inpFinal : parse.Input) (hCleanFinal : ¬ HasVLeanSound inpFinal.env)
     (retFinal : core.result.Result Unit (error_ast.Error error.Diagnostic))
     (hinp0 : (endState pref).inputs 0 = some inp)
     (P : core.result.Result Unit (error_ast.Error error.Diagnostic) → Prop)
@@ -13440,7 +13532,7 @@ private theorem flush_oneWorker_replay {b : BuildIdentity} {pref : RustPrefix} {
     ∃ (retFinal : core.result.Result Unit (error_ast.Error error.Diagnostic)) (inpFinal : parse.Input) (post : HostState),
       P retFinal ∧
       sessionLeaveState (endState pref) (.flush 0) inp retFinal inpFinal = some post ∧
-      ExecPinnedConcurrent b (pref ++ [serialEvent (endState pref) (.flush 0) retFinal post List.nil]) := by
+      ExecPinnedClean b (pref ++ [serialEvent (endState pref) (.flush 0) retFinal post List.nil]) := by
   let n0 := σ.log.length
   let j0 := σ.now.nextTicket
   let j1 := j0 + 1
@@ -13611,12 +13703,14 @@ private theorem flush_oneWorker_replay {b : BuildIdentity} {pref : RustPrefix} {
     · rcases (hpropWorker l hl).1 with heq | heq <;>
         (rw [heq] at htk; have := congrArg ResourceId.serial htk; dsimp [ownerW, jW, j2, j1, j0] at this; omega)
     · rw [(hpropEnd l hl).1]
-  obtain ⟨_, _, hExecConc, _⟩ :=
+  obtain ⟨_, _, hExecConc, clean, _⟩ :=
     extendRuntime_of_suffix hs (c := .flush 0) (args := inp) (ret := retFinal) (out := inpFinal)
-      (post := post) (delta := []) ⟨hinp0, frameUpdateInput_setKey _ 0 inpFinal⟩ hargs
+      (post := post) (delta := [])
+      (by intro pre next eq; cases eq; exact ⟨0, inpFinal, rfl, hCleanFinal⟩)
+      ⟨hinp0, frameUpdateInput_setKey _ 0 inpFinal⟩ hargs
       hatOld hatSrc
       hmidNoAbi hmidNoDrop hmidTk (.cons hstepEnter hrepFromEnter)
-  exact ⟨_, hExecConc⟩
+  exact ⟨_, hExecConc, clean⟩
 private theorem flush_oneWorker_heap_tail {p : Nat}
     (h2 : WorkerHeap p) (hfr2 : h2.Fresh)
     (lane₀ : ResourceId p .lane) (tls₀ : ThreadLocal p)
@@ -13854,7 +13948,7 @@ private theorem execPinnedConcurrent_snoc_flush_oneWorker {b : BuildIdentity} {p
     ∃ (retFinal : core.result.Result Unit (error_ast.Error error.Diagnostic)) (inpFinal : parse.Input) (post : HostState),
       P retFinal ∧
       sessionLeaveState (endState pref) (.flush 0) inp retFinal inpFinal = some post ∧
-      ExecPinnedConcurrent b (pref ++ [serialEvent (endState pref) (.flush 0) retFinal post List.nil]) := by
+      ExecPinnedClean b (pref ++ [serialEvent (endState pref) (.flush 0) retFinal post List.nil]) := by
   -- 1. Concrete starting cells and result/task channel allocations
   let c0 := σ.now.cells
   let h0 := c0.heap
@@ -13949,7 +14043,7 @@ private theorem execPinnedConcurrent_snoc_flush_oneWorker {b : BuildIdentity} {p
       ⟨.senderClone .task, taskTx, taskTxClone, 0⟩,
       ⟨.mutexUnlock .idle, idlePushed, (), 0⟩,
       ⟨.send .result, (resTx, workerRes), .Ok (), 0⟩ ]
-  obtain ⟨inpFinal, hFlushEval0⟩ := hflushAll r1 store1 prog1.budget.large_release covered1 qPost retFinal tFinal hcase
+  obtain ⟨inpFinal, hCleanFinal, hFlushEval0⟩ := hflushAll r1 store1 prog1.budget.large_release covered1 qPost retFinal tFinal hcase
   have hcp_ok : term.Terms.checkpoint work.terms = Result.ok cp :=
     terms_checkpoint_ok work.terms (by rw [hwpk_t]; simp) (by rw [hwex_t]; simp)
       (by rw [hwla_t]; simp) (by rw [hwwm_t]; simp)
@@ -14001,7 +14095,7 @@ private theorem execPinnedConcurrent_snoc_flush_oneWorker {b : BuildIdentity} {p
     simpa [retickState] using hrt
   rw [reticket_append, hce_app] at hprefW_all
   obtain ⟨sW_end, hprefW_q7, _⟩ := BodyPrefix.split_append hprefW_all
-  exact flush_oneWorker_replay hs inp inpFinal retFinal hinp0 P hP_ret
+  exact flush_oneWorker_replay hs inp inpFinal hCleanFinal retFinal hinp0 P hP_ret
     h0 h1 h2 h3 h4 h5 h6 h7 h8 rfl hm0_eq
     wLane resTxId resRxId taskTxId taskRxId taskTxCloneId
     resTx resRx taskTx taskTxClone taskRx idleEmpty handleM idlePushed
@@ -14017,16 +14111,16 @@ private theorem execPinnedConcurrent_snoc_flush_oneWorker {b : BuildIdentity} {p
 /-- Step 7a (`flush` on `def D : Type := Prop`): from the good run's reached concrete state, the flush
 returns `.Ok ()` and extends the caller serial runtime by its flush event via a 2-lane concurrent replay
 of caller (`lane₀`) and checking worker (`wLane`). -/
-theorem step_flush_good {b : BuildIdentity} {pref : RustPrefix} {σ : ConcurrentRuntime}
+theorem step_flush_good {enabled : Bool} {b : BuildIdentity} {pref : RustPrefix} {σ : ConcurrentRuntime}
     (hs : CallerSerial b pref σ)
     (hsize : ∀ T : Type, ∃ n, _root_.core.mem.size_of T = Result.ok n)
     {dep : node_memo.NodeMemo Bool}
-    (h0 : (endState pref).inputs 0 = some { witnessInp5_good with dependencies := dep, dep_todo := alloc.vec.Vec.new U32 }) :
+    (h0 : (endState pref).inputs 0 = some { (witnessInp5_good enabled) with dependencies := dep, dep_todo := alloc.vec.Vec.new U32 }) :
     ∃ (inp₆ : parse.Input) (post : HostState),
       sessionLeaveState (endState pref) (.flush 0)
-        { witnessInp5_good with dependencies := dep, dep_todo := alloc.vec.Vec.new U32 } (.Ok ()) inp₆ = some post ∧
-      ExecPinnedConcurrent b (pref ++ [serialEvent (endState pref) (.flush 0) (.Ok ()) post List.nil]) := by
-  let inp := { witnessInp5_good with dependencies := dep, dep_todo := alloc.vec.Vec.new U32 }
+        { (witnessInp5_good enabled) with dependencies := dep, dep_todo := alloc.vec.Vec.new U32 } (.Ok ()) inp₆ = some post ∧
+      ExecPinnedClean b (pref ++ [serialEvent (endState pref) (.flush 0) (.Ok ()) post List.nil]) := by
+  let inp := { (witnessInp5_good enabled) with dependencies := dep, dep_todo := alloc.vec.Vec.new U32 }
   obtain ⟨retFinal, inpFinal, post, hretOk, hleave, hexec⟩ :=
     execPinnedConcurrent_snoc_flush_oneWorker hs inp h0 1#u32 termsFrozen_good
       quietEval_terms_freeze_good
@@ -14069,7 +14163,7 @@ theorem step_flush_good {b : BuildIdentity} {pref : RustPrefix} {σ : Concurrent
           simp [termsFrozen_good, alloc.vec.Vec.deref]
         obtain ⟨t', s', budget', hone⟩ := quietEval_check_one_good (tls := ThreadLocal.initial σ.p)
           hsize work.terms (alloc.sync.Arc.deref work.env) work.store (jobDef 1#u32 witnessLimits) cp witnessBudget
-          hwstore rfl rfl rfl rfl rfl (by decide) (by decide) (by decide)
+          hwstore rfl rfl rfl rfl rfl rfl (by decide) (by decide) (by decide)
           (alloc.vec.Vec.deref work.terms.scope.packed.base.values)
           (alloc.vec.Vec.deref work.terms.scope.extra.base.values)
           hwpk_p hwex_p rfl rfl hcc_ok hp_len hp0 hp1
@@ -14103,7 +14197,7 @@ theorem step_flush_bad {b : BuildIdentity} {pref : RustPrefix} {σ : ConcurrentR
     ∃ (err : KernelError) (inp₄ : parse.Input) (post : HostState),
       sessionLeaveState (endState pref) (.flush 0)
         { witnessInp3_bad with dependencies := dep, dep_todo := alloc.vec.Vec.new U32 } (.Err err) inp₄ = some post ∧
-      ExecPinnedConcurrent b (pref ++ [serialEvent (endState pref) (.flush 0) (.Err err) post List.nil]) := by
+      ExecPinnedClean b (pref ++ [serialEvent (endState pref) (.flush 0) (.Err err) post List.nil]) := by
   let inp := { witnessInp3_bad with dependencies := dep, dep_todo := alloc.vec.Vec.new U32 }
   obtain ⟨retFinal, inpFinal, post, ⟨err, hretErr⟩, hleave, hexec⟩ :=
     execPinnedConcurrent_snoc_flush_oneWorker hs inp h0 0#u32 termsFrozen_bad
@@ -14153,7 +14247,7 @@ theorem step_flush_bad {b : BuildIdentity} {pref : RustPrefix} {σ : ConcurrentR
           simp [termsFrozen_bad, alloc.vec.Vec.deref]
         obtain ⟨t', s', budget', hone⟩ := quietEval_check_one_bad (tls := ThreadLocal.initial σ.p)
           hsize work.terms (alloc.sync.Arc.deref work.env) work.store (jobDef 0#u32 witnessLimits) cp witnessBudget
-          hwstore rfl rfl rfl rfl rfl (by decide) (by decide) (by decide)
+          hwstore rfl rfl rfl rfl rfl rfl (by decide) (by decide) (by decide)
           (alloc.vec.Vec.deref work.terms.scope.packed.base.values)
           (alloc.vec.Vec.deref work.terms.scope.extra.base.values)
           hwpk_p hwex_p rfl rfl hcc_ok hp_len hp0
@@ -14185,15 +14279,39 @@ open Aeneas Aeneas.Std Kernel Leap.EndStatement Leap.Host Leap.Host.Generated Le
 open Leap.Host.Transfer (ArcReplyOK)
 open Leap.Refinement.Fixpoint (bind_eq_ok)
 
+private theorem named_start (enabled : Bool) {b : BuildIdentity} (host : StdLibAndImagePremises b) :
+    ∃ (ev₁ ev₂ : Leap.EndStatement.CallEvent) (σ : ConcurrentRuntime),
+      Nonempty (CallerSerial b (ev₁ :: ev₂ :: List.nil) σ) ∧
+      (endState (ev₁ :: ev₂ :: List.nil)).inputs 0 = some (witnessInp1 enabled) ∧
+      ((ev₁ :: ev₂ :: List.nil).map fun ev => (⟨ev.call, ev.ret⟩ : Event)) =
+        [⟨.newInput oneThread enabled, 0⟩, ⟨.mkStrName 0 0#u32 "D", 1#u32⟩] := by
+  obtain ⟨σ₀, ⟨hs₀⟩⟩ := callerSerial_nil host.kernelImage
+  obtain ⟨σ₁, ⟨hs₁⟩⟩ := callerSerial_snoc_entry hs₀ (c := .newInput oneThread enabled) (args := ()) (ret := 0)
+    (out := (witnessInp0 enabled)) (delta := []) rfl rfl
+    ⟨rfl, fun j => if hj : j = 0 then by simp [endState, HostState.empty, setKey, sessionArmWitness, hj]; rfl else by simp [endState, HostState.empty, setKey, hj], rfl, rfl, rfl, rfl, rfl, rfl⟩
+    (by
+      intro pre next eq
+      simp only [sessionLeaveState] at eq
+      split at eq
+      · cases eq; exact ⟨_, _, rfl, noRaw_empty rfl⟩
+      · cases eq)
+    (quietEval_newInput.toEntryEval)
+  obtain ⟨σ₂, ⟨hs₂⟩⟩ := callerSerial_snoc_entry hs₁ (c := .mkStrName 0 0#u32 "D") (args := ⟨(witnessInp0 enabled), strD_fits⟩)
+    (ret := 1#u32) (out := (witnessInp1 enabled)) (delta := []) (sessionArgsAt_strName rfl strD_fits) rfl
+    ⟨rfl, frameUpdateInput_setKey _ 0 (witnessInp1 enabled)⟩
+    (by intro pre next eq; cases eq; exact ⟨0, _, rfl, noRaw_empty rfl⟩)
+    (quietEval_strName_D.toEntryEval)
+  exact ⟨_, _, σ₂, ⟨hs₂⟩, rfl, rfl⟩
+
 /-- Left conjunct of `NonVacuous (Runs b)` (7-call accepting run `D : Type := Prop`), assembled via
 `callerSerial_nil`, six concrete `callerSerial_snoc_entry` steps, and `step_flush_good`. -/
-theorem non_vacuous_good {b : BuildIdentity} (host : StdLibAndImagePremises b) :
+private theorem accepting_run (enabled : Bool) {b : BuildIdentity} (host : StdLibAndImagePremises b) :
     ∃ (threads : NonZeroUsize) (iid : InputId) (nD l1 eProp eType : U32),
       let sig : Kernel.declaration.Signature :=
         ⟨nD, alloc.vec.Vec.from List.nil (by simp [Usize.max]), eType⟩
       let d : Kernel.declaration.Declaration := .Definition sig eProp .Abbrev .Safe
       Runs b ([
-        ⟨.newInput threads, iid⟩,
+        ⟨.newInput threads enabled, iid⟩,
         ⟨.mkStrName iid 0#u32 "D", nD⟩,
         ⟨.level iid (.Succ 0#u32), l1⟩,
         ⟨.node iid (.«Sort» 0#u32), eProp⟩,
@@ -14201,43 +14319,76 @@ theorem non_vacuous_good {b : BuildIdentity} (host : StdLibAndImagePremises b) :
         ⟨.declare iid d, .Ok ()⟩,
         ⟨.flush iid, .Ok ()⟩
       ]) := by
-  obtain ⟨σ₀, ⟨hs₀⟩⟩ := callerSerial_nil host.kernelImage
   have hdecl_eq : (declaration.Declaration.Definition
       ⟨1#u32, alloc.vec.Vec.from List.nil (by simp [Usize.max]), 1#u32⟩ 0#u32 .Abbrev .Safe) = declDef 1#u32 := by
     unfold declDef; congr 2
-  obtain ⟨σ₁, ⟨hs₁⟩⟩ := callerSerial_snoc_entry hs₀ (c := .newInput oneThread) (args := ()) (ret := 0)
-    (out := witnessInp0) (delta := []) rfl rfl
-    ⟨rfl, fun j => if hj : j = 0 then by simp [endState, HostState.empty, setKey, sessionArmWitness, hj]; rfl else by simp [endState, HostState.empty, setKey, hj], rfl, rfl, rfl, rfl, rfl, rfl⟩
-    (quietEval_newInput.toEntryEval)
-  obtain ⟨σ₂, ⟨hs₂⟩⟩ := callerSerial_snoc_entry hs₁ (c := .mkStrName 0 0#u32 "D") (args := ⟨witnessInp0, strD_fits⟩)
-    (ret := 1#u32) (out := witnessInp1) (delta := []) (sessionArgsAt_strName rfl strD_fits) rfl
-    ⟨rfl, frameUpdateInput_setKey _ 0 witnessInp1⟩
-    (quietEval_strName_D.toEntryEval)
-  obtain ⟨σ₃, ⟨hs₃⟩⟩ := callerSerial_snoc_entry hs₂ (c := .level 0 (.Succ 0#u32)) (args := witnessInp1)
-    (ret := 1#u32) (out := witnessInp2) (delta := []) rfl rfl
-    ⟨rfl, frameUpdateInput_setKey _ 0 witnessInp2⟩
+  obtain ⟨ev₁, ev₂, σ₂, ⟨hs₂⟩, hinput, htr⟩ := named_start enabled host
+  obtain ⟨σ₃, ⟨hs₃⟩⟩ := callerSerial_snoc_entry hs₂ (c := .level 0 (.Succ 0#u32)) (args := (witnessInp1 enabled))
+    (ret := 1#u32) (out := (witnessInp2 enabled)) (delta := []) hinput rfl
+    ⟨hinput, frameUpdateInput_setKey _ 0 (witnessInp2 enabled)⟩
+    (by intro pre next eq; cases eq; exact ⟨0, _, rfl, noRaw_empty rfl⟩)
     (quietEval_level_one.toEntryEval)
-  obtain ⟨σ₄, ⟨hs₄⟩⟩ := callerSerial_snoc_entry hs₃ (c := .node 0 (.«Sort» 0#u32)) (args := witnessInp2)
-    (ret := 0#u32) (out := witnessInp3_good) (delta := []) rfl rfl
-    ⟨rfl, frameUpdateInput_setKey _ 0 witnessInp3_good⟩
+  obtain ⟨σ₄, ⟨hs₄⟩⟩ := callerSerial_snoc_entry hs₃ (c := .node 0 (.«Sort» 0#u32)) (args := (witnessInp2 enabled))
+    (ret := 0#u32) (out := (witnessInp3_good enabled)) (delta := []) rfl rfl
+    ⟨rfl, frameUpdateInput_setKey _ 0 (witnessInp3_good enabled)⟩
+    (by intro pre next eq; cases eq; exact ⟨0, _, rfl, noRaw_empty rfl⟩)
     (quietEval_node_prop_good.toEntryEval)
-  obtain ⟨σ₅, ⟨hs₅⟩⟩ := callerSerial_snoc_entry hs₄ (c := .node 0 (.«Sort» 1#u32)) (args := witnessInp3_good)
-    (ret := 1#u32) (out := witnessInp4_good) (delta := []) rfl rfl
-    ⟨rfl, frameUpdateInput_setKey _ 0 witnessInp4_good⟩
+  obtain ⟨σ₅, ⟨hs₅⟩⟩ := callerSerial_snoc_entry hs₄ (c := .node 0 (.«Sort» 1#u32)) (args := (witnessInp3_good enabled))
+    (ret := 1#u32) (out := (witnessInp4_good enabled)) (delta := []) rfl rfl
+    ⟨rfl, frameUpdateInput_setKey _ 0 (witnessInp4_good enabled)⟩
+    (by intro pre next eq; cases eq; exact ⟨0, _, rfl, noRaw_empty rfl⟩)
     (quietEval_node_type_good.toEntryEval)
-  obtain ⟨dep, hdecl⟩ := quietEval_declare_def_good (tls := hs₅.tls₀) hs₅.tls₀Init
+  obtain ⟨dep, hdecl⟩ := quietEval_declare_def_good (enabled := enabled) (tls := hs₅.tls₀) hs₅.tls₀Init
   obtain ⟨σ₆, ⟨hs₆⟩⟩ := callerSerial_snoc_entry hs₅
-    (c := .declare 0 (declDef 1#u32)) (args := witnessInp4_good) (ret := .Ok ())
-    (out := { witnessInp5_good with dependencies := dep, dep_todo := alloc.vec.Vec.new U32 })
+    (c := .declare 0 (declDef 1#u32)) (args := (witnessInp4_good enabled)) (ret := .Ok ())
+    (out := { (witnessInp5_good enabled) with dependencies := dep, dep_todo := alloc.vec.Vec.new U32 })
     (delta := [(1#u32, envDeclDef 1#u32)]) rfl rfl
     ⟨rfl, mapDeltaMatches_declDef 1#u32, canonicalDeltaOrder_declDef _ _ 1#u32,
       frameUpdateInput_setKey _ 0 _⟩
+    (by intro pre next eq; cases eq; exact ⟨0, _, rfl, noRaw_D ⟨rfl, rfl, by change 2 ≤ Usize.max; scalar_tac⟩ rfl⟩)
     (hdecl.toEntryEval)
-  obtain ⟨inp₆, post, -, hexec⟩ := step_flush_good hs₆ host.sizeOfTotal rfl
+  obtain ⟨inp₆, post, -, hexec⟩ := step_flush_good (enabled := enabled) hs₆ host.sizeOfTotal rfl
   refine ⟨oneThread, 0, 1#u32, 1#u32, 0#u32, 1#u32, ?_⟩
   dsimp only
   rw [hdecl_eq]
-  simpa [serialEvent] using runs_of_execPinnedConcurrent hexec
+  have run := runs_of_execPinnedClean hexec
+  simp only [List.map_append, htr] at run
+  exact run
+
+/-- The accepting witness with vlean disabled. -/
+theorem non_vacuous_good {b : BuildIdentity} (host : StdLibAndImagePremises b) :
+    ∃ (threads : NonZeroUsize) (iid : InputId) (nD l1 eProp eType : U32),
+      let sig : Kernel.declaration.Signature :=
+        ⟨nD, alloc.vec.Vec.from List.nil (by simp [Usize.max]), eType⟩
+      let d : Kernel.declaration.Declaration := .Definition sig eProp .Abbrev .Safe
+      Runs b ([
+        ⟨.newInput threads false, iid⟩,
+        ⟨.mkStrName iid 0#u32 "D", nD⟩,
+        ⟨.level iid (.Succ 0#u32), l1⟩,
+        ⟨.node iid (.«Sort» 0#u32), eProp⟩,
+        ⟨.node iid (.«Sort» l1), eType⟩,
+        ⟨.declare iid d, .Ok ()⟩,
+        ⟨.flush iid, .Ok ()⟩
+      ]) :=
+  accepting_run false host
+
+/-- An enabled input accepts the same safe definition and completes its worker flush.
+Only the root and `D` occur in its name table, so it satisfies the raw-absence guard. -/
+theorem non_vacuous_good_on {b : BuildIdentity} (host : StdLibAndImagePremises b) :
+    ∃ (threads : NonZeroUsize) (iid : InputId) (nD l1 eProp eType : U32),
+      let sig : Kernel.declaration.Signature :=
+        ⟨nD, alloc.vec.Vec.from List.nil (by simp [Usize.max]), eType⟩
+      let d : Kernel.declaration.Declaration := .Definition sig eProp .Abbrev .Safe
+      Runs b ([
+        ⟨.newInput threads true, iid⟩,
+        ⟨.mkStrName iid 0#u32 "D", nD⟩,
+        ⟨.level iid (.Succ 0#u32), l1⟩,
+        ⟨.node iid (.«Sort» 0#u32), eProp⟩,
+        ⟨.node iid (.«Sort» l1), eType⟩,
+        ⟨.declare iid d, .Ok ()⟩,
+        ⟨.flush iid, .Ok ()⟩
+      ]) :=
+  accepting_run true host
 
 /-- Right conjunct of `NonVacuous (Runs b)` (5-call rejecting run `D : Prop := Prop`), assembled via
 `callerSerial_nil`, four concrete `callerSerial_snoc_entry` steps, and `step_flush_bad`. -/
@@ -14247,27 +14398,20 @@ theorem non_vacuous_bad {b : BuildIdentity} (host : StdLibAndImagePremises b) :
         ⟨nD, alloc.vec.Vec.from List.nil (by simp [Usize.max]), eProp⟩
       let d : Kernel.declaration.Declaration := .Definition sig eProp .Abbrev .Safe
       Runs b ([
-        ⟨.newInput threads, iid⟩,
+        ⟨.newInput threads false, iid⟩,
         ⟨.mkStrName iid 0#u32 "D", nD⟩,
         ⟨.node iid (.«Sort» 0#u32), eProp⟩,
         ⟨.declare iid d, .Ok ()⟩,
         ⟨.flush iid, .Err err⟩
       ]) := by
-  obtain ⟨σ₀, ⟨hs₀⟩⟩ := callerSerial_nil host.kernelImage
   have hdecl_eq : (declaration.Declaration.Definition
       ⟨1#u32, alloc.vec.Vec.from List.nil (by simp [Usize.max]), 0#u32⟩ 0#u32 .Abbrev .Safe) = declDef 0#u32 := by
     unfold declDef; congr 2
-  obtain ⟨σ₁, ⟨hs₁⟩⟩ := callerSerial_snoc_entry hs₀ (c := .newInput oneThread) (args := ()) (ret := 0)
-    (out := witnessInp0) (delta := []) rfl rfl
-    ⟨rfl, fun j => if hj : j = 0 then by simp [endState, HostState.empty, setKey, sessionArmWitness, hj]; rfl else by simp [endState, HostState.empty, setKey, hj], rfl, rfl, rfl, rfl, rfl, rfl⟩
-    (quietEval_newInput.toEntryEval)
-  obtain ⟨σ₂, ⟨hs₂⟩⟩ := callerSerial_snoc_entry hs₁ (c := .mkStrName 0 0#u32 "D") (args := ⟨witnessInp0, strD_fits⟩)
-    (ret := 1#u32) (out := witnessInp1) (delta := []) (sessionArgsAt_strName rfl strD_fits) rfl
-    ⟨rfl, frameUpdateInput_setKey _ 0 witnessInp1⟩
-    (quietEval_strName_D.toEntryEval)
-  obtain ⟨σ₃, ⟨hs₃⟩⟩ := callerSerial_snoc_entry hs₂ (c := .node 0 (.«Sort» 0#u32)) (args := witnessInp1)
-    (ret := 0#u32) (out := witnessInp2_bad) (delta := []) rfl rfl
-    ⟨rfl, frameUpdateInput_setKey _ 0 witnessInp2_bad⟩
+  obtain ⟨ev₁, ev₂, σ₂, ⟨hs₂⟩, hinput, htr⟩ := named_start false host
+  obtain ⟨σ₃, ⟨hs₃⟩⟩ := callerSerial_snoc_entry hs₂ (c := .node 0 (.«Sort» 0#u32)) (args := (witnessInp1 false))
+    (ret := 0#u32) (out := witnessInp2_bad) (delta := []) hinput rfl
+    ⟨hinput, frameUpdateInput_setKey _ 0 witnessInp2_bad⟩
+    (by intro pre next eq; cases eq; exact ⟨0, _, rfl, noRaw_empty rfl⟩)
     (quietEval_node_prop_bad.toEntryEval)
   obtain ⟨dep, hdecl⟩ := quietEval_declare_def_bad (tls := hs₃.tls₀) hs₃.tls₀Init
   obtain ⟨σ₄, ⟨hs₄⟩⟩ := callerSerial_snoc_entry hs₃
@@ -14276,12 +14420,15 @@ theorem non_vacuous_bad {b : BuildIdentity} (host : StdLibAndImagePremises b) :
     (delta := [(1#u32, envDeclDef 0#u32)]) rfl rfl
     ⟨rfl, mapDeltaMatches_declDef 0#u32, canonicalDeltaOrder_declDef _ _ 0#u32,
       frameUpdateInput_setKey _ 0 _⟩
+    (by intro pre next eq; cases eq; exact ⟨0, _, rfl, noRaw_D ⟨rfl, rfl, by change 2 ≤ Usize.max; scalar_tac⟩ rfl⟩)
     (hdecl.toEntryEval)
   obtain ⟨err, inp₄, post, -, hexec⟩ := step_flush_bad hs₄ host.sizeOfTotal rfl
   refine ⟨oneThread, 0, 1#u32, 0#u32, err, ?_⟩
   dsimp only
   rw [hdecl_eq]
-  simpa [serialEvent] using runs_of_execPinnedConcurrent hexec
+  have run := runs_of_execPinnedClean hexec
+  simp only [List.map_append, htr] at run
+  exact run
 
 /-- Full `NonVacuous (Runs b)` assembly directly from `(host : ExtractionAndHostPremises b)`. -/
 theorem non_vacuous_of_host {b : BuildIdentity} (host : StdLibAndImagePremises b) :

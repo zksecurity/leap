@@ -33,7 +33,7 @@ theorem sessionLeaveState_toSimple {st st' : HostState} {c : Call} {a : SessionA
     simpleLeaveState st.toSimple c (SessionArgs.toSimple c a) ret (SessionWriteback.toSimple c a ret out) =
       some st'.toSimple := by
   cases c with
-  | newInput _ =>
+  | newInput _ _ =>
     simp only [sessionLeaveState] at h
     split at h
     · cases Option.some.inj h; rename_i hEq
@@ -489,7 +489,7 @@ theorem sessionLeaveState_fresh {st st' : HostState} {c : Call} {a : SessionArgs
     (hrcv : ∀ i, receiverOf c = some i → i < st.nextInputId)
     (h : sessionLeaveState st c a ret out = some st') : PubFresh st' := by
   cases c with
-  | newInput _ =>
+  | newInput _ _ =>
     simp only [sessionLeaveState] at h
     split at h
     · cases Option.some.inj h; exact pubFresh_allocInput hf _
@@ -708,7 +708,7 @@ theorem leave_preserves_input {st st' : HostState} {c : Call} {args : SessionArg
     {out : SessionWriteback c args ret} {iid : InputId} (h : sessionLeaveState st c args ret out = some st')
     (hne : receiverAccess c ≠ .exclusive iid) (hlt : iid < st.nextInputId) : st'.inputs iid = st.inputs iid := by
   cases c with
-  | newInput _ =>
+  | newInput _ _ =>
     simp only [sessionLeaveState] at h
     split at h
     · cases h; dsimp only; exact setKey_ne' (Nat.ne_of_lt hlt)
@@ -749,7 +749,7 @@ theorem leave_preserves_token {st st' : HostState} {c : Call} {args : SessionArg
     (hne : ∀ i, c ≠ .rollbackCheckpoint i t) (hlt : t.1 < st.nextTokenEvent) : st'.tokens t = st.tokens t := by
   have hfresh : t ≠ (st.nextTokenEvent, 0) := fun he => by rw [he] at hlt; exact Nat.lt_irrefl _ hlt
   cases c with
-  | newInput _ =>
+  | newInput _ _ =>
     simp only [sessionLeaveState] at h
     split at h
     · cases h; rfl

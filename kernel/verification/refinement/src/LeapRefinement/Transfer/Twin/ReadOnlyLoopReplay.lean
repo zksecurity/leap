@@ -298,7 +298,7 @@ private abbrev FastParamOutput := fast_param_loop_type output
 open Lean Meta Elab Term in
 local elab "fast_param_view " stateTerm:term:max : term => do
   let mut state ← elabTermEnsuringType stateTerm (mkConst ``FastParamState)
-  for _ in [:40] do
+  for _ in [:41] do
     state := mkProj ``Prod 1 state
   return mkProj ``Prod 0 state
 
@@ -321,7 +321,7 @@ local elab "fast_param_dispatch " stateTerm:term:max indexTerm:term:max screenTe
   let screen ← elabTermEnsuringType screenTerm (mkConst ``FastParamScreen)
   let mut args := #[]
   let mut tail := state
-  for _ in [:48] do
+  for _ in [:49] do
     args := args.push (mkProj ``Prod 0 tail)
     tail := mkProj ``Prod 1 tail
   let eqTerm := mkAppN
@@ -394,7 +394,7 @@ theorem parse.Input.params_within_fast_loop0_loop0_loop0_src.agreement
     {nm2 : node_memo.NodeMemo U16} {v5 : alloc.vec.Vec U32}
     {o : Option U64} {v6 : alloc.vec.Vec Usize} {b2 b3 : Bool}
     {o1 : Option parse.Clique} {mv : parse.views.ModuleViews}
-    {f : declaration.identical.Fingerprints} {b4 : Bool} {o2 : Option U32} {root : U32}
+    {f : declaration.identical.Fingerprints} {b4 : Bool} {o2 : Option U32} {enabled : Bool} {root : U32}
     {decl_mask : U128} {mask_id : U16} {flat2 : Bool} {nodes_len : Usize}
     {sv : scope_backend.StorageView} {last_prev last_inter_id : U16} {decl_mask1 : U128}
     {last_leaf_id : U16} {param_ok : alloc.vec.Vec U16} {e1 e2 : U32}
@@ -404,10 +404,10 @@ theorem parse.Input.params_within_fast_loop0_loop0_loop0_src.agreement
     (extra : FlatBaseOK PageRecordKind.ArrayU322.record sv.storage.extra.base)
     (args : FlatBaseOK PageRecordKind.U32.record sv.storage.level_args.base) :
     PureReplyAgreement own ((Twin.Body.Kernel.parse.Input.params_within_fast_loop0_loop0_loop0
-      t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root
+      t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 enabled root
         decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s).eval
       (Twin.Body.Kernel.parse.Input.params_within_fast_loop0_loop0_loop0
-      t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root
+      t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 enabled root
         decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s).entry) := by
   rw [Twin.Body.Kernel.parse.Input.params_within_fast_loop0_loop0_loop0.eq_body]
   refine PrefixAgreement.mutual (fun _ => FastParamBacking) ?_ ⟨levels, packed, extra, args⟩
@@ -460,7 +460,7 @@ theorem parse.Input.params_within_fast_loop0_loop0_loop0_src
     {nm2 : node_memo.NodeMemo U16} {v5 : alloc.vec.Vec U32}
     {o : Option U64} {v6 : alloc.vec.Vec Usize} {b2 b3 : Bool}
     {o1 : Option parse.Clique} {mv : parse.views.ModuleViews}
-    {f : declaration.identical.Fingerprints} {b4 : Bool} {o2 : Option U32} {root : U32}
+    {f : declaration.identical.Fingerprints} {b4 : Bool} {o2 : Option U32} {enabled : Bool} {root : U32}
     {decl_mask : U128} {mask_id : U16} {flat2 : Bool} {nodes_len : Usize}
     {sv : scope_backend.StorageView} {last_prev last_inter_id : U16} {decl_mask1 : U128}
     {last_leaf_id : U16} {param_ok : alloc.vec.Vec U16} {e1 e2 : U32}
@@ -472,15 +472,15 @@ theorem parse.Input.params_within_fast_loop0_loop0_loop0_src
     (args : FlatBaseOK PageRecordKind.U32.record sv.storage.level_args.base)
     (legal : AllReplies (LegalReply pureClosures own) q)
     (run : (Twin.Body.Kernel.parse.Input.params_within_fast_loop0_loop0_loop0
-      t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root
+      t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 enabled root
         decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s).eval
       (Twin.Body.Kernel.parse.Input.params_within_fast_loop0_loop0_loop0
-      t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root
+      t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 enabled root
         decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s).entry q = ok (r, rest)) :
-    Kernel.parse.Input.params_within_fast_loop0_loop0_loop0 t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root
+    Kernel.parse.Input.params_within_fast_loop0_loop0_loop0 t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 enabled root
         decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s = ok r :=
   PrefixAgreement.source_eq (Twin.Body.Kernel.parse.Input.params_within_fast_loop0_loop0_loop0.recovers
-    t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root
+    t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 enabled root
         decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s)
     (parse.Input.params_within_fast_loop0_loop0_loop0_src.agreement levels packed extra args) run legal
 

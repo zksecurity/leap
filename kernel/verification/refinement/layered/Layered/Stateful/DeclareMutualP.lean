@@ -264,7 +264,7 @@ private theorem mutual_insert_loop_src {s : parse.Input} {iter : InsertIter} {ou
   | some entry =>
     dsimp only [Aeneas.Std.uncurry, Function.uncurry] at run ⊢
     obtain ⟨⟨verdict, after⟩, _, insert, run⟩ := bind_body_ok run
-    have source := parse.Input.insert_decl_src reads.names reads.nameMap reads.declMap
+    have source := parse.Input.insert_decl_src reads.names reads.keys.base reads.nameMap reads.declMap
       reads.closures legal insert
     refine (Leap.Host.Accessors.bind_ok_of source).trans ?_
     cases verdict with
@@ -476,8 +476,7 @@ private theorem mutual_scan_src {s : parse.Input}
               rw [derefRun, bind_ok]
               obtain ⟨⟨answer, terms⟩, validatedRest, validation, run⟩ := bind_body_ok run
               have plain : (row.unsafe_ = true ∨ row.partial = true) ∨
-                  (∃ v hints, row.kind = .Definition v hints) ∨ row.kind = .Opaque :=
-                .inr (.inl defn)
+                  (∃ v hints, row.kind = .Definition v hints) := .inr defn
               have valid := builtins.validate_plain_src plain finalReads.names legal validation
               have termsEq := builtins.validate_plain_terms plain valid
               dsimp only at termsEq

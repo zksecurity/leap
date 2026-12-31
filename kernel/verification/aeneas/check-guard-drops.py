@@ -107,8 +107,8 @@ def operand_type(operand):
     return None
 
 
-def main(elaborated):
-    translated = json.load(open(elaborated))["translated"]
+def type_resolver(translated):
+    """Index Charon's shared types separately from other shared terms."""
     shared = {}
 
     def collect(node):
@@ -132,15 +132,11 @@ def main(elaborated):
             raise SystemExit(f"a type position holds a term that is no type: {json.dumps(ty)[:200]}")
         return ty
 
-    type_decls, fun_decls = translated["type_decls"], translated["fun_decls"]
-    guards = {i for i, decl in enumerate(type_decls) if decl and path(decl["item_meta"]) == GUARD}
-    if len(guards) != 1:
-        raise SystemExit(f"expected one {GUARD} declaration, found {len(guards)}")
-    names = {i: path(decl["item_meta"]) for i, decl in enumerate(fun_decls) if decl}
-    [result] = [i for i, decl in enumerate(type_decls) if decl and path(decl["item_meta"]) == RESULT]
-    [poison] = [i for i, decl in enumerate(type_decls) if decl and path(decl["item_meta"]) == POISON]
-    into_inner = {i for i, name in names.items() if name == INTO_INNER}
+    return resolve
 
+
+def ownership(type_decls, resolve, roots):
+    """Return the ownership predicate and its fixed point over declared types."""
     def fields(i):
         kind = type_decls[i].get("kind")
         if not isinstance(kind, dict):
@@ -159,7 +155,7 @@ def main(elaborated):
         return args[0] if isinstance(args, list) else args
 
     def owns(ty):
-        """Whether a value of `ty` owns a guard, by the declarations known to own one so far."""
+        """Whether a value of `ty` owns a root, by the declarations known to own one so far."""
         ty = resolve(ty)
         if type_head(ty) == "Adt":
             adt = ty["Adt"]
@@ -168,8 +164,8 @@ def main(elaborated):
             return owns(element(ty))
         return False
 
-    # The declarations whose fields own a guard: the least fixed point, from the guard type itself.
-    owning = set(guards)
+    # The declarations whose fields own a root: the least fixed point, from the root types.
+    owning = set(roots)
     changed = True
     while changed:
         changed = False
@@ -177,6 +173,23 @@ def main(elaborated):
             if decl and i not in owning and any(owns(f["ty"]) for f in fields(i)):
                 owning.add(i)
                 changed = True
+
+    return owns, owning
+
+
+def main(elaborated):
+    translated = json.load(open(elaborated))["translated"]
+    resolve = type_resolver(translated)
+    type_decls, fun_decls = translated["type_decls"], translated["fun_decls"]
+    guards = {i for i, decl in enumerate(type_decls) if decl and path(decl["item_meta"]) == GUARD}
+    if len(guards) != 1:
+        raise SystemExit(f"expected one {GUARD} declaration, found {len(guards)}")
+    names = {i: path(decl["item_meta"]) for i, decl in enumerate(fun_decls) if decl}
+    [result] = [i for i, decl in enumerate(type_decls) if decl and path(decl["item_meta"]) == RESULT]
+    [poison] = [i for i, decl in enumerate(type_decls) if decl and path(decl["item_meta"]) == POISON]
+    into_inner = {i for i, name in names.items() if name == INTO_INNER}
+
+    owns, owning = ownership(type_decls, resolve, guards)
 
     def adt(ty, decl):
         """The type arguments of `ty` when it is the declaration `decl`, or None."""

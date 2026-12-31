@@ -14,7 +14,7 @@ theorem main : Statement := by
   vlean_verify "../proofs/main.vclaim"
 ```
 
-The path starts at the folder of the source file. `leap build` checks the claim against the statement and every definition it rests on. The theorem then relies on the axiom `VLean.sound`, and Lean's own kernel does not accept it: such a project builds with leap only. leap brings the module `VLean` along, so the lakefile needs nothing.
+The path starts at the folder of the source file. `leap build` checks the claim against the statement and every definition it rests on. The theorem then relies on the axiom `VLean.sound`, and Lean's own kernel does not accept it: such a project builds with leap only. leap brings the module `VLean` along, so the lakefile needs nothing. The soundness proof of leap's kernel does not cover a build with a claim in it, nor the ordinary theorems of such a build: tell a user who relies on that proof.
 
 ## Making theorems succinct
 

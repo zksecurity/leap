@@ -23,7 +23,7 @@ open Leap.Host.PagesRel Leap.Host.PageCacheReplies
 
 /-- Per-call argument validity for `sessionABI`: every input operand carries `InputOK P`. -/
 def sessionArgsOK (P : PagesPred) : (c : Call) → SessionArgs c → Prop
-  | .newInput _, _ => True
+  | .newInput _ enabled, _ => P.mode enabled
   | .mkStrName .., args => InputOK P args.val
   | .whnfUnder .., args => InputOK P args.val
   | .inferUnder .., args => InputOK P args.val
@@ -46,13 +46,13 @@ theorem sessionArgsOK_mono {P Q : PagesPred} (h : PagesPred.Le P Q)
     {c : Call} {args : SessionArgs c} (ha : sessionArgsOK P c args) :
     sessionArgsOK Q c args := by
   cases c with
-  | newInput _ => trivial
+  | newInput _ enabled => exact h.2 enabled ha
   | _ => exact InputOK.mono h ha
 
 /-- Per-call return validity for `sessionABI`: every returned `parse.Input` carries `InputOK P`. -/
 def sessionRetOK (P : PagesPred) :
     (c : Call) → (args : SessionArgs c) → (sessionEntryCode c args).Output → Prop
-  | .newInput _, _, inp => InputOK P inp
+  | .newInput .., _, inp => InputOK P inp
   | .inspect _ _, _, _ => True
   | .checkpoint _, _, p => InputOK P p.2
   | .mkStrName .., _, p => InputOK P p.2
@@ -86,8 +86,8 @@ theorem sessionEntry_relOK (P : PagesPred) (c : Call) (args : SessionArgs c)
     (ha : sessionArgsOK P c args) :
     Body.RelOK (A_coarse P) (R_coarse P) (sessionRetOK P c args) (coarseEntry c args).body := by
   cases c with
-  | newInput threads =>
-    exact Leap.Host.PagesRel.Body.Kernel.parse.Input.new P threads
+  | newInput threads vleanEnabled =>
+    exact Leap.Host.PagesRel.Body.Kernel.parse.Input.new P threads vleanEnabled ha
   | mkStrName _ pfx s =>
     exact Body.RelOK.weaken (fun _ _ h => h) (fun _ h => h)
       (Leap.Host.PagesRel.Body.Kernel.parse.Input.str_name P args.val ha pfx (stringToStr s args.property))

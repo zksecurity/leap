@@ -72,16 +72,21 @@ theorem AllP.tail {α : Type} {P : α → Prop} {a : α} {l : List α} (h : AllP
 
 /-! ### Bridges to prefixes and evaluations -/
 
-private theorem BodyPrefix.reaches_and_within {α : Type} {P : Generated.Site → Prop}
-    {b : Body Generated.signature α} (hb : b.ReadsWithin P) {i j : CursorState b.Frame} {evs : List BindEvent}
+/-- A bound on the actual argument of each request, including requests without replies. -/
+def Body.RequestsWithin {σ : Signature} {α : Type}
+    (P : (k : σ.Site) → σ.Arg k → Prop) (b : Body σ α) : Prop :=
+  ∀ f k a res, Body.Reaches b f → b.next f = .read k a res → P k a
+
+private theorem BodyPrefix.reaches_and_within {α : Type} {P : (k : Generated.Site) → Generated.Arg k → Prop}
+    {b : Body Generated.signature α} (hb : b.RequestsWithin P) {i j : CursorState b.Frame} {evs : List BindEvent}
     (hp : BodyPrefix b i evs j) (hi : b.Reaches i.frame) :
-    b.Reaches j.frame ∧ (∀ t k a, .enter t k a ∈ evs → P k) ∧ (∀ r, .leave r ∈ evs → P r.site) := by
+    b.Reaches j.frame ∧ (∀ t k a, .enter t k a ∈ evs → P k a) ∧ (∀ r, .leave r ∈ evs → P r.site r.arg) := by
   induction hp with
   | stop => exact ⟨hi, fun _ _ _ h => (by cases h), fun _ h => (by cases h)⟩
   | reduce atBind _ ih =>
     exact ih (Body.Reaches.reduce hi atBind)
   | @enter f k a res t xs final atBind _ ih =>
-    have hk : P k := hb f k a res hi atBind
+    have hk : P k a := hb f k a res hi atBind
     obtain ⟨hj, hent, hlv⟩ := ih hi
     refine ⟨hj, ?_, ?_⟩
     · intro t' k' a' hm
@@ -93,7 +98,7 @@ private theorem BodyPrefix.reaches_and_within {α : Type} {P : Generated.Site �
       · cases h
       · exact hlv r h
   | @leave f k a res t v xs final atBind _ ih =>
-    have hk : P k := hb f k a res hi atBind
+    have hk : P k a := hb f k a res hi atBind
     obtain ⟨hj, hent, hlv⟩ := ih (Body.Reaches.read v hi atBind)
     refine ⟨hj, ?_, ?_⟩
     · intro t' k' a' hm
@@ -105,13 +110,20 @@ private theorem BodyPrefix.reaches_and_within {α : Type} {P : Generated.Site �
       · cases h; exact hk
       · exact hlv r h
 
+theorem Body.RequestsWithin.enters {α : Type} {P : (k : Generated.Site) → Generated.Arg k → Prop}
+    {b : Body Generated.signature α} (h : b.RequestsWithin P)
+    {evs : List BindEvent} {final : CursorState b.Frame}
+    (hp : BodyPrefix b (.running b.entry) evs final) :
+    ∀ t k a, .enter t k a ∈ evs → P k a :=
+  (BodyPrefix.reaches_and_within h hp .entry).2.1
+
 /-- Every event in a finite prefix from `b.entry` (including unfinished calls) has its site accepted by `P`. -/
 theorem Body.ReadsWithin.prefix {α : Type} {P : Generated.Site → Prop}
     {b : Body Generated.signature α} (h : b.ReadsWithin P)
     {evs : List BindEvent} {final : CursorState b.Frame}
     (hp : BodyPrefix b (.running b.entry) evs final) :
     (∀ t k a, .enter t k a ∈ evs → P k) ∧ (∀ r, .leave r ∈ evs → P r.site) :=
-  (BodyPrefix.reaches_and_within h hp .entry).2
+  (BodyPrefix.reaches_and_within (P := fun k _ => P k) h hp .entry).2
 
 private theorem Body.eval_consumed_from {σ : Signature} {α : Type} {P : σ.Site → Prop}
     {b : Body σ α} (hb : b.ReadsWithin P) :
@@ -208,7 +220,7 @@ private theorem Body.Reaches.bind_inv {b₁ : Body σ α} {b₂ : α → Body σ
     (h : (b₁.bind b₂).Reaches f) :
     match f with
     | .inl f₁ => b₁.Reaches f₁
-    | .inr ⟨v, f₂⟩ => (b₂ v).Reaches f₂ := by
+    | .inr ⟨v, f₂⟩ => (∃ g, b₁.next g = .done v) ∧ (b₂ v).Reaches f₂ := by
   induction h with
   | entry => exact .entry
   | @reduce f g _ hnx ih =>
@@ -217,13 +229,13 @@ private theorem Body.Reaches.bind_inv {b₁ : Body σ α} {b₂ : α → Body σ
       change (b₁.next f₁).translate .inl (fun v => .reduce (.inr ⟨v, (b₂ v).entry⟩)) = .reduce g at hnx
       cases h₁ : b₁.next f₁ with
       | reduce f₁' => rw [h₁] at hnx; cases hnx; exact Body.Reaches.reduce ih h₁
-      | done v => rw [h₁] at hnx; cases hnx; exact .entry
+      | done v => rw [h₁] at hnx; cases hnx; exact ⟨⟨f₁, h₁⟩, .entry⟩
       | _ => rw [h₁] at hnx; cases hnx
     | inr p =>
       obtain ⟨v, f₂⟩ := p
       change ((b₂ v).next f₂).translate (fun s => .inr ⟨v, s⟩) .done = .reduce g at hnx
       cases h₂ : (b₂ v).next f₂ with
-      | reduce f₂' => rw [h₂] at hnx; cases hnx; exact Body.Reaches.reduce ih h₂
+      | reduce f₂' => rw [h₂] at hnx; cases hnx; exact ⟨ih.1, Body.Reaches.reduce ih.2 h₂⟩
       | _ => rw [h₂] at hnx; cases hnx
   | @read f k a res w _ hnx ih =>
     cases f with
@@ -236,11 +248,11 @@ private theorem Body.Reaches.bind_inv {b₁ : Body σ α} {b₂ : α → Body σ
       obtain ⟨v, f₂⟩ := p
       change ((b₂ v).next f₂).translate (fun s => .inr ⟨v, s⟩) .done = .read k a res at hnx
       cases h₂ : (b₂ v).next f₂ with
-      | read k' a' res' => rw [h₂] at hnx; cases hnx; exact Body.Reaches.read w ih h₂
+      | read k' a' res' => rw [h₂] at hnx; cases hnx; exact ⟨ih.1, Body.Reaches.read w ih.2 h₂⟩
       | _ => rw [h₂] at hnx; cases hnx
 
-theorem Body.ReadsWithin.bind {P : σ.Site → Prop} {b₁ : Body σ α} {b₂ : α → Body σ β}
-    (h₁ : b₁.ReadsWithin P) (h₂ : ∀ v, (b₂ v).ReadsWithin P) : (b₁.bind b₂).ReadsWithin P := by
+theorem Body.RequestsWithin.bind_done {P : (k : σ.Site) → σ.Arg k → Prop} {b₁ : Body σ α} {b₂ : α → Body σ β}
+    (h₁ : b₁.RequestsWithin P) (h₂ : ∀ v, (∃ g, b₁.next g = .done v) → (b₂ v).RequestsWithin P) : (b₁.bind b₂).RequestsWithin P := by
   intro f k a res hreach hnx
   have hinv := Body.Reaches.bind_inv hreach
   cases f with
@@ -253,8 +265,25 @@ theorem Body.ReadsWithin.bind {P : σ.Site → Prop} {b₁ : Body σ α} {b₂ :
     obtain ⟨v, f₂⟩ := p
     change ((b₂ v).next f₂).translate (fun s => .inr ⟨v, s⟩) .done = .read k a res at hnx
     cases hn₂ : (b₂ v).next f₂ with
-    | read k' a' res' => rw [hn₂] at hnx; cases hnx; exact h₂ v f₂ k a res' hinv hn₂
+    | read k' a' res' => rw [hn₂] at hnx; cases hnx; exact h₂ v hinv.1 f₂ k a res' hinv.2 hn₂
     | _ => rw [hn₂] at hnx; cases hnx
+
+theorem Body.ReadsWithin.bind_done {P : σ.Site → Prop} {b₁ : Body σ α} {b₂ : α → Body σ β}
+    (h₁ : b₁.ReadsWithin P) (h₂ : ∀ v, (∃ g, b₁.next g = .done v) → (b₂ v).ReadsWithin P) : (b₁.bind b₂).ReadsWithin P :=
+  Body.RequestsWithin.bind_done (P := fun k _ => P k) h₁ h₂
+
+theorem Body.ReadsWithin.bind {P : σ.Site → Prop} {b₁ : Body σ α} {b₂ : α → Body σ β}
+    (h₁ : b₁.ReadsWithin P) (h₂ : ∀ v, (b₂ v).ReadsWithin P) : (b₁.bind b₂).ReadsWithin P :=
+  h₁.bind_done fun v _ => h₂ v
+
+/-- Only the actual value of a lifted success can select a continuation, including on an unfinished prefix. -/
+theorem Body.ReadsWithin.bind_lift_ok {P : σ.Site → Prop} {v : α} {b : α → Body σ β}
+    (h : (b v).ReadsWithin P) : ((Body.lift (ok v)).bind b).ReadsWithin P := by
+  refine Body.ReadsWithin.bind_done (Body.ReadsWithin.lift (ok v)) ?_
+  rintro w ⟨g, hw⟩
+  simp only [Body.lift, Result.match.ok, Next.done.injEq] at hw
+  subst w
+  exact h
 
 theorem Body.ReadsWithin.dite {P : σ.Site → Prop} {c : Prop} [Decidable c]
     {t : c → Body σ α} {e : ¬c → Body σ α}
@@ -264,7 +293,7 @@ theorem Body.ReadsWithin.dite {P : σ.Site → Prop} {c : Prop} [Decidable c]
   · simp only [h, ↓reduceDIte]; exact ht h
   · simp only [h, ↓reduceDIte]; exact he h
 
-private theorem Body.Reaches.expand_inv {b : Body σ α}
+theorem Body.Reaches.expand_inv {b : Body σ α}
     {op : (k : σ.Site) → σ.Arg k → Body τ (σ.Reply k)} {f : (b.expand op).Frame}
     (h : (b.expand op).Reaches f) :
     match f with

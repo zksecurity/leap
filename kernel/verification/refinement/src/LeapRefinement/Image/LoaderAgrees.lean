@@ -3105,12 +3105,22 @@ theorem refresh_context_env {self r : Kernel.parse.Input}
   obtain ⟨_, _, rfl⟩ := refresh_context_shape h
   rfl
 
-/-- A returned `from_image` input's declaration map: the dense map over the `DECLS` base that
+/-- The selected mode is fixed at creation, independently of the fresh tables. -/
+theorem input_new_mode {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
+    {enabled : Bool} {input : Kernel.parse.Input}
+    (h : Kernel.parse.Input.new threads enabled = ok input) : input.vlean_enabled = enabled := by
+  unfold Kernel.parse.Input.new at h
+  iterate 19 obtain ⟨_, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+  cases Result.ok_injective h
+  rfl
+
+/-- A returned `from_image` input keeps the supplied mode and uses the dense map over the `DECLS` base that
 `base` builds and the `DECL_INDEX` index. -/
 theorem from_image_decls {img : alloc.sync.Arc Kernel.flat.Image}
     {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
     {input : Kernel.parse.Input}
-    (h : Kernel.snapshot.thaw.from_image img threads = ok (.Ok input)) :
+    {enabled : Bool} (h : Kernel.snapshot.thaw.from_image img threads enabled = ok (.Ok input)) :
+    input.vlean_enabled = enabled ∧
     ∃ n b di, Kernel.flat.Image.records img Kernel.flat.DECLS = ok n ∧
       Kernel.snapshot.thaw.base Kernel.PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord img n = ok b ∧
       Kernel.storage.packed.DenseIndex.new img Kernel.flat.DECL_INDEX = ok di ∧
@@ -3163,10 +3173,13 @@ theorem from_image_decls {img : alloc.sync.Arc Kernel.flat.Image}
   rw [hi30] at e_i31
   rw [ha13] at e_b12
   rw [hi32] at e_di
-  refine ⟨i31, b12, di, e_i31, e_b12, e_di, ?_⟩
   have hin := Result.ok_injective h
   simp only [core.result.Result.Ok.injEq] at hin
   subst hin
+  refine ⟨?_, i31, b12, di, e_i31, e_b12, e_di, ?_⟩
+  · obtain ⟨_, _, eq⟩ := refresh_context_shape e_input1
+    rw [eq]
+    exact input_new_mode (input := input0) e_input0
   rw [refresh_context_env e_input1]
   unfold Kernel.env.Environment.from_loaded at e_e
   obtain ⟨_, -, e_e⟩ := Leap.Refinement.Fixpoint.bind_eq_ok e_e
@@ -3183,7 +3196,7 @@ over the `DECLS` records with the `(u32, Arc<Decl>)` page record, behind the `Ba
 theorem from_image_decl_pages {img : alloc.sync.Arc Kernel.flat.Image}
     {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
     {input : Kernel.parse.Input}
-    (h : Kernel.snapshot.thaw.from_image img threads = ok (.Ok input)) :
+    {enabled : Bool} (h : Kernel.snapshot.thaw.from_image img threads enabled = ok (.Ok input)) :
     ∃ n pages b di, Kernel.flat.Image.records img Kernel.flat.DECLS = ok n ∧
       Kernel.storage.page_cache.Pages.new Kernel.PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord
         img n = ok pages ∧
@@ -3191,7 +3204,7 @@ theorem from_image_decl_pages {img : alloc.sync.Arc Kernel.flat.Image}
       Kernel.storage.packed.DenseIndex.new img Kernel.flat.DECL_INDEX = ok di ∧
       Kernel.storage.Map.from_mapped_dense Kernel.U32.Insts.CoreHashHash core.cmp.EqU32
         Kernel.U32.Insts.Leap_kernelStorageStableHash b di = ok input.env.decls := by
-  obtain ⟨n, b, di, hn, hb, hdi, hm⟩ := from_image_decls h
+  obtain ⟨_, n, b, di, hn, hb, hdi, hm⟩ := from_image_decls h
   unfold Kernel.snapshot.thaw.base at hb
   obtain ⟨pages, hp, hb⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hb
   exact ⟨n, pages, b, di, hn, hp, hb, hdi, hm⟩

@@ -33,6 +33,7 @@ open Leap.Statement Leap.EndStatement Layered.Check Layered.Sim Leap.Refinement.
 
 /-- Pure sites whose `ReplyOK` rule leaves `ReplyState` unchanged (`σ' = σ`). -/
 def statelessPureSite : PureSite → Bool
+  | .verifierAcquire | .verifierExchange | .verifierFinish
   | .vecCapacity _ | .mapCapacity _ | .storeSize | .claimRange | .claimQueueNew
   | .bufNew | .stagingLockNew | .stagingLock | .stagingUnlock | .mappedAligned
   | .arcGetMut _ | .arcStrongCount _ | .arcPtrEqImage
