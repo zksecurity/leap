@@ -20370,7 +20370,7 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     for &(n, f) in ps {
         rt.over_typed(n, f);
     }
-    rt.over_sig(register_persistent_extension::<C>());
+    rt.over_sig_pure(register_persistent_extension::<C>());
     rt.over_sig(realize::isolated::<C>());
     rt.over_sig(original_kind::<C>());
     rt.over_sig(add_decl::<C>());

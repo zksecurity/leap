@@ -199,8 +199,8 @@ pub(super) fn register<C: Core>(rt: &mut Rt<MetaHost<C>>) {
     rt.over_sig(find::global_attribute_in::<C>());
     rt.over_sig(find::find::<C>());
     rt.over_sig(file_map::<C>());
-    rt.over_sig(trim_ascii::<C>());
-    rt.over_sig(format_pretty::<C>());
+    rt.over_sig_pure(trim_ascii::<C>());
+    rt.over_sig_pure(format_pretty::<C>());
     pretty::register(rt);
 }
 
