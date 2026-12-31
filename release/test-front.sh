@@ -65,8 +65,11 @@ root=$(cd "$(dirname "$0")/.." && pwd -P)
 echo "$name ${root##*/} $*"
 STUB
   chmod 755 "$root/bin/leap"
-  cp "$root/bin/leap" "$root/bin/lean"
-  cp "$root/bin/leap" "$root/bin/lake"
+  cp "$here/commands.txt" "$root/commands.txt"
+  while IFS= read -r command; do
+    case $command in ''|'#'*|leap) continue ;; esac
+    cp "$root/bin/leap" "$root/bin/$command"
+  done < "$here/commands.txt"
   cp "$launch" "$root/bin/leap-launch"
   printf 'debug info for %s\n' "$name" > "$dir/$name.debug"
   if [ "$tag" = 4.35-0.7 ]; then
@@ -111,8 +114,11 @@ root=$(cd "$(dirname "$0")/.." && pwd -P)
 echo "$name ${root##*/} $*"
 STUB
   chmod 755 "$root/bin/leap"
-  cp "$root/bin/leap" "$root/bin/lean"
-  cp "$root/bin/leap" "$root/bin/lake"
+  cp "$here/commands.txt" "$root/commands.txt"
+  while IFS= read -r command; do
+    case $command in ''|'#'*|leap) continue ;; esac
+    cp "$root/bin/leap" "$root/bin/$command"
+  done < "$here/commands.txt"
   cp "$launch" "$root/bin/leap-launch"
   COPYFILE_DISABLE=1 tar -C "$tmp/build" -czf "$dir/$name.tar.gz" "$name"
   (cd "$dir" && sha256_sum "$name.tar.gz" > SHA256SUMS)
@@ -147,14 +153,18 @@ else
 fi
 [ ! -e "$HOME/.leap/releases" ] && [ -x "$HOME/.leap/toolchains/4.35.0/v0.1.5/bin/leap" ] || fail "releases/ did not move"
 expect "$(readlink "$HOME/.leap/current")" toolchains/4.35.0/4.35-0.6 "current after the update"
-for command in leap lean lake; do
+while IFS= read -r command; do
+  case $command in ''|'#'*) continue ;; esac
   expect "$(readlink "$HOME/.leap/front/bin/$command")" ../../bin/leap "front/bin/$command"
-done
+  expect "$(cd "$tmp/p35" && "$HOME/.leap/front/bin/$command" --probe)" "$command 4.35-0.6 --probe" "$command in a Lean 4.35.0 project"
+done < "$here/commands.txt"
 
 # Each project runs its Lean version's newest release, under the name the front is run as.
 expect "$(cd "$tmp/p35" && "$leap" build X)" "leap 4.35-0.6 build X" "leap in a Lean 4.35.0 project"
 expect "$(cd "$tmp/p35/sub" && "$HOME/.leap/front/bin/lake" serve)" "lake 4.35-0.6 serve" "lake below a Lean 4.35.0 project"
 expect "$(cd "$tmp/p35" && "$HOME/.leap/front/bin/lean" --version)" "lean 4.35-0.6 --version" "lean in a Lean 4.35.0 project"
+expect "$(cd "$tmp/p35" && "$HOME/.leap/front/bin/leanchecker" --fresh Foo)" "leanchecker 4.35-0.6 --fresh Foo" "leanchecker in a Lean 4.35.0 project"
+expect "$(cd "$tmp/p35" && "$HOME/.leap/front/bin/leanchecker" -d ignored Foo)" "leanchecker 4.35-0.6 -d ignored Foo" "leanchecker ignores -d"
 expect "$(cd "$tmp" && "$leap" -d p35 build)" "leap 4.35-0.6 -d p35 build" "leap -d"
 expect "$(cd "$tmp" && "$leap" -q --dir=p35/sub build)" "leap 4.35-0.6 -q --dir=p35/sub build" "leap --dir="
 expect "$(cd "$tmp" && "$leap" --version)" "leap 4.35-0.6 --version" "leap outside a project"
