@@ -139,10 +139,10 @@ lean_rt::prim! {
 }
 
 pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.over_sig(find::<C>());
-    rt.over_sig(find_red_arg::<C>());
-    rt.over_sig(upsert::<C>());
-    rt.over_sig(upsert_red_arg::<C>());
+    rt.over_sig_pure(find::<C>());
+    rt.over_sig_pure(find_red_arg::<C>());
+    rt.over_sig_pure(upsert::<C>());
+    rt.over_sig_pure(upsert_red_arg::<C>());
 }
 
 #[cfg(test)]

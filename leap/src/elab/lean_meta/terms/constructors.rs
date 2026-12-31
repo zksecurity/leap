@@ -371,18 +371,18 @@ lean_rt::prim! {
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.over_sig(name_str::<C>());
-    rt.over_sig(name_num::<C>());
-    rt.over_sig(name_append::<C>());
-    rt.over_sig(name_append_hygienic::<C>());
-    rt.over_sig(name_str1::<C>());
-    rt.over_sig(name_str2::<C>());
-    rt.over_sig(name_str3::<C>());
-    rt.over_sig(name_str4::<C>());
-    rt.over_sig(name_str5::<C>());
-    rt.over_sig(name_str6::<C>());
-    rt.over_sig(name_str7::<C>());
-    rt.over_sig(name_str8::<C>());
+    rt.over_sig_pure(name_str::<C>());
+    rt.over_sig_pure(name_num::<C>());
+    rt.over_sig_pure(name_append::<C>());
+    rt.over_sig_pure(name_append_hygienic::<C>());
+    rt.over_sig_pure(name_str1::<C>());
+    rt.over_sig_pure(name_str2::<C>());
+    rt.over_sig_pure(name_str3::<C>());
+    rt.over_sig_pure(name_str4::<C>());
+    rt.over_sig_pure(name_str5::<C>());
+    rt.over_sig_pure(name_str6::<C>());
+    rt.over_sig_pure(name_str7::<C>());
+    rt.over_sig_pure(name_str8::<C>());
     rt.over_sig(sort::<C>());
     rt.over_sig(fvar::<C>());
     rt.over_sig(mvar::<C>());

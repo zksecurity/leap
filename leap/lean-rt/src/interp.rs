@@ -13,6 +13,11 @@ use crate::views::NameView;
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 
+#[path = "kept_inits.rs"]
+mod kept_inits;
+pub(crate) use kept_inits::AbsorbMode;
+pub use kept_inits::{KeptInitImage, KeptInitResult, KeptInstallError};
+
 /// What Lean's messages for an `extern` declaration without native code begin with, a function ([`Trap::missing_extern`]) and
 /// a constant ([`Trap::missing_constant`]).
 pub const MISSING_EXTERN: &str = "Could not find native implementation of external declaration '";
@@ -1419,13 +1424,22 @@ pub trait Host: Sized {
 
 /// Primitives by the text of their name, as `name_string` prints it, found from a name object without building the
 /// text: keyed by a hash of its bytes. Collision checks walk components from the end.
-struct ByText<H: Host>(FxHashMap<u64, Vec<(Box<str>, Prim<H>, Own)>>);
+struct ByText<H: Host>(FxHashMap<u64, Vec<(Box<str>, Prim<H>, Own, crate::externs::InitEffect)>>);
 
 impl<H: Host> ByText<H> {
-    fn insert(&mut self, s: &str, f: Prim<H>, own: Own) {
+    fn insert(&mut self, s: &str, f: Prim<H>, own: Own, effect: crate::externs::InitEffect) {
         let v = self.0.entry(hash_bytes(s.bytes())).or_default();
         v.retain(|e| &*e.0 != s);
-        v.push((s.into(), f, own));
+        v.push((s.into(), f, own, effect));
+    }
+
+    fn set_effect(&mut self, s: &str, effect: crate::externs::InitEffect) -> bool {
+        let Some(v) = self.0.get_mut(&hash_bytes(s.bytes())) else { return false };
+        if let Some(entry) = v.iter_mut().find(|e| &*e.0 == s) {
+            entry.3 = effect;
+            return true;
+        }
+        false
     }
 
     /// The registered names.
@@ -1434,7 +1448,7 @@ impl<H: Host> ByText<H> {
     }
 
     /// The primitive named `n`, whose `text_hash` is `h`.
-    fn get(&self, h: u64, n: Ref<'_, crate::views::Name>) -> Option<(Prim<H>, Own)> {
+    fn get_with_effect(&self, h: u64, n: Ref<'_, crate::views::Name>) -> Option<(Prim<H>, Own, crate::externs::InitEffect)> {
         let v = self.0.get(&h)?;
         v.iter()
             .find(|e| {
@@ -1443,7 +1457,12 @@ impl<H: Host> ByText<H> {
                 rev_text(n, |b| eq &= s.next() == Some(b));
                 eq && s.next().is_none()
             })
-            .map(|e| (e.1, e.2))
+            .map(|e| (e.1, e.2, e.3))
+    }
+
+    /// The primitive named `n`, whose `text_hash` is `h`.
+    fn get(&self, h: u64, n: Ref<'_, crate::views::Name>) -> Option<(Prim<H>, Own)> {
+        self.get_with_effect(h, n).map(|(p, o, _)| (p, o))
     }
 }
 
@@ -1492,7 +1511,16 @@ impl<H: Host> Registry<'_, H> {
 
     /// The override of function `name`: its own, or that of the function it specializes.
     fn override_of(&self, name: Ref<'_, crate::views::Name>, h: u64, prefixes: &[(Ref<'_, crate::views::Name>, u64)]) -> Option<(Prim<H>, Own)> {
-        if let Some(o) = self.overrides.get(h, name).or_else(|| self.specialized.get(h, name)) {
+        self.override_with_effect(name, h, prefixes).map(|(p, o, _)| (p, o))
+    }
+
+    fn override_with_effect(
+        &self,
+        name: Ref<'_, crate::views::Name>,
+        h: u64,
+        prefixes: &[(Ref<'_, crate::views::Name>, u64)],
+    ) -> Option<(Prim<H>, Own, crate::externs::InitEffect)> {
+        if let Some(o) = self.overrides.get_with_effect(h, name).or_else(|| self.specialized.get_with_effect(h, name)) {
             return Some(o);
         }
         // A specialization can name several enclosing specializations. Prefer the narrowest
@@ -1501,10 +1529,22 @@ impl<H: Host> Registry<'_, H> {
             if let Some((component, _)) = str_part(n) && (component == b"_at_" || component.starts_with(b"spec_")) {
                 let (parent, hash) = prefixes.get(i + 1).copied()
                     .unwrap_or((crate::name::anonymous(), 0xcbf29ce484222325));
-                if let Some(o) = self.specialized.get(hash, parent) { return Some(o); }
+                if let Some(o) = self.specialized.get_with_effect(hash, parent) { return Some(o); }
             }
         }
         None
+    }
+
+    /// The kept-initializer effect classification of `name` (defaults to `Act` if unregistered or unmarked).
+    pub(crate) fn init_effect(&self, name: Ref<'_, crate::views::Name>) -> crate::externs::InitEffect {
+        if !self.may_be_registered(name) {
+            return crate::externs::InitEffect::Act;
+        }
+        let mut prefixes = smallvec::SmallVec::new();
+        let h = text_hashes(name, &mut prefixes);
+        self.override_with_effect(name, h, &prefixes)
+            .or_else(|| self.prims.get_with_effect(h, name))
+            .map_or(crate::externs::InitEffect::Act, |(_, _, effect)| effect)
     }
 }
 
@@ -1853,9 +1893,8 @@ pub struct Rt<H: Host> {
     pub(crate) learning: Option<Box<crate::learned::Learning>>,
     /// The constants forked processes learned as computed without an effect, which [`Rt::absorb`] may compute.
     pub(crate) pure_constants: rustc_hash::FxHashSet<u32>,
-    /// Preparing learned code or computing pure constants in [`Rt::absorb`]: reject unlearned constants and stdio,
-    /// resolve only unambiguous build IR, and defer ownership checks whose callees cannot be resolved in the zygote.
-    pub(crate) absorbing: bool,
+    /// Recording/absorption mode active on this runtime ([`AbsorbMode`]).
+    pub(crate) absorbing: AbsorbMode<H>,
     /// The key of the function directory the imports were numbered by, when they come from or go to the directory
     /// cache: runs under the same key number every imported function alike.
     pub(crate) directory_key: Option<blake3::Hash>,
@@ -1866,6 +1905,8 @@ pub struct Rt<H: Host> {
     /// Whether Lean code inspected the content, length, hash, or equality of the current module's `fileName`.
     pub(crate) file_name_observed: bool,
     shared_refs: Option<(std::sync::Arc<SharedRefState>, SharedRefRole)>,
+    /// Mapped two-segment kept-initializer region; kept last so all runtime objects drop before unmapping it.
+    kept_region: Option<crate::region::KeptRegion>,
 }
 
 thread_local! {
@@ -1893,7 +1934,12 @@ pub(crate) fn observe_str_capi(addr: usize) {
 
 impl<H: Host> Rt<H> {
     pub fn new(host: H) -> Self {
-        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, shared_refs: None }
+        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: AbsorbMode::Off, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, shared_refs: None, kept_region: None }
+    }
+
+    /// The function directory key under which this runtime's imports are numbered, when cached.
+    pub fn directory_key(&self) -> Option<blake3::Hash> {
+        self.directory_key
     }
 
     /// Configure where resolved native call-slot sidecars are read from and persisted.
@@ -2389,10 +2435,16 @@ impl<H: Host> Rt<H> {
     }
 
     /// Register the primitive implementing the extern `name` (Lean's C runtime), before the IR is added.
+    /// Defaults to `InitEffect::Act` (deny-by-default for kept-initializer recording).
     pub fn prim(&mut self, name: &str, f: Prim<H>, own: Own) {
+        self.prim_with_effect(name, f, own, crate::externs::InitEffect::Act);
+    }
+
+    /// Register the primitive implementing `name` with an explicit kept-initializer [`crate::externs::InitEffect`].
+    pub(crate) fn prim_with_effect(&mut self, name: &str, f: Prim<H>, own: Own, effect: crate::externs::InitEffect) {
         assert!(self.fns.is_empty(), "primitive {name} registered after the IR");
         self.register_suffixes(name);
-        self.prims.insert(name, f, own);
+        self.prims.insert(name, f, own, effect);
     }
 
     fn register_suffixes(&mut self, name: &str) {
@@ -2409,7 +2461,7 @@ impl<H: Host> Rt<H> {
     pub fn over(&mut self, name: &str, f: Prim<H>, own: Own) {
         assert!(self.fns.is_empty(), "override {name} registered after the IR");
         self.register_suffixes(name);
-        self.overrides.insert(name, f, own);
+        self.overrides.insert(name, f, own, crate::externs::InitEffect::Act);
     }
 
     /// Replace the function `name` by a typed primitive, whose signature [`Rt::add_decl`] checks against the IR
@@ -2417,12 +2469,19 @@ impl<H: Host> Rt<H> {
     pub fn over_typed(&mut self, name: &str, f: crate::typed::Typed<H>) {
         assert!(self.fns.is_empty(), "override {name} registered after the IR");
         self.register_suffixes(name);
-        self.overrides.insert(name, f.imp, Own::Typed(f.sig));
+        self.overrides.insert(name, f.imp, Own::Typed(f.sig), crate::externs::InitEffect::Act);
     }
 
     /// Replace the function of generated signature `S` by primitive `f`, before the IR is added.
     pub fn over_sig<S: crate::typed::Signature>(&mut self, f: crate::typed::SigFn<H, S>) {
         self.over_typed(S::NAME, f.typed());
+    }
+
+    /// Replace the function of generated signature `S` by primitive `f`, marked pure for kept-initializer
+    /// recording (must neither mutate host/IO state nor touch older cells except through Lean IR).
+    pub fn over_sig_pure<S: crate::typed::Signature>(&mut self, f: crate::typed::SigFn<H, S>) {
+        self.over_typed(S::NAME, f.typed());
+        self.mark_override_init_pure(S::NAME);
     }
 
     /// Replace the function `name` and each of its specializations by a primitive, before the IR is added. The
@@ -2432,7 +2491,17 @@ impl<H: Host> Rt<H> {
     pub fn over_specialized(&mut self, name: &str, f: Prim<H>, own: Own) {
         assert!(self.fns.is_empty(), "override {name} registered after the IR");
         self.register_suffixes(name);
-        self.specialized.insert(name, f, own);
+        self.specialized.insert(name, f, own, crate::externs::InitEffect::Act);
+    }
+
+    /// Mark an already-registered host override as pure for kept-initializer recording (it neither mutates
+    /// host/IO state nor reads/writes older `IO.Ref` cells except by delegating back to Lean IR).
+    pub fn mark_override_init_pure(&mut self, name: &str) {
+        assert!(
+            self.overrides.set_effect(name, crate::externs::InitEffect::Pure)
+                || self.specialized.set_effect(name, crate::externs::InitEffect::Pure),
+            "override {name} not registered before mark_override_init_pure"
+        );
     }
 
     /// The names registered as primitives and overrides ([`Rt::prim`], [`Rt::over`], [`Rt::over_typed`],
@@ -3112,7 +3181,7 @@ impl<H: Host> Rt<H> {
         let mut v = Vec::new();
         for (kind, t) in [("prim", &self.prims), ("over", &self.overrides), ("specialized", &self.specialized)] {
             for es in t.0.values() {
-                for (n, _, own) in es {
+                for (n, _, own, _) in es {
                     v.push(format!("{kind} {n} {own:?}"));
                 }
             }
@@ -3124,7 +3193,7 @@ impl<H: Host> Rt<H> {
     /// Whether [`Rt::absorb`] is currently preparing learned code or computing pure constants in the zygote.
     #[inline]
     pub fn is_absorbing(&self) -> bool {
-        self.absorbing
+        self.absorbing.is_learned()
     }
 
     /// Prepare `f`'s code now ([`crate::learned`]), returning `false` without caching when ownership checking had to
@@ -3732,6 +3801,7 @@ impl<H: Host> Rt<H> {
             }
             Kind::Foreign(p) => {
                 let p = *p;
+                self.on_foreign_call(f, args)?;
                 self.call_foreign(f, p, args)
             }
             Kind::Missing => {
@@ -3946,19 +4016,38 @@ impl<H: Host> Rt<H> {
         }
     }
 
-    /// [`Rt::constant`], with the `IO.Error` its initializer threw, owned, as `Err`.
-    fn initialized_constant(&mut self, f: u32) -> R<Result<u64, Obj>> {
-        match self.entry[f as usize] {
-            Entry::Const(v) => return Ok(Ok(v)),
+    fn read_const_entry(entry: Entry<H>) -> Option<u64> {
+        match entry {
+            Entry::Const(v) => Some(v),
             Entry::ConstShared(v) => {
                 // SAFETY: the permanent shared constant, retained for the caller.
                 let _ = unsafe { Ref::from_word(v) }.to_owned().into_raw();
-                return Ok(Ok(v));
+                Some(v)
             }
-            _ => {}
+            _ => None,
         }
-        if self.absorbing && !self.pure_constants.contains(&f) {
-            return trap(format!("no process computed '{}' without an effect", self.fns[f as usize].name().to_string()));
+    }
+
+    /// [`Rt::constant`], with the `IO.Error` its initializer threw, owned, as `Err`.
+    fn initialized_constant(&mut self, f: u32) -> R<Result<u64, Obj>> {
+        if let Some(v) = Self::read_const_entry(self.entry[f as usize]) {
+            return Ok(Ok(v));
+        }
+        match &mut self.absorbing {
+            AbsorbMode::Learned => {
+                if !self.pure_constants.contains(&f) {
+                    return trap(format!("no process computed '{}' without an effect", self.fns[f as usize].name().to_string()));
+                }
+            }
+            AbsorbMode::InitRecord(rec) => {
+                if let Some(&saved) = rec.tainted_consts.get(&f)
+                    && let Some(v) = Self::read_const_entry(saved)
+                {
+                    rec.cur_read_tainted = true;
+                    return Ok(Ok(v));
+                }
+            }
+            AbsorbMode::Off | AbsorbMode::InitWarmDeferred(_) => {}
         }
         // Stock computes a module's constants when it initializes the module, at import: the computation is the
         // import's, and no command counts it, whichever first needs the constant in this process (ideas/heartbeats.md,
@@ -4036,6 +4125,17 @@ impl<H: Host> Rt<H> {
             v = obj.into_raw() as u64;
         }
         self.entry[f as usize] = if shared { Entry::ConstShared(v) } else { Entry::Const(v) };
+        if let AbsorbMode::InitRecord(rec) = &mut self.absorbing
+            && let Some(cur) = rec.cur_init
+            && f != cur
+        {
+            if self.inits.contains_key(&f) {
+                // A nested `[init]` outside `init_order` sequence fails recording closed.
+                rec.aborted = true;
+            } else {
+                rec.cur_forced_lazy.push(f);
+            }
+        }
         if crate::obj::impure_epoch() == impure_before {
             self.learn_constant(f);
         }
@@ -4301,7 +4401,7 @@ impl<H: Host> Rt<H> {
     #[inline(never)]
     fn op_ref_read(&mut self, r: Ref<'_>, take: bool, fp: *mut u64, args: &[u32], g: u32) -> R<u64> {
         #[cfg(not(feature = "rc-check"))]
-        if !self.trace {
+        if !self.trace && !self.absorbing.is_init_watch() {
             if take {
                 self.check_shared_ref_write(r)?;
             }
@@ -4319,7 +4419,7 @@ impl<H: Host> Rt<H> {
     #[inline(never)]
     fn op_ref_write(&mut self, swap: bool, fp: *mut u64, args: &[u32], g: u32) -> R<u64> {
         #[cfg(not(feature = "rc-check"))]
-        if !self.trace {
+        if !self.trace && !self.absorbing.is_init_watch() {
             let (r, v) = (rt_ref_at!(fp, args[2]), rt_obj_at!(fp, args[3]));
             if swap {
                 let old = crate::prims::sys::swap_ref(self, r, v)?;
@@ -5287,9 +5387,9 @@ mod tests {
         rt.fns[print as usize].host = true;
         rt.absorb(&[learned("printing"), learned("message")]);
         assert!(!rt.has_value(printing) && rt.fns[printing as usize].const_failed);
-        rt.absorbing = true;
+        rt.absorbing = AbsorbMode::Learned;
         assert_eq!(rt.call(print, &[]).unwrap_err().0, "a constant computed ahead uses a standard stream");
-        rt.absorbing = false;
+        rt.absorbing = AbsorbMode::Off;
         // Nor is one made from what differs between processes learned, or, learned wrongly, computed.
         fn draw(rt: &mut Rt<TestHost>, _: &[u64]) -> R<u64> { extern_of("IO.getRandomBytes")(rt, &[8, bx(0) as u64]) }
         fn extern_of(name: &str) -> Prim<TestHost> { crate::externs::table::<TestHost>().into_iter().find(|e| e.lean == name).unwrap().imp }
@@ -5305,9 +5405,9 @@ mod tests {
             let before = crate::obj::impure_epoch();
             assert!(extern_of(name)(&mut rt, args).is_ok(), "{name}");
             assert_ne!(crate::obj::impure_epoch(), before, "{name}: a constant made from it is not learned");
-            rt.absorbing = true;
+            rt.absorbing = AbsorbMode::Learned;
             assert_eq!(extern_of(name)(&mut rt, args).unwrap_err().0, "a constant computed ahead uses what differs between processes", "{name}");
-            rt.absorbing = false;
+            rt.absorbing = AbsorbMode::Off;
         }
     }
 

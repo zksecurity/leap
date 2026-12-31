@@ -46,6 +46,7 @@ mod info;
 mod ir_compare;
 pub use ir_compare::executable::compare as compare_executable_abi;
 mod instances;
+mod kept_initialized;
 mod kernel_exception;
 mod layers;
 mod lazy_value;
@@ -3439,6 +3440,7 @@ impl<C: Core> Meta<C> {
             name, begin: m.ir.begin, size: m.ir.size, hash,
         }).collect();
         log_meta("image_hashes");
+        let mut has_precompiled_in_runs = false;
         let mode = native_mode();
         if mode != NativeMode::Off {
             // The toolchain's library compiles Lean's own modules and the meta layer's, as stock ships its own compiled;
@@ -3465,6 +3467,9 @@ impl<C: Core> Meta<C> {
                 let module = p.name.as_str();
                 if !precompiled::in_startup_scope(module) || dup_mods.contains(&i) { continue; }
                 if !precompiled::is_precompiled(module) && !stock_so_cache.contains(&im.modules()[i].path, module) { continue; }
+                if startup_runs.get(i).copied().unwrap_or(false) {
+                    has_precompiled_in_runs = true;
+                }
                 let mod_name = im.module_name(i);
                 let ir_root = im.modules()[i].ir.root();
                 if let Some(decls) = lean_rt::images::Images::entries(ir_root, "Lean.IR.declMapExt") {
@@ -3637,8 +3642,21 @@ impl<C: Core> Meta<C> {
             }
             let t = std::time::Instant::now();
             let n = rt.init_order.len();
+            let kept = if fresh && program_order.is_none() && active_scope.is_none() {
+                kept_initialized::Kept::of(&rt, &runs, has_precompiled_in_runs)
+            } else {
+                None
+            };
             rt.host.parser_collectors = parser_ext::Collectors::lookup(&rt);
-            let failed = rt.run_inits();
+            let failed = if let Some(kept) = kept {
+                if kept.try_install(&mut rt).is_some() {
+                    Vec::new()
+                } else {
+                    kept.run_and_save(&mut rt)
+                }
+            } else {
+                rt.run_inits()
+            };
             rt.host.parser_collectors = None;
             rt.host.initializer_failures.extend(failed.iter().cloned());
             rt.release_prepared_cache();
