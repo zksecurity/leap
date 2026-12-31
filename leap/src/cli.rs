@@ -16945,9 +16945,12 @@ fn analyze_workspace_setup_imports(
     #[derive(Clone, Copy, PartialEq, Eq, Hash)]
     enum Facet {
         MetaExportInfo,
+        IrSigExportInfo,
+        ExportInfo,
         IrArts,
         ElabArts,
         PreSetup,
+        ElabImportInfo,
         ImportInfo,
         PrecompileImports,
         TransImports,
@@ -16957,9 +16960,12 @@ fn analyze_workspace_setup_imports(
         fn as_str(self) -> &'static str {
             match self {
                 Self::MetaExportInfo => "metaExportInfo",
+                Self::IrSigExportInfo => "irSigExportInfo",
+                Self::ExportInfo => "exportInfo",
                 Self::IrArts => "irArts",
                 Self::ElabArts => "elabArts",
                 Self::PreSetup => "presetup",
+                Self::ElabImportInfo => "elabImportInfo",
                 Self::ImportInfo => "importInfo",
                 Self::PrecompileImports => "precompileImports",
                 Self::TransImports => "transImports",
@@ -17004,30 +17010,33 @@ fn analyze_workspace_setup_imports(
         ws_dir: &'a Path,
         base_modules: &'a rustc_hash::FxHashSet<String>,
         plan_by_name: &'a rustc_hash::FxHashMap<&'a str, &'a crate::build::plan::Module>,
-        disk_imports_cache: rustc_hash::FxHashMap<PathBuf, Vec<String>>,
+        disk_imports_cache: rustc_hash::FxHashMap<PathBuf, (bool, Vec<crate::build::plan::Import>)>,
         call_stack: Vec<BuildKey>,
         store: rustc_hash::FxHashMap<BuildKey, JobResult>,
         job_failures: Vec<SetupJobFailure>,
     }
 
     impl<'a> Fetcher<'a> {
-        fn read_disk_imports(&mut self, src: &Path, mod_name: Option<&str>) -> Vec<String> {
+        fn read_disk_header(&mut self, src: &Path, mod_name: Option<&str>) -> (bool, Vec<crate::build::plan::Import>) {
             if let Some(m) = mod_name
                 && let Some(pm) = self.plan_by_name.get(m)
                 && pm.file == src
             {
-                return pm.imports.iter().map(|i| i.module.clone()).collect();
+                return (pm.module, pm.imports.clone());
             }
             if let Some(cached) = self.disk_imports_cache.get(src) {
                 return cached.clone();
             }
-            let imps = std::fs::read_to_string(src)
+            let header = std::fs::read_to_string(src)
                 .ok()
                 .and_then(|s| crate::build::plan::parse_imports(&s).ok())
-                .map(|(_, imps)| imps.into_iter().map(|i| i.module).collect::<Vec<_>>())
                 .unwrap_or_default();
-            self.disk_imports_cache.insert(src.to_path_buf(), imps.clone());
-            imps
+            self.disk_imports_cache.insert(src.to_path_buf(), header.clone());
+            header
+        }
+
+        fn read_disk_imports(&mut self, src: &Path, mod_name: Option<&str>) -> Vec<String> {
+            self.read_disk_header(src, mod_name).1.into_iter().map(|i| i.module).collect()
         }
 
         fn find_module(&self, mod_name: &str) -> Option<WsMod> {
@@ -17113,6 +17122,26 @@ fn analyze_workspace_setup_imports(
             })
         }
 
+        fn fetch_ir_sig_export_info(&mut self, m: &WsMod, mod_name: &str) -> Result<JobResult, String> {
+            let key = BuildKey { pkg_key_name: m.pkg.clone(), mod_name: mod_name.to_owned(), facet: Facet::IrSigExportInfo };
+            self.fetch_key(key, |this| {
+                if this.is_planned(mod_name, &m.src) {
+                    return Ok(JobResult::Ok);
+                }
+                this.fetch_export_info(m, mod_name)
+            })
+        }
+
+        fn fetch_export_info(&mut self, m: &WsMod, mod_name: &str) -> Result<JobResult, String> {
+            let key = BuildKey { pkg_key_name: m.pkg.clone(), mod_name: mod_name.to_owned(), facet: Facet::ExportInfo };
+            self.fetch_key(key, |this| {
+                if this.is_planned(mod_name, &m.src) {
+                    return Ok(JobResult::Ok);
+                }
+                this.fetch_elab_arts(m, mod_name)
+            })
+        }
+
         fn fetch_ir_arts(&mut self, m: &WsMod, mod_name: &str) -> Result<JobResult, String> {
             let key = BuildKey { pkg_key_name: m.pkg.clone(), mod_name: mod_name.to_owned(), facet: Facet::IrArts };
             self.fetch_key(key, |this| this.fetch_elab_arts(m, mod_name))
@@ -17151,7 +17180,7 @@ fn analyze_workspace_setup_imports(
                         m.src.display()
                     )]));
                 }
-                let imp_info = this.fetch_import_info(m, mod_name)?;
+                let imp_info = this.fetch_elab_import_info(m, mod_name)?;
                 let imp_facet = if m.should_precompile_imports {
                     Facet::TransImports
                 } else {
@@ -17170,6 +17199,62 @@ fn analyze_workspace_setup_imports(
                     return Ok(JobResult::Err(errors));
                 }
                 Ok(JobResult::Ok)
+            })
+        }
+
+        fn fetch_elab_import_info(&mut self, m: &WsMod, mod_name: &str) -> Result<JobResult, String> {
+            let key = BuildKey { pkg_key_name: m.pkg.clone(), mod_name: mod_name.to_owned(), facet: Facet::ElabImportInfo };
+            self.fetch_key(key, |this| {
+                if !m.src.is_file() {
+                    return Ok(JobResult::Err(Vec::new()));
+                }
+                let (is_module, imps) = this.read_disk_header(&m.src, Some(mod_name));
+                if !is_module {
+                    return this.fetch_import_info(m, mod_name);
+                }
+                let mut errors = Vec::new();
+                let mut failed = false;
+                for imp in &imps {
+                    if imp.module == mod_name {
+                        errors.push(format!("{}: module imports itself", m.rel));
+                        failed = true;
+                        continue;
+                    }
+                    let mods = this.find_modules(&imp.module);
+                    if mods.len() == 1 {
+                        let needs_ir = imps.iter().any(|i| i.module == imp.module && (i.is_meta || i.import_all));
+                        let dep = &mods[0];
+                        let res = if !needs_ir {
+                            this.fetch_ir_sig_export_info(dep, &imp.module)
+                        } else {
+                            this.fetch_meta_export_info(dep, &imp.module)
+                        };
+                        match res {
+                            Ok(JobResult::Ok) => {}
+                            Ok(JobResult::Err(_)) => failed = true,
+                            Err(cycle_err) => {
+                                errors.push(cycle_err);
+                                return Ok(JobResult::Err(errors));
+                            }
+                        }
+                    } else {
+                        for dep in mods {
+                            match this.fetch_meta_export_info(&dep, &imp.module) {
+                                Ok(JobResult::Ok) => {}
+                                Ok(JobResult::Err(_)) => failed = true,
+                                Err(cycle_err) => {
+                                    errors.push(cycle_err);
+                                    return Ok(JobResult::Err(errors));
+                                }
+                            }
+                        }
+                    }
+                }
+                if failed {
+                    Ok(JobResult::Err(errors))
+                } else {
+                    Ok(JobResult::Ok)
+                }
             })
         }
 

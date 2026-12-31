@@ -1635,8 +1635,11 @@ fn is_standard_lake_env(name: &str) -> bool {
             | "LAKE_CONFIG"
             | "LAKE_PKG_URL_MAP"
             | "LAKE_NO_CACHE"
+            | "LAKE_SANDBOX"
+            | "LAKE_INADVISABLY_NO_SANDBOX"
             | "LAKE_CACHE_DIR"
             | "LAKE_CACHE_KEY"
+            | "LAKE_CACHE_SESSION_TOKEN"
             | "LAKE_CACHE_ARTIFACT_ENDPOINT"
             | "LAKE_CACHE_REVISION_ENDPOINT"
             | "LAKE_CACHE_SERVICE"
@@ -2396,7 +2399,13 @@ fn build_lake_env_vars(
         .and_then(env_to_bool);
     let lake_config = get_env(obs, "LAKE_CONFIG")
         .or_else(|| user_home.as_ref().map(|h| h.join(".lake/config.toml").to_string_lossy().into_owned()));
+    let sandbox = get_env(obs, "LAKE_SANDBOX").as_deref() == Some("1");
+    let no_sandbox = get_env(obs, "LAKE_INADVISABLY_NO_SANDBOX").as_deref() == Some("1");
     let cache_key = get_env(obs, "LAKE_CACHE_KEY").map(|s| s.trim().to_owned());
+    let cache_session_token = get_env(obs, "LAKE_CACHE_SESSION_TOKEN").and_then(|s| {
+        let t = s.trim();
+        (!t.is_empty()).then(|| t.to_owned())
+    });
     let cache_artifact_ep = get_env(obs, "LAKE_CACHE_ARTIFACT_ENDPOINT").map(strip_trailing_slash);
     let cache_rev_ep = get_env(obs, "LAKE_CACHE_REVISION_ENDPOINT").map(strip_trailing_slash);
     let cache_service = get_env(obs, "LAKE_CACHE_SERVICE").map(|s| s.trim().to_owned());
@@ -2525,7 +2534,10 @@ fn build_lake_env_vars(
         (String::from("LAKE_CONFIG"), Some(lake_config.unwrap_or_default())),
         (String::from("LAKE_PKG_URL_MAP"), Some(pkg_url_map_json)),
         (String::from("LAKE_NO_CACHE"), Some(if no_cache { "true" } else { "false" }.to_owned())),
+        (String::from("LAKE_SANDBOX"), sandbox.then(|| String::from("1"))),
+        (String::from("LAKE_INADVISABLY_NO_SANDBOX"), no_sandbox.then(|| String::from("1"))),
         (String::from("LAKE_CACHE_KEY"), cache_key),
+        (String::from("LAKE_CACHE_SESSION_TOKEN"), cache_session_token),
         (String::from("LAKE_CACHE_ARTIFACT_ENDPOINT"), cache_artifact_ep),
         (String::from("LAKE_CACHE_REVISION_ENDPOINT"), cache_rev_ep),
         (String::from("LAKE_CACHE_SERVICE"), cache_service),

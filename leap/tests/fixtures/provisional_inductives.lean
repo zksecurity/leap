@@ -7,7 +7,7 @@ installed by then, auxiliary types of nested occurrences among them, as `Constan
 inductive Ph (α : Type) (n : Nat) : Type | mk : α → Ph α n
 
 def describe (c : ConstantInfo) : String := match c with
-  | .inductInfo v => s!"induct np={v.numParams} ni={v.numIndices} all={v.all} ctors={v.ctors} nested={v.numNested} rec={v.isRec} refl={v.isReflexive} unsafe={v.isUnsafe}"
+  | .inductInfo v => s!"induct np={v.numParams} ni={v.numIndices} all={v.all} ctors={v.ctors} nested={v.numNested} rec={v.isRec} unsafe={v.isUnsafe} impred={v.isImpredicative} k={v.isK} proj={v.hasProjections} eta={v.hasEta} large={v.hasLargeElim}"
   | .ctorInfo v => s!"ctor of={v.induct} cidx={v.cidx} np={v.numParams} nf={v.numFields} unsafe={v.isUnsafe}"
   | .recInfo v => s!"rec all={v.all} np={v.numParams} ni={v.numIndices} nm={v.numMotives} nmin={v.numMinors} k={v.k} rules={v.rules.map (·.ctor)}"
   | .axiomInfo v => s!"axiom unsafe={v.isUnsafe}"
@@ -36,25 +36,27 @@ def aux := [`_nested.List_1, `_nested.List_1.nil, `_nested.List_1.cons, `_nested
 def lst (e : Expr) := mkApp (mkConst ``List [.zero]) e
 def arr (a b : Expr) := mkForall `x .default a b
 def ty : Expr := mkSort .one
+def mkInd (name : Name) (type : Expr) (ctors : List Constructor) : InductiveType :=
+  { name, type, ctors, isImpredicative := false, isK := false, hasProjections := false, hasEta := false, hasLargeElim := false }
 
 def refusals : StateT String CoreM Unit := do
-  tryIt "fun-expected nested" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.node, arr (mkApp (lst tE) tE) tE⟩]⟩] false) ([`T, `T.node, `T.rec] ++ aux)
-  tryIt "fun-expected plain" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.a, tE⟩, ⟨`T.node, arr (mkApp tE tE) tE⟩]⟩] false) [`T, `T.a, `T.node, `T.rec]
-  tryIt "recursive reflexive then bad" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.r, arr (arr (c0 ``Nat) tE) tE⟩, ⟨`T.node, arr (mkApp tE tE) tE⟩]⟩] false) [`T, `T.r, `T.node]
-  tryIt "param and index" (.inductDecl [`u] 1 [⟨`T, arr (mkSort (.succ (.param `u))) (arr (c0 ``Nat) ty), [⟨`T.node, arr (mkSort (.succ (.param `u))) (arr (mkApp (c0 ``Nat) (c0 ``Nat)) (mkApp2 (mkConst `T [.param `u]) (.bvar 1) (c0 ``Nat.zero)))⟩]⟩] false) [`T, `T.node]
-  tryIt "mutual" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.a, arr (c0 `U) tE⟩]⟩, ⟨`U, ty, [⟨`U.b, arr (mkApp tE tE) (c0 `U)⟩]⟩] false) [`T, `U, `T.a, `U.b]
-  tryIt "unsafe" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.node, arr (mkApp tE tE) tE⟩]⟩] true) [`T, `T.node]
-  tryIt "two nested, bad last" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.node, arr (lst tE) (arr (mkApp2 (mkConst ``Prod [.zero, .zero]) tE tE) (arr (mkApp tE tE) tE))⟩]⟩] false) ([`T, `T.node] ++ aux)
-  tryIt "nested of nested" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.node, arr (lst (lst tE)) (arr (mkApp tE tE) tE)⟩]⟩] false) ([`T, `T.node, `T.rec] ++ aux)
-  tryIt "type former bad" (.inductDecl [] 0 [⟨`T, mkApp (c0 ``Nat) (c0 ``Nat), []⟩] false) [`T]
-  tryIt "unknown in second" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.a, tE⟩]⟩, ⟨`U, ty, [⟨`U.b, arr (c0 `nope) (c0 `U)⟩]⟩] false) [`T, `U, `T.a, `U.b]
+  tryIt "fun-expected nested" (.inductDecl [] 0 [mkInd `T ty [⟨`T.node, arr (mkApp (lst tE) tE) tE⟩]] false) ([`T, `T.node, `T.rec] ++ aux)
+  tryIt "fun-expected plain" (.inductDecl [] 0 [mkInd `T ty [⟨`T.a, tE⟩, ⟨`T.node, arr (mkApp tE tE) tE⟩]] false) [`T, `T.a, `T.node, `T.rec]
+  tryIt "recursive reflexive then bad" (.inductDecl [] 0 [mkInd `T ty [⟨`T.r, arr (arr (c0 ``Nat) tE) tE⟩, ⟨`T.node, arr (mkApp tE tE) tE⟩]] false) [`T, `T.r, `T.node]
+  tryIt "param and index" (.inductDecl [`u] 1 [mkInd `T (arr (mkSort (.succ (.param `u))) (arr (c0 ``Nat) ty)) [⟨`T.node, arr (mkSort (.succ (.param `u))) (arr (mkApp (c0 ``Nat) (c0 ``Nat)) (mkApp2 (mkConst `T [.param `u]) (.bvar 1) (c0 ``Nat.zero)))⟩]] false) [`T, `T.node]
+  tryIt "mutual" (.inductDecl [] 0 [mkInd `T ty [⟨`T.a, arr (c0 `U) tE⟩], mkInd `U ty [⟨`U.b, arr (mkApp tE tE) (c0 `U)⟩]] false) [`T, `U, `T.a, `U.b]
+  tryIt "unsafe" (.inductDecl [] 0 [mkInd `T ty [⟨`T.node, arr (mkApp tE tE) tE⟩]] true) [`T, `T.node]
+  tryIt "two nested, bad last" (.inductDecl [] 0 [mkInd `T ty [⟨`T.node, arr (lst tE) (arr (mkApp2 (mkConst ``Prod [.zero, .zero]) tE tE) (arr (mkApp tE tE) tE))⟩]] false) ([`T, `T.node] ++ aux)
+  tryIt "nested of nested" (.inductDecl [] 0 [mkInd `T ty [⟨`T.node, arr (lst (lst tE)) (arr (mkApp tE tE) tE)⟩]] false) ([`T, `T.node, `T.rec] ++ aux)
+  tryIt "type former bad" (.inductDecl [] 0 [mkInd `T (mkApp (c0 ``Nat) (c0 ``Nat)) []] false) [`T]
+  tryIt "unknown in second" (.inductDecl [] 0 [mkInd `T ty [⟨`T.a, tE⟩], mkInd `U ty [⟨`U.b, arr (c0 `nope) (c0 `U)⟩]] false) [`T, `U, `T.a, `U.b]
   -- fields of a container that become functions into the type
-  tryIt "reflexive through a container" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.a, arr (mkApp2 (mkConst ``Prod [.zero, .zero]) (arr (c0 ``Nat) tE) (c0 ``Nat)) (arr (mkApp tE tE) tE)⟩]⟩] false) ([`T] ++ aux ++ [`_nested.Prod_1, `_nested.Prod_1.mk])
-  tryIt "function to a container" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.a, arr (arr (c0 ``Nat) (lst tE)) (arr (mkApp tE tE) tE)⟩]⟩] false) ([`T] ++ aux)
-  tryIt "one container, two binder names" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.a, arr (lst (mkForall `x .default (c0 ``Nat) tE)) (arr (lst (mkForall `y .implicit (c0 ``Nat) tE)) (arr (mkApp tE tE) tE))⟩]⟩] false) ([`T, `T.a] ++ aux)
-  tryIt "index container" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.a, arr (mkApp2 (mkConst ``Vector [.zero]) tE (mkRawNatLit 2)) (arr (mkApp tE tE) tE)⟩]⟩] false) ([`T, `_nested.Vector_1, `_nested.Vector_1.mk, `_nested.Array_2, `_nested.Array_2.mk, `_nested.List_3, `_nested.List_3.cons] ++ aux)
+  tryIt "reflexive through a container" (.inductDecl [] 0 [mkInd `T ty [⟨`T.a, arr (mkApp2 (mkConst ``Prod [.zero, .zero]) (arr (c0 ``Nat) tE) (c0 ``Nat)) (arr (mkApp tE tE) tE)⟩]] false) ([`T] ++ aux ++ [`_nested.Prod_1, `_nested.Prod_1.mk])
+  tryIt "function to a container" (.inductDecl [] 0 [mkInd `T ty [⟨`T.a, arr (arr (c0 ``Nat) (lst tE)) (arr (mkApp tE tE) tE)⟩]] false) ([`T] ++ aux)
+  tryIt "one container, two binder names" (.inductDecl [] 0 [mkInd `T ty [⟨`T.a, arr (lst (mkForall `x .default (c0 ``Nat) tE)) (arr (lst (mkForall `y .implicit (c0 ``Nat) tE)) (arr (mkApp tE tE) tE))⟩]] false) ([`T, `T.a] ++ aux)
+  tryIt "index container" (.inductDecl [] 0 [mkInd `T ty [⟨`T.a, arr (mkApp2 (mkConst ``Vector [.zero]) tE (mkRawNatLit 2)) (arr (mkApp tE tE) tE)⟩]] false) ([`T, `_nested.Vector_1, `_nested.Vector_1.mk, `_nested.Array_2, `_nested.Array_2.mk, `_nested.List_3, `_nested.List_3.cons] ++ aux)
   -- refused once the nested types are restored, for an argument of the container
-  tryIt "bad argument of a container" (.inductDecl [] 0 [⟨`T, ty, [⟨`T.a, arr (mkApp2 (c0 ``Ph) (c0 `U) (mkApp (c0 ``Nat) (c0 ``Nat))) tE⟩]⟩, ⟨`U, ty, [⟨`U.a, arr tE (c0 `U)⟩]⟩] false) [`T, `U, `_nested.Ph_1]
+  tryIt "bad argument of a container" (.inductDecl [] 0 [mkInd `T ty [⟨`T.a, arr (mkApp2 (c0 ``Ph) (c0 `U) (mkApp (c0 ``Nat) (c0 ``Nat))) tE⟩], mkInd `U ty [⟨`U.a, arr tE (c0 `U)⟩]] false) [`T, `U, `_nested.Ph_1]
 
 run_cmd
   let (_, text) ← Elab.Command.liftCoreM (refusals.run "")

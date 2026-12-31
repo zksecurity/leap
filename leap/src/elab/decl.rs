@@ -953,7 +953,8 @@ impl<C: Core> Elab<C> {
             if me.m.kernel_internal_failure().is_some() { return None }
             if check(me, a).is_ok() { return Some(true) }
             if me.m.kernel_internal_failure().is_some() { return None }
-            (!me.m.take_kernel_report().is_some_and(|r| r.exhausted())).then_some(false)
+            let _ = me.m.take_kernel_report();
+            Some(false)
         };
         if let Some(a) = at_type && try_axiom(self, &a)? {
             return Some(a);

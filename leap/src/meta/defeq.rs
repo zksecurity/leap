@@ -485,14 +485,25 @@ impl Meta {
         if !self.st.has_fvar(e) {
             return false;
         }
-        match self.st.get(e) {
-            E::FVar(y) => self.st.same_fvar(x, y),
-            E::App(f, a) => self.mentions_fvar(f, x) || self.mentions_fvar(a, x),
-            E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => self.mentions_fvar(t, x) || self.mentions_fvar(b, x),
-            E::Let(_, t, v, b, _) => self.mentions_fvar(t, x) || self.mentions_fvar(v, x) || self.mentions_fvar(b, x),
-            E::Proj(_, _, y) | E::MData(_, y) => self.mentions_fvar(y, x),
-            _ => false,
+        if let E::FVar(y) = self.st.get(e) {
+            return self.st.same_fvar(x, y);
         }
+        fn go(st: &crate::env::Store, e: Expr, x: u32, seen: &mut rustc_hash::FxHashSet<Expr>) -> bool {
+            if !st.has_fvar(e) {
+                return false;
+            }
+            match st.get(e) {
+                E::FVar(y) => st.same_fvar(x, y),
+                E::App(f, a) => seen.insert(e) && (go(st, f, x, seen) || go(st, a, x, seen)),
+                E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => seen.insert(e) && (go(st, t, x, seen) || go(st, b, x, seen)),
+                E::Let(_, t, v, b, _) => {
+                    seen.insert(e) && (go(st, t, x, seen) || go(st, v, x, seen) || go(st, b, x, seen))
+                }
+                E::Proj(_, _, y) | E::MData(_, y) => seen.insert(e) && go(st, y, x, seen),
+                _ => false,
+            }
+        }
+        go(&self.st, e, x, &mut rustc_hash::FxHashSet::default())
     }
 
     // Helpers on metavariables.
