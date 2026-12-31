@@ -20385,7 +20385,7 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     for n in ["Lean.ParametricAttribute.getParamFromExt?", "Lean.ParametricAttribute.getParamFromExt?._redArg"] {
         rt.over(n, parametric_attribute_get, Own::Borrow);
     }
-    rt.over_specialized("Lean.Environment.realizeValue", realize::value, Own::Borrow);
+    rt.over_specialized_pure("Lean.Environment.realizeValue", realize::value, Own::Borrow);
     let pure_smap: &[(&str, Prim<H<C>>)] = &[
         ("Lean.ConstMap.find?", smap_find),
         ("Lean.ConstMap.find?'", smap_find),

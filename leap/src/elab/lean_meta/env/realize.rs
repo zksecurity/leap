@@ -1820,6 +1820,7 @@ pub(super) fn value<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
     let (Some(_), Some(key), Some(action)) = (rt.object_arg(a, n - 4), rt.object_arg(a, key_index), rt.object_arg(a, action_index)) else {
         return rt.fallback(a);
     };
+    rt.note_init_act("realize::value")?;
     let key = owned(rt, key)?;
     let f = rt.host.fns.realization_helpers[4];
     let closure = super::super::partial(rt, f, vec![action.to_owned()])?;
