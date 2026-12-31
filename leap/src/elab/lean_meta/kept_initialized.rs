@@ -251,8 +251,13 @@ mod tests {
 
                 assert_eq!(hb_warm_delta, 0, "warm kept-initializer install must not charge heartbeats");
                 let (consts, refs) = warm_rt
-                    .structural_parity_against(&cold_rt)
+                    .structural_parity_against(&cold_rt, &["IO.stdGenRef"])
                     .expect("warm kept runtime must match cold startup identically");
+                // Also verify that `IO.stdGenRef` was recomputed (not frozen to the same random seed).
+                assert!(
+                    warm_rt.structural_parity_against(&cold_rt, &[]).is_err(),
+                    "IO.stdGenRef should draw a fresh random seed on warm start instead of matching cold identically"
+                );
                 eprintln!("differential parity ok: {consts} constants, {refs} IO.Ref cells, {n_deferred} deferred");
                 assert!(consts > 10_000, "expected full Lean startup constants, got {consts}");
                 assert!(refs > 50, "expected Lean IO.Ref cells, got {refs}");

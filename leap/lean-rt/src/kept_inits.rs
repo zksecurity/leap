@@ -884,8 +884,15 @@ impl<H: Host> Rt<H> {
     /// Deep structural parity check between two runtimes initialized over the same imports (e.g. a warm
     /// kept-initializer runtime vs. a cold `LEAP_NO_KEPT_INITS=1` reference). Verifies every initialized
     /// `Entry::Const`, every reachable `IO.Ref` cell, and the tracked `Rt` tables (`fns`, `by_name`,
-    /// `uninit`, `init_order`, `externs_reached`, `io`, `tasks`). Returns `(checked_consts, checked_refs)`.
-    pub fn structural_parity_against(&self, other: &Self) -> Result<(usize, usize), String> {
+    /// `uninit`, `init_order`, `externs_reached`, `io`, `tasks`). Constants named in
+    /// `non_deterministic_scalars` (e.g. `IO.stdGenRef`, which draws fresh random bytes on every start)
+    /// are verified to have identical object/Ref shape without requiring equal scalar payloads.
+    /// Returns `(checked_consts, checked_refs)`.
+    pub fn structural_parity_against(
+        &self,
+        other: &Self,
+        non_deterministic_scalars: &[&str],
+    ) -> Result<(usize, usize), String> {
         let imported = self.fns.imported_len();
         if imported != other.fns.imported_len() {
             return Err(format!("imported_len differs: {} vs {}", imported, other.fns.imported_len()));
@@ -930,20 +937,22 @@ impl<H: Host> Rt<H> {
                 (None, None) => {}
                 (Some((va, oa)), Some((vb, ob))) => {
                     checked_consts += 1;
+                    let cname = self.name_of(id as u32);
+                    let ignore_scalars = non_deterministic_scalars.iter().any(|&n| n == cname);
                     match (oa, ob) {
                         (None, None) => {
                             let wa = match va { InitializedValue::Persistent(w) | InitializedValue::Shared(w) => w };
                             let wb = match vb { InitializedValue::Persistent(w) | InitializedValue::Shared(w) => w };
-                            if wa != wb {
-                                return Err(format!("scalar const {} differs: {wa:#x} vs {wb:#x}", self.name_of(id as u32)));
+                            if !ignore_scalars && wa != wb {
+                                return Err(format!("scalar const {cname} differs: {wa:#x} vs {wb:#x}"));
                             }
                         }
                         (Some(oa), Some(ob)) => {
-                            compare_graph(oa.borrow(), ob.borrow(), &mut seen, &mut checked_refs)
-                                .map_err(|e| format!("const {}: {e}", self.name_of(id as u32)))?;
+                            compare_graph(oa.borrow(), ob.borrow(), &mut seen, &mut checked_refs, ignore_scalars)
+                                .map_err(|e| format!("const {cname}: {e}"))?;
                         }
                         (Some(_), None) | (None, Some(_)) => {
-                            return Err(format!("const {} scalar/obj mismatch", self.name_of(id as u32)));
+                            return Err(format!("const {cname} scalar/obj mismatch"));
                         }
                     }
                 }
@@ -961,9 +970,13 @@ fn compare_graph(
     b: Ref<'_>,
     seen: &mut FxHashSet<(usize, usize)>,
     checked_refs: &mut usize,
+    ignore_scalars: bool,
 ) -> Result<(), String> {
     if a.is_scalar() || b.is_scalar() {
-        return if a.same(b) {
+        if a.is_scalar() != b.is_scalar() {
+            return Err(format!("scalar/obj mismatch: {:#x} vs {:#x}", a.addr(), b.addr()));
+        }
+        return if ignore_scalars || a.same(b) {
             Ok(())
         } else {
             Err(format!("scalar mismatch: {:#x} vs {:#x}", a.addr(), b.addr()))
@@ -981,11 +994,11 @@ fn compare_graph(
             if a.num_objs() != b.num_objs() {
                 return Err(format!("ctor tag {tag} num_objs {} vs {}", a.num_objs(), b.num_objs()));
             }
-            if a.scalars() != b.scalars() {
+            if a.scalars().len() != b.scalars().len() || (!ignore_scalars && a.scalars() != b.scalars()) {
                 return Err(format!("ctor tag {tag} scalar bytes differ"));
             }
             for (ca, cb) in a.children().zip(b.children()) {
-                compare_graph(ca, cb, seen, checked_refs)?;
+                compare_graph(ca, cb, seen, checked_refs, ignore_scalars)?;
             }
             Ok(())
         }
@@ -994,24 +1007,26 @@ fn compare_graph(
                 return Err(format!("array len {} vs {}", a.array_size(), b.array_size()));
             }
             for (ca, cb) in a.children().zip(b.children()) {
-                compare_graph(ca, cb, seen, checked_refs)?;
+                compare_graph(ca, cb, seen, checked_refs, ignore_scalars)?;
             }
             Ok(())
         }
         ObjKind::ScalarArray => {
-            if a.scalar_array() != b.scalar_array() {
+            let (ea, ba) = a.scalar_array();
+            let (eb, bb) = b.scalar_array();
+            if ea != eb || ba.len() != bb.len() || (!ignore_scalars && ba != bb) {
                 return Err("scalar array bytes differ".into());
             }
             Ok(())
         }
         ObjKind::String => {
-            if a.bytes() != b.bytes() {
+            if !ignore_scalars && a.bytes() != b.bytes() {
                 return Err(format!("string mismatch: {:?} vs {:?}", a.str(), b.str()));
             }
             Ok(())
         }
         ObjKind::BigNum => {
-            if a.big_number() != b.big_number() {
+            if !ignore_scalars && a.big_number() != b.big_number() {
                 return Err("bignum mismatch".into());
             }
             Ok(())
@@ -1023,7 +1038,7 @@ fn compare_graph(
                 return Err(format!("closure info mismatch: {ia:?} vs {ib:?}"));
             }
             for (ca, cb) in a.children().zip(b.children()) {
-                compare_graph(ca, cb, seen, checked_refs)?;
+                compare_graph(ca, cb, seen, checked_refs, ignore_scalars)?;
             }
             Ok(())
         }
@@ -1031,18 +1046,18 @@ fn compare_graph(
             *checked_refs += 1;
             let va = a.read_ref_cell(false);
             let vb = b.read_ref_cell(false);
-            compare_graph(va.borrow(), vb.borrow(), seen, checked_refs)
+            compare_graph(va.borrow(), vb.borrow(), seen, checked_refs, ignore_scalars)
         }
         ObjKind::Thunk => {
             match (a.thunk_value_owned(), b.thunk_value_owned()) {
-                (Some(va), Some(vb)) => compare_graph(va.borrow(), vb.borrow(), seen, checked_refs),
+                (Some(va), Some(vb)) => compare_graph(va.borrow(), vb.borrow(), seen, checked_refs, ignore_scalars),
                 (None, None) => Ok(()),
                 _ => Err("thunk forced state mismatch".into()),
             }
         }
         ObjKind::Task => {
             match (a.task_result(), b.task_result()) {
-                (Some(va), Some(vb)) => compare_graph(va, vb, seen, checked_refs),
+                (Some(va), Some(vb)) => compare_graph(va, vb, seen, checked_refs, ignore_scalars),
                 (None, None) => Ok(()),
                 _ => Err("task completion state mismatch".into()),
             }

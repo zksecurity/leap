@@ -3447,13 +3447,13 @@ fn kept_inits_saves_reuses_recomputes_deferred_and_reexecs_on_warm_fallback() {
     let root = &fixture.0;
     let (leap, leap_home, elan) = leap_install(root);
     let xdg_cache = leap_home.join(".cache");
-    let src = r#"import Lean
+    let base_src = r#"import Lean
 #eval Lean.manualRoot
 theorem ok : 1 + 1 = 2 := rfl
 "#;
-    fs::write(root.join("Test.lean"), src).unwrap();
 
-    let run = |manual_root: &str, disable_kept: bool| {
+    let run = |tag: &str, manual_root: &str, disable_kept: bool| {
+        fs::write(root.join("Test.lean"), format!("{base_src}-- {tag}\n")).unwrap();
         let mut cmd = Command::new(&leap);
         cmd.args(["env", "lean", "Test.lean"])
             .current_dir(root)
@@ -3509,7 +3509,7 @@ theorem ok : 1 + 1 = 2 := rfl
     };
 
     // 1. Cold run: records and saves initialized-*.bin.
-    let cold = run("https://cold.example", false);
+    let cold = run("cold", "https://cold.example", false);
     let cold_stdout = String::from_utf8_lossy(&cold.stdout);
     let cold_stderr = String::from_utf8_lossy(&cold.stderr);
     assert!(cold.status.success(), "cold run failed:\n{cold_stdout}\n{cold_stderr}");
@@ -3533,7 +3533,7 @@ theorem ok : 1 + 1 = 2 := rfl
 
     // 2. Warm run with changed LEAN_MANUAL_ROOT: hits kept image and recomputes deferred Lean.manualRoot.
     clear_logs(root);
-    let warm = run("https://warm.example", false);
+    let warm = run("warm", "https://warm.example", false);
     let warm_stdout = String::from_utf8_lossy(&warm.stdout);
     let warm_stderr = String::from_utf8_lossy(&warm.stderr);
     let warm_logs = format!("{warm_stderr}\n{}", collect_logs(root));
@@ -3543,7 +3543,7 @@ theorem ok : 1 + 1 = 2 := rfl
     assert!(warm_logs.contains("meta.kept_inits: warm hit"), "expected warm hit log:\n{warm_logs}");
 
     // 3. Cold reference with LEAP_NO_KEPT_INITS=1 matches warm stdout byte-for-byte.
-    let reference = run("https://warm.example", true);
+    let reference = run("ref", "https://warm.example", true);
     let ref_stdout = String::from_utf8_lossy(&reference.stdout);
     let ref_stderr = String::from_utf8_lossy(&reference.stderr);
     assert!(reference.status.success(), "reference run failed:\n{ref_stdout}\n{ref_stderr}");
@@ -3582,7 +3582,7 @@ theorem ok : 1 + 1 = 2 := rfl
     fs::write(kept_path, &bytes).expect("write patched kept image");
 
     clear_logs(root);
-    let fallback = run("https://fallback.example", false);
+    let fallback = run("fallback", "https://fallback.example", false);
     let fb_stdout = String::from_utf8_lossy(&fallback.stdout);
     let fb_stderr = String::from_utf8_lossy(&fallback.stderr);
     let fb_logs = format!("{fb_stderr}\n{}", collect_logs(root));
