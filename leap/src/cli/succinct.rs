@@ -5,11 +5,13 @@
 //! in `lab/ideas/vlean/succinct.md`.
 #![forbid(unsafe_code)]
 mod graph;
+mod machine;
 mod prover;
 mod source;
 
 use super::{BuildCfg, CliOptions, LogStream, PlanError, Verbosity, Workspace, fail, fail_usage, format_bytes, format_resolver_output, waiting_dir, workspace_at, write_atomic};
 use crate::elab::decl_places::{ByHand, FullName};
+use machine::Machine;
 use prover::{Claim, State, Tools};
 use serde_json::{Value, json};
 use source::File;
@@ -92,7 +94,7 @@ fn at(path: &Path) -> impl Fn(std::io::Error) -> Refusal {
 fn print_help() {
     println!(
         "\
-Usage: leap succinct prove SELECTION... [--exclude NAME]... -o FILE.vclaim [--dry-run] [--json]
+Usage: leap succinct prove SELECTION... [--exclude NAME]... -o FILE.vclaim [--gpu HOST] [--dry-run] [--json]
        leap succinct open --theorem NAME... -o FILE.vclaim [--json]
 
 A claim is a small file that shows that theorems have proofs that Lean's kernel accepts, without the proofs. In the source
@@ -113,7 +115,12 @@ Options:
   --exclude NAME    Leave out this theorem, or every theorem of this module. If a selected theorem uses it, it is still
                     proved
   -o FILE.vclaim    Where to write the claim. A claim that is there is replaced if the new one has all of its theorems
-  --dry-run         Say what would be proved and what to change, and write no claim
+  --gpu HOST        Prove on the GPU of the machine that `ssh HOST` reaches. For large jobs: everything else still
+                    happens here. If the machine is not set up yet, the command says how. The kernel export of the
+                    theorems, with everything they rest on, and the project's proofs go there. If the connection is
+                    lost, the same command goes on
+  --dry-run         Say what would be proved and what to change, and write no claim. With --gpu, also say whether the
+                    machine is ready
   --json            Print one JSON object instead of text. Progress goes to stderr
 
 Proofs are kept in .lake/succinct, and later runs use them. Proving, and a dry run too, need Linux with systemd and 10 GB
@@ -129,6 +136,7 @@ struct Arguments {
     excluded: Vec<String>,
     output: Output,
     is_dry: bool,
+    machine: Option<Machine>,
 }
 
 /// Where the claim goes.
@@ -144,7 +152,7 @@ struct Output {
 
 pub(super) fn command(args: &[String], mut opts: CliOptions) -> i32 {
     let (mut theorems, mut modules, mut files, mut excluded, mut output) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None);
-    let (mut is_dry, mut is_json, mut verb, mut i) = (false, false, None, 0);
+    let (mut is_dry, mut is_json, mut verb, mut machine, mut i) = (false, false, None, None, 0);
     while i < args.len() {
         let (flag, value) = match args[i].split_once('=') {
             Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_owned())),
@@ -160,6 +168,11 @@ pub(super) fn command(args: &[String], mut opts: CliOptions) -> i32 {
             "--file" => files.push(PathBuf::from(take())),
             "--exclude" => excluded.push(take()),
             "-o" | "--output" => if output.replace(PathBuf::from(take())).is_some() { fail_usage("one run writes one claim: give `-o` once") },
+            "--gpu" => {
+                let host = take();
+                let new = Machine::new(&host).unwrap_or_else(|| fail_usage(&format!("`{host}` is no name of a machine for ssh")));
+                if machine.replace(new).is_some() { fail_usage("one run proves on one machine: give `--gpu` once"); }
+            }
             "--dry-run" => { is_dry = true; i += 1; }
             "--json" => { is_json = true; i += 1; }
             _ => {
@@ -176,14 +189,14 @@ pub(super) fn command(args: &[String], mut opts: CliOptions) -> i32 {
     let output = output.unwrap_or_else(|| fail_usage("where should the claim go? Add `-o FILE.vclaim`"));
     if output.extension().is_none_or(|e| e != "vclaim") { fail_usage("the claim's file name has to end in `.vclaim`"); }
     if theorems.is_empty() && modules.is_empty() && files.is_empty() { fail_usage("select something by --theorem, --module or --file"); }
-    if verb == "open" && !(modules.is_empty() && files.is_empty() && excluded.is_empty() && !is_dry) {
+    if verb == "open" && !(modules.is_empty() && files.is_empty() && excluded.is_empty() && !is_dry && machine.is_none()) {
         fail_usage("`leap succinct open` only takes `--theorem`, `-o` and `--json`: it does not look into the sources");
     }
     if !crate::claims::enabled() { fail_usage("`--no-vlean` refuses claims, and this command makes them"); }
     let shown = output.display().to_string();
     let given = std::path::absolute(&output).unwrap_or(output);
     let output = Output { path: resolved(&given).unwrap_or_else(|| fail_usage(&format!("{shown}: too many links"))), given, shown };
-    let args = Arguments { theorems, modules, files, excluded, output, is_dry };
+    let args = Arguments { theorems, modules, files, excluded, output, is_dry, machine };
     if let Some(refusal) = refused_on(std::env::consts::OS) { return report(Err(refusal), is_json); }
     let ws = workspace_at(&opts.workspace_dir().0);
     if let Err(refusal) = is_kept(&ws, &args.output) { fail_usage(&refusal.message); }
@@ -267,6 +280,8 @@ struct Report {
     output: Output,
     seconds: f64,
     notes: Vec<String>,
+    /// Of a dry run with a machine: which one, and its GPU or why it is not ready.
+    machine: Option<(String, Result<String, String>)>,
 }
 
 impl Report {
@@ -310,8 +325,12 @@ impl Report {
         let unused: Vec<Value> = self.unused.iter().map(|(file, line, name)| json!({"name": name, "file": self.files[*file].relative, "line": line})).collect();
         let claim = self.written.as_ref().map(|w| json!({"file": self.output.shown, "bytes": w.bytes, "theorems": w.theorems, "axioms": w.axioms}));
         let counts = self.counts.as_ref().map(|c| json!({"library": c.library, "earlier": c.earlier, "new": c.new}));
-        json!({"version": VERSION, "claim": claim, "theorems": theorems, "edits": edits, "possiblyUnused": unused, "declarations": counts,
-            "notes": self.notes, "seconds": (self.seconds * 10.0).round() / 10.0})
+        let mut report = json!({"version": VERSION, "claim": claim, "theorems": theorems, "edits": edits, "possiblyUnused": unused, "declarations": counts,
+            "notes": self.notes, "seconds": (self.seconds * 10.0).round() / 10.0});
+        if let Some((host, state)) = &self.machine {
+            report["gpu"] = json!({"host": host, "ready": state.is_ok(), "device": state.as_ref().ok(), "problem": state.as_ref().err()});
+        }
+        report
     }
 
     fn text(&self) -> String {
@@ -324,6 +343,11 @@ impl Report {
             let _ = writeln!(out, "{} {}\nNo claim was written (--dry-run).", to_prove(&self.theorems), self.counts.as_ref().map(Counts::text).unwrap_or_default());
         }
         for note in &self.notes { let _ = writeln!(out, "{note}"); }
+        match &self.machine {
+            Some((host, Ok(device))) => { let _ = writeln!(out, "{host} is ready to prove this, on its {device}."); }
+            Some((_, Err(problem))) => { let _ = writeln!(out, "The machine cannot prove this now: {problem}"); }
+            None => {}
+        }
         let edits = self.edits();
         let width = self.theorems.iter().map(|t| t.name.chars().count()).max().unwrap_or(0);
         let mut is_first = true;
@@ -375,6 +399,11 @@ fn prove(ws: &Workspace, args: &Arguments, opts: &CliOptions) -> Result<Report, 
     let since = std::time::Instant::now();
     let tools = Tools::find()?;
     let state = State::lock(&ws.dir, &tools)?;
+    let ready = args.machine.as_ref().map(|machine| machine.ready(state.library()));
+    let machine = match ready {
+        Some(Err(refusal)) if !args.is_dry => return Err(refusal),
+        ready => args.machine.as_ref().map(|m| m.host().to_owned()).zip(ready.map(|r| r.map(|r| r.device).map_err(|r| r.message))).filter(|_| args.is_dry),
+    };
     let old = existing(&args.output)?;
     let mut selection = source::select(ws, args, BuildCfg { verbosity: Verbosity::Quiet, ..BuildCfg::new(LogStream::Other, opts) })?;
     build(ws, &selection.modules(), opts)?;
@@ -421,11 +450,11 @@ fn prove(ws: &Workspace, args: &Arguments, opts: &CliOptions) -> Result<Report, 
     } else {
         eprintln!("{} {}", to_prove(&theorems), plan.counts.text());
         if plan.counts.new > 0 { eprintln!("This can take a while. If it is interrupted, the same command goes on from there."); }
-        let publication = job.prove(&plan, &shown)?;
-        let claim = state.open(&tools, Some(&publication), &found.names, &addresses)?;
-        job.check(ws, &selection.modules(), &claim)?;
-        for file in &selection.files { file.is_unchanged()?; }
+        let proof = job.prove(&plan, &shown, args.machine.as_ref())?;
+        let claim = job.claim(ws, &selection.modules(), &proof, &found.names, &addresses)?;
         // The proofs are finished, whatever becomes of the claim's file.
+        let publication = job.keep(proof)?;
+        for file in &selection.files { file.is_unchanged()?; }
         state.record(&publication, &selection, &picked, &found, &addresses)?;
         publish(ws, &args.output, old.as_ref(), &claim)?;
         job.finish()?;
@@ -437,7 +466,7 @@ fn prove(ws: &Workspace, args: &Arguments, opts: &CliOptions) -> Result<Report, 
         let (file_, p) = (&selection.files[file], &selection.files[file].places[place]);
         (file, file_.line(p.name_start), p.name.user().to_string())
     }).collect();
-    Ok(Report { files: selection.files, theorems, unused, counts: Some(plan.counts), written, output: args.output.clone(), seconds: since.elapsed().as_secs_f64(), notes })
+    Ok(Report { files: selection.files, theorems, unused, counts: Some(plan.counts), written, output: args.output.clone(), seconds: since.elapsed().as_secs_f64(), notes, machine })
 }
 
 fn written(claim: &Claim, is_new: bool) -> Written {
@@ -520,11 +549,11 @@ fn open(ws: &Workspace, args: &Arguments) -> Result<Report, Refusal> {
             leap succinct prove {} -o {}", missing.join(", "), selectors.join(" "), args.output.shown), names: missing });
     }
     loses_nothing(&args.output, old.as_ref(), &names)?;
-    let claim = state.open(&tools, None, &names, &addresses)?;
+    let claim = state.open(&tools, &names, &addresses)?;
     publish(ws, &args.output, old.as_ref(), &claim)?;
     notes.push("The proof is verified. `leap build` compares the statements with the sources.".into());
     Ok(Report { files: Vec::new(), theorems: Vec::new(), unused: Vec::new(), counts: None, written: Some(written(&claim, old.is_none())),
-        output: args.output.clone(), seconds: since.elapsed().as_secs_f64(), notes })
+        output: args.output.clone(), seconds: since.elapsed().as_secs_f64(), notes, machine: None })
 }
 
 #[cfg(test)]

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# In the place of vlean's command on a machine of `leap succinct prove --gpu`, for succinct-gpu-regress.sh: the same arguments and the
+# same promises, by the prover on the CPU. TOOLS has vlean and its library, and CALLS is told what proves.
+set -euo pipefail
+home=$(cd "$(dirname "$0")" && pwd)
+. "$home/settings"
+case $1 in
+  --ready)
+    [ ! -e "$home/broken" ] || { echo "no GPU found" >&2; exit 1; }
+    head -c 400 "$home/Mathlib.vlean" | sed -n '1s/.*"after":"\([0-9a-f]*\)".*/{"library":"\1","device":"stand-in"}/p'; exit ;;
+  --stop)
+    [ ! -e "$home/stuck" ] || { echo "cannot stop" >&2; exit 1; }
+    if session=$(cat "$2/session") && kill -- "-$session"; then while kill -0 -- "-$session"; do sleep 0.1; done; fi 2> /dev/null; exit 0 ;;
+esac
+args=("$@")
+while [ $# -gt 0 ]; do
+  case $1 in --work-dir) work=$2 ;; -o) extension=$2 ;; esac
+  shift
+done
+mkdir -p "$work"
+# In a session of its own, which does not end with the connection. A second start waits for the first.
+if [ ! -e "$extension" ] && ! { [ -e "$work/session" ] && kill -0 "$(cat "$work/session")" 2> /dev/null; }; then
+  rm -f "$work/status"
+  setsid bash -c 'echo $$ > "$1/session"; echo prove >> "$CALLS"; sleep "${SLOW:-0}"; shift
+    "$TOOLS/vlean" prove "$@" --base "$TOOLS/Mathlib.vlean"; echo $? > "$0/status.new"; mv "$0/status.new" "$0/status"' "$work" "$work" "${args[@]}" > "$work/log" 2>&1 < /dev/null &
+  echo "proving on the stand-in" >&2
+else
+  echo "waiting for the running proof" >&2
+fi
+until [ -e "$work/status" ]; do sleep 0.2; done
+[ "$(cat "$work/status")" = 0 ] || { tail -n 5 "$work/log" >&2; exit 1; }

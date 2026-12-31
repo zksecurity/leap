@@ -31,6 +31,8 @@ The path starts at the folder of the source file. `leap build` checks the claim 
 
 Put related theorems into one claim: they share one proof, and the file hardly grows. Theorems that are used by selected ones do not have to be selected. They are proved along.
 
+**Large jobs.** Proofs that would take hours can be made on a machine with a GPU: `--gpu HOST`, where `ssh HOST` works without a question. Add `--dry-run` first: the report says whether the machine is ready (`gpu` in the JSON), and if it isn't set up, the command for that. Everything but the proving still happens here, so this computer needs its 10 GB of memory too. For a few small theorems leave it out: the CPU is simpler and faster. If the connection is lost, give the same command again: the machine has gone on meanwhile. **Ask the user before you use a machine:** the kernel export goes there, with the statements and proofs of the selected theorems and of all they rest on, and the project's proofs so far. No sources go there. What comes back is checked here as always.
+
 **Selecting.** `--theorem FULL.NAME`, `--module MODULE` and `--file FILE` can be repeated and mixed. A module or file stands for the theorems written in it, private ones too. Definitions and instances stay in the source. `--exclude NAME` takes a theorem or module out. If two modules have private theorems of one name, the refusal lists their whole names, such as `_private.My.Module.0.helper`. Select by those, also with `open`.
 
 **Editing by script.** With `--json`, `edits` has each change as `file`, `start`, `end` (UTF-8 byte offsets) and `replacement`, for the file with the checksum `sha256`. Within a file they are ordered from the end to the start, so apply them in the order given:
@@ -76,6 +78,7 @@ Errors say what to do. With `--json`, stdout is `{"error": {"code", "message", "
 | `notProved` | `open` has no proof of the theorem. The message has the `prove` command |
 | `busy` | Another run works in this project |
 | `memory`, `setup` | The machine lacks something: Linux with systemd, 10 GB of available memory, and vlean's files in `~/.cache/leap/succinct` |
+| `gpu` | The machine of `--gpu` cannot be reached, is not ready, or the connection was lost. The message has the command that helps, or says to run the same one again |
 | `prover` | vlean failed, or leap does not accept what it made. The message names the log |
 | `state` | `.lake/succinct` is incomplete or damaged. Move it away: the next run takes in the project's claims and proves the rest again |
 

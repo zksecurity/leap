@@ -6,6 +6,7 @@
 //! - `unfinished/HEAD-EXPORT`: the work of a run that did not finish, which goes on when the same is proved again on top of
 //!   the same proofs. Once there is a later proof, nobody can use it.
 use super::graph::Found;
+use super::machine::Machine;
 use super::source::{Selection, of_vlean};
 use super::{Refusal, Workspace, at, count, refuse, write_atomic};
 use crate::elab::decl_places::{Component, FullName};
@@ -45,17 +46,7 @@ impl Tools {
         let mut vlean = Command::new(&self.vlean);
         vlean.arg("--json").args(args).env("XDG_CACHE_HOME", self.dir.join("cache")).stdin(Stdio::null()).stdout(create(&out)?).stderr(create(log)?);
         super::super::prepare_managed_child(&mut vlean);
-        let mut child = vlean.spawn().map_err(at(&self.vlean))?;
-        let mut guard = super::super::ActiveChildGuard::arm(child.id());
-        let (since, mut told) = (Instant::now(), 0);
-        let status = loop {
-            super::super::check_received_signal();
-            if let Some(status) = child.try_wait().map_err(at(&self.vlean))? { break status; }
-            std::thread::sleep(Duration::from_millis(20));
-            let minutes = since.elapsed().as_secs() / 60;
-            if minutes > told { told = minutes; eprintln!("Still {what}, for {}.", count(minutes as usize, "minute")); }
-        };
-        guard.disarm();
+        let status = watch(vlean.spawn().map_err(at(&self.vlean))?, what).map_err(at(&self.vlean))?;
         Ok((status.success(), std::fs::read_to_string(&out).map_err(at(&out))?))
     }
 
@@ -66,10 +57,25 @@ impl Tools {
     }
 }
 
+/// Wait for `child`, which is doing `what`, and end it with this command. It has been prepared for that.
+pub(super) fn watch(mut child: std::process::Child, what: &str) -> std::io::Result<std::process::ExitStatus> {
+    let mut guard = super::super::ActiveChildGuard::arm(child.id());
+    let (since, mut told) = (Instant::now(), 0);
+    let status = loop {
+        super::super::check_received_signal();
+        if let Some(status) = child.try_wait()? { break status; }
+        std::thread::sleep(Duration::from_millis(20));
+        let minutes = since.elapsed().as_secs() / 60;
+        if minutes > told { told = minutes; eprintln!("Still {what}, for {}.", count(minutes as usize, "minute")); }
+    };
+    guard.disarm();
+    Ok(status)
+}
+
 /// What vlean says when an export has another definition of something that vlean has built in. It does so before it proves anything.
 const OTHER_DEFINITION: &str = "reserved kernel name at another address";
 
-fn failure(what: &str, log: &Path) -> Refusal {
+pub(super) fn failure(what: &str, log: &Path) -> Refusal {
     let text = std::fs::read_to_string(log).unwrap_or_default();
     if text.contains(OTHER_DEFINITION) {
         return Refusal { code: "leanVersion", message: format!("vlean cannot prove this with Lean {}. The theorems, or their proofs, rest on a \
@@ -308,7 +314,7 @@ impl State {
             let mut seen = std::collections::HashSet::new();
             candidates.retain(|a| seen.insert(a.clone()));
             if let Some(head) = self.head().filter(|_| !candidates.is_empty()) {
-                for o in Claim::parse(self.raw_claim(tools, &head, &candidates)?).unwrap_or(Claim { text: String::new(), openings: Vec::new() }).openings {
+                for o in Claim::parse(self.raw_claim(tools, &head, &[], &candidates)?).unwrap_or(Claim { text: String::new(), openings: Vec::new() }).openings {
                     let name = full_name(&o.name)?;
                     if is_wanted(&name) { all.push(Proved { name, address: o.address }); }
                 }
@@ -323,6 +329,9 @@ impl State {
         Ok(found)
     }
 
+    /// The root of the library.
+    pub fn library(&self) -> &str { &self.library }
+
     fn unfinished(&self) -> PathBuf { self.dir.join("unfinished") }
 
     /// Where the kernel export of a run goes.
@@ -335,8 +344,9 @@ impl State {
     /// The options that tell vlean of the proofs that others go on from.
     fn bases(&self, tools: &Tools) -> Vec<PathBuf> { std::iter::once(tools.library.clone()).chain(self.layers.borrow().iter().cloned()).collect() }
 
-    /// The text of the claim that vlean makes of the statements `addresses` in `publication`.
-    fn raw_claim(&self, tools: &Tools, publication: &Path, addresses: &[String]) -> Result<String, Refusal> {
+    /// The text of the claim that vlean makes of the statements `addresses` in `publication`, which goes on from the finished
+    /// proofs and `more`.
+    fn raw_claim(&self, tools: &Tools, publication: &Path, more: &[PathBuf], addresses: &[String]) -> Result<String, Refusal> {
         let dir = self.unfinished().join(OPEN);
         std::fs::create_dir_all(&dir).map_err(at(&dir))?;
         let (file, log) = (dir.join("new.vclaim"), dir.join("open.log"));
@@ -344,7 +354,7 @@ impl State {
         let mut args = vec!["open".as_ref(), publication.as_os_str()];
         args.extend(selectors.iter().map(|s| s.as_ref() as &OsStr));
         let bases = self.bases(tools);
-        for base in &bases { args.extend(["--base".as_ref(), base.as_os_str()]); }
+        for base in bases.iter().chain(more) { args.extend(["--base".as_ref(), base.as_os_str()]); }
         args.extend(["-o".as_ref(), file.as_os_str()]);
         tools.must("writing the claim", &args, &log)?;
         let text = std::fs::read_to_string(&file).map_err(at(&file))?;
@@ -352,12 +362,10 @@ impl State {
         Ok(text)
     }
 
-    /// The claim of the theorems `names`, whose statements have the hashes `addresses`, from `publication` or else from the
-    /// last proof.
-    pub fn open(&self, tools: &Tools, publication: Option<&Path>, names: &[String], addresses: &[String]) -> Result<Claim, Refusal> {
-        let head = self.head();
-        let Some(publication) = publication.or(head.as_deref()) else { return refuse("state", format!("the project's proofs are gone.{AWAY}")) };
-        Claim::verified(self.raw_claim(tools, publication, addresses)?, names, addresses)
+    /// The claim of the theorems `names`, whose statements have the hashes `addresses`, from the last proof.
+    pub fn open(&self, tools: &Tools, names: &[String], addresses: &[String]) -> Result<Claim, Refusal> {
+        let Some(head) = self.head() else { return refuse("state", format!("the project's proofs are gone.{AWAY}")) };
+        Claim::verified(self.raw_claim(tools, &head, &[], addresses)?, names, addresses)
     }
 
     /// The work of proving what `export` leaves to prove, whose theorems without proofs `claims` prove.
@@ -397,6 +405,7 @@ impl State {
             let job = name.split_once('-').filter(|(head, export)| is_part(head) && is_part(export));
             let is_done = path == done || job.is_some_and(|(of, _)| of != head) || name == EXPORT || name == OPEN;
             if !is_done { continue; }
+            for line in super::machine::left_on_machines(&path) { eprintln!("{line}"); }
             if path.is_dir() && !path.is_symlink() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) }.map_err(at(&path))?;
         }
         Ok(())
@@ -452,6 +461,21 @@ pub(super) struct Plan {
     from: PathBuf,
     /// Whether that is one with claims taken in, which is not among the finished proofs yet.
     has_claims: bool,
+}
+
+/// The proof of everything that a run is for.
+pub(super) struct Proof {
+    publication: PathBuf,
+    /// The files that are not among the finished proofs yet, in their order.
+    new: Vec<PathBuf>,
+    /// If a machine made the extension: what to do when it is wrong.
+    advice: Option<String>,
+}
+
+impl Proof {
+    fn advise(&self, refusal: Refusal) -> Refusal {
+        match &self.advice { Some(advice) => Refusal { message: format!("{}\n{advice}", refusal.message), ..refusal }, None => refusal }
+    }
 }
 
 /// What vlean says about a plan.
@@ -561,27 +585,71 @@ impl Job<'_> {
         Ok(Plan { counts: super::Counts { library: plan.skipped.len() - earlier, earlier, new: plan.covered.len() }, from, has_claims })
     }
 
-    /// Prove what is new for the theorems `shown`. The proof of everything, which is kept.
-    pub fn prove(&self, plan: &Plan, shown: &[&str]) -> Result<PathBuf, Refusal> {
-        if plan.counts.new == 0 && !plan.has_claims { return Ok(plan.from.clone()); }
+    /// Prove what is new for the theorems `shown`, on `machine` if there is one.
+    pub fn prove(&self, plan: &Plan, shown: &[&str], machine: Option<&Machine>) -> Result<Proof, Refusal> {
+        let mut proof = Proof { publication: plan.from.clone(), new: Vec::new(), advice: None };
+        if plan.has_claims { proof.new.push(plan.from.clone()); }
+        if plan.counts.new == 0 && !plan.has_claims { return Ok(proof); }
         self.tell_of_others();
         let list = self.dir.join(Self::FOR);
         write_atomic(&list, (shown.join("\n") + "\n").as_bytes()).map_err(at(&list))?;
-        let all = self.dir.join("all.vlean");
-        if plan.counts.new > 0 {
-            let (work, options, extension) = (self.dir.join("work"), self.options(), self.dir.join("new.vlean"));
-            let mut args = vec!["prove".as_ref(), self.export.as_os_str(), "--initial".as_ref(), plan.from.as_os_str(), "--work-dir".as_ref(), work.as_os_str(), "-o".as_ref(), extension.as_os_str()];
-            args.extend(options.iter().map(|o| o.as_os_str()));
-            self.tools.must("proving", &args, &self.log("prove"))?;
-            let compose = self.dir.join("compose");
-            let mut args = vec!["aggregate".as_ref(), plan.from.as_os_str(), extension.as_os_str(), "-o".as_ref(), all.as_os_str(), "--work-dir".as_ref(), compose.as_os_str()];
-            args.extend(options.iter().map(|o| o.as_os_str()));
-            self.tools.must("putting the proofs together", &args, &self.log("aggregate"))?;
+        if plan.counts.new == 0 { return Ok(proof); }
+        let options = self.options();
+        let extension = match machine {
+            Some(machine) => {
+                let extension = self.prove_on(machine, &plan.from)?;
+                // It can have taken long, so it stays when a later step fails for another reason. Without the folder, the job also
+                // has a new name on the machine, and gets nothing that is still there.
+                let mut advice = vec![format!("The proof that came from the machine is kept. To have it proved again, delete {}.", self.dir.display())];
+                advice.extend(super::machine::left_on_machines(&self.dir));
+                proof.advice = Some(advice.join("\n"));
+                extension
+            }
+            None => {
+                let (work, extension) = (self.dir.join("work"), self.dir.join("new.vlean"));
+                let mut args = vec!["prove".as_ref(), self.export.as_os_str(), "--initial".as_ref(), plan.from.as_os_str(), "--work-dir".as_ref(), work.as_os_str(), "-o".as_ref(), extension.as_os_str()];
+                args.extend(options.iter().map(|o| o.as_os_str()));
+                self.tools.must("proving", &args, &self.log("prove"))?;
+                extension
+            }
+        };
+        let (all, compose) = (self.dir.join("all.vlean"), self.dir.join("compose"));
+        // vlean writes no file over another. There is one if an earlier run got no further than this.
+        if all.exists() { std::fs::remove_file(&all).map_err(at(&all))?; }
+        let mut args = vec!["aggregate".as_ref(), plan.from.as_os_str(), extension.as_os_str(), "-o".as_ref(), all.as_os_str(), "--work-dir".as_ref(), compose.as_os_str()];
+        args.extend(options.iter().map(|o| o.as_os_str()));
+        self.tools.must("putting the proofs together", &args, &self.log("aggregate")).map_err(|e| proof.advise(e))?;
+        proof.new.push(all.clone());
+        proof.publication = all;
+        Ok(proof)
+    }
+
+    /// Have `machine` prove what is new on top of `from`. The extension, which is here once all of it has arrived. If it is here
+    /// already, from whatever machine, none is asked, and work that one still has stays.
+    fn prove_on(&self, machine: &Machine, from: &Path) -> Result<PathBuf, Refusal> {
+        let extension = self.dir.join("gpu.vlean");
+        if !extension.is_file() {
+            let layers = self.state.layers.borrow();
+            let bases: Vec<&Path> = layers.iter().map(PathBuf::as_path).filter(|layer| *layer != from).collect();
+            machine.prove(&self.dir, self.export, Some(from).filter(|from| *from != self.tools.library), &bases, &extension)?;
+            machine.forget(&self.dir)?;
         }
-        let mut last = None;
-        if plan.has_claims { last = Some(self.state.add(&plan.from)?); }
-        if plan.counts.new > 0 { last = Some(self.state.add(&all)?); }
-        Ok(last.expect("claims or something new"))
+        Ok(extension)
+    }
+
+    /// The claim of the theorems `names` of `modules`, whose statements have the hashes `addresses`, from `proof`. leap's verifier
+    /// and kernel have checked it.
+    pub fn claim(&self, ws: &Workspace, modules: &[String], proof: &Proof, names: &[String], addresses: &[String]) -> Result<Claim, Refusal> {
+        let text = self.state.raw_claim(self.tools, &proof.publication, &proof.new, addresses);
+        let checked = text.and_then(|text| Claim::verified(text, names, addresses)).and_then(|claim| self.check(ws, modules, &claim).map(|()| claim));
+        checked.map_err(|e| proof.advise(e))
+    }
+
+    /// Put `proof` among the finished ones, once its claim is checked: later runs go on from it. Where it is now.
+    pub fn keep(&self, proof: Proof) -> Result<PathBuf, Refusal> {
+        let mut last = proof.publication;
+        for file in &proof.new { last = self.state.add(file)?; }
+        Ok(last)
     }
 
     /// Drop the work, once nobody needs it.
@@ -589,7 +657,7 @@ impl Job<'_> {
 
     /// Have leap's kernel take `claim` for proofs of the theorems `names` as the build has them. What vlean says about their
     /// statements is not enough: a claim of another statement is as valid.
-    pub fn check(&self, ws: &Workspace, modules: &[String], claim: &Claim) -> Result<(), Refusal> {
+    fn check(&self, ws: &Workspace, modules: &[String], claim: &Claim) -> Result<(), Refusal> {
         use std::fmt::Write;
         use std::os::unix::process::CommandExt;
         let (source, file, log) = (self.dir.join("Check.lean"), self.dir.join("check.vclaim"), self.dir.join("check.log"));
