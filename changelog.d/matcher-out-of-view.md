@@ -1,0 +1,1 @@
+- In a `module`, a definition whose type depends on a `match` of its own is no longer refused with "Compilation failed, locally inferred compilation type …" ([#1721](https://github.com/zksecurity/leap/issues/1721)).

@@ -112,6 +112,14 @@ impl FileMap {
     pub fn replace_lsp_range(&mut self, range: Range, new_text: &str) {
         let start = self.lsp_to_utf8(range.start);
         let end = self.lsp_to_utf8(range.end).max(start);
+        // With no newline to normalize and no change in byte length, later lines stay put.
+        if range.start.line == range.end.line
+            && end - start == new_text.len()
+            && !new_text.contains('\n')
+        {
+            self.text.replace_range(start..end, new_text);
+            return;
+        }
         let normalized = crlf_to_lf(new_text);
         self.text.replace_range(start..end, &normalized);
         self.line_starts = compute_line_starts(&self.text);
@@ -184,8 +192,22 @@ mod tests {
             text: "42".into(),
         });
         assert_eq!(fm.text(), "def α : ℕ := 1\ndef β : ℕ := 42\n");
+        assert_eq!(fm.end_position(), Position { line: 2, character: 0 });
         assert_eq!(first_diff_pos(&before, fm.text()), Some(before.len() - 2));
         assert_eq!(first_diff_pos(fm.text(), fm.text()), None);
+    }
+
+    #[test]
+    fn equal_byte_edits_and_line_breaks() {
+        let mut fm = FileMap::new("😀\nx");
+        let pos = |line, character| Position { line, character };
+        fm.replace_lsp_range(Range { start: pos(0, 0), end: pos(0, 2) }, "abcd");
+        fm.replace_lsp_range(Range { start: pos(0, 1), end: pos(0, 3) }, "\r\n");
+        assert_eq!(fm.text(), "a\nd\nx");
+        assert_eq!(fm.line_starts, [0, 2, 4]);
+        fm.replace_lsp_range(Range { start: pos(0, 0), end: pos(1, 0) }, "xy");
+        assert_eq!(fm.text(), "xyd\nx");
+        assert_eq!(fm.line_starts, [0, 4]);
     }
 
     #[test]

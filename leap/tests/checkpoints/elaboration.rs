@@ -446,6 +446,12 @@ fn example_section_variables_take_scope_universes() {
     check_project(&[("CompPoly", include_str!("../fixtures/example_section_universe.lean"))]);
 }
 
+/// A body's own universe names are free again once it ends: a universe that the header leaves open can get the same one.
+#[test]
+fn a_body_and_its_header_can_share_a_universe_name() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/body_universe_names.lean"))]);
+}
+
 /// `instantiateMVars` of a metavariable Lean code assigned is the value it assigned, the same object wherever the
 /// metavariable occurs; a term's own subterms and the values the unifier assigned stay the objects Lean holds, in
 /// `instantiateMVars` and in the body `mkLambdaFVars` closes (grind's pointer-keyed tables rely on it).
@@ -1366,6 +1372,12 @@ fn inference_shares_deep_arguments_and_respects_disabled_caching() {
 #[test]
 fn inference_and_checking_report_the_constant_with_its_universe_arguments() {
     check_project(&[("CompPoly", include_str!("../fixtures/constant_universes.lean"))]);
+}
+
+/// Reducing a `match` fails where its matcher is no constant of the view, as that of a definition whose body isn't exposed.
+#[test]
+fn a_matcher_outside_the_view_is_unknown() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/matcher_out_of_view.lean"))]);
 }
 
 #[test]

@@ -8276,11 +8276,16 @@ impl Workspace {
     /// revision (`build::dependency_cache::key`), one archive each: the package with the most of the plan's modules
     /// first, those the plan has none of last, in the manifest's order.
     fn package_keys(&self, plan: &Plan) -> Vec<(String, crate::artifact::Hash)> {
+        self.package_keys_by_size(|| packages_by_size(&plan.dependencies()))
+    }
+
+    /// Defer the sizes so `package_keys` can skip ordering the dependencies when there is no manifest.
+    fn package_keys_by_size<'a>(&self, by_size: impl FnOnce() -> Vec<(&'a str, usize)>) -> Vec<(String, crate::artifact::Hash)> {
         let read = |path: &Path| std::fs::read_to_string(path).ok();
         let Some(manifest) = read(&self.dir.join("lake-manifest.json")) else { return Vec::new() };
         let pins = crate::build::dependency_cache::pinned(&manifest).unwrap_or_default();
         let base = load_manifest(&self.base).key();
-        let mut packages: Vec<&str> = packages_by_size(&plan.dependencies()).into_iter().map(|(p, _)| p).collect();
+        let mut packages: Vec<&str> = by_size().into_iter().map(|(p, _)| p).collect();
         for (name, _) in &pins {
             if !packages.contains(&name.as_str()) { packages.push(name); }
         }
@@ -8293,11 +8298,14 @@ impl Workspace {
     /// The archives `leap cache get` fetches, of the workspace's dependency packages ([`Workspace::package_keys`]), a package after those it
     /// depends on.
     fn archives(&self, plan: &Plan) -> Vec<Archive> {
-        let mut modules: std::collections::HashMap<&str, usize> = Default::default();
         let dependencies = plan.dependencies();
+        let keys = self.package_keys_by_size(|| packages_by_size(&dependencies));
+        if keys.is_empty() { return Vec::new(); }
+        let mut modules: std::collections::HashMap<&str, usize> = Default::default();
         for m in &dependencies { if let Some(p) = m.package.as_deref() { *modules.entry(p).or_default() += 1; } }
-        let mut archives: Vec<Archive> = self.package_keys(plan).into_iter().map(|(package, key)| {
-            let closure = self.package_closure(plan, &package);
+        let imports = Self::package_imports(&dependencies);
+        let mut archives: Vec<Archive> = keys.into_iter().map(|(package, key)| {
+            let closure = self.package_closure(&imports, &package);
             Archive { modules: modules.get(package.as_str()).copied().unwrap_or(0), package, key, closure }
         }).collect();
         // A package's closure holds the closure of each package it depends on, and itself besides: it comes after them.
@@ -8320,17 +8328,21 @@ impl Workspace {
         (tops.len() == 1).then(|| tops[0])
     }
 
-    /// The dependency package `package` and the packages it depends on, transitively: those its own manifest pins and
-    /// those whose modules the plan's modules of it import.
-    fn package_closure(&self, plan: &Plan, package: &str) -> std::collections::BTreeSet<String> {
-        let deps = plan.dependencies();
+    /// The packages each dependency package imports through its modules.
+    fn package_imports<'a>(deps: &[&'a crate::build::plan::Module]) -> PackageImports<'a> {
         let package_of: std::collections::HashMap<&str, &str> =
             deps.iter().filter_map(|m| Some((m.name.as_str(), m.package.as_deref()?))).collect();
-        let mut imports: std::collections::HashMap<&str, std::collections::BTreeSet<&str>> = Default::default();
-        for m in &deps {
+        let mut imports = PackageImports::default();
+        for m in deps {
             let Some(p) = m.package.as_deref() else { continue };
             imports.entry(p).or_default().extend(m.dependencies().filter_map(|d| package_of.get(d).copied()).filter(|&q| q != p));
         }
+        imports
+    }
+
+    /// The dependency package `package` and the packages it depends on, transitively: those its own manifest pins and
+    /// those whose modules the plan's modules of it import.
+    fn package_closure(&self, imports: &PackageImports<'_>, package: &str) -> std::collections::BTreeSet<String> {
         let mut closure = std::collections::BTreeSet::new();
         let mut todo = vec![package.to_string()];
         while let Some(p) = todo.pop() {
@@ -8534,8 +8546,8 @@ impl Workspace {
         cfg: BuildCfg) -> std::collections::HashMap<crate::artifact::Hash, String>
     {
         let keys_of = |plan: &Plan, native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>| -> std::collections::HashMap<crate::artifact::Hash, String> {
-            let closure = self.package_closure(plan, package);
             let deps = plan.dependencies();
+            let closure = self.package_closure(&Self::package_imports(&deps), package);
             let modules: Vec<&crate::build::plan::Module> =
                 deps.iter().copied().filter(|m| m.package.as_deref().is_some_and(|p| closure.contains(p))).collect();
             let own: std::collections::HashSet<&str> =
@@ -10057,6 +10069,8 @@ impl Workspace {
         });
     }
 }
+
+type PackageImports<'a> = std::collections::HashMap<&'a str, std::collections::BTreeSet<&'a str>>;
 
 /// A dependency package of the workspace, whose archive `leap cache get` asks for ([`Workspace::archives`]).
 struct Archive {

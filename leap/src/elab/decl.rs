@@ -120,7 +120,6 @@ pub(super) struct ProofBody {
     short: Name,
     levels: Vec<Name>,
     scope_levels: Vec<Name>,
-    extra_levels: Vec<Name>,
 }
 
 impl ProofBody {
@@ -136,7 +135,6 @@ impl ProofBody {
             matchers: e.module_matchers.clone(), lemmas: e.module_aux_lemmas.clone(),
             section, aux: (*e.aux_rec_decls).clone(), short: e.decl_short,
             levels: e.level_names.clone(), scope_levels: e.scope_level_names.clone(),
-            extra_levels: e.extra_level_names.clone(),
         }
     }
 
@@ -154,7 +152,6 @@ impl ProofBody {
         e.module_aux_lemmas.install(self.lemmas.clone());
         e.level_names = self.levels.clone();
         e.scope_level_names = self.scope_levels.clone();
-        e.extra_level_names = self.extra_levels.clone();
         e.aux_rec_decls = std::rc::Rc::new(self.aux.clone());
         e.section_fvars = self.section.iter().map(|&(n, id)| (n, e.m.st.fvar(id))).collect();
         e.info.enabled = commit.info_enabled;
@@ -2139,7 +2136,7 @@ impl<C: Core> Elab<C> {
         let mut header = self.m.instantiate_mvars(header);
         let is_prop = self.m.is_prop(header)?;
         if kind == DeclKind::Theorem || is_prop {
-            header = self.level_mvar_to_param(header, true);
+            header = self.level_mvar_to_param(header);
         }
         if ty_stx.is_some() {
             self.log_header_errors(header, kind == DeclKind::Theorem, kind == DeclKind::Opaque, &binders)?;
@@ -2184,8 +2181,8 @@ impl<C: Core> Elab<C> {
             let committed = (|| {
                 let included = used_for_thm.as_ref().expect("an async theorem has header section variables");
                 let vars: Vec<u32> = var_ids.iter().copied().filter(|x| included.contains(x)).collect();
-                let ty = self.m.mk_binding(false, &vars, header, false)?;
-                let ty = self.level_mvar_to_param(ty, false);
+                let mut ty = self.m.mk_binding(false, &vars, header, false)?;
+                self.type_level_mvars_to_params(&user_univs, [&mut ty]);
                 let scope_univs = self.scope_level_names.clone();
                 let lparams = self.sort_level_params(&scope_univs, &user_univs, &[ty])?;
                 // Lean commits the closed, cleaned signature on the command before starting the proof snapshot.
@@ -2532,10 +2529,10 @@ impl<C: Core> Elab<C> {
             None => self.used_vars(&var_ids, &[header, value]),
         };
         let used_ordered: Vec<u32> = var_ids.iter().copied().filter(|x| used.contains(x)).collect();
-        let fty = self.m.mk_binding(false, &used_ordered, header, false)?;
+        let mut fty = self.m.mk_binding(false, &used_ordered, header, false)?;
         self.check_theorem_type(kind, self.decl_name, fty, &decl)?;
         let fval = self.m.mk_binding(true, &used_ordered, value, false)?;
-        let fty = self.level_mvar_to_param(fty, false);
+        self.type_level_mvars_to_params(&user_univs, [&mut fty]);
         let fty = self.m.instantiate_mvars(fty);
         let fval = self.m.instantiate_mvars(fval);
         let scope_univs = self.scope_level_names.clone();

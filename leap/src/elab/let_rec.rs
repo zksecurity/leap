@@ -449,9 +449,7 @@ impl<C: Core> Elab<C> {
             });
         }
         // `levelMVarToParamTypesPreDecls` and `fixLevelParams`: the level parameters of all the definitions.
-        for p in preds.iter_mut() {
-            p.ty = self.level_mvar_to_param(p.ty, false);
-        }
+        self.type_level_mvars_to_params(&user_univs, preds.iter_mut().map(|p| &mut p.ty));
         for p in preds.iter_mut() {
             p.ty = self.m.instantiate_mvars(p.ty);
             p.value = self.m.instantiate_mvars(p.value);
