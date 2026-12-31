@@ -2458,33 +2458,15 @@ pub(super) fn startup_pack_range() -> Option<(usize, usize)> {
 
 /// Retention budget for `~/.cache/leap/region-packs/`.
 ///
-/// On 4 KiB-page hosts, only multi-module builds and workspace-prefix sets write packs, so keeping at
-/// most 2 packs suffices. On `> 4 KiB` hosts (e.g. Apple Silicon macOS at 16 KiB), standalone and
-/// single-module builds also rely on packs to avoid CoW-relocating 4 KiB-aligned sections; a fixed
-/// count of 2 thrashes whenever a user switches between two Mathlib projects plus a toolchain-only
-/// build or prewarm. An 8 GiB byte budget walks packs newest-first and keeps each pack that fits in
-/// the remaining budget (so an older smaller pack, such as the toolchain pack, can stay when a larger
-/// older pack is evicted), keeping two Mathlib packs (~1.4 GiB each) plus smaller ones resident together
-/// while capping disk usage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RegionPackBudget {
-    Count(usize),
-    Bytes(u64),
-}
-
-const REGION_PACK_MAX_BYTES_LARGE_PAGE: u64 = 8 << 30;
-
-fn region_pack_budget_for_page_size(page_size: usize) -> RegionPackBudget {
-    if page_size > crate::artifact::PAGE {
-        RegionPackBudget::Bytes(REGION_PACK_MAX_BYTES_LARGE_PAGE)
-    } else {
-        RegionPackBudget::Count(2)
-    }
-}
+/// Walks packs newest-first and keeps each pack that fits in the remaining 8 GiB budget (so an
+/// older smaller pack, such as the toolchain pack, can stay when a larger older pack is evicted),
+/// keeping two Mathlib packs (~1.4 GiB each) plus smaller ones resident together while capping disk
+/// usage.
+const REGION_PACK_MAX_BYTES: u64 = 8 << 30;
 
 /// Pack the immutable reachable artifact sections ([`PACKED_SECTIONS`]) into a single cached read-only
 /// `MAP_SHARED` file at `STARTUP_PACK_BASE`, collapsing thousands of per-module `rw-p` VMAs into one VMA.
-fn prune_region_packs(dir: &std::path::Path, keep_stem: &str, budget: RegionPackBudget) {
+fn prune_region_packs(dir: &std::path::Path, keep_stem: &str, max_bytes: u64) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let now = std::time::SystemTime::now();
     let mut packs: Vec<(std::time::SystemTime, u64, String)> = Vec::new();
@@ -2508,36 +2490,20 @@ fn prune_region_packs(dir: &std::path::Path, keep_stem: &str, budget: RegionPack
         }
     }
     packs.sort_by(|a, b| b.0.cmp(&a.0));
-    match budget {
-        RegionPackBudget::Count(max_packs) => {
-            if packs.len() <= max_packs { return; }
-            let mut kept = 0usize;
-            for (_, _, stem) in packs {
-                if stem == keep_stem || kept + 1 < max_packs {
-                    kept += 1;
-                    continue;
-                }
-                let _ = std::fs::remove_file(dir.join(format!("{stem}.pack")));
-                let _ = std::fs::remove_file(dir.join(format!("{stem}.idx")));
-            }
+    let mut used: u64 = packs
+        .iter()
+        .find(|(_, _, stem)| stem == keep_stem)
+        .map_or(0, |(_, size, _)| *size);
+    for (_, size, stem) in packs {
+        if stem == keep_stem {
+            continue;
         }
-        RegionPackBudget::Bytes(max_bytes) => {
-            let mut used: u64 = packs
-                .iter()
-                .find(|(_, _, stem)| stem == keep_stem)
-                .map_or(0, |(_, size, _)| *size);
-            for (_, size, stem) in packs {
-                if stem == keep_stem {
-                    continue;
-                }
-                if used.saturating_add(size) <= max_bytes {
-                    used = used.saturating_add(size);
-                    continue;
-                }
-                let _ = std::fs::remove_file(dir.join(format!("{stem}.pack")));
-                let _ = std::fs::remove_file(dir.join(format!("{stem}.idx")));
-            }
+        if used.saturating_add(size) <= max_bytes {
+            used = used.saturating_add(size);
+            continue;
         }
+        let _ = std::fs::remove_file(dir.join(format!("{stem}.pack")));
+        let _ = std::fs::remove_file(dir.join(format!("{stem}.idx")));
     }
 }
 
@@ -2565,9 +2531,10 @@ struct LoadedSubpack {
 /// Minimum `(num, den)` fraction of sections and bytes a subpack must cover to be reused.
 /// Builds allowed to create a shared pack (`--startup-only` dependency warmup, workspace-prefix sets,
 /// or multi-module builds) require 75% so they do not stay stuck on a toolchain-only subpack; one-off
-/// single-module builds that will not write a new pack accept 25%.
+/// single-module builds that will not write a new pack accept 10% so a Mathlib-sized closure still
+/// reuses the toolchain pack instead of mapping thousands of toolchain sections individually.
 fn subpack_min_ratio(allow_create: bool) -> (usize, usize) {
-    if allow_create { (3, 4) } else { (1, 4) }
+    if allow_create { (3, 4) } else { (1, 10) }
 }
 
 /// Reuse an existing region pack whose sections cover at least 75% of the requested sections and bytes
@@ -2722,7 +2689,7 @@ fn write_startup_pack_if_missing(mut raw: Vec<([u8; 32], std::path::PathBuf, usi
     } else {
         let _ = std::fs::remove_file(&idx_tmp);
     }
-    prune_region_packs(&dir, &stem, region_pack_budget_for_page_size(leap_sys::mmap::page_size()));
+    prune_region_packs(&dir, &stem, REGION_PACK_MAX_BYTES);
     Some((key, pack_path, idx_path))
 }
 
@@ -2773,12 +2740,25 @@ pub(crate) fn has_startup_pack(set: &crate::build::deps::DependencySet) -> bool 
 
 /// Pre-build the startup region pack on disk for a toolchain dependency set while the resolver runs.
 pub fn prewarm_startup_pack_from_set(set: &crate::build::deps::DependencySet) {
+    prewarm_startup_pack_with_threads(set, 4);
+}
+
+/// Pre-build the startup region pack on disk for a complete dependency set directory (e.g. during installation).
+pub fn prewarm_startup_pack_dir(dir: &std::path::Path) {
+    if region_packs_off() || !crate::build::deps::DependencySet::is_complete(dir) {
+        return;
+    }
+    let set = crate::build::deps::DependencySet::load(dir);
+    prewarm_startup_pack_with_threads(&set, 16);
+}
+
+fn prewarm_startup_pack_with_threads(set: &crate::build::deps::DependencySet, max_threads: usize) {
     if region_packs_off() || set.modules.len() < 32 {
         return;
     }
     let raw = toolchain_sections(set);
     if raw.is_empty() { return; }
-    let _ = write_startup_pack_if_missing(raw, 4);
+    let _ = write_startup_pack_if_missing(raw, max_threads);
 }
 
 thread_local! {
@@ -7042,7 +7022,7 @@ mod startup_cache_tests {
     fn workspace_subpack_min_respects_threshold_ratio() {
         use super::{PackedSection, startup_pack_key, subpack_min_ratio, workspace_subpack, workspace_subpack_loaded, workspace_subpack_min};
         assert_eq!(subpack_min_ratio(true), (3, 4));
-        assert_eq!(subpack_min_ratio(false), (1, 4));
+        assert_eq!(subpack_min_ratio(false), (1, 10));
         let dir = std::env::temp_dir().join(format!("leap-subpack-ratio-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -7050,29 +7030,29 @@ mod startup_cache_tests {
         let h2 = [2u8; 32];
         let h3 = [3u8; 32];
         let h4 = [4u8; 32];
-        // Pack covers 2 of 4 sections (50% count, 50% bytes): passes 1/4, fails 3/4.
+        let h5 = [5u8; 32];
+        // Pack covers 1 of 5 sections (20% count, 20% bytes): passes 1/10 (toolchain over Mathlib), fails 3/4.
         let entries = vec![
             (h1, PackedSection { offset: 0, size: 100, root_rel: 0, parts_rel: [0; 4] }),
-            (h2, PackedSection { offset: 100, size: 100, root_rel: 0, parts_rel: [0; 4] }),
         ];
         let key = startup_pack_key(entries.iter().map(|(h, e)| (h, e.size)));
-        let idx_path = dir.join("half.idx");
-        let pack_path = dir.join("half.pack");
-        std::fs::write(&pack_path, vec![0u8; 200]).unwrap();
-        std::fs::write(&idx_path, bincode::serialize(&(key, 200usize, entries.clone())).unwrap()).unwrap();
+        let idx_path = dir.join("toolchain.idx");
+        let pack_path = dir.join("toolchain.pack");
+        std::fs::write(&pack_path, vec![0u8; 100]).unwrap();
+        std::fs::write(&idx_path, bincode::serialize(&(key, 100usize, entries.clone())).unwrap()).unwrap();
 
-        let wanted: rustc_hash::FxHashSet<[u8; 32]> = [h1, h2, h3, h4].into_iter().collect();
+        let wanted: rustc_hash::FxHashSet<[u8; 32]> = [h1, h2, h3, h4, h5].into_iter().collect();
         let (c_num, c_den) = subpack_min_ratio(true);
-        assert!(workspace_subpack(&dir, &wanted, 400).is_none());
-        assert!(workspace_subpack_loaded(&dir, &wanted, 400, c_num, c_den).is_none());
+        assert!(workspace_subpack(&dir, &wanted, 500).is_none());
+        assert!(workspace_subpack_loaded(&dir, &wanted, 500, c_num, c_den).is_none());
         let (r_num, r_den) = subpack_min_ratio(false);
-        let hit = workspace_subpack_min(&dir, &wanted, 400, r_num, r_den).expect("1/4 threshold should accept 50% subpack");
+        let hit = workspace_subpack_min(&dir, &wanted, 500, r_num, r_den).expect("1/10 threshold should accept 20% subpack");
         assert_eq!(hit.0, key);
         assert_eq!(hit.1, pack_path);
         assert_eq!(hit.2, idx_path);
-        let loaded = workspace_subpack_loaded(&dir, &wanted, 400, r_num, r_den).expect("loaded subpack");
+        let loaded = workspace_subpack_loaded(&dir, &wanted, 500, r_num, r_den).expect("loaded subpack");
         assert_eq!(loaded.key, key);
-        assert_eq!(loaded.pack_len, 200);
+        assert_eq!(loaded.pack_len, 100);
         assert_eq!(loaded.entries, entries);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -12599,19 +12579,6 @@ mod region_header_cache_tests {
     }
 
     #[test]
-    fn region_pack_budget_uses_byte_cap_on_large_pages_and_count_on_4k() {
-        assert_eq!(region_pack_budget_for_page_size(4096), RegionPackBudget::Count(2));
-        assert_eq!(
-            region_pack_budget_for_page_size(16384),
-            RegionPackBudget::Bytes(REGION_PACK_MAX_BYTES_LARGE_PAGE),
-        );
-        assert_eq!(
-            region_pack_budget_for_page_size(65536),
-            RegionPackBudget::Bytes(REGION_PACK_MAX_BYTES_LARGE_PAGE),
-        );
-    }
-
-    #[test]
     fn prune_region_packs_byte_budget_keeps_two_mathlib_plus_toolchain_and_evicts_lru() {
         let dir = crate::cli::TempDir::new("leap-region-pack-prune");
         let write_pack = |stem: &str, bytes: usize, age_secs: u64| {
@@ -12627,14 +12594,14 @@ mod region_header_cache_tests {
         write_pack("mathlib-a", 2300, 300);
         write_pack("mathlib-b", 2300, 200);
         write_pack("toolchain", 1500, 100);
-        prune_region_packs(dir.path(), "toolchain", RegionPackBudget::Bytes(8000));
+        prune_region_packs(dir.path(), "toolchain", 8000);
         assert!(dir.path().join("mathlib-a.pack").exists());
         assert!(dir.path().join("mathlib-b.pack").exists());
         assert!(dir.path().join("toolchain.pack").exists());
 
         // Adding a fourth 2300-byte pack (8400 > 8000) evicts only the oldest (mathlib-a).
         write_pack("mathlib-c", 2300, 10);
-        prune_region_packs(dir.path(), "mathlib-c", RegionPackBudget::Bytes(8000));
+        prune_region_packs(dir.path(), "mathlib-c", 8000);
         assert!(!dir.path().join("mathlib-a.pack").exists());
         assert!(!dir.path().join("mathlib-a.idx").exists());
         assert!(dir.path().join("mathlib-b.pack").exists());
@@ -12642,9 +12609,15 @@ mod region_header_cache_tests {
         assert!(dir.path().join("mathlib-c.pack").exists());
 
         // keep_stem always survives even when it alone exceeds max_bytes.
-        prune_region_packs(dir.path(), "mathlib-c", RegionPackBudget::Bytes(1000));
+        prune_region_packs(dir.path(), "mathlib-c", 1000);
         assert!(dir.path().join("mathlib-c.pack").exists());
         assert!(!dir.path().join("mathlib-b.pack").exists());
         assert!(!dir.path().join("toolchain.pack").exists());
+    }
+
+    #[test]
+    fn prewarm_startup_pack_dir_skips_incomplete_dir() {
+        let dir = crate::cli::TempDir::new("leap-prewarm-incomplete");
+        prewarm_startup_pack_dir(dir.path());
     }
 }

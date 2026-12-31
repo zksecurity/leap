@@ -325,5 +325,8 @@ if [ -n "$elan" ]; then
   echo "Linked it as the elan toolchain \`leap\`: \`elan override set leap\` in a project makes its editor use leap."
 fi
 exec 8>&-
+if [ -x "$dir/bin/leap-elab" ] && [ -f "$dir/toolchain/modules.txt" ]; then
+  LEAP_TOOLCHAIN="$dir/toolchain" "$dir/bin/leap-elab" prewarm-pack "$dir/toolchain" > /dev/null 2>&1 || true
+fi
 echo "Installed leap $tag in $dir: \`leap build\` in a Lean $lean project builds it."
 echo "Added leap to PATH for new shells in$changed; for this shell, run: $now"

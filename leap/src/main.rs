@@ -104,6 +104,10 @@ fn command() {
         Some("lsp-template") => std::process::exit(lsp::template::serve()),
         Some("kernel-worker") => kernel::worker::serve(),
         Some("native-env") => elab::lean_meta::native_env(&args[2..]),
+        Some("prewarm-pack") => {
+            let Some(dir) = args.get(2) else { std::process::exit(2) };
+            elab::lean_meta::prewarm_startup_pack_dir(std::path::Path::new(dir));
+        }
         Some("executable-abi") => {
             lean_rt::patches::set_active_version(&args[2]).unwrap_or_else(|e| cli::fail(&e));
             elab::lean_meta::compare_executable_abi(

@@ -4375,27 +4375,11 @@ impl Workspace {
         if self.pack_prewarm.borrow().0.is_some() || crate::elab::lean_meta::region_packs_off() {
             return;
         }
-        // On 4 KiB-page hosts, only prewarm the toolchain region pack on cold runs for multi-package
-        // workspaces. On larger-page hosts (e.g. Apple Silicon macOS at 16 KiB), prewarm it for
-        // standalone projects too so small builds map the shared pack read-only instead of
-        // CoW-relocating every 4 KiB-aligned toolchain section.
-        let has_deps = std::fs::read_to_string(self.dir.join("lake-manifest.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .is_some_and(|m| m["packages"].as_array().is_some_and(|ps| !ps.is_empty()));
-        if !Self::should_prewarm_toolchain_pack(has_deps, leap_sys::mmap::page_size()) {
-            return;
-        }
         let base_dir = self.base.clone();
         self.pack_prewarm.borrow_mut().0 = Some(std::thread::spawn(move || {
             let set = crate::build::deps::DependencySet::load(&base_dir);
             crate::elab::lean_meta::prewarm_startup_pack_from_set(&set);
         }));
-    }
-
-    /// Whether cold workspace startup should prewarm the shared toolchain region pack in the background.
-    fn should_prewarm_toolchain_pack(has_deps: bool, page_size: usize) -> bool {
-        has_deps || page_size > crate::artifact::PAGE
     }
 
     /// Deterministic path to the resolver program set for this workspace's toolchain, computed
@@ -22336,13 +22320,5 @@ package dep
             Some("leap: preparing kernel cache for 3311 dependency modules (one-time for this dependency set)...".to_owned()),
         );
         assert_eq!(notice.poll(t1 + std::time::Duration::from_secs(30)), None);
-    }
-
-    #[test]
-    fn toolchain_pack_prewarm_enabled_when_host_page_exceeds_artifact_page() {
-        assert!(!super::Workspace::should_prewarm_toolchain_pack(false, 4096));
-        assert!(super::Workspace::should_prewarm_toolchain_pack(true, 4096));
-        assert!(super::Workspace::should_prewarm_toolchain_pack(false, 16384));
-        assert!(super::Workspace::should_prewarm_toolchain_pack(false, 65536));
     }
 }
