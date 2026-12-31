@@ -128,4 +128,4 @@ error: Demo/Using.lean:22:15: `given.vclaim` does not prove `Given.without`. It 
 A theorem whose name ends in `_given` is proved from the statements of others. For the theorem without that ending, name those after the claim, all of them and in the order in which the claim was made: `vlean_verify "FILE.vclaim" using A, B`.
 error: Demo/Using.lean:25:36: `Nat.succ` does not prove anything, so it cannot be a hypothesis of a claim.
 error: Demo/Using.lean:28:36: `same` is about every universe, and a hypothesis of a claim is about one.
-info: Demo/Using.lean:35:0: 'Given.from_an_axiom' depends on axioms: [VLean.sound, Given.own]
+info: Demo/Using.lean:35:0: 'Given.from_an_axiom' depends on axioms: [own, VLean.sound]
