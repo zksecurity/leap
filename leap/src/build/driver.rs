@@ -871,19 +871,24 @@ fn build_with(
         && (expect_kernel_work || *startup_only)
     {
         let placed = place_kernel_sections(&set);
-        if try_cached_ws_bootstrap(&set, &placed, cache_source).is_none()
-            && packed_kernel_image_plan(&set, &layout, &[], cache_source, false).is_none()
-            && let Some((_, base_secs, _)) = find_base_kernel_image(&set, cache_source, &placed)
-            && placed.len().saturating_sub(base_secs.len()) < LIVE_WS_RESTAGE_MIN_SUFFIX
-            && placed[base_secs.len()..].iter().all(|at| {
-                std::fs::metadata(&at.path)
-                    .is_ok_and(|meta| at.offset.saturating_add(at.len) <= meta.len())
-            })
-        {
-            if *startup_only {
-                skip_startup_only_kernel_image = true;
-            } else {
-                pending_live_ws_placed = Some(placed);
+        if try_cached_ws_bootstrap(&set, &placed, cache_source).is_none() {
+            if let Some(plan) = packed_kernel_image_plan(&set, &layout, &[], cache_source, false) {
+                bootstrap_lease_early = Some(plan.image);
+                early_kernel_hashes = Some(plan.sections);
+                early_sources.image_slots = Some(plan.slots);
+                projected_replay = plan.replay;
+            } else if let Some((_, base_secs, _)) = find_base_kernel_image(&set, cache_source, &placed)
+                && placed.len().saturating_sub(base_secs.len()) < LIVE_WS_RESTAGE_MIN_SUFFIX
+                && placed[base_secs.len()..].iter().all(|at| {
+                    std::fs::metadata(&at.path)
+                        .is_ok_and(|meta| at.offset.saturating_add(at.len) <= meta.len())
+                })
+            {
+                if *startup_only {
+                    skip_startup_only_kernel_image = true;
+                } else {
+                    pending_live_ws_placed = Some(placed);
+                }
             }
         }
     }
@@ -1385,10 +1390,22 @@ fn build_with(
         let mut zygote = super::checkpoint::Zygote::new(&mut cx, &layout, &selected, lanes, &mut held, cached, dep_kernel_cache, defer_kernel_init, precomputed_user_cache);
         zygote.set_pending_dep_write(deferred_dep_write.take());
         zygote.publish_cached();
+        // Re-evaluate dependency image capture with the cached dependency hits `publish_cached`
+        // just resolved (e.g. an incremental edit over `toolchain` where most deps hit `UserCache`).
+        let cached_dep_hits = zygote.published_dep_count(layout.dep_end);
+        let can_save_dep_kernel = can_save_dep_kernel
+            && !should_skip_dep_kernel_save(
+                layout.names.len() - layout.dep_end,
+                (layout.deps - dep_toolchain_len) + cached_dep_hits,
+                (layout.dep_end - layout.deps).saturating_sub(cached_dep_hits),
+            );
+        if !can_save_dep_kernel {
+            zygote.disable_dep_kernel_cache();
+        }
         // A startup-only run prepares the dependency image on disk and warms the parser and
         // runtime. Only a working lane, a pending repack or a working-set capture needs to
         // install that image in the live checker. Keep dependency image publication intact.
-        let need_image = capture || (!*startup_only && (layout.dep_end > layout.deps || !zygote.done()));
+        let need_image = capture || (!*startup_only && ((can_save_dep_kernel && layout.dep_end > layout.deps) || !zygote.done()));
         if defer_kernel_init && need_image {
             let fallback_dep = preselected_ws_fallback_dep.take().unwrap_or_else(|| {
                 super::checkpoint::WsFallbackDep::Ready(bootstrap_lease.take().expect("the dependencies' kernel image"))
@@ -3977,7 +3994,7 @@ pub(crate) fn seed_live_replayed_suffix(
 /// Persist a ~0.5–1 GiB workspace-prefix kernel image only when the replayed workspace suffix is
 /// large enough (or actually stalled startup long enough) that amortizing the multi-second image
 /// serialization + fsync pays off on subsequent edits.
-const LIVE_WS_RESTAGE_MIN_SUFFIX: usize = 256;
+pub(crate) const LIVE_WS_RESTAGE_MIN_SUFFIX: usize = 256;
 const LIVE_WS_RESTAGE_MIN_AWAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn should_start_live_ws_restage(

@@ -8388,16 +8388,29 @@ impl Workspace {
                 hits.iter().map(|(m, _, _, _)| dep_by_name[m.as_str()]).collect();
             let partial_entries: Vec<(String, crate::artifact::Hash, crate::build::user_cache::Entry)> =
                 hits.into_iter().map(|(m, k, e, _)| (m, k, e)).collect();
+            let order = crate::build::plan::dependency_order(&partial_deps);
+            let partial_modules: Vec<(String, crate::artifact::Hash)> =
+                order.iter().map(|&k| (partial_entries[k].0.clone(), partial_entries[k].2.artifact)).collect();
+            let sets_root = crate::elab::lean_meta::cache_dir().join("sets");
+            let partial_dir = dependency_set_dir(&sets_root, &base, &partial_modules);
+            // Reuse any already-warmed partial dependency set regardless of size. Only pay to
+            // materialize a brand-new partial snapshot/parser set when the cached prefix is large
+            // enough to outweigh restoring only the dirty modules' imports over `base`.
+            let partial_warm = crate::build::deps::DependencySet::is_complete(&partial_dir)
+                && (has_snapshot(&partial_dir) || has_image(&partial_dir));
+            if !partial_warm && partial_modules.len() < crate::build::LIVE_WS_RESTAGE_MIN_SUFFIX {
+                return DependencySetMatch::None;
+            }
             let covered: rustc_hash::FxHashSet<String> =
                 partial_entries.iter().map(|(m, _, _)| m.clone()).collect();
-            let sets_root = crate::elab::lean_meta::cache_dir().join("sets");
-            let packed = pack_canonical_dependency_set_in(
+            let packed = pack_ordered_dependency_set_in(
                 &sets_root,
                 &base,
                 &self.base.join("head.jsonl"),
                 cache.store(),
-                &partial_deps,
+                &partial_modules,
                 &partial_entries,
+                &order,
             );
             return DependencySetMatch::Partial { packed, covered };
         }
@@ -10720,6 +10733,18 @@ fn pack_canonical_dependency_set_in(
     let order = crate::build::plan::dependency_order(deps);
     let modules: Vec<(String, crate::artifact::Hash)> =
         order.iter().map(|&k| (entries[k].0.clone(), entries[k].2.artifact)).collect();
+    pack_ordered_dependency_set_in(sets_root, base, head, store, &modules, entries, &order)
+}
+
+fn pack_ordered_dependency_set_in(
+    sets_root: &Path,
+    base: &crate::build::deps::DependencySet,
+    head: &Path,
+    store: &Path,
+    modules: &[(String, crate::artifact::Hash)],
+    entries: &[(String, crate::artifact::Hash, crate::build::user_cache::Entry)],
+    order: &[usize],
+) -> PackedDeps {
     let messages: Vec<(String, String)> = order
         .iter()
         .filter_map(|&k| {
@@ -10727,18 +10752,27 @@ fn pack_canonical_dependency_set_in(
             (!entry.messages.is_empty()).then(|| (name.clone(), entry.messages.clone()))
         })
         .collect();
-    PackedDeps { dir: write_dependency_set(sets_root, base, head, store, &modules), messages }
+    PackedDeps { dir: write_dependency_set(sets_root, base, head, store, modules), messages }
 }
 
-/// The dependency set under `sets_root` of the modules of `base` and then `modules`, each with its artifact in `store`, in canonical order:
-/// written unless it is there.
-fn write_dependency_set(sets_root: &Path, base: &crate::build::deps::DependencySet, head: &Path, store: &Path, modules: &[(String, crate::artifact::Hash)]) -> PathBuf {
+/// Canonical directory under `sets_root` for the dependency set of `base` followed by `modules`.
+fn dependency_set_dir(
+    sets_root: &Path,
+    base: &crate::build::deps::DependencySet,
+    modules: &[(String, crate::artifact::Hash)],
+) -> PathBuf {
     let mut key = blake3::Hasher::new();
     for hash in base.modules.iter().map(|m| &m.hash).chain(modules.iter().map(|(_, h)| h)) {
         key.update(hash);
     }
     key.update(crate::build::deps::Layers::over(base).text().as_bytes());
-    let dir = sets_root.join(key.finalize().to_hex().as_str());
+    sets_root.join(key.finalize().to_hex().as_str())
+}
+
+/// The dependency set under `sets_root` of the modules of `base` and then `modules`, each with its artifact in `store`, in canonical order:
+/// written unless it is there.
+fn write_dependency_set(sets_root: &Path, base: &crate::build::deps::DependencySet, head: &Path, store: &Path, modules: &[(String, crate::artifact::Hash)]) -> PathBuf {
+    let dir = dependency_set_dir(sets_root, base, modules);
     if crate::build::deps::DependencySet::is_complete(&dir) {
         crate::build::deps::DependencySet::renew(&dir);
     } else {
