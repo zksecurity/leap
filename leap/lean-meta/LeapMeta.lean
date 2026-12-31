@@ -1486,9 +1486,7 @@ def forceDiagnostic (file : String × FileMap) (env : Environment) (opts : Optio
   let make : MetaM MessageData := do
     let ex ← tryCatchRuntimeEx (do action; pure none) (fun ex => pure (some ex))
     match ex with
-      | some (.error _ msg) =>
-        let nc := { currNamespace := ← getCurrNamespace, openDecls := ← getOpenDecls }
-        return .withNamingContext nc (← addMessageContext msg)
+      | some (.error _ msg) => addMessageContext msg
       | some ex => throw ex
       | none => throwError "native diagnostic operation returned without throwing"
   let (msg, st) ← (make.run' metaCtx { mctx }).toIO core

@@ -1846,9 +1846,9 @@ fn isolated_in<C: Core>(rt: &mut Rt<H<C>>, action: Ref<'_>, env: super::Env<'_>,
     let action = owned(rt, action)?;
     crate::elab::hygiene::with_realization_scope(|| isolated_scope(rt, id, false, |rt| {
         rt.elab().command_scope = crate::elab::hygiene::FRONTEND_SCOPE;
-        let hygiene = rt.elab().m.opts().hygiene;
-        *rt.elab().m.opts_mut() = native_options(rt, opts.borrow().erase())?;
-        rt.elab().m.opts_mut().hygiene = hygiene;
+        let native = native_options(rt, opts.borrow())?;
+        let m = &mut rt.elab().m;
+        m.set_opts(crate::meta::Opts { hygiene: m.opts().hygiene, ..native });
         super::super::options::with_inherited(rt, opts.clone(), |rt| {
             let result: Obj = rt.apply_obj(action.clone(), [env.get().to_owned(), opts.clone().erase(), Obj::scalar(0)])?;
             owned(rt, result.borrow())
@@ -1857,13 +1857,14 @@ fn isolated_in<C: Core>(rt: &mut Rt<H<C>>, action: Ref<'_>, env: super::Env<'_>,
 }
 
 /// Decode an immutable option snapshot once while it remains the last one used by a realization.
-fn native_options<C: Core>(rt: &mut Rt<H<C>>, opts: Ref<'_>) -> R<crate::meta::Opts> {
+fn native_options<C: Core>(rt: &mut Rt<H<C>>, options: Ref<'_, lean_rt::views::Options>) -> R<crate::meta::Opts> {
+    let opts = options.erase();
     if let Some(cached) = &rt.host.exts.realizations.native_options && cached.source.ref_handle().same(opts) {
         return Ok(cached.value);
     }
     let f = rt.host.fns.realization_helpers[5];
     let values = rt.call_objs(f, vec![opts.to_owned()])?;
-    let mut value = crate::meta::Opts::default();
+    let mut value = crate::meta::Opts { smart_unfolding: super::super::options::smart_unfolding_in(options), ..Default::default() };
     for (i, key) in ["debug.terminalTacticsAsSorry", "backward.isDefEq.respectTransparency", "backward.isDefEq.respectTransparency.types",
         "maxSynthPendingDepth", "autoImplicit", "relaxedAutoImplicit", "match.ignoreUnusedAlts", "Elab.async",
         "maxHeartbeats", "synthInstance.maxHeartbeats", "backward.inferInstanceAs.wrap.reuseSubInstances",
@@ -2131,7 +2132,7 @@ mod tests {
                 assert_eq!(retained.borrow().ref_count(), 2);
                 assert_eq!(retained.borrow().field(0).str(), "command-local conversion memo");
                 drop(retained);
-                let opts = super::super::super::options::caller(rt).unwrap().erase();
+                let opts = super::super::super::options::caller(rt).unwrap();
                 let profile = rt.profile.replace(lean_rt::interp::Profile::new(u64::MAX, || 0));
                 let original = native_options(rt, opts.borrow()).unwrap();
                 let calls = rt.profile.as_ref().unwrap().calls;
@@ -2139,7 +2140,7 @@ mod tests {
                 assert_eq!(rt.profile.as_ref().unwrap().calls, calls);
                 rt.profile = profile;
                 rt.elab().command.scope.options.push(("maxSynthPendingDepth".into(), "9".into()));
-                let changed = super::super::super::options::caller(rt).unwrap().erase();
+                let changed = super::super::super::options::caller(rt).unwrap();
                 rt.elab().command.scope.options.pop();
                 assert_eq!(native_options(rt, changed.borrow()).unwrap().max_synth_pending_depth, 9);
                 assert_eq!(native_options(rt, opts.borrow()).unwrap().max_synth_pending_depth, original.max_synth_pending_depth);

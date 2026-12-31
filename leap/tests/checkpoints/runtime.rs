@@ -3435,3 +3435,27 @@ run_meta do
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "Test.lean failed:\n{text}");
 }
+
+/// A C FFI shared library compiled against stock Lean's `lean.h` with eager symbol resolution (`-Wl,-z,now`)
+/// resolves every callable `LEAN_EXPORT` symbol in `leap-elab` and matches stock `lean` across big numbers,
+/// arrays, strings, byte/float arrays, floats, once-cells, thunks, tasks, `ST.Ref`, `apply_5`/`apply_m`,
+/// IO errors, panics, and `LEAN_ABORT_ON_NONLINEAR=1` (#1738).
+#[test]
+fn capi_dynlib_matches_stock_lean() {
+    let fixture = Project::temporary("capi-dynlib");
+    let root = &fixture.0;
+    let (_leap, leap_home, elan) = leap_install(root);
+    let mut cmd = Command::new("bash");
+    cmd.arg("capi-regress.sh")
+        .arg(env!("CARGO_BIN_EXE_leap-elab"))
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env_remove("LEAP_TOOLCHAIN");
+    let out = run_fixture_command(&mut cmd);
+    assert!(
+        out.status.success(),
+        "capi-regress.sh failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}

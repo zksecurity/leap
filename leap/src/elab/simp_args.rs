@@ -81,20 +81,17 @@ impl<C: Core> Elab<C> {
                     && fs.is_empty()
                 {
                     let id = self.m.fvar_id(x);
-                    if self.m.fdecl(id).val.is_some() && ctx.index_zeta_set.insert(id) {
+                    if self.m.fdecl(id).val.is_some() && ctx.zeta_delta_set.insert(id) {
                         ctx.zeta_delta_args.push(id);
                     }
                 }
             }
         }
-        let zeta = if ctx.index_zeta_set.is_empty() {
-            None
-        } else {
+        let zeta = ctx.zeta_delta_set.given().cloned().map(|set| {
             let tracking = self.m.enter_zeta_tracking();
             let (on, _) = self.m.zeta_delta_config();
-            let delta = self.m.enter_zeta_delta(on, ctx.index_zeta_set.clone());
-            Some((tracking, delta))
-        };
+            (tracking, self.m.enter_zeta_delta(on, set))
+        });
         let result = self.elab_simp_args_core(ctx, items, erase_local, kind, ignore_star, simproc_args);
         if let Some((tracking, delta)) = zeta {
             self.m.exit_zeta_delta(delta);

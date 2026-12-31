@@ -621,7 +621,7 @@ impl<C: Core> Elab<C> {
         for (k, v) in self.command.scope.options.iter() {
             opts.set(k, v);
         }
-        *self.m.opts_mut() = opts;
+        self.m.set_opts(opts);
 
         // Clear caches that depend on command-local declarations or macros.
         self.deprecated_syntax = None;

@@ -1285,7 +1285,7 @@ impl Meta {
                     if !can_cache {
                         Rc::new(self.global_candidates(body)?)
                     } else {
-                        let key = (body, reducible_class_field, self.defeq_config_key(), self.smart_unfolding);
+                        let key = (body, reducible_class_field, self.defeq_config_key(), self.opts.smart_unfolding);
                         match self.synth.scope(self.exporting).goal_insts.get(&key) {
                             Some(c) => c.clone(),
                             None => {

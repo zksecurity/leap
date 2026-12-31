@@ -20,6 +20,7 @@ Build on a machine with enough cores and memory: a release build of `leap-elab` 
 - Unit tests: `cargo test --release --lib --bins` in `leap/` and in `leap/lean-rt/`, `cargo test --release --lib` in `leap/leap-sys/`, `cargo test --release --locked` in `kernel/` (`bench/gate/unit-tests.sh` runs them).
 - A feature's fixture against stock Lean: the `leap/*-regress.sh` scripts.
 - Lean's own test suite: `bench/lean-tests/run.py`.
+- Random declarations against stock Lean: `bench/random/run.py`. A part of leap whose behaviour a change reworks gets a generator there.
 - A failed CI item again, as the CI ran it: the `bench/gate/rerun.sh` command the failing check names.
 
 The CI's jobs (`bench/ci/job.sh`) also build Lean core and project modules over prebuilt dependency data that only the CI's machines have. Test what you changed locally, and leave the full runs to the CI.

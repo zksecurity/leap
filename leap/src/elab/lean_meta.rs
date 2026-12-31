@@ -11424,7 +11424,7 @@ impl<C: Core> Elab<C> {
         self.set_eqn_options(entries);
         let result = f(self);
         self.command.scope.options = outer_scope;
-        *self.m.opts_mut() = opts;
+        self.m.set_opts(opts);
         result
     }
 
@@ -11456,16 +11456,16 @@ impl<C: Core> Elab<C> {
         let opts = *self.m.opts();
         let outer_scope = self.command.scope.options.clone();
         if let Some((declared, scope)) = self.command.declaration_options.get(&decl).cloned() {
-            *self.m.opts_mut() = declared;
+            self.m.set_opts(declared);
             self.command.scope.options = scope;
         } else if self.is_imported_const(decl) {
-            *self.m.opts_mut() = self.m.project_opts();
+            self.m.set_opts(self.m.project_opts());
             self.command.scope.options = Default::default();
         }
         self.set_eqn_options(entries);
         let result = f(self);
         self.command.scope.options = outer_scope;
-        *self.m.opts_mut() = opts;
+        self.m.set_opts(opts);
         result
     }
 
@@ -11478,7 +11478,7 @@ impl<C: Core> Elab<C> {
         ];
         let defaults = DEFAULTS.iter().map(|&(k, v)| (k.to_owned(), v.to_owned()));
         for (key, value) in defaults.chain(saved) {
-            self.m.opts_mut().set(&key, &value);
+            self.m.set_option(&key, &value);
             self.command.scope.options.push((key, value));
         }
     }

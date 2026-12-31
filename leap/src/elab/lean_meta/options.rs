@@ -59,6 +59,11 @@ pub(super) fn smart_unfolding(core: Ref<'_, lean::CoreContext>) -> bool {
     (core.option_flags() & OPT_FLAG_SMART_UNFOLDING) != 0
 }
 
+/// `smartUnfolding.get opts`.
+pub(super) fn smart_unfolding_in(opts: Ref<'_, lean::Options>) -> bool {
+    SMART_UNFOLDING.with(|key| bool_in(opts, key.borrow(), true))
+}
+
 pub(super) fn smart_unfolding_cached<C: Core>(_rt: &mut Rt<MetaHost<C>>, core: Ref<'_, lean::CoreContext>) -> bool {
     (core.option_flags() & OPT_FLAG_SMART_UNFOLDING) != 0
 }
@@ -719,27 +724,27 @@ pub(super) fn with_native_from<C: Core, T>(rt: &mut Rt<MetaHost<C>>, base: Obj<l
             .filter(|(cb, co, _)| cb.borrow().addr() == ba && co.borrow().addr() == oa)
             .map(|(_, _, pairs)| pairs.clone());
         if let Some(pairs) = cached {
-            let native = rt.elab().m.opts_mut();
+            let mut native = outer;
             for (k, v) in pairs.iter() {
                 native.set(k.as_str(), v.as_str());
             }
+            rt.elab().m.set_opts(native);
         } else {
             let result = lean_rt::calls::changed_native_options(rt, base.clone(), opts.clone(), Erased)?;
             let changes = super::io_value(rt, result, "native option changes")?;
             let mut pairs = Vec::with_capacity(changes.borrow().len());
-            {
-                let native = rt.elab().m.opts_mut();
-                for pair in changes.borrow().iter() {
-                    let (k, v) = (pair.fst().as_str(), pair.snd().as_str());
-                    native.set(k, v);
-                    pairs.push((k.to_owned(), v.to_owned()));
-                }
+            let mut native = outer;
+            for pair in changes.borrow().iter() {
+                let (k, v) = (pair.fst().as_str(), pair.snd().as_str());
+                native.set(k, v);
+                pairs.push((k.to_owned(), v.to_owned()));
             }
+            rt.elab().m.set_opts(native);
             rt.host.option_diff_cache = Some((base, opts.clone(), std::rc::Rc::from(pairs)));
         }
     }
     let result = with_inherited(rt, opts, f);
-    *rt.elab().m.opts_mut() = outer;
+    rt.elab().m.set_opts(outer);
     Ok(result)
 }
 
