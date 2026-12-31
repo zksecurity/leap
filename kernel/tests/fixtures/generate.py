@@ -10,6 +10,7 @@ CACHE = KERNEL / "target" / "fixtures"
 
 
 def generate(root: Path):
+    import nested_binders
     import small
     import verification
 
@@ -47,6 +48,7 @@ def generate(root: Path):
     literals = KERNEL / "tests" / "lean-deviations" / "LiteralNames.lean"
     for case in ("fake-legacy-string", "fake-size", "fake-get"):
         (tests / (case + ".ndjson")).write_bytes(run_lean(literals, [case], tests))
+    nested_binders.generate(tests)
     small.generate(root)
     verification.generate(root)
 

@@ -16,7 +16,7 @@
   ones, must be accepted; the others declare a reserved name with the wrong kind or as unsafe or
   partial, and must be rejected.
 - `slices/`: stock exports of byte literals and modular arithmetic, borrow and enumeration proofs.
-- `lean-deviations/`: comparisons with stock Lean on accessibility recursion, numeral limits and literal operations.
+- `lean-deviations/`: comparisons with stock Lean on accessibility recursion, numeral limits, literal operations and nested binders.
 
 A rejected input that declares unsafe or partial constants may be declined instead: this
 checker does not vouch for unsafe code, and declining does not accept it.
@@ -134,6 +134,8 @@ def generated_cases(root):
     yield REJECT, "lean-deviations/opaque-theorem-major.ndjson", root / "opaque-theorem-major.ndjson", TIMEOUT
     yield ACCEPT, "lean-deviations/nat-alias-conversion.ndjson", root / "nat-alias-conversion.ndjson", TIMEOUT
     yield ACCEPT, "lean-deviations/nat-big-alias-conversion.ndjson", root / "nat-big-alias-conversion.ndjson", TIMEOUT
+    for root_name in ("Same", "W₂", "Names", "Flags"):
+        yield ACCEPT, f"lean-deviations/nested-{root_name}.ndjson", root / f"nested-{root_name}.ndjson", TIMEOUT
     for name in ("fake-legacy-string", "fake-size", "fake-get"):
         yield ACCEPT, f"lean-deviations/{name}.ndjson", root / f"{name}.ndjson", TIMEOUT
 
