@@ -47,6 +47,30 @@ impl<H: Host> AbsorbMode<H> {
     }
 }
 
+impl<H: Host> Rt<H> {
+    /// Record an impure host action from a conditionally-pure host override when its host-backed branch is taken
+    /// during kept-initializer recording or warm deferred replay. Outside init watch this is a single tag check.
+    #[inline]
+    pub fn note_init_act(&mut self, what: &str) -> R<()> {
+        match &mut self.absorbing {
+            AbsorbMode::InitRecord(st) => {
+                st.cur_acted = true;
+                if st.cur_act_name.is_none() {
+                    st.cur_act_name = Some(what.to_string());
+                }
+                Ok(())
+            }
+            AbsorbMode::InitWarmDeferred(st) => {
+                if st.fallback.is_none() {
+                    st.fallback = Some(format!("deferred initializer invoked host action {what}"));
+                }
+                Err(Trap(String::new()))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 struct WatchedSlot<H: Host> {
     orig_entry: Entry<H>,
     orig_kind: Kind<H>,

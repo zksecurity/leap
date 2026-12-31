@@ -40,7 +40,7 @@ lean_rt::prim! {
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<MetaHost<C>>) {
-    rt.over_sig(key::<C>());
+    rt.over_sig_pure(key::<C>());
 }
 
 #[cfg(test)]

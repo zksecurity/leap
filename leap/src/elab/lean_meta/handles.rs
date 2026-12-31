@@ -1849,6 +1849,7 @@ pub fn expr_data<C: Core>(rt: &mut Rt<MetaHost<C>>, o: Ref) -> R<u64> {
     let Some((k_full, d)) = o.external_word() else {
         return Ok(o.scalar_field::<u64>(o.num_objs(), 0));
     };
+    rt.note_init_act("handles::expr_data(external)")?;
     if k_full & 0xff == K_EXPR && let Some(v) = rt.host.hs.slot(d).data {
         return Ok(v);
     }

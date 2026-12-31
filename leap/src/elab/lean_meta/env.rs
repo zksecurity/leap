@@ -6583,6 +6583,7 @@ fn constant_at<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, n: Name) -> R<Option
 // `SMap.find? (m) (k)` and `SMap.find?' (m) (k)`, each specialization, on the engine's constant map.
 fn smap_find<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
     let Some((consts, key)) = constants_arg(rt, a) else { return rt.fallback(a) };
+    rt.note_init_act("Lean.SMap.find?(engine)")?;
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     Ok(match constants_find(rt, consts, key)? {
         Some(c) => some_obj(c.into_obj()).into_raw() as u64,
@@ -6592,6 +6593,7 @@ fn smap_find<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
 // `SMap.contains (m) (k)`, each specialization, on the engine's constant map: a `._boxed` variant's `Bool` boxed.
 fn smap_contains<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
     let Some((consts, key)) = constants_arg(rt, a) else { return rt.fallback(a) };
+    rt.note_init_act("Lean.SMap.contains(engine)")?;
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     let found = constants_find(rt, consts, key)?.is_some();
     let boxed = rt.fns[rt.current() as usize].head.as_ref().is_some_and(|h| h.ret_is_obj());
@@ -6602,6 +6604,7 @@ fn smap_contains<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
 // its arguments as the declaration does, so that another map's insert, which runs the IR, gets the map it owns.
 fn smap_insert<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
     let Some(i) = constants_arg_index(rt, a) else { return rt.fallback_given(a) };
+    rt.note_init_act("Lean.SMap.insert(engine)")?;
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     let (Some(consts), Some(key), Some(val)) = (rt.object_arg(a, i), rt.object_arg(a, i + 1), rt.object_arg(a, i + 2)) else {
         return rt.fallback_given(a);
@@ -20382,8 +20385,8 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     for n in ["Lean.ParametricAttribute.getParamFromExt?", "Lean.ParametricAttribute.getParamFromExt?._redArg"] {
         rt.over(n, parametric_attribute_get, Own::Borrow);
     }
-    let specialized: &[(&str, Prim<H<C>>)] = &[
-        ("Lean.Environment.realizeValue", realize::value),
+    rt.over_specialized("Lean.Environment.realizeValue", realize::value, Own::Borrow);
+    let pure_smap: &[(&str, Prim<H<C>>)] = &[
         ("Lean.ConstMap.find?", smap_find),
         ("Lean.ConstMap.find?'", smap_find),
         ("Lean.ConstMap.contains", smap_contains),
@@ -20391,11 +20394,11 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
         ("Lean.SMap.find?'", smap_find),
         ("Lean.SMap.contains", smap_contains),
     ];
-    for (n, f) in specialized {
-        rt.over_specialized(n, *f, Own::Borrow);
+    for (n, f) in pure_smap {
+        rt.over_specialized_pure(n, *f, Own::Borrow);
     }
     for n in ["Lean.ConstMap.insert", "Lean.SMap.insert", "Lean.SMap.insert'"] {
-        rt.over_specialized(n, smap_insert, Own::Decl);
+        rt.over_specialized_pure(n, smap_insert, Own::Decl);
     }
     maps::register(rt);
 }

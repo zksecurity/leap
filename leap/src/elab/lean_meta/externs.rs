@@ -67,9 +67,25 @@ pub fn table<C: Core>() -> Vec<Extern<MetaHost<C>>> {
 
 /// Register the meta layer's externs as the host's replacements of Lean's.
 pub fn register<C: Core>(rt: &mut Rt<MetaHost<C>>) {
+    const INIT_PURE_EXTERNS: &[&str] = &[
+        "lean_expr_data",
+        "lean_expr_equal",
+        "lean_expr_eqv",
+        "lean_expr_has_loose_bvar",
+        "lean_expr_lt",
+        "lean_expr_mk_app_data",
+        "lean_expr_mk_data",
+        "lean_expr_quick_lt",
+        "lean_level_eq",
+        "lean_level_mk_data",
+    ];
     for x in table::<C>() {
         let Own::Typed(sig) = x.own else { unreachable!("the meta layer's externs are typed") };
-        rt.over_typed(x.lean, lean_rt::typed::Typed { imp: x.imp, sig });
+        if INIT_PURE_EXTERNS.contains(&x.symbol) {
+            rt.over_typed_pure(x.lean, lean_rt::typed::Typed { imp: x.imp, sig });
+        } else {
+            rt.over_typed(x.lean, lean_rt::typed::Typed { imp: x.imp, sig });
+        }
     }
 }
 

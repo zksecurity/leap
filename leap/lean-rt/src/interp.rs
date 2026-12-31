@@ -2484,6 +2484,18 @@ impl<H: Host> Rt<H> {
         self.mark_override_init_pure(S::NAME);
     }
 
+    /// Like [`Rt::over`], marked pure for kept-initializer recording.
+    pub fn over_pure(&mut self, name: &str, f: Prim<H>, own: Own) {
+        self.over(name, f, own);
+        self.mark_override_init_pure(name);
+    }
+
+    /// Like [`Rt::over_typed`], marked pure for kept-initializer recording.
+    pub fn over_typed_pure(&mut self, name: &str, f: crate::typed::Typed<H>) {
+        self.over_typed(name, f);
+        self.mark_override_init_pure(name);
+    }
+
     /// Replace the function `name` and each of its specializations by a primitive, before the IR is added. The
     /// primitive sees the arguments of whichever variant was called (its declaration's parameters), taking them as
     /// `own` says, and runs that variant's IR for the arguments it does not serve: through [`Rt::fallback`] with
@@ -2492,6 +2504,12 @@ impl<H: Host> Rt<H> {
         assert!(self.fns.is_empty(), "override {name} registered after the IR");
         self.register_suffixes(name);
         self.specialized.insert(name, f, own, crate::externs::InitEffect::Act);
+    }
+
+    /// Like [`Rt::over_specialized`], marked pure for kept-initializer recording.
+    pub fn over_specialized_pure(&mut self, name: &str, f: Prim<H>, own: Own) {
+        self.over_specialized(name, f, own);
+        self.mark_override_init_pure(name);
     }
 
     /// Mark an already-registered host override as pure for kept-initializer recording (it neither mutates

@@ -383,23 +383,23 @@ pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig_pure(name_str6::<C>());
     rt.over_sig_pure(name_str7::<C>());
     rt.over_sig_pure(name_str8::<C>());
-    rt.over_sig(sort::<C>());
-    rt.over_sig(fvar::<C>());
-    rt.over_sig(mvar::<C>());
-    rt.over_sig(constant::<C>());
-    rt.over_sig(sort_1::<C>());
-    rt.over_sig(fvar_1::<C>());
-    rt.over_sig(mvar_1::<C>());
-    rt.over_sig(constant_1::<C>());
-    rt.over_sig(level_succ::<C>());
-    rt.over_sig(level_max::<C>());
-    rt.over_sig(level_imax::<C>());
-    rt.over_sig(level_param::<C>());
-    rt.over_sig(level_mvar::<C>());
-    rt.over_sig(app::<C>());
-    rt.over_sig(lam::<C>());
-    rt.over_sig(forall::<C>());
-    rt.over_sig(let_expr::<C>());
+    rt.over_sig_pure(sort::<C>());
+    rt.over_sig_pure(fvar::<C>());
+    rt.over_sig_pure(mvar::<C>());
+    rt.over_sig_pure(constant::<C>());
+    rt.over_sig_pure(sort_1::<C>());
+    rt.over_sig_pure(fvar_1::<C>());
+    rt.over_sig_pure(mvar_1::<C>());
+    rt.over_sig_pure(constant_1::<C>());
+    rt.over_sig_pure(level_succ::<C>());
+    rt.over_sig_pure(level_max::<C>());
+    rt.over_sig_pure(level_imax::<C>());
+    rt.over_sig_pure(level_param::<C>());
+    rt.over_sig_pure(level_mvar::<C>());
+    rt.over_sig_pure(app::<C>());
+    rt.over_sig_pure(lam::<C>());
+    rt.over_sig_pure(forall::<C>());
+    rt.over_sig_pure(let_expr::<C>());
 }
 
 #[cfg(test)]
