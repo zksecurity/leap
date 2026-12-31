@@ -246,15 +246,14 @@ mod tests {
                 let (mut cold_rt, _) = load_rt::<Native>(images_cold, None);
                 cold_rt.resolve_calls().unwrap();
                 cold_rt.init_origins.clear();
-                let hb_cold_before = lean_rt::obj::heartbeats();
                 let cold_failed = cold_rt.run_inits();
-                let hb_cold_delta = lean_rt::obj::heartbeats() - hb_cold_before;
                 assert!(cold_failed.is_empty(), "cold reference init failures: {cold_failed:?}");
 
-                assert_eq!(hb_warm_delta, hb_cold_delta, "heartbeat delta mismatch between warm and cold startup");
+                assert_eq!(hb_warm_delta, 0, "warm kept-initializer install must not charge heartbeats");
                 let (consts, refs) = warm_rt
                     .structural_parity_against(&cold_rt)
                     .expect("warm kept runtime must match cold startup identically");
+                eprintln!("differential parity ok: {consts} constants, {refs} IO.Ref cells, {n_deferred} deferred");
                 assert!(consts > 10_000, "expected full Lean startup constants, got {consts}");
                 assert!(refs > 50, "expected Lean IO.Ref cells, got {refs}");
             })
