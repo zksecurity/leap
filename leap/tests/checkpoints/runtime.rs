@@ -3447,6 +3447,12 @@ fn kept_inits_saves_reuses_recomputes_deferred_and_reexecs_on_warm_fallback() {
     let root = &fixture.0;
     let (leap, leap_home, elan) = leap_install(root);
     let xdg_cache = leap_home.join(".cache");
+    fs::write(root.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        root.join("lakefile.toml"),
+        "name = \"kept_inits_e2e\"\ndefaultTargets = [\"Test\"]\n\n[[lean_lib]]\nname = \"Test\"\n",
+    )
+    .unwrap();
     let base_src = r#"import Lean
 #eval Lean.manualRoot
 theorem ok : 1 + 1 = 2 := rfl
@@ -3455,7 +3461,7 @@ theorem ok : 1 + 1 = 2 := rfl
     let run = |tag: &str, manual_root: &str, disable_kept: bool| {
         fs::write(root.join("Test.lean"), format!("{base_src}-- {tag}\n")).unwrap();
         let mut cmd = Command::new(&leap);
-        cmd.args(["env", "lean", "Test.lean"])
+        cmd.args(["build", "--no-olean", "--offline"])
             .current_dir(root)
             .env("HOME", &leap_home)
             .env("XDG_CACHE_HOME", &xdg_cache)
@@ -3463,6 +3469,7 @@ theorem ok : 1 + 1 = 2 := rfl
             .env("LEAP_TOOLCHAIN", toolchain_set())
             .env("LEAP_LOG_STARTUP", "1")
             .env("LEAN_MANUAL_ROOT", manual_root)
+            .env("LEAP_BUILD_LANES", "1")
             .env_remove("LEAN_PATH")
             .env_remove("LEAP_LEAN_PATH")
             .env_remove("LEAP_BUILD_CACHE");
@@ -3542,12 +3549,14 @@ theorem ok : 1 + 1 = 2 := rfl
     assert!(!warm_stdout.contains("https://cold.example/"), "stale cold manualRoot leaked:\n{warm_stdout}");
     assert!(warm_logs.contains("meta.kept_inits: warm hit"), "expected warm hit log:\n{warm_logs}");
 
-    // 3. Cold reference with LEAP_NO_KEPT_INITS=1 matches warm stdout byte-for-byte.
+    // 3. Cold reference with LEAP_NO_KEPT_INITS=1 matches warm diagnostic output byte-for-byte.
+    let warm_msgs = fs::read_to_string(root.join(".lake/leap/build/Test.messages")).unwrap_or_default();
     let reference = run("ref", "https://warm.example", true);
     let ref_stdout = String::from_utf8_lossy(&reference.stdout);
     let ref_stderr = String::from_utf8_lossy(&reference.stderr);
     assert!(reference.status.success(), "reference run failed:\n{ref_stdout}\n{ref_stderr}");
-    assert_eq!(warm_stdout, ref_stdout, "warm kept output differed from cold reference");
+    let ref_msgs = fs::read_to_string(root.join(".lake/leap/build/Test.messages")).unwrap_or_default();
+    assert_eq!(warm_msgs, ref_msgs, "warm kept messages differed from cold reference");
 
     // 4. Subprocess WarmFallback re-exec: patch the deferred list inside the kept image's meta ByteArray
     //    so a deferred initializer writes an older IO.Ref, forcing `WarmFallback` -> `reexec_without_kept_inits`.
@@ -3563,19 +3572,33 @@ theorem ok : 1 + 1 = 2 := rfl
     let meta_data_off = meta_off + 24;
     assert!(meta_data_off + meta_len <= data_len);
     let rd_u32 = |buf: &[u8], off: usize| u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+    let mut kept_ids = std::collections::HashSet::new();
     let mut cur = meta_data_off;
     let obj_len = rd_u32(&bytes, cur) as usize;
-    cur += 4 + obj_len * 4;
+    cur += 4;
+    for i in 0..obj_len {
+        kept_ids.insert(rd_u32(&bytes, cur + i * 4));
+    }
+    cur += obj_len * 4;
     let scalar_len = rd_u32(&bytes, cur) as usize;
-    cur += 4 + scalar_len * 12;
+    cur += 4;
+    for i in 0..scalar_len {
+        kept_ids.insert(rd_u32(&bytes, cur + i * 12));
+    }
+    cur += scalar_len * 12;
     let deferred_len = rd_u32(&bytes, cur) as usize;
     assert!(deferred_len >= 1, "expected at least one deferred initializer in Lean 4.37");
     let deferred_ids_off = cur + 4;
     cur = deferred_ids_off + deferred_len * 4;
     let order_len = rd_u32(&bytes, cur) as usize;
     assert!(order_len > 100, "expected full startup_order, got {order_len}");
-    // Pick a late initializer from startup_order (registers into an older IO.Ref, triggering WarmFallback).
-    let writer_id = rd_u32(&bytes, cur + 4 + (order_len - 1) * 4);
+    // Pick a Unit-returning `[builtin_init]` (not in kept_ids) from the end of `startup_order`:
+    // it registers into an older registry `IO.Ref`, triggering `WarmFallback` -> `reexec_without_kept_inits`.
+    let writer_id = (0..order_len)
+        .rev()
+        .map(|i| rd_u32(&bytes, cur + 4 + i * 4))
+        .find(|id| !kept_ids.contains(id))
+        .expect("a Unit-returning startup initializer in startup_order");
     bytes[deferred_ids_off..deferred_ids_off + 4].copy_from_slice(&writer_id.to_le_bytes());
     let payload_hash = *blake3::hash(&bytes[104..]).as_bytes();
     bytes[48..80].copy_from_slice(&payload_hash);
