@@ -1,0 +1,120 @@
+== Demo/Bad.lean
+error: Demo/Bad.lean:5:63: There is no file `nothere.vclaim`. The path starts at the folder of this source file. If this project has proved `A.double_even` before, `leap succinct open` writes the claim again.
+
+Claims in that folder: `changed.vclaim`, `cut.vclaim`, `double_even.vclaim`, `folder.vclaim`, `format.vclaim`, `pointer.vclaim`, `publication.vclaim`, `several-reversed.vclaim`, `several.vclaim`, `text.vclaim`, `version.vclaim`
+error: Demo/Bad.lean:11:57: `double_even.vclaim` does not prove `C.other`. It proves `double_even`. Use the claim that was made for `C.other`, or make one.
+error: Demo/Bad.lean:15:63: `pointer.vclaim` is a Git LFS pointer, not the claim itself. Fetch the claim with `git lfs pull`.
+error: Demo/Bad.lean:16:64: The claim `cut.vclaim` is damaged or incomplete. Restore the file, or open the claim again.
+error: Demo/Bad.lean:17:64: The proof in `changed.vclaim` is not valid. The file has been changed, or it is for another version of vlean than this leap has. Restore the file, or open the claim again.
+error: Demo/Bad.lean:18:64: `text.vclaim` is not a vlean claim.
+error: Demo/Bad.lean:19:64: `version.vclaim` is for another version of vlean than this leap has. Make a new claim with the matching vlean.
+error: Demo/Bad.lean:20:64: `publication.vlean` is not a claim. It holds the complete proof. Give the claim for `E.double_even₆` here, a small file whose name ends in `.vclaim`.
+error: Demo/Bad.lean:21:64: The claim `folder.vclaim` cannot be read: it is a folder
+error: Demo/Bad.lean:22:64: `format.vclaim` was opened with another version of vlean than this leap has. Open it again from its publication with the matching vlean. The proof stays the same.
+error: Demo/Bad.lean:26:4: `vlean_verify` proves a whole theorem, not a step of its proof. This goal is not the statement of `step`:
+  double n % 2 = 0
+
+State the goal as a theorem of its own, prove that one with a claim, and use it here.
+error: Demo/Bad.lean:29:34: `vlean_verify` proves a whole theorem, not a step of its proof. Make it the whole proof here, or state the step as a theorem of its own, prove that one with a claim, and use it here.
+error: Demo/Bad.lean:31:43: `vlean_verify` only proves a named `theorem`, outside a `mutual` block. State this as a `theorem`.
+error: Demo/Bad.lean:32:41: `vlean_verify` only proves a named `theorem`, outside a `mutual` block. State this as a `theorem`.
+error: Demo/Bad.lean:35:58: The proof in `changed.vclaim` is not valid. The file has been changed, or it is for another version of vlean than this leap has. Restore the file, or open the claim again.
+info: Demo/Bad.lean:35:58: [vlean] changed.vclaim: root STARK: WhirError(MerkleVerify)
+error: Demo/Bad.lean:37:40: `several.vclaim` does not prove `elsewhere`. It proves `A`, `B`, `C`. Use the claim that was made for `elsewhere`, or make one.
+error: Demo/Bad.lean:39:49: No claim can prove `beyond`: its statement uses the axiom `assumed`. Claims permit only Lean's standard axioms.
+error: Demo/Bad.lean:40:62: `publication.vclaim` is not a claim, although it is called one: it holds other data of vlean. Give the claim for `mislabeled` here.
+error: Demo/Bad.lean:41:61: `double_even` is not a claim. Give the claim for `unlabeled` here, a small file whose name ends in `.vclaim`.
+error: Demo/Bad.lean:43:59: The path `/claims/double_even.vclaim` is absolute. Give the claim's path from the folder of this source file, so that every checkout of the project reads its own claim.
+info: Demo/Bad.lean:44:0: absolute
+== Demo/Changed.lean
+error: Demo/Changed.lean:4:63: `double_even.vclaim` proves a different statement named `double_even`. Here it says
+  ∀ (n : Nat), double n % 2 = 0
+
+Either this statement has changed since the claim was made, or a definition it uses has. Undo the change, or bring back the theorem's proof and make a new claim. An update of Lean, leap or a library can also change a definition.
+== Demo/Forged.lean
+info: Demo/Forged.lean:22:0: the claim's statement: accepted
+info: Demo/Forged.lean:22:0: False with this claim: refused. (kernel) the vlean certificate of `t2` is refused: no opening of the claim has the address 72a834e355b3ef1d3173888a6df08eca092dd0c46eaa7954763279060db70ccd
+info: Demo/Forged.lean:22:0: False with the certificate of the statement: refused. (kernel) the vlean certificate of `t3` is refused: certificate proposition does not match declared theorem type
+info: Demo/Forged.lean:22:0: no claim: refused. (kernel) the vlean certificate of `t4` is refused: it does not start with a vlean header
+info: Demo/Forged.lean:22:0: a claim cut short: refused. (kernel) the vlean certificate of `t5` is refused: line 4: missing LF
+info: Demo/Forged.lean:22:0: another name in the certificate: refused. (kernel) the vlean certificate of `t6` is refused: no opening of the claim has the address 775bd0e82f5e031c6adf00f50041885d26a5c2ea2aacc4eb3ea362d84efed993
+info: Demo/Forged.lean:22:0: an axiom left out: refused. (kernel) the vlean certificate of `t7` is refused: the claim proves this statement from other axioms: [194c418f2ddc888028cf4061091a7188025ab09736d184bb490a0b512f7427c8, 76f1e97f01a1cc483784e2a96c6400c27505e1087211bd60446b46330b1e9bc4]
+info: Demo/Forged.lean:22:0: an axiom too many: refused. (kernel) the vlean certificate of `t8` is refused: the claim proves this statement from other axioms: [194c418f2ddc888028cf4061091a7188025ab09736d184bb490a0b512f7427c8, 76f1e97f01a1cc483784e2a96c6400c27505e1087211bd60446b46330b1e9bc4]
+info: Demo/Forged.lean:22:0: axioms in another order: refused. (kernel) the vlean certificate of `t9` is refused: certificate let bindings out of canonical order or duplicated
+info: Demo/Forged.lean:22:0: under a binder: refused. (kernel) application type mismatch
+  VLean.sound "double_even" ⋯ (∀ (n : Nat), double n % 2 = 0) True.intro
+argument has type
+  True
+but function has type
+  VLean.Accepted "double_even" ⋯ (∀ (n : Nat), double n % 2 = 0) → ∀ (n : Nat), double n % 2 = 0
+info: Demo/Forged.lean:22:0: inside a proof: refused. (kernel) application type mismatch
+  VLean.sound "double_even" ⋯ (∀ (n : Nat), double n % 2 = 0) True.intro
+argument has type
+  True
+but function has type
+  VLean.Accepted "double_even" ⋯ (∀ (n : Nat), double n % 2 = 0) → ∀ (n : Nat), double n % 2 = 0
+info: Demo/Forged.lean:22:0: the evidence alone: refused. (kernel) declaration type mismatch, 't12' has type
+  True
+but it is expected to have type
+  VLean.Accepted "f" ⋯ False
+info: Demo/Forged.lean:22:0: as a definition: refused. (kernel) application type mismatch
+  VLean.sound "double_even" ⋯ (∀ (n : Nat), double n % 2 = 0) True.intro
+argument has type
+  True
+but function has type
+  VLean.Accepted "double_even" ⋯ (∀ (n : Nat), double n % 2 = 0) → ∀ (n : Nat), double n % 2 = 0
+info: Demo/Forged.lean:22:0: an ordinary false proof: refused. (kernel) declaration type mismatch, 't13' has type
+  True
+but it is expected to have type
+  False
+info: Demo/Forged.lean:22:0: an ordinary proof: accepted
+error: Demo/Forged.lean:49:0: (kernel) the vlean certificate of `wrong` is refused: no opening of the claim has the address 72a834e355b3ef1d3173888a6df08eca092dd0c46eaa7954763279060db70ccd
+info: Demo/Forged.lean:53:0: 'wrong' depends on axioms: [wrong]
+== Demo/Good.lean
+info: Demo/Good.lean:7:0: 'double_even' depends on axioms: [propext, Quot.sound, VLean.sound]
+info: Demo/Good.lean:8:0: double_even (n : Nat) : double n % 2 = 0
+info: Demo/Good.lean:9:0: theorem double_even : ∀ (n : Nat), double n % 2 = 0 :=
+let propext := @propext;
+let Quot.sound := @Quot.sound;
+VLean.sound "double_even" ⋯ (∀ (n : Nat), double n % 2 = 0) True.intro
+== Demo/Macro.lean
+info: Demo/Macro.lean:6:0: 'double_even' depends on axioms: [propext, Quot.sound, VLean.sound]
+== Demo/Messages.lean
+info: Demo/Messages.lean:6:0: `main.vclaim` proves `Sample.main`, but the hidden proof uses more than Lean's standard axioms: `sorryAx`
+
+The proof was unfinished when the claim was made. Finish it, and make a new claim.
+info: Demo/Messages.lean:6:0: `main.vclaim` proves `Sample.main`, but the hidden proof uses more than Lean's standard axioms: an axiom of its own
+
+Prove the theorem without them, or make them hypotheses of the theorem, and make a new claim.
+info: Demo/Messages.lean:6:0: `main.vclaim` proves a different statement named `Sample.main`. Here it says
+  True
+
+Either this statement has changed since the claim was made, or a definition it uses has. Undo the change, or bring back the theorem's proof and make a new claim. An update of Lean, leap or a library can also change a definition. The order of its universe parameters counts too.
+info: Demo/Messages.lean:6:0: The proof in `main.vclaim` builds on declarations that it does not prove. Compose it with the publication it extends, and open the claim from the result.
+info: Demo/Messages.lean:6:0: `main.vclaim` does not prove `Sample.main`. It proves `A`, `B`, `C`, `D`, `E`, 2 more. Use the claim that was made for `Sample.main`, or make one.
+info: Demo/Messages.lean:6:0: No claim can prove `Sample.main`: its statement uses `Nat.add`, which is `unsafe` or `partial`.
+info: Demo/Messages.lean:6:0: No claim can prove `Sample.main`: its statement has a number, text or name that is too large for vlean.
+info: Demo/Messages.lean:6:0: No claim can prove `Sample.main` here: its statement rests on `Nat.gcd`, which is not defined here as in Lean 4.36, the version that vlean is made for.
+info: Demo/Messages.lean:6:0: `main.vclaim` is not a claim, although it is called one: it holds other data of vlean. Give the claim for `Sample.main` here.
+info: Demo/Messages.lean:6:0: `main.vclaim` is not a claim. Give the claim for `Sample.main` here, a small file whose name ends in `.vclaim`.
+info: Demo/Messages.lean:6:0: leap could not verify the claim `main.vclaim`: its verifier is missing. If leap was updated while this editor was open, restart the editor. Otherwise install leap again.
+info: Demo/Messages.lean:6:0: leap could not verify the claim `main.vclaim`. `set_option trace.vlean true` before the theorem shows why.
+info: Demo/Messages.lean:6:0: leap cannot check claims on macOS yet, so `main.vclaim` cannot stand for a proof here.
+== Demo/Ordinary.lean
+info: Demo/Ordinary.lean:5:0: 'same' depends on axioms: [VLean.sound]
+info: Demo/Ordinary.lean:6:0: 'same_by' depends on axioms: [VLean.sound]
+info: Demo/Ordinary.lean:10:0: 'from_evidence' depends on axioms: [assumed, VLean.sound]
+== Demo/Renamed.lean
+info: Demo/Renamed.lean:9:0: 'Moved.double_even' depends on axioms: [propext, Quot.sound, VLean.sound]
+info: Demo/Renamed.lean:10:0: 'evenness' depends on axioms: [propext, Quot.sound, VLean.sound]
+== Demo/Several.lean
+info: Demo/Several.lean:12:0: 'b' depends on axioms: [VLean.sound]
+info: Demo/Several.lean:13:0: 'c' depends on axioms: [Classical.choice, VLean.sound]
+info: Demo/Several.lean:14:0: 'c'' depends on axioms: [Classical.choice, VLean.sound]
+== Demo/Statement.lean
+error: Demo/Statement.lean:3:59: `double_even.vclaim` proves a different statement named `double_even`. Here it says
+  ∀ (n : Nat), 2 ∣ double n
+
+Either this statement has changed since the claim was made, or a definition it uses has. Undo the change, or bring back the theorem's proof and make a new claim. An update of Lean, leap or a library can also change a definition.
+== Demo/Tactic.lean
+info: Demo/Tactic.lean:6:0: 'double_even' depends on axioms: [propext, Quot.sound, VLean.sound]

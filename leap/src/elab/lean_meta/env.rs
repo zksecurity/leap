@@ -18462,7 +18462,7 @@ fn decode_inductive<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>) -> R<InductDecl> {
 }
 
 /// `IO.CancelToken` is an optional token whose `setRef` Lean's `checkInterrupted` reads.
-fn cancel_token_set(cancel: Ref<'_>) -> bool {
+pub(super) fn cancel_token_set(cancel: Ref<'_>) -> bool {
     // The token's `IO.Ref Bool`.
     !cancel.is_scalar() && cancel.field(0).field(1).as_any_ref().is_some_and(|c| c.get_owned().borrow().unbox() != 0)
 }

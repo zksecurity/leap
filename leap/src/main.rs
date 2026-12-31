@@ -1,5 +1,6 @@
 use leap_elab::artifact;
 mod build;
+mod claims;
 mod cli;
 mod launch;
 mod lsp;
@@ -67,9 +68,9 @@ fn command() {
         std::process::exit(cli::run_check_resolve(std::path::Path::new(dir), std::path::Path::new(out)));
     }
     if args.get(1).map(String::as_str) == Some("--leap-check-build") {
-        let Some(dir) = args.get(2) else { std::process::exit(2) };
+        let (Some(dir), Some(set)) = (args.get(2), args.get(3)) else { std::process::exit(2) };
         leap_sys::allocator::configure_build_allocator();
-        fast_exit(cli::run_check_build(std::path::Path::new(dir)));
+        fast_exit(cli::run_check_build(std::path::Path::new(dir), set));
     }
     // Run as `leap`, the command line that replaces Lake's.
     if std::path::Path::new(&args[0]).file_name().is_some_and(|name| name == "leap") {

@@ -9379,6 +9379,7 @@ mod stand_in_validation_tests {
             abs: read_stale.clone(),
             source_relative: true,
             redirected_from: None,
+            content: Default::default(),
         };
         assert!(cache.record_with_interface(
             &mk_a, &exact_a, None, Some(sd_a_stale), &art_a_stale, "",

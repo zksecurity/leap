@@ -1,0 +1,5 @@
+name = "VLean"
+defaultTargets = ["VLean"]
+
+[[lean_lib]]
+name = "VLean"

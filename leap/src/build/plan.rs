@@ -1526,6 +1526,12 @@ pub(crate) fn only_imports(input: &str) -> bool {
     s.error.is_none() && s.at_end(s.pos) && s.imports.contains(&true)
 }
 
+/// Where another import can be added to the header of `input`: after the header, before what follows it.
+pub(crate) fn header_end(input: &str) -> Option<usize> {
+    let s = HeaderState::read(input, |_, _, _, _| ());
+    s.error.is_none().then(|| input[..s.pos].trim_end().len())
+}
+
 /// `ParseImports.State`.
 struct HeaderState<'a, F, I> {
     import: F,
@@ -2067,6 +2073,100 @@ pub struct LibMeta {
     pub native: Option<NativeCompileSpec>,
 }
 
+/// The library that leap brings along ([`crate::claims`]): its modules, for a workspace in which nothing has any of them. Whatever
+/// looks for a module looks here last, and only for one of these, so that a workspace that has no use for them has no trace of
+/// them.
+pub(crate) mod brought {
+    use super::*;
+
+    /// `LakeOptions.lean` has them too, for targets.
+    const MODULES: [&str; 2] = ["VLean", "VLean.Core"];
+    /// The key and the base name of its package. Lake's keys end in a number, and Lake escapes a name with a space.
+    pub(super) const PACKAGE: &str = "VLean of leap";
+
+    /// Whether `module` comes from here, for a workspace of which `provides` tells what modules it has a place for.
+    pub(crate) fn has(module: &str, provides: impl Fn(&str) -> bool) -> bool {
+        MODULES.contains(&module) && !MODULES.iter().any(|m| provides(m))
+    }
+
+    /// The targets that name the modules `imports`, of which a package, library or executable can have the name too. With `--no-vlean`
+    /// each is named as a module: another module of a library could reach a claim.
+    pub(crate) fn import_targets(imports: &[String]) -> std::borrow::Cow<'_, [String]> {
+        let named = |m: &String| !crate::claims::enabled() || MODULES.contains(&m.as_str());
+        if !imports.iter().any(named) { return imports.into(); }
+        imports.iter().map(|m| if named(m) { format!("+{m}") } else { m.clone() }).collect()
+    }
+
+    /// Whether `module` of a plan is of this library.
+    pub(crate) fn has_made(module: &Module) -> bool {
+        MODULES.contains(&module.name.as_str()) && module.file.starts_with(crate::claims::library_dir())
+    }
+
+    impl Plan {
+        /// The dependencies ([`Plan::dependencies`]) that a package brings, which the release server's cache can have: all but
+        /// the modules that leap brings along.
+        pub(crate) fn package_dependencies(&self) -> Vec<&Module> {
+            let mut modules = self.dependencies();
+            modules.retain(|m| !has_made(m));
+            modules
+        }
+
+        /// The first module that imports this library, and what it imports of it: none when the plan has the modules of these names
+        /// from the workspace.
+        pub(crate) fn importer_of_brought(&self) -> Option<(&Module, &str)> {
+            self.modules.iter().filter(|m| !has_made(m)).find_map(|m| Some((m, self.brought_among(m.imports.iter().map(|i| i.module.as_str()))?)))
+        }
+
+        /// The first of `imports` that is of this library.
+        pub(crate) fn brought_among<'a>(&self, mut imports: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+            imports.find(|import| MODULES.contains(import) && self.modules.iter().any(has_made))
+        }
+    }
+
+    /// The library, for a workspace whose packages have the ids that `taken` tells.
+    pub(super) fn library(taken: impl Fn(&str) -> bool) -> LibMeta {
+        let mut id = String::from("leap.VLean");
+        while taken(&id) { id.push('\''); }
+        let lib = workspace_library();
+        LibMeta {
+            pkg_id: Some(id), pkg_base_name: PACKAGE.into(), pkg_key_name: PACKAGE.into(), pkg_pretty_name: PACKAGE.into(),
+            pkg_dir: lib.src_dir.to_string_lossy().into_owned(), name: "VLean".into(), src_dir: lib.src_dir.clone(),
+            roots: lib.roots.clone(), globs: lib.globs.clone(),
+            settings: RawValue::from_string("[]".into()).expect("JSON"), lean_args: Vec::new(), weak_lean_args: Vec::new(), server_options: None,
+            precompile: false, precompile_imports: false, allow_non_modules: false, requires_module_system: false,
+            has_natives: false, plugins: Vec::new(), elab_only_default: false, native: None,
+        }
+    }
+
+    pub(super) fn package() -> WorkspacePkg {
+        let dir = crate::claims::library_dir();
+        let built = |of: &str| dir.join(".lake/build").join(of).to_string_lossy().into_owned();
+        WorkspacePkg { key_name: PACKAGE.into(), dir: dir.to_owned(), lean_lib_dir: built("lib/lean"), ir_dir: built("ir") }
+    }
+
+    pub(super) fn workspace_library() -> &'static WorkspaceLib {
+        static LIBRARY: std::sync::LazyLock<WorkspaceLib> = std::sync::LazyLock::new(|| WorkspaceLib {
+            // A root would have a place for every module below it.
+            pkg_key_name: PACKAGE.into(), src_dir: crate::claims::library_dir().to_owned(), roots: Vec::new(),
+            globs: MODULES.map(|m| GlobMeta { kind: "one".into(), name: m.into() }).into(), should_precompile_imports: false,
+        });
+        &LIBRARY
+    }
+}
+
+/// The libraries of a workspace by their index, and after them the one that leap brings along, once a module of it is taken.
+struct Libs<'a> {
+    of_workspace: &'a [LibMeta],
+    brought: std::cell::OnceCell<LibMeta>,
+}
+
+impl std::ops::Index<usize> for Libs<'_> {
+    type Output = LibMeta;
+    fn index(&self, i: usize) -> &LibMeta {
+        self.of_workspace.get(i).unwrap_or_else(|| self.brought.get().expect("the library that leap brings along"))
+    }
+}
+
 /// A Lake library module glob (`Lake.Glob`).
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct GlobMeta {
@@ -2284,7 +2384,7 @@ impl WorkspaceLayout {
 
     /// Mirror `Workspace.findModules` (`Lake/Config/Workspace.lean:285`): for each workspace package
     /// in package order, return the first library (in reversed `pkg.leanLibs` order) where `module`
-    /// is buildable (`LeanLibConfig.isBuildableModule`).
+    /// is buildable (`LeanLibConfig.isBuildableModule`). When there is none, the one that leap brings along, if it has the module.
     pub fn find_buildable_libs(&self, module: &str) -> Vec<&WorkspaceLib> {
         let parts = split_lean_name(module);
         let mut out = Vec::new();
@@ -2297,7 +2397,29 @@ impl WorkspaceLayout {
                 out.push(lib);
             }
         }
+        if out.is_empty() && self.lacks_brought(module) {
+            // What cannot be written is missing for who reads it.
+            let _ = crate::claims::write_library();
+            out.push(brought::workspace_library());
+        }
         out
+    }
+
+    /// Whether `module` is one that leap brings along for this workspace, and that is not in it yet.
+    pub(crate) fn lacks_brought(&self, module: &str) -> bool {
+        brought::has(module, |m| self.module_places(m).next().is_some())
+    }
+
+    /// Add the library that leap brings along, after the workspace's own.
+    fn add_brought(&mut self) {
+        self.packages.push(brought::package());
+        self.libraries.push(brought::workspace_library().clone());
+    }
+
+    /// Add the library that leap brings along if only `other` has it, the same workspace for other targets.
+    pub(crate) fn merge_brought(&mut self, other: &WorkspaceLayout) {
+        let has = |layout: &WorkspaceLayout| layout.packages.last().is_some_and(|p| p.key_name == brought::PACKAGE);
+        if has(other) && !has(self) { self.add_brought(); }
     }
 
     /// The workspace package that owns `module` (searching each package's libraries then
@@ -2522,6 +2644,7 @@ enum ModRef {
 fn plugin_module<'a>(
     plugin: &'a PluginMeta,
     meta: &WorkspaceMeta,
+    libs: &Libs<'_>,
     cwd: &Path,
     seed_idx: &rustc_hash::FxHashMap<&str, usize>,
     find_ws_lib: &mut dyn FnMut(&str) -> Option<usize>,
@@ -2531,7 +2654,7 @@ fn plugin_module<'a>(
         return Err("a Lean library without a module of the library's name, whose initializer Lean would run".into());
     };
     // A plan has one module of a name.
-    let of_lib = find_ws_lib(name).map(|i| mod_to_file_path(&meta.libs[i].src_dir, name, "lean"));
+    let of_lib = find_ws_lib(name).map(|i| mod_to_file_path(&libs[i].src_dir, name, "lean"));
     let of_seed = seed_idx.get(name.as_str()).map(|&i| meta.seed_modules[i].file.clone());
     let own = clean_lexical_path(cwd, file);
     if of_lib.is_none() || of_lib.into_iter().chain(of_seed).any(|other| clean_lexical_path(cwd, &other) != own) {
@@ -2600,12 +2723,26 @@ fn resolve_from_meta_with_kept(
         .collect();
     let parsed_libs: Vec<ParsedLib<'_>> = meta.libs.iter().map(|lib| ParsedLib::new_in(lib, cwd)).collect();
     let mut ws_cache: FxHashMap<String, Option<usize>> = FxHashMap::default();
+    let libs = Libs { of_workspace: &meta.libs, brought: Default::default() };
+    let provides = |m: &str| {
+        let parts = split_lean_name(m);
+        parsed_libs.iter().any(|lib| lib.is_buildable_module(&parts)) || meta.exes.iter().any(|e| e.root.name == m)
+    };
+    let taken = |id: &str| [&meta.root].into_iter().chain(meta.libs.iter().map(|l| &l.pkg_id)).chain(meta.exes.iter().map(|e| &e.root.pkg_id))
+        .any(|of| of.as_deref() == Some(id));
+    let unwritten = std::cell::RefCell::new(None);
     let mut find_ws_lib = |name: &str| -> Option<usize> {
         if let Some(&cached) = ws_cache.get(name) {
             return cached;
         }
         let parts = split_lean_name(name);
-        let found = parsed_libs.iter().position(|lib| lib.is_buildable_module(&parts));
+        let found = parsed_libs.iter().position(|lib| lib.is_buildable_module(&parts)).or_else(|| brought::has(name, provides).then(|| {
+            libs.brought.get_or_init(|| {
+                *unwritten.borrow_mut() = crate::claims::write_library().err();
+                brought::library(taken)
+            });
+            meta.libs.len()
+        }));
         ws_cache.insert(name.to_owned(), found);
         found
     };
@@ -2613,7 +2750,7 @@ fn resolve_from_meta_with_kept(
     let file_of = |name: &str, mref: ModRef| -> PathBuf {
         match mref {
             ModRef::Seed(i) => meta.seed_modules[i].file.clone(),
-            ModRef::Lib(i) => mod_to_file_path(&meta.libs[i].src_dir, name, "lean"),
+            ModRef::Lib(i) => mod_to_file_path(&libs[i].src_dir, name, "lean"),
         }
     };
 
@@ -2737,9 +2874,9 @@ fn resolve_from_meta_with_kept(
             if let Scanned::Ok { ref imports, .. } = res {
                 let plugins = match seed_idx.get(name.as_str()) {
                     Some(&i) => &meta.seed_modules[i].plugins[..],
-                    None => find_ws_lib(&name).map_or(&[][..], |i| &meta.libs[i].plugins),
+                    None => find_ws_lib(&name).map_or(&[][..], |i| &libs[i].plugins),
                 };
-                let plugins: Vec<&String> = plugins.iter().filter_map(|p| plugin_module(p, &meta, cwd, &seed_idx, &mut find_ws_lib).ok()).collect();
+                let plugins: Vec<&String> = plugins.iter().filter_map(|p| plugin_module(p, &meta, &libs, cwd, &seed_idx, &mut find_ws_lib).ok()).collect();
                 for module in imports.iter().map(|i| &i.module).chain(plugins) {
                     if !discovered.contains(module)
                         && let Some(lib_i) = find_ws_lib(module)
@@ -2752,6 +2889,7 @@ fn resolve_from_meta_with_kept(
             scanned.insert(name, res);
         }
     }
+    if let Some(e) = unwritten.take() { return Err(e); }
     if !read_files.is_empty() {
         let refs: Vec<&PathBuf> = read_files.iter().collect();
         let reals = super::plan_cache::canonicalize_paths(&refs);
@@ -2772,7 +2910,7 @@ fn resolve_from_meta_with_kept(
             let pkg_base = if is_seed && let Some(&si) = seed_idx.get(name.as_str()) {
                 meta.seed_modules[si].pkg_base_name.as_str()
             } else if let Some(li) = find_ws_lib(&name) {
-                meta.libs[li].pkg_base_name.as_str()
+                libs[li].pkg_base_name.as_str()
             } else {
                 continue;
             };
@@ -2799,6 +2937,7 @@ fn resolve_from_meta_with_kept(
         name: &str,
         is_seed: bool,
         meta: &WorkspaceMeta,
+        libs: &Libs<'_>,
         parsed_libs: &[ParsedLib<'_>],
         cwd: &Path,
         seed_idx: &FxHashMap<&str, usize>,
@@ -2847,7 +2986,7 @@ fn resolve_from_meta_with_kept(
                 )
             }
             ModRef::Lib(i) => {
-                let lib = &meta.libs[i];
+                let lib = &libs[i];
                 let lean_file = mod_to_file_path(&lib.src_dir, name, "lean");
                 let rel_file = rel_path_from(&lib.pkg_dir, &lean_file);
                 let server_options = lib.server_options.as_ref().filter(|so| so.get() != lib.settings.get()).cloned();
@@ -2899,7 +3038,7 @@ fn resolve_from_meta_with_kept(
         let mut warnings = Vec::new();
         for imp in &imports {
             if let Some(dep_li) = find_ws_lib(&imp.module) {
-                let dep_lib = &meta.libs[dep_li];
+                let dep_lib = &libs[dep_li];
                 if !is_module && !allow_non_modules && dep_lib.requires_module_system {
                     let msg = if pkg_key_name == dep_lib.pkg_key_name {
                         format!("warning: {rel_file}: missing `module` header as required by the `requiresModuleSystem` option")
@@ -2911,15 +3050,15 @@ fn resolve_from_meta_with_kept(
                     };
                     warnings.push(msg);
                 }
-                visit(&imp.module, false, meta, parsed_libs, cwd, seed_idx, find_ws_lib, scanned, visiting, done, rows, row_natives)?;
+                visit(&imp.module, false, meta, libs, parsed_libs, cwd, seed_idx, find_ws_lib, scanned, visiting, done, rows, row_natives)?;
             }
         }
         let mut loaded = Vec::new();
         for p in plugins {
-            match plugin_module(p, meta, cwd, seed_idx, find_ws_lib) {
+            match plugin_module(p, meta, libs, cwd, seed_idx, find_ws_lib) {
                 Ok(module) => loaded.push(module.clone()),
                 Err(why) => {
-                    let library = match mref { ModRef::Seed(i) => &meta.seed_modules[i].lib_name, ModRef::Lib(i) => &meta.libs[i].name };
+                    let library = match mref { ModRef::Seed(i) => &meta.seed_modules[i].lib_name, ModRef::Lib(i) => &libs[i].name };
                     let warning = format!("warning: {library}: leap can't load the plugin `{}`, {why}; the library is built without it", p.name);
                     // Once for the library, at the first of its modules.
                     if !rows.iter().any(|m| m.warnings.contains(&warning)) { warnings.push(warning); }
@@ -2928,7 +3067,7 @@ fn resolve_from_meta_with_kept(
         }
         let plugins = loaded;
         for root in &plugins {
-            visit(root, false, meta, parsed_libs, cwd, seed_idx, find_ws_lib, scanned, visiting, done, rows, row_natives)?;
+            visit(root, false, meta, libs, parsed_libs, cwd, seed_idx, find_ws_lib, scanned, visiting, done, rows, row_natives)?;
         }
         visiting.remove(name);
         done.insert(name.to_owned());
@@ -2947,7 +3086,7 @@ fn resolve_from_meta_with_kept(
                 }
             }
             ModRef::Lib(i) => {
-                let lib = &meta.libs[i];
+                let lib = &libs[i];
                 lib.has_natives.then(|| (lib.pkg_base_name.clone(), lib.name.clone()))
             }
         };
@@ -2982,17 +3121,16 @@ fn resolve_from_meta_with_kept(
     let mut visiting: FxHashSet<String> = FxHashSet::default();
     for t in &meta.targets {
         for name in &t.modules {
-            visit(name, true, &meta, &parsed_libs, cwd, &seed_idx, &mut find_ws_lib, &scanned, &mut visiting, &mut done, &mut rows, &mut row_natives)?;
+            visit(name, true, &meta, &libs, &parsed_libs, cwd, &seed_idx, &mut find_ws_lib, &scanned, &mut visiting, &mut done, &mut rows, &mut row_natives)?;
         }
     }
     for name in &kept_names {
+        if !imported.contains(name) { continue; }
         let Some(li) = find_ws_lib(name) else { continue };
-        if meta.libs[li].pkg_base_name == meta.root_base_name || !imported.contains(name) {
-            continue;
-        }
+        if libs[li].pkg_base_name == meta.root_base_name { continue; }
         let prev_len = rows.len();
         visiting.clear();
-        if visit(name, false, &meta, &parsed_libs, cwd, &seed_idx, &mut find_ws_lib, &scanned, &mut visiting, &mut done, &mut rows, &mut row_natives).is_err() {
+        if visit(name, false, &meta, &libs, &parsed_libs, cwd, &seed_idx, &mut find_ws_lib, &scanned, &mut visiting, &mut done, &mut rows, &mut row_natives).is_err() {
             for dropped in rows.drain(prev_len..) {
                 done.remove(&dropped.name);
             }
@@ -3053,7 +3191,10 @@ fn resolve_from_meta_with_kept(
         }
     }
 
-    let workspace = WorkspaceLayout::from_meta(&meta);
+    let mut workspace = WorkspaceLayout::from_meta(&meta);
+    if libs.brought.get().is_some_and(|lib| rows.iter().any(|row| row.package == lib.pkg_id)) {
+        workspace.add_brought();
+    }
 
     let plan = Plan {
         package_of: Default::default(),
@@ -3503,6 +3644,10 @@ pub fn resolve_targets_from_catalog(
                     resolved_targets.push(Target { target: mod_name.clone(), modules: vec![mod_name], exe: None });
                     continue;
                 }
+                if brought::has(rest, |m| find_target_module(catalog, &parsed_libs, m).is_some()) {
+                    resolved_targets.push(Target { target: rest.to_owned(), modules: vec![rest.to_owned()], exe: None });
+                    continue;
+                }
                 return CatalogResolve::UnknownTarget;
             }
             if spec == "." {
@@ -3596,6 +3741,10 @@ pub fn resolve_targets_from_catalog(
             if let Some((mod_name, seed)) = find_target_module(catalog, &parsed_libs, spec) {
                 push_seed(&seed, &mut seed_modules, &mut seen_seeds);
                 resolved_targets.push(Target { target: mod_name.clone(), modules: vec![mod_name], exe: None });
+                continue;
+            }
+            if brought::has(spec, |m| find_target_module(catalog, &parsed_libs, m).is_some()) {
+                resolved_targets.push(Target { target: spec.clone(), modules: vec![spec.clone()], exe: None });
                 continue;
             }
             return CatalogResolve::Fallback;
@@ -3971,6 +4120,72 @@ mod tests {
         assert_eq!(by_name["Sub.Helper"], ws.join("Sub/Helper.lean"));
         assert!(read_files.contains(&ws.join("Pkg/Main.lean")));
         assert!(read_files.contains(&ws.join("Sub/Helper.lean")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The library that leap brings along is there for who imports it or names it, and only when the workspace has nothing of
+    /// its name.
+    #[test]
+    fn the_library_that_leap_brings_along_comes_last_and_on_demand() {
+        use super::{Plan, WorkspaceMeta, brought, resolve_from_meta};
+        let root = std::env::temp_dir().join(format!("leap-plan-brought-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // The plan of the module `App` with the text `app`, in the package `package`, which has the libraries `libs` too.
+        let plan = |package: &str, app: &str, libs: &[&str], files: &[&str], targets: &[&str]| -> Result<Plan, String> {
+            let ws = root.join(package);
+            let _ = std::fs::remove_dir_all(&ws);
+            for file in files { std::fs::create_dir_all(ws.join(file).parent().unwrap()).unwrap(); std::fs::write(ws.join(file), "").unwrap(); }
+            std::fs::create_dir_all(&ws).unwrap();
+            std::fs::write(ws.join("App.lean"), app).unwrap();
+            let lib = |name: &str| serde_json::json!({
+                "pkgId": package, "pkgBaseName": package, "pkgKeyName": format!("{package}.0"), "pkgPrettyName": package, "pkgDir": &ws, "name": name, "srcDir": &ws,
+                "roots": [name], "globs": [{"kind": "one", "name": name}], "settings": [], "precompile": false, "precompileImports": false,
+                "plugins": [], "allowNonModules": false, "requiresModuleSystem": false, "hasNatives": false, "exeInputs": false, "elabOnlyDefault": false, "native": null
+            });
+            let meta: WorkspaceMeta = serde_json::from_value(serde_json::json!({
+                "root": package, "rootBaseName": package, "seedModules": [], "rootModules": [], "exes": [], "env": [], "customTargets": [],
+                "packages": [{"baseName": package, "keyName": format!("{package}.0"), "dir": &ws, "leanLibDir": ws.join("lib"), "irDir": ws.join("ir"), "defaultTargets": [], "customTargets": []}],
+                "libs": std::iter::once(&"App").chain(libs).map(|l| lib(l)).collect::<Vec<_>>(),
+                "targets": targets.iter().map(|t| serde_json::json!({"target": t, "modules": [t], "exe": null})).collect::<Vec<_>>()
+            })).unwrap();
+            resolve_from_meta(meta, &ws.join("missing.txt"), &ws).map(|(plan, _)| plan)
+        };
+        let modules = |plan: &Plan| plan.modules.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+        // No use for it, and no trace of it.
+        let without = plan("ws", "import Lean", &[], &[], &["App"]).unwrap();
+        assert!(!serde_json::to_string(&without).unwrap().contains("VLean"));
+        // Found before it is planned, for an editor, and once after that.
+        assert_eq!(without.workspace.find_buildable_libs("VLean").len(), 1);
+        assert_eq!(without.workspace.find_buildable_libs("VLean.Widget").len(), 0);
+        for package in ["ws", "VLean", "leap.VLean"] {
+            for (app, target) in [("import VLean", "App"), ("", "VLean")] {
+                let with = plan(package, app, &[], &[], &[target]).unwrap();
+                assert_eq!(modules(&with)[..2], ["VLean.Core", "VLean"], "{package}, {target}");
+                for m in &with.modules { assert_eq!(m.package.as_deref() == Some(package), m.name == "App", "{package}: {}", m.name); }
+                let places = ["VLean", "VLean.Core", "VLean.Widget"].map(|m| with.workspace.find_buildable_libs(m).len());
+                assert_eq!(places, [1, 1, 0], "{package}");
+                assert!(with.modules[0].file.is_file());
+                let mut merged = plan(package, "", &[], &[], &["App"]).unwrap().workspace;
+                for _ in 0..2 { merged.merge_brought(&with.workspace); }
+                assert_eq!((merged.packages.len(), merged.find_buildable_libs("VLean").len()), (2, 1), "{package}");
+            }
+        }
+        // The workspace's own, whole or in part.
+        let own = plan("ws", "import VLean\nimport VLean.Widget", &["VLean"], &["VLean.lean", "VLean/Widget.lean"], &["App"]).unwrap();
+        assert_eq!(modules(&own), ["VLean", "VLean.Widget", "App"]);
+        assert!(own.modules.iter().all(|m| m.package.as_deref() == Some("ws")) && own.workspace.packages.len() == 1);
+        for module in ["VLean", "VLean.Core", "VLean.Widget"] {
+            assert!(own.workspace.find_buildable_libs(module).iter().all(|l| l.pkg_key_name == "ws.0"), "{module}");
+        }
+        // A library for another module below the name is beside it.
+        let beside = plan("ws", "import VLean\nimport VLean.Widget", &["VLean.Widget"], &["VLean/Widget.lean"], &["App"]).unwrap();
+        assert_eq!(modules(&beside), ["VLean.Core", "VLean", "VLean.Widget", "App"]);
+        let of_workspace = |m: &str| beside.workspace.find_buildable_libs(m).iter().map(|l| l.pkg_key_name == "ws.0").collect::<Vec<_>>();
+        assert_eq!(["VLean", "VLean.Core", "VLean.Widget"].map(of_workspace), [[false], [false], [true]]);
+        let gone = plan("ws", "import VLean.Core", &["VLean"], &["VLean.lean"], &["App"]).err().unwrap();
+        assert!(gone.contains("ws/VLean/Core.lean"), "{gone}");
+        assert_eq!(*brought::import_targets(&["VLean".into(), "Mathlib".into()]), ["+VLean", "Mathlib"]);
+        assert!(matches!(brought::import_targets(&["Lean".into(), "Mathlib".into()]), std::borrow::Cow::Borrowed(_)));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

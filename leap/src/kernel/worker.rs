@@ -1218,7 +1218,7 @@ impl BuildKernel {
                 let env = Declarations::branch(env, branch.as_ref(), w.own_from);
                 // Every newly added stand-in declaration is strictly checked in this fresh module scope,
                 // never skipped via prior `Kept` keys or unresolved names.
-                let (packet, written) = Writer::transport_ordered_in(st, env.env, cs);
+                let (packet, written) = w.write(st, Some(env.env), cs);
                 w.report = None;
                 w.request(&Request::CheckStrict(packet, limits.check_limit()));
                 match w.done_unless(limits.cancelled) {
@@ -1871,7 +1871,8 @@ impl BuildKernel {
                 }).collect();
                 let mut cs: Vec<&Const> = aux.iter().collect();
                 cs.extend(qs.iter());
-                w.request(&Request::KernelQuery(Writer::transport(st, &cs), nlocals as u32, op));
+                let packet = w.write(st, None, &cs).0;
+                w.request(&Request::KernelQuery(packet, nlocals as u32, op));
                 let bytes = w.done()?;
                 Ok(match op {
                     super::Op::Whnf => {
@@ -1905,6 +1906,18 @@ impl BuildKernel {
             Self::Background(slot) => slot.worker.get_mut()?.report.take(),
             #[cfg(test)]
             Self::Local(k) => k.take_report(),
+        }
+    }
+
+    /// Whether the kernel was sent something that names the axiom behind vlean claims since the last call. Every certificate
+    /// names it, one that the kernel accepts, refuses or never comes to. So without this nothing sent was a certificate, and
+    /// with it something may have been: then the kernel's answers depend on every body below a statement, also on those that
+    /// the module's imports do not expose, and on the bytes of a claim.
+    pub fn take_certificates(&mut self) -> bool {
+        match self {
+            Self::Background(slot) => slot.worker.get_mut().is_some_and(|w| w.certificates.take()),
+            #[cfg(test)]
+            Self::Local(_) => false,
         }
     }
 
@@ -2922,7 +2935,8 @@ impl BuildKernel {
                 w.finish()?;
                 w.clear_pending_decide_and_replay(st, env)?;
                 w.settle_absent(st, env, &block.iter().collect::<Vec<_>>(), &[]);
-                w.request(&Request::Inductive(Writer::transport(st, &block.iter().collect::<Vec<_>>())));
+                let packet = w.write(st, None, &block.iter().collect::<Vec<_>>()).0;
+                w.request(&Request::Inductive(packet));
                 let bytes = w.done()?;
                 let old = std::mem::replace(st, Store::empty());
                 let (new, mut out) = crate::ingest::read_module(old, &bytes);
@@ -3026,6 +3040,8 @@ pub struct Worker {
     branch: Option<crate::meta::BranchView>,
     /// The native constant index selected for the worker's tentative layers.
     revision: Option<usize>,
+    /// Whether something it was sent names the axiom behind vlean claims ([`BuildKernel::take_certificates`]).
+    certificates: std::cell::Cell<bool>,
     /// The first native position the kernel's own declarations can have: 0 for a module's kernel, and for an import
     /// root's the environment's length when the root was made. The positions before it are the build module's, which
     /// a root's kernel has only as far as its imports' sections hold them, and never as installations of its own.
@@ -3369,11 +3385,19 @@ impl Worker {
         }).collect()
     }
 
+    /// The declarations `cs` as the kernel is sent them, and in the order in which it reads them. All that this side writes for
+    /// the kernel is written here.
+    fn write<'b>(&self, st: &Store, env: Option<&Env>, cs: &[&'b Const]) -> (Vec<u8>, Vec<&'b Const>) {
+        let (packet, written, names_claims) = Writer::transport_noting(st, env, cs, &crate::claims::SOUND);
+        if names_claims { self.certificates.set(true); }
+        (packet, written)
+    }
+
     fn budgeted_packet(&self, st: &Store, env: Declarations<'_>, batch: &[&Const], staged: &[(Const, CheckLimit)], candidates: &[&Const], limits: &Limits) -> (Vec<u8>, Budget) {
         if candidates.len() == batch.len() {
-            return (Writer::transport_in(st, env.env, batch), Budget { prefix: Vec::new(), candidates: limits.check_limit() });
+            return (self.write(st, Some(env.env), batch).0, Budget { prefix: Vec::new(), candidates: limits.check_limit() });
         }
-        let (packet, written) = Writer::transport_ordered_in(st, env.env, batch);
+        let (packet, written) = self.write(st, Some(env.env), batch);
         // Transport deduplicates declarations and keeps inductive blocks together.
         let prefix = written.len() - candidates.len();
         let mut prefix = self.check_limits(st, env, &written[..prefix]);
@@ -3471,7 +3495,7 @@ impl Worker {
         &mut self, st: &Store, env_view: Declarations<'_>, cs: &[&Const],
         preliminary: Vec<Refusal>, staged: Option<&[(Const, CheckLimit)]>,
     ) {
-        let (packet, written) = Writer::transport_ordered_in(st, env_view.env, cs);
+        let (packet, written) = self.write(st, Some(env_view.env), cs);
         let batch: Vec<_> = written.iter().map(|c| {
             let key = self.kept.key(st, env_view, c).filter(|k| staged.is_none() || !matches!(k, Confirmed::Named(_)));
             (c.name, key, name(st, c.name))
@@ -3494,7 +3518,7 @@ impl Worker {
     fn ready(child: Option<Child>, input: Box<dyn Write + Send>, output: Box<dyn Read + Send>, fd: std::os::fd::RawFd) -> Result<BuildKernel, String> {
         let mut worker = Worker {
             output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId::new(0, 0, 0), child, panicked: None, ctrl: None, cancel_w: None, session_stream: None, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_cached: VecDeque::new(), pending_replay: Vec::new(), unexposed: Vec::new(), wire_axioms: WireAxiomEncoder::default(), pending_begin_module: None, pending_retract: false, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
-            kept: Kept::default(), absent: FxHashSet::default(), branch: None, revision: None, own_from: 0, report: None, refused: Vec::new(), refused_before: Default::default(), limits: Default::default(),
+            kept: Kept::default(), absent: FxHashSet::default(), branch: None, revision: None, certificates: Default::default(), own_from: 0, report: None, refused: Vec::new(), refused_before: Default::default(), limits: Default::default(),
             installed: Vec::new(), replayed: 0, active_module: None, registered: Vec::new(), retired: Vec::new(),
             trust_log: None, owns_trust_log: false, ended: false, waiting_root: None,
             reported: Totals::default(),
@@ -5244,7 +5268,7 @@ fn publish_frozen(
     replayed_count: usize,
 ) -> Result<(), String> {
     let threads = std::num::NonZeroUsize::MIN;
-    let input = std::mem::replace(&mut kernel.input, leap_kernel::parse::Input::new(threads, false));
+    let input = std::mem::replace(&mut kernel.input, leap_kernel::parse::Input::new(threads, crate::claims::enabled()));
     match leap_kernel::snapshot::freeze(input) {
         Ok(f) => {
             // Release previous `Arc<Frozen>` references before thawing so old and new frozen overlays do not overlap.
@@ -6048,7 +6072,7 @@ fn requests(
                 endpoint.imports_since_image_trim = 0;
                 endpoint.imports_since_collect = 0;
                 endpoint.image = None;
-                kernel.replace_input(leap_kernel::parse::Input::new_root(std::num::NonZeroUsize::MIN, false));
+                kernel.replace_input(leap_kernel::parse::Input::new_root(std::num::NonZeroUsize::MIN, crate::claims::enabled()));
                 Ok(Vec::new())
             }
             Request::EnterRoot { index, name, imports, partial_axioms, expose_all, expose_private_of } => {
@@ -6965,7 +6989,7 @@ fn load_bootstrap_image_with(
     advice: memmap2::Advice,
 ) -> Result<(leap_kernel::parse::Input, std::sync::Arc<memmap2::Mmap>), String> {
     let map = map_image_with(path, advice)?;
-    let input = leap_kernel::snapshot::load_bootstrap_mapped(map.clone(), sections, crate::artifact::toolchain(), bootstrap_threads(), false)
+    let input = leap_kernel::snapshot::load_bootstrap_mapped(map.clone(), sections, crate::artifact::toolchain(), bootstrap_threads(), crate::claims::enabled())
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok((input, map))
 }
@@ -6981,7 +7005,7 @@ fn load_root_image(path: &std::path::Path, sections: &[(u32, crate::artifact::Ha
             m
         }
     };
-    let input = leap_kernel::snapshot::load_bootstrap_mapped_root(map.clone(), sections, crate::artifact::toolchain(), std::num::NonZeroUsize::MIN, false)
+    let input = leap_kernel::snapshot::load_bootstrap_mapped_root(map.clone(), sections, crate::artifact::toolchain(), std::num::NonZeroUsize::MIN, crate::claims::enabled())
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok((input, map))
 }
@@ -7931,7 +7955,7 @@ mod tests {
     fn test_kernel() -> Kernel {
         super::super::configure_rules();
         Endpoint::local();
-        Kernel::from_input(leap_kernel::parse::Input::new(std::num::NonZeroUsize::MIN, false))
+        Kernel::from_input(leap_kernel::parse::Input::new(std::num::NonZeroUsize::MIN, true))
     }
 
     /// Wrap a `NativeModule` with no partial axioms as a `WireModule` for direct `Request` tests.
@@ -10081,15 +10105,15 @@ mod tests {
             vec![], vec![Num(u64::MAX)], vec![Num(u64::MAX), Str(String::new())],
         ];
         let hidden = HiddenNames::from(names.clone());
-        let mut reference = Input::new(std::num::NonZeroUsize::MIN, false);
+        let mut reference = Input::new(std::num::NonZeroUsize::MIN, true);
         let expected: Vec<_> = names.iter().map(|name| kernel_name(&mut reference, name)).collect();
-        let mut input = Input::new(std::num::NonZeroUsize::MIN, false);
+        let mut input = Input::new(std::num::NonZeroUsize::MIN, true);
         assert_eq!(hidden.intern(&mut input, 7).unwrap(), expected);
         assert_eq!(input.name_count(), reference.name_count());
         for (name, n) in names.iter().zip(expected) {
             assert_eq!(kernel_name(&mut input, name), n);
         }
-        let mut fresh = Input::new(std::num::NonZeroUsize::MIN, false);
+        let mut fresh = Input::new(std::num::NonZeroUsize::MIN, true);
         let count = fresh.name_count();
         HiddenNames::default().register(&mut fresh, 7).unwrap();
         let encoded_empty = bincode::serialize(&Vec::<WireName>::new()).unwrap();

@@ -37,7 +37,7 @@ The installed `bin/leap-elab` keeps its symbol table for function names in backt
 
 ### Licenses
 
-A release has the license texts of everything it ships: leap's `LICENSE` and `NOTICE`, stock Lean's `LICENSES`, and in `third-party/` those of the Rust crates in leap and in `leantar`, Rust's own libraries and tools, libuv and musl. [`licenses.py`](licenses.py) collects them when the release is built and lists them in `build.json`. It stops at a crate without a text, or with a license that nobody has accepted yet. Publishing refuses an archive whose texts are not those that `build.json` lists and the commit has.
+A release has the license texts of everything it ships: leap's `LICENSE` and `NOTICE`, stock Lean's `LICENSES`, and in `third-party/` those of the Rust crates in leap, in `leap-claim-verifier` and in `leantar`, Rust's own libraries and tools, libuv and musl. [`licenses.py`](licenses.py) collects them when the release is built and lists them in `build.json`. It stops at a crate without a text, or with a license that nobody has accepted yet, and names all of them. [`crate-licenses/`](crate-licenses) has the texts that crates leave out of their packages. [`verifier-licenses.md`](verifier-licenses.md) lists the crates that `leap-claim-verifier` depends on, and which of them are open. Publishing refuses an archive whose texts are not those that `build.json` lists and the commit has.
 
 The kits have stock's `LICENSE` and `LICENSES`, and in their `third-party/` the texts in [`kit-licenses/`](kit-licenses), with a table of what is under which license: check the versions there when stock Lean changes them.
 

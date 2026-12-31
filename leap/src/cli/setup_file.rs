@@ -385,12 +385,12 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
     let mut dynlibs: Vec<PathBuf> = Vec::new();
 
     if !direct_ws_imports.is_empty() {
-        let mut dep_plan = match ws.try_plan_inner(&direct_ws_imports, cfg, &mut announced_resolving, false) {
+        let mut dep_plan = match ws.try_plan_inner(&crate::build::plan::brought::import_targets(&direct_ws_imports), cfg, &mut announced_resolving, false) {
             Ok(plan) => plan,
             Err(PlanError::UnknownTarget) => {
                 for imp in &direct_ws_imports {
                     if ws
-                        .try_plan_inner(std::slice::from_ref(imp), cfg, &mut announced_resolving, false)
+                        .try_plan_inner(&crate::build::plan::brought::import_targets(std::slice::from_ref(imp)), cfg, &mut announced_resolving, false)
                         .is_err()
                     {
                         eprintln!("error: {file_arg}: unknown module '{imp}'");

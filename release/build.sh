@@ -13,6 +13,8 @@
 #   bin/leap-launch   version-free front (installed as ~/.leap/bin/leap and ~/.leap/front/bin/{leap,lean,lake}) and
 #                     stub for compiled Lean executables
 #   bin/leap-unpack   the standalone extractor for a published tar.zst, also shipped as a separate download
+#   bin/leap-claim-verifier
+#                     checks vlean claims for leap-elab and leap-kernel (leap/claim-verifier, cargo's `release` profile): on Linux
 #   bin/native/       the toolchain's native library, built for this binary over SET (`leap-elab native-env`)
 #   programs/         pre-built helper program artifacts (`LakeOptions` resolver and `LeapServer` LSP adapter)
 #   bin/leantar       stock's, at the place under `lean --print-prefix` where Mathlib's `lake exe cache` runs it
@@ -101,6 +103,12 @@ if [[ $platform = linux-x86_64 ]]; then
   sed -n '5,8p' pgo/training.txt | diff -u - "$stage/crates" ||
     { echo "PGO crate identities changed. Run bench/pgo.sh to retrain." >&2; exit 1; }
 fi
+# A workspace of its own, with its own Rust toolchain. leap-elab's profile says nothing of it. It confines itself with what only
+# Linux has, so the other platforms' releases have none.
+if [ "$os" = Linux ]; then
+  (cd claim-verifier && env "${build_env[@]% -Cprofile-use=*}" cargo build --locked --release 2> "$stage/verifier-build.log") ||
+    { tail -40 "$stage/verifier-build.log" >&2; exit 1; }
+fi
 root=$stage/$name
 mkdir -p "$root/bin"
 for patch in "${lean_patches[@]}"; do
@@ -109,6 +117,9 @@ done
 cp "$repo/leap/target/measure/leap-elab" "$repo/leap/target/measure/leap-launch" "$repo/leap/target/measure/leap-unpack" "$root/bin/"
 if [ "$os" = Linux ]; then
   objcopy --strip-debug "$root/bin/leap-unpack"
+  cp claim-verifier/target/release/leap-claim-verifier "$root/bin/"
+  objcopy --strip-debug "$root/bin/leap-claim-verifier"
+  python3 -B "$repo/release/verifier-keys.py" "$root/bin/leap-claim-verifier" "$repo/kernel"
   # Keep the symbols in the executable for backtraces. The debuglink checksum covers the compressed file.
   objcopy --only-keep-debug --compress-debug-sections=zlib "$root/bin/leap-elab" "$stage/leap-elab.debug"
   objcopy --strip-debug --add-gnu-debuglink="$stage/leap-elab.debug" "$root/bin/leap-elab"
@@ -269,7 +280,7 @@ def binary_record(path):
     return {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data),
             'buildId': build_id(path),
             'rustc': rustc_ver}
-binaries = {b: binary_record(Path(bin_, b)) for b in ['leap-elab', 'leap-launch', 'leap-unpack']}
+binaries = {b: binary_record(Path(bin_, b)) for b in ['leap-elab', 'leap-launch', 'leap-unpack', *([] if is_darwin else ['leap-claim-verifier'])]}
 debug = Path(stage, 'leap-elab.debug')
 data = debug.read_bytes()
 debug_id = build_id(debug)

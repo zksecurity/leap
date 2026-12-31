@@ -7,6 +7,7 @@
 //! and every kind stays unsupported.
 mod boundary;
 mod cbv;
+mod claims;
 mod diagnostics;
 mod do_handlers;
 pub(in crate::elab) use diagnostics::DeprecationHint;
@@ -3202,6 +3203,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         syntax::register(rt);
         instances::register(rt);
         lsp_server::register(rt);
+        claims::register(rt);
         grind::register(rt);
         guard_msgs::register(rt);
         lrat::register(rt);
@@ -5301,6 +5303,7 @@ pub fn set_waiting_root<C: Core>(e: &mut Elab<C>, root: Option<(String, crate::a
 /// Record the files the module's Lean code opens for reading from here on (`IO.FS.Handle.mk`), on which a cached
 /// artifact of it depends.
 pub fn record_file_reads<C: Core>(e: &mut Elab<C>) {
+    e.m.take_certificates();
     if let Some(mut meta) = Meta::enter(e) {
         meta.rt.io.start_observing(None);
         meta.rt.host.dynamic_imports = None;
@@ -5310,16 +5313,23 @@ pub fn record_file_reads<C: Core>(e: &mut Elab<C>) {
 /// What the module's Lean code read since [`record_file_reads`], which ends the recording. None, declining cache publication,
 /// without the meta runtime, or when an `importModules` failed ([`DynamicImports::refused`]).
 pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<FileReads> {
+    let certificates = e.m.take_certificates();
+    let names = &e.m.st_ref().names;
+    let knows_claims = crate::claims::SOUND.iter().try_fold(Name::ANON, |n, part| names.find_str(n, part)).is_some();
     let mut meta = Meta::enter(e)?;
     meta.rt.host.file_name_obj = None;
     let file_name = meta.rt.clear_file_name();
     let observed = meta.rt.io.take_observed()?;
     let imports = meta.rt.host.dynamic_imports.take();
+    // An environment that Lean code imports has a kernel of its own, whose certificates are not among these.
+    let certificates = certificates || imports.is_some() && knows_claims;
+    let imports = imports.or_else(|| certificates.then(Default::default));
     if imports.as_ref().is_some_and(|i| i.refused) { return None; }
     let own = |reads: &std::collections::BTreeSet<lean_rt::prims::io::ObservedRead>| {
         reads.iter().filter(|r| !observed.is_created_temp(&r.abs)).cloned().collect()
     };
     Some(FileReads {
+        certificates,
         untracked: !observed.env.is_empty() || !observed.spawned.is_empty() || observed.clock || observed.wrote_non_temp
             || !observed.listed.is_empty() || !observed.lstat.is_empty() || observed.stat_untracked || imports.as_ref().is_some_and(|i| i.searched),
         // The current directory and resolved paths are the checkout's own path, as `fileName` is.
@@ -5366,9 +5376,13 @@ pub struct FileReads {
     /// Whether it observed its checkout's path: its `fileName`, the current directory or a resolved path.
     pub path_observed: bool,
     /// Whether elaboration called `Lean.importModules` with at least one module, which can read beyond the module's
-    /// header interface level and disables interface-key reuse in [`crate::build::user_cache::UserCache`].
+    /// header interface level, or gave the kernel the certificate of a vlean claim, which rests on bodies that the
+    /// module's imports do not expose. Either disables interface-key reuse in [`crate::build::user_cache::UserCache`].
     /// The modules it reached that way outside the module's own import closure.
     pub dynamic_imports: Option<Vec<String>>,
+    /// Whether the kernel checked the certificate of a vlean claim for it, or may have, in an environment of the module's own
+    /// making.
+    pub certificates: bool,
 }
 
 /// Compacted regions exported for a module: its hot `.olean` parts (`Section::Entries`),

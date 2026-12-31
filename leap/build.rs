@@ -81,6 +81,7 @@ fn main() {
     for path in ["build.rs", "Cargo.toml", "Cargo.lock", "src", "lean-meta/lean-patches.tsv",
         "leap-sys/build.rs", "leap-sys/Cargo.toml", "leap-sys/src",
         "lean-rt/build.rs", "lean-rt/Cargo.toml", "lean-rt/Cargo.lock", "lean-rt/src",
+        "lean-vlean/VLean.lean", "lean-vlean/VLean/Core.lean",
         "../kernel/build.rs", "../kernel/Cargo.toml", "../kernel/Cargo.lock", "../kernel/src"]
     {
         input(&mut hash, Path::new(path));

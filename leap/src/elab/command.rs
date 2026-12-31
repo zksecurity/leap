@@ -1132,6 +1132,7 @@ impl<C: Core> Elab<C> {
 
     /// The end of the file: Lean leaves the namespaces and sections still open as they are.
     pub fn end_file(&mut self) -> R<()> {
+        super::decl_places::tell_end();
         Ok(())
     }
 
@@ -1264,6 +1265,7 @@ impl<C: Core> Elab<C> {
         }
         let private = self.decl_private(&mods);
         let name = self.file_decl_name(c)?;
+        self.tell_place(name, c, false);
         self.reset();
         self.hide_existing_file_targets(&[name]);
         self.decl_name = name;
@@ -1394,7 +1396,9 @@ impl<C: Core> Elab<C> {
             let mut privates = Vec::new();
             for (d, &is_example) in cmds.iter().zip(examples) {
                 privates.push(me.decl_private_ex(&d.arg(0), is_example));
-                names.push(me.file_decl_name_ex(d, is_example)?);
+                let name = me.file_decl_name_ex(d, is_example)?;
+                me.tell_place(name, d, true);
+                names.push(name);
             }
             me.reset();
             me.hide_existing_file_targets(&names);

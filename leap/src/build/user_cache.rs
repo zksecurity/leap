@@ -16,7 +16,7 @@ use super::output;
 use crate::artifact::Hash;
 use crate::build::plan_cache::Stamp;
 use crate::elab::lean_meta::FileReads;
-use lean_rt::prims::io::ObservedRead;
+use lean_rt::prims::io::{ObservedRead, ReadContent};
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -1368,7 +1368,7 @@ impl UserCache {
             let canon_mod_root = mod_root.as_ref().map(|r| canonical_path(r));
             [Some(normalize_source(workspace)), mod_root, canon_mod_root].into_iter().flatten().collect::<Vec<_>>()
         };
-        let (reads, linter_reads, untracked) = recorded_reads(observed.files, &norm_src, &canon_ws, &roots);
+        let Some(RecordedFiles { reads, linter_reads, untracked }) = recorded_files(observed.files, &norm_src, &canon_ws, &roots) else { return false };
         let mut entry = serde_json::json!({
             "check_only": true,
             "messages": messages,
@@ -1572,7 +1572,17 @@ impl UserCache {
     fn read_index_typed(&self, key: &Hash) -> Option<(PathBuf, RawIndexEntry)> {
         let (path, text) = self.read_index_text(key)?;
         let entry: RawIndexEntry = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        Some((path, entry))
+        (crate::claims::enabled() || self.is_free_of_claims(&entry)).then_some((path, entry))
+    }
+
+    /// Whether the result in `entry` is one that a command without vlean may take: its very artifact is here, and does not
+    /// declare the axiom behind claims. Every lookup reads its entries by [`UserCache::read_index_typed`], which asks this.
+    fn is_free_of_claims(&self, entry: &RawIndexEntry) -> bool {
+        match entry.artifact.as_str() {
+            Some(artifact) => crate::artifact::of_hex(artifact).is_ok_and(|hash| crate::claims::is_free(&crate::artifact::path(&self.read_store, &hash), &hash)),
+            // A pointer to the entry of a path. Any other result without an artifact says nothing of what was declared.
+            None => entry.path_dependent == Some(true) && entry.check_only.is_none(),
+        }
     }
 
     fn validate_reads_typed(
@@ -1727,7 +1737,7 @@ impl UserCache {
             let canon_mod_root = mod_root.as_ref().map(|r| canonical_path(r));
             [Some(normalize_source(workspace)), mod_root, canon_mod_root].into_iter().flatten().collect::<Vec<_>>()
         };
-        let (reads, linter_reads, untracked) = recorded_reads(observed.files, &norm_src, &canon_ws, &roots);
+        let Some(RecordedFiles { reads, linter_reads, untracked }) = recorded_files(observed.files, &norm_src, &canon_ws, &roots) else { return false };
         let target = crate::artifact::path(&self.store, artifact);
         if let Err(e) = link(&crate::artifact::path(build, artifact), &target) {
             output::cache_failure(&target, e);
@@ -1790,8 +1800,8 @@ impl UserCache {
         self.record_stand_in_with_interface(module, key, None, None, artifact, messages, None, source, workspace, stock_files, build)
     }
 
-    /// Like [`UserCache::record_stand_in`], additionally publishing under `iface_key` and storing `self_digests`, for
-    /// a module whose library has the extra inputs `inputs` ([`super::plan::NativeKey::inputs`]).
+    /// Like [`UserCache::record_stand_in`], additionally publishing under `iface_key`, unless the module can have a
+    /// certificate in it, and storing `self_digests`, for a module whose library has the extra inputs `inputs` ([`super::plan::NativeKey::inputs`]).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_stand_in_with_interface(
         &self,
@@ -1838,11 +1848,14 @@ impl UserCache {
             "stock_files": hashed,
         });
         if let Some(inputs) = inputs { entry["inputs"] = inputs.into(); }
+        // As a module that had a certificate checked here: an interface leaves out bodies that the certificate rests on.
+        let certificates = crate::claims::may_have_certificate(&target, artifact);
+        if certificates { entry["no_interface"] = true.into(); }
         if let Some(d) = self_digests {
             entry["self_digests"] = serde_json::to_value(d).expect("self_digests");
         }
         self.write_index(&stand_in_key(key, &canon_ws, &norm_src, &real_src), &entry);
-        if let Some(ik) = iface_key {
+        if let Some(ik) = iface_key.filter(|_| !certificates) {
             self.write_index(&stand_in_key(ik, &canon_ws, &norm_src, &real_src), &entry);
         }
         self.touch_module_mark(module);
@@ -1951,13 +1964,24 @@ impl UserCache {
     }
 }
 
+/// What an index entry says of the files that a module read.
+struct RecordedFiles {
+    reads: Vec<serde_json::Value>,
+    linter_reads: Vec<serde_json::Value>,
+    untracked: bool,
+}
+
 /// The index entry's rows of the files that the elaboration of the module of source `norm_src` read and of those that only its
 /// linters did ([`recorded_read`]), and whether anything it took from outside is untracked: also a read that no lookup could check.
 ///
 /// Lean code gets the absolute path of a file in the checkout from the module's own place, or it is written out: then the
 /// module reads that very file in every checkout. A source that spells out its checkout's path may do either, so the entry
 /// has both files, with one hash. A linter's path is not the source's.
-fn recorded_reads(files: &FileReads, norm_src: &Path, canon_ws: &Path, roots: &[PathBuf]) -> (Vec<serde_json::Value>, Vec<serde_json::Value>, bool) {
+///
+/// None when no later build may take the module's result: one that had the certificate of a claim checked has nothing in it that a
+/// lookup cannot hold against what was there. That a file is named, or has some hash now, says nothing of the bytes that the
+/// certificate was made from.
+fn recorded_files(files: &FileReads, norm_src: &Path, canon_ws: &Path, roots: &[PathBuf]) -> Option<RecordedFiles> {
     // As the build decodes it. One that is gone could have had any path.
     let source = std::cell::LazyCell::new(|| std::fs::read(norm_src).ok().map(|bytes| super::driver::decode_lossy_utf8(&bytes)));
     let is_spelled_out = |read: &ObservedRead| {
@@ -1968,14 +1992,16 @@ fn recorded_reads(files: &FileReads, norm_src: &Path, canon_ws: &Path, roots: &[
     let mut untracked = files.untracked;
     let mut recorded = |reads: &[ObservedRead], by_linters: bool| -> Vec<serde_json::Value> {
         let rows: Vec<_> = reads.iter().filter_map(|read| recorded_read(read, norm_src, canon_ws, roots).map(|row| (read, row))).collect();
-        untracked |= rows.len() < reads.len();
+        untracked |= rows.len() < reads.len() || files.certificates && reads.iter().any(|read| read.content == ReadContent::Untold);
         rows.into_iter().flat_map(|(read, row)| {
             let fixed = (!by_linters && is_spelled_out(read)).then(|| serde_json::json!({"kind": "external_abs", "path": normalize_source(&read.abs).to_string_lossy(), "hash": row["hash"]}));
             [Some(row), fixed].into_iter().flatten()
         }).collect()
     };
-    let (reads, linter_reads) = (recorded(&files.files, false), recorded(&files.linter_files, true));
-    (reads, linter_reads, untracked)
+    let (mut reads, mut linter_reads) = (recorded(&files.files, false), recorded(&files.linter_files, true));
+    // A build does not look at what linters read. The certificate can be of that.
+    if files.certificates { reads.append(&mut linter_reads); }
+    (!(files.certificates && untracked)).then_some(RecordedFiles { reads, linter_reads, untracked })
 }
 
 /// Whether `file` is in the workspace, in the module's directory or in one of `roots`.
@@ -1984,7 +2010,7 @@ fn in_checkout(file: &Path, norm_src: &Path, canon_ws: &Path, roots: &[PathBuf])
 }
 
 /// The index entry's row of the file `read` that the module of source `norm_src` in the workspace `canon_ws` read, with the
-/// file's current hash: by its path from the workspace when it was read by a relative one, else from the module's directory when
+/// hash of what the read found or, when the reader did not say, the file's current one: by its path from the workspace when it was read by a relative one, else from the module's directory when
 /// it is in one of `roots` or the workspace. None when a lookup could not tell which file it is, or it cannot be hashed.
 fn recorded_read(read: &ObservedRead, norm_src: &Path, canon_ws: &Path, roots: &[PathBuf]) -> Option<serde_json::Value> {
     if read.raw.as_os_str().is_empty() || !read.abs.is_absolute() {
@@ -2008,10 +2034,14 @@ fn recorded_read(read: &ObservedRead, norm_src: &Path, canon_ws: &Path, roots: &
         }
         (if up == 0 { "source_rel" } else { "parent_rel" }, rel)
     };
-    let hash = match std::fs::metadata(&file) {
-        Ok(meta) if meta.is_file() => Some(crate::artifact::hex(&file_digest(&file)?)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        _ => return None,
+    let hash = match read.content {
+        ReadContent::Hash(hash) => Some(crate::artifact::hex(&hash)),
+        ReadContent::Absent => None,
+        ReadContent::Untold => match std::fs::metadata(&file) {
+            Ok(meta) if meta.is_file() => Some(crate::artifact::hex(&file_digest(&file)?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            _ => return None,
+        },
     };
     Some(serde_json::json!({"kind": kind, "path": stored_path.to_string_lossy(), "hash": hash}))
 }
@@ -2296,18 +2326,18 @@ fn link(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileReads, Hash, Observed, ObservedRead, UserCache};
+    use super::{FileReads, Hash, Observed, ObservedRead, ReadContent, UserCache};
 
     fn src_read(path: std::path::PathBuf) -> ObservedRead {
-        ObservedRead { raw: path.clone(), abs: path, source_relative: true, redirected_from: None }
+        ObservedRead { raw: path.clone(), abs: path, source_relative: true, redirected_from: None, content: ReadContent::Untold }
     }
 
     fn cwd_read(ws: &std::path::Path, rel: &str) -> ObservedRead {
-        ObservedRead { raw: std::path::PathBuf::from(rel), abs: ws.join(rel), source_relative: false, redirected_from: None }
+        ObservedRead { raw: std::path::PathBuf::from(rel), abs: ws.join(rel), source_relative: false, redirected_from: None, content: ReadContent::Untold }
     }
 
     fn abs_read(path: std::path::PathBuf) -> ObservedRead {
-        ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None }
+        ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None, content: ReadContent::Untold }
     }
 
     /// A run that caches apart from its read-only home cache finds entries there alone: an index entry, artifact or
@@ -2350,6 +2380,145 @@ mod tests {
         std::fs::write(run.join("modules").join(crate::artifact::hex(&[6; 32])), "").unwrap();
         assert!(cache.lookup(&[5; 32], &src).is_none(), "a planted index entry");
         assert!(!cache.has_module(&[6; 32]), "a planted module mark");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A read that says what it found is recorded by that, whatever is there when the result is recorded: with an artifact
+    /// and without one.
+    #[test]
+    fn a_read_is_recorded_by_what_it_found() {
+        let root = std::env::temp_dir().join(format!("leap-user-cache-content-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, ws, build) = (root.join("home"), root.join("ws"), root.join("build"));
+        std::fs::create_dir_all(&ws).unwrap();
+        let (src, file) = (ws.join("M.lean"), ws.join("a.txt"));
+        std::fs::write(&src, "").unwrap();
+        let artifact = *blake3::hash(b"an artifact").as_bytes();
+        let stored = crate::artifact::path(&build, &artifact);
+        std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
+        std::fs::write(&stored, b"an artifact").unwrap();
+        let cache = UserCache::open_in(home, None);
+        let read = |content| ObservedRead { content, ..src_read(file.clone()) };
+        let of = |text: &str| read(ReadContent::Hash(*blake3::hash(text.as_bytes()).as_bytes()));
+        let put = |text: Option<&str>| match text {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => { let _ = std::fs::remove_file(&file); }
+        };
+        // What was read, what is there when the result is recorded, and what a hit takes.
+        let cases = [
+            (vec![of("one")], Some("two"), Some(Some("one"))),
+            (vec![of("one")], None, Some(Some("one"))),
+            (vec![read(ReadContent::Absent)], Some("one"), Some(None)),
+            // The file changed between two reads of it: no later state is that of both.
+            (vec![of("one"), of("two")], Some("two"), None),
+            (vec![read(ReadContent::Absent), of("one")], Some("one"), None),
+        ];
+        for (k, (reads, at_record, hit)) in (1u8..).zip(&cases) {
+            let key = [k; 32];
+            put(*at_record);
+            assert!(cache.record(&[100 + k; 32], &key, &artifact, "", reads, &src, &ws, &build, false));
+            let files = FileReads { files: reads.clone(), ..Default::default() };
+            let observed = Observed { files: &files, inputs: None, imported: None, path_dependent: false };
+            assert!(cache.record_check_only(&key, "", &observed, &src, &ws, None));
+            for there in [None, Some("one"), Some("two")] {
+                put(there);
+                assert_eq!(cache.lookup_in(&key, &src, &ws, false).is_some(), *hit == Some(there), "case {k}, {there:?}");
+                assert_eq!(cache.lookup_check_only(&key, &src, &ws, None).is_some(), *hit == Some(there), "check only, case {k}, {there:?}");
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What a module with the certificate of a claim read is all held against what is there later, or no later build takes its
+    /// result. Other modules keep theirs, as Lake does.
+    #[test]
+    fn a_result_with_a_certificate_is_kept_only_with_all_that_it_read() {
+        let root = std::env::temp_dir().join(format!("leap-user-cache-certificates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, ws, build) = (root.join("home"), root.join("ws"), root.join("build"));
+        std::fs::create_dir_all(ws.join("real/M")).unwrap();
+        std::os::unix::fs::symlink(ws.join("real"), ws.join("link")).unwrap();
+        // A module below a link: a path up from its folder does not say which folder that is.
+        let src = ws.join("link/M/N.lean");
+        for file in [&src, &ws.join("a.vclaim"), &ws.join("link/M/b.vclaim")] { std::fs::write(file, "one").unwrap(); }
+        let artifact = *blake3::hash(b"an artifact").as_bytes();
+        let stored = crate::artifact::path(&build, &artifact);
+        std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
+        std::fs::write(&stored, b"an artifact").unwrap();
+        let cache = UserCache::open_in(home, None);
+        let one = ReadContent::Hash(*blake3::hash(b"one").as_bytes());
+        let read = |file: &str, content| ObservedRead { content, ..src_read(ws.join(file)) };
+        let bound = read("link/M/b.vclaim", one);
+        let of = |files: Vec<ObservedRead>| FileReads { files, ..Default::default() };
+        // What the module read; whether its result is kept with a certificate; and whether `lean FILE` keeps it without one,
+        // which holds more against what is there than a build does.
+        let cases = [
+            ("bound to its bytes", of(vec![bound.clone()]), true, true),
+            ("one that is not", of(vec![bound.clone(), read("link/M/b.vclaim", ReadContent::Untold)]), false, true),
+            ("one that an entry cannot name", of(vec![read("a.vclaim", one)]), false, false),
+            ("something that no entry has", FileReads { untracked: true, ..of(vec![bound.clone()]) }, false, false),
+            ("a linter's", FileReads { linter_files: vec![read("link/M/b.vclaim", ReadContent::Untold)], ..of(vec![bound]) }, false, true),
+        ];
+        for (k, (what, files, kept, checked)) in (1u8..).zip(cases) {
+            for certificates in [false, true] {
+                let key = [k + 100 * u8::from(certificates); 32];
+                let files = FileReads { certificates, files: files.files.clone(), linter_files: files.linter_files.clone(), untracked: files.untracked, ..Default::default() };
+                let observed = Observed { files: &files, inputs: None, imported: None, path_dependent: false };
+                cache.record_module(&key, &key, None, None, &artifact, "", &observed, &src, &ws, None, &build);
+                assert_eq!(cache.lookup_in(&key, &src, &ws, false).is_some(), kept || !certificates, "{what}, with a certificate: {certificates}");
+                cache.record_check_only(&key, "", &observed, &src, &ws, None);
+                assert_eq!(cache.lookup_check_only(&key, &src, &ws, None).is_some(), if certificates { kept } else { checked },
+                    "check only: {what}, with a certificate: {certificates}");
+            }
+        }
+        // What a linter read is no input of a build, unless the module had a certificate: that can be of what the linter read.
+        let lint = |file: &str| FileReads { linter_files: vec![read(file, one)], ..Default::default() };
+        for (key, certificates) in [([50; 32], false), ([51; 32], true)] {
+            let files = FileReads { certificates, ..lint("link/M/b.vclaim") };
+            let observed = Observed { files: &files, inputs: None, imported: None, path_dependent: false };
+            assert!(cache.record_module(&key, &key, None, None, &artifact, "", &observed, &src, &ws, None, &build));
+            let there = || cache.lookup_in(&key, &src, &ws, false).is_some();
+            assert!(there(), "unchanged, with a certificate: {certificates}");
+            std::fs::write(ws.join("link/M/b.vclaim"), "two").unwrap();
+            assert_eq!(there(), !certificates, "after a linter's file changed, with a certificate: {certificates}");
+            std::fs::write(ws.join("link/M/b.vclaim"), "one").unwrap();
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A module converted from stock's `.olean` is found by its imports' interfaces, and in place of one over a substituted
+    /// baseline, only when it cannot have a certificate in it.
+    #[test]
+    fn a_converted_module_with_a_certificate_is_found_by_its_exact_imports_alone() {
+        use crate::artifact::{Header, Origin, Section};
+        use crate::env::{Block, Const, Env, Kind, LazyExpr, Store};
+        let root = std::env::temp_dir().join(format!("leap-user-cache-converted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (ws, build) = (root.join("ws"), root.join("build"));
+        let cache = UserCache::open_in(root.join("home"), None);
+        for dir in [&cache.store, &cache.index, &cache.modules, &build, &ws] { std::fs::create_dir_all(dir).unwrap(); }
+        let (src, olean) = (ws.join("M.lean"), ws.join("M.olean"));
+        std::fs::write(&src, "").unwrap();
+        std::fs::write(&olean, "olean").unwrap();
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let [t, intro, sound] = ["T", "True.intro", "VLean.sound"].map(|n| st.names.of(n));
+        let [intro, sound] = [intro, sound].map(|n| st.cnst(n, &[]));
+        let text = st.ex.strs.intern("T".into());
+        let text = st.mk(crate::expr::E::Str(text));
+        let certificate = st.apps(sound, &[text, text, prop, intro]);
+        for (k, value, certified) in [(1u8, certificate, true), (2, intro, false)] {
+            let theorem = Const { name: t, lparams: vec![], ty: prop, kind: Kind::Thm { value: LazyExpr::ready(value), all: Block::Alone }, unsafe_: false };
+            let constants = crate::build::const_section::write(&st, &[&theorem], &Env::new(vec![]));
+            let header = Header { module: "M".into(), origin: Origin::StandIn, base: [1; 32], direct: Vec::new() };
+            let artifact = crate::artifact::store(&build, &header, &[], &[(Section::Constants, &constants)]).unwrap();
+            let [module, key, interface] = [k, 10 + k, 20 + k].map(|b| [b; 32]);
+            let stock = [(olean.clone(), *blake3::hash(b"olean").as_bytes())];
+            assert!(cache.record_stand_in_with_interface(&module, &key, Some(&interface), None, &artifact, "", None, &src, &ws, &stock, &build));
+            let exact = cache.lookup_in(&key, &src, &ws, false).expect("the exact key");
+            assert_eq!((exact.artifact, exact.no_interface), (artifact, certified), "with a certificate: {certified}");
+            assert_eq!(cache.lookup_in(&interface, &src, &ws, false).is_none(), certified, "by the interface, with a certificate: {certified}");
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -2484,6 +2653,9 @@ mod tests {
         let olean = root.join("M.olean");
         std::fs::write(&olean, "stock").unwrap();
         let stock_files = [(olean, *blake3::hash(b"stock").as_bytes())];
+        let constants = crate::build::const_section::write(&crate::env::Store::empty(), &[], &crate::env::Env::new(vec![]));
+        let header = crate::artifact::Header { module: "Pkg.M".into(), origin: crate::artifact::Origin::StandIn, base: [1; 32], direct: Vec::new() };
+        let art = crate::artifact::store(&build, &header, &[], &[(crate::artifact::Section::Constants, &constants)]).unwrap();
         assert!(cache.record_stand_in_with_interface(&[1; 32], &key, Some(&iface_key), None, &art, "", Some("one"), &src("a"), &root.join("a"), &stock_files, &build));
         let (canon_ws, real_src) = (super::canonical_path(&root.join("a")), super::canonical_path(&src("a")));
         for key in [&key, &iface_key] {
@@ -2893,7 +3065,7 @@ mod tests {
         std::fs::create_dir_all(ws_real.join("sub")).unwrap();
         std::fs::write(ws_real.join("sub/data.txt"), "sub-v1").unwrap();
         std::fs::write(ws_real.join("data.txt"), "decoy").unwrap();
-        let read = |raw: &str, abs: std::path::PathBuf| ObservedRead { raw: raw.into(), abs, source_relative: false, redirected_from: None };
+        let read = |raw: &str, abs: std::path::PathBuf| ObservedRead { raw: raw.into(), abs, source_relative: false, redirected_from: None, content: ReadContent::Untold };
         for (n, (raw, path)) in [("data.txt", "sub/data.txt"), ("missing-opt.txt", "sub/missing-opt.txt")].into_iter().enumerate() {
             let key = [48 + n as u8; 32];
             assert!(cache.record(&[47; 32], &key, &art, "", &[read(raw, ws_real.join(path))], &src_real, &ws_real, &build, false));
@@ -3313,7 +3485,7 @@ mod tests {
         // Also a source that isn't UTF-8 spells it out, and one that is gone may have.
         let rows = |read: std::path::PathBuf| {
             let files = FileReads { files: vec![abs_read(read)], ..Default::default() };
-            let (rows, _, untracked) = super::recorded_reads(&files, &src_lit1, &wt1.join("app"), &[wt1.join("deps/mathlib")]);
+            let super::RecordedFiles { reads: rows, untracked, .. } = super::recorded_files(&files, &src_lit1, &wt1.join("app"), &[wt1.join("deps/mathlib")]).unwrap();
             assert!(!untracked && rows.iter().all(|row| row["hash"] == rows[0]["hash"]));
             rows.iter().map(|row| row["kind"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
         };
@@ -4025,6 +4197,7 @@ mod tests {
             untracked: false,
             path_observed: true,
             dynamic_imports: Some(vec!["Dep.Dyn".to_owned()]),
+            certificates: false,
         };
         let obs = Observed {
             files: &reads,

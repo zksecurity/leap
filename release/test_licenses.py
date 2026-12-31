@@ -4,10 +4,12 @@ from __future__ import annotations
 from collections.abc import Callable
 import hashlib
 import io
+import json
 from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 from typing import Any
 import unittest
 
@@ -81,10 +83,71 @@ class Licenses(unittest.TestCase):
 
     def test_a_crate_without_a_text_or_with_an_unread_license_stops_the_release(self) -> None:
         for package, why in ((self.package("bare", "MIT"), "no license text"), (self.package("copyleft", "GPL-3.0-only", "COPYING"), "GPL-3.0-only, is not among"),
-                             (self.package("silent", None, "LICENSE"), "None, is not among"),
+                             (self.package("silent", None, "LICENSE"), "silent 1.0.0 names no license"),
                              (self.package("fork", "MIT", "LICENSE", source="git+https://example.org/fork"), "not from crates.io")):
             with self.subTest(package["name"]), self.assertRaisesRegex(licenses.Refused, why):
                 licenses.crates({"leap": [package]}, self.t / "crates")
+
+    def test_a_refusal_names_every_crate(self) -> None:
+        packages = [self.package("bare", "MIT"), self.package("good", "MIT", "LICENSE"), self.package("silent", None)]
+        with self.assertRaisesRegex(licenses.Refused, "^bare 1.0.0 has no license text; silent 1.0.0 names no license$"):
+            licenses.crates({"leap": packages}, self.t / "crates")
+        self.assertFalse((self.t / "crates").exists())
+
+    def test_a_text_that_a_package_leaves_out_is_from_its_commit(self) -> None:
+        for name, commit in (("one", "a" * 40), ("other", "b" * 40)):
+            directory = self.t / "left_out" / f"some-repository-{commit}"
+            directory.mkdir(parents=True)
+            (directory / "MIT_license").write_text(name)
+        crate = self.package("left-out", "MIT")
+        made_of = Path(crate["manifest_path"]).parent / ".cargo_vcs_info.json"
+        for commit, text in (("a" * 40, "one"), ("b" * 40, "other")):
+            made_of.write_text(json.dumps({"git": {"sha1": commit}}))
+            licenses.crates({"leap": [crate]}, self.t / "crates", self.t / "left_out")
+            self.assertEqual((self.t / "crates/left-out-1.0.0/MIT_license").read_text(), text)
+        made_of.write_text(json.dumps({"git": {"sha1": "c" * 40}}))
+        with self.assertRaisesRegex(licenses.Refused, "no license text"):
+            licenses.crates({"leap": [crate]}, self.t / "crates", self.t / "left_out")
+
+    def test_a_left_out_text_is_a_license_file(self) -> None:
+        crate = self.package("left-out", "MIT")
+        (Path(crate["manifest_path"]).parent / ".cargo_vcs_info.json").write_text(json.dumps({"git": {"sha1": "a" * 40}}))
+        directory = self.t / "left_out" / f"some-repository-{'a' * 40}"
+        (directory / "LICENSE").mkdir(parents=True)
+        for name in ("README.md", "missing-license.md", "LICENSE.todo", "no-LICENSE"):
+            (directory / name).write_text("TODO")
+        with self.assertRaisesRegex(licenses.Refused, "left-out 1.0.0 has no license text"):
+            licenses.crates({"leap": [crate]}, self.t / "crates", self.t / "left_out")
+        for name in ("MIT_license", "APACHE_license", "COPYING"):
+            (directory / name).write_text(name)
+        licenses.crates({"leap": [crate]}, self.t / "crates", self.t / "left_out")
+        self.assertEqual(sorted(f.name for f in (self.t / "crates/left-out-1.0.0").iterdir()), ["APACHE_license", "COPYING", "MIT_license"])
+
+    def test_a_version_from_two_sources_stops_the_release(self) -> None:
+        published, patched = self.package("halo2", None, "COPYING"), self.package("halo2", "MIT", "LICENSE", source=f"git+https://github.com/zcash/halo2?rev=x#{'e' * 40}")
+        for first, second in ((published, patched), (patched, published)):
+            with self.subTest(first["source"]), self.assertRaisesRegex(licenses.Refused, "halo2 1.0.0 is from two sources"):
+                licenses.crates({"leap": [first], "leap-claim-verifier": [second]}, self.t / "crates")
+        self.assertEqual(licenses.merged([[patched], [patched]]), [patched])
+
+    def test_a_crate_of_a_repository_has_its_text_or_the_repository_s(self) -> None:
+        checkout = self.t / "registry"
+        (checkout / ".git").mkdir(parents=True)
+        (checkout / "LICENSE-MIT").write_text("the repository's")
+        at = f"git+https://github.com/openvm-org/openvm.git?tag=v2.1.0#{'d' * 40}"
+        rows = licenses.crates({"verifier": [self.package("plain", "MIT", source=at), self.package("own", "MIT", "LICENSE", source=at)]}, self.t / "crates")
+        self.assertEqual((self.t / "crates/plain-1.0.0/LICENSE-MIT").read_text(), "the repository's")
+        self.assertEqual([f.name for f in (self.t / "crates/own-1.0.0").iterdir()], ["LICENSE"])
+        self.assertTrue(all(row.endswith(f"| https://github.com/openvm-org/openvm/tree/{'d' * 40} |") for row in rows.splitlines()))
+
+    def test_the_verifier_s_page_is_of_its_lock_file(self) -> None:
+        here = Path(licenses.__file__).parent
+        lock = tomllib.loads((here.parent / "leap/claim-verifier/Cargo.lock").read_text())
+        locked = {(p["name"], p["version"]) for p in lock["package"]}
+        rows = [tuple(line.split(" | ")[:2]) for line in (here / "verifier-licenses.md").read_text().split("|---|---|---|---|---|\n")[1].splitlines()]
+        listed = {(name.removeprefix("| "), version) for name, version in rows}
+        self.assertEqual(listed - locked, set(), "run verifier-licenses.py again")
+        self.assertIn(("vlean-verify", "0.0.0"), listed)
 
     def test_a_binary_names_crates_that_are_linked_into_it(self) -> None:
         path = b"registry/src/index.crates.io-1949cf8c6b5b557f/"
@@ -97,11 +160,11 @@ class Licenses(unittest.TestCase):
             tar.add(root, "leap")
         packed.seek(0)
         with tarfile.open(fileobj=packed) as tar:
-            return licenses.wrong(tar, "leap", inventory, commit)
+            return licenses.wrong(tar, "leap", "linux-x86_64", inventory, commit)
 
     def test_an_archive_has_the_texts_of_its_build_and_commit(self) -> None:
         root = self.t / "root"
-        for binary in licenses.BINARIES:
+        for binary in licenses.binaries("linux-x86_64"):
             (root / binary).parent.mkdir(parents=True, exist_ok=True)
             (root / binary).write_bytes(IM if binary == "bin/leantar" else b"ELF")
         whole = license_files(root)
@@ -130,10 +193,13 @@ class Licenses(unittest.TestCase):
         (root / "bin/leantar").unlink()
         self.assertEqual(self.wrong(root, whole, commit), ["bin/leantar"])
 
+    def test_only_linux_s_releases_have_a_claim_verifier(self) -> None:
+        self.assertEqual(set(licenses.binaries("linux-aarch64")) - set(licenses.binaries("darwin-aarch64")), {"bin/leap-claim-verifier"})
+
     def test_only_one_file_in_the_release_directory_counts(self) -> None:
         root = self.t / "root"
         whole = license_files(root)
-        for binary in licenses.BINARIES:
+        for binary in licenses.binaries("linux-x86_64"):
             (root / binary).parent.mkdir(parents=True, exist_ok=True)
             (root / binary).write_bytes(b"ELF")
         musl = "third-party/musl/COPYRIGHT"
@@ -145,7 +211,7 @@ class Licenses(unittest.TestCase):
                 change(tar)
             packed.seek(0)
             with tarfile.open(fileobj=packed) as tar:
-                return licenses.wrong(tar, "leap", whole, {})
+                return licenses.wrong(tar, "leap", "linux-x86_64", whole, {})
 
         def link(tar: tarfile.TarFile) -> None:
             member = tarfile.TarInfo("leap/LICENSE")
@@ -174,12 +240,12 @@ class Licenses(unittest.TestCase):
         """Whatever the order of its files: each step back in a compressed archive reads all before it again."""
         root = self.t / "root"
         whole = license_files(root)
-        for binary in licenses.BINARIES:
+        for binary in licenses.binaries("linux-x86_64"):
             (root / binary).parent.mkdir(parents=True, exist_ok=True)
             (root / binary).write_bytes(b"ELF")
         packed = io.BytesIO()
         with tarfile.open(fileobj=packed, mode="w") as tar:
-            for f in sorted([*whole, *licenses.BINARIES], reverse=True):
+            for f in sorted([*whole, *licenses.binaries("linux-x86_64")], reverse=True):
                 tar.add(root / f, f"leap/{f}")
         read: list[int] = []
 
@@ -190,7 +256,7 @@ class Licenses(unittest.TestCase):
         with tarfile.open(fileobj=Archive(packed.getvalue())) as tar:
             tar.getmembers()  # the publisher has looked for others already
             read.clear()
-            self.assertEqual(licenses.wrong(tar, "leap", whole, {}), [])
+            self.assertEqual(licenses.wrong(tar, "leap", "linux-x86_64", whole, {}), [])
         self.assertEqual(read, sorted(read))
         self.assertGreaterEqual(len(read), len(whole))
 

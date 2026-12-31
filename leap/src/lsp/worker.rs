@@ -44,6 +44,8 @@ pub(super) enum WorkerEvent {
     DidChange(DidChangeTextDocumentParams),
     WaitForDiagnostics { id: RequestId, version: i64 },
     StaleDependency,
+    /// This claim that the file uses changed on disk.
+    ClaimChanged(String),
     RpcKeepAlive(String),
     RpcRelease(String),
     Request { id: RequestId, method: String, params_json: String },
@@ -946,6 +948,13 @@ fn read_events(
                 }
                 "$/lean/staleDependency" => {
                     let _ = tx.send(WorkerEvent::StaleDependency);
+                }
+                "$/leap/claimChanged" => {
+                    let claim = params.get("uri").and_then(Value::as_str).and_then(uri_to_path);
+                    let claim = claim.filter(|claim| crate::claims::has_changed(claim));
+                    if let Some(name) = claim.as_deref().and_then(Path::file_name).and_then(|n| n.to_str()) {
+                        let _ = tx.send(WorkerEvent::ClaimChanged(name.to_owned()));
+                    }
                 }
                 "$/lean/rpc/keepAlive" => {
                     let _ = tx.send(WorkerEvent::RpcKeepAlive(params.to_string()));
@@ -2032,7 +2041,12 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                         waiters.push((id, target));
                     }
                 }
-                WorkerEvent::StaleDependency => {
+                event @ (WorkerEvent::StaleDependency | WorkerEvent::ClaimChanged(_)) => {
+                    let message = match event {
+                        WorkerEvent::ClaimChanged(claim) =>
+                            format!("The claim `{claim}` has changed. Use the \"Restart File\" command in your editor to check it."),
+                        _ => STALE_DEPENDENCY_MESSAGE.to_owned(),
+                    };
                     let diag = LeanDiagnostic {
                         range: Range {
                             start: Position { line: 0, character: 0 },
@@ -2046,12 +2060,12 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                         is_silent: None,
                         code: None,
                         source: Some("Lean 4".into()),
-                        message: STALE_DEPENDENCY_MESSAGE.to_owned(),
+                        message: message.clone(),
                         tags: None,
                         lean_tags: None,
                     };
                     if let Some(sess) = session.as_mut() {
-                        sess.add_sticky_diagnostic(STALE_DEPENDENCY_MESSAGE.to_owned());
+                        sess.add_sticky_diagnostic(message);
                     }
                     if io_out.append_sticky_diagnostic(version, diag).is_err() {
                         return 1;

@@ -161,7 +161,7 @@ class Publish(unittest.TestCase):
         meta = json.dumps(meta_obj)
         for f in (d / "metadata.json", d / name / "metadata.json"):
             f.write_text(meta)
-        binaries = {b: f"{b} {lean} {platform}".encode() for b in ("leap-elab", "leap-launch", "leap-unpack")}
+        binaries = {b: f"{b} {lean} {platform}".encode() for b in ("leap-elab", "leap-launch", "leap-unpack", *([] if platform.startswith("darwin-") else ["leap-claim-verifier"]))}
         for binary, content in binaries.items():
             (d / name / "bin" / binary).write_bytes(content)
             (d / name / "bin" / binary).chmod(0o755)
@@ -386,13 +386,27 @@ class Publish(unittest.TestCase):
         for build in (self.b36, arm):
             kept = (build / "build.json").read_text()
             record = json.loads(kept)
-            for binary in ("leap-elab", "leap-launch", "leap-unpack"):
+            for binary in ("leap-elab", "leap-launch", "leap-unpack", "leap-claim-verifier"):
                 others = {b: r for b, r in record["binaries"].items() if b != binary}
                 for binaries in ({**others, binary: {"sha256": "0" * 64}}, others):
                     with self.subTest(build=build.name, binaries=binaries):
                         (build / "build.json").write_text(json.dumps({**record, "binaries": binaries}))
                         self.refused(f"build.json is not of its tarball's {binary}", self.b36, self.b37, arm)
             (build / "build.json").write_text(kept)
+
+    def test_a_program_that_cannot_run_stops_both(self) -> None:
+        arm = self.build(self.main, "4.37.0", "linux-aarch64")
+        [archive] = arm.glob("*.tar.gz")
+        name, whole, sums = archive.name.removesuffix(".tar.gz"), archive.read_bytes(), (arm / "SHA256SUMS").read_text()
+        for binary in ("leap-elab", "leap-launch", "leap-unpack", "leap-claim-verifier"):
+            with self.subTest(binary), tempfile.TemporaryDirectory() as tmp:
+                subprocess.run(["tar", "-C", tmp, "-xzf", archive], check=True)
+                (Path(tmp) / name / "bin" / binary).chmod(0o644)
+                subprocess.run(["tar", "-C", tmp, "-czf", archive, name], check=True)
+                (arm / "SHA256SUMS").write_text(sums.replace(hashlib.sha256(whole).hexdigest(), hashlib.sha256(archive.read_bytes()).hexdigest()))
+                self.refused(f"{binary} is not a regular executable", self.b36, self.b37, arm)
+            archive.write_bytes(whole)
+        (arm / "SHA256SUMS").write_text(sums)
 
     def test_a_change_after_the_training_stops_both(self) -> None:
         self.write("leap/fix.rs", "a fix")

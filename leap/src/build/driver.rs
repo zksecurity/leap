@@ -6216,13 +6216,7 @@ fn from_olean(cx: &mut Cx, m: &str, k: usize, olean: &std::path::Path, file: &st
         // what those register (simp, simproc and grind sets, options) is what its records' Lean code finds.
         // There is none when the source is gone, and the build stands in the plan for it ([`super::plan::Headers`]).
         let text = if file.extension().is_some_and(|e| e == "olean") { String::new() } else {
-            std::fs::read(file).map(|b| {
-                let s = crlf_to_lf(decode_lossy_utf8(&b));
-                match crate::parse::module::strip_hash_lang(&s) {
-                    Ok(rest) if rest.len() != s.len() => rest.to_owned(),
-                    _ => s,
-                }
-            }).map_err(|e| OleanError::retryable(format!("{}: {e}", file.display())))?
+            std::fs::read(file).map(|b| source_text(&b)).map_err(|e| OleanError::retryable(format!("{}: {e}", file.display())))?
         };
         let name = crate::meta::discr::parse_name(&mut cx.e.m.st.names, m);
         cx.e.new_file(name, stock.visibility["module"] == true);
@@ -7194,6 +7188,15 @@ pub(super) fn apply_parser_effects(fe: &mut crate::parse::module::Frontend, ps: 
         }
     }
     Ok(registered)
+}
+
+/// The text of a source file with the bytes `b`, as Lean elaborates it.
+pub(crate) fn source_text(b: &[u8]) -> String {
+    let s = crlf_to_lf(decode_lossy_utf8(b));
+    match crate::parse::module::strip_hash_lang(&s) {
+        Ok(rest) if rest.len() != s.len() => rest.to_owned(),
+        _ => s,
+    }
 }
 
 /// Lean's `String.crlfToLf`: each `\r\n` becomes `\n`.

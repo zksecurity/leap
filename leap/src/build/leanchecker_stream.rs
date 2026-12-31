@@ -38,6 +38,10 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use super::leanchecker::{STOCK_TOOLCHAIN, kernel_threads, println_unless_silent};
+use crate::claims::verifier::checkable;
+use claims::{Certificates, Rows, with_original_names};
+
+mod claims;
 
 // ---------------------------------------------------------------------------
 // IPC request & binary wire format constants
@@ -3831,6 +3835,12 @@ impl<R: Read> WireReader<R> {
                 .unwrap_or("unknown");
             return Err(format!("decoder stream omitted requested target `{missing}` from header"));
         }
+        // Whatever is not requested is there for a later module.
+        if let Some(last) = mods.last()
+            && !last.is_target
+        {
+            return Err(format!("decoder stream ends with `{}`, which was not requested", last.name));
+        }
         Ok(PipeHeader { used_release_core, mods })
     }
 
@@ -5691,13 +5701,15 @@ fn kill_child(mut child: std::process::Child) {
 /// Skips empty non-cone import modules so large Mathlib closures only open/commit the small active cone,
 /// passing each active module's minimal direct active import frontier to `begin_module_artifact` so
 /// kernel views match Lean's exact import closure.
+///
+/// A fresh request holds the theorems that vlean claims prove to what [`claims`] says. Another one ends at the first certificate.
 fn replay_views_isolated(
     req: &DecodeRequest,
     verbose: bool,
     silent: bool,
     k_threads: std::num::NonZeroUsize,
     allowed_axioms_opt: Option<&[&str]>,
-) -> Result<AxiomCheckResult, String> {
+) -> Result<Checked, String> {
     let t_total = Instant::now();
     let emit_timing = std::env::var_os("LEAP_CHECKER_TIMING").is_some();
     let (child, mut reader) = spawn_decoder_child(req)?;
@@ -5734,7 +5746,7 @@ fn replay_views_isolated_from(
     emit_timing: bool,
     k_threads: std::num::NonZeroUsize,
     allowed_axioms_opt: Option<&[&str]>,
-) -> Result<AxiomCheckResult, String> {
+) -> Result<Checked, String> {
     let mut child = Some(child);
     let res = replay_views_stream(
         &mut reader,
@@ -5748,9 +5760,8 @@ fn replay_views_isolated_from(
         allowed_axioms_opt,
         |r| finish_child(child.take().unwrap(), r),
     );
-    if res.is_err()
-        && let Some(c) = child.take()
-    {
+    // Not at its end after an error or at a certificate.
+    if let Some(c) = child.take() {
         kill_child(c);
     }
     res
@@ -5768,8 +5779,8 @@ fn replay_views_stream<R: Read>(
     k_threads: std::num::NonZeroUsize,
     allowed_axioms_opt: Option<&[&str]>,
     on_eof: impl FnOnce(&mut WireReader<R>) -> Result<(), String>,
-) -> Result<AxiomCheckResult, String> {
-    let mut input = Input::new(k_threads, false);
+) -> Result<Checked, String> {
+    let mut input = Input::new(k_threads, crate::claims::enabled());
     let mut k_names: Vec<kt::Name> = vec![0];
     let mut k_levels: Vec<kt::Level> = vec![input.level(KUniv::Zero)];
 
@@ -5787,6 +5798,12 @@ fn replay_views_stream<R: Read>(
     let mut axiom_best_ref: FxHashMap<kt::Name, kt::Name> = FxHashMap::default();
     let mut has_illegal_axiom = false;
     let mut deferred_kernel_err: Option<String> = None;
+
+    let certificates = Certificates::new(&mut input);
+    let mut rows = (req.fresh && crate::claims::enabled()).then(Rows::new);
+    let mut is_told = false;
+    // A copy of a name in a view is the kernel's own doing.
+    let said = |module: &str, e: String| if req.fresh { format!("{module}: {}", with_original_names(&e)) } else { e };
 
     let n_mods = header.mods.len();
     for (i, m) in header.mods.iter().enumerate() {
@@ -5896,6 +5913,18 @@ fn replay_views_stream<R: Read>(
         }
         active_mods += 1;
 
+        if let Some(rows) = &mut rows {
+            rows.record(idx as u32, &pm, &k_names, &certificates);
+        }
+        if certificates.are_in(&pm, &k_names) {
+            checkable(&m.name, std::env::consts::OS)?;
+            if !req.fresh {
+                return Ok(Checked::Certificate);
+            }
+            if !std::mem::replace(&mut is_told, true) {
+                eprintln!("leanchecker: Found a vlean certificate in {}. Checking every proof, each module against its own imports.", m.name);
+            }
+        }
         compute_pipe_used_consts(&mut pm, &k_names, &owners, &trans_imports[idx]);
         if let Some(t) = t_r {
             timings.read_and_deps += t.elapsed();
@@ -5984,7 +6013,7 @@ fn replay_views_stream<R: Read>(
             if !req.fresh && m.is_target {
                 eprintln!("leanchecker found a problem in {}", m.name);
             }
-            return Err(e);
+            return Err(said(&m.name, e));
         }
 
         let t_fl = emit_timing.then(Instant::now);
@@ -6008,12 +6037,12 @@ fn replay_views_stream<R: Read>(
             if !req.fresh && m.is_target {
                 eprintln!("leanchecker found a problem in {}", m.name);
             }
-            return Err(e);
+            return Err(said(&m.name, e));
         }
 
         // Only roll back on the final leaf target: rolling back an earlier module pops `Input`'s name/level
-        // arenas and would invalidate stream-global `k_names`/`k_levels` interned before it.
-        if idx + 1 == n_mods && m.is_target && !has_dependent[idx] {
+        // arenas and would invalidate stream-global `k_names`/`k_levels` interned before it. The check of `rows` needs those, too.
+        if rows.is_none() && idx + 1 == n_mods && m.is_target && !has_dependent[idx] {
             input.rollback_module_artifact(cp).map_err(|e| e.to_string())?;
         } else {
             let section = input.commit_module_artifact(cp, &k_mod, Provenance::StandIn).map_err(|e| e.to_string())?;
@@ -6042,6 +6071,9 @@ fn replay_views_stream<R: Read>(
             }
         };
     on_eof(reader)?;
+    if let Some(rows) = &rows {
+        rows.refuse_unlike_files(&mut input, &header, &trans_imports)?;
+    }
 
     let (used_axioms, illegal_axioms) = if allowed_axioms_opt.is_some() {
         finalize_axioms(&input, axiom_best_ref, &allowed_axiom_knames)
@@ -6069,12 +6101,12 @@ fn replay_views_stream<R: Read>(
         );
     }
 
-    Ok(AxiomCheckResult {
+    Ok(Checked::Done(AxiomCheckResult {
         used_release_core: header.used_release_core,
         used_axioms,
         kernel_error: if illegal_axioms.is_empty() { deferred_kernel_err } else { None },
         illegal_axioms,
-    })
+    }))
 }
 
 /// Result of `run_isolated_check_for_lake_check` (`leap check` / `lake check` over `.oleap` / `.olean`).
@@ -6086,6 +6118,21 @@ pub(super) struct AxiomCheckResult {
     pub(super) illegal_axioms: Vec<(String, String)>,
     /// `Some(msg)` if the kernel rejected the environment (only meaningful when `illegal_axioms.is_empty()`).
     pub(super) kernel_error: Option<String>,
+}
+
+/// What a pass over the modules came to.
+enum Checked {
+    Done(AxiomCheckResult),
+    /// A module has a vlean certificate, and the request was not fresh. The pass checked nothing more.
+    Certificate,
+}
+
+impl Checked {
+    /// The result of a fresh request.
+    fn done(self) -> AxiomCheckResult {
+        let Checked::Done(res) = self else { unreachable!("a fresh request goes on at a certificate") };
+        res
+    }
 }
 
 /// Exact Lean 4 `Name.cmp` (`Lean/Data/Name.lean:67-80`): `anonymous < num < str`, comparing prefixes first
@@ -6367,11 +6414,23 @@ pub(super) fn run_isolated_check(
     if !req.fresh && req.skip_import_thm_proofs && req.targets.len() >= 16 && total_threads.get() >= 2 {
         return run_isolated_check_sharded(req, verbose, silent, total_threads.get());
     }
-    let res = run_isolated_check_inner(req, verbose, silent, None, total_threads)?;
+    let res = match run_isolated_check_inner(req, verbose, silent, None, total_threads)? {
+        Checked::Done(res) => res,
+        Checked::Certificate => return check_afresh(req, verbose, silent),
+    };
     if let Some(err) = res.kernel_error {
         return Err(err);
     }
     Ok(res.used_release_core)
+}
+
+/// Check the request `req` of the default mode, which has come to a vlean certificate, as a fresh one. No proof is trusted then: the kernel
+/// would have the theorem of an import as an axiom, which no claim permits in its statement.
+fn check_afresh(req: &DecodeRequest, verbose: bool, silent: bool) -> Result<bool, String> {
+    leap_sys::allocator::collect(true);
+    let req = DecodeRequest { fresh: true, skip_import_thm_proofs: false, decode_threads: None, ..req.clone() };
+    complete_oleap_set_for_request(&req)?;
+    Ok(replay_views_isolated(&req, verbose, silent, kernel_threads(), None)?.done().used_release_core)
 }
 
 /// Parallel sharding for multi-target default-mode runs (e.g. `leanchecker Init`, `leanchecker Std`,
@@ -6463,6 +6522,8 @@ fn run_isolated_check_sharded(
     let failed = AtomicBool::new(false);
     let first_err: Mutex<Option<String>> = Mutex::new(None);
     let used_core = AtomicBool::new(false);
+    // The rest is checked at once with it.
+    let certificate = AtomicBool::new(false);
 
     std::thread::scope(|s| {
         for _ in 0..n_workers {
@@ -6470,6 +6531,7 @@ fn run_isolated_check_sharded(
             let failed = &failed;
             let first_err = &first_err;
             let used_core = &used_core;
+            let certificate = &certificate;
             s.spawn(move || {
                 loop {
                     if failed.load(Ordering::Acquire) {
@@ -6486,7 +6548,12 @@ fn run_isolated_check_sharded(
                         ..req.clone()
                     };
                     match run_isolated_check_inner(&shard_req, verbose, silent, None, k_per_worker) {
-                        Ok(res) => {
+                        Ok(Checked::Certificate) => {
+                            failed.store(true, Ordering::Release);
+                            certificate.store(true, Ordering::Release);
+                            return;
+                        }
+                        Ok(Checked::Done(res)) => {
                             if let Some(err) = res.kernel_error {
                                 failed.store(true, Ordering::Release);
                                 let mut g = first_err.lock().unwrap();
@@ -6519,6 +6586,9 @@ fn run_isolated_check_sharded(
     if let Some(e) = first_err.into_inner().unwrap() {
         return Err(e);
     }
+    if certificate.into_inner() {
+        return check_afresh(req, verbose, silent);
+    }
     if emit_timing {
         let parent_rss_mib = current_vm_hwm_kib() as f64 / 1024.0;
         eprintln!(
@@ -6539,7 +6609,7 @@ pub(super) fn run_isolated_check_for_lake_check(
         return Err("leap check requires fresh mode with all theorem proofs checked".into());
     }
     complete_oleap_set_for_request(req)?;
-    run_isolated_check_inner(req, false, true, Some(allowed_axioms), kernel_threads())
+    Ok(run_isolated_check_inner(req, false, true, Some(allowed_axioms), kernel_threads())?.done())
 }
 
 fn intern_dotted_kname(input: &mut Input, dotted: &str) -> kt::Name {
@@ -6553,6 +6623,8 @@ fn intern_dotted_kname(input: &mut Input, dotted: &str) -> kt::Name {
 enum FlatStreamOutcome {
     Done(AxiomCheckResult),
     NeedViewsFallback,
+    /// As [`Checked::Certificate`].
+    Certificate,
 }
 
 fn run_isolated_check_inner(
@@ -6561,7 +6633,7 @@ fn run_isolated_check_inner(
     silent: bool,
     allowed_axioms_opt: Option<&[&str]>,
     k_threads: std::num::NonZeroUsize,
-) -> Result<AxiomCheckResult, String> {
+) -> Result<Checked, String> {
     if allowed_axioms_opt.is_some() && (!req.fresh || req.skip_import_thm_proofs) {
         return Err("axiom-checked replay requires fresh mode with all theorem proofs checked".into());
     }
@@ -6608,7 +6680,13 @@ fn run_isolated_check_inner(
         allowed_axioms_opt,
         |r| finish_child(child.take().unwrap(), r),
     ) {
-        Ok(FlatStreamOutcome::Done(res)) => Ok(res),
+        Ok(FlatStreamOutcome::Done(res)) => Ok(Checked::Done(res)),
+        Ok(FlatStreamOutcome::Certificate) => {
+            if let Some(c) = child.take() {
+                kill_child(c);
+            }
+            Ok(Checked::Certificate)
+        }
         Ok(FlatStreamOutcome::NeedViewsFallback) => {
             if let Some(c) = child.take() {
                 kill_child(c);
@@ -6650,7 +6728,7 @@ fn replay_flat_stream<R: Read>(
         mod_trans_imports[idx] = trans;
     }
 
-    let mut input = Input::new(k_threads, false);
+    let mut input = Input::new(k_threads, crate::claims::enabled());
     let mut k_names: Vec<kt::Name> = vec![0];
     let mut k_levels: Vec<kt::Level> = vec![input.level(KUniv::Zero)];
 
@@ -6667,6 +6745,7 @@ fn replay_flat_stream<R: Read>(
     let mut axiom_best_ref: FxHashMap<kt::Name, kt::Name> = FxHashMap::default();
     let mut has_illegal_axiom = false;
     let mut deferred_kernel_err: Option<String> = None;
+    let certificates = Certificates::new(&mut input);
 
     let small_nats = make_small_nats();
     let mut cache = TranslationCache::default();
@@ -6709,6 +6788,11 @@ fn replay_flat_stream<R: Read>(
                 // Keep scanning remaining modules for complete axiom reporting without spending kernel work.
                 continue;
             }
+        }
+        // What a claim proves is its module's statement, over the declarations that its module sees.
+        if certificates.are_in(&pm, &k_names) {
+            checkable(&m.name, std::env::consts::OS)?;
+            return Ok(if req.fresh { FlatStreamOutcome::NeedViewsFallback } else { FlatStreamOutcome::Certificate });
         }
         compute_pipe_used_consts(&mut pm, &k_names, &owners, &mod_trans_imports[idx]);
         if let Some(t) = t_r {
@@ -6918,7 +7002,7 @@ mod tests {
 
     #[test]
     fn fresh_node_cache_compares_complete_keys_on_collision() {
-        let mut input = Input::new(std::num::NonZeroUsize::MIN, false);
+        let mut input = Input::new(std::num::NonZeroUsize::MIN, true);
         let mut builder = NodeBuilder::Append(vec![None].into_boxed_slice());
         let prop = builder.build(&mut input, KNode::Sort(0));
         assert_eq!(builder.build(&mut input, KNode::Sort(0)), prop);
@@ -7004,6 +7088,7 @@ mod tests {
             match replay_flat_stream(&mut reader, header, &req, false, true, Instant::now(), false, threads, None, |_| Ok(()))? {
                 FlatStreamOutcome::Done(result) => result.kernel_error.map_or(Ok(()), Err),
                 FlatStreamOutcome::NeedViewsFallback => panic!("unexpected views fallback"),
+                FlatStreamOutcome::Certificate => panic!("unexpected certificate"),
             }
         }
 
@@ -7040,6 +7125,14 @@ mod tests {
         };
         assert!(err.contains("omitted requested target"), "{err}");
 
+        // A module after the last requested one, which none of them imports: must fail.
+        let trailing = encode_header(&[("Pkg.Target", false, true), ("Pkg.Imp", false, false)]);
+        let err = match WireReader::new(&trailing[..]).read_header(&targets) {
+            Err(e) => e,
+            Ok(_) => panic!("expected a trailing import to fail"),
+        };
+        assert!(err.contains("ends with `Pkg.Imp`"), "{err}");
+
         // Duplicate module name in header: must fail.
         let dup = encode_header(&[("Pkg.Target", false, true), ("Pkg.Target", false, true)]);
         let err = match WireReader::new(&dup[..]).read_header(&targets) {
@@ -7075,7 +7168,7 @@ mod tests {
 
         // Disallowed (`--fresh` or target module): omitted proof must be refused.
         let one = std::num::NonZeroUsize::new(1).unwrap();
-        let mut input = Input::new(one, false);
+        let mut input = Input::new(one, true);
         let mut k_names = vec![0u32];
         let mut k_levels = vec![input.level(KUniv::Zero)];
         let err = match WireReader::new(&bytes[..]).next_module(&mut input, &mut k_names, &mut k_levels, 0, false) {
@@ -7085,7 +7178,7 @@ mod tests {
         assert!(err.contains("omit a required theorem proof"), "{err}");
 
         // Allowed (default-mode non-target import): omitted proof is accepted.
-        let mut input2 = Input::new(one, false);
+        let mut input2 = Input::new(one, true);
         let mut k_names2 = vec![0u32];
         let mut k_levels2 = vec![input2.level(KUniv::Zero)];
         match WireReader::new(&bytes[..]).next_module(&mut input2, &mut k_names2, &mut k_levels2, 0, true) {
@@ -7164,7 +7257,7 @@ mod tests {
             };
             let mut bytes = Vec::new();
             WireWriter::new(&mut bytes).write_module(0, &dm).unwrap();
-            let mut input = Input::new(one, false);
+            let mut input = Input::new(one, true);
             let mut k_names = vec![0u32];
             let mut k_levels = vec![input.level(KUniv::Zero)];
             let err = match WireReader::new(&bytes[..]).next_module(&mut input, &mut k_names, &mut k_levels, 0, true) {
@@ -7401,6 +7494,46 @@ mod tests {
         });
     }
 
+    /// Nothing accepts a certificate in the environment that all modules share, nor over imports whose proofs are omitted.
+    #[test]
+    fn a_certificate_ends_every_pass_but_the_fresh_views() {
+        let mut arena = ModArena::new();
+        let mut name = |parts: [&str; 2]| { let pre = arena.intern_name(ModName::Str(0, parts[0].into())); arena.intern_name(ModName::Str(pre, parts[1].into())) };
+        let [sound, intro, theorem] = [["VLean", "sound"], ["True", "intro"], ["M", "t"]].map(&mut name);
+        let [head, text, ty, evidence] = [ModExpr::Const(sound, 0, 0), ModExpr::Str("".into()), ModExpr::Sort(0), ModExpr::Const(intro, 0, 0)].map(|e| arena.push_expr(e));
+        let value = [text, text, ty, evidence].into_iter().fold(head, |f, arg| arena.push_expr(ModExpr::App(f, arg)));
+        let consts = vec![ModConst { name: theorem, lparams: vec![], ty, kind: ModKind::Thm { value, all: vec![theorem] }, unsafe_: false, used_consts: vec![] }];
+        let mut bytes = encode_header(&[("M", false, true)]);
+        let mut writer = WireWriter::new(&mut bytes);
+        writer.write_module(0, &DecodedMod { consts, arena, unexposed_defs: vec![] }).unwrap();
+        writer.write_eof(1, 0, 0, 0).unwrap();
+        let one = std::num::NonZeroUsize::MIN;
+        for fresh in [true, false] {
+            let req = DecodeRequest {
+                fresh, skip_import_thm_proofs: !fresh, targets: vec!["M".into()], oleap_set_dir: None, lean_path: vec![], release_core_dir: None,
+                report_target_err: false, decode_threads: Some(1), sandbox_ro_paths: None,
+            };
+            let read = || { let mut r = WireReader::new(&bytes[..]); let h = r.read_header(&req.targets).unwrap(); (r, h) };
+            let (mut r, h) = read();
+            let flat = replay_flat_stream(&mut r, h, &req, false, true, Instant::now(), false, one, None, |_| Ok(()));
+            // Where leap checks no claims, both passes say so.
+            if let Err(refusal) = checkable("M", std::env::consts::OS) {
+                assert!(matches!(flat, Err(e) if e == refusal));
+                let (mut r, h) = read();
+                let views = replay_views_stream(&mut r, h, &req, false, true, Instant::now(), false, one, None, |_| Ok(()));
+                assert!(matches!(views, Err(e) if e == refusal));
+                continue;
+            }
+            assert!(match flat.unwrap() { FlatStreamOutcome::NeedViewsFallback => fresh, FlatStreamOutcome::Certificate => !fresh, FlatStreamOutcome::Done(_) => false });
+            let (mut r, h) = read();
+            match replay_views_stream(&mut r, h, &req, false, true, Instant::now(), false, one, None, |_| Ok(())) {
+                Ok(Checked::Certificate) => assert!(!fresh),
+                Ok(Checked::Done(_)) => panic!("accepted without the axiom"),
+                Err(e) => assert!(fresh && e.starts_with("M: "), "{e}"),
+            }
+        }
+    }
+
     #[test]
     fn crafted_unimported_axiom_triggers_views_and_is_rejected() {
         fn build_stream(mods: &[(&str, DecodedMod)]) -> Vec<u8> {
@@ -7513,9 +7646,10 @@ mod tests {
                 FlatStreamOutcome::NeedViewsFallback => {
                     let mut r2 = WireReader::new(bytes);
                     let h2 = r2.read_header(&req.targets).unwrap();
-                    let res = replay_views_stream(&mut r2, h2, &req, false, true, Instant::now(), false, one, Some(allowed), |_| Ok(())).unwrap();
+                    let res = replay_views_stream(&mut r2, h2, &req, false, true, Instant::now(), false, one, Some(allowed), |_| Ok(())).unwrap().done();
                     (true, res)
                 }
+                FlatStreamOutcome::Certificate => panic!("unexpected certificate"),
             }
         };
 

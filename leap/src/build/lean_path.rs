@@ -121,6 +121,8 @@ impl<'a> Search<'a> {
                 found.push((module, dir.to_owned()));
                 continue;
             }
+            // `LEAN_PATH` has a say in a module that leap brings along when one of its directories has the name.
+            if own && self.projects[0].layout.lacks_brought(&module) && self.root_of(&module)?.is_none() { continue; }
             let (dir, project, source) = match self.place(&module) {
                 Ok(place) => place,
                 // The source can import what the build doesn't.
@@ -164,23 +166,24 @@ impl<'a> Search<'a> {
         let olean = plan::mod_to_file_path(&self.dirs[dir], module, "olean");
         if olean.is_file() { return !plan::source_traced(module, source, &olean); }
         let time = |file: &Path| std::fs::metadata(file).and_then(|m| m.modified()).ok();
-        time(source) > time(&self.projects[project].dir.join(".lake/leap/set/modules.txt"))
+        time(source) > time(&crate::cli::workspace_set(&self.projects[project].dir.join(".lake/leap")).join("modules.txt"))
+    }
+
+    /// The index of the first directory that has the top-level name of `module`.
+    fn root_of(&mut self, module: &str) -> Result<Option<usize>, String> {
+        let root = crate::name::module_parts(module).next().unwrap_or(module).to_owned();
+        if let Some(&at) = self.roots.get(&root) { return Ok(at); }
+        let mut at = None;
+        for i in 0..self.dirs.len() {
+            if self.has_root(i, &root)? { at = Some(i); break; }
+        }
+        self.roots.insert(root, at);
+        Ok(at)
     }
 
     /// The index of the directory of `module`, its project, and its source; Lean's error when it isn't there.
     fn place(&mut self, module: &str) -> Result<(usize, usize, Option<PathBuf>), String> {
-        let root = crate::name::module_parts(module).next().unwrap_or(module).to_owned();
-        let at = match self.roots.get(&root) {
-            Some(&at) => at,
-            None => {
-                let mut at = None;
-                for i in 0..self.dirs.len() {
-                    if self.has_root(i, &root)? { at = Some(i); break; }
-                }
-                self.roots.insert(root, at);
-                at
-            }
-        };
+        let at = self.root_of(module)?;
         let not_found = |built: &[String]| super::lsp_env::format_import_not_found(module, self.shown, built);
         let Some(at) = at else { return Err(not_found(&[])) };
         let missing = not_found(std::slice::from_ref(&self.shown[at]));
@@ -212,7 +215,7 @@ impl<'a> Search<'a> {
     /// The modules that leap has built for the project `project`, its packages' among them.
     fn built_by_leap(&mut self, project: &Path) -> std::rc::Rc<FxHashSet<String>> {
         self.built.entry(project.to_owned()).or_insert_with(|| {
-            let set = std::fs::read_to_string(project.join(".lake/leap/set/modules.txt")).unwrap_or_default();
+            let set = std::fs::read_to_string(crate::cli::workspace_set(&project.join(".lake/leap")).join("modules.txt")).unwrap_or_default();
             std::rc::Rc::new(set.lines().filter_map(|line| line.rsplit_once(' ')).map(|(module, _)| module.to_owned()).collect())
         }).clone()
     }
@@ -296,6 +299,27 @@ mod tests {
         };
         for entries in [&["own"][..], &["own", "lib/lean"], &["own", "link/lean"], &["lib/lean", "copy"]] { assert!(!shadows(entries), "{entries:?}"); }
         for entries in [&["copy"][..], &["own", "copy", "lib/lean"]] { assert!(shadows(entries), "{entries:?}"); }
+    }
+
+    /// What leap brings along comes after what `LEAN_PATH` has, and does not hide what is wrong there.
+    #[test]
+    fn a_module_that_leap_brings_along_is_taken_when_no_directory_has_its_name() {
+        let root = crate::cli::TempDir::new("leap-brought");
+        let at = std::fs::canonicalize(root.path()).unwrap();
+        for dir in ["empty", "file", "folder/VLean"] { std::fs::create_dir_all(at.join(dir)).unwrap(); }
+        std::fs::write(at.join("file/VLean.olean"), "no olean").unwrap();
+        let project = |imports: &[&str], entry: &str| {
+            let entries = [at.join(entry).display().to_string()];
+            let mut open = |dir: &Path| Err(format!("{}: opened", dir.display()));
+            let (toolchain, of_toolchain) = (FxHashSet::default(), || FxHashMap::default());
+            let own = Project::new(at.join("own"), WorkspaceLayout::default());
+            let mut search = Search::new(&toolchain, &of_toolchain, &entries, directories(&entries), Vec::new(), Some(own), &mut open);
+            search.project_of(&imports.iter().map(|m| m.to_string()).collect::<Vec<_>>(), true)
+        };
+        assert_eq!(project(&["VLean", "VLean.Core"], "empty"), Ok(None));
+        assert!(project(&["VLean"], "file").unwrap_err().contains("belongs to no Lake project"));
+        assert!(project(&["VLean"], "folder").is_err());
+        assert!(project(&["Other"], "empty").is_err());
     }
 
     #[test]

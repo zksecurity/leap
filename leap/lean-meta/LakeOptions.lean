@@ -411,6 +411,14 @@ def resolvePkgSpec (ws : Workspace) (pkgSpec : String) : IO Package := do
     return pkg
   throw <| IO.userError s!"unknown package `{pkgSpec}` in {ws.dir}"
 
+/-- The target of a module that leap brings along (`plan.rs`, `brought`), for a workspace in which nothing has any of them.
+Lake knows no such module: the plan has its source. -/
+def broughtTarget? (ws : Workspace) (name facet : Name) : Option (Array (Json × Array Lake.Module) × Array (Name × Name)) :=
+  let modules := #[`VLean, `VLean.Core]
+  if facet.isAnonymous && modules.contains name && modules.all (ws.findTargetModule? · |>.isNone) then
+    some (#[(Json.mkObj [("target", name.toString), ("modules", toJson #[name]), ("exe", Json.null)], #[])], #[])
+  else none
+
 /-- Resolve a target name and optional `:facet` across the workspace (exe, lib, custom target, package, or module). -/
 def resolveTargetInWs (ws : Workspace) (spec : String) (name facet : Name)
     : IO (Array (Json × Array Lake.Module) × Array (Name × Name)) := do
@@ -434,6 +442,7 @@ def resolveTargetInWs (ws : Workspace) (spec : String) (name facet : Name)
     return (← resolvePkgTarget ws pkg facet)
   if let some mod := ws.findTargetModule? name then
     return (← resolveModuleFacet ws mod facet)
+  if let some brought := broughtTarget? ws name facet then return brought
   throw <| IO.userError s!"unknown target `{spec}` in {ws.dir}"
 
 /-- Try resolving `pathSpec` as an existing `.lean` source file belonging to a workspace module.
@@ -477,6 +486,7 @@ def resolveTargetBaseSpec (ws : Workspace) (spec base : String) (facet : Name)
     let modName := (base.drop 1).toString.toName
     if let some mod := ws.findTargetModule? modName then
       return (← resolveModuleFacet ws mod facet)
+    if let some brought := broughtTarget? ws modName facet then return brought
     throw <| IO.userError s!"unknown target `{spec}` in {ws.dir}"
   if base.startsWith "@" then
     let rest := (base.drop 1).toString

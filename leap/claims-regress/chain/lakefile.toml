@@ -1,0 +1,6 @@
+name = "chain"
+defaultTargets = ["Chain"]
+
+[[lean_lib]]
+name = "Chain"
+globs = ["Chain.+"]

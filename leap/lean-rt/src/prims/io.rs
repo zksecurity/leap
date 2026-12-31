@@ -242,6 +242,19 @@ pub struct ObservedRead {
     pub source_relative: bool,
     #[serde(skip)]
     pub redirected_from: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pub content: ReadContent,
+}
+
+/// What a read found, when the reader says so. Two reads that found different things are two reads.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum ReadContent {
+    #[default]
+    Untold,
+    /// No file was there.
+    Absent,
+    /// The BLAKE3 hash of the bytes read.
+    Hash([u8; 32]),
 }
 
 /// What Lean code observed of the world outside the process, through the primitives that read it: each path made
@@ -584,9 +597,23 @@ pub(super) fn observe<H: Host>(rt: &mut Rt<H>, f: impl FnOnce(&mut Observed)) {
 
 /// Record the read of the file `abs`, named `raw`, by the running task.
 fn observe_read<H: Host>(rt: &mut Rt<H>, raw: std::path::PathBuf, abs: std::path::PathBuf, redirected_from: Option<std::path::PathBuf>) {
-    let read = ObservedRead { raw, abs, source_relative: rt.io.source_relative_read, redirected_from };
+    observe_content(rt, raw, abs, redirected_from, ReadContent::Untold);
+}
+
+fn observe_content<H: Host>(rt: &mut Rt<H>, raw: std::path::PathBuf, abs: std::path::PathBuf, redirected_from: Option<std::path::PathBuf>, content: ReadContent) {
+    let read = ObservedRead { raw, abs, source_relative: rt.io.source_relative_read, redirected_from, content };
     let linting = rt.io.linting;
     observe(rt, |o| { if linting { &mut o.linter_reads } else { &mut o.read_details }.insert(read); });
+}
+
+/// Record that the running task's result depends on the file `path`, which the host read for it and found to be `content`,
+/// named relative to the module's source, as [`Io::set_source_relative_read`] marks `include_str`'s.
+pub fn note_source_relative_read<H: Host>(rt: &mut Rt<H>, path: &std::path::Path, content: ReadContent) {
+    let abs = absolute_path(path);
+    let before = rt.io.set_source_relative_read(true);
+    observe(rt, |o| { o.read.insert(abs.clone()); });
+    observe_content(rt, path.to_owned(), abs, None, content);
+    rt.io.set_source_relative_read(before);
 }
 
 impl Observed {

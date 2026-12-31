@@ -4,7 +4,7 @@
 # laid out as the repository's files and GitHub's release downloads, in a scratch HOME: an install of the layout before
 # the Lean version was in it moving over, each project running its Lean version's newest release, a missing one
 # installed on first use, an unsupported one refused, `leap update` and `--prune` across Lean versions, and
-# `leap toolchain remove` moving `current`.
+# `leap toolchain remove` moving `current`. Each release has its own claim verifier throughout.
 set -euo pipefail
 elab=$(realpath "$1")
 launch=$(dirname "$elab")/leap-launch
@@ -43,6 +43,19 @@ cp "$here/../install.sh" "$site/"
 fail() { echo "release/test-front.sh: $*" >&2; exit 1; }
 expect() { [ "$1" = "$2" ] || fail "$3: got '$1', expected '$2'"; }
 
+# verifier ROOT TAG: ROOT's stub of leap-claim-verifier, which prints TAG.
+verifier() { printf '#!/bin/sh\necho %s\n' "$2" > "$1/bin/leap-claim-verifier"; chmod 755 "$1/bin/leap-claim-verifier"; }
+# Every installed release has the verifier of its own archive beside its leap, which starts that one, and no other's.
+verifiers() {
+  local dir tag wants
+  for dir in "$HOME"/.leap/toolchains/*/*/ "$HOME/.leap/current/"; do
+    dir=$(realpath "$dir")
+    tag=${dir##*/} wants=$tag
+    [ "$tag" != v0.1.5 ] || wants=none
+    expect "$([ ! -e "$dir/bin/leap-claim-verifier" ] && echo none || "$dir/bin/leap-claim-verifier")" "$wants" "the verifier of $dir $1"
+  done
+}
+
 # A stub release, published and listed: its commands print their name, their release's tag and their arguments;
 # `leap`'s `update` and `toolchain` run LEAP_ELAB.
 stub() {
@@ -68,6 +81,8 @@ STUB
   cp "$root/bin/leap" "$root/bin/lean"
   cp "$root/bin/leap" "$root/bin/lake"
   cp "$launch" "$root/bin/leap-launch"
+  # The oldest release is from before there was a verifier.
+  [ "$tag" = v0.1.5 ] || verifier "$root" "$tag"
   printf 'debug info for %s\n' "$name" > "$dir/$name.debug"
   if [ "$tag" = 4.35-0.7 ]; then
     cp "$unpack" "$root/bin/leap-unpack"
@@ -114,6 +129,7 @@ STUB
   cp "$root/bin/leap" "$root/bin/lean"
   cp "$root/bin/leap" "$root/bin/lake"
   cp "$launch" "$root/bin/leap-launch"
+  verifier "$root" "$tag"
   COPYFILE_DISABLE=1 tar -C "$tmp/build" -czf "$dir/$name.tar.gz" "$name"
   (cd "$dir" && sha256_sum "$name.tar.gz" > SHA256SUMS)
   bash "$here/index.sh" "$site/release" "$tag" "$@"
@@ -145,6 +161,7 @@ if [ "$os" = Linux ]; then
 else
   [ "$(head -c 4 "$leap" | od -An -tx1 | tr -d ' \n')" = 'cffaedfe' ] || fail "bin/leap is not a Mach-O 64-bit binary"
 fi
+verifiers "after the first update"
 [ ! -e "$HOME/.leap/releases" ] && [ -x "$HOME/.leap/toolchains/4.35.0/v0.1.5/bin/leap" ] || fail "releases/ did not move"
 expect "$(readlink "$HOME/.leap/current")" toolchains/4.35.0/4.35-0.6 "current after the update"
 for command in leap lean lake; do
@@ -205,6 +222,7 @@ out=$(cd "$tmp/p35" && "$leap" update)
 case $out in *"Lean 4.35.0: updated leap from 4.35-0.6 to 4.35-0.7."*"Lean $active: leap is up to date ($active_series-0.6)."*) ;; *) fail "update: $out" ;; esac
 expect "$(readlink "$HOME/.leap/current")" "toolchains/$active/$active_series-0.6" "current after the update of Lean 4.35.0"
 expect "$(cd "$tmp/p35" && "$leap" build)" "leap 4.35-0.7 build" "leap after the update"
+verifiers "after the update"
 "$leap" update --prune > /dev/null
 expect "$(ls "$HOME/.leap/toolchains/4.35.0")" 4.35-0.7 "Lean 4.35.0 after --prune"
 
@@ -223,6 +241,14 @@ if "$leap" toolchain remove 4.35.0 2> /dev/null; then fail "the only Lean versio
 # Return to a gzip release, then install the zstd release into a fresh home.
 sh "$site/install.sh" 4.35-0.6 > /dev/null
 expect "$(cd "$tmp" && "$leap" --version)" "leap 4.35-0.6 --version" "switch to gzip"
+verifiers "after the switch to gzip"
+# An install over a release replaces its directory whole: another verifier in it goes, also when the release has none.
+sh "$site/install.sh" v0.1.5 > /dev/null
+for tag in v0.1.5 4.35-0.6; do
+  verifier "$HOME/.leap/toolchains/4.35.0/$tag" another
+  sh "$site/install.sh" "$tag" > /dev/null
+done
+verifiers "after installing again"
 HOME=$tmp/fresh sh "$site/install.sh" 4.35-0.7 > /dev/null
 expect "$(cd "$tmp" && HOME=$tmp/fresh "$tmp/fresh/.leap/bin/leap" --version)" "leap 4.35-0.7 --version" "fresh install"
 echo "release/test-front.sh: ok"

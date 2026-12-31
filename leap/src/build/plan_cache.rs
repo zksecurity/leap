@@ -53,11 +53,13 @@ fn is_entry_name(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(is_entry_key)
 }
 
-/// The target-independent portion of [`key`]: identifies the build, Lean patch version, resolver, binary, workspace, and toolchain.
+/// The target-independent portion of [`key`]: identifies the build, Lean patch version, resolver, binary, workspace, and toolchain,
+/// and whether the command takes claims.
 pub fn context_key(resolver: &Path, app: &Path, dir: &Path, prefix: &Path) -> String {
     let mut h = blake3::Hasher::new();
     h.update(env!("LEAP_BUILD_ID").as_bytes());
     h.update(lean_rt::patches::active().version.as_bytes()).update(b"\0");
+    h.update(&[u8::from(crate::claims::enabled())]);
     for part in [resolver.as_os_str(), app.as_os_str(), dir.as_os_str(), prefix.as_os_str()] {
         h.update(part.as_encoded_bytes()).update(b"\0");
     }
@@ -65,11 +67,12 @@ pub fn context_key(resolver: &Path, app: &Path, dir: &Path, prefix: &Path) -> St
 }
 
 /// The key of the plan of `targets` the resolver `resolver` (its set's directory, named by its key) makes run by this
-/// binary as `app` in the workspace `dir` with the toolchain installed at `prefix`.
+/// binary as `app` in the workspace `dir` with the toolchain installed at `prefix`, by a command that takes claims or not.
 pub fn key(resolver: &Path, app: &Path, dir: &Path, prefix: &Path, targets: &[String]) -> String {
     let mut h = blake3::Hasher::new();
     h.update(env!("LEAP_BUILD_ID").as_bytes());
     h.update(lean_rt::patches::active().version.as_bytes()).update(b"\0");
+    h.update(&[u8::from(crate::claims::enabled())]);
     for part in [resolver.as_os_str(), app.as_os_str(), dir.as_os_str(), prefix.as_os_str()] {
         h.update(part.as_encoded_bytes()).update(b"\0");
     }

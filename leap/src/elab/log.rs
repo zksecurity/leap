@@ -1413,6 +1413,7 @@ mod tests {
             bound: 0,
             provisional: Vec::new(),
             exception: Exception::Other("type mismatch".into()),
+            certificate: None,
         };
         let refusals = vec![
             Refusal {
@@ -1482,6 +1483,7 @@ mod tests {
             bound: 0,
             provisional: Vec::new(),
             exception: Exception::Other("type mismatch".into()),
+            certificate: None,
         };
         let refusals = vec![Refusal {
             name: wire_name(&el.m.st.names, n),

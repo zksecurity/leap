@@ -25,6 +25,7 @@ pub mod congr;
 pub mod congr_simp;
 pub mod conv;
 pub mod decl;
+pub mod decl_places;
 mod command_worker;
 mod environment_scopes;
 mod suspended;
@@ -923,6 +924,10 @@ pub struct Elab<C: Core> {
     /// The theorem owning this proof branch. A nested callback can change
     /// `decl_name` without changing which local extension state it reads.
     pub async_proof: Option<Name>,
+    /// The final signature of the theorem owning this proof branch, which a claim given as its proof has to prove.
+    pub(crate) claimed: Option<crate::claims::Signature>,
+    /// Whether `vlean_verify` has proved something since the last theorem's proof was done.
+    pub(crate) certified: bool,
     /// The command's heartbeat budget's start while an asynchronous proof runs on a budget of its own, which the command
     /// does not count, as the proof's task counts its heartbeats on its own thread (`wrapAsyncAsSnapshot`).
     pub(crate) command_heartbeats: Option<u64>,
@@ -1273,6 +1278,8 @@ impl<C: Core> Elab<C> {
             replayed: Vec::new(),
             async_branch: false,
             async_proof: None,
+            claimed: None,
+            certified: false,
             command_heartbeats: None,
             arith_atom_zeta: None,
             in_example: false,

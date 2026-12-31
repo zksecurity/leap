@@ -1,0 +1,31 @@
+== Good: "
+leap verified this claim for `double_even`.
+
+The theorem relies on `VLean.sound`. The claim permits the standard axioms `propext`, `Quot.sound`.
+== Good: succinct
+`succinct theorem name : statement from "file.vclaim"` states a theorem whose proof is a vlean claim, a small file that
+shows that the theorem has a proof, without containing it. The theorem relies on the axiom `VLean.sound`. The path is relative to the source file.
+
+The claim has to be for exactly this statement, with the definitions it rests on. The name of the theorem can differ.
+== Renamed: "
+leap verified this claim for `Moved.double_even`. It was proved as `double_even`.
+
+The theorem relies on `VLean.sound`. The claim permits the standard axioms `propext`, `Quot.sound`.
+== Tactic: "
+leap verified this claim for `double_even`.
+
+The theorem relies on `VLean.sound`. The claim permits the standard axioms `propext`, `Quot.sound`.
+== Tactic: vlean_verify
+`vlean_verify "file.vclaim"` proves a theorem by a vlean claim, a small file that shows that the theorem has a proof, without
+containing it. The theorem relies on the axiom `VLean.sound`. The path is relative to the source file.
+
+The claim has to be for exactly this statement, with the definitions it rests on. The name of the theorem can differ.
+The tactic is the whole proof of a named `theorem`. `succinct theorem` says the same in one line.
+== Good: changes
+another claim of the same name: []
+its claim, written as it was: []
+its claim: ['The claim `double_even.vclaim` has changed. Use the "Restart File" command in your editor to check it.']
+== Macro: changes
+another claim of the same name: []
+its claim, written as it was: []
+its claim: ['The claim `double_even.vclaim` has changed. Use the "Restart File" command in your editor to check it.']

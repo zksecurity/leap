@@ -5,12 +5,17 @@
 //! choices are easy to miss: terms are numbered up to Lean's `Expr` equality, which ignores binder names and infos, so
 //! the first occurrence of a term decides the names every later equal one is written with; and an inductive's
 //! recursors come in `NameSet` order, which is `Name.quickCmp`, by name hash first.
+//!
+//! A theorem that a vlean claim proves ([`crate::claims`]) has no proof to write: its `thm` record has no `value`, and
+//! nothing of its certificate is exported for it. The axioms its hidden proof may rest on come before it, with what they
+//! use, so that vlean can prove further theorems from it. When the claim proves the statement under another name, that
+//! theorem is written without a value, and the environment's as a proof by it.
 use super::const_section::{ConstSection, DecodeMemo, MutStoreSink};
 use super::deps::DependencySet;
 use crate::artifact::Section;
 use crate::env::{Block, Const, Hints, Kind, Store};
 use crate::expr::{E, Expr, ProjIndex};
-use crate::level::{LNode, Level, LevelStore};
+use crate::level::{LNode, Level, LevelStore, Levels};
 use crate::name::{Name, Part};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -30,6 +35,11 @@ pub struct Options {
 /// A module that waits for the kernel is not in the set: it stands for its imports, `waiting` being where the workspace's
 /// builds keep them ([`super::Waits`]).
 pub fn run(set_dir: &std::path::Path, waiting: &std::path::Path, modules: &[String], targets: Option<&[String]>, opts: Options, out: &mut dyn Write) -> Result<(), Failure> {
+    with_env(set_dir, waiting, modules, |env, _| Ok(export(env, targets, opts, out)?))
+}
+
+/// `f` of the environment of `modules`, as [`run`] takes them, and of the names of its modules, by which it has their places.
+pub(crate) fn with_env<R>(set_dir: &std::path::Path, waiting: &std::path::Path, modules: &[String], f: impl FnOnce(Env<'_>, &[String]) -> Result<R, String>) -> Result<R, Failure> {
     let set = DependencySet::load(set_dir);
     let index: FxHashMap<&str, usize> = set.names().enumerate().map(|(k, n)| (n, k)).collect();
     // The import closure in Lean's import order: each module after its imports, in the order its header lists them,
@@ -69,7 +79,7 @@ pub fn run(set_dir: &std::path::Path, waiting: &std::path::Path, modules: &[Stri
     let names: Vec<String> = order.iter().map(|&k| set.modules[k].header.module.clone()).collect();
     let sections = maps.iter().map(|(map, range)| section(&map[range.clone()])).collect::<Vec<_>>();
     let sources = sections.iter().map(|bytes| ConstSection::parse(bytes).map(Source::new)).collect::<Result<Vec<_>, _>>()?;
-    Ok(export(Env::new(sources, &names)?, targets, opts, out)?)
+    Ok(f(Env::new(sources, &names)?, &names)?)
 }
 
 /// The error for the module `module`, which has no build.
@@ -138,21 +148,24 @@ fn export(mut env: Env<'_>, targets: Option<&[String]>, opts: Options, out: &mut
             all.into_iter().filter(|&n| !env.st.names.is_internal(n)).collect()
         }
     };
+    export_names(env, targets, opts, out)
+}
+
+/// Write the constants `targets` of `env`, each with its dependency closure, to `out`.
+pub(crate) fn export_names(env: Env<'_>, targets: Vec<Name>, opts: Options, out: &mut dyn Write) -> Result<(), String> {
     let mut x = Exporter::new(env, opts, out);
     let patch = lean_rt::patches::active();
     x.line(format_args!(
         "{{\"meta\":{{\"exporter\":{{\"name\":\"leap\",\"version\":\"3.1.0\"}},\"format\":{{\"version\":\"3.1.0\"}},\"lean\":{{\"githash\":\"{}\",\"version\":\"{}\"}}}}}}",
         patch.githash, patch.version))?;
-    for t in targets {
-        x.constant(t)?;
-    }
+    x.constants(targets)?;
     x.out.flush().map_err(|e| e.to_string())
 }
 
 /// `Syntax.decodeNameLit` of `` `s ``, as lean4export reads its arguments (`splitNameLitAux`): dot-separated components,
 /// each `«»`-quoted (a string, whatever it holds up to the first `»`), an identifier, or digits (a number).
 /// `None` for a valid name with a numeric component of 2^64 or more, which no name of leap's has.
-fn decode_name_lit(names: &mut crate::name::Names, s: &str) -> Result<Option<Name>, String> {
+pub(crate) fn decode_name_lit(names: &mut crate::name::Names, s: &str) -> Result<Option<Name>, String> {
     use crate::parse::chars::{NameComponent, fold_name_lit};
     fold_name_lit(s, Some(Name::ANON), |prefix, part| {
         let prefix = prefix?;
@@ -176,24 +189,24 @@ impl<'a> Source<'a> {
 }
 
 /// A constant without its terms, and where they are: nodes of the section of module `module`.
-struct Decl {
-    c: Const,
-    module: u32,
-    ty: u32,
+pub(crate) struct Decl {
+    pub(crate) c: Const,
+    pub(crate) module: u32,
+    pub(crate) ty: u32,
     /// The value, or the right-hand sides of a recursor's rules.
-    values: Vec<u32>,
+    pub(crate) values: Vec<u32>,
 }
 
 /// The environment of the closure: constants by name, decoded on first use.
-struct Env<'a> {
-    /// Names, levels and literals. Its terms are few: the types that [`Env::subsumes`] compares, for constants that two modules define, and the
-    /// right-hand sides of recursors' rules, which decoding a recursor gives.
-    st: Store,
+pub(crate) struct Env<'a> {
+    /// Names, levels and literals. Its terms are few: the types that [`Env::subsumes`] compares, for constants that two modules define, the
+    /// right-hand sides of recursors' rules, which decoding a recursor gives, and the certificates of claims.
+    pub(crate) st: Store,
     sources: Vec<Source<'a>>,
     /// Each constant's module and index in it.
-    at: FxHashMap<Name, (u32, u32)>,
+    pub(crate) at: FxHashMap<Name, (u32, u32)>,
     /// Every constant, in module order and each module's order.
-    order: Vec<Name>,
+    pub(crate) order: Vec<Name>,
     /// Each module's recursors by the inductives their `all` names, in `NameSet` order, made when one of its inductives
     /// is exported.
     recursors: FxHashMap<u32, FxHashMap<Name, Vec<Name>>>,
@@ -280,7 +293,7 @@ impl<'a> Env<'a> {
         matches!(self.st.get(p), E::Sort(l) if self.st.lv.is_zero(l))
     }
 
-    fn find(&mut self, n: Name) -> Option<Decl> {
+    pub(crate) fn find(&mut self, n: Name) -> Option<Decl> {
         let &(module, i) = self.at.get(&n)?;
         Some(self.read(module, |sec, sink, memo| {
             let (c, ty, _) = sec.decode_lazy_shell(i as usize, Some(module), sink, memo);
@@ -288,8 +301,26 @@ impl<'a> Env<'a> {
         }))
     }
 
-    fn used_constants(&mut self, m: u32, node: u32) -> Vec<Name> {
+    /// The constants of the term `node` of module `m` (`Expr.getUsedConstants`), in the order a left-to-right traversal first meets them.
+    pub(crate) fn used_constants(&mut self, m: u32, node: u32) -> Vec<Name> {
         self.read(m, |sec, sink, memo| sec.used_constants(node, sink, memo))
+    }
+
+    /// Under which name a claim proves the theorem of module `m` with the proof `node`, and the claim's text, if one does
+    /// ([`crate::claims::certificate`]). Other proofs are not decoded for it.
+    pub(crate) fn certificate(&mut self, m: u32, node: u32) -> Option<(String, String)> {
+        let sound = self.st.names.of("VLean.sound");
+        let mut head = node;
+        let head = loop {
+            match self.term(m, head) {
+                E::MData(_, e) | E::Let(_, _, _, e, _) | E::App(e, _) => head = e.0,
+                E::Const(n, _) => break self.name(m, n),
+                _ => return None,
+            }
+        };
+        if head != sound { return None; }
+        let proof = self.read(m, |sec, sink, memo| sec.decode_expr(node, sink, memo));
+        crate::claims::certificate(&self.st, proof, sound).map(|(name, claim)| (name.to_owned(), claim.to_owned()))
     }
 
     /// The recursors whose `all` names `ind` (lean4export's `recursorMap`), sorted as a `NameSet`. The kernel adds an
@@ -368,6 +399,9 @@ struct Exporter<'a, 'w> {
     written: Vec<u32>,
     terms: u32,
     visited: FxHashSet<Name>,
+    /// The theorems written without a value, by the names their claims have, each with the theorem of the environment that it was
+    /// written for.
+    claimed: FxHashMap<Name, Name>,
 }
 
 impl<'a, 'w> Exporter<'a, 'w> {
@@ -378,7 +412,7 @@ impl<'a, 'w> Exporter<'a, 'w> {
         levels.insert(LevelStore::ZERO, 0);
         Exporter {
             env, opts, out: std::io::BufWriter::with_capacity(1 << 20, out), names, levels, classes: Classes::default(),
-            written: Vec::new(), terms: 0, visited: FxHashSet::default(),
+            written: Vec::new(), terms: 0, visited: FxHashSet::default(), claimed: FxHashMap::default(),
         }
     }
 
@@ -505,10 +539,8 @@ impl<'a, 'w> Exporter<'a, 'w> {
             }
             E::Const(n, us) => {
                 let n = self.env.name(m, n);
-                let n = self.name(n)?;
                 let us = self.env.read(m, |sec, sink, memo| sec.decode_level_list(us.0, sink, memo));
-                let us = self.env.st.lv.list_get(us).to_vec().into_iter().map(|l| self.level(l)).collect::<Result<Vec<_>, _>>()?;
-                put(&mut self.out, format_args!("{{\"const\":{{\"name\":{n},\"us\":{}}},\"ie\":{}}}", json_ids(&us), self.terms))
+                self.constant_term(n, us)
             }
             E::App(f, a) => {
                 let f = self.expr(m, f.0)?;
@@ -542,11 +574,22 @@ impl<'a, 'w> Exporter<'a, 'w> {
                 put(&mut self.out, format_args!("{{\"ie\":{},\"proj\":{{\"idx\":{i},\"struct\":{b},\"typeName\":{s}}}}}", self.terms))
             }
         }?;
-        let i = self.terms;
+        Ok(self.number(c))
+    }
+
+    /// The number of the class `c`, whose term was written now.
+    fn number(&mut self, c: usize) -> u32 {
         if self.written.len() < self.classes.keys.len() { self.written.resize(self.classes.keys.len(), 0); }
         self.terms += 1;
         self.written[c] = self.terms;
-        Ok(i)
+        self.terms - 1
+    }
+
+    /// Write the constant `n` at the levels `us` as the next term.
+    fn constant_term(&mut self, n: Name, us: Levels) -> Result<(), String> {
+        let n = self.name(n)?;
+        let us = self.env.st.lv.list_get(us).to_vec().into_iter().map(|l| self.level(l)).collect::<Result<Vec<_>, _>>()?;
+        put(&mut self.out, format_args!("{{\"const\":{{\"name\":{n},\"us\":{}}},\"ie\":{}}}", json_ids(&us), self.terms))
     }
 
     /// The numbers of a binder's name, type and body.
@@ -573,6 +616,11 @@ impl<'a, 'w> Exporter<'a, 'w> {
     fn deps(&mut self, m: u32, node: u32) -> Result<(), String> {
         for c in self.env.used_constants(m, node) { self.constant(c)?; }
         Ok(())
+    }
+
+    fn constants(&mut self, targets: Vec<Name>) -> Result<(), String> {
+        for t in targets { self.constant(t)?; }
+        self.claimed_names_are_free()
     }
 
     /// lean4export's `dumpConstant`.
@@ -616,11 +664,21 @@ impl<'a, 'w> Exporter<'a, 'w> {
             }
             Kind::Thm { all, .. } => {
                 self.deps(m, ty)?;
-                self.deps(m, values[0])?;
+                let claimed = self.claimed_as(m, values[0])?;
+                match claimed {
+                    Some(claimed) => {
+                        self.claimed(claimed, &c, m, ty)?;
+                        if claimed == c.name { return Ok(()); }
+                    }
+                    None => self.deps(m, values[0])?,
+                }
                 let name = self.name(c.name)?;
                 let lps = self.uparams(&c.lparams)?;
                 let ty = self.expr(m, ty)?;
-                let v = self.expr(m, values[0])?;
+                let v = match claimed {
+                    Some(claimed) => self.claimed_term(claimed, &c.lparams)?,
+                    None => self.expr(m, values[0])?,
+                };
                 let all = self.name_list(block(c.name, all).as_slice())?;
                 self.line(format_args!("{{\"thm\":{{\"all\":{all},\"levelParams\":{lps},\"name\":{name},\"type\":{ty},\"value\":{v}}}}}"))
             }
@@ -650,6 +708,62 @@ impl<'a, 'w> Exporter<'a, 'w> {
                 Ok(())
             }
         }
+    }
+
+    /// The name under which a claim proves the theorem of module `m` with the proof `node`, if one does.
+    fn claimed_as(&mut self, m: u32, node: u32) -> Result<Option<Name>, String> {
+        let Some((name, _)) = self.env.certificate(m, node) else { return Ok(None) };
+        crate::claims::named(&mut self.env.st.names, &name).map(Some).ok_or_else(|| format!("invalid name '{name}' in a claim's certificate"))
+    }
+
+    /// Write what `c` states, the term `ty` of module `m` whose constants are written, as the theorem `name` without a value.
+    fn claimed(&mut self, name: Name, c: &Const, m: u32, ty: u32) -> Result<(), String> {
+        if let Some(&by) = self.claimed.get(&name) {
+            let [first, second] = [by, c.name].map(|n| { let at = self.env.at[&n]; self.env.statement(at) });
+            let st = &mut self.env.st;
+            let us: Vec<Level> = second.lparams.iter().map(|&p| st.lv.param(p)).collect();
+            let same = first.lparams.len() == us.len() && { let ty = st.instantiate_lparams(first.ty, &first.lparams, &us); st.expr_eqv(ty, second.ty) };
+            let shown = |n| st.names.display(n);
+            return if same { Ok(()) } else {
+                Err(format!("The claims for '{}' and '{}' prove different statements, both named '{}'. One export cannot hold both: \
+                    export them apart.", shown(by), shown(c.name), shown(name)))
+            };
+        }
+        for axiom in crate::claims::STANDARD_AXIOMS {
+            let axiom = self.env.st.names.of(axiom);
+            self.constant(axiom)?;
+        }
+        let id = self.name(name)?;
+        let lps = self.uparams(&c.lparams)?;
+        let ty = self.expr(m, ty)?;
+        self.line(format_args!("{{\"thm\":{{\"all\":[{id}],\"levelParams\":{lps},\"name\":{id},\"type\":{ty}}}}}"))?;
+        self.claimed.insert(name, c.name);
+        Ok(())
+    }
+
+    /// The theorem `name`, written for a claim, at the level parameters `lparams`: the proof of another one by it.
+    fn claimed_term(&mut self, name: Name, lparams: &[Name]) -> Result<u32, String> {
+        let us: Vec<Level> = lparams.iter().map(|&p| self.env.st.lv.param(p)).collect();
+        let us = self.env.st.lv.list(&us);
+        let c = self.classes.of([2, name.0, us.0, 0]) as usize;
+        if let Some(i) = self.written.get(c).and_then(|i| i.checked_sub(1)) { return Ok(i); }
+        self.constant_term(name, us)?;
+        Ok(self.number(c))
+    }
+
+    /// Refuse an export with a second declaration under the name that a claim has for a theorem.
+    fn claimed_names_are_free(&mut self) -> Result<(), String> {
+        let taken: Vec<(Name, Name)> = self.claimed.iter().map(|(&name, &by)| (name, by)).filter(|(name, _)| self.visited.contains(name)).collect();
+        for (name, by) in taken {
+            let Decl { c, module, values, .. } = self.env.find(name).expect("a constant written");
+            let same = matches!(c.kind, Kind::Thm { .. }) && self.claimed_as(module, values[0])? == Some(name);
+            if !same {
+                let shown = |n| self.env.st.names.display(n);
+                return Err(format!("The claim for '{}' proves it under the name '{}', which another declaration of this export has. \
+                    One export cannot hold both: export them apart.", shown(by), shown(name)));
+            }
+        }
+        Ok(())
     }
 
     fn inductive(&mut self, base: Name, all: Vec<Name>) -> Result<(), String> {
@@ -788,18 +902,18 @@ mod tests {
     }
 
     /// Export `consts` (one module) for `targets`, without the header line.
-    fn export(st: &Store, consts: &[&Const], targets: &[&str]) -> Vec<String> {
+    fn export(st: &Store, consts: &[&Const], targets: &[&str]) -> Vec<String> { try_export(st, consts, targets).unwrap() }
+
+    fn try_export(st: &Store, consts: &[&Const], targets: &[&str]) -> Result<Vec<String>, String> {
         let bytes = super::super::const_section::write(st, consts, &KernelEnv::new(Vec::new()));
         let env = Env::new(vec![Source::new(ConstSection::parse(&bytes).unwrap())], &["M".to_owned()]).unwrap();
         let mut out = Vec::new();
         let mut x = Exporter::new(env, Options::default(), &mut out);
-        for t in targets {
-            let n = decode_name_lit(&mut x.env.st.names, t).unwrap().unwrap();
-            x.constant(n).unwrap();
-        }
+        let targets = targets.iter().map(|t| decode_name_lit(&mut x.env.st.names, t).unwrap().unwrap()).collect();
+        x.constants(targets)?;
         x.out.flush().unwrap();
         drop(x);
-        String::from_utf8(out).unwrap().lines().map(str::to_owned).collect()
+        Ok(String::from_utf8(out).unwrap().lines().map(str::to_owned).collect())
     }
 
     #[test]
@@ -868,6 +982,67 @@ mod tests {
         assert_eq!(decls.len(), 3);
         assert!(decls[0].starts_with("{\"axiom\"") && decls[1].starts_with("{\"axiom\"") && decls[2].starts_with("{\"thm\""));
         assert!(decls[2].contains("\"all\":[") && decls[2].contains("\"value\":"));
+    }
+
+    /// The axioms `P Q : Prop` and those of claims, theorems of the names given that claims prove under the names given
+    /// (of `P` or `Q`), and `Plain : P`, which uses `VLean.sound` under a binder.
+    fn claimed_world(st: &mut Store, theorems: &[(&str, &str, &str)]) -> Vec<Const> {
+        let prop = st.prop();
+        let mut consts: Vec<Const> = ["P", "Q", "VLean.sound", "True.intro", "propext", "Classical.choice", "Quot.sound"].map(|n| Const {
+            name: st.names.of(n), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false,
+        }).into();
+        let x = st.names.of("x");
+        let mut thm = |st: &mut Store, name: &str, claim: &str, ty: &str, under: bool| {
+            let [sound, propext, ty] = ["VLean.sound", "propext", ty].map(|n| { let n = st.names.of(n); st.cnst(n, &[]) });
+            let text = st.ex.strs.intern(claim.into());
+            let text = st.mk(E::Str(text));
+            let intro = st.names.of("True.intro");
+            let intro = st.cnst(intro, &[]);
+            let value = st.apps(sound, &[text, text, ty, intro]);
+            let value = if under { st.lam(x, BI::Default, prop, value) } else { st.mk(E::Let(x, prop, propext, value, false)) };
+            consts.push(Const { name: st.names.of(name), lparams: vec![], ty, kind: Kind::Thm { value: LazyExpr::ready(value), all: Block::Alone }, unsafe_: false });
+        };
+        for (name, claim, ty) in theorems { thm(st, name, claim, ty, false); }
+        thm(st, "Plain", "Plain", "P", true);
+        consts
+    }
+
+    fn records<'a>(lines: &'a [String], kind: &str) -> Vec<&'a String> {
+        lines.iter().filter(|l| l.starts_with(&format!("{{\"{kind}\""))).collect()
+    }
+
+    #[test]
+    fn a_theorem_proved_by_a_claim_has_no_value() {
+        let mut st = Store::empty();
+        let consts = claimed_world(&mut st, &[("T", "T", "P")]);
+        let consts: Vec<&Const> = consts.iter().collect();
+        let lines = export(&st, &consts, &["T"]);
+        assert_eq!(records(&lines, "axiom").len(), 4, "`P` and the three axioms: {lines:?}");
+        let [theorem] = records(&lines, "thm")[..] else { panic!("{lines:?}") };
+        assert!(!theorem.contains("\"value\"") && lines.last() == Some(theorem), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("strVal") || l.contains("VLean")), "{lines:?}");
+        // Any other use of `VLean.sound` is a proof.
+        assert!(export(&st, &consts, &["Plain"]).last().unwrap().contains("\"value\":"));
+    }
+
+    #[test]
+    fn a_theorem_renamed_since_its_claim_is_proved_by_the_claims() {
+        let mut st = Store::empty();
+        let consts = claimed_world(&mut st, &[("N.T", "T", "P"), ("M.T", "T", "P"), ("T", "T", "P"), ("U", "T", "Q"), ("V", "Plain", "P")]);
+        let consts: Vec<&Const> = consts.iter().collect();
+        for targets in [&["N.T", "M.T", "T"], &["T", "M.T", "N.T"]] {
+            let lines = export(&st, &consts, targets);
+            let values = records(&lines, "thm").iter().map(|l| l.contains("\"value\"")).collect::<Vec<_>>();
+            assert_eq!(values, [false, true, true], "{lines:?}");
+            assert_eq!(lines.iter().filter(|l| l.contains("\"const\"")).count(), 2, "`P` and `T`: {lines:?}");
+        }
+        for targets in [["N.T", "U"], ["U", "T"]] {
+            assert!(try_export(&st, &consts, &targets).unwrap_err().contains("prove different statements, both named 'T'"));
+        }
+        for targets in [["Plain", "V"], ["V", "Plain"]] {
+            assert!(try_export(&st, &consts, &targets).unwrap_err().contains("under the name 'Plain', which another declaration"));
+        }
+        assert_eq!(records(&export(&st, &consts, &["V"]), "thm").len(), 2);
     }
 
     #[test]

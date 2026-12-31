@@ -310,6 +310,9 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         return 0;
     }
 
+    // A claim's theorem rests on an axiom that this command does not permit. So neither the build nor the replay takes claims.
+    leap_sys::process::set_env_var(crate::claims::OFF, "1");
+
     let cmd_name = if as_lake { "lake check" } else { "leap check" };
 
     // 1. Validate `--from-export` before anything else (exit 2 on bad path).
@@ -503,6 +506,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         if let Some(threads) = std::env::var_os("LEAN_NUM_THREADS") {
             envs.push((OsString::from("LEAN_NUM_THREADS"), threads));
         }
+        envs.push((OsString::from(crate::claims::OFF), OsString::from("1")));
         envs
     };
 
@@ -600,9 +604,15 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     }
 
     // Read the resolved target list into the outer process and remove `targets_tmp` from disk
-    // before Phase 2 starts, so the target list checked in Phase 3 is fixed in outer memory.
-    let targets: Vec<String> = match fs::read_to_string(&targets_file) {
-        Ok(s) => s.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
+    // before Phase 2 starts, so the target list checked in Phase 3, and the set it is in, are fixed in outer memory.
+    let resolved = fs::read_to_string(&targets_file).map_err(|e| e.to_string()).and_then(|s| {
+        let mut lines = s.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string);
+        let set = lines.next();
+        let set = [crate::cli::TOGETHER, crate::cli::APART].into_iter().map(|[name, _]| name).find(|name| set.as_deref() == Some(*name)).ok_or("it does not name the set")?;
+        Ok((set, lines.collect()))
+    });
+    let (set, targets): (&str, Vec<String>) = match resolved {
+        Ok(resolved) => resolved,
         Err(e) => {
             drop(targets_tmp);
             let msg = format!("failed to read default targets from resolution: {e}");
@@ -631,6 +641,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         &[
             OsString::from("--leap-check-build"),
             project_dir.as_os_str().to_os_string(),
+            OsString::from(set),
         ],
         &make_sandbox_env(),
         &project_dir,
@@ -668,7 +679,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     // When sandboxed, the decoder child confines itself with strict seccomp (`allow_network: false`, no `AF_UNIX`
     // sockets), narrowed `/proc` (`allow_whole_proc: false`), and read-only Landlock over trusted artifact roots
     // only (zero writable paths) before opening any file produced by the build.
-    let set_dir = project_lake.join("leap/set");
+    let set_dir = project_lake.join("leap").join(set);
     let mut decoder_ro: Vec<PathBuf> = vec![project_lake.clone(), current_exe.clone()];
     if let Some(root) = crate::cli::distribution_root() {
         decoder_ro.push(root);

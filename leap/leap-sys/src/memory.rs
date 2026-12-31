@@ -356,6 +356,19 @@ pub fn try_available_memory() -> Option<u64> {
     }
 }
 
+/// The memory that a process elsewhere on this machine can still take: the system's available memory, whatever limits this
+/// process has.
+pub fn machine_available_memory() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        macos_available_memory().expect("available memory from host_statistics64")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fs::read_to_string("/proc/meminfo").ok().and_then(|text| mem_available(&text)).expect("MemAvailable in /proc/meminfo")
+    }
+}
+
 /// Memory budget for sizing a build's initial upper lane cap.
 ///
 /// On Linux this is [`available_memory`]. On macOS, idle background services often hold ~2–3 GiB of

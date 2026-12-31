@@ -128,6 +128,24 @@ mod tests {
         assert_eq!(Writer::module(&st, &cs.iter().collect::<Vec<_>>(), &FxHashMap::default()), exported);
         assert_eq!(Writer::transport(&st, &cs.iter().collect::<Vec<_>>()), packet);
     }
+
+    /// A name is noted wherever the declarations have it, and not for being in the store.
+    #[test]
+    fn transport_notes_a_name_that_it_writes() {
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let [c, noted, inner] = ["c", "VLean.sound", "VLean.sound.x"].map(|n| st.names.of(n));
+        let [value, below] = [noted, inner].map(|n| st.cnst(n, &[]));
+        let entry = (inner, KVal::Name(noted));
+        let kv = KV(st.ex.kvs.intern(vec![entry].into_boxed_slice()));
+        let annotated = st.mk(E::MData(kv, prop));
+        let theorem = |ty, value| Const { name: c, lparams: vec![], ty, unsafe_: false,
+            kind: Kind::Thm { value: crate::env::LazyExpr::ready(value), all: crate::env::Block::Alone } };
+        let notes = |c: &Const| Writer::transport_noting(&st, None, &[c], &["VLean", "sound"]).2;
+        assert!(notes(&theorem(prop, value)) && notes(&theorem(value, prop)) && notes(&theorem(annotated, prop)));
+        assert!(notes(&theorem(prop, below)), "a name below it writes it too");
+        assert!(!notes(&theorem(prop, prop)));
+    }
 }
 
 impl<'a> Writer<'a> {
@@ -237,6 +255,17 @@ impl<'a> Writer<'a> {
         let mut ordered = Vec::new();
         w.constants(cs, |c| ordered.push(c));
         (w.out, ordered)
+    }
+
+    /// Like [`Writer::transport_ordered`], resolving lazy theorem proofs through `env` when it is given, and whether the name
+    /// with the parts `noted` is written, wherever in the declarations.
+    pub(crate) fn transport_noting<'b>(st: &'a Store, env: Option<&'a Env>, cs: &[&'b Const], noted: &[&str]) -> (Vec<u8>, Vec<&'b Const>, bool) {
+        let mut w = match env { Some(env) => Writer::with_env(st, env), None => Writer::new(st) };
+        w.metadata = true;
+        let mut ordered = Vec::new();
+        w.constants(cs, |c| ordered.push(c));
+        let noted = noted.iter().try_fold(Name::ANON, |n, part| st.names.find_str(n, part)).is_some_and(|n| w.names.contains_key(&n));
+        (w.out, ordered, noted)
     }
 
     fn structural_eqn(&mut self, name: Name, info: &crate::env::StructuralEqnInfo) {

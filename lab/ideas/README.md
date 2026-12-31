@@ -32,5 +32,6 @@ Design documents for parts of leap, and directions we mean to pursue.
 - [Content-addressed declaration store](content-addressed-store.md): facts about declarations keyed by address.
 - [Sparse kernel imports](sparse-kernel-imports.md): complete imports in the kernel with only the used declarations loaded, instead of an image of the dependencies.
 - [Checking without a small kernel](beyond-the-kernel.md): the alternatives to the de Bruijn criterion and what each gives up.
+- [Succinct proofs in Lean](vlean/README.md): a theorem's proof replaced by a small file that leap verifies, with vlean.
 - [zk proofs of kernel checking](zk-kernel.md): succinct proofs that a kernel accepted an environment.
 - [TypeScript as a Lean frontend](typescript-frontend.md): importing `.ts` modules as ordinary Lean functions, tied to the code by a verified compiler back to JavaScript.

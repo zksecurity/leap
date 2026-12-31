@@ -2,7 +2,8 @@
 #![forbid(unsafe_code)]
 
 /// Every name registered as a primitive or override is a function of the toolchain's images or the host's own
-/// (`unbound_registrations`; the host's own `leap.macro`, `leap.parser`, and the language server's `LeapServer` aside), and the registrations that name a
+/// (`unbound_registrations`; the host's own `leap.macro`, `leap.parser`, and the language server's `LeapServer` aside) or of the module
+/// `VLean` that leap brings along, and the registrations that name a
 /// compiler specialization (a `_at_` or `spec_N` component), which a toolchain's compiler may name otherwise, are those
 /// `specialization_overrides.txt` lists.
 #[test]
@@ -19,6 +20,9 @@ fn registrations_bind_toolchain_functions() {
         let (rt, _) = super::load_rt::<crate::meta::Meta>(super::load_images(&path, names), None);
         let unbound: Vec<&str> = rt.unbound_registrations().into_iter()
             .filter(|n| !n.starts_with("leap.macro.") && !n.starts_with("leap.parser.") && !n.starts_with("LeapServer.")).collect();
+        // A project's build makes the image of `VLean`, which declares these.
+        let vlean = include_str!("../../../lean-vlean/VLean.lean");
+        let unbound: Vec<&str> = unbound.into_iter().filter(|n| !n.strip_prefix("VLean.").is_some_and(|n| ["opaque", "def"].iter().any(|kind| vlean.contains(&format!("] {kind} {n} "))))).collect();
         assert!(unbound.is_empty(), "registered names that no toolchain function has:\n{}", unbound.join("\n"));
         let specializations: Vec<&str> = rt.registered_names().into_iter()
             .filter(|n| n.split('.').any(|c| c == "_at_" || c.strip_prefix("spec_").is_some_and(|i| i.parse::<u32>().is_ok())))

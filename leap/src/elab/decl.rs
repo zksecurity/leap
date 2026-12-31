@@ -2181,21 +2181,8 @@ impl<C: Core> Elab<C> {
             let ctx = self.m.ctx_erase(saved, &unused);
             self.m.set_lctx(ctx);
             let export = self.async_theorem_export(decl_name);
-            let committed = (|| {
-                let included = used_for_thm.as_ref().expect("an async theorem has header section variables");
-                let vars: Vec<u32> = var_ids.iter().copied().filter(|x| included.contains(x)).collect();
-                let ty = self.m.mk_binding(false, &vars, header, false)?;
-                let ty = self.level_mvar_to_param(ty, false);
-                let scope_univs = self.scope_level_names.clone();
-                let lparams = self.sort_level_params(&scope_univs, &user_univs, &[ty])?;
-                // Lean commits the closed, cleaned signature on the command before starting the proof snapshot.
-                let ty = if self.m.opts().cleanup_let_to_have {
-                    self.with_ref(decl_id, |me| me.m.let_to_have(ty))?
-                } else {
-                    ty
-                };
-                Ok((lparams, ty))
-            })();
+            let included = used_for_thm.as_ref().expect("an async theorem has header section variables");
+            let committed = self.theorem_signature(included, &var_ids, header, &user_univs, decl_id);
             self.m.set_lctx(saved);
             match committed {
                 Ok((lparams, ty)) => Some((lparams, ty, export)),
@@ -2211,6 +2198,18 @@ impl<C: Core> Elab<C> {
         } else {
             None
         };
+        // Without a task the signature is only made with the proof. A claim needs it before.
+        if !fork && kind == DeclKind::Theorem && self.claims_available() && !self.m.st_ref().ex.has_any_mvar(header_now)
+            && let Some(included) = &used_for_thm
+        {
+            let ctx = self.m.ctx_erase(saved, &unused);
+            self.m.set_lctx(ctx);
+            let signature = self.theorem_signature(included, &var_ids, header, &user_univs, decl_id);
+            self.m.set_lctx(saved);
+            let (lparams, ty) = signature?;
+            self.claimed = Some(crate::claims::Signature { name: decl_name, lparams, ty });
+            self.certified = false;
+        }
         // Async theorem attributes are applied on the main branch, independently of the proof.
         let exposed = !fork && self.take_decl_exposure(kind, header, &mut modifiers)?;
         self.set_exporting(self.exporting() && exposed);
@@ -2320,7 +2319,9 @@ impl<C: Core> Elab<C> {
                 }))
             }
         } else {
-            self.elaborate_decl_body(inputs).map(|declarations| Declaration::Complete(FinishedDefs {
+            let proof = self.elaborate_decl_body(inputs);
+            self.claimed = None;
+            proof.map(|declarations| Declaration::Complete(FinishedDefs {
                 declarations,
                 locals: fun_local.filter(|_| !fork).into_iter().collect(),
                 lctx: fun_lctx,
@@ -2339,6 +2340,58 @@ impl<C: Core> Elab<C> {
             self.info.trees.push(Tree::Context(context, Box::new(body)));
         }
         result
+    }
+
+    /// The universe parameters and the closed statement with which a theorem of the elaborated `header` enters the
+    /// environment, over the section variables `included` among `var_ids`.
+    fn theorem_signature(&mut self, included: &[u32], var_ids: &[u32], header: Expr, user_univs: &[Name], decl_id: &Syntax) -> R<(Vec<Name>, Expr)> {
+        let vars: Vec<u32> = var_ids.iter().copied().filter(|x| included.contains(x)).collect();
+        let ty = self.m.mk_binding(false, &vars, header, false)?;
+        let ty = self.level_mvar_to_param(ty, false);
+        let scope_univs = self.scope_level_names.clone();
+        let lparams = self.sort_level_params(&scope_univs, user_univs, &[ty])?;
+        // Lean commits the closed, cleaned signature on the command before starting the proof snapshot.
+        let ty = if self.m.opts().cleanup_let_to_have {
+            self.with_ref(decl_id, |me| me.m.let_to_have(ty))?
+        } else {
+            ty
+        };
+        Ok((lparams, ty))
+    }
+
+    /// `value`, the closed proof of a theorem, with the certificate of a claim in it as the whole proof: `fun xs => c xs`
+    /// is `c`. leap-kernel takes a certificate nowhere else, so a claim that proves a step is an error here, where it is,
+    /// and the theorem of type `ty` has no proof, as after another error in it. Only a proof in which `vlean_verify` succeeded
+    /// comes here.
+    fn certificate_as_proof(&mut self, value: Expr, ty: Expr, val: &Syntax) -> R<Expr> {
+        let st = self.m.st_ref();
+        let Some(sound) = st.names.find_str(Name::ANON, "VLean").and_then(|n| st.names.find_str(n, "sound")) else { return Ok(value) };
+        if !self.mentions_any(value, &[sound]) { return Ok(value); }
+        let strip = |mut e: Expr| { while let E::MData(_, b) = st.get(e) { e = b; } e };
+        let (mut proof, mut parameters) = (strip(value), 0);
+        while let E::Lam(_, _, _, body) = st.get(proof) {
+            proof = strip(body);
+            parameters += 1;
+        }
+        let whole = (0..parameters).try_fold(proof, |e, i| match st.get(e) {
+            E::App(f, x) if st.get(x) == E::BVar(i) => Some(strip(f)),
+            _ => None,
+        }).filter(|&e| !st.has_loose_bvar_below(e, parameters));
+        if let Some(whole) = whole && crate::claims::certified_as(st, whole, sound).is_some() { return Ok(whole); }
+        let kind = st.names.find_str(st.names.prefix(sound), "vleanVerify");
+        let (mut tactic, mut stack) = (val.clone(), vec![val.clone()]);
+        while let Some(stx) = stack.pop() {
+            if Some(stx.kind()) == kind { tactic = stx; break; }
+            stack.extend(stx.args().iter().rev().cloned());
+        }
+        self.log_at(&tactic, super::log::Severity::Error, crate::claims::STEP.to_owned().into())?;
+        self.with_ref(&tactic, |me| me.mk_labeled_sorry(ty, true, true))
+    }
+
+    /// Whether the file imports the module `VLean`, with which a theorem can take a claim as its proof.
+    fn claims_available(&self) -> bool {
+        let names = &self.m.st_ref().names;
+        names.find_str(Name::ANON, "VLean").and_then(|n| names.find_str(n, "askKernel")).is_some_and(|n| self.m.env().contains(n))
     }
 
     /// `addConstAsync`'s exported view of an asynchronous theorem (`exportedKind?`): an axiom at its signature, unless
@@ -2398,10 +2451,14 @@ impl<C: Core> Elab<C> {
             // Attributes on the parent resume at the end of the signature.
             let n = me.m.st_ref().ex.len();
             let answers = me.m.engine().enter_proof_answers();
+            let claimed = me.claims_available().then(|| crate::claims::Signature { name: commit.decl_name, lparams: commit.lparams.clone(), ty: commit.ty });
+            let outer = std::mem::replace(&mut me.claimed, claimed);
+            me.certified = false;
             let value = me.with_scopes_restored(|me| {
                 let proof = me.elaborate_decl_body(inputs)?;
                 me.commit_async_decl_body(proof, commit)
             });
+            me.claimed = outer;
             me.m.engine().leave_proof_answers(answers);
             if let Some(nodes) = &mut me.proof_nodes {
                 *nodes = me.m.st_ref().ex.len().saturating_sub(n);
@@ -2554,6 +2611,7 @@ impl<C: Core> Elab<C> {
             }
             None => fval,
         };
+        let fval = if std::mem::take(&mut self.certified) { self.certificate_as_proof(fval, fty, &val)? } else { fval };
         // The pre-definition added (`addNonRec`, or structural or well-founded recursion).
         let pd = super::predef::PreDef {
             ref_: self.pre_def_ref(&decl),

@@ -56,6 +56,8 @@ Usage:
 Options:
   --fresh          Replay the module and all transitive imports into a fresh kernel environment
   --from-export    Verify a Lean 4 NDJSON export file
+  --no-vlean       Refuse the axiom that theorems proved by vlean claims rely on. Use with --fresh to check all
+                   imported proofs. Default mode can omit them
   -v, --verbose    Print each module replayed and each import checked
   --silent         Suppress informational stdout messages
   -h, --help       Show this help text
@@ -72,6 +74,7 @@ pub fn main(args: &[String]) -> i32 {
         println!("{HELP}");
         return 0;
     }
+    if args.iter().any(|a| a == "--no-vlean") { leap_sys::process::set_env_var(crate::claims::OFF, "1"); }
     eprintln!("leanchecker: using leap's kernel");
     let res = std::panic::catch_unwind(|| run(args));
     match res {
@@ -1298,7 +1301,7 @@ fn check_olean(opts: &CliOpts) -> Result<i32, String> {
     };
     let used_core = super::leanchecker_stream::run_isolated_check(&req, opts.verbose, opts.silent)?;
     if used_core {
-        eprintln!("leanchecker: loaded leap's own core modules (no Lean core .olean found on LEAN_PATH; imported theorem proofs trusted in default mode)");
+        eprintln!("leanchecker: loaded leap's own core modules (no Lean core .olean found on LEAN_PATH)");
     }
     Ok(0)
 }
@@ -1734,6 +1737,13 @@ fn parse_export_reader(st: &mut Store, reader: impl BufRead) -> Result<FxHashMap
     Ok(parser.consts)
 }
 
+/// Whether the certificates among the declarations of the export `file` can be checked on the system `os`.
+fn export_checkable(st: &Store, consts: &FxHashMap<Name, Const>, file: &str, os: &str) -> Result<(), String> {
+    let Some(sound) = crate::claims::SOUND.iter().try_fold(Name::ANON, |n, part| st.names.find_str(n, part)) else { return Ok(()) };
+    let is_certified = |c: &Const| matches!(&c.kind, Kind::Thm { value, .. } if crate::claims::certified_as(st, value.expect_ready(), sound).is_some());
+    if consts.values().any(is_certified) { crate::claims::verifier::checkable(file, os) } else { Ok(()) }
+}
+
 fn check_export(args: &[String], silent: bool) -> Result<i32, String> {
     if args.len() != 1 {
         return Err(format!("Exactly one export file expected but got: [{}]", args.join(", ")));
@@ -1741,6 +1751,7 @@ fn check_export(args: &[String], silent: bool) -> Result<i32, String> {
     let file = File::open(&args[0]).map_err(|e| format!("{}: {e}", args[0]))?;
     let mut st = Store::empty();
     let orig_consts = parse_export_reader(&mut st, BufReader::new(file))?;
+    export_checkable(&st, &orig_consts, &args[0], std::env::consts::OS)?;
 
     let quot_n = st.names.str(Name::ANON, "Quot");
     let quot_mk_n = st.names.str(quot_n, "mk");
@@ -1754,7 +1765,7 @@ fn check_export(args: &[String], silent: bool) -> Result<i32, String> {
         .map(|(_, c)| c.clone())
         .collect();
 
-    let mut input = Input::new(kernel_threads(), false);
+    let mut input = Input::new(kernel_threads(), crate::claims::enabled());
     let mut to = ToKernel::new();
     if let Err(e) = replay_consts(&mut st, &mut input, &mut to, &replay_list, false) {
         println_unless_silent(&format!("Lean default kernel rejects the solution: {e}"), silent);
@@ -1948,7 +1959,7 @@ fn check_export_reader_for_lake_check<R: BufRead>(
         .map(|(_, c)| c.clone())
         .collect();
 
-    let mut input = Input::new(kernel_threads(), false);
+    let mut input = Input::new(kernel_threads(), crate::claims::enabled());
     let mut to = ToKernel::new();
     if let Err(e) = replay_consts(&mut st, &mut input, &mut to, &replay_list, false) {
         return Ok(ExportAxiomCheckResult {
@@ -2042,6 +2053,26 @@ mod tests {
     }
 
     #[test]
+    fn an_export_with_a_certificate_is_refused_where_claims_are_not_checked() {
+        // `T` proved by `VLean.sound "" "" T EVIDENCE`.
+        let checkable = |evidence: &str, os| {
+            let lines = [
+                "{\"meta\":{}}", "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"VLean\"}}", "{\"in\":2,\"str\":{\"pre\":1,\"str\":\"sound\"}}",
+                "{\"in\":3,\"str\":{\"pre\":0,\"str\":\"True\"}}", "{\"in\":4,\"str\":{\"pre\":3,\"str\":\"intro\"}}", "{\"in\":5,\"str\":{\"pre\":0,\"str\":\"T\"}}",
+                "{\"ie\":0,\"const\":{\"name\":2,\"us\":[]}}", "{\"ie\":1,\"const\":{\"name\":4,\"us\":[]}}", "{\"ie\":2,\"const\":{\"name\":5,\"us\":[]}}", "{\"ie\":3,\"strVal\":\"\"}",
+                "{\"ie\":4,\"app\":{\"fn\":0,\"arg\":3}}", "{\"ie\":5,\"app\":{\"fn\":4,\"arg\":3}}", "{\"ie\":6,\"app\":{\"fn\":5,\"arg\":2}}",
+                &format!("{{\"ie\":7,\"app\":{{\"fn\":6,\"arg\":{evidence}}}}}"), "{\"thm\":{\"name\":5,\"levelParams\":[],\"type\":2,\"value\":7,\"all\":[5]}}",
+            ];
+            let mut st = Store::empty();
+            let consts = parse_export_reader(&mut st, lines.join("\n").as_bytes()).unwrap();
+            export_checkable(&st, &consts, "e.ndjson", os)
+        };
+        assert_eq!(checkable("1", "linux"), Ok(()));
+        assert_eq!(checkable("1", "macos").unwrap_err(), "e.ndjson has a theorem that a vlean claim proves, and leap cannot check claims on macOS yet.");
+        assert_eq!(checkable("2", "macos"), Ok(()), "a proof like any other");
+    }
+
+    #[test]
     fn export_replay_accepts_valid_and_rejects_bad_proof() {
         let good = "\
 {\"meta\":{\"formatVersion\":\"3.1.0\"}}\n\
@@ -2057,7 +2088,7 @@ mod tests {
         let mut st = Store::empty();
         let cs = parse_export_reader(&mut st, good.as_bytes()).unwrap();
         let list: Vec<Const> = cs.into_values().collect();
-        let mut input = Input::new(NonZeroUsize::MIN, false);
+        let mut input = Input::new(NonZeroUsize::MIN, true);
         let mut to = ToKernel::new();
         replay_consts(&mut st, &mut input, &mut to, &list, true).expect("good proof");
 
@@ -2073,7 +2104,7 @@ mod tests {
         let mut st2 = Store::empty();
         let cs2 = parse_export_reader(&mut st2, bad.as_bytes()).unwrap();
         let list2: Vec<Const> = cs2.into_values().collect();
-        let mut input2 = Input::new(NonZeroUsize::MIN, false);
+        let mut input2 = Input::new(NonZeroUsize::MIN, true);
         let mut to2 = ToKernel::new();
         assert!(replay_consts(&mut st2, &mut input2, &mut to2, &list2, true).is_err());
     }
@@ -2129,7 +2160,7 @@ mod tests {
                 unsafe_: false,
             },
         ];
-        let mut inp = Input::new(NonZeroUsize::MIN, false);
+        let mut inp = Input::new(NonZeroUsize::MIN, true);
         let mut to = ToKernel::new();
         let err = replay_consts(&mut st3, &mut inp, &mut to, &consts, true).unwrap_err();
         assert!(err.contains("not listed in its own `all`"), "unexpected error: {err}");

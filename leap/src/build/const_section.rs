@@ -1079,6 +1079,29 @@ impl<'a> ConstSection<'a> {
     }
 
     pub(crate) fn const_count(&self) -> usize { self.num_consts }
+
+    /// The section's name with these parts, all text, if it has it.
+    fn name_of_parts(&self, name: &[&str]) -> Option<u32> {
+        let syms = name.iter().map(|part| (0..self.num_syms as u32).find(|&i| self.sym_str(i) == *part).map(u64::from)).collect::<Option<Vec<_>>>()?;
+        (1..self.num_names as u32).find(|&id| {
+            let mut at = id;
+            syms.iter().rev().all(|&sym| {
+                if at == 0 { return false; }
+                let node = self.name_node(at);
+                at = node.pre;
+                node.num == 0 && u64::from(node.val as u32) == sym
+            }) && at == 0
+        })
+    }
+
+    /// Whether the section has the name with these parts anywhere.
+    pub(crate) fn names(&self, name: &[&str]) -> bool { self.name_of_parts(name).is_some() }
+
+    /// Whether the section declares a constant of the name with these parts.
+    pub(crate) fn declares(&self, name: &[&str]) -> bool {
+        self.name_of_parts(name).is_some_and(|id| (0..self.num_consts).any(|i| self.const_name_and_lparams(i).0 == id))
+    }
+
     pub(crate) fn wf_count(&self) -> usize { self.num_wf }
     pub(crate) fn structural_count(&self) -> usize { self.num_structural }
     pub(crate) fn non_proof_node_count(&self) -> usize { self.num_non_proof_nodes }

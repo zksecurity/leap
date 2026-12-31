@@ -332,6 +332,9 @@ pub trait Core: 'static {
     fn kernel_internal_failure(&self) -> Option<&str>;
     /// The structured exception of the last declaration or query the kernel refused, paired with its original source.
     fn take_kernel_report(&mut self) -> Option<KernelReport>;
+    /// Whether the kernel was sent something that may be the certificate of a vlean claim since the last call
+    /// (`BuildKernel::take_certificates`).
+    fn take_certificates(&mut self) -> bool;
     /// Take up a record of `TermElab.lean meta` the current module adds (Lean's `modifyEnv` on an extension), in
     /// force at once.
     fn add_entry(&mut self, r: &crate::record::Record);
@@ -1523,6 +1526,9 @@ impl Core for Meta {
     fn take_kernel_report(&mut self) -> Option<KernelReport> {
         let source = self.refusal_source.take().unwrap_or_default();
         self.kernel.as_mut().and_then(|k| k.take_report()).map(|report| KernelReport { report, source })
+    }
+    fn take_certificates(&mut self) -> bool {
+        self.kernel.as_mut().is_some_and(|k| k.take_certificates())
     }
     fn add_entry(&mut self, r: &crate::record::Record) {
         Meta::add_entry(self, r)

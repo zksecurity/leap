@@ -652,6 +652,7 @@ impl SetText {
 
     fn set(self, dir: &Path, modules: Vec<Module>, reader_lease: Option<SetLock>) -> DependencySet {
         let lossy_modules = parse_lossy_modules(self.lossy.as_deref(), &modules);
+        crate::claims::refuse_claims(modules.iter().map(|m| (m.header.module.as_str(), &m.hash, m.path.clone())));
         DependencySet { dir: dir.to_path_buf(), modules, layers: self.layers, lossy_modules, reader_lease }
     }
 }
@@ -723,6 +724,7 @@ impl SetManifest {
             let hash = crate::artifact::of_hex(hash).unwrap_or_else(|e| panic!("{module}: an artifact hash: {e}"));
             modules.push((module.to_owned(), hash));
         }
+        crate::claims::refuse_claims(modules.iter().map(|(module, hash)| (module.as_str(), hash, crate::artifact::path(&dir.join("artifacts"), hash))));
         let tc_len = layers.map_or(modules.len(), |l| l.toolchain);
         let key = DependencySet::key_of(modules.iter().map(|(_, h)| h));
         let toolchain_key = if tc_len == modules.len() {

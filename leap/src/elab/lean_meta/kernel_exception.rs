@@ -2124,7 +2124,7 @@ mod tests {
                 }
                 drop(environment);
                 let report = KernelReport::without_source(Report { names: Vec::new(), levels: Vec::new(), terms: Vec::new(),
-                    locals: Vec::new(), bound: 0, provisional: Vec::new(), exception: Exception::Other("a kernel error".into()) });
+                    locals: Vec::new(), bound: 0, provisional: Vec::new(), exception: Exception::Other("a kernel error".into()), certificate: None });
                 let cctx = pair.borrow().field(0).downcast::<lean_rt::views::CommandContext>().unwrap();
                 let csref = reference.borrow();
                 for _ in 0..3 {

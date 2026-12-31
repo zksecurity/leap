@@ -25,6 +25,7 @@
 //! toolchain's directory name under elan's: every build and program runs on it ([`use_toolchain`]), and the runtime
 //! refuses a set whose LeapMeta is not the binary's.
 pub(crate) mod executable;
+mod succinct;
 mod setup_file;
 use crate::build::plan::Plan;
 use crate::build::plan_cache;
@@ -81,6 +82,7 @@ Commands:
   cache <get|status|clean>      Manage leap's dependency and build caches
   serve [-- ARGS...]            Run the Lean language server
   clean                         Remove .lake/leap and .lake/build
+  succinct <prove|open>         Replace theorems' proofs by small claims
   export MODULE... [-- NAME...] Write built modules' constants as lean4export NDJSON
 
 Options:
@@ -95,6 +97,7 @@ Options:
   -R, --reconfigure             Re-evaluate the workspace configuration
   --no-cache, --offline         Skip remote dependency cache downloads
   --no-olean                    Build every module with leap, checked by leap's kernel: no stock .olean files
+  --no-vlean                    Refuse every module and file whose imports reach the axiom behind vlean claims
   -V, --version                 Print version information
   -h, --help                    Print this help message"
     );
@@ -109,6 +112,10 @@ Writes the constants of the environment of MODULE (and its imports), as `leap bu
 lean4export's NDJSON format 3.1.0: the NAMEs and their dependencies, or every constant whose name is not internal.
 With NAMEs, the output is lean4export's for the same environment, byte for byte after the header; without, the same
 declarations in another order.
+
+A theorem proved by a vlean claim is the exception: its proof is not there, so its `thm` record has no `value`. If the
+claim proves it under another name, that theorem comes first, and this one is proved by it. Lean's kernel cannot
+replay such an export. It takes vlean, with the publication that the claim was made from.
 
 The export is of the last builds, whatever the sources are by now; it carries no claim of leap's own about the
 proofs. A checker that replays it in Lean's kernel, as comparator does, is what makes it sound.
@@ -132,7 +139,8 @@ Subcommands:
                       is, rebuilding none of it: for comparing binaries over the same dependencies. A plain `get`
                       returns the workspace to its own builds of them
   status              Show ~/.cache/leap disk usage by category
-  clean               Clear cached build data under ~/.cache/leap (keeps toolchains)
+  clean               Clear cached build data under ~/.cache/leap (keeps toolchains and the
+                      files of `leap succinct`)
   key                 Print the dependency cache archive keys for this workspace
   pack DIR PACKAGE    Pack the dependency PACKAGE's default targets (@PACKAGE) from the user's cache into DIR
   build-baseline      Build the workspace's dependency modules alone from source, downloading nothing, for pack-baseline
@@ -245,7 +253,7 @@ fn print_clean_help() {
 Usage: leap [OPTIONS] clean
 
 Remove .lake/leap and .lake/build, and the project's own modules built last from the user's cache: the next
-build makes them again. Its dependencies stay in the cache."
+build makes them again. Its dependencies stay in the cache, and what `leap succinct` proved in .lake/succinct."
     );
 }
 
@@ -638,6 +646,10 @@ impl CliOptions {
                 "--no-olean" => {
                     no_val(i)?;
                     self.no_olean = true;
+                }
+                "--no-vlean" => {
+                    no_val(i)?;
+                    leap_sys::process::set_env_var(crate::claims::OFF, "1");
                 }
                 "--olean-only" => {
                     no_val(i)?;
@@ -1377,15 +1389,15 @@ fn over_last_builds(dir: &Path, modules: &[String]) -> Result<(Workspace, PathBu
     Ok((ws, set))
 }
 
-/// Phase 1 of `leap check` / `lake check`: resolve dependencies and record the workspace's
+/// Phase 1 of `leap check` / `lake check`: resolve dependencies and record the name of the set to build in and the workspace's
 /// default target root modules in `targets_file` (outside the build phase's writable paths).
 pub(crate) fn run_check_resolve(project_dir: &Path, targets_file: &Path) -> i32 {
     let opts = CliOptions { dir: Some(project_dir.to_path_buf()), ..CliOptions::default() };
     let ws = workspace_at(project_dir);
     let cfg = BuildCfg::new(LogStream::Build, &opts);
     let plan = ws.plan_with_state(&[], cfg, &mut false);
-    let modules = plan_modules(&plan);
-    let content = if modules.is_empty() { String::new() } else { modules.join("\n") + "\n" };
+    let set = if is_apart(&ws.state) { APART } else { TOGETHER }[0];
+    let content: String = std::iter::once(set).chain(plan_modules(&plan).iter().map(String::as_str)).map(|line| format!("{line}\n")).collect();
     if let Err(e) = std::fs::write(targets_file, content) {
         eprintln!("error: {}: {e}", targets_file.display());
         return 1;
@@ -1394,8 +1406,8 @@ pub(crate) fn run_check_resolve(project_dir: &Path, targets_file: &Path) -> i32 
 }
 
 /// Phase 2 of `leap check` / `lake check`: build the workspace's default targets offline
-/// inside the sandbox (without access to Phase 1's `targets_file`).
-pub(crate) fn run_check_build(project_dir: &Path) -> i32 {
+/// inside the sandbox (without access to Phase 1's `targets_file`), in the set named `set`, which Phase 1 recorded.
+pub(crate) fn run_check_build(project_dir: &Path, set: &str) -> i32 {
     let opts = CliOptions {
         dir: Some(project_dir.to_path_buf()),
         offline: true,
@@ -1404,6 +1416,10 @@ pub(crate) fn run_check_build(project_dir: &Path) -> i32 {
     };
     let ws = workspace_at(project_dir);
     let cfg = BuildCfg::new(LogStream::Build, &opts);
+    if ws.set() != ws.state.join(set) {
+        eprintln!("error: another command has built this project meanwhile. Run the check again.");
+        return 1;
+    }
     let mut plan = ws.plan_for_build(&[], cfg);
     let modules = plan_modules(&plan);
     if modules.is_empty() {
@@ -1578,6 +1594,9 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
             };
             if modules.is_empty() {
                 fail_usage("expected a module (run `leap export --help` for usage)");
+            }
+            if !crate::claims::enabled() {
+                fail_usage("`--no-vlean` is for checking, and an export checks nothing");
             }
             let modules: Vec<String> = modules.iter().map(|s| s.to_string()).collect();
             let workspace = std::path::absolute(opts.workspace_dir().0).expect("the workspace's directory");
@@ -1831,6 +1850,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
                 .unwrap_or_else(|e| fail(&format!("{prog}: {e}")));
             status.code().unwrap_or(1)
         }
+        "succinct" => succinct::command(&args[i..], opts),
         "clean" => {
             let (positionals, after_dd) = match opts.parse_all(args, &mut i) {
                 Ok(parsed) => parsed,
@@ -2754,7 +2774,10 @@ fn cache_status(root: &Path) -> i32 {
     0
 }
 
-/// Remove all regenerable cache entries inside `root`, preserving `toolchains/`. Returns bytes freed.
+/// The entries of the cache that `leap cache clean` keeps: they are installed, not cached.
+const INSTALLED: [&str; 2] = ["toolchains", succinct::TOOLS];
+
+/// Remove all regenerable cache entries inside `root`, preserving [`INSTALLED`]. Returns bytes freed.
 fn clean_cache_dir(root: &Path) -> Result<u64, String> {
     if !root.is_dir() {
         return Ok(0);
@@ -2763,7 +2786,7 @@ fn clean_cache_dir(root: &Path) -> Result<u64, String> {
     let rd = std::fs::read_dir(root).map_err(|e| format!("{}: {e}", root.display()))?;
     for entry in rd {
         let entry = entry.map_err(|e| format!("{}: {e}", root.display()))?;
-        if entry.file_name() != "toolchains" {
+        if !INSTALLED.iter().any(|kept| entry.file_name() == *kept) {
             removed.push(entry.path());
         }
     }
@@ -2786,7 +2809,7 @@ fn cache_clean(root: &Path) -> i32 {
             0
         }
         Ok(freed) => {
-            println!("Cleared {} from {} (kept toolchains).", format_bytes(freed), root.display());
+            println!("Cleared {} from {} (kept what is installed there).", format_bytes(freed), root.display());
             0
         }
         Err(e) => fail(&e),
@@ -2802,19 +2825,20 @@ fn forget_own_modules(state: &Path, store: &Path) {
     struct Module { name: String, package: Option<String> }
     #[derive(serde::Deserialize)]
     struct Modules { root: Option<String>, modules: Vec<Module> }
-    let set = state.join("set");
     let text = |file: PathBuf| std::fs::read_to_string(file).unwrap_or_default();
-    let Some(base) = text(set.join("layers")).lines().find_map(|l| l.strip_prefix("base ")?.parse().ok()) else { return };
     // Dependencies that the last build made along with the workspace's modules are in the set beside them.
     let dependencies: std::collections::HashSet<String> = serde_json::from_str::<Modules>(&text(state.join("plan.json")))
         .map(|plan| plan.modules.into_iter().filter(|m| m.package != plan.root).map(|m| m.name).collect()).unwrap_or_default();
-    for (name, hash) in text(set.join("modules.txt")).lines().skip(base).filter_map(|line| line.rsplit_once(' ')) {
-        let Ok(hash) = crate::artifact::of_hex(hash) else { continue };
-        if dependencies.contains(name) { continue; }
-        let artifact = crate::artifact::path(store, &hash);
-        match std::fs::remove_file(&artifact) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => eprintln!("warning: {}: {e}", artifact.display()),
-            _ => {}
+    for set in ["set", "set-no-vlean"].map(|set| state.join(set)) {
+        let Some(base) = text(set.join("layers")).lines().find_map(|l| l.strip_prefix("base ")?.parse().ok()) else { continue };
+        for (name, hash) in text(set.join("modules.txt")).lines().skip(base).filter_map(|line| line.rsplit_once(' ')) {
+            let Ok(hash) = crate::artifact::of_hex(hash) else { continue };
+            if dependencies.contains(name) { continue; }
+            let artifact = crate::artifact::path(store, &hash);
+            match std::fs::remove_file(&artifact) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => eprintln!("warning: {}: {e}", artifact.display()),
+                _ => {}
+            }
         }
     }
 }
@@ -3336,9 +3360,10 @@ fn retain_modules_below(plan: &mut Plan, targets: &[String], keeps: impl Fn(&cra
 
 /// Restrict `plan` to a single module (`target_name`) and its transitive import closure, also keeping all
 /// external dependency modules when `keep_external_deps` is true (preserving the workspace's shared
-/// dependency set). Drops unrelated custom targets, executables, native libraries, stale `native_files` and the
-/// requested module facets.
+/// dependency set), unless the command has `--no-vlean`: one of them could reach a claim. Drops unrelated custom targets,
+/// executables, native libraries, stale `native_files` and the requested module facets.
 fn restrict_plan_to_module(plan: &mut Plan, target_name: &str, keep_external_deps: bool) {
+    let keep_external_deps = keep_external_deps && crate::claims::enabled();
     if !plan.modules.iter().any(|m| m.name == target_name) { return; }
     let root = plan.root.clone();
     retain_modules_below(plan, &[target_name.to_owned()], |m| keep_external_deps && m.package != root);
@@ -5744,6 +5769,9 @@ impl Workspace {
         over: Option<Over<'_>>,
         dynlibs: &[PathBuf],
     ) -> bool {
+        if !crate::claims::enabled() && let Some((m, import)) = plan.importer_of_brought() {
+            fail(&crate::claims::refusal(m.file.strip_prefix(&self.dir).unwrap_or(&m.file), import));
+        }
         // Stock's builds are taken as they are: no job runs, and stock has built what they need.
         let is_built_here = over.is_none() && self.runs_jobs() && !cfg.olean_only;
         if is_built_here && self.build_needs(plan, modules, cfg) { return true; }
@@ -5790,14 +5818,16 @@ impl Workspace {
             dep_match = self.dependency_set_match(plan, &native_keys, cfg.no_olean, true, !cfg.olean_only, lean_file.map(|_| cfg));
         }
         let dep_count = plan.dependencies_unordered().len();
+        // Some dependency is of a package, which the release server's cache can have.
+        let of_packages = plan.dependencies_unordered().iter().any(|m| !crate::build::plan::brought::has_made(m));
         if !cfg.no_cache && !cfg.olean_only {
             if over.is_some() && dep_count == 0 {
                 // What it takes is there.
-            } else if dep_count == 0 {
+            } else if !of_packages {
                 // A workspace that imports none of its dependency packages yet has them ready for when it does.
                 self.admit_archives(plan, &native_keys, download_archives(self.archive_keys(plan), dependency_graph(plan), &self.base, cfg), cfg);
             } else if !matches!(dep_match, DependencySetMatch::Complete(_)) {
-                let dep_mods = plan.dependencies();
+                let dep_mods = plan.package_dependencies();
                 let what = dependencies_label(&dep_mods);
                 drop(dep_mods);
                 match self.admit_archives(plan, &native_keys, download_archives(self.archive_keys(plan), dependency_graph(plan), &self.base, cfg), cfg) {
@@ -7808,14 +7838,16 @@ impl Workspace {
     /// `.lake/leap/dependencies.txt`: the modules of other packages the workspace's last plan took, a name a line, which
     /// each later plan takes as well while a module of the root package still imports them (`LakeOptions`' `plan`), so
     /// that the set of them, which the workspace's own modules build over ([`Workspace::dependency_set`]), stays the
-    /// same when the targets change and follows the root package's imports.
+    /// same when the targets change and follows the root package's imports. With `--no-vlean` a plan has the modules that its
+    /// targets import and no others, of which one could reach a claim: the list is another then, which nobody writes.
     fn kept(&self) -> PathBuf {
-        self.state.join("dependencies.txt")
+        self.state.join(if crate::claims::enabled() { "dependencies.txt" } else { "dependencies-no-vlean.txt" })
     }
 
     /// [`Workspace::kept`] as the plan's dependency modules `dependencies`; written only when that changes it, as the
     /// plan cache observes the file.
     fn keep(&self, dependencies: &[&crate::build::plan::Module]) {
+        if !crate::claims::enabled() { return; }
         let kept = self.kept();
         if let Some(written) = write_kept_dependencies(&kept, dependencies) {
             // The plan's resolver run read the list before it: the plan of the new list is the same plan, whose
@@ -8073,6 +8105,8 @@ impl Workspace {
         if let Some(packed) = default_hit.or_else(|| load_memo(&keyed_memo, None)) {
             return DependencySetMatch::Complete(packed);
         }
+        // A wider set can be of another project, with modules that reach a claim: none does with `--no-vlean`, nor is one remembered.
+        let for_file = for_file.filter(|_| crate::claims::enabled());
         let wider_memo = keyed_dir.join(format!("{}-wider.json", &inputs[..32]));
         // It is remembered for the imports alone, and one of the plan's other modules can have the name of another module of the set.
         if for_file.is_some() && let Some(packed) = load_memo(&wider_memo, None) {
@@ -8284,7 +8318,7 @@ impl Workspace {
         keys.sort_by_key(|(_, _, closure)| closure.len());
         // The packages of the workspace's dependency set: the plan's, or, while it imports none, every package the
         // manifest pins, which a workspace importing its dependencies builds.
-        let mut set: std::collections::BTreeSet<String> = plan.dependencies().iter().filter_map(|m| m.package.clone()).collect();
+        let mut set: std::collections::BTreeSet<String> = plan.package_dependencies().iter().filter_map(|m| m.package.clone()).collect();
         if set.is_empty() { set = keys.iter().map(|(p, _, _)| p.clone()).collect(); }
         // The top package: the one whose closure holds the set and the fewest other packages (those its manifest pins and
         // the workspace imports none of, such as Mathlib's Cli), when no other's is as small.
@@ -9501,7 +9535,7 @@ impl Workspace {
 
     /// The workspace's set: the base set and the workspace's modules built so far.
     fn set(&self) -> PathBuf {
-        self.state.join("set")
+        workspace_set(&self.state)
     }
 
     /// The lock under which the workspace's set stays as it is.
@@ -9884,11 +9918,12 @@ impl Workspace {
     /// no package has, or with `built_only` one that is not built ([`Workspace::unbuilt_import`]).
     fn plan_imports(&self, imports: &[String], built_only: bool, cfg: BuildCfg, announced_resolving: &mut bool) -> Result<Plan, Box<MissingImport>> {
         let missing = |k: usize, known: bool, plan: Plan| Box::new(MissingImport { import: imports[k].clone(), built: imports[..k].to_vec(), known, plan });
-        match self.try_plan_inner(imports, cfg, announced_resolving, false) {
+        let targets = crate::build::plan::brought::import_targets(imports);
+        match self.try_plan_inner(&targets, cfg, announced_resolving, false) {
             // No package has a module, or one's source is not there, which is Lake's error when it would build it.
             Err(error) if built_only || matches!(error, PlanError::UnknownTarget) => {
                 for (k, import) in imports.iter().enumerate() {
-                    match self.try_plan_inner(std::slice::from_ref(import), cfg, announced_resolving, false) {
+                    match self.try_plan_inner(std::slice::from_ref(&targets[k]), cfg, announced_resolving, false) {
                         Ok(plan) if !built_only || self.unbuilt_import(&plan, std::slice::from_ref(import), cfg).is_none() => {}
                         Ok(plan) => return Err(missing(k, true, plan)),
                         Err(error @ (PlanError::Failed(_) | PlanError::Update(_))) if !built_only => { self.planned(Err(error), imports); }
@@ -9918,6 +9953,9 @@ impl Workspace {
         let search_path = plan_olean_search_path(Some(&missing.plan), None);
         let mut message = crate::build::lsp_env::format_import_not_found(import, &search_path, &self.dirs_with_root_of(missing, cfg));
         if missing.known { message.push_str(&format!("\n\n{hint}")); }
+        if missing.known && is_apart(&self.state) {
+            message.push_str("\nA module of this project reaches a vlean claim, so `--no-vlean` takes only what was built with `--no-vlean`.");
+        }
         let (line, col) = crate::build::plan::line_col(source, crate::parse::module::raw_header_start_pos(source));
         print_raw_lean_error(file, line, col, None, false, json, &message);
         1
@@ -10036,9 +10074,9 @@ fn has_roots(plan: &Plan, top: &str, roots: &[String]) -> bool {
     roots.iter().all(|r| of_top.contains(r.as_str()))
 }
 
-/// The workspace's dependency modules, of its plan `plan`, in order, each with its imports among them.
+/// The workspace's dependency modules that packages bring, of its plan `plan`, in order, each with its imports among them.
 fn dependency_graph(plan: &Plan) -> crate::build::dependency_cache::DependencyGraph {
-    let deps = plan.dependencies();
+    let deps = plan.package_dependencies();
     let names: std::collections::HashSet<&str> = deps.iter().map(|m| m.name.as_str()).collect();
     crate::build::dependency_cache::DependencyGraph(deps.iter().map(|m| {
         (m.name.clone(), m.dependencies().map(str::to_owned).filter(|i| names.contains(i.as_str())).collect())
@@ -10405,8 +10443,28 @@ fn waiting_row(row: &serde_json::Value) -> crate::build::Waits {
     serde_json::from_value(serde_json::json!({"module": row["module"], "imports": row["imports"], "source": row["source"], "interface": row["interface"]})).expect("a waiting root's row")
 }
 
+/// In a workspace's state directory: its set, and what its builds keep of its roots. The second pair is for [`is_apart`].
+pub(crate) const TOGETHER: [&str; 2] = ["set", "waiting"];
+pub(crate) const APART: [&str; 2] = ["set-no-vlean", "waiting-no-vlean"];
+
 /// What a workspace's builds keep of its roots ([`crate::build::of_root`]).
-fn waiting_dir(state: &Path) -> PathBuf { state.join("waiting") }
+fn waiting_dir(state: &Path) -> PathBuf { state.join(if is_apart(state) { APART } else { TOGETHER }[1]) }
+
+/// The set of the workspace whose state directory is `state` ([`Workspace::set`]).
+pub(crate) fn workspace_set(state: &Path) -> PathBuf { state.join(if is_apart(state) { APART } else { TOGETHER }[0]) }
+
+/// Whether this command keeps what it builds of the workspace of `state` apart from what other commands do: with `--no-vlean`, when
+/// a module of the workspace's set reaches a claim. That set would end the command, whose own builds then leave it as it is.
+fn is_apart(state: &Path) -> bool {
+    static KNOWN: std::sync::Mutex<std::collections::BTreeMap<PathBuf, bool>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    if crate::claims::enabled() { return false; }
+    *KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(state.to_owned()).or_insert_with(|| {
+        let set = state.join("set");
+        std::fs::read_to_string(set.join("modules.txt")).unwrap_or_default().lines().filter_map(|line| line.rsplit_once(' ')).any(|(_, hash)| {
+            !crate::artifact::of_hex(hash).is_ok_and(|hash| crate::claims::is_free(&crate::artifact::path(&set.join("artifacts"), &hash), &hash))
+        })
+    })
+}
 
 impl WaitingRoots {
     /// Those of the modules `missing`, which the cache lacks, that no module of `plan` imports or has as a plugin, whose
@@ -15631,6 +15689,7 @@ fn lsp_project(
         Some(chosen) => search.projects.swap_remove(chosen).dir,
     };
     let targets: Vec<String> = imports.iter().filter(|m| !toolchain.contains(*m)).cloned().collect();
+    let targets = crate::build::plan::brought::import_targets(&targets);
     let plan = lsp_open_workspace(&chosen, base)
         .and_then(|ws| try_workspace_plan_with_progress(&ws, &targets, on_progress).map_err(|(e, _)| e))
         .map_err(|e| format!("{}\n{e}", lean_path::changed_since_built(&chosen)))?;
@@ -16411,7 +16470,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
                 );
                 if analysis.has_setup_failure() {
                     if !analysis.unplanned_ws_imports.is_empty()
-                        && let Ok(dep_plan) = try_workspace_plan_with_progress(&ws, &analysis.unplanned_ws_imports, on_progress)
+                        && let Ok(dep_plan) = try_workspace_plan_with_progress(&ws, &crate::build::plan::brought::import_targets(&analysis.unplanned_ws_imports), on_progress)
                     {
                         dep_plan
                     } else {
@@ -16498,7 +16557,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
     };
     if let Some(analysis) = &setup_analysis
         && !analysis.unplanned_ws_imports.is_empty()
-        && let Ok(extra) = try_workspace_plan_with_progress(&ws, &analysis.unplanned_ws_imports, on_progress)
+        && let Ok(extra) = try_workspace_plan_with_progress(&ws, &crate::build::plan::brought::import_targets(&analysis.unplanned_ws_imports), on_progress)
     {
         merge_plan_modules(&mut plan, extra);
         for imp in &analysis.unplanned_ws_imports {
@@ -16574,6 +16633,17 @@ pub(crate) fn resolve_lsp_document_with_progress(
     }
 
     crate::build::lsp_env::lsp_phase("setup: import closure");
+    // The plan can be a kept one of more targets. With `--no-vlean` only what the text imports is looked up, as others of its modules
+    // could reach a claim.
+    let mut imported = std::borrow::Cow::Borrowed(&plan);
+    if !crate::claims::enabled() {
+        retain_modules_below(imported.to_mut(), &needed_ws_imports, |_| false);
+        let refused = imported.brought_among(parsed_imports.iter().map(String::as_str)).map(|import| (&file_in_ws, import))
+            .or_else(|| imported.importer_of_brought().map(|(m, import)| (&m.file, import)));
+        if let Some((file, import)) = refused {
+            return err_setup(module_name, crate::claims::refusal(file.strip_prefix(&ws.dir).unwrap_or(file), import));
+        }
+    }
     let ws_set = ws.set();
     let mut dep_build_error: Option<String> = None;
     let mut dep_out_of_date_never = false;
@@ -16584,13 +16654,13 @@ pub(crate) fn resolve_lsp_document_with_progress(
     let set_dir = if needed_ws_imports.is_empty() {
         base_toolchain
     } else {
-        let up_to_date = ws_imports_up_to_date(&ws, &plan, &visited, &verified_natives, &native_keys, !never, false);
+        let up_to_date = ws_imports_up_to_date(&ws, &imported, &visited, &verified_natives, &native_keys, !never, false);
         crate::build::lsp_env::lsp_phase("setup: ws_imports_up_to_date");
-        if !project.configured && !builds_are_of_sources(&ws, &plan, &visited, &verified_natives, &native_keys) {
+        if !project.configured && !builds_are_of_sources(&ws, &imported, &visited, &verified_natives, &native_keys) {
             dep_build_error = Some(crate::build::lean_path::changed_since_built(&ws.dir));
         } else if !up_to_date {
             let run_olean_only = never
-                && (ws.has_lake_build(&plan) || ws_has_any_cached_import(&ws, &plan, &visited, &native_keys));
+                && (ws.has_lake_build(&imported) || ws_has_any_cached_import(&ws, &imported, &visited, &native_keys));
             if !never || run_olean_only {
                 on_progress(if run_olean_only {
                     "Loading prebuilt dependencies..."
@@ -16610,7 +16680,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
                     cmd.arg("--olean-only");
                 }
                 // The build is a command of its own, which builds past the cache's failures (`rerun_past_cache_misses`).
-                cmd.args(&needed_ws_imports)
+                cmd.args(crate::build::plan::brought::import_targets(&needed_ws_imports).iter())
                     .env_remove(crate::build::partial::EVICT_VAR)
                     .env("LEAP_TOOLCHAIN", &ws.base)
                     .env("LEAP_EXACT_SET", "1")
@@ -16650,7 +16720,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         }
         if valid_set_modules(&ws_set).is_some() {
             ws_set
-        } else if let Some(dep_set) = ws.dependency_set(&plan, &native_keys, false, false) {
+        } else if let Some(dep_set) = ws.dependency_set(&imported, &native_keys, false, false) {
             dep_set.dir
         } else {
             base_toolchain
@@ -16779,6 +16849,7 @@ fn merge_plan_modules(plan: &mut Plan, extra: Plan) {
             plan.natives.push(en);
         }
     }
+    plan.workspace.merge_brought(&extra.workspace);
     plan.source_hash = None;
 }
 
@@ -17939,7 +18010,7 @@ mod tests {
     }
 
     #[test]
-    fn format_bytes_and_cache_clean_preserves_toolchains() {
+    fn format_bytes_and_cache_clean_preserves_what_is_installed() {
         assert_eq!(super::format_bytes(0), "0 B");
         assert_eq!(super::format_bytes(1536), "1.5 KB");
         assert_eq!(super::format_bytes(12 * 1024 * 1024), "12.0 MB");
@@ -17951,13 +18022,15 @@ mod tests {
         let kept_file = tmp.path().join("artifacts/aa/cc.oleap");
         let set_file = tmp.path().join("sets/xyz/bb.oleap");
         let other_file = tmp.path().join("snapshots/s/modules.txt");
-        for f in [&tc_file, &art_file, &set_file, &other_file] {
+        let library = tmp.path().join("succinct/v4/Mathlib.vlean");
+        for f in [&tc_file, &art_file, &set_file, &other_file, &library] {
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         }
         std::fs::write(&tc_file, "Init 123\n").unwrap();
         std::fs::write(&art_file, vec![1u8; 20000]).unwrap();
         std::fs::write(&kept_file, vec![1u8; 20000]).unwrap();
         std::fs::write(&other_file, vec![1u8; 1024]).unwrap();
+        std::fs::write(&library, "proof").unwrap();
         // A set's link to an artifact, and a toolchain's link to another.
         std::fs::hard_link(&art_file, &set_file).unwrap();
         std::fs::remove_file(&tc_file).unwrap();
@@ -17968,7 +18041,7 @@ mod tests {
         let freed = super::clean_cache_dir(tmp.path()).unwrap();
         // The artifact once though linked twice; the file the toolchain links to is not freed.
         assert_eq!(freed, expected);
-        assert!(tc_file.is_file(), "toolchains must be preserved");
+        assert!(tc_file.is_file() && library.is_file(), "what is installed must be preserved");
         assert!(!tmp.path().join("artifacts").exists());
         assert!(!tmp.path().join("sets").exists());
     }

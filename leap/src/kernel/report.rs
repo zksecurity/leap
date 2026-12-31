@@ -5,6 +5,7 @@
 use leap_kernel::error::KernelException;
 use leap_kernel::parse::Input;
 use leap_kernel::term::{self as kt, Node, Univ};
+use leap_kernel::vlean::{HashError, RefusalReason, to_hex};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +82,30 @@ pub enum Exception {
     Interrupted,
 }
 
+/// Why the kernel refuses the certificate of a vlean claim.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Certificate {
+    /// The claim does not have the theorem's statement, whose hash this is as vlean writes it, from these axioms.
+    Mismatch { statement: String },
+    /// vlean has no hash for the statement, whatever claim is there for it.
+    Unhashable(Unhashable),
+    /// The statement cannot be hashed for the name and the axioms of this certificate.
+    NotFor(String),
+    Other(String),
+}
+
+/// What keeps vlean from hashing a statement. Names are indices into the report's.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Unhashable {
+    /// It uses this constant, which is `unsafe` or `partial`.
+    Unsafe(u32),
+    /// It rests on this axiom, which is not one of Lean's standard ones.
+    Axiom(u32),
+    TooLarge,
+    /// It rests on this constant, which vlean knows by another definition.
+    OtherDefinition(u32),
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
     pub names: Vec<Vec<Part>>,
@@ -95,15 +120,24 @@ pub struct Report {
     /// universe parameters and type, the environment of the exception's terms.
     pub provisional: Vec<(u32, Vec<u32>, u32)>,
     pub exception: Exception,
+    pub certificate: Option<Certificate>,
 }
 
 impl Report {
+    /// The name `i` of the report, among `names`.
+    pub fn name_in(&self, names: &mut crate::name::Names, i: u32) -> crate::name::Name {
+        self.names[i as usize].iter().fold(crate::name::Name::ANON, |prefix, part| match part {
+            Part::Str(s) => names.str(prefix, s),
+            Part::Num(k) => names.num(prefix, *k),
+        })
+    }
+
     pub(crate) fn exhausted(&self) -> bool {
         matches!(self.exception, Exception::DeterministicTimeout | Exception::ExcessiveMemory)
     }
 
     pub fn without_terms(exception: Exception) -> Self {
-        Self { names: Vec::new(), levels: Vec::new(), terms: Vec::new(), locals: Vec::new(), bound: 0, provisional: Vec::new(), exception }
+        Self { names: Vec::new(), levels: Vec::new(), terms: Vec::new(), locals: Vec::new(), bound: 0, provisional: Vec::new(), exception, certificate: None }
     }
 
     pub fn already_declared(names: &crate::name::Names, name: crate::name::Name) -> Self {
@@ -321,5 +355,25 @@ pub fn of_error(k: &Input, e: &leap_kernel::error::Error, binders: Binders<'_>) 
         KernelException::Interrupted => Exception::Interrupted,
     };
     b.out.exception = exception;
+    b.out.certificate = e.vlean_refusal().map(|refusal| match (refusal.reason, &refusal.hashes, refusal.hash_error) {
+        (RefusalReason::OpeningMismatch, Some(hashes), _) => Certificate::Mismatch { statement: to_hex(&hashes.statement) },
+        (_, _, Some(HashError::UnsafeDeclaration(n))) => Certificate::Unhashable(Unhashable::Unsafe(b.name(n))),
+        (_, _, Some(HashError::ForbiddenAxiom(n))) if n != 0 => {
+            let name = b.name(n);
+            let standard = crate::claims::STANDARD_AXIOMS.iter().any(|axiom| {
+                let parts = b.out.names[name as usize].iter().map(|part| match part { Part::Str(s) => Some(s.as_str()), Part::Num(_) => None });
+                parts.eq(axiom.split('.').map(Some))
+            });
+            if standard { Certificate::NotFor(refusal.detail.clone()) } else { Certificate::Unhashable(Unhashable::Axiom(name)) }
+        }
+        (_, _, Some(HashError::SmallFieldTooLarge(_))) => Certificate::Unhashable(Unhashable::TooLarge),
+        (_, _, Some(HashError::PinMismatch(pin))) => {
+            b.out.names.push(pin.spelling().split('.').map(|part| Part::Str(part.into())).collect());
+            Certificate::Unhashable(Unhashable::OtherDefinition(b.out.names.len() as u32 - 1))
+        }
+        (_, _, Some(HashError::ForbiddenAxiom(_) | HashError::TargetNameCollision(_) | HashError::ReservedTarget(_)
+            | HashError::ReservedCopyName(0) | HashError::AnonymousName)) => Certificate::NotFor(refusal.detail.clone()),
+        _ => Certificate::Other(refusal.detail.clone()),
+    });
     b.out
 }

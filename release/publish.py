@@ -215,14 +215,14 @@ def check(release: Release) -> None:
                 raise Refused(f"{build}'s metadata.json is not its tarball's")
             record = json.loads((build / "build.json").read_text())
             recorded = record["binaries"]
-            for binary in ("leap-elab", "leap-launch", "leap-unpack"):
+            for binary in ("leap-elab", "leap-launch", "leap-unpack", *([] if platform.startswith("darwin-") else ["leap-claim-verifier"])):
                 member = tar.getmember(f"{name}/bin/{binary}")
                 if not member.isfile() or not member.mode & 0o100:
                     raise Refused(f"{build}'s {binary} is not a regular executable")
                 packed = tar.extractfile(member)
                 if packed is None or hashlib.sha256(packed.read()).hexdigest() != recorded.get(binary, {}).get("sha256"):
                     raise Refused(f"{build}'s build.json is not of its tarball's {binary}")
-            if lacks := licenses.wrong(tar, name, record.get("licenses", {}), digests(licenses.pinned(listed))):
+            if lacks := licenses.wrong(tar, name, platform, record.get("licenses", {}), digests(licenses.pinned(listed))):
                 raise Refused(f"{archive} lacks license texts, or has others than its build's record and commit: {', '.join(lacks)}")
         info = record.get("debug", {})
         if (info.get("sha256") != digest or info.get("size") != debug.stat().st_size or
