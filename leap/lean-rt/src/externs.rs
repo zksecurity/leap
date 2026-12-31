@@ -1021,7 +1021,8 @@ mod init_effect_tests {
         }
         assert_eq!(by_name.get("IO.getEnv").copied(), Some(InitEffect::Observe));
         assert_eq!(by_name.get("IO.getRandomBytes").copied(), Some(InitEffect::Observe));
-        assert_eq!(by_name.get("Std.BaseMutex.new").copied(), Some(InitEffect::Observe));
+        assert_eq!(by_name.get("Std.BaseMutex.new").copied(), Some(InitEffect::Cell));
+        assert_eq!(by_name.get("Task.pure").copied(), Some(InitEffect::Pure));
         assert_eq!(by_name.get("ST.Prim.Ref.get").copied(), Some(InitEffect::Cell));
         assert_eq!(by_name.get("Thunk.get").copied(), Some(InitEffect::Cell));
 
@@ -1035,6 +1036,7 @@ mod init_effect_tests {
             ("num", "prims/num.rs"),
             ("sys", "prims/sys.rs"),
             ("io", "prims/io.rs"),
+            ("tasks", "tasks/mod.rs"),
             ("uv::addr", "prims/uv/addr.rs"),
         ] {
             mod_src.insert(rel.0.to_string(), std::fs::read_to_string(src_dir.join(rel.1)).unwrap());
