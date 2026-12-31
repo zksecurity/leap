@@ -155,7 +155,11 @@ crate::prim! {
 crate::prim! {
     /// `Array.propagateMark (xs : @& Array α) (ys : Array β)`: `ys`, marked linear when `xs` is.
     pub(crate) fn a_propagate_mark(rt, _a: Erased, _b: Erased, xs: Ref<Array<Any>>, ys: Obj<Array<Any>>) -> Obj<Array<Any>> {
-        Ok(ys.propagate_mark(xs))
+        if xs.is_marked_linear() {
+            rt.note_init_act("Array.propagateMark(linear)")?;
+            return Ok(ys.mark_linear());
+        }
+        Ok(ys)
     }
 }
 crate::prim! {
