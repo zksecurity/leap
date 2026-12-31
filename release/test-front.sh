@@ -129,6 +129,26 @@ STUB
 stub_multi "$active_series-0.6" "$active_series.0" "$active"
 stub v0.1.5 4.35.0
 stub 4.35-0.6 4.35.0
+# A login zsh reads both profiles. Each also needs to work on its own.
+(
+  export HOME="$tmp/Example Home" SHELL=/bin/zsh
+  export LEAP_HOME="$HOME/Leap's [1]"
+  mkdir -p "$HOME"
+  touch "$HOME/.zprofile" "$HOME/.zshrc"
+  # Leave a previous installer's line alone.
+  printf '\n# leap\nexport PATH="%s/bin:$PATH"\n' "$LEAP_HOME" > "$HOME/.profile"
+  cp "$HOME/.profile" "$tmp/previous"
+  sh "$site/install.sh" 4.35-0.6 > /dev/null
+  sh "$site/install.sh" 4.35-0.6 > /dev/null
+  cmp "$tmp/previous" "$HOME/.profile"
+  shell=sh
+  if [ "$os" = Darwin ]; then shell=/bin/zsh; fi
+  profiles() { "$shell" -fc 'for file; do . "$HOME/$file"; done; printf "%s" "$PATH"' sh "$@"; }
+  expect "$(profiles .zprofile)" "$LEAP_HOME/bin:$PATH" ".zprofile alone"
+  expect "$(profiles .zshrc)" "$LEAP_HOME/bin:$PATH" ".zshrc alone"
+  expect "$(profiles .zprofile .zshrc)" "$LEAP_HOME/bin:$PATH" "both zsh profiles"
+  expect "$(PATH="$PATH:$LEAP_HOME/bin" profiles .zshrc)" "$PATH:$LEAP_HOME/bin" "inherited PATH"
+)
 bash "$here/test-install-commit.sh" "$site/install.sh" 4.35-0.6 "$active_series-0.6"
 project p35 4.35.0
 project p_base "$active_series.0"

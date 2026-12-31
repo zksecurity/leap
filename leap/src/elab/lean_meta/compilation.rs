@@ -186,7 +186,7 @@ impl Input {
         e.command_pos = self.position;
         e.command_scope = self.scope;
         e.messages = self.messages.read(&values)?;
-        e.m.opts = self.opts;
+        e.m.set_opts(self.opts);
         let mut layer = Meta::<Native>::enter(e).ok_or("no command runtime")?;
         let rt = &mut layer.rt;
         let position = Obj::<Nat>::small(self.position as usize);

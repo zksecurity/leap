@@ -4,6 +4,8 @@
 use super::cmd::{attr_kind, private_name};
 use super::quot::{Pat, Q};
 use super::{Host, Out, R, arg, ident, is_none};
+use crate::env::Kind as ConstKind;
+use crate::expr::Expr;
 use crate::name::{Name, Part};
 use crate::parse::module::Kind;
 use crate::parse::stx::Stx;
@@ -278,8 +280,8 @@ pub fn macro_rules<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<()> {
                 let quoted = q.is_quot(&rhs).then(|| q.quot_content_pub(&rhs));
                 let value = q.fun_pub(*binder, rhs.to_syntax());
                 let elaborated = publish_macro(h, kind, k, name, &value, &attrs, out)?;
-                if let Some(quoted) = quoted.filter(|_| elaborated) {
-                    native(h, kind, k, name, &[(Pat::Var(*binder), quoted)], out);
+                if let (Some(quoted), Some(value)) = (quoted, elaborated) {
+                    native(h, kind, k, name, value, &[(Pat::Var(*binder), quoted)], out);
                 }
                 Ok(())
             })
@@ -317,8 +319,8 @@ pub fn macro_rules<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<()> {
                     };
                 }
                 let elaborated = rules(h, kind, k, name, checked.iter().map(|(alt, _)| alt.to_syntax()).collect(), &attrs, out)?;
-                if let Some(alts) = pure.filter(|_| elaborated) {
-                    native(h, kind, k, name, &alts, out);
+                if let (Some(alts), Some(value)) = (pure, elaborated) {
+                    native(h, kind, k, name, value, &alts, out);
                 }
                 super::R::Ok(())
             })?;
@@ -339,9 +341,9 @@ pub fn rules_name<H: Host>(h: &mut H, kind: Kind, k: Name) -> Name {
 }
 
 /// `elabMacroRulesAux`'s definition `name`: the macro of kind `k` whose alternatives are `alts`,
-/// `fun $alts:matchAlt* | _ => no_error_if_unused% throw Lean.Macro.Exception.unsupportedSyntax`. Whether it elaborated
-/// without an error.
-pub fn rules<H: Host>(h: &mut H, kind: Kind, k: Name, name: Name, mut alts: Vec<Syntax>, attrs: &Stx, out: &mut Out) -> R<bool> {
+/// `fun $alts:matchAlt* | _ => no_error_if_unused% throw Lean.Macro.Exception.unsupportedSyntax`. Its elaborated value,
+/// `None` after an error.
+pub fn rules<H: Host>(h: &mut H, kind: Kind, k: Name, name: Name, mut alts: Vec<Syntax>, attrs: &Stx, out: &mut Out) -> R<Option<Expr>> {
     let mut q = Q::new(&mut *h);
     let throw = q.throw_unsupported("Lean.Macro.Exception.unsupportedSyntax");
     alts.push(otherwise(&mut q, throw));
@@ -349,19 +351,23 @@ pub fn rules<H: Host>(h: &mut H, kind: Kind, k: Name, name: Name, mut alts: Vec<
     aux_def(h, name, |h| publish_macro(h, kind, k, name, &value, attrs, out))
 }
 
-fn publish_macro<H: Host>(h: &mut H, kind: Kind, k: Name, name: Name, value: &Syntax, attrs: &Stx, out: &mut Out) -> R<bool> {
+fn publish_macro<H: Host>(h: &mut H, kind: Kind, k: Name, name: Name, value: &Syntax, attrs: &Stx, out: &mut Out) -> R<Option<Expr>> {
     let elaborated = elab_def(h, name, "Lean.Macro", value, attrs, out)?;
     out.macros.push((k, name, kind));
     Ok(elaborated)
 }
 
-/// The definition `name : ty := value` as `meta def` adds it, after the auxiliary declarations it makes. Whether it
-/// elaborated without an error.
-pub fn elab_def<H: Host>(h: &mut H, name: Name, ty: &str, value: &Syntax, attrs: &Stx, out: &mut Out) -> R<bool> {
+/// The definition `name : ty := value` as `meta def` adds it, after the auxiliary declarations it makes. Its elaborated
+/// value, `None` after an error.
+pub fn elab_def<H: Host>(h: &mut H, name: Name, ty: &str, value: &Syntax, attrs: &Stx, out: &mut Out) -> R<Option<Expr>> {
     let ty = Q::new(h).cid(ty);
     let definition = h.elab_value(value, &ty, name, attrs)?;
+    let mut elaborated = None;
     for (c, exported) in definition.consts {
         if c.name == name {
+            if let ConstKind::Def { value, .. } = &c.kind && !definition.has_error {
+                elaborated = Some(*value);
+            }
             out.add_meta_def(h, c, exported);
         } else {
             out.add_const(h, c, exported);
@@ -370,12 +376,13 @@ pub fn elab_def<H: Host>(h: &mut H, name: Name, ty: &str, value: &Syntax, attrs:
     out.refusals.extend(definition.refusals);
     out.check_limits.extend(definition.check_limits);
     out.groups.extend(definition.groups);
-    Ok(!definition.has_error)
+    Ok(elaborated)
 }
 
-/// The macro of kind `k` whose alternatives are `alts` (a pattern and its quotation's content), for native expansion
-/// (`native_macro`) when each alternative is covered and its quotation's variables are its pattern's.
-pub fn native<H: Host>(h: &mut H, kind: Kind, k: Name, decl: Name, alts: &[(Pat, Stx)], out: &mut Out) {
+/// The macro of kind `k`, elaborated to `value`, whose alternatives are `alts` (a pattern and its quotation's content),
+/// for native expansion (`native_macro`) when each alternative is covered, its quotation's variables are its pattern's
+/// and `value` returns the quotations as they are written.
+pub fn native<H: Host>(h: &mut H, kind: Kind, k: Name, decl: Name, value: Expr, alts: &[(Pat, Stx)], out: &mut Out) {
     let built = (|| {
         let mut q = Q::new(&mut *h);
         let mut native = Vec::new();
@@ -389,7 +396,16 @@ pub fn native<H: Host>(h: &mut H, kind: Kind, k: Name, decl: Name, alts: &[(Pat,
         }
         Ok(native)
     })();
-    if let Ok(alts) = built {
+    let alts = built.ok().filter(|alts| {
+        super::native_macro::returns_templates(h.st(), value, &alts.iter().map(|(_, t)| t).collect::<Vec<_>>())
+    });
+    // For the test that says which macros these are, a line per macro: its syntax kind, and `native` or `code`.
+    if let Some(file) = std::env::var_os("LEAP_TEST_NATIVE_MACROS") {
+        use std::io::Write;
+        let line = format!("{} {}\n", h.st().names.display(k), if alts.is_some() { "native" } else { "code" });
+        std::fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut f| f.write_all(line.as_bytes())).expect("LEAP_TEST_NATIVE_MACROS names a file to append to");
+    }
+    if let Some(alts) = alts {
         out.native_macros.push((kind, super::native_macro::NativeMacro { kind: k, decl, alts }));
     }
 }

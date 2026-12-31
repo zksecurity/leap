@@ -231,7 +231,7 @@ impl<C: Core> Elab<C> {
         }
         // The arithmetic simprocs run in the caller's `zetaDelta`: `simp` sets its own only where it unifies and
         // reduces (`withSimpMetaConfig`). The linear normal forms compare their atoms by `isDefEq` (`KExprMap`).
-        let zeta = ctx.caller_zeta.clone().unwrap_or_else(|| self.m.zeta_delta_config());
+        let zeta = self.caller_zeta(ctx);
         let outer = self.arith_atom_zeta.replace(zeta);
         let r = self.simp_arith_core(ctx, e);
         self.arith_atom_zeta = outer;

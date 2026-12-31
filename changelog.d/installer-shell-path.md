@@ -1,0 +1,1 @@
+- Fresh installs now add leap to `PATH` only once even when the shell reads several startup files. A login zsh with both `.zprofile` and `.zshrc` used to add it twice.

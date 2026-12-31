@@ -1,0 +1,17 @@
+[
+  {
+    "component": "exported view",
+    "lines": "(?P<what>(?P<c>privDef|Priv\\.a|PrivField\\.b|PrivInd\\.casesOn)(?: alone)?), getFunInfo, exported: \\d+\n=>\n(?P=what), getFunInfo, exported: ! Unknown constant `_private\\.(?P=c)`(?:\n\nNote: A private declaration `(?P=c)` \\(from the current module\\) exists but would need to be public to access here\\.)?",
+    "reason": "Lean keeps a function's parameter information for the rest of the run, whichever view it was asked in, so a private constant asked about in the module's own view has an answer in the exported one. leap keeps no answer from one view for the other."
+  },
+  {
+    "component": "exported view",
+    "lines": "(?P<what>hiddenMatch's value(?:, stuck)?), getFunInfo, exported: \\d+\n=>\n(?P=what), getFunInfo, exported: ! Unknown constant `_private\\.hiddenMatch\\.match_1`(?:\n\nNote: A private declaration `hiddenMatch\\.match_1` \\(from the current module\\) exists but would need to be public to access here\\.)?",
+    "reason": "The same for the private matcher in the value of hiddenMatch."
+  },
+  {
+    "component": "universe names",
+    "lines": "(?!constant )(?P<before>[^@]*(?:@(?!d\\d)[^@]*)*)@(?P<call>d\\d+(?:b|\\.go|\\.loop) .*)\n=>\n(?P=before)(?P=call)",
+    "reason": "The text of an error about a declaration that both refuse: Lean marks a call of the function being defined with `@`, as it can't look up its type yet and see that it has no implicit argument. leap knows the type."
+  }
+]

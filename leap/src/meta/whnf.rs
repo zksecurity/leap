@@ -1502,7 +1502,7 @@ impl Meta {
                     self.record_unfold(c);
                     return Ok(Some(r));
                 }
-                if self.smart_unfolding && self.info.matchers.contains_key(&c) {
+                if self.opts.smart_unfolding && self.info.matchers.contains_key(&c) {
                     return Ok(None);
                 }
                 let r = crate::or_none!(self.delta_beta(c, us, &args, e));
@@ -1544,7 +1544,7 @@ impl Meta {
 
     /// The `_sunfold` auxiliary definition of `c`, if any.
     pub(crate) fn smart_unfolding(&mut self, c: Name) -> Option<Name> {
-        if !self.smart_unfolding {
+        if !self.opts.smart_unfolding {
             return None;
         }
         if let Some(&r) = self.syntactic.sunfold.get(&c) {
@@ -2414,7 +2414,7 @@ mod tests {
     #[test]
     fn whnf_retries_an_interrupted_structural_argument() {
         let (mut m, _) = nat_variable();
-        m.smart_unfolding = true;
+        m.opts.smart_unfolding = true;
         let f = m.n("test");
         let aux = m.st.names.str(f, "_sunfold");
         let nat = m.st.cnst(m.k.nat, &[]);

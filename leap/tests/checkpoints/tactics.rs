@@ -979,3 +979,9 @@ fn open_in_a_nested_tactic_keeps_the_metavariables_around_it() {
 fn nested_stuck_matches_stay_within_the_heartbeats() {
     check_project(&[("CompPoly", include_str!("../fixtures/nested_stuck_matches.lean"))]);
 }
+
+/// An error thrown in `open … in` names constants as the place that reports it does.
+#[test]
+fn errors_after_open_in_name_constants_as_outside_of_it() {
+    check_project(&[("Aeneas", include_str!("../fixtures/names_after_open_in.lean"))]);
+}

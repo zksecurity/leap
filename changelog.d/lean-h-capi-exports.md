@@ -1,0 +1,1 @@
+- C FFI shared libraries loaded into `leap-elab` now resolve all callable `LEAN_EXPORT` functions from Lean's `lean.h` (including big-integer, string, array, float, once-cell, task, thunk, `ST.Ref`, `lean_apply_*`, IO error, panic, and nonlinear-copy symbols), verified by a new automatic `lean.h` ABI check ([#1738](https://github.com/zksecurity/leap/issues/1738)).

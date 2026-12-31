@@ -172,7 +172,7 @@ impl<C: Core> Host for ElabHost<'_, C> {
         self.e.command.scope.options.push(("quotPrecheck.allowSectionVars".into(), "true".into()));
         let r = f(self);
         self.e.command.scope.options.pop();
-        *self.e.m.opts_mut() = opts;
+        self.e.m.set_opts(opts);
         r
     }
     fn set_exporting(&mut self, exporting: bool) -> bool {

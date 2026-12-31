@@ -3846,7 +3846,7 @@ impl<C: Core> Elab<C> {
             self.with_ref(c, |me| me.lean_builtin_command_syntax("Lean.Elab.Command.elabSetOption", "set_option", false, c))?;
             let options: Vec<(String, String)> = self.command.scope.options.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             for (key, value) in options {
-                self.m.opts_mut().set(&key, &value);
+                self.m.set_option(&key, &value);
             }
         } else {
             return Ok(false);
@@ -3861,9 +3861,9 @@ impl<C: Core> Elab<C> {
         for (k, v) in self.command.scope.options.iter() {
             opts.set(k, v);
         }
-        let saved = std::mem::replace(self.m.opts_mut(), opts);
+        let saved = self.m.replace_opts(opts);
         let r = f(self);
-        *self.m.opts_mut() = saved;
+        self.m.set_opts(saved);
         r
     }
 

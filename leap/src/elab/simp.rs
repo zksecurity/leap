@@ -163,6 +163,18 @@ impl SimpCfg {
     }
 }
 
+/// A simp context's own `zetaDeltaSet`. An empty one is none: the caller's stays in force (`withTrackingZetaDeltaSet`). So it
+/// is read as an option only, and [`Elab::zeta_set_in_force`] says which set comparisons see through.
+#[derive(Clone, Default)]
+pub struct GivenZetaSet(FxHashSet<u32>);
+
+impl GivenZetaSet {
+    /// Whether `x` is new to the set.
+    pub fn insert(&mut self, x: u32) -> bool { self.0.insert(x) }
+    pub fn clear(&mut self) { self.0.clear(); }
+    pub fn given(&self) -> Option<&FxHashSet<u32>> { (!self.0.is_empty()).then_some(&self.0) }
+}
+
 /// The steps of `norm_cast`'s `derive` that use their own `post` method and no `pre` method.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NormCastStep {
@@ -346,8 +358,9 @@ pub struct SimpCtx {
     pub norm_cast: Option<NormCastStep>,
     /// `ac_rfl`'s `rewriteUnnormalized`, whose `post` method normalizes operator applications.
     pub ac: bool,
-    /// The let-variables the arguments' theorems are indexed through (`toZetaDeltaSet`).
-    pub index_zeta_set: FxHashSet<u32>,
+    /// The let variables that comparisons see through, among them those that index the arguments' theorems (`Simp.Context.zetaDeltaSet`).
+    /// They need not be those that `simp` unfolds itself (`unfold_fvars`).
+    pub zeta_delta_set: GivenZetaSet,
     /// The application, binder or congruence target whose parts simp visits (`Simp.Context.parent?`).
     pub parent: Option<Expr>,
     /// The only simproc that runs, when set.
@@ -464,7 +477,7 @@ impl SimpCtx {
         self.unfold_fvar_roots.clear();
         self.zeta_delta_args.clear();
         self.init_used_zeta_delta.clear();
-        self.index_zeta_set.clear();
+        self.zeta_delta_set.clear();
     }
 
     /// The run's caches, which it leaves empty.
@@ -554,7 +567,7 @@ impl SimpCtx {
             unfold_pre: None,
             norm_cast: None,
             ac: false,
-            index_zeta_set: FxHashSet::default(),
+            zeta_delta_set: GivenZetaSet::default(),
             parent: None,
             simproc_only: None,
             simproc_only_name: None,
@@ -1557,7 +1570,7 @@ impl<C: Core> Elab<C> {
                     }
                     // Lean's issue #2042 rule: partial applications only with `unfoldPartialApp` or smart unfolding.
                     let sunfold = self.m.st().names.str(c, "_sunfold");
-                    let partial_ok = ctx.cfg.unfold_partial_app || self.m.find(sunfold).is_some();
+                    let partial_ok = ctx.cfg.unfold_partial_app || (self.m.opts().smart_unfolding && self.m.find(sunfold).is_some());
                     if (partial_ok || arity <= args.len()) && self.m.info().red(c) != crate::info::Red::Irreducible {
                         if let Some(r) = self.m.unfold_definition_any(e)? {
                             self.trace_unfold(ctx, c, e, r)?;
@@ -3016,7 +3029,9 @@ impl<C: Core> Elab<C> {
                         continue;
                     }
                     let key = (proof, args, e);
-                    let mvar_free = ctx.cfg.index && ctx.cfg.default_defeq_reductions() && ctx.unfold_fvars.is_empty() && !self.m.st_ref().ex.has_any_mvar(e);
+                    let mvar_free = ctx.cfg.index && ctx.cfg.default_defeq_reductions() && !self.m.st_ref().ex.has_any_mvar(e)
+                        // The key has no set of local definitions, so an answer under one, the context's or the caller's, isn't kept.
+                        && self.m.zeta_delta_cache_key() == Some(false);
                     self.sync_simp_reducibility();
                     if mvar_free && self.simp_unify_failed.contains(&key) && !self.simp_theorem_traces(ctx)?.unify {
                         continue;
@@ -3589,25 +3604,26 @@ impl<C: Core> Elab<C> {
         }
         Ok(false)
     }
-    /// The caller's `zetaDelta`, with the run's let variables as its `zetaDeltaSet` (`withTrackingZetaDeltaSet`):
+    /// The caller's `zetaDelta`, with the context's `zetaDeltaSet` (`withTrackingZetaDeltaSet`):
     /// what Lean's simp runs in outside the steps it gives its own configuration (`withSimpMetaConfig`), instance
     /// synthesis and simprocs among them. A rewrite outside `simp`'s and `dsimp`'s entries runs in the caller's.
-    fn caller_zeta(&mut self, ctx: &SimpCtx) -> (bool, FxHashSet<u32>) {
-        let (on, caller_set) = ctx.caller_zeta.clone().unwrap_or_else(|| self.m.zeta_delta_config());
-        let set = if on { Default::default() } else if ctx.unfold_fvars.is_empty() { caller_set } else { ctx.unfold_fvars.clone() };
-        (on, set)
+    pub(super) fn caller_zeta(&self, ctx: &SimpCtx) -> (bool, FxHashSet<u32>) {
+        let on = ctx.caller_zeta.as_ref().map_or_else(|| self.m.zeta_delta_config().0, |(on, _)| *on);
+        (on, if on { Default::default() } else { self.zeta_set_in_force(ctx) })
     }
 
     /// The `zetaDeltaSet` `simp` and `dsimp` run their steps in (`withSimpContext`'s `withTrackingZetaDeltaSet`): the
-    /// run's let variables, or the caller's set when the run names none. A nested `simp` keeps the let variables its
+    /// context's, or the caller's set when the context has none. A nested `simp` keeps the let variables its
     /// caller's arguments name, as one elaborated within another `simp`'s arguments does.
-    fn simp_zeta_set(&self, ctx: &SimpCtx) -> FxHashSet<u32> {
-        if ctx.cfg.zeta_delta {
-            Default::default()
-        } else if ctx.unfold_fvars.is_empty() {
-            ctx.caller_zeta.as_ref().map(|(_, set)| set.clone()).unwrap_or_default()
-        } else {
-            ctx.unfold_fvars.clone()
+    pub(super) fn simp_zeta_set(&self, ctx: &SimpCtx) -> FxHashSet<u32> {
+        if ctx.cfg.zeta_delta { Default::default() } else { self.zeta_set_in_force(ctx) }
+    }
+
+    /// The `zetaDeltaSet` in force for `ctx`: its own, or else its caller's, which before the run is the one of now.
+    fn zeta_set_in_force(&self, ctx: &SimpCtx) -> FxHashSet<u32> {
+        match (ctx.zeta_delta_set.given(), &ctx.caller_zeta) {
+            (Some(set), _) | (None, Some((_, set))) => set.clone(),
+            (None, None) => self.m.zeta_delta_config().1,
         }
     }
 
@@ -5394,11 +5410,12 @@ impl<C: Core> Elab<C> {
         // `withConfigWithKey config`: the statements come from `ctx`'s index configuration, which unfolds a let-variable
         // only with `zetaDelta` or when the arguments name it, so that a hypothesis `p x` about a let-bound `p` rewrites
         // the occurrences of `p x`.
-        let delta = self.m.enter_zeta_delta(ctx.cfg.zeta_delta, ctx.index_zeta_set.clone());
+        let set = self.simp_zeta_set(ctx);
+        let delta = self.m.enter_zeta_delta(ctx.cfg.zeta_delta, set.clone());
         let preprocessed = self.preprocess(h, inv, false);
         self.m.exit_zeta_delta(delta);
         for (p, _) in preprocessed? {
-            let Some((keys, perm)) = self.thm_keys(p, ctx.cfg, ctx.index_zeta_set.clone(), true)? else { continue };
+            let Some((keys, perm)) = self.thm_keys(p, ctx.cfg, set.clone(), true)? else { continue };
             // `mkSimpTheoremCore`'s `isRflProof` and `isBackwardRflProof`.
             let ty = self.m.infer(p)?;
             let rfl = self.is_rfl_proof(ty, p, false);
@@ -5410,7 +5427,7 @@ impl<C: Core> Elab<C> {
                     | super::simp_stats::Origin::Other(name) => name,
                     super::simp_stats::Origin::Fvar(x) => self.lean_simp_fvar_name(x),
                 };
-                self.check_simp_rfl(name, ty, ctx.cfg, ctx.index_zeta_set.clone())?;
+                self.check_simp_rfl(name, ty, ctx.cfg, set.clone())?;
             }
             out.push(LocalThm { proof: LocalProof::Term(p, ps), post, perm, rfl, backward_rfl, origin: origin.clone(), keys, prio });
         }
