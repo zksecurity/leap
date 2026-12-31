@@ -27,4 +27,11 @@ theorem no_theorem (α : Type) : (α, 1 + 0) = (α, 1) := by
 theorem every_universe (α : Type) : (α, 1 + 0) = (α, 1) := by
   vlean_verify "given.vclaim" using same
 
+axiom own : ∀ n : Nat, n + 0 = n
+
+theorem from_an_axiom (α : Type) : (α, 1 + 0) = (α, 1) := by
+  vlean_verify "given.vclaim" using own
+
+#print axioms from_an_axiom
+
 end Given

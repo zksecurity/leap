@@ -206,6 +206,8 @@ pub struct MetaHost<C: Core> {
     /// dynamic imports can read private/server/IR or privately-imported data outside `import_trace`,
     /// so the module cannot be reused through an interface cache key.
     dynamic_imports: Option<DynamicImports>,
+    /// [`crate::claims::UNRELEASED`] when the recording of the module's reads began.
+    unreleased_claims: u64,
     /// The module, if it waits for the kernel ([`set_waiting_root`]), and the digest of its source.
     waiting_root: Option<(String, crate::artifact::Hash)>,
     proofs: proof_worker::Owners,
@@ -3044,6 +3046,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         source_text: None,
         file_name_obj: None,
         dynamic_imports: None,
+        unreleased_claims: 0,
         waiting_root: None,
         proofs: proof_worker::Owners::default(),
         diagnostic_file: None,
@@ -5307,6 +5310,7 @@ pub fn record_file_reads<C: Core>(e: &mut Elab<C>) {
     if let Some(mut meta) = Meta::enter(e) {
         meta.rt.io.start_observing(None);
         meta.rt.host.dynamic_imports = None;
+        meta.rt.host.unreleased_claims = crate::claims::UNRELEASED.load(std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -5325,12 +5329,13 @@ pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<FileReads> {
     let certificates = certificates || imports.is_some() && knows_claims;
     let imports = imports.or_else(|| certificates.then(Default::default));
     if imports.as_ref().is_some_and(|i| i.refused) { return None; }
+    let is_unreleased = crate::claims::UNRELEASED.load(std::sync::atomic::Ordering::SeqCst) != meta.rt.host.unreleased_claims;
     let own = |reads: &std::collections::BTreeSet<lean_rt::prims::io::ObservedRead>| {
         reads.iter().filter(|r| !observed.is_created_temp(&r.abs)).cloned().collect()
     };
     Some(FileReads {
-        certificates,
-        untracked: !observed.env.is_empty() || !observed.spawned.is_empty() || observed.clock || observed.wrote_non_temp
+        certificates: certificates || is_unreleased,
+        untracked: is_unreleased || !observed.env.is_empty() || !observed.spawned.is_empty() || observed.clock || observed.wrote_non_temp
             || !observed.listed.is_empty() || !observed.lstat.is_empty() || observed.stat_untracked || imports.as_ref().is_some_and(|i| i.searched),
         // The current directory and resolved paths are the checkout's own path, as `fileName` is.
         path_observed: file_name || observed.cwd || !observed.real.is_empty(),
@@ -5370,7 +5375,8 @@ pub struct FileReads {
     /// Those that its linters did.
     pub linter_files: Vec<lean_rt::prims::io::ObservedRead>,
     /// Whether it read the environment or a clock, listed a directory, read a directory's or a link's metadata, looked for modules on a
-    /// search path of its own, started a process or wrote a file, which the cache does not check: a build keeps its result all the same, as Lake does, whose traces do not
+    /// search path of its own, started a process or wrote a file, or gave a kernel a claim whose proof system is not released
+    /// ([`crate::claims::UNRELEASED`]), which the cache does not check: a build keeps its result all the same, as Lake does, whose traces do not
     /// name them; `lean FILE` elaborates its file each time.
     pub untracked: bool,
     /// Whether it observed its checkout's path: its `fileName`, the current directory or a resolved path.

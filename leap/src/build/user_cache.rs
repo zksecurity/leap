@@ -1836,6 +1836,9 @@ impl UserCache {
             output::cache_failure(&target, e);
             return false;
         }
+        // As a module that was elaborated here ([`crate::claims::UNRELEASED`]).
+        let certificates = crate::claims::may_have_certificate(&target, artifact);
+        if certificates && std::fs::read(&target).map_or(true, |bytes| crate::claims::has_unreleased(&bytes)) { return false; }
         let norm_src = normalize_source(source);
         let real_src = canonical_path(&norm_src);
         let mut entry = serde_json::json!({
@@ -1849,7 +1852,6 @@ impl UserCache {
         });
         if let Some(inputs) = inputs { entry["inputs"] = inputs.into(); }
         // As a module that had a certificate checked here: an interface leaves out bodies that the certificate rests on.
-        let certificates = crate::claims::may_have_certificate(&target, artifact);
         if certificates { entry["no_interface"] = true.into(); }
         if let Some(d) = self_digests {
             entry["self_digests"] = serde_json::to_value(d).expect("self_digests");

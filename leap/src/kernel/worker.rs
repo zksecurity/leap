@@ -3389,7 +3389,10 @@ impl Worker {
     /// the kernel is written here.
     fn write<'b>(&self, st: &Store, env: Option<&Env>, cs: &[&'b Const]) -> (Vec<u8>, Vec<&'b Const>) {
         let (packet, written, names_claims) = Writer::transport_noting(st, env, cs, &crate::claims::SOUND);
-        if names_claims { self.certificates.set(true); }
+        if names_claims {
+            self.certificates.set(true);
+            if crate::claims::has_unreleased(&packet) { crate::claims::UNRELEASED.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
+        }
         (packet, written)
     }
 

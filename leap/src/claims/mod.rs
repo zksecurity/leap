@@ -68,6 +68,24 @@ pub fn may_have_certificate(path: &Path, hash: &crate::artifact::Hash) -> bool {
     crate::artifact::Artifact::map(path, hash).ok().is_none_or(|a| ConstSection::of_artifact(&a).ok().is_none_or(|s| s.names(&SOUND)))
 }
 
+/// The proof systems of zero-knowledge claims, by vlean's numbers, whose keys leap-kernel pins. A verifier can be built that takes
+/// others, for tests or to try one out.
+const RELEASED: &[u32] = &[];
+
+/// Whether there is a claim in `bytes`, or something like one, with a proof of a system that is not among [`RELEASED`].
+pub fn has_unreleased(bytes: &[u8]) -> bool {
+    // As vlean writes it, and the verifier takes no other spelling.
+    const NODE: &[u8] = b"{\"k\":\"node\",\"release\":";
+    memchr::memmem::find_iter(bytes, NODE).any(|at| {
+        let number: String = bytes[at + NODE.len()..].iter().take_while(|b| b.is_ascii_digit()).map(|&b| char::from(b)).collect();
+        !number.parse().is_ok_and(|release| RELEASED.contains(&release))
+    })
+}
+
+/// How often a kernel of this process was sent a claim that [`has_unreleased`] is about. Whether it took it says nothing about another
+/// verifier, which leap's builds do not know. So no build keeps the result of a module during which this goes up.
+pub static UNRELEASED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Why a command with `--no-vlean` refuses the file `file`, which imports the module `import` that leap brings along, and what imports it.
 pub fn refusal(file: &Path, import: &str) -> String {
     format!("{} imports `{import}`, which is for theorems that vlean claims prove. `--no-vlean` and `leap check` refuse it and every module that imports it.",
@@ -220,6 +238,14 @@ mod tests {
         assert_eq!(named(&mut names, "«a.b».«1».«».c d"), Some(quoted));
         for (n, s) in [(one, "A.1.b'"), (quoted, "«a.b».«1».«».c d")] { assert_eq!(spelled(&names, n).as_deref(), Some(s)); }
         for bad in ["", "a.", "a..b", "«a", "«a»b", "99999999999999999999"] { assert_eq!(named(&mut names, bad), None, "{bad}"); }
+    }
+
+    #[test]
+    fn a_claim_of_an_unreleased_proof_system_is_found() {
+        for (text, wants) in [("", false), (r#"{"k":"header","version":2}"#, false), (r#"x{"k":"node","release":0}"#, true), (r#"{"k":"node","release":}"#, true), (r#"{"k":"node","release":77777777777777}"#, true)] {
+            assert_eq!(has_unreleased(text.as_bytes()), wants, "{text}");
+        }
+        for release in RELEASED { assert!(!has_unreleased(format!("{{\"k\":\"node\",\"release\":{release}}}").as_bytes())); }
     }
 
     #[test]

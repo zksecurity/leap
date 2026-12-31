@@ -335,18 +335,18 @@ containing it. The theorem relies on the axiom `VLean.sound`. The path is relati
 The claim has to be for exactly this statement, with the definitions it rests on. The name of the theorem can differ.
 The tactic is the whole proof of a named `theorem`. `succinct theorem` says the same in one line.
 
-`vlean_verify "file.vclaim" using A, B` takes a claim that proves the statement from those of the theorems `A` and `B`. The theorem
-then relies on their proofs too.
+`vlean_verify "file.vclaim" using A, B` takes a claim that proves the statement from those of `A` and `B`, which are theorems, or anything
+else that proves a proposition. The theorem then relies on what they rely on too.
 -/
 syntax (name := vleanVerify) "vlean_verify " str (" using " ident,+)? : tactic
 
-/-- The theorem that `id` names, for a hypothesis of a claim. -/
+/-- The theorem, or other proof of a proposition, that `id` names, for a hypothesis of a claim. -/
 private def hypothesis (id : Ident) : TacticM Name := do
   let name ← realizeGlobalConstNoOverloadWithInfo id
   let info ← getConstInfo name
   unless info.levelParams.isEmpty do
     throwErrorAt id "`{.ofConstName name}` is about every universe, and a hypothesis of a claim is about one."
-  unless ← isProp info.type do throwErrorAt id "`{.ofConstName name}` is no theorem."
+  unless ← isProp info.type do throwErrorAt id "`{.ofConstName name}` does not prove anything, so it cannot be a hypothesis of a claim."
   return name
 
 @[tactic vleanVerify] def evalVLeanVerify : Tactic := fun stx => do

@@ -83,17 +83,31 @@ fn assume(env: &mut Env, selection: &Selection, picked: &[(usize, usize)], assum
     for (k, root) in roots.iter_mut().enumerate() {
         let d = env.find(*root).expect("a selected theorem");
         if env.certificate(d.module, d.values[0]).is_some() { continue; }
+        let theorem = *root;
+        // One that is proved from them already is claimed as it is.
+        let given = env.st.names.str(*root, implication::GIVEN);
+        let existing = implication::existing(env, *root, given);
+        if let Some(of) = &existing && of.iter().all(|n| names.contains(n)) {
+            *root = given;
+            hypotheses[k] = of.clone();
+            continue;
+        }
         let Some(new) = implication::of(env, *root, &names)? else { continue };
         let file = &selection.files[picked[k].0];
         for &n in &new.hypotheses {
             // The source names them.
             let (name, of) = (FullName::of(&env.st.names, n), &modules[env.at[&n].0 as usize]);
+            if name.user().0.iter().any(|c| matches!(c, Component::Num(_)) || matches!(c, Component::Str(s) if s.contains(['«', '»']))) {
+                return refuse("assumption", format!("no source can name {}, so it cannot be assumed.", name.user()));
+            }
             if name.user() != name && *of != file.module {
                 return refuse("assumption", format!("{} is private to {of}, so that {} cannot name it. Leave it out of `--assume`, or make it public.", name.user(), file.module));
             }
         }
-        if env.at.contains_key(&new.theorem.name) {
-            return refuse("assumption", format!("there is a theorem {} already, which is the name that this proof needs", FullName::of(&env.st.names, new.theorem.name).user()));
+        if env.at.contains_key(&given) {
+            let shown = |n| FullName::of(&env.st.names, n).user().to_string();
+            return refuse("assumption", existing.map_or_else(|| format!("there is a declaration {} already, which is the name that this proof needs.", shown(given)), |of|
+                format!("the source proves {} by a claim, from {}. Assume exactly those, or bring back its original proof.", shown(theorem), of.into_iter().map(shown).collect::<Vec<_>>().join(", "))));
         }
         *root = new.theorem.name;
         hypotheses[k] = new.hypotheses;

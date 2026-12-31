@@ -173,6 +173,32 @@ pub(super) fn of(env: &mut Env, root: Name, assumed: &[Name]) -> Result<Option<I
     Ok(Some(Implication { theorem, hypotheses }))
 }
 
+/// The theorems that `root` is proved from in the source already, by `vlean_verify .. using ..`: its proof is `given`, which a claim
+/// proves, applied to them and to the variables of `root`.
+pub(super) fn existing(env: &mut Env, root: Name, given: Name) -> Option<Vec<Name>> {
+    let helper = env.find(given)?;
+    if !matches!(helper.c.kind, Kind::Thm { .. }) { return None; }
+    env.certificate(helper.module, helper.values[0])?;
+    let (_, proof) = env.theorem(root)?;
+    let st = &env.st;
+    let strip = |mut e: Expr| { while let E::MData(_, inner) = st.get(e) { e = inner; } e };
+    let (mut e, mut variables) = (strip(proof), 0);
+    while let E::Lam(_, _, _, body) = st.get(e) { (e, variables) = (strip(body), variables + 1); }
+    for i in 0..variables {
+        let E::App(f, x) = st.get(e) else { return None };
+        if st.get(strip(x)) != E::BVar(i) { return None; }
+        e = strip(f);
+    }
+    let mut hypotheses = Vec::new();
+    while let E::App(f, x) = st.get(e) {
+        let E::Const(n, _) = st.get(strip(x)) else { return None };
+        hypotheses.push(n);
+        e = strip(f);
+    }
+    hypotheses.reverse();
+    matches!(st.get(e), E::Const(n, _) if n == given).then_some(hypotheses)
+}
+
 /// The theorem that a caller calls `wanted`, which `root` can take for a hypothesis.
 pub(super) fn assumed(env: &mut Env, wanted: &FullName) -> Result<Name, Refusal> {
     let about = |code, message: String| refuse::<Name>(code, message).map_err(|r| r.about([wanted.to_string()]));

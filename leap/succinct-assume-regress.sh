@@ -31,6 +31,26 @@ apply; build
 printf 'import Demo.Given\n#print axioms Given.uses\n#print axioms Given.fact\n' > Axioms.lean
 "$leap" lean Axioms.lean > "$out/axioms.log" 2>&1 || { cat "$out/axioms.log" >&2; fail "the axioms"; }
 grep -q "'Given.uses' depends on axioms.*VLean.sound" "$out/axioms.log" && grep -q "'Given.fact' does not depend" "$out/axioms.log" || { cat "$out/axioms.log" >&2; fail "the axioms"; }
+# The same again finds its own work, with nothing new to prove or to change. From others, it does not know the original proof.
+prove --theorem Given.uses --assume Given.sum --assume Given.fact -o proofs/again.vclaim
+has "$out/report.json" "r['claim']['theorems'] == ['Given.uses._given'] and r['declarations']['new'] == 0 and r['edits'] == []"
+has "$out/report.json" "[(t['status'], t['using']) for t in r['theorems']] == [('alreadyClaimed', ['Given.fact', 'Given.sum'])]"
+refused assumption prove --theorem Given.uses --assume Given.fact -o no.vclaim; says "['the source proves Given.uses by a claim, from Given.fact, Given.sum']"
+printf 'theorem taken (n : Nat) : n + 0 = n := Given.fact n\ntheorem taken._given : True := trivial\n' | sed '1i import Demo.Given' > Demo/Taken.lean
+refused assumption prove --theorem taken --assume Given.fact -o no.vclaim; says "['a declaration taken._given already']"
+rm Demo/Taken.lean
+# Names that are others in the namespace of the theorem, and one that is a keyword.
+cat > Demo/Shadow.lean <<'LEAN'
+theorem rootFact : 1 + 0 = 1 := rfl
+theorem «end» : 2 + 0 = 2 := rfl
+namespace S
+theorem rootFact : True := trivial
+theorem «end» : True := trivial
+theorem shadowed : 1 + 0 = 1 ∧ 2 + 0 = 2 := ⟨_root_.rootFact, _root_.«end»⟩
+end S
+LEAN
+prove --theorem S.shadowed --assume rootFact --assume «end» -o proofs/shadow.vclaim
+apply; build
 # In a file that starts with `module`, from a theorem that is private there.
 printf 'module\n\npublic section\n\nprivate theorem own_fact : 1 + 0 = 1 := rfl\n\ntheorem in_a_module : 2 + (1 + 0) = 3 := congrArg (2 + \xc2\xb7) own_fact\n' > Demo/InModule.lean
 printf 'module\n\npublic import Demo.InModule\n\npublic theorem uses_module : 2 + (1 + 0) = 3 := in_a_module\n' > Demo/OnModule.lean
@@ -44,12 +64,12 @@ sed -i 's/^theorem fact .*/theorem fact (n : Nat) : n + 0 = n := by simp/' Demo/
 sed -i 's/^theorem fact .*/theorem fact (n : Nat) : n = n + 0 := rfl/; s/^theorem paired.*/theorem paired.{u} {α : Type u} (x : α) (n : Nat) : (x, n + 0) = (x, n) := rfl/' Demo/Given.lean
 wrong() { if "$leap" build --no-cache +Demo.Given > "$out/build.log" 2>&1; then fail "$1"; fi; grep -q "$2" "$out/build.log" || { cat "$out/build.log" >&2; fail "the message about $1"; }; }
 wrong "an assumed theorem that says something else" "proves a different statement"
-cp "$out/Given.lean" Demo/Given.lean; sed -i 's/ using Given.fact, Given.sum/ using Given.sum, Given.fact/' Demo/Given.lean
+cp "$out/Given.lean" Demo/Given.lean; sed -i 's/ using _root_.Given.fact, _root_.Given.sum/ using Given.sum, Given.fact/' Demo/Given.lean
 wrong "assumed theorems in another order" "proves a different statement"
-cp "$out/Given.lean" Demo/Given.lean; sed -i 's/ using Given.fact, Given.sum//' Demo/Given.lean
+cp "$out/Given.lean" Demo/Given.lean; sed -i 's/ using _root_.Given.fact, _root_.Given.sum//' Demo/Given.lean
 wrong "a claim without its assumed theorems" "Given.uses._given"
-cp "$out/Given.lean" Demo/Given.lean; sed -i 's/ using Given.fact, Given.sum/ using Nat.succ, Given.sum/' Demo/Given.lean
-wrong "a definition for an assumed theorem" "is no theorem"
+cp "$out/Given.lean" Demo/Given.lean; sed -i 's/ using _root_.Given.fact, _root_.Given.sum/ using Nat.succ, Given.sum/' Demo/Given.lean
+wrong "a definition for an assumed theorem" "does not prove anything"
 cp "$out/Given.lean" Demo/Given.lean; build
 echo "the assumed theorems: compared"
 

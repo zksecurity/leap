@@ -139,6 +139,22 @@ rm proofs/even.vclaim
 build
 echo "an earlier statement: opened again"
 
+# A claim with both statements of each name. The new proof takes the ones that the project has now.
+both=$(python3 - .lake/succinct/runs/*.json <<'PY'
+import json, sys
+print(*sorted({'address=' + t['statement'] for path in sys.argv[1:] for t in json.load(open(path))['theorems'] if t['name'] == 'use_double' or t['name'].endswith(('double_even', 'helper'))}))
+PY
+)
+[ "$(wc -w <<< "$both")" = 6 ] || fail "two statements for each of three names: $both"
+bases=(); for proof in .lake/succinct/proofs/*.vlean; do bases+=(--base "$proof"); done
+"$tools/vlean" open "$proof" $both --base "$tools/Mathlib.vlean" "${bases[@]}" -o "$out/both.vclaim" > "$out/open.log" 2>&1 || { cat "$out/open.log" >&2; fail "a claim with two statements for one name"; }
+cp proofs/even.vclaim "$out/even.vclaim"; cp "$out/both.vclaim" proofs/even.vclaim; mv .lake/succinct "$out/state"
+printf 'import Demo.Use\ntheorem on_top : Demo.double 4 %% 2 = 0 := use_double 3\n' > Demo/Top.lean
+build; prove --theorem on_top -o proofs/top.vclaim
+has "$out/report.json" "r['claim']['theorems'] == ['on_top']"
+rm -rf Demo/Top.lean proofs/top.vclaim .lake/succinct; mv "$out/state" .lake/succinct; cp "$out/even.vclaim" proofs/even.vclaim; build
+echo "two statements for one name in a claim: told apart"
+
 # A run that stops after it has taken in claims goes on where it was. The claims have theorems in common.
 rm -rf .lake/succinct "$out/calls"
 if WRONG=aggregate "$leap" succinct prove --theorem on_both -o proofs/both.vclaim > "$out/prove.log" 2>&1; then fail "a proof without its last step"; fi

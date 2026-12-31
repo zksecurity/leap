@@ -2,6 +2,7 @@
 //!
 //! - `proofs/NNNN.vlean`: what finished runs proved. Each file goes on from the one before it, and the first from the
 //!   library, so that all of them are needed. The last one is the proof of everything.
+//! - `proofs/hidden`: there once a zero-knowledge claim was made from them.
 //! - `runs/NNNN.json`: what each run proved, from which sources and claims, without absolute paths.
 //! - `unfinished/HEAD-EXPORT`: the work of a run that did not finish, which goes on when the same is proved again on top of
 //!   the same proofs. Once there is a later proof, nobody can use it.
@@ -138,12 +139,13 @@ impl Claim {
     }
 
     /// The claim `text`, once leap's own verifier has checked that it proves the theorems `names` with the hashes
-    /// `addresses`, in this order, from Lean's standard axioms.
-    fn verified(text: String, names: &[String], addresses: &[String]) -> Result<Claim, Refusal> {
+    /// `addresses`, in this order, from Lean's standard axioms, and that it is a zero-knowledge claim if `is_sealed` and no other one.
+    fn verified(text: String, names: &[String], addresses: &[String], is_sealed: bool) -> Result<Claim, Refusal> {
         use crate::claims::verifier::{Answer, check};
         let wrong = |why: String| Refusal { code: "prover", message: format!("vlean wrote a claim that leap does not accept: {why}"), names: Vec::new() };
         if text.len() as u64 > crate::claims::verifier::LONGEST { return refuse("prover", "the claim would be larger than leap reads. Select fewer theorems for one claim."); }
         let mut claim = Claim::parse(text).map_err(wrong)?;
+        if claim.cited.is_some() != is_sealed { return Err(wrong(format!("it is {} zero-knowledge claim", if is_sealed { "no" } else { "a" }))); }
         let answer = check(claim.text.as_bytes(), &|| false).map_err(|e| wrong(format!("{e:?}")))?;
         let Answer::Openings(checked) = &*answer else { return Err(wrong(format!("{answer:?}"))) };
         if claim.openings.len() != names.len() || checked.len() != names.len() { return Err(wrong("it proves something else".into())); }
@@ -154,6 +156,8 @@ impl Claim {
             if let Some(other) = checked.axioms.iter().find(|a| !crate::claims::STANDARD_AXIOMS.contains(&a.as_str())) { return Err(wrong(format!("{} uses the axiom {other}", names[k]))); }
             // In the order of a certificate.
             opening.axioms = crate::claims::STANDARD_AXIOMS.iter().filter(|a| checked.axioms.iter().any(|c| c == *a)).map(|a| (*a).to_owned()).collect();
+            // Fewer would tell something about the proof.
+            if is_sealed && opening.axioms.len() != crate::claims::STANDARD_AXIOMS.len() { return Err(wrong(format!("it does not permit all standard axioms for {}", names[k]))); }
         }
         Ok(claim)
     }
@@ -174,12 +178,7 @@ struct Leaf { label: String, address: String, is_theorem: bool }
 
 /// A theorem that a run proved.
 #[derive(Clone)]
-pub(super) struct Proved {
-    pub name: FullName,
-    pub address: String,
-    /// Whether the run was for a zero-knowledge claim.
-    pub is_sealed: bool,
-}
+pub(super) struct Proved { pub name: FullName, pub address: String }
 
 impl Proved {
     /// Its name as vlean writes it.
@@ -277,6 +276,29 @@ impl State {
         Ok(leaves)
     }
 
+    /// Whether a zero-knowledge claim was made from the finished proofs. An ordinary claim has a hash of all of them, and would show
+    /// something of what that one hides.
+    pub fn is_hidden(&self) -> Result<bool, Refusal> {
+        let path = self.dir.join("proofs").join(HIDDEN);
+        match path.symlink_metadata() {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(at(&path)(e)),
+        }
+    }
+
+    /// From now on, make no ordinary claim from the finished proofs, nor from any that go on from them. This is on the disk before
+    /// anything that relies on it.
+    pub fn hide(&self) -> Result<(), Refusal> {
+        let folder = self.dir.join("proofs");
+        let path = folder.join(HIDDEN);
+        let file = std::fs::File::options().append(true).create(true).open(&path);
+        file.and_then(|f| f.sync_all()).and_then(|()| std::fs::File::open(&folder)?.sync_all()).map_err(at(&path))
+    }
+
+    /// Whether there are finished proofs.
+    pub fn has_proofs(&self) -> bool { !self.layers.borrow().is_empty() }
+
     /// The records of the runs, from the last.
     fn records(&self) -> Result<Vec<Record>, Refusal> {
         let folder = self.dir.join("runs");
@@ -295,7 +317,7 @@ impl State {
     pub fn proved(&self, tools: &Tools, wanted: &FullName) -> Result<Vec<(Proved, usize)>, Refusal> {
         let mut all: Vec<Proved> = Vec::new();
         for record in self.records()? {
-            for t in record.theorems { all.push(Proved { name: full_name(&t.name)?, address: t.statement, is_sealed: record.is_sealed }); }
+            for t in record.theorems { all.push(Proved { name: full_name(&t.name)?, address: t.statement }); }
         }
         // A theorem that was proved with hypotheses goes by the name of the one that it is for.
         let given = FullName([&*wanted.0, &[Component::Str(super::implication::GIVEN.into())]].concat());
@@ -309,7 +331,7 @@ impl State {
             if let Some(head) = self.head().filter(|_| !candidates.is_empty()) {
                 for o in Claim::parse(self.raw_claim(tools, &head, &[], &candidates, None)?).unwrap_or(Claim { text: String::new(), openings: Vec::new(), cited: None }).openings {
                     let name = full_name(&o.name)?;
-                    if is_wanted(&name) { all.push(Proved { name, address: o.address, is_sealed: false }); }
+                    if is_wanted(&name) { all.push(Proved { name, address: o.address }); }
                 }
             }
         }
@@ -366,7 +388,7 @@ impl State {
     /// `is_sealed`, it is a zero-knowledge claim.
     pub fn open(&self, tools: &Tools, names: &[String], addresses: &[String], is_sealed: bool) -> Result<Claim, Refusal> {
         let Some(head) = self.head() else { return refuse("state", format!("the project's proofs are gone.{AWAY}")) };
-        Claim::verified(self.raw_claim(tools, &head, &[], addresses, is_sealed.then_some(&[]))?, names, addresses)
+        Claim::verified(self.raw_claim(tools, &head, &[], addresses, is_sealed.then_some(&[]))?, names, addresses, is_sealed)
     }
 
     /// The work of proving what `export` leaves to prove, whose theorems without proofs `claims` prove.
@@ -381,14 +403,14 @@ impl State {
     }
 
     /// Record a run, whose proofs are finished.
-    pub fn record(&self, publication: &Path, selection: &Selection, picked: &[(usize, usize)], found: &Found, addresses: &[String], is_sealed: bool) -> Result<(), Refusal> {
+    pub fn record(&self, publication: &Path, selection: &Selection, picked: &[(usize, usize)], found: &Found, addresses: &[String]) -> Result<(), Refusal> {
         let theorems = picked.iter().zip(&found.names).zip(addresses).map(|((&(file, _), name), address)| {
             let file = &selection.files[file];
             Selected { name: name.clone(), statement: address.clone(), module: file.module.clone(), source_sha256: file.sha256.clone() }
         }).collect();
         let claims = found.claims.iter().map(|(_, text)| blake3::hash(text.as_bytes()).to_hex().to_string()).collect();
         let proof = publication.strip_prefix(&self.dir).ok().map(|p| p.display().to_string());
-        let record = Record { version: RECORD_VERSION, lean: lean_rt::patches::active().version.into(), proof, is_sealed, theorems, claims_blake3: claims };
+        let record = Record { version: RECORD_VERSION, lean: lean_rt::patches::active().version.into(), proof, theorems, claims_blake3: claims };
         let last = self.dir.join("runs");
         let number = std::fs::read_dir(&last).into_iter().flatten().flatten().filter_map(|e| e.path().file_stem()?.to_str()?.parse::<u64>().ok()).max().unwrap_or(0) + 1;
         let path = last.join(format!("{number:04}.json"));
@@ -427,8 +449,11 @@ fn key(files: &[&Path]) -> Result<String, Refusal> {
 const EXPORT: &str = "export.ndjson";
 const OPEN: &str = "open";
 
+/// The empty file among the finished proofs that says that they are hidden ([`State::is_hidden`]). It goes where they go.
+const HIDDEN: &str = "hidden";
+
 /// Of the records of runs.
-const RECORD_VERSION: u32 = 2;
+const RECORD_VERSION: u32 = 1;
 
 /// What a run proved, from which sources and claims.
 #[derive(serde::Serialize, Deserialize)]
@@ -438,8 +463,6 @@ struct Record {
     lean: String,
     /// The proof of its theorems, in `.lake/succinct`. None when the library has them all.
     proof: Option<String>,
-    /// Whether it was for a zero-knowledge claim.
-    is_sealed: bool,
     theorems: Vec<Selected>,
     claims_blake3: Vec<String>,
 }
@@ -550,7 +573,14 @@ impl Job<'_> {
             let crate::claims::verifier::Answer::Openings(checked) = &*checked else { return Err(wrong(format!("{checked:?}"))) };
             if checked.len() != claim.openings.len() { return Err(wrong("leap reads it otherwise than its verifier".into())); }
             is_sealed.push(claim.cited.is_some());
-            for (place, (o, checked)) in claim.openings.iter().zip(checked).enumerate().filter(|(_, (o, _))| names.contains(&&o.name) && !known.contains(&o.address)) {
+            // A claim can prove several statements under one name. The export has one of them.
+            let mut stated: std::collections::HashMap<&str, String> = Default::default();
+            for &name in &names {
+                if claim.openings.iter().filter(|o| o.name == *name).count() < 2 { continue; }
+                stated.insert(name, self.addresses(std::slice::from_ref(name))?.swap_remove(0));
+            }
+            let is_meant = |o: &Opening| names.contains(&&o.name) && stated.get(&*o.name).is_none_or(|address| *address == o.address);
+            for (place, (o, checked)) in claim.openings.iter().zip(checked).enumerate().filter(|(_, (o, _))| is_meant(o) && !known.contains(&o.address)) {
                 let rank = (claim.cited.is_some(), checked.axioms.len());
                 if best.get(&o.address).is_none_or(|b| rank < b.0) { best.insert(o.address.clone(), (rank, k, place)); }
             }
@@ -570,19 +600,13 @@ impl Job<'_> {
     /// Find out what is new, and refuse what vlean cannot prove. Theorems that claims prove are put next to the finished
     /// proofs first.
     /// `needing` tells which of the selected theorems need some declarations, by what vlean shows for their names.
-    pub fn plan(&self, shown: &[&str], is_sealed: bool, needing: &dyn Fn(&std::collections::HashSet<&str>) -> Result<Vec<usize>, Refusal>) -> Result<Plan, Refusal> {
+    pub fn plan(&self, shown: &[&str], needing: &dyn Fn(&std::collections::HashSet<&str>) -> Result<Vec<usize>, Refusal>) -> Result<Plan, Refusal> {
         // vlean's steps run in systemd scopes of their own, which this process's limits do not hold.
         let available = leap_sys::memory::machine_available_memory();
         if available < MEMORY {
             return refuse("memory", format!("vlean needs {} of available memory, also to plan, and this machine has {}.", super::format_bytes(MEMORY), super::format_bytes(available)));
         }
         let claims = self.new_claims()?;
-        if !is_sealed && let Some(claim) = claims.iter().find(|c| c.is_sealed) {
-            let names = Claim::parse(std::fs::read_to_string(&claim.file).map_err(at(&claim.file))?).ok().map(|c| c.openings).unwrap_or_default();
-            let names: Vec<String> = claim.places.iter().filter_map(|&k| Some(names.get(k)?.name.clone())).collect();
-            return Err(Refusal { code: "sealed", message: format!("these theorems are proved by zero-knowledge claims, on which only another one can build: {}. \
-                Add `--zk`, or take them for hypotheses by `--assume`.", names.join(", ")), names });
-        }
         let mut from = self.state.head().unwrap_or_else(|| self.tools.library.clone());
         let attached = self.dir.join("attached.vlean");
         if !claims.is_empty() {
@@ -673,14 +697,15 @@ impl Job<'_> {
     /// and kernel have checked it. With `is_sealed`, it is a zero-knowledge claim.
     pub fn claim(&self, ws: &Workspace, modules: &[String], plan: &Plan, proof: &Proof, found: &Found, addresses: &[String], is_sealed: bool) -> Result<Claim, Refusal> {
         let text = self.state.raw_claim(self.tools, &proof.publication, &proof.new, addresses, is_sealed.then_some(&*plan.taken));
-        let checked = text.and_then(|text| Claim::verified(text, &found.names, addresses)).and_then(|claim| self.check(ws, modules, &claim, &found.hypotheses).map(|()| claim));
+        let checked = text.and_then(|text| Claim::verified(text, &found.names, addresses, is_sealed)).and_then(|claim| self.check(ws, modules, &claim, &found.hypotheses).map(|()| claim));
         checked.map_err(|e| proof.advise(e))
     }
 
     /// Put `proof` among the finished ones, once its claim is checked: later runs go on from it. Where it is now. None when it stays
-    /// where it is, because it assumes something.
-    pub fn keep(&self, proof: Proof) -> Result<Option<PathBuf>, Refusal> {
+    /// where it is, because it assumes something. With `is_sealed`, they are hidden from then on.
+    pub fn keep(&self, proof: Proof, is_sealed: bool) -> Result<Option<PathBuf>, Refusal> {
         if proof.is_conditional { return Ok(None); }
+        if is_sealed { self.state.hide()?; }
         let mut last = proof.publication;
         for file in &proof.new { last = self.state.add(file)?; }
         Ok(Some(last))
