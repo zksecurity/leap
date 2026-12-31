@@ -50,7 +50,7 @@ recipe = dict(x.split('=', 1) for x in recipe.split())
 RECORD
 }
 # Whether the profile $1 is of the crates in the binary $2. LLVM looks its counts up by symbol, and says nothing when it finds none. Every
-# symbol has its crate's identity, which another dependency or compiler changes: `Cs…_9leap_elab`, the crate's own where it is most often.
+# symbol has its crate's identity, which another compiler changes (and another dependency, without pgo/rustc): `Cs…_9leap_elab`, the crate's own where it is most often.
 fits() {
   local bin crate identity
   bin=$(rustc --print sysroot)/lib/rustlib/$(pgo_host)/bin || return 1

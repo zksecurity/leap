@@ -1,6 +1,10 @@
+# Sourced in leap/ by every build that makes the PGO profile or uses it: they give leap's crates the same identities.
+export RUSTC_WRAPPER=$PWD/pgo/rustc
+
 # Run in leap/. Cargo includes the absolute path of an out-of-tree dependency in
-# crate identities. Keep the kernel's path relative so LLVM recognises the same
-# Rust symbols in the training checkout and in a release checkout.
+# its crate identities, of which release/build.sh requires that they are the
+# training's (training.txt). Keep the kernel's path relative so that they are the
+# same in the training checkout and in a release checkout.
 pgo_kernel() {
   mkdir -p target
   [[ ! -e target/kernel || -L target/kernel ]] || { echo "unexpected kernel source at target/kernel" >&2; return 1; }

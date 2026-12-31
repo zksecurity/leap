@@ -173,6 +173,11 @@ fn toolchain(hash: &mut blake3::Hasher) {
                 format!("-Cprofile-use={digest:x}")
             }).collect::<Vec<_>>().join(sep);
         }
+        // A wrapper of the checkout's own (pgo/rustc) is the same one at every path.
+        if matches!(name, "RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER") && Path::new(&value).is_file() {
+            println!("cargo:rerun-if-changed={value}");
+            value = format!("{:x}", Sha256::digest(fs::read(&value).expect("the compiler's wrapper")));
+        }
         bytes(hash, value.as_bytes());
     }
     let mut config: Vec<_> = std::env::vars().filter(|(key, _)| key.starts_with("CARGO_CFG_")
