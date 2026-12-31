@@ -349,6 +349,24 @@ struct ScopedAliases {
 }
 
 impl Handles {
+    /// Whether no handles or conversion caches have been populated (checked before saving a kept-init image).
+    pub(super) fn is_clean_for_kept(&self) -> bool {
+        self.slots.is_empty()
+            && self.entries.is_empty()
+            && self.lasting.is_empty()
+            && self.local.is_empty()
+            && self.lasting_lv.is_empty()
+            && self.local_lv.is_empty()
+            && self.applications.is_empty()
+            && self.equal_apps.is_none()
+            && self.retained_lmvars.is_empty()
+            && self.local_durable.is_empty()
+            && self.conv.is_empty()
+            && self.alpha_shared.is_empty()
+            && self.lists.is_empty()
+            && self.lits.is_empty()
+    }
+
     pub(super) fn register_export(&mut self, region: lean_rt::region::Region) {
         self.images.insert_export(region.begin, region.size);
     }

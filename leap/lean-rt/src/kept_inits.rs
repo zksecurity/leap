@@ -343,36 +343,78 @@ impl<H: Host> Rt<H> {
         cells
     }
 
-    /// Check whether `obj` directly or transitively contains an uncompactable object (`External`, `Task`,
-    /// `Promise`, or unforced `Thunk`) or a closure outside `0..imported`.
-    fn value_has_uncompactable(obj: &Obj, imported: usize) -> bool {
-        let mut seen = FxHashSet::default();
-        let mut todo = vec![obj.clone()];
-        while let Some(cur) = todo.pop() {
-            let r = cur.borrow();
-            if r.is_scalar() || !seen.insert(r.addr()) {
-                continue;
-            }
-            match r.object_kind() {
-                ObjKind::External | ObjKind::Task | ObjKind::Promise => return true,
-                ObjKind::Thunk => {
-                    let Some(v) = r.thunk_value_owned() else { return true };
-                    todo.push(v);
-                }
-                ObjKind::Ref => {
-                    todo.push(r.read_ref_cell(false));
-                }
-                ObjKind::Closure => {
-                    let Some((f, _, _)) = r.closure_info() else { return true };
-                    if (f as usize) >= imported {
-                        return true;
+    /// Returns `true` if `obj` reaches any value that [`crate::region::compact_kept`] would refuse
+    /// (`External`, `Promise`, incomplete `Task`, unforced `Thunk`, or closure targeting a non-imported function).
+    ///
+    /// Pure immutable subgraphs (reaching no `Ref`/`Thunk`/`Task`) that pass are recorded in `clean_immutable`
+    /// so shared persistent DAGs across thousands of startup initializers are walked at most once.
+    fn value_has_uncompactable(obj: &Obj, imported: usize, clean_immutable: &mut FxHashSet<usize>) -> bool {
+        enum Step {
+            Visit(Obj),
+            Finish { addr: usize, mut_before: usize },
+        }
+        let mut seen: FxHashSet<usize> = FxHashSet::default();
+        let mut stack: Vec<Step> = vec![Step::Visit(obj.clone())];
+        let mut mut_count: usize = 0;
+        while let Some(step) = stack.pop() {
+            match step {
+                Step::Finish { addr, mut_before } => {
+                    if mut_count == mut_before {
+                        clean_immutable.insert(addr);
                     }
-                    todo.extend(r.children().map(Ref::to_owned));
                 }
-                ObjKind::Ctor(_) | ObjKind::Array => {
-                    todo.extend(r.children().map(Ref::to_owned));
+                Step::Visit(cur) => {
+                    let r = cur.borrow();
+                    if r.is_scalar() {
+                        continue;
+                    }
+                    let addr = r.addr();
+                    if clean_immutable.contains(&addr) || !seen.insert(addr) {
+                        continue;
+                    }
+                    match r.object_kind() {
+                        ObjKind::External | ObjKind::Promise => return true,
+                        ObjKind::Thunk => {
+                            mut_count += 1;
+                            let Some(v) = r.thunk_value_owned() else { return true };
+                            stack.push(Step::Visit(v));
+                        }
+                        ObjKind::Task => {
+                            mut_count += 1;
+                            let Some(v) = r.task_result() else { return true };
+                            stack.push(Step::Visit(v.to_owned()));
+                        }
+                        ObjKind::Ref => {
+                            mut_count += 1;
+                            stack.push(Step::Visit(r.read_ref_cell(false)));
+                        }
+                        ObjKind::Closure => {
+                            let Some((f, _, _)) = r.closure_info() else { return true };
+                            if (f as usize) >= imported {
+                                return true;
+                            }
+                            let mut_before = mut_count;
+                            stack.push(Step::Finish { addr, mut_before });
+                            for child in r.children() {
+                                if !child.is_scalar() && !clean_immutable.contains(&child.addr()) {
+                                    stack.push(Step::Visit(child.to_owned()));
+                                }
+                            }
+                        }
+                        ObjKind::Ctor(_) | ObjKind::Array => {
+                            let mut_before = mut_count;
+                            stack.push(Step::Finish { addr, mut_before });
+                            for child in r.children() {
+                                if !child.is_scalar() && !clean_immutable.contains(&child.addr()) {
+                                    stack.push(Step::Visit(child.to_owned()));
+                                }
+                            }
+                        }
+                        _ => {
+                            clean_immutable.insert(addr);
+                        }
+                    }
                 }
-                _ => {}
             }
         }
         false
@@ -409,7 +451,7 @@ impl<H: Host> Rt<H> {
             uninitialized,
             stack: _,
             entry: _,
-            host: _,
+            host,
             externs_reached: _,
             trace,
             check_ownership: _,
@@ -475,6 +517,7 @@ impl<H: Host> Rt<H> {
             && !*file_name_observed
             && shared_refs.is_none()
             && kept_region.is_none()
+            && host.is_clean_for_kept()
     }
 
     /// Run startup initializers once in source order while recording a two-segment kept image at `base`.
@@ -509,6 +552,7 @@ impl<H: Host> Rt<H> {
         }));
 
         let mut failed = Vec::new();
+        let mut clean_immutable: FxHashSet<usize> = FxHashSet::default();
         let mut idx = 0usize;
         while idx < order.len() {
             let f = order[idx];
@@ -551,7 +595,7 @@ impl<H: Host> Rt<H> {
                 let ent = self.entry.get_copy(f as usize);
                 self.initialized_value(f as usize, ent)
                     .and_then(|(_, root)| root)
-                    .is_some_and(|obj| Self::value_has_uncompactable(&obj, imported))
+                    .is_some_and(|obj| Self::value_has_uncompactable(&obj, imported, &mut clean_immutable))
             } else {
                 false
             };
@@ -606,6 +650,7 @@ impl<H: Host> Rt<H> {
                 for id in taint_ids {
                     let prev = std::mem::replace(&mut self.entry[id as usize], Entry::Slow);
                     if matches!(prev, Entry::Const(_) | Entry::ConstShared(_)) {
+                        self.relink_native_for(id);
                         moved.push((id, prev));
                     }
                 }
@@ -621,6 +666,7 @@ impl<H: Host> Rt<H> {
                     self.restore_init_watch(rec.watched);
                     for (id, ent) in rec.tainted_consts {
                         self.entry[id as usize] = ent;
+                        self.relink_native_for(id);
                     }
                     rec.abort_reason
                 } else {
@@ -667,6 +713,7 @@ impl<H: Host> Rt<H> {
         // Always restore tainted constants into `self.entry` so this cold process matches normal `run_inits`.
         for (id, ent) in rec.tainted_consts {
             self.entry[id as usize] = ent;
+            self.relink_native_for(id);
         }
         KeptInitResult { failed, image, abort_reason }
     }
@@ -742,7 +789,7 @@ impl<H: Host> Rt<H> {
     /// warm-start watch. Consumes `self.init_order` on success.
     ///
     /// On [`KeptInstallError::WarmFallback`], the watch trapped *before* executing the offending operation;
-    /// the caller should discard this runtime (or re-exec with `LEAP_NO_KEPT_INITS=1`) and run cold.
+    /// the caller should discard this runtime (which drops and unmaps its `KeptRegion`) and rebuild cold.
     pub fn install_kept_initialized(&mut self, region: KeptRegion) -> Result<usize, KeptInstallError> {
         self.initialize_shared(|rt| rt.install_kept_initialized_inner(region))
     }
@@ -883,11 +930,12 @@ impl<H: Host> Rt<H> {
 
     /// Deep structural parity check between two runtimes initialized over the same imports (e.g. a warm
     /// kept-initializer runtime vs. a cold `LEAP_NO_KEPT_INITS=1` reference). Verifies every initialized
-    /// `Entry::Const`, every reachable `IO.Ref` cell, and the tracked `Rt` tables (`fns`, `by_name`,
-    /// `uninit`, `init_order`, `externs_reached`, `io`, `tasks`). Constants named in
+    /// `Entry::Const`, every reachable `IO.Ref` cell, the host's clean state, and the tracked `Rt` tables
+    /// (`fns`, `by_name`, `uninit`, `init_order`, `externs_reached`, `io`, `tasks`). Constants named in
     /// `non_deterministic_scalars` (e.g. `IO.stdGenRef`, which draws fresh random bytes on every start)
     /// are verified to have identical object/Ref shape without requiring equal scalar payloads.
     /// Returns `(checked_consts, checked_refs)`.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn structural_parity_against(
         &self,
         other: &Self,
@@ -922,6 +970,9 @@ impl<H: Host> Rt<H> {
         }
         if !self.io.is_clean_for_kept() || !other.io.is_clean_for_kept() {
             return Err("io state not clean after startup".into());
+        }
+        if !self.host.is_clean_for_kept() || !other.host.is_clean_for_kept() {
+            return Err("host state not clean after startup".into());
         }
         if self.tasks.has_pending() || other.tasks.has_pending() {
             return Err("tasks pending after startup".into());
@@ -965,6 +1016,7 @@ impl<H: Host> Rt<H> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn compare_graph(
     a: Ref<'_>,
     b: Ref<'_>,
@@ -1090,6 +1142,7 @@ mod tests {
     }
     impl Host for TestHost {
         fn can_hold_local_handles(&self) -> bool { false }
+        fn is_clean_for_kept(&self) -> bool { true }
         fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
         fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
         fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
@@ -1283,9 +1336,6 @@ mod tests {
         assert_eq!(cell_obj.borrow().read_ref_cell(false).borrow().str(), "updated-warm");
         drop(cell_obj.borrow().swap_shared_ref(Obj::scalar(0)));
         drop((old, cell_obj));
-        if let Some(r) = warm.kept_region.take() {
-            r.unmap_for_test();
-        }
     }
 
     #[test]
@@ -1423,13 +1473,13 @@ mod tests {
         let cell_val = warm1.call_objs(cell1, vec![]).unwrap().borrow().read_ref_cell(false);
         assert_eq!(cell_val.borrow().unbox(), 7, "older cell must NOT be mutated before WarmFallback");
         drop(cell_val);
-        if let Some(r) = warm1.kept_region.take() { r.unmap_for_test(); }
+        drop(warm1);
 
         // Warm mode 2: tries to call Act prim -> WarmFallback BEFORE execution!
         let (mut warm2, _) = make_rt(2);
         let err2 = warm2.install_kept_initialized(map_bytes(&img.bytes)).unwrap_err();
         assert!(matches!(err2, KeptInstallError::WarmFallback(_)), "expected WarmFallback, got {err2:?}");
         assert_eq!(warm2.host.act_calls, 0, "Act primitive must NOT execute on WarmFallback");
-        if let Some(r) = warm2.kept_region.take() { r.unmap_for_test(); }
+        drop(warm2);
     }
 }

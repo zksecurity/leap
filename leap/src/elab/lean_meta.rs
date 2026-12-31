@@ -773,6 +773,268 @@ impl<C: Core> Host for MetaHost<C> {
         proof_worker::Owners::resume(rt)
     }
     fn can_hold_local_handles(&self) -> bool { self.has_elab() }
+    fn is_clean_for_kept(&self) -> bool {
+        // Destructure every field of `MetaHost` so any new mutable host state forces an explicit decision here.
+        let Self {
+            elab: _,
+            console_to_process: _,
+            names,
+            native_names,
+            persistent_name_memo: _,
+            name_memo: _,
+            ident_raws: _,
+            source: _,
+            source_text,
+            file_name_obj,
+            dynamic_imports,
+            waiting_root,
+            proofs: _,
+            diagnostic_file,
+            term_fns: _,
+            info_epoch,
+            info_empty_mctx,
+            info_body_name,
+            info_elab_ext_indices,
+            info_elaborators_key,
+            info_elaborators,
+            boxed_fn_cache,
+            info_conv,
+            can_unfold_elabs: _,
+            frozen_mctxs: _,
+            live_inst_cache,
+            direct_inst_cache: _,
+            find_neg_cache,
+            info_projection,
+            info_history: _,
+            completion: _,
+            deprecated_args,
+            linter_instructions: _,
+            linter_time: _,
+            macros: _,
+            macro_extension,
+            macro_state,
+            tactic_extension,
+            tactic_state,
+            term_extension,
+            term_entries,
+            lacks_term_state,
+            term_mark,
+            handler_state_version,
+            do_builtins,
+            core_macro_kinds,
+            core_tactic_kinds,
+            tactics: _,
+            commands: _,
+            terms: _,
+            keyed_attrs,
+            core_tactics,
+            core_depth,
+            core_modules: _,
+            hs,
+            sync: _,
+            fns: _,
+            exts: _,
+            reducibility: _,
+            reducible_target_cache,
+            unfold_reducible_caches,
+            ematch_unassigned,
+            alpha_share_dummy,
+            alpha_share_scratch,
+            smart_unfolding_cache,
+            option_diff_cache,
+            simp_reducible_cfg_cache,
+            simp_method_const_cache,
+            simp_bases_cache,
+            simp_closest_cache,
+            simproc_bases_cache,
+            runs,
+            diagnostic_runs,
+            in_diagnostic_run,
+            realize_scope,
+            realize_overflow_runs,
+            proof_run_epoch,
+            proof_run_counts,
+            proof_overflow_runs,
+            run_lmvar_counts,
+            diagnostic_run_lmvar_counts,
+            proof_run_lmvar_counts,
+            im: _,
+            simp_counts: _,
+            simp_runs,
+            simprocs_cache,
+            builtin_grind_simprocs,
+            simp_congr_cache,
+            simp_state_caches,
+            grind_simprocs: _,
+            grind_symbol_prios,
+            grind_attr_simprocs,
+            grind_ext_names,
+            grind_parents,
+            sync_instr: _,
+            parsing: _,
+            lean_parsers,
+            core_state,
+            overlays: _,
+            realizing,
+            command,
+            lean_frames,
+            command_aux,
+            record_exts,
+            adds_native,
+            tasks,
+            eval_envs,
+            eval_envs_held,
+            macro_stacks: _,
+            term_states: _,
+            unfold_failure,
+            fresh_marks,
+            message_scope,
+            formatting_message,
+            format_names: _,
+            reserved_preds: _,
+            sync_kernel_refusals,
+            log_at_kernel_refusal,
+            has_tag_depth,
+            thrown_environment,
+            forward_depth,
+            suspended_calls: _,
+            applied_parser_effects,
+            lean_commands,
+            forwarding_parser_entries,
+            file_setup,
+            frontend_option_decls,
+            options_memo,
+            native_lib: _,
+            native_stale: _,
+            parser_collectors: _,
+            pending_inits: _,
+            builtin_inits: _,
+            program_inits: _,
+            initialized_images,
+            initializer_failures,
+            imported_regular_inits: _,
+            imported_regular_inits_ready: _,
+            imported_fns_len: _,
+            pending_at_start: _,
+            active_image_scope: _,
+            frame_options,
+            keyed_configs,
+            empty_lctx,
+            section_vars,
+            open_decls_cache,
+            outer_scopes,
+            opened: _,
+            last_cmd_stx,
+            scope_frame,
+            macro_methods: _,
+            expanded_macro_decls,
+        } = self;
+        !self.has_elab()
+            && hs.is_clean_for_kept()
+            && names.len() == 0
+            && native_names.len() == 0
+            && source_text.is_none()
+            && file_name_obj.is_none()
+            && dynamic_imports.is_none()
+            && waiting_root.is_none()
+            && diagnostic_file.is_none()
+            && *info_epoch == 0
+            && info_empty_mctx.is_none()
+            && info_body_name.is_none()
+            && info_elab_ext_indices.is_none()
+            && info_elaborators_key.is_none()
+            && info_elaborators.is_empty()
+            && boxed_fn_cache.is_empty()
+            && info_conv.is_none()
+            && live_inst_cache.is_none()
+            && find_neg_cache.is_empty()
+            && info_projection.is_none()
+            && deprecated_args.is_empty()
+            && macro_extension.is_none()
+            && macro_state.is_none()
+            && tactic_extension.is_none()
+            && tactic_state.is_none()
+            && term_extension.is_none()
+            && term_entries.is_none()
+            && *lacks_term_state
+            && term_mark.is_none()
+            && *handler_state_version == 1
+            && do_builtins.is_none()
+            && core_macro_kinds.is_empty()
+            && core_tactic_kinds.is_empty()
+            && keyed_attrs.iter().all(Option::is_none)
+            && core_tactics.is_empty()
+            && *core_depth == 0
+            && reducible_target_cache.is_none()
+            && unfold_reducible_caches.is_empty()
+            && ematch_unassigned.is_none()
+            && alpha_share_dummy.is_none()
+            && alpha_share_scratch.is_none()
+            && smart_unfolding_cache.is_none()
+            && option_diff_cache.is_none()
+            && simp_reducible_cfg_cache.is_none()
+            && simp_method_const_cache.is_empty()
+            && simp_bases_cache.is_none()
+            && simp_closest_cache.is_empty()
+            && simproc_bases_cache.is_none()
+            && *runs == 0
+            && *diagnostic_runs == 0
+            && *in_diagnostic_run == 0
+            && realize_scope.is_none()
+            && *realize_overflow_runs == 0
+            && proof_run_epoch.is_none()
+            && proof_run_counts.is_empty()
+            && *proof_overflow_runs == 0
+            && run_lmvar_counts.is_empty()
+            && diagnostic_run_lmvar_counts.is_empty()
+            && proof_run_lmvar_counts.is_empty()
+            && simp_runs.is_empty()
+            && simprocs_cache.is_empty()
+            && builtin_grind_simprocs.is_none()
+            && simp_congr_cache.is_none()
+            && simp_state_caches.is_none()
+            && grind_symbol_prios.is_none()
+            && grind_attr_simprocs.is_none()
+            && grind_ext_names.is_empty()
+            && grind_parents.is_empty()
+            && lean_parsers.is_empty()
+            && core_state.borrow().is_none()
+            && realizing.is_empty()
+            && !*command
+            && *lean_frames == 0
+            && *command_aux == 0
+            && record_exts.is_none()
+            && adds_native.is_none()
+            && tasks.is_empty()
+            && eval_envs.is_empty()
+            && eval_envs_held.is_empty()
+            && unfold_failure.is_none()
+            && fresh_marks.is_empty()
+            && message_scope.is_none()
+            && !*formatting_message
+            && sync_kernel_refusals.is_empty()
+            && log_at_kernel_refusal.is_none()
+            && *has_tag_depth == 0
+            && thrown_environment.is_none()
+            && *forward_depth == 0
+            && applied_parser_effects.is_empty()
+            && *lean_commands == 0
+            && !*forwarding_parser_entries
+            && file_setup.is_none()
+            && frontend_option_decls.is_none()
+            && options_memo.is_empty()
+            && initialized_images.is_empty()
+            && initializer_failures.is_empty()
+            && frame_options.is_empty()
+            && keyed_configs.is_empty()
+            && empty_lctx.is_none()
+            && section_vars.is_none()
+            && open_decls_cache.is_none()
+            && outer_scopes.is_empty()
+            && last_cmd_stx.is_none()
+            && scope_frame.is_none()
+            && expanded_macro_decls.is_empty()
+    }
     fn resolve_export_symbol(&self, sym: &str) -> Option<Option<usize>> { precompiled::resolve_export_symbol(self, sym) }
     #[inline(always)]
     fn bind_closure_target(rt: &mut Rt<Self>, g: u32) -> lean_rt::interp::R<u32> {
@@ -3316,15 +3578,15 @@ impl<C: Core> Meta<C> {
     }
 
     fn from_images_with_names(path: &str, images: Images, mod_names: Vec<String>) -> Box<Self> {
-        Self::from_images_with_initialization(path, images, Some(mod_names), RuntimeInitialization::Run)
+        Self::from_images_with_initialization(path, images, Some(mod_names), RuntimeInitialization::Run, true)
     }
 
     fn from_replayed_images(path: &str, images: Images, shared: lean_rt::interp::SharedImports<MetaHost<C>>,
         initialized: ReplayImports, active_image_scope: Option<std::sync::Arc<[bool]>>) -> Box<Self> {
-        Self::from_images_with_initialization(path, images, None, RuntimeInitialization::Replay(shared, initialized, active_image_scope))
+        Self::from_images_with_initialization(path, images, None, RuntimeInitialization::Replay(shared, initialized, active_image_scope), true)
     }
 
-    fn from_images_with_initialization(path: &str, images: Images, mod_names: Option<Vec<String>>, initialization: RuntimeInitialization<C>) -> Box<Self> {
+    fn from_images_with_initialization(path: &str, images: Images, mod_names: Option<Vec<String>>, initialization: RuntimeInitialization<C>, allow_kept: bool) -> Box<Self> {
         let log_startup = std::env::var_os("LEAP_LOG_STARTUP").is_some();
         let mut t_phase = std::time::Instant::now();
         let mut log_meta = |label: &str| {
@@ -3642,17 +3904,21 @@ impl<C: Core> Meta<C> {
             }
             let t = std::time::Instant::now();
             let n = rt.init_order.len();
-            let kept = if fresh && program_order.is_none() && active_scope.is_none() {
+            let kept = if allow_kept && fresh && program_order.is_none() && active_scope.is_none() {
                 kept_initialized::Kept::of(&rt, &runs, has_precompiled_in_runs)
             } else {
                 None
             };
             rt.host.parser_collectors = parser_ext::Collectors::lookup(&rt);
             let failed = if let Some(kept) = kept {
-                if kept.try_install(&mut rt).is_some() {
-                    Vec::new()
-                } else {
-                    kept.run_and_save(&mut rt)
+                match kept.try_install(&mut rt) {
+                    kept_initialized::TryInstall::Hit(_) => Vec::new(),
+                    kept_initialized::TryInstall::Miss => kept.run_and_save(&mut rt),
+                    kept_initialized::TryInstall::WarmFallback(_) => {
+                        let im = std::mem::replace(&mut rt.host.im, Images::new(Vec::new()));
+                        drop(rt);
+                        return Self::from_images_with_initialization(path, im, None, RuntimeInitialization::Run, false);
+                    }
                 }
             } else {
                 rt.run_inits()

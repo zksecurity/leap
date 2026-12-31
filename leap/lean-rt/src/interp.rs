@@ -1334,6 +1334,10 @@ pub trait Host: Sized {
     fn share_cell_value(_: &mut Rt<Self>, _: Ref<'_>) -> R<Obj> { trap("runtime-local initialized value") }
     /// Whether an already-persistent global constant is pure-immutable (no Promise, unstable Task, or host version handle).
     fn check_global_constant(_: &mut Rt<Self>, _value: Ref<'_>) -> bool { true }
+    /// Whether this host's mutable state is completely clean for persisting/restoring a kept-initializer image.
+    /// Defaults to `false` (fail closed) so hosts that participate in kept initializers must exhaustively verify
+    /// that no host handles, caches, or elaborator state were mutated during startup initialization.
+    fn is_clean_for_kept(&self) -> bool { false }
     fn ext_tag(rt: &mut Rt<Self>, o: Ref<'_>) -> R<usize>;
     /// Field `i` of an external object, as a value the object keeps alive.
     fn ext_proj<'a>(rt: &mut Rt<Self>, o: Ref<'a>, i: usize) -> R<Ref<'a>>;

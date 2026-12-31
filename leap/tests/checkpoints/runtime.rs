@@ -3462,10 +3462,10 @@ fn capi_dynlib_matches_stock_lean() {
 
 /// Kept startup initializers save a two-segment image on cold start, hit it on warm start while re-running
 /// deferred `Observe`-only initializers against the warm process's environment (`LEAN_MANUAL_ROOT`), match
-/// `LEAP_NO_KEPT_INITS=1` output byte-for-byte, and cleanly re-exec cold when a deferred initializer traps
-/// on warm fallback.
+/// `LEAP_NO_KEPT_INITS=1` output byte-for-byte, and recover cleanly in-process when a deferred initializer
+/// traps on warm fallback (removing the bad image so subsequent runs do not repeat the fallback).
 #[test]
-fn kept_inits_saves_reuses_recomputes_deferred_and_reexecs_on_warm_fallback() {
+fn kept_inits_saves_reuses_recomputes_deferred_and_recovers_on_warm_fallback() {
     use std::fs;
     let fixture = Project::temporary("kept-inits-e2e");
     let root = &fixture.0;
@@ -3474,11 +3474,32 @@ fn kept_inits_saves_reuses_recomputes_deferred_and_reexecs_on_warm_fallback() {
     fs::write(root.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
     fs::write(
         root.join("lakefile.toml"),
-        "name = \"kept_inits_e2e\"\ndefaultTargets = [\"Test\"]\n\n[[lean_lib]]\nname = \"Test\"\n",
+        "name = \"kept_inits_e2e\"\ndefaultTargets = [\"Test\"]\n\n[[lean_lib]]\nname = \"InitMod\"\n\n[[lean_lib]]\nname = \"Test\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("InitMod.lean"),
+        r#"import Lean
+open Lean
+
+initialize projRef : IO.Ref Nat ← IO.mkRef 41
+initialize projRef.modify (· + 1)
+initialize projExt : SimplePersistentEnvExtension Name (Array Name) ←
+  registerSimplePersistentEnvExtension {
+    addImportedFn := fun as => as.foldl (· ++ ·) #[]
+    addEntryFn := fun s n => s.push n
+  }
+"#,
     )
     .unwrap();
     let base_src = r#"import Lean
+import InitMod
 #eval Lean.manualRoot
+#eval projRef.get
+open Lean Elab Command in
+run_cmd do
+  modifyEnv fun env => projExt.addEntry env `fromTest
+  logInfo m!"ext={projExt.getState (← getEnv)}"
 theorem ok : 1 + 1 = 2 := rfl
 "#;
 
@@ -3545,6 +3566,7 @@ theorem ok : 1 + 1 = 2 := rfl
     let cold_stderr = String::from_utf8_lossy(&cold.stderr);
     assert!(cold.status.success(), "cold run failed:\n{cold_stdout}\n{cold_stderr}");
     assert!(cold_stdout.contains("https://cold.example/"), "expected cold manualRoot:\n{cold_stdout}");
+    assert!(cold_stdout.contains("42") && cold_stdout.contains("ext=#[fromTest]"), "expected project initialize state:\n{cold_stdout}");
 
     let mut kept_files = Vec::new();
     let startup_dir = xdg_cache.join("leap/startup");
@@ -3570,6 +3592,7 @@ theorem ok : 1 + 1 = 2 := rfl
     let warm_logs = format!("{warm_stderr}\n{}", collect_logs(root));
     assert!(warm.status.success(), "warm run failed:\n{warm_stdout}\n{warm_logs}");
     assert!(warm_stdout.contains("https://warm.example/"), "expected warm manualRoot:\n{warm_stdout}");
+    assert!(warm_stdout.contains("42") && warm_stdout.contains("ext=#[fromTest]"), "expected warm project initialize state:\n{warm_stdout}");
     assert!(!warm_stdout.contains("https://cold.example/"), "stale cold manualRoot leaked:\n{warm_stdout}");
     assert!(warm_logs.contains("meta.kept_inits: warm hit"), "expected warm hit log:\n{warm_logs}");
 
@@ -3582,8 +3605,8 @@ theorem ok : 1 + 1 = 2 := rfl
     let ref_msgs = fs::read_to_string(root.join(".lake/leap/build/Test.messages")).unwrap_or_default();
     assert_eq!(warm_msgs, ref_msgs, "warm kept messages differed from cold reference");
 
-    // 4. Subprocess WarmFallback re-exec: patch the deferred list inside the kept image's meta ByteArray
-    //    so a deferred initializer writes an older IO.Ref, forcing `WarmFallback` -> `reexec_without_kept_inits`.
+    // 4. Subprocess WarmFallback recovery: patch the deferred list inside the kept image's meta ByteArray
+    //    so a deferred initializer writes an older IO.Ref, forcing `WarmFallback` -> in-process cold rebuild.
     let mut bytes = fs::read(kept_path).expect("read kept image");
     assert_eq!(&bytes[..8], b"LEAPKI01");
     let data_len = usize::from_le_bytes(bytes[16..24].try_into().unwrap());
@@ -3617,15 +3640,18 @@ theorem ok : 1 + 1 = 2 := rfl
     let order_len = rd_u32(&bytes, cur) as usize;
     assert!(order_len > 100, "expected full startup_order, got {order_len}");
     // Pick a Unit-returning `[builtin_init]` (not in kept_ids) from the end of `startup_order`:
-    // it registers into an older registry `IO.Ref`, triggering `WarmFallback` -> `reexec_without_kept_inits`.
+    // it registers into an older registry `IO.Ref`, triggering `WarmFallback` -> in-process cold rebuild.
     let writer_id = (0..order_len)
         .rev()
         .map(|i| rd_u32(&bytes, cur + 4 + i * 4))
         .find(|id| !kept_ids.contains(id))
         .expect("a Unit-returning startup initializer in startup_order");
     bytes[deferred_ids_off..deferred_ids_off + 4].copy_from_slice(&writer_id.to_le_bytes());
-    let payload_hash = *blake3::hash(&bytes[104..]).as_bytes();
-    bytes[48..80].copy_from_slice(&payload_hash);
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&bytes[..48]);
+    hasher.update(&bytes[80..]);
+    let image_hash = *hasher.finalize().as_bytes();
+    bytes[48..80].copy_from_slice(&image_hash);
     fs::write(kept_path, &bytes).expect("write patched kept image");
 
     clear_logs(root);
@@ -3633,10 +3659,21 @@ theorem ok : 1 + 1 = 2 := rfl
     let fb_stdout = String::from_utf8_lossy(&fallback.stdout);
     let fb_stderr = String::from_utf8_lossy(&fallback.stderr);
     let fb_logs = format!("{fb_stderr}\n{}", collect_logs(root));
-    assert!(fallback.status.success(), "warm-fallback re-exec failed:\n{fb_stdout}\n{fb_logs}");
-    assert!(fb_stdout.contains("https://fallback.example/"), "expected fallback manualRoot after re-exec:\n{fb_stdout}");
+    assert!(fallback.status.success(), "warm-fallback recovery failed:\n{fb_stdout}\n{fb_logs}");
+    assert!(fb_stdout.contains("https://fallback.example/"), "expected fallback manualRoot after recovery:\n{fb_stdout}");
     assert!(
-        fb_logs.contains("meta.kept_inits: warm fallback") && fb_logs.contains("re-execing cold"),
-        "expected warm-fallback re-exec log:\n{fb_logs}",
+        fb_logs.contains("meta.kept_inits: warm fallback") && fb_logs.contains("rebuilding cold"),
+        "expected warm-fallback in-process rebuild log:\n{fb_logs}",
     );
+    assert!(!kept_path.exists(), "bad kept image must be removed on WarmFallback so subsequent runs do not repeat fallback");
+
+    // 5. Next run records a fresh valid image without hitting warm fallback again.
+    clear_logs(root);
+    let after = run("after-fallback", "https://after.example", false);
+    let after_stdout = String::from_utf8_lossy(&after.stdout);
+    let after_stderr = String::from_utf8_lossy(&after.stderr);
+    let after_logs = format!("{after_stderr}\n{}", collect_logs(root));
+    assert!(after.status.success(), "post-fallback run failed:\n{after_stdout}\n{after_logs}");
+    assert!(after_stdout.contains("https://after.example/"), "expected fresh manualRoot:\n{after_stdout}");
+    assert!(!after_logs.contains("meta.kept_inits: warm fallback"), "post-fallback run must not repeat fallback:\n{after_logs}");
 }

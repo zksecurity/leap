@@ -858,7 +858,8 @@ const REF_PLACEHOLDER_BASE: usize = 0x7ffe_0000_0000;
 /// Two-segment kept-initializer mapping: immutable objects in `[data_begin, data_begin + data_len)`
 /// (`PROT_READ | MAP_PRIVATE`, registered in `IMMUTABLE_RANGES`) and mutable `IO.Ref` cells in
 /// `[cells_begin, cells_begin + cells_len)` (`PROT_READ | PROT_WRITE | MAP_PRIVATE`, not registered as immutable).
-#[derive(Clone, Copy, Debug)]
+/// Owns its mappings and unregisters/unmaps both segments on drop.
+#[derive(Debug)]
 pub struct KeptRegion {
     pub root: Region,
     pub data_len: usize,
@@ -866,9 +867,8 @@ pub struct KeptRegion {
     pub cells_len: usize,
 }
 
-impl KeptRegion {
-    #[cfg(test)]
-    pub(crate) fn unmap_for_test(self) {
+impl Drop for KeptRegion {
+    fn drop(&mut self) {
         crate::obj::unregister_immutable_range(self.root.begin, self.data_len);
         unmap_mapping(self.root.map_begin, self.data_len, None);
         if self.cells_len > 0 {
@@ -960,8 +960,11 @@ pub fn map_kept(file: &File) -> std::io::Result<Option<KeptRegion>> {
             return Ok(None);
         }
     }
-    // Verify integrity of the mapped payload before exposing pointers or registering the immutable range.
+    // Verify integrity of both the header (excluding the checksum slot `[48..80]`) and the mapped payload
+    // before exposing pointers or registering the immutable range.
     let mut hasher = blake3::Hasher::new();
+    hasher.update(&head[..48]);
+    hasher.update(&head[80..FIRST_OBJ]);
     let mut buf = vec![0u8; 64 << 10];
     let mut pos = FIRST_OBJ;
     while pos < file_len {
@@ -1275,7 +1278,7 @@ impl Compactor {
     pub fn compact(&mut self, root: crate::obj::Ref<'_>, external: &mut dyn FnMut(crate::obj::Ref<'_>) -> Result<crate::obj::Obj, String>,
                    closure_name: Option<&mut dyn FnMut(usize) -> O>) -> Result<Compacted, Error> {
         let mut never_reject = |_: usize| false;
-        let (mut out, _, root_ptr, has_closures, has_mutable_cells, start, part_base) =
+        let (mut out, _, root_ptr, _, has_closures, has_mutable_cells, start, part_base) =
             self.compact_inner(root, external, closure_name, &mut never_reject)?;
         let data_size = out.len() - DATA_OFFSET;
         out[..5].copy_from_slice(b"olean");
@@ -1303,7 +1306,7 @@ impl Compactor {
         reject_cell: &mut dyn FnMut(usize) -> bool,
         page: usize,
     ) -> Result<Vec<u8>, Error> {
-        let (mut out, mut refs_out, mut root_ptr, _, _, start, part_base) =
+        let (mut out, mut refs_out, mut root_ptr, root_is_ref, _, _, start, part_base) =
             self.compact_inner(root, external, Some(closure_id), reject_cell)?;
         let (ref_fixups_out, ref_fixups_refs) = self.kept_ref_fixups.take().unwrap_or_default();
         let data_len = out.len().next_multiple_of(page);
@@ -1321,24 +1324,26 @@ impl Compactor {
         for pos in ref_fixups_refs {
             patch_word(&mut refs_out, pos);
         }
-        if (root_ptr as usize) >= REF_PLACEHOLDER_BASE
-            && (root_ptr as usize) < REF_PLACEHOLDER_BASE + refs_out.len()
-        {
-            root_ptr = (cells_base + (root_ptr as usize - REF_PLACEHOLDER_BASE)) as u64;
+        if root_is_ref {
+            let ref_off = (root_ptr as usize).checked_sub(REF_PLACEHOLDER_BASE).expect("root ref placeholder");
+            root_ptr = (cells_base + ref_off) as u64;
         }
         out.resize(data_len, 0);
         let cells_len = refs_out.len().next_multiple_of(page);
         refs_out.resize(cells_len, 0);
         out.extend_from_slice(&refs_out);
-        let payload_hash = *blake3::hash(&out[FIRST_OBJ..]).as_bytes();
         out[..8].copy_from_slice(KEPT_MAGIC);
         out[8..16].copy_from_slice(&part_base.to_le_bytes());
         out[16..24].copy_from_slice(&data_len.to_le_bytes());
         out[24..32].copy_from_slice(&cells_len.to_le_bytes());
         out[32..40].copy_from_slice(&page.to_le_bytes());
         out[40..48].copy_from_slice(&root_ptr.to_le_bytes());
-        out[48..80].copy_from_slice(&payload_hash);
         out[80..FIRST_OBJ].fill(0);
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&out[..48]);
+        hasher.update(&out[80..]);
+        let image_hash = *hasher.finalize().as_bytes();
+        out[48..80].copy_from_slice(&image_hash);
         self.size = start + out.len();
         Ok(out)
     }
@@ -1349,7 +1354,7 @@ impl Compactor {
         external: &mut dyn FnMut(crate::obj::Ref<'_>) -> Result<crate::obj::Obj, String>,
         mut closure_name: Option<&mut dyn FnMut(usize) -> O>,
         reject_cell: &mut dyn FnMut(usize) -> bool,
-    ) -> Result<(Vec<u8>, Vec<u8>, u64, bool, bool, usize, usize), Error> {
+    ) -> Result<(Vec<u8>, Vec<u8>, u64, bool, bool, bool, usize, usize), Error> {
         enum FrameKind {
             Ctor { n: usize, size: usize },
             Array { n: usize },
@@ -1384,12 +1389,10 @@ impl Compactor {
         let mut has_mutable_cells = false;
         let mut frames: Vec<Frame> = Vec::with_capacity(64);
         let mut vals: Vec<u64> = Vec::with_capacity(256);
+        let mut val_is_ref: Vec<bool> = Vec::with_capacity(256);
+        let mut ref_objs: rustc_hash::FxHashSet<usize> = rustc_hash::FxHashSet::default();
         let mut scratch: Vec<u64> = Vec::with_capacity(64);
         let mut buf: [u64; 16] = [0; 16];
-        let is_ref_placeholder = |w: u64, refs_len: usize| -> bool {
-            let a = w as usize;
-            a >= REF_PLACEHOLDER_BASE && a < REF_PLACEHOLDER_BASE + refs_len
-        };
 
         #[inline(always)]
         fn pack_header(cs_sz: u16, other: u8, tag: u8) -> u64 {
@@ -1400,13 +1403,13 @@ impl Compactor {
         // inserted `(cur, IN_PROGRESS)` in `self.at`, or `None` if `cur` has not yet been checked in `self.at`.
         let mut cur: O = root;
         let mut cur_slot: Option<(usize, usize)> = None;
-        let root_ptr: u64 = unsafe {
+        let (root_ptr, root_is_ref): (u64, bool) = unsafe {
             'outer: loop {
-                // Step A: resolve `cur` to a compacted address or push a frame for its children.
-                let mut resolved_opt: Option<u64> = None;
+                // Step A: resolve `cur` to `(compacted_word, is_ref_placeholder)` or push a frame for its children.
+                let mut resolved_opt: Option<(u64, bool)> = None;
                 'step_a: {
                     if is_scalar(cur) {
-                        resolved_opt = Some(cur as u64);
+                        resolved_opt = Some((cur as u64, false));
                         break 'step_a;
                     }
                     let o = cur;
@@ -1415,7 +1418,7 @@ impl Compactor {
                         Some(sc) => sc,
                         None => {
                             if let Some(x) = self.dep_addr(a) {
-                                resolved_opt = Some(x as u64);
+                                resolved_opt = Some((x as u64, false));
                                 break 'step_a;
                             }
                             match self.at.get_or_insert_in_progress(a) {
@@ -1423,7 +1426,7 @@ impl Compactor {
                                     if x == Self::IN_PROGRESS {
                                         return Err(fail("a cycle of objects not through a reference".into()));
                                     }
-                                    resolved_opt = Some(x as u64);
+                                    resolved_opt = Some((x as u64, self.kept_mode && ref_objs.contains(&a)));
                                     break 'step_a;
                                 }
                                 Err(sc) => sc,
@@ -1453,11 +1456,12 @@ impl Compactor {
                                 let off = shared.intern(&mut out, words, bytes)?;
                                 let addr = part_base + off;
                                 self.at.update_slot(at_slot, at_cap, a, addr);
-                                resolved_opt = Some(addr as u64);
+                                resolved_opt = Some((addr as u64, false));
                                 break 'step_a;
                             }
                             let vals_start = vals.len();
                             vals.resize(vals_start + n, 0);
+                            val_is_ref.resize(vals_start + n, false);
                             frames.push(Frame { o, tag: t, kind: FrameKind::Ctor { n, size }, next: n, vals_start, at_slot, at_cap });
                         }
                         ARRAY => {
@@ -1470,11 +1474,12 @@ impl Compactor {
                                 let off = shared.intern(&mut out, &buf[..3], bytes)?;
                                 let addr = part_base + off;
                                 self.at.update_slot(at_slot, at_cap, a, addr);
-                                resolved_opt = Some(addr as u64);
+                                resolved_opt = Some((addr as u64, false));
                                 break 'step_a;
                             }
                             let vals_start = vals.len();
                             vals.resize(vals_start + n, 0);
+                            val_is_ref.resize(vals_start + n, false);
                             frames.push(Frame { o, tag: t, kind: FrameKind::Array { n }, next: n, vals_start, at_slot, at_cap });
                         }
                         STRING => {
@@ -1501,7 +1506,7 @@ impl Compactor {
                             let off = shared.intern(&mut out, words, bytes)?;
                             let addr = part_base + off;
                             self.at.update_slot(at_slot, at_cap, a, addr);
-                            resolved_opt = Some(addr as u64);
+                            resolved_opt = Some((addr as u64, false));
                             break 'step_a;
                         }
                         SCALAR_ARRAY => {
@@ -1528,7 +1533,7 @@ impl Compactor {
                             let off = shared.intern(&mut out, words, bytes)?;
                             let addr = part_base + off;
                             self.at.update_slot(at_slot, at_cap, a, addr);
-                            resolved_opt = Some(addr as u64);
+                            resolved_opt = Some((addr as u64, false));
                             break 'step_a;
                         }
                         MPZ => {
@@ -1550,7 +1555,7 @@ impl Compactor {
                             }
                             let addr = part_base + off;
                             self.at.update_slot(at_slot, at_cap, a, addr);
-                            resolved_opt = Some(addr as u64);
+                            resolved_opt = Some((addr as u64, false));
                             break 'step_a;
                         }
                         THUNK | TASK | REF => {
@@ -1573,6 +1578,7 @@ impl Compactor {
                             }
                             let vals_start = vals.len();
                             vals.push(0);
+                            val_is_ref.push(false);
                             if t == REF {
                                 if reject_cell(a) {
                                     return Err(fail("a pre-existing mutable reference".into()));
@@ -1580,6 +1586,7 @@ impl Compactor {
                                 let (ref_off, addr) = if self.kept_mode {
                                     let ref_off = refs_out.len();
                                     refs_out.resize(ref_off + 16, 0);
+                                    ref_objs.insert(a);
                                     (ref_off, REF_PLACEHOLDER_BASE + ref_off)
                                 } else {
                                     let ref_off = out.len();
@@ -1592,6 +1599,9 @@ impl Compactor {
                                 for f in frames.iter().rev() {
                                     if !matches!(f.kind, FrameKind::Alias) {
                                         break;
+                                    }
+                                    if self.kept_mode {
+                                        ref_objs.insert(f.o as usize);
                                     }
                                     self.at.update_slot(f.at_slot, f.at_cap, f.o as usize, addr);
                                 }
@@ -1608,13 +1618,13 @@ impl Compactor {
                             replaced.push(r_obj);
                             if is_scalar(r) {
                                 self.at.update_slot(at_slot, at_cap, a, r as usize);
-                                resolved_opt = Some(r as u64);
+                                resolved_opt = Some((r as u64, false));
                                 break 'step_a;
                             }
                             let ra = r as usize;
                             if let Some(x) = self.dep_addr(ra) {
                                 self.at.update_slot(at_slot, at_cap, a, x);
-                                resolved_opt = Some(x as u64);
+                                resolved_opt = Some((x as u64, false));
                                 break 'step_a;
                             }
                             match self.at.get_or_insert_in_progress(ra) {
@@ -1622,13 +1632,18 @@ impl Compactor {
                                     if x == Self::IN_PROGRESS {
                                         return Err(fail("a cycle of objects not through a reference".into()));
                                     }
+                                    let is_ref = self.kept_mode && ref_objs.contains(&ra);
+                                    if is_ref {
+                                        ref_objs.insert(a);
+                                    }
                                     self.at.update_slot(at_slot, at_cap, a, x);
-                                    resolved_opt = Some(x as u64);
+                                    resolved_opt = Some((x as u64, is_ref));
                                     break 'step_a;
                                 }
                                 Err(r_slot) => {
                                     let vals_start = vals.len();
                                     vals.push(0);
+                                    val_is_ref.push(false);
                                     frames.push(Frame { o, tag: t, kind: FrameKind::Alias, next: 0, vals_start, at_slot, at_cap });
                                     cur = r;
                                     cur_slot = Some(r_slot);
@@ -1646,6 +1661,7 @@ impl Compactor {
                             let arity = closure_arity(o) as u16;
                             let vals_start = vals.len();
                             vals.resize(vals_start + fixed + 1, 0);
+                            val_is_ref.resize(vals_start + fixed + 1, false);
                             frames.push(Frame {
                                 o,
                                 tag: t,
@@ -1662,11 +1678,12 @@ impl Compactor {
 
                 // Step B: unified advance & finish loop.
                 loop {
-                    if let Some(val) = resolved_opt.take() {
+                    if let Some((val, is_ref)) = resolved_opt.take() {
                         let Some(parent) = frames.last_mut() else {
-                            break 'outer val;
+                            break 'outer (val, is_ref);
                         };
                         vals[parent.vals_start + parent.next] = val;
+                        val_is_ref[parent.vals_start + parent.next] = is_ref;
                     }
                     let parent = frames.last_mut().unwrap();
                     let mut descended = false;
@@ -1683,11 +1700,13 @@ impl Compactor {
                         };
                         if is_scalar(c) {
                             vals[parent.vals_start + idx] = c as u64;
+                            val_is_ref[parent.vals_start + idx] = false;
                             continue;
                         }
                         let ca = c as usize;
                         if let Some(x) = self.dep_addr(ca) {
                             vals[parent.vals_start + idx] = x as u64;
+                            val_is_ref[parent.vals_start + idx] = false;
                             continue;
                         }
                         // Probe `self.at` before dereferencing `*c` so shared children avoid reading `(*c).tag`.
@@ -1697,6 +1716,7 @@ impl Compactor {
                                     return Err(fail("a cycle of objects not through a reference".into()));
                                 }
                                 vals[parent.vals_start + idx] = x as u64;
+                                val_is_ref[parent.vals_start + idx] = self.kept_mode && ref_objs.contains(&ca);
                                 continue;
                             }
                             Err(slot_cap) => {
@@ -1712,6 +1732,7 @@ impl Compactor {
                     }
                     let f = frames.pop().unwrap();
                     let child_vals = &vals[f.vals_start..];
+                    let child_is_ref = &val_is_ref[f.vals_start..];
                     let res = match f.kind {
                         FrameKind::Ctor { n, size } => {
                             let wlen = (size + 7) >> 3;
@@ -1734,14 +1755,14 @@ impl Compactor {
                             let off = shared.intern(&mut out, words, bytes)?;
                             if self.kept_mode && off == before_len {
                                 for i in 0..n {
-                                    if is_ref_placeholder(words[1 + i], refs_out.len()) {
+                                    if child_is_ref[i] {
                                         ref_fixups_out.push(off + 8 + 8 * i);
                                     }
                                 }
                             }
                             let addr = part_base + off;
                             self.at.update_slot(f.at_slot, f.at_cap, f.o as usize, addr);
-                            addr as u64
+                            (addr as u64, false)
                         }
                         FrameKind::Array { n } => {
                             let wlen = 3 + n;
@@ -1760,14 +1781,14 @@ impl Compactor {
                             let off = shared.intern(&mut out, words, bytes)?;
                             if self.kept_mode && off == before_len {
                                 for i in 0..n {
-                                    if is_ref_placeholder(words[3 + i], refs_out.len()) {
+                                    if child_is_ref[i] {
                                         ref_fixups_out.push(off + 24 + 8 * i);
                                     }
                                 }
                             }
                             let addr = part_base + off;
                             self.at.update_slot(f.at_slot, f.at_cap, f.o as usize, addr);
-                            addr as u64
+                            (addr as u64, false)
                         }
                         FrameKind::Ref { off } => {
                             let p = child_vals[0];
@@ -1777,17 +1798,17 @@ impl Compactor {
                                 b[6] = 0;
                                 b[7] = REF;
                                 b[8..16].copy_from_slice(&p.to_le_bytes());
-                                if is_ref_placeholder(p, refs_out.len()) {
+                                if child_is_ref[0] {
                                     ref_fixups_refs.push(off + 8);
                                 }
-                                (REF_PLACEHOLDER_BASE + off) as u64
+                                ((REF_PLACEHOLDER_BASE + off) as u64, true)
                             } else {
                                 let b = &mut out[off..off + 16];
                                 b[4..6].copy_from_slice(&16u16.to_le_bytes());
                                 b[6] = 0;
                                 b[7] = REF;
                                 b[8..16].copy_from_slice(&p.to_le_bytes());
-                                (part_base + off) as u64
+                                ((part_base + off) as u64, false)
                             }
                         }
                         FrameKind::ThunkTask => {
@@ -1797,12 +1818,12 @@ impl Compactor {
                             let bytes = std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), 24);
                             let before_len = out.len();
                             let off = shared.intern(&mut out, &buf[..3], bytes)?;
-                            if self.kept_mode && off == before_len && is_ref_placeholder(buf[1], refs_out.len()) {
+                            if self.kept_mode && off == before_len && child_is_ref[0] {
                                 ref_fixups_out.push(off + 8);
                             }
                             let addr = part_base + off;
                             self.at.update_slot(f.at_slot, f.at_cap, f.o as usize, addr);
-                            addr as u64
+                            (addr as u64, false)
                         }
                         FrameKind::Closure { fixed, arity, .. } => {
                             let wlen = 3 + fixed;
@@ -1821,22 +1842,27 @@ impl Compactor {
                             let off = shared.intern(&mut out, words, bytes)?;
                             if self.kept_mode && off == before_len {
                                 for i in 0..fixed {
-                                    if is_ref_placeholder(words[3 + i], refs_out.len()) {
+                                    if child_is_ref[1 + i] {
                                         ref_fixups_out.push(off + 24 + 8 * i);
                                     }
                                 }
                             }
                             let addr = part_base + off;
                             self.at.update_slot(f.at_slot, f.at_cap, f.o as usize, addr);
-                            addr as u64
+                            (addr as u64, false)
                         }
                         FrameKind::Alias => {
                             let val = child_vals[0];
+                            let is_ref = child_is_ref[0];
+                            if self.kept_mode && is_ref {
+                                ref_objs.insert(f.o as usize);
+                            }
                             self.at.update_slot(f.at_slot, f.at_cap, f.o as usize, val as usize);
-                            val
+                            (val, is_ref)
                         }
                     };
                     vals.truncate(f.vals_start);
+                    val_is_ref.truncate(f.vals_start);
                     resolved_opt = Some(res);
                 }
             }
@@ -1846,7 +1872,7 @@ impl Compactor {
         if self.kept_mode {
             self.kept_ref_fixups = Some((ref_fixups_out, ref_fixups_refs));
         }
-        Ok((out, refs_out, root_ptr, has_closures, has_mutable_cells, start, part_base))
+        Ok((out, refs_out, root_ptr, root_is_ref, has_closures, has_mutable_cells, start, part_base))
     }
 }
 
@@ -2729,7 +2755,10 @@ mod tests {
         let cell_a = Obj::new_cell(dep.root().to_owned());
         let cell_b = Obj::new_cell(cell_a.clone());
         let clo = Obj::closure_of(7, 3, vec![cell_a.clone(), Obj::string("captured")]);
-        let pair = Obj::ctor(1, [Obj::string("immutable-data"), cell_b.clone(), clo.clone()], 0);
+        // Include a boxed scalar whose bit pattern falls inside `[REF_PLACEHOLDER_BASE, +refs_len)`
+        // to ensure cell fixups are recorded at emission sites rather than guessed by value range.
+        let tricky_scalar = Obj::scalar(REF_PLACEHOLDER_BASE >> 1);
+        let pair = Obj::ctor(1, [Obj::string("immutable-data"), cell_b.clone(), clo.clone(), tricky_scalar.clone()], 0);
         let root = Obj::array_of([pair, cell_a.clone(), cell_b.clone()].into_iter());
 
         // Rejecting a pre-existing cell address must fail closed.
@@ -2757,6 +2786,8 @@ mod tests {
         assert!(out_cell_b.addr() >= mapped.cells_begin && out_cell_b.addr() < mapped.cells_begin + mapped.cells_len);
         assert!(out_cell_a.is_shared_cell());
         assert!(out_cell_b.is_shared_cell());
+        assert!(out_pair.field(3).is_scalar());
+        assert_eq!(out_pair.field(3).unbox(), REF_PLACEHOLDER_BASE >> 1);
 
         // Pointer into `dep` stays pointing into `dep`.
         let a_val = out_cell_a.read_ref_cell(false);
@@ -2779,8 +2810,27 @@ mod tests {
 
         // Restore original immutable pointer before unmapping so no heap object leaks.
         drop(out_cell_a.swap_shared_ref(Obj::scalar(0)));
-        drop((a_val, b_val, prev, root, clo, cell_b, cell_a));
-        mapped.unmap_for_test();
+        drop((a_val, b_val, prev, root, clo, cell_b, cell_a, tricky_scalar));
+        // Dropping `mapped` unmaps both segments and unregisters `IMMUTABLE_RANGES` so the same base can be mapped again.
+        drop(mapped);
+        let mapped2 = map_kept(&file).unwrap().expect("second map at same base after drop");
+        assert_eq!(mapped2.root.root().array_get(0).field(3).unbox(), REF_PLACEHOLDER_BASE >> 1);
+        drop(mapped2);
+
+        // Corrupting `root_ptr` in the header to another in-range 8-byte offset must fail checksum verification.
+        let mut bad_header = bytes.clone();
+        let orig_root = usize::from_le_bytes(bad_header[40..48].try_into().unwrap());
+        let shifted = if orig_root + 8 < 0x5a71_0000_0000 + usize::from_le_bytes(bad_header[16..24].try_into().unwrap()) {
+            orig_root + 8
+        } else {
+            orig_root - 8
+        };
+        bad_header[40..48].copy_from_slice(&shifted.to_le_bytes());
+        let bad_path = dir.join("kept-bad-hdr.bin");
+        std::fs::write(&bad_path, &bad_header).unwrap();
+        let bad_file = File::open(&bad_path).unwrap();
+        assert!(map_kept(&bad_file).unwrap().is_none(), "corrupted header root_ptr must be rejected");
+
         unmap(dep);
         std::fs::remove_dir_all(dir).unwrap();
     }

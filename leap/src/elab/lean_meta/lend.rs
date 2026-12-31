@@ -178,11 +178,13 @@ pub(super) trait Lend<C: Core> {
 
 impl<C: Core> Lend<C> for Rt<MetaHost<C>> {
     fn lend(&mut self) {
+        let _ = self.note_init_act("MetaHost::lend");
         bump_meta_epoch();
         SLOT.with(|s| s.lend(Meta::wrap_mut(self)));
     }
 
     fn elab(&mut self) -> &mut Elab<C> {
+        let _ = self.note_init_act("MetaHost::elab");
         bump_meta_epoch();
         SLOT.with(|s| s.lend_peer(Meta::wrap_mut(self)))
     }

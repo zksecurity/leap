@@ -6,7 +6,9 @@
 //! in `IMMUTABLE_RANGES` + private writable `IO.Ref` cells segment) and a list of deferred
 //! `Observe`-only initializers. Warm starts map that image at its fixed base address and re-run only
 //! the deferred initializers under the same watch; if any deferred initializer attempts an action or
-//! touches an older shared cell or unforced thunk, the process re-execs with `LEAP_NO_KEPT_INITS=1`.
+//! touches an older shared cell or unforced thunk, the watch traps before executing it, removes the
+//! image if writable, and the caller drops the warm runtime (unmapping the image) and rebuilds cold
+//! in-process.
 #![forbid(unsafe_code)]
 
 use super::MetaHost;
@@ -18,28 +20,39 @@ use std::path::{Path, PathBuf};
 /// kernel snapshots. `map_kept` verifies the exact mapping address and falls back cleanly if occupied.
 const BASE: usize = 0x4c00_0000_0000;
 
-/// Environment variable disabling kept-initializer loading and recording (also set on warm-fallback re-exec).
+/// Maximum number of `initialized-*.bin` variants retained per startup set directory (LRU by mtime),
+/// so alternating `runs` masks (such as `leap lean` and `leap serve` LSP over the same startup set)
+/// stay resident together instead of evicting each other.
+const MAX_KEPT_IMAGES: usize = 4;
+
+/// Environment variable disabling kept-initializer loading and recording.
 pub(super) const NO_KEPT_INITS_ENV: &str = "LEAP_NO_KEPT_INITS";
 
+pub(super) enum TryInstall {
+    Hit(usize),
+    Miss,
+    WarmFallback(String),
+}
+
 pub(super) struct Kept {
-    /// Search directories (first is writable in this user's cache; rest are read-only bundled/shared dirs).
-    dirs: Vec<PathBuf>,
+    /// Trusted search directories (immutable home cache and bundled/shared startup dirs).
+    read_dirs: Vec<PathBuf>,
+    /// Writable directory for saving new kept images (`None` under isolated `LEAP_RUN_CACHE_DIR` runs,
+    /// matching `slots_cache`'s trust model so untrusted run caches are never trusted or written).
+    write_dir: Option<PathBuf>,
     file: String,
 }
 
 impl Kept {
     /// Resolve the kept-initializer image location for this fresh startup run, or `None` when kept
-    /// initializers do not apply (isolated cache, program init order, restricted scope, precompiled
-    /// startup plugins, or `LEAP_NO_KEPT_INITS`).
+    /// initializers do not apply (program init order, restricted scope, precompiled startup plugins,
+    /// or `LEAP_NO_KEPT_INITS`).
     pub(super) fn of<C: Core>(
         rt: &Rt<MetaHost<C>>,
         runs: &[bool],
         has_precompiled_in_runs: bool,
     ) -> Option<Self> {
-        if std::env::var_os(NO_KEPT_INITS_ENV).is_some()
-            || super::cache_base_dir().is_some()
-            || has_precompiled_in_runs
-        {
+        if std::env::var_os(NO_KEPT_INITS_ENV).is_some() || has_precompiled_in_runs {
             return None;
         }
         let im = &rt.host.im;
@@ -64,77 +77,96 @@ impl Kept {
         }
         let file = format!("initialized-{}.bin", &h.finalize().to_hex()[..32]);
 
-        let mut dirs = vec![own.to_owned()];
-        dirs.extend(
-            im.startup_search_dirs
-                .iter()
-                .map(|root| root.join(set))
-                .filter(|dir| dir != own),
-        );
-        Some(Self { dirs, file })
+        let (mut read_dirs, write_dir) = if let Some(base) = super::cache_base_dir() {
+            // Isolated run cache (`LEAP_RUN_CACHE_DIR`): read only from the immutable home cache and
+            // bundled startup dirs, and never write a kept image into the untrusted run cache.
+            (vec![base.join("startup").join(set)], None)
+        } else {
+            (vec![own.to_owned()], Some(own.to_owned()))
+        };
+        for root in &im.startup_search_dirs {
+            let dir = root.join(set);
+            if !read_dirs.contains(&dir) {
+                read_dirs.push(dir);
+            }
+        }
+        Some(Self { read_dirs, write_dir, file })
     }
 
     /// Try to map and install the kept initializer image and run its deferred initializers.
-    /// Returns `Some(deferred_count)` on warm hit, or `None` if no valid image exists (caller runs cold).
-    /// On [`KeptInstallError::WarmFallback`], re-execs the current process with `LEAP_NO_KEPT_INITS=1`
-    /// so no partial warm state can escape.
-    pub(super) fn try_install<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> Option<usize> {
+    /// Returns [`TryInstall::Hit`] on warm hit, [`TryInstall::Miss`] if no valid image exists
+    /// (caller runs cold), or [`TryInstall::WarmFallback`] if a deferred initializer trapped before
+    /// an uncommutable op (caller must drop `rt` and rebuild cold in-process).
+    pub(super) fn try_install<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> TryInstall {
         let log = std::env::var_os("LEAP_LOG_STARTUP").is_some();
-        let (dir_idx, path, file) = self.dirs.iter().enumerate().find_map(|(i, dir)| {
+        let Some((dir, path, file)) = self.read_dirs.iter().find_map(|dir| {
             let p = dir.join(&self.file);
-            std::fs::File::open(&p).ok().map(|f| (i, p, f))
-        })?;
+            std::fs::File::open(&p).ok().map(|f| (dir, p, f))
+        }) else {
+            return TryInstall::Miss;
+        };
+        let is_writable = self.write_dir.as_deref() == Some(dir.as_path());
         let region = match lean_rt::region::map_kept(&file) {
             Ok(Some(r)) => r,
             Ok(None) => {
                 if log {
                     eprintln!("  meta.kept_inits: ignored {} (invalid or address busy)", self.file);
                 }
-                return None;
+                return TryInstall::Miss;
             }
             Err(e) => {
                 if log {
                     eprintln!("  meta.kept_inits: map {} failed: {e}", self.file);
                 }
-                return None;
+                return TryInstall::Miss;
             }
         };
         match rt.install_kept_initialized(region) {
             Ok(n_deferred) => {
+                if is_writable {
+                    let _ = file.set_modified(std::time::SystemTime::now());
+                }
                 if log {
                     eprintln!("  meta.kept_inits: warm hit ({n_deferred} deferred)");
                 }
-                Some(n_deferred)
+                TryInstall::Hit(n_deferred)
             }
             Err(KeptInstallError::Mismatch(reason)) => {
                 if log {
                     eprintln!("  meta.kept_inits: mismatch ({reason}), falling back to cold");
                 }
-                if dir_idx == 0 {
+                if is_writable {
                     let _ = std::fs::remove_file(&path);
                 }
-                None
+                TryInstall::Miss
             }
             Err(KeptInstallError::WarmFallback(reason)) => {
-                if log {
-                    eprintln!("  meta.kept_inits: warm fallback ({reason}), re-execing cold");
+                if is_writable {
+                    let _ = std::fs::remove_file(&path);
                 }
-                reexec_without_kept_inits(&reason)
+                if log {
+                    eprintln!("  meta.kept_inits: warm fallback ({reason}), rebuilding cold");
+                }
+                TryInstall::WarmFallback(reason)
             }
         }
     }
 
-    /// Run initializers cold while recording a kept image and atomically persist it into `self.dirs[0]`.
+    /// Run initializers cold, recording and atomically persisting a kept image into `self.write_dir`
+    /// when writable.
     pub(super) fn run_and_save<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> Vec<String> {
+        let Some(write_dir) = self.write_dir.as_deref() else {
+            return rt.run_inits();
+        };
         let log = std::env::var_os("LEAP_LOG_STARTUP").is_some();
         let res = rt.run_inits_recording(BASE);
         match res.image {
             Some(img) => {
-                let path = self.dirs[0].join(&self.file);
+                let path = write_dir.join(&self.file);
                 let tmp = path.with_extension(format!("{}.tmp", leap_sys::fs::unique_name()));
                 match std::fs::write(&tmp, &img.bytes).and_then(|()| std::fs::rename(&tmp, &path)) {
                     Ok(()) => {
-                        prune_old_images(&self.dirs[0], &self.file);
+                        prune_old_images(write_dir, &self.file);
                         if log {
                             eprintln!(
                                 "  meta.kept_inits: saved {} ({} KiB, {} obj + {} scalar kept, {} deferred)",
@@ -165,44 +197,62 @@ impl Kept {
     }
 }
 
-/// Remove older `initialized-*.bin` files from previous builds in the same startup directory.
+/// Retain `keep` plus up to `MAX_KEPT_IMAGES - 1` most-recently-used `initialized-*.bin` variants in `dir`.
 fn prune_old_images(dir: &Path, keep: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut others: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(s) = name.to_str() else { continue };
         if s != keep && s.starts_with("initialized-") && s.ends_with(".bin") {
-            let _ = std::fs::remove_file(entry.path());
+            let mtime = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            others.push((mtime, entry.path()));
         }
     }
-}
-
-#[cfg(not(test))]
-fn reexec_without_kept_inits(reason: &str) -> ! {
-    use std::os::unix::process::CommandExt as _;
-    let exe = leap_sys::process::current_exe()
-        .unwrap_or_else(|e| panic!("kept initializers warm fallback ({reason}): current_exe failed: {e}"));
-    let mut argv = std::env::args_os();
-    let mut cmd = std::process::Command::new(exe);
-    if let Some(arg0) = argv.next() {
-        cmd.arg0(arg0);
+    let budget = MAX_KEPT_IMAGES.saturating_sub(1);
+    if others.len() <= budget {
+        return;
     }
-    let err = cmd
-        .args(argv)
-        .env(NO_KEPT_INITS_ENV, "1")
-        .exec();
-    panic!("kept initializers warm fallback ({reason}): exec failed: {err}");
-}
-
-#[cfg(test)]
-fn reexec_without_kept_inits(reason: &str) -> ! {
-    panic!("kept initializers warm fallback in unit test process: {reason}");
+    others.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in others.into_iter().skip(budget) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::elab::lean_meta::{load_images_with_names, load_rt, runtime_search_path};
+
+    #[test]
+    fn prune_old_images_retains_lru_variants_and_keep() {
+        let dir = crate::cli::TempDir::new("leap-kept-prune");
+        let now = std::time::SystemTime::now();
+        let mk = |name: &str, age_secs: u64| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, b"x").unwrap();
+            let f = std::fs::File::options().write(true).open(&p).unwrap();
+            let _ = f.set_modified(now - std::time::Duration::from_secs(age_secs));
+            p
+        };
+        let keep = mk("initialized-keep.bin", 500);
+        let r1 = mk("initialized-r1.bin", 10);
+        let r2 = mk("initialized-r2.bin", 20);
+        let r3 = mk("initialized-r3.bin", 30);
+        let old1 = mk("initialized-old1.bin", 100);
+        let old2 = mk("initialized-old2.bin", 200);
+        prune_old_images(dir.path(), "initialized-keep.bin");
+        assert!(keep.exists());
+        assert!(r1.exists());
+        assert!(r2.exists());
+        assert!(r3.exists());
+        assert!(!old1.exists());
+        assert!(!old2.exists());
+    }
 
     #[test]
     #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]

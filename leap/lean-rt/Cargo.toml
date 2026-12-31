@@ -29,6 +29,8 @@ rc-check = []
 # Free-list integrity: a freed small cell holds a check word and a fill pattern, and freeing a cell that holds them (a
 # double free) or taking one from a free list that no longer does (a write to a freed cell) reports it and aborts.
 heap-check = []
+# Test-only parity helpers shared with `leap-elab` tests.
+test-support = []
 
 [profile.release]
 debug = 1
