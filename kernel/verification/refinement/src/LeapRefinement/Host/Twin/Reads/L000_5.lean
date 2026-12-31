@@ -9,7 +9,7 @@ meta import LeapRefinement.Host.ReadsCores
 @[expose] public section
 
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.Input.clique_complete
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeMutexPairUsizeUsize.call_mut
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeMutexPairUsizeUsize.call_mut
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.Input.get_level
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.Input.join_abandoned_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.Input.name_text

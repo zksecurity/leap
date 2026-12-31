@@ -28,6 +28,6 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.artifact.are
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.artifact.decls.BlockReader.declaration_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.artifact.decls.validate_inductive_links_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.reorder_jobs_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.views.Input.check_quotient_members_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.views.Input.declaration_name
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L007_3

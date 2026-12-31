@@ -2,14 +2,14 @@ import Layered.MultiProcessTheorem
 import ReleaseAudit.Check
 import ReleaseAudit.StatementCheck
 
-/-! The multi-process soundness and consistency theorems as built: their contracts, the declarations
+/-! The multi-process soundness, consistency and predecessor typing theorems as built: their contracts, the declarations
 and imports of the pure statement modules that state them plus every project-root declaration their
 statements reach, and the elaborated type and definition graph of everything their statements reach.
 
 The pure multi-process statement files (`Layered/MultiProcessTheorem.lean`, `BuildPremises.lean`,
 `MultiProcessAPI.lean`, `MultiProcessHost.lean`, `MultiProcessSoundness.lean`) are also checked by
 `statement-files.tsv` and `check-statement-files.py`. This root additionally audits every
-project-root declaration reached by either statement (`dag-statement-declarations.tsv`) and the
+project-root declaration reached by any statement (`dag-statement-declarations.tsv`) and the
 semantic contract manifest (`dag-statement.tsv`). -/
 
 namespace ReleaseAudit.DagStatementAudit
@@ -26,9 +26,20 @@ open Leap.Statement
         (∀ (k : Nat) tr, F[k]? = some tr → MultiProcess.Runs b (MultiProcess.UsedSnapshotWrite W k) tr) →
           MultiProcess.ConsistentFamily F W
 
+#audit_export Leap.Statement.MultiProcess.kernel_constant_prefix_typing :
+    ∀ (b : BuildIdentity), auditArg% host (StdLibAndImagePremises b) →
+      ∀ (F : List MultiProcess.Transcript) (W : MultiProcess.ArtifactProvenance F),
+      (∀ (k : Nat) (tr : MultiProcess.Transcript), F[k]? = some tr → MultiProcess.Runs b (MultiProcess.UsedSnapshotWrite W k) tr) →
+      MultiProcess.HasBlake3Collision F ∨
+      ∃ (ms : Nat → Nat → InputId → HandleInterp) (importRen : Model.EventPos → Model.Renaming),
+        MultiProcess.ValidFamilyInterp F W ms ∧
+        ∀ (k : Nat) (tr : MultiProcess.Transcript), F[k]? = some tr →
+          ∀ i, i ≤ tr.length → ∀ iid, ConstantPrefixTyping (MultiProcess.settledDecls F W ms importRen k i iid)
+
 #audit_reached_declarations "audit/contracts/dag-statement-declarations.tsv"
   Leap.Statement.MultiProcess.kernel_sound := Layered.Stateful.kernel_sound_multi_process_assembled,
-  Leap.Statement.MultiProcess.kernel_consistent := Layered.Stateful.kernel_consistent_multi_process_assembled
+  Leap.Statement.MultiProcess.kernel_consistent := Layered.Stateful.kernel_consistent_multi_process_assembled,
+  Leap.Statement.MultiProcess.kernel_constant_prefix_typing := Layered.Stateful.kernel_constant_prefix_typing_multi_process_assembled
   Layered.MultiProcessTheorem LeapRefinement.Statement.BuildPremises
   LeapRefinement.Statement.MultiProcessAPI LeapRefinement.Statement.MultiProcessHost
   LeapRefinement.Statement.MultiProcessSoundness

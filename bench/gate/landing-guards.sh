@@ -39,3 +39,10 @@ if [ -n "$(git diff --name-only "$checked" "$head" -- leap/lean-meta/lean-patche
 fi
 python3 -B "$remote/../gate/lean-patches.py" "${patch_flags[@]}" "$head" >&2 ||
   { echo "land: leap/lean-meta/lean-patches.tsv failed validation (above)" >&2; exit 1; }
+# Lean C ABI parity across leap-elab (capi.rs), the interpreter (externs.rs), and executables (exe_lean_h.rs).
+abi_flags=()
+if [ -n "$(git diff --name-only "$checked" "$head" -- leap/lean-sysroot/include/lean/lean.h leap/lean-meta/lean-toolchain leap/lean-rt/src/capi.rs leap/lean-rt/src/externs.rs leap/src/elab/lean_meta/externs.rs leap/lean-native/src/exe_lean_h.rs)" ]; then
+  abi_flags+=(--require-installed)
+fi
+python3 -B "$remote/../gate/lean-h-abi.py" "${abi_flags[@]}" "$head" >&2 ||
+  { echo "land: Lean C ABI parity check failed (above): update capi.rs, externs.rs, or exe_lean_h.rs for every lean.h export/inline" >&2; exit 1; }

@@ -689,11 +689,9 @@ impl LevelStore {
     pub fn list_len(&self) -> usize {
         self.first.1 + self.lists.len()
     }
-    /// `l` with every metavariable replaced by `p`.
+    /// Lean's `Level.replace` with `p` for every metavariable: all of `l` is built anew, with the simplifications of
+    /// `mkLevelMax'` and `mkLevelIMax'`, also where it has no metavariable.
     pub fn replace_mvars(&mut self, l: Level, p: Level) -> Level {
-        if !self.has_mvar(l) {
-            return l;
-        }
         match self.get(l) {
             LNode::MVar(_) => p,
             LNode::Succ(a) => {
@@ -702,11 +700,11 @@ impl LevelStore {
             }
             LNode::Max(a, b) => {
                 let (a, b) = (self.replace_mvars(a, p), self.replace_mvars(b, p));
-                self.max_raw(a, b)
+                self.max(a, b)
             }
             LNode::IMax(a, b) => {
                 let (a, b) = (self.replace_mvars(a, p), self.replace_mvars(b, p));
-                self.imax_raw(a, b)
+                self.imax(a, b)
             }
             _ => l,
         }

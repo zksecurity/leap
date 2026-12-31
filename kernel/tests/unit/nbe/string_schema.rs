@@ -282,7 +282,7 @@ mod tests {
     #[test]
     fn verdict_follows_bindings_across_snapshots() {
         let mut i = input();
-        let (snapshot, snapshot_lease) = i.env.snapshot_for_checking();
+        let (snapshot, snapshot_lease) = i.env.snapshot_for_checking(true);
         assert!(supported(&i.t, &snapshot, Known::new(&snapshot, &crate::synthetic::Context::LIVE)));
         let list = i.env.name("List");
         let saved = Arc::clone(i.env.decls().get(&list).unwrap());

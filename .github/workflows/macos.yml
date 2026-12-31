@@ -1,16 +1,20 @@
 # leap on macOS Apple silicon (darwin-aarch64), on GitHub's hosted macos-15 runners: the non-required check
-# `Actions / macos` of each pull request that changes Rust/Lean runtime, system layer, CLI, build, or installer code,
-# with no secrets and a read-only token. It tests kernel, leap-sys, lean-native, lean-rt, and leap, builds leap-elab
-# and the toolchain's native library, and exercises install.sh + leap-launch + leap-unpack + `leap update`.
+# `Actions / macos` of each pull request that changes Rust/Lean runtime, system layer, CLI, build, kit, or installer
+# code, with no secrets and a read-only token. It tests kernel, leap-sys, lean-native, lean-rt, and leap, builds
+# leap-elab and the toolchain's native library, checks AArch64 popping calls (`aarch64-calls.py`), exercises
+# install.sh + leap-launch + leap-unpack + `leap update`, and — when a PR touches executable/kit/release/toolchain
+# files (or on scheduled/manual runs) — builds and tests the macOS executable kits and kit-sources tables.
 #
-# Draft PRs and PRs pushed while a `release-macos.yml` run is active (status != "completed") skip `Actions / macos`
-# via the `gate` job so new PR pushes do not compete for the five hosted macos-15 runners during a release (~5 hours).
+# Also runs daily on `main` (03:00 UTC) and weekly on `lean-4.36` (Sunday 03:30 UTC), both off-peak.
+#
+# Draft PRs and runs triggered while a `release-macos.yml` run is active (status != "completed") skip `Actions / macos`
+# via the `gate` job so PR/scheduled runs do not compete for the five hosted macos-15 runners during a release (~4-5 h).
 # Already-running PR jobs are not cancelled. Nothing automatically restarts a skipped check afterwards: it runs on the
 # next push, on `ready_for_review`, or when re-run by hand.
 name: macos
 on:
   pull_request:
-    branches: [main, next]
+    branches: [main, next, lean-4.36]
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - leap/**
@@ -19,14 +23,40 @@ on:
       - release/test-front.sh
       - release/test-install-commit.sh
       - release/test-unpack.py
+      - release/executable-kit.sh
+      - release/test-executable.sh
+      - release/ExecutableFlags.lean
+      - release/executable-abi/**
+      - release/executable-loaders/**
+      - release/kit-licenses/**
+      - release/kit-sources/**
+      - release/kit_sources.py
+      - release/third-party/**
+      - release/macos/check-executable-kit.sh
+      - bench/gate/aarch64-calls.py
       - bench/ci/elan.sh
       - .github/actions/lean/**
       - .github/workflows/macos.yml
+  schedule:
+    - cron: '0 3 * * *'    # daily on main (03:00 UTC)
+    - cron: '30 3 * * 0'   # weekly on lean-4.36 (Sunday 03:30 UTC)
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag, or commit to check (empty for default)'
+        required: false
+        default: ''
+        type: string
+      run_kit:
+        description: 'Run the macOS executable-kit and kit-sources check'
+        required: false
+        default: true
+        type: boolean
 permissions:
   contents: read
 concurrency:
-  group: macos-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: macos-${{ github.event.pull_request.number || github.event.schedule || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 defaults:
   run:
     shell: bash
@@ -37,17 +67,25 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      pull-requests: read
     outputs:
       run: ${{ steps.check.outputs.run }}
+      kit: ${{ steps.check.outputs.kit }}
+      ref: ${{ steps.check.outputs.ref }}
     steps:
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_RUN_KIT: ${{ inputs.run_kit }}
         run: |
-          if [ "$IS_DRAFT" = "true" ]; then
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$IS_DRAFT" = "true" ]; then
             echo "Draft PR: skipping macOS check until ready for review."
-            echo "run=false" >> "$GITHUB_OUTPUT"
+            printf 'run=false\nkit=false\nref=\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! active=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/release-macos.yml/runs?per_page=100" \
@@ -57,10 +95,36 @@ jobs:
           [[ "$active" =~ ^[0-9]+$ ]] || active=0
           if [ "$active" -gt 0 ]; then
             echo "macOS release workflow has $active active run(s); yielding macos-15 runners to the release."
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
+            printf 'run=false\nkit=false\nref=\n' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          ref=""
+          if [ "$EVENT_NAME" = "schedule" ] && [ "$SCHEDULE" = "30 3 * * 0" ]; then
+            ref="lean-4.36"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_REF" ]; then
+            ref="$INPUT_REF"
+          fi
+          kit="true"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            kit_re='^(release/(executable-kit\.sh|test-executable\.sh|ExecutableFlags\.lean|executable-abi/.*|executable-loaders/.*|kit-licenses/.*|kit-sources/.*|kit_sources\.py|third-party/.*|macos/check-executable-kit\.sh)|leap/src/(build|cli)/executable(\.rs|/.*)|leap/src/elab/lean_meta/ir_compare/executable\.rs|leap/lean-native/src/(exe.*|bin/leap-llvm-exe)\.rs|leap/lean-meta/(lean-toolchain|lean-patches\.tsv)|leap/rust-toolchain\.toml|\.github/workflows/macos\.yml)$'
+            if files=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename'); then
+              if grep -Eq "$kit_re" <<< "$files"; then
+                kit="true"
+                echo "PR touches executable/kit/toolchain files: enabling macOS executable-kit check."
+              else
+                kit="false"
+                echo "PR does not touch executable/kit/toolchain files: skipping macOS executable-kit check."
+              fi
+            else
+              echo "Could not list PR files; defaulting macOS executable-kit check to enabled."
+              kit="true"
+            fi
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$INPUT_RUN_KIT" = "false" ]; then
+              kit="false"
+            fi
+          fi
+          printf 'run=true\nkit=%s\nref=%s\n' "$kit" "$ref" >> "$GITHUB_OUTPUT"
   macos:
     name: Actions / macos
     needs: gate
@@ -71,6 +135,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ needs.gate.outputs.ref }}
       - uses: ./.github/actions/lean
       - name: kernel and leap-sys tests
         run: |
@@ -86,7 +151,32 @@ jobs:
           (cd leap/lean-meta && lake build)
           (cd leap && ./native.sh target/release/leap-elab)
           (cd leap && cargo test --release --lib --bins)
+      - name: The native library's calls
+        run: |
+          tools=$(cd leap && rustc --print sysroot)/lib/rustlib/aarch64-apple-darwin/bin
+          python3 -B bench/gate/aarch64-calls.py "$tools/llvm-objdump" "$HOME/.cache/leap/native/objects"
       - name: Installer and front tests
         run: |
           command -v zstd > /dev/null || brew install zstd
           bash release/test-front.sh leap/target/release/leap-elab
+      - name: Executable kit and kit-sources check
+        if: needs.gate.outputs.kit == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ -f release/macos/check-executable-kit.sh ]; then
+            bash release/macos/check-executable-kit.sh leap/target/release/leap-elab
+          else
+            git fetch -q --depth=1 origin main
+            rm -rf "$RUNNER_TEMP/main-kit"
+            mkdir -p "$RUNNER_TEMP/main-kit"
+            git show FETCH_HEAD:release/macos/check-executable-kit.sh > "$RUNNER_TEMP/main-kit/check-executable-kit.sh"
+            kit_args=()
+            if [ "$EVENT_NAME" != "pull_request" ]; then
+              # Scheduled/manual checks on older release branches (e.g. lean-4.36 before main merges) use main's
+              # publisher kit_sources.py and tables, matching release/publish.py without masking PR edits.
+              git archive FETCH_HEAD -- release/kit_sources.py release/kit-sources | tar -C "$RUNNER_TEMP/main-kit" -xf -
+              kit_args=(--kit-sources "$RUNNER_TEMP/main-kit/release")
+            fi
+            bash "$RUNNER_TEMP/main-kit/check-executable-kit.sh" "${kit_args[@]}" leap/target/release/leap-elab "$PWD"
+          fi

@@ -1,0 +1,1 @@
+- `Type*` or `Sort*` in the body of a definition gets the same universe as in stock Lean. It could get one more, and proofs about such definitions then failed: `simp` left two sides that looked the same ([#1717](https://github.com/zksecurity/leap/issues/1717)).

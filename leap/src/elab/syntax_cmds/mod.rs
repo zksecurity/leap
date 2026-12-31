@@ -390,13 +390,6 @@ pub fn decode_str(src: &str) -> Option<String> {
     decode_quoted(src.get(1..src.len() - 1)?, false)
 }
 
-/// Lean's `isInterpolatedStrLit?` decoding: a chunk of an interpolated string between its delimiters (`"` or `}`,
-/// `"` or `{`), which may escape `{`.
-pub fn decode_interp_str_lit(src: &str) -> Option<String> {
-    let first = src.chars().next()?.len_utf8();
-    let last = src.chars().next_back()?.len_utf8();
-    decode_quoted(src.get(first..src.len().checked_sub(last)?)?, true)
-}
 
 /// Lean's `decodeCharLit`: the character of a character literal's source (`'a'`, `'\\n'`).
 pub fn decode_char_lit(src: &str) -> Option<char> {

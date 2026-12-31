@@ -1008,6 +1008,78 @@ impl MachineLanePool {
     fn try_acquire_slot(&mut self, limit: usize) -> Option<PoolSlot> {
         PoolSlot::acquire(&self.dir, limit.clamp(1, self.max_slots), &mut self.next_slot)
     }
+
+    /// Count how many machine-wide source-lane slots in `0..limit` are currently unlocked
+    /// (excluding slots held by running lanes and by lanes' borrowed proof workers).
+    fn free_slots(&self, limit: usize) -> usize {
+        let limit = limit.clamp(1, self.max_slots);
+        let mut free = 0usize;
+        for idx in 0..limit {
+            let path = self.dir.join(format!("slot-{idx}"));
+            match fs::OpenOptions::new().read(true).write(true).open(&path) {
+                Ok(file) => {
+                    if file.try_lock().is_ok() {
+                        let _ = file.unlock();
+                        free += 1;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    free += 1;
+                }
+                Err(_) => {}
+            }
+        }
+        free
+    }
+}
+
+/// Memory budget per background direct-LLVM CGU worker (`opt | llc` pair) above the admission
+/// threshold when reporting spare capacity to the executable pipeline.
+const LLVM_WORKER_MEM: u64 = 384 << 20;
+
+/// Compute how many cores the driver could run more work on right now (not held back by memory,
+/// machine-wide slot sharing, solo retries, or ready elaboration modules waiting to be forked)
+/// and therefore can safely lend to background direct-LLVM object compilation.
+fn compute_spare_cores(
+    admission: &AdmissionController,
+    now: std::time::Instant,
+    running_forks: &[(std::time::Instant, bool)],
+    leaving: usize,
+    repacks: usize,
+    cores: usize,
+    free_pool_slots: usize,
+    avail: u64,
+    blocked: bool,
+) -> usize {
+    if blocked {
+        return 0;
+    }
+    let occupied = running_forks.len().saturating_add(leaving).saturating_add(repacks);
+    let cap = admission.max_lanes.min(cores);
+    let raw_cpu_spare = cap.saturating_sub(occupied).min(free_pool_slots);
+    let cpu_spare = if occupied == 0 {
+        raw_cpu_spare
+    } else {
+        raw_cpu_spare.saturating_sub(1)
+    };
+    if cpu_spare == 0 {
+        return 0;
+    }
+    let running_source = running_forks.iter().filter(|&&(_, is_olean)| !is_olean).count();
+    let extra_headroom = if running_source >= admission.live_source_cap {
+        (running_source as u64).saturating_mul(admission.running_source_headroom)
+    } else {
+        0
+    };
+    let needed = admission
+        .pending_reserve(now, running_forks.iter().copied())
+        .saturating_add(admission.margin)
+        .saturating_add(extra_headroom);
+    if avail < needed {
+        return 0;
+    }
+    let mem_budget = ((avail - needed) / LLVM_WORKER_MEM) as usize;
+    cpu_spare.min(mem_budget)
 }
 
 impl PoolSlot {
@@ -1450,6 +1522,37 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 zygote.clear_kernel_lane_extra();
             }
             held_back = held_by_memory || held_by_slot;
+        }
+        if zygote.report_spare_enabled() {
+            let now = std::time::Instant::now();
+            let active_builds = lane_pool.active_builds(now);
+            let blocked = held_back
+                || active_builds > 1
+                || running.values().any(|p| p.solo)
+                || !solo_retry.is_empty()
+                || zygote.has_retired_kernel()
+                || zygote.ready_count(|k| solo_retry_set.contains(&k)) > 0;
+            let spare = if blocked {
+                0
+            } else {
+                let running_forks: Vec<(std::time::Instant, bool)> =
+                    running.values().map(|p| (p.forked_at, p.is_olean)).collect();
+                let avail = admission.available_for_batch(now, leap_sys::memory::available_memory);
+                let cap = admission.max_lanes.min(cores);
+                let free_pool = lane_pool.free_slots(lane_pool.solo_capacity.min(cap));
+                compute_spare_cores(
+                    &admission,
+                    now,
+                    &running_forks,
+                    leaving.len(),
+                    zygote.in_flight_repacks_len(),
+                    cores,
+                    free_pool,
+                    avail,
+                    false,
+                )
+            };
+            zygote.set_spare_cores(spare);
         }
         let wait_action = decide_loop_wait(
             install_paused || zygote.has_ahead(),
@@ -2758,10 +2861,95 @@ mod tests {
         drop(other);
         let two = PoolSlot::acquire(&dir, 3, &mut next).unwrap();
         assert!(pool.try_acquire_slot(3).is_none());
-        drop((one, two));
+        assert_eq!(pool.free_slots(3), 0);
+        drop(one);
+        assert_eq!(pool.free_slots(3), 1);
+        drop(two);
+        assert_eq!(pool.free_slots(3), 2);
         assert!(pool.try_acquire_slot(3).is_some());
         drop((owner, pool));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn compute_spare_cores_respects_memory_pool_and_headroom() {
+        let now = std::time::Instant::now();
+        let old = now - Duration::from_secs(60);
+        let adm = AdmissionController::new(8);
+        let plenty = 32u64 << 30;
+
+        // Blocked (memory-short, slot-short, solo, concurrent builds, ready work) yields 0.
+        assert_eq!(compute_spare_cores(&adm, now, &[(old, false)], 0, 0, 8, 7, plenty, true), 0);
+
+        // Narrow tail with 2 active lanes, plenty of RAM, 6 free pool slots -> 6 - 1 headroom = 5.
+        assert_eq!(
+            compute_spare_cores(&adm, now, &[(old, false), (old, false)], 0, 0, 8, 6, plenty, false),
+            5
+        );
+
+        // Proof workers borrowing 4 of the 6 free pool slots leave only 2 free -> 2 - 1 = 1.
+        assert_eq!(
+            compute_spare_cores(&adm, now, &[(old, false), (old, false)], 0, 0, 8, 2, plenty, false),
+            1
+        );
+
+        // Short of admission margin, or right at it without a full worker's headroom -> 0.
+        assert_eq!(
+            compute_spare_cores(&adm, now, &[(old, false)], 0, 0, 8, 7, adm.margin - 1, false),
+            0
+        );
+        assert_eq!(
+            compute_spare_cores(&adm, now, &[(old, false)], 0, 0, 8, 7, adm.margin, false),
+            0
+        );
+
+        // Above admission margin with 512 MiB extra -> 1 worker (384 MiB each, no +1 bias).
+        assert_eq!(
+            compute_spare_cores(
+                &adm,
+                now,
+                &[(old, false)],
+                0,
+                0,
+                8,
+                7,
+                adm.margin + (512 << 20),
+                false,
+            ),
+            1
+        );
+
+        // With 800 MiB extra -> 2 workers.
+        assert_eq!(
+            compute_spare_cores(
+                &adm,
+                now,
+                &[(old, false)],
+                0,
+                0,
+                8,
+                7,
+                adm.margin + (800 << 20),
+                false,
+            ),
+            2
+        );
+
+        // Recently forked lane's ramp reserve counts against available memory.
+        assert_eq!(
+            compute_spare_cores(
+                &adm,
+                now,
+                &[(now, false)],
+                0,
+                0,
+                8,
+                7,
+                adm.margin + (512 << 20),
+                false,
+            ),
+            0
+        );
     }
 
     #[test]

@@ -1,9 +1,0 @@
-{"form":"axiom","module":"CompPoly","name":"LeapClearHave.chained"}
-{"form":"axiom","module":"CompPoly","name":"LeapClearHave.let_value_dependency"}
-{"form":"axiom","module":"CompPoly","name":"LeapClearHave.value"}
-{"form":"axiom","module":"CompPoly","name":"LeapClearHave.target_dependency"}
-{"form":"axiom","module":"CompPoly","name":"LeapClearHave.revert_proof"}
-{"form":"axiom","module":"CompPoly","name":"LeapClearHave.revert_value"}
-{"form":"axiom","module":"CompPoly","name":"LeapClearHave.local_type_dependency"}
-{"form":"axiom","module":"CompPoly","name":"LeapClearHave.have_type_dependency"}
-{"form":"axiom","module":"CompPoly","name":"LeapClearHave.proof"}

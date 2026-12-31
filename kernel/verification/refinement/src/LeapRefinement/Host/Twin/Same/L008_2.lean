@@ -12,6 +12,7 @@ public import LeapRefinement.Host.Twin.Same.L003_4
 public import LeapRefinement.Host.Twin.Same.L004_6
 public import LeapRefinement.Host.Twin.Same.L005_6
 public import LeapRefinement.Host.Twin.Same.L005_7
+public import LeapRefinement.Host.Twin.Same.L006_3
 public import LeapRefinement.Host.Twin.Same.L007_0
 public import LeapRefinement.Host.Twin.Same.L007_3
 public import LeapRefinement.Host.Twin.Same.L007_4
@@ -21,10 +22,10 @@ meta import LeapRefinement.Host.SameCores
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.nbe.Engine.read_word
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifact.decls.BlockReader.declaration
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifact.decls.Directory.read_block_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifact.decls.validate_inductive_links
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry
-derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.reorder_jobs
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.views.Input.check_quotient_member
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.views.Input.check_quotient_members
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.views.Input.share_replayed_type_among_loop

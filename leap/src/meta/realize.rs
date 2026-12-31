@@ -505,7 +505,7 @@ impl Meta {
             structural: self.env.tables.structural.clone(), structural_multi: self.env.tables.structural_multi.clone(), rank, trie,
             visible: Some(visible), loaded: Some(loaded),
             hidden: Vec::new(), hidden_instances: Default::default(), import_all_modules,
-            aux: super::aux::Snapshot::default(), opts: self.project_opts, active: Vec::new(),
+            aux: super::aux::Snapshot::default(), opts: Opts { elab_async: false, ..self.project_opts }, active: Vec::new(),
             unification_hint_scope: Default::default(), hint_overlay: None,
             overlay_red_changes: smallvec::SmallVec::new(), overlay_red_hash: 0, local_instances: Vec::new(), erased: Vec::new(),
         }
@@ -554,7 +554,7 @@ impl Meta {
         self.hidden_instances = env.hidden_instances.clone();
         self.import_all_modules = env.import_all_modules.clone();
         self.aux = super::aux::AuxDecls::from_snapshot(env.aux.clone());
-        self.opts = env.opts;
+        self.set_opts(env.opts);
         self.project_opts = env.opts;
         self.active_ns = env.active.clone();
         self.unification_hint_scope.clone_from(&env.unification_hint_scope);

@@ -3337,3 +3337,125 @@ fn random_bytes_differ_between_calls_and_runs() {
         assert!(of.iter().all(|f| f[3].trim() != "0"), "{what}: {lines:?}");
     }
 }
+
+/// Adding an inductive via `addDecl` or `Kernel.Environment.addDeclCore` succeeds after restoring past an earlier
+/// declaration of its type, constructor, or generated recursor name, while still rejecting a visible duplicate.
+#[test]
+fn add_inductive_supersedes_hidden_names_after_restore() {
+    use std::fs;
+    let fixture = Project::temporary("add-inductive-supersede-hidden");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let src = r#"import Lean
+open Lean Meta
+
+run_meta do
+  let nat := mkConst ``Nat
+  let seven := mkRawNatLit 7
+  let saved ← Meta.saveState
+  let id := mkLambda `n .default nat (mkBVar 0)
+  addDecl <| .defnDecl (← mkDefinitionValInferringUnsafe `D.rec [] (← mkArrow nat nat) id .abbrev)
+  guard ((← whnfCore (mkApp (mkConst `D.rec) seven)) == mkApp (mkConst `D.rec) seven)
+  saved.restore
+
+  let d := mkConst `D
+  addDecl <| .inductDecl [] 0 [{
+    name := `D, type := mkSort 1, ctors := [{ name := `D.mk, type := d }] }] false
+  let motive := mkLambda `_ .default d nat
+  let e := mkApp3 (mkConst `D.rec [1]) motive seven (mkConst `D.mk)
+  unless (← whnfCore e) == seven do
+    throwError "D.rec failed to reduce after rollback"
+
+run_meta do
+  let nat := mkConst ``Nat
+  let saved ← Meta.saveState
+  let id := mkLambda `n .default nat (mkBVar 0)
+  addDecl <| .defnDecl (← mkDefinitionValInferringUnsafe `K.rec [] (← mkArrow nat nat) id .abbrev)
+  saved.restore
+
+  let k := mkConst `K
+  let decl := Declaration.inductDecl [] 0 [{
+    name := `K, type := mkSort 1, ctors := [{ name := `K.mk, type := k }] }] false
+  let _ ← ofExceptKernelException ((← getEnv).toKernelEnv.addDeclCore 0 0 decl none)
+
+run_meta do
+  let nat := mkConst ``Nat
+  let id := mkLambda `n .default nat (mkBVar 0)
+  addDecl <| .defnDecl (← mkDefinitionValInferringUnsafe `Live.rec [] (← mkArrow nat nat) id .abbrev)
+  let live := mkConst `Live
+  let decl := Declaration.inductDecl [] 0 [{
+    name := `Live, type := mkSort 1, ctors := [{ name := `Live.mk, type := live }] }] false
+  match (← getEnv).toKernelEnv.addDeclCore 0 0 decl none with
+  | .error (.alreadyDeclared _ `Live.rec) => pure ()
+  | .error ex => throwError "unexpected kernel error: {ex.toMessageData {}}"
+  | .ok _ => throwError "expected alreadyDeclared for visible Live.rec"
+
+run_meta do
+  let nat := mkConst ``Nat
+  let saved ← Meta.saveState
+  let id := mkLambda `n .default nat (mkBVar 0)
+  addDecl <| .defnDecl (← mkDefinitionValInferringUnsafe `N.rec_1 [] (← mkArrow nat nat) id .abbrev)
+  saved.restore
+
+  let n := mkConst `N
+  let listN := mkApp (mkConst ``List [0]) n
+  addDecl <| .inductDecl [] 0 [{
+    name := `N, type := mkSort 1, ctors := [{ name := `N.mk, type := ← mkArrow listN n }] }] false
+
+run_meta do
+  let nat := mkConst ``Nat
+  let id := mkLambda `n .default nat (mkBVar 0)
+  let s0 ← Meta.saveState
+  addDecl <| .defnDecl (← mkDefinitionValInferringUnsafe `V.rec [] (← mkArrow nat nat) id .abbrev)
+  let s1 ← Meta.saveState
+  s0.restore
+  addDecl <| .defnDecl (← mkDefinitionValInferringUnsafe `V.rec [] (← mkArrow nat nat) id .abbrev)
+  s1.restore
+
+  let v := mkConst `V
+  let decl := Declaration.inductDecl [] 0 [{
+    name := `V, type := mkSort 1, ctors := [{ name := `V.mk, type := v }] }] false
+  match (← getEnv).toKernelEnv.addDeclCore 0 0 decl none with
+  | .error (.alreadyDeclared _ `V.rec) => pure ()
+  | .error ex => throwError "unexpected kernel error for V.rec: {ex.toMessageData {}}"
+  | .ok _ => throwError "expected alreadyDeclared for restored visible V.rec"
+"#;
+    fs::write(root.join("Test.lean"), src).unwrap();
+    let mut command = Command::new(&leap);
+    command
+        .args(["env", "lean", "Test.lean"])
+        .current_dir(root)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_TOOLCHAIN", toolchain_set())
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .env_remove("LEAP_BUILD_CACHE");
+    let out = run_fixture_command(&mut command);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "Test.lean failed:\n{text}");
+}
+
+/// A C FFI shared library compiled against stock Lean's `lean.h` with eager symbol resolution (`-Wl,-z,now`)
+/// resolves every callable `LEAN_EXPORT` symbol in `leap-elab` and matches stock `lean` across big numbers,
+/// arrays, strings, byte/float arrays, floats, once-cells, thunks, tasks, `ST.Ref`, `apply_5`/`apply_m`,
+/// IO errors, panics, and `LEAN_ABORT_ON_NONLINEAR=1` (#1738).
+#[test]
+fn capi_dynlib_matches_stock_lean() {
+    let fixture = Project::temporary("capi-dynlib");
+    let root = &fixture.0;
+    let (_leap, leap_home, elan) = leap_install(root);
+    let mut cmd = Command::new("bash");
+    cmd.arg("capi-regress.sh")
+        .arg(env!("CARGO_BIN_EXE_leap-elab"))
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env_remove("LEAP_TOOLCHAIN");
+    let out = run_fixture_command(&mut cmd);
+    assert!(
+        out.status.success(),
+        "capi-regress.sh failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}

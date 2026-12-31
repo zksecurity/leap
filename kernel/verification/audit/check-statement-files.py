@@ -10,7 +10,7 @@ in `statement-files.tsv`, and every listed declaration must be present; no comma
 Declarations carry no attributes, and `axiom`, `opaque` and the other commands outside this
 grammar are rejected. Each file's git blob id must be the one the manifest records at sign-off,
 so any change to a statement file needs a reviewed manifest change. The only theorems are
-`kernel_sound` and `kernel_consistent` in `Layered/Theorem.lean` and `Layered/MultiProcessTheorem.lean`,
+`kernel_sound`, `kernel_consistent` and `kernel_constant_prefix_typing` in `Layered/Theorem.lean` and `Layered/MultiProcessTheorem.lean`,
 each public, with the reviewed statement and a proof that names the assembled proof. No statement
 file mentions `sorry` or `native_decide`.
 """
@@ -126,12 +126,33 @@ MULTI_PROCESS_KERNEL_CONSISTENT = """theorem kernel_consistent (b : BuildIdentit
       (∀ (k : Nat) tr, F[k]? = some tr → Runs b (UsedSnapshotWrite W k) tr) → ConsistentFamily F W :=
   Layered.Stateful.kernel_consistent_multi_process_assembled b host"""
 
+KERNEL_CONSTANT_PREFIX_TYPING = """theorem kernel_constant_prefix_typing (b : BuildIdentity) :
+    ∀ (tr : Transcript), Runs b tr →
+      ∃ ms, ValidHandleInterp tr ms ∧
+        ∀ i, i ≤ tr.length → ∀ iid, ConstantPrefixTyping (settledDecls (tr.take i) ms iid) :=
+  Layered.Stateful.kernel_constant_prefix_typing_assembled b"""
+
+MULTI_PROCESS_KERNEL_CONSTANT_PREFIX_TYPING = """theorem kernel_constant_prefix_typing (b : BuildIdentity) (host : StdLibAndImagePremises b) :
+    ∀ (F : List Transcript) (W : ArtifactProvenance F),
+      (∀ (k : Nat) (tr : Transcript), F[k]? = some tr → Runs b (UsedSnapshotWrite W k) tr) →
+      HasBlake3Collision F ∨
+      ∃ (ms : Nat → Nat → InputId → HandleInterp) (importRen : Model.EventPos → Model.Renaming),
+        ValidFamilyInterp F W ms ∧
+        ∀ (k : Nat) (tr : Transcript), F[k]? = some tr →
+          ∀ i, i ≤ tr.length → ∀ iid, ConstantPrefixTyping (settledDecls F W ms importRen k i iid) :=
+  Layered.Stateful.kernel_constant_prefix_typing_multi_process_assembled b host"""
+
 # Each theorem file's theorems, by name.
 THEOREMS = {
-    THEOREM: {"kernel_sound": KERNEL_SOUND, "kernel_consistent": KERNEL_CONSISTENT},
+    THEOREM: {
+        "kernel_sound": KERNEL_SOUND,
+        "kernel_consistent": KERNEL_CONSISTENT,
+        "kernel_constant_prefix_typing": KERNEL_CONSTANT_PREFIX_TYPING,
+    },
     MULTI_PROCESS_THEOREM: {
         "kernel_sound": MULTI_PROCESS_KERNEL_SOUND,
         "kernel_consistent": MULTI_PROCESS_KERNEL_CONSISTENT,
+        "kernel_constant_prefix_typing": MULTI_PROCESS_KERNEL_CONSTANT_PREFIX_TYPING,
     },
 }
 

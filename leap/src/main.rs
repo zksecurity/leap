@@ -1,6 +1,7 @@
 use leap_elab::artifact;
 mod build;
 mod cli;
+mod commands;
 mod launch;
 mod lsp;
 mod shared;
@@ -71,28 +72,23 @@ fn command() {
         leap_sys::allocator::configure_build_allocator();
         fast_exit(cli::run_check_build(std::path::Path::new(dir)));
     }
-    // Run as `leap`, the command line that replaces Lake's.
-    if std::path::Path::new(&args[0]).file_name().is_some_and(|name| name == "leap") {
-        std::process::exit(cli::main(&args[1..]));
-    }
-    // Run as `lake`, when invoked through an elan custom toolchain (`vscode-lean4` runs `lake serve`).
-    if std::path::Path::new(&args[0]).file_name().is_some_and(|name| name == "lake") {
-        std::process::exit(cli::lake_main(&args[1..]));
+    // Dispatch shipped commands listed in `release/commands.txt` by `argv[0]`.
+    if let Some(shipped) = commands::ShippedCommand::from_arg0(std::ffi::OsStr::new(&args[0])) {
+        match shipped {
+            commands::ShippedCommand::Leap => std::process::exit(cli::main(&args[1..])),
+            commands::ShippedCommand::Lake => std::process::exit(cli::lake_main(&args[1..])),
+            commands::ShippedCommand::Lean => std::process::exit(cli::lean_main(&args[1..])),
+            commands::ShippedCommand::Leanchecker => {
+                leap_sys::allocator::configure_build_allocator();
+                fast_exit(build::leanchecker::main(&args[1..]));
+            }
+        }
     }
     // Run as `lean4export`, the exporter comparator starts (`COMPARATOR_LEAN4EXPORT`) with its arguments: Landlock
     // lets it execute this one binary, so it cannot be a script running `leap export`.
     if std::path::Path::new(&args[0]).file_name().is_some_and(|name| name == "lean4export") {
         let export: Vec<String> = std::iter::once("export".to_string()).chain(args[1..].iter().cloned()).collect();
         std::process::exit(cli::main(&export));
-    }
-    // Run as `lean`, for `--server`, `--version`, `--run`, and Lake target helpers (`cli::lean_main`).
-    if std::path::Path::new(&args[0]).file_name().is_some_and(|name| name == "lean") {
-        std::process::exit(cli::lean_main(&args[1..]));
-    }
-    // Run as `leanchecker`, verifying `.olean` files and NDJSON exports with Leap's kernel (`build::leanchecker`).
-    if std::path::Path::new(&args[0]).file_name().is_some_and(|name| name == "leanchecker") {
-        leap_sys::allocator::configure_build_allocator();
-        fast_exit(build::leanchecker::main(&args[1..]));
     }
     let command = args.get(1).map(String::as_str);
     if matches!(command, Some("build" | "build-worker" | "kernel-worker" | "lsp-worker" | "lsp-template")) {

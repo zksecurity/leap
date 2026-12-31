@@ -17,7 +17,7 @@ import LeapRefinement.Models.Host
 /-!
 # The flush pipeline of an input
 
-Snapshots for checking, the worker dispatch loop and `dispatch_batch`, the settlement of a batch in `settle_batch`, and the composed `check_queued_with_order` and `flush`: what each keeps of the input's environment, terms, views and stores, and the dispatch facts of every spawned worker handle (its private fork of the frozen terms and the store it was given, popped from the pool or seeded with the base verdicts). The worker's own check is not described here.
+Snapshots for checking, the worker dispatch loop and `dispatch_batch`, the settlement of a batch in `settle_batch`, and the composed `check_queued` and `flush`: what each keeps of the input's environment, terms, views and stores, and the dispatch facts of every spawned worker handle (its private fork of the frozen terms and the store it was given, popped from the pool or seeded with the base verdicts). The worker's own check is not described here.
 -/
 
 set_option autoImplicit false

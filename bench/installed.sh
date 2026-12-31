@@ -17,7 +17,11 @@ done
 cp "$tree/leap/target/measure/leap-elab" "$tree/leap/target/measure/leap-launch" "$out/bin/"
 # Without debug information, as shipped: a first build reads the whole binary for its native library's key.
 objcopy --strip-debug "$out/bin/leap-elab"
-for name in leap lean lake; do ln -s leap-elab "$out/bin/$name"; done
+cp "$tree/release/commands.txt" "$out/commands.txt"
+while IFS= read -r name; do
+  case $name in ''|'#'*) continue ;; esac
+  ln -s leap-elab "$out/bin/$name"
+done < "$tree/release/commands.txt"
 ln -s "$set" "$out/toolchain"
 export LEAP_TOOLCHAIN=$out/toolchain
 "$out/bin/leap-elab" native-env > /dev/null

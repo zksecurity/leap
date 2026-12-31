@@ -784,10 +784,10 @@ impl<C: Core> Elab<C> {
         let mut ety = ety;
         for _ in &alt.not_alt_idxs {
             let t = self.whnf_forall_pub(ety)?;
-            let E::Pi(_, _, d, b) = self.m.st_ref().get(t) else {
+            let E::Pi(x, _, d, b) = self.m.st_ref().get(t) else {
                 return err(format!("Incorrect number of overlap hypotheses in the right-hand-side, expected {}", alt.not_alt_idxs.len()));
             };
-            let h = self.m.new_mvar(d, MKind::Natural);
+            let h = self.m.new_mvar_named(d, MKind::Natural, x);
             ety = self.m.st().instantiate1(b, h);
             not_alts.push(h);
         }

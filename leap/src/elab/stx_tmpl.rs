@@ -1,6 +1,6 @@
 //! Syntax trees as literals, for the commands and terms native code builds as Lean code builds them with quotations
 //! (a deriving handler's `elabCommand`). A template is a tree in s-expression form: `(kind arg…)` a node, `"…"` an
-//! atom (Rust string escapes), `` `name `` an identifier, `$x` the tree bound to `x`, and `$x*` the trees bound to
+//! atom (Rust string escapes), `` `name `` an identifier (`` `[anonymous] `` the anonymous one), `$x` the tree bound to `x`, and `$x*` the trees bound to
 //! `x` spliced among the node's arguments.
 use super::Elab;
 use crate::core::Core;
@@ -123,6 +123,8 @@ impl<C: Core> Elab<C> {
                 vec![Syntax::with_info(Node::Node(kind, args), info)]
             }
             T::Atom(a) => vec![Syntax::with_info(Node::Atom(a.clone()), info)],
+            // The identifier of a quotation's `hygieneInfo`: no name, and no text.
+            T::Ident(n) if n == "[anonymous]" => vec![Syntax::with_info(Node::Ident(crate::name::Name::ANON, crate::syntax::IdentMeta::new(Vec::new(), Some("".into()))), info)],
             T::Ident(n) => vec![Syntax::with_info(Node::Ident(self.m.st().names.of(n), crate::syntax::IdentMeta::EMPTY), info)],
             T::Hole(x) => match find(x) {
                 Bind::One(s) => vec![s.clone()],

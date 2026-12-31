@@ -1,0 +1,7 @@
+# Commands shipped in every release's bin/ (symlinks to leap-elab), installed in
+# $LEAP_HOME/front/bin/ (symlinks to leap-launch), and dispatched by leap-launch and leap-elab.
+# Non-`leap` entries are also linked into Lake workspace sysroots (.lake/leap/bin).
+leap
+lean
+lake
+leanchecker

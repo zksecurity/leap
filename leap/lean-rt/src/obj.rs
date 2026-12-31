@@ -309,7 +309,7 @@ impl Permanent {
     const fn new() -> Self { Self { next: ptr::null_mut(), end: ptr::null_mut(), reserved: 0, live: 0 } }
 }
 
-struct Free {
+pub(crate) struct Free {
     /// The head of each size class's list; a free cell's first word is the next one.
     heads: [*mut u8; SMALL / 8 + 1],
     /// The unused rest of the current chunk.
@@ -829,7 +829,7 @@ fn big_alloc(sz: usize) -> O {
 /// `o` must have been allocated by `raw_alloc(sz)` (with the same `sz`), have no remaining live references,
 /// and have already had any owned Rust payload (`BigInt`/finalizer) dropped.
 #[inline(always)]
-unsafe fn raw_free(o: O, sz: usize, free: Option<&mut Free>) {
+pub(crate) unsafe fn raw_free(o: O, sz: usize, free: Option<&mut Free>) {
     #[cfg(feature = "rc-check")]
     // SAFETY: caller guarantees exclusive dead cell `o`; under `rc-check` cells are poisoned in place rather than freed.
     unsafe {
@@ -1476,6 +1476,26 @@ impl Obj {
             }
         }
         Obj(p.cast(), std::marker::PhantomData)
+    }
+    /// `lean_copy_sarray` / `lean_copy_sarray_nonlinear`: copy any scalar array (any element size) with capacity
+    /// `cap.max(size)`, preserving its linearity mark and reporting nonlinear use when `nonlinear` and marked linear.
+    pub(crate) fn copy_sarray_raw(self, cap: usize, nonlinear: bool) -> Obj {
+        let r = self.borrow();
+        let (ah, elem, bytes) = r.sarray_parts().expect("a scalar array");
+        let marked = ah.header.other & LINEAR_MARK != 0;
+        if nonlinear && marked {
+            report_nonlinear("scalar array marked by `markLinear`");
+        }
+        let len = ah.size;
+        let new_cap = cap.max(len);
+        let mut dst = Obj(alloc_sarray_raw(elem, len, new_cap).cast(), std::marker::PhantomData);
+        {
+            let (dst_ah, _, dst_buf) = dst.sarray_parts_mut_bytes();
+            if marked { dst_ah.header.other |= LINEAR_MARK; }
+            dst_buf[..bytes.len()].write_copy_of_slice(bytes);
+        }
+        drop(self);
+        dst
     }
     /// Consume a closure `self`, writing its `fixed` captured arguments (with owned references transferred) into `dst`.
     /// When `self` is exclusive its cell is freed directly without touching child reference counts; when shared each
@@ -2773,6 +2793,33 @@ impl<'a, T> Ref<'a, T> {
             }
         };
         align8(sz)
+    }
+    /// Salient byte size of a heap object (`lean_object_data_byte_size`): excludes unused capacity and padding.
+    pub fn data_byte_size(self) -> usize {
+        let r = self.erase_any();
+        let Some(h) = r.header() else { return 0; };
+        if h.tag <= MAX_CTOR_TAG {
+            h.heap_size() as usize
+        } else {
+            match h.tag {
+                ARRAY => 24 + 8 * r.array_parts().expect("array").0.size,
+                SCALAR_ARRAY => {
+                    let (ah, elem, _) = r.sarray_parts().expect("scalar array");
+                    24 + elem * ah.size
+                }
+                STRING => 32 + r.string_parts().expect("string").0.size,
+                CLOSURE => 24 + 8 * r.closure_parts().expect("closure").0.fixed as usize,
+                PROMISE | REF | THUNK | TASK => if h.other == CELL_CONTEXT_MARK { 32 } else { 24 },
+                EXTERNAL => h.size() as usize,
+                MPZ => 8 + std::mem::size_of::<BigInt>(),
+                t => unreachable!("data byte size of an object with tag {t}"),
+            }
+        }
+    }
+    /// Element size and raw initialized bytes of any scalar array (`lean_sarray_eq_cold`).
+    pub(crate) fn sarray_raw_bytes(self) -> (usize, &'a [u8]) {
+        let (_, elem, bytes) = self.erase_any().sarray_parts().expect("a scalar array");
+        (elem, bytes)
     }
     /// The constructor index of a boxed scalar or an object (`lean_obj_tag`).
     #[inline(always)]
@@ -5088,6 +5135,35 @@ impl<T> Obj<crate::view::Array<T>> {
             dst
         }
     }
+    /// `lean_copy_expand_array` / `lean_copy_expand_array_nonlinear`: copy the array (preserving linearity mark),
+    /// doubling its capacity when `expand` is true; reports nonlinear use when `nonlinear` and marked linear.
+    pub(crate) fn copy_expand(self, expand: bool, nonlinear: bool) -> Self {
+        let r = self.borrow().erase_any();
+        let (ah, elems) = r.array_parts().expect("an array");
+        let n = ah.size;
+        let old_cap = ah.capacity;
+        let marked = ah.header.other & LINEAR_MARK != 0;
+        if nonlinear && marked {
+            report_nonlinear("array marked by `Array.markLinear`");
+        }
+        let cap = if expand {
+            if old_cap == 0 { 1 } else { 2 * old_cap }
+        } else {
+            old_cap
+        }.max(n);
+        let mut dst = Self::array_with_capacity(cap);
+        {
+            let (dst_ah, _, dst_spare) = dst.array_parts_mut();
+            if marked { dst_ah.header.other |= LINEAR_MARK; }
+            for (slot, &e) in dst_spare[..n].iter_mut().zip(elems) {
+                e.retain_n(1);
+                slot.write(e.0);
+            }
+            dst_ah.size = n;
+        }
+        drop(self);
+        dst
+    }
     /// Exclusive mutable slice of an array's elements.
     #[inline]
     pub(crate) fn array_slice_mut(&mut self) -> &mut [Obj<T>] {
@@ -5224,6 +5300,25 @@ impl Obj<crate::view::Str> {
         let mut out = Obj(copy, std::marker::PhantomData);
         if marked { out.set_linear_mark_exclusive(); }
         out
+    }
+    /// `lean_copy_string` / `lean_copy_string_nonlinear`: copy the string with capacity `cap` (at least `size`),
+    /// preserving its linearity mark and reporting nonlinear use when `nonlinear` and marked linear.
+    pub(crate) fn copy_cap(self, cap: usize, nonlinear: bool) -> Self {
+        let r = self.borrow().erase();
+        let (sh, text) = r.string_parts().expect("a string");
+        let marked = sh.header.other & LINEAR_MARK != 0;
+        if nonlinear && marked {
+            report_nonlinear("string marked by `String.markLinear`");
+        }
+        let copy = alloc_string_cap(text.as_bytes(), cap.max(sh.size), sh.length);
+        drop(self);
+        let mut out = Obj(copy, std::marker::PhantomData);
+        if marked { out.set_linear_mark_exclusive(); }
+        out
+    }
+    /// `lean_mk_string_unchecked`: allocate a string from already-validated UTF-8 bytes and known char count.
+    pub(crate) fn from_bytes_unchecked(bytes: &[u8], len_chars: usize) -> Self {
+        Obj(alloc_string_cap(bytes, bytes.len() + 1, len_chars), std::marker::PhantomData)
     }
     /// Append valid UTF-8 `t` (`n` Unicode scalar values) with room for `reserve` more bytes.
     pub(crate) fn string_append(self, t: &str, n: usize, reserve: usize) -> Self {

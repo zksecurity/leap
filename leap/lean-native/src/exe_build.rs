@@ -481,6 +481,52 @@ pub fn compile_ll_str_to_obj(ll_src: &str, obj: &Path, flags: &ExeCompileFlags) 
     compile_cgu_ll_to_obj(ll_src.to_owned(), false, obj, flags)
 }
 
+/// Cancellation token that tracks active LLVM subprocess PIDs so a cancelled background
+/// compilation can terminate in-flight `opt`/`llc` processes immediately.
+#[derive(Default)]
+pub struct CancelGroup {
+    cancelled: std::sync::atomic::AtomicBool,
+    pids: std::sync::Mutex<Vec<u32>>,
+}
+
+impl CancelGroup {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Mark cancelled and kill every currently registered child process with `SIGKILL`.
+    pub fn cancel(&self) {
+        let mut pids = self.pids.lock().unwrap_or_else(|e| e.into_inner());
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+        for pid in pids.drain(..) {
+            let _ = leap_sys::process::kill_force(pid as i32, false, true);
+        }
+    }
+
+    /// Register `pid` while the child is live; returns `false` if already cancelled.
+    fn register(&self, pid: u32) -> bool {
+        let mut pids = self.pids.lock().unwrap_or_else(|e| e.into_inner());
+        if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        pids.push(pid);
+        true
+    }
+
+    /// Unregister `pid` before `wait()` reaps it so a recycled PID can never be signalled.
+    fn unregister(&self, pid: u32) {
+        let mut pids = self.pids.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = pids.iter().position(|&p| p == pid) {
+            pids.swap_remove(pos);
+        }
+    }
+}
+
 /// Compile one in-memory LLVM IR CGU to relocatable object `obj` via piped `opt | llc` (zero
 /// intermediate `.ll`/`.bc` files on disk), or directly via `llc -O0` when `is_cold` (unless
 /// `-Os`/`-Oz` requests size optimization) or when `-O0` was explicitly requested. Takes ownership
@@ -491,8 +537,24 @@ pub fn compile_cgu_ll_to_obj(
     obj: &Path,
     flags: &ExeCompileFlags,
 ) -> Result<(), String> {
+    compile_cgu_ll_to_obj_cancelable(ll_src, is_cold, obj, flags, None)
+}
+
+/// Like [`compile_cgu_ll_to_obj`], aborting immediately if `cancel` is triggered before or during
+/// `opt`/`llc` execution.
+pub fn compile_cgu_ll_to_obj_cancelable(
+    ll_src: String,
+    is_cold: bool,
+    obj: &Path,
+    flags: &ExeCompileFlags,
+    cancel: Option<&CancelGroup>,
+) -> Result<(), String> {
     use std::io::{Read, Write};
     use std::process::Stdio;
+
+    if cancel.is_some_and(CancelGroup::is_cancelled) {
+        return Err(String::from("cancelled"));
+    }
 
     let bin = crate::tools();
     if let Some(parent) = obj.parent() {
@@ -514,6 +576,15 @@ pub fn compile_cgu_ll_to_obj(
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("running llc: {e}"))?;
+        let llc_pid = llc.id();
+        if let Some(cg) = cancel
+            && !cg.register(llc_pid)
+        {
+            let _ = llc.kill();
+            let _ = llc.wait();
+            let _ = std::fs::remove_file(&tmp);
+            return Err(String::from("cancelled"));
+        }
         let mut stdin = llc.stdin.take().expect("llc stdin");
         let mut stderr = llc.stderr.take().expect("llc stderr");
         let mut err_buf = Vec::new();
@@ -525,8 +596,13 @@ pub fn compile_cgu_ll_to_obj(
             });
             let _ = stderr.read_to_end(&mut err_buf);
         });
+        if let Some(cg) = cancel {
+            cg.unregister(llc_pid);
+        }
         let status = llc.wait().map_err(|e| format!("waiting for llc: {e}"))?;
-        if status.success() {
+        if cancel.is_some_and(CancelGroup::is_cancelled) {
+            Err(String::from("cancelled"))
+        } else if status.success() {
             std::fs::rename(&tmp, obj).map_err(|e| e.to_string())
         } else {
             Err(format!("llc failed: {}", String::from_utf8_lossy(&err_buf).trim()))
@@ -551,6 +627,15 @@ pub fn compile_cgu_ll_to_obj(
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("running opt: {e}"))?;
+        let opt_pid = opt.id();
+        if let Some(cg) = cancel
+            && !cg.register(opt_pid)
+        {
+            let _ = opt.kill();
+            let _ = opt.wait();
+            let _ = std::fs::remove_file(&tmp);
+            return Err(String::from("cancelled"));
+        }
         let opt_stdout = opt.stdout.take().expect("opt stdout");
         let llc_spawn = Command::new(bin.join("llc"))
             .args(&llc_args)
@@ -564,11 +649,26 @@ pub fn compile_cgu_ll_to_obj(
         let mut llc = match llc_spawn {
             Ok(child) => child,
             Err(e) => {
+                if let Some(cg) = cancel {
+                    cg.unregister(opt_pid);
+                }
                 let _ = opt.kill();
                 let _ = opt.wait();
                 return Err(format!("running llc: {e}"));
             }
         };
+        let llc_pid = llc.id();
+        if let Some(cg) = cancel
+            && !cg.register(llc_pid)
+        {
+            cg.unregister(opt_pid);
+            let _ = llc.kill();
+            let _ = opt.kill();
+            let _ = llc.wait();
+            let _ = opt.wait();
+            let _ = std::fs::remove_file(&tmp);
+            return Err(String::from("cancelled"));
+        }
         let mut opt_stdin = opt.stdin.take().expect("opt stdin");
         let mut opt_stderr = opt.stderr.take().expect("opt stderr");
         let mut llc_stderr = llc.stderr.take().expect("llc stderr");
@@ -585,9 +685,15 @@ pub fn compile_cgu_ll_to_obj(
             });
             let _ = llc_stderr.read_to_end(&mut llc_err);
         });
+        if let Some(cg) = cancel {
+            cg.unregister(llc_pid);
+            cg.unregister(opt_pid);
+        }
         let llc_status = llc.wait().map_err(|e| format!("waiting for llc: {e}"))?;
         let opt_status = opt.wait().map_err(|e| format!("waiting for opt: {e}"))?;
-        if opt_status.success() && llc_status.success() {
+        if cancel.is_some_and(CancelGroup::is_cancelled) {
+            Err(String::from("cancelled"))
+        } else if opt_status.success() && llc_status.success() {
             std::fs::rename(&tmp, obj).map_err(|e| e.to_string())
         } else {
             let mut msg = String::new();
@@ -1088,6 +1194,54 @@ mod tests {
         );
         assert!(cold_err.is_err());
         assert!(!bad_obj.exists());
+
+        // Pre-cancelled CancelGroup aborts immediately without spawning or writing output.
+        let cg = CancelGroup::new();
+        cg.cancel();
+        let cancel_obj = dir.join("cancelled.o");
+        let cancel_err = compile_cgu_ll_to_obj_cancelable(
+            ll.to_owned(),
+            false,
+            &cancel_obj,
+            &ExeCompileFlags::default(),
+            Some(&cg),
+        );
+        assert!(cancel_err.is_err());
+        assert!(!cancel_obj.exists());
+
+        // Cancelling a running child kills it immediately and removes any temp files.
+        let live_cg = std::sync::Arc::new(CancelGroup::new());
+        let mut big_ll = String::new();
+        for i in 0..1200 {
+            big_ll.push_str(&format!(
+                "define dso_local i64 @g{i}(i64 %x) nounwind {{\n  %a = mul i64 %x, {i}\n  %b = add i64 %a, 7\n  ret i64 %b\n}}\n"
+            ));
+        }
+        let live_obj = dir.join("live-cancel.o");
+        let cg_killer = std::sync::Arc::clone(&live_cg);
+        let start = std::time::Instant::now();
+        let killer = std::thread::spawn(move || {
+            for _ in 0..200 {
+                if !cg_killer.pids.lock().unwrap().is_empty() {
+                    cg_killer.cancel();
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            cg_killer.cancel();
+            false
+        });
+        let live_res = compile_cgu_ll_to_obj_cancelable(
+            big_ll,
+            false,
+            &live_obj,
+            &ExeCompileFlags::default(),
+            Some(&live_cg),
+        );
+        let _ = killer.join();
+        assert!(live_res.is_err(), "cancelled compile must return Err");
+        assert!(!live_obj.exists(), "cancelled compile must not publish output");
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

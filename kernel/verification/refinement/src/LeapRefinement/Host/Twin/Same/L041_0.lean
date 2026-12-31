@@ -9,8 +9,8 @@ public import LeapRefinement.Host.Twin.Same.L003_1
 public import LeapRefinement.Host.Twin.Same.L005_1
 public import LeapRefinement.Host.Twin.Same.L005_2
 public import LeapRefinement.Host.Twin.Same.L007_2
+public import LeapRefinement.Host.Twin.Same.L008_1
 public import LeapRefinement.Host.Twin.Same.L009_0
-public import LeapRefinement.Host.Twin.Same.L009_1
 public import LeapRefinement.Host.Twin.Same.L017_0
 public import LeapRefinement.Host.Twin.Same.L019_0
 public import LeapRefinement.Host.Twin.Same.L021_0
@@ -23,5 +23,5 @@ meta import LeapRefinement.Host.SameCores
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L041_0 Kernel.inductive.check_block_with_store
-derive_same_for LeapRefinement.Host.Twin.Bodies.L041_0 Kernel.parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L041_0 Kernel.parse.Input.check_queued.closure.Insts.CoreOpsFunctionFnOnceTupleMut1InputResultTupleErrorDiagnostic.call_once
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L041_0

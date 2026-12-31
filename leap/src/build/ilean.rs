@@ -45,7 +45,7 @@ impl LspRange {
 type Text = Rc<str>;
 
 /// The name of a free variable. Only which ones are the same matters: none is written.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum FVarName {
     /// `_uniq.N`, as nearly all are.
     Unique(u64),
@@ -66,10 +66,28 @@ impl FVarName {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum RawIdent {
-    Const { module: Text, name: Text },
+    /// By its number in [`Constants`].
+    Const(u32),
     FVar(FVarName),
+}
+
+/// The constants referred to, each once: its module and its name.
+#[derive(Default)]
+struct Constants {
+    texts: Vec<(Text, Text)>,
+    numbers: FxHashMap<(Text, Text), u32>,
+}
+
+impl Constants {
+    fn number(&mut self, module: Text, name: Text) -> RawIdent {
+        let texts = &mut self.texts;
+        RawIdent::Const(*self.numbers.entry((module, name)).or_insert_with_key(|key| {
+            texts.push(key.clone());
+            texts.len() as u32 - 1
+        }))
+    }
 }
 
 /// The bytes of the file that a reference's syntax takes, from the start to the end, each where a character starts or at the end of the file:
@@ -144,8 +162,9 @@ pub(crate) struct IleanCollector {
     direct_imports: Vec<DirectImport>,
     raw_refs: Vec<RawRef>,
     fvar_aliases: Vec<(FVarName, FVarName)>,
-    /// The constants that the command at hand refers to. The next command can give a name another number.
-    constants: FxHashMap<crate::name::Name, RawIdent>,
+    constants: Constants,
+    /// Those that the command at hand refers to. The next command can give a name another number.
+    of_command: FxHashMap<crate::name::Name, RawIdent>,
     /// The names of the modules that declare constants referred to, by their numbers.
     modules: FxHashMap<u32, Text>,
 }
@@ -158,14 +177,15 @@ impl IleanCollector {
             direct_imports,
             raw_refs: Vec::new(),
             fvar_aliases: Vec::new(),
-            constants: FxHashMap::default(),
+            constants: Constants::default(),
+            of_command: FxHashMap::default(),
             modules: FxHashMap::default(),
         }
     }
 
     /// Extract all references and `FVarAliasInfo` pairs from one command's `CommandInfo`.
     pub(crate) fn collect_command(&mut self, elab: &Elab<Meta>, info: &CommandInfo) {
-        self.constants.clear();
+        self.of_command.clear();
         let trees = info.complete();
         for tree in trees.borrow().iter() {
             self.visit_tree(elab, tree, None);
@@ -324,19 +344,19 @@ impl IleanCollector {
     fn const_ident_from_lean_name(&mut self, elab: &Elab<Meta>, name: Ref<'_, lean::Name>) -> RawIdent {
         match lookup_native_name(&elab.m.st.names, name) {
             Some(native) => self.const_ident_from_native_name(elab, native),
-            None => RawIdent::Const { module: self.module_name.clone(), name: lean_name_to_string(name).into() },
+            None => self.constants.number(self.module_name.clone(), lean_name_to_string(name).into()),
         }
     }
 
     fn const_ident_from_native_name(&mut self, elab: &Elab<Meta>, name: crate::name::Name) -> RawIdent {
-        if let Some(ident) = self.constants.get(&name) { return ident.clone(); }
+        if let Some(ident) = self.of_command.get(&name) { return ident.clone(); }
         let names = &elab.m.st.names;
         let module = match declaring_module(elab, name) {
             Some((modules, m)) => self.modules.entry(m).or_insert_with(|| native_name_to_string(names, modules.name(m)).into()).clone(),
             None => self.module_name.clone(),
         };
-        let ident = RawIdent::Const { module, name: native_name_to_string(names, name).into() };
-        self.constants.insert(name, ident.clone());
+        let ident = self.constants.number(module, native_name_to_string(names, name).into());
+        self.of_command.insert(name, ident.clone());
         ident
     }
 
@@ -361,7 +381,7 @@ impl IleanCollector {
                 );
             }
         }
-        build_ilean_json(&self.module_name, &self.direct_imports, self.raw_refs, self.fvar_aliases, &decl_ranges, |range| LspRange::from_bytes(&self.file_map, range))
+        build_ilean_json(&self.module_name, &self.direct_imports, &self.constants.texts, self.raw_refs, self.fvar_aliases, &decl_ranges, |range| LspRange::from_bytes(&self.file_map, range))
     }
 }
 
@@ -510,7 +530,7 @@ fn insert_union(id_map: &mut FxHashMap<RawIdent, RawIdent>, id: RawIdent, base_i
     }
 }
 
-fn combine_idents(refs: Vec<RawRef>, fvar_aliases: Vec<(FVarName, FVarName)>) -> Vec<RawRef> {
+fn combine_idents(constants: &[(Text, Text)], refs: Vec<RawRef>, fvar_aliases: Vec<(FVarName, FVarName)>) -> Vec<RawRef> {
     let mut pos_map: FxHashMap<ByteRange, RawIdent> = FxHashMap::default();
     for r in &refs {
         if r.is_binder {
@@ -542,17 +562,10 @@ fn combine_idents(refs: Vec<RawRef>, fvar_aliases: Vec<(FVarName, FVarName)>) ->
         }
     }
     let mut id_map: FxHashMap<RawIdent, RawIdent> = FxHashMap::default();
-    for (rep, mut members) in classes {
-        // Sort members so representative selection is deterministic even if an fvar-rooted class
-        // ever contains multiple distinct constants (independent of hash-map iteration order).
-        members.sort();
-        let mut best = rep;
-        for m in &members {
-            if matches!(best, RawIdent::FVar { .. }) && matches!(m, RawIdent::Const { .. }) {
-                best = m.clone();
-                break;
-            }
-        }
+    for (rep, members) in classes {
+        // The first constant by its text stands for a class that has no constant as its root, whatever order the map gives the members in.
+        let first = members.iter().filter_map(|m| if let RawIdent::Const(c) = m { Some(*c) } else { None }).min_by_key(|&c| &constants[c as usize]);
+        let best = match (&rep, first) { (RawIdent::FVar(_), Some(c)) => RawIdent::Const(c), _ => rep };
         for m in members {
             if m != best {
                 id_map.insert(m, best.clone());
@@ -573,37 +586,29 @@ fn combine_idents(refs: Vec<RawRef>, fvar_aliases: Vec<(FVarName, FVarName)>) ->
 fn build_ilean_json(
     module_name: &str,
     direct_imports: &[DirectImport],
+    constants: &[(Text, Text)],
     raw_refs: Vec<RawRef>,
     fvar_aliases: Vec<(FVarName, FVarName)>,
     decl_ranges: &FxHashMap<String, [u32; 8]>,
     lsp_range: impl Fn(ByteRange) -> LspRange,
 ) -> Vec<u8> {
-    let combined = combine_idents(raw_refs, fvar_aliases);
-
-    // `dedupReferences (allowSimultaneousBinderUse := false)` + `localVars := false`.
-    let mut by_id_and_range: FxHashMap<(Text, Text, ByteRange), RawRef> = FxHashMap::default();
-    for r in combined {
-        let RawIdent::Const { ref module, ref name } = r.ident else {
-            continue;
-        };
-        by_id_and_range
-            .entry((module.clone(), name.clone(), r.range))
-            .or_insert(r);
+    // `dedupReferences (allowSimultaneousBinderUse := false)` + `localVars := false`: of the references to a constant at one place the first counts.
+    let mut references: Vec<(u32, RawRef)> = combine_idents(constants, raw_refs, fvar_aliases).into_iter()
+        .filter_map(|r| if let RawIdent::Const(c) = r.ident { Some((c, r)) } else { None }).collect();
+    references.sort_by_key(|(c, r)| (*c, r.range));
+    references.dedup_by_key(|(c, r)| (*c, r.range));
+    // Each constant's, in the order of its module and its name.
+    let mut module_refs: Vec<(u32, RefInfo)> = Vec::new();
+    for (c, r) in references {
+        if module_refs.last().is_none_or(|(last, _)| *last != c) { module_refs.push((c, RefInfo::default())); }
+        module_refs.last_mut().unwrap().1.add_ref(RefLoc { range: r.range, parent_decl: r.parent_decl }, r.is_binder);
     }
-    let mut deduped: Vec<RawRef> = by_id_and_range.into_values().collect();
-    deduped.sort_by_key(|r| r.range);
-
-    let mut module_refs: BTreeMap<(Text, Text), RefInfo> = BTreeMap::new();
-    for r in deduped {
-        let RawIdent::Const { module, name } = r.ident else { continue };
-        let loc = RefLoc { range: r.range, parent_decl: r.parent_decl };
-        module_refs.entry((module, name)).or_default().add_ref(loc, r.is_binder);
-    }
+    module_refs.sort_unstable_by_key(|(c, _)| &constants[*c as usize]);
 
     let mut used_decls: BTreeMap<&str, [u32; 8]> = BTreeMap::new();
     // References that follow one another are mostly in the same declaration.
     let mut last: Option<&Text> = None;
-    for loc in module_refs.values().flat_map(|info| info.definition.iter().chain(&info.usages)) {
+    for loc in module_refs.iter().flat_map(|(_, info)| info.definition.iter().chain(&info.usages)) {
         let Some(parent) = &loc.parent_decl else { continue };
         if last.is_some_and(|l| Rc::ptr_eq(l, parent)) { continue; }
         last = Some(parent);
@@ -620,7 +625,8 @@ fn build_ilean_json(
         }
         write_json_str(&mut buf, decl);
         buf.push(b':');
-        write_u32_array8(&mut buf, *a);
+        write_numbers(&mut buf, a);
+        buf.push(b']');
     }
     buf.extend_from_slice(b"},\"directImports\":[");
     for (idx, imp) in direct_imports.iter().enumerate() {
@@ -640,7 +646,8 @@ fn build_ilean_json(
     buf.extend_from_slice(b"],\"module\":");
     write_json_str(&mut buf, module_name);
     buf.extend_from_slice(b",\"references\":[");
-    for (idx, ((m, n), info)) in module_refs.iter().enumerate() {
+    for (idx, (c, info)) in module_refs.iter().enumerate() {
+        let (m, n) = &constants[*c as usize];
         if idx > 0 {
             buf.push(b',');
         }
@@ -703,8 +710,7 @@ fn write_json_str(out: &mut Vec<u8>, s: &str) {
 }
 
 fn write_loc(out: &mut Vec<u8>, loc: &RefLoc, r: LspRange) {
-    use std::io::Write;
-    let _ = write!(out, "[{},{},{},{}", r.start_line, r.start_char, r.end_line, r.end_char);
+    write_numbers(out, &[r.start_line, r.start_char, r.end_line, r.end_char]);
     if let Some(parent) = &loc.parent_decl
         && !parent.is_empty()
     {
@@ -714,9 +720,19 @@ fn write_loc(out: &mut Vec<u8>, loc: &RefLoc, r: LspRange) {
     out.push(b']');
 }
 
-fn write_u32_array8(out: &mut Vec<u8>, a: [u32; 8]) {
-    use std::io::Write;
-    let _ = write!(out, "[{},{},{},{},{},{},{},{}]", a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+/// `[` and the numbers, with a comma between two.
+fn write_numbers(out: &mut Vec<u8>, numbers: &[u32]) {
+    for (k, &number) in numbers.iter().enumerate() {
+        out.push(if k == 0 { b'[' } else { b',' });
+        let (mut digits, mut at, mut rest) = ([0; 10], 10, number);
+        loop {
+            at -= 1;
+            digits[at] = b'0' + (rest % 10) as u8;
+            rest /= 10;
+            if rest == 0 { break; }
+        }
+        out.extend_from_slice(&digits[at..]);
+    }
 }
 
 #[cfg(test)]
@@ -757,6 +773,33 @@ mod tests {
         }
     }
 
+    /// The references of a constant come in the order of the file, the first of two at one place counts, and constants are ordered by their
+    /// texts, not by their numbers.
+    #[test]
+    fn references_are_ordered_and_each_place_counts_once() {
+        let constants: [(Text, Text); 3] = [("B".into(), "b".into()), ("A".into(), "z".into()), ("A".into(), "a".into())];
+        let at = |c: u32, start: usize, parent: &str, is_binder: bool| RawRef { ident: RawIdent::Const(c), range: (start, start + 1), parent_decl: Some(parent.into()), is_binder };
+        let refs = vec![at(0, 7, "p", false), at(1, 9, "q", false), at(0, 2, "p", false), at(2, 4, "p", true), at(0, 7, "other", true), at(2, 1, "q", false), at(2, 6, "q", true)];
+        let json = build_ilean_json("M", &[], &constants, refs, Vec::new(), &FxHashMap::default(), |(start, end)| LspRange { start_line: 0, start_char: start as u32, end_line: 1234567890, end_char: end as u32 });
+        assert_eq!(std::str::from_utf8(&json).unwrap(), concat!(r#"{"decls":{},"directImports":[],"module":"M","references":["#,
+            r#"[0,"A","a"],{"definition":[0,4,1234567890,5,"p"],"usages":[[0,1,1234567890,2,"q"]]},"#,
+            r#"[0,"A","z"],{"definition":null,"usages":[[0,9,1234567890,10,"q"]]},"#,
+            r#"[0,"B","b"],{"definition":null,"usages":[[0,2,1234567890,3,"p"],[0,7,1234567890,8,"p"]]}],"version":6}"#));
+    }
+
+    /// Two free variables that stand for one place each are the same as two constants: the first by its text stands for all.
+    #[test]
+    fn the_first_constant_by_its_text_stands_for_a_class() {
+        let constants: [(Text, Text); 2] = [("M".into(), "b".into()), ("M".into(), "a".into())];
+        let fvar = |i| RawIdent::FVar(FVarName::Unique(i));
+        let r = |ident: RawIdent, start: usize, is_binder| RawRef { ident, range: (start, start + 1), parent_decl: None, is_binder };
+        // The binders at 1 and 3 are variables; constants are used there; the alias joins them.
+        let refs = vec![r(fvar(1), 1, true), r(RawIdent::Const(0), 1, false), r(fvar(2), 3, true), r(RawIdent::Const(1), 3, false), r(fvar(1), 5, false)];
+        let combined = combine_idents(&constants, refs, vec![(FVarName::Unique(1), FVarName::Unique(2))]);
+        let distinct: FxHashSet<&RawIdent> = combined.iter().map(|r| &r.ident).collect();
+        assert_eq!(distinct.len(), 1, "{combined:?}");
+    }
+
     #[test]
     fn positions_within_a_character_are_those_of_its_start() {
         let c = IleanCollector::new("M".into(), "𝕜x", Vec::new());
@@ -780,7 +823,7 @@ mod tests {
                 is_binder: true,
             },
             RawRef {
-                ident: RawIdent::Const { module: "App.Dep".into(), name: "App.Dep.helper".into() },
+                ident: RawIdent::Const(0),
                 range: range_def,
                 parent_decl: Some("App.Dep.helper".into()),
                 is_binder: true,
@@ -812,7 +855,7 @@ mod tests {
             is_meta: false,
         }];
 
-        let bytes = { let map = FileMap::new(source); build_ilean_json("App.Dep", &imports, raw_refs, aliases, &decl_ranges, |range| LspRange::from_bytes(&map, range)) };
+        let bytes = { let map = FileMap::new(source); build_ilean_json("App.Dep", &imports, &[("App.Dep".into(), "App.Dep.helper".into())], raw_refs, aliases, &decl_ranges, |range| LspRange::from_bytes(&map, range)) };
         // Verify exact sorted key order matching stock Lean's `Json.compress`.
         let text = std::str::from_utf8(&bytes).expect("utf-8");
         assert!(text.starts_with("{\"decls\":{"));

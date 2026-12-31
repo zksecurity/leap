@@ -1,0 +1,1 @@
+- An instance is no longer refused as too large (`failed to synthesize instance`) because an earlier search found one for a part of its type ([#1723](https://github.com/zksecurity/leap/issues/1723)).

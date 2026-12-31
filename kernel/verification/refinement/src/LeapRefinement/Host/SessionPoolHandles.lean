@@ -11,7 +11,7 @@ any returning coarse run starts with `[]` live handles, pushes `(h, work)` on ea
 returning `.Ok h`, leaves live handles unchanged on `.checkersRun` returning `.Err _`, removes a
 matching `(h, work)` (up to `List.Perm`) on each `.handleWait h`, and finishes with `[]` live handles.
 
-Every pool read of a session entry lies inside `Kernel.parse.Input.check_queued_with_order`
+Every pool read of a session entry lies inside `Kernel.parse.Input.check_queued`
 (`dispatch_batch` → `dispatch` ×2 → `dispatch_loop` ×2 + `join_abandoned`, then `settle_batch` →
 `settle_batch_loop`). The six session calls that reach it (`flush`, `checkpoint`, `commitCp`,
 `whnfUnder`, `inferUnder`, `defEqUnder`) are closed compositionally; the remaining twenty-two
@@ -244,7 +244,7 @@ private theorem perm_push_handle {hs : List (WorkHandle × parse.Work)}
   simp only [List.map_cons, List.concat_eq_append, List.map_append]
   exact (hp.cons d.handle).trans (List.perm_append_singleton d.handle _).symm
 
-/-! ### 3. Worker-pool core functions (`join_abandoned`, `settle_batch`, `dispatch`, `check_queued_with_order`) -/
+/-! ### 3. Worker-pool core functions (`join_abandoned`, `settle_batch`, `dispatch`, `check_queued`) -/
 
 private theorem MBodySpec.noPool_bind {I : Type} {In Out : I → Type}
     {spec : ∀ i, In i → Cursor pureSignature → Out i → Cursor pureSignature → Prop}
@@ -470,13 +470,13 @@ private theorem vec_push_val {α : Type} {v v' : alloc.vec.Vec α} {x : α}
   · simp at h
 
 private theorem dispatch_loop1_spec (iter : core.ops.range.Range Usize) (self : parse.Input)
-    (work : parse.Input.dispatch_batch.closure_1) (dispatched : alloc.vec.Vec parse.Dispatched) :
+    (work : parse.Input.dispatch_batch.closure) (dispatched : alloc.vec.Vec parse.Dispatched) :
     CoreSpec (DispatchSpec dispatched)
-      ((Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1 iter self work dispatched).eval
-        (Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1 iter self work dispatched).entry) := by
-  unfold Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1
+      ((Twin.Body.Kernel.parse.Input.dispatch_loop.i3310911449.LeapRefinement.Host.Twin.Bodies.L008_1 iter self work dispatched).eval
+        (Twin.Body.Kernel.parse.Input.dispatch_loop.i3310911449.LeapRefinement.Host.Twin.Bodies.L008_1 iter self work dispatched).entry) := by
+  unfold Twin.Body.Kernel.parse.Input.dispatch_loop.i3310911449.LeapRefinement.Host.Twin.Bodies.L008_1
   apply Body.mutual_spec (spec := fun (_ : Unit)
-      (p : core.ops.range.Range Usize × parse.Input × parse.Input.dispatch_batch.closure_1 × alloc.vec.Vec parse.Dispatched) =>
+      (p : core.ops.range.Range Usize × parse.Input × parse.Input.dispatch_batch.closure × alloc.vec.Vec parse.Dispatched) =>
       DispatchSpec p.2.2.2)
   intro _ ⟨it, s, w, disp⟩
   refine MBodySpec.lift_bind fun a _ => MBodySpec.option_cases ?_ fun _ => ?_
@@ -512,13 +512,13 @@ private theorem dispatch_loop1_spec (iter : core.ops.range.Range Usize) (self : 
         .cons .runErr hsteps, by simp [DispatchPost, h1]⟩
 
 private theorem dispatch_loop3_spec (iter : core.ops.range.Range Usize) (self : parse.Input)
-    (work : parse.Input.dispatch_batch.closure_3) (dispatched : alloc.vec.Vec parse.Dispatched) :
+    (work : parse.Input.dispatch_batch.closure_2) (dispatched : alloc.vec.Vec parse.Dispatched) :
     CoreSpec (DispatchSpec dispatched)
-      ((Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1 iter self work dispatched).eval
-        (Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1 iter self work dispatched).entry) := by
-  unfold Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1
+      ((Twin.Body.Kernel.parse.Input.dispatch_loop.i334120501.LeapRefinement.Host.Twin.Bodies.L008_1 iter self work dispatched).eval
+        (Twin.Body.Kernel.parse.Input.dispatch_loop.i334120501.LeapRefinement.Host.Twin.Bodies.L008_1 iter self work dispatched).entry) := by
+  unfold Twin.Body.Kernel.parse.Input.dispatch_loop.i334120501.LeapRefinement.Host.Twin.Bodies.L008_1
   apply Body.mutual_spec (spec := fun (_ : Unit)
-      (p : core.ops.range.Range Usize × parse.Input × parse.Input.dispatch_batch.closure_3 × alloc.vec.Vec parse.Dispatched) =>
+      (p : core.ops.range.Range Usize × parse.Input × parse.Input.dispatch_batch.closure_2 × alloc.vec.Vec parse.Dispatched) =>
       DispatchSpec p.2.2.2)
   intro _ ⟨it, s, w, disp⟩
   refine MBodySpec.lift_bind fun a _ => MBodySpec.option_cases ?_ fun _ => ?_
@@ -578,10 +578,10 @@ private theorem CoreSpec.bind {α β : Type} {S₁ : Cursor pureSignature → α
   obtain ⟨a, mid, h1, h2⟩ := body_bind_eval_ok b g hev
   exact h a q mid y rest (hb q a mid h1) (hg a mid y rest h2)
 
-private theorem dispatch_batch_spec (self : parse.Input) (p : Usize × Usize) (use_ns_lex : Bool) :
+private theorem dispatch_batch_spec (self : parse.Input) (p : Usize × Usize) :
     CoreSpec DispatchBatchSpec
-      ((Twin.Body.Kernel.parse.Input.dispatch_batch self p use_ns_lex).eval
-        (Twin.Body.Kernel.parse.Input.dispatch_batch self p use_ns_lex).entry) := by
+      ((Twin.Body.Kernel.parse.Input.dispatch_batch self p).eval
+        (Twin.Body.Kernel.parse.Input.dispatch_batch self p).entry) := by
   unfold Twin.Body.Kernel.parse.Input.dispatch_batch
   refine CoreSpec.noPool_bind (by reads_within) (fun _ _ _ _ => dispatchBatchSpec_prepend_noPool) fun _ =>
     CoreSpec.lift_bind fun _ _ => CoreSpec.lift_bind fun _ _ => CoreSpec.lift_bind fun _ _ =>
@@ -592,11 +592,7 @@ private theorem dispatch_batch_spec (self : parse.Input) (p : Usize × Usize) (u
     CoreSpec.lift_bind fun _ _ => CoreSpec.lift_bind fun _ _ => CoreSpec.lift_bind fun _ _ =>
     CoreSpec.lift_bind fun _ _ => CoreSpec.lift_bind fun a12 _ => CoreSpec.lift_bind fun _ _ => ?_
   · split
-    · refine Body.ReadsWithin.bind ?_ fun _ => Body.ReadsWithin.lift _
-      split
-      · exact Body.ReadsWithin.bind (Body.ReadsWithin.lift _) fun _ => by reads_within
-      · exact Body.ReadsWithin.bind (Body.ReadsWithin.lift _) fun _ =>
-          Body.ReadsWithin.bind (by reads_within) fun _ => Body.ReadsWithin.lift _
+    · exact Body.ReadsWithin.bind (Body.ReadsWithin.lift _) fun _ => by reads_within
     · exact Body.ReadsWithin.lift _
   · refine CoreSpec.bind
       (S₁ := fun q (a14 : parse.Input × core.result.Result (alloc.vec.Vec parse.Dispatched) String) mid1 =>
@@ -616,7 +612,7 @@ private theorem dispatch_batch_spec (self : parse.Input) (p : Usize × Usize) (u
         obtain ⟨_, hok, hpr⟩ := bind_eq_ok hd2
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hpr)
         obtain ⟨rfl⟩ := Result.ok_injective hok
-        unfold Twin.Body.Kernel.parse.Input.dispatch.i957972759.LeapRefinement.Host.Twin.Bodies.L009_1 at hd1
+        unfold Twin.Body.Kernel.parse.Input.dispatch.i553265416.LeapRefinement.Host.Twin.Bodies.L008_1 at hd1
         exact dispatch_loop1_spec _ _ _ _ q a_d mid_d hd1 [] .nil
       · refine CoreSpec.lift_bind fun _ _ =>
           CoreSpec.noPool_bind (by reads_within)
@@ -629,7 +625,7 @@ private theorem dispatch_batch_spec (self : parse.Input) (p : Usize × Usize) (u
         obtain ⟨_, hok, hpr⟩ := bind_eq_ok hd2
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hpr)
         obtain ⟨rfl⟩ := Result.ok_injective hok
-        unfold Twin.Body.Kernel.parse.Input.dispatch.i3750508433.LeapRefinement.Host.Twin.Bodies.L009_1 at hd1
+        unfold Twin.Body.Kernel.parse.Input.dispatch.i1059912316.LeapRefinement.Host.Twin.Bodies.L008_1 at hd1
         exact dispatch_loop3_spec _ _ _ _ q a_d mid_d hd1 [] .nil
     · intro ⟨self1, dispatched⟩ mid1 out rest h2
       cases dispatched with
@@ -663,13 +659,13 @@ private theorem dispatch_batch_spec (self : parse.Input) (p : Usize × Usize) (u
         obtain ⟨e', he'⟩ := hout
         exact ⟨pre1, hs_out, hq1, hst1, by rw [he']; exact hpost1⟩
 
-private theorem check_queued_closure_balanced (c : parse.Input.check_queued_with_order.closure) (self : parse.Input) :
+private theorem check_queued_closure_balanced (c : parse.Input.check_queued.closure) (self : parse.Input) :
     HandlesBalanced
-      (Twin.Body.Kernel.parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once c self) := by
-  unfold Twin.Body.Kernel.parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once
+      (Twin.Body.Kernel.parse.Input.check_queued.closure.Insts.CoreOpsFunctionFnOnceTupleMut1InputResultTupleErrorDiagnostic.call_once c self) := by
+  unfold Twin.Body.Kernel.parse.Input.check_queued.closure.Insts.CoreOpsFunctionFnOnceTupleMut1InputResultTupleErrorDiagnostic.call_once
   intro q out rest hev
   obtain ⟨a, mid, h1, h2⟩ := body_bind_eval_ok _ _ hev
-  obtain ⟨p₁, hs_out, hq1, hst1, hpost1⟩ := dispatch_batch_spec self c.1 c.2 q a mid h1
+  obtain ⟨p₁, hs_out, hq1, hst1, hpost1⟩ := dispatch_batch_spec self c q a mid h1
   cases ha : a.1 with
   | Ok val =>
     rw [ha] at h2 hpost1
@@ -683,33 +679,29 @@ private theorem check_queued_closure_balanced (c : parse.Input.check_queued_with
     obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective hpr)
     exact ⟨p₁, hq1, hst1⟩
 
-private theorem guarded_check_queued_balanced (self : parse.Input) (f : parse.Input.check_queued_with_order.closure) :
-    HandlesBalanced (Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0 self f) := by
-  unfold Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0
+private theorem guarded_check_queued_balanced (self : parse.Input) (f : parse.Input.check_queued.closure) :
+    HandlesBalanced (Twin.Body.Kernel.parse.Input.guarded.i2926873426.LeapRefinement.Host.Twin.Bodies.L042_0 self f) := by
+  unfold Twin.Body.Kernel.parse.Input.guarded.i2926873426.LeapRefinement.Host.Twin.Bodies.L042_0
   exact HandlesBalanced.bind (check_queued_closure_balanced f _) fun _ => HandlesBalanced.lift _
 
-theorem check_queued_with_order_balanced (self : parse.Input) (store_budget : Usize × Usize) (use_ns_lex : Bool) :
-    HandlesBalanced (Twin.Body.Kernel.parse.Input.check_queued_with_order self store_budget use_ns_lex) := by
-  unfold Twin.Body.Kernel.parse.Input.check_queued_with_order
+theorem check_queued_balanced (self : parse.Input) (store_budget : Usize × Usize) :
+    HandlesBalanced (Twin.Body.Kernel.parse.Input.check_queued self store_budget) := by
+  unfold Twin.Body.Kernel.parse.Input.check_queued
   refine HandlesBalanced.bind (HandlesBalanced.lift _) fun _ => HandlesBalanced.dite
     (fun _ => HandlesBalanced.lift _) (fun _ => guarded_check_queued_balanced self _)
 
-/-! ### 4. Callers above `check_queued_with_order` and `coarseEntry_handlesBalanced` -/
+/-! ### 4. Callers above `check_queued` and `coarseEntry_handlesBalanced` -/
 
-theorem flush_with_order_balanced (self : parse.Input) (use_ns_lex : Bool) :
-    HandlesBalanced (Twin.Body.Kernel.parse.Input.flush_with_order self use_ns_lex) := by
-  unfold Twin.Body.Kernel.parse.Input.flush_with_order
+theorem flush_balanced (self : parse.Input) :
+    HandlesBalanced (Twin.Body.Kernel.parse.Input.flush self) := by
+  unfold Twin.Body.Kernel.parse.Input.flush
   refine HandlesBalanced.bind (HandlesBalanced.lift _) fun _ =>
     HandlesBalanced.result_cases (fun _ => ?_) (fun _ => HandlesBalanced.lift _)
   refine HandlesBalanced.bind (HandlesBalanced.lift _) fun _ =>
     HandlesBalanced.bind (HandlesBalanced.lift _) fun _ =>
-    HandlesBalanced.bind (check_queued_with_order_balanced self _ use_ns_lex) fun _ =>
+    HandlesBalanced.bind (check_queued_balanced self _) fun _ =>
     HandlesBalanced.bind (HandlesBalanced.of_readsWithin (by reads_within)) fun _ =>
     HandlesBalanced.lift _
-
-theorem flush_balanced (self : parse.Input) :
-    HandlesBalanced (Twin.Body.Kernel.parse.Input.flush self) :=
-  flush_with_order_balanced self false
 
 theorem checkpoint_balanced (self : parse.Input) :
     HandlesBalanced (Twin.Body.Kernel.parse.transaction.Input.checkpoint self) := by

@@ -642,7 +642,7 @@ mod tests {
         assert_eq!(fork.app(0, 1), added);
         drop(fork);
         loaded.t.retire(fork_lease);
-        let (snapshot, snapshot_lease) = loaded.env.snapshot_for_checking();
+        let (snapshot, snapshot_lease) = loaded.env.snapshot_for_checking(true);
         let new_name = loaded.env.name("new.name");
         assert!(snapshot.name_map().get("new.name").is_none());
         assert_eq!(loaded.env.name_map().get("new.name"), Some(&new_name));

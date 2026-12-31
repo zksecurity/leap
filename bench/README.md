@@ -11,6 +11,7 @@ The workloads leap is tested and measured against, and the harnesses that build,
 - [leap-build/](leap-build): `leap build` end to end on small Lake workspaces (`root`, `dep`, `ffi`, `ffi-dep`): the smoke test, cold builds, early cutoff, the plan cache, and the message comparison with stock.
 - [leap-build/regressions/](leap-build/regressions): standalone Lean files that pass both stock Lean and `leap lean` with a fresh cache. `validate-part.sh` checks each with both; a stock failure fails the part, a leap failure is a coverage miss by file.
 - [lean-tests/](lean-tests) ([README](lean-tests/README.md)): Lean's own test suite run through leap, with the accepted deviations from stock (`deviations.tsv`).
+- [random/](random) (`run.py`): files of random declarations about one part of leap each, elaborated by stock Lean and by leap, which have to print the same; the differences that stay are in `accepted.json`.
 - [lsp/](lsp): the language server's session check on a fixture project (`session.py`) and a differential harness against stock's server (`diff.py`).
 - [kernel-arena/](kernel-arena): leap-kernel on the Lean Kernel Arena's Mathlib export (`run.sh`, `export.sh`, pinned by `mathlib.ndjson.sha256`) and A/Bs against main (`ab.sh`, `elab-ab.sh`).
 

@@ -92,7 +92,7 @@ impl Host for Elab<Meta> {
     /// The elaborator's `resolveGlobalName` (aliases, `protected` names, `open`s), with the private names of the
     /// module and its effective `import all` modules whatever the exporting state.
     fn resolve_global(&mut self, id: Name, opened: &[Name]) -> Vec<(Name, Vec<Name>)> {
-        let mut private_modules = vec![self.module];
+        let mut private_modules = vec![self.main_module()];
         if self.module_file {
             private_modules.extend(self.m.import_all_modules.iter().copied());
         }

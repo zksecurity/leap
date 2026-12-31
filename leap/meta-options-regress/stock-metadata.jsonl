@@ -1,5 +1,0 @@
-{"funIndInfo":"LeapOptionsFixture.baseline.induct_unfolding","funName":"LeapOptionsFixture.baseline","levelMask":[],"params":["target"]}
-{"funIndInfo":"LeapOptionsFixture.commandScope.induct","funName":"LeapOptionsFixture.commandScope","levelMask":[],"params":["target"]}
-{"funIndInfo":"LeapOptionsFixture.recovery.induct_unfolding","funName":"LeapOptionsFixture.recovery","levelMask":[],"params":["target"]}
-{"funIndInfo":"LeapOptionsFixture.sourceScope.induct","funName":"LeapOptionsFixture.sourceScope","levelMask":[],"params":["target"]}
-{"funIndInfo":"LeapOptionsFixture.tacticScope.induct","funName":"LeapOptionsFixture.tacticScope","levelMask":[],"params":["target"]}

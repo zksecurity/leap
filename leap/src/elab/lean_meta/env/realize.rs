@@ -39,6 +39,9 @@ pub(super) struct Scopes {
     /// modules with different imports.
     import_roots: FxHashMap<ImportKey, (Rc<Context>, bool)>,
     pub(super) active: usize,
+    /// Active `run_in_command_scope` context id (0 outside `run_in_command_scope` or inside `isolated_scope` /
+    /// `activate_command` / incremental `old? = some` runs).
+    command_scope: usize,
     invocation: usize,
     next_invocation: usize,
     objects: super::super::handles::Objects,
@@ -150,6 +153,9 @@ pub(in crate::elab::lean_meta) struct ExtensionView {
     pub(in crate::elab::lean_meta) base: ExtensionStates,
     /// The explicit extension states of the current forwarded command's Lean environment.
     pub(in crate::elab::lean_meta) forwarded_exts: Option<State>,
+    /// The `EnvironmentHeader` of the current forwarded command inside an import-root `run_in_command_scope`,
+    /// preserving `setMainModule` changes across callbacks and back to `Command.State.env`.
+    pub(in crate::elab::lean_meta) forwarded_header: Option<State>,
     pub(in crate::elab::lean_meta) dependency_layer: usize,
     pub(in crate::elab::lean_meta) layers_ready: bool,
     /// A saved imported environment retains its main module's identity after removing its local data.
@@ -238,9 +244,10 @@ pub(in crate::elab::lean_meta) struct Lookups {
 impl ExtensionView {
     /// Whether `other` is this view, not changed since one was captured from the other.
     fn same(&self, other: &Self) -> bool {
-        let Self { base, forwarded_exts, dependency_layer, layers_ready, main_module, order, scoped_dependency_layer, scoped_entries_layer, scope_log, scope_seen, initial, replay_local, record_module, visible, module_error, project, carried, entries_layer, applied, record_layers, layered_bases } = self;
+        let Self { base, forwarded_exts, forwarded_header, dependency_layer, layers_ready, main_module, order, scoped_dependency_layer, scoped_entries_layer, scope_log, scope_seen, initial, replay_local, record_module, visible, module_error, project, carried, entries_layer, applied, record_layers, layered_bases } = self;
         base.ptr_eq(&other.base)
             && *forwarded_exts == other.forwarded_exts
+            && *forwarded_header == other.forwarded_header
             && *dependency_layer == other.dependency_layer
             && *layers_ready == other.layers_ready
             && *main_module == other.main_module
@@ -327,7 +334,7 @@ impl View {
     }
 
     fn selection(&self) -> Selection {
-        let ExtensionView { main_module, order, scope_log, scope_seen, initial, replay_local, record_module, visible, module_error, project, carried, base: _, forwarded_exts: _, dependency_layer: _, layers_ready: _, scoped_dependency_layer: _, scoped_entries_layer: _, entries_layer: _, applied: _, record_layers: _, layered_bases: _ } = self.states.clone();
+        let ExtensionView { main_module, order, scope_log, scope_seen, initial, replay_local, record_module, visible, module_error, project, carried, base: _, forwarded_exts: _, forwarded_header: _, dependency_layer: _, layers_ready: _, scoped_dependency_layer: _, scoped_entries_layer: _, entries_layer: _, applied: _, record_layers: _, layered_bases: _ } = self.states.clone();
         let ConstantView { current_epoch, frames_epoch, added_at, forwarded_prefix: _, declared: _ } = self.constants.clone();
         Selection { current_epoch, frames_epoch, added_at, main_module, order, scope_log, scope_seen, initial, replay_local, record_module, visible, module_error, project, carried }
     }
@@ -361,7 +368,7 @@ impl View {
         };
         Self {
             states: ExtensionView {
-                forwarded_exts: None, record_layers, layered_bases, ..exts.states.clone()
+                forwarded_exts: None, forwarded_header: None, record_layers, layered_bases, ..exts.states.clone()
             },
             constants: ConstantView { declared, forwarded_prefix: None, ..exts.constants.clone() },
             ..Default::default()
@@ -561,6 +568,7 @@ impl Scopes {
     pub(super) fn memo_cells_len(&self) -> usize { self.memo_cells.len() }
     pub(super) fn end_declaration(&mut self) { self.objects.end_declaration(); }
     pub(super) fn active(&self) -> usize { self.active }
+    pub(super) fn command_scope(&self) -> usize { self.command_scope }
     pub(super) fn is_import_root(&self, module: Name) -> bool {
         self.import_roots.values().any(|(c, _)| c.module == module)
     }
@@ -747,7 +755,7 @@ fn freeze_kernel<C: Core>(rt: &mut Rt<H<C>>, kenv: Ref<'_>, template: State) -> 
 /// A context of the current branch for environment `env` (an `Environment` or a `Kernel.Environment`, borrowed), at
 /// the constants epoch of `env`: the registry holds it weakly, so the caller keeps it until an environment does.
 fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: bool, template: State) -> R<Rc<Context>> {
-    if !imported {
+    if !imported && rt.host.forward_depth == 0 {
         super::flush_isolated_pending(rt)?;
     }
     ensure_import_layers(rt);
@@ -853,8 +861,9 @@ fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: boo
     let realizations_enabled = if imported { crate::elab::PersistentMap::default() } else { rt.elab().command.realizations_enabled.clone() };
     let realization_barriers = if imported { Vec::new() } else { rt.elab().realization_barriers.clone() };
     let body = std::cell::RefCell::new(Some(ContextBody { native: native.into(), records, realizations_enabled, realization_barriers, view, epoch }));
+    let loaded = extensions_loaded(rt);
     Ok(register_context(rt, |_slot| Context { module, module_file, body,
-        template, extensions_loaded: true, built: Default::default(), query_view: Default::default(), const2modidx: Default::default(), cached_layers: std::cell::Cell::new(None), _slot }))
+        template, extensions_loaded: loaded, built: Default::default(), query_view: Default::default(), const2modidx: Default::default(), cached_layers: std::cell::Cell::new(None), _slot }))
 }
 
 /// A new context in a free slot of the registry, which holds it weakly.
@@ -886,6 +895,7 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     let mut header = header(rt, root)?.ref_handle().copy_ctor();
     header.set(0, Obj::scalar(0));
     header.set_scalar_field::<u32>(8, 0, trust_level);
+    let module_file = header.borrow().scalar_field::<u8>(8, 4) != 0;
     let consts = constants_object(&rt.host.exts, rt.host.exts.constants.current_epoch, &rt.host.exts.constants.added_at, header.borrow());
     let exts = rt.host.exts.version_object(0);
     let fresh = State::from(new_environment(rt, consts, exts, header)?);
@@ -919,7 +929,6 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     super::super::RECORDS.with(|r| r.replace(outer_records));
     root_view.swap(&mut rt.host.exts);
     let epoch = rt.host.exts.constants.current_epoch;
-    let module_file = rt.elab().module_file;
     let body = std::cell::RefCell::new(Some(ContextBody { native: native.into(), records, realizations_enabled: crate::elab::PersistentMap::default(), realization_barriers: Vec::new(), view: root_view, epoch }));
     let context = register_context(rt, |_slot| Context { module: root, module_file, body,
         template, extensions_loaded: load_exts, built: Default::default(), query_view: Default::default(), const2modidx: Default::default(), cached_layers: std::cell::Cell::new(None), _slot });
@@ -1183,6 +1192,7 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
         let revision = super::super::record_revision();
         let records = super::super::RECORDS.with(|r| r.replace(initial_records));
         let active = std::mem::replace(&mut rt.host.exts.realizations.active, id);
+        let command_scope = std::mem::replace(&mut rt.host.exts.realizations.command_scope, 0);
         let scopes = &mut rt.host.exts.realizations;
         scopes.next_invocation = scopes.next_invocation.checked_add(1).expect("realization context identities");
         assert!(scopes.next_invocation < BOOTSTRAP_CONTEXT);
@@ -1226,6 +1236,7 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
         rt.host.hs.swap_context(&mut names);
         names.end_declaration();
         rt.host.exts.realizations.active = active;
+        rt.host.exts.realizations.command_scope = command_scope;
         rt.host.exts.realizations.invocation = invocation;
         super::super::RECORDS.with(|r| r.replace(records));
         rt.host.exts.forget_terms();
@@ -1343,6 +1354,7 @@ fn activate_command<C: Core, T>(
     };
     let records = super::super::RECORDS.with(|r| r.replace(initial_records));
     let active = std::mem::replace(&mut rt.host.exts.realizations.active, id);
+    let command_scope = std::mem::replace(&mut rt.host.exts.realizations.command_scope, 0);
     let scopes = &mut rt.host.exts.realizations;
     scopes.next_invocation = scopes.next_invocation.checked_add(1).expect("realization context identities");
     assert!(scopes.next_invocation < BOOTSTRAP_CONTEXT);
@@ -1355,6 +1367,7 @@ fn activate_command<C: Core, T>(
     let reducibility = std::mem::take(&mut rt.host.reducibility);
     let grind = std::mem::take(&mut rt.host.grind_simprocs);
     let command = std::mem::replace(&mut rt.host.command, false);
+    let forward_depth = std::mem::replace(&mut rt.host.forward_depth, 0);
     let core_state = rt.host.replace_core_state(None);
     let realizing = std::mem::take(&mut rt.host.realizing);
     let adds_native = rt.host.adds_native.take();
@@ -1366,6 +1379,7 @@ fn activate_command<C: Core, T>(
     rt.host.adds_native = adds_native;
     rt.host.realizing = realizing;
     rt.host.replace_core_state(core_state);
+    rt.host.forward_depth = forward_depth;
     rt.host.command = command;
     rt.host.grind_simprocs = grind;
     rt.host.reducibility = reducibility;
@@ -1374,6 +1388,7 @@ fn activate_command<C: Core, T>(
     rt.host.hs.swap_context(&mut names);
     names.end_declaration();
     rt.host.exts.realizations.active = active;
+    rt.host.exts.realizations.command_scope = command_scope;
     rt.host.exts.realizations.invocation = invocation;
     super::super::RECORDS.with(|r| r.replace(records));
     rt.host.exts.forget_terms();
@@ -1466,6 +1481,15 @@ fn own_command_result_env<C: Core>(rt: &mut Rt<H<C>>, out: Ref<'_>) -> R<()> {
     r
 }
 
+/// Run `f` with `command_scope` cleared so incremental (`old? = some`) calls stay on Lean's elaborator even
+/// when invoked inside an active import-root `run_in_command_scope`.
+pub(super) fn without_command_scope<C: Core, T>(rt: &mut Rt<H<C>>, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>) -> R<T> {
+    let prev = std::mem::replace(&mut rt.host.exts.realizations.command_scope, 0);
+    let r = f(rt);
+    rt.host.exts.realizations.command_scope = prev;
+    r
+}
+
 /// Run `IO.processCommandsIncrementally` (when `old?` is `none`) inside a fresh mutable realization scope cloned from
 /// `command_state.env`'s context, then freeze the final state into that same scope before leaving. Every command,
 /// lookup and `addDecl` then runs directly in the active scope without per-call `fork_realization` / `Info::clone`
@@ -1473,23 +1497,32 @@ fn own_command_result_env<C: Core>(rt: &mut Rt<H<C>>, out: Ref<'_>) -> R<()> {
 /// finalized context.
 pub(super) fn run_in_command_scope<C: Core>(
     rt: &mut Rt<H<C>>,
+    input: Obj,
     command_state: Obj,
-    f: impl FnOnce(&mut Rt<H<C>>, Obj) -> R<Obj>,
+    f: impl FnOnce(&mut Rt<H<C>>, Obj, Obj) -> R<Obj>,
 ) -> R<Obj> {
     let env = command_state.borrow().field(0);
     let checked = super::Env::of(env)?;
     let src_id = if checked.engine() { checked.scope() } else { 0 };
-    if src_id == 0 || rt.host.exts.realizations.active == src_id {
-        return super::super::state::isolated(rt, |rt| f(rt, command_state));
+    if src_id == 0 {
+        return super::super::state::isolated(rt, |rt| f(rt, input, command_state));
     }
+    let (input_str, file_name, file_map) = {
+        let inp = input.borrow().downcast::<lean::InputContext>().map_err(Trap)?;
+        (inp.input_string().to_owned(), inp.file_name().to_owned(), inp.file_map().to_owned())
+    };
     let enclosing = capture_enclosing_scope(rt);
     let suspended = suspend_live_scope(rt);
     let src_ctx = rt.host.exts.realizations.context(src_id);
+    let is_import_root = rt.host.exts.realizations.is_import_root(src_ctx.module);
+    let is_module = if is_import_root { checked.is_module() } else { src_ctx.module_file };
+    let main_module = is_import_root.then(|| super::super::syntax::native_name_ref(&mut rt.host, checked.main_module()));
+    let template = if checked.full() { environment_template(env) } else { src_ctx.template.clone() };
     let run_ctx = register_context(rt, |_slot| Context {
         module: src_ctx.module,
-        module_file: src_ctx.module_file,
+        module_file: is_module,
         body: std::cell::RefCell::new(None),
-        template: src_ctx.template.clone(),
+        template,
         extensions_loaded: src_ctx.extensions_loaded,
         built: Default::default(),
         query_view: Default::default(),
@@ -1498,23 +1531,29 @@ pub(super) fn run_in_command_scope<C: Core>(
         _slot,
     });
     let run_id = run_ctx._slot.id;
-    let in_file = rt.elab().in_file;
-    let captured_pending = capture_outer_pending(rt, in_file);
-    let (core, enabled, barriers, initial_view, initial_records, retagged_env) = {
+    let outer_in_file = rt.elab().in_file;
+    let captured_pending = capture_outer_pending(rt, outer_in_file);
+    let (core, enabled, barriers, mut initial_view, initial_records, retagged_env) = {
         let body = src_ctx.body();
         let retagged = retag_environment(rt, env, src_id, run_id, &body.view.constants.added_at)?;
         let core = rt.elab().m.fork_realization(&body.native);
         (core, body.realizations_enabled.clone(), body.realization_barriers.clone(), body.view.clone(), body.records.clone(), retagged)
     };
+    if checked.full() {
+        initial_view.constants.declared = Some(State::of(env.field(6)));
+    }
     let command_state = replace_field(command_state.borrow(), 0, retagged_env);
     let outer_pending = filter_visible_outer_pending(&core, captured_pending);
     let kinds = rt.elab().k.clone();
     let mut elab = crate::elab::Elab::with_kinds(core, kinds);
-    elab.module = src_ctx.module;
-    elab.module_file = src_ctx.module_file;
-    elab.in_file = in_file;
-    elab.isolated_realization = in_file;
+    elab.in_file = true;
+    elab.isolated_realization = true;
     elab.m.engine().isolated_outer_pending = outer_pending;
+    elab.module = src_ctx.module;
+    elab.main_module = main_module;
+    elab.module_file = is_module;
+    elab.file_text = input_str.borrow().as_str().into();
+    elab.file_lines = crate::parse::engine::line_starts(&elab.file_text).into();
     elab.reset_command_aux_names();
     elab.command.realizations_enabled = enabled;
     elab.realization_barriers = barriers;
@@ -1537,6 +1576,7 @@ pub(super) fn run_in_command_scope<C: Core>(
         };
         let records = super::super::RECORDS.with(|r| r.replace(initial_records));
         let active = std::mem::replace(&mut rt.host.exts.realizations.active, run_id);
+        let command_scope = std::mem::replace(&mut rt.host.exts.realizations.command_scope, run_id);
         let scopes = &mut rt.host.exts.realizations;
         scopes.next_invocation = scopes.next_invocation.checked_add(1).expect("realization context identities");
         assert!(scopes.next_invocation < BOOTSTRAP_CONTEXT);
@@ -1549,19 +1589,67 @@ pub(super) fn run_in_command_scope<C: Core>(
         let reducibility = std::mem::take(&mut rt.host.reducibility);
         let grind = std::mem::take(&mut rt.host.grind_simprocs);
         let command = std::mem::replace(&mut rt.host.command, false);
-        let forward_depth = std::mem::replace(&mut rt.host.forward_depth, 0);
         let lean_frames = std::mem::replace(&mut rt.host.lean_frames, 0);
         let core_state = rt.host.replace_core_state(None);
         let realizing = std::mem::take(&mut rt.host.realizing);
         let adds_native = rt.host.adds_native.take();
-        let mut result = super::super::state::initial(rt, &[]).and_then(|initial| {
-            drop(initial);
-            let out = f(rt, command_state)?;
-            super::flush_isolated_pending(rt)?;
-            super::super::messages::freeze(rt);
-            own_command_result_env(rt, out.borrow())?;
-            Ok(out)
-        });
+        let scope_frame = rt.host.scope_frame.take();
+        let outer_scopes = std::mem::take(&mut rt.host.outer_scopes);
+        let opened = std::mem::take(&mut rt.host.opened);
+        let open_decls_cache = rt.host.open_decls_cache.take();
+        let section_vars = rt.host.section_vars.take();
+        let forward_depth = std::mem::replace(&mut rt.host.forward_depth, 0);
+        let lean_commands = std::mem::replace(&mut rt.host.lean_commands, 0);
+        let applied_parser_effects = std::mem::take(&mut rt.host.applied_parser_effects);
+        let message_scope = rt.host.message_scope.take();
+        let term_states = std::mem::take(&mut rt.host.term_states);
+        let macro_stacks = std::mem::take(&mut rt.host.macro_stacks);
+        let fresh_marks = std::mem::take(&mut rt.host.fresh_marks);
+        let command_aux = std::mem::replace(&mut rt.host.command_aux, 0);
+        let sync_kernel_refusals = std::mem::take(&mut rt.host.sync_kernel_refusals);
+        let log_at_kernel_refusal = rt.host.log_at_kernel_refusal.take();
+        let info_projection = rt.host.info_projection.take();
+        let info_history = std::mem::take(&mut rt.host.info_history);
+        let info_conv = rt.host.info_conv.take();
+        let expanded_macro_decls = std::mem::take(&mut rt.host.expanded_macro_decls);
+        let source_text = rt.host.source_text.take();
+        let pair = Obj::pair(file_name.clone(), file_map);
+        let prev_file_ref = match rt.find_str("Leap.fileRef") {
+            Some(func) => match rt.call_objs(func, Vec::new()).and_then(|r| {
+                let cell = r.borrow().as_any_ref().ok_or_else(|| Trap("Leap.fileRef is not a ref".into()))?.to_owned();
+                let prev = cell.borrow().swap(rt, pair.clone().erase())?;
+                Ok((cell, prev))
+            }) {
+                Ok(saved) => Ok(Some(saved)),
+                Err(e) => Err(e),
+            },
+            None => Ok(None),
+        };
+        let mut result = match prev_file_ref {
+            Err(e) => Err(e),
+            Ok(prev_file_ref) => {
+                let prev_source = std::mem::replace(&mut rt.host.source, input_str);
+                let prev_file_name = rt.host.file_name_obj.replace(file_name);
+                let prev_diag_file = rt.host.diagnostic_file.replace(pair);
+                let run_res = super::super::state::initial(rt, &[]).and_then(|initial| {
+                    drop(initial);
+                    let out = f(rt, input, command_state)?;
+                    super::flush_isolated_pending(rt)?;
+                    super::super::messages::freeze(rt);
+                    own_command_result_env(rt, out.borrow())?;
+                    Ok(out)
+                });
+                super::super::messages::freeze(rt);
+                rt.host.source = prev_source;
+                rt.host.file_name_obj = prev_file_name;
+                rt.host.diagnostic_file = prev_diag_file;
+                let restore = prev_file_ref.map(|(cell, prev)| cell.borrow().swap(rt, prev));
+                match (run_res, restore) {
+                    (Ok(_), Some(Err(e))) => Err(e),
+                    (r, _) => r,
+                }
+            }
+        };
         if let Err(e) = super::flush_isolated_pending(rt) && result.is_ok() {
             result = Err(e);
         }
@@ -1581,11 +1669,30 @@ pub(super) fn run_in_command_scope<C: Core>(
             view: final_view,
             epoch: final_epoch,
         });
+        rt.host.source_text = source_text;
+        rt.host.expanded_macro_decls = expanded_macro_decls;
+        rt.host.info_conv = info_conv;
+        rt.host.info_history = info_history;
+        rt.host.info_projection = info_projection;
+        rt.host.log_at_kernel_refusal = log_at_kernel_refusal;
+        rt.host.sync_kernel_refusals = sync_kernel_refusals;
+        rt.host.command_aux = command_aux;
+        rt.host.fresh_marks = fresh_marks;
+        rt.host.macro_stacks = macro_stacks;
+        rt.host.term_states = term_states;
+        rt.host.message_scope = message_scope;
+        rt.host.applied_parser_effects = applied_parser_effects;
+        rt.host.lean_commands = lean_commands;
+        rt.host.forward_depth = forward_depth;
+        rt.host.section_vars = section_vars;
+        rt.host.open_decls_cache = open_decls_cache;
+        rt.host.opened = opened;
+        rt.host.outer_scopes = outer_scopes;
+        rt.host.scope_frame = scope_frame;
         rt.host.adds_native = adds_native;
         rt.host.realizing = realizing;
         rt.host.replace_core_state(core_state);
         rt.host.lean_frames = lean_frames;
-        rt.host.forward_depth = forward_depth;
         rt.host.command = command;
         rt.host.grind_simprocs = grind;
         rt.host.reducibility = reducibility;
@@ -1594,6 +1701,7 @@ pub(super) fn run_in_command_scope<C: Core>(
         rt.host.hs.swap_context(&mut names);
         names.end_declaration();
         rt.host.exts.realizations.active = active;
+        rt.host.exts.realizations.command_scope = command_scope;
         rt.host.exts.realizations.invocation = invocation;
         super::super::RECORDS.with(|r| r.replace(records));
         rt.host.exts.forget_terms();
@@ -1846,9 +1954,9 @@ fn isolated_in<C: Core>(rt: &mut Rt<H<C>>, action: Ref<'_>, env: super::Env<'_>,
     let action = owned(rt, action)?;
     crate::elab::hygiene::with_realization_scope(|| isolated_scope(rt, id, false, |rt| {
         rt.elab().command_scope = crate::elab::hygiene::FRONTEND_SCOPE;
-        let hygiene = rt.elab().m.opts().hygiene;
-        *rt.elab().m.opts_mut() = native_options(rt, opts.borrow().erase())?;
-        rt.elab().m.opts_mut().hygiene = hygiene;
+        let native = native_options(rt, opts.borrow())?;
+        let m = &mut rt.elab().m;
+        m.set_opts(crate::meta::Opts { hygiene: m.opts().hygiene, ..native });
         super::super::options::with_inherited(rt, opts.clone(), |rt| {
             let result: Obj = rt.apply_obj(action.clone(), [env.get().to_owned(), opts.clone().erase(), Obj::scalar(0)])?;
             owned(rt, result.borrow())
@@ -1857,13 +1965,14 @@ fn isolated_in<C: Core>(rt: &mut Rt<H<C>>, action: Ref<'_>, env: super::Env<'_>,
 }
 
 /// Decode an immutable option snapshot once while it remains the last one used by a realization.
-fn native_options<C: Core>(rt: &mut Rt<H<C>>, opts: Ref<'_>) -> R<crate::meta::Opts> {
+fn native_options<C: Core>(rt: &mut Rt<H<C>>, options: Ref<'_, lean_rt::views::Options>) -> R<crate::meta::Opts> {
+    let opts = options.erase();
     if let Some(cached) = &rt.host.exts.realizations.native_options && cached.source.ref_handle().same(opts) {
         return Ok(cached.value);
     }
     let f = rt.host.fns.realization_helpers[5];
     let values = rt.call_objs(f, vec![opts.to_owned()])?;
-    let mut value = crate::meta::Opts::default();
+    let mut value = crate::meta::Opts { smart_unfolding: super::super::options::smart_unfolding_in(options), ..Default::default() };
     for (i, key) in ["debug.terminalTacticsAsSorry", "backward.isDefEq.respectTransparency", "backward.isDefEq.respectTransparency.types",
         "maxSynthPendingDepth", "autoImplicit", "relaxedAutoImplicit", "match.ignoreUnusedAlts", "Elab.async",
         "maxHeartbeats", "synthInstance.maxHeartbeats", "backward.inferInstanceAs.wrap.reuseSubInstances",
@@ -1907,6 +2016,47 @@ mod tests {
         assert!(map.field(1).same(Ref::scalar(0)));
         assert_eq!(map.field(0).ref_count(), 1, "the template keeps the collection as the base of later views");
         for i in 4..7 { assert!(template.field(i).same(Ref::scalar(i + 2))); }
+    }
+
+    #[test]
+    fn environment_template_preserves_realization_fields_and_header() {
+        let header = Obj::ctor(0, [Obj::string("CustomMod")], 0);
+        let realized_imported = Obj::ctor(0, [Obj::string("imported-realization-ctx")], 0);
+        let local_realizations = Obj::ctor(0, [Obj::string("local-realization-map")], 0);
+        let state = Obj::string("overwritten-native");
+        let kernel = Obj::ctor(
+            0,
+            [state.clone(), Obj::scalar(2), state.clone(), state.clone(), Obj::scalar(3), Obj::scalar(9), Obj::scalar(10), header.clone()],
+            1,
+        );
+        let base = Obj::ctor(0, [kernel.clone(), kernel.clone()], 0);
+        let task = Obj::completed_task(kernel, 1);
+        let async_consts = Obj::ctor(0, [Obj::scalar(0), Obj::scalar(0)], 0);
+        let env = State::from(Obj::ctor(
+            0,
+            [
+                base,
+                state.clone(),
+                task,
+                async_consts,
+                Obj::scalar(0),
+                realized_imported.clone(),
+                local_realizations.clone(),
+                Obj::scalar(0),
+                Obj::scalar(0),
+                Obj::scalar(0),
+                Obj::scalar(0),
+                Obj::scalar(0),
+                Obj::scalar(0),
+            ],
+            2,
+        ));
+        let template = environment_template(env.ref_handle());
+        drop(env);
+        assert_eq!(state.borrow().ref_count(), 1, "overwritten native state is released");
+        assert!(template.ref_handle().field(0).field(0).field(7).same(header.borrow()), "header preserved");
+        assert!(template.ref_handle().field(5).same(realized_imported.borrow()), "realizedImportedConsts preserved");
+        assert!(template.ref_handle().field(6).same(local_realizations.borrow()), "localRealizationCtxMap preserved");
     }
 
     #[test]
@@ -2131,7 +2281,7 @@ mod tests {
                 assert_eq!(retained.borrow().ref_count(), 2);
                 assert_eq!(retained.borrow().field(0).str(), "command-local conversion memo");
                 drop(retained);
-                let opts = super::super::super::options::caller(rt).unwrap().erase();
+                let opts = super::super::super::options::caller(rt).unwrap();
                 let profile = rt.profile.replace(lean_rt::interp::Profile::new(u64::MAX, || 0));
                 let original = native_options(rt, opts.borrow()).unwrap();
                 let calls = rt.profile.as_ref().unwrap().calls;
@@ -2139,7 +2289,7 @@ mod tests {
                 assert_eq!(rt.profile.as_ref().unwrap().calls, calls);
                 rt.profile = profile;
                 rt.elab().command.scope.options.push(("maxSynthPendingDepth".into(), "9".into()));
-                let changed = super::super::super::options::caller(rt).unwrap().erase();
+                let changed = super::super::super::options::caller(rt).unwrap();
                 rt.elab().command.scope.options.pop();
                 assert_eq!(native_options(rt, changed.borrow()).unwrap().max_synth_pending_depth, 9);
                 assert_eq!(native_options(rt, opts.borrow()).unwrap().max_synth_pending_depth, original.max_synth_pending_depth);

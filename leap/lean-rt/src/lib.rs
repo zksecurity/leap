@@ -18,6 +18,7 @@ pub const NATIVE_TRIPLE: &str = "arm64-apple-macosx14.0";
 
 pub mod calls;
 pub mod capi;
+pub(crate) mod capi_impl;
 pub mod containers;
 pub mod externs;
 pub mod interp;

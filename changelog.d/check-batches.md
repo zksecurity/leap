@@ -1,0 +1,1 @@
+- `leap check` checks large batches of declarations in namespace order and skips building lookup tables for small batches.

@@ -687,21 +687,20 @@ derive_tx_frame Kernel.parse.Input.dispatch_batch
 derive_tx_frame Kernel.parse.Input.recheck
 derive_tx_frame Kernel.parse.Input.settle_batch_loop
 derive_tx_frame Kernel.parse.Input.settle_batch
-derive_tx_frame Kernel.parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once
+derive_tx_frame Kernel.parse.Input.check_queued.closure.Insts.CoreOpsFunctionFnOnceTupleMut1InputResultTupleErrorDiagnostic.call_once
 
-theorem _root_.Layered.Stateful.HeldOwnersDistinctProof.TxFrames.Kernel.parse.Input.check_queued_with_order.kept
-    (self : parse.Input) (store_budget : Usize × Usize) (use_ns_lex : Bool) (out)
-    (h : parse.Input.check_queued_with_order self store_budget use_ns_lex = Result.ok out) :
+theorem _root_.Layered.Stateful.HeldOwnersDistinctProof.TxFrames.Kernel.parse.Input.check_queued.kept
+    (self : parse.Input) (store_budget : Usize × Usize) (out)
+    (h : parse.Input.check_queued self store_budget = Result.ok out) :
     KeepsTx.keeps self.transaction out := by
-  unfold parse.Input.check_queued_with_order at h
+  unfold parse.Input.check_queued at h
   tx_unwind h
   · have := Result.ok_injective h; subst this; exact ⟨trivial, rfl⟩
   · refine ⟨trivial, guarded_tx_kept ?_ h⟩
     intro inp out' hc
-    exact (TxFrames.Kernel.parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once.kept
-      (store_budget, use_ns_lex) inp out' hc).2
+    exact (TxFrames.Kernel.parse.Input.check_queued.closure.Insts.CoreOpsFunctionFnOnceTupleMut1InputResultTupleErrorDiagnostic.call_once.kept
+      store_budget inp out' hc).2
 
-derive_tx_frame Kernel.parse.Input.flush_with_order
 derive_tx_frame Kernel.parse.Input.flush
 derive_tx_frame Kernel.parse.Input.string_literal_support
 derive_tx_frame Kernel.parse.Input.check_string_literals_loop
@@ -3905,7 +3904,7 @@ private theorem import_err_failed_same {s s' : parse.Input} {rawMod : parse.arti
       s rawMod rawBytes rawHash) used rest (.Err err, s')) :
     s' = s := by
   rw [BodyRun, Leap.Host.Twin.Body.Kernel.parse.artifact.io.Input.import_module_artifact.eq_body,
-    Leap.Host.Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L047_0.eq_body] at hrun
+    Leap.Host.Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L046_0.eq_body] at hrun
   obtain ⟨_, _, hrun⟩ := BodyRun.lift_bind hrun
   obtain ⟨b, _, hrun⟩ := BodyRun.lift_bind hrun
   cases b with
@@ -16584,5 +16583,39 @@ theorem kernel_consistent_multi_process_assembled (b : BuildIdentity) (host : St
         MultiProcess.ConsistentFamily F W :=
   fun _ W hruns =>
     pure_kernel_consistent_multi_process host.toStdLibraryLaws W (runsM6_to_simpleSystem W hruns)
+
+/-- One valid family interpretation and one set of import renamings give the
+predecessor typings for the whole family, subject to the same collision alternative. -/
+theorem kernel_constant_prefix_typing_multi_process_assembled
+    (b : BuildIdentity) (host : StdLibAndImagePremises b) :
+    ∀ (F : List MultiProcess.Transcript) (W : MultiProcess.ArtifactProvenance F),
+      (∀ (k : Nat) (tr : MultiProcess.Transcript), F[k]? = some tr → MultiProcess.Runs b (MultiProcess.UsedSnapshotWrite W k) tr) →
+      MultiProcess.HasBlake3Collision F ∨
+      ∃ (ms : Nat → Nat → InputId → HandleInterp) (importRen : Model.EventPos → Model.Renaming),
+        MultiProcess.ValidFamilyInterp F W ms ∧
+        ∀ (k : Nat) (tr : MultiProcess.Transcript), F[k]? = some tr →
+          ∀ i, i ≤ tr.length → ∀ iid, ConstantPrefixTyping (MultiProcess.settledDecls F W ms importRen k i iid) := by
+  intro F W hruns
+  rcases dag_trace_sim W host.toStdLibraryLaws (runsM6_to_simpleSystem W hruns) with
+    hcoll | ⟨ms, importRen, kAt, hread, hsim⟩
+  · exact .inl hcoll
+  refine .inr ⟨ms, importRen, hread, ?_⟩
+  intro k tr hk i hi iid
+  obtain ⟨hI, -, -, hs, -, -⟩ := (hsim k tr hk).2.2 i iid hi
+  let m := settledCount (MultiProcess.settledDeclsState F W ms importRen k i iid).decls
+  let es := (kAt k i iid).toK.entries.take m
+  have inv : Model.Inv ⟨es, List.nil, false⟩ := inv_take (inv_entries hI.base) m
+  have checked : ∀ e ∈ es, e.checked = true := by
+    intro e he
+    dsimp only [es, m] at he
+    rw [← checkedPrefix_take hs.settledLeChecked] at he
+    exact pred_of_mem_takeWhile he
+  have hacc : MultiProcess.settledDecls F W ms importRen k i iid = es.map (·.decl) :=
+    hs.accepted_eq
+  rw [hacc]
+  obtain ⟨ch, hchain, len⟩ := canonChain es.length es rfl inv checked
+  have h := hchain.constantPrefixTyping (m := es.length) inv (by omega)
+    (fun e he => checked e (List.mem_of_mem_take he))
+  simpa only [List.take_length] using h
 
 end Layered.Stateful
