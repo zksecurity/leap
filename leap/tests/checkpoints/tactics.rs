@@ -925,3 +925,57 @@ fn lrat_checker_matches_stock() {
     }
     assert_eq!(actual.len(), expected.len());
 }
+
+/// A goal keeps its type when Lean code returns a context built from a version that nothing refers to any more.
+#[test]
+fn contexts_built_from_released_versions_keep_their_goals() {
+    check_project(&[("CompPoly", include_str!("../fixtures/contexts_from_released_versions.lean"))]);
+}
+
+/// A number of 2^64 or more that is added to a term is an offset like a small one, for unification and for `cases`.
+#[test]
+fn big_numbers_are_offsets() {
+    check_project(&[("CompPoly", include_str!("../fixtures/big_nat_offsets.lean"))]);
+}
+
+/// Patterns, `cases` and `injection` read a literal of 2^64 or more like a small one, and a sum of offsets doesn't wrap around.
+#[test]
+fn big_numbers_are_literals() {
+    check_project(&[("CompPoly", include_str!("../fixtures/big_nat_literals.lean"))]);
+}
+
+/// `rename` leaves nothing of its pattern behind, whose instances may still wait for a type, and `decide +kernel`'s error can be
+/// caught where the elaborator reaches `maxRecDepth`.
+#[test]
+fn rename_forgets_its_pattern() {
+    check_project(&[("CompPoly", include_str!("../fixtures/rename_patterns.lean"))]);
+}
+
+/// A tactic that fails where `whnf` reached `maxRecDepth` reports the limit, which `first` and `try … catch` let through and
+/// `tryCatchRuntimeEx` catches, and `decide +kernel` the kernel's error.
+#[test]
+fn tactics_report_the_recursion_limit() {
+    for (module, source, expected) in [
+        ("CompPoly", include_str!("../fixtures/errors_at_rec_depth.lean"), include_str!("../fixtures/errors_at_rec_depth.messages")),
+        ("Aeneas", include_str!("../fixtures/limits_in_lean_code.lean"), include_str!("../fixtures/limits_in_lean_code.messages")),
+    ] {
+        let project = fixture_failing(&[(module, source)]);
+        let out = project.0.join("out");
+        let stderr = run_build(&project, &out, module, &[]);
+        let messages = std::fs::read_to_string(out.join(format!("{module}.messages"))).unwrap_or_else(|e| panic!("{e}: {stderr}"));
+        assert_eq!(messages, expected, "{module}");
+    }
+}
+
+/// `open … in` before a tactic that Lean code has the elaborator run: the linter of `open` runs as a command, and the
+/// tactics around it keep their metavariables.
+#[test]
+fn open_in_a_nested_tactic_keeps_the_metavariables_around_it() {
+    check_project(&[("Aeneas", include_str!("../fixtures/open_in_nested_tactic.lean"))]);
+}
+
+/// Nested stuck matches with metavariables are reduced once for each level, not twice.
+#[test]
+fn nested_stuck_matches_stay_within_the_heartbeats() {
+    check_project(&[("CompPoly", include_str!("../fixtures/nested_stuck_matches.lean"))]);
+}

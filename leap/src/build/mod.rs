@@ -9,9 +9,10 @@ pub(crate) mod cache;
 mod census;
 pub(crate) mod check;
 mod checkpoint;
+pub(crate) use checkpoint::MIN_WS_KERNEL_IMAGE_MODULES;
 mod closure_names;
 pub(crate) use checkpoint::{commit_root, of_root, Waits, DEFER_ROOTS};
-pub(crate) use checkpoint::covers_workspace_hits;
+pub(crate) use checkpoint::{covers_workspace_hits, has_dependency_image};
 pub(crate) use driver::{ONLY_CACHED, ONLY_CACHED_STAGE};
 pub(crate) mod changes;
 pub(crate) mod compare_artifacts;
@@ -25,6 +26,7 @@ pub(crate) mod found;
 #[cfg(test)]
 mod format_fixtures;
 pub(crate) mod ilean;
+pub(crate) mod import_closure;
 pub(crate) mod interface;
 pub mod layout;
 pub mod leanchecker;
@@ -142,6 +144,9 @@ pub struct Targets<'a> {
     /// `--startup-only`: the build runs its startup, as the build of the same modules does, so that the caches its
     /// startup reads exist, and ends where it would fork its lanes or build its first module.
     pub startup_only: bool,
+    /// `--exact-image`: the build makes the dependency set's own kernel image, also when one of other modules would serve it: a pack of the set
+    /// takes it along, and images of a workspace's own modules are of builds over it.
+    pub exact_image: bool,
     /// `--run-main ARG…`, the rest of the arguments: once the single module named builds, its `main` runs with the
     /// shell arguments ARG… as `lean --run` runs it, its output (standard output and error) in OUT/MODULE.run and its
     /// exit code in OUT/MODULE.run-exit.
@@ -172,7 +177,7 @@ pub struct Targets<'a> {
 }
 
 pub fn targets(rest: &[String]) -> Targets<'_> {
-    let mut t = Targets { only: Vec::new(), parser_bootstrap: None, lake_workspace: None, toolchain: false, header_references: false, startup_only: false, run_main: None, app_path: None, lean_file: None, file_name: None, json_messages: None, emit_c_path: None, emit_ilean_path: None, lean_env: Vec::new(), no_user_cache: false, dynlibs: Vec::new(), check_only: false };
+    let mut t = Targets { only: Vec::new(), parser_bootstrap: None, lake_workspace: None, toolchain: false, header_references: false, startup_only: false, exact_image: false, run_main: None, app_path: None, lean_file: None, file_name: None, json_messages: None, emit_c_path: None, emit_ilean_path: None, lean_env: Vec::new(), no_user_cache: false, dynlibs: Vec::new(), check_only: false };
     let mut i = 0;
     while i < rest.len() {
         match rest[i].as_str() {
@@ -181,6 +186,7 @@ pub fn targets(rest: &[String]) -> Targets<'_> {
             "--toolchain" => { t.toolchain = true; i += 1; }
             "--header-references" => { t.header_references = true; i += 1; }
             "--startup-only" => { t.startup_only = true; i += 1; }
+            "--exact-image" => { t.exact_image = true; i += 1; }
             "--app-path" => { t.app_path = Some(std::path::Path::new(&rest[i + 1])); i += 2; }
             "--lean-file" => { t.lean_file = Some(std::path::Path::new(&rest[i + 1])); i += 2; }
             "--file-name" => { t.file_name = Some(rest[i + 1].as_str()); i += 2; }

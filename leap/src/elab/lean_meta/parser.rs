@@ -147,7 +147,7 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
 /// The meta layer, working for `e`.
 fn meta<C: Core>(e: &mut Elab<C>) -> Result<super::lend::Entered<'_, C>, String> {
     let m = Meta::enter(e).ok_or("the meta layer is not available")?;
-    if let Some(e) = &m.rt.host.exts.module_error {
+    if let Some(e) = &m.rt.host.exts.states.module_error {
         return Err(e.clone());
     }
     Ok(m)
@@ -242,11 +242,59 @@ pub fn registered_aliases<C: Core>(e: &mut Elab<C>) -> Result<Vec<(Name, AliasIn
     Ok(result)
 }
 
-/// A Lean parser stored behind a native parser handle: already evaluated, or an imported declaration
-/// deferred until first execution (`Lean.Parser.ParserExtension.mkLazyImportedParser`).
+/// A parser behind a native parser handle.
 pub(super) enum LeanParserSlot {
+    /// Evaluated when its handle was made, with its whole info.
     Ready(Obj),
-    Lazy(Name),
+    /// An imported declaration, evaluated when something needs it (`Lean.Parser.ParserExtension.mkLazyImportedParser`).
+    Imported(Name, Option<Obj>),
+}
+
+/// The parser of handle `h`.
+fn handle_parser<C: Core>(rt: &mut Rt<H<C>>, h: u32) -> Result<Obj, String> {
+    let decl = match &rt.host.lean_parsers[h as usize] {
+        LeanParserSlot::Ready(obj) | LeanParserSlot::Imported(_, Some(obj)) => return Ok(obj.clone()),
+        LeanParserSlot::Imported(decl, None) => *decl,
+    };
+    let obj = declared_parser(rt, decl, Vec::new())?;
+    obj.mark_persistent();
+    rt.host.lean_parsers[h as usize] = LeanParserSlot::Imported(decl, Some(obj.clone()));
+    Ok(obj)
+}
+
+/// The declaration `decl` applied to `args`.
+fn declared_parser<C: Core>(rt: &mut Rt<H<C>>, decl: Name, args: Vec<Obj>) -> Result<Obj, String> {
+    let n = lean_name_ref(&mut rt.host, decl);
+    let f = rt.fun_id_of(n);
+    if rt.arity(f).is_none() && !H::<C>::resolve(rt, f).map_err(msg)? {
+        return Err(format!("no IR for parser {}", lean_rt::name::to_string(n)));
+    }
+    rt.call_objs(f, args).map_err(msg)
+}
+
+/// The info of the parser `obj`.
+fn parser_info<C: Core>(rt: &mut Rt<H<C>>, obj: Obj) -> Result<PInfo, String> {
+    let parts = lean_rt::calls::parser_info_parts(rt, obj).map_err(msg)?;
+    let parts = parts.borrow();
+    let names = |l: Ref<'_, List<Str>>| l.iter().map(|t| crate::parse::tokens::TokenStr::new(t.as_str())).collect::<Vec<_>>();
+    let first = match parts.fst().view() {
+        FirstTokensView::Epsilon => First::Epsilon,
+        FirstTokensView::Unknown => First::Unknown,
+        FirstTokensView::Tokens(t) => First::Tokens(names(t.field0())),
+        FirstTokensView::OptTokens(t) => First::Opt(names(t.field0())),
+    };
+    let tokens = names(parts.snd().fst());
+    let kinds = parts.snd().snd().iter().map(|k| native_name_ref(&mut rt.host, k)).collect();
+    Ok(PInfo { first, tokens, kinds })
+}
+
+/// The whole info of the parser of handle `h`, when it is an imported one: [`eval_parser`] gave its first tokens alone.
+pub fn imported_info<C: Core>(e: &mut Elab<C>, h: u32) -> Result<Option<PInfo>, String> {
+    let mut m = meta(e)?;
+    let rt = &mut m.rt;
+    if !matches!(rt.host.lean_parsers[h as usize], LeanParserSlot::Imported(..)) { return Ok(None); }
+    let obj = handle_parser(rt, h)?;
+    parser_info(rt, obj).map(Some)
 }
 
 /// Leading flag and `First` tokens of an imported `Lean.Parser.parserExtension` parser entry, if loaded.
@@ -268,18 +316,11 @@ pub fn eval_parser<C: Core>(e: &mut Elab<C>, parser: LeanParser, args: &[Obj]) -
         && let Some(first) = super::env::imported_parser_first_tokens(rt, decl).map_err(msg)?
     {
         let info = PInfo { first, tokens: Vec::new(), kinds: Vec::new() };
-        rt.host.lean_parsers.push(LeanParserSlot::Lazy(decl));
+        rt.host.lean_parsers.push(LeanParserSlot::Imported(decl, None));
         return Ok(((rt.host.lean_parsers.len() - 1) as u32, info));
     }
     let obj = match parser {
-        LeanParser::Declaration(decl, _) => {
-            let n = lean_name_ref(&mut rt.host, decl);
-            let f = rt.fun_id_of(n);
-            if rt.arity(f).is_none() && !H::<C>::resolve(rt, f).map_err(msg)? {
-                return Err(format!("no IR for parser {}", lean_rt::name::to_string(n)));
-            }
-            rt.call_objs(f, args.to_vec()).map_err(msg)?
-        }
+        LeanParser::Declaration(decl, _) => declared_parser(rt, decl, args.to_vec())?,
         LeanParser::Alias(name) => {
             let name = super::syntax::lean_name_owned(&mut rt.host, name);
             let args = Obj::<Array<Any>>::array_of(args.iter().cloned());
@@ -288,37 +329,24 @@ pub fn eval_parser<C: Core>(e: &mut Elab<C>, parser: LeanParser, args: &[Obj]) -
         }
     };
     obj.mark_persistent();
-    let parts = lean_rt::calls::parser_info_parts(rt, obj.clone()).map_err(msg)?;
-    let parts = parts.borrow();
-    let names = |l: Ref<'_, List<Str>>| l.iter().map(|t| crate::parse::tokens::TokenStr::new(t.as_str())).collect::<Vec<_>>();
-    let first = match parts.fst().view() {
-        FirstTokensView::Epsilon => First::Epsilon,
-        FirstTokensView::Unknown => First::Unknown,
-        FirstTokensView::Tokens(t) => First::Tokens(names(t.field0())),
-        FirstTokensView::OptTokens(t) => First::Opt(names(t.field0())),
-    };
-    let tokens = names(parts.snd().fst());
-    let kinds = parts.snd().snd().iter().map(|k| native_name_ref(&mut rt.host, k)).collect();
-    let info = PInfo { first, tokens, kinds };
+    let info = parser_info(rt, obj.clone())?;
     rt.host.lean_parsers.push(LeanParserSlot::Ready(obj));
     Ok(((rt.host.lean_parsers.len() - 1) as u32, info))
 }
 
 /// The `Parser` whose function runs native parser `id`.
-pub fn native_parser<C: Core>(e: &mut Elab<C>, id: u32, info: Option<&PInfo>) -> Result<Obj, String> {
+pub fn native_parser<C: Core>(e: &mut Elab<C>, id: u32, info: &PInfo) -> Result<Obj, String> {
     let mut m = meta(e)?;
     let rt = &mut m.rt;
-    let parts = info.map_or_else(Obj::none, |info| {
-        let strings = |tokens: &[crate::parse::tokens::TokenStr]| Obj::<List<Str>>::list_of(tokens.iter().map(|t| Obj::string_of(t)));
-        let first = match &info.first {
-            First::Epsilon => Obj::<lean::FirstTokens>::epsilon(),
-            First::Unknown => Obj::<lean::FirstTokens>::unknown(),
-            First::Tokens(tokens) => Obj::<lean::FirstTokens>::tokens(strings(tokens)),
-            First::Opt(tokens) => Obj::<lean::FirstTokens>::opt_tokens(strings(tokens)),
-        };
-        let kinds = Obj::<Array<lean::Name>>::array_of(info.kinds.iter().map(|&kind| super::syntax::lean_name_owned(&mut rt.host, kind)).collect::<Vec<_>>().into_iter());
-        Obj::some(Obj::pair(first, Obj::pair(strings(&info.tokens), kinds)))
-    });
+    let strings = |tokens: &[crate::parse::tokens::TokenStr]| Obj::<List<Str>>::list_of(tokens.iter().map(|t| Obj::string_of(t)));
+    let first = match &info.first {
+        First::Epsilon => Obj::<lean::FirstTokens>::epsilon(),
+        First::Unknown => Obj::<lean::FirstTokens>::unknown(),
+        First::Tokens(tokens) => Obj::<lean::FirstTokens>::tokens(strings(tokens)),
+        First::Opt(tokens) => Obj::<lean::FirstTokens>::opt_tokens(strings(tokens)),
+    };
+    let kinds = Obj::<Array<lean::Name>>::array_of(info.kinds.iter().map(|&kind| super::syntax::lean_name_owned(&mut rt.host, kind)).collect::<Vec<_>>().into_iter());
+    let parts = Obj::some(Obj::pair(first, Obj::pair(strings(&info.tokens), kinds)));
     lean_rt::calls::native_parser(rt, Obj::small(id as usize), parts).map_err(msg)
 }
 
@@ -327,21 +355,7 @@ pub fn native_parser<C: Core>(e: &mut Elab<C>, id: u32, info: Option<&PInfo>) ->
 pub fn run_parser_fn<C: Core>(e: &mut Elab<C>, h: u32, input: &str, file: &str, ctx: &Ctx, st: &mut St, native: &mut dyn NativeParsers<C>) -> Result<(), String> {
     let mut m = meta(e)?;
     let rt = &mut m.rt;
-    let p = match &rt.host.lean_parsers[h as usize] {
-        LeanParserSlot::Ready(obj) => obj.clone(),
-        LeanParserSlot::Lazy(decl) => {
-            let decl = *decl;
-            let n = lean_name_ref(&mut rt.host, decl);
-            let f = rt.fun_id_of(n);
-            if rt.arity(f).is_none() && !H::<C>::resolve(rt, f).map_err(msg)? {
-                return Err(format!("no IR for parser {}", lean_rt::name::to_string(n)));
-            }
-            let obj = rt.call_objs(f, Vec::new()).map_err(msg)?;
-            obj.mark_persistent();
-            rt.host.lean_parsers[h as usize] = LeanParserSlot::Ready(obj.clone());
-            obj
-        }
-    };
+    let p = handle_parser(rt, h)?;
     // The native parsers are lent to the Lean code's callbacks (`native_parser_fn`) for the run.
     let slot = rt.host.parsing.native.clone();
     let r = slot.lend(native, || tokens(rt, &ctx.scope.tokens).and_then(|tokens| {

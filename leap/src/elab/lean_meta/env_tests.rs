@@ -274,7 +274,7 @@ fn check_attribute_declarations() {
         assert!(matches!(rt.elab().m.find(theorem).unwrap().kind, Kind::Thm { value: ref v, .. } if v.get_ready() == Some(value)));
         assert_eq!(rt.elab().effects.consts.len(), 1);
         assert_eq!(rt.elab().effects.consts[0].name, theorem);
-        assert_eq!(rt.host.exts.added_at.get(&theorem.0).map(|b| b.epoch), Some(1));
+        assert_eq!(rt.host.exts.constants.added_at.get(&theorem.0).map(|b| b.epoch), Some(1));
         let current = state.borrow().get_owned().borrow().env().to_owned();
         let name = super::super::syntax::lean_name_ref(&mut rt.host, theorem);
         assert_eq!(environment_contains(rt, crate::elab::lean_meta::env::Env::lean(current.borrow().erase()), name.erase(), false).unwrap(), 1);
@@ -343,10 +343,10 @@ fn reset_releases_auxiliary_constant_objects_and_keeps_imported_constant_version
     let imported = Obj::string("imported constant");
     let imported_addr = imported.borrow().addr();
     let mut exts = Exts::default();
-    exts.consts.insert(1, (ConstVersion { kind: 2, ty: crate::expr::Expr(0), value: None }, State::from(local.clone())));
+    exts.lookups.consts.insert(1, (ConstVersion { kind: 2, ty: crate::expr::Expr(0), value: None }, State::from(local.clone())));
     exts.imported_consts.insert((2, false), State::from(imported));
     exts.forget_terms();
-    assert!(exts.consts.is_empty());
+    assert!(exts.lookups.consts.is_empty());
     assert_eq!(local.borrow().ref_count(), 1);
     assert_eq!(exts.imported_consts[&(2, false)].ref_handle().addr(), imported_addr);
     drop(local);
@@ -469,7 +469,7 @@ fn ordered_entries_share_only_closed_empty_fields_and_preserve_reader_updates() 
 
 fn local_constants(exts: &Exts, epoch: usize) -> Obj {
     let imported = imported_consts_handle(exts, Persistent::empty_array().get());
-    constants_object_with_extra(exts, epoch, &exts.added_at, imported, None, None)
+    constants_object_with_extra(exts, epoch, &exts.constants.added_at, imported, None, None)
 }
 
 #[test]
@@ -479,17 +479,17 @@ fn forwarding_an_installation_keeps_the_inner_snapshot_and_reuse_gets_a_new_bind
     let root = State::from(local_constants(&exts, 0));
     let inner_epoch = exts.enter_constants_epoch(Name(2), 0, &[(name, None)]);
     let inner = State::from(local_constants(&exts, inner_epoch));
-    let inner_binding = exts.added_at[&name.0].clone();
+    let inner_binding = exts.constants.added_at[&name.0].clone();
     let outer_epoch = exts.enter_constants_epoch(Name(2), 0, &[(name, None)]);
     let outer = State::from(local_constants(&exts, outer_epoch));
-    let outer_binding = exts.added_at.remove(name.0).unwrap();
+    let outer_binding = exts.constants.added_at.remove(name.0).unwrap();
     assert!(std::sync::Arc::ptr_eq(&inner_binding.identity, &outer_binding.identity));
     let reused = exts.enter_constants_epoch(Name(2), 0, &[(name, None)]);
     assert!(exts.hidden_at(root.ref_handle(), name));
     assert!(!exts.hidden_at(inner.ref_handle(), name));
     assert!(!exts.hidden_at(outer.ref_handle(), name));
     assert!(!exts.sees_epoch(reused, outer_epoch));
-    assert!(!std::sync::Arc::ptr_eq(&inner_binding.identity, &exts.added_at[&name.0].identity));
+    assert!(!std::sync::Arc::ptr_eq(&inner_binding.identity, &exts.constants.added_at[&name.0].identity));
 }
 
 /// A realization an earlier module of the process bound on a branch its last environment does not see (an asynchronous
@@ -528,14 +528,14 @@ fn discarding_realization_aliases_preserves_live_installations() {
     assert!(!exts.hidden_at(branch.ref_handle(), native));
     assert!(exts.hidden_at(root.ref_handle(), native));
     assert!(exts.retract_binding(native.0, prior, restored).is_none());
-    assert!(!exts.added_at.contains_key(&native.0));
+    assert!(!exts.constants.added_at.contains_key(&native.0));
     assert!(!exts.hidden_at(root.ref_handle(), native));
 
     assert!(exts.retract_binding(earlier.0, prior, restored).is_none());
-    assert_eq!(exts.added_at[&earlier.0].epoch, prior);
+    assert_eq!(exts.constants.added_at[&earlier.0].epoch, prior);
     assert!(exts.hidden_at(root.ref_handle(), earlier));
     assert!(exts.retract_binding(speculative.0, prior, restored).is_some());
-    assert!(!exts.added_at.contains_key(&speculative.0));
+    assert!(!exts.constants.added_at.contains_key(&speculative.0));
 }
 
 /// Retracting what an environment does not see finds every binding a scan of all of them finds, however the
@@ -565,15 +565,15 @@ fn retracting_unseen_bindings_matches_a_full_scan() {
             let seen = recent(&mut below);
             let epoch0 = if below(2) == 0 { 0 } else { below(last + 1) };
             let restored = envs[seen].ref_handle().external::<Constants>().unwrap().get();
-            let unseen: rustc_hash::FxHashSet<u32> = exts.added_at.iter()
+            let unseen: rustc_hash::FxHashSet<u32> = exts.constants.added_at.iter()
                 .filter(|(_, b)| b.epoch > epoch0 && !exts.sees_epoch(seen, b.epoch)).map(|(&n, _)| n).collect();
-            let before = exts.added_at.map.clone();
+            let before = exts.constants.added_at.map.clone();
             exts.retract_unseen(epoch0, seen, restored, module, &|_| false);
             for (n, b) in before.iter().filter(|(n, _)| !unseen.contains(n)) {
-                let now = &exts.added_at[n];
+                let now = &exts.constants.added_at[n];
                 assert!(now.epoch == b.epoch && std::sync::Arc::ptr_eq(&now.identity, &b.identity));
             }
-            assert!(exts.added_at.iter().all(|(_, b)| b.epoch <= epoch0 || exts.sees_epoch(seen, b.epoch)));
+            assert!(exts.constants.added_at.iter().all(|(_, b)| b.epoch <= epoch0 || exts.sees_epoch(seen, b.epoch)));
         } else {
             let parent = recent(&mut below);
             let names: Vec<Name> = (0..1 + below(3)).map(|_| Name(10 + below(300) as u32)).collect();
@@ -595,7 +595,7 @@ fn restoring_a_view_keeps_the_epochs_of_the_branch_it_drops() {
     let dropped = exts.enter_constants_epoch(module, base, &[(Name(11), None)]);
     let dropped_tip = exts.enter_constants_epoch(module, dropped, &[(Name(12), None)]);
     restore_checkpoint(&mut exts, Some(&saved));
-    assert_eq!(exts.current_epoch, base);
+    assert_eq!(exts.constants.current_epoch, base);
     let after = exts.enter_constants_epoch(module, base, &[(Name(13), None)]);
     assert!(after > dropped_tip);
     let resumed = exts.enter_constants_epoch(module, dropped_tip, &[(Name(14), None)]);
@@ -648,11 +648,11 @@ fn check_diagnostic_records(outside: bool) {
         assert!(pinned.base.is_some());
         let env = own_diagnostic_environment(rt, pinned, module, &[]).unwrap();
         if outside {
-            let i = rt.host.exts.applied.keys().copied().find(|&i| {
-                name_text(rt.host.exts.applied[&i].0.ref_handle().field(1)) == "Lean.auxRecExt"
+            let i = rt.host.exts.states.applied.keys().copied().find(|&i| {
+                name_text(rt.host.exts.states.applied[&i].0.ref_handle().field(1)) == "Lean.auxRecExt"
             }).expect("the module's state of auxRecExt");
-            rt.host.exts.applied.remove(&i).unwrap();
-            rt.host.exts.base.remove(&i);
+            rt.host.exts.states.applied.remove(&i).unwrap();
+            rt.host.exts.states.base.remove(&i);
             log(rt, &late);
         }
         let name = if outside { "DiagnosticRecords.late" } else { "DiagnosticRecords.early" };
@@ -711,15 +711,15 @@ fn check_replaced_descriptor() {
         };
         let env_root = environment(rt, module).unwrap();
         let absent = holds(rt, env_root.ref_handle(), "DescriptorRecords.absent");
-        let i = rt.host.exts.applied.keys().copied().find(|&i| {
-            name_text(rt.host.exts.applied[&i].0.ref_handle().field(1)) == "Lean.auxRecExt"
+        let i = rt.host.exts.states.applied.keys().copied().find(|&i| {
+            name_text(rt.host.exts.states.applied[&i].0.ref_handle().field(1)) == "Lean.auxRecExt"
         }).expect("the module's state of auxRecExt");
         replace(rt, i);
         let pinned = capture_diagnostic_environment(rt, module).unwrap();
         let env = own_diagnostic_environment(rt, pinned, module, &[]).unwrap();
         // The version's state, not the module's, takes the records.
-        rt.host.exts.applied.remove(&i).unwrap();
-        rt.host.exts.base.remove(&i);
+        rt.host.exts.states.applied.remove(&i).unwrap();
+        rt.host.exts.states.base.remove(&i);
         log(rt, "DescriptorRecords.first");
         let first = holds(rt, env.ref_handle(), "DescriptorRecords.first");
         assert_ne!(first, absent);
@@ -827,10 +827,10 @@ fn constants_extra_overlay_is_persistent_and_retires_on_drop() {
     let (a1, a2) = (v1.borrow().addr(), v2.borrow().addr());
     let mut map1 = ExtraConsts::default();
     map1.insert(10, std::rc::Rc::new(ExtraConst(Some(v1), exts.retired_objects.clone())));
-    let c1 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, constants_ref(base.ref_handle()).imported.clone(), Some(map1.clone()), None));
+    let c1 = State::from(constants_object_with_extra(&exts, 0, &exts.constants.added_at, constants_ref(base.ref_handle()).imported.clone(), Some(map1.clone()), None));
     let mut map2 = map1;
     map2.insert(20, std::rc::Rc::new(ExtraConst(Some(v2), exts.retired_objects.clone())));
-    let c2 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, constants_ref(base.ref_handle()).imported.clone(), Some(map2), None));
+    let c2 = State::from(constants_object_with_extra(&exts, 0, &exts.constants.added_at, constants_ref(base.ref_handle()).imported.clone(), Some(map2), None));
     assert_eq!(extra_constant(base.ref_handle(), Name(10)).map(|s| s.ref_handle().addr()), None);
     assert_eq!(extra_constant(c1.ref_handle(), Name(10)).map(|s| s.ref_handle().addr()), Some(a1));
     assert_eq!(extra_constant(c1.ref_handle(), Name(20)).map(|s| s.ref_handle().addr()), None);
@@ -905,9 +905,9 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
 
             // Populate `found_imported` (non-exporting) and `found_imported_public` (exporting).
             assert_eq!(call_contains(rt, &env_priv, &nat_name, 1), 1);
-            assert!(rt.host.exts.found_imported.contains(nat_name.borrow()));
+            assert!(rt.host.exts.lookups.found_imported.contains(nat_name.borrow()));
             assert_eq!(call_contains(rt, &env_pub, &nat_name, 1), 1);
-            assert!(rt.host.exts.found_imported_public.contains(nat_name.borrow()));
+            assert!(rt.host.exts.lookups.found_imported_public.contains(nat_name.borrow()));
             assert_eq!(call_contains(rt, &env_priv, &missing_name, 1), 0);
 
             // Imported constants stay fast hits even when `async_realized` is non-empty and `skipRealize = true`.
@@ -922,7 +922,7 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
             let mut extra = ExtraConsts::default();
             extra.insert(nat_id.0, std::rc::Rc::new(ExtraConst(None, rt.host.exts.retired_objects.clone())));
             let imported = imported_projection(super::Env::of(env_priv.borrow()).unwrap());
-            let erased_consts = constants_object_with_extra(&rt.host.exts, 0, &rt.host.exts.added_at, imported, Some(extra), None);
+            let erased_consts = constants_object_with_extra(&rt.host.exts, 0, &rt.host.exts.constants.added_at, imported, Some(extra), None);
             let env_erased_priv = with_env_constants(&mut rt.host.exts, rt.tasks.owner_id(), env_priv.borrow(), erased_consts);
             let mut env_erased_pub = env_erased_priv.borrow().copy_ctor();
             env_erased_pub.set_scalar_field::<u8>(13, 0, 1);
@@ -988,7 +988,7 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
             let mut extra_async = ExtraConsts::default();
             extra_async.insert(extra_only_id.0, std::rc::Rc::new(ExtraConst(Some(nat_ci), rt.host.exts.retired_objects.clone())));
             let imported_async = imported_projection(super::Env::of(env_async_priv.borrow()).unwrap());
-            let extra_async_consts = constants_object_with_extra(&rt.host.exts, 0, &rt.host.exts.added_at, imported_async, Some(extra_async), None);
+            let extra_async_consts = constants_object_with_extra(&rt.host.exts, 0, &rt.host.exts.constants.added_at, imported_async, Some(extra_async), None);
             let env_async_extra_priv = with_env_constants(
                 &mut rt.host.exts, rt.tasks.owner_id(), env_async_priv.borrow(), extra_async_consts,
             );
@@ -1290,7 +1290,7 @@ fn realize_const_replays_and_advances_aux_name_idx_after_core_state_rollback() {
         rt.host.replace_core_state(saved_core);
 
         // Now simulate the Lean frame finishing with its environment rolled back to `env0`:
-        // `finish_environment` restores `exts.current_epoch` to `epoch0` and holds `key` off the
+        // `finish_environment` restores `exts.constants.current_epoch` to `epoch0` and holds `key` off the
         // native branch while `CORE_STATE_ACTIVE` is false.
         let env0_state = State::of(env0.borrow());
         let epoch0 = super::Env::of(env0.borrow()).unwrap().epoch();
@@ -1299,7 +1299,7 @@ fn realize_const_replays_and_advances_aux_name_idx_after_core_state_rollback() {
         assert!(rt.elab().compile_queue.is_empty());
         assert!(rt.elab().inline_marks.is_empty());
         assert!(!rt.elab().contains_on_branch(key));
-        assert!(rt.host.exts.added_at.get(&key.0).is_some_and(|b| !rt.host.exts.sees_epoch(rt.host.exts.current_epoch, b.epoch)));
+        assert!(rt.host.exts.constants.added_at.get(&key.0).is_some_and(|b| !rt.host.exts.sees_epoch(rt.host.exts.constants.current_epoch, b.epoch)));
 
         // Speculative native replay rolled back by `restore_env` must keep `key` held off-branch.
         let saved_native = rt.elab().save_env();
@@ -1312,17 +1312,17 @@ fn realize_const_replays_and_advances_aux_name_idx_after_core_state_rollback() {
         assert!(rt.elab().inline_marks.is_empty());
         assert!(rt.elab().command.held_realizations.contains_key(&key));
         assert!(!rt.elab().contains_on_branch(key));
-        // Reset `aux_name_idx` back to 3 and roll back `exts.current_epoch` to `epoch0` before the kept replay.
+        // Reset `aux_name_idx` back to 3 and roll back `exts.constants.current_epoch` to `epoch0` before the kept replay.
         rt.elab().aux_name_idx = 3;
         super::super::frame::finish_environment(rt, &env0_state, env0.borrow(), epoch0).unwrap();
 
         // A subsequent native `realize_const` (with `CORE_STATE_ACTIVE == false`) must replay `key`
-        // into `exts.current_epoch`, restore it onto `branch_realized`, and advance `aux_name_idx` (3 -> 4)
+        // into `exts.constants.current_epoch`, restore it onto `branch_realized`, and advance `aux_name_idx` (3 -> 4)
         // without re-running the realization closure.
         rt.elab().realize_const(owner, key, |_| panic!("held native replay must not re-run closure")).unwrap();
         assert_eq!(rt.elab().aux_name_idx, 4);
         assert!(rt.elab().contains_on_branch(key));
-        assert!(rt.host.exts.added_at.get(&key.0).is_some_and(|b| rt.host.exts.sees_epoch(rt.host.exts.current_epoch, b.epoch)));
+        assert!(rt.host.exts.constants.added_at.get(&key.0).is_some_and(|b| rt.host.exts.sees_epoch(rt.host.exts.constants.current_epoch, b.epoch)));
 
         // Repeating in native mode does not advance again or re-run the closure.
         rt.elab().realize_const(owner, key, |_| panic!("post-native-replay must not re-run closure")).unwrap();
@@ -1618,21 +1618,21 @@ fn parser_version_matches_live_scope_rejects_divergent_views() {
     assert!(!parser_version_matches_live_scope(&exts, 0));
     exts.live_reads = false;
 
-    exts.forwarded_exts = Some(State::of(v_obj.borrow()));
+    exts.states.forwarded_exts = Some(State::of(v_obj.borrow()));
     assert!(!parser_version_matches_live_scope(&exts, 0));
-    exts.forwarded_exts = None;
+    exts.states.forwarded_exts = None;
 
     // Hidden scope ops diverge from the live frontend even when `selects_for_read` is false.
-    exts.scope_log.push(LoggedScopeOp { op: ScopeOp::Push, layer: 1, visible: false });
+    exts.states.scope_log.push(LoggedScopeOp { op: ScopeOp::Push, layer: 1, visible: false });
     assert!(!parser_version_matches_live_scope(&exts, 0));
-    exts.scope_log.clear();
+    exts.states.scope_log.clear();
 
     // A rolled-back non-scope layer or read selection over it (e.g. `#eval`'s temporary `_eval` declaration) does not affect parser scope.
-    exts.record_layers.frame_selection = Some((vec![0], vec![(1, true)]));
-    exts.record_layers.bound.push(BoundRecordLayer { layer: 1, epoch: 1, caller: None, visible: false });
+    exts.states.record_layers.frame_selection = Some((vec![0], vec![(1, true)]));
+    exts.states.record_layers.bound.push(BoundRecordLayer { layer: 1, epoch: 1, caller: None, visible: false });
     assert!(parser_version_matches_live_scope(&exts, 0));
-    exts.record_layers.frame_selection = None;
-    exts.record_layers.bound.clear();
+    exts.states.record_layers.frame_selection = None;
+    exts.states.record_layers.bound.clear();
 
     // Lean-side scope changes (`module_changes` / `version_changes`).
     let lean_change = std::rc::Rc::new(vec![crate::elab::environment_scopes::LeanChange::open(1)]);
@@ -1662,7 +1662,7 @@ struct LayeredStates {
 impl LayeredStates {
     fn new() -> Self {
         let mut exts = Exts::default();
-        exts.layered_bases.insert(0, LayeredBase::new(State::from(Obj::string("base")), 0, 0));
+        exts.states.layered_bases.insert(0, LayeredBase::new(State::from(Obj::string("base")), 0, 0));
         let mut states = LayeredStates { exts };
         states.bind(1);
         states
@@ -1670,19 +1670,19 @@ impl LayeredStates {
 
     fn bind(&mut self, layer: RecordLayer) {
         close_record_layer(&mut self.exts, layer);
-        self.exts.record_layers.bind(BoundRecordLayer { layer, epoch: layer as usize, caller: None, visible: true });
+        self.exts.states.record_layers.bind(BoundRecordLayer { layer, epoch: layer as usize, caller: None, visible: true });
     }
 
     /// The module's state is `text`, which has taken `seen` scope changes.
     fn set(&mut self, text: &str, seen: usize) {
-        self.exts.base.insert(0, State::from(Obj::string(text)));
-        self.exts.scope_seen.insert(0, seen);
+        self.exts.states.base.insert(0, State::from(Obj::string(text)));
+        self.exts.states.scope_seen.insert(0, seen);
     }
 
     /// As `set`, Lean code's state.
     fn carry(&mut self, text: &str, seen: usize) {
         self.set(text, seen);
-        self.exts.carried.insert(0);
+        self.exts.states.carried.insert(0);
         self.exts.carry_layered_state(0);
     }
 
@@ -1690,7 +1690,7 @@ impl LayeredStates {
     fn select(&mut self, layers: &[(RecordLayer, bool)], first: Option<usize>) {
         let changed: Vec<_> = layers.iter().map(|&(layer, visible)| (layer, layer as usize, visible)).collect();
         for &(layer, visible) in layers {
-            let bound = self.exts.record_layers.bound.iter_mut().find(|b| b.layer == layer).expect("a bound layer");
+            let bound = self.exts.states.record_layers.bound.iter_mut().find(|b| b.layer == layer).expect("a bound layer");
             assert_ne!(bound.visible, visible);
             bound.visible = visible;
         }
@@ -1698,7 +1698,7 @@ impl LayeredStates {
     }
 
     fn state(&self) -> (String, usize) {
-        (text(&self.exts.base[&0]), self.exts.scope_seen[&0])
+        (text(&self.exts.states.base[&0]), self.exts.states.scope_seen[&0])
     }
 }
 

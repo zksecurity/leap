@@ -218,7 +218,7 @@ fn module_consts(e: &mut Elab<crate::meta::Meta>, lo: usize, hi: usize) -> FxHas
     let mut out = FxHashSet::default();
     for i in 0..e.m.st.names.len() as u32 {
         let n = Name(i);
-        if let Some(pos) = e.m.env.index_of(n)
+        if let Some(pos) = e.m.env.unseen_index_of(n)
             && (lo..hi).contains(&pos)
             && let E::Const(t, _) = e.m.st.get(e.m.env.at(&e.m.st, pos).ty)
             && types.contains(&t)
@@ -238,7 +238,7 @@ fn module_consts(e: &mut Elab<crate::meta::Meta>, lo: usize, hi: usize) -> FxHas
     let decls: FxHashSet<Name> = out.iter().map(|n| user(&mut e.m.st.names, *n)).collect();
     for i in 0..e.m.st.names.len() as u32 {
         let n = Name(i);
-        if let Some(pos) = e.m.env.index_of(n)
+        if let Some(pos) = e.m.env.unseen_index_of(n)
             && (lo..hi).contains(&pos)
         {
             let u = user(&mut e.m.st.names, n);

@@ -194,7 +194,7 @@ rows, _ = build()
 assert rows["Proj"].get("waiting"), rows["Proj"]
 edit("M1", "over")
 code, out = run(work / "waits", "build", "Other")
-assert code == 0 and export()[0] == 1 and "not built" in export()[2], (out, export())
+assert code == 0 and export()[0] == 1 and "over a build that leap has replaced since" in export()[2], (out, export())
 rows, _ = build()
 assert "artifact" in rows["Proj"] and export()[0] == 0, (rows["Proj"], export()[2])
 

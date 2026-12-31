@@ -3285,8 +3285,6 @@ fn mark_mt_inner(o: O) {
             }
             TASK => {
                 mark_task_result(r, &mut todo, &mut seen_tasks);
-                let f = r.cell_fun_atomic().load(Ordering::Acquire);
-                if !is_scalar(f) && !f.is_null() { todo.push(f); }
             }
             EXTERNAL => {
                 r.clear_external_fields(true);
@@ -3343,6 +3341,8 @@ fn mark_promise_shared(r: Ref<'_>, todo: &mut smallvec::SmallVec<[O; 32]>) {
     }
 }
 
+/// The action of a task that hasn't run stays as it is: only the task's own scheduler reads and releases it, which holds the
+/// task until it takes the action or drops it (`Tasks::forget`).
 fn mark_task_result(r: Ref<'_>, todo: &mut smallvec::SmallVec<[O; 32]>, seen: &mut rustc_hash::FxHashSet<usize>) {
     if !seen.insert(r.0 as usize) { return; }
     let result = r.task_result_raw();
@@ -3426,7 +3426,6 @@ pub fn mark_persistent(o: O) {
         let mut next: O = std::ptr::null_mut();
         if tag == TASK {
             mark_task_result(r, &mut todo, &mut seen_tasks);
-            todo.push(r.cell_fun_atomic().load(Ordering::Acquire));
         } else if tag <= MAX_CTOR_TAG || tag == ARRAY || tag == CLOSURE {
             if let GraphNode::Compound(fields) = r.graph_node() {
                 for &c in fields {
@@ -3473,10 +3472,7 @@ fn push_borrowable_children(r: Ref<'_>, out: &mut smallvec::SmallVec<[O; 32]>) {
         GraphNode::Compound(fields) => out.extend(fields.iter().map(|c| c.0)),
         GraphNode::Ref if r.is_shared_cell() => {}
         GraphNode::Thunk if r.is_shared_cell() => out.push(r.thunk_value_raw()),
-        GraphNode::Task => {
-            out.push(r.task_result_raw());
-            out.push(r.cell_fun_atomic().load(Ordering::Acquire));
-        }
+        GraphNode::Task => unreachable!("the marks take a task's result alone (`mark_task_result`)"),
         GraphNode::Promise => {
             out.push(r.cell_val_atomic().load(Ordering::Relaxed));
             out.push(r.cell_fun_raw_relaxed());
@@ -4492,8 +4488,9 @@ mod tests {
         let task = Obj::pending_task(action.clone(), 1);
         assert_eq!((task.borrow().ref_count(), action.borrow().ref_count()), (1, 2));
         assert!(!task.borrow().task_has_foreign_observer());
+        // The action stays its scheduler's (`mark_task_result`).
         task.mark_mt();
-        assert_eq!((task.borrow().ref_count(), action.borrow().ref_count()), (-1, -2));
+        assert_eq!((task.borrow().ref_count(), action.borrow().ref_count()), (-1, 2));
         assert!(task.borrow().task_has_foreign_observer());
         drop(task);
         drop(action);
@@ -4501,7 +4498,7 @@ mod tests {
         let action2 = Obj::ctor(0, [Obj::string("persistent")], 0);
         let task2 = Obj::pending_task(action2.clone(), 1);
         task2.mark_persistent();
-        assert_eq!((task2.borrow().ref_count(), action2.borrow().ref_count()), (0, 0));
+        assert_eq!((task2.borrow().ref_count(), action2.borrow().ref_count()), (0, 2));
         assert!(task2.borrow().task_has_foreign_observer());
     }
 

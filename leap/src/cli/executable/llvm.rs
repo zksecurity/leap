@@ -11,9 +11,9 @@ use crate::build::const_section::ConstSection;
 use crate::build::deps::SetManifest;
 use crate::expr::E;
 use lean_native::exe::{
-    EmittedExeModule, emit_exe_module_with_refs_in_closure, render_inline_c_shims,
+    CguSplitConfig, EmittedCgu, EmittedExeCgus, emit_exe_module_cgus, render_inline_c_shims,
 };
-use lean_native::exe_build::{ExeCompileFlags, compile_ll_str_with_bc_to_obj};
+use lean_native::exe_build::ExeCompileFlags;
 use lean_native::exe_meta::{
     ExeImport, ExeModuleInfo, ExeName, ExeWorld, ExternEntryKind, FlatBaseWorld, InitEntry, ModSet,
     ModuleWorldDelta, extract_ir_decls_from_entries, extract_world_delta_from_meta,
@@ -311,32 +311,21 @@ impl MappedSections {
     }
 }
 
-/// Load or build the cached zero-deserialization `FlatBaseWorld` for the toolchain's base set
-/// (`Init`, `Std`, `Lean`, `Lake`). Cached globally by `(LEAP_BUILD_ID, exe_compiler_id, base_key)`
-/// under `~/.cache/leap/`.
-pub(super) fn load_base_world(
-    ws_base: &Path,
-    base_key: &Hash,
-    jobs: usize,
-) -> Result<ExeWorld, String> {
+fn effective_base_key(base_key: &Hash) -> [u8; 32] {
     let compiler_id = lean_native::exe_build::exe_compiler_id();
     let mut key_h = blake3::Hasher::new();
     key_h.update(base_key);
     key_h.update(&compiler_id);
-    let eff_base_key: [u8; 32] = *key_h.finalize().as_bytes();
+    *key_h.finalize().as_bytes()
+}
 
-    let cache_dir = crate::elab::lean_meta::cache_dir();
-    let cache_path = cache_dir.join(format!(
-        "exe-world-base-v4-{}-{}.bin",
-        env!("LEAP_BUILD_ID"),
-        hex(&eff_base_key)
-    ));
-    if let Ok(bytes) = std::fs::read(&cache_path)
-        && let Ok(flat) = FlatBaseWorld::from_bytes(bytes, env!("LEAP_BUILD_ID"), &eff_base_key)
-    {
-        return Ok(ExeWorld::with_base(flat));
-    }
-
+/// Build the zero-deserialization `FlatBaseWorld` for toolchain base set `ws_base` in wave-parallel
+/// topological order, consuming the temporary `ExeWorld` directly without duplicating deltas.
+fn build_base_world(
+    ws_base: &Path,
+    eff_base_key: &[u8; 32],
+    jobs: usize,
+) -> Result<FlatBaseWorld, String> {
     let manifest = SetManifest::load(ws_base);
     let artifacts_dir = ws_base.join("artifacts");
     let modules = &manifest.modules;
@@ -346,12 +335,10 @@ pub(super) fn load_base_world(
     // `closed_pap` propagate identically to sequential topological order while utilizing all cores.
     let next_hdr = std::sync::atomic::AtomicUsize::new(0);
     let workers = jobs.min(nmods).max(1);
-    let mut direct_imports: Vec<Option<Result<Vec<DirectImport>, String>>> =
-        (0..nmods).map(|_| None).collect();
-    std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(workers);
+    let hdr_results = std::sync::Mutex::new(Vec::with_capacity(nmods));
+    leap_sys::process::scope(|s| {
         for _ in 0..workers {
-            handles.push(s.spawn(|| {
+            s.spawn(|| {
                 let mut local = Vec::new();
                 loop {
                     let idx = next_hdr.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -363,15 +350,18 @@ pub(super) fn load_base_world(
                     let res = Artifact::header(&path, hash).map(|(h, _)| h.direct);
                     local.push((idx, res));
                 }
-                local
-            }));
-        }
-        for h in handles {
-            for (idx, res) in h.join().expect("base header worker panicked") {
-                direct_imports[idx] = Some(res);
-            }
+                hdr_results
+                    .lock()
+                    .expect("base header results lock")
+                    .extend(local);
+            });
         }
     });
+    let mut direct_imports: Vec<Option<Result<Vec<DirectImport>, String>>> =
+        (0..nmods).map(|_| None).collect();
+    for (idx, res) in hdr_results.into_inner().expect("base header results") {
+        direct_imports[idx] = Some(res);
+    }
 
     let mut idx_by_name: FxHashMap<&str, usize> = FxHashMap::default();
     idx_by_name.reserve(nmods);
@@ -401,14 +391,18 @@ pub(super) fn load_base_world(
         uses_lean[i] = ul;
         max_level = max_level.max(lvl);
     }
+    drop(direct_imports);
+    drop(idx_by_name);
 
     let mut waves: Vec<Vec<usize>> = vec![Vec::new(); max_level + 1];
     for (i, &lvl) in levels.iter().enumerate() {
         waves[lvl].push(i);
     }
+    drop(levels);
 
-    let mut entries: Vec<Option<(ModuleWorldDelta, bool)>> = (0..nmods).map(|_| None).collect();
     let mut world = ExeWorld::default();
+    let mut uses_lean_map: FxHashMap<ExeName, bool> = FxHashMap::default();
+    uses_lean_map.reserve(nmods);
     for wave in &waves {
         if wave.is_empty() {
             continue;
@@ -416,12 +410,10 @@ pub(super) fn load_base_world(
         let next_w = std::sync::atomic::AtomicUsize::new(0);
         let w_workers = jobs.min(wave.len()).max(1);
         let world_ref = &world;
-        let mut wave_deltas: Vec<Option<Result<ModuleWorldDelta, String>>> =
-            (0..wave.len()).map(|_| None).collect();
-        std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(w_workers);
+        let wave_results = std::sync::Mutex::new(Vec::with_capacity(wave.len()));
+        leap_sys::process::scope(|s| {
             for _ in 0..w_workers {
-                handles.push(s.spawn(|| {
+                s.spawn(|| {
                     let mut local = Vec::new();
                     loop {
                         let pos = next_w.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -442,25 +434,73 @@ pub(super) fn load_base_world(
                         .map(|(d, _)| d);
                         local.push((pos, res));
                     }
-                    local
-                }));
-            }
-            for h in handles {
-                for (pos, res) in h.join().expect("base world worker panicked") {
-                    wave_deltas[pos] = Some(res);
-                }
+                    wave_results
+                        .lock()
+                        .expect("base wave results lock")
+                        .extend(local);
+                });
             }
         });
+        let mut wave_deltas: Vec<Option<Result<ModuleWorldDelta, String>>> =
+            (0..wave.len()).map(|_| None).collect();
+        for (pos, res) in wave_results.into_inner().expect("base wave results") {
+            wave_deltas[pos] = Some(res);
+        }
         for (pos, &idx) in wave.iter().enumerate() {
             let delta = wave_deltas[pos].take().expect("wave delta")?;
+            uses_lean_map.insert(delta.module_name.clone(), uses_lean[idx]);
             world.apply_delta(&delta, true);
-            entries[idx] = Some((delta, uses_lean[idx]));
         }
     }
-    let entries: Vec<(ModuleWorldDelta, bool)> =
-        entries.into_iter().map(|e| e.expect("entry")).collect();
+    drop(waves);
+    drop(uses_lean);
 
-    let flat = FlatBaseWorld::build(env!("LEAP_BUILD_ID"), &eff_base_key, &entries)?;
+    FlatBaseWorld::from_exe_world(env!("LEAP_BUILD_ID"), eff_base_key, world, &uses_lean_map)
+}
+
+/// Pre-build `exe-world-base.bin` into `out` during `bundle-programs` so release installations
+/// load the validated base world directly without re-scanning all toolchain `.oleap` artifacts.
+pub(crate) fn bundle_base_world(ws_base: &Path, base_key: &Hash, out: &Path) -> Result<(), String> {
+    let eff_base_key = effective_base_key(base_key);
+    let jobs = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .max(1);
+    let flat = build_base_world(ws_base, &eff_base_key, jobs)?;
+    let path = out.join("exe-world-base.bin");
+    crate::cli::write_atomic(&path, flat.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Load or build the cached zero-deserialization `FlatBaseWorld` for the toolchain's base set
+/// (`Init`, `Std`, `Lean`, `Lake`). Checks a release-bundled `programs/exe-world-base.bin` first,
+/// then the per-user cache file under `~/.cache/leap`, falling back to building from `ws_base`.
+pub(super) fn load_base_world(
+    ws_base: &Path,
+    base_key: &Hash,
+    jobs: usize,
+) -> Result<ExeWorld, String> {
+    let eff_base_key = effective_base_key(base_key);
+
+    if let Some(bundled) = crate::cli::exe_root().map(|r| r.join("programs/exe-world-base.bin"))
+        && let Ok(bytes) = std::fs::read(&bundled)
+        && let Ok(flat) = FlatBaseWorld::from_bytes(bytes, env!("LEAP_BUILD_ID"), &eff_base_key)
+    {
+        return Ok(ExeWorld::with_base(flat));
+    }
+
+    let cache_dir = crate::elab::lean_meta::cache_dir();
+    let cache_path = cache_dir.join(format!(
+        "exe-world-base-v4-{}-{}.bin",
+        env!("LEAP_BUILD_ID"),
+        hex(&eff_base_key)
+    ));
+    if let Ok(bytes) = std::fs::read(&cache_path)
+        && let Ok(flat) = FlatBaseWorld::from_bytes(bytes, env!("LEAP_BUILD_ID"), &eff_base_key)
+    {
+        return Ok(ExeWorld::with_base(flat));
+    }
+
+    let flat = build_base_world(ws_base, &eff_base_key, jobs)?;
     let _ = crate::cli::write_atomic(&cache_path, flat.as_bytes());
     Ok(ExeWorld::with_base(flat))
 }
@@ -757,21 +797,23 @@ pub(super) fn finalize_and_cache_module_delta(
     Ok((delta, delta_hash, content_hash))
 }
 
-pub(super) enum CompileArtifact {
-    Compiled { ir_refs: Vec<String>, ll_hash: Hash },
+pub(super) enum EmitArtifact {
+    Ready {
+        cgus: Vec<EmittedCgu>,
+        c_src: Option<String>,
+        ir_refs: Vec<String>,
+        ll_hash: Hash,
+    },
     Reused(Hash),
     Refused(String),
 }
 
-/// Emit LLVM IR from a checked `.oleap` artifact, link any `@[extern c inline "..."]` shims via
-/// `compile_shim_bc` + `llvm-link` so `opt` inlines them into their callers, compile to relocatable
-/// object `o_tmp`, and return the external IR symbol names (`world.c_name`) referenced by the module
-/// (or a launcher refusal if a non-`module` file left declarations deferred under
-/// `compiler.postponeCompile`). When `prev_ll_hash` matches the blake3 hash of the emitted LLVM IR,
-/// rendered inline C shims, compiler ID, ABI digest, and compile flags, returns `Reused` without
-/// invoking `opt`, `llc`, or `clang`.
+/// Emit LLVM IR codegen units from a checked `.oleap` artifact and return the CGUs, any rendered
+/// `@[extern c inline "..."]` C shim source, external IR symbol names (`world.c_name`), and a
+/// split-independent canonical IR hash (`ll_hash`). When `prev_ll_hash` matches `ll_hash`, returns
+/// `Reused` without compiling any CGUs.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn compile_module_from_artifact(
+pub(super) fn emit_module_from_artifact(
     artifact_path: &Path,
     hash: &Hash,
     module_name: &str,
@@ -782,125 +824,121 @@ pub(super) fn compile_module_from_artifact(
     compiler_id: &[u8; 32],
     abi_sha256: &str,
     flags: &ExeCompileFlags,
+    split_cfg: CguSplitConfig,
     prev_ll_hash: Option<Hash>,
-    o_tmp: &Path,
-    compile_shim_bc: impl Fn(&str, &Path) -> Result<(), String>,
-) -> Result<CompileArtifact, String> {
-    let artifact = Artifact::map(artifact_path, hash)?;
-    let mapped = MappedSections::open(&artifact)?;
-    let meta = ExeArtifactMeta::read(&artifact, &mapped);
-    if meta.has_postponed_compile {
-        return Ok(CompileArtifact::Refused(format!(
-            "{module_name} has declarations deferred by compiler.postponeCompile"
-        )));
-    }
-    let decls = mapped.ir_decls();
+) -> Result<EmitArtifact, String> {
+    let mut prefix = blake3::Hasher::new();
+    prefix.update(compiler_id);
+    prefix.update(abi_sha256.as_bytes()).update(b"\0");
+    flags.hash_into(&mut prefix);
+    let prefix_bytes = *prefix.finalize().as_bytes();
 
-    let mname = parse_module_name(module_name);
-    let pkg = world.module_pkg(&mname).map(str::to_owned);
-
-    // Build ordered direct imports, deduplicating by module with runtime (`!is_meta`) precedence.
-    let mut imports: Vec<ExeImport> = Vec::with_capacity(direct.len());
-    let mut imp_idx: FxHashMap<ExeName, usize> = FxHashMap::default();
-    for imp in direct {
-        let im = parse_module_name(&imp.module);
-        if !world.has_module(&im) {
-            continue;
-        }
-        if let Some(&pos) = imp_idx.get(&im) {
-            if !imp.meta {
-                imports[pos].is_meta = false;
-            }
-            imports[pos].is_exported |= imp.public;
-            imports[pos].is_all |= imp.all;
-        } else {
-            imp_idx.insert(im.clone(), imports.len());
-            imports.push(ExeImport {
-                pkg: world.module_pkg(&im).map(str::to_owned),
-                module: im,
-                is_meta: imp.meta,
-                is_exported: imp.public,
-                is_all: imp.all,
-            });
-        }
-    }
-
-    let mut closed_terms: FxHashSet<ExeName> = FxHashSet::default();
-    for &d in &decls {
-        let head = decode_head(d);
-        if head.ext.is_none() && head.params.is_empty() {
-            let fname = ExeName::from_lean(head.name());
-            if fname.is_closed_term() {
-                closed_terms.insert(fname);
-            }
-        }
-    }
-
-    // Match `EmitC.lean:1091-1102`: any module that locally defines `main` emits `run_main` and `main`.
-    let main_info = decls
-        .iter()
-        .find_map(|&d| {
-            let h = decode_head(d);
-            (h.ext.is_none() && ExeName::from_lean(h.name()).is_main())
-                .then_some(h.params.len() as u32)
-        })
-        .map(|arity| {
-            if arity != 1 && arity != 2 {
-                return Err(format!(
-                    "{module_name}: invalid main function, incorrect arity ({arity})"
-                ));
-            }
-            Ok((arity, meta.main_returns_uint32))
-        })
-        .transpose()?;
-
-    let info = ExeModuleInfo {
-        module_name: mname,
-        pkg,
-        is_module: meta.is_module,
-        uses_lean_pkg,
-        imports,
-        decls,
-        meta_decls: meta.meta_decls,
-        inits: meta.inits,
-        exports: meta.exports,
-        closed_terms,
-        main_info,
-        fingerprint: *hash,
-    };
-
-    let EmittedExeModule {
-        ll_ir,
+    let EmittedExeCgus {
+        cgus,
+        canonical_ll_hash: ll_hash,
         ir_refs,
         inline_c_shims,
-    } = emit_exe_module_with_refs_in_closure(&info, world, Some(allowed_mods), flags.debug);
-    let c_src = (!inline_c_shims.is_empty()).then(|| render_inline_c_shims(&inline_c_shims));
-    let mut lh = blake3::Hasher::new();
-    lh.update(b"direct-llvm-ll-v1\0");
-    lh.update(compiler_id);
-    lh.update(abi_sha256.as_bytes()).update(b"\0");
-    flags.hash_into(&mut lh);
-    lh.update(&(ll_ir.len() as u64).to_le_bytes());
-    lh.update(ll_ir.as_bytes());
-    if let Some(src) = &c_src {
-        lh.update(&(src.len() as u64).to_le_bytes());
-        lh.update(src.as_bytes());
-    }
-    let ll_hash: Hash = lh.finalize().into();
+    } = {
+        let artifact = Artifact::map(artifact_path, hash)?;
+        let mapped = MappedSections::open(&artifact)?;
+        let meta = ExeArtifactMeta::read(&artifact, &mapped);
+        if meta.has_postponed_compile {
+            return Ok(EmitArtifact::Refused(format!(
+                "{module_name} has declarations deferred by compiler.postponeCompile"
+            )));
+        }
+        let decls = mapped.ir_decls();
+
+        let mname = parse_module_name(module_name);
+        let pkg = world.module_pkg(&mname).map(str::to_owned);
+
+        // Build ordered direct imports, deduplicating by module with runtime (`!is_meta`) precedence.
+        let mut imports: Vec<ExeImport> = Vec::with_capacity(direct.len());
+        let mut imp_idx: FxHashMap<ExeName, usize> = FxHashMap::default();
+        for imp in direct {
+            let im = parse_module_name(&imp.module);
+            if !world.has_module(&im) {
+                continue;
+            }
+            if let Some(&pos) = imp_idx.get(&im) {
+                if !imp.meta {
+                    imports[pos].is_meta = false;
+                }
+                imports[pos].is_exported |= imp.public;
+                imports[pos].is_all |= imp.all;
+            } else {
+                imp_idx.insert(im.clone(), imports.len());
+                imports.push(ExeImport {
+                    pkg: world.module_pkg(&im).map(str::to_owned),
+                    module: im,
+                    is_meta: imp.meta,
+                    is_exported: imp.public,
+                    is_all: imp.all,
+                });
+            }
+        }
+
+        let mut closed_terms: FxHashSet<ExeName> = FxHashSet::default();
+        for &d in &decls {
+            let head = decode_head(d);
+            if head.ext.is_none() && head.params.is_empty() {
+                let fname = ExeName::from_lean(head.name());
+                if fname.is_closed_term() {
+                    closed_terms.insert(fname);
+                }
+            }
+        }
+
+        // Match `EmitC.lean:1091-1102`: any module that locally defines `main` emits `run_main` and `main`.
+        let main_info = decls
+            .iter()
+            .find_map(|&d| {
+                let h = decode_head(d);
+                (h.ext.is_none() && ExeName::from_lean(h.name()).is_main())
+                    .then_some(h.params.len() as u32)
+            })
+            .map(|arity| {
+                if arity != 1 && arity != 2 {
+                    return Err(format!(
+                        "{module_name}: invalid main function, incorrect arity ({arity})"
+                    ));
+                }
+                Ok((arity, meta.main_returns_uint32))
+            })
+            .transpose()?;
+
+        let info = ExeModuleInfo {
+            module_name: mname,
+            pkg,
+            is_module: meta.is_module,
+            uses_lean_pkg,
+            imports,
+            decls,
+            meta_decls: meta.meta_decls,
+            inits: meta.inits,
+            exports: meta.exports,
+            closed_terms,
+            main_info,
+            fingerprint: *hash,
+        };
+
+        emit_exe_module_cgus(
+            &info,
+            world,
+            Some(allowed_mods),
+            flags.debug,
+            split_cfg,
+            &prefix_bytes,
+        )
+    };
     if prev_ll_hash == Some(ll_hash) {
-        return Ok(CompileArtifact::Reused(ll_hash));
+        return Ok(EmitArtifact::Reused(ll_hash));
     }
-    if let Some(c_src) = c_src {
-        let shim_bc = o_tmp.with_file_name(format!(
-            "{module_name}.llvm.shim.bc.tmp.{}",
-            leap_sys::fs::unique_name()
-        ));
-        let res = compile_shim_bc(&c_src, &shim_bc)
-            .and_then(|()| compile_ll_str_with_bc_to_obj(&ll_ir, Some(&shim_bc), o_tmp, flags));
-        let _ = std::fs::remove_file(&shim_bc);
-        res?;
-    } else {
-        compile_ll_str_with_bc_to_obj(&ll_ir, None, o_tmp, flags)?;
-    }
-    Ok(CompileArtifact::Compiled { ir_refs, ll_hash })
+    let c_src = (!inline_c_shims.is_empty()).then(|| render_inline_c_shims(&inline_c_shims));
+    Ok(EmitArtifact::Ready {
+        cgus,
+        c_src,
+        ir_refs,
+        ll_hash,
+    })
 }

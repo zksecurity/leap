@@ -1,7 +1,7 @@
 //! Linux process sandbox backed by Landlock LSM, seccomp-BPF, and a subreaper supervisor.
 //!
-//! Used by `leap check` / `lake check` to confine untrusted project builds, isolated decoders, and
-//! external checkers without requiring `bwrap` or unprivileged user namespaces.
+//! Used by `leap check` / `lake check` to confine untrusted project builds and isolated decoders
+//! without requiring `bwrap` or unprivileged user namespaces.
 //!
 //! Security floor and boundaries:
 //! - Requires Linux Landlock ABI >= 3 (Linux >= 6.2) so `LANDLOCK_ACCESS_FS_TRUNCATE` is always
@@ -46,7 +46,7 @@ pub struct SandboxPolicy {
     /// When `true`, world-readable files such as `/proc/<pid>/{cmdline,status,stat}` of other processes
     /// stay readable while Landlock's ptrace restriction denies ptrace-gated files (`/proc/<pid>/{environ,maps,mem}`)
     /// of processes outside the sandbox domain. When `false` (single-process phases such as the decoder
-    /// child and external checkers), `/proc` is narrowed to `/proc/self` plus fixed system pseudo-files.
+    /// child), `/proc` is narrowed to `/proc/self` plus fixed system pseudo-files.
     pub allow_whole_proc: bool,
 }
 
@@ -550,7 +550,7 @@ unsafe fn apply_landlock(
         // System directories needed for dynamic linking, compilers, git, and CPU topology.
         // Never grant `/dev` whole (avoids exposing `/dev/shm` and user terminals).
         // Under single-process confinement (`allow_whole_proc == false`, used by the decoder
-        // child and external checkers), `/proc` is narrowed to `/proc/self` + fixed system
+        // child), `/proc` is narrowed to `/proc/self` + fixed system
         // pseudo-files. Multi-process build phases (`allow_whole_proc == true`) need `/proc`
         // read-only so forked build workers/lanes can inspect their own `/proc/self/task` and
         // `/proc/self/status` without a PID namespace; world-readable `/proc/<pid>/{cmdline,status,stat}`

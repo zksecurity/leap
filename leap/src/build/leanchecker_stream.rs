@@ -4146,7 +4146,7 @@ fn compute_pipe_used_consts(
     pm: &mut PipeMod,
     k_names: &[kt::Name],
     owners: &FlatOwners,
-    trans_imports: Option<&ModBitSet>,
+    trans_imports: &ModBitSet,
 ) {
     let mut local_safe: FxHashSet<u32> =
         FxHashSet::with_capacity_and_hasher(pm.consts.len(), Default::default());
@@ -4161,13 +4161,10 @@ fn compute_pipe_used_consts(
         if local_safe.contains(&gid) {
             return true;
         }
-        let Some(trans) = trans_imports else {
-            return false;
-        };
         if ext_ok.contains(&gid) {
             return false;
         }
-        if owners.visible_in(k_names[gid as usize], trans) {
+        if owners.visible_in(k_names[gid as usize], trans_imports) {
             ext_ok.insert(gid);
             false
         } else {
@@ -5053,14 +5050,14 @@ const FALLBACK_SENTINEL: &str = "__LEANCHECKER_FALLBACK_VIEWS__";
 fn conflict_err(
     input: &Input,
     owners: &FlatOwners,
-    trans_imports: Option<&ModBitSet>,
+    trans_imports: &ModBitSet,
     mod_headers: &[PipeHeaderMod],
     mod_idx: u32,
     kn: kt::Name,
 ) -> String {
     let decl = input.name_text(kn);
     let cur_mod = mod_headers.get(mod_idx as usize).map_or("<unknown>", |m| m.name.as_str());
-    if let Some(prev_idx) = trans_imports.and_then(|t| owners.first_visible_owner(kn, t))
+    if let Some(prev_idx) = owners.first_visible_owner(kn, trans_imports)
         && let Some(prev_mod) = mod_headers.get(prev_idx as usize)
     {
         format!(
@@ -5084,7 +5081,7 @@ fn feed_module_flat(
     input: &mut Input,
     post: &mut PostChecks,
     owners: &mut FlatOwners,
-    trans_imports: Option<&ModBitSet>,
+    trans_imports: &ModBitSet,
     quot_declared: &mut bool,
     str_of_list: kt::Name,
     char_of_nat: kt::Name,
@@ -5126,7 +5123,7 @@ fn feed_module_flat(
         state: &mut [u8],
         post: &mut PostChecks,
         owners: &FlatOwners,
-        trans_imports: Option<&ModBitSet>,
+        trans_imports: &ModBitSet,
         quot_declared: &mut bool,
         eq_name: kt::Name,
         is_fresh: bool,
@@ -5143,6 +5140,12 @@ fn feed_module_flat(
         for &u in &c.used_consts {
             let dep_kn = tr.name(u);
             if let Some(&dep_ci) = by_kname.get(&dep_kn) {
+                // The environment may have the constant of another module, over which the kernel would accept what rests on itself here.
+                // Only the rules of recursors mention these recursors.
+                if state[dep_ci as usize] == 1 && !matches!((&c.kind, &consts[dep_ci as usize].kind), (ModKind::Rec { .. }, ModKind::Rec { .. })) {
+                    let (dname, dep_name) = (input.name_text(kn).to_string(), input.name_text(dep_kn).to_string());
+                    return Err(format!("while replaying declaration '{dname}':\nunknown constant '{dep_name}'"));
+                }
                 if state[dep_ci as usize] == 0 {
                     replay_one(
                         dep_kn,
@@ -5165,9 +5168,7 @@ fn feed_module_flat(
                         timings,
                     )?;
                 }
-            } else if let Some(trans) = trans_imports
-                && !owners.visible_in(dep_kn, trans)
-            {
+            } else if !owners.visible_in(dep_kn, trans_imports) {
                 let dname = input.name_text(kn).to_string();
                 let dep_name = input.name_text(dep_kn).to_string();
                 return Err(format!("while replaying declaration '{dname}':\nunknown constant '{dep_name}'"));
@@ -5183,7 +5184,7 @@ fn feed_module_flat(
         let res: Result<(), String> = (|| match &c.kind {
             ModKind::Axiom => {
                 if already_declared {
-                    if !in_view && (is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(kn, t))) {
+                    if !in_view && (is_fresh || !owners.visible_in(kn, trans_imports)) {
                         return Err(FALLBACK_SENTINEL.into());
                     }
                     return Err(conflict_err(input, owners, trans_imports, mod_headers, mod_idx, kn));
@@ -5202,7 +5203,7 @@ fn feed_module_flat(
             }
             ModKind::Def { value, hints, .. } => {
                 if already_declared {
-                    if !in_view && (is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(kn, t))) {
+                    if !in_view && (is_fresh || !owners.visible_in(kn, trans_imports)) {
                         return Err(FALLBACK_SENTINEL.into());
                     }
                     return Err(conflict_err(input, owners, trans_imports, mod_headers, mod_idx, kn));
@@ -5236,15 +5237,11 @@ fn feed_module_flat(
                     if let Some(t) = t0 {
                         timings.translate += t.elapsed();
                     }
-                    let visible_clash = trans_imports.is_some_and(|t| owners.visible_in(kn, t));
-                    let matching_thm = if let Some(trans) = trans_imports {
-                        if visible_clash {
-                            owners.all_visible_match_thm(kn, trans, &k_all)
-                        } else {
-                            owners.all_entries_match_thm(kn, &k_all)
-                        }
+                    let visible_clash = (in_view || !is_fresh) && owners.visible_in(kn, trans_imports);
+                    let matching_thm = if visible_clash {
+                        owners.all_visible_match_thm(kn, trans_imports, &k_all)
                     } else {
-                        false
+                        owners.all_entries_match_thm(kn, &k_all)
                     };
                     let vis = input.visible_constant(kn);
                     if matching_thm
@@ -5286,13 +5283,9 @@ fn feed_module_flat(
                     if let Some(t) = t0 {
                         timings.translate += t.elapsed();
                     }
-                    let visible_clash = trans_imports.is_some_and(|t| owners.visible_in(kn, t));
-                    let matching_thm = if let Some(trans) = trans_imports {
-                        if visible_clash {
-                            owners.all_visible_match_thm(kn, trans, &k_all)
-                        } else {
-                            owners.all_entries_match_thm(kn, &k_all)
-                        }
+                    let visible_clash = (in_view || !is_fresh) && owners.visible_in(kn, trans_imports);
+                    let matching_thm = if visible_clash {
+                        owners.all_visible_match_thm(kn, trans_imports, &k_all)
                     } else {
                         owners.all_entries_match_thm(kn, &k_all)
                     };
@@ -5333,7 +5326,7 @@ fn feed_module_flat(
             }
             ModKind::Opaque { value, .. } => {
                 if already_declared {
-                    if !in_view && (is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(kn, t))) {
+                    if !in_view && (is_fresh || !owners.visible_in(kn, trans_imports)) {
                         return Err(FALLBACK_SENTINEL.into());
                     }
                     return Err(conflict_err(input, owners, trans_imports, mod_headers, mod_idx, kn));
@@ -5361,7 +5354,7 @@ fn feed_module_flat(
                 for &an in all {
                     let akn = tr.name(an);
                     if input.declared(akn) {
-                        if !in_view && (is_fresh || !trans_imports.is_some_and(|t| owners.visible_in(akn, t))) {
+                        if !in_view && (is_fresh || !owners.visible_in(akn, trans_imports)) {
                             return Err(FALLBACK_SENTINEL.into());
                         }
                         return Err(conflict_err(input, owners, trans_imports, mod_headers, mod_idx, akn));
@@ -5369,7 +5362,6 @@ fn feed_module_flat(
                     let &ti = by_kname
                         .get(&akn)
                         .ok_or_else(|| format!("missing mutual inductive type '{}'", input.name_text(akn)))?;
-                    state[ti as usize] = 2;
                     block_indices.push(ti as usize);
                 }
                 let mut ctor_lists: Vec<Vec<usize>> = Vec::with_capacity(block_indices.len());
@@ -5388,10 +5380,19 @@ fn feed_module_flat(
                     }
                     ctor_lists.push(cs);
                 }
-                for (&ti, cs) in block_indices.iter().zip(&ctor_lists) {
-                    for &u in &consts[ti].used_consts {
+                // What the block's types and constructors use comes before all of them: nothing of it can use one.
+                let members: Vec<usize> = block_indices.iter().copied().chain(ctor_lists.iter().flatten().copied()).collect();
+                let before: Vec<u8> = members.iter().map(|&m| std::mem::replace(&mut state[m], 1)).collect();
+                for &m in &members {
+                    for &u in &consts[m].used_consts {
                         let dep_kn = tr.name(u);
                         if let Some(&dep_ci) = by_kname.get(&dep_kn) {
+                            if members.contains(&(dep_ci as usize)) {
+                                continue;
+                            }
+                            if state[dep_ci as usize] == 1 {
+                                return Err(format!("unknown constant '{}'", input.name_text(dep_kn)));
+                            }
                             if state[dep_ci as usize] == 0 {
                                 replay_one(
                                     dep_kn,
@@ -5414,45 +5415,14 @@ fn feed_module_flat(
                                     timings,
                                 )?;
                             }
-                        } else if let Some(trans) = trans_imports
-                            && !owners.visible_in(dep_kn, trans)
-                        {
+                        } else if !owners.visible_in(dep_kn, trans_imports) {
                             return Err(format!("unknown constant '{}'", input.name_text(dep_kn)));
                         }
                     }
-                    for &cci in cs {
-                        for &u in &consts[cci].used_consts {
-                            let dep_kn = tr.name(u);
-                            if let Some(&dep_ci) = by_kname.get(&dep_kn) {
-                                if state[dep_ci as usize] == 0 {
-                                    replay_one(
-                                        dep_kn,
-                                        dep_ci as usize,
-                                        mod_idx,
-                                        mod_headers,
-                                        consts,
-                                        tr,
-                                        input,
-                                        by_kname,
-                                        state,
-                                        post,
-                                        owners,
-                                        trans_imports,
-                                        quot_declared,
-                                        eq_name,
-                                        is_fresh,
-                                        in_view,
-                                        emit_timing,
-                                        timings,
-                                    )?;
-                                }
-                            } else if let Some(trans) = trans_imports
-                                && !owners.visible_in(dep_kn, trans)
-                            {
-                                return Err(format!("unknown constant '{}'", input.name_text(dep_kn)));
-                            }
-                        }
-                    }
+                }
+                // The constructors are still to be compared with the kernel's, each in its turn.
+                for (k, (&m, was)) in members.iter().zip(before).enumerate() {
+                    state[m] = if k < block_indices.len() { 2 } else { was };
                 }
                 let t0 = emit_timing.then(Instant::now);
                 let mut types = Vec::with_capacity(block_indices.len());
@@ -5926,7 +5896,7 @@ fn replay_views_stream<R: Read>(
         }
         active_mods += 1;
 
-        compute_pipe_used_consts(&mut pm, &k_names, &owners, Some(&trans_imports[idx]));
+        compute_pipe_used_consts(&mut pm, &k_names, &owners, &trans_imports[idx]);
         if let Some(t) = t_r {
             timings.read_and_deps += t.elapsed();
         }
@@ -5993,7 +5963,7 @@ fn replay_views_stream<R: Read>(
             &mut input,
             &mut post,
             &mut owners,
-            Some(&trans_imports[idx]),
+            &trans_imports[idx],
             &mut quot_declared,
             str_of_list,
             char_of_nat,
@@ -6670,17 +6640,14 @@ fn replay_flat_stream<R: Read>(
     let n_mods = header.mods.len();
     let total_imports = header.mods.iter().filter(|m| !m.is_target).count();
 
-    let mut mod_trans_imports: Vec<ModBitSet> = Vec::new();
-    if !req.fresh || allowed_axioms_opt.is_some() {
-        mod_trans_imports = vec![ModBitSet::new(n_mods); n_mods];
-        for (idx, m) in header.mods.iter().enumerate() {
-            let mut trans = ModBitSet::new(n_mods);
-            for &(j, _) in &m.imports {
-                trans.insert(j);
-                trans.union_with(&mod_trans_imports[j as usize]);
-            }
-            mod_trans_imports[idx] = trans;
+    let mut mod_trans_imports = vec![ModBitSet::new(n_mods); n_mods];
+    for (idx, m) in header.mods.iter().enumerate() {
+        let mut trans = ModBitSet::new(n_mods);
+        for &(j, _) in &m.imports {
+            trans.insert(j);
+            trans.union_with(&mod_trans_imports[j as usize]);
         }
+        mod_trans_imports[idx] = trans;
     }
 
     let mut input = Input::new(k_threads);
@@ -6716,7 +6683,6 @@ fn replay_flat_stream<R: Read>(
     for idx in 0..n_mods {
         let m = &header.mods[idx];
         let allow_omit = !req.fresh && req.skip_import_thm_proofs && !m.is_target;
-        let trans_ref = if req.fresh { None } else { Some(&mod_trans_imports[idx]) };
         let t_r = emit_timing.then(Instant::now);
         let mut pm = match reader.next_module(&mut input, &mut k_names, &mut k_levels, idx as u32, allow_omit)? {
             StreamEvent::Module(pm) => pm,
@@ -6744,7 +6710,7 @@ fn replay_flat_stream<R: Read>(
                 continue;
             }
         }
-        compute_pipe_used_consts(&mut pm, &k_names, &owners, trans_ref);
+        compute_pipe_used_consts(&mut pm, &k_names, &owners, &mod_trans_imports[idx]);
         if let Some(t) = t_r {
             timings.read_and_deps += t.elapsed();
         }
@@ -6770,7 +6736,7 @@ fn replay_flat_stream<R: Read>(
             &mut input,
             &mut post,
             &mut owners,
-            trans_ref,
+            &mod_trans_imports[idx],
             &mut quot_declared,
             str_of_list,
             char_of_nat,
@@ -7264,7 +7230,7 @@ mod tests {
                 base: [0; 32],
                 direct: Vec::new(),
             };
-            let hash = crate::artifact::store(&arts, &hdr, &[], &[(crate::artifact::Section::Constants, &bytes)]).unwrap();
+            let hash = crate::kernel::recorded::store_for_test(&arts, &hdr, &[], &[(crate::artifact::Section::Constants, &bytes)]).unwrap();
             std::fs::write(tmp.join("modules.txt"), format!("BadMod {}\n", crate::artifact::hex(&hash))).unwrap();
             let art_path = crate::artifact::path(&arts, &hash);
             let art = crate::artifact::Artifact::open(&arts, &hash).unwrap();
@@ -7331,7 +7297,7 @@ mod tests {
                 base: [0; 32],
                 direct: vec![],
             };
-            let dep_hash = crate::artifact::store(
+            let dep_hash = crate::kernel::recorded::store_for_test(
                 &store,
                 &dep_hdr,
                 &[],
@@ -7356,7 +7322,7 @@ mod tests {
                     meta: false,
                 }],
             };
-            let top_hash = crate::artifact::store(
+            let top_hash = crate::kernel::recorded::store_for_test(
                 &store,
                 &top_hdr,
                 &[],

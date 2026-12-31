@@ -1820,6 +1820,12 @@ pub fn spawn_with_inherited_fds(
 }
 
 /// Send non-empty `payload` along with one file descriptor `fd` over `stream` via `SCM_RIGHTS`.
+///
+/// Callers passing a Unix domain socket must keep `fd` open until the peer has completed [`recv_fd`]
+/// (e.g., until an acknowledgement is received): on macOS, XNU's `unp_gc` (`bsd/kern/uipc_usrreq.c`)
+/// only scans fileglobs on `unp_msghead` (not an inherited carrier socket), so closing `fd` while it
+/// is still in flight leaves `fg_count == fg_msgcount` unmarked and lets `unp_gc` call `sorflush` on
+/// its receive buffer, causing spurious EOF on the received socket.
 pub fn send_fd(
     stream: &std::os::unix::net::UnixStream,
     payload: &[u8],
@@ -1963,6 +1969,30 @@ mod tests {
         let mut got = String::new();
         pr.read_to_string(&mut got).unwrap();
         assert_eq!(got, "hello");
+    }
+
+    #[test]
+    fn send_and_recv_unix_stream_kept_open_until_received() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsFd;
+        let (carrier_tx, carrier_rx) = UnixStream::pair().unwrap();
+        for i in 0u8..50 {
+            let (mut client_end, worker_end) = UnixStream::pair().unwrap();
+            send_fd(&carrier_tx, &[i], worker_end.as_fd()).unwrap();
+            let mut tag = [0u8; 1];
+            let (n, fd) = recv_fd(&carrier_rx, &mut tag).unwrap();
+            assert_eq!((n, tag[0]), (1, i));
+            // Only drop the sender's copy after `recv_fd` has materialized it in the receiver.
+            drop(worker_end);
+            let mut received = UnixStream::from(fd.expect("received unix stream"));
+            received.write_all(&[i ^ 0x55]).unwrap();
+            let mut b = [0u8; 1];
+            client_end.read_exact(&mut b).unwrap();
+            assert_eq!(b[0], i ^ 0x55);
+            client_end.write_all(&[i ^ 0xaa]).unwrap();
+            received.read_exact(&mut b).unwrap();
+            assert_eq!(b[0], i ^ 0xaa);
+        }
     }
 
     #[test]

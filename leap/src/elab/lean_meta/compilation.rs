@@ -328,6 +328,7 @@ pub(super) fn run<C: Core>(
         _ => return meta.run_lean_command(Obj::<Syntax>::missing(), run),
     };
     let rt = &mut meta.rt;
+    assert!(rt.host.sync.versions.is_empty(), "Lean code waits for a tactic or term at a command's end");
     let e = rt.elab();
     e.command.scope.sync(&mut e.m);
     let spec = frame::spec(rt, frame::FrameIn {
@@ -342,8 +343,9 @@ pub(super) fn run<C: Core>(
         Ok(job) => job,
         Err(reason) => {
             if lane.verify { eprintln!("compiler owner: {reason}"); }
+            let made = rt.host.sync.suspend();
             let fallback = meta.run_lean_command_impl(
-                |_| Ok(spec), run,
+                |rt| { super::state::resume(rt, made); Ok(spec) }, run,
                 |rt, before, after, parser| super::take_up_environment(rt, before, after, Some(parser)),
             );
             if fallback.is_ok() && lane.verify && let command_runtime::Decline::Unexpected(reason) = reason {
@@ -358,7 +360,7 @@ pub(super) fn run<C: Core>(
     rt.host.sync.clear();
     let before = env::State::of(spec.borrow().env());
     *pending = Some(Pending {
-        before, base: rt.host.exts.base.clone(), cells, inputs, result, spec, action, verify: lane.verify,
+        before, base: rt.host.exts.states.base.clone(), cells, inputs, result, spec, action, verify: lane.verify,
     });
     Ok(Some(Vec::new()))
 }

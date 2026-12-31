@@ -11,6 +11,8 @@
 //! - Default mode (`leanchecker [mods...]`) checks every target module in full (including its theorem proofs)
 //!   while trusting the proofs of imported theorems (declaring omitted imported theorems as safe axioms, so a
 //!   target's proof may depend on them without verifying their proofs), matching stock Lean's `leanchecker`.
+//! - A module's constants use only constants of the module and of what it imports, directly or not, and none rests on itself within its module.
+//!   Stock's `--fresh`, which has the constants of all modules in one environment, accepts a proof that uses another module's.
 //! - Every `.olean` module's exported and server parts are checked for consistency against its most private part.
 //! - Every inductive type's metadata and every constructor and recursor are verified bidirectionally against what
 //!   `leap_kernel` generated, after `input.flush()` succeeds. Expression comparison erases binder names, binder info,

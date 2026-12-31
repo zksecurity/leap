@@ -51,7 +51,6 @@ check "leap-check-help" bash -lc '
   out=$("'"$LEAP"'" check --help)
   grep -qi "leap'\''s kernel" <<< "$out" &&
   grep -q -- "--from-export" <<< "$out" &&
-  grep -q -- "--paranoid" <<< "$out" &&
   grep -q -- "--inadvisably-no-sandbox" <<< "$out" &&
   grep -q -- "--json" <<< "$out"
 '
@@ -134,6 +133,7 @@ assert r["resolve_dependencies"]["judgement"] == "success", r
 assert r["build_report"]["judgement"] == "success", r
 assert r["check_axioms"]["judgement"] == "success", r
 assert "str" in r["check_axioms"]["output"] and "string" in r["check_axioms"]["output"]["str"], r
+assert list(r["kernel_reports"]) == ["Lean default"], r
 assert r["kernel_reports"]["Lean default"]["judgement"] == "success", r
 '\'' "$out"
 '

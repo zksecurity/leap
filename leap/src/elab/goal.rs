@@ -7,6 +7,7 @@ use crate::core::Core;
 use crate::expr::{BI, E, Expr};
 use crate::meta::{MKind, R, err};
 use crate::name::Name;
+use num_bigint::BigUint;
 use rustc_hash::FxHashMap;
 
 /// Lean's `FVarSubst`: what free variables of an old goal became in a new one.
@@ -866,36 +867,33 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `constructorApp'?` after `whnf`: the constructor and the arguments of `e`, a numeral
     /// as `Nat.zero` or `Nat.succ`.
-    /// The value of a natural number literal: raw, or `OfNat.ofNat Nat k _` (Lean's `getNatValue?` in `litToCtor`).
-    pub(super) fn nat_lit_of(&self, e: Expr) -> Option<u64> {
+    /// The raw literal of a natural number literal: raw, or `OfNat.ofNat Nat k _` (Lean's `getNatValue?` in `litToCtor`).
+    fn raw_nat_lit_of(&self, e: Expr) -> Option<Expr> {
         let st = self.m.st_ref();
-        if let E::Nat(k) = st.get(e) {
-            return Some(k);
+        let raw = |e| matches!(st.get(e), E::Nat(_) | E::BigNat(_)).then_some(e);
+        if let Some(e) = raw(e) {
+            return Some(e);
         }
         let (f, args) = st.app_args(e);
         if args.len() != 3 || st.const_name(f) != Some(self.m.k().of_nat) || st.const_name(args[0]) != Some(self.m.k().nat) {
             return None;
         }
-        match st.get(args[1]) {
-            E::Nat(k) => Some(k),
-            _ => None,
-        }
+        raw(args[1])
     }
 
     fn ctor_app(&mut self, e: Expr) -> R<Option<(Name, Vec<Expr>)>> {
         // `litToCtor` first, then the weak head normal form.
-        let e = match self.nat_lit_of(e) {
-            Some(k) => self.m.st().nat_lit(k),
+        let e = match self.raw_nat_lit_of(e) {
+            Some(e) => e,
             None => self.m.whnf(e)?,
         };
-        Ok(match self.m.st_ref().get(e) {
-            E::Nat(0) => Some((self.m.k().nat_zero, Vec::new())),
-            E::Nat(k) => {
-                let p = self.m.st().nat_lit(k - 1);
+        Ok(match self.sym_raw_nat(e) {
+            Some(k) if k == BigUint::ZERO => Some((self.m.k().nat_zero, Vec::new())),
+            Some(k) => {
+                let p = self.m.mk_nat_big(k - 1u32);
                 Some((self.m.k().nat_succ, vec![p]))
             }
-            E::BigNat(_) => None,
-            _ => {
+            None => {
                 let c = crate::or_none!(self.m.is_constructor_app(e));
                 Some((c, self.m.st_ref().app_args(e).1.to_vec()))
             }

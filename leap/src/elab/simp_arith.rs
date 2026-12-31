@@ -1535,9 +1535,9 @@ mod tests {
     #[test]
     fn nat_linear_expr_uses_of_nat_literals() {
         let mut e = Elab::new(Meta::new(Store::empty(), Env::new(vec![]), Default::default()));
-        let zero = e.mk_nat_lit(0);
-        let two = e.mk_nat_lit(2);
-        let three = e.mk_nat_lit(3);
+        let zero = e.mk_nat_lit(0u32);
+        let two = e.mk_nat_lit(2u32);
+        let three = e.mk_nat_lit(3u32);
 
         let v = e.lexpr_to_expr(&LExpr::Var(0));
         let expected_v = e.mk_const_app("Nat.Internal.Linear.Expr.var", &[], &[zero]);

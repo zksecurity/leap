@@ -246,9 +246,10 @@ case $part in
       : > "$requests"
       suite() {
         (cd "$tree/leap" && LEAP_FIXTURE_STOCK_REQUESTS=$requests TMPDIR=$tmp cargo test --release --no-fail-fast --test checkpoints \
-          --target-dir target/fixtures -- "$@") >> "$out/fixtures.log" 2>&1 || true
+          --target-dir target/fixtures -- --include-ignored "$@") >> "$out/fixtures.log" 2>&1 || true
       }
-      # Every test binary runs whatever another one's tests did (--no-fail-fast): a failing binary stops none after it.
+      # Every test binary runs whatever another one's tests did (--no-fail-fast): a failing binary stops none after it. The suite runs its
+      # ignored tests too, which are slow ones; those of the other binaries need an environment of their own and run last.
       suite ${1:+--exact} "$@"
       (cd "$tree/leap" && cargo test --release --no-fail-fast --lib --bins --target-dir target/fixtures -- ${1:+--exact} "$@") >> "$out/fixtures.log" 2>&1 || true
       (cd "$tree/leap" && cargo test --release --no-fail-fast --manifest-path lean-rt/Cargo.toml --target-dir target/fixtures -- ${1:+--exact} "$@") >> "$out/fixtures.log" 2>&1 || true

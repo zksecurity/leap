@@ -475,8 +475,13 @@ impl<C: Core> Elab<C> {
 
     /// A syntax-extending command, its effects added to the command's; `None` when `stx` is none of them.
     pub fn syntax_command(&mut self, stx: &Stx) -> Option<crate::meta::R<()>> {
-        if self.m.opts().trace_elab_command && let Some(r) = self.lean_syntax_command(stx) {
+        if (self.m.opts().trace_elab_command || self.parser_view.is_none())
+            && let Some(r) = self.lean_syntax_command(stx)
+        {
             return Some(r);
+        }
+        if self.parser_view.is_none() {
+            return None;
         }
         let ranges = self.syntax_command_ranges(stx);
         let outer = std::mem::replace(&mut self.syntax_ranges, ranges);

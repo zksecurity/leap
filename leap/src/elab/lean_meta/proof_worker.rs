@@ -201,7 +201,7 @@ impl Realized {
             }
             let private = e.command.private_realizations.get(n).map(|owner| owner.map(&mut name));
             names.push((name(*n), e.command.branch_only_realized.contains(n), private));
-            if let Some(owner) = e.realization_owner(*n, e.m.env.index_of(*n)) {
+            if let Some(owner) = e.realization_owner(*n, e.m.env.unseen_index_of(*n)) {
                 owners.push((name(*n), name(owner.name)));
             }
             if let Some(r) = e.command.realized_by.get(n) {
@@ -220,7 +220,7 @@ impl Realized {
             let modules = e.m.modules.as_ref().ok_or("proof outside a module")?;
             let module = modules.current.ok_or("proof has no module")?;
             for c in &e.effects.consts {
-                let i = e.m.env.index_of(c.name).ok_or("missing proof declaration")?;
+                let i = e.m.env.unseen_index_of(c.name).ok_or("missing proof declaration")?;
                 exports.push(modules.exported_form(module, i).ok_or("missing proof export")?);
             }
             let declarations = e.effects.consts.iter().collect::<Vec<_>>();
@@ -256,7 +256,7 @@ impl Realized {
                     && matches!(c.kind, crate::env::Kind::Thm { .. }) { Exported::Axiom } else { export };
                 // An adoption makes the current module a holder, not
                 // the originating module. Both are one installation.
-                let held = !e.m.branch_hides(c.name) && e.m.env.index_of(c.name)
+                let held = !e.m.branch_hides(c.name) && e.m.env.unseen_index_of(c.name)
                     .and_then(|i| e.m.modules.as_ref()?.exported_form(current, i)).is_some();
                 // A discarded command can leave a memo and an installation
                 // without a module entry. A proof that restores it owns the

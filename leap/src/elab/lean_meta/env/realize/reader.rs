@@ -455,23 +455,23 @@ impl<C: Core> Writer<'_, C> {
                 let context = self.rt.host.exts.realizations.context(id);
                 let body = context.body();
                 let view = &body.view;
-                if view.forwarded_exts.is_some() || !view.layered_bases.is_empty() {
+                if view.states.forwarded_exts.is_some() || !view.states.layered_bases.is_empty() {
                     return Err("an active extension transaction".into());
                 }
                 let mut roots = Roots::default();
                 let template = roots.state(&context.template);
-                if let Some(map) = &view.declared { self.declare(map)?; }
-                let declared = view.declared.as_ref().map(|s| roots.state(s));
-                let base = self.extensions(&view.base, &mut roots)?;
+                if let Some(map) = &view.constants.declared { self.declare(map)?; }
+                let declared = view.constants.declared.as_ref().map(|s| roots.state(s));
+                let base = self.extensions(&view.states.base, &mut roots)?;
                 // An applied extension stores its registration and the last
                 // record it consumed. Both runtimes use the same registry.
-                let applied = view.applied.iter().map(|(&i, (_, n))| (i, *n)).collect();
+                let applied = view.states.applied.iter().map(|(&i, (_, n))| (i, *n)).collect();
                 let values = self.graph(&roots)?;
                 Resource::Context(Box::new(ContextImage {
                     id, identity: context._slot.identity.clone(), native: body.native.clone(), module: context.module, module_file: context.module_file,
                     extensions_loaded: context.extensions_loaded, epoch: body.epoch,
                     records: body.records.clone(), enabled: body.realizations_enabled.clone(),
-                    barriers: body.realization_barriers.clone(), selection: view.selection.clone(),
+                    barriers: body.realization_barriers.clone(), selection: view.selection(),
                     template, declared, base, applied, values,
                 }))
             }
@@ -831,13 +831,7 @@ impl Reader<'_> {
                     applied.insert(i, (p, revision));
                 }
                 let base = self.extensions(&ctx.base, &values)?;
-                let view = View {
-                    selection: ctx.selection.clone(),
-                    declared: ctx.declared.map(state),
-                    base,
-                    applied: applied.into(),
-                    ..Default::default()
-                };
+                let view = View::translated(ctx.selection.clone(), ctx.declared.map(state), base, applied);
                 let body = ContextBody {
                     native: ctx.native.clone(), records: ctx.records.clone(), realizations_enabled: ctx.enabled.clone(),
                     realization_barriers: ctx.barriers.clone(), view, epoch: ctx.epoch,

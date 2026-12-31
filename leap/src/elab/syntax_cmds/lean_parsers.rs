@@ -61,12 +61,12 @@ impl Host for Elab<Meta> {
         Some((i as u32, owner))
     }
     fn env_get_builtin_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
-        let i = self.m.env.index_of(n)?;
+        let i = self.m.env.unseen_index_of(n)?;
         let owner = self.m.modules.as_ref().map_or(Name::ANON, |ms| ms.name(ms.of_const(i)));
         Some((i as u32, owner, self.m.env.at(&self.m.st, i)))
     }
     fn env_decl_builtin_id(&self, n: Name) -> Option<(u32, Name)> {
-        let i = self.m.env.index_of(n)?;
+        let i = self.m.env.unseen_index_of(n)?;
         let owner = self.m.modules.as_ref().map_or(Name::ANON, |ms| ms.name(ms.of_const(i)));
         Some((i as u32, owner))
     }
@@ -120,10 +120,13 @@ impl Host for Elab<Meta> {
     }
     fn lean_eval(&mut self, parser: LeanParser, args: &[Pid], graph: &mut Graph) -> Result<(u32, PInfo), String> {
         let objs = args.iter().map(|&p| {
-            let info = matches!(parser, LeanParser::Alias(_)).then(|| graph.info(p));
-            lp::native_parser(self, p, info.as_deref())
+            let info = graph.info(p);
+            lp::native_parser(self, p, &info)
         }).collect::<Result<Vec<_>, _>>()?;
         lp::eval_parser(self, parser, &objs)
+    }
+    fn lean_info(&mut self, h: u32) -> Result<Option<PInfo>, String> {
+        lp::imported_info(self, h)
     }
     fn lean_run(&mut self, h: u32, input: &str, c: &Ctx, s: &mut St, native: &mut dyn FnMut(&mut dyn Host, Pid, &str, &Ctx, &mut St)) -> Result<(), String> {
         lp::run_parser_fn(self, h, input, "", c, s, &mut Native(native))
@@ -172,21 +175,21 @@ mod tests {
 
         elab.m.enter_module(leaf);
         elab.m.add_const(mk_const(priv_helper), Exported::Absent);
-        let idx_priv = elab.m.env.index_of(priv_helper).expect("Leaf.privHelper") as u32;
+        let idx_priv = elab.m.env.unseen_index_of(priv_helper).expect("Leaf.privHelper") as u32;
         elab.m.add_const(mk_const(shared_priv), Exported::Absent);
-        let idx_shared_priv_a = elab.m.env.index_of(shared_priv).expect("Leaf Shared.privHelper") as u32;
+        let idx_shared_priv_a = elab.m.env.unseen_index_of(shared_priv).expect("Leaf Shared.privHelper") as u32;
         elab.m.add_const(mk_const(shared), Exported::AsIs);
-        let idx_shared_leaf = elab.m.env.index_of(shared).expect("Leaf Shared.p") as u32;
+        let idx_shared_leaf = elab.m.env.unseen_index_of(shared).expect("Leaf Shared.p") as u32;
 
         elab.m.enter_module(leaf_b);
         elab.m.add_const(mk_const(shared_priv), Exported::Absent);
-        let idx_shared_priv_b = elab.m.env.index_of(shared_priv).expect("LeafB Shared.privHelper") as u32;
+        let idx_shared_priv_b = elab.m.env.unseen_index_of(shared_priv).expect("LeafB Shared.privHelper") as u32;
         assert_ne!(idx_shared_priv_a, idx_shared_priv_b);
 
         elab.m.enter_module(sibling);
         elab.m.add_const(mk_const(sib_only), Exported::AsIs);
         elab.m.add_const(mk_const(shared), Exported::AsIs);
-        let idx_shared_sib = elab.m.env.index_of(shared).expect("Sibling Shared.p") as u32;
+        let idx_shared_sib = elab.m.env.unseen_index_of(shared).expect("Sibling Shared.p") as u32;
         assert_ne!(idx_shared_leaf, idx_shared_sib);
 
         elab.m.enter_module(consumer);

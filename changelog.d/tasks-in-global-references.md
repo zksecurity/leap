@@ -1,0 +1,1 @@
+- A task made with `Command.wrapAsync` can be kept in a global reference; the build stopped with "a completed task is converted before sharing" (#1690).

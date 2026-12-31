@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # `leap env lean --run` over modules that are built and that the workspace's set has lost, as a module below them has another build: the script
 # runs over the very builds that they were, where the cache has them over the present ones, and elaborates none of them. Else it is refused with
-# an error that says so and names `leap build`.
+# an error that says so and names `leap build`. `leap export` of the modules that the script imports does the same, and its output stays the same.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -41,9 +41,14 @@ def run(at, *args):
     r = subprocess.run([work / "leap", *args], cwd=at, capture_output=True, text=True)
     return r.returncode, r.stdout, r.stderr
 
+exports = {}
 def expect(what, at, code=0, out="ran 3 [a]\n", parts=()):
     got = run(at, "env", "lean", "--run", "S.lean", "a")
     if got[0] != code or (out is not None and got[1:] != (out, "")) or not all(p in got[1] + got[2] for p in parts): bad.append(f"{what}: {got}")
+    imports, name = [l.split()[1] for l in (at / "S.lean").read_text().splitlines() if l.startswith("import ")], NAMES.get(at.name, "three")
+    got = run(at, "export", *imports, "--", name)
+    if got[0] != code or not all(p in got[2] for p in parts): bad.append(f"{what}, export: {(got[0], got[1][:300], got[2])}")
+    elif code == 0 and (got[2] or f'"{name}"' not in got[1] or got[1] != exports.setdefault(at.name, got[1])): bad.append(f"{what}, export: {(got[1][:300], got[2])}")
 
 def build(at, *targets):
     code, out, err = run(at, "build", *targets)
@@ -51,6 +56,7 @@ def build(at, *targets):
 
 def edit(file, text): file.write_text(file.read_text() + text)
 
+NAMES = {"waits": "m0", "one": "says", "two": "says"}
 REPLACED = "leap's build of {} is over a build that leap has replaced since"
 def refused(what, at, module): expect(what, at, 1, None, [REPLACED.format(module), "`leap build`"])
 
@@ -77,10 +83,18 @@ for system in (False, True):
         old = mid.read_text(); edit(mid, "public theorem changed : 1 = 1 := rfl\n"); expect(f"{kind}, a changed import that the set has", at)
         edit(low, "\ntheorem hidden2 : 2 = 2 := rfl\n"); build(at, "Top.Low"); refused(f"{kind}, a changed import that it has lost", at, "Top.Mid")
         mid.write_text(old); expect(f"{kind}, the import as it was", at)
+        # A module whose name needs quotes, and one with quotes that it doesn't need.
+        (at / "Top/x-y.lean").write_text("module\npublic import Top.Low\npublic def quoted : Nat := one\n"); build(at, "+Top.«x-y»"); was = run(at, "export", "Top.«x-y»", "--", "quoted")
+        edit(low, "\n\ntheorem hiddenToo : 2 = 2 := rfl\n"); build(at, "Top.Low")
+        for module in ("Top.«x-y»", "«Top».«x-y»"):
+            got = run(at, "export", module, "--", "quoted")
+            if got != was or was[0] != 0: bad.append(f"{kind}, the export of {module}: {(got[0], got[1][:300], got[2])}, was {(was[0], was[1][:300], was[2])}")
     # One that was never built is Lean's error.
     (at / "T.lean").write_text("import Top.New\ndef main : IO Unit := pure ()\n"); (at / "Top/New.lean").write_text("module\n" if system else "")
     code, out, err = run(at, "env", "lean", "--run", "T.lean")
     if code != 1 or "Top/New.olean" not in out + err: bad.append(f"{kind}, an import that was never built: {code} {out + err}")
+    code, out, err = run(at, "export", "Top", "Top.New")
+    if code != 1 or out or "unknown module 'Top.New'" not in err: bad.append(f"{kind}, the export of a module that was never built: {code} {out[:300]} {err}")
 
 # The build itself elaborates no module that it may only take from the cache, though this one lacks it: a command in it would write a file.
 at = project("guard", False); edit(at / "Top/Mid.lean", 'run_cmd IO.FS.writeFile "written" ""\n'); (at / "Top/Mid.lean").write_text("import Lean\n" + (at / "Top/Mid.lean").read_text())

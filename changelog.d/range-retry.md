@@ -1,1 +1,0 @@
-- When the download of a module's missing part breaks off or stalls, leap makes it again, up to twice. Before, the build ended with an error.

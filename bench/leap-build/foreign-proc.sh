@@ -15,7 +15,8 @@ sandbox=(unshare --user --map-current-user --pid --fork)
 "${sandbox[@]}" bash -c 'read -r number _ < /proc/self/stat; [ "$number" != "$BASHPID" ]' ||
   { echo "foreign-proc: no PID namespace with the outer /proc here (where Ubuntu forbids it: sysctl kernel.apparmor_restrict_unprivileged_userns=0)" >&2; exit 2; }
 work=$(mktemp -d)
-trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
+# Of the directories alone: the files may be links to the toolchain set's.
+trap 'find "$work" -type d -exec chmod u+w {} +; rm -rf "$work"' EXIT
 export ELAN_HOME=${ELAN_HOME:-$HOME/.elan} HOME=$work/home
 unset LEAP_BUILD_CACHE LEAP_RUN_CACHE_DIR LEAN_PATH LEAP_LEAN_PATH
 base=$HOME/.cache/leap/toolchains/$LEAN_ELAN

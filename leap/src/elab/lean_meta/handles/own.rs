@@ -1530,6 +1530,7 @@ impl Objects {
                 self.escaped_with_refs.clear();
                 self.escaped_ref_cells.clear();
                 self.escaped_with_refs_live_after_sweep = 0;
+                self.has_escaped_pending_task = false;
             } else if escaped_kind == EscapedKind::None && self.escaped_ref_cells.contains(&target) {
                 // A tracked `ST.Ref` (or ref-reaching `Thunk`) now holds an incomplete task, promise,
                 // or mutable extension version; clear only `escaped_with_refs`, leaving thunk-only
@@ -1537,6 +1538,7 @@ impl Objects {
                 self.escaped_with_refs.clear();
                 self.escaped_ref_cells.clear();
                 self.escaped_with_refs_live_after_sweep = 0;
+                self.has_escaped_pending_task = false;
             }
         }
         Ok(value)
@@ -3017,9 +3019,13 @@ mod tests {
         }).unwrap().join().unwrap();
     }
 
+    /// Serializes unit tests that observe or bump the process-global `SHARED_RESOLVER_EPOCH`.
+    static SHARED_RESOLVER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
     fn escaped_thunk_certified_without_weakening_immutability_and_skips_5_field_rotations() {
+        let _guard = SHARED_RESOLVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
             type Native = crate::meta::Meta;
             super::super::super::set_imports(&["Lean".into()]);
@@ -3420,6 +3426,7 @@ mod tests {
 
     #[test]
     fn copy_cell_observes_pending_tasks_uses_escaped_delta_and_evicts_replaced_prior() {
+        let _guard = SHARED_RESOLVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         type Native = crate::meta::Meta;
         let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
         let mut elab = crate::elab::Elab::new(Native::new(
@@ -3470,6 +3477,7 @@ mod tests {
 
     #[test]
     fn copy_cell_ignores_foreign_owned_pending_task() {
+        let _guard = SHARED_RESOLVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         type Native = crate::meta::Meta;
         let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
         let mut elab = crate::elab::Elab::new(Native::new(
@@ -3514,6 +3522,7 @@ mod tests {
 
     #[test]
     fn copy_cell_skips_and_invalidates_shared_resolver_promises() {
+        let _guard = SHARED_RESOLVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         type Native = crate::meta::Meta;
         let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
         let mut elab = crate::elab::Elab::new(Native::new(

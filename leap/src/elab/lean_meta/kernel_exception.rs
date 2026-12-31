@@ -1517,7 +1517,7 @@ fn release<C: Core>(rt: &mut Rt<H<C>>, r: Read) {
     rt.elab().m.set_lctx(r.saved);
     rt.elab().m.truncate_aux(r.aux);
     for c in r.provisional {
-        rt.host.exts.consts.remove(&c.name.0);
+        rt.host.exts.lookups.consts.remove(&c.name.0);
     }
 }
 

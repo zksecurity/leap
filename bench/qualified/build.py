@@ -16,9 +16,10 @@ same modules for stock), once from a dropped page cache (cold) and again from th
 Mathlib from source, cold, as the workspace (mathlib-workspace) or a fresh project's dependency (mathlib-dependency),
 the latter then again after a small edit, the middle of three such builds, of the project's one module (edit) and of a
 module in the middle of a real project (project-edit); or
-of a fresh project over each tool's published Mathlib cache, its download included (new-project), and the same with the
-download of its packages' sources (new-project-bare), where ARM is an extracted leap release (memory-milestone/run.sh's
-shapes root, user, cached and bare). Leap picks its own lanes. Each record
+of a fresh project over each tool's published Mathlib cache, its download included (new-project), the same with
+one more package, which has no published cache (new-project-more), of one that imports a few modules of Mathlib and one of another package
+(new-project-part), and with the download of its packages' sources
+(new-project-bare), where ARM is an extracted leap release (memory-milestone/run.sh's shapes root, user, cached, more, part and bare). Leap picks its own lanes. Each record
 says whether the build is a measurement (ok, or why not), with its window (bench/window.py: raw wall seconds,
 instructions, CPU time, disk reads). Every arm is measured by this checkout's scripts, whatever its own are."""
 import hashlib
@@ -36,7 +37,9 @@ SHARED = Path.home() / 'code/leap-scratch'
 PROJECTS = {'aeneas': SHARED / 'aeneas-lib/backends/lean', 'comppoly': SHARED / 'projects/CompPoly',
             'compstark': SHARED / 'projects/CompStark', 'strata': SHARED / 'projects/Strata', 'veil': SHARED / 'projects/veil'}
 # Mathlib's units, by run.sh's shapes.
-MATHLIB = {'mathlib-workspace': 'root', 'mathlib-dependency': 'user', 'new-project': 'cached', 'new-project-bare': 'bare'}
+MATHLIB = {'mathlib-workspace': 'root', 'mathlib-dependency': 'user', 'new-project': 'cached', 'new-project-more': 'more', 'new-project-part': 'part', 'new-project-bare': 'bare'}
+# The shapes over each tool's published cache.
+CACHED = ('cached', 'more', 'part', 'bare')
 UNITS = [*PROJECTS, *MATHLIB]
 # What measures stock's builds.
 SCRIPTS = ['bench/qualified/build.py', 'bench/stock-wall.py', 'bench/stock-deps.sh', 'bench/window.py',
@@ -185,9 +188,9 @@ def mathlib(arm, name, out):
     why = None
     if x['exit'] != 0:
         why = f'the build exited {x["exit"]}'
-    elif x['cacheDownloads'] and MATHLIB[name] not in ('cached', 'bare'):
+    elif x['cacheDownloads'] and MATHLIB[name] not in CACHED:
         why = f'the build took {x["cacheDownloads"]} things from the leap cache: not cold'
-    elif MATHLIB[name] in ('cached', 'bare'):
+    elif MATHLIB[name] in CACHED:
         why = uncached((out / 'mathlib/build.out').read_text(errors='replace'))
     records = [{'cache': 'cold', 'ok': why is None, 'why': why, 'window': x['window'], 'lanes': x['effectiveLanes'],
                 'startupList': x['startupList'], 'peakCgroup': x['peakCgroup'], 'downloadSeconds': x['downloadSeconds']}]

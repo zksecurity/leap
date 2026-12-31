@@ -340,10 +340,21 @@ impl<C: Core> Elab<C> {
         }
         let r = self.with_ref(stx, |me| me.with_inc_rec_depth(|me| {
             let scope = me.fresh_macro_scope();
-            me.with_macro_scope(scope, |me| me.eval_tactic_step(stx, goals))
+            let r = me.with_macro_scope(scope, |me| me.eval_tactic_step(stx, goals));
+            // A tactic that fails after it reached a runtime limit fails with that, which `try … catch` lets through.
+            if r.as_ref().is_err_and(|ex| !ex.is_runtime() && !ex.is_abort_tactic()) { me.check_limits()?; }
+            r
         }));
         self.tac_incremental = incremental;
         r
+    }
+
+    /// The exception of a runtime limit that was reached and not raised: one swallowed since, or that of `maxRecDepth`, which `whnf`
+    /// only notes.
+    pub(super) fn check_limits(&mut self) -> R<()> {
+        if let Some(pending) = crate::meta::take_pending() { return Err(pending.raise()); }
+        if !self.m.take_rec_depth_exceeded() { return Ok(()); }
+        Err(crate::meta::Runtime::limit(crate::meta::RuntimeLimit::RecDepth, crate::meta::MAX_REC_DEPTH_MESSAGE).raise())
     }
 
     /// Whether a tactic macro's expansion leaves nodes to observe: info trees, or `Elab.step` traces. A native tactic that

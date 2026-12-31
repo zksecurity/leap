@@ -118,8 +118,8 @@ impl World {
         let wrapped = m.n("Wrapped");
         axiom(&mut m, wrapped, prop);
         let wrapped_e = m.st.cnst(wrapped, &[]);
-        let definitions = vec![(alias, prop, [class_e, late_e], vec![m.env.index_of(alias).unwrap()]),
-            (b, carrier, [a_e, c_e], vec![m.env.index_of(b).unwrap()])];
+        let definitions = vec![(alias, prop, [class_e, late_e], vec![m.env.unseen_index_of(alias).unwrap()]),
+            (b, carrier, [a_e, c_e], vec![m.env.unseen_index_of(b).unwrap()])];
         let goals = vec![("Class", class_e), ("Derived", derived_e), ("Late", late_e), ("Alias", alias_e),
             ("Family a", family_of[0]), ("Family b", family_of[1]), ("Family (c a)", family_of[2]), ("Wrapped", wrapped_e)];
         for name in [class, derived, family, wrapped] {
@@ -188,7 +188,7 @@ impl World {
 
     fn instance(&self, i: u8, priority: u8, scope: Option<Name>) -> Option<Record> {
         let (name, class, mut keys, order) = self.instances[i as usize % self.instances.len()].clone();
-        self.m.env.index_of(name)?;
+        self.m.env.unseen_index_of(name)?;
         // The keys of a registration depend on the reducibility statuses then.
         if let Some(key) = keys.get_mut(1) { *key = ["*", "const:a:0", "const:b:0"][priority as usize / 3 % 3].into(); }
         Some(Record::Instance { name, class: Some(class), priority: [1000u32, 10, 2000][priority as usize % 3].into(), scope,
@@ -201,7 +201,7 @@ impl World {
     fn view_change(&self, kind: u8, z: u8) -> Option<Arc<InstanceViewChange>> {
         let mut change = InstanceViewChange { leaves: vec![], opened: vec![], closed: vec![], erased: vec![], restored: vec![] };
         let (name, _, keys, order) = self.instances[z as usize / 3 % self.instances.len()].clone();
-        self.m.env.index_of(name)?;
+        self.m.env.unseen_index_of(name)?;
         let namespace = self.namespaces[z as usize % 2];
         match kind % 8 {
             1 => change.leaves.push(InstanceLeafChange { keys, values: vec![(name, [1000u32, 10, 2000][z as usize % 3].into(), order)] }),
@@ -227,7 +227,7 @@ impl World {
             Kinds::Reducibility => {
                 let names = [self.alias, argument(&self.m, self.goals[5].1), self.instances[0].0];
                 let name = names[x as usize % 3];
-                if self.m.env.index_of(name).is_none() { return; }
+                if self.m.env.unseen_index_of(name).is_none() { return; }
                 let status = ["reducible", "semireducible", "irreducible"][y as usize % 3].into();
                 self.held(z, Record::Reducibility { name, status, scope: None });
             }
@@ -310,9 +310,9 @@ impl World {
             Kinds::AddAgain => {
                 let (name, ty, values, _) = &self.definitions[x as usize % 2];
                 let (name, ty, value) = (*name, *ty, values[y as usize % 2]);
-                if self.m.env.index_of(name).is_some() { return; }
+                if self.m.env.unseen_index_of(name).is_some() { return; }
                 define(&mut self.m, name, ty, value);
-                let index = self.m.env.index_of(name).unwrap();
+                let index = self.m.env.unseen_index_of(name).unwrap();
                 self.definitions[x as usize % 2].3.push(index);
             }
             Kinds::Repoint => {
@@ -371,7 +371,7 @@ impl World {
     fn has_constants(&self, e: Expr) -> bool {
         match self.m.st.get(e) {
             E::App(f, a) => self.has_constants(f) && self.has_constants(a),
-            E::Const(n, _) => self.m.env.index_of(n).is_some(),
+            E::Const(n, _) => self.m.env.unseen_index_of(n).is_some(),
             _ => true,
         }
     }

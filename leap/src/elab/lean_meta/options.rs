@@ -786,7 +786,7 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
     let public_scope = rt.elab().m.enter_public_view();
     let caller = super::messages::Caller::Core(csref.to_owned());
     let scope = (rt.host.message_scope.as_ref() != Some(&caller)).then(|| super::messages::enter(rt, caller));
-    let outer_frames = std::mem::take(&mut rt.host.exts.frames_epoch);
+    let outer_frames = std::mem::take(&mut rt.host.exts.constants.frames_epoch);
     let layer = engine.then(|| super::layers::enter(rt));
     let depth = super::boundary::core_recursion_depth(ctx);
     let budget = super::boundary::core_heartbeat_budget(ctx);
@@ -806,7 +806,7 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
     super::leave_caller(rt, view);
     let adopted = if engine { env::adopt_frames_epoch(rt, csref) } else { Ok(()) };
     let left = match layer { Some(layer) => super::layers::leave_into(rt, layer, csref), None => Ok(()) };
-    rt.host.exts.frames_epoch = outer_frames;
+    rt.host.exts.constants.frames_epoch = outer_frames;
     let messages = scope.map(|s| super::messages::leave(rt, s)).transpose();
     rt.elab().m.leave_view(public_scope);
     // The elaborator's own flag as it was before the Lean code ran (in a public scope its view with it).

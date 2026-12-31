@@ -11,6 +11,7 @@ use crate::expr::{BI, E, Expr};
 use crate::meta::{MKind, R, err};
 use crate::name::Name;
 use crate::syntax::Syntax;
+use num_bigint::BigUint;
 
 #[derive(Clone, Copy)]
 struct AltInfo {
@@ -597,22 +598,26 @@ impl<C: Core> Elab<C> {
     fn injection_offset(&mut self, g: u32, h: u32, a: Expr, b: Expr) -> R<Option<u32>> {
         let elim = self.m.n("Nat.Internal.elimOffset");
         if self.m.find(elim).is_none() { return Ok(None); }
-        let mut to_offset = |me: &mut Self, e: Expr| -> R<Option<(Expr, u64)>> {
+        let mut to_offset = |me: &mut Self, e: Expr| -> R<Option<(Expr, BigUint)>> {
             match me.m.eval_nat(e) {
-                Some(k) => Ok(u64::try_from(k).ok().map(|k| (me.mk_nat_lit_expr(0), k))),
+                Some(k) => Ok(Some((me.mk_nat_lit_expr(0), k))),
                 None => me.m.is_nat_offset(e),
             }
         };
         let Some((xa, ka)) = to_offset(self, a)? else { return Ok(None) };
         let Some((xb, kb)) = to_offset(self, b)? else { return Ok(None) };
-        if ka == 0 || kb == 0 { return Ok(None); }
+        if ka == BigUint::ZERO || kb == BigUint::ZERO { return Ok(None); }
+        let lit = |me: &mut Self, k: BigUint| {
+            let raw = me.m.mk_nat_big(k);
+            me.mk_nat_of_raw_lit(raw)
+        };
         let (x, y, k) = if ka < kb {
-            let d = self.mk_nat_lit_expr(kb - ka);
+            let d = lit(self, kb - &ka);
             (xa, self.m.mk_nat_add(xb, d), ka)
         } else if ka == kb {
             (xa, xb, ka)
         } else {
-            let d = self.mk_nat_lit_expr(ka - kb);
+            let d = lit(self, ka - &kb);
             (self.m.mk_nat_add(xa, d), xb, kb)
         };
         let target = self.goal_type(g);
@@ -623,7 +628,7 @@ impl<C: Core> Elab<C> {
         let binder = self.inaccessible(binder);
         let new_target = self.m.st().pi(binder, BI::Default, eq, target);
         let ng = self.new_goal_of(g, new_target);
-        let lit = self.mk_nat_lit_expr(k);
+        let lit = lit(self, k);
         let he = self.m.st().fvar(h);
         let v = self.mk_const_app("Nat.Internal.elimOffset", &[u], &[target, x, y, lit, he, ng]);
         self.m.assign(g, v);

@@ -713,5 +713,63 @@ check "oleap-unsafe-theorem-rejected" bash -c '
   grep -q "unsafe flag" "'"$TMP/uthm_f.err"'"
 '
 
+# A module is held to its own imports, and a proof to come before what rests on it, also under `--fresh`, whose one environment has all the
+# modules' constants: there a proof can rest on the same theorem of another module. The modules are made with stock Lean, which leaves out its check
+# of them when it is told to. Stock's `--fresh` accepts most of them.
+OWN="$TMP/own"
+mkdir -p "$OWN/M"
+cp "$PROJ/lean-toolchain" "$OWN/"
+printf 'name = "own"\ndefaultTargets = ["M"]\n[[lean_lib]]\nname = "M"\nglobs = ["M.+"]\n' > "$OWN/lakefile.toml"
+own() { printf "$2" > "$OWN/M/$1.lean"; }
+# FILE IMPORT NAME=VALUE...: FILE proves each `NAME : P` by `VALUE`, in one mutual step, unchecked.
+unchecked() {
+  local file=$1 import=$2; shift 2
+  { printf 'import M.%s\nimport Lean.Elab.Command\nopen Lean Meta\nset_option debug.skipKernelTC true\n' "$import"
+    for thm in "$@"; do printf 'run_meta addDecl <| .thmDecl { name := `%s, levelParams := [], type := mkConst `P, value := mkConst `%s }\n' "${thm%=*}" "${thm#*=}"; done
+  } > "$OWN/M/$file.lean"
+}
+own Base 'axiom P : Prop\naxiom h : P\naxiom h2 : P\n'
+own A 'import M.Base\ntheorem OnlyInA : P := h\ntheorem T : P := h\n'
+unchecked Self Base T=T
+unchecked Loop Base L=T T=L
+unchecked Sibling Base T=OnlyInA
+unchecked Other Base U=OnlyInA
+unchecked B Base L=T
+unchecked C B T=L
+unchecked B2 A L=T
+# The proof uses a type whose constructor uses the theorem. The names are in either order, by which the checker takes them.
+for names in "T U" "U T"; do
+  set -- $names
+  { printf 'import M.Base\nimport Lean.Elab.Command\nopen Lean Meta\nset_option debug.skipKernelTC true\ndef %s.first : Nat := 0\ndef %s.second : Nat := 0\n' "$1" "$2"
+    printf 'run_meta addDecl <| .thmDecl { name := `T, levelParams := [], type := mkConst `P, value := mkLet `i (mkSort .zero) (mkConst `U) (mkConst `h) }\n'
+    printf 'inductive U : Prop where\n  | mk (e : T = T)\n'; } > "$OWN/M/Type$1.lean"
+done
+own Second 'import M.Base\ntheorem one : P := h2\ntheorem T : P := one\ntheorem two : P := T\n'
+own Hidden 'module\npublic import M.HiddenBase\ntheorem T : Q := q\npublic theorem viaHidden : Q := T\n'
+own HiddenBase 'module\npublic axiom Q : Prop\npublic axiom q : Q\n'
+own HiddenUser 'module\npublic import M.HiddenBase\nimport M.Hidden\ntheorem T : Q := viaHidden\npublic theorem user : Q := T\n'
+for bad in Self Loop Sibling Other C TypeT TypeU; do
+  own "${bad}After" "import M.A\nimport M.$bad\n"
+  own "${bad}Before" "import M.$bad\nimport M.A\n"
+done
+own SecondAfter 'import M.A\nimport M.Second\n'
+own SecondBefore 'import M.Second\nimport M.A\n'
+(cd "$OWN" && "$STOCK_BIN/lake" build >"$TMP/own.log" 2>&1) || { cat "$TMP/own.log" >&2; exit 1; }
+OWN_LP="$OWN/.lake/build/lib/lean:$STOCK_LIB"
+own_fresh() { (cd "$OWN" && HOME="$LEAP_HOME" LEAN_PATH="$OWN_LP" "$LEAP_LC" --fresh "M.$1" >"$TMP/own.out" 2>&1); }
+own_refused() { ! own_fresh "$1" && grep -q "while replaying declaration '$2'" "$TMP/own.out" && grep -q "unknown constant '$3'" "$TMP/own.out" || { cat "$TMP/own.out"; return 1; }; }
+own_accepted() { own_fresh "$1" && (cd "$OWN" && LEAN_PATH="$OWN_LP" "$STOCK_LC" --fresh "M.$1" >"$TMP/own.stock" 2>&1) || { cat "$TMP/own.out" "$TMP/own.stock"; return 1; }; }
+for at in After Before; do
+  check "own-itself-$at" own_refused "Self$at" T T
+  check "own-loop-$at" own_refused "Loop$at" "[LT]" "[LT]"
+  check "own-second-proof-not-imported-$at" own_refused "Sibling$at" T OnlyInA
+  check "own-not-imported-$at" own_refused "Other$at" U OnlyInA
+  check "own-not-imported-below-$at" own_refused "C$at" L T
+  for first in T U; do check "own-type-$first-$at" own_refused "Type$first$at" "[TU]" "[TU]"; done
+  check "own-second-proof-$at" own_accepted "Second$at"
+done
+check "own-imported" own_accepted B2
+check "own-hidden-theorem" own_accepted HiddenUser
+
 echo "=== leanchecker-regress: $pass passed, $fail failed ==="
 [ "$fail" -eq 0 ]

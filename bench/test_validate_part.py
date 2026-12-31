@@ -16,7 +16,22 @@ FUNCTION = re.search(r'^ *fixture_leftovers\(\) \{\n.*?^      \}\n', SCRIPT.read
 # As the part has it: the script's options, and the exit trap, whose rm must run.
 PART = 'set -euo pipefail\ntree=$1 tmp=$2\n' + FUNCTION + "trap 'fixture_leftovers; rm -rf \"$tmp\"' EXIT\ntrap 'exit 143' TERM\n"
 
+SUITE = re.search(r'^ *suite\(\) \{\n.*?^      \}\n', SCRIPT.read_text(), re.M | re.S).group(0)
 COMPARISON = re.search(r"files\.report\" <<'EOF'\n(# Every output file.*?)^EOF$", SCRIPT.read_text(), re.M | re.S).group(1)
+
+
+class Suite(unittest.TestCase):
+    def test_the_suite_runs_its_ignored_tests_too_in_each_round(self):
+        """A test that is listed and has no result counts as lost (validate-board.sh)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'leap').mkdir()
+            (root / 'cargo').write_text('#!/bin/sh\necho "$*"\n')
+            (root / 'cargo').chmod(0o755)
+            subprocess.run(['bash', '-euo', 'pipefail', '-c', 'tree=$1 out=$1 tmp=$1 requests=$1/requests; PATH=$1:$PATH\n' + SUITE + 'suite; suite --exact a b', '_', root], check=True)
+            ran = [line.split(' -- ')[1] for line in (root / 'fixtures.log').read_text().splitlines()]
+            self.assertEqual(ran, ['--include-ignored', '--include-ignored --exact a b'])
+
 
 class FixtureLeftovers(unittest.TestCase):
     def setUp(self):

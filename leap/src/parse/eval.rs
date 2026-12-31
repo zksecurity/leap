@@ -599,6 +599,7 @@ impl<'a, 'b> Eval<'a, 'b> {
     }
 
     pub(super) fn lean_application(&mut self, parser: LeanParser, owner: Name, ps: Vec<Pid>) -> R<Pid> {
+        for &p in &ps { super::parsers::complete_info(self.g, self.src, p)?; }
         let key = (parser, ps);
         if let Some(p) = self.g.lean_app_get(&key, owner) {
             if matches!(self.g.node_view(p), super::flat_parsers::PView::Lean(h, _, _) if h == super::engine::UNBOUND_LEAN_HANDLE) {
@@ -978,7 +979,10 @@ impl<'a, 'b> Eval<'a, 'b> {
                 };
                 let info = match self.force(&args[0])? {
                     V::PInfo(q) if q == f => return Ok(f),
-                    V::PInfo(q) => (*self.g.info(q)).clone(),
+                    V::PInfo(q) => {
+                        super::parsers::complete_info(self.g, self.src, q)?;
+                        (*self.g.info(q)).clone()
+                    }
                     V::App(Head::Ctor(_), ia) if ia.len() == 3 => {
                         let nil = Self::val(V::App(Head::Ctor(self.kn.list_nil), Rc::new(vec![Self::val(V::Erased)])));
                         let ct = self.force(&ia[0])?;

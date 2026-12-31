@@ -299,13 +299,20 @@ for line in clang_log.read_text().splitlines():
         leap_link = norm_link(argv, cache)
 
 assert set(stock_compiles) == {"Lib.c.o.export", "Main.c.o.export"}, stock_compiles
-assert set(leap_compiles) == {"Lib.llvm.shim.bc"}, (
-    f"expected clang -emit-llvm -c only for Lib's inline-C shim, got {sorted(leap_compiles)}"
-)
-for flag in ("-DWEAK_PKG=1", "-DMORE_PKG=1", "-DWEAK_LIB=1", "-DMORE_LIB=1"):
-    assert flag in leap_compiles["Lib.llvm.shim.bc"], (
-        f"missing {flag} in shim compile flags: {leap_compiles['Lib.llvm.shim.bc']}"
+if sys.platform == "darwin":
+    assert set(leap_compiles) == set(stock_compiles), (leap_compiles.keys(), stock_compiles.keys())
+    for mod in sorted(stock_compiles):
+        assert leap_compiles[mod] == stock_compiles[mod], (
+            f"compile flags mismatch for {mod}:\n  leap : {leap_compiles[mod]}\n  stock: {stock_compiles[mod]}"
+        )
+else:
+    assert set(leap_compiles) == {"Lib.llvm.shim.bc"}, (
+        f"expected clang -emit-llvm -c only for Lib's inline-C shim, got {sorted(leap_compiles)}"
     )
+    for flag in ("-DWEAK_PKG=1", "-DMORE_PKG=1", "-DWEAK_LIB=1", "-DMORE_LIB=1"):
+        assert flag in leap_compiles["Lib.llvm.shim.bc"], (
+            f"missing {flag} in shim compile flags: {leap_compiles['Lib.llvm.shim.bc']}"
+        )
 pin_out = subprocess.run([str(leap_ws / ".lake/build/bin/pin")], check=True, capture_output=True, text=True).stdout.strip()
 assert pin_out == "ok 46", f"unexpected pin output: {pin_out!r}"
 assert stock_link is not None and leap_link is not None, (stock_link, leap_link)
