@@ -6199,13 +6199,7 @@ fn kernel_exception_environment_keeps_provisional_inductive_constants() {
     let expected = kinds(&stock_out);
     assert!(expected.contains("_nested.Prod_1: axiom unsafe=false"), "{expected}");
     assert!(expected.contains("T: induct np=0 ni=0 all=[T, U] ctors=[T.a] nested=1 rec=true"), "{expected}");
-    // Known kernel difference (lean4#16524): the 4.38/4.39 kernel still deduplicates nested auxiliary keys without
-    // comparing binder info, so `"one container, two binder names"` emits `_nested.List_2: -` instead of
-    // `_nested.List_2: axiom unsafe=false`. Remove once lean4#16524 lands in `kernel/src/nested_key.rs`.
-    let stock_one_container = "one container, two binder names: funExpected\n  T: axiom unsafe=false\n  T.a: -\n  _nested.List_1: axiom unsafe=false\n  _nested.List_1.nil: -\n  _nested.List_1.cons: -\n  _nested.List_2: axiom unsafe=false\n";
-    let leap_one_container = "one container, two binder names: funExpected\n  T: axiom unsafe=false\n  T.a: -\n  _nested.List_1: axiom unsafe=false\n  _nested.List_1.nil: -\n  _nested.List_1.cons: -\n  _nested.List_2: -\n";
-    assert!(expected.contains(stock_one_container), "expected stock lean4#16524 output:\n{expected}");
-    assert_eq!(kinds(&leap_out), expected.replacen(stock_one_container, leap_one_container, 1));
+    assert_eq!(kinds(&leap_out), expected);
 }
 
 /// `bench/term-elab/TermElab.lean meta` reads constant attributes and metadata from each module's own

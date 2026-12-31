@@ -445,8 +445,7 @@ impl Container {
 fn eliminate_nested(m: &mut impl Core, nparams: u32, lparams: &[Name], types: &mut Vec<BlockType>) -> Option<()> {
     let nested = m.st().names.str(Name::ANON, "_nested");
     let levels: Vec<Level> = lparams.iter().map(|&p| m.st().lv.param(p)).collect();
-    // Each `I As`, with the declaration's parameters loose, and its auxiliary type. As in Lean, `I As` is the same with
-    // other binder names.
+    // Each `I As`, with the declaration's parameters loose, and its auxiliary type.
     let mut known: Vec<(Expr, Name)> = Vec::new();
     let mut containers: FxHashMap<Name, Option<Container>> = FxHashMap::default();
     let mut at = 0;
@@ -474,7 +473,7 @@ fn eliminate_nested(m: &mut impl Core, nparams: u32, lparams: &[Name], types: &m
                 }
                 let of: Vec<Expr> = of.iter().map(|&a| st.lower_loose(a, 0, depth)).collect();
                 let occurrence = st.apps(f, &of);
-                if !known.iter().any(|&(k, _)| st.expr_eqv(k, occurrence)) {
+                if !known.iter().any(|&(k, _)| st.expr_equal(k, occurrence, true)) {
                     let us = st.lv.list_get(us).to_vec();
                     // Its type or a constructor's over the occurrence's parameters.
                     let instantiate = |st: &mut Store, c: &Const| {
