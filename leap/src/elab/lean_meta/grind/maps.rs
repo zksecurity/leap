@@ -242,16 +242,16 @@ lean_rt::prim! {
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.over_sig(insert_add_entry::<C>());
-    rt.over_sig(insert_activate::<C>());
-    rt.over_sig(theorem_insert_add_entry::<C>());
-    rt.over_sig(theorem_insert_activate::<C>());
-    rt.over_sig(retrieve::<C>());
-    rt.over_sig(retrieve_reduced::<C>());
-    rt.over_sig(is_erased::<C>());
-    rt.over_sig(is_erased_reduced::<C>());
-    rt.over_sig(is_erased_boxed::<C>());
-    rt.over_sig(is_erased_boxed_reduced::<C>());
+    rt.over_sig_pure(insert_add_entry::<C>());
+    rt.over_sig_pure(insert_activate::<C>());
+    rt.over_sig_pure(theorem_insert_add_entry::<C>());
+    rt.over_sig_pure(theorem_insert_activate::<C>());
+    rt.over_sig_pure(retrieve::<C>());
+    rt.over_sig_pure(retrieve_reduced::<C>());
+    rt.over_sig_pure(is_erased::<C>());
+    rt.over_sig_pure(is_erased_reduced::<C>());
+    rt.over_sig_pure(is_erased_boxed::<C>());
+    rt.over_sig_pure(is_erased_boxed_reduced::<C>());
 }
 
 #[cfg(test)]
