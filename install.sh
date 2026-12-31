@@ -8,7 +8,7 @@
 # the release's tarball, checks it against the release's SHA256SUMS, unpacks it into $LEAP_HOME/toolchains/LEAN/TAG, makes
 # it $LEAP_HOME/current when LEAN is the newest line installed, and links its toolchain set where leap reads it
 # (~/.cache/leap/toolchains/leanprover--lean4---vLEAN). It installs the version-free front (leap-launch) as
-# $LEAP_HOME/bin/leap, which runs each project's Lean version's toolchain, and links it as the `lean`, `lake` and `leap` of
+# $LEAP_HOME/bin/leap, which runs each project's Lean version's toolchain, and links it as the `lean`, `lake`, `leanchecker` and `leap` of
 # $LEAP_HOME/front/bin; puts $LEAP_HOME/bin on PATH in new shells (the user's POSIX shell profiles, and fish's conf.d),
 # and, with elan installed, links $LEAP_HOME/front as the elan toolchain `leap`. Then `leap build` in a project on a
 # Lean version leap has builds it, as `lake build` does. Releases an earlier install put
@@ -273,18 +273,27 @@ for patch in $leans; do
 done
 replace "$tmp/leap" "$home/bin/leap"
 mkdir -p "$home/front/bin"
-for command in leap lean lake; do
-  ln -sfn ../../bin/leap "$home/front/bin/$command"
-done
+if [ -f "$dir/commands.txt" ]; then
+  while IFS= read -r command; do
+    case $command in ''|'#'*) continue ;; esac
+    ln -sfn ../../bin/leap "$home/front/bin/$command"
+  done < "$dir/commands.txt"
+else
+  for command in leap lean lake; do
+    ln -sfn ../../bin/leap "$home/front/bin/$command"
+  done
+fi
 
 # leap's bin on PATH in new shells: a line in each POSIX shell profile the user has (~/.profile, or ~/.zprofile when
 # SHELL is zsh, only when there is no other profile and no fish), and fish's own conf.d file when fish is the login
-# shell or configured.
-line="export PATH=\"$home/bin:\$PATH\""
+# shell or configured. A shell can read several profiles or inherit PATH, so match the literal directory first.
+bin="'$(printf '%s\n' "$home/bin" | sed "s/'/'\\\\''/g")'"
+line=$(printf 'case :${PATH-}: in *:%s:*) ;; *) export PATH=%s"${PATH:+:$PATH}" ;; esac' "$bin" "$bin")
+old_line="export PATH=\"$home/bin:\$PATH\""
 changed=
 for profile in "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.zprofile" "$HOME/.zshrc" "$HOME/.profile"; do
   [ -e "$profile" ] || continue
-  grep -qxF "$line" "$profile" || printf '\n# leap\n%s\n' "$line" >> "$profile"
+  grep -qxF -e "$line" -e "$old_line" "$profile" || printf '\n# leap\n%s\n' "$line" >> "$profile"
   changed="$changed ~/${profile#"$HOME/"}"
 done
 fish=

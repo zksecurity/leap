@@ -2952,7 +2952,7 @@ impl<H: Host> Rt<H> {
             let passed: Vec<u64> = head.params.iter().zip(args).filter(|(p, _)| !matches!(p.ty, Ty::Erased)).map(|(_, &a)| a).collect();
             (passed, head.ret)
         };
-        let current = crate::capi::Current::enter(self as *mut Self as *mut (), apply_from_c::<H>, call_export_from_c::<H>);
+        let current = crate::capi::Current::enter(self as *mut Self as *mut (), dispatch_from_c::<H>);
         // SAFETY: `p` was resolved from `@[extern]` via `dlsym` and `passed` matches its non-erased word arguments.
         let r = unsafe { crate::capi::call_c(p, &passed) };
         current.leave()?;
@@ -5602,6 +5602,22 @@ mod tests {
         while crate::prims::uv::run_once(&mut rt).unwrap() {}
     }
 
+    /// Has `waits` told once this thread waits: only a wait dispatches the event that does.
+    fn tell_when_waiting(waits: std::sync::mpsc::Sender<()>) {
+        use crate::prims::uv::UvHandle;
+        thread_local! {
+            static WAITS: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
+        }
+        extern "C" fn tell(handle: *mut leap_sys::uv::uv_handle_t) {
+            UvHandle::of_callback(handle).close();
+            let waits = WAITS.with(|w| w.borrow_mut().take());
+            // The other thread can have given up.
+            let _ = waits.map(|waits| waits.send(()));
+        }
+        WAITS.with(|w| *w.borrow_mut() = Some(waits));
+        assert_eq!(UvHandle::timer().unwrap().timer_start(tell, 0, 0), 0);
+    }
+
     #[test]
     fn pending_promise_tasks_cross_runtimes() {
         use std::sync::mpsc::channel;
@@ -5612,17 +5628,17 @@ mod tests {
         let promise = crate::tasks::new_promise(&mut owner);
         // SAFETY: pending promise task carries no thread-local host handles and is marked shared by `PublishedObj::new`.
         let task = unsafe { PublishedObj::new(promise.borrow().task().to_owned()) };
-        let (ready, waiting) = channel();
+        let (waits, waiting) = channel();
         let worker = std::thread::spawn(move || {
             let mut foreign = Rt::new(TestHost);
-            ready.send(()).unwrap();
             let task = task.into_obj();
+            tell_when_waiting(waits);
             let result = obj_word((crate::tasks::io_wait().imp)(&mut foreign, &[0, task.into_raw() as u64, 0]).unwrap());
             assert_eq!(result.borrow().field(0).unbox(), 41);
             drop(result);
+            while crate::prims::uv::run_once(&mut foreign).unwrap() {}
         });
-        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
         crate::tasks::resolve(&mut owner, promise.borrow(), Obj::scalar(41)).unwrap();
         worker.join().unwrap();
 
@@ -5630,16 +5646,19 @@ mod tests {
         let task = promise.borrow().task().to_owned();
         // SAFETY: promise carries no thread-local host handles and is marked shared by `PublishedObj::new`.
         let promise = unsafe { PublishedObj::new(promise) };
+        let (waits, waiting) = channel();
         let worker = std::thread::spawn(move || {
             let mut foreign = Rt::new(TestHost);
             let promise = promise.into_obj();
-            std::thread::sleep(Duration::from_millis(20));
+            waiting.recv_timeout(Duration::from_secs(10)).unwrap();
             crate::tasks::resolve(&mut foreign, promise.borrow(), Obj::scalar(42)).unwrap();
         });
+        tell_when_waiting(waits);
         let result = obj_word((crate::tasks::io_wait().imp)(&mut owner, &[0, task.into_raw() as u64, 0]).unwrap());
         assert_eq!(result.borrow().field(0).unbox(), 42);
         drop(result);
         worker.join().unwrap();
+        while crate::prims::uv::run_once(&mut owner).unwrap() {}
     }
 
     #[test]
@@ -9019,32 +9038,30 @@ mod tests {
 
 }
 
-/// `lean_apply_n` from C code that this runtime called ([`Rt::call_foreign`]): `c` and `args` owned.
+/// Single entry point for C code calling back into the active [`Rt<H>`] (`lean_apply_*`, `leap_call_export`, and
+/// runtime-dependent `lean.h` functions such as tasks, thunks, `ST.Ref`, and `dbg_*`).
 ///
 /// # Safety
-/// `rt` must point to the active `Rt<H>`, and `c` and every element of `args` must be owned Lean values.
-unsafe fn apply_from_c<H: Host>(rt: *mut (), c: O, args: &[O]) -> R<O> {
-    // SAFETY: caller guarantees `rt`, `c`, and `args` satisfy the C ABI ownership contract; `O` and `u64` share layout.
+/// `rt` must point to the active `Rt<H>`, and any raw pointers inside `req` must satisfy the C ABI contract.
+pub(crate) unsafe fn dispatch_from_c<H: Host>(rt: *mut (), req: crate::capi::HostReq<'_>) -> R<u64> {
+    // SAFETY: caller guarantees `rt` points to the active `Rt<H>` and `req` pointers are valid per C ABI.
     unsafe {
-        let words = std::slice::from_raw_parts(args.as_ptr() as *const u64, args.len());
-        (*(rt as *mut Rt<H>)).apply_words(Obj::from_word(c as u64), words).map(Obj::into_raw)
+        let rt = &mut *(rt as *mut Rt<H>);
+        match req {
+            crate::capi::HostReq::Apply(c, args) => {
+                let words = std::slice::from_raw_parts(args.as_ptr() as *const u64, args.len());
+                rt.apply_words(Obj::from_word(c as u64), words).map(|o| o.into_raw() as u64)
+            }
+            crate::capi::HostReq::Export(name, args) => {
+                let bytes = crate::native::encoded_at(name);
+                let Some(f) = rt.find_encoded(bytes) else {
+                    let what = crate::name::to_string(crate::native::decode_name(bytes));
+                    return trap(format!("C code called {what}, an `@[export]` declaration of no module this process imported"));
+                };
+                rt.call(f, args)
+            }
+            crate::capi::HostReq::Op(op) => crate::capi_impl::run_rt_op(rt, op),
+        }
     }
-}
-
-/// Call, for C code, the declaration named by `name` (`native::encode_name`'s bytes): an `@[export]` one, whose C
-/// definition passes the C caller's arguments as the declaration's parameters take them.
-///
-/// # Safety
-/// `rt` must point to the active `Rt<H>`, `name` must point to an encoded name buffer, and `args` must match the target's ABI.
-unsafe fn call_export_from_c<H: Host>(rt: *mut (), name: *const u8, args: &[u64]) -> R<u64> {
-    // SAFETY: caller guarantees `rt` points to the active `Rt<H>`.
-    let rt = unsafe { &mut *(rt as *mut Rt<H>) };
-    // SAFETY: the caller's: C code passes the encoding of a name.
-    let bytes = unsafe { crate::native::encoded_at(name) };
-    let Some(f) = rt.find_encoded(bytes) else {
-        let what = crate::name::to_string(crate::native::decode_name(bytes));
-        return trap(format!("C code called {what}, an `@[export]` declaration of no module this process imported"));
-    };
-    rt.call(f, args)
 }
 

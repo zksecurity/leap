@@ -2547,6 +2547,8 @@ fn emit_misc_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Optio
             f.begin(&done);
             f.phi(("1", &l_sc), (&vo, &l_ob))
         }
+        "lean_box" => f.bx(&vs[0]),
+        "lean_unbox" => f.unbx(&vs[0]),
         "lean_runtime_hold" => box_const(0),
         "lean_void_mk" => {
             f.dec_obj(&vs[0]);

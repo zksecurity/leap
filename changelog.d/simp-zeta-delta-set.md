@@ -1,0 +1,1 @@
+- `simp` called by other tactics no longer compares through local definitions that it only got to unfold; some proofs with `aesop` or `positivity` ran out of heartbeats ([#1749](https://github.com/zksecurity/leap/issues/1749)).

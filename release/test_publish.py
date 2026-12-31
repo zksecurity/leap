@@ -13,7 +13,7 @@ import tempfile
 from typing import Any
 import unittest
 
-from kit_sources import COMPONENTS, recipes_for
+from kit_sources import COMPONENTS, components_for, recipes_for
 from test_licenses import GMP, IM, KIT_PINNED, PINNED, kit_files, license_files, pack_kit
 
 HERE = Path(__file__).resolve().parent
@@ -47,6 +47,9 @@ match args[:2]:
             if (S / "fail-upload").exists() and (S / "fail-upload").read_text() == f.name: sys.exit("no network")
             with open(S / "uploads", "a") as log: log.write(f"{args[2]} {f.name}\n")
             shutil.copy(f, store); db[args[2]]["files"] = sorted({*db[args[2]]["files"], f.name}); save()
+    case ["release", "download"]:
+        pattern, dest = option("-p"), Path(option("-D"))
+        shutil.copy(S / "assets" / args[2] / pattern, dest / pattern)
     case ["release", "edit"]:
         if (S / "fail-edit").exists() and f"{args[2]} {args[5]}" in (S / "fail-edit").read_text().splitlines(): sys.exit("no network")
         db[args[2]].update(draft="--draft=true" in args, latest="--latest=true" in args); save()
@@ -124,7 +127,7 @@ class Publish(unittest.TestCase):
         (self.repo / "release/kit-sources").mkdir()
         self.write("release/kit-sources/README.md", "Sources.\n")
         self.write("release/kit-sources/sources.tsv", "# columns\n" + "".join(rows))
-        self.write("release/kit-sources/libraries.tsv", "".join(f"{hashlib.sha256(GMP.encode()).hexdigest()}\t{p}\tlib/libgmp.a\t4.37\n" for p in COMPONENTS))
+        self.write("release/kit-sources/libraries.tsv", "".join(f"{hashlib.sha256(GMP.encode()).hexdigest()}\t{p}\tlib/libgmp.a\t..4.37\n" for p in COMPONENTS))
 
     def git(self, *args: str) -> str:
         return subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, text=True, env=self.env).stdout.strip()
@@ -637,9 +640,133 @@ class Publish(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(kit.read_bytes()).hexdigest(), entry["sha256"])
         self.assertEqual(subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=store).returncode, 0)
         self.assertEqual(len((store / "SHA256SUMS").read_text().splitlines()), 18)
-        for platform, components in COMPONENTS.items():
+        for platform in COMPONENTS:
+            components = components_for(platform, ["4.37.0", "4.37.1"])
             packed = subprocess.check_output(["tar", "-tf", store / f"leap-kit-sources-4.37-0.15-{platform}.tar"], text=True).splitlines()
             self.assertEqual({p.split("/")[1] for p in packed}, {"README.md", "libraries.tsv", "sources.tsv", *(c.split("/")[0] for c in components), "lean-4.37.0", "lean-4.37.1"})
+
+    def build_with_gmp(self, revision: str, lean: str, platform: str, gmp_bytes: bytes) -> Path:
+        """A build whose kit carries GMP_BYTES as lib/libgmp.a."""
+        d = self.build(revision, lean, platform)
+        kit = next(d.glob("leap-kit-*.tar.zst"))
+        with tempfile.TemporaryDirectory() as tmp:
+            kit_files(Path(tmp) / "kit", f"{revision} {lean} {platform}")
+            (Path(tmp) / "kit/lib/libgmp.a").write_bytes(gmp_bytes)
+            pack_kit(Path(tmp) / "kit", kit)
+        digest = hashlib.sha256(kit.read_bytes()).hexdigest()
+        archive, debug = next(d.glob("*.tar.gz")), next(d.glob("*.debug"))
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["tar", "-C", tmp, "-xzf", archive], check=True)
+            [root] = Path(tmp).iterdir()
+            meta = json.loads((root / "metadata.json").read_text())
+            meta["executableKits"][lean]["sha256"] = digest
+            for f in (root / "metadata.json", d / "metadata.json"):
+                f.write_text(json.dumps(meta))
+            subprocess.run(["tar", "-C", tmp, "-czf", archive, root.name], check=True)
+        (d / "SHA256SUMS").write_text(subprocess.check_output(["sha256sum", archive.name, debug.name, kit.name], cwd=d, text=True))
+        return d
+
+    def test_adding_darwin_after_kit_sources_update_leaves_linux_files_alone(self) -> None:
+        arm36 = self.build(self.old, "4.36.0", "linux-aarch64")
+        arm37 = self.build(self.main, "4.37.0", "linux-aarch64")
+        self.assertEqual(self.publish(self.b36, arm36, self.b37, arm37), (0, "release/publish.py: waiting for pull request #9 to merge the lists of releases\n"))
+        before = {
+            tag: {f.name: f.read_bytes() for f in (self.state / "assets" / tag).iterdir()}
+            for tag in ("4.36-0.15", "4.37-0.15")
+        }
+
+        # Update kit-sources tables on main after Linux is public: distinct darwin libgmp.a per Lean version.
+        self.git("fetch", "-q", "origin")
+        self.git("reset", "-q", "--hard", "origin/main")
+        gmp36, gmp37 = b"darwin-gmp-436", b"darwin-gmp-437"
+        self.write("release/kit-sources/README.md", "Sources updated for darwin 4.36 and 4.37.\n")
+        self.write(
+            "release/kit-sources/libraries.tsv",
+            f"{hashlib.sha256(GMP.encode()).hexdigest()}\tlinux-x86_64\tlib/libgmp.a\t..4.37\n"
+            f"{hashlib.sha256(GMP.encode()).hexdigest()}\tlinux-aarch64\tlib/libgmp.a\t..4.37\n"
+            f"{hashlib.sha256(gmp36).hexdigest()}\tdarwin-aarch64\tlib/libgmp.a\t4.36\n"
+            f"{hashlib.sha256(gmp37).hexdigest()}\tdarwin-aarch64\tlib/libgmp.a\t4.37\n",
+        )
+        self.pushed("split darwin libgmp.a by Lean version")
+
+        # Each version's libgmp.a is refused in the other version's darwin kit.
+        wrong_mac36 = self.build_with_gmp(self.old, "4.36.0", "darwin-aarch64", gmp37)
+        mac37 = self.build_with_gmp(self.main, "4.37.0", "darwin-aarch64", gmp37)
+        status, err = self.again(self.b36, arm36, wrong_mac36, self.b37, arm37, mac37)
+        self.assertEqual((status, self.uploads()), (1, []), err)
+        self.assertIn("has GNU libraries whose source release/kit-sources does not have: lib/libgmp.a", err)
+
+        mac36 = self.build_with_gmp(self.old, "4.36.0", "darwin-aarch64", gmp36)
+        wrong_mac37 = self.build_with_gmp(self.main, "4.37.0", "darwin-aarch64", gmp36)
+        status, err = self.again(self.b36, arm36, mac36, self.b37, arm37, wrong_mac37)
+        self.assertEqual((status, self.uploads()), (1, []), err)
+        self.assertIn("has GNU libraries whose source release/kit-sources does not have: lib/libgmp.a", err)
+
+        # Adding darwin to the already-public Linux releases succeeds and leaves every Linux file byte-identical.
+        mac37 = self.build_with_gmp(self.main, "4.37.0", "darwin-aarch64", gmp37)
+        self.assertEqual(self.again(self.b36, arm36, mac36, self.b37, arm37, mac37), (0, ""))
+        self.assertTrue(all("darwin-aarch64" in u or u.endswith(" SHA256SUMS") for u in self.uploads()), self.uploads())
+        for tag, patch, formula, other_formula in (
+            ("4.36-0.15", "4.36.0", "homebrew/gmp-4.36.rb", "homebrew/gmp.rb"),
+            ("4.37-0.15", "4.37.0", "homebrew/gmp.rb", "homebrew/gmp-4.36.rb"),
+        ):
+            store = self.state / "assets" / tag
+            after = {f.name: f.read_bytes() for f in store.iterdir()}
+            for name, content in before[tag].items():
+                if name != "SHA256SUMS":
+                    self.assertEqual(after[name], content, f"{tag} {name} changed")
+            self.assertTrue(after["SHA256SUMS"].startswith(before[tag]["SHA256SUMS"]))
+            self.assertEqual(subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=store).returncode, 0)
+            self.assertEqual({f.name: f.read_bytes() for f in (self.out / tag).iterdir()}, after)
+            packed = subprocess.check_output(["tar", "-tf", store / f"leap-kit-sources-{tag}-darwin-aarch64.tar"], text=True).splitlines()
+            prefix = f"leap-kit-sources-{tag}-darwin-aarch64/"
+            names = {p.removeprefix(prefix) for p in packed}
+            self.assertIn(formula, names)
+            self.assertNotIn(other_formula, names)
+            self.assertIn(f"lean-{patch}/script/prepare-llvm-macos.sh", names)
+
+    def test_adding_darwin_from_fresh_out_after_kit_sources_update(self) -> None:
+        self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
+        before = {
+            tag: {f.name: f.read_bytes() for f in (self.state / "assets" / tag).iterdir()}
+            for tag in ("4.36-0.15", "4.37-0.15")
+        }
+        self.git("fetch", "-q", "origin")
+        self.git("reset", "-q", "--hard", "origin/main")
+        self.write("release/kit-sources/README.md", "Updated README.\n")
+        self.pushed("update README after Linux publish")
+
+        # Remove the local out/TAG directories so publish.py must obtain the already-public kit-sources from GitHub.
+        for tag in ("4.36-0.15", "4.37-0.15"):
+            shutil.rmtree(self.out / tag)
+        mac36 = self.build(self.old, "4.36.0", "darwin-aarch64")
+        mac37 = self.build(self.main, "4.37.0", "darwin-aarch64")
+
+        # Interrupt right at SHA256SUMS (gh --clobber deletes the old SHA256SUMS first); retry must still recover
+        # using the verified durable copy in OUT/.kit-sources without touching Linux's published files.
+        (self.state / "fail-upload").write_text("SHA256SUMS")
+        self.assertEqual(self.again(self.b36, mac36, self.b37, mac37)[0], 1)
+        self.assertFalse((self.state / "assets/4.36-0.15/SHA256SUMS").exists())
+        (self.state / "fail-upload").unlink()
+
+        self.assertEqual(self.again(self.b36, mac36, self.b37, mac37), (0, ""))
+        self.assertTrue(all("darwin-aarch64" in u or u.endswith(" SHA256SUMS") for u in self.uploads()), self.uploads())
+        self.assertEqual([u for u in self.uploads() if u.startswith("4.36-0.15 ")], ["4.36-0.15 SHA256SUMS"])
+        for tag in ("4.36-0.15", "4.37-0.15"):
+            store = self.state / "assets" / tag
+            after = {f.name: f.read_bytes() for f in store.iterdir()}
+            for name, content in before[tag].items():
+                if name != "SHA256SUMS":
+                    self.assertEqual(after[name], content, f"{tag} {name} changed")
+            self.assertEqual(subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=store).returncode, 0)
+            self.assertEqual({f.name: f.read_bytes() for f in (self.out / tag).iterdir()}, after)
+
+        # A tampered published kit-sources archive on GitHub is still refused.
+        with open(self.state / "assets/4.37-0.15/leap-kit-sources-4.37-0.15-linux-x86_64.tar", "ab") as f:
+            f.write(b"x")
+        status, err = self.again(self.b36, mac36, self.b37, mac37)
+        self.assertEqual((status, self.uploads()), (1, []), err)
+        self.assertIn("4.37-0.15 is published without this", err)
 
 
 if __name__ == "__main__":

@@ -1076,6 +1076,43 @@ pub fn io_error(e: i32, file: Option<Ref>) -> Obj {
     uv_error(crt_to_uv(e), e, file)
 }
 
+/// `lean_mk_io_error_*` constructor taking `(osCode, details)` with no filename field.
+pub(crate) fn mk_io_error_code(tag: u8, code: u32, details: Obj) -> Obj {
+    let mut e = Obj::ctor(tag, [details], 4);
+    e.set_scalar_field(1, 0, code);
+    e
+}
+/// `lean_mk_io_error_*` constructor taking `(osCode, details)` with `Option.none` filename field.
+pub(crate) fn mk_io_error_opt_none(tag: u8, code: u32, details: Obj) -> Obj {
+    let mut e = Obj::ctor(tag, [Obj::<Opt<Any>>::none().erase(), details], 4);
+    e.set_scalar_field(2, 0, code);
+    e
+}
+/// `lean_mk_io_error_*_file` constructor taking `(fname, osCode, details)` with `Option.some fname`.
+pub(crate) fn mk_io_error_opt_file(tag: u8, fname: Obj, code: u32, details: Obj) -> Obj {
+    let mut e = Obj::ctor(tag, [Obj::<Opt<Any>>::some(fname).erase(), details], 4);
+    e.set_scalar_field(2, 0, code);
+    e
+}
+/// `lean_mk_io_error_{interrupted,no_file_or_directory}` constructor taking `(fname, osCode, details)`.
+pub(crate) fn mk_io_error_file(tag: u8, fname: Obj, code: u32, details: Obj) -> Obj {
+    let mut e = Obj::ctor(tag, [fname, details], 4);
+    e.set_scalar_field(2, 0, code);
+    e
+}
+/// `lean_mk_io_error_eof`: `IO.Error.unexpectedEof` (tag 17).
+pub(crate) fn mk_io_error_eof(_u: Obj) -> Obj {
+    Obj::scalar(17)
+}
+/// `lean_mk_io_user_error`: `IO.Error.userError` (tag 18).
+pub(crate) fn mk_io_user_error(msg: Obj) -> Obj {
+    Obj::ctor(18, [msg], 0)
+}
+/// `lean_decode_uv_error`: `IO.Error` of libuv error code `code` and optional filename.
+pub(crate) fn decode_uv_error(code: i32, file: Option<Ref>) -> Obj {
+    uv_error(code, -code, file)
+}
+
 /// `Option.some v`.
 pub(crate) fn some(v: Obj) -> Obj {
     Obj::ctor(1, [v], 0)

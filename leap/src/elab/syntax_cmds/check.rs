@@ -158,7 +158,7 @@ impl Host for Checker<'_> {
         self.e.command.scope.options.push(("quotPrecheck.allowSectionVars".into(), "true".into()));
         let r = f(self);
         self.e.command.scope.options.pop();
-        self.e.m.opts = opts;
+        self.e.m.set_opts(opts);
         r
     }
     fn set_exporting(&mut self, exporting: bool) -> bool {

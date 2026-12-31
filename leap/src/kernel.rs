@@ -2168,7 +2168,7 @@ impl crate::meta::Meta {
                 self.refusal_source = Some(crate::core::RefusalSource::decls(decls));
                 return Err(e);
             }
-            self.kernel_pending.clear();
+            self.clear_kernel_pending();
         }
         let _ = kernel.take_report();
         let result = kernel.query(&mut self.st, &self.env, &params, &aux, &closed, xs.len(), op).map_err(Ex::error);

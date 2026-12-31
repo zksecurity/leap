@@ -9,6 +9,7 @@ c4b6e84ecb37c78421f46746f0fa48ac24b37ac6faf0f2388d2145a121303247	nixpkgs-19.03/l
 5b075cf337b7f5ae0fee6882f46d94dd7fa4045b24ca9d71ba0169f979f868ad	nixpkgs-19.03/config.guess	https://raw.githubusercontent.com/chipp/gnu-config/b75cdc942a6172f63b34faf642b8c797239f6776/config.guess
 4cc362150c0aae366723f1a47c0b7692bdec62c9c88cbccb553892cb442cb601	nixpkgs-19.03/config.sub	https://raw.githubusercontent.com/chipp/gnu-config/b75cdc942a6172f63b34faf642b8c797239f6776/config.sub
 ac28211a7cfb609bae2e2c8d6058d66c8fe96434f740cf6fe2e47b000d1c20cb	gmp-6.3.0.tar.bz2	https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.bz2
+5baa6240b80e85663a1da3b4c29c43e791bd519617bde77e3e9627bfd3af99e0	homebrew/gmp-4.36.rb	https://raw.githubusercontent.com/Homebrew/homebrew-core/ced5df337b777cba38f0d400ec24c29386d4e51e/Formula/g/gmp.rb
 43e9e89b184b05a01a54d9782a448ec5555e5bf867a5ecfd4b71a6774e1abdbe	homebrew/gmp.rb	https://raw.githubusercontent.com/Homebrew/homebrew-core/4bfd4d8a53dd5ef15da18e54fb1561070527658c/Formula/g/gmp.rb
 79b2b74df5431365a41b5f66d245645e068f94ce58596734fa7d608906b2ec58	lean-4.36.0/flake.nix	https://raw.githubusercontent.com/leanprover/lean4/v4.36.0/flake.nix
 feff26e51b6e95db45e322b6715d1db4726706856dd037eb068bed1a7cc792bf	lean-4.36.0/flake.lock	https://raw.githubusercontent.com/leanprover/lean4/v4.36.0/flake.lock

@@ -1,0 +1,1 @@
+- `leap check` and `leanchecker --fresh` check large projects faster by reading the next module while checking the current one. On Mathlib with eight workers, this saves about two seconds.

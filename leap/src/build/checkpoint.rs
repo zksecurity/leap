@@ -1480,6 +1480,10 @@ pub(super) struct Zygote<'a> {
     in_flight_repacks: rustc_hash::FxHashMap<usize, InFlightRepack>,
     /// Number of currently running source/olean lane processes (for sizing repack concurrency and thread count).
     active_lanes: usize,
+    /// Whether `progress.jsonl` should stream spare-core availability (`LEAP_REPORT_SPARE_CORES=1`).
+    report_spare: bool,
+    /// Last spare-core count emitted to `progress.jsonl` (`usize::MAX` until first report).
+    last_reported_spare: usize,
     /// `kernel_replayed.len()` at the last `publish_frozen` triggered for a repack wave.
     last_frozen_replayed: usize,
     /// Cumulative parallel repack stats: `(count, sum_ms, max_ms, dispatch_ms)`.
@@ -1895,7 +1899,9 @@ impl<'a> Zygote<'a> {
             module_digests, iface_hit: vec![false; n], iface_keys: vec![None; n],
             exact_all, exact_required,
             baseline_overrides, baseline_consistent,
-            in_flight_repacks: Default::default(), active_lanes: 0, last_frozen_replayed, repack_stats: (0, 0, 0, 0), renewed: 0, not_renewed: Default::default(), compared_imports: Default::default(), same_for_kernel: Default::default(),
+            in_flight_repacks: Default::default(), active_lanes: 0,
+            report_spare: std::env::var_os("LEAP_REPORT_SPARE_CORES").is_some_and(|v| v == "1"),
+            last_reported_spare: usize::MAX, last_frozen_replayed, repack_stats: (0, 0, 0, 0), renewed: 0, not_renewed: Default::default(), compared_imports: Default::default(), same_for_kernel: Default::default(),
             deferred_multi_lane_warm: None, unneeded: vec![false; n],
             published_on_stand_ins: vec![None; n] }
     }
@@ -3591,12 +3597,31 @@ impl<'a> Zygote<'a> {
         !self.in_flight_repacks.is_empty()
     }
 
+    pub(super) fn in_flight_repacks_len(&self) -> usize {
+        self.in_flight_repacks.len()
+    }
+
     pub(super) fn repack_fds(&self) -> Vec<std::os::fd::RawFd> {
         self.in_flight_repacks.values().map(|r| r.session.fd()).collect()
     }
 
     pub(super) fn set_active_lanes(&mut self, active: usize) {
         self.active_lanes = active;
+    }
+
+    pub(super) fn report_spare_enabled(&self) -> bool {
+        self.report_spare
+    }
+
+    /// Report how many spare cores the driver could run more lanes on right now (not held back by
+    /// memory, concurrent builds, or solo retries) but has no ready elaboration work for.
+    pub(super) fn set_spare_cores(&mut self, spare: usize) {
+        if self.report_spare && spare != self.last_reported_spare {
+            self.last_reported_spare = spare;
+            let line = format!("{{\"phase\":\"spare\",\"cores\":{spare}}}\n");
+            let _ = std::io::Write::write_all(&mut self.progress, line.as_bytes());
+            let _ = std::io::Write::flush(&mut self.progress);
+        }
     }
 
     fn note_non_target_kernel_install(&mut self, k: usize) {

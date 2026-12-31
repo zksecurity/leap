@@ -83,6 +83,16 @@ mod tests {
     use crate::env::Store;
 
     #[test]
+    fn a_constant_s_place_is_counted_in_its_module() {
+        for lens in [vec![1], vec![3, 1, 2], vec![1, 64, 65, 1, 7], vec![200, 1]] {
+            let mut modules = Modules::empty();
+            let owners = || lens.iter().enumerate().flat_map(|(m, &len)| (0..len as u32).map(move |place| (m as u32, place)));
+            for (owner, _) in owners() { modules.of_const.push(owner); }
+            for (i, (_, place)) in owners().enumerate() { assert_eq!(modules.place_in_module(i), place, "{lens:?} {i}"); }
+        }
+    }
+
+    #[test]
     fn declaration_visibility_matches_effective_imports_on_branched_graphs() {
         for seed in 0..64u64 {
             let mut random = seed + 1;
@@ -2809,6 +2819,19 @@ impl Modules {
     #[inline]
     pub fn of_const(&self, i: usize) -> u32 {
         self.of_const[i]
+    }
+    /// The place of the environment's `i`-th constant among those of its module, which lie one after another.
+    pub(crate) fn place_in_module(&self, i: usize) -> u32 {
+        let owner = self.of_const[i];
+        // `i - near` is one of them, `i - far` is not, or before the first constant.
+        let (mut near, mut far) = (0, 1);
+        while far <= i && self.of_const[i - far] == owner { (near, far) = (far, 2 * far); }
+        far = far.min(i + 1);
+        while far - near > 1 {
+            let middle = near + (far - near) / 2;
+            if self.of_const[i - middle] == owner { near = middle } else { far = middle }
+        }
+        near as u32
     }
     /// The owner and adopters whose loaded module data contains constant `i`. A private
     /// realization contributes to `const2ModIdx` only when the import loads its private part.

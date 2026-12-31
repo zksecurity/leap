@@ -107,49 +107,61 @@ crate::prim! {
         Ok(arr.swap(i.index(), j.index()))
     }
 }
+/// `Array.toList` consumes the array.
+pub(crate) fn array_to_list_val(x: Obj<Array<Any>>) -> Obj<List<Any>> {
+    Obj::list_of(x.borrow().iter().map(Ref::to_owned))
+}
 crate::prim! {
     /// `Array.toList` consumes the array.
     pub(crate) fn a_to_list(rt, _t: Erased, x: Obj<Array<Any>>) -> Obj<List<Any>> {
-        Ok(Obj::list_of(x.borrow().iter().map(Ref::to_owned)))
+        Ok(array_to_list_val(x))
     }
+}
+/// `Array.mk` consumes the list.
+pub(crate) fn array_mk_val(l: Obj<List<Any>>) -> Obj<Array<Any>> {
+    struct ExactListIter<'a> {
+        rem: usize,
+        cur: Ref<'a, List<Any>>,
+    }
+    impl Iterator for ExactListIter<'_> {
+        type Item = Obj;
+        #[inline(always)]
+        fn next(&mut self) -> Option<Obj> {
+            if self.rem == 0 { return None; }
+            self.rem -= 1;
+            let (h, t) = self.cur.uncons().expect("list length");
+            self.cur = t;
+            Some(h.to_owned())
+        }
+        #[inline(always)]
+        fn size_hint(&self) -> (usize, Option<usize>) { (self.rem, Some(self.rem)) }
+    }
+    impl ExactSizeIterator for ExactListIter<'_> {
+        #[inline(always)]
+        fn len(&self) -> usize { self.rem }
+    }
+    let mut len = 0usize;
+    let mut c = l.borrow();
+    while let Some((_, t)) = c.uncons() {
+        len += 1;
+        c = t;
+    }
+    Obj::array_of(ExactListIter { rem: len, cur: l.borrow() })
 }
 crate::prim! {
     /// `Array.mk` consumes the list.
     pub(crate) fn a_mk(rt) for crate::overrides::ArrayMk => (_t, l) -> Obj<Array<Any>> {
-        struct ExactListIter<'a> {
-            rem: usize,
-            cur: Ref<'a, List<Any>>,
-        }
-        impl Iterator for ExactListIter<'_> {
-            type Item = Obj;
-            #[inline(always)]
-            fn next(&mut self) -> Option<Obj> {
-                if self.rem == 0 { return None; }
-                self.rem -= 1;
-                let (h, t) = self.cur.uncons().expect("list length");
-                self.cur = t;
-                Some(h.to_owned())
-            }
-            #[inline(always)]
-            fn size_hint(&self) -> (usize, Option<usize>) { (self.rem, Some(self.rem)) }
-        }
-        impl ExactSizeIterator for ExactListIter<'_> {
-            #[inline(always)]
-            fn len(&self) -> usize { self.rem }
-        }
-        let mut len = 0usize;
-        let mut c = l.borrow();
-        while let Some((_, t)) = c.uncons() {
-            len += 1;
-            c = t;
-        }
-        Ok(Obj::array_of(ExactListIter { rem: len, cur: l.borrow() }))
+        Ok(array_mk_val(l))
     }
+}
+/// `lean_mk_array (n) (v)` consumes both.
+pub(crate) fn mk_array_val(n: Obj, v: Obj) -> Obj<Array<Any>> {
+    Obj::replicate(n.borrow().index(), v)
 }
 crate::prim! {
     /// `Array.replicate n v` consumes both.
     pub(crate) fn a_replicate(rt, _t: Erased, n: Obj, v: Obj) -> Obj<Array<Any>> {
-        Ok(Obj::replicate(n.borrow().index(), v))
+        Ok(mk_array_val(n, v))
     }
 }
 crate::prim! {
