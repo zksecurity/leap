@@ -86,6 +86,18 @@ pub fn check(claim: &[u8], cancelled: &dyn Fn() -> bool) -> Result<Arc<Answer>, 
     Ok(answer)
 }
 
+/// The proof systems of zero-knowledge claims that the verifier takes, by vlean's numbers.
+pub fn releases() -> Result<Vec<u32>, String> {
+    let program = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("leap-claim-verifier");
+    let failed = |e: String| format!("{}: {e}", program.display());
+    let said = Command::new(&program).arg("--releases").stdin(Stdio::null()).output().map_err(|e| failed(e.to_string()))?;
+    let numbers = String::from_utf8_lossy(&said.stdout).split_whitespace().map(str::parse).collect::<Result<_, _>>();
+    numbers.ok().filter(|_| said.status.success()).ok_or_else(|| failed(format!("{}", said.status)))
+}
+
+/// The number of the stand-in for tests, whose proofs hide nothing.
+pub const STAND_IN: u32 = 0;
+
 /// The answer of `program` about `claim`. A program that is not done after `deadline`, or when it is `cancelled`, is
 /// killed. None is left running.
 fn run(program: &Path, claim: &[u8], deadline: Duration, cancelled: &dyn Fn() -> bool) -> Result<Answer, Failure> {

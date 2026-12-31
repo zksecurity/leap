@@ -103,11 +103,15 @@ fn opening(opening: &verifier::Opening) -> Obj {
 }
 
 lean_rt::prim! {
-    /// `VLean.askKernel (certificate : @& Expr) : BaseIO Reply`
-    fn ask_kernel[C: Core](rt: H<C>, certificate: Ref, _w: Erased) -> Obj {
+    /// `VLean.askKernel (sig : @& Signature) (certificate : @& Expr) : BaseIO Reply`
+    fn ask_kernel[C: Core](rt: H<C>, sig: Ref, certificate: Ref, _w: Erased) -> Obj {
         let value = handles::to_expr_closed(&mut rt.host, certificate)?;
+        let sig = crate::claims::Signature {
+            name: syntax::native_name_ref(&mut rt.host, sig.field(0)),
+            lparams: sig.field(1).downcast::<Array<Any>>().map_err(Trap)?.iter().map(|n| syntax::native_name_ref(&mut rt.host, n)).collect(),
+            ty: handles::to_expr_closed(&mut rt.host, sig.field(2))?,
+        };
         let e = rt.elab();
-        let sig = e.claimed.clone().ok_or_else(|| Trap("VLean.askKernel outside a theorem".into()))?;
         // The theorem as it enters the environment: the kernel keeps what it accepts here, and does not check it again.
         let theorem = Const {
             name: sig.name, lparams: sig.lparams, ty: strip_unexported_mdata(e.m.st(), sig.ty), unsafe_: false,
@@ -115,7 +119,7 @@ lean_rt::prim! {
         };
         drop(e.m.take_kernel_report());
         let Err(refused) = e.m.check_pending_decide(&theorem) else {
-            e.certified = true;
+            e.certified = e.claimed.as_ref().is_some_and(|claimed| claimed.name == theorem.name);
             return Ok(Reply::Accepted.alone());
         };
         let report = e.m.take_kernel_report();

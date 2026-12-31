@@ -1,0 +1,10 @@
+name = "bob"
+defaultTargets = ["Bob"]
+
+[[require]]
+name = "alice"
+path = "../alice"
+
+[[lean_lib]]
+name = "Bob"
+globs = ["Bob.+"]

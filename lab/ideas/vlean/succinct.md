@@ -8,7 +8,9 @@ The command that makes claims. Its user is a coding agent: it names theorems, mo
 leap succinct prove --theorem Crypto.main --module MyProject.Merkle -o proofs/crypto.vclaim
 leap succinct prove --file MyProject/Merkle.lean --exclude Merkle.slow -o proofs/merkle.vclaim --dry-run
 leap succinct prove --module MyProject.Big -o proofs/big.vclaim --gpu HOST
-leap succinct open --theorem Crypto.main -o proofs/main.vclaim
+leap succinct prove --theorem Crypto.main -o proofs/main.vclaim --zk
+leap succinct prove --theorem Crypto.main --assume Crypto.hardness -o proofs/main.vclaim
+leap succinct open --theorem Crypto.main -o proofs/main.vclaim [--zk]
 ```
 
 **Selecting.** `--theorem`, `--module` and `--file` can be repeated and mixed. A module or file stands for the theorems written in it, private ones too, but not for definitions, instances or what Lean generates. `--exclude` takes a theorem or module out of the selection. It doesn't take it out of the proof: if a selected theorem uses an excluded one, that one is still proved, just not in the claim. Every selector must match something, or the command fails with the closest names.
@@ -19,7 +21,7 @@ leap succinct open --theorem Crypto.main -o proofs/main.vclaim
 
 **`--dry-run`** reports everything except the proof. It plans the proof, so it needs the same machine: Linux with systemd and 10 GB of available memory. It changes nothing that later runs depend on. What it works out is kept as unfinished work, and the run itself uses it. **`--json`** gives any report as one JSON object, with progress on stderr.
 
-**`--gpu HOST`** has the proving step done on another machine, see [below](#proving-on-a-gpu). There are no other options: memory, threads and batch sizes are chosen by the tool.
+**`--gpu HOST`** has the proving step done on another machine, see [below](#proving-on-a-gpu). **`--zk`** makes a [zero-knowledge claim](#zero-knowledge-claims), and **`--assume NAME`** [proves an implication](#from-another-theorem). There are no other options: memory, threads and batch sizes are chosen by the tool.
 
 **An existing file at `-o`** is replaced only if the new claim still has every theorem of the old one, by name. Private theorems of one name in different modules are different ones. A theorem whose statement changed can be proved again to the same path. Otherwise the command names what would be lost and asks for another path. A claim can be the only proof left of a theorem. The file is written once leap's kernel has taken the finished claim for a proof of each selected theorem, as the build has them, on the same path as in `leap build`. What vlean says about the statements is not enough for that, because a claim of another statement is as valid. If somebody else has changed the file at `-o` meanwhile, it is left alone.
 
@@ -50,6 +52,8 @@ Each says what is wrong, where, and what to run next. JSON errors have a stable 
 | not enough memory | how much is needed and available |
 | the machine of `--gpu` can't be reached, isn't set up, or has another proof of Mathlib | which of these, and the command that helps |
 | the connection to it is lost | that the same command goes on |
+| a theorem is proved by a zero-knowledge claim, and the new claim is not to be one | which theorem, and that `--zk` or `--assume` helps |
+| an assumed theorem cannot be a hypothesis | why, with the path from the selected theorem to it |
 
 A run that was interrupted goes on when the same command is given again.
 
@@ -66,6 +70,7 @@ A run that was interrupted goes on when the same command is given again.
 In `.lake/succinct/`:
 
 - `proofs/NNNN.vlean` are the finished proofs. Each goes on from the one before it and the first from Mathlib's, so all are needed. A gap, or a file that does not go on from the one before, is refused.
+- `proofs/hidden` is there once a [zero-knowledge claim](#zero-knowledge-claims) was made from them.
 - `runs/NNNN.json` records what each run was asked for, from which sources and claims. `open` looks there first, and then into the proofs for theorems that nobody selected. The records are versioned and have no absolute paths, so proving on another machine can be added later.
 - `unfinished/` is the work of interrupted runs, by the proof they go on from and what they prove. It can be thrown away. Nothing of a run is among the finished proofs before all of it is proved and leap's kernel has taken the claim, so a dry run or a failed run takes nothing away from others. Once another run has finished first, nobody can use the work, because vlean binds it to the proof it goes on from. The command says so before it starts to prove.
 
@@ -77,9 +82,9 @@ Where users download vlean and Mathlib's proof is open. Both are put into the ca
 2. Have the elaborator tell where their declarations are written, and pick the theorems.
 3. Walk what they rest on in the built environment: other axioms, theorems that claims prove, helpers.
 4. Write the kernel export of the selected theorems. A theorem that a claim proves is in it without a proof.
-5. `vlean attach` the claims whose theorems this project has not taken in yet, each theorem once, from the claim that permits the fewest axioms. Their text comes from the build, not from the claim files.
+5. `vlean attach` the claims whose theorems this project has not taken in yet. Each theorem is taken once, by its place in a claim (`--take CLAIM I,J`): from one that is no zero-knowledge claim if there is such, and then from the one that permits the fewest axioms. The claims are passed on as they are. Their text comes from the build, not from the claim files.
 6. `vlean plan`, which finds what is new and what can't be proved. Then `vlean prove`, and `vlean aggregate` with the proof it goes on from.
-7. `vlean open` by the hashes of the statements. leap's verifier checks the result, and its kernel takes it for each theorem of the build.
+7. `vlean open` by the hashes of the statements, or `vlean seal` for a zero-knowledge claim. leap's verifier checks the result, and its kernel takes it for each theorem of the build.
 
 Mathlib's proof is the starting point for every project, with or without Mathlib, because it covers Lean's own library.
 
@@ -106,6 +111,33 @@ vlean-gpu/prove --stop DIR
 ```
 
 FROM is `vlean-gpu/Mathlib.vlean` or a file that leap uploaded. A second start with the same DIR waits for the first. `leap/succinct-gpu-regress.sh` tests leap's side with a stand-in for this command that proves on the CPU, behind an ssh server of its own.
+
+## From another theorem
+
+With `--assume A`, the claim for `B : Q` proves `P → Q` instead, where `P` is what `A` states. In the source, `vlean_verify "b.vclaim" using A` states `B._given : P → Q`, takes the claim for its proof, and proves `B` by `B._given A`. The claim says nothing about `A`: not its name, nor how it is proved. It stays good when `A` gets another proof, and is no longer good when `A` states something else. `#print axioms B` lists what `A` rests on as well.
+
+leap makes the new proof from the one in the build. Every use of `A` becomes the hypothesis. A theorem between `B` and `A` becomes a lemma inside of the proof, once for each choice of its universes, so nothing has to be written differently. The edits name `A` from the root, as `_root_.A`: in a namespace, a shorter name can be another theorem. The same command after the edits finds `B._given` and its claim, and has nothing to prove. Refused, with the path to the reason:
+
+- **a definition that rests on `A`**, for example a number with `A` as the proof of its property. With a hypothesis in the place of `A` it would be another definition.
+- **a statement of `B` that rests on `A`**, for the same reason.
+- **an `A` with universe parameters.** A hypothesis is about one universe. A theorem that states the case in question can be assumed instead.
+- **an `A` that `B` does not use**, or only by way of a claim.
+
+## Zero-knowledge claims
+
+An ordinary claim is short, but it is not made to hide anything: it shows where in the project's proofs a theorem is, which axioms its proof uses, and hashes of helpers next to it, which can be guessed. With `--zk`, a claim shows its statements, and that they have proofs.
+
+- **Axioms.** The claim permits all three standard axioms, whichever the proofs use. `#print axioms` lists all three.
+- **Several theorems in one claim** can only be used together: who gets the claim sees all of its statements. To share one alone, make a claim for it alone.
+- **Building on zero-knowledge claims.** Their theorems are used like any others, also in another project that has nothing but the published sources and claims. The new claim then has a copy of each claim that it builds on, once, so it is complete by itself. **Everybody who has it can see which claims those are.** The report names their theorems (`cites`). To show none, use `--assume`: then the claim has the statement of the assumed theorem for a hypothesis, and the source says which theorem stands for it.
+- **Ordinary claims** in the project are taken into the proof, and nobody can see that they were. The other way round it is impossible: what builds on a zero-knowledge claim is one itself. So `prove` without `--zk` refuses.
+- **The project's proofs.** A proof that assumes the theorems of such claims is not kept in `proofs/`, because everything proved on top would assume them as well. Each run assumes only what its theorems use. `open` can therefore not restore such a claim: make it again by `prove`. A run whose claim assumes nothing is kept like any other, also when it took in ordinary claims, and `open --zk` restores its claim.
+- **No ordinary claims beside them.** An ordinary claim has a hash of everything that the project has proved so far, and by that somebody can check a guess of what was to stay hidden. So once a zero-knowledge claim was made from the proofs in `proofs/`, both commands refuse to make an ordinary one from them or from what goes on from them, whatever it is for. The file `proofs/hidden` says so, and how many proofs there were before. It is on the disk before the first proof that has to stay hidden is among them, so an interrupted run leaves none without it. `open --zk` puts it there as well, also for a theorem that was proved for an ordinary claim. If there were proofs before, every report of a zero-knowledge claim says that ordinary claims made until then have a hash of those. Neither puts an ordinary claim in the place of a zero-knowledge one, nor builds one on top of it. leap also checks what vlean wrote: with `--zk`, a claim that is no zero-knowledge one or permits fewer axioms is refused.
+- **`--gpu HOST`** sends the machine everything, also with `--zk`. Zero knowledge is towards those who get the claim.
+
+The file has one part for each claim, and the last one is what it is for. A part lists the theorems it assumes and those it states, each by its hashes and permitted axioms, and has one proof for them. An assumption is proved by the first part before it that states exactly this. leap-claim-verifier checks all of it before leap-kernel gets a yes: every proof, that nothing is assumed that is not proved in the file, and that no part is there for nothing. A file has at most 64 MB, and a part at most 64 theorems. leap-kernel knows nothing of this. To it, the permitted axioms are those of the proof, as with every claim.
+
+vlean numbers the proof systems for these claims, and `leap-claim-verifier --releases` lists those it takes. Number 0 is a stand-in for tests that hides nothing. It is behind the feature `clear-release`, and `release/verifier-keys.py` refuses to package a verifier with it. What a build makes of a claim with a proof system that is not released is not cached, because a build with another verifier must not take it over: the module is built again each time. `leap/succinct-zk-regress.sh` tests everything else by it.
 
 ## Left out
 

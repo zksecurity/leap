@@ -323,6 +323,33 @@ impl<'a> Env<'a> {
         crate::claims::certificate(&self.st, proof, sound).map(|(name, claim)| (name.to_owned(), claim.to_owned()))
     }
 
+    /// The theorem `n`, whose statement and proof are terms of the store. None when `n` is something else.
+    pub(crate) fn theorem(&mut self, n: Name) -> Option<(Const, Expr)> {
+        let Decl { mut c, module, ty, values } = self.find(n)?;
+        if !matches!(c.kind, Kind::Thm { .. }) { return None; }
+        let proof;
+        (c.ty, proof) = self.read(module, |sec, sink, memo| (sec.decode_expr(ty, sink, memo), sec.decode_expr(values[0], sink, memo)));
+        Some((c, proof))
+    }
+
+    /// The constants `cs`, whose terms are of the store, as a module for [`Env::with`].
+    pub(crate) fn module_of(&self, cs: &[Const]) -> Vec<u8> {
+        super::const_section::write(&self.st, &cs.iter().collect::<Vec<_>>(), &crate::env::Env::new(Vec::new()))
+    }
+
+    /// This environment with one more module, of constants that it does not have.
+    pub(crate) fn with<'b>(self, module: &'b [u8]) -> Result<Env<'b>, String> where 'a: 'b {
+        let mut env: Env<'b> = self;
+        let m = env.sources.len() as u32;
+        env.sources.push(Source::new(ConstSection::parse(module)?));
+        let names = env.read(m, |sec, sink, memo| (0..sec.const_count()).map(|i| sec.decode_name(sec.const_name_and_lparams(i).0, sink, memo)).collect::<Vec<_>>());
+        for (i, n) in names.into_iter().enumerate() {
+            if env.at.insert(n, (m, i as u32)).is_some() { return Err(format!("environment already contains '{}'", env.st.names.display(n))); }
+            env.order.push(n);
+        }
+        Ok(env)
+    }
+
     /// The recursors whose `all` names `ind` (lean4export's `recursorMap`), sorted as a `NameSet`. The kernel adds an
     /// inductive's recursors with it, so they are in its module.
     fn recursors_of(&mut self, ind: Name) -> Vec<Name> {
@@ -345,6 +372,13 @@ impl<'a> Env<'a> {
         }
         self.recursors[&m].get(&ind).cloned().unwrap_or_default()
     }
+}
+
+/// `f` of the environment with only the constants `cs`, whose terms are of `st`.
+#[cfg(test)]
+pub(crate) fn with_env_of<R>(st: &Store, cs: &[Const], f: impl FnOnce(Env<'_>) -> R) -> R {
+    let bytes = super::const_section::write(st, &cs.iter().collect::<Vec<_>>(), &crate::env::Env::new(Vec::new()));
+    f(Env::new(vec![Source::new(ConstSection::parse(&bytes).unwrap())], &["M".to_owned()]).unwrap())
 }
 
 /// Lean's `Name.quickCmp`: by hash, then as `quickCmpAux`.

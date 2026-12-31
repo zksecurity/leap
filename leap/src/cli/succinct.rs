@@ -5,6 +5,7 @@
 //! in `lab/ideas/vlean/succinct.md`.
 #![forbid(unsafe_code)]
 mod graph;
+mod implication;
 mod machine;
 mod prover;
 mod source;
@@ -94,8 +95,9 @@ fn at(path: &Path) -> impl Fn(std::io::Error) -> Refusal {
 fn print_help() {
     println!(
         "\
-Usage: leap succinct prove SELECTION... [--exclude NAME]... -o FILE.vclaim [--gpu HOST] [--dry-run] [--json]
-       leap succinct open --theorem NAME... -o FILE.vclaim [--json]
+Usage: leap succinct prove SELECTION... [--exclude NAME]... [--assume NAME]... -o FILE.vclaim [--zk] [--gpu HOST]
+                           [--dry-run] [--json]
+       leap succinct open --theorem NAME... -o FILE.vclaim [--zk] [--json]
 
 A claim is a small file that shows that theorems have proofs that Lean's kernel accepts, without the proofs. In the source
 it stands in for them: `theorem name : statement := by vlean_verify \"FILE.vclaim\"`.
@@ -114,7 +116,13 @@ SELECTION, each of which can be repeated:
 Options:
   --exclude NAME    Leave out this theorem, or every theorem of this module. If a selected theorem uses it, it is still
                     proved
+  --assume NAME     Prove what the selected theorems say from this theorem, not the theorem itself. The claim then does not
+                    depend on how this one is proved, and names it nowhere. It says what this one states. In the source,
+                    `vlean_verify \"FILE.vclaim\" using NAME` puts the two together. Can be repeated
   -o FILE.vclaim    Where to write the claim. A claim that is there is replaced if the new one has all of its theorems
+  --zk              Write a claim that is made to tell nothing about the proofs but that they are there. It has the
+                    statements, permits all of Lean's standard axioms whichever the proofs use, and has a copy of each
+                    such claim that they build on. Those stay visible in it
   --gpu HOST        Prove on the GPU of the machine that `ssh HOST` reaches. For large jobs: everything else still
                     happens here. If the machine is not set up yet, the command says how. The kernel export of the
                     theorems, with everything they rest on, and the project's proofs go there. If the connection is
@@ -134,8 +142,11 @@ struct Arguments {
     modules: Vec<String>,
     files: Vec<PathBuf>,
     excluded: Vec<String>,
+    assumed: Vec<String>,
     output: Output,
     is_dry: bool,
+    /// Whether the claim is a zero-knowledge one.
+    is_sealed: bool,
     machine: Option<Machine>,
 }
 
@@ -152,6 +163,7 @@ struct Output {
 
 pub(super) fn command(args: &[String], mut opts: CliOptions) -> i32 {
     let (mut theorems, mut modules, mut files, mut excluded, mut output) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None);
+    let (mut assumed, mut is_sealed) = (Vec::new(), false);
     let (mut is_dry, mut is_json, mut verb, mut machine, mut i) = (false, false, None, None, 0);
     while i < args.len() {
         let (flag, value) = match args[i].split_once('=') {
@@ -167,6 +179,7 @@ pub(super) fn command(args: &[String], mut opts: CliOptions) -> i32 {
             "--module" => modules.push(take()),
             "--file" => files.push(PathBuf::from(take())),
             "--exclude" => excluded.push(take()),
+            "--assume" => assumed.push(take()),
             "-o" | "--output" => if output.replace(PathBuf::from(take())).is_some() { fail_usage("one run writes one claim: give `-o` once") },
             "--gpu" => {
                 let host = take();
@@ -174,6 +187,7 @@ pub(super) fn command(args: &[String], mut opts: CliOptions) -> i32 {
                 if machine.replace(new).is_some() { fail_usage("one run proves on one machine: give `--gpu` once"); }
             }
             "--dry-run" => { is_dry = true; i += 1; }
+            "--zk" => { is_sealed = true; i += 1; }
             "--json" => { is_json = true; i += 1; }
             _ => {
                 if opts.parse_one(args, &mut i).unwrap_or_else(|e| fail_usage(&e)) { continue; }
@@ -189,14 +203,14 @@ pub(super) fn command(args: &[String], mut opts: CliOptions) -> i32 {
     let output = output.unwrap_or_else(|| fail_usage("where should the claim go? Add `-o FILE.vclaim`"));
     if output.extension().is_none_or(|e| e != "vclaim") { fail_usage("the claim's file name has to end in `.vclaim`"); }
     if theorems.is_empty() && modules.is_empty() && files.is_empty() { fail_usage("select something by --theorem, --module or --file"); }
-    if verb == "open" && !(modules.is_empty() && files.is_empty() && excluded.is_empty() && !is_dry && machine.is_none()) {
-        fail_usage("`leap succinct open` only takes `--theorem`, `-o` and `--json`: it does not look into the sources");
+    if verb == "open" && !(modules.is_empty() && files.is_empty() && excluded.is_empty() && assumed.is_empty() && !is_dry && machine.is_none()) {
+        fail_usage("`leap succinct open` only takes `--theorem`, `-o`, `--zk` and `--json`: it does not look into the sources");
     }
     if !crate::claims::enabled() { fail_usage("`--no-vlean` refuses claims, and this command makes them"); }
     let shown = output.display().to_string();
     let given = std::path::absolute(&output).unwrap_or(output);
     let output = Output { path: resolved(&given).unwrap_or_else(|| fail_usage(&format!("{shown}: too many links"))), given, shown };
-    let args = Arguments { theorems, modules, files, excluded, output, is_dry, machine };
+    let args = Arguments { theorems, modules, files, excluded, assumed, output, is_dry, is_sealed, machine };
     if let Some(refusal) = refused_on(std::env::consts::OS) { return report(Err(refusal), is_json); }
     let ws = workspace_at(&opts.workspace_dir().0);
     if let Err(refusal) = is_kept(&ws, &args.output) { fail_usage(&refusal.message); }
@@ -239,6 +253,8 @@ struct Theorem {
     start: u32,
     line: usize,
     change: Change,
+    /// The theorems that its new proof uses for hypotheses of the claim's.
+    hypotheses: Vec<FullName>,
     /// None in a dry run, where they are not known.
     axioms: Option<Vec<String>>,
 }
@@ -266,7 +282,14 @@ impl Counts {
 }
 
 /// The claim that a command wrote, with the whole names of its theorems.
-struct Written { is_new: bool, bytes: usize, axioms: BTreeSet<String>, theorems: Vec<String> }
+struct Written {
+    is_new: bool,
+    bytes: usize,
+    axioms: BTreeSet<String>,
+    theorems: Vec<String>,
+    /// Of a zero-knowledge claim: the theorems whose claims are in it for everybody to see.
+    cited: Option<Vec<String>>,
+}
 
 struct Report {
     files: Vec<File>,
@@ -290,8 +313,13 @@ impl Report {
         source::relative(file.path.parent().unwrap_or(Path::new("/")), &self.output.path)
     }
 
-    /// What replaces a proof in `file`, with `between` after `by`.
-    fn proof(&self, file: &File, between: &str) -> String { format!(":= by{between}vlean_verify {}", lean_string(&self.path_from(file))) }
+    /// What replaces the proof of `theorem` in `file`, with `between` after `by`.
+    fn proof(&self, file: &File, theorem: &Theorem, between: &str) -> String {
+        // From the root: in a namespace, a shorter name can be another theorem.
+        let names: Vec<String> = theorem.hypotheses.iter().map(|n| format!("_root_.{n}")).collect();
+        let using = if names.is_empty() { String::new() } else { format!(" using {}", names.join(", ")) };
+        format!(":= by{between}vlean_verify {}{using}", lean_string(&self.path_from(file)))
+    }
 
     /// The changes to the sources: file, start and end in its text, the new text and the theorem. Each file's come from its end
     /// to its start.
@@ -300,7 +328,7 @@ impl Report {
         for (i, file) in self.files.iter().enumerate() {
             let own: Vec<_> = self.theorems.iter().filter(|t| t.file == i).collect();
             for t in &own {
-                if let Change::Edit(start, end) = t.change { edits.push((i, start, end, self.proof(file, &format!("\n{}  ", file.indentation(t.start))), Some(t.name.as_str()))); }
+                if let Change::Edit(start, end) = t.change { edits.push((i, start, end, self.proof(file, t, &format!("\n{}  ", file.indentation(t.start))), Some(t.name.as_str()))); }
             }
             let needs_import = own.iter().any(|t| !matches!(t.change, Change::Claimed));
             if needs_import && let Some((at, text)) = &file.import { edits.push((i, *at, *at, text.clone(), None)); }
@@ -316,14 +344,14 @@ impl Report {
                 Change::ByHand(why) => ("byHand", Some(why)),
                 Change::Claimed => ("alreadyClaimed", None),
             };
-            json!({"name": t.name, "file": self.files[t.file].relative, "line": t.line, "status": status, "reason": reason, "axioms": t.axioms})
+            json!({"name": t.name, "file": self.files[t.file].relative, "line": t.line, "status": status, "reason": reason, "using": t.hypotheses.iter().map(FullName::to_string).collect::<Vec<_>>(), "axioms": t.axioms})
         }).collect();
         let edits: Vec<Value> = self.edits().into_iter().map(|(file, start, end, text, theorem)| {
             let file = &self.files[file];
             json!({"file": file.relative, "sha256": file.sha256, "start": file.in_file(start), "end": file.in_file(end), "replacement": file.with_endings(&text), "theorem": theorem})
         }).collect();
         let unused: Vec<Value> = self.unused.iter().map(|(file, line, name)| json!({"name": name, "file": self.files[*file].relative, "line": line})).collect();
-        let claim = self.written.as_ref().map(|w| json!({"file": self.output.shown, "bytes": w.bytes, "theorems": w.theorems, "axioms": w.axioms}));
+        let claim = self.written.as_ref().map(|w| json!({"file": self.output.shown, "bytes": w.bytes, "theorems": w.theorems, "axioms": w.axioms, "cites": w.cited}));
         let counts = self.counts.as_ref().map(|c| json!({"library": c.library, "earlier": c.earlier, "new": c.new}));
         let mut report = json!({"version": VERSION, "claim": claim, "theorems": theorems, "edits": edits, "possiblyUnused": unused, "declarations": counts,
             "notes": self.notes, "seconds": (self.seconds * 10.0).round() / 10.0});
@@ -339,6 +367,11 @@ impl Report {
         if let Some(w) = &self.written {
             let axioms = if w.axioms.is_empty() { "no axioms".to_owned() } else { format!("axioms {}", w.axioms.iter().cloned().collect::<Vec<_>>().join(", ")) };
             let _ = writeln!(out, "{} {} ({}) in {:.0} s. Verified: {}, {axioms}.", if w.is_new { "Wrote" } else { "Replaced" }, self.output.shown, format_bytes(w.bytes as u64), self.seconds, count(w.theorems.len(), "theorem"));
+            match w.cited.as_deref() {
+                Some([]) => { let _ = writeln!(out, "It is a zero-knowledge claim, and cites no other."); }
+                Some(cited) => { let _ = writeln!(out, "It is a zero-knowledge claim. Whoever has it can see that the proofs build on the claims of: {}.", cited.join(", ")); }
+                None => {}
+            }
         } else {
             let _ = writeln!(out, "{} {}\nNo claim was written (--dry-run).", to_prove(&self.theorems), self.counts.as_ref().map(Counts::text).unwrap_or_default());
         }
@@ -356,7 +389,7 @@ impl Report {
             if replaced.is_empty() { continue; }
             let head = if std::mem::take(&mut is_first) { "With the original proofs in version control, replace everything after these statements in" } else { "And in" };
             let _ = writeln!(out, "\n{head} {}:", file.relative);
-            for t in replaced { let _ = writeln!(out, "  {:<14} {:<width$}  {}", t.lines(file), t.name, self.proof(file, " ")); }
+            for t in replaced { let _ = writeln!(out, "  {:<14} {:<width$}  {}", t.lines(file), t.name, self.proof(file, t, " ")); }
             if let Some(e) = edits.iter().find(|e| e.0 == i && e.4.is_none()) {
                 let place = if e.1 == 0 { "at the top".to_owned() } else { format!("after line {}", file.line(e.1)) };
                 let _ = writeln!(out, "  {place:<14} {:<width$}  import VLean", "");
@@ -394,10 +427,60 @@ fn to_prove(theorems: &[Theorem]) -> String {
 
 fn count(n: usize, what: &str) -> String { format!("{n} {what}{}", if n == 1 { "" } else { "s" }) }
 
+/// What to say about the zero-knowledge claim that `args` ask for, if they do. Refused when leap could not check it.
+fn sealing(args: &Arguments) -> Result<Vec<String>, Refusal> {
+    use crate::claims::verifier::{STAND_IN, releases};
+    if !args.is_sealed { return Ok(Vec::new()); }
+    match *releases().map_err(|message| Refusal { code: "setup", message, names: Vec::new() })? {
+        [] => refuse("setup", "this version of leap cannot check zero-knowledge claims yet, so it makes none. Leave out `--zk`."),
+        [STAND_IN] => Ok(vec!["This leap is built for tests: its zero-knowledge claims hide nothing.".to_owned()]),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// The most theorems that vlean takes into one zero-knowledge claim.
+const MOST_SEALED: usize = 64;
+
+/// Refuse a zero-knowledge claim of `count` theorems when that is too many, before anything is proved for it.
+fn fits(args: &Arguments, count: usize) -> Result<(), Refusal> {
+    if !args.is_sealed || count <= MOST_SEALED { return Ok(()); }
+    refuse("selection", format!("a zero-knowledge claim has at most {MOST_SEALED} theorems, and these are {count}. Make several claims. What they have in common is \
+        proved once."))
+}
+
+/// Refuse an ordinary claim where it would show something of what zero-knowledge claims are for: in the place `old` of one, or in a
+/// project whose proofs one was made from, whatever it is for itself.
+fn stays_sealed(args: &Arguments, state: &State, old: Option<&Claim>) -> Result<(), Refusal> {
+    if args.is_sealed { return Ok(()); }
+    if old.is_some_and(|old| old.cited.is_some()) {
+        return refuse("sealed", format!("{} is a zero-knowledge claim, and the new one would not be. Add `--zk`, or give another path.", args.output.shown));
+    }
+    if state.is_hidden()? {
+        return refuse("sealed", "a zero-knowledge claim was made from this project's proofs, and an ordinary claim has a hash of all of them, by which a guess of \
+            what is hidden can be checked. Add `--zk`.");
+    }
+    Ok(())
+}
+
+/// What to say with every zero-knowledge claim from proofs that ordinary claims could once be made from.
+fn seen_before(state: &State) -> Result<Option<String>, Refusal> {
+    Ok(state.was_open()?.then(|| "This project had proofs before its first zero-knowledge claim. An ordinary claim that was made from them \
+        has a hash of those: if it is public, a guess of what they use can be checked by it.".to_owned()))
+}
+
+/// Refuse an ordinary claim on top of the zero-knowledge ones among `claims`, whether this project has a proof of the same or not.
+fn builds_on_none_sealed(claims: &[(String, String)]) -> Result<(), Refusal> {
+    let names: Vec<String> = claims.iter().filter(|(_, text)| Claim::parse(text.clone()).is_ok_and(|c| c.cited.is_some())).map(|(name, _)| name.clone()).collect();
+    if names.is_empty() { return Ok(()); }
+    Err(Refusal { code: "sealed", message: format!("these theorems are proved by zero-knowledge claims, on which only another one can build: {}. \
+        Add `--zk`, or take them for hypotheses by `--assume`.", names.join(", ")), names })
+}
+
 /// `leap succinct prove`.
 fn prove(ws: &Workspace, args: &Arguments, opts: &CliOptions) -> Result<Report, Refusal> {
     let since = std::time::Instant::now();
     let tools = Tools::find()?;
+    let mut notes = sealing(args)?;
     let state = State::lock(&ws.dir, &tools)?;
     let ready = args.machine.as_ref().map(|machine| machine.ready(state.library()));
     let machine = match ready {
@@ -405,16 +488,20 @@ fn prove(ws: &Workspace, args: &Arguments, opts: &CliOptions) -> Result<Report, 
         ready => args.machine.as_ref().map(|m| m.host().to_owned()).zip(ready.map(|r| r.map(|r| r.device).map_err(|r| r.message))).filter(|_| args.is_dry),
     };
     let old = existing(&args.output)?;
+    stays_sealed(args, &state, old.as_ref())?;
     let mut selection = source::select(ws, args, BuildCfg { verbosity: Verbosity::Quiet, ..BuildCfg::new(LogStream::Other, opts) })?;
     build(ws, &selection.modules(), opts)?;
     selection.read_places(ws)?;
     let (picked, excluded) = selection.pick(args)?;
+    fits(args, picked.len())?;
 
     // The set stays as it is while it is read.
     let set = ws.read_set();
     let export = state.export_file();
-    let found = graph::read(ws, &selection, &picked, &excluded, &export)?;
+    let assumed = args.assumed.iter().map(|name| source::name(name)).collect::<Result<Vec<_>, _>>()?;
+    let found = graph::read(ws, &selection, &picked, &excluded, &assumed, &export)?;
     drop(set);
+    if !args.is_sealed { builds_on_none_sealed(&found.claims)?; }
     let bad = &found.other_axioms;
     if !bad.is_empty() {
         let lines: Vec<String> = bad.iter().map(|path| format!("  {}", path.join(" -> "))).collect();
@@ -435,7 +522,8 @@ fn prove(ws: &Workspace, args: &Arguments, opts: &CliOptions) -> Result<Report, 
         };
         let has_namesake = user_names.iter().filter(|n| **n == user_names[k]).count() > 1;
         let name = if has_namesake { p.name.to_string() } else { user_names[k].to_string() };
-        theorems.push(Theorem { name, file, start: p.start, line: selection.files[file].line(p.name_start), change, axioms: None });
+        theorems.push(Theorem { name, file, start: p.start, line: selection.files[file].line(p.name_start), change,
+            hypotheses: found.hypotheses[k].iter().map(FullName::user).collect(), axioms: None });
     }
 
     let job = state.job(&tools, &export, &found.claims)?;
@@ -451,17 +539,18 @@ fn prove(ws: &Workspace, args: &Arguments, opts: &CliOptions) -> Result<Report, 
         eprintln!("{} {}", to_prove(&theorems), plan.counts.text());
         if plan.counts.new > 0 { eprintln!("This can take a while. If it is interrupted, the same command goes on from there."); }
         let proof = job.prove(&plan, &shown, args.machine.as_ref())?;
-        let claim = job.claim(ws, &selection.modules(), &proof, &found.names, &addresses)?;
+        let claim = job.claim(ws, &selection.modules(), &plan, &proof, &found, &addresses, args.is_sealed)?;
         // The proofs are finished, whatever becomes of the claim's file.
-        let publication = job.keep(proof)?;
+        let publication = job.keep(proof, args.is_sealed)?;
+        if args.is_sealed { notes.extend(seen_before(&state)?); }
         for file in &selection.files { file.is_unchanged()?; }
-        state.record(&publication, &selection, &picked, &found, &addresses)?;
+        if let Some(publication) = publication { state.record(&publication, &selection, &picked, &found, &addresses)?; }
         publish(ws, &args.output, old.as_ref(), &claim)?;
         job.finish()?;
         for (t, o) in theorems.iter_mut().zip(&claim.openings) { t.axioms = Some(o.axioms.clone()); }
         Some(written(&claim, old.is_none()))
     };
-    let notes = found.still_proved.iter().map(|(name, by)| format!("{name} is not in the claim, but it is proved too, because {by} uses it.")).collect();
+    notes.extend(found.still_proved.iter().map(|(name, by)| format!("{name} is not in the claim, but it is proved too, because {by} uses it.")));
     let unused = found.unused.iter().map(|&(file, place)| {
         let (file_, p) = (&selection.files[file], &selection.files[file].places[place]);
         (file, file_.line(p.name_start), p.name.user().to_string())
@@ -470,7 +559,7 @@ fn prove(ws: &Workspace, args: &Arguments, opts: &CliOptions) -> Result<Report, 
 }
 
 fn written(claim: &Claim, is_new: bool) -> Written {
-    Written { is_new, bytes: claim.text.len(), axioms: claim.openings.iter().flat_map(|o| o.axioms.iter().cloned()).collect(),
+    Written { is_new, bytes: claim.text.len(), cited: claim.cited.clone(), axioms: claim.openings.iter().flat_map(|o| o.axioms.iter().cloned()).collect(),
         theorems: claim.openings.iter().map(|o| source::of_vlean(&o.name).map_or_else(|| o.name.clone(), |n| n.to_string())).collect() }
 }
 
@@ -526,9 +615,11 @@ fn build(ws: &Workspace, modules: &[String], opts: &CliOptions) -> Result<(), Re
 fn open(ws: &Workspace, args: &Arguments) -> Result<Report, Refusal> {
     let since = std::time::Instant::now();
     let tools = Tools::find()?;
+    let mut notes = sealing(args)?;
     let state = State::lock(&ws.dir, &tools)?;
     let old = existing(&args.output)?;
-    let (mut names, mut addresses, mut missing, mut notes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    stays_sealed(args, &state, old.as_ref())?;
+    let (mut names, mut addresses, mut missing) = (Vec::new(), Vec::new(), Vec::new());
     for wanted in &args.theorems {
         let wanted = source::name(wanted)?;
         let found = state.proved(&tools, &wanted)?;
@@ -548,8 +639,13 @@ fn open(ws: &Workspace, args: &Arguments) -> Result<Report, Refusal> {
         return Err(Refusal { code: "notProved", message: format!("not proved in this project so far: {}. With the original proof in the source, this proves it:\n  \
             leap succinct prove {} -o {}", missing.join(", "), selectors.join(" "), args.output.shown), names: missing });
     }
+    fits(args, names.len())?;
     loses_nothing(&args.output, old.as_ref(), &names)?;
-    let claim = state.open(&tools, &names, &addresses)?;
+    let claim = state.open(&tools, &names, &addresses, args.is_sealed)?;
+    if args.is_sealed {
+        state.hide()?;
+        notes.extend(seen_before(&state)?);
+    }
     publish(ws, &args.output, old.as_ref(), &claim)?;
     notes.push("The proof is verified. `leap build` compares the statements with the sources.".into());
     Ok(Report { files: Vec::new(), theorems: Vec::new(), unused: Vec::new(), counts: None, written: Some(written(&claim, old.is_none())),

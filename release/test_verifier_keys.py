@@ -7,6 +7,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 KEYS, OTHER = "ab" * 32, "cd" * 32
+SAYS = '[ "$1" = --keys ] && echo {keys} || echo "{releases}"'
 
 
 class VerifierKeys(unittest.TestCase):
@@ -19,12 +20,13 @@ class VerifierKeys(unittest.TestCase):
             return subprocess.run([sys.executable, "-B", HERE / "verifier-keys.py", verifier, d], capture_output=True, text=True)
 
     def test_the_same_keys_pass(self) -> None:
-        self.assertEqual(self.check(f"echo {KEYS}", f'for &b in b"vlean:on-default:hash6:vk1:{KEYS}" {{').returncode, 0)
+        self.assertEqual(self.check(SAYS.format(keys=KEYS, releases="1 2"), f'for &b in b"vlean:on-default:hash6:vk1:{KEYS}" {{').returncode, 0)
 
     def test_everything_else_fails(self) -> None:
         pin = f'b"vlean:on-default:hash6:vk1:{KEYS}"'
         for says, pins, why in [(f"echo {OTHER}", pin, "the kernel pins"), ("echo", pin, "does not say"), (f"echo {KEYS}; exit 1", pin, "CalledProcessError"),
-                                (f"echo {KEYS}", "", "pins 0 sets"), (f"echo {KEYS}", pin + pin, "pins 2 sets")]:
+                                (f"echo {KEYS}", "", "pins 0 sets"), (f"echo {KEYS}", pin + pin, "pins 2 sets"),
+                                (SAYS.format(keys=KEYS, releases="0 1"), pin, "clear-release"), (SAYS.format(keys=KEYS, releases="x"), pin, "which releases")]:
             result = self.check(says, pins)
             self.assertNotEqual(result.returncode, 0, why)
             self.assertIn(why, result.stderr)

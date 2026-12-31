@@ -21,6 +21,13 @@ case "\$WRONG \$2" in
   "version plan") echo "recording batch starting at 7: reserved kernel name at another address for constant 7" >&2; exit 1 ;;
   "stale hash") echo '{"address":"$(sed -n 's/.*"k":"opening".*"address":"\([0-9a-f]*\)".*/\1/p' "$here/claims-regress/demo/Demo/double_even.vclaim")"}'; exit 0 ;;
   "stale open") while [ "\$1" != -o ]; do shift; done; cp "$here/claims-regress/demo/Demo/double_even.vclaim" "\$2"; exit 0 ;;
+  # In the place of a zero-knowledge claim: an ordinary one, and one that permits only the axioms that the proof uses.
+  "unsealed seal")
+    args=(); while [ \$# -gt 0 ]; do case \$1 in seal) args+=(open) ;; --axioms|--with) shift ;; *) args+=("\$1") ;; esac; shift; done
+    set -- "\${args[@]}" ;;
+  "tight seal") args=("\$@"); for i in "\${!args[@]}"; do [ "\${args[i]}" != --axioms ] || args[i+1]=none; done; set -- "\${args[@]}" ;;
+  "meddle seal") echo other > Bob/sealed.vclaim ;;
+  "late seal") echo "-- changed" >> "$out/work/Alice/Even.lean" ;;
   "touch plan") echo "-- changed" >> "$out/demo/Demo/Use.lean" ;;
   "relink open") ln -sfn B "$out/demo/link" ;;
   "meddle open") mkdir -p proofs; echo other > "$out/demo/proofs/meddle.vclaim" ;;
