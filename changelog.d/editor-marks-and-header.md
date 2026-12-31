@@ -1,0 +1,2 @@
+- The editor marks proofs as finished where stock Lean's server does: no longer at commands and deriving handlers written in Lean that prove theorems of their own (#1647).
+- While a file's header doesn't parse, as when an `import` is being typed, hovers and the infoview no longer show the text and messages from before; the infoview shows the header's error (#1509).

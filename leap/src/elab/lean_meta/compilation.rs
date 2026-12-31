@@ -360,7 +360,7 @@ pub(super) fn run<C: Core>(
     rt.host.sync.clear();
     let before = env::State::of(spec.borrow().env());
     *pending = Some(Pending {
-        before, base: rt.host.exts.base.clone(), cells, inputs, result, spec, action, verify: lane.verify,
+        before, base: rt.host.exts.states.base.clone(), cells, inputs, result, spec, action, verify: lane.verify,
     });
     Ok(Some(Vec::new()))
 }

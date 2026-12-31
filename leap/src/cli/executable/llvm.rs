@@ -11,9 +11,9 @@ use crate::build::const_section::ConstSection;
 use crate::build::deps::SetManifest;
 use crate::expr::E;
 use lean_native::exe::{
-    EmittedExeModule, emit_exe_module_with_refs_in_closure, render_inline_c_shims,
+    CguSplitConfig, EmittedCgu, EmittedExeCgus, emit_exe_module_cgus, render_inline_c_shims,
 };
-use lean_native::exe_build::{ExeCompileFlags, compile_ll_str_with_bc_to_obj};
+use lean_native::exe_build::ExeCompileFlags;
 use lean_native::exe_meta::{
     ExeImport, ExeModuleInfo, ExeName, ExeWorld, ExternEntryKind, FlatBaseWorld, InitEntry, ModSet,
     ModuleWorldDelta, extract_ir_decls_from_entries, extract_world_delta_from_meta,
@@ -797,21 +797,23 @@ pub(super) fn finalize_and_cache_module_delta(
     Ok((delta, delta_hash, content_hash))
 }
 
-pub(super) enum CompileArtifact {
-    Compiled { ir_refs: Vec<String>, ll_hash: Hash },
+pub(super) enum EmitArtifact {
+    Ready {
+        cgus: Vec<EmittedCgu>,
+        c_src: Option<String>,
+        ir_refs: Vec<String>,
+        ll_hash: Hash,
+    },
     Reused(Hash),
     Refused(String),
 }
 
-/// Emit LLVM IR from a checked `.oleap` artifact, link any `@[extern c inline "..."]` shims via
-/// `compile_shim_bc` + `llvm-link` so `opt` inlines them into their callers, compile to relocatable
-/// object `o_tmp`, and return the external IR symbol names (`world.c_name`) referenced by the module
-/// (or a launcher refusal if a non-`module` file left declarations deferred under
-/// `compiler.postponeCompile`). When `prev_ll_hash` matches the blake3 hash of the emitted LLVM IR,
-/// rendered inline C shims, compiler ID, ABI digest, and compile flags, returns `Reused` without
-/// invoking `opt`, `llc`, or `clang`.
+/// Emit LLVM IR codegen units from a checked `.oleap` artifact and return the CGUs, any rendered
+/// `@[extern c inline "..."]` C shim source, external IR symbol names (`world.c_name`), and a
+/// split-independent canonical IR hash (`ll_hash`). When `prev_ll_hash` matches `ll_hash`, returns
+/// `Reused` without compiling any CGUs.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn compile_module_from_artifact(
+pub(super) fn emit_module_from_artifact(
     artifact_path: &Path,
     hash: &Hash,
     module_name: &str,
@@ -822,12 +824,18 @@ pub(super) fn compile_module_from_artifact(
     compiler_id: &[u8; 32],
     abi_sha256: &str,
     flags: &ExeCompileFlags,
+    split_cfg: CguSplitConfig,
     prev_ll_hash: Option<Hash>,
-    o_tmp: &Path,
-    compile_shim_bc: impl Fn(&str, &Path) -> Result<(), String>,
-) -> Result<CompileArtifact, String> {
-    let EmittedExeModule {
-        ll_ir,
+) -> Result<EmitArtifact, String> {
+    let mut prefix = blake3::Hasher::new();
+    prefix.update(compiler_id);
+    prefix.update(abi_sha256.as_bytes()).update(b"\0");
+    flags.hash_into(&mut prefix);
+    let prefix_bytes = *prefix.finalize().as_bytes();
+
+    let EmittedExeCgus {
+        cgus,
+        canonical_ll_hash: ll_hash,
         ir_refs,
         inline_c_shims,
     } = {
@@ -835,7 +843,7 @@ pub(super) fn compile_module_from_artifact(
         let mapped = MappedSections::open(&artifact)?;
         let meta = ExeArtifactMeta::read(&artifact, &mapped);
         if meta.has_postponed_compile {
-            return Ok(CompileArtifact::Refused(format!(
+            return Ok(EmitArtifact::Refused(format!(
                 "{module_name} has declarations deferred by compiler.postponeCompile"
             )));
         }
@@ -914,36 +922,23 @@ pub(super) fn compile_module_from_artifact(
             fingerprint: *hash,
         };
 
-        emit_exe_module_with_refs_in_closure(&info, world, Some(allowed_mods), flags.debug)
+        emit_exe_module_cgus(
+            &info,
+            world,
+            Some(allowed_mods),
+            flags.debug,
+            split_cfg,
+            &prefix_bytes,
+        )
     };
-    let c_src = (!inline_c_shims.is_empty()).then(|| render_inline_c_shims(&inline_c_shims));
-    drop(inline_c_shims);
-    let mut lh = blake3::Hasher::new();
-    lh.update(b"direct-llvm-ll-v1\0");
-    lh.update(compiler_id);
-    lh.update(abi_sha256.as_bytes()).update(b"\0");
-    flags.hash_into(&mut lh);
-    lh.update(&(ll_ir.len() as u64).to_le_bytes());
-    lh.update(ll_ir.as_bytes());
-    if let Some(src) = &c_src {
-        lh.update(&(src.len() as u64).to_le_bytes());
-        lh.update(src.as_bytes());
-    }
-    let ll_hash: Hash = lh.finalize().into();
     if prev_ll_hash == Some(ll_hash) {
-        return Ok(CompileArtifact::Reused(ll_hash));
+        return Ok(EmitArtifact::Reused(ll_hash));
     }
-    if let Some(c_src) = c_src {
-        let shim_bc = o_tmp.with_file_name(format!(
-            "{module_name}.llvm.shim.bc.tmp.{}",
-            leap_sys::fs::unique_name()
-        ));
-        let res = compile_shim_bc(&c_src, &shim_bc)
-            .and_then(|()| compile_ll_str_with_bc_to_obj(ll_ir, Some(&shim_bc), o_tmp, flags));
-        let _ = std::fs::remove_file(&shim_bc);
-        res?;
-    } else {
-        compile_ll_str_with_bc_to_obj(ll_ir, None, o_tmp, flags)?;
-    }
-    Ok(CompileArtifact::Compiled { ir_refs, ll_hash })
+    let c_src = (!inline_c_shims.is_empty()).then(|| render_inline_c_shims(&inline_c_shims));
+    Ok(EmitArtifact::Ready {
+        cgus,
+        c_src,
+        ir_refs,
+        ll_hash,
+    })
 }

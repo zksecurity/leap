@@ -63,8 +63,8 @@ impl View {
         let importer = closure.last().expect("an importer");
         let has_parsers: FxHashMap<&str, bool> = closure.iter().map(|node| (node.module.as_str(), node.has_parsers)).collect();
         View {
-            modules: modules.effective_imports(at[importer.module.as_str()]).into_iter()
-                .map(|EffectiveImport { module, import_all, is_exported, is_meta, ir_phases, has_data, needs_ir_trans }|
+            modules: modules.effective_imports(at[importer.module.as_str()]).iter()
+                .map(|&EffectiveImport { module, import_all, is_exported, is_meta, ir_phases, has_data, needs_ir_trans }|
                     (closure[module as usize].module.clone(), Flags { import_all, is_exported, is_meta, ir_phases, has_data, needs_ir_trans })).collect(),
             parsers: parsers.parser_sources(&parser_imports(importer), importer.is_module).into_iter().filter(|module| has_parsers[module]).map(str::to_owned).collect(),
         }

@@ -234,35 +234,129 @@ def check(release: Release) -> None:
         raise Refused(f"the profile of {release.builds['linux-x86_64']}: {profile.stdout.strip()}")
 
 
-def make(release: Release, out: Path) -> None:
-    """RELEASE's files, in OUT."""
+def _link_or_copy(src: Path, dst: Path) -> None:
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copyfile(src, dst)
+
+
+def published_assets(tag: str) -> dict[str, str]:
+    """The uploaded assets of the public release TAG, by name to GitHub's recorded digest."""
+    found = json.loads(run("gh", "api", f"repos/{REPO}/releases/tags/{tag}"))["assets"]
+    assets = {a["name"]: a["digest"] for a in found if a["state"] == "uploaded"}
+    if unknown := sorted(name for name, digest in assets.items() if not digest):
+        raise Refused(f"{tag} is published with {', '.join(unknown)}, of which GitHub records no digest")
+    return assets
+
+
+def published_whole_platforms(release: Release, assets: dict[str, str]) -> list[str]:
+    """The platforms already listed whole in the public release's SHA256SUMS, using GitHub's recorded digests."""
+    listed = assets.get("SHA256SUMS")
+    if listed is None:
+        return []
+    platforms = list(release.builds)
+    for mask in itertools.product((False, True), repeat=len(platforms) - 1):
+        ps = [platforms[0], *(p for p, keep in zip(platforms[1:], mask, strict=True) if keep)]
+        if not all(n in assets and assets[n].startswith("sha256:") for p in ps for n in release.downloads(p)):
+            continue
+        text = "".join(f"{assets[n].removeprefix('sha256:')}  {n}\n" for p in ps for n in release.downloads(p))
+        if f"sha256:{hashlib.sha256(text.encode()).hexdigest()}" == listed:
+            return ps
+    return []
+
+
+def make(release: Release, out: Path, kept: Path | None = None, published: dict[str, str] | None = None) -> None:
+    """RELEASE's files, in OUT. For a platform already public on GitHub, reuse its published files from KEPT
+    (or download its kit-sources archive when KEPT lacks it and GitHub's SHA256SUMS pins it) after checking
+    the build's records and GitHub's SHA-256 digests, so later edits to kit-sources tables never change an
+    already-public platform's files."""
     out.mkdir()
+    whole_published = published_whole_platforms(release, published) if published is not None else []
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         for platform, build in release.builds.items():
             source, name = f"leap-{release.revision[:10]}-{platform}", f"leap-{release.tag}-{platform}"
-            run("tar", "-C", tmp, "-xzf", build / f"{source}.tar.gz")
-            (Path(tmp) / source).rename(Path(tmp) / name)
-            metadata = Path(tmp) / name / "metadata.json"
-            metadata.write_text(json.dumps({"tag": release.tag, **json.loads(metadata.read_text())}, indent=1) + "\n")
-            # Publish the same executable we checked inside the build. Keep it in the tar as well.
-            shutil.copyfile(Path(tmp) / name / "bin/leap-unpack", out / f"leap-unpack-{release.tag}-{platform}")
-            # One sorted tar stream, owned by root, at the commit's time.
-            epoch = json.loads((build / "build.json").read_text())["environment"]["SOURCE_DATE_EPOCH"]
-            with open(out / f"{name}.tar.zst", "wb") as f, subprocess.Popen(
-                ["tar", "-C", tmp, "--sort=name", f"--mtime=@{epoch}", "--owner=0", "--group=0",
-                 "--numeric-owner", "-cf", "-", name], stdout=subprocess.PIPE,
-            ) as tar:
-                subprocess.run(["zstd", "-q", "-T4", "-15", "--long=27", "-c"], stdin=tar.stdout, stdout=f, check=True)
-            if tar.returncode:
-                raise Refused(f"packing {name} failed")
-            shutil.copyfile(build / f"{source}.debug", out / f"{name}.debug")
             suffix = release.suffix(platform)
+            record = json.loads((build / "build.json").read_text())
+            epoch = record["environment"]["SOURCE_DATE_EPOCH"]
+            tagged_meta = json.dumps({"tag": release.tag, **json.loads((build / "metadata.json").read_text())}, indent=1) + "\n"
+            (out / f"metadata{suffix}.json").write_text(tagged_meta)
+            shutil.copy(build / "build.json", out / f"build{suffix}.json")
+            shutil.copyfile(build / f"{source}.debug", out / f"{name}.debug")
             for src, dst in zip(release.kits(release.revision[:10], platform), release.kits(release.tag, platform), strict=True):
                 shutil.copy(build / src, out / dst)
-            kit_sources.pack(kit_sources.rows(platform, release.patches), out.parent.parent / ".kit-sources", out / release.sources(platform), int(epoch))
-            shutil.copy(metadata, out / f"metadata{suffix}.json")
-            shutil.copy(build / "build.json", out / f"build{suffix}.json")
-            shutil.rmtree(Path(tmp) / name)
+
+            already_on_github = published is not None and all(n in published for n in release.files(platform))
+            build_records_match = already_on_github and all(
+                published[n] == f"sha256:{sha256(out / n)}"
+                for n in (f"metadata{suffix}.json", f"build{suffix}.json", f"{name}.debug", *release.kits(release.tag, platform))
+            )
+            unpack_name, tarball_name = f"leap-unpack-{release.tag}-{platform}", f"{name}.tar.zst"
+            unpack_sha = record["binaries"]["leap-unpack"]["sha256"]
+            if (
+                build_records_match
+                and kept is not None
+                and (kept / unpack_name).is_file()
+                and (kept / tarball_name).is_file()
+                and sha256(kept / unpack_name) == unpack_sha
+                and published[unpack_name] == f"sha256:{unpack_sha}"
+                and published[tarball_name] == f"sha256:{sha256(kept / tarball_name)}"
+            ):
+                _link_or_copy(kept / unpack_name, out / unpack_name)
+                _link_or_copy(kept / tarball_name, out / tarball_name)
+            else:
+                run("tar", "-C", tmp, "-xzf", build / f"{source}.tar.gz")
+                (Path(tmp) / source).rename(Path(tmp) / name)
+                (Path(tmp) / name / "metadata.json").write_text(tagged_meta)
+                # Publish the same executable we checked inside the build. Keep it in the tar as well.
+                shutil.copyfile(Path(tmp) / name / "bin/leap-unpack", out / unpack_name)
+                # One sorted tar stream, owned by root, at the commit's time.
+                with open(out / tarball_name, "wb") as f, subprocess.Popen(
+                    ["tar", "-C", tmp, "--sort=name", f"--mtime=@{epoch}", "--owner=0", "--group=0",
+                     "--numeric-owner", "-cf", "-", name], stdout=subprocess.PIPE,
+                ) as tar:
+                    subprocess.run(["zstd", "-q", "-T4", "-15", "--long=27", "-c"], stdin=tar.stdout, stdout=f, check=True)
+                if tar.returncode:
+                    raise Refused(f"packing {name} failed")
+                shutil.rmtree(Path(tmp) / name)
+
+            sources_name = release.sources(platform)
+            sources_store = out.parent.parent / ".kit-sources"
+            published_sources = (
+                published[sources_name].removeprefix("sha256:")
+                if build_records_match and published is not None and published[sources_name].startswith("sha256:")
+                else None
+            )
+            candidate = (
+                kept / sources_name
+                if kept is not None and (kept / sources_name).is_file()
+                else (sources_store / published_sources if published_sources else None)
+            )
+            if published_sources is not None and candidate is not None and candidate.is_file() and sha256(candidate) == published_sources:
+                _link_or_copy(candidate, out / sources_name)
+            else:
+                kit_sources.pack(kit_sources.rows(platform, release.patches), sources_store, out / sources_name, int(epoch))
+                if (
+                    build_records_match
+                    and published is not None
+                    and published_sources is not None
+                    and published_sources != sha256(out / sources_name)
+                    and platform in whole_published
+                    and (kept is None or not (kept / sources_name).is_file())
+                    and published[unpack_name] == f"sha256:{sha256(out / unpack_name)}"
+                    and published[tarball_name] == f"sha256:{sha256(out / tarball_name)}"
+                ):
+                    dl = Path(tmp) / f"dl-{platform}"
+                    dl.mkdir()
+                    run("gh", "release", "download", release.tag, "-R", REPO, "-p", sources_name, "-D", dl)
+                    downloaded = dl / sources_name
+                    if not downloaded.is_file() or sha256(downloaded) != published_sources:
+                        raise Refused(f"{release.tag} is published without this {sources_name}")
+                    sources_store.mkdir(parents=True, exist_ok=True)
+                    part = sources_store / f"{published_sources}.part.{os.getpid()}"
+                    shutil.copyfile(downloaded, part)
+                    part.replace(sources_store / published_sources)
+                    downloaded.replace(out / sources_name)
     (out / "SHA256SUMS").write_text(sums(release, out, list(release.builds)))
 
 
@@ -277,15 +371,12 @@ def state(tag: str) -> str:
     return next(("draft" if r["isDraft"] else "public" for r in releases if r["tagName"] == tag), "none")
 
 
-def lacking(release: Release, out: Path) -> list[str]:
+def lacking(release: Release, out: Path, published: dict[str, str] | None = None) -> list[str]:
     """The files of OUT that the public RELEASE lacks, in the order they are added, by the SHA-256 GitHub records of each
     file it stores. The files it has are OUT's, x86-64's among them always. SHA256SUMS says which platforms it has whole; it
     is replaced last, so that one of an addition that broke off has its files as far as they came, and a release without
     SHA256SUMS has every platform's."""
-    found = json.loads(run("gh", "api", f"repos/{REPO}/releases/tags/{release.tag}"))["assets"]
-    assets = {a["name"]: a["digest"] for a in found if a["state"] == "uploaded"}
-    if unknown := sorted(name for name, digest in assets.items() if not digest):
-        raise Refused(f"{release.tag} is published with {', '.join(unknown)}, of which GitHub records no digest")
+    assets = dict(published) if published is not None else published_assets(release.tag)
     platforms = list(release.builds)  # linux-x86_64 first
     whole, listed = platforms, assets.pop("SHA256SUMS", None)
     if listed is not None:
@@ -318,12 +409,12 @@ def add(release: Release, out: Path, names: list[str]) -> None:
         run("gh", "release", "upload", release.tag, "-R", REPO, "--clobber", out / name)
 
 
-def upload(release: Release, out: Path) -> bool:
+def upload(release: Release, out: Path, current: str | None = None, published: dict[str, str] | None = None) -> bool:
     """RELEASE's draft with OUT's files, made afresh; false when it is public already, with the same files, those of a
     platform it lacked added."""
-    match state(release.tag):
+    match current if current is not None else state(release.tag):
         case "public":
-            add(release, out, lacking(release, out))
+            add(release, out, lacking(release, out, published))
             return False
         case "draft":
             run("gh", "release", "delete", release.tag, "-R", REPO, "--yes")
@@ -448,9 +539,13 @@ def main(args: list[str]) -> int:
             check(release)
         lists = listed(releases)
         with tempfile.TemporaryDirectory(prefix=".staging-", dir=out) as staging:
+            plans: list[tuple[Release, str, dict[str, str] | None]] = []
             for release in releases:
-                make(release, Path(staging) / release.tag)
-            expose(releases, [release for release in releases if upload(release, Path(staging) / release.tag)])
+                current = state(release.tag)
+                published = published_assets(release.tag) if current == "public" else None
+                make(release, Path(staging) / release.tag, out / release.tag, published)
+                plans.append((release, current, published))
+            expose(releases, [release for release, current, published in plans if upload(release, Path(staging) / release.tag, current, published)])
             enlist(version, releases, lists)
             for release in releases:
                 keep(Path(staging) / release.tag, out / release.tag)

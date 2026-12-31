@@ -174,11 +174,11 @@ impl Meta {
     }
 
     /// The constant slot and export form of `n` in the current module's public view (`base.public`).
-    /// When multiple modules define `n` (`self.env.copies(n)`), `self.env.index_of(n)` may point to a
+    /// When multiple modules define `n` (`self.env.copies(n)`), `self.env.unseen_index_of(n)` may point to a
     /// privately imported copy that outranks a publicly imported one in the private view; the public
     /// view still resolves `n` from the publicly imported copies (`Environment.lean:importModulesCore`).
     pub(crate) fn public_slot_form(&self, n: Name) -> Option<(usize, Exported)> {
-        let i = self.env.index_of(n)?;
+        let i = self.env.unseen_index_of(n)?;
         let Some(modules) = self.modules.as_ref() else {
             return Some((i, Exported::AsIs));
         };
@@ -196,7 +196,7 @@ impl Meta {
 
     #[inline(never)]
     fn seen_form_slow<const KERNEL: bool>(&self, n: Name) -> Option<(usize, bool)> {
-        let i = self.env.index_of(n)?;
+        let i = self.env.unseen_index_of(n)?;
         if self.is_kernel_only(i) {
             return KERNEL.then_some((i, false));
         }
@@ -234,7 +234,7 @@ impl Meta {
 
     #[inline(never)]
     fn seen_form_non_exporting_slow<const KERNEL: bool>(&self, n: Name) -> Option<(usize, bool)> {
-        let i = self.env.index_of(n)?;
+        let i = self.env.unseen_index_of(n)?;
         if self.is_kernel_only(i) {
             return KERNEL.then_some((i, false));
         }
@@ -260,7 +260,7 @@ impl Meta {
 
     /// Mark the installation of the asynchronous theorem `n` as one whose `commitConst` was never reached.
     pub(crate) fn abandon_commit(&mut self, n: crate::name::Name) {
-        let i = self.env.index_of(n).expect("the abandoned theorem's installation");
+        let i = self.env.unseen_index_of(n).expect("the abandoned theorem's installation");
         self.env.mark_commit_abandoned(i);
     }
     /// Whether installation `i` is an asynchronous theorem whose `commitConst` was never reached.
@@ -309,7 +309,7 @@ impl Meta {
         if self.modules.as_ref().is_some_and(|ms| ms.current.is_some_and(|c| !ms.is_module(c))) {
             return self.find(n).is_some_and(|c| c.has_value());
         }
-        if self.env.index_of(n).is_none() {
+        if self.env.unseen_index_of(n).is_none() {
             return self.pending_nested(n, true).is_some_and(|c| c.has_value());
         }
         let Some((i, form)) = self.public_slot_form(n) else { return false };
@@ -345,7 +345,7 @@ impl Meta {
             return entry.get(self.is_export_module()).is_some();
         }
         if self.modules.as_ref().is_some_and(|ms| ms.current.is_some_and(|c| !ms.is_module(c))) { return true; }
-        if self.env.index_of(n).is_none() {
+        if self.env.unseen_index_of(n).is_none() {
             return self.pending_nested(n, true).is_some();
         }
         self.public_slot_form(n).is_some()
@@ -401,7 +401,7 @@ impl Meta {
                 self.env.mark_kernel_only(i);
             }
         }
-        self.kernel_pending.clear();
+        self.clear_kernel_pending();
         Ok(())
     }
     pub fn add_const(&mut self, c: Const, export: Exported) {
@@ -463,16 +463,10 @@ impl Meta {
         if !pending && self.kernel.is_some() {
             self.kernel_pending.push(c.name);
         }
-        // A name a module outside this one's import closure also defines (Lean allows that): both constants kept. So
-        // too a constant of an environment the Lean code the engine works for went back from, which other environments
-        // still have (`branch_view`).
-        let i = match self.env.index_of(c.name) {
-            Some(_) if self.branch_hides(c.name) => self.env.push_repeated_with_proof(c.clone(), proof),
-            Some(j) if !self.sees_const(j) => {
-                self.env.push_repeated_with_proof(c.clone(), proof)
-            }
-            _ => self.env.push_with_proof(c.clone(), proof),
-        };
+        // Another constant of the name is one that this module doesn't see, or one of an environment that the Lean code the engine works for
+        // went back from: Lean allows both, and those that see it still have it.
+        assert!(!self.sees_name_in_view(c.name), "{} is already declared", self.st.names.display(c.name));
+        let i = self.env.push_with_proof(c.clone(), proof);
         if self.environment_limit != usize::MAX { self.environment_limit = self.env.len(); }
         if let Some(modules) = &mut self.modules {
             let m = modules.current.expect("add_const outside a module");
@@ -493,11 +487,8 @@ impl Meta {
     /// terms or constant record.
     pub(crate) fn add_lazy_const(&mut self, name: Name, source: (u32, u32), lparams: u32, export: Exported) {
         self.environment_generation += 1;
-        let i = match self.env.index_of(name) {
-            Some(_) if self.branch_hides(name) => self.env.push_repeated_lazy(name, source, lparams),
-            Some(j) if !self.sees_const(j) => self.env.push_repeated_lazy(name, source, lparams),
-            _ => self.env.push_lazy(name, source, lparams),
-        };
+        assert!(!self.sees_name_in_view(name), "{} is already declared", self.st.names.display(name));
+        let i = self.env.push_lazy(name, source, lparams);
         if self.environment_limit != usize::MAX { self.environment_limit = self.env.len(); }
         if let Some(modules) = &mut self.modules {
             let m = modules.current.expect("add_lazy_const outside a module");
@@ -511,8 +502,8 @@ impl Meta {
     /// `c`, the module's checked constant of its name, in place of the installation the module's elaboration had
     /// (a refused declaration's preliminary constant): the modules after it see `c`.
     pub fn install_checked_const(&mut self, c: Const) {
-        let old = self.env.index_of(c.name).expect("the module's constant of the name");
-        let i = self.env.push_repeated(c.clone());
+        let old = self.env.unseen_index_of(c.name).expect("the module's constant of the name");
+        let i = self.env.push(c.clone());
         self.env.unlist(c.name, |j| j != old);
         if let Some(modules) = &mut self.modules {
             modules.replace_const(old, i, &c);
@@ -939,7 +930,7 @@ impl Meta {
     pub(crate) fn earliest_const_index(&self, name: Name) -> usize {
         self.env.copies(name)
             .and_then(|cs| cs.iter().copied().min().map(|i| i as usize))
-            .or_else(|| self.env.index_of(name))
+            .or_else(|| self.env.unseen_index_of(name))
             .unwrap_or_else(|| self.env.len())
     }
 
@@ -1006,7 +997,7 @@ impl Meta {
     /// module name so selection does not depend on parallel build completion order).
     pub(crate) fn loaded_copy_in(&self, m: u32, loaded: &ModuleSet, visible: &ModuleSet, n: Name) -> Option<usize> {
         let modules = self.modules.as_ref()?;
-        let i = self.env.index_of(n)?;
+        let i = self.env.unseen_index_of(n)?;
         if let Some(copies) = self.env.copies(n) {
             let mut single = None;
             let mut count = 0usize;
@@ -1059,7 +1050,7 @@ impl Meta {
     /// Their positions in the environment.
     pub(crate) fn imported_positions(&self, m: u32, n: Name) -> Vec<usize> {
         let modules = self.modules.as_ref().expect("the build's modules");
-        let Some(i) = self.env.index_of(n) else { return Vec::new() };
+        let Some(i) = self.env.unseen_index_of(n) else { return Vec::new() };
         let loaded = modules.loaded(m);
         let one = [i as u32];
         self.env.copies(n).unwrap_or(&one).iter().map(|&i| i as usize)
@@ -1073,7 +1064,7 @@ impl Meta {
     /// module itself (Lean's import loads them all, its realizations found there), chosen deterministically by
     /// visibility tier, import rank, and module name regardless of parallel build order.
     pub fn loaded_copy(&self, n: Name) -> Option<usize> {
-        let i = self.env.index_of(n)?;
+        let i = self.env.unseen_index_of(n)?;
         let (Some(modules), Some(loaded)) = (self.modules.as_ref(), self.loaded.as_ref()) else {
             return Some(i);
         };
@@ -1115,7 +1106,7 @@ impl Meta {
     pub(crate) fn is_own_const(&self, name: Name) -> bool {
         let Some(ms) = self.modules.as_ref() else { return true };
         let Some(cur) = ms.current else { return true };
-        let Some(i) = self.env.index_of(name) else { return true };
+        let Some(i) = self.env.unseen_index_of(name) else { return true };
         ms.of_const(i) == cur
     }
     /// Whether the current module's environment loads the environment's `i`-th constant (its module is in the
@@ -1126,9 +1117,18 @@ impl Meta {
             _ => true,
         }
     }
+    /// The constant `n` of the current environment, visible or not in its public scope: of the current module or its import closure, and not
+    /// of an environment that the Lean code the engine works for went back from.
+    #[inline]
+    pub fn const_index(&self, n: Name) -> Option<usize> {
+        match self.branch_view.get(&n) {
+            Some(&selected) if self.branch_viewing => selected.map(|i| i as usize),
+            _ => self.env.unseen_index_of(n).filter(|&i| self.sees_const(i)),
+        }
+    }
     /// Whether a constant named `n` is in the current module's import closure or the module itself.
     pub fn sees_name(&self, n: Name) -> bool {
-        self.env.index_of(n).is_some_and(|i| self.sees_const(i))
+        self.env.unseen_index_of(n).is_some_and(|i| self.sees_const(i))
     }
     /// Whether the current module sees the `i`-th constant's module (every constant without modules).
     fn sees_const(&self, i: usize) -> bool {
@@ -1503,34 +1503,18 @@ impl Meta {
     /// With `is_prop`, `isPropCheap` in the environment of the import.
     #[allow(clippy::too_many_arguments)]
     fn subsumes_typed(&self, a: &Const, a_lossy: bool, a_ty: Expr, b: &Const, b_lossy: bool, b_ty: Expr, is_prop: impl Fn(Expr) -> bool) -> bool {
-        let ty_eq = if a_lossy || b_lossy {
+        crate::env::subsumes(a, b, || if a_lossy || b_lossy {
             alpha_eq(&self.st, a_ty, b_ty, &mut Default::default())
         } else {
             self.st.expr_eqv(a_ty, b_ty)
-        };
-        a.name == b.name && a.lparams == b.lparams && ty_eq && match (&a.kind, &b.kind) {
-            (Kind::Thm { .. }, Kind::Thm { .. }) => a.all() == b.all(),
-            (Kind::Thm { .. }, Kind::Axiom) => a.all() == [b.name] && !b.unsafe_,
-            (Kind::Axiom, Kind::Axiom) => a.unsafe_ == b.unsafe_ && is_prop(a_ty),
-            _ => false,
-        }
+        }, || is_prop(a_ty))
     }
 
     /// Lean's `isPropCheap`: whether `ty` is `∀ ..., p xs...` where `p`'s type is `∀ args..., Prop` with as many `args`
     /// as `xs`, for module `m`, which loads `loaded` and sees `visible`.
-    fn is_prop_cheap_in(&self, m: u32, loaded: &ModuleSet, visible: &ModuleSet, mut ty: Expr) -> bool {
-        use crate::expr::E;
-        while let E::Pi(_, _, _, body) = self.st.get(ty) { ty = body; }
-        let mut args = 0;
-        while let E::App(f, _) = self.st.get(ty) { ty = f; args += 1; }
-        let E::Const(n, _) = self.st.get(ty) else { return false };
-        let Some(i) = self.loaded_copy_in(m, loaded, visible, n) else { return false };
-        let mut p = self.env.at(&self.st, i).ty;
-        for _ in 0..args {
-            let E::Pi(_, _, _, body) = self.st.get(p) else { return false };
-            p = body;
-        }
-        matches!(self.st.get(p), E::Sort(l) if self.st.lv.is_zero(l))
+    fn is_prop_cheap_in(&self, m: u32, loaded: &ModuleSet, visible: &ModuleSet, ty: Expr) -> bool {
+        crate::env::prop_head(&self.st, ty).is_some_and(|(n, args)| self.loaded_copy_in(m, loaded, visible, n)
+            .is_some_and(|i| crate::env::is_predicate(&self.st, self.env.at(&self.st, i).ty, args)))
     }
 }
 
@@ -1563,6 +1547,25 @@ pub(crate) fn alpha_eq(st: &crate::env::Store, a: Expr, b: Expr, seen: &mut rust
 mod tests {
     use super::*;
     use crate::env::{Env, Hints, Store};
+
+    /// Of two installations of a name, a saved environment has the earlier one, the later one or neither, and none can be declared again
+    /// where it has one.
+    #[test]
+    fn a_name_is_looked_up_in_the_selected_environment() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let name = m.st.names.of("twice");
+        let ty = m.st.prop();
+        let add = |m: &mut Meta| m.env.push(Const { name, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false });
+        let (first, second) = (add(&mut m), add(&mut m));
+        assert_eq!(m.env.copies(name), Some(&[first as u32, second as u32][..]));
+        for selected in [None, Some(first), Some(second)] {
+            let view = [(name, selected.map(|i| i as u32))].into_iter().collect();
+            let outer = m.replace_branch_view(std::sync::Arc::new(view));
+            assert_eq!((m.const_index(name), m.sees_name_in_view(name), m.branch_hides(name)), (selected, selected.is_some(), true));
+            m.leave_branch_view(outer);
+        }
+        assert_eq!((m.const_index(name), m.branch_hides(name)), (Some(second), false));
+    }
 
     #[test]
     fn final_constant_supersedes_recursive_axiom_and_rolls_back() {
@@ -2150,7 +2153,7 @@ mod tests {
             } else {
                 meta.enter_module(user_n);
             }
-            let idx_env = meta.env.index_of(real_n).expect("env index");
+            let idx_env = meta.env.unseen_index_of(real_n).expect("env index");
             let idx_loaded = meta.loaded_copy(real_n).expect("loaded copy");
             assert_eq!(idx_env, idx_loaded);
             let ms = meta.modules.as_ref().unwrap();
@@ -2214,8 +2217,8 @@ mod tests {
         meta.enter_module(a_mod);
         meta.add_const(thm_have.clone(), Exported::AsIs);
         meta.add_const(thm_mdata.clone(), Exported::AsIs);
-        let idx_t = meta.env.index_of(t_name).unwrap();
-        let idx_m = meta.env.index_of(m_name).unwrap();
+        let idx_t = meta.env.unseen_index_of(t_name).unwrap();
+        let idx_m = meta.env.unseen_index_of(m_name).unwrap();
 
         // Both modules lossless: `can_adopt_const_at`, `check_stand_in_adoption`, and `subsumes` all reject
         // `nonDep` and metadata mismatches.
@@ -2311,7 +2314,7 @@ mod tests {
         //    and importer conflict checks.
         meta.enter_module(lossy_priv);
         meta.add_const(u_let.clone(), Exported::AsIs);
-        let idx_u = meta.env.index_of(u_name).unwrap();
+        let idx_u = meta.env.unseen_index_of(u_name).unwrap();
         meta.enter_module(adopter_have);
         let stand_in_adoption = meta.adopt_stand_in_const(&u_have, Exported::AsIs, false).unwrap().unwrap();
         assert_eq!(stand_in_adoption.installed.ty, have_ty, "serialized stand-in adoption must retain lossless adopter type");
@@ -2385,19 +2388,19 @@ mod tests {
         meta.enter_module(pub_mod);
         meta.add_const(thm.clone(), Exported::AsIs);
         meta.add_const(defn.clone(), Exported::Axiom);
-        let pub_thm_idx = meta.env.index_of(thm_name).unwrap();
-        let pub_def_idx = meta.env.index_of(def_name).unwrap();
+        let pub_thm_idx = meta.env.unseen_index_of(thm_name).unwrap();
+        let pub_def_idx = meta.env.unseen_index_of(def_name).unwrap();
 
         meta.enter_module(priv_mod);
         meta.add_const(thm.clone(), Exported::AsIs);
         meta.add_const(defn.clone(), Exported::AsIs);
-        let priv_thm_idx = meta.env.index_of(thm_name).unwrap();
-        let priv_def_idx = meta.env.index_of(def_name).unwrap();
+        let priv_thm_idx = meta.env.unseen_index_of(thm_name).unwrap();
+        let priv_def_idx = meta.env.unseen_index_of(def_name).unwrap();
         assert_ne!(pub_thm_idx, priv_thm_idx);
 
         // In `Consumer`, `PrivMod` has higher import rank so `index_of` points to `PrivMod`'s slot.
         meta.enter_module(consumer);
-        assert_eq!(meta.env.index_of(thm_name), Some(priv_thm_idx));
+        assert_eq!(meta.env.unseen_index_of(thm_name), Some(priv_thm_idx));
         assert!(meta.contains_public(thm_name));
         assert!(meta.has_exposed_body(thm_name));
         assert_eq!(meta.public_slot_form(thm_name), Some((pub_thm_idx, Exported::AsIs)));
@@ -2416,7 +2419,7 @@ mod tests {
         positions.insert(pub_mod, 1);
         assert_eq!(meta.module_holder_pos(thm_name, rev_consumer, &positions), Some(Some(0)));
         assert_eq!(meta.public_module_holder_pos(thm_name, rev_consumer, &positions), Some(Some(1)));
-        assert_eq!(meta.env.index_of(def_name), Some(priv_def_idx));
+        assert_eq!(meta.env.unseen_index_of(def_name), Some(priv_def_idx));
         assert!(!meta.has_exposed_body(def_name));
 
         // In `PrivOnly`, neither constant is public.
@@ -2482,16 +2485,16 @@ mod tests {
         // Two earlier workspace modules install `Shared.c` below `ModB`'s `module_base_len`.
         meta.enter_module(mod_a1);
         meta.add_const(mk_const(shared), Exported::AsIs);
-        let idx_a1 = meta.env.index_of(shared).expect("ModA1 installation");
+        let idx_a1 = meta.env.unseen_index_of(shared).expect("ModA1 installation");
 
         meta.enter_module(mod_a2);
         meta.add_const(mk_const(shared), Exported::AsIs);
-        let idx_a2 = meta.env.index_of(shared).expect("ModA2 installation");
+        let idx_a2 = meta.env.unseen_index_of(shared).expect("ModA2 installation");
 
         // `ModB` installs its own `Shared.c`, then forgets it (e.g. `withoutModifyingEnv`).
         meta.enter_module(mod_b);
         meta.add_const(mk_const(shared), Exported::AsIs);
-        let idx_b = meta.env.index_of(shared).expect("ModB installation");
+        let idx_b = meta.env.unseen_index_of(shared).expect("ModB installation");
         assert_eq!(meta.env.copies(shared), Some([idx_a1 as u32, idx_a2 as u32, idx_b as u32].as_slice()));
 
         meta.forget_consts(&[shared]).expect("forget ModB constant");

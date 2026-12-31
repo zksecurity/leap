@@ -12,7 +12,7 @@ use super::deps::{DependencySet, SetText};
 use super::driver::{
     self, CommandParser, Cx, Lent, SET_DATA, SET_PARTIAL_AXIOMS, SET_UNEXPOSED_DEFS, Stages, apply_parser_effects,
     deps_snapshot_with_progress, enter_module, install_dependencies, lean_exception, message,
-    prepare_dependencies, submit_declarations, visible_renames,
+    prepare_dependencies, replay_projected_modules, submit_declarations, visible_renames,
 };
 use super::layout::Layout;
 use super::plan;
@@ -239,6 +239,9 @@ pub(crate) struct LspSession {
     lean_file_map: Option<lean_rt::obj::Obj>,
     sticky_messages: Vec<String>,
     cached_doc: Option<lean_rt::obj::Obj>,
+    /// The error of `doc_version`'s header when it doesn't parse: requests then see a document of this error alone, not
+    /// the last pass's.
+    broken_header: Option<BrokenHeader>,
     /// Whether elaboration of `doc_version` has completed through EOF and drained pending kernel/lint work.
     doc_complete: bool,
     /// Persistent `Lean.Server.FileWorker.InlayHintState` carried across requests and edits.
@@ -688,6 +691,8 @@ pub(crate) struct LspBase {
     work_dir: WorkDir,
     deps_lease: super::cache::Lease,
     kernel_lease: Option<driver::DependencyImage>,
+    /// The modules that the kernel's image has and the base does not.
+    unused_in_image: FxHashSet<String>,
 }
 
 /// What a file's session opens over ([`LspSession::opening`]): its dependency set as one read found it. A build that
@@ -722,7 +727,7 @@ impl LspBase {
     /// Load the base `spec` specifies of the set `set`.
     pub(crate) fn load(spec: BaseSpec, set: SetText, on_progress: &mut dyn FnMut(&str)) -> Result<Self, (usize, String)> {
         let BaseSpec { set_dir, base: of, base_key, mut roots, build_modules, natives, precompiled } = spec;
-        let (base, _) = base_set(DependencySet::load_as(&set_dir, set), &of);
+        let (base, own) = base_set(DependencySet::load_as(&set_dir, set), &of);
         assert_eq!(base.key(), base_key, "{}: another base than the one specified", set_dir.display());
         let work_dir = leap_sys::fs::create_private_dir(&std::env::temp_dir(), &format!("leap-lsp-base-{}", std::process::id()))
             .map_err(|e| (0, format!("create worker dir: {e}")))?;
@@ -899,22 +904,18 @@ impl LspBase {
         }
 
         lsp_phase("open: elab setup");
-        let mut kernel_lease = kernel_worker
-            .is_ok()
-            .then(|| prepare_dependencies(&mut cx, &base, &cache_source))
-            .transpose().map_err(|e| (0, format!("prepare dependency kernel image: {e}")))?;
-        cx.unloaded = match kernel_worker {
+        let (kernel_lease, unused_in_image) = match kernel_worker {
             Ok(kernel) => {
-                cx.e.m.kernel = Some(kernel);
-                None
+                cx.unloaded = None;
+                install_kernel(&mut cx, kernel, &base, own.iter().map(|m| m.header.module.clone()), &cache_source)?
             }
-            Err(reason) => Some(reason),
+            Err(reason) => {
+                cx.unloaded = Some(reason);
+                Default::default()
+            }
         };
-        if cx.e.m.kernel.is_some() {
-            kernel_lease = install_dependencies(&mut cx, kernel_lease.take().expect("kernel image"));
-        }
         lsp_phase("open: kernel dependencies");
-        Ok(LspBase { cx, set: base, base_key, work_dir, deps_lease, kernel_lease })
+        Ok(LspBase { cx, set: base, base_key, work_dir, deps_lease, kernel_lease, unused_in_image })
     }
 }
 
@@ -1063,6 +1064,21 @@ impl Drop for WorkDir {
     }
 }
 
+/// `kernel` with an image of the base `base` as the kernel of `cx`: the image's lease, and the modules that it has and the base does not. None
+/// of these is named as one of `own`, modules that the sessions take over the base and the kernel knows by their names.
+fn install_kernel(cx: &mut Cx, kernel: crate::kernel::worker::BuildKernel, base: &DependencySet, own: impl Iterator<Item = String>, cache_source: &std::path::Path)
+    -> Result<(Option<driver::DependencyImage>, FxHashSet<String>), (usize, String)>
+{
+    let mut layout = base_layout(base);
+    layout.names.extend(own);
+    let (image, replay, unused) = prepare_dependencies(cx, base, &layout, cache_source).map_err(|e| (0, format!("prepare dependency kernel image: {e}")))?;
+    cx.e.m.kernel = Some(kernel);
+    let lease = install_dependencies(cx, image);
+    if cx.e.m.root_kernels.sources.image_slots.is_none() { return Ok((lease, Default::default())); }
+    replay_projected_modules(cx, replay);
+    Ok((lease, unused.into_iter().collect()))
+}
+
 /// The layout of the base layer `base` alone, its modules all dependencies.
 fn base_layout(base: &DependencySet) -> Layout {
     let names: Vec<String> = base.names().map(String::from).collect();
@@ -1161,9 +1177,28 @@ impl LspSession {
         let set_reader_lease = super::deps::acquire_reader_lease(&config.set_dir);
         let extra = super::deps::modules_of(&config.set_dir, modules);
         let learned_dir = base.learned_dir();
-        let dep_sections = base.cx.e.m.root_kernels.sources.image.as_ref().map(|(_, sections)| sections.clone());
-        let LspBase { mut cx, set: base_deps, base_key, work_dir, deps_lease, kernel_lease } = base;
+        let LspBase { mut cx, set: base_deps, base_key, work_dir, deps_lease, kernel_lease, mut unused_in_image } = base;
         std::mem::forget((work_dir, deps_lease, kernel_lease));
+        if cx.e.m.kernel.is_some() && extra.iter().any(|m| unused_in_image.contains(&m.header.module)) {
+            // A module that the workspace has since the template loaded: its kernel section has the name that one of the image's has.
+            // The kernel that the sessions share keeps its image, and this one takes a process of its own.
+            // The base's import graph, which the template let go of ([`Artifacts::trim_for_template`]).
+            let whole = cx.artifacts.extended(&base_deps, &base_layout(&base_deps));
+            std::mem::forget(std::mem::replace(&mut cx.artifacts, whole));
+            let sources = &mut cx.e.m.root_kernels.sources;
+            sources.image_slots = None;
+            sources.registered.clear();
+            sources.imported.clear();
+            cx.e.m.kernel_replayed.clear();
+            let own = extra.iter().map(|m| m.header.module.clone());
+            let kernel = crate::kernel::worker::BuildKernel::start_with_trusted_store(&config.set_dir.join("artifacts"))
+                .map_err(|e| (0, format!("start a kernel for the file: {e}")))?;
+            let (lease, unused) = install_kernel(&mut cx, kernel, &base_deps, own, &crate::elab::lean_meta::cache_dir())?;
+            std::mem::forget(lease);
+            unused_in_image = unused;
+            lsp_phase("open: kernel of its own");
+        }
+        let dep_sections = cx.e.m.root_kernels.sources.image.as_ref().map(|(_, sections)| sections.clone());
         lean_meta::add_build_module(&config.module_name);
         lsp_phase("open: session module headers");
         // Read only `is_module` in parallel, dropping each `Artifact` immediately so we never hold
@@ -1199,12 +1234,14 @@ impl LspSession {
             .map(|idx| (layout.deps + idx, idx))
             .collect();
         let mut target_k = old_target_k;
-        let mut target_kernel_name: Option<String> = None;
+        let live_kernel_name = || format!("__leap_lsp_live__{}", config.module_name);
+        let mut target_kernel_name = unused_in_image.contains(&config.module_name).then(live_kernel_name);
         let mut ws_kernel_sections: Option<Vec<(u32, crate::artifact::Hash)>> = None;
         let mut ws_kernel_dep_len = 0usize;
 
         if !extra.is_empty()
             && cx.e.m.kernel.is_some()
+            && cx.e.m.root_kernels.sources.image_slots.is_none()
             && let Some(dep_sections) = dep_sections.as_deref()
         {
             let cache_source = crate::elab::lean_meta::cache_dir();
@@ -1215,7 +1252,7 @@ impl LspSession {
                 &extra,
             ) {
                 let target_in_image = pre.manifest.modules.iter().any(|m| m.name == config.module_name);
-                let live_kernel_name = target_in_image.then(|| format!("__leap_lsp_live__{}", config.module_name));
+                let live_kernel_name = target_in_image.then(live_kernel_name);
                 let mut aligned_layout = layout.clone();
                 if let Some(ref live_name) = live_kernel_name {
                     aligned_layout.names[old_target_k] = live_name.clone();
@@ -1298,6 +1335,7 @@ impl LspSession {
         lean_meta::plan_imports(&cx.e, std::iter::once(target_k as u32));
 
         if let Some(kernel) = &mut cx.e.m.kernel {
+            let sources = &mut cx.e.m.root_kernels.sources;
             let mods: Vec<(u32, String)> = (layout.deps..layout.names.len())
                 .filter(|&k| selected[k] && !in_ws_image.contains(&(k as u32)))
                 .map(|k| {
@@ -1306,14 +1344,14 @@ impl LspSession {
                     } else {
                         layout.names[k].clone()
                     };
-                    (k as u32, name)
+                    (sources.image_index(k as u32), name)
                 })
                 .collect();
             if !mods.is_empty() {
                 kernel
                     .register_modules(&mods)
                     .map_err(|e| (0, format!("register modules: {e}")))?;
-                cx.e.m.root_kernels.sources.registered.extend(mods);
+                sources.registered.extend(mods);
             }
         }
 
@@ -1467,9 +1505,8 @@ impl LspSession {
         }
         lsp_phase("open: enter target module");
 
-        let mut native_module = cx
-            .artifacts
-            .native(target_k, cx.e.m.modules.as_ref().expect("session modules"));
+        let native = cx.artifacts.native(target_k, cx.e.m.modules.as_ref().expect("session modules"));
+        let mut native_module = cx.e.m.root_kernels.sources.image_module(native);
         if let Some(live_name) = target_kernel_name {
             native_module.name = live_name;
         }
@@ -1509,6 +1546,7 @@ impl LspSession {
         lsp_phase("open: begin module and header");
         let init_params_obj = cx.e.lean_meta_lsp_parse_init_params(&config.init_params_json).ok();
         let lean_file_map = cx.e.lean_meta_lsp_mk_file_map(text).ok();
+        cx.e.message_form = lean_file_map.clone().map(|fm| (fm, config.has_widgets));
         let header = header_info(&mut cx.e, &mut fe, &header.to_syntax(), file_map, lean_file_map.as_ref(),
             config.silent_diagnostic_support, config.has_widgets);
         lsp_phase("open: header snapshot");
@@ -1561,6 +1599,7 @@ impl LspSession {
             lean_file_map,
             sticky_messages: Vec::new(),
             cached_doc: None,
+            broken_header: None,
             doc_complete: false,
             inlay_hint_state: None,
             inlay_hint_pending_first_after_edit: false,
@@ -1741,13 +1780,16 @@ impl LspSession {
         self.snapshots_valid_for_version = false;
         if !is_initial || self.lean_file_map.is_none() {
             self.lean_file_map = self.cx.e.lean_meta_lsp_mk_file_map(new_text).ok();
+            self.cx.e.message_form = self.lean_file_map.clone().map(|fm| (fm, self.has_widgets));
         }
         self.doc_complete = false;
         self.cached_doc = None;
+        self.broken_header = None;
 
         // 1. Check header for changes or parse errors.
         match plan::parse_imports(new_text) {
             Err((pos, err_msg)) => {
+                self.broken_header = Some(BrokenHeader { at: plan::line_col(new_text, pos), error: err_msg.clone() });
                 let diag = fatal_header_diagnostic(file_map, pos, err_msg);
                 emit(ElaborateEvent::Fatal { diagnostics: vec![diag] });
                 return ElaborateOutcome::Fatal;
@@ -2855,13 +2897,21 @@ impl LspSession {
             return Ok((doc.clone(), init));
         }
         let fm = self.lean_file_map.clone().ok_or_else(|| "fileMap unavailable".to_owned())?;
-        let header = self
-            .snapshots
-            .first_mut()
-            .and_then(|s| s.input(&mut self.cx.e))
-            .ok_or_else(|| "header snapshot unavailable".to_owned())?;
-        let mut prepared: Vec<lean_rt::obj::Obj> = Vec::with_capacity(self.snapshots.len().saturating_sub(1));
-        for s in self.snapshots.iter_mut().skip(1) {
+        let (header, commands, diags) = match &self.broken_header {
+            Some(BrokenHeader { at, error }) => {
+                let input = self.cx.e.failed_header_input(self.doc_file_map.text().len())?.read(&mut self.cx.e)?;
+                let diag = self.cx.e.lean_meta_lsp_error_to_interactive_diag(fm.borrow(), *at, error, self.has_widgets)?;
+                (Some(input), &mut [][..], vec![diag])
+            }
+            None => {
+                let diags = self.snapshots.iter().flat_map(|s| s.interactive_diags.iter().cloned()).collect();
+                let (header, commands) = self.snapshots.split_first_mut().ok_or_else(|| "header snapshot unavailable".to_owned())?;
+                (header.input(&mut self.cx.e), commands, diags)
+            }
+        };
+        let header = header.ok_or_else(|| "header snapshot unavailable".to_owned())?;
+        let mut prepared: Vec<lean_rt::obj::Obj> = Vec::with_capacity(commands.len());
+        for s in commands {
             if s.prepared_snap.is_none()
                 && let Some(input) = s.input(&mut self.cx.e)
             {
@@ -2872,7 +2922,6 @@ impl LspSession {
                 prepared.push(prep.clone());
             }
         }
-        let diags: Vec<lean_rt::obj::Obj> = self.snapshots.iter().flat_map(|s| s.interactive_diags.iter().cloned()).collect();
         let sticky: Vec<lean_rt::obj::Obj> = self
             .sticky_messages
             .iter()
@@ -2888,7 +2937,7 @@ impl LspSession {
             &refs(&prepared),
             &refs(&diags),
             &refs(&sticky),
-            self.doc_complete,
+            self.doc_complete || self.broken_header.is_some(),
         )?;
         self.cached_doc = Some(doc.clone());
         Ok((doc, init))
@@ -3267,6 +3316,12 @@ fn collect_import_nodes(
     }
 }
 
+/// The error of a header that doesn't parse, at a line and column as Lean counts them.
+struct BrokenHeader {
+    at: (usize, usize),
+    error: String,
+}
+
 struct HeaderInfo {
     input: Option<lean_meta::EditorInput>,
     diagnostics: Vec<LeanDiagnostic>,
@@ -3355,6 +3410,10 @@ fn messages_to_interactive_diags(
         if m.reported {
             continue;
         }
+        if let Some(written) = m.interactive.get() {
+            out.push(written.clone());
+            continue;
+        }
         let start_byte = file_map.lsp_to_utf8(file_map.lean_pos_to_lsp(m.line, m.column));
         let end_byte = m
             .end
@@ -3398,7 +3457,7 @@ fn resubmit_retained_prefix(
     let mut saved_holds: Vec<Option<crate::env::Const>> = Vec::with_capacity(own_refs.len());
     let mut saved_limits = Vec::new();
     for &c in own_refs {
-        if let Some(idx) = env.index_of(c.name) {
+        if let Some(idx) = env.unseen_index_of(c.name) {
             saved_holds.push(kernel.held_replacement_of(idx));
             if let Some(lim) = kernel.check_limit_of(idx) {
                 saved_limits.push((idx, lim));
@@ -3663,7 +3722,7 @@ mod tests {
             unsafe_: false,
         };
         let env = Env::new(vec![c_nat.clone(), c_zero.clone(), c_succ.clone(), c_deep.clone(), c_bad.clone()]);
-        let deep_idx = env.index_of(deep_n).unwrap();
+        let deep_idx = env.unseen_index_of(deep_n).unwrap();
         let native = NativeModule {
             index: 0,
             name: "Test".into(),
@@ -3890,6 +3949,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The editor's text of a message and its form for the info view are made together: writing a goal with its context can
+    /// take longer than the proof.
+    #[test]
+    fn a_message_is_written_once() {
+        const CHILD: &str = "LEAP_TEST_MESSAGE_ONCE_CHILD";
+        const MARKER: &str = "MESSAGE_ONCE=";
+        if std::env::var_os(CHILD).is_none() {
+            let Some(run_child) = session_child("a_message_is_written_once", CHILD, MARKER) else { return };
+            assert_eq!(run_child("run"), "[\"x\",[[3,0,1,\"written\"]]]");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("leap-message-once-{}", std::process::id()));
+        let written = dir.join("written");
+        // The message adds an `x` to the file each time it is written.
+        let text = format!("import Lean\nopen Lean Elab Command\n\nrun_cmd logError (.lazy fun _ => do\n  \
+            discard <| (IO.FS.withFile {written:?} .append (·.putStr \"x\")).toBaseIO\n  return m!\"written\")\n");
+        let mut session = open_session(&dir, &text);
+        let mut diags = Diags::new();
+        let outcome = session.elaborate(
+            &super::FileMap::new(&text), 1, true, &|| false, |ev| collect_diags(ev, &mut diags), |_, _, _| {}, |_| None, |_, _| {},
+        );
+        assert!(matches!(outcome, super::ElaborateOutcome::Done { .. }), "{outcome:?}");
+        let written = std::fs::read_to_string(&written).unwrap_or_default();
+        println!("{MARKER}{}", serde_json::to_string(&(written, diags)).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Text typed one character after the other, and deleted again, has the messages of the same text elaborated from the
     /// start after each of them. What is typed goes on with the command above it, ends it, or begins one of its own, and
     /// which of these can change with every character (`dsimp o`, `dsimp only`).
@@ -4065,6 +4151,114 @@ theorem lazy : True := by
             assert_eq!(sess.snapshots.iter().map(|s| s.interactive_diags.len()).sum::<usize>(), 3 + 3);
             if version < 4 && let Some(before) = &before { assert_eq!(*before, shown, "a kept command's messages changed"); }
             before = Some(shown);
+        }
+        println!("{MARKER}ok");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Finished proofs are marked where stock marks them: a theorem or a proposition's `example` that the file has itself,
+    /// that a macro expands to, or that stands after `… in`, but none that a command written in Lean elaborates.
+    #[test]
+    fn finished_proofs_of_the_file_are_marked() {
+        const CHILD: &str = "LEAP_TEST_FINISHED_PROOFS_CHILD";
+        const MARKER: &str = "FINISHED_PROOFS=";
+        // Lean 4.37's server has the message at the lines that say so.
+        let text = "import Lean\nopen Lean Elab Command\n\
+            elab \"elab_thm \" x:ident : command => do elabCommand (← `(theorem $x : 1 = 1 := by simp))\n\
+            elab \"elab_example\" : command => do elabCommand (← `(example : 1 = 1 := by simp))\n\
+            elab \"same \" c:command : command => elabCommand c\n\
+            macro \"macro_thm \" x:ident : command => `(theorem $x : 1 = 1 := by simp)\n\
+            macro \"macro_elab \" x:ident : command => `(elab_thm $x)\n\
+            elab_thm t1\n\
+            elab_example\n\
+            same theorem t2 : 1 = 1 := by simp\n\
+            macro_elab t3\n\
+            run_cmd elabCommand (← `(theorem $(mkIdent `t4) : 1 = 1 := by simp))\n\
+            open Nat in elab_thm t5\n\
+            macro_thm t6 -- marked\n\
+            open Nat in theorem t7 : 1 = 1 := by simp -- marked\n\
+            theorem t8 : 1 = 1 := by simp -- marked\n\
+            example : 1 = 1 := by simp -- marked\n\
+            example : Nat := 3\n";
+        if std::env::var_os(CHILD).is_none() {
+            let Some(run_child) = session_child("finished_proofs_of_the_file_are_marked", CHILD, MARKER) else { return };
+            let marked: Vec<usize> = serde_json::from_str(&run_child("run")).unwrap();
+            let expected: Vec<usize> = text.lines().enumerate().filter(|(_, line)| line.ends_with("-- marked")).map(|(i, _)| i).collect();
+            assert_eq!(marked, expected);
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("leap-finished-proofs-{}", std::process::id()));
+        let mut sess = open_session(&dir, text);
+        sess.silent_diagnostic_support = true;
+        let mut diags = Diags::new();
+        let outcome = sess.elaborate(
+            &super::FileMap::new(text), 1, true, &|| false, |ev| collect_diags(ev, &mut diags), |_, _, _| {}, |_| None, |_, _| {},
+        );
+        assert!(matches!(outcome, super::ElaborateOutcome::Done { .. }), "{outcome:?}");
+        assert!(diags.iter().all(|d| d.3 == "Goals accomplished!"), "{diags:?}");
+        println!("{MARKER}{}", serde_json::to_string(&diags.iter().map(|d| d.0).collect::<Vec<_>>()).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While the header doesn't parse, requests see a document that has nothing but the header's error, not the text of the
+    /// last pass. Once it parses again, they see the text.
+    #[test]
+    fn a_broken_header_has_no_document_of_the_text_before() {
+        const CHILD: &str = "LEAP_TEST_BROKEN_HEADER_CHILD";
+        const MARKER: &str = "BROKEN_HEADER=";
+        if std::env::var_os(CHILD).is_none() {
+            let Some(run_child) = session_child("a_broken_header_has_no_document_of_the_text_before", CHILD, MARKER) else { return };
+            run_child("run");
+            return;
+        }
+        let good = "import Lean\n/-! Some text about the module. -/\ndef foo : Nat := 3\ntheorem bar : foo = 3 := by\n  rfl\n\
+            @[server_rpc_method]\ndef myRpc (n : Nat) : Lean.Server.RequestM (Lean.Server.RequestTask Nat) :=\n  return .pure (n + 10)\n";
+        let dir = std::env::temp_dir().join(format!("leap-broken-header-{}", std::process::id()));
+        let mut sess = open_session(&dir, good);
+        let mut version = 0;
+        let mut pass = |sess: &mut super::LspSession, text: &str| {
+            version += 1;
+            sess.elaborate(&super::FileMap::new(text), version, version == 1, &|| false, |_| {}, |_, _, _| {}, |_| None, |_, _| {})
+        };
+        let uri = sess.uri.clone();
+        let send = |sess: &mut super::LspSession, method: &str, params: serde_json::Value| {
+            let out = sess.dispatch_request(&crate::lsp::jsonrpc::RequestId::Int(1), method, &params.to_string()).unwrap();
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()
+        };
+        let request = |sess: &mut super::LspSession, method: &str, line: u32, character: u32| {
+            send(sess, method, serde_json::json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": character } }))["ok"].clone()
+        };
+        // What the infoview or a widget calls, on a connection of its own.
+        let call = |sess: &mut super::LspSession, line: u32, method: &str, params: serde_json::Value| {
+            let connected = send(sess, "$/lean/rpc/connect", serde_json::json!({ "uri": uri }));
+            send(sess, "$/lean/rpc/call", serde_json::json!({
+                "textDocument": { "uri": uri }, "position": { "line": line, "character": 0 },
+                "sessionId": connected["ok"]["sessionId"], "method": method, "params": params,
+            }))
+        };
+        let typed = ("\n\nimport\n", 3);
+        for versions in [&[typed, typed][..], &[("-- foo\nimport\n", 2)], &[]] {
+            assert!(matches!(pass(&mut sess, good), super::ElaborateOutcome::Done { .. }));
+            assert!(request(&mut sess, "textDocument/hover", 2, 5).to_string().contains("foo : Nat"));
+            assert!(request(&mut sess, "$/lean/plainGoal", 4, 2).to_string().contains("foo = 3"));
+            assert_ne!(request(&mut sess, "textDocument/documentSymbol", 0, 0), serde_json::json!([]));
+            assert_eq!(call(&mut sess, 8, "myRpc", 7.into())["ok"], 17);
+            for &(broken, last_line) in versions {
+                assert!(matches!(pass(&mut sess, broken), super::ElaborateOutcome::Fatal));
+                for (line, character) in [(0, 2), (1, 5)] {
+                    for method in ["textDocument/hover", "$/lean/plainGoal", "$/lean/plainTermGoal"] {
+                        assert_eq!(request(&mut sess, method, line, character), serde_json::Value::Null, "{method} {line}:{character}");
+                    }
+                }
+                for method in ["textDocument/documentSymbol", "textDocument/foldingRange"] {
+                    assert_eq!(request(&mut sess, method, 0, 0), serde_json::json!([]), "{method}");
+                }
+                // The module's own procedures are gone with its commands.
+                assert_eq!(call(&mut sess, last_line, "myRpc", 7.into())["error"]["code"], -32601);
+                let shown = call(&mut sess, last_line, "Lean.Widget.getInteractiveDiagnostics", serde_json::json!({}))["ok"].clone();
+                let shown: Vec<_> = shown.as_array().unwrap().iter().map(|d| (d["range"]["start"]["line"].clone(), d["message"]["text"].clone())).collect();
+                assert_eq!(shown, [(last_line.into(), "unexpected end of input; expected identifier".into())]);
+            }
         }
         println!("{MARKER}ok");
         let _ = std::fs::remove_dir_all(&dir);

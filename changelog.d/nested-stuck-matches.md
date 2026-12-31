@@ -1,1 +1,0 @@
-- Terms with nested matches or subtractions, such as `n - 10 - 1 - 3 - 3 - 10 - 1 - 3 - 3 - 2`, are compared without doing the work twice for each level while instances in them are still to be found. Before, that timed out at `whnf` where stock Lean takes a second ([#1655](https://github.com/zksecurity/leap/issues/1655)).

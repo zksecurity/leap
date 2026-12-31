@@ -587,7 +587,7 @@ pub(in crate::elab::lean_meta) fn warm_image_keyed_decodes<C: Core>(rt: &mut Rt<
     let Some(keyed_fn) = rt.host.exts.keyed_decls_decode_fn else {
         return Ok(());
     };
-    let visible = rt.host.exts.visible.clone();
+    let visible = rt.host.exts.states.visible.clone();
     let keyed_exts: Vec<(usize, String, State)> = {
         let descrs = rt.host.exts.scoped_descrs.as_ref().expect("scoped descriptors");
         descrs.iter().filter_map(|(&idx, (descr, scoped))| {

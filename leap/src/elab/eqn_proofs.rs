@@ -59,7 +59,7 @@ impl<C: Core> Elab<C> {
         let (installation, env_len) = (self.realization_installation(c), self.m.env().len());
         self.command.realizations_enabled.entry(c).or_insert_with(|| super::command_state::RealizationsEnabled::new(at))
             .enable(installation, env_len, private_in_public);
-        if self.m.env().index_of(c).is_some() {
+        if self.m.env().unseen_index_of(c).is_some() {
             let env_len = self.m.env().len();
             self.command.realization_env_len.entry(c).or_insert(env_len);
         }
@@ -99,14 +99,14 @@ impl<C: Core> Elab<C> {
         {
             return false;
         }
-        let Some(idx) = self.m.env().index_of(n) else { return false };
+        let Some(idx) = self.m.env().unseen_index_of(n) else { return false };
         if idx >= start_len {
             return false;
         }
         let snap_len = if self.is_imported_const(for_const) {
             self.m.env().imported_len()
         } else if let Some(&len) = self.command.realization_env_len.get(&for_const) {
-            len.max(self.m.env().index_of(for_const).map_or(0, |i| i + 1))
+            len.max(self.m.env().unseen_index_of(for_const).map_or(0, |i| i + 1))
         } else {
             return false;
         };
@@ -119,7 +119,7 @@ impl<C: Core> Elab<C> {
         if self.m.installed_modules().is_some() {
             self.m.module_of(n).is_some()
         } else {
-            self.m.env().index_of(n).is_some_and(|i| i < self.m.env().imported_len())
+            self.m.env().unseen_index_of(n).is_some_and(|i| i < self.m.env().imported_len())
         }
     }
 

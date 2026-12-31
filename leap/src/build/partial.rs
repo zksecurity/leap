@@ -481,15 +481,20 @@ fn fetch_frame(d: &Deferred) -> Result<Vec<u8>, String> {
     decode_frame(&d.url, &compressed)
 }
 
-/// For how many seconds a request of [`fetch_range`] may bring nothing before it is given up.
-const STALLED: &str = if cfg!(test) { "3" } else { "30" };
+/// For how many seconds a download may bring nothing before it is given up.
+const STALLED: &str = "30";
+#[cfg(not(test))]
+pub(super) fn stalled_after() -> &'static str { STALLED }
+/// A test's own, for a download that is to stall.
+#[cfg(test)]
+pub(super) fn stalled_after() -> &'static str { tests::stalled_after() }
 /// How often [`fetch_range`] asks; how long it waits after the first time, twice as long after the second, unless the server says how long;
 /// and the longest that it waits for a server.
 const RANGE_ATTEMPTS: u32 = 3;
 const RANGE_WAIT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 5 } else { 1000 });
 const RANGE_LONGEST: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// The bytes `at..at + len` of `url`, by an HTTP range request, however slow, but given up when it stalls ([`STALLED`]), and made again when
+/// The bytes `at..at + len` of `url`, by an HTTP range request, however slow, but given up when it stalls ([`stalled_after`]), and made again when
 /// that or a failure of the server or the connection ends it.
 fn fetch_range(url: &str, at: u64, len: u64) -> Result<Vec<u8>, String> {
     let mut attempt = 0;
@@ -510,7 +515,7 @@ fn request_range(url: &str, at: u64, len: u64) -> Result<Vec<u8>, (String, Optio
     // Without retries of curl's own, also where the user's configuration of curl asks for them: it would write the range again after what it has
     // written of it.
     curl.args(["--silent", "--show-error", "--location", "--fail", "--no-buffer", "--retry", "0", "--dump-header", "/dev/stderr"])
-        .args(["--connect-timeout", STALLED, "--speed-limit", "1", "--speed-time", STALLED, "--range"])
+        .args(["--connect-timeout", stalled_after(), "--speed-limit", "1", "--speed-time", stalled_after(), "--range"])
         .arg(format!("{at}-{}", at + len - 1))
         .arg(url);
     // Nothing is set up in the child, whose start would otherwise fork this process and copy its page tables: 40 ms for one with
@@ -916,8 +921,11 @@ pub(crate) mod tests {
         for path in ["fails", "busy", "stalls", "breaks", "ends"] {
             asked.store(0, SeqCst);
             let start = std::time::Instant::now();
-            assert_eq!(fetch_range(&format!("http://{}/{path}", server.address), 0, 8).as_deref(), Ok(&b"12345678"[..]), "{path}");
-            assert_eq!(asked.load(SeqCst), 2, "{path}");
+            let fetch = || fetch_range(&format!("http://{}/{path}", server.address), 0, 8);
+            let stalls = path == "stalls";
+            assert_eq!(if stalls { stalling(fetch) } else { fetch() }.as_deref(), Ok(&b"12345678"[..]), "{path}");
+            // With the short limit, a busy machine can end the second request too.
+            assert!(asked.load(SeqCst) == 2 || stalls && asked.load(SeqCst) == 3, "{path}: asked {} times", asked.load(SeqCst));
             assert!(path != "busy" || start.elapsed() >= std::time::Duration::from_secs(2), "asked again after {:?}", start.elapsed());
         }
         for (path, why) in [("none", "404"), ("closed", "503"), ("whole", "10 bytes for the range of 8")] {
@@ -955,8 +963,8 @@ pub(crate) mod tests {
         });
         let server = Served { address, stop, thread: Some(thread) };
         std::thread::scope(|s| {
-            let stalled = s.spawn(|| fetch_range(&format!("http://{}/stalled", server.address), 0, 8));
-            assert_eq!(fetch_range(&format!("http://{}/slow", server.address), 0, 8).unwrap(), b"12345678");
+            let stalled = s.spawn(|| stalling(|| fetch_range(&format!("http://{}/stalled", server.address), 0, 8)));
+            assert_eq!(stalling(|| fetch_range(&format!("http://{}/slow", server.address), 0, 8)).unwrap(), b"12345678");
             let error = stalled.join().unwrap().unwrap_err();
             assert!(error.contains("too slow"), "{error}");
         });
@@ -966,9 +974,22 @@ pub(crate) mod tests {
     pub(in crate::build) fn artifact_with(store: &Path, records: &[u8], cold: &[u8]) -> Hash { artifact_of("P", store, records, cold) }
 
     thread_local! {
+        /// Whether this thread's downloads are given up soon.
+        static STALLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// What this thread does at each step ([`step`]).
         static AT_STEPS: std::cell::RefCell<Option<Box<dyn FnMut(bool) -> Result<(), String>>>> = const { std::cell::RefCell::new(None) };
     }
+
+    /// `run`, whose downloads on this thread are given up after 3 seconds that bring nothing. The other tests' have as long as a user's:
+    /// on a busy machine, one that doesn't stall can bring nothing for that long too.
+    pub(in crate::build) fn stalling<T>(run: impl FnOnce() -> T) -> T {
+        STALLS.set(true);
+        let result = run();
+        STALLS.set(false);
+        result
+    }
+
+    pub(super) fn stalled_after() -> &'static str { if STALLS.get() { "3" } else { super::STALLED } }
 
     /// `run`, with `at` at each of its steps ([`step`]), but for those of `at` itself.
     pub(in crate::build) fn at_steps<T>(at: impl FnMut(bool) -> Result<(), String> + 'static, run: impl FnOnce() -> T) -> T {

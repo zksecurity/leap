@@ -371,7 +371,7 @@ fn declaring_module(elab: &Elab<Meta>, name: crate::name::Name) -> Option<(&crat
     let idx = match elab.m.resolve(name) {
         Some(crate::meta::Resolved::Aux(_)) => return None,
         Some(crate::meta::Resolved::Indexed { i, .. }) => i,
-        None => elab.m.env.index_of(name)?,
+        None => elab.m.env.unseen_index_of(name)?,
     };
     let loaded = modules.current.map(|cur| modules.loaded(cur));
     let owner = modules

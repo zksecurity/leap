@@ -125,6 +125,13 @@ impl ImportRows {
         self.rows.theorems.binary_search_by_key(&row, |&(row, _)| row).ok().map(|i| self.rows.theorems[i].1)
     }
 
+    /// The row of the constant that has the name `id` of `listing`, which its own listing has at `position`; an error when another is there.
+    pub(super) fn at(&self, position: u32, listing: &ConstSection<'_>, id: u32) -> Result<Option<u32>, ()> {
+        let own = self.listing();
+        if position as usize >= own.const_count() || !same_name(&own, own.const_name_and_lparams(position as usize).0, listing, id) { return Err(()); }
+        Ok(self.rows.row(position))
+    }
+
     /// The rows of the constants that have the names `ids` of `listing`, none for a name whose constant has no row.
     pub(super) fn of_names(&self, listing: &ConstSection<'_>, ids: &[u32]) -> Vec<Option<u32>> {
         let mut by_last: FxHashMap<Part<'_>, smallvec::SmallVec<[usize; 2]>> = FxHashMap::default();

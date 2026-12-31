@@ -1,2 +1,0 @@
-- A `syntax` that uses a scoped parser of another module could be exported without that parser's tokens, and a file importing the syntax then failed with `expected token`. Such a module could also be rebuilt with a different result from the same source ([#1611](https://github.com/zksecurity/leap/issues/1611)).
-- A hand-written parser combinator with a parser function of its own no longer loses the symbols of the parsers it is applied to ([#1619](https://github.com/zksecurity/leap/issues/1619)).

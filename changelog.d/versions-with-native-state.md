@@ -1,1 +1,0 @@
-- A proof's result does not depend on when leap drops old versions of the metavariable context. Before, a long run of tactics could fail with a goal that had lost what was already known about it (#1600).

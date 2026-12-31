@@ -1,1 +1,0 @@
-- The sort that a type mismatch names for an instance's output is stock Lean's, also in its universe levels (`max (u + 1) (v + 1)`, not `(max u v) + 1`). A `#guard_msgs` test of cslib failed on this (#1553).

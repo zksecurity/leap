@@ -251,33 +251,12 @@ impl<'a> Env<'a> {
 
     fn name(&mut self, m: u32, id: Name) -> Name { self.read(m, |sec, sink, memo| sec.decode_name(id.0, sink, memo)) }
 
-    /// Lean's `subsumesInfo` (as `meta::visible` has it): whether importing `a` over `b`, of one name, keeps `a`
-    /// without a conflict.
+    /// Lean's `subsumesInfo` ([`crate::env::subsumes`]).
     fn subsumes(&mut self, a: &Const, b: &Const) -> bool {
-        let same_type = a.lparams == b.lparams
-            && self.st.expr_eqv(a.ty, b.ty);
-        same_type && match (&a.kind, &b.kind) {
-            (Kind::Thm { .. }, Kind::Thm { .. }) => a.all() == b.all(),
-            (Kind::Thm { .. }, Kind::Axiom) => a.all() == [b.name] && !b.unsafe_,
-            (Kind::Axiom, Kind::Axiom) => a.unsafe_ == b.unsafe_ && self.is_prop_cheap(a.ty),
-            _ => false,
-        }
-    }
-
-    /// Lean's `isPropCheap`: whether `ty` is `∀ ..., p xs...` where `p`'s type is `∀ args..., Prop` with as many `args`
-    /// as `xs`.
-    fn is_prop_cheap(&mut self, mut ty: Expr) -> bool {
-        while let E::Pi(_, _, _, body) = self.st.get(ty) { ty = body; }
-        let mut args = 0;
-        while let E::App(f, _) = self.st.get(ty) { ty = f; args += 1; }
-        let E::Const(n, _) = self.st.get(ty) else { return false };
-        let Some(&at) = self.at.get(&n) else { return false };
-        let mut p = self.statement(at).ty;
-        for _ in 0..args {
-            let E::Pi(_, _, _, body) = self.st.get(p) else { return false };
-            p = body;
-        }
-        matches!(self.st.get(p), E::Sort(l) if self.st.lv.is_zero(l))
+        // Decoding the head's declaration changes the store, which the comparison reads.
+        let head = matches!((&a.kind, &b.kind), (Kind::Axiom, Kind::Axiom)).then(|| crate::env::prop_head(&self.st, a.ty)).flatten();
+        let head = head.and_then(|(n, args)| self.at.get(&n).copied().map(|at| (self.statement(at).ty, args)));
+        crate::env::subsumes(a, b, || self.st.expr_eqv(a.ty, b.ty), || head.is_some_and(|(ty, args)| crate::env::is_predicate(&self.st, ty, args)))
     }
 
     fn find(&mut self, n: Name) -> Option<Decl> {

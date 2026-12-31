@@ -439,8 +439,46 @@ fn is_executable_file(path: &Path) -> bool {
 struct ObjectMeta {
     inputs_hash: Hash,
     o_stamp: FileStamp,
+    #[serde(default)]
+    cgu_stamps: Vec<FileStamp>,
     refused: Option<String>,
     ll_hash: Option<Hash>,
+}
+
+#[cfg(target_os = "linux")]
+fn module_cgu_o_path(o_path: &Path, idx: usize) -> PathBuf {
+    let fname = o_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("module.llvm.o");
+    let stem = fname.strip_suffix(".llvm.o").unwrap_or(fname);
+    o_path.with_file_name(format!("{stem}.cgu{idx}.llvm.o"))
+}
+
+#[cfg(target_os = "linux")]
+fn meta_objects_match(o_path: &Path, meta: &ObjectMeta) -> bool {
+    if meta.cgu_stamps.is_empty() {
+        file_stamp(o_path) == Some(meta.o_stamp)
+    } else {
+        meta.cgu_stamps
+            .iter()
+            .enumerate()
+            .all(|(k, &st)| file_stamp(&module_cgu_o_path(o_path, k)) == Some(st))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn remove_stale_module_objects(o_path: &Path, prev_cgu_count: usize, new_cgu_count: usize) {
+    if new_cgu_count == 0 {
+        for k in 0..prev_cgu_count {
+            let _ = std::fs::remove_file(module_cgu_o_path(o_path, k));
+        }
+    } else {
+        let _ = std::fs::remove_file(o_path);
+        for k in new_cgu_count..prev_cgu_count {
+            let _ = std::fs::remove_file(module_cgu_o_path(o_path, k));
+        }
+    }
 }
 
 enum ProgramReady {
@@ -1363,6 +1401,7 @@ impl Programs {
                             && let Ok(meta_bytes) = serde_json::to_vec(&ObjectMeta {
                                 inputs_hash: *o_inputs_hash,
                                 o_stamp,
+                                cgu_stamps: Vec::new(),
                                 refused: refused.clone(),
                                 ll_hash: None,
                             })
@@ -1701,6 +1740,7 @@ impl Programs {
             world_path: PathBuf,
             flags: lean_native::exe_build::ExeCompileFlags,
             o_inputs_hash: Hash,
+            cgu_count: usize,
             cached_refused: Option<Option<String>>,
             prev_meta: Option<ObjectMeta>,
         }
@@ -1721,6 +1761,7 @@ impl Programs {
                 world_path,
                 flags,
                 o_inputs_hash: [0; 32],
+                cgu_count: 0,
                 cached_refused: None,
                 prev_meta: None,
             });
@@ -2040,21 +2081,23 @@ impl Programs {
                 let t = &mut tasks[idx];
                 t.content_hash = Some(content_hash);
                 let mut oh = blake3::Hasher::new();
-                oh.update(b"direct-llvm-obj-v2\0");
+                oh.update(b"direct-llvm-obj-v3\0");
                 oh.update(env!("LEAP_BUILD_ID").as_bytes()).update(b"\0");
                 oh.update(&compiler_id);
                 oh.update(&self.base_key);
                 oh.update(self.abi_sha256.as_bytes()).update(b"\0");
                 oh.update(&content_hash);
                 oh.update(&import_world_hash);
+                oh.update(&[u8::from(needs_lake)]);
                 t.flags.hash_into(&mut oh);
                 t.o_inputs_hash = oh.finalize().into();
 
                 if let Ok(bytes) = std::fs::read(&t.meta_path)
                     && let Ok(meta) = serde_json::from_slice::<ObjectMeta>(&bytes)
-                    && file_stamp(&t.o_path) == Some(meta.o_stamp)
+                    && meta_objects_match(&t.o_path, &meta)
                 {
                     if meta.inputs_hash == t.o_inputs_hash {
+                        t.cgu_count = meta.cgu_stamps.len();
                         t.cached_refused = Some(meta.refused);
                     } else {
                         t.prev_meta = Some(meta);
@@ -2132,175 +2175,418 @@ impl Programs {
             let world_ref: &lean_native::exe_meta::ExeWorld = world;
 
             enum LlvmOutcome {
-                Ok,
+                Ok(usize),
                 Refused(String),
                 Failed(String),
             }
 
-            let next_dirty = AtomicUsize::new(0);
+            let dirty_count = dirty_indices.len();
+
+            struct CguWorkItem {
+                pos: usize,
+                cgu_idx: usize,
+                ll_ir: String,
+                is_cold: bool,
+                c_src: Option<String>,
+            }
+            struct Phase3Queue {
+                pending_modules: std::collections::VecDeque<usize>,
+                pending_cgus: Vec<CguWorkItem>,
+                emitting: usize,
+            }
+            struct ModCompileState {
+                total_cgus: usize,
+                completed_cgus: usize,
+                ll_hash: Hash,
+                refused: Option<String>,
+                error: Option<String>,
+                cgu_stamps: Vec<Option<FileStamp>>,
+                cgu_tmps: Vec<Option<PathBuf>>,
+                outcome: Option<LlvmOutcome>,
+            }
+
+            let queue = std::sync::Mutex::new(Phase3Queue {
+                pending_modules: (0..dirty_count).collect(),
+                pending_cgus: Vec::new(),
+                emitting: 0,
+            });
+            let cv = std::sync::Condvar::new();
+            let mod_states: Vec<std::sync::Mutex<ModCompileState>> = (0..dirty_count)
+                .map(|_| {
+                    std::sync::Mutex::new(ModCompileState {
+                        total_cgus: 0,
+                        completed_cgus: 0,
+                        ll_hash: [0; 32],
+                        refused: None,
+                        error: None,
+                        cgu_stamps: Vec::new(),
+                        cgu_tmps: Vec::new(),
+                        outcome: None,
+                    })
+                })
+                .collect();
+
             let ws_dir: &Path = &ws.dir;
             let symbols = &self.symbols;
-            let outcomes: Vec<Option<LlvmOutcome>> = std::thread::scope(|s| {
-                let worker_count = jobs.min(dirty_indices.len()).max(1);
-                let mut handles = Vec::with_capacity(worker_count);
-                for _ in 0..worker_count {
-                    handles.push(s.spawn(|| {
-                        let mut local = Vec::new();
-                        loop {
-                            let pos = next_dirty.fetch_add(1, Ordering::Relaxed);
-                            if pos >= dirty_indices.len() {
-                                break;
+            let tasks_ref = &tasks;
+            let dirty_ref = &dirty_indices;
+            let direct_ref = &direct_imports;
+            let closures_ref = &import_closures;
+            let uses_lean_ref = &mod_uses_lean;
+            let compiler_id_ref = &compiler_id;
+            let abi_sha = self.abi_sha256.as_str();
+
+            let compile_cgu_item = |item: CguWorkItem| {
+                let idx = dirty_ref[item.pos];
+                let t = &tasks_ref[idx];
+                let total_cgus = mod_states[item.pos].lock().unwrap().total_cgus;
+                let single_target = total_cgus == 1;
+                let multi_direct = !single_target && !needs_lake;
+                let final_path = if multi_direct {
+                    module_cgu_o_path(&t.o_path, item.cgu_idx)
+                } else {
+                    t.o_path.clone()
+                };
+                let o_tmp = final_path.with_extension(format!(
+                    "cgu{}.o.tmp.{}",
+                    item.cgu_idx,
+                    leap_sys::fs::unique_name()
+                ));
+
+                let compile_res = if let Some(c_src) = item.c_src {
+                    let shim_bc = o_tmp.with_file_name(format!(
+                        "{}.llvm.shim.bc.tmp.{}",
+                        t.name,
+                        leap_sys::fs::unique_name()
+                    ));
+                    let mut shim_c = shim_bc.as_os_str().to_os_string();
+                    shim_c.push(".c");
+                    let shim_c = PathBuf::from(shim_c);
+                    let shim_res = std::fs::write(&shim_c, &c_src)
+                        .map_err(|e| format!("writing {}: {e}", shim_c.display()))
+                        .and_then(|()| {
+                            let shim_cc = kit.join("bin/clang");
+                            let kit_str = kit.to_string_lossy();
+                            let out = Command::new(&shim_cc)
+                                .current_dir(ws_dir)
+                                .arg("-I")
+                                .arg(kit.join("include"))
+                                .args(split_flags(lean_rt::prims::sys::LEANC_EXTRA_FLAGS))
+                                .arg("-Wno-unused-command-line-argument")
+                                .arg("-Wno-unused-parameter")
+                                .args(
+                                    split_flags(lean_rt::prims::sys::LEANC_INTERNAL_FLAGS)
+                                        .map(|tok| tok.replace("ROOT", &kit_str)),
+                                )
+                                .args(t.flags.shim_clang_args())
+                                .arg("-DLEAN_EXPORTING")
+                                .arg("-x")
+                                .arg("c")
+                                .arg("-emit-llvm")
+                                .arg("-c")
+                                .arg("-o")
+                                .arg(&shim_bc)
+                                .arg(&shim_c)
+                                .output();
+                            let _ = std::fs::remove_file(&shim_c);
+                            match out {
+                                Ok(o) if o.status.success() => Ok(()),
+                                Ok(o) => {
+                                    let diag = format!(
+                                        "{}{}",
+                                        String::from_utf8_lossy(&o.stdout),
+                                        String::from_utf8_lossy(&o.stderr)
+                                    );
+                                    Err(format!("compiling inline C shim: {}", diag.trim()))
+                                }
+                                Err(e) => Err(format!("running {}: {e}", shim_cc.display())),
                             }
-                            let idx = dirty_indices[pos];
-                            let t = &tasks[idx];
-                            if let Some(parent) = t.o_path.parent()
-                                && let Err(e) = std::fs::create_dir_all(parent)
-                            {
-                                local.push((pos, LlvmOutcome::Failed(format!("{}: {e}", parent.display()))));
-                                continue;
-                            }
-                            let o_tmp = t.o_path.with_extension(format!("o.tmp.{}", leap_sys::fs::unique_name()));
-                            let prev_ll_hash = t.prev_meta.as_ref().and_then(|m| m.ll_hash);
-                            let (ir_refs, ll_hash) = match llvm::compile_module_from_artifact(
-                                &t.art_path,
-                                &t.art_hash,
-                                t.name,
-                                &direct_imports[idx],
-                                mod_uses_lean[idx],
-                                &import_closures[idx],
-                                world_ref,
-                                &compiler_id,
-                                &self.abi_sha256,
-                                &t.flags,
-                                prev_ll_hash,
+                        })
+                        .and_then(|()| {
+                            lean_native::exe_build::compile_ll_str_with_bc_to_obj(
+                                item.ll_ir,
+                                Some(&shim_bc),
                                 &o_tmp,
-                                |c_src, shim_bc| {
-                                    let mut shim_c = shim_bc.as_os_str().to_os_string();
-                                    shim_c.push(".c");
-                                    let shim_c = PathBuf::from(shim_c);
-                                    std::fs::write(&shim_c, c_src)
-                                        .map_err(|e| format!("writing {}: {e}", shim_c.display()))?;
-                                    let shim_cc = kit.join("bin/clang");
-                                    let kit_str = kit.to_string_lossy();
-                                    let mut shim_cmd = Command::new(&shim_cc);
-                                    shim_cmd
-                                        .current_dir(ws_dir)
-                                        .arg("-I")
-                                        .arg(kit.join("include"))
-                                        .args(split_flags(lean_rt::prims::sys::LEANC_EXTRA_FLAGS))
-                                        .arg("-Wno-unused-command-line-argument")
-                                        .arg("-Wno-unused-parameter")
-                                        .args(
-                                            split_flags(lean_rt::prims::sys::LEANC_INTERNAL_FLAGS)
-                                                .map(|tok| tok.replace("ROOT", &kit_str)),
-                                        )
-                                        .args(t.flags.shim_clang_args())
-                                        .arg("-DLEAN_EXPORTING")
-                                        .arg("-x")
-                                        .arg("c")
-                                        .arg("-emit-llvm")
-                                        .arg("-c")
-                                        .arg("-o")
-                                        .arg(shim_bc)
-                                        .arg(&shim_c);
-                                    let out = shim_cmd.output();
-                                    let _ = std::fs::remove_file(&shim_c);
-                                    match out {
-                                        Ok(o) if o.status.success() => Ok(()),
-                                        Ok(o) => {
-                                            let diag = format!(
-                                                "{}{}",
-                                                String::from_utf8_lossy(&o.stdout),
-                                                String::from_utf8_lossy(&o.stderr)
-                                            );
-                                            Err(format!("compiling inline C shim: {}", diag.trim()))
-                                        }
-                                        Err(e) => Err(format!("running {}: {e}", shim_cc.display())),
-                                    }
-                                },
-                            ) {
-                                Ok(llvm::CompileArtifact::Compiled { ir_refs, ll_hash }) => (ir_refs, ll_hash),
-                                Ok(llvm::CompileArtifact::Reused(ll_hash)) => {
-                                    let prev = t.prev_meta.as_ref().expect("Reused requires prev_meta");
-                                    if let Ok(meta_bytes) = serde_json::to_vec(&ObjectMeta {
-                                        inputs_hash: t.o_inputs_hash,
-                                        o_stamp: prev.o_stamp,
-                                        refused: prev.refused.clone(),
-                                        ll_hash: Some(ll_hash),
-                                    }) {
-                                        let _ = super::write_atomic(&t.meta_path, &meta_bytes);
-                                    }
-                                    local.push((
-                                        pos,
-                                        match prev.refused.clone().filter(|_| t.is_checked) {
-                                            Some(reason) => LlvmOutcome::Refused(reason),
-                                            None => LlvmOutcome::Ok,
-                                        },
-                                    ));
-                                    continue;
-                                }
-                                Ok(llvm::CompileArtifact::Refused(reason)) => {
-                                    let _ = std::fs::remove_file(&o_tmp);
-                                    local.push((pos, LlvmOutcome::Refused(reason)));
-                                    continue;
-                                }
-                                Err(e) => {
-                                    let _ = std::fs::remove_file(&o_tmp);
-                                    local.push((pos, LlvmOutcome::Failed(format!("compiling {}: {e}", t.name))));
-                                    continue;
-                                }
-                            };
-                            let mut refused = ir_refs
-                                .iter()
-                                .find_map(|sym| symbols.get(sym).map(|r| format!("{} references {r}", t.name)));
-                            if refused.is_none() {
-                                refused = match inspect_object_file(kit, &o_tmp, symbols) {
-                                    Ok(r) => r,
-                                    Err(e) => {
-                                        let _ = std::fs::remove_file(&o_tmp);
-                                        local.push((pos, LlvmOutcome::Failed(e)));
-                                        continue;
-                                    }
-                                };
-                            }
-                            if let Err(e) = std::fs::rename(&o_tmp, &t.o_path) {
-                                let _ = std::fs::remove_file(&o_tmp);
-                                local.push((pos, LlvmOutcome::Failed(format!("writing {}: {e}", t.o_path.display()))));
-                                continue;
-                            }
-                            if let Some(o_stamp) = file_stamp(&t.o_path)
-                                && let Ok(meta_bytes) = serde_json::to_vec(&ObjectMeta {
-                                    inputs_hash: t.o_inputs_hash,
-                                    o_stamp,
-                                    refused: refused.clone(),
-                                    ll_hash: Some(ll_hash),
-                                })
-                            {
-                                let _ = super::write_atomic(&t.meta_path, &meta_bytes);
-                            }
-                            local.push((
-                                pos,
-                                match refused.filter(|_| t.is_checked) {
-                                    Some(reason) => LlvmOutcome::Refused(reason),
-                                    None => LlvmOutcome::Ok,
-                                },
-                            ));
-                        }
-                        local
-                    }));
-                }
-                let mut ordered: Vec<Option<LlvmOutcome>> = (0..dirty_indices.len()).map(|_| None).collect();
-                for h in handles {
-                    for (pos, outcome) in h.join().expect("llvm compile worker panicked") {
-                        ordered[pos] = Some(outcome);
+                                &t.flags,
+                            )
+                        });
+                    let _ = std::fs::remove_file(&shim_bc);
+                    shim_res
+                } else {
+                    lean_native::exe_build::compile_cgu_ll_to_obj(
+                        item.ll_ir,
+                        item.is_cold,
+                        &o_tmp,
+                        &t.flags,
+                    )
+                };
+
+                let mut cgu_err: Option<String> = None;
+                let mut cgu_refused: Option<String> = None;
+                let mut cgu_stamp: Option<FileStamp> = None;
+                let mut kept_tmp: Option<PathBuf> = None;
+                match compile_res {
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&o_tmp);
+                        cgu_err = Some(format!("compiling {}: {e}", t.name));
                     }
+                    Ok(()) => match inspect_object_file(kit, &o_tmp, symbols) {
+                        Err(e) => {
+                            let _ = std::fs::remove_file(&o_tmp);
+                            cgu_err = Some(e);
+                        }
+                        Ok(r) => {
+                            cgu_refused = r;
+                            if single_target || multi_direct {
+                                if let Err(e) = std::fs::rename(&o_tmp, &final_path) {
+                                    let _ = std::fs::remove_file(&o_tmp);
+                                    cgu_err = Some(format!("writing {}: {e}", final_path.display()));
+                                } else {
+                                    cgu_stamp = file_stamp(&final_path);
+                                }
+                            } else {
+                                kept_tmp = Some(o_tmp);
+                            }
+                        }
+                    },
                 }
-                ordered
+
+                let mut st = mod_states[item.pos].lock().unwrap();
+                if st.error.is_none() && cgu_err.is_some() {
+                    st.error = cgu_err;
+                }
+                if st.refused.is_none() && cgu_refused.is_some() {
+                    st.refused = cgu_refused;
+                }
+                if let Some(stamp) = cgu_stamp {
+                    st.cgu_stamps[item.cgu_idx] = Some(stamp);
+                }
+                if let Some(tmp) = kept_tmp {
+                    st.cgu_tmps[item.cgu_idx] = Some(tmp);
+                }
+                st.completed_cgus += 1;
+                if st.completed_cgus < st.total_cgus {
+                    return;
+                }
+
+                // Final CGU of this module completed: merge if `needs_lake && total_cgus > 1`,
+                // clean stale objects, and persist `.o.meta`.
+                let prev_cgu_count = t.prev_meta.as_ref().map_or(0, |m| m.cgu_stamps.len());
+                if let Some(err) = st.error.take() {
+                    for tmp in st.cgu_tmps.iter().flatten() {
+                        let _ = std::fs::remove_file(tmp);
+                    }
+                    st.outcome = Some(LlvmOutcome::Failed(err));
+                    return;
+                }
+                if !single_target && needs_lake {
+                    let tmps: Vec<PathBuf> = st.cgu_tmps.iter().filter_map(|p| p.clone()).collect();
+                    let merge_res = lean_native::exe_build::merge_relocatable_objects(&tmps, &t.o_path);
+                    for tmp in &tmps {
+                        let _ = std::fs::remove_file(tmp);
+                    }
+                    if let Err(e) = merge_res {
+                        st.outcome = Some(LlvmOutcome::Failed(format!(
+                            "merging CGUs for {}: {e}",
+                            t.name
+                        )));
+                        return;
+                    }
+                    remove_stale_module_objects(&t.o_path, prev_cgu_count, 0);
+                    if let Some(o_stamp) = file_stamp(&t.o_path)
+                        && let Ok(meta_bytes) = serde_json::to_vec(&ObjectMeta {
+                            inputs_hash: t.o_inputs_hash,
+                            o_stamp,
+                            cgu_stamps: Vec::new(),
+                            refused: st.refused.clone(),
+                            ll_hash: Some(st.ll_hash),
+                        })
+                    {
+                        let _ = super::write_atomic(&t.meta_path, &meta_bytes);
+                    }
+                    st.outcome = Some(match st.refused.clone().filter(|_| t.is_checked) {
+                        Some(reason) => LlvmOutcome::Refused(reason),
+                        None => LlvmOutcome::Ok(0),
+                    });
+                } else if single_target {
+                    remove_stale_module_objects(&t.o_path, prev_cgu_count, 0);
+                    if let Some(o_stamp) = st.cgu_stamps[0]
+                        && let Ok(meta_bytes) = serde_json::to_vec(&ObjectMeta {
+                            inputs_hash: t.o_inputs_hash,
+                            o_stamp,
+                            cgu_stamps: Vec::new(),
+                            refused: st.refused.clone(),
+                            ll_hash: Some(st.ll_hash),
+                        })
+                    {
+                        let _ = super::write_atomic(&t.meta_path, &meta_bytes);
+                    }
+                    st.outcome = Some(match st.refused.clone().filter(|_| t.is_checked) {
+                        Some(reason) => LlvmOutcome::Refused(reason),
+                        None => LlvmOutcome::Ok(0),
+                    });
+                } else {
+                    let new_count = st.total_cgus;
+                    remove_stale_module_objects(&t.o_path, prev_cgu_count, new_count);
+                    if st.cgu_stamps.iter().all(Option::is_some) {
+                        let stamps: Vec<FileStamp> = st.cgu_stamps.iter().map(|s| s.unwrap()).collect();
+                        if let Ok(meta_bytes) = serde_json::to_vec(&ObjectMeta {
+                            inputs_hash: t.o_inputs_hash,
+                            o_stamp: stamps[0],
+                            cgu_stamps: stamps,
+                            refused: st.refused.clone(),
+                            ll_hash: Some(st.ll_hash),
+                        }) {
+                            let _ = super::write_atomic(&t.meta_path, &meta_bytes);
+                        }
+                    }
+                    st.outcome = Some(match st.refused.clone().filter(|_| t.is_checked) {
+                        Some(reason) => LlvmOutcome::Refused(reason),
+                        None => LlvmOutcome::Ok(new_count),
+                    });
+                }
+            };
+
+            let worker_count = jobs.max(1);
+            std::thread::scope(|s| {
+                for _ in 0..worker_count {
+                    s.spawn(|| loop {
+                        let next_work = {
+                            let mut q = queue.lock().unwrap();
+                            loop {
+                                if let Some(item) = q.pending_cgus.pop() {
+                                    break Some(Err(item));
+                                }
+                                if let Some(pos) = q.pending_modules.pop_front() {
+                                    q.emitting += 1;
+                                    break Some(Ok(pos));
+                                }
+                                if q.emitting == 0 {
+                                    break None;
+                                }
+                                q = cv.wait(q).unwrap();
+                            }
+                        };
+                        match next_work {
+                            None => break,
+                            Some(Err(item)) => compile_cgu_item(item),
+                            Some(Ok(pos)) => {
+                                let idx = dirty_ref[pos];
+                                let t = &tasks_ref[idx];
+                                let mut first_item: Option<CguWorkItem> = None;
+                                let mut rest_items: Vec<CguWorkItem> = Vec::new();
+                                if let Some(parent) = t.o_path.parent()
+                                    && let Err(e) = std::fs::create_dir_all(parent)
+                                {
+                                    mod_states[pos].lock().unwrap().outcome =
+                                        Some(LlvmOutcome::Failed(format!("{}: {e}", parent.display())));
+                                } else {
+                                    let prev_ll_hash = t.prev_meta.as_ref().and_then(|m| m.ll_hash);
+                                    let split_cfg = lean_native::exe::CguSplitConfig::for_opt_level(
+                                        t.flags.opt_level.as_deref(),
+                                    );
+                                    match llvm::emit_module_from_artifact(
+                                        &t.art_path,
+                                        &t.art_hash,
+                                        t.name,
+                                        &direct_ref[idx],
+                                        uses_lean_ref[idx],
+                                        &closures_ref[idx],
+                                        world_ref,
+                                        compiler_id_ref,
+                                        abi_sha,
+                                        &t.flags,
+                                        split_cfg,
+                                        prev_ll_hash,
+                                    ) {
+                                        Ok(llvm::EmitArtifact::Ready {
+                                            cgus,
+                                            c_src,
+                                            ir_refs,
+                                            ll_hash,
+                                        }) => {
+                                            let ir_refused = ir_refs.iter().find_map(|sym| {
+                                                symbols
+                                                    .get(sym)
+                                                    .map(|r| format!("{} references {r}", t.name))
+                                            });
+                                            let n = cgus.len();
+                                            {
+                                                let mut st = mod_states[pos].lock().unwrap();
+                                                st.total_cgus = n;
+                                                st.ll_hash = ll_hash;
+                                                st.refused = ir_refused;
+                                                st.cgu_stamps = vec![None; n];
+                                                st.cgu_tmps = vec![None; n];
+                                            }
+                                            let mut items: Vec<CguWorkItem> = cgus
+                                                .into_iter()
+                                                .enumerate()
+                                                .map(|(cgu_idx, cgu)| CguWorkItem {
+                                                    pos,
+                                                    cgu_idx,
+                                                    ll_ir: cgu.ll_ir,
+                                                    is_cold: cgu.is_cold,
+                                                    c_src: if cgu_idx == 0 { c_src.clone() } else { None },
+                                                })
+                                                .collect();
+                                            // Compile largest CGU first (LPT): keep largest on this thread.
+                                            items.sort_by_key(|it| it.ll_ir.len());
+                                            first_item = items.pop();
+                                            rest_items = items;
+                                        }
+                                        Ok(llvm::EmitArtifact::Reused(ll_hash)) => {
+                                            let prev = t.prev_meta.as_ref().expect("Reused requires prev_meta");
+                                            if let Ok(meta_bytes) = serde_json::to_vec(&ObjectMeta {
+                                                inputs_hash: t.o_inputs_hash,
+                                                o_stamp: prev.o_stamp,
+                                                cgu_stamps: prev.cgu_stamps.clone(),
+                                                refused: prev.refused.clone(),
+                                                ll_hash: Some(ll_hash),
+                                            }) {
+                                                let _ = super::write_atomic(&t.meta_path, &meta_bytes);
+                                            }
+                                            mod_states[pos].lock().unwrap().outcome = Some(
+                                                match prev.refused.clone().filter(|_| t.is_checked) {
+                                                    Some(reason) => LlvmOutcome::Refused(reason),
+                                                    None => LlvmOutcome::Ok(prev.cgu_stamps.len()),
+                                                },
+                                            );
+                                        }
+                                        Ok(llvm::EmitArtifact::Refused(reason)) => {
+                                            mod_states[pos].lock().unwrap().outcome =
+                                                Some(LlvmOutcome::Refused(reason));
+                                        }
+                                        Err(e) => {
+                                            mod_states[pos].lock().unwrap().outcome = Some(
+                                                LlvmOutcome::Failed(format!("compiling {}: {e}", t.name)),
+                                            );
+                                        }
+                                    }
+                                }
+                                {
+                                    let mut q = queue.lock().unwrap();
+                                    q.emitting -= 1;
+                                    if !rest_items.is_empty() {
+                                        q.pending_cgus.extend(rest_items);
+                                        q.pending_cgus.sort_by_key(|it| it.ll_ir.len());
+                                    }
+                                    cv.notify_all();
+                                }
+                                if let Some(item) = first_item {
+                                    compile_cgu_item(item);
+                                }
+                            }
+                        }
+                    });
+                }
             });
 
-            for outcome in outcomes {
-                match outcome.expect("llvm outcome present") {
-                    LlvmOutcome::Ok => {}
+            for (pos, ms) in mod_states.into_iter().enumerate() {
+                match ms.into_inner().unwrap().outcome.expect("llvm outcome present") {
+                    LlvmOutcome::Ok(cgu_count) => {
+                        tasks[dirty_indices[pos]].cgu_count = cgu_count;
+                    }
                     LlvmOutcome::Refused(reason) => return Err(reason),
                     LlvmOutcome::Failed(msg) => fail(&format!("building {}: {msg}", file.display())),
                 }
@@ -2380,21 +2666,42 @@ impl Programs {
             }
         }
 
+        let mut owned_object_paths: Vec<PathBuf> = Vec::with_capacity(tasks.len());
         let link_hash: Option<Hash> = {
             let mut lh = blake3::Hasher::new();
-            lh.update(b"direct-llvm-link-v1\0");
+            lh.update(b"direct-llvm-link-v2\0");
             lh.update(&link_base_hash);
             let mut all_stamped = true;
             for t in &tasks {
-                let Some(st) = file_stamp(&t.o_path) else {
-                    all_stamped = false;
-                    break;
-                };
                 lh.update(&(t.name.len() as u64).to_le_bytes()).update(t.name.as_bytes());
-                lh.update(&st.len.to_le_bytes());
-                lh.update(&st.mtime_sec.to_le_bytes());
-                lh.update(&st.mtime_nsec.to_le_bytes());
-                lh.update(&st.ino.to_le_bytes());
+                lh.update(&(t.cgu_count as u64).to_le_bytes());
+                if t.cgu_count == 0 {
+                    owned_object_paths.push(t.o_path.clone());
+                    let Some(st) = file_stamp(&t.o_path) else {
+                        all_stamped = false;
+                        break;
+                    };
+                    lh.update(&st.len.to_le_bytes());
+                    lh.update(&st.mtime_sec.to_le_bytes());
+                    lh.update(&st.mtime_nsec.to_le_bytes());
+                    lh.update(&st.ino.to_le_bytes());
+                } else {
+                    for k in 0..t.cgu_count {
+                        let p = module_cgu_o_path(&t.o_path, k);
+                        let Some(st) = file_stamp(&p) else {
+                            all_stamped = false;
+                            break;
+                        };
+                        lh.update(&st.len.to_le_bytes());
+                        lh.update(&st.mtime_sec.to_le_bytes());
+                        lh.update(&st.mtime_nsec.to_le_bytes());
+                        lh.update(&st.ino.to_le_bytes());
+                        owned_object_paths.push(p);
+                    }
+                    if !all_stamped {
+                        break;
+                    }
+                }
             }
             all_stamped.then(|| lh.finalize().into())
         };
@@ -2425,7 +2732,7 @@ impl Programs {
             });
         }
 
-        let object_paths: Vec<&Path> = tasks.iter().map(|t| t.o_path.as_path()).collect();
+        let object_paths: Vec<&Path> = owned_object_paths.iter().map(PathBuf::as_path).collect();
         self.link_direct_program(
             ws,
             kit,

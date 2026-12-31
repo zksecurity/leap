@@ -72,7 +72,7 @@ impl<C: Core> Host for ElabHost<'_, C> {
         self.e.command.scope.ns
     }
     fn module(&self) -> Name {
-        self.e.module
+        self.e.main_module()
     }
     fn parser_scope(&self) -> &Scope {
         &self.view.scope

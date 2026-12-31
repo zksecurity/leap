@@ -1232,7 +1232,7 @@ pub fn visibility(m: &crate::meta::Meta, consts: &[&Const]) -> serde_json::Value
     if !modules.is_module(current) { return serde_json::json!({"module": false}); }
     let (mut absent, mut axioms, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
     for c in consts {
-        let form = m.env.index_of(c.name).and_then(|i| modules.exported_form(current, i));
+        let form = m.env.unseen_index_of(c.name).and_then(|i| modules.exported_form(current, i));
         let n = crate::name::name_json(&m.st.names, c.name);
         match form {
             Some(Exported::Absent) => absent.push(n),

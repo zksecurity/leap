@@ -1,1 +1,0 @@
-- `simp` unfolds a function whose `match` has a natural number literal, a pattern such as `n + 2` and a catch-all, instead of ``failed to generate equality theorems for `match` expression`` ([#1640](https://github.com/zksecurity/leap/issues/1640)).

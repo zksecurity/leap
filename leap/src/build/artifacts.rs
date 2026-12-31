@@ -637,6 +637,49 @@ impl Artifacts {
         bootstrap_sections_from(&self.names, &self.direct, &self.partial_axioms[..end], &self.unexposed_defs, placed, modules, 0)
     }
 
+    /// What extends a kernel image of the sections `image` by the dependencies `missing` (ascending): the image's own by their indices there
+    /// and hashes alone, then each of `missing`, whose index and whose imports' are those of `slots`.
+    pub(super) fn extension_sections(
+        &self,
+        placed: &[SectionAt],
+        modules: &crate::modules::Modules,
+        image: &[(u32, Hash)],
+        missing: &[usize],
+        slots: &[u32],
+    ) -> BootstrapSections {
+        let native = |index: u32, name: String| NativeModule {
+            index,
+            name,
+            imports: Vec::new(),
+            partial_axioms: Vec::new(),
+            expose_all: true,
+            expose_private_of: Vec::new(),
+            unexposed_defs: Default::default(),
+        };
+        let batch = (!self.partial_axioms.is_empty() && missing.len() >= PARTIAL_AXIOM_BATCH_THRESHOLD)
+            .then(|| PartialAxiomIndex::new(&self.partial_axioms, modules));
+        let kept = image.iter().map(|&(index, hash)| (native(index, String::new()), SectionAt { path: PathBuf::new(), offset: 0, len: 0, hash }));
+        let added = missing.iter().map(|&k| {
+            let (expose_all, expose_private_of) = modules.body_visibility(k as u32);
+            let module = NativeModule {
+                imports: self.direct[k].iter().map(|&(j, _)| (slots[j], placed[j].hash)).collect(),
+                partial_axioms: match &batch {
+                    Some(index) => index.seen_indices(modules, k as u32),
+                    None => seen_by_module(&self.partial_axioms, modules, k as u32).into_iter().map(|i| i as u32).collect(),
+                },
+                expose_all,
+                expose_private_of: expose_private_of.into_iter().map(|j| slots[j as usize]).collect(),
+                ..native(slots[k], self.names[k].clone())
+            };
+            (module, placed[k].clone())
+        });
+        BootstrapSections {
+            partial_axioms: self.partial_axioms.iter().map(|(k, name)| (slots[*k as usize], name.clone())).collect(),
+            unexposed_defs: self.unexposed_defs.iter().map(|(&k, names)| (slots[k as usize], names.clone())).collect(),
+            sections: kept.chain(added).collect(),
+        }
+    }
+
     fn native_with<A>(&self, k: usize, partial_axioms: Vec<A>, expose_all: bool, expose_private_of: Vec<u32>) -> NativeModule<A> {
         let imports = self.direct[k].iter().map(|&(j, _)| {
             (j as u32, self.kernel[j].unwrap_or_else(|| panic!("{} imports {}, which the kernel does not have", self.names[k], self.names[j])))

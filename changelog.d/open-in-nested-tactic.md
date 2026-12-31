@@ -1,1 +1,0 @@
-- `open … in` before a tactic no longer stops the build of a module with "index out of bounds" when that tactic runs inside one written in Lean, for example in a step of `calc` (#1675).

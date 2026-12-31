@@ -1,1 +1,0 @@
-- **Builds from source do less work per module.** What every module of a build needs of all its modules is computed once instead of once per module, and the references for the editor (`.ilean`) are collected with less copying.

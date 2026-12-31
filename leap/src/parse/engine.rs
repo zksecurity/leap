@@ -382,6 +382,8 @@ pub struct Graph {
     pub(super) decl_nodes: FxHashMap<Pid, (Name, u32, Name)>,
     /// The declarations read where Lean does not run (the builtin tables) that failed to run in Lean too.
     pub(super) lean_unreadable: rustc_hash::FxHashSet<(Name, u32, Name)>,
+    /// The parsers run in Lean whose whole infos this process asked for, whether it got them or not ([`Graph::is_info_settled`]).
+    settled_lean: FxHashSet<Pid>,
     /// In a forked lane, avoid writing to inherited zygote graph pages.
     lane_mode: bool,
     lane_nodes: Vec<P>,
@@ -438,6 +440,7 @@ impl Graph {
         self.aliases = FxHashMap::default();
         self.symbols = FxHashMap::default();
         self.decl_nodes = FxHashMap::default();
+        self.settled_lean = FxHashSet::default();
     }
 
     pub(super) fn set_lean_handle(&mut self, id: Pid, h: u32) {
@@ -1004,6 +1007,11 @@ impl Graph {
         }
         out
     }
+
+    /// Whether `p`'s info is as whole as this process can make it: `parsers::complete_info` was at each parser run in Lean that `p` is made of.
+    pub(super) fn is_info_settled(&self, p: Pid) -> bool { self.lean_nodes(p).iter().all(|q| self.settled_lean.contains(q)) }
+
+    pub(super) fn settle_info(&mut self, p: Pid) { self.settled_lean.insert(p); }
 
     /// Give the parsers run in Lean `infos` names their info, and compute again each info made of theirs.
     pub(super) fn set_lean_infos(&mut self, infos: Vec<(Pid, PInfo)>) {
@@ -2176,6 +2184,8 @@ pub struct Engine<'a> {
     pub lean_error: Option<(Name, String)>,
     /// Parser declarations the parse named (`parserOfStack`) that are not read yet.
     pub needed: Vec<Name>,
+    /// Parsers the parse named whose tokens are not all known, with their declarations ([`Graph::is_info_settled`]).
+    pub needed_infos: Vec<(Pid, Name)>,
     /// `P::Unsupported` holes hit during this parse that have not yet been tried in Lean.
     pub needed_unsupported: Vec<(Pid, Name)>,
     /// Deferred scoped parser namespaces opened by `open ... in` during this parse.
@@ -2186,7 +2196,7 @@ pub struct Engine<'a> {
 
 impl<'a> Engine<'a> {
     pub fn new(g: &'a Graph, rt: &'a mut dyn Interp, k: &'a Kinds, src: &'a str, lines: &'a [u32], antiquot_expr: Pid) -> Engine<'a> {
-        Engine { g, mapped: g.flat_nodes(), rt, k, verso_k: None, dep_check: None, src, lines, antiquot_expr, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_unsupported: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new() }
+        Engine { g, mapped: g.flat_nodes(), rt, k, verso_k: None, dep_check: None, src, lines, antiquot_expr, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_infos: Vec::new(), needed_unsupported: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new() }
     }
 
     /// Run a predicate closure; one that fails to evaluate counts as unsupported and is false.
@@ -2808,6 +2818,11 @@ impl<'a> Engine<'a> {
                                 self.needed.push(*d);
                                 return s.mk_unexpected("parser not read yet", true);
                             };
+                            if !self.g.is_info_settled(p) {
+                                // Its tokens too. The driver settles the info whatever comes of it, so that this asks once.
+                                self.needed_infos.push((p, *d));
+                                return s.mk_unexpected("parser not read yet", true);
+                            }
                             // `evalParserConst`: the parser's tokens added, in a context that does not share
                             // the parser cache.
                             let mut scope = (*c.scope).clone();
@@ -2888,7 +2903,7 @@ impl<'a> Engine<'a> {
                 }
                 let (g, k, verso_k, src, lines, ae) = (self.g, self.k, self.verso_k, self.src, self.lines, self.antiquot_expr);
                 let mut dep_check = self.dep_check.take();
-                let (mut unsupported, mut needed, mut needed_unsupported, mut needed_scoped, mut needed_lean_binds): (FxHashMap<Name, u32>, Vec<Name>, Vec<(Pid, Name)>, Vec<Name>, Vec<Pid>) = (FxHashMap::default(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                let (mut unsupported, mut needed, mut needed_infos, mut needed_unsupported, mut needed_scoped, mut needed_lean_binds): (FxHashMap<Name, u32>, Vec<Name>, Vec<(Pid, Name)>, Vec<(Pid, Name)>, Vec<Name>, Vec<Pid>) = (FxHashMap::default(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
                 let mut lean_error = None;
                 let mut native = |rt: &mut dyn Interp, id: Pid, input: &str, c: &Ctx, s: &mut St| {
                     let own;
@@ -2911,6 +2926,7 @@ impl<'a> Engine<'a> {
                         *unsupported.entry(n).or_default() += k;
                     }
                     needed.extend(e.needed);
+                    needed_infos.extend(e.needed_infos);
                     needed_unsupported.extend(e.needed_unsupported);
                     needed_scoped.extend(e.needed_scoped);
                     needed_lean_binds.extend(e.needed_lean_binds);
@@ -2923,6 +2939,7 @@ impl<'a> Engine<'a> {
                     *self.unsupported.entry(n).or_default() += k;
                 }
                 self.needed.extend(needed);
+                self.needed_infos.extend(needed_infos);
                 self.needed_unsupported.extend(needed_unsupported);
                 self.needed_scoped.extend(needed_scoped);
                 self.needed_lean_binds.extend(needed_lean_binds);

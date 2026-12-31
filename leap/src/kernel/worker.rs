@@ -1574,7 +1574,7 @@ impl BuildKernel {
     pub fn omit(&mut self, env: &Env, n: Name) {
         match self {
             Self::Background(w) => {
-                let i = env.index_of(n).expect("an installed constant");
+                let i = env.unseen_index_of(n).expect("an installed constant");
                 w.kept.preliminary_only.insert(i);
             }
             #[cfg(test)]
@@ -1643,7 +1643,7 @@ impl BuildKernel {
     pub fn hold(&mut self, env: &Env, n: Name, replacement: Const) {
         match self {
             Self::Background(w) => {
-                let i = env.index_of(n).expect("an installed constant");
+                let i = env.unseen_index_of(n).expect("an installed constant");
                 w.kept.held.insert(i, replacement);
                 if w.kept.confirmed.contains(&Confirmed::At(i)) {
                     w.kept.confirm_in_layer(n, Confirmed::Held(i));
@@ -2106,33 +2106,43 @@ impl BuildKernel {
                 // The kernel process replays the sections past the base image's from their files: those of partial
                 // artifacts are completed first. When it refuses the base and a section the base covers is not in its
                 // file, every section is completed and the image is written again without the base.
-                let complete_from = |sections: BootstrapSections, from: usize| {
-                    let BootstrapSections { partial_axioms, unexposed_defs, sections } = sections;
-                    let (kept, replayed) = sections.split_at(from.min(sections.len()));
-                    let ats: Vec<SectionAt> = replayed.iter().map(|(_, at)| at.clone()).collect();
-                    crate::build::partial::complete_sections(&ats);
-                    // Every section that cannot be completed is a cache failure, all of them recorded together, so that
-                    // one run again builds all their modules.
-                    let replayed = crate::build::par::map(replayed, |(m, at)| crate::build::partial::try_kernel_section(at).map(|at| (m.clone(), at)));
-                    let failed: Vec<crate::build::partial::CacheError> = replayed.iter().filter_map(|r| r.as_ref().err()).cloned().collect();
-                    if !failed.is_empty() { crate::build::partial::fatal_all(&failed); }
-                    let replayed: Vec<_> = replayed.into_iter().map(|r| r.expect("a completed section")).collect();
-                    BootstrapSections { partial_axioms, unexposed_defs, sections: kept.iter().cloned().chain(replayed).collect() }
-                };
                 // The base the kernel process considers, as it filters it.
                 let covered = base.as_ref().filter(|(_, order)| !order.is_empty() && order.len() < sections.sections.len()).map_or(0, |(_, order)| order.len());
-                let sections = complete_from(sections, covered);
+                let sections = completed_sections(sections, covered);
                 let order = |w: &mut Worker| -> BootstrapImageReply {
                     bincode::deserialize(&w.answer()??).map_err(|e| format!("kernel image section order: {e}"))?
                 };
                 w.request(&Request::WriteBootstrapImage(path.to_path_buf(), sections.clone(), base));
                 let mut written = order(w);
                 if let Ok(None) = written {
-                    w.request(&Request::WriteBootstrapImage(path.to_path_buf(), complete_from(sections.clone(), 0), None));
+                    w.request(&Request::WriteBootstrapImage(path.to_path_buf(), completed_sections(sections.clone(), 0), None));
                     written = order(w);
                 }
                 if let Err(BootstrapImageError::Kernel(_)) = written { give_up_damaged(&named_sections(&sections.sections)); }
                 written?.ok_or_else(|| BootstrapImageError::Kernel("a kernel image without a base refused its base".into()))
+            }
+            #[cfg(test)]
+            Self::Local(_) => unreachable!("file builds use the kernel process"),
+        }
+    }
+
+    /// Write at `path` the image `base` extended by the sections past those it covers, and return its replay order; none when the
+    /// kernel process refuses the base. `sections` has the base's own by their hashes alone, without a file, so nothing is replayed from zero.
+    pub fn extend_bootstrap_image(
+        &mut self,
+        path: &std::path::Path,
+        sections: BootstrapSections,
+        base: (std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>),
+    ) -> Result<Option<Vec<(u32, crate::artifact::Hash)>>, BootstrapImageError> {
+        match self {
+            Self::Background(w) => {
+                w.finish_pending()?;
+                let covered = base.1.len();
+                let sections = completed_sections(sections, covered);
+                w.request(&Request::WriteBootstrapImage(path.to_path_buf(), sections.clone(), Some(base)));
+                let written: BootstrapImageReply = bincode::deserialize(&w.answer()??).map_err(|e| format!("kernel image section order: {e}"))?;
+                if let Err(BootstrapImageError::Kernel(_)) = written { give_up_damaged(&named_sections(&sections.sections[covered..])); }
+                written
             }
             #[cfg(test)]
             Self::Local(_) => unreachable!("file builds use the kernel process"),
@@ -3222,7 +3232,7 @@ impl<'a> Declarations<'a> {
     fn index_of(self, name: Name) -> Option<usize> {
         match self.branch.and_then(|v| v.get(&name)) {
             Some(&i) => i.map(|i| i as usize),
-            None => self.env.index_of(name),
+            None => self.env.unseen_index_of(name),
         }.filter(|&i| i >= self.own_from)
     }
 
@@ -3278,7 +3288,7 @@ impl Worker {
 
     fn keep_module(&mut self, env: &Env, own: &FxHashSet<Name>) {
         // The recursors only the kernel has belong to their inductive block.
-        let keeps = |n: Name| own.contains(&n) || env.index_of(n).is_some_and(|i| env.is_kernel_only(i));
+        let keeps = |n: Name| own.contains(&n) || env.unseen_index_of(n).is_some_and(|i| env.is_kernel_only(i));
         let discarded: Vec<Name> = self.kept.tentative.iter().flat_map(|layer| &layer.names)
             .chain(self.pending.iter().flat_map(|batch| batch.names.iter().map(|(n, ..)| n)))
             .copied().filter(|&n| !keeps(n)).collect();
@@ -3442,7 +3452,7 @@ impl Worker {
         self.pending.len() < CHECK_WINDOW && self.kept.in_module() && self.deferred_failure.is_none()
             && self.branch.is_none() && self.kept.parked.is_empty() && self.absent.is_empty()
             && self.kept.unresolved.is_empty() && self.refused_before.is_empty()
-            && cs.iter().all(|c| env.index_of(c.name).is_some_and(|i| i >= end))
+            && cs.iter().all(|c| env.unseen_index_of(c.name).is_some_and(|i| i >= end))
     }
 
     fn submit(&mut self, st: &Store, env: &Env, cs: &[&Const]) -> Result<(), String> {
@@ -4238,7 +4248,7 @@ impl Kept {
     fn order_proof(&mut self, env: &Env, signature: usize, constants: &[Const]) {
         if constants.len() < 2 { return; }
         for (rank, c) in constants.iter().enumerate() {
-            if let Some(i) = env.index_of(c.name) && i >= signature {
+            if let Some(i) = env.unseen_index_of(c.name) && i >= signature {
                 self.proof_order.entry(i).or_insert((signature, rank));
             }
         }
@@ -6786,6 +6796,21 @@ fn write_bootstrap_image(
     write_bootstrap_image_bounded(path, set, base, BOOTSTRAP_REPLAY_BYTES)
 }
 
+/// `sections` with those past the first `from` in their files, a partial artifact's completed.
+fn completed_sections(sections: BootstrapSections, from: usize) -> BootstrapSections {
+    let BootstrapSections { partial_axioms, unexposed_defs, sections } = sections;
+    let (kept, replayed) = sections.split_at(from.min(sections.len()));
+    let ats: Vec<SectionAt> = replayed.iter().map(|(_, at)| at.clone()).collect();
+    crate::build::partial::complete_sections(&ats);
+    // Every section that cannot be completed is a cache failure, all of them recorded together, so that
+    // one run again builds all their modules.
+    let replayed = crate::build::par::map(replayed, |(m, at)| crate::build::partial::try_kernel_section(at).map(|at| (m.clone(), at)));
+    let failed: Vec<crate::build::partial::CacheError> = replayed.iter().filter_map(|r| r.as_ref().err()).cloned().collect();
+    if !failed.is_empty() { crate::build::partial::fatal_all(&failed); }
+    let replayed: Vec<_> = replayed.into_iter().map(|r| r.expect("a completed section")).collect();
+    BootstrapSections { partial_axioms, unexposed_defs, sections: kept.iter().cloned().chain(replayed).collect() }
+}
+
 /// Whether the bytes of the section `at` are in its file.
 fn in_file(at: &SectionAt) -> bool {
     std::fs::metadata(&at.path).is_ok_and(|m| at.offset.checked_add(at.len).is_some_and(|end| end <= m.len()))
@@ -8566,7 +8591,7 @@ mod tests {
 
         // A retracted installation waits for its own branch even if another branch defines its name.
         let mut env = env;
-        env.push_repeated(second);
+        env.push(second);
         let retracted = kept.retract(&env, 0);
         kept.parked.extend(retracted);
         assert!(kept.with_parked(&st, (&env).into(), &[]).is_empty());
@@ -8595,7 +8620,7 @@ mod tests {
         assert!(kept.key(&st, &env, &q) == Some(Confirmed::At(0)));
         kept.add_layer(&st, Declarations::branch(&env, None, own_from), &[&q]);
         assert!(kept.confirmed.is_empty());
-        let i = env.push_repeated(q.clone());
+        let i = env.push(q.clone());
         assert!(kept.resolve(&st, Declarations::branch(&env, None, own_from), &mut Vec::new()).is_empty());
         assert!(kept.confirmed.contains(&Confirmed::At(i)) && !kept.confirmed.contains(&Confirmed::At(0)));
         let parked = kept.retract(&env, 0);
@@ -8951,7 +8976,7 @@ mod tests {
         let value = Const { name: instance, ty, kind: Kind::Axiom, ..block.clone() };
         let cs = [&block, &constructor, &value];
         let env = Env::new(cs.iter().map(|c| (*c).clone()).collect());
-        let at = |n| Confirmed::At(env.index_of(n).unwrap());
+        let at = |n| Confirmed::At(env.unseen_index_of(n).unwrap());
         let mut kept = Kept { confirmed: [at(root), at(ctor)].into_iter().collect(), ..Kept::default() };
         let pending = kept.unchecked(&st, &cs, &env);
         assert_eq!(pending.iter().map(|c| c.name).collect::<Vec<_>>(), [instance]);
@@ -9852,6 +9877,26 @@ mod tests {
         assert_eq!(write_bootstrap_image(&dir.join("refused.image"), &partial, Some((&dir.join("missing.image"), &order[..1]))).unwrap(), None);
         assert!(!dir.join("refused.image").exists());
         assert!(write_bootstrap_image(&dir.join("based.image"), &partial, Some((&img_prefix, &order[..1]))).unwrap().is_some());
+
+        // An image extended by a module at a slot of its own, past a gap, the base's sections by their hashes alone: the base's order and then
+        // it, and no image without the base.
+        let slot = NativeModule { index: 7, name: native(1).name, imports: vec![(0, order[0].1)], partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() };
+        let base = NativeModule { index: 0, name: String::new(), imports: Vec::new(), ..slot.clone() };
+        let by_hash = SectionAt { path: std::path::PathBuf::new(), offset: 0, len: 0, hash: order[0].1 };
+        let extension = BootstrapSections { partial_axioms: Vec::new(), unexposed_defs: Default::default(), sections: vec![(base, by_hash), (slot, all_sections[1].1.clone())] };
+        let extended = dir.join("extended.image");
+        assert_eq!(write_bootstrap_image(&extended, &extension, Some((&dir.join("missing.image"), &order[..1]))).unwrap(), None);
+        assert!(!extended.exists());
+        let slots = write_bootstrap_image(&extended, &extension, Some((&img_prefix, &order[..1]))).unwrap().unwrap();
+        assert_eq!(slots, [order[0], (7, order[1].1)]);
+        let mut verify = Vec::new();
+        for request in [Request::LoadBootstrapImage(extended, slots, vec![]), Request::Declared(name(&st, a.name)), Request::Declared(name(&st, b.name)), Request::Quit] {
+            send(&mut verify, &request).unwrap();
+        }
+        let verified = run(verify);
+        let mut verified = verified.as_slice();
+        assert!(receive::<Response>(&mut verified).unwrap().result.unwrap().is_empty());
+        for _ in 0..2 { assert_eq!(receive::<Response>(&mut verified).unwrap().result.unwrap(), vec![1]); }
 
         // WriteImage + Retire release clean mapped image pages and still answer declarations cleanly.
         let img_restaged = dir.join("restaged.image");

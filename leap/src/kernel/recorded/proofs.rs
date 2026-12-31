@@ -32,7 +32,7 @@ pub(super) struct Place<'a> {
 
 const SEED: u128 = 0x243f_6a88_85a3_08d3_1319_8a2e_0370_7344;
 
-fn mix(mut h: u64, word: u64) -> u64 {
+const fn mix(mut h: u64, word: u64) -> u64 {
     h ^= word;
     h = h.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     h ^= h >> 31;
@@ -41,11 +41,22 @@ fn mix(mut h: u64, word: u64) -> u64 {
     h.wrapping_mul(0x94d0_49bb_1331_11eb)
 }
 
-fn absorb(h: u128, word: u64) -> u128 {
+const fn absorb(h: u128, word: u64) -> u128 {
     (mix((h >> 64) as u64, word) as u128) << 64 | mix(h as u64, word.rotate_left(29) ^ 0xa409_3822_299f_31d0) as u128
 }
 
-fn tagged(tag: u64) -> u128 { absorb(SEED, tag) }
+/// The hash of each tag alone, with which every node's begins.
+const TAGGED: [u128; 41] = {
+    let mut tags = [0; 41];
+    let mut tag = 0;
+    while tag < tags.len() {
+        tags[tag] = absorb(SEED, tag as u64);
+        tag += 1;
+    }
+    tags
+};
+
+fn tagged(tag: usize) -> u128 { TAGGED[tag] }
 
 fn absorb_wide(h: u128, word: u128) -> u128 { absorb(absorb(h, (word >> 64) as u64), word as u64) }
 
@@ -122,7 +133,7 @@ pub(super) fn levels(listing: &ConstSection<'_>) -> Vec<u128> {
 
 /// The nodes to compute fingerprints of, which have all those below them.
 pub(super) enum Nodes<'a> {
-    UpTo(u32),
+    Below(&'a Below),
     /// In order.
     These(&'a [u32]),
 }
@@ -130,7 +141,7 @@ pub(super) enum Nodes<'a> {
 /// The fingerprints of some of a listing's nodes, each with the doubt about the constants in it. Without a constant for a
 /// name, or of what no proof has, a fingerprint says nothing.
 pub(super) enum Prints {
-    /// Of all nodes up to one, in two tables: a pair of them would take almost twice the memory.
+    /// By the numbers of the nodes, in two tables: a pair of them would take almost twice the memory.
     All(Vec<u128>, Vec<Doubt>),
     Few(FxHashMap<u32, (u128, Doubt)>),
 }
@@ -191,14 +202,13 @@ pub(super) fn fingerprints(listing: &ConstSection<'_>, levels: &[u128], places: 
         }
     };
     match nodes {
-        Nodes::UpTo(last) => {
-            let count = listing.total_node_count().min(last as usize + 1);
-            let mut made = Prints::All(Vec::with_capacity(count), Vec::with_capacity(count));
-            for node in 0..count as u32 {
+        Nodes::Below(below) => {
+            let mut made = Prints::All(vec![0; below.count], vec![Doubt::Missing; below.count]);
+            for node in (0..below.count as u32).filter(|&node| below.has(node)) {
                 let (print, doubt) = print(node, &made);
                 let Prints::All(prints, doubts) = &mut made else { unreachable!() };
-                prints.push(print);
-                doubts.push(doubt);
+                prints[node as usize] = print;
+                doubts[node as usize] = doubt;
             }
             made
         }
@@ -214,13 +224,48 @@ pub(super) fn fingerprints(listing: &ConstSection<'_>, levels: &[u128], places: 
     }
 }
 
-/// The names of the listing's constants and structures, by their nodes.
-pub(super) fn named(listing: &ConstSection<'_>) -> Vec<u32> {
-    let mut seen = vec![false; listing.name_count()];
-    for node in 0..listing.total_node_count() as u32 {
-        if let E::Const(name, _) | E::Proj(name, ..) = listing.expr_view(node) { seen[name.0 as usize] = true; }
+/// Some of a listing's nodes, with all those below them, by their numbers.
+pub(super) struct Below {
+    /// How many there are up to the last.
+    count: usize,
+    marks: Vec<u64>,
+}
+
+impl Below {
+    fn has(&self, node: u32) -> bool { self.marks[node as usize / 64] >> (node % 64) & 1 != 0 }
+}
+
+/// The nodes of the terms `roots` of the listing, in one pass over it, and the names of the constants and structures in them, in order.
+pub(super) fn below(listing: &ConstSection<'_>, roots: impl IntoIterator<Item = u32>) -> (Below, Vec<u32>) {
+    let mut marks = vec![0u64; listing.total_node_count().div_ceil(64)];
+    let mut last = None;
+    for root in roots.into_iter().filter(|&root| (root as usize) < listing.total_node_count()) {
+        marks[root as usize / 64] |= 1 << (root % 64);
+        last = last.max(Some(root));
     }
-    (0..seen.len() as u32).filter(|&id| seen[id as usize]).collect()
+    let mut seen = vec![false; listing.name_count()];
+    for word in (0..last.map_or(0, |last| last as usize / 64 + 1)).rev() {
+        // The highest first: a node is after those it has, which can be of the same word.
+        let mut left = marks[word];
+        while left != 0 {
+            let bit = 63 - left.leading_zeros();
+            let node = word as u32 * 64 + bit;
+            let mut mark = |child: crate::expr::Expr| if child.0 < node { marks[child.0 as usize / 64] |= 1 << (child.0 % 64); };
+            match listing.expr_view(node) {
+                E::Const(name, _) => seen[name.0 as usize] = true,
+                E::Proj(name, _, a) => {
+                    seen[name.0 as usize] = true;
+                    mark(a);
+                }
+                E::App(a, b) | E::Lam(_, _, a, b) | E::Pi(_, _, a, b) => { mark(a); mark(b); }
+                E::Let(_, a, b, c, _) => { mark(a); mark(b); mark(c); }
+                E::MData(_, a) => mark(a),
+                _ => {}
+            }
+            left = marks[word] & ((1 << bit) - 1);
+        }
+    }
+    (Below { count: last.map_or(0, |last| last as usize + 1), marks }, (0..seen.len() as u32).filter(|&id| seen[id as usize]).collect())
 }
 
 /// The nodes of the terms `roots`, in order, and the names of the constants and structures in them.

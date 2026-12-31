@@ -609,7 +609,7 @@ fn judge_taken(listing: &ConstSection<'_>, levels: &[u128], theorems: &[(usize, 
             .filter_map(|(row, i)| Some((i, (theorems[i].1, import.proof(row?)?)))).unzip();
         if proofs.is_empty() { return Ok(()); }
         let (_, named) = proofs::reached(listing, proofs.iter().map(|&(node, _)| node));
-        let mut own = Own { module: &import.module, rows: ById::Few(FxHashMap::default()) };
+        let mut own = Own { module: &import.module, rows: ById::Few(FxHashMap::default()), below: None };
         let mut others = Vec::new();
         for (row, &id) in import.of_names(listing, &named).into_iter().zip(&named) {
             match row {
@@ -654,10 +654,11 @@ enum Verdict {
 fn judge(listing: &ConstSection<'_>, levels: &[u128], proofs: &[(u32, u128)], own: &Own<'_>, others: &[(u32, Option<(&str, u32)>)], imports: &mut dyn Imports, meta: &Meta, m: u32) -> Result<Vec<Verdict>, String> {
     let closure = if others.is_empty() { vec![] } else { imports.closure() };
     let modules = meta.modules.as_ref().expect("the build's modules");
-    let mut held: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    // By module, the names it has a constant of, each with the place of that.
+    let mut held: FxHashMap<u32, Vec<(u32, u32)>> = FxHashMap::default();
     for &(id, _) in others.iter().filter(|(_, place)| place.is_none()) {
         let Some(name) = listing.find_name(id, &meta.st.names) else { continue };
-        for i in meta.imported_positions(m, name) { held.entry(modules.original(modules.of_const(i))).or_default().push(id); }
+        for i in meta.imported_positions(m, name) { held.entry(modules.original(modules.of_const(i))).or_default().push((id, modules.place_in_module(i))); }
     }
     let every: Vec<u32> = others.iter().map(|&(id, _)| id).collect();
     let mut verdicts = vec![Verdict::Other; proofs.len()];
@@ -666,12 +667,19 @@ fn judge(listing: &ConstSection<'_>, levels: &[u128], proofs: &[(u32, u128)], ow
         // The constants of each name, in the canonical order of their modules. One without a row is another module's.
         let mut found: FxHashMap<u32, Vec<(std::rc::Rc<ImportRows>, u32)>> = FxHashMap::default();
         for &module in &closure {
-            let ids = if all { &every } else { held.get(&module).map_or(&[][..], |ids| ids) };
-            if ids.is_empty() { continue; }
+            let held = if all { None } else { held.get(&module) };
+            if !all && held.is_none() { continue; }
             let import = imports.rows_at(module)?;
-            for (row, &id) in import.of_names(listing, ids).into_iter().zip(ids) {
-                if let Some(row) = row { found.entry(id).or_default().push((import.clone(), row)); }
+            let mut add = |id: u32, row: Option<u32>| if let Some(row) = row { found.entry(id).or_default().push((import.clone(), row)); };
+            // The places of the names; those of a constant that isn't there, which the environment has otherwise than the module lists them, by search.
+            let mut searched: Vec<u32> = if all { every.clone() } else { vec![] };
+            for &(id, place) in held.into_iter().flatten() {
+                match import.at(place, listing, id) {
+                    Ok(row) => add(id, row),
+                    Err(()) => searched.push(id),
+                }
             }
+            if !searched.is_empty() { for (row, &id) in import.of_names(listing, &searched).into_iter().zip(&searched) { add(id, row); } }
         }
         // The kernel sees a theorem over what other imports have of its name.
         for found in found.values_mut().filter(|found| found.len() > 1) {
@@ -691,9 +699,9 @@ fn judge(listing: &ConstSection<'_>, levels: &[u128], proofs: &[(u32, u128)], ow
             }
         }
         let roots = left.iter().map(|&i| proofs[i].0);
-        let prints = match own.rows {
-            ById::All(_) => proofs::fingerprints(listing, levels, &places, Nodes::UpTo(roots.max().expect("a proof left"))),
-            ById::Few(_) => proofs::fingerprints(listing, levels, &places, Nodes::These(&proofs::reached(listing, roots).0)),
+        let prints = match &own.below {
+            Some(below) => proofs::fingerprints(listing, levels, &places, Nodes::Below(below)),
+            None => proofs::fingerprints(listing, levels, &places, Nodes::These(&proofs::reached(listing, roots).0)),
         };
         left.retain(|&i| {
             let (node, recorded) = proofs[i];
@@ -742,6 +750,8 @@ fn judge(listing: &ConstSection<'_>, levels: &[u128], proofs: &[(u32, u128)], ow
 struct Own<'a> {
     module: &'a str,
     rows: ById<u32>,
+    /// The nodes of the proofs, when `rows` has all the names of the listing that they have.
+    below: Option<proofs::Below>,
 }
 
 /// The name of the listing's constant at `position`.
@@ -794,8 +804,8 @@ struct Comparison<'a> {
     rows: Rows,
     /// The theorems with a row, by their positions in the listing, and the fingerprints of their proofs.
     theorems: Vec<(usize, u128)>,
-    /// The rows of the module's constants that terms name, and the names of imports' constants with the row the kernel's terms
-    /// have, if they do: some only proofs have. Both are empty without theorems.
+    /// The rows of the module's constants that the proofs name, and the names of imports' constants that they have with the row the
+    /// kernel's terms have, if they do: some only proofs have. Both are empty without theorems.
     own: Own<'a>,
     others: Vec<(u32, Option<(&'a str, u32)>)>,
 }
@@ -847,16 +857,18 @@ fn compare<'a>(constants: &'a [u8], kernel: &'a [u8], imports: &mut dyn Imports)
         return Err(format!("the kernel has {}, which the module doesn't list", walk.names.display(missing.name)));
     }
     let theorems: Vec<(usize, u128)> = positions.iter().enumerate().filter_map(|(i, row)| Some((i, kernel.declared[(*row)? as usize].proof?))).collect();
-    let (mut own, mut others) = (Own { module: kernel.module, rows: ById::All(Vec::new()) }, Vec::new());
+    let (mut own, mut others) = (Own { module: kernel.module, rows: ById::All(Vec::new()), below: None }, Vec::new());
     if !theorems.is_empty() {
         let mut rows = vec![None; listing.name_count()];
         let imported = walk.imported();
-        for id in proofs::named(&listing) {
+        let (below, named) = proofs::below(&listing, theorems.iter().map(|&(i, _)| listing.proof(i).expect("a theorem")));
+        for id in named {
             let name = walk.table.number(&mut walk.names, id);
             rows[id as usize] = row(name);
             if row(name).is_none() { others.push((id, imported.get(&name).copied().flatten())); }
         }
         own.rows = ById::All(rows);
+        own.below = Some(below);
     }
     drop(walk);
     let compared = Compared { recorded, imported: without.len(), ..Compared::default() };
@@ -1525,12 +1537,12 @@ mod tests {
                 places.set(id, Place { doubt: Doubt::Sure, module, row });
             }
             let node = section.proof(theorem).unwrap();
-            let prints = proofs::fingerprints(&section, &levels, &places, Nodes::UpTo(node));
+            let prints = proofs::fingerprints(&section, &levels, &places, Nodes::Below(&proofs::below(&section, [node]).0));
             prints.of(node)
         };
         let mut meta = Meta::new(st, Env::new(vec![]), Default::default());
         meta.modules = Some(Modules::empty());
-        let own = { let mut rows = ById::Few(FxHashMap::default()); rows.set(of_type, 0); Own { module: "N", rows } };
+        let own = { let mut rows = ById::Few(FxHashMap::default()); rows.set(of_type, 0); Own { module: "N", rows, below: None } };
         let others: Vec<(u32, Option<(&str, u32)>)> = ids.iter().map(|&id| (id, None)).collect();
         let verdict = |theorem: usize, print: u128| {
             let mut imports = Stored { dir: &dir, modules: modules.to_vec(), closure: vec![0, 1], of: vec![] };

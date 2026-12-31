@@ -2639,6 +2639,11 @@ impl<C: Core> Elab<C> {
             return;
         }
         self.aux_name_idx += 1;
+        // It takes the block's declarations from the command's snapshot (`Command.Context.snap?`), which a command that
+        // Lean code elaborates doesn't have (`withoutCommandIncrementality`).
+        if super::lean_meta::in_forwarded_command::<C>() {
+            return;
+        }
         let log_has_err_or_sorry = |log: &super::log::MessageLog| -> bool {
             log.has_errors()
                 || log.iter().any(|m| m.severity == super::log::Severity::Error || m.flags.has_sorry)

@@ -21,6 +21,7 @@ eval_msgs: [42, ({ x := 3, s := "hi" }, true)]
 syntax_msgs: [100, 20, 13, 12, 99]
 sorry_msgs: [<cmd>:1:8: warning: declaration uses `sorry`] has_info: true
 realize_msgs: [eqns(Nat.add)=some (2), eqns(localRec)=some (2), eqns(Nat.mul)=some (2)]
+realize_thms_ok: true
 kernel_refusal: true
 branch_isolated: true
 err_recovered: true
@@ -28,6 +29,8 @@ unloaded_ok: true
 nested_ok: true
 set_main_mod_ok: true
 nested_inc_ok: true
+hygienic_macro_decls_ok: true
+tactic_backtrack_ok: true
 no_root_leak_all: true
 -/
 #guard_msgs in
@@ -74,7 +77,23 @@ def localRec : Nat → Nat | 0 => 1 | n + 1 => localRec n + 1
 theorem t_loc : localRec 2 = 3 := by
   check_eqns localRec
   simp [localRec]
+
+def localMatch (a b : Nat) : Nat :=
+  match a, b with
+  | 0, 0 => 1
+  | _, _ => 2
+theorem t_match : localMatch 0 0 = 1 := by
+  simp [localMatch]
 "
+  let isThm (env : Environment) (n : Name) : Bool :=
+    match (env.setExporting false).find? n, env.checked.get.find? n with
+    | some (.thmInfo _), some (.thmInfo _) => true
+    | _, _ => false
+  let matchEq1 := mkPrivateName e5a `localMatch.match_1.eq_1
+  let matchEq2 := mkPrivateName e5a `localMatch.match_1.eq_2
+  let realizeThmsOk :=
+    isThm e5a `localRec.eq_1 && isThm e5a `localRec.eq_2 &&
+    isThm e5a matchEq1 && isThm e5a matchEq2
   let (e5b, m5b, _) ← runCmds e5a "
 theorem t_chain : localRec 3 = 4 := by
   check_eqns Nat.mul
@@ -175,7 +194,45 @@ run_cmd logInfo m!\"OUTER_INC_MOD={(← getEnv).mainModule}\"
     (mNestedInc.filter (· == "Lean.Name : Type")).length == 2 &&
     mNestedInc.any (fun s => s == "OUTER_INC_MOD=Outer")
 
-  let noLeakAll := [e1, eCustom, e2, e3, e4, e5a, e5b, eBad, eBranchA, eBranchB, eNested, eMod, eNestedInc].all noRootLeak
+  -- 12. Repeated macro invocations declaring hygienic names (as in multi-target `lakefile.lean`)
+  let hygBase := base.setMainModule `LakefileTest
+  let hygSrc := "
+macro \"mk_target \" v:term : command => `(def configDecl : Nat := $v)
+mk_target 10
+mk_target 20
+mk_target 30
+"
+  let (eHyg, mHyg, _) ← runCmds hygBase hygSrc "lakefile.lean"
+  let hygDecls := eHyg.constants.map₂.toList.filter (fun (n, _) => n.toString.startsWith "configDecl.")
+  let hygienicMacroDeclsOk := mHyg.isEmpty && hygDecls.length == 3 && noRootLeak eHyg
+
+  -- 13. Tactic calling `addDecl` inside a backtracking native declaration (`first | ... | ...`)
+  --     after queuing an auxiliary declaration must queue and backtrack cleanly without name collisions
+  let backtrackSrc := "
+open Lean Meta Elab
+elab \"addAuxThenFail\" : tactic => do
+  let some parent ← Term.getDeclName? | throwError \"no decl\"
+  let n := parent ++ `tacAux
+  liftM (m := CoreM) <| addDecl (.thmDecl {
+    name := n
+    levelParams := []
+    type := mkConst ``True
+    value := mkConst ``True.intro
+  })
+  throwError \"intentional tactic fail\"
+theorem tRetry : True := by
+  have h1 : 1 + 1 = 2 := by decide
+  first
+  | (have h2 : 2 + 2 = 4 := by decide
+     addAuxThenFail)
+  | (have h2 : 2 + 2 = 4 := by decide
+     exact trivial)
+"
+  let (eBacktrack, mBacktrack, _) ← runCmds base backtrackSrc "Backtrack.lean"
+  let kcRetry := match Kernel.check eBacktrack {} (mkConst `tRetry) with | .ok _ => true | .error _ => false
+  let tacticBacktrackOk := mBacktrack.isEmpty && kcRetry && !eBacktrack.contains `tRetry.tacAux
+
+  let noLeakAll := [e1, eCustom, e2, e3, e4, e5a, e5b, eBad, eBranchA, eBranchB, eNested, eMod, eNestedInc, eHyg, eBacktrack].all noRootLeak
 
   IO.println s!"priv_default: {privDefault}"
   IO.println s!"priv_custom: {privCustom}"
@@ -185,6 +242,7 @@ run_cmd logInfo m!\"OUTER_INC_MOD={(← getEnv).mainModule}\"
   IO.println s!"syntax_msgs: {m3a ++ m3b}"
   IO.println s!"sorry_msgs: {m4} has_info: {hasInfo}"
   IO.println s!"realize_msgs: {m5a ++ m5b}"
+  IO.println s!"realize_thms_ok: {realizeThmsOk}"
   IO.println s!"kernel_refusal: {kernelRefusal}"
   IO.println s!"branch_isolated: {branchIsolated}"
   IO.println s!"err_recovered: {errRecovered}"
@@ -192,4 +250,6 @@ run_cmd logInfo m!\"OUTER_INC_MOD={(← getEnv).mainModule}\"
   IO.println s!"nested_ok: {nestedOk}"
   IO.println s!"set_main_mod_ok: {setMainModOk}"
   IO.println s!"nested_inc_ok: {nestedIncOk}"
+  IO.println s!"hygienic_macro_decls_ok: {hygienicMacroDeclsOk}"
+  IO.println s!"tactic_backtrack_ok: {tacticBacktrackOk}"
   IO.println s!"no_root_leak_all: {noLeakAll}"

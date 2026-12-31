@@ -254,6 +254,35 @@ pub struct Const {
     pub unsafe_: bool,
 }
 
+/// Lean's `subsumesInfo`: whether importing `a` over `b`, two constants of one name, keeps `a` without a conflict. `same_type` compares
+/// their types, and `is_prop` is `isPropCheap` of `a`'s type in the environment of the import.
+pub(crate) fn subsumes(a: &Const, b: &Const, same_type: impl FnOnce() -> bool, is_prop: impl FnOnce() -> bool) -> bool {
+    a.name == b.name && a.lparams == b.lparams && match (&a.kind, &b.kind) {
+        (Kind::Thm { .. }, Kind::Thm { .. }) => a.all() == b.all() && same_type(),
+        (Kind::Thm { .. }, Kind::Axiom) => a.all() == [b.name] && !b.unsafe_ && same_type(),
+        (Kind::Axiom, Kind::Axiom) => a.unsafe_ == b.unsafe_ && same_type() && is_prop(),
+        _ => false,
+    }
+}
+
+/// The first half of Lean's `isPropCheap`: `p` and the number of `xs` when `ty` is `∀ ..., p xs...`, `p` a constant.
+pub(crate) fn prop_head(st: &Store, mut ty: Expr) -> Option<(Name, usize)> {
+    while let expr::E::Pi(_, _, _, body) = st.get(ty) { ty = body; }
+    let mut args = 0;
+    while let expr::E::App(f, _) = st.get(ty) { ty = f; args += 1; }
+    let expr::E::Const(n, _) = st.get(ty) else { return None };
+    Some((n, args))
+}
+
+/// The second half: whether `ty`, the type of `p`, is `∀ args..., Prop` with `args` arguments.
+pub(crate) fn is_predicate(st: &Store, mut ty: Expr, args: usize) -> bool {
+    for _ in 0..args {
+        let expr::E::Pi(_, _, _, body) = st.get(ty) else { return false };
+        ty = body;
+    }
+    matches!(st.get(ty), expr::E::Sort(l) if st.lv.is_zero(l))
+}
+
 impl Const {
     /// Whether this constant carries a value (definition, theorem, or opaque), without forcing lazy proof decoding.
     #[inline]
@@ -2016,30 +2045,30 @@ impl Env {
 
     /// Register a lazy artifact-backed constant without decoding its terms.
     pub(crate) fn push_lazy(&mut self, name: Name, source: (u32, u32), lparams: u32) -> usize {
-        let (i, n) = (self.len(), name.0 as usize);
-        while self.index.len() <= n {
-            self.index.push(u32::MAX);
-        }
-        assert!(self.index[n] == u32::MAX, "a second constant of one name");
-        self.revise(name, i as u32);
+        let i = self.place(name);
         self.consts.push_lazy(name, source, lparams);
         i
     }
 
-    /// Register a lazy artifact-backed constant whose name already exists outside the current import closure.
-    pub(crate) fn push_repeated_lazy(&mut self, name: Name, source: (u32, u32), lparams: u32) -> usize {
-        let i = self.len();
-        let old = self.index_of(name).expect("a constant of the name") as u32;
-        self.tables.repeated.entry(name).or_insert_with(|| vec![old]).push(i as u32);
+    /// The position of a new constant `name`, which the index has for the name from now on ([`Env::point`] selects another). The
+    /// constants that have the name already stay beside it, for the modules and the environments that see them.
+    fn place(&mut self, name: Name) -> usize {
+        let (i, n) = (self.len(), name.0 as usize);
+        while self.index.len() <= n {
+            self.index.push(u32::MAX);
+        }
+        let old = self.index[n];
+        if old != u32::MAX {
+            self.tables.repeated.entry(name).or_insert_with(|| vec![old]).push(i as u32);
+        }
         self.revise(name, i as u32);
-        self.consts.push_lazy(name, source, lparams);
         i
     }
 
     /// Number of universe parameters of `n`, without decoding `n`'s constant or terms.
     #[inline]
     pub fn lparam_count(&self, n: Name) -> Option<usize> {
-        let i = self.index_of(n)?;
+        let i = self.unseen_index_of(n)?;
         let count = self.tables.imported.len();
         Some(if i < count { self.tables.imported.lparam_count(i) } else { self.consts.lparam_count(i - count) })
     }
@@ -2236,6 +2265,17 @@ impl Env {
         (!exact).then_some((parent, i))
     }
 
+    /// Whether the pending proof of a public theorem can declare `n` made private, a name that the store may not have yet
+    /// (`proof_parent`): one of the module's constants is a prefix of `n`.
+    pub(crate) fn public_proof_may_declare(&self, st: &Store, mut n: Name) -> bool {
+        if self.consts.pending.is_empty() { return false; }
+        while !n.is_anon() {
+            if self.unseen_index_of(n).is_some_and(|i| i >= self.imported_len()) { return true; }
+            n = st.names.prefix(n);
+        }
+        false
+    }
+
     pub(crate) fn nested_constant(&self, st: &Store, index: usize, n: Name, public: bool) -> Option<&Const> {
         let local = index - self.imported_len();
         let pending = self.consts.pending.get(&local)?;
@@ -2254,24 +2294,7 @@ impl Env {
     pub fn push(&mut self, c: Const) -> usize { self.push_with_proof(c, None) }
 
     pub(crate) fn push_with_proof(&mut self, c: Const, proof: Option<Proof>) -> usize {
-        let (i, n) = (self.len(), c.name.0 as usize);
-        while self.index.len() <= n {
-            self.index.push(u32::MAX);
-        }
-        assert!(self.index[n] == u32::MAX, "a second constant of one name");
-        self.revise(c.name, i as u32);
-        self.consts.push(c, proof);
-        i
-    }
-    /// Add a constant whose name a constant the current module does not see already has: both are kept, and the
-    /// index has the new one ([`Env::point`] selects another).
-    pub fn push_repeated(&mut self, c: Const) -> usize { self.push_repeated_with_proof(c, None) }
-
-    pub(crate) fn push_repeated_with_proof(&mut self, c: Const, proof: Option<Proof>) -> usize {
-        let i = self.len();
-        let old = self.index_of(c.name).expect("a constant of the name") as u32;
-        self.tables.repeated.entry(c.name).or_insert_with(|| vec![old]).push(i as u32);
-        self.revise(c.name, i as u32);
+        let i = self.place(c.name);
         self.consts.push(c, proof);
         i
     }
@@ -2306,7 +2329,7 @@ impl Env {
     /// Make the `i`-th constant the one of its name.
     pub fn point(&mut self, i: usize) {
         let n = self.name_at(i);
-        if self.index_of(n) != Some(i) {
+        if self.unseen_index_of(n) != Some(i) {
             self.revise(n, i as u32);
         }
     }
@@ -2361,12 +2384,12 @@ impl Env {
     }
     #[inline]
     pub(crate) fn get_eager(&self, n: Name) -> Option<&Const> {
-        let i = self.index_of(n)?;
+        let i = self.unseen_index_of(n)?;
         Some(self.at_eager(i))
     }
     #[inline]
     pub(crate) fn get_indexed_eager(&self, n: Name) -> Option<(usize, &Const)> {
-        let i = self.index_of(n)?;
+        let i = self.unseen_index_of(n)?;
         Some((i, self.at_eager(i)))
     }
     pub fn name_at(&self, i: usize) -> Name {
@@ -2571,17 +2594,19 @@ impl Env {
     /// The constant named `n` with its position among the environment's constants.
     #[inline]
     pub fn get_indexed(&self, st: &Store, n: Name) -> Option<(usize, &Const)> {
-        let i = self.index_of(n)?;
+        let i = self.unseen_index_of(n)?;
         Some((i, self.at(st, i)))
     }
+    /// The constant that the index has for the name `n`: the one the current module selected or the last one added, which can be one that
+    /// the current module or environment does not see. [`crate::core::Core::const_index`] gives the one that it sees.
     #[inline]
-    pub fn index_of(&self, n: Name) -> Option<usize> {
+    pub fn unseen_index_of(&self, n: Name) -> Option<usize> {
         let i = *self.index.as_slice().get(n.0 as usize)?;
         (i != u32::MAX).then_some(i as usize)
     }
     #[inline]
     pub fn contains(&self, n: Name) -> bool {
-        self.index_of(n).is_some()
+        self.unseen_index_of(n).is_some()
     }
 }
 
@@ -3721,7 +3746,7 @@ mod structural_source_tests {
                 kind: Kind::Thm { value: LazyExpr::Pending(0), all: Block::Alone },
             }, Some(proof))
         });
-        let active = |n| env.index_of(n).map(|i| i as u32);
+        let active = |n| env.unseen_index_of(n).map(|i| i as u32);
         assert_eq!(env.proof_parent(&st, scoped, active), Some((inner, b)));
         assert_eq!(env.proof_parent(&st, private, active), None);
         assert_eq!(env.proof_parent(&st, child, active), Some((inner, b)));
@@ -3743,7 +3768,7 @@ mod structural_source_tests {
             name, lparams: Vec::new(), ty, unsafe_: false,
             kind: Kind::Thm { value: LazyExpr::Pending(0), all: Block::Alone },
         }, Some(proof));
-        assert!(before.branch(&mut None).index_of(name).is_none());
+        assert!(before.branch(&mut None).unseen_index_of(name).is_none());
         let revision = env.revision();
         let reader = env.publish().branch(&mut None);
         let mut reader_store = st.publish().branch(Default::default());
@@ -3761,7 +3786,7 @@ mod structural_source_tests {
         drop(worker);
         assert!(env.complete_proof(&st, i));
         assert_eq!(env.revision(), revision);
-        assert_eq!(env.index_of(name), Some(i));
+        assert_eq!(env.unseen_index_of(name), Some(i));
         assert_eq!(env.len(), 1);
         assert!(env.at_eager(i).eager_value().is_some());
         assert!(reader.at_eager(i).eager_value().is_none());
@@ -3841,9 +3866,9 @@ mod structural_source_tests {
         std::thread::spawn(move || {
             let mut cursor = None;
             let mut reader = one.branch(&mut cursor);
-            assert_eq!(reader.index_of(Name(1)), Some(0));
-            assert_eq!(reader.index_of(Name(2)), Some(first));
-            assert_eq!(reader.index_of(Name(3)), None);
+            assert_eq!(reader.unseen_index_of(Name(1)), Some(0));
+            assert_eq!(reader.unseen_index_of(Name(2)), Some(first));
+            assert_eq!(reader.unseen_index_of(Name(3)), None);
             assert!(!reader.has_kernel_only());
             // The reader and the writer can allocate the same slot independently.
             assert_eq!(reader.push(declaration(4)), hidden);
@@ -3852,22 +3877,22 @@ mod structural_source_tests {
             cursor = Some(reader.into_reader());
 
             let mut reader = two.branch(&mut cursor);
-            assert_eq!(reader.index_of(Name(2)), Some(second));
-            assert_eq!(reader.index_of(Name(3)), Some(third));
-            assert_eq!(reader.index_of(Name(4)), None);
+            assert_eq!(reader.unseen_index_of(Name(2)), Some(second));
+            assert_eq!(reader.unseen_index_of(Name(3)), Some(third));
+            assert_eq!(reader.unseen_index_of(Name(4)), None);
             assert!(!reader.is_kernel_only(hidden));
             assert!(reader.is_kernel_only(third));
             // An unselected branch can reference a name beyond the selected index.
             let walk = reader.enter(hidden_revision);
-            assert_eq!(reader.index_of(Name(999)), Some(hidden));
+            assert_eq!(reader.unseen_index_of(Name(999)), Some(hidden));
             assert_eq!(reader.at_eager(hidden).name, Name(999));
             reader.leave(&walk);
-            assert_eq!(reader.index_of(Name(999)), None);
+            assert_eq!(reader.unseen_index_of(Name(999)), None);
             cursor = Some(reader.into_reader());
 
             let reader = again.branch(&mut cursor);
-            assert_eq!(reader.index_of(Name(2)), Some(first));
-            assert_eq!(reader.index_of(Name(3)), None);
+            assert_eq!(reader.unseen_index_of(Name(2)), Some(first));
+            assert_eq!(reader.unseen_index_of(Name(3)), None);
         }).join().unwrap();
     }
 
@@ -3982,7 +4007,7 @@ mod structural_source_tests {
         let frozen = env.revision();
         env.forget(Name(2));
         for n in 4..7 { env.push(c(n)); }
-        let index = |env: &Env| (0..8).map(|n| env.index_of(Name(n))).collect::<Vec<_>>();
+        let index = |env: &Env| (0..8).map(|n| env.unseen_index_of(Name(n))).collect::<Vec<_>>();
         let module = (env.revision(), index(&env));
         let mut expected = Env::new(Vec::new());
         for n in 1..4 { expected.push(c(n)); }

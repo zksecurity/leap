@@ -1115,6 +1115,19 @@ impl DependencySet {
         Ok(self.modules.iter().filter(|m| taken.contains(m.header.module.as_str())).map(|m| (m.header.module.clone(), m.hash)).collect())
     }
 
+    /// Whether the kernel section of each module after the toolchain's is here, in the set's file or in the user's store's, which takes the place
+    /// of a prefix in the set when it is read past its end ([`super::partial::whole`]).
+    pub(crate) fn dependencies_are_whole(&self) -> bool {
+        let store = crate::artifact::user_cache().join("artifacts");
+        let dependencies = &self.modules[self.toolchain_len()..];
+        super::par::all_indexed(dependencies.len(), |k| {
+            let m = &dependencies[k];
+            let Ok((offset, len, _)) = m.directory.place(crate::artifact::Section::Kernel) else { return false };
+            let reaches = |path: &Path| std::fs::metadata(path).is_ok_and(|file| (offset + len) as u64 <= file.len());
+            reaches(&m.path) || reaches(&crate::artifact::path(&store, &m.hash))
+        })
+    }
+
     /// The number of its first modules that are the toolchain's set: all of a toolchain's set's.
     pub fn toolchain_len(&self) -> usize {
         self.layers.map_or(self.modules.len(), |l| l.toolchain)

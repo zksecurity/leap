@@ -210,7 +210,7 @@ fn materialize<C: Core>(rt: &mut Rt<H<C>>, view: &View) -> R<Obj> {
 }
 
 fn key<C: Core>(rt: &mut Rt<H<C>>, n: Name) -> (Name, Option<usize>) {
-    (n, rt.elab().m.env().index_of(n))
+    (n, rt.elab().m.env().unseen_index_of(n))
 }
 
 /// The constant `n` (borrowed) as an environment with constants `consts` at the given level sees it.

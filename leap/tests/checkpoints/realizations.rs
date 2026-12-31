@@ -1907,3 +1907,1095 @@ fn restored_states_forget_reused_realizations() {
 fn a_match_with_a_literal_and_an_offset_has_its_equations() {
     check_project(&[("CompPoly", include_str!("../fixtures/match_literal_equations.lean"))]);
 }
+
+/// Realizations executed inside `Meta.realizeValue`'s isolated scope run with the enclosing build's
+/// `in_file` mode and flush kernel checks before the temporary elaborator exits: native matcher
+/// equations are proved as theorems (not axioms) in both preliminary and checked views, valid
+/// realizations survive into a subsequent scope-0 build, and ill-typed `realizeConst` or direct
+/// `addDecl` theorems are rejected by the kernel instead of escaping unchecked.
+#[test]
+fn isolated_realization_scope_proves_match_eqns_and_checks_kernel() {
+    let valid_source = r#"import Lean
+open Lean Meta
+
+structure IsoKey where
+  tag : Nat
+deriving BEq, Hashable, TypeName
+
+structure EnvBox where
+  env : Environment
+  names : Array Name
+deriving TypeName
+
+def h : Nat → Nat
+  | 0 => 10
+  | n + 1 => n
+
+def ciKind (o : Option ConstantInfo) : String :=
+  match o with
+  | none => "none"
+  | some (.thmInfo _) => "thm"
+  | some (.axiomInfo _) => "axiom"
+  | some (.defnInfo _) => "defn"
+  | some _ => "other"
+
+def extractFrozen (env : Environment) (decl : Name) (tag : Nat) : IO Environment := do
+  let dyn ← env.realizeValue decl ({ tag } : IsoKey) fun rEnv _ =>
+    return .mk ({ env := rEnv, names := #[] } : EnvBox)
+  let some box := dyn.get? EnvBox | throw (IO.userError "bad dyn")
+  return box.env
+
+def freezeHere (e : Environment) (opts : Options) (tagName : Name) : MetaM Environment := do
+  let .ok e1 := e.addDeclCore 0 0 (.axiomDecl {
+    name := tagName
+    levelParams := []
+    type := mkConst ``Nat
+    isUnsafe := false
+  }) none | throwError "addDeclCore failed"
+  e1.enableRealizationsForConst opts tagName
+
+def runValidIso : MetaM Unit := do
+  let env ← getEnv
+  let matchName := if env.contains `h.match_1 then `h.match_1 else mkPrivateName env `h.match_1
+  setEnv (← env.enableRealizationsForConst (← getOptions) ``h)
+  let box1 : EnvBox ← Meta.realizeValue ``h ({ tag := 1 } : IsoKey) do
+    let eqns ← Match.getEquationsForImpl matchName
+    let some defEqns ← getEqnsFor? ``h | throwError "no eqns for h"
+    let allEqns := eqns.eqnNames ++ defEqns
+    let e ← getEnv
+    let mut parts := #[]
+    for n in allEqns do
+      parts := parts.push s!"{ciKind (e.find? n)}/{ciKind (e.checked.get.find? n)}"
+    IO.println s!"inside_match: {String.intercalate "," parts.toList}"
+    pure ⟨← freezeHere e (← getOptions) `hDummy1, allEqns⟩
+  let froz1 ← extractFrozen box1.env `hDummy1 10
+  let mut outParts := #[]
+  for n in box1.names do
+    let lvls := (froz1.find? n).map (·.levelParams.map Level.param) |>.getD []
+    let c := mkConst n lvls
+    let kc := match Kernel.check froz1 {} c with | .ok _ => "ok" | .error _ => "err"
+    let kd := match Kernel.isDefEq froz1 {} c c with | .ok true => "ok" | _ => "err"
+    outParts := outParts.push s!"{ciKind (froz1.find? n)}/{ciKind (froz1.checked.get.find? n)}/{kc}/{kd}"
+  IO.println s!"outside_match: {String.intercalate "," outParts.toList}"
+  let box2 : EnvBox ← Meta.realizeValue ``h ({ tag := 2 } : IsoKey) do
+    Meta.realizeConst ``h `h.goodInIso do
+      addDecl (.thmDecl {
+        name := `h.goodInIso
+        levelParams := []
+        type := mkConst ``True
+        value := mkConst ``True.intro
+      })
+    let e ← getEnv
+    IO.println s!"inside_good: {ciKind (e.find? `h.goodInIso)}/{ciKind (e.checked.get.find? `h.goodInIso)}"
+    pure ⟨← freezeHere e (← getOptions) `hDummy2, #[]⟩
+  let froz2 ← extractFrozen box2.env `hDummy2 11
+  IO.println s!"outside_good: {ciKind (froz2.find? `h.goodInIso)}/{ciKind (froz2.checked.get.find? `h.goodInIso)}"
+
+#eval runValidIso
+
+theorem okAfterIso : h 0 = 10 := by
+  simp [h]
+"#;
+    let project = fixture_header_references(&[("Aeneas", valid_source)]);
+    let out = project.0.join("out");
+    let log = run_build_header_references(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).remove(0);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "built", "{messages}\n{log}");
+    assert!(messages.contains("inside_match: thm/thm,thm/thm,thm/thm,thm/thm"), "{messages}");
+    assert!(messages.contains("outside_match: thm/thm/ok/ok,thm/thm/ok/ok,thm/thm/ok/ok,thm/thm/ok/ok"), "{messages}");
+    assert!(messages.contains("inside_good: thm/thm"), "{messages}");
+    assert!(messages.contains("outside_good: thm/thm"), "{messages}");
+
+    // Fable point 1: `realizeConst` inside `Meta.realizeValue` whose theorem is proved by a tactic
+    // block creating an auxiliary declaration (`by decide` + `mkAuxLemma`), both checked in the
+    // returned frozen environment; plus an ill-typed version rejected by the kernel.
+    let valid_aux_source = r#"import Lean
+open Lean Meta Elab
+
+structure IsoKey where
+  tag : Nat
+deriving BEq, Hashable, TypeName
+
+structure EnvBox where
+  env : Environment
+  names : Array Name
+deriving TypeName
+
+def h : Nat → Nat := fun n => n
+
+def freezeHere (e : Environment) (opts : Options) (tagName : Name) : MetaM Environment := do
+  let .ok e1 := e.addDeclCore 0 0 (.axiomDecl {
+    name := tagName
+    levelParams := []
+    type := mkConst ``Nat
+    isUnsafe := false
+  }) none | throwError "addDeclCore failed"
+  e1.enableRealizationsForConst opts tagName
+
+def extractFrozen (env : Environment) (decl : Name) (tag : Nat) : IO Environment := do
+  let dyn ← env.realizeValue decl ({ tag } : IsoKey) fun rEnv _ =>
+    return .mk ({ env := rEnv, names := #[] } : EnvBox)
+  let some box := dyn.get? EnvBox | throw (IO.userError "bad dyn")
+  return box.env
+
+def runAuxValid : MetaM Unit := do
+  let env ← getEnv
+  setEnv (← env.enableRealizationsForConst (← getOptions) ``h)
+  let box : EnvBox ← Meta.realizeValue ``h ({ tag := 1 } : IsoKey) do
+    let auxNames ← IO.mkRef (#[] : Array Name)
+    Meta.realizeConst ``h `h.withAux do
+      let ty ← Term.TermElabM.run' do
+        let stx ← `(term| 1 + 1 = 2)
+        let e ← Term.elabTerm stx (some (mkSort .zero))
+        Term.synthesizeSyntheticMVarsNoPostponing
+        instantiateMVars e
+      let pf ← Term.TermElabM.run' do
+        let stx ← `(term| by decide)
+        let e ← Term.elabTerm stx (some ty)
+        Term.synthesizeSyntheticMVarsNoPostponing
+        instantiateMVars e
+      let aux ← mkAuxLemma [] ty pf
+      auxNames.set #[aux, `h.withAux]
+      addDecl (.thmDecl {
+        name := `h.withAux
+        levelParams := []
+        type := ty
+        value := mkConst aux
+      })
+    let e ← getEnv
+    pure ⟨← freezeHere e (← getOptions) `hDummyAux, ← auxNames.get⟩
+  let froz ← extractFrozen box.env `hDummyAux 10
+  let mut parts := #[]
+  for n in box.names do
+    let k := match froz.checked.get.find? n with
+      | some (.thmInfo _) => "thm"
+      | some (.axiomInfo _) => "axiom"
+      | none => "none"
+      | _ => "other"
+    let lvls := (froz.find? n).map (·.levelParams.map Level.param) |>.getD []
+    let kc := match Kernel.check froz {} (mkConst n lvls) with | .ok _ => "ok" | .error _ => "err"
+    parts := parts.push s!"{k}/{kc}"
+  IO.println s!"aux_valid: {String.intercalate "," parts.toList}"
+
+#eval runAuxValid
+"#;
+    let project = fixture_header_references(&[("Aeneas", valid_aux_source)]);
+    let out = project.0.join("out");
+    let log = run_build_header_references(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).remove(0);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "built", "aux_valid\n{messages}\n{log}");
+    assert!(messages.contains("aux_valid: thm/ok,thm/ok"), "aux_valid\n{messages}");
+
+    let bogus_aux_source = r#"import Lean
+open Lean Meta
+
+structure IsoKey where
+  tag : Nat
+deriving BEq, Hashable, TypeName
+
+structure EnvBox where
+  env : Environment
+  names : Array Name
+deriving TypeName
+
+def h : Nat → Nat := fun n => n
+
+def freezeHere (e : Environment) (opts : Options) (tagName : Name) : MetaM Environment := do
+  let .ok e1 := e.addDeclCore 0 0 (.axiomDecl {
+    name := tagName
+    levelParams := []
+    type := mkConst ``Nat
+    isUnsafe := false
+  }) none | throwError "addDeclCore failed"
+  e1.enableRealizationsForConst opts tagName
+
+def extractFrozen (env : Environment) (decl : Name) (tag : Nat) : IO Environment := do
+  let dyn ← env.realizeValue decl ({ tag } : IsoKey) fun rEnv _ =>
+    return .mk ({ env := rEnv, names := #[] } : EnvBox)
+  let some box := dyn.get? EnvBox | throw (IO.userError "bad dyn")
+  return box.env
+
+def runAuxBogus : MetaM Unit := do
+  let env ← getEnv
+  setEnv (← env.enableRealizationsForConst (← getOptions) ``h)
+  let box : EnvBox ← Meta.realizeValue ``h ({ tag := 1 } : IsoKey) do
+    let auxNames ← IO.mkRef (#[] : Array Name)
+    Meta.realizeConst ``h `h.withBogusAux do
+      let aux ← mkAuxLemma [] (mkConst ``False) (mkConst ``True.intro)
+      auxNames.set #[aux, `h.withBogusAux]
+      addDecl (.thmDecl {
+        name := `h.withBogusAux
+        levelParams := []
+        type := mkConst ``False
+        value := mkConst aux
+      })
+    let e ← getEnv
+    pure ⟨← freezeHere e (← getOptions) `hDummyBogusAux, ← auxNames.get⟩
+  let froz ← extractFrozen box.env `hDummyBogusAux 10
+  let mut parts := #[]
+  for n in box.names do
+    let k := match froz.checked.get.find? n with
+      | some (.thmInfo _) => "thm"
+      | none => "none"
+      | _ => "other"
+    let kc := match Kernel.check froz {} (mkConst n) with | .ok _ => "ok" | .error _ => "err"
+    parts := parts.push s!"{k}/{kc}"
+  IO.println s!"aux_bogus: {String.intercalate "," parts.toList}"
+
+#eval runAuxBogus
+"#;
+    let project = fixture_header_references(&[("Aeneas", bogus_aux_source)]);
+    let out = project.0.join("out");
+    let log = run_build_header_references(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).remove(0);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "failed", "aux_bogus\n{messages}\n{log}");
+    assert!(messages.contains("(kernel)"), "aux_bogus\n{messages}\n{log}");
+    assert!(messages.contains("aux_bogus: none/err,none/err"), "aux_bogus\n{messages}");
+
+    // Astra's negative case: discarding snapshot tasks inside `realizeConst` must still fail the
+    // build because `isolated_scope` transfers `pending_kernel_markers` to the outer elaborator.
+    let discarded_snapshot_source = r#"import Lean
+open Lean Meta
+
+structure IsoKey where
+  tag : Nat
+deriving BEq, Hashable, TypeName
+
+def h : Nat := 0
+
+def runDiscardedSnapshot : MetaM Unit := do
+  setEnv (← (← getEnv).enableRealizationsForConst (← getOptions) ``h)
+  let _ : IsoKey ← Meta.realizeValue ``h ({ tag := 0 } : IsoKey) do
+    Meta.realizeConst ``h `h.badDiscarded do
+      addDecl (.thmDecl {
+        name := `h.badDiscarded
+        levelParams := []
+        type := mkConst ``False
+        value := mkConst ``True.intro
+      })
+      discard Core.getAndEmptySnapshotTasks
+    return ⟨0⟩
+
+#eval runDiscardedSnapshot
+"#;
+    let project = fixture_header_references(&[("Aeneas", discarded_snapshot_source)]);
+    let out = project.0.join("out");
+    let log = run_build_header_references(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).remove(0);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "failed", "discarded snapshot\n{messages}\n{log}");
+
+    // Fable point 2: running program (`--run-main`) using `importModules` + `Meta.realizeValue`
+    // directly outside `run_in_command_scope`.
+    let run_main_source = r#"import Lean
+open Lean Meta
+
+structure IsoKey where
+  tag : Nat
+deriving BEq, Hashable, TypeName
+
+structure ProgOut where
+  env : Environment
+  summary : String
+deriving TypeName
+
+def ciKind (o : Option ConstantInfo) : String :=
+  match o with
+  | none => "none"
+  | some (.thmInfo _) => "thm"
+  | some (.axiomInfo _) => "axiom"
+  | some _ => "other"
+
+def runProgramIso : MetaM String := do
+  let env ← getEnv
+  let .ok env := env.addDeclCore 0 0 (.defnDecl {
+    name := `progH
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 0
+    hints := .abbrev
+    safety := .safe
+  }) none | throwError "addDeclCore progH failed"
+  let env ← env.enableRealizationsForConst (← getOptions) `progH
+  setEnv env
+  let out : ProgOut ← Meta.realizeValue `progH ({ tag := 1 } : IsoKey) do
+    Meta.realizeConst `progH `progH.good do
+      addDecl (.thmDecl {
+        name := `progH.good
+        levelParams := []
+        type := mkConst ``True
+        value := mkConst ``True.intro
+      })
+    let mut caughtKernel := false
+    try
+      Meta.realizeConst `progH `progH.bogus do
+        addDecl (.thmDecl {
+          name := `progH.bogus
+          levelParams := []
+          type := mkConst ``False
+          value := mkConst ``True.intro
+        })
+    catch e =>
+      if ((← e.toMessageData.toString).splitOn "(kernel)").length > 1 then
+        caughtKernel := true
+    let e ← getEnv
+    let kcGood := match Kernel.check e {} (mkConst `progH.good) with | .ok _ => "ok" | .error _ => "err"
+    let kcBogus := match Kernel.check e {} (mkConst `progH.bogus) with | .ok _ => "ok" | .error _ => "err"
+    pure ⟨e, s!"prog_good={ciKind (e.checked.get.find? `progH.good)}/{kcGood} prog_bogus={ciKind (e.checked.get.find? `progH.bogus)}/{kcBogus} caught={caughtKernel}"⟩
+  return out.summary
+
+unsafe def main : IO Unit := do
+  enableInitializersExecution
+  let env ← importModules (loadExts := true) #[{ module := `Lean }] {}
+  let ctx : Core.Context := { fileName := "<run>", fileMap := default }
+  let (summary, st) ← (runProgramIso.run').toIO ctx { env }
+  IO.println summary
+  let mut hasKernelErr := false
+  for msg in st.messages.toList do
+    if ((← msg.toString).splitOn "(kernel)").length > 1 then
+      hasKernelErr := true
+  for t in st.snapshotTasks do
+    for snap in t.task.get.getAll do
+      for msg in snap.diagnostics.msgLog.toList do
+        if ((← msg.toString).splitOn "(kernel)").length > 1 then
+          hasKernelErr := true
+  IO.println s!"prog_kernel_err={hasKernelErr}"
+"#;
+    let project = fixture_header_references(&[("Aeneas", run_main_source)]);
+    let out = project.0.join("out-run");
+    let output = build_with(&project, &out, &["--header-references", "Aeneas", "--run-main"], &[]);
+    assert!(
+        output.status.success(),
+        "run-main build failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let run_out = std::fs::read_to_string(out.join("Aeneas.run")).expect("Aeneas.run");
+    let run_exit = std::fs::read_to_string(out.join("Aeneas.run-exit")).expect("Aeneas.run-exit");
+    assert_eq!(run_exit.trim(), "0", "run-main exit={run_exit}\n{run_out}");
+    assert!(run_out.contains("prog_good=thm/ok prog_bogus=none/err"), "run-main\n{run_out}");
+    assert!(
+        run_out.contains("prog_kernel_err=true") || run_out.contains("caught=true"),
+        "run-main\n{run_out}"
+    );
+
+    for (label, opt_line) in [("async_true", ""), ("async_false", "set_option Elab.async false\n")] {
+        let bogus_realize = format!(
+            r#"import Lean
+open Lean Meta
+{opt_line}
+structure IsoKey where
+  tag : Nat
+deriving BEq, Hashable, TypeName
+
+structure EnvBox where
+  env : Environment
+deriving TypeName
+
+def h : Nat → Nat
+  | 0 => 10
+  | n + 1 => n
+
+def ciKind (o : Option ConstantInfo) : String :=
+  match o with
+  | none => "none"
+  | some (.thmInfo _) => "thm"
+  | some (.axiomInfo _) => "axiom"
+  | some _ => "other"
+
+def extractFrozen (env : Environment) (decl : Name) (tag : Nat) : IO Environment := do
+  let dyn ← env.realizeValue decl ({{ tag }} : IsoKey) fun rEnv _ =>
+    return .mk ({{ env := rEnv }} : EnvBox)
+  let some box := dyn.get? EnvBox | throw (IO.userError "bad dyn")
+  return box.env
+
+def freezeHere (e : Environment) (opts : Options) (tagName : Name) : MetaM Environment := do
+  let .ok e1 := e.addDeclCore 0 0 (.axiomDecl {{
+    name := tagName
+    levelParams := []
+    type := mkConst ``Nat
+    isUnsafe := false
+  }}) none | throwError "addDeclCore failed"
+  e1.enableRealizationsForConst opts tagName
+
+def runBogusRealize : MetaM Unit := do
+  let env ← getEnv
+  setEnv (← env.enableRealizationsForConst (← getOptions) ``h)
+  let box : EnvBox ← Meta.realizeValue ``h ({{ tag := 1 }} : IsoKey) do
+    Meta.realizeConst ``h `h.bogusInIso do
+      addDecl (.thmDecl {{
+        name := `h.bogusInIso
+        levelParams := []
+        type := mkConst ``False
+        value := mkConst ``True.intro
+      }})
+    let e ← getEnv
+    IO.println s!"inside_bogus: {{ciKind (e.find? `h.bogusInIso)}}/{{ciKind (e.checked.get.find? `h.bogusInIso)}}"
+    pure ⟨← freezeHere e (← getOptions) `hDummy⟩
+  let froz ← extractFrozen box.env `hDummy 10
+  let kc := match Kernel.check froz {{}} (mkConst `h.bogusInIso) with | .ok _ => "ok" | .error _ => "err"
+  let kd := match Kernel.isDefEq froz {{}} (mkConst `h.bogusInIso) (mkConst ``True.intro) with | .ok true => "true" | .ok false => "false" | .error _ => "err"
+  IO.println s!"outside_bogus: {{ciKind (froz.find? `h.bogusInIso)}}/{{ciKind (froz.checked.get.find? `h.bogusInIso)}}/{{kc}}/{{kd}}"
+
+#eval runBogusRealize
+"#
+        );
+        let project = fixture_header_references(&[("Aeneas", &bogus_realize)]);
+        let out = project.0.join("out");
+        let log = run_build_header_references(&project, &out, "Aeneas", &[]);
+        let row = rows(&out).remove(0);
+        let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+        assert_eq!(row["status"], "failed", "{label}: expected failed build\n{messages}\n{log}");
+        assert!(messages.contains("(kernel)"), "{label}: expected kernel error\n{messages}\n{log}");
+        assert!(messages.contains("inside_bogus: thm/none"), "{label}\n{messages}");
+        assert!(messages.contains("outside_bogus: thm/none/err/err"), "{label}\n{messages}");
+    }
+
+    let bogus_direct_async = r#"import Lean
+open Lean Meta
+
+structure IsoKey where
+  tag : Nat
+deriving BEq, Hashable, TypeName
+
+structure EnvBox where
+  env : Environment
+deriving TypeName
+
+def h : Nat → Nat := fun n => n
+
+def ciKind (o : Option ConstantInfo) : String :=
+  match o with
+  | none => "none"
+  | some (.thmInfo _) => "thm"
+  | some (.axiomInfo _) => "axiom"
+  | some _ => "other"
+
+def extractFrozen (env : Environment) (decl : Name) (tag : Nat) : IO Environment := do
+  let dyn ← env.realizeValue decl ({ tag } : IsoKey) fun rEnv _ =>
+    return .mk ({ env := rEnv } : EnvBox)
+  let some box := dyn.get? EnvBox | throw (IO.userError "bad dyn")
+  return box.env
+
+def freezeHere (e : Environment) (opts : Options) (tagName : Name) : MetaM Environment := do
+  let .ok e1 := e.addDeclCore 0 0 (.axiomDecl {
+    name := tagName
+    levelParams := []
+    type := mkConst ``Nat
+    isUnsafe := false
+  }) none | throwError "addDeclCore failed"
+  e1.enableRealizationsForConst opts tagName
+
+def runBogusDirect : MetaM Unit := do
+  let env ← getEnv
+  setEnv (← env.enableRealizationsForConst (← getOptions) ``h)
+  let box : EnvBox ← Meta.realizeValue ``h ({ tag := 1 } : IsoKey) do
+    addDecl (.thmDecl {
+      name := `h.bogusDirect
+      levelParams := []
+      type := mkConst ``False
+      value := mkConst ``True.intro
+    })
+    let e ← getEnv
+    IO.println s!"inside_direct: {ciKind (e.find? `h.bogusDirect)}/{ciKind (e.checked.get.find? `h.bogusDirect)}"
+    pure ⟨← freezeHere e (← getOptions) `hDummy⟩
+  let froz ← extractFrozen box.env `hDummy 10
+  IO.println s!"outside_direct: {ciKind (froz.find? `h.bogusDirect)}/{ciKind (froz.checked.get.find? `h.bogusDirect)}"
+
+#eval runBogusDirect
+"#;
+    let project = fixture_header_references(&[("Aeneas", bogus_direct_async)]);
+    let out = project.0.join("out");
+    let log = run_build_header_references(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).remove(0);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "failed", "direct async: expected failed build\n{messages}\n{log}");
+    assert!(messages.contains("(kernel)"), "direct async: expected kernel error\n{messages}\n{log}");
+    assert!(messages.contains("inside_direct: thm/axiom"), "direct async\n{messages}");
+    assert!(messages.contains("outside_direct: thm/axiom"), "direct async\n{messages}");
+
+    let bogus_direct_sync = r#"import Lean
+open Lean Meta
+set_option Elab.async false
+
+structure IsoKey where
+  tag : Nat
+deriving BEq, Hashable, TypeName
+
+structure BoolBox where
+  val : Bool
+deriving TypeName
+
+def h : Nat → Nat := fun n => n
+
+def runBogusDirectSync : MetaM Unit := do
+  let env ← getEnv
+  setEnv (← env.enableRealizationsForConst (← getOptions) ``h)
+  let caught : BoolBox ← Meta.realizeValue ``h ({ tag := 1 } : IsoKey) do
+    try
+      addDecl (.thmDecl {
+        name := `h.bogusDirectSync
+        levelParams := []
+        type := mkConst ``False
+        value := mkConst ``True.intro
+      })
+      pure ⟨false⟩
+    catch e =>
+      IO.println s!"caught_sync: {← e.toMessageData.toString}"
+      pure ⟨true⟩
+  IO.println s!"direct_sync_caught={caught.val}"
+
+#eval runBogusDirectSync
+"#;
+    let project = fixture_header_references(&[("Aeneas", bogus_direct_sync)]);
+    let out = project.0.join("out");
+    let log = run_build_header_references(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).remove(0);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "built", "direct sync\n{messages}\n{log}");
+    assert!(messages.contains("caught_sync: (kernel)"), "direct sync\n{messages}");
+    assert!(messages.contains("direct_sync_caught=true"), "direct sync\n{messages}");
+
+    // Direct native `aux_decl` queued in `Meta.realizeValue` outside `realizeConst`:
+    // - `proof1` is queued via `by decide` before `realizeConst` and referenced by `h.usesPreAux`
+    //   (`commit_aux_since(0)` must commit the earlier aux before checking `h.usesPreAux`).
+    // - `proof2` is queued via `by decide` after `realizeConst` and frozen via `freezeHere`
+    //   (`flush_isolated_pending` must commit and kernel-check it before `freeze_context`).
+    let direct_native_aux_source = r#"import Lean
+open Lean Meta Elab
+
+structure IsoKey where
+  tag : Nat
+deriving BEq, Hashable, TypeName
+
+structure EnvExprBox where
+  env : Environment
+  expr1 : Expr
+  expr2 : Expr
+deriving TypeName
+
+def h : Nat := 0
+
+def ciKind (o : Option ConstantInfo) : String :=
+  match o with
+  | none => "none"
+  | some (.thmInfo _) => "thm"
+  | some (.axiomInfo _) => "axiom"
+  | some _ => "other"
+
+def extractFrozen (env : Environment) (decl : Name) (tag : Nat) : IO Environment := do
+  let dyn ← env.realizeValue decl ({ tag } : IsoKey) fun rEnv _ =>
+    return .mk ({ env := rEnv, expr1 := mkConst ``True, expr2 := mkConst ``True } : EnvExprBox)
+  let some box := dyn.get? EnvExprBox | throw (IO.userError "bad dyn")
+  return box.env
+
+def freezeHere (e : Environment) (opts : Options) (tagName : Name) : MetaM Environment := do
+  let .ok e1 := e.addDeclCore 0 0 (.axiomDecl {
+    name := tagName
+    levelParams := []
+    type := mkConst ``Nat
+    isUnsafe := false
+  }) none | throwError "addDeclCore failed"
+  e1.enableRealizationsForConst opts tagName
+
+def runAuxOutside : MetaM Unit := do
+  setEnv (← (← getEnv).enableRealizationsForConst (← getOptions) ``h)
+  let box : EnvExprBox ← Meta.realizeValue ``h ({ tag := 1 } : IsoKey) do
+    let eq1 ← mkEq (mkNatLit 2) (mkNatLit 2)
+    let stx1 ← `(by decide)
+    let proof1 ← (do
+      let p ← Term.elabTerm stx1 (some eq1)
+      Term.synthesizeSyntheticMVarsNoPostponing
+      instantiateMVars p).run'
+    Meta.realizeConst ``h `h.usesPreAux do
+      addDecl (.thmDecl {
+        name := `h.usesPreAux
+        levelParams := []
+        type := eq1
+        value := proof1
+      })
+    let eq2 ← mkEq (mkNatLit 3) (mkNatLit 3)
+    let stx2 ← `(by decide)
+    let proof2 ← (do
+      let p ← Term.elabTerm stx2 (some eq2)
+      Term.synthesizeSyntheticMVarsNoPostponing
+      instantiateMVars p).run'
+    let e ← getEnv
+    pure ⟨← freezeHere e (← getOptions) `hDummyA, proof1, proof2⟩
+  let froz ← extractFrozen box.env `hDummyA 10
+  let kc1 := match Kernel.check froz {} box.expr1 with | .ok _ => "ok" | .error _ => "err"
+  let kc2 := match Kernel.check froz {} box.expr2 with | .ok _ => "ok" | .error _ => "err"
+  let kcUses := match Kernel.check froz {} (mkConst `h.usesPreAux) with | .ok _ => "ok" | .error _ => "err"
+  IO.println s!"neonA: p1={kc1} p2={kc2} uses={ciKind (froz.checked.get.find? `h.usesPreAux)}/{kcUses}"
+
+#eval runAuxOutside
+"#;
+    let project = fixture_header_references(&[("Aeneas", direct_native_aux_source)]);
+    let out = project.0.join("out");
+    let log = run_build_header_references(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).remove(0);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "built", "direct native aux\n{messages}\n{log}");
+    assert!(messages.contains("neonA: p1=ok p2=ok uses=thm/ok"), "direct native aux\n{messages}");
+
+    // Caught aborted nested `realizeConst` (both ill-typed and well-typed inner) inside a valid
+    // outer `realizeConst`, plus a caught aborted outermost `realizeConst`: aborted declarations
+    // must be cleaned out of `effects.consts`, `aux_decls`, and `m.aux` without tainting the outer
+    // realization or leaking into the frozen environment.
+    let nested_abort_source = r#"import Lean
+open Lean Meta
+
+structure IsoKey where
+  tag : Nat
+deriving BEq, Hashable, TypeName
+
+structure EnvBox where
+  env : Environment
+deriving TypeName
+
+def h : Nat := 0
+
+def ciKind (o : Option ConstantInfo) : String :=
+  match o with
+  | none => "none"
+  | some (.thmInfo _) => "thm"
+  | some (.axiomInfo _) => "axiom"
+  | some _ => "other"
+
+def extractFrozen (env : Environment) (decl : Name) (tag : Nat) : IO Environment := do
+  let dyn ← env.realizeValue decl ({ tag } : IsoKey) fun rEnv _ =>
+    return .mk ({ env := rEnv } : EnvBox)
+  let some box := dyn.get? EnvBox | throw (IO.userError "bad dyn")
+  return box.env
+
+def freezeHere (e : Environment) (opts : Options) (tagName : Name) : MetaM Environment := do
+  let .ok e1 := e.addDeclCore 0 0 (.axiomDecl {
+    name := tagName
+    levelParams := []
+    type := mkConst ``Nat
+    isUnsafe := false
+  }) none | throwError "addDeclCore failed"
+  e1.enableRealizationsForConst opts tagName
+
+def runNestedAbort : MetaM Unit := do
+  setEnv (← (← getEnv).enableRealizationsForConst (← getOptions) ``h)
+  let box : EnvBox ← Meta.realizeValue ``h ({ tag := 1 } : IsoKey) do
+    Meta.realizeConst ``h `h.outerOk do
+      try
+        Meta.realizeConst ``h `h.innerBad do
+          addDecl (.thmDecl {
+            name := `h.innerBad
+            levelParams := []
+            type := mkConst ``False
+            value := mkConst ``True.intro
+          })
+          throwError "abort inner bad"
+      catch _ => pure ()
+      try
+        Meta.realizeConst ``h `h.innerGoodAborted do
+          addDecl (.thmDecl {
+            name := `h.innerGoodAborted
+            levelParams := []
+            type := mkConst ``True
+            value := mkConst ``True.intro
+          })
+          throwError "abort inner good"
+      catch _ => pure ()
+      addDecl (.thmDecl {
+        name := `h.outerOk
+        levelParams := []
+        type := mkConst ``True
+        value := mkConst ``True.intro
+      })
+    try
+      Meta.realizeConst ``h `h.outerAborted do
+        addDecl (.thmDecl {
+          name := `h.outerAborted
+          levelParams := []
+          type := mkConst ``True
+          value := mkConst ``True.intro
+        })
+        throwError "abort outer"
+    catch _ => pure ()
+    let e ← getEnv
+    pure ⟨← freezeHere e (← getOptions) `hDummyB⟩
+  let froz ← extractFrozen box.env `hDummyB 10
+  let chk (n : Name) : String :=
+    let k1 := ciKind (froz.find? n)
+    let k2 := ciKind (froz.checked.get.find? n)
+    let kc := match Kernel.check froz {} (mkConst n) with | .ok _ => "ok" | .error _ => "err"
+    s!"{k1}/{k2}/{kc}"
+  IO.println s!"neonB: outer={chk `h.outerOk} innerBad={chk `h.innerBad} innerGood={chk `h.innerGoodAborted} outerAbort={chk `h.outerAborted}"
+
+#eval runNestedAbort
+"#;
+    let project = fixture_header_references(&[("Aeneas", nested_abort_source)]);
+    let out = project.0.join("out");
+    let log = run_build_header_references(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).remove(0);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "built", "nested abort\n{messages}\n{log}");
+    assert!(
+        messages.contains("neonB: outer=thm/thm/ok innerBad=none/none/err innerGood=none/none/err outerAbort=none/none/err"),
+        "nested abort\n{messages}"
+    );
+
+    // `IO.processCommandsIncrementally` on a non-import-root frozen environment inside a file
+    // build: realized equations are proved theorems checked by the kernel, and ill-typed
+    // realizations / declarations are kernel-rejected and reported.
+    let proc_inc_ok_source = r#"import Lean
+open Lean Meta Elab
+
+structure IsoKey where
+  tag : Nat
+deriving BEq, Hashable, TypeName
+
+structure EnvBox where
+  env : Environment
+deriving TypeName
+
+def h : Nat := 0
+
+def ciKind (o : Option ConstantInfo) : String :=
+  match o with
+  | none => "none"
+  | some (.thmInfo _) => "thm"
+  | some (.axiomInfo _) => "axiom"
+  | some _ => "other"
+
+def extractFrozen (env : Environment) (decl : Name) (tag : Nat) : IO Environment := do
+  let dyn ← env.realizeValue decl ({ tag } : IsoKey) fun rEnv _ =>
+    return .mk ({ env := rEnv } : EnvBox)
+  let some box := dyn.get? EnvBox | throw (IO.userError "bad dyn")
+  return box.env
+
+def runProcInc : MetaM Unit := do
+  let env ← (← getEnv).enableRealizationsForConst (← getOptions) ``h
+  let froz ← extractFrozen env ``h 1
+  let src := "
+def procRec : Nat → Nat
+  | 0 => 1
+  | n + 1 => procRec n + 1
+theorem procThm : procRec 1 = 2 := by simp [procRec]
+"
+  let ictx := Parser.mkInputContext src "Nested.lean"
+  let r ← Elab.IO.processCommandsIncrementally ictx {} (Elab.Command.mkState froz {} {}) none
+  let outEnv := r.commandState.env
+  let kcRec := match Kernel.check outEnv {} (mkConst `procRec.eq_1) with | .ok _ => "ok" | .error _ => "err"
+  let kcThm := match Kernel.check outEnv {} (mkConst `procThm) with | .ok _ => "ok" | .error _ => "err"
+  let mut hasErr := false
+  for m in r.commandState.messages.toList do
+    if m.severity == .error then hasErr := true
+  IO.println s!"neonC_ok: eq1={ciKind (outEnv.checked.get.find? `procRec.eq_1)}/{kcRec} thm={ciKind (outEnv.checked.get.find? `procThm)}/{kcThm} err={hasErr}"
+
+#eval runProcInc
+"#;
+    let project = fixture_header_references(&[("Aeneas", proc_inc_ok_source)]);
+    let out = project.0.join("out");
+    let log = run_build_header_references(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).remove(0);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "built", "proc_inc ok\n{messages}\n{log}");
+    assert!(messages.contains("neonC_ok: eq1=thm/ok thm=thm/ok err=false"), "proc_inc ok\n{messages}");
+
+    let proc_inc_bad_source = r#"import Lean
+open Lean Meta Elab
+
+structure IsoKey where
+  tag : Nat
+deriving BEq, Hashable, TypeName
+
+structure EnvBox where
+  env : Environment
+deriving TypeName
+
+def h : Nat := 0
+
+def ciKind (o : Option ConstantInfo) : String :=
+  match o with
+  | none => "none"
+  | some (.thmInfo _) => "thm"
+  | some (.axiomInfo _) => "axiom"
+  | some _ => "other"
+
+def extractFrozen (env : Environment) (decl : Name) (tag : Nat) : IO Environment := do
+  let dyn ← env.realizeValue decl ({ tag } : IsoKey) fun rEnv _ =>
+    return .mk ({ env := rEnv } : EnvBox)
+  let some box := dyn.get? EnvBox | throw (IO.userError "bad dyn")
+  return box.env
+
+def runProcIncBad : MetaM Unit := do
+  let env ← (← getEnv).enableRealizationsForConst (← getOptions) ``h
+  let froz ← extractFrozen env ``h 1
+  let src := "
+open Lean Meta Elab Command
+run_cmd liftTermElabM do
+  Meta.realizeConst ``h `h.badInProc do
+    addDecl (.thmDecl {
+      name := `h.badInProc
+      levelParams := []
+      type := mkConst ``False
+      value := mkConst ``True.intro
+    })
+  addDecl (.thmDecl {
+    name := `h.badDirectInProc
+    levelParams := []
+    type := mkConst ``False
+    value := mkConst ``True.intro
+  })
+"
+  let ictx := Parser.mkInputContext src "NestedBad.lean"
+  let r ← Elab.IO.processCommandsIncrementally ictx {} (Elab.Command.mkState froz {} {}) none
+  let outEnv := r.commandState.env
+  let kcBad := match Kernel.check outEnv {} (mkConst `h.badInProc) with | .ok _ => "ok" | .error _ => "err"
+  let kcDir := match Kernel.check outEnv {} (mkConst `h.badDirectInProc) with | .ok _ => "ok" | .error _ => "err"
+  let mut kernelErrs : Nat := 0
+  for m in r.commandState.messages.toList do
+    if ((← m.toString).splitOn "(kernel)").length > 1 then kernelErrs := kernelErrs + 1
+  for t in r.commandState.snapshotTasks do
+    for snap in t.task.get.getAll do
+      for m in snap.diagnostics.msgLog.toList do
+        if ((← m.toString).splitOn "(kernel)").length > 1 then kernelErrs := kernelErrs + 1
+  IO.println s!"neonC_bad: rel={ciKind (outEnv.checked.get.find? `h.badInProc)}/{kcBad} dir={ciKind (outEnv.checked.get.find? `h.badDirectInProc)}/{kcDir} kernelErrs={kernelErrs}"
+
+#eval runProcIncBad
+"#;
+    let project = fixture_header_references(&[("Aeneas", proc_inc_bad_source)]);
+    let out = project.0.join("out");
+    let log = run_build_header_references(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).remove(0);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "built", "proc_inc bad\n{messages}\n{log}");
+    assert!(messages.contains("neonC_bad: rel=none/err dir=axiom/ok kernelErrs=2"), "proc_inc bad\n{messages}");
+
+    // Fable point 1: inside `run_in_command_scope`, a tactic calling `addDecl` during a native
+    // declaration (`first | (aux; tac_adding_decl; fail) | (aux; exact trivial)`) must queue into
+    // `aux_decls` rather than publishing early, so backtracking truncates cleanly without name
+    // collisions on retry.
+    let tactic_backtrack_in_session = r#"import Lean
+open Lean Meta Elab
+
+structure IsoKey where
+  tag : Nat
+deriving BEq, Hashable, TypeName
+
+structure EnvBox where
+  env : Environment
+deriving TypeName
+
+elab "addAuxThenFail" : tactic => do
+  let some parent ← Term.getDeclName? | throwError "no decl"
+  let n := parent ++ `tacAux
+  liftM (m := CoreM) <| addDecl (.thmDecl {
+    name := n
+    levelParams := []
+    type := mkConst ``True
+    value := mkConst ``True.intro
+  })
+  throwError "intentional tactic fail"
+
+def h : Nat := 0
+
+def extractFrozen (env : Environment) (decl : Name) (tag : Nat) : IO Environment := do
+  let dyn ← env.realizeValue decl ({ tag } : IsoKey) fun rEnv _ =>
+    return .mk ({ env := rEnv } : EnvBox)
+  let some box := dyn.get? EnvBox | throw (IO.userError "bad dyn")
+  return box.env
+
+def runFable1 : MetaM Unit := do
+  let env ← (← getEnv).enableRealizationsForConst (← getOptions) ``h
+  let froz ← extractFrozen env ``h 1
+  let src := "
+theorem tRetry : True := by
+  have h1 : 1 + 1 = 2 := by decide
+  first
+  | (have h2 : 2 + 2 = 4 := by decide
+     addAuxThenFail)
+  | (have h2 : 2 + 2 = 4 := by decide
+     exact trivial)
+"
+  let ictx := Parser.mkInputContext src "Retry.lean"
+  let r ← Elab.IO.processCommandsIncrementally ictx {} (Elab.Command.mkState froz {} {}) none
+  let mut hasErr := false
+  for m in r.commandState.messages.toList do
+    if m.severity == .error then
+      IO.println s!"ERR: {← m.toString}"
+      hasErr := true
+  let ok := match Kernel.check r.commandState.env {} (mkConst `tRetry) with | .ok _ => "ok" | .error _ => "err"
+  IO.println s!"fable1: ok={ok} err={hasErr}"
+
+#eval runFable1
+"#;
+    let project = fixture_header_references(&[("Aeneas", tactic_backtrack_in_session)]);
+    let out = project.0.join("out");
+    let log = run_build_header_references(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).remove(0);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "built", "fable1 tactic backtrack\n{messages}\n{log}");
+    assert!(messages.contains("fable1: ok=ok err=false"), "fable1 tactic backtrack\n{messages}");
+
+    // Fable point 2: freezing an environment inside an active `realizeConst` body and escaping it
+    // via an `IO.Ref` before aborting must flush and omit the ill-typed declaration before
+    // `freeze_context` snapshots it and must still fail the build.
+    let freeze_in_realize_const_body = r#"import Lean
+open Lean Meta
+
+structure IsoKey where
+  tag : Nat
+deriving BEq, Hashable, TypeName
+
+structure EnvBox where
+  env : Environment
+deriving TypeName
+
+def h : Nat := 0
+
+def ciKind (o : Option ConstantInfo) : String :=
+  match o with
+  | none => "none"
+  | some (.thmInfo _) => "thm"
+  | some (.axiomInfo _) => "axiom"
+  | some _ => "other"
+
+def extractFrozen (env : Environment) (decl : Name) (tag : Nat) : IO Environment := do
+  let dyn ← env.realizeValue decl ({ tag } : IsoKey) fun rEnv _ =>
+    return .mk ({ env := rEnv } : EnvBox)
+  let some box := dyn.get? EnvBox | throw (IO.userError "bad dyn")
+  return box.env
+
+def runFable2 : MetaM Unit := do
+  let escapedEnvRef ← IO.mkRef (none : Option Environment)
+  setEnv (← (← getEnv).enableRealizationsForConst (← getOptions) ``h)
+  let _ : IsoKey ← Meta.realizeValue ``h ({ tag := 1 } : IsoKey) do
+    try
+      Meta.realizeConst ``h `h.escapeInBody do
+        addDecl (.thmDecl {
+          name := `h.escapeInBody
+          levelParams := []
+          type := mkConst ``False
+          value := mkConst ``True.intro
+        })
+        let froz ← (← getEnv).enableRealizationsForConst (← getOptions) `h.escapeInBody
+        escapedEnvRef.set (some froz)
+        throwError "abort after escape"
+    catch _ => pure ()
+    return ⟨0⟩
+  let some escaped ← escapedEnvRef.get | throwError "missing escaped env"
+  let froz ← extractFrozen escaped `h.escapeInBody 10
+  let kc := match Kernel.check froz {} (mkConst `h.escapeInBody) with | .ok _ => "ok" | .error _ => "err"
+  IO.println s!"fable2: checked={ciKind (froz.checked.get.find? `h.escapeInBody)}/{kc}"
+
+#eval runFable2
+"#;
+    let project = fixture_header_references(&[("Aeneas", freeze_in_realize_const_body)]);
+    let out = project.0.join("out");
+    let log = run_build_header_references(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).remove(0);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "failed", "fable2 freeze in realizeConst\n{messages}\n{log}");
+    assert!(messages.contains("fable2: checked=none/err"), "fable2 freeze in realizeConst\n{messages}");
+
+    // Neon point 1: unsubmitted outer `def`s in `kernel_pending` must be staged lazily on every
+    // kernel entry point inside `isolated_scope` and `run_in_command_scope` (`Kernel.check`,
+    // `checked.get.find?`, sync `addDecl`, `by decide`, and `IO.processCommandsIncrementally`).
+    // Use five distinct pending outer defs so each path independently hits an unsubmitted entry.
+    let outer_pending_kernel_paths = r#"import Lean
+open Lean Meta Elab Command
+
+structure IsoKey where
+  tag : Nat
+deriving BEq, Hashable, TypeName
+
+structure EnvBox where
+  env : Environment
+deriving TypeName
+
+structure StrBox where
+  s : String
+deriving TypeName
+
+def ciKind (o : Option ConstantInfo) : String :=
+  match o with
+  | none => "none"
+  | some (.defnInfo _) => "defn"
+  | some (.thmInfo _) => "thm"
+  | some (.axiomInfo _) => "axiom"
+  | some _ => "other"
+
+def extractFrozen (env : Environment) (decl : Name) (tag : Nat) : IO Environment := do
+  let dyn ← env.realizeValue decl ({ tag } : IsoKey) fun rEnv _ =>
+    return .mk ({ env := rEnv } : EnvBox)
+  let some box := dyn.get? EnvBox | throw (IO.userError "bad dyn")
+  return box.env
+
+def addOuterPending (n : Name) (v : Nat) : MetaM Unit := do
+  addDecl (.defnDecl {
+    name := n
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit v
+    hints := .abbrev
+    safety := .safe
+  })
+  setEnv (← (← getEnv).enableRealizationsForConst (← getOptions) n)
+
+run_cmd liftTermElabM do
+  addOuterPending `outerPending1 7
+  let s1 : StrBox ← Meta.realizeValue `outerPending1 ({ tag := 1 } : IsoKey) do
+    let e ← getEnv
+    let kc := match Kernel.check e {} (mkConst `outerPending1) with | .ok _ => "ok" | .error _ => "err"
+    return ⟨s!"kc={kc}"⟩
+
+  addOuterPending `outerPending2 7
+  let s2 : StrBox ← Meta.realizeValue `outerPending2 ({ tag := 2 } : IsoKey) do
+    let e ← getEnv
+    return ⟨s!"chk={ciKind (e.checked.get.find? `outerPending2)}"⟩
+
+  addOuterPending `outerPending3 7
+  let s3 : StrBox ← Meta.realizeValue `outerPending3 ({ tag := 3 } : IsoKey) do
+    withOptions (Elab.async.set · false) do
+      let eqTy ← mkEq (mkConst `outerPending3) (mkNatLit 7)
+      addDecl (.thmDecl {
+        name := `outerPending3.useSync
+        levelParams := []
+        type := eqTy
+        value := ← mkEqRefl (mkNatLit 7)
+      })
+    return ⟨"sync=ok"⟩
+
+  addOuterPending `outerPending4 7
+  let s4 : StrBox ← Meta.realizeValue `outerPending4 ({ tag := 4 } : IsoKey) do
+    let eqTy ← mkEq (mkConst `outerPending4) (mkNatLit 7)
+    let stx ← `(by decide)
+    let _ ← (do
+      let p ← Term.elabTerm stx (some eqTy)
+      Term.synthesizeSyntheticMVarsNoPostponing
+      instantiateMVars p).run'
+    return ⟨"decide=ok"⟩
+
+  addOuterPending `outerPending5 7
+  let froz ← extractFrozen (← getEnv) `outerPending5 5
+  let src := "theorem useOuterProc : outerPending5 = 7 := rfl\n"
+  let ictx := Parser.mkInputContext src "OuterProc.lean"
+  let r ← Elab.IO.processCommandsIncrementally ictx {} (Elab.Command.mkState froz {} {}) none
+  let mut procErr := false
+  for m in r.commandState.messages.toList do
+    if m.severity == .error then
+      IO.println s!"PROC_ERR: {← m.toString}"
+      procErr := true
+  let kcProc := match Kernel.check r.commandState.env {} (mkConst `useOuterProc) with | .ok _ => "ok" | .error _ => "err"
+  IO.println s!"outer_pending: {s1.s} {s2.s} {s3.s} {s4.s} proc={kcProc}/err={procErr}"
+"#;
+    let project = fixture_header_references(&[("Aeneas", outer_pending_kernel_paths)]);
+    let out = project.0.join("out");
+    let log = run_build_header_references(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).remove(0);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "built", "outer_pending kernel paths\n{messages}\n{log}");
+    assert!(
+        messages.contains("outer_pending: kc=ok chk=defn sync=ok decide=ok proc=ok/err=false"),
+        "outer_pending kernel paths\n{messages}"
+    );
+}

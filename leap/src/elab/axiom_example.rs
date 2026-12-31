@@ -209,7 +209,7 @@ impl<C: Core> Elab<C> {
         self.note_code_left(&made);
         // A replay can give the example effects for a constant already installed in its parent.
         let installed: Vec<Name> = made.iter().copied().filter(|&n| {
-            self.m.env().index_of(n).is_some_and(|i| i >= first_installation)
+            self.m.env().unseen_index_of(n).is_some_and(|i| i >= first_installation)
         }).collect();
         // The branch's info trees keep an environment with its constants.
         self.freeze_info_trees();

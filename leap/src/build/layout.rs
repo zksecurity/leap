@@ -158,13 +158,7 @@ impl Layout {
                     && dep_mods.iter().all(|m| m.dependencies().all(|d| !root_names.contains(d)));
                 if canonical_deps {
                     let dep_mods_len = dep_mods.len();
-                    let dep_index: rustc_hash::FxHashMap<&str, usize> =
-                        dep_mods.iter().enumerate().map(|(k, m)| (m.name.as_str(), k)).collect();
-                    let order = crate::artifact::canonical_order(
-                        &(0..dep_mods_len).collect::<Vec<_>>(),
-                        &|k| dep_mods[k].dependencies().filter_map(|d| dep_index.get(d).copied()).collect(),
-                        &|k| dep_mods[k].name.clone(),
-                    );
+                    let order = super::plan::dependency_order(&dep_mods);
                     (true, dep_mods_len, order.into_iter().map(|k| dep_mods[k]).chain(root_mods).collect())
                 } else {
                     (false, 0, remaining)

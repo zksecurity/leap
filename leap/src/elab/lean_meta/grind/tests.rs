@@ -153,8 +153,8 @@ fn completed_simprocs_match_lean_and_follow_environment_inputs() {
                     _ => {
                         let old = rt.host.grind_simprocs.last.as_ref().unwrap().declarations.clone();
                         let copy = old.borrow().copy_ctor().persist();
-                        let idx = *rt.host.exts.base.iter().find(|(_, value)| value.ref_handle().same(old.borrow())).unwrap().0;
-                        rt.host.exts.base.insert(idx, State::of(copy));
+                        let idx = *rt.host.exts.states.base.iter().find(|(_, value)| value.ref_handle().same(old.borrow())).unwrap().0;
+                        rt.host.exts.states.base.insert(idx, State::of(copy));
                     }
                 }
                 let next = rt.call_values(f, mk_args(&ctx)).unwrap();

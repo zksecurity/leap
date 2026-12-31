@@ -1,0 +1,1 @@
+- While a proof has errors, the language server answers faster: it writes each message once, for the info view, and makes the plain text of that, as stock Lean does. Before, it wrote each twice, which could take most of the time after an edit when a goal has a large context.

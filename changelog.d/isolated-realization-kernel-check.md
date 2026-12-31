@@ -1,0 +1,1 @@
+- Declarations and matcher equations realized inside `Meta.realizeValue`'s isolated realization scope are now proved as theorems and checked by the kernel just as in top-level elaboration, instead of being recorded as unproved axioms or bypassing kernel checks ([#1697](https://github.com/zksecurity/leap/issues/1697)).
