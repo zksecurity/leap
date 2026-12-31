@@ -9341,7 +9341,7 @@ impl Workspace {
 
     /// `leap cache pack-baseline OUT`: the baseline of this binary for the workspace, a manifest per package of the
     /// plan's dependency modules into `OUT/PACKAGE/LEAN/FORMAT/baselines/KEY.json.zst`
-    /// ([`crate::build::dependency_cache::baseline_key`]) with a pack of exactly those modules' artifacts, which the
+    /// ([`crate::build::dependency_cache::baseline_key`]) with a pack of exactly those modules' artifacts, each as its file, which the
     /// user's cache holds built from source and portable (none of a module that holds its checkout's path), and
     /// `OUT/PACKAGE.baseline.json`, what its key is of, from which a publisher computes it apart (release/cache-key.py
     /// `--baseline`); `OUT/packages.tsv` lists them, `PACKAGE REV KEY` (tab-separated) a line. Refused, packing nothing,
@@ -9376,7 +9376,7 @@ impl Workspace {
             let dir = out.join(package).join(lean_rt::patches::active().version);
             let files: Vec<PathBuf> = modules.iter().map(|m| crate::artifact::path(cache.store(), &artifacts[m.name.as_str()])
                 .strip_prefix(&root).expect("the store in the user's cache").to_path_buf()).collect();
-            let (id, _) = crate::build::dependency_cache::write_pack(&root, &files, &dir, threads).unwrap_or_else(|e| fail(&e));
+            let (id, _) = crate::build::dependency_cache::write_pack(&root, &files, &dir, threads, crate::build::dependency_cache::Form::Files).unwrap_or_else(|e| fail(&e));
             let key = crate::build::dependency_cache::baseline_key(build_id, &base, &pins, package, rev, modules);
             crate::build::dependency_cache::write_baseline(&key, vec![id], &dir).unwrap_or_else(|e| fail(&e));
             let inputs = serde_json::json!({"package": package, "rev": rev, "pins": pins, "modules": modules});
@@ -9772,7 +9772,7 @@ impl Workspace {
             artifacts.push(artifact.strip_prefix(&root).expect("the store in the user's cache").to_path_buf());
         }
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
-        let (id, pack) = crate::build::dependency_cache::write_pack(&root, &artifacts, out, threads).unwrap_or_else(|e| fail(&e));
+        let (id, pack) = crate::build::dependency_cache::write_pack(&root, &artifacts, out, threads, crate::build::dependency_cache::Form::Columns).unwrap_or_else(|e| fail(&e));
         manifest.packs.push(id);
         let mut bytes = std::fs::metadata(&pack).map_or(0, |m| m.len());
         // What the build derived from the workspace's dependency set, named by the manifest of the package whose closure
@@ -9806,7 +9806,7 @@ impl Workspace {
                 derived = derived_files();
             }
             let mut pack_of = |root: &Path, files: &[PathBuf]| {
-                let (id, pack) = crate::build::dependency_cache::write_pack(root, files, out, threads).unwrap_or_else(|e| fail(&e));
+                let (id, pack) = crate::build::dependency_cache::write_pack(root, files, out, threads, crate::build::dependency_cache::Form::Columns).unwrap_or_else(|e| fail(&e));
                 bytes += std::fs::metadata(&pack).map_or(0, |m| m.len());
                 id
             };

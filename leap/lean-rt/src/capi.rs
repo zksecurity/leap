@@ -1,12 +1,16 @@
 //! The C ABI of Lean's runtime (`lean.h`) for C code compiled against stock's header and linked into a build's native
-//! library: the out-of-line functions its inline code calls. lean-rt's objects are `lean.h`'s ([`crate::layout`]), so
+//! library: every callable `LEAN_EXPORT` function in `lean.h`. lean-rt's objects are `lean.h`'s ([`crate::layout`]), so
 //! the inline functions read and write them as they are. The executable exports these, and mimalloc's `mi_malloc` and
 //! `mi_free`, which `lean.h` calls inline, for the library to resolve when it is loaded.
+//!
+//! All implementation logic lives in [`crate::capi_impl`] (`#![forbid(unsafe_code)]`); this file is a thin,
+//! declarative C-ABI ownership bridge audited against `lean.h` by `bench/gate/lean-h-abi.py`.
+use crate::capi_impl::{self as imp, RtOp};
 use crate::obj::*;
 use crate::prims::{num, string};
-use crate::view::Array;
 use num_bigint::BigInt;
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, c_int, c_void, CStr};
+use std::sync::atomic::{AtomicI32, Ordering};
 
 pub type FinalizeFn = unsafe extern "C" fn(*mut c_void);
 pub type ForeachFn = unsafe extern "C" fn(*mut c_void, O);
@@ -16,6 +20,13 @@ pub type ForeachFn = unsafe extern "C" fn(*mut c_void, O);
 pub struct ExternalClass {
     pub finalize: FinalizeFn,
     pub foreach: ForeachFn,
+}
+
+/// `lean_once_cell_t`: atomic state (`0` uninitialized, `1` initialized) and spin lock (`0` unlocked, `1` locked).
+#[repr(C)]
+pub struct OnceCell {
+    state: AtomicI32,
+    lock: AtomicI32,
 }
 
 /// The registered C classes, at most [`CLASS_SLOTS`]: a C external object's kind is a slot's address, which tells it
@@ -37,67 +48,21 @@ pub fn c_class(kind: usize) -> Option<&'static ExternalClass> {
 #[unsafe(no_mangle)]
 pub extern "C" fn lean_register_external_class(finalize: FinalizeFn, foreach: ForeachFn) -> *const ExternalClass {
     static CLAIMED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let i = CLAIMED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let i = CLAIMED.fetch_add(1, Ordering::Relaxed);
     assert!(i < CLASS_SLOTS, "more than {CLASS_SLOTS} C external classes");
     CLASSES[i].get_or_init(|| ExternalClass { finalize, foreach }) as *const ExternalClass
 }
 
-/// An object of `sz` bytes whose header the caller sets (`lean_set_st_header`), with its size in `m_cs_sz` as `lean.h`
-/// under mimalloc keeps it.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_alloc_object(sz: usize) -> O {
-    let sz = sz.next_multiple_of(8);
-    unsafe {
-        let o = raw_alloc(sz);
-        (*o).cs_sz = std::sync::atomic::AtomicU16::new(u16::try_from(sz).unwrap_or(0));
-        o
-    }
-}
-
-/// `lean_alloc_small_object`'s allocation, counted as Lean's runtime counts it (`lean_alloc_object` is not).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_alloc_small_object_core(sz: u32) -> O {
-    crate::obj::count_object();
-    unsafe { lean_alloc_object(sz as usize) }
-}
+// Low-level allocation, refcount, and panic entrypoints.
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_free_object(o: O) {
-    unsafe { free_cell(o) }
+pub extern "C" fn lean_alloc_memory(sz: usize) -> *mut c_void {
+    raw_alloc(sz.max(8)).cast()
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_inc_ref_cold(o: O) {
-    inc_n(o, 1)
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_dec_ref_cold(o: O) {
-    // SAFETY: C runtime calls `lean_dec_ref_cold` to release one owned reference.
-    drop(unsafe { Obj::from_word(o as u64) })
-}
-
-/// `lean_inc_ref_n` beyond `LEAN_RC_INC_MAX` references (`lean_mk_array`'s of its element): all `n` of them, and a
-/// count they would overflow an internal panic.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_inc_ref_huge_n(o: O, n: usize) {
-    let count = unsafe { Ref::from_word(o as u64) }.ref_count().unsigned_abs() as u64;
-    match u32::try_from(n) {
-        Ok(n) if count + n as u64 <= i32::MAX as u64 => inc_n(o, n),
-        _ => lean_internal_panic_rc_overflow(),
-    }
-}
-
-/// The heartbeat of a `lean_alloc_small_object` beyond the small sizes, which `lean.h` counts before allocating.
 #[unsafe(no_mangle)]
 pub extern "C" fn lean_inc_heartbeat() {
     crate::obj::count_object();
-}
-
-/// Stock's internal panic: the message on standard error, then exit status 1 (the process's `_exit`, as a lane ends).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_internal_panic(msg: *const c_char) -> ! {
-    internal_panic(&unsafe { CStr::from_ptr(msg) }.to_string_lossy())
 }
 
 fn internal_panic(msg: &str) -> ! {
@@ -105,130 +70,449 @@ fn internal_panic(msg: &str) -> ! {
     leap_sys::process::exit_now(1)
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn lean_internal_panic_out_of_memory() -> ! { internal_panic("out of memory") }
-#[unsafe(no_mangle)]
-pub extern "C" fn lean_internal_panic_unreachable() -> ! { internal_panic("unreachable code has been reached") }
-#[unsafe(no_mangle)]
-pub extern "C" fn lean_internal_panic_rc_overflow() -> ! { internal_panic("reference counter overflowed") }
-#[unsafe(no_mangle)]
-pub extern "C" fn lean_internal_panic_overflow() -> ! { internal_panic("integer overflow in runtime computation") }
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_mk_string(s: *const c_char) -> O {
-    string::mk_string_from_bytes(unsafe { CStr::from_ptr(s) }.to_bytes())
+/// Convert a C-ABI object word back to an `O` pointer.
+#[inline(always)]
+fn word_to_o(w: u64) -> O {
+    w as usize as *mut Header
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_mk_string_from_bytes(s: *const c_char, n: usize) -> O {
-    string::mk_string_from_bytes(unsafe { std::slice::from_raw_parts(s as *const u8, n) })
+/// Safe conversion helper for `capi_unsafe!`: `lean_obj_arg` -> owned [`Obj<T>`].
+#[inline(always)]
+unsafe fn own<T>(o: O) -> Obj<T> {
+    unsafe { Obj::from_word(o as u64).cast() }
 }
-
-/// `s ++ t`: `s` owned, `t` borrowed.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_string_append(s: O, t: O) -> O {
-    crate::interp::observe_str_capi(s as usize);
-    crate::interp::observe_str_capi(t as usize);
-    // SAFETY: the C ABI passes `s` owned and `t` borrowed, both strings; `push_str` handles aliasing.
-    unsafe { Obj::from_word(s as u64).cast::<crate::view::Str>().push_str(Ref::from_word(t as u64).cast()).into_raw() }
+/// Safe conversion helper for `capi_unsafe!`: `b_lean_obj_arg` -> borrowed [`Ref<T>`].
+#[inline(always)]
+unsafe fn bor<'a, T>(o: O) -> Ref<'a, T> {
+    unsafe { Ref::from_word(o as u64).cast() }
 }
-
-/// Cold path of inline `lean_string_push`: `s` owned, `c` Unicode scalar value.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_string_push_cold(s: O, c: u32) -> O {
-    crate::interp::observe_str_capi(s as usize);
-    let ch = char::from_u32(c).unwrap_or('\u{fffd}');
-    // SAFETY: the C ABI passes `s` as an owned string object.
-    unsafe { Obj::from_word(s as u64).cast::<crate::view::Str>().push_char(ch).into_raw() }
+/// Optional borrowed object (`NULL` or scalar `Option.none` -> `None`).
+#[inline(always)]
+unsafe fn opt_bor<'a>(o: O) -> Option<Ref<'a>> {
+    if o.is_null() || is_scalar(o) { None } else { Some(unsafe { Ref::from_word(o as u64) }) }
 }
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_array_push(a: O, v: O) -> O {
-    // SAFETY: the C ABI passes `a`, an array, and `v` owned.
-    unsafe { Obj::from_word(a as u64).cast::<Array<Any>>().push(Obj::from_word(v as u64)).into_raw() }
+/// NUL-terminated C string bytes.
+#[inline(always)]
+unsafe fn cbytes<'a>(s: *const c_char) -> &'a [u8] {
+    unsafe { CStr::from_ptr(s) }.to_bytes()
 }
-
-/// `Array.get!` out of bounds: the default, `d`, owned, as stock's panic returns it with panics not aborting.
-#[unsafe(no_mangle)]
-pub extern "C" fn lean_array_get_panic(d: O) -> O {
-    eprintln!("PANIC: index out of bounds");
-    d
+/// Sized C byte buffer.
+#[inline(always)]
+unsafe fn slice_bytes<'a>(s: *const c_char, n: usize) -> &'a [u8] {
+    if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(s as *const u8, n) } }
 }
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_notify_assert(file: *const c_char, line: i32, condition: *const c_char) {
-    let s = |p: *const c_char| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
-    panic!("{}:{line}: assertion violation: {}", s(file), s(condition));
-}
-
-unsafe fn parse(s: *const c_char) -> BigInt {
+/// Parse a NUL-terminated decimal C string into a [`BigInt`].
+unsafe fn parse_decimal(s: *const c_char) -> BigInt {
     let s = unsafe { CStr::from_ptr(s) }.to_str().expect("a decimal numeral");
     s.parse().unwrap_or_else(|_| panic!("not a decimal numeral: {s}"))
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_cstr_to_nat(s: *const c_char) -> O {
-    num::mk_nat(unsafe { parse(s) })
+// Declarative C-ABI export macros (each generates `#[unsafe(no_mangle)] pub [unsafe] extern "C" fn`).
+
+macro_rules! capi_safe {
+    ($( $name:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty => $body:expr );* $(;)?) => {
+        $(
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $name($($arg: $ty),*) -> $ret { $body }
+        )*
+    };
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_cstr_to_int(s: *const c_char) -> O {
-    num::mk_int(unsafe { parse(s) })
+macro_rules! capi_unsafe {
+    ($( $name:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty => $body:expr );* $(;)?) => {
+        $(
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $name($($arg: $ty),*) -> $ret {
+                unsafe { $body }
+            }
+        )*
+    };
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn lean_big_usize_to_nat(n: usize) -> O {
-    num::mk_nat(BigInt::from(n))
+/// Guard releasing `OnceCell::lock` on drop (including unwind if `init` panics).
+struct OnceUnlock<'a>(&'a AtomicI32);
+impl Drop for OnceUnlock<'_> {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Release);
+    }
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn lean_big_uint64_to_nat(n: u64) -> O {
-    num::mk_nat(BigInt::from(n))
+macro_rules! capi_once_cold {
+    ($( $name:ident ( $ty:ty, $persist:expr ) );* $(;)?) => {
+        $(
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $name(loc: *mut $ty, tok: *mut OnceCell, init: extern "C" fn() -> $ty) -> $ty {
+                // SAFETY: `loc` and `tok` point to valid static storage matching `lean_once_cell_t`.
+                unsafe {
+                    let cell = &*tok;
+                    if cell.state.load(Ordering::Acquire) == 1 {
+                        return *loc;
+                    }
+                    while cell.lock.compare_exchange_weak(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
+                        std::thread::yield_now();
+                    }
+                    let _guard = OnceUnlock(&cell.lock);
+                    if cell.state.load(Ordering::Acquire) == 1 {
+                        return *loc;
+                    }
+                    let val = init();
+                    $persist(val);
+                    *loc = val;
+                    cell.state.store(1, Ordering::Release);
+                    val
+                }
+            }
+        )*
+    };
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn lean_big_int_to_int(n: i32) -> O {
-    num::mk_int(BigInt::from(n))
+macro_rules! lean_apply_fns {
+    ($( $name:ident ( $($arg:ident),+ ) );* $(;)?) => {
+        $(
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $name(f: O, $($arg: O),+) -> O {
+                word_to_o(unsafe { dispatch(HostReq::Apply(f, &[$($arg),+])) })
+            }
+        )*
+    };
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn lean_big_int64_to_int(n: i64) -> O {
-    num::mk_int(BigInt::from(n))
+// --- Declarative `lean.h` export tables ---
+
+capi_safe! {
+    // Internal panics
+    lean_internal_panic_out_of_memory() -> ! => internal_panic("out of memory");
+    lean_internal_panic_unreachable() -> ! => internal_panic("unreachable code has been reached");
+    lean_internal_panic_rc_overflow() -> ! => internal_panic("reference counter overflowed");
+    lean_internal_panic_overflow() -> ! => internal_panic("integer overflow in runtime computation");
+    // Panic flags & task cancel check
+    lean_set_exit_on_panic(flag: bool) -> () => imp::set_exit_on_panic(flag);
+    lean_set_panic_messages(flag: bool) -> () => imp::set_panic_messages(flag);
+    lean_io_check_canceled_core() -> bool => try_dispatch_op(RtOp::IoCheckCanceled).is_some_and(|w| w != 0);
+    // Pure scalar -> scalar
+    lean_float_isnan(a: f64) -> u8 => imp::float_isnan(a);
+    lean_float_isfinite(a: f64) -> u8 => imp::float_isfinite(a);
+    lean_float_isinf(a: f64) -> u8 => imp::float_isinf(a);
+    lean_float_to_bits(a: f64) -> u64 => imp::float_to_bits(a);
+    lean_float_of_bits(u: u64) -> f64 => imp::float_of_bits(u);
+    lean_float32_isnan(a: f32) -> u8 => imp::float32_isnan(a);
+    lean_float32_isfinite(a: f32) -> u8 => imp::float32_isfinite(a);
+    lean_float32_isinf(a: f32) -> u8 => imp::float32_isinf(a);
+    lean_float32_to_bits(a: f32) -> u32 => imp::float32_to_bits(a);
+    lean_float32_of_bits(u: u32) -> f32 => imp::float32_of_bits(u);
+    // Pure scalar -> lean_obj_res
+    lean_big_usize_to_nat(n: usize) -> O => imp::big_usize_to_nat(n).into_raw();
+    lean_big_uint64_to_nat(n: u64) -> O => imp::big_uint64_to_nat(n).into_raw();
+    lean_big_int_to_int(n: i32) -> O => imp::big_int_to_int(n).into_raw();
+    lean_big_size_t_to_int(n: usize) -> O => imp::big_size_t_to_int(n).into_raw();
+    lean_big_int64_to_int(n: i64) -> O => imp::big_int64_to_int(n).into_raw();
+    lean_nat_overflow_mul(a1: usize, a2: usize) -> O => imp::nat_overflow_mul(a1, a2).into_raw();
+    lean_string_of_usize(n: usize) -> O => imp::string_of_usize(n).into_raw();
+    lean_string_utf8_next_fast_cold(i: usize, c: u8) -> O => imp::string_utf8_next_fast_cold(i, c).into_raw();
+    lean_float_to_string(a: f64) -> O => imp::float_to_string(a).into_raw();
+    lean_float_frexp(a: f64) -> O => imp::float_frexp(a).into_raw();
+    lean_float32_to_string(a: f32) -> O => imp::float32_to_string(a).into_raw();
+    lean_float32_frexp(a: f32) -> O => imp::float32_frexp(a).into_raw();
 }
 
-/// The low bits of a big `Nat`, borrowed, as `lean_usize_of_nat` takes them.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_usize_of_big_nat(o: O) -> usize {
-    num::nat_u64(unsafe { Ref::from_word(o as u64) }) as usize
+capi_unsafe! {
+    // Low-level memory, refcount, assertions, panics
+    lean_dealloc(o: *mut c_void, sz: usize) -> () => if !o.is_null() { raw_free(o.cast(), sz.max(8), None); };
+    lean_alloc_object(sz: usize) -> O => {
+        let sz = sz.next_multiple_of(8);
+        let o = raw_alloc(sz);
+        (*o).cs_sz = std::sync::atomic::AtomicU16::new(u16::try_from(sz).unwrap_or(0));
+        o
+    };
+    lean_alloc_small_object_core(sz: u32) -> O => { crate::obj::count_object(); lean_alloc_object(sz as usize) };
+    lean_free_object(o: O) -> () => free_cell(o);
+    lean_dec_ref_cold(o: O) -> () => drop(own::<Any>(o));
+    lean_inc_ref_huge_n(o: O, n: usize) -> () => {
+        let count = bor::<Any>(o).ref_count().unsigned_abs() as u64;
+        match u32::try_from(n) {
+            Ok(n) if count + n as u64 <= i32::MAX as u64 => inc_n(o, n),
+            _ => lean_internal_panic_rc_overflow(),
+        }
+    };
+    lean_internal_panic(msg: *const c_char) -> ! => internal_panic(&CStr::from_ptr(msg).to_string_lossy());
+    lean_panic(msg: *const c_char, force_stderr: bool) -> () => imp::panic_msg(&CStr::from_ptr(msg).to_string_lossy(), force_stderr);
+    lean_notify_assert(file: *const c_char, line: i32, condition: *const c_char) -> () => {
+        panic!("{}:{line}: assertion violation: {}", CStr::from_ptr(file).to_string_lossy(), CStr::from_ptr(condition).to_string_lossy());
+    };
+    lean_array_get_panic(d: O) -> O => imp::array_get_panic(own(d)).into_raw();
+    lean_array_set_panic(a: O, v: O) -> O => imp::array_set_panic(own(a), own(v)).into_raw();
+    lean_panic_fn(default_val: O, msg: O) -> O => imp::panic_fn(own(default_val), own(msg)).into_raw();
+    lean_panic_fn_borrowed(default_val: O, msg: O) -> O => imp::panic_fn_borrowed(bor(default_val), own(msg)).into_raw();
+    // Object marking, metadata, Name
+    lean_mark_mt(o: O) -> () => imp::mark_mt(bor(o));
+    lean_mark_persistent(o: O) -> () => imp::mark_persistent(bor(o));
+    lean_object_byte_size(o: O) -> usize => imp::object_byte_size(bor(o));
+    lean_object_data_byte_size(o: O) -> usize => imp::object_data_byte_size(bor(o));
+    lean_name_eq(n1: O, n2: O) -> u8 => imp::name_eq(bor(n1), bor(n2));
+    // Arrays, ScalarArrays, ByteArrays, FloatArrays
+    lean_array_push(a: O, v: O) -> O => imp::array_push(own(a), own(v)).into_raw();
+    lean_array_mk(l: O) -> O => imp::array_mk(own(l)).into_raw();
+    lean_array_to_list(a: O) -> O => imp::array_to_list(own(a)).into_raw();
+    lean_mk_array(n: O, v: O) -> O => imp::mk_array(own(n), own(v)).into_raw();
+    lean_copy_expand_array(a: O, expand: bool) -> O => imp::copy_expand_array(own(a), expand).into_raw();
+    lean_copy_expand_array_nonlinear(a: O, expand: bool) -> O => imp::copy_expand_array_nonlinear(own(a), expand).into_raw();
+    lean_copy_sarray(a: O, cap: usize) -> O => imp::copy_sarray(own(a), cap).into_raw();
+    lean_copy_sarray_nonlinear(a: O, cap: usize) -> O => imp::copy_sarray_nonlinear(own(a), cap).into_raw();
+    lean_sarray_eq_cold(a1: O, a2: O) -> u8 => imp::sarray_eq_cold(bor(a1), bor(a2));
+    lean_byte_array_mk(a: O) -> O => imp::byte_array_mk(own(a)).into_raw();
+    lean_byte_array_data(a: O) -> O => imp::byte_array_data(own(a)).into_raw();
+    lean_byte_array_push(a: O, b: u8) -> O => imp::byte_array_push(own(a), b).into_raw();
+    lean_byte_array_lt(a: O, b: O) -> u8 => imp::byte_array_lt(bor(a), bor(b));
+    lean_byte_array_compare(a: O, b: O) -> u8 => imp::byte_array_compare(bor(a), bor(b));
+    lean_byte_array_hash(a: O) -> u64 => imp::byte_array_hash(bor(a));
+    lean_float_array_mk(a: O) -> O => imp::float_array_mk(own(a)).into_raw();
+    lean_float_array_data(a: O) -> O => imp::float_array_data(own(a)).into_raw();
+    lean_float_array_push(a: O, d: f64) -> O => imp::float_array_push(own(a), d).into_raw();
+    // Strings & Slices
+    lean_mk_string(s: *const c_char) -> O => string::mk_string_from_bytes(cbytes(s));
+    lean_mk_string_from_bytes(s: *const c_char, n: usize) -> O => string::mk_string_from_bytes(slice_bytes(s, n));
+    lean_mk_string_from_bytes_unchecked(s: *const c_char, sz: usize) -> O => imp::mk_string_from_bytes_unchecked(slice_bytes(s, sz)).into_raw();
+    lean_mk_string_unchecked(s: *const c_char, sz: usize, len: usize) -> O => imp::mk_string_unchecked(slice_bytes(s, sz), len).into_raw();
+    lean_mk_ascii_string_unchecked(s: *const c_char) -> O => imp::mk_ascii_string_unchecked(cbytes(s)).into_raw();
+    lean_utf8_n_strlen(s: *const c_char, n: usize) -> usize => imp::utf8_n_strlen(slice_bytes(s, n));
+    lean_copy_string(s: O, cap: usize) -> O => imp::copy_string(own(s), cap).into_raw();
+    lean_copy_string_nonlinear(s: O, cap: usize) -> O => imp::copy_string_nonlinear(own(s), cap).into_raw();
+    lean_string_append(s: O, t: O) -> O => imp::string_append(own(s), bor(t)).into_raw();
+    lean_string_push_cold(s: O, c: u32) -> O => imp::string_push_cold(own(s), c).into_raw();
+    lean_string_mk(cs: O) -> O => imp::string_mk(own(cs)).into_raw();
+    lean_string_utf8_get(s: O, i: O) -> u32 => imp::string_utf8_get(bor(s), bor(i));
+    lean_string_utf8_get_fast_cold(s: *const c_char, i: usize, size: usize, c: u8) -> u32 => imp::string_utf8_get_fast_cold(slice_bytes(s, size), i, c);
+    lean_string_utf8_next(s: O, i: O) -> O => imp::string_utf8_next(bor(s), bor(i)).into_raw();
+    lean_string_utf8_prev(s: O, i: O) -> O => imp::string_utf8_prev(bor(s), bor(i)).into_raw();
+    lean_string_utf8_set(s: O, i: O, c: u32) -> O => imp::string_utf8_set(own(s), bor(i), c).into_raw();
+    lean_string_utf8_extract(s: O, b: O, e: O) -> O => imp::string_utf8_extract(bor(s), bor(b), bor(e)).into_raw();
+    lean_string_eq_cold(s1: O, s2: O) -> u8 => imp::string_eq_cold(bor(s1), bor(s2));
+    lean_string_lt(s1: O, s2: O) -> u8 => imp::string_lt(bor(s1), bor(s2));
+    lean_string_compare(s1: O, s2: O) -> u8 => imp::string_compare(bor(s1), bor(s2));
+    lean_string_hash(s: O) -> u64 => imp::string_hash(bor(s));
+    lean_string_memcmp(x: O, y: O, l: O, r: O, n: O) -> u8 => imp::string_memcmp(bor(x), bor(y), bor(l), bor(r), bor(n));
+    lean_string_memcmp_lt(x: O, y: O, l: O, r: O, n: O) -> u8 => imp::string_memcmp_lt(bor(x), bor(y), bor(l), bor(r), bor(n));
+    lean_string_memcmp_compare(x: O, y: O, l: O, r: O, n: O) -> u8 => imp::string_memcmp_compare(bor(x), bor(y), bor(l), bor(r), bor(n));
+    lean_slice_hash(s: O) -> u64 => imp::slice_hash(bor(s));
+    // Nat
+    lean_cstr_to_nat(s: *const c_char) -> O => num::mk_nat(parse_decimal(s));
+    lean_nat_big_succ(a: O) -> O => imp::nat_big_succ(bor(a)).into_raw();
+    lean_nat_big_add(a: O, b: O) -> O => imp::nat_big_add(bor(a), bor(b)).into_raw();
+    lean_nat_big_sub(a: O, b: O) -> O => imp::nat_big_sub(bor(a), bor(b)).into_raw();
+    lean_nat_big_mul(a: O, b: O) -> O => imp::nat_big_mul(bor(a), bor(b)).into_raw();
+    lean_nat_big_div(a: O, b: O) -> O => imp::nat_big_div(bor(a), bor(b)).into_raw();
+    lean_nat_big_div_exact(a: O, b: O) -> O => imp::nat_big_div_exact(bor(a), bor(b)).into_raw();
+    lean_nat_big_mod(a: O, b: O) -> O => imp::nat_big_mod(bor(a), bor(b)).into_raw();
+    lean_nat_big_eq(a: O, b: O) -> u8 => imp::nat_big_eq(bor(a), bor(b));
+    lean_nat_big_le(a: O, b: O) -> u8 => imp::nat_big_le(bor(a), bor(b));
+    lean_nat_big_lt(a: O, b: O) -> u8 => imp::nat_big_lt(bor(a), bor(b));
+    lean_nat_big_land(a: O, b: O) -> O => imp::nat_big_land(bor(a), bor(b)).into_raw();
+    lean_nat_big_lor(a: O, b: O) -> O => imp::nat_big_lor(bor(a), bor(b)).into_raw();
+    lean_nat_big_xor(a: O, b: O) -> O => imp::nat_big_xor(bor(a), bor(b)).into_raw();
+    lean_nat_big_shiftl(a: O, b: O) -> O => imp::nat_big_shiftl(bor(a), bor(b)).into_raw();
+    lean_nat_big_shiftr(a: O, b: O) -> O => imp::nat_big_shiftr(bor(a), bor(b)).into_raw();
+    lean_nat_gcd(a: O, b: O) -> O => imp::nat_gcd(bor(a), bor(b)).into_raw();
+    lean_nat_extended_gcd(a: O, b: O) -> O => imp::nat_extended_gcd(bor(a), bor(b)).into_raw();
+    lean_nat_log2(a: O) -> O => imp::nat_log2(bor(a)).into_raw();
+    lean_nat_pow(a: O, b: O) -> O => imp::nat_pow(bor(a), bor(b)).into_raw();
+    lean_nat_powmod(b: O, e: O, m: O) -> O => imp::nat_powmod(bor(b), bor(e), bor(m)).into_raw();
+    lean_nat_trailing_zeros(a: O) -> O => imp::nat_trailing_zeros(bor(a)).into_raw();
+    lean_nat_size_in_bytes(a: O) -> usize => imp::nat_size_in_bytes(bor(a));
+    lean_nat_big_hash(a: O) -> u64 => imp::nat_big_hash(bor(a));
+    lean_usize_of_big_nat(o: O) -> usize => imp::usize_of_big_nat(bor(o));
+    lean_uint64_of_big_nat(o: O) -> u64 => imp::uint64_of_big_nat(bor(o));
+    lean_uint32_of_big_nat(o: O) -> u32 => imp::uint32_of_big_nat(bor(o));
+    lean_uint16_of_big_nat(o: O) -> u16 => imp::uint16_of_big_nat(bor(o));
+    lean_uint8_of_big_nat(o: O) -> u8 => imp::uint8_of_big_nat(bor(o));
+    // Int
+    lean_cstr_to_int(s: *const c_char) -> O => num::mk_int(parse_decimal(s));
+    lean_int_big_neg(a: O) -> O => imp::int_big_neg(bor(a)).into_raw();
+    lean_int_big_add(a: O, b: O) -> O => imp::int_big_add(bor(a), bor(b)).into_raw();
+    lean_int_big_sub(a: O, b: O) -> O => imp::int_big_sub(bor(a), bor(b)).into_raw();
+    lean_int_big_mul(a: O, b: O) -> O => imp::int_big_mul(bor(a), bor(b)).into_raw();
+    lean_int_big_div(a: O, b: O) -> O => imp::int_big_div(bor(a), bor(b)).into_raw();
+    lean_int_big_div_exact(a: O, b: O) -> O => imp::int_big_div_exact(bor(a), bor(b)).into_raw();
+    lean_int_big_mod(a: O, b: O) -> O => imp::int_big_mod(bor(a), bor(b)).into_raw();
+    lean_int_big_ediv(a: O, b: O) -> O => imp::int_big_ediv(bor(a), bor(b)).into_raw();
+    lean_int_big_emod(a: O, b: O) -> O => imp::int_big_emod(bor(a), bor(b)).into_raw();
+    lean_int_big_eq(a: O, b: O) -> u8 => imp::int_big_eq(bor(a), bor(b));
+    lean_int_big_le(a: O, b: O) -> u8 => imp::int_big_le(bor(a), bor(b));
+    lean_int_big_lt(a: O, b: O) -> u8 => imp::int_big_lt(bor(a), bor(b));
+    lean_int_big_nonneg(a: O) -> u8 => imp::int_big_nonneg(bor(a));
+    lean_int_trailing_zeros(a: O) -> O => imp::int_trailing_zeros(bor(a)).into_raw();
+    lean_big_int_to_nat(a: O) -> O => imp::big_int_to_nat(own(a)).into_raw();
+    lean_int8_of_big_int(a: O) -> i8 => imp::int8_of_big_int(bor(a));
+    lean_int16_of_big_int(a: O) -> i16 => imp::int16_of_big_int(bor(a));
+    lean_int32_of_big_int(a: O) -> i32 => imp::int32_of_big_int(bor(a));
+    lean_int64_of_big_int(a: O) -> i64 => imp::int64_of_big_int(bor(a));
+    lean_isize_of_big_int(a: O) -> isize => imp::isize_of_big_int(bor(a));
+    // Float scaleb
+    lean_float_scaleb(a: f64, b: O) -> f64 => imp::float_scaleb(a, bor(b));
+    lean_float32_scaleb(a: f32, b: O) -> f32 => imp::float32_scaleb(a, bor(b));
+    // IO Errors
+    lean_decode_io_error(errnum: c_int, fname: O) -> O => imp::decode_io_error(errnum, opt_bor(fname)).into_raw();
+    lean_decode_uv_error(errnum: c_int, fname: O) -> O => imp::decode_uv_error(errnum, opt_bor(fname)).into_raw();
+    lean_mk_io_error_eof(u: O) -> O => imp::mk_io_error_eof(own(u)).into_raw();
+    lean_mk_io_user_error(msg: O) -> O => imp::mk_io_user_error(own(msg)).into_raw();
+    lean_mk_io_error_other_error(code: u32, d: O) -> O => imp::mk_io_error_code(1, code, own(d)).into_raw();
+    lean_mk_io_error_resource_busy(code: u32, d: O) -> O => imp::mk_io_error_code(2, code, own(d)).into_raw();
+    lean_mk_io_error_resource_vanished(code: u32, d: O) -> O => imp::mk_io_error_code(3, code, own(d)).into_raw();
+    lean_mk_io_error_unsupported_operation(code: u32, d: O) -> O => imp::mk_io_error_code(4, code, own(d)).into_raw();
+    lean_mk_io_error_hardware_fault(code: u32, d: O) -> O => imp::mk_io_error_code(5, code, own(d)).into_raw();
+    lean_mk_io_error_unsatisfied_constraints(code: u32, d: O) -> O => imp::mk_io_error_code(6, code, own(d)).into_raw();
+    lean_mk_io_error_illegal_operation(code: u32, d: O) -> O => imp::mk_io_error_code(7, code, own(d)).into_raw();
+    lean_mk_io_error_protocol_error(code: u32, d: O) -> O => imp::mk_io_error_code(8, code, own(d)).into_raw();
+    lean_mk_io_error_time_expired(code: u32, d: O) -> O => imp::mk_io_error_code(9, code, own(d)).into_raw();
+    lean_mk_io_error_already_exists(code: u32, d: O) -> O => imp::mk_io_error_opt_none(0, code, own(d)).into_raw();
+    lean_mk_io_error_invalid_argument(code: u32, d: O) -> O => imp::mk_io_error_opt_none(12, code, own(d)).into_raw();
+    lean_mk_io_error_permission_denied(code: u32, d: O) -> O => imp::mk_io_error_opt_none(13, code, own(d)).into_raw();
+    lean_mk_io_error_resource_exhausted(code: u32, d: O) -> O => imp::mk_io_error_opt_none(14, code, own(d)).into_raw();
+    lean_mk_io_error_inappropriate_type(code: u32, d: O) -> O => imp::mk_io_error_opt_none(15, code, own(d)).into_raw();
+    lean_mk_io_error_no_such_thing(code: u32, d: O) -> O => imp::mk_io_error_opt_none(16, code, own(d)).into_raw();
+    lean_mk_io_error_already_exists_file(f: O, code: u32, d: O) -> O => imp::mk_io_error_opt_file(0, own(f), code, own(d)).into_raw();
+    lean_mk_io_error_invalid_argument_file(f: O, code: u32, d: O) -> O => imp::mk_io_error_opt_file(12, own(f), code, own(d)).into_raw();
+    lean_mk_io_error_permission_denied_file(f: O, code: u32, d: O) -> O => imp::mk_io_error_opt_file(13, own(f), code, own(d)).into_raw();
+    lean_mk_io_error_resource_exhausted_file(f: O, code: u32, d: O) -> O => imp::mk_io_error_opt_file(14, own(f), code, own(d)).into_raw();
+    lean_mk_io_error_inappropriate_type_file(f: O, code: u32, d: O) -> O => imp::mk_io_error_opt_file(15, own(f), code, own(d)).into_raw();
+    lean_mk_io_error_no_such_thing_file(f: O, code: u32, d: O) -> O => imp::mk_io_error_opt_file(16, own(f), code, own(d)).into_raw();
+    lean_mk_io_error_interrupted(f: O, code: u32, d: O) -> O => imp::mk_io_error_file(10, own(f), code, own(d)).into_raw();
+    lean_mk_io_error_no_file_or_directory(f: O, code: u32, d: O) -> O => imp::mk_io_error_file(11, own(f), code, own(d)).into_raw();
+    // Runtime-dependent (thunks, tasks, ST.Ref, dbg_*, io_result_show_error, apply_n/m, leap_call_export)
+    leap_call_export(name: *const u8, args: *const u64, n: u32) -> u64 => {
+        dispatch(HostReq::Export(name, if n == 0 { &[] } else { std::slice::from_raw_parts(args, n as usize) }))
+    };
+    lean_apply_n(f: O, n: u32, args: *const O) -> O => {
+        word_to_o(dispatch(HostReq::Apply(f, if n == 0 { &[] } else { std::slice::from_raw_parts(args, n as usize) })))
+    };
+    lean_apply_m(f: O, n: u32, args: *const O) -> O => lean_apply_n(f, n, args);
+    lean_thunk_get_core(t: O) -> O => word_to_o(dispatch_op(RtOp::ThunkGet(bor(t))));
+    lean_task_pure(a: O) -> O => {
+        let v = own(a);
+        if try_current().is_some() { word_to_o(dispatch_op(RtOp::TaskPure(v))) } else { imp::task_pure_standalone(v).into_raw() }
+    };
+    lean_task_spawn_core(c: O, prio: u32, _keep_alive: bool) -> O => word_to_o(dispatch_op(RtOp::TaskSpawn { c: own(c), prio }));
+    lean_task_map_core(f: O, t: O, prio: u32, sync: bool, _keep_alive: bool) -> O => {
+        word_to_o(dispatch_op(RtOp::TaskMap { f: own(f), t: own(t), prio, sync }))
+    };
+    lean_task_bind_core(x: O, f: O, prio: u32, sync: bool, _keep_alive: bool) -> O => {
+        word_to_o(dispatch_op(RtOp::TaskBind { x: own(x), f: own(f), prio, sync }))
+    };
+    lean_task_get(t: O) -> O => {
+        let r = bor::<Any>(t);
+        if try_current().is_some() {
+            word_to_o(dispatch_op(RtOp::TaskGet(r)))
+        } else {
+            match crate::tasks::try_result(r) {
+                Ok(Some(v)) => word_to_o(v.addr() as u64),
+                Err(trap) => internal_panic(&trap.0),
+                Ok(None) => internal_panic("lean_task_get on a pending task outside a Lean runtime"),
+            }
+        }
+    };
+    lean_io_cancel_core(t: O) -> () => { let _ = dispatch_op(RtOp::IoCancel(bor(t))); };
+    lean_io_get_task_state_core(t: O) -> u8 => {
+        let r = bor::<Any>(t);
+        if try_current().is_some() {
+            dispatch_op(RtOp::IoGetTaskState(r)) as u8
+        } else {
+            match crate::tasks::try_result(r) {
+                Ok(Some(_)) => 2,
+                Err(trap) => internal_panic(&trap.0),
+                Ok(None) => internal_panic("lean_io_get_task_state_core on a pending task outside a Lean runtime"),
+            }
+        }
+    };
+    lean_io_wait_any_core(task_list: O) -> O => word_to_o(dispatch_op(RtOp::IoWaitAny(bor(task_list))));
+    lean_dbg_trace(s: O, f: O) -> O => word_to_o(dispatch_op(RtOp::DbgTrace { msg: own(s), f: own(f) }));
+    lean_dbg_sleep(ms: u32, f: O) -> O => word_to_o(dispatch_op(RtOp::DbgSleep { ms, f: own(f) }));
+    lean_dbg_trace_if_shared(s: O, a: O) -> O => {
+        let (s, a) = (bor(s), own(a));
+        if try_current().is_some() { word_to_o(dispatch_op(RtOp::DbgTraceIfShared { s, a })) } else { imp::dbg_trace_if_shared_standalone(s, a).into_raw() }
+    };
+    lean_st_mk_ref(v: O) -> O => {
+        let v = own(v);
+        if try_current().is_some() { word_to_o(dispatch_op(RtOp::StMkRef(v))) } else { imp::st_mk_ref_standalone(v).into_raw() }
+    };
+    lean_st_ref_get(r: O) -> O => {
+        let r = bor(r);
+        try_dispatch_op(RtOp::StRefGet(r)).map_or_else(|| imp::st_ref_get_standalone(r).into_raw(), word_to_o)
+    };
+    lean_st_ref_put(r: O, v: O) -> O => {
+        let (r, v) = (bor(r), own(v));
+        if try_current().is_some() { word_to_o(dispatch_op(RtOp::StRefPut { r, v })) } else { imp::st_ref_put_standalone(r, v).into_raw() }
+    };
+    lean_st_ref_take(r: O) -> O => {
+        let r = bor(r);
+        try_dispatch_op(RtOp::StRefTake(r)).map_or_else(|| imp::st_ref_take_standalone(r).into_raw(), word_to_o)
+    };
+    lean_st_ref_swap(r: O, v: O) -> O => {
+        let (r, v) = (bor(r), own(v));
+        if try_current().is_some() { word_to_o(dispatch_op(RtOp::StRefSwap { r, v })) } else { imp::st_ref_swap_standalone(r, v).into_raw() }
+    };
+    lean_io_result_show_error(r: O) -> () => {
+        let r = bor(r);
+        if try_dispatch_op(RtOp::IoResultShowError(r)).is_none() { imp::io_result_show_error_standalone(r); }
+    };
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_uint64_of_big_nat(o: O) -> u64 {
-    num::nat_u64(unsafe { Ref::from_word(o as u64) })
+#[inline(always)]
+fn no_persist<T>(_: T) {}
+
+capi_once_cold! {
+    lean_obj_once_cold(O, mark_persistent);
+    lean_uint8_once_cold(u8, no_persist);
+    lean_uint16_once_cold(u16, no_persist);
+    lean_uint32_once_cold(u32, no_persist);
+    lean_uint64_once_cold(u64, no_persist);
+    lean_usize_once_cold(usize, no_persist);
+    lean_float32_once_cold(f32, no_persist);
+    lean_float_once_cold(f64, no_persist);
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_uint32_of_big_nat(o: O) -> u32 {
-    num::nat_u64(unsafe { Ref::from_word(o as u64) }) as u32
+lean_apply_fns! {
+    lean_apply_1(a1);
+    lean_apply_2(a1, a2);
+    lean_apply_3(a1, a2, a3);
+    lean_apply_4(a1, a2, a3, a4);
+    lean_apply_5(a1, a2, a3, a4, a5);
+    lean_apply_6(a1, a2, a3, a4, a5, a6);
+    lean_apply_7(a1, a2, a3, a4, a5, a6, a7);
+    lean_apply_8(a1, a2, a3, a4, a5, a6, a7, a8);
+    lean_apply_9(a1, a2, a3, a4, a5, a6, a7, a8, a9);
+    lean_apply_10(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
+    lean_apply_11(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
+    lean_apply_12(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+    lean_apply_13(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
+    lean_apply_14(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
+    lean_apply_15(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15);
+    lean_apply_16(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16);
 }
 
-/// The runtime that called the C code running on this thread, for the Lean functions it applies and the `@[export]`
-/// declarations it calls, and the first trap they raised.
+// Runtime callbacks from C into the active `Rt<H>`.
+
+/// Requests that C code sends back to the active [`crate::interp::Rt`].
+pub(crate) enum HostReq<'a> {
+    Apply(O, &'a [O]),
+    Export(*const u8, &'a [u64]),
+    Op(RtOp<'a>),
+}
+
+type HostDispatch = unsafe fn(*mut (), HostReq<'_>) -> crate::interp::R<u64>;
+
+/// The runtime that called the C code running on this thread, for Lean callbacks (`lean_apply_*`, `@[export]`, tasks,
+/// thunks, `ST.Ref`, `dbg_*`) and the first trap they raised.
 pub struct Current {
-    previous: Option<(*mut (), Apply, Call)>,
+    previous: Option<(*mut (), HostDispatch)>,
 }
-
-type Apply = unsafe fn(*mut (), O, &[O]) -> crate::interp::R<O>;
-type Call = unsafe fn(*mut (), *const u8, &[u64]) -> crate::interp::R<u64>;
 
 thread_local! {
-    static CURRENT: std::cell::Cell<Option<(*mut (), Apply, Call)>> = const { std::cell::Cell::new(None) };
+    static CURRENT: std::cell::Cell<Option<(*mut (), HostDispatch)>> = const { std::cell::Cell::new(None) };
     static TRAPPED: std::cell::RefCell<Option<crate::interp::Trap>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Current {
-    pub fn enter(rt: *mut (), apply: Apply, call: Call) -> Current {
-        Current { previous: CURRENT.with(|c| c.replace(Some((rt, apply, call)))) }
+    pub(crate) fn enter(rt: *mut (), dispatch: HostDispatch) -> Current {
+        Current { previous: CURRENT.with(|c| c.replace(Some((rt, dispatch)))) }
     }
     /// End the call into C: its trap, if Lean code it ran raised one.
     pub fn leave(self) -> crate::interp::R<()> {
@@ -240,40 +524,39 @@ impl Current {
     }
 }
 
-/// The result of Lean code C code ran: a trap is the C call's, and the code gets the box of 0.
-fn ran<T: From<O>>(r: crate::interp::R<T>) -> T {
+fn ran_word(r: crate::interp::R<u64>) -> u64 {
     r.unwrap_or_else(|t| {
         TRAPPED.with(|cell| { cell.borrow_mut().get_or_insert(t); });
-        T::from(bx(0))
+        bx(0) as u64
     })
 }
 
-fn current() -> (*mut (), Apply, Call) {
-    CURRENT.with(|c| c.get()).expect("C code ran Lean code outside a Lean runtime's call into C")
+fn try_current() -> Option<(*mut (), HostDispatch)> {
+    CURRENT.with(|c| c.get())
 }
 
-unsafe fn apply(f: O, args: &[O]) -> O {
-    let (rt, apply, _) = current();
-    ran(unsafe { apply(rt, f, args) })
+fn current() -> (*mut (), HostDispatch) {
+    try_current().expect("C code ran Lean code outside a Lean runtime's call into C")
 }
 
-/// The C definition of an `@[export]` declaration (`lean_native::export_code`) calls the declaration here: the one named
-/// `name` (`native::encode_name`'s bytes), with the `n` words at `args` as its parameters take them, on the runtime whose
-/// call into C runs on this thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn leap_call_export(name: *const u8, args: *const u64, n: u32) -> u64 {
-    let (rt, _, call) = current();
-    unsafe {
-        let args = if n == 0 { &[][..] } else { std::slice::from_raw_parts(args, n as usize) };
-        ran(call(rt, name, args).map(Word)).0
-    }
+unsafe fn dispatch(req: HostReq<'_>) -> u64 {
+    let (rt, f) = current();
+    ran_word(unsafe { f(rt, req) })
 }
 
-/// A Lean value's word, as C gets it.
-struct Word(u64);
-impl From<O> for Word {
-    fn from(o: O) -> Word { Word(o as u64) }
+fn dispatch_op(op: RtOp<'_>) -> u64 {
+    let (rt, f) = current();
+    // SAFETY: `rt` is the active `Rt<H>` entered via `Current::enter` on this thread; `RtOp` carries only typed `Obj`/`Ref`.
+    ran_word(unsafe { f(rt, HostReq::Op(op)) })
 }
+
+fn try_dispatch_op(op: RtOp<'_>) -> Option<u64> {
+    let (rt, f) = try_current()?;
+    // SAFETY: `rt` is the active `Rt<H>` entered via `Current::enter` on this thread; `RtOp` carries only typed `Obj`/`Ref`.
+    Some(ran_word(unsafe { f(rt, HostReq::Op(op)) }))
+}
+
+// Dynamic loading and C foreign call trampoline.
 
 fn dlerror_string() -> String {
     // SAFETY: `dlerror` returns null or a NUL-terminated error string from the last dynamic-linker call.
@@ -335,8 +618,7 @@ fn load_library(lib: &std::path::Path, lazy: bool) -> Result<(), String> {
 }
 
 /// Load the C definitions of `@[export]` declarations at `lib` (`lean_native::build_exports`), returning the library
-/// handle for per-module symbol lookup. When `global` is true, symbols are also exposed via `RTLD_GLOBAL` so C code in
-/// linked native libraries resolves them; when false, the symbols stay local to the returned handle.
+/// handle for per-module symbol lookup.
 pub fn load_exports_handle(lib: &std::path::Path, global: bool) -> Result<Dynlib, String> {
     let flags = libc::RTLD_NOW | if global { libc::RTLD_GLOBAL } else { libc::RTLD_LOCAL };
     Dynlib::open_path(lib, flags)
@@ -368,28 +650,6 @@ pub fn symbol_address(name: &str) -> Option<usize> {
     // SAFETY: `sym` is a valid NUL-terminated C string passed to `dlsym(RTLD_DEFAULT, ...)`.
     let p = unsafe { libc::dlsym(libc::RTLD_DEFAULT, sym.as_ptr()) };
     (!p.is_null()).then_some(p as usize)
-}
-
-macro_rules! lean_apply_fns {
-    ($( $name:ident ( $($arg:ident),+ ) );* $(;)?) => {
-        $(
-            #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn $name(f: O, $($arg: O),+) -> O {
-                unsafe { apply(f, &[$($arg),+]) }
-            }
-        )*
-    };
-}
-
-lean_apply_fns! {
-    lean_apply_1(a1);
-    lean_apply_2(a1, a2);
-    lean_apply_3(a1, a2, a3);
-    lean_apply_4(a1, a2, a3, a4);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lean_apply_n(f: O, n: u32, args: *const O) -> O {
-    unsafe { apply(f, std::slice::from_raw_parts(args, n as usize)) }
 }
 
 /// Call the C function at `p` with integer-class arguments `a` (unboxed scalars and object pointers in 64-bit
@@ -452,6 +712,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn task_get_and_state_trap_on_failed_task() {
+        struct NoHost;
+        impl crate::interp::Host for NoHost {
+            fn can_hold_local_handles(&self) -> bool { false }
+            fn ext_tag(_: &mut crate::interp::Rt<Self>, _: Ref<'_>) -> crate::interp::R<usize> { unreachable!() }
+            fn ext_proj<'a>(_: &mut crate::interp::Rt<Self>, _: Ref<'a>, _: usize) -> crate::interp::R<Ref<'a>> { unreachable!() }
+            fn ext_sproj(_: &mut crate::interp::Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> crate::interp::R<u64> { unreachable!() }
+        }
+        let mut rt = crate::interp::Rt::new(NoHost);
+        let failing = crate::tasks::failed_task_for_test(&mut rt, "capi boom");
+        let rt_ptr = &mut rt as *mut crate::interp::Rt<NoHost> as *mut ();
+        let g1 = Current::enter(rt_ptr, crate::interp::dispatch_from_c::<NoHost>);
+        // SAFETY: `failing` is a live failed `Task` object inside an active `Current` runtime.
+        let _ = unsafe { lean_task_get(word_to_o(failing.borrow().addr() as u64)) };
+        let trap_msg = g1.leave().expect_err("lean_task_get must trap on a failed task");
+        assert_eq!(trap_msg.0, "capi boom");
+        let g2 = Current::enter(rt_ptr, crate::interp::dispatch_from_c::<NoHost>);
+        // SAFETY: same live failed `Task` object.
+        let _ = unsafe { lean_io_get_task_state_core(word_to_o(failing.borrow().addr() as u64)) };
+        let state_trap = g2.leave().expect_err("lean_io_get_task_state_core must trap on a failed task");
+        assert_eq!(state_trap.0, "capi boom");
+    }
+
     #[cfg(not(miri))]
     #[test]
     fn cadical_in_process() {
@@ -480,7 +764,7 @@ mod tests {
             for lit in [1u32, 0] {
                 let _ = Obj::from_word(lean_cadical_solver_add(sp, lit) as u64);
             }
-            let clause = Obj::<Array<Any>>::array_of([Obj::scalar((-1i32) as u32 as usize), Obj::scalar(2)].into_iter()).into_raw();
+            let clause = Obj::<crate::view::Array<Any>>::array_of([Obj::scalar((-1i32) as u32 as usize), Obj::scalar(2)].into_iter()).into_raw();
             let _ = Obj::from_word(lean_cadical_solver_clause(sp, clause) as u64);
             drop(Obj::from_word(clause as u64));
 

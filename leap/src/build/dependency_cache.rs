@@ -27,6 +27,26 @@ pub(crate) fn default_url() -> String {
 /// What a pack's record names as the deferred pack: the one beside the pack, whose URL `get` gives it.
 const DEFERRED: &str = "beside";
 
+/// How many bytes of artifacts a group of a pack holds at most ([`super::columns`]): a reader holds a group's columns, a third of them, and
+/// one of its artifacts for each thread that decodes one ([`DECODERS`]). A larger artifact is in the pack by itself.
+const GROUP: usize = 32 << 20;
+
+/// How many bytes a group's columns have at most in a pack that a reader takes: they are smaller than the artifacts but for the lists of
+/// the artifacts and the columns.
+const GROUP_COLUMNS: u64 = GROUP as u64 + (1 << 20);
+
+/// How a pack has its artifacts, up to their cuts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Form {
+    /// In groups by columns ([`super::columns`]): a third smaller to download or more, for the binary that wrote them.
+    Columns,
+    /// Each as its file: a baseline's, which any binary of the same artifact format and Lean core reads.
+    Files,
+}
+
+/// How many threads decode a pack's groups while it streams in.
+const DECODERS: usize = 4;
+
 /// How many artifacts' deferred suffixes a frame of the deferred pack holds: a reader that needs one fetches its frame.
 const FRAME: usize = 16;
 
@@ -1118,7 +1138,8 @@ fn sha256(file: &Path) -> Result<String, String> {
 /// What a pack holds: a package's artifacts, or what a build derived from a dependency set.
 #[derive(Clone, Copy, PartialEq)]
 enum Role {
-    /// `artifacts/NAME`, `partial/NAME` and `deferred`, which names its deferred pack.
+    /// `groups/N`, of artifacts ([`group`]), `artifacts/NAME`, one too large for a group, `partial/NAME` and `deferred`, which names its deferred
+    /// pack.
     Artifacts,
     /// A kernel image's files ([`IMAGE_FILES`]), under no name.
     Image,
@@ -1127,20 +1148,88 @@ enum Role {
 }
 
 /// The zstd-compressed tar archive of a pack of the role `role`, `archive` (named `what` in errors), unpacked into
-/// `staging`: its files' paths. A pack holds regular files of its role's paths, each once.
+/// `staging`: its files' paths. A pack holds regular files of its role's paths, each once, and artifacts in groups
+/// ([`group`]), which decode here while the pack streams in.
 fn extract(archive: impl Read, what: &str, staging: &Path, role: Role) -> Result<Vec<PathBuf>, String> {
+    if role != Role::Artifacts { return extract_with(archive, what, staging, role, || true, |_| unreachable!("a group in a pack of artifacts alone")); }
+    let store = staging.join("artifacts");
+    std::fs::create_dir_all(&store).map_err(|e| format!("{}: {e}", store.display()))?;
+    let (sent, received) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+    // The decoders' alone: when the last of them has ended, however it did, nothing more can be sent.
+    let received = std::sync::Arc::new(std::sync::Mutex::new(received));
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    leap_sys::process::scope(|scope| {
+        let failed = &failed;
+        let mut decoders = Vec::new();
+        // It goes before the decoders, which end once it has and are waited for when they go, also in a panic, be it while they start.
+        let sent = sent;
+        for received in std::iter::repeat_n(received, DECODERS) { decoders.push(scope.spawn_join(move || -> Result<Vec<PathBuf>, String> {
+            let mut files = Vec::new();
+            let mut result = Ok(());
+            loop {
+                let next = received.lock().expect("the groups").recv();
+                let Ok(group) = next else { return result.map(|()| files) };
+                // After a failure, the groups still on their way are let go, so that the stream never waits for a decoder.
+                if failed.load(std::sync::atomic::Ordering::Acquire) { continue; }
+                result = ungroup(&group, staging, &mut files).map_err(|e| format!("{what}: {e}"));
+                if result.is_err() { failed.store(true, std::sync::atomic::Ordering::Release); }
+            }
+        })); }
+        let files = extract_with(archive, what, staging, role, || !failed.load(std::sync::atomic::Ordering::Acquire), |group| sent.send(group).is_ok());
+        drop(sent);
+        // A decoder's failure ended the stream: it is the cause.
+        let mut decoded = Vec::new();
+        for d in decoders { decoded.extend(d.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))?); }
+        let mut files = files?;
+        files.extend(decoded);
+        let mut seen = std::collections::HashSet::new();
+        if let Some(twice) = files.iter().find(|rel| !seen.insert(rel.as_path())) { return Err(format!("{what}: {} twice", twice.display())); }
+        Ok(files)
+    })
+}
+
+/// The artifacts `files` (their hashes and bytes) as a pack's group: their number, their hashes, and their columns.
+fn group(files: &[(Hash, &[u8])]) -> Vec<u8> {
+    let mut out = u32::try_from(files.len()).expect("a group's artifacts").to_le_bytes().to_vec();
+    for (hash, _) in files { out.extend_from_slice(hash); }
+    out.extend_from_slice(&super::columns::encode(&files.iter().map(|&(_, bytes)| bytes).collect::<Vec<_>>()));
+    out
+}
+
+/// The artifacts of the pack's group `group` ([`group`]) into `staging/artifacts`, their paths added to `files`.
+fn ungroup(group: &[u8], staging: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let short = || "a group that ends early".to_string();
+    let (count, rest) = group.split_at_checked(4).ok_or_else(short)?;
+    let count = u32::from_le_bytes(count.try_into().expect("4 bytes")) as usize;
+    let (hashes, columns) = rest.split_at_checked(count.checked_mul(32).ok_or_else(short)?).ok_or_else(short)?;
+    let mut hashes = hashes.chunks_exact(32);
+    super::columns::decode(columns, GROUP, |bytes| {
+        let hash: Hash = hashes.next().ok_or("a group of more artifacts than it names")?.try_into().expect("32 bytes");
+        let rel = crate::artifact::path(Path::new("artifacts"), &hash);
+        let to = staging.join(&rel);
+        std::fs::File::create_new(&to).and_then(|mut file| file.write_all(bytes)).map_err(|e| format!("{}: {e}", to.display()))?;
+        files.push(rel);
+        Ok(())
+    })?;
+    if hashes.next().is_some() { return Err("a group of fewer artifacts than it names".into()); }
+    Ok(())
+}
+
+/// [`extract`]'s files but those in groups, each group's bytes given to `decode`, which says whether it took them; as long as `goes_on`.
+fn extract_with(archive: impl Read, what: &str, staging: &Path, role: Role, goes_on: impl Fn() -> bool, mut decode: impl FnMut(Vec<u8>) -> bool) -> Result<Vec<PathBuf>, String> {
     let mut decoder = zstd::stream::read::Decoder::new(archive).map_err(|e| format!("{what}: {e}"))?;
     decoder.window_log_max(WINDOW_LOG).map_err(|e| format!("{what}: {e}"))?;
     let mut tar = tar::Archive::new(decoder);
     let mut files = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for entry in tar.entries().map_err(|e| format!("{what}: {e}"))? {
+        if !goes_on() { return Err(format!("{what}: a group that does not decode")); }
         let mut entry = entry.map_err(|e| format!("{what}: {e}"))?;
         let rel = entry.path().map_err(|e| format!("{what}: {e}"))?.into_owned();
         let depth = rel.components().count();
         let safe = rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
             && match (role, rel.components().next().map(|c| c.as_os_str())) {
-                (Role::Artifacts, Some(d)) if d == "artifacts" || d == "partial" => depth == 2,
+                (Role::Artifacts, Some(d)) if d == "groups" || d == "artifacts" || d == "partial" => depth == 2,
                 (Role::Artifacts, Some(d)) if d == "deferred" => depth == 1,
                 (Role::Image, Some(d)) => depth == 1 && PACKED_IMAGE_FILES.iter().any(|f| d == *f),
                 (Role::Snapshot, Some(d)) if d == "snapshots" => depth >= 3,
@@ -1150,6 +1239,16 @@ fn extract(archive: impl Read, what: &str, staging: &Path, role: Role) -> Result
             return Err(format!("{what}: unexpected entry {}", rel.display()));
         }
         if !seen.insert(rel.clone()) { return Err(format!("{what}: {} twice", rel.display())); }
+        if role == Role::Artifacts && rel.starts_with("groups") {
+            // The entry's size, which an extension before it can say instead of its header.
+            let size = entry.size();
+            if size > GROUP_COLUMNS { return Err(format!("{what}: a group of {size} bytes")); }
+            let mut group = Vec::with_capacity(size as usize);
+            entry.by_ref().take(GROUP_COLUMNS).read_to_end(&mut group).map_err(|e| format!("{what}: {e}"))?;
+            if group.len() as u64 != size { return Err(format!("{what}: a group of {size} bytes has others")); }
+            if !decode(group) { return Err(format!("{what}: a group that does not decode")); }
+            continue;
+        }
         let to = staging.join(&rel);
         std::fs::create_dir_all(to.parent().expect("an entry's directory")).map_err(|e| format!("{}: {e}", to.display()))?;
         entry.unpack(&to).map_err(|e| format!("{}: {e}", to.display()))?;
@@ -1298,8 +1397,8 @@ pub(crate) fn write_manifest(key: &Hash, manifest: &Manifest, out: &Path) -> Res
 /// 2^`WINDOW_LOG`, compressed on `threads` threads, its files in the order `files` gives them and their tar headers
 /// without owner or time, so that the same files make the same bytes. It goes to `OUT/FORMAT/packs/ID.tar.zst`, ID its
 /// SHA-256, with its artifacts' deferred parts beside it in a deferred pack named by its own SHA-256, which the pack's
-/// `deferred` file names; `OUT` keeps either when it has it. Its ID and path.
-pub(crate) fn write_pack(cache: &Path, files: &[PathBuf], out: &Path, threads: u32) -> Result<(String, PathBuf), String> {
+/// `deferred` file names; `OUT` keeps either when it has it. The artifacts go in as `form` says. Its ID and path.
+pub(crate) fn write_pack(cache: &Path, files: &[PathBuf], out: &Path, threads: u32, form: Form) -> Result<(String, PathBuf), String> {
     let dir = out.join(pack_path("x")).parent().expect("the packs' directory").to_path_buf();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let staging = dir.join(format!(".pack-{}.tmp", leap_sys::fs::unique_name()));
@@ -1378,24 +1477,58 @@ pub(crate) fn write_pack(cache: &Path, files: &[PathBuf], out: &Path, threads: u
         header.set_entry_type(tar::EntryType::Regular);
         tar.append_data(&mut header, rel, bytes).map_err(|e| format!("{}: {e}", rel.display()))
     };
-    let hashes: std::collections::HashMap<&Path, Hash> = artifacts.iter().map(|&(rel, hash)| (rel.as_path(), hash)).collect();
-    for rel in files {
-        match hashes.get(rel.as_path()).and_then(|hash| records.get(hash)) {
-            Some(record) => {
-                let whole = std::fs::read(cache.join(rel)).map_err(|e| format!("{}: {e}", rel.display()))?;
-                entry(&mut tar, rel, &whole[..record.cut as usize])?;
-            }
-            None => {
-                // A file taken whole streams in under a header of a regular file of its size alone, as the cut ones do.
-                let file = std::fs::File::open(cache.join(rel)).map_err(|e| format!("{}: {e}", rel.display()))?;
-                let mut header = tar::Header::new_gnu();
-                header.set_size(file.metadata().map_err(|e| format!("{}: {e}", rel.display()))?.len());
-                header.set_mode(0o644);
-                header.set_mtime(0);
-                header.set_entry_type(tar::EntryType::Regular);
-                tar.append_data(&mut header, rel, file).map_err(|e| format!("{}: {e}", rel.display()))?;
-            }
+    // The artifacts, each up to its cut, in groups of about GROUP bytes in the pack's order, encoded in parallel, a few
+    // at a time, and written in order.
+    let mut groups: Vec<Vec<(&Path, Hash, usize)>> = Vec::new();
+    let mut large: Vec<(&Path, usize)> = Vec::new();
+    let mut size = 0;
+    for &(rel, hash) in &artifacts {
+        let len = match records.get(&hash) {
+            Some(record) => record.cut as usize,
+            None => std::fs::metadata(cache.join(rel)).map_err(|e| format!("{}: {e}", rel.display()))?.len() as usize,
+        };
+        if form == Form::Files || len > GROUP {
+            large.push((rel, len));
+            continue;
         }
+        if groups.is_empty() || size + len > GROUP {
+            groups.push(Vec::new());
+            size = 0;
+        }
+        size += len;
+        groups.last_mut().expect("a group").push((rel, hash, len));
+    }
+    let mut n = 0;
+    for some in groups.chunks(super::par::threads()) {
+        let encoded = super::par::map(some, |files| -> Result<Vec<u8>, String> {
+            let bytes = files.iter().map(|&(rel, _, _)| std::fs::read(cache.join(rel)).map_err(|e| format!("{}: {e}", rel.display())))
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(group(&files.iter().zip(&bytes).map(|(&(_, hash, len), bytes)| (hash, &bytes[..len])).collect::<Vec<_>>()))
+        });
+        for (files, bytes) in some.iter().zip(encoded) {
+            let bytes = bytes?;
+            // Columns need not be smaller than their files: a group that a reader would refuse goes as its files.
+            if bytes.len() as u64 > GROUP_COLUMNS {
+                large.extend(files.iter().map(|&(rel, _, len)| (rel, len)));
+                continue;
+            }
+            entry(&mut tar, &Path::new("groups").join(n.to_string()), &bytes)?;
+            n += 1;
+        }
+    }
+    for (rel, len) in large {
+        let bytes = std::fs::read(cache.join(rel)).map_err(|e| format!("{}: {e}", rel.display()))?;
+        entry(&mut tar, rel, &bytes[..len])?;
+    }
+    for rel in files.iter().filter(|rel| !rel.starts_with("artifacts")) {
+        // A file that is no artifact streams in under a header of a regular file of its size alone, as the others do.
+        let file = std::fs::File::open(cache.join(rel)).map_err(|e| format!("{}: {e}", rel.display()))?;
+        let mut header = tar::Header::new_gnu();
+        header.set_size(file.metadata().map_err(|e| format!("{}: {e}", rel.display()))?.len());
+        header.set_mode(0o644);
+        header.set_mtime(0);
+        header.set_entry_type(tar::EntryType::Regular);
+        tar.append_data(&mut header, rel, file).map_err(|e| format!("{}: {e}", rel.display()))?;
     }
     for &(_, hash, _, _) in &split {
         let path = Path::new("partial").join(format!("{}.json", crate::artifact::hex(&hash)));
@@ -1556,13 +1689,24 @@ pub(super) mod tests {
         serde_json::json!({"artifact": crate::artifact::hex(hash), "reads": [], "messages": ""})
     }
 
-    /// A pack of `files` of `from` taken whole, as `write_pack` would were they not artifacts it cuts, in `out` under its
-    /// SHA-256: for inputs `write_pack` refuses. Its ID.
+    /// A pack of `files` of `from` taken whole, as `write_pack` would were they not artifacts it cuts, each artifact in a
+    /// group of its own, in `out` under its SHA-256: for inputs `write_pack` refuses. Its ID.
     fn pack_of(from: &Path, files: &[PathBuf], out: &Path) -> String {
         let staging = out.join("pack.tmp");
         std::fs::create_dir_all(out).unwrap();
         let mut tar = tar::Builder::new(zstd::stream::write::Encoder::new(std::fs::File::create(&staging).unwrap(), 3).unwrap());
-        for rel in files { tar.append_path_with_name(from.join(rel), rel).unwrap(); }
+        for (i, rel) in files.iter().enumerate() {
+            let hash = rel.strip_prefix("artifacts").ok().and_then(|name| crate::artifact::of_hex(name.to_str()?.strip_suffix(".oleap")?).ok());
+            let Some(hash) = hash else {
+                tar.append_path_with_name(from.join(rel), rel).unwrap();
+                continue;
+            };
+            let bytes = group(&[(hash, &std::fs::read(from.join(rel)).unwrap())]);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, Path::new("groups").join(i.to_string()), &bytes[..]).unwrap();
+        }
         tar.into_inner().unwrap().finish().unwrap();
         let id = sha256(&staging).unwrap();
         let pack = out.join(pack_path(&id));
@@ -1698,7 +1842,7 @@ pub(super) mod tests {
         let hashes = MODULES.map(|(name, part, _)| super::super::partial::tests::artifact_of(name, &from.join("artifacts"), b"records", &[part; 5000]));
         for (key, of) in REVISIONS {
             let files = of.map(|i| crate::artifact::path(Path::new("artifacts"), &hashes[i]));
-            let (id, _) = write_pack(&from, &files, &out, 1).unwrap();
+            let (id, _) = write_pack(&from, &files, &out, 1, Form::Columns).unwrap();
             let index = of.iter().map(|&i| (crate::artifact::hex(&MODULES[i].2), entry(&hashes[i]))).collect();
             write_manifest(&key, &Manifest { packs: vec![id], index, derived: None }, &out).unwrap();
         }
@@ -1726,7 +1870,7 @@ pub(super) mod tests {
         let (own, other) = ([1u8; 32], [2u8; 32]);
         let key = [7; 32];
         let out = root.join("out");
-        let (id, _) = write_pack(&from, std::slice::from_ref(&artifact), &out, 2).unwrap();
+        let (id, _) = write_pack(&from, std::slice::from_ref(&artifact), &out, 2, Form::Columns).unwrap();
         let claiming = {
             let mut entry = entry(&hash);
             (entry["stand_in"], entry["facts"]) = (true.into(), "00".into());
@@ -1786,12 +1930,23 @@ pub(super) mod tests {
         let hash = super::super::partial::tests::artifact(&from.join("artifacts"), b"records");
         let artifact = crate::artifact::path(Path::new("artifacts"), &hash);
         let files = [artifact.clone()];
-        let (id, pack) = write_pack(&from, &files, &out, 2).unwrap();
+        let (id, pack) = write_pack(&from, &files, &out, 2, Form::Columns).unwrap();
         assert_eq!(id, sha256(&pack).unwrap());
         for threads in [1, 4] {
-            assert_eq!(write_pack(&from, &files, &root.join(format!("out-{threads}")), threads).unwrap().0, id, "{threads} threads");
+            assert_eq!(write_pack(&from, &files, &root.join(format!("out-{threads}")), threads, Form::Columns).unwrap().0, id, "{threads} threads");
         }
-        assert_eq!(write_pack(&from, &files, &out, 2).unwrap().0, id, "packed again");
+        assert_eq!(write_pack(&from, &files, &out, 2, Form::Columns).unwrap().0, id, "packed again");
+        // What the entries of a pack are named for, and that its groups are of a size that a reader takes.
+        let kinds = |pack: &Path| -> std::collections::BTreeSet<String> {
+            let mut tar = tar::Archive::new(zstd::stream::read::Decoder::new(std::fs::File::open(pack).unwrap()).unwrap());
+            tar.entries().unwrap().map(|entry| {
+                let entry = entry.unwrap();
+                let kind = entry.path().unwrap().components().next().unwrap().as_os_str().to_str().unwrap().to_owned();
+                assert!(kind != "groups" || entry.header().size().unwrap() <= GROUP_COLUMNS);
+                kind
+            }).collect()
+        };
+        assert_eq!(kinds(&pack).into_iter().collect::<Vec<_>>(), ["deferred", "groups", "partial"]);
         let staging = tempdir(&to, "test").unwrap();
         let unpack = |pack: &Path, staging: &Path, cache: &Path| -> Result<usize, String> {
             let what = pack.display().to_string();
@@ -1807,6 +1962,12 @@ pub(super) mod tests {
         assert_eq!(record.cold_exts, Some(vec!["Lean.declRangeExt".to_string()]), "the cold extensions the module data names");
         let whole = std::fs::read(from.join(&artifact)).unwrap();
         assert_eq!(std::fs::read(to.join(&artifact)).unwrap(), &whole[..record.cut as usize]);
+        // A pack of files, which a baseline is, brings the same.
+        let (_, as_files) = write_pack(&from, &files, &root.join("out-files"), 2, Form::Files).unwrap();
+        assert_eq!(kinds(&as_files).into_iter().collect::<Vec<_>>(), ["artifacts", "deferred", "partial"]);
+        let other = root.join("to-files");
+        assert_eq!(unpack(&as_files, &tempdir(&other, "test").unwrap(), &other).unwrap(), 3);
+        assert_eq!(std::fs::read(other.join(&artifact)).unwrap(), std::fs::read(to.join(&artifact)).unwrap());
         std::fs::create_dir_all(from.join("index")).unwrap();
         std::fs::write(from.join("index/k"), "{}").unwrap();
         for (name, bytes) in [("a.oleap", std::fs::read(from.join(&artifact)).unwrap()), (artifact.file_name().unwrap().to_str().unwrap(), b"other".to_vec()), ("k", b"{}".to_vec())] {
@@ -1950,13 +2111,13 @@ pub(super) mod tests {
         let dir = slim;
         let snapshot_files = derived.snapshot.expect("the snapshot");
         assert!(snapshot_files.iter().all(|f| f.starts_with("snapshots")), "{snapshot_files:?}");
-        let snapshot = write_pack(&from, &snapshot_files, &out, 2).unwrap().0;
+        let snapshot = write_pack(&from, &snapshot_files, &out, 2, Form::Columns).unwrap().0;
         let image_name = super::super::cache::KernelImageKeys::dependencies().key(&set.key);
         let snapshot_name = super::super::cache::dependency_set(&set.key);
         let installed = |cache: &Path, name: &str| super::super::cache::snapshot_complete(&cache.join("snapshots").join(name), name);
         // A manifest of key `n` whose image pack holds `files` of `dir`.
         let publish = |n: u8, dir: &Path, files: &[PathBuf]| {
-            let image = write_pack(dir, files, &out, 2).unwrap().0;
+            let image = write_pack(dir, files, &out, 2, Form::Columns).unwrap().0;
             let refs = DerivedRefs { set: crate::artifact::hex(&set.key), roots: vec!["B".into()], image: Some(image), snapshot: Some(snapshot.clone()) };
             write_manifest(&[n; 32], &Manifest { packs: vec![], index: Default::default(), derived: Some(refs) }, &out).unwrap();
             [n; 32]
@@ -2030,7 +2191,7 @@ pub(super) mod tests {
         // Two artifacts whose deferred parts differ, so that their packs name two deferred packs.
         let hashes = [(b"records one".as_slice(), 4u8), (b"records two", 5)].map(|(r, c)| super::super::partial::tests::artifact_with(&from.join("artifacts"), r, &[c; 5000]));
         let rels = hashes.map(|h| crate::artifact::path(Path::new("artifacts"), &h));
-        let ids: Vec<String> = rels.iter().map(|rel| write_pack(&from, std::slice::from_ref(rel), &out, 2).unwrap().0).collect();
+        let ids: Vec<String> = rels.iter().map(|rel| write_pack(&from, std::slice::from_ref(rel), &out, 2, Form::Columns).unwrap().0).collect();
         let index = hashes.iter().enumerate().map(|(i, h)| (crate::artifact::hex(&[i as u8 + 1; 32]), entry(h))).collect();
         let key = [7; 32];
         write_manifest(&key, &Manifest { packs: ids.clone(), index, derived: None }, &out).unwrap();
@@ -2068,6 +2229,74 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A pack whose groups say more than they hold, or hold more than a reader takes, is refused; so is one that holds another file than it
+    /// names, by the file's hash.
+    #[test]
+    fn a_pack_of_bad_groups_is_refused() {
+        let root = std::env::temp_dir().join(format!("leap-dependency-cache-groups-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let hash = super::super::partial::tests::artifact_with(&root.join("artifacts"), b"records", &[4; 5000]);
+        let artifact = std::fs::read(crate::artifact::path(&root.join("artifacts"), &hash)).unwrap();
+        let good = group(&[(hash, &artifact)]);
+        let mut left = 0;
+        let mut taken = |entries: Vec<(&str, u64, Box<dyn Read>)>| -> Result<(), String> {
+            let mut tar = tar::Builder::new(zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap());
+            for (name, size, bytes) in entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(size);
+                header.set_mode(0o644);
+                tar.append_data(&mut header, name, bytes.take(size)).unwrap();
+            }
+            let pack = tar.into_inner().unwrap().finish().unwrap();
+            left += 1;
+            let staging = root.join(left.to_string());
+            stage_pack(extract(&pack[..], "pack", &staging, Role::Artifacts)?, "pack", &staging, "").map(|_| ())
+        };
+        let of = |bytes: &[u8]| -> (u64, Box<dyn Read>) { (bytes.len() as u64, Box::new(std::io::Cursor::new(bytes.to_vec()))) };
+        let one = |bytes: &[u8]| { let (size, bytes) = of(bytes); vec![("groups/0", size, bytes)] };
+        assert_eq!(taken(one(&good)), Ok(()));
+        // By itself, as a pack has one too large for a group.
+        let (size, bytes) = of(&artifact);
+        let name = format!("artifacts/{}.oleap", crate::artifact::hex(&hash));
+        assert_eq!(taken(vec![(&name, size, bytes)]), Ok(()));
+        let e = taken(vec![("groups/0", GROUP_COLUMNS + 1, Box::new(std::io::repeat(0)))]).unwrap_err();
+        assert!(e.contains("a group of"), "{e}");
+        assert!(taken(one(&good[..good.len() - 1])).is_err());
+        // More artifacts than it has names of, and another file under the name.
+        for (at, x) in [(0, 2), (0, 255), (4, good[4] ^ 1), (good.len() - 1, good[good.len() - 1] ^ 1)] {
+            let mut bad = good.clone();
+            bad[at] = x;
+            assert!(taken(one(&bad)).is_err(), "byte {at}");
+        }
+        let twice = [("groups/0", of(&good)), ("groups/1", of(&good))].into_iter().map(|(name, (size, bytes))| (name, size, bytes)).collect();
+        assert!(taken(twice).is_err());
+        // One whose header says that it is empty, and an extension before it that it is larger than any.
+        let mut tar = tar::Builder::new(zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap());
+        let size = GROUP_COLUMNS + 1;
+        tar.append_pax_extensions([("size", size.to_string().as_bytes())]).unwrap();
+        let mut header = tar::Header::new_ustar();
+        header.set_path("groups/0").unwrap();
+        header.set_size(0);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append(&header, std::io::repeat(0).take(size)).unwrap();
+        let pack = tar.into_inner().unwrap().finish().unwrap();
+        let e = extract(&pack[..], "pack", &root.join("extended"), Role::Artifacts).unwrap_err();
+        assert!(e.contains(&format!("a group of {size} bytes")), "{e}");
+        // Nothing more is unpacked once a group has failed.
+        let mut tar = tar::Builder::new(zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(1);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, &name, &b"a"[..]).unwrap();
+        let pack = tar.into_inner().unwrap().finish().unwrap();
+        let staging = root.join("stopped");
+        assert!(extract_with(&pack[..], "pack", &staging, Role::Artifacts, || false, |_| true).is_err() && !staging.exists());
+        assert_eq!(extract_with(&pack[..], "pack", &staging, Role::Artifacts, || true, |_| true).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// What the build derived is had apart: a manifest taken without it, as a package a top package depends on, is asked
     /// for it as the top package's. A workspace of other modules than the set's takes no snapshot, and once the manifest's
     /// derived files are in the cache as far as it takes them, its next get asks the server nothing; a workspace of the
@@ -2080,9 +2309,9 @@ pub(super) mod tests {
         let hash = super::super::partial::tests::artifact(&from.join("artifacts"), b"records");
         let artifact = crate::artifact::path(Path::new("artifacts"), &hash);
         let set = derived_fixture(&from);
-        let (id, _) = write_pack(&from, std::slice::from_ref(&artifact), &out, 2).unwrap();
+        let (id, _) = write_pack(&from, std::slice::from_ref(&artifact), &out, 2, Form::Columns).unwrap();
         let snapshot_files = derived_files(&from, &set.key).unwrap().snapshot.unwrap();
-        let (snapshot_id, _) = write_pack(&from, &snapshot_files, &out, 2).unwrap();
+        let (snapshot_id, _) = write_pack(&from, &snapshot_files, &out, 2, Form::Columns).unwrap();
         let key = [7; 32];
         let index = [(crate::artifact::hex(&[1; 32]), entry(&hash))].into();
         let refs = DerivedRefs { set: crate::artifact::hex(&set.key), roots: vec!["B".into()], image: None, snapshot: Some(snapshot_id) };
@@ -2138,9 +2367,9 @@ pub(super) mod tests {
         let hash = super::super::partial::tests::artifact(&from.join("artifacts"), b"records");
         let artifact = crate::artifact::path(Path::new("artifacts"), &hash);
         let set = derived_fixture(&from);
-        let (id, _) = write_pack(&from, std::slice::from_ref(&artifact), &out, 2).unwrap();
+        let (id, _) = write_pack(&from, std::slice::from_ref(&artifact), &out, 2, Form::Columns).unwrap();
         let snapshot_files = derived_files(&from, &set.key).unwrap().snapshot.unwrap();
-        let (snapshot_id, _) = write_pack(&from, &snapshot_files, &out, 2).unwrap();
+        let (snapshot_id, _) = write_pack(&from, &snapshot_files, &out, 2, Form::Columns).unwrap();
         let key = [7; 32];
         let index_key = [1; 32];
         let index = [(crate::artifact::hex(&index_key), entry(&hash))].into();
@@ -2273,7 +2502,7 @@ pub(super) mod tests {
         let entry_key = [1; 32];
         let key = [7; 32];
         let good = root.join("good");
-        let (id, pack) = write_pack(&from, std::slice::from_ref(&artifact), &good, 2).unwrap();
+        let (id, pack) = write_pack(&from, std::slice::from_ref(&artifact), &good, 2, Form::Columns).unwrap();
         let manifest = Manifest { packs: vec![id.clone()], index: [(crate::artifact::hex(&entry_key), entry(&hash))].into(), derived: None };
         write_manifest(&key, &manifest, &good).unwrap();
         let bytes = std::fs::read(&pack).unwrap();

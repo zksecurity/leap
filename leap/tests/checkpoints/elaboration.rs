@@ -305,6 +305,12 @@ fn synth_cache_spans_cleaned_locals() {
     check_project(&[("Aeneas", include_str!("../fixtures/synth_cache_cleaned_locals.lean"))]);
 }
 
+/// `simp`'s comparisons see through the local definitions of its `zetaDeltaSet`, not through those it unfolds.
+#[test]
+fn simp_compares_under_its_own_zeta_delta_set() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/simp_zeta_delta_set.lean"))]);
+}
+
 /// Typeclass search stays within the default heartbeat budget when a local `let` or `have` carries a delayed proof.
 #[test]
 fn delayed_let_value_does_not_exhaust_synth_heartbeats() {
@@ -608,6 +614,23 @@ fn declining_term_elaborator_restores_pending_work() {
 #[test]
 fn refine_lift_syntax_has_its_reference_positions() {
     check_project(&[("CompPoly", include_str!("../fixtures/tactic_refine_lift_positions.lean"))]);
+}
+
+/// A macro's expansion has the coercions its definition was elaborated with, Lean's and the project's.
+#[test]
+fn macro_expansions_have_their_quotations_coercions() {
+    let project = fixture(&[("AeneasMeta", include_str!("../fixtures/macro_coercions.lean"))]);
+    let out = project.0.join("out");
+    let macros = project.0.join("macros");
+    let stderr = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_NATIVE_MACROS", macros.clone())]);
+    assert_eq!(statuses(&out, &stderr), ["AeneasMeta"], "{stderr}");
+    let macros = std::fs::read_to_string(macros).unwrap();
+    let kinds = |how: &str| -> Vec<String> { macros.lines().filter_map(|l| l.strip_suffix(how)).map(|k| k.trim_end().to_owned()).collect() };
+    // Quotations as they are written: of a variable whose kind is the one asked for, or only changed to it.
+    assert_eq!(kinds(" native"), ["tacticFun₁_", "tacticFun₂_", "tacticTerm₁_", "tacticTerm₂_", "_private.AeneasMeta.0.tacticTerm₃_", "annotAnnotOf_"]);
+    // A coercion that adds nodes or takes some away, by Lean's quotation, a project's or the constructor, in all
+    // alternatives or one, and a variable alone.
+    assert_eq!(kinds(" code"), ["tacticPat₁_", "tacticPat₂_", "pat₃", "tacticIntro₁_", "commandDefine__", "tacticBoth_", "tacticMarked_", "tacticMarked₁_", "tacticMarked₂_", "tacticMarked₃___", "termSame_", "tacticIpure_:_"]);
 }
 
 /// A `·` function's expansion rebuilds the nodes it passes through as synthetic: a deprecated syntax inside one is
