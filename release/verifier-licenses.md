@@ -126,7 +126,7 @@ A release is not built while one of these 3 is open. [`crate-licenses/`](crate-l
 | openvm-circuit-primitives-derive | 2.1.0 | MIT OR Apache-2.0 | repository | https://github.com/openvm-org/openvm/tree/df4e8c5cce33b31e103be78856a6cc66ed08e410 |
 | openvm-codec-derive | 2.1.0 | MIT OR Apache-2.0 | repository | https://github.com/openvm-org/stark-backend/tree/a6b4761ad9a098f3a166740d22ad60b96400cd65 |
 | openvm-continuations | 2.1.0 | MIT OR Apache-2.0 | repository | https://github.com/openvm-org/openvm/tree/df4e8c5cce33b31e103be78856a6cc66ed08e410 |
-| openvm-cpu-backend | 2.1.0 | MIT OR Apache-2.0 | package | https://github.com/zksecurity/vlean/tree/93838a97d70c52f0859665a5537ad362522d3f05 |
+| openvm-cpu-backend | 2.1.0 | MIT OR Apache-2.0 | repository | https://github.com/openvm-org/stark-backend/tree/a6b4761ad9a098f3a166740d22ad60b96400cd65 |
 | openvm-instructions | 2.1.0 | MIT OR Apache-2.0 | repository | https://github.com/openvm-org/openvm/tree/df4e8c5cce33b31e103be78856a6cc66ed08e410 |
 | openvm-instructions-derive | 2.1.0 | MIT OR Apache-2.0 | repository | https://github.com/openvm-org/openvm/tree/df4e8c5cce33b31e103be78856a6cc66ed08e410 |
 | openvm-poseidon2-air | 2.1.0 | MIT OR Apache-2.0 | repository | https://github.com/openvm-org/openvm/tree/df4e8c5cce33b31e103be78856a6cc66ed08e410 |
@@ -226,13 +226,13 @@ A release is not built while one of these 3 is open. [`crate-licenses/`](crate-l
 | typewit | 1.15.2 | Zlib | package | https://crates.io/crates/typewit/1.15.2 |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | package | https://crates.io/crates/unicode-ident/1.0.27 |
 | unicode-xid | 0.2.6 | MIT OR Apache-2.0 | package | https://crates.io/crates/unicode-xid/0.2.6 |
-| vlean-cert | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/93838a97d70c52f0859665a5537ad362522d3f05 |
-| vlean-circuit | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/93838a97d70c52f0859665a5537ad362522d3f05 |
-| vlean-export | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/93838a97d70c52f0859665a5537ad362522d3f05 |
-| vlean-hash | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/93838a97d70c52f0859665a5537ad362522d3f05 |
-| vlean-join | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/93838a97d70c52f0859665a5537ad362522d3f05 |
-| vlean-link | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/93838a97d70c52f0859665a5537ad362522d3f05 |
-| vlean-verify | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/93838a97d70c52f0859665a5537ad362522d3f05 |
+| vlean-cert | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/bb7673f250c59b9076f0395ffa1307f630846d0b |
+| vlean-circuit | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/bb7673f250c59b9076f0395ffa1307f630846d0b |
+| vlean-export | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/bb7673f250c59b9076f0395ffa1307f630846d0b |
+| vlean-hash | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/bb7673f250c59b9076f0395ffa1307f630846d0b |
+| vlean-join | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/bb7673f250c59b9076f0395ffa1307f630846d0b |
+| vlean-link | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/bb7673f250c59b9076f0395ffa1307f630846d0b |
+| vlean-verify | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/bb7673f250c59b9076f0395ffa1307f630846d0b |
 | winnow | 0.5.40 | MIT | package | https://crates.io/crates/winnow/0.5.40 |
 | wyz | 0.5.1 | MIT | package | https://crates.io/crates/wyz/0.5.1 |
 | zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | package | https://crates.io/crates/zerocopy/0.8.66 |

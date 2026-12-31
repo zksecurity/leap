@@ -1229,7 +1229,7 @@ dependencies = [
 [[package]]
 name = "openvm-cpu-backend"
 version = "2.1.0"
-source = "git+https://github.com/zksecurity/vlean?rev=93838a97d70c52f0859665a5537ad362522d3f05#93838a97d70c52f0859665a5537ad362522d3f05"
+source = "git+https://github.com/openvm-org/stark-backend.git?tag=v2.1.0#a6b4761ad9a098f3a166740d22ad60b96400cd65"
 dependencies = [
  "cfg-if",
  "derive-new 0.7.0",
@@ -2400,7 +2400,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vlean-cert"
 version = "0.0.0"
-source = "git+https://github.com/zksecurity/vlean?rev=93838a97d70c52f0859665a5537ad362522d3f05#93838a97d70c52f0859665a5537ad362522d3f05"
+source = "git+https://github.com/zksecurity/vlean?rev=bb7673f250c59b9076f0395ffa1307f630846d0b#bb7673f250c59b9076f0395ffa1307f630846d0b"
 dependencies = [
  "bincode",
  "serde",
@@ -2411,7 +2411,7 @@ dependencies = [
 [[package]]
 name = "vlean-circuit"
 version = "0.0.0"
-source = "git+https://github.com/zksecurity/vlean?rev=93838a97d70c52f0859665a5537ad362522d3f05#93838a97d70c52f0859665a5537ad362522d3f05"
+source = "git+https://github.com/zksecurity/vlean?rev=bb7673f250c59b9076f0395ffa1307f630846d0b#bb7673f250c59b9076f0395ffa1307f630846d0b"
 dependencies = [
  "openvm-poseidon2-air",
  "openvm-recursion-circuit",
@@ -2428,7 +2428,7 @@ dependencies = [
 [[package]]
 name = "vlean-export"
 version = "0.0.0"
-source = "git+https://github.com/zksecurity/vlean?rev=93838a97d70c52f0859665a5537ad362522d3f05#93838a97d70c52f0859665a5537ad362522d3f05"
+source = "git+https://github.com/zksecurity/vlean?rev=bb7673f250c59b9076f0395ffa1307f630846d0b#bb7673f250c59b9076f0395ffa1307f630846d0b"
 dependencies = [
  "eyre",
  "serde",
@@ -2439,7 +2439,7 @@ dependencies = [
 [[package]]
 name = "vlean-hash"
 version = "0.0.0"
-source = "git+https://github.com/zksecurity/vlean?rev=93838a97d70c52f0859665a5537ad362522d3f05#93838a97d70c52f0859665a5537ad362522d3f05"
+source = "git+https://github.com/zksecurity/vlean?rev=bb7673f250c59b9076f0395ffa1307f630846d0b#bb7673f250c59b9076f0395ffa1307f630846d0b"
 dependencies = [
  "p3-baby-bear",
  "p3-field",
@@ -2449,7 +2449,7 @@ dependencies = [
 [[package]]
 name = "vlean-join"
 version = "0.0.0"
-source = "git+https://github.com/zksecurity/vlean?rev=93838a97d70c52f0859665a5537ad362522d3f05#93838a97d70c52f0859665a5537ad362522d3f05"
+source = "git+https://github.com/zksecurity/vlean?rev=bb7673f250c59b9076f0395ffa1307f630846d0b#bb7673f250c59b9076f0395ffa1307f630846d0b"
 dependencies = [
  "bincode",
  "eyre",
@@ -2472,7 +2472,7 @@ dependencies = [
 [[package]]
 name = "vlean-link"
 version = "0.0.0"
-source = "git+https://github.com/zksecurity/vlean?rev=93838a97d70c52f0859665a5537ad362522d3f05#93838a97d70c52f0859665a5537ad362522d3f05"
+source = "git+https://github.com/zksecurity/vlean?rev=bb7673f250c59b9076f0395ffa1307f630846d0b#bb7673f250c59b9076f0395ffa1307f630846d0b"
 dependencies = [
  "eyre",
  "openvm-continuations",
@@ -2492,7 +2492,7 @@ dependencies = [
 [[package]]
 name = "vlean-verify"
 version = "0.0.0"
-source = "git+https://github.com/zksecurity/vlean?rev=93838a97d70c52f0859665a5537ad362522d3f05#93838a97d70c52f0859665a5537ad362522d3f05"
+source = "git+https://github.com/zksecurity/vlean?rev=bb7673f250c59b9076f0395ffa1307f630846d0b#bb7673f250c59b9076f0395ffa1307f630846d0b"
 dependencies = [
  "base64",
  "bincode",
@@ -2513,7 +2513,7 @@ dependencies = [
 [[package]]
 name = "vlean-zk-verify"
 version = "0.0.0"
-source = "git+https://github.com/zksecurity/vlean?rev=93838a97d70c52f0859665a5537ad362522d3f05#93838a97d70c52f0859665a5537ad362522d3f05"
+source = "git+https://github.com/zksecurity/vlean?rev=bb7673f250c59b9076f0395ffa1307f630846d0b#bb7673f250c59b9076f0395ffa1307f630846d0b"
 dependencies = [
  "eyre",
  "p3-baby-bear",

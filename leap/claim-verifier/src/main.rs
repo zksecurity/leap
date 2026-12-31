@@ -123,8 +123,8 @@ fn theorem(decl: &Declaration) -> Option<Theorem> {
 /// what those before it state, and all are checked. The axioms are those that the claim permits: the proofs may use fewer.
 fn check_bundle(verifier: &Verifier, claim: &[u8]) -> Result<Vec<Opening>, Refusal> {
     let bundle = Bundle::read(claim).or_else(|e| refused(Reason::Damaged, format!("{e:#}")))?;
-    if let Some(node) = bundle.nodes().iter().find(|node| !RELEASES.contains(&node.release)) {
-        return refused(Reason::OtherVersion, format!("a proof of release {}, not of {RELEASES:?}", node.release));
+    if let Some(node) = bundle.nodes().iter().find(|node| !RELEASES.contains(&node.release())) {
+        return refused(Reason::OtherVersion, format!("a proof of release {}, not of {RELEASES:?}", node.release()));
     }
     let statements = verifier.verify_bundle(&bundle).or_else(|e| refused(Reason::Unproven, format!("{e:#}")))?;
     Ok(statements.iter().map(|s| Opening {
