@@ -20696,7 +20696,7 @@ fn ensure_dynamic_imports_loaded<C: Core>(
     rt.host.exts.published_declarations = Default::default();
     rt.host.exts.published_extensions = Default::default();
     if rt.host.exts.open_record_layers.is_empty() {
-        rt.host.exts.record_layers = Default::default();
+        rt.host.exts.states.record_layers = Default::default();
     }
     rt.host.exts.checked_env = None;
     rt.host.exts.resolve_env = None;
