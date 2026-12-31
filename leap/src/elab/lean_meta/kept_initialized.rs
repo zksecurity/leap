@@ -56,7 +56,7 @@ impl Kept {
         h.update(active.githash.as_bytes()).update(b"\0");
         h.update(dir_key.as_bytes());
         h.update(reg_key.as_bytes());
-        h.update(&(lean_rt::region::page_size() as u64).to_le_bytes());
+        h.update(&(leap_sys::mmap::page_size() as u64).to_le_bytes());
         h.update(&(BASE as u64).to_le_bytes());
         h.update(&(runs.len() as u64).to_le_bytes());
         for &run in runs {
