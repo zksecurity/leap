@@ -1,0 +1,1 @@
+- `set_option smartUnfolding false` applies to the declarations after it ([#1725](https://github.com/zksecurity/leap/issues/1725)).

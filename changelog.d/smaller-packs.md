@@ -1,0 +1,1 @@
+- **`leap cache get` downloads about half as much.** Mathlib with its kernel image and snapshot takes 300 MB instead of 561. The files on disk are the same as before.

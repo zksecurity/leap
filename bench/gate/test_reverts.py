@@ -95,6 +95,22 @@ class RevertsTests(unittest.TestCase):
         self.assertIn("ideas/doc.md", res.stderr)
         self.assertIn(c1[:12], res.stderr)
 
+    def test_change_notes_that_a_release_moved_to_the_changelog_are_no_revert(self):
+        self.write("CHANGELOG.md", "## Unreleased\n\n## 0.1\n\n- Old.\n")
+        self.commit("changelog")
+        self.write("changelog.d/a.md", "\n- **Faster.**\n  Much.\n- Second.\n")
+        self.write("changelog.d/b.md", "- Lost.\n")
+        self.write("changelog.d/c.md", "- Third.\n  - Except here.\n")
+        main_rev = self.commit("notes")
+        self.git("checkout", "-q", "-b", "cand")
+        self.git("rm", "-q", "changelog.d/a.md", "changelog.d/b.md", "changelog.d/c.md")
+        self.write("CHANGELOG.md", "## Unreleased\n\n## 0.2\n\n- **Faster.**\n  Much.\n- **4.37 only**: Second.\n- Third.\n- Fourth.\n  - Except here.\n\n## 0.1\n\n- Old.\n")
+        ended = self.run_guard(main_rev, self.commit("0.2: the changelog"))
+        self.assertEqual(ended.returncode, 1)
+        self.assertNotIn("changelog.d/a.md", ended.stderr)
+        self.assertIn("changelog.d/b.md", ended.stderr)
+        self.assertIn("changelog.d/c.md", ended.stderr)  # what it said of one entry is another's there
+
     def test_revert_excused_by_trailer_passes(self):
         self.write("f.txt", "v1\n")
         self.commit("add f")

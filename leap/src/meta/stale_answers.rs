@@ -323,7 +323,7 @@ impl World {
             Kinds::Options => match x % 3 {
                 0 => self.m.opts.synth_max_size = [128, 1, 2][y as usize % 3],
                 1 => self.m.opts.max_synth_pending_depth = 1 + y as u32 % 2,
-                _ => self.m.smart_unfolding = y % 2 == 0,
+                _ => self.m.opts.smart_unfolding = y % 2 == 0,
             },
             Kinds::Exporting => self.m.set_exporting(x % 2 == 0),
             Kinds::EnterProof => {

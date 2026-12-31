@@ -1084,7 +1084,7 @@ impl<C: Core> Elab<C> {
     /// Omit every constant of a kernel-rejected outermost `realizeConst` group from the kernel environment
     /// and module constants list (matching Lean 4.37's `Environment.realizeConst`, which leaves `env.checked`
     /// at the pre-realization kernel environment without adding axioms).
-    fn omit_realized_kernel_group(&mut self, group: &[crate::name::Name], consts: &mut Vec<crate::env::Const>) {
+    pub(crate) fn omit_realized_kernel_group(&mut self, group: &[crate::name::Name], consts: &mut Vec<crate::env::Const>) {
         let _ = self.m.retract_declarations(group);
         for &c in group {
             if self.m.env_get(c).is_some() {

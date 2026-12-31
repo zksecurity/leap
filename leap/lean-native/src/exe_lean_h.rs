@@ -921,6 +921,16 @@ fn emit_float_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
         "to_int16" => emit_float_to_int(f, &vs[0], f32_mode, 16),
         "to_int32" => emit_float_to_int(f, &vs[0], f32_mode, 32),
         "to_int64" | "to_isize" => emit_float_to_int(f, &vs[0], f32_mode, 64),
+        "of_bits" => {
+            let a = word_to_fp(f, &vs[0], f32_mode);
+            let is_nan = f.t();
+            f.line(&format!("{is_nan} = fcmp uno {fp_ty} {a}, 0.0"));
+            let canon_nan = if f32_mode { f32::NAN.to_bits() as u64 } else { f64::NAN.to_bits() };
+            let bits = fp_to_word(f, &a, f32_mode);
+            let r = f.t();
+            f.line(&format!("{r} = select i1 {is_nan}, i64 {canon_nan}, i64 {bits}"));
+            r
+        }
         _ => return None,
     };
     Some(res)
@@ -2671,6 +2681,8 @@ fn emit_misc_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Optio
             let root = format!("https://lean-lang.org/doc/reference/{}/", patch.version);
             f.static_str_ptr(&root)
         }
+        "lean_box" => f.bx(&vs[0]),
+        "lean_unbox" => f.unbx(&vs[0]),
         "lean_name_hash" => {
             // `lean.h:3376`: `lean_is_scalar(n) ? 1723 : lean_ctor_get_uint64(n, 16)`.
             let sc = f.is_scalar(&vs[0]);
@@ -2683,6 +2695,33 @@ fn emit_misc_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Optio
             f.line(&format!("br label %{done}"));
             f.begin(&done);
             f.phi(("1723", &l_sc), (&h, &l_ob))
+        }
+        "lean_name_eq" => {
+            let same = f.t();
+            f.line(&format!("{same} = icmp eq ptr {}, {}", vs[0], vs[1]));
+            let (l_eq, l_ne, l_sc, l_cold, done) = (f.l(), f.l(), f.l(), f.l(), f.l());
+            f.line(&format!("br i1 {same}, label %{l_eq}, label %{l_ne}"));
+            f.begin(&l_eq);
+            f.line(&format!("br label %{done}"));
+            f.begin(&l_ne);
+            let s1 = f.is_scalar(&vs[0]);
+            let s2 = f.is_scalar(&vs[1]);
+            let diff_sc = f.t();
+            f.line(&format!("{diff_sc} = xor i1 {s1}, {s2}"));
+            f.line(&format!("br i1 {diff_sc}, label %{l_sc}, label %{l_cold}"));
+            f.begin(&l_sc);
+            f.line(&format!("br label %{done}"));
+            f.begin(&l_cold);
+            f.declare_c("lean_name_eq_cold", "declare zeroext i8 @lean_name_eq_cold(ptr, ptr)");
+            let c8 = f.t();
+            f.line(&format!("{c8} = call zeroext i8 @lean_name_eq_cold(ptr {}, ptr {})", vs[0], vs[1]));
+            let c64 = f.t();
+            f.line(&format!("{c64} = zext i8 {c8} to i64"));
+            f.line(&format!("br label %{done}"));
+            f.begin(&done);
+            let r = f.t();
+            f.line(&format!("{r} = phi i64 [ 1, %{l_eq} ], [ 0, %{l_sc} ], [ {c64}, %{l_cold} ]"));
+            r
         }
         _ => return None,
     };

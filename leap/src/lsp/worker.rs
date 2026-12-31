@@ -1376,7 +1376,6 @@ trait SessionBackend {
         &mut self,
         file_map: &FileMap,
         version: i64,
-        is_initial: bool,
         is_cancelled: &dyn Fn() -> bool,
         emit: impl FnMut(ElaborateEvent),
         on_command_parsed: impl FnMut(usize, usize, usize),
@@ -1414,7 +1413,6 @@ impl SessionBackend for LspSession {
         &mut self,
         file_map: &FileMap,
         version: i64,
-        is_initial: bool,
         is_cancelled: &dyn Fn() -> bool,
         emit: impl FnMut(ElaborateEvent),
         on_command_parsed: impl FnMut(usize, usize, usize),
@@ -1425,7 +1423,6 @@ impl SessionBackend for LspSession {
             self,
             file_map,
             version,
-            is_initial,
             is_cancelled,
             emit,
             on_command_parsed,
@@ -1583,7 +1580,6 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                 let mut outcome = sess.elaborate(
                     &file_map,
                     my_version,
-                    is_initial,
                     &is_cancelled,
                     |ev| match ev {
                         ElaborateEvent::Progress { start_byte, end_byte } => {
@@ -2336,7 +2332,6 @@ mod tests {
             &mut self,
             _file_map: &FileMap,
             version: i64,
-            _is_initial: bool,
             _is_cancelled: &dyn Fn() -> bool,
             _emit: impl FnMut(ElaborateEvent),
             _on_command_parsed: impl FnMut(usize, usize, usize),
@@ -2675,7 +2670,6 @@ mod tests {
             &mut self,
             _file_map: &FileMap,
             version: i64,
-            _is_initial: bool,
             is_cancelled: &dyn Fn() -> bool,
             mut emit: impl FnMut(ElaborateEvent),
             mut on_command_parsed: impl FnMut(usize, usize, usize),

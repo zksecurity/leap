@@ -403,7 +403,7 @@ impl Meta {
                 self.env.mark_kernel_only(i);
             }
         }
-        self.kernel_pending.clear();
+        self.clear_kernel_pending();
         Ok(())
     }
     pub fn add_const(&mut self, c: Const, export: Exported) {

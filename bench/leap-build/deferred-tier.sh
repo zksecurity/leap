@@ -298,14 +298,17 @@ stop
 leap build Root > "$work/changing.log" 2>&1 || { cat "$work/changing.log" >&2; fail "changing: the build failed with the server down"; }
 no_cache_failure "$work/changing.log"
 
-# 1c''. The workspace imports a part of dep: a get leaves its own set ready and that of the derived files. `lean` checks a file with other
-# imports over the latter, with no request and no set of the file's own, and makes it again when the cache has let go of it. (The files
+# 1c''. The workspace imports a part of dep: a get leaves its own set ready, and the completion after its first build that of the
+# derived files. `lean` checks a file with other imports over the latter, with no request and no set of the file's own, and makes it again when the cache has let go of it. (The files
 # compile no definition, which would read the deferred parts of what it calls.)
 printf 'import Dep.Basic\n\ntheorem Root.val : Dep.val = 41 := rfl\n' > "$work/producer-ws/Root.lean"
 consumer part
 cp "$work/ws/Root.lean" "$work/producer-ws/Root.lean"
 ends_in Dep.Basic || fail "part: the get left no set of what the workspace imports"
-ends_in Dep || fail "part: the get left no set for the derived files"
+! ends_in Dep || fail "part: the get made the set of the derived files, which the first build does not read"
+leap build Root > "$work/part.log" 2>&1 || { cat "$work/part.log" >&2; fail "part: the build failed"; }
+settle
+ends_in Dep || { cat .lake/leap/completion.log >&2; fail "part: the completion left no set for the derived files"; }
 stop
 printf 'import Dep\n\n#check Dep.thm\n' > Scratch.lean
 for has in both none; do
@@ -319,6 +322,12 @@ for has in both none; do
   if [ $has = both ]; then [ "$(ls "$HOME/.cache/leap/sets")" = "$before" ] || fail "part: a file made a set of its own"
   else ends_in Dep && [ "$(ls "$HOME/.cache/leap/sets" | wc -l)" = 1 ] || fail "part: the files made other sets than that of the derived files"; fi
 done
+# A set that a process still writes, whole but not yet in its place, is taken by none.
+set=$HOME/.cache/leap/sets/$(ls "$HOME/.cache/leap/sets")
+mv "$set" "$set.tmp.1"
+leap env lean Scratch.lean > "$work/part-writing.log" 2>&1 || { cat "$work/part-writing.log" >&2; fail "part: lean failed beside a set being written"; }
+[ -d "$set" ] || fail "part: a file took a set that was being written"
+rm -rf "$set.tmp.1"
 
 # The language server opens a file of the package that the workspace imports none of, whose module the package's image has.
 settle

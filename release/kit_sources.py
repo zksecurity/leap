@@ -23,9 +23,10 @@ COMPONENTS = {
     "linux-x86_64": ("glibc-2.26.tar.xz", "gcc-7.3.0.tar.xz", "gmp-6.3.0.tar.bz2", "nixpkgs-18.03/nixexprs.tar.xz"),
     "linux-aarch64": ("glibc-2.27.tar.xz", "gcc-7.4.0.tar.xz", "gmp-6.3.0.tar.bz2", "nixpkgs-19.03/nixexprs.tar.xz", "nixpkgs-19.03/locale-C.diff",
                       "nixpkgs-19.03/config.guess", "nixpkgs-19.03/config.sub"),
-    "darwin-aarch64": ("gmp-6.3.0.tar.bz2", "homebrew/gmp.rb"),
+    "darwin-aarch64": ("gmp-6.3.0.tar.bz2", "homebrew/gmp-4.36.rb", "homebrew/gmp.rb"),
 }
-GMP_COMPONENTS = frozenset({"gmp-6.3.0.tar.bz2", "homebrew/gmp.rb"})
+GMP_COMPONENTS = frozenset({"gmp-6.3.0.tar.bz2", "homebrew/gmp-4.36.rb", "homebrew/gmp.rb"})
+DARWIN_GMP_FORMULAS = {(4, 36): "homebrew/gmp-4.36.rb", (4, 37): "homebrew/gmp.rb"}
 RECIPES = ("flake.nix", "flake.lock", "script/prepare-llvm-linux.sh", "src/CMakeLists.txt", ".github/workflows/ci.yml", ".github/workflows/build-template.yml")
 DARWIN_RECIPES = ("flake.nix", "flake.lock", "script/prepare-llvm-macos.sh", "src/CMakeLists.txt", ".github/workflows/ci.yml", ".github/workflows/build-template.yml")
 
@@ -56,14 +57,50 @@ def minor_version(version: str) -> tuple[int, int]:
     return int(m[1]), int(m[2])
 
 
+def version_matches(version: tuple[int, int], spec: str) -> bool:
+    """Whether minor VERSION matches SPEC: '-', 'X.Y' (exact), '..X.Y' (at most X.Y), or 'A.B..X.Y' (inclusive)."""
+    if spec == "-":
+        return True
+    if ".." in spec:
+        lo, hi = spec.split("..", 1)
+        if not hi or ".." in hi:
+            raise Refused(f"not a Lean version range: {spec!r}")
+        hi_v = minor_version(hi)
+        if lo:
+            lo_v = minor_version(lo)
+            if lo_v > hi_v:
+                raise Refused(f"inverted Lean version range: {spec!r}")
+            return lo_v <= version <= hi_v
+        return version <= hi_v
+    return version == minor_version(spec)
+
+
 def libraries(platform: str, patch: str) -> dict[str, str]:
     """The expected GNU files and links of PLATFORM's kit for Lean version PATCH, by place."""
     version = minor_version(patch)
-    return {
-        place: what
-        for what, of, place, until in table("libraries.tsv")
-        if of == platform and (until == "-" or version <= minor_version(until))
-    }
+    result: dict[str, str] = {}
+    for what, of, place, versions in table("libraries.tsv"):
+        if of == platform and version_matches(version, versions):
+            if place in result:
+                raise Refused(f"release/kit-sources/libraries.tsv has {place} twice for {platform} Lean {patch}")
+            result[place] = what
+    return result
+
+
+def components_for(platform: str, patches: list[str]) -> list[str]:
+    """The upstream source components needed for PLATFORM's kits across PATCHES."""
+    gmp_minors = {minor_version(patch) for patch in patches if "lib/libgmp.a" in libraries(platform, patch)}
+    darwin_formulas: set[str] = set()
+    if platform.startswith("darwin-"):
+        for minor in sorted(gmp_minors):
+            if minor not in DARWIN_GMP_FORMULAS:
+                raise Refused(f"no Homebrew GMP formula recorded for {platform} Lean {minor[0]}.{minor[1]}")
+            darwin_formulas.add(DARWIN_GMP_FORMULAS[minor])
+    return [
+        c for c in COMPONENTS[platform]
+        if (gmp_minors or c not in GMP_COMPONENTS)
+        and (not platform.startswith("darwin-") or c not in DARWIN_GMP_FORMULAS.values() or c in darwin_formulas)
+    ]
 
 
 def rows(platform: str, patches: list[str]) -> list[Source]:
@@ -72,8 +109,7 @@ def rows(platform: str, patches: list[str]) -> list[Source]:
     known = {s.place: s for s in listed}
     if len(known) != len(listed):
         raise Refused("release/kit-sources/sources.tsv has a place twice")
-    has_gmp = any("lib/libgmp.a" in libraries(platform, patch) for patch in patches)
-    components = [c for c in COMPONENTS[platform] if has_gmp or c not in GMP_COMPONENTS]
+    components = components_for(platform, patches)
     places = [*components, *(f"lean-{patch}/{f}" for patch in patches for f in recipes_for(platform))]
     if lacks := [place for place in places if place not in known]:
         raise Refused(f"release/kit-sources/sources.tsv lacks {', '.join(lacks)}")

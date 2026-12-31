@@ -305,6 +305,12 @@ fn synth_cache_spans_cleaned_locals() {
     check_project(&[("Aeneas", include_str!("../fixtures/synth_cache_cleaned_locals.lean"))]);
 }
 
+/// `simp`'s comparisons see through the local definitions of its `zetaDeltaSet`, not through those it unfolds.
+#[test]
+fn simp_compares_under_its_own_zeta_delta_set() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/simp_zeta_delta_set.lean"))]);
+}
+
 /// Typeclass search stays within the default heartbeat budget when a local `let` or `have` carries a delayed proof.
 #[test]
 fn delayed_let_value_does_not_exhaust_synth_heartbeats() {
@@ -444,6 +450,12 @@ fn method_specs_non_class() {
 #[test]
 fn example_section_variables_take_scope_universes() {
     check_project(&[("CompPoly", include_str!("../fixtures/example_section_universe.lean"))]);
+}
+
+/// A body's own universe names are free again once it ends: a universe that the header leaves open can get the same one.
+#[test]
+fn a_body_and_its_header_can_share_a_universe_name() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/body_universe_names.lean"))]);
 }
 
 /// `instantiateMVars` of a metavariable Lean code assigned is the value it assigned, the same object wherever the
@@ -602,6 +614,23 @@ fn declining_term_elaborator_restores_pending_work() {
 #[test]
 fn refine_lift_syntax_has_its_reference_positions() {
     check_project(&[("CompPoly", include_str!("../fixtures/tactic_refine_lift_positions.lean"))]);
+}
+
+/// A macro's expansion has the coercions its definition was elaborated with, Lean's and the project's.
+#[test]
+fn macro_expansions_have_their_quotations_coercions() {
+    let project = fixture(&[("AeneasMeta", include_str!("../fixtures/macro_coercions.lean"))]);
+    let out = project.0.join("out");
+    let macros = project.0.join("macros");
+    let stderr = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_NATIVE_MACROS", macros.clone())]);
+    assert_eq!(statuses(&out, &stderr), ["AeneasMeta"], "{stderr}");
+    let macros = std::fs::read_to_string(macros).unwrap();
+    let kinds = |how: &str| -> Vec<String> { macros.lines().filter_map(|l| l.strip_suffix(how)).map(|k| k.trim_end().to_owned()).collect() };
+    // Quotations as they are written: of a variable whose kind is the one asked for, or only changed to it.
+    assert_eq!(kinds(" native"), ["tacticFun₁_", "tacticFun₂_", "tacticTerm₁_", "tacticTerm₂_", "_private.AeneasMeta.0.tacticTerm₃_", "annotAnnotOf_"]);
+    // A coercion that adds nodes or takes some away, by Lean's quotation, a project's or the constructor, in all
+    // alternatives or one, and a variable alone.
+    assert_eq!(kinds(" code"), ["tacticPat₁_", "tacticPat₂_", "pat₃", "tacticIntro₁_", "commandDefine__", "tacticBoth_", "tacticMarked_", "tacticMarked₁_", "tacticMarked₂_", "tacticMarked₃___", "termSame_", "tacticIpure_:_"]);
 }
 
 /// A `·` function's expansion rebuilds the nodes it passes through as synthetic: a deprecated syntax inside one is
@@ -1368,6 +1397,18 @@ fn inference_and_checking_report_the_constant_with_its_universe_arguments() {
     check_project(&[("CompPoly", include_str!("../fixtures/constant_universes.lean"))]);
 }
 
+/// `set_option smartUnfolding false` holds for what the elaborator itself compares and reduces.
+#[test]
+fn declarations_elaborate_with_their_smart_unfolding() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/smart_unfolding_option.lean"))]);
+}
+
+/// Reducing a `match` fails where its matcher is no constant of the view, as that of a definition whose body isn't exposed.
+#[test]
+fn a_matcher_outside_the_view_is_unknown() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/matcher_out_of_view.lean"))]);
+}
+
 #[test]
 fn exporting_unknown_constant_preserves_exporting_reader() {
     check_project(&[("CompPoly", include_str!("../fixtures/exporting_unknown_constant.lean"))]);
@@ -1403,6 +1444,12 @@ fn instance_answers_end_with_the_local_instance_their_unification_hint_used() {
 #[test]
 fn comparisons_with_instance_searches_follow_the_local_instances() {
     check_project(&[("CompPoly", include_str!("../fixtures/instance_search_in_a_comparison.lean"))]);
+}
+
+/// An instance's size is the one Lean counts, whatever answers earlier searches left for its parts.
+#[test]
+fn an_instance_has_the_same_size_after_a_search_for_a_part_of_it() {
+    check_project(&[("CompPoly", include_str!("../fixtures/instance_size_limit.lean"))]);
 }
 
 /// A comparison's results end with its call in the caches of every setting, those the call switches to among them.

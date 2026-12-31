@@ -44,9 +44,11 @@ dist=$work/dist
 mkdir -p "$dist/bin/native" "$dist/toolchain" "$dist/elan/toolchains/$LEAN_ELAN" "$dist/src"
 cp "$leap" "$dist/bin/leap-elab"
 cp "$launch" "$dist/bin/leap-launch"
-for cmd in leap lean lake; do
+cp "$repo/release/commands.txt" "$dist/commands.txt"
+while IFS= read -r cmd; do
+  case $cmd in ''|'#'*) continue ;; esac
   ln -s leap-elab "$dist/bin/$cmd"
-done
+done < "$repo/release/commands.txt"
 cp "$native_dir"/*.so "$dist/bin/native/"
 for entry in "$toolchain"/*; do
   base=$(basename "$entry")

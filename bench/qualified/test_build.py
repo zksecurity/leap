@@ -87,7 +87,7 @@ sys.exit({exit})
 
     def test_a_mathlib_build_from_source_that_took_from_the_cache_is_no_measurement(self):
         for name, shape, downloads, ok in (('mathlib-dependency', 'user', 0, True), ('mathlib-dependency', 'user', 7, False),
-                                           ('mathlib-workspace', 'root', 0, True), ('new-project', 'cached', 7, True), ('new-project-more', 'more', 7, True),
+                                           ('mathlib-workspace', 'root', 0, True), ('new-project', 'cached', 7, True), ('new-project-more', 'more', 7, True), ('new-project-part', 'part', 7, True),
                                            ('new-project-bare', 'bare', 7, True)):
             records = self.mathlib(name, shape, cacheDownloads=downloads)
             self.assertEqual([(r['cache'], r['ok']) for r in records],
@@ -101,7 +101,7 @@ sys.exit({exit})
                          (P + 'warning: some files were not found in the cache\n' + P + 'Built Mathlib.Logic.Basic\nBuilt Mathlib\nBuilt U\n',
                           'after the download the build built 2 modules of Mathlib and downloaded 0 packages'),
                          (P + 'downloaded mathlib (8713 modules, 400 MB) from the leap cache\n', '1 of 2 phases')):
-            for name, shape in (('new-project', 'cached'), ('new-project-more', 'more'), ('new-project-bare', 'bare')):
+            for name, shape in (('new-project', 'cached'), ('new-project-more', 'more'), ('new-project-part', 'part'), ('new-project-bare', 'bare')):
                 [r] = self.mathlib(name, shape, cacheDownloads=2, log=log)
                 self.assertEqual((r['ok'], r['why']), (why is None, why))
 
