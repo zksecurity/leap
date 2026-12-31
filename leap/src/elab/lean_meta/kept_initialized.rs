@@ -182,8 +182,13 @@ fn reexec_without_kept_inits(reason: &str) -> ! {
     use std::os::unix::process::CommandExt as _;
     let exe = leap_sys::process::current_exe()
         .unwrap_or_else(|e| panic!("kept initializers warm fallback ({reason}): current_exe failed: {e}"));
-    let err = std::process::Command::new(exe)
-        .args(std::env::args_os().skip(1))
+    let mut argv = std::env::args_os();
+    let mut cmd = std::process::Command::new(exe);
+    if let Some(arg0) = argv.next() {
+        cmd.arg0(arg0);
+    }
+    let err = cmd
+        .args(argv)
         .env(NO_KEPT_INITS_ENV, "1")
         .exec();
     panic!("kept initializers warm fallback ({reason}): exec failed: {err}");
