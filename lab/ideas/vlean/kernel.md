@@ -1,6 +1,8 @@
 # Kernel extension for succinct proofs
 
-This page specifies how `leap-kernel` admits vlean-verified theorems behind a single axiom `VLean.sound`, how the extension runs ON by default in one kernel with an immutable OFF switch (`--no-vlean` / strict audit), how the verifier runs outside the kernel, and how `leap-kernel`'s soundness proof reuses `vlean/fv/`'s soundness theory.
+This page specifies how `leap-kernel` admits vlean-verified theorems behind a single axiom `VLean.sound`, how the extension runs ON by default in one kernel with an immutable OFF switch (`--no-vlean` / strict audit), how the verifier runs outside the kernel, and how `leap-kernel`'s soundness proof is to reuse `vlean/fv/`'s soundness theory.
+
+**What is proved.** Stage 0 of [the plan below](#4-leap-kernel-soundness-theorem-and-proof-structure): soundness and consistency for builds with vlean off in every process, and for builds in which `VLean.sound` never appears, in both cases including the processes that wrote their caches. About a build in which `VLean.sound` appears, the proof says nothing, not even for the ordinary theorems in it. That needs the later stages. [Which histories are covered](../../../kernel/verification/ASSUMPTIONS.md#which-histories-are-covered) has the exact rule.
 
 **Scope.** This specification targets Lean 4.36 (`origin/lean-4.36` at `ab7f8bfc17`) with matching 4.36 `Init` pins and `vlean` at `7bca44c4`. A later Lean 4.39 / new-core port will require explicit erasure of binder labels in address hashing, a specified `nondep` bit on each marker `let`, structural comparison independent of interning, and revisiting the environment walk and refinement for the new core.
 

@@ -38,20 +38,20 @@ What the design has to deliver:
 
 - `#print axioms` shows `VLean.sound` once, however many claims are used, and the standard axioms the hidden proofs used.
 - Nobody can write a proof of a false statement by hand: without a claim that verifies for exactly this statement, the kernel refuses.
-- The axiom is true under a stated assumption about vlean, and leap-kernel's soundness proof is extended to say so.
+- The axiom is true under a stated assumption about vlean, and leap-kernel's soundness proof is to be extended to say so.
 - The proofs survive caching, imports, `leap check` and replay in another process.
 
 The kernel checks a claim once, when the theorem is admitted, and calls a separate, sandboxed verifier process for the cryptography. That process is trusted, not proved. [kernel.md](kernel.md) has the design, [typing-rules.md](typing-rules.md) how vlean's rules compare with metalean's.
 
-**On by default, in one kernel.** A succinct theorem works without any setting, and anything missing is fetched on first use. Users who never check a claim notice nothing. Two theorems are proved about the same code:
+**On by default, in one kernel.** A succinct theorem works without any setting, and anything missing is fetched on first use. Users who never check a claim notice nothing. leap-kernel's soundness proof is about this same code:
 
-- With the extension switched off: exactly today's guarantee, with today's assumptions.
-- With it on: the new guarantee, resting on vlean's own soundness proof as far as possible, so that its cryptographic assumptions and the verifier program are what remains.
+- **Proved:** soundness and consistency, as for a kernel without the extension, for builds with the extension off in every process and for builds in which `VLean.sound` never appears. Both include the processes that wrote the caches.
+- **Not proved:** anything about a build in which `VLean.sound` appears. The proof says nothing about it, not even for the ordinary theorems in it. The goal is a guarantee that rests on vlean's own soundness proof as far as possible, so that its cryptographic assumptions and the verifier program are what remains.
 
 Before this kernel can land in leap:
 
 - No slowdown for ordinary code against the kernel it replaces, in cold start, warm start, checking and peak memory.
-- The proof covers the whole changed kernel, because every user gets it.
+- The proof is about the whole changed kernel, because every user gets it, and covers the builds that have no claim.
 
 ## Proving
 
@@ -69,7 +69,7 @@ A theorem whose proof was replaced keeps its address, but its recorded axioms ch
 
 ### Before the kernel lands
 
-- The proof covers the changed kernel (Stage 0 in [kernel.md](kernel.md)).
+- The proof of Stage 0 in [kernel.md](kernel.md) holds for the commit that lands, which has `main` in it.
 - On the commit that lands, the kernel alone against the `main` it is based on, without any claim: Mathlib with one and eight threads, a warm start from an image of Mathlib's size, and the same start with vlean turned off, which scans all names. Each with time, cycles and peak memory.
 - leap as a whole on a project without claims: build time, editor start, an edit and peak memory.
 - The release build refuses a verifier whose keys don't match the kernel's.
@@ -80,4 +80,5 @@ A theorem whose proof was replaced keeps its address, but its recorded axioms ch
 ### After the kernel lands
 
 - Fixed-base statement-hash memo in `leap-kernel` (S1 with Key B in [kernel.md](kernel.md) §3.2) to avoid rehashing unchanged imported statements on editor edits above a claim. It changes no wire or cache format and is not a condition for landing.
+- leap-kernel's soundness proof for builds with claims: Stages 1 to 3 in [kernel.md](kernel.md).
 - Checking claims on macOS. The verifier confines itself with Linux features (a seccomp filter of system calls, and Landlock), so leap's macOS release has none and refuses every claim, saying that claims can't be checked on macOS yet. It needs a sandbox of the same strength there.
