@@ -12,11 +12,12 @@ leap/src/build/compare_artifacts.rs	compare_parallel	1	standalone compare-artifa
 leap/src/build/compare_artifacts.rs	importer_records	1	standalone compare-artifacts subcommand; never forks
 leap/src/build/dependency_cache.rs	start	1	runs on a short-lived download thread joined before returning; never executes on the forking main thread
 leap/src/build/leanchecker_stream.rs	child_discover_topo	1	runs inside a spawned leanchecker/check child process; never forks
+leap/src/build/leanchecker_stream.rs	replay_flat_stream	1	leanchecker and leap check replay after spawning the decoder via exec; the reader is joined before return and neither caller forks
 leap/src/build/leanchecker_stream.rs	run_decode_child	1	runs inside a spawned leanchecker/check child process; never forks
 leap/src/build/leanchecker_stream.rs	run_decode_child_cone	3	runs inside a spawned leanchecker/check child process; never forks
 leap/src/build/leanchecker_stream.rs	run_isolated_check_sharded	1	leap check/leanchecker subcommand spawning child processes via exec; never forks
 leap/src/cli.rs	long_phase	1	outer CLI progress timer in leap build (spawns build-worker via Command); never forks
-leap/src/cli/executable.rs	try_direct_llvm_program	3	post-build executable linking after Lean module builds finish; never precedes fork()
+leap/src/cli/executable.rs	try_direct_llvm_program_inner	3	post-build executable linking after Lean module builds finish; never precedes fork()
 leap/src/cli/executable.rs	try_direct_program	1	post-build executable linking after Lean module builds finish; never precedes fork()
 leap/src/kernel/worker.rs	replay_bootstrap_sections	1	runs inside the spawned kernel worker process; never forks
 leap/src/kernel/worker.rs	start_write_image	1	runs inside the spawned kernel worker process; never forks

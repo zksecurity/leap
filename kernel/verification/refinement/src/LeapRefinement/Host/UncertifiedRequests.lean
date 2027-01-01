@@ -58,7 +58,7 @@ private theorem notReady {s : parse.Input} (failed : s.transaction_failed = true
 
 private theorem failedFlush (s : parse.Input) (failed : s.transaction_failed = true) :
     Body.RelOK OrdinaryRequest (fun _ _ _ => True) refused (Twin.Body.Kernel.parse.Input.flush s) := by
-  rw [Twin.Body.Kernel.parse.Input.flush.eq_body, Twin.Body.Kernel.parse.Input.flush_with_order.eq_body]
+  rw [Twin.Body.Kernel.parse.Input.flush.eq_body]
   refine beforeLift ?_
   intro r eq
   cases r with

@@ -16,27 +16,32 @@
   ones, must be accepted; the others declare a reserved name with the wrong kind or as unsafe or
   partial, and must be rejected.
 - `slices/`: standalone modular arithmetic, borrow and enumeration proofs exported from stock Lean.
+- `inductive/`: individual declaration closures replayed by the pinned stock kernel before Leap.
 - `lean-deviations/`: version-sensitive proof majors and numeral-limit conversion order.
 
 A rejected input that declares unsafe or partial constants may be declined instead: this
 checker does not vouch for unsafe code, and declining does not accept it.
 
 `tests/deviations.tsv` lists the fixtures where we deliberately give a different outcome
-than the upstream suite, each with its reason.
+than the upstream suite, each with its reason. Every lost acceptance is reported before
+applying that allowance. External suite expectations are distinct from stock replay.
 
 Each case runs in its own systemd scope capped at REGRESS_MEMORY. External corpora are enabled
 when their environment variables are set (ARENA, CONLECHE, CATALOG_WITNESSES, OFFICIAL_FINDINGS);
 the in-repo fixtures always run. A set but missing or empty fixture folder, or an Arena test
 without its outcome file, is an error. Prints every mismatch and exits 1 if there is any.
 """
+from collections import Counter
 import concurrent.futures
 import gzip
+import json
 import os
 from pathlib import Path
 import signal
 import subprocess
 import sys
 import tempfile
+from typing import NamedTuple
 
 import yaml
 
@@ -124,7 +129,60 @@ def rejected_cases():
         sys.exit(f"acceptance expectations for missing catalog fixtures: {sorted(accepted)}")
 
 
+# Independently record the passing roots as well as the losses. A missing
+# positive test is a regression in the inventory even if no verdict changed.
+PASSING_ROOTS = {
+    "Always.rec", "Reach.rec", "reach_induction", "B.rec", "C.rec", "Nested.rec",
+    "queuedEta", "QFormer.rec", "EtaFormer.rec", "KFormer.rec",
+}
+SYNTHETIC = "reach-nonrecursive"
+# Each refusal must come from the root row itself and the expected redex.
+WITNESSES = {
+    "D.rec": ("positivity", "arg #1 of 'D.step'"),
+    "RecBool.rec": ("positivity", "arg #1 of 'RecBool.step'"),
+    "Erase.rec": ("positivity", "arg #1 of 'Erase.mk'"),
+    "RecK.rec": ("positivity", "arg #2 of 'RecK.step'"),
+    "RecDataEta.rec": ("positivity", "arg #2 of 'RecDataEta.mk'"),
+    "QuotientStep.rec": ("positivity", "arg #2 of 'QuotientStep.step'"),
+    "IotaKeep.rec": ("positivity", "arg #1 of 'IotaKeep.step'"),
+    "HidP.rec": ("parameter", "unknown constant HidP"),
+    "HasEta.rec": ("conversion", "application type mismatch at ((Rel (pickEta b0)) ((rfl Nat) (pickEta b0))):"),
+    SYNTHETIC: ("metadata", "recursion metadata mismatch"),
+    **{root: ("recursor", f"recursor type mismatch for {root}")
+       for root in ("HiddenIndex.rec", "PairIndex.rec", "BetaIndex.rec")},
+}
+
+
+def root_line(path):
+    """Check that the requested declaration is actually in the final row."""
+    root = "Reach.rec" if path.stem == SYNTHETIC else path.stem
+    names = {0: ""}
+    with path.open("rb") as stream:
+        for line, raw in enumerate(stream, 1):
+            row = json.loads(raw)
+            if "in" in row:
+                key = row["str"] if "str" in row else row["num"]
+                part = key["str"] if "str" in key else str(key["i"])
+                pre = names[key["pre"]]
+                names[row["in"]] = f"{pre}.{part}" if pre else part
+    decls = row["inductive"]["recs"] if "inductive" in row else [row["thm"]]
+    if root not in {names[d["name"]] for d in decls}:
+        sys.exit(f"{path}: missing final declaration {root}")
+    return line
+
+
+def inductive_cases(folder):
+    paths = sorted(folder.glob("*.ndjson"))
+    delta = {p.stem for p in paths} ^ (PASSING_ROOTS | WITNESSES.keys())
+    if delta:
+        sys.exit(f"unexpected or missing inductive fixtures: {sorted(delta)}")
+    for path in paths:
+        root_line(path)
+        yield ACCEPT, f"inductive/{path.name}", path, TIMEOUT
+
+
 def generated_cases(root):
+    yield from inductive_cases(root / "inductive")
     for group, expected in (("slices", ACCEPT), ("unsafe-inductive", ACCEPT),
                             ("mutual-definitions", ACCEPT), ("malformed-input", REJECT)):
         for path in fixtures((root / group).glob("*.ndjson"), root / group):
@@ -207,9 +265,25 @@ def load_deviations():
     deviations = {}
     for line in (ROOT / "tests/deviations.tsv").read_text().splitlines():
         if line and not line.startswith("#"):
-            name, outcome, _reason = line.split("\t")
-            deviations[name] = DEVIATION_OUTCOMES[outcome]
+            name, outcome, reason = line.split("\t")
+            if name in deviations or not reason.strip():
+                sys.exit(f"duplicate deviation or missing reason: {name}")
+            if name.startswith("inductive/"):
+                witness = WITNESSES.get(Path(name).stem)
+                if (not witness or outcome not in ("reject", "decline")
+                        or not reason.startswith(witness[0] + ": ") or not reason.partition(":")[2].strip()):
+                    sys.exit(f"incorrect refusal or stage for {name}")
+            deviations[name] = DEVIATION_OUTCOMES[outcome], reason
     return deviations
+
+
+class Case(NamedTuple):
+    name: str
+    path: Path
+    timeout: int
+    reference: set[str]
+    expected: set[str]
+    reason: str
 
 
 def cases():
@@ -218,9 +292,13 @@ def cases():
     root = Path(subprocess.check_output([sys.executable, "-B", generator], text=True).strip()) / "tests"
     raw = [*arena_cases(), *conleche_cases(root), *rejected_cases(), *generated_cases(root)]
     out = []
-    for expected, name, path, timeout in raw:
-        expected = deviations.pop(name, expected)
-        out.append((expected, name, path, timeout if "timeout" in expected else max(timeout, VERDICT_TIMEOUT)))
+    for reference, name, path, timeout in raw:
+        expected, reason = deviations.pop(name, (reference, ""))
+        if name.startswith("inductive/") and ((path.stem in WITNESSES) != bool(reason)):
+            sys.exit(f"missing or unexpected inductive deviation: {name}")
+        if "timeout" not in expected:
+            timeout = max(timeout, VERDICT_TIMEOUT)
+        out.append(Case(name, path, timeout, reference, expected, reason))
     enabled_external = {
         prefix
         for prefix, root in [("arena/", ARENA), ("conleche/", CONLECHE), ("catalog/", CATALOG), ("official-findings/", FINDINGS)]
@@ -237,9 +315,57 @@ def cases():
 
 
 def run(case):
-    expected, name, path, timeout = case
-    actual, detail, insns = check_with_insns(path, timeout, 2, count_insns=bool(PERF_TSV))
-    return actual in expected, "/".join(sorted(expected)), actual, name, detail.splitlines()[-1][:200] if detail else "", insns
+    actual, detail, insns = check_with_insns(case.path, case.timeout, 2, count_insns=bool(PERF_TSV))
+    return case, actual, detail, insns
+
+
+def export_version(path):
+    reader = gzip.open if path.suffix == ".gz" else open
+    with reader(path, "rb") as stream:
+        try:
+            return json.loads(stream.readline())["meta"]["lean"]["version"]
+        except (ValueError, KeyError, TypeError):
+            return "unknown"
+
+
+def matches_root(path, detail):
+    stage, witness = WITNESSES[path.stem]
+    if stage == "positivity":
+        witness += " needs a recursor, projection or quotient step to expose its head"
+    expected = f"line {root_line(path)}: {witness}"
+    return detail.startswith(expected) if stage == "conversion" else detail == expected
+
+
+def report(results):
+    losses = Counter()
+    failures = 0
+    for case, actual, detail, _ in results:
+        summary = detail.splitlines()[-1][:200] if detail else ""
+        allowed = actual in case.expected
+        if case.reference == ACCEPT and actual != "0":
+            origin = "stock" if case.name.startswith("inductive/") else "suite"
+            outcome = {"1": "reject", "2": "unsupported", "timeout": "timeout",
+                       "out-of-memory": "out-of-memory"}.get(actual, f"exit-{actual}")
+            if origin == "stock":
+                if case.path.stem == SYNTHETIC:
+                    origin = "synthetic"
+                allowed = allowed and case.path.stem in WITNESSES and matches_root(case.path, detail)
+                if allowed:
+                    outcome += "/" + WITNESSES[case.path.stem][0]
+            losses[origin, outcome] += 1
+            print(f"LOSS {origin} export={export_version(case.path)} {case.name} {outcome}  {summary}")
+            print(f"  {case.reason or 'no recorded exception'}")
+        if not allowed:
+            failures += 1
+            expected = "/".join(sorted(case.expected))
+            if actual in case.expected:
+                print(f"FAIL {case.name}: refusal does not match the root and diagnostic")
+            else:
+                print(f"FAIL {case.name}: expected {expected}, got {actual}  {summary}")
+    counts = ", ".join(f"{origin} {outcome}={n}" for (origin, outcome), n in sorted(losses.items()))
+    print(f"{sum(losses.values())} lost acceptances" + (f" ({counts})" if counts else ""))
+    print(f"{len(results) - failures}/{len(results)} as expected")
+    return failures
 
 
 def main():
@@ -248,22 +374,19 @@ def main():
         selected = cases()
     elif exact:
         wanted = set(sys.argv[1:])
-        selected = [c for c in cases() if c[1] in wanted]
+        selected = [c for c in cases() if c.name in wanted]
     else:
-        selected = [c for c in cases() if any(f in c[1] for f in sys.argv[1:])]
+        selected = [c for c in cases() if any(f in c.name for f in sys.argv[1:])]
     # Each case runs with KERNEL_THREADS=2; cap default concurrency to half the vCPUs so small VMs
     # do not oversubscribe and push borderline cases over the wall-clock cap.
     default_jobs = max(1, min(4, (os.cpu_count() or 4) // 2))
     with concurrent.futures.ThreadPoolExecutor(max_workers=int(os.environ.get("REGRESS_JOBS", str(default_jobs)))) as pool:
         results = list(pool.map(run, selected))
     if PERF_TSV:
-        lines = [f"{name}\t{actual}\t{insns}\n" for _, _, actual, name, _, insns in sorted(results, key=lambda r: r[3])]
+        lines = [f"{case.name}\t{actual}\t{insns}\n"
+                 for case, actual, _, insns in sorted(results, key=lambda r: r[0].name)]
         Path(PERF_TSV).write_text("".join(lines))
-    failures = [r for r in results if not r[0]]
-    for _, expected, actual, name, detail, _ in failures:
-        print(f"FAIL {name}: expected {expected}, got {actual}  {detail}")
-    print(f"{len(results) - len(failures)}/{len(results)} as expected")
-    sys.exit(1 if failures else 0)
+    sys.exit(1 if report(results) else 0)
 
 
 if __name__ == "__main__":

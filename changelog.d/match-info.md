@@ -1,2 +1,0 @@
-- The info of a `match` has stock Lean's types, elaborators and positions, also in an `example`, where linters could not infer the type of a `match`. The types in info trees no longer show universe levels as unsolved that are solved, and parentheses, `·` functions and `nomatch` are recorded as the macros that they are (#1439).
-- Lean code finds the position of a structural recursion's argument (`getStructuralRecArgPos?`), and so Lean's own `isDefEq` no longer takes `f 0 y` for `y` when `f` recurses on `y` (#1511).

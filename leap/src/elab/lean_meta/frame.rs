@@ -65,7 +65,7 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
     let opts = super::options::caller(rt)?;
     let module_n = rt.elab().module;
     // Lean code's `mainModule` is its quotation context.
-    let qctx = crate::elab::hygiene::quot_context(module_n);
+    let qctx = crate::elab::hygiene::quot_context(rt.elab().main_module());
     let main_module = syntax::lean_name_owned(&mut rt.host, qctx);
     let ns = rt.elab().command.scope.ns;
     let ns = syntax::lean_name_owned(&mut rt.host, ns);
@@ -140,7 +140,7 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
         crate::name::Name::ANON => Obj::none(),
         n => Obj::some(syntax::lean_name_owned(&mut rt.host, n)),
     };
-    let names = if input.command && input.lctx == crate::meta::Ctx(0) { rt.elab().command.scope.univs.clone() } else { rt.elab().level_names.clone() };
+    let names = if input.command && input.lctx == crate::meta::Ctx(0) { rt.elab().command.scope.univs.clone() } else { rt.elab().level_names.to_vec() };
     let levels = encode_levels(rt, &names);
     let autos = match rt.elab().auto_bound.clone() {
         None => Obj::none(),
@@ -308,7 +308,7 @@ const PROOF_RUN_LIMIT: usize = 1 << 30;
 /// constants epoch `epoch0`: the next macro scope, the constants the run dropped, what the run's Lean code changed in the
 /// environment's extensions (in a file build, as a command's are taken up: Lean code shares one environment with the code
 /// it calls), the metavariable context, the info trees, and the value (borrowed from `Ran.out`) or the exception
-/// (`exception`).
+/// (`exception`). The universe names (oldest first) are the run's, also after an exception: Lean's `throw` keeps the state.
 pub(super) fn finish<C: Core, T>(
     rt: &mut Rt<H<C>>, env0: &super::env::State,
     r: Obj<EstOut<Any, Any, FrameOut<T>>>, epoch0: usize,
@@ -329,6 +329,8 @@ pub(super) fn finish<C: Core, T>(
     state::sync(rt, out_ref.mctx())?;
     let levels = super::postponed::decode(rt, out_ref.postponed())?;
     rt.elab().m.replace_postponed_levels(levels);
+    let names = decode_levels(rt, out_ref.level_names());
+    rt.elab().level_names.set_by_lean(names);
     super::diagnostics::collect(rt, out_ref.diagnostics())?;
     // The info trees the run recorded, the native elaborator's where it ran the code.
     let trees = super::info::lean_trees(out_ref.info_trees());

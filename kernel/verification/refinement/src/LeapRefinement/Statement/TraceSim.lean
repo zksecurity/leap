@@ -286,6 +286,77 @@ theorem ChainOK.congr {es es' : List Entry} {chain : List Pred} (hc : ChainOK es
 theorem inv_entries {k : K} (h : Inv k) : Inv ⟨k.entries, List.nil, false⟩ :=
   ⟨h.rows, h.checks, h.spelled, h.refsInCone, ⟨List.Pairwise.nil, fun _ hm => by cases hm⟩⟩
 
+/-- Instantiate the check on the actual predecessor by including its dependency cone. -/
+theorem checkEv_at_prefix {es : List Entry} {j : Nat} (hj : j < es.length)
+    (hinv : Inv ⟨es, List.nil, false⟩) (P : Pred) (hP : P.rows = logical (es.take j))
+    (hchk : Model.Checks es[j].spelled (es.take j) es[j].decl es[j].rows) :
+    Nonempty (Model.CheckEv P es[j].decl es[j].rows) := by
+  have hhosts : Model.Hosts P .id
+      (Model.cone es[j].spelled (es.take j) es[j].decl es[j].rows) := by
+    intro r hr
+    rw [Model.Row.rename_id, hP]
+    exact (Model.cone_sublist _ _ _ _).subset hr
+  have hclosed := Model.rowRefsClosed_cone_of_pred P hP (hinv.rows_take j)
+    (sp := es[j].spelled) (d := es[j].decl) (rs := es[j].rows)
+  have hev := hchk hclosed _ .id hhosts (Model.RecStable.id _)
+  rw [Model.Decl.rename_id, Model.rows_rename_id] at hev
+  exact hev
+
+private theorem typedBefore_of_const (P : Pred) {s : Model.Signature} {body : Option Term} {thm : Bool}
+    (fresh : P.ρ.coord s.name = none) (ev : Model.ConstCheckEv P s body thm) :
+    TypedBefore ⟨P.ζ, P.E, Roles.ofModel P.ρ⟩ s body thm := by
+  refine ⟨fresh, ev.hnd, ev.A, ev.u, (typedReads_iff_model ev.hnd).mpr ev.tyOk, ev.prop, ?_⟩
+  intro v hv
+  obtain ⟨w, hw⟩ := ev.valOk v hv
+  exact ⟨w, (typedReads_iff_model ev.hnd).mpr hw⟩
+
+private theorem constantTypedBefore_of_check (P : Pred) {es : List Entry}
+    (hP : P.rows = logical es) {d : Decl} {rs : List Row}
+    (hrows : RowsOf es d rs) (ev : Model.CheckEv P d rs) :
+    ConstantTypedBefore ⟨P.ζ, P.E, Roles.ofModel P.ρ⟩ d := by
+  cases d with
+  | «axiom» sig u | «opaque» sig _ u =>
+    cases u
+    · exact typedBefore_of_const P (Model.fresh_of_rowsOfSafeConst P hP hrows) ev
+    · trivial
+  | definition sig v h sf =>
+    cases sf
+    · exact typedBefore_of_const P (Model.fresh_of_rowsOfSafeConst P hP hrows) ev
+    · trivial
+    · trivial
+  | «theorem» sig v =>
+    exact typedBefore_of_const P (Model.fresh_of_rowsOfSafeConst P hP hrows) ev
+  | quotient _ _ | «inductive» _ _ | mutualDefs _ _ => trivial
+
+/-- All cuts of the settled prefix use the same chain, including cuts inside one flush. -/
+theorem ChainOK.constantPrefixTyping {es : List Entry} {chain : List Pred} {m : Nat}
+    (hc : ChainOK es chain) (hinv : Inv ⟨es, List.nil, false⟩)
+    (hlen : m < chain.length) (hck : ∀ e ∈ es.take m, e.checked = true) :
+    ConstantPrefixTyping ((es.take m).map (·.decl)) := by
+  let env := fun P : Pred => InterpretedEnv.mk P.ζ P.E (Roles.ofModel P.ρ)
+  let atCut := fun j => if hj : j < chain.length then env chain[j] else env Pred.seed
+  have get (j : Nat) (hj : j < chain.length) : atCut j = env chain[j] := by simp [atCut, hj]
+  refine ⟨atCut, ?_, ?_⟩
+  · intro j hj
+    rw [List.length_map, List.length_take] at hj
+    have hjc : j < chain.length := by omega
+    rw [get j hjc]
+    refine ⟨chain[j].wf, ?_⟩
+    rw [← List.map_take, List.take_take, Nat.min_eq_left (show j ≤ m by omega)]
+    exact hc.realizesAt j hjc
+  · intro j hj
+    have hjm : j < (es.take m).length := by simpa using hj
+    have hjs : j + 1 < chain.length := by have := List.length_take_le m es; omega
+    have hjc : j < chain.length := Nat.lt_of_succ_lt hjs
+    have hje : j < es.length := lt_of_lt_of_le hjm (List.length_take_le' m es)
+    have hchecked := hck _ (List.getElem_mem hjm)
+    rw [List.getElem_take] at hchecked
+    have he := List.getElem?_eq_getElem hje
+    obtain ⟨ev⟩ := checkEv_at_prefix hje hinv _ (hc.rowsAt j hjc) (hinv.checks j _ he hchecked)
+    rw [List.getElem_map, List.getElem_take]
+    rw [get j hjc, get (j + 1) hjs]
+    exact ⟨hc.extendsStep j hjs, constantTypedBefore_of_check _ (hc.rowsAt j hjc) (hinv.rows j _ he) ev⟩
+
 /-- Append one predecessor to a `ChainOK` covering `es.take j`, along the checked entry `es[j]`. -/
 theorem ChainOK.extend {es : List Entry} {chain : List Pred} {j : Nat}
     (hc : ChainOK es chain) (hlen : chain.length = j + 1) (hj : j < es.length)
@@ -296,18 +367,7 @@ theorem ChainOK.extend {es : List Entry} {chain : List Pred} {j : Nat}
   have hP : (chain[j]'hjc).rows = logical (es.take j) := hc.rowsAt j hjc
   have hrows : RowsOf (es.take j) es[j].decl es[j].rows :=
     hinv.rows j _ (List.getElem?_eq_getElem hj)
-  have hhosts : Model.Hosts (chain[j]'hjc) .id
-      (Model.cone es[j].spelled (es.take j) es[j].decl es[j].rows) := by
-    intro r hr
-    rw [Model.Row.rename_id, hP]
-    exact (Model.cone_sublist _ _ _ _).subset hr
-  have hclosed : Model.RowRefsClosed
-      (Model.cone es[j].spelled (es.take j) es[j].decl es[j].rows) :=
-    Model.rowRefsClosed_cone_of_pred (chain[j]'hjc) hP (hinv.rows_take j)
-  obtain ⟨ev'⟩ := hchk hclosed _ .id hhosts (Model.RecStable.id _)
-  have ev : Model.CheckEv (chain[j]'hjc) es[j].decl es[j].rows := by
-    rw [Model.Decl.rename_id, Model.rows_rename_id] at ev'
-    exact ev'
+  obtain ⟨ev⟩ := checkEv_at_prefix hj hinv _ hP hchk
   have hprov : (chain[j]'hjc).Provenance := hc.provenanceAt j hjc
   obtain ⟨hext, hreal⟩ := realizes_step _ (inv_take hinv j) hP hrows ev hprov (hc.realizesAt j hjc)
   refine ⟨extendPred _ hP hrows ev hprov, ?_⟩

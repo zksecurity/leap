@@ -45,9 +45,11 @@ pub fn fn_sym(name: &ExeName) -> String {
     format!("@t_{}", name.mangle(""))
 }
 
-/// Strictly private (`internal`) closure adapter symbol for non-boxed/extern closure targets.
-pub fn private_ccc_sym(name: &ExeName) -> String {
-    format!("@c_{}", name.mangle(""))
+/// Strictly private (`internal` in single-CGU, `dso_local hidden` in multi-CGU) closure adapter
+/// symbol for non-boxed/extern closure targets, scoped by module tag so cross-CGU externalization
+/// never collides across modules.
+pub fn private_ccc_sym(mod_tag: &str, name: &ExeName) -> String {
+    format!("@c_{mod_tag}_{}", name.mangle(""))
 }
 
 /// Public C-ABI symbol matching stock `EmitC.toCName` (`@[export]`, `_lean_main`, `l_*` / `lp_<pkg>_*`).
@@ -251,6 +253,7 @@ impl Resolve for Callees {
 struct ModuleEmitter<'a> {
     world: &'a ExeWorld,
     module_mangled: String,
+    mod_tag: String,
     defined_fns: FxHashSet<ExeName>,
     defined_borrow_workers: FxHashSet<(ExeName, BorrowWorkerSummary)>,
     local_sigs: FxHashMap<ExeName, (Vec<Ty>, Ty)>,
@@ -291,11 +294,70 @@ pub struct EmittedExeModule {
     pub inline_c_shims: Vec<InlineCShim>,
 }
 
+/// Configuration for splitting a Lean module into one-shot cold (`-O0`) and parallel regular
+/// (`-O3`) LLVM codegen units (CGUs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CguSplitConfig {
+    /// Maximum number of regular (`-O3`) CGUs (`1` disables regular splitting).
+    pub max_reg_cgus: usize,
+    /// Target LLVM IR byte size per regular CGU when `max_reg_cgus > 1`.
+    pub reg_chunk_bytes: usize,
+    /// Separate one-shot startup functions (`_closed_*`, `initval_*`, `nat.init.*`,
+    /// `initialize_*`) into cold CGU(s) compiled directly with `llc -O0`.
+    pub split_cold: bool,
+    /// Minimum total cold IR bytes before emitting a dedicated cold CGU (unless `n_reg > 1`).
+    pub min_cold_bytes: usize,
+    /// Target LLVM IR byte size per cold CGU when cold IR is large.
+    pub cold_chunk_bytes: usize,
+}
+
+impl CguSplitConfig {
+    pub const fn single() -> Self {
+        Self {
+            max_reg_cgus: 1,
+            reg_chunk_bytes: usize::MAX,
+            split_cold: false,
+            min_cold_bytes: usize::MAX,
+            cold_chunk_bytes: usize::MAX,
+        }
+    }
+
+    /// Deterministic CGU partition determined solely by the module's optimization level
+    /// (independent of job count or how many modules are dirty).
+    pub fn for_opt_level(opt_level: Option<&str>) -> Self {
+        let want_size_opt = matches!(opt_level, Some("-Os") | Some("-Oz"));
+        Self {
+            max_reg_cgus: 8,
+            reg_chunk_bytes: 256 * 1024,
+            split_cold: !want_size_opt,
+            min_cold_bytes: 64 * 1024,
+            cold_chunk_bytes: 4 * 1024 * 1024,
+        }
+    }
+}
+
+/// One LLVM codegen unit emitted for a Lean module.
+pub struct EmittedCgu {
+    pub ll_ir: String,
+    pub is_cold: bool,
+}
+
+/// Output of emitting a Lean module into one or more LLVM codegen units together with a
+/// split-independent canonical IR hash (`canonical_ll_hash`).
+pub struct EmittedExeCgus {
+    pub cgus: Vec<EmittedCgu>,
+    pub canonical_ll_hash: [u8; 32],
+    pub ir_refs: Vec<String>,
+    pub inline_c_shims: Vec<InlineCShim>,
+}
+
 impl<'a> ModuleEmitter<'a> {
     fn new(world: &'a ExeWorld, module_mangled: String) -> Self {
+        let mod_tag = lean_rt::native::hex(&blake3::hash(module_mangled.as_bytes()).as_bytes()[..8]);
         Self {
             world,
             module_mangled,
+            mod_tag,
             defined_fns: FxHashSet::default(),
             defined_borrow_workers: FxHashSet::default(),
             local_sigs: FxHashMap::default(),
@@ -380,7 +442,7 @@ impl<'a> ModuleEmitter<'a> {
             }
             self.private_ccc_wrappers
                 .insert((callee.clone(), arity, is_lean_tail));
-            private_ccc_sym(callee)
+            private_ccc_sym(&self.mod_tag, callee)
         }
     }
 
@@ -440,6 +502,7 @@ pub(crate) struct ExeFun<'a, 'b> {
     known_ctor_objs: Vec<Option<u32>>,
     nparams: usize,
     ret_ty: Ty,
+    ret_c_abi: bool,
     out: String,
     cur_block: String,
     tmp: u32,
@@ -475,7 +538,7 @@ impl ExeFun<'_, '_> {
     }
     pub(crate) fn static_str_ptr(&mut self, s: &str) -> String {
         let id = self.m.intern_str(s);
-        format!("@str.{id}")
+        format!("@str.{}.{id}", self.m.mod_tag)
     }
     pub(crate) fn coerce(&mut self, v: &str, from_ptr: bool, to_ptr: bool) -> String {
         if from_ptr == to_ptr {
@@ -1210,10 +1273,11 @@ impl ExeFun<'_, '_> {
                     // Local closed term: lazy thread-safe `lean_*_once` fast/cold path (`EmitC.lean:633`).
                     if let Some(&cty) = self.m.local_closed_terms.get(&callee) {
                         let mang = callee.mangle("");
+                        let tag = self.m.mod_tag.clone();
                         let (cold_fn, ct, ret_decl) = once_cold_fn(&cty);
                         let st = self.t();
                         self.line(&format!(
-                            "{st} = load atomic i32, ptr @closed.{mang}.once acquire, align 4"
+                            "{st} = load atomic i32, ptr @closed.{tag}.{mang}.once acquire, align 4"
                         ));
                         let ok = self.t();
                         self.line(&format!("{ok} = icmp eq i32 {st}, 1"));
@@ -1221,14 +1285,14 @@ impl ExeFun<'_, '_> {
                         self.line(&format!("br i1 {ok}, label %{fast}, label %{slow}, !prof !2"));
                         self.begin(&fast);
                         let vf = self.t();
-                        self.line(&format!("{vf} = load {ct}, ptr @closed.{mang}.val"));
+                        self.line(&format!("{vf} = load {ct}, ptr @closed.{tag}.{mang}.val"));
                         let (wf, is_p) = self.widen_from_c_abi(&vf, &cty);
                         let fast_end = self.cur();
                         self.line(&format!("br label %{done}"));
                         self.begin(&slow);
                         let vs_val = self.t();
                         self.line(&format!(
-                            "{vs_val} = call {ret_decl} {cold_fn}(ptr @closed.{mang}.val, ptr @closed.{mang}.once, ptr @closed.{mang}.init)"
+                            "{vs_val} = call {ret_decl} {cold_fn}(ptr @closed.{tag}.{mang}.val, ptr @closed.{tag}.{mang}.once, ptr @closed.{tag}.{mang}.init)"
                         ));
                         let (ws, _) = self.widen_from_c_abi(&vs_val, &cty);
                         let slow_end = self.cur();
@@ -1275,7 +1339,7 @@ impl ExeFun<'_, '_> {
                 });
                 if ys.is_empty() {
                     let id = self.m.intern_static_pap(&callee, arity);
-                    return (format!("@pap.{id}"), true);
+                    return (format!("@pap.{}.{id}", self.m.mod_tag), true);
                 }
                 let csym = self.m.resolve_closure_sym(&callee, arity);
                 let vs: Vec<String> = ys.iter().map(|a| self.arg_as(a, true)).collect();
@@ -1383,9 +1447,10 @@ impl ExeFun<'_, '_> {
                     } else {
                         let dec = n.big().to_string();
                         let id = self.m.intern_nat(&dec);
+                        let tag = self.m.mod_tag.clone();
                         let st = self.t();
                         self.line(&format!(
-                            "{st} = load atomic i32, ptr @nat.once.{id} acquire, align 4"
+                            "{st} = load atomic i32, ptr @nat.once.{tag}.{id} acquire, align 4"
                         ));
                         let ok = self.t();
                         self.line(&format!("{ok} = icmp eq i32 {st}, 1"));
@@ -1393,12 +1458,12 @@ impl ExeFun<'_, '_> {
                         self.line(&format!("br i1 {ok}, label %{fast}, label %{slow}, !prof !2"));
                         self.begin(&fast);
                         let vf = self.t();
-                        self.line(&format!("{vf} = load ptr, ptr @nat.val.{id}, align 8"));
+                        self.line(&format!("{vf} = load ptr, ptr @nat.val.{tag}.{id}, align 8"));
                         self.line(&format!("br label %{done}"));
                         self.begin(&slow);
                         let vs_val = self.t();
                         self.line(&format!(
-                            "{vs_val} = call ptr @lean_obj_once_cold(ptr @nat.val.{id}, ptr @nat.once.{id}, ptr @nat.init.{id})"
+                            "{vs_val} = call ptr @lean_obj_once_cold(ptr @nat.val.{tag}.{id}, ptr @nat.once.{tag}.{id}, ptr @nat.init.{tag}.{id})"
                         ));
                         let slow_end = self.cur();
                         self.line(&format!("br label %{done}"));
@@ -1551,7 +1616,11 @@ impl ExeFun<'_, '_> {
         match &*b.term {
             Term::Ret(a) => {
                 let ret_ty = self.ret_ty;
-                let rty = exe_fn_ret_ty(self.nparams, &ret_ty);
+                let rty = if self.ret_c_abi {
+                    c_abi_ty(&ret_ty)
+                } else {
+                    exe_fn_ret_ty(self.nparams, &ret_ty)
+                };
                 if rty == "ptr" {
                     let v = self.arg_as(a, true);
                     self.line(&format!("ret ptr {v}"));
@@ -1667,13 +1736,41 @@ impl ExeFun<'_, '_> {
 ///   unboxed 17+ arg `@[export]`s receive all parameters directly via C ABI.
 /// - Applies `zeroext` to `i8`/`i16` parameters and return values (required by clang callees and
 ///   Apple AArch64 ABI) and emits `dso_local` + `nounwind uwtable` matching stock `leanc` C mode.
+/// Whether `@<c_sym_name>` has the exact same C calling convention, parameter types, and return
+/// type as `@t_<mangled>`, so it can be emitted as a zero-cost LLVM symbol alias instead of a
+/// forwarding wrapper function.
+fn can_alias_public_c(head: &DeclHead) -> bool {
+    let n = head.params.len();
+    let reg_limit = if cfg!(target_arch = "aarch64") { 8 } else { 6 };
+    if n == 0 || n > reg_limit {
+        return false;
+    }
+    let params_match = head.params.iter().all(|p| {
+        !matches!(
+            p.ty,
+            Ty::Void | Ty::U8 | Ty::U16 | Ty::U32 | Ty::Float | Ty::Float32
+        )
+    });
+    let ret_matches = !matches!(
+        head.ret,
+        Ty::U8 | Ty::U16 | Ty::U32 | Ty::Float | Ty::Float32
+    );
+    params_match && ret_matches
+}
+
 fn emit_public_c_wrapper(
     body_out: &mut String,
     shims: &mut BTreeSet<usize>,
     decl_name: &ExeName,
     c_sym_name: &str,
     head: &DeclHead,
+    noinline_call: bool,
 ) {
+    let sym = fn_sym(decl_name);
+    if can_alias_public_c(head) {
+        let _ = writeln!(body_out, "@{c_sym_name} = dso_local alias i8, ptr {sym}");
+        return;
+    }
     let n = head.params.len();
     let c_ps: Vec<(usize, &Ty)> = head
         .params
@@ -1684,7 +1781,6 @@ fn emit_public_c_wrapper(
         .collect();
     let ret_decl = c_abi_ret_ty(&head.ret);
     let ret_ct = c_abi_ty(&head.ret);
-    let sym = fn_sym(decl_name);
     let boxed_wide = c_ps.len() > 16 && decl_name.is_boxed();
     let shimmed = exe_tail_shimmed(n);
 
@@ -1749,11 +1845,12 @@ fn emit_public_c_wrapper(
     }
     let cc = exe_fn_cc(n);
     let inner_rty = exe_fn_ret_ty(n, &head.ret);
+    let call_attr = if noinline_call { " noinline" } else { "" };
     if shimmed {
         shims.insert(call_args.len());
         let _ = writeln!(
             body_out,
-            "  %r = call i64 @leap.exe.tshim.{}(ptr {sym}, {})",
+            "  %r = call i64 @leap.exe.tshim.{}(ptr {sym}, {}){call_attr}",
             call_args.len(),
             call_args.join(", ")
         );
@@ -1762,7 +1859,7 @@ fn emit_public_c_wrapper(
         let tail_kw = if cc.is_empty() && direct_ret { "tail " } else { "" };
         let _ = writeln!(
             body_out,
-            "  %r = {tail_kw}call {cc}{inner_rty} {sym}({})",
+            "  %r = {tail_kw}call {cc}{inner_rty} {sym}({}){call_attr}",
             call_args.join(", ")
         );
         if direct_ret {
@@ -1883,7 +1980,34 @@ pub fn emit_exe_module_with_refs_in_closure(
     allowed_mods: Option<&ModSet>,
     debug_info: bool,
 ) -> EmittedExeModule {
+    let mut emitted = emit_exe_module_cgus(
+        info,
+        world,
+        allowed_mods,
+        debug_info,
+        CguSplitConfig::single(),
+        &[],
+    );
+    EmittedExeModule {
+        ll_ir: emitted.cgus.pop().map(|c| c.ll_ir).unwrap_or_default(),
+        ir_refs: emitted.ir_refs,
+        inline_c_shims: emitted.inline_c_shims,
+    }
+}
+
+/// Emit standalone LLVM IR for one module split into one or more codegen units (cold startup CGUs
+/// compiled at `-O0` and balanced regular CGUs compiled at full `-O3`), together with a
+/// split-independent `canonical_ll_hash`.
+pub fn emit_exe_module_cgus(
+    info: &ExeModuleInfo<'_>,
+    world: &ExeWorld,
+    allowed_mods: Option<&ModSet>,
+    debug_info: bool,
+    split_cfg: CguSplitConfig,
+    hash_prefix: &[u8],
+) -> EmittedExeCgus {
     let mut m = ModuleEmitter::new(world, info.module_name.mangle(""));
+    let mod_tag = m.mod_tag.clone();
     let mut callees = Callees::default();
     let mut fdecls: Vec<(DeclHead, Code, ExeName)> = Vec::new();
     let mut ordered_decls: Vec<(ExeName, bool, Ty)> = Vec::new();
@@ -1900,7 +2024,7 @@ pub fn emit_exe_module_with_refs_in_closure(
         .filter(|e| e.init_fn.is_some())
         .map(|e| &e.decl)
         .collect();
-    let mut ground_defs: Vec<String> = Vec::new();
+    let mut ground_defs: Vec<(String, String)> = Vec::new();
     let mut ground_exports: Vec<(String, String)> = Vec::new();
     let mut ground_info: FxHashMap<ExeName, GroundInfo> = FxHashMap::default();
     let mut ground_aux_idx: usize = 0;
@@ -2098,14 +2222,34 @@ pub fn emit_exe_module_with_refs_in_closure(
         }
     }
 
-    let mut body_out = String::with_capacity(16 * 1024);
+    struct ModGlobal {
+        sym_bare: String,
+        is_local: bool,
+        def_single: String,
+        ext_decl: String,
+    }
+    struct ModFn {
+        syms_bare: Vec<String>,
+        decls: Vec<(String, String)>,
+        is_local_linkage: bool,
+        def_ir: String,
+    }
+
+    let mut mod_globals: Vec<ModGlobal> = Vec::new();
+    let mut cold_fns: Vec<ModFn> = Vec::new();
+    let mut reg_fns: Vec<ModFn> = Vec::new();
     let mut defined_c_syms: FxHashSet<String> = FxHashSet::default();
 
     // Emit statically initialized exported pointers for non-closed simple ground declarations
     // (`EmitC.lean:315-316`: `LEAN_EXPORT const lean_object* l_foo = (const lean_object*)&l_foo_value;`).
     for (cname, gsym) in &ground_exports {
         if defined_c_syms.insert(cname.clone()) {
-            let _ = writeln!(body_out, "@{cname} = constant ptr {gsym}, align 8");
+            mod_globals.push(ModGlobal {
+                sym_bare: cname.clone(),
+                is_local: false,
+                def_single: format!("@{cname} = constant ptr {gsym}, align 8\n"),
+                ext_decl: format!("@{cname} = external constant ptr\n"),
+            });
         }
     }
 
@@ -2124,7 +2268,12 @@ pub fn emit_exe_module_with_refs_in_closure(
             "0"
         };
         if defined_c_syms.insert(cname.clone()) {
-            let _ = writeln!(body_out, "@{cname} = global {ct} {init_lit}, align {align}");
+            mod_globals.push(ModGlobal {
+                sym_bare: cname.clone(),
+                is_local: false,
+                def_single: format!("@{cname} = global {ct} {init_lit}, align {align}\n"),
+                ext_decl: format!("@{cname} = external global {ct}\n"),
+            });
         }
     }
 
@@ -2142,11 +2291,20 @@ pub fn emit_exe_module_with_refs_in_closure(
         } else {
             "0"
         };
-        let _ = writeln!(
-            body_out,
-            "@closed.{mang}.once = internal global {{ i32, i32 }} zeroinitializer, align 4"
-        );
-        let _ = writeln!(body_out, "@closed.{mang}.val = internal global {ct} {init_lit}, align {align}");
+        let once_bare = format!("closed.{mod_tag}.{mang}.once");
+        let val_bare = format!("closed.{mod_tag}.{mang}.val");
+        mod_globals.push(ModGlobal {
+            sym_bare: once_bare.clone(),
+            is_local: true,
+            def_single: format!("@{once_bare} = internal global {{ i32, i32 }} zeroinitializer, align 4\n"),
+            ext_decl: format!("@{once_bare} = external dso_local hidden global {{ i32, i32 }}\n"),
+        });
+        mod_globals.push(ModGlobal {
+            sym_bare: val_bare.clone(),
+            is_local: true,
+            def_single: format!("@{val_bare} = internal global {ct} {init_lit}, align {align}\n"),
+            ext_decl: format!("@{val_bare} = external dso_local hidden global {ct}\n"),
+        });
     }
 
     let normal_targets: Vec<CalleeTarget> =
@@ -2187,7 +2345,8 @@ pub fn emit_exe_module_with_refs_in_closure(
                       me_target: CalleeTarget,
                       fn_targets: &[CalleeTarget],
                       sym: &str,
-                      linkage: &str| {
+                      linkage: &str,
+                      ret_c_abi: bool| -> String {
         let nparams = head.params.len();
         let var_is_ptr = compute_var_is_ptr(head, code);
         let mut f = ExeFun {
@@ -2199,6 +2358,7 @@ pub fn emit_exe_module_with_refs_in_closure(
             known_ctor_objs: vec![None; code.nvars as usize],
             nparams,
             ret_ty: head.ret,
+            ret_c_abi,
             out: String::from("start:\n"),
             cur_block: String::from("start"),
             tmp: 0,
@@ -2223,14 +2383,24 @@ pub fn emit_exe_module_with_refs_in_closure(
             .enumerate()
             .map(|(i, p)| format!("{} %a{i}", exe_fn_param_ty(nparams, &p.ty)))
             .collect();
+        let mut param_tys: Vec<&str> = head
+            .params
+            .iter()
+            .map(|p| exe_fn_param_ty(nparams, &p.ty))
+            .collect();
         if exe_tail_padded(nparams) {
             params.push("i64 %pad".into());
+            param_tys.push("i64");
         }
         let cc = exe_fn_cc(nparams);
-        let rty = exe_fn_ret_ty(nparams, &head.ret);
+        let rty_decl = if ret_c_abi {
+            c_abi_ret_ty(&head.ret)
+        } else {
+            exe_fn_ret_ty(nparams, &head.ret)
+        };
         let _ = writeln!(
             body_out,
-            "define {linkage}{cc}{rty} {sym}({}) {noinline}nounwind uwtable \"probe-stack\"=\"inline-asm\" {{\nentry:",
+            "define {linkage}{cc}{rty_decl} {sym}({}) {noinline}nounwind uwtable \"probe-stack\"=\"inline-asm\" {{\nentry:",
             params.join(", ")
         );
         for v in 0..code.nvars {
@@ -2263,6 +2433,10 @@ pub fn emit_exe_module_with_refs_in_closure(
         let _ = writeln!(body_out, "  br label %start");
         body_out.push_str(&fn_body);
         body_out.push_str("}\n");
+        format!(
+            "declare dso_local hidden {cc}{rty_decl} {sym}({}) nounwind\n",
+            param_tys.join(", ")
+        )
     };
 
     let lookup_sig = |n: &ExeName| -> Option<(Vec<Ty>, Ty)> {
@@ -2295,17 +2469,25 @@ pub fn emit_exe_module_with_refs_in_closure(
         .collect();
     let module_has_worker_callee = normal_target_workers.iter().any(Option::is_some);
 
+    // Map `decl_name -> index in reg_fns` so `@[export]` aliases attach to the same CGU as `@t_*`.
+    let mut reg_fn_index: FxHashMap<ExeName, usize> = FxHashMap::default();
+
     for (head, code, fname) in &fdecls {
         let nparams = head.params.len();
-        let sym = if nparams == 0 {
-            format!("@initval_{}", fname.mangle(""))
+        let is_local_closed = nparams == 0 && m.local_closed_terms.contains_key(fname);
+        let sym = if is_local_closed {
+            format!("@closed.{mod_tag}.{}.init", fname.mangle(""))
+        } else if nparams == 0 {
+            format!("@initval_{mod_tag}_{}", fname.mangle(""))
         } else {
             fn_sym(fname)
         };
         let linkage = if nparams == 0 { "internal " } else { "dso_local hidden " };
 
+        let mut fn_ir = String::new();
         // Emit the full owned-convention `@t_<mangled>` body (redirecting eligible non-tail /
-        // zero-dec calls to verified `@b_*` workers when `ownership::check == Ok(true)`).
+        // zero-dec calls to verified `@b_*` workers when `ownership::check == Ok(true)`), or the
+        // merged `@closed.<tag>.<mangled>.init` / `@initval_<tag>_<mangled>` body for nullary decls.
         let caller_rewritten = if nparams > 0 && module_has_worker_callee {
             rewrite_caller_calls(
                 &head.params,
@@ -2319,28 +2501,89 @@ pub fn emit_exe_module_with_refs_in_closure(
         } else {
             None
         };
-        if let Some((rc, rt)) = &caller_rewritten {
+        let decl_line = if let Some((rc, rt)) = &caller_rewritten {
             emit_ir_fn(
                 &mut m,
-                &mut body_out,
+                &mut fn_ir,
                 head,
                 rc,
                 CalleeTarget::Normal(fname.clone()),
                 rt,
                 &sym,
                 linkage,
-            );
+                is_local_closed,
+            )
         } else {
             emit_ir_fn(
                 &mut m,
-                &mut body_out,
+                &mut fn_ir,
                 head,
                 code,
                 CalleeTarget::Normal(fname.clone()),
                 &normal_targets,
                 &sym,
                 linkage,
-            );
+                is_local_closed,
+            )
+        };
+        let sym_bare = sym.trim_start_matches('@').to_owned();
+        let mut syms_bare = vec![sym_bare.clone()];
+        let mut decls = vec![(sym_bare, decl_line)];
+
+        // Public C-ABI entry `@<world.c_name(fname)>` matching `EmitC.lean:942-964`:
+        // - Exact-ABI alias attaches directly to this `ModFn` so alias and aliasee share one CGU.
+        // - Non-exact wrapper emits as its own `ModFn` with a `noinline` call to `@t_*`.
+        let mut non_exact_wrapper: Option<ModFn> = None;
+        if nparams >= 1 {
+            let cname = world.c_name(fname);
+            if defined_c_syms.insert(cname.clone()) {
+                let c_decl = format!("declare dso_local ptr @{cname}(...) nounwind\n");
+                if can_alias_public_c(head) {
+                    emit_public_c_wrapper(&mut fn_ir, &mut m.shims, fname, &cname, head, false);
+                    syms_bare.push(cname.clone());
+                    decls.push((cname, c_decl));
+                } else {
+                    let mut w_ir = String::new();
+                    emit_public_c_wrapper(
+                        &mut w_ir,
+                        &mut m.shims,
+                        fname,
+                        &cname,
+                        head,
+                        fn_ir.len() > 1536,
+                    );
+                    non_exact_wrapper = Some(ModFn {
+                        syms_bare: vec![cname.clone()],
+                        decls: vec![(cname, c_decl)],
+                        is_local_linkage: false,
+                        def_ir: w_ir,
+                    });
+                }
+            }
+        }
+
+        // Straight-line 0-param closed-term initializers (no Lean IR join points or `case`
+        // branches) only construct static values (even if they reference other closed terms via
+        // once-cell checks) and go to the cold `-O0` CGU; 0-param initializers with Lean-level
+        // control flow (loops or branches inlined into a top-level constant) stay in `-O3` CGUs.
+        if is_straight_line_closed_init(nparams, code) {
+            cold_fns.push(ModFn {
+                syms_bare,
+                decls,
+                is_local_linkage: true,
+                def_ir: fn_ir,
+            });
+        } else {
+            reg_fn_index.insert(fname.clone(), reg_fns.len());
+            reg_fns.push(ModFn {
+                syms_bare,
+                decls,
+                is_local_linkage: nparams == 0,
+                def_ir: fn_ir,
+            });
+            if let Some(w) = non_exact_wrapper {
+                reg_fns.push(w);
+            }
         }
 
         // Emit the second `dso_local hidden` `@b_<orig>_<eff>_<mangled>` worker body if finalized.
@@ -2369,63 +2612,43 @@ pub fn emit_exe_module_with_refs_in_closure(
             } else {
                 None
             };
-            if let Some((rc, rt)) = &w_caller {
+            let mut w_ir = String::new();
+            let w_decl = if let Some((rc, rt)) = &w_caller {
                 emit_ir_fn(
                     &mut m,
-                    &mut body_out,
+                    &mut w_ir,
                     head,
                     rc,
                     CalleeTarget::BorrowWorker(fname.clone(), *ws),
                     rt,
                     &wsym,
                     "dso_local hidden ",
-                );
+                    false,
+                )
             } else {
                 emit_ir_fn(
                     &mut m,
-                    &mut body_out,
+                    &mut w_ir,
                     head,
                     wcode,
                     CalleeTarget::BorrowWorker(fname.clone(), *ws),
                     wtargets,
                     &wsym,
                     "dso_local hidden ",
-                );
-            }
-        }
-
-        // For local closed terms, emit the `ccc` init thunk `@closed.<m>.init`.
-        if nparams == 0 && m.local_closed_terms.contains_key(fname) {
-            let mang = fname.mangle("");
-            let ct = c_abi_ty(&head.ret);
-            let ret_decl = c_abi_ret_ty(&head.ret);
-            let init_rty = ll_val_ty(&head.ret);
-            let _ = writeln!(body_out, "define internal {ret_decl} @closed.{mang}.init() nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
-            let _ = writeln!(body_out, "  %r = call {init_rty} {sym}()");
-            match head.ret {
-                Ty::U8 | Ty::U16 | Ty::U32 => {
-                    let _ = writeln!(body_out, "  %rc = trunc i64 %r to {ct}\n  ret {ct} %rc");
-                }
-                Ty::U64 | Ty::USize => body_out.push_str("  ret i64 %r\n"),
-                Ty::Float => body_out.push_str("  %rc = bitcast i64 %r to double\n  ret double %rc\n"),
-                Ty::Float32 => body_out.push_str(
-                    "  %r32 = trunc i64 %r to i32\n  %rc = bitcast i32 %r32 to float\n  ret float %rc\n",
-                ),
-                _ => body_out.push_str("  ret ptr %r\n"),
-            }
-            body_out.push_str("}\n");
-        }
-
-        // Emit public C-ABI entry `@<world.c_name(fname)>` matching `EmitC.lean:942-964`.
-        if nparams >= 1 {
-            let cname = world.c_name(fname);
-            if defined_c_syms.insert(cname.clone()) {
-                emit_public_c_wrapper(&mut body_out, &mut m.shims, fname, &cname, head);
-            }
+                    false,
+                )
+            };
+            let w_bare = wsym.trim_start_matches('@').to_owned();
+            reg_fns.push(ModFn {
+                syms_bare: vec![w_bare.clone()],
+                decls: vec![(w_bare, w_decl)],
+                is_local_linkage: false,
+                def_ir: w_ir,
+            });
         }
     }
 
-    // Emit any additional `@[export]` symbols.
+    // Emit any additional `@[export]` symbols (attaching exact-ABI aliases to `@t_*`'s `ModFn`).
     for (decl_name, c_export) in &info.exports {
         if defined_c_syms.contains(c_export) {
             continue;
@@ -2434,11 +2657,44 @@ pub fn emit_exe_module_with_refs_in_closure(
             && !head.params.is_empty()
         {
             defined_c_syms.insert(c_export.clone());
-            emit_public_c_wrapper(&mut body_out, &mut m.shims, decl_name, c_export, head);
+            let c_decl = format!("declare dso_local ptr @{c_export}(...) nounwind\n");
+            if can_alias_public_c(head)
+                && let Some(&ridx) = reg_fn_index.get(decl_name)
+            {
+                emit_public_c_wrapper(
+                    &mut reg_fns[ridx].def_ir,
+                    &mut m.shims,
+                    decl_name,
+                    c_export,
+                    head,
+                    false,
+                );
+                reg_fns[ridx].syms_bare.push(c_export.clone());
+                reg_fns[ridx].decls.push((c_export.clone(), c_decl));
+            } else {
+                let mut w_ir = String::new();
+                let large_body = reg_fn_index
+                    .get(decl_name)
+                    .is_some_and(|&ridx| reg_fns[ridx].def_ir.len() > 1536);
+                emit_public_c_wrapper(
+                    &mut w_ir,
+                    &mut m.shims,
+                    decl_name,
+                    c_export,
+                    head,
+                    large_body,
+                );
+                reg_fns.push(ModFn {
+                    syms_bare: vec![c_export.clone()],
+                    decls: vec![(c_export.clone(), c_decl)],
+                    is_local_linkage: false,
+                    def_ir: w_ir,
+                });
+            }
         }
     }
 
-    // Emit strictly `internal` `@c_<mangle>` adapters for non-boxed or extern closure targets.
+    // Emit strictly module-local `@c_<tag>_<mangle>` adapters for non-boxed or extern closure targets.
     let empty_code = Code {
         params: Vec::new(),
         nvars: 0,
@@ -2449,7 +2705,15 @@ pub fn emit_exe_module_with_refs_in_closure(
         },
     };
     for (callee, arity, is_lean_tail) in m.private_ccc_wrappers.clone() {
-        let csym = private_ccc_sym(&callee);
+        let csym = private_ccc_sym(&mod_tag, &callee);
+        let c_bare = csym.trim_start_matches('@').to_owned();
+        let mut w_ir = String::new();
+        let c_decl = if arity <= 16 {
+            let ps = vec!["ptr"; arity].join(", ");
+            format!("declare dso_local hidden ptr {csym}({ps}) nounwind\n")
+        } else {
+            format!("declare dso_local hidden ptr {csym}(ptr) nounwind\n")
+        };
         if is_lean_tail {
             let sym = fn_sym(&callee);
             let (ptys, callee_ret) = m.fn_sig(&callee, arity);
@@ -2459,12 +2723,12 @@ pub fn emit_exe_module_with_refs_in_closure(
                     .map(|i| format!("ptr %a{i}"))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let _ = writeln!(body_out, "define internal ptr {csym}({cparams}) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
+                let _ = writeln!(w_ir, "define internal ptr {csym}({cparams}) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
             } else {
-                let _ = writeln!(body_out, "define internal ptr {csym}(ptr %args) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
+                let _ = writeln!(w_ir, "define internal ptr {csym}(ptr %args) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
                 for i in 0..arity {
-                    let _ = writeln!(body_out, "  %p{i} = getelementptr ptr, ptr %args, i64 {i}");
-                    let _ = writeln!(body_out, "  %a{i} = load ptr, ptr %p{i}, align 8");
+                    let _ = writeln!(w_ir, "  %p{i} = getelementptr ptr, ptr %args, i64 {i}");
+                    let _ = writeln!(w_ir, "  %a{i} = load ptr, ptr %p{i}, align 8");
                 }
             }
             let mut tail_args: Vec<String> = Vec::with_capacity(arity + 1);
@@ -2473,7 +2737,7 @@ pub fn emit_exe_module_with_refs_in_closure(
                 if target_ty == "ptr" {
                     tail_args.push(format!("ptr %a{i}"));
                 } else {
-                    let _ = writeln!(body_out, "  %ai{i} = ptrtoint ptr %a{i} to i64");
+                    let _ = writeln!(w_ir, "  %ai{i} = ptrtoint ptr %a{i} to i64");
                     tail_args.push(format!("i64 %ai{i}"));
                 }
             }
@@ -2484,32 +2748,38 @@ pub fn emit_exe_module_with_refs_in_closure(
             if shimmed {
                 m.shims.insert(tail_args.len());
                 let _ = writeln!(
-                    body_out,
+                    w_ir,
                     "  %r = call i64 @leap.exe.tshim.{}(ptr {sym}, {})",
                     tail_args.len(),
                     tail_args.join(", ")
                 );
-                body_out.push_str("  %rp = inttoptr i64 %r to ptr\n  ret ptr %rp\n}\n");
+                w_ir.push_str("  %rp = inttoptr i64 %r to ptr\n  ret ptr %rp\n}\n");
             } else {
                 let cc = exe_fn_cc(arity);
                 let tail_kw = if cc.is_empty() && rty == "ptr" { "tail " } else { "" };
                 let _ = writeln!(
-                    body_out,
+                    w_ir,
                     "  %r = {tail_kw}call {cc}{rty} {sym}({})",
                     tail_args.join(", ")
                 );
                 match rty {
-                    "ptr" => body_out.push_str("  ret ptr %r\n}\n"),
+                    "ptr" => w_ir.push_str("  ret ptr %r\n}\n"),
                     "i8" | "i16" | "i32" => {
-                        let _ = writeln!(body_out, "  %rw = zext {rty} %r to i64\n  %rp = inttoptr i64 %rw to ptr\n  ret ptr %rp\n}}");
+                        let _ = writeln!(w_ir, "  %rw = zext {rty} %r to i64\n  %rp = inttoptr i64 %rw to ptr\n  ret ptr %rp\n}}");
                     }
-                    "float" => body_out.push_str(
+                    "float" => w_ir.push_str(
                         "  %rb = bitcast float %r to i32\n  %rw = zext i32 %rb to i64\n  %rp = inttoptr i64 %rw to ptr\n  ret ptr %rp\n}\n",
                     ),
-                    "double" => body_out.push_str("  %rw = bitcast double %r to i64\n  %rp = inttoptr i64 %rw to ptr\n  ret ptr %rp\n}\n"),
-                    _ => body_out.push_str("  %rp = inttoptr i64 %r to ptr\n  ret ptr %rp\n}\n"),
+                    "double" => w_ir.push_str("  %rw = bitcast double %r to i64\n  %rp = inttoptr i64 %rw to ptr\n  ret ptr %rp\n}\n"),
+                    _ => w_ir.push_str("  %rp = inttoptr i64 %r to ptr\n  ret ptr %rp\n}\n"),
                 }
             }
+            reg_fns.push(ModFn {
+                syms_bare: vec![c_bare.clone()],
+                decls: vec![(c_bare, c_decl)],
+                is_local_linkage: true,
+                def_ir: w_ir,
+            });
         } else if let Some(sig) = world.c_extern(&callee) {
             let mut f = ExeFun {
                 m: &mut m,
@@ -2520,6 +2790,7 @@ pub fn emit_exe_module_with_refs_in_closure(
                 known_ctor_objs: Vec::new(),
                 nparams: arity,
                 ret_ty: Ty::Object,
+                ret_c_abi: false,
                 out: String::new(),
                 cur_block: String::from("entry"),
                 tmp: 0,
@@ -2533,15 +2804,15 @@ pub fn emit_exe_module_with_refs_in_closure(
                     .map(|i| format!("ptr %a{i}"))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let _ = writeln!(body_out, "define internal ptr {csym}({cparams}) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{\nentry:");
+                let _ = writeln!(w_ir, "define internal ptr {csym}({cparams}) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{\nentry:");
                 for i in 0..arity {
                     vs.push((format!("%a{i}"), true));
                 }
             } else {
-                let _ = writeln!(body_out, "define internal ptr {csym}(ptr %args) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{\nentry:");
+                let _ = writeln!(w_ir, "define internal ptr {csym}(ptr %args) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{\nentry:");
                 for i in 0..arity {
-                    let _ = writeln!(body_out, "  %p{i} = getelementptr ptr, ptr %args, i64 {i}");
-                    let _ = writeln!(body_out, "  %a{i} = load ptr, ptr %p{i}, align 8");
+                    let _ = writeln!(w_ir, "  %p{i} = getelementptr ptr, ptr %args, i64 {i}");
+                    let _ = writeln!(w_ir, "  %a{i} = load ptr, ptr %p{i}, align 8");
                     vs.push((format!("%a{i}"), true));
                 }
             }
@@ -2549,10 +2820,16 @@ pub fn emit_exe_module_with_refs_in_closure(
             let rp = f.coerce(&r, r_is_p, true);
             f.line(&format!("ret ptr {rp}"));
             if f.buf > 0 {
-                let _ = writeln!(body_out, "  %buf = alloca [{} x ptr]", f.buf);
+                let _ = writeln!(w_ir, "  %buf = alloca [{} x ptr]", f.buf);
             }
-            body_out.push_str(&f.out);
-            body_out.push_str("}\n");
+            w_ir.push_str(&f.out);
+            w_ir.push_str("}\n");
+            reg_fns.push(ModFn {
+                syms_bare: vec![c_bare.clone()],
+                decls: vec![(c_bare, c_decl)],
+                is_local_linkage: true,
+                def_ir: w_ir,
+            });
         }
     }
 
@@ -2563,7 +2840,11 @@ pub fn emit_exe_module_with_refs_in_closure(
         .map(|e| e.decl.clone())
         .collect();
 
-    // Emit exact `EmitC.lean:987-1095` module initializer(s).
+    // Emit exact `EmitC.lean:987-1095` module initializer(s) into a single cold `ModFn` so phase
+    // guards (`@_G_*`) stay `internal`.
+    let mut init_ir = String::new();
+    let mut init_syms_bare: Vec<String> = Vec::new();
+    let mut init_decls: Vec<(String, String)> = Vec::new();
     let mut declared_imp_inits: BTreeSet<String> = BTreeSet::new();
     let is_lean_mod = info.module_name.is_in_namespace("Lean");
     let emit_init_ok_return = |out: &mut String| {
@@ -2581,6 +2862,9 @@ pub fn emit_exe_module_with_refs_in_closure(
 
     let mut emit_phase_init = |phase: InitPhase, body_out: &mut String| {
         let init_sym = init_fn_sym(&info.module_name, info.pkg.as_deref(), phase);
+        let bare = init_sym.trim_start_matches('@').to_owned();
+        init_syms_bare.push(bare.clone());
+        init_decls.push((bare, format!("declare dso_local ptr {init_sym}(i8 zeroext) nounwind\n")));
         let phase_tag = match phase {
             InitPhase::All => "all",
             InitPhase::Runtime => "rt",
@@ -2671,6 +2955,7 @@ pub fn emit_exe_module_with_refs_in_closure(
             info: &ExeModuleInfo<'_>,
             world: &ExeWorld,
             m: &ModuleEmitter<'_>,
+            mod_tag: &str,
             init_target_set: &FxHashSet<ExeName>,
             local_deps: &FxHashMap<ExeName, Vec<ExeName>>,
             visited: &mut FxHashSet<ExeName>,
@@ -2689,6 +2974,7 @@ pub fn emit_exe_module_with_refs_in_closure(
                         info,
                         world,
                         m,
+                        mod_tag,
                         init_target_set,
                         local_deps,
                         visited,
@@ -2713,7 +2999,7 @@ pub fn emit_exe_module_with_refs_in_closure(
             if !emitted.insert(name.clone()) {
                 return;
             }
-            let val_fn = format!("@initval_{}", name.mangle(""));
+            let val_fn = format!("@initval_{mod_tag}_{}", name.mangle(""));
             let g = public_c_sym(world, name);
             let s = *step;
             let init_rty = ll_val_ty(&ret_ty);
@@ -2745,6 +3031,7 @@ pub fn emit_exe_module_with_refs_in_closure(
                 info,
                 world,
                 &m,
+                &mod_tag,
                 &init_target_set,
                 &local_deps,
                 &mut visited_pure,
@@ -2798,6 +3085,7 @@ pub fn emit_exe_module_with_refs_in_closure(
                     info,
                     world,
                     &m,
+                    &mod_tag,
                     &init_target_set,
                     &local_deps,
                     &mut visited_pure,
@@ -2813,63 +3101,73 @@ pub fn emit_exe_module_with_refs_in_closure(
     };
 
     if info.is_module {
-        emit_phase_init(InitPhase::Runtime, &mut body_out);
-        emit_phase_init(InitPhase::Comptime, &mut body_out);
+        emit_phase_init(InitPhase::Runtime, &mut init_ir);
+        emit_phase_init(InitPhase::Comptime, &mut init_ir);
         let all_sym = init_fn_sym(&info.module_name, info.pkg.as_deref(), InitPhase::All);
+        let all_bare = all_sym.trim_start_matches('@').to_owned();
+        init_syms_bare.push(all_bare.clone());
+        init_decls.push((all_bare, format!("declare dso_local ptr {all_sym}(i8 zeroext) nounwind\n")));
         let rt_sym = init_fn_sym(&info.module_name, info.pkg.as_deref(), InitPhase::Runtime);
         let ct_sym = init_fn_sym(&info.module_name, info.pkg.as_deref(), InitPhase::Comptime);
         let guard_sym = format!("@_G_all_{}", info.module_name.mangle(""));
-        let _ = writeln!(body_out, "{guard_sym} = internal global i8 0, align 1");
-        let _ = writeln!(body_out, "define dso_local ptr {all_sym}(i8 zeroext %builtin) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
-        let _ = writeln!(body_out, "entry:");
-        let _ = writeln!(body_out, "  %done = load i8, ptr {guard_sym}");
-        let _ = writeln!(body_out, "  %is_done = icmp ne i8 %done, 0");
-        let _ = writeln!(body_out, "  br i1 %is_done, label %ret_ok, label %run");
-        let _ = writeln!(body_out, "run:");
-        let _ = writeln!(body_out, "  store i8 1, ptr {guard_sym}");
+        let _ = writeln!(init_ir, "{guard_sym} = internal global i8 0, align 1");
+        let _ = writeln!(init_ir, "define dso_local ptr {all_sym}(i8 zeroext %builtin) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
+        let _ = writeln!(init_ir, "entry:");
+        let _ = writeln!(init_ir, "  %done = load i8, ptr {guard_sym}");
+        let _ = writeln!(init_ir, "  %is_done = icmp ne i8 %done, 0");
+        let _ = writeln!(init_ir, "  br i1 %is_done, label %ret_ok, label %run");
+        let _ = writeln!(init_ir, "run:");
+        let _ = writeln!(init_ir, "  store i8 1, ptr {guard_sym}");
         let mut step = 0usize;
         for imp in &info.imports {
             let imp_fn = init_fn_sym(&imp.module, imp.pkg.as_deref(), InitPhase::All);
             declared_imp_inits.insert(imp_fn.clone());
             let ok_lbl = format!("limp_ok_{step}");
             let err_lbl = format!("limp_err_{step}");
-            let _ = writeln!(body_out, "  %lir{step} = call ptr {imp_fn}(i8 zeroext %builtin)");
+            let _ = writeln!(init_ir, "  %lir{step} = call ptr {imp_fn}(i8 zeroext %builtin)");
             let _ = writeln!(
-                body_out,
+                init_ir,
                 "  %litp{step} = getelementptr i8, ptr %lir{step}, i64 {}",
                 layout::TAG
             );
-            let _ = writeln!(body_out, "  %lit{step} = load i8, ptr %litp{step}");
-            let _ = writeln!(body_out, "  %liok{step} = icmp eq i8 %lit{step}, 0");
-            let _ = writeln!(body_out, "  br i1 %liok{step}, label %{ok_lbl}, label %{err_lbl}");
-            let _ = writeln!(body_out, "{err_lbl}:\n  ret ptr %lir{step}");
-            let _ = writeln!(body_out, "{ok_lbl}:\n  call void @lean_dec(ptr %lir{step})");
+            let _ = writeln!(init_ir, "  %lit{step} = load i8, ptr %litp{step}");
+            let _ = writeln!(init_ir, "  %liok{step} = icmp eq i8 %lit{step}, 0");
+            let _ = writeln!(init_ir, "  br i1 %liok{step}, label %{ok_lbl}, label %{err_lbl}");
+            let _ = writeln!(init_ir, "{err_lbl}:\n  ret ptr %lir{step}");
+            let _ = writeln!(init_ir, "{ok_lbl}:\n  call void @lean_dec(ptr %lir{step})");
             step += 1;
         }
         for phase_fn in [&rt_sym, &ct_sym] {
             let ok_lbl = format!("lph_ok_{step}");
             let err_lbl = format!("lph_err_{step}");
-            let _ = writeln!(body_out, "  %lpr{step} = call ptr {phase_fn}(i8 zeroext %builtin)");
+            let _ = writeln!(init_ir, "  %lpr{step} = call ptr {phase_fn}(i8 zeroext %builtin)");
             let _ = writeln!(
-                body_out,
+                init_ir,
                 "  %lptp{step} = getelementptr i8, ptr %lpr{step}, i64 {}",
                 layout::TAG
             );
-            let _ = writeln!(body_out, "  %lpt{step} = load i8, ptr %lptp{step}");
-            let _ = writeln!(body_out, "  %lpok{step} = icmp eq i8 %lpt{step}, 0");
-            let _ = writeln!(body_out, "  br i1 %lpok{step}, label %{ok_lbl}, label %{err_lbl}");
-            let _ = writeln!(body_out, "{err_lbl}:\n  ret ptr %lpr{step}");
-            let _ = writeln!(body_out, "{ok_lbl}:\n  call void @lean_dec(ptr %lpr{step})");
+            let _ = writeln!(init_ir, "  %lpt{step} = load i8, ptr %lptp{step}");
+            let _ = writeln!(init_ir, "  %lpok{step} = icmp eq i8 %lpt{step}, 0");
+            let _ = writeln!(init_ir, "  br i1 %lpok{step}, label %{ok_lbl}, label %{err_lbl}");
+            let _ = writeln!(init_ir, "{err_lbl}:\n  ret ptr %lpr{step}");
+            let _ = writeln!(init_ir, "{ok_lbl}:\n  call void @lean_dec(ptr %lpr{step})");
             step += 1;
         }
-        let _ = writeln!(body_out, "  br label %ret_ok");
-        emit_init_ok_return(&mut body_out);
+        let _ = writeln!(init_ir, "  br label %ret_ok");
+        emit_init_ok_return(&mut init_ir);
     } else {
-        emit_phase_init(InitPhase::All, &mut body_out);
+        emit_phase_init(InitPhase::All, &mut init_ir);
     }
+    cold_fns.push(ModFn {
+        syms_bare: init_syms_bare,
+        decls: init_decls,
+        is_local_linkage: false,
+        def_ir: init_ir,
+    });
 
     // Emit C `run_main` and `int main(int argc, char **argv)` matching stock `EmitC.lean:1098-1155`.
     if let Some((arity, ret_u32)) = info.main_info {
+        let mut main_ir = String::new();
         let root_init_phase = if info.is_module {
             InitPhase::Runtime
         } else {
@@ -2882,100 +3180,97 @@ pub fn emit_exe_module_with_refs_in_closure(
             m.extern_public_c_decls.insert(main_c.clone());
         }
         // `run_main(int argc, char **argv)`
-        let _ = writeln!(body_out, "define internal ptr @run_main(i32 %argc, ptr %argv) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
-        let _ = writeln!(body_out, "entry:");
+        let _ = writeln!(main_ir, "define internal ptr @run_main(i32 %argc, ptr %argv) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
+        let _ = writeln!(main_ir, "entry:");
         if arity == 2 {
-            // Build `List String` in reverse from `argv[argc - 1]` down to `argv[1]`.
-            let _ = writeln!(body_out, "  br label %loop");
-            let _ = writeln!(body_out, "loop:");
-            let _ = writeln!(body_out, "  %i = phi i32 [ %argc, %entry ], [ %i1, %step ]");
+            let _ = writeln!(main_ir, "  br label %loop");
+            let _ = writeln!(main_ir, "loop:");
+            let _ = writeln!(main_ir, "  %i = phi i32 [ %argc, %entry ], [ %i1, %step ]");
             let _ = writeln!(
-                body_out,
+                main_ir,
                 "  %acc = phi ptr [ {}, %entry ], [ %np, %step ]",
                 box_const(0)
             );
-            let _ = writeln!(body_out, "  %more = icmp sgt i32 %i, 1");
-            let _ = writeln!(body_out, "  br i1 %more, label %step, label %call_main");
-            let _ = writeln!(body_out, "step:");
-            let _ = writeln!(body_out, "  %i1 = sub i32 %i, 1");
-            let _ = writeln!(body_out, "  %i64 = sext i32 %i1 to i64");
-            let _ = writeln!(body_out, "  %argp = getelementptr ptr, ptr %argv, i64 %i64");
-            let _ = writeln!(body_out, "  %cstr = load ptr, ptr %argp");
-            let _ = writeln!(body_out, "  %str = call ptr @lean_mk_string(ptr %cstr)");
+            let _ = writeln!(main_ir, "  %more = icmp sgt i32 %i, 1");
+            let _ = writeln!(main_ir, "  br i1 %more, label %step, label %call_main");
+            let _ = writeln!(main_ir, "step:");
+            let _ = writeln!(main_ir, "  %i1 = sub i32 %i, 1");
+            let _ = writeln!(main_ir, "  %i64 = sext i32 %i1 to i64");
+            let _ = writeln!(main_ir, "  %argp = getelementptr ptr, ptr %argv, i64 %i64");
+            let _ = writeln!(main_ir, "  %cstr = load ptr, ptr %argp");
+            let _ = writeln!(main_ir, "  %str = call ptr @lean_mk_string(ptr %cstr)");
             let _ = writeln!(
-                body_out,
+                main_ir,
                 "  %np = call noalias noundef nonnull align 8 ptr @lean_alloc_small_object_core(i32 24)"
             );
             let cons_hdr = 1u64 | (24u64 << 32) | (2u64 << 48) | (1u64 << 56);
-            let _ = writeln!(body_out, "  store i64 {cons_hdr}, ptr %np, align 8");
-            let _ = writeln!(body_out, "  %f0 = getelementptr i8, ptr %np, i64 {}", layout::ctor_word(0));
-            let _ = writeln!(body_out, "  store ptr %str, ptr %f0, align 8");
-            let _ = writeln!(body_out, "  %f1 = getelementptr i8, ptr %np, i64 {}", layout::ctor_word(1));
-            let _ = writeln!(body_out, "  store ptr %acc, ptr %f1, align 8");
-            let _ = writeln!(body_out, "  br label %loop");
-            let _ = writeln!(body_out, "call_main:");
-            let _ = writeln!(body_out, "  %res = call ptr {main_c}(ptr %acc)");
-            let _ = writeln!(body_out, "  ret ptr %res\n}}");
+            let _ = writeln!(main_ir, "  store i64 {cons_hdr}, ptr %np, align 8");
+            let _ = writeln!(main_ir, "  %f0 = getelementptr i8, ptr %np, i64 {}", layout::ctor_word(0));
+            let _ = writeln!(main_ir, "  store ptr %str, ptr %f0, align 8");
+            let _ = writeln!(main_ir, "  %f1 = getelementptr i8, ptr %np, i64 {}", layout::ctor_word(1));
+            let _ = writeln!(main_ir, "  store ptr %acc, ptr %f1, align 8");
+            let _ = writeln!(main_ir, "  br label %loop");
+            let _ = writeln!(main_ir, "call_main:");
+            let _ = writeln!(main_ir, "  %res = call ptr {main_c}(ptr %acc)");
+            let _ = writeln!(main_ir, "  ret ptr %res\n}}");
         } else {
-            let _ = writeln!(body_out, "  %res = call ptr {main_c}()");
-            let _ = writeln!(body_out, "  ret ptr %res\n}}");
+            let _ = writeln!(main_ir, "  %res = call ptr {main_c}()");
+            let _ = writeln!(main_ir, "  ret ptr %res\n}}");
         }
 
         // `int main(int argc, char **argv)`
-        let _ = writeln!(body_out, "define dso_local i32 @main(i32 %argc, ptr %argv) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
-        let _ = writeln!(body_out, "entry:");
-        let _ = writeln!(body_out, "  %argv1 = call ptr @lean_setup_args(i32 %argc, ptr %argv)");
-        let _ = writeln!(body_out, "  %res0 = call ptr {root_init}(i8 zeroext 1)");
-        let _ = writeln!(body_out, "  call void @lean_io_mark_end_initialization()");
-        let _ = writeln!(body_out, "  %tp0 = getelementptr i8, ptr %res0, i64 {}", layout::TAG);
-        let _ = writeln!(body_out, "  %t0 = load i8, ptr %tp0");
-        let _ = writeln!(body_out, "  %ok0 = icmp eq i8 %t0, 0");
-        let _ = writeln!(body_out, "  br i1 %ok0, label %run, label %after");
-        let _ = writeln!(body_out, "run:");
-        let _ = writeln!(body_out, "  call void @lean_dec(ptr %res0)");
-        let _ = writeln!(body_out, "  call void @lean_init_task_manager()");
-        let _ = writeln!(body_out, "  %res1 = call ptr @lean_run_main(ptr @run_main, i32 %argc, ptr %argv1)");
-        let _ = writeln!(body_out, "  br label %after");
-        let _ = writeln!(body_out, "after:");
-        let _ = writeln!(body_out, "  %res = phi ptr [ %res0, %entry ], [ %res1, %run ]");
-        let _ = writeln!(body_out, "  call void @lean_finalize_task_manager()");
-        let _ = writeln!(body_out, "  %tpf = getelementptr i8, ptr %res, i64 {}", layout::TAG);
-        let _ = writeln!(body_out, "  %tf = load i8, ptr %tpf");
-        let _ = writeln!(body_out, "  %okf = icmp eq i8 %tf, 0");
-        let _ = writeln!(body_out, "  br i1 %okf, label %exit_ok, label %exit_err");
-        let _ = writeln!(body_out, "exit_ok:");
+        let _ = writeln!(main_ir, "define dso_local i32 @main(i32 %argc, ptr %argv) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
+        let _ = writeln!(main_ir, "entry:");
+        let _ = writeln!(main_ir, "  %argv1 = call ptr @lean_setup_args(i32 %argc, ptr %argv)");
+        let _ = writeln!(main_ir, "  %res0 = call ptr {root_init}(i8 zeroext 1)");
+        let _ = writeln!(main_ir, "  call void @lean_io_mark_end_initialization()");
+        let _ = writeln!(main_ir, "  %tp0 = getelementptr i8, ptr %res0, i64 {}", layout::TAG);
+        let _ = writeln!(main_ir, "  %t0 = load i8, ptr %tp0");
+        let _ = writeln!(main_ir, "  %ok0 = icmp eq i8 %t0, 0");
+        let _ = writeln!(main_ir, "  br i1 %ok0, label %run, label %after");
+        let _ = writeln!(main_ir, "run:");
+        let _ = writeln!(main_ir, "  call void @lean_dec(ptr %res0)");
+        let _ = writeln!(main_ir, "  call void @lean_init_task_manager()");
+        let _ = writeln!(main_ir, "  %res1 = call ptr @lean_run_main(ptr @run_main, i32 %argc, ptr %argv1)");
+        let _ = writeln!(main_ir, "  br label %after");
+        let _ = writeln!(main_ir, "after:");
+        let _ = writeln!(main_ir, "  %res = phi ptr [ %res0, %entry ], [ %res1, %run ]");
+        let _ = writeln!(main_ir, "  call void @lean_finalize_task_manager()");
+        let _ = writeln!(main_ir, "  %tpf = getelementptr i8, ptr %res, i64 {}", layout::TAG);
+        let _ = writeln!(main_ir, "  %tf = load i8, ptr %tpf");
+        let _ = writeln!(main_ir, "  %okf = icmp eq i8 %tf, 0");
+        let _ = writeln!(main_ir, "  br i1 %okf, label %exit_ok, label %exit_err");
+        let _ = writeln!(main_ir, "exit_ok:");
         if ret_u32 {
-            let _ = writeln!(body_out, "  %vp = getelementptr i8, ptr %res, i64 {}", layout::ctor_word(0));
-            let _ = writeln!(body_out, "  %valp = load ptr, ptr %vp, align 8");
-            let _ = writeln!(body_out, "  %val = ptrtoint ptr %valp to i64");
-            let _ = writeln!(body_out, "  %unb = lshr i64 %val, 1");
-            let _ = writeln!(body_out, "  %code = trunc i64 %unb to i32");
-            let _ = writeln!(body_out, "  call void @lean_dec(ptr %res)");
-            let _ = writeln!(body_out, "  ret i32 %code");
+            let _ = writeln!(main_ir, "  %vp = getelementptr i8, ptr %res, i64 {}", layout::ctor_word(0));
+            let _ = writeln!(main_ir, "  %valp = load ptr, ptr %vp, align 8");
+            let _ = writeln!(main_ir, "  %val = ptrtoint ptr %valp to i64");
+            let _ = writeln!(main_ir, "  %unb = lshr i64 %val, 1");
+            let _ = writeln!(main_ir, "  %code = trunc i64 %unb to i32");
+            let _ = writeln!(main_ir, "  call void @lean_dec(ptr %res)");
+            let _ = writeln!(main_ir, "  ret i32 %code");
         } else {
-            let _ = writeln!(body_out, "  call void @lean_dec(ptr %res)");
-            let _ = writeln!(body_out, "  ret i32 0");
+            let _ = writeln!(main_ir, "  call void @lean_dec(ptr %res)");
+            let _ = writeln!(main_ir, "  ret i32 0");
         }
-        let _ = writeln!(body_out, "exit_err:");
-        let _ = writeln!(body_out, "  call void @lean_io_result_show_error(ptr %res)");
-        let _ = writeln!(body_out, "  call void @lean_dec(ptr %res)");
-        let _ = writeln!(body_out, "  ret i32 1\n}}");
+        let _ = writeln!(main_ir, "exit_err:");
+        let _ = writeln!(main_ir, "  call void @lean_io_result_show_error(ptr %res)");
+        let _ = writeln!(main_ir, "  call void @lean_dec(ptr %res)");
+        let _ = writeln!(main_ir, "  ret i32 1\n}}");
+        reg_fns.push(ModFn {
+            syms_bare: vec!["main".to_owned(), "run_main".to_owned()],
+            decls: Vec::new(),
+            is_local_linkage: false,
+            def_ir: main_ir,
+        });
     }
 
-    // Emit tail shims if any.
-    for &w in &m.shims {
-        body_out.push_str(&tail_shim_def(w));
-    }
-
-    // Assemble complete LLVM IR module (prelude + declarations + globals + functions).
-    let mut out = String::with_capacity(body_out.len() + 8192);
-    out.push_str(&exe_prelude());
-
-    // Imported module init declarations.
+    // Collect shared external declarations (prelude + imports + externs).
+    let mut shared_decls = String::with_capacity(8192);
+    shared_decls.push_str(&exe_prelude());
     for imp_fn in &declared_imp_inits {
-        let _ = writeln!(out, "declare ptr {imp_fn}(i8 zeroext) nounwind");
+        let _ = writeln!(shared_decls, "declare ptr {imp_fn}(i8 zeroext) nounwind");
     }
-    // External compiled Lean function declarations.
     for (name, arity) in &m.extern_fn_decls {
         let (ptys, ret) = m.fn_sig(name, *arity);
         let mut ps: Vec<&str> = ptys.iter().map(|t| exe_fn_param_ty(*arity, t)).collect();
@@ -2985,13 +3280,12 @@ pub fn emit_exe_module_with_refs_in_closure(
         let cc = exe_fn_cc(*arity);
         let rty = exe_fn_ret_ty(*arity, &ret);
         let _ = writeln!(
-            out,
+            shared_decls,
             "declare dso_local hidden {cc}{rty} {}({}) nounwind",
             fn_sym(name),
             ps.join(", ")
         );
     }
-    // External compiled borrowed-argument worker declarations.
     for (name, ws, arity) in &m.extern_borrow_decls {
         let (ptys, ret) = m.fn_sig(name, *arity);
         let mut ps: Vec<&str> = ptys.iter().map(|t| exe_fn_param_ty(*arity, t)).collect();
@@ -3001,29 +3295,26 @@ pub fn emit_exe_module_with_refs_in_closure(
         let cc = exe_fn_cc(*arity);
         let rty = exe_fn_ret_ty(*arity, &ret);
         let _ = writeln!(
-            out,
+            shared_decls,
             "declare dso_local hidden {cc}{rty} {}({}) nounwind",
             borrow_worker_sym(name, *ws),
             ps.join(", ")
         );
     }
-    // External public C-ABI declarations (not already declared with exact signature in `extern_c_decls`).
     for sym in &m.extern_public_c_decls {
         let bare = sym.strip_prefix('@').unwrap_or(sym);
         if defined_c_syms.contains(bare) || m.extern_c_decls.contains_key(bare) {
             continue;
         }
-        let _ = writeln!(out, "declare ptr {sym}(...) nounwind");
+        let _ = writeln!(shared_decls, "declare ptr {sym}(...) nounwind");
     }
-    // External global data declarations.
     for (sym, ct) in &m.extern_global_decls {
         let bare = sym.strip_prefix('@').unwrap_or(sym);
         if defined_c_syms.contains(bare) {
             continue;
         }
-        let _ = writeln!(out, "{sym} = external global {ct}");
+        let _ = writeln!(shared_decls, "{sym} = external global {ct}");
     }
-    // Exact C extern declarations (sorted for deterministic LLVM IR & object hashing).
     let mut sorted_c_decls: Vec<(&String, &String)> = m.extern_c_decls.iter().collect();
     sorted_c_decls.sort_by(|a, b| a.0.cmp(b.0));
     let prelude_syms: FxHashSet<&str> = [
@@ -3070,8 +3361,8 @@ pub fn emit_exe_module_with_refs_in_closure(
         if defined_c_syms.contains(c_sym) || prelude_syms.contains(c_sym.as_str()) {
             continue;
         }
-        out.push_str(decl);
-        out.push('\n');
+        shared_decls.push_str(decl);
+        shared_decls.push('\n');
     }
 
     // Static persistent `lean_string_object` literals in `.rodata`
@@ -3083,46 +3374,280 @@ pub fn emit_exe_module_with_refs_in_closure(
         let mut with_nul = Vec::with_capacity(sz_with_nul);
         with_nul.extend_from_slice(bytes);
         with_nul.push(0);
-        let _ = writeln!(
-            out,
-            "@str.{id} = private unnamed_addr constant {{ i32, i16, i8, i8, i64, i64, i64, [{sz_with_nul} x i8] }} {{ i32 0, i16 0, i8 0, i8 249, i64 {sz_with_nul}, i64 {sz_with_nul}, i64 {char_len}, [{sz_with_nul} x i8] c\"{}\" }}, align 8",
-            bytes_lit(&with_nul)
-        );
+        let sym_bare = format!("str.{mod_tag}.{id}");
+        mod_globals.push(ModGlobal {
+            sym_bare: sym_bare.clone(),
+            is_local: true,
+            def_single: format!(
+                "@{sym_bare} = private unnamed_addr constant {{ i32, i16, i8, i8, i64, i64, i64, [{sz_with_nul} x i8] }} {{ i32 0, i16 0, i8 0, i8 249, i64 {sz_with_nul}, i64 {sz_with_nul}, i64 {char_len}, [{sz_with_nul} x i8] c\"{}\" }}, align 8\n",
+                bytes_lit(&with_nul)
+            ),
+            ext_decl: format!("@{sym_bare} = external dso_local hidden constant i8\n"),
+        });
     }
     // Local static simple ground declarations (`SimpleGroundExpr.lean` / `EmitC.lean:309`).
-    for def in &ground_defs {
-        out.push_str(def);
-        out.push('\n');
+    for (sym, def) in ground_defs {
+        let sym_bare = sym.trim_start_matches('@').to_owned();
+        mod_globals.push(ModGlobal {
+            sym_bare: sym_bare.clone(),
+            is_local: true,
+            def_single: format!("{def}\n"),
+            ext_decl: format!("@{sym_bare} = external dso_local hidden constant i8\n"),
+        });
     }
-    // Static big-Nat once cells + init thunks using stock `lean_obj_once_cold` + `lean_cstr_to_nat`.
+    // Static big-Nat once cells + cold init thunks (`@nat.str.*` stays private next to `@nat.init.*`).
     for (id, dec) in m.nat_lits.iter().enumerate() {
         let mut with_nul = dec.as_bytes().to_vec();
         with_nul.push(0);
-        let _ = writeln!(
-            out,
-            "@nat.str.{id} = private unnamed_addr constant [{} x i8] c\"{}\"",
+        let once_bare = format!("nat.once.{mod_tag}.{id}");
+        let val_bare = format!("nat.val.{mod_tag}.{id}");
+        let init_bare = format!("nat.init.{mod_tag}.{id}");
+        mod_globals.push(ModGlobal {
+            sym_bare: once_bare.clone(),
+            is_local: true,
+            def_single: format!("@{once_bare} = private global {{ i32, i32 }} zeroinitializer, align 4\n"),
+            ext_decl: format!("@{once_bare} = external dso_local hidden global {{ i32, i32 }}\n"),
+        });
+        mod_globals.push(ModGlobal {
+            sym_bare: val_bare.clone(),
+            is_local: true,
+            def_single: format!("@{val_bare} = private global ptr null, align 8\n"),
+            ext_decl: format!("@{val_bare} = external dso_local hidden global ptr\n"),
+        });
+        let init_def = format!(
+            "@nat.str.{mod_tag}.{id} = private unnamed_addr constant [{} x i8] c\"{}\"\ndefine internal ptr @{init_bare}() nounwind uwtable \"probe-stack\"=\"inline-asm\" {{\n  %r = call ptr @lean_cstr_to_nat(ptr @nat.str.{mod_tag}.{id})\n  ret ptr %r\n}}\n",
             with_nul.len(),
             bytes_lit(&with_nul)
         );
-        let _ = writeln!(out, "@nat.once.{id} = private global {{ i32, i32 }} zeroinitializer, align 4");
-        let _ = writeln!(out, "@nat.val.{id} = private global ptr null, align 8");
-        let _ = writeln!(
-            out,
-            "define internal ptr @nat.init.{id}() nounwind uwtable \"probe-stack\"=\"inline-asm\" {{\n  %r = call ptr @lean_cstr_to_nat(ptr @nat.str.{id})\n  ret ptr %r\n}}"
-        );
+        cold_fns.push(ModFn {
+            syms_bare: vec![init_bare.clone()],
+            decls: vec![(
+                init_bare.clone(),
+                format!("declare dso_local hidden ptr @{init_bare}() nounwind\n"),
+            )],
+            is_local_linkage: true,
+            def_ir: init_def,
+        });
     }
     // Static persistent 0-capture `lean_closure_object`s (`m_rc = 0, m_cs_sz = 24, m_tag = 245, fixed = 0`).
     for (id, (_, arity, csym)) in m.static_paps.iter().enumerate() {
-        let _ = writeln!(
-            out,
-            "@pap.{id} = private unnamed_addr constant {{ i32, i16, i8, i8, ptr, i16, i16, i32 }} {{ i32 0, i16 24, i8 0, i8 245, ptr {csym}, i16 {arity}, i16 0, i32 0 }}, align 8"
-        );
+        let sym_bare = format!("pap.{mod_tag}.{id}");
+        mod_globals.push(ModGlobal {
+            sym_bare: sym_bare.clone(),
+            is_local: true,
+            def_single: format!(
+                "@{sym_bare} = private unnamed_addr constant {{ i32, i16, i8, i8, ptr, i16, i16, i32 }} {{ i32 0, i16 24, i8 0, i8 245, ptr {csym}, i16 {arity}, i16 0, i32 0 }}, align 8\n"
+            ),
+            ext_decl: format!("@{sym_bare} = external dso_local hidden constant i8\n"),
+        });
     }
 
-    out.push_str(&body_out);
-    if debug_info {
-        out = attach_dwarf_debug_info(&out, &info.module_name.to_string());
+    // Compute a canonical, split-independent blake3 hash over all emitted IR pieces + shims.
+    let mut lh = blake3::Hasher::new();
+    lh.update(b"direct-llvm-ll-v2\0");
+    lh.update(hash_prefix);
+    lh.update(&[u8::from(debug_info)]);
+    lh.update(&(shared_decls.len() as u64).to_le_bytes())
+        .update(shared_decls.as_bytes());
+    lh.update(&(mod_globals.len() as u64).to_le_bytes());
+    for g in &mod_globals {
+        lh.update(&(g.def_single.len() as u64).to_le_bytes())
+            .update(g.def_single.as_bytes());
     }
+    lh.update(&(cold_fns.len() as u64).to_le_bytes());
+    for f in &cold_fns {
+        lh.update(&(f.def_ir.len() as u64).to_le_bytes())
+            .update(f.def_ir.as_bytes());
+    }
+    lh.update(&(reg_fns.len() as u64).to_le_bytes());
+    for f in &reg_fns {
+        lh.update(&(f.def_ir.len() as u64).to_le_bytes())
+            .update(f.def_ir.as_bytes());
+    }
+    lh.update(&(m.shims.len() as u64).to_le_bytes());
+    for &w in &m.shims {
+        lh.update(&(w as u64).to_le_bytes());
+    }
+    lh.update(&(m.inline_c_shims.len() as u64).to_le_bytes());
+    for s in &m.inline_c_shims {
+        lh.update(&(s.sym.len() as u64).to_le_bytes())
+            .update(s.sym.as_bytes());
+        lh.update(&(s.pattern.len() as u64).to_le_bytes())
+            .update(s.pattern.as_bytes());
+    }
+    let canonical_ll_hash: [u8; 32] = *lh.finalize().as_bytes();
+
+    // Decide CGU split (modules with inline C shims stay single-CGU so `llvm-link` links once).
+    let reg_bytes: usize = reg_fns.iter().map(|f| f.def_ir.len()).sum();
+    let cold_bytes: usize = cold_fns.iter().map(|f| f.def_ir.len()).sum();
+    let allow_split = m.inline_c_shims.is_empty();
+    let n_reg = if !allow_split || reg_fns.is_empty() {
+        usize::from(!reg_fns.is_empty())
+    } else if split_cfg.max_reg_cgus > 1 && reg_bytes > split_cfg.reg_chunk_bytes {
+        reg_bytes
+            .div_ceil(split_cfg.reg_chunk_bytes)
+            .clamp(2, split_cfg.max_reg_cgus)
+    } else {
+        1
+    };
+    let use_cold = allow_split
+        && split_cfg.split_cold
+        && !cold_fns.is_empty()
+        && (cold_bytes >= split_cfg.min_cold_bytes || n_reg > 1);
+    let n_cold = if !use_cold {
+        0
+    } else if split_cfg.max_reg_cgus > 1 && cold_bytes > split_cfg.cold_chunk_bytes {
+        cold_bytes
+            .div_ceil(split_cfg.cold_chunk_bytes)
+            .clamp(2, split_cfg.max_reg_cgus)
+    } else {
+        1
+    };
+
+    let mod_name_str = info.module_name.to_string();
+    let cgus = if !use_cold && n_reg <= 1 {
+        let cap = shared_decls.len()
+            + mod_globals.iter().map(|g| g.def_single.len()).sum::<usize>()
+            + cold_bytes
+            + reg_bytes
+            + 1024;
+        let mut out = String::with_capacity(cap);
+        out.push_str(&shared_decls);
+        for g in &mod_globals {
+            out.push_str(&g.def_single);
+        }
+        for f in &cold_fns {
+            out.push_str(&f.def_ir);
+        }
+        for f in &reg_fns {
+            out.push_str(&f.def_ir);
+        }
+        for &w in &m.shims {
+            out.push_str(&tail_shim_def(w));
+        }
+        if debug_info {
+            out = attach_dwarf_debug_info(&out, &mod_name_str);
+        }
+        vec![EmittedCgu {
+            ll_ir: out,
+            is_cold: false,
+        }]
+    } else {
+        // Multi-CGU emission: CGU 0 defines all module globals (`dso_local hidden` for local ones);
+        // each CGU declares only the module-internal globals and functions it actually references.
+        let mut mod_sym_decl: FxHashMap<&str, &str> = FxHashMap::default();
+        mod_sym_decl.reserve(mod_globals.len() + cold_fns.len() + reg_fns.len());
+        for g in &mod_globals {
+            mod_sym_decl.insert(g.sym_bare.as_str(), g.ext_decl.as_str());
+        }
+        for f in cold_fns.iter().chain(&reg_fns) {
+            for (sym, decl) in &f.decls {
+                mod_sym_decl.insert(sym.as_str(), decl.as_str());
+            }
+        }
+
+        // Cut declaration order into contiguous byte-balanced chunks so each function stays
+        // alongside its adjacent `_lam`, `_spec`, `match`, wrapper, and borrow-worker helpers.
+        let partition_contiguous = |items: &[ModFn], k: usize| -> Vec<Vec<usize>> {
+            let lens: Vec<usize> = items.iter().map(|f| f.def_ir.len()).collect();
+            partition_contiguous_lengths(&lens, k)
+        };
+
+        // Build `(is_cold, fn_refs)` list for each CGU, placing cold CGUs first so CGU 0 holds
+        // module globals at `-O0` whenever `use_cold` is enabled.
+        let mut cgu_specs: Vec<(bool, Vec<&ModFn>)> = Vec::with_capacity(n_cold + n_reg);
+        if use_cold {
+            for bin in partition_contiguous(&cold_fns, n_cold) {
+                cgu_specs.push((true, bin.into_iter().map(|i| &cold_fns[i]).collect()));
+            }
+            if !reg_fns.is_empty() {
+                for bin in partition_contiguous(&reg_fns, n_reg) {
+                    cgu_specs.push((false, bin.into_iter().map(|i| &reg_fns[i]).collect()));
+                }
+            }
+        } else {
+            let mut all_reg: Vec<Vec<&ModFn>> = partition_contiguous(&reg_fns, n_reg)
+                .into_iter()
+                .map(|bin| bin.into_iter().map(|i| &reg_fns[i]).collect())
+                .collect();
+            if !cold_fns.is_empty() {
+                if all_reg.is_empty() {
+                    all_reg.push(cold_fns.iter().collect());
+                } else {
+                    all_reg[0].extend(cold_fns.iter());
+                }
+            }
+            for bin in all_reg {
+                cgu_specs.push((false, bin));
+            }
+        }
+
+        let mut out_cgus = Vec::with_capacity(cgu_specs.len());
+        for (cgu_idx, (is_cold, fns)) in cgu_specs.into_iter().enumerate() {
+            let mut defined_here: FxHashSet<&str> = FxHashSet::default();
+            if cgu_idx == 0 {
+                for g in &mod_globals {
+                    defined_here.insert(g.sym_bare.as_str());
+                }
+            }
+            for f in &fns {
+                for s in &f.syms_bare {
+                    defined_here.insert(s.as_str());
+                }
+            }
+
+            let mut globals_buf = String::new();
+            if cgu_idx == 0 {
+                for g in &mod_globals {
+                    if g.is_local {
+                        if g.def_single.contains(" = internal ") {
+                            globals_buf.push_str(&g.def_single.replacen(" = internal ", " = dso_local hidden ", 1));
+                        } else {
+                            globals_buf.push_str(&g.def_single.replacen(" = private ", " = dso_local hidden ", 1));
+                        }
+                    } else {
+                        globals_buf.push_str(&g.def_single);
+                    }
+                }
+            }
+
+            let mut fns_buf = String::with_capacity(fns.iter().map(|f| f.def_ir.len()).sum::<usize>() + 256);
+            for f in &fns {
+                if f.is_local_linkage {
+                    fns_buf.push_str(&f.def_ir.replacen("define internal ", "define dso_local hidden ", 1));
+                } else {
+                    fns_buf.push_str(&f.def_ir);
+                }
+            }
+
+            // Collect only the module-internal symbols actually referenced in this CGU.
+            let mut needed_syms: BTreeSet<&str> = BTreeSet::new();
+            scan_at_symbols(&globals_buf, &mod_sym_decl, &defined_here, &mut needed_syms);
+            scan_at_symbols(&fns_buf, &mod_sym_decl, &defined_here, &mut needed_syms);
+
+            let mut ll = String::with_capacity(shared_decls.len() + globals_buf.len() + fns_buf.len() + needed_syms.len() * 64 + 256);
+            ll.push_str(&shared_decls);
+            for sym in needed_syms {
+                if let Some(decl) = mod_sym_decl.get(sym) {
+                    ll.push_str(decl);
+                }
+            }
+            ll.push_str(&globals_buf);
+            ll.push_str(&fns_buf);
+            for &w in &m.shims {
+                let needle = format!("@leap.exe.tshim.{w}(");
+                if fns_buf.contains(&needle) {
+                    ll.push_str(&tail_shim_def(w));
+                }
+            }
+            if debug_info {
+                ll = attach_dwarf_debug_info(&ll, &mod_name_str);
+            }
+            out_cgus.push(EmittedCgu { ll_ir: ll, is_cold });
+        }
+        out_cgus
+    };
+
     let mut ir_refs: Vec<String> = callees
         .names
         .iter()
@@ -3131,10 +3656,57 @@ pub fn emit_exe_module_with_refs_in_closure(
         .collect();
     ir_refs.sort();
     ir_refs.dedup();
-    EmittedExeModule {
-        ll_ir: out,
+    EmittedExeCgus {
+        cgus,
+        canonical_ll_hash,
         ir_refs,
         inline_c_shims: m.inline_c_shims,
+    }
+}
+
+/// Scan `@<symbol>` references in LLVM IR text (skipping `c"..."` byte-string literals) and record
+/// any symbol present in `mod_sym_decl` that is not defined in this CGU.
+fn scan_at_symbols<'a>(
+    text: &str,
+    mod_sym_decl: &FxHashMap<&'a str, &'a str>,
+    defined_here: &FxHashSet<&str>,
+    out: &mut BTreeSet<&'a str>,
+) {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'c' && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'@' {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len()
+                && matches!(
+                    bytes[end],
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'$' | b'-'
+                )
+            {
+                end += 1;
+            }
+            if end > start {
+                let sym = &text[start..end];
+                if !defined_here.contains(sym)
+                    && let Some((&k, _)) = mod_sym_decl.get_key_value(sym)
+                {
+                    out.insert(k);
+                }
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
     }
 }
 
@@ -3786,9 +4358,9 @@ fn emit_ground_ir(
     obj: GroundObj,
     m: &mut ModuleEmitter<'_>,
     aux_idx: &mut usize,
-) -> (String, GroundInfo, Vec<String>) {
+) -> (String, GroundInfo, Vec<(String, String)>) {
     let linkage = "internal ";
-    let sym = format!("@ground.{}", fname.mangle(""));
+    let sym = format!("@ground.{}.{}", m.mod_tag, fname.mangle(""));
     match obj {
         GroundObj::Ref { sym: target, info } => (target, info, Vec::new()),
         GroundObj::String(s) => {
@@ -3802,7 +4374,7 @@ fn emit_ground_ir(
                 "{sym} = {linkage}unnamed_addr constant {{ i32, i16, i8, i8, i64, i64, i64, [{sz_with_nul} x i8] }} {{ i32 0, i16 0, i8 0, i8 249, i64 {sz_with_nul}, i64 {sz_with_nul}, i64 {char_len}, [{sz_with_nul} x i8] c\"{}\" }}, align 8",
                 bytes_lit(&with_nul)
             );
-            (sym, GroundInfo::String(s), vec![def])
+            (sym.clone(), GroundInfo::String(s), vec![(sym, def)])
         }
         GroundObj::Ctor {
             cidx,
@@ -3816,7 +4388,7 @@ fn emit_ground_ir(
                 Some(h) => GroundInfo::Name(h),
                 None => GroundInfo::Other,
             };
-            (sym, info, vec![def])
+            (sym.clone(), info, vec![(sym, def)])
         }
         GroundObj::NameChain(segs) => {
             let mut defs = Vec::with_capacity(segs.len());
@@ -3830,7 +4402,7 @@ fn emit_ground_ir(
                 } else {
                     let id = *aux_idx;
                     *aux_idx += 1;
-                    (format!("@gaux.{id}"), "private ")
+                    (format!("@gaux.{}.{id}", m.mod_tag), "private ")
                 };
                 let objs = vec![
                     prev,
@@ -3839,13 +4411,9 @@ fn emit_ground_ir(
                         sym: str_sym.clone(),
                     },
                 ];
-                defs.push(format_ground_ctor_def(
-                    &cur_sym,
-                    cur_link,
-                    1,
-                    &objs,
-                    &[],
-                    &h.to_le_bytes(),
+                defs.push((
+                    cur_sym.clone(),
+                    format_ground_ctor_def(&cur_sym, cur_link, 1, &objs, &[], &h.to_le_bytes()),
                 ));
                 prev = GroundArg::Sym {
                     decl: None,
@@ -3873,7 +4441,7 @@ fn emit_ground_ir(
                     elems.join(", ")
                 )
             };
-            (sym, GroundInfo::Other, vec![def])
+            (sym.clone(), GroundInfo::Other, vec![(sym, def)])
         }
         GroundObj::Array(elems) => {
             let len = elems.len();
@@ -3900,7 +4468,7 @@ fn emit_ground_ir(
                 Some(bs) => GroundInfo::ByteElems(bs),
                 None => GroundInfo::Other,
             };
-            (sym, info, vec![def])
+            (sym.clone(), info, vec![(sym, def)])
         }
         GroundObj::ByteArray(data) => {
             let len = data.len();
@@ -3915,7 +4483,7 @@ fn emit_ground_ir(
                     bytes_lit(&data)
                 )
             };
-            (sym, GroundInfo::Other, vec![def])
+            (sym.clone(), GroundInfo::Other, vec![(sym, def)])
         }
     }
 }
@@ -4040,6 +4608,44 @@ done:
 "#
     );
     s
+}
+
+fn is_straight_line_closed_init(nparams: usize, code: &Code) -> bool {
+    nparams == 0 && code.jps.is_empty() && matches!(*code.body.term, Term::Ret(_))
+}
+
+fn partition_contiguous_lengths(lengths: &[usize], k: usize) -> Vec<Vec<usize>> {
+    if k <= 1 || lengths.len() <= 1 {
+        return if lengths.is_empty() {
+            Vec::new()
+        } else {
+            vec![(0..lengths.len()).collect()]
+        };
+    }
+    let total: usize = lengths.iter().copied().sum();
+    let min_chunk = total.div_ceil(k) / 2;
+    let mut bins: Vec<Vec<usize>> = Vec::with_capacity(k);
+    let mut cur: Vec<usize> = Vec::new();
+    let mut cur_bytes: usize = 0;
+    let mut used_bytes: usize = 0;
+    for (idx, &len) in lengths.iter().enumerate() {
+        if !cur.is_empty() && bins.len() + 1 < k {
+            let rem_bins = k - bins.len();
+            let rem_bytes = total.saturating_sub(used_bytes);
+            let target = rem_bytes.div_ceil(rem_bins).max(min_chunk);
+            if cur_bytes + len / 2 >= target {
+                bins.push(std::mem::take(&mut cur));
+                cur_bytes = 0;
+            }
+        }
+        cur.push(idx);
+        cur_bytes += len;
+        used_bytes += len;
+    }
+    if !cur.is_empty() {
+        bins.push(cur);
+    }
+    bins
 }
 
 #[cfg(test)]
@@ -4199,6 +4805,7 @@ mod tests {
                 known_ctor_objs: vec![None; code.nvars as usize],
                 nparams: 2,
                 ret_ty: Ty::Object,
+                ret_c_abi: false,
                 out: String::from("start:\n"),
                 cur_block: String::from("start"),
                 tmp: 0,
@@ -4306,6 +4913,7 @@ mod tests {
             known_ctor_objs: vec![None; code_jp.nvars as usize],
             nparams: 2,
             ret_ty: Ty::Object,
+            ret_c_abi: false,
             out: String::from("start:\n"),
             cur_block: String::from("start"),
             tmp: 0,
@@ -4419,6 +5027,7 @@ mod tests {
             known_ctor_objs: vec![None; 4],
             nparams: 2,
             ret_ty: Ty::Object,
+            ret_c_abi: false,
             out: String::from("start:\n"),
             cur_block: String::from("start"),
             tmp: 0,
@@ -4470,6 +5079,147 @@ mod tests {
         assert!(dbg_ir.contains("!DIFile(filename: \"Foo/Bar.lean\", directory: \".\")"), "{dbg_ir}");
         assert!(dbg_ir.contains("!DISubprogram(name: \"t_foo\", linkageName: \"t_foo\""), "{dbg_ir}");
     }
+
+    #[test]
+    fn public_c_alias_and_non_exact_noinline() {
+        let mk_head = |ptys: &[Ty], ret: Ty| {
+            DeclHead::new(
+                Ref::scalar(0).downcast().expect("anonymous Name"),
+                ptys.iter()
+                    .enumerate()
+                    .map(|(i, &ty)| Param {
+                        x: i as u32,
+                        ty,
+                        borrow: false,
+                    })
+                    .collect(),
+                ret,
+                None,
+            )
+        };
+        let nm = ExeName::from_strs(&["Test", "f"]);
+        let mut shims = BTreeSet::new();
+
+        // Exact-ABI (1..=6 ptr/u64/usize params and ptr/u64/usize return) emits a symbol alias.
+        let mut out = String::new();
+        let h_exact = mk_head(&[Ty::Object, Ty::U64], Ty::Object);
+        assert!(can_alias_public_c(&h_exact));
+        emit_public_c_wrapper(&mut out, &mut shims, &nm, "l_Test_f", &h_exact, true);
+        assert_eq!(out, "@l_Test_f = dso_local alias i8, ptr @t_Test_f\n");
+
+        // Narrow scalar param/return, Void param, or wide arity (> reg_limit) emits a wrapper:
+        // large bodies get `noinline` so `opt -O3` never duplicates `@t_*`, small ones stay inlineable.
+        for h_non_exact in [
+            mk_head(&[Ty::U8], Ty::Object),
+            mk_head(&[Ty::Object], Ty::U8),
+            mk_head(&[Ty::Object, Ty::Void], Ty::Object),
+            mk_head(&[Ty::Float], Ty::Float),
+            mk_head(&[Ty::Object; 9], Ty::Object),
+        ] {
+            assert!(!can_alias_public_c(&h_non_exact));
+            let mut w_large = String::new();
+            emit_public_c_wrapper(&mut w_large, &mut shims, &nm, "l_Test_f", &h_non_exact, true);
+            assert!(w_large.contains("define dso_local "), "{w_large}");
+            assert!(w_large.contains(") noinline\n"), "{w_large}");
+            assert!(!w_large.contains(" alias "), "{w_large}");
+
+            let mut w_small = String::new();
+            emit_public_c_wrapper(&mut w_small, &mut shims, &nm, "l_Test_f", &h_non_exact, false);
+            assert!(w_small.contains("define dso_local "), "{w_small}");
+            assert!(!w_small.contains(") noinline\n"), "{w_small}");
+        }
+    }
+
+    #[test]
+    fn scan_at_symbols_skips_string_literals_and_defined_symbols() {
+        let mut decls: FxHashMap<&str, &str> = FxHashMap::default();
+        decls.insert("str.abc.0", "@str.abc.0 = external dso_local hidden constant i8\n");
+        decls.insert("t_foo", "declare dso_local hidden ptr @t_foo(ptr) nounwind\n");
+        decls.insert("t_bar", "declare dso_local hidden ptr @t_bar(ptr) nounwind\n");
+        let mut defined: FxHashSet<&str> = FxHashSet::default();
+        defined.insert("t_foo");
+        let text = concat!(
+            "@s = constant [16 x i8] c\"ignore@t_bar\\00\\00\\00\\00\"\n",
+            "define ptr @t_foo(ptr %x) {\n",
+            "  %a = call ptr @t_foo(ptr @str.abc.0)\n",
+            "  ret ptr %a\n",
+            "}\n"
+        );
+        let mut out: BTreeSet<&str> = BTreeSet::new();
+        scan_at_symbols(text, &decls, &defined, &mut out);
+        assert!(out.contains("str.abc.0"), "{out:?}");
+        assert!(!out.contains("t_foo"), "defined locally: {out:?}");
+        assert!(!out.contains("t_bar"), "inside c\"...\" literal: {out:?}");
+    }
+
+    #[test]
+    fn contiguous_partition_preserves_declaration_order_and_cold_init_filter() {
+        // Adjacent items (e.g. a function and its `_lam`/`_spec`/`match` helpers) stay contiguous.
+        let lens = [400, 120, 80, 900, 100, 50, 500, 200];
+        let bins = partition_contiguous_lengths(&lens, 3);
+        assert_eq!(bins.len(), 3, "{bins:?}");
+        let flat: Vec<usize> = bins.iter().flatten().copied().collect();
+        assert_eq!(flat, (0..lens.len()).collect::<Vec<_>>());
+        for b in &bins {
+            assert!(!b.is_empty());
+            for w in b.windows(2) {
+                assert_eq!(w[1], w[0] + 1, "bin must be contiguous: {b:?}");
+            }
+        }
+
+        // Only straight-line 0-param Lean IR initializers go to cold `-O0`; Lean-level control
+        // flow (join points / loops or `Case` branches) stays in `-O3`.
+        let straight = Code {
+            params: Vec::new(),
+            nvars: 1,
+            jps: Vec::new(),
+            body: Block {
+                instrs: Vec::new(),
+                term: Box::new(Term::Ret(Arg::Var(0))),
+            },
+        };
+        let with_jp = Code {
+            params: Vec::new(),
+            nvars: 1,
+            jps: vec![lean_rt::ir::JoinPoint {
+                params: Vec::new(),
+                body: Block {
+                    instrs: Vec::new(),
+                    term: Box::new(Term::Ret(Arg::Var(0))),
+                },
+            }],
+            body: Block {
+                instrs: Vec::new(),
+                term: Box::new(Term::Jmp(0, Vec::new())),
+            },
+        };
+        let with_case = Code {
+            params: Vec::new(),
+            nvars: 1,
+            jps: Vec::new(),
+            body: Block {
+                instrs: Vec::new(),
+                term: Box::new(Term::Case(
+                    lean_rt::obj::Obj::scalar(0)
+                        .downcast()
+                        .expect("anonymous Name"),
+                    0,
+                    Ty::Object,
+                    Vec::new(),
+                )),
+            },
+        };
+        assert!(is_straight_line_closed_init(0, &straight));
+        assert!(!is_straight_line_closed_init(1, &straight));
+        assert!(!is_straight_line_closed_init(0, &with_jp));
+        assert!(!is_straight_line_closed_init(0, &with_case));
+
+        // Split config depends solely on optimization level.
+        assert!(CguSplitConfig::for_opt_level(None).split_cold);
+        assert!(CguSplitConfig::for_opt_level(Some("-O3")).split_cold);
+        assert!(!CguSplitConfig::for_opt_level(Some("-Os")).split_cold);
+        assert!(!CguSplitConfig::for_opt_level(Some("-Oz")).split_cold);
+    }
 }
 
 #[cfg(test)]
@@ -4496,6 +5246,7 @@ pub(crate) fn test_emit_lean_h_inline_ir(c_sym: &str) -> Option<String> {
         known_ctor_objs: vec![None; 4],
         nparams: 4,
         ret_ty: Ty::Object,
+        ret_c_abi: false,
         out: String::from("start:\n"),
         cur_block: String::from("start"),
         tmp: 0,

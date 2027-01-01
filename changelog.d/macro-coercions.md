@@ -1,0 +1,1 @@
+- A macro used in its own file expands with the coercions of its quotation, such as an identifier to a `rcases` pattern ([#1731](https://github.com/zksecurity/leap/issues/1731)).

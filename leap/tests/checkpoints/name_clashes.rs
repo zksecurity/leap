@@ -184,6 +184,89 @@ fn all_pairs_of_a_name_are_isolated() {
     pairs_are_isolated(0..Declaring::together().len().next_multiple_of(2) - 1);
 }
 
+/// A program that loads modules by name gets each one's own declarations, also when it loads several that declare one name, and keeps them all.
+#[test]
+fn programs_load_modules_that_share_a_name() {
+    let fixture = Project::temporary("name-clash-loader");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    // Those over Lean itself take a gigabyte of memory for each environment.
+    let all: Vec<_> = Declaring::together().into_iter().filter(|kind| !kind.declaration.starts_with("import Lean")).collect();
+    let workspace = root.join("loader");
+    clash_workspace(&workspace, "");
+    for kind in &all { kind.write(&workspace, "S", "X", false); }
+    std::fs::write(workspace.join("Loader.lean"), include_str!("../fixtures/name_clash_loader.lean")).unwrap();
+    run_sibling_leap_build(&leap, &home, &elan, &workspace, "4", "loader");
+    let load = |kinds: &[Declaring]| {
+        let mut command = Command::new(&leap);
+        command.current_dir(&workspace).args(["env", "lean", "--run", "Loader.lean"]).args(kinds.iter().map(|kind| format!("S.Def_{}", kind.name)))
+            .env("HOME", &home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let out = run_fixture_command(&mut command);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(out.status.success(), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        text
+    };
+    for kinds in all.chunks(8) {
+        let alone: String = kinds.iter().map(|kind| load(std::slice::from_ref(kind))).collect();
+        assert_eq!(load(kinds), alone);
+    }
+}
+
+/// A module that imports two declarations of one name is built when both state the same proposition, as with stock (`subsumesInfo`), by the
+/// elaborator and the kernel alike, and refused otherwise.
+#[test]
+fn imports_of_two_declarations_of_a_name() {
+    // Whether each states `1 + 1 = 2`, and declares nothing unsafe.
+    let kinds = [
+        ("Rfl", "theorem X : 1 + 1 = 2 := rfl", true), ("Decide", "theorem X : 1 + 1 = 2 := by decide", true),
+        ("Axiom", "axiom X : 1 + 1 = 2", true), ("Again", "axiom X : 1 + 1 = 2", true),
+        ("Unsafe", "unsafe axiom X : 1 + 1 = 2", false), ("Other", "theorem X : 1 + 1 = 3 → True := fun _ => trivial", false),
+        ("Data", "axiom X : Nat", false), ("DataAgain", "axiom X : Nat", false), ("Def", "def X : Nat := 1", false), ("Opaque", "opaque X : Nat", false),
+    ];
+    let fixture = Project::temporary("name-clash-imports");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let workspace = root.join("imports");
+    clash_workspace(&workspace, "");
+    for (name, declaration, _) in kinds { std::fs::write(workspace.join(format!("S/{name}.lean")), format!("{declaration}\n")).unwrap(); }
+    let pairs = || kinds.iter().flat_map(|a| kinds.iter().filter(move |b| b.0 != a.0).map(move |b| (a, b)));
+    for (a, b) in pairs() {
+        let text = format!("import S.{}\nimport S.{}\n#check X\ndef used : Nat := 1\n", a.0, b.0);
+        std::fs::write(workspace.join(format!("S/{}Then{}.lean", a.0, b.0)), text).unwrap();
+    }
+    // A module above one that has met two of them: with nothing more, by two ways, and with a third declaration.
+    std::fs::write(workspace.join("S/Above.lean"), "import S.RflThenDecide\n#check X\n").unwrap();
+    std::fs::write(workspace.join("S/Backwards.lean"), "import S.Decide\nimport S.Rfl\n#check X\n").unwrap();
+    std::fs::write(workspace.join("S/AboveBoth.lean"), "import S.RflThenDecide\nimport S.Backwards\n#check X\n").unwrap();
+    let third = || kinds.iter().filter(|k| !["Rfl", "Decide"].contains(&k.0));
+    for (name, ..) in third() { std::fs::write(workspace.join(format!("S/AboveAnd{name}.lean")), format!("import S.Above\nimport S.{name}\n#check X\n")).unwrap(); }
+    // Two axioms of one statement that Lean's import can't tell to be a proposition.
+    for (name, text) in [("AxiomA", "axiom X : ∀ (P : Prop), P → P"), ("AxiomB", "axiom X : ∀ (P : Prop), P → P"), ("Axioms", "import S.AxiomA\nimport S.AxiomB\n#check X")] {
+        std::fs::write(workspace.join(format!("S/{name}.lean")), format!("{text}\n")).unwrap();
+    }
+    let mut command = Command::new(&leap);
+    command.current_dir(&workspace).args(["build"]).env("HOME", &home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
+        .env("LEAP_CACHE_URL", "http://127.0.0.1:9").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE");
+    let out = run_fixture_command(&mut command);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    let lines: std::collections::HashSet<&str> = text.lines().collect();
+    assert!(lines.contains("error: S.Axioms: import S.AxiomB failed, environment already contains 'X' from S.AxiomA"), "{text}");
+    for module in ["S.Above", "S.AboveBoth"] { assert!(!text.contains(&format!("error: {module}:")) && !lines.contains(format!("- {module}").as_str()), "{module}:\n{text}"); }
+    for (name, _, same) in third() {
+        let refusal = format!("error: S.AboveAnd{name}: import S.{name} failed, environment already contains 'X' from S.Rfl");
+        assert_eq!(lines.contains(refusal.as_str()), !same, "{name}:\n{text}");
+        assert_eq!(lines.contains(format!("- S.AboveAnd{name}").as_str()), !same, "{name}:\n{text}");
+    }
+    for (a, b) in pairs() {
+        let module = format!("S.{}Then{}", a.0, b.0);
+        let refusal = format!("error: {module}: import S.{} failed, environment already contains 'X' from S.{}", b.0, a.0);
+        let refused = !(a.2 && b.2);
+        assert_eq!(lines.contains(refusal.as_str()), refused, "{module}:\n{text}");
+        assert_eq!(lines.contains(format!("- {module}").as_str()), refused, "{module}:\n{text}");
+    }
+}
+
 /// Declarations that a command takes back, by going back to its state before them, leave nothing behind for a later one of the same name:
 /// it has the messages it has when the command doesn't declare them at all.
 #[test]

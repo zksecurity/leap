@@ -564,7 +564,7 @@ impl<C: Core> Elab<C> {
         {
             return e;
         }
-        let src = self.parser_view.as_ref().map_or_else(|| "".into(), |v| v.src.clone());
+        let src = self.source_arc();
         let stx = crate::expr::syntax_value::SyntaxValue::capture(stx, &self.m.st_ref().names, &src);
         let kv = self.m.st().kv(&[(key, crate::expr::KVal::Syntax(stx.into()))]);
         self.m.st().mdata(kv, e)

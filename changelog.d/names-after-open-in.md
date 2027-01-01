@@ -1,0 +1,1 @@
+- An error of a tactic after `open … in` names constants in full, as stock Lean does, for example `Inner.one` instead of `one` (#1679).

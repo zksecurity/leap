@@ -532,11 +532,14 @@ impl Images {
                 rows.push((module, [None; 2]));
             }
             let slot = &mut rows.last_mut().unwrap().1[side];
-            if slot.is_none() {
-                // SAFETY: `pair.field(1)` belongs to the permanent mapped image `root`.
-                *slot = Some(unsafe { Persistent::image_ref(pair.field(1)) });
-            }
+            if slot.is_none() { *slot = Some(Self::permanent(pair.field(1))); }
         }
+    }
+
+    /// `entries`, an object of a mapped image, which is never unmapped.
+    fn permanent(entries: Ref<'static>) -> Persistent {
+        // SAFETY: a `Ref<'static>` to an image's object lies in a mapping that the process keeps.
+        unsafe { Persistent::image_ref(entries) }
     }
 
     /// Scan `ModuleData.entries` for modules in `range` only (used when extending a prefix startup cache
@@ -646,12 +649,7 @@ impl Images {
     /// The exported and private entries of extension `ext` in module `i`'s cold parts, mapped now if deferred.
     pub fn cold_entries(&self, i: usize, ext: &str) -> [Option<Persistent>; 2] {
         let Some(parts) = self.cold_olean(i) else { return [None; 2] };
-        let mut directory = ImageEntries::default();
-        let mut names = NameMap::default();
-        for (side, part) in [0, 2].into_iter().enumerate() {
-            Self::collect_root_entries(parts[part].root(), i, side, &mut names, &mut directory);
-        }
-        directory.get(ext).and_then(|rows| rows.first()).map_or([None; 2], |&(_, arrays)| arrays)
+        [0, 2].map(|part| Self::entries(parts[part].root(), ext).map(Self::permanent))
     }
 
     /// The entries of extension `ext` of each module whose image has them: its exported and private entries arrays.
@@ -879,8 +877,12 @@ impl Images {
     /// The entries of extension `ext` in module `m`'s image root (`ModuleData.entries`).
     pub fn entries<'a>(root: Ref<'a>, ext: &str) -> Option<Ref<'a>> {
         let es = root.field(module_data::ENTRIES);
+        let mut name = Vec::with_capacity(64);
         (0..es.array_size()).map(|i| es.array_get(i))
-            .find(|p| p.field(0).downcast::<crate::views::Name>().is_ok_and(|n| crate::name::to_string(n) == ext))
+            .find(|p| p.field(0).downcast::<crate::views::Name>().is_ok_and(|n| {
+                crate::name::write_to_buf(n, &mut name);
+                name == ext.as_bytes()
+            }))
             .map(|p| p.field(1))
     }
 

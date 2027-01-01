@@ -4,10 +4,10 @@
 
 The [proof](verification/README.md) covers a build if vlean stays off everywhere, including in the processes that wrote its caches. You can also mix modes if no kernel state contains a declaration named `VLean.sound` when a call returns. Even a pending declaration counts. See [which histories are covered](verification/ASSUMPTIONS.md#which-histories-are-covered) for the precise rule.
 
-- **Sound** — In a covered build, under the [documented assumptions](verification/ASSUMPTIONS.md), every safe declaration the kernel [accepts](verification/ASSUMPTIONS.md#what-a-successful-check-means) follows Lean's typing rules as formalized in [metalean](https://github.com/intgrah/metalean).
-- **Consistent** — In a covered build with only Lean's three standard safe axioms at their standard types, you can't prove `False`, and every proposition you prove is true in a set-theoretic model. This result assumes inaccessible cardinals.
-- **Fast** — It checks all of Mathlib in under 30 seconds on the [Lean Kernel Arena](https://arena.lean-lang.org/), using 4 threads. The official kernel takes 11 minutes.
-- **The real thing** — The proof covers the optimized Rust code that Leap runs.
+- **Sound.** In a covered build, under the [documented assumptions](verification/ASSUMPTIONS.md), every safe declaration the kernel [accepts](verification/ASSUMPTIONS.md#what-a-successful-check-means) follows Lean's typing rules as formalized in [metalean](https://github.com/intgrah/metalean).
+- **Consistent.** In a covered build with only Lean's three standard safe axioms at their standard types, you can't prove `False`, and every proposition you prove is true in a set-theoretic model. This result assumes inaccessible cardinals.
+- **Fast.** It checks all of Mathlib in under 30 seconds on the [Lean Kernel Arena](https://arena.lean-lang.org/), using 4 threads. The official kernel takes 11 minutes.
+- **The real thing.** The proof is about the optimized Rust code that Leap runs.
 
 Both guarantees for [multi-process builds](verification/ASSUMPTIONS.md#multi-process-builds) assume that distinct committed sections have distinct BLAKE3 hashes. The proof covers the [Rust API](#rust-library-api) Leap calls. The standalone command-line reader for exported files is outside its scope.
 

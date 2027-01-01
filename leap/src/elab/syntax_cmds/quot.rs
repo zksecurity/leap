@@ -560,13 +560,8 @@ impl<'a, H: Host> Q<'a, H> {
                 if self.is_antiquots(stx) && !self.is_escaped(&self.canonical_antiquot(stx)) {
                     let c = self.canonical_antiquot(stx);
                     let t = self.antiquot_term(&c);
-                    // The quotation's elaboration coerces an identifier to the antiquotation's kind; of Init's
-                    // coercions, only `declId`'s builds a node.
-                    let decl_id = self.n("Lean.Parser.Command.declId");
-                    let coe = self.antiquot_kinds(stx).iter().any(|&(k, pseudo)| k == decl_id && !pseudo)
-                        .then(|| super::native_macro::IdentNode { kind: decl_id, null: self.n("null") });
                     return match &t {
-                        Stx::Ident(_, _, x, _) => Ok(T::Var(*x, coe)),
+                        Stx::Ident(_, _, x, _) => Ok(T::Var(*x)),
                         _ => Err("native macro: an antiquotation of a term".into()),
                     };
                 }

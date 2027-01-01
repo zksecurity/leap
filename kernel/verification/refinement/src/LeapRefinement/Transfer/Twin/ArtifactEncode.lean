@@ -4,8 +4,6 @@ public import LeapRefinement.Host.Twin.Bodies.L000_0
 public import LeapRefinement.Host.Twin.Bodies.L000_4
 public import LeapRefinement.Host.Twin.Bodies.L000_6
 public import LeapRefinement.Host.Twin.Bodies.L003_6
-public import LeapRefinement.Host.Twin.Bodies.L047_0
-public import LeapRefinement.Host.Twin.Recovers.L047_0
 public import LeapRefinement.Terms.Store
 public import LeapRefinement.Transfer.AgreePost
 public import LeapRefinement.Transfer.Twin.StorageNodeReplay

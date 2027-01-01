@@ -147,7 +147,7 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
 /// The meta layer, working for `e`.
 fn meta<C: Core>(e: &mut Elab<C>) -> Result<super::lend::Entered<'_, C>, String> {
     let m = Meta::enter(e).ok_or("the meta layer is not available")?;
-    if let Some(e) = &m.rt.host.exts.module_error {
+    if let Some(e) = &m.rt.host.exts.states.module_error {
         return Err(e.clone());
     }
     Ok(m)

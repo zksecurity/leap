@@ -98,7 +98,7 @@ def kernel_in_place(path):
     data = path.read_bytes()
     num = lambda at, n: int.from_bytes(data[at:at + n], "little")
     end = num(12, 4)
-    count = next(c for c in range(1, 9) if num(end - c * 56 - 8, 4) == c)
+    count = next(c for c in range(1, 10) if num(end - c * 56 - 8, 4) == c)
     at = next(num(e + 8, 8) for e in range(end - count * 56, end, 56) if num(e, 4) == 5)
     with path.open("r+b") as f:
         f.seek(at + 40)

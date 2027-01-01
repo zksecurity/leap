@@ -1398,7 +1398,7 @@ private theorem ctorStep_recField {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre :
     {ck3 : check.Checker} {inds : Slice inductive.Ind}
     {params levels : Slice U32} {ul : Lvl} {np : Usize}
     {ps : List U32} {hnodup : ps.Nodup}
-    (hDefSound : ∀ n d value hints occ, rows n = some d → d.kind = .Definition value hints →
+    (hRows : ∀ n d occ, rows n = some d → ExposureKind d.kind →
       d.unsafe_ = false → d.«partial» = false → B.resolve n = some occ →
       RowReadsAsC (LogicalWorld.mk ζ E hE pre B (termCell ck3.en.t.scope)
         (arenaCell ck3.en.t.u.levels) ps hnodup false false) (declInfo d) occ)
@@ -1458,8 +1458,9 @@ private theorem ctorStep_recField {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre :
     have := congrArg UScalar.val heq
     omega
   obtain ⟨_, _, _, _, Δ_rec, φF, efR', ufR, hWFr, _, _, _, hRfP, hDfP, hPfP, hTyR, hEqR, -⟩ :=
-    posWalk_to_recField hE hDefSound
-      (fun g hOK => gadgetsSound_of_rows hDefSound hOK (fun _ _ h => h) (fun _ _ h => h)) hWalkCk3 _
+    posWalk_to_recField hE hRows
+      (fun g hOK => gadgetsSound_of_rows
+        (fun n d _ _ occ hr hk => hRows n d occ hr (by rw [hk]; exact .definition)) hOK (fun _ _ h => h) (fun _ _ h => h)) hWalkCk3 _
       (freeMapOfList st.1 hLenK)
       (Metalean.Ctx.entry Δ_c (Nat.zero_le k) hk) u_k hmbOpen hΓk hOpenD hOpenP hAty hFreshP
   refine ⟨qsP, efP, raw', Δ_rec, φF, efR', ufR, hWFr, hRfP, hDfP, hPfP, hTyR, hEqR, ?_⟩
@@ -1497,8 +1498,9 @@ private theorem ctorStep_recField {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre :
         refine ⟨?_, (hFreshP j hj).2⟩
         rw [← freeMapOfList_stack hLenK hPwK hk0, (hFreshP j hj).1]; rfl
       obtain ⟨_, _, _, _, Δ_rec₂, φF₂, efR₂, uf₂, hWF₂, hMap₂, hOut₂, _, hRf₂, hDf₂, hPf₂, hTy₂, hEq₂, hLR₂⟩ :=
-        posWalk_to_recField hE hDefSound
-          (fun g hOK => gadgetsSound_of_rows hDefSound hOK (fun _ _ h => h) (fun _ _ h => h)) hWalkCk3 _
+        posWalk_to_recField hE hRows
+          (fun g hOK => gadgetsSound_of_rows
+            (fun n d _ _ occ hr hk => hRows n d occ hr (by rw [hk]; exact .definition)) hOK (fun _ _ h => h) (fun _ _ h => h)) hWalkCk3 _
           (extendFreeStack (k := 0) (fun _ => none) ((st.1.map (·.1)).reverse))
           _ u_k hmbOpen (ctxWF_recast hk0 hΓk) hOpenD' (exprProjTeleOK_recast hk0 hOpenP) hAty' hFreshS
       have hpwAll : (st.1 ++ qsP).Pairwise (fun a b => a.1.val < b.1.val) := by
@@ -1537,7 +1539,7 @@ theorem ctorCert_to_ctorTele_and_pos {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pr
     {sh : alloc.vec.Vec (Option (U32 × Usize))}
     {ps : List U32} {hnodup : ps.Nodup}
     {cTy' : Expr ζ ps.length 0} {u : Level ps.length}
-    (hDefSound : ∀ n d value hints occ, rows n = some d → d.kind = .Definition value hints →
+    (hRows : ∀ n d occ, rows n = some d → ExposureKind d.kind →
       d.unsafe_ = false → d.«partial» = false → B.resolve n = some occ →
       RowReadsAsC (LogicalWorld.mk ζ E hE pre B (termCell ck3.en.t.scope)
         (arenaCell ck3.en.t.u.levels) ps hnodup false false) (declInfo d) occ)
@@ -1686,7 +1688,7 @@ theorem ctorCert_to_ctorTele_and_pos {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pr
       rw [hPreSub] at hDk
       obtain ⟨hDk', hPk'⟩ := hCastBind (Nat.zero_add k) (by omega) hk hDk hPk
       refine ⟨hStep, hDk', hPk', fun hge => ?_⟩
-      exact ctorStep_recField hE hDefSound hΔu hk hWF hStep hDk' hPk' (hStLen k (by omega)) (hStPw k (by omega)) hge
+      exact ctorStep_recField hE hRows hΔu hk hWF hStep hDk' hPk' (hStLen k (by omega)) (hStPw k (by omega)) hge
     · have hNilApp : (.nil : Metalean.Ctx ζ ps.length 0 0) ++ Δ_ctor = Δ_ctor := Tele.nil_append _
       rw [hNilApp, hLiftNone xs.length] at hDf
       exact hDf
@@ -3033,14 +3035,14 @@ resume_proof generateRows := by
   have hLvEval3 : LvlEval (arenaCell ck3.en.t.u.levels) res ul := LvlEval.mono hxL13 hlv1
   have hLvEval5 : LvlEval (arenaCell ck5.en.t.u.levels) res ul := LvlEval.mono hxL35 hLvEval3
   have hLvEvalOut : LvlEval (arenaCell out.t.u.levels) res ul := LvlEval.mono hxL1Out hlv1
-  have hDefSoundC : ∀ n d value hints occ',
+  have hExposureRows : ∀ n d occ',
       (ds.foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d)) rows) n = some d →
-      d.kind = .Definition value hints → d.unsafe_ = false → d.«partial» = false →
+      ExposureKind d.kind → d.unsafe_ = false → d.«partial» = false →
       B₁.resolve n = some occ' →
       RowReadsAsC (LogicalWorld.mk _ (L₀.E.snoc (.inductive I)) hE₁ L₀.pre.step B₁
         (termCell ck3.en.t.scope) (arenaCell ck3.en.t.u.levels)
         i0.d.params.val hnd0 false false) (declInfo d) occ' := by
-    intro n0 d0 val0 hints0 occ0 hrC hkd _ _ hres0
+    intro n0 d0 occ0 hrC hkd _ _ hres0
     have hrOld : rows n0 = some d0 := by
       rcases foldl_update_mem_or (·.name) (fun x => x) ds rows n0 d0 hrC with ⟨di, hdi, -, rfl⟩ | ⟨hr0, -⟩
       · obtain ⟨j', hj', rfl⟩ := List.getElem_of_mem hdi
@@ -3055,7 +3057,7 @@ resume_proof generateRows := by
     exact rowReadsAsC_lift_step (L₀ := L_ck1) (L₁ := LogicalWorld.mk _ (L₀.E.snoc (.inductive I)) hE₁ L₀.pre.step B₁
       (termCell ck3.en.t.scope) (arenaCell ck3.en.t.u.levels) i0.d.params.val hnd0 false false)
       (.step .refl) hext hxN13.cells hxL13 hdecInj hR1
-  revert hLvEval5 hLvEvalOut hDefSoundC
+  revert hLvEval5 hLvEvalOut hExposureRows
 
 resume_proof generateRows := by
   -- each constructor's coordinate, and its source fields' well-formedness and match with the public fields at
@@ -3077,7 +3079,7 @@ resume_proof generateRows := by
     obtain ⟨ck0, _, hcertJ⟩ := hcj
     obtain ⟨i0_c, xs, _, _, bodyF, doms, hdoms, states, hst, Δ_ctor, ef', uf,
       hi0_c, hle, hsub, hWF, hBind, hDf, hPf, hTyf, hEq⟩ :=
-      ctorCert_to_ctorTele_and_pos hE₁ hDefSoundC hcertJ hΔ3u htyD3 htyP3 htyTy
+      ctorCert_to_ctorTele_and_pos hE₁ hExposureRows hcertJ hΔ3u htyD3 htyP3 htyTy
     obtain ⟨sSort, c, _, hco, -, -, -, hDecTy, -⟩ :=
       hPostTele i0_c xs bodyF doms hdoms states hst Δ_ctor ef' uf hi0_c hle hsub hWF
       (fun k hk => ⟨(hBind k hk).1, (hBind k hk).2.1, (hBind k hk).2.2.1, fun hge =>
@@ -3437,7 +3439,7 @@ resume_proof generateRows := by
     obtain ⟨ck0, _, hcertJ⟩ := hcj
     obtain ⟨i0_c, xs, _, _, bodyF, doms, hdoms, states, hst, Δ_ctor, ef', uf,
       hi0_c, hle, hsub, hWF, hBind, hDf, hPf, hTyf, hEq⟩ :=
-      ctorCert_to_ctorTele_and_pos hE₁ hDefSoundC hcertJ hΔ3u htyD3 htyP3 htyTy
+      ctorCert_to_ctorTele_and_pos hE₁ hExposureRows hcertJ hΔ3u htyD3 htyP3 htyTy
     obtain ⟨sSort, c, occInd, hco, hIndRes, hIndCo, hFields, hDecTy, hPropCtor⟩ :=
       hPostTele i0_c xs bodyF doms hdoms states hst Δ_ctor ef' uf
         hi0_c hle hsub hWF (fun k hk => ⟨(hBind k hk).1, (hBind k hk).2.1, (hBind k hk).2.2.1, fun hge =>

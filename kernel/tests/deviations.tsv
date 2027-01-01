@@ -78,11 +78,22 @@ conleche/corner_recpos_merge_defeq.ndjson	reject	auxiliary recursors are identif
 conleche/nested_aux_clash.ndjson	reject	Lean 4.35 auxiliary names expose the forged preexisting _nested.List_2.cons declaration; the official kernel also rejects this constructor-name collision
 conleche/ind_unsafe.ndjson	accept	Lean accepts the unsafe inductive and its recursor; con-leche declines unsafe declarations
 conleche/stack_fuel_offset.ndjson	accept-or-no-verdict	official Lean accepts h 3000000 = 3000000 (con-leche overflows its 1 GiB stack, exit 134); sits near the 30 s timeout cap, so accepting or hitting a resource limit are both valid
-conleche/corner_nestind_d_reduce.ndjson	decline	positivity is decided on source head beta/zeta/delta only, never on a recursor, projection or quotient reduct; a decline never accepts wrongly
-conleche/restrict_a33c_nest_proj_param_kernel.ndjson	decline	positivity is decided on source head beta/zeta/delta only, never on a recursor, projection or quotient reduct; a decline never accepts wrongly
-conleche/complete_m3_proj_param.ndjson	decline	positivity is decided on source head beta/zeta/delta only, never on a recursor, projection or quotient reduct; a decline never accepts wrongly
 conleche/iff_rec_opaque.ndjson	accept	Iff.rec can use the two proof projections of an opaque equivalence, as in Lean 4.37
-arena/bugs/rec-missing-ih.ndjson	decline	positivity is decided on source head beta/zeta/delta only, never on a recursor, projection or quotient reduct; a decline never accepts wrongly
+arena/bugs/rec-missing-ih.ndjson	decline	positivity does not reduce the K-like recursor guarding the recursive occurrence; the supplied recursor rule omits the induction hypothesis
+# Stock replay accepts each individual declaration closure below. The first word names the failing stage.
+inductive/reach-nonrecursive.ndjson	reject	metadata: stock reconstructs recursion while Leap checks the supplied isRec flag on Reach
+inductive/BetaIndex.rec.ndjson	reject	recursor: the exported index type preserves a beta redex under the binder
+inductive/IotaKeep.rec.ndjson	decline	positivity: Bool.rec exposes an IH whose binder retains the unsimplified application
+inductive/D.rec.ndjson	decline	positivity: exposing pick 1 D needs Nat.rec on a literal
+inductive/RecBool.rec.ndjson	decline	positivity: selecting a branch on true needs Bool.rec
+inductive/Erase.rec.ndjson	decline	positivity: Bool.rec must discard the unselected recursive occurrence
+inductive/RecK.rec.ndjson	decline	positivity: Eq.rec on a variable proof requires K reduction
+inductive/RecDataEta.rec.ndjson	decline	positivity: Prod.rec on a variable needs structure eta
+inductive/QuotientStep.rec.ndjson	decline	positivity: exposing the recursive occurrence needs Quot.lift on Quot.mk
+inductive/HiddenIndex.rec.ndjson	reject	recursor: the exported index type preserves a let in the unfolded former
+inductive/PairIndex.rec.ndjson	reject	recursor: the exported index type is Nat, early eta leaves thePair.1
+inductive/HidP.rec.ndjson	reject	parameter: the predecessor environment lacks HidP in an unused let value
+inductive/HasEta.rec.ndjson	reject	conversion: a constructor field needs proof-structure eta for Witness.rec
 lean-deviations/nat-alias-conversion.ndjson	accept	at LEAN_NAT_MAX_SIZE below 8 (such as 0 or 7), stock Lean 4.36.0 calls reduce_nat before delta-unfolding oneAlias and refuses t on the numeral-size limit; Leap unfolds oneAlias to structurally identical Nat.succ Nat.zero without numeral reduction and accepts at all limits, a sound resource-cutoff difference
 lean-deviations/nat-big-alias-conversion.ndjson	accept	at the default 128 MiB LEAN_NAT_MAX_SIZE, stock Lean 4.36.0 (lean and leanchecker) calls reduce_nat before delta-unfolding big and refuses t on the Nat.pow size estimate (8 * 16777217 > 128 MiB); Leap unfolds big to structurally identical 2 ^ 16777217 without numeral reduction and accepts at the default limit and down to 8 bytes, a sound resource-cutoff difference
 # Recursor conversion (#1166, #1215). Leap tries structure eta before reducing a data major and can reduce a proof major to a constructor. Lean 4.37 reduces a data major first and can leave a proof folded. These choices can expose different proof constructors to a nested recursor.

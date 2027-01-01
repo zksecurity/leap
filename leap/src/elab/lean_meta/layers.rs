@@ -110,7 +110,7 @@ pub(super) fn select_environment<C: Core>(rt: &mut Rt<H<C>>, seen: usize, scope:
 
 fn select<C: Core>(rt: &mut Rt<H<C>>, seen: usize, scope: Selection) -> Result<(), String> {
     // A selection of some of the layers leaves the others as they were.
-    let selected = &mut rt.host.exts.record_layers.selected;
+    let selected = &mut rt.host.exts.states.record_layers.selected;
     selected.clear();
     if matches!(scope, Selection::After(0)) { selected.push(seen); }
     let layers = env::select_record_layers(rt, seen, scope);
@@ -166,7 +166,7 @@ pub(super) fn selects_for_read<C: Core>(rt: &Rt<H<C>>, env: env::Env<'_>) -> boo
     let exts = &rt.host.exts;
     !exts.record_layers_empty() && !exts.live_reads
         && (rt.host.command || rt.host.lean_frames > 0 || rt.host.core_state.borrow().is_some())
-        && env.engine() && !exts.record_layers.selected.contains(&env.epoch())
+        && env.engine() && !exts.states.record_layers.selected.contains(&env.epoch())
 }
 
 /// How many epochs that see the visible layers a read remembers ([`RecordLayers::selected`](env::RecordLayers)).
@@ -179,20 +179,20 @@ const SELECTED_EPOCHS: usize = 8;
 pub(super) fn select_for_read<C: Core>(rt: &mut Rt<H<C>>, env: env::Env<'_>) -> Result<(), String> {
     if !selects_for_read(rt, env) { return Ok(()); }
     let layers = env::select_record_layers(rt, env.epoch(), Selection::After(0));
-    let selected = &mut rt.host.exts.record_layers.selected;
+    let selected = &mut rt.host.exts.states.record_layers.selected;
     // Lean code that alternates between environments that see the same layers reads each on the fast path.
     if layers.is_empty() {
         if selected.len() < SELECTED_EPOCHS { selected.push(env.epoch()); }
         return Ok(());
     }
     let frames = std::mem::replace(selected, vec![env.epoch()]);
-    if rt.host.exts.record_layers.frame_selection.is_none() {
+    if rt.host.exts.states.record_layers.frame_selection.is_none() {
         // The frames' selection is the one before these changes.
         let mut visibility = env::record_layer_visibility(rt);
         for (layer, visible) in &mut visibility {
             if layers.iter().any(|&(l, _, _)| l == *layer) { *visible = !*visible; }
         }
-        rt.host.exts.record_layers.frame_selection = Some((frames, visibility));
+        rt.host.exts.states.record_layers.frame_selection = Some((frames, visibility));
         rt.elab().read_selected = true;
     }
     apply_selection(rt, &layers)
@@ -202,12 +202,12 @@ pub(super) fn select_for_read<C: Core>(rt: &mut Rt<H<C>>, env: env::Env<'_>) -> 
 /// frame selects, and at the end of a command, before its records are the module's. A read of a saved environment (a
 /// snapshot Lean code kept) does not bring back the records of what Lean code went back from.
 pub(super) fn restore_frame_selection<C: Core>(rt: &mut Rt<H<C>>) -> Result<(), String> {
-    let Some((selected, visibility)) = rt.host.exts.record_layers.frame_selection.take() else { return Ok(()) };
+    let Some((selected, visibility)) = rt.host.exts.states.record_layers.frame_selection.take() else { return Ok(()) };
     let layers = env::reselect_record_layers(rt, &visibility);
     // A layer bound since keeps its visibility, which the frames' epoch need not have. Layers are only appended
     // (`RecordLayers::bind`) and settling replaces the whole `RecordLayers`, so a longer list is one with layers bound
     // since.
     let bound_since = env::record_layer_visibility(rt).len() != visibility.len();
-    rt.host.exts.record_layers.selected = if bound_since { Vec::new() } else { selected };
+    rt.host.exts.states.record_layers.selected = if bound_since { Vec::new() } else { selected };
     apply_selection(rt, &layers)
 }

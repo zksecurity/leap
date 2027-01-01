@@ -25,6 +25,8 @@ pub struct File {
     /// Parser declarations the last command named that are not read yet: read them
     /// (`Parsers::parser_of_decl`), [`File::rewind`] and parse the command again.
     pub needed: Vec<Name>,
+    /// Parsers the last command named whose tokens are not all known: ask for them ([`super::parsers::complete_info`]).
+    pub needed_infos: Vec<(Pid, Name)>,
     pub needed_unsupported: Vec<(Pid, Name)>,
     pub needed_scoped: Vec<Name>,
     pub needed_lean_binds: Vec<Pid>,
@@ -69,7 +71,7 @@ pub struct Parsed {
 
 impl File {
     pub fn new(src: &str) -> File {
-        File { src: src.into(), lines: line_starts(src), pos: 0, recovering: false, has_leading: true, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_unsupported: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new(), errors: Vec::new(), looked_to: 0, opaque: false, resolves: false, verso: false, verso_module: None }
+        File { src: src.into(), lines: line_starts(src), pos: 0, recovering: false, has_leading: true, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_infos: Vec::new(), needed_unsupported: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new(), errors: Vec::new(), looked_to: 0, opaque: false, resolves: false, verso: false, verso_module: None }
     }
 
     /// How the last command was parsed.
@@ -177,6 +179,7 @@ impl File {
         self.looked_to = super::lex::Lexer::new(&self.src, &scope.tokens).looks_to(reached as usize);
         self.lean_error = e.lean_error.take();
         self.needed = std::mem::take(&mut e.needed);
+        self.needed_infos = std::mem::take(&mut e.needed_infos);
         self.needed_unsupported = std::mem::take(&mut e.needed_unsupported);
         self.needed_scoped = std::mem::take(&mut e.needed_scoped);
         self.needed_lean_binds = std::mem::take(&mut e.needed_lean_binds);
@@ -356,13 +359,16 @@ impl Frontend {
                 self.file.command_with_deps(ps, &mut rt, &scope, dep_check)
             };
             if let Some(failure) = self.file.lean_error.take() { ps.failures.push(failure); }
-            if self.file.needed.is_empty() && self.file.needed_unsupported.is_empty() && self.file.needed_scoped.is_empty() && self.file.needed_lean_binds.is_empty() {
+            if self.file.needed.is_empty() && self.file.needed_infos.is_empty() && self.file.needed_unsupported.is_empty() && self.file.needed_scoped.is_empty() && self.file.needed_lean_binds.is_empty() {
                 return stx;
             }
             for pid in std::mem::take(&mut self.file.needed_lean_binds) {
                 if let Err((decl, e)) = ps.bind_lean_pid(src, pid) {
                     ps.failures.push((decl, e));
                 }
+            }
+            for (pid, d) in std::mem::take(&mut self.file.needed_infos) {
+                if let Err(e) = super::parsers::complete_info(&mut ps.g, src, pid) { ps.failures.push((d, e)); }
             }
             for ns in std::mem::take(&mut self.file.needed_scoped) {
                 self.materialize_scoped(ps, src, ns);

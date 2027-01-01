@@ -766,7 +766,8 @@ def AuxDiscoverySpec {ζ₀ : Sigs} (h : HistoryCut) (E₀ : Env ζ₀) {pre₀ 
 
 /-- The session's head tests on the run `w`: a primary family head is its member, a private family of
 an allocated ordinal the member after the primaries; δ at the safe definitions of the cut's rows, named
-by the head, with their decoded parameter names and values; the canonical gadgets; and literal support
+by the head, with their decoded parameter names and values; safe constructors with their owners,
+parameter counts and field counts; the canonical gadgets; and literal support
 by the supporting names. -/
 def EndHeadTests (h : HistoryCut) (w : SessionTheory.DiscoveryAt SessionTheory.SessionHead Occurrence)
     (T : SessionTheory.HeadTests SessionTheory.SessionHead) : Prop :=
@@ -779,6 +780,10 @@ def EndHeadTests (h : HistoryCut) (w : SessionTheory.DiscoveryAt SessionTheory.S
     ∃ occ d arenas val hints, NamedRowAt h n occ d arenas ∧ SafeDecl d ∧ d.kind = .Definition val hints ∧
       List.Forall₂ (NameKeyDenotes arenas.keys) d.params.val ps ∧ SessionTreeAt arenas val body) ∧
   (∀ a, T.defs (.priv a) = none) ∧
+  (∀ c o np nf, T.ctor c o np nf ↔
+    ∃ n owner occ d arenas ind p f, c = .name n ∧ o = .name owner ∧
+      NamedRowAt h n occ d arenas ∧ SafeDecl d ∧ d.kind = .Constructor ind p f ∧
+      NameKeyDenotes arenas.keys ind owner ∧ np = p.val ∧ nf = f.val) ∧
   (∀ n, T.unary (.name n) = true ↔ (n = `outParam ∨ n = `semiOutParam) ∧
     gadget n fun pn => .lam (.sort (.param pn)) (.bound 0)) ∧
   (∀ n, T.binary (.name n) = true ↔ (n = `optParam ∨ n = `autoParam) ∧

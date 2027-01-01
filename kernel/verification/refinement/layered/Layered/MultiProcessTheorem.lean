@@ -35,4 +35,17 @@ theorem kernel_consistent (b : BuildIdentity) (host : StdLibAndImagePremises b) 
       FamilyRuns b W → ConsistentFamily F W :=
   Layered.Stateful.kernel_consistent_multi_process_assembled b host
 
+/-- For each covered family, some valid interpretation and import renamings give each fresh safe constant
+typed readings in its predecessor, subject to the collision alternative. The witnesses
+need not coincide with those of the soundness or consistency theorem. -/
+theorem kernel_constant_prefix_typing (b : BuildIdentity) (host : StdLibAndImagePremises b) :
+    ∀ (F : List Transcript) (W : ArtifactProvenance F),
+      FamilyRuns b W →
+      HasBlake3Collision F ∨
+      ∃ (ms : Nat → Nat → InputId → HandleInterp) (importRen : Model.EventPos → Model.Renaming),
+        ValidFamilyInterp F W ms ∧
+        ∀ (k : Nat) (tr : Transcript), F[k]? = some tr →
+          ∀ i, i ≤ tr.length → ∀ iid, ConstantPrefixTyping (settledDecls F W ms importRen k i iid) :=
+  Layered.Stateful.kernel_constant_prefix_typing_multi_process_assembled b host
+
 end Leap.Statement.MultiProcess

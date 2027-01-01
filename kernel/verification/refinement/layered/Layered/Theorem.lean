@@ -35,4 +35,12 @@ theorem kernel_consistent (b : BuildIdentity) :
     ∀ (tr : Transcript), Runs b tr → ConsistentTranscript tr :=
   Layered.Stateful.kernel_consistent_assembled b
 
+/-- For some valid handle interpretation, each fresh safe constant has typed readings in
+its predecessor. The witnesses need not coincide with those of the soundness or consistency theorem. -/
+theorem kernel_constant_prefix_typing (b : BuildIdentity) :
+    ∀ (tr : Transcript), Runs b tr →
+      ∃ ms, ValidHandleInterp tr ms ∧
+        ∀ i, i ≤ tr.length → ∀ iid, ConstantPrefixTyping (settledDecls (tr.take i) ms iid) :=
+  Layered.Stateful.kernel_constant_prefix_typing_assembled b
+
 end Leap.Statement

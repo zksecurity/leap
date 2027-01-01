@@ -232,6 +232,26 @@ fn a_task_that_ends_in_a_later_definition_leaves_its_helpers() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/task_ends_in_later_definition.lean"))]);
 }
 
+/// Commands that tasks elaborate, suspended while the module's next declarations start: each has its own terms, goals and
+/// messages, and so do the declarations.
+#[test]
+fn commands_in_tasks_go_on_after_later_declarations_start() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/command_in_a_task_across_a_declaration.lean"))]);
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/commands_in_tasks_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/commands_in_tasks_user.lean")),
+    ]);
+}
+
+/// Tasks made by `Command.wrapAsync` can be kept in a global reference, and later commands get their results.
+#[test]
+fn tasks_in_global_references_give_their_results_later() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/tasks_in_global_references_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/tasks_in_global_references_user.lean")),
+    ]);
+}
+
 /// Two that go on in the environment of one ended task at the same time both have its helpers. A proof that a reader
 /// elaborates has them too.
 #[test]
@@ -549,7 +569,7 @@ fn incompatible_module_is_stood_in() {
     let root = row("CompPoly");
     assert_eq!((&root["status"], &root["onStandIns"]), (&"built".into(), &true.into()), "{root}");
     let imports = leap_elab::artifact::Artifact::open(&out.join("artifacts"), &leap_elab::artifact::of_hex(root["artifact"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(imports.manifest().unwrap().iter().find(|i| i.module == "CompPoly.Data.Classes.LawfulBEq").map(|i| (i.hash, i.stand_in)), Some((hash, true)));
+    assert_eq!(imports.imports().unwrap().direct().iter().find(|i| i.module == "CompPoly.Data.Classes.LawfulBEq").map(|i| (i.hash, i.stand_in)), Some((hash, true)));
 }
 
 /// A project module that imports only Lean sees Lean's notations alone, as stock does, though modules of its project
@@ -1396,6 +1416,125 @@ fn toml_workspace_settings_match_lake_options_and_reuse_user_cache() {
     assert!(
         !ws_toml.join(".lake/leap/config").exists(),
         "expected ws_toml to resolve via native toml_workspace without LakeOptions"
+    );
+}
+
+/// Native `toml_workspace` must resolve `needs` and `extraDepTargets` on `lean_lib`/`lean_exe`
+/// identically to `LakeOptions meta`, without falling back to Lake.
+#[test]
+fn toml_workspace_needs_match_lake_options() {
+    use std::fs;
+    let fixture = Project::temporary("toml_needs_parity");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+
+    let ws_lean = root.join("ws_lean");
+    let ws_toml = root.join("ws_toml");
+    fs::create_dir_all(&ws_lean).unwrap();
+    fs::create_dir_all(&ws_toml).unwrap();
+    let tc = concat!(env!("LEAN_TOOLCHAIN"), "\n");
+
+    let write_sources = |ws: &std::path::Path| {
+        fs::write(ws.join("lean-toolchain"), tc).unwrap();
+        fs::write(ws.join("LibA.lean"), "def aVal : Nat := 1\n").unwrap();
+        fs::write(ws.join("LibB.lean"), "def bVal : Nat := 2\n").unwrap();
+        fs::write(ws.join("HelperMain.lean"), "def main : IO Unit := IO.println \"helper\"\n").unwrap();
+        fs::write(ws.join("DriverMain.lean"), "import LibB\ndef main : IO Unit := IO.println bVal\n").unwrap();
+        fs::write(ws.join("TargetMain.lean"), "import LibA\ndef main : IO Unit := IO.println aVal\n").unwrap();
+    };
+    write_sources(&ws_lean);
+    write_sources(&ws_toml);
+
+    fs::write(
+        ws_lean.join("lakefile.lean"),
+        concat!(
+            "import Lake\nopen Lake DSL\n\n",
+            "package needspkg\n\n",
+            "lean_lib LibA\n\n",
+            "lean_lib LibB where\n",
+            "  extraDepTargets := #[`LibA]\n\n",
+            "lean_exe HelperExe where\n",
+            "  root := `HelperMain\n\n",
+            "lean_exe DriverExe where\n",
+            "  root := `DriverMain\n",
+            "  needs := #[PartialBuildKey.mk (.packageTarget .anonymous `LibA), PartialBuildKey.mk (.facet (.packageTarget .anonymous `LibB) `leanArts), PartialBuildKey.mk (.facet (.packageTarget .anonymous `LibA) `default), PartialBuildKey.mk (.packageTarget .anonymous `HelperExe)]\n\n",
+            "lean_exe TargetExe where\n",
+            "  root := `TargetMain\n",
+        ),
+    )
+    .unwrap();
+
+    fs::write(
+        ws_toml.join("lakefile.toml"),
+        concat!(
+            "name = \"needspkg\"\n\n",
+            "[[lean_lib]]\n",
+            "name = \"LibA\"\n\n",
+            "[[lean_lib]]\n",
+            "name = \"LibB\"\n",
+            "extraDepTargets = [\"LibA\"]\n\n",
+            "[[lean_exe]]\n",
+            "name = \"HelperExe\"\n",
+            "root = \"HelperMain\"\n\n",
+            "[[lean_exe]]\n",
+            "name = \"DriverExe\"\n",
+            "root = \"DriverMain\"\n",
+            "needs = [\"LibA\", \"LibB:leanArts\", \"LibA:default\", \"HelperExe\"]\n\n",
+            "[[lean_exe]]\n",
+            "name = \"TargetExe\"\n",
+            "root = \"TargetMain\"\n",
+        ),
+    )
+    .unwrap();
+
+    let run_build_in = |ws: &std::path::Path, target: &str, label: &str| {
+        let mut command = Command::new(&leap);
+        command
+            .current_dir(ws)
+            .args(["build", target])
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_BUILD_CACHE", run_cache())
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_BUILD_LANES", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        assert!(
+            output.status.success(),
+            "{label}:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        let bytes = fs::read(ws.join(".lake/leap/plan.json")).expect("plan.json");
+        let plan: serde_json::Value = serde_json::from_slice(&bytes).expect("parse plan.json");
+        plan.get("needs").cloned().unwrap_or(serde_json::Value::Null)
+    };
+
+    let lean_driver_needs = run_build_in(&ws_lean, "DriverExe", "lakefile.lean DriverExe");
+    let toml_driver_needs = run_build_in(&ws_toml, "DriverExe", "lakefile.toml DriverExe");
+    assert_eq!(
+        toml_driver_needs, lean_driver_needs,
+        "toml_workspace and LakeOptions must emit identical plan.needs for DriverExe"
+    );
+    assert!(
+        !toml_driver_needs.is_null() && !toml_driver_needs.as_array().unwrap().is_empty(),
+        "expected non-empty plan.needs for DriverExe"
+    );
+    assert!(
+        !ws_toml.join(".lake/leap/config").exists(),
+        "expected ws_toml DriverExe to resolve via native toml_workspace without LakeOptions"
+    );
+
+    let lean_target_needs = run_build_in(&ws_lean, "TargetExe", "lakefile.lean TargetExe");
+    let toml_target_needs = run_build_in(&ws_toml, "TargetExe", "lakefile.toml TargetExe");
+    assert_eq!(
+        toml_target_needs, lean_target_needs,
+        "toml_workspace and LakeOptions must emit identical plan.needs for TargetExe"
+    );
+    assert!(
+        !ws_toml.join(".lake/leap/config").exists(),
+        "expected ws_toml TargetExe to resolve via native toml_workspace without LakeOptions"
     );
 }
 
@@ -5212,8 +5351,16 @@ fn damaged_dependency_image_replays_the_requested_modules() {
     }
     write("App/Seed.lean", &imports);
     build("+App.Seed", "3");
+    // With sixteen more, too many to replay over the image of the first, the build makes one of all.
+    const MORE: usize = 16;
+    const ALL: usize = 64 + MORE;
     write("dep/Lib/A.lean", "module\npublic abbrev a := 42\n");
-    let full = |i| write("App/Test.lean", &format!("{imports}public import Lib.A\npublic theorem test{i} : a + z0 = 42 := rfl\n"));
+    let mut more = String::from("public import Lib.A\n");
+    for i in 1..MORE {
+        write(&format!("dep/Lib/B{i}.lean"), &format!("module\npublic abbrev b{i} := {i}\n"));
+        more.push_str(&format!("public import Lib.B{i}\n"));
+    }
+    let full = |i| write("App/Test.lean", &format!("{imports}{more}public theorem test{i} : a + z0 = 42 := rfl\n"));
     full(0);
     build("+App.Test", "3");
 
@@ -5232,15 +5379,15 @@ fn damaged_dependency_image_replays_the_requested_modules() {
         fs::rename(bad, path).unwrap();
     };
     fs::remove_dir_all(image(64)).unwrap();
-    let refused = image(65);
+    let refused = image(ALL);
     damage(&refused);
     // A concurrent reader keeps its files. The warning must reach the CLI.
     let reader = fs::File::open(refused.with_extension("lease")).unwrap();
     reader.lock_shared().unwrap();
     full(1);
     let (log, messages) = build("+App.Test", "1");
-    assert!(log.contains("kernel.image: projected 65/65") && log.contains("dependency kernel image unreadable"), "{log}");
-    assert!(log.contains(&format!("replaying 65/{} modules (prefix {toolchain})", toolchain + 65)), "{log}");
+    assert!(log.contains(&format!("kernel.image: projected {ALL}/{ALL}")) && log.contains("dependency kernel image unreadable"), "{log}");
+    assert!(log.contains(&format!("replaying {ALL}/{} modules (prefix {toolchain})", toolchain + ALL)), "{log}");
     assert!(messages.contains(&format!("warning: cannot repair kernel image {}", refused.join("kernel.image").display())), "{messages}");
     assert!(!messages.contains("Skipping further cache writes"), "{messages}");
     assert!(refused.join("kernel.image").exists());
@@ -5250,7 +5397,7 @@ fn damaged_dependency_image_replays_the_requested_modules() {
     let subset = |i| write("App/Test.lean", &format!("{imports}public abbrev a := z0\npublic theorem test{i} : a = 0 := rfl\n"));
     subset(2);
     let (log, messages) = build("+App.Test", "3");
-    assert!(log.contains("kernel.image: projected 64/65") && log.contains("dependency kernel image unreadable"), "{log}");
+    assert!(log.contains(&format!("kernel.image: projected 64/{ALL}")) && log.contains("dependency kernel image unreadable"), "{log}");
     assert!(!messages.contains("cannot repair kernel image"), "{messages}");
     assert!(!refused.exists());
     assert!(image(64).join("kernel.image").is_file());
@@ -11223,4 +11370,12 @@ fn leanchecker_reads_stock_modules_and_refuses_damaged_ones() {
             assert!(accepted != refused && (accepted || text.contains("error: ") && !text.contains("panic")), "{:?} {args:?}: {text}", &data[..104]);
         }
     }
+}
+
+/// Commands elaborated through `Elab.IO.processCommands` over an `importModules` environment run natively and match
+/// stock Lean on private names, custom `setMainModule`, anonymous instances, `panic!`, syntax/macros, `sorry`
+/// diagnostics/info trees, `realizeConst`/`getEqnsFor?`, environment branching, `loadExts := false`, and Lake DSL.
+#[test]
+fn process_commands_in_import_root_matches_stock() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/process_commands_import_root.lean"))]);
 }

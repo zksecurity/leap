@@ -901,7 +901,7 @@ fn compute_const_static_info(
             class_proj_nparams,
         };
     }
-    let Some(idx) = env.index_of(c) else {
+    let Some(idx) = env.unseen_index_of(c) else {
         return ConstStaticInfo {
             rigid: false,
             rigid_at_instances: false,
@@ -926,7 +926,7 @@ fn compute_const_static_info(
 }
 
 fn compute_const_not_prop(st: &Store, env: &Env, c: Name) -> bool {
-    let Some(idx) = env.index_of(c) else {
+    let Some(idx) = env.unseen_index_of(c) else {
         return false;
     };
     match env.unmaterialized_source(idx) {
@@ -974,7 +974,7 @@ fn level_is_always_zero_store(st: &Store, l: Level, depth: u8) -> bool {
 /// True when `c`'s resulting sort is syntactically `Type _` (`Sort (Succ _)`) under every universe
 /// instantiation, so values of type `c ...` are never proofs (`isProof` is always false).
 fn compute_const_always_type(st: &Store, env: &Env, c: Name) -> bool {
-    let Some(idx) = env.index_of(c) else {
+    let Some(idx) = env.unseen_index_of(c) else {
         return false;
     };
     match env.unmaterialized_source(idx) {
@@ -1009,7 +1009,7 @@ fn build_const_sub_plan(
     if nargs == 0 || !compute_const_static_info(st, env, info, wk, c).rigid {
         return None;
     }
-    let idx = env.index_of(c)?;
+    let idx = env.unseen_index_of(c)?;
     let mut ty_pos: Option<u32> = None;
     let mut is_succ_sort: Vec<bool> = Vec::with_capacity(nargs as usize);
     let mut val_candidates: Vec<u32> = Vec::new();
@@ -2307,7 +2307,7 @@ fn alias_ty_result<B: StaticExpr>(b: &B, c: Name, nargs: u32) -> Option<AliasTy>
     {
         return None;
     }
-    let i = env.index_of(c)?;
+    let i = env.unseen_index_of(c)?;
     if let Some((m, row)) = env.unmaterialized_source(i) {
         let sec = env.mapped_module(m).section();
         let body = Expr(sec.definition_node(row as usize)?);
@@ -2694,7 +2694,7 @@ fn alias_result<B: StaticExpr>(b: &B, c: Name, nargs: u32) -> Option<AliasRoot> 
     {
         return None;
     }
-    let i = env.index_of(c)?;
+    let i = env.unseen_index_of(c)?;
     if let Some((m, row)) = env.unmaterialized_source(i) {
         let sec = env.mapped_module(m).section();
         let body = Expr(sec.definition_node(row as usize)?);
@@ -2916,7 +2916,7 @@ fn rewrites_alias_result<B: StaticExpr>(b: &B, c: Name, nargs: u32) -> Option<Ro
     {
         return None;
     }
-    let i = env.index_of(c)?;
+    let i = env.unseen_index_of(c)?;
     if let Some((m, row)) = env.unmaterialized_source(i) {
         let sec = env.mapped_module(m).section();
         let body = Expr(sec.definition_node(row as usize)?);

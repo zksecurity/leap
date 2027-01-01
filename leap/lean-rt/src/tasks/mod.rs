@@ -45,6 +45,9 @@ struct SharedState {
 
 static SHARED_STATE: LazyLock<Mutex<SharedState>> = LazyLock::new(Default::default);
 const FAILED_ACTION: usize = 1;
+/// How long a fiber that can run lets the commands of others go first ([`Tasks::begin_command`]). One of them can wait for
+/// what this fiber does next, a cancellation for example, in a loop that never lets the scheduler run out of work.
+const COMMAND_TURN: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub(crate) fn transit_enter(pid: u32) {
     *SHARED_STATE.lock().unwrap().in_transit.entry(pid).or_insert(0) += 1;
@@ -89,6 +92,7 @@ struct Context {
     native_cell_context: *const usize,
     native_trapped: u64,
     native_trap: Option<Trap>,
+    capi: crate::capi::FiberState,
     host: HostState,
 }
 
@@ -105,6 +109,7 @@ impl Context {
             native_cell_context: &ESCAPED_CONTEXT,
             native_trapped: 0,
             native_trap: None,
+            capi: crate::capi::FiberState::default(),
             host: HostState::default(),
         }
     }
@@ -119,6 +124,10 @@ struct Fiber {
     blocked: bool,
     /// Whether it is in [`Scheduler::runnable`].
     queued: bool,
+    /// How many commands had begun when it was suspended.
+    suspended_at: Option<u64>,
+    /// Since when it can run again.
+    ready_since: Option<std::time::Instant>,
     /// Running synchronous dependents of a promise resolved by the event loop, holding the child reap epoch
     /// captured when the outermost callback dispatch began.
     event_callback: Option<u64>,
@@ -137,6 +146,9 @@ struct Scheduler {
     current: usize,
     /// The fibers that can run, in the order they became runnable, each once.
     runnable: VecDeque<usize>,
+    /// How many commands have begun, and those running: the fiber of each and its number.
+    commands_begun: u64,
+    commands: Vec<(usize, u64)>,
     /// Stacks of finished fibers, for new ones.
     pool: Vec<(fiber::Stack, crate::interp::Stack)>,
     /// A finished fiber, whose stacks go to the pool once another runs.
@@ -217,11 +229,14 @@ impl Tasks {
             || !self.sched.runnable.is_empty()
             || self.sched.fibers.iter().enumerate().any(|(i, f)| i != self.sched.current && i != 0 && f.is_some())
     }
+    /// Give up a task that never runs. Another thread can hold it longer, but its action is this one's.
+    fn forget(task: Obj) { drop(task.borrow().task_replace_action(Obj::scalar(0))); }
     /// Discard queued tasks and suspended fibers whose elaboration context is ending.
     pub fn end_declaration(&mut self) {
         for queue in &mut self.ready {
             for task in queue.drain(..) {
                 self.contexts.remove(&(task.borrow().addr()));
+                Self::forget(task);
             }
         }
         self.event_completions.clear();
@@ -233,6 +248,7 @@ impl Tasks {
             }
         }
         s.runnable.clear();
+        s.commands.retain(|&(f, _)| f == s.current);
         self.waiters.clear();
         self.sync.clear();
         self.canceled.clear();
@@ -259,27 +275,68 @@ impl Scheduler {
             return;
         }
         fb.queued = true;
+        fb.ready_since.get_or_insert_with(std::time::Instant::now);
         if front { self.runnable.push_front(f) } else { self.runnable.push_back(f) }
     }
-    /// The next fiber to run other than the running one.
-    fn next(&mut self) -> Option<usize> {
-        while let Some(f) = self.runnable.pop_front() {
-            if let Some(fb) = self.fibers[f].as_mut() {
-                fb.queued = false;
-                if f != self.current {
-                    return Some(f);
-                }
+    /// The next fiber to run other than the running one, which no other's command goes before.
+    fn next(&mut self) -> Option<usize> { self.take_next(|s, f| !s.waits_for_command(f)) }
+    /// The next fiber to run other than the running one, when nothing else can go on.
+    fn next_of_any(&mut self) -> Option<usize> { self.take_next(|_, _| true) }
+
+    fn take_next(&mut self, may_run: impl Fn(&Self, usize) -> bool) -> Option<usize> {
+        let mut i = 0;
+        while let Some(&f) = self.runnable.get(i) {
+            let gone = self.fibers[f].is_none() || f == self.current;
+            if !gone && !may_run(self, f) {
+                i += 1;
+                continue;
             }
+            self.runnable.remove(i);
+            if let Some(fb) = self.fibers[f].as_mut() { fb.queued = false; }
+            if !gone { return Some(f); }
         }
         None
     }
+
+    /// Whether fiber `f`, which is in [`block`], goes on.
+    fn goes_on(&self, f: usize) -> bool { !self.fibers[f].as_ref().unwrap().blocked && !self.waits_for_command(f) }
+
+    /// Whether the running fiber `cur`, which is in [`block`], goes on, or another that no command goes before.
+    fn any_goes_on(&self, cur: usize) -> bool {
+        self.goes_on(cur) || self.runnable.iter().any(|&f| f != cur && self.fibers[f].is_some() && !self.waits_for_command(f))
+    }
+
+    /// Whether the running fiber `cur` or one that can run lets a command go first.
+    fn lets_commands_go_first(&self, cur: usize) -> bool {
+        !self.fibers[cur].as_ref().unwrap().blocked || self.runnable.iter().any(|&f| f != cur && self.fibers[f].is_some())
+    }
+
+    /// Whether a command of another fiber that began while `f` was suspended is still running, for which `f` waits.
+    fn waits_for_command(&self, f: usize) -> bool {
+        let fb = self.fibers[f].as_ref().unwrap();
+        let Some(at) = fb.suspended_at else { return false };
+        self.commands.iter().any(|&(other, number)| other != f && number > at)
+            && fb.ready_since.is_none_or(|t| t.elapsed() < COMMAND_TURN)
+    }
+}
+
+impl Tasks {
+    /// The running fiber begins a command, which the host elaborates in state that all fibers share: those suspended now go
+    /// on after it. Returns its number, for `end_command`.
+    pub fn begin_command(&mut self) -> u64 {
+        let s = &mut self.sched;
+        s.commands_begun += 1;
+        s.commands.push((s.current, s.commands_begun));
+        s.commands_begun
+    }
+    pub fn end_command(&mut self, number: u64) { self.sched.commands.retain(|&(_, n)| n != number); }
 }
 
 /// The running fiber's index, making the thread's own fiber the first when none has run yet.
 fn current<H: Host>(rt: &mut Rt<H>) -> usize {
     let s = &mut rt.tasks.sched;
     if s.fibers.is_empty() {
-        s.fibers.push(Some(Fiber { stack: None, sp: std::ptr::null_mut(), ctx: Context::new(crate::interp::Stack::none()), blocked: false, queued: false, event_callback: None, io_request: None, start: None, task: None }));
+        s.fibers.push(Some(Fiber { stack: None, sp: std::ptr::null_mut(), ctx: Context::new(crate::interp::Stack::none()), blocked: false, queued: false, suspended_at: None, ready_since: None, event_callback: None, io_request: None, start: None, task: None }));
     }
     s.current
 }
@@ -298,6 +355,7 @@ fn swap_context<H: Host>(rt: &mut Rt<H>, ctx: &mut Context, saving: bool) {
         ctx.native_trapped = st.ctx.trapped.replace(ctx.native_trapped);
         std::mem::swap(&mut st.trap, &mut ctx.native_trap);
     }
+    crate::capi::swap_fiber_state(&mut ctx.capi);
     let beats = if saving { H::heartbeats(rt) } else { 0 };
     // The host swaps each fiber's fractional work with its registers.
     // Only the whole counter is thread-local. IO.setNumHeartbeats would
@@ -312,6 +370,10 @@ fn swap_context<H: Host>(rt: &mut Rt<H>, ctx: &mut Context, saving: bool) {
 fn switch_to<H: Host>(rt: &mut Rt<H>, next: usize) {
     let cur = rt.tasks.sched.current;
     debug_assert_ne!(cur, next);
+    let begun = rt.tasks.sched.commands_begun;
+    let fiber = rt.tasks.sched.fibers[cur].as_mut().unwrap();
+    let suspended_here = fiber.suspended_at.is_none();
+    fiber.suspended_at.get_or_insert(begun);
     // The running fiber's state goes to its context, then the next one's comes out of its own.
     let mut ctx = std::mem::replace(&mut rt.tasks.sched.fibers[cur].as_mut().unwrap().ctx, Context::new(crate::interp::Stack::none()));
     let next_top = rt.tasks.sched.fibers[next].as_ref().unwrap().stack.as_ref().map(|s| s.top());
@@ -331,6 +393,10 @@ fn switch_to<H: Host>(rt: &mut Rt<H>, next: usize) {
     let to = rt.tasks.sched.fibers[next].as_ref().unwrap().sp;
     crate::segv::run_on(rt.tasks.sched.fibers[next].as_ref().unwrap().stack.as_ref().map(|s| s.guard()));
     unsafe { fiber::switch(save, to) };
+    if suspended_here {
+        let fiber = rt.tasks.sched.fibers[cur].as_mut().unwrap();
+        (fiber.suspended_at, fiber.ready_since) = (None, None);
+    }
     resumed(rt);
 }
 
@@ -360,7 +426,7 @@ extern "C" fn fiber_entry<H: Host>(arg: usize) -> ! {
     // Finished: the fiber that runs next frees this one's stacks.
     let s = &mut rt.tasks.sched;
     s.finished = Some(cur);
-    let next = s.next().unwrap_or_else(|| {
+    let next = s.next().or_else(|| s.commands.iter().rev().map(|&(f, _)| f).find(|&f| f != cur)).unwrap_or_else(|| {
         // None can run: a blocked fiber runs, to find that out itself (the thread's own, which a wait always reaches).
         (0..s.fibers.len()).find(|&i| i != cur && s.fibers[i].is_some()).expect("a fiber besides a finished one")
     });
@@ -385,7 +451,7 @@ fn spawn<H: Host>(rt: &mut Rt<H>, task: Obj, host: HostState, run: impl FnOnce(&
     let s = &mut rt.tasks.sched;
     let mut ctx = Context::new(interp);
     ctx.host = host;
-    let fiber = Fiber { stack: Some(stack), sp, ctx, blocked: false, queued: false, event_callback: None, io_request: None, start: Some(start), task: Some(task) };
+    let fiber = Fiber { stack: Some(stack), sp, ctx, blocked: false, queued: false, suspended_at: None, ready_since: None, event_callback: None, io_request: None, start: Some(start), task: Some(task) };
     let id = match s.fibers.iter().position(|f| f.is_none()) {
         Some(i) => {
             s.fibers[i] = Some(fiber);
@@ -435,26 +501,41 @@ fn lasting_without_conversion<H: Host>(rt: &Rt<H>, value: Ref<'_>) -> bool {
 }
 
 /// Suspend the running fiber until something wakes it, running the others meanwhile and the event loop when none can
-/// run. Fails when nothing can wake it: no fiber can run and the loop has nothing to wait for.
+/// run. Fails when nothing can wake it: no fiber can run and the loop has nothing to wait for. Once woken, it lets the
+/// commands that others began meanwhile end first ([`Tasks::begin_command`]).
 pub(crate) fn block<H: Host>(rt: &mut Rt<H>) -> R<()> {
     let cur = current(rt);
-    rt.tasks.sched.fibers[cur].as_mut().unwrap().blocked = true;
+    let begun = rt.tasks.sched.commands_begun;
+    let fiber = rt.tasks.sched.fibers[cur].as_mut().unwrap();
+    fiber.blocked = true;
+    fiber.suspended_at = Some(begun);
     let result = (|| {
-        while rt.tasks.sched.fibers[cur].as_ref().unwrap().blocked {
+        while !rt.tasks.sched.goes_on(cur) {
             if let Some(next) = rt.tasks.sched.next() {
+                // Woken already, and only letting a command go first: no other event wakes it.
+                if !rt.tasks.sched.fibers[cur].as_ref().unwrap().blocked { rt.tasks.sched.queue(cur, false); }
                 switch_to(rt, next);
             } else if !run_ready(rt)? {
-                if !rt.tasks.sched.fibers[cur].as_ref().unwrap().blocked { continue; }
-                if process_shared_completions(rt, true)? { continue; }
+                // Both can wake a fiber without starting one.
+                if process_shared_completions(rt, true)? || rt.tasks.sched.any_goes_on(cur) { continue; }
                 if shared_pending(rt) {
                     let before = COMPLETION_GENERATION.load(Ordering::Acquire);
                     crate::prims::uv::poll_nowait(rt)?;
-                    if !rt.tasks.sched.fibers[cur].as_ref().unwrap().blocked { continue; }
-                    if process_shared_completions(rt, true)? { continue; }
+                    if process_shared_completions(rt, true)? || rt.tasks.sched.any_goes_on(cur) { continue; }
                     let (waiting, changed) = &*COMPLETION_WAIT;
                     let guard = waiting.lock().unwrap();
                     if COMPLETION_GENERATION.load(Ordering::Acquire) == before {
                         drop(changed.wait_timeout(guard, std::time::Duration::from_millis(10)).unwrap());
+                    }
+                } else if rt.tasks.sched.lets_commands_go_first(cur) {
+                    if crate::prims::uv::poll_nowait(rt)? {
+                        // What the events made ready goes first. Else an event of the command's comes, or the end of the turn.
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    } else if !rt.tasks.sched.fibers[cur].as_ref().unwrap().blocked {
+                        // The command waits for a fiber that lets it go first.
+                        break;
+                    } else if let Some(next) = rt.tasks.sched.next_of_any() {
+                        switch_to(rt, next);
                     }
                 } else if !crate::prims::uv::run_once(rt)? {
                     return trap("waiting on something no running task or event can bring about");
@@ -463,7 +544,9 @@ pub(crate) fn block<H: Host>(rt: &mut Rt<H>) -> R<()> {
         }
         Ok(())
     })();
-    rt.tasks.sched.fibers[cur].as_mut().unwrap().blocked = false;
+    let fiber = rt.tasks.sched.fibers[cur].as_mut().unwrap();
+    fiber.blocked = false;
+    (fiber.suspended_at, fiber.ready_since) = (None, None);
     result
 }
 
@@ -482,8 +565,14 @@ pub fn finish<H: Host>(rt: &mut Rt<H>) -> R<()> {
         s.queue(cur, false);
         if let Some(next) = s.next() {
             switch_to(rt, next);
-        } else if !run_ready(rt)? && !crate::prims::uv::run_once(rt)? {
-            return Ok(());
+        } else if !run_ready(rt)? {
+            // Looking for ready tasks can have woken a fiber.
+            if let Some(next) = rt.tasks.sched.next() {
+                switch_to(rt, next);
+            } else if !crate::prims::uv::run_once(rt)? {
+                let Some(next) = rt.tasks.sched.next_of_any() else { return Ok(()) };
+                switch_to(rt, next);
+            }
         }
     }
 }
@@ -494,6 +583,7 @@ pub(crate) fn wake<H: Host>(rt: &mut Rt<H>, f: usize) {
     if let Some(Some(fb)) = s.fibers.get_mut(f) {
         if fb.blocked {
             fb.blocked = false;
+            fb.ready_since = Some(std::time::Instant::now());
             if f != s.current {
                 s.queue(f, false);
             }
@@ -549,6 +639,8 @@ fn process_shared_completions<H: Host>(rt: &mut Rt<H>, force: bool) -> R<bool> {
 
 impl Drop for Tasks {
     fn drop(&mut self) {
+        for task in self.ready.iter_mut().flat_map(|q| q.drain(..)) { Self::forget(task); }
+        for task in self.dependents.drain().flat_map(|(_, (_, waiting))| waiting) { Self::forget(task); }
         SHARED_STATE.lock().unwrap().runtimes.remove(&self.id);
         notify_shared_completion();
     }
@@ -973,59 +1065,61 @@ crate::prim! {
         task_value(rt, t)
     }
 }
-crate::prim! {
-    /// `IO.waitAny (tasks : @& List (Task α)) (h)`: the value of the first task of `tasks` to finish.
-    pub(crate) fn io_wait_any(rt, _t: Erased, tasks: Ref, _h: Erased, _w: Erased) -> Obj {
-        loop {
-            let mut l = tasks;
-            while !l.is_scalar() {
-                if let Some(v) = value(rt, l.field(0))? {
-                    return Ok(v);
-                }
-                l = l.field(1);
+/// Wait for the first task in `tasks` (`List (Task α)`) to complete, returning `(task_addr, value)`.
+fn io_wait_any_task<H: Host>(rt: &mut Rt<H>, tasks: Ref<'_>) -> R<(usize, Obj)> {
+    loop {
+        let mut l = tasks;
+        while !l.is_scalar() {
+            let t = l.field(0);
+            if let Some(v) = value(rt, t)? {
+                return Ok((t.addr(), v));
             }
-            if run_ready(rt)? {
-                continue;
-            }
-            let me = running(rt);
-            let mut l = tasks;
-            while !l.is_scalar() {
-                let t = l.field(0);
-                rt.tasks.waiters.entry(t.addr()).or_insert_with(|| (t.to_owned(), Vec::new())).1.push(me);
-                if t.task_owner() != rt.tasks.id { t.task_observe(); }
-                l = l.field(1);
-            }
-            let mut complete = false;
-            l = tasks;
-            while !l.is_scalar() {
-                complete |= !matches!(value(rt, l.field(0)), Ok(None));
-                l = l.field(1);
-            }
-            if complete {
-                l = tasks;
-                while !l.is_scalar() {
-                    unwatch(rt, l.field(0), me);
-                    l = l.field(1);
-                }
-                continue;
-            }
-            let result = block(rt);
+            l = l.field(1);
+        }
+        if run_ready(rt)? {
+            continue;
+        }
+        let me = running(rt);
+        let mut l = tasks;
+        while !l.is_scalar() {
+            let t = l.field(0);
+            rt.tasks.waiters.entry(t.addr()).or_insert_with(|| (t.to_owned(), Vec::new())).1.push(me);
+            if t.task_owner() != rt.tasks.id { t.task_observe(); }
+            l = l.field(1);
+        }
+        let mut complete = false;
+        l = tasks;
+        while !l.is_scalar() {
+            complete |= !matches!(value(rt, l.field(0)), Ok(None));
+            l = l.field(1);
+        }
+        if complete {
             l = tasks;
             while !l.is_scalar() {
                 unwatch(rt, l.field(0), me);
                 l = l.field(1);
             }
-            result?;
+            continue;
         }
+        let result = block(rt);
+        l = tasks;
+        while !l.is_scalar() {
+            unwatch(rt, l.field(0), me);
+            l = l.field(1);
+        }
+        result?;
+    }
+}
+crate::prim! {
+    /// `IO.waitAny (tasks : @& List (Task α)) (h)`: the value of the first task of `tasks` to finish.
+    pub(crate) fn io_wait_any(rt, _t: Erased, tasks: Ref, _h: Erased, _w: Erased) -> Obj {
+        io_wait_any_task(rt, tasks).map(|(_, v)| v)
     }
 }
 crate::prim! {
     /// `IO.getTaskState (t : @&)`: waiting (0), running (1) or finished (2).
     pub(crate) fn io_task_state(rt, _t: Erased, t: Ref, _w: Erased) -> u8 {
-        if value(rt, t)?.is_some() {
-            return Ok(2);
-        }
-        Ok(if t.task_action_scalar().is_none() { 0 } else { 1 })
+        capi_io_task_state(rt, t)
     }
 }
 /// Mark task `t` cancelled.
@@ -1035,18 +1129,14 @@ fn cancel<H: Host>(rt: &mut Rt<H>, t: Ref<'_>) {
 crate::prim! {
     /// `IO.cancel (t : @&)`: the task, and the tasks that come to depend on it, see `IO.checkCanceled` true.
     pub(crate) fn io_cancel(rt, _t: Erased, t: Ref, _w: Erased) -> Obj {
-        if value(rt, t)?.is_none() {
-            cancel(rt, t);
-        }
+        capi_io_cancel(rt, t)?;
         Ok(Obj::scalar(0))
     }
 }
 crate::prim! {
     /// `IO.checkCanceled`: whether the running task was cancelled.
     pub(crate) fn io_check_canceled(rt, _w: Erased) -> bool {
-        let cur = current(rt);
-        let t = rt.tasks.sched.fibers[cur].as_ref().unwrap().task.as_ref();
-        Ok(t.is_some_and(|task| rt.tasks.canceled.contains_key(&(task.borrow().addr()))))
+        capi_io_check_canceled(rt)
     }
 }
 
@@ -1198,9 +1288,62 @@ pub fn sleep<H: Host>(rt: &mut Rt<H>, ms: u64) -> R<()> {
 crate::prim! {
     /// `dbgSleep (ms) (f)`: `IO.sleep`'s implementation; the task sleeps, the others run.
     pub(crate) fn dbg_sleep(rt, _t: Erased, ms: u32, f: Obj) -> Obj {
-        sleep(rt, ms as u64)?;
-        rt.apply_obj(f, [Obj::scalar(0)])
+        capi_dbg_sleep(rt, ms, f)
     }
+}
+
+/// C ABI task helpers (`lean_task_*`, `lean_io_*_core`, `lean_dbg_sleep`), shared with the primitives above.
+pub(crate) fn capi_task_pure<H: Host>(rt: &mut Rt<H>, v: Obj) -> R<Obj> {
+    Ok(pure_task(rt, v))
+}
+pub(crate) fn capi_task_spawn<H: Host>(rt: &mut Rt<H>, c: Obj, prio: u32) -> R<Obj> {
+    submit(rt, START, Obj::scalar(0), c, (prio.min(DEDICATED as u32)) as usize)
+}
+pub(crate) fn capi_task_map<H: Host>(rt: &mut Rt<H>, f: Obj, t: Obj, prio: u32, sync: bool) -> R<Obj> {
+    map_or_bind(rt, 0, t, f, Obj::scalar(prio.min(DEDICATED as u32) as usize), u8::from(sync))
+}
+pub(crate) fn capi_task_bind<H: Host>(rt: &mut Rt<H>, x: Obj, f: Obj, prio: u32, sync: bool) -> R<Obj> {
+    map_or_bind(rt, BIND, x, f, Obj::scalar(prio.min(DEDICATED as u32) as usize), u8::from(sync))
+}
+pub(crate) fn capi_task_get<H: Host>(rt: &mut Rt<H>, t: Ref<'_>) -> R<usize> {
+    crate::obj::mark_impure();
+    let owned = task_value(rt, t.to_owned())?;
+    let addr = match try_result(t)? {
+        Some(r) => r.addr(),
+        None => {
+            // When the task cell did not cache the value, marking persistent intentionally leaks one value per such
+            // call so the borrowed pointer stays valid for the C caller.
+            owned.mark_persistent();
+            owned.clone().into_raw() as usize
+        }
+    };
+    drop(owned);
+    Ok(addr)
+}
+pub(crate) fn capi_io_cancel<H: Host>(rt: &mut Rt<H>, t: Ref<'_>) -> R<()> {
+    if value(rt, t)?.is_none() {
+        cancel(rt, t);
+    }
+    Ok(())
+}
+pub(crate) fn capi_io_check_canceled<H: Host>(rt: &mut Rt<H>) -> R<bool> {
+    let cur = current(rt);
+    let t = rt.tasks.sched.fibers[cur].as_ref().unwrap().task.as_ref();
+    Ok(t.is_some_and(|task| rt.tasks.canceled.contains_key(&(task.borrow().addr()))))
+}
+pub(crate) fn capi_io_task_state<H: Host>(rt: &mut Rt<H>, t: Ref<'_>) -> R<u8> {
+    if value(rt, t)?.is_some() {
+        return Ok(2);
+    }
+    Ok(if t.task_action_scalar().is_none() { 0 } else { 1 })
+}
+/// `lean_io_wait_any_core (task_list : @& List (Task α))`: returns the borrowed address of the first finished task.
+pub(crate) fn capi_io_wait_any<H: Host>(rt: &mut Rt<H>, tasks: Ref<'_>) -> R<usize> {
+    io_wait_any_task(rt, tasks).map(|(addr, _)| addr)
+}
+pub(crate) fn capi_dbg_sleep<H: Host>(rt: &mut Rt<H>, ms: u32, f: Obj) -> R<Obj> {
+    sleep(rt, ms as u64)?;
+    rt.apply_obj(f, [Obj::scalar(0)])
 }
 
 pub(crate) use sync::{condvar_new, condvar_notify_all, condvar_notify_one, condvar_wait, mutex_lock, mutex_new, mutex_try_lock, mutex_unlock, recmutex_lock, recmutex_try_lock, recmutex_unlock, shared_read, shared_try_read, shared_try_write, shared_unlock_read, shared_unlock_write, shared_write};
@@ -1231,6 +1374,222 @@ mod tests {
             assert!(rt.import_thunks);
         });
         assert!(!rt.import_thunks);
+    }
+
+    /// A fiber that is suspended when another begins a command goes on after it, however soon it can run again.
+    #[test]
+    fn suspended_fibers_let_a_command_go_first() {
+        let mut rt = Rt::new(NoHost);
+        let order = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let [command, other] = [(); 2].map(|()| pending_task(&mut rt, Obj::scalar(0)));
+        let promise = new_promise(&mut rt);
+        let begun = promise.borrow().task().to_owned();
+        let (handle, awaited, of_other) = (other.clone(), begun.clone(), order.clone());
+        spawn(&mut rt, other.clone(), HostState::default(), move |rt| {
+            task_value(rt, awaited)?;
+            of_other.borrow_mut().push("other");
+            complete(rt, handle.borrow(), Obj::scalar(0))
+        });
+        let (handle, of_command) = (command.clone(), order.clone());
+        spawn(&mut rt, command.clone(), HostState::default(), move |rt| {
+            // No event is dispatched before the caller waits, too.
+            sleep(rt, 0)?;
+            let number = rt.tasks.begin_command();
+            // The caller and the other can run from here on.
+            resolve(rt, promise.borrow(), Obj::scalar(7))?;
+            sleep(rt, 20)?;
+            of_command.borrow_mut().push("command");
+            rt.tasks.end_command(number);
+            complete(rt, handle.borrow(), Obj::scalar(0))
+        });
+        task_value(&mut rt, begun).unwrap();
+        order.borrow_mut().push("main");
+        for task in [other, command] { task_value(&mut rt, task).unwrap(); }
+        assert_eq!(order.borrow()[0], "command");
+        assert_eq!(order.borrow().len(), 3);
+    }
+
+    /// The last event of all wakes the command, which then goes on before its caller.
+    #[test]
+    fn last_event_resumes_the_command_before_its_caller() {
+        let mut rt = Rt::new(NoHost);
+        let command = pending_task(&mut rt, Obj::scalar(0));
+        let handle = command.clone();
+        spawn(&mut rt, command.clone(), HostState::default(), move |rt| {
+            let number = rt.tasks.begin_command();
+            let gate = new_promise(rt);
+            let start = gate.borrow().task().to_owned();
+            let done = handle.clone();
+            let child = pending_task(rt, Obj::scalar(0));
+            spawn(rt, child, HostState::default(), move |rt| {
+                task_value(rt, start)?;
+                task_value(rt, done)?;
+                Ok(())
+            });
+            resolve(rt, gate.borrow(), Obj::scalar(7))?;
+            sleep(rt, 20)?;
+            rt.tasks.end_command(number);
+            complete(rt, handle.borrow(), Obj::scalar(0))
+        });
+        assert!(rt.tasks.sched.commands.is_empty(), "caller ran with the command still open");
+        task_value(&mut rt, command).unwrap();
+    }
+
+    /// A dropped promise wakes the command, without starting a fiber or an event: it goes on before its caller.
+    #[test]
+    fn dropped_promise_resumes_command_before_caller() {
+        let mut rt = Rt::new(NoHost);
+        let command = pending_task(&mut rt, Obj::scalar(0));
+        let handle = command.clone();
+        spawn(&mut rt, command.clone(), HostState::default(), move |rt| {
+            let number = rt.tasks.begin_command();
+            let gate = new_promise(rt);
+            let start = gate.borrow().task().to_owned();
+            let promise = new_promise(rt);
+            let dropped = promise.borrow().task().to_owned();
+            let child = pending_task(rt, Obj::scalar(0));
+            let id = std::rc::Rc::new(std::cell::Cell::new(0));
+            let of_child = id.clone();
+            spawn(rt, child, HostState::default(), move |rt| {
+                task_value(rt, start)?;
+                drop(promise);
+                of_child.set(running(rt));
+                block(rt)
+            });
+            resolve(rt, gate.borrow(), Obj::scalar(7))?;
+            task_value(rt, dropped)?;
+            wake(rt, id.get());
+            rt.tasks.end_command(number);
+            complete(rt, handle.borrow(), Obj::scalar(0))
+        });
+        assert!(rt.tasks.sched.commands.is_empty(), "caller ran with the command still open");
+        task_value(&mut rt, command).unwrap();
+    }
+
+    /// At the end of a program, a dropped promise wakes a fiber before the event loop waits for an event.
+    #[test]
+    fn finish_delivers_a_dropped_promise_before_waiting_for_io() {
+        use std::sync::atomic::AtomicBool;
+        static FIRED: AtomicBool = AtomicBool::new(false);
+        extern "C" fn tick(_: *mut c_void) { FIRED.store(true, Ordering::Relaxed); }
+        let mut rt = Rt::new(NoHost);
+        let timer = crate::prims::uv::UvHandle::timer().unwrap();
+        let promise = new_promise(&mut rt);
+        let dropped = promise.borrow().task().to_owned();
+        let child = pending_task(&mut rt, Obj::scalar(0));
+        spawn(&mut rt, child, HostState::default(), move |rt| {
+            task_value(rt, dropped)?;
+            timer.timer_stop();
+            timer.close();
+            Ok(())
+        });
+        assert_eq!(timer.timer_start(tick, 100, 0), 0);
+        drop(promise);
+        finish(&mut rt).unwrap();
+        assert!(!FIRED.load(Ordering::Relaxed));
+    }
+
+    /// The turn of a command starts when the fiber is woken, not when the fiber gave way to another while it was blocked.
+    #[test]
+    fn blocked_time_does_not_spend_a_command_turn() {
+        let mut rt = Rt::new(NoHost);
+        let command = pending_task(&mut rt, Obj::scalar(0));
+        let handle = command.clone();
+        let promise = new_promise(&mut rt);
+        let begun = promise.borrow().task().to_owned();
+        spawn(&mut rt, command.clone(), HostState::default(), move |rt| {
+            // No event is dispatched before the caller waits.
+            sleep(rt, 0)?;
+            let caller = rt.tasks.sched.fibers[0].as_mut().unwrap();
+            caller.ready_since = std::time::Instant::now().checked_sub(COMMAND_TURN);
+            let number = rt.tasks.begin_command();
+            resolve(rt, promise.borrow(), Obj::scalar(7))?;
+            sleep(rt, 20)?;
+            rt.tasks.end_command(number);
+            complete(rt, handle.borrow(), Obj::scalar(0))
+        });
+        task_value(&mut rt, begun).unwrap();
+        assert!(rt.tasks.sched.commands.is_empty(), "the caller did not give the new command its turn");
+        task_value(&mut rt, command).unwrap();
+    }
+
+    /// A fiber that was woken and then let a command go first goes on when the command waits for it.
+    #[test]
+    fn woken_caller_can_resolve_a_promise() {
+        let mut rt = Rt::new(NoHost);
+        let command = pending_task(&mut rt, Obj::scalar(0));
+        let handle = command.clone();
+        let reply = new_promise(&mut rt);
+        let response = reply.borrow().task().to_owned();
+        let promise = new_promise(&mut rt);
+        let begun = promise.borrow().task().to_owned();
+        spawn(&mut rt, command.clone(), HostState::default(), move |rt| {
+            // No event is dispatched before the caller waits.
+            sleep(rt, 0)?;
+            let number = rt.tasks.begin_command();
+            resolve(rt, promise.borrow(), Obj::scalar(7))?;
+            let gate = new_promise(rt);
+            let start = gate.borrow().task().to_owned();
+            let done = handle.clone();
+            let child = pending_task(rt, Obj::scalar(0));
+            spawn(rt, child, HostState::default(), move |rt| {
+                task_value(rt, start)?;
+                task_value(rt, done)?;
+                Ok(())
+            });
+            resolve(rt, gate.borrow(), Obj::scalar(7))?;
+            sleep(rt, 20)?;
+            assert!(value(rt, response.borrow())?.is_none(), "the caller went on before the command waited");
+            task_value(rt, response)?;
+            rt.tasks.end_command(number);
+            complete(rt, handle.borrow(), Obj::scalar(0))
+        });
+        let start = std::time::Instant::now();
+        task_value(&mut rt, begun).unwrap();
+        resolve(&mut rt, reply.borrow(), Obj::scalar(3)).unwrap();
+        task_value(&mut rt, command).unwrap();
+        assert!(start.elapsed() < COMMAND_TURN / 2);
+    }
+
+    /// A command that waits for what a suspended fiber does next doesn't keep it from going on.
+    #[test]
+    fn a_command_can_wait_for_a_suspended_fiber() {
+        let mut rt = Rt::new(NoHost);
+        let start = std::time::Instant::now();
+        let (promise, command) = (new_promise(&mut rt), pending_task(&mut rt, Obj::scalar(0)));
+        let (handle, awaited) = (command.clone(), promise.borrow().task().to_owned());
+        spawn(&mut rt, command.clone(), HostState::default(), move |rt| {
+            let number = rt.tasks.begin_command();
+            let value = task_value(rt, awaited)?;
+            rt.tasks.end_command(number);
+            complete(rt, handle.borrow(), value)
+        });
+        sleep(&mut rt, 5).unwrap();
+        resolve(&mut rt, promise.borrow(), Obj::scalar(7)).unwrap();
+        let value = task_value(&mut rt, command).unwrap();
+        assert!(start.elapsed() < COMMAND_TURN / 2);
+        drop(value);
+    }
+
+    /// Sharing a task that hasn't run leaves its action, which can hold results of this runtime's, to its scheduler. Another
+    /// thread can be the last to hold a task whose scheduler has ended.
+    #[test]
+    fn a_shared_task_leaves_its_action_to_its_scheduler() {
+        let mut rt = Rt::new(NoHost);
+        let local = Obj::completed_task(Obj::ctor(0, [Obj::scalar(1)], 0), rt.tasks.id);
+        assert!(!local.borrow().task_state().converted);
+        for persistent in [false, true] {
+            let task = pending_task(&mut rt, action(START, Obj::scalar(0), local.clone(), 0));
+            if persistent { task.clone().mark_persistent() } else { task.mark_mt() }
+            assert!(local.borrow().ref_count() > 0);
+            rt.tasks.ready[0].push_back(task.clone());
+            if persistent { rt.tasks.end_declaration() } else {
+                let ended = std::mem::replace(&mut rt.tasks, Tasks::new());
+                drop(ended);
+            }
+            assert_eq!(task.borrow().task_action_scalar(), Some(0));
+        }
+        assert_eq!(local.borrow().ref_count(), 1);
     }
 
     #[test]
@@ -1544,4 +1903,96 @@ mod tests {
         assert_eq!(rt.trap_frames(), "prim_wait < waiter_outer");
         assert!(rt.trapped_frames.is_empty());
     }
+
+    /// Two fibers inside C calls concurrently that leave in the opposite order keep their own `CURRENT` and `TRAPPED`
+    /// state: neither loses its active runtime on a later callback nor steals the other fiber's trap (#1752).
+    #[test]
+    fn capi_current_and_trapped_are_isolated_per_fiber() {
+        let mut rt = Rt::new(NoHost);
+        let p1 = new_promise(&mut rt);
+        let p1_wait = p1.borrow().task().to_owned();
+        let p2 = new_promise(&mut rt);
+        let p2_wait = p2.borrow().task().to_owned();
+        let t1 = pending_task(&mut rt, Obj::scalar(0));
+        let t1_handle = t1.clone();
+        let t2 = pending_task(&mut rt, Obj::scalar(0));
+        let t2_handle = t2.clone();
+
+        spawn(&mut rt, t1.clone(), HostState::default(), move |rt| {
+            let rt_ptr = rt as *mut Rt<NoHost> as *mut ();
+            let guard = crate::capi::Current::enter(rt_ptr, crate::interp::dispatch_from_c::<NoHost>);
+            // Suspend inside C while fiber 2 enters C, traps, and wakes us.
+            let _ = task_value(rt, p1_wait)?;
+            // Fiber 1's own C callback must still see its runtime and no trap from fiber 2.
+            let _ = crate::capi::test_run_callback(|got| {
+                assert_eq!(got, rt_ptr);
+                Ok(Obj::scalar(1).into_raw() as u64)
+            });
+            assert!(guard.leave().is_ok(), "fiber 1 must not steal fiber 2's trap");
+            resolve(rt, p2.borrow(), Obj::scalar(0))?;
+            complete(rt, t1_handle.borrow(), Obj::scalar(1))
+        });
+
+        spawn(&mut rt, t2.clone(), HostState::default(), move |rt| {
+            let rt_ptr = rt as *mut Rt<NoHost> as *mut ();
+            let guard = crate::capi::Current::enter(rt_ptr, crate::interp::dispatch_from_c::<NoHost>);
+            // Record a trap on fiber 2, then wake fiber 1 so fiber 1 leaves C first.
+            let _ = crate::capi::test_run_callback(|got| {
+                assert_eq!(got, rt_ptr);
+                trap("fiber 2 capi trap")
+            });
+            resolve(rt, p1.borrow(), Obj::scalar(0))?;
+            let _ = task_value(rt, p2_wait)?;
+            // After fiber 1 has left C, fiber 2 must still have its active runtime for another callback and its own trap.
+            let _ = crate::capi::test_run_callback(|got| {
+                assert_eq!(got, rt_ptr);
+                Ok(Obj::scalar(2).into_raw() as u64)
+            });
+            let err = guard.leave().expect_err("fiber 2 must keep its own trap");
+            assert_eq!(err.0, "fiber 2 capi trap");
+            complete(rt, t2_handle.borrow(), Obj::scalar(2))
+        });
+
+        assert_eq!(task_value(&mut rt, t1).unwrap().borrow().unbox(), 1);
+        assert_eq!(task_value(&mut rt, t2).unwrap().borrow().unbox(), 2);
+    }
+
+    /// A fiber that finishes while leaving `CURRENT`/`TRAPPED` set does not leak either into another fiber (#1752).
+    #[test]
+    fn capi_state_of_finished_fiber_does_not_leak() {
+        let mut rt = Rt::new(NoHost);
+        let p1 = new_promise(&mut rt);
+        let p1_wait = p1.borrow().task().to_owned();
+        let t1 = pending_task(&mut rt, Obj::scalar(0));
+        let t1_handle = t1.clone();
+        let t2 = pending_task(&mut rt, Obj::scalar(0));
+        let t2_handle = t2.clone();
+
+        spawn(&mut rt, t1.clone(), HostState::default(), move |rt| {
+            let rt_ptr = rt as *mut Rt<NoHost> as *mut ();
+            let guard = crate::capi::Current::enter(rt_ptr, crate::interp::dispatch_from_c::<NoHost>);
+            let _ = task_value(rt, p1_wait)?;
+            assert!(guard.leave().is_ok(), "finished fiber 2 must not leak its trap into fiber 1");
+            complete(rt, t1_handle.borrow(), Obj::scalar(1))
+        });
+
+        spawn(&mut rt, t2.clone(), HostState::default(), move |rt| {
+            let rt_ptr = rt as *mut Rt<NoHost> as *mut ();
+            let _guard = crate::capi::Current::enter(rt_ptr, crate::interp::dispatch_from_c::<NoHost>);
+            let _ = crate::capi::test_run_callback(|_| trap("leaked fiber 2 trap"));
+            resolve(rt, p1.borrow(), Obj::scalar(0))?;
+            // Exit without calling `leave()`; fiber 2's C ABI state must be discarded with the fiber.
+            complete(rt, t2_handle.borrow(), Obj::scalar(2))
+        });
+
+        assert_eq!(task_value(&mut rt, t1).unwrap().borrow().unbox(), 1);
+        assert_eq!(task_value(&mut rt, t2).unwrap().borrow().unbox(), 2);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn failed_task_for_test<H: Host>(rt: &mut Rt<H>, msg: &str) -> Obj {
+    let t = pending_task(rt, Obj::scalar(0));
+    fail_task(rt, t.borrow(), Trap(msg.to_owned()));
+    t
 }

@@ -1,1 +1,0 @@
-- A crash of the editor's server is fixed ("a Lean task runs after the realization it works for ended"). It could happen when a tactic had started a Lean task that sleeps or waits for something, as `IO.asTask` can, and an earlier command's linters ran before the task did (#1620).

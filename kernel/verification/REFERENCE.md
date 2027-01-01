@@ -19,7 +19,7 @@ Upstream [metalean](https://github.com/intgrah/metalean) is copied at `8b370d944
 
 Other metatheory and admission details:
 
-- **Inductive admission guards:** Narrow stock-accepted corner cases declined or rejected by Leap are guarded by `group_order`, `has_own_prefix`, `check_container_levels`, and (only for `Prop`/`Sort u` blocks nesting through an already-nested container) `check_zero_rank` (alongside constructor fields whose positivity relies on a head recursor `ι`, projection, or quotient reduction). Normalisation does not hold for full Lean's combination of definitional proof irrelevance and `Acc.rec`.
+- **Inductive admission guards:** Narrow stock-accepted corner cases declined or rejected by Leap are guarded by `group_order`, `has_own_prefix`, `check_container_levels`, and (only for `Prop`/`Sort u` blocks nesting through an already-nested container) `check_zero_rank` (alongside constructor fields whose positivity relies on a recursor or quotient reduction or an unsupported projection). Normalisation does not hold for full Lean's combination of definitional proof irrelevance and `Acc.rec`.
 - **Prototype Lean value-kernel reader:** `Raw.lean`, `RawSound.lean`, and `Admission.lean` under `Metalean/Checker/Value/` tested admission rules against real `lean4export` declarations and sit outside the end theorems.
 - **Refinement structure:** Each extracted function of the evaluator and checker gets a postcondition stated in metalean's rules (a successful check constructs a typing of the submitted syntax), operations with a total reference function are proved equal to it, and the call shell is simulated on a journal of its events.
 

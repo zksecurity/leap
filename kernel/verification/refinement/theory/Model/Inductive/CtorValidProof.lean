@@ -154,6 +154,11 @@ private theorem exposeStepCanon_levelsIn_cv {rows₀ : List Row} {ps : List Name
     {x y : OpenTerm} (hstep : ExposeStepCanon rows₀ x y)
     (hx : Term.LevelsIn ps (OpenTerm.close priv x)) :
     Term.LevelsIn ps (OpenTerm.close priv y) := by
+  refine hstep.preserve (fun e => Term.LevelsIn ps (OpenTerm.close priv e))
+    openTerm_levelsIn_spine_cv (fun hf ha => openTerm_levelsIn_apps_iff_cv.mpr ⟨hf, ha⟩)
+    (fun h => h)
+    (fun _ h => h) hx ?_
+  intro x y hstep hx
   rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
       ⟨n, us, rest, r, v, h, hsp, hr, _, hkind, hun, hpa, hlen, rfl⟩
   · have ⟨h1, h2⟩ := openTerm_levelsIn_spine_cv hx
@@ -1561,6 +1566,7 @@ private theorem specOrigin_step_noConst_cv
     (hθ : ∀ x p, θ x = some p → p.ClosedAt 0)
     (hps : ∀ p ∈ ps, p.ClosedAt 0)
     (hhitPs : ∀ a₁ p, p ∈ hitPs a₁ → p.ClosedAt 0)
+    (hfresh : ∀ r ∈ rows₀, r.name ∉ N)
     (hrows : ∀ r ∈ rows₀, ∀ v h, r.kind = .definition v h →
       r.unsafeFlag = false → r.partialFlag = false →
       r.name ∉ N ∧ r.params.Nodup ∧ Term.LevelsIn r.params v ∧
@@ -1570,6 +1576,8 @@ private theorem specOrigin_step_noConst_cv
     (hstep : ExposeStepCanon rows₀ x y) :
     ∃ y', ExposeStepCanon rows₀ x' y' ∧
       SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs y y' := by
+  refine h.liftHead hfresh hstep ?_
+  intro x x' y h hstep
   rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
       ⟨nm, ws, rest, r, v, hints, hsp, hr, hnm, hk, hu, hp, hlen, rfl⟩
   · obtain ⟨A', b', args', hsp', _, hb, hargs⟩ := specOrigin_spine_lam_cv h hsp
@@ -1599,6 +1607,7 @@ private theorem canonWalk_specOrigin_fwd
     (hθ : ∀ x p, θ x = some p → p.ClosedAt 0)
     (hps : ∀ p ∈ ps, p.ClosedAt 0)
     (hhitPs : ∀ a₁ p, p ∈ hitPs a₁ → p.ClosedAt 0)
+    (hfresh : ∀ r ∈ rows₀, r.name ∉ N)
     (hrows : ∀ r ∈ rows₀, ∀ v h, r.kind = .definition v h →
       r.unsafeFlag = false → r.partialFlag = false →
       r.name ∉ N ∧ r.params.Nodup ∧ Term.LevelsIn r.params v ∧
@@ -1620,7 +1629,7 @@ private theorem canonWalk_specOrigin_fwd
   induction hw generalizing x' with
   | done => exact ⟨[], x', .done, .nil, h, hlvl⟩
   | expose hstep _ ih =>
-    obtain ⟨y', hstep', hy⟩ := specOrigin_step_noConst_cv hθ hps hhitPs hrows h hstep
+    obtain ⟨y', hstep', hy⟩ := specOrigin_step_noConst_cv hθ hps hhitPs hfresh hrows h hstep
     have hylvl := exposeStepCanon_levelsIn_cv (fun r hr v hints hk hu hp => (hrows r hr v hints hk hu hp).2.2.1) hstep' hlvl
     obtain ⟨bs', z', hw', hbs', hz', hzlvl⟩ := ih hy hnone hylvl
     exact ⟨bs', z', .expose hstep' hw', hbs', hz', hzlvl⟩
@@ -1906,7 +1915,7 @@ start_proof matchedBinders_defAux_equiv {P : Pred} {b : BlockDecl} {syn : BlockS
         (OpenTerm.close bev.priv (bs_b[j]).2) (Δ_b.proj (j.cast hm.length_eq.symm))) :
     CtxEquiv (defAuxEnv P b syn bev) (Γ ++ Δ_s) (Γ ++ Δ_b) := by
   have hE := defAuxEnv_envWF (bev := bev) hlay
-  have hdefs := defAuxEnv_defRowsRead (bev := bev)
+  have hdefs := defAuxEnv_exposureRowsRead (bev := bev)
   have hgB : GadgetsOK P.rows syn.unaryGadgets syn.binaryGadgets :=
     hlay.2.2.2.2.2.2.2.2.2.2.2.2.1
   have ⟨_, hregFormer⟩ := reg_closed_and_former_cv hlay bev
@@ -2001,7 +2010,7 @@ resume_proof matchedBinders_defAux_equiv := by
   case' inl => revert huB' hE hdefs hgB hΓs_k hmid_cl hr_mid hdeq_mid hrb_j
 
 resume_proof matchedBinders_defAux_equiv := by
-  obtain ⟨_, e_b', hr_b', hdeq_b'⟩ := reads_unannotates hE hdefs hgB bev.universes_nodup
+  obtain ⟨_, e_b', hr_b', hdeq_b'⟩ := reads_unannotates hE hdefs.1 hgB bev.universes_nodup
     (by rw [localTele_ofCtx_toCtx]; exact hΓs_k) hmid_cl huB' hr_mid
     (by rw [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id]; exact hdeq_mid.right)
   simp only [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id] at hdeq_b'
@@ -2015,7 +2024,7 @@ resume_proof matchedBinders_defAux_equiv := by
   exact Relation.TransGen.single ⟨_, hdeq_mid.trans (hdeq_b'.trans huniq)⟩
 
 finish_proof matchedBinders_defAux_equiv := by
-  obtain ⟨_, e_mid', hr_mid', hdeq_mid'⟩ := reads_unannotates hE hdefs hgK bev.universes_nodup
+  obtain ⟨_, e_mid', hr_mid', hdeq_mid'⟩ := reads_unannotates hE hdefs.1 hgK bev.universes_nodup
     (by rw [localTele_ofCtx_toCtx]; exact hΓs_k) hb_cl huK' hrb_j
     (by rw [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id]; exact hty_b)
   simp only [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id] at hdeq_mid'
@@ -2885,6 +2894,11 @@ private theorem exposeStepCanon_closedAt_cv {rows₀ : List Row}
     (hrows : ∀ r ∈ rows₀, ∀ v h, r.kind = .definition v h →
       r.unsafeFlag = false → r.partialFlag = false → v.toOpen.ClosedAt 0)
     {x y : OpenTerm} (hstep : ExposeStepCanon rows₀ x y) (hx : x.ClosedAt 0) : y.ClosedAt 0 := by
+  refine hstep.preserve (fun e => e.ClosedAt 0)
+    openTermH_closedAt_spine openTermH_closedAt_apps
+    (fun h => h)
+    (fun _ h => h) hx ?_
+  intro x y hstep hx
   have ⟨h1, h2⟩ := openTermH_closedAt_spine hx
   rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
       ⟨n, us, rest, r, v, hints, hsp, hr, _, hkind, hun, hpa, _, rfl⟩
@@ -3019,7 +3033,7 @@ private theorem specTele_to_canonTele_cv {P : Pred} {b : BlockDecl} {syn : Block
   let E := defAuxEnv P b syn bev
   let ρ := defAuxRoles P b syn bev
   have hE : EnvWF E := defAuxEnv_envWF (bev := bev) hlay
-  have hdefs : DefRowsRead E ρ P.rows := defAuxEnv_defRowsRead (bev := bev)
+  have hdefs : ExposureRowsRead E ρ P.rows := defAuxEnv_exposureRowsRead (bev := bev)
   have hmapIds : ∀ (k : Nat) (hk : k ≤ bs_s0.length),
       (bs_spec.take k).map Prod.fst = (bs_s0.take k).map Prod.fst := by
     intro k hk
@@ -3070,7 +3084,7 @@ private theorem specTele_to_canonTele_cv {P : Pred} {b : BlockDecl} {syn : Block
         reads_lvlMapEq_exists bev.universes_nodup hlvl_m hin_m hr_in_k'
       have hmid_cl : (mids jS0).ClosedAt 0 :=
         openTerm_lvlMapEq_closedAt_cv hlvl_m (hspec_cl jSpec)
-      obtain ⟨_, e_bs, hr_bs, hdeq_bs⟩ := reads_unannotates hE hdefs hgK bev.universes_nodup
+      obtain ⟨_, e_bs, hr_bs, hdeq_bs⟩ := reads_unannotates hE hdefs.1 hgK bev.universes_nodup
         (by rw [localTele_ofCtx_toCtx]; exact hΓk') hmid_cl hu_m hr_mid
         (by rw [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id]; exact hty_in_k')
       simp only [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id] at hdeq_bs
@@ -4134,7 +4148,7 @@ resume_proof aux_ord_walk_setup := by
 
 resume_proof aux_ord_walk_setup := by
   obtain ⟨bs_s0, tail_s0, hcw_s0_P0, hbs_s0_rel, htail_s0_spec, htail_s0_lvl⟩ :=
-    canonWalk_specOrigin_fwd hθ_cl hps_cl hhitPs_cl (pred_defRows_specOrigin_cv inst.bev)
+    canonWalk_specOrigin_fwd hθ_cl hps_cl hhitPs_cl inst.bev.prior_names (pred_defRows_specOrigin_cv inst.bev)
       huN hbN hSpec0 hcwK hnone_bsK hs0_lvl
   have hcw_s0 : CanonWalk P.rows inst.syn.unaryGadgets inst.syn.binaryGadgets s_0 bs_s0 tail_s0 :=
     canonWalk_mono_rows (fun r hr => inst.rows_sub r (List.mem_append_left _ hr)) hcw_s0_P0
@@ -5149,8 +5163,8 @@ start_proof aux_ord_nonChild_step_cv {P : Pred} {b : BlockDecl} {syn : BlockSyn 
       (famAxPrefix P.ζ syn.universes.length b.types.length)){e.us}).subst (Subst.liftN e.d f.val)).map
       (pubToDefAux P b syn bev).sigs
   have hE_def : EnvWF (defAuxEnv P b syn bev) := defAuxEnv_envWF hlay
-  have hdefs_def : DefRowsRead (defAuxEnv P b syn bev) (defAuxRoles P b syn bev) P.rows :=
-    defAuxEnv_defRowsRead
+  have hdefs_def : ExposureRowsRead (defAuxEnv P b syn bev) (defAuxRoles P b syn bev) P.rows :=
+    defAuxEnv_exposureRowsRead
   have hgB : GadgetsOK P.rows syn.unaryGadgets syn.binaryGadgets :=
     hlay.2.2.2.2.2.2.2.2.2.2.2.2.1
   have hΓ_def_wf : (defAuxEnv P b syn bev)[Γ_def] ⊢ ok :=
@@ -7305,7 +7319,7 @@ start_proof aux_ordChild_parts {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {rs
 
 resume_proof aux_ordChild_parts := by
   have hE_def : EnvWF (defAuxEnv P b syn bev) := defAuxEnv_envWF (bev := bev) hlay
-  have hdefs_def := defAuxEnv_defRowsRead (bev := bev)
+  have hdefs_def := defAuxEnv_exposureRowsRead (bev := bev)
   have hgB : GadgetsOK P.rows syn.unaryGadgets syn.binaryGadgets :=
     hlay.2.2.2.2.2.2.2.2.2.2.2.2.1
   have hΓ_def_wf : (defAuxEnv P b syn bev)[Γ_def] ⊢ ok :=
@@ -8435,7 +8449,8 @@ resume_proof aux_ordChild_parts := by
   have hspLvl := openTermH_lvlMapEq_spine htail_b_lvl
   rw [hsp_tailB] at hspLvl
   rcases hstopJ with ⟨b', hstepB⟩ | ⟨A, B, hpi⟩
-  · rcases hstepB with ⟨_, _, _, _, hsp', _⟩ | ⟨_, _, _, _, hsp', _⟩ | ⟨nm', _, _, r', _, _, hsp', hr', hnm', _, _⟩
+  · rcases exposeStepCanon_head_of_not_proj hstepB (by
+      intro o i u hp; rw [hp] at hspLvl; cases hspLvl.1) with ⟨_, _, _, _, hsp', _⟩ | ⟨_, _, _, _, hsp', _⟩ | ⟨nm', _, _, r', _, _, hsp', hr', hnm', _, _⟩
     · have h1 := congrArg Prod.fst hsp'; rw [h1] at hspLvl; cases hspLvl.1
     · have h1 := congrArg Prod.fst hsp'; rw [h1] at hspLvl; cases hspLvl.1
     · have h1 := congrArg Prod.fst hsp'; rw [h1] at hspLvl
@@ -11462,7 +11477,7 @@ private theorem specTele_to_canonTele_rec_cv {P : Pred} {b : BlockDecl} {syn : B
   let E := defAuxEnv P b syn bev
   let ρ := defAuxRoles P b syn bev
   have hE : EnvWF E := defAuxEnv_envWF (bev := bev) hlay
-  have hdefs : DefRowsRead E ρ P.rows := defAuxEnv_defRowsRead (bev := bev)
+  have hdefs : ExposureRowsRead E ρ P.rows := defAuxEnv_exposureRowsRead (bev := bev)
   have hgo : ∀ (k : Nat) (hk : k ≤ bs_s0.length),
       ∃ (Δ_k : Ctx (defAuxSigs P b syn) syn.universes.length n (n + k)),
         (E[Γ ++ Δ_k] ⊢ ok) ∧
@@ -11507,7 +11522,7 @@ private theorem specTele_to_canonTele_rec_cv {P : Pred} {b : BlockDecl} {syn : B
       have hmid_cl : (mids ⟨k', hk⟩).ClosedAt 0 :=
         openTerm_lvlMapEq_closedAt_cv hlvl_k (hspec_cl ⟨k', hk_sp⟩)
       -- Transport across `UnannotatesT` to `bs_s0[k'].2`
-      obtain ⟨_, e_bs, hr_bs, hdeq_bs⟩ := reads_unannotates hE hdefs hgK bev.universes_nodup
+      obtain ⟨_, e_bs, hr_bs, hdeq_bs⟩ := reads_unannotates hE hdefs.1 hgK bev.universes_nodup
         (by rw [localTele_ofCtx_toCtx]; exact hΓ_k') hmid_cl hun_k hr_mid
         (by rw [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id]; exact hty_in_k')
       simp only [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id] at hdeq_bs
@@ -13567,7 +13582,7 @@ resume_proof aux_recField_eq_exit_parts := by
     exact openAtDepth_levelsIn_cv (syn.P.map Prod.fst ++ extra_b) 0 hdomLvl
   obtain ⟨bs_s0, tail_s0, hcwS0_P0, hbsS0, htailS0_spec, htailS0_lvl⟩ :=
     canonWalk_specOrigin_fwd hθ_closed hps_closed hhitPs_closed
-      (pred_defRows_specOrigin_cv inst.bev) huN hbN hspec0 hcwK hθ_bsK hs0_lvl
+      inst.bev.prior_names (pred_defRows_specOrigin_cv inst.bev) huN hbN hspec0 hcwK hθ_bsK hs0_lvl
   have hsubRows : ∀ r ∈ inst.P₀.rows, r ∈ P.rows := fun r hr => inst.rows_sub r (List.mem_append_left _ hr)
   have hcwS0 : CanonWalk P.rows inst.syn.unaryGadgets inst.syn.binaryGadgets s_0 bs_s0 tail_s0 :=
     canonWalk_mono_rows hsubRows hcwS0_P0
@@ -13592,10 +13607,7 @@ resume_proof aux_recField_eq_exit_parts := by
     rw [htailSpB] at htailB_sp
     obtain ⟨wsB, hspHdB⟩ := lvlMapEq_const_inv_cv (openTermH_lvlMapEq_symm htailB_sp.1)
     rcases hnotStop with ⟨b', hstep⟩ | ⟨A, B, hpi⟩
-    · rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, _, hsp, _⟩
-      · have h1 := congrArg Prod.fst hsp; rw [hspHdB] at h1; cases h1
-      · have h1 := congrArg Prod.fst hsp; rw [hspHdB] at h1; cases h1
-      · have h1 := congrArg Prod.fst hsp; rw [hspHdB] at h1; cases h1
+    · exact (exposeStepCanon_not_priv hstep hspHdB).elim
     · rw [hpi] at hspHdB; cases hspHdB
   have htailK_sp := openTermH_lvlMapEq_spine htailK_lvl
   rw [htailSpK] at htailK_sp
@@ -13617,10 +13629,7 @@ resume_proof aux_recField_eq_exit_parts := by
       | done => exact ⟨rfl, rfl⟩
       | expose hstep _ =>
         exfalso
-        rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, _, hsp, _⟩
-        · have h1 := congrArg Prod.fst hsp; rw [hbmSp1] at h1; cases h1
-        · have h1 := congrArg Prod.fst hsp; rw [hbmSp1] at h1; cases h1
-        · have h1 := congrArg Prod.fst hsp; rw [hbmSp1] at h1; cases h1
+        exact (exposeStepCanon_not_priv hstep hbmSp1).elim
       | peel _ _ =>
         change (.pi _ _ : OpenTerm).spine.1 = _ at hbmSp1
         cases hbmSp1
@@ -13629,7 +13638,8 @@ resume_proof aux_recField_eq_exit_parts := by
       | expose hstep _ =>
         exfalso
         have hbmSp1 := congrArg Prod.fst hbmSp
-        rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, r, _, _, hsp, hmem, hnm, hkind, _⟩
+        rcases exposeStepCanon_head_of_not_proj hstep (by intro o i u; rw [hbmSp1]; intro he; cases he) with
+           ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, r, _, _, hsp, hmem, hnm, hkind, _⟩
         · have h1 := congrArg Prod.fst hsp; rw [hbmSp1] at h1; cases h1
         · have h1 := congrArg Prod.fst hsp; rw [hbmSp1] at h1; cases h1
         · have h1 := congrArg Prod.fst hsp; rw [hbmSp1] at h1; cases h1

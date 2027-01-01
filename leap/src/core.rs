@@ -164,6 +164,12 @@ pub trait Core: 'static {
     fn is_hidden(&self, n: Name) -> bool;
     /// See `Meta::branch_hides`.
     fn branch_hides(&self, n: Name) -> bool;
+    /// See `Meta::has_branch_view`.
+    fn has_branch_view(&self) -> bool;
+    /// See `Meta::extend_branch_hidden_nested_recursors`.
+    fn extend_branch_hidden_nested_recursors(&self, first: Name, out: &mut Vec<Name>);
+    /// The constant `n` of the current environment (`Meta::const_index`).
+    fn const_index(&self, n: Name) -> Option<usize>;
     /// The installation selected by the current environment.
     fn branch_installation(&self, n: Name) -> Option<u32>;
     fn proof_parent(&self, n: Name) -> Option<(Name, usize)> {
@@ -422,7 +428,21 @@ pub trait Core: 'static {
     /// Stamp identifying the active overlay and entry state for nested overlay deduplication.
     fn overlay_stamp(&self) -> (u64, u64, u64, usize, usize);
     fn opts(&self) -> &Opts;
+    /// The options, to change one that no cache set stands for (all but `smartUnfolding`).
     fn opts_mut(&mut self) -> &mut Opts;
+    /// Install `opts` as a whole, `smartUnfolding` with its caches.
+    fn set_opts(&mut self, opts: Opts);
+    fn replace_opts(&mut self, opts: Opts) -> Opts {
+        let old = *self.opts();
+        self.set_opts(opts);
+        old
+    }
+    /// Set the option `name` to `value` as `set_option` does.
+    fn set_option(&mut self, name: &str, value: &str) {
+        let mut opts = *self.opts();
+        opts.set(name, value);
+        self.set_opts(opts);
+    }
     /// The project's options, which a command's scope options are set over.
     fn project_opts(&self) -> Opts;
     fn reset_command_caches(&mut self);
@@ -1139,7 +1159,7 @@ impl Core for Meta {
                 self.refusal_source = Some(RefusalSource::decls(pending.into_iter().cloned().collect()));
                 return Err(e);
             }
-            self.kernel_pending.clear();
+            self.clear_kernel_pending();
         }
         Ok(())
     }
@@ -1167,7 +1187,7 @@ impl Core for Meta {
                 self.refusal_source = Some(RefusalSource::decls(pending.into_iter().cloned().collect()));
                 return Err(e);
             }
-            self.kernel_pending.clear();
+            self.clear_kernel_pending();
         }
         self.clear_kernel_report();
         let Some(kernel) = self.kernel.as_mut() else { return Ok(None) };
@@ -1190,6 +1210,15 @@ impl Core for Meta {
     }
     fn branch_hides(&self, n: Name) -> bool {
         Meta::branch_hides(self, n)
+    }
+    fn has_branch_view(&self) -> bool {
+        Meta::has_branch_view(self)
+    }
+    fn extend_branch_hidden_nested_recursors(&self, first: Name, out: &mut Vec<Name>) {
+        Meta::extend_branch_hidden_nested_recursors(self, first, out)
+    }
+    fn const_index(&self, n: Name) -> Option<usize> {
+        Meta::const_index(self, n)
     }
     fn branch_installation(&self, n: Name) -> Option<u32> {
         Meta::branch_installation(self, n)
@@ -1313,12 +1342,12 @@ impl Core for Meta {
         Meta::add_const_with_held(self, c, export, replacement)
     }
     fn repoint_const(&mut self, n: Name, kept: Option<u32>) -> Result<bool, String> {
-        let preliminary = self.env.index_of(n).is_some_and(|i| self.kernel.as_ref().is_some_and(|k| k.preliminary_only(i)));
+        let preliminary = self.env.unseen_index_of(n).is_some_and(|i| self.kernel.as_ref().is_some_and(|k| k.preliminary_only(i)));
         // An answer found since either constant of the name was added can depend on it.
         let added = self.earliest_const_index(n).min(kept.map_or(usize::MAX, |i| i as usize));
         self.forget_answers_since(added);
         let retracted = self.kernel.as_mut().map(|k| k.retract(&self.env, &[n])).unwrap_or_default();
-        if let Some(later) = self.env.index_of(n) {
+        if let Some(later) = self.env.unseen_index_of(n) {
             self.env.unlist(n, |i| i != later);
         }
         match kept {
@@ -1338,13 +1367,13 @@ impl Core for Meta {
     }
     fn forget_consts(&mut self, names: &[Name]) -> Result<(), String> {
         // Constants of a realization branch or of another module's environment: not this one's.
-        let names: Vec<Name> = names.iter().copied().filter(|&n| self.env.index_of(n).is_some()).collect();
+        let names: Vec<Name> = names.iter().copied().filter(|&n| self.env.unseen_index_of(n).is_some()).collect();
         if names.is_empty() {
             return Ok(());
         }
         let mut retracted = self.kernel.as_mut().map(|k| k.retract(&self.env, &names)).unwrap_or_default();
         for &n in &names {
-            let index = self.env.index_of(n).expect("a live declaration");
+            let index = self.env.unseen_index_of(n).expect("a live declaration");
             if let Some(modules) = &mut self.modules
                 && let Some(module) = modules.current
                 && modules.remove_adoption(module, index)
@@ -1411,7 +1440,7 @@ impl Core for Meta {
     }
     fn supersede_consts(&mut self, names: &[Name]) -> R<()> {
         let pending = names.iter().filter(|&name| self.kernel_pending.contains(name)).filter_map(|&name| {
-            let index = self.env.index_of(name)?;
+            let index = self.env.unseen_index_of(name)?;
             Some(crate::kernel::worker::Installation { name, index })
         }).collect::<Vec<_>>();
         self.kernel_pending.retain(|n| !names.contains(n));
@@ -1492,7 +1521,7 @@ impl Core for Meta {
     fn limit_pending_declarations(&mut self, names: &[Name], heartbeats: u64, max_rec_depth: u32) {
         if let Some(kernel) = self.kernel.as_mut() {
             for &name in names {
-                if let Some(index) = self.env.index_of(name) {
+                if let Some(index) = self.env.unseen_index_of(name) {
                     kernel.limit_pending(index, heartbeats, max_rec_depth);
                 }
             }
@@ -1811,6 +1840,9 @@ impl Core for Meta {
     }
     fn opts_mut(&mut self) -> &mut Opts {
         &mut self.opts
+    }
+    fn set_opts(&mut self, opts: Opts) {
+        Meta::set_opts(self, opts);
     }
     fn project_opts(&self) -> Opts {
         self.project_opts
@@ -2757,7 +2789,7 @@ impl Core for Meta {
     }
     fn module_holders(&self, n: Name) -> Vec<Name> {
         let Some(modules) = self.modules.as_ref() else { return Vec::new() };
-        let Some(i) = self.env.index_of(n) else { return Vec::new() };
+        let Some(i) = self.env.unseen_index_of(n) else { return Vec::new() };
         // Every copy of the name, held by a module whose data the module loads: modules that realized it independently,
         // neither importing the other, each installed their own or adopted an identical one, and import merges them. A
         // module adopting the copy of a module the module does not load holds it all the same.
@@ -2787,7 +2819,7 @@ impl Meta {
         &self, n: Name, current: Name, positions: &rustc_hash::FxHashMap<Name, usize>, public_only: bool,
     ) -> Option<Option<usize>> {
         let modules = self.modules.as_ref()?;
-        let i = self.env.index_of(n)?;
+        let i = self.env.unseen_index_of(n)?;
         let owner_id = modules.of_const(i);
         if Some(owner_id) == modules.current {
             return None;

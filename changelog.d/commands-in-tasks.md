@@ -1,0 +1,1 @@
+- A task that elaborates a command while the module's next declaration starts no longer stops the build (#1680).

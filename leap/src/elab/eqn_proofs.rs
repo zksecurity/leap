@@ -59,7 +59,7 @@ impl<C: Core> Elab<C> {
         let (installation, env_len) = (self.realization_installation(c), self.m.env().len());
         self.command.realizations_enabled.entry(c).or_insert_with(|| super::command_state::RealizationsEnabled::new(at))
             .enable(installation, env_len, private_in_public);
-        if self.m.env().index_of(c).is_some() {
+        if self.m.env().unseen_index_of(c).is_some() {
             let env_len = self.m.env().len();
             self.command.realization_env_len.entry(c).or_insert(env_len);
         }
@@ -99,14 +99,14 @@ impl<C: Core> Elab<C> {
         {
             return false;
         }
-        let Some(idx) = self.m.env().index_of(n) else { return false };
+        let Some(idx) = self.m.env().unseen_index_of(n) else { return false };
         if idx >= start_len {
             return false;
         }
         let snap_len = if self.is_imported_const(for_const) {
             self.m.env().imported_len()
         } else if let Some(&len) = self.command.realization_env_len.get(&for_const) {
-            len.max(self.m.env().index_of(for_const).map_or(0, |i| i + 1))
+            len.max(self.m.env().unseen_index_of(for_const).map_or(0, |i| i + 1))
         } else {
             return false;
         };
@@ -119,7 +119,7 @@ impl<C: Core> Elab<C> {
         if self.m.installed_modules().is_some() {
             self.m.module_of(n).is_some()
         } else {
-            self.m.env().index_of(n).is_some_and(|i| i < self.m.env().imported_len())
+            self.m.env().unseen_index_of(n).is_some_and(|i| i < self.m.env().imported_len())
         }
     }
 
@@ -312,7 +312,6 @@ impl<C: Core> Elab<C> {
         self.command.dropped_realized.remove(&n);
         let old = (self.branch_realized.contains(&n), self.command.async_realized.contains(&n));
         let mut export = None;
-        let mut proof_only = false;
         let mut added_projection = false;
         self.branch_realized.insert(n);
         if self.async_proof.is_some() {
@@ -329,7 +328,9 @@ impl<C: Core> Elab<C> {
         } else if !self.in_example && self.projected_realization(n) {
             added_projection = self.command.main_projections.insert(n).is_none();
         } else if !self.in_example && self.command.async_realized.remove(&n).is_some() {
-            proof_only = self.command.branch_only_realized.remove(&n).is_some();
+            if let Some(entry) = self.command.branch_only_entries.get(&n) {
+                self.effects.entries.push(entry.clone());
+            }
             // Realized again on the main branch: its public view is this realization's (`asyncConstsMap.public`),
             // found before the asynchronous one's original info (`allRealizations`). Not in an `example`, whose
             // environment is discarded.
@@ -348,7 +349,7 @@ impl<C: Core> Elab<C> {
         }
         if added_projection || old != (self.branch_realized.contains(&n), self.command.async_realized.contains(&n)) {
             self.realized_undo.push(super::RealizationUndo {
-                name: n, branch: old.0, asynchronous: old.1, added_projection, proof_only, export,
+                name: n, branch: old.0, asynchronous: old.1, added_projection, export,
             });
         }
     }
@@ -367,7 +368,6 @@ impl<C: Core> Elab<C> {
             }
             if !undo.asynchronous || self.command.async_realized.insert(n).is_some() { continue; }
             if !undo.branch { self.branch_realized.remove(&n); }
-            if undo.proof_only { self.command.branch_only_realized.insert(n); }
             if let Some(export) = undo.export {
                 self.m.set_const_export(n, export);
             }
@@ -409,7 +409,7 @@ impl<C: Core> Elab<C> {
             // Congruence names under private parents are reserved in the private environment, where
             // map-declaration extensions export their entries even though the public constant is absent.
             if !(congr && self.m.find(for_const).is_some()) {
-                self.command.branch_only_realized.insert(c.name);
+                self.command.unreserved_in_proof.insert(c.name);
             }
         }
         if !self.module_file {
@@ -417,10 +417,7 @@ impl<C: Core> Elab<C> {
         }
         let private = self.m.st_ref().names.is_private(c.name);
         let fun_principle = reserved && (matches!(action, Some(Reserved::FunInd(..) | Reserved::FunCases(..))) || wf_induct);
-        // Under `Elab.async = false`, theorem proofs run synchronously,
-        // so non-exporting functional induction/cases realizations would weaken to `Axiom` whose
-        // motive-returning conclusion fails `subsumesInfo`'s `isPropCheap` across diamond imports.
-        let original_view = private || self.async_proof.is_some() || (fun_principle && !self.m.opts().elab_async && !self.exporting());
+        let original_view = private || self.async_proof.is_some();
         let in_public = private && self.realizes_in_public(for_const);
         let export = if proof_local {
             Exported::Absent

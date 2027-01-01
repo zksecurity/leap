@@ -2428,12 +2428,9 @@ fn review_coverage_reordered_batch_cancellation_views_and_diagnostics() {
     input.rollback(cp).unwrap();
     drop(_guard);
 
-    // 1b. Deterministic single-worker forced cold recheck (`recheck_run`, parse.rs:3698-3705):
-    //     Job 0 is `DefDep : Prop := True`; job 259 (`LateFail`) depends on `DefDep`, while job 1
-    //     (`EarlyCert`) and job 50 (`MidCert`) are independent. LIFO Kahn's topological sort
-    //     (`parse.rs:3255-67`) pops job 0 then immediately pushes and pops dependent job 259 ahead
-    //     of uncovered job 1 (`order[0] = 0`, `order[1] = 259`). On 1 worker, `LateFail` fails
-    //     first, leaving `seen[1] == false` and deterministically invoking `recheck_run`.
+    // 1b. With one worker, namespace order starts with RecheckDefDep (job 0) and
+    // RecheckLate (job 259). Its failure leaves RecheckUncovered (job 1) and the pad
+    // jobs, including the certificate at 50, for recheck_run in submission order.
     {
         let mut single = Input::new(NonZeroUsize::MIN, true);
         single
@@ -2499,8 +2496,8 @@ fn review_coverage_reordered_batch_cancellation_views_and_diagnostics() {
             })
             .unwrap();
         let e_dep = single.node(Node::Const(n_dep, universe_args(&[])));
-        let n_early = single.str_name(0, "RecheckEarlyA");
-        let v_early = build_cert_spine(&mut single, "RecheckEarlyA", "c_early", se_true);
+        let n_early = single.str_name(0, "RecheckUncoveredA");
+        let v_early = build_cert_spine(&mut single, "RecheckUncoveredA", "c_early", se_true);
         single
             .declare(Declaration::Theorem {
                 signature: Signature { name: n_early, params: vec![], ty: se_true },
@@ -2565,8 +2562,8 @@ fn review_coverage_reordered_batch_cancellation_views_and_diagnostics() {
             })
             .unwrap();
         let e_dep_b = single.node(Node::Const(n_dep_b, universe_args(&[])));
-        let n_early_b = single.str_name(0, "RecheckEarlyB");
-        let v_early_b = build_cert_spine(&mut single, "RecheckEarlyB", "c_early", se_true);
+        let n_early_b = single.str_name(0, "RecheckUncoveredB");
+        let v_early_b = build_cert_spine(&mut single, "RecheckUncoveredB", "c_early", se_true);
         single
             .declare(Declaration::Theorem {
                 signature: Signature { name: n_early_b, params: vec![], ty: se_true },
@@ -2608,7 +2605,7 @@ fn review_coverage_reordered_batch_cancellation_views_and_diagnostics() {
         drop(_recheck_b);
     }
 
-    // 1c. Concurrent 4-worker dependency-forced reordered failure batch (no sleeps):
+    // 1c. Concurrent 4-worker batch with FailBatch4Late ordered before FailBatch4Uncovered:
     //     assert earliest submission-order failure and every claim called at most once.
     let fail_calls =
         std::sync::Arc::new(std::sync::Mutex::new(rustc_hash::FxHashMap::<String, usize>::default()));
@@ -2636,8 +2633,8 @@ fn review_coverage_reordered_batch_cancellation_views_and_diagnostics() {
         })
         .unwrap();
     let e_dep4 = input.node(Node::Const(n_dep4, universe_args(&[])));
-    let earliest_fail_name = input.str_name(0, "FailBatch4Early");
-    let v_early4 = build_cert_spine(&mut input, "FailBatch4Early", "c_early", e_true);
+    let earliest_fail_name = input.str_name(0, "FailBatch4Uncovered");
+    let v_early4 = build_cert_spine(&mut input, "FailBatch4Uncovered", "c_early", e_true);
     input
         .declare(Declaration::Theorem {
             signature: Signature { name: earliest_fail_name, params: vec![], ty: e_true },

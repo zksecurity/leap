@@ -1105,10 +1105,64 @@ private theorem specOrigin_term_substLevels {rParams : List Name} {ws ws' : List
     have ⟨_, hn2⟩ := Bool.or_eq_false_iff.mp hnoN
     exact .proj (ihs hlvl hnoF hn2)
 
+private theorem specOrigin_spine_proj {x x' s : OpenTerm} {o : SessionHead} {i : Nat}
+    (h : SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs x x')
+    (hp : x.spine.1 = .proj o i s) :
+    ∃ s', x'.spine.1 = .proj o i s' ∧
+      SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs s s' ∧
+      List.Forall₂ (SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs) x.spine.2 x'.spine.2 := by
+  match h with
+  | .occ _ _ | .priv _ =>
+    rw [openTermH_spine_apps_nonApp_cv (fun _ _ hc => by cases hc)] at hp
+    cases hp
+  | .app hf ha =>
+    obtain ⟨s', hp', hs, hargs⟩ := specOrigin_spine_proj hf hp
+    exact ⟨s', hp', hs, list_forall₂_append_cv hargs (.cons ha .nil)⟩
+  | .proj hs =>
+    simp only [OpenTermH.spine] at hp
+    cases hp; exact ⟨_, rfl, hs, .nil⟩
+  | .param _ | .free _ | .bound | .sort _ | .const _ _ _ | .lam _ _ | .pi _ _ | .letE _ _ _ | .natLit | .strLit =>
+    cases hp
+termination_by sizeOf x
+
+/-- A constructor from the predecessor is distinct from every new type former, so
+specialization preserves its head and relates its fields in source order. -/
+theorem SpecOrigin.liftHead {rows₀ : List Row} (hfresh : ∀ r ∈ rows₀, r.name ∉ N)
+    {x x' y : OpenTerm}
+    (h : SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs x x')
+    (hstep : ExposeStepCanon rows₀ x y)
+    (head : ∀ {a a' b}, SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs a a' →
+      ExposeHeadCanon rows₀ a b → ∃ b', ExposeHeadCanon rows₀ a' b' ∧
+        SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs b b') :
+    ∃ y', ExposeStepCanon rows₀ x' y' ∧
+      SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs y y' := by
+  induction hstep generalizing x' with
+  | head hh =>
+    obtain ⟨_, hh', hb⟩ := head h hh
+    exact ⟨_, .head hh', hb⟩
+  | receiver hp _ ih =>
+    obtain ⟨_, hp', hr, ha⟩ := specOrigin_spine_proj h hp
+    obtain ⟨_, ht, hr'⟩ := ih hr
+    exact ⟨_, .receiver hp' ht, (SpecOrigin.proj hr').apps ha⟩
+  | @select _ o i s f hp hf =>
+    obtain ⟨s', hp', hs, ha⟩ := specOrigin_spine_proj h hp
+    obtain ⟨r, hr, ws, np, nf, hc, hk, hu, ht, hl, hi, he⟩ := hf
+    obtain ⟨ws', args', hsp, _, hargs⟩ :=
+      specOrigin_spine_const_nonN (args := s.spine.2) (hfresh r hr) hs (Prod.ext hc rfl)
+    have hl' := hargs.length_eq.symm.trans hl
+    have hf' := hargs.get (i := np + i) (by omega) (by omega)
+    obtain ⟨_, hval⟩ := List.getElem?_eq_some_iff.mp he
+    rw [List.get_eq_getElem, hval, List.get_eq_getElem] at hf'
+    refine ⟨_, .select hp' ⟨r, hr, ws', np, nf, ?_, hk, hu, ht, ?_, hi, ?_⟩, hf'.apps ha⟩
+    · rw [hsp]
+    · rw [hsp]; exact hl'
+    · rw [hsp]; dsimp only; exact List.getElem?_eq_getElem (by omega)
+
 theorem SpecOrigin.step {rows₀ : List Row}
     (hθ : ∀ x p, θ x = some p → p.ClosedAt 0)
     (hps : ∀ p ∈ ps, p.ClosedAt 0)
     (hhitPs : ∀ a₁ p, p ∈ hitPs a₁ → p.ClosedAt 0)
+    (hfresh : ∀ r ∈ rows₀, r.name ∉ N)
     (hrows : ∀ r ∈ rows₀, ∀ v h, r.kind = .definition v h →
       r.unsafeFlag = false → r.partialFlag = false →
       r.name ∉ N ∧ r.params.Nodup ∧ Term.LevelsIn r.params v ∧
@@ -1119,6 +1173,8 @@ theorem SpecOrigin.step {rows₀ : List Row}
     (hstep : ExposeStepCanon rows₀ x y) :
     ∃ y', ExposeStepCanon rows₀ x' y' ∧
       SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs y y' := by
+  refine h.liftHead hfresh hstep ?_
+  intro x x' y h hstep
   rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
       ⟨nm, ws, rest, r, v, hints, hsp, hr, hnm, hk, hu, hp, hlen, rfl⟩
   · obtain ⟨A', b', args', hsp', _, hb, hargs⟩ := specOrigin_spine_lam h hsp
@@ -2799,6 +2855,33 @@ theorem canonWalk_lvlMapEq {rows₀ : List Row} {unary binary : List Name}
     exact ⟨(i, A₂') :: bs₂, z₂, .peel hu₂ hw₂,
       .cons ⟨rfl, openTermH_lvlMapEq_symm hA'⟩ hbs, hz⟩
 
+private theorem exposeStepCanon_mono_rows_cv {rows₀ rows : List Row} (hsub : ∀ r ∈ rows₀, r ∈ rows)
+    {x y : OpenTerm} (h : ExposeStepCanon rows₀ x y) : ExposeStepCanon rows x y := by
+  induction h with
+  | select hp hf =>
+    obtain ⟨r, hr, h⟩ := hf
+    exact .select hp ⟨r, hsub r hr, h⟩
+  | receiver hp _ ih => exact .receiver hp ih
+  | head h =>
+    apply ProjectionStep.head
+    rcases h with h1 | h2 | ⟨nm, ws, rest, r, v, hints, hsp, hr, hnm, hk, hu, hp, hlen, rfl⟩
+    · exact Or.inl h1
+    · exact Or.inr (Or.inl h2)
+    · exact Or.inr (Or.inr ⟨nm, ws, rest, r, v, hints, hsp, hsub r hr, hnm, hk, hu, hp, hlen, rfl⟩)
+
+theorem exposeStepCanon_head_of_not_proj {rows : List Row} {x y : OpenTerm}
+    (h : ExposeStepCanon rows x y) (hne : ∀ o i u, x.spine.1 ≠ .proj o i u) :
+    ExposeHeadCanon rows x y := by
+  cases h with
+  | head hh => exact hh
+  | select hp _ | receiver hp _ => exact (hne _ _ _ hp).elim
+
+theorem exposeStepCanon_not_priv {rows : List Row} {x y : OpenTerm} {k : Nat} {ls : List ULevel}
+    (h : ExposeStepCanon rows x y) (hp : x.spine.1 = .const (.priv k) ls) : False := by
+  have hh := exposeStepCanon_head_of_not_proj h (by intro o i u; rw [hp]; intro he; cases he)
+  rcases hh with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, _, hsp, _⟩ <;>
+    rw [hsp] at hp <;> cases hp
+
 /-- Monotonicity of `CanonWalk` under row extension. -/
 theorem canonWalk_mono_rows {rows₁ rows₂ : List Row} {unary binary : List Name}
     (hsub : ∀ r ∈ rows₁, r ∈ rows₂) {x : OpenTerm} {bs : List OpenBinderT} {z : OpenTerm}
@@ -2806,12 +2889,7 @@ theorem canonWalk_mono_rows {rows₁ rows₂ : List Row} {unary binary : List Na
     CanonWalk rows₂ unary binary x bs z := by
   induction hw with
   | done => exact .done
-  | expose hstep _ ih =>
-    refine .expose ?_ ih
-    rcases hstep with h1 | h2 | ⟨n, us, rest, r, v, h, hsp, hr, rest2⟩
-    · exact Or.inl h1
-    · exact Or.inr (Or.inl h2)
-    · exact Or.inr (Or.inr ⟨n, us, rest, r, v, h, hsp, hsub r hr, rest2⟩)
+  | expose hstep _ ih => exact .expose (exposeStepCanon_mono_rows_cv hsub hstep) ih
   | peel hu _ ih => exact .peel hu ih
 
 /-- Backward `PartialRepl` pullback of a `CanonWalk`:
@@ -3487,7 +3565,7 @@ where
 /-- Soundness of a `CanonWalk` on typed `Reads`: produces a telescope `Δ` and body `e_z` reading
 `bs` and `z` (and `bindRaw false bs z`), `Defeq`-equal to `e_x` at `: .sort u`. -/
 theorem canonWalk_reads_bindRaw {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre : punitEnv.as ⟶ E.as}
-    {ρ : Roles E pre} {rows₀ : List Row} (hdefs : DefRowsRead E ρ rows₀)
+    {ρ : Roles E pre} {rows₀ : List Row} (hdefs : ExposureRowsRead E ρ rows₀)
     {unary binary : List Name} (hg : GadgetsOK rows₀ unary binary)
     {ps : List Name} (hnd : ps.Nodup) {priv : Nat → Name}
     {x : OpenTerm} {bs : List OpenBinderT} {z : OpenTerm}
@@ -3538,7 +3616,7 @@ theorem canonWalk_reads_bindRaw {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre : p
         have hpiTy := Defeq.forallEDF hA_ty hB_ty hB_ty
         exact Defeq.uniqTy hE hΓ hpiTy hty
       obtain ⟨hA'_cl, eA', hrA', hA_eq⟩ :=
-        reads_unannotates hE hdefs hg hnd (by rw [localTele_ofCtx_toCtx]; exact hΓ) hcl.1 hu hrA
+        reads_unannotates hE hdefs.1 hg hnd (by rw [localTele_ofCtx_toCtx]; exact hΓ) hcl.1 hu hrA
           (by rw [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id]; exact hA_ty)
       simp only [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id] at hA_eq
       have hΓ1 : E[Γ.snoc eA] ⊢ ok := hΓ.snoc ⟨uA, hA_ty⟩
@@ -6299,6 +6377,7 @@ private theorem specOrigin_step_noConst
     (hθ : ∀ x p, θ x = some p → p.ClosedAt 0)
     (hps : ∀ p ∈ ps, p.ClosedAt 0)
     (hhitPs : ∀ a₁ p, p ∈ hitPs a₁ → p.ClosedAt 0)
+    (hfresh : ∀ r ∈ rows₀, r.name ∉ N)
     (hrows : ∀ r ∈ rows₀, ∀ v h, r.kind = .definition v h →
       r.unsafeFlag = false → r.partialFlag = false →
       r.name ∉ N ∧ r.params.Nodup ∧ Term.LevelsIn r.params v ∧
@@ -6308,6 +6387,8 @@ private theorem specOrigin_step_noConst
     (hstep : ExposeStepCanon rows₀ x y) :
     ∃ y', ExposeStepCanon rows₀ x' y' ∧
       SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs y y' := by
+  refine h.liftHead hfresh hstep ?_
+  intro x x' y h hstep
   rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
       ⟨nm, ws, rest, r, v, hints, hsp, hr, hnm, hk, hu, hp, hlen, rfl⟩
   · obtain ⟨A', b', args', hsp', _, hb, hargs⟩ := specOrigin_spine_lam h hsp
@@ -6371,6 +6452,14 @@ private theorem reads_term_invariants {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet 
       simp [Term.toOpen, OpenTermH.freeIn, ih1.2.2 h z, ih2.2.2 h z, ih3.2.2 hl z]⟩
   | proj _ _ _ _ _ _ _ _ _ ih =>
     exact ⟨ih.1, ih.2.1, fun h z => ih.2.2 h z⟩
+
+theorem BlockEv.prior_names {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
+    (bev : BlockEv P b syn) : ∀ r ∈ P.rows, r.name ∉ b.types.map (·.sig.name) := by
+  intro r hr hm
+  obtain ⟨t, ht, hn⟩ := List.mem_map.mp hm
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp ht
+  apply bev.names_fresh _ (primNamesFn_mem_blockRowNames b syn ⟨i, hi⟩)
+  exact List.mem_map.mpr ⟨r, hr, hn.symm⟩
 
 private theorem installed_rows_noConst {P₀ : Pred} {bK : BlockDecl} {synK : BlockSyn bK}
     (bevK : BlockEv P₀ bK synK) :
@@ -7366,42 +7455,73 @@ private theorem exposeStepCanon_clean_bwd_fwd {rows₀ : List Row} {p₀ : Nat} 
     {x y : OpenTerm} (hstep : ExposeStepCanon rows₀ x y) :
     (MentionsParamOrPriv p₀ y → MentionsParamOrPriv p₀ x) ∧
     (AllPrivGood Good x → AllPrivGood Good y) := by
-  have hxEq : x = x.spine.1.apps x.spine.2 := (openTermH_spine_apps_eq x).symm
-  rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
-      ⟨nm, ws, rest, r, v, hints, hsp, hr, _, hk, hu, hp, _, rfl⟩
-  · rw [hsp] at hxEq
+  induction hstep with
+  | @select x o i s f hp hf =>
+    have hx := openTermH_spine_apps_eq x
+    rw [hp] at hx
     constructor
-    · intro hm; rw [hxEq, mentionsParamOrPriv_apps]
-      rcases mentionsParamOrPriv_apps.mp hm with hsub | ⟨a, ha, ham⟩
-      · rcases mentionsParamOrPriv_substOne hsub with hb | hv
-        · exact Or.inl (Or.inr hb)
-        · exact Or.inr ⟨v, List.mem_cons_self .., hv⟩
-      · exact Or.inr ⟨a, List.mem_cons_of_mem _ ha, ham⟩
-    · intro hg; rw [hxEq, allPrivGood_apps] at hg
-      rw [allPrivGood_apps]
-      exact ⟨allPrivGood_substOne hg.1.2 (hg.2 v (List.mem_cons_self ..)),
-        fun a ha => hg.2 a (List.mem_cons_of_mem _ ha)⟩
-  · rw [hsp] at hxEq
+    · intro hm
+      apply (congrArg (MentionsParamOrPriv p₀) hx).mp
+      apply mentionsParamOrPriv_apps.mpr
+      refine (mentionsParamOrPriv_apps.mp hm).imp_left fun h => ?_
+      change MentionsParamOrPriv p₀ s
+      exact (congrArg (MentionsParamOrPriv p₀) (openTermH_spine_apps_eq s)).mp
+        (mentionsParamOrPriv_apps.mpr (.inr ⟨f, hf.mem, h⟩))
+    · intro hg
+      rw [← hx, allPrivGood_apps] at hg
+      have hs : AllPrivGood Good s := hg.1
+      rw [← openTermH_spine_apps_eq s, allPrivGood_apps] at hs
+      exact allPrivGood_apps.mpr ⟨hs.2 _ hf.mem, hg.2⟩
+  | @receiver x o i s t hp _ ih =>
+    have hx := openTermH_spine_apps_eq x
+    rw [hp] at hx
     constructor
-    · intro hm; rw [hxEq, mentionsParamOrPriv_apps]
-      rcases mentionsParamOrPriv_apps.mp hm with hsub | ⟨a, ha, ham⟩
-      · rcases mentionsParamOrPriv_substOne hsub with hb | hv
-        · exact Or.inl (Or.inr (Or.inr hb))
-        · exact Or.inl (Or.inr (Or.inl hv))
-      · exact Or.inr ⟨a, ha, ham⟩
-    · intro hg; rw [hxEq, allPrivGood_apps] at hg
-      rw [allPrivGood_apps]
-      exact ⟨allPrivGood_substOne hg.1.2.2 hg.1.2.1, hg.2⟩
-  · rw [hsp] at hxEq
-    have hcl := term_toOpen_substLevels_clean (p₀ := p₀) (Good := Good)
-      (rParams := r.params) (ws := ws) v (hrowsFree r hr v hints hk hu hp)
-    constructor
-    · intro hm; rw [hxEq, mentionsParamOrPriv_apps]
-      rcases mentionsParamOrPriv_apps.mp hm with hv | ⟨a, ha, ham⟩
-      · exact absurd hv hcl.1
-      · exact Or.inr ⟨a, ha, ham⟩
-    · intro hg; rw [hxEq, allPrivGood_apps] at hg
-      rw [allPrivGood_apps]; exact ⟨hcl.2, hg.2⟩
+    · intro hm
+      apply (congrArg (MentionsParamOrPriv p₀) hx).mp
+      apply mentionsParamOrPriv_apps.mpr
+      refine (mentionsParamOrPriv_apps.mp hm).imp_left fun h => ?_
+      cases o with | name _ => exact ih.1 h | priv _ => trivial
+    · intro hg
+      rw [← hx, allPrivGood_apps] at hg
+      refine allPrivGood_apps.mpr ⟨?_, hg.2⟩
+      cases o with | name _ => exact ih.2 hg.1 | priv _ => exact hg.1
+  | @head x y hstep =>
+    have hxEq : x = x.spine.1.apps x.spine.2 := (openTermH_spine_apps_eq x).symm
+    rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
+        ⟨nm, ws, rest, r, v, hints, hsp, hr, _, hk, hu, hp, _, rfl⟩
+    · rw [hsp] at hxEq
+      constructor
+      · intro hm; rw [hxEq, mentionsParamOrPriv_apps]
+        rcases mentionsParamOrPriv_apps.mp hm with hsub | ⟨a, ha, ham⟩
+        · rcases mentionsParamOrPriv_substOne hsub with hb | hv
+          · exact Or.inl (Or.inr hb)
+          · exact Or.inr ⟨v, List.mem_cons_self .., hv⟩
+        · exact Or.inr ⟨a, List.mem_cons_of_mem _ ha, ham⟩
+      · intro hg; rw [hxEq, allPrivGood_apps] at hg
+        rw [allPrivGood_apps]
+        exact ⟨allPrivGood_substOne hg.1.2 (hg.2 v (List.mem_cons_self ..)),
+          fun a ha => hg.2 a (List.mem_cons_of_mem _ ha)⟩
+    · rw [hsp] at hxEq
+      constructor
+      · intro hm; rw [hxEq, mentionsParamOrPriv_apps]
+        rcases mentionsParamOrPriv_apps.mp hm with hsub | ⟨a, ha, ham⟩
+        · rcases mentionsParamOrPriv_substOne hsub with hb | hv
+          · exact Or.inl (Or.inr (Or.inr hb))
+          · exact Or.inl (Or.inr (Or.inl hv))
+        · exact Or.inr ⟨a, ha, ham⟩
+      · intro hg; rw [hxEq, allPrivGood_apps] at hg
+        rw [allPrivGood_apps]
+        exact ⟨allPrivGood_substOne hg.1.2.2 hg.1.2.1, hg.2⟩
+    · rw [hsp] at hxEq
+      have hcl := term_toOpen_substLevels_clean (p₀ := p₀) (Good := Good)
+        (rParams := r.params) (ws := ws) v (hrowsFree r hr v hints hk hu hp)
+      constructor
+      · intro hm; rw [hxEq, mentionsParamOrPriv_apps]
+        rcases mentionsParamOrPriv_apps.mp hm with hv | ⟨a, ha, ham⟩
+        · exact absurd hv hcl.1
+        · exact Or.inr ⟨a, ha, ham⟩
+      · intro hg; rw [hxEq, allPrivGood_apps] at hg
+        rw [allPrivGood_apps]; exact ⟨hcl.2, hg.2⟩
 
 private theorem openTerm_mentions_apps_true {active : List SessionHead} :
     ∀ {f : OpenTerm} {args : List OpenTerm},
@@ -7477,13 +7597,6 @@ private theorem specOrigin_mentions_active
     | name nm =>
       simp [OpenTerm.mentions, specOrigin_mentions_active hp₀_eq hpsLen hθ₀ hps₀_ment Good hGood hs hgood hm]
 
-private theorem exposeStepCanon_mono_rows_cv {rows₀ rows : List Row} (hsub : ∀ r ∈ rows₀, r ∈ rows)
-    {x y : OpenTerm} (h : ExposeStepCanon rows₀ x y) : ExposeStepCanon rows x y := by
-  rcases h with h1 | h2 | ⟨nm, ws, rest, r, v, hints, hsp, hr, hnm, hk, hu, hp, hlen, rfl⟩
-  · exact Or.inl h1
-  · exact Or.inr (Or.inl h2)
-  · exact Or.inr (Or.inr ⟨nm, ws, rest, r, v, hints, hsp, hsub r hr, hnm, hk, hu, hp, hlen, rfl⟩)
-
 private theorem canonWalk_specOrigin_compare
     {N kLevels : List Name} {us : List ULevel} {θ : Nat → Option OpenTerm} {fl : Nat → Nat}
     {P_K : List Nat} {ps : List OpenTerm} {nK : Nat}
@@ -7499,6 +7612,7 @@ private theorem canonWalk_specOrigin_compare
     (hθ : ∀ x p, θ x = some p → p.ClosedAt 0)
     (hps : ∀ p ∈ ps, p.ClosedAt 0)
     (hhitPs : ∀ a₁ p, p ∈ hitPs a₁ → p.ClosedAt 0)
+    (hfresh : ∀ r ∈ rows₀, r.name ∉ N)
     (hrows : ∀ r ∈ rows₀, ∀ v h, r.kind = .definition v h →
       r.unsafeFlag = false → r.partialFlag = false →
       r.name ∉ N ∧ r.params.Nodup ∧ Term.LevelsIn r.params v ∧
@@ -7531,7 +7645,7 @@ private theorem canonWalk_specOrigin_compare
     intro hwb hspec hpr hgood hment hbsK hids
     have hclStep := exposeStepCanon_clean_bwd_fwd (p₀ := p₀) (Good := Good)
       (fun r hr v hints hk hu hp => (hrows r hr v hints hk hu hp).2.2.2.1) hstepK
-    obtain ⟨s₂, hstepS0, hspec₂⟩ := specOrigin_step_noConst hθ hps hhitPs hrows hspec hstepK
+    obtain ⟨s₂, hstepS0, hspec₂⟩ := specOrigin_step_noConst hθ hps hhitPs hfresh hrows hspec hstepK
     have hstepS : ExposeStepCanon rows s s₂ := exposeStepCanon_mono_rows_cv hsub hstepS0
     obtain ⟨b₂, hstepB, hpr₂⟩ := PartialRepl.step_expose_fwd hnd hregClosed hregFormer hpr hstepS
     cases hwb with
@@ -8160,10 +8274,7 @@ private theorem canonWalk_done_of_spine_const_priv {rows : List Row} {u b : List
   cases hw with
   | done => exact ⟨rfl, rfl⟩
   | expose hstep _ =>
-    rcases hstep with ⟨_, _, _, _, hsp', _⟩ | ⟨_, _, _, _, hsp', _⟩ | ⟨_, _, _, _, _, _, hsp', _⟩
-    · have h1 := congrArg Prod.fst hsp'; rw [hsp] at h1; cases h1
-    · have h1 := congrArg Prod.fst hsp'; rw [hsp] at h1; cases h1
-    · have h1 := congrArg Prod.fst hsp'; rw [hsp] at h1; cases h1
+    exact (exposeStepCanon_not_priv hstep hsp).elim
   | peel _ _ => simp [OpenTermH.spine] at hsp
 
 private theorem canonWalk_done_of_spine_former {rows : List Row} {u b : List Name}
@@ -8175,7 +8286,8 @@ private theorem canonWalk_done_of_spine_former {rows : List Row} {u b : List Nam
   cases hw with
   | done => exact ⟨rfl, rfl⟩
   | expose hstep _ =>
-    rcases hstep with ⟨_, _, _, _, hsp', _⟩ | ⟨_, _, _, _, hsp', _⟩ | ⟨nm', _, _, r', v', hints', hsp', hr', hnm', hk', _⟩
+    rcases exposeStepCanon_head_of_not_proj hstep (by intro o i u; rw [hsp]; intro he; cases he) with
+       ⟨_, _, _, _, hsp', _⟩ | ⟨_, _, _, _, hsp', _⟩ | ⟨nm', _, _, r', v', hints', hsp', hr', hnm', hk', _⟩
     · have h1 := congrArg Prod.fst hsp'; rw [hsp] at h1; cases h1
     · have h1 := congrArg Prod.fst hsp'; rw [hsp] at h1; cases h1
     · have h1 := congrArg Prod.fst hsp'; rw [hsp] at h1; injection h1 with hhd _; injection hhd with hne
@@ -8730,7 +8842,8 @@ private theorem aux_recField_subcaseB_absurd {P : Pred} {b : BlockDecl} {syn : B
     have hspLvl := lvlMapEq_spine htailB_lvl
     rw [hspB] at hspLvl
     rcases hstopJ with ⟨b', hstepB⟩ | ⟨A, B, hpi⟩
-    · rcases hstepB with ⟨_, _, _, _, hsp', _⟩ | ⟨_, _, _, _, hsp', _⟩ | ⟨nm', _, _, r', _, _, hsp', hr', hnm', hk', _⟩
+    · rcases exposeStepCanon_head_of_not_proj hstepB (by
+        intro o i u hp; rw [hp] at hspLvl; cases hspLvl.1) with ⟨_, _, _, _, hsp', _⟩ | ⟨_, _, _, _, hsp', _⟩ | ⟨nm', _, _, r', _, _, hsp', hr', hnm', hk', _⟩
       · have h1 := congrArg Prod.fst hsp'; rw [h1] at hspLvl; cases hspLvl.1
       · have h1 := congrArg Prod.fst hsp'; rw [h1] at hspLvl; cases hspLvl.1
       · have h1 := congrArg Prod.fst hsp'; rw [h1] at hspLvl
@@ -9033,7 +9146,7 @@ resume_proof aux_recField_isRec_unpacked := by
 resume_proof aux_recField_isRec_unpacked := by
   rcases canonWalk_specOrigin_compare (p₀ := p₀) (Good := Good)
       P.denotes.nodup hsubRows hregClosed_b hregFormer_b hθ_closed hps_closed hhitPs_closed
-      (installed_rows_noConst bevK) hcwK hcwB hspec0 hpr0 hGood_init hment_tailK hbsK_clean hfl_bs with
+      bevK.prior_names (installed_rows_noConst bevK) hcwK hcwB hspec0 hpr0 hGood_init hment_tailK hbsK_clean hfl_bs with
     ⟨z_s, b_m, bs_b2, hspecZ, hprZ, hcwB2⟩ | ⟨x_j, s_j, hspecJ, hGoodJ, hmentJ, hprJ, hstopJ⟩
   swap
   · exact False.elim (aux_recField_subcaseB_absurd bev hprJ (hspec_ment hspecJ hGoodJ hmentJ) hstopJ htailB_lvl hexitAtB)
@@ -9294,6 +9407,7 @@ private theorem canonWalk_specOrigin_compare_ord
     (hθ : ∀ x p, θ x = some p → p.ClosedAt 0)
     (hps : ∀ p ∈ ps, p.ClosedAt 0)
     (hhitPs : ∀ a₁ p, p ∈ hitPs a₁ → p.ClosedAt 0)
+    (hfresh : ∀ r ∈ rows₀, r.name ∉ N)
     (hrows : ∀ r ∈ rows₀, ∀ v h, r.kind = .definition v h →
       r.unsafeFlag = false → r.partialFlag = false →
       r.name ∉ N ∧ r.params.Nodup ∧ Term.LevelsIn r.params v ∧
@@ -9317,7 +9431,7 @@ private theorem canonWalk_specOrigin_compare_ord
     exact Or.inl ⟨s, b, bs_b, hspec, hpr, hwb⟩
   | @expose x₁ x₂ bs_K' z_K' hstepK hwK' ih =>
     intro hwb hspec hpr hbsK hids
-    obtain ⟨s₂, hstepS0, hspec₂⟩ := specOrigin_step_noConst hθ hps hhitPs hrows hspec hstepK
+    obtain ⟨s₂, hstepS0, hspec₂⟩ := specOrigin_step_noConst hθ hps hhitPs hfresh hrows hspec hstepK
     have hstepS : ExposeStepCanon rows s s₂ := exposeStepCanon_mono_rows_cv hsub hstepS0
     obtain ⟨b₂, hstepB, hpr₂⟩ := PartialRepl.step_expose_fwd hnd hregClosed hregFormer hpr hstepS
     cases hwb with
@@ -9563,7 +9677,7 @@ resume_proof aux_ordField_spec_walk_parts := by
 
 finish_proof aux_ordField_spec_walk_parts := by
   rcases canonWalk_specOrigin_compare_ord P.denotes.nodup hsubRows hregClosed_b hregFormer_b
-      hθ_closed hps_closed hhitPs_closed (installed_rows_noConst bevK) hcwK hcwB hspec0 hpr0
+      hθ_closed hps_closed hhitPs_closed bevK.prior_names (installed_rows_noConst bevK) hcwK hcwB hspec0 hpr0
       hθ_bsK hfl_bs with
     ⟨z_s, b_m, bs_b2, hspecZ, hprZ, hcwB2⟩ | hstop
   · let Good : Nat → Prop := fun a₁ =>
@@ -9579,10 +9693,7 @@ finish_proof aux_ordField_spec_walk_parts := by
       bs_b2, ws, hθ_mem, hspecZ, hmentK, hprivK, hprZ, hcwB2, hspB⟩
   · exfalso
     rcases hstop with ⟨b', hstep⟩ | ⟨A, B, hpi⟩
-    · rcases hstep with ⟨_, _, _, _, hsp', _⟩ | ⟨_, _, _, _, hsp', _⟩ | ⟨_, _, _, _, _, _, hsp', _⟩
-      · have h1 := congrArg Prod.fst hsp'; rw [hspB] at h1; cases h1
-      · have h1 := congrArg Prod.fst hsp'; rw [hspB] at h1; cases h1
-      · have h1 := congrArg Prod.fst hsp'; rw [hspB] at h1; cases h1
+    · exact (exposeStepCanon_not_priv hstep hspB).elim
     · rw [hpi] at hspB; simp [OpenTermH.spine] at hspB
 
 /-- An ordinary container field whose written field exits recursively at an entry `a'`: the block's

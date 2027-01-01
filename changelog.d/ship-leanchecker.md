@@ -1,0 +1,1 @@
+- Release installations now include the `leanchecker` command in `bin/`, the `front/bin/` elan toolchain, and Lake workspace sysroots.

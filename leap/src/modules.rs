@@ -83,6 +83,16 @@ mod tests {
     use crate::env::Store;
 
     #[test]
+    fn a_constant_s_place_is_counted_in_its_module() {
+        for lens in [vec![1], vec![3, 1, 2], vec![1, 64, 65, 1, 7], vec![200, 1]] {
+            let mut modules = Modules::empty();
+            let owners = || lens.iter().enumerate().flat_map(|(m, &len)| (0..len as u32).map(move |place| (m as u32, place)));
+            for (owner, _) in owners() { modules.of_const.push(owner); }
+            for (i, (_, place)) in owners().enumerate() { assert_eq!(modules.place_in_module(i), place, "{lens:?} {i}"); }
+        }
+    }
+
+    #[test]
     fn declaration_visibility_matches_effective_imports_on_branched_graphs() {
         for seed in 0..64u64 {
             let mut random = seed + 1;
@@ -102,7 +112,7 @@ mod tests {
             }
             let check = |modules: &Modules| {
                 for m in 0..modules.names.len() as u32 {
-                    let expected: FxHashMap<_, _> = modules.effective_imports(m).into_iter().map(|e| (e.module, e)).collect();
+                    let expected: FxHashMap<_, _> = modules.effective_imports(m).iter().map(|&e| (e.module, e)).collect();
                     let visible = modules.visible(m);
                     for dep in 0..modules.names.len() as u32 {
                         let entry = expected.get(&dep);
@@ -113,11 +123,34 @@ mod tests {
                     }
                 }
             };
+            // What a module's imports see, all at once, is what each sees by itself.
+            let check_views = |modules: &Modules| {
+                for m in 0..modules.names.len() as u32 {
+                    let direct: Vec<u32> = modules.imports[m as usize].iter().map(|i| i.module).collect();
+                    let Some(views) = modules.views_of_imports(m) else {
+                        assert!(modules.imports.iter().enumerate().any(|(u, imports)| imports.iter().any(|i| i.module as usize >= u)), "seed {seed}: a graph in order has views");
+                        continue;
+                    };
+                    let (own, seen): (_, Vec<ModuleSet>) = (modules.visible(m), direct.iter().map(|&x| modules.visible(x)).collect());
+                    for u in 0..modules.names.len() as u32 {
+                        for (d, set) in seen.iter().enumerate() {
+                            let (data, private) = views.0[u as usize];
+                            assert_eq!((data >> d & 1 != 0, private >> d & 1 != 0), (set.contains(u), set.private(u)), "seed {seed}, {m}'s import {}, of {u}", direct[d]);
+                        }
+                        for other in 0..u {
+                            let one = seen.iter().any(|set| [u, other].iter().all(|&h| set.access(h) >= own.access(h).max(1)));
+                            assert_eq!(views.one_sees(&own, [u, other].into_iter()), one, "seed {seed}, root {m}, modules {u} and {other}");
+                        }
+                    }
+                }
+            };
             check(&modules);
+            check_views(&modules);
             let saved = modules.clone();
             let replacement = modules.stand_in(5);
             check(&modules);
             check(&saved);
+            check_views(&modules);
             for (before, after) in saved.imports.iter().zip(modules.imports.iter()) {
                 if before.iter().any(|i| i.module == 5) {
                     assert!(!after.iter().any(|i| i.module == 5));
@@ -386,6 +419,7 @@ mod tests {
 
         let stand_in = modules.stand_in(src);
         assert!(modules.is_stand_in(stand_in));
+        assert_eq!([src, stand_in].map(|m| modules.original(m)), [src, src]);
         assert_eq!(modules.index(src_name), Some(stand_in));
         assert!(modules.visible(imp).contains(stand_in));
         assert!(!modules.visible(imp).contains(src));
@@ -844,17 +878,17 @@ mod tests {
 
         meta.enter_module(origin);
         meta.add_const(decl.clone(), Exported::Absent);
-        let imported_slot = meta.env.index_of(imported).unwrap();
+        let imported_slot = meta.env.unseen_index_of(imported).unwrap();
         meta.enter_module(current);
         assert!(meta.find(imported).is_none());
         assert!(meta.adopt_const(&decl, Exported::AsIs));
         meta.add_const(Const { name: fresh, ..decl.clone() }, Exported::AsIs);
-        let fresh_slot = meta.env.index_of(fresh).unwrap();
+        let fresh_slot = meta.env.unseen_index_of(fresh).unwrap();
         assert!(meta.find(imported).is_some());
         assert!(meta.find(fresh).is_some());
 
         meta.forget_consts(&[imported, fresh]).unwrap();
-        assert_eq!(meta.env.index_of(imported), Some(imported_slot));
+        assert_eq!(meta.env.unseen_index_of(imported), Some(imported_slot));
         assert!(meta.find(imported).is_none());
         assert!(meta.env.get(&meta.st, fresh).is_none());
         assert!(meta.find(fresh).is_none());
@@ -864,8 +898,8 @@ mod tests {
         meta.enter_module(current);
         assert!(meta.adopt_const(&decl, Exported::AsIs));
         meta.add_const(Const { name: fresh, ..decl }, Exported::AsIs);
-        assert_eq!(meta.env.index_of(imported), Some(imported_slot));
-        assert_ne!(meta.env.index_of(fresh).unwrap(), fresh_slot);
+        assert_eq!(meta.env.unseen_index_of(imported), Some(imported_slot));
+        assert_ne!(meta.env.unseen_index_of(fresh).unwrap(), fresh_slot);
         assert!(meta.find(imported).is_some());
         assert!(meta.find(fresh).is_some());
     }
@@ -886,16 +920,16 @@ mod tests {
 
         meta.enter_module(first);
         meta.add_const(declaration.clone(), Exported::AsIs);
-        let original = meta.env.index_of(name).unwrap();
+        let original = meta.env.unseen_index_of(name).unwrap();
         meta.enter_module(second);
         assert!(!meta.adopt_const(&declaration, Exported::AsIs));
         meta.add_const(declaration, Exported::AsIs);
-        let second_copy = meta.env.index_of(name).unwrap();
+        let second_copy = meta.env.unseen_index_of(name).unwrap();
         assert_ne!(original, second_copy);
         meta.enter_module(first);
-        assert_eq!(meta.env.index_of(name), Some(original));
+        assert_eq!(meta.env.unseen_index_of(name), Some(original));
         meta.enter_module(second);
-        assert_eq!(meta.env.index_of(name), Some(second_copy));
+        assert_eq!(meta.env.unseen_index_of(name), Some(second_copy));
     }
 
     /// A module whose environment has another's realization only through a private import of its import (Lean's
@@ -918,12 +952,12 @@ mod tests {
 
         meta.enter_module(first);
         meta.add_const(declaration.clone(), Exported::AsIs);
-        let original = meta.env.index_of(name).unwrap();
+        let original = meta.env.unseen_index_of(name).unwrap();
         meta.enter_module(current);
         assert!(!meta.sees_name(name));
         assert_eq!(meta.loaded_copy(name), Some(original));
         assert!(meta.adopt_const(&declaration, Exported::AsIs));
-        assert_eq!(meta.env.index_of(name), Some(original));
+        assert_eq!(meta.env.unseen_index_of(name), Some(original));
         assert!(!meta.env.is_repeated(name));
     }
 
@@ -948,7 +982,7 @@ mod tests {
 
         meta.enter_module(origin);
         meta.add_const(declaration.clone(), Exported::AsIs);
-        let i = meta.env.index_of(name).unwrap();
+        let i = meta.env.unseen_index_of(name).unwrap();
         meta.modules.as_mut().unwrap().adopt(a, i, &declaration, Exported::AsIs);
         meta.enter_module(importer);
         assert_eq!(meta.module_holders(name), vec![adopter]);
@@ -972,7 +1006,7 @@ mod tests {
         let decl = Const { name, lparams: vec![], ty: meta.st.prop(), kind: Kind::Axiom, unsafe_: false };
         meta.enter_module(first);
         meta.add_const(decl.clone(), Exported::Absent);
-        let i = meta.env.index_of(name).unwrap();
+        let i = meta.env.unseen_index_of(name).unwrap();
         meta.modules.as_mut().unwrap().adopt(b, i, &decl, Exported::Axiom);
 
         let positions = [(first, 0), (second, 1)].into_iter().collect();
@@ -1008,7 +1042,7 @@ mod tests {
         meta.enter_module(first);
         meta.add_const(declaration.clone(), Exported::AsIs);
         meta.enter_module(current);
-        assert_eq!(meta.loaded_copy(name), meta.env.index_of(name));
+        assert_eq!(meta.loaded_copy(name), meta.env.unseen_index_of(name));
         assert!(meta.module_holders(name).is_empty());
         meta.enter_module(direct);
         assert_eq!(meta.module_holders(name), vec![first]);
@@ -1320,6 +1354,16 @@ pub(crate) fn bodies_seen<I: Iterator<Item = u32>>(root: u32, all: impl Fn(u32) 
         }
     }
     private
+}
+
+/// By module, the direct imports of one that see its data, and those that see its private part too, a bit for each ([`Modules::views_of_imports`]).
+pub(crate) struct ViewsOfImports(Vec<(u64, u64)>);
+
+impl ViewsOfImports {
+    /// Whether one import sees all `modules`, each at least as `v` does: it is itself among those it sees.
+    pub(crate) fn one_sees(&self, v: &ModuleSet, modules: impl Iterator<Item = u32>) -> bool {
+        modules.fold(u64::MAX, |by, h| { let (data, private) = self.0[h as usize]; by & if v.private(h) { private } else { data } }) != 0
+    }
 }
 
 /// Access to declarations along an import path. The root's private import level applies transitively.
@@ -1827,13 +1871,23 @@ impl ModuleConstIndex {
 
 type ImportClosures = im::HashMap<(u32, ImportAccess, bool), ModuleSet, rustc_hash::FxBuildHasher>;
 
+/// What the import of one module loads.
+#[derive(Clone)]
+struct Header {
+    of: u32,
+    /// [`Modules::effective_imports`].
+    imports: Arc<[EffectiveImport]>,
+    /// [`Modules::header_modules`].
+    modules: Arc<[u32]>,
+}
+
 #[derive(Clone)]
 pub struct Modules {
     /// The module the current declarations are of (`Meta::enter_module`).
     pub current: Option<u32>,
     closures: Arc<Mutex<ImportClosures>>,
-    /// The last module's `header_modules`: the ones before it are not kept, as each holds its import closure.
-    headers: Arc<Mutex<Option<(u32, Arc<[u32]>)>>>,
+    /// Of the last module asked for alone, as each holds its import closure.
+    headers: Arc<Mutex<Option<Header>>>,
     /// The `module` files that import at the server level: `Elab.inServer` is set in their header-time options
     /// (`processHeaderCore`), or a program imports them at that level (`importModules (level := .server)`).
     server: crate::shared::Shared<rustc_hash::FxHashSet<u32>>,
@@ -2236,7 +2290,7 @@ impl Modules {
             for (key, f) in [("absent", Exported::Absent), ("axioms", Exported::Axiom)] {
                 for n in v[key].as_array().into_iter().flatten() {
                     let n = crate::info::name(names, n);
-                    let Some(i) = env.index_of(n) else { continue };
+                    let Some(i) = env.unseen_index_of(n) else { continue };
                     let i = env.copies(n).and_then(|copies| copies.iter().copied()
                         .find(|&j| of_const.get(j as usize) == Some(&(k as u32))))
                         .map_or(i, |j| j as usize);
@@ -2510,6 +2564,16 @@ impl Modules {
         let target = self.names[m as usize];
         self.names.iter().take(m as usize).any(|&n| n == target)
     }
+    /// The module that `m` stands in for, which is a build's module at its place in the build's order; `m` itself if it stands in for none.
+    pub(crate) fn original(&self, m: u32) -> u32 {
+        if self.by_name.len() == self.names.len() { return m; }
+        let target = self.names[m as usize];
+        self.names.iter().position(|&n| n == target).expect("a module's name") as u32
+    }
+    /// Whether `a` and `b` are one module, or a module and its stand-in, which has its name.
+    pub(crate) fn is_same_module(&self, a: u32, b: u32) -> bool {
+        self.names[a as usize] == self.names[b as usize]
+    }
     /// Note the environment's `i`-th constant, `c`, just added, as a constant of module `m` that importers not
     /// seeing `m`'s private part see as `export` says.
     #[inline(always)]
@@ -2643,7 +2707,7 @@ impl Modules {
         ModuleHeader {
             is_module,
             imports,
-            modules: self.effective_imports(m).into_iter().map(|e| (self.names[e.module as usize], e)).collect(),
+            modules: self.effective_imports(m).iter().map(|&e| (self.names[e.module as usize], e)).collect(),
         }
     }
     /// Whether module `m` imports at the server level ([`Modules::set_server_level`]).
@@ -2659,7 +2723,17 @@ impl Modules {
     /// The modules Lean's `importModulesCore` loads for module `m`'s imports, at the level Lean's frontend imports
     /// at (`processHeaderCore`: private for a file that is not a `module`, else server when `Elab.inServer` is set,
     /// else exported), in the order it gives them (`header.modules`).
-    pub fn effective_imports(&self, m: u32) -> Vec<EffectiveImport> {
+    pub fn effective_imports(&self, m: u32) -> Arc<[EffectiveImport]> { self.header_of(m).imports }
+
+    fn header_of(&self, m: u32) -> Header {
+        if let Some(header) = &*self.headers.lock().unwrap() && header.of == m { return header.clone(); }
+        let imports = self.walk_imports(m);
+        let header = Header { of: m, modules: imports.iter().map(|e| e.module).chain([m]).collect(), imports: imports.into() };
+        *self.headers.lock().unwrap() = Some(header.clone());
+        header
+    }
+
+    fn walk_imports(&self, m: u32) -> Vec<EffectiveImport> {
         let private_level = !self.is_module[m as usize];
         let above_exported = private_level || self.server.contains(&m);
         let mut out: Vec<EffectiveImport> = Vec::new();
@@ -2683,14 +2757,7 @@ impl Modules {
     /// The modules module `m`'s environment has, in the order Lean's import adds them and their entries
     /// (`importModulesCore`'s `header.modules`, `effective_imports`), `m` last.
     pub fn header_modules(&self, m: u32) -> Arc<[u32]> {
-        if let Some((last, order)) = &*self.headers.lock().unwrap() && *last == m {
-            return order.clone();
-        }
-        let mut order: Vec<u32> = self.effective_imports(m).iter().map(|e| e.module).collect();
-        order.push(m);
-        let order: Arc<[u32]> = order.into();
-        *self.headers.lock().unwrap() = Some((m, order.clone()));
-        order
+        self.header_of(m).modules
     }
     /// The modules of `v` in module `m`'s `header_modules` order, each with whether `v` sees its private part.
     pub fn import_order(&self, m: u32, v: &ModuleSet) -> Vec<(Name, bool)> {
@@ -2760,6 +2827,19 @@ impl Modules {
     pub fn of_const(&self, i: usize) -> u32 {
         self.of_const[i]
     }
+    /// The place of the environment's `i`-th constant among those of its module, which lie one after another.
+    pub(crate) fn place_in_module(&self, i: usize) -> u32 {
+        let owner = self.of_const[i];
+        // `i - near` is one of them, `i - far` is not, or before the first constant.
+        let (mut near, mut far) = (0, 1);
+        while far <= i && self.of_const[i - far] == owner { (near, far) = (far, 2 * far); }
+        far = far.min(i + 1);
+        while far - near > 1 {
+            let middle = near + (far - near) / 2;
+            if self.of_const[i - middle] == owner { near = middle } else { far = middle }
+        }
+        near as u32
+    }
     /// The owner and adopters whose loaded module data contains constant `i`. A private
     /// realization contributes to `const2ModIdx` only when the import loads its private part.
     pub fn holders<'a>(&'a self, v: Option<&'a ModuleSet>, i: usize) -> impl Iterator<Item = u32> + 'a {
@@ -2823,25 +2903,42 @@ impl Modules {
         })
     }
 
-    /// Cheap pre-check whether constant slot `i` has any holder (owner or adopter) other than `current` that is
-    /// both ranked in `rank` and visible in `v`, without decoding the constant record.
-    pub(crate) fn has_ranked_visible_holder(&self, v: &ModuleSet, rank: &[u32], current: u32, i: usize) -> bool {
-        let holder_visible = |h: u32, form: Exported| {
-            if h == current || rank.get(h as usize).copied().unwrap_or(u32::MAX) == u32::MAX {
-                return false;
+    /// Which modules the first 64 direct imports of `m` see themselves, a bit for each import (`needsData` and `allOf` of Lean's
+    /// `checkImportConflicts`). None when a module comes before one it imports.
+    pub(crate) fn views_of_imports(&self, m: u32) -> Option<ViewsOfImports> {
+        // By module and level, the direct imports that reach it so.
+        let mut reached = vec![[0u64; 3]; self.imports.len()];
+        let slot = |level: ImportAccess| match level { ImportAccess::Exported => 0, ImportAccess::All => 1, ImportAccess::Legacy => 2 };
+        for (d, x) in self.imports[m as usize].iter().take(64).map(|i| i.module).enumerate() {
+            let level = if self.is_module(x) { ImportAccess::All } else { ImportAccess::Legacy };
+            reached[x as usize][slot(level)] |= 1 << d;
+        }
+        for u in (0..self.imports.len()).rev() {
+            let by = reached[u];
+            if by == [0; 3] { continue; }
+            for i in &self.imports[u] {
+                if i.module as usize >= u { return None; }
+                for level in [ImportAccess::Exported, ImportAccess::All, ImportAccess::Legacy] {
+                    if by[slot(level)] != 0 && let Some(through) = level.through(i) {
+                        reached[i.module as usize][slot(through)] |= by[slot(level)];
+                    }
+                }
             }
+        }
+        Some(ViewsOfImports(reached.iter().map(|r| (r[0] | r[1] | r[2], r[1] | r[2])).collect()))
+    }
+
+    /// The modules but `current` that `rank` ranks and through which `v` sees constant `i`: its owner and any adopters.
+    pub(crate) fn ranked_visible_holders<'a>(&'a self, v: &'a ModuleSet, rank: &'a [u32], current: u32, i: usize) -> impl Iterator<Item = u32> + 'a {
+        let adopters = if self.has_adopted(i) { self.adopted.get(&(i as u32)) } else { None };
+        std::iter::once((self.of_const[i], self.form[i])).chain(adopters.into_iter().flatten().copied()).filter(move |&(h, form)| {
+            if h == current || rank.get(h as usize).copied().unwrap_or(u32::MAX) == u32::MAX { return false; }
             match v.access(h) {
                 0 => false,
                 3 => true,
                 _ => !self.is_module[h as usize] || form != Exported::Absent,
             }
-        };
-        if holder_visible(self.of_const[i], self.form[i]) {
-            return true;
-        }
-        self.has_adopted(i) && self.adopted.get(&(i as u32)).is_some_and(|adopters| {
-            adopters.iter().any(|&(a, f)| holder_visible(a, f))
-        })
+        }).map(|(h, _)| h)
     }
 
     /// Each module in `v` that exposes constant `i` (its owner and any adopters), with the view `v` sees through
@@ -3360,7 +3457,7 @@ impl Modules {
             out
         } else {
             self.effective_imports(m)
-                .into_iter()
+                .iter()
                 .filter(|e| e.has_data && e.module != m)
                 .map_while(|e| {
                     if (e.module as usize) < limit && is_image(e.module) {

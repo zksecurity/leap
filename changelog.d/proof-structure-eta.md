@@ -1,1 +1,0 @@
-- **4.37 only**: leap now accepts declarations it used to reject when checking them required reducing a recursor such as `Iff.rec` or `PUnit.rec` on a variable or opaque proof of a structure whose fields are all proofs (#1166).

@@ -797,6 +797,9 @@ pub struct Opts {
     pub throw_on_stuck_after_app: bool,
     pub respect_instance_search_types: bool,
     pub reducible_class_field: bool,
+    /// `smartUnfolding`: definitions with a `_sunfold` unfold through it. Each value has reduction caches of its own
+    /// ([`Meta::enter_smart_unfolding`]).
+    pub smart_unfolding: bool,
     pub canon_instances: bool,
     /// `maxSynthPendingDepth`
     pub max_synth_pending_depth: u32,
@@ -931,6 +934,7 @@ impl Default for Opts {
             throw_on_stuck_after_app: false,
             respect_instance_search_types: true,
             reducible_class_field: true,
+            smart_unfolding: true,
             canon_instances: true,
             max_synth_pending_depth: 1,
             auto_implicit: true,
@@ -1019,19 +1023,20 @@ fn nat_option(name: &str, value: &str) -> u64 {
 
 impl Opts {
     /// Reader options that can change unification or reduction under the same Meta configuration.
-    pub(crate) fn defeq_options_key(&self) -> u8 {
-        self.respect_transparency as u8
-            | (self.respect_transparency_types as u8) << 1
-            | (!self.lazy_whnf_core as u8) << 2
-            | (!self.lazy_proj_delta as u8) << 3
-            | (!self.implicit_bump as u8) << 4
-            | (self.throw_on_stuck_after_app as u8) << 5
-            | (!self.respect_instance_search_types as u8) << 6
-            | (!self.reducible_class_field as u8) << 7
+    pub(crate) fn defeq_options_key(&self) -> u16 {
+        self.respect_transparency as u16
+            | (self.respect_transparency_types as u16) << 1
+            | (!self.lazy_whnf_core as u16) << 2
+            | (!self.lazy_proj_delta as u16) << 3
+            | (!self.implicit_bump as u16) << 4
+            | (self.throw_on_stuck_after_app as u16) << 5
+            | (!self.respect_instance_search_types as u16) << 6
+            | (!self.reducible_class_field as u16) << 7
+            | (!self.smart_unfolding as u16) << 8
     }
 
     pub(crate) fn synth_options_key(&self) -> u16 {
-        self.defeq_options_key() as u16 | (!self.canon_instances as u16) << 8
+        self.defeq_options_key() | (!self.canon_instances as u16) << 9
     }
 
     /// Set option `name` to `value` as `set_option` does; options that don't change elaboration are ignored.
@@ -1049,6 +1054,7 @@ impl Opts {
             "backward.isDefEq.throwOnStuckAfterApp" => self.throw_on_stuck_after_app = on,
             "backward.isDefEq.respectTransparency.instanceSearchTypes" => self.respect_instance_search_types = on,
             "backward.whnf.reducibleClassField" => self.reducible_class_field = on,
+            "smartUnfolding" => self.smart_unfolding = on,
             "backward.synthInstance.canonInstances" => self.canon_instances = on,
             "maxSynthPendingDepth" => self.max_synth_pending_depth = value.parse().expect("maxSynthPendingDepth: number expected"),
             "backward.dsimp.instances" => self.dsimp_instances = on,
@@ -1618,7 +1624,6 @@ pub struct TaskRegisters {
     level_assign_depth: u32,
     transparency: Transparency,
     eta_struct: bool,
-    smart_unfolding: bool,
     zeta_delta: bool,
     zeta_delta_set: FxHashSet<u32>,
     config_stash: [Option<(Box<inst::Caches>, WhnfMemo)>; 8],
@@ -1656,7 +1661,7 @@ impl TaskRegisters {
     /// `Meta::cache_settings` of these registers.
     fn cache_settings(&self) -> Option<(bool, bool, bool)> {
         (self.zeta_tracked.is_none() && self.can_unfold_custom.is_none() && self.zeta_delta_set.is_empty())
-            .then_some((self.eta_struct, self.zeta_delta, self.smart_unfolding))
+            .then_some((self.eta_struct, self.zeta_delta, self.opts.smart_unfolding))
     }
 }
 
@@ -1865,8 +1870,6 @@ pub struct Meta {
     /// Lean's `Meta.Config.etaStruct` as `.all` (on) or `.none` (off): structure eta in `whnf_core`'s recursor
     /// reduction and in `is_def_eq`.
     pub eta_struct: bool,
-    /// Lean's `smartUnfolding` option: definitions with a `_sunfold` unfold through it.
-    pub smart_unfolding: bool,
     /// Lean's `Meta.Config.zetaDelta`: whether `whnf` unfolds let-bound free variables; off, only those of
     /// `zeta_delta_set` (Lean's `zetaDeltaSet`) unfold.
     pub zeta_delta: bool,
@@ -2043,6 +2046,13 @@ pub struct Meta {
     /// The constants the current module added that the kernel has not declared yet (it checks them at the module's
     /// end, or before the module's next inductive block).
     pub kernel_pending: crate::shared::Shared<Vec<Name>>,
+    /// Unsubmitted declarations from an enclosing elaborator whose exact installation is visible in this
+    /// isolated scope, staged onto `kernel_pending` lazily before any kernel submission or query. Kept outside
+    /// `Checkpoint::pending` so `Meta::restore` never resurrects submitted names or loses unsubmitted ones.
+    pub(crate) isolated_outer_pending: Vec<Name>,
+    /// Subset of `isolated_outer_pending` actually submitted and cleared from `kernel_pending` in this scope,
+    /// propagated back to the enclosing scope on exit.
+    pub(crate) isolated_submitted_outer: Vec<Name>,
     /// Sections queued to the zygote's current base kernel worker since its image was loaded (in replay order),
     /// with whether each came from the user cache store. Keep only the module index alongside the section:
     /// the artifact table supplies its name, direct import hashes and visible partial axioms on replay.
@@ -2265,7 +2275,6 @@ impl Meta {
             level_assign_depth: 0,
             transparency: Transparency::Default,
             eta_struct: true,
-            smart_unfolding: true,
             zeta_delta: true,
             zeta_delta_set: FxHashSet::default(),
             syntactic: Box::default(),
@@ -2359,6 +2368,8 @@ impl Meta {
             refusal_source: None,
             root_kernels: Default::default(),
             kernel_pending: Default::default(),
+            isolated_outer_pending: Vec::new(),
+            isolated_submitted_outer: Vec::new(),
             kernel_replayed: Vec::new(),
             kernel_lane_extra: Vec::new(),
             kernel_deferred: std::collections::VecDeque::new(),
@@ -2407,7 +2418,7 @@ impl Meta {
         self.lasting_persist();
         self.reduction_diagnostics = Default::default();
         self.aux.clear();
-        self.opts = self.project_opts;
+        self.set_opts(self.project_opts);
         self.fvars.truncate(1);
         if self.fvars.capacity().saturating_mul(std::mem::size_of::<FVarDecl>()) > 256 << 10 { self.fvars.shrink_to_fit(); }
         self.st.clear_fvar_aliases();
@@ -2490,7 +2501,7 @@ impl Meta {
     pub fn reset_settings(&mut self) {
         self.enter_tactic_scope();
         self.checkpoint_tables.take();
-        self.opts = self.project_opts;
+        self.set_opts(self.project_opts);
         self.lctx = Ctx(0);
         self.postponed.clear();
         self.depth = 0;
@@ -2530,7 +2541,7 @@ impl Meta {
     /// Restore the caller's settings saved by [`Self::save_command_settings`].
     pub(crate) fn restore_command_settings(&mut self, saved: SavedCommandSettings) {
         let prev_cache = self.cache_settings();
-        self.opts = saved.opts;
+        self.set_opts(saved.opts);
         self.lctx = saved.lctx;
         self.user_names = saved.user_names;
         self.postponed = saved.postponed;
@@ -2782,7 +2793,7 @@ impl Meta {
     /// imported module, neither hidden nor shadowed by an auxiliary declaration.
     pub fn finds_imported(&self, n: Name) -> bool {
         self.aux.entry(n).is_none() && !self.is_hidden(n)
-            && self.modules.as_ref().zip(self.env.index_of(n)).is_some_and(|(ms, i)| Some(ms.of_const(i)) != ms.current)
+            && self.modules.as_ref().zip(self.env.unseen_index_of(n)).is_some_and(|(ms, i)| Some(ms.of_const(i)) != ms.current)
     }
     /// What [`Meta::find`] of a constant [`Meta::finds_imported`] depends on besides it: the declaration's record of
     /// the constants it looked up, which `find` extends, and [`FindRevision`].
@@ -2811,10 +2822,30 @@ impl Meta {
     pub fn branch_hides(&self, n: Name) -> bool {
         self.branch_viewing && self.branch_view.contains_key(&n)
     }
+    /// Whether the active branch view hides or rebinds any constant.
+    #[inline]
+    pub fn has_branch_view(&self) -> bool {
+        self.branch_viewing && !self.branch_view.is_empty()
+    }
+    /// Append names hidden (`None`) in the active branch view of the form `<first>.rec_<k>` (`k >= 1`).
+    pub fn extend_branch_hidden_nested_recursors(&self, first: Name, out: &mut Vec<Name>) {
+        if !self.branch_viewing {
+            return;
+        }
+        for (&n, &seen) in self.branch_view.iter() {
+            if seen.is_none()
+                && self.st.names.prefix(n) == first
+                && self.st.names.last_str(n).and_then(|s| s.strip_prefix("rec_"))
+                    .is_some_and(|k| !k.is_empty() && !k.starts_with('0') && k.bytes().all(|b| b.is_ascii_digit()))
+            {
+                out.push(n);
+            }
+        }
+    }
     pub(crate) fn branch_installation(&self, n: Name) -> Option<u32> {
         match self.branch_view.get(&n) {
             Some(&view) if self.branch_viewing => view,
-            _ => self.env.index_of(n).map(|i| i as u32),
+            _ => self.env.unseen_index_of(n).map(|i| i as u32),
         }
     }
     /// Lookups as the constant index has them until `resume_branch_view`, for a Lean environment's own lookups: whether
@@ -2825,12 +2856,9 @@ impl Meta {
     pub fn resume_branch_view(&mut self, viewing: bool) {
         self.branch_viewing = viewing;
     }
-    /// `sees_name` in the view of the Lean code the engine works for (`branch_view`).
+    /// Whether the current environment has a constant `n` ([`Meta::const_index`]), so that no other can be declared.
     pub fn sees_name_in_view(&self, n: Name) -> bool {
-        match self.branch_view.get(&n) {
-            Some(seen) if self.branch_viewing => seen.is_some(),
-            _ => self.sees_name(n),
-        }
+        self.const_index(n).is_some()
     }
     /// Work for Lean code with view `view` from now on; the view before. What the engine found and cached under
     /// another view is stale.
@@ -2883,7 +2911,46 @@ impl Meta {
         }
     }
 
+    /// Prepend any unsubmitted declarations inherited from an enclosing scope onto `kernel_pending`
+    /// before talking to the kernel. Does not clear `isolated_outer_pending` until a kernel submission
+    /// actually clears `kernel_pending` (`clear_kernel_pending`), so a failed submit or `Meta::restore`
+    /// never drops an unsubmitted outer declaration.
+    #[inline(always)]
+    pub(crate) fn stage_isolated_outer_pending(&mut self) {
+        if !self.isolated_outer_pending.is_empty() {
+            self.stage_isolated_outer_pending_cold();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn stage_isolated_outer_pending_cold(&mut self) {
+        let mut next = Vec::with_capacity(self.isolated_outer_pending.len() + self.kernel_pending.len());
+        for &n in &self.isolated_outer_pending {
+            if !next.contains(&n) {
+                next.push(n);
+            }
+        }
+        for &n in self.kernel_pending.iter() {
+            if !next.contains(&n) {
+                next.push(n);
+            }
+        }
+        *self.kernel_pending = next;
+    }
+
+    /// Clear `kernel_pending` after a successful kernel submission and record any staged
+    /// `isolated_outer_pending` entries as submitted so the enclosing scope can drop them on exit.
+    #[inline(always)]
+    pub(crate) fn clear_kernel_pending(&mut self) {
+        self.kernel_pending.clear();
+        if !self.isolated_outer_pending.is_empty() {
+            self.isolated_submitted_outer.append(&mut self.isolated_outer_pending);
+        }
+    }
+
     pub(crate) fn select_kernel_branch(&mut self) {
+        self.stage_isolated_outer_pending();
         if let Some(kernel) = &mut self.kernel {
             kernel.select_branch(&self.st, &self.env, self.branch_viewing.then_some(&self.branch_view));
         }
@@ -4945,7 +5012,6 @@ impl Meta {
             level_assign_depth: self.level_assign_depth,
             transparency: self.transparency,
             eta_struct: self.eta_struct,
-            smart_unfolding: self.smart_unfolding,
             zeta_delta: self.zeta_delta,
             zeta_delta_set: self.zeta_delta_set.clone(),
             config_stash: [const { None }; 8],
@@ -4975,7 +5041,7 @@ impl Meta {
     pub fn swap_task_registers(&mut self, r: &mut TaskRegisters) {
         use std::mem::swap;
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(swap(&mut self.$f, &mut r.$f);)* } }
-        fields!(lctx, depth, native_mctx_scopes, level_assign_depth, transparency, eta_struct, smart_unfolding, zeta_delta, zeta_delta_set,
+        fields!(lctx, depth, native_mctx_scopes, level_assign_depth, transparency, eta_struct, zeta_delta, zeta_delta_set,
             config_stash, zeta_tracked, whnf_let_mvar, infer_dep_mvar, infer_dep_alias, cache_infer_type, reduction_diagnostics, at_matcher, can_unfold_custom, can_unfold_id, lean_fresh,
             mvars_to_abstract, cfg, opts, hb, defeq_depth, recursion_depth, track, exporting);
         swap(&mut self.synth.pending_depth, &mut r.synth_pending_depth);
@@ -4996,7 +5062,7 @@ impl Meta {
     /// a native scope's caches are its own (zeta tracking, a custom unfolding predicate, a `zetaDeltaSet`).
     fn cache_settings(&self) -> Option<(bool, bool, bool)> {
         (self.zeta_tracked.is_none() && self.can_unfold_custom.is_none() && self.zeta_delta_set.is_empty())
-            .then_some((self.eta_struct, self.zeta_delta, self.smart_unfolding))
+            .then_some((self.eta_struct, self.zeta_delta, self.opts.smart_unfolding))
     }
     /// After `swap_task_registers` installed the next task's registers and gave `out` the running one's: the
     /// installed caches stay when both run under the same settings and the next holds none of its own; otherwise
@@ -5319,8 +5385,8 @@ impl Meta {
         assert_ne!(self.eta_struct, on, "an eta_struct change");
         let ticks = self.caches.ticks;
         if self.config_stashable() {
-            let old_slot = Self::config_slot(self.eta_struct, self.zeta_delta, self.smart_unfolding);
-            let new_slot = Self::config_slot(on, self.zeta_delta, self.smart_unfolding);
+            let old_slot = Self::config_slot(self.eta_struct, self.zeta_delta, self.opts.smart_unfolding);
+            let new_slot = Self::config_slot(on, self.zeta_delta, self.opts.smart_unfolding);
             let target = self.config_stash[new_slot].take().unwrap_or_else(|| (Box::default(), self.take_whnf_memo()));
             let cur = (std::mem::replace(&mut self.caches, target.0), std::mem::replace(&mut self.whnf_memo, target.1));
             self.caches.ticks = ticks;
@@ -5342,8 +5408,8 @@ impl Meta {
         let back_on = !cur_on;
         let ticks = self.caches.ticks;
         if saved.stashed {
-            let cur_slot = Self::config_slot(cur_on, self.zeta_delta, self.smart_unfolding);
-            let back_slot = Self::config_slot(back_on, self.zeta_delta, self.smart_unfolding);
+            let cur_slot = Self::config_slot(cur_on, self.zeta_delta, self.opts.smart_unfolding);
+            let back_slot = Self::config_slot(back_on, self.zeta_delta, self.opts.smart_unfolding);
             let target = self.config_stash[back_slot].take().unwrap_or_else(|| (Box::default(), self.take_whnf_memo()));
             let mine = (std::mem::replace(&mut self.caches, target.0), std::mem::replace(&mut self.whnf_memo, target.1));
             self.caches.ticks = ticks;
@@ -5457,6 +5523,11 @@ impl Meta {
         }
         self.overlay_red_hash = h.finish().max(1);
     }
+    /// Install `opts`, on the caches of their `smartUnfolding`.
+    pub fn set_opts(&mut self, opts: Opts) {
+        drop(self.enter_smart_unfolding(opts.smart_unfolding));
+        self.opts = opts;
+    }
     /// Run `f` with Lean's `smartUnfolding` as `on`, on fresh caches under a setting other than the current one (as
     /// `with_eta_struct`).
     pub fn with_smart_unfolding<T>(&mut self, on: bool, f: impl FnOnce(&mut Self) -> T) -> T {
@@ -5467,10 +5538,10 @@ impl Meta {
     }
 
     pub fn enter_smart_unfolding(&mut self, enabled: bool) -> Option<Box<SmartUnfoldingSaved>> {
-        (self.smart_unfolding != enabled).then(|| {
+        (self.opts.smart_unfolding != enabled).then(|| {
             let ticks = self.caches.ticks;
             if self.config_stashable() {
-                let old_slot = Self::config_slot(self.eta_struct, self.zeta_delta, self.smart_unfolding);
+                let old_slot = Self::config_slot(self.eta_struct, self.zeta_delta, self.opts.smart_unfolding);
                 let new_slot = Self::config_slot(self.eta_struct, self.zeta_delta, enabled);
                 let target = self.config_stash[new_slot].take().unwrap_or_else(|| (Box::default(), self.take_whnf_memo()));
                 let cur = (std::mem::replace(&mut self.caches, target.0), std::mem::replace(&mut self.whnf_memo, target.1));
@@ -5479,7 +5550,7 @@ impl Meta {
                     self.return_whnf_memo(displaced);
                 }
                 return Box::new(SmartUnfoldingSaved {
-                    enabled: std::mem::replace(&mut self.smart_unfolding, enabled),
+                    enabled: std::mem::replace(&mut self.opts.smart_unfolding, enabled),
                     stashed: true,
                     held: None,
                 });
@@ -5488,7 +5559,7 @@ impl Meta {
             self.caches.ticks = ticks;
             let fresh = self.take_whnf_memo();
             Box::new(SmartUnfoldingSaved {
-                enabled: std::mem::replace(&mut self.smart_unfolding, enabled),
+                enabled: std::mem::replace(&mut self.opts.smart_unfolding, enabled),
                 stashed: false,
                 held: Some((caches, std::mem::replace(&mut self.whnf_memo, fresh))),
             })
@@ -5499,7 +5570,7 @@ impl Meta {
         if let Some(saved) = saved {
             let ticks = self.caches.ticks;
             if saved.stashed {
-                let cur_slot = Self::config_slot(self.eta_struct, self.zeta_delta, self.smart_unfolding);
+                let cur_slot = Self::config_slot(self.eta_struct, self.zeta_delta, self.opts.smart_unfolding);
                 let back_slot = Self::config_slot(self.eta_struct, self.zeta_delta, saved.enabled);
                 let target = self.config_stash[back_slot].take().unwrap_or_else(|| (Box::default(), self.take_whnf_memo()));
                 let mine = (std::mem::replace(&mut self.caches, target.0), std::mem::replace(&mut self.whnf_memo, target.1));
@@ -5511,10 +5582,10 @@ impl Meta {
                 } else {
                     self.return_whnf_memo(mine.1);
                 }
-                self.smart_unfolding = saved.enabled;
+                self.opts.smart_unfolding = saved.enabled;
                 return;
             }
-            self.smart_unfolding = saved.enabled;
+            self.opts.smart_unfolding = saved.enabled;
             let (caches, memo) = saved.held.expect("direct SmartUnfoldingSaved caches");
             self.caches = caches;
             self.caches.ticks = ticks;
@@ -5539,8 +5610,8 @@ impl Meta {
         let ticks = self.caches.ticks;
         let stash_in = self.config_stashable() && set.is_empty();
         if stash_in {
-            let old_slot = Self::config_slot(self.eta_struct, self.zeta_delta, self.smart_unfolding);
-            let new_slot = Self::config_slot(self.eta_struct, on, self.smart_unfolding);
+            let old_slot = Self::config_slot(self.eta_struct, self.zeta_delta, self.opts.smart_unfolding);
+            let new_slot = Self::config_slot(self.eta_struct, on, self.opts.smart_unfolding);
             let target = self.config_stash[new_slot].take().unwrap_or_else(|| (Box::default(), self.take_whnf_memo()));
             let cur = (std::mem::replace(&mut self.caches, target.0), std::mem::replace(&mut self.whnf_memo, target.1));
             self.caches.ticks = ticks;
@@ -5564,8 +5635,8 @@ impl Meta {
     pub fn exit_zeta_delta(&mut self, saved: ZetaSaved) {
         let ticks = self.caches.ticks;
         if saved.stashed {
-            let cur_slot = Self::config_slot(self.eta_struct, self.zeta_delta, self.smart_unfolding);
-            let back_slot = Self::config_slot(self.eta_struct, saved.on, self.smart_unfolding);
+            let cur_slot = Self::config_slot(self.eta_struct, self.zeta_delta, self.opts.smart_unfolding);
+            let back_slot = Self::config_slot(self.eta_struct, saved.on, self.opts.smart_unfolding);
             let target = self.config_stash[back_slot].take().unwrap_or_else(|| (Box::default(), self.take_whnf_memo()));
             let mine = (std::mem::replace(&mut self.caches, target.0), std::mem::replace(&mut self.whnf_memo, target.1));
             self.caches.ticks = ticks;
@@ -5692,7 +5763,7 @@ impl Meta {
     }
 
     fn view_stamp(&self) -> ViewStamp {
-        let settings = [self.eta_struct, self.smart_unfolding, self.can_unfold_custom.is_none(), self.zeta_delta,
+        let settings = [self.eta_struct, self.opts.smart_unfolding, self.can_unfold_custom.is_none(), self.zeta_delta,
             self.zeta_delta_set.is_empty(), self.zeta_tracked.is_none()];
         (self.view_epoch, self.env.revision(), self.environment_generation, self.aux.revision(), self.info.red.version(),
             self.entries_version, settings)

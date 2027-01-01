@@ -1,8 +1,9 @@
 //! The build's module artifacts (`crate::artifact`): where they are stored, and the artifact hash of every module the
-//! build has in its environment, which the artifacts of its importers name in their manifests, and the kernel section
+//! build has in its environment, which the artifacts of its importers bind ([`Imports`]), and the kernel section
 //! of every module the kernel has installed, which the kernel's sections of its importers name.
 use super::layout::Layout;
-use crate::artifact::{DirectImport, Hash, Header, Import, Manifest, Origin};
+use crate::artifact::{DirectImport, Hash, Header, ImportRef, Imports, Origin};
+use crate::kernel::recorded::ImportRows;
 use crate::kernel::worker::{BootstrapSections, HiddenByModule, HiddenNames, NativeModule, SectionAt, WireName, wire_name};
 use std::path::PathBuf;
 
@@ -45,6 +46,10 @@ pub(super) struct Artifacts {
     order: std::cell::RefCell<Option<(Vec<usize>, Vec<usize>)>>,
     /// Lazily memoized transitive import closures indexed by `rank[j]`, avoiding repeated `O(N log N)` DFS+sort.
     closure_bits: std::cell::RefCell<Vec<Option<Box<[u64]>>>>,
+    /// Lazily computed ([`Artifacts::names_order`]).
+    by_name: std::cell::OnceCell<(Vec<usize>, Vec<usize>)>,
+    /// Lazily computed ([`Artifacts::direct_outside_toolchain`]).
+    outside: std::cell::OnceCell<Vec<Box<[usize]>>>,
     /// The artifact of each module of the build in the environment, and whether it is a stand-in.
     present: Vec<Option<(Hash, bool)>>,
     /// The hash of each installed module's kernel section.
@@ -53,6 +58,10 @@ pub(super) struct Artifacts {
     digests: Vec<Option<super::interface::ModuleDigests>>,
     /// Each module's own computed `SelfDigests` (recorded in `UserCache` and `status.jsonl` even when `k < dep_end`).
     own_self_digests: Vec<Option<super::interface::SelfDigests>>,
+    /// What was compared between each module's listing and its kernel section when this process stored them.
+    compared: Vec<Option<crate::kernel::recorded::Compared>>,
+    /// The rows of the modules that those this process compares refer to, by their artifacts.
+    rows: std::cell::RefCell<rustc_hash::FxHashMap<Hash, std::rc::Rc<ImportRows>>>,
     /// Modules whose installed artifact in this process is a kernel-equivalent baseline substitute (or transitively
     /// depends on one), so any newly built module over them marks `ifaceHit: true` to keep `ws.set` manifest-exact.
     baseline_override: Vec<bool>,
@@ -112,8 +121,8 @@ impl Artifacts {
             }
         }
         Artifacts { dir, cached: None, base: set.toolchain_key(), names: layout.names.clone(), deps: layout.deps, dep_end: layout.dep_end, toolchain: set.toolchain_len(),
-            dep_artifacts, direct, plugins: layout.plugins.clone(), order: std::cell::RefCell::new(None), closure_bits: std::cell::RefCell::new(vec![None; n]),
-            present: vec![None; n], kernel: vec![None; n], digests, own_self_digests: vec![None; n],
+            dep_artifacts, direct, plugins: layout.plugins.clone(), order: std::cell::RefCell::new(None), closure_bits: std::cell::RefCell::new(vec![None; n]), by_name: Default::default(), outside: Default::default(),
+            present: vec![None; n], kernel: vec![None; n], digests, own_self_digests: vec![None; n], compared: vec![None; n], rows: Default::default(),
             baseline_override: vec![false; n], waiting: vec![false; n], dep_store: set.dir.join("artifacts"), partial_axioms, partial_axioms_gen: 0, unexposed_defs,
             dep_vis: std::cell::RefCell::new(None),
             dep_vis_queries: std::cell::Cell::new((0, 0)) }
@@ -153,6 +162,8 @@ impl Artifacts {
         self.plugins = Default::default();
         *self.order.borrow_mut() = None;
         *self.closure_bits.borrow_mut() = Vec::new();
+        self.by_name = Default::default();
+        self.outside = Default::default();
         *self.dep_vis.borrow_mut() = None;
         self.dep_vis_queries.set((0, 0));
         self.dep_artifacts = Vec::new();
@@ -214,6 +225,19 @@ impl Artifacts {
             self_d
         };
         self.digests[k] = Some(super::interface::ModuleDigests { self_d: propagated_self, trans_d });
+    }
+
+    pub(super) fn set_compared(&mut self, k: usize, compared: crate::kernel::recorded::Compared) {
+        self.compared[k] = Some(compared);
+    }
+
+    pub(super) fn compared(&self, k: usize) -> Option<crate::kernel::recorded::Compared> {
+        self.compared[k]
+    }
+
+    /// The modules module `k` can refer to, for the comparison of its listing.
+    pub(super) fn import_rows(&self, k: usize) -> ImportsOf<'_> {
+        ImportsOf { artifacts: self, k, closure: None }
     }
 
     pub(super) fn self_digests(&self, k: usize) -> Option<super::interface::SelfDigests> {
@@ -354,7 +378,7 @@ impl Artifacts {
         self.present[k].unwrap_or_else(|| panic!("{} has no artifact", self.names[k])).0
     }
 
-    pub(super) fn ensure_order(&self) {
+    fn ensure_order(&self) {
         let mut order = self.order.borrow_mut();
         if order.is_some() {
             return;
@@ -365,6 +389,25 @@ impl Artifacts {
             by_rank[r] = k;
         }
         *order = Some((rank, by_rank));
+    }
+
+    /// Compute what depends on the names and imports of all modules alone, for a process that forks one for each module: each of these
+    /// takes time in proportion to all modules, and every module that is stored needs it.
+    pub(super) fn prepare_for_forks(&self) {
+        for k in 0..self.names.len() { self.ensure_closure_bits(k); }
+        self.names_order();
+        self.outside_toolchain();
+    }
+
+    /// `(rank, module)` in the order of the modules' names.
+    fn names_order(&self) -> &(Vec<usize>, Vec<usize>) {
+        self.by_name.get_or_init(|| {
+            let mut module: Vec<usize> = (0..self.names.len()).collect();
+            module.sort_unstable_by_key(|&j| &self.names[j]);
+            let mut rank = vec![0; module.len()];
+            for (r, &j) in module.iter().enumerate() { rank[j] = r; }
+            (rank, module)
+        })
     }
 
     /// Ensure `closure_bits[k]` (and every transitive import's bitset) is populated in topological order.
@@ -426,34 +469,15 @@ impl Artifacts {
         closure
     }
 
-    /// Compare `artifact`'s manifest against module `k`'s expected environment manifest without allocating
-    /// `Vec<Import>` or `String` entries.
-    pub(super) fn manifest_matches(&self, k: usize, artifact: &crate::artifact::Artifact) -> Result<bool, String> {
-        self.ensure_closure_bits(k);
-        let order = self.order.borrow();
-        let (_, by_rank) = order.as_ref().expect("canonical order");
-        let cache = self.closure_bits.borrow();
-        let bits = cache[k].as_deref().expect("computed closure bits");
-        let expected = bits.iter().enumerate().flat_map(|(wi, &word)| {
-            let base = wi << 6;
-            let mut w = word;
-            std::iter::from_fn(move || {
-                if w == 0 {
-                    return None;
-                }
-                let b = w.trailing_zeros() as usize;
-                w &= w - 1;
-                Some(by_rank[base + b])
-            })
-        }).filter(|&j| j >= self.toolchain).map(|j| {
-            let (hash, stand_in) = if j < self.deps {
-                self.dep_artifacts[j]
-            } else {
-                self.present[j].unwrap_or_else(|| panic!("{} imports {}, which is not in the environment", self.names[k], self.names[j]))
-            };
-            (self.names[j].as_str(), hash, stand_in)
-        });
-        artifact.manifest_matches(expected)
+    /// Whether `artifact` is one of module `k` over the artifacts that the environment has. It is not when a direct import is not in the
+    /// environment; when only one further below is missing, this panics ([`Artifacts::imports`]).
+    pub(super) fn is_over_present(&self, k: usize, artifact: &crate::artifact::Artifact) -> Result<bool, String> {
+        let had = artifact.imports()?;
+        // The direct imports first: they answer most often when it is not, and without the whole closure.
+        let direct = self.direct_outside_toolchain(k);
+        Ok(direct.len() == had.direct().len()
+            && direct.iter().zip(had.direct()).all(|(&j, i)| self.present(j) == Some((i.hash, i.stand_in)) && self.names[j] == i.module)
+            && had == self.imports(k))
     }
 
     /// The header of the artifact of module `k` of origin `origin`.
@@ -470,31 +494,44 @@ impl Artifacts {
         Header { module: self.names[k].clone(), origin, base: self.base, direct }
     }
 
-    /// The manifest of module `k`'s artifact: its import closure outside the toolchain's set, the dependencies' and the
-    /// build's, in canonical order, so that a module's artifact is the same however a build splits the modules over the
+    /// The artifact that module `k` has: a dependency's in the set, another's in the environment, if it is there. And whether it is a stand-in's.
+    pub(super) fn present(&self, k: usize) -> Option<(Hash, bool)> { if k < self.deps { Some(self.dep_artifacts[k]) } else { self.present[k] } }
+
+    /// The direct imports of module `k` outside the toolchain, each once, in the order of [`Imports::direct`].
+    pub(super) fn direct_outside_toolchain(&self, k: usize) -> &[usize] { &self.outside_toolchain()[k] }
+
+    fn outside_toolchain(&self) -> &[Box<[usize]>] {
+        self.outside.get_or_init(|| {
+            let mut last = vec![usize::MAX; self.names.len()];
+            self.direct.iter().enumerate().map(|(k, direct)| {
+                direct.iter().map(|&(j, _)| j).filter(|&j| j >= self.toolchain && std::mem::replace(&mut last[j], k) != k).collect()
+            }).collect()
+        })
+    }
+
+    /// What module `k`'s artifact is over: its import closure outside the toolchain's set, the dependencies' and the
+    /// build's, so that a module's artifact is the same however a build splits the modules over the
     /// toolchain between its dependencies and itself. Every module of the closure is in the environment.
-    pub(super) fn manifest(&self, k: usize) -> Manifest {
-        self.manifest_of(k, |j| self.present[j]).unwrap_or_else(|j| panic!("{} imports {}, which is not in the environment", self.names[k], self.names[j]))
+    pub(super) fn imports(&self, k: usize) -> Imports {
+        self.imports_over(k, |j| self.present(j)).unwrap_or_else(|j| panic!("{} imports {}, which is not in the environment", self.names[k], self.names[j]))
     }
 
-    pub(super) fn manifest_refs(&self, k: usize) -> Vec<crate::artifact::ImportRef<'_>> {
-        self.closure(k).into_iter().filter(|&j| j >= self.toolchain).map(|j| {
-            let (hash, stand_in) = if j < self.deps {
-                self.dep_artifacts[j]
-            } else {
-                self.present[j].unwrap_or_else(|| panic!("{} imports {}, which is not in the environment", self.names[k], self.names[j]))
-            };
-            crate::artifact::ImportRef { module: &self.names[j], hash, stand_in }
-        }).collect()
-    }
-
-    /// The manifest of module `k`'s artifact when each module `j` of its closure has the artifact `artifact(j)` (its
-    /// hash, and whether it is a stand-in's): the first module of the closure without one when there is one.
-    pub(super) fn manifest_of(&self, k: usize, artifact: impl Fn(usize) -> Option<(Hash, bool)>) -> Result<Manifest, usize> {
-        self.closure(k).into_iter().filter(|&j| j >= self.toolchain).map(|j| {
-            let (hash, stand_in) = if j < self.deps { self.dep_artifacts[j] } else { artifact(j).ok_or(j)? };
-            Ok(Import { module: self.names[j].clone(), hash, stand_in })
-        }).collect()
+    /// What module `k`'s artifact is over when each module `j` of its closure outside the toolchain has the artifact `artifact(j)` (its
+    /// hash, and whether it is a stand-in's): the first module of the closure, in the build's order, without one when there is one.
+    pub(super) fn imports_over(&self, k: usize, artifact: impl Fn(usize) -> Option<(Hash, bool)>) -> Result<Imports, usize> {
+        let (rank, module) = self.names_order();
+        let mut closure = vec![0u64; self.names.len().div_ceil(64)];
+        for j in self.closure(k) {
+            if j < self.toolchain { continue; }
+            if artifact(j).is_none() { return Err(j); }
+            closure[rank[j] / 64] |= 1 << (rank[j] % 64);
+        }
+        let closure: Vec<ImportRef<'_>> = super::import_closure::ones(&closure).map(|r| {
+            let j = module[r];
+            let (hash, stand_in) = artifact(j).expect("an artifact that was there");
+            ImportRef { module: &self.names[j], hash, stand_in }
+        }).collect();
+        Ok(Imports::over(self.direct[k].iter().map(|&(j, _)| self.names[j].as_str()), closure.into_iter()))
     }
 
     /// Module `k` as the kernel's sections name it: the kernel section of each direct import, in source order, repeats
@@ -598,6 +635,49 @@ impl Artifacts {
     ) -> BootstrapSections {
         let end = partial_axioms_len.min(self.partial_axioms.len());
         bootstrap_sections_from(&self.names, &self.direct, &self.partial_axioms[..end], &self.unexposed_defs, placed, modules, 0)
+    }
+
+    /// What extends a kernel image of the sections `image` by the dependencies `missing` (ascending): the image's own by their indices there
+    /// and hashes alone, then each of `missing`, whose index and whose imports' are those of `slots`.
+    pub(super) fn extension_sections(
+        &self,
+        placed: &[SectionAt],
+        modules: &crate::modules::Modules,
+        image: &[(u32, Hash)],
+        missing: &[usize],
+        slots: &[u32],
+    ) -> BootstrapSections {
+        let native = |index: u32, name: String| NativeModule {
+            index,
+            name,
+            imports: Vec::new(),
+            partial_axioms: Vec::new(),
+            expose_all: true,
+            expose_private_of: Vec::new(),
+            unexposed_defs: Default::default(),
+        };
+        let batch = (!self.partial_axioms.is_empty() && missing.len() >= PARTIAL_AXIOM_BATCH_THRESHOLD)
+            .then(|| PartialAxiomIndex::new(&self.partial_axioms, modules));
+        let kept = image.iter().map(|&(index, hash)| (native(index, String::new()), SectionAt { path: PathBuf::new(), offset: 0, len: 0, hash }));
+        let added = missing.iter().map(|&k| {
+            let (expose_all, expose_private_of) = modules.body_visibility(k as u32);
+            let module = NativeModule {
+                imports: self.direct[k].iter().map(|&(j, _)| (slots[j], placed[j].hash)).collect(),
+                partial_axioms: match &batch {
+                    Some(index) => index.seen_indices(modules, k as u32),
+                    None => seen_by_module(&self.partial_axioms, modules, k as u32).into_iter().map(|i| i as u32).collect(),
+                },
+                expose_all,
+                expose_private_of: expose_private_of.into_iter().map(|j| slots[j as usize]).collect(),
+                ..native(slots[k], self.names[k].clone())
+            };
+            (module, placed[k].clone())
+        });
+        BootstrapSections {
+            partial_axioms: self.partial_axioms.iter().map(|(k, name)| (slots[*k as usize], name.clone())).collect(),
+            unexposed_defs: self.unexposed_defs.iter().map(|(&k, names)| (slots[k as usize], names.clone())).collect(),
+            sections: kept.chain(added).collect(),
+        }
     }
 
     fn native_with<A>(&self, k: usize, partial_axioms: Vec<A>, expose_all: bool, expose_private_of: Vec<u32>) -> NativeModule<A> {
@@ -719,6 +799,53 @@ pub(crate) struct PartialAxiomIndex {
     vis: crate::modules::TargetVisibility,
     /// Consecutive runs `(target_bit, start_idx, end_idx)` in the `partial_axioms` slice.
     runs: Vec<(u32, u32, u32)>,
+}
+
+/// [`Artifacts::imports`].
+pub(super) struct ImportsOf<'a> {
+    artifacts: &'a Artifacts,
+    k: usize,
+    /// Module `k`'s import closure in canonical order, the toolchain's modules too, and by name.
+    closure: Option<(Vec<usize>, rustc_hash::FxHashMap<&'a str, usize>)>,
+}
+
+impl<'a> ImportsOf<'a> {
+    fn order(&mut self) -> &(Vec<usize>, rustc_hash::FxHashMap<&'a str, usize>) {
+        let (artifacts, k) = (self.artifacts, self.k);
+        self.closure.get_or_insert_with(|| {
+            let closure = artifacts.closure(k);
+            let by_name = closure.iter().map(|&j| (artifacts.names[j].as_str(), j)).collect();
+            (closure, by_name)
+        })
+    }
+}
+
+impl crate::kernel::recorded::Imports for ImportsOf<'_> {
+    fn rows(&mut self, module: &str) -> Result<std::rc::Rc<ImportRows>, String> {
+        let j = *self.order().1.get(module).ok_or_else(|| format!("the kernel section refers to {module}, which the module doesn't import"))?;
+        self.rows_at(j as u32)
+    }
+
+    fn rows_at(&mut self, module: u32) -> Result<std::rc::Rc<ImportRows>, String> {
+        let (artifacts, j) = (self.artifacts, module as usize);
+        let module = &*artifacts.names[j];
+        let (hash, store) = if j < artifacts.deps { (artifacts.dep_artifacts[j].0, &*artifacts.dep_store) } else {
+            let hash = artifacts.artifact(j).ok_or_else(|| format!("{module} is not in the environment"))?;
+            (hash, artifacts.store_of(&hash))
+        };
+        if let Some(rows) = artifacts.rows.borrow().get(&hash) { return Ok(rows.clone()); }
+        let rows = std::rc::Rc::new(ImportRows::open(store, &hash, module)?);
+        artifacts.rows.borrow_mut().insert(hash, rows.clone());
+        Ok(rows)
+    }
+
+    fn closure(&mut self) -> Vec<u32> {
+        self.order().0.iter().map(|&j| j as u32).collect()
+    }
+
+    fn of(&self, module: u32) -> Box<dyn crate::kernel::recorded::Imports + '_> {
+        Box::new(self.artifacts.import_rows(module as usize))
+    }
 }
 
 impl PartialAxiomIndex {
@@ -907,6 +1034,7 @@ mod tests {
         let artifacts = Artifacts {
             dir: dir.clone(),
             cached: None,
+            dep_store: PathBuf::new(),
             base: [0; 32],
             names: names.clone(),
             deps: 3,
@@ -916,14 +1044,15 @@ mod tests {
             direct: packed_direct,
             plugins: Default::default(),
             order: std::cell::RefCell::new(None),
-            closure_bits: std::cell::RefCell::new(vec![None; names.len()]),
+            closure_bits: std::cell::RefCell::new(vec![None; names.len()]), by_name: Default::default(), outside: Default::default(),
             present: vec![Some(([0; 32], false)), Some(([1; 32], false)), Some(([2; 32], true)), Some(([3; 32], false)), None],
             kernel: vec![None; names.len()],
             digests: vec![None; names.len()],
             own_self_digests: vec![None; names.len()],
+            rows: Default::default(),
+            compared: vec![None; names.len()],
             baseline_override: vec![false; names.len()],
             waiting: vec![false; names.len()],
-            dep_store: PathBuf::new(),
             partial_axioms: Vec::new(),
             partial_axioms_gen: 0,
             unexposed_defs: Default::default(),
@@ -931,16 +1060,18 @@ mod tests {
             dep_vis_queries: std::cell::Cell::new((0, 0)),
         };
         assert_eq!(artifacts.closure(4), vec![0, 2, 1, 3]);
-        let expected = artifacts.manifest(4);
-        assert_eq!(expected.len(), 3);
-        let h = crate::artifact::store(&dir, &artifacts.header(4, Origin::Built), &expected, &[(crate::artifact::Section::Records, b"")]).unwrap();
-        let a = crate::artifact::Artifact::open(&dir, &h).unwrap();
-        assert!(artifacts.manifest_matches(4, &a).unwrap());
-        let mut wrong = expected.clone();
-        wrong[0].hash = [9; 32];
-        let h_wrong = crate::artifact::store(&dir, &artifacts.header(4, Origin::Built), &wrong, &[(crate::artifact::Section::Records, b"")]).unwrap();
-        let a_wrong = crate::artifact::Artifact::open(&dir, &h_wrong).unwrap();
-        assert!(!artifacts.manifest_matches(4, &a_wrong).unwrap());
+        let import = |module: &str, n: u8, stand_in| crate::artifact::Import { module: module.into(), hash: [n; 32], stand_in };
+        let right = [import(&names[2], 2, true), import(&names[1], 1, false), import(&names[3], 3, false)];
+        let is_over = |closure: &[crate::artifact::Import]| {
+            let h = crate::kernel::recorded::store_for_test(&dir, &artifacts.header(4, Origin::Built), closure, &[(crate::artifact::Section::Records, b"")]).unwrap();
+            artifacts.is_over_present(4, &crate::artifact::Artifact::open(&dir, &h).unwrap()).unwrap()
+        };
+        assert!(is_over(&right));
+        for at in 0..3 {
+            let changed = |change: &dyn Fn(&mut Vec<crate::artifact::Import>)| { let mut c = right.to_vec(); change(&mut c); is_over(&c) };
+            assert!(!changed(&|c| c[at].hash = [9; 32]) && !changed(&|c| c[at].stand_in ^= true) && !changed(&|c| { c.remove(at); }), "{}", right[at].module);
+        }
+        assert_eq!(artifacts.imports_over(4, |j| (j != 3).then_some(([0; 32], false))), Err(3));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -959,8 +1090,11 @@ mod tests {
         let ax0 = vec![crate::kernel::worker::Component::Str("ax0".into())];
         let ax1 = vec![crate::kernel::worker::Component::Str("ax1".into())];
         let artifacts = Artifacts {
+            rows: Default::default(),
+            compared: Vec::new(),
             dir: PathBuf::new(),
             cached: None,
+            dep_store: PathBuf::new(),
             base: [0; 32],
             names: mod_names,
             deps: 0,
@@ -970,14 +1104,13 @@ mod tests {
             direct: vec![Vec::new(); n],
             plugins: Default::default(),
             order: std::cell::RefCell::new(None),
-            closure_bits: std::cell::RefCell::new(vec![None; n]),
+            closure_bits: std::cell::RefCell::new(vec![None; n]), by_name: Default::default(), outside: Default::default(),
             present: vec![None; n],
             kernel: vec![None; n],
             digests: vec![None; n],
             own_self_digests: vec![None; n],
             baseline_override: vec![false; n],
             waiting: vec![false; n],
-            dep_store: PathBuf::new(),
             partial_axioms: vec![(m0, ax0.clone()), (m1, ax1.clone())],
             partial_axioms_gen: 0,
             unexposed_defs: Default::default(),
@@ -1114,8 +1247,11 @@ mod tests {
         let mod_names: Vec<String> = ["M0", "M1", "M2", "M3", "M4"].into_iter().map(String::from).collect();
         let n = mod_names.len();
         let mut artifacts = Artifacts {
+            rows: Default::default(),
+            compared: Vec::new(),
             dir: PathBuf::new(),
             cached: None,
+            dep_store: PathBuf::new(),
             base: [0; 32],
             names: mod_names,
             deps: 0,
@@ -1125,14 +1261,13 @@ mod tests {
             direct: vec![Vec::new(); n],
             plugins: Default::default(),
             order: std::cell::RefCell::new(None),
-            closure_bits: std::cell::RefCell::new(vec![None; n]),
+            closure_bits: std::cell::RefCell::new(vec![None; n]), by_name: Default::default(), outside: Default::default(),
             present: vec![None; n],
             kernel: vec![None; n],
             digests: vec![None; n],
             own_self_digests: vec![None; n],
             baseline_override: vec![false; n],
             waiting: vec![false; n],
-            dep_store: PathBuf::new(),
             partial_axioms: Vec::new(),
             partial_axioms_gen: 0,
             unexposed_defs: Default::default(),

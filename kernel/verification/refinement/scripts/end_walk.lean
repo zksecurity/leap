@@ -10,7 +10,7 @@ import ReleaseAudit
 import Metalean
 
 /-!
-The dependency walk checks every declaration reached by soundness, consistency and the exclusion of verifier requests for single sessions and process families. It follows
+The dependency walk checks every declaration reached by soundness, consistency, predecessor typing and the exclusion of verifier requests for single sessions and process families. It follows
 types, values (including proofs), inductive constructors and recursor rules. It lists the axioms and the
 sorried frontier: reached declarations whose own type, value or recursor rules contain `sorryAx`. Also counts the
 sorried declarations across all project libraries (`defaultTargets` and `Metalean`) that no root reaches.
@@ -26,11 +26,11 @@ open Lean
 
 def assembledRoots : Array Name := #[
   ``Layered.Stateful.kernel_sound_assembled, ``Leap.Statement.kernel_consistent,
-  ``Layered.Stateful.session_no_transport]
+  ``Leap.Statement.kernel_constant_prefix_typing, ``Layered.Stateful.session_no_transport]
 
 def dagRoots : Array Name := #[
   ``Leap.Statement.MultiProcess.kernel_sound, ``Leap.Statement.MultiProcess.kernel_consistent,
-  ``Layered.Stateful.family_no_transport]
+  ``Leap.Statement.MultiProcess.kernel_constant_prefix_typing, ``Layered.Stateful.family_no_transport]
 
 def projectRoots : List Name :=
   [`KernelModel, `Kernel, `SessionTheory, `Model, `ModuleTheory,

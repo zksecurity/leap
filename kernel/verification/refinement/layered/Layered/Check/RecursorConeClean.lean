@@ -375,27 +375,41 @@ private theorem leafIn_exposeStep {nodes : Nat → Option expr_ast.Node} {levels
       ∀ vraw, RawTermDenotes nodes val vraw → ∀ c, LeafIn c vraw → P c)
     {r r' : RawTerm} (h : ExposeStep nodes levels rows r r') (hr : ∀ c, LeafIn c r → P c) :
     ∀ c, LeafIn c r' → P c := by
-  rcases h with ⟨ty, b, arg, rest, hsp, rfl⟩ | ⟨ty, v, b, hsp, rfl⟩ |
-    ⟨n, us, d, val, hints, vals, V, V', hsp, hrow, hkind, hu, hp, _, _, hV, hmap, rfl⟩
-  · intro c hc
-    rcases leafIn_foldl_app.mp hc with hsub | ⟨x, hx, hcx⟩
-    · rcases leafIn_substBlock hsub with hb | ⟨x, hx, hcx⟩
-      · exact hr c (leafIn_spine (.inl (by rw [hsp]; exact .inr hb)))
-      · simp only [List.mem_singleton] at hx; rcases hx with rfl
-        exact hr c (leafIn_spine (.inr ⟨x, by rw [hsp]; exact List.mem_cons_self, hcx⟩))
-    · exact hr c (leafIn_spine (.inr ⟨x, by rw [hsp]; exact List.mem_cons_of_mem _ hx, hcx⟩))
-  · intro c hc
-    rcases leafIn_foldl_app.mp hc with hsub | ⟨x, hx, hcx⟩
-    · rcases leafIn_substBlock hsub with hb | ⟨x, hx, hcx⟩
-      · exact hr c (leafIn_spine (.inl (by rw [hsp]; exact .inr (.inr hb))))
-      · simp only [List.mem_singleton] at hx; subst hx
-        exact hr c (leafIn_spine (.inl (by rw [hsp]; exact .inr (.inl hcx))))
-    · exact hr c (leafIn_spine (.inr ⟨x, hx, hcx⟩))
-  · intro c hc
-    rcases leafIn_foldl_app.mp hc with hV' | ⟨x, hx, hcx⟩
-    · have hPn : P (.const n) := hr (.const n) (leafIn_spine (.inl (by rw [hsp]; exact rfl)))
-      exact hDef n d val hints hrow hu hp hkind hPn V hV c (leafIn_rawLvlMap hmap hV')
-    · exact hr c (leafIn_spine (.inr ⟨x, hx, hcx⟩))
+  induction h with
+  | select hsp hf =>
+    intro c hc
+    rcases leafIn_foldl_app.mp hc with h | ⟨x, hx, h⟩
+    · exact hr c (leafIn_spine (.inl (by rw [hsp]; exact .inr (leafIn_spine (.inr ⟨_, hf.mem, h⟩)))))
+    · exact hr c (leafIn_spine (.inr ⟨x, hx, h⟩))
+  | receiver hsp _ ih =>
+    intro c hc
+    rcases leafIn_foldl_app.mp hc with h | ⟨x, hx, h⟩
+    · rcases h with h | h
+      · exact hr c (leafIn_spine (.inl (by rw [hsp]; exact .inl h)))
+      · exact ih (fun d hd => hr d (leafIn_spine (.inl (by rw [hsp]; exact .inr hd)))) c h
+    · exact hr c (leafIn_spine (.inr ⟨x, hx, h⟩))
+  | head h =>
+    rcases h with ⟨ty, b, arg, rest, hsp, rfl⟩ | ⟨ty, v, b, hsp, rfl⟩ |
+      ⟨n, us, d, val, hints, vals, V, V', hsp, hrow, hkind, hu, hp, _, _, hV, hmap, rfl⟩
+    · intro c hc
+      rcases leafIn_foldl_app.mp hc with hsub | ⟨x, hx, hcx⟩
+      · rcases leafIn_substBlock hsub with hb | ⟨x, hx, hcx⟩
+        · exact hr c (leafIn_spine (.inl (by rw [hsp]; exact .inr hb)))
+        · simp only [List.mem_singleton] at hx; rcases hx with rfl
+          exact hr c (leafIn_spine (.inr ⟨x, by rw [hsp]; exact List.mem_cons_self, hcx⟩))
+      · exact hr c (leafIn_spine (.inr ⟨x, by rw [hsp]; exact List.mem_cons_of_mem _ hx, hcx⟩))
+    · intro c hc
+      rcases leafIn_foldl_app.mp hc with hsub | ⟨x, hx, hcx⟩
+      · rcases leafIn_substBlock hsub with hb | ⟨x, hx, hcx⟩
+        · exact hr c (leafIn_spine (.inl (by rw [hsp]; exact .inr (.inr hb))))
+        · simp only [List.mem_singleton] at hx; subst hx
+          exact hr c (leafIn_spine (.inl (by rw [hsp]; exact .inr (.inl hcx))))
+      · exact hr c (leafIn_spine (.inr ⟨x, hx, hcx⟩))
+    · intro c hc
+      rcases leafIn_foldl_app.mp hc with hV' | ⟨x, hx, hcx⟩
+      · have hPn : P (.const n) := hr (.const n) (leafIn_spine (.inl (by rw [hsp]; exact rfl)))
+        exact hDef n d val hints hrow hu hp hkind hPn V hV c (leafIn_rawLvlMap hmap hV')
+      · exact hr c (leafIn_spine (.inr ⟨x, hx, hcx⟩))
 
 /-- `PosSteps` preserves a predicate `P` on constants in all peeled binder domains and the final
 residual, given `hDef`. -/

@@ -1,1 +1,0 @@
-- `leanchecker --fresh` and `leap check` hold each module to its own imports: they refuse a module whose constants use one that it doesn't import, and a proof that rests on itself, also when another module proves the same theorem. Only a changed `.olean` file can have these; no build makes them (#1543).

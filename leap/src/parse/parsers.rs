@@ -283,11 +283,11 @@ impl Host for Plain<'_> {
         self.env.get_eager(n)
     }
     fn env_get_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
-        let i = self.env.index_of(n)?;
+        let i = self.env.unseen_index_of(n)?;
         Some((i as u32, Name::ANON, self.env.get_eager(n)?))
     }
     fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
-        self.env.index_of(n).map(|i| (i as u32, Name::ANON))
+        self.env.unseen_index_of(n).map(|i| (i as u32, Name::ANON))
     }
     /// The namespace scope's `open`s only: no aliases, `protected` names or private names.
     fn resolve_global(&mut self, id: Name, opened: &[Name]) -> Vec<(Name, Vec<Name>)> {
@@ -327,11 +327,11 @@ impl Host for PlainStore<'_> {
     fn env(&self) -> &Env { self.env }
     fn env_get(&self, n: Name) -> Option<&crate::env::Const> { self.env.get(self.st, n) }
     fn env_get_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
-        let i = self.env.index_of(n)?;
+        let i = self.env.unseen_index_of(n)?;
         Some((i as u32, Name::ANON, self.env.at(self.st, i)))
     }
     fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
-        self.env.index_of(n).map(|i| (i as u32, Name::ANON))
+        self.env.unseen_index_of(n).map(|i| (i as u32, Name::ANON))
     }
     fn resolve_global(&mut self, id: Name, opened: &[Name]) -> Vec<(Name, Vec<Name>)> {
         let opens = std::sync::Arc::new(self.ns.opened().into_iter().chain(opened.iter().copied()).map(|ns| crate::elab::OpenDecl::Simple(ns, Vec::new())).collect());
@@ -423,7 +423,7 @@ impl<'a> Src<'a> {
         if self.builtin {
             match self.boot {
                 Some((_, env)) => {
-                    let i = env.index_of(n)?;
+                    let i = env.unseen_index_of(n)?;
                     Some(((i as u32) | BOOT_ID_BIT, Name::ANON, env.get_eager(n)?))
                 }
                 None => self.host.env_get_builtin_id(n),
@@ -435,7 +435,7 @@ impl<'a> Src<'a> {
     pub fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
         if self.builtin {
             match self.boot {
-                Some((_, env)) => env.index_of(n).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON)),
+                Some((_, env)) => env.unseen_index_of(n).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON)),
                 None => self.host.env_decl_builtin_id(n),
             }
         } else {
@@ -698,7 +698,7 @@ impl Parsers {
     /// `Lean.Parser.Command.declaration`, with the parsers of every declaration in it, is large to compile again.
     pub fn cached_decl(&self, src: &Src, decl: Name) -> Option<Pid> {
         src.env_decl_id(decl)
-            .or_else(|| src.boot().and_then(|(_, benv)| benv.index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON)))
+            .or_else(|| src.boot().and_then(|(_, benv)| benv.unseen_index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON)))
             .and_then(|(const_id, owner)| self.decl_get(decl, const_id, owner))
             .map(|(_, p)| p)
             .or_else(|| self.builtin.cats.values().find_map(|c| c.decls.get(&decl).copied()))
@@ -955,7 +955,7 @@ impl Parsers {
             let saved = (owner != Name::ANON).then(|| src.enter_parser_visibility(owner)).flatten();
             let id_owner = src.env_decl_id(decl).or_else(|| {
                 (owner == Name::ANON)
-                    .then(|| src.boot().and_then(|(_, b)| b.index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON)))
+                    .then(|| src.boot().and_then(|(_, b)| b.unseen_index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON)))
                     .flatten()
             });
             if let Some((const_id, actual_owner)) = id_owner
@@ -1186,7 +1186,7 @@ impl Parsers {
         let pid_before = self.g.next_pid();
         let (in_boot, const_id, owner) = match if src.env_contains(decl) { src.env_decl_id(decl) } else { None } {
             Some((id, owner)) => (false, id, owner),
-            None => match src.boot().and_then(|(_, benv)| benv.index_of(decl)) {
+            None => match src.boot().and_then(|(_, benv)| benv.unseen_index_of(decl)) {
                 Some(i) => (true, (i as u32) | BOOT_ID_BIT, Name::ANON),
                 None => return Err(ParserLoadErr::Stock(format!("Unknown constant `{}`", src.names().display(decl)))),
             },
@@ -1856,7 +1856,7 @@ impl Parsers {
             let decl_to_track = match e {
                 super::flat_export::EntryView::Parser { decl, .. } => {
                     let id_owner = src.env_decl_id(decl).or_else(|| {
-                        src.boot().and_then(|(_, b)| b.index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON))
+                        src.boot().and_then(|(_, b)| b.unseen_index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON))
                     });
                     id_owner.and_then(|(id, owner)| self.decl_get(decl, id, owner).is_none().then_some((decl, id, owner)))
                 }
@@ -1936,7 +1936,7 @@ impl Parsers {
                 match e {
                     super::flat_export::EntryView::Parser { decl, .. } => {
                         let id_owner = src.env_decl_id(decl).or_else(|| {
-                            src.boot().and_then(|(_, b)| b.index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON))
+                            src.boot().and_then(|(_, b)| b.unseen_index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON))
                         });
                         id_owner.and_then(|(id, owner)| self.decl_get(decl, id, owner).is_none().then_some((decl, id, owner)))
                     }
@@ -2226,7 +2226,7 @@ impl Parsers {
     /// for it again.
     pub fn mark_unsupported(&mut self, src: &Src, d: Name) {
         let Some((const_id, owner)) = src.env_decl_id(d).or_else(|| {
-            src.boot().and_then(|(_, b)| b.index_of(d)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON))
+            src.boot().and_then(|(_, b)| b.unseen_index_of(d)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON))
         }) else {
             return;
         };
@@ -2280,19 +2280,32 @@ fn bind_lean(g: &mut Graph, src: &mut Src, pid: Pid) -> Result<(), (Name, String
 }
 
 /// Read the tokens and node kinds of the imported parsers `p` is made of. One whose first tokens its module recorded has
-/// only those until a parser made of it is registered or takes its info ([`Host::lean_info`]).
+/// only those until a parser made of it is registered or takes its info ([`Host::lean_info`]), or a quotation names it. When some
+/// can't be read, the others still are, and the first error is returned. All of them are settled afterwards ([`Graph::is_info_settled`]).
 pub(super) fn complete_info(g: &mut Graph, src: &mut Src, p: Pid) -> R<()> {
-    let mut infos = Vec::new();
-    for q in g.lean_nodes(p) {
-        bind_lean(g, src, q).map_err(|(d, e)| format!("Lean parser {}: {e}", src.names().display(d)))?;
-        let PView::Lean(h, decl, known) = g.node_view(q) else { unreachable!("a parser run in Lean") };
-        let known = known.to_rc();
-        if let Some(e) = g.lean_bind_error(q) { return Err(format!("Lean parser {}: {e}", src.names().display(decl))); }
-        let info = src.lean_info(h).map_err(|e| format!("Lean parser {}: {e}", src.names().display(decl)))?;
-        if let Some(info) = info && info != *known { infos.push((q, info)); }
+    let (mut infos, mut error) = (Vec::new(), None);
+    let nodes = g.lean_nodes(p);
+    for &q in &nodes {
+        match lean_node_info(g, src, q) {
+            Ok(Some(info)) => infos.push((q, info)),
+            Ok(None) => {}
+            Err(e) => error = error.or(Some(e)),
+        }
     }
     g.set_lean_infos(infos);
-    Ok(())
+    for q in nodes { g.settle_info(q); }
+    error.map_or(Ok(()), Err)
+}
+
+/// The whole info of the parser run in Lean `q`, when the graph has another.
+fn lean_node_info(g: &mut Graph, src: &mut Src, q: Pid) -> R<Option<PInfo>> {
+    let failed = |src: &Src, d: Name, e: &str| format!("Lean parser {}: {e}", src.names().display(d));
+    bind_lean(g, src, q).map_err(|(d, e)| failed(src, d, &e))?;
+    let PView::Lean(h, decl, known) = g.node_view(q) else { unreachable!("a parser run in Lean") };
+    let known = known.to_rc();
+    if let Some(e) = g.lean_bind_error(q) { return Err(failed(src, decl, e)); }
+    let info = src.lean_info(h).map_err(|e| failed(src, decl, &e))?;
+    Ok(info.filter(|info| *info != *known))
 }
 
 /// `addParser`.
@@ -3007,8 +3020,8 @@ mod tests {
                 unsafe_: false,
             },
         ]);
-        let id_a = env.index_of(shared).unwrap() as u32;
-        let id_b = env.push_repeated(crate::env::Const {
+        let id_a = env.unseen_index_of(shared).unwrap() as u32;
+        let id_b = env.push(crate::env::Const {
             name: shared,
             lparams: Vec::new(),
             ty: descr_ty_e,
@@ -3038,14 +3051,14 @@ mod tests {
                 if n == self.shared {
                     return Some((self.active_id, self.active_owner, self.env.at(self.st, self.active_id as usize)));
                 }
-                let i = self.env.index_of(n)?;
+                let i = self.env.unseen_index_of(n)?;
                 Some((i as u32, Name::ANON, self.env.at(self.st, i)))
             }
             fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
                 if n == self.shared {
                     return Some((self.active_id, self.active_owner));
                 }
-                self.env.index_of(n).map(|i| (i as u32, Name::ANON))
+                self.env.unseen_index_of(n).map(|i| (i as u32, Name::ANON))
             }
             fn resolve_global(&mut self, _: Name, _: &[Name]) -> Vec<(Name, Vec<Name>)> { Vec::new() }
             fn runs_lean(&self) -> bool { false }
@@ -3197,5 +3210,94 @@ mod tests {
         let err = ps.check_pid_deps(&st.names, |_| false, |_| true, p_decl).unwrap_err();
         assert!(err.contains("Unknown constant `Lean.Parser.Term.ident`"), "unexpected error: {err}");
     }
-}
+    /// Two imported parsers of which leap knows the first tokens: Lean gives the whole info of `good`, and none of `bad`.
+    struct LazyHost<'a> { st: &'a mut crate::env::Store, env: &'a Env, bad: Name, asked: usize }
 
+    impl NsScope for LazyHost<'_> {
+        fn current(&self) -> Name { Name::ANON }
+        fn opened(&self) -> Vec<Name> { Vec::new() }
+        fn is_namespace(&self, _: Name) -> bool { false }
+    }
+
+    impl Host for LazyHost<'_> {
+        fn names(&self) -> &Names { &self.st.names }
+        fn names_mut(&mut self) -> &mut Names { &mut self.st.names }
+        fn ex(&self) -> &Exprs { &self.st.ex }
+        fn env(&self) -> &Env { self.env }
+        fn env_get(&self, n: Name) -> Option<&crate::env::Const> { self.env.unseen_index_of(n).map(|i| self.env.at(self.st, i)) }
+        fn env_get_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
+            self.env.unseen_index_of(n).map(|i| (i as u32, Name::ANON, self.env.at(self.st, i)))
+        }
+        fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> { self.env.unseen_index_of(n).map(|i| (i as u32, Name::ANON)) }
+        fn resolve_global(&mut self, n: Name, _: &[Name]) -> Vec<(Name, Vec<Name>)> { vec![(n, Vec::new())] }
+        fn runs_lean(&self) -> bool { true }
+        fn lean_eval(&mut self, parser: LeanParser, _: &[Pid], _: &mut Graph) -> R<(u32, PInfo)> {
+            Ok((u32::from(parser.name() == self.bad), PInfo::new(super::super::engine::First::Unknown, Vec::new())))
+        }
+        fn lean_info(&mut self, h: u32) -> R<Option<PInfo>> {
+            self.asked += 1;
+            assert!(self.asked < 10, "asked for the same info again and again");
+            if h == 1 { return Err("no IR".into()); }
+            Ok(Some(PInfo::new(super::super::engine::First::Unknown, vec!["⊠".into()])))
+        }
+        fn lean_run(&mut self, _: u32, _: &str, _: &Ctx, _: &mut St, _: &mut dyn FnMut(&mut dyn Host, Pid, &str, &Ctx, &mut St)) -> R<()> { Err("no IR".into()) }
+    }
+
+    /// The parsers `good` and `bad` ([`LazyHost`]) in an environment, read from their modules.
+    fn lazy_parsers(st: &mut crate::env::Store) -> (Parsers, Env, [(Name, Pid); 2]) {
+        let mut ps = Parsers::empty(&mut st.names);
+        let parser = st.names.of("Lean.Parser.Parser");
+        let ty = st.ex.intern_persisted(&st.lv, crate::expr::Node::of(E::Const(parser, crate::level::Levels(0)))).unwrap();
+        let names = [st.names.of("good"), st.names.of("bad")];
+        let env = Env::new(names.map(|name| crate::env::Const { name, lparams: Vec::new(), ty, kind: crate::env::Kind::Axiom, unsafe_: false }).into());
+        let parsers = names.map(|name| {
+            let id = env.unseen_index_of(name).unwrap() as u32;
+            let info = PInfo::new(super::super::engine::First::Unknown, Vec::new());
+            let p = ps.g.add(P::Lean(u32::from(name == names[1]), name, Rc::new(info)));
+            ps.g.lean_app_insert((LeanParser::Declaration(name, id), Vec::new()), Name::ANON, p);
+            ps.decl_insert(name, id, Name::ANON, (true, p));
+            ps.g.info(p);
+            ps.g.decl_insert(name, id, Name::ANON, p);
+            (name, p)
+        });
+        (ps, env, parsers)
+    }
+
+    /// A quotation that names a parser whose tokens can't be read asks for them once, and ends in the parser's error.
+    #[test]
+    fn a_parser_without_info_is_asked_for_once() {
+        let mut st = crate::env::Store::empty();
+        let (mut ps, env, [(_, good), (bad, _)]) = lazy_parsers(&mut st);
+        let name = ps.g.add(P::IdentNoAntiquot);
+        let named = ps.g.add(P::ParserOfStack(0, 0));
+        ps.command = ps.g.add(P::AndThen(name, named));
+        let mut host = LazyHost { st: &mut st, env: &env, bad, asked: 0 };
+        let mut src = Src::new(&mut host, None);
+        for text in ["bad x", "good x"] {
+            let mut fe = super::super::module::Frontend::for_test(text, Vec::new(), false);
+            fe.scopes = vec![Arc::new(ps.builtin.clone())];
+            fe.delimits_local = vec![false];
+            fe.next_command(&mut ps, &mut src);
+            assert!(fe.file.errors.iter().any(|(_, _, e)| e.contains("no IR")), "{text}: {:?}", fe.file.errors);
+        }
+        assert!(ps.failures.iter().any(|(d, e)| *d == bad && e.contains("no IR")), "{:?}", ps.failures);
+        assert_eq!(host.asked, 2);
+        assert_eq!(ps.g.info(good).tokens, vec!["⊠".into()]);
+    }
+
+    /// Where a parser is made of several, one whose info can't be read doesn't keep the others from getting theirs.
+    #[test]
+    fn a_failed_info_leaves_the_others() {
+        for is_good_first in [true, false] {
+            let mut st = crate::env::Store::empty();
+            let (mut ps, env, [(_, good), (bad, failing)]) = lazy_parsers(&mut st);
+            let both = ps.g.add(if is_good_first { P::AndThen(good, failing) } else { P::AndThen(failing, good) });
+            assert!(ps.g.info(both).tokens.is_empty());
+            let mut host = LazyHost { st: &mut st, env: &env, bad, asked: 0 };
+            let error = complete_info(&mut ps.g, &mut Src::new(&mut host, None), both).unwrap_err();
+            assert!(error.contains("bad") && error.contains("no IR"), "{error}");
+            assert!(ps.g.is_info_settled(both));
+            for p in [good, both] { assert_eq!(ps.g.info(p).tokens, vec!["⊠".into()]); }
+        }
+    }
+}

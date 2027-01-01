@@ -59,6 +59,11 @@ pub(super) fn smart_unfolding(core: Ref<'_, lean::CoreContext>) -> bool {
     (core.option_flags() & OPT_FLAG_SMART_UNFOLDING) != 0
 }
 
+/// `smartUnfolding.get opts`.
+pub(super) fn smart_unfolding_in(opts: Ref<'_, lean::Options>) -> bool {
+    SMART_UNFOLDING.with(|key| bool_in(opts, key.borrow(), true))
+}
+
 pub(super) fn smart_unfolding_cached<C: Core>(_rt: &mut Rt<MetaHost<C>>, core: Ref<'_, lean::CoreContext>) -> bool {
     (core.option_flags() & OPT_FLAG_SMART_UNFOLDING) != 0
 }
@@ -574,7 +579,9 @@ pub(super) fn install_package<C: Core>(rt: &mut Rt<MetaHost<C>>, environment: en
     let output = env::State::from(lean_rt::calls::install_module_package(rt, environment.ref_handle().to_owned(), setup)?.erase());
     let changed = env::changed_extensions(rt, environment.ref_handle(), super::env::Env::of(output.ref_handle())?)?;
     let indices: Vec<_> = changed.into_iter().map(|(_, _, index)| index).collect();
-    env::carry(rt, super::env::Env::of(output.ref_handle())?, &indices)?;
+    let checked = super::env::Env::of(output.ref_handle())?;
+    env::carry(rt, checked, &indices)?;
+    env::carry_forwarded_header(rt, checked);
     Ok(output)
 }
 
@@ -719,27 +726,27 @@ pub(super) fn with_native_from<C: Core, T>(rt: &mut Rt<MetaHost<C>>, base: Obj<l
             .filter(|(cb, co, _)| cb.borrow().addr() == ba && co.borrow().addr() == oa)
             .map(|(_, _, pairs)| pairs.clone());
         if let Some(pairs) = cached {
-            let native = rt.elab().m.opts_mut();
+            let mut native = outer;
             for (k, v) in pairs.iter() {
                 native.set(k.as_str(), v.as_str());
             }
+            rt.elab().m.set_opts(native);
         } else {
             let result = lean_rt::calls::changed_native_options(rt, base.clone(), opts.clone(), Erased)?;
             let changes = super::io_value(rt, result, "native option changes")?;
             let mut pairs = Vec::with_capacity(changes.borrow().len());
-            {
-                let native = rt.elab().m.opts_mut();
-                for pair in changes.borrow().iter() {
-                    let (k, v) = (pair.fst().as_str(), pair.snd().as_str());
-                    native.set(k, v);
-                    pairs.push((k.to_owned(), v.to_owned()));
-                }
+            let mut native = outer;
+            for pair in changes.borrow().iter() {
+                let (k, v) = (pair.fst().as_str(), pair.snd().as_str());
+                native.set(k, v);
+                pairs.push((k.to_owned(), v.to_owned()));
             }
+            rt.elab().m.set_opts(native);
             rt.host.option_diff_cache = Some((base, opts.clone(), std::rc::Rc::from(pairs)));
         }
     }
     let result = with_inherited(rt, opts, f);
-    *rt.elab().m.opts_mut() = outer;
+    rt.elab().m.set_opts(outer);
     Ok(result)
 }
 
@@ -786,7 +793,7 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
     let public_scope = rt.elab().m.enter_public_view();
     let caller = super::messages::Caller::Core(csref.to_owned());
     let scope = (rt.host.message_scope.as_ref() != Some(&caller)).then(|| super::messages::enter(rt, caller));
-    let outer_frames = std::mem::take(&mut rt.host.exts.frames_epoch);
+    let outer_frames = std::mem::take(&mut rt.host.exts.constants.frames_epoch);
     let layer = engine.then(|| super::layers::enter(rt));
     let depth = super::boundary::core_recursion_depth(ctx);
     let budget = super::boundary::core_heartbeat_budget(ctx);
@@ -806,7 +813,7 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
     super::leave_caller(rt, view);
     let adopted = if engine { env::adopt_frames_epoch(rt, csref) } else { Ok(()) };
     let left = match layer { Some(layer) => super::layers::leave_into(rt, layer, csref), None => Ok(()) };
-    rt.host.exts.frames_epoch = outer_frames;
+    rt.host.exts.constants.frames_epoch = outer_frames;
     let messages = scope.map(|s| super::messages::leave(rt, s)).transpose();
     rt.elab().m.leave_view(public_scope);
     // The elaborator's own flag as it was before the Lean code ran (in a public scope its view with it).

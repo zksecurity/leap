@@ -23,6 +23,13 @@ enum DirectVal {
     Alt(usize),
 }
 
+/// The key in `whnf_memo` of `e`'s reduction at `transparency` under the settings `bits` ([`Meta::whnf_cache_bits`]).
+fn whnf_memo_key(e: Expr, transparency: T, bits: u32) -> u64 {
+    let (flags, config) = (bits >> 30, bits & 0x3FFF_FFFF);
+    debug_assert!((transparency as u64) < 8 && config < 1 << 27);
+    e.0 as u64 | (transparency as u64) << 32 | (config as u64) << 35 | (flags as u64) << 62
+}
+
 impl Meta {
     pub(super) fn whnf_cache_bits(&self) -> u32 {
         self.cfg.whnf_bits() | ((!self.opts.reducible_class_field as u32) << 31) | ((self.at_matcher as u32) << 30)
@@ -834,6 +841,10 @@ impl Meta {
         if args.len() < prefix + nalts {
             return Ok(Matcher::Partial);
         }
+        // `getConstInfo`: the matcher of a definition whose body isn't exposed is known, but is no constant of the exported view.
+        if self.const_kind_tag(c).is_none() {
+            return Err(self.unknown_constant(c));
+        }
         // Lean's `reduceMatcher?` names a local for each alternative (`forallBoundedTelescope`).
         self.lean_fresh += nalts as u64;
         // The alternative taken and its arguments depend on the matcher's application to its parameters, motive
@@ -1422,6 +1433,12 @@ impl Meta {
         self.unfold_definition_core(e, true)
     }
 
+    /// Lean's `throwUnknownConstantAt` for the reference in force.
+    fn unknown_constant(&self, c: Name) -> Ex {
+        let text = format!("Unknown constant `{}`", self.st.names.display(c));
+        Ex::error(ErrMsg::deferred_throw(text, Msg::Throw { lean: LeanThrow::UnknownConstant(c), args: Vec::new() }))
+    }
+
     fn unfold_definition_core(&mut self, e: Expr, ignore_transparency: bool) -> R<Option<Expr>> {
         match self.st.get(e) {
             E::App(..) => {
@@ -1430,11 +1447,7 @@ impl Meta {
                 // `matchConstAux` uses `getUnfoldableConst?` for applications, which throws on a missing head.
                 // With `ignoreTransparency` it instead uses the optional environment lookup.
                 let unfoldable = match self.const_kind_tag(c) {
-                    None if !ignore_transparency => {
-                        let text = format!("Unknown constant `{}`", self.st.names.display(c));
-                        let msg = Msg::Throw { lean: LeanThrow::UnknownConstant(c), args: Vec::new() };
-                        return Err(Ex::error(ErrMsg::deferred_throw(text, msg)));
-                    }
+                    None if !ignore_transparency => return Err(self.unknown_constant(c)),
                     Some(Kind::DEFINITION) => ignore_transparency || self.can_unfold_name(c),
                     Some(Kind::THEOREM) => ignore_transparency,
                     Some(Kind::AXIOM) if ignore_transparency => {
@@ -1489,7 +1502,7 @@ impl Meta {
                     self.record_unfold(c);
                     return Ok(Some(r));
                 }
-                if self.smart_unfolding && self.info.matchers.contains_key(&c) {
+                if self.opts.smart_unfolding && self.info.matchers.contains_key(&c) {
                     return Ok(None);
                 }
                 let r = crate::or_none!(self.delta_beta(c, us, &args, e));
@@ -1531,7 +1544,7 @@ impl Meta {
 
     /// The `_sunfold` auxiliary definition of `c`, if any.
     pub(crate) fn smart_unfolding(&mut self, c: Name) -> Option<Name> {
-        if !self.smart_unfolding {
+        if !self.opts.smart_unfolding {
             return None;
         }
         if let Some(&r) = self.syntactic.sunfold.get(&c) {
@@ -1933,7 +1946,6 @@ impl Meta {
         // distinguishes the entire Meta configuration, even flags immaterial to the result.
         let diagnostics = self.opts.diagnostics;
         let bits = self.whnf_cache_bits();
-        let variant = bits != 0 || self.can_unfold_custom.is_some() || diagnostics;
         let use_cache = (self.can_unfold_custom.is_none() || self.at_matcher) && if diagnostics {
             !self.st.ex.has_mvar(e) && !self.st.ex.has_fvar(e)
         } else {
@@ -1944,7 +1956,9 @@ impl Meta {
             let config = crate::core::Core::meta_config_key(self) | ((!self.opts.reducible_class_field as u64) << 63);
             self.caches.diagnostic_whnf.key(&self.st, e, config)
         });
-        let memo_key = e.0 as u64 | (self.transparency as u64) << 32;
+        // A term with metavariables is reduced once in each state of them: a match can be reduced in two ways, one after
+        // the other, and stuck discriminants nest. A custom unfolding predicate can answer differently each time it is asked.
+        let memo_key = (!diagnostics && self.can_unfold_custom.is_none()).then(|| whnf_memo_key(e, self.transparency, bits));
         if use_cache {
             crate::units::unit(crate::units::Path::Whnf);
             let cached = match diagnostic {
@@ -1955,7 +1969,7 @@ impl Meta {
                 return Ok(r);
             }
         }
-        if !variant && let Some(r) = self.read_memo(self.whnf_memo.get(memo_key)) {
+        if let Some(key) = memo_key && let Some(r) = self.read_memo(self.whnf_memo.get(key)) {
             // A syntactically metavariable-free term reaches this memo through a let value. Its callers must
             // retain that dependency rather than putting their result in the permanent cache.
             self.whnf_let_mvar |= use_cache;
@@ -1981,8 +1995,8 @@ impl Meta {
             } else {
                 self.caches.whnf.insert((e, self.transparency, bits), r);
             }
-        } else if !variant {
-            self.whnf_memo.put(memo_key, self.memo_result(r));
+        } else if let Some(key) = memo_key {
+            self.whnf_memo.put(key, self.memo_result(r));
         }
         Ok(r)
     }
@@ -2400,7 +2414,7 @@ mod tests {
     #[test]
     fn whnf_retries_an_interrupted_structural_argument() {
         let (mut m, _) = nat_variable();
-        m.smart_unfolding = true;
+        m.opts.smart_unfolding = true;
         let f = m.n("test");
         let aux = m.st.names.str(f, "_sunfold");
         let nat = m.st.cnst(m.k.nat, &[]);
@@ -2637,6 +2651,8 @@ mod tests {
             num_params: 0, num_discrs: 1, alt_num_params: vec![0], alt_infos: vec![],
             uelim_pos: None, discr_hnames: vec![None], overlaps: vec![],
         });
+        let ty = m.st.prop();
+        m.env.push(crate::env::Const { name: matcher, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false });
         let f = m.st.cnst(matcher, &[]);
         let prefix = m.st.apps(f, &[x, x]);
         m.sync_reducibility();

@@ -263,22 +263,22 @@ private theorem quietEval_flush_empty {p : Nat} {tls : ThreadLocal p} (inp : par
     (hjobs : inp.jobs = alloc.vec.Vec.new parse.Job)
     (hclique : inp.clique = none) :
     QuietEval tls (Body.Kernel.parse.Input.flush inp) (.Ok (), inp) := by
-  unfold Body.Kernel.parse.Input.flush Body.Kernel.parse.Input.flush_with_order
+  unfold Body.Kernel.parse.Input.flush
   apply QuietEval.bind (QuietEval.lift (v := .Ok ()) (by
     simp [parse.transaction.Input.transaction_ready, htf]))
   apply QuietEval.bind (QuietEval.lift parse_store_base_bytes_ok)
   apply QuietEval.bind (QuietEval.lift parse_store_bytes_ok)
   apply QuietEval.bind (a := (.Ok (), inp))
-  · unfold Body.Kernel.parse.Input.check_queued_with_order
+  · unfold Body.Kernel.parse.Input.check_queued
     apply QuietEval.bind (QuietEval.lift (v := true) (by
       rw [hjobs]; exact vec_is_empty_of_nil _ (vec_new_val _)))
     simp only [↓reduceDIte]
     exact QuietEval.lift rfl
   · apply QuietEval.bind (a := .Ok ())
-    · unfold Body.Kernel.core.result.Result.and_then.i3263203804
+    · unfold Body.Kernel.core.result.Result.and_then.i3072847488
       apply QuietEval.bind (a := (.Ok (), false))
       · dsimp only
-        unfold Body.Kernel.parse.Input.flush_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
+        unfold Body.Kernel.parse.Input.flush.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
         apply QuietEval.bind (a := (core.result.Result.Ok () : core.result.Result Unit (error_ast.Error error.Diagnostic)))
         · unfold Body.Kernel.parse.Input.clique_complete
           rw [hclique]

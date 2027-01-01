@@ -9,9 +9,9 @@ theorem flush_success_binds {inp inp' : parse.Input}
     (h : parse.Input.flush inp = Result.ok (.Ok (), inp')) :
     inp.transaction_failed = false ∧ ∃ bb sb, parse.STORE_BASE_BYTES = Result.ok bb ∧
       parse.STORE_BYTES = Result.ok sb ∧
-      parse.Input.check_queued_with_order inp (bb, sb) false = Result.ok (.Ok (), inp') ∧
+      parse.Input.check_queued inp (bb, sb) = Result.ok (.Ok (), inp') ∧
       parse.Input.clique_complete inp' = Result.ok (.Ok ()) := by
-  unfold parse.Input.flush parse.Input.flush_with_order at h
+  unfold parse.Input.flush at h
   obtain ⟨rdy, hrdy, h⟩ := bind_eq_ok h
   unfold parse.transaction.Input.transaction_ready at hrdy
   split at hrdy
@@ -59,7 +59,7 @@ theorem flush_success_binds {inp inp' : parse.Input}
       cases Result.ok_injective hm
       have hr2 : r2 = .Ok () := by simpa using hand
       subst hr2
-      unfold parse.Input.flush_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
+      unfold parse.Input.flush.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
         at hcall
       exact ⟨htfFalse, bb, sb, hbb, hsb, hchk, hcall⟩
 

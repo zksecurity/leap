@@ -299,30 +299,7 @@ theorem canonWalk_mentionsHd_back {rows₀ : List Row} {unary binary : List Name
     (hz : z.MentionsHd (.priv k)) : x.MentionsHd (.priv k) := by
   induction hw with
   | done => exact hz
-  | expose hexp _ ih =>
-    rename_i x y _ _
-    have hy := ih hz
-    rcases hexp with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
-        ⟨n, us, rest, r, v, hdef, hsp, _, _, _, _, _, _, rfl⟩
-    · apply OpenTermH.mentionsHd_of_spine
-      rw [hsp]
-      rcases OpenTermH.mentionsHd_apps _ _ hy with h1 | ⟨y, hy, h1⟩
-      · rcases OpenTermH.mentionsHd_substOne h1 with h2 | h2
-        · exact Or.inl (Or.inr h2)
-        · exact Or.inr ⟨v, by simp, h2⟩
-      · exact Or.inr ⟨y, by simp [hy], h1⟩
-    · apply OpenTermH.mentionsHd_of_spine
-      rw [hsp]
-      rcases OpenTermH.mentionsHd_apps _ _ hy with h1 | ⟨y, hy, h1⟩
-      · rcases OpenTermH.mentionsHd_substOne h1 with h2 | h2
-        · exact Or.inl (Or.inr (Or.inr h2))
-        · exact Or.inl (Or.inr (Or.inl h2))
-      · exact Or.inr ⟨y, hy, h1⟩
-    · apply OpenTermH.mentionsHd_of_spine
-      rw [hsp]
-      rcases OpenTermH.mentionsHd_apps _ _ hy with h1 | ⟨y, hy, h1⟩
-      · exact absurd (OpenTermH.mentionsHd_substLevels h1) (Term.toOpen_not_mentions_priv k v)
-      · exact Or.inr ⟨y, hy, h1⟩
+  | expose hexp _ ih => exact mentions_priv_of_exposeStep (exposeStepCanon_to_T hexp) (ih hz)
   | peel _ _ ih =>
     rcases OpenTermH.mentionsHd_substOne (ih hz) with h1 | h1
     · exact Or.inr h1
@@ -1079,17 +1056,20 @@ theorem fieldWalk_peeledHead {rows₀ : List Row} {Avoid Indep : OpenTerm → Pr
     have hsh : x.spineHead = some hd := by
       cases x with
       | pi A B =>
-        rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, _, _, hsp, _⟩ <;>
-          simp [OpenTermH.spine] at hsp
+        obtain ⟨_, step, _⟩ := exposeStepT_to_canon (openTermH_lvlMapEq_refl _) hstep
+        exact absurd step exposeStepCanon_not_pi
       | _ => exact hx
     unfold OpenTermH.spineHead at hsh
-    rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ |
-        ⟨n, _, _, r, v, h, _, hsp, hr, hnm, hk, _⟩
-    · rw [hsp] at hsh; cases hsh
-    · rw [hsp] at hsh; cases hsh
-    · rw [hsp] at hsh
-      simp only [Option.some.injEq] at hsh
-      exact hdef n hsh.symm r hr hnm v h hk
+    cases hstep with
+    | select hp _ | receiver hp _ => rw [hp] at hsh; cases hsh
+    | head hstep =>
+      rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ |
+          ⟨n, _, _, r, v, h, _, hsp, hr, hnm, hk, _⟩
+      · rw [hsp] at hsh; cases hsh
+      · rw [hsp] at hsh; cases hsh
+      · rw [hsp] at hsh
+        simp only [Option.some.injEq] at hsh
+        exact hdef n hsh.symm r hr hnm v h hk
   | peel _ _ _ _ ih =>
     exact ih (by rw [OpenTermH.peeledHead_substOne_free]; exact hx)
 

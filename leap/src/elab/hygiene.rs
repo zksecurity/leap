@@ -163,22 +163,26 @@ pub(super) fn set_command_quotation(module: Name, state: CommandQuotation) {
 
 /// What a command that Lean code runs on a state of its own leaves alone.
 pub(super) struct CommandCaller {
+    module: Option<Name>,
     used: Contexts,
     handlers: Option<Rc<Cell<u64>>>,
 }
 
 /// Go on from the state `state` of the Lean code that runs a command. For `leave_command_state`.
 pub(super) fn enter_command_state(module: Name, state: CommandQuotation) -> CommandCaller {
-    let used = command_quotation(module).used;
+    let (prev_module, used, handlers) = QUOT.with(|q| {
+        let mut q = q.borrow_mut();
+        (q.module, q.used.clone(), q.handlers.take())
+    });
     set_command_quotation(module, state);
-    CommandCaller { used, handlers: QUOT.with(|q| q.borrow_mut().handlers.take()) }
+    CommandCaller { module: prev_module, used, handlers }
 }
 
 /// Return to the Lean code, whose state has what `command_quotation` gives before.
 pub(super) fn leave_command_state(caller: CommandCaller) {
     QUOT.with(|q| {
         let mut q = q.borrow_mut();
-        (q.used, q.handlers) = (caller.used, caller.handlers);
+        (q.module, q.used, q.handlers) = (caller.module, caller.used, caller.handlers);
     });
 }
 
@@ -313,7 +317,7 @@ impl<C: Core> Elab<C> {
     /// module has used, its current scope and fresh-scope counter starting afresh.
     fn enter_quot_context(&mut self, hint: u64) -> (Option<Name>, u64, Option<Rc<Cell<u64>>>, u64) {
         let scope = std::mem::replace(&mut self.command_scope, FRONTEND_SCOPE);
-        let module = self.module;
+        let module = self.main_module();
         let names = &mut self.m.st().names;
         QUOT.with(|q| {
             let mut q = q.borrow_mut();
@@ -337,7 +341,7 @@ impl<C: Core> Elab<C> {
     /// Go on in the quotation context `context` and at the macro scope `scope` that Lean code runs in. For
     /// `leave_lean_reader`.
     pub(super) fn enter_lean_reader(&mut self, context: Option<Name>, scope: u64) -> NativeReader {
-        let module = self.module;
+        let module = self.main_module();
         let scope = std::mem::replace(&mut self.command_scope, scope);
         QUOT.with(|q| {
             let mut q = q.borrow_mut();
@@ -486,7 +490,7 @@ impl<C: Core> Elab<C> {
     /// `Name.addMacroScope` of the current context: `n` with scope `k`. A name with scopes of another context keeps
     /// them, with that context, among its imported components.
     pub fn add_scope(&mut self, n: Name, k: u64) -> Name {
-        let ctx = quot_context(self.module);
+        let ctx = quot_context(self.main_module());
         let names = &mut self.m.st().names;
         if !names.has_macro_scopes(n) {
             return review(names, n, Name::ANON, ctx, &[k]);
