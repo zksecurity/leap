@@ -8146,7 +8146,7 @@ mod tests {
                 name: st.names.of(&format!("C{i}")),
                 lparams: vec![],
                 ty,
-                kind: crate::env::Kind::Ctor { induct: ind_name, idx: i as u32, params: 0, fields: 0 },
+                kind: crate::env::Kind::Ctor { induct: ind_name, cidx: i as u32, nparams: 0, nfields: 0 },
                 unsafe_: false,
             });
         }
@@ -8157,7 +8157,7 @@ mod tests {
                 name: st.names.of(&format!("C{}", 4 + i)),
                 lparams: vec![],
                 ty,
-                kind: crate::env::Kind::Ctor { induct: ind_name, idx: (4 + i) as u32, params: 0, fields: 0 },
+                kind: crate::env::Kind::Ctor { induct: ind_name, cidx: (4 + i) as u32, nparams: 0, nfields: 0 },
                 unsafe_: false,
             });
         }
@@ -8168,18 +8168,23 @@ mod tests {
                 name: st.names.of(&format!("C{}", 8 + i)),
                 lparams: vec![],
                 ty,
-                kind: crate::env::Kind::Ctor { induct: ind_name, idx: (8 + i) as u32, params: 0, fields: 0 },
+                kind: crate::env::Kind::Ctor { induct: ind_name, cidx: (8 + i) as u32, nparams: 0, nfields: 0 },
                 unsafe_: false,
             });
         }
         // Ordinary declarations: non-inductive binders share canonical (0, 0) in PipeTranslator while
         // keeping exact annotations in ModExpr and always preserving Let.nonDep.
-        let ord_lam_a = st.lam(st.names.of("ord_a"), crate::expr::BI::Default, prop, b0);
-        let ord_lam_b = st.lam(st.names.of("ord_b"), crate::expr::BI::Implicit, prop, b0);
-        let ord_let_dep = st.mk(crate::expr::E::Let(st.names.of("ord_ld"), prop, prop, b0, false));
-        let ord_let_nondep = st.mk(crate::expr::E::Let(st.names.of("ord_lnd"), prop, prop, b0, true));
+        let ord_a_n = st.names.of("ord_a");
+        let ord_lam_a = st.lam(ord_a_n, crate::expr::BI::Default, prop, b0);
+        let ord_b_n = st.names.of("ord_b");
+        let ord_lam_b = st.lam(ord_b_n, crate::expr::BI::Implicit, prop, b0);
+        let ord_ld_n = st.names.of("ord_ld");
+        let ord_let_dep = st.mk(crate::expr::E::Let(ord_ld_n, prop, prop, b0, false));
+        let ord_lnd_n = st.names.of("ord_lnd");
+        let ord_let_nondep = st.mk(crate::expr::E::Let(ord_lnd_n, prop, prop, b0, true));
         // Shared expression translated via an ordinary declaration FIRST, also used by an Inductive.
-        let shared_pi = st.pi(st.names.of("shared_x"), crate::expr::BI::StrictImplicit, prop, b0);
+        let shared_x_n = st.names.of("shared_x");
+        let shared_pi = st.pi(shared_x_n, crate::expr::BI::StrictImplicit, prop, b0);
         for (cname, ty, kind) in [
             ("OrdLamA", ord_lam_a, crate::env::Kind::Axiom),
             ("OrdLamB", ord_lam_b, crate::env::Kind::Axiom),
@@ -8190,17 +8195,13 @@ mod tests {
                 "IndSharedSecond",
                 shared_pi,
                 crate::env::Kind::Induct {
-                    params: 0,
-                    indices: 0,
+                    nparams: 0,
+                    nindices: 0,
                     all: vec![st.names.of("IndSharedSecond")],
                     ctors: vec![],
-                    rec: false,
-                    is_unsafe: false,
-                    reflexive: false,
-                    nested: 0,
-                    impredicative: false,
-                    is_k: false,
-                    large_elim: true,
+                    is_rec: false,
+                    flags: crate::env::InductFlags::default(),
+                    nnested: 0,
                 },
             ),
         ] {
@@ -8300,14 +8301,14 @@ mod tests {
                     assert_eq!(input.name_text(k_names[n as usize]), "ord_a", "{label}: mod_expr ord_a");
                     assert_eq!(bi, 0, "{label}: mod_expr ord_a bi");
                 }
-                ref other => panic!("{label}: expected ModExpr::Lam, got {other:?}"),
+                _ => panic!("{label}: expected ModExpr::Lam for ord_a"),
             }
             match pm.exprs[pm.consts[11].ty as usize] {
                 ModExpr::Lam(_, _, n, bi) => {
                     assert_eq!(input.name_text(k_names[n as usize]), "ord_b", "{label}: mod_expr ord_b");
                     assert_eq!(bi, 1, "{label}: mod_expr ord_b bi");
                 }
-                ref other => panic!("{label}: expected ModExpr::Lam, got {other:?}"),
+                _ => panic!("{label}: expected ModExpr::Lam for ord_b"),
             }
             let ke_ord_a = tr.expr(&mut input, pm.consts[10].ty);
             let ke_ord_b = tr.expr(&mut input, pm.consts[11].ty);
