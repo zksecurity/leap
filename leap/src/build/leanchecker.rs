@@ -43,6 +43,20 @@ use std::path::{Path, PathBuf};
 
 pub(super) const STOCK_TOOLCHAIN: Toolchain<'static> =
     Toolchain { version: env!("LEAN_VERSION"), githash: env!("LEAN_GITHASH") };
+/// Literal-support constant names matching `kernel/src/term.rs` (`NAT_LITERAL_NAMES`,
+/// `BYTE_ARRAY_LITERAL_NAMES`, `STRING_LITERAL_NAMES`). Shared by both `leanchecker.rs` and
+/// `leanchecker_stream.rs`.
+pub(super) const NAT_LITERAL_SUPPORT_NAMES: [&str; 3] = ["Nat", "Nat.zero", "Nat.succ"];
+pub(super) const BYTE_ARRAY_LITERAL_SUPPORT_NAMES: [&str; 12] = [
+    "ByteArray", "ByteArray.mk", "Array", "Array.mk", "UInt8", "UInt8.ofNat",
+    "List", "List.nil", "List.cons", "Nat", "Nat.zero", "Nat.succ",
+];
+pub(super) const STRING_LITERAL_SUPPORT_NAMES: [&str; 16] = [
+    "String", "String.ofList", "Char", "Char.ofNat",
+    "ByteArray", "ByteArray.mk", "Array", "Array.mk", "UInt8", "UInt8.ofNat",
+    "List", "List.nil", "List.cons", "Nat", "Nat.zero", "Nat.succ",
+];
+
 const CORE_ROOTS: &[&str] = &["Init", "Std", "Lean", "Lake"];
 
 const HELP: &str = "\
@@ -440,7 +454,8 @@ fn kexpr_eq(st: &Store, input: &mut Input, st_e: Expr, k_e: kt::Expr) -> bool {
                 stack.push((f1, f2));
                 stack.push((a1, a2));
             }
-            (E::Lam(_, _, t1, b1), KNode::Lam(t2, b2, ..)) | (E::Pi(_, _, t1, b1), KNode::Pi(t2, b2, ..)) => {
+            (E::Lam(_, _, t1, b1), KNode::Lam(t2, b2, _name, _bi))
+            | (E::Pi(_, _, t1, b1), KNode::Pi(t2, b2, _name, _bi)) => {
                 stack.push((t1, t2));
                 stack.push((b1, b2));
             }
@@ -664,8 +679,11 @@ fn declare_canonical_quotient(st: &mut Store, input: &mut Input, to: &mut ToKern
     let v = st.names.str(Name::ANON, "v");
     let lu = st.lv.param(u);
     let lv = st.lv.param(v);
+    let one = st.lv.succ(crate::level::LevelStore::ZERO);
+    let max_1_u = st.lv.max(one, lu);
     let prop = st.sort(crate::level::LevelStore::ZERO);
     let sort_u = st.sort(lu);
+    let sort_max_1_u = st.sort(max_1_u);
     let sort_v = st.sort(lv);
     let a_n = st.names.str(Name::ANON, "α");
     let b_n = st.names.str(Name::ANON, "β");
@@ -689,9 +707,9 @@ fn declare_canonical_quotient(st: &mut Store, input: &mut Input, to: &mut ToKern
         st.pi(Name::ANON, BI::Default, b0, inner)
     };
 
-    // Quot.{u} : {α : Sort u} → (α → α → Prop) → Sort u
+    // Quot.{u} : {α : Sort u} → (α → α → Prop) → Sort (max 1 u)
     let quot_ty = {
-        let inner = st.pi(r_n, BI::Default, r_ty, sort_u);
+        let inner = st.pi(r_n, BI::Default, r_ty, sort_max_1_u);
         st.pi(a_n, BI::Implicit, sort_u, inner)
     };
 
@@ -895,10 +913,7 @@ fn replay_consts(
         }
     }
 
-    let string_n = st.names.str(Name::ANON, "String");
-    let byte_array_n = st.names.str(Name::ANON, "ByteArray");
-    let uint8_n = st.names.str(Name::ANON, "UInt8");
-    let uint8_of_nat = st.names.str(uint8_n, "ofNat");
+    let literal_support: [Name; 16] = STRING_LITERAL_SUPPORT_NAMES.map(|s| st.names.of(s));
     let eq_name = st.names.str(Name::ANON, "Eq");
 
     #[allow(clippy::too_many_arguments)]
@@ -1107,8 +1122,9 @@ fn replay_consts(
         res.map_err(|e| format!("while replaying declaration '{dname}':\n{e}"))
     }
 
-    // String and ByteArray literals reduce via `String`, `ByteArray`, and `UInt8.ofNat`, so replay them first if present.
-    for prelude_n in [string_n, byte_array_n, uint8_of_nat] {
+    // Literal checking requires the canonical Nat/ByteArray/String support constants before declarations
+    // containing literals in the same module (e.g. `Init.Prelude`), so replay them first if present.
+    for prelude_n in literal_support {
         replay_one(
             prelude_n,
             st,
@@ -2219,5 +2235,57 @@ mod tests {
         let res_ok = check_export_reader_for_lake_check(structured_ok.as_bytes(), &["Foo.bar"]).unwrap();
         assert!(res_ok.illegal_axioms.is_empty(), "structured Foo.bar should be allowed: {:?}", res_ok.illegal_axioms);
         assert!(res_ok.kernel_error.is_none(), "unexpected kernel error: {:?}", res_ok.kernel_error);
+    }
+
+    #[test]
+    fn canonical_quotient_declarations_match_kernel() {
+        let mut st = Store::empty();
+        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let mut to = ToKernel::new();
+        let u = st.names.of("u");
+        let lu = st.lv.param(u);
+        let sort_u = st.sort(lu);
+        let prop = st.prop();
+        let b0 = st.bvar(0);
+        let b1 = st.bvar(1);
+        let eq_n = st.names.of("Eq");
+        let eq_refl_n = st.names.of("Eq.refl");
+        let eq_p2 = st.pi(Name::ANON, BI::Default, b1, prop);
+        let eq_p1 = st.pi(Name::ANON, BI::Default, b0, eq_p2);
+        let eq_ty = st.pi(Name::ANON, BI::Implicit, sort_u, eq_p1);
+        let eq_c = st.cnst(eq_n, &[lu]);
+        let eq_a1 = st.app(eq_c, b1);
+        let eq_a2 = st.app(eq_a1, b0);
+        let eq_app = st.app(eq_a2, b0);
+        let eq_refl_p1 = st.pi(Name::ANON, BI::Default, b0, eq_app);
+        let eq_refl_ty = st.pi(Name::ANON, BI::Implicit, sort_u, eq_refl_p1);
+        let eq_ind = Declaration::Inductive(InductiveBlock {
+            params: 2,
+            types: vec![Inductive {
+                signature: Signature {
+                    name: to.name(&st, &mut input, eq_n),
+                    params: vec![to.name(&st, &mut input, u)],
+                    ty: to.expr(&st, &mut input, eq_ty),
+                },
+                indices: 1,
+                constructors: vec![Constructor {
+                    signature: Signature {
+                        name: to.name(&st, &mut input, eq_refl_n),
+                        params: vec![to.name(&st, &mut input, u)],
+                        ty: to.expr(&st, &mut input, eq_refl_ty),
+                    },
+                    fields: 0,
+                    unsafe_: false,
+                }],
+                unsafe_: false,
+                is_impredicative: true,
+                is_k: true,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: false,
+            }],
+        });
+        input.declare(eq_ind).unwrap();
+        declare_canonical_quotient(&mut st, &mut input, &mut to).expect("declare_canonical_quotient must match kernel");
     }
 }
