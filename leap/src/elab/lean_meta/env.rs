@@ -7108,6 +7108,50 @@ pub(super) fn lean_module_idx<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> R<Optio
     Ok(r)
 }
 
+/// Extract `<Mod>` from a Lean private declaration name `_private.<Mod>.0.<rest>`, matching `LeapMeta.privateModule?`.
+fn private_module_name(mut n: Ref<'_, lean::Name>) -> Option<Obj<lean::Name>> {
+    fn strip_root_private(n: Ref<'_, lean::Name>) -> Option<Obj<lean::Name>> {
+        match n.view() {
+            lean::NameView::Anonymous => None,
+            lean::NameView::Str(s) => {
+                if matches!(s.pre().view(), lean::NameView::Anonymous) {
+                    (s.str().as_str() == "_private").then(|| lean_rt::name::anonymous().to_owned())
+                } else {
+                    Some(Obj::<lean::Name>::str(strip_root_private(s.pre())?, s.str().to_owned()))
+                }
+            }
+            lean::NameView::Num(num) => Some(Obj::<lean::Name>::num(strip_root_private(num.pre())?, num.i().to_owned())),
+        }
+    }
+    loop {
+        match n.view() {
+            lean::NameView::Anonymous => return None,
+            lean::NameView::Str(s) => n = s.pre(),
+            lean::NameView::Num(num) => {
+                if num.i().to_machine::<u64>() == Some(0)
+                    && let Some(m) = strip_root_private(num.pre())
+                {
+                    return Some(m);
+                }
+                n = num.pre();
+            }
+        }
+    }
+}
+
+/// Whether `n` (borrowed Lean `Name`) is declared by one of the current module's imports, including a `private`
+/// declaration `_private.<Mod>.0.*` (matching `LeapMeta.moduleOptions`).
+pub(super) fn plugin_owns_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> R<bool> {
+    if lean_module_idx(rt, n)?.is_some() {
+        return Ok(true);
+    }
+    let Ok(name) = n.downcast::<lean::Name>() else { return Ok(false) };
+    let Some(priv_mod) = private_module_name(name) else { return Ok(false) };
+    let mod_name = super::syntax::native_name_ref(&mut rt.host, priv_mod.borrow().erase());
+    let module = rt.elab().module;
+    Ok(imported(rt, module)?.by_native_module.contains_key(&mod_name))
+}
+
 /// A declaration as held by the first importing part. When parts disagree on its form,
 /// Lean's `resolveImportedEntry` chooses the value, keeping the first module index.
 struct ImportedEntry {
@@ -13246,10 +13290,11 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
     let mut cold_levels: [Vec<(String, Obj)>; 3] = Default::default();
     let mut legacy_ir: Vec<(String, Obj)> = Vec::new();
     let current = rt.elab().m.st_ref().names.module_text(module);
-    // Decode the original journal entries with their Lean payloads.
+    // Decode the original journal entries with their Lean payloads. The journal has the entries of proofs' branches too.
     let mut by_extension: FxHashMap<String, Vec<State>> = FxHashMap::default();
     let use_order = &order.uses;
     for rec in order.ordered(super::records_of(&current, 0), |entry| entry.id as usize) {
+        if !rt.elab().command.exports_entry(&rec.record) { continue; }
         let entries = record_entries(rt, env, &rec)?;
         let entries = entries.ref_handle();
         for j in 0..entries.array_size() {

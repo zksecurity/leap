@@ -1817,7 +1817,7 @@ impl<C: Core> Elab<C> {
         self.start_level_names();
 
         let mods = stx.arg(0);
-        let mut attrs = self.elab_decl_attrs(&mods.arg(1).arg(0))?;
+        let mut attrs = self.in_enclosing_quot_context(|me| me.elab_decl_attrs(&mods.arg(1).arg(0)))?;
         if !self.in_example {
             self.mark_defeq_syntax(&val, &mut attrs);
         }

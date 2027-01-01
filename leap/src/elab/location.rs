@@ -106,10 +106,9 @@ impl<C: Core> Elab<C> {
                     Ok(el.backtracking(gs, |el, gs| el.with_save_info_context(|el| {
                         let g = el.main_goal(gs)?;
                         el.enter_goal(g);
-                        if x.is_some_and(|id| !el.m.ctx_contains(el.m.lctx(), id)) {
-                            return err("hypothesis is no longer in the goal");
-                        }
-                        apply(el, x, gs)
+                        // An attempt before can have declared it again.
+                        let here = x.map(|x| el.m.local_fvar(el.m.lctx(), x).ok_or("hypothesis is no longer in the goal")).transpose();
+                        apply(el, here.or_else(err)?, gs)
                     }))?.is_ok())
                 };
                 let mut worked = attempt(self, None, goals)?;

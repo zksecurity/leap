@@ -1,0 +1,1 @@
+- A module's file has no record of a unary helper's induction principle that only theorems' proofs asked for, as with stock Lean ([#1828](https://github.com/zksecurity/leap/issues/1828)).

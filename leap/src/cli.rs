@@ -3634,37 +3634,41 @@ fn run_leap_lean(
             let base_names: rustc_hash::FxHashSet<&str> = base_set.names().collect();
             imports.iter().map(|i| i.module.clone()).filter(|m| !base_names.contains(m.as_str())).collect()
         };
-        if ws_imports.is_empty() {
+        let mut plan = if ws_imports.is_empty() {
             if mode == LeanInvocationMode::RawLean {
                 return build_standalone_file(&ws.base, &file_in_ws, &ws.dir, lean_file, is_module, &imports, cfg, defines, dynlibs, mode, None, &[]);
             }
             // Match stock `Lake/Build/Module.lean:1736-1738` (`prepareLeanCommand` for files outside declared libs):
-            // pass `ws.leanOptions` (`root.leanOptions`) and `ws.leanArgs` (`root.moreLeanArgs`), excluding
-            // `weakLeanArgs` and server-only options.
+            // pass `ws.leanOptions` (`root.leanOptions`), `ws.leanArgs` (`root.moreLeanArgs`), and `ws.root.plugins`,
+            // excluding `weakLeanArgs` and server-only options.
             let root_plan = cached_default_plan
                 .or_else(|| ws.try_cached_plan(&[], cfg))
                 .filter(|plan| announced_resolving || Workspace::check_git_checkouts(&plan.git_checkouts, cfg))
                 .unwrap_or_else(|| ws.plan_with_state(&[String::from(NO_TARGETS_SPEC)], cfg, &mut announced_resolving));
-            let env = env_of(&root_plan);
-            return build_standalone_file(
-                &ws.base,
-                &file_in_ws,
-                &ws.dir,
-                lean_file.map(|file| LeanFile { env: &env, ..file }),
-                is_module,
-                &imports,
-                cfg,
-                defines,
-                dynlibs,
-                mode,
-                root_plan.root_lean_options.as_deref(),
-                &root_plan.root_lean_args,
-            );
-        }
-        let mut plan = match ws.plan_imports(&ws_imports, mode == LeanInvocationMode::RawLean, cfg, &mut announced_resolving) {
-            Ok(plan) => plan,
-            Err(_) if mode == LeanInvocationMode::RawLean => return over_builds(is_module, &imports),
-            Err(missing) => return ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg, json),
+            if root_plan.workspace.root_plugins.is_empty() {
+                let env = env_of(&root_plan);
+                return build_standalone_file(
+                    &ws.base,
+                    &file_in_ws,
+                    &ws.dir,
+                    lean_file.map(|file| LeanFile { env: &env, ..file }),
+                    is_module,
+                    &imports,
+                    cfg,
+                    defines,
+                    dynlibs,
+                    mode,
+                    root_plan.root_lean_options.as_deref(),
+                    &root_plan.root_lean_args,
+                );
+            }
+            root_plan
+        } else {
+            match ws.plan_imports(&ws_imports, mode == LeanInvocationMode::RawLean, cfg, &mut announced_resolving) {
+                Ok(plan) => plan,
+                Err(_) if mode == LeanInvocationMode::RawLean => return over_builds(is_module, &imports),
+                Err(missing) => return ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg, json),
+            }
         };
         if has_gap(&plan) { return over_builds(is_module, &imports); }
         ws.allow(work);
@@ -3686,6 +3690,30 @@ fn run_leap_lean(
         let lean_args = plan.root_lean_args.clone();
         let mut synth_mod = crate::build::plan::Module { package: plan.root.clone(), settings, lean_args,
             ..file_module(&synth_name, &file_in_ws, is_module, imports) };
+        if mode == LeanInvocationMode::LakeSetup {
+            let mut ext_plugins = plan.workspace.root_plugins.clone();
+            let direct: Vec<&str> = synth_mod.imports.iter().map(|i| i.module.as_str()).collect();
+            for p in plan.workspace.precompiled_import_plugins(None, &direct, &plan.modules, &ws.dir) {
+                if !ext_plugins.contains(&p) {
+                    ext_plugins.push(p);
+                }
+            }
+            if !ext_plugins.is_empty() {
+                let known: rustc_hash::FxHashSet<&str> = plan.modules.iter().map(|m| m.name.as_str()).collect();
+                let missing: Vec<String> = ext_plugins
+                    .iter()
+                    .filter(|p| !known.contains(p.as_str()))
+                    .cloned()
+                    .collect();
+                if !missing.is_empty() {
+                    match ws.plan_imports(&missing, false, cfg, &mut announced_resolving) {
+                        Ok(extra) => merge_plan_modules(&mut plan, extra),
+                        Err(missing) => return ws.unknown_import(&missing, &lean_name, &lean_source(&file_in_ws), BUILD_HINT, cfg, json),
+                    }
+                }
+            }
+            synth_mod.plugins = ext_plugins;
+        }
         apply_lean_invocation(&mut synth_mod, mode, defines);
         plan.modules.push(synth_mod);
         plan.source_hash = None;
@@ -4573,7 +4601,7 @@ impl Workspace {
             leap,
             &self.dir,
             &self.prefix,
-            &[String::from("__workspace_catalog_v5")],
+            &[String::from("__workspace_catalog_v6")],
         ))
     }
 
@@ -5550,6 +5578,13 @@ impl Workspace {
             for file in &scanned.files {
                 plan_observed.read.insert(file.clone());
                 plan_observed.real.insert(file.clone());
+            }
+            for dir in &scanned.listed_dirs {
+                plan_observed.listed.insert(dir.clone());
+            }
+            for path in &scanned.checked_paths {
+                plan_observed.stat.insert(path.clone());
+                plan_observed.lstat.insert(path.clone());
             }
             // Prepare target-independent WorkspaceCatalog and post-build `natives-check` cache payloads.
             let mut catalog_obs = meta_observed;
@@ -16278,6 +16313,13 @@ fn try_workspace_plan_with_progress(
             obs.read.insert(file.clone());
             obs.real.insert(file.clone());
         }
+        for dir in &scanned.listed_dirs {
+            obs.listed.insert(dir.clone());
+        }
+        for path in &scanned.checked_paths {
+            obs.stat.insert(path.clone());
+            obs.lstat.insert(path.clone());
+        }
         let source_set: std::collections::HashSet<&Path> = plan
             .modules
             .iter()
@@ -16933,18 +16975,6 @@ pub(crate) fn resolve_lsp_document_with_progress(
             }
         }
     }
-    let plugins: Vec<String> = plan.modules.iter().find(|m| configured && m.name == module_name).map(|m| m.plugins.clone()).unwrap_or_default();
-    for plugin in &plugins {
-        if !base_modules.contains(plugin) && !needed_ws_imports.contains(plugin) { needed_ws_imports.push(plugin.clone()); }
-    }
-    let precompiled: Vec<String> = plan
-        .modules
-        .iter()
-        .filter(|m| configured && m.precompile)
-        .map(|m| m.name.clone())
-        .collect();
-    let plan_by_name: rustc_hash::FxHashMap<&str, &crate::build::plan::Module> =
-        plan.modules.iter().map(|m| (m.name.as_str(), m)).collect();
     let has_ws_setup_failure = configured && setup_analysis.as_ref().is_some_and(WorkspaceSetupAnalysis::has_setup_failure);
     if has_ws_setup_failure && needed_ws_imports.is_empty() {
         let analysis = setup_analysis.as_ref().expect("setup analysis");
@@ -16969,8 +16999,8 @@ pub(crate) fn resolve_lsp_document_with_progress(
             module_name: identified_mod.map(|m| m.module).unwrap_or(module_name),
             module_settings,
             natives: Vec::new(),
-            precompiled,
-            plugins,
+            precompiled: Vec::new(),
+            plugins: Vec::new(),
             src_search_path: plan_src_search_path(Some(&plan)),
             olean_search_path: plan_olean_search_path(Some(&plan), Some(&ws.prefix)),
             workspace_roots: None,
@@ -16979,6 +17009,66 @@ pub(crate) fn resolve_lsp_document_with_progress(
             startup_error: Some(err),
         };
     }
+    let plugins: Vec<String> = if !configured {
+        Vec::new()
+    } else if plan.workspace.libraries.is_empty() && plan.workspace.root_plugins.is_empty() {
+        plan.modules.iter().find(|m| m.name == module_name).map(|m| m.plugins.clone()).unwrap_or_default()
+    } else {
+        let mut resolved: Vec<String> = match &identified_mod {
+            Some(m) => m.explicit_plugins.clone(),
+            None => plan.workspace.root_plugins.clone(),
+        };
+        let direct: Vec<&str> = parsed_imports
+            .iter()
+            .filter(|imp| {
+                !has_ws_setup_failure
+                    || base_modules.contains(*imp)
+                    || needed_ws_imports.contains(*imp)
+            })
+            .map(String::as_str)
+            .collect();
+        for p in plan.workspace.precompiled_import_plugins(
+            identified_mod.as_ref(),
+            &direct,
+            &plan.modules,
+            &ws.dir,
+        ) {
+            if !resolved.contains(&p) {
+                resolved.push(p);
+            }
+        }
+        if !resolved.is_empty() {
+            let known: rustc_hash::FxHashSet<&str> = plan.modules.iter().map(|m| m.name.as_str()).collect();
+            let missing: Vec<String> = resolved
+                .iter()
+                .filter(|p| !base_modules.contains(p.as_str()) && !known.contains(p.as_str()))
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                match try_workspace_plan_with_progress(&ws, &missing, on_progress) {
+                    Ok(extra) => merge_plan_modules(&mut plan, extra),
+                    Err((err, _)) => {
+                        return err_setup(
+                            identified_mod.map(|m| m.module).unwrap_or(module_name),
+                            err,
+                        );
+                    }
+                }
+            }
+        }
+        resolved
+    };
+    for plugin in &plugins {
+        if !base_modules.contains(plugin) && !needed_ws_imports.contains(plugin) { needed_ws_imports.push(plugin.clone()); }
+    }
+    let precompiled: Vec<String> = plan
+        .modules
+        .iter()
+        .filter(|m| configured && m.precompile)
+        .map(|m| m.name.clone())
+        .collect();
+    let plan_by_name: rustc_hash::FxHashMap<&str, &crate::build::plan::Module> =
+        plan.modules.iter().map(|m| (m.name.as_str(), m)).collect();
 
     // Compute transitive workspace import closure as canonical `file://` URIs for stale-dependency tracking.
     let mut import_closure = Vec::new();
@@ -19670,6 +19760,7 @@ package dep
                 "shouldPrecompileImports": false,
             })).unwrap()],
             exe_roots: Vec::new(),
+            root_plugins: Vec::new(),
         };
         let traced = |ms: &[&crate::build::plan::Module]| layout.lake_traced(ms);
 
@@ -21960,26 +22051,37 @@ package dep
             libraries: vec![
                 crate::build::plan::WorkspaceLib {
                     pkg_key_name: "app.0".into(),
+                    name: "App".into(),
                     src_dir: dir.to_path_buf(),
                     roots: vec!["App".into()],
                     globs: vec![crate::build::plan::GlobMeta {
                         kind: "andSubmodules".into(),
                         name: "App".into(),
                     }],
+                    precompile_modules: false,
+                    should_precompile: false,
                     should_precompile_imports: false,
+                    is_plugin: true,
+                    plugins: Vec::new(),
                 },
                 crate::build::plan::WorkspaceLib {
                     pkg_key_name: "app.0".into(),
+                    name: "PreApp".into(),
                     src_dir: dir.to_path_buf(),
                     roots: vec!["PreApp".into()],
                     globs: vec![crate::build::plan::GlobMeta {
                         kind: "andSubmodules".into(),
                         name: "PreApp".into(),
                     }],
+                    precompile_modules: true,
+                    should_precompile: true,
                     should_precompile_imports: true,
+                    is_plugin: true,
+                    plugins: Vec::new(),
                 },
             ],
             exe_roots: Vec::new(),
+            root_plugins: Vec::new(),
         };
         let base_modules: rustc_hash::FxHashSet<String> = Default::default();
         let empty_plan: rustc_hash::FxHashMap<&str, &crate::build::plan::Module> = Default::default();
@@ -21990,7 +22092,11 @@ package dep
             Some(&crate::build::plan::WorkspaceModuleMatch {
                 module: "App.Check".to_owned(),
                 rel_file: "App/Check.lean".to_owned(),
+                pkg_key_name: "app.0".to_owned(),
+                lib_name: "App".to_owned(),
+                precompile_modules: false,
                 should_precompile_imports: false,
+                explicit_plugins: Vec::new(),
             })
         );
         assert_eq!(super::pkg_key_prefix("app.0"), "app");
@@ -22205,20 +22311,31 @@ package dep
             libraries: vec![
                 crate::build::plan::WorkspaceLib {
                     pkg_key_name: "app".into(),
+                    name: "App".into(),
                     src_dir: dir.to_path_buf(),
                     roots: vec!["App".into()],
                     globs: vec![crate::build::plan::GlobMeta { kind: "andSubmodules".into(), name: "App".into() }],
+                    precompile_modules: false,
+                    should_precompile: false,
                     should_precompile_imports: false,
+                    is_plugin: true,
+                    plugins: Vec::new(),
                 },
                 crate::build::plan::WorkspaceLib {
                     pkg_key_name: "app".into(),
+                    name: "Post".into(),
                     src_dir: dir.to_path_buf(),
                     roots: vec!["Post".into()],
                     globs: vec![crate::build::plan::GlobMeta { kind: "andSubmodules".into(), name: "Post".into() }],
+                    precompile_modules: false,
+                    should_precompile: false,
                     should_precompile_imports: false,
+                    is_plugin: true,
+                    plugins: Vec::new(),
                 },
             ],
             exe_roots: Vec::new(),
+            root_plugins: Vec::new(),
         };
         let mk_mod = |name: &str, file: &str, is_module: bool, settings: &str, weak: &[&str], lean: &[&str]| {
             crate::build::plan::Module {

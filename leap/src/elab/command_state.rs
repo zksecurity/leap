@@ -392,14 +392,21 @@ impl CommandState {
         self.async_realized.contains(&n) && self.unreserved_in_proof.contains(&n)
     }
 
-    /// An entry of a map declaration extension is exported only if its declaration belongs to the module's
-    /// environment: whether `record` is, one that is not kept in `branch_only_entries`.
-    pub(super) fn exports_declaration_entry(&mut self, record: &crate::record::Record) -> bool {
+    /// Whether the module exports `record`, an entry of a map declaration extension only if the module's environment has
+    /// its declaration.
+    pub(super) fn exports_entry(&self, record: &crate::record::Record) -> bool {
         use crate::record::Record;
-        let (Record::FunIndInfo { name, .. } | Record::CongrKinds { name, .. }) = record else { return true };
-        if !self.on_proof_branch_alone(*name) { return true; }
-        self.branch_only_entries.insert(*name, record.clone());
-        false
+        !matches!(record, Record::FunIndInfo { name, .. } | Record::CongrKinds { name, .. } if self.on_proof_branch_alone(*name))
+    }
+
+    /// Whether the module exports `record` so far (`exports_entry`): an entry it does not is kept in
+    /// `branch_only_entries`.
+    pub(super) fn exports_declaration_entry(&mut self, record: &crate::record::Record) -> bool {
+        let exports = self.exports_entry(record);
+        if !exports && let Some((_, name)) = record.declaration_key() {
+            self.branch_only_entries.insert(name, record.clone());
+        }
+        exports
     }
 
     /// A snapshot task has to be replayed by the runtime that created it.

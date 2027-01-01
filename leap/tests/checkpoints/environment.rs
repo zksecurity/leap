@@ -11540,3 +11540,428 @@ fn leanchecker_reads_stock_modules_and_refuses_damaged_ones() {
 fn process_commands_in_import_root_matches_stock() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/process_commands_import_root.lean"))]);
 }
+
+/// Precompiled module libraries (`precompileModules`, `precompileImports`, `precompileLibrary`) run their runtime
+/// and builtin initializers on plain `module` imports as plugins, matching stock Lake in `build`, `lake lean`,
+/// `lake env lean`, and `lake serve` while keeping non-precompiled and non-plugin libraries identical to stock.
+#[test]
+fn precompiled_module_imports_run_initializers_as_with_lake() {
+    use std::fs;
+    let fixture = Project::temporary("precompile_module_plugins");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let toolchain = concat!(env!("LEAN_TOOLCHAIN"), "\n");
+    let make = |name: &str| {
+        let app = root.join(name);
+        for (file, text) in [
+            ("lean-toolchain", toolchain),
+            ("lakefile.toml", "\
+name = \"precomp\"
+[[lean_lib]]
+name = \"LibA\"
+precompileModules = true
+[[lean_lib]]
+name = \"LibPlain\"
+precompileModules = false
+[[lean_lib]]
+name = \"LibB\"
+precompileModules = false
+moreLeanArgs = [\"-Dprecomp.opt=true\"]
+[[lean_lib]]
+name = \"LibC\"
+precompileModules = false
+precompileImports = true
+[[lean_lib]]
+name = \"LibP\"
+precompileModules = false
+[[lean_lib]]
+name = \"LibMulti\"
+roots = [\"LibMulti.R1\", \"LibMulti.R2\"]
+precompileModules = true
+[[lean_lib]]
+name = \"LibFromMulti\"
+precompileModules = false
+[[lean_lib]]
+name = \"LibFromMultiDep\"
+precompileModules = false
+[[lean_lib]]
+name = \"LibBrokenPlug\"
+precompileModules = true
+[[lean_lib]]
+name = \"LibLibOnly\"
+precompileLibrary = true
+[[lean_lib]]
+name = \"LibFromLibOnly\"
+precompileModules = false
+[[lean_lib]]
+name = \"LibCustom\"
+libName = \"custom_renamed\"
+precompileModules = true
+[[lean_lib]]
+name = \"LibFromCustom\"
+precompileModules = false
+"),
+            ("LibA/Attr.lean", "\
+module
+public import Lean
+public section
+open Lean in
+initialize registerBuiltinAttribute {
+  name := `precomp_reg
+  descr := \"regular init attr\"
+  add := fun _ _ _ => pure ()
+}
+open Lean in
+builtin_initialize registerBuiltinAttribute {
+  name := `precomp_builtin
+  descr := \"builtin init attr\"
+  add := fun _ _ _ => pure ()
+}
+open Lean in
+register_option precomp.opt : Bool := {
+  defValue := false
+  descr := \"option from precompiled module\"
+}
+"),
+            ("LibA/Extra.lean", "\
+module
+public import Lean
+public section
+open Lean in
+initialize registerBuiltinAttribute {
+  name := `precomp_root_extra
+  descr := \"attr from sibling imported by LibA root\"
+  add := fun _ _ _ => pure ()
+}
+"),
+            ("LibA/UseSame.lean", "\
+module
+public import LibA.Attr
+public section
+@[precomp_reg] def sameReg : Nat := 1
+@[precomp_builtin] def sameBuiltin : Nat := 2
+"),
+            ("LibA.lean", "module\npublic import LibA.UseSame\npublic import LibA.Extra\n"),
+            ("LibPlain/Attr.lean", "\
+module
+public import Lean
+public section
+open Lean in
+initialize registerBuiltinAttribute {
+  name := `plain_reg
+  descr := \"plain regular attr\"
+  add := fun _ _ _ => pure ()
+}
+open Lean in
+builtin_initialize registerBuiltinAttribute {
+  name := `plain_builtin
+  descr := \"plain builtin attr\"
+  add := fun _ _ _ => pure ()
+}
+"),
+            ("LibPlain/UseSame.lean", "\
+module
+public import LibPlain.Attr
+public section
+@[plain_reg] def plainReg : Nat := 1
+"),
+            ("LibPlain/UseBuiltin.lean", "\
+module
+public import LibPlain.Attr
+public section
+@[plain_builtin] def plainBuiltin : Nat := 1
+"),
+            ("LibPlain.lean", "module\npublic import LibPlain.Attr\n"),
+            ("LibB.lean", "\
+module
+public import LibA.Attr
+public section
+@[precomp_reg] def crossReg : Nat := 1
+@[precomp_builtin] def crossBuiltin : Nat := 2
+@[precomp_root_extra] def crossExtra : Nat := 3
+"),
+            ("LibC.lean", "\
+module
+public import LibPlain.Attr
+public section
+@[plain_reg] def preImpReg : Nat := 1
+@[plain_builtin] def preImpBuiltin : Nat := 2
+"),
+            ("LibP.lean", "\
+module
+public import Lean
+public section
+open Lean in
+initialize registerBuiltinAttribute {
+  name := `multi_dep_reg
+  descr := \"attr from single-root library imported only by LibMulti.R2\"
+  add := fun _ _ _ => pure ()
+}
+"),
+            ("LibMulti/R1.lean", "\
+module
+public import Lean
+public section
+open Lean in
+initialize registerBuiltinAttribute {
+  name := `multi_reg
+  descr := \"multi-root attr\"
+  add := fun _ _ _ => pure ()
+}
+"),
+            ("LibMulti/R2.lean", "module\npublic import LibMulti.R1\npublic import LibP\npublic section\n@[multi_reg] def multiSame : Nat := 1\n"),
+            ("LibFromMulti.lean", "module\npublic import LibMulti.R1\npublic section\n@[multi_reg] def multiCross : Nat := 1\n"),
+            ("LibFromMultiDep.lean", "module\npublic import LibMulti.R1\npublic section\n@[multi_dep_reg] def multiDepCross : Nat := 1\n"),
+            ("ExternalFromMultiDep.lean", "module\npublic import LibMulti.R1\npublic section\n@[multi_dep_reg] def extMultiDep : Nat := 1\n"),
+            ("LibBrokenPlug/Attr.lean", "module\npublic def brokenHelper : Nat := 1\n"),
+            ("LibBrokenPlug.lean", "import 123\n"),
+            ("ExternalBrokenPlug.lean", "module\npublic import LibBrokenPlug.Attr\npublic def useBroken : Nat := brokenHelper\n"),
+            ("LibLibOnly/Attr.lean", "\
+module
+public import Lean
+public section
+open Lean in
+initialize registerBuiltinAttribute {
+  name := `libonly_reg
+  descr := \"precompileLibrary attr\"
+  add := fun _ _ _ => pure ()
+}
+"),
+            ("LibLibOnly/UseSame.lean", "module\npublic import LibLibOnly.Attr\npublic section\n@[libonly_reg] def libOnlySame : Nat := 1\n"),
+            ("LibLibOnly.lean", "module\npublic import LibLibOnly.Attr\n"),
+            ("LibFromLibOnly.lean", "module\npublic import LibLibOnly.Attr\npublic section\n@[libonly_reg] def libOnlyCross : Nat := 1\n"),
+            ("LibCustom/Attr.lean", "\
+module
+public import Lean
+public section
+open Lean in
+initialize registerBuiltinAttribute {
+  name := `custom_reg
+  descr := \"custom libName attr\"
+  add := fun _ _ _ => pure ()
+}
+"),
+            ("LibCustom.lean", "module\npublic import LibCustom.Attr\npublic section\n@[custom_reg] def customSame : Nat := 1\n"),
+            ("LibFromCustom.lean", "module\npublic import LibCustom.Attr\npublic section\n@[custom_reg] def customCross : Nat := 1\n"),
+            ("External.lean", "\
+module
+public import LibA.Attr
+public section
+@[precomp_reg] def extReg : Nat := 1
+@[precomp_builtin] def extBuiltin : Nat := 2
+@[precomp_root_extra] def extExtra : Nat := 3
+"),
+        ] {
+            let path = app.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        app
+    };
+    let (ours, theirs) = (make("ours"), make("theirs"));
+    let run = |app: &std::path::Path, args: &[&str]| {
+        let bin = if app == ours { &leap } else { &stock };
+        let mut cmd_args: Vec<&str> = args.to_vec();
+        if app == ours && args[0] == "build" {
+            cmd_args.insert(1, "--no-olean");
+        }
+        let out = run_fixture_command(
+            Command::new(bin)
+                .current_dir(app)
+                .args(&cmd_args)
+                .env("HOME", &leap_home)
+                .env("ELAN_HOME", &elan)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LAKE_NO_CACHE", "1")
+                .env("LAKE_ARTIFACT_CACHE", "false")
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_NO_INSTR", "1")
+                .env_remove("LEAP_BUILD_LANES")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH"),
+        );
+        let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+            .replace(&format!("{}/", app.display()), "");
+        let mut errors: Vec<String> = text
+            .lines()
+            .filter(|l| l.contains(".lean:") && l.contains("error:"))
+            .map(str::to_owned)
+            .collect();
+        errors.sort();
+        (out.status.success(), errors, text)
+    };
+    let same = |what: &str, args: &[&str], expect_ok: bool| {
+        let (l_ok, l_errs, l_text) = run(&ours, args);
+        let (s_ok, s_errs, s_text) = run(&theirs, args);
+        assert_eq!(s_ok, expect_ok, "stock {what}: {s_text}");
+        assert_eq!(l_ok, s_ok, "leap vs stock {what}:\nLEAP:\n{l_text}\nSTOCK:\n{s_text}");
+        assert_eq!(l_errs, s_errs, "errors {what}:\nLEAP:\n{l_text}\nSTOCK:\n{s_text}");
+    };
+
+    // Builds matching stock Lake across every precompilation mode and negative case.
+    same("LibA (same-lib precompileModules=true)", &["build", "LibA"], true);
+    same("LibPlain.UseSame (precompileModules=false)", &["build", "LibPlain.UseSame"], false);
+    same("LibB (cross-lib from precompiled single-root + -D option)", &["build", "LibB"], true);
+    same("LibC (precompileImports=true over non-precompiled lib)", &["build", "LibC"], true);
+    same("LibMulti (same-lib multi-root)", &["build", "LibMulti"], true);
+    same("LibFromMulti (cross-lib multi-root isPlugin=false)", &["build", "LibFromMulti"], false);
+    same("LibFromMultiDep (cross-lib via LibMulti.R2 -> LibP)", &["build", "LibFromMultiDep"], true);
+    same("LibLibOnly.UseSame (precompileLibrary=true same-lib)", &["build", "LibLibOnly.UseSame"], false);
+    same("LibFromLibOnly (precompileLibrary=true cross-lib)", &["build", "LibFromLibOnly"], true);
+    same("LibCustom (custom libName same-lib)", &["build", "LibCustom"], true);
+    same("LibFromCustom (custom libName cross-lib isPlugin=false)", &["build", "LibFromCustom"], false);
+
+    // Single-file CLI: `lake lean` loads precompiled plugins, raw `lake env lean` does not.
+    same("lake lean LibA/UseSame.lean", &["lean", "LibA/UseSame.lean"], true);
+    same("lake env lean LibA/UseSame.lean", &["env", "lean", "LibA/UseSame.lean"], false);
+    same("lake lean External.lean", &["lean", "External.lean"], true);
+    same("lake env lean External.lean", &["env", "lean", "External.lean"], false);
+    same("lake lean ExternalFromMultiDep.lean", &["lean", "ExternalFromMultiDep.lean"], true);
+    same("lake lean LibB.lean", &["lean", "LibB.lean"], true);
+    // Plugin planning failure must fail the CLI check instead of silently dropping the error.
+    {
+        let (l_ok, _, l_text) = run(&ours, &["lean", "ExternalBrokenPlug.lean"]);
+        let (s_ok, _, s_text) = run(&theirs, &["lean", "ExternalBrokenPlug.lean"]);
+        assert!(!s_ok, "stock should fail on broken plugin root: {s_text}");
+        assert!(!l_ok, "leap should fail on broken plugin root: {l_text}");
+    }
+
+    // Editor (`lake serve` / `leap serve`): precompiled workspace & external files load plugins
+    // (including `builtin_initialize`, cross-library root extras, and transitive multi-root deps),
+    // while non-precompiled `LibPlain/UseBuiltin.lean` still rejects `builtin_initialize` attributes
+    // and broken plugin roots report an error diagnostic just as in stock.
+    let lsp_script = r#"
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1])))
+from diff import LspClient
+root = Path(sys.argv[2]).resolve()
+files = json.loads(sys.argv[3])
+client = LspClient(sys.argv[4:], root, {k: v for k, v in os.environ.items() if k != "LEAN_PATH"})
+client.start()
+try:
+    client.initialize(root.as_uri())
+    out = {}
+    for file in files:
+        uri = (root / file).as_uri()
+        client.did_open(uri, (root / file).read_text(), 1)
+        client.wait_for_diagnostics(uri, 1)
+        out[file] = sorted([d["range"]["start"]["line"], d["severity"], d["message"].strip()] for d in client.diagnostics.get(uri))
+    print(json.dumps(out, ensure_ascii=False))
+finally:
+    client.close()
+"#;
+    let lsp_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../bench/lsp");
+    let lsp_diags = |app: &std::path::Path, bin: &std::path::Path, files: &[&str]| {
+        let files_json = serde_json::to_string(files).unwrap();
+        let out = run_fixture_command(
+            Command::new("python3")
+                .args(["-c", lsp_script, lsp_dir])
+                .arg(app)
+                .arg(&files_json)
+                .arg(bin)
+                .arg("serve")
+                .env("HOME", &leap_home)
+                .env("ELAN_HOME", &elan)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LAKE_NO_CACHE", "1")
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_NO_INSTR", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH"),
+        );
+        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let lsp_files = [
+        "LibA/UseSame.lean",
+        "LibB.lean",
+        "LibFromMultiDep.lean",
+        "External.lean",
+        "ExternalFromMultiDep.lean",
+        "LibPlain/UseBuiltin.lean",
+    ];
+    let (l_lsp, s_lsp) = (lsp_diags(&ours, &leap, &lsp_files), lsp_diags(&theirs, &stock, &lsp_files));
+    assert_eq!(l_lsp, s_lsp, "LSP diagnostics mismatch:\nLEAP: {l_lsp}\nSTOCK: {s_lsp}");
+    assert!(l_lsp["LibA/UseSame.lean"].as_array().unwrap().is_empty(), "{l_lsp}");
+    assert!(l_lsp["LibB.lean"].as_array().unwrap().is_empty(), "{l_lsp}");
+    assert!(l_lsp["LibFromMultiDep.lean"].as_array().unwrap().is_empty(), "{l_lsp}");
+    assert!(l_lsp["External.lean"].as_array().unwrap().is_empty(), "{l_lsp}");
+    assert!(l_lsp["ExternalFromMultiDep.lean"].as_array().unwrap().is_empty(), "{l_lsp}");
+    assert!(!l_lsp["LibPlain/UseBuiltin.lean"].as_array().unwrap().is_empty(), "{l_lsp}");
+    let (l_broken, s_broken) = (
+        lsp_diags(&ours, &leap, &["ExternalBrokenPlug.lean"]),
+        lsp_diags(&theirs, &stock, &["ExternalBrokenPlug.lean"]),
+    );
+    assert!(!s_broken["ExternalBrokenPlug.lean"].as_array().unwrap().is_empty(), "{s_broken}");
+    assert!(!l_broken["ExternalBrokenPlug.lean"].as_array().unwrap().is_empty(), "{l_broken}");
+
+    // Package-level `plugins = [...]` (`rootPlugins`) for external files in both `lakefile.toml`
+    // (including a root package with zero `lean_lib`/`lean_exe` targets) and `lakefile.lean`.
+    let check_root_plugins = |label: &str, files: &[(&str, &str)]| {
+        let mk = |side: &str| {
+            let app = root.join(format!("{label}_{side}"));
+            for (rel, text) in files {
+                let p = app.join(rel);
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(p, text).unwrap();
+            }
+            app
+        };
+        let (a_ours, a_theirs) = (mk("ours"), mk("theirs"));
+        let run_one = |app: &std::path::Path, bin: &std::path::Path| {
+            let out = run_fixture_command(
+                Command::new(bin)
+                    .current_dir(app)
+                    .args(["lean", "External.lean"])
+                    .env("HOME", &leap_home)
+                    .env("ELAN_HOME", &elan)
+                    .env("LEAP_BUILD_CACHE", run_cache())
+                    .env("LAKE_NO_CACHE", "1")
+                    .env("LAKE_ARTIFACT_CACHE", "false")
+                    .env("LEAP_NATIVE", "off")
+                    .env("LEAP_NO_INSTR", "1")
+                    .env_remove("LEAP_BUILD_LANES")
+                    .env_remove("LEAN_PATH")
+                    .env_remove("LEAP_LEAN_PATH"),
+            );
+            (
+                out.status.success(),
+                format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+            )
+        };
+        let (l_ok, l_text) = run_one(&a_ours, &leap);
+        let (s_ok, s_text) = run_one(&a_theirs, &stock);
+        assert!(s_ok, "stock {label}: {s_text}");
+        assert!(l_ok, "leap {label}: {l_text}");
+        let (l_ed, s_ed) = (
+            lsp_diags(&a_ours, &leap, &["External.lean"]),
+            lsp_diags(&a_theirs, &stock, &["External.lean"]),
+        );
+        assert_eq!(l_ed, s_ed, "LSP {label}:\nLEAP: {l_ed}\nSTOCK: {s_ed}");
+        assert!(l_ed["External.lean"].as_array().unwrap().is_empty(), "{l_ed}");
+    };
+    check_root_plugins(
+        "toml_root_plugins",
+        &[
+            ("lean-toolchain", toolchain),
+            ("plug/lean-toolchain", toolchain),
+            ("lakefile.toml", "name = \"rootplug\"\nplugins = [\"plug/RootPlug:shared\"]\n[[require]]\nname = \"plug\"\npath = \"plug\"\n"),
+            ("plug/lakefile.toml", "name = \"plug\"\n[[lean_lib]]\nname = \"RootPlug\"\n"),
+            ("plug/RootPlug.lean", "import Lean\nopen Lean in\ninitialize registerBuiltinAttribute { name := `toml_root_plug_attr, descr := \"root plug\", add := fun _ _ _ => pure () }\n"),
+            ("External.lean", "@[toml_root_plug_attr] def extTomlPlug : Nat := 1\n"),
+        ],
+    );
+    check_root_plugins(
+        "lean_root_plugins",
+        &[
+            ("lean-toolchain", toolchain),
+            ("plug/lean-toolchain", toolchain),
+            ("lakefile.lean", "import Lake\nopen Lake DSL\npackage leanrootplug where\n  plugins := #[`@plug/RootPlug:shared]\nrequire plug from \"plug\"\n"),
+            ("plug/lakefile.lean", "import Lake\nopen Lake DSL\npackage plug\nlean_lib RootPlug\n"),
+            ("plug/RootPlug.lean", "import Lean\nopen Lean in\ninitialize registerBuiltinAttribute { name := `lean_root_plug_attr, descr := \"lean root plug\", add := fun _ _ _ => pure () }\n"),
+            ("External.lean", "@[lean_root_plug_attr] def extLeanPlug : Nat := 1\n"),
+        ],
+    );
+}

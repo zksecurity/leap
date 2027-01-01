@@ -466,7 +466,7 @@ fn level_maps(m: Ref<lean::MetavarContext>) -> (usize, usize) {
 /// (`MetavarContext.addExprMVarDecl`), and the counter goes back with the context; Lean code tells the metavariables
 /// a step made by their indices against the counter before it (`filterOldMVars`). Both a frame's base and its
 /// write-back number native metavariables in creation order, past indices reserved by nested projections. A
-/// declaration that a restore undid takes the index before the counter without moving it. Declarations already
+/// declaration that a restore undid counts on from the counter without moving it. Declarations already
 /// numbered by a projection or imported from Lean keep their indices without advancing the counter again.
 #[derive(Clone, Default)]
 struct DeclarationIndices {
@@ -480,6 +480,8 @@ struct DeclarationIndices {
     reserved: usize,
     /// One past the largest index seen or reserved in the running task.
     next: usize,
+    /// The declarations undone at the end of those numbered (`Counter::undone`).
+    undone: usize,
     /// The numbering the last context isolated in this one gave its unreserved declarations.
     memo: IsolatedMemo,
 }
@@ -510,7 +512,7 @@ struct MemoNumbering {
     /// The numbering, dense from the caller's `reserved`: the isolated contexts' layer under their own.
     layer: Rc<RefCell<OwnIndices>>,
     /// The counter after each ID of the numbering.
-    counters: Vec<usize>,
+    counters: Vec<Counter>,
 }
 
 /// A copy of the indices does not isolate contexts in the original's place.
@@ -518,15 +520,26 @@ impl Clone for IsolatedMemo {
     fn clone(&self) -> Self { IsolatedMemo(None) }
 }
 
-/// The index Lean's counter gives a declaration: one undone takes the index before `counter` and leaves it, a live
-/// one the counter or `next` past it, and moves the counter past that.
-fn number(counter: &mut usize, next: usize, undone: bool) -> usize {
-    if undone {
-        counter.saturating_sub(1)
-    } else {
-        let index = (*counter).max(next);
-        *counter = index + 1;
-        index
+/// Lean's counter of declarations as it numbers them in creation order: the next live one's index, and how many
+/// declarations undone since the last live one come before it.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Counter {
+    pub(super) live: usize,
+    pub(super) undone: usize,
+}
+
+impl Counter {
+    /// The index of the next declaration. A live one has the counter, or `next` past it, and moves the counter past
+    /// that. Those undone counted on from where the counter was and is again: a message made before still shows them.
+    fn number(&mut self, next: usize, undone: bool) -> usize {
+        let index = self.live.max(next);
+        if undone {
+            self.undone += 1;
+            index + self.undone - 1
+        } else {
+            *self = Counter { live: index + 1, undone: 0 };
+            index
+        }
     }
 }
 
@@ -581,7 +594,7 @@ impl DeclarationIndices {
         let layer = |parent: Option<Rc<RefCell<OwnIndices>>>, base: usize| Some(Rc::new(RefCell::new(OwnIndices { parent, base, ..Default::default() })));
         if count <= self.reserved {
             self.memo.0 = None;
-            return DeclarationIndices { by_id: self.by_id.clone(), own: layer(self.own.clone(), self.reserved), reserved: self.reserved, next: self.next, memo: Default::default() };
+            return DeclarationIndices { by_id: self.by_id.clone(), own: layer(self.own.clone(), self.reserved), reserved: self.reserved, next: self.next, undone: self.undone, memo: Default::default() };
         }
         let key = (self.reserved, self.next, self.by_id.borrow().writes, self.own.as_ref().map_or(0, |own| own.borrow().writes), undone.history());
         let mut memo = match self.memo.0.take() {
@@ -599,42 +612,43 @@ impl DeclarationIndices {
         {
             let by_id = self.by_id.borrow();
             let mut own = memo.layer.borrow_mut();
-            let mut counter = memo.counters.last().copied().unwrap_or(self.next);
+            let mut counter = memo.counters.last().copied().unwrap_or(Counter { live: self.next, undone: self.undone });
             for id in self.reserved + memo.counters.len()..count {
                 if !(by_id.ids.get(id).is_some_and(|&index| index != NO_INDEX) || own.get(id as u32).is_some()) {
-                    let index = number(&mut counter, self.next, undone.contains(id as u32));
+                    let index = counter.number(self.next, undone.contains(id as u32));
                     own.insert(id as u32, index);
                 }
                 memo.counters.push(counter);
             }
         }
-        let counter = memo.counters.last().copied().unwrap_or(self.next);
+        let counter = memo.counters.last().copied().unwrap_or(Counter { live: self.next, undone: self.undone });
         let isolated = DeclarationIndices {
-            by_id: self.by_id.clone(), own: layer(Some(memo.layer.clone()), count), reserved: count, next: self.next.max(counter), memo: Default::default(),
+            by_id: self.by_id.clone(), own: layer(Some(memo.layer.clone()), count), reserved: count, next: self.next.max(counter.live), undone: counter.undone, memo: Default::default(),
         };
         self.memo.0 = Some(memo);
         isolated
     }
 
     /// Number new native declarations in creation order and return the context's updated counter. Live declarations
-    /// follow indices already reserved by nested projections, whose counters may be ahead of the caller's. An undone
-    /// declaration takes the index before the context's counter and leaves it unchanged.
+    /// follow indices already reserved by nested projections, whose counters may be ahead of the caller's.
     fn starting_at(base: usize) -> Self {
         Self {
             by_id: Default::default(),
             own: (base > 0).then(|| Rc::new(RefCell::new(OwnIndices { parent: None, base, ..Default::default() }))),
             reserved: base,
             next: 0,
+            undone: 0,
             memo: Default::default(),
         }
     }
 
-    fn reserve(&mut self, count: usize, mut counter: usize, undone: impl Fn(u32) -> bool) -> usize {
+    fn reserve(&mut self, count: usize, counter: usize, undone: impl Fn(u32) -> bool) -> usize {
         let from = self.reserved.min(count);
         if from == count {
             self.next = self.next.max(counter);
             return counter;
         }
+        let mut counter = Counter { live: counter, undone: self.undone };
         match &self.own {
             None => {
                 let mut by_id = self.by_id.borrow_mut();
@@ -642,7 +656,7 @@ impl DeclarationIndices {
                 if by_id.ids.len() < count { by_id.ids.resize(count, NO_INDEX); }
                 for id in from..count {
                     if by_id.ids[id] != NO_INDEX { continue; }
-                    by_id.ids[id] = number(&mut counter, self.next, undone(id as u32));
+                    by_id.ids[id] = counter.number(self.next, undone(id as u32));
                 }
             }
             Some(own) => {
@@ -650,14 +664,22 @@ impl DeclarationIndices {
                 let mut own = own.borrow_mut();
                 for id in from..count {
                     if by_id.ids.get(id).is_some_and(|&index| index != NO_INDEX) || own.get(id as u32).is_some() { continue; }
-                    let index = number(&mut counter, self.next, undone(id as u32));
+                    let index = counter.number(self.next, undone(id as u32));
                     own.insert(id as u32, index);
                 }
             }
         }
         self.reserved = self.reserved.max(count);
-        self.next = self.next.max(counter);
-        counter
+        self.next = self.next.max(counter.live);
+        self.undone = counter.undone;
+        counter.live
+    }
+
+    /// Number on from `counter`; the counter so far.
+    fn replace_counter(&mut self, counter: Counter) -> Counter {
+        let previous = Counter { live: self.next, undone: self.undone };
+        (self.next, self.undone) = (counter.live, counter.undone);
+        previous
     }
 
     fn set(&mut self, id: u32, index: usize) {
@@ -2184,11 +2206,10 @@ fn projection_counters<C: Core>(rt: &mut Rt<MetaHost<C>>) -> (usize, usize) {
 }
 
 /// Finish numbering the retained declarations, then switch the counters without changing their indices.
-pub(super) fn replace_projection_counters<C: Core>(rt: &mut Rt<MetaHost<C>>, counters: (usize, usize)) -> (usize, usize) {
-    let previous = projection_counters(rt);
-    rt.host.sync.expr_indices.next = counters.0;
-    rt.host.sync.level_indices.next = counters.1;
-    previous
+pub(super) fn replace_projection_counters<C: Core>(rt: &mut Rt<MetaHost<C>>, counters: (Counter, Counter)) -> (Counter, Counter) {
+    projection_counters(rt);
+    let sync = &mut rt.host.sync;
+    (sync.expr_indices.replace_counter(counters.0), sync.level_indices.replace_counter(counters.1))
 }
 
 /// An empty projection at the native depth, with the next indices available to Lean.
@@ -4504,7 +4525,7 @@ mod isolated_memo_tests {
     fn from_scratch(caller: &DeclarationIndices, m: &Meta) -> (Vec<Option<usize>>, usize) {
         let own = OwnIndices { parent: caller.own.clone(), base: caller.reserved, ..Default::default() };
         let mut fresh = DeclarationIndices {
-            by_id: caller.by_id.clone(), own: Some(Rc::new(RefCell::new(own))), reserved: caller.reserved, next: caller.next, memo: Default::default(),
+            by_id: caller.by_id.clone(), own: Some(Rc::new(RefCell::new(own))), reserved: caller.reserved, next: caller.next, undone: caller.undone, memo: Default::default(),
         };
         let (count, next) = (m.num_mvars(), fresh.next);
         let counter = fresh.reserve(count, next, |i| m.undone_mvar(i));
@@ -4523,6 +4544,37 @@ mod isolated_memo_tests {
     fn agree(caller: &mut DeclarationIndices, m: &Meta) {
         let scratch = from_scratch(caller, m);
         assert_eq!(memoized(caller, m), scratch);
+    }
+
+    /// Metavariables that a restore undid differ in their indices, as a message made before it shows them, and the live
+    /// one after them has the index the first of them had.
+    #[test]
+    fn undone_metavariables_keep_indices_of_their_own() {
+        let mut m = meta();
+        let mut caller = DeclarationIndices::default();
+        new_mvars(&mut m, 2);
+        let start = m.save();
+        new_mvars(&mut m, 2);
+        m.restore(start);
+        // One numbering ends among the undone ones, the next goes on from there.
+        assert_eq!(caller.reserve(3, 0, |i| m.undone_mvar(i)), 2);
+        assert_eq!(caller.reserve(4, 2, |i| m.undone_mvar(i)), 2);
+        new_mvars(&mut m, 1);
+        assert_eq!(caller.reserve(5, 2, |i| m.undone_mvar(i)), 3);
+        assert_eq!((0..5).map(|i| caller.get(i).unwrap()).collect::<Vec<_>>(), [0, 1, 2, 3, 2]);
+        agree(&mut caller, &m);
+        // A command's own counter starts without the undone ones before it, and the one before goes on after it.
+        let start = m.save();
+        new_mvars(&mut m, 1);
+        m.restore(start);
+        caller.reserve(6, 3, |i| m.undone_mvar(i));
+        let before = caller.replace_counter(Counter::default());
+        new_mvars(&mut m, 1);
+        caller.reserve(7, 0, |_| true);
+        caller.replace_counter(before);
+        new_mvars(&mut m, 1);
+        caller.reserve(8, 3, |_| true);
+        assert_eq!((5..8).map(|i| caller.get(i).unwrap()).collect::<Vec<_>>(), [3, 0, 4]);
     }
 
     /// The memo numbers as an isolated context does from scratch across restores that undo below, at and above its

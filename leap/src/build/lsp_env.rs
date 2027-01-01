@@ -3659,17 +3659,26 @@ mod tests {
                 ],
                 libraries: vec![crate::build::plan::WorkspaceLib {
                     pkg_key_name: "other".into(),
+                    name: "Other".into(),
                     src_dir: tmp.join("other"),
                     roots: vec!["Other".into()],
                     globs: vec![crate::build::plan::GlobMeta { kind: "one".into(), name: "Other".into() }],
+                    precompile_modules: false,
+                    should_precompile: false,
                     should_precompile_imports: false,
+                    is_plugin: true,
+                    plugins: Vec::new(),
                 }],
                 exe_roots: vec![crate::build::plan::WorkspaceExe {
                     pkg_key_name: "app".into(),
+                    name: "Tool".into(),
                     root: "Tool".into(),
                     src_file: tmp.join("ws/Tool.lean"),
+                    precompile_modules: false,
                     should_precompile_imports: false,
+                    plugins: Vec::new(),
                 }],
+                root_plugins: Vec::new(),
             },
         };
         let built_ws = super::format_unknown_import("Tool.Missing", &sp, Some(&ws_roots));

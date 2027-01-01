@@ -159,7 +159,7 @@ impl<C: Core> Elab<C> {
         let short = self.short_decl_name(&decl_id, id, mods.arg(3).has_atom("protected"))?;
         let header_ref = self.header_ref(&d);
         self.check_not_section_var(&header_ref, short)?;
-        let mut attrs = self.elab_decl_attrs(&mods.arg(1).arg(0))?;
+        let mut attrs = self.in_enclosing_quot_context(|me| me.elab_decl_attrs(&mods.arg(1).arg(0)))?;
         if !example {
             self.mark_defeq_syntax(&val, &mut attrs);
         }

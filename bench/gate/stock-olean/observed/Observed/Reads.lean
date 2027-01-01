@@ -2,6 +2,7 @@ module
 
 public import Observed.Stored
 public import Observed.Marked
+public import Observed.Binders
 
 /-! The values here depend on what the imports hold besides the declarations' meaning. -/
 
@@ -13,6 +14,8 @@ namespace Observed
 
 @[expose] def isMarked : Nat := is_marked tagged
 
-#eval (hasKey, isMarked)
+@[expose] def sameBinders : Nat := same_binders first
+
+#eval (hasKey, isMarked, sameBinders)
 
 end Observed
