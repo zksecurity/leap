@@ -8395,11 +8395,16 @@ impl Workspace {
                 base.modules.iter().map(|m| &m.hash).chain(partial_modules.iter().map(|(_, h)| h)),
             );
             let cache_dir = crate::elab::lean_meta::cache_dir();
-            // Reuse any partial dependency set that already has a cached snapshot or kernel image
-            // (including downloaded packages whose `sets/` directory has not been materialized yet),
-            // regardless of size. Only pay to build a brand-new partial snapshot/parser set when
-            // the cached prefix is large enough to outweigh restoring only dirty imports over `base`.
-            let partial_warm = has_snapshot_for_key(&set_key)
+            // Reuse any partial dependency set that contains deferred (partial) downloaded artifacts
+            // (which rely on their downloaded snapshot/image rather than zygote restore), or that
+            // already has a cached snapshot or kernel image regardless of size. Only pay to build a
+            // brand-new partial snapshot/parser set for whole local artifacts when the cached prefix
+            // is large enough to outweigh restoring only dirty imports over `base`.
+            let has_partial_artifact = partial_entries
+                .iter()
+                .any(|(_, _, e)| crate::artifact::partial_record(&cache_dir, &e.artifact).exists());
+            let partial_warm = has_partial_artifact
+                || has_snapshot_for_key(&set_key)
                 || crate::build::cache::has_kernel_image(&cache_dir, &set_key);
             if !partial_warm && partial_modules.len() < crate::build::LIVE_WS_RESTAGE_MIN_SUFFIX {
                 return DependencySetMatch::None;
