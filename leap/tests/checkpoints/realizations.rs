@@ -3029,11 +3029,18 @@ fn import_refuses_principles_that_synchronous_proofs_realized_twice() {
 
 /// The records of induction principles (`funIndInfoExt`) that a module exports, by the kind of declaration that asks
 /// for the principle, of its own functions and of imported ones: the unary helper's principle has one unless only
-/// theorems' proofs asked.
+/// theorems' proofs asked. Their importer reads the same from the files, whichever process elaborated the proofs.
 #[test]
 fn induction_principle_records_by_asking_declaration() {
-    check_project(&[
+    let files = [
         ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/induction_records_producer.lean")),
-        ("CompPoly", include_str!("../fixtures/induction_records_consumer.lean")),
-    ]);
+        ("CompPoly.Data.Bytes.Bias", include_str!("../fixtures/induction_records_consumer.lean")),
+        ("CompPoly", include_str!("../fixtures/induction_records_root.lean")),
+    ];
+    let project = check_project(&files);
+    let out = project.0.join("readers");
+    let stderr = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
+    assert_eq!(statuses(&out, &stderr), files.map(|(name, _)| name), "{stderr}");
+    // The seven asynchronous theorems of the producer, and those of the consumer.
+    assert_eq!(stderr.matches("proof reader: completed=7 resumed=0 ").count(), 2, "{stderr}");
 }

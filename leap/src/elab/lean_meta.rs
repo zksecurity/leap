@@ -8162,7 +8162,7 @@ pub fn keeps_terms<C: Core>() -> bool {
 
 pub(super) fn reset_forwarded_indices<C: Core>(elab: &mut Elab<C>) {
     let mut meta = Meta::enter(elab).expect("a forwarded command's meta layer");
-    state::replace_projection_counters(&mut meta.rt, (0, 0));
+    state::replace_projection_counters(&mut meta.rt, Default::default());
 }
 
 pub fn forget_terms<C: Core>() {

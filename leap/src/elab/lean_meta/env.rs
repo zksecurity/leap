@@ -13246,10 +13246,11 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
     let mut cold_levels: [Vec<(String, Obj)>; 3] = Default::default();
     let mut legacy_ir: Vec<(String, Obj)> = Vec::new();
     let current = rt.elab().m.st_ref().names.module_text(module);
-    // Decode the original journal entries with their Lean payloads.
+    // Decode the original journal entries with their Lean payloads. The journal has the entries of proofs' branches too.
     let mut by_extension: FxHashMap<String, Vec<State>> = FxHashMap::default();
     let use_order = &order.uses;
     for rec in order.ordered(super::records_of(&current, 0), |entry| entry.id as usize) {
+        if !rt.elab().command.exports_entry(&rec.record) { continue; }
         let entries = record_entries(rt, env, &rec)?;
         let entries = entries.ref_handle();
         for j in 0..entries.array_size() {

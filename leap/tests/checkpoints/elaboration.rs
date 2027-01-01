@@ -808,6 +808,12 @@ fn nested_projections_reduce_before_assigning_the_structure() {
     check_project(&[("Aeneas", include_str!("../fixtures/projection_dependent_width.lean"))]);
 }
 
+/// A pattern's unknowns, which are undone when it is refused, keep numbers of their own in the error.
+#[test]
+fn refused_patterns_number_their_unknowns() {
+    check_project(&[("CompPoly", include_str!("../fixtures/pattern_unknowns.lean"))]);
+}
+
 #[test]
 fn application_mismatches_keep_local_and_private_bindings() {
     check_project(&[("Aeneas", include_str!("../fixtures/builder_mismatch.lean"))]);
