@@ -40,6 +40,7 @@ simproc_decl discharges (w2 _) := fun e => do
   leave e.appArg!
   let goal ← mkEq (mkApp (mkConst ``w0) e.appArg!) e.appArg!
   let m ← getMethods
+  let traces := (← getTraces).size
   trace[Meta.Tactic.simp] "before {e}"
   let r ← match (← getNatValue? e.appArg!).getD 9 % 4 with
     | 0 => withOptions (·.setBool `trace.Meta.Tactic.simp.rewrite false) (m.discharge? goal)
@@ -47,7 +48,7 @@ simproc_decl discharges (w2 _) := fun e => do
     | 2 => withTraceNode `Meta.Tactic.simp (fun _ => return "inside") (m.discharge? goal)
     | _ => m.discharge? goal
   trace[Meta.Tactic.simp] "after {e}"
-  logInfo m!"discharges {e}: {r.isSome}, {← found}, {(← getTraces).size} traces"
+  logInfo m!"discharges {e}: {r.isSome}, {← found}, {(← getTraces).size - traces} traces"
   return .visit { expr := e.appArg! }
 simproc_decl fails (w3 _) := fun e => do
   leave e.appArg!
@@ -113,7 +114,8 @@ def declarations(r: Random, n: int) -> tuple[str, list[str]]:
 
     def declaration() -> str:
         tactic = f'first | {simp()} | {simp()} | skip' if r.random() < .5 else f'first | {simp()} | skip'
-        trace = 'set_option trace.Meta.Tactic.simp true in\n' if r.random() < .4 else ''
+        # leap doesn't trace the attempts at congruence theorems (#1886).
+        trace = 'set_option trace.Meta.Tactic.simp true in\nset_option trace.Meta.Tactic.simp.congr false in\n' if r.random() < .4 else ''
         return f'{trace}example (a b : Nat) (h : {prop(["a", "b"], 1)}) : {prop(["a", "b"], 2)} := by\n  {tactic}\n  all_goals sorry'
 
     return PRELUDE, [declaration() for _ in range(n)]

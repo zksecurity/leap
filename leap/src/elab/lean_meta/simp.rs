@@ -2029,7 +2029,7 @@ fn take_left<C: Core>(rt: &mut Rt<H<C>>, shared: Ref<'_, lean::SimpCallbackFrame
     }
     // In a step of Lean code they go on to its state (`continue_run`).
     let profiled = rt.host.core_state().is_none();
-    let left = lean_rt::calls::left_in_states(rt, meta, core, profiled, Erased)?;
+    let left = lean_rt::calls::left_in_states(rt, meta.borrow(), core, profiled, Erased)?;
     let (trees, left) = (left.borrow().fst(), left.borrow().snd());
     super::diagnostics::collect(rt, left.fst())?;
     let trees = super::info::lean_trees(trees);

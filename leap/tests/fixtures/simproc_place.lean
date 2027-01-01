@@ -96,3 +96,104 @@ info: mark 6: 512 [anonymous] Lean.Meta.TransparencyMode.reducible
 -/
 #guard_msgs in
 example : mark (mark 6) = 6 := by simp only [↓sets, settings]
+
+/-! A step's traces and info trees are in its caller's state when it returns, in their order, and the step has the options, the syntax reference and the
+info switch that its caller set. -/
+
+dsimproc_decl inner (mark _) := fun e => do
+  let_expr mark n ← e | return .continue
+  Elab.withMacroExpansionInfo (← getRef) (← getRef) (pure ())
+  trace[Meta.Tactic.simp] "inner {e}"
+  logInfo m!"inner {e} at {(← getRef).getKind}"
+  return .done n
+
+simproc_decl outer (mark (mark _)) := fun _ => do
+  let discharge (n : Nat) : SimpM Unit := do
+    discard <| (← getMethods).discharge? (← mkEq (mkApp (mkConst ``mark) (mkNatLit n)) (mkNatLit n))
+  let trees := (← Elab.getInfoTrees).size
+  let left : SimpM Unit := do logInfo m!"{(← getTraces).size} traces, {(← Elab.getInfoTrees).size - trees} trees"
+  trace[Meta.Tactic.simp] "before"
+  discharge 1
+  left
+  withOptions (·.setBool `trace.Meta.Tactic.simp.rewrite false) (discharge 2)
+  left
+  withOptions (·.setBool `trace.Meta.Tactic.simp false) <| withRef (← getRef)[0] (discharge 3)
+  Elab.withEnableInfoTree false (discharge 4)
+  left
+  withTraceNode `Meta.Tactic.simp (fun _ => return "node") (discharge 5)
+  trace[Meta.Tactic.simp] "after"
+  return .continue
+
+/--
+info: inner mark 1 at Lean.Parser.Tactic.simp
+---
+info: 3 traces, 1 trees
+---
+info: inner mark 2 at Lean.Parser.Tactic.simp
+---
+info: 4 traces, 2 trees
+---
+info: inner mark 3 at simp
+---
+info: inner mark 4 at Lean.Parser.Tactic.simp
+---
+info: 6 traces, 3 trees
+---
+info: inner mark 5 at Lean.Parser.Tactic.simp
+---
+info: inner mark 6 at Lean.Parser.Tactic.simp
+---
+info: inner mark 6 at Lean.Parser.Tactic.simp
+---
+trace: [Meta.Tactic.simp] before
+[Meta.Tactic.simp] inner mark 1
+[Meta.Tactic.simp.rewrite] eq_self:1000:
+      1 = 1
+    ==>
+      True
+[Meta.Tactic.simp] inner mark 2
+[Meta.Tactic.simp] inner mark 4
+[Meta.Tactic.simp.rewrite] eq_self:1000:
+      4 = 4
+    ==>
+      True
+[Meta.Tactic.simp] ✅️ node
+  [Meta.Tactic.simp] inner mark 5
+  [Meta.Tactic.simp.rewrite] eq_self:1000:
+        5 = 5
+      ==>
+        True
+[Meta.Tactic.simp] after
+[Meta.Tactic.simp] inner mark 6
+[Meta.Tactic.simp] inner mark 6
+[Meta.Tactic.simp.rewrite] eq_self:1000:
+      6 = 6
+    ==>
+      True
+-/
+#guard_msgs in
+set_option trace.Meta.Tactic.simp true in
+example : mark (mark 6) = 6 := by simp only [↓outer, inner]
+
+/-- A `pre` method of a run that Lean code starts, which simplifies with the run again in other settings. -/
+meta def again : Simproc := fun e => do
+  let_expr mark n ← e | return .continue
+  let inner (k : Nat) : SimpM Unit := do discard <| Simp.simp (mkApp (mkConst ``mark) (mkNatLit k))
+  if let some 7 ← getNatValue? n then
+    withFreshMacroScope <| withTheReader Core.Context (fun c => { c with currNamespace := `Elsewhere }) <|
+      withTransparency .all <| withOptions (maxRecDepth.set · 700) (inner 8)
+    inner 9
+  logInfo m!"{e}: {maxRecDepth.get (← getOptions)} {← getCurrNamespace} {repr (← getTransparency)}, {
+    (← getContext).lctxInitIndices} of {(← getLCtx).numIndices} locals"
+  return .done { expr := n }
+
+/--
+info: mark 8: 700 Elsewhere Lean.Meta.TransparencyMode.all, 1 of 1 locals
+---
+info: mark 9: 512 [anonymous] Lean.Meta.TransparencyMode.reducible, 1 of 1 locals
+---
+info: mark 7: 512 [anonymous] Lean.Meta.TransparencyMode.reducible, 1 of 1 locals
+-/
+#guard_msgs in
+run_meta withLocalDeclD `m (mkConst ``Nat) fun _ => do
+  discard <| Simp.mainCore (mkApp (mkConst ``mark) (mkNatLit 7)) (← Simp.mkContext {} #[]) (methods := { pre := again })
