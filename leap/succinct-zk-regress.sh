@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # succinct-zk-regress.sh LEAP OUT VERIFIER: `leap succinct prove --zk`, with what succinct-regress.sh needs, where vlean and
-# leap-claim-verifier are built with their feature clear-release: the proofs are checked like others, and hide nothing. VERIFIER is a
-# leap-claim-verifier without it, as a release has it. Alice publishes theorems, and Bob, who has no
+# leap-claim-verifier are built with their feature clear-release, whose proofs are checked like others and hide nothing, or both with
+# draft-release, for vlean's proof system. VERIFIER is a leap-claim-verifier without either, as a release has it. Alice publishes theorems, and Bob, who has no
 # more than that, builds on them.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/succinct-regress/common.sh" "$1" "$2"
 verifier=$(dirname "$(realpath "$leap")")/leap-claim-verifier
-[ "$("$verifier" --releases)" = 0 ] || fail "$verifier is not built for this test"
+case $("$verifier" --releases) in 0) says='hide nothing' ;; 1) says='is not reviewed' ;; *) fail "$verifier is not built for this test" ;; esac
 [ -z "$("$3" --releases)" ] || fail "$3 is built for this test"
 # The same leap with that verifier.
 mkdir "$out/released"; cp "$(realpath "$leap")" "$out/released/leap-elab"; ln -s leap-elab "$out/released/leap"; cp "$3" "$out/released/leap-claim-verifier"
@@ -27,7 +27,7 @@ refused sealed open --theorem Alice.even -o Alice/alice.vclaim
 prove --zk --theorem Alice.even --theorem Alice.decided -o Alice/alice.vclaim
 has "$out/report.json" "r['claim']['theorems'] == ['Alice.even', 'Alice.decided'] and r['claim']['cites'] == [] and len(r['claim']['axioms']) == 3"
 has "$out/report.json" "[len(t['axioms']) for t in r['theorems']] == [3, 3] and [u['name'] for u in r['possiblyUnused']] == ['Alice.hidden_lemma']"
-has "$out/report.json" "any('hide nothing' in n for n in r['notes']) and not any('had proofs before' in n for n in r['notes'])"
+has "$out/report.json" "any('$says' in n for n in r['notes']) and not any('had proofs before' in n for n in r['notes'])"
 [ "$(nodes Alice/alice.vclaim)" = 1 ] && ! grep -q hidden_lemma Alice/alice.vclaim || fail "Alice's claim"
 apply; sed -i '/hidden_lemma/d' Alice/Even.lean; build
 # No later build takes what this one makes of the claim: a leap that takes no such proofs refuses it before and after, in the same project,
@@ -116,6 +116,12 @@ echo "Bob: from a hypothesis"
 
 # Changed files.
 python3 "$here/succinct-zk-regress/tamper.py" "$verifier" Bob/both.vclaim
+# A proof tells nothing by its length, and is another one each time.
+[ "$says" = 'hide nothing' ] || python3 - Bob/both.vclaim Bob/given.vclaim ../alice/Alice/alice.vclaim <<'PY' || fail "proofs that differ in length, or do not differ"
+import json, sys
+proofs = {json.loads(line)['data'] for path in sys.argv[1:] for line in open(path) if line.startswith('{"k":"proof"')}
+sys.exit(len(proofs) != 5 or len({len(p) for p in proofs}) != 1)
+PY
 cp Bob/both.vclaim "$out/both.vclaim"
 python3 - Bob/both.vclaim <<'PY'
 import sys

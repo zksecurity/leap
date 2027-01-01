@@ -41,7 +41,7 @@ for what, changed in {
     'assumptions in another order': join(earlier + [[last[0], last[2], last[1], *last[3:]]]),
     # What a line says, in another spelling, and what vlean does not write.
     'a space': text.replace('"k":"node",', '"k": "node",', 1), 'no last LF': text[:-1], 'CR': text.replace('\n', '\r\n', 1), 'a word more': text + 'x\n',
-    'a field twice': text.replace('"release":0', '"release":0,"release":0', 1), 'half of it': text[:len(text) // 2], 'no proof': join(earlier + [last[:-1]]),
+    'a field twice': text.replace('"release":', '"release":0,"release":', 1), 'half of it': text[:len(text) // 2], 'no proof': join(earlier + [last[:-1]]),
     # A statement that is no longer what its hashes are of.
     'another name': join(earlier + [edit(last, 'statement', lambda r: r.update(name=r['name'] + 'x'))]),
     'another hash': join(earlier + [edit(last, 'statement', set_to(info=assumed[0]['info']))]),

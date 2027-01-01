@@ -72,13 +72,15 @@ pub fn may_have_certificate(path: &Path, hash: &crate::artifact::Hash) -> bool {
 /// others, for tests or to try one out.
 const RELEASED: &[u32] = &[];
 
+pub fn is_released(release: u32) -> bool { RELEASED.contains(&release) }
+
 /// Whether there is a claim in `bytes`, or something like one, with a proof of a system that is not among [`RELEASED`].
 pub fn has_unreleased(bytes: &[u8]) -> bool {
     // As vlean writes it, and the verifier takes no other spelling.
     const NODE: &[u8] = b"{\"k\":\"node\",\"release\":";
     memchr::memmem::find_iter(bytes, NODE).any(|at| {
         let number: String = bytes[at + NODE.len()..].iter().take_while(|b| b.is_ascii_digit()).map(|&b| char::from(b)).collect();
-        !number.parse().is_ok_and(|release| RELEASED.contains(&release))
+        !number.parse().is_ok_and(is_released)
     })
 }
 

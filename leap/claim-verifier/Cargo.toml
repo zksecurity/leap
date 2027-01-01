@@ -12,10 +12,13 @@ description = "Checks the proof in a vlean claim for leap-elab, which reads its 
 [features]
 # Takes the stand-in for zero-knowledge proofs that vlean has for tests. No release has it (release/verifier-keys.py).
 clear-release = ["vlean-verify/clear-release"]
+# Takes proofs of vlean's zero-knowledge proof system, which is not reviewed. No release has it: its key is not among those that
+# leap-kernel pins, which release/verifier-keys.py compares.
+draft-release = ["vlean-verify/draft-release"]
 
 [dependencies]
-vlean-hash = { git = "https://github.com/zksecurity/vlean", rev = "ae0dce993191578d0155d6c568f49be3a1580393" }
-vlean-verify = { git = "https://github.com/zksecurity/vlean", rev = "ae0dce993191578d0155d6c568f49be3a1580393" }
+vlean-hash = { git = "https://github.com/zksecurity/vlean", rev = "89ca5fb5ebe2b67f91ae6a7d52df9dc533385535" }
+vlean-verify = { git = "https://github.com/zksecurity/vlean", rev = "89ca5fb5ebe2b67f91ae6a7d52df9dc533385535" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
