@@ -778,7 +778,7 @@ impl<C: Core> Host for MetaHost<C> {
         proof_worker::Owners::resume(rt)
     }
     fn can_hold_local_handles(&self) -> bool { self.has_elab() }
-    fn resolve_export_symbol(&self, sym: &str) -> Option<Option<usize>> { precompiled::resolve_export_symbol(self, sym) }
+    fn foreign_address(rt: &mut Rt<Self>, f: u32, symbol: &str) -> lean_rt::interp::R<Option<usize>> { precompiled::foreign_address(rt, f, symbol) }
     #[inline(always)]
     fn bind_closure_target(rt: &mut Rt<Self>, g: u32) -> lean_rt::interp::R<u32> {
         if rt.host.exts.enclosing_scopes.is_empty() {
@@ -5299,6 +5299,8 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
         return Ok(());
     }
     let rt = &mut meta.rt;
+    let name = rt.elab().m.st_ref().names.module_text(module);
+    precompiled::begin_module(&name);
     prepare_module_header(rt, module, file, text, settings)
         .and_then(|()| traces::begin_profile(rt))
         .and_then(|()| {

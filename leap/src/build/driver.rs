@@ -543,7 +543,7 @@ fn build_with(
                 .take()
                 .unwrap_or_else(|| super::plan::Plan::load_for_run(plan));
             let resolved = rows.resolve_natives_for_run_with(plan, run_meta.native_keys);
-            crate::elab::lean_meta::precompiled::set_natives(resolved.files);
+            crate::elab::lean_meta::precompiled::set_loads(resolved.loads);
             let plan_precompiled = rows.precompiled_modules(&run_meta.precompiled_deps);
             search_path = rows.search_path();
             untraced_oleans = rows.modules.iter().filter(|m| m.untraced_olean).map(|m| m.name.clone()).collect();

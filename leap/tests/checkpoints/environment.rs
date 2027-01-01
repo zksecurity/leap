@@ -2252,6 +2252,93 @@ fn a_shared_library_linked_with_leans_flags_is_loaded() {
     }
 }
 
+/// The C libraries of a project are loaded for the modules that Lake names them to, in Lake's order: `dynlibs` of a library whose code is not
+/// precompiled, `moreLinkLibs` and `moreLinkObjs` of a library that is, those of a library that it imports in another of its modules, and
+/// `extern_lib`s. Each module's C functions are of its own libraries, in one process that builds them all, and after the C code changes.
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
+    use std::fs;
+    let fixture = Project::temporary("module-c-libraries");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let lakefile = "import Lake\nopen Lake DSL System\npackage p\nrequire dep from \"dep\"\n\
+        def object (pkg : Package) (name : String) : FetchM (Job FilePath) := do\n  \
+          buildO (pkg.buildDir / s!\"{name}.o\") (← inputTextFile (pkg.dir / s!\"{name}.c\")) #[] #[\"-fPIC\"] \"cc\"\n\
+        def shared (pkg : Package) (name : String) : FetchM (Job Dynlib) := do\n  \
+          buildSharedLib name (pkg.sharedLibDir / nameToSharedLib name) #[← object pkg name] #[] (linker := \"cc\")\n\
+        target c1 pkg : Dynlib := shared pkg \"c1\"\ntarget c2 pkg : Dynlib := shared pkg \"c2\"\ntarget c3 pkg : Dynlib := shared pkg \"c3\"\n\
+        target c4 pkg : FilePath := object pkg \"c4\"\n\
+        target c5 pkg : FilePath := do buildStaticLib (pkg.buildDir / \"libc5.a\") #[← object pkg \"c5\"]\n\
+        lean_lib Hidden where moreLinkLibs := #[`@/c1]\n\
+        lean_lib A where\n  roots := #[`A.Focus, `A.Extra]\n  precompileModules := true\n  moreLinkLibs := #[`@/c2]\n\
+        lean_lib B where\n  roots := #[`B.Focus, `B.Extra]\n  precompileModules := true\n\
+        lean_lib Plain where moreLinkLibs := #[`@/c2]\n\
+        lean_lib Whole where\n  precompileLibrary := true\n  moreLinkLibs := #[`@/c2]\n\
+        lean_lib Object where\n  precompileModules := true\n  moreLinkObjs := #[c4]\n  moreLinkLibs := #[`@/c2]\n\
+        lean_lib Archive where\n  precompileModules := true\n  moreLinkObjs := #[c5]\n\
+        lean_lib UsesA\nlean_lib UsesAOwn where dynlibs := #[`@/c3]\nlean_lib UsesB\n\
+        lean_lib UsesPlain where precompileImports := true\nlean_lib UsesPlainOwn where dynlibs := #[`@/c3]\nlean_lib UsesWhole\n\
+        lean_lib UsesObject where dynlibs := #[`@/c3]\nlean_lib UsesArchive\nlean_lib UsesDep\n";
+    let code = |value: u32| format!("#include <stdint.h>\nuint32_t sample(uint32_t n) {{ return {value}; }}\nuint32_t toupper(uint32_t n) {{ return 77; }}\n");
+    let externs = |name: &str| format!("@[extern \"sample\"] opaque {name}Sample (n : UInt32) : UInt32\n\
+        @[extern \"toupper\"] opaque {name}Upper (n : UInt32) : UInt32\ndef {name}Both (n : UInt32) : UInt32 × UInt32 := ({name}Sample n, {name}Upper n)\n");
+    let uses = |module: &str, name: &str| format!("import {module}\n#eval {name}Both 97\n");
+    let users = ["UsesA", "UsesAOwn", "UsesB", "UsesPlain", "UsesPlainOwn", "UsesWhole", "UsesObject", "UsesArchive", "UsesDep"];
+    let make = |name: &str| {
+        let dir = root.join(name);
+        for (path, text) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()), ("lakefile.lean", lakefile.to_owned()),
+            ("c1.c", code(1)), ("c2.c", code(2)), ("c3.c", code(3)), ("c4.c", code(4)), ("c5.c", code(5)),
+            ("Hidden.lean", "def hidden := 1\n".to_owned()),
+            ("A/Focus.lean", externs("a") + "#eval aBoth 97\n"), ("A/Extra.lean", "import Hidden\ndef aExtra := hidden\n".to_owned()),
+            ("B/Focus.lean", externs("b")), ("B/Extra.lean", "import Hidden\ndef bExtra := hidden\n".to_owned()),
+            ("Plain.lean", externs("plain")), ("Whole.lean", externs("whole")), ("Object.lean", externs("object")), ("Archive.lean", externs("archive")),
+            ("UsesA.lean", uses("A.Focus", "a")), ("UsesAOwn.lean", uses("A.Focus", "a")), ("UsesB.lean", uses("B.Focus", "b")),
+            ("UsesPlain.lean", uses("Plain", "plain")), ("UsesPlainOwn.lean", uses("Plain", "plain")), ("UsesWhole.lean", uses("Whole", "whole")),
+            ("UsesObject.lean", uses("Object", "object")), ("UsesArchive.lean", uses("Archive", "archive")), ("UsesDep.lean", uses("Dep", "dep")),
+            ("dep/lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()),
+            ("dep/lakefile.lean", "import Lake\nopen Lake DSL System\npackage dep\nlean_lib Dep where precompileModules := true\n\
+                extern_lib c6 pkg := do\n  let o ← buildO (pkg.buildDir / \"c6.o\") (← inputTextFile (pkg.dir / \"c6.c\")) #[] #[\"-fPIC\"] \"cc\"\n  \
+                buildStaticLib (pkg.staticLibDir / nameToStaticLib \"c6\") #[o]\n".to_owned()),
+            ("dep/c6.c", code(6)), ("dep/Dep.lean", externs("dep")),
+        ] {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        dir
+    };
+    // The first line of each evaluation, by module: some of them are errors, after which the build goes on.
+    let build = |dir: &std::path::Path, bin: &std::path::Path, targets: &[&str]| {
+        let mut command = Command::new(bin);
+        command.arg("build").args(targets).current_dir(dir).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
+            .env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE");
+        let out = run_fixture_command(&mut command);
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let mut lines: Vec<String> = text.lines().filter(|l| [":2:0: ", ":4:0: "].iter().any(|at| l.contains(at))).map(str::to_owned).collect();
+        lines.sort();
+        (lines, text)
+    };
+    let (ours, stocks) = (make("leap"), make("stock"));
+    let backwards: Vec<&str> = users.iter().rev().copied().collect();
+    let (ours_back, _) = build(&make("leap-backwards"), &leap, &backwards);
+    let ((first, text), (stock_first, stock_text)) = (build(&ours, &leap, &users), build(&stocks, &stock, &users));
+    assert_eq!(stock_first.len(), 10, "{stock_text}");
+    for (module, value) in [("UsesA", 1), ("UsesAOwn", 3), ("UsesB", 1), ("UsesPlain", 2), ("UsesWhole", 2), ("UsesObject", 4), ("UsesArchive", 5), ("UsesDep", 6)] {
+        assert!(stock_first.contains(&format!("info: {module}.lean:2:0: ({value}, 65)")), "{module}: {stock_text}");
+    }
+    assert_eq!(first, stock_first, "{text}");
+    assert_eq!(ours_back, stock_first);
+    for dir in [&ours, &stocks] {
+        for (file, value) in [("c1.c", 11), ("c3.c", 13), ("c4.c", 14), ("c5.c", 15), ("dep/c6.c", 16)] { fs::write(dir.join(file), code(value)).unwrap(); }
+    }
+    let ((second, text), (stock_second, stock_text)) = (build(&ours, &leap, &users), build(&stocks, &stock, &users));
+    assert!(stock_second.contains(&"info: UsesB.lean:2:0: (11, 65)".to_owned()), "{stock_text}");
+    assert_eq!(second, stock_second, "{text}");
+}
+
 /// `lake env lean [--run] FILE` runs no job of a built project, whoever built it, though a library there needs a target and links C
 /// code: leap runs that code as it was linked last, and where it never linked it, calling it is an error, as with stock's `lean`.
 #[test]

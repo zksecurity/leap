@@ -129,9 +129,12 @@ pub struct WorkspaceModuleMatch {
     pub module: String,
     pub rel_file: String,
     pub should_precompile_imports: bool,
+    /// Its library's index in [`WorkspaceLayout::libraries`], which is the one in [`super::load_order::Tables::libraries`]; none for an
+    /// executable's root.
+    pub library: Option<usize>,
 }
 
-/// One library's linked native inputs, persisted in `.lake/leap/natives.json` and embedded in a build's plan.
+/// One library's native code besides its modules', persisted in `.lake/leap/natives.json` and embedded in a build's plan.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct NativeFile {
     #[serde(default)]
@@ -139,12 +142,15 @@ pub struct NativeFile {
     #[serde(default)]
     pub library: String,
     pub modules: Vec<String>,
+    /// The shared library of its `moreLinkObjs`.
     pub file: Option<PathBuf>,
-    /// Content hash (BLAKE3 hex) of the exact link inputs linked into `file` (empty when `file` is `None`).
+    /// The shared libraries that it links or has Lean load, those of the package's `extern_lib`s linked by leap.
+    pub foreign: super::load_order::ForeignLibraries,
+    /// Content hash (BLAKE3 hex) of all `inputs`, empty without any.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hash: String,
-    /// Link inputs (`objects` and `libraries`) with their file stamps when `file` was linked, so stale mappings
-    /// (deleted `.so` or modified/removed `.o`/`.a`/`.so` inputs) are rejected.
+    /// What `file` and the `extern_lib`s are linked from, and the other shared libraries, with their file stamps, so stale mappings
+    /// (a deleted `.so` or modified/removed `.o`/`.a`/`.so` inputs) are rejected.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<NativeInput>,
     /// The hash of Lake's trace of the library's extra inputs ([`NativeKey::inputs`]).
@@ -184,43 +190,34 @@ pub struct NativeInput {
     pub modified: i64,
     pub dev: u64,
     pub ino: u64,
-    /// Whether the linked file holds a copy of it, as of an object, and does not load it when it runs, as a shared library.
+    /// Whether a linked file holds a copy of it, as of an object, and a shared library isn't loaded from it.
     #[serde(default)]
     pub copied: bool,
 }
 
 impl NativeFile {
-    /// Whether this native mapping carries package/library identity, any linked shared library still exists on disk
-    /// with a non-empty content hash and recorded inputs, and every recorded link input still exists with the same stamp.
+    /// The shared libraries that leap linked for it.
+    fn linked(&self) -> impl Iterator<Item = &PathBuf> { self.file.iter().chain(self.foreign.extern_libs.iter().map(|lib| &lib.path)) }
+
+    /// Whether this native mapping carries package/library identity, its linked shared libraries still exist on disk
+    /// with a non-empty content hash and recorded inputs, and every recorded input still exists with the same stamp.
     pub fn is_fresh(&self) -> bool {
-        if self.package.is_empty() || self.library.is_empty() {
-            return false;
-        }
-        if let Some(ref file) = self.file {
-            if !file.is_file() || self.inputs.is_empty() || self.hash.is_empty() {
-                return false;
-            }
-        } else if !self.inputs.is_empty() {
-            return false;
-        }
+        if self.package.is_empty() || self.library.is_empty() || self.inputs.is_empty() != self.hash.is_empty() { return false; }
+        if self.linked().any(|file| self.inputs.is_empty() || !file.is_file()) { return false; }
         self.inputs.iter().all(|inp| {
             super::plan_cache::stamp(&inp.path)
                 .is_some_and(|s| s.matches(inp.len, inp.modified, inp.dev, inp.ino))
         })
     }
 
-    /// This library as it was linked last, whatever became since of the inputs it holds copies of: its inputs are the linked file
-    /// and the shared libraries that this one loads. `None` when one of these is gone or not as it was.
+    /// This library as it was linked last, whatever became since of the inputs it holds copies of: its inputs are the linked files
+    /// and the shared libraries that are loaded with them. `None` when one of these is gone or not as it was.
     pub fn as_linked(&self) -> Option<NativeFile> {
-        let inputs = match &self.file {
-            Some(file) => {
-                let (len, modified, dev, ino) = super::plan_cache::stamp(file).filter(|_| file.is_file())?.parts();
-                let mut inputs = vec![NativeInput { path: file.clone(), len, modified, dev, ino, copied: false }];
-                inputs.extend(self.inputs.iter().filter(|i| !i.copied).cloned());
-                inputs
-            }
-            None => Vec::new(),
-        };
+        let mut inputs = self.linked().map(|file| {
+            let (len, modified, dev, ino) = super::plan_cache::stamp(file).filter(|_| file.is_file())?.parts();
+            Some(NativeInput { path: file.clone(), len, modified, dev, ino, copied: false })
+        }).collect::<Option<Vec<_>>>()?;
+        inputs.extend(self.inputs.iter().filter(|i| !i.copied).cloned());
         Some(NativeFile { inputs, ..self.clone() }).filter(NativeFile::is_fresh)
     }
 
@@ -234,7 +231,8 @@ impl NativeFile {
 /// Verified native libraries and derived per-module native cache keys resolved once for a build invocation.
 #[derive(Default)]
 pub struct ResolvedNatives {
-    pub files: std::collections::HashMap<String, PathBuf>,
+    /// Where the plan has the order in which Lean loads libraries ([`Plan::load_tables`]).
+    pub loads: Option<super::load_order::Loads>,
     pub unverified_modules: rustc_hash::FxHashSet<String>,
     pub fingerprints: std::collections::HashMap<String, NativeKey>,
 }
@@ -263,8 +261,20 @@ pub struct Natives {
     pub package: String,
     pub library: String,
     pub modules: Vec<String>,
+    /// Whether Lean loads its native code for one of the plan's modules ([`super::load_order::Tables::linked`]).
+    pub links: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standalone: Option<StandaloneNativePkg>,
+}
+
+impl Natives {
+    /// The library in the lines that LakeOptions' `nativeLibs` reads, which the results of its checks are kept by.
+    pub fn spec(&self) -> String { native_spec(&self.package, &self.library, self.links) }
+}
+
+/// [`Natives::spec`].
+pub fn native_spec(package: &str, library: &str, links: bool) -> String {
+    format!("{package} {library} {}", if links { "links" } else { "inputs" })
 }
 
 /// A target as Lake's command line resolves its name.
@@ -436,6 +446,7 @@ struct NativesBin {
     package: String,
     library: String,
     modules: Vec<String>,
+    links: bool,
     standalone: Option<StandaloneNativePkgBin>,
 }
 
@@ -445,6 +456,7 @@ struct NativeFileBin {
     library: String,
     modules: Vec<String>,
     file: Option<PathBuf>,
+    foreign: super::load_order::ForeignLibraries,
     hash: String,
     inputs: Vec<NativeInput>,
     trace: Option<String>,
@@ -542,6 +554,7 @@ impl PlanBin {
                     package: n.package.clone(),
                     library: n.library.clone(),
                     modules: n.modules.clone(),
+                    links: n.links,
                     standalone: n.standalone.as_ref().map(|s| StandaloneNativePkgBin {
                         dir: s.dir.clone(),
                         rel_config_file: s.rel_config_file.clone(),
@@ -561,6 +574,7 @@ impl PlanBin {
                         library: r.library.clone(),
                         modules: r.modules.clone(),
                         file: r.file.clone(),
+                        foreign: r.foreign.clone(),
                         hash: r.hash.clone(),
                         inputs: r.inputs.clone(),
                         trace: r.trace.clone(),
@@ -623,6 +637,7 @@ impl PlanBin {
                     package: n.package,
                     library: n.library,
                     modules: n.modules,
+                    links: n.links,
                     standalone: n.standalone.map(|s| StandaloneNativePkg {
                         dir: s.dir,
                         rel_config_file: s.rel_config_file,
@@ -642,6 +657,7 @@ impl PlanBin {
                         library: r.library,
                         modules: r.modules,
                         file: r.file,
+                        foreign: r.foreign,
                         hash: r.hash,
                         inputs: r.inputs,
                         trace: r.trace,
@@ -700,15 +716,7 @@ impl Plan {
         for n in &self.natives {
             if let Some(row) = rows.iter().find(|r| r.package == n.package && r.library == n.library && r.is_fresh()) {
                 verified.insert((n.package.clone(), n.library.clone()));
-                matched.push(NativeFile {
-                    package: n.package.clone(),
-                    library: n.library.clone(),
-                    modules: n.modules.clone(),
-                    file: row.file.clone(),
-                    hash: row.hash.clone(),
-                    inputs: row.inputs.clone(),
-                    trace: row.trace.clone(),
-                });
+                matched.push(NativeFile { modules: n.modules.clone(), ..row.clone() });
             }
         }
         (matched, verified)
@@ -764,7 +772,7 @@ impl Plan {
                 let is_verified = verified.contains(&(pkg.to_owned(), lib.to_owned()));
                 let (state, unverified) = if is_verified {
                     match row_map.get(&(pkg, lib)) {
-                        Some(r) if r.file.is_some() => (format!("hash:{}", r.hash), false),
+                        Some(r) if !r.hash.is_empty() => (format!("hash:{}", r.hash), false),
                         Some(_) => (String::from("none"), false),
                         None => (String::from("unverified"), true),
                     }
@@ -838,18 +846,35 @@ impl Plan {
             }
         }
 
+        // What Lean loads for a module reaches libraries that it doesn't import ([`super::load_order`]).
+        let listed = self.load_tables.as_ref().map(|tables| {
+            let native: Vec<Option<usize>> = tables.libraries.iter()
+                .map(|l| lib_index.get(&(l.package.as_str(), l.name.as_str())).copied()).collect();
+            let sets = tables.modules.iter().map(|m| m.name.as_str()).zip(tables.listed()).collect::<rustc_hash::FxHashMap<_, _>>();
+            let order: Vec<String> = (0..tables.libraries.len())
+                .map(|l| if sets.values().any(|set| set.contains(l)) { tables.order_text(l) } else { String::new() }).collect();
+            (native, order, sets)
+        });
+        if let Some((native, _, sets)) = &listed {
+            for (idx, m) in self.modules.iter().enumerate() {
+                let Some(set) = sets.get(m.name.as_str()) else { continue };
+                for bit in set.iter().filter_map(|l| native[l]) { bits[idx * words + bit / 64] |= 1 << (bit % 64); }
+            }
+        }
+
         // Memoize hashes by exact bitset so long chains sharing the same native closure hash once.
-        let mut hash_cache: rustc_hash::FxHashMap<&[u64], String> = Default::default();
+        let mut hash_cache: rustc_hash::FxHashMap<(&[u64], Option<&super::load_order::LibrarySet>), String> = Default::default();
         let mut out = std::collections::HashMap::new();
         for (idx, m) in self.modules.iter().enumerate() {
             let slice = &bits[idx * words..(idx + 1) * words];
             if slice.iter().all(|&w| w == 0) {
                 continue;
             }
+            let list = listed.as_ref().and_then(|(_, _, sets)| sets.get(m.name.as_str()));
             let fp = hash_cache
-                .entry(slice)
+                .entry((slice, list))
                 .or_insert_with(|| {
-                    let mut h = blake3::Hasher::new_derive_key("leap module natives v1");
+                    let mut h = blake3::Hasher::new_derive_key("leap module natives v2");
                     let mut any_unverified = false;
                     for (w_idx, &word) in slice.iter().enumerate() {
                         let mut rem = word;
@@ -866,6 +891,11 @@ impl Plan {
                             }
                             rem &= rem - 1;
                         }
+                    }
+                    // Which of them is loaded first decides which one's function is called.
+                    for l in list.iter().flat_map(|list| list.iter()) {
+                        let order = &listed.as_ref().expect("the lists").1[l];
+                        h.update(&(order.len() as u64).to_le_bytes()).update(order.as_bytes());
                     }
                     let prefix = if any_unverified { "u:" } else { "v:" };
                     format!("{prefix}{}", h.finalize().to_hex())
@@ -926,12 +956,8 @@ impl Plan {
         }
         let fingerprints = precomputed_fingerprints
             .unwrap_or_else(|| self.native_fingerprints(&matched, &verified));
-        let files = matched
-            .into_iter()
-            .filter_map(|r| Some((r.modules, r.file?)))
-            .flat_map(|(modules, file)| modules.into_iter().map(move |m| (m, file.clone())))
-            .collect();
-        ResolvedNatives { files, unverified_modules, fingerprints }
+        let loads = self.load_tables.as_ref().map(|tables| super::load_order::Loads::new(super::load_order::LoadInputs { tables: tables.clone(), natives: matched }));
+        ResolvedNatives { loads, unverified_modules, fingerprints }
     }
 
     pub fn load(path: &Path) -> Plan {
@@ -1185,6 +1211,33 @@ impl Plan {
         Some(settings_row_json(opts, None, false, defines))
     }
 
+    /// Keep of the native parts those that the plan's modules need, which some modules left.
+    pub fn keep_natives(&mut self) {
+        let planned: rustc_hash::FxHashSet<&str> = self.modules.iter().map(|m| m.name.as_str()).collect();
+        for n in &mut self.natives { n.modules.retain(|m| planned.contains(m.as_str())); }
+        if !self.natives.is_empty() { link_natives(&mut self.natives, self.load_tables.as_ref(), &planned); }
+        self.natives.retain(|n| n.links || !n.modules.is_empty());
+    }
+
+    /// Have the native parts of a file that imports `imports` too: one of the workspace's modules, `name`, whose library is `library` in the
+    /// workspace's order, or one of no library.
+    pub fn add_file_natives(&mut self, name: &str, library: Option<usize>, imports: &[String]) {
+        let Some(tables) = &mut self.load_tables else { return };
+        tables.set_imports(name, library, imports);
+        if let Some(own) = library.map(|l| &tables.libraries[l]).filter(|own| own.natives) {
+            match self.natives.iter_mut().find(|n| n.package == own.package && n.library == own.name) {
+                Some(n) if n.modules.iter().any(|m| m == name) => {}
+                Some(n) => n.modules.push(name.to_owned()),
+                None => self.natives.push(Natives {
+                    package: own.package.clone(), library: own.name.clone(), modules: vec![name.to_owned()], links: false, standalone: None,
+                }),
+            }
+        }
+        let planned: rustc_hash::FxHashSet<&str> = self.modules.iter().map(|m| m.name.as_str()).chain([name]).collect();
+        link_natives(&mut self.natives, self.load_tables.as_ref(), &planned);
+        self.source_hash = None;
+    }
+
     /// Let the plan's module `module`, which no other one of it imports, be one of the root package by the name `name`, with none of the native
     /// libraries of its own.
     pub fn rename_as_own(&mut self, module: &str, name: &str) {
@@ -1192,8 +1245,7 @@ impl Plan {
         let m = self.modules.iter_mut().find(|m| m.name == module).expect("a module of the plan");
         m.name = name.to_owned();
         m.package = root;
-        for n in &mut self.natives { n.modules.retain(|m| m != module); }
-        self.natives.retain(|n| !n.modules.is_empty());
+        self.keep_natives();
         for m in self.targets.iter_mut().flat_map(|t| &mut t.modules).filter(|m| *m == module) { *m = name.to_owned(); }
         self.source_hash = None;
     }
@@ -2376,7 +2428,7 @@ impl WorkspaceLayout {
         }
         let clean_file = clean_lexical_path(cwd, abs_file);
         for pkg in &self.packages {
-            for lib in self.libraries.iter().filter(|l| l.pkg_key_name == pkg.key_name) {
+            for (index, lib) in self.libraries.iter().enumerate().filter(|(_, l)| l.pkg_key_name == pkg.key_name) {
                 let clean_src = clean_lexical_path(cwd, &lib.src_dir);
                 let Some(parts) = src_file_module_parts(&clean_file, &clean_src) else {
                     continue;
@@ -2389,6 +2441,7 @@ impl WorkspaceLayout {
                         module: mod_name,
                         rel_file,
                         should_precompile_imports: lib.should_precompile_imports,
+                        library: Some(index),
                     });
                 }
             }
@@ -2399,6 +2452,7 @@ impl WorkspaceLayout {
                         module: exe.root.clone(),
                         rel_file,
                         should_precompile_imports: exe.should_precompile_imports,
+                        library: None,
                     });
                 }
             }
@@ -2619,6 +2673,22 @@ fn shared_libraries(
     found
 }
 
+/// Have `natives` say which libraries' native code Lean loads for the modules `planned`, with those none of whose modules is
+/// planned, which another's shared library needs.
+fn link_natives(natives: &mut Vec<Natives>, tables: Option<&super::load_order::Tables>, planned: &rustc_hash::FxHashSet<&str>) {
+    let Some(tables) = tables else { return };
+    let linked = tables.linked(planned);
+    for n in &mut *natives { n.links = false; }
+    for lib in linked.iter().map(|l| &tables.libraries[l]).filter(|lib| lib.natives) {
+        if let Some(n) = natives.iter_mut().find(|n| n.package == lib.package && n.library == lib.name) {
+            n.links = true;
+            continue;
+        }
+        let standalone = natives.iter().find(|n| n.package == lib.package).and_then(|n| n.standalone.clone());
+        natives.push(Natives { package: lib.package.clone(), library: lib.name.clone(), modules: Vec::new(), links: true, standalone });
+    }
+}
+
 /// The tables for the order in which Lean loads shared libraries for the planned modules `rows`.
 fn load_tables(
     meta: &WorkspaceMeta, rows: &[Module], scanned: &rustc_hash::FxHashMap<String, Scanned>, seed_idx: &rustc_hash::FxHashMap<&str, usize>,
@@ -2629,7 +2699,8 @@ fn load_tables(
         let facts = lib.load_order.as_ref().expect("the facts of every library");
         Library {
             package: lib.pkg_base_name.clone(), name: lib.name.clone(), shared: facts.shared.clone(), plugin: facts.plugin,
-            precompile_modules: lib.precompile, precompile: facts.precompile, precompile_imports: lib.precompile_imports, ..Default::default()
+            precompile_modules: lib.precompile, precompile: facts.precompile, precompile_imports: lib.precompile_imports, natives: lib.has_natives,
+            ..Default::default()
         }
     }).collect();
     let shared: rustc_hash::FxHashMap<&str, &str> = meta.libs.iter().flat_map(|lib| &lib.load_order.as_ref().expect("its facts").modules)
@@ -2645,7 +2716,7 @@ fn load_tables(
                 let seed = &meta.seed_modules[i];
                 libraries.push(Library {
                     package: seed.pkg_base_name.clone(), name: seed.lib_name.clone(), precompile_modules: seed.precompile,
-                    precompile_imports: seed.precompile_imports, ..Default::default()
+                    precompile_imports: seed.precompile_imports, natives: seed.exe_inputs, ..Default::default()
                 });
                 libraries.len() - 1
             }
@@ -3149,6 +3220,7 @@ fn resolve_from_meta_with_kept(
                 package,
                 library,
                 modules: vec![row.name.clone()],
+                links: false,
                 standalone,
             });
         }
@@ -3156,6 +3228,8 @@ fn resolve_from_meta_with_kept(
 
     let workspace = WorkspaceLayout::from_meta(&meta);
     let load_tables = loads.then(|| load_tables(&meta, &rows, &scanned, &seed_idx, &mut find_ws_lib));
+    let planned: FxHashSet<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+    link_natives(&mut natives, load_tables.as_ref(), &planned);
 
     let plan = Plan {
         package_of: Default::default(),
@@ -4086,7 +4160,11 @@ mod tests {
 
     #[test]
     fn native_files_olean_only_and_stale_rejection() {
-        use super::{Import, Module, NativeFile, NativeInput, Natives, Plan};
+        use super::{Import, Module, NativeFile, NativeInput, Natives, Plan, ResolvedNatives};
+        use crate::build::load_order::{Library, Load, Tables};
+        let linked = |natives: &ResolvedNatives, module: &str| -> Vec<std::path::PathBuf> {
+            natives.loads.as_ref().expect("the lists").of(module).expect("a module").iter().filter_map(Load::file).cloned().collect()
+        };
         let root = std::env::temp_dir().join(format!("leap-plan-natives-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -4129,7 +4207,14 @@ mod tests {
         // and only assigns fingerprints to modules reaching NatLib (not NatPure).
         let mut plan = Plan {
             package_of: Default::default(),
-            load_tables: None,
+            load_tables: Some(Tables {
+                libraries: [("NatLib", true, vec![0, 1]), ("NatUse", false, vec![2]), ("NatPure", false, vec![3])].map(|(name, precompile, modules)| Library {
+                    package: "r".into(), name: name.into(), shared: name.into(), precompile, precompile_modules: precompile, precompile_imports: precompile,
+                    natives: precompile, modules, ..Default::default()
+                }).into(),
+                modules: [("NatLib.Basic", 0, vec![]), ("NatLib", 0, vec![0]), ("NatUse", 1, vec![1]), ("NatPure", 2, vec![])]
+                    .map(|(name, library, imports)| crate::build::load_order::Module { name: name.into(), shared: name.into(), library, imports }).into(),
+            }),
             root: Some("r".into()),
             targets: Vec::new(),
             modules: vec![
@@ -4143,6 +4228,7 @@ mod tests {
                 package: "r".into(),
                 library: "NatLib".into(),
                 modules: vec!["NatLib.Basic".into(), "NatLib".into()],
+                links: true,
                 standalone: None,
             }],
             leap_only: false,
@@ -4161,7 +4247,7 @@ mod tests {
             source_hash: None,
         };
         let r_unv = plan.resolve_natives_for_run(&plan_path);
-        assert!(r_unv.files.is_empty());
+        assert!(linked(&r_unv, "NatUse").is_empty());
         assert!(r_unv.unverified_modules.contains("NatLib.Basic"));
         assert!(r_unv.fingerprints.contains_key("NatUse"));
         assert!(!r_unv.fingerprints.contains_key("NatPure"), "pure module must keep base key");
@@ -4179,13 +4265,14 @@ mod tests {
             library: String::new(),
             modules: vec!["NatLib.Basic".into()],
             file: Some(so.clone()),
+            foreign: Default::default(),
             hash: String::new(),
             inputs: Vec::new(),
             trace: None,
         };
         plan.olean_only = true;
         plan.native_files = Some(vec![legacy_row]);
-        assert!(plan.resolve_natives_for_run(&plan_path).files.is_empty());
+        assert!(linked(&plan.resolve_natives_for_run(&plan_path), "NatUse").is_empty());
 
         // 4. Matching fresh row uses current plan.natives modules (not stale row.modules) and changes fingerprints with hash.
         let fresh_row = NativeFile {
@@ -4193,6 +4280,7 @@ mod tests {
             library: "NatLib".into(),
             modules: vec!["NatLib.StaleOnly".into()],
             file: Some(so.clone()),
+            foreign: Default::default(),
             hash: "aaaa1111".into(),
             inputs: vec![NativeInput { path: obj.clone(), len, modified, dev, ino, copied: true }],
             trace: None,
@@ -4202,6 +4290,7 @@ mod tests {
             library: "OtherLib".into(),
             modules: vec!["Other".into()],
             file: Some(so.clone()),
+            foreign: Default::default(),
             hash: "bbbb2222".into(),
             inputs: vec![NativeInput { path: obj.clone(), len, modified, dev, ino, copied: true }],
             trace: None,
@@ -4209,10 +4298,9 @@ mod tests {
         plan.olean_only = false;
         plan.native_files = Some(vec![other_row, fresh_row.clone()]);
         let r1 = plan.resolve_natives_for_run(&plan_path);
-        assert_eq!(r1.files.get("NatLib.Basic"), Some(&so));
-        assert_eq!(r1.files.get("NatLib"), Some(&so));
-        assert!(!r1.files.contains_key("NatLib.StaleOnly"), "stale module list must not be reused");
-        assert!(!r1.files.contains_key("Other"), "unrelated library must not be loaded");
+        assert_eq!(linked(&r1, "NatUse"), [so.clone()], "the unrelated library is not loaded");
+        assert!(linked(&r1, "NatLib").is_empty(), "a library's own modules come before its shared library");
+        assert!(linked(&r1, "NatPure").is_empty());
         assert!(r1.unverified_modules.is_empty());
         assert_ne!(r1.fingerprints.get("NatUse"), r_unv.fingerprints.get("NatUse"));
         assert!(!r1.fingerprints.contains_key("NatPure"));
@@ -4230,7 +4318,7 @@ mod tests {
         })).is_err());
         plan.olean_only = true;
         let r_stale = plan.resolve_natives_for_run(&plan_path);
-        assert!(r_stale.files.is_empty());
+        assert!(linked(&r_stale, "NatUse").is_empty());
         assert!(r_stale.unverified_modules.contains("NatLib.Basic"));
 
         // 6. Deleting linked .so invalidates the mapping.
@@ -4241,13 +4329,14 @@ mod tests {
             library: "NatLib".into(),
             modules: vec!["NatLib.Basic".into()],
             file: Some(so.clone()),
+            foreign: Default::default(),
             hash: "dddd4444".into(),
             inputs: vec![NativeInput { path: obj.clone(), len: len2, modified: modified2, dev: dev2, ino: ino2, copied: true }],
             trace: None,
         }]);
-        assert_eq!(plan.resolve_natives_for_run(&plan_path).files.get("NatLib.Basic"), Some(&so));
+        assert_eq!(linked(&plan.resolve_natives_for_run(&plan_path), "NatUse"), [so.clone()]);
         std::fs::remove_file(&so).unwrap();
-        assert!(plan.resolve_natives_for_run(&plan_path).files.is_empty(), "deleted .so must invalidate mapping");
+        assert!(linked(&plan.resolve_natives_for_run(&plan_path), "NatUse").is_empty(), "deleted .so must invalidate mapping");
 
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -4287,6 +4376,7 @@ mod tests {
             library: lib.into(),
             modules: vec![lib.into()],
             file: Some(PathBuf::from(format!("/tmp/{lib}.so"))),
+            foreign: Default::default(),
             hash: hash.into(),
             inputs: Vec::new(),
             trace: None,
@@ -4309,9 +4399,9 @@ mod tests {
             ],
             env: Vec::new(),
             natives: vec![
-                Natives { package: "r".into(), library: "Right".into(), modules: vec!["Right".into()], standalone: None },
-                Natives { package: "r".into(), library: "Base".into(), modules: vec!["Base".into()], standalone: None },
-                Natives { package: "r".into(), library: "Left".into(), modules: vec!["Left".into()], standalone: None },
+                Natives { package: "r".into(), library: "Right".into(), modules: vec!["Right".into()], links: true, standalone: None },
+                Natives { package: "r".into(), library: "Base".into(), modules: vec!["Base".into()], links: true, standalone: None },
+                Natives { package: "r".into(), library: "Left".into(), modules: vec!["Left".into()], links: true, standalone: None },
             ],
             custom_targets: Vec::new(),
             elab_only_targets: Vec::new(),
@@ -4377,7 +4467,7 @@ mod tests {
             targets: Vec::new(),
             modules: big_mods,
             env: Vec::new(),
-            natives: vec![Natives { package: "r".into(), library: "N0".into(), modules: vec!["N0".into()], standalone: None }],
+            natives: vec![Natives { package: "r".into(), library: "N0".into(), modules: vec!["N0".into()], links: true, standalone: None }],
             custom_targets: Vec::new(),
             elab_only_targets: Vec::new(),
             needs: Vec::new(),
@@ -5317,6 +5407,7 @@ mod tests {
             library: "lib".into(),
             modules: vec!["Dep.A".into()],
             file: None,
+            foreign: Default::default(),
             hash: String::new(),
             inputs: Vec::new(),
             trace: None,
@@ -5591,9 +5682,9 @@ mod tests {
             modules: Vec::new(),
             env: Vec::new(),
             natives: vec![
-                Natives { package: "a".into(), library: "LA".into(), modules: vec!["A".into()], standalone: None },
-                Natives { package: "b".into(), library: "LB".into(), modules: vec!["B".into()], standalone: Some(s_empty.clone()) },
-                Natives { package: "c".into(), library: "LC".into(), modules: vec!["C".into()], standalone: Some(s_opts.clone()) },
+                Natives { package: "a".into(), library: "LA".into(), modules: vec!["A".into()], links: true, standalone: None },
+                Natives { package: "b".into(), library: "LB".into(), modules: vec!["B".into()], links: true, standalone: Some(s_empty.clone()) },
+                Natives { package: "c".into(), library: "LC".into(), modules: vec!["C".into()], links: true, standalone: Some(s_opts.clone()) },
             ],
             leap_only: false,
             olean_only: false,
@@ -5695,6 +5786,7 @@ mod tests {
             library: "DepNative".into(),
             modules: vec!["Dep.Native".into()],
             file: None,
+            foreign: Default::default(),
             hash: String::new(),
             inputs: Vec::new(),
             trace: None,
@@ -5710,6 +5802,7 @@ mod tests {
                 package: "dep".into(),
                 library: "DepNative".into(),
                 modules: vec!["Dep.Native".into()],
+                links: true,
                 standalone: None,
             }],
             leap_only: false,
@@ -5904,6 +5997,7 @@ mod tests {
                 module: "App.Check".into(),
                 rel_file: "App/Check.lean".into(),
                 should_precompile_imports: false,
+                library: Some(0),
             })
         );
         assert_eq!(
@@ -5912,6 +6006,7 @@ mod tests {
                 module: "Tool".into(),
                 rel_file: "Tool.lean".into(),
                 should_precompile_imports: false,
+                library: None,
             })
         );
     }

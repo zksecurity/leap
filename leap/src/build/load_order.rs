@@ -3,9 +3,10 @@
 //! a label in the list, with the dependencies that Lake's build of it has.
 #![forbid(unsafe_code)]
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::cell::OnceCell;
+use std::path::{Path, PathBuf};
 
 /// A shared library that a target of the project builds (`Lake.Dynlib`).
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
@@ -42,15 +43,38 @@ pub struct Library {
     pub precompile: bool,
     /// `Module.shouldPrecompileImports` of its modules.
     pub precompile_imports: bool,
+    /// Whether it takes more than its modules (`Plan::natives`).
+    pub natives: bool,
     /// All its modules, in the order of Lake's `modules` facet, by their index.
     pub modules: Vec<usize>,
-    /// The `extern_lib`s of its package, its `moreLinkLibs`, and its package's and its own `dynlibs`, once they are built.
+    /// Once they are built.
     #[serde(skip)]
+    pub foreign: ForeignLibraries,
+}
+
+/// The shared libraries of other code that a library links or has Lean load.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignLibraries {
+    /// Its package's `extern_lib`s.
     pub extern_libs: Vec<Foreign>,
-    #[serde(skip)]
     pub more_link_libs: Vec<Foreign>,
-    #[serde(skip)]
+    /// Its package's `dynlibs` and its own.
     pub dynlibs: Vec<Foreign>,
+}
+
+impl ForeignLibraries {
+    /// Every one of them, with those that they need.
+    pub fn paths(&self) -> Vec<&Path> {
+        let mut paths = Vec::new();
+        let mut open: Vec<&Foreign> = self.extern_libs.iter().chain(&self.more_link_libs).chain(&self.dynlibs).rev().collect();
+        while let Some(library) = open.pop() {
+            if paths.contains(&library.path.as_path()) { continue; }
+            paths.push(&library.path);
+            open.extend(library.deps.iter().chain(&library.runtime_only_deps).rev());
+        }
+        paths
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -81,12 +105,154 @@ pub struct Tables {
     pub modules: Vec<Module>,
 }
 
+impl Tables {
+    /// The modules that `starts` name, with all that these import, each after its imports: the order in which Lake collects them
+    /// (`collectImportsAux`). The imports of a build have no cycle.
+    fn closure(&self, starts: impl IntoIterator<Item = usize>) -> Vec<usize> {
+        let (mut seen, mut all, mut open) = (vec![false; self.modules.len()], Vec::new(), Vec::new());
+        for start in starts {
+            if !std::mem::replace(&mut seen[start], true) { open.push((start, 0)); }
+            while let Some((module, next)) = open.last_mut() {
+                let Some(&import) = self.modules[*module].imports.get(*next) else {
+                    all.push(*module);
+                    open.pop();
+                    continue;
+                };
+                *next += 1;
+                if !std::mem::replace(&mut seen[import], true) { open.push((import, 0)); }
+            }
+        }
+        all
+    }
+
+    /// The libraries of what `library`'s modules import, as `LeanLib.recBuildShared` collects them.
+    fn imported(&self, library: usize) -> Vec<usize> {
+        let mut seen = FxHashSet::from_iter([self.libraries[library].name.as_str()]);
+        let imports = self.libraries[library].modules.iter().flat_map(|&m| &self.modules[m].imports).copied();
+        self.closure(imports).into_iter().map(|import| self.modules[import].library)
+            .filter(|&l| seen.insert(self.libraries[l].name.as_str())).collect()
+    }
+
+    /// What decides, besides the C libraries, the order in which those come that the shared library of `library` needs.
+    pub fn order_text(&self, library: usize) -> String {
+        let name = |l: usize| [self.libraries[l].package.as_str(), self.libraries[l].name.as_str()].join("/");
+        std::iter::once(library).chain(self.imported(library)).map(name).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The libraries whose shared library is in each module's list ([`Graph::list`]), by module.
+    pub fn listed(&self) -> Vec<LibrarySet> {
+        let none = LibrarySet(vec![0; self.libraries.len().div_ceil(64)]);
+        if !self.libraries.iter().any(|l| l.precompile || l.precompile_imports) { return vec![none; self.modules.len()]; }
+        // By module, the libraries of all that it imports, and of the precompiled ones among that.
+        let (mut all, mut precompiled) = (vec![none.clone(); self.modules.len()], vec![none.clone(); self.modules.len()]);
+        for module in self.closure(0..self.modules.len()) {
+            for &import in &self.modules[module].imports {
+                let library = self.modules[import].library;
+                for (sets, counts) in [(&mut all, true), (&mut precompiled, self.libraries[library].precompile)] {
+                    let mut set = std::mem::replace(&mut sets[module], LibrarySet(Vec::new()));
+                    set.add(&sets[import]);
+                    if counts { set.insert(library); }
+                    sets[module] = set;
+                }
+            }
+        }
+        // By library, itself and those that its shared library needs.
+        let needed: Vec<LibrarySet> = (0..self.libraries.len()).map(|start| {
+            let (mut needed, mut open) = (none.clone(), vec![start]);
+            while let Some(library) = open.pop() {
+                if needed.contains(library) { continue; }
+                needed.insert(library);
+                let mut imported = none.clone();
+                for &m in &self.libraries[library].modules { imported.add(&all[m]); }
+                open.extend(imported.iter());
+            }
+            needed
+        }).collect();
+        (0..self.modules.len()).map(|module| {
+            let own = &self.libraries[self.modules[module].library];
+            let mut listed = none.clone();
+            // The shared libraries of a precompiled library's own modules need all that these import.
+            let imported = if own.precompile_imports || own.precompile_modules { &all[module] } else { &precompiled[module] };
+            for library in imported.iter().filter(|&l| self.libraries[l].name != own.name) { listed.add(&needed[library]); }
+            listed
+        }).collect()
+    }
+
+    /// Which libraries have C code that Lean loads for the modules `planned`: those in their lists, and with `precompileImports`
+    /// the modules' own.
+    pub fn linked(&self, planned: &FxHashSet<&str>) -> LibrarySet {
+        let mut linked = LibrarySet(vec![0; self.libraries.len().div_ceil(64)]);
+        for (module, listed) in self.modules.iter().zip(self.listed()) {
+            if !planned.contains(module.name.as_str()) { continue; }
+            linked.add(&listed);
+            if self.libraries[module.library].precompile_imports { linked.insert(module.library); }
+        }
+        linked
+    }
+
+    /// Have the module `name` import `imports`, as a file's text does that is not the saved one. One that the tables don't have is of
+    /// the library `library`, or of none, for which Lean loads what it does for an importer of the modules (`setupExternalModule`).
+    pub fn set_imports(&mut self, name: &str, library: Option<usize>, imports: &[String]) {
+        let index: FxHashMap<&str, usize> = self.modules.iter().enumerate().map(|(i, m)| (m.name.as_str(), i)).collect();
+        let mut found = Vec::new();
+        for import in imports {
+            if let Some(&i) = index.get(import.as_str()) && import != name && !found.contains(&i) { found.push(i); }
+        }
+        if let Some(&module) = index.get(name) {
+            self.modules[module].imports = found;
+            return;
+        }
+        let library = library.unwrap_or_else(|| {
+            self.libraries.push(Library::default());
+            self.libraries.len() - 1
+        });
+        self.modules.push(Module { name: name.to_owned(), shared: name.to_owned(), library, imports: found });
+    }
+
+    /// Add what `other`, of the same workspace, has more.
+    pub fn merge(&mut self, other: Tables) {
+        let key = |l: &Library| (l.package.clone(), l.name.clone());
+        let mut libraries: FxHashMap<(String, String), usize> = self.libraries.iter().enumerate().map(|(i, l)| (key(l), i)).collect();
+        let library: Vec<usize> = other.libraries.iter().map(|l| *libraries.entry(key(l)).or_insert_with(|| {
+            self.libraries.push(Library { modules: Vec::new(), ..l.clone() });
+            self.libraries.len() - 1
+        })).collect();
+        let known = self.modules.len();
+        let mut modules: FxHashMap<String, usize> = self.modules.iter().enumerate().map(|(i, m)| (m.name.clone(), i)).collect();
+        let module: Vec<usize> = other.modules.iter().map(|m| *modules.entry(m.name.clone()).or_insert_with(|| {
+            self.modules.push(Module { library: library[m.library], imports: Vec::new(), ..m.clone() });
+            self.modules.len() - 1
+        })).collect();
+        for (m, &i) in other.modules.iter().zip(&module) {
+            if i >= known { self.modules[i].imports = m.imports.iter().map(|&import| module[import]).collect(); }
+        }
+        for (l, &i) in other.libraries.iter().zip(&library) {
+            if l.modules.len() > self.libraries[i].modules.len() { self.libraries[i].modules = l.modules.iter().map(|&m| module[m]).collect(); }
+        }
+    }
+
+    /// [`Self::linked`], by package and name.
+    pub fn linked_names(&self, planned: &FxHashSet<&str>) -> FxHashSet<(&str, &str)> {
+        self.linked(planned).iter().map(|l| (self.libraries[l].package.as_str(), self.libraries[l].name.as_str())).collect()
+    }
+}
+
+/// A set of a table's libraries, by their indices.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LibrarySet(Vec<u64>);
+
+impl LibrarySet {
+    fn insert(&mut self, library: usize) { self.0[library / 64] |= 1 << (library % 64); }
+    fn add(&mut self, other: &Self) { self.0.iter_mut().zip(&other.0).for_each(|(a, b)| *a |= b); }
+    pub fn contains(&self, library: usize) -> bool { self.0[library / 64] >> (library % 64) & 1 != 0 }
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ { (0..self.0.len() * 64).filter(|&l| self.contains(l)) }
+}
+
+/// The tables with the C libraries, which are known once they are built.
 pub struct Graph {
-    pub libraries: Vec<Library>,
-    pub modules: Vec<Module>,
-    /// `Module.transImports` and `Module.precompileImports`, by module.
-    trans: Vec<Option<Vec<usize>>>,
-    precompiled: Vec<Option<Vec<usize>>>,
+    tables: Tables,
+    /// By library, the other libraries whose modules its modules import, in Lake's order.
+    imported: Vec<OnceCell<Vec<usize>>>,
 }
 
 #[derive(Clone)]
@@ -97,48 +263,19 @@ enum Node<'a> {
 }
 
 impl Graph {
-    pub fn new(Tables { libraries, modules }: Tables) -> Self {
-        let none = || vec![None; modules.len()];
-        Self { trans: none(), precompiled: none(), libraries, modules }
-    }
+    pub fn new(tables: Tables) -> Self { Self { imported: vec![OnceCell::new(); tables.libraries.len()], tables } }
 
-    fn library(&self, module: usize) -> &Library { &self.libraries[self.modules[module].library] }
+    fn library(&self, module: usize) -> &Library { &self.tables.libraries[self.tables.modules[module].library] }
 
-    /// `collectImportsAux`: the collected imports of each of `imports`, then it itself when `own` says so. The imports of
-    /// a build have no cycle.
-    fn collect(&self, imports: &[usize], collected: &[Option<Vec<usize>>], own: impl Fn(usize) -> bool) -> Vec<usize> {
-        let (mut seen, mut all) = (FxHashSet::default(), Vec::new());
-        for &import in imports {
-            let theirs = collected[import].as_deref().expect("an import's own imports");
-            for &module in theirs.iter().chain(own(import).then_some(&import)) {
-                if seen.insert(module) { all.push(module); }
-            }
-        }
-        all
-    }
-
-    /// Work out `trans` and `precompiled` of `module` and its imports.
-    fn resolve(&mut self, module: usize) {
-        let mut todo = vec![module];
-        while let Some(&next) = todo.last() {
-            if self.trans[next].is_some() { todo.pop(); continue; }
-            let missing: Vec<usize> = self.modules[next].imports.iter().copied().filter(|&i| self.trans[i].is_none()).collect();
-            if !missing.is_empty() { todo.extend(missing); continue; }
-            let imports = &self.modules[next].imports;
-            let trans = self.collect(imports, &self.trans, |_| true);
-            let precompiled = self.collect(imports, &self.precompiled, |i| self.library(i).precompile);
-            (self.trans[next], self.precompiled[next]) = (Some(trans), Some(precompiled));
-            todo.pop();
-        }
-    }
+    fn imported(&self, library: usize) -> &[usize] { self.imported[library].get_or_init(|| self.tables.imported(library)) }
 
     /// `Module.fetchImportLibs` for a module of library `own`: an import of the same library by itself, one of another by its
     /// whole library. Lake tells libraries apart by their names alone.
     fn import_libraries(&self, own: &str, imports: &[usize], modules: bool, all: bool) -> Vec<Node<'_>> {
         let (mut seen, mut nodes) = (FxHashSet::default(), Vec::new());
         for &import in imports {
-            let index = self.modules[import].library;
-            let library = &self.libraries[index];
+            let index = self.tables.modules[import].library;
+            let library = &self.tables.libraries[index];
             if seen.contains(library.name.as_str()) { continue; }
             if library.name == own {
                 if modules { nodes.push(Node::Module(import)); }
@@ -152,15 +289,15 @@ impl Graph {
 
     fn name(&self, node: &Node<'_>) -> String {
         match *node {
-            Node::Library(i) => self.libraries[i].shared.clone(),
-            Node::Module(i) => self.modules[i].shared.clone(),
+            Node::Library(i) => self.tables.libraries[i].shared.clone(),
+            Node::Module(i) => self.tables.modules[i].shared.clone(),
             Node::Foreign(f) => f.name.clone(),
         }
     }
 
     fn is_plugin(&self, node: &Node<'_>) -> bool {
         match *node {
-            Node::Library(i) => self.libraries[i].plugin,
+            Node::Library(i) => self.tables.libraries[i].plugin,
             Node::Module(_) => true,
             Node::Foreign(f) => f.plugin,
         }
@@ -169,24 +306,18 @@ impl Graph {
     /// The libraries that the shared library `node` needs: those that `LeanLib.recBuildShared` and `Module.recBuildDynlib` link.
     fn dependencies<'a>(&'a self, node: &Node<'a>) -> Vec<Node<'a>> {
         let linked = |library: usize| {
-            let library = &self.libraries[library];
-            library.more_link_libs.iter().chain(&library.extern_libs).map(Node::Foreign)
+            let library = &self.tables.libraries[library];
+            library.foreign.more_link_libs.iter().chain(&library.foreign.extern_libs).map(Node::Foreign)
         };
         match *node {
             Node::Library(i) => {
-                let mut seen = FxHashSet::from_iter([self.libraries[i].name.as_str()]);
-                let mut all = FxHashSet::default();
-                let mut nodes = Vec::new();
-                for import in self.libraries[i].modules.iter().flat_map(|&m| self.trans[m].as_deref().expect("a library's module")) {
-                    let library = self.modules[*import].library;
-                    if all.insert(*import) && seen.insert(self.libraries[library].name.as_str()) { nodes.push(Node::Library(library)); }
-                }
+                let mut nodes: Vec<_> = self.imported(i).iter().map(|&l| Node::Library(l)).collect();
                 nodes.extend(linked(i));
                 nodes
             }
             Node::Module(i) => {
-                let library = self.modules[i].library;
-                let mut nodes = self.import_libraries(&self.libraries[library].name, &self.modules[i].imports, true, true);
+                let library = self.tables.modules[i].library;
+                let mut nodes = self.import_libraries(&self.tables.libraries[library].name, &self.tables.modules[i].imports, true, true);
                 nodes.extend(linked(library));
                 nodes
             }
@@ -195,33 +326,27 @@ impl Graph {
     }
 
     /// What `lean` loads before it elaborates `module`, in order (`computeModuleDeps`).
-    pub fn list(&mut self, module: usize) -> Vec<Entry> {
-        self.resolve(module);
-        // The shared library of an import's library needs the imports of all its modules, which reach further libraries.
-        let all = self.library(module).precompile_imports;
-        let mut todo: Vec<usize> = self.trans[module].as_deref().expect("resolved").iter().map(|&i| self.modules[i].library)
-            .filter(|&l| all || self.libraries[l].precompile).collect();
-        let mut done = FxHashSet::default();
-        while let Some(library) = todo.pop() {
-            if !done.insert(library) { continue; }
-            for m in self.libraries[library].modules.clone() {
-                self.resolve(m);
-                todo.extend(self.trans[m].as_deref().expect("resolved").iter().map(|&i| self.modules[i].library));
-            }
-        }
+    pub fn list(&self, module: usize) -> Vec<Entry> {
         let own = self.library(module);
-        let imports = if own.precompile_imports { &self.trans } else { &self.precompiled };
-        let imports = imports[module].as_deref().expect("resolved");
-        let libraries = self.import_libraries(&own.name, imports, own.precompile_modules, own.precompile_imports);
+        let mut imports = self.tables.closure(self.tables.modules[module].imports.iter().copied());
+        if !own.precompile_imports { imports.retain(|&i| self.library(i).precompile); }
+        let libraries = self.import_libraries(&own.name, &imports, own.precompile_modules, own.precompile_imports);
+        let before = own.foreign.extern_libs.iter().filter(|_| own.precompile_imports).chain(&own.foreign.dynlibs).map(|f| Entry::Foreign(f.path.clone()));
+        before.chain(self.ordered(&libraries)).collect()
+    }
+
+    /// What `lean` loads with the shared library of `library` alone.
+    pub fn list_of_library(&self, library: usize) -> Vec<Entry> { self.ordered(&[Node::Library(library)]) }
+
+    fn ordered(&self, libraries: &[Node<'_>]) -> Vec<Entry> {
         let (mut seen, mut order) = (FxHashSet::default(), Vec::new());
-        for node in &libraries { self.visit(node, &mut seen, &mut order); }
+        for node in libraries { self.visit(node, &mut seen, &mut order); }
         let (plugins, others): (Vec<_>, Vec<_>) = order.iter().partition(|node| self.is_plugin(node));
-        let before = own.extern_libs.iter().filter(|_| own.precompile_imports).chain(&own.dynlibs).map(|f| Entry::Foreign(f.path.clone()));
-        before.chain(others.into_iter().chain(plugins).map(|node| match *node {
+        others.into_iter().chain(plugins).map(|node| match *node {
             Node::Library(i) => Entry::Library(i),
             Node::Module(i) => Entry::Module(i),
             Node::Foreign(f) => Entry::Foreign(f.path.clone()),
-        })).collect()
+        }).collect()
     }
 
     /// `mkLoadOrder`: a library after those it needs, each name once.
@@ -229,6 +354,76 @@ impl Graph {
         if !seen.insert(self.name(node)) { return; }
         for dependency in self.dependencies(node) { self.visit(&dependency, seen, order); }
         order.push(node.clone());
+    }
+}
+
+/// What [`Loads`] are of.
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct LoadInputs {
+    pub tables: Tables,
+    pub natives: Vec<super::plan::NativeFile>,
+}
+
+/// What Lean has loaded while it elaborates each of a build's modules.
+pub struct Loads {
+    graph: Graph,
+    modules: FxHashMap<String, usize>,
+    /// By library, the shared library of its `moreLinkObjs`, which Lake links into the library's own.
+    objects: Vec<Option<PathBuf>>,
+}
+
+impl Load {
+    /// The shared library of other code than Lean's in it.
+    pub fn file(&self) -> Option<&PathBuf> {
+        match self {
+            Load::Library { objects, .. } => objects.as_ref(),
+            Load::Module(_) => None,
+            Load::Foreign(file) => Some(file),
+        }
+    }
+}
+
+/// What a module's list holds, for the lookup of a C function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Load {
+    /// The native code of a library's modules, with what it links of its own.
+    Library { library: usize, objects: Option<PathBuf> },
+    /// The native code of one module.
+    Module(String),
+    Foreign(PathBuf),
+}
+
+impl Loads {
+    pub fn new(LoadInputs { mut tables, natives }: LoadInputs) -> Self {
+        let objects = tables.libraries.iter_mut().map(|library| {
+            let file = natives.iter().find(|f| f.package == library.package && f.library == library.name)?;
+            library.foreign = file.foreign.clone();
+            file.file.clone()
+        }).collect();
+        let modules = tables.modules.iter().enumerate().map(|(i, m)| (m.name.clone(), i)).collect();
+        Self { graph: Graph::new(tables), modules, objects }
+    }
+
+    /// The library of `module`, when it is one of the project's or its packages'.
+    pub fn library(&self, module: &str) -> Option<usize> { Some(self.graph.tables.modules[*self.modules.get(module)?].library) }
+
+    /// Whether the library of `module` links or has Lean load other code than Lean's.
+    pub fn has_foreign(&self, module: &str) -> bool {
+        self.library(module).is_some_and(|l| self.objects[l].is_some() || !self.graph.tables.libraries[l].foreign.paths().is_empty())
+    }
+
+    /// What is loaded for `module`.
+    pub fn of(&self, module: &str) -> Option<Vec<Load>> { Some(self.loads(self.graph.list(*self.modules.get(module)?))) }
+
+    /// What is loaded for a module that imports one of `library`.
+    pub fn of_importer(&self, library: usize) -> Vec<Load> { self.loads(self.graph.list_of_library(library)) }
+
+    fn loads(&self, list: Vec<Entry>) -> Vec<Load> {
+        list.into_iter().map(|entry| match entry {
+            Entry::Library(library) => Load::Library { library, objects: self.objects[library].clone() },
+            Entry::Module(module) => Load::Module(self.graph.tables.modules[module].name.clone()),
+            Entry::Foreign(path) => Load::Foreign(path),
+        }).collect()
     }
 }
 
@@ -240,6 +435,10 @@ mod tests {
         vec![Foreign { name: name.into(), path: format!("lib{name}.so").into(), plugin: false, deps: Vec::new(), runtime_only_deps: Vec::new() }]
     }
 
+    fn linked(name: &str) -> ForeignLibraries { ForeignLibraries { more_link_libs: foreign(name), ..Default::default() } }
+
+    fn loaded(name: &str) -> ForeignLibraries { ForeignLibraries { dynlibs: foreign(name), ..Default::default() } }
+
     /// The lists in the setups that Lake 4.37 writes for these modules.
     #[test]
     fn modules_load_what_lake_lists() {
@@ -247,21 +446,22 @@ mod tests {
             package: "p".into(), name: name.into(), shared: format!("p_{name}"), plugin: modules.len() == 1, modules: modules.into(), ..Default::default()
         };
         let libraries = vec![
-            Library { more_link_libs: foreign("lib1"), ..library("Hidden", &[0]) },
-            Library { precompile_modules: true, precompile: true, precompile_imports: true, more_link_libs: foreign("lib2"), ..library("A", &[1, 2]) },
+            Library { foreign: linked("lib1"), ..library("Hidden", &[0]) },
+            Library { precompile_modules: true, precompile: true, precompile_imports: true, foreign: linked("lib2"), ..library("A", &[1, 2]) },
             library("Consumer", &[3]),
-            Library { dynlibs: foreign("lib3"), ..library("Own", &[4]) },
-            Library { more_link_libs: foreign("lib2"), ..library("Plain", &[5]) },
+            Library { foreign: loaded("lib3"), ..library("Own", &[4]) },
+            Library { foreign: linked("lib2"), ..library("Plain", &[5]) },
             Library { precompile_imports: true, ..library("PreImp", &[6]) },
-            Library { dynlibs: foreign("lib3"), ..library("PlainUser", &[7]) },
-            Library { precompile: true, more_link_libs: foreign("lib2"), ..library("LibOnly", &[8]) },
+            Library { foreign: loaded("lib3"), ..library("PlainUser", &[7]) },
+            Library { precompile: true, foreign: linked("lib2"), ..library("LibOnly", &[8]) },
             library("UsesLibOnly", &[9]),
         ];
         let modules = [
             ("Hidden", 0, vec![]), ("A_Focus", 1, vec![]), ("A_Extra", 1, vec![0]), ("Consumer", 2, vec![1]), ("Own", 3, vec![1]),
             ("Plain", 4, vec![]), ("PreImp", 5, vec![5]), ("PlainUser", 6, vec![5]), ("LibOnly", 7, vec![]), ("UsesLibOnly", 8, vec![8]),
         ].map(|(name, library, imports)| Module { name: name.into(), shared: format!("p_{name}"), library, imports });
-        let mut graph = Graph::new(Tables { libraries, modules: modules.into() });
+        let tables = Tables { libraries, modules: modules.into() };
+        let (listed, graph) = (tables.listed(), Graph::new(tables));
         let (library, file) = (Entry::Library, |k: u32| Entry::Foreign(format!("liblib{k}.so").into()));
         for (module, list) in [
             (0, vec![]),
@@ -273,7 +473,10 @@ mod tests {
             (7, vec![file(3)]),
             (9, vec![file(2), library(7)]),
         ] {
-            assert_eq!(graph.list(module), list, "{}", graph.modules[module].name);
+            assert_eq!(graph.list(module), list, "{}", graph.tables.modules[module].name);
+            let mut libraries: Vec<usize> = list.iter().filter_map(|entry| if let Entry::Library(l) = entry { Some(*l) } else { None }).collect();
+            libraries.sort_unstable();
+            assert_eq!(listed[module].iter().collect::<Vec<_>>(), libraries, "{}", graph.tables.modules[module].name);
         }
     }
 }

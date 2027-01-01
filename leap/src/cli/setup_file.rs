@@ -27,6 +27,7 @@ use super::{
 };
 use crate::artifact::{Artifact, Hash};
 use crate::build::deps::{DependencySet, SetManifest};
+use crate::build::load_order::{Load, LoadInputs, Loads};
 use crate::build::plan::{Import, Plan};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -407,6 +408,8 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
             }
         };
 
+        dep_plan.add_file_natives(&module_name, identified.as_ref().and_then(|m| m.library), &direct_ws_imports);
+
         // Full transitive workspace import closure (both public and private imports, matching `inServer := true`).
         let plan_by_name: FxHashMap<&str, &crate::build::plan::Module> =
             dep_plan.modules.iter().map(|m| (m.name.as_str(), m)).collect();
@@ -469,14 +472,11 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
             import_arts.insert(mod_name.clone(), vec![vec![art_path]]);
         }
 
-        let (native_rows, _) = ws.available_natives(&dep_plan);
-        let mut seen_dynlibs: FxHashSet<PathBuf> = Default::default();
-        for row in native_rows {
-            if let Some(lib_path) = row.file
-                && row.modules.iter().any(|m| trans_ws_set.contains(m))
-                && seen_dynlibs.insert(lib_path.clone())
-            {
-                dynlibs.push(lib_path);
+        let (natives, _) = ws.available_natives(&dep_plan);
+        if let Some(tables) = dep_plan.load_tables.take() {
+            let loads = Loads::new(LoadInputs { tables, natives }).of(&module_name).expect("the file's libraries");
+            for file in loads.iter().filter_map(Load::file) {
+                if !dynlibs.contains(file) { dynlibs.push(file.clone()); }
             }
         }
     }
