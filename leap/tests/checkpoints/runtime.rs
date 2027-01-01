@@ -3676,4 +3676,31 @@ theorem ok : 1 + 1 = 2 := rfl
     assert!(after.status.success(), "post-fallback run failed:\n{after_stdout}\n{after_logs}");
     assert!(after_stdout.contains("https://after.example/"), "expected fresh manualRoot:\n{after_stdout}");
     assert!(!after_logs.contains("meta.kept_inits: warm fallback"), "post-fallback run must not repeat fallback:\n{after_logs}");
+
+    // 6. Standalone single-file `leap lean` (which scopes active modules via `active_scope`) hits the
+    //    kept-init image and recomputes deferred `Lean.manualRoot` against the warm environment.
+    let solo = root.join("solo");
+    fs::create_dir_all(&solo).unwrap();
+    fs::write(solo.join("Solo.lean"), "import Lean\n#eval Lean.manualRoot\ntheorem ok : 1 + 1 = 2 := rfl\n").unwrap();
+    let mut solo_cmd = Command::new(&leap);
+    solo_cmd
+        .args(["lean", "Solo.lean"])
+        .current_dir(&solo)
+        .env("HOME", &leap_home)
+        .env("XDG_CACHE_HOME", &xdg_cache)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_TOOLCHAIN", toolchain_set())
+        .env("LEAP_LOG_STARTUP", "1")
+        .env("LEAN_MANUAL_ROOT", "https://solo.example")
+        .env("LEAP_BUILD_LANES", "1")
+        .env_remove("LEAP_NO_KEPT_INITS")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .env_remove("LEAP_BUILD_CACHE");
+    let solo_out = run_fixture_command(&mut solo_cmd);
+    let solo_stdout = String::from_utf8_lossy(&solo_out.stdout);
+    let solo_stderr = String::from_utf8_lossy(&solo_out.stderr);
+    assert!(solo_out.status.success(), "standalone `leap lean` failed:\n{solo_stdout}\n{solo_stderr}");
+    assert!(solo_stdout.contains("https://solo.example/"), "expected solo manualRoot:\n{solo_stdout}");
+    assert!(solo_stderr.contains("meta.kept_inits: warm hit"), "expected standalone `leap lean` to hit kept-init image:\n{solo_stderr}");
 }
