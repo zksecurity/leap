@@ -3170,13 +3170,20 @@ run_meta do
     let (_, leap_p1, leap_p2) = &results[1];
     assert_eq!(leap_p1, stock_p1, "build 1 probes diverged from stock");
     assert_eq!(leap_p2, stock_p2, "build 2 probes diverged from stock");
-    assert!(
-        stock_p1.iter().any(|l| l.contains("C_PROBE: sawIt=0 boxOutcome=1 fooNat=axiom/Test.B fooForced=thm/Test.A"))
-            || stock_p1.iter().any(|l| l.contains("C_PROBE: sawIt=0 boxOutcome=1") && l.contains("fooNat=") && l.contains("/Test.B") && l.contains("fooForced=thm/Test.A")),
+    assert_eq!(
+        stock_p1,
+        &[
+            "B_PROBE: sawIt=OfNat.ofNat.{0} Nat 0 (instOfNatNat 0) boxOutcome=OfNat.ofNat.{0} Nat 1 (instOfNatNat 1) fooNat=thm/local fooExp=axiom/Test.A fooChk=none/local fooForced=thm/Test.A".to_owned(),
+            "C_PROBE: sawIt=OfNat.ofNat.{0} Nat 0 (instOfNatNat 0) boxOutcome=OfNat.ofNat.{0} Nat 1 (instOfNatNat 1) fooNat=axiom/Test.B fooForced=thm/Test.A".to_owned(),
+        ],
         "unexpected stock build 1 probes: {stock_p1:?}"
     );
-    assert!(
-        stock_p2.iter().any(|l| l.contains("C_PROBE: sawIt=0 boxOutcome=2")),
-        "expected boxOutcome=2 after proof-shape edit: {stock_p2:?}"
+    assert_eq!(
+        stock_p2,
+        &[
+            "B_PROBE: sawIt=OfNat.ofNat.{0} Nat 0 (instOfNatNat 0) boxOutcome=OfNat.ofNat.{0} Nat 2 (instOfNatNat 2) fooNat=thm/local fooExp=axiom/Test.A fooChk=none/local fooForced=thm/Test.A".to_owned(),
+            "C_PROBE: sawIt=OfNat.ofNat.{0} Nat 0 (instOfNatNat 0) boxOutcome=OfNat.ofNat.{0} Nat 2 (instOfNatNat 2) fooNat=axiom/Test.B fooForced=thm/Test.A".to_owned(),
+        ],
+        "unexpected stock build 2 probes: {stock_p2:?}"
     );
 }
