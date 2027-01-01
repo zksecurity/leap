@@ -71,7 +71,7 @@ v4.37.0	v4.38.0-rc2	port	Lean/Elab/MutualDef.lean	3cd45d7740ee	241fd6fbd7a2	7d2e
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/MutualInductive.lean	360bb5319072	2071ea90fcca	e6d6eeeff058	ported Sort polymorphism and InductFlags in inductive.rs and command.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/PatternVar.lean	a615baaa198b	4cdac34bd018	27ab9ec863f6	ported byte_str literal pattern handling in pattern_vars.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/Basic.lean	c169c6942f03	2a0bc7b93c66	b5b0fe7624d7	docstring and shareCommon refactor only; no semantic change
-v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/Eqns.lean	2dd06fd2b391	ec8c91bba20d	43106e411032	ported 4.38 rwLitMatcherLHS?, simpMatchEqn?, and tryContradiction (useDecide := false)
+v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/Eqns.lean	2dd06fd2b391	ec8c91bba20d	e351bf9e6f12	ported 4.38 rwLitMatcherLHS?, simpMatchEqn?, and tryContradiction (useDecide := false)
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/EqnsUtils.lean	6ce1ea52a904	e17151b89ca8	2631f34a27b8	ported 4.38 rwLitMatcherLHS?, simpMatchEqn?, and tryContradiction (useDecide := false)
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/PartialFixpoint/Induction.lean	ce6671aad07f	e63348659c5a	d18c3ecfd9b3	ported mkAdmProj(n,i), fix_strong_induct with hle, and mkSomeLeHyp in fixpoint_induct.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/Structural/SmartUnfolding.lean	f77d9d7f017c	3e48f79a89b1	69b2a6967108	ported sunfoldMatchInputs bitmask in smart_unfolding.rs
@@ -279,7 +279,7 @@ v4.37.0	v4.38.0-rc2	view	Std.Internal.Sat.CNF.Clause	-	1791590f62e1	7b0b5f88723c
 v4.37.0	v4.38.0-rc2	port	Lean/Message.lean	e924dd5f5516	d5a3d635338a	c19569b0b4b8	MessageData.kind unchanged in 4.38; formatAux trace truncation runs in Lean fallback
 v4.37.0	v4.38.0-rc2	port	Lean/Parser.lean	b24214f5c798	4f5ce1244325	a6d1a498a81f	ported 4.38 byteStrLit builtin parenthesizer/formatter alias in pretty.rs, parenthesizer.rs, and formatter.rs
 v4.37.0	v4.38.0-rc2	port	Lean/PrettyPrinter/Formatter.lean	4b3d1c15cc5a	2a760c423106	17e2d484f92f	ported 4.38 byteStrLitNoAntiquot formatter (via PView::Lit) and byteStr alias in pretty.rs and formatter.rs
-v4.37.0	v4.38.0-rc2	port	Lean/Replay.lean	82cf21ae265c	3fe11413a142	a717f42e8cbe	ported 4.38 String/ByteArray/UInt8.ofNat pre-replay order, InductFlags, no-GMP olean v5, and ByteArray literals in leanchecker.rs, leanchecker_stream.rs, and olean_safe.rs
+v4.37.0	v4.38.0-rc2	port	Lean/Replay.lean	82cf21ae265c	3fe11413a142	ae63e243b7a3	ported 4.38 String/ByteArray/UInt8.ofNat pre-replay order, InductFlags, no-GMP olean v5, and ByteArray literals in leanchecker.rs, leanchecker_stream.rs, and olean_safe.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Setup.lean	c05a3bbd93a7	a8fc499598ce	4876e9247d14	4.38 only removes Idbg.idbgClientLoop; Import, ModuleHeader, Plugin, and ModuleSetup JSON schemas unchanged
 v4.37.0	v4.38.0-rc2	port	Std/Internal/Sat/CNF/Dimacs.lean	-	0a41c46de517	b8d00a34f64c	renamed from Std/Sat/CNF/Dimacs.lean in Lean 4.38; dimacs serialization unchanged in lrat.rs
 v4.37.0	v4.38.0-rc2	override	_private.Lean.ResolveName.0.Lean.ResolveName.resolvePrivateName	278cc6d8fcb9	751876fd7247	c45b74cf96a5	ported 4.38 mayBeReserved parameter in resolve_private_name (env.rs)
