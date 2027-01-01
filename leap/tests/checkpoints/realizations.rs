@@ -3029,7 +3029,7 @@ public theorem test (x : Nat) : fooNat x = x + 2 := by simp only [fooNat]
 run_meta do
   let nat := mkConst ``Nat
   let lhs := mkApp (mkConst `fooForced) (mkBVar 0)
-  let addNat := mkApp (mkConst ``instHAdd [0]) (mkConst ``instAddNat)
+  let addNat := mkApp2 (mkConst ``instHAdd [0]) nat (mkConst ``instAddNat)
   let rhs := mkAppN (mkConst ``HAdd.hAdd [0, 0, 0]) #[nat, nat, nat, addNat, mkBVar 0, mkNatLit 5]
   let eqTy := mkForall `n .default nat (mkApp3 (mkConst ``Eq [1]) nat lhs rhs)
   let eqVal := mkLambda `n .default nat (mkApp2 (mkConst ``Eq.refl [1]) nat lhs)
