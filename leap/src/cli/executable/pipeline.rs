@@ -11,12 +11,11 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    BuildCfg, ObjectMeta, Plan, Workspace, compute_import_world_hash, compute_obj_inputs_hash,
-    inspect_object_file, llvm, meta_objects_match, module_cgu_o_path, module_llvm_o_path,
-    objects_dir, program_dir, remove_stale_module_objects,
+    BuildCfg, FileStamp, ObjectMeta, Plan, Workspace, compute_import_world_hash,
+    compute_obj_inputs_hash, file_stamp, inspect_object_file, llvm, meta_objects_match,
+    module_cgu_o_path, module_llvm_o_path, objects_dir, program_dir, remove_stale_module_objects,
 };
 use crate::artifact::{DirectImport, Hash};
-use crate::build::executable::file_stamp;
 use crate::build::plan::{Exe, ExeLinkSpec};
 use lean_native::exe::CguSplitConfig;
 use lean_native::exe_build::{CancelGroup, ExeCompileFlags};
@@ -59,7 +58,7 @@ struct PipeModState {
     ll_hash: Hash,
     refused: Option<String>,
     failed: bool,
-    cgu_stamps: Vec<Option<crate::build::executable::FileStamp>>,
+    cgu_stamps: Vec<Option<FileStamp>>,
 }
 
 struct PipeQueue {
@@ -142,9 +141,7 @@ impl DirectLlvmPipeline {
             let Some(exe) = target.exe.as_ref() else {
                 continue;
             };
-            if !programs.direct_llvm_roots.contains(&exe.root)
-                || programs.refused.contains_key(&exe.root)
-            {
+            if programs.refused.contains_key(&exe.root) {
                 continue;
             }
             let Some(needed) = programs.closures.get(&exe.root) else {

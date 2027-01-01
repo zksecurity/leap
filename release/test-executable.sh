@@ -100,13 +100,11 @@ test "$("$file" two words)" = 'hello two words'
 test -f .lake/leap/executables/"$LEAP_TEST_PATCH"/*/stamp.json
 test -f .lake/leap/executables/"$LEAP_TEST_PATCH"/*/program.rsp
 test ! -e .lake/leap/executables/"$LEAP_TEST_PATCH"/*/request.json
-if [ "$(uname -s)" = Linux ]; then
-  # On Linux, the first native build must load the bundled programs/exe-world-base.bin directly
-  # rather than falling back to rebuilding a per-user cache file under $HOME/.cache/leap/.
-  if find "$HOME/.cache/leap" -maxdepth 1 -name 'exe-world-base-*.bin' | grep -q .; then
-    echo 'unexpected per-user exe-world-base cache file; bundled programs/exe-world-base.bin was not used' >&2
-    exit 1
-  fi
+# The first native build must load the bundled programs/exe-world-base.bin directly
+# rather than falling back to rebuilding a per-user cache file under $HOME/.cache/leap/.
+if find "$HOME/.cache/leap" -maxdepth 1 -name 'exe-world-base-*.bin' | grep -q .; then
+  echo 'unexpected per-user exe-world-base cache file; bundled programs/exe-world-base.bin was not used' >&2
+  exit 1
 fi
 id=$(file_inode "$file")
 build hello
@@ -239,15 +237,10 @@ TOML
     cat cached-dep.log >&2
     exit 1
   fi
-  if [ "$(uname -s)" = Linux ]; then
-    # Direct-LLVM builds native executables directly over cached dependency artifacts without
-    # rebuilding them or requiring C output.
-    if launcher; then echo 'expected native executable over cached dependency on Linux' >&2; exit 1; fi
-    test ! -e .lake/leap/executables/sources
-  else
-    grep -Fq 'warning: Main: using the launcher because dependency dep is cached without C output' cached-dep.log
-    launcher
-  fi
+  # Direct-LLVM builds native executables directly over cached dependency artifacts without
+  # rebuilding them or requiring C output.
+  if launcher; then echo 'expected native executable over cached dependency' >&2; exit 1; fi
+  test ! -e .lake/leap/executables/sources
   test "$("$file")" = '1'
 )
 (
@@ -331,13 +324,9 @@ LEAN
     if launcher; then echo 'expected native external code' >&2; exit 1; fi
     test "$(PATH=/nonexistent "$file")" = "$((84+n))"
   done
-  if [ "$(uname -s)" = Linux ]; then
-    test ! -e .lake/leap/executables/sources
-    nm .lake/leap/executables/"$LEAP_TEST_PATCH"/objects/Base.llvm.o >base.syms
-    grep -q ' T test_result$' base.syms
-  else
-    grep -q '"test_result"' .lake/leap/executables/sources/*/record.json
-  fi
+  test ! -e .lake/leap/executables/sources
+  nm .lake/leap/executables/"$LEAP_TEST_PATCH"/objects/Base.llvm.o >base.syms
+  grep -Eq ' T _?test_result$' base.syms
   echo 'extern void lean_load_plugin(void); void load(void) { lean_load_plugin(); }' >loader.c
   PATH=/nonexistent "$kit/bin/clang" -c loader.c -o extra.o
   build foreign >external.log 2>&1 || { cat external.log; exit 1; }
@@ -438,7 +427,7 @@ LEAN
   test "$("$file")" = legacy-loader
 )
 
-# Multiple executables in one workspace share compiled library `.c.o.export` objects,
+# Multiple executables in one workspace share compiled library `.llvm.o` objects,
 # and a library compiled under a `module` root (unchecked `meta` import) still refuses
 # a legacy consumer without recompiling the shared object.
 mkdir "$work/multi_exe"
@@ -471,11 +460,7 @@ TOML
   file=.lake/build/bin/exe_a
   if launcher; then echo 'expected native exe_a' >&2; exit 1; fi
   test "$("$file")" = 'A:shared-v1'
-  if [ "$(uname -s)" = Linux ]; then
-    shared_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/Shared.llvm.o"
-  else
-    shared_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/Shared.c.o.export"
-  fi
+  shared_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/Shared.llvm.o"
   test -f "$shared_o"
   stamp1=$(file_stamp "$shared_o")
   build exe_b
@@ -514,11 +499,7 @@ LEAN
   file=.lake/build/bin/mod_exe
   if launcher; then echo 'expected native mod_exe' >&2; exit 1; fi
   test "$("$file")" = mod-ok
-  if [ "$(uname -s)" = Linux ]; then
-    meta_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/MetaLoader.llvm.o"
-  else
-    meta_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/MetaLoader.c.o.export"
-  fi
+  meta_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/MetaLoader.llvm.o"
   test -f "$meta_o"
   meta_stamp=$(file_stamp "$meta_o")
   build leg_exe >leg_loader.log 2>&1 || { cat leg_loader.log; exit 1; }
@@ -642,10 +623,8 @@ LEAN
   test "$(PATH=/nonexistent "$file")" = 123
   test -f .lake/leap/executables/"$LEAP_TEST_PATCH"/*/request.json
   test ! -e .lake/leap/executables/"$LEAP_TEST_PATCH"/*/stamp.json
-  if [ "$(uname -s)" = Linux ]; then
-    test ! -e .lake/leap/executables/sources
-    test -f .lake/leap/executables/"$LEAP_TEST_PATCH"/objects/Helper.llvm.o
-  fi
+  test ! -e .lake/leap/executables/sources
+  test -f .lake/leap/executables/"$LEAP_TEST_PATCH"/objects/Helper.llvm.o
 )
 
 # Lake helper path (`moreLinkObjs`) skips unchecked workspace `meta` imports under a `module` root
@@ -726,7 +705,7 @@ C
 )
 
 # C compiler warnings / machine-code `moreLeancArgs` flags, arbitrary `@[extern c inline]`,
-# and `LEAN_CC`: on Linux, Lean modules stay on direct LLVM without emitting C.
+# and `LEAN_CC`: Lean modules stay on direct LLVM without emitting C.
 mkdir "$work/warn_test"
 cp lean-toolchain "$work/warn_test/"
 (
@@ -753,50 +732,65 @@ LEAN
   file=.lake/build/bin/warn_exe
   if launcher; then echo 'expected native code for warn_exe' >&2; exit 1; fi
   test "$("$file")" = "warn-ok 34 1 0"
-  if [ "$(uname -s)" = Linux ]; then
-    test ! -e .lake/leap/executables/sources
-    ! grep -F 'ignoring unapplied C compiler flag' warn.log
+  test ! -e .lake/leap/executables/sources
+  if grep -F 'ignoring unapplied C compiler flag' warn.log; then
+    exit 1
+  fi
+  if [[ $os == Darwin ]]; then
+    warn_o=$(find .lake/leap/executables/"$LEAP_TEST_PATCH" -name 'Main*.llvm.o' | head -n 1)
+    test -f "$warn_o"
+    otool -l "$warn_o" | grep -q '__debug_info'
+  else
     readelf -S "$file" | grep -q '\.debug_info'
-    kit=$(dirname "$(echo "$HOME"/.cache/leap/executable-kits/*/abi.tsv)")
+  fi
+  kit=$(dirname "$(echo "$HOME"/.cache/leap/executable-kits/*/abi.tsv)")
+  if [[ $os == Darwin ]]; then
+    sdk=$(/usr/bin/xcrun --show-sdk-path)
+    cat >"$work/cc_wrapper.sh" <<WRAP
+#!/usr/bin/env bash
+touch "$work/cc_wrapper.used"
+exec "$kit/bin/clang" --sysroot "$kit" -L "$kit/lib" -L "$kit/lib/libc" -L "$sdk/usr/lib" -fuse-ld=lld "\$@"
+WRAP
+  else
     cat >"$work/cc_wrapper.sh" <<WRAP
 #!/usr/bin/env bash
 touch "$work/cc_wrapper.used"
 exec "$kit/bin/clang" --sysroot "$kit" -L "$kit/lib" -L "$kit/lib/glibc" -lc -lc_nonshared -Wl,--as-needed -l:ld.so -Wl,--no-as-needed -lpthread_nonshared -Wl,--as-needed -Wl,-Bstatic -lgmp -lunwind -luv -lssl -lcrypto -Wl,-Bdynamic -Wl,--no-as-needed -fuse-ld=lld "\$@"
 WRAP
-    chmod +x "$work/cc_wrapper.sh"
-    LEAN_CC="$work/cc_wrapper.sh" build warn_exe
-    test -f "$work/cc_wrapper.used"
-    if launcher; then echo 'expected native code under LEAN_CC' >&2; exit 1; fi
-    test "$("$file")" = "warn-ok 34 1 0"
-    test ! -e .lake/leap/executables/sources
-    # Exercise `-O0`, `-Os`, and arch flags on Linux direct LLVM.
-    if [ "$(uname -m)" = x86_64 ]; then
-      arch_flag='"-march=x86-64"'
-    else
-      arch_flag='"-mcpu=generic"'
-    fi
-    sed -i "s/\"-O1\", \"-g\"/\"-Os\", $arch_flag/" lakefile.toml
-    build warn_exe
-    if launcher; then echo 'expected native code for -Os' >&2; exit 1; fi
-    test "$("$file")" = "warn-ok 34 1 0"
-    test ! -e .lake/leap/executables/sources
-    sed -i 's/"-Os"/"-O0"/' lakefile.toml
-    build warn_exe
-    if launcher; then echo 'expected native code for -O0' >&2; exit 1; fi
-    test "$("$file")" = "warn-ok 34 1 0"
-    test ! -e .lake/leap/executables/sources
-    # Unapplied code-changing flags warn once per target instead of being silently ignored.
-    sed -i 's/"-O0"/"-O0", "-ffast-math"/' lakefile.toml
-    build warn_exe >unapplied.log 2>&1 || { cat unapplied.log; exit 1; }
-    grep -F 'warning: Main: ignoring unapplied C compiler flag(s) for Lean modules: -ffast-math' unapplied.log
-    if launcher; then echo 'expected native code with unapplied-flag warning' >&2; exit 1; fi
-    test "$("$file")" = "warn-ok 34 1 0"
-  else
-    grep -F 'Wleap-test-unknown-warning' warn.log
   fi
+  chmod +x "$work/cc_wrapper.sh"
+  LEAN_CC="$work/cc_wrapper.sh" build warn_exe
+  test -f "$work/cc_wrapper.used"
+  if launcher; then echo 'expected native code under LEAN_CC' >&2; exit 1; fi
+  test "$("$file")" = "warn-ok 34 1 0"
+  test ! -e .lake/leap/executables/sources
+  # Exercise `-O0`, `-Os`, and arch flags on direct LLVM.
+  if [ "$(uname -m)" = x86_64 ]; then
+    arch_flag='"-march=x86-64"'
+  elif [[ $os == Darwin ]]; then
+    arch_flag='"-mcpu=apple-m1"'
+  else
+    arch_flag='"-mcpu=generic"'
+  fi
+  python3 -c 'import pathlib, sys; p = pathlib.Path("lakefile.toml"); p.write_text(p.read_text().replace(sys.argv[1], sys.argv[2]))' '"-O1", "-g"' "\"-Os\", $arch_flag"
+  build warn_exe
+  if launcher; then echo 'expected native code for -Os' >&2; exit 1; fi
+  test "$("$file")" = "warn-ok 34 1 0"
+  test ! -e .lake/leap/executables/sources
+  python3 -c 'import pathlib, sys; p = pathlib.Path("lakefile.toml"); p.write_text(p.read_text().replace(sys.argv[1], sys.argv[2]))' '"-Os"' '"-O0"'
+  build warn_exe
+  if launcher; then echo 'expected native code for -O0' >&2; exit 1; fi
+  test "$("$file")" = "warn-ok 34 1 0"
+  test ! -e .lake/leap/executables/sources
+  # Unapplied code-changing flags warn once per target instead of being silently ignored.
+  python3 -c 'import pathlib, sys; p = pathlib.Path("lakefile.toml"); p.write_text(p.read_text().replace(sys.argv[1], sys.argv[2]))' '"-O0"' '"-O0", "-ffast-math"'
+  build warn_exe >unapplied.log 2>&1 || { cat unapplied.log; exit 1; }
+  grep -F 'warning: Main: ignoring unapplied C compiler flag(s) for Lean modules: -ffast-math' unapplied.log
+  if launcher; then echo 'expected native code with unapplied-flag warning' >&2; exit 1; fi
+  test "$("$file")" = "warn-ok 34 1 0"
 )
 
-# `extern_lib` (`buildStaticLib`) builds and links cleanly on Linux without emitting Lean C.
+# `extern_lib` (`buildStaticLib`) builds and links cleanly without emitting Lean C.
 mkdir "$work/extern_lib_test"
 cp lean-toolchain "$work/extern_lib_test/"
 (
@@ -829,56 +823,53 @@ LEAN
   file=.lake/build/bin/ext_exe
   if launcher; then echo 'expected native code for extern_lib exe' >&2; exit 1; fi
   test "$("$file")" = 43
-  if [ "$(uname -s)" = Linux ]; then
-    test ! -e .lake/leap/executables/sources
-  fi
+  test ! -e .lake/leap/executables/sources
 )
 
 # Proof/theorem-only edits must skip delta re-extraction, object recompilation, and relinking,
 # while every non-IR metadata channel that can alter a compiled executable (main return type,
 # @[export] symbol, cross-module @[extern c inline], mixed init order, unused import init,
 # compiler.postponeCompile) must invalidate the cache and rebuild.
-if [ "$(uname -s)" = Linux ]; then
-  echo 'def greeting := "hi"' > Greetings.lean
-  build hello
-  o_file=.lake/leap/executables/"$LEAP_TEST_PATCH"/objects/Greetings.llvm.o
-  w_file=.lake/leap/executables/"$LEAP_TEST_PATCH"/objects/Greetings.llvm.o.world
-  test -f "$o_file"
-  test -f "$w_file"
-  before_o=$(stat -c '%i:%Y:%s' "$o_file")
-  before_w=$(stat -c '%i:%Y:%s' "$w_file")
-  before_bin=$(stat -c '%i:%Y:%s' "$file")
-  cat > Greetings.lean <<'LEAN'
+echo 'def greeting := "hi"' > Greetings.lean
+build hello
+o_file=.lake/leap/executables/"$LEAP_TEST_PATCH"/objects/Greetings.llvm.o
+w_file=.lake/leap/executables/"$LEAP_TEST_PATCH"/objects/Greetings.llvm.o.world
+test -f "$o_file"
+test -f "$w_file"
+before_o=$(file_stamp "$o_file")
+before_w=$(file_stamp "$w_file")
+before_bin=$(file_stamp "$file")
+cat > Greetings.lean <<'LEAN'
 /-- Docstring change only. -/
 def greeting := "hi"
 theorem noIrChange : True := trivial
 LEAN
-  build hello
-  after_o=$(stat -c '%i:%Y:%s' "$o_file")
-  after_w=$(stat -c '%i:%Y:%s' "$w_file")
-  after_bin=$(stat -c '%i:%Y:%s' "$file")
-  test "$before_w" != "$after_w" || { echo "expected .o.world header artifact_hash refresh on theorem edit: $before_w == $after_w" >&2; exit 1; }
-  test "$before_o" = "$after_o" || { echo "expected .llvm.o reuse on theorem edit: $before_o != $after_o" >&2; exit 1; }
-  test "$before_bin" = "$after_bin" || { echo "expected exe reuse on theorem edit: $before_bin != $after_bin" >&2; exit 1; }
-  test "$("$file" ok)" = 'hi ok'
-  # Second edit elsewhere (touching Main's theorem only) must leave Greetings' refreshed .o.world untouched.
-  cp Main.lean Main.lean.orig
-  printf '\ntheorem noIrChangeMain : True := trivial\n' >> Main.lean
-  build hello
-  after_w2=$(stat -c '%i:%Y:%s' "$w_file")
-  after_bin2=$(stat -c '%i:%Y:%s' "$file")
-  test "$after_w" = "$after_w2" || { echo "expected refreshed .o.world to stay untouched on later edit: $after_w != $after_w2" >&2; exit 1; }
-  test "$before_bin" = "$after_bin2" || { echo "expected exe reuse on second theorem edit: $before_bin != $after_bin2" >&2; exit 1; }
-  mv Main.lean.orig Main.lean
-  echo 'def greeting := "hi2"' > Greetings.lean
-  build hello
-  test "$("$file" ok)" = 'hi2 ok'
+build hello
+after_o=$(file_stamp "$o_file")
+after_w=$(file_stamp "$w_file")
+after_bin=$(file_stamp "$file")
+test "$before_w" != "$after_w" || { echo "expected .o.world header artifact_hash refresh on theorem edit: $before_w == $after_w" >&2; exit 1; }
+test "$before_o" = "$after_o" || { echo "expected .llvm.o reuse on theorem edit: $before_o != $after_o" >&2; exit 1; }
+test "$before_bin" = "$after_bin" || { echo "expected exe reuse on theorem edit: $before_bin != $after_bin" >&2; exit 1; }
+test "$("$file" ok)" = 'hi ok'
+# Second edit elsewhere (touching Main's theorem only) must leave Greetings' refreshed .o.world untouched.
+cp Main.lean Main.lean.orig
+printf '\ntheorem noIrChangeMain : True := trivial\n' >> Main.lean
+build hello
+after_w2=$(file_stamp "$w_file")
+after_bin2=$(file_stamp "$file")
+test "$after_w" = "$after_w2" || { echo "expected refreshed .o.world to stay untouched on later edit: $after_w != $after_w2" >&2; exit 1; }
+test "$before_bin" = "$after_bin2" || { echo "expected exe reuse on second theorem edit: $before_bin != $after_bin2" >&2; exit 1; }
+mv Main.lean.orig Main.lean
+echo 'def greeting := "hi2"' > Greetings.lean
+build hello
+test "$("$file" ok)" = 'hi2 ok'
 
-  mkdir "$work/cache_soundness"
-  cp lean-toolchain "$work/cache_soundness/"
-  (
-    cd "$work/cache_soundness"
-    cat >lakefile.toml <<'TOML'
+mkdir "$work/cache_soundness"
+cp lean-toolchain "$work/cache_soundness/"
+(
+  cd "$work/cache_soundness"
+  cat >lakefile.toml <<'TOML'
 name = "cache_soundness"
 [[lean_lib]]
 name = "Helper"
@@ -888,131 +879,131 @@ name = "SideEffect"
 name = "cs_exe"
 root = "Main"
 TOML
-    file=.lake/build/bin/cs_exe
-    cat >SideEffect.lean <<'LEAN'
+  file=.lake/build/bin/cs_exe
+  cat >SideEffect.lean <<'LEAN'
 initialize do
   IO.println "side-init"
 LEAN
-    cat >Helper.lean <<'LEAN'
+  cat >Helper.lean <<'LEAN'
 @[extern c inline "((#1) + 1)"]
 opaque inlineBump (x : UInt64) : UInt64
 
 @[export cs_sym_a]
 def exportedHelper (x : UInt64) : UInt64 := inlineBump x
 LEAN
-    cat >Main.lean <<'LEAN'
+  cat >Main.lean <<'LEAN'
 import Helper
 def main : IO Unit := do
   IO.println s!"bump={exportedHelper 10}"
 LEAN
-    build cs_exe
-    if launcher; then echo 'expected native cs_exe' >&2; exit 1; fi
-    test "$("$file")" = 'bump=11'
-    helper_o=.lake/leap/executables/"$LEAP_TEST_PATCH"/objects/Helper.llvm.o
-    nm "$helper_o" | grep -q ' T cs_sym_a$'
+  build cs_exe
+  if launcher; then echo 'expected native cs_exe' >&2; exit 1; fi
+  test "$("$file")" = 'bump=11'
+  helper_o=.lake/leap/executables/"$LEAP_TEST_PATCH"/objects/Helper.llvm.o
+  nm "$helper_o" | grep -Eq ' T _?cs_sym_a$'
 
-    # 1. Cross-module @[extern c inline] pattern change + @[export] symbol rename without IR body change.
-    cat >Helper.lean <<'LEAN'
+  # 1. Cross-module @[extern c inline] pattern change + @[export] symbol rename without IR body change.
+  cat >Helper.lean <<'LEAN'
 @[extern c inline "((#1) + 2)"]
 opaque inlineBump (x : UInt64) : UInt64
 
 @[export cs_sym_b]
 def exportedHelper (x : UInt64) : UInt64 := inlineBump x
 LEAN
-    build cs_exe
-    if launcher; then echo 'expected native cs_exe after inline/export edit' >&2; exit 1; fi
-    test "$("$file")" = 'bump=12'
-    nm "$helper_o" | grep -q ' T cs_sym_b$'
+  build cs_exe
+  if launcher; then echo 'expected native cs_exe after inline/export edit' >&2; exit 1; fi
+  test "$("$file")" = 'bump=12'
+  nm "$helper_o" | grep -Eq ' T _?cs_sym_b$'
 
-    # 2. Unused import with initialize side effect must rebuild Main's initializer.
-    cat >Main.lean <<'LEAN'
+  # 2. Unused import with initialize side effect must rebuild Main's initializer.
+  cat >Main.lean <<'LEAN'
 import Helper
 import SideEffect
 def main : IO Unit := do
   IO.println s!"bump={exportedHelper 10}"
 LEAN
-    build cs_exe
-    if launcher; then echo 'expected native cs_exe after adding SideEffect import' >&2; exit 1; fi
-    test "$("$file")" = "$(printf 'side-init\nbump=12')"
+  build cs_exe
+  if launcher; then echo 'expected native cs_exe after adding SideEffect import' >&2; exit 1; fi
+  test "$("$file")" = "$(printf 'side-init\nbump=12')"
 
-    # 3. Swapping source order of builtin_initialize and initialize must rebuild with new order.
-    cat >Main.lean <<'LEAN'
+  # 3. Swapping source order of builtin_initialize and initialize must rebuild with new order.
+  cat >Main.lean <<'LEAN'
 builtin_initialize do
   IO.println "init-builtin"
 initialize do
   IO.println "init-regular"
 def main : IO Unit := pure ()
 LEAN
-    build cs_exe
-    if launcher; then echo 'expected native cs_exe for init order A' >&2; exit 1; fi
-    test "$("$file")" = "$(printf 'init-builtin\ninit-regular')"
+  build cs_exe
+  if launcher; then echo 'expected native cs_exe for init order A' >&2; exit 1; fi
+  test "$("$file")" = "$(printf 'init-builtin\ninit-regular')"
 
-    cat >Main.lean <<'LEAN'
+  cat >Main.lean <<'LEAN'
 initialize do
   IO.println "init-regular"
 builtin_initialize do
   IO.println "init-builtin"
 def main : IO Unit := pure ()
 LEAN
-    build cs_exe
-    if launcher; then echo 'expected native cs_exe for init order B' >&2; exit 1; fi
-    test "$("$file")" = "$(printf 'init-regular\ninit-builtin')"
+  build cs_exe
+  if launcher; then echo 'expected native cs_exe for init order B' >&2; exit 1; fi
+  test "$("$file")" = "$(printf 'init-regular\ninit-builtin')"
 
-    # 4. Flipping main between IO Unit (`pure ()`) and IO UInt32 (`pure 0` / `pure 7`) has
-    #    identical Section::Ir for `pure ()` vs `pure 0`, and must still rebuild.
-    cat >Main.lean <<'LEAN'
+  # 4. Flipping main between IO Unit (`pure ()`) and IO UInt32 (`pure 0` / `pure 7`) has
+  #    identical Section::Ir for `pure ()` vs `pure 0`, and must still rebuild.
+  cat >Main.lean <<'LEAN'
 def main : IO Unit := pure ()
 LEAN
-    build cs_exe
-    if launcher; then echo 'expected native cs_exe for IO Unit' >&2; exit 1; fi
-    main_o=$(find .lake/leap/executables/"$LEAP_TEST_PATCH" -name 'Main.llvm.o' | head -n 1)
-    test -f "$main_o"
-    u_o=$(stat -c '%i:%Y:%s' "$main_o")
-    "$file"
+  build cs_exe
+  if launcher; then echo 'expected native cs_exe for IO Unit' >&2; exit 1; fi
+  main_o=$(find .lake/leap/executables/"$LEAP_TEST_PATCH" -name 'Main.llvm.o' | head -n 1)
+  test -f "$main_o"
+  u_o=$(file_stamp "$main_o")
+  "$file"
 
-    cat >Main.lean <<'LEAN'
+  cat >Main.lean <<'LEAN'
 def main : IO UInt32 := pure 0
 LEAN
-    build cs_exe
-    if launcher; then echo 'expected native cs_exe for IO UInt32 0' >&2; exit 1; fi
-    z_o=$(stat -c '%i:%Y:%s' "$main_o")
-    test "$u_o" != "$z_o" || { echo 'expected Main.llvm.o rebuild on IO Unit -> IO UInt32 flip' >&2; exit 1; }
-    "$file"
+  build cs_exe
+  if launcher; then echo 'expected native cs_exe for IO UInt32 0' >&2; exit 1; fi
+  z_o=$(file_stamp "$main_o")
+  test "$u_o" != "$z_o" || { echo 'expected Main.llvm.o rebuild on IO Unit -> IO UInt32 flip' >&2; exit 1; }
+  "$file"
 
-    cat >Main.lean <<'LEAN'
+  cat >Main.lean <<'LEAN'
 def main : IO UInt32 := pure 7
 LEAN
-    build cs_exe
-    if launcher; then echo 'expected native cs_exe for IO UInt32 7' >&2; exit 1; fi
-    set +e; "$file"; rc=$?; set -e
-    test "$rc" = 7 || { echo "expected exit code 7, got $rc" >&2; exit 1; }
+  build cs_exe
+  if launcher; then echo 'expected native cs_exe for IO UInt32 7' >&2; exit 1; fi
+  set +e; "$file"; rc=$?; set -e
+  test "$rc" = 7 || { echo "expected exit code 7, got $rc" >&2; exit 1; }
 
-    # 5. Flipping main back from IO UInt32 to IO Unit must rebuild and exit 0.
-    cat >Main.lean <<'LEAN'
+  # 5. Flipping main back from IO UInt32 to IO Unit must rebuild and exit 0.
+  cat >Main.lean <<'LEAN'
 def main : IO Unit := pure ()
 LEAN
-    build cs_exe
-    if launcher; then echo 'expected native cs_exe after IO UInt32 -> IO Unit flip' >&2; exit 1; fi
-    "$file"
-  )
+  build cs_exe
+  if launcher; then echo 'expected native cs_exe after IO UInt32 -> IO Unit flip' >&2; exit 1; fi
+  "$file"
+)
 
-  # Overlapped link must see updated dependency artifacts (never stale hashes from the previous
-  # workspace set) and match the non-overlapped SetManifest link byte for byte.
-  mkdir -p "$work/dep-change-lib" "$work/dep-change-app"
-  cp lean-toolchain "$work/dep-change-lib/"
-  cp lean-toolchain "$work/dep-change-app/"
-  (
-    cd "$work/dep-change-lib"
-    cat >lakefile.toml <<'TOML'
+# Overlapped link must see updated dependency artifacts (never stale hashes from the previous
+# workspace set) and match the non-overlapped SetManifest link byte for byte.
+mkdir -p "$work/dep-change-lib" "$work/dep-change-app"
+cp lean-toolchain "$work/dep-change-lib/"
+cp lean-toolchain "$work/dep-change-app/"
+(
+  cd "$work/dep-change-lib"
+  cat >lakefile.toml <<'TOML'
 name = "dep_change_lib"
 [[lean_lib]]
 name = "DepChange"
 TOML
-    cat >DepChange.lean <<'LEAN'
+  cat >DepChange.lean <<'LEAN'
 def depValue : Nat := 10
 LEAN
-    cd "$work/dep-change-app"
-    cat >lakefile.toml <<TOML
+  cd "$work/dep-change-app"
+  cat >lakefile.toml <<TOML
 name = "dep_change_app"
 [[require]]
 name = "dep_change_lib"
@@ -1021,41 +1012,41 @@ path = "$work/dep-change-lib"
 name = "dep_app"
 root = "Main"
 TOML
-    cat >Main.lean <<'LEAN'
+  cat >Main.lean <<'LEAN'
 import DepChange
 def main : IO Unit := IO.println s!"val={depValue}"
 LEAN
-    file=.lake/build/bin/dep_app
-    "$work/release/bin/lake" update
-    build dep_app
-    if launcher; then echo 'expected native dep_app on initial build' >&2; exit 1; fi
-    test "$("$file")" = "val=10"
+  file=.lake/build/bin/dep_app
+  "$work/release/bin/lake" update
+  build dep_app
+  if launcher; then echo 'expected native dep_app on initial build' >&2; exit 1; fi
+  test "$("$file")" = "val=10"
 
-    cat >"$work/dep-change-lib/DepChange.lean" <<'LEAN'
+  cat >"$work/dep-change-lib/DepChange.lean" <<'LEAN'
 def depValue : Nat := 99
 LEAN
-    build dep_app
-    if launcher; then echo 'expected native dep_app after dependency change' >&2; exit 1; fi
-    test "$("$file")" = "val=99"
-    cp "$file" "$work/dep-app-overlapped"
+  build dep_app
+  if launcher; then echo 'expected native dep_app after dependency change' >&2; exit 1; fi
+  test "$("$file")" = "val=99"
+  cp "$file" "$work/dep-app-overlapped"
 
-    # Rebuild the executable only (from the already-updated workspace set, non-overlapped) and
-    # verify byte-identical output.
-    rm -rf .lake/leap/executables "$file"
-    build dep_app
-    if launcher; then echo 'expected native dep_app on non-overlapped rebuild' >&2; exit 1; fi
-    cmp -s "$work/dep-app-overlapped" "$file" || {
-      echo 'overlapped link after dependency change differs from non-overlapped SetManifest link' >&2
-      exit 1
-    }
-  )
+  # Rebuild the executable only (from the already-updated workspace set, non-overlapped) and
+  # verify byte-identical output.
+  rm -rf .lake/leap/executables "$file"
+  build dep_app
+  if launcher; then echo 'expected native dep_app on non-overlapped rebuild' >&2; exit 1; fi
+  cmp -s "$work/dep-app-overlapped" "$file" || {
+    echo 'overlapped link after dependency change differs from non-overlapped SetManifest link' >&2
+    exit 1
+  }
+)
 
-  # Cold pipelined direct-LLVM build and final-path-only build must produce byte-identical ELFs.
-  mkdir -p "$work/pipe-parity"
-  cp lean-toolchain "$work/pipe-parity/"
-  (
-    cd "$work/pipe-parity"
-    cat >lakefile.toml <<'TOML'
+# Cold pipelined direct-LLVM build and final-path-only build must produce byte-identical executables.
+mkdir -p "$work/pipe-parity"
+cp lean-toolchain "$work/pipe-parity/"
+(
+  cd "$work/pipe-parity"
+  cat >lakefile.toml <<'TOML'
 name = "pipe_parity"
 [[lean_lib]]
 name = "PipeParity"
@@ -1067,26 +1058,26 @@ root = "OtherMain"
 name = "diamond_exe"
 root = "DiamondMain"
 TOML
-    cat >OtherLeaf.lean <<'LEAN'
+  cat >OtherLeaf.lean <<'LEAN'
 def otherTag : String := "other"
 LEAN
-    cat >OtherMain.lean <<'LEAN'
+  cat >OtherMain.lean <<'LEAN'
 import OtherLeaf
 def main : IO Unit := IO.println otherTag
 LEAN
-    cat >Leaf.lean <<'LEAN'
+  cat >Leaf.lean <<'LEAN'
 def leafConst : Nat := 17
 def leafStep (f : Nat → Nat) (n : Nat) : Nat := f (n + leafConst)
 LEAN
-    cat >Left.lean <<'LEAN'
+  cat >Left.lean <<'LEAN'
 import Leaf
 def leftVal (x : Nat) : Nat := leafStep (· * 2) x
 LEAN
-    cat >Right.lean <<'LEAN'
+  cat >Right.lean <<'LEAN'
 import Leaf
 def rightVal (x : Nat) : Nat := leafStep (· + 3) x
 LEAN
-    cat >DiamondMain.lean <<'LEAN'
+  cat >DiamondMain.lean <<'LEAN'
 import Left
 import Right
 initialize do
@@ -1094,26 +1085,25 @@ initialize do
 def main : IO Unit := do
   IO.println s!"sum={leftVal 5 + rightVal 7}"
 LEAN
-    file=.lake/build/bin/diamond_exe
-    # 1. Cold pipelined build: `diamond_exe` is the sole target so DirectLlvmPipeline compiles it.
-    "$leap" --offline -j 4 build diamond_exe
-    if launcher; then echo 'expected native diamond_exe (pipelined)' >&2; exit 1; fi
-    test "$("$file")" = "$(printf 'diamond-init\nsum=71')"
-    cp "$file" "$work/diamond-pipelined"
+  file=.lake/build/bin/diamond_exe
+  # 1. Cold pipelined build: `diamond_exe` is the sole target so DirectLlvmPipeline compiles it.
+  "$leap" --offline -j 4 build diamond_exe
+  if launcher; then echo 'expected native diamond_exe (pipelined)' >&2; exit 1; fi
+  test "$("$file")" = "$(printf 'diamond-init\nsum=71')"
+  cp "$file" "$work/diamond-pipelined"
 
-    # 2. Final-path-only build: `other_exe` is first in `plan.targets` (disjoint closure), so
-    #    DirectLlvmPipeline runs on `other_exe` while every object of `diamond_exe` is compiled
-    #    exclusively in `try_direct_llvm_program_inner`.
-    rm -rf .lake/leap/executables "$file"
-    "$leap" --offline -j 4 build other_exe diamond_exe
-    if launcher; then echo 'expected native diamond_exe (final path)' >&2; exit 1; fi
-    test "$("$file")" = "$(printf 'diamond-init\nsum=71')"
-    cmp -s "$work/diamond-pipelined" "$file" || {
-      echo 'pipelined direct-LLVM executable differs from final-path build' >&2
-      exit 1
-    }
-  )
-fi
+  # 2. Final-path-only build: `other_exe` is first in `plan.targets` (disjoint closure), so
+  #    DirectLlvmPipeline runs on `other_exe` while every object of `diamond_exe` is compiled
+  #    exclusively in `try_direct_llvm_program_inner`.
+  rm -rf .lake/leap/executables "$file"
+  "$leap" --offline -j 4 build other_exe diamond_exe
+  if launcher; then echo 'expected native diamond_exe (final path)' >&2; exit 1; fi
+  test "$("$file")" = "$(printf 'diamond-init\nsum=71')"
+  cmp -s "$work/diamond-pipelined" "$file" || {
+    echo 'pipelined direct-LLVM executable differs from final-path build' >&2
+    exit 1
+  }
+)
 
 if [[ $os == Darwin ]]; then
   # 1. No-op `leap build` and `leap exe` must not resolve the macOS SDK when nothing links.

@@ -1,0 +1,1 @@
+- `grind` takes the kinds of a function's arguments (type, proof, instance) from the function's type without running Lean's inference wherever the type's form decides them, for each occurrence of the function in a pattern.
