@@ -5926,8 +5926,10 @@ def m9 : Nat := m0 + m8 + 5\n"
         "expected kernel rejection diagnostic, got:\n{combined}"
     );
 
-    // Restoring a valid dependency recovers cleanly without writing a new kernel image.
+    // Restoring a valid dependency recovers cleanly without writing a new kernel image, and the
+    // kernel accepts the updated `m9 = 14` value.
     write("dep/Lib/M9.lean", &format!("{leaf_imports}def m9 : Nat := m0 + m8 + 6\n"));
+    write("Main.lean", &main_check_m9(14, "recoveredM9"));
     run_leap(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
     assert_eq!(
         count_images(),
