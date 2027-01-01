@@ -72,14 +72,17 @@ pub(super) fn with_core_traces<C: Core, T>(
     let outer = std::mem::take(&mut rt.elab().traces);
     let outer_floor = std::mem::replace(&mut rt.elab().trace_floor, 0);
     let result = f(rt);
+    let handed = hand_over(rt, state);
     rt.elab().trace_floor = outer_floor;
-    if let Some(traces) = std::mem::replace(&mut rt.elab().traces, outer).0 {
-        if !traces.entries.is_empty() {
-            let entries = Obj::array_of(traces.entries.into_iter());
-            state.take_with(rt, |rt, st| Ok((lean_rt::calls::append_native_meta_traces(rt, st, entries.borrow())?, ())))?;
-        }
-    }
-    Ok(result)
+    rt.elab().traces = outer;
+    handed.map(|()| result)
+}
+
+/// The traces of the native elaborator, which Lean code with the Core state `state` is to go on after, into that state.
+pub(super) fn hand_over<C: Core>(rt: &mut Rt<MetaHost<C>>, state: Ref<'_, lean_rt::view::StRef<lean_rt::views::CoreState>>) -> lean_rt::interp::R<()> {
+    let Some(traces) = rt.elab().traces.0.take().filter(|t| !t.entries.is_empty()) else { return Ok(()) };
+    let entries = Obj::array_of(traces.entries.into_iter());
+    state.take_with(rt, |rt, st| Ok((lean_rt::calls::append_native_meta_traces(rt, st, entries.borrow())?, ())))
 }
 
 #[derive(Default)]

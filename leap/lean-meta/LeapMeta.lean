@@ -1295,10 +1295,11 @@ def finishFrontendProfile (name : String) (finalOpts : Options) : IO Unit := do
     Firefox.Profile.serve json
 
 /-- What the states a run ends with hold for the native caller beside the run's value, environment and metavariables: the
-info trees it recorded, holes filled in, its diagnostics, and its traces. -/
-def leftInStates (ms : Meta.State) (cs : Core.State) :
+info trees it recorded, holes filled in, its diagnostics, and its traces. The traces go to the frontend's profile here, unless Lean code
+that called the run takes them up into its own state (`profiled`). -/
+def leftInStates (ms : Meta.State) (cs : Core.State) (profiled : Bool) :
     BaseIO (Array Elab.InfoTree × Option NativeDiagnostics × Array TraceElem) := do
-  captureFrontendTrace cs.traceState
+  if profiled then captureFrontendTrace cs.traceState
   let collect (counters : PHashMap Name Nat) :=
     counters.foldl (fun acc name count => acc.push (name, count)) #[]
   let diag := ms.diag
@@ -1337,7 +1338,7 @@ def runFrame (s : FrameSpec) (x : TermElabM α) : IO (Out α) := do
     setAuxDeclNGen cs.auxDeclNGen
     commitMessages initial cs.messages
     commitSnapshotTasks initialTasks cs.snapshotTasks
-    let (infoTrees, diagnostics?, traces) ← leftInStates ms cs
+    let (infoTrees, diagnostics?, traces) ← leftInStates ms cs true
     return {
       result, env := cs.env, mctx := ms.mctx, nextMacroScope := cs.nextMacroScope, levelNames := ts.levelNames,
       pending := pendingOuts ts, infoTrees, postponed := ms.postponed.toArray, diagnostics?, traces }

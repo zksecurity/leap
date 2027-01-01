@@ -1,6 +1,7 @@
 """Simplifications that call simprocs written in Lean, many in one run: each says what it finds of the calls before it, leaves something itself, and may
 fail, catch its own failure, or simplify another goal with its run. What a call finds must be what the calls before it in the run left, and nothing of a
-run that failed. The theorems it finds are those of the place the run is at: with the hypotheses it went under, without what the call erases."""
+run that failed. The theorems it finds are those of the place the run is at: with the hypotheses it went under, without what the call erases. Each also
+traces, among the traces of the simplifier, and can change the options and the reference for the goal that it simplifies. Some runs are started by Lean code."""
 from random import Random
 
 COMPONENT = 'simprocs'
@@ -24,7 +25,8 @@ meta def leave (e : Expr) : MetaM Unit := do
   unless (← getEnv).contains (.num `aux i) do
     addDecl <| .thmDecl { name := .num `aux i, levelParams := [], type := mkConst ``True, value := mkConst ``True.intro }
 dsimproc_decl leaves (w0 _) := fun e => do
-  logInfo m!"leaves {e}: {← found}"
+  logInfo m!"leaves {e}: {← found}, at {(← getRef).getKind}"
+  trace[Meta.Tactic.simp] "leaves {e}"
   leave e.appArg!
   return .done e.appArg!
 simproc_decl catches (w1 _) := fun e => do
@@ -37,8 +39,15 @@ simproc_decl catches (w1 _) := fun e => do
 simproc_decl discharges (w2 _) := fun e => do
   leave e.appArg!
   let goal ← mkEq (mkApp (mkConst ``w0) e.appArg!) e.appArg!
-  let r ← (← getMethods).discharge? goal
-  logInfo m!"discharges {e}: {r.isSome}, {← found}"
+  let m ← getMethods
+  trace[Meta.Tactic.simp] "before {e}"
+  let r ← match (← getNatValue? e.appArg!).getD 9 % 4 with
+    | 0 => withOptions (·.setBool `trace.Meta.Tactic.simp.rewrite false) (m.discharge? goal)
+    | 1 => withRef (← getRef)[0] (m.discharge? goal)
+    | 2 => withTraceNode `Meta.Tactic.simp (fun _ => return "inside") (m.discharge? goal)
+    | _ => m.discharge? goal
+  trace[Meta.Tactic.simp] "after {e}"
+  logInfo m!"discharges {e}: {r.isSome}, {← found}, {(← getTraces).size} traces"
   return .visit { expr := e.appArg! }
 simproc_decl fails (w3 _) := fun e => do
   leave e.appArg!
@@ -49,7 +58,15 @@ simproc_decl sees (w4 _) := fun e => do
   let t := (← getContext).simpTheorems
   let hyps := t.foldl (init := 0) fun n t => n + (t.lemmaNames.toList.filter fun o => !(o matches .decl ..)).length
   logInfo m!"sees {e}: {t.size} sets, {hyps} hypotheses, {t.any (·.isDeclToUnfold ``Nat.pred)}, {t.any (·.erased.contains (.decl ``Nat.add_zero))}"
-  return .continue'''
+  return .continue
+elab "lean_simp" names:(ppSpace ident)* : tactic => do
+  let ctx ← Simp.mkContext (simpTheorems := #[{}]) (congrTheorems := ← getSimpCongrTheorems)
+  let mut s : Simprocs := {}
+  for n in names do s ← s.add n.raw.getId (post := true)
+  trace[Meta.Tactic.simp] "start"
+  let (r, _) ← simpGoal (← Elab.Tactic.getMainGoal) ctx #[s]
+  trace[Meta.Tactic.simp] "end"
+  Elab.Tactic.replaceMainGoal (r.map (·.2) |>.toList)'''
 SIMPROCS = ['leaves', 'catches', 'discharges', 'fails', 'sees']
 EXTRA = ['Nat.pred', '-Nat.add_zero', 'w4_small', 'Nat.add_comm', 'and_self', '*', 'if_pos']
 
@@ -79,6 +96,8 @@ def declarations(r: Random, n: int) -> tuple[str, list[str]]:
         return f'(let {x} := {number(names, 1)}; {prop([*names, x], depth - 1)})'
 
     def simp() -> str:
+        if r.random() < .15:
+            return f'lean_simp {" ".join(r.sample(SIMPROCS, r.randrange(1, 4)))}'
         args = r.sample(SIMPROCS, r.randrange(1, 6)) + r.sample(EXTRA, r.choice([0, 0, 1, 2]))
         r.shuffle(args)
         args = [f'↓{a}' if a in SIMPROCS and r.random() < .25 else a for a in args]
@@ -94,6 +113,7 @@ def declarations(r: Random, n: int) -> tuple[str, list[str]]:
 
     def declaration() -> str:
         tactic = f'first | {simp()} | {simp()} | skip' if r.random() < .5 else f'first | {simp()} | skip'
-        return f'example (a b : Nat) (h : {prop(["a", "b"], 1)}) : {prop(["a", "b"], 2)} := by\n  {tactic}\n  all_goals sorry'
+        trace = 'set_option trace.Meta.Tactic.simp true in\n' if r.random() < .4 else ''
+        return f'{trace}example (a b : Nat) (h : {prop(["a", "b"], 1)}) : {prop(["a", "b"], 2)} := by\n  {tactic}\n  all_goals sorry'
 
     return PRELUDE, [declaration() for _ in range(n)]

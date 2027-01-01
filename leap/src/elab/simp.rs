@@ -458,7 +458,19 @@ impl Default for SimpCtx {
     }
 }
 
+/// Which of simp's traces are on, read from the options when first asked.
+#[derive(Default)]
+pub(crate) struct SimpTraces {
+    theorem: Option<TheoremTraces>,
+    ground: Option<bool>,
+}
+
 impl SimpCtx {
+    /// The run's answers on its traces, which are those of its options, in exchange for `traces`.
+    pub(crate) fn replace_traces(&mut self, traces: SimpTraces) -> SimpTraces {
+        SimpTraces { theorem: std::mem::replace(&mut self.theorem_traces, traces.theorem), ground: std::mem::replace(&mut self.ground_trace, traces.ground) }
+    }
+
     /// Reset per-run mutable state so a prepared `SimpCtx` (theorem sets + simprocs + cfg) can be reused.
     pub(crate) fn clear_run_state(&mut self) {
         self.cache.clear();
