@@ -1,0 +1,1 @@
+- Linux native executable builds invoke the kit's `ld.lld` directly when linking with the bundled toolchain and standard link flags, avoiding `clang` driver startup overhead and falling back to `clang` for unrecognized driver flags or environment overrides.
