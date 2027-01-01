@@ -933,9 +933,9 @@ impl Plan {
         path: &Path,
         precomputed_fingerprints: Option<std::collections::HashMap<String, NativeKey>>,
     ) -> ResolvedNatives {
-        let (files, lists) = match &self.native_files {
+        let (files, mut lists) = match &self.native_files {
             Some(natives) => (&natives.files[..], natives.lists.clone()),
-            None => Default::default(),
+            None => (&[][..], self.lists(&[])),
         };
         let (matched, verified) = self.match_native_rows(files);
         let unverified_modules = self.unverified_native_modules(&verified);
@@ -954,8 +954,11 @@ impl Plan {
         }
         let fingerprints = precomputed_fingerprints
             .unwrap_or_else(|| self.native_fingerprints(&matched, &verified));
+        if !unverified_modules.is_empty() { lists.keep_files(&matched); }
         for m in &self.modules {
-            let listed = fingerprints.get(&m.name).and_then(|key| key.list.clone());
+            let key = fingerprints.get(&m.name);
+            if key.is_some_and(NativeKey::is_unverified) { continue; }
+            let listed = key.and_then(|key| key.list.clone());
             assert_eq!(listed, lists.digest(&m.name), "{}: the module's key is of other native libraries than those that are loaded for it", m.name);
         }
         ResolvedNatives { lists, unverified_modules, fingerprints }

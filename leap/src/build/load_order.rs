@@ -465,6 +465,15 @@ impl Lists {
         lists
     }
 
+    /// Leave out the files that `natives` don't have: those of a library whose C code isn't up to date.
+    pub fn keep_files(&mut self, natives: &[super::plan::NativeFile]) {
+        let kept = |file: &File| natives.iter().any(|row| row.contents.contains_key(&file.path));
+        for list in &mut self.lists {
+            list.retain(|load| !matches!(load, Load::Foreign { file, .. } if !kept(file)));
+            for load in list { if let Load::Library { objects, .. } = load { objects.take_if(|file| !kept(file)); } }
+        }
+    }
+
     /// What is loaded for a module that imports one of `library`.
     pub fn of_importer(&self, library: u32) -> &[Load] { self.libraries[library as usize].0.map_or(&[], |list| &self.lists[list as usize]) }
 
@@ -598,8 +607,9 @@ mod tests {
         // A file of no library, and one whose unsaved text comes back to itself.
         let mut with_file = tables.clone();
         with_file.set_imports("File", None, &["LibB".into(), "LibMulti.R1".into()]);
+        assert_eq!(Graph::new(&with_file).plugins("File"), ["LibA", "LibP"]);
         with_file.set_imports("LibA", None, &["LibB".into()]);
-        assert_eq!(Graph::new(&with_file).plugins("File").first(), Some(&"LibA"));
+        assert_eq!(Graph::new(&with_file).plugins("File"), ["LibB", "LibA", "LibP"]);
     }
 
     /// Everything that changes what is loaded, or in which order, changes the digest of the list: with the same files, too.
