@@ -2342,7 +2342,8 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
             .env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE");
         let out = run_fixture_command(&mut command);
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        (text.lines().find(|l| l.contains(":2:0: ")).map(|l| l[l.find(":2:0: ").unwrap()..].to_owned()), text)
+        // `lean` prints an evaluation's value alone, and an error with its position.
+        (text.lines().find_map(|l| if l.starts_with('(') { Some(l.to_owned()) } else { l.find(":2:0: ").map(|at| l[at..].to_owned()) }), text)
     };
     for (module, name, value) in [("A.Focus", "a", Some("(1, 65)")), ("Whole", "whole", Some("(2, 65)")), ("Plain", "plain", None)] {
         let ((line, text), (stock_line, stock_text)) = (lean(&ours, &leap, module, name), lean(&stocks, &stock, module, name));
