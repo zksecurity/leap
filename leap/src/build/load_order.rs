@@ -50,8 +50,6 @@ pub struct ForeignLibraries {
 }
 
 impl ForeignLibraries {
-    pub fn is_empty(&self) -> bool { self.extern_libs.is_empty() && self.more_link_libs.is_empty() && self.dynlibs.is_empty() }
-
     /// Every one of other code, with those that they need.
     pub fn paths(&self) -> Vec<&Path> {
         let mut paths = Vec::new();

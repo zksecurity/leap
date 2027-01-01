@@ -2417,22 +2417,6 @@ impl WorkspaceLayout {
         }
     }
 
-    /// Mirror `Workspace.findModule?` (`Lake/Config/Workspace.lean:274`): return the index into
-    /// `self.libraries` of the first buildable library for `module` (packages forward, `pkg.leanLibs` reversed).
-    pub fn find_buildable_lib_idx(&self, module: &str) -> Option<usize> {
-        let parts = split_lean_name(module);
-        for pkg in &self.packages {
-            if let Some(idx) = self
-                .libraries
-                .iter()
-                .position(|l| l.pkg_key_name == pkg.key_name && l.is_buildable_parts(&parts))
-            {
-                return Some(idx);
-            }
-        }
-        None
-    }
-
     /// Package-relative source path (`mod.relLeanFile`) for `abs_src` owned by package `pkg_key_name`.
     pub fn rel_lean_file(&self, pkg_key_name: &str, abs_src: &Path, cwd: &Path) -> String {
         let clean = clean_lexical_path(cwd, abs_src);
