@@ -1,0 +1,2 @@
+- In a project that `lake build` has built, the first edit of a file with `leap build` rebuilds fewer of the files that import it: leap now makes the lemmas and table entries that Lean generates beside a declaration as Lean does.
+  - Files that have `import all` of the edited one are still rebuilt once after its first edit.

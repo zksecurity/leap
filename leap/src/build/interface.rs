@@ -9,6 +9,7 @@
 //! `ModuleImportInfo.addImport` and `leap/src/modules.rs`'s `effective_imports`.
 #![forbid(unsafe_code)]
 
+use lean_rt::name::Comp::{self, Num, Str};
 use crate::artifact::{DirectImport, Hash, Header};
 use crate::env::{Block, Const, Env, Hints, Kind, Store};
 use crate::expr::{E, Expr, KV, KVal, ProjIndex, VisitedExprs};
@@ -352,6 +353,18 @@ fn dep_set_digests_with_cache(set: &crate::build::deps::DependencySet, use_disk_
 /// private-only cold entries like `declarationRangesExt` leaves `pub_hash` unchanged).
 pub(crate) fn empty_exported_entries_hash() -> Hash {
     *blake3::hash(b"leap interface exported entries empty v1").as_bytes()
+}
+
+/// Stock `.olean` emits this extension in exported entries while Leap resolves `Lean.getOriginalConstKind?` natively
+/// from the private constant table. Original kinds of `Exported::Axiom` declarations are hashed directly into
+/// `pub_hash` by [`compute_self_digests`].
+pub(super) const PRIVATE_CONST_KINDS_EXT: &[Comp<'static>] =
+    &[Str("_private"), Str("Lean"), Str("OriginalConstKind"), Num(0), Str("Lean"), Str("privateConstKindsExt")];
+
+/// The hash of what the region of tables `bytes` exports.
+pub(crate) fn exported_entries_hash(bytes: &[u8]) -> Result<Hash, String> {
+    let hash = lean_rt::region::hash_exported_entries(bytes, PRIVATE_CONST_KINDS_EXT).map_err(|e| format!("meta layer: hashing exported entries: {e}"))?;
+    Ok(hash.unwrap_or_else(empty_exported_entries_hash))
 }
 
 fn hash_header(h: &mut blake3::Hasher, header: &Header, include_origin: bool) {
@@ -1551,6 +1564,39 @@ fn classify_record(r: &Record) -> RecordBucketKind {
     }
 }
 
+/// Whether the order of the records of its kind counts in the digests.
+pub(super) fn is_ordered(r: &Record) -> bool {
+    !matches!(r, Record::DeclRanges { .. } | Record::ExtraModUse { exported: false, .. }) && matches!(classify_record(r), RecordBucketKind::Ordered(_))
+}
+
+/// The simp or `grind` set that a record adds to.
+pub(super) fn record_set(r: &Record) -> Option<Name> {
+    match *r {
+        Record::SimpThm { set, .. } | Record::SimpUnfold { set, .. } | Record::SimpUnfoldThms { set, .. } | Record::Simproc { set, .. }
+        | Record::GrindEmatch { set, .. } | Record::GrindExt { set, .. } | Record::GrindCases { set, .. } | Record::GrindInj { set, .. }
+        | Record::GrindFunCC { set, .. } => Some(set),
+        _ => None,
+    }
+}
+
+/// A module's records as its artifact has them, whether Lean or leap built the module: those of a simp or `grind` set together, the sets by
+/// name, each set's in their own order, and a matcher's overlaps ascending. Lean's files have the sets apart, each in an extension of its own,
+/// so that only the order within one is known of both. The digests are of the records in this form, which is what importers load.
+pub(crate) fn stored_records<'a>(names: &Names, records: &'a [Record]) -> std::borrow::Cow<'a, [Record]> {
+    let places: Vec<usize> = (0..records.len()).filter(|&i| record_set(&records[i]).is_some()).collect();
+    let mut by_set = places.clone();
+    let set = |i: usize| record_set(&records[i]).expect("a set's record");
+    by_set.sort_by(|&a, &b| cmp_name(names, set(a), set(b)));
+    let is_unsorted = |r: &Record| matches!(r, Record::Matcher { overlaps, .. } if *overlaps != crate::info::sorted_overlaps(overlaps));
+    if by_set == places && !records.iter().any(is_unsorted) { return records.into(); }
+    let mut stored = records.to_vec();
+    for (&at, &from) in places.iter().zip(&by_set) { stored[at] = records[from].clone(); }
+    for r in &mut stored {
+        if let Record::Matcher { overlaps, .. } = r { *overlaps = crate::info::sorted_overlaps(overlaps); }
+    }
+    stored.into()
+}
+
 fn hash_public_records(names: &Names, records: &[Record], exported_names: &FxHashSet<Name>) -> Hash {
     let mut ordered: [Vec<&Record>; ORDERED_BUCKETS] = std::array::from_fn(|_| Vec::new());
     let mut reducibility: Vec<&Record> = Vec::new();
@@ -2486,6 +2532,19 @@ mod tests {
         );
         let bin = bincode::serialize(&d).unwrap();
         assert_eq!(bincode::deserialize::<SelfDigests>(&bin).unwrap(), d);
+    }
+
+    #[test]
+    fn stored_records_have_each_set_together_in_its_own_order() {
+        let mut names = Names::new();
+        let [a, b, x, y, z] = ["a_set", "b_set", "x", "y", "z"].map(|n| names.of(n));
+        let unfold = |set, n| Record::SimpUnfold { set, unfold: n, scope: None };
+        let tag = |n| Record::Tag(crate::record::Tag::Protected, n);
+        let mixed = [unfold(b, z), tag(y), unfold(a, y), unfold(b, x), tag(x), unfold(a, z)];
+        let stored = [unfold(a, y), tag(y), unfold(a, z), unfold(b, z), tag(x), unfold(b, x)];
+        assert_eq!(*stored_records(&names, &mixed), stored);
+        assert!(matches!(stored_records(&names, &stored), std::borrow::Cow::Borrowed(_)));
+        assert_ne!(*stored_records(&names, &[unfold(b, x), unfold(b, z)]), *stored_records(&names, &[unfold(b, z), unfold(b, x)]));
     }
 
     #[test]

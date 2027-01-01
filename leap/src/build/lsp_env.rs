@@ -1891,6 +1891,8 @@ impl LspSession {
             extra_names: Vec<crate::name::Name>,
             lint: Option<crate::elab::lean_meta::PendingCommandLint>,
             shown: Option<Shown>,
+            /// Whether the command's syntax isn't complete and the parser's error for it is shown.
+            parse_error: bool,
         }
         /// What was published of a command when its elaboration ended, before its kernel checks and linters. Its finished
         /// messages take the place of these.
@@ -1933,7 +1935,7 @@ impl LspSession {
 
         macro_rules! finish_pending_entry {
             ($pk:expr, $finish_ok:expr, $take_cp:expr, $linters_end:expr) => {{
-                let PendingKernel { snap_idx, cmd_start: prev_cmd_start, env_len: prev_env_len, extra_names, lint, shown } = $pk;
+                let PendingKernel { snap_idx, cmd_start: prev_cmd_start, env_len: prev_env_len, extra_names, lint, shown, parse_error } = $pk;
                 if is_cancelled() {
                     pending_import_lints.clear();
                     let last_idx = snap_idx.saturating_sub(1);
@@ -1961,7 +1963,7 @@ impl LspSession {
                     }
                     match self.cx.e.run_deferred_lint(pending_lint, own_refusals, true) {
                         Ok((msgs, extra_errors, linted_trees, sync_msg_count)) => {
-                            let (rendered, _) = self.cx.e.command_messages_from(msgs, extra_errors, &top_ref);
+                            let (rendered, _) = self.cx.e.command_messages_from(msgs, extra_errors, &top_ref, parse_error);
                             let split = sync_msg_count.min(rendered.len());
                             let finished = [&rendered[..split], &rendered[split..]];
                             let same = |a: &[Rc<LogMessage>], b: &[Rc<LogMessage>]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.shows_as(b));
@@ -2229,6 +2231,7 @@ impl LspSession {
                             extra_names,
                             lint: None,
                             shown: None,
+                            parse_error: false,
                         });
                     }
                     if let Some(t0) = t_k0 {
@@ -2390,7 +2393,8 @@ impl LspSession {
                     let _ = self.cx.e.log_parse_error(pos, end, msg);
                 }
             }
-            let (parse_msgs, _) = self.cx.e.take_command_messages();
+            let (parse_msgs, _) = self.cx.e.take_command_messages(&crate::syntax::Syntax::missing(), false);
+            let parse_error = stx.has_missing() && parse_msgs.iter().any(|m| m.severity == crate::elab::log::Severity::Error);
             cmd_msgs.extend(parse_msgs);
 
             if is_eoi && !self.cx.e.has_end_of_input_elaborator(&stx) {
@@ -2408,7 +2412,7 @@ impl LspSession {
                     .e
                     .elab_eoi(&eoi)
                     .and_then(|()| self.cx.e.lean_meta_frontend_linters(&eoi));
-                let (eoi_msgs, _) = self.cx.e.take_command_messages();
+                let (eoi_msgs, _) = self.cx.e.take_command_messages(&eoi, parse_error);
                 cmd_msgs.extend(eoi_msgs);
                 if is_cancelled() {
                     let last_idx = earliest_unlinted_snap!();
@@ -2569,7 +2573,7 @@ impl LspSession {
                         }
                     }
                     if !deferred {
-                        let (pre_lint_msgs, _) = self.cx.e.take_command_messages();
+                        let (pre_lint_msgs, _) = self.cx.e.take_command_messages(&top_ref, parse_error);
                         cmd_msgs.extend(pre_lint_msgs);
                         flush_import_lints!(false);
                         drain_pending_kernel!();
@@ -2627,7 +2631,7 @@ impl LspSession {
                         if let Err(x) = reported {
                             let _ = self.cx.e.with_ref(&top_ref, |e| e.log_command_exception(x));
                         }
-                        let (post_lint_msgs, _) = self.cx.e.take_command_messages();
+                        let (post_lint_msgs, _) = self.cx.e.take_command_messages(&top_ref, parse_error);
                         report_msgs.extend(post_lint_msgs);
                     }
                 }
@@ -2665,7 +2669,7 @@ impl LspSession {
 
             if broken_off || stopped() {
                 drop(captured_lint);
-                let _ = self.cx.e.take_command_messages();
+                let _ = self.cx.e.take_command_messages(&top_ref, parse_error);
                 let last_idx = earliest_unlinted_snap!();
                 return self.cancelled(last_idx, new_text, None);
             }
@@ -2829,6 +2833,7 @@ impl LspSession {
                         extra_names: import_extra,
                         lint: captured_lint,
                         shown,
+                        parse_error,
                     });
                     if pending_import_lints.len() >= MAX_PENDING_IMPORT_LINTS {
                         flush_import_lints!(true);
@@ -2836,7 +2841,7 @@ impl LspSession {
                 }
             } else if captured_lint.is_some() || !extra_names.is_empty() {
                 let entry = PendingKernel {
-                    snap_idx: new_snap_idx, cmd_start, env_len, extra_names, lint: captured_lint, shown,
+                    snap_idx: new_snap_idx, cmd_start, env_len, extra_names, lint: captured_lint, shown, parse_error,
                 };
                 if submission_failed {
                     // There is no receipt for the failed submission. The command
@@ -3351,7 +3356,7 @@ fn header_info(
     if let Err(x) = e.lean_meta_header_checks(stx) {
         diagnostics.push(fatal_header_diagnostic(file_map, 0, message(e, x)));
     }
-    let (messages, _) = e.take_command_messages();
+    let (messages, _) = e.take_command_messages(&crate::syntax::Syntax::missing(), false);
     diagnostics.extend(messages_to_diagnostics(&messages, file_map, silent_diagnostic_support));
     let trees = build_header_info_trees(e, stx);
     let lean_msgs = extract_lean_messages(&messages);
@@ -4042,6 +4047,77 @@ mod tests {
             }, "pass {i}: {outcome:?}");
         }
         println!("{MARKER}{}", serde_json::to_string(&diags).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While a command is typed, its syntax lacks the parts that aren't there yet, and it is elaborated all the same. The
+    /// messages are stock Lean's.
+    #[test]
+    fn half_typed_syntax_is_elaborated() {
+        const CHILD: &str = "LEAP_TEST_HALF_TYPED_CHILD";
+        const MARKER: &str = "HALF_TYPED=";
+        let in_proof = |typed: &str| format!("import Init\ntheorem typed (n : Nat) : n = n := by\n{typed}\n");
+        // The last `match` is tried again with the types' indices as discriminants, without the helper declarations of its first
+        // attempt. The second one's error isn't about a pattern's type, and is shown rather than the first one's.
+        let two_attempts = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/match_second_attempt.lean"));
+        let nameless = |keyword: &str| format!("import Init\n{keyword}\n\nprivate def below : Nat := 1\n");
+        let states: [(String, &[(usize, usize, &str)]); 9] = [
+            (two_attempts.into(), &[(22, 2, "Invalid pattern: Too many arguments to `rswitcher`; expected 0 explicit arguments")]),
+            (in_proof("  match"), &[(3, 0, "unexpected end of input")]),
+            (in_proof("  match n"), &[(2, 2, "Missing cases:\n_"), (3, 0, "unexpected end of input; expected 'with'")]),
+            (in_proof("  match n with\n  |"), &[(3, 2, "Invalid pattern"), (4, 0, "unexpected end of input")]),
+            (in_proof("  match n with\n  | 0 => rfl\n  | k"), &[(5, 0, "unexpected end of input; expected '=>'")]),
+            (in_proof("  match n with\n  | 0 => rfl\n  | k + 1 => rfl"), &[]),
+            ("import Init\nsyntax \"foo \" term,+ : term\nmacro_rules | `(foo $\n".into(),
+                &[(2, 19, "unexpected token '$'; expected '`(tactic|', 'do' or no space before spliced term")]),
+            (nameless("opaque"), &[(1, 6, "unexpected token 'private'; expected identifier"), (3, 8, "unexpected token 'def'; expected ':'")]),
+            (nameless("axiom"), &[(1, 5, "unexpected token 'private'; expected identifier"), (3, 8, "unexpected token 'def'; expected ':'")]),
+        ];
+        // With all of Lean imported, a documentation comment alone is the beginning of `register_linter_set`.
+        let of_lean: [(String, &[(usize, usize, &str)]); 1] = [("import Lean\n/-- a\n".into(), &[(2, 0, "unterminated comment")])];
+        if std::env::var_os(CHILD).is_none() {
+            let Some(run_child) = session_child("half_typed_syntax_is_elaborated", CHILD, MARKER) else { return };
+            assert_eq!(run_child("Init"), states.len().to_string());
+            assert_eq!(run_child("Lean"), of_lean.len().to_string());
+            return;
+        }
+        let of = std::env::var(CHILD).unwrap();
+        let states = if of == "Init" { &states[..] } else { &of_lean[..] };
+        let dir = std::env::temp_dir().join(format!("leap-half-typed-{}", std::process::id()));
+        let mut session = open_session(&dir, &format!("import {of}\n"));
+        let mut differ = Vec::new();
+        for (i, (text, expected)) in states.iter().enumerate() {
+            let mut diags = Diags::new();
+            let outcome = session.elaborate(
+                &super::FileMap::new(text), i as i64 + 2, &|| false, |ev| collect_diags(ev, &mut diags), |_, _, _| {}, |_| None, |_, _| {},
+            );
+            assert!(matches!(outcome, super::ElaborateOutcome::Done { .. }), "{text}: {outcome:?}");
+            let mut errors: Vec<_> = diags.iter().filter(|d| d.2 == Some(1)).map(|d| (d.0 as usize, d.1 as usize, &d.3[..])).collect();
+            errors.sort();
+            if errors != *expected { differ.push(format!("{text}: {errors:?}, not {expected:?}")); }
+        }
+        // A complete command's refusal by the kernel is shown although the command dropped it, also after text that isn't a
+        // command.
+        let dropped = r##"import Lean
+open Lean Elab Command
+elab "#add_bad" : command => liftCoreM <| addDecl <| .thmDecl {
+  name := `refused, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro }
+elab "#wrap_bad" : command => do
+  withReader (fun ctx => { ctx with suppressElabErrors := true }) do elabCommand (← `(#add_bad))
+"##;
+        for (i, before) in ["", "set_option Elab.async false\n", ") \n", "set_option Elab.async false\n) \n"].iter().enumerate() {
+            if of == "Init" { break; }
+            let text = format!("{dropped}{before}#wrap_bad\n");
+            let mut diags = Diags::new();
+            session.elaborate(
+                &super::FileMap::new(&text), (states.len() + i) as i64 + 2, &|| false, |ev| collect_diags(ev, &mut diags), |_, _, _| {}, |_| None, |_, _| {},
+            );
+            let line = text.lines().count() as u32 - 1;
+            let shown: Vec<u32> = diags.iter().filter(|d| d.2 == Some(1) && d.3.contains("(kernel)")).map(|d| d.0 as u32).collect();
+            if shown != [line] { differ.push(format!("{before:?}: the refusal is shown in lines {shown:?}, not once in {line}: {diags:?}")); }
+        }
+        assert!(differ.is_empty(), "{}", differ.join("\n"));
+        println!("{MARKER}{}", states.len());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

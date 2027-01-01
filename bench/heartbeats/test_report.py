@@ -31,7 +31,7 @@ class TaskPolicyTest(unittest.TestCase):
                 line('begin', 'M', 1, 250, 'true'), line('end', 'M', 1, 300, 'true', 'ok'),
                 line('begin', 'M', 2, 300, 'false'), line('end', 'M', 2, 310, 'true', 'ok'),
             ]) + '\n')
-            out = subprocess.run([sys.executable, '-B', str(HERE / 'leap-rows.py'), d], capture_output=True, text=True,
+            out = subprocess.run([sys.executable, '-B', str(HERE / 'leap-rows.py'), str(Path(d) / 'build.log')], capture_output=True, text=True,
                                  check=True).stdout
             rows_file = Path(d) / 'rows.tsv'
             rows_file.write_text(out)
@@ -90,9 +90,19 @@ class TaskPolicyTest(unittest.TestCase):
     def test_a_profile_line_without_its_policy_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / 'build.log').write_text(line('begin', 'M', 0, 1, 'false').replace(' elab_async false', '') + '\n')
-            r = subprocess.run([sys.executable, '-B', str(HERE / 'leap-rows.py'), d], capture_output=True, text=True)
+            r = subprocess.run([sys.executable, '-B', str(HERE / 'leap-rows.py'), str(Path(d) / 'build.log')], capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('not understood', r.stderr)
+
+    def test_a_log_without_heartbeats_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (('build.log', 'Build completed successfully.\n'), ('other.log', line('begin', 'M', 0, 1, 'false') + '\n')):
+                (Path(d) / name).write_text(text)
+            for name, why in (('build.log', 'no heartbeats'), ('other.log', 'no heartbeats'), ('none.log', 'No such file')):
+                r = subprocess.run([sys.executable, '-B', str(HERE / 'leap-rows.py'), str(Path(d) / name)], capture_output=True, text=True)
+                self.assertNotEqual(r.returncode, 0, name)
+                self.assertIn(why, r.stderr, name)
+                self.assertEqual(r.stdout, '', name)
 
 
 if __name__ == '__main__':

@@ -22,6 +22,60 @@ use lean_rt::views::{self as lean, PreresolvedView, SourceInfoView, SyntaxView};
 
 const NO_INFO: usize = 2;
 
+/// The syntax nodes converted to Lean in the running command, each with its Lean object: a macro's expansion holds most
+/// of the syntax it was given, and what a tactic nests is part of each tactic around it. The object of a node is the
+/// same each time, and it leads back to the node. Both are held, so that neither's address is another's meanwhile. They
+/// are of one source text: a node's positions are in the current one, and its object has the text.
+#[derive(Default)]
+pub(super) struct Converted {
+    source: Option<Obj<Str>>,
+    nodes: Vec<(Stx, Obj<lean::Syntax>)>,
+    by_node: rustc_hash::FxHashMap<usize, u32>,
+    by_object: rustc_hash::FxHashMap<usize, u32>,
+}
+
+impl Converted {
+    /// How many nodes are held at most: beyond, they are converted afresh.
+    const NODES: usize = 1 << 16;
+
+    /// What is converted in the text `source`, the current one.
+    fn of(&mut self, source: &Obj<Str>) -> &mut Self {
+        if !self.source.as_ref().is_some_and(|text| text.borrow().same(source.borrow())) {
+            self.clear();
+            self.source = Some(source.clone());
+        }
+        self
+    }
+
+    fn object(&self, s: &Stx) -> Option<Obj<lean::Syntax>> {
+        let (node, object) = &self.nodes[*self.by_node.get(&(std::sync::Arc::as_ptr(&s.0) as usize))? as usize];
+        (node.1 == s.1).then(|| object.clone())
+    }
+
+    fn node(&self, object: Ref<'_, lean::Syntax>) -> Option<Stx> {
+        Some(self.nodes[*self.by_object.get(&object.addr())? as usize].0.clone())
+    }
+
+    fn add(&mut self, s: &Stx, object: &Obj<lean::Syntax>) {
+        if self.nodes.len() == Self::NODES { self.forget_nodes(); }
+        let i = self.nodes.len() as u32;
+        self.by_node.insert(std::sync::Arc::as_ptr(&s.0) as usize, i);
+        self.by_object.insert(object.borrow().addr(), i);
+        self.nodes.push((s.clone(), object.clone()));
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.source = None;
+        self.forget_nodes();
+    }
+
+    fn forget_nodes(&mut self) {
+        self.by_node.clear();
+        self.by_object.clear();
+        self.nodes.clear();
+    }
+}
+
 impl<'a> crate::pretty::format::Document<'a> for Ref<'a, lean::Format> {
     fn piece(self) -> Option<crate::pretty::format::Piece<'a, Self>> {
         use crate::pretty::format::{Flatten, Piece};
@@ -491,11 +545,11 @@ fn syntax_eq(a: &Stx, b: &Stx) -> bool {
 
 /// Convert `s` to Lean syntax, reusing the last cached top-level command conversion when `s` is the same tree.
 pub(super) fn to_lean_cached<C: Core>(h: &mut MetaHost<C>, s: &Stx) -> Obj<lean::Syntax> {
-    if let Some((cached_stx, lean_stx)) = &h.last_cmd_stx && syntax_eq(cached_stx, s) {
+    if let Some((source, cached_stx, lean_stx)) = &h.last_cmd_stx && source.borrow().same(h.source.borrow()) && syntax_eq(cached_stx, s) {
         return lean_stx.clone();
     }
     let lean_stx = to_lean_owned(h, s);
-    h.last_cmd_stx = Some((s.clone(), lean_stx.clone()));
+    h.last_cmd_stx = Some((h.source.clone(), s.clone(), lean_stx.clone()));
     lean_stx
 }
 
@@ -548,7 +602,15 @@ pub(super) fn to_lean_with_positions<C: Core>(
 
 /// A native syntax tree owned by the Lean caller.
 pub(super) fn to_lean_owned<C: Core>(h: &mut MetaHost<C>, s: &Stx) -> Obj<lean::Syntax> {
-    to_lean_with_positions(h, s, &synth_pos_to_lean)
+    let Node::Node(k, args) = &*s.0 else { return to_lean_with_positions(h, s, &synth_pos_to_lean) };
+    if args.is_empty() { return to_lean_with_positions(h, s, &synth_pos_to_lean); }
+    if let Some(object) = h.converted.of(&h.source).object(s) { return object; }
+    let kind = lean_name_owned(h, *k);
+    let args: Vec<Obj<lean::Syntax>> = args.iter().map(|x| to_lean_owned(h, x)).collect();
+    let info = info_to_lean_with(h, s.1, &synth_pos_to_lean);
+    let object = Obj::<lean::Syntax>::node(info, kind, Obj::<Array<lean::Syntax>>::array_of(args.into_iter()));
+    h.converted.of(&h.source).add(s, &object);
+    object
 }
 
 /// The `rawVal` of an identifier of name `n` without source text (`default_ident_raw`), memoized by
@@ -603,6 +665,7 @@ fn of<C: Core>(h: &mut MetaHost<C>, s: Ref<'_, lean::Syntax>) -> R<Stx> {
     Ok(match s.view() {
         SyntaxView::Missing => Stx::missing(),
         SyntaxView::Node(x) => {
+            if let Some(node) = h.converted.of(&h.source).node(s) { return Ok(node); }
             let k = native_name_ref(h, x.kind());
             let v = x.args().iter().map(|a| of(h, a)).collect::<R<_>>()?;
             Stx::with_info(Node::Node(k, v), info_in(h, x.info())?)
@@ -624,6 +687,47 @@ fn of<C: Core>(h: &mut MetaHost<C>, s: Ref<'_, lean::Syntax>) -> R<Stx> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Syntax converted in one text isn't taken for that of another, which a nested run of commands opens: there, the
+    /// object's identifier keeps the spelling of its own text, and the node's has the other's.
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn converted_syntax_is_of_its_source() {
+        type Native = crate::meta::Meta;
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), Default::default()));
+            let (kind, foo) = (elab.m.st.names.of("kind"), elab.m.st.names.of("foo"));
+            use crate::elab::lean_meta::lend::Lend as _;
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                let h = &mut rt.host;
+                let (first, second): (Obj<Str>, Obj<Str>) = (Obj::string_of("«foo»"), Obj::string_of("another"));
+                let ident = Stx::with_info(Node::Ident(foo, crate::syntax::IdentMeta::EMPTY), Info::Orig { lead: 0, pos: 0, trail: 7, end: 7 });
+                let node = Stx::with_info(Node::Node(kind, vec![ident]), Info::None);
+                let text = |object: &Obj<lean::Syntax>| {
+                    let SyntaxView::Node(x) = object.borrow().view() else { panic!("a node") };
+                    let SyntaxView::Ident(x) = x.args().iter().next().unwrap().view() else { panic!("an identifier") };
+                    x.raw_val().str().as_str().to_owned()
+                };
+                h.source = first.clone();
+                let object = to_lean_owned(h, &node);
+                let command = to_lean_cached(h, &node);
+                assert!(object.borrow().same(command.borrow()), "a node has one object");
+                assert!(std::sync::Arc::ptr_eq(&of(h, object.borrow()).unwrap().0, &node.0), "which leads back to it");
+                h.source = second;
+                let back = of(h, object.borrow()).unwrap();
+                let Node::Node(_, args) = &*back.0 else { panic!("a node") };
+                assert_eq!((args[0].1, args[0].ident_raw()), (Info::Synth { pos: 0, end: 7, canonical: true }, Some("«foo»")));
+                assert_eq!(text(&to_lean_owned(h, &node)), "another");
+                assert_eq!(text(&to_lean_cached(h, &node)), "another");
+                h.source = first;
+                assert_eq!(text(&to_lean_cached(h, &node)), "«foo»");
+                let object = to_lean_owned(h, &node);
+                assert!(std::sync::Arc::ptr_eq(&of(h, object.borrow()).unwrap().0, &node.0));
+            });
+        }).unwrap().join().unwrap();
+    }
 
     #[test]
     #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
