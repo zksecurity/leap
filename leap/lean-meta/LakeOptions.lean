@@ -580,6 +580,21 @@ its package's), the libraries Lean loads for its modules (`dynlibs`) or what its
 def hasNatives (lib : LeanLib) : Bool :=
   hasModuleInputs lib || !lib.moreLinkObjs.isEmpty || !lib.moreLinkLibs.isEmpty || !lib.pkg.externLibs.isEmpty
 
+/-- Whether Lean loads a shared library that isn't made of Lean code for modules of library `lib`, or with its native code. -/
+def loadsForeign (lib : LeanLib) : Bool :=
+  !lib.dynlibs.isEmpty || !lib.moreLinkLibs.isEmpty || !lib.moreLinkObjs.isEmpty || !lib.pkg.externLibs.isEmpty
+
+/-- What decides the order in which Lean loads library `lib`'s shared library among others (`Lake.computeModuleDeps`), with each
+of its modules and the name of that module's own shared library. -/
+def loadOrderJ (lib : LeanLib) : IO Json := do
+  let modules ← try lib.getModuleArray catch _ => pure #[]
+  return Json.mkObj [
+    ("shared", toJson lib.libName),
+    ("plugin", toJson lib.isPlugin),
+    ("precompile", toJson lib.shouldPrecompile),
+    ("modules", toJson (modules.map fun mod => (mod.name.toString, mod.dynlibName)))
+  ]
+
 /-- The library (its `shared` facet) or module (its `dynlib` facet) of the workspace of whose Lean code the target `key` of a
 library of `pkg` is the shared library. -/
 def leanDynlib? (ws : Workspace) (pkg : Package) (key : PartialBuildKey) : Option (LeanLib ⊕ Lake.Module) :=
@@ -1455,6 +1470,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
   let mut needs : Array Json := #[]
   let mut packages : Array Json := #[]
   let mut pkgConfigs : Array Json := #[]
+  let loads := ws.packages.any fun pkg => pkg.leanLibs.any loadsForeign || pkg.leanExes.any (loadsForeign ·.toLeanLib)
   for pkg in ws.packages do
     if pkg.relConfigFile.extension == some "lean" then
       pkgConfigs := pkgConfigs.push (pkgConfigJ pkg (optsByPkg.getD pkg.baseName {}))
@@ -1491,7 +1507,8 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("hasNatives", toJson (hasNatives lib)),
         ("plugins", ← pluginsJ ws lib),
         ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet))),
-        ("native", libNativeSpecJ lib)
+        ("native", libNativeSpecJ lib),
+        ("loadOrder", if loads then ← loadOrderJ lib else Json.null)
       ]
       if let some row := needsJ? ws lib then needs := needs.push row
     for exe in pkg.leanExes.reverse do

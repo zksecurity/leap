@@ -18,9 +18,20 @@ pub struct Foreign {
     pub runtime_only_deps: Vec<Foreign>,
 }
 
+/// What Lake tells of a library for the order (LakeOptions' `loadOrderJ`).
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Facts {
+    pub shared: String,
+    pub plugin: bool,
+    pub precompile: bool,
+    /// Its modules in the order of Lake's `modules` facet, each with the name of its own shared library.
+    pub modules: Vec<(String, String)>,
+}
+
 /// A library of Lean modules, as Lake's configuration has it.
-#[derive(Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Library {
+    pub package: String,
     pub name: String,
     /// The name of its shared library (`LeanLib.libName`), and whether that can be loaded as a plugin.
     pub shared: String,
@@ -33,14 +44,18 @@ pub struct Library {
     pub precompile_imports: bool,
     /// All its modules, in the order of Lake's `modules` facet, by their index.
     pub modules: Vec<usize>,
-    /// The `extern_lib`s of its package, its `moreLinkLibs`, and its package's and its own `dynlibs`.
+    /// The `extern_lib`s of its package, its `moreLinkLibs`, and its package's and its own `dynlibs`, once they are built.
+    #[serde(skip)]
     pub extern_libs: Vec<Foreign>,
+    #[serde(skip)]
     pub more_link_libs: Vec<Foreign>,
+    #[serde(skip)]
     pub dynlibs: Vec<Foreign>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Module {
+    pub name: String,
     /// The name of its own shared library (`Module.dynlibName`).
     pub shared: String,
     pub library: usize,
@@ -56,6 +71,14 @@ pub enum Entry {
     /// That of one module, by its index.
     Module(usize),
     Foreign(PathBuf),
+}
+
+/// A plan's modules and the libraries among them and their imports: for those whose shared library can be in a list, with all
+/// their modules.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tables {
+    pub libraries: Vec<Library>,
+    pub modules: Vec<Module>,
 }
 
 pub struct Graph {
@@ -74,7 +97,7 @@ enum Node<'a> {
 }
 
 impl Graph {
-    pub fn new(libraries: Vec<Library>, modules: Vec<Module>) -> Self {
+    pub fn new(Tables { libraries, modules }: Tables) -> Self {
         let none = || vec![None; modules.len()];
         Self { trans: none(), precompiled: none(), libraries, modules }
     }
@@ -174,14 +197,16 @@ impl Graph {
     /// What `lean` loads before it elaborates `module`, in order (`computeModuleDeps`).
     pub fn list(&mut self, module: usize) -> Vec<Entry> {
         self.resolve(module);
-        // A library's list needs all its modules, which can reach further libraries.
-        let (mut todo, mut done) = (self.trans[module].clone().expect("resolved"), FxHashSet::default());
-        while let Some(import) = todo.pop() {
-            let library = self.modules[import].library;
+        // The shared library of an import's library needs the imports of all its modules, which reach further libraries.
+        let all = self.library(module).precompile_imports;
+        let mut todo: Vec<usize> = self.trans[module].as_deref().expect("resolved").iter().map(|&i| self.modules[i].library)
+            .filter(|&l| all || self.libraries[l].precompile).collect();
+        let mut done = FxHashSet::default();
+        while let Some(library) = todo.pop() {
             if !done.insert(library) { continue; }
             for m in self.libraries[library].modules.clone() {
                 self.resolve(m);
-                todo.extend(self.trans[m].as_deref().expect("resolved"));
+                todo.extend(self.trans[m].as_deref().expect("resolved").iter().map(|&i| self.modules[i].library));
             }
         }
         let own = self.library(module);
@@ -219,7 +244,7 @@ mod tests {
     #[test]
     fn modules_load_what_lake_lists() {
         let library = |name: &str, modules: &[usize]| Library {
-            name: name.into(), shared: format!("p_{name}"), plugin: modules.len() == 1, modules: modules.into(), ..Default::default()
+            package: "p".into(), name: name.into(), shared: format!("p_{name}"), plugin: modules.len() == 1, modules: modules.into(), ..Default::default()
         };
         let libraries = vec![
             Library { more_link_libs: foreign("lib1"), ..library("Hidden", &[0]) },
@@ -235,8 +260,8 @@ mod tests {
         let modules = [
             ("Hidden", 0, vec![]), ("A_Focus", 1, vec![]), ("A_Extra", 1, vec![0]), ("Consumer", 2, vec![1]), ("Own", 3, vec![1]),
             ("Plain", 4, vec![]), ("PreImp", 5, vec![5]), ("PlainUser", 6, vec![5]), ("LibOnly", 7, vec![]), ("UsesLibOnly", 8, vec![8]),
-        ].map(|(name, library, imports)| Module { shared: format!("p_{name}"), library, imports });
-        let mut graph = Graph::new(libraries, modules.into());
+        ].map(|(name, library, imports)| Module { name: name.into(), shared: format!("p_{name}"), library, imports });
+        let mut graph = Graph::new(Tables { libraries, modules: modules.into() });
         let (library, file) = (Entry::Library, |k: u32| Entry::Foreign(format!("liblib{k}.so").into()));
         for (module, list) in [
             (0, vec![]),
@@ -248,7 +273,7 @@ mod tests {
             (7, vec![file(3)]),
             (9, vec![file(2), library(7)]),
         ] {
-            assert_eq!(graph.list(module), list, "{}", graph.modules[module].shared);
+            assert_eq!(graph.list(module), list, "{}", graph.modules[module].name);
         }
     }
 }

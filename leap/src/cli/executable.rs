@@ -3582,6 +3582,7 @@ mod tests {
         };
         let plan = Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("app".into()),
             targets: Vec::new(),
             modules: vec![

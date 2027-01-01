@@ -3059,6 +3059,7 @@ pub(crate) fn file_module(name: &str, file: &Path, is_module: bool, imports: Vec
 fn file_plan(module: crate::build::plan::Module, leap_only: bool, olean_only: bool) -> Plan {
     Plan {
         package_of: Default::default(),
+        load_tables: None,
         root: None,
         targets: Vec::new(),
         elab_only_targets: vec![module.name.clone()],
@@ -7203,6 +7204,7 @@ impl Workspace {
                 .collect();
             let trimmed = Plan {
                 package_of: plan.package_of.clone(),
+                load_tables: plan.load_tables.clone(),
                 root: plan.root.clone(),
                 targets: plan.targets.clone(),
                 modules,
@@ -19150,6 +19152,7 @@ package dep
         };
         let mut plan = super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("foo".into()),
             targets: Vec::new(),
             modules: vec![
@@ -19189,6 +19192,7 @@ package dep
         };
         let plan = super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("cli-test".into()),
             targets: vec![
                 crate::build::plan::Target {
@@ -19624,6 +19628,7 @@ package dep
 
         let plan_default = super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("app".into()),
             targets: Vec::new(),
             modules: vec![
@@ -19651,6 +19656,7 @@ package dep
         };
         let plan_override = super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("app".into()),
             targets: Vec::new(),
             modules: vec![dep_base, dep_override, dep_downstream, root_mod],
@@ -19819,6 +19825,7 @@ package dep
         };
         let plan = crate::build::plan::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("pkg".into()),
             targets: Vec::new(),
             modules: vec![mk_mod("PW", &[]), mk_mod("Mathlib.Foo", &["PW"])],
@@ -19922,6 +19929,7 @@ package dep
 
         let plan_empty_def = super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("app".into()),
             targets: Vec::new(),
             modules: vec![root_default],
@@ -19944,6 +19952,7 @@ package dep
         };
         let plan_empty_raw = super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("app".into()),
             targets: Vec::new(),
             modules: vec![root_raw_empty],
@@ -19992,6 +20001,7 @@ package dep
 
         let plan_dep_raw = super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("app".into()),
             targets: Vec::new(),
             modules: vec![dep_base, dep_raw, dep_top],
@@ -20059,6 +20069,7 @@ package dep
         };
         let mk_plan = |modules: Vec<crate::build::plan::Module>| super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("app".into()),
             targets: Vec::new(),
             modules,
@@ -20356,6 +20367,7 @@ package dep
         };
         let mut plan = super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("app".into()),
             targets: vec![
                 crate::build::plan::Target {
@@ -20445,6 +20457,7 @@ package dep
 
         let mk_plan = |by_src_owner: bool| super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("app".into()),
             targets: vec![crate::build::plan::Target {
                 target: "Layered.Foo".into(),
@@ -21243,6 +21256,7 @@ package dep
 
         let plan = super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("test".into()),
             targets: Vec::new(),
             modules: vec![
@@ -21430,6 +21444,7 @@ package dep
 
         let full_plan = super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("app".into()),
             targets: Vec::new(),
             modules: vec![
@@ -21675,6 +21690,7 @@ package dep
         };
         let mut plan = super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("ws".into()),
             targets: Vec::new(),
             modules: vec![
@@ -21780,6 +21796,7 @@ package dep
         let h_si = store_art("StandIn", crate::artifact::Origin::StandIn, b"si");
         let plan = super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("ws".into()),
             targets: Vec::new(),
             modules: vec![
@@ -21875,6 +21892,7 @@ package dep
         };
         let mut plan = super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("ws".into()),
             targets: Vec::new(),
             modules: vec![crate::build::plan::Module {
@@ -22306,6 +22324,7 @@ package dep
 
         let plan = crate::build::plan::Plan {
             package_of: Default::default(),
+            load_tables: None,
             lean_version: lean_rt::patches::base().version.to_owned(),
             root: Some("app".into()),
             targets: Vec::new(),
@@ -22515,6 +22534,7 @@ package dep
         };
         let plan = super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("app".into()),
             targets: Vec::new(),
             modules: vec![

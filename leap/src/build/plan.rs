@@ -60,6 +60,10 @@ pub struct Plan {
     /// The modules that a script's build takes for the workspace's own, each with the package it is of: its settings and key name that one.
     #[serde(skip)]
     pub package_of: rustc_hash::FxHashMap<String, Option<String>>,
+    /// What decides which shared libraries Lean loads for a module. None when it loads none that isn't made of Lean code for
+    /// any module of the workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_tables: Option<super::load_order::Tables>,
     /// Active Lean patch version (`leap/lean-meta/lean-patches.tsv`) selected by the parent process for this plan.
     #[serde(rename = "leanVersion")]
     pub lean_version: String,
@@ -468,6 +472,7 @@ pub(crate) struct PlanBin {
     lean_version: String,
     workspace: WorkspaceLayout,
     package_of: Vec<(String, Option<String>)>,
+    load_tables: Option<super::load_order::Tables>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -570,6 +575,7 @@ impl PlanBin {
             lean_version: plan.lean_version.clone(),
             workspace: plan.workspace.clone(),
             package_of: plan.package_of.iter().map(|(m, package)| (m.clone(), package.clone())).collect(),
+            load_tables: plan.load_tables.clone(),
         }
     }
 
@@ -605,6 +611,7 @@ impl PlanBin {
         }
         Ok(Plan {
             package_of: self.package_of.into_iter().collect(),
+            load_tables: self.load_tables,
             root: self.root,
             targets: self.targets,
             modules,
@@ -2065,6 +2072,9 @@ pub struct LibMeta {
     /// The library's default facets build its modules' elaboration artifacts alone (`elabArts`), without their IR.
     pub elab_only_default: bool,
     pub native: Option<NativeCompileSpec>,
+    /// None in a workspace where Lean loads no shared library that isn't made of Lean code.
+    #[serde(default)]
+    pub load_order: Option<super::load_order::Facts>,
 }
 
 /// A Lake library module glob (`Lake.Glob`).
@@ -2582,6 +2592,80 @@ fn read_kept_captured(kept_path: &Path) -> (Vec<String>, PathBuf, super::plan_ca
     (names, kept_abs, super::plan_cache::CapturedRead { stamp: cap_stamp, content }, stat_kind)
 }
 
+/// The libraries whose shared library Lean can load for the modules read so far (`Lake.Module.fetchImportLibs`): a precompiled one that a
+/// module imports, any when the module's library precompiles its imports, and those that their modules import
+/// (`LeanLib.recBuildShared`).
+fn shared_libraries(
+    meta: &WorkspaceMeta, scanned: &rustc_hash::FxHashMap<String, Scanned>, find_ws_lib: &mut impl FnMut(&str) -> Option<usize>,
+) -> Vec<usize> {
+    let precompile_imports = meta.libs.iter().map(|lib| lib.precompile_imports)
+        .chain(meta.seed_modules.iter().map(|seed| seed.precompile_imports)).any(|all| all);
+    let mut found: Vec<usize> = Vec::new();
+    for name in scanned.keys() {
+        let Some(lib) = find_ws_lib(name) else { continue };
+        let precompile = meta.libs[lib].load_order.as_ref().is_some_and(|facts| facts.precompile);
+        if (precompile || precompile_imports) && !found.contains(&lib) { found.push(lib); }
+    }
+    let mut next = 0;
+    while next < found.len() {
+        for (name, _) in meta.libs[found[next]].load_order.iter().flat_map(|facts| &facts.modules) {
+            let Some(Scanned::Ok { imports, .. }) = scanned.get(name) else { continue };
+            for import in imports {
+                if let Some(lib) = find_ws_lib(&import.module) && !found.contains(&lib) { found.push(lib); }
+            }
+        }
+        next += 1;
+    }
+    found
+}
+
+/// The tables for the order in which Lean loads shared libraries for the planned modules `rows`.
+fn load_tables(
+    meta: &WorkspaceMeta, rows: &[Module], scanned: &rustc_hash::FxHashMap<String, Scanned>, seed_idx: &rustc_hash::FxHashMap<&str, usize>,
+    find_ws_lib: &mut impl FnMut(&str) -> Option<usize>,
+) -> super::load_order::Tables {
+    use super::load_order::{Library, Module, Tables};
+    let mut libraries: Vec<Library> = meta.libs.iter().map(|lib| {
+        let facts = lib.load_order.as_ref().expect("the facts of every library");
+        Library {
+            package: lib.pkg_base_name.clone(), name: lib.name.clone(), shared: facts.shared.clone(), plugin: facts.plugin,
+            precompile_modules: lib.precompile, precompile: facts.precompile, precompile_imports: lib.precompile_imports, ..Default::default()
+        }
+    }).collect();
+    let shared: rustc_hash::FxHashMap<&str, &str> = meta.libs.iter().flat_map(|lib| &lib.load_order.as_ref().expect("its facts").modules)
+        .map(|(name, shared)| (name.as_str(), shared.as_str())).collect();
+    let mut index: rustc_hash::FxHashMap<&str, usize> = Default::default();
+    let mut modules: Vec<Module> = Vec::new();
+    for name in rows.iter().map(|row| row.name.as_str()).chain(scanned.keys().map(String::as_str)) {
+        if index.contains_key(name) || !matches!(scanned.get(name), Some(Scanned::Ok { .. })) { continue; }
+        let library = match (find_ws_lib(name), seed_idx.get(name)) {
+            (Some(library), _) => library,
+            // An executable's root, of a library of the executable's name.
+            (None, Some(&i)) => {
+                let seed = &meta.seed_modules[i];
+                libraries.push(Library {
+                    package: seed.pkg_base_name.clone(), name: seed.lib_name.clone(), precompile_modules: seed.precompile,
+                    precompile_imports: seed.precompile_imports, ..Default::default()
+                });
+                libraries.len() - 1
+            }
+            (None, None) => continue,
+        };
+        index.insert(name, modules.len());
+        modules.push(Module { name: name.to_owned(), shared: shared.get(name).copied().unwrap_or(name).to_owned(), library, imports: Vec::new() });
+    }
+    for module in &mut modules {
+        let Some(Scanned::Ok { imports, .. }) = scanned.get(&module.name) else { continue };
+        for import in imports {
+            if let Some(&i) = index.get(import.module.as_str()) && !module.imports.contains(&i) { module.imports.push(i); }
+        }
+    }
+    for (library, lib) in libraries.iter_mut().zip(&meta.libs) {
+        library.modules = lib.load_order.iter().flat_map(|facts| &facts.modules).filter_map(|(name, _)| index.get(name.as_str()).copied()).collect();
+    }
+    Tables { libraries, modules }
+}
+
 pub fn resolve_from_meta(meta: WorkspaceMeta, kept_path: &Path, cwd: &Path) -> Result<(Plan, ScannedHeaders), String> {
     resolve_from_meta_with_kept(meta, kept_path, cwd, None, super::plan_cache::CapturedObs::default())
 }
@@ -2698,7 +2782,24 @@ fn resolve_from_meta_with_kept(
         Some(Scanned::Ok { file: if gone { olean } else { source.to_path_buf() }, is_module, imports })
     };
     let mut scanned: FxHashMap<String, Scanned> = FxHashMap::default();
-    while !frontier.is_empty() {
+    let loads = meta.libs.iter().any(|lib| lib.load_order.is_some());
+    let mut whole: FxHashSet<usize> = FxHashSet::default();
+    loop {
+        if frontier.is_empty() {
+            // Lean can load the shared library of a library's Lean code, and with it those of all that its modules import: the
+            // order takes the imports of all its modules, also of those that nothing in the plan imports.
+            if loads {
+                for lib in shared_libraries(&meta, &scanned, &mut find_ws_lib) {
+                    if !whole.insert(lib) { continue; }
+                    for (name, _) in meta.libs[lib].load_order.iter().flat_map(|facts| &facts.modules) {
+                        if find_ws_lib(name) == Some(lib) {
+                            enqueue(name.clone(), file_of(name, ModRef::Lib(lib)), &mut discovered, &mut frontier);
+                        }
+                    }
+                }
+            }
+            if frontier.is_empty() { break; }
+        }
         let batch = std::mem::take(&mut frontier);
         for (_, file) in &batch {
             read_files.push(clean_lexical_path(cwd, file));
@@ -3054,9 +3155,11 @@ fn resolve_from_meta_with_kept(
     }
 
     let workspace = WorkspaceLayout::from_meta(&meta);
+    let load_tables = loads.then(|| load_tables(&meta, &rows, &scanned, &seed_idx, &mut find_ws_lib));
 
     let plan = Plan {
         package_of: Default::default(),
+        load_tables,
         root: meta.root,
         targets: meta.targets,
         modules: rows,
@@ -4026,6 +4129,7 @@ mod tests {
         // and only assigns fingerprints to modules reaching NatLib (not NatPure).
         let mut plan = Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("r".into()),
             targets: Vec::new(),
             modules: vec![
@@ -4192,6 +4296,7 @@ mod tests {
         // Deliberately placed out of topological order to verify order-independence.
         let plan = Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("r".into()),
             targets: Vec::new(),
             modules: vec![
@@ -4267,6 +4372,7 @@ mod tests {
         }
         let big_plan = Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("r".into()),
             targets: Vec::new(),
             modules: big_mods,
@@ -4352,6 +4458,7 @@ mod tests {
         .unwrap();
         let mut plan = Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("r".into()),
             targets: Vec::new(),
             modules: vec![
@@ -5478,6 +5585,7 @@ mod tests {
         };
         let plan = Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("ws".into()),
             targets: Vec::new(),
             modules: Vec::new(),
@@ -5515,6 +5623,7 @@ mod tests {
     fn a_module_taken_for_the_workspaces_own_keeps_the_settings_of_its_package() {
         let module = |package: &str| super::Module { package: Some(package.into()), raw_lean: false, ..crate::cli::file_module("Dep.A", std::path::Path::new("/tmp/dep/Dep/A.lean"), false, Vec::new()) };
         let plan = |package: &str, package_of: rustc_hash::FxHashMap<String, Option<String>>| super::Plan {
+            load_tables: None,
             package_of,
             root: Some("app".into()), targets: Vec::new(), modules: vec![module(package)], env: Vec::new(), natives: Vec::new(), leap_only: false, olean_only: false,
             custom_targets: Vec::new(), elab_only_targets: Vec::new(), needs: Vec::new(), native_files: None, root_lean_options: None, root_lean_args: Vec::new(),
@@ -5592,6 +5701,7 @@ mod tests {
         };
         let full = Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("ws".into()),
             targets: Vec::new(),
             modules: vec![dep_mod, leaf_mod.clone()],
@@ -5678,6 +5788,7 @@ mod tests {
             has_natives: false,
             plugins: Vec::new(),
             elab_only_default: false,
+            load_order: None,
             native: None,
         };
         let cwd = Path::new("/ws");
@@ -5713,6 +5824,7 @@ mod tests {
 
         let plan = Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("app".into()),
             targets: Vec::new(),
             modules: Vec::new(),
