@@ -4172,18 +4172,9 @@ struct LiteralSupportKNames {
 
 impl LiteralSupportKNames {
     fn new(input: &mut Input) -> Self {
-        let nat = ["Nat", "Nat.zero", "Nat.succ"].map(|s| intern_dotted_kname(input, s));
-        let byte_array = [
-            "ByteArray", "ByteArray.mk", "Array", "Array.mk", "UInt8", "UInt8.ofNat",
-            "List", "List.nil", "List.cons", "Nat", "Nat.zero", "Nat.succ",
-        ]
-        .map(|s| intern_dotted_kname(input, s));
-        let string = [
-            "String", "String.ofList", "Char", "Char.ofNat",
-            "ByteArray", "ByteArray.mk", "Array", "Array.mk", "UInt8", "UInt8.ofNat",
-            "List", "List.nil", "List.cons", "Nat", "Nat.zero", "Nat.succ",
-        ]
-        .map(|s| intern_dotted_kname(input, s));
+        let nat = super::leanchecker::NAT_LITERAL_SUPPORT_NAMES.map(|s| intern_dotted_kname(input, s));
+        let byte_array = super::leanchecker::BYTE_ARRAY_LITERAL_SUPPORT_NAMES.map(|s| intern_dotted_kname(input, s));
+        let string = super::leanchecker::STRING_LITERAL_SUPPORT_NAMES.map(|s| intern_dotted_kname(input, s));
         Self { nat, byte_array, string }
     }
 }
