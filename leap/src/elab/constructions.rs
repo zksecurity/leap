@@ -152,10 +152,14 @@ impl<C: Core> Elab<C> {
         for &m in &motives {
             if m != motive {
                 let mt = self.m.fdecl(self.m.fvar_id(m)).ty;
-                let inner = self.m.lctx();
-                let (ys, _) = self.telescope_locals(mt);
-                let lam = self.lctx_binding(true, &ys, punit);
-                self.m.set_lctx(inner);
+                // `mk_fun_unit`: every binder explicit.
+                let mut binders = Vec::new();
+                let mut t = mt;
+                while let E::Pi(x, _, d, b) = self.m.st_ref().get(t) {
+                    binders.push((x, d));
+                    t = b;
+                }
+                let lam = binders.into_iter().rev().fold(punit, |lam, (x, d)| self.m.st().lam(x, crate::expr::BI::Default, d, lam));
                 others.push((self.m.fvar_id(m), lam));
             }
         }

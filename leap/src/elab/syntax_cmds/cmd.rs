@@ -329,9 +329,8 @@ fn elab_syntax_exporting<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<
         out.binder_infos.push((decl, id));
     }
     out.decorate(h, decl, &c.doc, &c.attrs);
-    // The parser attribute's `addSyntaxNodeKind` of the parser's kinds, global whatever the attribute's kind.
     if c.kind.is_some() {
-        out.parser.push((Entry::Kind(node_kind), Kind::Global));
+        out.kinds.push(node_kind);
         out.parser.push((Entry::Parser { cat, decl, prio }, kind));
     }
     Ok(node_kind)

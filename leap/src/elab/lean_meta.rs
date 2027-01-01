@@ -5495,20 +5495,8 @@ pub struct ExportedRegions {
     pub exported_cold_entries_hash: Option<[u8; 32]>,
 }
 
-/// Stock `.olean` emits this extension in exported entries while Leap resolves `Lean.getOriginalConstKind?` natively
-/// from the private constant table. Original kinds of `Exported::Axiom` declarations are hashed directly into
-/// `pub_hash` by [`crate::build::interface::compute_self_digests`].
-const PRIVATE_CONST_KINDS_EXT: &str = "_private.Lean.OriginalConstKind.0.Lean.privateConstKindsExt";
-
 fn exported_part_hash(compacted: Option<&lean_rt::region::Compacted>) -> Result<[u8; 32], String> {
-    let Some(compacted) = compacted else {
-        return Ok(crate::build::interface::empty_exported_entries_hash());
-    };
-    match lean_rt::region::hash_exported_entries(&compacted.bytes, PRIVATE_CONST_KINDS_EXT) {
-        Ok(Some(h)) => Ok(h),
-        Ok(None) => Ok(crate::build::interface::empty_exported_entries_hash()),
-        Err(e) => Err(format!("meta layer: hashing exported entries: {e}")),
-    }
+    compacted.map_or(Ok(crate::build::interface::empty_exported_entries_hash()), |c| crate::build::interface::exported_entries_hash(&c.bytes))
 }
 
 fn ir_summary(ir_root: Ref<'_>) -> (Vec<String>, Vec<String>) {

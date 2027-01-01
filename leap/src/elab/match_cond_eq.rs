@@ -380,10 +380,7 @@ impl<C: Core> Elab<C> {
         let target = self.goal_type(g);
         let Some((_, lhs, rhs)) = self.match_eq(target)? else { return err("equality expected") };
         let Some(lhs) = self.m.unfold_definition(lhs)? else { return err("could not unfold sparse casesOn") };
-        let target = self.mk_eq(lhs, rhs)?;
-        let ng = self.new_goal_of(g, target);
-        self.m.assign(g, ng);
-        Ok(vec![self.mvar_id(ng)])
+        Ok(vec![self.modify_target_eq_lhs(g, lhs, rhs)?])
     }
 
     fn rewrite_sparse_else(&mut self, g: u32, info: &crate::info::SparseCasesOnInfo, h: Expr) -> R<Goals> {

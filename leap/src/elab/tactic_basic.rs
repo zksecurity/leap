@@ -1464,7 +1464,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `refutableHasNotBit?`: a proof that the bit `Nat.hasNotBit mask i` denies is set, for a closed `i`.
-    fn refutable_has_not_bit(&mut self, t: Expr) -> R<Option<Expr>> {
+    pub(super) fn refutable_has_not_bit(&mut self, t: Expr) -> R<Option<Expr>> {
         let (f, args) = self.m.st_ref().app_args(t);
         let hnb = self.m.n("Nat.hasNotBit");
         if self.m.st_ref().const_name(f) != Some(hnb) || args.len() != 2 {

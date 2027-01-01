@@ -174,6 +174,9 @@ pub struct Out {
     check_limits: rustc_hash::FxHashMap<Name, crate::kernel::worker::CheckLimit>,
     groups: Vec<super::decl::PreDefGroup>,
     pub parser: Vec<(Entry, Kind)>,
+    /// The node kinds of the parsers among them, for what checks a kind before their attribute has run, which adds them to Lean's
+    /// parser extension.
+    pub kinds: Vec<Name>,
     pub docs: Vec<(Name, Stx)>,
     pub attrs: Vec<(Name, Stx)>,
     /// The errors of the commands the command is made of, which Lean logs: what the others made stays.

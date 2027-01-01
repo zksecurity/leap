@@ -428,7 +428,7 @@ impl<C: Core> Elab<C> {
             // The public environment consults allRealizations only for names reserved
             // in that view. isFunInductName and isFunCasesName require a definition.
             Exported::Absent
-        } else if original_view && reserved {
+        } else if original_view && (lean_reserved || wf_induct || self.is_reserved_in_public(c.name)) {
             Exported::AsIs
         } else if private {
             Exported::Absent
@@ -721,13 +721,9 @@ impl<C: Core> Elab<C> {
 }
 
 impl<C: Core> Elab<C> {
-    /// The proof of a structural unfolding equation `∀ xs, f xs = body` that one case split on the recursive
-    /// argument (at `pos`) proves: its `casesOn`, each case by `Eq.refl` (the left side unrolls `brecOn` on the
-    /// constructor, the right side reduces on it). `None` where a case is not definitional, or the argument's type
-    /// has indices.
-    /// Lean's structural `mkProof` of `c`'s unfolding equation `ty` (`∀ xs, c xs = body`): reflexivity, or `c`
+    /// Lean's structural `mkProof` of `c`'s unfolding equation `ty` (`∀ xs, c xs = body`) that reflexivity doesn't prove: `c`
     /// unfolded on the left, its `.brecOn` application rewritten once by `brecOn.eq`, and the goal that leaves proved
-    /// by cases on the recursive argument.
+    /// by cases on the recursive argument. None where the definition has no such application.
     pub(in crate::elab) fn structural_unfold_proof(&mut self, c: Name, ty: Expr) -> R<Option<Expr>> {
         let saved = self.m.lctx();
         let exporting = self.replace_exporting(false);
@@ -742,6 +738,8 @@ impl<C: Core> Elab<C> {
     fn structural_unfold_proof_core(&mut self, c: Name, ty: Expr) -> R<Option<Expr>> {
         let (xs, goal) = self.m.forall_telescope(ty);
         let Some((_, lhs, rhs)) = self.match_eq(goal)? else { return Ok(None) };
+        let ctx = self.m.lctx();
+        let main = self.m.new_mvar(goal, crate::meta::MKind::SyntheticOpaque);
         // `deltaLHS`.
         let (f, args) = self.m.st_ref().app_args(lhs);
         let args = args.to_vec();
@@ -751,7 +749,9 @@ impl<C: Core> Elab<C> {
         }
         let Some(v) = self.m.instantiate_value(c, us) else { return Ok(None) };
         let lhs = self.m.st().beta(v, &args);
-        // `findBRecOnLHS`: the `.brecOn` application under projections, with extra arguments.
+        let unfolded = self.mk_eq(lhs, rhs)?;
+        let g = self.replace_target_def_eq(self.mvar_id(main), unfolded)?;
+        // `goUnfold`, `findBRecOnLHS`: the `.brecOn` application under projections, with extra arguments.
         let Some((brec, wrap)) = self.find_brecon(lhs) else { return Ok(None) };
         let (bf, bargs) = self.m.st_ref().app_args(brec);
         let bargs = bargs.to_vec();
@@ -760,49 +760,41 @@ impl<C: Core> Elab<C> {
         if self.m.find(eq_name).is_none() {
             return Ok(None);
         }
+        let x = self.m.n("x");
+        let brec_ty = self.m.infer(brec)?;
+        let xv = self.m.push_local(x, brec_ty, None, crate::expr::BI::Default, false);
+        let context = self.rewrap(&wrap, xv);
+        let context = self.mk_eq(context, rhs)?;
+        let context = self.m.mk_lambda(&[xv], context)?;
+        self.m.set_lctx(ctx);
         let thm = self.m.st().cnst_l(eq_name, bus);
         let thm_type = self.m.infer(thm)?;
-        let tt = self.instantiate_forall(thm_type, &bargs)?;
+        let thm_type = self.instantiate_forall(thm_type, &bargs)?;
         let thm = self.m.st().apps(thm, &bargs);
-        let Some((bt, _, rw_rhs)) = self.match_eq(tt)? else { return Ok(None) };
-        // The goal with the application rewritten, proved by cases; the original from it through `congrArg`.
-        let new_lhs = self.rewrap(&wrap, rw_rhs);
-        let new_goal = self.mk_eq(new_lhs, rhs)?;
-        // `goUnfold` keeps the below dictionary let-bound, so rewriting the goal
-        // cannot simplify away the recursive calls it shares with the right side.
+        let Some((_, _, rw_rhs)) = self.match_eq(thm_type)? else { return Ok(None) };
+        // The `.below` dictionary stays let-bound, so that rewriting the goal cannot simplify away the recursive calls it
+        // shares with the right side.
         let E::App(rw_fn, rec_arg) = self.m.st_ref().get(rw_rhs) else { return Ok(None) };
         let rec_ty = self.m.infer(rec_arg)?;
         let r_name = self.m.n("r");
-        let ctx = self.m.lctx();
-        let r = self.m.push_local(r_name, rec_ty, Some(rec_arg), crate::expr::BI::Default, false);
-        let goal_lhs = self.m.st().app(rw_fn, r);
-        let goal_lhs = self.rewrap(&wrap, goal_lhs);
-        let goal = self.mk_eq(goal_lhs, rhs)?;
-        let rec_ctx = self.m.lctx();
+        let g = self.define_hyp(g, r_name, rec_ty, rec_arg)?;
+        let (r, g) = self.intro_n(g, 1, &[], false, true)?;
+        self.goal_type(g);
+        let r = self.m.st().fvar(r[0]);
+        let rewritten = self.m.st().app(rw_fn, r);
+        let rewritten = self.m.st().app(context, rewritten);
+        let thm = self.mk_congr_arg(context, thm)?;
+        let mut goals = vec![g];
+        self.replace_target_eq(g, rewritten, thm, Vec::new(), &mut goals)?;
         let saved = self.save_elab();
-        let mv = self.m.new_mvar(goal, crate::meta::MKind::SyntheticOpaque);
-        let g = self.mvar_id(mv);
-        if let Some(failed) = self.eqn_proof_go(g, Some(c))? {
+        if let Some(failed) = self.eqn_proof_go(goals[0], Some(c))? {
             let error = self.msg(crate::md!["no progress at goal\n", crate::meta::msg_data::MsgData::Goal(failed)]);
             self.restore_elab(&saved);
             return Err(crate::meta::Ex::error(error));
         }
-        self.m.set_lctx(rec_ctx);
-        let p2 = self.m.instantiate_mvars(mv);
-        let p2 = self.m.mk_lambda(&[r], p2)?;
         self.m.set_lctx(ctx);
-        let x = self.m.n("x");
-        let xv = self.m.push_local(x, bt, None, crate::expr::BI::Default, false);
-        let ctx_lhs = self.rewrap(&wrap, xv);
-        let ctx_body = self.mk_eq(ctx_lhs, rhs)?;
-        let ctx = self.m.mk_lambda(&[xv], ctx_body)?;
-        let u = self.m.get_level(bt)?;
-        let one = self.m.st().lv.succ(LevelStore::ZERO);
-        let prop = self.m.st().sort(LevelStore::ZERO);
-        let congr = self.mk_const_app("congrArg", &[u, one], &[bt, prop, brec, rw_rhs, ctx, thm]);
-        let old_goal = self.mk_eq(lhs, rhs)?;
-        let p = self.mk_const_app("Eq.mpr", &[LevelStore::ZERO], &[old_goal, new_goal, congr, p2]);
-        Ok(Some(self.m.mk_lambda(&xs, p)?))
+        let proof = self.m.instantiate_mvars(main);
+        Ok(Some(self.m.mk_lambda(&xs, proof)?))
     }
 
     /// Lean's `isBRecOnRecursor`, including the recursors of nested inductive families.
@@ -894,6 +886,22 @@ pub(in crate::elab) fn hcongr_suffix_arity(s: &str) -> Option<usize> {
 }
 
 impl<C: Core> Elab<C> {
+    /// Whether the current view has the constant `n`: when exporting, whether importers see it.
+    fn is_in_view(&self, n: Name) -> bool {
+        if self.module_file && self.exporting() { self.m.contains_public(n) } else { self.m.find(n).is_some() }
+    }
+
+    /// Whether `n` is reserved in the exported view, by which Lean's exported environment finds it in `allRealizations`.
+    pub(in crate::elab) fn is_reserved_in_public(&mut self, n: Name) -> bool { self.is_reserved_in(n, true) }
+
+    /// `isReservedName env n` of an environment that is exporting or not, whichever view is in force.
+    pub(in crate::elab) fn is_reserved_in(&mut self, n: Name, exporting: bool) -> bool {
+        let saved = self.replace_exporting(exporting);
+        let reserved = self.reserved_name(n);
+        self.set_exporting(saved);
+        reserved.is_some()
+    }
+
     /// `n` as a reserved name not yet realized: `f.eq_N` and `f.eq_def` exactly as `mkEqLikeNameFor` names them
     /// (`declFromEqLikeName`), `m.eq_N` and `m.splitter` of a matcher `m` (`isMatchEqName?`), a functional principle,
     /// or `f.congr_simp` and `f.hcongr_N` of any constant `f`.
@@ -918,13 +926,14 @@ impl<C: Core> Elab<C> {
         let s = names.last_str(n)?.to_string();
         let p = names.prefix(n);
         if s == "congr_simp" {
-            return self.m.find(p).is_some().then_some(Reserved::CongrSimp(p));
+            return self.is_in_view(p).then_some(Reserved::CongrSimp(p));
         }
         if let Some(arity) = hcongr_suffix_arity(&s) {
-            return self.m.find(p).is_some().then_some(Reserved::HCongr(p, arity));
+            return self.is_in_view(p).then_some(Reserved::HCongr(p, arity));
         }
         if s == "else_eq" {
-            return self.m.info().sparse_cases_on.contains_key(&p).then_some(Reserved::SparseCasesOnEq(p));
+            // The exported view has the entries of an imported module's exported constants alone (`mkMapDeclarationExtension`).
+            return ((!self.is_imported_const(p) || self.is_in_view(p)) && self.m.info().sparse_cases_on.contains_key(&p)).then_some(Reserved::SparseCasesOnEq(p));
         }
         if let Some(idx) = s.strip_prefix("congr_eq_").and_then(slice_to_nat) {
             return self.m.info().matchers.contains_key(&p).then_some(Reserved::MatchCongrEq(p, idx));

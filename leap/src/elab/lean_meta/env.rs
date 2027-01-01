@@ -6793,10 +6793,11 @@ fn environment_contains_miss<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref
         let n = super::syntax::native_name_ref(&mut rt.host, name);
         if !skip_realize {
             if contains_any_named(rt, env, name, n)? == 1 { return Ok(1); }
-            // `findAsyncConst?`'s `allRealizations`: a reserved name the module realized, on whichever branch and
-            // whatever the environment exports, keyed on it or made by the realization of another key.
+            // `findAsyncConst?`'s `allRealizations`: a name reserved in the environment's view that the module realized, on
+            // whichever branch, keyed on it or made by the realization of another key.
             let e = rt.elab();
-            return Ok((e.realization_of(n).is_some() && e.reserved_name(n).is_some()) as u64);
+            if e.realization_of(n).is_none() { return Ok(0); }
+            return Ok(e.is_reserved_in(n, env.exporting()) as u64);
         }
         contains_in_named(rt, env, name, n)
     });
