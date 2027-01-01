@@ -8389,6 +8389,7 @@ impl<C: Core> MetaHost<C> {
             outer_scopes: _,
             opened: _,
             last_cmd_stx: _,
+            converted: _,
             scope_frame: _,
             expanded_macro_decls: _,
         } = old;
