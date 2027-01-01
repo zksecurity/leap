@@ -50,7 +50,7 @@ leap itself is under `../LICENSE`, with `../NOTICE`, and its kernel's notice is 
 | Lean's sources, `leantar` itself, CaDiCaL, LLVM's libc++ | `src/lean`, `bin/leantar`, `toolchain/bin/cadical`, `bin/leap-elab` | `../LICENSES` |
 | libuv | `bin/leap-elab` | `libuv/` |
 | musl | `bin/leantar` | `musl/` |
-| Rust's standard library, and `opt`, `llc`, `rust-lld` and `libLLVM` as Rust ships them | the binaries in `bin/`, `sysroot/` | `rust/`, and LLVM's in `../LICENSES` |
+| Rust's standard library, and `opt`, `llc`, `llvm-link`, `rust-lld` and `libLLVM` as Rust ships them | the binaries in `bin/`, `sysroot/` | `rust/`, and LLVM's in `../LICENSES` |
 
 These Rust crates are linked into leap's binaries or into `leantar`, unmodified. Each one's text is in `crates/NAME-VERSION/`, and its source at the address given.
 

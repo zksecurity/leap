@@ -331,6 +331,7 @@ pub struct MetaHost<C: Core> {
     simp_runs: Vec<simp::ActiveRun>,
     /// Native simproc tables by their immutable roots and their default-set interpretation. Source states are held.
     simprocs_cache: rustc_hash::FxHashMap<([usize; 4], bool), (Obj<lean_rt::views::MetaSimpSimprocs>, std::rc::Rc<simp::SimprocsOf>)>,
+    simproc_defaults: simp::SimprocDefaults,
     /// Cached `Sum Simproc DSimproc` callbacks from `builtinSimprocDeclsRef.procs` for the natively-ported
     /// `Lean.Meta.Grind` builtin simprocs, keyed by the immutable `BuiltinSimprocs` object pointer.
     builtin_grind_simprocs: Option<(Obj, FxHashMap<crate::elab::simp_grind::GrindSimproc, Obj>)>,
@@ -3212,6 +3213,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         simp_counts: simp::Counts::default(),
         simp_runs: Vec::new(),
         simprocs_cache: Default::default(),
+        simproc_defaults: Default::default(),
         builtin_grind_simprocs: None,
         simp_congr_cache: None,
         simp_state_caches: None,

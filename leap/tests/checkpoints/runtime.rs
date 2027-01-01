@@ -1331,27 +1331,36 @@ fn dep_memo_fast_key_verified_across_cached_restricted_and_lean_flows() {
     assert!(both3.contains("51"), "expected #eval 51 after warm edit:\n{both3}");
     assert!(stderr3.contains("[verify-dep-memo-key] fast_key hit verified"), "expected fast_key hit on warm edit:\n{stderr3}");
 
-    // 4. Restricted target `leap build App.A`: first run resolves/caches the restricted plan and refreshes
+    // 4. Single-file checks (`leap lean` and `lake env lean` via `leap env lean`) take the cached default plan,
+    //    restrict it to `App.A` while keeping external dependencies untouched, and must hit `fast_key`
+    //    (both on an unchanged file and after editing the checked file below its header).
+    let (stdout4, stderr4) = run(&["lean", "App/A.lean"]);
+    let both4 = format!("{stdout4}\n{stderr4}");
+    assert!(both4.contains("51"), "expected #eval 51 from leap lean:\n{both4}");
+    assert!(
+        stderr4.contains("[verify-dep-memo-key] fast_key hit verified"),
+        "expected fast_key hit on leap lean:\n{stderr4}"
+    );
+    fs::write(app_dir.join("App/A.lean"), "import Dep.Core\ndef aVal : Nat := depVal + 11\n#eval aVal\n").unwrap();
+    let (stdout4b, stderr4b) = run(&["env", "lean", "App/A.lean"]);
+    let both4b = format!("{stdout4b}\n{stderr4b}");
+    assert!(both4b.contains("52"), "expected #eval 52 from leap env lean:\n{both4b}");
+    assert!(
+        stderr4b.contains("[verify-dep-memo-key] fast_key hit verified"),
+        "expected fast_key hit on leap env lean:\n{stderr4b}"
+    );
+
+    // 5. Restricted target `leap build App.A`: first run resolves/caches the restricted plan and refreshes
     //    `dependency-set.bin`'s `fast_key`; second run hits `fast_key` on the restricted plan and cross-checks.
     let _ = run(&["build", "App.A"]);
-    let (_, stderr4b) = run(&["build", "App.A"]);
-    assert!(stderr4b.contains("[verify-dep-memo-key] fast_key hit verified"), "expected fast_key hit on restricted plan:\n{stderr4b}");
-
-    // 5. `leap lean App/A.lean` takes the cached workspace plan, restricts it to `App.A`, and clears `source_hash`;
-    //    the command succeeding under `LEAP_VERIFY_DEP_MEMO_KEY=log` verifies no stale fast-key hit occurred.
-    let (stdout5, stderr5) = run(&["lean", "App/A.lean"]);
-    let both5 = format!("{stdout5}\n{stderr5}");
-    assert!(both5.contains("51"), "expected #eval 51 from leap lean:\n{both5}");
-    assert!(
-        !stderr5.contains("[verify-dep-memo-key] fast_key hit verified"),
-        "leap lean clears source_hash and must not take a fast_key hit:\n{stderr5}"
-    );
+    let (_, stderr5b) = run(&["build", "App.A"]);
+    assert!(stderr5b.contains("[verify-dep-memo-key] fast_key hit verified"), "expected fast_key hit on restricted plan:\n{stderr5b}");
 
     // 6. Editing a dependency invalidates the dependency-set memo cleanly even when `fast_key` matches.
     fs::write(dep_dir.join("Dep/Core.lean"), "def depVal : Nat := 100\n").unwrap();
     let (stdout6, stderr6) = run(&["build"]);
     let both6 = format!("{stdout6}\n{stderr6}");
-    assert!(both6.contains("110"), "expected #eval 110 after dependency edit:\n{both6}");
+    assert!(both6.contains("111"), "expected #eval 111 after dependency edit:\n{both6}");
 }
 
 /// Without `LEAP_VERIFY_DEP_MEMO_KEY`, a small workspace (<64 dependency files) keeps the production JSON-only

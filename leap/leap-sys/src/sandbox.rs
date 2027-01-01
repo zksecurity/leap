@@ -27,6 +27,38 @@ use std::path::{Path, PathBuf};
 /// Minimum Linux Landlock ABI required by the sandbox (ABI 3 = Linux >= 6.2, covering `TRUNCATE`).
 pub const MIN_LANDLOCK_ABI: u32 = 3;
 
+/// Maximum bytes retained per captured stream (`stdout` / `stderr`) from an untrusted child process.
+/// Excess output is drained and discarded until EOF so the child never deadlocks on a full pipe while
+/// the unsandboxed parent stays bounded in memory.
+pub const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Read up to `max` bytes from `reader`, draining and discarding any excess until EOF.
+pub fn read_bounded(mut reader: impl Read, max: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if !truncated {
+                    let rem = max.saturating_sub(out.len());
+                    if n <= rem {
+                        out.extend_from_slice(&buf[..n]);
+                    } else {
+                        out.extend_from_slice(&buf[..rem]);
+                        out.extend_from_slice(b"\n... (output truncated)\n");
+                        truncated = true;
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    out
+}
+
 /// Filesystem and syscall confinement policy for a single sandboxed command or current process.
 #[derive(Clone, Debug)]
 pub struct SandboxPolicy {
@@ -266,15 +298,10 @@ pub fn run_sandboxed(
     drop(out_w);
     drop(err_w);
 
-    let mut out_file = std::fs::File::from(out_r);
-    let mut err_file = std::fs::File::from(err_r);
-    let err_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = err_file.read_to_end(&mut buf);
-        buf
-    });
-    let mut stdout = Vec::new();
-    let _ = out_file.read_to_end(&mut stdout);
+    let out_file = std::fs::File::from(out_r);
+    let err_file = std::fs::File::from(err_r);
+    let err_thread = std::thread::spawn(move || read_bounded(err_file, MAX_CAPTURE_BYTES));
+    let stdout = read_bounded(out_file, MAX_CAPTURE_BYTES);
     let stderr = err_thread.join().unwrap_or_default();
 
     let mut st: libc::c_int = 0;
@@ -1176,5 +1203,14 @@ time.sleep(0.2)
         }
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_bounded_caps_output_and_drains_excess() {
+        let input = vec![b'x'; 20_000];
+        let capped = read_bounded(input.as_slice(), 1024);
+        assert!(capped.starts_with(&vec![b'x'; 1024]));
+        assert!(capped.ends_with(b"\n... (output truncated)\n"));
+        assert_eq!(read_bounded(&b"short"[..], 1024), b"short");
     }
 }

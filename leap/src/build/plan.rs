@@ -66,8 +66,12 @@ pub struct Plan {
     /// Workspace packages, libraries, and executable roots in Lake search order.
     #[serde(default, skip_serializing_if = "WorkspaceLayout::is_empty")]
     pub workspace: WorkspaceLayout,
-    /// BLAKE3 digest of the serialized `plan.json` bytes this plan was loaded from or written to.
-    /// Cleared whenever the plan is mutated in place so fast dependency-memo lookups never observe stale hashes.
+    /// BLAKE3 digest of the serialized `plan.json` bytes this plan was loaded from or written to,
+    /// valid as long as the external dependency modules (`m.package != self.root`) and their settings,
+    /// imports, and `.olean` metadata are unchanged. `dep_memo_fast_key` folds the external-dependency
+    /// count so added or dropped dependencies miss the fast key on their own; in-place edits to
+    /// external modules rely on clearing `source_hash` and on the `LEAP_VERIFY_DEP_MEMO_KEY`
+    /// cross-check in tests.
     #[serde(skip)]
     pub(crate) source_hash: Option<crate::artifact::Hash>,
 }
@@ -1216,12 +1220,13 @@ impl Plan {
     pub fn rename_as_own(&mut self, module: &str, name: &str) {
         let root = self.root.clone();
         let m = self.modules.iter_mut().find(|m| m.name == module).expect("a module of the plan");
+        let was_dep = m.package != root;
         m.name = name.to_owned();
         m.package = root;
         for n in &mut self.natives { n.modules.retain(|m| m != module); }
         self.natives.retain(|n| !n.modules.is_empty());
         for m in self.targets.iter_mut().flat_map(|t| &mut t.modules).filter(|m| *m == module) { *m = name.to_owned(); }
-        self.source_hash = None;
+        if was_dep { self.source_hash = None; }
     }
 
     /// Match stock `lake lean` (`Lake/Build/Module.lean:1733`, `prepareLeanCommand`) for the target module: pass
@@ -1234,8 +1239,9 @@ impl Plan {
             return false;
         };
         let had_defines = !matches!(extract_lean_arg_defines(&m.weak_lean_args, true), Ok(ref v) if v.is_empty());
-        let is_apart = had_defines || m.package != self.root;
-        if is_apart || !m.weak_lean_args.is_empty() { self.source_hash = None; }
+        let is_dep = m.package != self.root;
+        let is_apart = had_defines || is_dep;
+        if is_dep { self.source_hash = None; }
         m.weak_lean_args.clear();
         m.skip_stock_olean |= is_apart;
         is_apart

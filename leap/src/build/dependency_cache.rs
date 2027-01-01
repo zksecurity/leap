@@ -44,6 +44,20 @@ pub(crate) enum Form {
     Files,
 }
 
+/// The most bytes of a manifest that a reader takes, compressed and not; the most index entries of one, the most bytes of an entry, and the most
+/// dependency sets that it names.
+const MANIFEST: u64 = 64 << 20;
+const ENTRIES: usize = 1 << 18;
+const ENTRY: usize = 1 << 20;
+const DERIVED: usize = 8;
+
+/// The most bytes that the first parts of the single artifacts of one download have together; and the headers of one.
+const FIRST_PARTS: u64 = 8 << 30;
+const HEADERS: u64 = 128 << 20;
+
+/// The most bytes of the files of a pack of a kernel image: Mathlib's has 270 MB.
+const IMAGE: u64 = 2 << 30;
+
 /// How many threads decode a pack's groups while it streams in.
 const DECODERS: usize = 4;
 
@@ -116,14 +130,72 @@ fn deferred_path(id: &str) -> String {
     format!("{}/packs/{id}.deferred", crate::artifact::hex(&crate::artifact::toolchain()))
 }
 
+/// The path of the file `id` (its SHA-256 in hex) of single artifacts, which a manifest names: `FORMAT/packs/ID.singles`.
+fn singles_path(id: &str) -> String {
+    format!("{}/packs/{id}.singles", crate::artifact::hex(&crate::artifact::toolchain()))
+}
+
 /// A package's build by a binary, in the server's cache: the packs that hold its artifacts, by ID; its index entries,
-/// by key in hex; and, of the package whose closure a workspace's dependency set is, what that binary's build derived
-/// from the set.
+/// by key in hex; of the package whose closure a workspace's dependency set is, what that binary's build derived
+/// from the set; and the artifacts one by one.
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(crate) struct Manifest {
     pub packs: Vec<String>,
-    pub index: std::collections::BTreeMap<String, serde_json::Value>,
-    pub derived: Option<DerivedRefs>,
+    pub index: Index,
+    pub derived: Vec<DerivedRefs>,
+    /// The artifacts of the packs one by one, for a project that needs some of them.
+    pub singles: Option<super::singles::Singles>,
+}
+
+/// A manifest's index entries, each the JSON text of one, by its key in hex.
+#[derive(serde::Serialize, Default)]
+#[serde(transparent)]
+pub(crate) struct Index(std::collections::BTreeMap<String, Box<serde_json::value::RawValue>>);
+
+impl Index {
+    pub(crate) fn insert(&mut self, key: String, entry: &serde_json::Value) {
+        self.0.insert(key, serde_json::value::to_raw_value(entry).expect("an index entry"));
+    }
+}
+
+impl FromIterator<(String, serde_json::Value)> for Index {
+    fn from_iter<T: IntoIterator<Item = (String, serde_json::Value)>>(entries: T) -> Self {
+        let mut index = Index::default();
+        for (key, entry) in entries { index.insert(key, &entry); }
+        index
+    }
+}
+
+/// Bounded while it is read: a manifest is what the server sends.
+impl<'de> serde::Deserialize<'de> for Index {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entries;
+        impl<'de> serde::de::Visitor<'de> for Entries {
+            type Value = Index;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("index entries by their keys") }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Index, A::Error> {
+                use serde::de::Error;
+                let mut index = Index::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    if key.len() != 64 || index.0.len() == ENTRIES { return Err(A::Error::custom(format!("more than {ENTRIES} index entries, or one not named by its key"))); }
+                    let entry = map.next_value::<Box<serde_json::value::RawValue>>()?;
+                    if entry.get().len() > ENTRY { return Err(A::Error::custom(format!("an index entry of more than {ENTRY} bytes"))); }
+                    if index.0.insert(key, entry).is_some() { return Err(A::Error::custom("two index entries of one key")); }
+                }
+                Ok(index)
+            }
+        }
+        deserializer.deserialize_map(Entries)
+    }
+}
+
+/// A baseline manifest ([`baseline_path`]): the packs of a package's artifacts, by ID, no index entry and nothing derived. Every binary of the same
+/// artifact format and Lean core reads and writes this form, whatever else [`Manifest`] comes to hold.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Baseline {
+    packs: Vec<String>,
+    index: Index,
+    derived: Option<Box<serde_json::value::RawValue>>,
 }
 
 /// What a build derived from its workspace's dependency set, which the top package's manifest names: the set, by its key
@@ -132,13 +204,34 @@ pub(crate) struct Manifest {
 /// `sections.bin`, `ws-manifest.bin`, named by no key) and of its dependency snapshot (`snapshots/NAME/`), either absent
 /// when the build made none. A consumer takes them only for the set it makes itself of the roots' closure, which it
 /// plans from the package's sources, and of the artifacts its cache holds under the keys it computes for those modules,
-/// under the names it computes for that set.
+/// under the names it computes for that set. The image's size and the set's modules past the toolchain's are what a consumer chooses by among
+/// several ([`choice`]).
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
 pub(crate) struct DerivedRefs {
     pub set: String,
     pub roots: Vec<String>,
     pub image: Option<String>,
+    pub image_bytes: u64,
+    pub modules: Vec<String>,
     pub snapshot: Option<String>,
+}
+
+/// The shares, in percent, of a dependency set's modules that the smaller images of its package have, those that the most of the others need. An
+/// image is as large as its modules' kernel sections, about, and saves their replay: one that fits a project closely is the least to download.
+pub(crate) const MOST_USED: [usize; 3] = [40, 25, 10];
+
+/// What a module that an image lacks costs a workspace that needs it, in bytes of a download: its kernel section and the time to add it.
+const LACKING: u64 = 60 << 10;
+
+/// Of what a build derived from several sets, that which a workspace of the dependency modules `graph` takes: the first, the whole
+/// package's, when it has no modules yet, else the one whose image, with the modules that it lacks, costs the least.
+fn choice<'a>(derived: &'a [DerivedRefs], graph: &DependencyGraph) -> Option<&'a DerivedRefs> {
+    if graph.0.is_empty() { return derived.first(); }
+    derived.iter().filter(|refs| refs.image.is_some()).min_by_key(|refs| {
+        let has: std::collections::HashSet<&str> = refs.modules.iter().map(String::as_str).collect();
+        let lacking = graph.0.iter().filter(|(m, _)| !has.contains(m.as_str())).count() as u64;
+        refs.image_bytes.saturating_add(lacking * LACKING)
+    }).or(derived.first())
 }
 
 /// A dependency set a consumer made itself of the roots its top package's manifest names ([`DerivedRefs`]): its key, the
@@ -286,16 +379,80 @@ fn rebuild_image(dir: &Path, root: &Path, toolchain: ToolchainImage) -> Result<(
     std::fs::remove_file(dir.join(SLIM_IMAGE)).map_err(|e| format!("{SLIM_IMAGE}: {e}"))
 }
 
-/// The artifacts the server's manifest of `key` brought into the user's cache `cache`, which a `get` unpacked
-/// (`downloads/VERSION/KEY`): none when it did not.
+/// What `get`s took of a manifest into the user's cache (`downloads/VERSION/KEY`): the manifest's URL, whether they took all of it, else
+/// the modules they asked it for, whether it has them or not, and the artifacts that came.
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, PartialEq, Debug)]
+struct Taken {
+    url: String,
+    all: bool,
+    modules: std::collections::BTreeSet<String>,
+    artifacts: std::collections::BTreeSet<String>,
+}
+
+impl Taken {
+    /// What the marker `marker` says was taken: none without one.
+    fn read(marker: &Path) -> Result<Option<Taken>, String> {
+        let text = match std::fs::read(marker) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", marker.display())),
+        };
+        serde_json::from_slice(&text).map(Some).map_err(|e| format!("{}: {e}", marker.display()))
+    }
+
+    /// Have the marker `marker` say this besides what it says, by way of `staging`: under a lock, as gets of other workspaces may add to it now.
+    fn add_to(&self, staging: &Path, marker: &Path) -> Result<(), String> {
+        let lock = marker.with_extension("lock");
+        let _lock = super::cache::lock_exclusive_path(&lock, false).map_err(|e| format!("{}: {e}", lock.display()))?;
+        let mut taken = Taken::read(marker)?.unwrap_or_default();
+        taken.url = self.url.clone();
+        taken.all |= self.all;
+        taken.modules.extend(self.modules.iter().cloned());
+        taken.artifacts.extend(self.artifacts.iter().cloned());
+        write_marker(staging, marker, &serde_json::to_string(&taken).expect("what was taken"))
+    }
+}
+
+/// Note for each of the packages of `keys` that a `get` asked for nothing of it, unless one took some: the workspace imports none of its modules,
+/// which are in its archive as those of the packages that it does import are ([`had`]).
+pub(crate) fn note_unused(cache: &Path, keys: impl Iterator<Item = Hash>) -> Result<(), String> {
+    let mut staging = None;
+    for key in keys {
+        let marker = download_marker(cache, &key);
+        if marker.exists() { continue; }
+        std::fs::create_dir_all(marker.parent().expect("the downloads' directory")).map_err(|e| format!("{}: {e}", cache.display()))?;
+        if staging.is_none() { staging = Some(tempdir(cache, DOWNLOAD)?); }
+        Taken::default().add_to(staging.as_ref().expect("a directory"), &marker)?;
+    }
+    Ok(())
+}
+
+/// The modules of a package that a workspace needs, by name: all that its archive has, or some.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Needed {
+    All,
+    Some(std::collections::BTreeSet<String>),
+}
+
+impl Needed {
+    /// Those not yet taken: none when all are.
+    fn past(self, taken: Option<&Taken>) -> Option<Needed> {
+        match (self, taken) {
+            (_, Some(taken)) if taken.all => None,
+            (Needed::All, _) => Some(Needed::All),
+            (Needed::Some(modules), taken) => {
+                let left: std::collections::BTreeSet<String> = modules.into_iter().filter(|m| taken.is_none_or(|t| !t.modules.contains(m))).collect();
+                (!left.is_empty()).then_some(Needed::Some(left))
+            }
+        }
+    }
+}
+
+/// The artifacts the server's manifest of `key` brought into the user's cache `cache` ([`Taken`]): none when it brought none.
 pub(crate) fn admitted(cache: &Path, key: &Hash) -> Result<Vec<Hash>, String> {
     let marker = download_marker(cache, key);
-    let text = match std::fs::read_to_string(&marker) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("{}: {e}", marker.display())),
-    };
-    text.lines().skip(1).map(|h| crate::artifact::of_hex(h).map_err(|e| format!("{}: {e}", marker.display()))).collect()
+    let taken = Taken::read(&marker)?.unwrap_or_default();
+    taken.artifacts.iter().map(|h| crate::artifact::of_hex(h).map_err(|e| format!("{}: {e}", marker.display()))).collect()
 }
 
 /// What a download did.
@@ -308,16 +465,17 @@ pub(crate) enum Got {
     Missing,
 }
 
-/// The server's manifest of `key` and its packs, each checked against its SHA-256, staged beside the user's cache `cache`
+/// The server's manifest of `key` and the artifacts of the modules `needed` that no `get` took before, out of its packs, each checked against
+/// its SHA-256, or, when that is less to download, one by one ([`super::singles`]), staged beside the user's cache `cache`
 /// (`~/.cache/leap`) for its admission ([`Staged`]), which writes each file beside its place and renames it into it, a
 /// file the cache already has kept. With `derived`, the workspace's dependency modules, also what the build derived from
 /// the dependency set ([`Manifest::derived`]): its kernel image, made whole over the toolchain image with them, and its snapshot when the set's
-/// modules are those, which still download when this returns ([`DerivedFetch`]). Once admitted, `downloads/VERSION/KEY` in the cache records it, and a later `get` of the key
-/// downloads nothing. A server without the manifest is asked again only after [`MISSING_FOR`] (`downloads/KEY.missing`).
+/// modules are those, which still download when this returns ([`DerivedFetch`]). Once admitted, `downloads/VERSION/KEY` in the cache records them ([`Taken`]), and a later `get` of the key
+/// downloads only what others it needs. A server without the manifest is asked again only after [`MISSING_FOR`] (`downloads/KEY.missing`).
 /// With `progress`, curl's progress bar on standard error when it is a terminal: for one of the downloads that run at
 /// once, whose bars would overwrite each other.
-pub(crate) fn download(key: &Hash, cache: &Path, derived: Option<DerivedAsk<'_>>, progress: bool, downloading: impl FnOnce()) -> Result<Fetched, String> {
-    download_from(&url(), key, cache, derived, progress, downloading)
+pub(crate) fn download(key: &Hash, cache: &Path, needed: Needed, derived: Option<DerivedAsk<'_>>, progress: bool, downloading: impl FnOnce()) -> Result<Fetched, String> {
+    download_from(&url(), key, cache, needed, derived, progress, downloading)
 }
 
 /// What [`download`] found.
@@ -354,8 +512,11 @@ pub(crate) struct Staged {
     artifacts_admitted: bool,
     bytes: u64,
     marker: PathBuf,
-    /// Whether the user's cache had the manifest's packages already.
-    had: bool,
+    /// What the marker comes to say besides what it says once the artifacts are admitted: none when the user's cache had all that is needed of the
+    /// package.
+    taken: Option<Taken>,
+    /// The manifest's file, when it came from the server, and its place in the user's cache, where it goes once what it names is admitted.
+    manifest: Option<(PathBuf, PathBuf)>,
     derived: DerivedDownload,
 }
 
@@ -365,9 +526,9 @@ enum DerivedDownload {
     NotAsked,
     /// Asked for, and the manifest names none: its marker (`downloads/VERSION/KEY.derived`) says so.
     Absent(PathBuf),
-    /// Asked for: what the manifest names, its packs downloading ([`DerivedFetch`]), with the marker its admission writes
-    /// when each is in the cache or not named.
-    Staged(DerivedRefs, DerivedFetch, PathBuf),
+    /// Asked for: what the workspace takes of what the manifest names, its packs downloading ([`DerivedFetch`]), with the marker its admission
+    /// writes when each is in the cache or not named, and what that says, all that the manifest names.
+    Staged(DerivedRefs, DerivedFetch, PathBuf, Vec<DerivedRefs>),
     /// Why it could not be had, which leaves the package as it is and its marker unwritten, so that a later get asks again.
     Failed(String),
 }
@@ -445,6 +606,9 @@ impl Staged {
         self.artifacts.iter().map(|a| a.module.as_str())
     }
 
+    /// The hashes of its artifacts.
+    pub(crate) fn artifacts(&self) -> impl Iterator<Item = &Hash> { self.artifacts.iter().map(|a| &a.hash) }
+
     /// The roots of the closure that the derived files are of, when they are staged.
     pub(crate) fn derived_roots(&self) -> Option<&[String]> {
         match &self.derived {
@@ -472,7 +636,7 @@ impl Staged {
     /// manifest's. `Had` when the cache had the manifest's packages already.
     pub(crate) fn admit(&mut self, cache: &Path, keys: &std::collections::HashMap<Hash, String>) -> Result<Got, String> {
         assert!(self.artifacts_admitted, "a manifest's artifacts admitted before its entries");
-        if self.had { return Ok(Got::Had); }
+        let Some(taken) = &self.taken else { return Ok(Got::Had) };
         let modules: std::collections::HashMap<Hash, &str> = self.artifacts.iter().map(|a| (a.hash, a.module.as_str())).collect();
         for (key, artifact) in &self.entries {
             let hex = crate::artifact::hex(key);
@@ -484,8 +648,9 @@ impl Staged {
         admit_entries(&self.entries, &self.staging.join("files"), cache)?;
         // The marker names the manifest and the artifacts it brought, which `get --full` completes.
         super::partial::step(false)?;
-        let artifacts: String = self.artifacts.iter().map(|a| format!("{}\n", crate::artifact::hex(&a.hash))).collect();
-        write_marker(&self.staging, &self.marker, &format!("{}\n{artifacts}", self.url))?;
+        taken.add_to(&self.staging, &self.marker)?;
+        if let Some((file, kept)) = &self.manifest { std::fs::rename(file, kept).map_err(|e| format!("{}: {e}", kept.display()))?; }
+        if self.artifacts.is_empty() { return Ok(Got::Had); }
         Ok(Got::Unpacked { bytes: self.bytes, modules: self.artifacts.len() })
     }
 
@@ -496,11 +661,11 @@ impl Staged {
     /// name and when it loads over the set, the set recorded first as the top package's ([`DownloadedSet`]). The size of what came, or why it did not, which leaves the package's admission as it is; none when it was not
     /// asked for or the manifest names none. Once each part is in the cache, `downloads/VERSION/KEY.derived` names them.
     pub(crate) fn admit_derived(&mut self, cache: &Path, reconstruct: impl FnOnce(&DerivedRefs) -> Result<VerifiedSet, String>) -> Option<Result<u64, String>> {
-        let (refs, mut fetch, marker) = match std::mem::replace(&mut self.derived, DerivedDownload::NotAsked) {
+        let (refs, mut fetch, marker, named) = match std::mem::replace(&mut self.derived, DerivedDownload::NotAsked) {
             DerivedDownload::NotAsked => return None,
-            DerivedDownload::Absent(marker) => return write_marker(&self.staging, &marker, "null").err().map(Err),
+            DerivedDownload::Absent(marker) => return write_marker(&self.staging, &marker, "[]").err().map(Err),
             DerivedDownload::Failed(e) => return Some(Err(e)),
-            DerivedDownload::Staged(refs, fetch, marker) => (refs, fetch, marker),
+            DerivedDownload::Staged(refs, fetch, marker, named) => (refs, fetch, marker, named),
         };
         let set = match reconstruct(&refs) {
             Ok(set) => set,
@@ -528,7 +693,7 @@ impl Staged {
             }
         }
         if failed.is_empty() {
-            let text = serde_json::to_string(&Some(&refs)).expect("what a build derived");
+            let text = serde_json::to_string(&named).expect("what a build derived");
             if let Err(e) = write_marker(&self.staging, &marker, &text) { failed.push(e); }
         }
         match failed.is_empty() {
@@ -689,38 +854,131 @@ pub(crate) fn derived_missing(key: &Hash, cache: &Path, graph: &DependencyGraph)
     had(key, cache) && !derived_had(key, cache, graph)
 }
 
-/// What the manifest of `key` names its build derived from the dependency set, once `cache` has taken it
+/// What the manifest of `key` names its build derived from dependency sets, once `cache` has taken some of it
 /// (`downloads/VERSION/KEY.derived`): none when it has not, or the manifest names none.
-pub(crate) fn derived_refs(key: &Hash, cache: &Path) -> Option<DerivedRefs> { recorded_derived(key, cache)? }
+pub(crate) fn derived_refs(key: &Hash, cache: &Path) -> Vec<DerivedRefs> { recorded_derived(key, cache).unwrap_or_default() }
 
 /// [`derived_refs`], with none apart from no record.
-fn recorded_derived(key: &Hash, cache: &Path) -> Option<Option<DerivedRefs>> {
+fn recorded_derived(key: &Hash, cache: &Path) -> Option<Vec<DerivedRefs>> {
     serde_json::from_slice(&std::fs::read(download_marker(cache, key).with_extension("derived")).ok()?).ok()
 }
 
-/// Whether `cache` has what the manifest of `key` names its build derived from the dependency set, as far as a workspace
-/// of dependency modules `graph` takes it: the manifest's names of it, which its admission recorded
-/// (`downloads/VERSION/KEY.derived`), each in the user's snapshot cache, the snapshot when it is of the workspace's set.
+/// Whether `cache` has what a workspace of dependency modules `graph` takes ([`choice`]) of what the manifest of `key` names its build derived:
+/// the manifest's names of it, which an admission recorded (`downloads/VERSION/KEY.derived`), each in the user's snapshot cache, the snapshot
+/// when it is of the workspace's set.
 fn derived_had(key: &Hash, cache: &Path, graph: &DependencyGraph) -> bool {
-    let Some(refs) = recorded_derived(key, cache) else { return false };
-    let Some(refs) = refs else { return true };
+    let Some(named) = recorded_derived(key, cache) else { return false };
+    let Some(refs) = choice(&named, graph) else { return true };
     let Some(set) = crate::artifact::of_hex(&refs.set).ok() else { return false };
     let root = cache.join("snapshots");
     (refs.image.is_none() || image_present(&root, &set))
         && (refs.snapshot.is_none() || !graph.takes_set_of(&refs.roots) || snapshot_present(&root, &set))
 }
 
+/// The modules of a dependency set whose artifacts are not in the user's cache, by their headers alone, from the archives of their packages:
+/// what tells which artifacts the set has, for the files that a build derived from it. It is in a directory of its own, which goes with it.
+pub(crate) struct Headers {
+    staging: Staging,
+    /// The package whose manifest has an index entry, by the entry's key.
+    packages: std::collections::HashMap<Hash, String>,
+}
+
+impl Headers {
+    /// The headers of the modules `lacking`, by package with the package's key, and their index entries. Refused when one has none.
+    pub(crate) fn fetch(cache: &Path, lacking: &[(String, Hash, std::collections::BTreeSet<String>)]) -> Result<Headers, String> {
+        Self::fetch_from(&url(), cache, lacking)
+    }
+
+    fn fetch_from(server: &str, cache: &Path, lacking: &[(String, Hash, std::collections::BTreeSet<String>)]) -> Result<Headers, String> {
+        let staging = tempdir(cache, DOWNLOAD)?;
+        for dir in ["index", "headers"] { std::fs::create_dir_all(staging.join(dir)).map_err(|e| format!("{}: {e}", staging.display()))?; }
+        let unpacked = std::sync::atomic::AtomicU64::new(0);
+        let fetched = leap_sys::process::scope(|s| {
+            let unpacked = &unpacked;
+            let fetches: Vec<_> = lacking.iter().enumerate().map(|(i, (package, key, modules))| {
+                let staging = &staging;
+                s.spawn_join(move || Self::of_package(server, cache, staging, i, key, modules, unpacked).map_err(|e| format!("{package}: {e}")))
+            }).collect();
+            fetches.into_iter().map(|f| f.join().expect("a download of headers")).collect::<Result<Vec<Vec<Hash>>, String>>()
+        })?;
+        let packages = lacking.iter().zip(fetched).flat_map(|((package, ..), keys)| keys.into_iter().map(|key| (key, package.clone()))).collect();
+        Ok(Headers { staging, packages })
+    }
+
+    /// The headers of the modules `modules` of the package of `key`, the `i`th, with their index entries: the entries' keys. `unpacked` counts the
+    /// bytes of all packages' headers. No two packages have a header or an entry of one name.
+    fn of_package(server: &str, cache: &Path, staging: &Path, i: usize, key: &Hash, modules: &std::collections::BTreeSet<String>,
+        unpacked: &std::sync::atomic::AtomicU64) -> Result<Vec<Hash>, String>
+    {
+        let url = format!("{server}/{}", manifest_path(key));
+        let (manifest, _) = manifest_of(server, key, cache, staging)?.ok_or_else(|| format!("{url}: not on the server"))?;
+        let singles = manifest.singles.as_ref().ok_or_else(|| format!("{url}: no single artifacts"))?;
+        let (hashes, pieces) = singles.places().map_err(|e| format!("{url}: {e}"))?;
+        let wanted: Vec<usize> = (0..hashes.len()).filter(|&i| modules.contains(&singles.modules[i])).collect();
+        let first = singles.piece(super::singles::Part::Header, 0);
+        super::stretches::fetch(&format!("{server}/{}", singles_path(&singles.id)), &pieces, wanted.iter().map(|&i| first + i), &staging.join(format!("curl-{i}.err")), |n, piece| {
+            let hash = &hashes[n - first];
+            let to = staging.join("headers").join(crate::artifact::hex(hash));
+            let header = super::singles::header(&piece, hash)?;
+            if unpacked.fetch_add(header.len() as u64, std::sync::atomic::Ordering::Relaxed) + header.len() as u64 > HEADERS { return Err(format!("headers of more than {HEADERS} bytes")); }
+            write_new(&to, &header)
+        })?;
+        let came: std::collections::HashSet<String> = wanted.iter().map(|&i| crate::artifact::hex(&hashes[i])).collect();
+        stage_entries(&manifest, &url, &staging.join("index"), |artifact| came.contains(artifact)).map(|entries| entries.into_iter().map(|(key, _)| key).collect())
+    }
+
+    /// The user's cache with these headers and entries where it has no others.
+    pub(crate) fn lookup(&self) -> super::user_cache::UserCache {
+        super::user_cache::UserCache::with_headers(self.staging.join("index"), self.staging.join("headers"))
+    }
+
+    /// The package whose manifest has the entry of `key`: none when it is none of these entries'.
+    pub(crate) fn package(&self, key: &Hash) -> Option<&str> { self.packages.get(key).map(String::as_str) }
+
+    /// The header and directory of the artifact `hash`.
+    pub(crate) fn header(&self, hash: &Hash) -> Result<(crate::artifact::Header, crate::artifact::Directory), String> {
+        let path = self.staging.join("headers").join(crate::artifact::hex(hash));
+        crate::artifact::Artifact::header_alone(&std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?, hash)
+    }
+}
+
+/// The index entries of the manifest `manifest`, at `url`, whose artifact (its hash in hex) `takes` takes, each of an entry's form, under its key
+/// in the directory `index`: their keys and artifacts.
+fn stage_entries(manifest: &Manifest, url: &str, index: &Path, takes: impl Fn(&str) -> bool + Sync) -> Result<Vec<(Hash, Hash)>, String> {
+    #[derive(serde::Deserialize)]
+    struct OfArtifact { artifact: Option<String> }
+    let taken: Vec<_> = manifest.index.0.iter()
+        .filter(|(_, entry)| serde_json::from_str::<OfArtifact>(entry.get()).ok().and_then(|e| e.artifact).is_none_or(|artifact| takes(&artifact))).collect();
+    super::par::map_paths(&taken, |(name, entry)| {
+        let mut entry: serde_json::Value = serde_json::from_str(entry.get()).map_err(|e| format!("{url}: {name}: {e}"))?;
+        let key = crate::artifact::of_hex(name).ok().filter(|key| crate::artifact::hex(key) == **name)
+            .ok_or_else(|| format!("{url}: an index entry not named by its key: {name}"))?;
+        let artifact = entry["artifact"].as_str().and_then(|h| crate::artifact::of_hex(h).ok())
+            .filter(|_| entry["reads"].is_array() && entry["messages"].is_string())
+            .ok_or_else(|| format!("{url}: {name}: not an index entry"))?;
+        super::user_cache::Facts::remove(&mut entry);
+        write_new(&index.join(crate::artifact::hex(&key)), &serde_json::to_vec(&entry).expect("an index entry"))?;
+        Ok((key, artifact))
+    }).into_iter().collect()
+}
+
+/// `bytes` into the new file `to`: refused when there is one.
+fn write_new(to: &Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::File::create_new(to).and_then(|mut file| file.write_all(bytes)).map_err(|e| format!("{}: {e}", to.display()))
+}
+
 /// [`download`] from the server directory `server`.
-fn download_from(server: &str, key: &Hash, cache: &Path, mut derived: Option<DerivedAsk<'_>>, progress: bool, downloading: impl FnOnce()) -> Result<Fetched, String> {
+fn download_from(server: &str, key: &Hash, cache: &Path, needed: Needed, mut derived: Option<DerivedAsk<'_>>, progress: bool, downloading: impl FnOnce()) -> Result<Fetched, String> {
     let url = format!("{server}/{}", manifest_path(key));
     let marker = download_marker(cache, key);
     // What the build derived, asked for, is had apart: a get that took the package for another workspace took none.
-    let had = had(key, cache);
-    let recorded = if had { recorded_derived(key, cache) } else { None };
+    let taken = Taken::read(&marker)?;
+    let recorded = if taken.is_some() { recorded_derived(key, cache) } else { None };
+    let needed = needed.past(taken.as_ref());
     if let Some(refs) = &recorded {
-        derived = derived.filter(|ask| (ask.taken)(refs.is_some()) && refs.is_some() && !derived_had(key, cache, &ask.graph));
+        derived = derived.filter(|ask| (ask.taken)(!refs.is_empty()) && !refs.is_empty() && !derived_had(key, cache, &ask.graph));
     }
-    if had && derived.is_none() { return Ok(Fetched::Had); }
+    if needed.is_none() && derived.is_none() { return Ok(Fetched::Had); }
     let missing = marker.with_extension("missing");
     let recent = |m: std::fs::Metadata| m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < MISSING_FOR);
     if std::fs::metadata(&missing).is_ok_and(recent) { return Ok(Fetched::Missing); }
@@ -729,15 +987,11 @@ fn download_from(server: &str, key: &Hash, cache: &Path, mut derived: Option<Der
     let staging = tempdir(cache, DOWNLOAD)?;
     let result = (|| {
         // The manifest first, small: a package the server lacks is known before anything large downloads.
-        let compressed = staging.join("manifest.json.zst");
-        if !fetch(&url, &compressed, false)? {
+        let Some((manifest, file)) = manifest_of(server, key, cache, &staging)? else {
             std::fs::write(&missing, format!("{url}\n")).map_err(|e| format!("{}: {e}", missing.display()))?;
             return Ok(None);
-        }
-        let file = std::fs::File::open(&compressed).map_err(|e| format!("{}: {e}", compressed.display()))?;
-        let decoder = zstd::stream::read::Decoder::new(file).map_err(|e| format!("{url}: {e}"))?;
-        let manifest: Manifest = serde_json::from_reader(std::io::BufReader::new(decoder)).map_err(|e| format!("{url}: {e}"))?;
-        if recorded.is_none() { derived = derived.filter(|ask| (ask.taken)(manifest.derived.is_some()) || manifest.derived.is_none()); }
+        };
+        if recorded.is_none() { derived = derived.filter(|ask| (ask.taken)(!manifest.derived.is_empty()) || manifest.derived.is_empty()); }
         let derived_marker = derived.map(|ask| (marker.with_extension("derived"), ask.graph, ask.toolchain));
         downloading();
         let mut artifacts = Vec::new();
@@ -745,13 +999,31 @@ fn download_from(server: &str, key: &Hash, cache: &Path, mut derived: Option<Der
         let mut bytes = 0;
         // The packs stream in first, one after the other, and the derived packs right after them: the link carries them
         // while the packs' artifacts are checked.
-        let streamed = if had { None } else { Some(stream_packs(server, &url, &manifest, &staging, progress)?) };
+        let all = needed == Some(Needed::All);
+        // What stands between here and the server may not pass on a request for many ranges or its answer: the pack comes by a plain one, when the
+        // single artifacts do not come or are not what their hashes say, and nothing more is taken of them.
+        let mut singles = manifest.singles.as_ref().map(|singles| Ok((singles, singles.places()?))).transpose().unwrap_or_else(|e: String| {
+            eprintln!("warning: the leap cache: {url}: {e}: downloading the whole package instead");
+            None
+        });
+        let mut one_by_one = None;
+        if let (Some(some), Some(places)) = (&needed, &singles) && let Some(some) = chosen(places, some) {
+            match stream_singles(server, &some, &staging, progress) {
+                Ok(came) => one_by_one = Some(came),
+                Err(e) => {
+                    eprintln!("warning: the leap cache: {e}: downloading the whole package instead");
+                    let _ = std::fs::remove_dir_all(staging.join("singles"));
+                    singles = None;
+                }
+            }
+        }
+        let streamed = if needed.is_some() && one_by_one.is_none() { Some(stream_packs(server, &url, &manifest.packs, &staging, progress)?) } else { None };
         // Of the package whose closure the workspace's set is, the pack of what the build derived from the set: one that
         // cannot be had leaves the package as it is.
-        let derived = match (derived_marker, &manifest.derived) {
-            (None, _) => DerivedDownload::NotAsked,
-            (Some((marker, ..)), None) => DerivedDownload::Absent(marker),
-            (Some((marker, graph, toolchain)), Some(refs)) => match crate::artifact::of_hex(&refs.set).ok().filter(|k| crate::artifact::hex(k) == refs.set) {
+        let derived = match derived_marker.map(|(marker, graph, toolchain)| (marker, choice(&manifest.derived, &graph), graph, toolchain)) {
+            None => DerivedDownload::NotAsked,
+            Some((marker, None, ..)) => DerivedDownload::Absent(marker),
+            Some((marker, Some(refs), graph, toolchain)) => match crate::artifact::of_hex(&refs.set).ok().filter(|k| crate::artifact::hex(k) == refs.set) {
                 None => DerivedDownload::Failed(format!("{url}: a dependency set not named by its key: {}", refs.set)),
                 Some(set) => {
                     let root = cache.join("snapshots");
@@ -760,36 +1032,42 @@ fn download_from(server: &str, key: &Hash, cache: &Path, mut derived: Option<Der
                     let applies = graph.takes_set_of(&refs.roots);
                     let snapshot = refs.snapshot.clone().filter(|_| applies && !snapshot_present(&root, &set));
                     match DerivedFetch::start(server, &url, &staging, image, snapshot, progress) {
-                        Ok(fetch) => DerivedDownload::Staged(refs.clone(), fetch, marker),
+                        Ok(fetch) => DerivedDownload::Staged(refs.clone(), fetch, marker, manifest.derived.clone()),
                         Err(e) => DerivedDownload::Failed(e),
                     }
                 }
             },
         };
-        if let Some((packs, streamed_bytes)) = streamed {
-            artifacts = check_packs(packs, &url, server)?;
-            bytes = streamed_bytes;
+        if needed.is_some() {
+            (artifacts, bytes) = match (one_by_one, streamed) {
+                (Some(came), _) => came,
+                (None, streamed) => {
+                    let (packs, bytes) = streamed.expect("packs or single artifacts");
+                    (check_packs(packs, &url, server)?, bytes)
+                }
+            };
+            // Of a pack too, only what is needed: the package's other modules may import packages that the workspace has nothing of.
+            if let Some(Needed::Some(modules)) = &needed { artifacts.retain(|a| modules.contains(&a.module)); }
+            if let Some((singles, _)) = &singles { singles.kernels_of(&format!("{server}/{}", singles_path(&singles.id)), artifacts.iter_mut().filter_map(|a| Some((a.hash, a.record.as_mut()?))))?; }
             // The index entries, which the manifest holds, each of an entry's form, under its key.
             let index = staging.join("files/index");
             std::fs::create_dir_all(&index).map_err(|e| format!("{}: {e}", index.display()))?;
-            entries = super::par::map_paths(&manifest.index.iter().collect::<Vec<_>>(), |(name, entry)| {
-                let key = crate::artifact::of_hex(name).ok().filter(|key| crate::artifact::hex(key) == **name)
-                    .ok_or_else(|| format!("{url}: an index entry not named by its key: {name}"))?;
-                let artifact = entry["artifact"].as_str().and_then(|h| crate::artifact::of_hex(h).ok())
-                    .filter(|_| entry["reads"].is_array() && entry["messages"].is_string())
-                    .ok_or_else(|| format!("{url}: {name}: not an index entry"))?;
-                let to = index.join(crate::artifact::hex(&key));
-                let mut entry = (*entry).clone();
-                super::user_cache::Facts::remove(&mut entry);
-                std::fs::write(&to, serde_json::to_vec(&entry).expect("an index entry")).map_err(|e| format!("{}: {e}", to.display()))?;
-                Ok((key, artifact))
-            }).into_iter().collect::<Result<_, String>>()?;
+            let came: std::collections::HashSet<String> = artifacts.iter().map(|a| crate::artifact::hex(&a.hash)).collect();
+            entries = stage_entries(&manifest, &url, &index, |artifact| all || came.contains(artifact))?;
         }
-        Ok(Some((entries, artifacts, bytes, derived)))
+        // What was asked for and what came.
+        let taken = needed.map(|needed| Taken {
+            url: url.clone(), all,
+            modules: match needed { Needed::Some(modules) => modules, Needed::All => Default::default() },
+            artifacts: artifacts.iter().map(|a: &StagedArtifact| crate::artifact::hex(&a.hash)).collect(),
+        });
+        Ok(Some((entries, artifacts, bytes, derived, taken, file.map(|file| (file, kept_manifest(cache, key))))))
     })();
+    // A manifest that does not hold what it names is asked for again.
+    if result.is_err() { let _ = std::fs::remove_file(kept_manifest(cache, key)); }
     match result {
-        Ok(Some((entries, artifacts, bytes, derived))) => Ok(Fetched::Staged(Staged {
-            url, staging, entries, artifacts, artifacts_admitted: false, bytes, marker, had, derived,
+        Ok(Some((entries, artifacts, bytes, derived, taken, manifest))) => Ok(Fetched::Staged(Staged {
+            url, staging, entries, artifacts, artifacts_admitted: false, bytes, marker, taken, manifest, derived,
         })),
         Ok(None) => Ok(Fetched::Missing),
         Err(e) => Err(e),
@@ -806,10 +1084,10 @@ struct StreamedPack {
 
 /// The packs of the manifest `manifest` (at `url` on the server directory `server`) streamed into `staging` one after the
 /// other, each in a directory of its own and checked against its SHA-256: they and their size.
-fn stream_packs(server: &str, url: &str, manifest: &Manifest, staging: &Path, progress: bool) -> Result<(Vec<StreamedPack>, u64), String> {
+fn stream_packs(server: &str, url: &str, ids: &[String], staging: &Path, progress: bool) -> Result<(Vec<StreamedPack>, u64), String> {
     let mut packs = Vec::new();
     let mut bytes = 0;
-    for (i, id) in manifest.packs.iter().enumerate() {
+    for (i, id) in ids.iter().enumerate() {
         if !is_sha256(id) { return Err(format!("{url}: a pack not named by a SHA-256: {id}")); }
         let pack_url = format!("{server}/{}", pack_path(id));
         let root = staging.join(format!("pack-{i}"));
@@ -818,6 +1096,124 @@ fn stream_packs(server: &str, url: &str, manifest: &Manifest, staging: &Path, pr
         bytes += pack_bytes;
     }
     Ok((packs, bytes))
+}
+
+/// Single artifacts to download: the file that has them, where its pieces lie, the artifacts' hashes and the numbers of those taken.
+struct SomeOf<'a> {
+    singles: &'a super::singles::Singles,
+    pieces: &'a super::stretches::Pieces,
+    hashes: &'a [Hash],
+    taken: Vec<usize>,
+}
+
+/// The single artifacts of the modules `needed` among a manifest's, whose places are given: none when its packs are to be taken, as all is needed
+/// or they are no more to download.
+fn chosen<'a>((singles, (hashes, pieces)): &'a (&'a super::singles::Singles, (Vec<Hash>, super::stretches::Pieces)), needed: &Needed) -> Option<SomeOf<'a>> {
+    let Needed::Some(modules) = needed else { return None };
+    let taken: Vec<usize> = (0..hashes.len()).filter(|&i| modules.contains(&singles.modules[i])).collect();
+    let some = SomeOf { singles, pieces, hashes, taken };
+    let bytes: u64 = some.pieces.stretches(some.wanted()).iter().map(|s| s.end - s.start).sum();
+    (bytes < singles.packs).then_some(some)
+}
+
+impl SomeOf<'_> {
+    /// The numbers of the pieces that a download takes: the dictionary, which comes first, and the artifacts' first parts.
+    fn wanted(&self) -> impl Iterator<Item = usize> + Clone + '_ {
+        std::iter::once(super::singles::Singles::DICTIONARY_PIECE).chain(self.taken.iter().map(|&i| self.singles.piece(super::singles::Part::First, i)))
+    }
+}
+
+/// How much of a download has come, on standard error, a line that goes when the download ends.
+struct Progress {
+    all: u64,
+    came: u64,
+    /// When it was last drawn: none when it isn't shown.
+    drawn: Option<std::time::Instant>,
+}
+
+impl Progress {
+    /// Of a download of `all` bytes, when it is `wanted` and standard error is a terminal.
+    fn of(wanted: bool, all: u64) -> Self {
+        Progress { all, came: 0, drawn: (wanted && std::io::IsTerminal::is_terminal(&std::io::stderr())).then(std::time::Instant::now) }
+    }
+
+    fn came(&mut self, bytes: u64) {
+        self.came += bytes;
+        let Some(drawn) = self.drawn.as_mut().filter(|drawn| drawn.elapsed().as_millis() >= 100) else { return };
+        *drawn = std::time::Instant::now();
+        let _ = write!(std::io::stderr(), "\r{} of {} MB", self.came / 1_000_000, self.all / 1_000_000);
+    }
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        if self.drawn.is_some() { let _ = write!(std::io::stderr(), "\r\x1b[K"); }
+    }
+}
+
+/// The single artifacts `some`, from the server directory `server` into `staging`, unpacked and checked ([`check_artifact`]) while they arrive, and
+/// the size of what was asked for.
+/// With `progress`, how much has come on standard error when it is a terminal.
+fn stream_singles(server: &str, some: &SomeOf<'_>, staging: &Path, progress: bool) -> Result<(Vec<StagedArtifact>, u64), String> {
+    use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::sync_channel, Mutex};
+    if some.taken.is_empty() { return Ok((Vec::new(), 0)); }
+    let url = format!("{server}/{}", singles_path(&some.singles.id));
+    let deferred_url = some.singles.deferred.as_ref().map(|id| format!("{server}/{}", deferred_path(id)));
+    let root = staging.join("singles");
+    let store = root.join("artifacts");
+    std::fs::create_dir_all(&store).map_err(|e| format!("{}: {e}", store.display()))?;
+    let unpacked = AtomicU64::new(0);
+    // Here before any first part is unpacked.
+    let dictionary = std::sync::OnceLock::new();
+    if some.singles.dictionary == 0 { let _ = dictionary.set(super::singles::Dictionary(Vec::new())); }
+    let unpack = |i: usize, piece: &[u8]| -> Result<StagedArtifact, String> {
+        let hash = &some.hashes[i];
+        let (first, record) = super::singles::first_part(piece, dictionary.get().ok_or("a first part before the dictionary")?)?;
+        if unpacked.fetch_add(first.len() as u64, Ordering::Relaxed) + first.len() as u64 > FIRST_PARTS { return Err(format!("artifacts of more than {FIRST_PARTS} bytes")); }
+        let rel = crate::artifact::path(Path::new("artifacts"), hash);
+        write_new(&root.join(&rel), &first)?;
+        let artifact = check_artifact(&root, rel, hash, &first, record, deferred_url.as_deref())?;
+        if artifact.module != some.singles.modules[i] { return Err(format!("an artifact of {}", artifact.module)); }
+        Ok(artifact)
+    };
+    let (send, receive) = sync_channel::<(usize, Vec<u8>)>(DECODERS);
+    let receive = Mutex::new(receive);
+    // The artifacts unpacked and checked, or the first failure, with which the download ends.
+    let artifacts: Mutex<Result<Vec<StagedArtifact>, String>> = Mutex::new(Ok(Vec::with_capacity(some.taken.len())));
+    let failed = AtomicBool::new(false);
+    let fetched = leap_sys::process::scope(|s| {
+        for _ in 0..DECODERS {
+            s.spawn(|| loop {
+                let next = receive.lock().expect("the pieces").recv();
+                let Ok((i, piece)) = next else { return };
+                if failed.load(Ordering::Acquire) { continue; }
+                let result = unpack(i, &piece).map_err(|e| format!("{url}: {}: {e}", some.singles.modules[i]));
+                failed.fetch_or(result.is_err(), Ordering::AcqRel);
+                let mut artifacts = artifacts.lock().expect("the artifacts");
+                match (&mut *artifacts, result) {
+                    (Ok(artifacts), Ok(artifact)) => artifacts.push(artifact),
+                    (Ok(_), Err(e)) => *artifacts = Err(e),
+                    (Err(_), _) => {}
+                }
+            });
+        }
+        let send = send;
+        let wanted = some.wanted();
+        let mut shown = Progress::of(progress, wanted.clone().map(|i| some.pieces.place(i)).map(|(start, end)| end - start).sum());
+        super::stretches::fetch(&url, some.pieces, wanted, &staging.join("curl-singles.err"), |i, piece| {
+            if failed.load(Ordering::Acquire) { return Err("a piece that is not what it should be".into()); }
+            shown.came(piece.len() as u64);
+            if i == super::singles::Singles::DICTIONARY_PIECE {
+                let _ = dictionary.set(super::singles::Dictionary(piece));
+                return Ok(());
+            }
+            let i = i - some.singles.piece(super::singles::Part::First, 0);
+            send.send((i, piece)).map_err(|_| "no reader of the pieces".into())
+        })
+    });
+    // A bad piece ended the download: it is the cause.
+    let artifacts = artifacts.into_inner().expect("the artifacts")?;
+    Ok((artifacts, fetched?))
 }
 
 /// The artifacts of the streamed packs `packs` of the manifest at `url`, on the server directory `server`, each checked
@@ -906,7 +1302,7 @@ pub(crate) fn write_baseline(key: &Hash, packs: Vec<String>, out: &Path) -> Resu
     let path = out.join(baseline_path(key));
     let dir = path.parent().expect("the baselines' directory");
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let manifest = Manifest { packs, index: Default::default(), derived: None };
+    let manifest = Baseline { packs, index: Default::default(), derived: None };
     let staging = path.with_extension(format!("zst.{}.tmp", leap_sys::fs::unique_name()));
     let bytes = zstd::encode_all(&serde_json::to_vec(&manifest).expect("a manifest")[..], 19).map_err(|e| format!("{}: {e}", staging.display()))?;
     std::fs::write(&staging, bytes).map_err(|e| format!("{}: {e}", staging.display()))?;
@@ -945,10 +1341,9 @@ pub(crate) fn fetch_artifacts(key: &Hash, cache: &Path, select: impl Fn(&str) ->
         let compressed = staging.join("manifest.json.zst");
         if !fetch(&url, &compressed, false)? { return Ok(None); }
         let file = std::fs::File::open(&compressed).map_err(|e| format!("{}: {e}", compressed.display()))?;
-        let decoder = zstd::stream::read::Decoder::new(file).map_err(|e| format!("{url}: {e}"))?;
-        let manifest: Manifest = serde_json::from_reader(std::io::BufReader::new(decoder)).map_err(|e| format!("{url}: {e}"))?;
-        if !manifest.index.is_empty() || manifest.derived.is_some() { return Err(format!("{url}: not a baseline manifest of packs alone")); }
-        let (packs, _) = stream_packs(&server, &url, &manifest, &staging, progress)?;
+        let manifest: Baseline = read_manifest(file).map_err(|e| format!("{url}: {e}"))?;
+        if !manifest.index.0.is_empty() || manifest.derived.is_some() { return Err(format!("{url}: not a baseline manifest of packs alone")); }
+        let (packs, _) = stream_packs(&server, &url, &manifest.packs, &staging, progress)?;
         let artifacts = check_packs(packs, &url, &server)?;
         let selected: Vec<StagedArtifact> = artifacts.into_iter().filter(|a| select(&a.module)).collect();
         let mut modules = std::collections::HashSet::new();
@@ -962,7 +1357,7 @@ pub(crate) fn fetch_artifacts(key: &Hash, cache: &Path, select: impl Fn(&str) ->
 }
 
 /// Whether `name` is a SHA-256 in lowercase hex, as packs are named.
-fn is_sha256(name: &str) -> bool {
+pub(super) fn is_sha256(name: &str) -> bool {
     name.len() == 64 && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
@@ -996,13 +1391,12 @@ impl Transfer {
     }
 
     fn curl(url: &str, errors: &Path, progress: bool, from: u64) -> Result<(std::process::Child, std::process::ChildStdout), String> {
-        let mut curl = std::process::Command::new("curl");
+        let mut curl = super::partial::curl();
         // Without retries of curl's own, also where the user's configuration of curl asks for them: it would begin again where it began after
         // it has written some of the bytes.
-        curl.args([if progress { "--progress-bar" } else { "--silent" }, "--show-error", "--location", "--fail", "--retry", "0",
-            "--speed-limit", "1", "--speed-time", super::partial::stalled_after(), "--output", "-"]).stdout(std::process::Stdio::piped());
+        curl.args([if progress { "--progress-bar" } else { "--silent" }, "--fail", "--retry", "0", "--output", "-"]).stdout(std::process::Stdio::piped());
         if from > 0 { curl.args(["--continue-at", &from.to_string()]); }
-        curl.arg(url);
+        curl.args(["--", url]);
         leap_sys::process::die_with_parent_cmd(&mut curl);
         curl.stderr(if progress { std::process::Stdio::inherit() } else {
             std::fs::File::create(errors).map_err(|e| format!("{}: {e}", errors.display()))?.into()
@@ -1079,11 +1473,11 @@ fn stream_pack(url: &str, id: &str, staging: &Path, root: &Path, role: Role, pro
 /// `url` into `to` with curl: false when the server has none (404). With `progress`, curl's progress bar on standard
 /// error.
 fn fetch(url: &str, to: &Path, progress: bool) -> Result<bool, String> {
-    let mut curl = std::process::Command::new("curl");
-    curl.args([if progress { "--progress-bar" } else { "--silent" }, "--show-error", "--location", "--retry", "2", "--write-out", "%{http_code}", "--output"]);
+    let mut curl = super::partial::curl();
+    curl.args([if progress { "--progress-bar" } else { "--silent" }, "--retry", "2", "--max-filesize", &MANIFEST.to_string(), "--write-out", "%{http_code}", "--output"]);
     leap_sys::process::die_with_parent_cmd(&mut curl);
     if progress { curl.stderr(std::process::Stdio::inherit()); }
-    let out = curl.arg(to).arg(url).output().map_err(|e| format!("curl: {e}"))?;
+    let out = curl.arg(to).args(["--", url]).output().map_err(|e| format!("curl: {e}"))?;
     let code = String::from_utf8_lossy(&out.stdout).trim().to_string();
     match code.as_str() {
         "200" if out.status.success() => Ok(true),
@@ -1219,7 +1613,7 @@ fn ungroup(group: &[u8], staging: &Path, files: &mut Vec<PathBuf>) -> Result<(),
 fn extract_with(archive: impl Read, what: &str, staging: &Path, role: Role, goes_on: impl Fn() -> bool, mut decode: impl FnMut(Vec<u8>) -> bool) -> Result<Vec<PathBuf>, String> {
     let mut decoder = zstd::stream::read::Decoder::new(archive).map_err(|e| format!("{what}: {e}"))?;
     decoder.window_log_max(WINDOW_LOG).map_err(|e| format!("{what}: {e}"))?;
-    let mut tar = tar::Archive::new(decoder);
+    let mut tar = tar::Archive::new(decoder.take(if role == Role::Image { IMAGE } else { u64::MAX }));
     let mut files = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for entry in tar.entries().map_err(|e| format!("{what}: {e}"))? {
@@ -1257,6 +1651,23 @@ fn extract_with(archive: impl Read, what: &str, staging: &Path, role: Role, goes
     Ok(files)
 }
 
+/// The artifact `hash`, at `rel` under `root`, checked: whole against its hash, or, with the record `record` that came with it, its prefix `bytes`
+/// against its hash and the record, its deferred part then in the deferred pack at `deferred_url`. What a record says of places on the server
+/// is told here alone.
+fn check_artifact(root: &Path, rel: PathBuf, hash: &Hash, bytes: &[u8], record: Option<super::partial::Record>, deferred_url: Option<&str>) -> Result<StagedArtifact, String> {
+    let (root, hash) = (root.to_path_buf(), *hash);
+    let Some(mut record) = record else {
+        let a = crate::artifact::Artifact::open(&root.join("artifacts"), &hash)?;
+        a.verify()?;
+        return Ok(StagedArtifact { module: a.header.module.clone(), root, rel, hash, record: None });
+    };
+    super::partial::check_prefix(bytes, &hash, &record)?;
+    if record.deferred.url != DEFERRED || record.kernel.is_some() { return Err("its record names places on the server itself".into()); }
+    record.deferred.url = deferred_url.ok_or("a prefix without a deferred pack")?.to_owned();
+    let module = crate::artifact::Artifact::head(bytes)?.module;
+    Ok(StagedArtifact { root, rel, hash, module, record: Some(record) })
+}
+
 /// The artifacts of a pack of artifacts (named `what` in errors) whose files `files` are under `root`, checked: each
 /// against its hash, a prefix against its hash and its record, which the pack holds beside it, its deferred part in the
 /// deferred pack the pack names, on `server` ([`deferred_path`]). A pack names a deferred pack exactly when it holds a
@@ -1284,21 +1695,12 @@ fn stage_pack(files: Vec<PathBuf>, what: &str, root: &Path, server: &str) -> Res
     if deferred_url.is_some() != (records > 0) {
         return Err(format!("{what}: a deferred pack named {}", if records > 0 { "by no file of records' pack" } else { "with no record" }));
     }
-    let artifacts = root.join("artifacts");
     let checked = super::par::map(&files, |rel| {
         let Ok(name) = rel.strip_prefix("artifacts") else { return Ok(None) };
         let hash = hash_of(name, ".oleap").ok_or_else(|| format!("{what}: an artifact not named by its hash: {}", rel.display()))?;
-        let Some(mut record) = super::partial::record(root, &hash).map_err(|e| format!("{what}: {e}"))? else {
-            let a = crate::artifact::Artifact::open(&artifacts, &hash).map_err(|e| format!("{what}: {e}"))?;
-            a.verify().map_err(|e| format!("{what}: {e}"))?;
-            return Ok(Some(StagedArtifact { root: root.to_path_buf(), rel: rel.clone(), hash, module: a.header.module.clone(), record: None }));
-        };
-        let bytes = std::fs::read(root.join(rel)).map_err(|e| format!("{}: {e}", rel.display()))?;
-        super::partial::check_prefix(&bytes, &hash, &record).map_err(|e| format!("{what}: {}: {e}", rel.display()))?;
-        if record.deferred.url != DEFERRED { return Err(format!("{what}: {}'s record names another deferred pack", rel.display())); }
-        record.deferred.url = deferred_url.clone().expect("a deferred pack of a pack with records");
-        let module = crate::artifact::Artifact::head(&bytes).map_err(|e| format!("{what}: {}: {e}", rel.display()))?.module;
-        Ok(Some(StagedArtifact { root: root.to_path_buf(), rel: rel.clone(), hash, module, record: Some(record) }))
+        let record = super::partial::record(root, &hash).map_err(|e| format!("{what}: {e}"))?;
+        let bytes = if record.is_some() { std::fs::read(root.join(rel)).map_err(|e| format!("{}: {e}", rel.display()))? } else { Vec::new() };
+        check_artifact(root, rel.clone(), &hash, &bytes, record, deferred_url.as_deref()).map(Some).map_err(|e| format!("{what}: {}: {e}", rel.display()))
     });
     Ok(checked.into_iter().collect::<Result<Vec<_>, String>>()?.into_iter().flatten().collect())
 }
@@ -1393,12 +1795,35 @@ pub(crate) fn write_manifest(key: &Hash, manifest: &Manifest, out: &Path) -> Res
     Ok(path)
 }
 
+/// The manifest of `key` as the user's cache `cache` keeps it (`downloads/VERSION/KEY.manifest`), once a get has admitted what it named, for the
+/// modules that a workspace comes to need later.
+fn kept_manifest(cache: &Path, key: &Hash) -> PathBuf { download_marker(cache, key).with_extension("manifest") }
+
+/// The manifest of `key` from the user's cache `cache` ([`kept_manifest`]), or from the server directory `server`, by way of `staging`, with its
+/// file there: none when that has none. It never changes under its key.
+fn manifest_of(server: &str, key: &Hash, cache: &Path, staging: &Path) -> Result<Option<(Manifest, Option<PathBuf>)>, String> {
+    let bounded = |manifest: Manifest| if manifest.derived.len() <= DERIVED { Ok(manifest) } else { Err(format!("more than {DERIVED} dependency sets")) };
+    if let Ok(file) = std::fs::File::open(kept_manifest(cache, key)) && let Ok(manifest) = read_manifest(file).and_then(bounded) { return Ok(Some((manifest, None))); }
+    let url = format!("{server}/{}", manifest_path(key));
+    let compressed = staging.join(format!("manifest-{}.json.zst", leap_sys::fs::unique_name()));
+    if !fetch(&url, &compressed, false)? { return Ok(None); }
+    let manifest = std::fs::File::open(&compressed).map_err(|e| e.to_string()).and_then(read_manifest).and_then(bounded).map_err(|e| format!("{url}: {e}"))?;
+    Ok(Some((manifest, Some(compressed))))
+}
+
+/// The manifest that `file`, from the server, holds compressed.
+fn read_manifest<M: serde::de::DeserializeOwned>(file: std::fs::File) -> Result<M, String> {
+    let mut decoder = zstd::stream::read::Decoder::new(file).map_err(|e| e.to_string())?;
+    decoder.window_log_max(WINDOW_LOG).map_err(|e| e.to_string())?;
+    serde_json::from_reader(std::io::BufReader::new(decoder.take(MANIFEST))).map_err(|e| e.to_string())
+}
+
 /// The pack of the cache files `files` (paths relative to the user's cache `cache`): zstd at level 19 with a window of
 /// 2^`WINDOW_LOG`, compressed on `threads` threads, its files in the order `files` gives them and their tar headers
 /// without owner or time, so that the same files make the same bytes. It goes to `OUT/FORMAT/packs/ID.tar.zst`, ID its
 /// SHA-256, with its artifacts' deferred parts beside it in a deferred pack named by its own SHA-256, which the pack's
-/// `deferred` file names; `OUT` keeps either when it has it. The artifacts go in as `form` says. Its ID and path.
-pub(crate) fn write_pack(cache: &Path, files: &[PathBuf], out: &Path, threads: u32, form: Form) -> Result<(String, PathBuf), String> {
+/// `deferred` file names; `OUT` keeps either when it has it. The artifacts go in as `form` says.
+pub(crate) fn write_pack(cache: &Path, files: &[PathBuf], out: &Path, threads: u32, form: Form) -> Result<Packed, String> {
     let dir = out.join(pack_path("x")).parent().expect("the packs' directory").to_path_buf();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let staging = dir.join(format!(".pack-{}.tmp", leap_sys::fs::unique_name()));
@@ -1444,6 +1869,7 @@ pub(crate) fn write_pack(cache: &Path, files: &[PathBuf], out: &Path, threads: u
                 suffix: blake3::hash(suffix).to_hex().to_string(),
                 deferred: super::partial::Deferred { url: DEFERRED.to_string(), frame_at: 0, frame: 0, offset: bytes.len() as u64, len: suffix.len() as u64 },
                 cold_exts: cold.clone(),
+                kernel: None,
             });
             bytes.extend_from_slice(suffix);
         }
@@ -1549,7 +1975,29 @@ pub(crate) fn write_pack(cache: &Path, files: &[PathBuf], out: &Path, threads: u
         None => { let _ = std::fs::remove_file(&deferred_staging); }
     }
     put(&staging, &pack)?;
-    Ok((id, pack))
+    Ok(Packed { id, path: pack, deferred: deferred_id, records })
+}
+
+/// A pack that was written: its ID and path, its deferred pack's ID and the records of the artifacts whose rest that one has.
+pub(crate) struct Packed {
+    pub id: String,
+    pub path: PathBuf,
+    pub deferred: Option<String>,
+    pub records: std::collections::HashMap<Hash, super::partial::Record>,
+}
+
+/// The file of the single artifacts `artifacts`, those of the pack `packed` of the user's cache `cache` in the order it has them, in
+/// `OUT/FORMAT/packs/ID.singles`: what the manifest says of it, and its path.
+pub(crate) fn write_singles(cache: &Path, packed: &Packed, artifacts: &[Hash], out: &Path) -> Result<(super::singles::Singles, PathBuf), String> {
+    let dir = out.join(singles_path("x")).parent().expect("the packs' directory").to_path_buf();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let staging = dir.join(format!(".singles-{}.tmp", leap_sys::fs::unique_name()));
+    let mut singles = super::singles::write(&cache.join("artifacts"), artifacts, &packed.records, packed.deferred.clone(), &staging)?;
+    singles.id = sha256(&staging)?;
+    singles.packs = std::fs::metadata(&packed.path).map_err(|e| format!("{}: {e}", packed.path.display()))?.len();
+    let path = out.join(singles_path(&singles.id));
+    put(&staging, &path)?;
+    Ok((singles, path))
 }
 
 /// The file `staged` in place at `path` unless a file is there, which stays: whether it went in. A link, so that two
@@ -1666,7 +2114,7 @@ pub(super) mod tests {
         reconstruct: impl FnOnce(&DerivedRefs) -> Result<VerifiedSet, String>, make_toolchain_image: impl FnOnce() -> Result<(), String> + Send + 'static,
         downloading: impl FnOnce()) -> Result<Got, String>
     {
-        match download_from(server, key, cache, graph.map(|graph| asked(graph, make_toolchain_image)), false, downloading)? {
+        match download_from(server, key, cache, Needed::All, graph.map(|graph| asked(graph, make_toolchain_image)), false, downloading)? {
             Fetched::Staged(mut staged) => {
                 staged.admit_artifacts(cache, |_| true)?;
                 let keys = all_keys(&staged);
@@ -1750,7 +2198,7 @@ pub(super) mod tests {
             match action {
                 Do::Get(_) => {
                     // A package comes whole, whatever the workspace imports of it.
-                    if let Fetched::Staged(mut staged) = download_from(&self.server, key, cache, None, false, || {}).unwrap() {
+                    if let Fetched::Staged(mut staged) = download_from(&self.server, key, cache, Needed::All, None, false, || {}).unwrap() {
                         staged.admit_artifacts(cache, |_| true)?;
                         staged.admit(cache, &REVISIONS[revision].1.iter().map(|&i| (MODULES[i].2, MODULES[i].0.to_string())).collect())?;
                     }
@@ -1842,9 +2290,9 @@ pub(super) mod tests {
         let hashes = MODULES.map(|(name, part, _)| super::super::partial::tests::artifact_of(name, &from.join("artifacts"), b"records", &[part; 5000]));
         for (key, of) in REVISIONS {
             let files = of.map(|i| crate::artifact::path(Path::new("artifacts"), &hashes[i]));
-            let (id, _) = write_pack(&from, &files, &out, 1, Form::Columns).unwrap();
+            let Packed { id, .. } = write_pack(&from, &files, &out, 1, Form::Columns).unwrap();
             let index = of.iter().map(|&i| (crate::artifact::hex(&MODULES[i].2), entry(&hashes[i]))).collect();
-            write_manifest(&key, &Manifest { packs: vec![id], index, derived: None }, &out).unwrap();
+            write_manifest(&key, &Manifest { packs: vec![id], index, ..Default::default() }, &out).unwrap();
         }
         let server = serve(out);
         std::thread::scope(|s| for first in 1..=8u64 {
@@ -1870,18 +2318,18 @@ pub(super) mod tests {
         let (own, other) = ([1u8; 32], [2u8; 32]);
         let key = [7; 32];
         let out = root.join("out");
-        let (id, _) = write_pack(&from, std::slice::from_ref(&artifact), &out, 2, Form::Columns).unwrap();
+        let Packed { id, .. } = write_pack(&from, std::slice::from_ref(&artifact), &out, 2, Form::Columns).unwrap();
         let claiming = {
             let mut entry = entry(&hash);
             (entry["stand_in"], entry["facts"]) = (true.into(), "00".into());
             entry
         };
         let index = [own, other].iter().map(|k| (crate::artifact::hex(k), claiming.clone())).collect();
-        write_manifest(&key, &Manifest { packs: vec![id.clone()], index, derived: None }, &out).unwrap();
+        write_manifest(&key, &Manifest { packs: vec![id.clone()], index, ..Default::default() }, &out).unwrap();
         // A manifest once written stays: another under its key is refused.
         assert!(write_manifest(&key, &Manifest::default(), &out).is_err());
         let server = serve(out.clone());
-        let admitted = |cache: &Path, module: &str, keys: &[([u8; 32], &str)]| match download_from(&server, &key, cache, Some(asked(&other_graph(), || Err("a toolchain image made".into()))), false, || {}).unwrap() {
+        let admitted = |cache: &Path, module: &str, keys: &[([u8; 32], &str)]| match download_from(&server, &key, cache, Needed::All, Some(asked(&other_graph(), || Err("a toolchain image made".into()))), false, || {}).unwrap() {
             Fetched::Staged(mut staged) => {
                 assert_eq!(staged.modules().collect::<Vec<_>>(), ["P"]);
                 staged.admit_artifacts(cache, |m| m == module)?;
@@ -1909,11 +2357,11 @@ pub(super) mod tests {
         for (name, value) in [(lettered.to_uppercase(), entry(&hash)), ("k".to_string(), entry(&hash)), ("../../x".to_string(), entry(&hash)), (lettered, serde_json::json!({"artifact": "a"}))] {
             let out = root.join("out-bad");
             let _ = std::fs::remove_dir_all(&out);
-            write_manifest(&[8; 32], &Manifest { packs: vec![id.clone()], index: [(name.clone(), value)].into(), derived: None }, &out).unwrap();
+            write_manifest(&[8; 32], &Manifest { packs: vec![id.clone()], index: [(name.clone(), value)].into_iter().collect(), ..Default::default() }, &out).unwrap();
             std::fs::create_dir_all(out.join(pack_path(&id)).parent().unwrap()).unwrap();
             std::fs::copy(root.join("out").join(pack_path(&id)), out.join(pack_path(&id))).unwrap();
             let into = root.join("into");
-            assert!(download_from(&serve(out), &[8; 32], &into, Some(asked(&other_graph(), || Err("a toolchain image made".into()))), false, || {}).is_err(), "{name}");
+            assert!(download_from(&serve(out), &[8; 32], &into, Needed::All, Some(asked(&other_graph(), || Err("a toolchain image made".into()))), false, || {}).is_err(), "{name}");
             assert!(!into.join("index").join(&name).exists(), "{name}");
         }
         let _ = std::fs::remove_dir_all(&root);
@@ -1930,12 +2378,12 @@ pub(super) mod tests {
         let hash = super::super::partial::tests::artifact(&from.join("artifacts"), b"records");
         let artifact = crate::artifact::path(Path::new("artifacts"), &hash);
         let files = [artifact.clone()];
-        let (id, pack) = write_pack(&from, &files, &out, 2, Form::Columns).unwrap();
+        let Packed { id, path: pack, .. } = write_pack(&from, &files, &out, 2, Form::Columns).unwrap();
         assert_eq!(id, sha256(&pack).unwrap());
         for threads in [1, 4] {
-            assert_eq!(write_pack(&from, &files, &root.join(format!("out-{threads}")), threads, Form::Columns).unwrap().0, id, "{threads} threads");
+            assert_eq!(write_pack(&from, &files, &root.join(format!("out-{threads}")), threads, Form::Columns).unwrap().id, id, "{threads} threads");
         }
-        assert_eq!(write_pack(&from, &files, &out, 2, Form::Columns).unwrap().0, id, "packed again");
+        assert_eq!(write_pack(&from, &files, &out, 2, Form::Columns).unwrap().id, id, "packed again");
         // What the entries of a pack are named for, and that its groups are of a size that a reader takes.
         let kinds = |pack: &Path| -> std::collections::BTreeSet<String> {
             let mut tar = tar::Archive::new(zstd::stream::read::Decoder::new(std::fs::File::open(pack).unwrap()).unwrap());
@@ -1963,7 +2411,7 @@ pub(super) mod tests {
         let whole = std::fs::read(from.join(&artifact)).unwrap();
         assert_eq!(std::fs::read(to.join(&artifact)).unwrap(), &whole[..record.cut as usize]);
         // A pack of files, which a baseline is, brings the same.
-        let (_, as_files) = write_pack(&from, &files, &root.join("out-files"), 2, Form::Files).unwrap();
+        let Packed { path: as_files, .. } = write_pack(&from, &files, &root.join("out-files"), 2, Form::Files).unwrap();
         assert_eq!(kinds(&as_files).into_iter().collect::<Vec<_>>(), ["artifacts", "deferred", "partial"]);
         let other = root.join("to-files");
         assert_eq!(unpack(&as_files, &tempdir(&other, "test").unwrap(), &other).unwrap(), 3);
@@ -2111,15 +2559,15 @@ pub(super) mod tests {
         let dir = slim;
         let snapshot_files = derived.snapshot.expect("the snapshot");
         assert!(snapshot_files.iter().all(|f| f.starts_with("snapshots")), "{snapshot_files:?}");
-        let snapshot = write_pack(&from, &snapshot_files, &out, 2, Form::Columns).unwrap().0;
+        let snapshot = write_pack(&from, &snapshot_files, &out, 2, Form::Columns).unwrap().id;
         let image_name = super::super::cache::KernelImageKeys::dependencies().key(&set.key);
         let snapshot_name = super::super::cache::dependency_set(&set.key);
         let installed = |cache: &Path, name: &str| super::super::cache::snapshot_complete(&cache.join("snapshots").join(name), name);
         // A manifest of key `n` whose image pack holds `files` of `dir`.
         let publish = |n: u8, dir: &Path, files: &[PathBuf]| {
-            let image = write_pack(dir, files, &out, 2, Form::Columns).unwrap().0;
-            let refs = DerivedRefs { set: crate::artifact::hex(&set.key), roots: vec!["B".into()], image: Some(image), snapshot: Some(snapshot.clone()) };
-            write_manifest(&[n; 32], &Manifest { packs: vec![], index: Default::default(), derived: Some(refs) }, &out).unwrap();
+            let image = write_pack(dir, files, &out, 2, Form::Columns).unwrap().id;
+            let refs = DerivedRefs { set: crate::artifact::hex(&set.key), roots: vec!["B".into()], image: Some(image), image_bytes: 0, modules: vec!["B".into()], snapshot: Some(snapshot.clone()) };
+            write_manifest(&[n; 32], &Manifest { packs: vec![], index: Default::default(), derived: vec![refs], singles: None }, &out).unwrap();
             [n; 32]
         };
         let key = publish(7, &dir, &files);
@@ -2191,10 +2639,10 @@ pub(super) mod tests {
         // Two artifacts whose deferred parts differ, so that their packs name two deferred packs.
         let hashes = [(b"records one".as_slice(), 4u8), (b"records two", 5)].map(|(r, c)| super::super::partial::tests::artifact_with(&from.join("artifacts"), r, &[c; 5000]));
         let rels = hashes.map(|h| crate::artifact::path(Path::new("artifacts"), &h));
-        let ids: Vec<String> = rels.iter().map(|rel| write_pack(&from, std::slice::from_ref(rel), &out, 2, Form::Columns).unwrap().0).collect();
+        let ids: Vec<String> = rels.iter().map(|rel| write_pack(&from, std::slice::from_ref(rel), &out, 2, Form::Columns).unwrap().id).collect();
         let index = hashes.iter().enumerate().map(|(i, h)| (crate::artifact::hex(&[i as u8 + 1; 32]), entry(h))).collect();
         let key = [7; 32];
-        write_manifest(&key, &Manifest { packs: ids.clone(), index, derived: None }, &out).unwrap();
+        write_manifest(&key, &Manifest { packs: ids.clone(), index, ..Default::default() }, &out).unwrap();
         let server = serve(out.clone());
         let full = root.join("full");
         assert!(matches!(get_from(&server, &key, &full, false, || {}), Ok(Got::Unpacked { modules: 2, .. })));
@@ -2217,13 +2665,13 @@ pub(super) mod tests {
             for d in std::fs::read_dir(out.join(pack_path(&ids[0])).parent().unwrap()).unwrap().flatten() {
                 if d.file_name().to_string_lossy().ends_with(".deferred") { std::fs::copy(d.path(), bad.join(pack_path("x")).with_file_name(d.file_name())).unwrap(); }
             }
-            write_manifest(&key, &Manifest { packs: vec![id], index: Default::default(), derived: None }, &bad).unwrap();
+            write_manifest(&key, &Manifest { packs: vec![id], index: Default::default(), ..Default::default() }, &bad).unwrap();
             assert!(get_from(&serve(bad), &key, &root.join("into"), false, || {}).is_err(), "{name}");
         }
         let twice = root.join("twice");
         std::fs::create_dir_all(twice.join(pack_path("x")).parent().unwrap()).unwrap();
         for d in std::fs::read_dir(out.join(pack_path(&ids[0])).parent().unwrap()).unwrap().flatten() { std::fs::copy(d.path(), twice.join(pack_path("x")).with_file_name(d.file_name())).unwrap(); }
-        write_manifest(&key, &Manifest { packs: vec![ids[0].clone(), ids[0].clone()], index: Default::default(), derived: None }, &twice).unwrap();
+        write_manifest(&key, &Manifest { packs: vec![ids[0].clone(), ids[0].clone()], index: Default::default(), ..Default::default() }, &twice).unwrap();
         let e = get_from(&serve(twice), &key, &root.join("into-twice"), false, || {}).map(|_| ()).unwrap_err();
         assert!(e.contains("in two packs"), "{e}");
         let _ = std::fs::remove_dir_all(&root);
@@ -2309,13 +2757,13 @@ pub(super) mod tests {
         let hash = super::super::partial::tests::artifact(&from.join("artifacts"), b"records");
         let artifact = crate::artifact::path(Path::new("artifacts"), &hash);
         let set = derived_fixture(&from);
-        let (id, _) = write_pack(&from, std::slice::from_ref(&artifact), &out, 2, Form::Columns).unwrap();
+        let Packed { id, .. } = write_pack(&from, std::slice::from_ref(&artifact), &out, 2, Form::Columns).unwrap();
         let snapshot_files = derived_files(&from, &set.key).unwrap().snapshot.unwrap();
-        let (snapshot_id, _) = write_pack(&from, &snapshot_files, &out, 2, Form::Columns).unwrap();
+        let Packed { id: snapshot_id, .. } = write_pack(&from, &snapshot_files, &out, 2, Form::Columns).unwrap();
         let key = [7; 32];
-        let index = [(crate::artifact::hex(&[1; 32]), entry(&hash))].into();
-        let refs = DerivedRefs { set: crate::artifact::hex(&set.key), roots: vec!["B".into()], image: None, snapshot: Some(snapshot_id) };
-        write_manifest(&key, &Manifest { packs: vec![id], index, derived: Some(refs.clone()) }, &out).unwrap();
+        let index = [(crate::artifact::hex(&[1; 32]), entry(&hash))].into_iter().collect();
+        let refs = DerivedRefs { set: crate::artifact::hex(&set.key), roots: vec!["B".into()], image: None, image_bytes: 0, modules: vec!["B".into()], snapshot: Some(snapshot_id) };
+        write_manifest(&key, &Manifest { packs: vec![id], index, derived: vec![refs.clone()], singles: None }, &out).unwrap();
         let server = serve(out.clone());
         let offline = "http://127.0.0.1:1";
         let cache = root.join("cache");
@@ -2323,7 +2771,7 @@ pub(super) mod tests {
         // Beside those of a package above it: asked once, after its manifest says that it has some, and not taken.
         let told = std::cell::Cell::new(None);
         let below = DerivedAsk { graph: set_graph(), toolchain: toolchain_made_by(|| Err("a toolchain image made".into())), taken: &|has| { assert!(told.replace(Some(has)).is_none()); false } };
-        let Ok(Fetched::Staged(mut staged)) = download_from(&server, &key, &root.join("below"), Some(below), false, || {}) else { panic!("a staged download") };
+        let Ok(Fetched::Staged(mut staged)) = download_from(&server, &key, &root.join("below"), Needed::All, Some(below), false, || {}) else { panic!("a staged download") };
         assert_eq!(told.get(), Some(true));
         assert!(staged.admit_derived(&root.join("below"), |_| fixture()).is_none());
         drop(staged);
@@ -2340,7 +2788,7 @@ pub(super) mod tests {
         // The snapshot and an image in the cache, as the marker names them: had; each let go, missing.
         let refs = DerivedRefs { image: Some("i".into()), ..refs };
         std::fs::create_dir_all(download_marker(&cache, &key).parent().unwrap()).unwrap();
-        std::fs::write(download_marker(&cache, &key).with_extension("derived"), serde_json::to_string(&Some(&refs)).unwrap()).unwrap();
+        std::fs::write(download_marker(&cache, &key).with_extension("derived"), serde_json::to_string(&[&refs]).unwrap()).unwrap();
         let snapshots = cache.join("snapshots");
         let image_name = super::super::cache::KernelImageKeys::dependencies().key(&set.key);
         let snapshot_name = super::super::cache::dependency_set(&set.key);
@@ -2367,18 +2815,18 @@ pub(super) mod tests {
         let hash = super::super::partial::tests::artifact(&from.join("artifacts"), b"records");
         let artifact = crate::artifact::path(Path::new("artifacts"), &hash);
         let set = derived_fixture(&from);
-        let (id, _) = write_pack(&from, std::slice::from_ref(&artifact), &out, 2, Form::Columns).unwrap();
+        let Packed { id, .. } = write_pack(&from, std::slice::from_ref(&artifact), &out, 2, Form::Columns).unwrap();
         let snapshot_files = derived_files(&from, &set.key).unwrap().snapshot.unwrap();
-        let (snapshot_id, _) = write_pack(&from, &snapshot_files, &out, 2, Form::Columns).unwrap();
+        let Packed { id: snapshot_id, .. } = write_pack(&from, &snapshot_files, &out, 2, Form::Columns).unwrap();
         let key = [7; 32];
         let index_key = [1; 32];
-        let index = [(crate::artifact::hex(&index_key), entry(&hash))].into();
-        let refs = DerivedRefs { set: crate::artifact::hex(&set.key), roots: vec!["B".into()], image: None, snapshot: Some(snapshot_id.clone()) };
-        write_manifest(&key, &Manifest { packs: vec![id], index, derived: Some(refs) }, &out).unwrap();
+        let index = [(crate::artifact::hex(&index_key), entry(&hash))].into_iter().collect();
+        let refs = DerivedRefs { set: crate::artifact::hex(&set.key), roots: vec!["B".into()], image: None, image_bytes: 0, modules: vec!["B".into()], snapshot: Some(snapshot_id.clone()) };
+        write_manifest(&key, &Manifest { packs: vec![id], index, derived: vec![refs], singles: None }, &out).unwrap();
         let gate = PathBuf::from(format!("{}.gate", out.join(pack_path(&snapshot_id)).display()));
         let server = serve(out.clone());
         let cache = root.join("cache");
-        let staged = || match download_from(&server, &key, &cache, Some(asked(&set_graph(), || Err("a toolchain image made".into()))), false, || {}).unwrap() {
+        let staged = || match download_from(&server, &key, &cache, Needed::All, Some(asked(&set_graph(), || Err("a toolchain image made".into()))), false, || {}).unwrap() {
             Fetched::Staged(staged) => staged,
             _ => panic!("a staged download"),
         };
@@ -2459,7 +2907,21 @@ pub(super) mod tests {
                 while gate.exists() && opened.elapsed() < std::time::Duration::from_secs(10) { std::thread::sleep(std::time::Duration::from_millis(10)); }
                 let held = gate.exists();
                 // A range request (`Range: bytes=A-B`) gets those bytes.
-                let range = request.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_owned))
+                let asked = request.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_owned));
+                // One that names several gets each as a part.
+                if let (Some(asked), Ok(body)) = (asked.as_ref().filter(|r| r.contains(',')), std::fs::read(&file)) {
+                    let mut parts = Vec::new();
+                    for range in asked.split(',') {
+                        let (from, last) = range.split_once('-').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap())).unwrap();
+                        parts.extend(format!("\r\n--x\r\nContent-Range: bytes {from}-{last}/{}\r\n\r\n", body.len()).into_bytes());
+                        parts.extend(&body[from..=last]);
+                    }
+                    parts.extend(b"\r\n--x--\r\n");
+                    let head = format!("HTTP/1.1 206 Partial Content\r\nContent-Type: multipart/byteranges; boundary=x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", parts.len());
+                    let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&parts));
+                    continue;
+                }
+                let range = asked
                     .and_then(|r| r.split_once('-').map(|(a, b)| (a.trim().parse::<usize>().unwrap(), b.trim().parse::<usize>().ok())));
                 let number = |ext: &str| std::fs::read_to_string(file.with_extension(ext)).ok().map(|n| n.trim().parse::<usize>().unwrap());
                 let read = if held { Err(std::io::ErrorKind::NotFound.into()) } else { std::fs::read(&file) };
@@ -2486,6 +2948,212 @@ pub(super) mod tests {
         format!("http://{address}")
     }
 
+    #[test]
+    fn the_image_that_costs_the_least_is_taken() {
+        let of = |image_bytes: u64, modules: std::ops::Range<usize>| DerivedRefs {
+            set: String::new(), roots: vec![], image: Some(image_bytes.to_string()), image_bytes, modules: modules.map(|i| i.to_string()).collect(), snapshot: None,
+        };
+        let derived = [of(1000 * LACKING, 0..1000), of(400 * LACKING, 0..400)];
+        let taken = |modules: &[usize]| {
+            let graph = DependencyGraph(modules.iter().map(|m| (m.to_string(), vec![])).collect());
+            choice(&derived, &graph).unwrap().image_bytes / LACKING
+        };
+        let past = |n: usize| (0..400 + n).collect::<Vec<_>>();
+        assert_eq!([taken(&[1, 2]), taken(&past(0)), taken(&past(599)), taken(&past(601))], [400, 400, 400, 1000]);
+        // A project that imports nothing yet takes the whole one.
+        assert_eq!(taken(&[]), 1000);
+        assert_eq!(choice(&[], &DependencyGraph(vec![])), None);
+        // One without an image costs as much as making it: a smaller image is taken before it, and it when there is no other.
+        let bare = DerivedRefs { image: None, image_bytes: 0, ..of(0, 0..1000) };
+        let graph = DependencyGraph(vec![("999".into(), vec![])]);
+        assert_eq!(choice(&[bare.clone(), derived[1].clone()], &graph), Some(&derived[1]));
+        assert_eq!(choice(std::slice::from_ref(&bare), &graph), Some(&bare));
+    }
+
+    /// The binaries that read a baseline may be older or newer than the one that wrote it.
+    #[test]
+    fn a_baseline_manifest_has_one_form() {
+        let out = std::env::temp_dir().join(format!("leap-dependency-cache-baseline-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let path = write_baseline(&[7; 32], vec!["ab".into()], &out).unwrap();
+        let text = r#"{"packs":["ab"],"index":{},"derived":null}"#;
+        assert_eq!(String::from_utf8(zstd::decode_all(&std::fs::read(path).unwrap()[..]).unwrap()).unwrap(), text);
+        assert_eq!(serde_json::from_str::<Baseline>(text).unwrap().packs, ["ab"]);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn an_index_of_bad_entries_is_refused() {
+        let key = "a".repeat(64);
+        let read = |entries: &str| serde_json::from_str::<Index>(entries).map(|index| index.0.len());
+        assert_eq!(read(&format!(r#"{{"{key}":{{}}}}"#)).unwrap(), 1);
+        for bad in [format!(r#"{{"{key}":{{}},"{key}":{{}}}}"#), r#"{"a":{}}"#.into(), format!(r#"{{"{key}":"{}"}}"#, "x".repeat(ENTRY))] {
+            assert!(read(&bad).is_err(), "{}", &bad[..bad.len().min(200)]);
+        }
+    }
+
+    /// Two artifacts that name places on the server in their records, which are the client's to tell.
+    #[test]
+    fn a_record_names_no_place_on_the_server() {
+        let root = std::env::temp_dir().join(format!("leap-dependency-cache-record-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let hash = super::super::partial::tests::artifact(&root.join("artifacts"), b"records");
+        let rel = crate::artifact::path(Path::new("artifacts"), &hash);
+        let Packed { records, .. } = write_pack(&root, std::slice::from_ref(&rel), &root.join("out"), 1, Form::Columns).unwrap();
+        let record = &records[&hash];
+        let first = std::fs::read(root.join(&rel)).unwrap()[..record.cut as usize].to_vec();
+        let check = |record: super::super::partial::Record| check_artifact(&root, rel.clone(), &hash, &first, Some(record), Some("there")).map(|a| a.record.unwrap().deferred.url);
+        assert_eq!(check(record.clone()).unwrap(), "there");
+        let mut bad = [record.clone(), record.clone()];
+        bad[0].kernel = Some(super::super::partial::KernelPiece { url: "--output".into(), total: 1, at: 0, len: 1 });
+        bad[1].deferred.url = "http://elsewhere".into();
+        for bad in bad { assert!(check(bad).is_err()); }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Of a package of which a workspace needs some modules, those come, one by one; a second workspace gets what the first did not take, and
+    /// one that needs all the pack. What no longer fits its hash is refused, and nothing enters.
+    #[test]
+    fn some_modules_come_one_by_one() {
+        let root = std::env::temp_dir().join(format!("leap-dependency-cache-some-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (from, out) = (root.join("from"), root.join("out"));
+        let names: Vec<String> = (0..40).map(|i| format!("M{i}")).collect();
+        // Incompressible and long, so that a module lies apart from the one after the next.
+        let mut dice = super::super::columns::tests::Dice(7);
+        let hashes: Vec<Hash> = names.iter().map(|name| {
+            let records: Vec<u8> = (0..70_000).map(|_| dice.below(256) as u8).collect();
+            super::super::partial::tests::artifact_of(name, &from.join("artifacts"), &records, b"cold")
+        }).collect();
+        let files: Vec<PathBuf> = hashes.iter().map(|h| crate::artifact::path(Path::new("artifacts"), h)).collect();
+        let packed = write_pack(&from, &files, &out, 2, Form::Columns).unwrap();
+        let (singles, file) = write_singles(&from, &packed, &hashes, &out).unwrap();
+        let entry_key = |i: usize| [i as u8 + 1; 32];
+        let index = hashes.iter().enumerate().map(|(i, h)| (crate::artifact::hex(&entry_key(i)), entry(h))).collect();
+        let key = [7; 32];
+        write_manifest(&key, &Manifest { packs: vec![packed.id.clone()], index, derived: vec![], singles: Some(singles.clone()) }, &out).unwrap();
+        let server = serve(out.clone());
+        let get = |cache: &Path, needed: Needed| -> Result<Got, String> {
+            match download_from(&server, &key, cache, needed, None, false, || {})? {
+                Fetched::Staged(mut staged) => {
+                    staged.admit_artifacts(cache, |_| true)?;
+                    let keys = all_keys(&staged);
+                    staged.admit(cache, &keys)
+                }
+                Fetched::Had => Ok(Got::Had),
+                Fetched::Missing => Ok(Got::Missing),
+            }
+        };
+        let some = |modules: &[usize]| Needed::Some(modules.iter().map(|i| format!("M{i}")).collect());
+        let has = |cache: &Path| -> Vec<usize> { (0..40).filter(|&i| {
+            let at = cache.join(&files[i]);
+            let entry = cache.join("index").join(crate::artifact::hex(&entry_key(i))).exists();
+            assert_eq!(at.exists(), entry);
+            entry && super::super::partial::record(cache, &hashes[i]).unwrap().is_some()
+        }).collect() };
+        let cache = root.join("cache");
+        let Got::Unpacked { bytes, modules: 3 } = get(&cache, some(&[0, 5, 30])).unwrap() else { panic!("three modules") };
+        assert!(bytes < 4 * 80_000 && has(&cache) == [0, 5, 30]);
+        assert_eq!(admitted(&cache, &key).unwrap().len(), 3);
+        // The rest of a prefix comes from the pack's deferred one.
+        for i in [0, 5, 30] { assert!(super::super::partial::record(&cache, &hashes[i]).unwrap().unwrap().deferred.url.ends_with(&deferred_path(packed.deferred.as_ref().unwrap()))); }
+        assert!(matches!(get(&cache, some(&[0, 30])).unwrap(), Got::Had));
+        // One of the modules that are lacking is none of the package's: it isn't asked for again.
+        assert!(matches!(get(&cache, Needed::Some(["M0", "M7", "Other"].map(str::to_owned).into())).unwrap(), Got::Unpacked { modules: 1, .. }));
+        assert!(matches!(get(&cache, Needed::Some(["Other".to_owned()].into())).unwrap(), Got::Had));
+        assert!(matches!(get(&cache, Needed::Some(["Another".to_owned()].into())).unwrap(), Got::Had));
+        assert_eq!(has(&cache), [0, 5, 7, 30]);
+        // As much to download as the pack, and all.
+        let whole = root.join("whole");
+        assert!(matches!(get(&whole, some(&(0..40).collect::<Vec<_>>())).unwrap(), Got::Unpacked { modules: 40, .. }));
+        // Of the pack, only the modules needed: all but one.
+        let most = root.join("most");
+        assert!(matches!(get(&most, some(&(1..40).collect::<Vec<_>>())).unwrap(), Got::Unpacked { modules: 39, .. }));
+        assert_eq!(has(&most), (1..40).collect::<Vec<_>>());
+        assert!(matches!(get(&most, some(&[0])).unwrap(), Got::Unpacked { modules: 1, .. }));
+        assert!(matches!(get(&cache, Needed::All).unwrap(), Got::Unpacked { modules: 40, .. }));
+        assert!(matches!(get(&cache, some(&[8])).unwrap(), Got::Had));
+        assert_eq!((has(&cache).len(), admitted(&cache, &key).unwrap().len()), (40, 40));
+        // Two gets for different modules at one time: what each took is noted.
+        let both = root.join("both");
+        let staged = [1, 2].map(|i| match download_from(&server, &key, &both, some(&[i]), None, false, || {}).unwrap() { Fetched::Staged(staged) => staged, _ => panic!("not staged") });
+        for mut staged in staged {
+            staged.admit_artifacts(&both, |_| true).unwrap();
+            let keys = all_keys(&staged);
+            staged.admit(&both, &keys).unwrap();
+        }
+        assert_eq!((has(&both), admitted(&both, &key).unwrap().len()), (vec![1, 2], 2));
+        assert!(matches!(get(&both, some(&[1, 2])).unwrap(), Got::Had));
+        // The kernel sections of prefixes come by themselves, into files that stay when their artifacts are completed: a replay may have chosen them.
+        let at = |i: usize| {
+            let (offset, len, hash) = crate::artifact::Artifact::open(&from.join("artifacts"), &hashes[i]).unwrap().place(crate::artifact::Section::Kernel).unwrap();
+            crate::kernel::worker::SectionAt { path: cache.join(&files[i]), offset: offset as u64, len: len as u64, hash }
+        };
+        let mut ats = [at(30), at(0)];
+        super::super::partial::alone(&cache, &mut ats);
+        for at in &ats { assert_eq!((std::fs::read(&at.path).unwrap(), at.offset, at.path.parent()), (b"kernel".to_vec(), 0, Some(&*cache.join("kernels")))); }
+        assert!(std::fs::metadata(cache.join(&files[0])).unwrap().len() < std::fs::metadata(from.join(&files[0])).unwrap().len(), "a prefix was completed");
+        super::super::partial::complete_all(&cache, &[hashes[0]]).unwrap();
+        assert_eq!(std::fs::read(&ats[1].path).unwrap(), b"kernel");
+        // One of as many other bytes comes again.
+        std::fs::write(&ats[0].path, b"damage").unwrap();
+        let mut again = [at(30)];
+        super::super::partial::alone(&cache, &mut again);
+        assert_eq!((std::fs::read(&again[0].path).unwrap(), &again[0].path), (b"kernel".to_vec(), &ats[0].path));
+        // Of a module that isn't here, the header and the index entry alone.
+        let lacking = |module: &str| [("p".to_owned(), key, std::collections::BTreeSet::from([module.to_owned()]))];
+        let headers = Headers::fetch_from(&server, &root.join("other"), &lacking("M3")).unwrap();
+        assert_eq!((headers.package(&entry_key(3)), headers.package(&entry_key(4))), (Some("p"), None));
+        let (header, directory) = headers.header(&hashes[3]).unwrap();
+        let whole = crate::artifact::Artifact::open(&from.join("artifacts"), &hashes[3]).unwrap();
+        assert_eq!(header.module, "M3");
+        for section in [crate::artifact::Section::Constants, crate::artifact::Section::Kernel] { assert_eq!(directory.place(section).unwrap(), whole.place(section).unwrap()); }
+        assert!(headers.header(&hashes[4]).is_err() && !root.join("other/artifacts").exists() && !root.join("other/index").exists());
+        assert!(Headers::fetch_from(&server, &root.join("other"), &lacking("Other")).unwrap().packages.is_empty());
+        // Two packages that both have the module.
+        assert!(Headers::fetch_from(&server, &root.join("other"), &[lacking("M3"), lacking("M3")].concat()).is_err());
+        drop(headers);
+        let left: Vec<_> = std::fs::read_dir(root.join("other")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(left.is_empty(), "the headers' directory or the manifest stays: {left:?}");
+        // The manifest is kept once artifacts that it names were admitted, and is not asked for again.
+        for (cache, kept) in [("cache", true), ("other", false)] { assert_eq!(Headers::fetch_from("http://127.0.0.1:1", &root.join(cache), &lacking("Other")).is_ok(), kept, "{cache}"); }
+        // Another byte in a piece, and none of the file.
+        let (_, pieces) = singles.places().unwrap();
+        let (at, _) = pieces.place(singles.piece(super::super::singles::Part::First, 5));
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes[at as usize + 40_000] ^= 1;
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, &bytes).unwrap();
+        for what in ["damaged", "missing"] {
+            // They come out of the pack then, and no others.
+            let cache = root.join(what);
+            assert!(matches!(get(&cache, some(&[0, 5, 30])).unwrap(), Got::Unpacked { modules: 3, .. }), "{what}");
+            assert_eq!(has(&cache), [0, 5, 30], "{what}");
+            let _ = std::fs::remove_file(&file);
+        }
+        // A dictionary that is none, of a file that is what its hash says.
+        let (key, mut hostile) = ([9; 32], [&[0x37, 0xa4, 0x30, 0xec][..], &[0xff; 60]].concat());
+        let dictionary = hostile.len() as u64;
+        bytes[at as usize + 40_000] ^= 1;
+        hostile.extend(&bytes);
+        std::fs::write(&file, &hostile).unwrap();
+        let mut singles = singles;
+        (singles.id, singles.dictionary) = (sha256(&file).unwrap(), dictionary);
+        std::fs::rename(&file, out.join(singles_path(&singles.id))).unwrap();
+        let index = hashes.iter().enumerate().map(|(i, h)| (crate::artifact::hex(&entry_key(i)), entry(h))).collect();
+        write_manifest(&key, &Manifest { packs: vec![packed.id.clone()], index, derived: vec![], singles: Some(singles) }, &out).unwrap();
+        let cache = root.join("dictionary");
+        let Fetched::Staged(staged) = download_from(&server, &key, &cache, some(&[0, 5, 30]), None, false, || {}).unwrap() else { panic!("not staged") };
+        assert_eq!(staged.modules().collect::<std::collections::BTreeSet<_>>(), ["M0", "M5", "M30"].into());
+        assert!(staged.artifacts.iter().all(|a| a.root.file_name() == Some("pack-0".as_ref()) && a.record.as_ref().unwrap().kernel.is_none()), "taken from the single artifacts");
+        drop(staged);
+        let key = [7; 32];
+        std::fs::remove_file(&packed.path).unwrap();
+        let cache = root.join("neither");
+        assert!(get(&cache, some(&[0, 5, 30])).is_err() && has(&cache).is_empty() && !had(&key, &cache));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A served manifest's pack streams into the cache; a manifest the server lacks is missing, and a pack the server
     /// lacks, that arrives cut off, or whose bytes are not its SHA-256's leaves nothing in the cache and no staging behind,
     /// and says why. A dead process's staging goes.
@@ -2502,8 +3170,8 @@ pub(super) mod tests {
         let entry_key = [1; 32];
         let key = [7; 32];
         let good = root.join("good");
-        let (id, pack) = write_pack(&from, std::slice::from_ref(&artifact), &good, 2, Form::Columns).unwrap();
-        let manifest = Manifest { packs: vec![id.clone()], index: [(crate::artifact::hex(&entry_key), entry(&hash))].into(), derived: None };
+        let Packed { id, path: pack, .. } = write_pack(&from, std::slice::from_ref(&artifact), &good, 2, Form::Columns).unwrap();
+        let manifest = Manifest { packs: vec![id.clone()], index: [(crate::artifact::hex(&entry_key), entry(&hash))].into_iter().collect(), ..Default::default() };
         write_manifest(&key, &manifest, &good).unwrap();
         let bytes = std::fs::read(&pack).unwrap();
         // A server like the good one, with its pack as given or none.

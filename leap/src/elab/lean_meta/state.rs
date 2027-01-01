@@ -1372,17 +1372,20 @@ pub fn lean_insts<C: Core>(rt: &mut Rt<MetaHost<C>>, c: Ctx) -> R<Obj<Array<lean
     if let Some(a) = rt.host.sync.locals.insts_of.get(&c.0) {
         return Ok(a.clone());
     }
-    let mut xs = rt.elab().m.ctx_insts(c);
-    xs.reverse();
-    let mut v = Vec::new();
-    for x in xs {
-        if let Some(inst) = local_instance(rt, x) {
-            v.push(inst);
-        }
+    // A context has the instances of the one that ends with its last instance, which continue those before.
+    let (mut added, mut prefix) = (Vec::new(), c);
+    let mut insts = loop {
+        let Some((at, x, before)) = rt.elab().m.ctx_last_inst(prefix) else { break Obj::<Array<lean::LocalInstance>>::empty() };
+        if let Some(known) = rt.host.sync.locals.insts_of.get(&at.0) { break known.clone(); }
+        added.push((at, x));
+        prefix = before;
+    };
+    for &(_, x) in added.iter().rev() {
+        if let Some(inst) = local_instance(rt, x) { insts = insts.push(inst); }
     }
-    let a = Obj::<Array<lean::LocalInstance>>::array_of(v.into_iter());
-    rt.host.sync.locals.insts_of.insert(c.0, a.clone());
-    Ok(a)
+    if let Some((at, _)) = added.first() { rt.host.sync.locals.insts_of.insert(at.0, insts.clone()); }
+    rt.host.sync.locals.insts_of.insert(c.0, insts.clone());
+    Ok(insts)
 }
 
 const PA_INIT_SHIFT: usize = 5;
@@ -2736,22 +2739,11 @@ pub(super) fn add_user_name(m: Obj<lean::MetavarContext>, user_name: Obj<lean::N
     m.into_obj()
 }
 
-/// Use the user-name table of `source` in `m` (owned).
-pub(super) fn with_user_names(m: Obj<lean::MetavarContext>, source: Ref<'_, lean::MetavarContext>) -> Obj<lean::MetavarContext> {
+/// Remove `user_name` (borrowed) from the user-name table of `m` (owned).
+pub(super) fn erase_user_name(m: Obj<lean::MetavarContext>, user_name: Ref<'_, lean::Name>) -> Obj<lean::MetavarContext> {
     let mut m = m.into_mut();
-    m.set_user_names(source.user_names().to_owned());
-    m.into_obj()
-}
-
-/// Replace `field` of `m` (owned) with that of `source` (used to reset a map before rebuilding it unshared).
-pub(super) fn with_map_field(m: Obj<lean::MetavarContext>, field: usize, source: Ref<'_, lean::MetavarContext>) -> Obj<lean::MetavarContext> {
-    let mut m = m.into_mut();
-    match field {
-        mctx::EASSIGNMENT => m.set_e_assignment(source.e_assignment().to_owned()),
-        mctx::DASSIGNMENT => m.set_d_assignment(source.d_assignment().to_owned()),
-        mctx::LASSIGNMENT => m.set_l_assignment(source.l_assignment().to_owned()),
-        _ => panic!("a metavariable map field"),
-    }
+    let hash = NameKeys.hash(user_name).unwrap();
+    m.update_user_names(|map| super::phm::phm_erase(&mut NameKeys, map, hash, user_name).unwrap());
     m.into_obj()
 }
 

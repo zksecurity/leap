@@ -2827,6 +2827,11 @@ impl Modules {
     pub fn of_const(&self, i: usize) -> u32 {
         self.of_const[i]
     }
+    /// How the owning module exports the `i`-th constant.
+    #[inline]
+    pub(crate) fn form(&self, i: usize) -> Exported {
+        self.form[i]
+    }
     /// The place of the environment's `i`-th constant among those of its module, which lie one after another.
     pub(crate) fn place_in_module(&self, i: usize) -> u32 {
         let owner = self.of_const[i];

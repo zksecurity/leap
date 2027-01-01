@@ -265,6 +265,16 @@ pub(crate) fn subsumes(a: &Const, b: &Const, same_type: impl FnOnce() -> bool, i
     }
 }
 
+/// Whether two lossless theorem constants mutually subsume each other in either import order:
+/// both are `Kind::Thm` with equal `name`, `lparams`, `all`, and `expr_eqv` types.
+pub(crate) fn alike_theorems(st: &Store, a: &Const, b: &Const) -> bool {
+    a.name == b.name
+        && a.lparams == b.lparams
+        && matches!((&a.kind, &b.kind), (Kind::Thm { .. }, Kind::Thm { .. }))
+        && a.all() == b.all()
+        && st.expr_eqv(a.ty, b.ty)
+}
+
 /// The first half of Lean's `isPropCheap`: `p` and the number of `xs` when `ty` is `∀ ..., p xs...`, `p` a constant.
 pub(crate) fn prop_head(st: &Store, mut ty: Expr) -> Option<(Name, usize)> {
     while let expr::E::Pi(_, _, _, body) = st.get(ty) { ty = body; }
@@ -1683,6 +1693,8 @@ pub struct ConstantTables {
     /// Every constant of a name that modules outside each other's import closures both define (Lean allows that),
     /// in the order they were added; the index has the one the current module sees.
     repeated: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<u32>>>,
+    /// Dependency repeated names whose snapshot slots are all mutually subsuming theorems ([`alike_theorems`]).
+    alike_repeated: crate::shared::Shared<rustc_hash::FxHashSet<Name>>,
     /// Local installations kept by the kernel but absent from the declaring module's elaboration environment.
     kernel_only: crate::shared::Shared<rustc_hash::FxHashSet<usize>>,
     /// Local installations of asynchronous theorems whose signature was committed and whose `commitConst` was never
@@ -2318,6 +2330,11 @@ impl Env {
     /// The names more than one constant has, with those constants' positions.
     pub fn repeated(&self) -> impl Iterator<Item = (Name, &[u32])> {
         self.tables.repeated.iter().map(|(&n, is)| (n, is.as_slice()))
+    }
+    /// Whether `n`'s dependency snapshot slots were verified all alike theorems ([`alike_theorems`]).
+    #[inline]
+    pub(crate) fn is_alike_repeated(&self, n: Name) -> bool {
+        self.tables.alike_repeated.contains(&n)
     }
     /// The constants of name `n` that `keep` keeps stay the ones the name has besides the indexed one (`repeated`).
     pub fn unlist(&mut self, n: Name, keep: impl Fn(usize) -> bool) {
@@ -3102,7 +3119,7 @@ pub fn env_names(dir: &Path) -> Names {
 }
 
 const LAZY_DEPS_FILE: &str = "lazy_deps.bin";
-const LAZY_DEPS_MAGIC: &[u8; 8] = b"LDEPS002";
+const LAZY_DEPS_MAGIC: &[u8; 8] = b"LDEPS003";
 
 /// Inputs for [`save_lazy_deps`]: a dependency snapshot backed directly by `.oleap` `Section::Constants`
 /// without materializing `nodes.bin`, `info.bin`, `table.bin`, `consts.bin`, or a term index.
@@ -3119,6 +3136,8 @@ pub struct LazyDepsSpec<'a> {
     pub module_recs: &'a [ModuleRec],
     /// Pairs of successive constant indices for each repeated name.
     pub repeated: &'a [[u32; 2]],
+    /// Repeated names whose snapshot slots are all alike theorems ([`alike_theorems`]).
+    pub alike_repeated: &'a [Name],
     pub modules_txt: &'a str,
     pub imports_txt: &'a str,
     pub visibility_jsonl: &'a str,
@@ -3183,6 +3202,10 @@ pub fn save_lazy_deps(dir: &Path, names: &Names, env_names: u32, spec: &LazyDeps
         w.u32(prev);
         w.u32(next);
     }
+    w.u32(spec.alike_repeated.len().try_into().expect("alike repeated names fit in u32"));
+    for &name in spec.alike_repeated {
+        w.u32(name.0);
+    }
     replace(&dir.join(LAZY_DEPS_FILE), &w.0)?;
     Ok(stamp)
 }
@@ -3207,6 +3230,7 @@ pub struct RawLazyDeps {
     pub wf_map: rustc_hash::FxHashMap<(Name, u32), (u32, u32)>,
     pub structural_map: rustc_hash::FxHashMap<(Name, u32), (u32, u32)>,
     pub repeated: Vec<[u32; 2]>,
+    pub alike_repeated: rustc_hash::FxHashSet<Name>,
     pub const_index: Vec<u32>,
     pub module_recs: Vec<ModuleRec>,
 }
@@ -3337,13 +3361,24 @@ pub fn try_read_lazy_deps_raw(dir: &Path, expected_modules: &[(crate::artifact::
     let n_rep = take_u32(&mut pos)? as usize;
     check_fit(pos, n_rep, 8)?;
     let mut repeated = Vec::with_capacity(n_rep);
+    let mut repeated_names = rustc_hash::FxHashSet::default();
     for _ in 0..n_rep {
         let prev = take_u32(&mut pos)?;
         let next = take_u32(&mut pos)?;
         if prev >= next || (next as usize) >= n_consts {
             return None;
         }
+        repeated_names.insert(consts[next as usize].0);
         repeated.push([prev, next]);
+    }
+    let n_alike = take_u32(&mut pos)? as usize;
+    check_fit(pos, n_alike, 4)?;
+    let mut alike_repeated = rustc_hash::FxHashSet::with_capacity_and_hasher(n_alike, Default::default());
+    for _ in 0..n_alike {
+        let name = Name(take_u32(&mut pos)?);
+        if name.0 >= env_names || !repeated_names.contains(&name) || !alike_repeated.insert(name) {
+            return None;
+        }
     }
     if pos != data.len() {
         return None;
@@ -3401,6 +3436,7 @@ pub fn try_read_lazy_deps_raw(dir: &Path, expected_modules: &[(crate::artifact::
         wf_map,
         structural_map,
         repeated,
+        alike_repeated,
         const_index,
         module_recs,
     })
@@ -3410,6 +3446,7 @@ fn read_lazy_deps(
     path: &Path,
     artifacts_dir: Option<&Path>,
     repeated: &mut rustc_hash::FxHashMap<Name, Vec<u32>>,
+    alike_repeated: &mut rustc_hash::FxHashSet<Name>,
 ) -> (
     ImportedConstants,
     Vec<Arc<MappedModule>>,
@@ -3481,6 +3518,11 @@ fn read_lazy_deps(
             let name = Name(R(data, consts_offset + 16 * next as usize).u32());
             repeated.entry(name).or_insert_with(|| vec![prev]).push(next);
         }
+        for _ in 0..r.u32() {
+            let name = Name(r.u32());
+            assert!(repeated.contains_key(&name), "{}: alike_repeated name not in repeated", path.display());
+            alike_repeated.insert(name);
+        }
         assert!(r.done(), "{}: trailing bytes", path.display());
         (consts_offset, n_consts, mapped, wf_lazy, wf_lazy_multi, structural_lazy, structural_lazy_multi)
     };
@@ -3530,9 +3572,10 @@ pub fn load_in(dir: &Path, artifacts_dir: Option<&Path>) -> (Store, Env, u64) {
     let index_file = std::fs::File::open(&index_path).unwrap_or_else(|e| panic!("{}: {e}", index_path.display()));
     let index = MapVec::from_file(&index_file);
     let mut repeated = Default::default();
+    let mut alike_repeated = Default::default();
     let lazy_path = dir.join(LAZY_DEPS_FILE);
     let (imported, mapped, wf_lazy, wf_lazy_multi, structural_lazy, structural_lazy_multi) = if lazy_path.is_file() {
-        let (imp, mods, wf, wfm, st_lazy, st_lazym) = read_lazy_deps(&lazy_path, artifacts_dir, &mut repeated);
+        let (imp, mods, wf, wfm, st_lazy, st_lazym) = read_lazy_deps(&lazy_path, artifacts_dir, &mut repeated, &mut alike_repeated);
         (Arc::new(imp), mods, wf.into(), wfm.into(), st_lazy.into(), st_lazym.into())
     } else {
         (Arc::new(ImportedConstants::read(const_records(dir))), Vec::new(), Default::default(), Default::default(), Default::default(), Default::default())
@@ -3540,7 +3583,7 @@ pub fn load_in(dir: &Path, artifacts_dir: Option<&Path>) -> (Store, Env, u64) {
     let tables = ConstantTables {
         imported, mapped: mapped.into(), wf: read_wf(dir).expect("wf.bin").into(),
         structural: read_structural(dir).expect("structural.bin").into(), wf_lazy, wf_lazy_multi, structural_lazy, structural_lazy_multi,
-        repeated: repeated.into(), ..Default::default()
+        repeated: repeated.into(), alike_repeated: alike_repeated.into(), ..Default::default()
     };
     let env = Env::from_parts(tables, LocalConstants::default(), index, Arc::new(IndexBase::File(index_file)),
         Journal::default(), 0);
@@ -4052,7 +4095,7 @@ mod structural_source_tests {
             consts: &[(name, 0, 0, 0), (name, 1, 0, 0)],
             wf_lazy: &[], structural_lazy: &[], const_index: &index,
             module_recs: &[1, 2].map(|n| ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, n] }),
-            repeated: &[[0, 1]], modules_txt: "First\nSecond\n", imports_txt: "\n\n",
+            repeated: &[[0, 1]], alike_repeated: &[], modules_txt: "First\nSecond\n", imports_txt: "\n\n",
             visibility_jsonl: &"{\"module\":false}\n".repeat(2), export_format: "leap-artifact-test\n",
         }).unwrap();
         // The snapshot finds its artifacts relative to itself, wherever the two move together.
@@ -4133,6 +4176,7 @@ mod structural_source_tests {
             const_index: &const_index,
             module_recs: &[ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 2] }],
             repeated: &[],
+            alike_repeated: &[],
             modules_txt: "LazyDeps\n",
             imports_txt: "\n",
             visibility_jsonl: "{\"module\":false,\"absent\":[],\"axioms\":[]}\n",
@@ -4327,6 +4371,7 @@ mod lazy_deps_raw_tests {
             const_index: &const_index,
             module_recs: &module_recs,
             repeated: &repeated,
+            alike_repeated: &[na],
             modules_txt: "M0\nM1\n",
             imports_txt: "\n0\n",
             visibility_jsonl: "{\"module\":false}\n{\"module\":false}\n",
@@ -4360,6 +4405,144 @@ mod lazy_deps_raw_tests {
         assert!(try_read_lazy_deps_raw(&snap, &modules).is_none());
         std::fs::write(snap.join(LAZY_DEPS_FILE), &orig_ld).unwrap();
 
+        // Non-repeated or duplicate names in `alike_repeated` must fail validation.
+        let spec_non_rep = LazyDepsSpec { alike_repeated: &[nb], ..spec };
+        save_lazy_deps(&snap, &names, env_names, &spec_non_rep).unwrap();
+        assert!(try_read_lazy_deps_raw(&snap, &modules).is_none());
+        let spec_dup = LazyDepsSpec { alike_repeated: &[na, na], ..spec };
+        save_lazy_deps(&snap, &names, env_names, &spec_dup).unwrap();
+        assert!(try_read_lazy_deps_raw(&snap, &modules).is_none());
+        save_lazy_deps(&snap, &names, env_names, &spec).unwrap();
+        let raw = try_read_lazy_deps_raw(&snap, &modules).unwrap();
+        assert!(raw.alike_repeated.contains(&na) && raw.alike_repeated.len() == 1);
+
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn alike_theorems_and_import_conflict_skip_match_full_check() {
+        let mut st = Store::empty();
+        let x = st.names.of("X");
+        let y = st.names.of("Y");
+        let u = st.names.of("u");
+        let v = st.names.of("v");
+        let a_bn = st.names.of("a");
+        let b_bn = st.names.of("b");
+        let prop = st.prop();
+        let p_a = st.pi(a_bn, expr::BI::Default, prop, prop);
+        let p_b = st.pi(b_bn, expr::BI::Implicit, prop, prop);
+        let b0 = st.bvar(0);
+        let p_diff = st.pi(a_bn, expr::BI::Default, prop, b0);
+        let p1_n = st.names.of("P1");
+        let p2_n = st.names.of("P2");
+        let prf1 = st.cnst(p1_n, &[]);
+        let prf2 = st.cnst(p2_n, &[]);
+
+        let thm1 = Const { name: x, lparams: vec![u], ty: p_a, kind: Kind::Thm { value: prf1.into(), all: Block::Alone }, unsafe_: false };
+        let thm2 = Const { name: x, lparams: vec![u], ty: p_b, kind: Kind::Thm { value: prf2.into(), all: Block::Alone }, unsafe_: false };
+        let thm_ty = Const { name: x, lparams: vec![u], ty: p_diff, kind: Kind::Thm { value: prf2.into(), all: Block::Alone }, unsafe_: false };
+        let thm_lp = Const { name: x, lparams: vec![v], ty: p_a, kind: Kind::Thm { value: prf2.into(), all: Block::Alone }, unsafe_: false };
+        let thm_all = Const { name: x, lparams: vec![u], ty: p_a, kind: Kind::Thm { value: prf2.into(), all: Block::of(x, vec![x, y]) }, unsafe_: false };
+        let ax = Const { name: x, lparams: vec![u], ty: p_a, kind: Kind::Axiom, unsafe_: false };
+        let def = Const { name: x, lparams: vec![u], ty: p_a, kind: Kind::Def { value: prf1, hints: Hints::Opaque, all: Block::Alone, partial: false }, unsafe_: false };
+
+        assert!(alike_theorems(&st, &thm1, &thm2));
+        assert!(!alike_theorems(&st, &thm1, &thm_ty));
+        assert!(!alike_theorems(&st, &thm1, &thm_lp));
+        assert!(!alike_theorems(&st, &thm1, &thm_all));
+        assert!(!alike_theorems(&st, &thm1, &ax));
+        assert!(!alike_theorems(&st, &thm1, &def));
+
+        // Build pairs in two lazy dependency modules, comparing `import_conflict()` with and without `alike_repeated`.
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("leap-alike-conflict-{}-{nonce}", std::process::id()));
+        let cases: &[(&str, &Const, &Const, bool, bool)] = &[
+            ("same_thm", &thm1, &thm2, true, false),
+            ("diff_ty", &thm1, &thm_ty, false, true),
+            ("diff_lp", &thm1, &thm_lp, false, true),
+            ("diff_all", &thm1, &thm_all, false, true),
+            ("thm_vs_ax", &thm1, &ax, false, false),
+            ("def_vs_def", &def, &def, false, true),
+        ];
+        for &(label, c0, c1, is_alike, expect_conflict) in cases {
+            assert_eq!(alike_theorems(&st, c0, c1), is_alike, "{label}");
+            let case_dir = root.join(label);
+            let store = case_dir.join("artifacts");
+            let mut mods = Vec::new();
+            for (mname, c) in [("First", c0), ("Second", c1)] {
+                let bytes = crate::build::const_section::write(&st, &[c], &Env::new(vec![]));
+                let header = crate::artifact::Header {
+                    module: mname.into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![],
+                };
+                let hash = crate::kernel::recorded::store_for_test(&store, &header, &[], &[(crate::artifact::Section::Constants, &bytes)]).unwrap();
+                let art = crate::artifact::Artifact::open(&store, &hash).unwrap();
+                let (off, len, _) = art.place(crate::artifact::Section::Constants).unwrap();
+                mods.push((hash, off as u64, len as u64));
+            }
+            let mut index = vec![u32::MAX; x.0 as usize + 1];
+            index[x.0 as usize] = 1;
+            let run_with = |tag: &str, alike_list: &[Name]| {
+                let snap = case_dir.join(tag);
+                save_lazy_deps(&snap, &st.names, st.names.len() as u32, &LazyDepsSpec {
+                    fallback_artifacts_dir: &store, modules: &mods,
+                    consts: &[(x, 0, 0, c0.lparams.len() as u32), (x, 1, 0, c1.lparams.len() as u32)],
+                    wf_lazy: &[], structural_lazy: &[], const_index: &index,
+                    module_recs: &[1, 2].map(|n| ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, n] }),
+                    repeated: &[[0, 1]], alike_repeated: alike_list,
+                    modules_txt: "First\nSecond\n", imports_txt: "\n\n",
+                    visibility_jsonl: "{\"module\":true,\"absent\":[[\"X\"]]}\n{\"module\":true,\"absent\":[[\"X\"]]}\n",
+                    export_format: "leap-artifact-test\n",
+                }).unwrap();
+                let (mut st2, env2, _) = load_in(&snap, None);
+                let mut modules = crate::modules::Modules::load(&snap, &mut st2.names, &env2);
+                let mut meta = crate::meta::Meta::new(st2, env2, crate::info::Info::default());
+                let user = meta.st.names.of("User");
+                modules.add_module(user, &[(0, true, false, false), (1, true, false, false)], false);
+                meta.modules = Some(modules);
+                meta.enter_module(user);
+                let conflict = meta.import_conflict();
+                let decoded = meta.env.census_decoded().0[0];
+                (conflict, decoded, meta)
+            };
+            let alike_arg: &[Name] = if is_alike { &[x] } else { &[] };
+            let (with_conflict, with_decoded, mut meta_with) = run_with("with", alike_arg);
+            let (without_conflict, _, _) = run_with("without", &[]);
+            assert_eq!(with_conflict, without_conflict, "{label}: verdict must match with/without alike_repeated");
+            assert_eq!(with_conflict.is_some(), expect_conflict, "{label}: {with_conflict:?}");
+            if is_alike {
+                assert_eq!(with_decoded, 0, "{label}: alike_repeated should skip decoding slots");
+                // Marking an owner lossy must disable the skip and fall back to decoding.
+                meta_with.modules.as_mut().unwrap().mark_lossy(0);
+                assert_eq!(meta_with.import_conflict(), None);
+                assert!(meta_with.env.census_decoded().0[0] > 0, "lossy owner must bypass alike_repeated skip");
+                // Adding a conflicting workspace declaration to a listed name must still be caught.
+                let ws_mod = meta_with.st.names.of("WsBad");
+                let user_after_ws = meta_with.st.names.of("UserAfterWs");
+                let a_name = meta_with.st.names.of("a");
+                let prop_w = meta_with.st.prop();
+                let b0_w = meta_with.st.bvar(0);
+                let p_bad = meta_with.st.pi(a_name, expr::BI::Default, prop_w, b0_w);
+                let pbad_n = meta_with.st.names.of("PBad");
+                let prf = meta_with.st.cnst(pbad_n, &[]);
+                let bad = Const {
+                    name: meta_with.st.names.of("X"),
+                    lparams: vec![meta_with.st.names.of("u")],
+                    ty: p_bad,
+                    kind: Kind::Thm { value: prf.into(), all: Block::Alone },
+                    unsafe_: false,
+                };
+                let ws_idx = meta_with.env.push(bad.clone());
+                assert!(ws_idx >= meta_with.env.imported_len());
+                {
+                    let modules = meta_with.modules.as_mut().unwrap();
+                    let ws_id = modules.add_module(ws_mod, &[], false);
+                    modules.push_const(ws_id, ws_idx, &bad, crate::modules::Exported::AsIs);
+                    modules.add_module(user_after_ws, &[(0, true, false, false), (1, true, false, false), (ws_id, true, false, false)], false);
+                }
+                meta_with.enter_module(user_after_ws);
+                assert!(meta_with.import_conflict().is_some(), "workspace clash on listed alike_repeated name must be caught");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
