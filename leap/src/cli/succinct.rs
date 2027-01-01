@@ -121,8 +121,8 @@ Options:
                     `vlean_verify \"FILE.vclaim\" using NAME` puts the two together. Can be repeated
   -o FILE.vclaim    Where to write the claim. A claim that is there is replaced if the new one has all of its theorems
   --zk              Write a claim that is made to tell nothing about the proofs but that they are there. It has the
-                    statements, permits all of Lean's standard axioms whichever the proofs use, and has a copy of each
-                    such claim that they build on. Those stay visible in it
+                    statements, and permits all of Lean's standard axioms whichever the proofs use. The report says
+                    which other such claims the proofs build on, and whether the file shows that
   --gpu HOST        Prove on the GPU of the machine that `ssh HOST` reaches. For large jobs: everything else still
                     happens here. If the machine is not set up yet, the command says how. The kernel export of the
                     theorems, with everything they rest on, and the project's proofs go there. If the connection is
