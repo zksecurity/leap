@@ -35,6 +35,14 @@ const LEAN_RC_INC_MAX: u32 = 0x1_0000;
 /// Lean 4.37 `lean.h:642`: `INT_MIN + 0x10000000` (`0x9000_0000` as u32 / `-1879048192` as i32).
 const LEAN_RC_STICKY_I32: i32 = i32::MIN + 0x1000_0000;
 
+/// Unwind-table attribute matching stock `clang` on each target: Apple arm64 defaults to
+/// `uwtable(sync)` (compact unwind; `uwtable` / async disables AArch64 epilogue duplication and
+/// shrink-wrapping), while Linux defaults to `uwtable` (async).
+#[cfg(target_os = "macos")]
+const UWTABLE_ATTR: &str = "uwtable(sync)";
+#[cfg(not(target_os = "macos"))]
+const UWTABLE_ATTR: &str = "uwtable";
+
 pub use crate::exe_meta::{
     CExternSig, ExeImport, ExeModuleInfo, ExeName, ExeWorld, ExternEntryKind, InitEntry, InitPhase,
     ModSet, NameSeg, mk_module_init_fn, to_c_name,
@@ -215,7 +223,7 @@ fn tail_shim_def(words: usize) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "define linkonce_odr dso_local hidden i64 @leap.exe.tshim.{words}(ptr %f{params}) noinline nounwind uwtable \"probe-stack\"=\"inline-asm\" {{\n  %r = notail call tailcc i64 %f({args})\n  ret i64 %r\n}}\n"
+        "define linkonce_odr dso_local hidden i64 @leap.exe.tshim.{words}(ptr %f{params}) noinline nounwind {UWTABLE_ATTR} \"probe-stack\"=\"inline-asm\" {{\n  %r = notail call tailcc i64 %f({args})\n  ret i64 %r\n}}\n"
     )
 }
 
@@ -1796,7 +1804,7 @@ fn emit_public_c_wrapper(
         })
         .collect();
     if boxed_wide {
-        let _ = writeln!(body_out, "define dso_local {ret_decl} @{c_sym_name}(ptr %_args) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
+        let _ = writeln!(body_out, "define dso_local {ret_decl} @{c_sym_name}(ptr %_args) nounwind {UWTABLE_ATTR} \"probe-stack\"=\"inline-asm\" {{");
         for (ci, (pi, ty)) in c_ps.iter().enumerate() {
             let target_ty = exe_fn_param_ty(n, ty);
             let _ = writeln!(body_out, "  %ap{ci} = getelementptr {target_ty}, ptr %_args, i64 {ci}");
@@ -1810,7 +1818,7 @@ fn emit_public_c_wrapper(
             .map(|(ci, (_, ty))| format!("{} %ca{ci}", c_abi_param_ty(ty)))
             .collect::<Vec<_>>()
             .join(", ");
-        let _ = writeln!(body_out, "define dso_local {ret_decl} @{c_sym_name}({cparams}) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
+        let _ = writeln!(body_out, "define dso_local {ret_decl} @{c_sym_name}({cparams}) nounwind {UWTABLE_ATTR} \"probe-stack\"=\"inline-asm\" {{");
         for (ci, (pi, ty)) in c_ps.iter().enumerate() {
             let target_ty = exe_fn_param_ty(n, ty);
             let w = match ty {
@@ -2400,7 +2408,7 @@ pub fn emit_exe_module_cgus(
         };
         let _ = writeln!(
             body_out,
-            "define {linkage}{cc}{rty_decl} {sym}({}) {noinline}nounwind uwtable \"probe-stack\"=\"inline-asm\" {{\nentry:",
+            "define {linkage}{cc}{rty_decl} {sym}({}) {noinline}nounwind {UWTABLE_ATTR} \"probe-stack\"=\"inline-asm\" {{\nentry:",
             params.join(", ")
         );
         for v in 0..code.nvars {
@@ -2723,9 +2731,9 @@ pub fn emit_exe_module_cgus(
                     .map(|i| format!("ptr %a{i}"))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let _ = writeln!(w_ir, "define internal ptr {csym}({cparams}) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
+                let _ = writeln!(w_ir, "define internal ptr {csym}({cparams}) nounwind {UWTABLE_ATTR} \"probe-stack\"=\"inline-asm\" {{");
             } else {
-                let _ = writeln!(w_ir, "define internal ptr {csym}(ptr %args) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
+                let _ = writeln!(w_ir, "define internal ptr {csym}(ptr %args) nounwind {UWTABLE_ATTR} \"probe-stack\"=\"inline-asm\" {{");
                 for i in 0..arity {
                     let _ = writeln!(w_ir, "  %p{i} = getelementptr ptr, ptr %args, i64 {i}");
                     let _ = writeln!(w_ir, "  %a{i} = load ptr, ptr %p{i}, align 8");
@@ -2804,12 +2812,12 @@ pub fn emit_exe_module_cgus(
                     .map(|i| format!("ptr %a{i}"))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let _ = writeln!(w_ir, "define internal ptr {csym}({cparams}) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{\nentry:");
+                let _ = writeln!(w_ir, "define internal ptr {csym}({cparams}) nounwind {UWTABLE_ATTR} \"probe-stack\"=\"inline-asm\" {{\nentry:");
                 for i in 0..arity {
                     vs.push((format!("%a{i}"), true));
                 }
             } else {
-                let _ = writeln!(w_ir, "define internal ptr {csym}(ptr %args) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{\nentry:");
+                let _ = writeln!(w_ir, "define internal ptr {csym}(ptr %args) nounwind {UWTABLE_ATTR} \"probe-stack\"=\"inline-asm\" {{\nentry:");
                 for i in 0..arity {
                     let _ = writeln!(w_ir, "  %p{i} = getelementptr ptr, ptr %args, i64 {i}");
                     let _ = writeln!(w_ir, "  %a{i} = load ptr, ptr %p{i}, align 8");
@@ -2872,7 +2880,7 @@ pub fn emit_exe_module_cgus(
         };
         let guard_sym = format!("@_G_{phase_tag}_{}", info.module_name.mangle(""));
         let _ = writeln!(body_out, "{guard_sym} = internal global i8 0, align 1");
-        let _ = writeln!(body_out, "define dso_local ptr {init_sym}(i8 zeroext %builtin) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
+        let _ = writeln!(body_out, "define dso_local ptr {init_sym}(i8 zeroext %builtin) nounwind {UWTABLE_ATTR} \"probe-stack\"=\"inline-asm\" {{");
         let _ = writeln!(body_out, "entry:");
         let _ = writeln!(body_out, "  %done = load i8, ptr {guard_sym}");
         let _ = writeln!(body_out, "  %is_done = icmp ne i8 %done, 0");
@@ -3111,7 +3119,7 @@ pub fn emit_exe_module_cgus(
         let ct_sym = init_fn_sym(&info.module_name, info.pkg.as_deref(), InitPhase::Comptime);
         let guard_sym = format!("@_G_all_{}", info.module_name.mangle(""));
         let _ = writeln!(init_ir, "{guard_sym} = internal global i8 0, align 1");
-        let _ = writeln!(init_ir, "define dso_local ptr {all_sym}(i8 zeroext %builtin) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
+        let _ = writeln!(init_ir, "define dso_local ptr {all_sym}(i8 zeroext %builtin) nounwind {UWTABLE_ATTR} \"probe-stack\"=\"inline-asm\" {{");
         let _ = writeln!(init_ir, "entry:");
         let _ = writeln!(init_ir, "  %done = load i8, ptr {guard_sym}");
         let _ = writeln!(init_ir, "  %is_done = icmp ne i8 %done, 0");
@@ -3180,7 +3188,7 @@ pub fn emit_exe_module_cgus(
             m.extern_public_c_decls.insert(main_c.clone());
         }
         // `run_main(int argc, char **argv)`
-        let _ = writeln!(main_ir, "define internal ptr @run_main(i32 %argc, ptr %argv) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
+        let _ = writeln!(main_ir, "define internal ptr @run_main(i32 %argc, ptr %argv) nounwind {UWTABLE_ATTR} \"probe-stack\"=\"inline-asm\" {{");
         let _ = writeln!(main_ir, "entry:");
         if arity == 2 {
             let _ = writeln!(main_ir, "  br label %loop");
@@ -3219,7 +3227,7 @@ pub fn emit_exe_module_cgus(
         }
 
         // `int main(int argc, char **argv)`
-        let _ = writeln!(main_ir, "define dso_local i32 @main(i32 %argc, ptr %argv) nounwind uwtable \"probe-stack\"=\"inline-asm\" {{");
+        let _ = writeln!(main_ir, "define dso_local i32 @main(i32 %argc, ptr %argv) nounwind {UWTABLE_ATTR} \"probe-stack\"=\"inline-asm\" {{");
         let _ = writeln!(main_ir, "entry:");
         let _ = writeln!(main_ir, "  %argv1 = call ptr @lean_setup_args(i32 %argc, ptr %argv)");
         let _ = writeln!(main_ir, "  %res0 = call ptr {root_init}(i8 zeroext 1)");
@@ -3415,7 +3423,7 @@ pub fn emit_exe_module_cgus(
             ext_decl: format!("@{val_bare} = external dso_local hidden global ptr\n"),
         });
         let init_def = format!(
-            "@nat.str.{mod_tag}.{id} = private unnamed_addr constant [{} x i8] c\"{}\"\ndefine internal ptr @{init_bare}() nounwind uwtable \"probe-stack\"=\"inline-asm\" {{\n  %r = call ptr @lean_cstr_to_nat(ptr @nat.str.{mod_tag}.{id})\n  ret ptr %r\n}}\n",
+            "@nat.str.{mod_tag}.{id} = private unnamed_addr constant [{} x i8] c\"{}\"\ndefine internal ptr @{init_bare}() nounwind {UWTABLE_ATTR} \"probe-stack\"=\"inline-asm\" {{\n  %r = call ptr @lean_cstr_to_nat(ptr @nat.str.{mod_tag}.{id})\n  ret ptr %r\n}}\n",
             with_nul.len(),
             bytes_lit(&with_nul)
         );
@@ -4576,7 +4584,7 @@ done:
   ret void
 }}
 
-define internal void @lean_dec_ref(ptr %p) alwaysinline nounwind uwtable "probe-stack"="inline-asm" {{
+define internal void @lean_dec_ref(ptr %p) alwaysinline nounwind {UWTABLE_ATTR} "probe-stack"="inline-asm" {{
   %rc = load i32, ptr %p, align 4
   %many = icmp sgt i32 %rc, 1
   br i1 %many, label %drop, label %cold, !prof !2
@@ -4594,7 +4602,7 @@ done:
   ret void
 }}
 
-define internal void @lean_dec(ptr %o) alwaysinline nounwind uwtable "probe-stack"="inline-asm" {{
+define internal void @lean_dec(ptr %o) alwaysinline nounwind {UWTABLE_ATTR} "probe-stack"="inline-asm" {{
   %i = ptrtoint ptr %o to i64
   %s = and i64 %i, 1
   %c = icmp ne i64 %s, 0
@@ -4662,7 +4670,7 @@ mod tests {
         assert!(ir.contains(&format!("icmp ugt i32 %rc, {LEAN_RC_STICKY_I32}")));
         assert!(ir.contains("atomicrmw sub ptr %p, i32 %n monotonic, align 4"));
         // Lean-generated functions and runtime helpers match stock `leanc` C mode (`nounwind uwtable` + stack probes).
-        assert!(ir.contains("define internal void @lean_dec(ptr %o) alwaysinline nounwind uwtable \"probe-stack\"=\"inline-asm\""));
+        assert!(ir.contains(&format!("define internal void @lean_dec(ptr %o) alwaysinline nounwind {UWTABLE_ATTR} \"probe-stack\"=\"inline-asm\"")));
         for line in ir.lines().filter(|l| l.starts_with("define ")) {
             assert!(
                 line.contains("\"probe-stack\"=\"inline-asm\""),
@@ -5219,6 +5227,63 @@ mod tests {
         assert!(CguSplitConfig::for_opt_level(Some("-O3")).split_cold);
         assert!(!CguSplitConfig::for_opt_level(Some("-Os")).split_cold);
         assert!(!CguSplitConfig::for_opt_level(Some("-Oz")).split_cold);
+    }
+
+    #[test]
+    fn lean_nat_add_and_sub_operate_on_tagged_scalars() {
+        for sym in ["lean_nat_sub", "lean_nat_pred"] {
+            let ir = test_emit_lean_h_inline_ir(sym).expect("inline IR emitted");
+            assert!(ir.contains("xor i64"), "{sym}: expected tagged xor:\n{ir}");
+            assert!(ir.contains("icmp ult i64"), "{sym}: expected unsigned lt:\n{ir}");
+            assert!(ir.contains("sub i64"), "{sym}: expected tagged sub:\n{ir}");
+            assert!(ir.contains("select i1"), "{sym}: expected saturating select:\n{ir}");
+            assert!(!ir.contains("lshr"), "{sym}: unexpected unbox shift:\n{ir}");
+            assert!(!ir.contains("shl"), "{sym}: unexpected rebox shift:\n{ir}");
+        }
+        let add_ir = test_emit_lean_h_inline_ir("lean_nat_add").expect("inline IR emitted");
+        assert!(add_ir.contains("xor i64"), "lean_nat_add: expected tagged xor:\n{add_ir}");
+        assert!(
+            add_ir.contains("@llvm.uadd.with.overflow.i64"),
+            "lean_nat_add: expected uadd.with.overflow:\n{add_ir}"
+        );
+        assert!(!add_ir.contains("shl"), "lean_nat_add: unexpected rebox shift:\n{add_ir}");
+
+        // Verify both tagged formulas across small, mid-range, and boundary scalar `Nat` values.
+        let vals = [
+            0u64,
+            1,
+            2,
+            3,
+            7,
+            (1u64 << 32) - 1,
+            1u64 << 32,
+            (1u64 << 62) - 1,
+            1u64 << 62,
+            MAX_SMALL_NAT - 2,
+            MAX_SMALL_NAT - 1,
+            MAX_SMALL_NAT,
+        ];
+        for n1 in vals {
+            for n2 in vals {
+                let t1 = (n1 << 1) | 1;
+                let t2 = (n2 << 1) | 1;
+                let even_b = t2 ^ 1;
+                // Tagged saturating subtraction
+                let got_sub = if t1 < even_b { 1 } else { t1.wrapping_sub(even_b) };
+                let want_sub = (n1.saturating_sub(n2) << 1) | 1;
+                assert_eq!(got_sub, want_sub, "sub n1={n1}, n2={n2}");
+                // Tagged overflowing addition
+                let (got_sum, got_ov) = t1.overflowing_add(even_b);
+                let exact = (n1 as u128) + (n2 as u128);
+                let want_ov = exact > MAX_SMALL_NAT as u128;
+                assert_eq!(got_ov, want_ov, "add ov n1={n1}, n2={n2}");
+                if !want_ov {
+                    assert_eq!(got_sum, ((exact as u64) << 1) | 1, "add fit n1={n1}, n2={n2}");
+                } else {
+                    assert_eq!((t1 >> 1) + (t2 >> 1), exact as u64, "add big n1={n1}, n2={n2}");
+                }
+            }
+        }
     }
 }
 
