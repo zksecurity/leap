@@ -191,8 +191,10 @@ impl<C: Core> Elab<C> {
 
 impl<C: Core> Elab<C> {
     /// Lean's `declareTacticSyntax` under the name `name`: the definition `name : Lean.Syntax` of the tactic's
-    /// quotation (`quoteAutoTactic`), with opaque hints, a constant of the module.
+    /// quotation (`quoteAutoTactic`), with opaque hints, a constant of the module. It takes a fresh macro
+    /// scope.
     pub(super) fn declare_tactic_syntax(&mut self, tactic: &Syntax, name: Name, exported: crate::modules::Exported) -> R<()> {
+        self.fresh_macro_scope();
         let value = self.quote_auto_tactic(tactic)?;
         let ty = self.cnst_named("Lean.Syntax", &[]);
         let c = crate::env::Const { name, lparams: Vec::new(), ty, kind: crate::env::Kind::Def { value, hints: crate::env::Hints::Opaque, all: crate::env::Block::Alone, partial: false }, unsafe_: false };

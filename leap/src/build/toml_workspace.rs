@@ -519,6 +519,8 @@ struct ParsedLibCfg {
     globs: Vec<GlobMeta>,
     precompile_modules: bool,
     precompile_imports: bool,
+    precompile_library: bool,
+    is_plugin: bool,
     has_extra_deps: bool,
     extra_dep_targets: Vec<LeanName>,
     needs: Vec<BuildKey>,
@@ -1055,6 +1057,17 @@ fn parse_pkg_toml(
                 Some(v) => decode_bool(v)?,
                 None => false,
             };
+            let lib_precompile_library = match t.get("precompileLibrary") {
+                Some(v) => decode_bool(v)?,
+                None => false,
+            };
+            // Custom `libName` changes `LeanLib.isPlugin` via `mkModuleInitializationStem`; fall back to Lake.
+            if let Some(v) = t.get("libName") {
+                if !decode_string(v)?.is_empty() {
+                    return None;
+                }
+            }
+            let lib_is_plugin = roots.len() == 1 && roots[0] == name;
             let lib_needs = match t.get("needs") {
                 Some(v) => decode_partial_build_key_array(v)?,
                 None => Vec::new(),
@@ -1076,6 +1089,8 @@ fn parse_pkg_toml(
                 globs,
                 precompile_modules: lib_precompile,
                 precompile_imports: lib_precompile_imports,
+                precompile_library: lib_precompile_library,
+                is_plugin: lib_is_plugin,
                 has_extra_deps: !lib_needs.is_empty() || !lib_extra_dep_targets.is_empty(),
                 extra_dep_targets: lib_extra_dep_targets,
                 needs: lib_needs,
@@ -1423,6 +1438,10 @@ pub struct CachedLibCfg {
     /// Absent from the package configurations of toolchain sets published before it: Lake's default, `false`.
     #[serde(default)]
     pub precompile_imports: bool,
+    #[serde(default)]
+    pub precompile_library: bool,
+    #[serde(default)]
+    pub is_plugin: bool,
     pub has_extra_deps: bool,
     /// Those of its package and `extraDepTargets` too.
     pub needs: Vec<CachedNeed>,
@@ -1615,6 +1634,8 @@ fn cached_pkg_to_parsed(
             globs: lib.globs.clone(),
             precompile_modules: lib.precompile_modules,
             precompile_imports: lib.precompile_imports,
+            precompile_library: lib.precompile_library,
+            is_plugin: lib.is_plugin,
             has_extra_deps: lib.has_extra_deps,
             extra_dep_targets: Vec::new(),
             needs: cached_needs_to_keys(&lib.needs)?,
@@ -3093,6 +3114,8 @@ pub fn resolve_workspace(
                 server_options: Some(server_options),
                 precompile: pkg.precompile_modules || lib.precompile_modules,
                 precompile_imports: pkg.precompile_modules || lib.precompile_modules || pkg.precompile_imports || lib.precompile_imports,
+                precompile_library: lib.precompile_library,
+                is_plugin: lib.is_plugin,
                 allow_non_modules: lib.lean.allow_non_modules || pkg.lean.allow_non_modules,
                 requires_module_system: lib.lean.requires_module_system || pkg.lean.requires_module_system,
                 has_natives,
@@ -3200,6 +3223,9 @@ pub fn resolve_workspace(
     }
 
     let root = &pkgs[0];
+    if root.lean.has_loaded_libs {
+        return NativeTomlResult::Fallback;
+    }
     let mut root_lean_opts = LeanOptionsMap::default();
     root_lean_opts.extend_from(&root.lean.lean_options);
     let Some(root_lean_options) = root_lean_opts.to_raw_json(frontend_options) else {
@@ -3227,6 +3253,7 @@ pub fn resolve_workspace(
         env,
         root_lean_options: Some(root_lean_options),
         root_lean_args: root.lean.more_lean_args.clone(),
+        root_plugins: Vec::new(),
         more_global_server_args: root.more_global_server_args.clone(),
         root_server_options: Some(root_server_options),
         headers: Default::default(),

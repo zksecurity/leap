@@ -637,7 +637,7 @@ impl<C: Core> Elab<C> {
         // `sortFVarIds`: cleared from the last in the context.
         let mut xs = self.local_ids(&stx.arg(1))?;
         let order = self.m.ctx_fvars(self.m.lctx());
-        xs.sort_by_key(|x| order.iter().position(|y| y == x));
+        xs.sort_by_key(|&x| self.m.st_ref().fvar_pos(&order, x));
         for &x in xs.iter().rev() {
             g = self.clear(g, x)?;
         }
@@ -804,9 +804,7 @@ impl<C: Core> Elab<C> {
     /// Changed declarations have new engine handles for the same Lean free variables.
     pub(super) fn replace_local_defeq(&mut self, g: u32, h: u32, t: Expr) -> R<(FVarSubst, u32)> {
         let goal = self.m.mdecl(g).clone();
-        if !self.m.ctx_contains(goal.lctx, h) {
-            return err("replaceLocalDeclDefEq: unknown hypothesis");
-        }
+        let Some(h) = self.m.local_fvar(goal.lctx, h) else { return err("replaceLocalDeclDefEq: unknown hypothesis") };
         self.m.set_lctx(goal.lctx);
         let old = self.m.fdecl(h).ty;
         let mut subst = FVarSubst::default();

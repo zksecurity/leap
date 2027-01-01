@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # kernel-arena/run.sh OUT: leap-kernel on the Lean Kernel Arena's Mathlib test on this machine, as the arena builds and
-# runs it: this checkout's kernel/ built by kernel/build.sh, KERNEL_THREADS=4, the export on standard input. The export
-# is export.sh's, kept in ~/.cache/kernel-arena and made again when it is missing or its sha256 is not the arena's
-# (mathlib.ndjson.sha256). Writes OUT/result.json: leap-kernel's revision, exit status, user instructions of the whole
+# runs it: this checkout's kernel/, KERNEL_THREADS=4, the export on standard input, both made by prepare.sh before; without
+# them it measures nothing. Writes OUT/result.json: leap-kernel's revision, exit status, user instructions of the whole
 # process (perf stat -e instructions:u), wall time, peak resident set and this machine's processor, and when it does
 # not accept, the start of its output (which names the first declaration it rejects or declines); and
 # OUT/input.sha256. The check gets three hours.
@@ -12,18 +11,16 @@ out=$(cd "$1" && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
 tree=$(cd "$here/../.." && pwd)
 cache=$HOME/.cache/kernel-arena
-mkdir -p "$cache"
 in=$cache/mathlib.ndjson
-want=$(cut -d' ' -f1 "$here/mathlib.ndjson.sha256")
-digest() { [ -s "$in" ] && sha256sum "$in" | cut -d' ' -f1; }
-[ "$(digest)" = "$want" ] || "$here/export.sh" "$cache" > "$out/export.log" 2>&1
-[ "$(digest)" = "$want" ] || { echo "kernel-arena: the Mathlib export's sha256 is not $want (see $out/export.log)" >&2; exit 1; }
+revision=$(git -C "$tree" rev-parse HEAD)
+built=$(sha256sum < "$tree/kernel/target/release/leap-kernel") && [ "$(cat "$tree/kernel/target/arena-build")" = "$revision $built" ] &&
+  (cd "$cache" && sha256sum --quiet -c "$here/mathlib.ndjson.sha256") ||
+  { echo "kernel-arena: the kernel of $revision or the Mathlib export is not there: run prepare.sh first" >&2; exit 1; }
 cp "$here/mathlib.ndjson.sha256" "$out/input.sha256"
-(cd "$tree/kernel" && ./build.sh) > "$out/build.log" 2>&1
 status=0
 (cd "$tree/kernel" && KERNEL_THREADS=4 /usr/bin/time -f '%e %M' -o "$out/time" timeout 10800 \
   perf stat -x, -e instructions:u -o "$out/perf" -- target/release/leap-kernel < "$in" > "$out/check.log" 2>&1) || status=$?
-python3 - "$out" "$(git -C "$tree" rev-parse HEAD)" "$status" "$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)" <<'PY'
+python3 - "$out" "$revision" "$status" "$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)" <<'PY'
 import json, sys
 out, rev, status, cpu = sys.argv[1:]
 wall, rss = open(f'{out}/time').read().split()[-2:]

@@ -745,6 +745,8 @@ impl Job {
                 }
             }
             let main = proof.as_ref().map_or(usize::MAX, |p| p.aux_before);
+            // The owner gets their results.
+            e.finish_logged_tasks();
             let (mut output, roots) = Output::capture(e, self.frame.info_epoch, main)?;
             if let Some(proof) = proof {
                 output.goals_accomplished = self.frame.opts.in_server && !e.task_had_err_or_sorry

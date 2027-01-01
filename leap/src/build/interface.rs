@@ -528,9 +528,9 @@ enum CanonExpr {
     Sort(u32),
     Const(u32, u32),
     App(u32, u32),
-    Lam(u8, u8, u32, u32, u32),
-    Pi(u8, u8, u32, u32, u32),
-    Let(u8, u8, u32, u32, u32, u32),
+    Lam(u8, u32, u32, u32),
+    Pi(u8, u32, u32, u32),
+    Let(u8, u32, u32, u32, u32),
     Nat(u64),
     BigNat(u32),
     Str(u32),
@@ -542,9 +542,8 @@ enum CanonExpr {
 /// Canonical streaming DAG hasher for exported public constants and equation sources.
 /// Assigns dense sequential `u32` IDs to structurally distinct names, levels, literals, metadata, and
 /// expressions in deterministic post-order while streaming each newly defined node once into a single
-/// `blake3::Hasher`. Independent of store interning IDs, hash-consing sharing, and macro-scope counters
-/// on hygienic binder names (`Lam`/`Pi`/`Let` binder names with macro scopes are canonicalized as
-/// `(1, erase_macro_scopes(n))`, while accessible binder names are canonicalized verbatim as `(0, n)`).
+/// `blake3::Hasher`. Independent of store interning IDs and hash-consing sharing. Names count whole, also
+/// the macro scopes of a binder that is hidden from the user: Lean code reads and compares them.
 struct ConstHasher<'a> {
     st: &'a Store,
     name_id: FxHashMap<Name, u32>,
@@ -719,14 +718,6 @@ impl<'a> ConstHasher<'a> {
             pre_id = id;
         }
         pre_id
-    }
-
-    fn binder_id(&mut self, h: &mut BufHasher, n: Name) -> (u8, u32) {
-        if self.st.names.has_macro_scopes(n) {
-            (1, self.name_id(h, self.st.names.erase_macro_scopes(n)))
-        } else {
-            (0, self.name_id(h, n))
-        }
     }
 
     fn level_id(&mut self, h: &mut BufHasher, l: Level) -> u32 {
@@ -977,8 +968,8 @@ impl<'a> ConstHasher<'a> {
                     },
                     E::Lam(n, bi, t, b) => match (self.get_expr_id(t), self.get_expr_id(b)) {
                         (Some(tid), Some(bid)) => {
-                            let (hyg, nid) = self.binder_id(h, n);
-                            CanonExpr::Lam(hyg, bi.code(), nid, tid, bid)
+                            let nid = self.name_id(h, n);
+                            CanonExpr::Lam(bi.code(), nid, tid, bid)
                         }
                         (tid, bid) => {
                             self.expr_stack.push((x, true));
@@ -993,8 +984,8 @@ impl<'a> ConstHasher<'a> {
                     },
                     E::Pi(n, bi, t, b) => match (self.get_expr_id(t), self.get_expr_id(b)) {
                         (Some(tid), Some(bid)) => {
-                            let (hyg, nid) = self.binder_id(h, n);
-                            CanonExpr::Pi(hyg, bi.code(), nid, tid, bid)
+                            let nid = self.name_id(h, n);
+                            CanonExpr::Pi(bi.code(), nid, tid, bid)
                         }
                         (tid, bid) => {
                             self.expr_stack.push((x, true));
@@ -1009,8 +1000,8 @@ impl<'a> ConstHasher<'a> {
                     },
                     E::Let(n, t, v, b, nd) => match (self.get_expr_id(t), self.get_expr_id(v), self.get_expr_id(b)) {
                         (Some(tid), Some(vid), Some(bid)) => {
-                            let (hyg, nid) = self.binder_id(h, n);
-                            CanonExpr::Let(hyg, u8::from(nd), nid, tid, vid, bid)
+                            let nid = self.name_id(h, n);
+                            CanonExpr::Let(u8::from(nd), nid, tid, vid, bid)
                         }
                         (tid, vid, bid) => {
                             self.expr_stack.push((x, true));
@@ -1058,17 +1049,16 @@ impl<'a> ConstHasher<'a> {
                 match node {
                     E::App(f, a) => CanonExpr::App(self.get_expr_id(f).unwrap(), self.get_expr_id(a).unwrap()),
                     E::Lam(n, bi, t, b) => {
-                        let (hyg, nid) = self.binder_id(h, n);
-                        CanonExpr::Lam(hyg, bi.code(), nid, self.get_expr_id(t).unwrap(), self.get_expr_id(b).unwrap())
+                        let nid = self.name_id(h, n);
+                        CanonExpr::Lam(bi.code(), nid, self.get_expr_id(t).unwrap(), self.get_expr_id(b).unwrap())
                     }
                     E::Pi(n, bi, t, b) => {
-                        let (hyg, nid) = self.binder_id(h, n);
-                        CanonExpr::Pi(hyg, bi.code(), nid, self.get_expr_id(t).unwrap(), self.get_expr_id(b).unwrap())
+                        let nid = self.name_id(h, n);
+                        CanonExpr::Pi(bi.code(), nid, self.get_expr_id(t).unwrap(), self.get_expr_id(b).unwrap())
                     }
                     E::Let(n, t, v, b, nd) => {
-                        let (hyg, nid) = self.binder_id(h, n);
+                        let nid = self.name_id(h, n);
                         CanonExpr::Let(
-                            hyg,
                             u8::from(nd),
                             nid,
                             self.get_expr_id(t).unwrap(),
@@ -1122,33 +1112,30 @@ impl<'a> ConstHasher<'a> {
                             buf[6..10].copy_from_slice(&a.to_le_bytes());
                             10
                         }
-                        CanonExpr::Lam(hyg, bi, n, t, b) => {
+                        CanonExpr::Lam(bi, n, t, b) => {
                             buf[1] = 4;
-                            buf[2] = hyg;
-                            buf[3] = bi;
-                            buf[4..8].copy_from_slice(&n.to_le_bytes());
-                            buf[8..12].copy_from_slice(&t.to_le_bytes());
-                            buf[12..16].copy_from_slice(&b.to_le_bytes());
-                            16
+                            buf[2] = bi;
+                            buf[3..7].copy_from_slice(&n.to_le_bytes());
+                            buf[7..11].copy_from_slice(&t.to_le_bytes());
+                            buf[11..15].copy_from_slice(&b.to_le_bytes());
+                            15
                         }
-                        CanonExpr::Pi(hyg, bi, n, t, b) => {
+                        CanonExpr::Pi(bi, n, t, b) => {
                             buf[1] = 5;
-                            buf[2] = hyg;
-                            buf[3] = bi;
-                            buf[4..8].copy_from_slice(&n.to_le_bytes());
-                            buf[8..12].copy_from_slice(&t.to_le_bytes());
-                            buf[12..16].copy_from_slice(&b.to_le_bytes());
-                            16
+                            buf[2] = bi;
+                            buf[3..7].copy_from_slice(&n.to_le_bytes());
+                            buf[7..11].copy_from_slice(&t.to_le_bytes());
+                            buf[11..15].copy_from_slice(&b.to_le_bytes());
+                            15
                         }
-                        CanonExpr::Let(hyg, nd, n, t, v, b) => {
+                        CanonExpr::Let(nd, n, t, v, b) => {
                             buf[1] = 6;
-                            buf[2] = hyg;
-                            buf[3] = nd;
-                            buf[4..8].copy_from_slice(&n.to_le_bytes());
-                            buf[8..12].copy_from_slice(&t.to_le_bytes());
-                            buf[12..16].copy_from_slice(&v.to_le_bytes());
-                            buf[16..20].copy_from_slice(&b.to_le_bytes());
-                            20
+                            buf[2] = nd;
+                            buf[3..7].copy_from_slice(&n.to_le_bytes());
+                            buf[7..11].copy_from_slice(&t.to_le_bytes());
+                            buf[11..15].copy_from_slice(&v.to_le_bytes());
+                            buf[15..19].copy_from_slice(&b.to_le_bytes());
+                            19
                         }
                         CanonExpr::Nat(k) => {
                             buf[1] = 7;
@@ -1298,7 +1285,7 @@ impl<'a> ConstHasher<'a> {
         }
 
         static H: std::sync::LazyLock<blake3::Hasher> =
-            std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap interface public consts v2"));
+            std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap interface public consts v3"));
         let mut h = BufHasher::new(H.clone());
         h.update(&(consts.len() as u64).to_le_bytes());
         for &(c, as_axiom) in consts {
@@ -2557,13 +2544,11 @@ mod tests {
         let nat_ty = st.cnst(nat, &[]);
         let prop = st.prop();
 
-        // Hygienic binder names differing in macro scope nesting and counter: `x._@.M.123._hygCtx.5._hyg.17` vs `x._@.M.123._hyg.9`.
-        let [hyg_a, hyg_b, hyg_y] = [("x._@.M.123._hygCtx.5._hyg", 17), ("x._@.M.123._hyg", 9), ("y._@.M.123._hyg", 9)]
+        let [hyg_x, hyg_x2, hyg_y] = [("x._@.M.123._hygCtx._hyg", 9), ("x._@.M.123._hygCtx._hyg", 17), ("y._@.M.123._hygCtx._hyg", 9)]
             .map(|(scopes, i)| { let n = st.names.of(scopes); st.names.num(n, i) });
         let plain_x = st.names.of("x");
         let plain_y = st.names.of("y");
-        assert!(st.names.has_macro_scopes(hyg_a));
-        assert!(st.names.has_macro_scopes(hyg_b));
+        assert!(st.names.has_macro_scopes(hyg_x));
         assert!(!st.names.has_macro_scopes(plain_x));
 
         let b0 = st.bvar(0);
@@ -2581,8 +2566,8 @@ mod tests {
         let dep1 = st.names.of("Dep.A");
         let dep2 = st.names.of("Dep.B");
 
-        let f_standin = mk_def(&mut st, f_name, hyg_a);
-        let f_built = mk_def(&mut st, f_name, hyg_b);
+        let f_hyg = mk_def(&mut st, f_name, hyg_x);
+        let f_hyg_x2 = mk_def(&mut st, f_name, hyg_x2);
         let f_hyg_y = mk_def(&mut st, f_name, hyg_y);
         let f_plain_x = mk_def(&mut st, f_name, plain_x);
         let f_plain_y = mk_def(&mut st, f_name, plain_y);
@@ -2651,9 +2636,9 @@ mod tests {
         let pa_b = vec![serde_json::json!(["M", "f"]), serde_json::json!(["M", "g"])];
 
         // StandIn vs Built: reversed const order, interleaved/reordered unordered records, duplicate ExtraModUse,
-        // reordered recursion/partial_axioms, and different hygienic macro-scope counters MUST share pub_hash.
-        let cs_standin = [&t_thm, &g_def, &f_standin];
-        let cs_built = [&f_built, &g_def, &t_thm];
+        // reordered recursion/partial_axioms MUST share pub_hash.
+        let cs_standin = [&t_thm, &g_def, &f_hyg];
+        let cs_built = [&f_hyg, &g_def, &t_thm];
         let d_standin = compute_self_digests(&DigestInputs {
             header: &hdr_standin, st: &st, env: &env, module: None, consts: &cs_standin, records: &recs_standin, parser: &parser,
             visibility: &vis, recursion: &rec_a, partial_axioms: &pa_a,
@@ -2682,13 +2667,15 @@ mod tests {
         // 3) Accessible binder rename (`x` -> `y`) must invalidate.
         assert_ne!(digest(&[&f_plain_x, &g_def, &t_thm], &recs_built), digest(&[&f_plain_y, &g_def, &t_thm], &recs_built));
         // 4) Exported::Axiom original kind change (`Thm` -> `Def`) must invalidate.
-        assert_ne!(d_built.pub_hash, digest(&[&f_built, &g_def, &t_as_def], &recs_built));
+        assert_ne!(d_built.pub_hash, digest(&[&f_hyg, &g_def, &t_as_def], &recs_built));
         // 5) Reordering ordered records (`SimpThm`) must invalidate.
         let mut recs_swapped = recs_built.clone();
         recs_swapped.retain(|r| !matches!(r, Record::SimpThm { .. }));
         recs_swapped.push(simp2);
         recs_swapped.push(simp1);
         assert_ne!(d_built.pub_hash, digest(&cs_built, &recs_swapped));
+        // 6) Another macro scope of a hygienic binder must invalidate: Lean code can tell the two names apart.
+        assert_ne!(d_built.pub_hash, digest(&[&f_hyg_x2, &g_def, &t_thm], &recs_built));
     }
 
     #[test]

@@ -92,16 +92,22 @@ if [ -s "$state/set/modules.txt" ]; then
 fi
 # Under LEAP_HEARTBEAT_SYNC (the nightly's project shards), the heartbeat report's synchronous pass (lab/ideas/heartbeats.md,
 # G2), once everything above has what it reads of the build: the root package's modules again with `Elab.async` false
-# (LEAP_ELAB_SYNC), each command's proofs and linters inside it as on stock's side of the report, over the dependencies
-# the build made; its per-command rows (OUT/heartbeats-sync.tsv) and its exit and wall time (OUT/sync-pass.json).
+# (LEAP_ELAB_SYNC), each command's proofs and linters inside it, over the normal build's imports, both as on stock's side of
+# the report, so one level of the imports at a time (levels.py); its per-command rows (OUT/heartbeats-sync.tsv), its wall
+# time and the first exit status that isn't 0 (OUT/sync-pass.json).
 if [ -n "${LEAP_HEARTBEAT_SYNC:-}" ] && [ "$status" = 0 ]; then
-  rm -f "$state/build.log"
   start=$(date +%s.%N)
   sync_status=0
-  LEAP_ELAB_SYNC=1 "${sandbox[@]}" "$project" build "${targets[@]}" > "$out/build-sync.out" 2>&1 || sync_status=$?
+  python3 -B "$repo/bench/heartbeats/levels.py" "$out/plan.json" > "$work/levels.txt"
+  : > "$work/sync.log"
+  while read -r -a level <&3; do
+    rm -f "$state/build.log"
+    LEAP_ELAB_SYNC=1 "${sandbox[@]}" "$project" build "${level[@]}" >> "$out/build-sync.out" 2>&1 || { s=$?; [ "$sync_status" != 0 ] || sync_status=$s; }
+    settle
+    [ ! -f "$state/build.log" ] || cat "$state/build.log" >> "$work/sync.log"
+  done 3< "$work/levels.txt"
   printf '{"exit": %s, "wallSeconds": %s}\n' "$sync_status" "$(awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')" > "$out/sync-pass.json"
-  heartbeat_rows "$state/build.log" heartbeats-sync.tsv
-  settle
+  heartbeat_rows "$work/sync.log" heartbeats-sync.tsv
 fi
 if [ -d "$out/.lake/leap" ]; then
   python3 - "$sources" "$out" "$base/modules.txt" "${modules:+closure}" "$scope_sources" "$olean" <<'PY'

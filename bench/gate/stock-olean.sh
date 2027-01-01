@@ -9,8 +9,9 @@
 #               the first edit of a file that stock built rebuilds no other; `leap-elab artifact-interface` names the rest
 #   observed-C-B  the other way round, bench/gate/stock-olean/observed: a change C of something that is no declaration but that an
 #               importer's elaborator reads (`entry`: a hidden name's number in an entry of the project's own extension; `mark`: a mark on a
-#               definition's value) gives the importer its new value, over stock's build (B `stock`) and over leap's (`own`; a mark isn't in
-#               those)
+#               definition's value; `binder`: whether two hidden binders of a definition's value have the same name) gives the importer its new
+#               value, over stock's build (B `stock`) and over leap's (`own`; a mark isn't in those)
+#               The project's own build also fails if macros in the attributes of definitions make a name twice
 #   observed-overlaps  an importer sees an imported matcher's overlaps in the same order over its artifact and in the process that built it
 #   mix-undefined  a call no import defines, one of a declaration with no compiled code (LEAP_TEST_IR_USE), ones of
 #                  functions stock's build of the import has no compiled code of (LEAP_TEST_STOCK_IR_DROP), and ones
@@ -160,28 +161,31 @@ row interface $(( $? == 0 )) "builds $code, $(converted "$w/interface") of 7 con
 rm -rf "$w/interface" "$w/interface-own" "$w/home-interface" "$w/home-interface-own"
 
 (cp -r bench/gate/stock-olean/observed "$w/observed" && cd "$w/observed" && "$TC/lake" build) > "$out/observed-lake.log" 2>&1; code=$?
-# CHANGE BASE FILE EDIT WAS NOW: the importer's message, which has both values it read, before and after EDIT in Observed/FILE.lean.
+# CHANGE BASE FILE EDIT WAS NOW: the importer's message, which has the three values it read, before and after EDIT in Observed/FILE.lean.
 while read -r change base file edit was now; do
   p=observed-$change-$base; cp -r "$w/observed" "$w/$p"
-  HOME_NAME=$p build "$p-before" "$w/$p" $([ $base = own ] && echo --no-olean) && grep -q "${was/,/, }" "$out/$p-before.log"; before=$?
+  HOME_NAME=$p build "$p-before" "$w/$p" $([ $base = own ] && echo --no-olean) && grep -q "${was//,/, }" "$out/$p-before.log"; before=$?
   sed -i "${edit//_/ }" "$w/$p/Observed/$file.lean"
-  HOME_NAME=$p build "$p" "$w/$p" $([ $base = own ] && echo --no-olean) && grep -q "${now/,/, }" "$out/$p.log"; after=$?
+  HOME_NAME=$p build "$p" "$w/$p" $([ $base = own ] && echo --no-olean) && grep -q "${now//,/, }" "$out/$p.log"; after=$?
   [ $code = 0 ] && [ $before = 0 ] && [ $after = 0 ]
   row "observed-$change-$base" $(( $? == 0 )) "lake build $code; $was before: $before, $now after: $after"
   rm -rf "$w/$p" "$w/home-$p"
 done <<'CASES'
-entry stock Stored s/key_5$/key_6/ (1,1) (0,1)
-entry own Stored s/key_5$/key_6/ (1,0) (0,0)
-mark stock Marked s/=_marked$/=_17/ (1,1) (1,0)
+entry stock Stored s/key_5$/key_6/ (1,1,1) (0,1,1)
+entry own Stored s/key_5$/key_6/ (1,0,1) (0,0,1)
+mark stock Marked s/=_marked$/=_17/ (1,1,1) (1,0,1)
+binder stock Binders s/binders_1_1$/binders_1_2/ (1,1,1) (1,1,0)
+binder own Binders s/binders_1_1$/binders_1_2/ (1,0,1) (1,0,0)
 CASES
 # Observed.Overlaps over the artifact of Observed.Choose, as `leap build` builds each module in a process of its own, and in the process that
 # built Observed.Choose before.
-build observed-overlaps "$w/observed" --no-olean Observed.Overlaps; apart=$(grep -o 'root [0-9]* of \[0, 1\]' "$out/observed-overlaps.log")
+build observed-overlaps "$w/observed" --no-olean Observed.Overlaps; apart_code=$?; apart=$(grep -o 'root [0-9]* of \[0, 1\]' "$out/observed-overlaps.log")
 link_toolchains "$w/home-observed-together"
 (cd "$w/observed" && HOME="$w/home-observed-together" LEAP_TOOLCHAIN="$set" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
-  "$BIN" build-worker --plan .lake/leap/plan.json "$set" "$w/observed-together" Observed.Overlaps) > "$out/observed-together.log" 2>&1
+  "$BIN" build-worker --plan .lake/leap/plan.json "$set" "$w/observed-together" Observed.Overlaps) > "$out/observed-together.log" 2>&1 \
+  && grep '"module":"Observed.Overlaps"' "$w/observed-together/status.jsonl" | grep -q '"status":"built"'; together_code=$?
 together=$(grep -hso 'root [0-9]* of \[0, 1\]' -r "$out/observed-together.log" "$w/observed-together" | head -1)
-[ -n "$apart" ] && [ "$apart" = "$together" ]
+[ $apart_code = 0 ] && [ $together_code = 0 ] && [ -n "$apart" ] && [ "$apart" = "$together" ]
 row observed-overlaps $(( $? == 0 )) "over the artifact: $apart; in one process: $together"
 rm -rf "$w/observed" "$w/observed-together" "$w/home-observed-overlaps" "$w/home-observed-together"
 
