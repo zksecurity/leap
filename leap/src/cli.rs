@@ -26,7 +26,7 @@
 //! refuses a set whose LeapMeta is not the binary's.
 pub(crate) mod executable;
 mod setup_file;
-use crate::build::load_order::{Foreign, ForeignLibraries};
+use crate::build::load_order::{Foreign, ForeignLibraries, Linked};
 use crate::build::plan::Plan;
 use crate::build::plan_cache;
 use std::path::{Path, PathBuf};
@@ -4242,9 +4242,9 @@ struct NativeParts {
     objects: Vec<PathBuf>,
     /// The static libraries of its package's `extern_lib`s.
     externs: Vec<PathBuf>,
-    more_link_libs: Vec<Foreign>,
+    more_link_libs: Vec<Linked>,
     /// Its package's `dynlibs` and its own.
-    dynlibs: Vec<Foreign>,
+    dynlibs: Vec<Linked>,
     /// [`crate::build::plan::NativeFile::trace`].
     trace: String,
 }
@@ -4255,6 +4255,14 @@ impl NativeParts {
     }
 
     fn is_empty(&self) -> bool { self.objects.is_empty() && self.externs.is_empty() && self.more_link_libs.is_empty() && self.dynlibs.is_empty() }
+
+    /// Whether `row` was linked from these, with `sources`: the same files in the same roles, each library with the same ones that it needs.
+    /// What Lean loads first can change while every file stays as it is.
+    fn are_of(&self, row: &crate::build::plan::NativeFile, sources: &[PathBuf]) -> bool {
+        let ForeignLibraries { extern_libs, more_link_libs, dynlibs } = &row.foreign;
+        *more_link_libs == self.more_link_libs && *dynlibs == self.dynlibs && extern_libs.len() == self.externs.len()
+            && row.file.is_some() != self.objects.is_empty() && row.matches_input_paths(&self.files(sources))
+    }
 
     /// The files, in the order of [`crate::build::plan::NativeFile::inputs`]: those that leap links, with `sources`, then the shared
     /// libraries.
@@ -7723,7 +7731,7 @@ impl Workspace {
                 continue;
             };
             let parts = self.located(c.parts.as_ref().expect("the parts of a library that is up to date"));
-            if row.matches_input_paths(&parts.files(&named_by(plan, &row.modules, &parts.objects))) {
+            if parts.are_of(&row, &named_by(plan, &self.dir, &row.package, &row.library, &parts.objects)) {
                 verified.insert((row.package.clone(), row.library.clone()));
                 // What the library takes can change where nothing is to be built (an `input_file`).
                 matched.push(crate::build::plan::NativeFile { trace: Some(parts.trace), ..row });
@@ -8066,17 +8074,21 @@ impl Workspace {
                 name: l.name.clone(), path: dir.join(&l.path), plugin: l.plugin, deps: located(dir, &l.deps), runtime_only_deps: located(dir, &l.runtime_only_deps),
             }).collect()
         }
+        let linked = |libraries: &[Linked]| libraries.iter().map(|linked| match linked {
+            Linked::Foreign(foreign) => Linked::Foreign(located(&self.dir, std::slice::from_ref(foreign)).remove(0)),
+            Linked::Library(..) | Linked::Module(_) => linked.clone(),
+        }).collect();
         let files = |files: &[PathBuf]| files.iter().map(|f| self.dir.join(f)).collect();
         NativeParts {
             objects: files(&parts.objects), externs: files(&parts.externs), trace: parts.trace.clone(),
-            more_link_libs: located(&self.dir, &parts.more_link_libs), dynlibs: located(&self.dir, &parts.dynlibs),
+            more_link_libs: linked(&parts.more_link_libs), dynlibs: linked(&parts.dynlibs),
         }
     }
 
     /// The native code `parts` of library `n`, what Lake links into a shared library linked.
     fn link_natives(&self, plan: &Plan, n: &crate::build::plan::Natives, parts: &NativeParts) -> Result<crate::build::plan::NativeFile, String> {
         let parts = self.located(parts);
-        let sources = named_by(plan, &n.modules, &parts.objects);
+        let sources = named_by(plan, &self.dir, &n.package, &n.library, &parts.objects);
         let (mut foreign, mut inputs, mut hash) = (parts.foreign(), Vec::new(), blake3::Hasher::new_derive_key("leap library natives"));
         let mut file = None;
         if !parts.objects.is_empty() {
@@ -8102,9 +8114,12 @@ impl Workspace {
         }
         for library in parts.foreign().paths() {
             let (content, input) = shared_library_input(library)?;
-            hash.update(library.as_os_str().as_encoded_bytes()).update(content.as_bytes());
+            hash.update(content.as_bytes());
             inputs.push(input);
         }
+        // Which of them is loaded when: in which role, by which name, as a plugin, and after which others.
+        hash.update(foreign_hash(&parts).as_bytes());
+        for library in &foreign.extern_libs { hash.update(&(library.name.len() as u64).to_le_bytes()).update(library.name.as_bytes()); }
         Ok(crate::build::plan::NativeFile {
             package: n.package.clone(),
             library: n.library.clone(),
@@ -15244,6 +15259,9 @@ fn native_input(path: PathBuf, stamp: plan_cache::Stamp, copied: bool) -> crate:
     crate::build::plan::NativeInput { path, len, modified, dev, ino, copied }
 }
 
+/// The hash of which shared libraries `parts` has, each with its role, its name, whether it is a plugin, and those that it needs.
+fn foreign_hash(parts: &NativeParts) -> blake3::Hash { blake3::hash(&serde_json::to_vec(&parts.foreign()).expect("serialize the libraries")) }
+
 /// How often a file that changes meanwhile is read.
 const READ_ATTEMPTS: usize = 4;
 
@@ -15383,14 +15401,20 @@ fn archive_args() -> LinkArgs {
 
 fn is_archive(file: &Path) -> bool { file.extension().is_some_and(|e| e == "a") }
 
-/// The sources of those of a library's `modules` that `plan` has, which name the C functions that the library's own shared library
-/// takes from an archive among its `objects` (none without one).
-fn named_by(plan: &Plan, modules: &[String], objects: &[PathBuf]) -> Vec<PathBuf> {
+/// The sources of all modules of a library, which name the C functions that the library's own shared library takes from an archive among
+/// its `objects` (none without one). Lake links the code of all of them, also of those that `plan` has nothing of.
+fn named_by(plan: &Plan, dir: &Path, package: &str, library: &str, objects: &[PathBuf]) -> Vec<PathBuf> {
     if !objects.iter().any(|o| is_archive(o)) { return Vec::new(); }
-    plan.modules.iter().filter(|m| modules.contains(&m.name)).map(|m| m.file.clone()).collect()
+    let tables = plan.load_tables.as_ref().expect("the tables of a plan with C libraries");
+    let index = tables.libraries.iter().position(|l| l.package == package && l.name == library).expect("the library of its objects");
+    let planned: rustc_hash::FxHashMap<&str, &PathBuf> = plan.modules.iter().map(|m| (m.name.as_str(), &m.file)).collect();
+    tables.libraries[index].modules.iter().map(|&m| tables.modules[m].name.as_str()).filter_map(|name| match planned.get(name) {
+        Some(file) => Some((*file).clone()),
+        None => Some(dir.join(plan.workspace.libraries.get(index)?.src_file(name))),
+    }).collect()
 }
 
-/// The functions that an archive among `objects` defines and a string literal in `sources` names, as an `extern` does.
+/// The functions that an archive among `objects` defines and an `extern` attribute in `sources` names.
 fn named_symbols(objects: &[PathBuf], sources: &[PathBuf]) -> Result<Vec<String>, String> {
     if sources.is_empty() { return Ok(Vec::new()); }
     let args: &[&str] = if cfg!(target_os = "macos") { &["-g", "-U", "-j"] } else { &["-g", "--defined-only", "--format=just-symbols"] };
@@ -15400,10 +15424,54 @@ fn named_symbols(objects: &[PathBuf], sources: &[PathBuf]) -> Result<Vec<String>
     let mut named = std::collections::BTreeSet::new();
     for source in sources {
         let text = std::fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?;
-        let text = String::from_utf8_lossy(&text);
-        named.extend(text.split('"').filter(|piece| defined.contains(piece)).map(str::to_owned));
+        named.extend(extern_symbols(&String::from_utf8_lossy(&text)).into_iter().filter(|symbol| defined.contains(symbol.as_str())));
     }
     Ok(named.into_iter().collect())
+}
+
+/// The C functions that the `extern` attributes in the Lean source `text` name (`Lean.Parser.Attr.extern`): the strings of their entries, and the
+/// names in those that are C code themselves (`inline`).
+fn extern_symbols(text: &str) -> Vec<String> {
+    use crate::parse::lex::{Kind, Lexer};
+    let (text, tokens) = (crate::lsp::file_map::crlf_to_lf(text), crate::parse::tokens::TokenTable::default());
+    let lexer = Lexer::new(&text, &tokens);
+    let (mut symbols, mut at, mut entries, mut inline) = (Vec::new(), 0, false, false);
+    while at < text.len() {
+        let step = text[at..].chars().next().map_or(1, char::len_utf8);
+        match lexer.whitespace(at) {
+            Ok(end) if end > at => { at = end; continue; }
+            Ok(_) => {}
+            Err(_) => { at += step; continue; }
+        }
+        // A documentation comment, which is a token of the grammar.
+        if text[at..].starts_with("/-") {
+            at = lexer.finish_comment_block(at + 2, 1).unwrap_or(text.len());
+            continue;
+        }
+        // The tokens of the grammar that are neither names nor literals end an attribute.
+        let token = match lexer.token(at) { Ok(token) => token, Err(error) => match error.token {
+            Some(token) => token,
+            None => { (entries, inline) = (false, false); at += step; continue; }
+        } };
+        let word = &text[token.start..token.stop];
+        match token.kind {
+            Kind::Ident if word == "extern" => (entries, inline) = (true, false),
+            Kind::Ident if entries => inline = word == "inline",
+            Kind::Num if entries => {}
+            Kind::Str if entries => {
+                let name = crate::elab::syntax_cmds::decode_str(word).unwrap_or_default();
+                if inline {
+                    symbols.extend(name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| !w.is_empty()).map(str::to_owned));
+                } else {
+                    symbols.push(name);
+                }
+                inline = false;
+            }
+            _ => (entries, inline) = (false, false),
+        }
+        at = token.stop;
+    }
+    symbols
 }
 
 /// The C++ runtime that the C++ among `objects` needs, as the link's arguments, from their undefined symbols: libc++'s
@@ -18191,7 +18259,7 @@ mod tests {
             let foreign = crate::build::load_order::Foreign { name: "dep".into(), path: lib.clone(), plugin: false, deps: Vec::new(), runtime_only_deps: Vec::new() };
             crate::build::plan::NativeFile {
                 package: "p".into(), library: "L".into(), modules: vec!["L".into()], file: Some(file),
-                foreign: crate::build::load_order::ForeignLibraries { more_link_libs: vec![foreign], ..Default::default() }, hash, inputs, trace: None,
+                foreign: crate::build::load_order::ForeignLibraries { more_link_libs: vec![crate::build::load_order::Linked::Foreign(foreign)], ..Default::default() }, hash, inputs, trace: None,
             }
         };
         let row = link();
@@ -18304,11 +18372,68 @@ mod tests {
         let (archive, source) = (dir.join("libparts.a"), dir.join("L.lean"));
         let named = super::named_symbols(std::slice::from_ref(&archive), std::slice::from_ref(&source)).unwrap();
         assert_eq!(named, ["called"]);
+        for (text, symbols) in [
+            (r#"@[extern "sam\x70le"] opaque f : Nat"#, &["sample"][..]),
+            ("/-- `@[extern \"a\"]` -/ @[inline, extern c \"b\" llvm \"c\", simp] opaque f : Nat -- @[extern \"d\"]\ndef extern := 1\ndef s := \"e\"", &["b", "c"]),
+            ("attribute [extern 2 \"g\"] f\n/- @[extern \"h\"] /- -/ -/ @[extern r\"i\"] opaque k : Nat", &["g", "i"]),
+            ("@[extern c inline \"#1 + twice(#2)\"] opaque f : Nat → Nat → Nat\n@[extern] opaque g : Nat", &["1", "twice", "2"]),
+        ] { assert_eq!(super::extern_symbols(text), symbols, "{text}"); }
         let has = |lib: &std::path::Path, symbol: &str| lean_rt::capi::Dynlib::load(lib.to_str().unwrap()).unwrap().symbol_addr(symbol).is_some();
         let linked = super::link_natives_in(std::slice::from_ref(&archive), &super::objects_args(&named), &dir.join("cache")).unwrap().0;
         assert!(has(&linked, "called") && has(&linked, "helper") && !has(&linked, "other"));
         let whole = super::link_natives_in(std::slice::from_ref(&archive), &super::archive_args(), &dir.join("cache")).unwrap().0;
         assert!(has(&whole, "called") && has(&whole, "other"));
+    }
+
+    /// A library that another one needs comes before it: the row isn't the one that was linked, though all files are.
+    #[test]
+    fn a_change_of_which_library_needs_which_is_one_of_the_row() {
+        let root = super::TempDir::new("leap-native-order");
+        let foreign = |name: &str, deps: Vec<super::Foreign>| {
+            let path = root.path().join(format!("lib{name}.so"));
+            std::fs::write(&path, name).unwrap();
+            super::Foreign { name: name.into(), path, plugin: false, deps, runtime_only_deps: Vec::new() }
+        };
+        let linked = |libraries: Vec<super::Foreign>| libraries.into_iter().map(super::Linked::Foreign).collect();
+        let parts = |links: Vec<super::Foreign>, loads: Vec<super::Foreign>| super::NativeParts { more_link_libs: linked(links), dynlibs: linked(loads), ..native_objects(&[]) };
+        let (a, b) = (foreign("a", Vec::new()), foreign("b", Vec::new()));
+        let needing = super::Foreign { deps: vec![b.clone()], ..a.clone() };
+        let rows = |parts: &super::NativeParts| {
+            let inputs = parts.files(&[]).into_iter().map(|f| super::shared_library_input(&f).unwrap().1).collect();
+            crate::build::plan::NativeFile { package: "p".into(), library: "L".into(), modules: Vec::new(), file: None, foreign: parts.foreign(), hash: "h".into(), inputs, trace: None }
+        };
+        let all = [parts(vec![a.clone(), b.clone()], vec![]), parts(vec![needing.clone(), b.clone()], vec![]), parts(vec![needing], vec![]), parts(vec![a.clone()], vec![b.clone()]),
+            parts(vec![b, a], vec![])];
+        for (i, parts) in all.iter().enumerate() {
+            for (j, other) in all.iter().enumerate() { assert_eq!(parts.are_of(&rows(other), &[]), i == j, "{i} {j}"); }
+        }
+        let hash = |parts: &super::NativeParts| super::foreign_hash(parts);
+        for (i, parts) in all.iter().enumerate() { assert!(all[i + 1..].iter().all(|other| hash(other) != hash(parts)), "{i}"); }
+    }
+
+    /// The functions of a project's libraries are not the process's own, nor are those of the libraries that come with them, wherever they lie.
+    #[test]
+    fn a_projects_functions_are_not_the_process_s_own() {
+        let root = super::TempDir::new("leap-project objects");
+        let dir = root.path().join("a b");
+        std::fs::create_dir(&dir).unwrap();
+        let link = |name: &str, source: &str, args: &[&str]| {
+            std::fs::write(dir.join(format!("{name}.c")), source).unwrap();
+            let lib = dir.join(format!("lib{name}.so"));
+            assert!(std::process::Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(&lib).arg(dir.join(format!("{name}.c"))).args(args).current_dir(&dir).status().unwrap().success());
+            lib
+        };
+        link("leapone", "int leap_test_one(void) { return 1; }\n", &["-Wl,-install_name,@rpath/libleapone.so"][..usize::from(cfg!(target_os = "macos"))]);
+        let origin = if cfg!(target_os = "macos") { "-Wl,-rpath,@loader_path" } else { "-Wl,-rpath,$ORIGIN" };
+        let outer = link("leapouter", "int leap_test_one(void);\nint leap_test_outer(void) { return leap_test_one(); }\n", &["-L.", "-lleapone", origin]);
+        let exports = link("leapexports", "int leap_test_exported(void) { return 2; }\n", &[]);
+        let loaded = (lean_rt::capi::load_project_library(&outer).unwrap(), lean_rt::capi::load_exports_handle(&exports, true).unwrap());
+        for symbol in ["leap_test_outer", "leap_test_one", "leap_test_exported"] {
+            assert!(lean_rt::capi::symbol_address(symbol).is_some(), "{symbol}");
+            assert_eq!(lean_rt::capi::runtime_symbol_address(symbol), None, "{symbol}");
+        }
+        assert!(lean_rt::capi::runtime_symbol_address("strlen").is_some());
+        drop(loaded);
     }
 
     #[test]

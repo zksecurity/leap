@@ -584,17 +584,6 @@ def hasNatives (lib : LeanLib) : Bool :=
 def loadsForeign (lib : LeanLib) : Bool :=
   !lib.dynlibs.isEmpty || !lib.moreLinkLibs.isEmpty || !lib.moreLinkObjs.isEmpty || !lib.pkg.externLibs.isEmpty
 
-/-- What decides the order in which Lean loads library `lib`'s shared library among others (`Lake.computeModuleDeps`), with each
-of its modules and the name of that module's own shared library. -/
-def loadOrderJ (lib : LeanLib) : IO Json := do
-  let modules ← try lib.getModuleArray catch _ => pure #[]
-  return Json.mkObj [
-    ("shared", toJson lib.libName),
-    ("plugin", toJson lib.isPlugin),
-    ("precompile", toJson lib.shouldPrecompile),
-    ("modules", toJson (modules.map fun mod => (mod.name.toString, mod.dynlibName)))
-  ]
-
 /-- The library (its `shared` facet) or module (its `dynlib` facet) of the workspace of whose Lean code the target `key` of a
 library of `pkg` is the shared library. -/
 def leanDynlib? (ws : Workspace) (pkg : Package) (key : PartialBuildKey) : Option (LeanLib ⊕ Lake.Module) :=
@@ -605,6 +594,22 @@ def leanDynlib? (ws : Workspace) (pkg : Package) (key : PartialBuildKey) : Optio
   | .facet (.packageModule owner mod) `dynlib => do .inr <$> (← owner? owner).findTargetModule? mod
   | .facet (.module mod) `dynlib => .inr <$> ws.findModule? mod
   | _ => none
+
+/-- What decides the order in which Lean loads library `lib`'s shared library among others (`Lake.computeModuleDeps`), with each
+of its modules and the name of that module's own shared library, and the libraries of Lean code that its `moreLinkLibs` and its `dynlibs` name. -/
+def loadOrderJ (ws : Workspace) (lib : LeanLib) : IO Json := do
+  let modules ← try lib.getModuleArray catch _ => pure #[]
+  let named (libs : TargetArray Lake.Dynlib) : Json := toJson <| libs.filterMap fun target => do
+    let lib := match ← leanDynlib? ws lib.pkg target.key with | .inl lib => lib | .inr mod => mod.lib
+    return (lib.pkg.baseName, lib.name)
+  return Json.mkObj [
+    ("shared", toJson lib.libName),
+    ("plugin", toJson lib.isPlugin),
+    ("precompile", toJson lib.shouldPrecompile),
+    ("modules", toJson (modules.map fun mod => (mod.name.toString, mod.dynlibName))),
+    ("links", named lib.moreLinkLibs),
+    ("loads", named lib.dynlibs)
+  ]
 
 /-- The executable or library of the workspace whose Lean code the target `key` of a library or executable of `pkg` builds. -/
 def leanTarget? (ws : Workspace) (pkg : Package) (key : PartialBuildKey) : Option (LeanExe ⊕ LeanLib) :=
@@ -1125,6 +1130,21 @@ partial def foreignJ (lib : Lake.Dynlib) : Json :=
   Json.mkObj [("name", lib.name), ("path", lib.path.toString), ("plugin", lib.plugin),
     ("deps", Json.arr (lib.deps.map foreignJ)), ("runtimeOnlyDeps", Json.arr (lib.runtimeOnlyDeps.map foreignJ))]
 
+/-- The shared libraries `libs` that a library of `pkg` names, in their order: `built` are those that targets build, the others are a library's or
+module's of Lean code, which leap builds none of. -/
+def linkedJ (ws : Workspace) (pkg : Package) (libs : TargetArray Lake.Dynlib) (built : Array Lake.Dynlib) : Json := Id.run do
+  let mut built := built.toList
+  let mut linked := #[]
+  for target in libs do
+    match leanDynlib? ws pkg target.key, built with
+    | some (.inl lib), _ => linked := linked.push <| Json.mkObj [("library", toJson (lib.pkg.baseName, lib.name))]
+    | some (.inr mod), _ => linked := linked.push <| Json.mkObj [("module", toJson mod.name.toString)]
+    | none, lib :: rest =>
+      linked := linked.push <| Json.mkObj [("foreign", foreignJ lib)]
+      built := rest
+    | none, [] => pure ()
+  return Json.arr linked
+
 /-- What library `lib` links or has Lean load besides Lean code, built: `objects` (`moreLinkObjs`), `externs` (the static libraries of its package's `extern_lib`s), `moreLinkLibs` and `dynlibs`; and its `trace` (`fetchModuleInputs`). Without `links`, `dynlibs` and the
 trace alone: Lean loads none of its native code. -/
 def fetchNatives (lib : LeanLib) (links : Bool) : FetchM (Job (List (String × Json))) := withCurrPackage lib.pkg do
@@ -1135,15 +1155,16 @@ def fetchNatives (lib : LeanLib) (links : Bool) : FetchM (Job (List (String × J
   let objects ← Job.collectArray (traceCaption := "natives:objects") <$> if links then lib.moreLinkObjs.mapM (·.fetchIn lib.pkg) else pure #[]
   let externLibs := if links then lib.pkg.externLibs else #[]
   let externs ← Job.collectArray (traceCaption := "natives:externs") <$> externLibs.mapM (·.static.fetch)
-  let linked ← (if links then foreign lib.moreLinkLibs else #[]).fetchIn lib.pkg "natives:libraries"
+  let links := if links then lib.moreLinkLibs else #[]
+  let linked ← (foreign links).fetchIn lib.pkg "natives:libraries"
   let loaded ← (foreign lib.dynlibs).fetchIn lib.pkg "natives:dynlibs"
   trace.bindM (sync := true) fun trace => objects.bindM (sync := true) fun (objects : Array System.FilePath) =>
     externs.bindM (sync := true) fun (externs : Array System.FilePath) => linked.bindM (sync := true) fun linked =>
       loaded.mapM (sync := true) fun loaded => return [
         ("objects", toJson (objects.map (·.toString))),
         ("externs", toJson (externs.map (·.toString))),
-        ("moreLinkLibs", Json.arr (linked.map foreignJ)),
-        ("dynlibs", Json.arr (loaded.map foreignJ)),
+        ("moreLinkLibs", linkedJ ws lib.pkg links linked),
+        ("dynlibs", linkedJ ws lib.pkg lib.dynlibs loaded),
         ("trace", toJson trace)]
 
 /-- Build native inputs for the libraries in `lines` (`nativeLibs`) (and any inline custom targets in
@@ -1507,7 +1528,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("plugins", ← pluginsJ ws lib),
         ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet))),
         ("native", libNativeSpecJ lib),
-        ("loadOrder", ← if loads then loadOrderJ lib else pure Json.null)
+        ("loadOrder", ← if loads then loadOrderJ ws lib else pure Json.null)
       ]
       if let some row := needsJ? ws lib then needs := needs.push row
     for exe in pkg.leanExes.reverse do

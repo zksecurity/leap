@@ -638,8 +638,9 @@ impl Drop for Dynlib {
 pub struct DynlibSymbol(#[allow(dead_code)] *mut c_void);
 
 /// Load the C definitions of `@[export]` declarations at `lib` (`lean_native::build_exports`), returning the library
-/// handle for per-module symbol lookup.
+/// handle for per-module symbol lookup. They are a project's, as the symbols of [`load_project_library`].
 pub fn load_exports_handle(lib: &std::path::Path, global: bool) -> Result<Dynlib, String> {
+    OWN_OBJECTS.get_or_init(loaded_objects);
     let flags = libc::RTLD_NOW | if global { libc::RTLD_GLOBAL } else { libc::RTLD_LOCAL };
     Dynlib::open_path(lib, flags)
 }
@@ -649,29 +650,23 @@ pub fn load_global_lazy(lib: &std::path::Path) -> Result<(), String> {
     Dynlib::open_path(lib, libc::RTLD_LAZY | libc::RTLD_GLOBAL).map(std::mem::forget)
 }
 
-/// The loaded objects, by the address each begins at, that came with a project's libraries.
-static PROJECT_OBJECTS: std::sync::Mutex<std::collections::BTreeSet<usize>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+/// The objects, by the address each begins at, that the process had before any of a project's code: its own. Those loaded later are the
+/// project's, and the libraries that come with them.
+static OWN_OBJECTS: std::sync::OnceLock<std::collections::BTreeSet<usize>> = std::sync::OnceLock::new();
 
 /// Load a shared library of a project's as Lean loads it, its symbols global. What it defines, and what the libraries define that come
 /// with it, is not the process's own ([`runtime_symbol_address`]).
 pub fn load_project_library(lib: &std::path::Path) -> Result<Dynlib, String> {
-    let before = loaded_objects();
-    let loaded = Dynlib::open_path(lib, libc::RTLD_LAZY | libc::RTLD_GLOBAL)?;
-    PROJECT_OBJECTS.lock().expect("the project's objects").extend(loaded_objects().difference(&before));
-    Ok(loaded)
+    OWN_OBJECTS.get_or_init(loaded_objects);
+    Dynlib::open_path(lib, libc::RTLD_LAZY | libc::RTLD_GLOBAL)
 }
 
-/// Where each of the process's loaded objects begins.
+/// Where each of the process's loaded objects begins: the one that the loader knows of, if any, where each mapping of its memory is.
 #[cfg(target_os = "linux")]
 fn loaded_objects() -> std::collections::BTreeSet<usize> {
-    let maps = std::fs::read_to_string("/proc/self/maps").expect("the process's memory map");
-    let (mut files, mut starts) = (std::collections::HashSet::new(), std::collections::BTreeSet::new());
-    for line in maps.lines() {
-        let mut fields = line.split_ascii_whitespace();
-        let (Some(range), Some(file)) = (fields.next(), fields.nth(4)) else { continue };
-        if files.insert(file) { starts.extend(range.split('-').next().and_then(|start| usize::from_str_radix(start, 16).ok())); }
-    }
-    starts
+    let maps = std::fs::read("/proc/self/maps").expect("the process's memory map");
+    let starts = maps.split(|&b| b == b'\n').filter_map(|line| usize::from_str_radix(std::str::from_utf8(line.split(|&b| b == b'-').next()?).ok()?, 16).ok());
+    starts.filter_map(|start| Some(object_of(start)?.0)).collect()
 }
 
 /// Where each of the process's loaded objects begins.
@@ -712,12 +707,11 @@ pub fn symbol_address(name: &str) -> Option<usize> {
     std::mem::ManuallyDrop::new(Dynlib(libc::RTLD_DEFAULT)).symbol_addr(name)
 }
 
-/// Resolve a C symbol as [`symbol_address`], of the process's own objects alone: none of a project's libraries
-/// ([`load_project_library`]).
+/// Resolve a C symbol as [`symbol_address`], of the process's own objects alone: none of a project's code.
 pub fn runtime_symbol_address(name: &str) -> Option<usize> {
     let address = symbol_address(name)?;
     let (object, _) = object_of(address)?;
-    (!PROJECT_OBJECTS.lock().expect("the project's objects").contains(&object)).then_some(address)
+    OWN_OBJECTS.get_or_init(loaded_objects).contains(&object).then_some(address)
 }
 
 /// Call the C function at `p` with integer-class arguments `a` (unboxed scalars and object pointers in 64-bit

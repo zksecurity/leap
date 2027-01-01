@@ -2280,14 +2280,21 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
         lean_lib Whole where\n  precompileLibrary := true\n  moreLinkLibs := #[`@/c2]\n\
         lean_lib Object where\n  precompileModules := true\n  moreLinkObjs := #[c4]\n  moreLinkLibs := #[`@/c2]\n\
         lean_lib Archive where\n  precompileModules := true\n  moreLinkObjs := #[c5]\n\
+        lean_lib Aside where moreLinkObjs := #[c5]\n\
+        lean_lib C where\n  roots := #[`C.Focus, `C.Extra]\n  precompileModules := true\n\
+        lean_lib Exports where precompileModules := true\nlean_lib Bridge where precompileModules := true\n\
+        lean_lib Ordered where\n  precompileModules := true\n  moreLinkLibs := #[`@/c1, `@/c2]\n\
         lean_lib UsesA\nlean_lib UsesAOwn where dynlibs := #[`@/c3]\nlean_lib UsesB\n\
         lean_lib UsesPlain where precompileImports := true\nlean_lib UsesPlainOwn where dynlibs := #[`@/c3]\nlean_lib UsesWhole\n\
-        lean_lib UsesObject where dynlibs := #[`@/c3]\nlean_lib UsesArchive\nlean_lib UsesDep\n";
+        lean_lib UsesObject where dynlibs := #[`@/c3]\nlean_lib UsesArchive\nlean_lib UsesDep\n\
+        lean_lib UsesC\nlean_lib UsesExports\nlean_lib UsesBridge\nlean_lib UsesOrdered\n\
+        lean_lib Object4 where moreLinkObjs := #[c4]\nlean_lib D where precompileModules := true\n\
+        lean_lib UsesD where dynlibs := #[`@/Object4:shared, `@/c3]\n";
     let code = |value: u32| format!("#include <stdint.h>\nuint32_t sample(uint32_t n) {{ return {value}; }}\nuint32_t toupper(uint32_t n) {{ return 77; }}\n");
     let externs = |name: &str| format!("@[extern \"sample\"] opaque {name}Sample (n : UInt32) : UInt32\n\
         @[extern \"toupper\"] opaque {name}Upper (n : UInt32) : UInt32\ndef {name}Both (n : UInt32) : UInt32 × UInt32 := ({name}Sample n, {name}Upper n)\n");
     let uses = |module: &str, name: &str| format!("import {module}\n#eval {name}Both 97\n");
-    let users = ["UsesA", "UsesAOwn", "UsesB", "UsesPlain", "UsesPlainOwn", "UsesWhole", "UsesObject", "UsesArchive", "UsesDep", "Declares"];
+    let users = ["UsesA", "UsesAOwn", "UsesB", "UsesPlain", "UsesPlainOwn", "UsesWhole", "UsesObject", "UsesArchive", "UsesDep", "UsesC", "UsesExports", "UsesBridge", "UsesOrdered", "UsesD", "Declares"];
     let make = |name: &str| {
         let dir = root.join(name);
         for (path, text) in [
@@ -2296,7 +2303,13 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
             ("Hidden.lean", "def hidden := 1\n".to_owned()),
             ("A/Focus.lean", externs("a")), ("A/Extra.lean", "import Hidden\ndef aExtra := hidden\n".to_owned()),
             ("B/Focus.lean", externs("b")), ("B/Extra.lean", "import Hidden\ndef bExtra := hidden\n".to_owned()),
-            ("Declares.lean", externs("declares") + "#eval declaresBoth 97\n"), ("Plain.lean", externs("plain")), ("Whole.lean", externs("whole")), ("Object.lean", externs("object")), ("Archive.lean", externs("archive")),
+            ("Declares.lean", externs("declares") + "#eval declaresBoth 97\n"), ("Plain.lean", externs("plain")), ("Whole.lean", externs("whole")), ("Object.lean", externs("object")), ("Archive.lean", externs("archive").replace("sample\"", "sam\\x70le\"")),
+            ("Aside.lean", externs("aside")), ("C/Focus.lean", externs("c")), ("C/Extra.lean", "import Aside\ndef cExtra := asideBoth\n".to_owned()),
+            ("Exports.lean", "@[export sample] def exportsSample (n : UInt32) : UInt32 := 9\ndef exportsBoth (n : UInt32) : UInt32 × UInt32 := (exportsSample n, n)\n".to_owned()),
+            ("Bridge.lean", "import Exports\n".to_owned() + &externs("bridge")), ("Ordered.lean", externs("ordered")),
+            ("UsesC.lean", uses("C.Focus", "c")), ("UsesExports.lean", uses("Exports", "exports")), ("UsesBridge.lean", uses("Bridge", "bridge")),
+            ("UsesOrdered.lean", uses("Ordered", "ordered")),
+            ("Object4.lean", "def object4 := 1\n".to_owned()), ("D.lean", externs("d")), ("UsesD.lean", uses("D", "d")),
             ("UsesA.lean", uses("A.Focus", "a")), ("UsesAOwn.lean", uses("A.Focus", "a")), ("UsesB.lean", uses("B.Focus", "b")),
             ("UsesPlain.lean", uses("Plain", "plain")), ("UsesPlainOwn.lean", uses("Plain", "plain")), ("UsesWhole.lean", uses("Whole", "whole")),
             ("UsesObject.lean", uses("Object", "object")), ("UsesArchive.lean", uses("Archive", "archive")), ("UsesDep.lean", uses("Dep", "dep")),
@@ -2327,9 +2340,10 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
     let backwards: Vec<&str> = users.iter().rev().copied().collect();
     let (ours_back, _) = build(&make("leap-backwards"), &leap, &backwards);
     let ((first, text), (stock_first, stock_text)) = (build(&ours, &leap, &users), build(&stocks, &stock, &users));
-    assert_eq!(stock_first.len(), 10, "{stock_text}");
+    assert_eq!(stock_first.len(), 15, "{stock_text}");
     for (module, value) in [("UsesA", "(1, 65)"), ("UsesAOwn", "(3, 65)"), ("UsesB", "(1, 65)"), ("UsesPlain", "(2, 65)"), ("UsesWhole", "(2, 65)"),
-        ("UsesObject", "(4, 77)"), ("UsesArchive", "(5, 77)"), ("UsesDep", "(6, 65)")] {
+        ("UsesObject", "(4, 77)"), ("UsesArchive", "(5, 77)"), ("UsesDep", "(6, 65)"), ("UsesC", "(5, 65)"),
+        ("UsesExports", "(9, 97)"), ("UsesBridge", "(9, 65)"), ("UsesOrdered", "(1, 65)"), ("UsesD", "(4, 65)")] {
         assert!(stock_first.contains(&format!("info: {module}.lean:2:0: {value}")), "{module}: {stock_text}");
     }
     assert_eq!(first, stock_first, "{text}");
@@ -2353,11 +2367,12 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
     }
     for dir in [&ours, &stocks] {
         for (file, value) in [("c1.c", 11), ("c3.c", 13), ("c4.c", 14), ("c5.c", 15), ("dep/c6.c", 16)] { fs::write(dir.join(file), code(value)).unwrap(); }
+        fs::write(dir.join("lakefile.lean"), lakefile.replace("#[`@/c1, `@/c2]", "#[`@/c2, `@/c1]")).unwrap();
     }
     // Lake takes a result for up to date as long as the library that links the C code is the same file: stock builds all anew.
     for built in [".lake/build", "dep/.lake/build"] { let _ = fs::remove_dir_all(stocks.join(built)); }
     let ((second, text), (stock_second, stock_text)) = (build(&ours, &leap, &users), build(&stocks, &stock, &users));
-    assert!(stock_second.contains(&"info: UsesB.lean:2:0: (11, 65)".to_owned()), "{stock_text}");
+    for line in ["info: UsesB.lean:2:0: (11, 65)", "info: UsesOrdered.lean:2:0: (2, 65)"] { assert!(stock_second.contains(&line.to_owned()), "{line} {stock_text}"); }
     assert_eq!(second, stock_second, "{text}");
 }
 

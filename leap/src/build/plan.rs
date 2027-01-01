@@ -3329,7 +3329,16 @@ fn shared_libraries(
         if (precompile || precompile_imports) && !found.contains(&lib) { found.push(lib); }
     }
     let mut next = 0;
+    // Those that one of the modules' libraries has Lean load by name, and those that such a library links by name.
+    let named = |names: &[(String, String)]| -> Vec<usize> {
+        names.iter().filter_map(|(package, name)| meta.libs.iter().position(|lib| lib.pkg_base_name == *package && lib.name == *name)).collect()
+    };
+    let owners: rustc_hash::FxHashSet<usize> = scanned.keys().filter_map(|name| find_ws_lib(name)).collect();
+    for facts in owners.into_iter().filter_map(|lib| meta.libs[lib].load_order.as_ref()) {
+        for lib in named(&facts.loads) { if !found.contains(&lib) { found.push(lib); } }
+    }
     while next < found.len() {
+        for lib in meta.libs[found[next]].load_order.iter().flat_map(|facts| named(&facts.links)) { if !found.contains(&lib) { found.push(lib); } }
         for (name, _) in meta.libs[found[next]].load_order.iter().flat_map(|facts| &facts.modules) {
             let Some(Scanned::Ok { imports, .. }) = scanned.get(name) else { continue };
             for import in imports {
@@ -3363,12 +3372,14 @@ fn load_tables(
     find_ws_lib: &mut impl FnMut(&str) -> Option<usize>,
 ) -> super::load_order::Tables {
     use super::load_order::{Library, Module, Tables};
+    let indices = |names: &[(String, String)]| names.iter()
+        .filter_map(|(package, name)| meta.libs.iter().position(|lib| lib.pkg_base_name == *package && lib.name == *name)).collect();
     let mut libraries: Vec<Library> = meta.libs.iter().map(|lib| {
         let facts = lib.load_order.as_ref().expect("the facts of every library");
         Library {
             package: lib.pkg_base_name.clone(), name: lib.name.clone(), shared: facts.shared.clone(), plugin: facts.plugin,
             precompile_modules: lib.precompile, precompile: facts.precompile, precompile_imports: lib.precompile_imports, natives: lib.has_natives,
-            ..Default::default()
+            links: indices(&facts.links), loads: indices(&facts.loads), ..Default::default()
         }
     }).collect();
     let shared: rustc_hash::FxHashMap<&str, &str> = meta.libs.iter().flat_map(|lib| &lib.load_order.as_ref().expect("its facts").modules)
