@@ -21814,6 +21814,7 @@ package dep
         };
         let plan = super::Plan {
             package_of: Default::default(),
+            load_tables: None,
             root: Some("ws".into()),
             targets: Vec::new(),
             modules: vec![mk_mod("A", "dep"), mk_mod("B", "dep"), mk_mod("Root", "ws")],
