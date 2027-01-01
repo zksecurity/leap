@@ -2,7 +2,7 @@
 
 The typed checking engine in `leap-kernel` targets Lean 4.37. Lean 4.36.0 checks the proof of its soundness and consistency, with zero admitted proof steps (`sorryAx`) in any end theorem or anywhere in the proof library.
 
-The [coverage rule](ASSUMPTIONS.md#which-histories-are-covered) applies to the whole build, including cache producers. Vlean may stay off throughout. If any process enables it, modes can be mixed, but no kernel state may contain a declaration named `VLean.sound` when a call returns. Even a pending declaration counts.
+The [coverage rule](ASSUMPTIONS.md#which-histories-are-covered) applies to the whole build, including every process that produced its reused caches and snapshots. Every caller in Leap and the standalone `leap-kernel` binary run the kernel with succinct vlean certificate checking off, with no command-line switch to enable it. A build satisfies the rule if vlean stays off throughout. Direct Rust API callers can also enable vlean or mix modes if no kernel state contains a declaration named `VLean.sound` when a call returns, even as a pending declaration.
 
 The proof gives three results for each covered build.
 
