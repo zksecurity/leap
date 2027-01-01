@@ -2254,8 +2254,8 @@ fn a_shared_library_linked_with_leans_flags_is_loaded() {
 
 /// The C libraries of a project are loaded for the modules that Lake names them to, in Lake's order: `dynlibs` of a library whose code is not
 /// precompiled, `moreLinkLibs` and `moreLinkObjs` of a library that is, those of a library that it imports in another of its modules, and
-/// `extern_lib`s. The process's own functions come before them, but not before those that a library links itself. Each module's C functions are of
-/// its own libraries, in one process that builds them all, and after the C code changes.
+/// `extern_lib`s. The process's own functions come before them, but not before those that a library links itself. Each module's C functions, and
+/// those that they call, are of its own libraries, in a build of them all, and after the C code changes.
 #[test]
 #[cfg(not(target_os = "macos"))]
 fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
@@ -2293,12 +2293,17 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
         lean_lib Object8 where moreLinkObjs := #[c8]\nlean_lib UsesNamed where dynlibs := #[`@/Object4:shared, `@/Object8:shared]\n\
         lean_lib Simple where moreLinkObjs := #[c4]\nlean_lib UsesSimple where dynlibs := #[`@/Simple:shared]\n\
         lean_lib Object9 where\n  moreLinkObjs := #[c9]\n\
-        lean_lib E where\n  precompileModules := true\n  moreLinkLibs := #[`@/Object4:shared, `@/Object9:shared]\nlean_lib UsesE\n";
+        lean_lib E where\n  precompileModules := true\n  moreLinkLibs := #[`@/Object4:shared, `@/Object9:shared]\nlean_lib UsesE\n\
+        target calls pkg : Dynlib := shared pkg \"calls\"\ntarget called1 pkg : Dynlib := shared pkg \"called1\"\ntarget called2 pkg : Dynlib := shared pkg \"called2\"\n\
+        lean_lib F1 where\n  precompileModules := true\n  moreLinkLibs := #[`@/called1, `@/calls]\nlean_lib UsesF1\n\
+        lean_lib F2 where\n  precompileModules := true\n  moreLinkLibs := #[`@/called2, `@/calls]\nlean_lib UsesF2\n\
+        lean_lib Starts where\n  precompileModules := true\n  moreLinkLibs := #[`@/c2]\nlean_lib UsesStarts\nlean_lib UsesStartsOwn where dynlibs := #[`@/c3]\n";
     let code = |value: u32| format!("#include <stdint.h>\nuint32_t sample(uint32_t n) {{ return {value}; }}\nuint32_t toupper(uint32_t n) {{ return 77; }}\n");
     let externs = |name: &str| format!("@[extern \"sample\"] opaque {name}Sample (n : UInt32) : UInt32\n\
         @[extern \"toupper\"] opaque {name}Upper (n : UInt32) : UInt32\ndef {name}Both (n : UInt32) : UInt32 × UInt32 := ({name}Sample n, {name}Upper n)\n");
     let uses = |module: &str, name: &str| format!("import {module}\n#eval {name}Both 97\n");
-    let users = ["UsesA", "UsesAOwn", "UsesB", "UsesPlain", "UsesPlainOwn", "UsesWhole", "UsesObject", "UsesArchive", "UsesDep", "UsesC", "UsesExports", "UsesBridge", "UsesOrdered", "UsesD", "UsesNamed", "UsesSimple", "UsesE", "Declares"];
+    let users = ["UsesA", "UsesAOwn", "UsesB", "UsesPlain", "UsesPlainOwn", "UsesWhole", "UsesObject", "UsesArchive", "UsesDep", "UsesC", "UsesExports", "UsesBridge", "UsesOrdered", "UsesD", "UsesNamed", "UsesSimple", "UsesE", "UsesF1", "UsesF2",
+        "UsesStarts", "UsesStartsOwn", "Declares"];
     let make = |name: &str| {
         let dir = root.join(name);
         for (path, text) in [
@@ -2316,6 +2321,13 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
             ("Object4.lean", "def object4 := 1\n".to_owned()), ("D.lean", externs("d")), ("UsesD.lean", uses("D", "d")),
             ("Object8.lean", "def object8 := 1\n".to_owned()), ("UsesNamed.lean", uses("D", "d")), ("Simple.lean", externs("simple")), ("UsesSimple.lean", uses("Simple", "simple")),
             ("Object9.lean", "def object9 := 1\n".to_owned()), ("E.lean", externs("e")), ("UsesE.lean", uses("E", "e")),
+            // A library's C code that calls that of another, which two libraries have.
+            ("calls.c", "#include <stdint.h>\nuint32_t called(void);\nuint32_t sample(uint32_t n) { return called(); }\n".to_owned()),
+            ("called1.c", "#include <stdint.h>\nuint32_t called(void) { return 21; }\n".to_owned()), ("called2.c", "#include <stdint.h>\nuint32_t called(void) { return 22; }\n".to_owned()),
+            ("F1.lean", externs("f")), ("F2.lean", externs("f")), ("UsesF1.lean", uses("F1", "f")), ("UsesF2.lean", uses("F2", "f")),
+            // One that an initializer calls, before the importer's commands.
+            ("Starts.lean", externs("starts") + "initialize started : UInt32 × UInt32 ← return startsBoth 97\n"),
+            ("UsesStarts.lean", "import Starts\n#eval started\n".to_owned()), ("UsesStartsOwn.lean", "import Starts\n#eval started\n".to_owned()),
             ("UsesA.lean", uses("A.Focus", "a")), ("UsesAOwn.lean", uses("A.Focus", "a")), ("UsesB.lean", uses("B.Focus", "b")),
             ("UsesPlain.lean", uses("Plain", "plain")), ("UsesPlainOwn.lean", uses("Plain", "plain")), ("UsesWhole.lean", uses("Whole", "whole")),
             ("UsesObject.lean", uses("Object", "object")), ("UsesArchive.lean", uses("Archive", "archive")), ("UsesDep.lean", uses("Dep", "dep")),
@@ -2346,10 +2358,11 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
     let backwards: Vec<&str> = users.iter().rev().copied().collect();
     let (ours_back, _) = build(&make("leap-backwards"), &leap, &backwards);
     let ((first, text), (stock_first, stock_text)) = (build(&ours, &leap, &users), build(&stocks, &stock, &users));
-    assert_eq!(stock_first.len(), 18, "{stock_text}");
+    assert_eq!(stock_first.len(), users.len(), "{stock_text}");
     for (module, value) in [("UsesA", "(1, 65)"), ("UsesAOwn", "(3, 65)"), ("UsesB", "(1, 65)"), ("UsesPlain", "(2, 65)"), ("UsesWhole", "(2, 65)"),
         ("UsesObject", "(4, 77)"), ("UsesArchive", "(5, 77)"), ("UsesDep", "(6, 65)"), ("UsesC", "(5, 65)"),
-        ("UsesExports", "(9, 97)"), ("UsesBridge", "(9, 65)"), ("UsesOrdered", "(1, 65)"), ("UsesD", "(4, 65)"), ("UsesNamed", "(4, 65)"), ("UsesSimple", "(4, 77)"), ("UsesE", "(4, 65)")] {
+        ("UsesExports", "(9, 97)"), ("UsesBridge", "(9, 65)"), ("UsesOrdered", "(1, 65)"), ("UsesD", "(4, 65)"), ("UsesNamed", "(4, 65)"), ("UsesSimple", "(4, 77)"), ("UsesE", "(4, 65)"),
+        ("UsesF1", "(21, 65)"), ("UsesF2", "(22, 65)"), ("UsesStarts", "(2, 65)"), ("UsesStartsOwn", "(3, 65)")] {
         assert!(stock_first.contains(&format!("info: {module}.lean:2:0: {value}")), "{module}: {stock_text}");
     }
     assert_eq!(first, stock_first, "{text}");

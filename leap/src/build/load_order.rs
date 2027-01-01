@@ -426,7 +426,8 @@ impl Lists {
             File { path, content: digest_of(&(content, needed(&library.deps), needed(&library.runtime_only_deps))) }
         }
         let (mut lists, mut known) = (Vec::new(), FxHashMap::default());
-        let mut keep = |List { libraries, plugins }: List<'_>| -> Option<u32> {
+        let mut keep = |list| -> Option<u32> {
+            let List { libraries, plugins } = list;
             let list: Vec<Load> = libraries.into_iter().chain(plugins).map(|node| {
                 let plugin = graph.is_plugin(node);
                 match node {
