@@ -8209,14 +8209,11 @@ mod tests {
                         unsafe_: false,
                     }],
                     unsafe_: false,
-<<<<<<< HEAD
                     is_impredicative: true,
                     is_k: true,
                     has_projections: false,
                     has_eta: false,
                     has_large_elim: false,
-=======
->>>>>>> origin/main
                 }],
             }))
             .unwrap();
@@ -8236,7 +8233,6 @@ mod tests {
         };
 
         let aaa_nat = intern("AAA_UsesNat");
-<<<<<<< HEAD
         let aaa_ba = intern("AAA_UsesBytes");
         let aaa_str = intern("AAA_UsesStr");
         let nat_gids = ["Nat", "Nat.zero", "Nat.succ"].map(&mut intern);
@@ -8252,13 +8248,6 @@ mod tests {
             ModExpr::ByteArray(vec![1, 2].into_boxed_slice()),
             ModExpr::Str("hi".into()),
         ];
-=======
-        let aaa_str = intern("AAA_UsesStr");
-        let nat_gids = ["Nat", "Nat.zero", "Nat.succ"].map(&mut intern);
-        let str_extra = ["List", "List.nil", "List.cons", "Char", "Char.ofNat", "String", "String.ofList"].map(&mut intern);
-
-        let exprs = vec![ModExpr::Sort(0), ModExpr::Nat(42), ModExpr::Str("hi".into())];
->>>>>>> origin/main
         let mut consts = vec![
             ModConst {
                 name: aaa_nat,
@@ -8269,7 +8258,6 @@ mod tests {
                 used_consts: vec![],
             },
             ModConst {
-<<<<<<< HEAD
                 name: aaa_ba,
                 lparams: vec![],
                 ty: 0,
@@ -8282,21 +8270,11 @@ mod tests {
                 lparams: vec![],
                 ty: 0,
                 kind: ModKind::Def { value: 3, hints: Hints::Opaque, all: vec![aaa_str], partial: false },
-=======
-                name: aaa_str,
-                lparams: vec![],
-                ty: 0,
-                kind: ModKind::Def { value: 2, hints: Hints::Opaque, all: vec![aaa_str], partial: false },
->>>>>>> origin/main
                 unsafe_: false,
                 used_consts: vec![],
             },
         ];
-<<<<<<< HEAD
         for &g in nat_gids.iter().chain(&ba_extra).chain(&str_extra) {
-=======
-        for &g in nat_gids.iter().chain(&str_extra) {
->>>>>>> origin/main
             consts.push(ModConst {
                 name: g,
                 lparams: vec![],
@@ -8314,16 +8292,11 @@ mod tests {
         for &g in &nat_gids {
             assert!(pm.consts[0].used_consts.contains(&g), "Nat literal must depend on gid {g}");
         }
-<<<<<<< HEAD
         for &g in nat_gids.iter().chain(&ba_extra) {
             assert!(pm.consts[1].used_consts.contains(&g), "ByteArray literal must depend on gid {g}");
         }
         for &g in nat_gids.iter().chain(&ba_extra).chain(&str_extra) {
             assert!(pm.consts[2].used_consts.contains(&g), "String literal must depend on gid {g}");
-=======
-        for &g in nat_gids.iter().chain(&str_extra) {
-            assert!(pm.consts[1].used_consts.contains(&g), "String literal must depend on gid {g}");
->>>>>>> origin/main
         }
     }
 }

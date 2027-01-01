@@ -350,7 +350,6 @@ impl<C: Core> Elab<C> {
             self.unlinted_realizations.insert(n);
         } else if !self.in_example && self.projected_realization(n) {
             added_projection = self.command.main_projections.insert(n).is_none();
-<<<<<<< HEAD
         } else if !self.in_example {
             added_main = self.command.main_realized.insert(n).is_none();
             if self.command.async_realized.remove(&n).is_some() {
