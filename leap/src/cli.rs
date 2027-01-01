@@ -3690,6 +3690,8 @@ fn run_leap_lean(
         apply_lean_invocation(&mut synth_mod, mode, defines);
         plan.modules.push(synth_mod);
         plan.source_hash = None;
+        // `lean` alone loads no library for it.
+        if mode == LeanInvocationMode::LakeSetup { plan.add_file_natives(&synth_name, None, &ws_imports); }
         return build_file(&mut plan, &[synth_name]);
     }
 

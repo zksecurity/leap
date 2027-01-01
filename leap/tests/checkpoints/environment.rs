@@ -2334,6 +2334,22 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
     }
     assert_eq!(first, stock_first, "{text}");
     assert_eq!(ours_back, stock_first);
+    // A file of no library, as `lake lean` checks it.
+    let lean = |dir: &std::path::Path, bin: &std::path::Path, module: &str, name: &str| {
+        fs::write(dir.join("scratch.lean"), uses(module, name)).unwrap();
+        let mut command = Command::new(bin);
+        command.args(["lean", "scratch.lean"]).current_dir(dir).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
+            .env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE");
+        let out = run_fixture_command(&mut command);
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (text.lines().find(|l| l.contains(":2:0: ")).map(|l| l[l.find(":2:0: ").unwrap()..].to_owned()), text)
+    };
+    for (module, name, value) in [("A.Focus", "a", Some("(1, 65)")), ("Whole", "whole", Some("(2, 65)")), ("Plain", "plain", None)] {
+        let ((line, text), (stock_line, stock_text)) = (lean(&ours, &leap, module, name), lean(&stocks, &stock, module, name));
+        let stock_line = stock_line.unwrap_or_else(|| panic!("{module}: {stock_text}"));
+        assert!(value.map_or(stock_line.contains("native implementation"), |value| stock_line.contains(value)), "{module}: {stock_text}");
+        assert_eq!(line.as_deref(), Some(stock_line.as_str()), "{module}: {text}");
+    }
     for dir in [&ours, &stocks] {
         for (file, value) in [("c1.c", 11), ("c3.c", 13), ("c4.c", 14), ("c5.c", 15), ("dep/c6.c", 16)] { fs::write(dir.join(file), code(value)).unwrap(); }
     }
