@@ -11882,3 +11882,165 @@ fn leanchecker_reads_stock_modules_and_refuses_damaged_ones() {
         }
     }
 }
+
+/// `leanchecker` preserves binder names, binder infos, and `let` names so nested inductives
+/// distinguished only by those annotations (lean4#16524) pass in both fresh and cached modes,
+/// while a tampered `numNested` count is still rejected.
+#[test]
+fn leanchecker_preserves_nested_binder_annotations_and_rejects_wrong_nested_count() {
+    use std::fs;
+    let fixture = Project::temporary("leanchecker-nested-binders");
+    let root = &fixture.0;
+    let leap_home = root.join("home");
+    fs::create_dir_all(&leap_home).unwrap();
+    let elan = std::env::var_os("ELAN_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".elan"));
+    let toolchain = elan.join("toolchains").join(env!("LEAN_ELAN"));
+    let stock_lean = toolchain.join("bin/lean");
+    let (checker, lib) = (root.join("leanchecker"), toolchain.join("lib/lean"));
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_leap-elab"), &checker).unwrap();
+
+    let work = root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(
+        work.join("NestedBinders.lean"),
+        r#"set_option linter.unusedVariables false
+
+inductive W₁ where
+  | c : List ({w : Nat} → W₁) → W₁
+inductive W₂ where
+  | a : List ((y : Nat) → W₂) → W₂
+  | c : List ({w : Nat} → W₂) → W₂
+inductive Names where
+  | a : List ((x : Nat) → Names) → List ((y : Nat) → Names) → Names
+inductive Flags where
+  | a : List ((x : Nat) → Flags) → List ({x : Nat} → Flags) → Flags
+inductive LetNames where
+  | a : List (let x : Nat := 0; LetNames) → List (let y : Nat := 0; LetNames) → LetNames
+inductive LamNames where
+  | a : List ((fun (x : Nat) => LamNames) 0) → List ((fun (y : Nat) => LamNames) 0) → LamNames
+inductive LamFlags where
+  | a : List ((fun (x : Nat) => LamFlags) 0) → List ((fun {x : Nat} => LamFlags) (x := 0)) → LamFlags
+"#,
+    )
+    .unwrap();
+    fs::write(
+        work.join("UseNested.lean"),
+        r#"import NestedBinders
+
+theorem useBoth (x : W₂) : True :=
+  @W₂.rec (fun _ => True) (fun _ => True) (fun _ => True)
+    (fun _ ih => ih) (fun _ ih => ih)
+    True.intro (fun _ _ _ ih => ih)
+    True.intro (fun _ _ _ ih => ih) x
+
+theorem useSecond (xs : List ({_w : Nat} → W₂)) : True :=
+  @W₂.rec_2 (fun _ => True) (fun _ => True) (fun _ => True)
+    (fun _ ih => ih) (fun _ ih => ih)
+    True.intro (fun _ _ _ ih => ih)
+    True.intro (fun _ _ _ ih => ih) xs
+
+theorem useLetRec2 (xs : List (let y : Nat := 0; LetNames)) : True :=
+  @LetNames.rec_2 (fun _ => True) (fun _ => True) (fun _ => True)
+    (fun _ _ ih1 ih2 => True.intro)
+    True.intro (fun _ _ _ ih => ih)
+    True.intro (fun _ _ _ ih => ih) xs
+"#,
+    )
+    .unwrap();
+    fs::write(
+        work.join("SingleNested.lean"),
+        r#"set_option linter.unusedVariables false
+
+inductive W₂ where
+  | a : List ((y : Nat) → W₂) → W₂
+  | c : List ({w : Nat} → W₂) → W₂
+"#,
+    )
+    .unwrap();
+
+    let lean_path = format!("{}:{}", work.display(), lib.display());
+    for mod_name in ["NestedBinders", "UseNested", "SingleNested"] {
+        let out = run_fixture_command(
+            Command::new(&stock_lean)
+                .current_dir(&work)
+                .args(["-o", &format!("{mod_name}.olean"), &format!("{mod_name}.lean")])
+                .env("LEAN_PATH", &lean_path),
+        );
+        assert!(
+            out.status.success(),
+            "stock lean failed on {mod_name}:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let run = |args: &[&str]| {
+        let out = run_fixture_command(
+            Command::new(&checker)
+                .current_dir(root)
+                .args(args)
+                .env("HOME", &leap_home)
+                .env("ELAN_HOME", &elan)
+                .env("LEAN_PATH", &lean_path)
+                .env_remove("LEAP_LEAN_PATH")
+                .env_remove("LEAP_TOOLCHAIN"),
+        );
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+
+    for args in [
+        &["--fresh", "NestedBinders"][..],
+        &["NestedBinders"],
+        &["--fresh", "UseNested"],
+        &["UseNested"],
+        &["--fresh", "SingleNested"],
+        &["SingleNested"],
+    ] {
+        let (ok, text) = run(args);
+        assert!(ok, "{args:?}: {text}");
+    }
+
+    // Tamper `SingleNested.olean`: change W₂'s `InductiveVal.numNested` (tagged scalar Nat at
+    // field 5 of the 6-field, 7-scalar-byte ctor: header other=6, tag=0, numParams=0 -> 1,
+    // numIndices=0 -> 1, numNested=2 -> 5) to 1 (3) and 3 (7), and verify both modes reject it.
+    let single_path = work.join("SingleNested.olean");
+    let orig = fs::read(&single_path).unwrap();
+    let mut hits = Vec::new();
+    let mut off = 88usize;
+    while off + 64 <= orig.len() {
+        let rc = i32::from_le_bytes(orig[off..off + 4].try_into().unwrap());
+        let other = orig[off + 6];
+        let tag = orig[off + 7];
+        if rc == 0 && other == 6 && tag == 0 {
+            let f1 = u64::from_le_bytes(orig[off + 16..off + 24].try_into().unwrap());
+            let f2 = u64::from_le_bytes(orig[off + 24..off + 32].try_into().unwrap());
+            let f5 = u64::from_le_bytes(orig[off + 48..off + 56].try_into().unwrap());
+            // Scalar bytes: is_rec=1, is_unsafe=0, is_impredicative=0, is_k=0, has_large_elim=1.
+            let is_rec = orig[off + 56];
+            let is_unsafe = orig[off + 57];
+            let is_impred = orig[off + 58];
+            let is_k = orig[off + 59];
+            let has_large_elim = orig[off + 62];
+            if f1 == 1 && f2 == 1 && f5 == 5 && is_rec == 1 && is_unsafe == 0 && is_impred == 0 && is_k == 0 && has_large_elim == 1 {
+                hits.push(off + 48);
+            }
+        }
+        off += 8;
+    }
+    assert_eq!(hits.len(), 1, "expected unique InductiveVal for W₂ in SingleNested.olean, found {hits:?}");
+    let nnested_off = hits[0];
+    for bad_tagged in [3u64, 7u64] {
+        let mut tampered = orig.clone();
+        tampered[nnested_off..nnested_off + 8].copy_from_slice(&bad_tagged.to_le_bytes());
+        fs::write(&single_path, &tampered).unwrap();
+        for args in [&["--fresh", "SingleNested"][..], &["SingleNested"]] {
+            let (ok, text) = run(args);
+            assert!(
+                !ok && text.contains("Invalid inductive W₂"),
+                "expected Invalid inductive W₂ for tagged numNested={bad_tagged} ({args:?}), got ok={ok}: {text}"
+            );
+        }
+    }
+}
