@@ -390,14 +390,27 @@ fn dispatch_worker_request<S: SessionBackend>(
     send_server_envelope(io_out, id, raw)
 }
 
+#[derive(Clone)]
 struct WorkerIo {
     out: Out,
     uri: String,
     incremental_diagnostic_support: bool,
+    shown: Arc<Mutex<ShownDiagnostics>>,
+}
+
+/// The diagnostics the client has.
+#[derive(Default)]
+struct ShownDiagnostics {
     /// Sticky diagnostics (e.g. `$/lean/staleDependency`), preserved across edits until worker restart.
-    sticky_diags: Vec<LeanDiagnostic>,
+    sticky: Vec<LeanDiagnostic>,
     /// Accumulated non-sticky diagnostics for the current version.
-    accumulated_diags: Vec<LeanDiagnostic>,
+    accumulated: Vec<LeanDiagnostic>,
+    /// The errors of a command that isn't finished. What is sent next takes their place: the command has them among its own.
+    running: Vec<LeanDiagnostic>,
+}
+
+impl ShownDiagnostics {
+    fn all(&self) -> Vec<LeanDiagnostic> { [&self.sticky, &self.accumulated, &self.running].into_iter().flatten().cloned().collect() }
 }
 
 impl WorkerIo {
@@ -420,24 +433,41 @@ impl WorkerIo {
         ))
     }
 
-    fn emit_diagnostics(&mut self, version: i64, diagnostics: Vec<LeanDiagnostic>, incremental: bool) -> io::Result<()> {
-        if !incremental {
-            self.accumulated_diags = diagnostics.clone();
-        } else {
-            self.accumulated_diags.extend(diagnostics.iter().cloned());
-        }
-        let (payload, is_inc) = if self.incremental_diagnostic_support && incremental {
-            (diagnostics, Some(true))
-        } else {
-            let mut full = self.sticky_diags.clone();
-            full.extend(self.accumulated_diags.iter().cloned());
-            (full, self.incremental_diagnostic_support.then_some(false))
-        };
+    fn emit_diagnostics(&self, version: i64, diagnostics: Vec<LeanDiagnostic>, incremental: bool) -> io::Result<()> {
+        let mut shown = self.shown.lock().expect("shown diagnostics");
+        let replaces = !std::mem::take(&mut shown.running).is_empty();
+        if !incremental { shown.accumulated.clear(); }
+        shown.accumulated.extend(diagnostics.iter().cloned());
+        let adds = self.incremental_diagnostic_support && incremental && !replaces;
+        self.publish_diagnostics(version, if adds { diagnostics } else { shown.all() }, adds)
+    }
+
+    /// New errors of the running command.
+    fn emit_running_errors(&self, version: i64, new: Vec<LeanDiagnostic>) -> io::Result<()> {
+        let mut shown = self.shown.lock().expect("shown diagnostics");
+        shown.running.extend(new.iter().cloned());
+        let adds = self.incremental_diagnostic_support;
+        self.publish_diagnostics(version, if adds { new } else { shown.all() }, adds)
+    }
+
+    /// The running command has ended. If it sent nothing of its own, its errors so far go.
+    fn end_running_errors(&self, version: i64) -> io::Result<()> {
+        if self.shown.lock().expect("shown diagnostics").running.is_empty() { return Ok(()); }
+        self.emit_diagnostics(version, Vec::new(), true)
+    }
+
+    /// The text is another one now: what was shown of the one before isn't sent again.
+    fn forget_diagnostics_of_text(&self) {
+        let mut shown = self.shown.lock().expect("shown diagnostics");
+        (shown.accumulated, shown.running) = Default::default();
+    }
+
+    fn publish_diagnostics(&self, version: i64, diagnostics: Vec<LeanDiagnostic>, adds: bool) -> io::Result<()> {
         let params = PublishDiagnosticsParams {
             uri: self.uri.clone(),
             version: Some(version),
-            is_incremental: is_inc,
-            diagnostics: payload,
+            is_incremental: self.incremental_diagnostic_support.then_some(adds),
+            diagnostics,
         };
         self.write_msg(&Message::notification(
             "textDocument/publishDiagnostics",
@@ -493,21 +523,11 @@ impl WorkerIo {
         ))
     }
 
-    fn append_sticky_diagnostic(&mut self, version: i64, diagnostic: LeanDiagnostic) -> io::Result<()> {
-        self.sticky_diags.retain(|d| d.message != diagnostic.message);
-        self.sticky_diags.push(diagnostic);
-        let mut full = self.sticky_diags.clone();
-        full.extend(self.accumulated_diags.iter().cloned());
-        let params = PublishDiagnosticsParams {
-            uri: self.uri.clone(),
-            version: Some(version),
-            is_incremental: self.incremental_diagnostic_support.then_some(false),
-            diagnostics: full,
-        };
-        self.write_msg(&Message::notification(
-            "textDocument/publishDiagnostics",
-            serde_json::to_value(params).expect("serialize PublishDiagnosticsParams"),
-        ))
+    fn append_sticky_diagnostic(&self, version: i64, diagnostic: LeanDiagnostic) -> io::Result<()> {
+        let mut shown = self.shown.lock().expect("shown diagnostics");
+        shown.sticky.retain(|d| d.message != diagnostic.message);
+        shown.sticky.push(diagnostic);
+        self.publish_diagnostics(version, shown.all(), false)
     }
 }
 
@@ -1121,8 +1141,7 @@ pub fn run(_args: &[String]) -> i32 {
         out: protocol_out.clone(),
         uri: init.uri.clone(),
         incremental_diagnostic_support: init.incremental_diagnostic_support,
-        sticky_diags: Vec::new(),
-        accumulated_diags: Vec::new(),
+        shown: Default::default(),
     };
     let file_map = FileMap::new(&init.text);
     let version = init.version;
@@ -1320,8 +1339,7 @@ pub(crate) fn run_forked(base: crate::build::lsp_env::LspBase, stream: UnixStrea
         out: protocol_out,
         uri: init.uri.clone(),
         incremental_diagnostic_support: init.incremental_diagnostic_support,
-        sticky_diags: Vec::new(),
-        accumulated_diags: Vec::new(),
+        shown: Default::default(),
     };
     let file_map = FileMap::new(&init.text);
     let version = init.version;
@@ -1382,6 +1400,8 @@ trait SessionBackend {
         poll_action: impl FnMut(usize) -> Option<CooperativeAction>,
         send_response: impl FnMut(RequestId, Result<String, String>),
     ) -> ElaborateOutcome;
+    /// Tell `told` from now on of new errors of a command of `file_map` that isn't finished.
+    fn tell_running_errors(&mut self, _file_map: FileMap, _told: Box<dyn FnMut(Vec<LeanDiagnostic>)>) {}
     fn kernel_failure(&self) -> Option<&str>;
     fn save_learned(&self);
     fn step_module_refs(&mut self, version: i64) -> Result<ModuleRefsStep, String>;
@@ -1429,6 +1449,10 @@ impl SessionBackend for LspSession {
             poll_action,
             send_response,
         )
+    }
+
+    fn tell_running_errors(&mut self, file_map: FileMap, told: Box<dyn FnMut(Vec<LeanDiagnostic>)>) {
+        LspSession::tell_running_errors(self, file_map, told)
     }
 
     fn kernel_failure(&self) -> Option<&str> {
@@ -1577,6 +1601,10 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                 let mut coop_notifications: std::collections::VecDeque<CooperativeAction> =
                     std::collections::VecDeque::new();
                 let coop_active: RefCell<Option<(RequestId, String, Instant)>> = RefCell::new(None);
+                sess.tell_running_errors(file_map.clone(), Box::new({
+                    let (io_out, latest) = (io_out.clone(), latest_version.clone());
+                    move |errors| if latest.load(Ordering::Acquire) <= my_version { let _ = io_out.emit_running_errors(my_version, errors); }
+                }));
                 let mut outcome = sess.elaborate(
                     &file_map,
                     my_version,
@@ -1590,6 +1618,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                 start: file_map.utf8_to_lsp(start_byte),
                                 end: file_map.utf8_to_lsp(end_byte),
                             };
+                            let _ = io_out.end_running_errors(my_version);
                             let _ = io_out.emit_progress(
                                 my_version,
                                 vec![LeanFileProgressProcessingInfo {
@@ -1732,8 +1761,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                 out: out_for_coop.clone(),
                                 uri: String::new(),
                                 incremental_diagnostic_support: false,
-                                sticky_diags: Vec::new(),
-                                accumulated_diags: Vec::new(),
+                                shown: Default::default(),
                             };
                             let _ = emit_due_refreshes(&tmp, &mut refresh_tracker.borrow_mut(), now);
                         }
@@ -1744,8 +1772,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                             out: out_for_coop.clone(),
                             uri: String::new(),
                             incremental_diagnostic_support: false,
-                            sticky_diags: Vec::new(),
-                            accumulated_diags: Vec::new(),
+                            shown: Default::default(),
                         };
                         let hold_id = id.clone();
                         let active_method = coop_active.borrow_mut().take().map(|(_, m, _)| m);
@@ -1992,6 +2019,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                             };
                         }
                         file_map.apply_changes(&change.content_changes);
+                        io_out.forget_diagnostics_of_text();
                         elaborated_end_for_version = (-1, 0);
                         for req in keep_reqs {
                             pending_requests.push((req.id, req.method, req.params_json), req.arrived_at);
@@ -2394,8 +2422,7 @@ mod tests {
             out,
             uri: "file:///Test.lean".into(),
             incremental_diagnostic_support: true,
-            sticky_diags: Vec::new(),
-            accumulated_diags: Vec::new(),
+            shown: Default::default(),
         };
         let l = Loop {
             io_out,
@@ -2698,6 +2725,52 @@ mod tests {
             self.log.lock().unwrap().push(format!("req:{method}"));
             (self.on_dispatch)(id, method);
             Ok(json!({"ok": method}).to_string())
+        }
+    }
+
+    /// A dependency turns stale right after an edit, before the new text is elaborated: the notice comes with the messages of the text
+    /// before only if the edit left the text as it was.
+    #[test]
+    fn a_stale_dependency_after_an_edit_brings_back_no_old_errors() {
+        for (text, kept) in [(Some("def a := 2\n"), &[][..]), (None, &["finished"][..])] {
+            let buf = SharedBuf::default();
+            let (l, tx, latest, _exiting) = test_loop(&buf);
+            let io_out = l.io_out.clone();
+            let changes = text.is_some();
+            let mock = MidElabSession {
+                log: Default::default(),
+                on_elab: Box::new(move |v, _, emit, _, _, _| {
+                    if v == 2 {
+                        tx.send(WorkerEvent::Exit).unwrap();
+                        return ElaborateOutcome::Done { reused_commands: 0, elaborated_commands: 1, kernel_resubmitted: 0 };
+                    }
+                    let error = |message: &str| setup_header_diagnostic(&FileMap::new("def a := 1\n"), message.into());
+                    emit(ElaborateEvent::Diagnostics { diagnostics: vec![error("finished")], is_incremental: false });
+                    if changes { io_out.emit_running_errors(1, vec![error("running")]).unwrap(); }
+                    latest.store(2, Ordering::Release);
+                    tx.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
+                        text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
+                        content_changes: text.map(|text| TextDocumentContentChangeEvent { range: None, text: text.into() }).into_iter().collect(),
+                    })).unwrap();
+                    tx.send(WorkerEvent::StaleDependency).unwrap();
+                    if changes { return ElaborateOutcome::Cancelled { valid_end: 0, interrupted_request: None }; }
+                    tx.send(WorkerEvent::Exit).unwrap();
+                    ElaborateOutcome::Done { reused_commands: 0, elaborated_commands: 1, kernel_resubmitted: 0 }
+                }),
+                on_dispatch: Box::new(|_, _| {}),
+            };
+            assert_eq!(serve_with(l, Some(mock)), 0);
+            let sent: Vec<(i64, Vec<String>)> = read_all_messages(&buf).iter().filter_map(|m| match m {
+                Message::Notification { method, params } if method == "textDocument/publishDiagnostics" => Some((
+                    params["version"].as_i64().unwrap(),
+                    params["diagnostics"].as_array().unwrap().iter().map(|d| d["message"].as_str().unwrap().to_owned()).collect(),
+                )),
+                _ => None,
+            }).collect();
+            if changes { assert_eq!(sent[1], (1, vec!["running".to_owned()]), "{sent:?}"); }
+            let notice = sent.iter().find(|(v, _)| *v == 2).expect("the notice");
+            let expected: Vec<String> = std::iter::once(STALE_DEPENDENCY_MESSAGE).chain(kept.iter().copied()).map(str::to_owned).collect();
+            assert_eq!(notice.1, expected, "{text:?}: {sent:?}");
         }
     }
 

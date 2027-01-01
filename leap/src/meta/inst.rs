@@ -82,6 +82,8 @@ pub struct SyntacticCaches {
     pub delta: FxHashMap<(Name, Expr), Expr>,
     pub sunfold: FxHashMap<Name, Option<Name>>,
     pub rec_dispatch: FxHashMap<Name, Option<RecDispatch>>,
+    /// The instance arguments that `evalNat` found to be `Nat`'s, each with its heterogeneous operation.
+    pub nat_instances: rustc_hash::FxHashSet<(Expr, Name)>,
 }
 
 impl SyntacticCaches {
@@ -93,6 +95,7 @@ impl SyntacticCaches {
         crate::shared::clear_map(&mut self.delta);
         crate::shared::clear_map(&mut self.sunfold);
         crate::shared::clear_map(&mut self.rec_dispatch);
+        self.nat_instances.clear();
     }
 }
 

@@ -1,0 +1,1 @@
+- `leap build` rebuilds the files that import a declaration also when only the names of its hidden binders (`x✝`) change. An elaborator can compare such names, and could keep an answer that no longer held ([#1777](https://github.com/zksecurity/leap/issues/1777)).

@@ -6800,11 +6800,12 @@ fn write_bootstrap_image(
 fn completed_sections(sections: BootstrapSections, from: usize) -> BootstrapSections {
     let BootstrapSections { partial_axioms, unexposed_defs, sections } = sections;
     let (kept, replayed) = sections.split_at(from.min(sections.len()));
-    let ats: Vec<SectionAt> = replayed.iter().map(|(_, at)| at.clone()).collect();
+    let ats = crate::build::partial::kernel_sections_alone(replayed.iter().map(|(_, at)| at.clone()).collect());
+    let replayed: Vec<_> = replayed.iter().zip(&ats).map(|((m, _), at)| (m, at)).collect();
     crate::build::partial::complete_sections(&ats);
     // Every section that cannot be completed is a cache failure, all of them recorded together, so that
     // one run again builds all their modules.
-    let replayed = crate::build::par::map(replayed, |(m, at)| crate::build::partial::try_kernel_section(at).map(|at| (m.clone(), at)));
+    let replayed = crate::build::par::map(&replayed, |&(m, at)| crate::build::partial::try_kernel_section(at).map(|at| (m.clone(), at)));
     let failed: Vec<crate::build::partial::CacheError> = replayed.iter().filter_map(|r| r.as_ref().err()).cloned().collect();
     if !failed.is_empty() { crate::build::partial::fatal_all(&failed); }
     let replayed: Vec<_> = replayed.into_iter().map(|r| r.expect("a completed section")).collect();
@@ -8667,6 +8668,7 @@ mod tests {
             const_index: &const_index,
             module_recs: &[crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 1] }],
             repeated: &[],
+            alike_repeated: &[],
             modules_txt: "LazyKernel\n",
             imports_txt: "\n",
             visibility_jsonl: "{\"module\":false,\"absent\":[],\"axioms\":[]}\n",
@@ -9842,10 +9844,13 @@ mod tests {
         write_bootstrap_image(&img_prefix, &bootstrap(1), None).unwrap().unwrap();
         let img_full = dir.join("full.image");
         write_bootstrap_image(&img_full, &bootstrap(all_sections.len()), Some((&img_prefix, &order[..1]))).unwrap().unwrap();
+        for (image, base) in [(&img_full, &img_prefix), (&img_prefix, &img_prefix)] { crate::build::slim_image::slims_whole(image, base); }
 
         // Replay with a checkpoint after every module, including the prefix holding A that b references.
         let img_bounded = dir.join("bounded.image");
         write_bootstrap_image_bounded(&img_bounded, &bootstrap(all_sections.len()), None, 1).unwrap().unwrap();
+
+        crate::build::slim_image::slims_whole(&img_bounded, &img_prefix);
 
         // Both images resolve declarations from the prefix and the later replay.
         for image in [&img_full, &img_bounded] {

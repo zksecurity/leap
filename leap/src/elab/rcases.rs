@@ -224,6 +224,8 @@ impl<C: Core> Elab<C> {
         }
         if !xs.is_empty() {
             self.goal_type(g);
+            let lctx = self.m.lctx();
+            for x in &mut xs { *x = self.m.local_fvar(lctx, *x).unwrap_or(*x); }
             let all = self.m.ctx_fvars(self.m.lctx());
             for y in all {
                 let d = self.m.fdecl(y);
@@ -253,9 +255,23 @@ impl<C: Core> Elab<C> {
         Ok(vec![g])
     }
 
-    /// Lean's `rcasesCore`.
+    /// Lean's `rcasesCore`, whose errors are at the pattern.
     #[allow(clippy::too_many_arguments)]
-    fn rc_core(
+    fn rc_core(&mut self, g: u32, fs: FVarSubst, clears: Vec<u32>, to_tag: &[(Syntax, u32)], e: Expr, pat: Pat, rest: Vec<(Pat, Expr)>) -> R<Goals> {
+        let at = pat.ref_stx().clone();
+        self.with_ref(&at, |me| me.rc_core_at(g, fs, clears, to_tag, e, pat, rest))
+    }
+
+    /// `rcasesCore`'s `asFVar`.
+    fn rcases_fvar(&mut self, e: Expr) -> R<u32> {
+        match self.m.st_ref().get(e) {
+            E::FVar(x) => Ok(x),
+            _ => self.throw_msg(crate::md!["Tactic `rcases` failed: `", e, "` is not a free variable"]),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rc_core_at(
         &mut self,
         g: u32,
         fs: FVarSubst,
@@ -272,7 +288,7 @@ impl<C: Core> Elab<C> {
             Pat::One(ref_stx, n) if n == rfl => {
                 self.synthesize(super::Postpone::No)?;
                 self.add_rcases_mdata_info(&ref_stx, e);
-                let E::FVar(x) = self.m.st_ref().get(e) else { return err("rcases: not a free variable") };
+                let x = self.rcases_fvar(e)?;
                 let (fs, g) = self.subst_eq(g, x, fs)?;
                 self.rc_continue(g, fs, clears, to_tag, rest)
             }
@@ -301,7 +317,7 @@ impl<C: Core> Elab<C> {
                 };
                 let et = self.m.infer(e)?;
                 if !self.m.is_def_eq(et, expected)? {
-                    return err("rcases: type mismatch of the scrutinee");
+                    return self.throw_type_mismatch("Tactic `rcases` failed: scrutinee", expected, et, e);
                 }
                 if let E::FVar(x) = self.m.st_ref().get(e) {
                     let expected = self.m.instantiate_mvars(expected);
@@ -326,13 +342,13 @@ impl<C: Core> Elab<C> {
             pat => {
                 let ref_stx = pat.ref_stx().clone();
                 self.add_rcases_mdata_info(&ref_stx, e);
-                let E::FVar(x) = self.m.st_ref().get(e) else { return err("rcases: not a free variable") };
+                let x = self.rcases_fvar(e)?;
                 self.synthesize(super::Postpone::No)?;
                 let t = self.m.infer(e)?;
                 let t = self.whnf_d(t)?;
                 let f = self.m.st_ref().app_fn(t);
-                let Some(ind) = self.m.st_ref().const_name(f) else { return err("rcases: not an inductive datatype") };
-                let (mut r, subs) = match self.m.const_kind(ind).cloned() {
+                let kind = self.m.st_ref().const_name(f).and_then(|c| self.m.const_kind(c).cloned());
+                let (mut r, subs) = match kind {
                     Some(crate::env::Kind::Induct { nparams, ctors, .. }) => {
                         let (names, r) = self.process_constructors(&ref_stx, nparams as usize, &ctors, &pat.as_alts());
                         (r, self.meta_cases(g, x, &names, true, None)?)
@@ -344,7 +360,7 @@ impl<C: Core> Elab<C> {
                         let sub = self.quot_induction(g, x, names[0])?;
                         (vec![(sub.ctor.unwrap(), pats)], vec![sub])
                     }
-                    _ => return err("rcases: not an inductive datatype"),
+                    _ => return self.throw_msg(crate::md!["Tactic `rcases` failed: `", e, " : ", t, "` is not an inductive datatype"]),
                 };
                 let mut out = Vec::new();
                 for s in subs {

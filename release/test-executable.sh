@@ -48,10 +48,10 @@ PY
 cat >"$work/stubs/curl" <<'CURL'
 #!/usr/bin/env bash
 set -eu
+url=${!#}
 while [ "$#" -gt 0 ] && [ "$1" != --output ]; do shift; done
-test "$#" = 3
-case "$3" in
-  */manifests/*.json.zst) echo "$3" >>"$HOME/requests"; printf 404; exit 0 ;;
+case "$url" in
+  */manifests/*.json.zst) echo "$url" >>"$HOME/requests"; printf 404; exit 0 ;;
   https://github.com/zksecurity/leap/releases/download/*-999.0/leap-kit-*-999.0-"$LEAP_TEST_PATCH"-linux-*.tar.zst|\
   https://github.com/zksecurity/leap/releases/download/*-999.0/leap-kit-*-999.0-"$LEAP_TEST_PATCH"-darwin-*.tar.zst) ;;
   *) exit 1 ;;

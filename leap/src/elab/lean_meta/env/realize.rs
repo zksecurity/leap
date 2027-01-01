@@ -1148,6 +1148,7 @@ fn propagate_submitted_outer_pending<C: Core>(outer: &mut crate::meta::Meta, inn
 #[cold]
 #[inline(never)]
 fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>) -> R<T> {
+    lean_rt::tasks::start_queued(rt)?;
     let enclosing = capture_enclosing_scope(rt);
     let suspended = suspend_live_scope(rt);
     let ctx = rt.host.exts.realizations.context(id);
@@ -1218,6 +1219,7 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
             drop(initial);
             f(rt)
         });
+        lean_rt::tasks::finish_scope(rt);
         if let Err(e) = super::flush_isolated_pending(rt) && result.is_ok() {
             result = Err(e);
         }
@@ -1284,7 +1286,6 @@ pub(in crate::elab::lean_meta) fn with_command_context<C: Core, T>(
     f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
     teardown: impl FnOnce(&mut crate::elab::Elab<C>, &mut crate::elab::Elab<C>),
 ) -> R<T> {
-    // Tasks that the caller's elaboration queued belong to its elaborator, and can outlive the one made here.
     lean_rt::tasks::start_queued(rt)?;
     let id = super::Env::of(frozen_env)?.scope();
     let enclosing = capture_enclosing_scope(rt);
@@ -1375,6 +1376,7 @@ fn activate_command<C: Core, T>(
     // Its first callback establishes the base at that callback's entry,
     // after any intervening native assignments.
     let result = f(rt);
+    lean_rt::tasks::finish_scope(rt);
     super::super::messages::freeze(rt);
     rt.host.adds_native = adds_native;
     rt.host.realizing = realizing;
@@ -1507,6 +1509,7 @@ pub(super) fn run_in_command_scope<C: Core>(
     if src_id == 0 {
         return super::super::state::isolated(rt, |rt| f(rt, input, command_state));
     }
+    lean_rt::tasks::start_queued(rt)?;
     let (input_str, file_name, file_map) = {
         let inp = input.borrow().downcast::<lean::InputContext>().map_err(Trap)?;
         (inp.input_string().to_owned(), inp.file_name().to_owned(), inp.file_map().to_owned())
@@ -1639,6 +1642,7 @@ pub(super) fn run_in_command_scope<C: Core>(
                     own_command_result_env(rt, out.borrow())?;
                     Ok(out)
                 });
+                lean_rt::tasks::finish_scope(rt);
                 super::super::messages::freeze(rt);
                 rt.host.source = prev_source;
                 rt.host.file_name_obj = prev_file_name;

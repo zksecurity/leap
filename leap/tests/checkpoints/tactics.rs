@@ -34,6 +34,12 @@ fn retried_declaration_replaces_the_refused_one() {
     check_project(&[("CompPoly", include_str!("../fixtures/retried_add_decl.lean"))]);
 }
 
+/// A tactic that grows its goal for ever reaches the heartbeat limit about as soon as in Lean.
+#[test]
+fn a_growing_goal_reaches_the_heartbeat_limit() {
+    check_project(&[("CompPoly", include_str!("../fixtures/growing_goal_reaches_the_limit.lean"))]);
+}
+
 /// Parallel tactic suggestions can share pending task results through references across runtimes.
 #[test]
 fn parallel_tactic_suggestions_share_pending_tasks() {
@@ -144,6 +150,13 @@ fn tactics_see_equations_behind_definitions() {
 #[test]
 fn subst_level_keeps_its_instantiation() {
     check_project(&[("CompPoly", include_str!("../fixtures/subst_level_unsimplified.lean"))]);
+}
+
+/// `rw … at` keeps a later hypothesis that a metavariable of the new type may depend on, by whichever of its declarations
+/// the metavariable's context names it; other tactics on hypotheses that were declared again work too.
+#[test]
+fn tactics_see_redeclared_hypotheses() {
+    check_project(&[("CompPoly", include_str!("../fixtures/redeclared_hypotheses.lean"))]);
 }
 
 /// A command that gives a simp set two simprocs runs Lean's handler twice; the second run's records leave out the

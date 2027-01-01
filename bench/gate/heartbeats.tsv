@@ -20,6 +20,7 @@
 # reason: the borrowed find?, hasMissing and global attribute searches share one SyntaxVisit per syntax node examined, including the match (lab/ideas/heartbeats.md, rules 2–4).
 # reason: A fiber switch transfers the whole counter and preserves the task's fractional native work in its registers. Only a public set clears the fraction (lab/ideas/heartbeats.md, rules 1, 5 and 6).
 # reason: Measure checker instructions once per endpoint reply in read_done, including across restage and replace_lost, without changing any heartbeat costs in lab/ideas/heartbeats.md
+# reason: the evaluation of Nat numerals (eval_nat) charges a Traverse unit for each operation it visits (rule 3 of lab/ideas/heartbeats.md): a comparison of sums walked all of them uncounted, so a goal that grows could run far past the limit
 leap/lean-native/src/emit.rs	alloc_ctor	native	58c1844ae1764170	1
 leap/lean-rt/src/externs.rs	table	read		1
 leap/lean-rt/src/externs.rs	table	set		1
@@ -78,6 +79,7 @@ leap/src/meta/defeq.rs	defeq_binding_go	unit	crate::units::Path::Defeq	1
 leap/src/meta/defeq.rs	defeq_go	unit	crate::units::Path::Defeq	1
 leap/src/meta/defeq.rs	eqv_go	unit	crate::units::Path::Eqv	1
 leap/src/meta/defeq.rs	eqv_small	unit	crate::units::Path::Eqv	1
+leap/src/meta/defeq.rs	eval_nat	unit	crate::units::Path::Traverse	1
 leap/src/meta/discr.rs	dt_all	unit	crate::units::Path::Traverse	1
 leap/src/meta/discr.rs	dt_all_inst	unit	crate::units::Path::Traverse	1
 leap/src/meta/discr.rs	dt_get_match_liberal	unit	crate::units::Path::Traverse	1

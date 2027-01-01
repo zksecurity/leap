@@ -590,7 +590,7 @@ impl<C: Core> Elab<C> {
         }
         let mut ids = Vec::new();
         for &ix in indices {
-            let E::FVar(i) = self.m.st_ref().get(ix) else { return false };
+            let Some(i) = self.local_of(ix) else { return false };
             if ids.contains(&i) {
                 return false;
             }
@@ -598,7 +598,7 @@ impl<C: Core> Elab<C> {
         }
         let lctx = self.m.lctx();
         for y in self.m.ctx_fvars(lctx) {
-            if y == x || ids.contains(&y) {
+            if self.m.st_ref().same_fvar(y, x) || ids.contains(&y) {
                 continue;
             }
             let d = self.m.fdecl(y);
@@ -622,13 +622,13 @@ impl<C: Core> Elab<C> {
             }
             match self.m.st_ref().get(e) {
                 E::FVar(y) => {
-                    if !ids.contains(&y) {
+                    if self.m.st_ref().fvar_pos(ids, y).is_none() {
                         return true;
                     }
                 }
                 E::MVar(m) => {
-                    let lctx = self.m.mdecl(m).lctx.clone();
-                    if self.m.ctx_fvars(lctx).iter().any(|y| !ids.contains(y)) {
+                    let lctx = self.m.mdecl(m).lctx;
+                    if self.m.ctx_fvars(lctx).iter().any(|&y| self.m.st_ref().fvar_pos(ids, y).is_none()) {
                         return true;
                     }
                 }
@@ -1086,5 +1086,26 @@ impl<C: Core> Elab<C> {
         };
         cache.insert(e, r);
         r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{core::Core as _, meta::MKind};
+
+    /// Whether a term depends on others than the indices, when it or a metavariable's context names these by earlier
+    /// declarations.
+    #[test]
+    fn a_dependency_on_an_index_is_seen_through_its_declarations() {
+        let (mut el, [a, z, _], now) = super::super::goal::with_aliases();
+        let here = el.m.lctx();
+        let prop = el.m.st.prop();
+        let original = el.m.mdecl(0).lctx;
+        el.m.set_lctx(original);
+        let hole = el.m.new_mvar(prop, MKind::Natural);
+        el.m.set_lctx(here);
+        for (e, ids, depends) in [(a, &now[..1], false), (z, &now[..1], true), (hole, &now[..], false), (hole, &now[1..], true)] {
+            assert_eq!(el.depends_on_non(e, ids), depends);
+        }
     }
 }
