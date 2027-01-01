@@ -1992,6 +1992,7 @@ pub fn emit_exe_module_with_refs_in_closure(
         info,
         world,
         allowed_mods,
+        None,
         debug_info,
         CguSplitConfig::single(),
         &[],
@@ -2006,10 +2007,16 @@ pub fn emit_exe_module_with_refs_in_closure(
 /// Emit standalone LLVM IR for one module split into one or more codegen units (cold startup CGUs
 /// compiled at `-O0` and balanced regular CGUs compiled at full `-O3`), together with a
 /// split-independent `canonical_ll_hash`.
+///
+/// When `runtime_only_core_mask` is `Some(core_mask)` for a `module` file, omit `meta` declarations,
+/// compiler-generated auxiliaries that transitively reference `meta` declarations or imports outside
+/// `(allowed_mods, core_mask)`, and `meta_initialize` / `initialize` so the resulting object has no
+/// references to pruned `meta`-only modules or core archives.
 pub fn emit_exe_module_cgus(
     info: &ExeModuleInfo<'_>,
     world: &ExeWorld,
     allowed_mods: Option<&ModSet>,
+    runtime_only_core_mask: Option<u8>,
     debug_info: bool,
     split_cfg: CguSplitConfig,
     hash_prefix: &[u8],
@@ -2052,6 +2059,77 @@ pub fn emit_exe_module_cgus(
         }
         let code = decode_code(&head, &mut callees);
         raw_decls.push((head, code, fname));
+    }
+
+    fn collect_block_callees(blk: &Block, callees: &[ExeName], out: &mut Vec<ExeName>) {
+        for ins in &blk.instrs {
+            if let Instr::VDecl(_, _, expr) = ins {
+                match expr {
+                    Expr::Fap(k, _) | Expr::Pap(k, _) => {
+                        if let Some(name) = callees.get(*k as usize) {
+                            out.push(name.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Term::Case(_, _, _, alts) = &*blk.term {
+            for (_, _, sub) in alts {
+                collect_block_callees(sub, callees, out);
+            }
+        }
+    }
+
+    let runtime_only = runtime_only_core_mask.is_some() && info.is_module;
+    if let Some(rt_core_mask) = runtime_only_core_mask
+        && info.is_module
+    {
+        let mut all_local_names: FxHashSet<ExeName> =
+            FxHashSet::with_capacity_and_hasher(raw_decls.len() + extern_heads.len(), Default::default());
+        for (_, _, fname) in &raw_decls {
+            all_local_names.insert(fname.clone());
+        }
+        for (_, fname) in &extern_heads {
+            all_local_names.insert(fname.clone());
+        }
+        let mut comptime_only: FxHashSet<ExeName> = info.meta_decls.clone();
+        let decl_callees: Vec<Vec<ExeName>> = raw_decls
+            .iter()
+            .map(|(_, code, _)| {
+                let mut refs = Vec::new();
+                collect_block_callees(&code.body, &callees.names, &mut refs);
+                for jp in &code.jps {
+                    collect_block_callees(&jp.body, &callees.names, &mut refs);
+                }
+                refs
+            })
+            .collect();
+        loop {
+            let mut progress = false;
+            for ((_, _, fname), refs) in raw_decls.iter().zip(&decl_callees) {
+                if comptime_only.contains(fname) {
+                    continue;
+                }
+                let bad = refs.iter().any(|r| {
+                    if all_local_names.contains(r) {
+                        comptime_only.contains(r)
+                    } else {
+                        !world.decl_available_at_runtime(r, allowed_mods, rt_core_mask)
+                    }
+                });
+                if bad {
+                    comptime_only.insert(fname.clone());
+                    progress = true;
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        raw_decls.retain(|(_, _, fname)| !comptime_only.contains(fname));
+        extern_heads.retain(|(_, fname)| !comptime_only.contains(fname));
+        ordered_decls.retain(|(fname, _, _)| !comptime_only.contains(fname));
     }
 
     // Reconstruct or finalize this module's borrowed-argument workers using strictly `allowed_mods`
@@ -2165,25 +2243,6 @@ pub fn emit_exe_module_cgus(
     // promoted to `static_ground`, such as static constructors and 0-capture closures) so module
     // initialization can initialize pure non-closed nullary globals before any init hook or other
     // global that reaches them through a static ground closure or constructor.
-    fn collect_block_callees(blk: &Block, callees: &[ExeName], out: &mut Vec<ExeName>) {
-        for ins in &blk.instrs {
-            if let Instr::VDecl(_, _, expr) = ins {
-                match expr {
-                    Expr::Fap(k, _) | Expr::Pap(k, _) => {
-                        if let Some(name) = callees.get(*k as usize) {
-                            out.push(name.clone());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if let Term::Case(_, _, _, alts) = &*blk.term {
-            for (_, _, sub) in alts {
-                collect_block_callees(sub, callees, out);
-            }
-        }
-    }
     let mut local_deps: FxHashMap<ExeName, Vec<ExeName>> = FxHashMap::default();
     let mut local_decl_set: FxHashSet<ExeName> = FxHashSet::default();
     for (_, _, fname) in &raw_decls {
@@ -3108,7 +3167,9 @@ pub fn emit_exe_module_cgus(
         emit_init_ok_return(body_out);
     };
 
-    if info.is_module {
+    if info.is_module && runtime_only {
+        emit_phase_init(InitPhase::Runtime, &mut init_ir);
+    } else if info.is_module {
         emit_phase_init(InitPhase::Runtime, &mut init_ir);
         emit_phase_init(InitPhase::Comptime, &mut init_ir);
         let all_sym = init_fn_sym(&info.module_name, info.pkg.as_deref(), InitPhase::All);

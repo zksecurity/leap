@@ -463,10 +463,26 @@ pub struct FlatBaseWorld {
     strings_off: usize,
 }
 
-const FLAT_BASE_MAGIC: &[u8; 8] = b"LEAPBW04";
+const FLAT_BASE_MAGIC: &[u8; 8] = b"LEAPBW05";
 const FLAT_BASE_HEADER: usize = 120;
 const FLAT_MOD_ENTRY: usize = 24;
 const FLAT_DECL_ENTRY: usize = 20;
+
+pub const CORE_STD: u8 = 1 << 0;
+pub const CORE_LEAN: u8 = 1 << 1;
+pub const CORE_LAKE: u8 = 1 << 2;
+
+fn base_mod_core_layer(name: &ExeName) -> u8 {
+    if name.is_in_namespace("Lake") {
+        3
+    } else if name.is_in_namespace("Lean") {
+        2
+    } else if name.is_in_namespace("Std") {
+        1
+    } else {
+        0
+    }
+}
 
 fn encode_exe_name_bytes(name: &ExeName) -> Result<Vec<u8>, String> {
     let n = u16::try_from(name.0.len()).map_err(|_| "ExeName too many segments".to_owned())?;
@@ -575,6 +591,7 @@ impl FlatBaseWorld {
     ) -> Result<Self, String> {
         struct DeclRec {
             has_ir: bool,
+            core_layer: u8,
             pkg: Option<String>,
             export: Option<String>,
             params: Vec<Ty>,
@@ -590,8 +607,10 @@ impl FlatBaseWorld {
         world.nullary_types = FxHashMap::default();
         world.closed_terms = FxHashSet::default();
         world.module_ids = FxHashMap::default();
+        let mod_core_layers: Vec<u8> = world.module_names.iter().map(base_mod_core_layer).collect();
         world.module_names = Vec::new();
-        world.decl_module_id = FxHashMap::default();
+        let decl_module_id = std::mem::take(&mut world.decl_module_id);
+        let aux_decl_module_id = std::mem::take(&mut world.aux_decl_module_id);
         world.borrow_workers = FxHashMap::default();
         world.module_borrow_workers = FxHashMap::default();
 
@@ -631,11 +650,19 @@ impl FlatBaseWorld {
             }
         }
 
+        let decl_layer = |fname: &ExeName| -> u8 {
+            decl_module_id
+                .get(fname)
+                .or_else(|| aux_decl_module_id.get(fname))
+                .and_then(|&mid| mod_core_layers.get(mid as usize).copied())
+                .unwrap_or(0)
+        };
         let mut decl_items: Vec<([u8; 16], DeclRec)> = Vec::with_capacity(
             world.decl_sigs.len() + world.decl_export.len() + world.c_externs.len(),
         );
         for (fname, (params, ret)) in world.decl_sigs.drain() {
             let key = exe_name_key(&fname);
+            let core_layer = decl_layer(&fname);
             let orig_borrow = world.orig_borrows.remove(&fname).unwrap_or(0);
             let pkg = world.decl_pkg.remove(&fname).flatten();
             let export = world.decl_export.remove(&fname);
@@ -646,6 +673,7 @@ impl FlatBaseWorld {
                 key,
                 DeclRec {
                     has_ir: true,
+                    core_layer,
                     pkg,
                     export,
                     params,
@@ -659,11 +687,13 @@ impl FlatBaseWorld {
         }
         for (fname, export) in world.decl_export.drain() {
             let key = exe_name_key(&fname);
+            let core_layer = decl_layer(&fname);
             let extern_kind = world.c_externs.remove(&fname).map(|c| c.kind);
             decl_items.push((
                 key,
                 DeclRec {
                     has_ir: false,
+                    core_layer,
                     pkg: None,
                     export: Some(export),
                     params: Vec::new(),
@@ -677,10 +707,12 @@ impl FlatBaseWorld {
         }
         for (fname, cext) in world.c_externs.drain() {
             let key = exe_name_key(&fname);
+            let core_layer = decl_layer(&fname);
             decl_items.push((
                 key,
                 DeclRec {
                     has_ir: false,
+                    core_layer,
                     pkg: None,
                     export: None,
                     params: Vec::new(),
@@ -692,6 +724,9 @@ impl FlatBaseWorld {
                 },
             ));
         }
+        drop(decl_module_id);
+        drop(aux_decl_module_id);
+        drop(mod_core_layers);
         drop(world);
 
         decl_items.sort_unstable_by_key(|r| r.0);
@@ -725,7 +760,7 @@ impl FlatBaseWorld {
             let nparams = u16::try_from(rec.params.len())
                 .map_err(|_| "base world decl has > u16::MAX params".to_owned())?;
             payload.push(flags);
-            payload.push(ty_serde::to_u8(rec.ret));
+            payload.push(ty_serde::to_u8(rec.ret) | ((rec.core_layer & 0x3) << 6));
             payload.extend_from_slice(&nparams.to_le_bytes());
             for (i, ty) in rec.params.iter().enumerate() {
                 let borrow_bit = if i < 64 && (rec.orig_borrow & (1u64 << i)) != 0 {
@@ -936,7 +971,7 @@ impl FlatBaseWorld {
     )> {
         let off = self.find_decl_payload(name)?;
         let flags = self.bytes[off];
-        let ret = ty_serde::from_u8(self.bytes[off + 1]).ok()?;
+        let ret = ty_serde::from_u8(self.bytes[off + 1] & 0x3f).ok()?;
         let nparams = read_u16_le(&self.bytes, off + 2) as usize;
         let mut pos = off + 4;
         if pos + nparams > self.strings_off {
@@ -1072,10 +1107,15 @@ impl FlatBaseWorld {
             return None;
         }
         if read_u16_le(&self.bytes, off + 2) == 0 {
-            ty_serde::from_u8(self.bytes[off + 1]).ok()
+            ty_serde::from_u8(self.bytes[off + 1] & 0x3f).ok()
         } else {
             None
         }
+    }
+
+    pub fn decl_core_layer(&self, name: &ExeName) -> Option<u8> {
+        let off = self.find_decl_payload(name)?;
+        Some((self.bytes[off + 1] >> 6) & 0x3)
     }
 
     pub fn has_c_extern(&self, name: &ExeName) -> bool {
@@ -1340,6 +1380,9 @@ pub struct ExeWorld {
     /// Owning module ID of every known declaration.
     #[serde(skip)]
     pub decl_module_id: FxHashMap<ExeName, u32>,
+    /// Owning module ID of non-IR `export`/`extern` declarations (for runtime-layer filtering).
+    #[serde(skip)]
+    pub aux_decl_module_id: FxHashMap<ExeName, u32>,
     /// `@[export]` C symbol of every exported declaration across all modules.
     pub decl_export: FxHashMap<ExeName, String>,
     /// Lean names of declarations backed by C extern entries (including empty/inline externs).
@@ -1443,6 +1486,7 @@ impl ExeWorld {
         }
         for (d, s) in &delta.decl_export {
             self.decl_export.insert(d.clone(), s.clone());
+            self.aux_decl_module_id.entry(d.clone()).or_insert(mod_id);
         }
         let mut local_externs: FxHashMap<&ExeName, &ExternEntryKind> = FxHashMap::default();
         for (d, k) in &delta.extern_attrs {
@@ -1494,6 +1538,7 @@ impl ExeWorld {
             }
         }
         for (fname, kind) in &delta.extern_attrs {
+            self.aux_decl_module_id.entry(fname.clone()).or_insert(mod_id);
             if !self.c_externs.contains_key(fname) {
                 let (ptys, ret) = self
                     .decl_sigs
@@ -1539,6 +1584,40 @@ impl ExeWorld {
             return allowed.contains(mid) || self.stock_core_mod_ids.contains(mid);
         }
         self.base.as_ref().is_some_and(|b| b.contains_ir_decl(name))
+    }
+
+    /// Whether an external declaration `name` is available to runtime code compiled against
+    /// `allowed_mods` and core static archives `core_mask` (`CORE_STD` / `CORE_LEAN` / `CORE_LAKE`).
+    pub fn decl_available_at_runtime(
+        &self,
+        name: &ExeName,
+        allowed_mods: Option<&ModSet>,
+        core_mask: u8,
+    ) -> bool {
+        let layer_allowed = |layer: u8| match layer {
+            0 => true,
+            1 => (core_mask & (CORE_STD | CORE_LEAN | CORE_LAKE)) != 0,
+            2 => (core_mask & (CORE_LEAN | CORE_LAKE)) != 0,
+            _ => (core_mask & CORE_LAKE) != 0,
+        };
+        if let Some(&mid) = self
+            .decl_module_id
+            .get(name)
+            .or_else(|| self.aux_decl_module_id.get(name))
+        {
+            if self.stock_core_mod_ids.contains(mid) {
+                let layer = self
+                    .module_names
+                    .get(mid as usize)
+                    .map_or(0, base_mod_core_layer);
+                return layer_allowed(layer);
+            }
+            return allowed_mods.is_none_or(|a| a.contains(mid));
+        }
+        self.base
+            .as_ref()
+            .and_then(|b| b.decl_core_layer(name))
+            .is_some_and(layer_allowed)
     }
 
     pub fn arity_in_closure(&self, name: &ExeName, allowed_mods: Option<&ModSet>) -> Option<usize> {
@@ -2779,5 +2858,12 @@ mod tests {
         assert!(!flat_world.is_stock_core_decl(&fn_add));
         assert_eq!(flat_world.arity(&fn_add), Some(1));
         assert_eq!(flat_world.c_name(&fn_add), "lp_app_Nat_add");
+
+        // Core-layer filtering: `Init` is always available, `Lean` requires `CORE_LEAN`.
+        assert!(flat_world.decl_available_at_runtime(&fn_null, None, 0));
+        assert!(!flat_world.decl_available_at_runtime(&fn_exp, None, 0));
+        assert!(flat_world.decl_available_at_runtime(&fn_exp, None, CORE_LEAN));
+        assert!(!flat_world.decl_available_at_runtime(&fn_ext_only, None, 0));
+        assert!(flat_world.decl_available_at_runtime(&fn_ext_only, None, CORE_LEAN));
     }
 }

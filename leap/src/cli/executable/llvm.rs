@@ -820,6 +820,7 @@ pub(super) fn emit_module_from_artifact(
     direct: &[DirectImport],
     uses_lean_pkg: bool,
     allowed_mods: &ModSet,
+    runtime_only_core_mask: Option<u8>,
     world: &ExeWorld,
     compiler_id: &[u8; 32],
     abi_sha256: &str,
@@ -830,6 +831,10 @@ pub(super) fn emit_module_from_artifact(
     let mut prefix = blake3::Hasher::new();
     prefix.update(compiler_id);
     prefix.update(abi_sha256.as_bytes()).update(b"\0");
+    match runtime_only_core_mask {
+        None => prefix.update(&[0u8]),
+        Some(mask) => prefix.update(&[1u8, mask]),
+    };
     flags.hash_into(&mut prefix);
     let prefix_bytes = *prefix.finalize().as_bytes();
 
@@ -926,6 +931,7 @@ pub(super) fn emit_module_from_artifact(
             &info,
             world,
             Some(allowed_mods),
+            runtime_only_core_mask,
             flags.debug,
             split_cfg,
             &prefix_bytes,
