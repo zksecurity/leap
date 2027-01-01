@@ -17,8 +17,8 @@ clear-release = ["vlean-verify/clear-release"]
 draft-release = ["vlean-verify/draft-release"]
 
 [dependencies]
-vlean-hash = { git = "https://github.com/zksecurity/vlean", rev = "99a52cc47ba51ef41139aa673e9b9d7b0acec7a9" }
-vlean-verify = { git = "https://github.com/zksecurity/vlean", rev = "99a52cc47ba51ef41139aa673e9b9d7b0acec7a9" }
+vlean-hash = { git = "https://github.com/zksecurity/vlean", rev = "e0bfa19ed99f41c609c792a71b7d3ec23098d838" }
+vlean-verify = { git = "https://github.com/zksecurity/vlean", rev = "e0bfa19ed99f41c609c792a71b7d3ec23098d838" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
