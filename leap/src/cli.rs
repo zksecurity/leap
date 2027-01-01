@@ -409,7 +409,12 @@ struct BuildCfg {
     replay_deps: bool,
     /// Whether a root that only imports may wait for the kernel ([`WaitingRoots`]): in a `leap build` of whole targets.
     defer_roots: bool,
+    /// Suppress end-of-build summary lines on stdout/stderr (set on internal LSP dependency builds whose
+    /// failure output is parsed by `split_dep_build_failure`; `.lake/leap/build.log` still records them).
+    suppress_summary: bool,
 }
+
+const NO_BUILD_SUMMARY_ENV: &str = "LEAP_NO_BUILD_SUMMARY";
 
 impl BuildCfg {
     fn new(stream: LogStream, opts: &CliOptions) -> Self {
@@ -441,6 +446,7 @@ impl BuildCfg {
             olean_only: opts.olean_only,
             replay_deps: true,
             defer_roots: false,
+            suppress_summary: std::env::var_os(NO_BUILD_SUMMARY_ENV).is_some_and(|v| v == "1"),
         }
     }
 
@@ -3239,11 +3245,10 @@ fn run_standalone_plan_build(
         .filter(|m| !m.warnings.is_empty())
         .map(|m| (m.name.clone(), m.warnings.clone()))
         .collect();
-    let log_path = temp.path().join("build.log");
-    let failed = match run_build_streaming(
+    let failed = run_build_streaming(
         build.current_dir(display_root).stdin(Stdio::null()),
         &out,
-        &log_path,
+        &temp.path().join("build.log"),
         display_root,
         &files,
         &stream_warnings,
@@ -3254,14 +3259,7 @@ fn run_standalone_plan_build(
         false,
         &scope,
         None,
-    ) {
-        StreamOutcome::Completed { failed } => failed,
-        StreamOutcome::Interrupted { unfinished, .. } => {
-            keep_interrupted_log(cfg, &log_path, &unfinished);
-            check_received_signal();
-            exit_clean(130);
-        }
-    };
+    );
     if failed.is_empty() { 0 } else { 1 }
 }
 
@@ -5926,7 +5924,7 @@ impl Workspace {
             let extra: Vec<_> = modules.iter().filter(|m| !dep_names.contains(m.as_str())).cloned().collect();
             drop(dep_names);
             all_targets.extend(extra);
-            let (run_failed, counts) = match self.run(
+            let (run_failed, counts) = self.run(
                 plan,
                 native_files,
                 &verified_natives,
@@ -5943,19 +5941,7 @@ impl Workspace {
                 dynlibs,
                 exe_programs,
                 &mut exe_handoff,
-            ) {
-                RunOutcome::Completed { failed, counts } => (failed, counts),
-                RunOutcome::Interrupted { counts, unfinished } => {
-                    self.finish_interrupted_build(
-                        &run_out,
-                        &mut run_out_guard,
-                        &mut run_log_guard,
-                        counts,
-                        &unfinished,
-                        cfg,
-                    );
-                }
-            };
+            );
             failed = run_failed;
             let full = self.dependency_set(plan, &native_keys, cfg.no_olean, true);
             if full.is_some() && !has_ad_hoc {
@@ -5990,7 +5976,7 @@ impl Workspace {
                 }
                 None => (toolchain.to_path_buf(), Vec::new()),
             };
-            let (own_failed, counts) = match self.run(
+            let (own_failed, counts) = self.run(
                 plan,
                 native_files,
                 &verified_natives,
@@ -6007,19 +5993,7 @@ impl Workspace {
                 dynlibs,
                 exe_programs,
                 &mut exe_handoff,
-            ) {
-                RunOutcome::Completed { failed, counts } => (failed, counts),
-                RunOutcome::Interrupted { counts, unfinished } => {
-                    self.finish_interrupted_build(
-                        &run_out,
-                        &mut run_out_guard,
-                        &mut run_log_guard,
-                        counts,
-                        &unfinished,
-                        cfg,
-                    );
-                }
-            };
+            );
             for m in own_failed {
                 if !failed.contains(&m) {
                     failed.push(m);
@@ -6441,39 +6415,11 @@ impl Workspace {
         Ok(())
     }
 
-    /// Publish an interrupted build's `status.jsonl` and `build.log`, print the summary and
-    /// unfinished kernel checks from that same `BuildCounts`, and exit with the signal's code.
-    fn finish_interrupted_build(
-        &self,
-        run_out: &Path,
-        run_out_guard: &mut TempPath,
-        run_log_guard: &mut TempPath,
-        counts: BuildCounts,
-        unfinished: &crate::kernel::running::Unfinished,
-        cfg: BuildCfg,
-    ) -> ! {
-        for (error, _) in unfinished.errors.iter().filter(|(_, told)| !told) {
-            log_error(cfg, error);
-        }
-        if let Some(summary) = counts.format_summary() {
-            log_line(cfg, &summary);
-        }
-        if self.publish_build_output(run_out, run_out_guard, run_log_guard).is_ok() {
-            for check in &unfinished.checks {
-                log_line(cfg, check);
-            }
-            let kept = self.state.join("build.log");
-            log_line(cfg, &format!("The build was interrupted. Its log: {}", kept.display()));
-        }
-        check_received_signal();
-        exit_clean(130);
-    }
-
     /// Build the requested modules over `base`, scheduling the remaining dependencies with them
     /// when `with_dependencies` supplies the combined target list. Replay a fully cached build in
     /// plan order, otherwise stream the child build's progress. Streaming consumes the plan's
-    /// modules and native keys unless dependency packing needs them. Return the build's outcome
-    /// (completed with failed modules and status counts, or interrupted with settled counts).
+    /// modules and native keys unless dependency packing needs them. Return the failed modules and
+    /// the build's outcome counts derived from `status.jsonl`.
     #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
@@ -6493,7 +6439,7 @@ impl Workspace {
         dynlibs: &[PathBuf],
         exe_programs: Option<&executable::Programs>,
         exe_handoff: &mut Option<executable::PipelineHandoff>,
-    ) -> RunOutcome {
+    ) -> (Vec<String>, BuildCounts) {
         let is_deps = with_dependencies.is_some();
         let scheduled = with_dependencies.as_deref().unwrap_or(requested);
         // The earlier build's outputs and log go: what the parts' logs hold is this build's.
@@ -6503,12 +6449,7 @@ impl Workspace {
         let base_view = crate::build::deps::SetView::Manifest(&base_set);
         let present: rustc_hash::FxHashSet<&str> = base_set.names().collect();
         let scope = ReportScope::new(plan, requested, lean_file);
-        let scheduled_closure = transitive_module_closure(plan, scheduled);
-        let unbuilt: Vec<&crate::build::plan::Module> = plan
-            .modules
-            .iter()
-            .filter(|m| scheduled_closure.contains(m.name.as_str()) && !present.contains(m.name.as_str()))
-            .collect();
+        let unbuilt: Vec<&crate::build::plan::Module> = plan.modules.iter().filter(|m| !present.contains(m.name.as_str())).collect();
 
         // Replay diagnostics and Lake plan warnings for packed dependency-set modules in the transitive
         // import closure of `requested`, matching stock Lake's per-command trace replay without re-reading
@@ -6622,7 +6563,7 @@ impl Workspace {
             // It ends as a build that made nothing.
             std::fs::create_dir_all(out).and_then(|()| std::fs::write(out.join("status.jsonl"), "")).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display())));
             dep_failed.push(missing);
-            return RunOutcome::Completed { failed: dep_failed, counts: BuildCounts::default() };
+            return (dep_failed, BuildCounts::default());
         }
         let any_required_iface_hit = match exact_set {
             ExactSet::None => false,
@@ -6664,21 +6605,26 @@ impl Workspace {
             let hits: Vec<(String, crate::build::user_cache::Entry, bool)> =
                 hits.into_iter().map(|(m, _, entry, is_iface)| (m, entry, is_iface)).collect();
             let base_stand_ins = base_on_stand_ins(&base_set, plan);
-            cached_build(&cache, plan, &base_stand_ins, out, &hits);
+            let mut counts = cached_build(&cache, plan, &base_stand_ins, out, &hits);
             let waiting_names: Vec<String> = if let Some(roots) = still_waiting {
-                let names = roots.iter().map(|r| r.module.clone()).collect();
+                let names: Vec<String> = roots.iter().map(|r| r.module.clone()).collect();
                 WaitingRoots::add_rows(&roots, out);
+                counts.cached += names.len();
                 names
             } else {
                 Vec::new()
             };
-            let counts = BuildCounts::from_status_jsonl(&out.join("status.jsonl"));
+            debug_assert_eq!(counts, BuildCounts::from_status_jsonl(&out.join("status.jsonl")));
             append_build_log_summary(&out.with_extension("log"), &counts);
             if !is_deps && counts.cached > 0 {
                 let n = counts.cached;
                 let noun = if n == 1 { "module" } else { "modules" };
                 log_progress(cfg, &format!("Workspace modules up to date ({n} {noun} cached)."));
-            } else if is_deps && !cfg.is_verbose() && let Some(summary) = counts.format_summary() {
+            } else if is_deps
+                && !cfg.is_verbose()
+                && !cfg.suppress_summary
+                && let Some(summary) = counts.format_summary()
+            {
                 log_line(cfg, &summary);
             }
             let total = replayed_count + counts.total();
@@ -6703,7 +6649,7 @@ impl Workspace {
                     dep_failed.push(m);
                 }
             }
-            RunOutcome::Completed { failed: dep_failed, counts }
+            (dep_failed, counts)
         } else {
             let cached: rustc_hash::FxHashSet<&str> = hits.iter().map(|(m, _, _, _)| m.as_str()).collect();
             let from_stock: Vec<_> = unbuilt.iter().copied().filter(|m| Some(m.file.as_path()) != checked).collect();
@@ -6716,7 +6662,7 @@ impl Workspace {
                         dep_failed.push(m.name.clone());
                     }
                 }
-                return RunOutcome::Completed { failed: dep_failed, counts: BuildCounts::default() };
+                return (dep_failed, BuildCounts::default());
             }
             if !is_deps && !cfg.olean_only {
                 let n = unbuilt.len();
@@ -7032,7 +6978,6 @@ impl Workspace {
             drop(hits);
             drop(preferred_stand_ins);
             drop(settings);
-            drop(scheduled_closure);
             drop(unbuilt);
             drop(present);
             drop(base_set);
@@ -7053,7 +6998,7 @@ impl Workspace {
             self.join_pack_prewarm();
             crate::elab::return_freed_memory();
             let log_path = out.with_extension("log");
-            let stream_outcome = run_build_streaming(
+            let own_failed = run_build_streaming(
                 build.current_dir(&self.dir).stdin(Stdio::null()),
                 out,
                 &log_path,
@@ -7068,26 +7013,6 @@ impl Workspace {
                 &scope,
                 exe_pipeline.as_ref(),
             );
-            let own_failed = match stream_outcome {
-                StreamOutcome::Completed { failed } => failed,
-                StreamOutcome::Interrupted { unfinished, settled_rows } => {
-                    if let Some(mut pipe) = exe_pipeline.take() {
-                        pipe.cancel();
-                    }
-                    drop(ws_lease);
-                    drop(stand_ins_spill);
-                    drop(run_plan_guard);
-                    let _ = write_interrupted_status_jsonl(
-                        out,
-                        ws_status_spill.as_ref().map(TempPath::path),
-                        &stream_files,
-                        &settled_rows,
-                    );
-                    let counts = BuildCounts::from_status_jsonl(&out.join("status.jsonl"));
-                    let _ = write_interrupted_log_tail(&log_path, &counts, &unfinished);
-                    return RunOutcome::Interrupted { counts, unfinished };
-                }
-            };
             if let Some(mut pipe) = exe_pipeline.take() {
                 if own_failed.is_empty() && dep_failed.is_empty() {
                     *exe_handoff = pipe.stop_for_link();
@@ -7142,7 +7067,8 @@ impl Workspace {
             }
             let counts = BuildCounts::from_status_jsonl(&out.join("status.jsonl"));
             append_build_log_summary(&log_path, &counts);
-            if (counts.failed > 0 || counts.blocked > 0 || (counts.cached > 0 && !cfg.is_verbose()))
+            if !cfg.suppress_summary
+                && (counts.failed > 0 || counts.blocked > 0 || (counts.cached > 0 && !cfg.is_verbose()))
                 && let Some(summary) = counts.format_summary()
             {
                 log_line(cfg, &summary);
@@ -7152,7 +7078,7 @@ impl Workspace {
                     dep_failed.push(m);
                 }
             }
-            RunOutcome::Completed { failed: dep_failed, counts }
+            (dep_failed, counts)
         }
     }
 
@@ -9639,7 +9565,7 @@ impl Workspace {
         std::os::unix::process::CommandExt::process_group(&mut child, 0);
         // A command of its own, not of this build's: neither its evictions' file nor its language server's set.
         child.arg("cache").args(args).current_dir(&self.dir)
-            .env_remove(crate::build::partial::EVICT_VAR).env_remove("LEAP_EXACT_SET").env_remove("LEAP_LEAN_PATH")
+            .env_remove(crate::build::partial::EVICT_VAR).env_remove("LEAP_EXACT_SET").env_remove(NO_BUILD_SUMMARY_ENV).env_remove("LEAP_LEAN_PATH")
             .stdin(std::process::Stdio::null()).stdout(out).stderr(err);
         // Its pid, `.lake/leap/NAME.pid`, which a caller can wait on.
         match child.spawn() {
@@ -11826,15 +11752,13 @@ struct BuildCounts {
     failed: usize,
     /// Modules skipped because an import failed (`status == "blocked"`).
     blocked: usize,
-    /// Modules not settled before interruption (`status == "interrupted"`).
-    interrupted: usize,
     /// Modules whose built artifacts came from stock `.olean` files (`status == "built"` and `olean == true`).
     from_oleans: usize,
 }
 
 impl BuildCounts {
     fn total(&self) -> usize {
-        self.cached + self.built + self.failed + self.blocked + self.interrupted
+        self.cached + self.built + self.failed + self.blocked
     }
 
     fn from_status_str(text: &str) -> Self {
@@ -11844,7 +11768,6 @@ impl BuildCounts {
             Built { olean: bool },
             Failed,
             Blocked,
-            Interrupted,
         }
         #[derive(serde::Deserialize)]
         struct StatusCountRow<'a> {
@@ -11875,7 +11798,6 @@ impl BuildCounts {
                 Some("built") => Outcome::Built { olean: row.olean },
                 Some("failed") => Outcome::Failed,
                 Some("blocked") => Outcome::Blocked,
-                Some("interrupted") => Outcome::Interrupted,
                 _ => continue,
             };
             by_module.insert(module, outcome);
@@ -11897,7 +11819,6 @@ impl BuildCounts {
                 }
                 Outcome::Failed => counts.failed += 1,
                 Outcome::Blocked => counts.blocked += 1,
-                Outcome::Interrupted => counts.interrupted += 1,
             }
         }
         counts
@@ -11909,7 +11830,7 @@ impl BuildCounts {
 
     /// Format the build's module counts as a single summary line. Every listed count sums to `self.total()`.
     fn format_summary(&self) -> Option<String> {
-        let mut parts: Vec<(usize, &str)> = Vec::with_capacity(5);
+        let mut parts: Vec<(usize, &str)> = Vec::with_capacity(4);
         if self.cached > 0 {
             parts.push((self.cached, "cached"));
             parts.push((self.built, "built"));
@@ -11922,9 +11843,6 @@ impl BuildCounts {
         if self.blocked > 0 {
             parts.push((self.blocked, "blocked"));
         }
-        if self.interrupted > 0 {
-            parts.push((self.interrupted, "interrupted"));
-        }
         let &(first_n, first_label) = parts.first()?;
         let noun = if first_n == 1 { "module" } else { "modules" };
         let mut out = format!("{first_n} {noun} {first_label}");
@@ -11932,33 +11850,6 @@ impl BuildCounts {
             out.push_str(&format!(", {n} {label}"));
         }
         Some(out)
-    }
-
-    /// Whether `line` is a summary line formatted by [`BuildCounts::format_summary`].
-    fn is_summary_line(line: &str) -> bool {
-        let mut parts = line.split(", ");
-        let Some(first) = parts.next() else {
-            return false;
-        };
-        let mut words = first.split(' ');
-        let (Some(n), Some(noun), Some(label), None) =
-            (words.next(), words.next(), words.next(), words.next())
-        else {
-            return false;
-        };
-        if n.parse::<usize>().is_err()
-            || !matches!(noun, "module" | "modules")
-            || !matches!(label, "cached" | "built" | "failed" | "blocked" | "interrupted")
-        {
-            return false;
-        }
-        parts.all(|part| {
-            let mut words = part.split(' ');
-            matches!(
-                (words.next(), words.next(), words.next()),
-                (Some(n), Some("built" | "failed" | "blocked" | "interrupted"), None) if n.parse::<usize>().is_ok()
-            )
-        })
     }
 }
 
@@ -11970,93 +11861,6 @@ fn append_build_log_summary(log_path: &Path, counts: &BuildCounts) {
     if let Ok(mut file) = std::fs::File::options().create(true).append(true).open(log_path) {
         let _ = writeln!(file, "build summary: {summary}");
     }
-}
-
-/// Assemble `out/status.jsonl` for an interrupted build from any workspace-prefix cached rows,
-/// the last settled row per module streamed before interruption, and `"interrupted"` rows for
-/// every remaining planned module, so `status.jsonl`, `build.log`, and the terminal summary agree.
-fn write_interrupted_status_jsonl(
-    out: &Path,
-    ws_status_spill: Option<&Path>,
-    planned_stream: &[(Box<str>, Box<Path>)],
-    settled: &rustc_hash::FxHashMap<String, String>,
-) -> std::io::Result<()> {
-    std::fs::create_dir_all(out)?;
-    let mut combined = String::new();
-    if let Some(spill) = ws_status_spill
-        && let Ok(ws_lines) = std::fs::read_to_string(spill)
-    {
-        combined.push_str(&ws_lines);
-        if !combined.is_empty() && !combined.ends_with('\n') {
-            combined.push('\n');
-        }
-    }
-    let mut written: rustc_hash::FxHashSet<&str> = Default::default();
-    for (module, _) in planned_stream {
-        written.insert(module.as_ref());
-        if let Some(line) = settled.get(module.as_ref()) {
-            combined.push_str(line);
-            combined.push('\n');
-        } else {
-            let row = serde_json::json!({"module": module.as_ref(), "status": "interrupted"});
-            combined.push_str(&row.to_string());
-            combined.push('\n');
-        }
-    }
-    let mut extras: Vec<(&str, &str)> = settled
-        .iter()
-        .filter(|(m, _)| !written.contains(m.as_str()))
-        .map(|(m, line)| (m.as_str(), line.as_str()))
-        .collect();
-    extras.sort_unstable_by_key(|&(m, _)| m);
-    for (_, line) in extras {
-        combined.push_str(line);
-        combined.push('\n');
-    }
-    let status_path = out.join("status.jsonl");
-    let tmp = out.join(format!("status.jsonl.tmp.{}", leap_sys::fs::unique_name()));
-    std::fs::write(&tmp, combined)?;
-    std::fs::rename(&tmp, &status_path)
-}
-
-fn write_interrupted_log_tail(
-    log_path: &Path,
-    counts: &BuildCounts,
-    unfinished: &crate::kernel::running::Unfinished,
-) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut log = std::fs::File::options().create(true).append(true).open(log_path)?;
-    writeln!(log, "the build was interrupted")?;
-    if let Some(summary) = counts.format_summary() {
-        writeln!(log, "build summary: {summary}")?;
-    }
-    unfinished
-        .errors
-        .iter()
-        .map(|(error, _)| error)
-        .chain(&unfinished.checks)
-        .try_for_each(|line| writeln!(log, "{line}"))
-}
-
-enum StreamOutcome {
-    Completed {
-        failed: Vec<String>,
-    },
-    Interrupted {
-        unfinished: crate::kernel::running::Unfinished,
-        settled_rows: rustc_hash::FxHashMap<String, String>,
-    },
-}
-
-enum RunOutcome {
-    Completed {
-        failed: Vec<String>,
-        counts: BuildCounts,
-    },
-    Interrupted {
-        counts: BuildCounts,
-        unfinished: crate::kernel::running::Unfinished,
-    },
 }
 
 /// Run a child `leap-elab build` process in a managed process group while streaming completed module
@@ -12076,7 +11880,7 @@ fn run_build_streaming(
     is_deps: bool,
     scope: &ReportScope<'_, '_>,
     exe_pipeline: Option<&executable::DirectLlvmPipeline>,
-) -> StreamOutcome {
+) -> Vec<String> {
     use std::io::{Read, Seek, SeekFrom};
     check_received_signal();
     prepare_managed_child(build);
@@ -12098,7 +11902,6 @@ fn run_build_streaming(
     let mut status_offset: u64 = 0;
     let mut seen: usize = 0;
     let mut seen_modules: rustc_hash::FxHashMap<String, SeenRow> = Default::default();
-    let mut settled_rows: rustc_hash::FxHashMap<String, String> = Default::default();
     let mut failed: Vec<String> = Vec::new();
     let started = std::time::Instant::now();
     let mut last_activity = started;
@@ -12108,7 +11911,7 @@ fn run_build_streaming(
     let pipe_run_artifacts = out.join("artifacts");
     let pipe_user_store = exe_pipeline.map(|_| crate::build::user_cache::UserCache::open().store().to_path_buf());
 
-    let drain_file = |path: &Path, offset: &mut u64, seen: &mut usize, seen_modules: &mut rustc_hash::FxHashMap<String, SeenRow>, settled_rows: &mut rustc_hash::FxHashMap<String, String>, failed: &mut Vec<String>, startup_noted: &mut bool| {
+    let drain_file = |path: &Path, offset: &mut u64, seen: &mut usize, seen_modules: &mut rustc_hash::FxHashMap<String, SeenRow>, failed: &mut Vec<String>, startup_noted: &mut bool| {
         let Ok(mut f) = std::fs::File::open(path) else { return };
         if f.seek(SeekFrom::Start(*offset)).is_err() { return; }
         let mut buf = String::new();
@@ -12120,7 +11923,6 @@ fn run_build_streaming(
             if line.trim().is_empty() { continue; }
             if let Ok(row) = serde_json::from_str::<serde_json::Value>(line) {
                 if let Some(module) = row["module"].as_str() {
-                    settled_rows.insert(module.to_owned(), line.to_owned());
                     if let Some(pipe) = exe_pipeline
                         && let Some(user_store) = pipe_user_store.as_deref()
                         && row["status"].as_str() == Some("built")
@@ -12197,9 +11999,9 @@ fn run_build_streaming(
     let status = loop {
         let prev_seen = seen;
         if progress_path.is_file() {
-            drain_file(&progress_path, &mut progress_offset, &mut seen, &mut seen_modules, &mut settled_rows, &mut failed, &mut startup_noted);
+            drain_file(&progress_path, &mut progress_offset, &mut seen, &mut seen_modules, &mut failed, &mut startup_noted);
         } else {
-            drain_file(&status_path, &mut status_offset, &mut seen, &mut seen_modules, &mut settled_rows, &mut failed, &mut startup_noted);
+            drain_file(&status_path, &mut status_offset, &mut seen, &mut seen_modules, &mut failed, &mut startup_noted);
         }
         if seen != prev_seen {
             last_activity = std::time::Instant::now();
@@ -12228,26 +12030,21 @@ fn run_build_streaming(
     guard.disarm();
     for told in checks.rest() { log_line(cfg, &told); }
     if leap_sys::process::received_signal() != 0 {
-        if progress_path.is_file() {
-            drain_file(&progress_path, &mut progress_offset, &mut seen, &mut seen_modules, &mut settled_rows, &mut failed, &mut startup_noted);
-        }
-        drain_file(&status_path, &mut status_offset, &mut seen, &mut seen_modules, &mut settled_rows, &mut failed, &mut startup_noted);
-        return StreamOutcome::Interrupted {
-            unfinished: interrupted.unwrap_or_else(|| checks.unfinished()),
-            settled_rows,
-        };
+        keep_interrupted_log(cfg, log_path, &interrupted.unwrap_or_else(|| checks.unfinished()));
+        check_received_signal();
+        exit_clean(130);
     }
     report_build_output(&errors).unwrap_or_else(|e| fail(&e));
     if progress_path.is_file() {
-        drain_file(&progress_path, &mut progress_offset, &mut seen, &mut seen_modules, &mut settled_rows, &mut failed, &mut startup_noted);
+        drain_file(&progress_path, &mut progress_offset, &mut seen, &mut seen_modules, &mut failed, &mut startup_noted);
     }
-    drain_file(&status_path, &mut status_offset, &mut seen, &mut seen_modules, &mut settled_rows, &mut failed, &mut startup_noted);
+    drain_file(&status_path, &mut status_offset, &mut seen, &mut seen_modules, &mut failed, &mut startup_noted);
 
     check_cache_failure(status.code(), log_path).unwrap_or_else(|e| e.exit());
     if !status.success() || !status_path.is_file() {
         fail_with_log(&format!("the build ended with {status}"), log_path);
     }
-    StreamOutcome::Completed { failed }
+    failed
 }
 
 /// Keep the log of a build that is interrupted where a finished build has its own, with what was `unfinished`.
@@ -13137,14 +12934,15 @@ fn cached_build(
     base_stand_ins: &rustc_hash::FxHashSet<String>,
     out: &Path,
     hits: &[(String, crate::build::user_cache::Entry, bool)],
-) {
+) -> BuildCounts {
     std::fs::create_dir_all(out).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display())));
     let stand_ins: Vec<bool> = if hits.len() >= 4 && hits.iter().any(|(_, e, _)| e.stand_in.is_none()) {
         crate::build::par::map(hits, |(_, entry, _)| crate::build::user_cache::stand_in(cache, entry))
     } else {
         hits.iter().map(|(_, entry, _)| crate::build::user_cache::stand_in(cache, entry)).collect()
     };
-    let has_any_stand_in = !base_stand_ins.is_empty() || stand_ins.iter().any(|&s| s);
+    let from_oleans = stand_ins.iter().filter(|&&s| s).count();
+    let has_any_stand_in = !base_stand_ins.is_empty() || from_oleans > 0;
     let plan_imports: rustc_hash::FxHashMap<&str, &[crate::build::plan::Import]> = if has_any_stand_in {
         plan.modules.iter().map(|m| (m.name.as_str(), m.imports.as_slice())).collect()
     } else {
@@ -13196,6 +12994,7 @@ fn cached_build(
     }
     let file = out.join("status.jsonl");
     std::fs::write(&file, status).unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
+    BuildCounts { cached: hits.len(), from_oleans, ..Default::default() }
 }
 
 /// Full dependency-memo input digest over every dependency module's settings, native keys, and imports.
@@ -17432,6 +17231,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
                     .env_remove(crate::build::partial::EVICT_VAR)
                     .env("LEAP_TOOLCHAIN", &ws.base)
                     .env("LEAP_EXACT_SET", "1")
+                    .env(NO_BUILD_SUMMARY_ENV, "1")
                     .env_remove("LEAP_LEAN_PATH")
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
@@ -18031,7 +17831,7 @@ fn split_dep_build_failure(dep_err: &str) -> (String, Vec<String>) {
             }
             continue;
         }
-        if line == "error: build failed" || BuildCounts::is_summary_line(line) {
+        if line == "error: build failed" {
             continue;
         }
         if !started {
@@ -23079,7 +22879,7 @@ package dep
         let c = super::BuildCounts::from_status_str(status_1806);
         assert_eq!(
             c,
-            super::BuildCounts { cached: 1, built: 0, failed: 1, blocked: 2, interrupted: 0, from_oleans: 0 }
+            super::BuildCounts { cached: 1, built: 0, failed: 1, blocked: 2, from_oleans: 0 }
         );
         assert_eq!(c.total(), 4);
         assert_eq!(c.format_summary().as_deref(), Some("1 module cached, 0 built, 1 failed, 2 blocked"));
@@ -23104,7 +22904,7 @@ package dep
         let c = super::BuildCounts::from_status_str(status_mixed);
         assert_eq!(
             c,
-            super::BuildCounts { cached: 2, built: 2, failed: 0, blocked: 0, interrupted: 0, from_oleans: 1 }
+            super::BuildCounts { cached: 2, built: 2, failed: 0, blocked: 0, from_oleans: 1 }
         );
         assert_eq!(c.format_summary().as_deref(), Some("2 modules cached, 2 built"));
 
@@ -23127,73 +22927,12 @@ package dep
             r#"{"module":"A","status":"built","cached":true}"#, "\n",
             r#"{"module":"A","status":"built","cached":false}"#, "\n",
             r#"{"module":"B","status":"failed","reason":"bad \"cached\":true and \"olean\":true"}"#, "\n",
-            r#"{"module":"C","status":"interrupted"}"#, "\n",
         );
         let c = super::BuildCounts::from_status_str(status_tricky);
         assert_eq!(
             c,
-            super::BuildCounts { cached: 0, built: 1, failed: 1, blocked: 0, interrupted: 1, from_oleans: 0 }
+            super::BuildCounts { cached: 0, built: 1, failed: 1, blocked: 0, from_oleans: 0 }
         );
-        assert_eq!(c.format_summary().as_deref(), Some("1 module built, 1 failed, 1 interrupted"));
-
-        // Summary line recognition used by `split_dep_build_failure`.
-        for line in [
-            "1 module cached, 0 built, 1 failed, 2 blocked",
-            "5 modules cached, 2 built",
-            "1 module built, 1 failed, 2 blocked",
-            "1 module failed",
-            "2 modules built, 3 interrupted",
-        ] {
-            assert!(super::BuildCounts::is_summary_line(line), "expected summary: {line}");
-        }
-        for line in [
-            "error: Demo/Bad.lean:2:18: Type mismatch",
-            "✖ [2/4] Building Demo.Bad",
-            "Some required targets logged failures:",
-            "1 module cached, 2 built, extra words",
-            "not a summary",
-        ] {
-            assert!(!super::BuildCounts::is_summary_line(line), "must not match summary: {line}");
-        }
-        let dep_err = "Failed to build dependencies:\nBuilding workspace (4 modules)...\n✖ [2/4] Building App.Bad\nerror: App/Bad.lean:1:17: Type mismatch\n1 module cached, 0 built, 1 failed, 2 blocked\nSome required targets logged failures:\n- App.Bad\nerror: build failed";
-        let (body, targets) = super::split_dep_build_failure(dep_err);
-        assert_eq!(body, "✖ [2/4] Building App.Bad\nerror: App/Bad.lean:1:17: Type mismatch");
-        assert_eq!(targets, vec!["App.Bad"]);
-    }
-
-    #[test]
-    fn interrupted_status_jsonl_and_build_log_agree() {
-        let dir = super::TempDir::new("leap-interrupted-counts");
-        let out = dir.path().join("build");
-        let spill = dir.path().join("build.ws-status");
-        let log = dir.path().join("build.log");
-        std::fs::write(&spill, "{\"module\":\"Pkg.A\",\"status\":\"built\",\"cached\":true}\n").unwrap();
-
-        let planned: Vec<(Box<str>, Box<std::path::Path>)> = vec![
-            ("Pkg.B".into(), std::path::Path::new("Pkg/B.lean").into()),
-            ("Pkg.C".into(), std::path::Path::new("Pkg/C.lean").into()),
-            ("Pkg.D".into(), std::path::Path::new("Pkg/D.lean").into()),
-        ];
-        let mut settled: rustc_hash::FxHashMap<String, String> = Default::default();
-        settled.insert("Pkg.B".into(), r#"{"module":"Pkg.B","status":"built"}"#.into());
-
-        super::write_interrupted_status_jsonl(&out, Some(&spill), &planned, &settled).unwrap();
-        let counts = super::BuildCounts::from_status_jsonl(&out.join("status.jsonl"));
-        assert_eq!(
-            counts,
-            super::BuildCounts { cached: 1, built: 1, failed: 0, blocked: 0, interrupted: 2, from_oleans: 0 }
-        );
-        assert_eq!(counts.total(), 4);
-        assert_eq!(counts.format_summary().as_deref(), Some("1 module cached, 1 built, 2 interrupted"));
-
-        let unfinished = crate::kernel::running::Unfinished {
-            errors: Vec::new(),
-            checks: vec!["Pkg.C: the kernel was checking `heavy`, for 1 s".into()],
-        };
-        super::write_interrupted_log_tail(&log, &counts, &unfinished).unwrap();
-        let log_text = std::fs::read_to_string(&log).unwrap();
-        assert!(log_text.contains("the build was interrupted\n"), "{log_text}");
-        assert!(log_text.contains("build summary: 1 module cached, 1 built, 2 interrupted\n"), "{log_text}");
-        assert!(log_text.contains("Pkg.C: the kernel was checking `heavy`"), "{log_text}");
+        assert_eq!(c.format_summary().as_deref(), Some("1 module built, 1 failed"));
     }
 }
