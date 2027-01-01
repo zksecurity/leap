@@ -4,6 +4,9 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L018_2
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L011_1
+public import LeapRefinement.Host.Twin.Same.L012_1
+public import LeapRefinement.Host.Twin.Same.L016_1
 public import LeapRefinement.Host.Twin.Same.L016_2
 public import LeapRefinement.Host.Twin.Same.L017_1
 public import LeapRefinement.Host.Twin.Same.L017_2
@@ -12,6 +15,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L018_2 Kernel.nbe.diagnostic.diagnostic_term
 derive_same_for LeapRefinement.Host.Twin.Bodies.L018_2 Kernel.parse.Input.check_dependencies
 derive_same_for LeapRefinement.Host.Twin.Bodies.L018_2 Kernel.parse.query.open
 derive_same_for LeapRefinement.Host.Twin.Bodies.L018_2 Kernel.vlean.hasher.StatementHasher.address_with_budget

@@ -11,7 +11,6 @@ public import LeapRefinement.Host.Twin.Same.L001_9
 public import LeapRefinement.Host.Twin.Same.L002_7
 public import LeapRefinement.Host.Twin.Same.L005_8
 public import LeapRefinement.Host.Twin.Same.L006_5
-public import LeapRefinement.Host.Twin.Same.L006_6
 public import LeapRefinement.Host.Twin.Same.L007_4
 public import LeapRefinement.Host.Twin.Same.L009_1
 public import LeapRefinement.Host.Twin.Same.L009_2

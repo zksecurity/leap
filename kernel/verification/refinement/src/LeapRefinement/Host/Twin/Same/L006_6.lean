@@ -4,7 +4,6 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L006_6
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L002_7
@@ -19,7 +18,6 @@ meta import LeapRefinement.Host.SameCores
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.nbe.Engine.scan_word_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.vlean.cert.validate_vlean_builtins
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.vlean.hasher.StatementHasher.collect_constants_for_roots_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.vlean.hasher.StatementHasher.collect_member_constants_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.vlean.hasher.StatementHasher.hash_expr_ready

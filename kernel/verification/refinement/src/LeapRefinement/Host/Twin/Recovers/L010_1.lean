@@ -9,7 +9,6 @@ public import LeapRefinement.Host.Twin.Recovers.L001_9
 public import LeapRefinement.Host.Twin.Recovers.L002_7
 public import LeapRefinement.Host.Twin.Recovers.L005_8
 public import LeapRefinement.Host.Twin.Recovers.L006_5
-public import LeapRefinement.Host.Twin.Recovers.L006_6
 public import LeapRefinement.Host.Twin.Recovers.L007_4
 public import LeapRefinement.Host.Twin.Recovers.L009_1
 public import LeapRefinement.Host.Twin.Recovers.L009_2

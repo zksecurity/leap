@@ -11,5 +11,5 @@ meta import LeapRefinement.Host.ReadsCores
 @[expose] public section
 
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L044_0 Kernel.inductive.add_typed
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L044_0 Kernel.parse.Input.flush_with_order
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L044_0 Kernel.parse.Input.flush
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L044_0

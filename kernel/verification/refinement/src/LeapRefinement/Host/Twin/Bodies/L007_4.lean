@@ -13,6 +13,7 @@ public import LeapRefinement.Host.Twin.Bodies.L003_6
 public import LeapRefinement.Host.Twin.Bodies.L004_5
 public import LeapRefinement.Host.Twin.Bodies.L004_8
 public import LeapRefinement.Host.Twin.Bodies.L004_9
+public import LeapRefinement.Host.Twin.Bodies.L006_3
 public import LeapRefinement.Host.Twin.Bodies.L006_4
 public import LeapRefinement.Host.Twin.Bodies.L006_5
 public import LeapRefinement.Host.Twin.Bodies.L006_6

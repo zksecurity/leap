@@ -6010,7 +6010,7 @@ axiom vlean.verifier.transport.acquire
     String)
 
 /-- [leap_kernel::parse::catch_worker]:
-    Source: 'src/parse.rs', lines 3603:0-3605:1 -/
+    Source: 'src/parse.rs', lines 3422:0-3424:1 -/
 axiom parse.catch_worker
   {S : Type _} {O : Type _} {R : Type _} {F : Type _}
   (coreopsfunctionFnOnceFPairSMut0ORInst : core.ops.function.FnOnce F (S × O)
@@ -6185,14 +6185,14 @@ axiom main : Result Unit
 axiom snapshot.thaw.refused : Str → Result core.io.error.Error
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_lines_block]:
-    Source: 'src/parse.rs', lines 1107:4-1170:5 -/
+    Source: 'src/parse.rs', lines 1103:4-1166:5 -/
 axiom parse.Input.fast_lines_block
   :
   parse.Input → Slice Std.U8 → Std.U64 → Bool → Bool → String → Result (Bool ×
     parse.Input × (Slice Std.U8) × Std.U64 × String)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_line_other]:
-    Source: 'src/parse.rs', lines 1254:4-1460:5 -/
+    Source: 'src/parse.rs', lines 1250:4-1456:5 -/
 axiom parse.Input.fast_line_other
   :
   parse.Input → Slice Std.U8 → Bool → Bool → String → Result ((Option ((Slice

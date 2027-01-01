@@ -182,7 +182,7 @@ theorem import_requests (s : parse.Input) (m : Module) (bytes : Slice U8)
     exact submissions (Jobs.Body.Kernel.parse.artifact.io.Input.import_module_artifact _ s (h failed) m bytes hash)
   | true =>
     rw [Twin.Body.Kernel.parse.artifact.io.Input.import_module_artifact.eq_body,
-      Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L048_0.eq_body]
+      Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L047_0.eq_body]
     iterate 2
       refine beforeLift ?_
       intro _ _
@@ -238,7 +238,7 @@ theorem commit_requests (s : parse.Input) (cp : ModuleCheckpoint) (m : Module)
     | Err _ => exact Body.RelOK.lift (fun _ _ => trivial)
     | Ok _ =>
       dsimp only
-      rw [Twin.Body.Kernel.parse.artifact.Input.commit_hashed_artifact.i39615072.LeapRefinement.Host.Twin.Bodies.L048_0.eq_body]
+      rw [Twin.Body.Kernel.parse.artifact.Input.commit_hashed_artifact.i39615072.LeapRefinement.Host.Twin.Bodies.L047_0.eq_body]
       refine beforeLift ?_
       intro owns _
       cases owns with

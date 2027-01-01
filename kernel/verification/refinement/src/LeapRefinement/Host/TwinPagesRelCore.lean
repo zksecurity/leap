@@ -839,6 +839,12 @@ derive_pages_rel_members Leap.Host.Twin.Body.Kernel.native.authorized.members
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.native.authorized
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.check.check_declaration_loop
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.check.check_declaration
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.i1867279610.LeapRefinement.Host.Twin.Bodies.L000_2
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get.i606551602.LeapRefinement.Host.Twin.Bodies.L000_2
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.Insts.CoreOpsIndexIndexUsizeT.index.i446308240.LeapRefinement.Host.Twin.Bodies.L000_2
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base_loop.i1232691449.LeapRefinement.Host.Twin.Bodies.L000_2
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get_base.i668714140.LeapRefinement.Host.Twin.Bodies.L000_2
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Map.get.i1676951880.LeapRefinement.Host.Twin.Bodies.L000_2
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.i1915101614.LeapRefinement.Host.Twin.Bodies.L000_0
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.i997096790.LeapRefinement.Host.Twin.Bodies.L000_0
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.i3747521414.LeapRefinement.Host.Twin.Bodies.L000_0

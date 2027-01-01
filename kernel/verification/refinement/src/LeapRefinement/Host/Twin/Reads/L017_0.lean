@@ -6,8 +6,11 @@ public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L000_3
 public import LeapRefinement.Host.Twin.Reads.L003_1
 public import LeapRefinement.Host.Twin.Reads.L003_2
+public import LeapRefinement.Host.Twin.Reads.L003_6
 public import LeapRefinement.Host.Twin.Reads.L003_7
+public import LeapRefinement.Host.Twin.Reads.L006_5
 public import LeapRefinement.Host.Twin.Reads.L007_0
+public import LeapRefinement.Host.Twin.Reads.L007_2
 public import LeapRefinement.Host.Twin.Reads.L008_1
 public import LeapRefinement.Host.Twin.Reads.L011_1
 public import LeapRefinement.Host.Twin.Reads.L012_0
@@ -31,9 +34,9 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.inductive.Ne
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.inductive.Recursors.rule_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.inductive.check_block_literals_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.inductive.check_block_literals_loop1_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.inductive.expose_step_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.inductive.verify_recs
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.native.Verifier.cdite
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.native.Verifier.eq_nat
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.native.Verifier.euclid_call
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.native.Verifier.le
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L017_0

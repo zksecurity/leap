@@ -3,7 +3,6 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L006_6
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L000_10
 public import LeapRefinement.Host.Twin.Reads.L001_6
 public import LeapRefinement.Host.Twin.Reads.L001_7
 public import LeapRefinement.Host.Twin.Reads.L002_7
@@ -18,7 +17,6 @@ meta import LeapRefinement.Host.ReadsCores
 @[expose] public section
 
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.nbe.Engine.scan_word_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.vlean.cert.validate_vlean_builtins
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.vlean.hasher.StatementHasher.collect_constants_for_roots_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.vlean.hasher.StatementHasher.collect_member_constants_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.vlean.hasher.StatementHasher.hash_expr_ready
