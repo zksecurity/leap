@@ -2471,11 +2471,25 @@ pub(super) fn startup_pack_range() -> Option<(usize, usize)> {
 
 /// Retention budget for `~/.cache/leap/region-packs/`.
 ///
-/// Walks packs newest-first and keeps each pack that fits in the remaining 8 GiB budget (so an
+/// Walks packs newest-first and keeps each pack that fits in the remaining byte budget (so an
 /// older smaller pack, such as the toolchain pack, can stay when a larger older pack is evicted),
-/// keeping two Mathlib packs (~1.4 GiB each) plus smaller ones resident together while capping disk
-/// usage.
-const REGION_PACK_MAX_BYTES: u64 = 8 << 30;
+/// keeping two Mathlib packs (~1.4 GiB each) plus the toolchain pack (~0.6 GiB) resident together
+/// while capping disk usage (4 GiB on 4 KiB-page hosts; 8 GiB on larger-page hosts where every
+/// single-module build relies on packs to avoid CoW relocation).
+const REGION_PACK_MAX_BYTES_4K: u64 = 4 << 30;
+const REGION_PACK_MAX_BYTES_LARGE_PAGE: u64 = 8 << 30;
+
+fn region_pack_max_bytes_for_page_size(page_size: usize) -> u64 {
+    if page_size > crate::artifact::PAGE {
+        REGION_PACK_MAX_BYTES_LARGE_PAGE
+    } else {
+        REGION_PACK_MAX_BYTES_4K
+    }
+}
+
+fn region_pack_max_bytes() -> u64 {
+    region_pack_max_bytes_for_page_size(leap_sys::mmap::page_size())
+}
 
 /// Pack the immutable reachable artifact sections ([`PACKED_SECTIONS`]) into a single cached read-only
 /// `MAP_SHARED` file at `STARTUP_PACK_BASE`, collapsing thousands of per-module `rw-p` VMAs into one VMA.
@@ -2702,7 +2716,7 @@ fn write_startup_pack_if_missing(mut raw: Vec<([u8; 32], std::path::PathBuf, usi
     } else {
         let _ = std::fs::remove_file(&idx_tmp);
     }
-    prune_region_packs(&dir, &stem, REGION_PACK_MAX_BYTES);
+    prune_region_packs(&dir, &stem, region_pack_max_bytes());
     Some((key, pack_path, idx_path))
 }
 
@@ -2753,38 +2767,78 @@ pub(crate) fn has_startup_pack(set: &crate::build::deps::DependencySet) -> bool 
 
 /// Pre-build the startup region pack on disk for a toolchain dependency set while the resolver runs.
 pub fn prewarm_startup_pack_from_set(set: &crate::build::deps::DependencySet) {
-    if region_packs_off() {
+    if region_packs_off() || set.modules.len() < 32 {
         return;
     }
-    let _ = prewarm_startup_pack_with_threads(set, 4);
-}
-
-/// Pre-build the startup region pack on disk for a complete dependency set directory (e.g. during installation).
-/// Returns `true` when the pack exists or was written.
-pub fn prewarm_startup_pack_dir(dir: &std::path::Path) -> bool {
-    if region_packs_off() || !crate::build::deps::DependencySet::is_complete(dir) {
-        return false;
-    }
-    let set = crate::build::deps::DependencySet::load(dir);
-    prewarm_startup_pack_with_threads(&set, 16)
-}
-
-fn prewarm_startup_pack_with_threads(set: &crate::build::deps::DependencySet, max_threads: usize) -> bool {
-    if set.modules.len() < 32 {
-        return false;
-    }
     let raw = toolchain_sections(set);
-    if raw.is_empty() { return false; }
-    write_startup_pack_if_missing(raw, max_threads).is_some()
+    if raw.is_empty() { return; }
+    let _ = write_startup_pack_if_missing(raw, 4);
 }
 
 thread_local! {
     static ALLOW_STARTUP_PACK_CREATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ALLOW_STANDALONE_TOOLCHAIN_PACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+static STARTUP_PACK_BG_PREWARM: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
 
 /// Allow single-target builds over a cached workspace-prefix set to write a shared read-only region pack.
 pub(crate) fn set_allow_startup_pack_create(allow: bool) {
     ALLOW_STARTUP_PACK_CREATE.with(|c| c.set(allow));
+}
+
+/// Allow standalone toolchain-only single-module builds (e.g. `leap lean FILE` outside a project or in
+/// a standalone project) to lazily prewarm the shared toolchain region pack on a background thread
+/// joined before the build exits.
+pub(crate) fn set_allow_standalone_toolchain_pack(allow: bool) {
+    ALLOW_STANDALONE_TOOLCHAIN_PACK.with(|c| c.set(allow));
+}
+
+/// Wait for any in-process lazy toolchain pack write before exiting the build process.
+pub(crate) fn join_startup_pack_prewarm() {
+    if let Ok(mut slot) = STARTUP_PACK_BG_PREWARM.lock()
+        && let Some(handle) = slot.take()
+    {
+        let _ = handle.join();
+    }
+}
+
+/// RAII guard ensuring any background standalone toolchain pack prewarm finishes before `driver::build` returns.
+pub(crate) struct StartupPackPrewarmGuard;
+
+impl Drop for StartupPackPrewarmGuard {
+    fn drop(&mut self) {
+        join_startup_pack_prewarm();
+    }
+}
+
+fn start_standalone_toolchain_pack_bg() {
+    let toolchain = toolchain_set();
+    let Some(t) = toolchain.as_ref().filter(|t| t.contains_key("LeapMeta") && t.len() >= 32) else {
+        return;
+    };
+    let mut raw: Vec<([u8; 32], std::path::PathBuf, usize, usize)> = Vec::with_capacity(t.len().saturating_mul(3));
+    let mut seen_hashes = DigestHashSet::with_capacity_and_hasher(t.len().saturating_mul(3), Default::default());
+    for d in t.values() {
+        for sec in PACKED_SECTIONS {
+            if let Ok((off, len, hash)) = d.directory.place(sec)
+                && len >= 96
+                && seen_hashes.insert(hash)
+            {
+                raw.push((hash, d.path.clone(), off, len));
+            }
+        }
+    }
+    if raw.is_empty() {
+        return;
+    }
+    let Ok(mut slot) = STARTUP_PACK_BG_PREWARM.lock() else { return };
+    if slot.is_some() {
+        return;
+    }
+    *slot = Some(std::thread::spawn(move || {
+        let _ = write_startup_pack_if_missing(raw, 8);
+    }));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2948,6 +3002,9 @@ fn prepare_startup_pack(roots: &[String]) -> StartupPackMatch {
             let Some((key, pack_path, idx_path)) = write_startup_pack_if_missing(raw, 16) else { return StartupPackMatch::None; };
             (load_from_paths(key, &pack_path, &idx_path), true)
         } else {
+            if !is_multi_module_build() && ALLOW_STANDALONE_TOOLCHAIN_PACK.with(std::cell::Cell::get) {
+                start_standalone_toolchain_pack_bg();
+            }
             return StartupPackMatch::None;
         }
     };
@@ -12673,8 +12730,9 @@ mod region_header_cache_tests {
     }
 
     #[test]
-    fn prewarm_startup_pack_dir_skips_incomplete_dir() {
-        let dir = crate::cli::TempDir::new("leap-prewarm-incomplete");
-        assert!(!prewarm_startup_pack_dir(dir.path()));
+    fn region_pack_max_bytes_caps_4k_at_4gib_and_large_page_at_8gib() {
+        assert_eq!(region_pack_max_bytes_for_page_size(4096), REGION_PACK_MAX_BYTES_4K);
+        assert_eq!(region_pack_max_bytes_for_page_size(16384), REGION_PACK_MAX_BYTES_LARGE_PAGE);
+        assert_eq!(region_pack_max_bytes_for_page_size(65536), REGION_PACK_MAX_BYTES_LARGE_PAGE);
     }
 }

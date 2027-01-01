@@ -505,6 +505,9 @@ fn build_with(
     let is_ws_set = matches!(inputs, super::Inputs::Plan { .. })
         && set.dir.parent().and_then(Path::file_name) == Some(std::ffi::OsStr::new("ws-sets"));
     crate::elab::lean_meta::set_allow_startup_pack_create(is_ws_set || (*startup_only && set.layers.is_some()));
+    crate::elab::lean_meta::set_allow_standalone_toolchain_pack(
+        matches!(inputs, super::Inputs::Plan { .. }) && set.layers.is_none(),
+    );
     let ws_cache_source = user_cache_source.join("ws-snapshots");
     let cache_source = match inputs {
         super::Inputs::Stock { export, .. } => export.as_path(),
@@ -516,6 +519,7 @@ fn build_with(
     let deps = out.join("deps");
     output::create_dir_all(&deps);
     let _set_reader_lease = super::deps::acquire_reader_lease(&set.dir);
+    let _join_pack_prewarm = crate::elab::lean_meta::StartupPackPrewarmGuard;
     #[derive(serde::Deserialize)]
     struct Precompile { precompile: bool }
     let mut search_path = Vec::new();
