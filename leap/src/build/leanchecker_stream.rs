@@ -1930,11 +1930,111 @@ impl<W: Write> WireWriter<W> {
         Ok(lv_map[id as usize])
     }
 
+    /// Premark every subexpression transitively reachable from an inductive or constructor type.
+    /// Lean 4.39's kernel declaration admission reads `Lam`/`Pi` binder names, `BinderInfo`, and `Let`
+    /// names only in `same_nested_key` (nested inductive template matching over inductive and constructor
+    /// types), while `Let.nonDep` is always preserved everywhere. Premarking before wire serialization
+    /// guarantees that an expression shared between an ordinary declaration and an inductive/constructor
+    /// type keeps its full annotations even if the ordinary declaration is translated first, while
+    /// preventing millions of proof-body local binder names from entering the wire stream, `k_names`, or
+    /// the kernel's permanent `Input` name table.
+    fn mark_inductive_binder_exprs(consts: &[ModConst], exprs: &[ModExpr]) -> Vec<bool> {
+        let mut keep = vec![false; exprs.len()];
+        let mut work: Vec<u32> = Vec::new();
+        for c in consts {
+            if matches!(c.kind, ModKind::Induct { .. } | ModKind::Ctor { .. }) {
+                let idx = c.ty as usize;
+                if idx < keep.len() && !keep[idx] {
+                    keep[idx] = true;
+                    work.push(c.ty);
+                }
+            }
+        }
+        while let Some(id) = work.pop() {
+            let mut push = |child: u32| {
+                let idx = child as usize;
+                if idx < keep.len() && !keep[idx] {
+                    keep[idx] = true;
+                    work.push(child);
+                }
+            };
+            match &exprs[id as usize] {
+                ModExpr::App(f, a) | ModExpr::Lam(f, a, ..) | ModExpr::Pi(f, a, ..) => {
+                    push(*f);
+                    push(*a);
+                }
+                ModExpr::Let(t, v, b, _, _) => {
+                    push(*t);
+                    push(*v);
+                    push(*b);
+                }
+                ModExpr::Proj(_, _, inner) => push(*inner),
+                _ => {}
+            }
+        }
+        keep
+    }
+
     fn write_module(&mut self, mod_idx: u32, dm: &DecodedMod) -> io::Result<()> {
+        let keep_binders = Self::mark_inductive_binder_exprs(&dm.consts, &dm.arena.exprs);
         let mut name_map = vec![u32::MAX; dm.arena.names.len()];
         name_map[0] = 0;
-        for id in 1..dm.arena.names.len() {
-            self.intern_global_name(&dm.arena.names, &mut name_map, id as u32)?;
+        for lv in &dm.arena.levels {
+            if let ModLevel::Param(n) = *lv {
+                self.intern_global_name(&dm.arena.names, &mut name_map, n)?;
+            }
+        }
+        for (idx, e) in dm.arena.exprs.iter().enumerate() {
+            match e {
+                ModExpr::Const(n, _, _) | ModExpr::Proj(n, _, _) => {
+                    self.intern_global_name(&dm.arena.names, &mut name_map, *n)?;
+                }
+                ModExpr::Lam(_, _, n, _) | ModExpr::Pi(_, _, n, _) | ModExpr::Let(_, _, _, n, _)
+                    if keep_binders[idx] =>
+                {
+                    self.intern_global_name(&dm.arena.names, &mut name_map, *n)?;
+                }
+                _ => {}
+            }
+        }
+        for c in &dm.consts {
+            self.intern_global_name(&dm.arena.names, &mut name_map, c.name)?;
+            for &p in &c.lparams {
+                self.intern_global_name(&dm.arena.names, &mut name_map, p)?;
+            }
+            match &c.kind {
+                ModKind::Axiom | ModKind::Quot(_) => {}
+                ModKind::Def { all, .. }
+                | ModKind::Thm { all, .. }
+                | ModKind::ThmOmitted { all }
+                | ModKind::Opaque { all, .. } => {
+                    for &a in all {
+                        self.intern_global_name(&dm.arena.names, &mut name_map, a)?;
+                    }
+                }
+                ModKind::Induct { all, ctors, .. } => {
+                    for &a in all {
+                        self.intern_global_name(&dm.arena.names, &mut name_map, a)?;
+                    }
+                    for &ct in ctors {
+                        self.intern_global_name(&dm.arena.names, &mut name_map, ct)?;
+                    }
+                }
+                ModKind::Ctor { induct, .. } => {
+                    self.intern_global_name(&dm.arena.names, &mut name_map, *induct)?;
+                }
+                ModKind::Rec { all, rules, .. } => {
+                    for &a in all {
+                        self.intern_global_name(&dm.arena.names, &mut name_map, a)?;
+                    }
+                    for r in rules {
+                        self.intern_global_name(&dm.arena.names, &mut name_map, r.ctor)?;
+                    }
+                }
+            }
+        }
+        for &u in &dm.unexposed_defs {
+            self.intern_global_name(&dm.arena.names, &mut name_map, u)?;
         }
         let mut lv_map = vec![u32::MAX; dm.arena.levels.len()];
         lv_map[0] = 0;
@@ -1953,7 +2053,7 @@ impl<W: Write> WireWriter<W> {
 
         // Expressions with global name/level IDs
         self.u32(dm.arena.exprs.len() as u32)?;
-        for e in &dm.arena.exprs {
+        for (idx, e) in dm.arena.exprs.iter().enumerate() {
             match e {
                 ModExpr::BVar(k) => {
                     self.u8(0)?;
@@ -1975,25 +2075,28 @@ impl<W: Write> WireWriter<W> {
                     self.u32(*a)?;
                 }
                 ModExpr::Lam(t, b, n, bi) => {
+                    let (gn, gbi) = if keep_binders[idx] { (name_map[*n as usize], *bi) } else { (0, 0) };
                     self.u8(4)?;
                     self.u32(*t)?;
                     self.u32(*b)?;
-                    self.u32(name_map[*n as usize])?;
-                    self.u8(*bi)?;
+                    self.u32(gn)?;
+                    self.u8(gbi)?;
                 }
                 ModExpr::Pi(t, b, n, bi) => {
+                    let (gn, gbi) = if keep_binders[idx] { (name_map[*n as usize], *bi) } else { (0, 0) };
                     self.u8(5)?;
                     self.u32(*t)?;
                     self.u32(*b)?;
-                    self.u32(name_map[*n as usize])?;
-                    self.u8(*bi)?;
+                    self.u32(gn)?;
+                    self.u8(gbi)?;
                 }
                 ModExpr::Let(t, v, b, n, nd) => {
+                    let gn = if keep_binders[idx] { name_map[*n as usize] } else { 0 };
                     self.u8(6)?;
                     self.u32(*t)?;
                     self.u32(*v)?;
                     self.u32(*b)?;
-                    self.u32(name_map[*n as usize])?;
+                    self.u32(gn)?;
                     self.u8(u8::from(*nd))?;
                 }
                 ModExpr::Nat(k) => {
@@ -4513,53 +4616,9 @@ struct PipeTranslator<'a> {
     small_nats: &'a [Arc<BigUint>],
     cache: &'a mut TranslationCache,
     in_view: bool,
-    keep_binders: Vec<bool>,
     k_exprs: Vec<kt::Expr>,
     stack: Vec<(u32, bool)>,
     lv_buf: SmallVec<[kt::Level; 8]>,
-}
-
-/// Premark every subexpression transitively reachable from an inductive or constructor type in `pm`.
-/// Lean 4.39's kernel declaration admission reads `Lam`/`Pi` binder names, `BinderInfo`, and `Let`
-/// names only in `same_nested_key` (nested inductive template matching over inductive and constructor
-/// types), while `Let.nonDep` is always preserved everywhere. Premarking before translating any root
-/// guarantees that an expression shared between an ordinary declaration and an inductive/constructor
-/// type keeps its full annotations even if the ordinary declaration is translated first.
-fn mark_inductive_binder_exprs(pm: &PipeMod) -> Vec<bool> {
-    let mut keep = vec![false; pm.exprs.len()];
-    let mut work: Vec<u32> = Vec::new();
-    for c in &pm.consts {
-        if matches!(c.kind, ModKind::Induct { .. } | ModKind::Ctor { .. }) {
-            let idx = c.ty as usize;
-            if idx < keep.len() && !keep[idx] {
-                keep[idx] = true;
-                work.push(c.ty);
-            }
-        }
-    }
-    while let Some(id) = work.pop() {
-        let mut push = |child: u32| {
-            let idx = child as usize;
-            if idx < keep.len() && !keep[idx] {
-                keep[idx] = true;
-                work.push(child);
-            }
-        };
-        match &pm.exprs[id as usize] {
-            ModExpr::App(f, a) | ModExpr::Lam(f, a, ..) | ModExpr::Pi(f, a, ..) => {
-                push(*f);
-                push(*a);
-            }
-            ModExpr::Let(t, v, b, _, _) => {
-                push(*t);
-                push(*v);
-                push(*b);
-            }
-            ModExpr::Proj(_, _, inner) => push(*inner),
-            _ => {}
-        }
-    }
-    keep
 }
 
 impl<'a> PipeTranslator<'a> {
@@ -4578,7 +4637,6 @@ impl<'a> PipeTranslator<'a> {
             small_nats,
             cache,
             in_view,
-            keep_binders: mark_inductive_binder_exprs(pm),
             k_exprs: vec![u32::MAX; pm.exprs.len()],
             stack: Vec::with_capacity(256),
             lv_buf: SmallVec::new(),
@@ -4657,28 +4715,17 @@ impl<'a> PipeTranslator<'a> {
                 }
                 ModExpr::App(f, a) => KNode::App(self.k_exprs[*f as usize], self.k_exprs[*a as usize]),
                 ModExpr::Lam(t, b, n, bi) => {
-                    let (name, info) = if self.keep_binders[id as usize] {
-                        (self.k_names[*n as usize], *bi)
-                    } else {
-                        (0, 0)
-                    };
-                    KNode::Lam(self.k_exprs[*t as usize], self.k_exprs[*b as usize], name, info)
+                    KNode::Lam(self.k_exprs[*t as usize], self.k_exprs[*b as usize], self.k_names[*n as usize], *bi)
                 }
                 ModExpr::Pi(t, b, n, bi) => {
-                    let (name, info) = if self.keep_binders[id as usize] {
-                        (self.k_names[*n as usize], *bi)
-                    } else {
-                        (0, 0)
-                    };
-                    KNode::Pi(self.k_exprs[*t as usize], self.k_exprs[*b as usize], name, info)
+                    KNode::Pi(self.k_exprs[*t as usize], self.k_exprs[*b as usize], self.k_names[*n as usize], *bi)
                 }
                 ModExpr::Let(t, v, b, n, nd) => {
-                    let name = if self.keep_binders[id as usize] { self.k_names[*n as usize] } else { 0 };
                     KNode::Let(
                         self.k_exprs[*t as usize],
                         self.k_exprs[*v as usize],
                         self.k_exprs[*b as usize],
-                        name,
+                        self.k_names[*n as usize],
                         *nd,
                     )
                 }
@@ -8245,6 +8292,22 @@ mod tests {
 
         let mods = [("Annot", false, true)];
         for (label, dm) in [("full_section", full_dm), ("subset_section", subset_dm)] {
+            // Before wire serialization, ModArena keeps exact binder annotations on every declaration
+            // (used by child-side `mod_expr_eq` part-consistency checks).
+            match dm.arena.exprs[dm.consts[10].ty as usize] {
+                ModExpr::Lam(_, _, n, bi) => {
+                    assert_eq!(dm.arena.display_name(n), "ord_a", "{label}: mod_expr ord_a");
+                    assert_eq!(bi, 0, "{label}: mod_expr ord_a bi");
+                }
+                _ => panic!("{label}: expected ModExpr::Lam for ord_a"),
+            }
+            match dm.arena.exprs[dm.consts[11].ty as usize] {
+                ModExpr::Lam(_, _, n, bi) => {
+                    assert_eq!(dm.arena.display_name(n), "ord_b", "{label}: mod_expr ord_b");
+                    assert_eq!(bi, 1, "{label}: mod_expr ord_b bi");
+                }
+                _ => panic!("{label}: expected ModExpr::Lam for ord_b"),
+            }
             let mut bytes = encode_header(&mods);
             let mut writer = WireWriter::new(&mut bytes);
             writer.write_module(0, &dm).unwrap();
@@ -8259,6 +8322,13 @@ mod tests {
             else {
                 panic!("{label}: expected module");
             };
+            // Ordinary proof/def binder names must NOT leak across the wire into `k_names` / `Input`.
+            for leaked in ["ord_a", "ord_b", "ord_ld", "ord_lnd"] {
+                assert!(
+                    !k_names.iter().skip(1).any(|&kn| input.name_text(kn) == leaked),
+                    "{label}: ordinary binder name {leaked} leaked across wire into k_names",
+                );
+            }
 
             let small_nats = make_small_nats();
             let mut cache = TranslationCache::default();
@@ -8294,22 +8364,8 @@ mod tests {
                     other => panic!("{label}: expected Let, got {other:?}"),
                 }
             }
-            // Ordinary declarations keep exact ModExpr annotations (for mod_expr_eq) but canonicalize
-            // binder name/info in PipeTranslator so differently annotated ordinary binders share one KNode.
-            match pm.exprs[pm.consts[10].ty as usize] {
-                ModExpr::Lam(_, _, n, bi) => {
-                    assert_eq!(input.name_text(k_names[n as usize]), "ord_a", "{label}: mod_expr ord_a");
-                    assert_eq!(bi, 0, "{label}: mod_expr ord_a bi");
-                }
-                _ => panic!("{label}: expected ModExpr::Lam for ord_a"),
-            }
-            match pm.exprs[pm.consts[11].ty as usize] {
-                ModExpr::Lam(_, _, n, bi) => {
-                    assert_eq!(input.name_text(k_names[n as usize]), "ord_b", "{label}: mod_expr ord_b");
-                    assert_eq!(bi, 1, "{label}: mod_expr ord_b bi");
-                }
-                _ => panic!("{label}: expected ModExpr::Lam for ord_b"),
-            }
+            // Ordinary declarations were canonicalized before the wire so differently annotated
+            // ordinary binders share one KNode.
             let ke_ord_a = tr.expr(&mut input, pm.consts[10].ty);
             let ke_ord_b = tr.expr(&mut input, pm.consts[11].ty);
             assert_eq!(ke_ord_a, ke_ord_b, "{label}: ordinary Lam nodes with different binder annotations must share");
@@ -8350,7 +8406,7 @@ mod tests {
                     name: bad_arena.intern_name(ModName::Str(0, "Bad".into())),
                     lparams: vec![],
                     ty: bad,
-                    kind: ModKind::Axiom,
+                    kind: ModKind::Ctor { induct: 0, cidx: 0, nparams: 0, nfields: 0 },
                     unsafe_: false,
                     used_consts: vec![],
                 }],
