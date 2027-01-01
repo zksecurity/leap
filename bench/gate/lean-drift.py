@@ -17,10 +17,15 @@ Commands:
       Landing guard (bench/gate/landing-guards.sh). Exits 0 immediately when HEAD, BASE, and merge
       parents of merge commits targeting HEAD's toolchain in BASE..HEAD all target the same Lean
       version (leap/lean-meta/lean-toolchain), so ordinary PRs incur almost no cost and need no
-      toolchains installed. On a toolchain bump or cross-version merge, requires every drifting or
-      unresolved item for each (other_ver, target_ver) pair to have a reviewed row in
-      bench/gate/lean-drift.tsv matching its Lean digests and item-scoped code digest. Never
-      installs toolchains unless `--install` is passed.
+      toolchains installed. On a toolchain bump or cross-version merge, requires:
+        1. Every drifting or unresolved item for each (other_ver, target_ver) pair to have a
+           reviewed row in bench/gate/lean-drift.tsv matching its Lean digests and item-scoped code
+           digest.
+        2. Every non-test Rust file under leap/ whose changes from a foreign-version merge parent
+           were dropped during a cross-version merge in BASE..HEAD (or reverted before HEAD) to
+           have a reviewed `dropped` row in bench/gate/lean-drift.tsv matching the digest of its
+           dropped lines.
+      Never installs toolchains unless `--install` is passed.
 
 Known limits (a green check does NOT prove zero drift):
   - Sees cross-version merges and toolchain bumps only. A backport cherry-picked or written as an
@@ -33,8 +38,13 @@ Known limits (a green check does NOT prove zero drift):
   - Does not inspect Lean's C++ runtime or kernel sources; covers Lean/, Init/, and Std/ only.
   - Builtin options are tracked only when leap references the option name as a string literal; a
     brand-new Lean option leap never names shows up only through the Lean function that reads it.
+  - The `dropped` check covers non-test Rust files under `leap/src/`, `leap/lean-rt/src/`,
+    `leap/leap-sys/src/`, and `leap/lean-native/src/` only; `leap/lean-meta/*.lean`, `kernel/`,
+    generated files (`views.rs`, `calls.rs`, `overrides.rs`), and everything outside those
+    prefixes are not inspected by `dropped`.
 """
 import argparse
+from collections import Counter
 import hashlib
 import os
 import re
@@ -48,6 +58,18 @@ VIEWS_LIST = 'leap/lean-rt/src/views.list'
 VIEWS_RS = 'leap/lean-rt/src/views.rs'
 PORTS_TSV = 'bench/gate/lean-ports.tsv'
 REVIEW_TSV = 'bench/gate/lean-drift.tsv'
+
+DROPPED_RS_PREFIXES = (
+    'leap/src/',
+    'leap/lean-rt/src/',
+    'leap/leap-sys/src/',
+    'leap/lean-native/src/',
+)
+DROPPED_EXCLUDED_FILES = {
+    VIEWS_RS,
+    'leap/lean-rt/src/calls.rs',
+    'leap/lean-rt/src/overrides.rs',
+}
 
 LEAN_ROOTS = ('Lean', 'Init', 'Std')
 OWN_PREFIXES = ('Leap.', 'leap.')
@@ -88,7 +110,8 @@ DOC_LEANS_IDENT_RE = re.compile(r"Lean's\s+`([A-Za-z_][A-Za-z0-9_?!'.]*)`")
 
 def git(*args, cwd=None, check=True):
     return subprocess.run(
-        ['git', *args], cwd=cwd, check=check, capture_output=True, text=True
+        ['git', '-c', 'core.quotepath=false', *args],
+        cwd=cwd, check=check, capture_output=True, text=True,
     ).stdout
 
 
@@ -99,10 +122,9 @@ def git_show(rev, path, cwd=None):
     return r.stdout if r.returncode == 0 else None
 
 
-def git_show_many(rev, paths, cwd=None):
-    """Fetch many blobs at `rev` in one `git cat-file --batch` call."""
-    paths = list(dict.fromkeys(paths))
-    if not paths:
+def _cat_file_batch(specs, cwd=None):
+    """Fetch `(key, git_object_spec)` pairs in one `git cat-file --batch` call."""
+    if not specs:
         return {}
     proc = subprocess.Popen(
         ['git', 'cat-file', '--batch'],
@@ -110,13 +132,13 @@ def git_show_many(rev, paths, cwd=None):
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
     )
-    req = ''.join(f'{rev}:{p}\n' for p in paths).encode('utf-8')
+    req = ''.join(f'{spec}\n' for _, spec in specs).encode('utf-8')
     out_bytes, _ = proc.communicate(req)
     result = {}
     mv = memoryview(out_bytes)
     pos = 0
     n = len(out_bytes)
-    for p in paths:
+    for key, _ in specs:
         nl = out_bytes.find(b'\n', pos)
         if nl < 0:
             break
@@ -124,13 +146,22 @@ def git_show_many(rev, paths, cwd=None):
         pos = nl + 1
         if header.endswith(' missing'):
             continue
-        parts = header.split()
-        size = int(parts[2])
-        result[p] = bytes(mv[pos:pos + size]).decode('utf-8', errors='replace')
+        size = int(header.split()[2])
+        result[key] = bytes(mv[pos:pos + size]).decode('utf-8', errors='replace')
         pos += size + 1  # trailing newline after blob
         if pos > n:
             break
     return result
+
+
+def git_show_many(rev, paths, cwd=None):
+    """Fetch many blobs at `rev` in one `git cat-file --batch` call."""
+    return _cat_file_batch([(p, f'{rev}:{p}') for p in dict.fromkeys(paths)], cwd=cwd)
+
+
+def git_show_revs(revs, path, cwd=None):
+    """Fetch `path` at many revisions in one `git cat-file --batch` call."""
+    return _cat_file_batch([(r, f'{r}:{path}') for r in dict.fromkeys(revs)], cwd=cwd)
 
 
 def git_ls_tree(rev, prefix, cwd=None):
@@ -901,31 +932,270 @@ def load_review_tsv(rev, cwd=None):
     return out
 
 
-def foreign_toolchain_pairs(base, head, cwd=None):
-    """Return sorted list of (other_ver, target_ver) pairs crossed in BASE..HEAD."""
-    target_raw = git_show(head, TOOLCHAIN_FILE, cwd=cwd)
+def is_dropped_tracked_rs(path):
+    return (
+        path.endswith('.rs')
+        and path.startswith(DROPPED_RS_PREFIXES)
+        and path not in DROPPED_EXCLUDED_FILES
+        and not path.endswith('_tests.rs')
+        and '/tests/' not in path
+    )
+
+
+def norm_rust_code_line(line):
+    """Normalize a Rust source line, returning None for comments, conflict markers, and punctuation-only lines."""
+    s = line.strip()
+    if (
+        not s
+        or s.startswith(('//', '/*', '*/', '* ', '<<<<<<<', '=======', '>>>>>>>', '|||||||'))
+        or s == '*'
+        or not any(ch.isalnum() for ch in s)
+    ):
+        return None
+    return s
+
+
+def rust_code_line_counts(text):
+    if not text:
+        return Counter()
+    stripped = strip_cfg_test_mods(text)
+    return Counter(n for line in stripped.splitlines() if (n := norm_rust_code_line(line)))
+
+
+def split_diff_by_file(diff_text):
+    """Parse a multi-file `-U0` unified diff into `{new_path: (old_path, list[(del_lines, add_lines)])}`."""
+    by_file = {}
+    old_path = None
+    new_path = None
+    cur_del = []
+    cur_add = []
+    in_hunk = False
+
+    def flush():
+        nonlocal cur_del, cur_add
+        if new_path and in_hunk and (cur_del or cur_add):
+            entry = by_file.setdefault(new_path, (old_path or new_path, []))
+            entry[1].append((cur_del, cur_add))
+        cur_del = []
+        cur_add = []
+
+    for line in diff_text.splitlines():
+        if line.startswith('diff --git '):
+            flush()
+            in_hunk = False
+            rest = line[len('diff --git '):]
+            parts = rest.split(' b/', 1)
+            if len(parts) == 2 and parts[0].startswith('a/'):
+                old_path = parts[0][2:]
+                new_path = parts[1]
+            else:
+                old_path = None
+                new_path = None
+        elif line.startswith('--- a/'):
+            old_path = line[6:]
+        elif line.startswith('+++ b/'):
+            new_path = line[6:]
+        elif line.startswith('@@ '):
+            flush()
+            in_hunk = True
+        elif in_hunk:
+            if line.startswith('-') and not line.startswith('---'):
+                n = norm_rust_code_line(line[1:])
+                if n:
+                    cur_del.append(n)
+            elif line.startswith('+') and not line.startswith('+++'):
+                n = norm_rust_code_line(line[1:])
+                if n:
+                    cur_add.append(n)
+    flush()
+    return by_file
+
+
+def cross_version_merges(base, head, cwd=None):
+    """Return `(target_ver, pairs, merges)` for BASE..HEAD.
+
+    `merges` is a list of `(merge_sha, target_parent, foreign_parent, foreign_ver)` in
+    reverse-chronological order (newest first) for two-parent merges targeting `target_ver` that
+    bring in a foreign-version parent. Fails if a cross-version merge has more than two parents.
+    """
+    raw_merges = git('rev-list', '--merges', '--parents', f'{base}..{head}', cwd=cwd)
+    merge_rows = [line.split() for line in raw_merges.splitlines() if line.strip()]
+    revs = [head, base] + [r for parts in merge_rows for r in parts]
+    raw_tcs = git_show_revs(revs, TOOLCHAIN_FILE, cwd=cwd)
+    target_raw = raw_tcs.get(head)
     if not target_raw:
-        return []
+        return None, [], []
     target = toolchain_version(target_raw)
     others = set()
-    base_raw = git_show(base, TOOLCHAIN_FILE, cwd=cwd)
+    base_raw = raw_tcs.get(base)
     if base_raw:
         bv = toolchain_version(base_raw)
         if bv != target:
             others.add(bv)
-    merges = git('rev-list', '--merges', '--parents', f'{base}..{head}', cwd=cwd)
-    for line in merges.splitlines():
-        parts = line.split()
-        mraw = git_show(parts[0], TOOLCHAIN_FILE, cwd=cwd)
-        if not mraw or toolchain_version(mraw) != target:
+
+    xver_merges = []
+    for parts in merge_rows:
+        m, parents = parts[0], parts[1:]
+        m_raw = raw_tcs.get(m)
+        if not m_raw or toolchain_version(m_raw) != target:
             continue
-        for parent in parts[1:]:
-            praw = git_show(parent, TOOLCHAIN_FILE, cwd=cwd)
-            if praw:
-                pv = toolchain_version(praw)
-                if pv != target:
-                    others.add(pv)
-    return [(o, target) for o in sorted(others)]
+        p_targets = []
+        p_foreigns = []
+        for parent in parents:
+            p_raw = raw_tcs.get(parent)
+            if not p_raw:
+                continue
+            pv = toolchain_version(p_raw)
+            if pv == target:
+                p_targets.append(parent)
+            else:
+                others.add(pv)
+                p_foreigns.append((parent, pv))
+        if p_targets and p_foreigns:
+            if len(parents) != 2:
+                raise SystemExit(
+                    f'lean-drift: unsupported octopus cross-version merge {m} ({len(parents)} parents)'
+                )
+            p2, fv = p_foreigns[0]
+            xver_merges.append((m, p_targets[0], p2, fv))
+    return target, [(o, target) for o in sorted(others)], xver_merges
+
+
+def compute_dropped(base, head, cwd=None, target=None, merges=None):
+    """Find non-test Rust files under leap/ where a cross-version merge in BASE..HEAD dropped changes
+    from a foreign-version parent (either during conflict resolution / `-s ours` or in a follow-up
+    commit before HEAD).
+
+    Returns sorted list of `(from_v, to_v, path, summary, digest, sample_lines)`.
+    """
+    if target is None or merges is None:
+        target, _, merges = cross_version_merges(base, head, cwd=cwd)
+    if not target or not merges:
+        return []
+
+    # Collect all foreign parents per foreign version so a line added by an earlier merge in
+    # BASE..HEAD and later removed by a descendant foreign parent in the same range is not flagged.
+    foreign_by_ver = {}  # foreign_ver -> list[rev]
+    for _m, _p1, p2, fv in merges:
+        lst = foreign_by_ver.setdefault(fv, [])
+        if p2 not in lst:
+            lst.append(p2)
+
+    def newest_descendant(p2, fv):
+        for cand in foreign_by_ver.get(fv, ()):
+            if cand == p2:
+                return p2
+            r = subprocess.run(
+                ['git', 'merge-base', '--is-ancestor', p2, cand], cwd=cwd, capture_output=True
+            )
+            if r.returncode == 0:
+                return cand
+        return p2
+
+    # (from_v, to_v, path) -> {'absent': bool, 'entries': list[str], 'samples': list[str]}
+    agg = {}
+
+    for m, p1, p2, from_v in merges:
+        rm_by_file = split_diff_by_file(git('show', '--remerge-diff', '-U0', '--format=', m, cwd=cwd))
+        post_by_file = split_diff_by_file(git('diff', '-U0', m, head, cwd=cwd))
+        touched = set(rm_by_file) | set(post_by_file)
+
+        mb_res = subprocess.run(
+            ['git', 'merge-base', p1, p2], cwd=cwd, capture_output=True, text=True
+        )
+        if mb_res.returncode != 0 or not mb_res.stdout.strip():
+            continue
+        mb = mb_res.stdout.strip()
+        main_by_file = split_diff_by_file(git('diff', '-U0', mb, p2, cwd=cwd))
+        cand_files = [
+            f for f, (old_f, _) in main_by_file.items()
+            if is_dropped_tracked_rs(f) and (f in touched or old_f in touched)
+        ]
+        if not cand_files:
+            continue
+
+        old_paths = [main_by_file[f][0] for f in cand_files]
+        b_blobs = git_show_many(mb, old_paths, cwd=cwd)
+        p1_blobs = git_show_many(p1, list(set(cand_files) | set(old_paths)), cwd=cwd)
+        p2_blobs = git_show_many(p2, cand_files, cwd=cwd)
+        h_blobs = git_show_many(head, cand_files, cwd=cwd)
+        lat_rev = newest_descendant(p2, from_v)
+        lat_blobs = p2_blobs if lat_rev == p2 else git_show_many(lat_rev, cand_files, cwd=cwd)
+
+        for f in cand_files:
+            old_f, hunks = main_by_file[f]
+            if f not in h_blobs:
+                if lat_rev != p2 and f not in lat_blobs:
+                    continue
+                lat_c = rust_code_line_counts(lat_blobs.get(f))
+                b_c = rust_code_line_counts(b_blobs.get(old_f))
+                added = [l for _, adds in hunks for l in adds if lat_c[l] > b_c[l]]
+                if added:
+                    rec = agg.setdefault((from_v, target, f), {'absent': True, 'entries': [], 'samples': []})
+                    rec['absent'] = True
+                    for l in added:
+                        rec['entries'].append(f'absent:{l}')
+                        rec['samples'].append(f'- {l}')
+                continue
+
+            b_c = rust_code_line_counts(b_blobs.get(old_f))
+            p1_c = rust_code_line_counts(p1_blobs.get(f, p1_blobs.get(old_f)))
+            p2_c = rust_code_line_counts(p2_blobs.get(f))
+            h_c = rust_code_line_counts(h_blobs.get(f))
+            lat_c = p2_c if lat_rev == p2 else rust_code_line_counts(lat_blobs.get(f))
+
+            removed_by_merge = set()
+            added_by_merge = set()
+            for d, a in (rm_by_file.get(f, (None, []))[1] + post_by_file.get(f, (None, []))[1]):
+                removed_by_merge.update(d)
+                added_by_merge.update(a)
+
+            dropped_adds = []
+            dropped_dels = []
+            for dels, adds in hunks:
+                if adds:
+                    for l in adds:
+                        if (
+                            l in removed_by_merge
+                            and p2_c[l] > b_c[l]
+                            and h_c[l] < p1_c[l] + (p2_c[l] - b_c[l])
+                            and h_c[l] < p2_c[l]
+                            and h_c[l] < lat_c[l]
+                        ):
+                            dropped_adds.append(l)
+                elif dels:
+                    kept = [
+                        l for l in dels
+                        if b_c[l] > p2_c[l]
+                        and h_c[l] > p2_c[l]
+                        and h_c[l] > lat_c[l]
+                        and h_c[l] > p1_c[l] - (b_c[l] - p2_c[l])
+                        and (l in added_by_merge or f in rm_by_file)
+                    ]
+                    if kept:
+                        dropped_dels.extend(kept)
+
+            if dropped_adds or dropped_dels:
+                rec = agg.setdefault((from_v, target, f), {'absent': False, 'entries': [], 'samples': []})
+                for l in dropped_adds:
+                    rec['entries'].append(f'-:{l}')
+                    rec['samples'].append(f'- {l}')
+                for l in dropped_dels:
+                    rec['entries'].append(f'+:{l}')
+                    rec['samples'].append(f'+ {l}')
+
+    out = []
+    for (from_v, to_v, path), rec in sorted(agg.items()):
+        uniq_entries = sorted(set(rec['entries']))
+        uniq_samples = list(dict.fromkeys(rec['samples']))
+        digest = short_hash('\n'.join(uniq_entries))
+        n = len(uniq_samples)
+        if rec['absent']:
+            summary = f'file absent in target, {n} dropped {"line" if n == 1 else "lines"}'
+        else:
+            summary = f'{n} dropped {"line" if n == 1 else "lines"} from {from_v}'
+        out.append((from_v, to_v, path, summary, digest, uniq_samples))
+    return out
 
 
 def cmd_list(args):
@@ -947,7 +1217,7 @@ def cmd_list(args):
 def cmd_check(args):
     base = git('rev-parse', '--verify', f'{args.base}^{{commit}}').strip()
     head = git('rev-parse', '--verify', f'{args.head}^{{commit}}').strip()
-    pairs = foreign_toolchain_pairs(base, head)
+    target, pairs, merges = cross_version_merges(base, head)
     if not pairs:
         return 0
     reviewed = load_review_tsv(head)
@@ -960,13 +1230,25 @@ def cmd_check(args):
         for kind, name, lfile, chg, da, db, chash, _rpaths in items:
             row = reviewed.get((from_v, to_v, kind, name))
             if row is None:
-                missing.append((from_v, to_v, kind, name, lfile, chg, da, db, chash))
+                missing.append((from_v, to_v, kind, name, lfile, chg, da, db, chash, []))
             else:
                 r_da, r_db, r_chash, r_res = row
                 if not r_res or r_res == 'TODO':
-                    missing.append((from_v, to_v, kind, name, lfile, chg, da, db, chash))
+                    missing.append((from_v, to_v, kind, name, lfile, chg, da, db, chash, []))
                 elif (r_da, r_db, r_chash) != (da, db, chash):
-                    stale.append((from_v, to_v, kind, name, lfile, chg, da, db, chash, r_da, r_db, r_chash))
+                    stale.append((from_v, to_v, kind, name, lfile, chg, da, db, chash, r_da, r_db, r_chash, []))
+
+    for from_v, to_v, path, summary, chash, samples in compute_dropped(base, head, target=target, merges=merges):
+        row = reviewed.get((from_v, to_v, 'dropped', path))
+        if row is None:
+            missing.append((from_v, to_v, 'dropped', path, path, summary, '-', '-', chash, samples))
+        else:
+            r_da, r_db, r_chash, r_res = row
+            if not r_res or r_res == 'TODO':
+                missing.append((from_v, to_v, 'dropped', path, path, summary, '-', '-', chash, samples))
+            elif (r_da, r_db, r_chash) != ('-', '-', chash):
+                stale.append((from_v, to_v, 'dropped', path, path, summary, '-', '-', chash, r_da, r_db, r_chash, samples))
+
     if not missing and not stale:
         return 0
     print(
@@ -974,16 +1256,24 @@ def cmd_check(args):
         f'has unreviewed Lean-version drift items in {REVIEW_TSV}:',
         file=sys.stderr,
     )
-    for from_v, to_v, kind, name, lfile, chg, da, db, chash in missing:
+    for from_v, to_v, kind, name, lfile, chg, da, db, chash, samples in missing:
         print(f'  UNREVIEWED {kind:10s} {name} ({lfile}, {chg})', file=sys.stderr)
+        for s in samples[:5]:
+            print(f'      {s}', file=sys.stderr)
+        if len(samples) > 5:
+            print(f'      ... +{len(samples) - 5} more', file=sys.stderr)
         print(f'    {from_v}\t{to_v}\t{kind}\t{name}\t{da}\t{db}\t{chash}\t<resolution>', file=sys.stderr)
-    for from_v, to_v, kind, name, lfile, chg, da, db, chash, r_da, r_db, r_chash in stale:
+    for from_v, to_v, kind, name, lfile, chg, da, db, chash, r_da, r_db, r_chash, samples in stale:
         why = []
         if (r_da, r_db) != (da, db):
             why.append(f'lean {r_da}->{r_db} != {da}->{db}')
         if r_chash != chash:
             why.append(f'rust {r_chash} != {chash}')
         print(f'  STALE      {kind:10s} {name} ({lfile}, {", ".join(why)})', file=sys.stderr)
+        for s in samples[:5]:
+            print(f'      {s}', file=sys.stderr)
+        if len(samples) > 5:
+            print(f'      ... +{len(samples) - 5} more', file=sys.stderr)
         print(f'    {from_v}\t{to_v}\t{kind}\t{name}\t{da}\t{db}\t{chash}\t<resolution>', file=sys.stderr)
     return 1
 
