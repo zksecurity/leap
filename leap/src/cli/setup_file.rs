@@ -27,7 +27,7 @@ use super::{
 };
 use crate::artifact::{Artifact, Hash};
 use crate::build::deps::{DependencySet, SetManifest};
-use crate::build::load_order::{Load, LoadInputs, Loads};
+use crate::build::load_order::Load;
 use crate::build::plan::{Import, Plan};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -408,7 +408,9 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
             }
         };
 
-        dep_plan.add_file_natives(&module_name, identified.as_ref().and_then(|m| m.library), &direct_ws_imports);
+        let library = identified.as_ref().and_then(|m| m.library);
+        dep_plan.set_file_imports(&module_name, library, &direct_ws_imports);
+        dep_plan.add_file_natives(&module_name, library);
 
         // Full transitive workspace import closure (both public and private imports, matching `inServer := true`).
         let plan_by_name: FxHashMap<&str, &crate::build::plan::Module> =
@@ -473,11 +475,8 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
         }
 
         let (natives, _) = ws.available_natives(&dep_plan);
-        if let Some(tables) = dep_plan.load_tables.take() {
-            let loads = Loads::new(LoadInputs { tables, natives }).of(&module_name).expect("the file's libraries");
-            for file in loads.iter().filter_map(Load::file) {
-                if !dynlibs.contains(file) { dynlibs.push(file.clone()); }
-            }
+        for file in dep_plan.lists(&natives).of(&module_name).iter().filter_map(Load::file) {
+            if !dynlibs.contains(&file.path) { dynlibs.push(file.path.clone()); }
         }
     }
 

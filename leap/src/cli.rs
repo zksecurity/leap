@@ -3728,11 +3728,8 @@ fn run_leap_lean(
             ..file_module(&synth_name, &file_in_ws, is_module, imports) };
         if mode == LeanInvocationMode::LakeSetup {
             let mut ext_plugins = plan.workspace.root_plugins.clone();
-            let direct: Vec<&str> = synth_mod.imports.iter().map(|i| i.module.as_str()).collect();
-            for p in plan.workspace.precompiled_import_plugins(None, &direct, &plan.modules, &ws.dir) {
-                if !ext_plugins.contains(&p) {
-                    ext_plugins.push(p);
-                }
+            for p in plan.set_file_imports(&synth_name, None, &ws_imports) {
+                if !ext_plugins.contains(&p) { ext_plugins.push(p); }
             }
             if !ext_plugins.is_empty() {
                 let known: rustc_hash::FxHashSet<&str> = plan.modules.iter().map(|m| m.name.as_str()).collect();
@@ -3753,7 +3750,7 @@ fn run_leap_lean(
         apply_lean_invocation(&mut synth_mod, mode, defines);
         plan.modules.push(synth_mod);
         // `lean` alone loads no library for it.
-        if mode == LeanInvocationMode::LakeSetup { plan.add_file_natives(&synth_name, None, &ws_imports); }
+        if mode == LeanInvocationMode::LakeSetup { plan.add_file_natives(&synth_name, None); }
         return build_file(&mut plan, &[synth_name]);
     }
 
@@ -6436,7 +6433,7 @@ impl Workspace {
             "targets": [],
             "env": [],
             "natives": dep_natives,
-            "nativeFiles": native_files,
+            "nativeFiles": plan.run_natives(native_files.to_vec()),
             "leanVersion": lean_rt::patches::active().version,
             "modules": [{
                 "name": "Leap.StartupSeed",
@@ -7105,7 +7102,7 @@ impl Workspace {
                     module.olean = olean;
                 }
                 plan.source_hash = saved_source_hash;
-                *native_keys = plan.native_fingerprints(run_plan.native_files.as_deref().expect("the run plan's native files"), verified_natives);
+                *native_keys = plan.native_fingerprints(&run_plan.native_files.as_ref().expect("the run plan's native files").files, verified_natives);
             }
             drop(run_plan_guard);
             if ws_covered_count > 0 && out.is_dir() {
@@ -7301,7 +7298,7 @@ impl Workspace {
                 .collect();
             let trimmed = Plan {
                 package_of: plan.package_of.clone(),
-                load_tables: plan.load_tables.clone(),
+                load_tables: None,
                 root: plan.root.clone(),
                 targets: plan.targets.clone(),
                 modules,
@@ -7312,7 +7309,7 @@ impl Workspace {
                 custom_targets: plan.custom_targets.clone(),
                 elab_only_targets: plan.elab_only_targets.clone(),
                 needs: Vec::new(),
-                native_files: Some(native_files),
+                native_files: Some(plan.run_natives(native_files)),
                 root_lean_options: plan.root_lean_options.clone(),
                 root_lean_args: plan.root_lean_args.clone(),
                 more_global_server_args: plan.more_global_server_args.clone(),
@@ -7327,7 +7324,7 @@ impl Workspace {
             let mut full = plan.clone();
             full.leap_only = cfg.no_olean;
             full.olean_only = cfg.olean_only;
-            full.native_files = Some(native_files);
+            full.native_files = Some(plan.run_natives(native_files));
             full.lean_version = lean_rt::patches::active().version.to_owned();
             full.source_hash = None;
             for m in &mut full.modules {
@@ -7690,7 +7687,7 @@ impl Workspace {
             match row {
                 Some(row) => crate::build::plan::NativeFile { modules: n.modules.clone(), trace: None, ..row },
                 None => crate::build::plan::NativeFile { package: n.package.clone(), library: n.library.clone(), modules: n.modules.clone(),
-                    file: None, foreign: Default::default(), hash: String::new(), inputs: Vec::new(), trace: None },
+                    file: None, foreign: Default::default(), contents: Default::default(), inputs: Vec::new(), trace: None },
             }
         }).collect();
         let all = natives.iter().map(|n| (n.package.clone(), n.library.clone())).collect();
@@ -8089,11 +8086,10 @@ impl Workspace {
     fn link_natives(&self, plan: &Plan, n: &crate::build::plan::Natives, parts: &NativeParts) -> Result<crate::build::plan::NativeFile, String> {
         let parts = self.located(parts);
         let sources = named_by(plan, &self.dir, &n.package, &n.library, &parts.objects);
-        let (mut foreign, mut inputs, mut hash) = (parts.foreign(), Vec::new(), blake3::Hasher::new_derive_key("leap library natives"));
+        let (mut foreign, mut inputs, mut contents) = (parts.foreign(), Vec::new(), std::collections::BTreeMap::new());
         let mut file = None;
         if !parts.objects.is_empty() {
-            let stamps = |files: &[PathBuf]| files.iter().map(|f| plan_cache::stamp(f)).collect::<Vec<_>>();
-            let before = stamps(&sources);
+            let before: Vec<_> = sources.iter().map(|f| plan_cache::stamp(f)).collect();
             let named = named_symbols(&parts.objects, &sources)?;
             let (lib, hex, linked) = link_natives_in(&parts.objects, &objects_args(&named), &native_libraries_dir())?;
             inputs.extend(linked);
@@ -8101,32 +8097,29 @@ impl Workspace {
                 let stamp = stamp.ok_or_else(|| format!("{}: gone", source.display()))?;
                 inputs.push(native_input(source, stamp, true));
             }
-            hash.update(hex.as_bytes());
+            contents.insert(lib.clone(), hex);
             file = Some(lib);
         }
         for archive in &parts.externs {
             let (path, hex, linked) = link_natives_in(std::slice::from_ref(archive), &archive_args(), &native_libraries_dir())?;
             inputs.extend(linked);
-            hash.update(hex.as_bytes());
+            contents.insert(path.clone(), hex);
             let name = archive.file_stem().unwrap_or_default().to_string_lossy();
             let name = name.strip_prefix("lib").unwrap_or(&name).to_owned();
             foreign.extern_libs.push(Foreign { name, path, plugin: false, deps: Vec::new(), runtime_only_deps: Vec::new() });
         }
         for library in parts.foreign().paths() {
             let (content, input) = shared_library_input(library)?;
-            hash.update(content.as_bytes());
+            contents.insert(library.to_owned(), content.to_hex().to_string());
             inputs.push(input);
         }
-        // Which of them is loaded when: in which role, by which name, as a plugin, and after which others.
-        hash.update(foreign_hash(&parts).as_bytes());
-        for library in &foreign.extern_libs { hash.update(&(library.name.len() as u64).to_le_bytes()).update(library.name.as_bytes()); }
         Ok(crate::build::plan::NativeFile {
             package: n.package.clone(),
             library: n.library.clone(),
             modules: n.modules.clone(),
             file,
             foreign,
-            hash: if parts.is_empty() { String::new() } else { hash.finalize().to_hex()[..32].to_owned() },
+            contents,
             inputs,
             trace: Some(parts.trace),
         })
@@ -12520,7 +12513,7 @@ fn optimistic_native_fingerprints(
                 modules: n.modules.clone(),
                 file: None,
                 foreign: Default::default(),
-                hash: String::new(),
+                contents: Default::default(),
                 inputs: Vec::new(),
                 trace: None,
             });
@@ -15259,9 +15252,6 @@ fn native_input(path: PathBuf, stamp: plan_cache::Stamp, copied: bool) -> crate:
     crate::build::plan::NativeInput { path, len, modified, dev, ino, copied }
 }
 
-/// The hash of which shared libraries `parts` has, each with its role, its name, whether it is a plugin, and those that it needs.
-fn foreign_hash(parts: &NativeParts) -> blake3::Hash { blake3::hash(&serde_json::to_vec(&parts.foreign()).expect("serialize the libraries")) }
-
 /// How often a file that changes meanwhile is read.
 const READ_ATTEMPTS: usize = 4;
 
@@ -15408,7 +15398,7 @@ fn named_by(plan: &Plan, dir: &Path, package: &str, library: &str, objects: &[Pa
     let tables = plan.load_tables.as_ref().expect("the tables of a plan with C libraries");
     let index = tables.libraries.iter().position(|l| l.package == package && l.name == library).expect("the library of its objects");
     let planned: rustc_hash::FxHashMap<&str, &PathBuf> = plan.modules.iter().map(|m| (m.name.as_str(), &m.file)).collect();
-    tables.libraries[index].modules.iter().map(|&m| tables.modules[m].name.as_str()).filter_map(|name| match planned.get(name) {
+    tables.libraries[index].modules.iter().flatten().map(|&m| tables.modules[m].name.as_str()).filter_map(|name| match planned.get(name) {
         Some(file) => Some((*file).clone()),
         None => Some(dir.join(plan.workspace.libraries.get(index)?.src_file(name))),
     }).collect()
@@ -16128,8 +16118,8 @@ pub(crate) struct LspWorkspaceSetup {
     pub file_path: PathBuf,
     pub module_name: String,
     pub module_settings: Option<String>,
-    /// What Lean loads for the workspace's modules, when that is more than Lean code.
-    pub loads: Option<crate::build::load_order::LoadInputs>,
+    /// What Lean loads for the workspace's modules.
+    pub lists: crate::build::load_order::Lists,
     pub precompiled: Vec<String>,
     /// The modules of the plugins of the file's library, which are built and in the set as its imports are.
     pub plugins: Vec<String>,
@@ -17045,7 +17035,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
                 module_name: standalone_module_name(&file_path),
                 file_path,
                 module_settings: None,
-                loads: None,
+                lists: Default::default(),
                 precompiled: Vec::new(),
                 plugins: Vec::new(),
                 src_search_path: plan_src_search_path(None),
@@ -17064,7 +17054,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         module_name: standalone_module_name(&file_path),
         file_path: file_path.clone(),
         module_settings: None,
-        loads: None,
+        lists: Default::default(),
         precompiled: Vec::new(),
         plugins: Vec::new(),
         src_search_path: plan_src_search_path(None),
@@ -17133,7 +17123,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         module_name,
         file_path: file_path.clone(),
         module_settings: None,
-        loads: None,
+        lists: Default::default(),
         precompiled: Vec::new(),
         plugins: Vec::new(),
         src_search_path: plan_src_search_path(None),
@@ -17278,7 +17268,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
             file_path,
             module_name: identified_mod.map(|m| m.module).unwrap_or(module_name),
             module_settings,
-            loads: None,
+            lists: Default::default(),
             precompiled: Vec::new(),
             plugins: Vec::new(),
             src_search_path: plan_src_search_path(Some(&plan)),
@@ -17298,24 +17288,10 @@ pub(crate) fn resolve_lsp_document_with_progress(
             Some(m) => m.explicit_plugins.clone(),
             None => plan.workspace.root_plugins.clone(),
         };
-        let direct: Vec<&str> = parsed_imports
-            .iter()
-            .filter(|imp| {
-                !has_ws_setup_failure
-                    || base_modules.contains(*imp)
-                    || needed_ws_imports.contains(*imp)
-            })
-            .map(String::as_str)
-            .collect();
-        for p in plan.workspace.precompiled_import_plugins(
-            identified_mod.as_ref(),
-            &direct,
-            &plan.modules,
-            &ws.dir,
-        ) {
-            if !resolved.contains(&p) {
-                resolved.push(p);
-            }
+        let direct: Vec<String> = parsed_imports.iter()
+            .filter(|imp| !has_ws_setup_failure || base_modules.contains(*imp) || needed_ws_imports.contains(*imp)).cloned().collect();
+        for p in plan.set_file_imports(&module_name, identified_mod.as_ref().and_then(|m| m.library), &direct) {
+            if !resolved.contains(&p) { resolved.push(p); }
         }
         if !resolved.is_empty() {
             let known: rustc_hash::FxHashSet<&str> = plan.modules.iter().map(|m| m.name.as_str()).collect();
@@ -17373,7 +17349,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
     let ws_set = ws.set();
     let mut dep_build_error: Option<String> = None;
     let mut dep_out_of_date_never = false;
-    if configured { plan.add_file_natives(&module_name, identified_mod.as_ref().and_then(|m| m.library), &parsed_imports); }
+    if configured { plan.add_file_natives(&module_name, identified_mod.as_ref().and_then(|m| m.library)); }
     let (mut native_rows, mut verified_natives) = ws.available_natives(&plan);
     let mut native_keys = plan.native_fingerprints(&native_rows, &verified_natives);
     crate::build::lsp_env::lsp_phase("setup: available_natives");
@@ -17482,7 +17458,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
             file_path,
             module_name: identified_mod.map(|m| m.module).unwrap_or(module_name),
             module_settings,
-            loads: None,
+            lists: Default::default(),
             precompiled,
             plugins,
             src_search_path: plan_src_search_path(Some(&plan)),
@@ -17495,7 +17471,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
     }
 
     crate::build::lsp_env::lsp_phase("setup: dependency set");
-    let loads = plan.load_tables.take().filter(|_| configured).map(|tables| crate::build::load_order::LoadInputs { tables, natives: native_rows });
+    let lists = if configured { plan.lists(&native_rows) } else { Default::default() };
     let skip_precompile = plan.unverified_native_modules(&verified_natives);
     let precompiled: Vec<String> = precompiled
         .into_iter()
@@ -17516,7 +17492,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         file_path,
         module_name,
         module_settings,
-        loads,
+        lists,
         precompiled,
         plugins,
         src_search_path,
@@ -18258,13 +18234,13 @@ mod tests {
             inputs.push(super::shared_library_input(&lib).unwrap().1);
             let foreign = crate::build::load_order::Foreign { name: "dep".into(), path: lib.clone(), plugin: false, deps: Vec::new(), runtime_only_deps: Vec::new() };
             crate::build::plan::NativeFile {
-                package: "p".into(), library: "L".into(), modules: vec!["L".into()], file: Some(file),
-                foreign: crate::build::load_order::ForeignLibraries { more_link_libs: vec![crate::build::load_order::Linked::Foreign(foreign)], ..Default::default() }, hash, inputs, trace: None,
+                package: "p".into(), library: "L".into(), modules: vec!["L".into()], file: Some(file.clone()),
+                foreign: crate::build::load_order::ForeignLibraries { more_link_libs: vec![crate::build::load_order::Linked::Foreign(foreign)], ..Default::default() }, contents: [(file, hash), (lib.clone(), "dep".to_owned())].into(), inputs, trace: None,
             }
         };
         let row = link();
         let linked = row.as_linked().expect("as it was linked");
-        assert!(linked.is_fresh() && linked.hash == row.hash);
+        assert!(linked.is_fresh() && linked.contents == row.contents);
         object(20);
         assert!(!row.is_fresh());
         assert_eq!(row.as_linked(), Some(linked.clone()), "a changed object is not what runs");
@@ -18400,22 +18376,19 @@ mod tests {
         let needing = super::Foreign { deps: vec![b.clone()], ..a.clone() };
         let rows = |parts: &super::NativeParts| {
             let inputs = parts.files(&[]).into_iter().map(|f| super::shared_library_input(&f).unwrap().1).collect();
-            crate::build::plan::NativeFile { package: "p".into(), library: "L".into(), modules: Vec::new(), file: None, foreign: parts.foreign(), hash: "h".into(), inputs, trace: None }
+            crate::build::plan::NativeFile { package: "p".into(), library: "L".into(), modules: Vec::new(), file: None, contents: parts.foreign().paths().into_iter().map(|f| (f.to_owned(), "content".to_owned())).collect(), foreign: parts.foreign(), inputs, trace: None }
         };
         let all = [parts(vec![a.clone(), b.clone()], vec![]), parts(vec![needing.clone(), b.clone()], vec![]), parts(vec![needing], vec![]), parts(vec![a.clone()], vec![b.clone()]),
             parts(vec![b, a], vec![])];
         for (i, parts) in all.iter().enumerate() {
             for (j, other) in all.iter().enumerate() { assert_eq!(parts.are_of(&rows(other), &[]), i == j, "{i} {j}"); }
         }
-        let hash = |parts: &super::NativeParts| super::foreign_hash(parts);
-        for (i, parts) in all.iter().enumerate() { assert!(all[i + 1..].iter().all(|other| hash(other) != hash(parts)), "{i}"); }
         // Libraries of Lean code alone, which have no file here.
         let named = |names: [&str; 2]| super::NativeParts { dynlibs: names.map(|name| super::Linked::Library("p".into(), name.into())).into(), ..native_objects(&[]) };
         let (one, other) = (named(["A", "B"]), named(["B", "A"]));
-        assert!(!one.is_empty() && one.are_of(&rows(&one), &[]) && !one.are_of(&rows(&other), &[]) && hash(&one) != hash(&other));
+        assert!(!one.is_empty() && one.are_of(&rows(&one), &[]) && !one.are_of(&rows(&other), &[]));
         let row = rows(&one);
         assert!(row.is_fresh() && row.as_linked() == Some(row.clone()));
-        assert!(!crate::build::plan::NativeFile { hash: String::new(), ..row }.is_fresh());
     }
 
     /// The functions of a project's libraries are not the process's own, nor are those of the libraries that come with them, wherever they lie.
@@ -20156,7 +20129,7 @@ package dep
             modules: vec!["PW".into()],
             file: None,
             foreign: Default::default(),
-            hash: String::new(),
+            contents: Default::default(),
             inputs: Vec::new(),
             trace: None,
         }];
@@ -20703,7 +20676,7 @@ package dep
             }],
             elab_only_targets: vec!["UsedNat".into()],
             needs: Vec::new(),
-            native_files: Some(Vec::new()),
+            native_files: Some(crate::build::plan::RunNatives { files: Vec::new(), lists: Default::default() }),
             root_lean_options: None,
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
@@ -21967,7 +21940,7 @@ package dep
             workspace: Default::default(),
             source_hash: Some(plan_a),
         };
-        let key = |k: &str| crate::build::plan::NativeKey { key: k.to_owned(), inputs: None };
+        let key = |k: &str| crate::build::plan::NativeKey { key: k.to_owned(), list: None, inputs: None };
         let mut nat_1 = std::collections::HashMap::new();
         nat_1.insert("A".to_owned(), key("v:1"));
         nat_1.insert("B".to_owned(), key("u:2"));
@@ -22394,7 +22367,7 @@ package dep
         super::apply_lean_invocation_to_plan(&mut lean_setup, &["RootA".into()], super::LeanInvocationMode::LakeSetup, &[]);
         super::restrict_plan_to_module(&mut lean_setup, "RootA", true);
         let mut root_natives = native_keys.clone();
-        root_natives.insert("RootA".into(), crate::build::plan::NativeKey { key: "v:root".into(), inputs: None });
+        root_natives.insert("RootA".into(), crate::build::plan::NativeKey { key: "v:root".into(), list: None, inputs: None });
         assert!(matches!(
             ws.dependency_set_match(&lean_setup, &root_natives, false, true, false, None),
             super::DependencySetMatch::Complete(ref p) if p.dir == set_dir
@@ -22456,32 +22429,24 @@ package dep
             libraries: vec![
                 crate::build::plan::WorkspaceLib {
                     pkg_key_name: "app.0".into(),
-                    name: "App".into(),
                     src_dir: dir.to_path_buf(),
                     roots: vec!["App".into()],
                     globs: vec![crate::build::plan::GlobMeta {
                         kind: "andSubmodules".into(),
                         name: "App".into(),
                     }],
-                    precompile_modules: false,
-                    should_precompile: false,
                     should_precompile_imports: false,
-                    is_plugin: true,
                     plugins: Vec::new(),
                 },
                 crate::build::plan::WorkspaceLib {
                     pkg_key_name: "app.0".into(),
-                    name: "PreApp".into(),
                     src_dir: dir.to_path_buf(),
                     roots: vec!["PreApp".into()],
                     globs: vec![crate::build::plan::GlobMeta {
                         kind: "andSubmodules".into(),
                         name: "PreApp".into(),
                     }],
-                    precompile_modules: true,
-                    should_precompile: true,
                     should_precompile_imports: true,
-                    is_plugin: true,
                     plugins: Vec::new(),
                 },
             ],
@@ -22497,9 +22462,6 @@ package dep
             Some(&crate::build::plan::WorkspaceModuleMatch {
                 module: "App.Check".to_owned(),
                 rel_file: "App/Check.lean".to_owned(),
-                pkg_key_name: "app.0".to_owned(),
-                lib_name: "App".to_owned(),
-                precompile_modules: false,
                 should_precompile_imports: false,
                 library: Some(0),
                 explicit_plugins: Vec::new(),
@@ -22717,26 +22679,18 @@ package dep
             libraries: vec![
                 crate::build::plan::WorkspaceLib {
                     pkg_key_name: "app".into(),
-                    name: "App".into(),
                     src_dir: dir.to_path_buf(),
                     roots: vec!["App".into()],
                     globs: vec![crate::build::plan::GlobMeta { kind: "andSubmodules".into(), name: "App".into() }],
-                    precompile_modules: false,
-                    should_precompile: false,
                     should_precompile_imports: false,
-                    is_plugin: true,
                     plugins: Vec::new(),
                 },
                 crate::build::plan::WorkspaceLib {
                     pkg_key_name: "app".into(),
-                    name: "Post".into(),
                     src_dir: dir.to_path_buf(),
                     roots: vec!["Post".into()],
                     globs: vec![crate::build::plan::GlobMeta { kind: "andSubmodules".into(), name: "Post".into() }],
-                    precompile_modules: false,
-                    should_precompile: false,
                     should_precompile_imports: false,
-                    is_plugin: true,
                     plugins: Vec::new(),
                 },
             ],
@@ -23212,7 +23166,7 @@ package dep
         let mut args = vec!["-shared", "-Wl,-z,lazy", "-o", "lean.so", "lean.o", &lean, "-lleanshared", &search];
         args.extend(lean_rt::prims::sys::LINKER_FLAGS_SHARED.split_whitespace());
         run("cc", &args);
-        assert_eq!(lean_rt::capi::load_global_lazy(&dir.join("lean.so")), Ok(()));
+        lean_rt::capi::load_project_library(&dir.join("lean.so")).map(std::mem::forget).unwrap();
         run("cc", &["-shared", "-o", "path.so", "lean.o", &path("lib/lean/libleanshared.so")]);
 
         // The linker by itself, over a system that has only a libuv, in a directory that the linker knows.

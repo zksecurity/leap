@@ -9791,7 +9791,7 @@ mod stand_in_validation_tests {
         // the portable source build is still served instead of being masked and dropped; once Lake verifies the
         // `.olean` (`oleans[0] = Some(...)`), the preference takes effect again.
         let mut unverified_native_keys = std::collections::HashMap::new();
-        unverified_native_keys.insert("A".to_string(), super::super::plan::NativeKey { key: "u:deadbeef".to_string(), inputs: None });
+        unverified_native_keys.insert("A".to_string(), super::super::plan::NativeKey { key: "u:deadbeef".to_string(), list: None, inputs: None });
         let mk_a_nat = super::super::driver::module_cache_key(&layout, &base, 0, "", Some("u:deadbeef"));
         let key_a_nat = super::super::user_cache::UserCache::key(&mk_a_nat, &[]);
         assert!(cache.record_stand_in(&mk_a_nat, &key_a_nat, &art_a_si, "", &file_a, &ws, &[(olean_a.clone(), olean_hash)], &build));

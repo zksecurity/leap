@@ -580,10 +580,6 @@ its package's), the libraries Lean loads for its modules (`dynlibs`) or what its
 def hasNatives (lib : LeanLib) : Bool :=
   hasModuleInputs lib || !lib.moreLinkObjs.isEmpty || !lib.moreLinkLibs.isEmpty || !lib.pkg.externLibs.isEmpty
 
-/-- Whether Lean loads a shared library that isn't made of Lean code for modules of library `lib`, or with its native code. -/
-def loadsForeign (lib : LeanLib) : Bool :=
-  !lib.dynlibs.isEmpty || !lib.moreLinkLibs.isEmpty || !lib.moreLinkObjs.isEmpty || !lib.pkg.externLibs.isEmpty
-
 /-- The library (its `shared` facet) or module (its `dynlib` facet) of the workspace of whose Lean code the target `key` of a
 library of `pkg` is the shared library. -/
 def leanDynlib? (ws : Workspace) (pkg : Package) (key : PartialBuildKey) : Option (LeanLib ⊕ Lake.Module) :=
@@ -594,22 +590,6 @@ def leanDynlib? (ws : Workspace) (pkg : Package) (key : PartialBuildKey) : Optio
   | .facet (.packageModule owner mod) `dynlib => do .inr <$> (← owner? owner).findTargetModule? mod
   | .facet (.module mod) `dynlib => .inr <$> ws.findModule? mod
   | _ => none
-
-/-- What decides the order in which Lean loads library `lib`'s shared library among others (`Lake.computeModuleDeps`), with each
-of its modules and the name of that module's own shared library, and the libraries of Lean code that its `moreLinkLibs` and its `dynlibs` name. -/
-def loadOrderJ (ws : Workspace) (lib : LeanLib) : IO Json := do
-  let modules ← try lib.getModuleArray catch _ => pure #[]
-  let named (libs : TargetArray Lake.Dynlib) : Json := toJson <| libs.filterMap fun target => do
-    let lib := match ← leanDynlib? ws lib.pkg target.key with | .inl lib => lib | .inr mod => mod.lib
-    return (lib.pkg.baseName, lib.name)
-  return Json.mkObj [
-    ("shared", toJson lib.libName),
-    ("plugin", toJson lib.isPlugin),
-    ("precompile", toJson lib.shouldPrecompile),
-    ("modules", toJson (modules.map fun mod => (mod.name.toString, mod.dynlibName))),
-    ("links", named lib.moreLinkLibs),
-    ("loads", named lib.dynlibs)
-  ]
 
 /-- The executable or library of the workspace whose Lean code the target `key` of a library or executable of `pkg` builds. -/
 def leanTarget? (ws : Workspace) (pkg : Package) (key : PartialBuildKey) : Option (LeanExe ⊕ LeanLib) :=
@@ -1130,8 +1110,8 @@ partial def foreignJ (lib : Lake.Dynlib) : Json :=
   Json.mkObj [("name", lib.name), ("path", lib.path.toString), ("plugin", lib.plugin),
     ("deps", Json.arr (lib.deps.map foreignJ)), ("runtimeOnlyDeps", Json.arr (lib.runtimeOnlyDeps.map foreignJ))]
 
-/-- The shared libraries `libs` that a library of `pkg` names, in their order: `built` are those that targets build, the others are a library's or
-module's of Lean code, which leap builds none of. -/
+/-- The shared libraries `libs` that a library of `pkg` names, in their order: `built` are those that targets build, which are left out where they aren't
+known, and the others are a library's or module's of Lean code, which leap builds none of. -/
 def linkedJ (ws : Workspace) (pkg : Package) (libs : TargetArray Lake.Dynlib) (built : Array Lake.Dynlib) : Json := Id.run do
   let mut built := built.toList
   let mut linked := #[]
@@ -1488,7 +1468,6 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
   let mut needs : Array Json := #[]
   let mut packages : Array Json := #[]
   let mut pkgConfigs : Array Json := #[]
-  let loads := ws.packages.any fun pkg => pkg.leanLibs.any loadsForeign || pkg.leanExes.any (loadsForeign ·.toLeanLib)
   for pkg in ws.packages do
     if pkg.relConfigFile.extension == some "lean" then
       pkgConfigs := pkgConfigs.push (pkgConfigJ pkg (optsByPkg.getD pkg.baseName {}))
@@ -1528,7 +1507,10 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("plugins", ← pluginsJ ws lib),
         ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet))),
         ("native", libNativeSpecJ lib),
-        ("loadOrder", ← if loads then loadOrderJ ws lib else pure Json.null)
+        ("sharedName", toJson lib.libName),
+        ("moreLinkLibs", linkedJ ws pkg lib.moreLinkLibs #[]),
+        ("dynlibs", linkedJ ws pkg lib.dynlibs #[]),
+        ("hasDynlibs", toJson !lib.dynlibs.isEmpty)
       ]
       if let some row := needsJ? ws lib then needs := needs.push row
     for exe in pkg.leanExes.reverse do

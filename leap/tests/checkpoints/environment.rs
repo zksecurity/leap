@@ -5214,7 +5214,7 @@ fn lsp_template_reports_startup_failures() {
     let set = serde_json::to_string(&toolchain_set()).unwrap();
     let watchdog = std::process::id();
     let lean_version = serde_json::to_string(lean_rt::patches::base().version).unwrap();
-    let template = format!(r#"{{"spec":{{"set_dir":{set},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"loads":null,"precompiled":[]}},"toolchain":{set},"src_search_path":null,"watchdog":{watchdog},"lean_version":{lean_version}}}"#);
+    let template = format!(r#"{{"spec":{{"set_dir":{set},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"lists":{{"lists":[],"of":{{}},"library_of":{{}},"libraries":[]}},"precompiled":[]}},"toolchain":{set},"src_search_path":null,"watchdog":{watchdog},"lean_version":{lean_version}}}"#);
     let mut key = blake3::Hasher::new();
     key.update(template.as_bytes()).update(dir.as_os_str().as_encoded_bytes());
     let socket = format!("leap-lsp-template-{watchdog}-{}", &key.finalize().to_hex()[..32]);

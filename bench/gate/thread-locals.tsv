@@ -70,11 +70,13 @@ leap/src/elab/lean_meta/options.rs	IGNORE_BORROW_ANNOTATION	per-thread	-	immutab
 leap/src/elab/lean_meta/options.rs	INHERITED	per-thread	-	inherited Lean options snapshot for native callbacks, currently shared across fibers on one thread; fiber isolation evaluated in #1800
 leap/src/elab/lean_meta/options.rs	SMART_UNFOLDING	per-thread	-	immutable interned Lean Name constant `smartUnfolding`
 leap/src/elab/lean_meta/precompiled.rs	CURRENT	per-thread	-	what Lean loads for the module that the process builds now, set when the module begins; its tasks look their C functions up in it
+leap/src/elab/lean_meta/precompiled.rs	ENVIRONMENT	per-thread	-	the list whose C libraries the process has loaded, set once
 leap/src/elab/lean_meta/precompiled.rs	EXPORT_HANDLES	per-thread	-	process-lifetime dlopen handles keeping loaded @[export] symbol addresses valid
+leap/src/elab/lean_meta/precompiled.rs	GIVEN	per-thread	-	handles of the C libraries that the command line names, for the process's lifetime
 leap/src/elab/lean_meta/precompiled.rs	LIBRARIES	per-thread	-	handles of the project's C libraries that are loaded, for the process's lifetime
+leap/src/elab/lean_meta/precompiled.rs	LISTS	per-thread	-	process-level lists of what Lean loads for each of the build's modules, configured before elaboration
 leap/src/elab/lean_meta/precompiled.rs	LOADED	per-thread	-	set of precompiled modules already loaded into this process
 leap/src/elab/lean_meta/precompiled.rs	LOADED_EXPORTS	per-thread	-	table of loaded @[export] C symbol addresses keyed by owner module; lookup resolves against the active host's visible modules
-leap/src/elab/lean_meta/precompiled.rs	LOADS	per-thread	-	process-level tables of what Lean loads for each of the build's modules, configured before elaboration
 leap/src/elab/lean_meta/precompiled.rs	PRECOMPILED	per-thread	-	process-level set of modules Lake precompiles, configured before elaboration
 leap/src/elab/lean_meta/precompiled.rs	STARTUP_SCOPE	per-thread	-	process-level startup module filter set during startup precompiled install before elaboration
 leap/src/elab/lean_meta/syntax.rs	LARGE	per-thread	-	append-only intern table mapping large Lean syntax positions to u32 indices for this thread

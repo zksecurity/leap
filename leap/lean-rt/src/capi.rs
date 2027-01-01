@@ -645,11 +645,6 @@ pub fn load_exports_handle(lib: &std::path::Path, global: bool) -> Result<Dynlib
     Dynlib::open_path(lib, flags)
 }
 
-/// Load a shared library with global lazy symbol binding (`RTLD_LAZY | RTLD_GLOBAL`), for as long as the process runs.
-pub fn load_global_lazy(lib: &std::path::Path) -> Result<(), String> {
-    Dynlib::open_path(lib, libc::RTLD_LAZY | libc::RTLD_GLOBAL).map(std::mem::forget)
-}
-
 /// The objects, by the address each begins at, that the process had before any of a project's code: its own. Those loaded later are the
 /// project's, and the libraries that come with them.
 static OWN_OBJECTS: std::sync::OnceLock<std::collections::BTreeSet<usize>> = std::sync::OnceLock::new();

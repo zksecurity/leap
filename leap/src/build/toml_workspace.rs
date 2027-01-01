@@ -3090,7 +3090,7 @@ pub fn resolve_workspace(
             let mut weak_lean_args = pkg.lean.weak_lean_args.clone();
             weak_lean_args.extend(lib.lean.weak_lean_args.iter().cloned());
 
-            // Lake says what they are, and what decides the order in which Lean loads them (`load_order`).
+            // Lake says what they are.
             if pkg.has_extern_libs || [&pkg.lean, &lib.lean].iter().any(|lean| lean.has_loaded_libs || lean.has_link_objs_or_libs) {
                 return NativeTomlResult::Fallback;
             }
@@ -3120,7 +3120,11 @@ pub fn resolve_workspace(
                 plugins: Vec::new(),
                 elab_only_default: lib.elab_only_default,
                 native: make_native_spec(pkg, eff_bt, &lib.lean, &lib.custom_native_facet),
-                load_order: None,
+                // No other library has Lake's default name, which is of the same two.
+                shared_name: format!("{pkg_base_name}/{}", lib.name.to_string_escaped()),
+                more_link_libs: Vec::new(),
+                dynlibs: Vec::new(),
+                has_dynlibs: false,
             });
             if let Some(row) = needs_meta_for(&pkgs, pkg, &lib.name, &lib.extra_dep_targets, &lib.needs) {
                 needs_meta.push(row);

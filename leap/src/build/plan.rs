@@ -41,7 +41,7 @@ pub struct Plan {
     /// so child builds never race on a shared `natives.json` and `--olean-only` builds never panic when natives are
     /// absent or stale.
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "nativeFiles")]
-    pub native_files: Option<Vec<NativeFile>>,
+    pub native_files: Option<RunNatives>,
     /// Lake's `ws.leanOptions` (`ws.root.leanOptions`) for files outside declared libraries (`lake lean`).
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "rootLeanOptions")]
     pub root_lean_options: Option<Box<RawValue>>,
@@ -114,18 +114,10 @@ pub struct WorkspacePkg {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceLib {
     pub pkg_key_name: String,
-    #[serde(default)]
-    pub name: String,
     pub src_dir: PathBuf,
     pub roots: Vec<String>,
     pub globs: Vec<GlobMeta>,
-    #[serde(default)]
-    pub precompile_modules: bool,
-    #[serde(default)]
-    pub should_precompile: bool,
     pub should_precompile_imports: bool,
-    #[serde(default)]
-    pub is_plugin: bool,
     /// Resolved explicit plugin module names of this library (`lib.plugins`).
     #[serde(default)]
     pub plugins: Vec<String>,
@@ -136,12 +128,8 @@ pub struct WorkspaceLib {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceExe {
     pub pkg_key_name: String,
-    #[serde(default)]
-    pub name: String,
     pub root: String,
     pub src_file: PathBuf,
-    #[serde(default)]
-    pub precompile_modules: bool,
     pub should_precompile_imports: bool,
     /// Resolved explicit plugin module names of this executable (`exe.plugins`).
     #[serde(default)]
@@ -153,9 +141,6 @@ pub struct WorkspaceExe {
 pub struct WorkspaceModuleMatch {
     pub module: String,
     pub rel_file: String,
-    pub pkg_key_name: String,
-    pub lib_name: String,
-    pub precompile_modules: bool,
     pub should_precompile_imports: bool,
     /// Its library's index in [`WorkspaceLayout::libraries`], which is the one in [`super::load_order::Tables::libraries`]; none for an
     /// executable's root.
@@ -175,9 +160,8 @@ pub struct NativeFile {
     pub file: Option<PathBuf>,
     /// The shared libraries that it links or has Lean load, those of the package's `extern_lib`s linked by leap.
     pub foreign: super::load_order::ForeignLibraries,
-    /// Content hash (BLAKE3 hex) of all `inputs` and of what `foreign` has in which order, empty when there is nothing of it.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub hash: String,
+    /// The content hash of each of these files, which `file` and `foreign` name.
+    pub contents: std::collections::BTreeMap<PathBuf, String>,
     /// What `file` and the `extern_lib`s are linked from, and the other shared libraries, with their file stamps, so stale mappings
     /// (a deleted `.so` or modified/removed `.o`/`.a`/`.so` inputs) are rejected.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -190,8 +174,10 @@ pub struct NativeFile {
 /// What a module's entries in the user's cache depend on besides its source, its settings and its imports' artifacts.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct NativeKey {
-    /// The fingerprint of the libraries of [`Plan::natives`] in the module's import closure, a part of its key.
+    /// The fingerprint of what Lean loads for the module and of the libraries of [`Plan::natives`] in its import closure, a part of its key.
     pub key: String,
+    /// The digest of the module's list ([`super::load_order::Lists::digest`]), which `key` has: a process builds the module over this one alone.
+    pub list: Option<String>,
     /// Lake's trace of what its own library takes besides its modules (`needs`, `extraDepTargets`, `dynlibs`), which
     /// Lake hashes into the trace of each of the library's modules. None when the library takes nothing, or when no
     /// job of Lake's told.
@@ -228,11 +214,11 @@ impl NativeFile {
     /// The shared libraries that leap linked for it.
     fn linked(&self) -> impl Iterator<Item = &PathBuf> { self.file.iter().chain(self.foreign.extern_libs.iter().map(|lib| &lib.path)) }
 
-    /// Whether this native mapping carries package/library identity, a content hash if it has anything, its linked shared libraries still
-    /// exist on disk with recorded inputs, and every recorded input still exists with the same stamp.
+    /// Whether this native mapping carries package/library identity, its files with their content hashes, those that leap linked still on disk
+    /// with recorded inputs, and every recorded input still with the same stamp.
     pub fn is_fresh(&self) -> bool {
-        let links = self.file.is_some() || !self.foreign.is_empty();
-        if self.package.is_empty() || self.library.is_empty() || links == self.hash.is_empty() { return false; }
+        if self.package.is_empty() || self.library.is_empty() { return false; }
+        if !self.file.iter().map(PathBuf::as_path).chain(self.foreign.paths()).all(|file| self.contents.contains_key(file)) { return false; }
         if self.linked().any(|file| self.inputs.is_empty() || !file.is_file()) { return false; }
         self.inputs.iter().all(|inp| {
             super::plan_cache::stamp(&inp.path)
@@ -258,11 +244,19 @@ impl NativeFile {
     }
 }
 
+/// The native libraries that a build's processes get.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct RunNatives {
+    pub files: Vec<NativeFile>,
+    /// What Lean loads for each module, of which the modules' keys are too ([`Plan::native_fingerprints`]).
+    pub lists: super::load_order::Lists,
+}
+
 /// Verified native libraries and derived per-module native cache keys resolved once for a build invocation.
 #[derive(Default)]
 pub struct ResolvedNatives {
-    /// Where the plan has the order in which Lean loads libraries ([`Plan::load_tables`]).
-    pub loads: Option<super::load_order::Loads>,
+    /// What Lean loads for the modules ([`RunNatives::lists`]).
+    pub lists: super::load_order::Lists,
     pub unverified_modules: rustc_hash::FxHashSet<String>,
     pub fingerprints: std::collections::HashMap<String, NativeKey>,
 }
@@ -453,8 +447,8 @@ impl Module {
     }
 }
 
-const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0013";
-const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0013";
+const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0014";
+const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0014";
 
 /// Extra metadata carried alongside a per-invocation run plan (`RUN_PLAN_BIN_MAGIC`) so trimmed workspace run plans
 /// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
@@ -487,7 +481,7 @@ struct NativeFileBin {
     modules: Vec<String>,
     file: Option<PathBuf>,
     foreign: super::load_order::ForeignLibraries,
-    hash: String,
+    contents: std::collections::BTreeMap<PathBuf, String>,
     inputs: Vec<NativeInput>,
     trace: Option<String>,
 }
@@ -505,7 +499,7 @@ pub(crate) struct PlanBin {
     #[serde(default)]
     elab_only_targets: Vec<String>,
     needs: Vec<Needs>,
-    native_files: Option<Vec<NativeFileBin>>,
+    native_files: Option<(Vec<NativeFileBin>, super::load_order::Lists)>,
     root_lean_options: Option<String>,
     root_lean_args: Vec<String>,
     more_global_server_args: Vec<String>,
@@ -597,19 +591,20 @@ impl PlanBin {
             custom_targets: plan.custom_targets.clone(),
             elab_only_targets: plan.elab_only_targets.clone(),
             needs: plan.needs.clone(),
-            native_files: plan.native_files.as_ref().map(|rows| {
-                rows.iter()
+            native_files: plan.native_files.as_ref().map(|natives| {
+                let files = natives.files.iter()
                     .map(|r| NativeFileBin {
                         package: r.package.clone(),
                         library: r.library.clone(),
                         modules: r.modules.clone(),
                         file: r.file.clone(),
                         foreign: r.foreign.clone(),
-                        hash: r.hash.clone(),
+                        contents: r.contents.clone(),
                         inputs: r.inputs.clone(),
                         trace: r.trace.clone(),
                     })
-                    .collect()
+                    .collect();
+                (files, natives.lists.clone())
             }),
             root_lean_options: plan.root_lean_options.as_ref().map(|r| r.get().to_owned()),
             root_lean_args: plan.root_lean_args.clone(),
@@ -680,19 +675,20 @@ impl PlanBin {
             custom_targets: self.custom_targets,
             elab_only_targets: self.elab_only_targets,
             needs: self.needs,
-            native_files: self.native_files.map(|rows| {
-                rows.into_iter()
+            native_files: self.native_files.map(|(files, lists)| {
+                let files = files.into_iter()
                     .map(|r| NativeFile {
                         package: r.package,
                         library: r.library,
                         modules: r.modules,
                         file: r.file,
                         foreign: r.foreign,
-                        hash: r.hash,
+                        contents: r.contents,
                         inputs: r.inputs,
                         trace: r.trace,
                     })
-                    .collect()
+                    .collect();
+                RunNatives { files, lists }
             }),
             root_lean_options: self.root_lean_options.map(RawValue::from_string).transpose()?,
             root_lean_args: self.root_lean_args,
@@ -767,16 +763,24 @@ impl Plan {
         out
     }
 
-    /// Per-module native key: its transitive fingerprint for `UserCache::module_key_with_natives`, and its own library's extra inputs. A module whose transitive
-    /// import closure (including itself) touches no library in [`Plan::natives`] is omitted (pure-Lean modules keep
-    /// their exact base `UserCache::module_key`). Modules reaching any native library get a deterministic BLAKE3 hex
-    /// over every reachable `(package, library, state)` where `state` is `"hash:<hex>"`, `"none"`, or `"unverified"`.
+    /// What Lean loads for the plan's modules, with the native libraries `rows`.
+    pub fn lists(&self, rows: &[NativeFile]) -> super::load_order::Lists {
+        self.load_tables.as_ref().map(|tables| super::load_order::Lists::new(tables.clone(), rows)).unwrap_or_default()
+    }
+
+    /// The native libraries `rows` for the processes of a build.
+    pub fn run_natives(&self, rows: Vec<NativeFile>) -> RunNatives { RunNatives { lists: self.lists(&rows), files: rows } }
+
+    /// Per-module native key: its fingerprint for `UserCache::module_key_with_natives`, and its own library's extra inputs. It is over the module's
+    /// list, which is all that the module gets to see of native code, and over whether each library of [`Plan::natives`] in its transitive import
+    /// closure (including itself) is known to be up to date. A module without either is omitted (pure-Lean modules keep their exact base
+    /// `UserCache::module_key`).
     pub fn native_fingerprints(
         &self,
         rows: &[NativeFile],
         verified: &rustc_hash::FxHashSet<(String, String)>,
     ) -> std::collections::HashMap<String, NativeKey> {
-        if self.natives.is_empty() || self.modules.is_empty() {
+        if (self.natives.is_empty() && self.load_tables.is_none()) || self.modules.is_empty() {
             return Default::default();
         }
         let mut row_map: rustc_hash::FxHashMap<(&str, &str), &NativeFile> = Default::default();
@@ -802,7 +806,6 @@ impl Plan {
                 let is_verified = verified.contains(&(pkg.to_owned(), lib.to_owned()));
                 let (state, unverified) = if is_verified {
                     match row_map.get(&(pkg, lib)) {
-                        Some(r) if !r.hash.is_empty() => (format!("hash:{}", r.hash), false),
                         Some(_) => (String::from("none"), false),
                         None => (String::from("unverified"), true),
                     }
@@ -876,35 +879,20 @@ impl Plan {
             }
         }
 
-        // What Lean loads for a module reaches libraries that it doesn't import ([`super::load_order`]).
-        let listed = self.load_tables.as_ref().map(|tables| {
-            let native: Vec<Option<usize>> = tables.libraries.iter()
-                .map(|l| lib_index.get(&(l.package.as_str(), l.name.as_str())).copied()).collect();
-            let sets: rustc_hash::FxHashMap<&str, (super::load_order::LibrarySet, usize)> =
-                tables.modules.iter().zip(tables.listed()).map(|(m, set)| (m.name.as_str(), (set, m.library))).collect();
-            let order: Vec<std::cell::OnceCell<String>> = vec![Default::default(); tables.libraries.len()];
-            (tables, native, order, sets)
-        });
-        if let Some((_, native, _, sets)) = &listed {
-            for (idx, m) in self.modules.iter().enumerate() {
-                let Some((set, _)) = sets.get(m.name.as_str()) else { continue };
-                for bit in set.iter().filter_map(|l| native[l]) { bits[idx * words + bit / 64] |= 1 << (bit % 64); }
-            }
-        }
-
+        let lists = self.lists(rows);
         // Memoize hashes by exact bitset so long chains sharing the same native closure hash once.
-        let mut hash_cache: rustc_hash::FxHashMap<(&[u64], Option<&(super::load_order::LibrarySet, usize)>), String> = Default::default();
+        let mut hash_cache: rustc_hash::FxHashMap<(&[u64], Option<String>), String> = Default::default();
         let mut out = std::collections::HashMap::new();
         for (idx, m) in self.modules.iter().enumerate() {
             let slice = &bits[idx * words..(idx + 1) * words];
-            if slice.iter().all(|&w| w == 0) {
+            let list = lists.digest(&m.name);
+            if slice.iter().all(|&w| w == 0) && list.is_none() {
                 continue;
             }
-            let list = listed.as_ref().and_then(|(.., sets)| sets.get(m.name.as_str()));
             let fp = hash_cache
-                .entry((slice, list))
+                .entry((slice, list.clone()))
                 .or_insert_with(|| {
-                    let mut h = blake3::Hasher::new_derive_key("leap module natives v2");
+                    let mut h = blake3::Hasher::new_derive_key("leap module natives v3");
                     let mut any_unverified = false;
                     for (w_idx, &word) in slice.iter().enumerate() {
                         let mut rem = word;
@@ -922,24 +910,18 @@ impl Plan {
                             rem &= rem - 1;
                         }
                     }
-                    // Which of them is loaded first decides which one's function is called: by what its own library asks for and by what the listed are.
-                    if let Some(((tables, _, order, _), (set, own))) = listed.as_ref().zip(list) {
-                        for l in std::iter::once(*own).chain(set.iter()) {
-                            let order = order[l].get_or_init(|| tables.order_text(l));
-                            h.update(&(order.len() as u64).to_le_bytes()).update(order.as_bytes());
-                        }
-                    }
+                    h.update(list.as_deref().unwrap_or("no list").as_bytes());
                     let prefix = if any_unverified { "u:" } else { "v:" };
                     format!("{prefix}{}", h.finalize().to_hex())
                 })
                 .clone();
-            out.insert(m.name.clone(), NativeKey { key: fp, inputs: own_inputs.get(m.name.as_str()).map(|&t| t.to_owned()) });
+            out.insert(m.name.clone(), NativeKey { key: fp, list, inputs: own_inputs.get(m.name.as_str()).map(|&t| t.to_owned()) });
         }
         out
     }
 
     /// Resolve and verify this plan's native libraries once for a child build at `path`.
-    /// Under [`Plan::olean_only`], missing or stale native mappings never panic and their libraries' modules are
+    /// The lists are those that the modules' keys are of. Under [`Plan::olean_only`], missing or stale native mappings never panic and their libraries' modules are
     /// reported in [`ResolvedNatives::unverified_modules`]. In normal mode (`!olean_only`), any missing or stale
     /// native mapping fails closed instead of silently dropping native files while leaving `precompile` enabled.
     pub fn resolve_natives_for_run(&self, path: &Path) -> ResolvedNatives {
@@ -951,27 +933,11 @@ impl Plan {
         path: &Path,
         precomputed_fingerprints: Option<std::collections::HashMap<String, NativeKey>>,
     ) -> ResolvedNatives {
-        if self.natives.is_empty() {
-            return ResolvedNatives::default();
-        }
-        let source_rows: Option<Vec<NativeFile>> = if let Some(ref rows) = self.native_files {
-            Some(rows.clone())
-        } else {
-            let file = path.with_file_name("natives.json");
-            if self.olean_only {
-                std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok())
-            } else {
-                let text = std::fs::read_to_string(&file)
-                    .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-                let rows: Vec<NativeFile> = serde_json::from_str(&text)
-                    .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-                Some(rows)
-            }
+        let (files, lists) = match &self.native_files {
+            Some(natives) => (&natives.files[..], natives.lists.clone()),
+            None => Default::default(),
         };
-        let (matched, verified) = match source_rows {
-            Some(ref rows) => self.match_native_rows(rows),
-            None => (Vec::new(), Default::default()),
-        };
+        let (matched, verified) = self.match_native_rows(files);
         let unverified_modules = self.unverified_native_modules(&verified);
         if !self.olean_only && !unverified_modules.is_empty() {
             let missing: Vec<String> = self
@@ -988,8 +954,11 @@ impl Plan {
         }
         let fingerprints = precomputed_fingerprints
             .unwrap_or_else(|| self.native_fingerprints(&matched, &verified));
-        let loads = self.load_tables.as_ref().map(|tables| super::load_order::Loads::new(super::load_order::LoadInputs { tables: tables.clone(), natives: matched }));
-        ResolvedNatives { loads, unverified_modules, fingerprints }
+        for m in &self.modules {
+            let listed = fingerprints.get(&m.name).and_then(|key| key.list.clone());
+            assert_eq!(listed, lists.digest(&m.name), "{}: the module's key is of other native libraries than those that are loaded for it", m.name);
+        }
+        ResolvedNatives { lists, unverified_modules, fingerprints }
     }
 
     pub fn load(path: &Path) -> Plan {
@@ -1262,8 +1231,10 @@ impl Plan {
     /// Keep of the native parts those that the dependency packages' modules need.
     pub fn keep_dependency_natives(&mut self) {
         let modules: rustc_hash::FxHashSet<String> = self.dependencies_unordered().into_iter().map(|m| m.name.clone()).collect();
-        let names: rustc_hash::FxHashSet<&str> = modules.iter().map(String::as_str).collect();
-        let linked = self.load_tables.as_ref().map(|tables| tables.linked_names(&names)).unwrap_or_default();
+        let linked: rustc_hash::FxHashSet<(&str, &str)> = self.load_tables.iter().flat_map(|tables| {
+            let linked = super::load_order::Graph::new(tables).libraries(modules.iter().map(String::as_str));
+            linked.into_iter().map(|l| (tables.libraries[l].package.as_str(), tables.libraries[l].name.as_str()))
+        }).collect();
         self.natives.retain(|n| n.modules.iter().any(|m| modules.contains(m)) || linked.contains(&(n.package.as_str(), n.library.as_str())));
     }
 
@@ -1283,11 +1254,17 @@ impl Plan {
         }
     }
 
-    /// Have the native parts of a file that imports `imports` too: one of the workspace's modules, `name`, whose library is `library` in the
-    /// workspace's order, or one of no library.
-    pub fn add_file_natives(&mut self, name: &str, library: Option<usize>, imports: &[String]) {
-        let Some(tables) = &mut self.load_tables else { return };
+    /// Let the file `name` import `imports`: one of the workspace's modules, whose library is `library` in the workspace's order, or one of no
+    /// library. The modules whose initializers Lean runs for it, as the plugins that it loads for the imports have them.
+    pub fn set_file_imports(&mut self, name: &str, library: Option<usize>, imports: &[String]) -> Vec<String> {
+        let Some(tables) = &mut self.load_tables else { return Vec::new() };
         tables.set_imports(name, library, imports);
+        super::load_order::Graph::new(tables).plugins(name).into_iter().map(str::to_owned).collect()
+    }
+
+    /// Have the native parts of the file `name` too ([`Plan::set_file_imports`]).
+    pub fn add_file_natives(&mut self, name: &str, library: Option<usize>) {
+        let Some(tables) = &self.load_tables else { return };
         if let Some(own) = library.map(|l| &tables.libraries[l]).filter(|own| own.natives) {
             match self.natives.iter_mut().find(|n| n.package == own.package && n.library == own.name) {
                 Some(n) if n.modules.iter().any(|m| m == name) => {}
@@ -2198,9 +2175,17 @@ pub struct LibMeta {
     /// The library's default facets build its modules' elaboration artifacts alone (`elabArts`), without their IR.
     pub elab_only_default: bool,
     pub native: Option<NativeCompileSpec>,
-    /// None in a workspace where Lean loads no shared library that isn't made of Lean code.
+    /// The name of its shared library (`LeanLib.libName`).
     #[serde(default)]
-    pub load_order: Option<super::load_order::Facts>,
+    pub shared_name: String,
+    /// The shared libraries of Lean code that its `moreLinkLibs` name, and its `dynlibs`, its package's among them.
+    #[serde(default)]
+    pub more_link_libs: Vec<super::load_order::Linked>,
+    #[serde(default)]
+    pub dynlibs: Vec<super::load_order::Linked>,
+    /// Whether it has `dynlibs`, of whatever code.
+    #[serde(default)]
+    pub has_dynlibs: bool,
 }
 
 /// A Lake library module glob (`Lake.Glob`).
@@ -2402,14 +2387,10 @@ impl WorkspaceLayout {
                 .enumerate()
                 .map(|(i, l)| WorkspaceLib {
                     pkg_key_name: l.pkg_key_name.clone(),
-                    name: l.name.clone(),
                     src_dir: l.src_dir.clone(),
                     roots: l.roots.clone(),
                     globs: l.globs.clone(),
-                    precompile_modules: l.precompile,
-                    should_precompile: l.precompile || l.precompile_library,
                     should_precompile_imports: l.precompile_imports,
-                    is_plugin: l.is_plugin,
                     plugins: lib_plugins
                         .and_then(|lp| lp.get(i).cloned())
                         .unwrap_or_else(|| l.plugins.iter().filter_map(|p| p.module.as_ref().map(|m| m.name.clone())).collect()),
@@ -2420,10 +2401,8 @@ impl WorkspaceLayout {
                 .enumerate()
                 .map(|(i, e)| WorkspaceExe {
                     pkg_key_name: e.pkg_key_name.clone(),
-                    name: e.name.clone(),
                     root: e.root.name.clone(),
                     src_file: e.root.file.clone(),
-                    precompile_modules: e.root.precompile,
                     should_precompile_imports: e.root.precompile_imports,
                     plugins: exe_plugins
                         .and_then(|ep| ep.get(i).cloned())
@@ -2449,82 +2428,6 @@ impl WorkspaceLayout {
             }
         }
         None
-    }
-
-    /// Compute the precompiled-import plugins for a module or external file over this layout,
-    /// mirroring `Lake/Build/Module.lean`'s `computePrecompileImportsAux` / `computeTransImportsAux`,
-    /// `Module.fetchImportLibs` / `fetchImportLibs`, `mkLoadOrder`, and `computeModuleDeps`, plus
-    /// `Lake/Build/Library.lean`'s `LeanLib.recCollectLocalModules` and `LeanLib.recBuildShared`.
-    ///
-    /// Returns immediately with no allocations or walks when the importer does not precompile its
-    /// imports and no library has `should_precompile`.
-    pub fn precompiled_import_plugins(
-        &self,
-        self_mod: Option<&WorkspaceModuleMatch>,
-        direct_imports: &[&str],
-        plan_modules: &[Module],
-        cwd: &Path,
-    ) -> Vec<String> {
-        let self_precompile = self_mod.is_some_and(|m| m.precompile_modules);
-        let self_precompile_imports = self_mod.is_some_and(|m| m.should_precompile_imports);
-        if !self_precompile_imports && !self.libraries.iter().any(|l| l.should_precompile) {
-            return Vec::new();
-        }
-        let libs: Vec<PrecompileLibInfo<'_>> = self
-            .libraries
-            .iter()
-            .map(|l| PrecompileLibInfo {
-                pkg_key_name: l.pkg_key_name.as_str(),
-                name: l.name.as_str(),
-                should_precompile: l.should_precompile,
-                is_plugin: l.is_plugin,
-                root: l.is_plugin.then(|| l.roots.first().map(String::as_str)).flatten(),
-            })
-            .collect();
-        let planned_by_name: rustc_hash::FxHashMap<&str, &[Import]> = plan_modules
-            .iter()
-            .map(|m| (m.name.as_str(), m.imports.as_slice()))
-            .collect();
-        let mut resolver = PrecompileResolver::new(&libs);
-        let self_lib = self_mod.map(|m| (m.pkg_key_name.as_str(), m.lib_name.as_str()));
-        let mut find_lib = |m: &str| self.find_buildable_lib_idx(m);
-        let mut imports_of = |m: &str| -> Vec<String> {
-            if let Some(imps) = planned_by_name.get(m) {
-                return imps.iter().map(|i| i.module.clone()).collect();
-            }
-            let Some(li) = self.find_buildable_lib_idx(m) else { return Vec::new() };
-            let path = clean_lexical_path(cwd, &self.libraries[li].src_file(m));
-            let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
-            match lake_imports(&text) {
-                Ok((_, imps)) => imps.into_iter().map(|i| i.module).collect(),
-                Err(_) => Vec::new(),
-            }
-        };
-        let mut lib_modules = |li: usize| -> Vec<String> {
-            let lib = &self.libraries[li];
-            let mut listed = Vec::new();
-            let mut captured = super::plan_cache::CapturedObs::default();
-            let mut checked = Vec::new();
-            collect_glob_modules(&lib.src_dir, &lib.globs, cwd, true, &mut listed, &mut captured, &mut checked)
-                .unwrap_or_else(|| lib.roots.clone())
-        };
-        let mut has_root = |li: usize, root: &str| -> bool {
-            planned_by_name.contains_key(root)
-                || clean_lexical_path(cwd, &self.libraries[li].src_file(root)).is_file()
-                || self.libraries[li].globs.iter().any(|g| {
-                    matches!(g.kind.as_str(), "one" | "andSubmodules") && g.name == root
-                })
-        };
-        resolver.plugins_for(
-            self_lib,
-            self_precompile,
-            self_precompile_imports,
-            direct_imports,
-            &mut find_lib,
-            &mut imports_of,
-            &mut lib_modules,
-            &mut has_root,
-        )
     }
 
     /// Package-relative source path (`mod.relLeanFile`) for `abs_src` owned by package `pkg_key_name`.
@@ -2632,9 +2535,6 @@ impl WorkspaceLayout {
                     return Some(WorkspaceModuleMatch {
                         module: mod_name,
                         rel_file,
-                        pkg_key_name: lib.pkg_key_name.clone(),
-                        lib_name: lib.name.clone(),
-                        precompile_modules: lib.precompile_modules,
                         should_precompile_imports: lib.should_precompile_imports,
                         library: Some(index),
                         explicit_plugins: lib.plugins.clone(),
@@ -2647,9 +2547,6 @@ impl WorkspaceLayout {
                     return Some(WorkspaceModuleMatch {
                         module: exe.root.clone(),
                         rel_file,
-                        pkg_key_name: exe.pkg_key_name.clone(),
-                        lib_name: exe.name.clone(),
-                        precompile_modules: exe.precompile_modules,
                         should_precompile_imports: exe.should_precompile_imports,
                         library: None,
                         explicit_plugins: exe.plugins.clone(),
@@ -2776,475 +2673,6 @@ fn clean_lexical_path(base: &Path, path: &Path) -> PathBuf {
     out
 }
 
-/// Library properties read by Lake's precompiled-import plugin resolution (`Lake/Build/Module.lean`).
-struct PrecompileLibInfo<'a> {
-    pkg_key_name: &'a str,
-    name: &'a str,
-    should_precompile: bool,
-    is_plugin: bool,
-    root: Option<&'a str>,
-}
-
-/// Memoized port of Lake's precompiled-import plugin resolution
-/// (`Lake/Build/Module.lean`: `computePrecompileImportsAux`, `computeTransImportsAux`,
-/// `Module.fetchImportLibs`, `fetchImportLibs`, `mkLoadOrder`, `computeModuleDeps`;
-/// `Lake/Build/Library.lean`: `LeanLib.recCollectLocalModules`, `LeanLib.recBuildShared`).
-///
-/// Deliberate difference from Lake: Lake deduplicates loaded libraries by `imp.lib.name` alone
-/// (`NameSet`), whereas this resolver identifies libraries by index (`(pkg_key_name, lib_name)`)
-/// so identically named libraries in different packages stay distinct.
-struct PrecompileResolver<'a> {
-    libs: &'a [PrecompileLibInfo<'a>],
-    any_lib_should_precompile: bool,
-    lib_of: rustc_hash::FxHashMap<String, Option<usize>>,
-    ws_imports: rustc_hash::FxHashMap<String, Vec<String>>,
-    /// Memoized `computePrecompileImportsAux` projected onto library indices (post-order, deduplicated).
-    /// Excludes `m` itself; callers append `lib(m)` when `libs[lib(m)].should_precompile`.
-    precompile_libs: rustc_hash::FxHashMap<String, Vec<usize>>,
-    /// Memoized `computeTransImportsAux` projected onto library indices (post-order, deduplicated).
-    /// Excludes `m` itself; callers append `lib(m)`.
-    trans_libs: rustc_hash::FxHashMap<String, Vec<usize>>,
-    /// Memoized `LeanLib.recCollectLocalModules` per library.
-    lib_local_mods: Vec<Option<Vec<String>>>,
-    /// Memoized `LeanLib.recBuildShared` dependency libraries (`imp.lib.shared`) per library.
-    lib_shared_deps: Vec<Option<Vec<usize>>>,
-    /// Memoized topological `mkLoadOrder` library list for `ImpLib::Lib(li)` (ending with `li`).
-    lib_shared_order: Vec<Option<Vec<usize>>>,
-    /// Memoized valid plugin root module name per library.
-    lib_plugin_root: Vec<Option<Option<&'a str>>>,
-    /// Memoized `mkLoadOrder` plugin sequence for `ImpLib::Mod(m)` inside a `precompileModules = true` library.
-    mod_dynlib_plugins: rustc_hash::FxHashMap<(usize, String), Vec<String>>,
-}
-
-impl<'a> PrecompileResolver<'a> {
-    fn new(libs: &'a [PrecompileLibInfo<'a>]) -> Self {
-        let n = libs.len();
-        Self {
-            libs,
-            any_lib_should_precompile: libs.iter().any(|l| l.should_precompile),
-            lib_of: Default::default(),
-            ws_imports: Default::default(),
-            precompile_libs: Default::default(),
-            trans_libs: Default::default(),
-            lib_local_mods: vec![None; n],
-            lib_shared_deps: vec![None; n],
-            lib_shared_order: vec![None; n],
-            lib_plugin_root: vec![None; n],
-            mod_dynlib_plugins: Default::default(),
-        }
-    }
-
-    fn get_lib(&mut self, m: &str, find_lib: &mut dyn FnMut(&str) -> Option<usize>) -> Option<usize> {
-        if let Some(&cached) = self.lib_of.get(m) {
-            return cached;
-        }
-        let res = find_lib(m);
-        self.lib_of.insert(m.to_owned(), res);
-        res
-    }
-
-    fn get_ws_imports(
-        &mut self,
-        m: &str,
-        find_lib: &mut dyn FnMut(&str) -> Option<usize>,
-        imports_of: &mut dyn FnMut(&str) -> Vec<String>,
-    ) -> Vec<String> {
-        if let Some(cached) = self.ws_imports.get(m) {
-            return cached.clone();
-        }
-        let raw = imports_of(m);
-        let mut seen: rustc_hash::FxHashSet<String> = Default::default();
-        let mut filtered = Vec::new();
-        for imp in raw {
-            if self.get_lib(&imp, find_lib).is_some() && seen.insert(imp.clone()) {
-                filtered.push(imp);
-            }
-        }
-        self.ws_imports.insert(m.to_owned(), filtered.clone());
-        filtered
-    }
-
-    fn compute_precompile_libs(
-        &mut self,
-        m: &str,
-        find_lib: &mut dyn FnMut(&str) -> Option<usize>,
-        imports_of: &mut dyn FnMut(&str) -> Vec<String>,
-        active: &mut rustc_hash::FxHashSet<String>,
-        hit_cycle: &mut bool,
-    ) -> Vec<usize> {
-        if let Some(cached) = self.precompile_libs.get(m) {
-            return cached.clone();
-        }
-        if !active.insert(m.to_owned()) {
-            *hit_cycle = true;
-            return Vec::new();
-        }
-        let imps = self.get_ws_imports(m, find_lib, imports_of);
-        let mut out: Vec<usize> = Vec::new();
-        let mut local_cycle = false;
-        for child in imps {
-            let Some(child_li) = self.get_lib(&child, find_lib) else { continue };
-            let sub = self.compute_precompile_libs(&child, find_lib, imports_of, active, &mut local_cycle);
-            for li in sub {
-                if !out.contains(&li) {
-                    out.push(li);
-                }
-            }
-            if self.libs[child_li].should_precompile && !out.contains(&child_li) {
-                out.push(child_li);
-            }
-        }
-        active.remove(m);
-        if local_cycle {
-            *hit_cycle = true;
-        } else {
-            self.precompile_libs.insert(m.to_owned(), out.clone());
-        }
-        out
-    }
-
-    fn compute_trans_libs(
-        &mut self,
-        m: &str,
-        find_lib: &mut dyn FnMut(&str) -> Option<usize>,
-        imports_of: &mut dyn FnMut(&str) -> Vec<String>,
-        active: &mut rustc_hash::FxHashSet<String>,
-        hit_cycle: &mut bool,
-    ) -> Vec<usize> {
-        if let Some(cached) = self.trans_libs.get(m) {
-            return cached.clone();
-        }
-        if !active.insert(m.to_owned()) {
-            *hit_cycle = true;
-            return Vec::new();
-        }
-        let imps = self.get_ws_imports(m, find_lib, imports_of);
-        let mut out: Vec<usize> = Vec::new();
-        let mut local_cycle = false;
-        for child in imps {
-            let Some(child_li) = self.get_lib(&child, find_lib) else { continue };
-            let sub = self.compute_trans_libs(&child, find_lib, imports_of, active, &mut local_cycle);
-            for li in sub {
-                if !out.contains(&li) {
-                    out.push(li);
-                }
-            }
-            if !out.contains(&child_li) {
-                out.push(child_li);
-            }
-        }
-        active.remove(m);
-        if local_cycle {
-            *hit_cycle = true;
-        } else {
-            self.trans_libs.insert(m.to_owned(), out.clone());
-        }
-        out
-    }
-
-    /// Port of `LeanLib.recCollectLocalModules` (`Lake/Build/Library.lean`): every module matched by
-    /// the library's globs (`getModuleArray`) plus its transitive local imports inside the library.
-    fn compute_lib_local_mods(
-        &mut self,
-        li: usize,
-        find_lib: &mut dyn FnMut(&str) -> Option<usize>,
-        imports_of: &mut dyn FnMut(&str) -> Vec<String>,
-        lib_modules: &mut dyn FnMut(usize) -> Vec<String>,
-    ) -> Vec<String> {
-        if let Some(cached) = &self.lib_local_mods[li] {
-            return cached.clone();
-        }
-        let mut seen: rustc_hash::FxHashSet<String> = Default::default();
-        let mut mods: Vec<String> = Vec::new();
-        fn go(
-            resolver: &mut PrecompileResolver<'_>,
-            root: String,
-            li: usize,
-            find_lib: &mut dyn FnMut(&str) -> Option<usize>,
-            imports_of: &mut dyn FnMut(&str) -> Vec<String>,
-            seen: &mut rustc_hash::FxHashSet<String>,
-            mods: &mut Vec<String>,
-        ) {
-            if !seen.insert(root.clone()) {
-                return;
-            }
-            let imps = resolver.get_ws_imports(&root, find_lib, imports_of);
-            for child in imps {
-                if resolver.get_lib(&child, find_lib) == Some(li) {
-                    go(resolver, child, li, find_lib, imports_of, seen, mods);
-                }
-            }
-            mods.push(root);
-        }
-        for root in lib_modules(li) {
-            go(self, root, li, find_lib, imports_of, &mut seen, &mut mods);
-        }
-        self.lib_local_mods[li] = Some(mods.clone());
-        mods
-    }
-
-    /// Port of `LeanLib.recBuildShared` (`Lake/Build/Library.lean`): the other libraries in the
-    /// transitive imports of every local module in library `li`.
-    fn compute_lib_shared_deps(
-        &mut self,
-        li: usize,
-        find_lib: &mut dyn FnMut(&str) -> Option<usize>,
-        imports_of: &mut dyn FnMut(&str) -> Vec<String>,
-        lib_modules: &mut dyn FnMut(usize) -> Vec<String>,
-    ) -> Vec<usize> {
-        if let Some(cached) = &self.lib_shared_deps[li] {
-            return cached.clone();
-        }
-        let local_mods = self.compute_lib_local_mods(li, find_lib, imports_of, lib_modules);
-        let mut deps: Vec<usize> = Vec::new();
-        let mut active: rustc_hash::FxHashSet<String> = Default::default();
-        let mut hit_cycle = false;
-        for m in local_mods {
-            let tlibs = self.compute_trans_libs(&m, find_lib, imports_of, &mut active, &mut hit_cycle);
-            for dep_li in tlibs {
-                if dep_li != li && !deps.contains(&dep_li) {
-                    deps.push(dep_li);
-                }
-            }
-        }
-        self.lib_shared_deps[li] = Some(deps.clone());
-        deps
-    }
-
-    /// Topological `mkLoadOrder` of library shared objects rooted at `li` (ending with `li`).
-    fn compute_lib_shared_order(
-        &mut self,
-        li: usize,
-        find_lib: &mut dyn FnMut(&str) -> Option<usize>,
-        imports_of: &mut dyn FnMut(&str) -> Vec<String>,
-        lib_modules: &mut dyn FnMut(usize) -> Vec<String>,
-        active: &mut rustc_hash::FxHashSet<usize>,
-        hit_cycle: &mut bool,
-    ) -> Vec<usize> {
-        if let Some(cached) = &self.lib_shared_order[li] {
-            return cached.clone();
-        }
-        if !active.insert(li) {
-            *hit_cycle = true;
-            return Vec::new();
-        }
-        let deps = self.compute_lib_shared_deps(li, find_lib, imports_of, lib_modules);
-        let mut order: Vec<usize> = Vec::new();
-        let mut local_cycle = false;
-        for dep_li in deps {
-            let sub = self.compute_lib_shared_order(dep_li, find_lib, imports_of, lib_modules, active, &mut local_cycle);
-            for x in sub {
-                if !order.contains(&x) {
-                    order.push(x);
-                }
-            }
-        }
-        if !order.contains(&li) {
-            order.push(li);
-        }
-        active.remove(&li);
-        if local_cycle {
-            *hit_cycle = true;
-        } else {
-            self.lib_shared_order[li] = Some(order.clone());
-        }
-        order
-    }
-
-    fn plugin_root_of(
-        &mut self,
-        li: usize,
-        find_lib: &mut dyn FnMut(&str) -> Option<usize>,
-        has_plugin_root: &mut dyn FnMut(usize, &str) -> bool,
-    ) -> Option<&'a str> {
-        if let Some(cached) = self.lib_plugin_root[li] {
-            return cached;
-        }
-        let res = self.libs[li]
-            .root
-            .filter(|r| self.get_lib(r, find_lib) == Some(li) && has_plugin_root(li, r));
-        self.lib_plugin_root[li] = Some(res);
-        res
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn emit_lib_plugins(
-        &mut self,
-        li: usize,
-        self_li: Option<usize>,
-        find_lib: &mut dyn FnMut(&str) -> Option<usize>,
-        imports_of: &mut dyn FnMut(&str) -> Vec<String>,
-        lib_modules: &mut dyn FnMut(usize) -> Vec<String>,
-        has_plugin_root: &mut dyn FnMut(usize, &str) -> bool,
-        emitted: &mut rustc_hash::FxHashSet<String>,
-        out: &mut Vec<String>,
-    ) {
-        let mut active: rustc_hash::FxHashSet<usize> = Default::default();
-        let mut hit_cycle = false;
-        let order = self.compute_lib_shared_order(li, find_lib, imports_of, lib_modules, &mut active, &mut hit_cycle);
-        for dep_li in order {
-            if Some(dep_li) == self_li {
-                continue;
-            }
-            if let Some(root) = self.plugin_root_of(dep_li, find_lib, has_plugin_root)
-                && emitted.insert(root.to_owned())
-            {
-                out.push(root.to_owned());
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn compute_mod_dynlib_plugins(
-        &mut self,
-        m: &str,
-        self_li: usize,
-        find_lib: &mut dyn FnMut(&str) -> Option<usize>,
-        imports_of: &mut dyn FnMut(&str) -> Vec<String>,
-        lib_modules: &mut dyn FnMut(usize) -> Vec<String>,
-        has_plugin_root: &mut dyn FnMut(usize, &str) -> bool,
-        active: &mut rustc_hash::FxHashSet<String>,
-        hit_cycle: &mut bool,
-    ) -> Vec<String> {
-        let key = (self_li, m.to_owned());
-        if let Some(cached) = self.mod_dynlib_plugins.get(&key) {
-            return cached.clone();
-        }
-        if !active.insert(m.to_owned()) {
-            *hit_cycle = true;
-            return Vec::new();
-        }
-        let imps = self.get_ws_imports(m, find_lib, imports_of);
-        let mut emitted: rustc_hash::FxHashSet<String> = Default::default();
-        let mut out: Vec<String> = Vec::new();
-        let mut local_cycle = false;
-        let mut t_active: rustc_hash::FxHashSet<String> = Default::default();
-        let mut t_cycle = false;
-        for child in imps {
-            let Some(c_li) = self.get_lib(&child, find_lib) else { continue };
-            if c_li == self_li {
-                let sub = self.compute_mod_dynlib_plugins(
-                    &child, self_li, find_lib, imports_of, lib_modules, has_plugin_root, active, &mut local_cycle,
-                );
-                for p in sub {
-                    if emitted.insert(p.clone()) {
-                        out.push(p);
-                    }
-                }
-            } else {
-                let tlibs = self.compute_trans_libs(&child, find_lib, imports_of, &mut t_active, &mut t_cycle);
-                for dep_li in tlibs.into_iter().chain(std::iter::once(c_li)) {
-                    if dep_li != self_li {
-                        self.emit_lib_plugins(
-                            dep_li, Some(self_li), find_lib, imports_of, lib_modules, has_plugin_root, &mut emitted, &mut out,
-                        );
-                    }
-                }
-            }
-        }
-        if emitted.insert(m.to_owned()) {
-            out.push(m.to_owned());
-        }
-        active.remove(m);
-        if local_cycle || t_cycle {
-            *hit_cycle = true;
-        } else {
-            self.mod_dynlib_plugins.insert(key, out.clone());
-        }
-        out
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn plugins_for(
-        &mut self,
-        self_lib: Option<(&str, &str)>,
-        self_precompile: bool,
-        self_precompile_imports: bool,
-        direct_imports: &[&str],
-        find_lib: &mut dyn FnMut(&str) -> Option<usize>,
-        imports_of: &mut dyn FnMut(&str) -> Vec<String>,
-        lib_modules: &mut dyn FnMut(usize) -> Vec<String>,
-        has_plugin_root: &mut dyn FnMut(usize, &str) -> bool,
-    ) -> Vec<String> {
-        if !self_precompile_imports && !self.any_lib_should_precompile {
-            return Vec::new();
-        }
-        let self_li = self_lib.and_then(|(pkg, name)| {
-            self.libs.iter().position(|l| l.pkg_key_name == pkg && l.name == name)
-        });
-        let mut emitted: rustc_hash::FxHashSet<String> = Default::default();
-        let mut out: Vec<String> = Vec::new();
-        if self_precompile && let Some(s_li) = self_li {
-            let mut active: rustc_hash::FxHashSet<String> = Default::default();
-            let mut hit_cycle = false;
-            let mut t_active: rustc_hash::FxHashSet<String> = Default::default();
-            let mut t_cycle = false;
-            for &imp in direct_imports {
-                let Some(imp_li) = self.get_lib(imp, find_lib) else { continue };
-                if imp_li == s_li {
-                    let sub = self.compute_mod_dynlib_plugins(
-                        imp, s_li, find_lib, imports_of, lib_modules, has_plugin_root, &mut active, &mut hit_cycle,
-                    );
-                    for p in sub {
-                        if emitted.insert(p.clone()) {
-                            out.push(p);
-                        }
-                    }
-                } else {
-                    let tlibs = self.compute_trans_libs(imp, find_lib, imports_of, &mut t_active, &mut t_cycle);
-                    for dep_li in tlibs.into_iter().chain(std::iter::once(imp_li)) {
-                        if dep_li != s_li {
-                            self.emit_lib_plugins(
-                                dep_li, Some(s_li), find_lib, imports_of, lib_modules, has_plugin_root, &mut emitted, &mut out,
-                            );
-                        }
-                    }
-                }
-            }
-        } else if self_precompile_imports {
-            let mut imp_libs: Vec<usize> = Vec::new();
-            let mut active: rustc_hash::FxHashSet<String> = Default::default();
-            let mut hit_cycle = false;
-            for &imp in direct_imports {
-                let Some(imp_li) = self.get_lib(imp, find_lib) else { continue };
-                let tlibs = self.compute_trans_libs(imp, find_lib, imports_of, &mut active, &mut hit_cycle);
-                for dep_li in tlibs.into_iter().chain(std::iter::once(imp_li)) {
-                    if Some(dep_li) != self_li && !imp_libs.contains(&dep_li) {
-                        imp_libs.push(dep_li);
-                    }
-                }
-            }
-            for li in imp_libs {
-                self.emit_lib_plugins(
-                    li, self_li, find_lib, imports_of, lib_modules, has_plugin_root, &mut emitted, &mut out,
-                );
-            }
-        } else {
-            let mut imp_libs: Vec<usize> = Vec::new();
-            let mut active: rustc_hash::FxHashSet<String> = Default::default();
-            let mut hit_cycle = false;
-            for &imp in direct_imports {
-                let Some(imp_li) = self.get_lib(imp, find_lib) else { continue };
-                let plibs = self.compute_precompile_libs(imp, find_lib, imports_of, &mut active, &mut hit_cycle);
-                for dep_li in plibs {
-                    if Some(dep_li) != self_li && !imp_libs.contains(&dep_li) {
-                        imp_libs.push(dep_li);
-                    }
-                }
-                if self.libs[imp_li].should_precompile && Some(imp_li) != self_li && !imp_libs.contains(&imp_li) {
-                    imp_libs.push(imp_li);
-                }
-            }
-            for li in imp_libs {
-                self.emit_lib_plugins(
-                    li, self_li, find_lib, imports_of, lib_modules, has_plugin_root, &mut emitted, &mut out,
-                );
-            }
-        }
-        out
-    }
-}
-
 #[derive(Clone, Copy)]
 enum ModRef {
     Seed(usize),
@@ -3317,49 +2745,26 @@ fn read_kept_captured(kept_path: &Path) -> (Vec<String>, PathBuf, super::plan_ca
     (names, kept_abs, super::plan_cache::CapturedRead { stamp: cap_stamp, content }, stat_kind)
 }
 
-/// The libraries whose shared library Lean can load for the modules read so far (`Lake.Module.fetchImportLibs`): a precompiled one that a
-/// module imports, any when the module's library precompiles its imports, and those that their modules import
-/// (`LeanLib.recBuildShared`).
-fn shared_libraries(
-    meta: &WorkspaceMeta, scanned: &rustc_hash::FxHashMap<String, Scanned>, find_ws_lib: &mut impl FnMut(&str) -> Option<usize>,
-) -> Vec<usize> {
-    let precompile_imports = meta.libs.iter().map(|lib| lib.precompile_imports)
-        .chain(meta.seed_modules.iter().map(|seed| seed.precompile_imports)).any(|all| all);
-    let mut found: Vec<usize> = Vec::new();
-    for name in scanned.keys() {
-        let Some(lib) = find_ws_lib(name) else { continue };
-        let precompile = meta.libs[lib].load_order.as_ref().is_some_and(|facts| facts.precompile);
-        if (precompile || precompile_imports) && !found.contains(&lib) { found.push(lib); }
-    }
-    let mut next = 0;
-    // Those that one of the modules' libraries has Lean load by name, and those that such a library links by name.
-    let named = |names: &[(String, String)]| -> Vec<usize> {
-        names.iter().filter_map(|(package, name)| meta.libs.iter().position(|lib| lib.pkg_base_name == *package && lib.name == *name)).collect()
-    };
-    let owners: rustc_hash::FxHashSet<usize> = scanned.keys().filter_map(|name| find_ws_lib(name)).collect();
-    for facts in owners.into_iter().filter_map(|lib| meta.libs[lib].load_order.as_ref()) {
-        for lib in named(&facts.loads) { if !found.contains(&lib) { found.push(lib); } }
-    }
-    while next < found.len() {
-        for lib in meta.libs[found[next]].load_order.iter().flat_map(|facts| named(&facts.links)) { if !found.contains(&lib) { found.push(lib); } }
-        for (name, _) in meta.libs[found[next]].load_order.iter().flat_map(|facts| &facts.modules) {
-            let Some(Scanned::Ok { imports, .. }) = scanned.get(name) else { continue };
-            for import in imports {
-                if let Some(lib) = find_ws_lib(&import.module) && !found.contains(&lib) { found.push(lib); }
-            }
-        }
-        next += 1;
-    }
-    found
+/// The libraries of Lean code whose shared library, or whose module's, `linked` names.
+fn linked_libraries(meta: &WorkspaceMeta, linked: &[super::load_order::Linked], find_ws_lib: &mut impl FnMut(&str) -> Option<usize>) -> Vec<usize> {
+    use super::load_order::Linked;
+    linked.iter().filter_map(|linked| match linked {
+        Linked::Library(package, name) => meta.libs.iter().position(|lib| lib.pkg_base_name == *package && lib.name == *name),
+        Linked::Module(name) => find_ws_lib(name),
+        Linked::Foreign(_) => None,
+    }).collect()
 }
+
+/// The module that makes the library's shared library a plugin.
+fn plugin_root(lib: &LibMeta) -> Option<&String> { lib.roots.first().filter(|_| lib.is_plugin) }
 
 /// Have `natives` say which libraries' native code Lean loads for the modules `planned`, with those none of whose modules is
 /// planned, which another's shared library needs.
 fn link_natives(natives: &mut Vec<Natives>, tables: Option<&super::load_order::Tables>, planned: &rustc_hash::FxHashSet<&str>) {
     for n in &mut *natives { n.links = false; }
     let Some(tables) = tables else { return };
-    let linked = tables.linked(planned);
-    for lib in linked.iter().map(|l| &tables.libraries[l]).filter(|lib| lib.natives) {
+    let linked = super::load_order::Graph::new(tables).libraries(planned.iter().copied());
+    for lib in linked.into_iter().map(|l| &tables.libraries[l]).filter(|lib| lib.natives) {
         if let Some(n) = natives.iter_mut().find(|n| n.package == lib.package && n.library == lib.name) {
             n.links = true;
             continue;
@@ -3369,52 +2774,64 @@ fn link_natives(natives: &mut Vec<Natives>, tables: Option<&super::load_order::T
     }
 }
 
-/// The tables for the order in which Lean loads shared libraries for the planned modules `rows`.
+/// The tables for the order in which Lean loads shared libraries: of the modules read, `whole` with the modules that the globs of each library
+/// match whose shared library can be loaded.
 fn load_tables(
-    meta: &WorkspaceMeta, rows: &[Module], scanned: &rustc_hash::FxHashMap<String, Scanned>, seed_idx: &rustc_hash::FxHashMap<&str, usize>,
+    meta: &WorkspaceMeta, scanned: &rustc_hash::FxHashMap<String, Scanned>, whole: &rustc_hash::FxHashMap<usize, Vec<String>>, seed_idx: &rustc_hash::FxHashMap<&str, usize>,
     find_ws_lib: &mut impl FnMut(&str) -> Option<usize>,
 ) -> super::load_order::Tables {
-    use super::load_order::{Library, Module, Tables};
-    let indices = |names: &[(String, String)]| names.iter()
-        .filter_map(|(package, name)| meta.libs.iter().position(|lib| lib.pkg_base_name == *package && lib.name == *name)).collect();
-    let mut libraries: Vec<Library> = meta.libs.iter().map(|lib| {
-        let facts = lib.load_order.as_ref().expect("the facts of every library");
-        Library {
-            package: lib.pkg_base_name.clone(), name: lib.name.clone(), shared: facts.shared.clone(), plugin: facts.plugin,
-            precompile_modules: lib.precompile, precompile: facts.precompile, precompile_imports: lib.precompile_imports, natives: lib.has_natives,
-            links: indices(&facts.links), loads: indices(&facts.loads), ..Default::default()
-        }
+    use super::load_order::{ForeignLibraries, Library, Module, Tables};
+    let mut libraries: Vec<Library> = meta.libs.iter().map(|lib| Library {
+        package: lib.pkg_base_name.clone(), name: lib.name.clone(), shared: lib.shared_name.clone(),
+        root: plugin_root(lib).filter(|root| matches!(scanned.get(*root), Some(Scanned::Ok { .. })) && find_ws_lib(root).is_some_and(|l| std::ptr::eq(&meta.libs[l], lib))).cloned(),
+        precompile_modules: lib.precompile, precompile: lib.precompile || lib.precompile_library, precompile_imports: lib.precompile || lib.precompile_imports,
+        natives: lib.has_natives, modules: None,
+        foreign: ForeignLibraries { more_link_libs: lib.more_link_libs.clone(), dynlibs: lib.dynlibs.clone(), ..Default::default() },
     }).collect();
-    let shared: rustc_hash::FxHashMap<&str, &str> = meta.libs.iter().flat_map(|lib| &lib.load_order.as_ref().expect("its facts").modules)
-        .map(|(name, shared)| (name.as_str(), shared.as_str())).collect();
-    let mut index: rustc_hash::FxHashMap<&str, usize> = Default::default();
-    let mut modules: Vec<Module> = Vec::new();
-    for name in rows.iter().map(|row| row.name.as_str()).chain(scanned.keys().map(String::as_str)) {
-        if index.contains_key(name) || !matches!(scanned.get(name), Some(Scanned::Ok { .. })) { continue; }
-        let library = match (find_ws_lib(name), seed_idx.get(name)) {
-            (Some(library), _) => library,
-            // An executable's root, of a library of the executable's name.
-            (None, Some(&i)) => {
+    let mut names: Vec<&str> = scanned.iter().filter(|(_, scan)| matches!(scan, Scanned::Ok { .. })).map(|(name, _)| name.as_str()).collect();
+    names.sort_unstable();
+    let mut modules: Vec<Module> = Vec::with_capacity(names.len());
+    for name in names {
+        let library = match seed_idx.get(name) {
+            Some(&i) => {
                 let seed = &meta.seed_modules[i];
-                libraries.push(Library {
-                    package: seed.pkg_base_name.clone(), name: seed.lib_name.clone(), precompile_modules: seed.precompile,
-                    precompile_imports: seed.precompile_imports, natives: seed.exe_inputs, ..Default::default()
-                });
-                libraries.len() - 1
+                libraries.iter().position(|l| l.package == seed.pkg_base_name && l.name == seed.lib_name).unwrap_or_else(|| {
+                    // An executable's root, of a library of the executable's name.
+                    libraries.push(Library {
+                        package: seed.pkg_base_name.clone(), name: seed.lib_name.clone(), precompile_modules: seed.precompile,
+                        precompile_imports: seed.precompile || seed.precompile_imports, natives: seed.exe_inputs, ..Default::default()
+                    });
+                    libraries.len() - 1
+                })
             }
-            (None, None) => continue,
+            None => match find_ws_lib(name) { Some(library) => library, None => continue },
         };
-        index.insert(name, modules.len());
-        modules.push(Module { name: name.to_owned(), shared: shared.get(name).copied().unwrap_or(name).to_owned(), library, imports: Vec::new() });
+        modules.push(Module { name: name.to_owned(), library, imports: Vec::new() });
     }
+    let index: rustc_hash::FxHashMap<String, usize> = modules.iter().enumerate().map(|(i, m)| (m.name.clone(), i)).collect();
     for module in &mut modules {
-        let Some(Scanned::Ok { imports, .. }) = scanned.get(&module.name) else { continue };
+        let Some(Scanned::Ok { imports, .. }) = scanned.get(&module.name) else { unreachable!("a module that was read") };
         for import in imports {
-            if let Some(&i) = index.get(import.module.as_str()) && !module.imports.contains(&i) { module.imports.push(i); }
+            if let Some(&i) = index.get(&import.module) && !module.imports.contains(&i) { module.imports.push(i); }
         }
     }
-    for (library, lib) in libraries.iter_mut().zip(&meta.libs) {
-        library.modules = lib.load_order.iter().flat_map(|facts| &facts.modules).filter_map(|(name, _)| index.get(name.as_str()).copied()).collect();
+    // `LeanLib.recCollectLocalModules`: what the globs match, each after the library's own modules that it imports.
+    for (&library, listed) in whole {
+        let (mut all, mut seen) = (Vec::new(), rustc_hash::FxHashSet::default());
+        for &start in listed.iter().filter_map(|name| index.get(name)) {
+            let mut open = vec![(start, 0)];
+            if !seen.insert(start) { continue; }
+            while let Some((module, next)) = open.last_mut() {
+                let Some(&import) = modules[*module].imports.get(*next) else {
+                    all.push(*module);
+                    open.pop();
+                    continue;
+                };
+                *next += 1;
+                if modules[import].library == library && seen.insert(import) { open.push((import, 0)); }
+            }
+        }
+        libraries[library].modules = Some(all);
     }
     Tables { libraries, modules }
 }
@@ -3534,18 +2951,10 @@ fn resolve_from_meta_with_kept(
         let (is_module, imports) = crate::elab::lean_meta::stock_header(&olean).ok()?;
         Some(Scanned::Ok { file: if gone { olean } else { source.to_path_buf() }, is_module, imports })
     };
-    let precompile_lib_infos: Vec<PrecompileLibInfo<'_>> = meta
-        .libs
-        .iter()
-        .map(|l| PrecompileLibInfo {
-            pkg_key_name: l.pkg_key_name.as_str(),
-            name: l.name.as_str(),
-            should_precompile: l.precompile || l.precompile_library,
-            is_plugin: l.is_plugin,
-            root: l.is_plugin.then(|| l.roots.first().map(String::as_str)).flatten(),
-        })
-        .collect();
-    let any_lib_should_precompile = precompile_lib_infos.iter().any(|l| l.should_precompile);
+    let should_precompile: Vec<bool> = meta.libs.iter().map(|l| l.precompile || l.precompile_library).collect();
+    // Whether Lean can load a shared library for a module of the workspace. Without, nothing has to be known of whole libraries.
+    let any_loads = should_precompile.iter().any(|&p| p) || meta.libs.iter().any(|l| l.precompile_imports || l.has_dynlibs)
+        || meta.seed_modules.iter().any(|m| m.precompile || m.precompile_imports);
     let mut expanded_shared_libs: FxHashSet<usize> = FxHashSet::default();
     let mut expanded_lib_modules: FxHashMap<usize, Vec<String>> = FxHashMap::default();
     let mut mods_by_lib: FxHashMap<usize, Vec<String>> = FxHashMap::default();
@@ -3554,24 +2963,7 @@ fn resolve_from_meta_with_kept(
     let mut scan_checked_paths: Vec<PathBuf> = Vec::new();
 
     let mut scanned: FxHashMap<String, Scanned> = FxHashMap::default();
-    let loads = meta.libs.iter().any(|lib| lib.load_order.is_some());
-    let mut whole: FxHashSet<usize> = FxHashSet::default();
-    loop {
-        if frontier.is_empty() {
-            // Lean can load the shared library of a library's Lean code, and with it those of all that its modules import: the
-            // order takes the imports of all its modules, also of those that nothing in the plan imports.
-            if loads {
-                for lib in shared_libraries(&meta, &scanned, &mut find_ws_lib) {
-                    if !whole.insert(lib) { continue; }
-                    for (name, _) in meta.libs[lib].load_order.iter().flat_map(|facts| &facts.modules) {
-                        if find_ws_lib(name) == Some(lib) {
-                            enqueue(name.clone(), file_of(name, ModRef::Lib(lib)), &mut discovered, &mut frontier);
-                        }
-                    }
-                }
-            }
-            if frontier.is_empty() { break; }
-        }
+    while !frontier.is_empty() {
         let batch = std::mem::take(&mut frontier);
         for (_, file) in &batch {
             read_files.push(clean_lexical_path(cwd, file));
@@ -3631,19 +3023,16 @@ fn resolve_from_meta_with_kept(
                         enqueue(module.clone(), file, &mut discovered, &mut frontier);
                     }
                 }
-                if any_lib_should_precompile || m_precompile_imports || !expanded_shared_libs.is_empty() {
+                if any_loads {
                     if let Some(li) = m_lib && !expanded_shared_libs.contains(&li) {
                         mods_by_lib.entry(li).or_default().push(name.clone());
                     }
                     let in_expanded = m_lib.is_some_and(|li| expanded_shared_libs.contains(&li));
-                    for imp in imports {
-                        let Some(imp_li) = find_ws_lib(&imp.module) else { continue };
-                        if Some(imp_li) != m_lib
-                            && (precompile_lib_infos[imp_li].should_precompile || m_precompile_imports || in_expanded)
-                            && expanded_shared_libs.insert(imp_li)
-                        {
-                            pending_shared_libs.push(imp_li);
-                        }
+                    let imported: Vec<usize> = imports.iter().filter_map(|imp| find_ws_lib(&imp.module)).collect();
+                    let named = m_lib.into_iter().flat_map(|li| linked_libraries(&meta, &meta.libs[li].dynlibs, &mut find_ws_lib));
+                    let loaded = imported.into_iter().filter(|&li| Some(li) != m_lib && (should_precompile[li] || m_precompile_imports || in_expanded));
+                    for li in loaded.chain(named) {
+                        if expanded_shared_libs.insert(li) { pending_shared_libs.push(li); }
                     }
                 }
             }
@@ -3667,6 +3056,9 @@ fn resolve_from_meta_with_kept(
                 }
             }
             let lib = &meta.libs[li];
+            for li in linked_libraries(&meta, &lib.more_link_libs, &mut find_ws_lib) {
+                if expanded_shared_libs.insert(li) { pending_shared_libs.push(li); }
+            }
             let mut mods = collect_lib_modules(
                 lib,
                 cwd,
@@ -3677,7 +3069,7 @@ fn resolve_from_meta_with_kept(
             )
             .unwrap_or_else(|| lib.roots.clone());
             expanded_lib_modules.insert(li, mods.clone());
-            if let Some(root) = precompile_lib_infos[li].root
+            if let Some(root) = plugin_root(lib)
                 && find_ws_lib(root) == Some(li)
                 && !mods.iter().any(|m| m == root)
             {
@@ -3743,7 +3135,8 @@ fn resolve_from_meta_with_kept(
     let mut rows: Vec<Module> = Vec::new();
     let mut row_natives: Vec<Option<(String, String)>> = Vec::new();
 
-    let mut precompile_resolver = PrecompileResolver::new(&precompile_lib_infos);
+    let load_tables = any_loads.then(|| load_tables(&meta, &scanned, &expanded_lib_modules, &seed_idx, &mut find_ws_lib));
+    let graph = load_tables.as_ref().map(super::load_order::Graph::new);
 
     #[allow(clippy::too_many_arguments)]
     fn visit(
@@ -3751,8 +3144,7 @@ fn resolve_from_meta_with_kept(
         is_seed: bool,
         meta: &WorkspaceMeta,
         parsed_libs: &[ParsedLib<'_>],
-        precompile_resolver: &mut PrecompileResolver<'_>,
-        expanded_lib_modules: &FxHashMap<usize, Vec<String>>,
+        graph: Option<&super::load_order::Graph<'_>>,
         cwd: &Path,
         seed_idx: &FxHashMap<&str, usize>,
         find_ws_lib: &mut dyn FnMut(&str) -> Option<usize>,
@@ -3781,21 +3173,19 @@ fn resolve_from_meta_with_kept(
             None => return Err(format!("missing header scan for {name}")),
         };
 
-        let (pkg_id, pkg_key_name, lib_name, rel_file, settings, lean_args, weak_lean_args, server_options, precompile, precompile_imports, allow_non_modules, native, plugins) = match mref {
+        let (pkg_id, pkg_key_name, rel_file, settings, lean_args, weak_lean_args, server_options, precompile, allow_non_modules, native, plugins) = match mref {
             ModRef::Seed(i) => {
                 let s = &meta.seed_modules[i];
                 let server_options = s.server_options.as_ref().filter(|so| so.get() != s.settings.get()).cloned();
                 (
                     s.pkg_id.clone(),
                     s.pkg_key_name.as_str(),
-                    s.lib_name.as_str(),
                     s.rel_file.clone(),
                     s.settings.clone(),
                     s.lean_args.clone(),
                     s.weak_lean_args.clone(),
                     server_options,
                     s.precompile,
-                    s.precompile_imports,
                     s.allow_non_modules,
                     s.native.clone(),
                     &s.plugins,
@@ -3809,14 +3199,12 @@ fn resolve_from_meta_with_kept(
                 (
                     lib.pkg_id.clone(),
                     lib.pkg_key_name.as_str(),
-                    lib.name.as_str(),
                     rel_file,
                     lib.settings.clone(),
                     lib.lean_args.clone(),
                     lib.weak_lean_args.clone(),
                     server_options,
                     lib.precompile,
-                    lib.precompile_imports,
                     lib.allow_non_modules,
                     lib.native.clone(),
                     &lib.plugins,
@@ -3868,7 +3256,7 @@ fn resolve_from_meta_with_kept(
                     };
                     warnings.push(msg);
                 }
-                visit(&imp.module, false, meta, parsed_libs, precompile_resolver, expanded_lib_modules, cwd, seed_idx, find_ws_lib, scanned, visiting, done, rows, row_natives)?;
+                visit(&imp.module, false, meta, parsed_libs, graph, cwd, seed_idx, find_ws_lib, scanned, visiting, done, rows, row_natives)?;
             }
         }
         let mut loaded = Vec::new();
@@ -3883,28 +3271,12 @@ fn resolve_from_meta_with_kept(
                 }
             }
         }
-        let direct: Vec<&str> = imports.iter().map(|i| i.module.as_str()).collect();
-        let imp_plugins = precompile_resolver.plugins_for(
-            Some((pkg_key_name, lib_name)),
-            precompile,
-            precompile_imports,
-            &direct,
-            find_ws_lib,
-            &mut |m| match scanned.get(m) {
-                Some(Scanned::Ok { imports, .. }) => imports.iter().map(|i| i.module.clone()).collect(),
-                _ => Vec::new(),
-            },
-            &mut |li| expanded_lib_modules.get(&li).cloned().unwrap_or_else(|| meta.libs[li].roots.clone()),
-            &mut |_, root| scanned.contains_key(root),
-        );
-        for p in imp_plugins {
-            if !loaded.contains(&p) {
-                loaded.push(p);
-            }
+        for p in graph.iter().flat_map(|graph| graph.plugins(name)) {
+            if !loaded.iter().any(|l| l == p) { loaded.push(p.to_owned()); }
         }
         let plugins = loaded;
         for root in &plugins {
-            visit(root, false, meta, parsed_libs, precompile_resolver, expanded_lib_modules, cwd, seed_idx, find_ws_lib, scanned, visiting, done, rows, row_natives)?;
+            visit(root, false, meta, parsed_libs, graph, cwd, seed_idx, find_ws_lib, scanned, visiting, done, rows, row_natives)?;
         }
         visiting.remove(name);
         done.insert(name.to_owned());
@@ -3958,7 +3330,7 @@ fn resolve_from_meta_with_kept(
     let mut visiting: FxHashSet<String> = FxHashSet::default();
     for t in &meta.targets {
         for name in &t.modules {
-            visit(name, true, &meta, &parsed_libs, &mut precompile_resolver, &expanded_lib_modules, cwd, &seed_idx, &mut find_ws_lib, &scanned, &mut visiting, &mut done, &mut rows, &mut row_natives)?;
+            visit(name, true, &meta, &parsed_libs, graph.as_ref(), cwd, &seed_idx, &mut find_ws_lib, &scanned, &mut visiting, &mut done, &mut rows, &mut row_natives)?;
         }
     }
     for name in &kept_names {
@@ -3968,7 +3340,7 @@ fn resolve_from_meta_with_kept(
         }
         let prev_len = rows.len();
         visiting.clear();
-        if visit(name, false, &meta, &parsed_libs, &mut precompile_resolver, &expanded_lib_modules, cwd, &seed_idx, &mut find_ws_lib, &scanned, &mut visiting, &mut done, &mut rows, &mut row_natives).is_err() {
+        if visit(name, false, &meta, &parsed_libs, graph.as_ref(), cwd, &seed_idx, &mut find_ws_lib, &scanned, &mut visiting, &mut done, &mut rows, &mut row_natives).is_err() {
             for dropped in rows.drain(prev_len..) {
                 done.remove(&dropped.name);
             }
@@ -4053,7 +3425,7 @@ fn resolve_from_meta_with_kept(
         &meta.root_plugins,
         Some((&resolved_lib_plugins, &resolved_exe_plugins, root_plugins)),
     );
-    let load_tables = loads.then(|| load_tables(&meta, &rows, &scanned, &seed_idx, &mut find_ws_lib));
+    drop(graph);
     let planned: FxHashSet<&str> = rows.iter().map(|row| row.name.as_str()).collect();
     link_natives(&mut natives, load_tables.as_ref(), &planned);
 
@@ -5013,7 +4385,7 @@ mod tests {
         use super::{Import, Module, NativeFile, NativeInput, Natives, Plan, ResolvedNatives};
         use crate::build::load_order::{Library, Load, Tables};
         let linked = |natives: &ResolvedNatives, module: &str| -> Vec<std::path::PathBuf> {
-            natives.loads.as_ref().expect("the lists").of(module).expect("a module").iter().filter_map(Load::file).cloned().collect()
+            natives.lists.of(module).iter().filter_map(Load::file).map(|file| file.path.clone()).collect()
         };
         let root = std::env::temp_dir().join(format!("leap-plan-natives-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -5060,10 +4432,10 @@ mod tests {
             load_tables: Some(Tables {
                 libraries: [("NatLib", true, vec![0, 1]), ("NatUse", false, vec![2]), ("NatPure", false, vec![3])].map(|(name, precompile, modules)| Library {
                     package: "r".into(), name: name.into(), shared: name.into(), precompile, precompile_modules: precompile, precompile_imports: precompile,
-                    natives: precompile, modules, ..Default::default()
+                    natives: precompile, modules: Some(modules), ..Default::default()
                 }).into(),
                 modules: [("NatLib.Basic", 0, vec![]), ("NatLib", 0, vec![0]), ("NatUse", 1, vec![1]), ("NatPure", 2, vec![])]
-                    .map(|(name, library, imports)| crate::build::load_order::Module { name: name.into(), shared: name.into(), library, imports }).into(),
+                    .map(|(name, library, imports)| crate::build::load_order::Module { name: name.into(), library, imports }).into(),
             }),
             root: Some("r".into()),
             targets: Vec::new(),
@@ -5104,7 +4476,7 @@ mod tests {
 
         // 2. Normal mode with missing embedded native_files must fail closed (panic), never silently drop natives.
         plan.olean_only = false;
-        plan.native_files = Some(Vec::new());
+        plan.native_files = Some(plan.run_natives(Vec::new()));
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             plan.resolve_natives_for_run(&plan_path)
         })).is_err());
@@ -5116,12 +4488,12 @@ mod tests {
             modules: vec!["NatLib.Basic".into()],
             file: Some(so.clone()),
             foreign: Default::default(),
-            hash: String::new(),
+            contents: Default::default(),
             inputs: Vec::new(),
             trace: None,
         };
         plan.olean_only = true;
-        plan.native_files = Some(vec![legacy_row]);
+        plan.native_files = Some(plan.run_natives(vec![legacy_row]));
         assert!(linked(&plan.resolve_natives_for_run(&plan_path), "NatUse").is_empty());
 
         // 4. Matching fresh row uses current plan.natives modules (not stale row.modules) and changes fingerprints with hash.
@@ -5131,7 +4503,7 @@ mod tests {
             modules: vec!["NatLib.StaleOnly".into()],
             file: Some(so.clone()),
             foreign: Default::default(),
-            hash: "aaaa1111".into(),
+            contents: [(so.clone(), "aaaa1111".to_owned())].into(),
             inputs: vec![NativeInput { path: obj.clone(), len, modified, dev, ino, copied: true }],
             trace: None,
         };
@@ -5141,12 +4513,12 @@ mod tests {
             modules: vec!["Other".into()],
             file: Some(so.clone()),
             foreign: Default::default(),
-            hash: "bbbb2222".into(),
+            contents: [(so.clone(), "bbbb2222".to_owned())].into(),
             inputs: vec![NativeInput { path: obj.clone(), len, modified, dev, ino, copied: true }],
             trace: None,
         };
         plan.olean_only = false;
-        plan.native_files = Some(vec![other_row, fresh_row.clone()]);
+        plan.native_files = Some(plan.run_natives(vec![other_row, fresh_row.clone()]));
         let r1 = plan.resolve_natives_for_run(&plan_path);
         assert_eq!(linked(&r1, "NatUse"), [so.clone()], "the unrelated library is not loaded");
         assert!(linked(&r1, "NatLib").is_empty(), "a library's own modules come before its shared library");
@@ -5156,8 +4528,8 @@ mod tests {
         assert!(!r1.fingerprints.contains_key("NatPure"));
 
         let mut fresh_row_v2 = fresh_row.clone();
-        fresh_row_v2.hash = "cccc3333".into();
-        plan.native_files = Some(vec![fresh_row_v2]);
+        fresh_row_v2.contents = [(so.clone(), "cccc3333".to_owned())].into();
+        plan.native_files = Some(plan.run_natives(vec![fresh_row_v2]));
         let r2 = plan.resolve_natives_for_run(&plan_path);
         assert_ne!(r1.fingerprints.get("NatUse"), r2.fingerprints.get("NatUse"), "native hash change must change importer key");
 
@@ -5174,16 +4546,16 @@ mod tests {
         // 6. Deleting linked .so invalidates the mapping.
         let st2 = crate::build::plan_cache::stamp(&obj).unwrap();
         let (len2, modified2, dev2, ino2) = st2.parts();
-        plan.native_files = Some(vec![NativeFile {
+        plan.native_files = Some(plan.run_natives(vec![NativeFile {
             package: "r".into(),
             library: "NatLib".into(),
             modules: vec!["NatLib.Basic".into()],
             file: Some(so.clone()),
             foreign: Default::default(),
-            hash: "dddd4444".into(),
+            contents: [(so.clone(), "dddd4444".to_owned())].into(),
             inputs: vec![NativeInput { path: obj.clone(), len: len2, modified: modified2, dev: dev2, ino: ino2, copied: true }],
             trace: None,
-        }]);
+        }]));
         assert_eq!(linked(&plan.resolve_natives_for_run(&plan_path), "NatUse"), [so.clone()]);
         std::fs::remove_file(&so).unwrap();
         assert!(linked(&plan.resolve_natives_for_run(&plan_path), "NatUse").is_empty(), "deleted .so must invalidate mapping");
@@ -5227,16 +4599,24 @@ mod tests {
             modules: vec![lib.into()],
             file: Some(PathBuf::from(format!("/tmp/{lib}.so"))),
             foreign: Default::default(),
-            hash: hash.into(),
+            contents: [(PathBuf::from(format!("/tmp/{lib}.so")), hash.to_owned())].into(),
             inputs: Vec::new(),
             trace: None,
         };
 
         // Diamond: Top -> {Left, Right} -> Base, with Base + Left + Right owning native libs, plus an isolated pure branch.
         // Deliberately placed out of topological order to verify order-independence.
+        let library = |name: &str, modules: Vec<usize>, precompile: bool| crate::build::load_order::Library {
+            package: "r".into(), name: name.into(), shared: name.into(), natives: precompile, precompile, modules: Some(modules), ..Default::default()
+        };
+        let module = |name: &str, library: usize, imports: Vec<usize>| crate::build::load_order::Module { name: name.into(), library, imports };
         let plan = Plan {
             package_of: Default::default(),
-            load_tables: None,
+            load_tables: Some(crate::build::load_order::Tables {
+                libraries: vec![library("Base", vec![0], true), library("Left", vec![1], true), library("Right", vec![2], true), library("Rest", vec![3, 4, 5], false)],
+                modules: vec![module("Base", 0, vec![]), module("Left", 1, vec![0]), module("Right", 2, vec![0]), module("Top", 3, vec![1, 2, 4]),
+                    module("PureTop", 3, vec![5]), module("PureLeaf", 3, vec![])],
+            }),
             root: Some("r".into()),
             targets: Vec::new(),
             modules: vec![
@@ -5291,12 +4671,13 @@ mod tests {
         assert!(fp_all["Right"].key.starts_with("v:"));
         assert!(fp_all["Top"].key.starts_with("v:"));
 
-        // Changing Base's hash invalidates Base, Left, Right, and Top, while Pure stays absent.
+        // Base's own code is loaded for those that import it, and for these alone.
         let rows_v2 = vec![mk_row("Base", "h_base_2"), mk_row("Left", "h_left_1"), mk_row("Right", "h_right_1")];
         let fp_v2 = plan.native_fingerprints(&rows_v2, &verified);
-        for m in ["Base", "Left", "Right", "Top"] {
+        for m in ["Left", "Right", "Top"] {
             assert_ne!(fp_v2[m], fp_all[m], "{m} must change when transitive native Base changes");
         }
+        assert_eq!(fp_v2["Base"], fp_all["Base"]);
 
         // Scale check: 2,000-module linear chain over 1 FFI library + 1,000-module pure chain must stay fast (non-quadratic).
         let mut big_mods = Vec::with_capacity(3000);
@@ -6252,16 +5633,16 @@ mod tests {
         // Verify compact binary Plan round-trip preserves JSON equivalence, including NativeFiles
         // with empty hash/inputs (which serde `skip_serializing_if` would omit under positional bincode).
         let mut p1_with_natives = p1.clone();
-        p1_with_natives.native_files = Some(vec![super::NativeFile {
+        p1_with_natives.native_files = Some(p1.run_natives(vec![super::NativeFile {
             package: "pkg".into(),
             library: "lib".into(),
             modules: vec!["Dep.A".into()],
             file: None,
             foreign: Default::default(),
-            hash: String::new(),
+            contents: Default::default(),
             inputs: Vec::new(),
             trace: None,
-        }]);
+        }]));
         // The CLI reloads the run plan to pack dependencies after a streamed build.
         let module = &mut p1_with_natives.modules[2];
         module.module = true;
@@ -6637,7 +6018,7 @@ mod tests {
             modules: vec!["Dep.Native".into()],
             file: None,
             foreign: Default::default(),
-            hash: String::new(),
+            contents: Default::default(),
             inputs: Vec::new(),
             trace: None,
         };
@@ -6660,7 +6041,7 @@ mod tests {
             custom_targets: Vec::new(),
             elab_only_targets: Vec::new(),
             needs: Vec::new(),
-            native_files: Some(vec![native_row]),
+            native_files: Some(super::RunNatives { files: vec![native_row], lists: Default::default() }),
             root_lean_options: None,
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
@@ -6733,7 +6114,10 @@ mod tests {
             has_natives: false,
             plugins: Vec::new(),
             elab_only_default: false,
-            load_order: None,
+            shared_name: name.into(),
+            more_link_libs: Vec::new(),
+            dynlibs: Vec::new(),
+            has_dynlibs: false,
             native: None,
         };
         let cwd = Path::new("/ws");
@@ -6805,47 +6189,33 @@ mod tests {
                 libraries: vec![
                     WorkspaceLib {
                         pkg_key_name: "app".into(),
-                        name: "App".into(),
                         src_dir: PathBuf::from("/ws"),
                         roots: vec!["App".into()],
                         globs: vec![GlobMeta { kind: "one".into(), name: "App".into() }],
-                        precompile_modules: false,
-                        should_precompile: false,
                         should_precompile_imports: false,
-                        is_plugin: true,
                         plugins: Vec::new(),
                     },
                     WorkspaceLib {
                         pkg_key_name: "app".into(),
-                        name: "Sub".into(),
                         src_dir: PathBuf::from("/ws"),
                         roots: vec!["Sub.A".into()],
                         globs: vec![GlobMeta { kind: "one".into(), name: "Sub.A".into() }],
-                        precompile_modules: false,
-                        should_precompile: false,
                         should_precompile_imports: true,
-                        is_plugin: false,
                         plugins: Vec::new(),
                     },
                     WorkspaceLib {
                         pkg_key_name: "dep".into(),
-                        name: "Dep".into(),
                         src_dir: PathBuf::from("/ws/.lake/packages/dep"),
                         roots: vec!["Dep".into()],
                         globs: vec![GlobMeta { kind: "andSubmodules".into(), name: "Dep".into() }],
-                        precompile_modules: false,
-                        should_precompile: false,
                         should_precompile_imports: false,
-                        is_plugin: true,
                         plugins: Vec::new(),
                     },
                 ],
                 exe_roots: vec![WorkspaceExe {
                     pkg_key_name: "app".into(),
-                    name: "Tool".into(),
                     root: "Tool".into(),
                     src_file: PathBuf::from("/ws/Tool.lean"),
-                    precompile_modules: false,
                     should_precompile_imports: false,
                     plugins: Vec::new(),
                 }],
@@ -6867,9 +6237,6 @@ mod tests {
             Some(WorkspaceModuleMatch {
                 module: "App.Check".into(),
                 rel_file: "App/Check.lean".into(),
-                pkg_key_name: "app".into(),
-                lib_name: "App".into(),
-                precompile_modules: false,
                 should_precompile_imports: false,
                 library: Some(0),
                 explicit_plugins: Vec::new(),
@@ -6880,184 +6247,10 @@ mod tests {
             Some(WorkspaceModuleMatch {
                 module: "Tool".into(),
                 rel_file: "Tool.lean".into(),
-                pkg_key_name: "app".into(),
-                lib_name: "Tool".into(),
-                precompile_modules: false,
                 should_precompile_imports: false,
                 library: None,
                 explicit_plugins: Vec::new(),
             })
         );
-    }
-
-    #[test]
-    fn precompiled_import_plugins_matches_lake_rules() {
-        use super::{PrecompileLibInfo, PrecompileResolver};
-
-        // 0: LibA (precompileModules=true, isPlugin=true, root=LibA)
-        // 1: LibB (precompileModules=false, isPlugin=true, root=LibB)
-        // 2: LibC (precompileImports=true, isPlugin=true, root=LibC)
-        // 3: LibMulti (precompileModules=true, isPlugin=false, roots=[LibMulti.R1, LibMulti.R2])
-        // 4: LibLibOnly (precompileLibrary=true, precompileModules=false, isPlugin=true, root=LibLibOnly)
-        // 5: LibMid (precompileModules=false, isPlugin=true, root=LibMid)
-        // 6: LibP (precompileModules=false, isPlugin=true, root=LibP; imported only by LibMulti.R2)
-        let libs = vec![
-            PrecompileLibInfo { pkg_key_name: "p", name: "LibA", should_precompile: true, is_plugin: true, root: Some("LibA") },
-            PrecompileLibInfo { pkg_key_name: "p", name: "LibB", should_precompile: false, is_plugin: true, root: Some("LibB") },
-            PrecompileLibInfo { pkg_key_name: "p", name: "LibC", should_precompile: false, is_plugin: true, root: Some("LibC") },
-            PrecompileLibInfo { pkg_key_name: "p", name: "LibMulti", should_precompile: true, is_plugin: false, root: None },
-            PrecompileLibInfo { pkg_key_name: "p", name: "LibLibOnly", should_precompile: true, is_plugin: true, root: Some("LibLibOnly") },
-            PrecompileLibInfo { pkg_key_name: "p", name: "LibMid", should_precompile: false, is_plugin: true, root: Some("LibMid") },
-            PrecompileLibInfo { pkg_key_name: "p", name: "LibP", should_precompile: false, is_plugin: true, root: Some("LibP") },
-        ];
-        let mut find_lib = |m: &str| -> Option<usize> {
-            if m.starts_with("LibA") { Some(0) }
-            else if m.starts_with("LibB") { Some(1) }
-            else if m.starts_with("LibC") { Some(2) }
-            else if m.starts_with("LibMulti") { Some(3) }
-            else if m.starts_with("LibLibOnly") { Some(4) }
-            else if m.starts_with("LibMid") { Some(5) }
-            else if m.starts_with("LibP") { Some(6) }
-            else { None }
-        };
-        let mut imports_of = |m: &str| -> Vec<String> {
-            match m {
-                "LibA.Use" => vec!["LibA.Attr".into()],
-                "LibA" => vec!["LibA.Use".into()],
-                "LibB" => vec!["LibB.Attr".into(), "LibA.Attr".into()],
-                "LibMulti.R2" => vec!["LibMulti.R1".into(), "LibP".into()],
-                "LibLibOnly" => vec!["LibLibOnly.Attr".into()],
-                "LibMid" => vec!["LibA.Attr".into()],
-                _ => Vec::new(),
-            }
-        };
-        let mut lib_modules = |li: usize| -> Vec<String> {
-            match li {
-                0 => vec!["LibA".into()],
-                1 => vec!["LibB".into()],
-                2 => vec!["LibC".into()],
-                3 => vec!["LibMulti.R1".into(), "LibMulti.R2".into()],
-                4 => vec!["LibLibOnly".into()],
-                5 => vec!["LibMid".into()],
-                6 => vec!["LibP".into()],
-                _ => Vec::new(),
-            }
-        };
-        let mut has_root = |_: usize, _: &str| true;
-        let mut resolver = PrecompileResolver::new(&libs);
-
-        // Same-library precompileModules=true: module dynlib plugin.
-        assert_eq!(
-            resolver.plugins_for(Some(("p", "LibA")), true, true, &["LibA.Attr"], &mut find_lib, &mut imports_of, &mut lib_modules, &mut has_root),
-            vec!["LibA.Attr"]
-        );
-        // Same-library precompileModules=false: none.
-        assert_eq!(
-            resolver.plugins_for(Some(("p", "LibB")), false, false, &["LibB.Attr"], &mut find_lib, &mut imports_of, &mut lib_modules, &mut has_root),
-            Vec::<String>::new()
-        );
-        // Cross-library importing precompiled single-root lib: loads LibA root.
-        assert_eq!(
-            resolver.plugins_for(Some(("p", "LibB")), false, false, &["LibA.Attr"], &mut find_lib, &mut imports_of, &mut lib_modules, &mut has_root),
-            vec!["LibA"]
-        );
-        // Cross-library with precompileImports=true loads LibA before LibB (mkLoadOrder).
-        assert_eq!(
-            resolver.plugins_for(Some(("p", "LibC")), false, true, &["LibB.Attr"], &mut find_lib, &mut imports_of, &mut lib_modules, &mut has_root),
-            vec!["LibA", "LibB"]
-        );
-        // Multi-root (isPlugin=false): same-lib gets module dynlib; cross-lib importing R1 gets LibP
-        // because `LibMulti:shared` collects all local modules (R1 + R2) and R2 imports LibP.
-        assert_eq!(
-            resolver.plugins_for(Some(("p", "LibMulti")), true, true, &["LibMulti.R1"], &mut find_lib, &mut imports_of, &mut lib_modules, &mut has_root),
-            vec!["LibMulti.R1"]
-        );
-        assert_eq!(
-            resolver.plugins_for(Some(("p", "LibB")), false, false, &["LibMulti.R1"], &mut find_lib, &mut imports_of, &mut lib_modules, &mut has_root),
-            vec!["LibP"]
-        );
-        // precompileLibrary=true (precompileModules=false): same-lib gets none, cross-lib gets root.
-        assert_eq!(
-            resolver.plugins_for(Some(("p", "LibLibOnly")), false, false, &["LibLibOnly.Attr"], &mut find_lib, &mut imports_of, &mut lib_modules, &mut has_root),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            resolver.plugins_for(Some(("p", "LibB")), false, false, &["LibLibOnly.Attr"], &mut find_lib, &mut imports_of, &mut lib_modules, &mut has_root),
-            vec!["LibLibOnly"]
-        );
-        // Transitive import through non-precompiled LibMid still loads precompiled LibA.
-        assert_eq!(
-            resolver.plugins_for(Some(("p", "LibB")), false, false, &["LibMid"], &mut find_lib, &mut imports_of, &mut lib_modules, &mut has_root),
-            vec!["LibA"]
-        );
-        // External file (self_lib=None) loads precompiled cross-library root.
-        assert_eq!(
-            resolver.plugins_for(None, false, false, &["LibA.Attr"], &mut find_lib, &mut imports_of, &mut lib_modules, &mut has_root),
-            vec!["LibA"]
-        );
-        // Ordinary workspace (no precompiled libs, no precompileImports): early exit does zero callbacks.
-        let plain_libs = vec![
-            PrecompileLibInfo { pkg_key_name: "p", name: "Plain", should_precompile: false, is_plugin: true, root: Some("Plain") },
-        ];
-        let mut plain_resolver = PrecompileResolver::new(&plain_libs);
-        let calls = std::cell::Cell::new(0usize);
-        let res = plain_resolver.plugins_for(
-            None,
-            false,
-            false,
-            &["Plain.A"],
-            &mut |_| { calls.set(calls.get() + 1); Some(0) },
-            &mut |_| { calls.set(calls.get() + 1); Vec::new() },
-            &mut |_| { calls.set(calls.get() + 1); Vec::new() },
-            &mut |_, _| { calls.set(calls.get() + 1); true },
-        );
-        assert!(res.is_empty());
-        assert_eq!(calls.get(), 0, "ordinary projects must exit before any walk");
-    }
-
-    #[test]
-    fn precompile_resolver_memoizes_large_dag_linearly() {
-        use super::{PrecompileLibInfo, PrecompileResolver};
-
-        // 2,000-module chain in a non-precompiled library plus 1 precompiled library at the root:
-        // memoization visits each module's `imports_of` at most once across all 2,000 queries.
-        const N: usize = 2_000;
-        let libs = vec![
-            PrecompileLibInfo { pkg_key_name: "p", name: "Pre", should_precompile: true, is_plugin: true, root: Some("Pre") },
-            PrecompileLibInfo { pkg_key_name: "p", name: "Big", should_precompile: false, is_plugin: true, root: Some("Big") },
-        ];
-        let mut resolver = PrecompileResolver::new(&libs);
-        let mut import_calls = 0usize;
-        let mut find_lib = |m: &str| -> Option<usize> {
-            if m.starts_with("Pre") { Some(0) } else if m.starts_with("Big") { Some(1) } else { None }
-        };
-        let mut imports_of = |m: &str| -> Vec<String> {
-            import_calls += 1;
-            if let Some(s) = m.strip_prefix("Big.M") {
-                let k: usize = s.parse().unwrap();
-                if k == 0 { vec!["Pre".into()] } else { vec![format!("Big.M{}", k - 1)] }
-            } else {
-                Vec::new()
-            }
-        };
-        let mut lib_modules = |li: usize| -> Vec<String> {
-            if li == 0 { vec!["Pre".into()] } else { vec!["Big".into()] }
-        };
-        let mut has_root = |_: usize, _: &str| true;
-        for k in 0..N {
-            let direct = if k == 0 { "Pre".to_owned() } else { format!("Big.M{}", k - 1) };
-            let out = resolver.plugins_for(
-                Some(("p", "Big")),
-                false,
-                false,
-                &[direct.as_str()],
-                &mut find_lib,
-                &mut imports_of,
-                &mut lib_modules,
-                &mut has_root,
-            );
-            assert_eq!(out, vec!["Pre"]);
-        }
-        assert!(import_calls <= N + 2, "expected O(N) import lookups, got {import_calls}");
     }
 }

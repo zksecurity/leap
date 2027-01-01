@@ -5364,6 +5364,8 @@ pub fn begin_stand_in_module<C: Core>(
         return Ok(());
     };
     let rt = &mut meta.rt;
+    let name = rt.elab().m.st_ref().names.module_text(module);
+    precompiled::begin_module(&name);
     rt.elab().proof_run_epochs = 0;
     rt.host.runs = 0;
     rt.host.diagnostic_runs = 0;
