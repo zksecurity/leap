@@ -3566,7 +3566,7 @@ theorem ok : 1 + 1 = 2 := rfl
     let cold_stderr = String::from_utf8_lossy(&cold.stderr);
     assert!(cold.status.success(), "cold run failed:\n{cold_stdout}\n{cold_stderr}");
     assert!(cold_stdout.contains("https://cold.example/"), "expected cold manualRoot:\n{cold_stdout}");
-    assert!(cold_stdout.contains("42") && cold_stdout.contains("ext=#[fromTest]"), "expected project initialize state:\n{cold_stdout}");
+    assert!(cold_stdout.contains("42") && cold_stdout.contains("ext=[fromTest]"), "expected project initialize state:\n{cold_stdout}");
 
     let mut kept_files = Vec::new();
     let startup_dir = xdg_cache.join("leap/startup");
@@ -3592,7 +3592,7 @@ theorem ok : 1 + 1 = 2 := rfl
     let warm_logs = format!("{warm_stderr}\n{}", collect_logs(root));
     assert!(warm.status.success(), "warm run failed:\n{warm_stdout}\n{warm_logs}");
     assert!(warm_stdout.contains("https://warm.example/"), "expected warm manualRoot:\n{warm_stdout}");
-    assert!(warm_stdout.contains("42") && warm_stdout.contains("ext=#[fromTest]"), "expected warm project initialize state:\n{warm_stdout}");
+    assert!(warm_stdout.contains("42") && warm_stdout.contains("ext=[fromTest]"), "expected warm project initialize state:\n{warm_stdout}");
     assert!(!warm_stdout.contains("https://cold.example/"), "stale cold manualRoot leaked:\n{warm_stdout}");
     assert!(warm_logs.contains("meta.kept_inits: warm hit"), "expected warm hit log:\n{warm_logs}");
 
@@ -3607,52 +3607,55 @@ theorem ok : 1 + 1 = 2 := rfl
 
     // 4. Subprocess WarmFallback recovery: patch the deferred list inside the kept image's meta ByteArray
     //    so a deferred initializer writes an older IO.Ref, forcing `WarmFallback` -> in-process cold rebuild.
-    let mut bytes = fs::read(kept_path).expect("read kept image");
-    assert_eq!(&bytes[..8], b"LEAPKI01");
-    let data_len = usize::from_le_bytes(bytes[16..24].try_into().unwrap());
-    let root_ptr = usize::from_le_bytes(bytes[40..48].try_into().unwrap());
-    let base = usize::from_le_bytes(bytes[8..16].try_into().unwrap());
-    let root_off = root_ptr - base;
-    let meta_ptr = usize::from_le_bytes(bytes[root_off + 16..root_off + 24].try_into().unwrap());
-    let meta_off = meta_ptr - base;
-    let meta_len = usize::from_le_bytes(bytes[meta_off + 8..meta_off + 16].try_into().unwrap());
-    let meta_data_off = meta_off + 24;
-    assert!(meta_data_off + meta_len <= data_len);
-    let rd_u32 = |buf: &[u8], off: usize| u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
-    let mut kept_ids = std::collections::HashSet::new();
-    let mut cur = meta_data_off;
-    let obj_len = rd_u32(&bytes, cur) as usize;
-    cur += 4;
-    for i in 0..obj_len {
-        kept_ids.insert(rd_u32(&bytes, cur + i * 4));
-    }
-    cur += obj_len * 4;
-    let scalar_len = rd_u32(&bytes, cur) as usize;
-    cur += 4;
-    for i in 0..scalar_len {
-        kept_ids.insert(rd_u32(&bytes, cur + i * 12));
-    }
-    cur += scalar_len * 12;
-    let deferred_len = rd_u32(&bytes, cur) as usize;
-    assert!(deferred_len >= 1, "expected at least one deferred initializer in Lean 4.37");
-    let deferred_ids_off = cur + 4;
-    cur = deferred_ids_off + deferred_len * 4;
-    let order_len = rd_u32(&bytes, cur) as usize;
-    assert!(order_len > 100, "expected full startup_order, got {order_len}");
-    // Pick a Unit-returning `[builtin_init]` (not in kept_ids) from the end of `startup_order`:
-    // it registers into an older registry `IO.Ref`, triggering `WarmFallback` -> in-process cold rebuild.
-    let writer_id = (0..order_len)
-        .rev()
-        .map(|i| rd_u32(&bytes, cur + 4 + i * 4))
-        .find(|id| !kept_ids.contains(id))
-        .expect("a Unit-returning startup initializer in startup_order");
-    bytes[deferred_ids_off..deferred_ids_off + 4].copy_from_slice(&writer_id.to_le_bytes());
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(&bytes[..48]);
-    hasher.update(&bytes[80..]);
-    let image_hash = *hasher.finalize().as_bytes();
-    bytes[48..80].copy_from_slice(&image_hash);
-    fs::write(kept_path, &bytes).expect("write patched kept image");
+    let patch_deferred_writer = |path: &std::path::Path| {
+        let mut bytes = fs::read(path).expect("read kept image");
+        assert_eq!(&bytes[..8], b"LEAPKI01");
+        let data_len = usize::from_le_bytes(bytes[16..24].try_into().unwrap());
+        let root_ptr = usize::from_le_bytes(bytes[40..48].try_into().unwrap());
+        let base = usize::from_le_bytes(bytes[8..16].try_into().unwrap());
+        let root_off = root_ptr - base;
+        let meta_ptr = usize::from_le_bytes(bytes[root_off + 16..root_off + 24].try_into().unwrap());
+        let meta_off = meta_ptr - base;
+        let meta_len = usize::from_le_bytes(bytes[meta_off + 8..meta_off + 16].try_into().unwrap());
+        let meta_data_off = meta_off + 24;
+        assert!(meta_data_off + meta_len <= data_len);
+        let rd_u32 = |buf: &[u8], off: usize| u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+        let mut kept_ids = std::collections::HashSet::new();
+        let mut cur = meta_data_off;
+        let obj_len = rd_u32(&bytes, cur) as usize;
+        cur += 4;
+        for i in 0..obj_len {
+            kept_ids.insert(rd_u32(&bytes, cur + i * 4));
+        }
+        cur += obj_len * 4;
+        let scalar_len = rd_u32(&bytes, cur) as usize;
+        cur += 4;
+        for i in 0..scalar_len {
+            kept_ids.insert(rd_u32(&bytes, cur + i * 12));
+        }
+        cur += scalar_len * 12;
+        let deferred_len = rd_u32(&bytes, cur) as usize;
+        assert!(deferred_len >= 1, "expected at least one deferred initializer in Lean 4.37");
+        let deferred_ids_off = cur + 4;
+        cur = deferred_ids_off + deferred_len * 4;
+        let order_len = rd_u32(&bytes, cur) as usize;
+        assert!(order_len > 100, "expected full startup_order, got {order_len}");
+        // Pick a Unit-returning `[builtin_init]` (not in kept_ids) from the end of `startup_order`:
+        // it registers into an older registry `IO.Ref`, triggering `WarmFallback` -> in-process cold rebuild.
+        let writer_id = (0..order_len)
+            .rev()
+            .map(|i| rd_u32(&bytes, cur + 4 + i * 4))
+            .find(|id| !kept_ids.contains(id))
+            .expect("a Unit-returning startup initializer in startup_order");
+        bytes[deferred_ids_off..deferred_ids_off + 4].copy_from_slice(&writer_id.to_le_bytes());
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&bytes[..48]);
+        hasher.update(&bytes[80..]);
+        let image_hash = *hasher.finalize().as_bytes();
+        bytes[48..80].copy_from_slice(&image_hash);
+        fs::write(path, &bytes).expect("write patched kept image");
+    };
+    patch_deferred_writer(kept_path);
 
     clear_logs(root);
     let fallback = run("fallback", "https://fallback.example", false);
@@ -3677,30 +3680,70 @@ theorem ok : 1 + 1 = 2 := rfl
     assert!(after_stdout.contains("https://after.example/"), "expected fresh manualRoot:\n{after_stdout}");
     assert!(!after_logs.contains("meta.kept_inits: warm fallback"), "post-fallback run must not repeat fallback:\n{after_logs}");
 
-    // 6. Standalone single-file `leap lean` (which scopes active modules via `active_scope`) hits the
-    //    kept-init image and recomputes deferred `Lean.manualRoot` against the warm environment.
+    // 6. Standalone single-file `leap lean` (which scopes active modules via `active_scope`) saves and
+    //    loads the kept-init image and recomputes deferred `Lean.manualRoot` against the warm environment.
     let solo = root.join("solo");
+    let solo_home = root.join("solo-home");
+    let solo_xdg = solo_home.join(".cache");
     fs::create_dir_all(&solo).unwrap();
-    fs::write(solo.join("Solo.lean"), "import Lean\n#eval Lean.manualRoot\ntheorem ok : 1 + 1 = 2 := rfl\n").unwrap();
-    let mut solo_cmd = Command::new(&leap);
-    solo_cmd
-        .args(["lean", "Solo.lean"])
-        .current_dir(&solo)
-        .env("HOME", &leap_home)
-        .env("XDG_CACHE_HOME", &xdg_cache)
-        .env("ELAN_HOME", &elan)
-        .env("LEAP_TOOLCHAIN", toolchain_set())
-        .env("LEAP_LOG_STARTUP", "1")
-        .env("LEAN_MANUAL_ROOT", "https://solo.example")
-        .env("LEAP_BUILD_LANES", "1")
-        .env_remove("LEAP_NO_KEPT_INITS")
-        .env_remove("LEAN_PATH")
-        .env_remove("LEAP_LEAN_PATH")
-        .env_remove("LEAP_BUILD_CACHE");
-    let solo_out = run_fixture_command(&mut solo_cmd);
-    let solo_stdout = String::from_utf8_lossy(&solo_out.stdout);
-    let solo_stderr = String::from_utf8_lossy(&solo_out.stderr);
-    assert!(solo_out.status.success(), "standalone `leap lean` failed:\n{solo_stdout}\n{solo_stderr}");
-    assert!(solo_stdout.contains("https://solo.example/"), "expected solo manualRoot:\n{solo_stdout}");
-    assert!(solo_stderr.contains("meta.kept_inits: warm hit"), "expected standalone `leap lean` to hit kept-init image:\n{solo_stderr}");
+    fs::create_dir_all(solo_xdg.join("leap")).unwrap();
+    let _ = std::os::unix::fs::symlink(xdg_cache.join("leap/native"), solo_xdg.join("leap/native"));
+    let run_solo = |tag: &str, manual_root: &str| {
+        fs::write(
+            solo.join("Solo.lean"),
+            format!("import Lean\n#eval Lean.manualRoot\ntheorem ok : 1 + 1 = 2 := rfl -- {tag}\n"),
+        )
+        .unwrap();
+        let mut cmd = Command::new(&leap);
+        cmd.args(["lean", "Solo.lean"])
+            .current_dir(&solo)
+            .env("HOME", &solo_home)
+            .env("XDG_CACHE_HOME", &solo_xdg)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", toolchain_set())
+            .env("LEAN_MANUAL_ROOT", manual_root)
+            .env("LEAP_BUILD_LANES", "1")
+            .env_remove("LEAP_NO_KEPT_INITS")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE");
+        run_fixture_command(&mut cmd)
+    };
+    let solo1 = run_solo("s1", "https://solo1.example");
+    let solo1_out = String::from_utf8_lossy(&solo1.stdout);
+    let solo1_err = String::from_utf8_lossy(&solo1.stderr);
+    assert!(solo1.status.success(), "standalone `leap lean` cold run failed:\n{solo1_out}\n{solo1_err}");
+    assert!(solo1_out.contains("https://solo1.example/"), "expected solo1 manualRoot:\n{solo1_out}");
+    let mut solo_kept = Vec::new();
+    let solo_startup = solo_xdg.join("leap/startup");
+    for entry in fs::read_dir(&solo_startup).expect("solo startup cache dir") {
+        let sub = entry.unwrap().path();
+        if sub.is_dir() {
+            for f in fs::read_dir(&sub).unwrap() {
+                let p = f.unwrap().path();
+                if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("initialized-") && n.ends_with(".bin")) {
+                    solo_kept.push(p);
+                }
+            }
+        }
+    }
+    assert_eq!(solo_kept.len(), 1, "expected standalone `leap lean` to save 1 kept-init image under {}, found {solo_kept:?}", solo_startup.display());
+    let solo_kept_path = &solo_kept[0];
+
+    let solo2 = run_solo("s2", "https://solo2.example");
+    let solo2_out = String::from_utf8_lossy(&solo2.stdout);
+    let solo2_err = String::from_utf8_lossy(&solo2.stderr);
+    assert!(solo2.status.success(), "standalone `leap lean` warm run failed:\n{solo2_out}\n{solo2_err}");
+    assert!(solo2_out.contains("https://solo2.example/"), "expected solo2 manualRoot:\n{solo2_out}");
+    assert!(!solo2_out.contains("https://solo1.example/"), "stale solo1 manualRoot leaked:\n{solo2_out}");
+    assert!(solo_kept_path.exists(), "warm standalone run should preserve kept-init image");
+
+    // Patching the saved image triggers WarmFallback -> removal, proving standalone `leap lean` loaded it.
+    patch_deferred_writer(solo_kept_path);
+    let solo3 = run_solo("s3", "https://solo3.example");
+    let solo3_out = String::from_utf8_lossy(&solo3.stdout);
+    let solo3_err = String::from_utf8_lossy(&solo3.stderr);
+    assert!(solo3.status.success(), "standalone `leap lean` warm-fallback run failed:\n{solo3_out}\n{solo3_err}");
+    assert!(solo3_out.contains("https://solo3.example/"), "expected solo3 manualRoot:\n{solo3_out}");
+    assert!(!solo_kept_path.exists(), "patched kept-init image must be loaded and removed by standalone `leap lean`");
 }
