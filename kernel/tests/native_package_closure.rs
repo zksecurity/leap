@@ -9,7 +9,7 @@ fn zero_field_pprod_rejects_native_packages() {
         "add", "sub", "mul", "pow", "div", "mod", "gcd", "beq", "ble", "land", "lor",
         "xor", "shiftLeft", "shiftRight",
     ];
-    let mut fixture = parse::Input::new(NonZeroUsize::MIN);
+    let mut fixture = parse::Input::new(NonZeroUsize::MIN, true);
     fixture
         .read(
             crate::fixtures::text!("verification/counterexamples/partial-package-projection").as_bytes(),
@@ -21,7 +21,7 @@ fn zero_field_pprod_rejects_native_packages() {
 
     {
         let source = crate::fixtures::text!("tests/nat-init");
-        let mut input = parse::Input::new(NonZeroUsize::MIN);
+        let mut input = parse::Input::new(NonZeroUsize::MIN, true);
         input.read(source.as_bytes(), None).unwrap();
         for operation in OPERATIONS {
             let name = input.env.name_map()[format!("Nat.{operation}").as_str()];

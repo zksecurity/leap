@@ -4,6 +4,7 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L042_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L008_1
 public import LeapRefinement.Host.Twin.Same.L034_0
 public import LeapRefinement.Host.Twin.Same.L041_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -12,5 +13,5 @@ meta import LeapRefinement.Host.SameCores
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L042_0 Kernel.inductive.check_block
-derive_same_for LeapRefinement.Host.Twin.Bodies.L042_0 Kernel.parse.Input.check_queued
+derive_same_for LeapRefinement.Host.Twin.Bodies.L042_0 Kernel.parse.Input.check_queued.closure.Insts.CoreOpsFunctionFnOnceTupleMut1InputResultTupleErrorDiagnostic.call_once
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L042_0

@@ -45,7 +45,7 @@ struct World {
 impl World {
     fn new() -> Self {
         Self {
-            input: Input::new(NonZeroUsize::MIN),
+            input: Input::new(NonZeroUsize::MIN, true),
         }
     }
     fn name(&mut self, text: &str) -> u32 {

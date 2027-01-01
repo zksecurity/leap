@@ -60,6 +60,7 @@ FILES = {
         "Model.Host",
     },
     "src/LeapRefinement/Statement/Runs.lean": {
+        "LeapRefinement.EndStatement.Calls",
         "LeapRefinement.Statement.KernelAPI",
         "LeapRefinement.Statement.BuildPremises",
         "LeapRefinement.Host.WellBehaved",
@@ -74,6 +75,7 @@ FILES = {
         "LeapRefinement.Host.Concurrent",
     },
     "src/LeapRefinement/Statement/MultiProcessHost.lean": {
+        "LeapRefinement.EndStatement.Calls",
         "LeapRefinement.Statement.MultiProcessAPI",
         "LeapRefinement.Host.ProcessStart",
         "LeapRefinement.Host.SessionProgram",
@@ -97,6 +99,7 @@ BOUNDARY = {
     PROOF: "the proof of Leap.Statement.kernel_sound",
     MULTI_PROCESS_PROOF: "the proof of Leap.Statement.MultiProcess.kernel_sound",
     "Kernel": "the extracted kernel",
+    "LeapRefinement.EndStatement.Calls": "raw declaration lookup and canonical VLean.sound name test",
     "LeapRefinement.Decode": "decoders of the extracted kernel's values",
     "Model.Reads": "the Metalean model of names, levels and terms",
     "Model.Host": "the Metalean model of declarations",
@@ -123,7 +126,7 @@ KERNEL_CONSISTENT = """theorem kernel_consistent (b : BuildIdentity) :
 
 MULTI_PROCESS_KERNEL_CONSISTENT = """theorem kernel_consistent (b : BuildIdentity) (host : StdLibAndImagePremises b) :
     ∀ (F : List Transcript) (W : ArtifactProvenance F),
-      (∀ (k : Nat) tr, F[k]? = some tr → Runs b (UsedSnapshotWrite W k) tr) → ConsistentFamily F W :=
+      FamilyRuns b W → ConsistentFamily F W :=
   Layered.Stateful.kernel_consistent_multi_process_assembled b host"""
 
 KERNEL_CONSTANT_PREFIX_TYPING = """theorem kernel_constant_prefix_typing (b : BuildIdentity) :
@@ -134,7 +137,7 @@ KERNEL_CONSTANT_PREFIX_TYPING = """theorem kernel_constant_prefix_typing (b : Bu
 
 MULTI_PROCESS_KERNEL_CONSTANT_PREFIX_TYPING = """theorem kernel_constant_prefix_typing (b : BuildIdentity) (host : StdLibAndImagePremises b) :
     ∀ (F : List Transcript) (W : ArtifactProvenance F),
-      (∀ (k : Nat) (tr : Transcript), F[k]? = some tr → Runs b (UsedSnapshotWrite W k) tr) →
+      FamilyRuns b W →
       HasBlake3Collision F ∨
       ∃ (ms : Nat → Nat → InputId → HandleInterp) (importRen : Model.EventPos → Model.Renaming),
         ValidFamilyInterp F W ms ∧

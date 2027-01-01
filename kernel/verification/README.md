@@ -2,7 +2,9 @@
 
 The typed checking engine in `leap-kernel` targets Lean 4.37. Lean 4.36.0 checks the proof of its soundness and consistency, with zero admitted proof steps (`sorryAx`) in any end theorem or anywhere in the proof library.
 
-The proof establishes a three-step chain:
+The [coverage rule](ASSUMPTIONS.md#which-histories-are-covered) applies to the whole build, including every process that produced its reused caches and snapshots. Every caller in Leap and the standalone `leap-kernel` binary run the kernel with succinct vlean certificate checking off, with no command-line switch to enable it. A build satisfies the rule if vlean stays off throughout. Direct Rust API callers can also enable vlean or mix modes if no kernel state contains a declaration named `VLean.sound` when a call returns, even as a pending declaration.
+
+The proof gives three results for each covered build.
 
 - **Soundness.** Under the documented assumptions, every safe declaration the kernel [accepts](ASSUMPTIONS.md#what-a-successful-check-means) follows Lean's typing rules, as formalized in [metalean](https://github.com/intgrah/metalean).
 - **Set-theoretic model.** If every safe axiom is one of Lean's three standard ones, the proof gives a set-theoretic model in which every proposition proved in that environment is true.
@@ -27,11 +29,11 @@ theorem kernel_consistent (b : BuildIdentity) :
     ∀ (tr : Transcript), Runs b tr → ConsistentTranscript tr
 ```
 
-The single-session [`Runs b`](refinement/src/LeapRefinement/Statement/Runs.lean) requires the extracted kernel image and the host and caller rules. The single-session consistency and predecessor typing theorems need no separate `StdLibAndImagePremises b` argument. That argument covers the extracted image and the modeled standard-library laws.
+The single-session [`Runs b`](refinement/src/LeapRefinement/Statement/Runs.lean) requires the extracted kernel image, the host and caller rules and the [coverage rule](ASSUMPTIONS.md#which-histories-are-covered). The single-session consistency and predecessor typing theorems need no separate `StdLibAndImagePremises b` argument. That argument covers the extracted image and the modeled standard-library laws.
 
-- **Non-vacuity:** the engine admits both an accepting run and a rejecting run.
+- **Non-vacuity.** The engine admits an accepting and a rejecting single-session run with vlean off. [A separate example](refinement/src/LeapRefinement/Statement/NonVacuous.lean) (`non_vacuous_good_on`) accepts `def D : Type := Prop` with vlean on, including a successful flush.
 - **Sound transcripts (`SoundTranscript`).** At every prefix of the call history, each input has a well-formed metalean environment that realizes its [settled safe declarations](ASSUMPTIONS.md#what-a-successful-check-means) in order. The theorem covers [inspections](ASSUMPTIONS.md#inspections) that read kernel state (`nameKey`, `getLevel`, `getNode` and successful `getDecl`) and [positive query answers](ASSUMPTIONS.md#query-contexts) under their stated conditions. Each qualifying dependency-closed part has a well-formed, consistent environment.
-- **Whole-environment consistency and set-theoretic model (`ConsistentTranscript`):** at every prefix and on every input, if every accepted safe axiom is one of Lean's three standard axioms (`propext`, `Quot.sound`, `Classical.choice` at their standard types), the accepted declarations are realized by a well-formed environment with no closed term of type `∀ P : Prop, P` (`Consistent`) and a Metalean set-theoretic model (`HasSetModel`, relative to Metalean's inaccessible-cardinal axiom):
+- **Whole-environment consistency and set-theoretic model (`ConsistentTranscript`).** At every prefix and on every input, if every accepted safe axiom is one of Lean's three standard axioms (`propext`, `Quot.sound`, `Classical.choice` at their standard types), the accepted declarations are realized by a well-formed environment with no closed term of type `∀ P : Prop, P` (`Consistent`) and a Metalean set-theoretic model (`HasSetModel`, relative to Metalean's inaccessible-cardinal axiom):
 
 ```lean
 def HasSetModel {ζ : Sigs} (E : Env ζ) : Prop :=
@@ -42,7 +44,7 @@ def HasSetModel {ζ : Sigs} (E : Env ζ) : Prop :=
         m.atoms[![]]⟦e₁{ls}⟧ ∈ m.atoms[![]]⟦T{ls}⟧
 ```
 
-The multi-process companions in [MultiProcessTheorem.lean](refinement/layered/Layered/MultiProcessTheorem.lean) lift these results to a family of processes sharing committed module sections and bootstrap snapshots:
+The [multi-process theorems](refinement/layered/Layered/MultiProcessTheorem.lean) give soundness and consistency for covered families of processes sharing committed module sections and bootstrap snapshots. Both take `StdLibAndImagePremises b` (the extracted image and modeled standard-library laws). The accepting and rejecting runs in `KernelSoundConclusion` are the same single-session examples. They do not witness a process family.
 
 ```lean
 theorem kernel_sound (b : BuildIdentity) (host : StdLibAndImagePremises b) :
@@ -50,13 +52,12 @@ theorem kernel_sound (b : BuildIdentity) (host : StdLibAndImagePremises b) :
 
 theorem kernel_consistent (b : BuildIdentity) (host : StdLibAndImagePremises b) :
     ∀ (F : List Transcript) (W : ArtifactProvenance F),
-      (∀ (k : Nat) tr, F[k]? = some tr → Runs b (UsedSnapshotWrite W k) tr) →
-      ConsistentFamily F W
+      FamilyRuns b W → ConsistentFamily F W
 ```
 
-Whenever every imported module section and loaded snapshot matches the bytes of an earlier commit or write by the same build, every process transcript is sound and consistent under the same rules, with the sole explicit alternative of a BLAKE3 collision between two distinct committed kernel sections anywhere in the family.
+[Multi-process builds](ASSUMPTIONS.md#multi-process-builds) must trace imports and snapshots back to their producers without cycles. Both results allow one explicit alternative, a BLAKE3 collision between distinct committed sections anywhere in the family.
 
-Both interfaces also export `kernel_constant_prefix_typing`. For some valid handle interpretation, each fresh safe axiom, definition, theorem or opaque constant in the [settled list](ASSUMPTIONS.md#what-a-successful-check-means) has typed readings of its type and any body over the declarations before it. This includes declarations settled together. The multi-process version takes `StdLibAndImagePremises b` and has the same collision alternative. The interpretation and family import renamings need not match another theorem's witnesses.
+Both interfaces also export `kernel_constant_prefix_typing`. For some valid handle interpretation, each fresh safe axiom, definition, theorem or opaque constant in the [settled list](ASSUMPTIONS.md#what-a-successful-check-means) has typed readings of its type and any body over the declarations before it. This includes declarations settled together. The multi-process version uses the same [family-wide coverage rule](refinement/src/LeapRefinement/Statement/MultiProcessSoundness.lean), takes `StdLibAndImagePremises b` and has the same collision alternative. The interpretation and family import renamings need not match another theorem's witnesses.
 
 ## Layers
 
@@ -102,7 +103,7 @@ Assuming a strictly increasing infinite sequence of inaccessible cardinals (`Car
 
 ### Inductive coverage and open questions
 
-The proof establishes metalean's support predicate for every settled safe inductive block. The consistency theorem requires no extra support assumption from the caller.
+In a covered history, the refinement proof establishes metalean's support predicate for every settled safe inductive block. The consistency theorems need no separate support assumption.
 
 Examples of safe inductive declarations that stock Lean 4.37 accepts and Leap can decline or reject include the following.
 
@@ -135,7 +136,7 @@ The refinement proof translates the `leap-kernel` Rust crate into Lean 4.36.0 us
 
 - **Opaque call preservation:** `aeneas-pp` removes the duplicate-call merging pass, and every extraction runs a two-read control test confirming repeated identical opaque calls stay distinct monadic binds.
 - **Micro-pass audit:** [REPRODUCE.md](aeneas/REPRODUCE.md) §5 documents a static audit of all 62 pass-list entries and post-list stages in `aeneas-pp` under Leap's extraction flags.
-- **Drop, lock, and opaque-source checks:** the translation script checks drop-elaborated MIR for guard drops, staged drops, and staging locks, and checks LLBC against opaque-source rules with control tests.
+- **Drop, lock, and opaque-source checks:** the translation script checks drop-elaborated MIR for guard drops, staged drops, staging locks, and verifier session ownership on returning paths, and checks LLBC against opaque-source rules with control tests.
 - **Release codegen parity:** both Charon passes run with `-Cdebug-assertions=no` and `-Coverflow-checks=no`, matching release builds.
 - **Verbatim output and digests:** generated Lean files are copied with no post-extraction rewrites, checked against external templates, and stamped in `Generated.stamp` with sources, `translate.sh`, and generated-file digests. `audit/check-image.py` recomputes those three digests and separately checks the linked ABI fingerprint against `FunsExternal.lean` (see [REFERENCE.md](REFERENCE.md) for the script and file list).
 

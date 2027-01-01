@@ -27,7 +27,8 @@ fn main() {
         .name("commit".into())
         .stack_size(parse::STACK_BYTES)
         .spawn(move || {
-            let input = parse::Input::new(threads);
+            // The standalone export reader runs with vlean OFF and refuses VLean.sound.
+            let input = parse::Input::new(threads, false);
             // The export's size, when standard input is a file.
             let size = std::fs::metadata("/dev/stdin")
                 .ok()

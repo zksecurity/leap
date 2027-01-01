@@ -15,7 +15,7 @@ mod tests {
     /// A checkpoint's token stops being the input's once it closes, also when another checkpoint opens in its place.
     #[test]
     fn a_closed_checkpoint_stays_closed() {
-        let mut i = Input::new(NonZeroUsize::MIN);
+        let mut i = Input::new_default(NonZeroUsize::MIN);
         let first = i.checkpoint().unwrap();
         i.commit_checkpoint(&first).unwrap();
         let second = i.checkpoint().unwrap();
@@ -29,7 +29,7 @@ mod tests {
     use std::num::NonZeroUsize;
 
     fn input() -> Input {
-        Input::new(NonZeroUsize::new(2).unwrap())
+        Input::new_default(NonZeroUsize::new(2).unwrap())
     }
     fn definition(name: Name, ty: Expr, value: Expr) -> Declaration {
         Declaration::Definition {

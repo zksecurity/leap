@@ -7,7 +7,7 @@ mod tests {
 
     #[test]
     fn whnf_and_def_eq_in_a_local_context() {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         let name = input.env.str_name(0, "PropAlias");
         let one = input.t.succ(0);
         let type0 = input.t.node(Node::Sort(one));
@@ -37,7 +37,7 @@ mod tests {
 
     #[test]
     fn inference_in_a_local_context_returns_structured_exceptions() {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         let one = input.t.succ(0);
         let type0 = input.t.node(Node::Sort(one));
         let two = input.t.succ(one);
@@ -62,7 +62,7 @@ mod tests {
 
     #[test]
     fn whnf_and_infer_under_reject_out_of_scope_universe_params() {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         let u = input.env.str_name(0, "u");
         let lu = input.t.level(crate::level_ast::Univ::Param(u));
         let sort_u = input.t.node(Node::Sort(lu));
@@ -83,7 +83,7 @@ mod tests {
 
     #[test]
     fn queries_reject_free_locals_and_duplicate_universe_params() {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         let one = input.t.succ(0);
         let type0 = input.t.node(Node::Sort(one));
         let free0 = input.t.node(Node::Free(0));
@@ -109,7 +109,7 @@ mod tests {
         use crate::error::KernelException;
         use crate::term::universe_args;
 
-        let mut k = Input::new(NonZeroUsize::MIN);
+        let mut k = Input::new_default(NonZeroUsize::MIN);
         let z = k.level(crate::level_ast::Univ::Zero);
         let u = k.level(crate::level_ast::Univ::Succ(z));
         let tp = k.node(Node::Sort(u));
@@ -484,7 +484,7 @@ mod tests {
         // - on `conv_eta` (`eta_ill` vs axiom `BoundaryFamily`, domain mismatch, two-level lambda
         //   against neutral, and neutral whose type unfolds via `whnf` to a `Π`), Leap matches
         //   stock 4.36 (`tests/stock-defeq-lambdas.lean`) in both orders.
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         let one = input.t.succ(0);
         let type0 = input.t.node(Node::Sort(one));
         let prop = input.t.node(Node::Sort(0));
@@ -695,7 +695,7 @@ mod tests {
 
         // End-to-end declaration rejection for ill-typed `left` and `nested_left`.
         for (label, ty_is_nested) in [("LeftBad", false), ("NestedLeftBad", true)] {
-            let mut bad_input = Input::new(NonZeroUsize::MIN);
+            let mut bad_input = Input::new_default(NonZeroUsize::MIN);
             let one = bad_input.t.succ(0);
             let type0 = bad_input.t.node(Node::Sort(one));
             let n_a = bad_input.env.str_name(0, "BoundaryA");

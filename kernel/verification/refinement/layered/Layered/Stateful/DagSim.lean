@@ -3,7 +3,7 @@ import Layered.Stateful.DagTypes
 import Layered.Stateful.DagHost
 import LeapRefinement.Statement.MultiProcessSoundness
 import Layered.Host.PureProgramM6
-import Layered.Host.M6Refinement
+import Layered.Host.M6Queues
 import Layered.Stateful.Module
 import Layered.Stateful.ModuleDeclare
 import Layered.Stateful.ModuleOpenImport
@@ -60,8 +60,8 @@ and `nextOwner`. -/
 def StepSessionNonCpM6 (c : Call) (pre : MultiProcess.HostState) (ret : CallReturn c) (post : MultiProcess.HostState) :
     Prop :=
   match c, ret with
-  | .newInput threads, retId =>
-      ∃ inp', parse.Input.new threads = .ok inp' ∧ retId = pre.nextInputId ∧
+  | .newInput threads enabled, retId =>
+      ∃ inp', parse.Input.new threads enabled = .ok inp' ∧ retId = pre.nextInputId ∧
         post = pre.allocInput inp'
   | .mkStrName iid pfx s, h =>
       ∃ (inp : parse.Input) (inp' : parse.Input) (hs : s.toUTF8.size ≤ Usize.max),
@@ -161,9 +161,9 @@ def StepGraphM6 (st : MultiProcess.HostState) (ev : MultiProcess.CallEvent) : Pr
   match ev with
   | ⟨.session c, pre, ret, post, _⟩ =>
       StepSessionM6 c pre ret post
-  | ⟨.newRoot threads, pre, ret, post, _⟩ =>
+  | ⟨.newRoot threads enabled, pre, ret, post, _⟩ =>
       ∃ inp',
-        parse.Input.new_root threads = .ok inp' ∧
+        parse.Input.new_root threads enabled = .ok inp' ∧
         ret = pre.nextInputId ∧
         post = pre.allocInput inp'
   | ⟨.nameNativeModule iid idx nm, pre, ret, post, _⟩ =>
@@ -233,17 +233,17 @@ def StepGraphM6 (st : MultiProcess.HostState) (ev : MultiProcess.CallEvent) : Pr
         match ret with
         | .Ok bytes => WriteBootstrapBytes inp secs tc bytes
         | .Err _ => True
-  | ⟨.loadBootstrapMapped bytes secs tc threads, pre, ret, post, _⟩ =>
+  | ⟨.loadBootstrapMapped bytes secs tc threads enabled, pre, ret, post, _⟩ =>
       ∃ (backing : MultiProcess.Backing) (rawRet : _),
         BackingBytes backing bytes ∧
-        LoadBootstrapStep false backing secs tc threads rawRet ∧
+        LoadBootstrapStep false backing secs tc threads enabled rawRet ∧
         match rawRet with
         | .Ok inp' => ret = .Ok pre.nextInputId ∧ post = pre.allocInput inp'
         | .Err e => ret = .Err e ∧ post = pre
-  | ⟨.loadBootstrapMappedRoot bytes secs tc threads, pre, ret, post, _⟩ =>
+  | ⟨.loadBootstrapMappedRoot bytes secs tc threads enabled, pre, ret, post, _⟩ =>
       ∃ (backing : MultiProcess.Backing) (rawRet : _),
         BackingBytes backing bytes ∧
-        LoadBootstrapStep true backing secs tc threads rawRet ∧
+        LoadBootstrapStep true backing secs tc threads enabled rawRet ∧
         match rawRet with
         | .Ok inp' => ret = .Ok pre.nextInputId ∧ post = pre.allocInput inp'
         | .Err e => ret = .Err e ∧ post = pre
@@ -1053,7 +1053,7 @@ structure NonCpTxFrames where
   thaw_views : ∀ s v out, parse.Input.thaw_views s v = Result.ok out → out.transaction = s.transaction
   into_root : ∀ s out, parse.Input.into_root s = Result.ok out → out.transaction = s.transaction
 
-private theorem input_new_tx {threads inp'} (h : parse.Input.new threads = Result.ok inp') :
+private theorem input_new_tx {threads enabled inp'} (h : parse.Input.new threads enabled = Result.ok inp') :
     inp'.transaction = none := by
   unfold parse.Input.new at h
   unwind h
@@ -1139,14 +1139,14 @@ section WithFrames
 variable (F : NonCpTxFrames)
 include F
 
-private theorem input_new_root_tx {threads inp'} (h : parse.Input.new_root threads = Result.ok inp') :
+private theorem input_new_root_tx {threads enabled inp'} (h : parse.Input.new_root threads enabled = Result.ok inp') :
     inp'.transaction = none := by
   unfold parse.Input.new_root at h
   obtain ⟨i, hi, h2⟩ := tx_bind_eq_ok h
   exact (F.into_root i inp' h2).trans (input_new_tx hi)
 
-private theorem from_image_tx {img threads inp'}
-    (h : snapshot.thaw.from_image img threads = Result.ok (.Ok inp')) :
+private theorem from_image_tx {img threads enabled inp'}
+    (h : snapshot.thaw.from_image img threads enabled = Result.ok (.Ok inp')) :
     inp'.transaction = none := by
   unfold snapshot.thaw.from_image at h
   unwind h
@@ -1881,6 +1881,54 @@ private theorem endStateM6_snoc (p : List MultiProcess.CallEvent) (ev : MultiPro
     MultiProcess.endState (p ++ [ev]) = ev.post := by
   simp [MultiProcess.endState]
 
+/-- A successful mapped load returns exactly the registry decoder's state. The disabled-mode
+scan may refuse the image, but cannot alter the decoded input. -/
+private theorem mapped_decode {backing sections toolchain threads enabled out}
+    (call : Kernel.snapshot.load_bootstrap_mapped backing sections toolchain threads enabled =
+      Result.ok (.Ok out)) :
+    ∃ img input, Kernel.snapshot.thaw.from_image img threads enabled = Result.ok (.Ok input) ∧
+      input.vlean_enabled = enabled ∧
+      Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry input img sections toolchain =
+        Result.ok (.Ok (), out) := by
+  unfold Kernel.snapshot.load_bootstrap_mapped at call
+  obtain ⟨image, _, call⟩ := bind_eq_ok call
+  cases image with
+  | Err _ => cases Result.ok_injective call
+  | Ok img =>
+    obtain ⟨copy, cloned, call⟩ := bind_eq_ok call
+    cases Result.ok_injective cloned
+    obtain ⟨loaded, made, call⟩ := bind_eq_ok call
+    cases loaded with
+    | Err _ => cases Result.ok_injective call
+    | Ok input =>
+      obtain ⟨image, deref, call⟩ := bind_eq_ok call
+      cases Result.ok_injective deref
+      obtain ⟨⟨decoded, state⟩, read, call⟩ := bind_eq_ok call
+      cases decoded with
+      | Err _ =>
+        iterate 3 obtain ⟨_, _, call⟩ := bind_eq_ok call
+        cases Result.ok_injective call
+      | Ok _ =>
+        obtain ⟨gate, scan, call⟩ := bind_eq_ok call
+        have pass : gate = Sum.inl state := by
+          split at scan
+          · exact (Result.ok_injective scan).symm
+          obtain ⟨_, _, scan⟩ := bind_eq_ok scan
+          split at scan
+          · obtain ⟨_, _, scan⟩ := bind_eq_ok scan
+            cases Result.ok_injective scan
+            cases Result.ok_injective call
+          exact (Result.ok_injective scan).symm
+        subst gate
+        obtain ⟨quot, _, call⟩ := bind_eq_ok call
+        cases quot with
+        | Err _ =>
+          iterate 3 obtain ⟨_, _, call⟩ := bind_eq_ok call
+          cases Result.ok_injective call
+        | Ok _ =>
+          cases Result.ok_injective call
+          exact ⟨img, input, made, (Leap.Image.from_image_decls made).1, read⟩
+
 section StepAndMain
 variable (F : NonCpTxFrames)
 include F
@@ -1891,43 +1939,14 @@ private theorem held_owners_inv_step
     HeldOwnersInv ev.post := by
   obtain ⟨hpreEq, hbody⟩ := hstep
   have hpre : HeldOwnersInv ev.pre := hpreEq ▸ hst.hostObs ev.hostObs
-  have hload : ∀ (isRoot : Bool) backing secs tc threads inp',
-      LoadBootstrapStep isRoot backing secs tc threads (.Ok inp') → inp'.transaction = none := by
-    intro isRoot backing secs tc threads inp' ⟨hsecs, hcall⟩
-    have hbase : ∀ r, snapshot.load_bootstrap_mapped backing (MultiProcess.abiSections secs hsecs) (MultiProcess.abiDigest tc) threads = Result.ok (.Ok r) →
+  have hload : ∀ (isRoot : Bool) backing secs tc threads enabled inp',
+      LoadBootstrapStep isRoot backing secs tc threads enabled (.Ok inp') → inp'.transaction = none := by
+    intro isRoot backing secs tc threads enabled inp' ⟨hsecs, hcall⟩
+    have hbase : ∀ r, snapshot.load_bootstrap_mapped backing (MultiProcess.abiSections secs hsecs) (MultiProcess.abiDigest tc) threads enabled = Result.ok (.Ok r) →
         r.transaction = none := by
       intro r hl
-      unfold snapshot.load_bootstrap_mapped at hl
-      obtain ⟨r0, _, hl⟩ := tx_bind_eq_ok hl
-      cases r0 with
-      | Err _ => cases Result.ok_injective hl
-      | Ok val =>
-        obtain ⟨_, _, hl⟩ := tx_bind_eq_ok hl
-        obtain ⟨r1, hfi, hl⟩ := tx_bind_eq_ok hl
-        cases r1 with
-        | Err _ => cases Result.ok_injective hl
-        | Ok val1 =>
-          have hv1 := from_image_tx F hfi
-          obtain ⟨_, _, hl⟩ := tx_bind_eq_ok hl
-          obtain ⟨⟨r2, val2⟩, hdec, hl⟩ := tx_bind_eq_ok hl
-          have hv2 : val2.transaction = none := (F.decode_bootstrap _ _ _ _ _ hdec).trans hv1
-          cases r2 with
-          | Err _ =>
-            obtain ⟨_, _, hl⟩ := tx_bind_eq_ok hl
-            obtain ⟨_, _, hl⟩ := tx_bind_eq_ok hl
-            obtain ⟨_, _, hl⟩ := tx_bind_eq_ok hl
-            cases Result.ok_injective hl
-          | Ok _ =>
-            obtain ⟨r3, _, hl⟩ := tx_bind_eq_ok hl
-            cases r3 with
-            | Err _ =>
-              obtain ⟨_, _, hl⟩ := tx_bind_eq_ok hl
-              obtain ⟨_, _, hl⟩ := tx_bind_eq_ok hl
-              obtain ⟨_, _, hl⟩ := tx_bind_eq_ok hl
-              cases Result.ok_injective hl
-            | Ok _ =>
-              cases Result.ok_injective hl
-              exact hv2
+      obtain ⟨_, _, made, _, decoded⟩ := mapped_decode hl
+      exact (F.decode_bootstrap _ _ _ _ _ decoded).trans (from_image_tx F made)
     cases isRoot with
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte] at hcall
@@ -1951,7 +1970,7 @@ private theorem held_owners_inv_step
   cases call with
   | session c =>
     cases c with
-    | newInput threads =>
+    | newInput threads enabled =>
       obtain ⟨inp', hnew, _, rfl⟩ := hbody
       exact hpre.allocInput inp' (input_new_tx hnew)
     | mkStrName iid pfx s =>
@@ -2057,7 +2076,7 @@ private theorem held_owners_inv_step
         rcases rollback_tx hr with he | he
         · exact hpre.2.2.2.2.2.1 iid inp o hi (he.symm.trans ho)
         · exact hpre.2.2.2.2.2.2.1 tid cp o ht (he.symm.trans ho))).dropToken tid
-  | newRoot threads =>
+  | newRoot threads enabled =>
     obtain ⟨inp', hnew, _, rfl⟩ := hbody
     exact hpre.allocInput inp' (input_new_root_tx F hnew)
   | nameNativeModule iid idx nm =>
@@ -2134,20 +2153,20 @@ private theorem held_owners_inv_step
         rw [he] at ho; cases ho; exact le_refl _)
   | writeBootstrap iid path secs tc =>
     obtain ⟨_, _, rfl, _⟩ := hbody; exact hpre
-  | loadBootstrapMapped bytes secs tc threads =>
+  | loadBootstrapMapped bytes secs tc threads enabled =>
     obtain ⟨backing, rawRet, _, hstepB, hmatch⟩ := hbody
     cases rawRet with
     | Err _ => obtain ⟨_, rfl⟩ := hmatch; exact hpre
     | Ok inp' =>
       obtain ⟨_, rfl⟩ := hmatch
-      exact hpre.allocInput inp' (hload false backing secs tc threads inp' hstepB)
-  | loadBootstrapMappedRoot bytes secs tc threads =>
+      exact hpre.allocInput inp' (hload false backing secs tc threads enabled inp' hstepB)
+  | loadBootstrapMappedRoot bytes secs tc threads enabled =>
     obtain ⟨backing, rawRet, _, hstepB, hmatch⟩ := hbody
     cases rawRet with
     | Err _ => obtain ⟨_, rfl⟩ := hmatch; exact hpre
     | Ok inp' =>
       obtain ⟨_, rfl⟩ := hmatch
-      exact hpre.allocInput inp' (hload true backing secs tc threads inp' hstepB)
+      exact hpre.allocInput inp' (hload true backing secs tc threads enabled inp' hstepB)
   | freeze iid =>
     obtain ⟨inp, rawRet, hi, hfr, hmatch⟩ := hbody
     cases rawRet with
@@ -2454,11 +2473,11 @@ private theorem m6ArgsAt_thaw {st : MultiProcess.HostState} {c : MultiProcess.Ca
   exact ⟨args.down, h⟩
 
 /-- Every `thaw` in a run cites a unique earlier `Ok` `freeze` in the same run. -/
-theorem thaw_in_run {b relied tr i fid threads iid'} (hrun : MultiProcess.Runs b relied tr)
+theorem thaw_in_run {b scope relied tr i fid threads iid'} (hrun : MultiProcess.Runs b scope relied tr)
     (hi : tr[i]? = some (⟨.thaw fid threads, iid'⟩ : MultiProcess.Event)) :
     ∃ (j : Nat) (iidF : InputId), j < i ∧ tr[j]? = some (⟨.freeze iidF, .Ok fid⟩ : MultiProcess.Event) ∧
       ∀ (j' : Nat) (iidF' : InputId), tr[j']? = some (⟨.freeze iidF', .Ok fid⟩ : MultiProcess.Event) → j' = j ∧ iidF' = iidF := by
-  obtain ⟨pref, ⟨σ, hexec⟩, htr⟩ := hrun
+  obtain ⟨pref, ⟨σ, hexec, _⟩, htr⟩ := hrun
   have hi' : (pref.map eventOfM6)[i]? = some (⟨.thaw fid threads, iid'⟩ : MultiProcess.Event) := by
     rw [htr] at hi
     exact hi
@@ -2575,8 +2594,8 @@ private theorem cpStackAt_succ (tr : MultiProcess.Transcript) (i : Nat) (iid : I
 private theorem stepOwn_saved_map (m : HandleInterp) (iid : InputId) (ev : MultiProcess.Event) (st : MultiProcess.SettledState)
     (hinp : ev.input? = some iid)
     (hother : (∀ fid th r, ev ≠ ⟨.thaw fid th, r⟩) ∧
-      (∀ bs secs tc th j, ev ≠ ⟨.loadBootstrapMapped bs secs tc th, .Ok j⟩) ∧
-      (∀ bs secs tc th j, ev ≠ ⟨.loadBootstrapMappedRoot bs secs tc th, .Ok j⟩)) :
+      (∀ bs secs tc th enabled j, ev ≠ ⟨.loadBootstrapMapped bs secs tc th enabled, .Ok j⟩) ∧
+      (∀ bs secs tc th enabled j, ev ≠ ⟨.loadBootstrapMappedRoot bs secs tc th enabled, .Ok j⟩)) :
     (MultiProcess.stepOwn m ev st).saved.map Prod.fst = MultiProcess.cpStep iid ev (st.saved.map Prod.fst) := by
   unfold MultiProcess.cpStep
   rw [ite_eq_right_iff.mpr (fun h => absurd hinp h)]
@@ -2647,16 +2666,16 @@ private theorem stepOwn_saved_map (m : HandleInterp) (iid : InputId) (ev : Multi
         case modInner.modOuter a b =>
           by_cases h : a = cp ∧ b = cp <;> simp [h]
   | .thaw fid th, r => exact absurd rfl (hother.1 fid th r)
-  | .loadBootstrapMapped bs secs tc th, .Ok j => exact absurd rfl (hother.2.1 bs secs tc th j)
-  | .loadBootstrapMappedRoot bs secs tc th, .Ok j => exact absurd rfl (hother.2.2 bs secs tc th j)
-  | .session (.newInput _), _ | .session (.mkStrName ..), _ | .session (.mkNumName ..), _
+  | .loadBootstrapMapped bs secs tc th enabled, .Ok j => exact absurd rfl (hother.2.1 bs secs tc th enabled j)
+  | .loadBootstrapMappedRoot bs secs tc th enabled, .Ok j => exact absurd rfl (hother.2.2 bs secs tc th enabled j)
+  | .session (.newInput _ _), _ | .session (.mkStrName ..), _ | .session (.mkNumName ..), _
   | .session (.level ..), _ | .session (.node ..), _ | .session (.appendNode ..), _ | .session (.declare ..), .Err _
   | .session (.flush _), .Err _ | .session (.checkpoint _), .Err _
   | .session (.commitCheckpoint ..), .Err _ | .session (.rollbackCheckpoint ..), .Err _
   | .session (.whnfUnder ..), .Err _ | .session (.inferUnder ..), .Err _ | .session (.defEqUnder ..), .Err _
   | .session (.inspect ..), _ | .session (.viewOp ..), _
   | .session (.releaseCheckingMemory _), _ | .session (.takeRelease _), _
-  | .newRoot _, _ | .nameNativeModule .., _ | .registerUnexposedDefs .., _ | .enterRootView .., _
+  | .newRoot _ _, _ | .nameNativeModule .., _ | .registerUnexposedDefs .., _ | .enterRootView .., _
   | .beginModuleArtifact .., .Err _ | .rollbackModuleArtifact .., .Err _
   | .importModuleArtifact .., _ | .writeBootstrap .., .Err _
   | .loadBootstrapMapped .., .Err _ | .loadBootstrapMappedRoot .., .Err _
@@ -2706,13 +2725,13 @@ theorem acceptedDagState_saved (F : List MultiProcess.Transcript) (W : MultiProc
           split
           · split <;> exact ih
           · exact ih
-        | .session (.newInput _), _ | .session (.mkStrName ..), _ | .session (.mkNumName ..), _
+        | .session (.newInput _ _), _ | .session (.mkStrName ..), _ | .session (.mkNumName ..), _
         | .session (.level ..), _ | .session (.node ..), _ | .session (.appendNode ..), _ | .session (.declare ..), _
         | .session (.flush _), _ | .session (.checkpoint _), _ | .session (.commitCheckpoint ..), _
         | .session (.rollbackCheckpoint ..), _ | .session (.whnfUnder ..), _ | .session (.inferUnder ..), _
         | .session (.defEqUnder ..), _ | .session (.inspect ..), _ | .session (.viewOp ..), _
         | .session (.releaseCheckingMemory _), _ | .session (.takeRelease _), _
-        | .newRoot _, _ | .nameNativeModule .., _ | .registerUnexposedDefs .., _ | .enterRootView .., _
+        | .newRoot _ _, _ | .nameNativeModule .., _ | .registerUnexposedDefs .., _ | .enterRootView .., _
         | .beginModuleArtifact .., _ | .commitModuleArtifact .., _
         | .rollbackModuleArtifact .., _ | .importModuleArtifact .., .Err _
         | .writeBootstrap .., _ | .loadBootstrapMapped .., .Err _
@@ -2720,14 +2739,14 @@ theorem acceptedDagState_saved (F : List MultiProcess.Transcript) (W : MultiProc
         | .checkerPool _, _ | .cloneCheckers _, _ | .bindCheckers .., _ =>
           dsimp only
           rw [stepOwn_saved_map _ _ _ _ hinp ⟨(fun _ _ _ h => by cases h),
-            (fun _ _ _ _ _ h => by cases h), (fun _ _ _ _ _ h => by cases h)⟩, ih]
+            (fun _ _ _ _ _ _ h => by cases h), (fun _ _ _ _ _ _ h => by cases h)⟩, ih]
 
 /-- Whether `ev` allocates a fresh input handle (`newInput`, `newRoot`, `thaw`, or an `Ok`
 bootstrap load). -/
 def IsAllocEventM6 (ev : MultiProcess.Event) : Prop :=
   match ev.call, ev.ret with
-  | .session (.newInput _), _ => True
-  | .newRoot _, _ => True
+  | .session (.newInput _ _), _ => True
+  | .newRoot _ _, _ => True
   | .thaw _ _, _ => True
   | .loadBootstrapMapped .., .Ok _ => True
   | .loadBootstrapMappedRoot .., .Ok _ => True
@@ -2933,7 +2952,7 @@ def ModelEventSimM6 (tr : MultiProcess.Transcript) (ms : Nat → Nat → InputId
   | .session c, r =>
       ∃ tids tids',
         ModelEventSim (ms runIdx) iid i ⟨c, r⟩ k.toK k'.toK tids tids'
-  | .newRoot _, _ =>
+  | .newRoot _ _, _ =>
       k' = Model.KM.init true
   | .thaw _ _, _ | .loadBootstrapMapped .., .Ok _ | .loadBootstrapMappedRoot .., .Ok _ =>
       True
@@ -3409,7 +3428,7 @@ theorem dag_step_loadBootstrap {F : List MultiProcess.Transcript} {W : MultiProc
     {cur src : Model.EventPos} {trJ : MultiProcess.Transcript} {iidJ : InputId} {pathJ : String}
     {backing : MultiProcess.Backing} {bytes : List UInt8}
     {secsW secsL : List (U32 × Model.Digest)} {tcW tcL : Model.Digest}
-    {threads : NonZeroUsize} {s' : parse.Input} {own : Option InputId}
+    {threads : NonZeroUsize} {enabled : Bool} {s' : parse.Input} {own : Option InputId}
     {q rest : Leap.Host.Cursor Leap.Statement.pureSignature}
     (laws : StdLibraryLaws)
     (isRoot : Bool)
@@ -3423,10 +3442,10 @@ theorem dag_step_loadBootstrap {F : List MultiProcess.Transcript} {W : MultiProc
     (hlegal : Leap.Host.AllReplies (Leap.Host.PureRun.LegalReply Leap.Statement.pureClosures own) q)
     (hload : ((if isRoot then Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped_root
         else Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped)
-      backing (MultiProcess.abiSections secsL hsecsL) (MultiProcess.abiDigest tcL) threads).eval
+      backing (MultiProcess.abiSections secsL hsecsL) (MultiProcess.abiDigest tcL) threads enabled).eval
       ((if isRoot then Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped_root
         else Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped)
-      backing (MultiProcess.abiSections secsL hsecsL) (MultiProcess.abiDigest tcL) threads).entry q = .ok (.Ok s', rest)) :
+      backing (MultiProcess.abiSections secsL hsecsL) (MultiProcess.abiDigest tcL) threads enabled).entry q = .ok (.Ok s', rest)) :
     let kW := kAt src.run src.step iidJ
     secsL = secsW ∧ tcL = tcW ∧
     ∃ (g' : RepGhost),
@@ -3437,7 +3456,7 @@ theorem dag_step_loadBootstrap {F : List MultiProcess.Transcript} {W : MultiProc
       QuotEqNameM6 (kW.loadBootstrap isRoot) ∧
       Model.ArtifactsCertified (Model.secOfHashFrom MultiProcess.blake3 (MultiProcess.emittedSections F))
         (kW.loadBootstrap isRoot) ∧
-      RepM s' (kW.loadBootstrap isRoot) g' 0 := by
+      s'.vlean_enabled = enabled ∧ RepM s' (kW.loadBootstrap isRoot) g' 0 := by
   have hcert := hreg.snapshots src trJ iidJ pathJ secsW tcW bytes hlt hFsrc hevSrc hrel
   obtain ⟨sW, gW, ctrW, hrepW, hmeanW, hsecsW, reg, hregLen, r, ioErr, buf, _hqRaw, hregEnc, himgEnc, hbytes⟩ :=
     hcert.witness
@@ -3447,14 +3466,14 @@ theorem dag_step_loadBootstrap {F : List MultiProcess.Transcript} {W : MultiProc
   have hsrc0 : (0#u64, 0#u64) = snapshot.BOOTSTRAP_SOURCE := by
     unfold snapshot.BOOTSTRAP_SOURCE; rfl
   rw [hslice, hsrc0] at himgEnc
-  obtain ⟨hsecsEq, htcEq, g', hcells, hnames, hrepM⟩ :=
+  obtain ⟨hsecsEq, htcEq, g', hcells, hnames, mode, hrepM⟩ :=
     load_bootstrap_mapped_sim laws.platform64 laws.sizeOfTotal laws.sizeOfUsize
       laws.sortUnstableByKeyLaw laws.sortUnstableByLaw isRoot hrepW hcert.invW hcert.quiescent
       hregEnc himgEnc hback' hlegal hload
   have hsecs : secsL = secsW := abiSections_inj hsecsEq
   have htc : tcL = tcW := by
     simpa only [digestOfArray_abiDigest] using htcEq
-  refine ⟨hsecs, htc, g', hcert.quiescent, hcert.syncW, ?_, ?_, ?_, ?_, hrepM⟩
+  refine ⟨hsecs, htc, g', hcert.quiescent, hcert.syncW, ?_, ?_, ?_, ?_, mode, hrepM⟩
   · rw [← hmeanW]
     exact meaningOfInput_cellsEq (fun i => termCell_termsCellsEq hcells i)
       (fun i => arenaCell_of_arenaVals_eq (m6_levelsWF hrepM) (m6_levelsWF hrepW) hcells.2.2.2 i)
@@ -3477,10 +3496,10 @@ theorem dag_step_thaw {emitted : List (List UInt8)}
       Model.KM.Inv kF.thaw ∧
       QuotEqNameM6 kF.thaw ∧
       Model.ArtifactsCertified (Model.secOfHashFrom MultiProcess.blake3 emitted) kF.thaw ∧
-      RepM s' kF.thaw g' 0 := by
+      s'.vlean_enabled = fr.vlean_enabled ∧ RepM s' kF.thaw g' 0 := by
   obtain ⟨sF, gF, ctrF, hrepF, hmeanF, hfrF⟩ := hcertF.witness
-  obtain ⟨g', hcells, hnames, hrepM⟩ := thaw_sim hfrF hcall
-  refine ⟨g', hcertF.quiescent, ?_, ?_, ?_, ?_, hrepM⟩
+  obtain ⟨g', hcells, hnames, mode, hrepM⟩ := thaw_sim hfrF hcall
+  refine ⟨g', hcertF.quiescent, ?_, ?_, ?_, ?_, mode.trans hfrF.modeEq.symm, hrepM⟩
   · rw [← hmeanF]
     exact meaningOfInput_cellsEq (fun i => termCell_termsCellsEq hcells i)
       (fun i => arenaCell_of_arenaVals_eq (m6_levelsWF hrepM) (m6_levelsWF hrepF) hcells.2.2.2 i)
@@ -3548,9 +3567,9 @@ structure StepReadableM6 (F : List MultiProcess.Transcript) (W : MultiProcess.Ar
     ((ms k i iid).readDecl raw).isSome
   thawInherits : ∀ j fid threads iidF iid', ev = ⟨.thaw fid threads, iid'⟩ → j < i →
     tr[j]? = some ⟨.freeze iidF, .Ok fid⟩ → ms k (i + 1) iid' = ms k j iidF
-  loadInherits : ∀ bytes secsL secsW tcL tcW threads iid' t trJ iidJ pathJ,
-    (ev = ⟨.loadBootstrapMapped bytes secsL tcL threads, .Ok iid'⟩ ∨
-     ev = ⟨.loadBootstrapMappedRoot bytes secsL tcL threads, .Ok iid'⟩) →
+  loadInherits : ∀ bytes secsL secsW tcL tcW threads enabled iid' t trJ iidJ pathJ,
+    (ev = ⟨.loadBootstrapMapped bytes secsL tcL threads enabled, .Ok iid'⟩ ∨
+     ev = ⟨.loadBootstrapMappedRoot bytes secsL tcL threads enabled, .Ok iid'⟩) →
     W.snapshotSrc ⟨k, i⟩ = some t → F[t.run]? = some trJ →
     trJ[t.step]? = some ⟨.writeBootstrap iidJ pathJ secsW tcW, .Ok bytes⟩ →
     ms k (i + 1) iid' = ms t.run t.step iidJ
@@ -3670,13 +3689,13 @@ private theorem acceptedDagState_succ_of_lt {F : List MultiProcess.Transcript} {
             rw [ihStep, ihT, hcur]
           · exact ihStep
         · exact ihStep
-      | .session (.newInput _), _ | .session (.mkStrName ..), _ | .session (.mkNumName ..), _
+      | .session (.newInput _ _), _ | .session (.mkStrName ..), _ | .session (.mkNumName ..), _
       | .session (.level ..), _ | .session (.node ..), _ | .session (.appendNode ..), _ | .session (.declare ..), _
       | .session (.flush _), _ | .session (.checkpoint _), _ | .session (.commitCheckpoint ..), _
       | .session (.rollbackCheckpoint ..), _ | .session (.whnfUnder ..), _ | .session (.inferUnder ..), _
       | .session (.defEqUnder ..), _ | .session (.inspect ..), _ | .session (.viewOp ..), _
       | .session (.releaseCheckingMemory _), _ | .session (.takeRelease _), _
-      | .newRoot _, _ | .nameNativeModule .., _ | .registerUnexposedDefs .., _ | .enterRootView .., _
+      | .newRoot _ _, _ | .nameNativeModule .., _ | .registerUnexposedDefs .., _ | .enterRootView .., _
       | .beginModuleArtifact .., _ | .commitModuleArtifact .., _
       | .rollbackModuleArtifact .., _ | .importModuleArtifact .., .Err _
       | .writeBootstrap .., _ | .loadBootstrapMapped .., .Err _
@@ -3904,7 +3923,7 @@ private theorem import_err_failed_same {s s' : parse.Input} {rawMod : parse.arti
       s rawMod rawBytes rawHash) used rest (.Err err, s')) :
     s' = s := by
   rw [BodyRun, Leap.Host.Twin.Body.Kernel.parse.artifact.io.Input.import_module_artifact.eq_body,
-    Leap.Host.Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L046_0.eq_body] at hrun
+    Leap.Host.Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L047_0.eq_body] at hrun
   obtain ⟨_, _, hrun⟩ := BodyRun.lift_bind hrun
   obtain ⟨b, _, hrun⟩ := BodyRun.lift_bind hrun
   cases b with
@@ -3935,14 +3954,14 @@ private theorem import_err_failed_same {s s' : parse.Input} {rawMod : parse.arti
         subst hopen; subst hout1
         exact (Prod.mk.inj (Result.ok_injective (BodyRun.lift tailRun).1)).2.symm
 
-private theorem new_root_body_src {threads : NonZeroUsize} {s' : parse.Input}
+private theorem new_root_body_src {threads : NonZeroUsize} {enabled : Bool} {s' : parse.Input}
     {o : Option InputId} {used : Cursor pureSignature} {rs rs' : ReplyState}
     (replies : SimpleReplies pureClosures o rs used rs')
-    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.new_root threads) used List.nil s') :
-    parse.Input.new_root threads = .ok s' := by
+    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.new_root threads enabled) used List.nil s') :
+    parse.Input.new_root threads enabled = .ok s' := by
   rw [BodyRun, List.append_nil, Leap.Host.Twin.Body.Kernel.parse.Input.new_root.eq_body] at hrun
   obtain ⟨init, q1, hnew, htail⟩ := Leap.Host.PureRun.body_bind_ok hrun
-  have hsrc : parse.Input.new threads = .ok init :=
+  have hsrc : parse.Input.new threads enabled = .ok init :=
     Leap.Host.Transfer.input_new_src (Leap.Host.PureRun.SimpleReplies.allLegal replies) hnew
   have hinto := (Leap.Host.PureRun.body_lift_ok htail).1
   unfold parse.Input.new_root
@@ -4026,11 +4045,11 @@ private theorem import_err_step_run {relied : Prop} {j : InputId} {arg : MultiPr
 open Layered.Host in
 private theorem load_err_step_run {relied : Prop} {isRoot : Bool}
     {bs : List UInt8} {secs : List (U32 × Model.Digest)} {tc : Model.Digest}
-    {th : NonZeroUsize} {err : MultiProcess.IoError}
+    {th : NonZeroUsize} {enabled : Bool} {err : MultiProcess.IoError}
     {pre post : SimpleStateM6} {draws draws' : Draws}
     (step : SimpleStepM6 pureM6Program relied draws pre
-      (if isRoot then ⟨.loadBootstrapMappedRoot bs secs tc th, .Err err⟩
-       else ⟨.loadBootstrapMapped bs secs tc th, .Err err⟩) post draws') :
+      (if isRoot then ⟨.loadBootstrapMappedRoot bs secs tc th enabled, .Err err⟩
+       else ⟨.loadBootstrapMapped bs secs tc th enabled, .Err err⟩) post draws') :
     post = pre ∧ ∀ q, q ∈ draws → q ∈ draws' := by
   classical
   cases isRoot with
@@ -4062,14 +4081,14 @@ private theorem load_err_step_run {relied : Prop} {isRoot : Bool}
     | writeBootstrapUnrelied _ _ _ _ hcall _ _ _ _ _ => cases hcall
 
 open Layered.Host in
-private theorem new_step_run {relied : Prop} {isRoot : Bool} {th : NonZeroUsize} {retId : InputId}
+private theorem new_step_run {relied : Prop} {isRoot : Bool} {th : NonZeroUsize} {enabled : Bool} {retId : InputId}
     {pre post : SimpleStateM6} {draws draws' : Draws}
     (step : SimpleStepM6 pureM6Program relied draws pre
-      (if isRoot then ⟨.newRoot th, retId⟩ else ⟨.session (.newInput th), retId⟩) post draws') :
+      (if isRoot then ⟨.newRoot th enabled, retId⟩ else ⟨.session (.newInput th enabled), retId⟩) post draws') :
     ∃ (s' : parse.Input) (used : Cursor pureSignature) (rs' : ReplyState),
       SimpleReplies pureClosures none ⟨draws, [], none, none⟩ used rs' ∧
       rs'.draws = draws' ∧
-      (if isRoot then parse.Input.new_root th = .ok s' else parse.Input.new th = .ok s') ∧
+      (if isRoot then parse.Input.new_root th enabled = .ok s' else parse.Input.new th enabled = .ok s') ∧
       retId = pre.nextInputId ∧
       post = pre.allocInput s' := by
   classical
@@ -4078,10 +4097,10 @@ private theorem new_step_run {relied : Prop} {isRoot : Bool} {th : NonZeroUsize}
     simp only [↓reduceIte] at step ⊢
     cases step with
     | intro args used out staged published _ run replies _ leave =>
-      have body : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.new_root th) used List.nil out := by
-        change (Leap.Host.Twin.Body.Kernel.parse.Input.new_root th).eval _ (used ++ []) = .ok (out, [])
+      have body : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.new_root th enabled) used List.nil out := by
+        change (Leap.Host.Twin.Body.Kernel.parse.Input.new_root th enabled).eval _ (used ++ []) = .ok (out, [])
         rw [List.append_nil]; exact run
-      have hcall : parse.Input.new_root th = .ok out := new_root_body_src replies body
+      have hcall : parse.Input.new_root th enabled = .ok out := new_root_body_src replies body
       simp only [simpleLeaveStateM6] at leave
       split at leave
       · exact ⟨out, used, ⟨draws', [], staged, published⟩, replies, rfl, hcall,
@@ -4095,12 +4114,12 @@ private theorem new_step_run {relied : Prop} {isRoot : Bool} {th : NonZeroUsize}
       cases args with
       | up a =>
         cases a
-        have hrun0 : (Leap.Host.Twin.Body.Kernel.parse.Input.new th).eval
-            (Leap.Host.Twin.Body.Kernel.parse.Input.new th).entry used = .ok (out, []) := by
+        have hrun0 : (Leap.Host.Twin.Body.Kernel.parse.Input.new th enabled).eval
+            (Leap.Host.Twin.Body.Kernel.parse.Input.new th enabled).entry used = .ok (out, []) := by
           simpa only [pureM6Program, pureM6Impl, pureSessionImpl, Leap.Host.Occurrence.BodyImplementation.implementation,
             Leap.Host.Implementation.core, Layered.Host.simplePackM6, Layered.Host.SimpleOutputM6,
             simplePack, SimpleOutput] using run
-        have hcall : parse.Input.new th = .ok out :=
+        have hcall : parse.Input.new th enabled = .ok out :=
           Leap.Host.Transfer.input_new_src (Leap.Host.PureRun.SimpleReplies.allLegal replies) hrun0
         simp only [simpleLeaveStateM6, simpleLeaveState, Option.map_eq_some_iff] at leave
         obtain ⟨sPost, hsPost, hwith⟩ := leave
@@ -4353,7 +4372,7 @@ private theorem dag_step_local_import_err {F : List MultiProcess.Transcript} {W 
         restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
         declared := fun _ _ h => by cases h
         thawInherits := fun _ _ _ _ _ h => by cases h
-        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
   · intro x pos m hm
     by_cases hxj : x = j
     · subst x
@@ -4397,13 +4416,13 @@ private theorem dag_step_local_load_err {F : List MultiProcess.Transcript} {W : 
     {k i : Nat} {tr : MultiProcess.Transcript}
     {pre post : Layered.Host.SimpleStateM6} {draws draws' : Draws}
     {isRoot : Bool} {bs : List UInt8} {secs : List (U32 × Model.Digest)}
-    {tc : Model.Digest} {th : NonZeroUsize} {err : MultiProcess.IoError}
+    {tc : Model.Digest} {th : NonZeroUsize} {enabled : Bool} {err : MultiProcess.IoError}
     (hFk : F[k]? = some tr)
-    (hevAt : tr[i]? = some (if isRoot then (⟨.loadBootstrapMappedRoot bs secs tc th, .Err err⟩ : MultiProcess.Event)
-      else ⟨.loadBootstrapMapped bs secs tc th, .Err err⟩))
+    (hevAt : tr[i]? = some (if isRoot then (⟨.loadBootstrapMappedRoot bs secs tc th enabled, .Err err⟩ : MultiProcess.Event)
+      else ⟨.loadBootstrapMapped bs secs tc th enabled, .Err err⟩))
     (hstep : Layered.Host.SimpleStepM6 pureM6Program (MultiProcess.UsedSnapshotWrite W k i) draws pre
-      (if isRoot then ⟨.loadBootstrapMappedRoot bs secs tc th, .Err err⟩
-       else ⟨.loadBootstrapMapped bs secs tc th, .Err err⟩) post draws')
+      (if isRoot then ⟨.loadBootstrapMappedRoot bs secs tc th enabled, .Err err⟩
+       else ⟨.loadBootstrapMapped bs secs tc th enabled, .Err err⟩) post draws')
     {kPre : InputId → Model.KM} {gPre : InputId → RepGhost}
     {cpStackPre : InputId → List MultiProcess.OpenCheckpoint} {ctrPre : InputId → Nat}
     {fmPre : MultiProcess.FrozenId → Model.FrozenK} {fmsPre : MultiProcess.FrozenId → HandleInterp}
@@ -4415,8 +4434,8 @@ private theorem dag_step_local_load_err {F : List MultiProcess.Transcript} {W : 
     (hmarks : MarksMatchTranscriptM6 tr (ms k) gPre cpStackPre i)
     (hfrozens : FrozensMatchTranscriptM6 F W ms ren k tr pre fmPre fmsPre i) :
     DagStepPost F W ms ren k i tr
-      (if isRoot then ⟨.loadBootstrapMappedRoot bs secs tc th, .Err err⟩
-       else ⟨.loadBootstrapMapped bs secs tc th, .Err err⟩) post draws' kPre cpStackPre := by
+      (if isRoot then ⟨.loadBootstrapMappedRoot bs secs tc th enabled, .Err err⟩
+       else ⟨.loadBootstrapMapped bs secs tc th enabled, .Err err⟩) post draws' kPre cpStackPre := by
   classical
   obtain ⟨hpost, hdrawsSub⟩ := load_err_step_run hstep
   have hrenEq : (fun site : Model.EventPos => if site = ⟨k, i⟩ then ren ⟨k, i⟩ else ren site) = ren := by
@@ -4474,7 +4493,7 @@ private theorem dag_step_local_load_err {F : List MultiProcess.Transcript} {W : 
           restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
           declared := fun _ _ h => by cases h
           thawInherits := fun _ _ _ _ _ h => by cases h
-          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
     · intro x pos m hm
       obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m hm
       exact ⟨j0, Nat.lt_succ_of_lt hj0, hmj0, hcpj0⟩
@@ -4490,11 +4509,11 @@ private theorem dag_step_local_new {F : List MultiProcess.Transcript} {W : Multi
     {ms : Nat → Nat → InputId → HandleInterp} {ren : Model.EventPos → Model.Renaming}
     {k i : Nat} {tr : MultiProcess.Transcript}
     {pre post : Layered.Host.SimpleStateM6} {draws draws' : Draws}
-    (isRoot : Bool) {th : NonZeroUsize} {retId : InputId}
+    (isRoot : Bool) {th : NonZeroUsize} {enabled : Bool} {retId : InputId}
     (hFk : F[k]? = some tr)
-    (hevAt : tr[i]? = some (if isRoot then ⟨.newRoot th, retId⟩ else ⟨.session (.newInput th), retId⟩))
+    (hevAt : tr[i]? = some (if isRoot then ⟨.newRoot th enabled, retId⟩ else ⟨.session (.newInput th enabled), retId⟩))
     (hstep : Layered.Host.SimpleStepM6 pureM6Program (MultiProcess.UsedSnapshotWrite W k i) draws pre
-      (if isRoot then ⟨.newRoot th, retId⟩ else ⟨.session (.newInput th), retId⟩) post draws')
+      (if isRoot then ⟨.newRoot th enabled, retId⟩ else ⟨.session (.newInput th enabled), retId⟩) post draws')
     {kPre : InputId → Model.KM} {gPre : InputId → RepGhost}
     {cpStackPre : InputId → List MultiProcess.OpenCheckpoint} {ctrPre : InputId → Nat}
     {fmPre : MultiProcess.FrozenId → Model.FrozenK} {fmsPre : MultiProcess.FrozenId → HandleInterp}
@@ -4506,7 +4525,7 @@ private theorem dag_step_local_new {F : List MultiProcess.Transcript} {W : Multi
     (hmarks : MarksMatchTranscriptM6 tr (ms k) gPre cpStackPre i)
     (hfrozens : FrozensMatchTranscriptM6 F W ms ren k tr pre fmPre fmsPre i) :
     DagStepPost F W ms ren k i tr
-      (if isRoot then ⟨.newRoot th, retId⟩ else ⟨.session (.newInput th), retId⟩) post draws' kPre cpStackPre := by
+      (if isRoot then ⟨.newRoot th enabled, retId⟩ else ⟨.session (.newInput th enabled), retId⟩) post draws' kPre cpStackPre := by
   classical
   obtain ⟨s', used, rs', replies, postDraws, hcall, hret, hpost⟩ := new_step_run hstep
   have hrep' : RepM s' (Model.KM.init isRoot) ⟨fun _ => none, []⟩ 0 := by
@@ -4517,7 +4536,7 @@ private theorem dag_step_local_new {F : List MultiProcess.Transcript} {W : Multi
     intro q hq; rw [← postDraws]; exact simpleReplies_draws_sub replies q hq
   have hrenEq : (fun site : Model.EventPos => if site = ⟨k, i⟩ then ren ⟨k, i⟩ else ren site) = ren := by
     funext site; split <;> simp_all
-  have hcpEq : ∀ x, MultiProcess.cpStep x (if isRoot then ⟨.newRoot th, retId⟩ else ⟨.session (.newInput th), retId⟩)
+  have hcpEq : ∀ x, MultiProcess.cpStep x (if isRoot then ⟨.newRoot th enabled, retId⟩ else ⟨.session (.newInput th enabled), retId⟩)
       (cpStackPre x) = cpStackPre x := by
     intro x
     cases isRoot with
@@ -4664,7 +4683,7 @@ private theorem dag_step_local_new {F : List MultiProcess.Transcript} {W : Multi
       · subst x
         simp only [MultiProcess.Event.input?, ne_eq, not_true_eq_false, ↓reduceIte, Function.update_self]
         trivial
-      · have hne' : ¬ (MultiProcess.Event.input? ⟨.newRoot th, pre.nextInputId⟩ = some x) := by
+      · have hne' : ¬ (MultiProcess.Event.input? ⟨.newRoot th enabled, pre.nextInputId⟩ = some x) := by
           simp [MultiProcess.Event.input?, Ne.symm hxn]
         simp only [ne_eq, hne', not_false_eq_true, ↓reduceIte, Function.update_of_ne hxn]
     | false =>
@@ -4675,7 +4694,7 @@ private theorem dag_step_local_new {F : List MultiProcess.Transcript} {W : Multi
         refine ⟨[], [], ?_⟩
         simp only [ModelEventSim, Call.targetInput, ne_eq, reduceCtorEq, not_false_eq_true, ↓reduceIte,
           hfreshK, and_true]
-      · have hne' : ¬ (MultiProcess.Event.input? ⟨.session (.newInput th), pre.nextInputId⟩ = some x) := by
+      · have hne' : ¬ (MultiProcess.Event.input? ⟨.session (.newInput th enabled), pre.nextInputId⟩ = some x) := by
           simp [MultiProcess.Event.input?, Ne.symm hxn]
         simp only [ne_eq, hne', not_false_eq_true, ↓reduceIte, Function.update_of_ne hxn]
   · refine
@@ -4698,7 +4717,7 @@ private theorem dag_step_local_new {F : List MultiProcess.Transcript} {W : Multi
         restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
         declared := fun _ _ h => by cases isRoot <;> (simp only [Bool.false_eq_true, ↓reduceIte] at h; cases h)
         thawInherits := fun _ _ _ _ _ h => by cases isRoot <;> (simp only [Bool.false_eq_true, ↓reduceIte] at h; cases h)
-        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by
+        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by
           cases isRoot <;> (simp only [Bool.false_eq_true, ↓reduceIte] at h; rcases h with h | h <;> cases h) }
   · intro x pos m hm
     by_cases hxn : x = pre.nextInputId
@@ -4847,14 +4866,14 @@ private theorem cpStep_modPaired (iid : InputId) (ev : MultiProcess.Event) {s : 
       | session hrest => exact .session hrest
       | modPair hrest => dsimp only; split <;> [exact hrest; exact .modPair hrest]
     | .thaw _ _, _ | .loadBootstrapMapped .., .Ok _ | .loadBootstrapMappedRoot .., .Ok _ => exact .nil
-    | .session (.newInput _), _ | .session (.mkStrName ..), _ | .session (.mkNumName ..), _
+    | .session (.newInput _ _), _ | .session (.mkStrName ..), _ | .session (.mkNumName ..), _
     | .session (.level ..), _ | .session (.node ..), _ | .session (.appendNode ..), _ | .session (.declare ..), _
     | .session (.flush _), _ | .session (.checkpoint _), .Err _
     | .session (.commitCheckpoint ..), .Err _ | .session (.rollbackCheckpoint ..), .Err _
     | .session (.whnfUnder ..), _ | .session (.inferUnder ..), _
     | .session (.defEqUnder ..), _ | .session (.inspect ..), _ | .session (.viewOp ..), _
     | .session (.releaseCheckingMemory _), _ | .session (.takeRelease _), _
-    | .newRoot _, _ | .nameNativeModule .., _ | .registerUnexposedDefs .., _ | .enterRootView .., _
+    | .newRoot _ _, _ | .nameNativeModule .., _ | .registerUnexposedDefs .., _ | .enterRootView .., _
     | .beginModuleArtifact .., .Err _ | .rollbackModuleArtifact .., .Err _
     | .importModuleArtifact .., _ | .writeBootstrap .., _
     | .loadBootstrapMapped .., .Err _ | .loadBootstrapMappedRoot .., .Err _ | .freeze _, _
@@ -5155,7 +5174,7 @@ private theorem dag_step_local_nameNative {F : List MultiProcess.Transcript} {W 
           restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
           declared := fun _ _ h => by cases h
           thawInherits := fun _ _ _ _ _ h => by cases h
-          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
     · intro x pos m hm
       obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m hm
       exact ⟨j0, Nat.lt_succ_of_lt hj0, hmj0, hcpj0⟩
@@ -5387,7 +5406,7 @@ private theorem dag_step_local_enterRootView {F : List MultiProcess.Transcript} 
           restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
           declared := fun _ _ h => by cases h
           thawInherits := fun _ _ _ _ _ h => by cases h
-          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
     · intro x pos m hm0
       by_cases hxj : x = j
       · subst x; rw [Function.update_self] at hm0
@@ -5642,7 +5661,7 @@ private theorem dag_step_local_rollbackModule {F : List MultiProcess.Transcript}
             restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
             declared := fun _ _ h => by cases h
             thawInherits := fun _ _ _ _ _ h => by cases h
-            loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+            loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
       · intro x pos m hm
         obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m hm
         exact ⟨j0, Nat.lt_succ_of_lt hj0, hmj0, hcpj0⟩
@@ -5871,7 +5890,7 @@ private theorem dag_step_local_rollbackModule {F : List MultiProcess.Transcript}
                   rw [hmsJ, hmeanEq, hm1]
                 declared := fun _ _ h => by cases h
                 thawInherits := fun _ _ _ _ _ h => by cases h
-                loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+                loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
           · intro x pos m hm
             by_cases hxj : x = j
             · subst x
@@ -6147,7 +6166,7 @@ private theorem dag_step_local_beginModule {F : List MultiProcess.Transcript} {W
                 restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
                 declared := fun _ _ h => by cases h
                 thawInherits := fun _ _ _ _ _ h => by cases h
-                loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+                loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
           · intro x pos m hm
             by_cases hxj : x = j
             · subst x; rw [Function.update_self] at hm
@@ -6595,7 +6614,7 @@ private theorem dag_step_local_beginModule {F : List MultiProcess.Transcript} {W
                   restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
                   declared := fun _ _ h => by cases h
                   thawInherits := fun _ _ _ _ _ h => by cases h
-                  loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+                  loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
             · intro x pos m hm
               by_cases hxj : x = j
               · subst x
@@ -6975,7 +6994,7 @@ private theorem stepReadable_commit_rollback
         rw [hmsJ, hmeanEq, hm1]
       declared := fun _ _ h => by cases h
       thawInherits := fun _ _ _ _ _ h => by cases h
-      loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+      loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
 
 private theorem marksMatch_commit_rollback
     {tr : MultiProcess.Transcript} {ms : Nat → InputId → HandleInterp} {i : Nat}
@@ -7430,7 +7449,7 @@ private theorem dag_step_local_commitModule {F : List MultiProcess.Transcript} {
                       restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
                       declared := fun _ _ h => by cases h
                       thawInherits := fun _ _ _ _ _ h => by cases h
-                      loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+                      loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
                 · intro x pos m hm
                   by_cases hxj : x = j
                   · subst x
@@ -7643,7 +7662,7 @@ private theorem dag_step_local_commitModule {F : List MultiProcess.Transcript} {
                   restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
                   declared := fun _ _ h => by cases h
                   thawInherits := fun _ _ _ _ _ h => by cases h
-                  loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+                  loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
             · intro x pos m hm
               obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m hm
               exact ⟨j0, Nat.lt_succ_of_lt hj0, hmj0, hcpj0⟩
@@ -8300,7 +8319,7 @@ private theorem dag_step_local_session_flush {F : List MultiProcess.Transcript} 
           restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
           declared := fun _ _ h => by cases h
           thawInherits := fun _ _ _ _ _ h => by cases h
-          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
     · intro x pos m hm
       obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m hm
       exact ⟨j0, Nat.lt_succ_of_lt hj0, hmj0, hcpj0⟩
@@ -8324,6 +8343,7 @@ private theorem dag_step_local_session_declare {F : List MultiProcess.Transcript
     {ret : MultiProcess.CallReturn (.session (.declare j raw))}
     {pre post : Layered.Host.SimpleStateM6} {draws draws' : Draws}
     (hFk : F[k]? = some tr) (hevAt : tr[i]? = some ⟨.session (.declare j raw), ret⟩)
+    (ordinary : pre.Ordinary)
     (hstep : Layered.Host.SimpleStepM6 pureM6Program (MultiProcess.UsedSnapshotWrite W k i) draws pre
       ⟨.session (.declare j raw), ret⟩ post draws')
     (hnc : Model.NoHashCollision MultiProcess.blake3 (MultiProcess.emittedSections F))
@@ -8393,7 +8413,7 @@ private theorem dag_step_local_session_declare {F : List MultiProcess.Transcript
       | false =>
         simp only [hf, Bool.false_eq_true, ↓reduceIte] at hl
         obtain ⟨k', g', hmarksEq, hExt, hok, herr⟩ :=
-          declare_repM_runP (blake3 := MultiProcess.blake3) hl (hsim.allModelInv j).1 (hsim.allModelInv j).2.1
+          declare_repM_runP (blake3 := MultiProcess.blake3) (ordinary j s hlive) hl (hsim.allModelInv j).1 (hsim.allModelInv j).2.1
             (Leap.Host.PureRun.SimpleReplies.allLegal replies) (Leap.Host.PureRun.bodyAt_of hrun0)
         cases ret with
         | Ok u =>
@@ -8519,7 +8539,7 @@ private theorem dag_step_local_session_declare {F : List MultiProcess.Transcript
             rw [hmsPre.1 j s hlive, meaningOfInput_readDecl_iff.mpr hden]
             rfl
           thawInherits := fun _ _ _ _ _ h => by cases h
-          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
     · intro x pos m hm
       by_cases hxj : x = j
       · subst x; rw [Function.update_self, hmarksEq] at hm
@@ -8858,7 +8878,7 @@ private theorem dag_step_local_session_inspect {F : List MultiProcess.Transcript
           restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
           declared := fun _ _ h => by cases h
           thawInherits := fun _ _ _ _ _ h => by cases h
-          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
     · intro x pos m hm
       obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m hm
       exact ⟨j0, Nat.lt_succ_of_lt hj0, hmj0, hcpj0⟩
@@ -8955,7 +8975,7 @@ private theorem dag_step_local_session_builder_finish {F : List MultiProcess.Tra
         declared := fun _ _ h => by
           rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases h
         thawInherits := fun _ _ _ _ _ h => by cases h
-        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
   · intro x pos m hm
     obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m hm
     exact ⟨j0, Nat.lt_succ_of_lt hj0, hmj0, hcpj0⟩
@@ -9628,7 +9648,7 @@ private theorem dag_step_local_session_rollbackCp {F : List MultiProcess.Transcr
             restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
             declared := fun _ _ h => by cases h
             thawInherits := fun _ _ _ _ _ h => by cases h
-            loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+            loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
       · intro x pos m0 hm0
         obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m0 hm0
         exact ⟨j0, Nat.lt_succ_of_lt hj0, hmj0, hcpj0⟩
@@ -9841,7 +9861,7 @@ private theorem dag_step_local_session_rollbackCp {F : List MultiProcess.Transcr
                 rw [hmsJ, hmeanEq, hmjCp]
               declared := fun _ _ h => by cases h
               thawInherits := fun _ _ _ _ _ h => by cases h
-              loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+              loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
         · intro x pos m0 hm0
           by_cases hxj : x = j
           · subst x; rw [Function.update_self] at hm0 ⊢
@@ -9993,7 +10013,7 @@ private theorem dag_step_local_session_commitCp {F : List MultiProcess.Transcrip
             restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
             declared := fun _ _ h => by cases h
             thawInherits := fun _ _ _ _ _ h => by cases h
-            loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+            loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
       · intro x pos m hm
         obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m hm
         exact ⟨j0, Nat.lt_succ_of_lt hj0, hmj0, hcpj0⟩
@@ -10079,7 +10099,7 @@ private theorem dag_step_local_session_commitCp {F : List MultiProcess.Transcrip
               restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
               declared := fun _ _ h => by cases h
               thawInherits := fun _ _ _ _ _ h => by cases h
-              loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+              loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
         · intro x pos m hm
           by_cases hxj : x = j
           · subst x; rw [Function.update_self, hmarksEq] at hm
@@ -10254,7 +10274,7 @@ private theorem dag_step_local_session_commitCp {F : List MultiProcess.Transcrip
                 restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
                 declared := fun _ _ h => by cases h
                 thawInherits := fun _ _ _ _ _ h => by cases h
-                loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+                loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
           · intro x pos m0 hm0
             by_cases hxj : x = j
             · subst x; rw [Function.update_self, hg'Marks] at hm0
@@ -10382,7 +10402,7 @@ private theorem dag_step_local_session_query_finish {F : List MultiProcess.Trans
         restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
         declared := fun _ _ h => by rcases hqCall with ⟨_, _, _, rfl⟩ | ⟨_, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩ <;> cases h
         thawInherits := fun _ _ _ _ _ h => by rcases hqCall with ⟨_, _, _, rfl⟩ | ⟨_, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩ <;> cases h
-        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by
+        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by
           rcases hqCall with ⟨_, _, _, rfl⟩ | ⟨_, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩ <;>
             (rcases h with h | h <;> cases h) }
   · intro x pos m hm
@@ -10941,7 +10961,7 @@ private theorem dag_step_local_session_checkpoint {F : List MultiProcess.Transcr
                 restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
                 declared := fun _ _ h => by cases h
                 thawInherits := fun _ _ _ _ _ h => by cases h
-                loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+                loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
           · intro x pos m hm
             obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m hm
             exact ⟨j0, Nat.lt_succ_of_lt hj0, hmj0, hcpj0⟩
@@ -11300,7 +11320,7 @@ private theorem dag_step_local_session_checkpoint {F : List MultiProcess.Transcr
                 restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
                 declared := fun _ _ h => by cases h
                 thawInherits := fun _ _ _ _ _ h => by cases h
-                loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+                loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
           · intro x pos m hm
             by_cases hxj : x = j
             · subst x
@@ -11352,8 +11372,7 @@ private theorem repM_with_large_checking_release {s : parse.Input} {k : Model.KM
     else RepM { s with large_checking_release := b } k g ctr := by
   let s' : parse.Input := { s with large_checking_release := b }
   have hfeq : RepFieldsEq s s' :=
-    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-      rfl, rfl, rfl⟩
+    (by constructor <;> rfl)
   have hstep : RepStep s s' := ⟨hfeq, fun _ hl => ⟨hl.cached, hl.memo⟩, Or.inl, id⟩
   have hgrow : ArenasExtend s s' := ArenasExtend.refl s
   have hpack : ∀ {rows}, RepPacked s rows → RepPacked s' rows := by
@@ -11480,7 +11499,7 @@ private theorem dag_step_local_session_takeRelease {F : List MultiProcess.Transc
           restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
           declared := fun _ _ h => by cases h
           thawInherits := fun _ _ _ _ _ h => by cases h
-          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
     · intro x pos m hm
       obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m hm
       exact ⟨j0, Nat.lt_succ_of_lt hj0, hmj0, hcpj0⟩
@@ -11583,7 +11602,7 @@ private theorem dag_step_local_session_releaseMem {F : List MultiProcess.Transcr
           restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
           declared := fun _ _ h => by cases h
           thawInherits := fun _ _ _ _ _ h => by cases h
-          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
     · intro x pos m hm
       by_cases hxj : x = j
       · subst x
@@ -11683,7 +11702,7 @@ private theorem dag_step_local_registerUnexposedDefs {F : List MultiProcess.Tran
           restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
           declared := fun _ _ h => by cases h
           thawInherits := fun _ _ _ _ _ h => by cases h
-          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
     · intro x pos m hm
       obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m hm
       exact ⟨j0, Nat.lt_succ_of_lt hj0, hmj0, hcpj0⟩
@@ -11840,7 +11859,7 @@ private theorem dag_step_local_session_viewOp {F : List MultiProcess.Transcript}
           restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
           declared := fun _ _ h => by cases h
           thawInherits := fun _ _ _ _ _ h => by cases h
-          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+          loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
     · intro x pos m hm
       obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m hm
       exact ⟨j0, Nat.lt_succ_of_lt hj0, hmj0, hcpj0⟩
@@ -12016,7 +12035,7 @@ private theorem dag_step_local_freeze_ok {F : List MultiProcess.Transcript} {W :
         restored := fun j _ _ h => (hnoRollTo j h).elim
         declared := fun _ _ h => by cases h
         thawInherits := fun _ _ _ _ _ h => by cases h
-        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
   · intro x pos m hm
     obtain ⟨j, hj, hmj, hcpj⟩ := hmarks x pos m hm
     exact ⟨j, Nat.lt_succ_of_lt hj, hmj, hcpj⟩
@@ -12148,7 +12167,7 @@ private theorem dag_step_local_freeze_err {F : List MultiProcess.Transcript} {W 
         restored := fun j _ _ h => (hnoRollTo j h).elim
         declared := fun _ _ h => by cases h
         thawInherits := fun _ _ _ _ _ h => by cases h
-        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
   · intro x pos m hm
     obtain ⟨j, hj, hmj, hcpj⟩ := hmarks x pos m hm
     exact ⟨j, Nat.lt_succ_of_lt hj, hmj, hcpj⟩
@@ -12325,7 +12344,7 @@ private theorem dag_step_local_writeBootstrap_common {F : List MultiProcess.Tran
         restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
         declared := fun _ _ h => by cases h
         thawInherits := fun _ _ _ _ _ h => by cases h
-        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
   · intro x pos m hm
     obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m hm
     exact ⟨j0, Nat.lt_succ_of_lt hj0, hmj0, hcpj0⟩
@@ -12513,7 +12532,7 @@ private theorem dag_step_local_pool_noInput {F : List MultiProcess.Transcript} {
         restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
         declared := fun _ _ h => by rcases hpool with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> cases h
         thawInherits := fun _ _ _ _ _ h => by rcases hpool with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> cases h
-        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by
+        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by
           rcases hpool with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> rcases h with h | h <;> cases h }
   · intro x pos m hm
     obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m hm
@@ -12535,8 +12554,7 @@ private theorem repM_with_checkers {s : parse.Input} {k : Model.KM} {g : RepGhos
     else RepM { s with checkers := ch } k g ctr := by
   let s' : parse.Input := { s with checkers := ch }
   have hfeq : RepFieldsEq s s' :=
-    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-      rfl, rfl, rfl⟩
+    (by constructor <;> rfl)
   have hstep : RepStep s s' := ⟨hfeq, fun _ hl => ⟨hl.cached, hl.memo⟩, Or.inl, id⟩
   have hgrow : ArenasExtend s s' := ArenasExtend.refl s
   have hpack : ∀ {rows}, RepPacked s rows → RepPacked s' rows := by
@@ -12679,7 +12697,7 @@ private theorem dag_step_local_bindCheckers {F : List MultiProcess.Transcript} {
         restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
         declared := fun _ _ h => by cases h
         thawInherits := fun _ _ _ _ _ h => by cases h
-        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
   · intro x pos m hm
     obtain ⟨j0, hj0, hmj0, hcpj0⟩ := hmarks x pos m hm
     exact ⟨j0, Nat.lt_succ_of_lt hj0, hmj0, hcpj0⟩
@@ -12701,6 +12719,7 @@ theorem dag_step_local_simple {F : List MultiProcess.Transcript} {W : MultiProce
     {pre post : Layered.Host.SimpleStateM6} {draws draws' : Draws}
     (_laws : StdLibraryLaws)
     (hFk : F[k]? = some tr) (hevAt : tr[i]? = some ev)
+    (ordinary : pre.Ordinary)
     (hstep : Layered.Host.SimpleStepM6 pureM6Program (MultiProcess.UsedSnapshotWrite W k i) draws pre ev post draws')
     {kPre : InputId → Model.KM} {gPre : InputId → RepGhost}
     {cpStackPre : InputId → List MultiProcess.OpenCheckpoint} {ctrPre : InputId → Nat}
@@ -12717,8 +12736,8 @@ theorem dag_step_local_simple {F : List MultiProcess.Transcript} {W : MultiProce
     (_hreg : CertReg F W ms ren kAt ⟨k, i⟩)
     (hlocal :
       (∀ j arg bs h p, ev ≠ ⟨.importModuleArtifact j arg bs h, .Ok p⟩) ∧
-      (∀ bs secs tc th j, ev ≠ ⟨.loadBootstrapMapped bs secs tc th, .Ok j⟩) ∧
-      (∀ bs secs tc th j, ev ≠ ⟨.loadBootstrapMappedRoot bs secs tc th, .Ok j⟩) ∧
+      (∀ bs secs tc th enabled j, ev ≠ ⟨.loadBootstrapMapped bs secs tc th enabled, .Ok j⟩) ∧
+      (∀ bs secs tc th enabled j, ev ≠ ⟨.loadBootstrapMappedRoot bs secs tc th enabled, .Ok j⟩) ∧
       (∀ fid th j, ev ≠ ⟨.thaw fid th, j⟩))
     (huniqRoll : ∀ j₁ j₂ iid, ev.input? = some iid →
       MultiProcess.RollsBackTo tr i j₁ → MultiProcess.RollsBackTo tr i j₂ → j₁ = j₂)
@@ -12731,17 +12750,17 @@ theorem dag_step_local_simple {F : List MultiProcess.Transcript} {W : MultiProce
   · by_cases isImportErr : ∃ j arg bs h err, ev = ⟨.importModuleArtifact j arg bs h, .Err err⟩
     · obtain ⟨j, arg, bs, h, err, rfl⟩ := isImportErr
       exact dag_step_local_import_err hFk hevAt hstep hsim hmsPre hmsPost hsync hmarks hfrozens
-    by_cases isLoadErr : ∃ bs secs tc th err, ev = ⟨.loadBootstrapMapped bs secs tc th, .Err err⟩
-    · obtain ⟨bs, secs, tc, th, err, rfl⟩ := isLoadErr
+    by_cases isLoadErr : ∃ bs secs tc th enabled err, ev = ⟨.loadBootstrapMapped bs secs tc th enabled, .Err err⟩
+    · obtain ⟨bs, secs, tc, th, enabled, err, rfl⟩ := isLoadErr
       exact dag_step_local_load_err (isRoot := false) hFk hevAt hstep hsim hmsPre hmsPost hsync hmarks hfrozens
-    by_cases isLoadRootErr : ∃ bs secs tc th err, ev = ⟨.loadBootstrapMappedRoot bs secs tc th, .Err err⟩
-    · obtain ⟨bs, secs, tc, th, err, rfl⟩ := isLoadRootErr
+    by_cases isLoadRootErr : ∃ bs secs tc th enabled err, ev = ⟨.loadBootstrapMappedRoot bs secs tc th enabled, .Err err⟩
+    · obtain ⟨bs, secs, tc, th, enabled, err, rfl⟩ := isLoadRootErr
       exact dag_step_local_load_err (isRoot := true) hFk hevAt hstep hsim hmsPre hmsPost hsync hmarks hfrozens
-    by_cases isNewRoot : ∃ th retId, ev = ⟨.newRoot th, retId⟩
-    · obtain ⟨th, retId, rfl⟩ := isNewRoot
+    by_cases isNewRoot : ∃ th enabled retId, ev = ⟨.newRoot th enabled, retId⟩
+    · obtain ⟨th, enabled, retId, rfl⟩ := isNewRoot
       exact dag_step_local_new true hFk hevAt hstep hsim hmsPre hmsPost hsync hmarks hfrozens
-    by_cases isNewInput : ∃ th retId, ev = ⟨.session (.newInput th), retId⟩
-    · obtain ⟨th, retId, rfl⟩ := isNewInput
+    by_cases isNewInput : ∃ th enabled retId, ev = ⟨.session (.newInput th enabled), retId⟩
+    · obtain ⟨th, enabled, retId, rfl⟩ := isNewInput
       exact dag_step_local_new false hFk hevAt hstep hsim hmsPre hmsPost hsync hmarks hfrozens
     by_cases isFlush : ∃ j ret, ev = ⟨.session (.flush j), ret⟩
     · obtain ⟨j, ret, rfl⟩ := isFlush
@@ -12778,7 +12797,7 @@ theorem dag_step_local_simple {F : List MultiProcess.Transcript} {W : MultiProce
       exact dag_step_local_commitModule hFk hevAt hstep hnc hsim hmsPre hmsPost hsync hcp hmarks hfrozens huniqRoll
     by_cases isDeclare : ∃ j raw ret, ev = ⟨.session (.declare j raw), ret⟩
     · obtain ⟨j, raw, ret, rfl⟩ := isDeclare
-      exact dag_step_local_session_declare hFk hevAt hstep hnc hsim hmsPre hmsPost hsync hmarks hfrozens
+      exact dag_step_local_session_declare hFk hevAt ordinary hstep hnc hsim hmsPre hmsPost hsync hmarks hfrozens
     by_cases isInspect : ∃ j op ret, ev = ⟨.session (.inspect j op), ret⟩
     · obtain ⟨j, op, ret, rfl⟩ := isInspect
       exact dag_step_local_session_inspect hFk hevAt hstep hsim hmsPre hmsPost hsync hmarks hfrozens
@@ -12825,7 +12844,7 @@ theorem dag_step_local_simple {F : List MultiProcess.Transcript} {W : MultiProce
     cases call with
     | session c =>
       cases c with
-      | newInput th => exact isNewInput ⟨th, ret, rfl⟩
+      | newInput th enabled => exact isNewInput ⟨th, enabled, ret, rfl⟩
       | mkStrName j pfx text => exact isStrName ⟨j, pfx, text, ret, rfl⟩
       | mkNumName j pfx num => exact isNumName ⟨j, pfx, num, ret, rfl⟩
       | level j u => exact isLevel ⟨j, u, ret, rfl⟩
@@ -12843,7 +12862,7 @@ theorem dag_step_local_simple {F : List MultiProcess.Transcript} {W : MultiProce
       | viewOp j op => exact isViewOp ⟨j, op, ret, rfl⟩
       | releaseCheckingMemory j => exact isReleaseMem ⟨j, ret, rfl⟩
       | takeRelease j => exact isTakeRel ⟨j, ret, rfl⟩
-    | newRoot th => exact isNewRoot ⟨th, ret, rfl⟩
+    | newRoot th enabled => exact isNewRoot ⟨th, enabled, ret, rfl⟩
     | registerUnexposedDefs j idx names => exact isRegister ⟨j, idx, names, ret, rfl⟩
     | nameNativeModule j idx nm => exact isNameNat ⟨j, idx, nm, ret, rfl⟩
     | enterRootView j idx nm imports mask exposeAll exposed => exact isEnterRoot ⟨j, idx, nm, imports, mask, exposeAll, exposed, ret, rfl⟩
@@ -12855,14 +12874,14 @@ theorem dag_step_local_simple {F : List MultiProcess.Transcript} {W : MultiProce
       | Ok p => exact hlocal.1 j arg bs h p rfl
       | Err err => exact isImportErr ⟨j, arg, bs, h, err, rfl⟩
     | writeBootstrap j path secs tc => exact isWriteBoot ⟨j, path, secs, tc, ret, rfl⟩
-    | loadBootstrapMapped bs secs tc th =>
+    | loadBootstrapMapped bs secs tc th enabled =>
       cases ret with
-      | Ok j => exact hlocal.2.1 bs secs tc th j rfl
-      | Err err => exact isLoadErr ⟨bs, secs, tc, th, err, rfl⟩
-    | loadBootstrapMappedRoot bs secs tc th =>
+      | Ok j => exact hlocal.2.1 bs secs tc th enabled j rfl
+      | Err err => exact isLoadErr ⟨bs, secs, tc, th, enabled, err, rfl⟩
+    | loadBootstrapMappedRoot bs secs tc th enabled =>
       cases ret with
-      | Ok j => exact hlocal.2.2.1 bs secs tc th j rfl
-      | Err err => exact isLoadRootErr ⟨bs, secs, tc, th, err, rfl⟩
+      | Ok j => exact hlocal.2.2.1 bs secs tc th enabled j rfl
+      | Err err => exact isLoadRootErr ⟨bs, secs, tc, th, enabled, err, rfl⟩
     | freeze iid => exact isFreeze ⟨iid, ret, rfl⟩
     | thaw fid th => exact hlocal.2.2.2 fid th ret rfl
     | checkerPool nm => exact isPool (.inl ⟨nm, ret, rfl⟩)
@@ -13135,7 +13154,7 @@ theorem dag_step_import_simple {F : List MultiProcess.Transcript} {W : MultiProc
         restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
         declared := fun _ _ h => by cases h
         thawInherits := fun _ _ _ _ _ h => by cases h
-        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+        loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
   · intro x pos m hm
     by_cases hxj : x = j
     · subst x
@@ -13221,17 +13240,17 @@ theorem dag_step_loadBootstrap_simple {F : List MultiProcess.Transcript} {W : Mu
     (hfrozens : FrozensMatchTranscriptM6 F W ms ren k tr pre fmPre fmsPre i)
     (hreg : CertReg F W ms ren kAt ⟨k, i⟩)
     {bs : List UInt8} {secs : List (U32 × Model.Digest)} {tc : Model.Digest}
-    {th : NonZeroUsize} {j : InputId}
-    (hev : ev = ⟨.loadBootstrapMapped bs secs tc th, .Ok j⟩ ∨
-      ev = ⟨.loadBootstrapMappedRoot bs secs tc th, .Ok j⟩) :
+    {th : NonZeroUsize} {enabled : Bool} {j : InputId}
+    (hev : ev = ⟨.loadBootstrapMapped bs secs tc th enabled, .Ok j⟩ ∨
+      ev = ⟨.loadBootstrapMappedRoot bs secs tc th enabled, .Ok j⟩) :
     DagStepPost F W ms ren k i tr ev post draws' kPre cpStackPre := by
   classical
   have hmain (isRoot : Bool)
-      (hevEq : ev = if isRoot then ⟨.loadBootstrapMappedRoot bs secs tc th, .Ok j⟩
-                    else ⟨.loadBootstrapMapped bs secs tc th, .Ok j⟩) :
+      (hevEq : ev = if isRoot then ⟨.loadBootstrapMappedRoot bs secs tc th enabled, .Ok j⟩
+                    else ⟨.loadBootstrapMapped bs secs tc th enabled, .Ok j⟩) :
       DagStepPost F W ms ren k i tr ev post draws' kPre cpStackPre := by
-    have hevOr : ev = ⟨.loadBootstrapMapped bs secs tc th, .Ok j⟩ ∨
-        ev = ⟨.loadBootstrapMappedRoot bs secs tc th, .Ok j⟩ := by
+    have hevOr : ev = ⟨.loadBootstrapMapped bs secs tc th enabled, .Ok j⟩ ∨
+        ev = ⟨.loadBootstrapMappedRoot bs secs tc th enabled, .Ok j⟩ := by
       cases isRoot <;> simp [hevEq]
     have hIsLoad : ev.IsOkLoad := by
       cases isRoot <;> simp [hevEq, MultiProcess.Event.IsOkLoad]
@@ -13243,10 +13262,10 @@ theorem dag_step_loadBootstrap_simple {F : List MultiProcess.Transcript} {W : Mu
         (∀ q, q ∈ draws → q ∈ draws') ∧
         ((if isRoot then Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped_root
           else Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped)
-          backing (MultiProcess.abiSections secs hsecsL) (MultiProcess.abiDigest tc) th).eval
+          backing (MultiProcess.abiSections secs hsecsL) (MultiProcess.abiDigest tc) th enabled).eval
           ((if isRoot then Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped_root
             else Leap.Host.Twin.Body.Kernel.snapshot.load_bootstrap_mapped)
-          backing (MultiProcess.abiSections secs hsecsL) (MultiProcess.abiDigest tc) th).entry used = .ok (.Ok s', []) := by
+          backing (MultiProcess.abiSections secs hsecsL) (MultiProcess.abiDigest tc) th enabled).entry used = .ok (.Ok s', []) := by
       subst hevEq
       cases isRoot with
       | false =>
@@ -13282,10 +13301,10 @@ theorem dag_step_loadBootstrap_simple {F : List MultiProcess.Transcript} {W : Mu
     obtain ⟨backing, hback, hsecsL, used, s', hjEq, hpost, hlegal, hdrawsSub, hrun'⟩ := hstepCore
     subst hjEq
     obtain ⟨src, trJ, iidJ, pathJ, secsW, tcW, hsrc, hFsrc, hevSrc⟩ :=
-      W.snapshotMatch k i tr ev bs secs tc th pre.nextInputId hFk hevAt hevOr
+      W.snapshotMatch k i tr ev bs secs tc th enabled pre.nextInputId hFk hevAt hevOr
     have hlt : W.lt src ⟨k, i⟩ := W.acyclic ⟨k, i⟩ src (.inr hsrc)
     have hrel : MultiProcess.UsedSnapshotWrite W src.run src.step := ⟨⟨k, i⟩, tr, ev, hsrc, hFk, hevAt, hIsLoad⟩
-    obtain ⟨_, _, g', hqW, hsyncW, hmean', hinv', hquot', hcert', hrep'⟩ :=
+    obtain ⟨_, _, g', hqW, hsyncW, hmean', hinv', hquot', hcert', mode, hrep'⟩ :=
       dag_step_loadBootstrap laws isRoot hreg hlt hFsrc hevSrc hrel hback hsecsL hlegal hrun'
     let kNew := (kAt src.run src.step iidJ).loadBootstrap isRoot
     have hmodB' : ModOuterBoundsArtifacts kNew := by
@@ -13448,7 +13467,7 @@ theorem dag_step_loadBootstrap_simple {F : List MultiProcess.Transcript} {W : Mu
           restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
           declared := fun _ _ h => by cases isRoot <;> rw [hevEq] at h <;> cases h
           thawInherits := fun _ _ _ _ _ h => by cases isRoot <;> rw [hevEq] at h <;> cases h
-          loadInherits := fun bytes0 secsL0 secsW0 tcL0 tcW0 th0 iid' t0 trJ0 iidJ0 pathJ0 hev0 hsrc0 hFt0 hevT0 => by
+          loadInherits := fun bytes0 secsL0 secsW0 tcL0 tcW0 th0 _ iid' t0 trJ0 iidJ0 pathJ0 hev0 hsrc0 hFt0 hevT0 => by
             have hiid' : iid' = pre.nextInputId := by
               cases isRoot <;> rw [hevEq] at hev0 <;> (rcases hev0 with h | h <;> cases h; rfl)
             subst hiid'
@@ -13522,7 +13541,7 @@ theorem dag_step_thaw_simple {F : List MultiProcess.Transcript} {W : MultiProces
       obtain ⟨frOut, hfrOut, hcall⟩ := thaw_body_to_src hfrF (Leap.Host.PureRun.SimpleReplies.allLegal replies) hrun'
       let hcertOut : CertFrozen (MultiProcess.emittedSections F) (fmPre fid) (fmsPre fid) frOut :=
         { hcertF with witness := ⟨sF, gF, ctrF, hrepF, hmeanF, hfrOut⟩ }
-      obtain ⟨g', hqF, hmean', hinv', hquot', hcert', hrep'⟩ :=
+      obtain ⟨g', hqF, hmean', hinv', hquot', hcert', mode, hrep'⟩ :=
         dag_step_thaw hcertOut hcall
       have hmodB' : ModOuterBoundsArtifacts (fmPre fid).thaw := by
         intro m hm; simp [Model.KM.thaw, hqF.2.2.1] at hm
@@ -13690,7 +13709,7 @@ theorem dag_step_thaw_simple {F : List MultiProcess.Transcript} {W : MultiProces
               cases hev0
               obtain ⟨rfl, rfl⟩ := huniqF j0 jF iidF0 iidF hj0 hjF htr0 hevF
               rw [hmsNew, hmean', hfmsF]
-            loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
+            loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
       · intro x pos m hm
         by_cases hxn : x = pre.nextInputId
         · subst x; rw [Function.update_self, hg'Marks] at hm; simp at hm
@@ -13719,6 +13738,7 @@ theorem dag_step_simple {F : List MultiProcess.Transcript} {W : MultiProcess.Art
     {pre post : Layered.Host.SimpleStateM6} {draws draws' : Draws}
     (laws : StdLibraryLaws)
     (hFk : F[k]? = some tr) (hevAt : tr[i]? = some ev)
+    (ordinary : pre.Ordinary)
     (hstep : Layered.Host.SimpleStepM6 pureM6Program (MultiProcess.UsedSnapshotWrite W k i) draws pre ev post draws')
     {kPre : InputId → Model.KM} {gPre : InputId → RepGhost}
     {cpStackPre : InputId → List MultiProcess.OpenCheckpoint} {ctrPre : InputId → Nat}
@@ -13743,19 +13763,19 @@ theorem dag_step_simple {F : List MultiProcess.Transcript} {W : MultiProcess.Art
   by_cases himp : ∃ j arg bs h p, ev = ⟨.importModuleArtifact j arg bs h, .Ok p⟩
   · obtain ⟨j, arg, bs, h, p, hev⟩ := himp
     exact dag_step_import_simple hFk hevAt hstep hnc hsim hmsPre hmsPost hsync hmarks hfrozens hreg hev
-  by_cases hlb : ∃ bs secs tc th j,
-      ev = ⟨.loadBootstrapMapped bs secs tc th, .Ok j⟩ ∨
-      ev = ⟨.loadBootstrapMappedRoot bs secs tc th, .Ok j⟩
-  · obtain ⟨bs, secs, tc, th, j, hev⟩ := hlb
+  by_cases hlb : ∃ bs secs tc th enabled j,
+      ev = ⟨.loadBootstrapMapped bs secs tc th enabled, .Ok j⟩ ∨
+      ev = ⟨.loadBootstrapMappedRoot bs secs tc th enabled, .Ok j⟩
+  · obtain ⟨bs, secs, tc, th, enabled, j, hev⟩ := hlb
     exact dag_step_loadBootstrap_simple laws hFk hevAt hstep hsim hmsPre hmsPost hsync hmarks hfrozens hreg hev
   by_cases hth : ∃ fid th j, ev = ⟨.thaw fid th, j⟩
   · obtain ⟨fid, th, j, hev⟩ := hth
     exact dag_step_thaw_simple hFk hevAt hstep hsim hmsPre hmsPost hsync hmarks hfrozens hev
       (huniqF fid)
-  exact dag_step_local_simple laws hFk hevAt hstep hnc hsim hmsPre hmsPost hsync hcp hmarks hfrozens hreg
+  exact dag_step_local_simple laws hFk hevAt ordinary hstep hnc hsim hmsPre hmsPost hsync hcp hmarks hfrozens hreg
     ⟨fun j arg bs h p hev => himp ⟨j, arg, bs, h, p, hev⟩,
-     fun bs secs tc th j hev => hlb ⟨bs, secs, tc, th, j, .inl hev⟩,
-     fun bs secs tc th j hev => hlb ⟨bs, secs, tc, th, j, .inr hev⟩,
+     fun bs secs tc th enabled j hev => hlb ⟨bs, secs, tc, th, enabled, j, .inl hev⟩,
+     fun bs secs tc th enabled j hev => hlb ⟨bs, secs, tc, th, enabled, j, .inr hev⟩,
      fun fid th j hev => hth ⟨fid, th, j, hev⟩⟩
     huniqRoll hlt
 
@@ -13815,13 +13835,13 @@ private theorem acceptedDagState_succ_congr {F : List MultiProcess.Transcript} {
             rw [ihStep, ihT, hcur]
           · exact ihStep
         · exact ihStep
-      | .session (.newInput _), _ | .session (.mkStrName ..), _ | .session (.mkNumName ..), _
+      | .session (.newInput _ _), _ | .session (.mkStrName ..), _ | .session (.mkNumName ..), _
       | .session (.level ..), _ | .session (.node ..), _ | .session (.appendNode ..), _ | .session (.declare ..), _
       | .session (.flush _), _ | .session (.checkpoint _), _ | .session (.commitCheckpoint ..), _
       | .session (.rollbackCheckpoint ..), _ | .session (.whnfUnder ..), _ | .session (.inferUnder ..), _
       | .session (.defEqUnder ..), _ | .session (.inspect ..), _ | .session (.viewOp ..), _
       | .session (.releaseCheckingMemory _), _ | .session (.takeRelease _), _
-      | .newRoot _, _ | .nameNativeModule .., _ | .registerUnexposedDefs .., _ | .enterRootView .., _
+      | .newRoot _ _, _ | .nameNativeModule .., _ | .registerUnexposedDefs .., _ | .enterRootView .., _
       | .beginModuleArtifact .., _ | .commitModuleArtifact .., _
       | .rollbackModuleArtifact .., _ | .importModuleArtifact .., .Err _
       | .writeBootstrap .., _ | .loadBootstrapMapped .., .Err _
@@ -13975,7 +13995,7 @@ private theorem simpleStepM6_nextInputId_le {relied : Prop} {draws draws' : Draw
     simp only [Layered.Host.simpleLeaveStateM6, Option.map_eq_some_iff] at hleave
     obtain ⟨s', hs', rfl⟩ := hleave
     cases sc with
-    | newInput _ =>
+    | newInput _ _ =>
       simp only [simpleLeaveState] at hs'
       by_cases hr : ret = pre.toSession.nextInputId <;> simp [hr] at hs'
       rw [← hs']; exact Nat.le_succ _
@@ -13988,7 +14008,7 @@ private theorem simpleStepM6_nextInputId_le {relied : Prop} {draws draws' : Draw
     | _ =>
       simp only [simpleLeaveState] at hs'
       rw [← Option.some.inj hs']; exact le_rfl
-  | newRoot _ =>
+  | newRoot _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6] at hleave
     by_cases hr : ret = pre.nextInputId <;> simp [hr] at hleave
     rw [← hleave]; exact Nat.le_succ _
@@ -14022,12 +14042,12 @@ private theorem simpleStepM6_nextInputId_le {relied : Prop} {draws draws' : Draw
     cases ret <;> cases out <;> simp at hleave
     · rw [← hleave]
     · rw [← hleave.2]
-  | loadBootstrapMapped _ _ _ _ =>
+  | loadBootstrapMapped _ _ _ _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6, Layered.Host.simpleLoadLeaveState] at hleave
     cases ret <;> cases out <;> simp at hleave
     · rw [← hleave.2]; exact Nat.le_succ _
     · rw [← hleave.2]
-  | loadBootstrapMappedRoot _ _ _ _ =>
+  | loadBootstrapMappedRoot _ _ _ _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6, Layered.Host.simpleLoadLeaveState] at hleave
     cases ret <;> cases out <;> simp at hleave
     · rw [← hleave.2]; exact Nat.le_succ _
@@ -14056,13 +14076,13 @@ private theorem simpleStepM6_alloc_nextInputId {relied : Prop} {draws draws' : D
   cases c with
   | session sc =>
     cases sc with
-    | newInput _ =>
+    | newInput _ _ =>
       simp only [Layered.Host.simpleLeaveStateM6, Option.map_eq_some_iff, simpleLeaveState] at hleave
       obtain ⟨s', hs', rfl⟩ := hleave
       by_cases hr : ret = pre.toSession.nextInputId <;> simp [hr] at hs'
       rw [← hs']; exact ⟨by simp [MultiProcess.Event.input?, hr, Layered.Host.SimpleStateM6.toSession], rfl⟩
     | _ => simp [IsAllocEventM6] at ha
-  | newRoot _ =>
+  | newRoot _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6] at hleave
     by_cases hr : ret = pre.nextInputId <;> simp [hr] at hleave
     rw [← hleave]; exact ⟨by simp [MultiProcess.Event.input?, hr], rfl⟩
@@ -14070,7 +14090,7 @@ private theorem simpleStepM6_alloc_nextInputId {relied : Prop} {draws draws' : D
     simp only [Layered.Host.simpleLeaveStateM6] at hleave
     by_cases hr : ret = pre.nextInputId <;> simp [hr] at hleave
     rw [← hleave]; exact ⟨by simp [MultiProcess.Event.input?, hr], rfl⟩
-  | loadBootstrapMapped _ _ _ _ =>
+  | loadBootstrapMapped _ _ _ _ _ =>
     cases ret with
     | Err _ => simp [IsAllocEventM6] at ha
     | Ok j =>
@@ -14080,7 +14100,7 @@ private theorem simpleStepM6_alloc_nextInputId {relied : Prop} {draws draws' : D
       | Ok inp' =>
         by_cases hr : j = pre.nextInputId <;> simp [hr] at hleave
         rw [← hleave]; exact ⟨by simp [MultiProcess.Event.input?, hr], rfl⟩
-  | loadBootstrapMappedRoot _ _ _ _ =>
+  | loadBootstrapMappedRoot _ _ _ _ _ =>
     cases ret with
     | Err _ => simp [IsAllocEventM6] at ha
     | Ok j =>
@@ -14117,7 +14137,7 @@ private theorem simpleStepM6_input_lt_post {relied : Prop} {draws draws' : Draws
       cases c with
       | session sc =>
         cases sc with
-        | newInput _ => exact absurd trivial ha
+        | newInput _ _ => exact absurd trivial ha
         | mkStrName i _ s =>
           have hi : i = iid := by simpa [MultiProcess.Event.input?, MultiProcess.Call.targetInput, Call.targetInput] using hinp
           subst hi; simp only [Layered.Host.simpleArgsAtM6, simpleArgsAt, Layered.Host.SimpleStateM6.toSession] at hargs
@@ -14146,11 +14166,11 @@ private theorem simpleStepM6_input_lt_post {relied : Prop} {draws draws' : Draws
         | checkpoint i | inspect i _ | viewOp i _ | releaseCheckingMemory i | takeRelease i =>
           have hi : i = iid := by simpa [MultiProcess.Event.input?, MultiProcess.Call.targetInput, Call.targetInput] using hinp
           subst hi; exact ⟨_, hargs⟩
-      | newRoot _ => exact absurd trivial ha
+      | newRoot _ _ => exact absurd trivial ha
       | thaw _ _ => exact absurd trivial ha
-      | loadBootstrapMapped _ _ _ _ =>
+      | loadBootstrapMapped _ _ _ _ _ =>
         cases ret with | Ok _ => exact absurd trivial ha | Err _ => simp [MultiProcess.Event.input?, MultiProcess.Call.targetInput] at hinp
-      | loadBootstrapMappedRoot _ _ _ _ =>
+      | loadBootstrapMappedRoot _ _ _ _ _ =>
         cases ret with | Ok _ => exact absurd trivial ha | Err _ => simp [MultiProcess.Event.input?, MultiProcess.Call.targetInput] at hinp
       | nameNativeModule i _ _ | registerUnexposedDefs i _ _ | enterRootView i _ _ _ _ _ _ | beginModuleArtifact i _
       | importModuleArtifact i _ _ _ | writeBootstrap i _ _ _ | freeze i =>
@@ -14202,7 +14222,7 @@ private theorem simpleStepM6_inputs_lt_post {relied : Prop} {draws draws' : Draw
     have hpostIn : post.inputs = s'.inputs := by rw [← hpost]; rfl
     have hpostNext : post.nextInputId = s'.nextInputId := by rw [← hpost]; rfl
     cases sc with
-    | newInput _ =>
+    | newInput _ _ =>
       simp only [simpleLeaveState] at hs'
       by_cases hr : ret = pre.toSession.nextInputId <;> simp [hr] at hs'
       rw [hpostIn, ← hs'] at hj
@@ -14236,7 +14256,7 @@ private theorem simpleStepM6_inputs_lt_post {relied : Prop} {draws draws' : Draw
     | viewOp i _ | releaseCheckingMemory i | takeRelease i =>
       simp only [simpleLeaveState] at hs'
       exact hupdLive i out args.down hargs (by rw [hpostIn, ← Option.some.inj hs']; rfl)
-  | newRoot _ =>
+  | newRoot _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6] at hleave
     by_cases hr : ret = pre.nextInputId <;> simp [hr] at hleave
     exact halloc out hleave.symm
@@ -14273,7 +14293,7 @@ private theorem simpleStepM6_inputs_lt_post {relied : Prop} {draws draws' : Draw
     cases ret <;> cases out <;> simp at hleave
     · rw [← hleave] at hj ⊢; exact hpreLt j inp hj
     · rw [← hleave.2] at hj ⊢; exact hpreLt j inp hj
-  | loadBootstrapMapped _ _ _ _ | loadBootstrapMappedRoot _ _ _ _ =>
+  | loadBootstrapMapped _ _ _ _ _ | loadBootstrapMappedRoot _ _ _ _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6, Layered.Host.simpleLoadLeaveState] at hleave
     cases ret <;> cases out <;> simp at hleave
     · exact halloc _ hleave.2.symm
@@ -14307,15 +14327,17 @@ private theorem simpleStepsM6_trace {relied : Nat → Prop} {i₀ : Nat}
           (st t).AfterCallerOps pre ∧
           Layered.Host.SimpleStepM6 pureM6Program (relied (i₀ + t)) (dr t) pre (rest[t]'ht)
             (st (t + 1)) (dr (t + 1))) ∧
+      (∀ t, t < rest.length → (st t).Ordinary) ∧
       (∀ t, rest.length ≤ t → st t = st rest.length) := by
   induction hsteps with
   | @nil i st dr =>
-    exact ⟨fun _ => st, fun _ => dr, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _), fun _ _ => rfl⟩
-  | @cons i st pre post dr dr' ev rest hdrops hstep htail ih =>
-    obtain ⟨stT, drT, hst0, hdr0, hstepT, hfreezeT⟩ := ih
+    exact ⟨fun _ => st, fun _ => dr, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _),
+      fun _ h => absurd h (Nat.not_lt_zero _), fun _ _ => rfl⟩
+  | @cons i st pre post dr dr' ev rest ordinary hdrops hstep htail ih =>
+    obtain ⟨stT, drT, hst0, hdr0, hstepT, hordinaryT, hfreezeT⟩ := ih
     refine ⟨fun t => match t with | 0 => st | t' + 1 => stT t',
             fun t => match t with | 0 => dr | t' + 1 => drT t',
-            rfl, rfl, ?_, ?_⟩
+            rfl, rfl, ?_, ?_, ?_⟩
     · intro t ht
       cases t with
       | zero =>
@@ -14325,6 +14347,10 @@ private theorem simpleStepsM6_trace {relied : Nat → Prop} {i₀ : Nat}
         have ht' : t' < rest.length := Nat.lt_of_succ_lt_succ ht
         have hidx : i + (t' + 1) = (i + 1) + t' := by omega
         simpa [hidx] using hstepT t' ht'
+    · intro t ht
+      cases t with
+      | zero => exact ordinary
+      | succ t => exact hordinaryT t (Nat.lt_of_succ_lt_succ ht)
     · intro t ht
       cases t with
       | zero => simp at ht
@@ -14403,7 +14429,7 @@ private theorem simpleStepM6_counters_le {relied : Prop} {draws draws' : Draws}
     simp only [Layered.Host.simpleLeaveStateM6, Option.map_eq_some_iff] at hleave
     obtain ⟨s', hs', rfl⟩ := hleave
     cases sc with
-    | newInput _ =>
+    | newInput _ _ =>
       simp only [simpleLeaveState] at hs'
       by_cases hr : ret = pre.toSession.nextInputId <;> simp [hr] at hs'
       rw [← hs']; exact ⟨le_rfl, le_rfl, le_rfl⟩
@@ -14416,7 +14442,7 @@ private theorem simpleStepM6_counters_le {relied : Prop} {draws draws' : Draws}
     | _ =>
       simp only [simpleLeaveState] at hs'
       rw [← Option.some.inj hs']; exact ⟨le_rfl, le_rfl, le_rfl⟩
-  | newRoot _ | thaw _ _ =>
+  | newRoot _ _ | thaw _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6] at hleave
     by_cases hr : ret = pre.nextInputId <;> simp [hr] at hleave
     rw [← hleave]; exact ⟨le_rfl, le_rfl, le_rfl⟩
@@ -14446,7 +14472,7 @@ private theorem simpleStepM6_counters_le {relied : Prop} {draws draws' : Draws}
     cases ret <;> cases out <;> simp at hleave
     · rw [← hleave]; exact ⟨le_rfl, le_rfl, le_rfl⟩
     · rw [← hleave.2]; exact ⟨le_rfl, le_rfl, le_rfl⟩
-  | loadBootstrapMapped _ _ _ _ | loadBootstrapMappedRoot _ _ _ _ =>
+  | loadBootstrapMapped _ _ _ _ _ | loadBootstrapMappedRoot _ _ _ _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6, Layered.Host.simpleLoadLeaveState] at hleave
     cases ret <;> cases out <;> simp at hleave
     · rw [← hleave.2]; exact ⟨le_rfl, le_rfl, le_rfl⟩
@@ -14744,7 +14770,7 @@ private theorem simpleTrace_cpStackTokensLt {relied : Nat → Prop} {tr : MultiP
             | _ => exact hltOfPrev iid oc (by rw [hst]; exact hoc)
         | Err _ => exact hltOfPrev iid oc hoc
       | thaw _ _ => simp at hoc
-      | loadBootstrapMapped _ _ _ _ | loadBootstrapMappedRoot _ _ _ _ =>
+      | loadBootstrapMapped _ _ _ _ _ | loadBootstrapMappedRoot _ _ _ _ _ =>
         cases ret with
         | Ok _ => simp at hoc
         | Err _ => exact hltOfPrev iid oc hoc
@@ -14888,43 +14914,10 @@ private theorem dagSiteOK_congr {F : List MultiProcess.Transcript} {W : MultiPro
   · intro iidJ cpJ argJ provJ bytes hh heq; rw [← hkPre, ← haccI iidJ]; exact h9 iidJ cpJ argJ provJ bytes hh heq
   · intro iidJ pathJ secs tc bytes heq hrel; rw [← hkPre, ← haccI iidJ]; exact h10 iidJ pathJ secs tc bytes heq hrel
 
-/-- Strong-induction DAG trace simulation along `W.rank` (up to `maxRankOf F W`) over
-`SimpleSystem.RunsOf pureM6Program F W`: either `F` exhibits an explicit BLAKE3 collision,
-or there exist handle meanings `ms`, import renamings `importRen`, and per-site `KM` states
-satisfying `ReadableDag` and `DagTraceSimAt` on every process in `F`. -/
-theorem dag_trace_sim {F : List MultiProcess.Transcript} (W : MultiProcess.ArtifactProvenance F)
-    (laws : StdLibraryLaws)
-    (hruns : Layered.Host.SimpleSystem.RunsOf pureM6Program F W) :
-    MultiProcess.HasBlake3Collision F ∨
-    ∃ (ms : Nat → Nat → InputId → HandleInterp)
-      (importRen : Model.EventPos → Model.Renaming)
-      (kAt : Nat → Nat → InputId → Model.KM),
-      MultiProcess.ValidFamilyInterp F W ms ∧
-      ∀ (k : Nat) (tr : MultiProcess.Transcript), F[k]? = some tr → DagTraceSimAt F W ms importRen kAt k tr := by
-  by_cases hnc : Model.NoHashCollision MultiProcess.blake3 (MultiProcess.emittedSections F)
-  · right
-    have hrunOpt : ∀ k : Nat, ∃ p : (Nat → Layered.Host.SimpleStateM6) × (Nat → Draws),
-        ∀ tr, F[k]? = some tr →
-          p.1 0 = Layered.Host.SimpleStateM6.empty ∧
-          p.2 0 = [] ∧
-          (∀ t (ht : t < tr.length),
-            ∃ pre : Layered.Host.SimpleStateM6,
-              (p.1 t).AfterCallerOps pre ∧
-              Layered.Host.SimpleStepM6 pureM6Program (MultiProcess.UsedSnapshotWrite W k t) (p.2 t) pre (tr[t]'ht)
-                (p.1 (t + 1)) (p.2 (t + 1))) ∧
-          (∀ t, tr.length ≤ t → p.1 t = p.1 tr.length) := by
-      intro k
-      cases hFk : F[k]? with
-      | none => exact ⟨(fun _ => Layered.Host.SimpleStateM6.empty, fun _ => []), fun _ h => by cases h⟩
-      | some tr =>
-        obtain ⟨st, dr, h0, hd0, hst, hfr⟩ := simpleStepsM6_trace (hruns k tr hFk)
-        exact ⟨(st, dr), fun tr' h' => by
-          obtain rfl : tr = tr' := Option.some.inj h'
-          refine ⟨h0, hd0, fun t ht => ?_, hfr⟩
-          simpa using hst t ht⟩
-    let stOf : Nat → Nat → Layered.Host.SimpleStateM6 := fun k => (Classical.choose (hrunOpt k)).1
-    let drOf : Nat → Nat → Draws := fun k => (Classical.choose (hrunOpt k)).2
-    have hrunSpec : ∀ k tr, F[k]? = some tr →
+/-- Process states and draws at the cuts of the given executions, including all cache producers. -/
+def DagHistory {F : List MultiProcess.Transcript} (W : MultiProcess.ArtifactProvenance F)
+    (stOf : Nat → Nat → Layered.Host.SimpleStateM6) (drOf : Nat → Nat → Draws) : Prop :=
+  ∀ k tr, F[k]? = some tr →
         stOf k 0 = Layered.Host.SimpleStateM6.empty ∧
         drOf k 0 = [] ∧
         (∀ t (ht : t < tr.length),
@@ -14932,8 +14925,25 @@ theorem dag_trace_sim {F : List MultiProcess.Transcript} (W : MultiProcess.Artif
             (stOf k t).AfterCallerOps pre ∧
             Layered.Host.SimpleStepM6 pureM6Program (MultiProcess.UsedSnapshotWrite W k t) (drOf k t) pre (tr[t]'ht)
               (stOf k (t + 1)) (drOf k (t + 1))) ∧
-        (∀ t, tr.length ≤ t → stOf k t = stOf k tr.length) :=
-      fun k tr hFk => Classical.choose_spec (hrunOpt k) tr hFk
+        (∀ t, t < tr.length → (stOf k t).Ordinary) ∧
+        (∀ t, tr.length ≤ t → stOf k t = stOf k tr.length)
+
+/-- Keep the physical states fixed during rank induction so that the queue bound applies
+to the jobs of these very executions. -/
+theorem dag_trace_on {F : List MultiProcess.Transcript} (W : MultiProcess.ArtifactProvenance F)
+    (laws : StdLibraryLaws)
+    {stOf : Nat → Nat → Layered.Host.SimpleStateM6} {drOf : Nat → Nat → Draws}
+    (hrunSpec : DagHistory W stOf drOf) :
+    MultiProcess.HasBlake3Collision F ∨
+    (∀ k tr, F[k]? = some tr → ∀ t, t ≤ tr.length →
+      ∀ iid inp, (stOf k t).inputs iid = some inp → Leap.Host.PagesRel.OrdinaryQueue inp) ∧
+    ∃ (ms : Nat → Nat → InputId → HandleInterp)
+      (importRen : Model.EventPos → Model.Renaming)
+      (kAt : Nat → Nat → InputId → Model.KM),
+      MultiProcess.ValidFamilyInterp F W ms ∧
+      ∀ (k : Nat) (tr : MultiProcess.Transcript), F[k]? = some tr → DagTraceSimAt F W ms importRen kAt k tr := by
+  by_cases hnc : Model.NoHashCollision MultiProcess.blake3 (MultiProcess.emittedSections F)
+  · right
     let ms : Nat → Nat → InputId → HandleInterp :=
       fun k i iid => meaningAtM6 (stOf k) i iid
     have hms0 : ∀ k tr, F[k]? = some tr → MeaningMatchesStateM6 (stOf k 0) (ms k 0) := by
@@ -14985,7 +14995,7 @@ theorem dag_trace_sim {F : List MultiProcess.Transcript} (W : MultiProcess.Artif
               exact ⟨DagStepWitness.default, fun _ h => by cases h⟩
             | some tr =>
               by_cases hi : s.step < tr.length
-              · obtain ⟨hst0, hdr0, hstepS, _⟩ := hrunSpec s.run tr hFk
+              · obtain ⟨hst0, hdr0, hstepS, ho, _⟩ := hrunSpec s.run tr hFk
                 obtain ⟨pre, hdrops, hstep⟩ := hstepS s.step hi
                 -- Assemble `CertReg` at `s` from `hOK` on all strictly lower-ranked sites.
                 have hreg : CertReg F W ms ren (kAtOf kPost) s := by
@@ -15057,7 +15067,8 @@ theorem dag_trace_sim {F : List MultiProcess.Transcript} (W : MultiProcess.Artif
                   | modInner m => exact hdrops.2.2.1 ▸ h0
                 obtain ⟨renAt, kP, gP, cpP, ctrP, fmP, fmsP,
                     hsimP, hcpP, hsyncP, hmesP, hreadP, hmkP, hfrP, hsettleP, hsecP, hsnapP⟩ :=
-                  dag_step_simple laws hFk (List.getElem?_eq_getElem hi) hstep hnc hsimPre hmsPre
+                  dag_step_simple laws hFk (List.getElem?_eq_getElem hi)
+                    ((ho s.step hi).afterCallerOps hdrops) hstep hnc hsimPre hmsPre
                     (hmsStepEq s.run s.step) hsyncPre hcpPre hmkPre hfrPre hreg huniqF huniqRoll hltPre
                 have hnextLe : pre.nextInputId ≤ (stOf s.run (s.step + 1)).nextInputId :=
                   simpleStepM6_nextInputId_le hstep
@@ -15162,11 +15173,21 @@ theorem dag_trace_sim {F : List MultiProcess.Transcript} (W : MultiProcess.Artif
     have hSiteAll : ∀ k tr, F[k]? = some tr → ∀ i (hi : i < tr.length),
         DagSiteOK F W stOf drOf ms ren kPost gPost cpStackPost ctrPost fmPost fmsPost k i tr hi :=
       fun k tr hFk i hi => hOK k tr hFk i hi (hRmax k tr hFk i hi)
-    refine ⟨ms, ren, kAtOf kPost, ?_, ?_⟩
+    refine ⟨?_, ms, ren, kAtOf kPost, ?_, ?_⟩
+    · intro k tr hFk t bound iid inp present ready
+      cases t with
+      | zero =>
+        rw [(hrunSpec k tr hFk).1] at present
+        cases present
+      | succ i =>
+        have rep := (hSiteAll k tr hFk i (Nat.lt_of_succ_le bound)).1.liveInv iid inp present
+        split at rep
+        · exact absurd (rep.failed.1.symm.trans ready) (by decide)
+        · exact fun job mem => (rep.jobs.jobs job mem).uncertified
     · -- `ReadableDag F W ms`
       refine ⟨?_, ?_, ?_⟩
       · intro k tr hFk
-        obtain ⟨hst0, _, _, hfr⟩ := hrunSpec k tr hFk
+        obtain ⟨hst0, _, _, _, hfr⟩ := hrunSpec k tr hFk
         have hmsLe : ∀ i ≤ tr.length, MeaningMatchesStateM6 (stOf k i) (ms k i) := by
           intro i hi
           cases i with
@@ -15206,10 +15227,10 @@ theorem dag_trace_sim {F : List MultiProcess.Transcript} (W : MultiProcess.Artif
       · intro k i j tr fid threads iidF iid' hFk hj hfr hth
         obtain ⟨hi, hEq⟩ := List.getElem?_eq_some_iff.mp hth
         exact (hSiteAll k tr hFk i hi).2.2.2.2.1.thawInherits j fid threads iidF iid' hEq hj hfr
-      · intro k i trK ev bytes secsL secsW tcL tcW threads iid' t trJ iidJ pathJ
+      · intro k i trK ev bytes secsL secsW tcL tcW threads enabled iid' t trJ iidJ pathJ
           hFk hev hlb hsrc hFt hwb
         obtain ⟨hi, hEq⟩ := List.getElem?_eq_some_iff.mp hev
-        exact (hSiteAll k trK hFk i hi).2.2.2.2.1.loadInherits bytes secsL secsW tcL tcW threads iid'
+        exact (hSiteAll k trK hFk i hi).2.2.2.2.1.loadInherits bytes secsL secsW tcL tcW threads enabled iid'
           t trJ iidJ pathJ (hEq ▸ hlb) hsrc hFt hwb
     · -- `DagTraceSimAt F W ms ren (kAtOf kPost) k tr`
       intro k tr hFk
@@ -15252,6 +15273,46 @@ theorem dag_trace_sim {F : List MultiProcess.Transcript} (W : MultiProcess.Artif
           simp only [List.take_take, Nat.min_eq_left hscale] at hTakeComp
           exact htakeEq.trans hTakeComp
   · exact .inl ((hasBlake3CollisionM6_iff_not_noHashCollision F).mpr hnc)
+
+/-- Strong-induction DAG trace simulation along `W.rank` (up to `maxRankOf F W`) over
+`SimpleSystem.RunsOf pureM6Program F W`: either `F` exhibits an explicit BLAKE3 collision,
+or there exist handle meanings `ms`, import renamings `importRen`, and per-site `KM` states
+satisfying `ReadableDag` and `DagTraceSimAt` on every process in `F`. -/
+theorem dag_trace_sim {F : List MultiProcess.Transcript} (W : MultiProcess.ArtifactProvenance F)
+    (laws : StdLibraryLaws)
+    (hruns : Layered.Host.SimpleSystem.RunsOf pureM6Program F W) :
+    MultiProcess.HasBlake3Collision F ∨
+    ∃ (ms : Nat → Nat → InputId → HandleInterp)
+      (importRen : Model.EventPos → Model.Renaming)
+      (kAt : Nat → Nat → InputId → Model.KM),
+      MultiProcess.ValidFamilyInterp F W ms ∧
+      ∀ (k : Nat) (tr : MultiProcess.Transcript), F[k]? = some tr → DagTraceSimAt F W ms importRen kAt k tr := by
+  have hrunOpt : ∀ k : Nat, ∃ p : (Nat → Layered.Host.SimpleStateM6) × (Nat → Draws),
+      ∀ tr, F[k]? = some tr →
+        p.1 0 = Layered.Host.SimpleStateM6.empty ∧
+        p.2 0 = [] ∧
+        (∀ t (ht : t < tr.length),
+          ∃ pre : Layered.Host.SimpleStateM6,
+            (p.1 t).AfterCallerOps pre ∧
+            Layered.Host.SimpleStepM6 pureM6Program (MultiProcess.UsedSnapshotWrite W k t) (p.2 t) pre (tr[t]'ht)
+              (p.1 (t + 1)) (p.2 (t + 1))) ∧
+        (∀ t, t < tr.length → (p.1 t).Ordinary) ∧
+        (∀ t, tr.length ≤ t → p.1 t = p.1 tr.length) := by
+    intro k
+    cases hFk : F[k]? with
+    | none => exact ⟨(fun _ => Layered.Host.SimpleStateM6.empty, fun _ => []), fun _ h => by cases h⟩
+    | some tr =>
+      obtain ⟨st, dr, h0, hd0, hst, ho, hfr⟩ := simpleStepsM6_trace (hruns k tr hFk)
+      exact ⟨(st, dr), fun tr' h' => by
+        obtain rfl : tr = tr' := Option.some.inj h'
+        refine ⟨h0, hd0, fun t ht => ?_, ho, hfr⟩
+        simpa using hst t ht⟩
+  let stOf : Nat → Nat → Layered.Host.SimpleStateM6 := fun k => (Classical.choose (hrunOpt k)).1
+  let drOf : Nat → Nat → Draws := fun k => (Classical.choose (hrunOpt k)).2
+  rcases dag_trace_on W laws (stOf := stOf) (drOf := drOf)
+      (fun k tr hFk => Classical.choose_spec (hrunOpt k) tr hFk) with h | ⟨_, sim⟩
+  · exact .inl h
+  · exact .inr sim
 
 /-! ### 6. M6d per-part consistency & top-level `kernel_sound_multi_process_assembled` -/
 
@@ -16015,7 +16076,7 @@ private theorem modelEventSimM6_allRows {tr : MultiProcess.Transcript} {ms : Nat
           refine ⟨e, ?_, inRows⟩
           simp only [Model.KM.toK, List.map_append] at inEntries ⊢
           exact List.mem_append_left _ inEntries)
-    | .session (.newInput _), _ =>
+    | .session (.newInput _ _), _ =>
       exact absurd trivial hna
     | .session (.rollbackCheckpoint iid' tid), .Err _ =>
       obtain ⟨tids, tids', hs⟩ := hsim
@@ -16037,7 +16098,7 @@ private theorem modelEventSimM6_allRows {tr : MultiProcess.Transcript} {ms : Nat
     | .session (.releaseCheckingMemory _), _ | .session (.takeRelease _), _ =>
       obtain ⟨tids, tids', hs⟩ := hsim
       exact Leap.Statement.modelEventSim_allRows hs (fun ⟨_, h⟩ => by cases h)
-    | .newRoot _, _ | .thaw _ _, _ =>
+    | .newRoot _ _, _ | .thaw _ _, _ =>
       exact absurd trivial hna
     | .loadBootstrapMapped .., .Ok _ | .loadBootstrapMappedRoot .., .Ok _ =>
       exact absurd trivial hna
@@ -16109,7 +16170,7 @@ private theorem modelEventSimM6_failed_frozen {tr : MultiProcess.Transcript} {ms
       cases stepped with
       | declareIdentical live | declareNow live | declareDeferred live =>
         cases hf.symm.trans live
-    | .session (.newInput _), _ =>
+    | .session (.newInput _ _), _ =>
       exact absurd trivial hna
     | .session (.rollbackCheckpoint iid' tid), .Err _ =>
       obtain ⟨tids, tids', hs⟩ := hsim
@@ -16131,7 +16192,7 @@ private theorem modelEventSimM6_failed_frozen {tr : MultiProcess.Transcript} {ms
     | .session (.releaseCheckingMemory _), _ | .session (.takeRelease _), _ =>
       obtain ⟨tids, tids', hs⟩ := hsim
       exact Leap.Statement.modelEventSim_failed_frozen hs (fun ⟨_, h⟩ => by cases h) hf
-    | .newRoot _, _ | .thaw _ _, _ =>
+    | .newRoot _ _, _ | .thaw _ _, _ =>
       exact absurd trivial hna
     | .loadBootstrapMapped .., .Ok _ | .loadBootstrapMappedRoot .., .Ok _ =>
       exact absurd trivial hna
@@ -16554,19 +16615,88 @@ theorem pure_kernel_sound_multi_process (lib : StdLibraryLaws)
 every concurrent M6 run of build `b` refines a simple-host run of `pureM6Program` under the same
 `relied` write predicate (supplying `relied → published = ev.published`, page-cache / reference-count /
 file reply rules, and draw freshness). -/
-theorem runsM6_to_simpleHost {b : BuildIdentity}
+theorem runsM6_to_simpleHost {b : BuildIdentity} {scope : MultiProcess.ExecutionScope}
     {relied : Nat → Prop} {tr : MultiProcess.Transcript}
-    (hrun : MultiProcess.Runs b relied tr) :
+    (hrun : MultiProcess.Runs b scope relied tr) :
     Layered.Host.SimpleHost.RunsM6Of pureM6Program relied tr := by
-  obtain ⟨pref, ⟨σ, hconc⟩, rfl⟩ := hrun
-  exact Layered.Host.M6Refinement.execToConcurrentM6_to_simpleHost hconc
+  obtain ⟨pref, ⟨σ, hconc, covered⟩, rfl⟩ := hrun
+  exact Layered.Host.M6Refinement.execToConcurrentM6_to_simpleHost hconc covered
 
 /-- Family-level Layer (B) seam specializing `runsM6_to_simpleHost` at `relied := ReliedWrite W k`. -/
 theorem runsM6_to_simpleSystem {b : BuildIdentity}
     {F : List MultiProcess.Transcript} (W : MultiProcess.ArtifactProvenance F)
-    (hruns : ∀ (k : Nat) tr, F[k]? = some tr → MultiProcess.Runs b (MultiProcess.UsedSnapshotWrite W k) tr) :
-    Layered.Host.SimpleSystem.RunsOf pureM6Program F W :=
-  fun k tr hk => runsM6_to_simpleHost (hruns k tr hk)
+    (hruns : MultiProcess.FamilyRuns b W) :
+    Layered.Host.SimpleSystem.RunsOf pureM6Program F W := by
+  obtain ⟨_, covered⟩ := hruns
+  exact fun k tr hk => runsM6_to_simpleHost (covered k tr hk)
+
+open Layered.Host.M6Refinement in
+/-- At each return of this process we use its actual input tables. For the other processes
+the family provides the producer runs needed by the rank induction. -/
+theorem process_queues {b : BuildIdentity} {F : List MultiProcess.Transcript}
+    {W : MultiProcess.ArtifactProvenance F} (laws : StdLibraryLaws)
+    {scope : MultiProcess.ExecutionScope}
+    (runs : ∀ k tr, F[k]? = some tr → MultiProcess.Runs b scope (MultiProcess.UsedSnapshotWrite W k) tr)
+    {index : Nat} {pref : List MultiProcess.CallEvent} {σ : MultiProcess.ConcurrentRuntime}
+    (atIndex : F[index]? = some (pref.map fun ev => ⟨ev.call, ev.ret⟩))
+    (run : MultiProcess.ExecToConcurrent b (MultiProcess.UsedSnapshotWrite W index) pref σ)
+    (covered : scope.covers pref σ) (nocoll : ¬ MultiProcess.HasBlake3Collision F) :
+    ∀ t, t ≤ pref.length → ∀ i input, (MultiProcess.endState (pref.take t)).inputs i = some input →
+      Leap.Host.PagesRel.OrdinaryQueue input := by
+  let chosen (k : Nat) (p : List MultiProcess.CallEvent × MultiProcess.ConcurrentRuntime) : Prop :=
+    F[k]? = some (p.1.map fun ev => ⟨ev.call, ev.ret⟩) ∧
+    MultiProcess.ExecToConcurrent b (MultiProcess.UsedSnapshotWrite W k) p.1 p.2 ∧ scope.covers p.1 p.2
+  have pick : ∀ k, ∃ p, (k = index → p = (pref, σ)) ∧ (∀ tr, F[k]? = some tr → chosen k p) := by
+    intro k
+    by_cases eq : k = index
+    · subst k
+      exact ⟨(pref, σ), fun _ => rfl, fun _ _ => ⟨atIndex, run, covered⟩⟩
+    cases hk : F[k]? with
+    | none => exact ⟨(pref, σ), fun h => absurd h eq, fun _ h => by cases h⟩
+    | some tr =>
+      obtain ⟨p, ⟨r, hr, hc⟩, rfl⟩ := runs k tr hk
+      exact ⟨(p,r), fun h => absurd h eq, fun _ _ => ⟨hk, hr, hc⟩⟩
+  let p := fun k => Classical.choose (pick k)
+  let st := fun k t => (MultiProcess.endState ((p k).1.take t)).toSimple
+  let dr := fun k => m6DrawsBefore (p k).2
+  have hist : DagHistory W st dr := by
+    intro k tr hk
+    obtain ⟨eq, exec, guard⟩ := (Classical.choose_spec (pick k)).2 tr hk
+    have same : tr = (p k).1.map fun ev => ⟨ev.call, ev.ret⟩ := Option.some.inj (hk.symm.trans eq)
+    subst tr
+    obtain ⟨ordinary, steps⟩ := m6_steps_at_cuts exec guard
+    simp only [List.length_map, List.getElem_map]
+    refine ⟨rfl, rfl, steps, ordinary, ?_⟩
+    intro t ht
+    dsimp only [st]
+    rw [List.take_of_length_le ht, List.take_length]
+  have qs := (Or.resolve_left (dag_trace_on W laws hist) nocoll).1 index _ atIndex
+  have same : p index = (pref, σ) := (Classical.choose_spec (pick index)).1 rfl
+  simp only [List.length_map, st, same] at qs
+  exact qs
+
+open Layered.Host.M6Refinement Leap.Host Leap.Host.Occurrence in
+/-- For any covered process and its producers, either two committed sections collide
+or no live worker prefix can issue a verifier request. This includes a pending request
+and a worker unwinding before the caller can wait for it. -/
+theorem family_worker_prefix {b : BuildIdentity} {F : List MultiProcess.Transcript}
+    {W : MultiProcess.ArtifactProvenance F} (laws : StdLibraryLaws)
+    {scope : MultiProcess.ExecutionScope}
+    (runs : ∀ k tr, F[k]? = some tr → MultiProcess.Runs b scope (MultiProcess.UsedSnapshotWrite W k) tr)
+    {index : Nat} {pref : List MultiProcess.CallEvent} {σ : MultiProcess.ConcurrentRuntime}
+    (atIndex : F[index]? = some (pref.map fun ev => ⟨ev.call, ev.ret⟩))
+    (run : MultiProcess.ExecToConcurrent b (MultiProcess.UsedSnapshotWrite W index) pref σ)
+    (covered : scope.covers pref σ)
+    {j : Nat} (hj : j ≤ σ.log.length) {lane : ResourceId σ.p .lane} {saved : Saved σ.code σ.p}
+    (live : saved ∈ (m6States σ j).activations.stack lane)
+    (kind : CatchKind) (a : kind.Arg) (atCatch : saved.entry = catchEntry kind a) :
+    MultiProcess.HasBlake3Collision F ∨
+      ∀ ticket site arg, .enter ticket site arg ∈ bindEvents saved.activation (σ.log.take j) →
+        OutsideTransport site := by
+  by_cases collision : MultiProcess.HasBlake3Collision F
+  · exact .inl collision
+  exact .inr (process_worker_prefix run (process_queues laws runs atIndex run covered collision)
+    hj live kind a atCatch)
 
 /-- Assembled proof of the main multi-process soundness theorem (`Leap.Statement.MultiProcess.kernel_sound`),
 composed from Layer (B) (`runsM6_to_simpleSystem`) and Layer (A) (`pure_kernel_sound_multi_process`). -/
@@ -16579,7 +16709,7 @@ theorem kernel_sound_multi_process_assembled (b : BuildIdentity) (host : StdLibA
 composed from Layer (B) (`runsM6_to_simpleSystem`) and Layer (A) (`pure_kernel_consistent_multi_process`). -/
 theorem kernel_consistent_multi_process_assembled (b : BuildIdentity) (host : StdLibAndImagePremises b) :
     ∀ (F : List MultiProcess.Transcript) (W : MultiProcess.ArtifactProvenance F),
-      (∀ (k : Nat) tr, F[k]? = some tr → MultiProcess.Runs b (MultiProcess.UsedSnapshotWrite W k) tr) →
+      MultiProcess.FamilyRuns b W →
         MultiProcess.ConsistentFamily F W :=
   fun _ W hruns =>
     pure_kernel_consistent_multi_process host.toStdLibraryLaws W (runsM6_to_simpleSystem W hruns)
@@ -16589,7 +16719,7 @@ predecessor typings for the whole family, subject to the same collision alternat
 theorem kernel_constant_prefix_typing_multi_process_assembled
     (b : BuildIdentity) (host : StdLibAndImagePremises b) :
     ∀ (F : List MultiProcess.Transcript) (W : MultiProcess.ArtifactProvenance F),
-      (∀ (k : Nat) (tr : MultiProcess.Transcript), F[k]? = some tr → MultiProcess.Runs b (MultiProcess.UsedSnapshotWrite W k) tr) →
+      MultiProcess.FamilyRuns b W →
       MultiProcess.HasBlake3Collision F ∨
       ∃ (ms : Nat → Nat → InputId → HandleInterp) (importRen : Model.EventPos → Model.Renaming),
         MultiProcess.ValidFamilyInterp F W ms ∧

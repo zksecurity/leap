@@ -1107,6 +1107,21 @@ impl Input {
         }
         self.display(n)
     }
+    /// Original display name of a relocated copy handle without mutating the environment.
+    #[cfg(test)]
+    pub(crate) fn original_copy_name(&self, n: Name) -> Option<Name> {
+        self.views
+            .copy_of
+            .get(&n)
+            .or_else(|| self.views.minted.get(&n))
+            .copied()
+    }
+    /// Read-only view of the copy-name relocation maps (`copy_of`, `minted`).
+    pub(crate) fn copy_name_maps(
+        &self,
+    ) -> (&crate::storage::Map<Name, Name>, &crate::storage::Map<Name, Name>) {
+        (&self.views.copy_of, &self.views.minted)
+    }
     fn display(&mut self, n: Name) -> Name {
         if let Some(&d) = self.views.copy_of.get(&n).or_else(|| self.views.minted.get(&n)) {
             return d;

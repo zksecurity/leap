@@ -215,6 +215,10 @@ struct KernelSection<'a> {
     declared: Vec<Declared>,
 }
 
+// Both readers of the kernel section follow the wire format in kernel/src/artifact/wire.rs.
+pub(crate) const SECTION_MAGIC: &[u8] = b"leap-kernel-section";
+pub(crate) const SECTION_VERSION: u32 = 3;
+
 const CUT: &str = "a kernel section that ends early";
 const LAYOUT: &str = "a kernel section of another layout";
 
@@ -311,7 +315,7 @@ impl<'a> Reader<'a> {
 /// The kernel section `bytes`.
 fn read<'a>(bytes: &'a [u8], names: &mut Names<'a>) -> Result<KernelSection<'a>, String> {
     let mut r = Reader(bytes);
-    if r.bytes(19)? != b"leap-kernel-section" || r.u32()? != 2 { return Err(LAYOUT.into()); }
+    if r.bytes(SECTION_MAGIC.len())? != SECTION_MAGIC || r.u32()? != SECTION_VERSION { return Err(LAYOUT.into()); }
     r.bytes(32 + 1)?;
     let module = std::str::from_utf8(r.blob()?).map_err(|_| LAYOUT)?;
     let mut referenced = Vec::new();
@@ -966,7 +970,7 @@ mod tests {
             every_term(&mut st, None),
             constant(opaque, ty, K::Opaque { value: prop, all: Block::Alone }),
         ];
-        let mut kernel = Kernel::from_input(Input::new(std::num::NonZeroUsize::MIN));
+        let mut kernel = Kernel::from_input(Input::new(std::num::NonZeroUsize::MIN, false));
         kernel.input.name_native_module(0, "M").unwrap();
         let module = Module { index: 0, name: "M", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
         let entered = kernel.input.begin_module_artifact(&module).unwrap();
@@ -1282,7 +1286,7 @@ mod tests {
         };
         let hash = store(Some(&rows.encode()), &kernel);
 
-        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = Input::new(std::num::NonZeroUsize::MIN, false);
         input.name_native_module(0, "M").unwrap();
         input.name_native_module(1, "N").unwrap();
         let module = |index, name, imports| Module { index, name, toolchain: [0; 32], imports, partial_axioms: &[], expose_all: true, expose_private_of: &[] };
@@ -1368,7 +1372,7 @@ mod tests {
             (module, store_for_test(&dir, &header, &[], &[(Section::Constants, &imported), (Section::Kernel, &kernel), (Section::Rows, rows)]).unwrap())
         });
 
-        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = Input::new(std::num::NonZeroUsize::MIN, false);
         input.name_native_module(0, "M").unwrap();
         input.name_native_module(1, "N").unwrap();
         let section = *blake3::hash(&kernel).as_bytes();
@@ -1463,7 +1467,7 @@ mod tests {
     fn built(name: &str, mut st: Store, modules: &[(&'static str, &[u32], &[Const], Vec<Const>)]) -> Built {
         let dir = std::env::temp_dir().join(format!("leap-recorded-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = Input::new(std::num::NonZeroUsize::MIN, false);
         for (i, module) in modules.iter().enumerate() { input.name_native_module(i as u32, module.0).unwrap(); }
         let (mut stored, mut sections, mut listed, mut kernel, mut redeclared) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (i, (name, imports, block, others)) in modules.iter().enumerate() {
@@ -1920,6 +1924,14 @@ mod tests {
         }
         found.sort();
         assert_eq!(found, ["artifact.rs", "recorded.rs"]);
+    }
+
+    #[test]
+    fn a_section_of_another_version_is_refused() {
+        let (st, constants, mut kernel) = module();
+        let start = SECTION_MAGIC.len();
+        kernel[start..start + 4].copy_from_slice(&(SECTION_VERSION - 1).to_le_bytes());
+        assert_eq!(compare(&listing(&st, &constants), &kernel).err(), Some(LAYOUT.into()));
     }
 
     #[test]

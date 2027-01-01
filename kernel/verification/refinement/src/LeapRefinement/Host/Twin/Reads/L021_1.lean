@@ -11,4 +11,5 @@ meta import LeapRefinement.Host.ReadsCores
 @[expose] public section
 
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L021_1 Kernel.parse.Input.mutual_definitions
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L021_1 Kernel.vlean.hasher.StatementHasher.certify_theorem
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L021_1

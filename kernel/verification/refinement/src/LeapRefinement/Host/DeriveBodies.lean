@@ -113,7 +113,7 @@ def context (inst : Name) (refused : Array Name) (recovers : Bool) : MetaM Conte
           if kernelName n || externalModel env n then
             if let some value := info.value? (allowOpaque := true) then
               for c in value.getUsedConstants do
-                uses := uses.insert c ((uses.getD c #[]).push n)
+                uses := uses.alter c fun prev => some ((prev.getD #[]).push n)
       for (n, info) in env.constants.map₂.toList do
         if (ruleNs inst).isPrefixOf n && !n.isInternal then
           if let some head ← implementedHead info.type then
@@ -121,7 +121,7 @@ def context (inst : Name) (refused : Array Name) (recovers : Bool) : MetaM Conte
         if kernelName n || externalModel env n then
           if let some value := info.value? (allowOpaque := true) then
             for c in value.getUsedConstants do
-              uses := uses.insert c ((uses.getD c #[]).push n)
+              uses := uses.alter c fun prev => some ((prev.getD #[]).push n)
       let mut reaching : NameSet := {}
       -- A rule for `ok (back v)` names a local function the host handed out, not a source function: it marks nothing.
       let heads := rules.toList.map (·.1) |>.filter (· != ``Aeneas.Std.Result.ok)

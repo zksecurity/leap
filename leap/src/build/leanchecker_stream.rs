@@ -5807,7 +5807,7 @@ fn replay_views_stream<R: Read>(
     allowed_axioms_opt: Option<&[&str]>,
     on_eof: impl FnOnce(&mut WireReader<R>) -> Result<(), String>,
 ) -> Result<AxiomCheckResult, String> {
-    let mut input = Input::new(k_threads);
+    let mut input = Input::new(k_threads, false);
     let mut k_names: Vec<kt::Name> = vec![0];
     let mut k_levels: Vec<kt::Level> = vec![input.level(KUniv::Zero)];
 
@@ -6713,7 +6713,7 @@ fn replay_flat_modules(
         mod_trans_imports[idx] = trans;
     }
 
-    let mut input = Input::new(k_threads);
+    let mut input = Input::new(k_threads, false);
     let mut k_names: Vec<kt::Name> = vec![0];
     let mut k_levels: Vec<kt::Level> = vec![input.level(KUniv::Zero)];
 
@@ -6975,7 +6975,7 @@ mod tests {
 
     #[test]
     fn fresh_node_cache_compares_complete_keys_on_collision() {
-        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = Input::new(std::num::NonZeroUsize::MIN, false);
         let mut builder = NodeBuilder::Append(vec![None].into_boxed_slice());
         let prop = builder.build(&mut input, KNode::Sort(0));
         assert_eq!(builder.build(&mut input, KNode::Sort(0)), prop);
@@ -7184,7 +7184,7 @@ mod tests {
 
         // Disallowed (`--fresh` or target module): omitted proof must be refused.
         let one = std::num::NonZeroUsize::new(1).unwrap();
-        let mut input = Input::new(one);
+        let mut input = Input::new(one, false);
         let mut k_names = vec![0u32];
         let mut k_levels = vec![input.level(KUniv::Zero)];
         let err = match WireReader::new(&bytes[..]).next_module(&mut input, &mut k_names, &mut k_levels, 0, false) {
@@ -7194,7 +7194,7 @@ mod tests {
         assert!(err.contains("omit a required theorem proof"), "{err}");
 
         // Allowed (default-mode non-target import): omitted proof is accepted.
-        let mut input2 = Input::new(one);
+        let mut input2 = Input::new(one, false);
         let mut k_names2 = vec![0u32];
         let mut k_levels2 = vec![input2.level(KUniv::Zero)];
         match WireReader::new(&bytes[..]).next_module(&mut input2, &mut k_names2, &mut k_levels2, 0, true) {
@@ -7273,7 +7273,7 @@ mod tests {
             };
             let mut bytes = Vec::new();
             WireWriter::new(&mut bytes).write_module(0, &dm).unwrap();
-            let mut input = Input::new(one);
+            let mut input = Input::new(one, false);
             let mut k_names = vec![0u32];
             let mut k_levels = vec![input.level(KUniv::Zero)];
             let err = match WireReader::new(&bytes[..]).next_module(&mut input, &mut k_names, &mut k_levels, 0, true) {
@@ -7929,7 +7929,7 @@ mod tests {
 
     #[test]
     fn canonical_quotient_k_declarations_match_kernel() {
-        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = Input::new(std::num::NonZeroUsize::MIN, false);
         let u = input.str_name(0, "u");
         let lu = input.level(KUniv::Param(u));
         let zero = input.level(KUniv::Zero);
@@ -7972,7 +7972,7 @@ mod tests {
 
     #[test]
     fn literal_support_constants_ordered_before_literal_users() {
-        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = Input::new(std::num::NonZeroUsize::MIN, false);
         let lit_support = LiteralSupportKNames::new(&mut input);
         let mut k_names = vec![0];
         let mut intern = |s: &str| -> u32 {

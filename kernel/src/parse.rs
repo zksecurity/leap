@@ -396,6 +396,8 @@ pub struct Input {
     root: bool,
     /// The module index of an import root's own view, once entered ([`Input::enter_root_view`]).
     root_view: Option<u32>,
+    /// Immutable vlean certificate switch: ON (`true`) by default, OFF (`false`) under `--no-vlean`/strict audit.
+    pub(crate) vlean_enabled: bool,
 }
 /// Definition records sharing an `all` list of several names, which Lean
 /// adds as one unsafe or partial mutual block. Members follow each other
@@ -635,9 +637,20 @@ fn match_with_brace_eol_cold(value: usize, rest: &[u8]) -> Option<(&[u8], bool)>
 }
 
 impl Input {
-    /// An import root's input without declarations (`root`), for a root of no imports.
-    pub fn new_root(threads: NonZeroUsize) -> Self {
-        Self::new(threads).into_root()
+    /// An import root's input without declarations (`root`), for a root of no imports,
+    /// with an explicit immutable vlean mode (`false` disables `VLean.sound`).
+    pub fn new_root(threads: NonZeroUsize, vlean_enabled: bool) -> Self {
+        Self::new(threads, vlean_enabled).into_root()
+    }
+    /// Default-ON helper for unit tests.
+    #[cfg(test)]
+    pub(crate) fn new_root_default(threads: NonZeroUsize) -> Self {
+        Self::new_root(threads, true)
+    }
+    /// Whether succinct vlean certificate admission is enabled on this input.
+    #[cfg(test)]
+    pub(crate) fn vlean_enabled(&self) -> bool {
+        self.vlean_enabled
     }
     /// Whether this is an import root's input (`root`).
     pub(crate) fn is_root(&self) -> bool {
@@ -695,7 +708,13 @@ impl Input {
     pub fn bind_checkers(&mut self, checkers: checkers::Checkers) {
         self.checkers = checkers;
     }
-    pub fn new(threads: NonZeroUsize) -> Self {
+    /// Default-ON helper for unit tests.
+    #[cfg(test)]
+    pub(crate) fn new_default(threads: NonZeroUsize) -> Self {
+        Self::new(threads, true)
+    }
+    /// Create a fresh input with an explicit immutable vlean mode (`false` disables `VLean.sound`).
+    pub fn new(threads: NonZeroUsize, vlean_enabled: bool) -> Self {
         Self {
             t: Terms::new(),
             env: Environment::new(),
@@ -732,6 +751,7 @@ impl Input {
             fingerprints: Default::default(),
             root: false,
             root_view: None,
+            vlean_enabled,
         }
     }
     #[inline]
@@ -1870,9 +1890,24 @@ impl Input {
             self.count += 1;
             return Ok(());
         }
+        let limits = crate::limits::Limits::declaring();
+        // Capture immutable predecessor data for vlean certificate candidates before inserting `d`.
+        let cert = if self.vlean_enabled && theorem && !d.unsafe_ && !d.partial {
+            match value {
+                Some(val) => match crate::vlean::cert::certificate_candidate_head(&self.env, &self.t, val) {
+                    Some(sound) => Some(Box::new(crate::vlean::cert::capture_certified_job(
+                        self, &d, val, sound, &context, limits,
+                    )?)),
+                    None => None,
+                },
+                None => None,
+            }
+        } else {
+            None
+        };
         let d = std::sync::Arc::new(d);
         self.insert_decl_arc(std::sync::Arc::clone(&d))?;
-        self.jobs.push(Job { decl: d, value, theorem, limits: crate::limits::Limits::declaring(), context });
+        self.jobs.push(Job { decl: d, value, theorem, limits, context, cert });
         self.count += 1;
         Ok(())
     }
@@ -2887,6 +2922,9 @@ impl Input {
     }
     /// Install `d` in the environment and refresh the spelling context if `d.name` is a spelling.
     pub(crate) fn insert_decl_arc(&mut self, d: std::sync::Arc<Decl>) -> Result<()> {
+        if !self.vlean_enabled && crate::vlean::cert::is_canonical_vlean_sound(&self.env, d.name) {
+            return Err("VLean.sound is disabled".into());
+        }
         let name = d.name;
         self.env.insert_arc(d)?;
         if crate::synthetic::is_spelling(&self.env, name) {
@@ -3217,6 +3255,8 @@ struct Job {
     limits: crate::limits::Limits,
     /// The spelling context of its check: the declarations installed before it, as the module view routed them.
     context: std::sync::Arc<crate::synthetic::Context>,
+    /// Captured immutable predecessor data when `value` is a root `VLean.sound` certificate candidate.
+    cert: Option<Box<crate::vlean::cert::CertifiedJob>>,
 }
 /// The outcome a worker handle `received` (`None` when the worker died): its failure, by original job index, the store
 /// to keep, whether it took a large release, whether it stands for a panic or a dead worker, and the schedule
@@ -3590,7 +3630,44 @@ fn check_job(
     let store = store.for_context(&job.context);
     #[cfg(test)]
     tests::store_probe(env, job, before, &store);
+    if let Some(cert) = job.cert.as_deref() {
+        return check_certified_dispatch(t, env, store, job, cert);
+    }
     crate::check::check_declaration(t, env, &job.context, store, &job.decl, job.value, job.theorem, job.limits)
+}
+
+#[cold]
+#[inline(never)]
+fn check_certified_dispatch(
+    t: Terms,
+    env: &Environment,
+    store: Store,
+    job: &Job,
+    cert: &crate::vlean::cert::CertifiedJob,
+) -> (Terms, Store, Result<()>) {
+    if !job.theorem || job.decl.unsafe_ || job.decl.partial {
+        return (t, store, Err("invalid certified theorem job".into()));
+    }
+    let Some(value) = job.value else {
+        return (t, store, Err("missing certificate value".into()));
+    };
+    let (t, store, r) = crate::check::check_declaration(
+        t, env, &job.context, store, &job.decl, None, true, job.limits,
+    );
+    if r.is_err() {
+        return (t, store, r);
+    }
+    let mut budget = crate::limits::Budget::from(job.limits);
+    if let Err(e) = budget.check_cancel() {
+        return (t, store, Err(e));
+    }
+    let cert_res = crate::vlean::cert::check_certified_job(
+        env, &t, &job.context, &job.decl, value, cert, &mut budget,
+    );
+    if let Err(e) = budget.check_cancel() {
+        return (t, store, Err(e));
+    }
+    (t, store, cert_res)
 }
 
 /// Validate a reserved declaration's signature without keeping the expected signature's temporary nodes or levels.

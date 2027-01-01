@@ -90,7 +90,7 @@ structure AbiModuleArg where
 modules, root views, saved-image snapshots, freeze/thaw, and checker pools. -/
 inductive Call where
   | session (c : Leap.Statement.Call)
-  | newRoot (threads : NonZeroUsize)
+  | newRoot (threads : NonZeroUsize) (vleanEnabled : Bool)
   | nameNativeModule (iid : InputId) (modIdx : U32) («name» : String)
   | enterRootView (iid : InputId) (modIdx : U32) («name» : String)
       (imports : List U32) (partialAxioms : List (U32 × U32)) (exposeAll : Bool) (exposePrivateOf : List U32)
@@ -103,9 +103,9 @@ inductive Call where
   | writeBootstrap (iid : InputId) (path : String)
       (sections : List (U32 × Model.Digest)) (toolchain : Model.Digest)
   | loadBootstrapMapped (bytes : List UInt8)
-      (sections : List (U32 × Model.Digest)) (toolchain : Model.Digest) (threads : NonZeroUsize)
+      (sections : List (U32 × Model.Digest)) (toolchain : Model.Digest) (threads : NonZeroUsize) (vleanEnabled : Bool)
   | loadBootstrapMappedRoot (bytes : List UInt8)
-      (sections : List (U32 × Model.Digest)) (toolchain : Model.Digest) (threads : NonZeroUsize)
+      (sections : List (U32 × Model.Digest)) (toolchain : Model.Digest) (threads : NonZeroUsize) (vleanEnabled : Bool)
   | freeze (iid : InputId)
   | thaw (fid : FrozenId) (threads : NonZeroUsize)
   | checkerPool («name» : String)
@@ -116,7 +116,7 @@ inductive Call where
 /-- Return type of each multi-process call. -/
 abbrev CallReturn : Call → Type
   | .session c => Leap.Statement.CallReturn c
-  | .newRoot _ => InputId
+  | .newRoot .. => InputId
   | .nameNativeModule .. => core.result.Result Unit KernelError
   | .registerUnexposedDefs .. => core.result.Result Unit KernelError
   | .enterRootView .. => core.result.Result Unit KernelError
@@ -144,7 +144,7 @@ abbrev Transcript := List Event
 /-- The ABI entry a multi-process call invokes. -/
 def Call.entry : Call → AbiEntry
   | .session c => c.entry
-  | .newRoot _ => .inputNewRoot
+  | .newRoot .. => .inputNewRoot
   | .nameNativeModule .. => .nameNativeModule
   | .registerUnexposedDefs .. => .registerUnexposedDefs
   | .enterRootView .. => .enterRootView
@@ -311,7 +311,7 @@ def endState (p : List CallEvent) : HostState :=
 /-- Rust aliasing discipline for concurrent overlapping multi-process spans. -/
 def receiverAccess : Call → ReceiverAccess
   | .session c => Leap.EndStatement.receiverAccess c
-  | .newRoot _ | .loadBootstrapMapped .. | .loadBootstrapMappedRoot .. | .thaw ..
+  | .newRoot .. | .loadBootstrapMapped .. | .loadBootstrapMappedRoot .. | .thaw ..
   | .checkerPool _ | .cloneCheckers _ => .none
   | .writeBootstrap iid .. => .shared iid
   | .nameNativeModule iid .. | .registerUnexposedDefs iid .. | .enterRootView iid .. | .beginModuleArtifact iid _
@@ -336,7 +336,7 @@ def poolAccess : Call → PoolAccess
 that allocate a new input or operate only on pools. -/
 def Call.targetInput : Call → Option InputId
   | .session c => Leap.Statement.Call.targetInput c
-  | .newRoot _ | .loadBootstrapMapped .. | .loadBootstrapMappedRoot .. | .thaw ..
+  | .newRoot .. | .loadBootstrapMapped .. | .loadBootstrapMappedRoot .. | .thaw ..
   | .checkerPool _ | .cloneCheckers _ => none
   | .nameNativeModule iid .. | .registerUnexposedDefs iid .. | .enterRootView iid .. | .beginModuleArtifact iid _
   | .commitModuleArtifact iid .. | .rollbackModuleArtifact iid _ | .importModuleArtifact iid ..
@@ -346,8 +346,8 @@ def Call.targetInput : Call → Option InputId
 for allocation calls, otherwise the call's target handle). -/
 def Event.input? (ev : Event) : Option InputId :=
   match ev.call, ev.ret with
-  | .session (.newInput _), iid => some iid
-  | .newRoot _, iid => some iid
+  | .session (.newInput ..), iid => some iid
+  | .newRoot .., iid => some iid
   | .thaw _ _, iid => some iid
   | .loadBootstrapMapped .., .Ok iid => some iid
   | .loadBootstrapMappedRoot .., .Ok iid => some iid
@@ -373,10 +373,10 @@ structure ArtifactProvenance (F : List Transcript) where
         trJ[t.step]? = some (⟨.commitModuleArtifact iidJ cpJ argJ provJ, .Ok (bytes, hash)⟩ : Event)
   snapshotMatch : ∀ (k i : Nat) (trK : Transcript) (ev : Event)
       (bytes : List UInt8) (secsL : List (U32 × Model.Digest))
-      (tcL : Model.Digest) (threads : NonZeroUsize) (iid' : InputId),
+      (tcL : Model.Digest) (threads : NonZeroUsize) (vleanEnabled : Bool) (iid' : InputId),
       F[k]? = some trK → trK[i]? = some ev →
-      (ev = ⟨.loadBootstrapMapped bytes secsL tcL threads, .Ok iid'⟩ ∨
-       ev = ⟨.loadBootstrapMappedRoot bytes secsL tcL threads, .Ok iid'⟩) →
+      (ev = ⟨.loadBootstrapMapped bytes secsL tcL threads vleanEnabled, .Ok iid'⟩ ∨
+       ev = ⟨.loadBootstrapMappedRoot bytes secsL tcL threads vleanEnabled, .Ok iid'⟩) →
       ∃ (t : Model.EventPos) (trJ : Transcript) (iidJ : InputId) (pathJ : String)
         (secsW : List (U32 × Model.Digest)) (tcW : Model.Digest),
         snapshotSrc ⟨k, i⟩ = some t ∧ F[t.run]? = some trJ ∧

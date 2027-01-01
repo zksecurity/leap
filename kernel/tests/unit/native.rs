@@ -23,7 +23,7 @@ mod tests {
 
     /// The definitions of the binary `Nat` operations in the pinned Lean's `Init`, with all they reach.
     fn init() -> Input {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         input
     }

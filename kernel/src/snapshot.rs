@@ -35,6 +35,7 @@ mod pages;
 #[path = "snapshot/thaw.rs"]
 mod thaw;
 use encode::encode;
+#[cfg(test)]
 use thaw::from_image;
 pub use thaw::{Frozen, freeze, thaw};
 pub(crate) use thaw::refused;
@@ -151,17 +152,22 @@ pub fn write_bootstrap(
 }
 
 /// Load a recorded dependency replay from its immutable mapping and check its
-/// registry against the expected ordered replay and toolchain.
+/// registry against the expected ordered replay and toolchain, with an explicit immutable vlean mode.
+/// When `vlean_enabled` is false, refuses any image whose raw declaration table contains canonical `VLean.sound`.
 pub fn load_bootstrap_mapped(
     backing: Backing,
     sections: &[(u32, Digest)],
     toolchain: Digest,
     threads: NonZeroUsize,
+    vlean_enabled: bool,
 ) -> io::Result<Input> {
     let image = Image::load(backing, BOOTSTRAP_SOURCE)?;
-    let mut input = from_image(image.clone(), threads)?;
+    let mut input = thaw::from_image(image.clone(), threads, vlean_enabled)?;
     if let Err(error) = decode_bootstrap_registry(&mut input, &image, sections, toolchain) {
         return Err(flat::bad(&error.to_string()));
+    }
+    if !vlean_enabled && crate::vlean::cert::env_has_canonical_vlean_sound(&input.env) {
+        return Err(flat::bad("kernel bootstrap image contains VLean.sound while vlean is disabled"));
     }
     if let Err(error) = input.check_quotient_members() {
         return Err(flat::bad(&error.to_string()));
@@ -177,8 +183,9 @@ pub fn load_bootstrap_mapped_root(
     sections: &[(u32, Digest)],
     toolchain: Digest,
     threads: NonZeroUsize,
+    vlean_enabled: bool,
 ) -> io::Result<Input> {
-    load_bootstrap_mapped(backing, sections, toolchain, threads).map(Input::into_root)
+    load_bootstrap_mapped(backing, sections, toolchain, threads, vlean_enabled).map(Input::into_root)
 }
 
 #[cfg(test)]

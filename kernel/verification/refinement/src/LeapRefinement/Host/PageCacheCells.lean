@@ -183,7 +183,7 @@ def CacheTagged (tags : PageTags) {T : Type} (c : storage.page_cache.Cache T) : 
 
 /-- The concrete `PagesPred` indexed by `PageTags`. -/
 def PagesValid (tags : PageTags) : PagesPred :=
-  fun p => CacheTagged tags p.cache
+  ⟨fun p => CacheTagged tags p.cache, fun _ => True⟩
 
 theorem CacheTagged.mono {t₁ t₂ : PageTags} (hle : t₁.Le t₂) {T : Type}
     {c : storage.page_cache.Cache T} (hc : CacheTagged t₁ c) : CacheTagged t₂ c :=
@@ -192,7 +192,7 @@ theorem CacheTagged.mono {t₁ t₂ : PageTags} (hle : t₁.Le t₂) {T : Type}
 
 theorem PagesValid.mono {t₁ t₂ : PageTags} (hle : t₁.Le t₂) :
     PagesPred.Le (PagesValid t₁) (PagesValid t₂) :=
-  fun _ hp => CacheTagged.mono hle hp
+  ⟨fun _ hp => CacheTagged.mono hle hp, fun _ h => h⟩
 
 /-! ### 3. `ResidentsParkedOK` and `HashMap` lemmas -/
 
@@ -1574,6 +1574,7 @@ theorem ResidentsHolderNormal.of_siteEffect {p : Nat} {owner : Activation p} {tl
     exact residentsHolderNormal_of_stdMutexes_eq (by rw [heff.2.1]) hs
   | onceLockGetMut _ | onceLockGetMutBack _ | onceLockTake _ =>
     exact residentsHolderNormal_of_stdMutexes_eq (by rw [heff.2.2.1]) hs
+  | verifierAcquire | verifierExchange | verifierFinish
   | atomicUpdate | mappedAligned | storeSize | decodedBytes _
   | arcStrongCount _ | arcPtrEqImage
   | catchWorker_parse_worker_entry_0 | catchWorker_parse_worker_entry_1

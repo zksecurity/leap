@@ -1,3 +1,5 @@
+import Layered.Session.OffMode
+import LeapRefinement.Host.UncertifiedEntry
 import Layered.Stateful.StepSim
 import Layered.Host.Refinement
 import Layered.Stateful.Flush
@@ -217,7 +219,7 @@ private theorem declare_inner_simP {o : Option InputId} {q : Cursor pureSignatur
     {s s₁ : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     {raw : declaration.Declaration}
     {result : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (hrep : Rep s k g ctr) (hinv : Model.Inv k)
+    (ordinary : OrdinaryReceiver s) (hrep : Rep s k g ctr) (hinv : Model.Inv k)
     (hstdQuot : Leap.Statement.StandardQuots k.entries)
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (hrun : bodyAt (Leap.Host.Twin.Body.Kernel.declaration.Input.declare_inner s raw) q = .ok (result, s₁)) :
@@ -247,10 +249,10 @@ private theorem declare_inner_simP {o : Option InputId} {q : Cursor pureSignatur
         fun _ bad => by cases bad⟩
     | false =>
       cases raw with
-      | Axiom signature unsafe_ => exact declare_axiom_armP hrep hinv hid hq hrun
-      | Definition signature value hints safety => exact declare_definition_armP hrep hinv hid hq hrun
-      | Theorem signature value => exact declare_theorem_armP hrep hinv hid hq hrun
-      | Opaque signature value unsafe_ => exact declare_opaque_armP hrep hinv hid hq hrun
+      | Axiom signature unsafe_ => exact declare_axiom_armP ordinary hrep hinv hid hq hrun
+      | Definition signature value hints safety => exact declare_definition_armP ordinary hrep hinv hid hq hrun
+      | Theorem signature value => exact declare_theorem_armP ordinary hrep hinv hid hq hrun
+      | Opaque signature value unsafe_ => exact declare_opaque_armP ordinary hrep hinv hid hq hrun
       | Quotient sig qk => exact declare_quotient_armP hrep hinv hstdQuot hid hq hrun
       | MutualDefinitions defs safety => exact declare_mutual_armP hrep hinv hid hq hrun
       | Inductive block => exact declare_inductive_armP hrep hinv hid hq hrun
@@ -261,7 +263,7 @@ theorem declare_body_simP {o : Option InputId} {q : Cursor pureSignature}
     {s s' : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     {raw : declaration.Declaration}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (hrep : Rep s k g ctr) (hinv : Model.Inv k)
+    (ordinary : OrdinaryReceiver s) (hrep : Rep s k g ctr) (hinv : Model.Inv k)
     (hstdQuot : Leap.Statement.StandardQuots k.entries)
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (hrun : bodyAt (Leap.Host.Twin.Body.Kernel.declaration.Input.declare s raw) q = .ok (r, s')) :
@@ -271,7 +273,7 @@ theorem declare_body_simP {o : Option InputId} {q : Cursor pureSignature}
     rcases hinner with ⟨err, hres, hs1⟩ | ⟨pre, q₁, hqeq, hinnerRun⟩
     · rw [hres, hs1]
       exact ⟨ArenasExtend.refl s, (fun bad => by cases bad), fun _ _ => IndFailCore.of_rep hrep⟩
-    · exact declare_inner_simP hrep hinv hstdQuot (allReplies_suffix (hqeq ▸ hq)) hinnerRun
+    · exact declare_inner_simP ordinary hrep hinv hstdQuot (allReplies_suffix (hqeq ▸ hq)) hinnerRun
   cases result with
   | Ok u =>
     cases u
@@ -1024,6 +1026,7 @@ step proves on the twin's body directly. The post-state's host state, meaning ma
 theorem simple_declare_step {draws draws' : Draws} {pre post : SimpleState} {ev : Event}
     {msPre : InputId → HandleInterp} {k : InputId → Model.K} {g : InputId → RepGhost}
     {tids : InputId → List TokenId} {ownerOf : Nat → U64} {ctr : InputId → Nat} {iid : InputId} {d : declaration.Declaration}
+    (ordinary : OrdinaryCall pre ev.call)
     (hstep : SimpleStep pureSessionProgram draws pre ev post draws')
     (hcall : ev.call = .declare iid d) :
     SimpleStepSim draws pre ev post draws' msPre k g tids ownerOf ctr := by
@@ -1043,7 +1046,7 @@ theorem simple_declare_step {draws draws' : Draws} {pre post : SimpleState} {ev 
   have postSim : DeclareSimPost inp (k iid) (g iid) (ctr iid) d ret out := by
     by_cases hfail : (k iid).failed = true
     · exact failedDeclareSimPost (by simpa [hfail] using hrep) hrun
-    · exact declare_body_simP (by simpa [hfail] using hrep) (hsim.allInv iid).1
+    · exact declare_body_simP (ordinary iid d rfl inp (by rw [← hproj]; exact hin)) (by simpa [hfail] using hrep) (hsim.allInv iid).1
         (hsim.allInv iid).2 (SimpleReplies.allLegal replies) hrun
   obtain ⟨nextK, nextG, hmarks, hext, hok, herr⟩ := postSim
   cases ret with
@@ -2295,18 +2298,18 @@ theorem simple_defEq_step {draws draws' : Draws} {pre post : SimpleState} {ev : 
 /-- A `newInput` step of the simple host. -/
 theorem simple_newInput_step {draws draws' : Draws} {pre post : SimpleState} {ev : Event}
     {msPre : InputId → HandleInterp} {k : InputId → Model.K} {g : InputId → RepGhost}
-    {tids : InputId → List TokenId} {ownerOf : Nat → U64} {ctr : InputId → Nat} {threads : NonZeroUsize}
+    {tids : InputId → List TokenId} {ownerOf : Nat → U64} {ctr : InputId → Nat} {threads : NonZeroUsize} {enabled : Bool}
     (hstep : SimpleStep pureSessionProgram draws pre ev post draws')
-    (hcall : ev.call = .newInput threads) :
+    (hcall : ev.call = .newInput threads enabled) :
     SimpleStepSim draws pre ev post draws' msPre k g tids ownerOf ctr := by
   obtain ⟨c, ret⟩ := ev
-  change c = .newInput threads at hcall
+  change c = .newInput threads enabled at hcall
   subst c
   obtain ⟨⟨⟩, q, out, staged, _, ran, replies, leave⟩ := hstep
   intro hst hproj hsim hms hdraw
   rw [← hproj] at leave
-  have hrun : (Twin.Body.Kernel.parse.Input.new threads).eval
-      (Twin.Body.Kernel.parse.Input.new threads).entry q = .ok (out, []) := by
+  have hrun : (Twin.Body.Kernel.parse.Input.new threads enabled).eval
+      (Twin.Body.Kernel.parse.Input.new threads enabled).entry q = .ok (out, []) := by
     simpa only [pureSessionProgram, pureSessionImpl, Occurrence.BodyImplementation.implementation,
       simplePack, SimpleOutput] using ran
   have hnew := Leap.Host.Transfer.input_new_src (SimpleReplies.allLegal replies) hrun
@@ -2316,8 +2319,8 @@ theorem simple_newInput_step {draws draws' : Draws} {pre post : SimpleState} {ev
     let hpost : HostState :=
       { hst with inputs := (hst.toSimple.allocInput out).inputs
                  nextInputId := hst.nextInputId + 1 }
-    let obs : HostObs (.newInput threads) := ⟨[], [], hst.limits, [], []⟩
-    let event : CallEvent := ⟨.newInput threads, hst, ret, hpost, obs⟩
+    let obs : HostObs (.newInput threads enabled) := ⟨[], [], hst.limits, [], []⟩
+    let event : CallEvent := ⟨.newInput threads enabled, hst, ret, hpost, obs⟩
     have frame : HostFrameBetween hst obs hst := by
       exact ⟨fun _ => by simp [obs], rfl, fun _ => by simp [obs], rfl,
         fun _ => by simp [obs], fun _ => by simp [obs], rfl⟩
@@ -2715,15 +2718,16 @@ theorem simple_other_step {draws draws' : Draws} {pre post : SimpleState} {ev : 
 theorem simple_step_sim {draws draws' : Draws} {pre post : SimpleState} {ev : Event}
     {msPre : InputId → HandleInterp} {k : InputId → Model.K} {g : InputId → RepGhost}
     {tids : InputId → List TokenId} {ownerOf : Nat → U64} {ctr : InputId → Nat}
+    (ordinary : OrdinaryCall pre ev.call)
     (hstep : SimpleStep pureSessionProgram draws pre ev post draws') :
     SimpleStepSim draws pre ev post draws' msPre k g tids ownerOf ctr := by
   match hc : ev.call with
-  | .declare _ _ => exact simple_declare_step hstep hc
+  | .declare _ _ => exact simple_declare_step ordinary hstep hc
   | .flush _ => exact simple_flush_step hstep hc
   | .checkpoint _ => exact simple_checkpoint_step hstep hc
   | .commitCheckpoint _ _ => exact simple_commit_step hstep hc
   | .rollbackCheckpoint _ _ => exact simple_rollback_step hstep hc
-  | .newInput _ => exact simple_newInput_step hstep hc
+  | .newInput .. => exact simple_newInput_step hstep hc
   | .whnfUnder .. => exact simple_whnf_step hstep hc
   | .inferUnder .. => exact simple_infer_step hstep hc
   | .defEqUnder .. => exact simple_defEq_step hstep hc
@@ -2923,14 +2927,15 @@ private theorem simpleTrace_restored {tr : Transcript} {ms : Nat → InputId →
 private theorem simpleTracePrefix_step {tr : Transcript} {n : Nat}
     {st pre post : SimpleState} {draws draws' : Draws} {ev : Event}
     (unique : UniqueCheckpointEvents tr) (atIndex : tr[n]? = some ev)
-    (drops : SimpleState.AfterDrops st pre) (step : SimpleStep pureSessionProgram draws pre ev post draws')
+    (drops : SimpleState.AfterDrops st pre) (ordinary : OrdinaryCall pre ev.call)
+    (step : SimpleStep pureSessionProgram draws pre ev post draws')
     (prior : SimpleTracePrefix tr n st draws) :
     SimpleTracePrefix tr (n + 1) post draws' := by
   obtain ⟨hst, ms, k, g, tids, ownerOf, ctr, proj, sim, meaning, owners, marks, history⟩ := prior
   obtain ⟨hpre, preProj, preSim, preMeaning, preOwners⟩ :=
     simple_afterDrops_sim drops proj sim meaning owners
   obtain ⟨hpost, obs, k', g', tids', ownerOf', ctr', postProj, stepped, postOwners⟩ :=
-    simple_step_sim step hpre preProj preSim preMeaning preOwners
+    simple_step_sim ordinary step hpre preProj preSim preMeaning preOwners
   have hnext : hpre.nextInputId ≤ hpost.nextInputId := by
     have hpreNext := congrArg SimpleState.nextInputId preProj
     have hpostNext := congrArg SimpleState.nextInputId postProj
@@ -2998,7 +3003,7 @@ private theorem simpleTracePrefix_step {tr : Transcript} {n : Nat}
           exact ⟨m, rest, hhead, htid, hpost⟩
 
 private theorem simpleSteps_trace_fold {tr rest : Transcript} {st : SimpleState} {draws : Draws}
-    (unique : UniqueCheckpointEvents tr) (steps : SimpleSteps pureSessionProgram st draws rest) :
+    (unique : UniqueCheckpointEvents tr) (steps : OrdinarySteps st draws rest) :
     ∀ prior : Transcript, tr = prior ++ rest →
       SimpleTracePrefix tr prior.length st draws →
       ∃ ms k tids, SimpleTraceHistory tr tr.length ms k tids := by
@@ -3008,33 +3013,101 @@ private theorem simpleSteps_trace_fold {tr rest : Transcript} {st : SimpleState}
     obtain ⟨_, ms, k, _, tids, _, _, _, _, _, _, _, history⟩ := hprefix
     have same : tr.length = prior.length := by simp [split]
     exact ⟨ms, k, tids, same.symm ▸ history⟩
-  | @cons st pre post draws draws' ev rest drops step tail ih =>
+  | @cons st pre post draws draws' ev rest drops ordinary step tail ih =>
     intro prior split hprefix
     have atIndex : tr[prior.length]? = some ev := by simp [split]
-    have extended := simpleTracePrefix_step unique atIndex drops step hprefix
+    have extended := simpleTracePrefix_step unique atIndex drops ordinary step hprefix
     exact ih (prior ++ [ev]) (by simpa [List.append_assoc] using split) (by simpa using extended)
 
-/-- A run of the simple host gives the meaning sequence and the per-input model trajectories that
+private theorem simpleTraceStart (tr : Transcript) : SimpleTracePrefix tr 0 SimpleState.empty List.nil := by
+  refine ⟨HostState.empty, fun _ _ => defaultMeaning, fun _ _ => Model.K.init,
+    fun _ => ⟨fun _ => none, []⟩, fun _ _ => [], fun _ => 0#u64, fun _ => 0,
+    HostState.empty_toSimple, hostSim_empty, ?_, ?_, ?_, ⟨fun _ _ => ⟨rfl, rfl⟩, fun _ => ⟨rfl, rfl⟩, ?_⟩⟩
+  · exact ⟨fun _ _ h => by simp [HostState.empty] at h, fun _ _ => rfl, fun _ => ⟨rfl, rfl⟩⟩
+  · exact ⟨fun _ h => False.elim (Nat.not_lt_zero _ h), fun _ => Or.inl rfl⟩
+  · intro _ _ hm
+    cases hm
+  · exact fun _ h => False.elim (Nat.not_lt_zero _ h)
+
+private theorem queue_after_returns {b : BuildIdentity} {H : Host sessionABI} (r : Run b H)
+    (host : WellBehavedHost H) (caller : r.WellBehavedCaller) (covered : r.AllOff ∨ r.NoRawSound)
+    (n : Nat) (hn : n ≤ r.transcript.length) :
+    SimpleTracePrefix r.transcript n (r.states (r.dropStart n)).public.toSimple (r.drawsBefore n) := by
+  induction n with
+  | zero =>
+    simp only [Run.dropStart, ↓reduceIte, r.start.public, HostState.empty_toSimple, Run.drawsBefore]
+    exact simpleTraceStart _
+  | succ k ih =>
+    have hk : k < r.transcript.length := hn
+    have unique := (simpleSteps_checkpoint_order (Run.ordinarySteps host caller covered).steps).2
+    have past := simpleTracePrefix_step unique (List.getElem?_eq_getElem hk) (r.afterDrops hk)
+      (Run.ordinaryAtLeave host caller covered hk) (r.simpleStep host caller hk) (ih hk.le)
+    simpa only [Run.dropStart, Nat.succ_ne_zero, ↓reduceIte, Nat.add_sub_cancel] using past
+
+/-- At every log cut, even inside unfinished calls, the public queues that can flush
+contain only jobs captured by the ordinary declaration path. -/
+theorem session_queues {b : BuildIdentity} {H : Host sessionABI} (r : Run b H)
+    (host : WellBehavedHost H) (caller : r.WellBehavedCaller) (covered : r.AllOff ∨ r.NoRawSound)
+    (i : Nat) (hi : i ≤ r.log.length) :
+    ∀ id s, (r.states i).public.inputs id = some s → PagesRel.OrdinaryQueue s := by
+  induction i with
+  | zero =>
+    rw [r.start.public]
+    intro _ _ present
+    cases present
+  | succ j ih =>
+    have lt : j < r.log.length := hi
+    cases flag : isLeave r.log[j]? with
+    | false =>
+      intro id s present
+      exact ih lt.le id s ((r.step_afterDrops lt flag).2.2.1 id s present)
+    | true =>
+      obtain ⟨k, hk, atJ⟩ := List.getElem_of_mem (r.mem_leaves.mpr ⟨lt, flag⟩)
+      have past := queue_after_returns r host caller covered (k+1) (by rw [r.transcript_length]; exact hk)
+      rw [Run.dropStart, ite_eq_right (Nat.succ_ne_zero k), Nat.add_sub_cancel, Run.leavePos_eq,
+        List.getD_eq_getElem _ _ hk, atJ] at past
+      obtain ⟨st, _, _, _, _, _, _, proj, sim, _⟩ := past
+      intro id s present ready
+      have input : st.inputs id = some s := by
+        change st.toSimple.inputs id = some s
+        rw [proj]
+        exact present
+      have rep := sim.liveInv id s input
+      split at rep
+      · exact absurd (rep.1.symm.trans ready) (by decide)
+      · exact fun job mem => (rep.2.2.2.2.2.2.jobs job mem).uncertified
+
+open Leap.Host.PagesRel Leap.Host.Occurrence in
+/-- An outstanding read of a caught worker on any covered session prefix cannot
+reach the verifier, even if the worker unwinds or its result is lost. -/
+theorem session_worker_prefix {b : BuildIdentity} {H : Host sessionABI} (r : Run b H)
+    (host : WellBehavedHost H) (caller : r.WellBehavedCaller) (covered : r.AllOff ∨ r.NoRawSound)
+    {j : Nat} (hj : j ≤ r.log.length) {lane : ResourceId r.p .lane} {saved : Saved r.code r.p}
+    (live : saved ∈ (r.states j).activations.stack lane)
+    (kind : CatchKind) (a : kind.Arg) (atCatch : saved.entry = catchEntry kind a) :
+    ∀ ticket site arg, .enter ticket site arg ∈ bindEvents saved.activation (r.log.take j) →
+      OutsideTransport site := by
+  have queues := session_queues r host caller covered
+  refine PageCacheReplies.live_catch_bound (log := r.log) (fun n => (r.states n).activations)
+    r.start.act (fun n hn => (r.step n hn).stack) r.pinned r.history ?_ ?_ hj live kind a atCatch
+  · intro i hi who c x enter
+    have ha := ordinaryArgs_of_state (queues i hi.le) (r.enter_resolves hi enter)
+    exact ⟨_, sessionEntry_sameHistories c x, session_requests c x ha⟩
+  · intro i hi who t k x start label parent
+    exact Run.worker_bound host r (fun i hi => queues i hi.le) hi label parent
+
+/-- A guarded run of the simple host gives the meaning sequence and the per-input model trajectories that
 `pure_kernel_sound` assembles into `SoundTranscript tr`. -/
 theorem pure_session_trace_sim {tr : Transcript}
-    (hrun : SimpleHost.RunsOf pureSessionProgram tr) :
+    (hrun : OrdinarySteps SimpleState.empty List.nil tr) :
     ∃ ms : Nat → InputId → HandleInterp,
       ValidHandleInterp tr ms ∧
       ∃ (k : Nat → InputId → Model.K) (tids : Nat → InputId → List TokenId),
         (∀ iid, k 0 iid = Model.K.init ∧ tids 0 iid = []) ∧
         (∀ i ev iid, tr[i]? = some ev →
           ModelEventSim ms iid i ev (k i iid) (k (i + 1) iid) (tids i iid) (tids (i + 1) iid)) := by
-  have init : SimpleTracePrefix tr 0 SimpleState.empty ([] : Draws) := by
-    refine ⟨HostState.empty, fun _ _ => defaultMeaning, fun _ _ => Model.K.init,
-      fun _ => ⟨fun _ => none, []⟩, fun _ _ => [], fun _ => 0#u64, fun _ => 0,
-      HostState.empty_toSimple, hostSim_empty, ?_, ?_, ?_, ⟨fun _ _ => ⟨rfl, rfl⟩, fun _ => ⟨rfl, rfl⟩, ?_⟩⟩
-    · exact ⟨fun _ _ h => by simp [HostState.empty] at h, fun _ _ => rfl, fun _ => ⟨rfl, rfl⟩⟩
-    · exact ⟨fun _ h => False.elim (Nat.not_lt_zero _ h), fun _ => Or.inl rfl⟩
-    · intro _ _ hm
-      cases hm
-    · exact fun _ h => False.elim (Nat.not_lt_zero _ h)
   obtain ⟨ms, k, tids, history⟩ :=
-    simpleSteps_trace_fold (simpleSteps_checkpoint_order hrun).2 hrun ([] : Transcript) rfl init
+    simpleSteps_trace_fold (simpleSteps_checkpoint_order hrun.steps).2 hrun ([] : Transcript) rfl (simpleTraceStart tr)
   have eventAt {i : Nat} {ev : Event} (h : tr[i]? = some ev) :=
     history.steps i (List.getElem?_eq_some_iff.mp h).1 ev h
   exact ⟨ms, ⟨history.base, fun _ _ h => (eventAt h).1.built,
@@ -3043,17 +3116,17 @@ theorem pure_session_trace_sim {tr : Transcript}
     fun _ j _ h hr => ((eventAt h).2.2 j hr).2, fun _ _ h => (eventAt h).1.declared⟩,
     k, tids, history.init, fun _ _ iid h => (eventAt h).2.1 iid⟩
 
-/-- Pure soundness: every transcript the simple host produces with the generated session program is
+/-- Pure soundness: every guarded transcript of the generated session program is
 sound. Assembled from the per-call rows through `pure_session_trace_sim` and `kernel_sound_of_trace_sim`. -/
 theorem pure_kernel_sound {tr : Transcript}
-    (hrun : SimpleHost.RunsOf pureSessionProgram tr) : SoundTranscript tr := by
+    (hrun : OrdinarySteps SimpleState.empty List.nil tr) : SoundTranscript tr := by
   obtain ⟨ms, hread, k, tids, hinit, hstep⟩ := pure_session_trace_sim hrun
   exact ⟨ms, hread, kernel_sound_of_trace_sim tr ms k tids hinit hstep⟩
 
-/-- Pure consistency: every transcript the simple host produces with the generated session program is
+/-- Pure consistency: every guarded transcript of the generated session program is
 consistent (`ConsistentTranscript`). Assembled through `pure_session_trace_sim` and `consistent_of_trace_sim`. -/
 theorem pure_kernel_consistent {tr : Transcript}
-    (hrun : SimpleHost.RunsOf pureSessionProgram tr) : ConsistentTranscript tr := by
+    (hrun : OrdinarySteps SimpleState.empty List.nil tr) : ConsistentTranscript tr := by
   obtain ⟨ms, hread, k, tids, hinit, hstep⟩ := pure_session_trace_sim hrun
   exact ⟨ms, hread, consistent_of_trace_sim tr ms k tids hinit hstep⟩
 

@@ -20,7 +20,7 @@ const PREFIX: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
 "#;
 
 fn input() -> Input {
-    Input::new(NonZeroUsize::MIN)
+    Input::new_default(NonZeroUsize::MIN)
 }
 fn expr(input: &Input, index: u32) -> Expr {
     let mut doc = Document::default();
@@ -1045,11 +1045,11 @@ fn snapshot_duplicate_comparison_walks_unshared_terms_and_retains_erased_source(
         bytemuck::cast_slice_mut::<u64, u8>(&mut words)[shift..shift + file.len()].copy_from_slice(&file);
         std::sync::Arc::new(Aligned(words, file.len(), shift)) as crate::snapshot::Backing
     };
-    let mut loaded = crate::snapshot::load_bootstrap_mapped(backing(0), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    let mut loaded = crate::snapshot::load_bootstrap_mapped(backing(0), &sections, TOOLCHAIN, NonZeroUsize::MIN, true).unwrap();
     assert_eq!(loaded.env.name("D"), i.env.name("D"));
     assert_eq!(loaded.env.decls().len(), i.env.decls().len());
     assert_eq!(loaded.t.node_len(), i.t.node_len());
-    assert!(crate::snapshot::load_bootstrap_mapped(backing(4), &sections, TOOLCHAIN, NonZeroUsize::MIN).is_err());
+    assert!(crate::snapshot::load_bootstrap_mapped(backing(4), &sections, TOOLCHAIN, NonZeroUsize::MIN, true).is_err());
     let b0 = loaded.t.node(Node::Bound(0));
     let prop = loaded.t.node(Node::Sort(0));
     let body = loaded.t.node(Node::Lam(b0, b0));
@@ -1556,7 +1556,7 @@ fn append_node_checks_every_handle_before_extending_the_store() {
 #[test]
 fn mixed_node_builders_report_the_same_refusal_and_retry_after_rollback() {
     fn replay(threads: NonZeroUsize, build: fn(&mut Input, Node) -> Expr) -> (i32, String) {
-        let mut i = Input::new(threads);
+        let mut i = Input::new_default(threads);
         let name = i.str_name(0, "identity");
         let prop = i.node(Node::Sort(0));
         let b0 = i.node(Node::Bound(0));

@@ -9,7 +9,7 @@ For every build `b` compiled from the extracted kernel and run under the standar
 premises:
 - single-session runs of `b` admit both an accepting and a rejecting run
   (`AdmitsAcceptingAndRejectingRuns`);
-- every acyclic wired family `F` of concurrent multi-process runs of `b` either exhibits a BLAKE3
+- every acyclic wired family `F` covered by `FamilyRuns b W` either exhibits a BLAKE3
   collision between two distinct committed module sections (`HasBlake3Collision`) or admits a
   family-wide handle interpretation and per-import renamings under which every process transcript
   is sound (`SoundProcessTranscript`).
@@ -28,19 +28,19 @@ theorem kernel_sound (b : BuildIdentity) (host : StdLibAndImagePremises b) :
     KernelSoundConclusion b :=
   Layered.Stateful.kernel_sound_multi_process_assembled b host
 
-/-- Multi-process consistency theorem: under `StdLibAndImagePremises b`, every wired family of runs of `b` is
+/-- Multi-process consistency theorem: under `StdLibAndImagePremises b`, every family covered by `FamilyRuns b W` is
 consistent (`ConsistentFamily`). -/
 theorem kernel_consistent (b : BuildIdentity) (host : StdLibAndImagePremises b) :
     ∀ (F : List Transcript) (W : ArtifactProvenance F),
-      (∀ (k : Nat) tr, F[k]? = some tr → Runs b (UsedSnapshotWrite W k) tr) → ConsistentFamily F W :=
+      FamilyRuns b W → ConsistentFamily F W :=
   Layered.Stateful.kernel_consistent_multi_process_assembled b host
 
-/-- For some valid family interpretation and import renamings, each fresh safe constant
-has typed readings in its predecessor, subject to the collision alternative. The witnesses
+/-- For each covered family, some valid interpretation and import renamings give each fresh safe constant
+typed readings in its predecessor, subject to the collision alternative. The witnesses
 need not coincide with those of the soundness or consistency theorem. -/
 theorem kernel_constant_prefix_typing (b : BuildIdentity) (host : StdLibAndImagePremises b) :
     ∀ (F : List Transcript) (W : ArtifactProvenance F),
-      (∀ (k : Nat) (tr : Transcript), F[k]? = some tr → Runs b (UsedSnapshotWrite W k) tr) →
+      FamilyRuns b W →
       HasBlake3Collision F ∨
       ∃ (ms : Nat → Nat → InputId → HandleInterp) (importRen : Model.EventPos → Model.Renaming),
         ValidFamilyInterp F W ms ∧

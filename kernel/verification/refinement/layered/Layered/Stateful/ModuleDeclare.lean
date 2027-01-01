@@ -1,3 +1,5 @@
+import Layered.Session.CertificateP
+import Layered.Session.Ordinary
 import Layered.Stateful.ModuleImport
 import SessionTheory.ListLemmas
 import Layered.Stateful.ModuleBegin
@@ -753,7 +755,7 @@ finish_proof quotient_declare_twin_repM := by
   | Err _ => quotient_refused checkedTrace
   | Ok _ =>
   have insertAt := Leap.Host.Transfer.parse.Input.insert_decl_src (s := { input₅ with t := t₆ })
-    rep₅.packed.keys.keys.tables.1
+    rep₅.packed.keys.keys.tables.1 rep₅.packed.keys.keys.tables.2.1.base
     (fun fm hf => (rep₅.packed.nameMapFlat.flatOK fm hf).1)
     (fun fm hf => (rep₅.packed.declsFlat.flatOK fm hf).1)
     (fun _ _ => rep₅.views.viewsBases.2) legal₁₃ run
@@ -9412,6 +9414,28 @@ private theorem flagged_value_phase {s sUnTy : parse.Input} {row : env.Decl} {va
         b2, scope, hk0Run, hscRun, hUnValSrc⟩
 
 
+private theorem flagged_validation_terms {a : parse.Input} {row : env.Decl}
+    {vVal : core.result.Result Unit (error_ast.Error error.Diagnostic)} {tVal : term.Terms}
+    (hflag : row.unsafe_ = true ∨ row.partial = true)
+    (hvalSrc : parse.validate_signature a.t a.env a.context row = .ok (vVal, tVal)) :
+    tVal = a.t := by
+  unfold parse.validate_signature at hvalSrc
+  obtain ⟨cp, hcp, hvalSrc⟩ := bind_eq_ok hvalSrc
+  obtain ⟨⟨vv, tt⟩, hbv, hvalSrc⟩ := bind_eq_ok hvalSrc
+  have htt := Leap.Host.Transfer.builtins.validate_plain_terms (d := row) (.inl hflag) hbv
+  subst htt
+  simp only [Aeneas.Std.uncurry_apply_pair] at hvalSrc
+  rw [hcp, bind_ok] at hvalSrc
+  obtain ⟨ch, hch, hvalSrc⟩ := bind_eq_ok hvalSrc
+  have hchF : ch = false := by
+    simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
+      term.TermsCheckpoint.Insts.CoreCmpPartialEqTermsCheckpoint.eq,
+      scope_backend.StorageCheckpoint.Insts.CoreCmpPartialEqStorageCheckpoint.eq, bind_ok] at hch
+    exact hch
+  subst hchF
+  simp only [Bool.false_eq_true, ↓reduceIte] at hvalSrc
+  exact (Prod.mk.inj (Result.ok_injective hvalSrc)).2.symm
+
 /-- Replay a flagged (`unsafe_ = true ∨ partial = true`, `fp = false`) single-constant
 `Twin.Body.Kernel.parse.Input.install` under `RepM`:
 - every refusal exit leaves `SPOnly s₁ s`;
@@ -9630,25 +9654,11 @@ private theorem install_flagged_packed_run {s s₁ : parse.Input}
                 obtain ⟨spA, hspAEq⟩ := hspA
                 have hvalSrc : parse.validate_signature a.t a.env a.context { row with identity := id' } =
                     .ok (vVal, tVal) :=
-                  Leap.Host.Transfer.parse.validate_signature_noncomputing_src (.inl hflag)
+                  Leap.Host.Transfer.parse.validate_signature_noncomputing_src
+                    (d := { row with identity := id' }) (.inl hflag)
                     (by rw [hspAEq]; exact hnm) hq7 hvalRun
-                have htValEq : tVal = a.t := by
-                  unfold parse.validate_signature at hvalSrc
-                  obtain ⟨cp, hcp, hvalSrc⟩ := bind_eq_ok hvalSrc
-                  obtain ⟨⟨vv, tt⟩, hbv, hvalSrc⟩ := bind_eq_ok hvalSrc
-                  have htt := Leap.Host.Transfer.builtins.validate_plain_terms (.inl hflag) hbv
-                  subst htt
-                  simp only [Aeneas.Std.uncurry_apply_pair] at hvalSrc
-                  rw [hcp, bind_ok] at hvalSrc
-                  obtain ⟨ch, hch, hvalSrc⟩ := bind_eq_ok hvalSrc
-                  have hchF : ch = false := by
-                    simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
-                      term.TermsCheckpoint.Insts.CoreCmpPartialEqTermsCheckpoint.eq,
-                      scope_backend.StorageCheckpoint.Insts.CoreCmpPartialEqStorageCheckpoint.eq, bind_ok] at hch
-                    exact hch
-                  subst hchF
-                  simp only [Bool.false_eq_true, ↓reduceIte] at hvalSrc
-                  exact (Prod.mk.inj (Result.ok_injective hvalSrc)).2.symm
+                have htValEq := flagged_validation_terms (a := a)
+                  (row := { row with identity := id' }) hflag hvalSrc
                 cases vVal with
                 | Err e =>
                   obtain ⟨hans, hs1⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok hrun).1)
@@ -9666,6 +9676,7 @@ private theorem install_flagged_packed_run {s s₁ : parse.Input}
                       .ok (rIns, sIns) :=
                     Leap.Host.Transfer.parse.Input.insert_decl_src
                       (by change ArenaWF a.env.names; rw [hspAEq]; exact hnm)
+                      (by change FlatBaseOK _ a.env.name_keys.base; rw [hspAEq]; exact hp.keys.keys.tables.2.1.base)
                       (by change ∀ fm, (alloc.sync.Arc.deref a.env.name_map).flat = some fm → _; rw [hspAEq]; exact hnmM)
                       (by change ∀ fm, (alloc.sync.Arc.deref a.env.decls).flat = some fm → _; rw [hspAEq]; exact hdcM)
                       (by change ∀ cur, a.views.current = some cur → _; rw [hspAEq]; exact hcl)
@@ -10081,7 +10092,7 @@ private theorem check_dependencies_repM_frame {s s' : parse.Input} {k : Model.KM
     dependency_undo := s'.dependency_undo
     string_package := s'.string_package }
   have fields : RepFieldsEq mid s' := ⟨ht, he, hn, hl, hx, th, jobs, plain'.trans plain.symm,
-    st, pk, base, ctx, gen, rfl, tx, rfl, tf, cl, views, fp, rt⟩
+    st, pk, base, ctx, gen, rfl, tx, rfl, tf, cl, views, fp, rt, check_dependencies_mode (s := s) plain hcall⟩
   have hmidPacked : RepPacked mid g.rows :=
     repPacked_of_fields hrep.packed rfl rfl rfl tail
   have hmidMarks : RepMarksM mid k g ctr := {
@@ -10122,7 +10133,7 @@ private theorem check_dependencies_repM_frame {s s' : parse.Input} {k : Model.KM
       · exact .inr ⟨fun n hn => (declared_congr (inp := mid) views he).mp (found n hn), child⟩
     have fieldsRev : RepFieldsEq s' mid := ⟨ht.symm, he.symm, hn.symm, hl.symm, hx.symm, th.symm, jobs.symm,
       plain.trans plain'.symm, st.symm, pk.symm, base.symm, ctx.symm, gen.symm, rfl, tx.symm, rfl, tf.symm,
-      cl.symm, views.symm, fp.symm, rt.symm⟩
+      cl.symm, views.symm, fp.symm, rt.symm, (check_dependencies_mode (s := s) plain hcall).symm⟩
     have lit : LiteralAdmission mid := (RepStep.of_fields_string fieldsRev rfl).lit plain' literals
     have midSpOK : StringPackageOK mid := by
       refine ⟨fun h => StringPackageAdmitted.of_repFields fieldsRev (hdepNat.1.1 h),
@@ -10159,7 +10170,7 @@ private theorem check_dependencies_repM_frame {s s' : parse.Input} {k : Model.KM
     have hmidJobs : RepJobs mid k.toK g := by
       refine ⟨fun job mem => ?_, hrep.jobs.gens, hrep.jobs.gensCached, hrep.jobs.model.1, ?_⟩
       · have checked := hrep.jobs.jobs job mem
-        exact ⟨checked.row, checked.safe, checked.params, checked.dead, checked.known, checked.env, checked.closed⟩
+        exact ⟨checked.row, checked.safe, checked.params, checked.dead, checked.known, checked.env, checked.closed, checked.uncertified⟩
       · intro i bounded
         obtain ⟨ent, index, checked, ⟨row, mem, slot, den⟩, body, mentions, spec, spelled,
           hnatC, hboolC, hnatL, hstrL⟩ := hrep.jobs.model.2 i bounded
@@ -10301,7 +10312,7 @@ private theorem fingerprint_of_repM_frame {s s' : parse.Input} {k : Model.KM}
     jobs := by
       refine ⟨fun job mem => ?_, hrep.jobs.gens, hrep.jobs.gensCached, hrep.jobs.model.lenEq, fun i hi => ?_⟩
       · have h := hrep.jobs.jobs job mem
-        exact ⟨h.row, h.safe, h.params, h.dead, h.known, h.env, h.closed⟩
+        exact ⟨h.row, h.safe, h.params, h.dead, h.known, h.env, h.closed, h.uncertified⟩
       · obtain ⟨entry, idx, chk, ⟨row, one, hit, read⟩, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL⟩ :=
           hrep.jobs.model.entries i hi
         refine ⟨entry, idx, chk, ⟨row, one, hit, read.mono grow⟩, ?_, mentions, ?_, ?_, hnatC, hboolC, hnatL, hstrL⟩
@@ -10685,7 +10696,7 @@ private theorem deferred_single_install_repM {blake3 : List UInt8 → Model.Dige
     (hvalSig : builtins.validate b.t b.env b.context { rawRow with identity := o } = .ok (.Ok (), t₁))
     (hinsArc : prep.insert_decl_arc (alloc.sync.Arc.new { rawRow with identity := o }) = .ok (.Ok (), inserted))
     (hjobsAppend : before.jobs.val = inserted.jobs.val ++
-      [⟨alloc.sync.Arc.new { rawRow with identity := o }, val, isThm, lim, prep.context⟩])
+      [⟨alloc.sync.Arc.new { rawRow with identity := o }, val, isThm, lim, prep.context, none⟩])
     (hbeforeShape : before = { inserted with count := before.count, jobs := before.jobs })
     (hnamesVal : names.val = [rawRow.name]) (htypesVal : types.val = [])
     (hroot : s.root = true → (∀ key ∈ names.val, g.rows key = none) →
@@ -10864,7 +10875,7 @@ private theorem deferred_single_install_repM {blake3 : List UInt8 → Model.Dige
       | Axiom | Definition _ _ | Opaque => simp only [rowRaw, kd, declMeta]
       | _ => simp only [kd, plainKind] at ordinary
     exact declsClosed_insert_rootOK hrepP.caches.declsClosed hrepP.packed.envRows ins (fun _ => ordinary) hmeta hroots
-  let job : parse.Job := ⟨alloc.sync.Arc.new rowRaw, val, isThm, lim, prep.context⟩
+  let job : parse.Job := ⟨alloc.sync.Arc.new rowRaw, val, isThm, lim, prep.context, none⟩
   have hcovered : ∀ j ∈ before.jobs.val, j ∈ prep.jobs.val ∨ j.context = prep.context := by
     intro j hj
     rw [hjobsAppend, hjobsIns, List.mem_append, List.mem_singleton] at hj
@@ -10899,7 +10910,7 @@ private theorem deferred_single_install_repM {blake3 : List UInt8 → Model.Dige
       htermsIns.symm ▸ hctxEnv.insert envInsert rowOK,
       ⟨htermsIns.symm ▸ typeClosedPrep, fun e he => htermsIns.symm ▸
         termClosed_mono (check_closed_ok hrepS.packed.terms.phys.store
-          (hvalClosed e (Option.mem_toList.mp he))).toTermClosed hgrowFwd.2.2.1⟩⟩
+          (hvalClosed e (Option.mem_toList.mp he))).toTermClosed hgrowFwd.2.2.1⟩, rfl⟩
     intro i text key hs hm
     rw [resolve_nonlive_env hdead text (ev := prep.env)]
     exact hrepP.caches.cached.1 i text key hs hm
@@ -11099,7 +11110,7 @@ private theorem unflagged_check_phase {s : parse.Input} {row : env.Decl} {val : 
       RepMFailed { a with transaction_failed := true } { k with failed := true } g ctr) ∨
     ∃ a, phase = .inl (a, row.kind, val) ∧ RepM a k g ctr ∧
       a.t = s.t ∧ a.env = s.env ∧ a.views = s.views ∧ a.root = s.root ∧ a.root_view = s.root_view ∧
-      RootOK s row.name row.ty ∧ (∀ v, val = some v → RootOK s row.name v) ∧
+      a.vlean_enabled = s.vlean_enabled ∧ RootOK s row.name row.ty ∧ (∀ v, val = some v → RootOK s row.name v) ∧
       (∀ tm, DenotesTerm s row.ty tm →
         (∀ n ∈ tm.mentions, ∃ h, DenotesName s h n ∧ Declared s h) ∧
         (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
@@ -11168,6 +11179,7 @@ private theorem unflagged_check_phase {s : parse.Input} {row : env.Decl} {val : 
     have hstep2 := check_universe_scope_repStep hrep1.packed.keys.keys.tables htyScSrc
     have hrv2 := check_universe_scope_root_view htyScSrc
     have hrep2 := repM_of_repStep hrep1 hstep2 hrv2
+    have mode2 := hstep2.fields.mode.trans (check_dependencies_mode (s := s) hrep.caches.constant.1 htyDepSrc)
     have ht2 : sTySc.t = s.t := hstep2.fields.t.trans ht1
     have he2 : sTySc.env = s.env := hstep2.fields.env.trans he1
     have hv2 : sTySc.views = s.views := hstep2.fields.views.trans hv1
@@ -11187,13 +11199,14 @@ private theorem unflagged_check_phase {s : parse.Input} {row : env.Decl} {val : 
       cases val with
       | none =>
         exact .inr ⟨sTySc, (Result.ok_injective (body_lift_ok hphaseRun).1).symm, hrep2,
-          ht2, he2, hv2, hrt2, hrv2', htyRoot, (fun _ h => by cases h), htyAll, (fun _ h => by cases h)⟩
+          ht2, he2, hv2, hrt2, hrv2', mode2, htyRoot, (fun _ h => by cases h), htyAll, (fun _ h => by cases h)⟩
       | some v =>
         obtain ⟨vTm, hvDen⟩ := hdenVal v rfl
         obtain ⟨⟨rVDep, sVDep⟩, _, hvDepRun, hphaseRun⟩ := body_bind_ok hphaseRun
         have hvDepSrc := hdepCall hrep2 hq6b hvDepRun
         obtain ⟨ht3, he3, hv3, hrt3, hrv3, hvDepOk, hvDepErr⟩ :=
           check_dependencies_repM_frame (self := row.name) hrep2 (hvDen.mono hgrow2) hvDepSrc
+        have mode3 := (check_dependencies_mode (s := sTySc) hrep2.caches.constant.1 hvDepSrc).trans mode2
         have ht3' : sVDep.t = s.t := ht3.trans ht2
         have he3' : sVDep.env = s.env := he3.trans he2
         have hv3' : sVDep.views = s.views := hv3.trans hv2
@@ -11262,10 +11275,10 @@ private theorem unflagged_check_phase {s : parse.Input} {row : env.Decl} {val : 
             | Ok uVSc =>
               cases uVSc
               exact .inr ⟨sVSc, (Result.ok_injective (body_lift_ok hphaseRun).1).symm, hrep4,
-                ht4, he4, hv4, hrt4, hrv4', htyRoot, hvRoot, htyAll, hvAll⟩
+                ht4, he4, hv4, hrt4, hrv4', hstep4.fields.mode.trans mode3, htyRoot, hvRoot, htyAll, hvAll⟩
           · replace hphaseRun := (body_dite_neg hbDef).symm.trans hphaseRun
             exact .inr ⟨sVDep, (Result.ok_injective (body_lift_ok hphaseRun).1).symm, hrep3,
-              ht3', he3', hv3', hrt3', hrv3', htyRoot, hvRoot, htyAll, hvAll⟩
+              ht3', he3', hv3', hrt3', hrv3', mode3, htyRoot, hvRoot, htyAll, hvAll⟩
 
 
 /-- Replay `Twin.Body.Kernel.parse.Input.install` for an unflagged single declaration
@@ -11276,7 +11289,7 @@ private theorem install_unflagged_packed_run {s s₁ : parse.Input}
     {row : env.Decl} {val : Option U32} {isThm fp : Bool} {d : Model.Decl}
     {o : Option InputId} {q : Cursor pureSignature} {rest : Cursor pureSignature}
     {answer : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (hrep : RepM s k g ctr) (hden : DenotesInstallInput s row val isThm d)
+    (receiver : OrdinaryReceiver s) (hrep : RepM s k g ctr) (hden : DenotesInstallInput s row val isThm d)
     (hnotImm : ¬ Model.Immediate d)
     (hq : AllReplies (LegalReply pureClosures o) q)
     (hrun : (Twin.Body.Kernel.parse.Input.install s row val isThm fp).eval
@@ -11305,7 +11318,7 @@ private theorem install_unflagged_packed_run {s s₁ : parse.Input}
         builtins.validate b.t b.env b.context { row with identity := oId } = .ok (.Ok (), t₁) ∧
         prep.insert_decl_arc (alloc.sync.Arc.new { row with identity := oId }) = .ok (.Ok (), inserted) ∧
         s₁.jobs.val = inserted.jobs.val ++
-          [⟨alloc.sync.Arc.new { row with identity := oId }, val, isThm, lim, prep.context⟩] ∧
+          [⟨alloc.sync.Arc.new { row with identity := oId }, val, isThm, lim, prep.context, none⟩] ∧
         s₁ = { inserted with count := s₁.count, jobs := s₁.jobs }) := by
   obtain ⟨flags, hidNone, ordinary, _, _, hopaqueVal, sig, denSig, hdenVal⟩ :=
     deferred_install_inputs hden hnotImm
@@ -11337,7 +11350,7 @@ private theorem install_unflagged_packed_run {s s₁ : parse.Input}
         builtins.validate b.t b.env b.context { row with identity := oId } = .ok (.Ok (), t₁) ∧
         prep.insert_decl_arc (alloc.sync.Arc.new { row with identity := oId }) = .ok (.Ok (), inserted) ∧
         s₁.jobs.val = inserted.jobs.val ++
-          [⟨alloc.sync.Arc.new { row with identity := oId }, val, isThm, lim, prep.context⟩] ∧
+          [⟨alloc.sync.Arc.new { row with identity := oId }, val, isThm, lim, prep.context, none⟩] ∧
         s₁ = { inserted with count := s₁.count, jobs := s₁.jobs })
   have hRef : ∀ {a : parse.Input} {e : error_ast.Error error.Diagnostic},
       ArenasExtend s a → RepMFailed { a with transaction_failed := true } { k with failed := true } g ctr →
@@ -11425,7 +11438,7 @@ private theorem install_unflagged_packed_run {s s₁ : parse.Input}
             replace hphaseRun := (body_dite_neg Bool.false_ne_true).symm.trans hphaseRun
             have hphaseRes := unflagged_check_phase (row := row) hrep denSig.2.2 hdenVal hq5 hphaseRun
             rcases hphaseRes with ⟨e, a, hphEq, hgrowA, hfailA⟩ |
-                ⟨a, hphEq, hrepA, htA, heA, hvA, hrtA, _, htyRoot, hvRoot, htyAll, hvAll⟩
+                ⟨a, hphEq, hrepA, htA, heA, hvA, hrtA, _, modeA, htyRoot, hvRoot, htyAll, hvAll⟩
             · rw [hphEq] at hrun
               obtain ⟨hans, hs1⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok hrun).1)
               exact hRef hgrowA hfailA hans.symm hs1.symm
@@ -11445,7 +11458,7 @@ private theorem install_unflagged_packed_run {s s₁ : parse.Input}
                   ∃ b oId, sId = .inl (b, oId) ∧ RepM b k g ctr ∧
                     ArenasExtend s b ∧
                     b.env = s.env ∧ b.views = s.views ∧ b.root = s.root ∧
-                    OpaqueIdentityOK row.kind val isThm fp oId := by
+                    b.vlean_enabled = s.vlean_enabled ∧ OpaqueIdentityOK row.kind val isThm fp oId := by
                 by_cases hop : isOp = true
                 · replace hidRun := (body_dite_pos hop).symm.trans hidRun
                   have hkindOp : row.kind = .Opaque := hisOpIff.mp hop
@@ -11474,7 +11487,7 @@ private theorem install_unflagged_packed_run {s s₁ : parse.Input}
                       exact .inr ⟨b, some (alloc.sync.Arc.new (.Theorem fpv)), (Result.ok_injective hfin).symm,
                         hrepB, hgrowB,
                         by rw [hbShape]; exact heA, by rw [hbShape]; exact hvA,
-                        by rw [hbShape]; exact hrtA,
+                        by rw [hbShape]; exact hrtA, by rw [hbShape]; exact modeA,
                         by simp only [OpaqueIdentityOK, hkindOp, hvalEq, hfpT, ↓reduceIte]; exact ⟨fpv, rfl⟩⟩
                   · have hfpF : fp = false := Bool.eq_false_iff.mpr hfpT
                     replace hs3Run := (body_dite_neg hfpT).symm.trans hs3Run
@@ -11483,16 +11496,16 @@ private theorem install_unflagged_packed_run {s s₁ : parse.Input}
                     dsimp only [lift, Aeneas.Std.uncurry, Function.uncurry] at hfin
                     simp only [bind_ok] at hfin
                     exact .inr ⟨a, some (alloc.sync.Arc.new (.Body v3 isThm)), (Result.ok_injective hfin).symm,
-                      hrepA, hgrowA, heA, hvA, hrtA,
+                      hrepA, hgrowA, heA, hvA, hrtA, modeA,
                       by simp [OpaqueIdentityOK, hkindOp, hvalEq, hfpF]⟩
                 · replace hidRun := (body_dite_neg hop).symm.trans hidRun
                   have hnotOp : row.kind ≠ .Opaque := fun h => hop (hisOpIff.mpr h)
                   have hidEq := (Result.ok_injective (body_lift_ok hidRun).1).symm
                   rw [hidNone] at hidEq
-                  exact .inr ⟨a, none, hidEq, hrepA, hgrowA, heA, hvA, hrtA,
+                  exact .inr ⟨a, none, hidEq, hrepA, hgrowA, heA, hvA, hrtA, modeA,
                     by cases hk : row.kind <;> simp [OpaqueIdentityOK, hk] at hnotOp ⊢⟩
               rcases hidStep with ⟨e, b, hidEq, hgrowB, hrepB⟩ |
-                  ⟨b, oId, hidEq, hrepB, hgrowB, heB, hvB, hrtB, hidProp⟩
+                  ⟨b, oId, hidEq, hrepB, hgrowB, heB, hvB, hrtB, modeB, hidProp⟩
               · rw [hidEq] at hrun
                 obtain ⟨hans, hs1⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok hrun).1)
                 exact hRefRep hgrowB hrepB hans.symm hs1.symm
@@ -11512,6 +11525,7 @@ private theorem install_unflagged_packed_run {s s₁ : parse.Input}
                   Leap.Host.Transfer.parse.validate_signature_flat_src
                     hrepB.packed.keys.keys.tables.1
                     (fun fm hf => (hrepB.packed.nameMapFlat.flatOK fm hf).1)
+                    hrepB.packed.keys.keys.tables.2.1.base
                     (fun fm hf => (hrepB.packed.declsFlat.flatOK fm hf).1)
                     hrepB.packed.terms.phys
                     (fun fm hf => (hrepB.packed.levelMapFlat.flatOK fm hf).1)
@@ -11530,6 +11544,20 @@ private theorem install_unflagged_packed_run {s s₁ : parse.Input}
                   obtain ⟨_, hpre8⟩ := body_prefix _ _ hvalRun
                   have hq8 := allReplies_suffix (hpre8 ▸ hq7)
                   replace hrun := (body_dite_neg Bool.false_ne_true).symm.trans hrun
+                  obtain ⟨lim, _, limitsRun, hrun⟩ := body_bind_ok hrun
+                  obtain ⟨_, preLimits⟩ := body_prefix _ _ limitsRun
+                  replace hq8 := allReplies_suffix (preLimits ▸ hq8)
+                  obtain ⟨selected, _, pick, hrun⟩ := body_bind_ok hrun
+                  have current : OrdinaryReceiver b := receiver.frame modeB
+                    (congrArg (·.name_keys) heB) (congrArg (·.decls) heB)
+                  have selectedEq := select_uncertified (t := tVal) (value := val) (d := row)
+                    (isThm := isThm) current hrepB.packed.keys.keys.tables.2.2.2.1
+                    hrepB.packed.keys.keys.tables.2.1.base
+                    (fun fm hf => (hrepB.packed.declsFlat.flatOK fm hf).1) hq8 (fun _ => rfl) pick
+                  obtain ⟨_, prePick⟩ := body_prefix _ _ pick
+                  replace hq8 := allReplies_suffix (prePick ▸ hq8)
+                  rw [selectedEq] at hrun
+                  clear pick
                   obtain ⟨arc, harcLift, hrun⟩ := body_bind_lift_ok hrun
                   have harcEq : arc = alloc.sync.Arc.new { row with identity := oId } :=
                     (Result.ok_injective harcLift).symm
@@ -11542,7 +11570,7 @@ private theorem install_unflagged_packed_run {s s₁ : parse.Input}
                   have hinsSrc : prep.insert_decl_arc (alloc.sync.Arc.new { row with identity := oId }) =
                       .ok (rIns, inserted) :=
                     Leap.Host.Transfer.parse.Input.insert_decl_arc_src
-                      hrepPrep.packed.keys.keys.tables.1
+                      hrepPrep.packed.keys.keys.tables.1 hrepPrep.packed.keys.keys.tables.2.1.base
                       (fun fm hf => (hrepPrep.packed.nameMapFlat.flatOK fm hf).1)
                       (fun fm hf => (hrepPrep.packed.declsFlat.flatOK fm hf).1)
                       (fun _ _ => hrepPrep.views.viewsBases.2) hq8 hinsRun
@@ -11555,7 +11583,6 @@ private theorem install_unflagged_packed_run {s s₁ : parse.Input}
                     exact hRefRep hgrowPrep hrepPrep hans.symm (hs1.symm.trans hinsEq)
                   | Ok uIns =>
                     cases uIns
-                    obtain ⟨lim, _, _, hrun⟩ := body_bind_ok hrun
                     have hfin := (body_lift_ok hrun).1
                     obtain ⟨jobs', happend, hfin⟩ := bind_eq_ok hfin
                     obtain ⟨cnt, _, hfin⟩ := bind_eq_ok hfin
@@ -11577,7 +11604,7 @@ private theorem declare_unflagged_inner_run {blake3 : List UInt8 → Model.Diges
       (∃ sig v h, raw = .Definition sig v h .Safe) ∨
       (∃ sig v, raw = .Theorem sig v) ∨
       (∃ sig v, raw = .Opaque sig v false))
-    (hrep : RepM s k g ctr) (hinv : Model.KM.Inv k) (hquot : QuotEqNameM6 k)
+    (ordinary : OrdinaryReceiver s) (hrep : RepM s k g ctr) (hinv : Model.KM.Inv k) (hquot : QuotEqNameM6 k)
     (hnames : declaration.Declaration.names raw = .ok (names, types))
     (htaken : taken = false ↔ ∀ key ∈ names.val, g.rows key = none)
     (hroot : s.root = true → declaration.Input.root_declaration s names.deref (!taken) = .ok (.Ok ()))
@@ -11644,7 +11671,7 @@ private theorem declare_unflagged_inner_run {blake3 : List UInt8 → Model.Diges
       (Twin.Body.Kernel.parse.Input.install s row val isThm fp).eval
         (Twin.Body.Kernel.parse.Input.install s row val isThm fp).entry qI = .ok ((answer, s₁), restI) → Post :=
     fun {d row val isThm fp qI restI} hdenD hdenI hnotImm hfp hnv htv hqI hinst => by
-      obtain ⟨herr, hok⟩ := install_unflagged_packed_run hrep hdenI hnotImm hqI hinst
+      obtain ⟨herr, hok⟩ := install_unflagged_packed_run ordinary hrep hdenI hnotImm hqI hinst
       cases answer with
       | Err err =>
         obtain ⟨hgrow, hfail⟩ := herr err rfl
@@ -11882,7 +11909,7 @@ theorem declare_noninductive_repM_runP {blake3 : List UInt8 → Model.Digest}
     {o : Option InputId} {q₁ : Cursor pureSignature}
     {answer r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (hnonInd : ∀ block, raw ≠ .Inductive block)
-    (hrep : RepM s k g ctr) (hinv : Model.KM.Inv k) (hquot : QuotEqNameM6 k)
+    (ordinary : OrdinaryReceiver s) (hrep : RepM s k g ctr) (hinv : Model.KM.Inv k) (hquot : QuotEqNameM6 k)
     (hnames : declaration.Declaration.names raw = .ok (names, types))
     (htaken : taken = false ↔ ∀ key ∈ names.val, g.rows key = none)
     (hroot : s.root = true → declaration.Input.root_declaration s names.deref (!taken) = .ok (.Ok ()))
@@ -11981,23 +12008,23 @@ theorem declare_noninductive_repM_runP {blake3 : List UInt8 → Model.Digest}
       | true => exact (hflagged trivial).elim
       | false =>
         exact declare_unflagged_inner_run (blake3 := blake3) (.inl ⟨sig, rfl⟩)
-          hrep hinv hquot hnames htaken hroot hscreen hid hq hinner hregOk hregSkip htx
+          ordinary hrep hinv hquot hnames htaken hroot hscreen hid hq hinner hregOk hregSkip htx
     | Definition sig val hints sf =>
       cases sf with
       | Safe =>
         exact declare_unflagged_inner_run (blake3 := blake3) (.inr (.inl ⟨sig, val, hints, rfl⟩))
-          hrep hinv hquot hnames htaken hroot hscreen hid hq hinner hregOk hregSkip htx
+          ordinary hrep hinv hquot hnames htaken hroot hscreen hid hq hinner hregOk hregSkip htx
       | Unsafe => exact (hflagged trivial).elim
       | Partial => exact (hflagged trivial).elim
     | Theorem sig val =>
       exact declare_unflagged_inner_run (blake3 := blake3) (.inr (.inr (.inl ⟨sig, val, rfl⟩)))
-        hrep hinv hquot hnames htaken hroot hscreen hid hq hinner hregOk hregSkip htx
+        ordinary hrep hinv hquot hnames htaken hroot hscreen hid hq hinner hregOk hregSkip htx
     | Opaque sig val u =>
       cases u with
       | true => exact (hflagged trivial).elim
       | false =>
         exact declare_unflagged_inner_run (blake3 := blake3) (.inr (.inr (.inr ⟨sig, val, rfl⟩)))
-          hrep hinv hquot hnames htaken hroot hscreen hid hq hinner hregOk hregSkip htx
+          ordinary hrep hinv hquot hnames htaken hroot hscreen hid hq hinner hregOk hregSkip htx
     | Quotient _ _ =>
       obtain ⟨settledDecls, refused⟩ := quotient_declare_inner_twin hrep hid hq hinner
       obtain ⟨hrEq, hs'Eq⟩ := transaction_result_eq htx
@@ -12030,7 +12057,7 @@ theorem declare_repM_runP {blake3 : List UInt8 → Model.Digest}
     {s s' : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {o : Option InputId} {q : Cursor pureSignature} {raw : declaration.Declaration}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (hrep : RepM s k g ctr) (hinv : Model.KM.Inv k) (hquot : QuotEqNameM6 k)
+    (ordinary : OrdinaryReceiver s) (hrep : RepM s k g ctr) (hinv : Model.KM.Inv k) (hquot : QuotEqNameM6 k)
     (hq : AllReplies (LegalReply pureClosures o) q)
     (hrun : bodyAt (Twin.Body.Kernel.declaration.Input.declare s raw) q = .ok (r, s')) :
     ∃ k' g', g'.marks = g.marks ∧ ArenasExtend s s' ∧
@@ -12121,7 +12148,7 @@ theorem declare_repM_runP {blake3 : List UInt8 → Model.Digest}
           obtain ⟨hstep, hk'Eq, hrepF⟩ := herr err herr'
           exact ⟨⟨_, hstep⟩, (fun hf => by rw [hk'Eq] at hf; cases hf), fun _ => ⟨hk'Eq, hrepF⟩⟩
         | Axiom _ _ | Definition _ _ _ _ | Theorem _ _ | Opaque _ _ _ | MutualDefinitions _ _ | Quotient _ _ =>
-          exact declare_noninductive_repM_runP (fun _ h => by cases h) hrep hinv hquot
+          exact declare_noninductive_repM_runP (fun _ h => by cases h) ordinary hrep hinv hquot
             hnames htaken hroot hscreen hidSrc hq₁ hinner hregOk hregSkip htx
 
 end DeclareRunM6

@@ -18,7 +18,7 @@ const PREFIX: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
 
 /// Expression index 2 is the free local.
 fn rejected(record: &str, name: &str) {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new_default(NonZeroUsize::MIN);
     input.read(PREFIX.as_bytes(), None).unwrap();
     let free = input.t.node(Node::Free(0));
     input.exprs.insert(Index::Small(2), free);
@@ -79,7 +79,7 @@ const LOOSE_BOUND: &str =
 fn safe_definitions_must_be_closed_before_queueing() {
     use crate::declaration::Declaration;
 
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new_default(NonZeroUsize::MIN);
     let name = input.env.name("bad");
     let ty = input.t.node(Node::Sort(0));
     let var = input.t.node(Node::Bound(0));
@@ -108,7 +108,7 @@ fn safe_definitions_must_be_closed_before_queueing() {
 
 #[test]
 fn free_local_diagnostic_precedes_loose_bound_diagnostic() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new_default(NonZeroUsize::MIN);
     let name = input.env.name("bad");
     let free = input.t.node(Node::Free(0));
     let bound = input.t.node(Node::Bound(0));
@@ -127,7 +127,7 @@ fn loose_indices_in_block_and_quotient_roots_are_rejected() {
         block(0, 1, &rec(0, 2)),
         r#"{"quot":{"kind":"type","levelParams":[6],"name":5,"type":2}}"#.to_owned(),
     ] {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         let source = format!("{PREFIX}{{\"ie\":2,\"bvar\":0}}\n");
         input.read(source.as_bytes(), None).unwrap();
         let mut doc = Document::default();

@@ -24,7 +24,7 @@ struct StringAliasPrefix {
 }
 
 fn string_alias_prefix(extra_constructor_universe: bool) -> StringAliasPrefix {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let one = input.t.succ(0);
     let type_ = input.t.node(Node::Sort(one));
     let unit = input.env.str_name(0, "U");
@@ -194,11 +194,11 @@ fn fixture_prefix(source: &str) -> &str {
 #[test]
 fn ndjson_literal_over_a_noncanonical_package_is_rejected() {
     for threads in [1, 2, 4] {
-        let error = Input::new(NonZeroUsize::new(threads).unwrap())
+        let error = Input::new(NonZeroUsize::new(threads).unwrap(), true)
             .read(noncanonical_fixture().as_bytes(), None)
             .expect_err("literal over a noncanonical String package");
         assert!(error.to_string().contains(CANONICAL), "{error}");
-        Input::new(NonZeroUsize::new(threads).unwrap())
+        Input::new(NonZeroUsize::new(threads).unwrap(), true)
             .read(fixture_prefix(noncanonical_fixture()).as_bytes(), None)
             .unwrap();
     }
@@ -206,7 +206,7 @@ fn ndjson_literal_over_a_noncanonical_package_is_rejected() {
 
 /// `literalValue : String := text`, declared on the typed path after reading `package`.
 fn typed_literal(package: &str, text: &str) -> crate::check::Result<()> {
-    let mut input = Input::new(NonZeroUsize::new(2).unwrap());
+    let mut input = Input::new(NonZeroUsize::new(2).unwrap(), true);
     input.read(package.as_bytes(), None)?;
     let ty = input.t.constant(input.env.name("String"), &[]);
     let name = input.env.str_name(0, "literalValue");
@@ -229,7 +229,7 @@ fn typed_literal_over_the_noncanonical_fixture_is_rejected() {
 #[test]
 fn canonical_package_accepts_string_literals_on_both_paths() {
     for threads in [1, 2, 4] {
-        Input::new(NonZeroUsize::new(threads).unwrap()).read(canonical_fixture().as_bytes(), None).unwrap();
+        Input::new(NonZeroUsize::new(threads).unwrap(), true).read(canonical_fixture().as_bytes(), None).unwrap();
     }
     for text in ["", "abc", "\u{3bb}\u{1f980}"] {
         typed_literal(canonical_fixture(), text).unwrap();
@@ -250,12 +250,12 @@ fn unsafe_char_of_nat_fixture() -> String {
 fn literal_over_an_unsafe_char_of_nat_is_rejected_on_both_paths() {
     let fixture = unsafe_char_of_nat_fixture();
     for threads in [1, 2, 4] {
-        let error = Input::new(NonZeroUsize::new(threads).unwrap())
+        let error = Input::new(NonZeroUsize::new(threads).unwrap(), true)
             .read(fixture.as_bytes(), None)
             .expect_err("literal over an unsafe Char.ofNat");
         assert!(error.to_string().contains(CANONICAL), "{error}");
     }
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     input.read(fixture_prefix(&fixture).as_bytes(), None).unwrap();
     let of_nat = input.env.name("Char.ofNat");
     assert!(input.env.get(of_nat).unwrap().unsafe_);
@@ -265,7 +265,7 @@ fn literal_over_an_unsafe_char_of_nat_is_rejected_on_both_paths() {
 
 #[test]
 fn rollback_restores_the_package_verdict() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let checkpoint = input.checkpoint().unwrap();
     input.read(canonical_fixture().as_bytes(), None).unwrap();
     input.rollback(checkpoint).unwrap();

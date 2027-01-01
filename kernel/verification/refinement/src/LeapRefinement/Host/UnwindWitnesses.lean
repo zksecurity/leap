@@ -704,10 +704,10 @@ theorem witness_empty_drops_unwind_then_resumed_call_session (threads : NonZeroU
       OpenPublic (log.take 2) = [] ∧
       projectLeaveReturns log = [] ∧
       log = [
-        ⟨wAct 0, .enterABI (.newInput threads) ()⟩,
-        ⟨wAct 0, .leaveUnwoundABI (.newInput threads) ()⟩,
-        ⟨wAct 1, .enterABI (.newInput threads) ()⟩,
-        ⟨wAct 1, .leaveUnwoundABI (.newInput threads) ()⟩
+        ⟨wAct 0, .enterABI (.newInput threads false) ()⟩,
+        ⟨wAct 0, .leaveUnwoundABI (.newInput threads false) ()⟩,
+        ⟨wAct 1, .enterABI (.newInput threads false) ()⟩,
+        ⟨wAct 1, .leaveUnwoundABI (.newInput threads false) ()⟩
       ] := by
   let code : CodeTable sessionABI := fun e =>
     match e with
@@ -715,20 +715,20 @@ theorem witness_empty_drops_unwind_then_resumed_call_session (threads : NonZeroU
     | .site k a => siteEntryCode k a
     | .thread start => threadEntryCode start
     | .stagedDrop path => stagedDropEntryCode path
-  let l0 : Label sessionABI 0 := ⟨wAct 0, .enterABI (.newInput threads) ()⟩
-  let l1 : Label sessionABI 0 := ⟨wAct 0, .leaveUnwoundABI (.newInput threads) ()⟩
-  let l2 : Label sessionABI 0 := ⟨wAct 1, .enterABI (.newInput threads) ()⟩
-  let l3 : Label sessionABI 0 := ⟨wAct 1, .leaveUnwoundABI (.newInput threads) ()⟩
+  let l0 : Label sessionABI 0 := ⟨wAct 0, .enterABI (.newInput threads false) ()⟩
+  let l1 : Label sessionABI 0 := ⟨wAct 0, .leaveUnwoundABI (.newInput threads false) ()⟩
+  let l2 : Label sessionABI 0 := ⟨wAct 1, .enterABI (.newInput threads false) ()⟩
+  let l3 : Label sessionABI 0 := ⟨wAct 1, .leaveUnwoundABI (.newInput threads false) ()⟩
   let log : List (Label sessionABI 0) := [l0, l1, l2, l3]
   let r0 : Resources code 0 := wBase code HostState.empty
   let r1 : Resources code 0 :=
     { r0 with
-      stack := laneStack [Saved.start code (wAct 0) none (.abi (.newInput threads) ())]
+      stack := laneStack [Saved.start code (wAct 0) none (.abi (.newInput threads false) ())]
       nextTicket := 1 }
   let r2 : Resources code 0 := { r0 with stack := laneStack [], nextTicket := 1 }
   let r3 : Resources code 0 :=
     { r0 with
-      stack := laneStack [Saved.start code (wAct 1) none (.abi (.newInput threads) ())]
+      stack := laneStack [Saved.start code (wAct 1) none (.abi (.newInput threads false) ())]
       nextTicket := 2 }
   let r4 : Resources code 0 := { r0 with stack := laneStack [], nextTicket := 2 }
   have s0 : BoundaryStep (sessionPublicOps 0) (witnessAtom log) [] r0 l0 r1 :=
@@ -2798,8 +2798,8 @@ admitted by `WellBehavedCaller sessionDiscipline`, whereas any later `enterABI` 
 violates `NoReuseAfterUnwind sessionDiscipline`. -/
 theorem commitCp_unwind_admits_token_drop_and_bans_input_reuse
     (threads : NonZeroUsize) (inp0 inp1 : parse.Input) (cp : parse.transaction.Checkpoint) :
-    let l0 : Label sessionABI 0 := ⟨wAct 0, .enterABI (.newInput threads) ()⟩
-    let l1 : Label sessionABI 0 := ⟨wAct 0, .leaveABI (.newInput threads) () (0 : InputId) inp0⟩
+    let l0 : Label sessionABI 0 := ⟨wAct 0, .enterABI (.newInput threads false) ()⟩
+    let l1 : Label sessionABI 0 := ⟨wAct 0, .leaveABI (.newInput threads false) () (0 : InputId) inp0⟩
     let l2 : Label sessionABI 0 := ⟨wAct 1, .enterABI (.checkpoint 0) inp0⟩
     let l3 : Label sessionABI 0 := ⟨wAct 1, .leaveABI (.checkpoint 0) inp0 (.Ok (0, 0)) (inp1, .Ok cp)⟩
     let l4 : Label sessionABI 0 := ⟨wAct 2, .enterABI (.commitCheckpoint 0 (0, 0)) (inp1, cp)⟩
@@ -2846,7 +2846,7 @@ theorem commitCp_unwind_admits_token_drop_and_bans_input_reuse
         refine ⟨fun _ _ h => (by rw [hopen01] at h; cases h), fun h u hu => ?_⟩
         change (h, u) ∈ [(.input 0, .exclusive)] at hu
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (List.mem_singleton.mp hu)
-        refine ⟨⟨[l0], l1, [], rfl, ⟨.newInput threads, (), (0 : InputId), inp0, rfl, List.mem_singleton.mpr rfl⟩,
+        refine ⟨⟨[l0], l1, [], rfl, ⟨.newInput threads false, (), (0 : InputId), inp0, rfl, List.mem_singleton.mpr rfl⟩,
             fun _ h => nomatch h⟩,
           fun _ _ ho _ _ => by rw [hopen01] at ho; cases ho⟩
       · cases hobs
@@ -2856,7 +2856,7 @@ theorem commitCp_unwind_admits_token_drop_and_bans_input_reuse
         rcases List.mem_cons.mp hu with h1 | h2
         · obtain ⟨rfl, rfl⟩ := Prod.mk.inj h1
           refine ⟨⟨[l0], l1, [l2, l3], rfl,
-              ⟨.newInput threads, (), (0 : InputId), inp0, rfl, List.mem_singleton.mpr rfl⟩,
+              ⟨.newInput threads false, (), (0 : InputId), inp0, rfl, List.mem_singleton.mpr rfl⟩,
               fun l' hl' => by
                 rcases List.mem_cons.mp hl' with rfl | hl'
                 · exact ⟨by simp [l2], fun _ _ ho => by cases ho; intro hm; dsimp only [sessionDiscipline, sessionUses] at hm; cases List.mem_singleton.mp hm⟩
@@ -2885,7 +2885,7 @@ theorem commitCp_unwind_admits_token_drop_and_bans_input_reuse
           fun _ _ ho _ _ => by rw [hopen05] at ho; cases ho⟩
       · -- dropPublic (.input 0) after unwound commitCp and token drop: Live and not open!
         refine ⟨⟨[l0], l1, [l2, l3, l4, l5, l6], rfl,
-            ⟨.newInput threads, (), (0 : InputId), inp0, rfl, List.mem_singleton.mpr rfl⟩,
+            ⟨.newInput threads false, (), (0 : InputId), inp0, rfl, List.mem_singleton.mpr rfl⟩,
             fun l' hl' => by
               rcases List.mem_cons.mp hl' with rfl | hl'
               · exact ⟨by simp [l2], fun _ _ ho => by cases ho; intro hm; dsimp only [sessionDiscipline, sessionUses] at hm; cases List.mem_singleton.mp hm⟩
@@ -2946,8 +2946,8 @@ theorem commitCp_unwind_admits_token_drop_and_bans_input_reuse
 `.token (0, 0)`) leaves via `leaveUnwoundABI`, dropping `.token (0, 0)` violates `Borrowing`. -/
 theorem rollbackCp_unwind_keeps_moved_token_unusable
     (threads : NonZeroUsize) (inp0 inp1 : parse.Input) (cp : parse.transaction.Checkpoint) :
-    let l0 : Label sessionABI 0 := ⟨wAct 0, .enterABI (.newInput threads) ()⟩
-    let l1 : Label sessionABI 0 := ⟨wAct 0, .leaveABI (.newInput threads) () (0 : InputId) inp0⟩
+    let l0 : Label sessionABI 0 := ⟨wAct 0, .enterABI (.newInput threads false) ()⟩
+    let l1 : Label sessionABI 0 := ⟨wAct 0, .leaveABI (.newInput threads false) () (0 : InputId) inp0⟩
     let l2 : Label sessionABI 0 := ⟨wAct 1, .enterABI (.checkpoint 0) inp0⟩
     let l3 : Label sessionABI 0 := ⟨wAct 1, .leaveABI (.checkpoint 0) inp0 (.Ok (0, 0)) (inp1, .Ok cp)⟩
     let l4 : Label sessionABI 0 := ⟨wAct 2, .enterABI (.rollbackCheckpoint 0 (0, 0)) (inp1, cp)⟩

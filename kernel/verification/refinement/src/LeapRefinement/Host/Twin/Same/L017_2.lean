@@ -19,4 +19,5 @@ meta import LeapRefinement.Host.SameCores
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_2 Kernel.parse.query.open_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_2 Kernel.quotient.check_eq
+derive_same_for LeapRefinement.Host.Twin.Bodies.L017_2 Kernel.vlean.hasher.StatementHasher.resolve_cone
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L017_2

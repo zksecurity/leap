@@ -13,7 +13,7 @@ namespace Leap.EndStatement
 open Aeneas.Std Kernel
 
 def SessionArgs : Leap.Statement.Call → Type
-  | .newInput _ => Unit
+  | .newInput .. => Unit
   | .mkStrName _ _ s => Subtype (fun _ : parse.Input => s.toUTF8.size ≤ Usize.max)
   | .whnfUnder _ ps _ _ | .inferUnder _ ps _ _ | .defEqUnder _ ps _ _ _ =>
     Subtype (fun _ : parse.Input => ps.length ≤ Usize.max)
@@ -31,7 +31,7 @@ def SessionWriteback (c : Leap.Statement.Call) (_args : SessionArgs c) (_ret : L
 
 def sessionArmWitness : (c : Leap.Statement.Call) → (a : SessionArgs c) → (r : Leap.Statement.CallReturn c) →
     SessionWriteback c a r → ArmWitness c
-  | .newInput _, _, _, x => x
+  | .newInput .., _, _, x => x
   | .mkStrName .., a, _, x => ⟨(a.val, x), a.property⟩
   | .whnfUnder .., a, _, x => ⟨(a.val, x), a.property⟩
   | .inferUnder .., a, _, x => ⟨(a.val, x), a.property⟩
@@ -63,7 +63,7 @@ theorem sessionArmWitness_surjective (c : Leap.Statement.Call) (r : Leap.Stateme
 
 /-- Resolve public handles at entry, including borrowed or moved checkpoint arguments. -/
 noncomputable def sessionArgsAt (st : Leap.Statement.HostState) : (c : Leap.Statement.Call) → Option (SessionArgs c)
-  | .newInput _ => some ()
+  | .newInput .. => some ()
   | .mkStrName i _ s => do
     let x ← st.inputs i
     if h : s.toUTF8.size ≤ Usize.max then some ⟨x, h⟩ else none

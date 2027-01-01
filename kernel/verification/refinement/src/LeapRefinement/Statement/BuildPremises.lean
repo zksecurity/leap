@@ -73,8 +73,8 @@ structure KernelImage where
 
 /-- The kernel image `Kernel.Funs` is extracted from (`generated/Kernel/Generated.stamp`). -/
 def extractedImage : KernelImage where
-  sourceDigest := "a159b05200119df0ebe2e94d82e4a5c3dadedf0a419d092a34b4b6f2b678c823"
-  generatedDigest := "80ecf8201cb2eec6add771e1751eeeb7f06ee7548ceab50da18dd3794aec052e"
+  sourceDigest := "3515eb34c7892f7e3ab93476ae486c7b2b7ef465fb7524c19c9fdf7fd3d40477"
+  generatedDigest := "6fc9ab8877519bda173fa25a4108b0fc9f1c93ba13083569252917ae00315e7b"
   charon := "0.1.308 (90d3f8dc4cce1bfc0be93af508ead6afee833492)"
   aeneas := "9197b3f6"
   lean := "leanprover/lean4:v4.36.0"
@@ -134,7 +134,7 @@ structure BuildIdentity where
 
 /-- The ABI entry a call invokes. -/
 def Call.entry : Call → AbiEntry
-  | .newInput _ => .inputNew
+  | .newInput .. => .inputNew
   | .mkStrName _ _ _ => .strName
   | .mkNumName _ _ _ => .numName
   | .level _ _ => .level

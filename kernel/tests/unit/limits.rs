@@ -17,7 +17,7 @@ mod tests {
     /// `q : P (Nat.succ (Nat.succ Nat.zero)) := p` for `p : P two`, `two := Nat.succ (Nat.succ Nat.zero)`: a check that
     /// unfolds `two`, within `heartbeats`, cancelled with `cancel` set.
     fn declare_unfolding(heartbeats: u64, cancel: &'static AtomicBool) -> Result<(), crate::error::Error> {
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         let one = input.t.succ(0);
         let ty = input.t.node(Node::Sort(one));
         let [nat, zero, succ, two, pn, p, q] = ["Nat", "Nat.zero", "Nat.succ", "two", "P", "p", "q"].map(|n| input.env.name(n));
@@ -83,7 +83,7 @@ mod tests {
     /// A declaration check uses the recursion limit captured when it was submitted, including
     /// when the check runs on a different thread from the declaration call.
     fn declare_deep_value(max_rec_depth: u32, wide_spine: bool) -> Result<(), crate::error::Error> {
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         let one = input.t.succ(0);
         let ty = input.t.node(Node::Sort(one));
         let [nat, zero, succ, f, result] = ["Nat", "Nat.zero", "Nat.succ", "f", "result"].map(|n| input.env.name(n));
@@ -131,7 +131,7 @@ mod tests {
         let export = crate::fixtures::text!("tests/limits/probe-depth");
         std::thread::Builder::new().stack_size(crate::parse::STACK_BYTES).spawn(move || {
             let check = |beats, cancel| {
-                let input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+                let input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
                 with_limits(beats, 6300, cancel, || input.read_and_check(export.as_bytes(), None).0)
             };
             // Unfolding hits the depth limit with the larger allowance and

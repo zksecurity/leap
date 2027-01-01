@@ -4,16 +4,27 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L005_8
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L001_6
-public import LeapRefinement.Host.Twin.Same.L002_2
-public import LeapRefinement.Host.Twin.Same.L004_3
+public import LeapRefinement.Host.Twin.Same.L001_9
+public import LeapRefinement.Host.Twin.Same.L002_7
+public import LeapRefinement.Host.Twin.Same.L003_6
+public import LeapRefinement.Host.Twin.Same.L004_6
 public import LeapRefinement.Host.Twin.Same.L004_8
+public import LeapRefinement.Host.Twin.Same.L004_9
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.nbe.Engine.scan_step
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.verified_structural.head_arity
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.verified_structural.spine
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.RecursorResolver.ensure_scan
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.certificate_candidate_head
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.collect_expr_consts
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.const_has_single_level_one
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.extract_cert_value_roots
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.is_vlean_accepted_body
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.is_vlean_accepted_type
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.is_vlean_sound_type
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.cert.parse_claim_name_with_budget_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.vlean.hasher.StatementHasher.collect_expr_constants
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L005_8

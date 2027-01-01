@@ -1,3 +1,4 @@
+import Layered.Check.ValidateGuard
 import Layered.Check.CheckBlockBasics
 import Layered.Check.UniverseScopeFrame
 
@@ -484,6 +485,13 @@ theorem reserved_shape_axiom_name {a1 : Str} {arity : Usize}
         | true => exact .inr (.inr (.inr (hEq _ hb)))
         | false =>
           simp only [Bool.false_eq_true, ↓reduceIte] at h
+          iterate 2 (
+            obtain ⟨b, _, h⟩ := bind_eq_ok h
+            cases b
+            swap
+            · simp only [↓reduceIte] at h
+              cases (Prod.mk.inj (Option.some.inj (Result.ok_injective h))).2
+            simp only [Bool.false_eq_true, ↓reduceIte] at h)
           cases Result.ok_injective h
 
 /-- On any `Definition`, `Opaque`, or non-reserved `Axiom` declaration (i.e., whenever
@@ -585,53 +593,21 @@ private theorem builtins_validate_plain_eq {t t' : term.Terms} {ev : env.Environ
           · obtain ⟨s1, hs1, hM'⟩ := bind_eq_ok hM'
             cases s1 with
             | inr p1 =>
-              dsimp only at hM'
-              have hErr : ∃ e, p1.1 = .Err e := by
-                cases shape2 with
-                | Inductive _ _ _ =>
-                  dsimp only at hs1
-                  rcases hKindOrName with ⟨_, _, hk⟩ | hk | ⟨hk, _⟩ <;>
-                  · rw [hk] at hs1; dsimp only at hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    cases Sum.inr.inj (Result.ok_injective hs1); exact ⟨_, rfl⟩
-                | Constructor _ _ _ =>
-                  dsimp only at hs1
-                  rcases hKindOrName with ⟨_, _, hk⟩ | hk | ⟨hk, _⟩ <;>
-                  · rw [hk] at hs1; dsimp only at hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    cases Sum.inr.inj (Result.ok_injective hs1); exact ⟨_, rfl⟩
-                | Axiom =>
-                  dsimp only at hs1
-                  rcases hKindOrName with ⟨_, _, hk⟩ | hk | ⟨hk, _⟩
-                  · rw [hk] at hs1; dsimp only at hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    cases Sum.inr.inj (Result.ok_injective hs1); exact ⟨_, rfl⟩
-                  · rw [hk] at hs1; dsimp only at hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                    cases Sum.inr.inj (Result.ok_injective hs1); exact ⟨_, rfl⟩
-                  · rw [hk] at hs1; dsimp only at hs1; cases Result.ok_injective hs1
-              obtain ⟨_, hpe⟩ := hErr
-              have hp1 := (Prod.mk.inj (Result.ok_injective hM')).1
-              rw [hpe] at hp1; cases hp1
+              have same := ValC.guard_inr_terms (shape := shape2) (t := t) (ev := ev)
+                (ctx := ctx) (d := d) (nm := a1) (p := p1) (by
+                  simpa only [ValC.guard, env.Environment.impl.names, lift, bind_ok, alloc.sync.Arc.as_ref] using hs1)
+              exact (Prod.mk.inj (Result.ok_injective hM')).2.symm.trans same
             | inl _ =>
               exfalso
               cases shape2 with
+              | VLeanAccepted =>
+                obtain ⟨_, e⟩ := ValC.vlean_terms (shape := .VLeanAccepted) (t := t) (ev := ev)
+                  (ctx := ctx) (d := d) (nm := a1) (.inl rfl) hs1
+                cases e
+              | VLeanSound =>
+                obtain ⟨_, e⟩ := ValC.vlean_terms (shape := .VLeanSound) (t := t) (ev := ev)
+                  (ctx := ctx) (d := d) (nm := a1) (.inr rfl) hs1
+                cases e
               | Inductive _ _ _ =>
                 dsimp only at hs1
                 rcases hKindOrName with ⟨_, _, hk⟩ | hk | ⟨hk, _⟩ <;>

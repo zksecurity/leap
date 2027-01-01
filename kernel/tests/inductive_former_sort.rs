@@ -46,7 +46,7 @@ fn sort(input: &mut Input, level: u32) -> Expr {
 /// `T : Type 1 := Type` and `A : T`: the terminal unfolds to `Type`.
 #[test]
 fn former_ending_in_an_alias_of_type_is_accepted() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let ty = sort(&mut input, 1);
     let ty1 = sort(&mut input, 2);
     let t = input.str_name(0, "T");
@@ -70,7 +70,7 @@ fn former_ending_in_an_alias_of_type_is_accepted() {
 /// `X : Type` and `A : X`: the terminal is a type but not a sort.
 #[test]
 fn former_ending_in_a_non_sort_is_rejected() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let ty = sort(&mut input, 1);
     let x = input.str_name(0, "X");
     input

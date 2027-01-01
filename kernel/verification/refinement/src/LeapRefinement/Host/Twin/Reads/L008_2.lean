@@ -5,13 +5,19 @@ public import LeapRefinement.Host.Twin.Bodies.L008_2
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L000_0
 public import LeapRefinement.Host.Twin.Reads.L000_5
+public import LeapRefinement.Host.Twin.Reads.L001_6
+public import LeapRefinement.Host.Twin.Reads.L001_7
+public import LeapRefinement.Host.Twin.Reads.L001_9
 public import LeapRefinement.Host.Twin.Reads.L002_0
 public import LeapRefinement.Host.Twin.Reads.L003_0
 public import LeapRefinement.Host.Twin.Reads.L003_4
+public import LeapRefinement.Host.Twin.Reads.L003_6
 public import LeapRefinement.Host.Twin.Reads.L004_6
 public import LeapRefinement.Host.Twin.Reads.L005_6
 public import LeapRefinement.Host.Twin.Reads.L005_7
+public import LeapRefinement.Host.Twin.Reads.L005_8
 public import LeapRefinement.Host.Twin.Reads.L006_3
+public import LeapRefinement.Host.Twin.Reads.L006_5
 public import LeapRefinement.Host.Twin.Reads.L007_0
 public import LeapRefinement.Host.Twin.Reads.L007_3
 public import LeapRefinement.Host.Twin.Reads.L007_4
@@ -20,7 +26,6 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.nbe.Engine.read_word
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifact.decls.BlockReader.declaration
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifact.decls.Directory.read_block_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifact.decls.validate_inductive_links
@@ -30,4 +35,7 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.views.
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.views.Input.share_replayed_type_among_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.views.subsumes
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.scope_backend.Storage.push_node_slow
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.vlean.cert.capture_inductive_block_recursors_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.vlean.cert.validate_cert_spine
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.vlean.cert.validate_one_cert_let
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L008_2

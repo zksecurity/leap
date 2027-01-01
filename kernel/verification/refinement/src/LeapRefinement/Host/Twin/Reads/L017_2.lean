@@ -18,4 +18,5 @@ meta import LeapRefinement.Host.ReadsCores
 
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_2 Kernel.parse.query.open_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_2 Kernel.quotient.check_eq
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_2 Kernel.vlean.hasher.StatementHasher.resolve_cone
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L017_2

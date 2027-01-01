@@ -30,7 +30,7 @@ const WIDTHS: [u64; SECTIONS] = [
     16, 8, 4, 8, 12, 12, 12, 32, 32, 4, 1, 8, 4, 8, 8, 8, 4, 8, 8, 1,
 ];
 const MAGIC: &[u8; 8] = b"leapbase";
-const VERSION: u64 = 10;
+const VERSION: u64 = 11;
 const HASH: &[u8; 24] = b"leap-splitmix32-v1\0\0\0\0\0\0";
 const HEADER: u64 = 8 + 8 * 7 + 24 + SECTIONS as u64 * 32;
 

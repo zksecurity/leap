@@ -82,7 +82,7 @@ fn listn_nested_error_retains_existing_constructor_field_origin() {
 }
 
 fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let ty = type0(&mut input);
     let nat = input.env.name("Nat");
     let zero = input.env.name("Nat.zero");
@@ -245,7 +245,7 @@ fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
 
 #[test]
 fn worker_readback_handles_survive_parser_suffix_collisions_and_rollback() {
-    let mut input = Input::new(NonZeroUsize::new(2).unwrap());
+    let mut input = Input::new(NonZeroUsize::new(2).unwrap(), true);
     let ty = type0(&mut input);
     let a = input.env.name("A");
     axiom(&mut input, a, ty);
@@ -299,7 +299,7 @@ fn worker_readback_handles_survive_parser_suffix_collisions_and_rollback() {
 
 #[test]
 fn bound_context_and_whole_function_type_are_exported_without_rendering() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let ty = type0(&mut input);
     let a = input.env.name("A");
     axiom(&mut input, a, ty);
@@ -340,7 +340,7 @@ fn bound_context_and_whole_function_type_are_exported_without_rendering() {
 /// The refusal of `f p`, where `f` takes an `A` and the type of `p` is deeper than the text shows, by a process that
 /// stored `before` other terms, names and levels first.
 fn deep_mismatch_text(before: u32) -> String {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     for i in 0..before {
         let name = input.env.name(&format!("before{i}"));
         let param = input.t.level(Univ::Param(name));
@@ -399,7 +399,7 @@ fn error_text_depends_only_on_the_declaration() {
 #[test]
 fn declaration_and_expression_failures_keep_their_lean_payloads() {
     for case in 0..7 {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new(NonZeroUsize::MIN, true);
         let ty = type0(&mut input);
         let prop = input.t.node(Node::Sort(0));
         let a = input.env.name("A");
@@ -505,7 +505,7 @@ fn declaration_and_expression_failures_keep_their_lean_payloads() {
 
 #[test]
 fn names_and_exit_classes_are_structured_without_changing_cli_text() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let missing = input.env.name("missing");
     let error = input.env.get(missing).unwrap_err();
     assert!(
@@ -546,7 +546,7 @@ fn ndjson_exports_the_same_structured_expression_failures() {
 {"ie":1,"app":{"fn":0,"arg":0}}
 {"axiom":{"name":1,"levelParams":[],"type":1,"isUnsafe":false}}
 "#;
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let error = input.read(&source[..], None).unwrap_err();
     let KernelException::FunExpected { expr, .. } = error.exception() else {
         panic!("{error:?}")
@@ -561,7 +561,7 @@ fn ndjson_exports_the_same_structured_expression_failures() {
 
 #[test]
 fn mismatch_identifies_the_failing_application_prefix() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let ty = type0(&mut input);
     let a = input.env.name("A");
     axiom(&mut input, a, ty);
@@ -597,7 +597,7 @@ fn mismatch_identifies_the_failing_application_prefix() {
 
 #[test]
 fn pi_body_failure_retains_its_source_binder() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let ty = type0(&mut input);
     let a = input.env.name("A");
     axiom(&mut input, a, ty);
@@ -628,7 +628,7 @@ fn assert_other(error: Error, expected: &str) {
 #[test]
 fn listn_invalid_occurrence_has_leans_constructor_and_argument_text_on_both_paths() {
     let expected = "arg #1 of 'Aeneas.Data.ListN.Test.E3.V' contains a non valid occurrence of the datatypes being declared";
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let ty = type0(&mut input);
     let former = input.t.node(Node::Pi(ty, ty));
     let name = input.env.name("Aeneas.Data.ListN.Test.E3");
@@ -658,13 +658,13 @@ fn listn_invalid_occurrence_has_leans_constructor_and_argument_text_on_both_path
 {"ie":6,"forallE":{"name":0,"type":5,"body":4,"binderInfo":"default"}}
 {"inductive":{"types":[{"name":1,"levelParams":[],"type":1,"numParams":0,"numIndices":1,"all":[1],"ctors":[2],"numNested":0,"isRec":true,"isUnsafe":false,"isReflexive":false}],"ctors":[{"name":2,"levelParams":[],"type":6,"induct":1,"cidx":0,"numParams":0,"numFields":1,"isUnsafe":false}],"recs":[]}}
 "#;
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     assert_other(input.read(source.as_bytes(), None).unwrap_err(), expected);
 }
 
 #[test]
 fn negative_occurrence_numbers_parameters_in_the_constructor_telescope() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let ty = type0(&mut input);
     let former = input.t.node(Node::Pi(ty, ty));
     let name = input.env.name("Negative");
@@ -684,7 +684,7 @@ fn negative_occurrence_numbers_parameters_in_the_constructor_telescope() {
 
 #[test]
 fn constructor_universe_and_return_type_errors_use_leans_names() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let ty = type0(&mut input);
     let name = input.env.name("TooLarge");
     let ctor = input.env.str_name(name, "mk");
@@ -694,7 +694,7 @@ fn constructor_universe_and_return_type_errors_use_leans_names() {
         vec![constructor(ctor, ctor_type, 1)]).unwrap_err(),
         "universe level of type_of(arg #1) of 'TooLarge.mk' is too big for the corresponding inductive datatype");
 
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let ty = type0(&mut input);
     let prop = input.t.node(Node::Sort(0));
     let name = input.env.name("BadReturn");
@@ -706,7 +706,7 @@ fn constructor_universe_and_return_type_errors_use_leans_names() {
 
 #[test]
 fn declaration_validation_other_payloads_have_leans_exact_text() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let u = input.env.name("u");
     let level = input.t.level(crate::term::Univ::Param(u));
     let sort = input.t.node(Node::Sort(level));
@@ -733,7 +733,7 @@ fn declaration_validation_other_payloads_have_leans_exact_text() {
     }).unwrap_err(), "incorrect number of universe levels parameters for 'Poly', #1 expected, #0 provided");
 
     for partial in [false, true] {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new(NonZeroUsize::MIN, true);
         let ty = type0(&mut input);
         let flag = input.env.name("Flagged");
         if partial {
@@ -759,7 +759,7 @@ fn declaration_validation_other_payloads_have_leans_exact_text() {
 /// A partial definition must not use an unsafe declaration, also as the structure a projection is of.
 #[test]
 fn partial_definitions_reject_projections_of_unsafe_structures() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let ty = type0(&mut input);
     let prop = input.t.node(Node::Sort(0));
     let [owner, mk, field] = ["U", "U.mk", "field"].map(|n| input.env.name(n));
@@ -779,7 +779,7 @@ fn partial_definitions_reject_projections_of_unsafe_structures() {
 
 #[test]
 fn safe_declarations_reject_undefined_universes_at_declare() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let u = input.env.name("u");
     let level = input.t.level(crate::term::Univ::Param(u));
     let sort = input.t.node(Node::Sort(level));

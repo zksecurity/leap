@@ -4,6 +4,7 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L015_1
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_11
 public import LeapRefinement.Host.Twin.Same.L000_2
 public import LeapRefinement.Host.Twin.Same.L000_6
 public import LeapRefinement.Host.Twin.Same.L000_7
@@ -16,9 +17,11 @@ public import LeapRefinement.Host.Twin.Same.L003_4
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L004_5
 public import LeapRefinement.Host.Twin.Same.L004_6
+public import LeapRefinement.Host.Twin.Same.L004_9
 public import LeapRefinement.Host.Twin.Same.L005_0
 public import LeapRefinement.Host.Twin.Same.L005_5
 public import LeapRefinement.Host.Twin.Same.L005_6
+public import LeapRefinement.Host.Twin.Same.L009_2
 public import LeapRefinement.Host.Twin.Same.L014_0
 public import LeapRefinement.Host.Twin.Same.L014_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -34,4 +37,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.artifact.Inp
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.views.Input.enter_module_view
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.term.Terms.subst
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.term.Terms.subst_many
+derive_same_for LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.vlean.hasher.StatementHasher.define
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L015_1

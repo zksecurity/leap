@@ -28,7 +28,7 @@ const BOOTSTRAP_DEPENDENT: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
 "#;
 
 fn input() -> Input {
-    Input::new(NonZeroUsize::MIN)
+    Input::new_default(NonZeroUsize::MIN)
 }
 
 fn module<'a>(
@@ -1227,7 +1227,7 @@ fn mapped_bootstrap_restores_import_bindings_and_aliases() {
         &sections,
         TOOLCHAIN,
         NonZeroUsize::MIN,
-    )
+     true)
     .unwrap();
     let replayed_rows = &replay.views.artifacts[&first.index].rows;
     let mapped_rows = &mapped.views.artifacts[&first.index].rows;
@@ -1263,28 +1263,28 @@ fn mapped_bootstrap_restores_import_bindings_and_aliases() {
             &reversed,
             TOOLCHAIN,
             NonZeroUsize::MIN,
-        )
+         true)
         .is_err()
     );
     assert!(
-        load_bootstrap_mapped(file.backing(|_| {}), &sections, [0; 32], NonZeroUsize::MIN,)
+        load_bootstrap_mapped(file.backing(|_| {}), &sections, [0; 32], NonZeroUsize::MIN, true)
             .is_err()
     );
     for provenance in [3, u8::MAX] {
         let backing = file.backing(|bytes| {
-            let magic = b"leap-stock-bootstrp2";
+            let magic = b"leap-vlean-bootstrp3";
             let start = bytes
                 .windows(magic.len())
                 .position(|window| window == magic)
                 .unwrap();
             bytes[start + magic.len() + 32 + 4 + 4 + 32] = provenance;
         });
-        assert!(load_bootstrap_mapped(backing, &sections, TOOLCHAIN, NonZeroUsize::MIN).is_err());
+        assert!(load_bootstrap_mapped(backing, &sections, TOOLCHAIN, NonZeroUsize::MIN, true).is_err());
     }
     // Corrupting the mmap'd declaration owner table is rejected on load.
     {
         let backing = file.backing(|bytes| {
-            let magic = b"leap-stock-bootstrp2";
+            let magic = b"leap-vlean-bootstrp3";
             let start = bytes
                 .windows(magic.len())
                 .position(|window| window == magic)
@@ -1294,7 +1294,7 @@ fn mapped_bootstrap_restores_import_bindings_and_aliases() {
             // Flip the first declaration's ordinal word (right after decl_count u32).
             bytes[aligned + 4] ^= 1;
         });
-        assert!(load_bootstrap_mapped(backing, &sections, TOOLCHAIN, NonZeroUsize::MIN).is_err());
+        assert!(load_bootstrap_mapped(backing, &sections, TOOLCHAIN, NonZeroUsize::MIN, true).is_err());
     }
 
     let imports = [Import {
@@ -1328,7 +1328,7 @@ fn mapped_bootstrap_restores_import_bindings_and_aliases() {
         &sections,
         TOOLCHAIN,
         NonZeroUsize::MIN,
-    )
+     true)
     .unwrap();
     import(&mut importer, &consumer, &section);
     assert_eq!(importer.count, replay.count);
@@ -1355,7 +1355,7 @@ fn partial_axiom_views_are_scoped_to_the_importing_module() {
 
     let file = BootstrapImageFile::new();
     write_bootstrap(&producer, &file.0, &sections, TOOLCHAIN).unwrap();
-    let mapped = load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    let mapped = load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN, true).unwrap();
     let mut replayed = input();
     import(&mut replayed, &source, &section);
 
@@ -1464,7 +1464,7 @@ fn mapped_dependency_image_retains_mixed_section_provenance() {
 
     let file = BootstrapImageFile::new();
     write_bootstrap(&replay, &file.0, &sections, TOOLCHAIN).unwrap();
-    let mapped = load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN)
+    let mapped = load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN, true)
         .unwrap();
     for (module, section, provenance) in committed {
         let installed = &mapped.views.artifacts[&module.index];
@@ -1687,7 +1687,7 @@ fn a_restaged_replay_is_the_replay() {
         sections.push((module.index, section.hash));
         if let Some(file) = files.get(i) {
             write_bootstrap(&restaged, &file.0, &sections, TOOLCHAIN).unwrap();
-            restaged = load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+            restaged = load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN, true).unwrap();
             assert!(restaged.views.artifacts[&module.index].rows.is_mapped());
             for later in &named[i + 1..] {
                 restaged.name_native_module(later.index, later.name).unwrap();
@@ -1805,7 +1805,7 @@ fn a_restaged_replay_keeps_a_route_to_a_minted_copy() {
         assert_eq!(restaged.import_module_artifact(module, &section.bytes, section.hash).unwrap(), Provenance::Source);
         sections.push((module.index, section.hash));
         write_bootstrap(&restaged, &files[i].0, &sections, TOOLCHAIN).unwrap();
-        restaged = load_bootstrap_mapped(files[i].backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+        restaged = load_bootstrap_mapped(files[i].backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN, true).unwrap();
         for later in &named[i + 1..] {
             restaged.name_native_module(later.index, later.name).unwrap();
         }
@@ -1840,7 +1840,7 @@ fn a_reader_takes_exactly_the_modules_and_rows_an_image_records() {
     let sections = [(1, f.hash), (2, d.hash)];
     let file = BootstrapImageFile::new();
     write_bootstrap(&writer, &file.0, &sections, TOOLCHAIN).unwrap();
-    let load = |backing, sections: &[(u32, Digest)]| load_bootstrap_mapped(backing, sections, TOOLCHAIN, NonZeroUsize::MIN);
+    let load = |backing, sections: &[(u32, Digest)]| load_bootstrap_mapped(backing, sections, TOOLCHAIN, NonZeroUsize::MIN, true);
     assert!(load(file.backing(|_| {}), &sections).is_ok());
     assert!(load(file.backing(|_| {}), &[(1, f.hash), (2, d.hash), (3, d.hash)]).is_err(), "a module the image lacks");
     assert!(load(file.backing(|_| {}), &sections[..1]).is_err(), "a module the image has, left out");
@@ -1907,7 +1907,7 @@ fn a_bootstrap_image_has_its_golden_digest() {
     write_bootstrap(&replay, &file.0, &[(1, f.hash), (2, d.hash)], TOOLCHAIN).unwrap();
     let mut bytes = std::fs::read(&file.0).unwrap();
     bytes[40..48].fill(0);
-    assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "52762117209a9bacc261b099d2d42cad8b749512f259a5e7a1bf6d2378b02884");
+    assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "a6b8d0f5b31fd617f600df1281d65c5f79f9667f4bebcc9415c5dae5e6996ec2");
 }
 
 /// The writer's layout check refuses an input with a module view entered, whatever else holds.
@@ -1940,7 +1940,7 @@ fn root_axiom(input: &mut Input, text: &str, ty: Expr) -> (Name, Name, Result<()
 /// key, where it must be the builtin.
 #[test]
 fn an_import_roots_input_declares_protected_spellings_under_copies() {
-    let mut root = Input::new_root(NonZeroUsize::MIN);
+    let mut root = Input::new_root_default(NonZeroUsize::MIN);
     let cp = root.checkpoint().unwrap();
     root.enter_root_view(0, "_leap_import_root_1", &[], &[], true, &[]).unwrap();
     let one = root.t.succ(0);
@@ -1992,7 +1992,7 @@ fn an_import_roots_input_declares_protected_spellings_under_copies() {
 /// key that bypasses `declaration_name`.
 #[test]
 fn an_import_roots_input_declares_only_in_its_view_and_never_at_a_protected_key() {
-    let mut root = Input::new_root(NonZeroUsize::MIN);
+    let mut root = Input::new_root_default(NonZeroUsize::MIN);
     let prop = root.t.node(Node::Sort(0));
     let p = root.env.name("P");
     let outside = root.declare(Declaration::Axiom { signature: Signature { name: p, params: vec![], ty: prop }, unsafe_: false });
@@ -2030,7 +2030,7 @@ fn an_import_roots_input_replays_sections_at_their_names() {
     let prelude = commit_stock_fixture(&mut producer, &prelude_module, crate::fixtures::text!("tests/reserved/prelude").as_bytes()).unwrap();
     producer.name_native_module(extra_module.index, extra_module.name).unwrap();
     let extra = commit_stock_fixture(&mut producer, &extra_module, ROOT_EXTRA.as_bytes()).unwrap();
-    let mut root = Input::new_root(NonZeroUsize::MIN);
+    let mut root = Input::new_root_default(NonZeroUsize::MIN);
     for (module, section) in [(&prelude_module, &prelude), (&extra_module, &extra)] {
         root.name_native_module(module.index, module.name).unwrap();
         assert_eq!(root.import_module_artifact(module, &section.bytes, section.hash).unwrap(), Provenance::StockBootstrap);
@@ -2062,7 +2062,7 @@ fn an_import_roots_input_publishes_nothing() {
     use crate::snapshot::{load_bootstrap_mapped_root, write_bootstrap};
     let file = BootstrapImageFile::new();
     write_bootstrap(&input(), &file.0, &[], TOOLCHAIN).unwrap();
-    for mut root in [Input::new_root(NonZeroUsize::MIN), load_bootstrap_mapped_root(file.backing(|_| {}), &[], TOOLCHAIN, NonZeroUsize::MIN).unwrap()] {
+    for mut root in [Input::new_root_default(NonZeroUsize::MIN), load_bootstrap_mapped_root(file.backing(|_| {}), &[], TOOLCHAIN, NonZeroUsize::MIN, true).unwrap()] {
         let refused = "an import root's kernel input publishes nothing";
         let other = BootstrapImageFile::new();
         assert!(write_bootstrap(&root, &other.0, &[], TOOLCHAIN).unwrap_err().to_string().contains(refused));
@@ -2075,7 +2075,7 @@ fn an_import_roots_input_publishes_nothing() {
 /// and a second entry is refused.
 #[test]
 fn an_import_roots_view_is_never_committed() {
-    let mut root = Input::new_root(NonZeroUsize::MIN);
+    let mut root = Input::new_root_default(NonZeroUsize::MIN);
     let cp = root.checkpoint().unwrap();
     root.enter_root_view(0, "_leap_import_root_1", &[], &[], true, &[]).unwrap();
     let error = root.commit_checkpoint(&cp).unwrap_err().to_string();
@@ -2088,7 +2088,7 @@ fn an_import_roots_view_is_never_committed() {
 /// A root's view is no native module's: `enter_root_view` refuses a registered native module index.
 #[test]
 fn an_import_roots_view_is_no_native_module() {
-    let mut root = Input::new_root(NonZeroUsize::MIN);
+    let mut root = Input::new_root_default(NonZeroUsize::MIN);
     root.name_native_module(7, "Native").unwrap();
     let cp = root.checkpoint().unwrap();
     let error = root.enter_root_view(7, "Native", &[], &[], true, &[]).unwrap_err().to_string();
@@ -2099,7 +2099,7 @@ fn an_import_roots_view_is_no_native_module() {
 /// `commit_module_artifact` refuses a root, given a module checkpoint a root's `begin_module_artifact` would never give.
 #[test]
 fn an_import_roots_input_commits_no_section() {
-    let mut root = Input::new_root(NonZeroUsize::MIN);
+    let mut root = Input::new_root_default(NonZeroUsize::MIN);
     let publication = root.checkpoint().unwrap();
     let inner = root.checkpoint().unwrap();
     let checkpoint = ModuleCheckpoint { module: inner, publication, toolchain: TOOLCHAIN };
@@ -2110,7 +2110,7 @@ fn an_import_roots_input_commits_no_section() {
 /// The export reader refuses a root: it would install outside its view and its naming.
 #[test]
 fn an_import_roots_input_reads_no_export() {
-    let error = Input::new_root(NonZeroUsize::MIN)
+    let error = Input::new_root_default(NonZeroUsize::MIN)
         .read(BOOTSTRAP_FOUNDATION.as_bytes(), None)
         .unwrap_err();
     assert!(error.to_string().contains("reads no export"), "{error}");
@@ -2120,7 +2120,7 @@ fn an_import_roots_input_reads_no_export() {
 /// generated recursors too, and no spelling resolves to them.
 #[test]
 fn an_import_roots_inductive_blocks_are_copies() {
-    let mut root = Input::new_root(NonZeroUsize::MIN);
+    let mut root = Input::new_root_default(NonZeroUsize::MIN);
     let cp = root.checkpoint().unwrap();
     root.enter_root_view(0, "_leap_import_root_1", &[], &[], true, &[]).unwrap();
     let one = root.t.succ(0);
@@ -2185,7 +2185,7 @@ fn an_import_roots_inductive_blocks_are_copies() {
 /// A rollback inside a root's view forgets a copy minted and installed after its checkpoint; the name is minted again.
 #[test]
 fn a_rollback_inside_a_roots_view_forgets_its_copies() {
-    let mut root = Input::new_root(NonZeroUsize::MIN);
+    let mut root = Input::new_root_default(NonZeroUsize::MIN);
     let cp = root.checkpoint().unwrap();
     root.enter_root_view(0, "_leap_import_root_1", &[], &[], true, &[]).unwrap();
     let one = root.t.succ(0);
@@ -2234,7 +2234,7 @@ fn an_import_roots_input_over_an_image_sees_its_imports_builtins() {
         .and_then(|()| root.flush())
     };
 
-    let mut hidden = load_bootstrap_mapped_root(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    let mut hidden = load_bootstrap_mapped_root(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN, true).unwrap();
     let cp = hidden.checkpoint().unwrap();
     hidden.enter_root_view(10, "_leap_import_root_1", &[], &[], true, &[]).unwrap();
     let original = hidden.env.name_map()["Nat"];
@@ -2249,7 +2249,7 @@ fn an_import_roots_input_over_an_image_sees_its_imports_builtins() {
     assert!(error.contains("unknown constant"), "{error}");
     hidden.rollback(cp).unwrap();
 
-    let mut seeing = load_bootstrap_mapped_root(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    let mut seeing = load_bootstrap_mapped_root(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN, true).unwrap();
     let cp = seeing.checkpoint().unwrap();
     seeing.enter_root_view(10, "_leap_import_root_1", &[prelude_module.index], &[], true, &[]).unwrap();
     let nat = seeing.env.name_map()["Nat"];
@@ -2426,7 +2426,7 @@ fn root_quotients(input: &mut Input, eq: Name) -> Result<[Name; 4]> {
 
 /// A root of no imports, in its view: with its checkpoint.
 fn empty_root() -> (Input, crate::parse::Checkpoint) {
-    let mut root = Input::new_root(NonZeroUsize::MIN);
+    let mut root = Input::new_root_default(NonZeroUsize::MIN);
     let cp = root.checkpoint().unwrap();
     root.enter_root_view(0, "_leap_import_root_1", &[], &[], true, &[]).unwrap();
     (root, cp)
@@ -2617,7 +2617,7 @@ fn an_import_roots_quotients_one_by_one() {
 #[test]
 fn an_import_roots_quotients_rest_on_an_imported_eq() {
     let (m, section) = eq_section(1, "EqModule", &[]);
-    let mut root = Input::new_root(NonZeroUsize::MIN);
+    let mut root = Input::new_root_default(NonZeroUsize::MIN);
     root.name_native_module(m.index, m.name).unwrap();
     root.import_module_artifact(&m, &section.bytes, section.hash).unwrap();
     let cp = root.checkpoint().unwrap();
@@ -2680,7 +2680,7 @@ fn quotients_of_two_packages_do_not_reduce_across() {
     let file = BootstrapImageFile::new();
     let sections = [(prelude_module.index, prelude.hash)];
     write_bootstrap(&replay, &file.0, &sections, TOOLCHAIN).unwrap();
-    let mut root = load_bootstrap_mapped_root(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    let mut root = load_bootstrap_mapped_root(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN, true).unwrap();
     let cp = root.checkpoint().unwrap();
     root.enter_root_view(10, "_leap_import_root_1", &[], &[], true, &[]).unwrap();
     let eq = declare_eq(&mut root, "Eq", EqShape::Primitive);
@@ -2721,7 +2721,7 @@ fn an_import_root_with_the_prelude_has_its_quotients() {
     let mut producer = input();
     producer.name_native_module(prelude_module.index, prelude_module.name).unwrap();
     let prelude = commit_stock_fixture(&mut producer, &prelude_module, crate::fixtures::text!("tests/reserved/prelude").as_bytes()).unwrap();
-    let mut root = Input::new_root(NonZeroUsize::MIN);
+    let mut root = Input::new_root_default(NonZeroUsize::MIN);
     root.name_native_module(prelude_module.index, prelude_module.name).unwrap();
     root.import_module_artifact(&prelude_module, &prelude.bytes, prelude.hash).unwrap();
     let cp = root.checkpoint().unwrap();
@@ -2738,7 +2738,7 @@ fn an_import_root_with_the_prelude_has_its_quotients() {
 /// prefix-relocated constructors and can nest that copied container in a subsequent inductive.
 #[test]
 fn root_input_can_nest_its_own_copied_protected_container() {
-    let mut root = Input::new_root(NonZeroUsize::MIN);
+    let mut root = Input::new_root_default(NonZeroUsize::MIN);
     let cp = root.checkpoint().unwrap();
     root.enter_root_view(10, "_leap_import_root_1", &[], &[], true, &[]).unwrap();
     let one = root.t.succ(0);
@@ -2899,7 +2899,7 @@ fn replayed_copied_container_nests_and_bootstrap_tracks_later_exact_key() {
     let file = BootstrapImageFile::new();
     let sections = [(mod_a.index, sec_a.hash), (box_mod.index, box_section.hash), (mod_d.index, sec_d.hash)];
     crate::snapshot::write_bootstrap(&replayed, &file.0, &sections, TOOLCHAIN).unwrap();
-    let mut loaded = crate::snapshot::load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    let mut loaded = crate::snapshot::load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN, true).unwrap();
     let cp = loaded.checkpoint().unwrap();
     let clash = loaded.enter_module(5, "ClashBoot", &[box_mod.index, mod_d.index]).unwrap_err().to_string();
     assert!(clash.contains("Box.val"), "{clash}");
@@ -2918,7 +2918,7 @@ fn epoch_installer(f: &Section, d: &Section, e: &Section) -> (Input, [(u32, Dige
     import(&mut installer, &foundation_module, f);
     let file = BootstrapImageFile::new();
     write_bootstrap(&installer, &file.0, &[(1, f.hash)], TOOLCHAIN).unwrap();
-    let mut installer = load_bootstrap_mapped(file.backing(|_| {}), &[(1, f.hash)], TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    let mut installer = load_bootstrap_mapped(file.backing(|_| {}), &[(1, f.hash)], TOOLCHAIN, NonZeroUsize::MIN, true).unwrap();
     import(&mut installer, &dependent_module, d);
     import(&mut installer, &holder, e);
     (installer, [(1, f.hash), (2, d.hash), (3, e.hash)])
@@ -2935,7 +2935,7 @@ fn epoch_sections() -> (Section, Section, Section) {
     (f, d, e)
 }
 
-/// `thaw(freeze(I))` is the input `load_bootstrap_mapped(write_bootstrap(I))` gives: the same names, levels, terms,
+/// `thaw(freeze(I))` is the input `load_bootstrap_mapped(write_bootstrap(I), true)` gives: the same names, levels, terms,
 /// declarations and copies, the same identities, and the same section committed by a module checked over each; and
 /// so is a freeze of a thawed input with a section more.
 #[test]
@@ -2949,7 +2949,7 @@ fn a_thawed_freeze_is_the_loaded_image() {
     write_bootstrap(&installer, &file.0, &sections, TOOLCHAIN).unwrap();
     let frozen = freeze(installer).unwrap_or_else(|(error, _)| panic!("{error}"));
     let mut thawed = thaw(&frozen, NonZeroUsize::MIN);
-    let mut loaded = load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    let mut loaded = load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN, true).unwrap();
     assert_eq!(contents(&thawed), contents(&loaded));
     assert_eq!(thawed.count, loaded.count);
     for name in ["Claim", "Claim.proof", "Alias", "AliasProof", "AliasHolds", "Witness", "Witness.intro", "Witness.rec"] {
@@ -2971,7 +2971,7 @@ fn a_thawed_freeze_is_the_loaded_image() {
     let file = BootstrapImageFile::new();
     write_bootstrap(&twin, &file.0, &more, TOOLCHAIN).unwrap();
     let again = freeze(installer).unwrap_or_else(|(error, _)| panic!("{error}"));
-    let loaded = load_bootstrap_mapped(file.backing(|_| {}), &more, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    let loaded = load_bootstrap_mapped(file.backing(|_| {}), &more, TOOLCHAIN, NonZeroUsize::MIN, true).unwrap();
     let thawed = thaw(&again, NonZeroUsize::MIN);
     assert_eq!(contents(&thawed), contents(&loaded));
     assert_eq!(thawed.count, loaded.count);
@@ -3041,7 +3041,7 @@ fn concurrent_thaws_commit_what_separate_loads_commit() {
         threads.into_iter().map(|t| t.join().unwrap()).collect()
     });
     for (i, (bytes, hash)) in committed.into_iter().enumerate() {
-        let mut loaded = load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+        let mut loaded = load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN, true).unwrap();
         let expected = session(&mut loaded, i as u32);
         assert_eq!((bytes, hash), (expected.bytes, expected.hash), "module {i}");
     }
@@ -3075,7 +3075,7 @@ fn a_quot_has_its_primitives_from_its_own_module() {
     crate::quotient::MEMBER_RULE.with(|rule| rule.set(true));
     made.unwrap();
     let b = producer.commit_module_artifact(cp, &b_module, Provenance::Source).unwrap();
-    let mut root = Input::new_root(NonZeroUsize::MIN);
+    let mut root = Input::new_root_default(NonZeroUsize::MIN);
     root.name_native_module(1, "QuotA").unwrap();
     root.import_module_artifact(&a_module, &a.bytes, a.hash).unwrap();
     root.name_native_module(2, "QuotB").unwrap();
@@ -3098,7 +3098,7 @@ fn a_quot_has_its_primitives_from_its_own_module() {
     let sections = [(1, a.hash), (2, b.hash)];
     let file = BootstrapImageFile::new();
     crate::snapshot::write_bootstrap(&replay, &file.0, &sections, TOOLCHAIN).unwrap();
-    let error = crate::snapshot::load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN)
+    let error = crate::snapshot::load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN, true)
         .err()
         .expect("an image breaking the rule")
         .to_string();
@@ -3111,7 +3111,7 @@ fn a_quot_has_its_primitives_from_its_own_module() {
     let eq = producer.env.name_map()["Eq"];
     root_quotients(&mut producer, eq).unwrap();
     let c = producer.commit_module_artifact(cp, &c_module, Provenance::Source).unwrap();
-    let mut root = Input::new_root(NonZeroUsize::MIN);
+    let mut root = Input::new_root_default(NonZeroUsize::MIN);
     root.name_native_module(3, "QuotC").unwrap();
     root.import_module_artifact(&c_module, &c.bytes, c.hash).unwrap();
 }
@@ -3246,7 +3246,7 @@ fn replay_shares_exact_theorem_types_across_freeze_and_image_reload() {
     let file = BootstrapImageFile::new();
     let sections = [(1, first.hash)];
     write_bootstrap(&writer, &file.0, &sections, TOOLCHAIN).unwrap();
-    let mut loaded = load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    let mut loaded = load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN, true).unwrap();
     for lane in [&mut owner, &mut loaded] {
         import(lane, &b, &second);
         let types: Vec<_> = lane.env.decls().iter().map(|(_, d)| d.ty).collect();

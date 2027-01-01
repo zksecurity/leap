@@ -22,7 +22,7 @@ mod tests {
     ];
 
     fn input(threads: usize) -> Input {
-        Input::new(NonZeroUsize::new(threads).unwrap())
+        Input::new_default(NonZeroUsize::new(threads).unwrap())
     }
 
     /// Assert that the checking reader rejects `source` with `message`.

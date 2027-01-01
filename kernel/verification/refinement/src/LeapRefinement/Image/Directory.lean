@@ -3,7 +3,7 @@ module
 /-!
 # The flat image envelope and section directory
 
-A flat image's header and section directory (format v10, twenty sections), read with bounds checked in natural
+A flat image's header and section directory (format v11, twenty sections), read with bounds checked in natural
 numbers. It returns the declaration count and each section's record count and byte range, or the check that
 fails. The format is indexed by the reading context `ImageFormat`: the build's ABI fingerprint, the expected source
 identity, the target's `usize` and `isize` bounds and whether a bootstrap image is expected. An image valid at one
@@ -69,7 +69,7 @@ def widths : List Nat := [16, 8, 4, 8, 12, 12, 12, 32, 32, 4, 1, 8, 4, 8, 8, 8, 
 /-- `b"leapbase"`. -/
 def magic : List UInt8 := [0x6c, 0x65, 0x61, 0x70, 0x62, 0x61, 0x73, 0x65]
 
-def version : Nat := 10
+def version : Nat := 11
 
 /-- `b"leap-splitmix32-v1\0\0\0\0\0\0"`. -/
 def hashId : List UInt8 :=

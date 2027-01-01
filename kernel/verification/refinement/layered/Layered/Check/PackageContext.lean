@@ -295,8 +295,8 @@ theorem insert_decl_context_frame {inp out : parse.Input} {d : env.Decl}
        parse.views.Input.refresh_context { inp with env := out.env } false = .ok out) := by
   unfold parse.Input.insert_decl at h
   simp only [lift, bind_ok] at h
-  unfold parse.Input.insert_decl_arc at h
-  simp only [lift, alloc.sync.Arc.deref, bind_ok] at h
+  rcases insert_decl_arc_cases h with ⟨_, -, rfl⟩ | h
+  · exact ⟨rfl, ContextProgress.refl _, .inl ⟨rfl, rfl⟩⟩
   obtain ⟨⟨r, e⟩, hins, h⟩ := bind_eq_ok h
   cases r with
   | Err _ =>
@@ -553,8 +553,8 @@ theorem insert_decl_envOK_context {t : term.Terms} {rows : U32 → Option env.De
   have henv := insert_decl_env h
   unfold parse.Input.insert_decl at h
   simp only [lift, bind_ok] at h
-  unfold parse.Input.insert_decl_arc at h
-  simp only [lift, alloc.sync.Arc.deref, bind_ok] at h
+  rcases insert_decl_arc_cases h with ⟨_, refused, rfl⟩ | h
+  · cases refused
   obtain ⟨⟨r, e⟩, -, h⟩ := bind_eq_ok h
   cases r with
   | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).1

@@ -187,6 +187,8 @@ pub(crate) enum Presentation {
         arg_type: Expr,
         depth: u32,
     },
+    /// Cold boxed vlean refusal payload so `Presentation` and `Details` keep their base size.
+    VleanRefusal(Box<(String, crate::vlean::RefusalDiagnostic)>),
 }
 struct Storage {
     terms: Terms,
@@ -232,6 +234,20 @@ impl Diagnostic {
             storage: None,
             provisional_constants: Vec::new(),
         }))
+    }
+    #[cold]
+    pub(crate) fn vlean_refused(message: String, diag: crate::vlean::RefusalDiagnostic) -> Self {
+        Self::new(
+            KernelException::Other(message.clone()),
+            Presentation::VleanRefusal(Box::new((message, diag))),
+        )
+    }
+    /// Non-authoritative refusal diagnostic when a vlean certificate was rejected.
+    pub fn vlean_refusal(&self) -> Option<&crate::vlean::RefusalDiagnostic> {
+        match &self.0.presentation {
+            Presentation::VleanRefusal(boxed) => Some(&boxed.1),
+            Presentation::Text(_) | Presentation::Application { .. } => None,
+        }
     }
     pub(crate) fn resource(exception: KernelException, message: &str) -> Self {
         Self::new(exception, Presentation::Text(message.to_owned()))
@@ -357,6 +373,13 @@ impl Error {
     ) -> Self {
         Self::Invalid(Diagnostic::new(exception, presentation))
     }
+    pub(crate) fn vlean_refused(message: String, diag: crate::vlean::RefusalDiagnostic) -> Self {
+        Self::Invalid(Diagnostic::vlean_refused(message, diag))
+    }
+    /// Non-authoritative refusal diagnostic when a vlean certificate was rejected.
+    pub fn vlean_refusal(&self) -> Option<&crate::vlean::RefusalDiagnostic> {
+        self.diagnostic().vlean_refusal()
+    }
     pub(crate) fn attach(&mut self, terms: &Terms, env: &Environment) {
         self.diagnostic_mut().attach(terms, env);
     }
@@ -416,6 +439,7 @@ impl fmt::Display for Error {
         }
         match &details.presentation {
             Presentation::Text(message) => message.fmt(f),
+            Presentation::VleanRefusal(boxed) => boxed.0.fmt(f),
             Presentation::Application {
                 app,
                 arg,

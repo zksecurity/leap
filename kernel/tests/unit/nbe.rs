@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn limit_retry_discovers_native_operations_in_the_ordinary_pass() {
         static RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         input
             .read(crate::fixtures::text!("tests/nat-init").as_bytes(), None)
             .unwrap();
@@ -330,7 +330,7 @@ mod tests {
     #[test]
     fn a_limit_reached_in_conversion_rejects_the_check() {
         use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Safety, Signature};
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         let one = input.t.succ(0);
         let ty = input.t.node(Node::Sort(one));
         let [nat, zero, succ, two] = ["Nat", "Nat.zero", "Nat.succ", "two"].map(|n| input.env.name(n));
@@ -360,7 +360,7 @@ mod tests {
 
     #[test]
     fn successor_scan_is_iterative_and_only_marks_complete_walks() {
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let wrapper = input.env.name("wrappedSucc");
         let opaque = input.env.name("opaqueNat");
@@ -437,7 +437,7 @@ mod tests {
 
     #[test]
     fn native_size_estimates_and_count_precedence() {
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let huge = 1u64 << 32;
         for (op, base, count, reason) in [
@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn native_gcd_and_pow_on_two_zeros() {
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let mut engine = Engine::new(
             crate::limits::Config::DEFAULT,
@@ -495,7 +495,7 @@ mod tests {
     /// reducing `x + (2^64 - 1)` one successor at a time.
     #[test]
     fn an_open_sum_with_a_large_numeral_is_no_numeral() {
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let mut engine = Engine::new(
             crate::limits::Config::DEFAULT,
@@ -527,7 +527,7 @@ mod tests {
     fn string_iota_is_stuck(ctor_params: usize, positive: bool, k: bool, supported: bool) -> bool {
         use crate::parse::Input;
         use std::num::NonZeroUsize;
-        let mut input = Input::new(NonZeroUsize::new(1).unwrap());
+        let mut input = Input::new_default(NonZeroUsize::new(1).unwrap());
         input.read(crate::fixtures::text!("verification/counterexamples/string-ordinary").as_bytes(), None).unwrap();
         let mut t = std::mem::take(&mut input.t);
         let env = &mut input.env;
@@ -661,7 +661,7 @@ mod tests {
 
     #[test]
     fn small_limit_successor_scan_and_pending_addition_peak_checks() {
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let wrapper = input.env.name("wrappedSucc");
         let rec = input.env.name("rec");
@@ -1007,7 +1007,7 @@ mod tests {
 
     #[test]
     fn full_comparison_distinguishes_different_open_operands() {
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let [nat, sub] = ["Nat", "Nat.sub"].map(|s| input.env.name_map()[s]);
         let mut en = Engine::new(
@@ -1031,7 +1031,7 @@ mod tests {
 
     #[test]
     fn native_operand_allowance_is_separate_from_argument_exhaustion() {
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let [nat, succ, add] = ["Nat", "Nat.succ", "Nat.add"].map(|s| input.env.name_map()[s]);
         let mut en = Engine::new(
@@ -1829,7 +1829,7 @@ mod tests {
     #[test]
     fn structure_eta_declines_prop_structures_and_installed_prop_results() {
         use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Signature};
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         let one = input.t.succ(0);
         let prop = input.t.node(Node::Sort(0));
         let type_ = input.t.node(Node::Sort(one));
@@ -1880,7 +1880,7 @@ mod tests {
     #[test]
     fn constructor_projection_in_a_possible_proposition_checks_its_application() {
         use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Signature};
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         let one = input.t.succ(0);
         let prop = input.t.node(Node::Sort(0));
         let type_ = input.t.node(Node::Sort(one));
@@ -2020,7 +2020,7 @@ mod tests {
     #[test]
     fn checked_projection_of_a_declared_prop_owner_keeps_to_proofs() {
         use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Signature};
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         let one = input.t.succ(0);
         let type_ = input.t.node(Node::Sort(one));
         let data = input.env.name("N");
@@ -2301,7 +2301,7 @@ mod tests {
     #[test]
     fn direct_beta_redex_accepts_convertible_stuck_acc_family_with_closed_body_type() {
         use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Safety, Signature};
-        let mut i = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut i = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         let u0 = i.level(Univ::Zero);
         let u1 = i.level(Univ::Succ(u0));
         let u2 = i.level(Univ::Succ(u1));
@@ -3281,7 +3281,7 @@ mod tests {
     #[test]
     fn region_successor_scan_preserves_post_mark_steps() {
         for prefix_base in [false, true] {
-            let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+            let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
             input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
             let mut env = input.env;
             let mut t = std::mem::take(&mut input.t);
@@ -3977,7 +3977,7 @@ mod tests {
     #[test]
     fn step_succ_requires_active_nat_owner() {
         for (label, mode) in [("active", 0u8), ("absent", 1), ("different-owner", 2)] {
-            let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+            let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
             input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
             let mut env = input.env;
             let other_n = env.name("OtherNat");
@@ -4216,7 +4216,7 @@ mod tests {
 
     fn check_deep_spines() {
         use crate::synthetic::{Context, OpaqueMask, SPELLINGS};
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let one = input.t.succ(0);
         let nat = input.t.constant(input.env.name_map()["Nat"], &[]);
@@ -4872,7 +4872,7 @@ mod tests {
 
     #[test]
     fn head_let_declared_type_avoids_rechecking_body_at_concrete_arg() {
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let mut input = crate::parse::Input::new_default(std::num::NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let mut env = input.env;
         let mut t = std::mem::take(&mut input.t);

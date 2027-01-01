@@ -31,6 +31,8 @@ pub struct Frozen {
     /// The native verdicts of the operations the view resolves, and the engine-known names they were checked with
     /// (`native`).
     pub(super) verdicts: (crate::nbe::Known, rustc_hash::FxHashMap<crate::term::Name, bool>),
+    /// Immutable vlean mode inherited by every input thawed from this base.
+    pub(super) vlean_enabled: bool,
 }
 
 /// Freeze `input`, which must be quiescent ([`Input::ensure_quiescent`]) and not an import root's, and which no fork
@@ -79,6 +81,7 @@ pub(super) fn freeze_within(mut input: Input, budget: usize) -> Result<Arc<Froze
         views,
         count: input.count,
         verdicts: (known, verdicts),
+        vlean_enabled: input.vlean_enabled,
     };
     // The input's own handles are gone before the caches are weighed: only other inputs' readers count.
     drop(input);
@@ -131,7 +134,7 @@ pub fn thaw(base: &Arc<Frozen>, threads: NonZeroUsize) -> Input {
     let mut terms = Terms::new();
     terms.scope = Storage::from_frozen(&base.storage);
     terms.u = Universes { levels: Arena::from_base(base.levels.share()), map: Interner::from_base(base.level_map.clone()) };
-    let mut input = Input::new(threads);
+    let mut input = Input::new(threads, base.vlean_enabled);
     input.t = terms;
     input.env = Environment::from_loaded(
         Arena::from_base(base.names.share()),
@@ -147,8 +150,13 @@ pub fn thaw(base: &Arc<Frozen>, threads: NonZeroUsize) -> Input {
     input
 }
 
-/// The input over a loaded image: its records read through the image's pages, its maps over the image's tables.
-pub(super) fn from_image(image: Arc<Image>, threads: NonZeroUsize) -> io::Result<Input> {
+/// The input over a loaded image: its records read through the image's pages, its maps over the image's tables,
+/// with an explicit immutable vlean mode.
+pub(super) fn from_image(
+    image: Arc<Image>,
+    threads: NonZeroUsize,
+    vlean_enabled: bool,
+) -> io::Result<Input> {
     let packed = Arena::from_base(base(image.clone(), image.records(PACKED_NODES)));
     let extra = Arena::from_base(base(image.clone(), image.records(EXTRA)));
     let level_args = Arena::from_base(base(image.clone(), image.records(LEVEL_ARGS)));
@@ -191,7 +199,7 @@ pub(super) fn from_image(image: Arc<Image>, threads: NonZeroUsize) -> io::Result
         base(image.clone(), image.records(DECLS)),
         crate::storage::packed::DenseIndex::new(&image, DECL_INDEX),
     );
-    let mut input = Input::new(threads);
+    let mut input = Input::new(threads, vlean_enabled);
     input.t = terms;
     input.env = Environment::from_loaded(names, name_keys, name_map, name_intern, decls);
     input.count = image.count;

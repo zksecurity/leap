@@ -140,4 +140,9 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.veri
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.verified_level_subst.identity_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.verified_universe.definitely_positive
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.verified_universe.normalize
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.vlean.cert.RecursorResolver.lookup_str_child
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.vlean.cert.is_level_zero
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.vlean.cert.push_display_name
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.vlean.hasher.StatementHasher.decl
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.vlean.verifier.verify_claim
 derive_reads_within Generated LeapRefinement.Host.Generated.Bodies.L000

@@ -16,13 +16,12 @@
 //! beside the project's set. A build reads the sections that changed since, and only when those are many it writes the index
 //! anew.
 use crate::artifact::{Artifact, Hash, Section};
+use crate::kernel::recorded::{SECTION_MAGIC, SECTION_VERSION};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::Path;
 
 /// What a reference to the section's own rows has in place of a slot.
 const SELF: u32 = u32::MAX;
-const SECTION_MAGIC: &[u8] = b"leap-kernel-section";
-const SECTION_VERSION: u32 = 2;
 
 type Read<T> = Result<T, String>;
 
@@ -615,7 +614,7 @@ mod tests {
 
     /// The artifacts of `sources` in `dir`, by the kernel, and whether it takes a module that imports them all.
     fn build(dir: &Path, sources: &[Source]) -> (Vec<(&'static str, Hash)>, bool) {
-        let mut k = Input::new(std::num::NonZeroUsize::MIN);
+        let mut k = Input::new(std::num::NonZeroUsize::MIN, false);
         let index: FxHashMap<&str, u32> = sources.iter().zip(0..).map(|(source, index)| (source.0, index)).collect();
         for (name, &index) in &index { k.name_native_module(index, name).unwrap(); }
         k.name_native_module(sources.len() as u32, "Root").unwrap();

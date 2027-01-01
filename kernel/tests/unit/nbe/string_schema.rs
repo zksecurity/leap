@@ -7,7 +7,7 @@ mod tests {
     use std::num::NonZeroUsize;
 
     fn input() -> Input {
-        let mut i = Input::new(NonZeroUsize::new(2).unwrap());
+        let mut i = Input::new_default(NonZeroUsize::new(2).unwrap());
         i.read(
             crate::fixtures::text!("verification/counterexamples/string-ordinary").as_bytes(),
             None,

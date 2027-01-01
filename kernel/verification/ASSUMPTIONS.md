@@ -2,7 +2,7 @@
 
 The typed checking engine in `leap-kernel` targets Lean 4.37. Lean 4.36.0 checks the proof of its soundness and consistency (`Leap.Statement.kernel_sound`, `Leap.Statement.kernel_consistent`, and their `MultiProcess` companions), with zero admitted proof steps (`sorryAx`) anywhere in the proof library.
 
-Under the documented assumptions, every safe declaration the kernel [accepts](#what-a-successful-check-means) follows Lean's typing rules, as formalized in [metalean](https://github.com/intgrah/metalean). If every safe axiom is one of Lean's three standard ones, the proof gives a set-theoretic model in which every proposition proved in that environment is true. The model and both consistency results below also assume inaccessible cardinals.
+In a [covered history](#which-histories-are-covered), every safe declaration the kernel [accepts](#what-a-successful-check-means) follows Lean's typing rules as formalized in [metalean](https://github.com/intgrah/metalean). If its only safe axioms are Lean's standard ones, the proof gives a set-theoretic model in which every proposition proved in that environment is true. Both whole-environment and partial consistency assume Metalean's strictly increasing infinite sequence of inaccessible cardinals.
 
 **This page makes no claim that a released Leap executable is verified.** The proof covers the Rust source as translated by Charon and Aeneas under the trusted base and host, caller, and artifact-provenance rules below (translation and `rustc` compilation are trusted, not proved).
 
@@ -15,9 +15,20 @@ Applying the proof requires answering two independent questions:
 1. Does the formal proof establish the result for every execution allowed by its model?
 2. Does the program we ship actually run within that model?
 
+## Which histories are covered
+
+A kernel state is called an *input*. One of the following rules must hold for the entire [session](refinement/src/LeapRefinement/Statement/Runs.lean) or [family of processes](refinement/src/LeapRefinement/Statement/MultiProcessSoundness.lean), including every process that produced a reused module section or snapshot.
+
+- **Vlean stays off.** Every call that creates an input or loads a mapped snapshot selects off, even if it fails, panics or never returns. Thawing a frozen input preserves its mode.
+- **No input records `VLean.sound`.** Modes may be mixed across inputs and processes. Look in the kernel's full declaration table, including entries the current module cannot see. No declaration of any kind may have the exact two-part name `VLean.sound`. For one session, check every state visible through the API. For a family, check each process after every call that returns, including errors, before any later removal of an input or rollback. Temporary changes inside a call are outside this test.
+
+A refusal that leaves no entry is allowed. If `declare` records `VLean.sound` and returns `Ok`, the second rule already fails, even if `flush` later rejects the declaration or a rollback removes it. A process with vlean off cannot restore coverage by reusing a cache from a process that had vlean on and recorded the name.
+
+A worker checking a job without a certificate cannot contact the external verifier, even if the worker panics. The [host model](refinement/src/LeapRefinement/Statement/PureHost.lean) allows any result of the expected type when opening a connection, exchanging a request or finishing a session. The proof assumes nothing about the verifier's answers. Outside both rules it gives no guarantee, even if no certified theorem remains.
+
 ## What a successful check means
 
-An **input** is a kernel state. In a [single session](refinement/src/LeapRefinement/Statement/Soundness.lean), a successful `declare` leaves a fresh declaration pending. It becomes **settled** on the next successful `flush`, query, `checkpoint` or matching `commitCheckpoint` on that input. Even an equality query returning `false` counts. A successful rollback restores the saved list. A duplicate adds no entry. The [multi-process rules](refinement/src/LeapRefinement/Statement/MultiProcessSoundness.lean) also account for module boundaries, bootstrap writes, imports and inherited snapshots.
+In a [single session](refinement/src/LeapRefinement/Statement/Soundness.lean), a successful `declare` leaves a fresh declaration pending. It becomes **settled** on the next successful `flush`, query, `checkpoint` or matching `commitCheckpoint` on that input. Even an equality query returning `false` counts. A successful rollback restores the saved list. A duplicate adds no entry. The [multi-process rules](refinement/src/LeapRefinement/Statement/MultiProcessSoundness.lean) also account for module boundaries, bootstrap writes, imports and inherited snapshots.
 
 At each prefix of the call history, each input has a well-formed metalean environment. For each settled safe declaration on that input, [`Declared`](refinement/src/LeapRefinement/Statement/Realizes.lean) reads the submitted types and any values in the resulting environment. The soundness theorem preserves entry order. The separate [predecessor typing theorem](refinement/layered/Layered/Theorem.lean) gives each fresh safe axiom, definition, theorem and opaque constant a typed reading of its type and any body using only earlier declarations. It covers the order within a single flush. Inductive declarations and quotients still use their ordinary [realization](refinement/src/LeapRefinement/Statement/Realizes.lean), so a constructor type can refer to its own block. A duplicate adds no new step.
 
@@ -51,9 +62,11 @@ For example, in [caught_kernel_refusal_use.lean](../../leap/tests/fixtures/caugh
 
 ### Multi-process builds
 
-The [multi-process theorems](refinement/layered/Layered/MultiProcessTheorem.lean) (`Leap.Statement.MultiProcess.kernel_sound` and `Leap.Statement.MultiProcess.kernel_consistent`) link imported module sections and loaded snapshots back to the processes that produced them, requiring a consistent provenance graph across the family of runs.
+The [multi-process theorems](refinement/layered/Layered/MultiProcessTheorem.lean) require an [acyclic record of producers](refinement/src/LeapRefinement/Statement/MultiProcessAPI.lean) running the same build. Each successful import must match the bytes and hash of a committed section. Each successful snapshot load must match the bytes of an earlier write, with no external modification of the staging file before rename.
 
-Its conclusion includes one explicit alternative to soundness: two distinct module sections written by successful commits anywhere in the family sharing the same BLAKE3 digest. Applying the soundness conclusion requires ruling out such a collision across all committed sections in the family, including sections nobody imports.
+Soundness, consistency and predecessor typing each allow a BLAKE3 collision between distinct committed sections anywhere in the family, including sections nobody imports. Applying the guarantees requires ruling out such a collision.
+
+Imports can rename declarations, but [the renaming rules](refinement/theory/Model/Host.lean) fix the three standard axioms and all constants in their types, including `Eq`. [The standard-axiom test](refinement/src/LeapRefinement/Statement/Soundness.lean) requires the exact types. An axiom written with a copy of `Eq` in place of `Eq` fails that test.
 
 When imported data was built on another machine, those provenance requirements extend off the local host. Two cases apply to Leap builds: prebuilt dependency caches (fetched by `leap cache get`, fetched automatically by `leap build` when the dependency set is not complete locally unless `--no-cache` or `--offline` is passed, or reused from earlier downloads in `~/.cache/leap`) and the toolchain libraries and kernel images bundled in a Leap release. A cache archive holds dependency modules' artifacts with their kernel sections and can include the set's dependency snapshot, kernel image, and startup caches. A direct import of a cached kernel section or a load of a cached or bundled image skips local re-checking. Local kernel checks run on the new declarations of modules built from source, converted from stock `.olean` files, or repacked from a cached module for a different set of imports on the local machine (a declaration an import already has can be adopted from that import).
 

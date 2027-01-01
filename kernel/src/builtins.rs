@@ -45,6 +45,8 @@ enum Shape {
     Inductive(usize, usize, Ctors),
     Constructor(&'static str, usize, usize),
     Axiom,
+    VLeanAccepted,
+    VLeanSound,
 }
 
 fn quotient_name(name: &str) -> bool {
@@ -117,6 +119,26 @@ pub(crate) fn validate(t: &mut Terms, env: &Environment, context: &crate::synthe
             }
         }
         (Shape::Axiom, Kind::Axiom) => {}
+        (Shape::VLeanAccepted, Kind::Opaque) => {
+            let Some(crate::env::Identity::Body { value, theorem: false }) = d.identity.as_deref()
+            else {
+                return Err("VLean.Accepted must be a safe non-theorem opaque".into());
+            };
+            let string_name = crate::synthetic::require(env, context, "String")?;
+            if !crate::vlean::cert::is_vlean_accepted_type(t, d.ty, string_name)
+                || !crate::vlean::cert::is_vlean_accepted_body(t, *value, string_name)
+            {
+                return Err("reserved declaration signature or body mismatch: VLean.Accepted".into());
+            }
+            return Ok(());
+        }
+        (Shape::VLeanSound, Kind::Axiom) => {
+            let string_name = crate::synthetic::require(env, context, "String")?;
+            if !crate::vlean::cert::is_vlean_sound_type(env, t, d.ty, string_name) {
+                return Err("reserved declaration signature mismatch: VLean.sound".into());
+            }
+            return Ok(());
+        }
         _ => return Err(format!("reserved declaration kind mismatch: {name}").into()),
     }
     let u = if arity == 1 {
@@ -181,6 +203,8 @@ fn reserved_shape(name: &str) -> Option<(usize, Shape)> {
         "propext" => (0, Shape::Axiom),
         "Classical.choice" | "Quot.sound" => (1, Shape::Axiom),
         "Lean.trustCompiler" => (0, Shape::Axiom),
+        "VLean.Accepted" => (0, Shape::VLeanAccepted),
+        "VLean.sound" => (0, Shape::VLeanSound),
         _ => return None,
     })
 }

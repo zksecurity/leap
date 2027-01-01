@@ -99,6 +99,13 @@ noncomputable def lookupDeclInMap (m : Kernel.storage.Map U32 (alloc.sync.Arc Ke
     Kernel.PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord
     m n
 
+/-- A raw declaration row for the two-component name `VLean.sound`, including pending and hidden rows.
+The declaration kind and the name's display text play no role. -/
+def HasVLeanSound (ev : Kernel.env.Environment) : Prop :=
+  ∃ (n : U32) (row : Kernel.env.Decl),
+    NameKeyDenotes (arenaCell ev.name_keys) n (.str (.str .anonymous "VLean") "sound") ∧
+    lookupDeclInMap ev.decls n = Result.ok (some row)
+
 /-- Total number of constructors across all primary families of an `InductiveBlock` (`C = Σ_s c_s`). -/
 def indTotalCtors (blk : Kernel.declaration.InductiveBlock) : Nat :=
   blk.types.val.foldl (fun acc ty => acc + ty.constructors.val.length) 0
@@ -276,8 +283,8 @@ def OwnsActiveCheckpoint (st : Leap.Statement.HostState) (iid : Leap.Statement.I
 def StepGraph (st : Leap.Statement.HostState) (ev : CallEvent) : Prop :=
   HostFrameBetween st ev.hostObs ev.pre ∧
   match ev with
-  | ⟨.newInput threads, pre, ret, post, _⟩ =>
-    ∃ inp', Kernel.parse.Input.new threads = Result.ok inp' ∧
+  | ⟨.newInput threads vleanEnabled, pre, ret, post, _⟩ =>
+    ∃ inp', Kernel.parse.Input.new threads vleanEnabled = Result.ok inp' ∧
       ret = pre.nextInputId ∧
       (∀ j, post.inputs j = if j = pre.nextInputId then some inp' else pre.inputs j) ∧
       post.nextInputId = pre.nextInputId + 1 ∧
@@ -494,7 +501,7 @@ actual caller possession of tokens. Does NOT require closed terms, matching top 
 successful checks. -/
 def LiveEvent (ev : CallEvent) : Prop :=
   match ev.call with
-  | .newInput _ => True
+  | .newInput .. => True
   | .mkStrName iid pfx s =>
     ∃ inp, ev.pre.inputs iid = some inp ∧
       pfx.val < (inputArenaSizes inp).nameCount ∧
@@ -572,7 +579,7 @@ def Live (p : RustPrefix) : Prop :=
 1 for creation/builders/declare/flush (M1), 2 for transactions (M2), 3 for queries (M3), 4 for the
 M4 calls. -/
 def tier : Leap.Statement.Call → Nat
-  | .newInput _          => 1
+  | .newInput ..          => 1
   | .mkStrName _ _ _       => 1
   | .mkNumName _ _ _       => 1
   | .level _ _           => 1

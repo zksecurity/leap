@@ -404,7 +404,7 @@ private theorem universes_default_leases {u : term.Universes}
 
 /-- `Input::new` establishes full `Rep` at `K.init` with empty ghost rows and marks. -/
 theorem rep_init {threads : Leap.Statement.NonZeroUsize} {s : parse.Input} {ctr : Nat}
-    (hcall : parse.Input.new threads = .ok s) :
+    {enabled : Bool} (hcall : parse.Input.new threads enabled = .ok s) :
     Rep s Model.K.init ⟨fun _ => none, []⟩ ctr := by
   obtain ⟨terms, env, notFailed, noTx, noUndo, views, nameMap, levelMap, exprMap, cached, packageHolder,
     baseHolder, noStores, noJobs, literals, fingerprints, notRecording⟩ := input_new_rep hcall

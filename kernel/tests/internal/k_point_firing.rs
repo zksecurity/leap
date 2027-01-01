@@ -51,7 +51,7 @@ fn apps(input: &mut Input, head: Expr, args: &[Expr]) -> Expr {
 
 #[test]
 fn point_k_firing_as_the_major_of_a_non_k_recursor() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let one = input.env.str_name(0, "KPointOne");
     let one_mk = input.env.str_name(one, "mk");
     let one_ty = proposition(&mut input, one, &[one_mk]);

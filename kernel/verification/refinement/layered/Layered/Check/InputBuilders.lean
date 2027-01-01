@@ -491,7 +491,7 @@ theorem env_new_invariants {e : env.Environment} {t : term.Terms}
   exact ⟨initLiveEnv he hnt, hnt, hget⟩
 
 /-- **§1 Headline Theorem (`parse.Input.new` Entry-Point Soundness):**
-`parse.Input.new threads = Result.ok inp` produces a drained `parse.Input` with full physical
+`parse.Input.new threads enabled = Result.ok inp` produces a drained `parse.Input` with full physical
 invariants (`StoreOK`, `LevelArenaWF`, `InstOK`, `EnvOK` at BOTH `inp.context` and
 `synthetic.Context.LIVE`, `KnownOK` at `inp.context`, `NameTablesOK`, `StoreInv`) and
 couples directly to `initLogicalWorld` at `inp.context` with `WorldAgreesC` and
@@ -499,7 +499,7 @@ couples directly to `initLogicalWorld` at `inp.context` with `WorldAgreesC` and
 theorem input_new_entry_sound
     {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
     {inp : parse.Input} {kn : nbe.Known} {K : U32 → Prop}
-    (hnew : parse.Input.new threads = Result.ok inp)
+    {enabled : Bool} (hnew : parse.Input.new threads enabled = Result.ok inp)
     (hkn : nbe.Known.new inp.env inp.context = Result.ok kn) :
     inp.jobs.val = [] ∧
     inp.stores.val = [] ∧

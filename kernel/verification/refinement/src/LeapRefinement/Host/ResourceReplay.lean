@@ -177,6 +177,10 @@ def SiteEffect {p : Nat} (owner : Activation p) (tls : ThreadLocal p) (pos : Nat
       arg.contents.entries.length ≤ reply.val ∧ t = { s with draws := t.draws } ∧ preds = []
   | ⟨.cacheCapacity, arg, reply, _⟩ =>
       arg.contents.entries.length ≤ reply.val ∧ t = { s with draws := t.draws } ∧ preds = []
+  -- Transport replies place no restriction on the ID, response bytes, error or session handle.
+  | ⟨.verifierAcquire, _, _, _⟩
+  | ⟨.verifierExchange, _, _, _⟩
+  | ⟨.verifierFinish, _, _, _⟩
   | ⟨.storeSize, _, _, _⟩ =>
       t = { s with draws := t.draws } ∧ preds = []
   | ⟨.decodedBytes _, _, _, _⟩ =>

@@ -37,4 +37,6 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.instant
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.instantiate_levels.go
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.instantiate_levels.subst_levels
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.instantiate_levels.subst_levels_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.vlean.cert.capture_cone
+derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.vlean.hasher.StatementHasher.build_block_interface_loop0
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L012_1

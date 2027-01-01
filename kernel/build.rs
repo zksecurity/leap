@@ -20,5 +20,9 @@ fn main() {
     println!("cargo:rerun-if-changed=src");
     let mut h = 0xcbf29ce484222325;
     hash_dir(Path::new("src"), &mut h);
+    // Fold vlean verifier policy, hash version (6), pinned VK version (1), and verifying_keys.bin SHA-256 explicitly into ABI.
+    for &b in b"vlean:on-default:hash6:vk1:06617653cae39c22d6714e5bbeda75b37811c54cc6acead3c641b74635a5f476" {
+        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+    }
     println!("cargo:rustc-env=KERNEL_BASE_ABI={h:016x}");
 }

@@ -7,22 +7,22 @@ public import LeapRefinement.Host.Twin.Reads.L000_9
 public import LeapRefinement.Host.Twin.Reads.L001_5
 public import LeapRefinement.Host.Twin.Reads.L001_6
 public import LeapRefinement.Host.Twin.Reads.L002_0
-public import LeapRefinement.Host.Twin.Reads.L002_7
 public import LeapRefinement.Host.Twin.Reads.L003_6
 public import LeapRefinement.Host.Twin.Reads.L004_7
 public import LeapRefinement.Host.Twin.Reads.L004_8
+public import LeapRefinement.Host.Twin.Reads.L004_9
 public import LeapRefinement.Host.Twin.Reads.L006_1
 public import LeapRefinement.Host.Twin.Reads.L006_3
 public import LeapRefinement.Host.Twin.Reads.L006_4
 public import LeapRefinement.Host.Twin.Reads.L007_3
 public import LeapRefinement.Host.Twin.Reads.L008_1
 public import LeapRefinement.Host.Twin.Reads.L008_2
+public import LeapRefinement.Host.Twin.Reads.L008_3
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.nbe.Engine.wide_key
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.Input.params_within_fast_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.artifact.arena.Encoder.term_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.artifact.decls.Directory.read_block
@@ -32,4 +32,7 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.scope_backen
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.scope_backend.Storage.intern_bound_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.scope_backend.Storage.node
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.snapshot.load_bootstrap_mapped
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.vlean.cert.capture_inductive_block_recursors
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.vlean.cert.validate_certificate_grammar_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.vlean.hasher.StatementHasher.block_dependencies
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L009_1

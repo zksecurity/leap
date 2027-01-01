@@ -16,7 +16,7 @@ open Aeneas Aeneas.Std Kernel Leap.Host Leap.Host.Generated Leap.Host.Occurrence
 noncomputable def sessionEntryCode (c : Leap.Statement.Call) (args : SessionArgs c) :
     EntryCode (Entry.abi (A := sessionABI) c args) := by
   cases c with
-  | newInput threads => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.new threads) (Leap.Host.Generated.Body.Kernel.parse.Input.new.recovers threads)).body, fun p => p.2⟩
+  | newInput threads vleanEnabled => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.new threads vleanEnabled) (Leap.Host.Generated.Body.Kernel.parse.Input.new.recovers threads vleanEnabled)).body, fun p => p.2⟩
   | mkStrName _ pfx s => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.str_name args.val pfx (Leap.Statement.stringToStr s args.property)) (Leap.Host.Generated.Body.Kernel.parse.Input.str_name.recovers args.val pfx (Leap.Statement.stringToStr s args.property))).body, fun p => (p.1, p.2)⟩
   | mkNumName _ pfx k => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.num_name args pfx k) (Leap.Host.Generated.Body.Kernel.parse.Input.num_name.recovers args pfx k)).body, fun p => (p.1, p.2)⟩
   | level _ u => exact ⟨_, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.level args u) (Leap.Host.Generated.Body.Kernel.parse.Input.level.recovers args u)).body, fun p => (p.1, p.2)⟩
@@ -59,7 +59,7 @@ theorem sessionEntry_eval_iff (ev : CallEvent) (args : SessionArgs ev.call)
       arm.body.core q = Result.ok (arm.value, rest) := by
   obtain ⟨c, pre, ret, post, obs⟩ := ev
   cases c with
-  | newInput threads => exact (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.new threads) (Leap.Host.Generated.Body.Kernel.parse.Input.new.recovers threads)).agrees q _ rest
+  | newInput threads vleanEnabled => exact (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.new threads vleanEnabled) (Leap.Host.Generated.Body.Kernel.parse.Input.new.recovers threads vleanEnabled)).agrees q _ rest
   | mkStrName _ pfx s => exact (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.str_name args.val pfx (Leap.Statement.stringToStr s args.property)) (Leap.Host.Generated.Body.Kernel.parse.Input.str_name.recovers args.val pfx (Leap.Statement.stringToStr s args.property))).agrees q _ rest
   | mkNumName _ pfx k => exact (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.num_name args pfx k) (Leap.Host.Generated.Body.Kernel.parse.Input.num_name.recovers args pfx k)).agrees q _ rest
   | level _ u => exact (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.level args u) (Leap.Host.Generated.Body.Kernel.parse.Input.level.recovers args u)).agrees q _ rest

@@ -683,55 +683,11 @@ theorem validate_growth {t t' : term.Terms} {ev : env.Environment} {ctx : synthe
       obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
       cases s1 with
       | inr p1 =>
-        cases Result.ok_injective h
-        cases shape2 with
-        | Inductive np ni expected =>
-          dsimp only at hs1
-          cases hdk : d.kind with
-          | Inductive params indices ctors _ _ _ all _ _ =>
-            rw [hdk] at hs1; dsimp only at hs1
-            rcases ite_of_ok hs1 with ⟨-, hs1⟩ | ⟨-, hs1⟩
-            · exact err5_eq hs1 ▸ .refl _
-            rcases ite_of_ok hs1 with ⟨-, hs1⟩ | ⟨-, hs1⟩
-            · exact err5_eq hs1 ▸ .refl _
-            obtain ⟨_, -, hs1⟩ := bind_eq_ok hs1
-            obtain ⟨b, -, hs1⟩ := bind_eq_ok hs1
-            rcases ite_of_ok hs1 with ⟨-, hs1⟩ | ⟨-, hs1⟩
-            · exact err5_eq hs1 ▸ .refl _
-            obtain ⟨b1, -, hs1⟩ := bind_eq_ok hs1
-            rcases ite_of_ok hs1 with ⟨-, hs1⟩ | ⟨-, hs1⟩
-            · cases Result.ok_injective hs1
-            · exact err5_eq hs1 ▸ .refl _
-          | _ =>
-            rw [hdk] at hs1; dsimp only at hs1
-            exact err5_eq hs1 ▸ .refl _
-        | Constructor parent np nf =>
-          dsimp only at hs1
-          cases hdk : d.kind with
-          | Constructor induct params fields =>
-            rw [hdk] at hs1; dsimp only at hs1
-            obtain ⟨_, -, hs1⟩ := bind_eq_ok hs1
-            obtain ⟨_, -, hs1⟩ := bind_eq_ok hs1
-            obtain ⟨_, -, hs1⟩ := bind_eq_ok hs1
-            obtain ⟨_, -, hs1⟩ := bind_eq_ok hs1
-            obtain ⟨_, -, hs1⟩ := bind_eq_ok hs1
-            rcases ite_of_ok hs1 with ⟨-, hs1⟩ | ⟨-, hs1⟩
-            · exact err5_eq hs1 ▸ .refl _
-            rcases ite_of_ok hs1 with ⟨-, hs1⟩ | ⟨-, hs1⟩
-            · exact err5_eq hs1 ▸ .refl _
-            rcases ite_of_ok hs1 with ⟨-, hs1⟩ | ⟨-, hs1⟩
-            · exact err5_eq hs1 ▸ .refl _
-            cases Result.ok_injective hs1
-          | _ =>
-            rw [hdk] at hs1; dsimp only at hs1
-            exact err5_eq hs1 ▸ .refl _
-        | Axiom =>
-          dsimp only at hs1
-          cases hdk : d.kind with
-          | Axiom => rw [hdk] at hs1; dsimp only at hs1; cases Result.ok_injective hs1
-          | _ =>
-            rw [hdk] at hs1; dsimp only at hs1
-            exact err5_eq hs1 ▸ .refl _
+        have same := Layered.Check.ValC.guard_inr_terms (shape := shape2) (t := t) (ev := ev)
+          (ctx := ctx) (d := d) (nm := nm) hs1
+        have eq : t' = t := (Prod.mk.inj (Result.ok_injective h)).2.symm.trans same
+        rw [eq]
+        exact .refl _
       | inl _ =>
         obtain ⟨⟨t1, u⟩, ht1, h⟩ := bind_eq_ok h
         have hmk1 : TermArenaGrowth t t1 := by

@@ -12,7 +12,7 @@ use std::num::NonZeroUsize;
 /// with one parameter: the constructor type starts with a `let`.
 #[test]
 fn let_before_a_parameter_binder_is_a_parameter_count_error() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let zero = input.level(Univ::Zero);
     let one = input.level(Univ::Succ(zero));
     let type0 = input.node(Node::Sort(one));

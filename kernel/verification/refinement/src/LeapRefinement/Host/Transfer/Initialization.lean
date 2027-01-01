@@ -350,10 +350,10 @@ theorem terms_new_src {out : term.Terms} {q rest : Cursor pureSignature}
 
 /-- A legal run of the input initializer returns the extracted initial input. -/
 theorem input_new_src {out : parse.Input} {q rest : Cursor pureSignature}
-    {threads : NonZeroUsize} {closures : PureClosures} {owner : Option InputId}
+    {threads : NonZeroUsize} {vleanEnabled : Bool} {closures : PureClosures} {owner : Option InputId}
     (hq : AllReplies (LegalReply closures owner) q)
-    (h : (Twin.Body.Kernel.parse.Input.new threads).eval (Twin.Body.Kernel.parse.Input.new threads).entry q = Result.ok (out, rest)) :
-    parse.Input.new threads = Result.ok out := by
+    (h : (Twin.Body.Kernel.parse.Input.new threads vleanEnabled).eval (Twin.Body.Kernel.parse.Input.new threads vleanEnabled).entry q = Result.ok (out, rest)) :
+    parse.Input.new threads vleanEnabled = Result.ok out := by
   unfold Twin.Body.Kernel.parse.Input.new at h
   obtain ⟨terms, q1, termsRun, afterTerms⟩ := body_bind_ok h
   obtain ⟨environment, q2, environmentRun, tailRun⟩ := body_bind_ok afterTerms

@@ -45,14 +45,15 @@ mod tests {
         assert_eq!(fixed, super::SPELLINGS);
     }
 
-    /// The names `fixed_artifact_name` accepts today, which the protected names are with the context spellings: 50
+    /// The names `fixed_artifact_name` accepts today, which the protected names are with the context spellings: 52
     /// in all. Each protected recursor's inductive is protected too.
-    const FIXED_ARTIFACT_NAMES: [&str; 45] = [
+    const FIXED_ARTIFACT_NAMES: [&str; 47] = [
         "False", "True", "True.intro", "Eq", "Eq.refl", "Nat", "Nat.zero", "Nat.succ", "Bool", "Bool.false", "Bool.true",
         "Nonempty", "Nonempty.intro", "Iff", "Iff.intro", "propext", "Classical.choice", "Quot", "Quot.mk", "Quot.lift",
-        "Quot.ind", "Quot.sound", "Lean.trustCompiler", "String", "String.ofList", "Char", "Char.ofNat", "List",
-        "List.nil", "List.cons", "Nat.add", "Nat.sub", "Nat.mul", "Nat.pow", "Nat.div", "Nat.mod", "Nat.gcd", "Nat.beq",
-        "Nat.ble", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft", "Nat.shiftRight", "eagerReduce",
+        "Quot.ind", "Quot.sound", "Lean.trustCompiler", "VLean.Accepted", "VLean.sound", "String", "String.ofList",
+        "Char", "Char.ofNat", "List", "List.nil", "List.cons", "Nat.add", "Nat.sub", "Nat.mul", "Nat.pow", "Nat.div",
+        "Nat.mod", "Nat.gcd", "Nat.beq", "Nat.ble", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft", "Nat.shiftRight",
+        "eagerReduce",
     ];
 
     #[test]
@@ -63,7 +64,7 @@ mod tests {
         assert!(fixed.iter().all(|name| crate::builtins::fixed_artifact_name(name)));
         assert!(SPELLINGS.iter().all(|s| crate::builtins::fixed_artifact_name(s) == fixed.contains(s)));
         let protected: rustc_hash::FxHashSet<&str> = SPELLINGS.iter().copied().chain(fixed).collect();
-        assert_eq!(protected.len(), 50);
+        assert_eq!(protected.len(), 52);
         let mut env = Environment::new();
         for &text in &protected {
             assert!(text.len() <= 18, "tracked display length bound exceeded by {text}");

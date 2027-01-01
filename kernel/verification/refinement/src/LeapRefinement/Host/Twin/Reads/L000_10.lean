@@ -19,4 +19,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_le
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_level_subst.identity_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_universe.definitely_positive
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_universe.normalize
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.vlean.cert.RecursorResolver.lookup_str_child
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L000_10

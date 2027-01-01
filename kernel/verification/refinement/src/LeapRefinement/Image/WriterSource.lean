@@ -7,7 +7,7 @@ public import LeapRefinement.Image.MappedLookup
 # Statements of the encoder's selected-source theorems
 
 These statements relate the encoder's uncached storage reads (`storage/producer.rs`) to the cached
-reads the rest of the proof uses, and state what the fresh branch of `encode` produces (format v10,
+reads the rest of the proof uses, and state what the fresh branch of `encode` produces (format v11,
 twenty sections).
 
 - `UncachedAgrees`: under the arena's layout, an uncached read of an arena whose cache is in a

@@ -1,12 +1,12 @@
 import LeapRefinement.Statement.NonVacuous
-import LeapRefinement.Host.SessionRefinement
+import Layered.Session.OffMode
 import Layered.Stateful.PureSim
 
 /-!
 # The session soundness assembly
 
 `kernel_sound_assembled` composes `non_vacuous_of_host` (`Statement/NonVacuous.lean`), Layer (B)
-`kernel_refines_simple` (`Host/SessionRefinement.lean`), and Layer (A) `pure_kernel_sound`
+`Run.ordinarySteps` (`Session/OffMode.lean`), and Layer (A) `pure_kernel_sound`
 (`Layered.Stateful.PureSim`).
 -/
 
@@ -15,20 +15,20 @@ namespace Layered.Stateful
 open Aeneas Aeneas.Std Kernel Leap.EndStatement Leap.Statement
 
 /-- End-to-end M5 assembly: combines `non_vacuous_of_host` (`Statement/NonVacuous.lean`),
-`kernel_refines_simple` (`Host/SessionRefinement.lean`), and `pure_kernel_sound`
+`Run.ordinarySteps` (`Session/OffMode.lean`), and `pure_kernel_sound`
 (`Layered.Stateful.PureSim`) to prove the conclusion `Layered.Theorem` exports as `kernel_sound`. -/
 theorem kernel_sound_assembled (b : BuildIdentity) (host : StdLibAndImagePremises b) :
     AdmitsAcceptingAndRejectingRuns (Runs b) ∧ ∀ (tr : Transcript), Runs b tr → SoundTranscript tr := by
   refine ⟨non_vacuous_of_host host, ?_⟩
-  rintro tr ⟨H, hH, r, -, hc, rfl⟩
-  exact pure_kernel_sound (kernel_refines_simple hH r hc)
+  rintro tr ⟨H, hH, r, -, hc, covered, rfl⟩
+  exact pure_kernel_sound (r.ordinarySteps hH hc covered)
 
-/-- Composes `kernel_refines_simple` (`Host/SessionRefinement.lean`) and `pure_kernel_consistent`
+/-- Composes `Run.ordinarySteps` (`Session/OffMode.lean`) and `pure_kernel_consistent`
 (`Layered.Stateful.PureSim`) to prove the conclusion `Layered.Theorem` exports as `kernel_consistent`. -/
 theorem kernel_consistent_assembled (b : BuildIdentity) :
     ∀ (tr : Transcript), Runs b tr → ConsistentTranscript tr := by
-  rintro tr ⟨H, hH, r, -, hc, rfl⟩
-  exact pure_kernel_consistent (kernel_refines_simple hH r hc)
+  rintro tr ⟨H, hH, r, -, hc, covered, rfl⟩
+  exact pure_kernel_consistent (r.ordinarySteps hH hc covered)
 
 /-- For some valid handle interpretation, each fresh safe constant in each settled
 list has typed readings in the environment immediately preceding it. -/
@@ -36,9 +36,9 @@ theorem kernel_constant_prefix_typing_assembled (b : BuildIdentity) :
     ∀ (tr : Transcript), Runs b tr →
       ∃ ms, ValidHandleInterp tr ms ∧
         ∀ i, i ≤ tr.length → ∀ iid, ConstantPrefixTyping (settledDecls (tr.take i) ms iid) := by
-  rintro tr ⟨H, hH, r, -, hc, rfl⟩
+  rintro tr ⟨H, hH, r, -, hc, covered, rfl⟩
   obtain ⟨ms, hread, k, tids, hinit, hstep⟩ :=
-    pure_session_trace_sim (kernel_refines_simple hH r hc)
+    pure_session_trace_sim (r.ordinarySteps hH hc covered)
   obtain ⟨chain, hTI, -⟩ := trace_sim_core _ ms k tids hinit hstep
   refine ⟨ms, hread, ?_⟩
   intro i hi iid

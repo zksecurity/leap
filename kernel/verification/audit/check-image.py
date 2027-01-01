@@ -52,13 +52,19 @@ def kernel_files(revision, top):
     return files
 
 
+# Pinned independently of kernel/build.rs: vlean verifier policy folded into KERNEL_BASE_ABI.
+VLEAN_ABI_POLICY = b"vlean:on-default:hash6:vk1:06617653cae39c22d6714e5bbeda75b37811c54cc6acead3c641b74635a5f476"
+
+
 def check_fingerprint(files, source):
-    """Match the linked ABI tag to the sorted directory walk in kernel/build.rs."""
+    """Match the linked ABI tag to the sorted directory walk and vlean policy fold in kernel/build.rs."""
     fingerprint = 0xcbf29ce484222325
     for name in sorted(files, key=lambda n: n.split("/")):
         if name.startswith("src/"):
             for byte in files[name]:
                 fingerprint = ((fingerprint ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+    for byte in VLEAN_ABI_POLICY:
+        fingerprint = ((fingerprint ^ byte) * 0x100000001b3) & 0xffffffffffffffff
     expected = f"def flat.fingerprint : Result Std.U64 := ok 0x{fingerprint:016x}#u64"
     if re.findall(r"^def flat\.fingerprint\b.*$", source, re.M) != [expected]:
         raise ValueError(f"flat.fingerprint mismatch: expected 0x{fingerprint:016x}")

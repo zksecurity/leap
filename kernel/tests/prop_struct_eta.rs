@@ -36,7 +36,7 @@ fn opaque_function_of_the_major_stays_stuck() {
 }
 
 fn check_definition(stuck_control: bool) -> Result<(), leap_kernel::error::Error> {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let zero = input.level(Univ::Zero);
     let one = input.level(Univ::Succ(zero));
     let prop = input.node(Node::Sort(zero));

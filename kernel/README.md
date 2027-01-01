@@ -2,12 +2,14 @@
 
 `leap-kernel` is Leap's kernel: a fast Lean 4 kernel in safe Rust, with a [machine-checked proof](verification/README.md) that it is sound and consistent. Leap uses it to check every declaration it builds and every `.olean` it converts.
 
-- **Sound:** every safe declaration it [accepts](verification/ASSUMPTIONS.md#what-a-successful-check-means) follows Lean's typing rules, as formalized in [metalean](https://github.com/intgrah/metalean).
-- **Consistent:** with only Lean's three standard axioms, you can't prove `False`, and everything you prove is true in a set-theoretic model.
+- **Sound:** under the [documented assumptions](verification/ASSUMPTIONS.md), every safe declaration it [accepts](verification/ASSUMPTIONS.md#what-a-successful-check-means) in a [covered history](verification/ASSUMPTIONS.md#which-histories-are-covered) follows Lean's typing rules, as formalized in [metalean](https://github.com/intgrah/metalean).
+- **Consistent:** in a covered history with only Lean's three standard safe axioms at their standard types, you can't prove `False`, and every proposition you prove is true in a set-theoretic model (assuming inaccessible cardinals).
 - **Fast:** it checks all of Mathlib in under 30 seconds on the [Lean Kernel Arena](https://arena.lean-lang.org/), using 4 threads. The official kernel takes 11 minutes.
 - **The real thing:** the proof is about the optimized Rust code that Leap runs, not a slower reference version.
 
-The proof covers the kernel as Leap calls it, through its [Rust API](#rust-library-api). The standalone command-line reader for exported files is not covered. The [proof page](verification/README.md) has the exact statements and assumptions.
+The proof covers the kernel as Leap calls it, through its [Rust API](#rust-library-api), for every covered history. Every caller in Leap and the standalone `leap-kernel` binary run the kernel with succinct vlean certificate checking off, with no command-line switch to enable it. A history satisfies the [coverage rule](verification/ASSUMPTIONS.md#which-histories-are-covered) if vlean stays off across the build and every process that produced its reused caches and snapshots. Direct Rust API callers can also enable vlean or mix modes if no kernel state contains a declaration named `VLean.sound` when a call returns, even as a pending declaration.
+
+For [multi-process builds](verification/ASSUMPTIONS.md#multi-process-builds), both guarantees assume that distinct committed sections have distinct BLAKE3 hashes. The standalone command-line reader for exported files is outside the proof's scope. The [proof page](verification/README.md) has the exact statements and assumptions.
 
 ## Theory
 
@@ -17,7 +19,7 @@ Upstream [metalean](https://github.com/intgrah/metalean) had already proved diag
 
 Building on metalean with zero `sorry`s, Leap adds a substantial extension of the domain-model soundness proof and set model to nested inductive types (across `Type u`, `Prop`, and `Sort u`) and generalized structure eta. Upstream's inversion and unique-typing proofs carried over almost unchanged, while weak-head subject reduction was extended to the new rules.
 
-Every safe inductive block accepted by the Rust engine is covered by the consistency theorem. See [verification/README.md#theory](verification/README.md#theory) for the Lean theorem snippets, full breakdown, open questions, and narrow admission corner cases.
+In [covered histories](verification/ASSUMPTIONS.md#which-histories-are-covered), the consistency theorem includes every safe inductive block the Rust engine accepts. See [verification/README.md#theory](verification/README.md#theory) for the Lean theorem snippets, full breakdown, open questions, and narrow admission corner cases.
 
 ## Relation to other verified checkers
 
@@ -71,7 +73,7 @@ use leap_kernel::{
 };
 use std::num::NonZeroUsize;
 
-let mut input = Input::new(NonZeroUsize::MIN);
+let mut input = Input::new(NonZeroUsize::MIN, false);
 let name = input.str_name(0, "PropAlias");
 let one = input.level(Univ::Succ(0));
 let ty = input.node(Node::Sort(one));

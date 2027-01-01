@@ -71,6 +71,15 @@ def catchWorker_workerShared (s) (o) (f) :=
 def catchWorker_recheck (s) (o) (f) :=
   parse.catch_worker parse.recheck_run.Insts.CoreOpsFunctionFnOncePairRecheckStateMut1ProgressPairOptionPairUsizeErrorDiagnosticStore s o f
 
+def verifierAcquire :=
+  vlean.verifier.transport.acquire
+
+def verifierExchange (s : vlean.verifier.transport.Session) (bytes : Slice U8) :=
+  vlean.verifier.transport.exchange s bytes
+
+def verifierFinish (s : vlean.verifier.transport.Session) (reuse : Bool) :=
+  vlean.verifier.transport.finish s reuse
+
 def stagedCreate (p : PureSite.Arg PureSite.stagedCreate) :=
   snapshot.Staged.create p
 

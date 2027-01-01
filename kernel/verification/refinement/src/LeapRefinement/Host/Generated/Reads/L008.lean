@@ -42,6 +42,11 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.Input.share_replayed_type_among_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.subsumes
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.push_node_slow
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.cert.capture_inductive_block_recursors_loop0
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.cert.validate_cert_spine
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.cert.validate_one_cert_let
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.block_dependencies_loop0
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.hash_expr_with_own
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.declaration.Signature.into_decl
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.declaration.identical.Input.identical_type_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.declaration.identical.fingerprint_of
@@ -64,6 +69,12 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.intern_bound_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.node
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.snapshot.load_bootstrap_mapped
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.cert.capture_inductive_block_recursors
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.cert.validate_certificate_grammar_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.block_dependencies
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.define_block_spec_member
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.hash_expr
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.relative_member_info_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.declaration.identical.Input.identical_type
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.inductive.Nested.group_order_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.inductive.add_typed_loop0_loop0
@@ -83,6 +94,12 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.intern_binary
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.intern_bound
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.snapshot.load_bootstrap_mapped_root
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.cert.capture_one_decl
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.cert.validate_certificate_grammar
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.build_block_structure_loop1
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.check_quot_header_pin
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.dependencies
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.relative_member_info
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.declaration.identical.Input.identical_block_loop0_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.inductive.Nested.group_order
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.inductive.zero_rank_scan_family_loop0
@@ -96,6 +113,10 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scope_backend.Storage.Insts.Leap_kernelScope_storeStore.intern
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.import_node_with_hints
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.node
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.cert.capture_cone_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.build_block_interface_loop0_loop0
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.build_block_structure
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.check_certified_member
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.check.Checker.local
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.declaration.identical.Input.identical_block_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.inductive.copy_levels
@@ -124,6 +145,9 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.instantiate_levels.go
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.instantiate_levels.subst_levels
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.instantiate_levels.subst_levels_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.cert.capture_cone
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.build_block_interface_loop0
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.check_certified_unit_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.check.Checker.bind_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.check.Checker.named_const
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.declaration.identical.Input.identical_block
@@ -142,6 +166,9 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.scop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.apps_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.scope_adapter.close
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.scope_adapter.single
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.cert.capture_certified_job
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.build_block_interface
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.check_certified_unit
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_2
 derive_reads_mutual_sites Generated Kernel.declaration.identical.Input.identical_redeclaration
 derive_reads_mutual_member Generated Kernel.declaration.identical.Input.identical_redeclaration 0
@@ -166,6 +193,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.apps
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.subst_at
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.scope_adapter.many
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.define_block
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.check.Checker.bind_loop1
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.error.Diagnostic.attach_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.error.ErrorDiagnostic.import_loop
@@ -354,4 +382,5 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.parse.views.Input.enter_module_view
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.subst
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.term.Terms.subst_many
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.vlean.hasher.StatementHasher.define
 derive_reads_within Generated LeapRefinement.Host.Generated.Bodies.L008

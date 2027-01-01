@@ -18,7 +18,7 @@ fn axiom(input: &mut Input, name: &str, ty: Expr) -> Expr {
 }
 
 fn base() -> Base {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new_default(NonZeroUsize::MIN);
     let prop = input.t.node(Node::Sort(0));
     let p = axiom(&mut input, "P", prop);
     let q = axiom(&mut input, "Q", prop);
@@ -371,7 +371,7 @@ fn inductive(input: &mut Input, two: bool) -> Result<()> {
 
 #[test]
 fn generated_names_of_a_copied_type_resolve_per_view() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new_default(NonZeroUsize::MIN);
     module(&mut input, 0, &[], |input| inductive(input, false)).unwrap();
     module(&mut input, 1, &[], |input| inductive(input, true)).unwrap();
     let rec = input.env.name("T.rec");
@@ -575,11 +575,11 @@ fn only_declaration_name_makes_copy_names() {
 {"ie":0,"sort":0}
 {"axiom":{"isUnsafe":false,"levelParams":[],"name":3,"type":0}}
 "#;
-    let error = Input::new(NonZeroUsize::MIN).read(ndjson.as_bytes(), None).unwrap_err().to_string();
+    let error = Input::new_default(NonZeroUsize::MIN).read(ndjson.as_bytes(), None).unwrap_err().to_string();
     assert!(error.contains("reserved component '_leap_copy'"), "{error}");
     let ndjson = ndjson.replace(r#"{"axiom":{"isUnsafe":false,"levelParams":[],"name":3,"type":0}}"#,
         r#"{"inductive":{"types":[{"name":3,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"all":[3],"ctors":[],"numNested":0,"isRec":false,"isUnsafe":false,"isReflexive":false}],"ctors":[],"recs":[]}}"#);
-    let error = Input::new(NonZeroUsize::MIN).read(ndjson.as_bytes(), None).unwrap_err().to_string();
+    let error = Input::new_default(NonZeroUsize::MIN).read(ndjson.as_bytes(), None).unwrap_err().to_string();
     assert!(error.contains("reserved component '_leap_copy'"), "{error}");
 }
 
@@ -663,7 +663,7 @@ fn copy_name(source: &str, name: &str) -> String {
 #[test]
 fn a_copied_native_package_reduces_to_its_own_constructors() {
     use crate::declaration::Safety;
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new_default(NonZeroUsize::MIN);
     module(&mut input, 0, &[], bool_type).unwrap();
     let reference = crate::fixtures::text!("tests/nat-init");
     let renamed = copy_name(reference, "Bool");
@@ -715,7 +715,7 @@ fn a_copied_native_package_reduces_to_its_own_constructors() {
 /// schemas find the copy as its addition, so `Nat.mul` computes natively and a huge product checks by `rfl`.
 #[test]
 fn an_operation_over_a_copied_helper_is_native() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new_default(NonZeroUsize::MIN);
     let reference = crate::fixtures::text!("tests/nat-init");
     let renamed = copy_name(reference, "Nat.add");
     let (names, rest): (Vec<&str>, Vec<&str>) = renamed.lines().skip(1).partition(|l| l.starts_with(r#"{"in":"#));
@@ -778,7 +778,7 @@ fn a_failed_transaction_refuses_module_registration_and_memory_release() {
 
 #[test]
 fn a_hidden_blocks_omitted_recursor_name_gets_a_copy() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new_default(NonZeroUsize::MIN);
     module(&mut input, 0, &[], |input| inductive(input, false)).unwrap();
     // The export lane leaves an omitted recursor's row out of the installed package.
     let rec = input.env.name("T.rec");
@@ -826,7 +826,7 @@ fn a_store_does_not_carry_one_views_recognitions_into_another() {
         module(&mut b.input, m, &[import], |input| {
             input.declare(Declaration::Axiom { signature: Signature { name: user, params: vec![], ty: p }, unsafe_: false })?;
             let job = input.jobs.iter().find(|j| j.decl.name == user).unwrap();
-            jobs.push(crate::parse::Job { decl: Arc::clone(&job.decl), value: job.value, theorem: job.theorem, limits: job.limits, context: Arc::clone(&job.context) });
+            jobs.push(crate::parse::Job { decl: Arc::clone(&job.decl), value: job.value, theorem: job.theorem, limits: job.limits, context: Arc::clone(&job.context), cert: None });
             input.flush()
         })
         .unwrap();
@@ -861,7 +861,7 @@ fn prelude_owned_by_base_module_zero() -> Input {
         .filter(|line| !(line.starts_with(r#"{"axiom":"#) && line.contains(&propext)))
         .map(|line| format!("{line}\n"))
         .collect();
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new_default(NonZeroUsize::MIN);
     input.read(prelude.as_bytes(), None).unwrap();
     input.base_modules(&[("Base0".into(), vec![]), ("Base1".into(), vec![])]).unwrap();
     for name in ["Nat", "Nat.zero", "Nat.succ", "Iff", "Eq"] {
@@ -965,7 +965,7 @@ fn a_native_result_does_not_depend_on_what_the_view_names() {
     use std::sync::atomic::AtomicBool;
     static NEVER: AtomicBool = AtomicBool::new(false);
     for order in [[2, 3], [3, 2]] {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         input.base_modules(&[("Base0".into(), vec![]), ("Base1".into(), vec![])]).unwrap();
         let rec = input.env.name_map()["PProd.rec"];
@@ -997,7 +997,7 @@ fn a_native_result_does_not_depend_on_what_the_view_names() {
 /// The job of `name`, queued in `input`, with value `value`.
 fn queued_job(input: &Input, name: Name, value: Option<Expr>) -> crate::parse::Job {
     let job = input.jobs.iter().find(|j| j.decl.name == name).unwrap();
-    crate::parse::Job { decl: Arc::clone(&job.decl), value, theorem: job.theorem, limits: job.limits, context: Arc::clone(&job.context) }
+    crate::parse::Job { decl: Arc::clone(&job.decl), value, theorem: job.theorem, limits: job.limits, context: Arc::clone(&job.context), cert: None }
 }
 
 /// Modules 0 and 1 declare `eagerReduce` as the same theorem, module 1 under a copy. Module 2 imports both: it sees
@@ -1137,7 +1137,7 @@ fn a_rollback_or_an_ownership_starts_a_context_generation() {
 /// nest the copied inductive without failing `replace_prefix`.
 #[test]
 fn copied_inductive_can_be_nested() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new_default(NonZeroUsize::MIN);
     // Module 0 declares `Box : Type → Type` with constructor `Box.mk`.
     module(&mut input, 0, &[], |input| {
         let one = input.t.succ(0);
@@ -1233,7 +1233,7 @@ fn copied_inductive_can_be_nested() {
 fn exact_key_after_prefix_relocated_copy_tracks_clashes_and_partial_masks() {
     use crate::declaration::{MutualDefinition, Safety};
     for b_first in [true, false] {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         let prop = input.t.node(Node::Sort(0));
         let p_type = input.t.node(Node::Pi(prop, prop));
         let b0 = input.t.node(Node::Bound(0));
@@ -1298,7 +1298,7 @@ fn exact_key_after_prefix_relocated_copy_tracks_clashes_and_partial_masks() {
 /// Crafted names containing `_leap_copy` are not prefix-relocated and stay rejected by `screen_copy_name`.
 #[test]
 fn crafted_copy_name_under_copied_prefix_is_rejected() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new_default(NonZeroUsize::MIN);
     let prop = input.t.node(Node::Sort(0));
     module(&mut input, 0, &[], |input| {
         let box_name = input.env.name("Box");
@@ -1327,7 +1327,7 @@ fn crafted_copy_name_under_copied_prefix_is_rejected() {
 /// `._leap_copy.#k` (preserving `display_name`) if the relocated candidate name is already taken.
 #[test]
 fn prefix_relocation_survives_nested_rollback_and_taken_candidate_fallback() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new_default(NonZeroUsize::MIN);
     let prop = input.t.node(Node::Sort(0));
     module(&mut input, 0, &[], |input| {
         let box_name = input.env.name("Box");
@@ -1439,7 +1439,7 @@ fn builtin_nat_jobs(input: &mut Input) -> impl Fn(&Arc<crate::synthetic::Context
     });
     move |context| {
         decls.clone().map(|(decl, value)| crate::parse::Job {
-            decl, value: Some(value), theorem: false, limits: crate::limits::Limits::declaring(), context: Arc::clone(context),
+            decl, value: Some(value), theorem: false, limits: crate::limits::Limits::declaring(), context: Arc::clone(context), cert: None,
         })
     }
 }
@@ -1492,7 +1492,7 @@ fn check_builtin_nat_jobs(
 fn a_module_artifact_view_without_the_builtins_owner_resolves_none_of_its_spellings() {
     use crate::parse::artifact::{Import, Module, Provenance};
     const TOOLCHAIN: crate::parse::artifact::Digest = [17; 32];
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new_default(NonZeroUsize::MIN);
     let prelude = Module { index: 1, name: "Prelude", toolchain: TOOLCHAIN, imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
     input.name_native_module(1, "Prelude").unwrap();
     let cp = input.begin_module_artifact(&prelude).unwrap();
@@ -1618,7 +1618,7 @@ fn an_inductive_check_resolves_spellings_in_its_view() {
 /// context resolves the literal's support names to, which before the block's install is nothing.
 #[test]
 fn a_numeral_in_the_block_declaring_nat_is_an_inductive_occurrence() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new_default(NonZeroUsize::MIN);
     let prop = input.t.node(Node::Sort(0));
     let one = input.t.succ(0);
     let type_ = input.t.node(Node::Sort(one));
@@ -1651,7 +1651,7 @@ fn a_numeral_in_the_block_declaring_nat_is_an_inductive_occurrence() {
 /// block's `List`, not yet installed, would be part.
 #[test]
 fn a_string_literal_in_the_block_declaring_list_is_refused() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new_default(NonZeroUsize::MIN);
     let prop = input.t.node(Node::Sort(0));
     let one = input.t.succ(0);
     let type_ = input.t.node(Node::Sort(one));
@@ -1923,7 +1923,7 @@ fn unexposed_def_validation_rollback_and_subsumption() {
 #[test]
 fn masked_native_op_verifies_cold_and_warm_in_non_live_context() {
     for cold_masked_first in [true, false] {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let nat_n = input.env.name_map()["Nat"];
         let add_n = input.env.name_map()["Nat.add"];

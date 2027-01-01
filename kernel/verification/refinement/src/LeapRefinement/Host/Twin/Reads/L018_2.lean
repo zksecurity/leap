@@ -17,4 +17,5 @@ meta import LeapRefinement.Host.ReadsCores
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_2 Kernel.nbe.diagnostic.diagnostic_term
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_2 Kernel.parse.Input.check_dependencies
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_2 Kernel.parse.query.open
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_2 Kernel.vlean.hasher.StatementHasher.address_with_budget
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L018_2

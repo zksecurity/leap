@@ -36,6 +36,9 @@ def fineOp : (k : cutSignature.Site) → cutSignature.Arg k → Body Generated.s
   | .catchWorker .workerCursor, (s, o, f) => Leap.Host.Generated.Body.TwinLower.catchWorker_workerCursor s o f
   | .catchWorker .workerShared, (s, o, f) => Leap.Host.Generated.Body.TwinLower.catchWorker_workerShared s o f
   | .catchWorker .recheck, (s, o, f) => Leap.Host.Generated.Body.TwinLower.catchWorker_recheck s o f
+  | .verifierAcquire, () => Leap.Host.Generated.Body.TwinLower.verifierAcquire
+  | .verifierExchange, (s, bytes) => Leap.Host.Generated.Body.TwinLower.verifierExchange s bytes
+  | .verifierFinish, (s, reuse) => Leap.Host.Generated.Body.TwinLower.verifierFinish s reuse
   | .stagedCreate, p => Leap.Host.Generated.Body.TwinLower.stagedCreate p
   | .bufNew, (n, f) => Leap.Host.Generated.Body.TwinLower.bufNew n f
   | .bufWriteAll, (w, bs) => Leap.Host.Generated.Body.TwinLower.bufWriteAll w bs
@@ -248,6 +251,9 @@ theorem fineOp.recovers : (k : cutSignature.Site) → (a : cutSignature.Arg k) �
   | .catchWorker .workerCursor, (s, o, f) => Leap.Host.Generated.Body.TwinLower.catchWorker_workerCursor.recovers s o f
   | .catchWorker .workerShared, (s, o, f) => Leap.Host.Generated.Body.TwinLower.catchWorker_workerShared.recovers s o f
   | .catchWorker .recheck, (s, o, f) => Leap.Host.Generated.Body.TwinLower.catchWorker_recheck.recovers s o f
+  | .verifierAcquire, () => Leap.Host.Generated.Body.TwinLower.verifierAcquire.recovers
+  | .verifierExchange, (s, bytes) => Leap.Host.Generated.Body.TwinLower.verifierExchange.recovers s bytes
+  | .verifierFinish, (s, reuse) => Leap.Host.Generated.Body.TwinLower.verifierFinish.recovers s reuse
   | .stagedCreate, p => Leap.Host.Generated.Body.TwinLower.stagedCreate.recovers p
   | .bufNew, (n, f) => Leap.Host.Generated.Body.TwinLower.bufNew.recovers n f
   | .bufWriteAll, (w, bs) => Leap.Host.Generated.Body.TwinLower.bufWriteAll.recovers w bs

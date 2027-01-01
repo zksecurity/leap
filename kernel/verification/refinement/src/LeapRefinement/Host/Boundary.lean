@@ -12,7 +12,7 @@ namespace Leap.EndStatement
 open Aeneas Aeneas.Std Leap.Host Leap.Host.Generated Leap.Host.Occurrence
 
 def ArmWitness : Leap.Statement.Call → Type
-  | .newInput _ => Kernel.parse.Input
+  | .newInput _ _ => Kernel.parse.Input
   | .mkStrName _ _ s => Subtype (fun _ : Kernel.parse.Input × Kernel.parse.Input => s.toUTF8.size ≤ Usize.max)
   | .mkNumName _ _ _ => Kernel.parse.Input × Kernel.parse.Input
   | .level _ _ => Kernel.parse.Input × Kernel.parse.Input
@@ -32,7 +32,7 @@ def ArmWitness : Leap.Statement.Call → Type
   | .takeRelease _ => Kernel.parse.Input × Kernel.parse.Input
 
 def RetainedFrame : (ev : CallEvent) → ArmWitness ev.call → Prop
-  | ⟨.newInput _, pre, ret, post, _⟩, inp' =>
+  | ⟨.newInput _ _, pre, ret, post, _⟩, inp' =>
     ret = pre.nextInputId ∧
       (∀ j, post.inputs j = if j = pre.nextInputId then some inp' else pre.inputs j) ∧
       post.nextInputId = pre.nextInputId + 1 ∧
@@ -149,8 +149,8 @@ structure ArmEquation where
   body : Implementation (σ := signature) sourceCall original
 
 def armEquation : (ev : CallEvent) → ArmWitness ev.call → ArmEquation
-  | ⟨.newInput threads, _, _, _, _⟩, inp' =>
-    ⟨_, inp', Kernel.parse.Input.new threads, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.new threads) (Leap.Host.Generated.Body.Kernel.parse.Input.new.recovers threads)).implementation⟩
+  | ⟨.newInput threads vleanEnabled, _, _, _, _⟩, inp' =>
+    ⟨_, inp', Kernel.parse.Input.new threads vleanEnabled, (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.new threads vleanEnabled) (Leap.Host.Generated.Body.Kernel.parse.Input.new.recovers threads vleanEnabled)).implementation⟩
   | ⟨.mkStrName _ pfx s, _, ret, _, _⟩, ⟨⟨inp, inp'⟩, hs⟩ =>
     ⟨_, (ret, inp'), Kernel.parse.Input.str_name inp pfx (Leap.Statement.stringToStr s hs), (BodyImplementation.mk (Leap.Host.Generated.Body.Kernel.parse.Input.str_name inp pfx (Leap.Statement.stringToStr s hs)) (Leap.Host.Generated.Body.Kernel.parse.Input.str_name.recovers inp pfx (Leap.Statement.stringToStr s hs))).implementation⟩
   | ⟨.mkNumName _ pfx k, _, ret, _, _⟩, ⟨inp, inp'⟩ =>
@@ -359,6 +359,6 @@ theorem sourceEq_of_bodyEq (ev : CallEvent) (w : ArmWitness ev.call) (received :
   obtain ⟨used, eq, recover⟩ := arm.body.recovers received arm.value [] h
   exact recover fun r hr => hm r (by rw [eq, List.append_nil]; exact hr)
 
-refuse_in_arms [alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoSeekSeek.seek, alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoSeekSeek.stream_position, alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.flush, alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.write, alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.write_all, alloc.io.buffered.bufwriter.BufWriter.into_inner, alloc.io.buffered.bufwriter.BufWriter.with_capacity, alloc.string.String.capacity, alloc.sync.Arc.get_mut, alloc.sync.Arc.ptr_eq, alloc.sync.Arc.strong_count, alloc.vec.Vec.capacity, core.mem.size_of_val, core.sync.atomic.AtomicBoolAlign1U8.load, core.sync.atomic.AtomicU64Align8U64.fetch_update, flat.mapped.aligned, Kernel.nbe.Store.size, Kernel.snapshot.pages.decoded_bytes, std.collections.hash.map.HashMap.capacity, std.fs.File.Insts.CoreIoSeekSeek.seek, std.fs.File.Insts.CoreIoSeekSeek.stream_position, std.fs.File.Insts.CoreIoWriteWrite.flush, std.fs.File.Insts.CoreIoWriteWrite.write, std.fs.File.Insts.CoreIoWriteWrite.write_all, std.fs.File.sync_all, std.fs.OpenOptions.open, std.fs.remove_file, std.fs.rename, std.panic.catch_unwind, std.process.id, std.sync.mpsc.Receiver.recv, std.sync.mpsc.Sender.Insts.CoreCloneClone.clone, std.sync.mpsc.Sender.send, std.sync.mpsc.channel, std.sync.once_lock.OnceLock.get_mut, std.sync.once_lock.OnceLock.get_or_init, std.sync.once_lock.OnceLock.new, std.sync.once_lock.OnceLock.take, std.sync.poison.mutex.Mutex.into_inner, std.sync.poison.mutex.Mutex.lock, std.sync.poison.mutex.Mutex.new, std.thread.builder.Builder.spawn, std.thread.local.LocalKeyCell.get, Kernel.storage.page_cache.unlock] at armEquation
+refuse_in_arms [alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoSeekSeek.seek, alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoSeekSeek.stream_position, alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.flush, alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.write, alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.write_all, alloc.io.buffered.bufwriter.BufWriter.into_inner, alloc.io.buffered.bufwriter.BufWriter.with_capacity, alloc.string.String.capacity, alloc.sync.Arc.get_mut, alloc.sync.Arc.ptr_eq, alloc.sync.Arc.strong_count, alloc.vec.Vec.capacity, core.mem.size_of_val, core.sync.atomic.AtomicBoolAlign1U8.load, core.sync.atomic.AtomicU64Align8U64.fetch_update, flat.mapped.aligned, Kernel.nbe.Store.size, Kernel.snapshot.pages.decoded_bytes, std.collections.hash.map.HashMap.capacity, std.fs.File.Insts.CoreIoSeekSeek.seek, std.fs.File.Insts.CoreIoSeekSeek.stream_position, std.fs.File.Insts.CoreIoWriteWrite.flush, std.fs.File.Insts.CoreIoWriteWrite.write, std.fs.File.Insts.CoreIoWriteWrite.write_all, std.fs.File.sync_all, std.fs.OpenOptions.open, std.fs.remove_file, std.fs.rename, std.panic.catch_unwind, std.process.id, std.sync.mpsc.Receiver.recv, std.sync.mpsc.Sender.Insts.CoreCloneClone.clone, std.sync.mpsc.Sender.send, std.sync.mpsc.channel, std.sync.once_lock.OnceLock.get_mut, std.sync.once_lock.OnceLock.get_or_init, std.sync.once_lock.OnceLock.new, std.sync.once_lock.OnceLock.take, std.sync.poison.mutex.Mutex.into_inner, std.sync.poison.mutex.Mutex.lock, std.sync.poison.mutex.Mutex.new, std.thread.builder.Builder.spawn, std.thread.local.LocalKeyCell.get, Kernel.storage.page_cache.unlock, vlean.verifier.transport.acquire, vlean.verifier.transport.exchange, vlean.verifier.transport.finish] at armEquation
 
 end Leap.EndStatement

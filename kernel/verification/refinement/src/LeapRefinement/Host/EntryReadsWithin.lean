@@ -218,6 +218,7 @@ theorem siteEntry_noPoolCreateOrSendTask (k : Generated.Site) (a : Generated.Arg
 together with `.nextCheckpoint`, `.checkersRun`, `.handleWait`, `.catchWorker _`, and `.pagesGet _`. Excludes the file
 keys, `.arcStrongCount _`, and `.arcPtrEqImage`. -/
 def sessionCoarseSite : PureSite → Bool
+  | .verifierAcquire | .verifierExchange | .verifierFinish
   | .vecCapacity _ | .mapCapacity _ | .storeSize | .claimRange | .claimQueueNew | .bufNew | .mappedAligned
   | .arcGetMut _ | .pagesNew _ | .pagesTrim _ | .pagesShare _ | .pagesRenewed _ | .pagesBytes _ | .pagesIsShared _
   | .limitsDeclaring | .cancelNever | .cancelPoll
@@ -232,6 +233,7 @@ def workRunCoarseSite : PureSite → Bool
   | .arcGetMut .levelInterner | .catchWorker .workerCursor | .catchWorker .workerShared
   | .pagesGet .PairUnivU32 | .pagesGet .Univ => true
   | .arcGetMut _ | .catchWorker .recheck | .pagesGet _
+  | .verifierAcquire | .verifierExchange | .verifierFinish
   | .vecCapacity _ | .mapCapacity _ | .storeSize | .claimRange | .claimQueueNew | .bufNew | .mappedAligned
   | .pagesNew _ | .pagesTrim _ | .pagesShare _ | .pagesRenewed _ | .pagesBytes _ | .pagesIsShared _
   | .limitsDeclaring | .cancelNever | .cancelPoll
@@ -242,6 +244,7 @@ def workRunCoarseSite : PureSite → Bool
 
 /-- Coarse keys a `pureCatchRun` body can read: the stateless keys (`keepsReplyState = true`) together with `.pagesGet _`. -/
 def catchCoarseSite : PureSite → Bool
+  | .verifierAcquire | .verifierExchange | .verifierFinish
   | .vecCapacity _ | .mapCapacity _ | .storeSize | .claimRange | .claimQueueNew | .bufNew | .mappedAligned
   | .arcGetMut _ | .pagesNew _ | .pagesTrim _ | .pagesShare _ | .pagesRenewed _ | .pagesBytes _ | .pagesIsShared _
   | .limitsDeclaring | .cancelNever | .cancelPoll | .pagesGet _ => true

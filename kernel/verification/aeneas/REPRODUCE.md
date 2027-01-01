@@ -46,6 +46,8 @@ The script takes no commit argument. It copies the working tree's `kernel/src/**
 
 Every extraction via `extract-refinement.sh` first runs `check-two-read-control.sh` against the pinned `CHARON` and `AENEAS` binaries, checking that two consecutive identical calls both directly to an opaque function (`two_opaque_reads`) and through a transparent wrapper (`two_wrapped_reads`) remain two distinct monadic binds in `Control/Funs.lean`.
 
+`check-session-drops.py` checks the compiled `Drop` implementation for the verifier’s `Session` and follows ownership through the result and pair returned by `acquire`. Outside the three opaque transport operations, only `verify_claim` may own a session. On a normal return it must have moved any acquired session to `finish`. The control crate exercises that move and an early return that drops a live session. Panic cleanup can release the connection and wake waiters, so the separate proof that workers avoid transport must cover every prefix up to a caught panic.
+
 Two Lean-printer flags (`src/extract`, `src/Translate.ml`) shape the emitted output after the micro-passes while leaving the pure terms audited below unchanged:
 
 - **`-lean-factor-mutual Kernel.Monotonicity`:** Emits the 147-member evaluator group as one explicit fixpoint pack built from `Kernel.Monotonicity` (open bodies, `aeneas_fix%`, and per-member `derive_fix_eq`). The seven other mutually recursive groups stay Lean `mutual` blocks, and singleton recursive definitions keep `partial_fixpoint`.

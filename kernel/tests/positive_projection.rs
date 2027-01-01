@@ -24,7 +24,7 @@ fn block(name: Name, ty: Expr, mk: Name, ctor_ty: Expr, fields: u32) -> Declarat
 }
 
 fn pair_env() -> (Input, Expr, Name, Name) {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, false);
     let one = input.level(Univ::Succ(0));
     let prop = input.node(Node::Sort(0));
     let ty = input.node(Node::Sort(one));

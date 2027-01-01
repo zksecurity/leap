@@ -12,6 +12,7 @@ Reference for the Rust library interface, binary snapshot format, transaction se
 | `inductive.rs`, `quotient.rs` | Mutual and nested inductive block validation, recursor generation, and quotient primitives |
 | `check.rs`, `parse/checkers.rs` | Declaration verification (`check.rs`), checking thread pool (`parse/checkers.rs`), and dispatch/settlement (`parse.rs`) |
 | `snapshot.rs`, `storage.rs`, `storage/` | Bootstrap image serialization, memory mapping, and frozen bases (`storage::Base` and `storage::Map` in `storage.rs`) |
+| `vlean/` | In-kernel BabyBear Poseidon2 statement hasher, canonical `VLean.sound` certificate admission, and framed external verifier client |
 
 ## Bootstrap images and frozen bases
 
@@ -75,3 +76,11 @@ A root input publishes nothing (`write_bootstrap`, `freeze`, `begin_module_artif
 Names recognized by spelling (`synthetic::is_protected`: context spellings and names kept fixed by `builtins::fixed_artifact_name`) always take a fresh copy name in a root view, and fresh declarations at their exact keys are refused. Root-declared types therefore never become builtins (a root's own `Nat` has no numerals), while a root that imports the builtins uses them at their exact keys. Root quotient primitives are copies too and resolve `Eq` through the root's view, matching stock's `quotDecl`.
 
 The elaborator runs each root's kernel in a worker process of its own, opened at the root's first check and closed when its module ends. A root's imports must be loaded in that process (dependencies plus build modules the process installed or built); importing a build module outside them is refused as not loaded.
+
+## Succinct vlean certificates
+
+The kernel accepts canonical root-level `VLean.sound` certificates on safe theorems when `vlean_enabled` is true.
+
+- **Immutable mode switch:** `Input::new(threads, vlean_enabled)`, `Input::new_root(threads, vlean_enabled)`, `snapshot::load_bootstrap_mapped(backing, sections, toolchain, threads, vlean_enabled)`, and `snapshot::load_bootstrap_mapped_root(backing, sections, toolchain, threads, vlean_enabled)` fix `vlean_enabled` for the lifetime of the input and any `Frozen` base derived from it (`thaw` inherits the base's mode). Every caller in Leap passes `vlean_enabled = false`, with no command-line switch to enable vlean. When `vlean_enabled` is false, the kernel refuses canonical `VLean.sound` on fresh installation, artifact replay, and mapped bootstrap loads, and never launches the verifier helper.
+- **Standalone CLI binary:** The standalone `leap-kernel` export reader (`src/main.rs` / `read_and_check`) runs with `vlean_enabled = false`, refuses canonical `VLean.sound`, and does not accept certificates.
+- **Refusal diagnostics:** When a certificate is rejected, `Error::vlean_refusal` returns a `vlean::RefusalDiagnostic` carrying the failing theorem handle (`decl_name`), refusal reason, detail, optional typed `hash_error` when statement hashing failed, and (when statement hashing completed before refusal) the computed `(address, info, name, statement)` digests.

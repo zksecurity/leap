@@ -3,10 +3,12 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L006_5
 public import LeapRefinement.Host.ReadsWithin
+public import LeapRefinement.Host.Twin.Reads.L000_10
 public import LeapRefinement.Host.Twin.Reads.L000_8
 public import LeapRefinement.Host.Twin.Reads.L000_9
 public import LeapRefinement.Host.Twin.Reads.L001_3
 public import LeapRefinement.Host.Twin.Reads.L001_7
+public import LeapRefinement.Host.Twin.Reads.L001_9
 public import LeapRefinement.Host.Twin.Reads.L002_5
 public import LeapRefinement.Host.Twin.Reads.L002_6
 public import LeapRefinement.Host.Twin.Reads.L002_7
@@ -22,11 +24,16 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.nbe.Engine.scan_word_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.snapshot.thaw.thaw'
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.snapshot.write_staged
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.term.Terms.head_arity
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.term.Terms.rewind
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.term.Terms.same_nested_key
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.term.Terms.spine
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.vlean.cert.RecursorResolver.resolve_accepted
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.vlean.cert.RecursorResolver.resolve_recursor
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.vlean.cert.capture_one_decl_loop2
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.vlean.cert.is_const_level_one
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.vlean.cert.parse_claim_name_with_budget
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.vlean.cert.validate_vlean_builtins
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L006_5

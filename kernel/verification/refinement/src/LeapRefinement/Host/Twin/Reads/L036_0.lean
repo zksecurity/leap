@@ -3,6 +3,10 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L036_0
 public import LeapRefinement.Host.ReadsWithin
+public import LeapRefinement.Host.Twin.Reads.L000_4
+public import LeapRefinement.Host.Twin.Reads.L003_2
+public import LeapRefinement.Host.Twin.Reads.L004_3
+public import LeapRefinement.Host.Twin.Reads.L006_5
 public import LeapRefinement.Host.Twin.Reads.L007_0
 public import LeapRefinement.Host.Twin.Reads.L023_0
 public import LeapRefinement.Host.Twin.Reads.L023_1
@@ -14,6 +18,5 @@ meta import LeapRefinement.Host.ReadsCores
 @[expose] public section
 
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.inductive.generate_auxiliary
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.parse.check_positions_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.parse.recheck_run_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.parse.check_one
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L036_0

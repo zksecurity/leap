@@ -4,6 +4,8 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L004_8
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_3
+public import LeapRefinement.Host.Twin.Same.L001_9
 public import LeapRefinement.Host.Twin.Same.L002_5
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L003_7
@@ -12,11 +14,16 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.nbe.wide.WideReads.insert
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.nbe.wide.WideReads.remember_frame
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.term.Universes.subst_level
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.universe.Terms.level_le
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.verified_structural.head_arity_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.verified_structural.same
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.verified_structural.spine_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.vlean.cert.certificate_candidate_head_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.vlean.cert.collect_expr_consts_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.vlean.cert.env_has_canonical_vlean_sound
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.vlean.cert.extract_cert_value_roots_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.vlean.cert.is_bvar
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.vlean.cert.is_const_no_levels
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.vlean.cert.is_sort_one
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L004_8

@@ -28,6 +28,7 @@ opaque leap_kernel::snapshot::thaw::refused
 opaque leap_kernel::flat::mapped
 opaque leap_kernel::flat::bad
 opaque leap_kernel::flat::fingerprint
+opaque leap_kernel::vlean::verifier::transport
 seal leap_kernel::storage::page_cache::unlock
 seal leap_kernel::snapshot::pages::decoded_bytes
 seal leap_kernel::nbe::Store::size

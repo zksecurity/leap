@@ -6,6 +6,7 @@ public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L001_8
+public import LeapRefinement.Host.Twin.Same.L002_4
 public import LeapRefinement.Host.Twin.Same.L002_6
 public import LeapRefinement.Host.Twin.Same.L002_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -13,7 +14,6 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.nbe.wide.Words.insert
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Terms.Insts.CoreDefaultDefault.default
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Terms.max
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Terms.succ
@@ -22,4 +22,8 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Universes.lev
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Universes.param_levels
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.verified_level_subst.substitute
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.verified_universe.equivalent
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.vlean.cert.env_has_canonical_vlean_sound_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.vlean.cert.parse_decimal_biguint
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.vlean.cert.record_original_name_chain
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.vlean.cert.resolve_canonical_implicit_pin
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L003_7

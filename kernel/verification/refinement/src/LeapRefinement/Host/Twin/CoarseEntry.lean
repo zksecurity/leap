@@ -16,7 +16,7 @@ open Aeneas Aeneas.Std Kernel Leap.Host Leap.Host.Occurrence Leap.Statement
 
 def coarseEntry (c : Call) (args : SessionArgs c) : CoarseEntry c args := by
   cases c with
-  | newInput threads => exact ⟨Leap.Host.Twin.Body.Kernel.parse.Input.new threads, fun _ _ _ h => by dsimp only [pureSessionProgram, SessionArgs.toSimple, SessionWriteback.toSimple, simplePack, sessionEntryCode] at h ⊢; exact h⟩
+  | newInput threads vleanEnabled => exact ⟨Leap.Host.Twin.Body.Kernel.parse.Input.new threads vleanEnabled, fun _ _ _ h => by dsimp only [pureSessionProgram, SessionArgs.toSimple, SessionWriteback.toSimple, simplePack, sessionEntryCode] at h ⊢; exact h⟩
   | mkStrName _ pfx s => exact ⟨Leap.Host.Twin.Body.Kernel.parse.Input.str_name args.val pfx (Leap.Statement.stringToStr s args.property), fun _ _ _ h => by dsimp only [pureSessionProgram, SessionArgs.toSimple, SessionWriteback.toSimple, simplePack, sessionEntryCode] at h ⊢; exact h⟩
   | mkNumName _ pfx k => exact ⟨Leap.Host.Twin.Body.Kernel.parse.Input.num_name args pfx k, fun _ _ _ h => by dsimp only [pureSessionProgram, SessionArgs.toSimple, SessionWriteback.toSimple, simplePack, sessionEntryCode] at h ⊢; exact h⟩
   | level _ u => exact ⟨Leap.Host.Twin.Body.Kernel.parse.Input.level args u, fun _ _ _ h => by dsimp only [pureSessionProgram, SessionArgs.toSimple, SessionWriteback.toSimple, simplePack, sessionEntryCode] at h ⊢; exact h⟩

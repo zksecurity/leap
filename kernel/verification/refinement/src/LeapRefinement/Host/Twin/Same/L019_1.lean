@@ -25,4 +25,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.native.Verifier.re
 derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.native.Verifier.start
 derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.Engine.check_value
 derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.diagnostic.build_diagnostic
+derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.vlean.hasher.StatementHasher.check_permission_axiom
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L019_1

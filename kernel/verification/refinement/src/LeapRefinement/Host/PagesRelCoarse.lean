@@ -107,12 +107,12 @@ def A_coarse (P : PagesPred) : (k : PureSite) → PureSite.Arg k → Prop
   | .catchWorker .workerShared, (s, _, _) => WorkerStateOK P s
   | .catchWorker .recheck, (s, _, _) => RecheckStateOK P s
   | .arcGetMut k, a => PureArcValOK P k a
-  | .pagesGet _, (p, _) => P p
-  | .pagesTrim _, (p, _) => P p
-  | .pagesShare _, p => P p
-  | .pagesRenewed _, p => P p
-  | .pagesBytes _, p => P p
-  | .pagesIsShared _, p => P p
+  | .pagesGet _, (p, _) => P.cache p
+  | .pagesTrim _, (p, _) => P.cache p
+  | .pagesShare _, p => P.cache p
+  | .pagesRenewed _, p => P.cache p
+  | .pagesBytes _, p => P.cache p
+  | .pagesIsShared _, p => P.cache p
   | _, _ => True
 
 /-- Coarse site reply postcondition under `P : PagesPred`. Covariant in `P` because `ArcReplyOK`
@@ -121,10 +121,10 @@ def R_coarse (P : PagesPred) : (k : PureSite) → PureSite.Arg k → PureSite.Re
   | .handleWait, _, r => CoreResultOK (WorkerValueOK P) (fun _ => True) r
   | .catchWorker ck, _, r => CoreResultOK (CatchOkValOK P ck) (fun _ => True) r.1
   | .arcGetMut _, a, r => ArcReplyOK a r
-  | .pagesNew _, _, p => P p
-  | .pagesTrim _, _, p => P p
-  | .pagesShare _, _, p => P p
-  | .pagesRenewed _, _, p => P p
+  | .pagesNew _, _, p => P.cache p
+  | .pagesTrim _, _, p => P.cache p
+  | .pagesShare _, _, p => P.cache p
+  | .pagesRenewed _, _, p => P.cache p
   | _, _, _ => True
 
 theorem CoreResultOK.mono {α ε : Type} {Q₁ Q₁' : α → Prop} {Q₂ Q₂' : ε → Prop}
@@ -140,7 +140,7 @@ theorem R_coarse.mono {P Q : PagesPred} (h : PagesPred.Le P Q)
   | handleWait => exact CoreResultOK.mono (fun _ => WorkerValueOK.mono h) (fun _ _ => trivial) hr
   | catchWorker ck => exact CoreResultOK.mono (fun _ => CatchOkValOK.mono h) (fun _ _ => trivial) hr
   | arcGetMut _ => exact hr
-  | pagesNew _ | pagesTrim _ | pagesShare _ | pagesRenewed _ => exact h v hr
+  | pagesNew _ | pagesTrim _ | pagesShare _ | pagesRenewed _ => exact h.1 v hr
   | _ => trivial
 
 theorem R_coarse.handleWait_prodOK (P : PagesPred) (a : PureSite.Arg .handleWait)

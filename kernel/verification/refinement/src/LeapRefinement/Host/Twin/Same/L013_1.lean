@@ -4,12 +4,19 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L013_1
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_11
+public import LeapRefinement.Host.Twin.Same.L000_3
 public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L002_4
 public import LeapRefinement.Host.Twin.Same.L003_5
+public import LeapRefinement.Host.Twin.Same.L003_7
+public import LeapRefinement.Host.Twin.Same.L004_9
+public import LeapRefinement.Host.Twin.Same.L005_8
+public import LeapRefinement.Host.Twin.Same.L006_5
 public import LeapRefinement.Host.Twin.Same.L011_0
 public import LeapRefinement.Host.Twin.Same.L011_1
 public import LeapRefinement.Host.Twin.Same.L012_1
+public import LeapRefinement.Host.Twin.Same.L012_2
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
@@ -21,4 +28,7 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L013_1 Kernel.scope_backend.Stor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L013_1 Kernel.term.Terms.apps_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L013_1 Kernel.term.scope_adapter.close
 derive_same_for LeapRefinement.Host.Twin.Bodies.L013_1 Kernel.term.scope_adapter.single
+derive_same_for LeapRefinement.Host.Twin.Bodies.L013_1 Kernel.vlean.cert.capture_certified_job
+derive_same_for LeapRefinement.Host.Twin.Bodies.L013_1 Kernel.vlean.hasher.StatementHasher.build_block_interface
+derive_same_for LeapRefinement.Host.Twin.Bodies.L013_1 Kernel.vlean.hasher.StatementHasher.check_certified_unit
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L013_1

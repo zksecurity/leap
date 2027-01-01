@@ -19,7 +19,7 @@ fn definition(input: &mut Input, name: u32, params: Vec<u32>, ty: u32, value: u3
 }
 
 fn literal_block(recursive: bool) -> Result<(), crate::error::Error> {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let one = input.t.succ(0);
     let two = input.t.succ(one);
     let type0 = input.t.node(Node::Sort(one));
@@ -155,7 +155,7 @@ fn unrelated_string_alias_rejects_a_constructor_field_literal() {
 
 #[test]
 fn ndjson_rejects_the_same_hidden_negative_block() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let error = input
         .read(
             crate::fixtures::text!("tests/inductive-literal-negative").as_bytes(),

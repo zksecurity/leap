@@ -3,8 +3,11 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L002_7
 public import LeapRefinement.Host.ReadsWithin
+public import LeapRefinement.Host.Twin.Reads.L000_0
 public import LeapRefinement.Host.Twin.Reads.L000_10
 public import LeapRefinement.Host.Twin.Reads.L000_3
+public import LeapRefinement.Host.Twin.Reads.L001_10
+public import LeapRefinement.Host.Twin.Reads.L001_7
 public import LeapRefinement.Host.Twin.Reads.L001_8
 public import LeapRefinement.Host.Twin.Reads.L001_9
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -12,10 +15,16 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.nbe.Engine.wide_step
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.nbe.wide.Words.insert_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.term.Universes.succ
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.verified_leaf_scope.parameters
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.verified_level_store.make_imax
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.verified_universe.less_or_equal
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.cert.format_hash_error
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.cert.is_canonical_vlean_accepted
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.cert.is_canonical_vlean_sound
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.cert.parse_decimal_biguint_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.cert.record_original_name_chain_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.hasher.StatementHasher.hash_level_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.hasher.StatementHasher.hash_name_with_budget_loop0_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.vlean.hasher.StatementHasher.lookup_expr
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L002_7

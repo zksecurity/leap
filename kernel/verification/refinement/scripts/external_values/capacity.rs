@@ -64,7 +64,7 @@ fn main() {
         fresh.decls_mut().local_for_capacity_probe(),
         nodes / 128,
     );
-    let inp = parse::Input::new(std::num::NonZeroUsize::MIN);
+    let inp = parse::Input::new(std::num::NonZeroUsize::MIN, false);
     let text = &b"{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n"[..];
     let output = inp.read_and_check(text, Some(text.len() as u64));
     assert!(output.0.is_ok());

@@ -52,4 +52,5 @@ mod verified_scope_engine;
 mod verified_shift;
 mod verified_structural;
 mod verified_universe;
+pub mod vlean;
 pub mod declaration;

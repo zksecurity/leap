@@ -12,6 +12,8 @@ from external_values.stamped import build_stamp, stamped_kernel
 from check_external_templates import MODELS, ROOT, parse_defined_names
 
 LOADER = Path(__file__).parent / "loader"
+# Pinned independently of kernel/build.rs: vlean verifier policy folded into KERNEL_BASE_ABI.
+VLEAN_ABI_POLICY = b"vlean:on-default:hash6:vk1:06617653cae39c22d6714e5bbeda75b37811c54cc6acead3c641b74635a5f476"
 CASTS = {
     ("U32", "U8"): "u32ToBytes",
     ("U64", "U8"): "u64ToBytes",
@@ -170,6 +172,8 @@ def main():
         for source in inputs:
             for byte in source.read_bytes():
                 fingerprint = ((fingerprint ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+        for byte in VLEAN_ABI_POLICY:
+            fingerprint = ((fingerprint ^ byte) * 0x100000001b3) & 0xffffffffffffffff
         if not inputs or f"{fingerprint:016x}" != match[1]:
             raise ValueError(f"{len(inputs)} ABI inputs give {fingerprint:016x}, but Cargo supplied {match[1]}")
         references = (LOADER.parent / "external_values/CaseReferences.lean").read_text()

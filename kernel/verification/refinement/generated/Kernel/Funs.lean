@@ -15,6 +15,17 @@ noncomputable section
 
 namespace Kernel
 
+/-- Trait implementation: [core::array::equality::{impl core::cmp::PartialEq<[U; N]> for [T; N]}]
+    Source: '/rustc/library/core/src/array/equality.rs', lines 5:0-7:28
+    Name pattern: [core::cmp::PartialEq<[@T; @N], [@U; @N]>] -/
+@[reducible, rust_trait_impl "core::cmp::PartialEq<[@T; @N], [@U; @N]>"]
+def Array.Insts.CoreCmpPartialEqArray {T : Type _} {U : Type _} (N : Std.Usize)
+  (cmpPartialEqInst : core.cmp.PartialEq T U) : core.cmp.PartialEq (Array T N)
+  (Array U N) := {
+  eq := core.array.equality.PartialEqArray.eq cmpPartialEqInst
+  ne := core.array.equality.PartialEqArray.ne cmpPartialEqInst
+}
+
 /-- Trait implementation: [core::array::equality::{impl core::cmp::PartialEq<[U; N]> for [T]}]
     Source: '/rustc/library/core/src/array/equality.rs', lines 43:0-45:28
     Name pattern: [core::cmp::PartialEq<[@T], [@U; @N]>] -/
@@ -24,6 +35,15 @@ def Slice.Insts.CoreCmpPartialEqArray {T : Type _} {U : Type _} (N : Std.Usize)
   (Array U N) := {
   eq := Slice.Insts.CoreCmpPartialEqArray.eq cmpPartialEqInst
   ne := Slice.Insts.CoreCmpPartialEqArray.ne cmpPartialEqInst
+}
+
+/-- Trait implementation: [core::array::equality::{impl core::cmp::Eq for [T; N]}]
+    Source: '/rustc/library/core/src/array/equality.rs', lines 133:0-133:55
+    Name pattern: [core::cmp::Eq<[@T; @N]>] -/
+@[reducible, rust_trait_impl "core::cmp::Eq<[@T; @N]>"]
+def Array.Insts.CoreCmpEq {T : Type _} (N : Std.Usize) (cmpEqInst : core.cmp.Eq
+  T) : core.cmp.Eq (Array T N) := {
+  partialEqInst := Array.Insts.CoreCmpPartialEqArray N cmpEqInst.partialEqInst
 }
 
 /-- Trait implementation: [core::array::iter::{impl core::iter::traits::iterator::Iterator<T> for core::array::iter::IntoIter<T, N>}]
@@ -54,6 +74,16 @@ def Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter (T : Type _) (N :
   iteratorInst := core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator
     T N
   into_iter := Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
+}
+
+/-- Trait implementation: [core::array::{impl core::hash::Hash for [T; N]}]
+    Source: '/rustc/library/core/src/array/mod.rs', lines 347:0-347:45
+    Name pattern: [core::hash::Hash<[@T; @N]>] -/
+@[reducible, rust_trait_impl "core::hash::Hash<[@T; @N]>"]
+def Array.Insts.CoreHashHash {T : Type _} (N : Std.Usize) (hashHashInst :
+  core.hash.Hash T) : core.hash.Hash (Array T N) := {
+  hash := fun {H : Type} (hashHasherInst : core.hash.Hasher H) =>
+    Array.Insts.CoreHashHash.hash hashHashInst hashHasherInst
 }
 
 /-- Trait implementation: [core::borrow::{impl core::borrow::Borrow<T> for T}]
@@ -6951,7 +6981,7 @@ def scope_backend.Storage.unpack
   scope_backend.Storage.unpack_packed self pn
 
 /-- [leap_kernel::error::{leap_kernel::error::Importer<'_0>}::level]: loop 0:
-    Source: 'src/error.rs', lines 478:8-503:9 -/
+    Source: 'src/error.rs', lines 502:8-527:9 -/
 @[rust_loop]
 def error.Importer.level_loop
   (ret : alloc.vec.Vec (Std.U32 × Bool)) (i : error.Importer) :
@@ -7060,7 +7090,7 @@ def error.Importer.level_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::error::{leap_kernel::error::Importer<'_0>}::level]:
-    Source: 'src/error.rs', lines 476:4-505:5 -/
+    Source: 'src/error.rs', lines 500:4-529:5 -/
 def error.Importer.level
   (self : error.Importer) (root : Std.U32) :
   Result (Std.U32 × error.Importer)
@@ -7078,7 +7108,7 @@ def error.Importer.level
   _root_.Aeneas.Std.Result.ok (i1, i)
 
 /-- [leap_kernel::error::{leap_kernel::error::Importer<'_0>}::expr]: loop 1:
-    Source: 'src/error.rs', lines 534:20-536:21 -/
+    Source: 'src/error.rs', lines 558:20-560:21 -/
 @[rust_loop]
 def error.Importer.expr_loop0_loop0
   (iter : core.slice.iter.Iter Std.U32) (self : error.Importer)
@@ -7099,7 +7129,7 @@ def error.Importer.expr_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::error::{leap_kernel::error::Importer<'_0>}::expr]: loop 0:
-    Source: 'src/error.rs', lines 508:8-551:9 -/
+    Source: 'src/error.rs', lines 532:8-575:9 -/
 @[rust_loop]
 def error.Importer.expr_loop0
   (ret : alloc.vec.Vec (Std.U32 × Bool)) (i : error.Importer) (root : Std.U32)
@@ -7307,7 +7337,7 @@ def error.Importer.expr_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::error::{leap_kernel::error::Importer<'_0>}::expr]:
-    Source: 'src/error.rs', lines 506:4-553:5 -/
+    Source: 'src/error.rs', lines 530:4-577:5 -/
 def error.Importer.expr
   (self : error.Importer) (root : Std.U32) :
   Result (Std.U32 × error.Importer)
@@ -7325,7 +7355,7 @@ def error.Importer.expr
   _root_.Aeneas.Std.Result.ok (i1, i)
 
 /-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::diagnostic_mut]:
-    Source: 'src/error.rs', lines 344:4-348:5 -/
+    Source: 'src/error.rs', lines 360:4-364:5 -/
 def error.ErrorDiagnostic.diagnostic_mut
   (self : error_ast.Error error.Diagnostic) :
   Result (error.Diagnostic × (error.Diagnostic → error_ast.Error
@@ -7766,7 +7796,7 @@ def declaration.Signature.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::import]: loop 0:
-    Source: 'src/error.rs', lines 392:12-396:13 -/
+    Source: 'src/error.rs', lines 415:12-419:13 -/
 @[rust_loop]
 def error.ErrorDiagnostic.import_loop
   (v : alloc.vec.Vec declaration.Signature) (importer : error.Importer)
@@ -7790,7 +7820,7 @@ def error.ErrorDiagnostic.import_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::import]:
-    Source: 'src/error.rs', lines 379:4-399:5 -/
+    Source: 'src/error.rs', lines 402:4-422:5 -/
 def error.ErrorDiagnostic.import
   (self : error_ast.Error error.Diagnostic) (terms : term.Terms) :
   Result ((error_ast.Error error.Diagnostic) × term.Terms)
@@ -7824,7 +7854,7 @@ def error.ErrorDiagnostic.import
     _root_.Aeneas.Std.Result.ok (self1, i.target)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{closure#1}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 2647:24-2650:9 -/
+    Source: 'src/parse.rs', lines 2682:24-2685:9 -/
 def
   parse.Input.settle_batch.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : parse.Input.settle_batch.closure_1)
@@ -8165,7 +8195,7 @@ def alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord : storage.PageRecord
 }
 
 /-- [leap_kernel::error::{leap_kernel::error::Diagnostic}::new]:
-    Source: 'src/error.rs', lines 227:4-235:5 -/
+    Source: 'src/error.rs', lines 229:4-237:5 -/
 def error.Diagnostic.new
   (exception : error.KernelException) (presentation : error.Presentation) :
   Result error.Diagnostic
@@ -8180,7 +8210,7 @@ def error.Diagnostic.new
     }
 
 /-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::with_presentation]:
-    Source: 'src/error.rs', lines 354:4-359:5 -/
+    Source: 'src/error.rs', lines 370:4-375:5 -/
 def error.ErrorDiagnostic.with_presentation
   (exception : error.KernelException) (presentation : error.Presentation) :
   Result (error_ast.Error error.Diagnostic)
@@ -8189,7 +8219,7 @@ def error.ErrorDiagnostic.with_presentation
   _root_.Aeneas.Std.Result.ok (error_ast.Error.Invalid d)
 
 /-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::structured]:
-    Source: 'src/error.rs', lines 350:4-352:5 -/
+    Source: 'src/error.rs', lines 366:4-368:5 -/
 def error.ErrorDiagnostic.structured
   {T0 : Type _} (coreconvertIntoT0StringInst : core.convert.Into T0 String)
   (exception : error.KernelException) (message : T0) :
@@ -8252,7 +8282,7 @@ def env.Environment.unknown_constant
       message
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::check_dependency_visibility]:
-    Source: 'src/parse/views.rs', lines 1300:4-1305:5 -/
+    Source: 'src/parse/views.rs', lines 1315:4-1320:5 -/
 def parse.views.Input.check_dependency_visibility
   (self : parse.Input) («name» : Std.U32) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -8265,7 +8295,7 @@ def parse.views.Input.check_dependency_visibility
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::is_root]:
-    Source: 'src/parse.rs', lines 643:4-645:5 -/
+    Source: 'src/parse.rs', lines 656:4-658:5 -/
 def parse.Input.is_root (self : parse.Input) : Result Bool := do
   _root_.Aeneas.Std.Result.ok self.root
 
@@ -9304,7 +9334,7 @@ def nbe.named_reduction («name» : Str) : Result Bool := do
     _root_.Aeneas.Std.Result.ok (core.option.Option.is_some o)
 
 /-- [leap_kernel::builtins::reserved_shape]:
-    Source: 'src/builtins.rs', lines 165:0-186:1 -/
+    Source: 'src/builtins.rs', lines 187:0-210:1 -/
 def builtins.reserved_shape
   («name» : Str) : Result (Option (Std.Usize × builtins.Shape)) := do
   let b ← Str.Insts.CoreCmpPartialEqStr.eq «name» (toStr "False")
@@ -9450,10 +9480,28 @@ def builtins.reserved_shape
                                       then
                                         _root_.Aeneas.Std.Result.ok (some
                                           (0#usize, builtins.Shape.Axiom))
-                                      else _root_.Aeneas.Std.Result.ok none
+                                      else
+                                        let b19 ←
+                                          Str.Insts.CoreCmpPartialEqStr.eq
+                                            «name» (toStr "VLean.Accepted")
+                                        if b19
+                                        then
+                                          _root_.Aeneas.Std.Result.ok (some
+                                            (0#usize,
+                                            builtins.Shape.VLeanAccepted))
+                                        else
+                                          let b20 ←
+                                            Str.Insts.CoreCmpPartialEqStr.eq
+                                              «name» (toStr "VLean.sound")
+                                          if b20
+                                          then
+                                            _root_.Aeneas.Std.Result.ok (some
+                                              (0#usize,
+                                              builtins.Shape.VLeanSound))
+                                          else _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::builtins::quotient_name]:
-    Source: 'src/builtins.rs', lines 50:0-52:1 -/
+    Source: 'src/builtins.rs', lines 52:0-54:1 -/
 def builtins.quotient_name («name» : Str) : Result Bool := do
   let b ← Str.Insts.CoreCmpPartialEqStr.eq «name» (toStr "Quot")
   if b
@@ -9473,7 +9521,7 @@ def builtins.quotient_name («name» : Str) : Result Bool := do
         else _root_.Aeneas.Std.Result.ok false
 
 /-- [leap_kernel::builtins::fixed_artifact_name]:
-    Source: 'src/builtins.rs', lines 55:0-60:1 -/
+    Source: 'src/builtins.rs', lines 57:0-62:1 -/
 def builtins.fixed_artifact_name («name» : Str) : Result Bool := do
   let o ← builtins.reserved_shape «name»
   let b := core.option.Option.is_some o
@@ -10735,7 +10783,7 @@ def term.Terms.same_structure
   verified_structural.same self.scope a b
 
 /-- [leap_kernel::error::{impl core::convert::From<alloc::string::String> for leap_kernel::error::Diagnostic}::from]:
-    Source: 'src/error.rs', lines 213:4-218:5
+    Source: 'src/error.rs', lines 215:4-220:5
     Visibility: public -/
 def error.Diagnostic.Insts.CoreConvertFromString.from
   (message : String) : Result error.Diagnostic := do
@@ -10744,7 +10792,7 @@ def error.Diagnostic.Insts.CoreConvertFromString.from
     message)
 
 /-- Trait implementation: [leap_kernel::error::{impl core::convert::From<alloc::string::String> for leap_kernel::error::Diagnostic}]
-    Source: 'src/error.rs', lines 212:0-219:1 -/
+    Source: 'src/error.rs', lines 214:0-221:1 -/
 @[reducible]
 def error.Diagnostic.Insts.CoreConvertFromString : core.convert.From
   error.Diagnostic String := {
@@ -10752,7 +10800,7 @@ def error.Diagnostic.Insts.CoreConvertFromString : core.convert.From
 }
 
 /-- [leap_kernel::error::{impl core::convert::From<&'_0 str> for leap_kernel::error::Diagnostic}::from]:
-    Source: 'src/error.rs', lines 221:4-223:5
+    Source: 'src/error.rs', lines 223:4-225:5
     Visibility: public -/
 def error.Diagnostic.Insts.CoreConvertFromShared0Str.from
   (message : Str) : Result error.Diagnostic := do
@@ -10760,7 +10808,7 @@ def error.Diagnostic.Insts.CoreConvertFromShared0Str.from
   core.convert.IntoFrom.into error.Diagnostic.Insts.CoreConvertFromString s
 
 /-- Trait implementation: [leap_kernel::error::{impl core::convert::From<&'_0 str> for leap_kernel::error::Diagnostic}]
-    Source: 'src/error.rs', lines 220:0-224:1 -/
+    Source: 'src/error.rs', lines 222:0-226:1 -/
 @[reducible]
 def error.Diagnostic.Insts.CoreConvertFromShared0Str : core.convert.From
   error.Diagnostic Str := {
@@ -10768,7 +10816,7 @@ def error.Diagnostic.Insts.CoreConvertFromShared0Str : core.convert.From
 }
 
 /-- [leap_kernel::error::{impl core::convert::From<&'_0 str> for leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::from]:
-    Source: 'src/error.rs', lines 407:4-409:5
+    Source: 'src/error.rs', lines 430:4-432:5
     Visibility: public -/
 def error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str.from
   (message : Str) : Result (error_ast.Error error.Diagnostic) := do
@@ -10778,7 +10826,7 @@ def error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str.from
   _root_.Aeneas.Std.Result.ok (error_ast.Error.Invalid d)
 
 /-- Trait implementation: [leap_kernel::error::{impl core::convert::From<&'_0 str> for leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}]
-    Source: 'src/error.rs', lines 406:0-410:1 -/
+    Source: 'src/error.rs', lines 429:0-433:1 -/
 @[reducible]
 def error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str :
   core.convert.From (error_ast.Error error.Diagnostic) Str := {
@@ -14814,7 +14862,7 @@ def nbe.wide.ENTRIES : Result Std.U32 := 1#u32 <<< 24#i32
 def nbe.wide.STEPS : Result Std.U32 := 1#u32 <<< 27#i32
 
 /-- [leap_kernel::error::{leap_kernel::error::Diagnostic}::resource]:
-    Source: 'src/error.rs', lines 236:4-238:5 -/
+    Source: 'src/error.rs', lines 252:4-254:5 -/
 def error.Diagnostic.resource
   (exception : error.KernelException) (message : Str) :
   Result error.Diagnostic
@@ -17528,7 +17576,7 @@ def nbe.View.name (self : nbe.View) (n : Std.U32) : Result Str := do
   _root_.Aeneas.Std.Result.ok (alloc.sync.Arc.deref a1)
 
 /-- [leap_kernel::error::{impl core::convert::From<alloc::string::String> for leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::from]:
-    Source: 'src/error.rs', lines 402:4-404:5
+    Source: 'src/error.rs', lines 425:4-427:5
     Visibility: public -/
 def error_ast.ErrorDiagnostic.Insts.CoreConvertFromString.from
   (message : String) : Result (error_ast.Error error.Diagnostic) := do
@@ -17538,7 +17586,7 @@ def error_ast.ErrorDiagnostic.Insts.CoreConvertFromString.from
   _root_.Aeneas.Std.Result.ok (error_ast.Error.Invalid d)
 
 /-- Trait implementation: [leap_kernel::error::{impl core::convert::From<alloc::string::String> for leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}]
-    Source: 'src/error.rs', lines 401:0-405:1 -/
+    Source: 'src/error.rs', lines 424:0-428:1 -/
 @[reducible]
 def error_ast.ErrorDiagnostic.Insts.CoreConvertFromString : core.convert.From
   (error_ast.Error error.Diagnostic) String := {
@@ -17564,7 +17612,7 @@ def nbe.Failure.Insts.CoreConvertFromString : core.convert.From nbe.Failure
 }
 
 /-- [leap_kernel::error::undefined_universe]: loop 0:
-    Source: 'src/error.rs', lines 566:4-577:1 -/
+    Source: 'src/error.rs', lines 590:4-601:1 -/
 @[rust_loop]
 def error.undefined_universe_loop
   (params : Slice Std.U32) (todo : alloc.vec.Vec Std.U32)
@@ -17663,7 +17711,7 @@ def error.undefined_universe_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::error::undefined_universe]:
-    Source: 'src/error.rs', lines 563:0-577:1 -/
+    Source: 'src/error.rs', lines 587:0-601:1 -/
 def error.undefined_universe
   (env1 : env.Environment) (levels : verified_arena.Arena level_ast.Univ)
   (level : Std.U32) (params : Slice Std.U32) :
@@ -17679,7 +17727,7 @@ def error.undefined_universe
   error.undefined_universe_loop params ret env1 levels seen
 
 /-- [leap_kernel::error::universe_arity]:
-    Source: 'src/error.rs', lines 558:0-561:1 -/
+    Source: 'src/error.rs', lines 582:0-585:1 -/
 def error.universe_arity
   (env1 : env.Environment) («name» : Std.U32) (expected : Std.Usize)
   (actual : Std.Usize) :
@@ -26275,7 +26323,7 @@ def nbe.Engine.oversized_nat
     (error_ast.Error.Unsupported d)
 
 /-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::diagnostic]:
-    Source: 'src/error.rs', lines 339:4-343:5 -/
+    Source: 'src/error.rs', lines 355:4-359:5 -/
 def error.ErrorDiagnostic.diagnostic
   (self : error_ast.Error error.Diagnostic) : Result error.Diagnostic := do
   match self with
@@ -26284,7 +26332,7 @@ def error.ErrorDiagnostic.diagnostic
   | error_ast.Error.Internal d => _root_.Aeneas.Std.Result.ok d
 
 /-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::exception]:
-    Source: 'src/error.rs', lines 314:4-316:5
+    Source: 'src/error.rs', lines 330:4-332:5
     Visibility: public -/
 def error.ErrorDiagnostic.exception
   (self : error_ast.Error error.Diagnostic) :
@@ -31249,7 +31297,7 @@ def nbe.region.Engine.region_should_checkpoint
     else _root_.Aeneas.Std.Result.ok false
 
 /-- [leap_kernel::parse::STORE_BYTES]
-    Source: 'src/parse.rs', lines 2939:0-2939:48 -/
+    Source: 'src/parse.rs', lines 2977:0-2977:48 -/
 @[global_simps, irreducible]
 def parse.STORE_BYTES : Result Std.Usize := 216#usize <<< 20#i32
 
@@ -51019,7 +51067,7 @@ def nbe.diagnostic.diagnostic_term
     | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, engine1)
 
 /-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::replace_exception]:
-    Source: 'src/error.rs', lines 366:4-370:5 -/
+    Source: 'src/error.rs', lines 389:4-393:5 -/
 def error.ErrorDiagnostic.replace_exception
   (self : error_ast.Error error.Diagnostic) (exception : error.KernelException)
   :
@@ -51299,7 +51347,7 @@ def error.KernelException.lctx_mut
          _root_.Aeneas.Std.Result.ok (none, back)
 
 /-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::local_context_mut]:
-    Source: 'src/error.rs', lines 363:4-365:5 -/
+    Source: 'src/error.rs', lines 386:4-388:5 -/
 def error.ErrorDiagnostic.local_context_mut
   (self : error_ast.Error error.Diagnostic) :
   Result ((Option error.LocalContext) × (Option error.LocalContext →
@@ -51582,7 +51630,7 @@ def term.Terms.new : Result term.Terms := do
   term.Terms.Insts.CoreDefaultDefault.default
 
 /-- [leap_kernel::error::{leap_kernel::error::Diagnostic}::attach]: loop 0:
-    Source: 'src/error.rs', lines 255:8-259:9 -/
+    Source: 'src/error.rs', lines 271:8-275:9 -/
 @[rust_loop]
 def error.Diagnostic.attach_loop0
   (importer : error.Importer)
@@ -51607,7 +51655,7 @@ def error.Diagnostic.attach_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::error::{leap_kernel::error::Diagnostic}::attach]: loop 1:
-    Source: 'src/error.rs', lines 271:22-302:13 -/
+    Source: 'src/error.rs', lines 287:22-318:13 -/
 @[rust_loop]
 def error.Diagnostic.attach_loop1
   (ret : alloc.vec.Vec Std.U32) (ke : error.KernelException) (app : Std.U32)
@@ -51748,7 +51796,7 @@ def error.Diagnostic.attach_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::error::{leap_kernel::error::Diagnostic}::attach]:
-    Source: 'src/error.rs', lines 240:4-311:5 -/
+    Source: 'src/error.rs', lines 256:4-327:5 -/
 def error.Diagnostic.attach
   (self : error.Diagnostic) (terms : term.Terms) (env1 : env.Environment) :
   Result error.Diagnostic
@@ -51782,8 +51830,6 @@ def error.Diagnostic.attach
         rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
     let (p, legacy_nodes1, names1) ←
       match self.presentation with
-      | error.Presentation.Text _ =>
-        _root_.Aeneas.Std.Result.ok (self.presentation, legacy_nodes, names)
       | error.Presentation.Application app arg domain arg_type i1 =>
         do
         let y ←
@@ -51797,6 +51843,8 @@ def error.Diagnostic.attach
             terms env1 i exception provisional_constants1 index legacy_nodes
             names app arg domain arg_type
         _root_.Aeneas.Std.Result.ok (self.presentation, legacy_nodes2, names2)
+      | _ =>
+        _root_.Aeneas.Std.Result.ok (self.presentation, legacy_nodes, names)
     _root_.Aeneas.Std.Result.ok
       {
         self
@@ -51814,7 +51862,7 @@ def error.Diagnostic.attach
       }
 
 /-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::attach]:
-    Source: 'src/error.rs', lines 360:4-362:5 -/
+    Source: 'src/error.rs', lines 383:4-385:5 -/
 def error.ErrorDiagnostic.attach
   (self : error_ast.Error error.Diagnostic) (terms : term.Terms)
   (env1 : env.Environment) :
@@ -54287,6 +54335,68 @@ def quotient.primitive_name
               "unknown quotient kind")
           _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
+/-- [leap_kernel::env::{leap_kernel::env::Environment}::name_key]:
+    Source: 'src/env.rs', lines 595:4-597:5 -/
+def env.Environment.name_key
+  (self : env.Environment) (n : Std.U32) : Result env.NameKey := do
+  let i ← lift (UScalar.cast .Usize n)
+  verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+    env.NameKey.Insts.Leap_kernelStoragePageRecord self.name_keys i
+
+/-- [leap_kernel::env::{leap_kernel::env::Environment}::name_keys]:
+    Source: 'src/env.rs', lines 349:4-351:5 -/
+def env.Environment.impl.name_keys
+  (self : env.Environment) : Result (verified_arena.Arena env.NameKey) := do
+  _root_.Aeneas.Std.Result.ok self.name_keys
+
+/-- [leap_kernel::vlean::cert::is_canonical_two_part]:
+    Source: 'src/vlean/cert.rs', lines 52:0-68:1 -/
+def vlean.cert.is_canonical_two_part
+  (env1 : env.Environment) (n : Std.U32) (first : Str) (second : Str) :
+  Result Bool
+  := do
+  let i ← lift (UScalar.cast .Usize n)
+  let a ← env.Environment.impl.name_keys env1
+  let i1 ← verified_arena.Arena.len a
+  if i >= i1
+  then _root_.Aeneas.Std.Result.ok false
+  else
+    let nk ← env.Environment.name_key env1 n
+    match nk with
+    | env.NameKey.Str pre s2 =>
+      let s ← lift (alloc.sync.Arc.as_ref s2)
+      let b ←
+        core.cmp.impls.PartialEqShared.ne Str.Insts.CoreCmpPartialEqStr s
+          second
+      if b
+      then _root_.Aeneas.Std.Result.ok false
+      else
+        let i2 ← lift (UScalar.cast .Usize pre)
+        let a1 ← env.Environment.impl.name_keys env1
+        let i3 ← verified_arena.Arena.len a1
+        if i2 >= i3
+        then _root_.Aeneas.Std.Result.ok false
+        else
+          let nk1 ← env.Environment.name_key env1 pre
+          match nk1 with
+          | env.NameKey.Str i4 s1 =>
+            match i4 with
+            | 0#uscalar =>
+              let s3 ← lift (alloc.sync.Arc.as_ref s1)
+              let b1 ← Str.Insts.CoreCmpPartialEqStr.eq s3 first
+              if b1
+              then _root_.Aeneas.Std.Result.ok true
+              else _root_.Aeneas.Std.Result.ok false
+            | _ => _root_.Aeneas.Std.Result.ok false
+          | _ => _root_.Aeneas.Std.Result.ok false
+    | _ => _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::cert::is_canonical_vlean_sound]:
+    Source: 'src/vlean/cert.rs', lines 34:0-36:1 -/
+def vlean.cert.is_canonical_vlean_sound
+  (env1 : env.Environment) (n : Std.U32) : Result Bool := do
+  vlean.cert.is_canonical_two_part env1 n (toStr "VLean") (toStr "sound")
+
 /-- [leap_kernel::synthetic::is_spelling]:
     Source: 'src/synthetic.rs', lines 55:0-62:1 -/
 def synthetic.is_spelling
@@ -54720,30 +54830,49 @@ def env.Environment.insert_arc
     | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::insert_decl_arc]:
-    Source: 'src/parse.rs', lines 2889:4-2896:5 -/
+    Source: 'src/parse.rs', lines 2924:4-2934:5 -/
 def parse.Input.insert_decl_arc
   (self : parse.Input) (d : alloc.sync.Arc env.Decl) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
     parse.Input)
   := do
-  let d1 ← lift (alloc.sync.Arc.deref d)
-  let (r, e) ← env.Environment.insert_arc self.env d
-  match r with
-  | core.result.Result.Ok _ =>
-    let b ← synthetic.is_spelling e d1.name
-    if b
-    then
-      let self1 ←
-        parse.views.Input.refresh_context { self with env := e } false
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self1)
+  let s : _root_.Sum _ ((core.result.Result Unit (error_ast.Error
+    error.Diagnostic)) × _) ←
+    if self.vlean_enabled
+    then _root_.Aeneas.Std.Result.ok (Sum.inl ())
     else
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-        { self with env := e })
-  | core.result.Result.Err _ =>
-    _root_.Aeneas.Std.Result.ok (r, { self with env := e })
+      do
+      let d1 ← lift (alloc.sync.Arc.deref d)
+      let b ← vlean.cert.is_canonical_vlean_sound self.env d1.name
+      if b
+      then
+        let e ←
+          core.convert.IntoFrom.into
+            error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+            "VLean.sound is disabled")
+        _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e, self))
+      else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+  match s with
+  | Sum.inl _ =>
+    let d1 ← lift (alloc.sync.Arc.deref d)
+    let (r, e) ← env.Environment.insert_arc self.env d
+    match r with
+    | core.result.Result.Ok _ =>
+      let b ← synthetic.is_spelling e d1.name
+      if b
+      then
+        let self1 ←
+          parse.views.Input.refresh_context { self with env := e } false
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self1)
+      else
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+          { self with env := e })
+    | core.result.Result.Err _ =>
+      _root_.Aeneas.Std.Result.ok (r, { self with env := e })
+  | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::insert_decl]:
-    Source: 'src/parse.rs', lines 2885:4-2887:5 -/
+    Source: 'src/parse.rs', lines 2920:4-2922:5 -/
 def parse.Input.insert_decl
   (self : parse.Input) (d : env.Decl) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -54769,7 +54898,7 @@ def scope_backend.Storage.has_free_at
   scope_backend.PackedNode.has_free pn
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_closed]:
-    Source: 'src/parse.rs', lines 2209:4-2220:5 -/
+    Source: 'src/parse.rs', lines 2244:4-2255:5 -/
 def parse.Input.check_closed
   (self : parse.Input) («name» : Std.U32) (root : Std.U32) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -55088,7 +55217,7 @@ def quotient.family
   | _ => _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::quotient_member_among]: loop 0:
-    Source: 'src/parse/views.rs', lines 1207:14-1217:5 -/
+    Source: 'src/parse/views.rs', lines 1222:14-1232:5 -/
 @[rust_loop]
 def parse.views.Input.quotient_member_among_loop
   (candidates : Slice Std.U32) (kind : Str) (self : parse.Input)
@@ -55148,7 +55277,7 @@ def parse.views.Input.quotient_member_among_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::quotient_member_among]:
-    Source: 'src/parse/views.rs', lines 1205:4-1217:5 -/
+    Source: 'src/parse/views.rs', lines 1220:4-1232:5 -/
 @[reducible]
 def parse.views.Input.quotient_member_among
   (self : parse.Input) (candidates : Slice Std.U32) (quot : Std.U32)
@@ -55159,7 +55288,7 @@ def parse.views.Input.quotient_member_among
     0#usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::quotient_member]:
-    Source: 'src/parse/views.rs', lines 1198:4-1203:5 -/
+    Source: 'src/parse/views.rs', lines 1213:4-1218:5 -/
 def parse.views.Input.quotient_member
   (self : parse.Input) (quot : Std.U32) (kind : Str) (display : Std.U32) :
   Result (Option Std.U32)
@@ -55180,7 +55309,7 @@ def parse.views.Input.quotient_member
     parse.views.Input.quotient_member_among self s quot kind
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::check_quotient_member]:
-    Source: 'src/parse/views.rs', lines 1222:4-1230:5 -/
+    Source: 'src/parse/views.rs', lines 1237:4-1245:5 -/
 def parse.views.Input.check_quotient_member
   (self : parse.Input) (quot : Std.U32) (kind : Str) (display : Std.U32) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -55210,7 +55339,7 @@ def parse.views.Input.check_quotient_member
     else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok ())
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::display::{impl core::ops::function::FnOnce<(), core::option::Option<&'_0 u32>> for leap_kernel::parse::views::{leap_kernel::parse::Input}::display::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/parse/views.rs', lines 1111:61-1111:89 -/
+    Source: 'src/parse/views.rs', lines 1126:61-1126:89 -/
 def
   parse.views.Input.display.closure.Insts.CoreOpsFunctionFnOnceTupleOptionShared0U32.call_once
   (c : parse.views.Input.display.closure) (_ : Unit) :
@@ -55224,7 +55353,7 @@ def
     PairU32U32.Insts.Leap_kernelStoragePageRecord m i
 
 /-- Trait implementation: [leap_kernel::parse::views::{leap_kernel::parse::Input}::display::{impl core::ops::function::FnOnce<(), core::option::Option<&'_0 u32>> for leap_kernel::parse::views::{leap_kernel::parse::Input}::display::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/parse/views.rs', lines 1111:61-1111:89 -/
+    Source: 'src/parse/views.rs', lines 1126:61-1126:89 -/
 @[reducible]
 def
   parse.views.Input.display.closure.Insts.CoreOpsFunctionFnOnceTupleOptionShared0U32
@@ -55233,14 +55362,6 @@ def
   call_once :=
     parse.views.Input.display.closure.Insts.CoreOpsFunctionFnOnceTupleOptionShared0U32.call_once
 }
-
-/-- [leap_kernel::env::{leap_kernel::env::Environment}::name_key]:
-    Source: 'src/env.rs', lines 595:4-597:5 -/
-def env.Environment.name_key
-  (self : env.Environment) (n : Std.U32) : Result env.NameKey := do
-  let i ← lift (UScalar.cast .Usize n)
-  verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-    env.NameKey.Insts.Leap_kernelStoragePageRecord self.name_keys i
 
 /-- [leap_kernel::env::{leap_kernel::env::CompactNameIntern}::hash_num]:
     Source: 'src/env.rs', lines 150:4-154:5 -/
@@ -55431,7 +55552,7 @@ def env.Environment.num_name
   _root_.Aeneas.Std.Result.ok (i, self1)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::display]:
-    Source: 'src/parse/views.rs', lines 1110:4-1125:5 -/
+    Source: 'src/parse/views.rs', lines 1125:4-1140:5 -/
 def parse.views.Input.display
   (self : parse.Input) (n : Std.U32) : Result (Std.U32 × parse.Input) := do
   let o ←
@@ -55485,6 +55606,263 @@ def parse.views.Input.display_name
     then _root_.Aeneas.Std.Result.ok (n, self)
     else parse.views.Input.display self n
   else parse.views.Input.display self n
+
+/-- [leap_kernel::vlean::cert::is_bvar]:
+    Source: 'src/vlean/cert.rs', lines 1439:0-1441:1 -/
+def vlean.cert.is_bvar
+  (terms : term.Terms) (e : Std.U32) (idx : Std.U32) : Result Bool := do
+  let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+  let nv ← scope_backend.Storage.view_node s e
+  match nv with
+  | scope_backend.NodeView.Bound i =>
+    if i = idx
+    then _root_.Aeneas.Std.Result.ok true
+    else _root_.Aeneas.Std.Result.ok false
+  | _ => _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::cert::is_const_no_levels]:
+    Source: 'src/vlean/cert.rs', lines 1423:0-1425:1 -/
+def vlean.cert.is_const_no_levels
+  (terms : term.Terms) (e : Std.U32) (expected : Std.U32) : Result Bool := do
+  let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+  let nv ← scope_backend.Storage.view_node s e
+  match nv with
+  | scope_backend.NodeView.Const n b =>
+    if b
+    then
+      if n = expected
+      then _root_.Aeneas.Std.Result.ok true
+      else _root_.Aeneas.Std.Result.ok false
+    else _root_.Aeneas.Std.Result.ok false
+  | _ => _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::cert::is_level_zero]:
+    Source: 'src/vlean/cert.rs', lines 1407:0-1409:1 -/
+def vlean.cert.is_level_zero
+  (terms : term.Terms) (l : Std.U32) : Result Bool := do
+  let i ← lift (UScalar.cast .Usize l)
+  let u ←
+    verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+      level_ast.Univ.Insts.Leap_kernelStoragePageRecord terms.u.levels i
+  match u with
+  | level_ast.Univ.Zero => _root_.Aeneas.Std.Result.ok true
+  | _ => _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::cert::is_sort_zero]:
+    Source: 'src/vlean/cert.rs', lines 1415:0-1417:1 -/
+def vlean.cert.is_sort_zero
+  (terms : term.Terms) (e : Std.U32) : Result Bool := do
+  let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+  let nv ← scope_backend.Storage.view_node s e
+  match nv with
+  | scope_backend.NodeView.Sort l =>
+    let b ← vlean.cert.is_level_zero terms l
+    if b
+    then _root_.Aeneas.Std.Result.ok true
+    else _root_.Aeneas.Std.Result.ok false
+  | _ => _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::cert::is_canonical_vlean_accepted]:
+    Source: 'src/vlean/cert.rs', lines 39:0-41:1 -/
+def vlean.cert.is_canonical_vlean_accepted
+  (env1 : env.Environment) (n : Std.U32) : Result Bool := do
+  vlean.cert.is_canonical_two_part env1 n (toStr "VLean") (toStr "Accepted")
+
+/-- [leap_kernel::vlean::cert::is_vlean_sound_type]:
+    Source: 'src/vlean/cert.rs', lines 1467:0-1504:1 -/
+def vlean.cert.is_vlean_sound_type
+  (env1 : env.Environment) (terms : term.Terms) (ty : Std.U32)
+  (string_name : Std.U32) :
+  Result Bool
+  := do
+  let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+  let nv ← scope_backend.Storage.view_node s ty
+  match nv with
+  | scope_backend.NodeView.Pi d0 b0 =>
+    let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+    let nv1 ← scope_backend.Storage.view_node s1 b0
+    match nv1 with
+    | scope_backend.NodeView.Pi d1 b1 =>
+      let s2 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+      let nv2 ← scope_backend.Storage.view_node s2 b1
+      match nv2 with
+      | scope_backend.NodeView.Pi d2 b2 =>
+        let s3 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+        let nv3 ← scope_backend.Storage.view_node s3 b2
+        match nv3 with
+        | scope_backend.NodeView.Pi d3 b3 =>
+          let b ← vlean.cert.is_const_no_levels terms d0 string_name
+          if b
+          then
+            let b4 ← vlean.cert.is_const_no_levels terms d1 string_name
+            if b4
+            then
+              let b5 ← vlean.cert.is_sort_zero terms d2
+              if b5
+              then
+                let b6 ← vlean.cert.is_bvar terms b3 1#u32
+                if b6
+                then
+                  let s4 ←
+                    term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                  let nv4 ← scope_backend.Storage.view_node s4 d3
+                  match nv4 with
+                  | scope_backend.NodeView.App f2 a2 =>
+                    let s5 ←
+                      term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                    let nv5 ← scope_backend.Storage.view_node s5 f2
+                    match nv5 with
+                    | scope_backend.NodeView.App f1 a1 =>
+                      let s6 ←
+                        term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                      let nv6 ← scope_backend.Storage.view_node s6 f1
+                      match nv6 with
+                      | scope_backend.NodeView.App head a0 =>
+                        let s7 ←
+                          term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                        let nv7 ← scope_backend.Storage.view_node s7 head
+                        match nv7 with
+                        | scope_backend.NodeView.Const acc_name b7 =>
+                          if b7
+                          then
+                            let b8 ←
+                              vlean.cert.is_canonical_vlean_accepted env1
+                                acc_name
+                            if b8
+                            then
+                              let m ← env.Environment.impl.decls env1
+                              let o ←
+                                storage.Map.get U32.Insts.CoreHashHash
+                                  core.cmp.EqU32
+                                  U32.Insts.Leap_kernelStorageStableHash
+                                  U32.Insts.CoreHashHash core.cmp.EqU32
+                                  U32.Insts.Leap_kernelStorageStableHash
+                                  (core.borrow.Borrow.Blanket Std.U32)
+                                  PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord
+                                  m acc_name
+                              match o with
+                              | none => _root_.Aeneas.Std.Result.ok false
+                              | some acc_decl =>
+                                let d ← lift (alloc.sync.Arc.deref acc_decl)
+                                if d.unsafe_
+                                then _root_.Aeneas.Std.Result.ok false
+                                else
+                                  let d4 ← lift (alloc.sync.Arc.deref acc_decl)
+                                  if d4.partial
+                                  then _root_.Aeneas.Std.Result.ok false
+                                  else
+                                    let d5 ←
+                                      lift (alloc.sync.Arc.deref acc_decl)
+                                    let b9 ←
+                                      match d5.kind with
+                                      | env.Kind.Opaque =>
+                                        _root_.Aeneas.Std.Result.ok true
+                                      | _ => _root_.Aeneas.Std.Result.ok false
+                                    if b9
+                                    then
+                                      let d6 ←
+                                        lift (alloc.sync.Arc.deref acc_decl)
+                                      let b10 ←
+                                        alloc.vec.Vec.is_empty
+                                          alloc.alloc.Global d6.params
+                                      if b10
+                                      then
+                                        let b11 ←
+                                          vlean.cert.is_bvar terms a0 2#u32
+                                        if b11
+                                        then
+                                          let b12 ←
+                                            vlean.cert.is_bvar terms a1 1#u32
+                                          if b12
+                                          then
+                                            vlean.cert.is_bvar terms a2 0#u32
+                                          else
+                                            _root_.Aeneas.Std.Result.ok false
+                                        else _root_.Aeneas.Std.Result.ok false
+                                      else _root_.Aeneas.Std.Result.ok false
+                                    else _root_.Aeneas.Std.Result.ok false
+                            else _root_.Aeneas.Std.Result.ok false
+                          else _root_.Aeneas.Std.Result.ok false
+                        | _ => _root_.Aeneas.Std.Result.ok false
+                      | _ => _root_.Aeneas.Std.Result.ok false
+                    | _ => _root_.Aeneas.Std.Result.ok false
+                  | _ => _root_.Aeneas.Std.Result.ok false
+                else _root_.Aeneas.Std.Result.ok false
+              else _root_.Aeneas.Std.Result.ok false
+            else _root_.Aeneas.Std.Result.ok false
+          else _root_.Aeneas.Std.Result.ok false
+        | _ => _root_.Aeneas.Std.Result.ok false
+      | _ => _root_.Aeneas.Std.Result.ok false
+    | _ => _root_.Aeneas.Std.Result.ok false
+  | _ => _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::cert::is_vlean_accepted_body]:
+    Source: 'src/vlean/cert.rs', lines 1455:0-1463:1 -/
+def vlean.cert.is_vlean_accepted_body
+  (terms : term.Terms) (val : Std.U32) (string_name : Std.U32) :
+  Result Bool
+  := do
+  let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+  let nv ← scope_backend.Storage.view_node s val
+  match nv with
+  | scope_backend.NodeView.Lam d0 b0 =>
+    let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+    let nv1 ← scope_backend.Storage.view_node s1 b0
+    match nv1 with
+    | scope_backend.NodeView.Lam d1 b1 =>
+      let s2 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+      let nv2 ← scope_backend.Storage.view_node s2 b1
+      match nv2 with
+      | scope_backend.NodeView.Lam d2 b2 =>
+        let b ← vlean.cert.is_const_no_levels terms d0 string_name
+        if b
+        then
+          let b3 ← vlean.cert.is_const_no_levels terms d1 string_name
+          if b3
+          then
+            let b4 ← vlean.cert.is_sort_zero terms d2
+            if b4
+            then vlean.cert.is_bvar terms b2 0#u32
+            else _root_.Aeneas.Std.Result.ok false
+          else _root_.Aeneas.Std.Result.ok false
+        else _root_.Aeneas.Std.Result.ok false
+      | _ => _root_.Aeneas.Std.Result.ok false
+    | _ => _root_.Aeneas.Std.Result.ok false
+  | _ => _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::cert::is_vlean_accepted_type]:
+    Source: 'src/vlean/cert.rs', lines 1444:0-1452:1 -/
+def vlean.cert.is_vlean_accepted_type
+  (terms : term.Terms) (ty : Std.U32) (string_name : Std.U32) :
+  Result Bool
+  := do
+  let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+  let nv ← scope_backend.Storage.view_node s ty
+  match nv with
+  | scope_backend.NodeView.Pi d0 b0 =>
+    let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+    let nv1 ← scope_backend.Storage.view_node s1 b0
+    match nv1 with
+    | scope_backend.NodeView.Pi d1 b1 =>
+      let s2 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+      let nv2 ← scope_backend.Storage.view_node s2 b1
+      match nv2 with
+      | scope_backend.NodeView.Pi d2 b2 =>
+        let b ← vlean.cert.is_const_no_levels terms d0 string_name
+        if b
+        then
+          let b3 ← vlean.cert.is_const_no_levels terms d1 string_name
+          if b3
+          then
+            let b4 ← vlean.cert.is_sort_zero terms d2
+            if b4
+            then vlean.cert.is_sort_zero terms b2
+            else _root_.Aeneas.Std.Result.ok false
+          else _root_.Aeneas.Std.Result.ok false
+        else _root_.Aeneas.Std.Result.ok false
+      | _ => _root_.Aeneas.Std.Result.ok false
+    | _ => _root_.Aeneas.Std.Result.ok false
+  | _ => _root_.Aeneas.Std.Result.ok false
 
 /-- [leap_kernel::limits::DEFAULT_NAT_MAX_SIZE]
     Source: 'src/limits.rs', lines 11:0-11:63 -/
@@ -55543,7 +55921,7 @@ def builtins.Ctors.len (self : builtins.Ctors) : Result Std.Usize := do
   | _ => _root_.Aeneas.Std.Result.ok 1#usize
 
 /-- [leap_kernel::builtins::ctors_match]: loop 0:
-    Source: 'src/builtins.rs', lines 155:4-162:1 -/
+    Source: 'src/builtins.rs', lines 177:4-184:1 -/
 @[rust_loop]
 def builtins.ctors_match_loop
   (ctors : Slice Std.U32) (env1 : env.Environment) (expected : builtins.Ctors)
@@ -55572,7 +55950,7 @@ def builtins.ctors_match_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::builtins::ctors_match]:
-    Source: 'src/builtins.rs', lines 150:0-162:1 -/
+    Source: 'src/builtins.rs', lines 172:0-184:1 -/
 def builtins.ctors_match
   (env1 : env.Environment) (ctors : Slice Std.U32) (expected : builtins.Ctors)
   :
@@ -55617,7 +55995,7 @@ def check.Checker.named_const
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
 
 /-- [leap_kernel::builtins::expected_type]:
-    Source: 'src/builtins.rs', lines 189:0-277:1 -/
+    Source: 'src/builtins.rs', lines 213:0-301:1 -/
 def builtins.expected_type
   (ck : check.Checker) («name» : Str) (u : Std.U32) :
   Result ((core.result.Result Std.U32 (error_ast.Error error.Diagnostic)) ×
@@ -56172,7 +56550,7 @@ def builtins.expected_type
                 | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::builtins::check_signature]:
-    Source: 'src/builtins.rs', lines 141:0-147:1 -/
+    Source: 'src/builtins.rs', lines 163:0-169:1 -/
 def builtins.check_signature
   (ck : check.Checker) («name» : Str) (u : Std.U32) (ty : Std.U32) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -56208,7 +56586,7 @@ def builtins.check_signature
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, ck1)
 
 /-- [leap_kernel::builtins::validate]:
-    Source: 'src/builtins.rs', lines 68:0-138:1 -/
+    Source: 'src/builtins.rs', lines 70:0-160:1 -/
 def builtins.validate
   (t : term.Terms) (env1 : env.Environment) (context : synthetic.Context)
   (d : env.Decl) :
@@ -56600,6 +56978,143 @@ def builtins.validate
                       error_ast.ErrorDiagnostic.Insts.CoreConvertFromString s3
                   _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err
                     e, t))
+              | builtins.Shape.VLeanAccepted =>
+                match d.kind with
+                | env.Kind.Opaque =>
+                  do
+                  let o ←
+                    core.option.Option.as_deref (core.ops.deref.DerefArc
+                      env.Identity) d.identity
+                  match o with
+                  | none =>
+                    let e ←
+                      core.convert.IntoFrom.into
+                        error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
+                        (toStr
+                        "VLean.Accepted must be a safe non-theorem opaque")
+                    _root_.Aeneas.Std.Result.ok (Sum.inr
+                      (core.result.Result.Err e, t))
+                  | some i2 =>
+                    match i2 with
+                    | env.Identity.Body value b =>
+                      if b
+                      then
+                        let e ←
+                          core.convert.IntoFrom.into
+                            error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
+                            (toStr
+                            "VLean.Accepted must be a safe non-theorem opaque")
+                        _root_.Aeneas.Std.Result.ok (Sum.inr
+                          (core.result.Result.Err e, t))
+                      else
+                        let r ← synthetic.require env1 context (toStr "String")
+                        match r with
+                        | core.result.Result.Ok val =>
+                          let b1 ← vlean.cert.is_vlean_accepted_type t d.ty val
+                          if b1
+                          then
+                            let b2 ←
+                              vlean.cert.is_vlean_accepted_body t value val
+                            if b2
+                            then
+                              _root_.Aeneas.Std.Result.ok (Sum.inr
+                                (core.result.Result.Ok (), t))
+                            else
+                              let e ←
+                                core.convert.IntoFrom.into
+                                  error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
+                                  (toStr
+                                  "reserved declaration signature or body mismatch: VLean.Accepted")
+                              _root_.Aeneas.Std.Result.ok (Sum.inr
+                                (core.result.Result.Err e, t))
+                          else
+                            let e ←
+                              core.convert.IntoFrom.into
+                                error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
+                                (toStr
+                                "reserved declaration signature or body mismatch: VLean.Accepted")
+                            _root_.Aeneas.Std.Result.ok (Sum.inr
+                              (core.result.Result.Err e, t))
+                        | core.result.Result.Err e =>
+                          _root_.Aeneas.Std.Result.ok (Sum.inr
+                            (core.result.Result.Err e, t))
+                    | _ =>
+                      let e ←
+                        core.convert.IntoFrom.into
+                          error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
+                          (toStr
+                          "VLean.Accepted must be a safe non-theorem opaque")
+                      _root_.Aeneas.Std.Result.ok (Sum.inr
+                        (core.result.Result.Err e, t))
+                | _ =>
+                  do
+                  let a2 ←
+                    core.fmt.rt.Argument.new_display
+                      (Shared0T.Insts.CoreFmtDisplay Str.Insts.CoreFmtDisplay)
+                      «name»
+                  let a3 ←
+                    core.fmt.Arguments.new
+                      (Array.make 39#usize [
+                        36#u8, 114#u8, 101#u8, 115#u8, 101#u8, 114#u8, 118#u8,
+                        101#u8, 100#u8, 32#u8, 100#u8, 101#u8, 99#u8, 108#u8,
+                        97#u8, 114#u8, 97#u8, 116#u8, 105#u8, 111#u8, 110#u8,
+                        32#u8, 107#u8, 105#u8, 110#u8, 100#u8, 32#u8, 109#u8,
+                        105#u8, 115#u8, 109#u8, 97#u8, 116#u8, 99#u8, 104#u8,
+                        58#u8, 32#u8, 192#u8, 0#u8
+                        ]) (Array.make 1#usize [ a2 ])
+                  let s2 ← alloc.fmt.format a3
+                  let s3 ← core.hint.must_use s2
+                  let e ←
+                    core.convert.IntoFrom.into
+                      error_ast.ErrorDiagnostic.Insts.CoreConvertFromString s3
+                  _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err
+                    e, t))
+              | builtins.Shape.VLeanSound =>
+                match d.kind with
+                | env.Kind.Axiom =>
+                  do
+                  let r ← synthetic.require env1 context (toStr "String")
+                  match r with
+                  | core.result.Result.Ok val =>
+                    let b ← vlean.cert.is_vlean_sound_type env1 t d.ty val
+                    if b
+                    then
+                      _root_.Aeneas.Std.Result.ok (Sum.inr
+                        (core.result.Result.Ok (), t))
+                    else
+                      let e ←
+                        core.convert.IntoFrom.into
+                          error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
+                          (toStr
+                          "reserved declaration signature mismatch: VLean.sound")
+                      _root_.Aeneas.Std.Result.ok (Sum.inr
+                        (core.result.Result.Err e, t))
+                  | core.result.Result.Err e =>
+                    _root_.Aeneas.Std.Result.ok (Sum.inr
+                      (core.result.Result.Err e, t))
+                | _ =>
+                  do
+                  let a2 ←
+                    core.fmt.rt.Argument.new_display
+                      (Shared0T.Insts.CoreFmtDisplay Str.Insts.CoreFmtDisplay)
+                      «name»
+                  let a3 ←
+                    core.fmt.Arguments.new
+                      (Array.make 39#usize [
+                        36#u8, 114#u8, 101#u8, 115#u8, 101#u8, 114#u8, 118#u8,
+                        101#u8, 100#u8, 32#u8, 100#u8, 101#u8, 99#u8, 108#u8,
+                        97#u8, 114#u8, 97#u8, 116#u8, 105#u8, 111#u8, 110#u8,
+                        32#u8, 107#u8, 105#u8, 110#u8, 100#u8, 32#u8, 109#u8,
+                        105#u8, 115#u8, 109#u8, 97#u8, 116#u8, 99#u8, 104#u8,
+                        58#u8, 32#u8, 192#u8, 0#u8
+                        ]) (Array.make 1#usize [ a2 ])
+                  let s2 ← alloc.fmt.format a3
+                  let s3 ← core.hint.must_use s2
+                  let e ←
+                    core.convert.IntoFrom.into
+                      error_ast.ErrorDiagnostic.Insts.CoreConvertFromString s3
+                  _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err
+                    e, t))
             match s1 with
             | Sum.inl _ =>
               let (t1, u) ←
@@ -56774,6 +57289,1806 @@ def quotient.declare
     | core.result.Result.Err e =>
       _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, input)
+
+/-- [leap_kernel::vlean::cert::push_opt_name]:
+    Source: 'src/vlean/cert.rs', lines 719:0-723:1 -/
+def vlean.cert.push_opt_name
+  (out : alloc.vec.Vec Std.U32) (handle : Option Std.U32) :
+  Result (alloc.vec.Vec Std.U32)
+  := do
+  match handle with
+  | none => _root_.Aeneas.Std.Result.ok out
+  | some n => alloc.vec.Vec.push out n
+
+/-- [leap_kernel::vlean::cert::collect_expr_consts]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 676:14-717:1 -/
+@[rust_loop]
+def vlean.cert.collect_expr_consts_loop
+  (stack : alloc.vec.Vec Std.U32) (terms : term.Terms)
+  (seen : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global) (out : alloc.vec.Vec Std.U32)
+  (implicit_pins : vlean.hasher.ImplicitPins) (budget : limits.Budget)
+  (ticks : Std.U32) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    (std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+    alloc.alloc.Global) × (alloc.vec.Vec Std.U32) × limits.Budget)
+  := do
+  let (o, stack1) ← alloc.vec.Vec.pop alloc.alloc.Global stack
+  match o with
+  | none =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), seen, out, budget)
+  | some e =>
+    let ticks1 ← lift (core.num.U32.wrapping_add ticks 1#u32)
+    let i ← lift (ticks1 &&& 255#u32)
+    let s ←
+      if i = 0#u32
+      then
+        do
+        let (r, budget1) ← limits.Budget.check_cancel budget
+        match r with
+        | core.result.Result.Ok _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (budget1, stack1))
+        | core.result.Result.Err _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (r, seen, out, budget1))
+      else _root_.Aeneas.Std.Result.ok (Sum.inl (budget, stack1))
+    match s with
+    | Sum.inl p =>
+      let (budget1, stack2) := p
+      let (b, seen1) ←
+        std.collections.hash.set.HashSet.insert core.cmp.EqU32
+          U32.Insts.CoreHashHash
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher seen e
+      if b
+      then
+        let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+        let nv ← scope_backend.Storage.view_node s1 e
+        let s2 ←
+          match nv with
+          | scope_backend.NodeView.Const n _ =>
+            do
+            let out1 ← alloc.vec.Vec.push out n
+            _root_.Aeneas.Std.Result.ok (Sum.inr (seen1, out1, implicit_pins,
+              stack2))
+          | scope_backend.NodeView.App a b1 =>
+            _root_.Aeneas.Std.Result.ok (Sum.inl (seen1, a, b1))
+          | scope_backend.NodeView.Lam a b1 =>
+            _root_.Aeneas.Std.Result.ok (Sum.inl (seen1, a, b1))
+          | scope_backend.NodeView.Pi a b1 =>
+            _root_.Aeneas.Std.Result.ok (Sum.inl (seen1, a, b1))
+          | scope_backend.NodeView.Let t v b1 =>
+            do
+            let stack3 ← alloc.vec.Vec.push stack2 t
+            let stack4 ← alloc.vec.Vec.push stack3 v
+            let stack5 ← alloc.vec.Vec.push stack4 b1
+            _root_.Aeneas.Std.Result.ok (Sum.inr (seen1, out, implicit_pins,
+              stack5))
+          | scope_backend.NodeView.Proj n _ x =>
+            do
+            let out1 ← alloc.vec.Vec.push out n
+            let stack3 ← alloc.vec.Vec.push stack2 x
+            _root_.Aeneas.Std.Result.ok (Sum.inr (seen1, out1, implicit_pins,
+              stack3))
+          | scope_backend.NodeView.Nat =>
+            match implicit_pins.nat with
+            | none =>
+              _root_.Aeneas.Std.Result.ok (Sum.inr (seen1, out, implicit_pins,
+                stack2))
+            | some n =>
+              do
+              let out1 ← alloc.vec.Vec.push out n
+              _root_.Aeneas.Std.Result.ok (Sum.inr (seen1, out1, implicit_pins,
+                stack2))
+          | scope_backend.NodeView.Str =>
+            do
+            let out1 ← vlean.cert.push_opt_name out implicit_pins.string
+            let out2 ←
+              vlean.cert.push_opt_name out1 implicit_pins.string_of_list
+            let out3 ← vlean.cert.push_opt_name out2 implicit_pins.list_nil
+            let out4 ← vlean.cert.push_opt_name out3 implicit_pins.list_cons
+            let out5 ← vlean.cert.push_opt_name out4 implicit_pins.char_ty
+            let out6 ← vlean.cert.push_opt_name out5 implicit_pins.char_of_nat
+            let out7 ← vlean.cert.push_opt_name out6 implicit_pins.nat
+            _root_.Aeneas.Std.Result.ok (Sum.inr (seen1, out7, implicit_pins,
+              stack2))
+          | _ =>
+            _root_.Aeneas.Std.Result.ok (Sum.inr (seen1, out, implicit_pins,
+              stack2))
+        let (seen2, out1, implicit_pins1, stack3) ←
+          match s2 with
+          | Sum.inl t =>
+            do
+            let (seen3, a, b1) := t
+            let stack4 ← alloc.vec.Vec.push stack2 a
+            let stack5 ← alloc.vec.Vec.push stack4 b1
+            _root_.Aeneas.Std.Result.ok (seen3, out, implicit_pins, stack5)
+          | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+        vlean.cert.collect_expr_consts_loop stack3 terms seen2 out1
+          implicit_pins1 budget1 ticks1
+      else
+        vlean.cert.collect_expr_consts_loop stack2 terms seen1 out
+          implicit_pins budget1 ticks1
+    | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::collect_expr_consts]:
+    Source: 'src/vlean/cert.rs', lines 666:0-717:1 -/
+def vlean.cert.collect_expr_consts
+  (terms : term.Terms) (root : Std.U32)
+  (seen : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global) (out : alloc.vec.Vec Std.U32)
+  (implicit_pins : vlean.hasher.ImplicitPins) (budget : limits.Budget) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    (std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+    alloc.alloc.Global) × (alloc.vec.Vec Std.U32) × limits.Budget)
+  := do
+  let y ←
+    lift (Std.Array.to_slice (Array.make 1#usize [ root ] : Array Std.U32
+      1#usize))
+  let ret := alloc.slice.Slice.into_vec y
+  vlean.cert.collect_expr_consts_loop ret terms seen out implicit_pins budget
+    0#u32
+
+/-- [leap_kernel::vlean::cert::next_original_name_step]:
+    Source: 'src/vlean/cert.rs', lines 616:0-635:1 -/
+def vlean.cert.next_original_name_step
+  (env1 : env.Environment) (copy_of : storage.Map Std.U32 Std.U32)
+  (minted : storage.Map Std.U32 Std.U32) (n : Std.U32) :
+  Result ((Option Std.U32) × (Option Std.U32))
+  := do
+  let o ←
+    storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+      U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+      core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+      (core.borrow.Borrow.Blanket Std.U32)
+      PairU32U32.Insts.Leap_kernelStoragePageRecord copy_of n
+  match o with
+  | none =>
+    let o1 ←
+      storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+        U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+        core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+        (core.borrow.Borrow.Blanket Std.U32)
+        PairU32U32.Insts.Leap_kernelStoragePageRecord minted n
+    match o1 with
+    | none =>
+      let i ← lift (UScalar.cast .Usize n)
+      let a ← env.Environment.impl.name_keys env1
+      let i1 ← verified_arena.Arena.len a
+      if i >= i1
+      then _root_.Aeneas.Std.Result.ok (none, none)
+      else
+        let nk ← env.Environment.name_key env1 n
+        match nk with
+        | env.NameKey.Root => _root_.Aeneas.Std.Result.ok (none, none)
+        | env.NameKey.Str pre _ => _root_.Aeneas.Std.Result.ok (none, some pre)
+        | env.NameKey.Num pre _ => _root_.Aeneas.Std.Result.ok (none, some pre)
+    | some _ => _root_.Aeneas.Std.Result.ok (o1, o1)
+  | some _ => _root_.Aeneas.Std.Result.ok (o, o)
+
+/-- [leap_kernel::vlean::cert::record_original_name_chain]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 647:8-664:1 -/
+@[rust_loop]
+def vlean.cert.record_original_name_chain_loop
+  (env1 : env.Environment) (copy_of : storage.Map Std.U32 Std.U32)
+  (minted : storage.Map Std.U32 Std.U32) (n : Std.U32)
+  (original_names : std.collections.hash.map.HashMap Std.U32 Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (budget : limits.Budget)
+  (steps : Std.U32) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    (std.collections.hash.map.HashMap Std.U32 Std.U32 rustc_hash.FxBuildHasher
+    alloc.alloc.Global) × limits.Budget)
+  := do
+  let steps1 ← lift (core.num.U32.wrapping_add steps 1#u32)
+  let i ← lift (steps1 &&& 63#u32)
+  let s ←
+    if i = 0#u32
+    then
+      do
+      let (r, budget1) ← limits.Budget.check_cancel budget
+      match r with
+      | core.result.Result.Ok _ =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl budget1)
+      | core.result.Result.Err _ =>
+        _root_.Aeneas.Std.Result.ok (Sum.inr (r, original_names, budget1))
+    else _root_.Aeneas.Std.Result.ok (Sum.inl budget)
+  match s with
+  | Sum.inl budget1 =>
+    let b ←
+      std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+        U32.Insts.CoreHashHash
+        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+        (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+        core.cmp.EqU32 original_names n
+    if b
+    then
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), original_names,
+        budget1)
+    else
+      let (recorded, next) ←
+        vlean.cert.next_original_name_step env1 copy_of minted n
+      let original_names1 ←
+        match recorded with
+        | none => _root_.Aeneas.Std.Result.ok original_names
+        | some orig =>
+          do
+          let (_, original_names2) ←
+            std.collections.hash.map.HashMap.insert core.cmp.EqU32
+              U32.Insts.CoreHashHash
+              rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+              original_names n orig
+          _root_.Aeneas.Std.Result.ok original_names2
+      match next with
+      | none =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), original_names1,
+          budget1)
+      | some pre =>
+        vlean.cert.record_original_name_chain_loop env1 copy_of minted pre
+          original_names1 budget1 steps1
+  | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::record_original_name_chain]:
+    Source: 'src/vlean/cert.rs', lines 637:0-664:1 -/
+@[reducible]
+def vlean.cert.record_original_name_chain
+  (env1 : env.Environment) (copy_of : storage.Map Std.U32 Std.U32)
+  (minted : storage.Map Std.U32 Std.U32) (n : Std.U32)
+  (original_names : std.collections.hash.map.HashMap Std.U32 Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (budget : limits.Budget) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    (std.collections.hash.map.HashMap Std.U32 Std.U32 rustc_hash.FxBuildHasher
+    alloc.alloc.Global) × limits.Budget)
+  := do
+  vlean.cert.record_original_name_chain_loop env1 copy_of minted n
+    original_names budget 0#u32
+
+/-- [leap_kernel::vlean::hasher::{impl core::default::Default for leap_kernel::vlean::hasher::ImplicitPins}::default]:
+    Source: 'src/vlean/hasher.rs', lines 28:22-28:29
+    Visibility: public -/
+def vlean.hasher.ImplicitPins.Insts.CoreDefaultDefault.default
+  : Result vlean.hasher.ImplicitPins := do
+  let o ← core.option.Option.Insts.CoreDefaultDefault.default Std.U32
+  let o1 ← core.option.Option.Insts.CoreDefaultDefault.default Std.U32
+  let o2 ← core.option.Option.Insts.CoreDefaultDefault.default Std.U32
+  let o3 ← core.option.Option.Insts.CoreDefaultDefault.default Std.U32
+  let o4 ← core.option.Option.Insts.CoreDefaultDefault.default Std.U32
+  let o5 ← core.option.Option.Insts.CoreDefaultDefault.default Std.U32
+  let o6 ← core.option.Option.Insts.CoreDefaultDefault.default Std.U32
+  let o7 ← core.option.Option.Insts.CoreDefaultDefault.default Std.U32
+  let o8 ← core.option.Option.Insts.CoreDefaultDefault.default Std.U32
+  _root_.Aeneas.Std.Result.ok
+    {
+      eq := o,
+      quot_mk := o1,
+      nat := o2,
+      string := o3,
+      string_of_list := o4,
+      list_nil := o5,
+      list_cons := o6,
+      char_ty := o7,
+      char_of_nat := o8
+    }
+
+/-- [leap_kernel::vlean::cert::parse_recursor_slot]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 99:4-108:1 -/
+@[rust_loop]
+def vlean.cert.parse_recursor_slot_loop
+  (bytes : Slice Std.U8) (val : Std.Usize) (bi : Std.Usize) :
+  Result (_root_.Sum (Option Std.Usize) Std.Usize)
+  := do
+  let i := Slice.len bytes
+  if bi < i
+  then
+    let b ← Slice.index_usize bytes bi
+    let b1 ← core.num.U8.is_ascii_digit b
+    if b1
+    then
+      let o ← lift (Usize.checked_mul val 10#usize)
+      match o with
+      | some val1 =>
+        let i1 ← lift (Std.U8.wrapping_sub b 48#u8)
+        let i2 ← lift (UScalar.cast .Usize i1)
+        let o1 ← lift (Usize.checked_add val1 i2)
+        match o1 with
+        | some val2 =>
+          let bi1 ← lift (Std.Usize.wrapping_add bi 1#usize)
+          vlean.cert.parse_recursor_slot_loop bytes val2 bi1
+        | none => _root_.Aeneas.Std.Result.ok (Sum.inl none)
+      | none => _root_.Aeneas.Std.Result.ok (Sum.inl none)
+    else _root_.Aeneas.Std.Result.ok (Sum.inl none)
+  else _root_.Aeneas.Std.Result.ok (Sum.inr val)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::parse_recursor_slot]:
+    Source: 'src/vlean/cert.rs', lines 86:0-108:1 -/
+def vlean.cert.parse_recursor_slot
+  (part : Str) : Result (Option Std.Usize) := do
+  let bytes ← core.str.Str.as_bytes part
+  let i := Slice.len bytes
+  if i < 3#usize
+  then _root_.Aeneas.Std.Result.ok none
+  else
+    let i1 ← Slice.index_usize bytes 0#usize
+    if i1 != 114#u8
+    then _root_.Aeneas.Std.Result.ok none
+    else
+      let i2 ← Slice.index_usize bytes 1#usize
+      if i2 != 101#u8
+      then _root_.Aeneas.Std.Result.ok none
+      else
+        let i3 ← Slice.index_usize bytes 2#usize
+        if i3 != 99#u8
+        then _root_.Aeneas.Std.Result.ok none
+        else
+          let i4 := Slice.len bytes
+          if i4 = 3#usize
+          then _root_.Aeneas.Std.Result.ok (some 0#usize)
+          else
+            let i5 ← Slice.index_usize bytes 3#usize
+            if i5 != 95#u8
+            then _root_.Aeneas.Std.Result.ok none
+            else
+              let i6 := Slice.len bytes
+              if i6 = 4#usize
+              then _root_.Aeneas.Std.Result.ok none
+              else
+                let i7 ← Slice.index_usize bytes 4#usize
+                if i7 = 48#u8
+                then _root_.Aeneas.Std.Result.ok none
+                else
+                  let s : _root_.Sum (Option Std.Usize) Std.Usize ←
+                    vlean.cert.parse_recursor_slot_loop bytes 0#usize 4#usize
+                  match s with
+                  | Sum.inl o => _root_.Aeneas.Std.Result.ok o
+                  | Sum.inr i8 => _root_.Aeneas.Std.Result.ok (some i8)
+
+/-- [leap_kernel::vlean::cert::recursor_key]:
+    Source: 'src/vlean/cert.rs', lines 110:0-118:1 -/
+def vlean.cert.recursor_key
+  (env1 : env.Environment) (n : Std.U32) :
+  Result (Option (Std.U32 × Std.Usize))
+  := do
+  let nk ← env.Environment.name_key env1 n
+  match nk with
+  | env.NameKey.Str family part =>
+    let s ← lift (alloc.sync.Arc.as_ref part)
+    let o ← vlean.cert.parse_recursor_slot s
+    match o with
+    | some val => _root_.Aeneas.Std.Result.ok (some (family, val))
+    | none => _root_.Aeneas.Std.Result.ok none
+  | _ => _root_.Aeneas.Std.Result.ok none
+
+/-- [leap_kernel::vlean::cert::scan_recursors_and_accepted]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 130:4-149:1 -/
+@[rust_loop]
+def vlean.cert.scan_recursors_and_accepted_loop
+  (env1 : env.Environment) (budget : limits.Budget)
+  (vlean_accepted : Option Std.U32)
+  (recursors : std.collections.hash.map.HashMap (Std.U32 × Std.Usize) Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (len : Std.Usize)
+  (i : Std.Usize) :
+  Result ((core.result.Result ((Option Std.U32) ×
+    (std.collections.hash.map.HashMap (Std.U32 × Std.Usize) Std.U32
+    rustc_hash.FxBuildHasher alloc.alloc.Global)) (error_ast.Error
+    error.Diagnostic)) × limits.Budget)
+  := do
+  if i < len
+  then
+    let i1 ← lift (i &&& 255#usize)
+    let s : _root_.Sum _ ((core.result.Result ((Option Std.U32) ×
+      (std.collections.hash.map.HashMap (Std.U32 × Std.Usize) Std.U32
+      rustc_hash.FxBuildHasher alloc.alloc.Global)) (error_ast.Error
+      error.Diagnostic)) × _) ←
+      if i1 = 0#usize
+      then
+        do
+        let (r, budget1) ← limits.Budget.check_cancel budget
+        match r with
+        | core.result.Result.Ok _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl budget1)
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
+            budget1))
+      else _root_.Aeneas.Std.Result.ok (Sum.inl budget)
+    match s with
+    | Sum.inl budget1 =>
+      let n ← lift (UScalar.cast .U32 i)
+      let b := core.option.Option.is_none vlean_accepted
+      let s1 : _root_.Sum Unit ((Option Std.U32) ×
+        (std.collections.hash.map.HashMap (Std.U32 × Std.Usize) Std.U32
+        rustc_hash.FxBuildHasher alloc.alloc.Global)) ←
+        if b
+        then
+          do
+          let b1 ← vlean.cert.is_canonical_vlean_accepted env1 n
+          let s2 : _root_.Sum _ ((Option Std.U32) × _) ←
+            if b1
+            then
+              do
+              let m ← env.Environment.impl.decls env1
+              let b2 ←
+                storage.Map.contains_key U32.Insts.CoreHashHash core.cmp.EqU32
+                  U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+                  core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+                  (core.borrow.Borrow.Blanket Std.U32)
+                  PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m n
+              if b2
+              then _root_.Aeneas.Std.Result.ok (Sum.inr (some n, recursors))
+              else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+            else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+          match s2 with
+          | Sum.inl _ => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+          | Sum.inr _ => _root_.Aeneas.Std.Result.ok s2
+        else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      let (vlean_accepted1, recursors1) ←
+        match s1 with
+        | Sum.inl _ =>
+          do
+          let o ← vlean.cert.recursor_key env1 n
+          let recursors2 ←
+            match o with
+            | none => _root_.Aeneas.Std.Result.ok recursors
+            | some key =>
+              do
+              let m ← env.Environment.impl.decls env1
+              let o1 ←
+                storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+                  U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+                  core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+                  (core.borrow.Borrow.Blanket Std.U32)
+                  PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m n
+              match o1 with
+              | none => _root_.Aeneas.Std.Result.ok recursors
+              | some decl =>
+                let d ← lift (alloc.sync.Arc.deref decl)
+                let b1 ←
+                  match d.kind with
+                  | env.Kind.Recursor _ _ _ _ _ _ _ =>
+                    _root_.Aeneas.Std.Result.ok true
+                  | _ => _root_.Aeneas.Std.Result.ok false
+                if b1
+                then
+                  let (_, recursors3) ←
+                    std.collections.hash.map.HashMap.insert
+                      (Pair.Insts.CoreCmpEq core.cmp.EqU32 core.cmp.EqUsize)
+                      (Pair.Insts.CoreHashHash U32.Insts.CoreHashHash
+                      Usize.Insts.CoreHashHash)
+                      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                      recursors key n
+                  _root_.Aeneas.Std.Result.ok recursors3
+                else _root_.Aeneas.Std.Result.ok recursors
+          _root_.Aeneas.Std.Result.ok (vlean_accepted, recursors2)
+        | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+      let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
+      vlean.cert.scan_recursors_and_accepted_loop env1 budget1 vlean_accepted1
+        recursors1 len i2
+    | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+  else
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (vlean_accepted,
+      recursors), budget)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::scan_recursors_and_accepted]:
+    Source: 'src/vlean/cert.rs', lines 122:0-149:1 -/
+def vlean.cert.scan_recursors_and_accepted
+  (env1 : env.Environment) (budget : limits.Budget) :
+  Result ((core.result.Result ((Option Std.U32) ×
+    (std.collections.hash.map.HashMap (Std.U32 × Std.Usize) Std.U32
+    rustc_hash.FxBuildHasher alloc.alloc.Global)) (error_ast.Error
+    error.Diagnostic)) × limits.Budget)
+  := do
+  let recursors ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      (Std.U32 × Std.Usize) Std.U32
+      rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  let a ← env.Environment.impl.name_keys env1
+  let len ← verified_arena.Arena.len a
+  vlean.cert.scan_recursors_and_accepted_loop env1 budget none recursors len
+    0#usize
+
+/-- [leap_kernel::vlean::cert::{leap_kernel::vlean::cert::RecursorResolver}::ensure_scan]:
+    Source: 'src/vlean/cert.rs', lines 201:4-206:5 -/
+def vlean.cert.RecursorResolver.ensure_scan
+  (self : vlean.cert.RecursorResolver) (env1 : env.Environment)
+  (budget : limits.Budget) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    vlean.cert.RecursorResolver × limits.Budget)
+  := do
+  let b := core.option.Option.is_none self.fallback_scan
+  if b
+  then
+    let (r, budget1) ← vlean.cert.scan_recursors_and_accepted env1 budget
+    match r with
+    | core.result.Result.Ok val =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+        { fallback_scan := (some val) }, budget1)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget1)
+  else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self, budget)
+
+/-- [leap_kernel::vlean::cert::{leap_kernel::vlean::cert::RecursorResolver}::lookup_str_child]:
+    Source: 'src/vlean/cert.rs', lines 196:4-199:5 -/
+def vlean.cert.RecursorResolver.lookup_str_child
+  (env1 : env.Environment) (pre : Std.U32) (part : Str) :
+  Result (Option Std.U32)
+  := do
+  let a ← alloc.sync.ArcStr.Insts.CoreConvertFromShared0Str.from part
+  let o ←
+    storage.Map.get env.NameKey.Insts.CoreHashHash env.NameKey.Insts.CoreCmpEq
+      env.NameKey.Insts.Leap_kernelStorageStableHash
+      env.NameKey.Insts.CoreHashHash env.NameKey.Insts.CoreCmpEq
+      env.NameKey.Insts.Leap_kernelStorageStableHash
+      (core.borrow.Borrow.Blanket env.NameKey)
+      PairNameKeyU32.Insts.Leap_kernelStoragePageRecord env1.name_intern
+      (env.NameKey.Str pre a)
+  core.option.OptionShared0T.copied core.marker.CopyU32 o
+
+/-- [leap_kernel::vlean::cert::decimal_digit_str]:
+    Source: 'src/vlean/cert.rs', lines 158:0-171:1 -/
+def vlean.cert.decimal_digit_str (d : Std.U8) : Result Str := do
+  match d with
+  | 0#uscalar => _root_.Aeneas.Std.Result.ok (toStr "0")
+  | 1#uscalar => _root_.Aeneas.Std.Result.ok (toStr "1")
+  | 2#uscalar => _root_.Aeneas.Std.Result.ok (toStr "2")
+  | 3#uscalar => _root_.Aeneas.Std.Result.ok (toStr "3")
+  | 4#uscalar => _root_.Aeneas.Std.Result.ok (toStr "4")
+  | 5#uscalar => _root_.Aeneas.Std.Result.ok (toStr "5")
+  | 6#uscalar => _root_.Aeneas.Std.Result.ok (toStr "6")
+  | 7#uscalar => _root_.Aeneas.Std.Result.ok (toStr "7")
+  | 8#uscalar => _root_.Aeneas.Std.Result.ok (toStr "8")
+  | _ => _root_.Aeneas.Std.Result.ok (toStr "9")
+
+/-- [leap_kernel::vlean::cert::push_usize_decimal]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 180:4-184:5 -/
+@[rust_loop]
+def vlean.cert.push_usize_decimal_loop0
+  (n : Std.Usize) (digits : Array Std.U8 20#usize) (len : Std.Usize) :
+  Result ((Array Std.U8 20#usize) × Std.Usize)
+  := do
+  if n > 0#usize
+  then
+    let i ← n % 10#usize
+    let i1 ← lift (UScalar.cast .U8 i)
+    let a ← Array.update digits len i1
+    let n1 ← n / 10#usize
+    let len1 ← lift (Std.Usize.wrapping_add len 1#usize)
+    vlean.cert.push_usize_decimal_loop0 n1 a len1
+  else _root_.Aeneas.Std.Result.ok (digits, len)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::push_usize_decimal]: loop 1:
+    Source: 'src/vlean/cert.rs', lines 185:4-188:5 -/
+@[rust_loop]
+def vlean.cert.push_usize_decimal_loop1
+  (out : String) (digits : Array Std.U8 20#usize) (len : Std.Usize) :
+  Result String
+  := do
+  if len > 0#usize
+  then
+    let len1 ← lift (Std.Usize.wrapping_sub len 1#usize)
+    let i ← Array.index_usize digits len1
+    let s ← vlean.cert.decimal_digit_str i
+    let out1 ← alloc.string.String.push_str out s
+    vlean.cert.push_usize_decimal_loop1 out1 digits len1
+  else _root_.Aeneas.Std.Result.ok out
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::push_usize_decimal]:
+    Source: 'src/vlean/cert.rs', lines 173:0-189:1 -/
+def vlean.cert.push_usize_decimal
+  (out : String) (n : Std.Usize) : Result String := do
+  if n = 0#usize
+  then alloc.string.String.push_str out (toStr "0")
+  else
+    let digits := Array.repeat 20#usize 0#u8
+    let (digits1, len) ← vlean.cert.push_usize_decimal_loop0 n digits 0#usize
+    vlean.cert.push_usize_decimal_loop1 out digits1 len
+
+/-- [leap_kernel::vlean::cert::{leap_kernel::vlean::cert::RecursorResolver}::resolve_recursor]:
+    Source: 'src/vlean/cert.rs', lines 223:4-249:5 -/
+def vlean.cert.RecursorResolver.resolve_recursor
+  (self : vlean.cert.RecursorResolver) (env1 : env.Environment)
+  (family : Std.U32) (slot : Std.Usize) (budget : limits.Budget) :
+  Result ((core.result.Result (Option Std.U32) (error_ast.Error
+    error.Diagnostic)) × vlean.cert.RecursorResolver × limits.Budget)
+  := do
+  let cand ←
+    if slot = 0#usize
+    then vlean.cert.RecursorResolver.lookup_str_child env1 family (toStr "rec")
+    else
+      do
+      let label ←
+        alloc.string.String.Insts.CoreConvertFromShared0Str.from (toStr "rec_")
+      let label1 ← vlean.cert.push_usize_decimal label slot
+      let s ← alloc.string.String.Insts.CoreOpsDerefDerefStr.deref label1
+      vlean.cert.RecursorResolver.lookup_str_child env1 family s
+  let s : _root_.Sum Unit ((core.result.Result (Option Std.U32)
+    (error_ast.Error error.Diagnostic)) × vlean.cert.RecursorResolver ×
+    limits.Budget) ←
+    match cand with
+    | none => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+    | some n =>
+      do
+      let o ← vlean.cert.recursor_key env1 n
+      let b ←
+        core.option.Option.Insts.CoreCmpPartialEqOption.eq
+          (Pair.Insts.CoreCmpPartialEqPair core.cmp.PartialEqU32
+          core.cmp.PartialEqUsize) o (some (family, slot))
+      let s1 : _root_.Sum Unit ((core.result.Result (Option Std.U32)
+        (error_ast.Error error.Diagnostic)) × vlean.cert.RecursorResolver ×
+        limits.Budget) ←
+        if b
+        then
+          do
+          let m ← env.Environment.impl.decls env1
+          let o1 ←
+            storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+              U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+              core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+              (core.borrow.Borrow.Blanket Std.U32)
+              PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m n
+          let s2 : _root_.Sum _ ((core.result.Result (Option Std.U32)
+            (error_ast.Error error.Diagnostic)) × _ × _) ←
+            match o1 with
+            | none => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+            | some decl =>
+              do
+              let d ← lift (alloc.sync.Arc.deref decl)
+              let b1 ←
+                match d.kind with
+                | env.Kind.Recursor _ _ _ _ _ _ _ =>
+                  _root_.Aeneas.Std.Result.ok true
+                | _ => _root_.Aeneas.Std.Result.ok false
+              if b1
+              then
+                _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Ok
+                  cand, self, budget))
+              else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+          match s2 with
+          | Sum.inl _ => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+          | Sum.inr _ => _root_.Aeneas.Std.Result.ok s2
+        else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      match s1 with
+      | Sum.inl _ => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      | Sum.inr _ => _root_.Aeneas.Std.Result.ok s1
+  match s with
+  | Sum.inl _ =>
+    let (r, self1, budget1) ←
+      vlean.cert.RecursorResolver.ensure_scan self env1 budget
+    match r with
+    | core.result.Result.Ok _ =>
+      match self1.fallback_scan with
+      | none =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok none,
+          { fallback_scan := none }, budget1)
+      | some p =>
+        let (_, map) := p
+        let o ←
+          std.collections.hash.map.HashMap.get (Pair.Insts.CoreCmpEq
+            core.cmp.EqU32 core.cmp.EqUsize) (Pair.Insts.CoreHashHash
+            U32.Insts.CoreHashHash Usize.Insts.CoreHashHash)
+            rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+            (core.borrow.Borrow.Blanket (Std.U32 × Std.Usize))
+            (Pair.Insts.CoreHashHash U32.Insts.CoreHashHash
+            Usize.Insts.CoreHashHash) (Pair.Insts.CoreCmpEq core.cmp.EqU32
+            core.cmp.EqUsize) map (family, slot)
+        let o1 ← core.option.OptionShared0T.copied core.marker.CopyU32 o
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok o1,
+          { fallback_scan := self1.fallback_scan }, budget1)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1, budget1)
+  | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+
+/-- [leap_kernel::vlean::cert::capture_inductive_block_recursors]: loop 1:
+    Source: 'src/vlean/cert.rs', lines 601:4-614:1 -/
+@[rust_loop]
+def vlean.cert.capture_inductive_block_recursors_loop0_loop0
+  (env1 : env.Environment) (nested : Std.Usize)
+  (recursor_resolver : vlean.cert.RecursorResolver)
+  (decl_stack : alloc.vec.Vec Std.U32)
+  (block_recursors : std.collections.hash.map.HashMap Std.U32 (alloc.vec.Vec
+  Std.U32) rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (budget : limits.Budget) (first : Std.U32) (recs : alloc.vec.Vec Std.U32)
+  (ok1 : Bool) (idx : Std.Usize) (k : Std.Usize) :
+  Result (_root_.Sum ((core.result.Result Unit (error_ast.Error
+    error.Diagnostic)) × vlean.cert.RecursorResolver × (alloc.vec.Vec Std.U32)
+    × limits.Budget) (vlean.cert.RecursorResolver × (alloc.vec.Vec Std.U32) ×
+    limits.Budget × (alloc.vec.Vec Std.U32) × Bool))
+  := do
+  if k < nested
+  then
+    let k1 ← lift (Std.Usize.wrapping_add k 1#usize)
+    let (r, recursor_resolver1, budget1) ←
+      vlean.cert.RecursorResolver.resolve_recursor recursor_resolver env1 first
+        k1 budget
+    match r with
+    | core.result.Result.Ok val =>
+      match val with
+      | none =>
+        vlean.cert.capture_inductive_block_recursors_loop0_loop0 env1 nested
+          recursor_resolver1 decl_stack block_recursors budget1 first recs
+          false idx k1
+      | some r1 =>
+        let recs1 ← alloc.vec.Vec.push recs r1
+        let decl_stack1 ← alloc.vec.Vec.push decl_stack r1
+        vlean.cert.capture_inductive_block_recursors_loop0_loop0 env1 nested
+          recursor_resolver1 decl_stack1 block_recursors budget1 first recs1
+          ok1 idx k1
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e,
+        recursor_resolver1, decl_stack, budget1))
+  else
+    _root_.Aeneas.Std.Result.ok (Sum.inr (recursor_resolver, decl_stack,
+      budget, recs, ok1))
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::capture_inductive_block_recursors]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 591:4-614:1 -/
+@[rust_loop]
+def vlean.cert.capture_inductive_block_recursors_loop0
+  (all : Slice Std.U32) (env1 : env.Environment) (nested : Std.Usize)
+  (recursor_resolver : vlean.cert.RecursorResolver)
+  (decl_stack : alloc.vec.Vec Std.U32)
+  (block_recursors : std.collections.hash.map.HashMap Std.U32 (alloc.vec.Vec
+  Std.U32) rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (budget : limits.Budget) (first : Std.U32) (recs : alloc.vec.Vec Std.U32)
+  (ok1 : Bool) (idx : Std.Usize) :
+  Result (_root_.Sum ((core.result.Result Unit (error_ast.Error
+    error.Diagnostic)) × vlean.cert.RecursorResolver × (alloc.vec.Vec Std.U32)
+    × limits.Budget) (vlean.cert.RecursorResolver × (alloc.vec.Vec Std.U32) ×
+    (std.collections.hash.map.HashMap Std.U32 (alloc.vec.Vec Std.U32)
+    rustc_hash.FxBuildHasher alloc.alloc.Global) × limits.Budget))
+  := do
+  let i := Slice.len all
+  let s : _root_.Sum ((core.result.Result Unit (error_ast.Error
+    error.Diagnostic)) × vlean.cert.RecursorResolver × (alloc.vec.Vec Std.U32)
+    × limits.Budget) _ ←
+    if idx < i
+    then
+      do
+      let i1 ← Slice.index_usize all idx
+      let (r, recursor_resolver1, budget1) ←
+        vlean.cert.RecursorResolver.resolve_recursor recursor_resolver env1 i1
+          0#usize budget
+      match r with
+      | core.result.Result.Ok val =>
+        let (decl_stack1, recs1, ok2) ←
+          match val with
+          | none => _root_.Aeneas.Std.Result.ok (decl_stack, recs, false)
+          | some r1 =>
+            do
+            let recs2 ← alloc.vec.Vec.push recs r1
+            let decl_stack2 ← alloc.vec.Vec.push decl_stack r1
+            _root_.Aeneas.Std.Result.ok (decl_stack2, recs2, ok1)
+        let idx1 ← lift (Std.Usize.wrapping_add idx 1#usize)
+        _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (env1, nested,
+          recursor_resolver1, decl_stack1, block_recursors, budget1, first,
+          recs1, ok2, idx1)))
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e,
+          recursor_resolver1, decl_stack, budget1))
+    else
+      do
+      let s1 : _root_.Sum ((core.result.Result Unit (error_ast.Error
+        error.Diagnostic)) × vlean.cert.RecursorResolver × (alloc.vec.Vec
+        Std.U32) × limits.Budget) (vlean.cert.RecursorResolver × (alloc.vec.Vec
+        Std.U32) × limits.Budget × (alloc.vec.Vec Std.U32) × Bool) ←
+        vlean.cert.capture_inductive_block_recursors_loop0_loop0 env1 nested
+          recursor_resolver decl_stack block_recursors budget first recs ok1
+          idx 0#usize
+      match s1 with
+      | Sum.inl t => _root_.Aeneas.Std.Result.ok (Sum.inl t)
+      | Sum.inr t =>
+        let (recursor_resolver1, decl_stack1, budget1, recs1, ok2) := t
+        if ok2
+        then
+          let (_, block_recursors1) ←
+            std.collections.hash.map.HashMap.insert core.cmp.EqU32
+              U32.Insts.CoreHashHash
+              rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+              block_recursors first recs1
+          _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr (recursor_resolver1,
+            decl_stack1, block_recursors1, budget1)))
+        else
+          _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr (recursor_resolver1,
+            decl_stack1, block_recursors, budget1)))
+  match s with
+  | Sum.inl t => _root_.Aeneas.Std.Result.ok (Sum.inl t)
+  | Sum.inr s1 =>
+    match s1 with
+    | Sum.inl t =>
+      let (e, i1, rr, v, hm, b, i2, v1, b1, i3) := t
+      vlean.cert.capture_inductive_block_recursors_loop0 all e i1 rr v hm b i2
+        v1 b1 i3
+    | Sum.inr t => _root_.Aeneas.Std.Result.ok (Sum.inr t)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::capture_inductive_block_recursors]:
+    Source: 'src/vlean/cert.rs', lines 573:0-614:1 -/
+def vlean.cert.capture_inductive_block_recursors
+  (env1 : env.Environment) (all : Slice Std.U32) (nested : Std.Usize)
+  (recursor_resolver : vlean.cert.RecursorResolver)
+  (decl_stack : alloc.vec.Vec Std.U32)
+  (block_recursors : std.collections.hash.map.HashMap Std.U32 (alloc.vec.Vec
+  Std.U32) rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (budget : limits.Budget) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    vlean.cert.RecursorResolver × (alloc.vec.Vec Std.U32) ×
+    (std.collections.hash.map.HashMap Std.U32 (alloc.vec.Vec Std.U32)
+    rustc_hash.FxBuildHasher alloc.alloc.Global) × limits.Budget)
+  := do
+  let o ← core.slice.Slice.first all
+  match o with
+  | none =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), recursor_resolver,
+      decl_stack, block_recursors, budget)
+  | some first =>
+    let b ←
+      std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+        U32.Insts.CoreHashHash
+        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+        (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+        core.cmp.EqU32 block_recursors first
+    if b
+    then
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), recursor_resolver,
+        decl_stack, block_recursors, budget)
+    else
+      let i := Slice.len all
+      let i1 ← lift (Std.Usize.wrapping_add i nested)
+      let recs := alloc.vec.Vec.with_capacity Std.U32 i1
+      let s : _root_.Sum ((core.result.Result Unit (error_ast.Error
+        error.Diagnostic)) × vlean.cert.RecursorResolver × (alloc.vec.Vec
+        Std.U32) × limits.Budget) (vlean.cert.RecursorResolver × (alloc.vec.Vec
+        Std.U32) × (std.collections.hash.map.HashMap Std.U32 (alloc.vec.Vec
+        Std.U32) rustc_hash.FxBuildHasher alloc.alloc.Global) × limits.Budget)
+        ←
+        vlean.cert.capture_inductive_block_recursors_loop0 all env1 nested
+          recursor_resolver decl_stack block_recursors budget first recs true
+          0#usize
+      match s with
+      | Sum.inl t =>
+        let (r, recursor_resolver1, decl_stack1, budget1) := t
+        _root_.Aeneas.Std.Result.ok (r, recursor_resolver1, decl_stack1,
+          block_recursors, budget1)
+      | Sum.inr t =>
+        let (recursor_resolver1, decl_stack1, block_recursors1, budget1) := t
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+          recursor_resolver1, decl_stack1, block_recursors1, budget1)
+
+/-- [leap_kernel::env::{leap_kernel::env::Environment}::recursor_family]: loop 0:
+    Source: 'src/env.rs', lines 703:19-720:9 -/
+@[rust_loop]
+def env.Environment.recursor_family_loop
+  (e : env.Environment) (n : Std.U32) (family : Std.U32)
+  (part : alloc.sync.Arc Str) (bytes : Slice Std.U8) (val : Std.Usize)
+  (bi : Std.Usize) (i : Std.U8) (i1 : Std.U8) (i2 : Std.U8) (i3 : Std.U8)
+  (i4 : Std.U8) (s : Str) :
+  Result (_root_.Sum (Option Std.U32) Std.Usize)
+  := do
+  let i5 := Slice.len bytes
+  if bi < i5
+  then
+    let b ← Slice.index_usize bytes bi
+    let b1 ← core.num.U8.is_ascii_digit b
+    if b1
+    then
+      let o ← lift (Usize.checked_mul val 10#usize)
+      match o with
+      | some val1 =>
+        let i6 ← lift (Std.U8.wrapping_sub b 48#u8)
+        let i7 ← lift (UScalar.cast .Usize i6)
+        let o1 ← lift (Usize.checked_add val1 i7)
+        match o1 with
+        | some val2 =>
+          let bi1 ← lift (Std.Usize.wrapping_add bi 1#usize)
+          env.Environment.recursor_family_loop e n family part bytes val2 bi1 i
+            i1 i2 i3 i4 s
+        | none => _root_.Aeneas.Std.Result.ok (Sum.inl none)
+      | none => _root_.Aeneas.Std.Result.ok (Sum.inl none)
+    else _root_.Aeneas.Std.Result.ok (Sum.inl none)
+  else _root_.Aeneas.Std.Result.ok (Sum.inr val)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::env::{leap_kernel::env::Environment}::recursor_family]:
+    Source: 'src/env.rs', lines 695:4-725:5 -/
+def env.Environment.recursor_family
+  (self : env.Environment) (n : Std.U32) : Result (Option Std.U32) := do
+  let i ← lift (UScalar.cast .Usize n)
+  let nk ←
+    verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+      env.NameKey.Insts.Leap_kernelStoragePageRecord self.name_keys i
+  match nk with
+  | env.NameKey.Str family part =>
+    let s ← lift (alloc.sync.Arc.deref part)
+    let bytes ← core.str.Str.as_bytes s
+    let i1 := Slice.len bytes
+    if i1 < 3#usize
+    then _root_.Aeneas.Std.Result.ok none
+    else
+      let i2 ← Slice.index_usize bytes 0#usize
+      if i2 != 114#u8
+      then _root_.Aeneas.Std.Result.ok none
+      else
+        let i3 ← Slice.index_usize bytes 1#usize
+        if i3 != 101#u8
+        then _root_.Aeneas.Std.Result.ok none
+        else
+          let i4 ← Slice.index_usize bytes 2#usize
+          if i4 != 99#u8
+          then _root_.Aeneas.Std.Result.ok none
+          else
+            let i5 := Slice.len bytes
+            let s1 : _root_.Sum _ (Option Std.U32) ←
+              if i5 = 3#usize
+              then _root_.Aeneas.Std.Result.ok (Sum.inl 0#usize)
+              else
+                do
+                let i6 ← Slice.index_usize bytes 3#usize
+                if i6 != 95#u8
+                then _root_.Aeneas.Std.Result.ok (Sum.inr none)
+                else
+                  let i7 := Slice.len bytes
+                  if i7 = 4#usize
+                  then _root_.Aeneas.Std.Result.ok (Sum.inr none)
+                  else
+                    let i8 ← Slice.index_usize bytes 4#usize
+                    if i8 = 48#u8
+                    then _root_.Aeneas.Std.Result.ok (Sum.inr none)
+                    else
+                      let s2 : _root_.Sum (Option Std.U32) Std.Usize ←
+                        env.Environment.recursor_family_loop self n family part
+                          bytes 0#usize 4#usize i8 i6 i4 i3 i2 s
+                      match s2 with
+                      | Sum.inl o => _root_.Aeneas.Std.Result.ok (Sum.inr o)
+                      | Sum.inr slot =>
+                        _root_.Aeneas.Std.Result.ok (Sum.inl slot)
+            match s1 with
+            | Sum.inl slot =>
+              let m ← lift (alloc.sync.Arc.deref self.decls)
+              let o ←
+                storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+                  U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+                  core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+                  (core.borrow.Borrow.Blanket Std.U32)
+                  PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m family
+              match o with
+              | some val =>
+                let d ← lift (alloc.sync.Arc.deref val)
+                match d.kind with
+                | env.Kind.Inductive _ _ _ _ _ nested all _ _ =>
+                  if slot = 0#usize
+                  then core.bool.Bool.then_some true family
+                  else
+                    let s2 := alloc.vec.Vec.deref all
+                    let o1 ← core.slice.Slice.first s2
+                    let b ←
+                      core.option.Option.Insts.CoreCmpPartialEqOption.eq
+                        (core.cmp.PartialEqShared core.cmp.PartialEqU32) o1
+                        (some family)
+                    if b
+                    then
+                      core.bool.Bool.then_some (Decidable.decide (slot <=
+                        nested)) family
+                    else core.bool.Bool.then_some false family
+                | _ => _root_.Aeneas.Std.Result.ok none
+              | none => _root_.Aeneas.Std.Result.ok none
+            | Sum.inr o => _root_.Aeneas.Std.Result.ok o
+  | _ => _root_.Aeneas.Std.Result.ok none
+
+/-- [leap_kernel::vlean::cert::capture_one_decl]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 533:12-536:13 -/
+@[rust_loop]
+def vlean.cert.capture_one_decl_loop0
+  (decl_stack : alloc.vec.Vec Std.U32) (all : alloc.vec.Vec Std.U32)
+  (ai : Std.Usize) :
+  Result (alloc.vec.Vec Std.U32)
+  := do
+  let i := alloc.vec.Vec.len all
+  if ai < i
+  then
+    let i1 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32) all
+        ai
+    let decl_stack1 ← alloc.vec.Vec.push decl_stack i1
+    let ai1 ← lift (Std.Usize.wrapping_add ai 1#usize)
+    vlean.cert.capture_one_decl_loop0 decl_stack1 all ai1
+  else _root_.Aeneas.Std.Result.ok decl_stack
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::capture_one_decl]: loop 1:
+    Source: 'src/vlean/cert.rs', lines 538:12-541:13 -/
+@[rust_loop]
+def vlean.cert.capture_one_decl_loop1
+  (decl_stack : alloc.vec.Vec Std.U32) (ctors : alloc.vec.Vec Std.U32)
+  (ci : Std.Usize) :
+  Result (alloc.vec.Vec Std.U32)
+  := do
+  let i := alloc.vec.Vec.len ctors
+  if ci < i
+  then
+    let i1 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32) ctors
+        ci
+    let decl_stack1 ← alloc.vec.Vec.push decl_stack i1
+    let ci1 ← lift (Std.Usize.wrapping_add ci 1#usize)
+    vlean.cert.capture_one_decl_loop1 decl_stack1 ctors ci1
+  else _root_.Aeneas.Std.Result.ok decl_stack
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::capture_one_decl]: loop 2:
+    Source: 'src/vlean/cert.rs', lines 551:12-556:9 -/
+@[rust_loop]
+def vlean.cert.capture_one_decl_loop2
+  (terms : term.Terms) (lits : vlean.hasher.ImplicitPins)
+  (decl_stack : alloc.vec.Vec Std.U32)
+  (expr_seen : std.collections.hash.set.HashSet Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (budget : limits.Budget)
+  (rules : alloc.vec.Vec env.Rule) (ri : Std.Usize) :
+  Result (_root_.Sum ((core.result.Result Unit (error_ast.Error
+    error.Diagnostic)) × (alloc.vec.Vec Std.U32) ×
+    (std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+    alloc.alloc.Global) × limits.Budget) ((alloc.vec.Vec Std.U32) ×
+    (std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+    alloc.alloc.Global) × limits.Budget))
+  := do
+  let i := alloc.vec.Vec.len rules
+  if ri < i
+  then
+    let r ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice env.Rule)
+        rules ri
+    let decl_stack1 ← alloc.vec.Vec.push decl_stack r.ctor
+    let r1 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice env.Rule)
+        rules ri
+    let (r2, expr_seen1, decl_stack2, budget1) ←
+      vlean.cert.collect_expr_consts terms r1.rhs expr_seen decl_stack1 lits
+        budget
+    match r2 with
+    | core.result.Result.Ok _ =>
+      let ri1 ← lift (Std.Usize.wrapping_add ri 1#usize)
+      vlean.cert.capture_one_decl_loop2 terms lits decl_stack2 expr_seen1
+        budget1 rules ri1
+    | core.result.Result.Err _ =>
+      _root_.Aeneas.Std.Result.ok (Sum.inl (r2, decl_stack2, expr_seen1,
+        budget1))
+  else _root_.Aeneas.Std.Result.ok (Sum.inr (decl_stack, expr_seen, budget))
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::capture_one_decl]:
+    Source: 'src/vlean/cert.rs', lines 496:0-571:1 -/
+def vlean.cert.capture_one_decl
+  (env1 : env.Environment) (terms : term.Terms) (n : Std.U32)
+  (implicit_pins : vlean.hasher.ImplicitPins) (include_implicit_lits : Bool)
+  (lits : vlean.hasher.ImplicitPins)
+  (recursor_resolver : vlean.cert.RecursorResolver)
+  (decl_stack : alloc.vec.Vec Std.U32)
+  (expr_seen : std.collections.hash.set.HashSet Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (block_recursors : std.collections.hash.map.HashMap Std.U32 (alloc.vec.Vec
+  Std.U32) rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (budget : limits.Budget) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    vlean.cert.RecursorResolver × (alloc.vec.Vec Std.U32) ×
+    (std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+    alloc.alloc.Global) × (std.collections.hash.map.HashMap Std.U32
+    (alloc.vec.Vec Std.U32) rustc_hash.FxBuildHasher alloc.alloc.Global) ×
+    limits.Budget)
+  := do
+  let m ← env.Environment.impl.decls env1
+  let o ←
+    storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+      U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+      core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+      (core.borrow.Borrow.Blanket Std.U32)
+      PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m n
+  match o with
+  | none =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), recursor_resolver,
+      decl_stack, expr_seen, block_recursors, budget)
+  | some decl =>
+    let d ← lift (alloc.sync.Arc.deref decl)
+    let (r, expr_seen1, decl_stack1, budget1) ←
+      vlean.cert.collect_expr_consts terms d.ty expr_seen decl_stack lits
+        budget
+    match r with
+    | core.result.Result.Ok _ =>
+      let d1 ← lift (alloc.sync.Arc.deref decl)
+      match d1.kind with
+      | env.Kind.Axiom =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+          recursor_resolver, decl_stack1, expr_seen1, block_recursors, budget1)
+      | env.Kind.Definition value _ =>
+        let (r1, expr_seen2, decl_stack2, budget2) ←
+          vlean.cert.collect_expr_consts terms value expr_seen1 decl_stack1
+            lits budget1
+        match r1 with
+        | core.result.Result.Ok _ =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+            recursor_resolver, decl_stack2, expr_seen2, block_recursors,
+            budget2)
+        | core.result.Result.Err _ =>
+          _root_.Aeneas.Std.Result.ok (r1, recursor_resolver, decl_stack2,
+            expr_seen2, block_recursors, budget2)
+      | env.Kind.Opaque =>
+        let d2 ← lift (alloc.sync.Arc.deref decl)
+        let o1 ←
+          core.option.Option.as_deref (core.ops.deref.DerefArc env.Identity)
+            d2.identity
+        match o1 with
+        | none =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+            recursor_resolver, decl_stack1, expr_seen1, block_recursors,
+            budget1)
+        | some i =>
+          match i with
+          | env.Identity.Body value b =>
+            if b
+            then
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                recursor_resolver, decl_stack1, expr_seen1, block_recursors,
+                budget1)
+            else
+              let (r1, expr_seen2, decl_stack2, budget2) ←
+                vlean.cert.collect_expr_consts terms value expr_seen1
+                  decl_stack1 lits budget1
+              match r1 with
+              | core.result.Result.Ok _ =>
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                  recursor_resolver, decl_stack2, expr_seen2, block_recursors,
+                  budget2)
+              | core.result.Result.Err _ =>
+                _root_.Aeneas.Std.Result.ok (r1, recursor_resolver,
+                  decl_stack2, expr_seen2, block_recursors, budget2)
+          | _ =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+              recursor_resolver, decl_stack1, expr_seen1, block_recursors,
+              budget1)
+      | env.Kind.Inductive _ _ ctors _ _ nested all _ _ =>
+        let s := alloc.vec.Vec.deref all
+        let (r1, recursor_resolver1, decl_stack2, block_recursors1, budget2) ←
+          vlean.cert.capture_inductive_block_recursors env1 s nested
+            recursor_resolver decl_stack1 block_recursors budget1
+        match r1 with
+        | core.result.Result.Ok _ =>
+          let decl_stack3 ←
+            vlean.cert.capture_one_decl_loop0 decl_stack2 all 0#usize
+          let decl_stack4 ←
+            vlean.cert.capture_one_decl_loop1 decl_stack3 ctors 0#usize
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+            recursor_resolver1, decl_stack4, expr_seen1, block_recursors1,
+            budget2)
+        | core.result.Result.Err _ =>
+          _root_.Aeneas.Std.Result.ok (r1, recursor_resolver1, decl_stack2,
+            expr_seen1, block_recursors1, budget2)
+      | env.Kind.Constructor induct _ _ =>
+        let decl_stack2 ← alloc.vec.Vec.push decl_stack1 induct
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+          recursor_resolver, decl_stack2, expr_seen1, block_recursors, budget1)
+      | env.Kind.Recursor _ _ _ _ rules _ _ =>
+        let o1 ← env.Environment.recursor_family env1 n
+        let decl_stack2 ←
+          match o1 with
+          | none => _root_.Aeneas.Std.Result.ok decl_stack1
+          | some family => alloc.vec.Vec.push decl_stack1 family
+        let s : _root_.Sum ((core.result.Result Unit (error_ast.Error
+          error.Diagnostic)) × (alloc.vec.Vec Std.U32) ×
+          (std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+          alloc.alloc.Global) × limits.Budget) ((alloc.vec.Vec Std.U32) ×
+          (std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+          alloc.alloc.Global) × limits.Budget) ←
+          vlean.cert.capture_one_decl_loop2 terms lits decl_stack2 expr_seen1
+            budget1 rules 0#usize
+        match s with
+        | Sum.inl t =>
+          let (r1, decl_stack3, expr_seen2, budget2) := t
+          _root_.Aeneas.Std.Result.ok (r1, recursor_resolver, decl_stack3,
+            expr_seen2, block_recursors, budget2)
+        | Sum.inr t =>
+          let (decl_stack3, expr_seen2, budget2) := t
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+            recursor_resolver, decl_stack3, expr_seen2, block_recursors,
+            budget2)
+      | env.Kind.Quot kind_str =>
+        let decl_stack2 ←
+          match implicit_pins.eq with
+          | none => _root_.Aeneas.Std.Result.ok decl_stack1
+          | some eq => alloc.vec.Vec.push decl_stack1 eq
+        if include_implicit_lits
+        then
+          let b ←
+            alloc.string.String.Insts.CoreCmpPartialEqStr.eq kind_str (toStr
+              "lift")
+          if b
+          then
+            match implicit_pins.quot_mk with
+            | none =>
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                recursor_resolver, decl_stack2, expr_seen1, block_recursors,
+                budget1)
+            | some qmk =>
+              let decl_stack3 ← alloc.vec.Vec.push decl_stack2 qmk
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                recursor_resolver, decl_stack3, expr_seen1, block_recursors,
+                budget1)
+          else
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+              recursor_resolver, decl_stack2, expr_seen1, block_recursors,
+              budget1)
+        else
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+            recursor_resolver, decl_stack2, expr_seen1, block_recursors,
+            budget1)
+    | core.result.Result.Err _ =>
+      _root_.Aeneas.Std.Result.ok (r, recursor_resolver, decl_stack1,
+        expr_seen1, block_recursors, budget1)
+
+/-- [leap_kernel::vlean::cert::capture_cone]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 466:4-493:1 -/
+@[rust_loop]
+def vlean.cert.capture_cone_loop
+  (decl_stack : alloc.vec.Vec Std.U32) (env1 : env.Environment)
+  (terms : term.Terms) (copy_of : storage.Map Std.U32 Std.U32)
+  (minted : storage.Map Std.U32 Std.U32)
+  (implicit_pins : vlean.hasher.ImplicitPins) (include_implicit_lits : Bool)
+  (recursor_resolver : vlean.cert.RecursorResolver)
+  (expr_seen : std.collections.hash.set.HashSet Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (predecessor_decls : std.collections.hash.set.HashSet Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (original_names : std.collections.hash.map.HashMap Std.U32 Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (block_recursors : std.collections.hash.map.HashMap Std.U32 (alloc.vec.Vec
+  Std.U32) rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (budget : limits.Budget) (lits : vlean.hasher.ImplicitPins) (ticks : Std.U32)
+  :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    vlean.cert.RecursorResolver × (alloc.vec.Vec Std.U32) ×
+    (std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+    alloc.alloc.Global) × (std.collections.hash.set.HashSet Std.U32
+    rustc_hash.FxBuildHasher alloc.alloc.Global) ×
+    (std.collections.hash.map.HashMap Std.U32 Std.U32 rustc_hash.FxBuildHasher
+    alloc.alloc.Global) × (std.collections.hash.map.HashMap Std.U32
+    (alloc.vec.Vec Std.U32) rustc_hash.FxBuildHasher alloc.alloc.Global) ×
+    limits.Budget)
+  := do
+  let (o, decl_stack1) ← alloc.vec.Vec.pop alloc.alloc.Global decl_stack
+  match o with
+  | none =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), recursor_resolver,
+      decl_stack1, expr_seen, predecessor_decls, original_names,
+      block_recursors, budget)
+  | some n =>
+    let ticks1 ← lift (core.num.U32.wrapping_add ticks 1#u32)
+    let i ← lift (ticks1 &&& 255#u32)
+    let s ←
+      if i = 0#u32
+      then
+        do
+        let (r, budget1) ← limits.Budget.check_cancel budget
+        match r with
+        | core.result.Result.Ok _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (decl_stack1, budget1))
+        | core.result.Result.Err _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (r, recursor_resolver,
+            decl_stack1, expr_seen, predecessor_decls, original_names,
+            block_recursors, budget1))
+      else _root_.Aeneas.Std.Result.ok (Sum.inl (decl_stack1, budget))
+    match s with
+    | Sum.inl p =>
+      let (decl_stack2, budget1) := p
+      let m ← env.Environment.impl.decls env1
+      let b ←
+        storage.Map.contains_key U32.Insts.CoreHashHash core.cmp.EqU32
+          U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+          core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+          (core.borrow.Borrow.Blanket Std.U32)
+          PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m n
+      if b
+      then
+        let (b1, predecessor_decls1) ←
+          std.collections.hash.set.HashSet.insert core.cmp.EqU32
+            U32.Insts.CoreHashHash
+            rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+            predecessor_decls n
+        if b1
+        then
+          let (r, original_names1, budget2) ←
+            vlean.cert.record_original_name_chain env1 copy_of minted n
+              original_names budget1
+          match r with
+          | core.result.Result.Ok _ =>
+            let (r1, recursor_resolver1, decl_stack3, expr_seen1,
+              block_recursors1, budget3) ←
+              vlean.cert.capture_one_decl env1 terms n implicit_pins
+                include_implicit_lits lits recursor_resolver decl_stack2
+                expr_seen block_recursors budget2
+            match r1 with
+            | core.result.Result.Ok _ =>
+              vlean.cert.capture_cone_loop decl_stack3 env1 terms copy_of
+                minted implicit_pins include_implicit_lits recursor_resolver1
+                expr_seen1 predecessor_decls1 original_names1 block_recursors1
+                budget3 lits ticks1
+            | core.result.Result.Err _ =>
+              _root_.Aeneas.Std.Result.ok (r1, recursor_resolver1, decl_stack3,
+                expr_seen1, predecessor_decls1, original_names1,
+                block_recursors1, budget3)
+          | core.result.Result.Err _ =>
+            _root_.Aeneas.Std.Result.ok (r, recursor_resolver, decl_stack2,
+              expr_seen, predecessor_decls1, original_names1, block_recursors,
+              budget2)
+        else
+          vlean.cert.capture_cone_loop decl_stack2 env1 terms copy_of minted
+            implicit_pins include_implicit_lits recursor_resolver expr_seen
+            predecessor_decls1 original_names block_recursors budget1 lits
+            ticks1
+      else
+        vlean.cert.capture_cone_loop decl_stack2 env1 terms copy_of minted
+          implicit_pins include_implicit_lits recursor_resolver expr_seen
+          predecessor_decls original_names block_recursors budget1 lits ticks1
+    | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::capture_cone]:
+    Source: 'src/vlean/cert.rs', lines 445:0-493:1 -/
+def vlean.cert.capture_cone
+  (env1 : env.Environment) (terms : term.Terms)
+  (copy_of : storage.Map Std.U32 Std.U32)
+  (minted : storage.Map Std.U32 Std.U32)
+  (implicit_pins : vlean.hasher.ImplicitPins) (include_implicit_lits : Bool)
+  (recursor_resolver : vlean.cert.RecursorResolver)
+  (decl_stack : alloc.vec.Vec Std.U32)
+  (expr_seen : std.collections.hash.set.HashSet Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (predecessor_decls : std.collections.hash.set.HashSet Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (original_names : std.collections.hash.map.HashMap Std.U32 Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (block_recursors : std.collections.hash.map.HashMap Std.U32 (alloc.vec.Vec
+  Std.U32) rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (budget : limits.Budget) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    vlean.cert.RecursorResolver × (alloc.vec.Vec Std.U32) ×
+    (std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+    alloc.alloc.Global) × (std.collections.hash.set.HashSet Std.U32
+    rustc_hash.FxBuildHasher alloc.alloc.Global) ×
+    (std.collections.hash.map.HashMap Std.U32 Std.U32 rustc_hash.FxBuildHasher
+    alloc.alloc.Global) × (std.collections.hash.map.HashMap Std.U32
+    (alloc.vec.Vec Std.U32) rustc_hash.FxBuildHasher alloc.alloc.Global) ×
+    limits.Budget)
+  := do
+  let lits ←
+    if include_implicit_lits
+    then _root_.Aeneas.Std.Result.ok implicit_pins
+    else vlean.hasher.ImplicitPins.Insts.CoreDefaultDefault.default
+  vlean.cert.capture_cone_loop decl_stack env1 terms copy_of minted
+    implicit_pins include_implicit_lits recursor_resolver expr_seen
+    predecessor_decls original_names block_recursors budget lits 0#u32
+
+/-- [leap_kernel::vlean::cert::extract_cert_value_roots]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 321:4-332:5 -/
+@[rust_loop]
+def vlean.cert.extract_cert_value_roots_loop
+  (terms : term.Terms) (value : Std.U32) (out : alloc.vec.Vec Std.U32)
+  (cur : Std.U32) (lets : Std.Usize) :
+  Result ((alloc.vec.Vec Std.U32) × Std.U32)
+  := do
+  let s ←
+    if lets < 3#usize
+    then
+      do
+      let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+      let nv ← scope_backend.Storage.view_node s1 cur
+      match nv with
+      | scope_backend.NodeView.Let _ val body =>
+        let s2 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+        let nv1 ← scope_backend.Storage.view_node s2 val
+        let out1 ←
+          match nv1 with
+          | scope_backend.NodeView.Const ax _ => alloc.vec.Vec.push out ax
+          | _ => _root_.Aeneas.Std.Result.ok out
+        let lets1 ← lift (Std.Usize.wrapping_add lets 1#usize)
+        _root_.Aeneas.Std.Result.ok (Sum.inr (terms, value, out1, body, lets1))
+      | _ => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+    else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+  match s with
+  | Sum.inl _ => _root_.Aeneas.Std.Result.ok (out, cur)
+  | Sum.inr t =>
+    let (t1, i, v, i1, i2) := t
+    vlean.cert.extract_cert_value_roots_loop t1 i v i1 i2
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::extract_cert_value_roots]:
+    Source: 'src/vlean/cert.rs', lines 318:0-338:1 -/
+def vlean.cert.extract_cert_value_roots
+  (terms : term.Terms) (value : Std.U32) (out : alloc.vec.Vec Std.U32) :
+  Result (alloc.vec.Vec Std.U32)
+  := do
+  let (out1, cur) ←
+    vlean.cert.extract_cert_value_roots_loop terms value out value 0#usize
+  let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+  let nv ← scope_backend.Storage.view_node s cur
+  match nv with
+  | scope_backend.NodeView.App _ arg4 =>
+    let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+    let nv1 ← scope_backend.Storage.view_node s1 arg4
+    match nv1 with
+    | scope_backend.NodeView.Const sentinel _ =>
+      alloc.vec.Vec.push out1 sentinel
+    | _ => _root_.Aeneas.Std.Result.ok out1
+  | _ => _root_.Aeneas.Std.Result.ok out1
+
+/-- [leap_kernel::vlean::cert::resolve_canonical_implicit_pin]:
+    Source: 'src/vlean/cert.rs', lines 254:0-264:1 -/
+def vlean.cert.resolve_canonical_implicit_pin
+  (input : parse.Input) (context : synthetic.Context) (spelling : Str) :
+  Result (Option Std.U32)
+  := do
+  let o ← parse.views.Input.spelling input spelling
+  match o with
+  | some val =>
+    let o1 ← synthetic.resolve input.env context spelling
+    match o1 with
+    | none => _root_.Aeneas.Std.Result.ok none
+    | some ctx_n =>
+      if ctx_n = val
+      then _root_.Aeneas.Std.Result.ok o
+      else _root_.Aeneas.Std.Result.ok none
+  | none => _root_.Aeneas.Std.Result.ok none
+
+/-- [leap_kernel::vlean::cert::{leap_kernel::vlean::cert::RecursorResolver}::resolve_accepted]:
+    Source: 'src/vlean/cert.rs', lines 208:4-221:5 -/
+def vlean.cert.RecursorResolver.resolve_accepted
+  (self : vlean.cert.RecursorResolver) (env1 : env.Environment)
+  (budget : limits.Budget) :
+  Result ((core.result.Result (Option Std.U32) (error_ast.Error
+    error.Diagnostic)) × vlean.cert.RecursorResolver × limits.Budget)
+  := do
+  let o ←
+    vlean.cert.RecursorResolver.lookup_str_child env1 0#u32 (toStr "VLean")
+  let s : _root_.Sum Unit ((core.result.Result (Option Std.U32)
+    (error_ast.Error error.Diagnostic)) × vlean.cert.RecursorResolver ×
+    limits.Budget) ←
+    match o with
+    | none => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+    | some vlean1 =>
+      do
+      let o1 ←
+        vlean.cert.RecursorResolver.lookup_str_child env1 vlean1 (toStr
+          "Accepted")
+      let s1 : _root_.Sum Unit ((core.result.Result (Option Std.U32)
+        (error_ast.Error error.Diagnostic)) × vlean.cert.RecursorResolver ×
+        limits.Budget) ←
+        match o1 with
+        | none => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+        | some acc =>
+          do
+          let b ← vlean.cert.is_canonical_vlean_accepted env1 acc
+          let s2 : _root_.Sum _ ((core.result.Result (Option Std.U32)
+            (error_ast.Error error.Diagnostic)) × _ × _) ←
+            if b
+            then
+              do
+              let m ← env.Environment.impl.decls env1
+              let b1 ←
+                storage.Map.contains_key U32.Insts.CoreHashHash core.cmp.EqU32
+                  U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+                  core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+                  (core.borrow.Borrow.Blanket Std.U32)
+                  PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m acc
+              if b1
+              then
+                _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Ok o1,
+                  self, budget))
+              else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+            else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+          match s2 with
+          | Sum.inl _ => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+          | Sum.inr _ => _root_.Aeneas.Std.Result.ok s2
+      match s1 with
+      | Sum.inl _ => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      | Sum.inr _ => _root_.Aeneas.Std.Result.ok s1
+  match s with
+  | Sum.inl _ =>
+    let (r, self1, budget1) ←
+      vlean.cert.RecursorResolver.ensure_scan self env1 budget
+    match r with
+    | core.result.Result.Ok _ =>
+      match self1.fallback_scan with
+      | none =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok none,
+          { fallback_scan := none }, budget1)
+      | some p =>
+        let (acc, _) := p
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok acc,
+          { fallback_scan := self1.fallback_scan }, budget1)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1, budget1)
+  | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+
+/-- [leap_kernel::vlean::cert::{leap_kernel::vlean::cert::RecursorResolver}::new]:
+    Source: 'src/vlean/cert.rs', lines 192:4-194:5 -/
+def vlean.cert.RecursorResolver.new : Result vlean.cert.RecursorResolver := do
+  _root_.Aeneas.Std.Result.ok { fallback_scan := none }
+
+/-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::copy_name_maps]:
+    Source: 'src/parse/views.rs', lines 1120:4-1124:5 -/
+def parse.views.Input.copy_name_maps
+  (self : parse.Input) :
+  Result ((storage.Map Std.U32 Std.U32) × (storage.Map Std.U32 Std.U32))
+  := do
+  _root_.Aeneas.Std.Result.ok (self.views.copy_of, self.views.minted)
+
+/-- [leap_kernel::limits::{leap_kernel::limits::Budget}::from]:
+    Source: 'src/limits.rs', lines 211:4-213:5 -/
+def limits.Budget.from (limits1 : limits.Limits) : Result limits.Budget := do
+  _root_.Aeneas.Std.Result.ok
+    { left := limits1.heartbeats, cancel := limits1.cancel, reached := none }
+
+/-- [leap_kernel::vlean::cert::capture_certified_job]:
+    Source: 'src/vlean/cert.rs', lines 345:0-442:1 -/
+def vlean.cert.capture_certified_job
+  (input : parse.Input) (d : env.Decl) (value : Std.U32)
+  (vlean_sound : Std.U32) (context : synthetic.Context)
+  (limits1 : limits.Limits) :
+  Result (core.result.Result vlean.cert.CertifiedJob (error_ast.Error
+    error.Diagnostic))
+  := do
+  let budget ← limits.Budget.from limits1
+  let (r, budget1) ← limits.Budget.check_cancel budget
+  match r with
+  | core.result.Result.Ok _ =>
+    let o ←
+      vlean.cert.resolve_canonical_implicit_pin input context (toStr "Eq")
+    let o1 ←
+      vlean.cert.resolve_canonical_implicit_pin input context (toStr "Quot.mk")
+    let o2 ←
+      vlean.cert.resolve_canonical_implicit_pin input context (toStr "Nat")
+    let o3 ←
+      vlean.cert.resolve_canonical_implicit_pin input context (toStr "String")
+    let o4 ←
+      vlean.cert.resolve_canonical_implicit_pin input context (toStr
+        "String.ofList")
+    let o5 ←
+      vlean.cert.resolve_canonical_implicit_pin input context (toStr
+        "List.nil")
+    let o6 ←
+      vlean.cert.resolve_canonical_implicit_pin input context (toStr
+        "List.cons")
+    let o7 ←
+      vlean.cert.resolve_canonical_implicit_pin input context (toStr "Char")
+    let o8 ←
+      vlean.cert.resolve_canonical_implicit_pin input context (toStr
+        "Char.ofNat")
+    let recursor_resolver ← vlean.cert.RecursorResolver.new
+    let (r1, recursor_resolver1, budget2) ←
+      vlean.cert.RecursorResolver.resolve_accepted recursor_resolver 
+        input.env budget1
+    match r1 with
+    | core.result.Result.Ok val =>
+      let (copy_of, minted) ← parse.views.Input.copy_name_maps input
+      let predecessor_decls ←
+        std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default
+          Std.U32 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let original_names ←
+        std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+          Std.U32 Std.U32 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let block_recursors ←
+        std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+          Std.U32 (alloc.vec.Vec Std.U32)
+          rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let (r2, original_names1, budget3) ←
+        vlean.cert.record_original_name_chain input.env copy_of minted 
+          d.name original_names budget2
+      match r2 with
+      | core.result.Result.Ok _ =>
+        let expr_seen ←
+          std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default
+            Std.U32 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+        let (r3, expr_seen1, decl_stack, budget4) ←
+          vlean.cert.collect_expr_consts input.t d.ty expr_seen
+            (alloc.vec.Vec.new Std.U32)
+            {
+              eq := o,
+              quot_mk := o1,
+              nat := o2,
+              string := o3,
+              string_of_list := o4,
+              list_nil := o5,
+              list_cons := o6,
+              char_ty := o7,
+              char_of_nat := o8
+            } budget3
+        match r3 with
+        | core.result.Result.Ok _ =>
+          let (r4, recursor_resolver2, _, _, predecessor_decls1,
+            original_names2, block_recursors1, budget5) ←
+            vlean.cert.capture_cone input.env input.t copy_of minted
+              {
+                eq := o,
+                quot_mk := o1,
+                nat := o2,
+                string := o3,
+                string_of_list := o4,
+                list_nil := o5,
+                list_cons := o6,
+                char_ty := o7,
+                char_of_nat := o8
+              } true recursor_resolver1 decl_stack expr_seen1 predecessor_decls
+              original_names1 block_recursors budget4
+          match r4 with
+          | core.result.Result.Ok _ =>
+            let perm_stack ←
+              alloc.vec.Vec.push (alloc.vec.Vec.new Std.U32) vlean_sound
+            let perm_stack1 ←
+              match val with
+              | none => _root_.Aeneas.Std.Result.ok perm_stack
+              | some acc => alloc.vec.Vec.push perm_stack acc
+            let perm_stack2 ←
+              vlean.cert.extract_cert_value_roots input.t value perm_stack1
+            let perm_expr_seen ←
+              std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default
+                Std.U32 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+            let (r5, _, _, _, predecessor_decls2, original_names3,
+              block_recursors2, _) ←
+              vlean.cert.capture_cone input.env input.t copy_of minted
+                {
+                  eq := o,
+                  quot_mk := o1,
+                  nat := o2,
+                  string := o3,
+                  string_of_list := o4,
+                  list_nil := o5,
+                  list_cons := o6,
+                  char_ty := o7,
+                  char_of_nat := o8
+                } false recursor_resolver2 perm_stack2 perm_expr_seen
+                predecessor_decls1 original_names2 block_recursors1 budget5
+            match r5 with
+            | core.result.Result.Ok _ =>
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Ok
+                {
+                  predecessor_decls := predecessor_decls2,
+                  original_names := original_names3,
+                  block_recursors := block_recursors2,
+                  implicit_pins :=
+                    {
+                      eq := o,
+                      quot_mk := o1,
+                      nat := o2,
+                      string := o3,
+                      string_of_list := o4,
+                      list_nil := o5,
+                      list_cons := o6,
+                      char_ty := o7,
+                      char_of_nat := o8
+                    },
+                  vlean_sound,
+                  vlean_accepted := val
+                })
+            | core.result.Result.Err e =>
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+          | core.result.Result.Err e =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+
+/-- [leap_kernel::vlean::cert::certificate_candidate_head]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 276:4-284:5 -/
+@[rust_loop]
+def vlean.cert.certificate_candidate_head_loop
+  (env1 : env.Environment) (terms : term.Terms) (value : Std.U32)
+  (cur : Std.U32) (lets : Std.Usize) :
+  Result Std.U32
+  := do
+  let s ←
+    if lets < 3#usize
+    then
+      do
+      let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+      let nv ← scope_backend.Storage.view_node s1 cur
+      match nv with
+      | scope_backend.NodeView.Let _ _ body =>
+        let lets1 ← lift (Std.Usize.wrapping_add lets 1#usize)
+        _root_.Aeneas.Std.Result.ok (Sum.inr (env1, terms, value, body, lets1))
+      | _ => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+    else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+  match s with
+  | Sum.inl _ => _root_.Aeneas.Std.Result.ok cur
+  | Sum.inr t =>
+    let (e, t1, i, i1, i2) := t
+    vlean.cert.certificate_candidate_head_loop e t1 i i1 i2
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::certificate_candidate_head]:
+    Source: 'src/vlean/cert.rs', lines 269:0-314:1 -/
+def vlean.cert.certificate_candidate_head
+  (env1 : env.Environment) (terms : term.Terms) (value : Std.U32) :
+  Result (Option Std.U32)
+  := do
+  let cur ←
+    vlean.cert.certificate_candidate_head_loop env1 terms value value 0#usize
+  let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+  let nv ← scope_backend.Storage.view_node s cur
+  match nv with
+  | scope_backend.NodeView.App f3 arg4 =>
+    let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+    let nv1 ← scope_backend.Storage.view_node s1 arg4
+    let b ←
+      match nv1 with
+      | scope_backend.NodeView.Const _ b1 =>
+        if b1
+        then _root_.Aeneas.Std.Result.ok true
+        else _root_.Aeneas.Std.Result.ok false
+      | _ => _root_.Aeneas.Std.Result.ok false
+    if b
+    then
+      let s2 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+      let nv2 ← scope_backend.Storage.view_node s2 f3
+      match nv2 with
+      | scope_backend.NodeView.App f2 _ =>
+        let s3 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+        let nv3 ← scope_backend.Storage.view_node s3 f2
+        match nv3 with
+        | scope_backend.NodeView.App f1 claim_lit =>
+          let s4 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+          let nv4 ← scope_backend.Storage.view_node s4 claim_lit
+          let b1 ←
+            match nv4 with
+            | scope_backend.NodeView.Str => _root_.Aeneas.Std.Result.ok true
+            | _ => _root_.Aeneas.Std.Result.ok false
+          if b1
+          then
+            let s5 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+            let nv5 ← scope_backend.Storage.view_node s5 f1
+            match nv5 with
+            | scope_backend.NodeView.App head name_lit =>
+              let s6 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+              let nv6 ← scope_backend.Storage.view_node s6 name_lit
+              let b2 ←
+                match nv6 with
+                | scope_backend.NodeView.Str =>
+                  _root_.Aeneas.Std.Result.ok true
+                | _ => _root_.Aeneas.Std.Result.ok false
+              if b2
+              then
+                let s7 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                let nv7 ← scope_backend.Storage.view_node s7 head
+                match nv7 with
+                | scope_backend.NodeView.Const c b3 =>
+                  if b3
+                  then
+                    let b4 ← vlean.cert.is_canonical_vlean_sound env1 c
+                    if b4
+                    then
+                      let m ← env.Environment.impl.decls env1
+                      let b5 ←
+                        storage.Map.contains_key U32.Insts.CoreHashHash
+                          core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+                          U32.Insts.CoreHashHash core.cmp.EqU32
+                          U32.Insts.Leap_kernelStorageStableHash
+                          (core.borrow.Borrow.Blanket Std.U32)
+                          PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m c
+                      if b5
+                      then _root_.Aeneas.Std.Result.ok (some c)
+                      else _root_.Aeneas.Std.Result.ok none
+                    else _root_.Aeneas.Std.Result.ok none
+                  else _root_.Aeneas.Std.Result.ok none
+                | _ => _root_.Aeneas.Std.Result.ok none
+              else _root_.Aeneas.Std.Result.ok none
+            | _ => _root_.Aeneas.Std.Result.ok none
+          else _root_.Aeneas.Std.Result.ok none
+        | _ => _root_.Aeneas.Std.Result.ok none
+      | _ => _root_.Aeneas.Std.Result.ok none
+    else _root_.Aeneas.Std.Result.ok none
+  | _ => _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::remove]:
     Source: 'src/storage.rs', lines 701:4-722:5 -/
@@ -57881,7 +60196,7 @@ impl_def term.TermsCheckpoint.Insts.CoreCmpPartialEqTermsCheckpoint :
 }
 
 /-- [leap_kernel::parse::validate_signature]:
-    Source: 'src/parse.rs', lines 3597:0-3604:1 -/
+    Source: 'src/parse.rs', lines 3674:0-3681:1 -/
 def parse.validate_signature
   (t : term.Terms) (env1 : env.Environment) (context : synthetic.Context)
   (decl : env.Decl) :
@@ -57968,7 +60283,7 @@ def node_memo.NodeMemo.replace
     _root_.Aeneas.Std.Result.ok (t1, { nm with pages := v1 })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mark_dependency]:
-    Source: 'src/parse.rs', lines 2531:4-2535:5 -/
+    Source: 'src/parse.rs', lines 2566:4-2570:5 -/
 def parse.Input.mark_dependency
   (self : parse.Input) (e : Std.U32) : Result (Bool × parse.Input) := do
   let i ← lift (UScalar.cast .Usize e)
@@ -57988,7 +60303,7 @@ def parse.Input.mark_dependency
     else _root_.Aeneas.Std.Result.ok (old, { self with dependencies := nm })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{impl core::ops::function::Fn<(&'_1 str,), core::option::Option<u32>> for leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{closure}<'_0>}::call]:
-    Source: 'src/parse.rs', lines 2561:48-2561:74 -/
+    Source: 'src/parse.rs', lines 2596:48-2596:74 -/
 def
   parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
   (c : parse.Input.string_literal_support.closure) (tupled_args : Str) :
@@ -57997,7 +60312,7 @@ def
   parse.views.Input.spelling c tupled_args
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{impl core::ops::function::FnMut<(&'_1 str,), core::option::Option<u32>> for leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{closure}<'_0>}::call_mut]:
-    Source: 'src/parse.rs', lines 2561:48-2561:74 -/
+    Source: 'src/parse.rs', lines 2596:48-2596:74 -/
 def
   parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnMutTupleShared1StrOptionU32.call_mut
   (state : parse.Input.string_literal_support.closure) (args : Str) :
@@ -58009,7 +60324,7 @@ def
   _root_.Aeneas.Std.Result.ok (o, state)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{impl core::ops::function::FnOnce<(&'_1 str,), core::option::Option<u32>> for leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 2561:48-2561:74 -/
+    Source: 'src/parse.rs', lines 2596:48-2596:74 -/
 def
   parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnOnceTupleShared1StrOptionU32.call_once
   (c : parse.Input.string_literal_support.closure) (s : Str) :
@@ -58021,7 +60336,7 @@ def
   _root_.Aeneas.Std.Result.ok o
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{impl core::ops::function::FnOnce<(&'_1 str,), core::option::Option<u32>> for leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 2561:48-2561:74 -/
+    Source: 'src/parse.rs', lines 2596:48-2596:74 -/
 @[reducible]
 def
   parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnOnceTupleShared1StrOptionU32
@@ -58032,7 +60347,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{impl core::ops::function::FnMut<(&'_1 str,), core::option::Option<u32>> for leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 2561:48-2561:74 -/
+    Source: 'src/parse.rs', lines 2596:48-2596:74 -/
 @[reducible]
 def
   parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnMutTupleShared1StrOptionU32
@@ -58045,7 +60360,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{impl core::ops::function::Fn<(&'_1 str,), core::option::Option<u32>> for leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 2561:48-2561:74 -/
+    Source: 'src/parse.rs', lines 2596:48-2596:74 -/
 @[reducible]
 def
   parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32
@@ -58068,7 +60383,7 @@ def term.STRING_LITERAL_NAMES : Array Str 10#usize :=
     ]
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::literal_dependencies::{impl core::ops::function::FnOnce<(), alloc::string::String> for leap_kernel::parse::{leap_kernel::parse::Input}::literal_dependencies::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/parse.rs', lines 2546:67-2546:112 -/
+    Source: 'src/parse.rs', lines 2581:67-2581:112 -/
 def
   parse.Input.literal_dependencies.closure.Insts.CoreOpsFunctionFnOnceTupleString.call_once
   (c : parse.Input.literal_dependencies.closure) (_ : Unit) :
@@ -58089,7 +60404,7 @@ def
   core.hint.must_use s
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::literal_dependencies::{impl core::ops::function::FnOnce<(), alloc::string::String> for leap_kernel::parse::{leap_kernel::parse::Input}::literal_dependencies::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/parse.rs', lines 2546:67-2546:112 -/
+    Source: 'src/parse.rs', lines 2581:67-2581:112 -/
 @[reducible]
 def
   parse.Input.literal_dependencies.closure.Insts.CoreOpsFunctionFnOnceTupleString
@@ -58100,7 +60415,7 @@ def
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::get_dependency]:
-    Source: 'src/parse/views.rs', lines 1296:4-1299:5 -/
+    Source: 'src/parse/views.rs', lines 1311:4-1314:5 -/
 def parse.views.Input.get_dependency
   (self : parse.Input) («name» : Std.U32) :
   Result (core.result.Result env.Decl (error_ast.Error error.Diagnostic))
@@ -58112,7 +60427,7 @@ def parse.views.Input.get_dependency
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::literal_dependencies]: loop 0:
-    Source: 'src/parse.rs', lines 2544:20-2552:5 -/
+    Source: 'src/parse.rs', lines 2579:20-2587:5 -/
 @[rust_loop]
 def parse.Input.literal_dependencies_loop
   (iter : core.slice.iter.Iter Str) (self : parse.Input) :
@@ -58155,7 +60470,7 @@ def parse.Input.literal_dependencies_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::literal_dependencies]:
-    Source: 'src/parse.rs', lines 2543:4-2552:5 -/
+    Source: 'src/parse.rs', lines 2578:4-2587:5 -/
 def parse.Input.literal_dependencies
   (self : parse.Input) (names : Slice Str) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -58174,7 +60489,7 @@ def nbe.canonical_string_package
   nbe.string_schema.supported t env1 known
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support]:
-    Source: 'src/parse.rs', lines 2556:4-2567:5 -/
+    Source: 'src/parse.rs', lines 2591:4-2602:5 -/
 def parse.Input.string_literal_support
   (self : parse.Input) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -58211,7 +60526,7 @@ def term.NAT_LITERAL_NAMES : Array Str 3#usize :=
   Array.make 3#usize [ toStr "Nat", toStr "Nat.zero", toStr "Nat.succ" ]
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_dependencies_loop]: loop 0:
-    Source: 'src/parse.rs', lines 2485:8-2530:5 -/
+    Source: 'src/parse.rs', lines 2520:8-2565:5 -/
 @[rust_loop]
 def parse.Input.check_dependencies_loop_loop
   (todo : alloc.vec.Vec Std.U32) (self : parse.Input) :
@@ -58402,7 +60717,7 @@ def parse.Input.check_dependencies_loop_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_dependencies_loop]:
-    Source: 'src/parse.rs', lines 2484:4-2530:5 -/
+    Source: 'src/parse.rs', lines 2519:4-2565:5 -/
 @[reducible]
 def parse.Input.check_dependencies_loop
   (self : parse.Input) (todo : alloc.vec.Vec Std.U32) :
@@ -58456,7 +60771,7 @@ def parse.StreamMemo.test_and_set_deps_ok
     _root_.Aeneas.Std.Result.ok (i2 != 0#u64, { self with deps_ok := v })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_dependencies_monotonic_loop]: loop 0:
-    Source: 'src/parse.rs', lines 2444:8-2482:5 -/
+    Source: 'src/parse.rs', lines 2479:8-2517:5 -/
 @[rust_loop]
 def parse.Input.check_dependencies_monotonic_loop_loop
   (todo : alloc.vec.Vec Std.U32) (self : parse.Input) :
@@ -58572,7 +60887,7 @@ def parse.Input.check_dependencies_monotonic_loop_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_dependencies_monotonic_loop]:
-    Source: 'src/parse.rs', lines 2443:4-2482:5 -/
+    Source: 'src/parse.rs', lines 2478:4-2517:5 -/
 @[reducible]
 def parse.Input.check_dependencies_monotonic_loop
   (self : parse.Input) (todo : alloc.vec.Vec Std.U32) :
@@ -58610,7 +60925,7 @@ def parse.StreamMemo.set_deps_ok
     _root_.Aeneas.Std.Result.ok { self with deps_ok := v }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_dependencies_monotonic]:
-    Source: 'src/parse.rs', lines 2430:4-2441:5 -/
+    Source: 'src/parse.rs', lines 2465:4-2476:5 -/
 def parse.Input.check_dependencies_monotonic
   (self : parse.Input) (root : Std.U32) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -58685,7 +61000,7 @@ def node_memo.NodeMemo.cover
   else _root_.Aeneas.Std.Result.ok self
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_dependencies]:
-    Source: 'src/parse.rs', lines 2406:4-2425:5 -/
+    Source: 'src/parse.rs', lines 2441:4-2460:5 -/
 def parse.Input.check_dependencies
   (self : parse.Input) (e : Std.U32) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -58718,7 +61033,7 @@ def parse.Input.check_dependencies
       _root_.Aeneas.Std.Result.ok (result, { self2 with dep_todo := todo3 })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, usize),), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/parse.rs', lines 2261:56-2261:75 -/
+    Source: 'src/parse.rs', lines 2296:56-2296:75 -/
 def
   parse.Input.check_uninterpreted_expr.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared0PairU32UsizeBool.call_mut
   (c : parse.Input.check_uninterpreted_expr.closure)
@@ -58729,7 +61044,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (n = c), c)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, usize),), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 2261:56-2261:75 -/
+    Source: 'src/parse.rs', lines 2296:56-2296:75 -/
 def
   parse.Input.check_uninterpreted_expr.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0PairU32UsizeBool.call_once
   (c : parse.Input.check_uninterpreted_expr.closure)
@@ -58742,7 +61057,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, usize),), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{closure}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 2261:56-2261:75 -/
+    Source: 'src/parse.rs', lines 2296:56-2296:75 -/
 @[reducible]
 def
   parse.Input.check_uninterpreted_expr.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0PairU32UsizeBool
@@ -58753,7 +61068,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, usize),), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{closure}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 2261:56-2261:75 -/
+    Source: 'src/parse.rs', lines 2296:56-2296:75 -/
 @[reducible]
 def
   parse.Input.check_uninterpreted_expr.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared0PairU32UsizeBool
@@ -58766,7 +61081,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr]: loop 1:
-    Source: 'src/parse.rs', lines 2283:20-2287:21 -/
+    Source: 'src/parse.rs', lines 2318:20-2322:21 -/
 @[rust_loop]
 def parse.Input.check_uninterpreted_expr_loop0_loop0
   (params : Slice Std.U32) (iter : core.slice.iter.Iter Std.U32)
@@ -58798,7 +61113,7 @@ def parse.Input.check_uninterpreted_expr_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr]: loop 0:
-    Source: 'src/parse.rs', lines 2247:8-2320:5 -/
+    Source: 'src/parse.rs', lines 2282:8-2355:5 -/
 @[rust_loop]
 def parse.Input.check_uninterpreted_expr_loop0
   (params : Slice Std.U32) (scope : Slice (Std.U32 × Std.Usize))
@@ -59117,7 +61432,7 @@ def parse.Input.check_uninterpreted_expr_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr]:
-    Source: 'src/parse.rs', lines 2234:4-2320:5 -/
+    Source: 'src/parse.rs', lines 2269:4-2355:5 -/
 def parse.Input.check_uninterpreted_expr
   (self : parse.Input) (root : Std.U32) (params : Slice Std.U32)
   (scope : Slice (Std.U32 × Std.Usize)) (rejects_unsafe : Bool) :
@@ -59151,7 +61466,7 @@ def parse.Input.check_uninterpreted_expr
     | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::declaration_scope_error]:
-    Source: 'src/parse.rs', lines 2222:4-2226:5 -/
+    Source: 'src/parse.rs', lines 2257:4-2261:5 -/
 def parse.Input.declaration_scope_error
   (self : parse.Input) (error1 : error_ast.Error error.Diagnostic)
   («name» : Std.U32) (expr : Std.U32) :
@@ -59174,7 +61489,7 @@ def scope_backend.Storage.unfrozen_view
   _root_.Aeneas.Std.Result.ok { storage := self, packed := s, extra := s1 }
 
 /-- [leap_kernel::parse::level_param_bit_in]:
-    Source: 'src/parse.rs', lines 3014:0-3025:1 -/
+    Source: 'src/parse.rs', lines 3052:0-3063:1 -/
 def parse.level_param_bit_in
   (ids : std.collections.hash.map.HashMap Std.U32 Std.U8
   rustc_hash.FxBuildHasher alloc.alloc.Global) («name» : Std.U32) :
@@ -59205,7 +61520,7 @@ def parse.level_param_bit_in
     _root_.Aeneas.Std.Result.ok (some i, ids)
 
 /-- [leap_kernel::parse::LEVEL_MASK_OVERFLOW]
-    Source: 'src/parse.rs', lines 2970:0-2970:47 -/
+    Source: 'src/parse.rs', lines 3008:0-3008:47 -/
 @[global_simps, irreducible]
 def parse.LEVEL_MASK_OVERFLOW : Result Std.U128 := 1#u128 <<< 127#i32
 
@@ -59232,7 +61547,7 @@ def node_memo.NodeMemo.get
       alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice T) page i2
 
 /-- [leap_kernel::parse::level_mask_of]: loop 0:
-    Source: 'src/parse.rs', lines 3035:4-3067:5 -/
+    Source: 'src/parse.rs', lines 3073:4-3105:5 -/
 @[rust_loop]
 def parse.level_mask_of_loop
   (levels : verified_arena.Arena level_ast.Univ)
@@ -59348,7 +61663,7 @@ def parse.level_mask_of_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::level_mask_of]:
-    Source: 'src/parse.rs', lines 3029:0-3069:1 -/
+    Source: 'src/parse.rs', lines 3067:0-3107:1 -/
 def parse.level_mask_of
   (levels : verified_arena.Arena level_ast.Univ)
   (masks : node_memo.NodeMemo (Option Std.U128))
@@ -59385,7 +61700,7 @@ def parse.level_mask_of
   | some mask => _root_.Aeneas.Std.Result.ok (mask, masks1, ids)
 
 /-- [leap_kernel::parse::check_level_masks]: loop 0:
-    Source: 'src/parse.rs', lines 2998:4-3010:1 -/
+    Source: 'src/parse.rs', lines 3036:4-3048:1 -/
 @[rust_loop]
 def parse.check_level_masks_loop
   (us : Slice Std.U32) (levels : verified_arena.Arena level_ast.Univ)
@@ -59420,7 +61735,7 @@ def parse.check_level_masks_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::check_level_masks]:
-    Source: 'src/parse.rs', lines 2993:0-3010:1 -/
+    Source: 'src/parse.rs', lines 3031:0-3048:1 -/
 def parse.check_level_masks
   (us : Slice Std.U32) (levels : verified_arena.Arena level_ast.Univ)
   (masks : node_memo.NodeMemo (Option Std.U128))
@@ -59435,7 +61750,7 @@ def parse.check_level_masks
   _root_.Aeneas.Std.Result.ok ((b, b1, i), masks1, ids1)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast::{impl core::ops::function::FnOnce<(&'_4 [u32],), (bool, bool, u128)> for leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast::{closure#1}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/parse.rs', lines 2156:104-2158:25 -/
+    Source: 'src/parse.rs', lines 2191:104-2193:25 -/
 def
   parse.Input.params_within_fast.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared4SliceU32TupleBoolBoolU128.call_once
   (c : parse.Input.params_within_fast.closure_1) (tupled_args : Slice Std.U32)
@@ -59527,7 +61842,7 @@ def
   _root_.Aeneas.Std.Result.ok (t, (a, hm1, nm, i), (a, hm, nm1, i))
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast::{impl core::ops::function::FnOnce<(&'_4 [u32],), (bool, bool, u128)> for leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast::{closure}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/parse.rs', lines 2037:112-2039:33 -/
+    Source: 'src/parse.rs', lines 2072:112-2074:33 -/
 def
   parse.Input.params_within_fast.closure.Insts.CoreOpsFunctionFnOnceTupleShared4SliceU32TupleBoolBoolU128.call_once
   (c : parse.Input.params_within_fast.closure) (tupled_args : Slice Std.U32) :
@@ -59664,7 +61979,7 @@ def scope_backend.StorageView.view_node
   scope_backend.StorageView.decode_view self p
 
 /-- [leap_kernel::parse::intern_param_mask]:
-    Source: 'src/parse.rs', lines 2973:0-2989:1 -/
+    Source: 'src/parse.rs', lines 3011:0-3027:1 -/
 def parse.intern_param_mask
   (table1 : alloc.vec.Vec Std.U128)
   (ids : std.collections.hash.map.HashMap Std.U128 Std.U16
@@ -59698,7 +62013,7 @@ def parse.intern_param_mask
   | some id => _root_.Aeneas.Std.Result.ok (id, table1, ids)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::level_param_bit]:
-    Source: 'src/parse.rs', lines 1922:4-1924:5 -/
+    Source: 'src/parse.rs', lines 1957:4-1959:5 -/
 def parse.Input.level_param_bit
   (self : parse.Input) («name» : Std.U32) :
   Result ((Option Std.U128) × parse.Input)
@@ -59927,7 +62242,7 @@ def inductive.params_within
   inductive.params_within_loop ps ret t seen
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast]: loop 2:
-    Source: 'src/parse.rs', lines 1985:24-1991:21 -/
+    Source: 'src/parse.rs', lines 2020:24-2026:21 -/
 @[rust_loop]
 def parse.Input.params_within_fast_loop0_loop0_loop0
   (t : term.Terms) (e : env.Environment) (im : parse.IndexMap)
@@ -59951,8 +62266,8 @@ def parse.Input.params_within_fast_loop0_loop0_loop0
   (o : Option Std.U64) (v6 : alloc.vec.Vec Std.Usize) (b2 : Bool) (b3 : Bool)
   (o1 : Option parse.Clique) (mv : parse.views.ModuleViews)
   (f : declaration.identical.Fingerprints) (b4 : Bool) (o2 : Option Std.U32)
-  (root : Std.U32) (decl_mask : Std.U128) (mask_id : Std.U16) (flat2 : Bool)
-  (nodes_len : Std.Usize) (sv : scope_backend.StorageView)
+  (b5 : Bool) (root : Std.U32) (decl_mask : Std.U128) (mask_id : Std.U16)
+  (flat2 : Bool) (nodes_len : Std.Usize) (sv : scope_backend.StorageView)
   (last_prev : Std.U16) (last_inter_id : Std.U16) (decl_mask1 : Std.U128)
   (last_leaf_id : Std.U16) (param_ok : alloc.vec.Vec Std.U16) (e1 : Std.U32)
   (e2 : Std.U32) (s : scope_backend.Storage) :
@@ -60172,20 +62487,20 @@ def parse.Input.params_within_fast_loop0_loop0_loop0
             _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr (Sum.inr (t2, hm3,
               nm3, v8, hm4, v5, last_leaf_mask, last_leaf_id1, param_ok1))))
           | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
-        | scope_backend.NodeView.App a2 b5 =>
+        | scope_backend.NodeView.App a2 b6 =>
           let param_ok1 := index_mut_back store_id
-          _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (param_ok1, a2, b5)))
-        | scope_backend.NodeView.Lam a2 b5 =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (param_ok1, a2, b6)))
+        | scope_backend.NodeView.Lam a2 b6 =>
           let param_ok1 := index_mut_back store_id
-          _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (param_ok1, a2, b5)))
-        | scope_backend.NodeView.Pi a2 b5 =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (param_ok1, a2, b6)))
+        | scope_backend.NodeView.Pi a2 b6 =>
           let param_ok1 := index_mut_back store_id
-          _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (param_ok1, a2, b5)))
-        | scope_backend.NodeView.Let a2 b5 c1 =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (param_ok1, a2, b6)))
+        | scope_backend.NodeView.Let a2 b6 c1 =>
           do
-          let b6 ← scope_backend.StorageView.polymorphic_at sv a2
+          let b7 ← scope_backend.StorageView.polymorphic_at sv a2
           let (v8, param_ok1) ←
-            if b6
+            if b7
             then
               do
               let v9 ← alloc.vec.Vec.push v5 a2
@@ -60194,13 +62509,13 @@ def parse.Input.params_within_fast_loop0_loop0_loop0
             else
               let param_ok2 := index_mut_back store_id
               _root_.Aeneas.Std.Result.ok (v5, param_ok2)
-          let b7 ← scope_backend.StorageView.polymorphic_at sv b5
+          let b8 ← scope_backend.StorageView.polymorphic_at sv b6
           let v9 ←
-            if b7
-            then alloc.vec.Vec.push v8 b5
+            if b8
+            then alloc.vec.Vec.push v8 b6
             else _root_.Aeneas.Std.Result.ok v8
-          let b8 ← scope_backend.StorageView.polymorphic_at sv c1
-          if b8
+          let b9 ← scope_backend.StorageView.polymorphic_at sv c1
+          if b9
           then
             _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr (Sum.inl (v9,
               param_ok1, c1))))
@@ -60209,8 +62524,8 @@ def parse.Input.params_within_fast_loop0_loop0_loop0
               v7, hm2, v9, decl_mask1, last_leaf_id, param_ok1))))
         | scope_backend.NodeView.Proj _ _ a2 =>
           do
-          let b5 ← scope_backend.StorageView.polymorphic_at sv a2
-          if b5
+          let b6 ← scope_backend.StorageView.polymorphic_at sv a2
+          if b6
           then
             let param_ok1 := index_mut_back store_id
             _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr (Sum.inl (v5,
@@ -60253,9 +62568,9 @@ def parse.Input.params_within_fast_loop0_loop0_loop0
         match s4 with
         | Sum.inl t1 =>
           do
-          let (param_ok1, a2, b5) := t1
+          let (param_ok1, a2, b6) := t1
           let pa ← scope_backend.StorageView.polymorphic_at sv a2
-          let pb ← scope_backend.StorageView.polymorphic_at sv b5
+          let pb ← scope_backend.StorageView.polymorphic_at sv b6
           let s6 ←
             if pa
             then
@@ -60263,14 +62578,14 @@ def parse.Input.params_within_fast_loop0_loop0_loop0
               then
                 do
                 let v8 ← alloc.vec.Vec.push v5 a2
-                _root_.Aeneas.Std.Result.ok (Sum.inr (v8, b5))
+                _root_.Aeneas.Std.Result.ok (Sum.inr (v8, b6))
               else _root_.Aeneas.Std.Result.ok (Sum.inl ())
             else _root_.Aeneas.Std.Result.ok (Sum.inl ())
           let s7 ←
             match s6 with
             | Sum.inl _ =>
               if pb
-              then _root_.Aeneas.Std.Result.ok (Sum.inl (v5, b5))
+              then _root_.Aeneas.Std.Result.ok (Sum.inl (v5, b6))
               else
                 if pa
                 then _root_.Aeneas.Std.Result.ok (Sum.inl (v5, a2))
@@ -60290,9 +62605,9 @@ def parse.Input.params_within_fast_loop0_loop0_loop0
           let (v8, param_ok1, e3) := t1
           _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (t, e, im, im1, im2, i,
             nz, c, v, flat1, b, v1, b1, v2, p, a, a1, i1, nm, v3, hm, nm1, v7,
-            hm2, nm2, v8, o, v6, b2, b3, o1, mv, f, b4, o2, root, decl_mask,
-            mask_id, flat2, nodes_len, sv, last_prev1, last_inter_id1,
-            decl_mask1, last_leaf_id, param_ok1, e1, e3, s)))
+            hm2, nm2, v8, o, v6, b2, b3, o1, mv, f, b4, o2, b5, root,
+            decl_mask, mask_id, flat2, nodes_len, sv, last_prev1,
+            last_inter_id1, decl_mask1, last_leaf_id, param_ok1, e1, e3, s)))
         | Sum.inr s7 =>
           match s7 with
           | Sum.inl t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
@@ -60317,19 +62632,20 @@ def parse.Input.params_within_fast_loop0_loop0_loop0
   | Sum.inr s3 =>
     match s3 with
     | Sum.inl t1 =>
-      let (t2, e3, im3, im4, im5, i2, nz1, c1, v7, b5, b6, v8, b7, v9, p1, a2,
-        a3, i3, nm3, v10, hm2, nm4, v11, hm3, nm5, v12, o3, v13, b8, b9, o4,
-        mv1, f1, b10, o5, i4, i5, i6, b11, i7, sv1, i8, i9, i10, i11, v14, i12,
-        i13, s4) :=
+      let (t2, e3, im3, im4, im5, i2, nz1, c1, v7, b6, b7, v8, b8, v9, p1, a2,
+        a3, i3, nm3, v10, hm2, nm4, v11, hm3, nm5, v12, o3, v13, b9, b10, o4,
+        mv1, f1, b11, o5, b12, i4, i5, i6, b13, i7, sv1, i8, i9, i10, i11, v14,
+        i12, i13, s4) :=
         t1
       parse.Input.params_within_fast_loop0_loop0_loop0 t2 e3 im3 im4 im5 i2 nz1
-        c1 v7 b5 b6 v8 b7 v9 p1 a2 a3 i3 nm3 v10 hm2 nm4 v11 hm3 nm5 v12 o3 v13
-        b8 b9 o4 mv1 f1 b10 o5 i4 i5 i6 b11 i7 sv1 i8 i9 i10 i11 v14 i12 i13 s4
+        c1 v7 b6 b7 v8 b8 v9 p1 a2 a3 i3 nm3 v10 hm2 nm4 v11 hm3 nm5 v12 o3 v13
+        b9 b10 o4 mv1 f1 b11 o5 b12 i4 i5 i6 b13 i7 sv1 i8 i9 i10 i11 v14 i12
+        i13 s4
     | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inr t1)
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast]: loop 1:
-    Source: 'src/parse.rs', lines 1983:12-2097:13 -/
+    Source: 'src/parse.rs', lines 2018:12-2132:13 -/
 @[rust_loop]
 def parse.Input.params_within_fast_loop0_loop0
   (t : term.Terms) (e : env.Environment) (im : parse.IndexMap)
@@ -60353,8 +62669,8 @@ def parse.Input.params_within_fast_loop0_loop0
   (o : Option Std.U64) (v6 : alloc.vec.Vec Std.Usize) (b2 : Bool) (b3 : Bool)
   (o1 : Option parse.Clique) (mv : parse.views.ModuleViews)
   (f : declaration.identical.Fingerprints) (b4 : Bool) (o2 : Option Std.U32)
-  (root : Std.U32) (decl_mask : Std.U128) (mask_id : Std.U16) (flat2 : Bool)
-  (nodes_len : Std.Usize) (sv : scope_backend.StorageView)
+  (b5 : Bool) (root : Std.U32) (decl_mask : Std.U128) (mask_id : Std.U16)
+  (flat2 : Bool) (nodes_len : Std.Usize) (sv : scope_backend.StorageView)
   (last_prev : Std.U16) (last_inter_id : Std.U16) (decl_mask1 : Std.U128)
   (last_leaf_id : Std.U16) (param_ok : alloc.vec.Vec Std.U16)
   (s : scope_backend.Storage) :
@@ -60387,7 +62703,7 @@ def parse.Input.params_within_fast_loop0_loop0
         × Bool × Bool × (alloc.vec.Vec Std.U16)) ←
         parse.Input.params_within_fast_loop0_loop0_loop0 t e im im1 im2 i nz c
           v flat1 b v1 b1 v2 p a a1 i1 nm v3 hm nm1 v4 hm1 nm2 v7 o v6 b2 b3 o1
-          mv f b4 o2 root decl_mask mask_id flat2 nodes_len sv last_prev
+          mv f b4 o2 b5 root decl_mask mask_id flat2 nodes_len sv last_prev
           last_inter_id decl_mask1 last_leaf_id param_ok e1 e1 s
       match s2 with
       | Sum.inl t1 =>
@@ -60396,24 +62712,25 @@ def parse.Input.params_within_fast_loop0_loop0
           t1
         _root_.Aeneas.Std.Result.ok (Sum.inr (t2, e, im, im1, im2, i, nz, c, v,
           flat1, b, v1, b1, v2, p, a, a1, i1, nm, v3, hm2, nm3, v8, hm3, nm2,
-          v9, o, v6, b2, b3, o1, mv, f, b4, o2, root, decl_mask, mask_id,
+          v9, o, v6, b2, b3, o1, mv, f, b4, o2, b5, root, decl_mask, mask_id,
           flat2, nodes_len, sv1, last_prev1, last_inter_id1, last_leaf_mask,
           last_leaf_id1, param_ok1, s))
       | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
   match s1 with
   | Sum.inl t1 => _root_.Aeneas.Std.Result.ok t1
   | Sum.inr t1 =>
-    let (t2, e1, im3, im4, im5, i2, nz1, c1, v8, b5, b6, v9, b7, v10, p1, a2,
-      a3, i3, nm3, v11, hm2, nm4, v12, hm3, nm5, v13, o4, v14, b8, b9, o5, mv1,
-      f1, b10, o6, i4, i5, i6, b11, i7, sv1, i8, i9, i10, i11, v15, s2) :=
+    let (t2, e1, im3, im4, im5, i2, nz1, c1, v8, b6, b7, v9, b8, v10, p1, a2,
+      a3, i3, nm3, v11, hm2, nm4, v12, hm3, nm5, v13, o4, v14, b9, b10, o5,
+      mv1, f1, b11, o6, b12, i4, i5, i6, b13, i7, sv1, i8, i9, i10, i11, v15,
+      s2) :=
       t1
     parse.Input.params_within_fast_loop0_loop0 t2 e1 im3 im4 im5 i2 nz1 c1 v8
-      b5 b6 v9 b7 v10 p1 a2 a3 i3 nm3 v11 hm2 nm4 v12 hm3 nm5 v13 o4 v14 b8 b9
-      o5 mv1 f1 b10 o6 i4 i5 i6 b11 i7 sv1 i8 i9 i10 i11 v15 s2
+      b6 b7 v9 b8 v10 p1 a2 a3 i3 nm3 v11 hm2 nm4 v12 hm3 nm5 v13 o4 v14 b9 b10
+      o5 mv1 f1 b11 o6 b12 i4 i5 i6 b13 i7 sv1 i8 i9 i10 i11 v15 s2
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast]: loop 3:
-    Source: 'src/parse.rs', lines 2107:8-2196:9 -/
+    Source: 'src/parse.rs', lines 2142:8-2231:9 -/
 @[rust_loop]
 def parse.Input.params_within_fast_loop0_loop1
   (i : parse.Input) (root : Std.U32) (decl_mask : Std.U128) (mask_id : Std.U16)
@@ -60747,7 +63064,7 @@ def parse.Input.params_within_fast_loop0_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast]: loop 0:
-    Source: 'src/parse.rs', lines 1931:8-2205:5 -/
+    Source: 'src/parse.rs', lines 1966:8-2240:5 -/
 @[rust_loop]
 def parse.Input.params_within_fast_loop0
   (params : Slice Std.U32) (self : parse.Input) (root : Std.U32)
@@ -60914,9 +63231,10 @@ def parse.Input.params_within_fast_loop0
                     self.dep_todo self.level_param_ids self.level_masks v1 hm
                     nm v3 self.transaction self.dependency_undo
                     self.transaction_failed self.string_package self.clique
-                    self.views self.fingerprints self.root self.root_view root
-                    decl_mask mask_id self.recording_deps nodes_len view 0#u16
-                    mask_id decl_mask mask_id sm.param_ok s7
+                    self.views self.fingerprints self.root self.root_view
+                    self.vlean_enabled root decl_mask mask_id
+                    self.recording_deps nodes_len view 0#u16 mask_id decl_mask
+                    mask_id sm.param_ok s7
                 let s8 ←
                   if ok1
                   then
@@ -61018,7 +63336,7 @@ def parse.Input.params_within_fast_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast]:
-    Source: 'src/parse.rs', lines 1926:4-2205:5 -/
+    Source: 'src/parse.rs', lines 1961:4-2240:5 -/
 def parse.Input.params_within_fast
   (self : parse.Input) (root : Std.U32) (params : Slice Std.U32) :
   Result (Bool × parse.Input)
@@ -61038,7 +63356,7 @@ def parse.Input.params_within_fast
   else _root_.Aeneas.Std.Result.ok (true, self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_universe_scope]:
-    Source: 'src/parse.rs', lines 1912:4-1920:5 -/
+    Source: 'src/parse.rs', lines 1947:4-1955:5 -/
 def parse.Input.check_universe_scope
   (self : parse.Input) (root : Std.U32) (params : Slice Std.U32)
   («name» : Std.U32) :
@@ -61064,7 +63382,7 @@ def parse.Input.check_universe_scope
   else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::install::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::install::{closure#1}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/parse.rs', lines 1845:95-1845:153 -/
+    Source: 'src/parse.rs', lines 1865:95-1865:153 -/
 def
   parse.Input.install.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : parse.Input.install.closure_1)
@@ -61075,7 +63393,7 @@ def
   parse.Input.declaration_scope_error i tupled_args i1 i2
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::install::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::install::{closure#1}<'_0, '_1, '_2>}]
-    Source: 'src/parse.rs', lines 1845:95-1845:153 -/
+    Source: 'src/parse.rs', lines 1865:95-1865:153 -/
 @[reducible]
 def
   parse.Input.install.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -61086,7 +63404,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::install::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::install::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/parse.rs', lines 1837:88-1837:145 -/
+    Source: 'src/parse.rs', lines 1857:88-1857:145 -/
 def
   parse.Input.install.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : parse.Input.install.closure)
@@ -61097,7 +63415,7 @@ def
   parse.Input.declaration_scope_error i tupled_args i1 i2
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::install::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::install::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/parse.rs', lines 1837:88-1837:145 -/
+    Source: 'src/parse.rs', lines 1857:88-1857:145 -/
 @[reducible]
 def
   parse.Input.install.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -61140,14 +63458,8 @@ def parse.views.has_copy_component
   (env1 : env.Environment) (n : Std.U32) : Result Bool := do
   parse.views.has_copy_component_loop env1 n
 
-/-- [leap_kernel::env::{leap_kernel::env::Environment}::name_keys]:
-    Source: 'src/env.rs', lines 349:4-351:5 -/
-def env.Environment.impl.name_keys
-  (self : env.Environment) : Result (verified_arena.Arena env.NameKey) := do
-  _root_.Aeneas.Std.Result.ok self.name_keys
-
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::screen_copy_name]:
-    Source: 'src/parse/views.rs', lines 1153:4-1161:5 -/
+    Source: 'src/parse/views.rs', lines 1168:4-1176:5 -/
 def parse.views.Input.screen_copy_name
   (self : parse.Input) (n : Std.U32) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -61215,7 +63527,7 @@ def parse.views.Input.screen_copy_name
     else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok ())
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::reject_copy_name]:
-    Source: 'src/parse/views.rs', lines 1144:4-1149:5 -/
+    Source: 'src/parse/views.rs', lines 1159:4-1164:5 -/
 def parse.views.Input.reject_copy_name
   (self : parse.Input) (n : Std.U32) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -61262,126 +63574,6 @@ partial_fixpoint monotonicity by kernel_monotonicity
 def env.Environment.has_root
   (self : env.Environment) (n : Std.U32) (root : Str) : Result Bool := do
   env.Environment.has_root_loop root self n
-
-/-- [leap_kernel::env::{leap_kernel::env::Environment}::recursor_family]: loop 0:
-    Source: 'src/env.rs', lines 703:19-720:9 -/
-@[rust_loop]
-def env.Environment.recursor_family_loop
-  (e : env.Environment) (n : Std.U32) (family : Std.U32)
-  (part : alloc.sync.Arc Str) (bytes : Slice Std.U8) (val : Std.Usize)
-  (bi : Std.Usize) (i : Std.U8) (i1 : Std.U8) (i2 : Std.U8) (i3 : Std.U8)
-  (i4 : Std.U8) (s : Str) :
-  Result (_root_.Sum (Option Std.U32) Std.Usize)
-  := do
-  let i5 := Slice.len bytes
-  if bi < i5
-  then
-    let b ← Slice.index_usize bytes bi
-    let b1 ← core.num.U8.is_ascii_digit b
-    if b1
-    then
-      let o ← lift (Usize.checked_mul val 10#usize)
-      match o with
-      | some val1 =>
-        let i6 ← lift (Std.U8.wrapping_sub b 48#u8)
-        let i7 ← lift (UScalar.cast .Usize i6)
-        let o1 ← lift (Usize.checked_add val1 i7)
-        match o1 with
-        | some val2 =>
-          let bi1 ← lift (Std.Usize.wrapping_add bi 1#usize)
-          env.Environment.recursor_family_loop e n family part bytes val2 bi1 i
-            i1 i2 i3 i4 s
-        | none => _root_.Aeneas.Std.Result.ok (Sum.inl none)
-      | none => _root_.Aeneas.Std.Result.ok (Sum.inl none)
-    else _root_.Aeneas.Std.Result.ok (Sum.inl none)
-  else _root_.Aeneas.Std.Result.ok (Sum.inr val)
-partial_fixpoint monotonicity by kernel_monotonicity
-
-/-- [leap_kernel::env::{leap_kernel::env::Environment}::recursor_family]:
-    Source: 'src/env.rs', lines 695:4-725:5 -/
-def env.Environment.recursor_family
-  (self : env.Environment) (n : Std.U32) : Result (Option Std.U32) := do
-  let i ← lift (UScalar.cast .Usize n)
-  let nk ←
-    verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-      env.NameKey.Insts.Leap_kernelStoragePageRecord self.name_keys i
-  match nk with
-  | env.NameKey.Str family part =>
-    let s ← lift (alloc.sync.Arc.deref part)
-    let bytes ← core.str.Str.as_bytes s
-    let i1 := Slice.len bytes
-    if i1 < 3#usize
-    then _root_.Aeneas.Std.Result.ok none
-    else
-      let i2 ← Slice.index_usize bytes 0#usize
-      if i2 != 114#u8
-      then _root_.Aeneas.Std.Result.ok none
-      else
-        let i3 ← Slice.index_usize bytes 1#usize
-        if i3 != 101#u8
-        then _root_.Aeneas.Std.Result.ok none
-        else
-          let i4 ← Slice.index_usize bytes 2#usize
-          if i4 != 99#u8
-          then _root_.Aeneas.Std.Result.ok none
-          else
-            let i5 := Slice.len bytes
-            let s1 : _root_.Sum _ (Option Std.U32) ←
-              if i5 = 3#usize
-              then _root_.Aeneas.Std.Result.ok (Sum.inl 0#usize)
-              else
-                do
-                let i6 ← Slice.index_usize bytes 3#usize
-                if i6 != 95#u8
-                then _root_.Aeneas.Std.Result.ok (Sum.inr none)
-                else
-                  let i7 := Slice.len bytes
-                  if i7 = 4#usize
-                  then _root_.Aeneas.Std.Result.ok (Sum.inr none)
-                  else
-                    let i8 ← Slice.index_usize bytes 4#usize
-                    if i8 = 48#u8
-                    then _root_.Aeneas.Std.Result.ok (Sum.inr none)
-                    else
-                      let s2 : _root_.Sum (Option Std.U32) Std.Usize ←
-                        env.Environment.recursor_family_loop self n family part
-                          bytes 0#usize 4#usize i8 i6 i4 i3 i2 s
-                      match s2 with
-                      | Sum.inl o => _root_.Aeneas.Std.Result.ok (Sum.inr o)
-                      | Sum.inr slot =>
-                        _root_.Aeneas.Std.Result.ok (Sum.inl slot)
-            match s1 with
-            | Sum.inl slot =>
-              let m ← lift (alloc.sync.Arc.deref self.decls)
-              let o ←
-                storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
-                  U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
-                  core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
-                  (core.borrow.Borrow.Blanket Std.U32)
-                  PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m family
-              match o with
-              | some val =>
-                let d ← lift (alloc.sync.Arc.deref val)
-                match d.kind with
-                | env.Kind.Inductive _ _ _ _ _ nested all _ _ =>
-                  if slot = 0#usize
-                  then core.bool.Bool.then_some true family
-                  else
-                    let s2 := alloc.vec.Vec.deref all
-                    let o1 ← core.slice.Slice.first s2
-                    let b ←
-                      core.option.Option.Insts.CoreCmpPartialEqOption.eq
-                        (core.cmp.PartialEqShared core.cmp.PartialEqU32) o1
-                        (some family)
-                    if b
-                    then
-                      core.bool.Bool.then_some (Decidable.decide (slot <=
-                        nested)) family
-                    else core.bool.Bool.then_some false family
-                | _ => _root_.Aeneas.Std.Result.ok none
-              | none => _root_.Aeneas.Std.Result.ok none
-            | Sum.inr o => _root_.Aeneas.Std.Result.ok o
-  | _ => _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::env::{leap_kernel::env::Environment}::taken]:
     Source: 'src/env.rs', lines 728:4-730:5 -/
@@ -62436,7 +64628,7 @@ def declaration.identical.fingerprint_of
   _root_.Aeneas.Std.Result.ok (r, { input with fingerprints := f2 })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::install]:
-    Source: 'src/parse.rs', lines 1811:4-1878:5 -/
+    Source: 'src/parse.rs', lines 1831:4-1913:5 -/
 def parse.Input.install
   (self : parse.Input) (d : env.Decl) (value : Option Std.U32)
   («theorem» : Bool) (fingerprinted : Bool) :
@@ -62692,29 +64884,96 @@ def parse.Input.install
                     | core.result.Result.Err _ =>
                       _root_.Aeneas.Std.Result.ok (r3, self3)
                   else
-                    let d1 ←
-                      lift (alloc.sync.Arc.new
-                        { d with kind := k, identity := o })
-                    let a ← lift (alloc.sync.Arc.clone d1)
-                    let (r3, self3) ←
-                      parse.Input.insert_decl_arc { self2 with t := t1 } a
-                    match r3 with
-                    | core.result.Result.Ok _ =>
-                      let l ← limits.Limits.declaring
-                      let v ←
-                        alloc.vec.Vec.push self3.jobs
-                          ({
-                             decl := d1,
-                             value := value2,
-                             «theorem»,
-                             limits := l,
-                             context
-                           } : parse.Job)
-                      let i ← lift (Std.Usize.wrapping_add self3.count 1#usize)
-                      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-                        { self3 with count := i, jobs := v })
-                    | core.result.Result.Err _ =>
-                      _root_.Aeneas.Std.Result.ok (r3, self3)
+                    let limits1 ← limits.Limits.declaring
+                    let s3 : _root_.Sum (_ × (Option Std.U32) × (Option
+                      vlean.cert.CertifiedJob)) _ ←
+                      if self2.vlean_enabled
+                      then
+                        if «theorem»
+                        then
+                          if d.unsafe_
+                          then
+                            _root_.Aeneas.Std.Result.ok (Sum.inl (t1, value2,
+                              none))
+                          else
+                            if d.partial
+                            then
+                              _root_.Aeneas.Std.Result.ok (Sum.inl (t1, value2,
+                                none))
+                            else
+                              match value2 with
+                              | none =>
+                                _root_.Aeneas.Std.Result.ok (Sum.inl (t1, none,
+                                  none))
+                              | some val =>
+                                do
+                                let o1 ←
+                                  vlean.cert.certificate_candidate_head
+                                    self2.env t1 val
+                                let s4 : _root_.Sum (Option
+                                  vlean.cert.CertifiedJob) ((core.result.Result
+                                  Unit (error_ast.Error error.Diagnostic)) × _)
+                                  ←
+                                  match o1 with
+                                  | none =>
+                                    _root_.Aeneas.Std.Result.ok (Sum.inl none)
+                                  | some sound =>
+                                    do
+                                    let c1 ←
+                                      lift (alloc.sync.Arc.deref context)
+                                    let r3 ←
+                                      vlean.cert.capture_certified_job
+                                        { self2 with t := t1 }
+                                        { d with kind := k, identity := o } val
+                                        sound c1 limits1
+                                    match r3 with
+                                    | core.result.Result.Ok val1 =>
+                                      _root_.Aeneas.Std.Result.ok (Sum.inl
+                                        (some val1))
+                                    | core.result.Result.Err e =>
+                                      _root_.Aeneas.Std.Result.ok (Sum.inr
+                                        (core.result.Result.Err e,
+                                        { self2 with t := t1 }))
+                                match s4 with
+                                | Sum.inl cert =>
+                                  _root_.Aeneas.Std.Result.ok (Sum.inl (t1,
+                                    value2, cert))
+                                | Sum.inr p1 =>
+                                  _root_.Aeneas.Std.Result.ok (Sum.inr p1)
+                        else
+                          _root_.Aeneas.Std.Result.ok (Sum.inl (t1, value2,
+                            none))
+                      else
+                        _root_.Aeneas.Std.Result.ok (Sum.inl (t1, value2,
+                          none))
+                    match s3 with
+                    | Sum.inl t2 =>
+                      let (t3, value3, cert) := t2
+                      let d1 ←
+                        lift (alloc.sync.Arc.new
+                          { d with kind := k, identity := o })
+                      let a ← lift (alloc.sync.Arc.clone d1)
+                      let (r3, self3) ←
+                        parse.Input.insert_decl_arc { self2 with t := t3 } a
+                      match r3 with
+                      | core.result.Result.Ok _ =>
+                        let v ←
+                          alloc.vec.Vec.push self3.jobs
+                            ({
+                               decl := d1,
+                               value := value3,
+                               «theorem»,
+                               limits := limits1,
+                               context,
+                               cert
+                             } : parse.Job)
+                        let i ←
+                          lift (Std.Usize.wrapping_add self3.count 1#usize)
+                        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                          { self3 with count := i, jobs := v })
+                      | core.result.Result.Err _ =>
+                        _root_.Aeneas.Std.Result.ok (r3, self3)
+                    | Sum.inr p1 => _root_.Aeneas.Std.Result.ok p1
                 | core.result.Result.Err _ =>
                   _root_.Aeneas.Std.Result.ok (r2, { self2 with t := t1 })
               | Sum.inr p => _root_.Aeneas.Std.Result.ok p
@@ -62724,12 +64983,12 @@ def parse.Input.install
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::in_module]:
-    Source: 'src/parse/views.rs', lines 1170:4-1172:5 -/
+    Source: 'src/parse/views.rs', lines 1185:4-1187:5 -/
 def parse.views.Input.in_module (self : parse.Input) : Result Bool := do
   _root_.Aeneas.Std.Result.ok (core.option.Option.is_some self.views.current)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::typed_theorem]:
-    Source: 'src/parse.rs', lines 1808:4-1810:5 -/
+    Source: 'src/parse.rs', lines 1828:4-1830:5 -/
 def parse.Input.typed_theorem
   (self : parse.Input) (d : env.Decl) (value : Std.U32) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -62739,7 +64998,7 @@ def parse.Input.typed_theorem
   parse.Input.install self d (some value) true b
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::declaration]:
-    Source: 'src/parse.rs', lines 1803:4-1805:5 -/
+    Source: 'src/parse.rs', lines 1823:4-1825:5 -/
 def parse.Input.declaration
   (self : parse.Input) (d : env.Decl) (value : Option Std.U32)
   («theorem» : Bool) :
@@ -62749,7 +65008,7 @@ def parse.Input.declaration
   parse.Input.install self d value «theorem» false
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::finish_package]:
-    Source: 'src/parse.rs', lines 1682:4-1686:5 -/
+    Source: 'src/parse.rs', lines 1702:4-1706:5 -/
 def parse.Input.finish_package
   (self : parse.Input)
   (result : core.result.Result Unit (error_ast.Error error.Diagnostic)) :
@@ -62773,7 +65032,7 @@ def nbe.Store.into_verdicts
   _root_.Aeneas.Std.Result.ok (self.verdict_known, self.native)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::return_package_verdicts]:
-    Source: 'src/parse.rs', lines 2761:4-2763:5 -/
+    Source: 'src/parse.rs', lines 2796:4-2798:5 -/
 def parse.Input.return_package_verdicts
   (self : parse.Input) (store : nbe.Store) : Result parse.Input := do
   let p ← nbe.Store.into_verdicts store
@@ -62867,7 +65126,7 @@ def nbe.Store.Insts.CoreDefaultDefault : core.default.Default nbe.Store := {
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::stage_store]: loop 0:
-    Source: 'src/parse.rs', lines 2740:12-2742:13 -/
+    Source: 'src/parse.rs', lines 2775:12-2777:13 -/
 @[rust_loop]
 def parse.Input.stage_store_loop
   (iter : std.collections.hash.map.Iter Std.U32 Bool) (store : nbe.Store) :
@@ -62894,7 +65153,7 @@ def parse.Input.stage_store_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::stage_store]:
-    Source: 'src/parse.rs', lines 2737:4-2745:5 -/
+    Source: 'src/parse.rs', lines 2772:4-2780:5 -/
 def parse.Input.stage_store
   (self : parse.Input) (checks : nbe.Store) (context : synthetic.Context) :
   Result (nbe.Store × nbe.Store)
@@ -62945,7 +65204,7 @@ def native.Op.spelling (self : native.Op) : Result Str := do
     _root_.Aeneas.Std.Result.ok (toStr "Nat.shiftRight")
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::visible_operations]: loop 0:
-    Source: 'src/parse.rs', lines 2725:8-2730:9 -/
+    Source: 'src/parse.rs', lines 2760:8-2765:9 -/
 @[rust_loop]
 def parse.Input.visible_operations_loop
   (self : parse.Input) (operations : alloc.vec.Vec Std.U32) (i : Std.Usize) :
@@ -62968,7 +65227,7 @@ def parse.Input.visible_operations_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::visible_operations]:
-    Source: 'src/parse.rs', lines 2722:4-2732:5 -/
+    Source: 'src/parse.rs', lines 2757:4-2767:5 -/
 @[reducible]
 def parse.Input.visible_operations
   (self : parse.Input) : Result (alloc.vec.Vec Std.U32) := do
@@ -68920,7 +71179,7 @@ def native.record
   native.record_loop operations t env1 context verdicts 0#usize
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::take_package_store]:
-    Source: 'src/parse.rs', lines 2748:4-2759:5 -/
+    Source: 'src/parse.rs', lines 2783:4-2794:5 -/
 def parse.Input.take_package_store
   (self : parse.Input) : Result (nbe.Store × parse.Input) := do
   let context ← parse.views.Input.context self
@@ -69248,7 +71507,7 @@ def inductive.constructor_field_origins
     _root_.Aeneas.Std.Result.ok (local_context_mut_back (some lc1))
 
 /-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::with_provisional_constants]:
-    Source: 'src/error.rs', lines 323:4-329:5 -/
+    Source: 'src/error.rs', lines 339:4-345:5 -/
 def error.ErrorDiagnostic.with_provisional_constants
   (self : error_ast.Error error.Diagnostic)
   (constants : alloc.vec.Vec declaration.Signature) (terms : term.Terms)
@@ -69781,7 +72040,7 @@ def inductive.signature_binder_origins
   inductive.signature_binder_origins_loop ret t origins seen
 
 /-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::refresh_storage]:
-    Source: 'src/error.rs', lines 331:4-335:5 -/
+    Source: 'src/error.rs', lines 347:4-351:5 -/
 def error.ErrorDiagnostic.refresh_storage
   (self : error_ast.Error error.Diagnostic) (terms : term.Terms)
   (env1 : env.Environment) :
@@ -78467,7 +80726,7 @@ def
   _root_.Aeneas.Std.Result.ok (r, (c1, s5, n, s1, s2, v, v1), tupled_args1)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::guarded::<_, (bool, bool, u32, alloc::vec::Vec<u32>, alloc::vec::Vec<leap_kernel::env::Decl>), leap_kernel::inductive::generate_nested::{closure#1}<_, _, _, _, _, _, _>>]:
-    Source: 'src/parse.rs', lines 2914:4-2919:5 -/
+    Source: 'src/parse.rs', lines 2952:4-2957:5 -/
 def parse.Input.guarded0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1
   (self : parse.Input) (f : inductive.generate_nested.closure_1) :
   Result ((core.result.Result (Bool × Bool × Std.U32 × (alloc.vec.Vec Std.U32)
@@ -78769,7 +81028,7 @@ def env.Environment.save_decls
       { self with decls := a, saved_decls_undo := i })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::with_saved_decls::<_, (bool, bool, u32, alloc::vec::Vec<u32>, alloc::vec::Vec<leap_kernel::env::Decl>), leap_kernel::inductive::generate_nested::{closure#1}<_, _, _, _, _, _, _>>]:
-    Source: 'src/parse.rs', lines 2900:4-2911:5 -/
+    Source: 'src/parse.rs', lines 2938:4-2949:5 -/
 def
   parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1
   (self : parse.Input) (f : inductive.generate_nested.closure_1) :
@@ -87443,7 +89702,7 @@ def inductive.reserve_names
           _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_string_literals]: loop 0:
-    Source: 'src/parse.rs', lines 2575:8-2597:5 -/
+    Source: 'src/parse.rs', lines 2610:8-2632:5 -/
 @[rust_loop]
 def parse.Input.check_string_literals_loop
   (ret : alloc.vec.Vec Std.U32) (i : parse.Input)
@@ -87508,7 +89767,7 @@ def parse.Input.check_string_literals_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_string_literals]:
-    Source: 'src/parse.rs', lines 2569:4-2597:5 -/
+    Source: 'src/parse.rs', lines 2604:4-2632:5 -/
 def parse.Input.check_string_literals
   (self : parse.Input) (root : Std.U32) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -88785,7 +91044,7 @@ def parse.has_duplicates (names : Slice Std.U32) : Result Bool := do
       | Sum.inr _ => _root_.Aeneas.Std.Result.ok true
 
 /-- [leap_kernel::error::duplicate_universe]: loop 0:
-    Source: 'src/error.rs', lines 580:4-587:1 -/
+    Source: 'src/error.rs', lines 604:4-611:1 -/
 @[rust_loop]
 def error.duplicate_universe_loop
   (params : Slice Std.U32)
@@ -88839,7 +91098,7 @@ def error.duplicate_universe_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::error::duplicate_universe]:
-    Source: 'src/error.rs', lines 579:0-587:1 -/
+    Source: 'src/error.rs', lines 603:0-611:1 -/
 def error.duplicate_universe
   (env1 : env.Environment) (params : Slice Std.U32) :
   Result (error_ast.Error error.Diagnostic)
@@ -89166,7 +91425,7 @@ def inductive.add_typed
     inductive.Ind) (alloc.vec.Vec.new inductive.Ctor)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#3}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/parse.rs', lines 1899:89-1899:148 -/
+    Source: 'src/parse.rs', lines 1934:89-1934:148 -/
 def
   parse.Input.mutual_definitions.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : parse.Input.mutual_definitions.closure_3)
@@ -89177,7 +91436,7 @@ def
   parse.Input.declaration_scope_error i tupled_args d.name i1
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#3}<'_0, '_1, '_2>}]
-    Source: 'src/parse.rs', lines 1899:89-1899:148 -/
+    Source: 'src/parse.rs', lines 1934:89-1934:148 -/
 @[reducible]
 def
   parse.Input.mutual_definitions.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -89188,7 +91447,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#2}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 1898:84-1898:141 -/
+    Source: 'src/parse.rs', lines 1933:84-1933:141 -/
 def
   parse.Input.mutual_definitions.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : parse.Input.mutual_definitions.closure_2)
@@ -89199,7 +91458,7 @@ def
   parse.Input.declaration_scope_error i tupled_args d.name d.ty
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#2}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 1898:84-1898:141 -/
+    Source: 'src/parse.rs', lines 1933:84-1933:141 -/
 @[reducible]
 def
   parse.Input.mutual_definitions.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -89210,7 +91469,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnMut<(&'_0 (leap_kernel::env::Decl, u32),), (u32, usize)> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#1}<'_0>}::call_mut]:
-    Source: 'src/parse.rs', lines 1888:29-1888:62 -/
+    Source: 'src/parse.rs', lines 1923:29-1923:62 -/
 def
   parse.Input.mutual_definitions.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32PairU32Usize.call_mut
   (_ : parse.Input.mutual_definitions.closure_1)
@@ -89222,7 +91481,7 @@ def
   _root_.Aeneas.Std.Result.ok ((d.name, i), ())
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(&'_0 (leap_kernel::env::Decl, u32),), (u32, usize)> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#1}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 1888:29-1888:62 -/
+    Source: 'src/parse.rs', lines 1923:29-1923:62 -/
 def
   parse.Input.mutual_definitions.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0PairDeclU32PairU32Usize.call_once
   (_ : parse.Input.mutual_definitions.closure_1) (p : (env.Decl × Std.U32)) :
@@ -89234,7 +91493,7 @@ def
   _root_.Aeneas.Std.Result.ok p1
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(&'_0 (leap_kernel::env::Decl, u32),), (u32, usize)> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#1}<'_0>}]
-    Source: 'src/parse.rs', lines 1888:29-1888:62 -/
+    Source: 'src/parse.rs', lines 1923:29-1923:62 -/
 @[reducible]
 def
   parse.Input.mutual_definitions.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0PairDeclU32PairU32Usize
@@ -89245,7 +91504,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnMut<(&'_0 (leap_kernel::env::Decl, u32),), (u32, usize)> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#1}<'_0>}]
-    Source: 'src/parse.rs', lines 1888:29-1888:62 -/
+    Source: 'src/parse.rs', lines 1923:29-1923:62 -/
 @[reducible]
 def
   parse.Input.mutual_definitions.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32PairU32Usize
@@ -89258,7 +91517,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnMut<(&'_0 (leap_kernel::env::Decl, u32),), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure}<'_0>}::call_mut]:
-    Source: 'src/parse.rs', lines 1883:48-1883:63 -/
+    Source: 'src/parse.rs', lines 1918:48-1918:63 -/
 def
   parse.Input.mutual_definitions.closure.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32U32.call_mut
   (_ : parse.Input.mutual_definitions.closure)
@@ -89269,7 +91528,7 @@ def
   _root_.Aeneas.Std.Result.ok (d.name, ())
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(&'_0 (leap_kernel::env::Decl, u32),), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 1883:48-1883:63 -/
+    Source: 'src/parse.rs', lines 1918:48-1918:63 -/
 def
   parse.Input.mutual_definitions.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PairDeclU32U32.call_once
   (_ : parse.Input.mutual_definitions.closure) (p : (env.Decl × Std.U32)) :
@@ -89281,7 +91540,7 @@ def
   _root_.Aeneas.Std.Result.ok i
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(&'_0 (leap_kernel::env::Decl, u32),), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 1883:48-1883:63 -/
+    Source: 'src/parse.rs', lines 1918:48-1918:63 -/
 @[reducible]
 def
   parse.Input.mutual_definitions.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PairDeclU32U32
@@ -89292,7 +91551,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnMut<(&'_0 (leap_kernel::env::Decl, u32),), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 1883:48-1883:63 -/
+    Source: 'src/parse.rs', lines 1918:48-1918:63 -/
 @[reducible]
 def
   parse.Input.mutual_definitions.closure.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32U32
@@ -89305,7 +91564,7 @@ def
 }
 
 /-- [leap_kernel::error::duplicate_mutual]: loop 0:
-    Source: 'src/error.rs', lines 591:4-597:1 -/
+    Source: 'src/error.rs', lines 615:4-621:1 -/
 @[rust_loop]
 def error.duplicate_mutual_loop
   (names : Slice Std.U32)
@@ -89356,7 +91615,7 @@ def error.duplicate_mutual_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::error::duplicate_mutual]:
-    Source: 'src/error.rs', lines 590:0-597:1 -/
+    Source: 'src/error.rs', lines 614:0-621:1 -/
 def error.duplicate_mutual
   (env1 : env.Environment) (names : Slice Std.U32) :
   Result (error_ast.Error error.Diagnostic)
@@ -89368,7 +91627,7 @@ def error.duplicate_mutual
   error.duplicate_mutual_loop names iter env1
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions]: loop 1:
-    Source: 'src/parse.rs', lines 1903:8-1906:9 -/
+    Source: 'src/parse.rs', lines 1938:8-1941:9 -/
 @[rust_loop]
 def parse.Input.mutual_definitions_loop0_loop0
   (iter : alloc.vec.into_iter.IntoIter (env.Decl × Std.U32))
@@ -89393,7 +91652,7 @@ def parse.Input.mutual_definitions_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions]: loop 0:
-    Source: 'src/parse.rs', lines 1889:8-1908:5 -/
+    Source: 'src/parse.rs', lines 1924:8-1943:5 -/
 @[rust_loop]
 def parse.Input.mutual_definitions_loop0
   (self : parse.Input) (decls : alloc.vec.Vec (env.Decl × Std.U32))
@@ -89515,7 +91774,7 @@ def parse.Input.mutual_definitions_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions]:
-    Source: 'src/parse.rs', lines 1882:4-1908:5 -/
+    Source: 'src/parse.rs', lines 1917:4-1943:5 -/
 def parse.Input.mutual_definitions
   (self : parse.Input) (decls : alloc.vec.Vec (env.Decl × Std.U32)) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -93282,6 +95541,15 @@ impl_def alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoSeekSeek {W :
     coreiowriteWriteInst coreioseekSeekInst
 }
 
+/-- Trait implementation: [alloc::slice::{impl core::borrow::Borrow<[T]> for alloc::vec::Vec<T>}]
+    Source: '/rustc/library/alloc/src/slice.rs', lines 806:0-806:47
+    Name pattern: [core::borrow::Borrow<alloc::vec::Vec<@T>, [@T]>] -/
+@[reducible, rust_trait_impl "core::borrow::Borrow<alloc::vec::Vec<@T>, [@T]>"]
+def alloc.vec.Vec.Insts.CoreBorrowBorrowSlice (T : Type _) (A : Type _) :
+  core.borrow.Borrow (alloc.vec.Vec T) (Slice T) := {
+  borrow := alloc.vec.Vec.Insts.CoreBorrowBorrowSlice.borrow A
+}
+
 /-- Trait implementation: [alloc::str::{impl alloc::borrow::ToOwned<alloc::string::String> for str}]
     Source: '/rustc/library/alloc/src/str.rs', lines 248:0-248:20
     Name pattern: [alloc::borrow::ToOwned<str, alloc::string::String>] -/
@@ -93599,7 +95867,7 @@ def parse.artifact.wire.index32
     r ()
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::artifact_imports]:
-    Source: 'src/parse/views.rs', lines 1179:4-1183:5 -/
+    Source: 'src/parse/views.rs', lines 1194:4-1198:5 -/
 def parse.views.Input.artifact_imports
   (self : parse.Input) (module : Std.U32) (dependency : Std.U32) :
   Result Bool
@@ -93628,7 +95896,7 @@ def parse.views.Input.artifact_imports
       else _root_.Aeneas.Std.Result.ok false
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::native_module_index]:
-    Source: 'src/parse/views.rs', lines 1176:4-1178:5 -/
+    Source: 'src/parse/views.rs', lines 1191:4-1193:5 -/
 def parse.views.Input.native_module_index
   (self : parse.Input) («name» : Str) : Result (Option Std.U32) := do
   let o ←
@@ -94827,7 +97095,8 @@ def parse.artifact.arena.Encoder.address_literal_support_loop
   (nm2 : node_memo.NodeMemo Std.U16) (v4 : alloc.vec.Vec Std.U32)
   (o : Option Std.U64) (v5 : alloc.vec.Vec Std.Usize) (b3 : Bool) (b4 : Bool)
   (o1 : Option parse.Clique) (mv : parse.views.ModuleViews)
-  (f : declaration.identical.Fingerprints) (b5 : Bool) (o2 : Option Std.U32) :
+  (f : declaration.identical.Fingerprints) (b5 : Bool) (o2 : Option Std.U32)
+  (b6 : Bool) :
   Result (_root_.Sum ((core.result.Result Unit (error_ast.Error
     error.Diagnostic)) × parse.artifact.arena.Encoder)
     parse.artifact.arena.Encoder)
@@ -94851,7 +97120,7 @@ def parse.artifact.arena.Encoder.address_literal_support_loop
           _root_.Aeneas.Std.Result.ok (Sum.inr (self1, string, nat, text,
             names, i4, t, e, im, im1, im2, i1, nz, c, v, b, b1, sm, b2, v1, p,
             a, a1, i2, nm, v2, hm, nm1, v3, hm1, nm2, v4, o, v5, b3, b4, o1,
-            mv, f, b5, o2))
+            mv, f, b5, o2, b6))
         | core.result.Result.Err e1 =>
           _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e1,
             self1))
@@ -94863,13 +97132,13 @@ def parse.artifact.arena.Encoder.address_literal_support_loop
     match s with
     | Sum.inl p1 => _root_.Aeneas.Std.Result.ok (Sum.inl p1)
     | Sum.inr t1 =>
-      let (e1, b6, a2, a3, s1, i4, t2, e2, im3, im4, im5, i5, nz1, c1, v6, b7,
-        b8, sm1, b9, v7, p1, a4, a5, i6, nm3, v8, hm2, nm4, v9, hm3, nm5, v10,
-        o4, v11, b10, b11, o5, mv1, f1, b12, o6) :=
+      let (e1, b7, a2, a3, s1, i4, t2, e2, im3, im4, im5, i5, nz1, c1, v6, b8,
+        b9, sm1, b10, v7, p1, a4, a5, i6, nm3, v8, hm2, nm4, v9, hm3, nm5, v10,
+        o4, v11, b11, b12, o5, mv1, f1, b13, o6, b14) :=
         t1
-      parse.artifact.arena.Encoder.address_literal_support_loop e1 b6 a2 a3 s1
-        i4 t2 e2 im3 im4 im5 i5 nz1 c1 v6 b7 b8 sm1 b9 v7 p1 a4 a5 i6 nm3 v8
-        hm2 nm4 v9 hm3 nm5 v10 o4 v11 b10 b11 o5 mv1 f1 b12 o6
+      parse.artifact.arena.Encoder.address_literal_support_loop e1 b7 a2 a3 s1
+        i4 t2 e2 im3 im4 im5 i5 nz1 c1 v6 b8 b9 sm1 b10 v7 p1 a4 a5 i6 nm3 v8
+        hm2 nm4 v9 hm3 nm5 v10 o4 v11 b11 b12 o5 mv1 f1 b13 o6 b14
   else _root_.Aeneas.Std.Result.ok (Sum.inr self)
 partial_fixpoint monotonicity by kernel_monotonicity
 
@@ -94906,6 +97175,7 @@ def parse.artifact.arena.Encoder.address_literal_support
         self.input.dependency_undo self.input.transaction_failed
         self.input.string_package self.input.clique self.input.views
         self.input.fingerprints self.input.root self.input.root_view
+        self.input.vlean_enabled
     match s with
     | Sum.inl p => _root_.Aeneas.Std.Result.ok p
     | Sum.inr e => _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), e)
@@ -96904,7 +99174,7 @@ def parse.artifact.decls.Group.read
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, reader1)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::committed_display_name]:
-    Source: 'src/parse/views.rs', lines 1190:4-1192:5 -/
+    Source: 'src/parse/views.rs', lines 1205:4-1207:5 -/
 def parse.views.Input.committed_display_name
   (self : parse.Input) («name» : Std.U32) : Result Std.U32 := do
   let o ←
@@ -97685,7 +99955,7 @@ def parse.artifact.decls.write_block
       payload)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::artifact_has_copy_component]:
-    Source: 'src/parse/views.rs', lines 1193:4-1195:5 -/
+    Source: 'src/parse/views.rs', lines 1208:4-1210:5 -/
 def parse.views.Input.artifact_has_copy_component
   (self : parse.Input) («name» : Std.U32) : Result Bool := do
   parse.views.has_copy_component self.env «name»
@@ -100631,7 +102901,7 @@ def parse.views.ModuleViews.register
           })
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_artifact_declaration]:
-    Source: 'src/parse/views.rs', lines 1290:4-1294:5 -/
+    Source: 'src/parse/views.rs', lines 1305:4-1309:5 -/
 def parse.views.Input.register_artifact_declaration
   (self : parse.Input) («name» : Std.U32) (display : Std.U32) :
   Result parse.Input
@@ -100655,7 +102925,7 @@ def declaration.identical.same_replay_type
   else _root_.Aeneas.Std.Result.ok false
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::share_replayed_type_among]: loop 0:
-    Source: 'src/parse/views.rs', lines 1279:14-1289:5 -/
+    Source: 'src/parse/views.rs', lines 1294:14-1304:5 -/
 @[rust_loop]
 def parse.views.Input.share_replayed_type_among_loop
   (candidates : Slice Std.U32) (self : parse.Input) (d : env.Decl)
@@ -100721,7 +102991,7 @@ def parse.views.Input.share_replayed_type_among_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::share_replayed_type_among]:
-    Source: 'src/parse/views.rs', lines 1277:4-1289:5 -/
+    Source: 'src/parse/views.rs', lines 1292:4-1304:5 -/
 @[reducible]
 def parse.views.Input.share_replayed_type_among
   (self : parse.Input) (d : env.Decl) (candidates : Slice Std.U32) :
@@ -100730,7 +103000,7 @@ def parse.views.Input.share_replayed_type_among
   parse.views.Input.share_replayed_type_among_loop candidates self d 0#usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::share_replayed_type]:
-    Source: 'src/parse/views.rs', lines 1267:4-1276:5 -/
+    Source: 'src/parse/views.rs', lines 1282:4-1291:5 -/
 def parse.views.Input.share_replayed_type
   (self : parse.Input) (d : env.Decl) (display : Std.U32) :
   Result env.Decl
@@ -101722,9 +103992,9 @@ def parse.artifact.decls.read_blocks
 def parse.artifact.io.bootstrap.MAGIC : Slice Std.U8 :=
   Array.to_slice
     (Array.make 20#usize [
-      108#u8, 101#u8, 97#u8, 112#u8, 45#u8, 115#u8, 116#u8, 111#u8, 99#u8,
-      107#u8, 45#u8, 98#u8, 111#u8, 111#u8, 116#u8, 115#u8, 116#u8, 114#u8,
-      112#u8, 50#u8
+      108#u8, 101#u8, 97#u8, 112#u8, 45#u8, 118#u8, 108#u8, 101#u8, 97#u8,
+      110#u8, 45#u8, 98#u8, 111#u8, 111#u8, 116#u8, 115#u8, 116#u8, 114#u8,
+      112#u8, 51#u8
       ])
 
 /-- [leap_kernel::parse::artifact::io::bootstrap::IDENTITY_WIDTH]
@@ -101753,7 +104023,7 @@ def storage.packed.OwnerMap.impl.len
   else _root_.Aeneas.Std.Result.ok self.len
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::has_unowned_declarations]:
-    Source: 'src/parse/views.rs', lines 1184:4-1186:5 -/
+    Source: 'src/parse/views.rs', lines 1199:4-1201:5 -/
 def parse.views.Input.has_unowned_declarations
   (self : parse.Input) : Result Bool := do
   let m ← env.Environment.impl.decls self.env
@@ -104566,7 +106836,7 @@ def parse.artifact.io.Blake3.Insts.Leap_kernelParseArtifactSectionHasher :
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::ensure_publishes]:
-    Source: 'src/parse.rs', lines 674:4-679:5 -/
+    Source: 'src/parse.rs', lines 687:4-692:5 -/
 def parse.Input.ensure_publishes
   (self : parse.Input) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -105610,7 +107880,7 @@ def error.KernelException.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "Interrupted")
 
 /-- [leap_kernel::error::{impl core::fmt::Debug for leap_kernel::error::Diagnostic}::fmt]:
-    Source: 'src/error.rs', lines 208:4-210:5
+    Source: 'src/error.rs', lines 210:4-212:5
     Visibility: public -/
 def error.Diagnostic.Insts.CoreFmtDebug.fmt
   (self : error.Diagnostic) (f : core.fmt.Formatter) :
@@ -105619,7 +107889,7 @@ def error.Diagnostic.Insts.CoreFmtDebug.fmt
   error.KernelException.Insts.CoreFmtDebug.fmt self.exception f
 
 /-- Trait implementation: [leap_kernel::error::{impl core::fmt::Debug for leap_kernel::error::Diagnostic}]
-    Source: 'src/error.rs', lines 207:0-211:1 -/
+    Source: 'src/error.rs', lines 209:0-213:1 -/
 @[reducible]
 def error.Diagnostic.Insts.CoreFmtDebug : core.fmt.Debug error.Diagnostic := {
   fmt := error.Diagnostic.Insts.CoreFmtDebug.fmt
@@ -106351,7 +108621,7 @@ def parse.artifact.append_references
 
 /-- [leap_kernel::parse::artifact::wire::VERSION]
     Source: 'src/artifact/wire.rs', lines 4:0-4:34 -/
-@[global_simps, irreducible] def parse.artifact.wire.VERSION : Std.U32 := 2#u32
+@[global_simps, irreducible] def parse.artifact.wire.VERSION : Std.U32 := 3#u32
 
 /-- [leap_kernel::parse::artifact::wire::MAGIC]
     Source: 'src/artifact/wire.rs', lines 3:0-3:55 -/
@@ -106638,7 +108908,7 @@ def parse.artifact.encode
     references known_addresses (alloc.vec.Vec.new Std.U32) 0#usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::current_module_is::{impl core::ops::function::FnOnce<(u32,), bool> for leap_kernel::parse::views::{leap_kernel::parse::Input}::current_module_is::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse/views.rs', lines 1188:39-1188:98 -/
+    Source: 'src/parse/views.rs', lines 1203:39-1203:98 -/
 def
   parse.views.Input.current_module_is.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
   (c : parse.views.Input.current_module_is.closure) (tupled_args : Std.U32) :
@@ -106655,7 +108925,7 @@ def
     core.cmp.PartialEqU32) o (some tupled_args)
 
 /-- Trait implementation: [leap_kernel::parse::views::{leap_kernel::parse::Input}::current_module_is::{impl core::ops::function::FnOnce<(u32,), bool> for leap_kernel::parse::views::{leap_kernel::parse::Input}::current_module_is::{closure}<'_0, '_1>}]
-    Source: 'src/parse/views.rs', lines 1188:39-1188:98 -/
+    Source: 'src/parse/views.rs', lines 1203:39-1203:98 -/
 @[reducible]
 def
   parse.views.Input.current_module_is.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool
@@ -106666,7 +108936,7 @@ def
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::current_module_is]:
-    Source: 'src/parse/views.rs', lines 1187:4-1189:5 -/
+    Source: 'src/parse/views.rs', lines 1202:4-1204:5 -/
 def parse.views.Input.current_module_is
   (self : parse.Input) (module : Std.U32) : Result Bool := do
   core.option.Option.is_some_and
@@ -106674,7 +108944,7 @@ def parse.views.Input.current_module_is
     self.views.current (self, module)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::native_module_name]:
-    Source: 'src/parse/views.rs', lines 1173:4-1175:5 -/
+    Source: 'src/parse/views.rs', lines 1188:4-1190:5 -/
 def parse.views.Input.native_module_name
   (self : parse.Input) (module : Std.U32) : Result (Option Str) := do
   let o ←
@@ -106847,12 +109117,12 @@ def parse.artifact.Input.artifact_commit_imports
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::STORE_BASE_BYTES]
-    Source: 'src/parse.rs', lines 2942:0-2942:40 -/
+    Source: 'src/parse.rs', lines 2980:0-2980:40 -/
 @[global_simps, irreducible]
 def parse.STORE_BASE_BYTES : Result Std.Usize := 4#usize <<< 20#i32
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::guarded]:
-    Source: 'src/parse.rs', lines 2914:4-2919:5 -/
+    Source: 'src/parse.rs', lines 2952:4-2957:5 -/
 def parse.Input.guarded
   {T : Type _} {T1 : Type _}
   (coreopsfunctionFnOnceT1TupleMut0InputResultTErrorDiagnosticInst :
@@ -106878,7 +109148,7 @@ def verified_driver.workers
   else _root_.Aeneas.Std.Result.ok jobs
 
 /-- [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnMut<((u64, &'_0 str, usize),), usize> for leap_kernel::parse::ns_lex_order::{closure#1}<'_0>}::call_mut]:
-    Source: 'src/parse.rs', lines 3139:26-3139:39 -/
+    Source: 'src/parse.rs', lines 3177:26-3177:39 -/
 def
   parse.ns_lex_order.closure_1.Insts.CoreOpsFunctionFnMutTupleTupleU64Shared0StrUsizeUsize.call_mut
   (_ : parse.ns_lex_order.closure_1)
@@ -106889,7 +109159,7 @@ def
   _root_.Aeneas.Std.Result.ok (i, ())
 
 /-- [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnOnce<((u64, &'_0 str, usize),), usize> for leap_kernel::parse::ns_lex_order::{closure#1}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 3139:26-3139:39 -/
+    Source: 'src/parse.rs', lines 3177:26-3177:39 -/
 def
   parse.ns_lex_order.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleU64Shared0StrUsizeUsize.call_once
   (_ : parse.ns_lex_order.closure_1) (t : (Std.U64 × Str × Std.Usize)) :
@@ -106901,7 +109171,7 @@ def
   _root_.Aeneas.Std.Result.ok i
 
 /-- Trait implementation: [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnOnce<((u64, &'_0 str, usize),), usize> for leap_kernel::parse::ns_lex_order::{closure#1}<'_0>}]
-    Source: 'src/parse.rs', lines 3139:26-3139:39 -/
+    Source: 'src/parse.rs', lines 3177:26-3177:39 -/
 @[reducible]
 def
   parse.ns_lex_order.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleU64Shared0StrUsizeUsize
@@ -106912,7 +109182,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnMut<((u64, &'_0 str, usize),), usize> for leap_kernel::parse::ns_lex_order::{closure#1}<'_0>}]
-    Source: 'src/parse.rs', lines 3139:26-3139:39 -/
+    Source: 'src/parse.rs', lines 3177:26-3177:39 -/
 @[reducible]
 def
   parse.ns_lex_order.closure_1.Insts.CoreOpsFunctionFnMutTupleTupleU64Shared0StrUsizeUsize
@@ -106925,7 +109195,7 @@ def
 }
 
 /-- [leap_kernel::parse::ns_key_end]: loop 0:
-    Source: 'src/parse.rs', lines 3107:4-3114:1 -/
+    Source: 'src/parse.rs', lines 3145:4-3152:1 -/
 @[rust_loop]
 def parse.ns_key_end_loop
   (bytes : Slice Std.U8) (start : Std.Usize) (j : Std.Usize) :
@@ -106942,14 +109212,14 @@ def parse.ns_key_end_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::ns_key_end]:
-    Source: 'src/parse.rs', lines 3105:0-3114:1 -/
+    Source: 'src/parse.rs', lines 3143:0-3152:1 -/
 def parse.ns_key_end
   (bytes : Slice Std.U8) (start : Std.Usize) : Result Std.Usize := do
   let j := Slice.len bytes
   parse.ns_key_end_loop bytes start j
 
 /-- [leap_kernel::parse::ns_key_start::PRIVATE]
-    Source: 'src/parse.rs', lines 3089:4-3089:40 -/
+    Source: 'src/parse.rs', lines 3127:4-3127:40 -/
 @[global_simps, irreducible]
 def parse.ns_key_start.PRIVATE : Slice Std.U8 :=
   Array.to_slice
@@ -106958,7 +109228,7 @@ def parse.ns_key_start.PRIVATE : Slice Std.U8 :=
       ])
 
 /-- [leap_kernel::parse::bytes_start_with]: loop 0:
-    Source: 'src/parse.rs', lines 3077:4-3084:1 -/
+    Source: 'src/parse.rs', lines 3115:4-3122:1 -/
 @[rust_loop]
 def parse.bytes_start_with_loop
   (bytes : Slice Std.U8) («prefix» : Slice Std.U8) (i : Std.Usize) :
@@ -106978,7 +109248,7 @@ def parse.bytes_start_with_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::bytes_start_with]:
-    Source: 'src/parse.rs', lines 3072:0-3084:1 -/
+    Source: 'src/parse.rs', lines 3110:0-3122:1 -/
 def parse.bytes_start_with
   (bytes : Slice Std.U8) («prefix» : Slice Std.U8) : Result Bool := do
   let i := Slice.len bytes
@@ -106993,7 +109263,7 @@ def parse.bytes_start_with
     | Sum.inr _ => _root_.Aeneas.Std.Result.ok true
 
 /-- [leap_kernel::parse::ns_key_start]: loop 0:
-    Source: 'src/parse.rs', lines 3094:4-3101:1 -/
+    Source: 'src/parse.rs', lines 3132:4-3139:1 -/
 @[rust_loop]
 def parse.ns_key_start_loop
   (bytes : Slice Std.U8) (i : Std.Usize) :
@@ -107035,7 +109305,7 @@ def parse.ns_key_start_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::ns_key_start]:
-    Source: 'src/parse.rs', lines 3088:0-3101:1 -/
+    Source: 'src/parse.rs', lines 3126:0-3139:1 -/
 def parse.ns_key_start (bytes : Slice Std.U8) : Result Std.Usize := do
   let b ← parse.bytes_start_with bytes parse.ns_key_start.PRIVATE
   if b
@@ -107049,7 +109319,7 @@ def parse.ns_key_start (bytes : Slice Std.U8) : Result Std.Usize := do
   else _root_.Aeneas.Std.Result.ok 0#usize
 
 /-- [leap_kernel::parse::ns_key]:
-    Source: 'src/parse.rs', lines 3121:0-3126:1 -/
+    Source: 'src/parse.rs', lines 3159:0-3164:1 -/
 def parse.ns_key (s : Str) : Result Str := do
   let bytes ← core.str.Str.as_bytes s
   let start ← parse.ns_key_start bytes
@@ -107059,7 +109329,7 @@ def parse.ns_key (s : Str) : Result Str := do
     { start, «end» }
 
 /-- [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnMut<((usize, &'_0 leap_kernel::parse::Job),), (u64, &'_1 str, usize)> for leap_kernel::parse::ns_lex_order::{closure}<'_0, '_1, '_2>}::call_mut]:
-    Source: 'src/parse.rs', lines 3136:13-3136:99 -/
+    Source: 'src/parse.rs', lines 3174:13-3174:99 -/
 def
   parse.ns_lex_order.closure.Insts.CoreOpsFunctionFnMutTuplePairUsizeShared0JobTupleU64Shared1StrUsize.call_mut
   (c : parse.ns_lex_order.closure) (tupled_args : (Std.Usize × parse.Job)) :
@@ -107077,7 +109347,7 @@ def
   _root_.Aeneas.Std.Result.ok ((c1.generation, s1, i), c)
 
 /-- [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnOnce<((usize, &'_0 leap_kernel::parse::Job),), (u64, &'_1 str, usize)> for leap_kernel::parse::ns_lex_order::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/parse.rs', lines 3136:13-3136:99 -/
+    Source: 'src/parse.rs', lines 3174:13-3174:99 -/
 def
   parse.ns_lex_order.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeShared0JobTupleU64Shared1StrUsize.call_once
   (c : parse.ns_lex_order.closure) (p : (Std.Usize × parse.Job)) :
@@ -107089,7 +109359,7 @@ def
   _root_.Aeneas.Std.Result.ok (i, s, i1)
 
 /-- Trait implementation: [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnOnce<((usize, &'_0 leap_kernel::parse::Job),), (u64, &'_1 str, usize)> for leap_kernel::parse::ns_lex_order::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/parse.rs', lines 3136:13-3136:99 -/
+    Source: 'src/parse.rs', lines 3174:13-3174:99 -/
 @[reducible]
 def
   parse.ns_lex_order.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeShared0JobTupleU64Shared1StrUsize
@@ -107100,7 +109370,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnMut<((usize, &'_0 leap_kernel::parse::Job),), (u64, &'_1 str, usize)> for leap_kernel::parse::ns_lex_order::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/parse.rs', lines 3136:13-3136:99 -/
+    Source: 'src/parse.rs', lines 3174:13-3174:99 -/
 @[reducible]
 def
   parse.ns_lex_order.closure.Insts.CoreOpsFunctionFnMutTuplePairUsizeShared0JobTupleU64Shared1StrUsize
@@ -107113,7 +109383,7 @@ def
 }
 
 /-- [leap_kernel::parse::ns_lex_order]:
-    Source: 'src/parse.rs', lines 3131:0-3140:1 -/
+    Source: 'src/parse.rs', lines 3169:0-3178:1 -/
 def parse.ns_lex_order
   (jobs : Slice parse.Job) (env1 : env.Environment) :
   Result (alloc.vec.Vec Std.Usize)
@@ -107155,7 +109425,7 @@ def parse.ns_lex_order
     (core.iter.traits.collect.FromIteratorVec Std.Usize) m1
 
 /-- [leap_kernel::parse::REORDER_MIN_JOBS]
-    Source: 'src/parse.rs', lines 2946:0-2946:36 -/
+    Source: 'src/parse.rs', lines 2984:0-2984:36 -/
 @[global_simps, irreducible]
 def parse.REORDER_MIN_JOBS : Std.Usize := 256#usize
 
@@ -107189,7 +109459,7 @@ def env.Environment.retire_snapshot
     }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::release_batch]:
-    Source: 'src/parse.rs', lines 2879:4-2883:5 -/
+    Source: 'src/parse.rs', lines 2914:4-2918:5 -/
 def parse.Input.release_batch
   (self : parse.Input) (batch : parse.Batch) : Result parse.Input := do
   core.mem.drop batch.env
@@ -107461,7 +109731,7 @@ def term.Terms.fork_leased
     { self with scope := s, u := u1 })
 
 /-- [leap_kernel::parse::settle_worker_outcome]:
-    Source: 'src/parse.rs', lines 3224:0-3231:1 -/
+    Source: 'src/parse.rs', lines 3264:0-3271:1 -/
 def parse.settle_worker_outcome
   (received : Option ((core.result.Result Unit (Std.Usize × (error_ast.Error
   error.Diagnostic))) × nbe.Store × Bool × Bool × (alloc.vec.Vec (Std.Usize ×
@@ -107496,7 +109766,7 @@ def parse.checkers.Handle.wait
   std.sync.mpsc.Receiver.recv r1
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::join_abandoned]: loop 0:
-    Source: 'src/parse.rs', lines 2923:8-2932:9 -/
+    Source: 'src/parse.rs', lines 2961:8-2970:9 -/
 @[rust_loop]
 def parse.Input.join_abandoned_loop
   (iter : alloc.vec.into_iter.IntoIter parse.Dispatched) (self : parse.Input) :
@@ -107534,7 +109804,7 @@ def parse.Input.join_abandoned_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::join_abandoned]:
-    Source: 'src/parse.rs', lines 2922:4-2933:5 -/
+    Source: 'src/parse.rs', lines 2960:4-2971:5 -/
 def parse.Input.join_abandoned
   (self : parse.Input) (dispatched : alloc.vec.Vec parse.Dispatched) :
   Result parse.Input
@@ -107577,7 +109847,7 @@ def nbe.Store.pooled
   _root_.Aeneas.Std.Result.ok { store1 with seed := (some seed) }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::pooled_store]:
-    Source: 'src/parse.rs', lines 2697:4-2699:5 -/
+    Source: 'src/parse.rs', lines 2732:4-2734:5 -/
 def parse.Input.pooled_store
   (self : parse.Input) : Result (nbe.Store × parse.Input) := do
   let (o, v) ← alloc.vec.Vec.pop alloc.alloc.Global self.stores
@@ -107586,7 +109856,7 @@ def parse.Input.pooled_store
   _root_.Aeneas.Std.Result.ok (s, { self with stores := v })
 
 /-- [leap_kernel::parse::STACK_BYTES]
-    Source: 'src/parse.rs', lines 2937:0-2937:46 -/
+    Source: 'src/parse.rs', lines 2975:0-2975:46 -/
 @[global_simps, irreducible]
 def parse.STACK_BYTES : Result Std.Usize := 1#usize <<< 30#i32
 
@@ -107685,6 +109955,10561 @@ def parse.checkers.spawn
       coreopsfunctionFnOnceT0TupleCheckersTupleInst) b2 (body, checkers)
   core.result.Result.map (core.mem.drop.Insts.CoreOpsFunctionFnOnceTupleTTuple
     (std.thread.join_handle.JoinHandle Unit)) r ()
+
+/-- [leap_kernel::vlean::verifier::{leap_kernel::vlean::verifier::RefusalReason}::from_wire_code_strict]:
+    Source: 'src/vlean/verifier.rs', lines 53:4-64:5
+    Visibility: public -/
+def vlean.verifier.RefusalReason.from_wire_code_strict
+  (code : Std.U8) : Result (Option vlean.verifier.RefusalReason) := do
+  match code with
+  | 1#uscalar =>
+    _root_.Aeneas.Std.Result.ok (some vlean.verifier.RefusalReason.NotAClaim)
+  | 2#uscalar =>
+    _root_.Aeneas.Std.Result.ok (some vlean.verifier.RefusalReason.OtherKind)
+  | 3#uscalar =>
+    _root_.Aeneas.Std.Result.ok (some
+      vlean.verifier.RefusalReason.OtherVersion)
+  | 4#uscalar =>
+    _root_.Aeneas.Std.Result.ok (some vlean.verifier.RefusalReason.Damaged)
+  | 5#uscalar =>
+    _root_.Aeneas.Std.Result.ok (some vlean.verifier.RefusalReason.Conditional)
+  | 6#uscalar =>
+    _root_.Aeneas.Std.Result.ok (some vlean.verifier.RefusalReason.Unproven)
+  | 7#uscalar =>
+    _root_.Aeneas.Std.Result.ok (some
+      vlean.verifier.RefusalReason.OpeningMismatch)
+  | _ => _root_.Aeneas.Std.Result.ok none
+
+/-- [leap_kernel::vlean::verifier::check_response]:
+    Source: 'src/vlean/verifier.rs', lines 177:0-205:1
+    Visibility: public -/
+def vlean.verifier.check_response
+  (expected_req_id : Std.U64) (got_req_id : Std.U64) (status : Std.U8)
+  (reason_code : Std.U8) (detail : String) :
+  Result vlean.verifier.VerifyVerdict
+  := do
+  if got_req_id != expected_req_id
+  then
+    let s ←
+      core.convert.IntoFrom.into
+        alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+        "verifier helper request ID mismatch")
+    _root_.Aeneas.Std.Result.ok (vlean.verifier.VerifyVerdict.TransportError s)
+  else
+    match status with
+    | 0#uscalar =>
+      if reason_code = 0#u8
+      then
+        let b ← alloc.string.String.is_empty detail
+        if b
+        then _root_.Aeneas.Std.Result.ok vlean.verifier.VerifyVerdict.Accepted
+        else
+          let s ←
+            core.convert.IntoFrom.into
+              alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+              "verifier helper returned malformed accept response")
+          _root_.Aeneas.Std.Result.ok
+            (vlean.verifier.VerifyVerdict.TransportError s)
+      else
+        let s ←
+          core.convert.IntoFrom.into
+            alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+            "verifier helper returned malformed accept response")
+        _root_.Aeneas.Std.Result.ok
+          (vlean.verifier.VerifyVerdict.TransportError s)
+    | 1#uscalar =>
+      let o ← vlean.verifier.RefusalReason.from_wire_code_strict reason_code
+      match o with
+      | none =>
+        let s ←
+          core.convert.IntoFrom.into
+            alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+            "verifier helper returned undefined refusal code")
+        _root_.Aeneas.Std.Result.ok
+          (vlean.verifier.VerifyVerdict.TransportError s)
+      | some reason =>
+        _root_.Aeneas.Std.Result.ok (vlean.verifier.VerifyVerdict.Refused
+          reason detail)
+    | _ =>
+      let s ←
+        core.convert.IntoFrom.into
+          alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+          "verifier helper returned unknown status")
+      _root_.Aeneas.Std.Result.ok (vlean.verifier.VerifyVerdict.TransportError
+        s)
+
+/-- [leap_kernel::vlean::verifier::MAX_DETAIL_BYTES]
+    Source: 'src/vlean/verifier.rs', lines 30:0-30:44
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.verifier.MAX_DETAIL_BYTES : Result Std.U32 := 64#u32 * 1024#u32
+
+/-- [leap_kernel::vlean::verifier::RESPONSE_MAGIC]
+    Source: 'src/vlean/verifier.rs', lines 24:0-24:45
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.verifier.RESPONSE_MAGIC : Array Std.U8 4#usize :=
+  Array.make 4#usize [ 86#u8, 76#u8, 82#u8, 49#u8 ]
+
+/-- [leap_kernel::vlean::verifier::decode_response_header]:
+    Source: 'src/vlean/verifier.rs', lines 151:0-169:1
+    Visibility: public -/
+def vlean.verifier.decode_response_header
+  (buf : Array Std.U8 18#usize) :
+  Result (Option (Std.U64 × Std.U8 × Std.U8 × Std.U32))
+  := do
+  let i ← Array.index_usize buf 0#usize
+  let i1 ← Array.index_usize vlean.verifier.RESPONSE_MAGIC 0#usize
+  if i != i1
+  then _root_.Aeneas.Std.Result.ok none
+  else
+    let i2 ← Array.index_usize buf 1#usize
+    let i3 ← Array.index_usize vlean.verifier.RESPONSE_MAGIC 1#usize
+    if i2 != i3
+    then _root_.Aeneas.Std.Result.ok none
+    else
+      let i4 ← Array.index_usize buf 2#usize
+      let i5 ← Array.index_usize vlean.verifier.RESPONSE_MAGIC 2#usize
+      if i4 != i5
+      then _root_.Aeneas.Std.Result.ok none
+      else
+        let i6 ← Array.index_usize buf 3#usize
+        let i7 ← Array.index_usize vlean.verifier.RESPONSE_MAGIC 3#usize
+        if i6 != i7
+        then _root_.Aeneas.Std.Result.ok none
+        else
+          let i8 ← Array.index_usize buf 4#usize
+          let i9 ← Array.index_usize buf 5#usize
+          let i10 ← Array.index_usize buf 6#usize
+          let i11 ← Array.index_usize buf 7#usize
+          let i12 ← Array.index_usize buf 8#usize
+          let i13 ← Array.index_usize buf 9#usize
+          let i14 ← Array.index_usize buf 10#usize
+          let i15 ← Array.index_usize buf 11#usize
+          let req_id ←
+            lift (core.num.U64.from_le_bytes
+              (Array.make 8#usize [ i8, i9, i10, i11, i12, i13, i14, i15 ]))
+          let status ← Array.index_usize buf 12#usize
+          let reason_code ← Array.index_usize buf 13#usize
+          let i16 ← Array.index_usize buf 14#usize
+          let i17 ← Array.index_usize buf 15#usize
+          let i18 ← Array.index_usize buf 16#usize
+          let i19 ← Array.index_usize buf 17#usize
+          let detail_len ←
+            lift (core.num.U32.from_le_bytes
+              (Array.make 4#usize [ i16, i17, i18, i19 ]))
+          let i20 ← vlean.verifier.MAX_DETAIL_BYTES
+          if detail_len > i20
+          then _root_.Aeneas.Std.Result.ok none
+          else
+            _root_.Aeneas.Std.Result.ok (some (req_id, status, reason_code,
+              detail_len))
+
+/-- [leap_kernel::vlean::verifier::REQUEST_MAGIC]
+    Source: 'src/vlean/verifier.rs', lines 23:0-23:44
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.verifier.REQUEST_MAGIC : Array Std.U8 4#usize :=
+  Array.make 4#usize [ 86#u8, 76#u8, 86#u8, 49#u8 ]
+
+/-- [leap_kernel::vlean::verifier::MAX_CLAIM_BYTES]
+    Source: 'src/vlean/verifier.rs', lines 33:0-33:50
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.verifier.MAX_CLAIM_BYTES : Result Std.U32 := do
+  let i ← 64#u32 * 1024#u32
+  i * 1024#u32
+
+/-- [leap_kernel::vlean::verifier::encode_request]: loop 0:
+    Source: 'src/vlean/verifier.rs', lines 134:4-137:5
+    Visibility: public -/
+@[rust_loop]
+def vlean.verifier.encode_request_loop0
+  (address : Array Std.U32 8#usize) (out : alloc.vec.Vec Std.U8)
+  (i : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  if i < 8#usize
+  then
+    let i1 ← Array.index_usize address i
+    let a ← lift (core.num.U32.to_le_bytes i1)
+    let s ← lift (Array.to_slice a)
+    let out1 ← alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out s
+    let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
+    vlean.verifier.encode_request_loop0 address out1 i2
+  else _root_.Aeneas.Std.Result.ok out
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::verifier::encode_request]: loop 1:
+    Source: 'src/vlean/verifier.rs', lines 139:4-142:5
+    Visibility: public -/
+@[rust_loop]
+def vlean.verifier.encode_request_loop1
+  (info : Array Std.U32 8#usize) (out : alloc.vec.Vec Std.U8) (i : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  if i < 8#usize
+  then
+    let i1 ← Array.index_usize info i
+    let a ← lift (core.num.U32.to_le_bytes i1)
+    let s ← lift (Array.to_slice a)
+    let out1 ← alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out s
+    let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
+    vlean.verifier.encode_request_loop1 info out1 i2
+  else _root_.Aeneas.Std.Result.ok out
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::verifier::encode_request]:
+    Source: 'src/vlean/verifier.rs', lines 108:0-146:1
+    Visibility: public -/
+def vlean.verifier.encode_request
+  (req_id : Std.U64) (vk_version : Std.U32) (allowed_mask : Std.U8)
+  (address : Array Std.U32 8#usize) (info : Array Std.U32 8#usize)
+  (claim_bytes : Slice Std.U8) :
+  Result (Option (alloc.vec.Vec Std.U8))
+  := do
+  if allowed_mask > 7#u8
+  then _root_.Aeneas.Std.Result.ok none
+  else
+    let i := Slice.len claim_bytes
+    let i1 ← vlean.verifier.MAX_CLAIM_BYTES
+    let i2 ← lift (UScalar.cast .Usize i1)
+    if i > i2
+    then _root_.Aeneas.Std.Result.ok none
+    else
+      let i3 := Slice.len claim_bytes
+      let r ← core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from i3
+      let o ← core.result.Result.ok r
+      match o with
+      | some val =>
+        let o1 ← lift (Usize.checked_add 4#usize 8#usize)
+        match o1 with
+        | some val1 =>
+          let o2 ← lift (Usize.checked_add val1 4#usize)
+          match o2 with
+          | some val2 =>
+            let o3 ← lift (Usize.checked_add val2 1#usize)
+            match o3 with
+            | some val3 =>
+              let o4 ← lift (Usize.checked_add val3 32#usize)
+              match o4 with
+              | some val4 =>
+                let o5 ← lift (Usize.checked_add val4 32#usize)
+                match o5 with
+                | some val5 =>
+                  let o6 ← lift (Usize.checked_add val5 4#usize)
+                  match o6 with
+                  | some val6 =>
+                    let i4 := Slice.len claim_bytes
+                    let o7 ← lift (Usize.checked_add val6 i4)
+                    match o7 with
+                    | some val7 =>
+                      let out := alloc.vec.Vec.with_capacity Std.U8 val7
+                      let s ←
+                        lift (Array.to_slice vlean.verifier.REQUEST_MAGIC)
+                      let out1 ←
+                        alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out
+                          s
+                      let a ← lift (core.num.U64.to_le_bytes req_id)
+                      let s1 ← lift (Array.to_slice a)
+                      let out2 ←
+                        alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out1
+                          s1
+                      let a1 ← lift (core.num.U32.to_le_bytes vk_version)
+                      let s2 ← lift (Array.to_slice a1)
+                      let out3 ←
+                        alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out2
+                          s2
+                      let out4 ← alloc.vec.Vec.push out3 allowed_mask
+                      let out5 ←
+                        vlean.verifier.encode_request_loop0 address out4
+                          0#usize
+                      let out6 ←
+                        vlean.verifier.encode_request_loop1 info out5 0#usize
+                      let a2 ← lift (core.num.U32.to_le_bytes val)
+                      let s3 ← lift (Array.to_slice a2)
+                      let out7 ←
+                        alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out6
+                          s3
+                      let out8 ←
+                        alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out7
+                          claim_bytes
+                      _root_.Aeneas.Std.Result.ok (some out8)
+                    | none => _root_.Aeneas.Std.Result.ok none
+                  | none => _root_.Aeneas.Std.Result.ok none
+                | none => _root_.Aeneas.Std.Result.ok none
+              | none => _root_.Aeneas.Std.Result.ok none
+            | none => _root_.Aeneas.Std.Result.ok none
+          | none => _root_.Aeneas.Std.Result.ok none
+        | none => _root_.Aeneas.Std.Result.ok none
+      | none => _root_.Aeneas.Std.Result.ok none
+
+/-- [leap_kernel::vlean::verifier::PINNED_VK_VERSION]
+    Source: 'src/vlean/verifier.rs', lines 20:0-20:37
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.verifier.PINNED_VK_VERSION : Std.U32 := 1#u32
+
+/-- [leap_kernel::vlean::verifier::verify_claim]:
+    Source: 'src/vlean/verifier.rs', lines 213:0-264:1
+    Visibility: public -/
+def vlean.verifier.verify_claim
+  (address : Array Std.U32 8#usize) (info : Array Std.U32 8#usize)
+  (allowed_mask : Std.U8) (claim_bytes : Slice Std.U8) :
+  Result vlean.verifier.VerifyVerdict
+  := do
+  let r ← vlean.verifier.transport.acquire
+  match r with
+  | core.result.Result.Ok pair =>
+    let (session, req_id) := pair
+    let o ←
+      vlean.verifier.encode_request req_id vlean.verifier.PINNED_VK_VERSION
+        allowed_mask address info claim_bytes
+    match o with
+    | none =>
+      vlean.verifier.transport.finish session true
+      let s ←
+        core.convert.IntoFrom.into
+          alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+          "failed to encode verifier request")
+      _root_.Aeneas.Std.Result.ok (vlean.verifier.VerifyVerdict.TransportError
+        s)
+    | some frame =>
+      let s := alloc.vec.Vec.deref frame
+      let (r1, session1) ← vlean.verifier.transport.exchange session s
+      match r1 with
+      | core.result.Result.Ok resp =>
+        let (hdr, detail_bytes) := resp
+        let o1 ← vlean.verifier.decode_response_header hdr
+        match o1 with
+        | none =>
+          vlean.verifier.transport.finish session1 false
+          let s1 ←
+            core.convert.IntoFrom.into
+              alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+              "malformed verifier response header")
+          _root_.Aeneas.Std.Result.ok
+            (vlean.verifier.VerifyVerdict.TransportError s1)
+        | some t =>
+          let (got_req_id, status, reason_code, detail_len) := t
+          let i := alloc.vec.Vec.len detail_bytes
+          let i1 ← lift (UScalar.cast .Usize detail_len)
+          if i != i1
+          then
+            vlean.verifier.transport.finish session1 false
+            let s1 ←
+              core.convert.IntoFrom.into
+                alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+                "verifier detail length mismatch")
+            _root_.Aeneas.Std.Result.ok
+              (vlean.verifier.VerifyVerdict.TransportError s1)
+          else
+            let r2 ← alloc.string.String.from_utf8 detail_bytes
+            match r2 with
+            | core.result.Result.Ok s1 =>
+              let verdict ←
+                vlean.verifier.check_response req_id got_req_id status
+                  reason_code s1
+              match verdict with
+              | vlean.verifier.VerifyVerdict.Accepted =>
+                vlean.verifier.transport.finish session1 (! false)
+                _root_.Aeneas.Std.Result.ok
+                  vlean.verifier.VerifyVerdict.Accepted
+              | vlean.verifier.VerifyVerdict.Refused _ _ =>
+                vlean.verifier.transport.finish session1 (! false)
+                _root_.Aeneas.Std.Result.ok verdict
+              | vlean.verifier.VerifyVerdict.TransportError _ =>
+                vlean.verifier.transport.finish session1 (! true)
+                _root_.Aeneas.Std.Result.ok verdict
+            | core.result.Result.Err _ =>
+              vlean.verifier.transport.finish session1 false
+              let s1 ←
+                core.convert.IntoFrom.into
+                  alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+                  "verifier returned non-UTF-8 detail")
+              _root_.Aeneas.Std.Result.ok
+                (vlean.verifier.VerifyVerdict.TransportError s1)
+      | core.result.Result.Err msg =>
+        vlean.verifier.transport.finish session1 false
+        _root_.Aeneas.Std.Result.ok
+          (vlean.verifier.VerifyVerdict.TransportError msg)
+  | core.result.Result.Err msg =>
+    _root_.Aeneas.Std.Result.ok (vlean.verifier.VerifyVerdict.TransportError
+      msg)
+
+/-- [leap_kernel::vlean::pins::is_reserved_target]:
+    Source: 'src/vlean/pins.rs', lines 644:0-691:1
+    Visibility: public -/
+def vlean.pins.is_reserved_target
+  (first : Str) (second : Option Str) : Result Bool := do
+  match second with
+  | none =>
+    let b ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Eq")
+    if b
+    then _root_.Aeneas.Std.Result.ok true
+    else
+      let b1 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Nat")
+      if b1
+      then _root_.Aeneas.Std.Result.ok true
+      else
+        let b2 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Empty")
+        if b2
+        then _root_.Aeneas.Std.Result.ok true
+        else
+          let b3 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "False")
+          if b3
+          then _root_.Aeneas.Std.Result.ok true
+          else
+            let b4 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Quot")
+            if b4
+            then _root_.Aeneas.Std.Result.ok true
+            else
+              let b5 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "String")
+              if b5
+              then _root_.Aeneas.Std.Result.ok true
+              else
+                let b6 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Char")
+                if b6
+                then _root_.Aeneas.Std.Result.ok true
+                else
+                  let b7 ←
+                    Str.Insts.CoreCmpPartialEqStr.eq first (toStr "outParam")
+                  if b7
+                  then _root_.Aeneas.Std.Result.ok true
+                  else
+                    let b8 ←
+                      Str.Insts.CoreCmpPartialEqStr.eq first (toStr "optParam")
+                    if b8
+                    then _root_.Aeneas.Std.Result.ok true
+                    else
+                      let b9 ←
+                        Str.Insts.CoreCmpPartialEqStr.eq first (toStr
+                          "semiOutParam")
+                      if b9
+                      then _root_.Aeneas.Std.Result.ok true
+                      else
+                        let b10 ←
+                          Str.Insts.CoreCmpPartialEqStr.eq first (toStr
+                            "autoParam")
+                        if b10
+                        then _root_.Aeneas.Std.Result.ok true
+                        else
+                          let b11 ←
+                            Str.Insts.CoreCmpPartialEqStr.eq first (toStr
+                              "eagerReduce")
+                          if b11
+                          then _root_.Aeneas.Std.Result.ok true
+                          else _root_.Aeneas.Std.Result.ok false
+  | some s =>
+    let b ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Eq")
+    if b
+    then
+      let b1 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "refl")
+      if b1
+      then _root_.Aeneas.Std.Result.ok true
+      else
+        let b2 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "rec")
+        if b2
+        then _root_.Aeneas.Std.Result.ok true
+        else _root_.Aeneas.Std.Result.ok false
+    else
+      let b1 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Nat")
+      if b1
+      then
+        let b2 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "zero")
+        if b2
+        then _root_.Aeneas.Std.Result.ok true
+        else
+          let b3 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "succ")
+          if b3
+          then _root_.Aeneas.Std.Result.ok true
+          else
+            let b4 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "rec")
+            if b4
+            then _root_.Aeneas.Std.Result.ok true
+            else
+              let b5 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "add")
+              if b5
+              then _root_.Aeneas.Std.Result.ok true
+              else
+                let b6 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "ble")
+                if b6
+                then _root_.Aeneas.Std.Result.ok true
+                else
+                  let b7 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "beq")
+                  if b7
+                  then _root_.Aeneas.Std.Result.ok true
+                  else
+                    let b8 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "sub")
+                    if b8
+                    then _root_.Aeneas.Std.Result.ok true
+                    else
+                      let b9 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "mul")
+                      if b9
+                      then _root_.Aeneas.Std.Result.ok true
+                      else
+                        let b10 ←
+                          Str.Insts.CoreCmpPartialEqStr.eq s (toStr "div")
+                        if b10
+                        then _root_.Aeneas.Std.Result.ok true
+                        else
+                          let b11 ←
+                            Str.Insts.CoreCmpPartialEqStr.eq s (toStr "mod")
+                          if b11
+                          then _root_.Aeneas.Std.Result.ok true
+                          else
+                            let b12 ←
+                              Str.Insts.CoreCmpPartialEqStr.eq s (toStr "gcd")
+                            if b12
+                            then _root_.Aeneas.Std.Result.ok true
+                            else
+                              let b13 ←
+                                Str.Insts.CoreCmpPartialEqStr.eq s (toStr
+                                  "pow")
+                              if b13
+                              then _root_.Aeneas.Std.Result.ok true
+                              else
+                                let b14 ←
+                                  Str.Insts.CoreCmpPartialEqStr.eq s (toStr
+                                    "land")
+                                if b14
+                                then _root_.Aeneas.Std.Result.ok true
+                                else
+                                  let b15 ←
+                                    Str.Insts.CoreCmpPartialEqStr.eq s (toStr
+                                      "lor")
+                                  if b15
+                                  then _root_.Aeneas.Std.Result.ok true
+                                  else
+                                    let b16 ←
+                                      Str.Insts.CoreCmpPartialEqStr.eq s (toStr
+                                        "xor")
+                                    if b16
+                                    then _root_.Aeneas.Std.Result.ok true
+                                    else
+                                      let b17 ←
+                                        Str.Insts.CoreCmpPartialEqStr.eq s
+                                          (toStr "shiftLeft")
+                                      if b17
+                                      then _root_.Aeneas.Std.Result.ok true
+                                      else
+                                        let b18 ←
+                                          Str.Insts.CoreCmpPartialEqStr.eq s
+                                            (toStr "shiftRight")
+                                        if b18
+                                        then _root_.Aeneas.Std.Result.ok true
+                                        else _root_.Aeneas.Std.Result.ok false
+      else
+        let b2 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Empty")
+        if b2
+        then Str.Insts.CoreCmpPartialEqStr.eq s (toStr "rec")
+        else
+          let b3 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "False")
+          if b3
+          then Str.Insts.CoreCmpPartialEqStr.eq s (toStr "rec")
+          else
+            let b4 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Quot")
+            if b4
+            then
+              let b5 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "mk")
+              if b5
+              then _root_.Aeneas.Std.Result.ok true
+              else
+                let b6 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "lift")
+                if b6
+                then _root_.Aeneas.Std.Result.ok true
+                else
+                  let b7 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "ind")
+                  if b7
+                  then _root_.Aeneas.Std.Result.ok true
+                  else
+                    let b8 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "sound")
+                    if b8
+                    then _root_.Aeneas.Std.Result.ok true
+                    else _root_.Aeneas.Std.Result.ok false
+            else
+              let b5 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Bool")
+              if b5
+              then
+                let b6 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "true")
+                if b6
+                then _root_.Aeneas.Std.Result.ok true
+                else
+                  let b7 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "false")
+                  if b7
+                  then _root_.Aeneas.Std.Result.ok true
+                  else _root_.Aeneas.Std.Result.ok false
+              else
+                let b6 ←
+                  Str.Insts.CoreCmpPartialEqStr.eq first (toStr "String")
+                if b6
+                then Str.Insts.CoreCmpPartialEqStr.eq s (toStr "ofList")
+                else
+                  let b7 ←
+                    Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Char")
+                  if b7
+                  then Str.Insts.CoreCmpPartialEqStr.eq s (toStr "ofNat")
+                  else
+                    let b8 ←
+                      Str.Insts.CoreCmpPartialEqStr.eq first (toStr "List")
+                    if b8
+                    then
+                      let b9 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "nil")
+                      if b9
+                      then _root_.Aeneas.Std.Result.ok true
+                      else
+                        let b10 ←
+                          Str.Insts.CoreCmpPartialEqStr.eq s (toStr "cons")
+                        if b10
+                        then _root_.Aeneas.Std.Result.ok true
+                        else _root_.Aeneas.Std.Result.ok false
+                    else _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::pins::AXIOM_QUOT_SOUND]
+    Source: 'src/vlean/pins.rs', lines 276:0-276:40
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.pins.AXIOM_QUOT_SOUND : Result Std.U8 := 1#u8 <<< 2#i32
+
+/-- [leap_kernel::vlean::pins::AXIOM_CLASSICAL_CHOICE]
+    Source: 'src/vlean/pins.rs', lines 275:0-275:46
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.pins.AXIOM_CLASSICAL_CHOICE : Result Std.U8 := 1#u8 <<< 1#i32
+
+/-- [leap_kernel::vlean::pins::AXIOM_PROPEXT]
+    Source: 'src/vlean/pins.rs', lines 274:0-274:37
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.pins.AXIOM_PROPEXT : Result Std.U8 := 1#u8 <<< 0#i32
+
+/-- [leap_kernel::vlean::hasher::check_distinct_params]: loop 1:
+    Source: 'src/vlean/hasher.rs', lines 1729:8-1738:1 -/
+@[rust_loop]
+def vlean.hasher.check_distinct_params_loop0_loop0
+  (params : Slice Std.U32) (i : Std.Usize) (j : Std.Usize) :
+  Result (_root_.Sum Std.U32 Unit)
+  := do
+  let i1 := Slice.len params
+  if j < i1
+  then
+    let i2 ← Slice.index_usize params i
+    let i3 ← Slice.index_usize params j
+    if i2 = i3
+    then
+      let i4 ← Slice.index_usize params j
+      _root_.Aeneas.Std.Result.ok (Sum.inl i4)
+    else
+      let j1 ← lift (Std.Usize.wrapping_add j 1#usize)
+      vlean.hasher.check_distinct_params_loop0_loop0 params i j1
+  else _root_.Aeneas.Std.Result.ok (Sum.inr ())
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::check_distinct_params]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 1727:10-1738:1 -/
+@[rust_loop]
+def vlean.hasher.check_distinct_params_loop0
+  (params : Slice Std.U32) (i : Std.Usize) :
+  Result (core.result.Result Unit vlean.encoding.HashError)
+  := do
+  let i1 := Slice.len params
+  if i < i1
+  then
+    let j ← lift (Std.Usize.wrapping_add i 1#usize)
+    let s : _root_.Sum Std.U32 Unit ←
+      vlean.hasher.check_distinct_params_loop0_loop0 params i j
+    match s with
+    | Sum.inl i2 =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+        (vlean.encoding.HashError.UnboundLevelParam i2))
+    | Sum.inr _ =>
+      let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
+      vlean.hasher.check_distinct_params_loop0 params i2
+  else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok ())
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::check_distinct_params]:
+    Source: 'src/vlean/hasher.rs', lines 1725:0-1738:1 -/
+@[reducible]
+def vlean.hasher.check_distinct_params
+  (params : Slice Std.U32) :
+  Result (core.result.Result Unit vlean.encoding.HashError)
+  := do
+  vlean.hasher.check_distinct_params_loop0 params 0#usize
+
+/-- [leap_kernel::vlean::encoding::NAT_BASE_BITS]
+    Source: 'src/vlean/encoding.rs', lines 14:0-14:34
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.NAT_BASE_BITS : Std.U32 := 24#u32
+
+/-- [leap_kernel::vlean::encoding::biguint_base24_digits]: loop 2:
+    Source: 'src/vlean/encoding.rs', lines 216:8-220:9
+    Visibility: public -/
+@[rust_loop]
+def vlean.encoding.biguint_base24_digits_loop0_loop0
+  (out : alloc.vec.Vec Std.U32) (acc : Std.U64) (bits : Std.U32) :
+  Result ((alloc.vec.Vec Std.U32) × Std.U64 × Std.U32)
+  := do
+  if bits >= vlean.encoding.NAT_BASE_BITS
+  then
+    let i ← lift (acc &&& 16777215#u64)
+    let i1 ← lift (UScalar.cast .U32 i)
+    let out1 ← alloc.vec.Vec.push out i1
+    let acc1 ← lift (Std.U64.wrapping_shr acc vlean.encoding.NAT_BASE_BITS)
+    let bits1 ← lift (Std.U32.wrapping_sub bits vlean.encoding.NAT_BASE_BITS)
+    vlean.encoding.biguint_base24_digits_loop0_loop0 out1 acc1 bits1
+  else _root_.Aeneas.Std.Result.ok (out, acc, bits)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::encoding::biguint_base24_digits]: loop 0:
+    Source: 'src/vlean/encoding.rs', lines 213:4-222:5
+    Visibility: public -/
+@[rust_loop]
+def vlean.encoding.biguint_base24_digits_loop0
+  (words : alloc.vec.Vec Std.U32) (out : alloc.vec.Vec Std.U32) (acc : Std.U64)
+  (bits : Std.U32) (i : Std.Usize) :
+  Result ((alloc.vec.Vec Std.U32) × Std.U64 × Std.U32 × Std.Usize)
+  := do
+  let i1 := alloc.vec.Vec.len words
+  if i < i1
+  then
+    let i2 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32) words
+        i
+    let i3 ← lift (UScalar.cast .U64 i2)
+    let i4 ← lift (Std.U64.wrapping_shl i3 bits)
+    let acc1 ← lift (acc ||| i4)
+    let bits1 ← lift (Std.U32.wrapping_add bits 32#u32)
+    let (out1, acc2, bits2) ←
+      vlean.encoding.biguint_base24_digits_loop0_loop0 out acc1 bits1
+    let i5 ← lift (Std.Usize.wrapping_add i 1#usize)
+    vlean.encoding.biguint_base24_digits_loop0 words out1 acc2 bits2 i5
+  else _root_.Aeneas.Std.Result.ok (out, acc, bits, i)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::encoding::biguint_base24_digits]: loop 1:
+    Source: 'src/vlean/encoding.rs', lines 226:14-226:35
+    Visibility: public -/
+@[rust_loop]
+def vlean.encoding.biguint_base24_digits_loop1
+  (words : alloc.vec.Vec Std.U32) (out : alloc.vec.Vec Std.U32) (acc : Std.U64)
+  (bits : Std.U32) (i : Std.Usize) :
+  Result (alloc.vec.Vec Std.U32)
+  := do
+  let s := alloc.vec.Vec.deref out
+  let o ← core.slice.Slice.last s
+  let s1 ←
+    match o with
+    | none => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+    | some i1 =>
+      match i1 with
+      | 0#uscalar =>
+        do
+        let (_, out1) ← alloc.vec.Vec.pop alloc.alloc.Global out
+        _root_.Aeneas.Std.Result.ok (Sum.inr (words, out1, acc, bits, i))
+      | _ => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+  match s1 with
+  | Sum.inl _ => _root_.Aeneas.Std.Result.ok out
+  | Sum.inr t =>
+    let (v, v1, i1, i2, i3) := t
+    vlean.encoding.biguint_base24_digits_loop1 v v1 i1 i2 i3
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::encoding::biguint_base24_digits]:
+    Source: 'src/vlean/encoding.rs', lines 204:0-230:1
+    Visibility: public -/
+def vlean.encoding.biguint_base24_digits
+  (n : num_bigint.biguint.BigUint) : Result (alloc.vec.Vec Std.U32) := do
+  let words ← num_bigint.biguint.BigUint.to_u32_digits n
+  let b ← alloc.vec.Vec.is_empty alloc.alloc.Global words
+  if b
+  then _root_.Aeneas.Std.Result.ok (alloc.vec.Vec.new Std.U32)
+  else
+    let i := alloc.vec.Vec.len words
+    let i1 ← lift (Std.Usize.wrapping_mul i 4#usize)
+    let i2 ← lift (Std.Usize.wrapping_add i1 2#usize)
+    let i3 ← i2 / 3#usize
+    let out := alloc.vec.Vec.with_capacity Std.U32 i3
+    let (out1, acc, bits, i4) ←
+      vlean.encoding.biguint_base24_digits_loop0 words out 0#u64 0#u32 0#usize
+    let out2 ←
+      if acc != 0#u64
+      then do
+           let i5 ← lift (UScalar.cast .U32 acc)
+           alloc.vec.Vec.push out1 i5
+      else _root_.Aeneas.Std.Result.ok out1
+    vlean.encoding.biguint_base24_digits_loop1 words out2 acc bits i4
+
+/-- [leap_kernel::vlean::poseidon2::FINAL_M]
+    Source: 'src/vlean/poseidon2.rs', lines 48:0-66:2 -/
+@[global_simps, irreducible]
+def vlean.poseidon2.FINAL_M : Array (Array Std.U32 16#usize) 4#usize :=
+  Array.make 4#usize [
+    Array.make 16#usize [
+      999830298#u32, 304461056#u32, 552699684#u32, 450698925#u32,
+      667466464#u32, 1736509752#u32, 1327760865#u32, 1153241151#u32,
+      816675655#u32, 1076172858#u32, 1914832527#u32, 1668723429#u32,
+      1365579850#u32, 975704528#u32, 1031625628#u32, 1393317533#u32
+      ],
+    Array.make 16#usize [
+      1554700828#u32, 1023828605#u32, 1610378860#u32, 347744760#u32,
+      1909572073#u32, 739227895#u32, 428565985#u32, 633143046#u32,
+      121797685#u32, 94048546#u32, 1369350241#u32, 1250010422#u32,
+      114268841#u32, 515033604#u32, 49052844#u32, 1962329907#u32
+      ],
+    Array.make 16#usize [
+      1380892638#u32, 1860017417#u32, 64711457#u32, 9758460#u32,
+      1681838395#u32, 710850601#u32, 1020228997#u32, 1414164790#u32,
+      1531515535#u32, 36158805#u32, 713604525#u32, 89935127#u32,
+      1870801994#u32, 395985906#u32, 1122769045#u32, 1760811055#u32
+      ],
+    Array.make 16#usize [
+      819787042#u32, 134654834#u32, 1755145179#u32, 18433016#u32,
+      1701878989#u32, 1782339297#u32, 1483861396#u32, 962480061#u32,
+      1857590724#u32, 222440409#u32, 63223417#u32, 515206622#u32,
+      1348364213#u32, 973414686#u32, 1591066884#u32, 705852913#u32
+      ]
+    ]
+
+/-- [leap_kernel::vlean::poseidon2::INITIAL_M]
+    Source: 'src/vlean/poseidon2.rs', lines 24:0-45:2 -/
+@[global_simps, irreducible]
+def vlean.poseidon2.INITIAL_M : Array (Array Std.U32 16#usize) 4#usize :=
+  Array.make 4#usize [
+    Array.make 16#usize [
+      1582131512#u32, 1899519471#u32, 1641921850#u32, 462688640#u32,
+      1293997949#u32, 1380417575#u32, 1932416963#u32, 283521298#u32,
+      1016708647#u32, 35751290#u32, 1270782647#u32, 851730739#u32,
+      795004022#u32, 929571430#u32, 523703523#u32, 1593957757#u32
+      ],
+    Array.make 16#usize [
+      895976710#u32, 1742343460#u32, 917700746#u32, 1516725708#u32,
+      1170237629#u32, 785693164#u32, 613651155#u32, 352999196#u32,
+      678775274#u32, 1005433272#u32, 1704854670#u32, 1174551920#u32,
+      508930349#u32, 530338447#u32, 1327158816#u32, 1417652352#u32
+      ],
+    Array.make 16#usize [
+      1153538870#u32, 583201050#u32, 397833841#u32, 1440603828#u32,
+      454600685#u32, 174490638#u32, 171758601#u32, 1998476616#u32,
+      1403697810#u32, 1807736944#u32, 450348306#u32, 1458895865#u32,
+      787037868#u32, 1063762964#u32, 1987002214#u32, 481645916#u32
+      ],
+    Array.make 16#usize [
+      1231767638#u32, 1323639433#u32, 238360103#u32, 2012412459#u32,
+      1024945356#u32, 1108359895#u32, 1284135849#u32, 606928406#u32,
+      1021455954#u32, 719347978#u32, 659671051#u32, 769588663#u32,
+      805534062#u32, 592213995#u32, 1752728055#u32, 663410947#u32
+      ]
+    ]
+
+/-- [leap_kernel::vlean::poseidon2::P]
+    Source: 'src/vlean/poseidon2.rs', lines 10:0-10:33
+    Visibility: public -/
+@[global_simps, irreducible] def vlean.poseidon2.P : Std.U32 := 2013265921#u32
+
+/-- [leap_kernel::vlean::poseidon2::add]:
+    Source: 'src/vlean/poseidon2.rs', lines 81:0-84:1 -/
+def vlean.poseidon2.add (a : Std.U32) (b : Std.U32) : Result Std.U32 := do
+  let s ← lift (Std.U32.wrapping_add a b)
+  if s >= vlean.poseidon2.P
+  then _root_.Aeneas.Std.Result.ok (Std.U32.wrapping_sub s vlean.poseidon2.P)
+  else _root_.Aeneas.Std.Result.ok s
+
+/-- [leap_kernel::vlean::poseidon2::apply_mat4]:
+    Source: 'src/vlean/poseidon2.rs', lines 110:0-121:1 -/
+def vlean.poseidon2.apply_mat4
+  (x0 : Std.U32) (x1 : Std.U32) (x2 : Std.U32) (x3 : Std.U32) :
+  Result (Std.U32 × Std.U32 × Std.U32 × Std.U32)
+  := do
+  let t01 ← vlean.poseidon2.add x0 x1
+  let t23 ← vlean.poseidon2.add x2 x3
+  let t0123 ← vlean.poseidon2.add t01 t23
+  let t01123 ← vlean.poseidon2.add t0123 x1
+  let t01233 ← vlean.poseidon2.add t0123 x3
+  let i ← vlean.poseidon2.add x0 x0
+  let y3 ← vlean.poseidon2.add t01233 i
+  let i1 ← vlean.poseidon2.add x2 x2
+  let y1 ← vlean.poseidon2.add t01123 i1
+  let y0 ← vlean.poseidon2.add t01123 t01
+  let y2 ← vlean.poseidon2.add t01233 t23
+  _root_.Aeneas.Std.Result.ok (y0, y1, y2, y3)
+
+/-- [leap_kernel::vlean::poseidon2::external_linear_layer]: loop 0:
+    Source: 'src/vlean/poseidon2.rs', lines 126:4-133:5 -/
+@[rust_loop]
+def vlean.poseidon2.external_linear_layer_loop0
+  (s : Array Std.U32 16#usize) (b : Std.Usize) :
+  Result (Array Std.U32 16#usize)
+  := do
+  if b < 16#usize
+  then
+    let i ← Array.index_usize s b
+    let i1 ← lift (Std.Usize.wrapping_add b 1#usize)
+    let i2 ← Array.index_usize s i1
+    let i3 ← lift (Std.Usize.wrapping_add b 2#usize)
+    let i4 ← Array.index_usize s i3
+    let i5 ← lift (Std.Usize.wrapping_add b 3#usize)
+    let i6 ← Array.index_usize s i5
+    let (y0, y1, y2, y3) ← vlean.poseidon2.apply_mat4 i i2 i4 i6
+    let s1 ← Array.update s b y0
+    let i7 ← lift (Std.Usize.wrapping_add b 1#usize)
+    let s2 ← Array.update s1 i7 y1
+    let i8 ← lift (Std.Usize.wrapping_add b 2#usize)
+    let s3 ← Array.update s2 i8 y2
+    let i9 ← lift (Std.Usize.wrapping_add b 3#usize)
+    let a ← Array.update s3 i9 y3
+    let b1 ← lift (Std.Usize.wrapping_add b 4#usize)
+    vlean.poseidon2.external_linear_layer_loop0 a b1
+  else _root_.Aeneas.Std.Result.ok s
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::poseidon2::external_linear_layer]: loop 1:
+    Source: 'src/vlean/poseidon2.rs', lines 135:4-142:5 -/
+@[rust_loop]
+def vlean.poseidon2.external_linear_layer_loop1
+  (s : Array Std.U32 16#usize) (k : Std.Usize) :
+  Result (Array Std.U32 16#usize)
+  := do
+  if k < 4#usize
+  then
+    let i ← Array.index_usize s k
+    let i1 ← lift (Std.Usize.wrapping_add k 4#usize)
+    let i2 ← Array.index_usize s i1
+    let i3 ← vlean.poseidon2.add i i2
+    let i4 ← lift (Std.Usize.wrapping_add k 8#usize)
+    let i5 ← Array.index_usize s i4
+    let i6 ← lift (Std.Usize.wrapping_add k 12#usize)
+    let i7 ← Array.index_usize s i6
+    let i8 ← vlean.poseidon2.add i5 i7
+    let sum ← vlean.poseidon2.add i3 i8
+    let i9 ← Array.index_usize s k
+    let i10 ← vlean.poseidon2.add i9 sum
+    let s1 ← Array.update s k i10
+    let i11 ← lift (Std.Usize.wrapping_add k 4#usize)
+    let i12 ← Array.index_usize s1 i11
+    let i13 ← vlean.poseidon2.add i12 sum
+    let i14 ← lift (Std.Usize.wrapping_add k 4#usize)
+    let s2 ← Array.update s1 i14 i13
+    let i15 ← lift (Std.Usize.wrapping_add k 8#usize)
+    let i16 ← Array.index_usize s2 i15
+    let i17 ← vlean.poseidon2.add i16 sum
+    let i18 ← lift (Std.Usize.wrapping_add k 8#usize)
+    let s3 ← Array.update s2 i18 i17
+    let i19 ← lift (Std.Usize.wrapping_add k 12#usize)
+    let i20 ← Array.index_usize s3 i19
+    let i21 ← vlean.poseidon2.add i20 sum
+    let i22 ← lift (Std.Usize.wrapping_add k 12#usize)
+    let a ← Array.update s3 i22 i21
+    let k1 ← lift (Std.Usize.wrapping_add k 1#usize)
+    vlean.poseidon2.external_linear_layer_loop1 a k1
+  else _root_.Aeneas.Std.Result.ok s
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::poseidon2::external_linear_layer]:
+    Source: 'src/vlean/poseidon2.rs', lines 124:0-143:1 -/
+def vlean.poseidon2.external_linear_layer
+  (s : Array Std.U32 16#usize) : Result (Array Std.U32 16#usize) := do
+  let s1 ← vlean.poseidon2.external_linear_layer_loop0 s 0#usize
+  vlean.poseidon2.external_linear_layer_loop1 s1 0#usize
+
+/-- [leap_kernel::vlean::poseidon2::NEG_P_INV]
+    Source: 'src/vlean/poseidon2.rs', lines 15:0-15:35 -/
+@[global_simps, irreducible]
+def vlean.poseidon2.NEG_P_INV : Std.U32 := 2013265919#u32
+
+/-- [leap_kernel::vlean::poseidon2::P64]
+    Source: 'src/vlean/poseidon2.rs', lines 11:0-11:26 -/
+@[global_simps, irreducible]
+def vlean.poseidon2.P64 : Result Std.U64 :=
+  _root_.Aeneas.Std.Result.ok (UScalar.cast .U64 vlean.poseidon2.P)
+
+/-- [leap_kernel::vlean::poseidon2::monty_reduce]:
+    Source: 'src/vlean/poseidon2.rs', lines 89:0-94:1 -/
+def vlean.poseidon2.monty_reduce (x : Std.U64) : Result Std.U32 := do
+  let i ← lift (UScalar.cast .U32 x)
+  let q ← lift (core.num.U32.wrapping_mul i vlean.poseidon2.NEG_P_INV)
+  let i1 ← lift (UScalar.cast .U64 q)
+  let i2 ← vlean.poseidon2.P64
+  let i3 ← lift (Std.U64.wrapping_mul i1 i2)
+  let t ← lift (Std.U64.wrapping_add x i3)
+  let i4 ← lift (Std.UScalar.wrapping_shr_IScalar t 32#i32)
+  let hi ← lift (UScalar.cast .U32 i4)
+  if hi >= vlean.poseidon2.P
+  then _root_.Aeneas.Std.Result.ok (Std.U32.wrapping_sub hi vlean.poseidon2.P)
+  else _root_.Aeneas.Std.Result.ok hi
+
+/-- [leap_kernel::vlean::poseidon2::monty_mul]:
+    Source: 'src/vlean/poseidon2.rs', lines 97:0-99:1 -/
+def vlean.poseidon2.monty_mul
+  (a : Std.U32) (b : Std.U32) : Result Std.U32 := do
+  let i ← lift (UScalar.cast .U64 a)
+  let i1 ← lift (UScalar.cast .U64 b)
+  let i2 ← lift (Std.U64.wrapping_mul i i1)
+  vlean.poseidon2.monty_reduce i2
+
+/-- [leap_kernel::vlean::poseidon2::pow7_m]:
+    Source: 'src/vlean/poseidon2.rs', lines 102:0-107:1 -/
+def vlean.poseidon2.pow7_m (x : Std.U32) : Result Std.U32 := do
+  let x2 ← vlean.poseidon2.monty_mul x x
+  let x3 ← vlean.poseidon2.monty_mul x2 x
+  let x4 ← vlean.poseidon2.monty_mul x2 x2
+  vlean.poseidon2.monty_mul x3 x4
+
+/-- [leap_kernel::vlean::poseidon2::external_round]: loop 0:
+    Source: 'src/vlean/poseidon2.rs', lines 163:4-166:5 -/
+@[rust_loop]
+def vlean.poseidon2.external_round_loop
+  (rc : Array Std.U32 16#usize) (s : Array Std.U32 16#usize) (i : Std.Usize) :
+  Result (Array Std.U32 16#usize)
+  := do
+  if i < 16#usize
+  then
+    let i1 ← Array.index_usize s i
+    let i2 ← Array.index_usize rc i
+    let i3 ← vlean.poseidon2.add i1 i2
+    let i4 ← vlean.poseidon2.pow7_m i3
+    let a ← Array.update s i i4
+    let i5 ← lift (Std.Usize.wrapping_add i 1#usize)
+    vlean.poseidon2.external_round_loop rc a i5
+  else _root_.Aeneas.Std.Result.ok s
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::poseidon2::external_round]:
+    Source: 'src/vlean/poseidon2.rs', lines 161:0-168:1 -/
+def vlean.poseidon2.external_round
+  (s : Array Std.U32 16#usize) (rc : Array Std.U32 16#usize) :
+  Result (Array Std.U32 16#usize)
+  := do
+  let s1 ← vlean.poseidon2.external_round_loop rc s 0#usize
+  vlean.poseidon2.external_linear_layer s1
+
+/-- [leap_kernel::vlean::poseidon2::DIAG_M]
+    Source: 'src/vlean/poseidon2.rs', lines 75:0-78:2 -/
+@[global_simps, irreducible]
+def vlean.poseidon2.DIAG_M : Array Std.U32 16#usize :=
+  Array.make 16#usize [
+    1476395013#u32, 268435454#u32, 536870908#u32, 134217727#u32, 805306362#u32,
+    1073741816#u32, 1879048194#u32, 1207959559#u32, 939524105#u32,
+    16777216#u32, 1073741824#u32, 536870912#u32, 32#u32, 1996488705#u32,
+    1744830465#u32, 2013265889#u32
+    ]
+
+/-- [leap_kernel::vlean::poseidon2::internal_linear_layer]: loop 0:
+    Source: 'src/vlean/poseidon2.rs', lines 149:4-152:5 -/
+@[rust_loop]
+def vlean.poseidon2.internal_linear_layer_loop0
+  (s : Array Std.U32 16#usize) (total : Std.U32) (i : Std.Usize) :
+  Result Std.U32
+  := do
+  if i < 16#usize
+  then
+    let i1 ← Array.index_usize s i
+    let total1 ← vlean.poseidon2.add total i1
+    let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
+    vlean.poseidon2.internal_linear_layer_loop0 s total1 i2
+  else _root_.Aeneas.Std.Result.ok total
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::poseidon2::internal_linear_layer]: loop 1:
+    Source: 'src/vlean/poseidon2.rs', lines 154:4-157:5 -/
+@[rust_loop]
+def vlean.poseidon2.internal_linear_layer_loop1
+  (s : Array Std.U32 16#usize) (total : Std.U32) (j : Std.Usize) :
+  Result (Array Std.U32 16#usize)
+  := do
+  if j < 16#usize
+  then
+    let i ← Array.index_usize vlean.poseidon2.DIAG_M j
+    let i1 ← Array.index_usize s j
+    let i2 ← vlean.poseidon2.monty_mul i i1
+    let i3 ← vlean.poseidon2.add total i2
+    let a ← Array.update s j i3
+    let j1 ← lift (Std.Usize.wrapping_add j 1#usize)
+    vlean.poseidon2.internal_linear_layer_loop1 a total j1
+  else _root_.Aeneas.Std.Result.ok s
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::poseidon2::internal_linear_layer]:
+    Source: 'src/vlean/poseidon2.rs', lines 146:0-158:1 -/
+def vlean.poseidon2.internal_linear_layer
+  (s : Array Std.U32 16#usize) : Result (Array Std.U32 16#usize) := do
+  let total ← Array.index_usize s 0#usize
+  let total1 ← vlean.poseidon2.internal_linear_layer_loop0 s total 1#usize
+  vlean.poseidon2.internal_linear_layer_loop1 s total1 0#usize
+
+/-- [leap_kernel::vlean::poseidon2::INTERNAL_M]
+    Source: 'src/vlean/poseidon2.rs', lines 69:0-72:2 -/
+@[global_simps, irreducible]
+def vlean.poseidon2.INTERNAL_M : Array Std.U32 13#usize :=
+  Array.make 13#usize [
+    250494022#u32, 528496384#u32, 1472966118#u32, 977089650#u32,
+    1885890237#u32, 1094557811#u32, 147492661#u32, 664163003#u32,
+    398852570#u32, 336233633#u32, 1628648315#u32, 888594966#u32, 586791090#u32
+    ]
+
+/-- [leap_kernel::vlean::poseidon2::R2]
+    Source: 'src/vlean/poseidon2.rs', lines 13:0-13:30 -/
+@[global_simps, irreducible] def vlean.poseidon2.R2 : Std.U32 := 1172168163#u32
+
+/-- [leap_kernel::vlean::poseidon2::permute]: loop 0:
+    Source: 'src/vlean/poseidon2.rs', lines 173:4-176:5
+    Visibility: public -/
+@[rust_loop]
+def vlean.poseidon2.permute_loop0
+  (s : Array Std.U32 16#usize) (i : Std.Usize) :
+  Result (Array Std.U32 16#usize)
+  := do
+  if i < 16#usize
+  then
+    let i1 ← Array.index_usize s i
+    let i2 ← vlean.poseidon2.monty_mul i1 vlean.poseidon2.R2
+    let a ← Array.update s i i2
+    let i3 ← lift (Std.Usize.wrapping_add i 1#usize)
+    vlean.poseidon2.permute_loop0 a i3
+  else _root_.Aeneas.Std.Result.ok s
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::poseidon2::permute]: loop 1:
+    Source: 'src/vlean/poseidon2.rs', lines 179:4-182:5
+    Visibility: public -/
+@[rust_loop]
+def vlean.poseidon2.permute_loop1
+  (s : Array Std.U32 16#usize) (r : Std.Usize) :
+  Result (Array Std.U32 16#usize)
+  := do
+  if r < 4#usize
+  then
+    let a ← Array.index_usize vlean.poseidon2.INITIAL_M r
+    let s1 ← vlean.poseidon2.external_round s a
+    let r1 ← lift (Std.Usize.wrapping_add r 1#usize)
+    vlean.poseidon2.permute_loop1 s1 r1
+  else _root_.Aeneas.Std.Result.ok s
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::poseidon2::permute]: loop 2:
+    Source: 'src/vlean/poseidon2.rs', lines 184:4-188:5
+    Visibility: public -/
+@[rust_loop]
+def vlean.poseidon2.permute_loop2
+  (s : Array Std.U32 16#usize) (r : Std.Usize) :
+  Result (Array Std.U32 16#usize)
+  := do
+  if r < 13#usize
+  then
+    let i ← Array.index_usize s 0#usize
+    let i1 ← Array.index_usize vlean.poseidon2.INTERNAL_M r
+    let i2 ← vlean.poseidon2.add i i1
+    let i3 ← vlean.poseidon2.pow7_m i2
+    let s1 ← Array.update s 0#usize i3
+    let s2 ← vlean.poseidon2.internal_linear_layer s1
+    let r1 ← lift (Std.Usize.wrapping_add r 1#usize)
+    vlean.poseidon2.permute_loop2 s2 r1
+  else _root_.Aeneas.Std.Result.ok s
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::poseidon2::permute]: loop 3:
+    Source: 'src/vlean/poseidon2.rs', lines 190:4-193:5
+    Visibility: public -/
+@[rust_loop]
+def vlean.poseidon2.permute_loop3
+  (s : Array Std.U32 16#usize) (r : Std.Usize) :
+  Result (Array Std.U32 16#usize)
+  := do
+  if r < 4#usize
+  then
+    let a ← Array.index_usize vlean.poseidon2.FINAL_M r
+    let s1 ← vlean.poseidon2.external_round s a
+    let r1 ← lift (Std.Usize.wrapping_add r 1#usize)
+    vlean.poseidon2.permute_loop3 s1 r1
+  else _root_.Aeneas.Std.Result.ok s
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::poseidon2::permute]: loop 4:
+    Source: 'src/vlean/poseidon2.rs', lines 195:4-198:5
+    Visibility: public -/
+@[rust_loop]
+def vlean.poseidon2.permute_loop4
+  (s : Array Std.U32 16#usize) (i : Std.Usize) :
+  Result (Array Std.U32 16#usize)
+  := do
+  if i < 16#usize
+  then
+    let i1 ← Array.index_usize s i
+    let i2 ← lift (UScalar.cast .U64 i1)
+    let i3 ← vlean.poseidon2.monty_reduce i2
+    let a ← Array.update s i i3
+    let i4 ← lift (Std.Usize.wrapping_add i 1#usize)
+    vlean.poseidon2.permute_loop4 a i4
+  else _root_.Aeneas.Std.Result.ok s
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::poseidon2::permute]:
+    Source: 'src/vlean/poseidon2.rs', lines 171:0-200:1
+    Visibility: public -/
+def vlean.poseidon2.permute
+  (s : Array Std.U32 16#usize) : Result (Array Std.U32 16#usize) := do
+  let s1 ← vlean.poseidon2.permute_loop0 s 0#usize
+  let s2 ← vlean.poseidon2.external_linear_layer s1
+  let s3 ← vlean.poseidon2.permute_loop1 s2 0#usize
+  let s4 ← vlean.poseidon2.permute_loop2 s3 0#usize
+  let s5 ← vlean.poseidon2.permute_loop3 s4 0#usize
+  vlean.poseidon2.permute_loop4 s5 0#usize
+
+/-- [leap_kernel::vlean::poseidon2::compress]: loop 0:
+    Source: 'src/vlean/poseidon2.rs', lines 206:4-210:5
+    Visibility: public -/
+@[rust_loop]
+def vlean.poseidon2.compress_loop0
+  (a : Array Std.U32 8#usize) (b : Array Std.U32 8#usize)
+  (state : Array Std.U32 16#usize) (i : Std.Usize) :
+  Result (Array Std.U32 16#usize)
+  := do
+  if i < 8#usize
+  then
+    let i1 ← Array.index_usize a i
+    let state1 ← Array.update state i i1
+    let i2 ← Array.index_usize b i
+    let i3 ← lift (Std.Usize.wrapping_add 8#usize i)
+    let a1 ← Array.update state1 i3 i2
+    let i4 ← lift (Std.Usize.wrapping_add i 1#usize)
+    vlean.poseidon2.compress_loop0 a b a1 i4
+  else _root_.Aeneas.Std.Result.ok state
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::poseidon2::compress]: loop 1:
+    Source: 'src/vlean/poseidon2.rs', lines 214:4-217:5
+    Visibility: public -/
+@[rust_loop]
+def vlean.poseidon2.compress_loop1
+  (a : Array Std.U32 8#usize) (out : Array Std.U32 16#usize)
+  (digest : Array Std.U32 8#usize) (i : Std.Usize) :
+  Result (Array Std.U32 8#usize)
+  := do
+  if i < 8#usize
+  then
+    let i1 ← Array.index_usize out i
+    let i2 ← Array.index_usize a i
+    let i3 ← vlean.poseidon2.add i1 i2
+    let a1 ← Array.update digest i i3
+    let i4 ← lift (Std.Usize.wrapping_add i 1#usize)
+    vlean.poseidon2.compress_loop1 a out a1 i4
+  else _root_.Aeneas.Std.Result.ok digest
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::poseidon2::compress]:
+    Source: 'src/vlean/poseidon2.rs', lines 203:0-219:1
+    Visibility: public -/
+def vlean.poseidon2.compress
+  (a : Array Std.U32 8#usize) (b : Array Std.U32 8#usize) :
+  Result (Array Std.U32 8#usize)
+  := do
+  let state := Array.repeat 16#usize 0#u32
+  let state1 ← vlean.poseidon2.compress_loop0 a b state 0#usize
+  let out ← vlean.poseidon2.permute state1
+  let digest := Array.repeat 8#usize 0#u32
+  vlean.poseidon2.compress_loop1 a out digest 0#usize
+
+/-- [leap_kernel::vlean::poseidon2::ZERO]
+    Source: 'src/vlean/poseidon2.rs', lines 21:0-21:32
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.poseidon2.ZERO : Array Std.U32 8#usize := Array.repeat 8#usize 0#u32
+
+/-- [leap_kernel::vlean::encoding::SMALL_LIMIT]
+    Source: 'src/vlean/encoding.rs', lines 11:0-11:37
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.SMALL_LIMIT : Result Std.U64 := 1#u64 <<< 30#i32
+
+/-- [leap_kernel::vlean::encoding::small]:
+    Source: 'src/vlean/encoding.rs', lines 138:0-143:1 -/
+def vlean.encoding.small
+  (x : Std.U64) :
+  Result (core.result.Result Std.U32 vlean.encoding.HashError)
+  := do
+  let i ← vlean.encoding.SMALL_LIMIT
+  if x >= i
+  then
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+      (vlean.encoding.HashError.SmallFieldTooLarge x))
+  else
+    let i1 ← lift (UScalar.cast .U32 x)
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok i1)
+
+/-- [leap_kernel::vlean::encoding::header]: loop 0:
+    Source: 'src/vlean/encoding.rs', lines 150:10-155:1
+    Visibility: public -/
+@[rust_loop]
+def vlean.encoding.header_loop
+  (fields : Slice Std.U64) (h : Array Std.U32 8#usize) (i : Std.Usize) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let i1 := Slice.len fields
+  if i < i1
+  then
+    let i2 ← Slice.index_usize fields i
+    let r ← vlean.encoding.small i2
+    match r with
+    | core.result.Result.Ok val =>
+      let i3 ← lift (Std.Usize.wrapping_add 1#usize i)
+      let a ← Array.update h i3 val
+      let i4 ← lift (Std.Usize.wrapping_add i 1#usize)
+      vlean.encoding.header_loop fields a i4
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+  else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok h)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::encoding::header]:
+    Source: 'src/vlean/encoding.rs', lines 145:0-155:1
+    Visibility: public -/
+def vlean.encoding.header
+  (tag_val : Std.U32) (fields : Slice Std.U64) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let i := Slice.len fields
+  massert (i <= 7#usize)
+  let a ← Array.update vlean.poseidon2.ZERO 0#usize tag_val
+  vlean.encoding.header_loop fields a 0#usize
+
+/-- [leap_kernel::vlean::encoding::INLINE]
+    Source: 'src/vlean/encoding.rs', lines 17:0-17:28
+    Visibility: public -/
+@[global_simps, irreducible] def vlean.encoding.INLINE : Std.Usize := 6#usize
+
+/-- [leap_kernel::vlean::encoding::hash_packed]: loop 1:
+    Source: 'src/vlean/encoding.rs', lines 185:4-188:5
+    Visibility: public -/
+@[rust_loop]
+def vlean.encoding.hash_packed_loop0_loop0
+  («prefix» : Slice (Array Std.U32 8#usize)) (tag_val : Std.U32)
+  (h : Array Std.U32 8#usize) (inline_count : Std.Usize) (i : Std.Usize)
+  (state : Array Std.U32 8#usize) (p : Std.Usize) (a : Array Std.U32 8#usize)
+  (i1 : Std.Usize) :
+  Result ((Array Std.U32 8#usize) × Std.Usize)
+  := do
+  let i2 := Slice.len «prefix»
+  if p < i2
+  then
+    let a1 ← Slice.index_usize «prefix» p
+    let state1 ← vlean.poseidon2.compress state a1
+    let p1 ← lift (Std.Usize.wrapping_add p 1#usize)
+    vlean.encoding.hash_packed_loop0_loop0 «prefix» tag_val h inline_count i
+      state1 p1 a i1
+  else _root_.Aeneas.Std.Result.ok (state, p)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::encoding::hash_packed]: loop 3:
+    Source: 'src/vlean/encoding.rs', lines 193:8-201:1
+    Visibility: public -/
+@[rust_loop]
+def vlean.encoding.hash_packed_loop0_loop1_loop0
+  (values : Slice Std.U32) (tag_val : Std.U32) (h : Array Std.U32 8#usize)
+  (inline_count : Std.Usize) (i : Std.Usize) (state : Array Std.U32 8#usize)
+  (p : Std.Usize) (pos : Std.Usize) (block : Array Std.U32 8#usize)
+  (j : Std.Usize) (a : Array Std.U32 8#usize) (i1 : Std.Usize)
+  (pos1 : Std.Usize) (block1 : Array Std.U32 8#usize) :
+  Result (_root_.Sum (Array Std.U32 8#usize) (core.result.Result (Array Std.U32
+    8#usize) vlean.encoding.HashError))
+  := do
+  let s : _root_.Sum _ (_root_.Sum _ (core.result.Result (Array Std.U32
+    8#usize) vlean.encoding.HashError)) ←
+    if j < 8#usize
+    then
+      do
+      let i2 ← lift (Std.Usize.wrapping_add pos j)
+      let i3 := Slice.len values
+      if i2 < i3
+      then
+        let i4 ← lift (Std.Usize.wrapping_add pos j)
+        let i5 ← Slice.index_usize values i4
+        let i6 ← lift (UScalar.cast .U64 i5)
+        let r ← vlean.encoding.small i6
+        match r with
+        | core.result.Result.Ok val =>
+          let a1 ← Array.update block j val
+          let j1 ← lift (Std.Usize.wrapping_add j 1#usize)
+          _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (tag_val, h,
+            inline_count, i, state, p, pos, a1, j1, a, i1, pos1, block1)))
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr (core.result.Result.Err
+            e)))
+      else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+    else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+  match s with
+  | Sum.inl _ => _root_.Aeneas.Std.Result.ok (Sum.inl block)
+  | Sum.inr s1 =>
+    match s1 with
+    | Sum.inl t =>
+      let (i2, a1, i3, i4, a2, i5, i6, a3, i7, a4, i8, i9, a5) := t
+      vlean.encoding.hash_packed_loop0_loop1_loop0 values i2 a1 i3 i4 a2 i5 i6
+        a3 i7 a4 i8 i9 a5
+    | Sum.inr r => _root_.Aeneas.Std.Result.ok (Sum.inr r)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::encoding::hash_packed]: loop 2:
+    Source: 'src/vlean/encoding.rs', lines 190:4-201:1
+    Visibility: public -/
+@[rust_loop]
+def vlean.encoding.hash_packed_loop0_loop1
+  (values : Slice Std.U32) (tag_val : Std.U32) (h : Array Std.U32 8#usize)
+  (inline_count : Std.Usize) (i : Std.Usize) (state : Array Std.U32 8#usize)
+  (p : Std.Usize) (pos : Std.Usize) (a : Array Std.U32 8#usize)
+  (i1 : Std.Usize) (pos1 : Std.Usize) :
+  Result (_root_.Sum (core.result.Result (Array Std.U32 8#usize)
+    vlean.encoding.HashError) (Array Std.U32 8#usize))
+  := do
+  let i2 := Slice.len values
+  if pos < i2
+  then
+    let s : _root_.Sum (Array Std.U32 8#usize) (core.result.Result (Array
+      Std.U32 8#usize) vlean.encoding.HashError) ←
+      vlean.encoding.hash_packed_loop0_loop1_loop0 values tag_val h
+        inline_count i state p pos vlean.poseidon2.ZERO 0#usize a i1 pos1
+        vlean.poseidon2.ZERO
+    match s with
+    | Sum.inl block =>
+      let state1 ← vlean.poseidon2.compress state block
+      let pos2 ← lift (Std.Usize.wrapping_add pos 8#usize)
+      vlean.encoding.hash_packed_loop0_loop1 values tag_val h inline_count i
+        state1 p pos2 a i1 pos1
+    | Sum.inr r => _root_.Aeneas.Std.Result.ok (Sum.inl r)
+  else _root_.Aeneas.Std.Result.ok (Sum.inr state)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::encoding::hash_packed]: loop 0:
+    Source: 'src/vlean/encoding.rs', lines 179:4-201:1
+    Visibility: public -/
+@[rust_loop]
+def vlean.encoding.hash_packed_loop0
+  (values : Slice Std.U32) («prefix» : Slice (Array Std.U32 8#usize))
+  (tag_val : Std.U32) (h : Array Std.U32 8#usize) (inline_count : Std.Usize)
+  (i : Std.Usize) (i1 : Std.Usize) :
+  Result (_root_.Sum (core.result.Result (Array Std.U32 8#usize)
+    vlean.encoding.HashError) (Array Std.U32 8#usize))
+  := do
+  let s : _root_.Sum (core.result.Result (Array Std.U32 8#usize)
+    vlean.encoding.HashError) _ ←
+    if i < inline_count
+    then
+      do
+      let i2 ← Slice.index_usize values i
+      let i3 ← lift (UScalar.cast .U64 i2)
+      let r ← vlean.encoding.small i3
+      match r with
+      | core.result.Result.Ok val =>
+        let i4 ← lift (Std.Usize.wrapping_add 2#usize i)
+        let a ← Array.update h i4 val
+        let i5 ← lift (Std.Usize.wrapping_add i 1#usize)
+        _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (tag_val, a,
+          inline_count, i5, i1)))
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e))
+    else
+      do
+      let state ← vlean.poseidon2.compress vlean.poseidon2.ZERO h
+      let (state1, p) ←
+        vlean.encoding.hash_packed_loop0_loop0 «prefix» tag_val h inline_count
+          i state 0#usize vlean.poseidon2.ZERO i1
+      let s1 : _root_.Sum (core.result.Result (Array Std.U32 8#usize)
+        vlean.encoding.HashError) (Array Std.U32 8#usize) ←
+        vlean.encoding.hash_packed_loop0_loop1 values tag_val h inline_count i
+          state1 p vlean.encoding.INLINE vlean.poseidon2.ZERO i1
+          vlean.encoding.INLINE
+      match s1 with
+      | Sum.inl r => _root_.Aeneas.Std.Result.ok (Sum.inl r)
+      | Sum.inr state2 =>
+        _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr state2))
+  match s with
+  | Sum.inl r => _root_.Aeneas.Std.Result.ok (Sum.inl r)
+  | Sum.inr s1 =>
+    match s1 with
+    | Sum.inl t =>
+      let (i2, a, i3, i4, i5) := t
+      vlean.encoding.hash_packed_loop0 values «prefix» i2 a i3 i4 i5
+    | Sum.inr a => _root_.Aeneas.Std.Result.ok (Sum.inr a)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::encoding::hash_packed]:
+    Source: 'src/vlean/encoding.rs', lines 175:0-201:1
+    Visibility: public -/
+def vlean.encoding.hash_packed
+  (tag_val : Std.U32) (values : Slice Std.U32)
+  («prefix» : Slice (Array Std.U32 8#usize)) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let i := Slice.len values
+  let i1 ← lift (UScalar.cast .U64 i)
+  let s ← lift (Array.to_slice (Array.make 1#usize [ i1 ]))
+  let r ← vlean.encoding.header tag_val s
+  match r with
+  | core.result.Result.Ok val =>
+    let i2 := Slice.len values
+    let inline_count ←
+      if i2 < vlean.encoding.INLINE
+      then _root_.Aeneas.Std.Result.ok (Slice.len values)
+      else _root_.Aeneas.Std.Result.ok vlean.encoding.INLINE
+    let s1 : _root_.Sum (core.result.Result (Array Std.U32 8#usize)
+      vlean.encoding.HashError) (Array Std.U32 8#usize) ←
+      vlean.encoding.hash_packed_loop0 values «prefix» tag_val val inline_count
+        0#usize vlean.encoding.INLINE
+    match s1 with
+    | Sum.inl r1 => _root_.Aeneas.Std.Result.ok r1
+    | Sum.inr a => _root_.Aeneas.Std.Result.ok (core.result.Result.Ok a)
+  | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok r
+
+/-- [leap_kernel::vlean::encoding::tag::NAME_NUM]
+    Source: 'src/vlean/encoding.rs', lines 41:4-41:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.NAME_NUM : Std.U32 := 34#u32
+
+/-- [leap_kernel::vlean::encoding::name_num]:
+    Source: 'src/vlean/encoding.rs', lines 347:0-350:1
+    Visibility: public -/
+def vlean.encoding.name_num
+  («prefix» : Array Std.U32 8#usize) (n : num_bigint.biguint.BigUint) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let digits ← vlean.encoding.biguint_base24_digits n
+  let s := alloc.vec.Vec.deref digits
+  let s1 ← lift (Array.to_slice (Array.make 1#usize [ «prefix» ]))
+  vlean.encoding.hash_packed vlean.encoding.tag.NAME_NUM s s1
+
+/-- [leap_kernel::vlean::encoding::code_points]: loop 0:
+    Source: 'src/vlean/encoding.rs', lines 234:4-236:5
+    Visibility: public -/
+@[rust_loop]
+def vlean.encoding.code_points_loop
+  (iter : core.str.iter.Chars) (out : alloc.vec.Vec Std.U32) :
+  Result (alloc.vec.Vec Std.U32)
+  := do
+  let (o, iter1) ← core.str.iter.IteratorChars.next iter
+  match o with
+  | none => _root_.Aeneas.Std.Result.ok out
+  | some c =>
+    let i ← lift (UScalar.cast_fromChar .U32 c)
+    let out1 ← alloc.vec.Vec.push out i
+    vlean.encoding.code_points_loop iter1 out1
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::encoding::code_points]:
+    Source: 'src/vlean/encoding.rs', lines 232:0-238:1
+    Visibility: public -/
+def vlean.encoding.code_points (s : Str) : Result (alloc.vec.Vec Std.U32) := do
+  let i ← core.str.Str.len s
+  let out := alloc.vec.Vec.with_capacity Std.U32 i
+  let iter ← core.str.Str.chars s
+  vlean.encoding.code_points_loop iter out
+
+/-- [leap_kernel::vlean::encoding::tag::NAME_STR]
+    Source: 'src/vlean/encoding.rs', lines 40:4-40:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.NAME_STR : Std.U32 := 33#u32
+
+/-- [leap_kernel::vlean::encoding::name_str]:
+    Source: 'src/vlean/encoding.rs', lines 342:0-345:1
+    Visibility: public -/
+def vlean.encoding.name_str
+  («prefix» : Array Std.U32 8#usize) (s : Str) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let cps ← vlean.encoding.code_points s
+  let s1 := alloc.vec.Vec.deref cps
+  let s2 ← lift (Array.to_slice (Array.make 1#usize [ «prefix» ]))
+  vlean.encoding.hash_packed vlean.encoding.tag.NAME_STR s1 s2
+
+/-- [leap_kernel::vlean::encoding::H_NAME_ANON]
+    Source: 'src/vlean/encoding.rs', lines 256:0-256:118 -/
+@[global_simps, irreducible]
+def vlean.encoding.H_NAME_ANON : Array Std.U32 8#usize :=
+  Array.make 8#usize [
+    451593516#u32, 1612988968#u32, 300411116#u32, 10881608#u32, 840005599#u32,
+    491635191#u32, 673210238#u32, 1945741516#u32
+    ]
+
+/-- [leap_kernel::vlean::encoding::name_anon]:
+    Source: 'src/vlean/encoding.rs', lines 338:0-340:1
+    Visibility: public -/
+def vlean.encoding.name_anon : Result (Array Std.U32 8#usize) := do
+  _root_.Aeneas.Std.Result.ok vlean.encoding.H_NAME_ANON
+
+/-- [leap_kernel::vlean::hasher::hash_name_parts]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 1708:4-1716:1 -/
+@[rust_loop]
+def vlean.hasher.hash_name_parts_loop
+  (parts : Slice vlean.hasher.NamePart) (d : Array Std.U32 8#usize)
+  (i : Std.Usize) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let i1 := Slice.len parts
+  if i < i1
+  then
+    let np ← Slice.index_usize parts i
+    let s ←
+      match np with
+      | vlean.hasher.NamePart.Str s1 =>
+        do
+        let s2 ← alloc.string.String.Insts.CoreOpsDerefDerefStr.deref s1
+        let r ← vlean.encoding.name_str d s2
+        match r with
+        | core.result.Result.Ok val =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl val)
+        | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (Sum.inr r)
+      | vlean.hasher.NamePart.Num n =>
+        do
+        let r ← vlean.encoding.name_num d n
+        match r with
+        | core.result.Result.Ok val =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl val)
+        | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (Sum.inr r)
+    match s with
+    | Sum.inl d1 =>
+      let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
+      vlean.hasher.hash_name_parts_loop parts d1 i2
+    | Sum.inr r => _root_.Aeneas.Std.Result.ok r
+  else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok d)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::hash_name_parts]:
+    Source: 'src/vlean/hasher.rs', lines 1705:0-1716:1 -/
+def vlean.hasher.hash_name_parts
+  (parts : Slice vlean.hasher.NamePart) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let d ← vlean.encoding.name_anon
+  vlean.hasher.hash_name_parts_loop parts d 0#usize
+
+/-- [leap_kernel::vlean::hasher::claim_two_part_name]:
+    Source: 'src/vlean/hasher.rs', lines 1692:0-1703:1 -/
+def vlean.hasher.claim_two_part_name
+  (parts : Slice vlean.hasher.NamePart) :
+  Result (Option (Str × (Option Str)))
+  := do
+  let i := Slice.len parts
+  if i = 1#usize
+  then
+    let np ← Slice.index_usize parts 0#usize
+    match np with
+    | vlean.hasher.NamePart.Str s =>
+      let s1 ← alloc.string.String.as_str s
+      _root_.Aeneas.Std.Result.ok (some (s1, none))
+    | vlean.hasher.NamePart.Num _ => _root_.Aeneas.Std.Result.ok none
+  else
+    let i1 := Slice.len parts
+    if i1 = 2#usize
+    then
+      let np ← Slice.index_usize parts 0#usize
+      let np1 ← Slice.index_usize parts 1#usize
+      match np with
+      | vlean.hasher.NamePart.Str s0 =>
+        match np1 with
+        | vlean.hasher.NamePart.Str s1 =>
+          let s ← alloc.string.String.as_str s0
+          let s2 ← alloc.string.String.as_str s1
+          _root_.Aeneas.Std.Result.ok (some (s, some s2))
+        | vlean.hasher.NamePart.Num _ => _root_.Aeneas.Std.Result.ok none
+      | vlean.hasher.NamePart.Num _ => _root_.Aeneas.Std.Result.ok none
+    else _root_.Aeneas.Std.Result.ok none
+
+/-- [leap_kernel::vlean::hasher::push_expr_children]:
+    Source: 'src/vlean/hasher.rs', lines 1582:0-1603:1 -/
+def vlean.hasher.push_expr_children
+  (view : scope_backend.NodeView) (stack : alloc.vec.Vec (Std.U32 × Bool)) :
+  Result (alloc.vec.Vec (Std.U32 × Bool))
+  := do
+  match view with
+  | scope_backend.NodeView.App a b =>
+    let stack1 ← alloc.vec.Vec.push stack (b, false)
+    alloc.vec.Vec.push stack1 (a, false)
+  | scope_backend.NodeView.Lam a b =>
+    let stack1 ← alloc.vec.Vec.push stack (b, false)
+    alloc.vec.Vec.push stack1 (a, false)
+  | scope_backend.NodeView.Pi a b =>
+    let stack1 ← alloc.vec.Vec.push stack (b, false)
+    alloc.vec.Vec.push stack1 (a, false)
+  | scope_backend.NodeView.Let t v b =>
+    let stack1 ← alloc.vec.Vec.push stack (b, false)
+    let stack2 ← alloc.vec.Vec.push stack1 (v, false)
+    alloc.vec.Vec.push stack2 (t, false)
+  | scope_backend.NodeView.Proj _ _ x => alloc.vec.Vec.push stack (x, false)
+  | _ => _root_.Aeneas.Std.Result.ok stack
+
+/-- [leap_kernel::vlean::hasher::poll_cancel]:
+    Source: 'src/vlean/hasher.rs', lines 1575:0-1580:1 -/
+def vlean.hasher.poll_cancel
+  (budget : limits.Budget) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) × limits.Budget)
+  := do
+  let (r, budget1) ← limits.Budget.check_cancel budget
+  match r with
+  | core.result.Result.Ok _ =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), budget1)
+  | core.result.Result.Err _ =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+      vlean.encoding.HashError.Cancelled, budget1)
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::lookup_expr]:
+    Source: 'src/vlean/hasher.rs', lines 1557:4-1572:5 -/
+def vlean.hasher.StatementHasher.lookup_expr
+  (self : vlean.hasher.StatementHasher) (id : Std.U32) (poly_idx : Std.Usize)
+  (own_terms : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global) :
+  Result (Option (Array Std.U32 8#usize))
+  := do
+  let b ← std.collections.hash.map.HashMap.is_empty own_terms
+  let s ←
+    if b
+    then _root_.Aeneas.Std.Result.ok (Sum.inl ())
+    else
+      do
+      let o ←
+        std.collections.hash.map.HashMap.get core.cmp.EqU32
+          U32.Insts.CoreHashHash
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+          (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+          core.cmp.EqU32 own_terms id
+      match o with
+      | none => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      | some _ => _root_.Aeneas.Std.Result.ok (Sum.inr o)
+  match s with
+  | Sum.inl _ =>
+    let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref self.terms
+    let b1 ← scope_backend.Storage.polymorphic_at s1 id
+    if b1
+    then
+      let tc ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+          vlean.hasher.TermCache) self.poly_caches poly_idx
+      let o ←
+        std.collections.hash.map.HashMap.get core.cmp.EqU32
+          U32.Insts.CoreHashHash
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+          (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+          core.cmp.EqU32 tc.exprs id
+      core.option.OptionShared0T.copied (Array.Insts.CoreMarkerCopy 8#usize
+        core.marker.CopyU32) o
+    else
+      let o ←
+        std.collections.hash.map.HashMap.get core.cmp.EqU32
+          U32.Insts.CoreHashHash
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+          (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+          core.cmp.EqU32 self.mono_exprs id
+      core.option.OptionShared0T.copied (Array.Insts.CoreMarkerCopy 8#usize
+        core.marker.CopyU32) o
+  | Sum.inr o => _root_.Aeneas.Std.Result.ok o
+
+/-- [leap_kernel::vlean::hasher::find_param]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 1742:10-1749:1 -/
+@[rust_loop]
+def vlean.hasher.find_param_loop
+  (lparams : Slice Std.U32) (p : Std.U32) (i : Std.Usize) :
+  Result (Option Std.Usize)
+  := do
+  let i1 := Slice.len lparams
+  if i < i1
+  then
+    let i2 ← Slice.index_usize lparams i
+    if i2 = p
+    then _root_.Aeneas.Std.Result.ok (some i)
+    else
+      let i3 ← lift (Std.Usize.wrapping_add i 1#usize)
+      vlean.hasher.find_param_loop lparams p i3
+  else _root_.Aeneas.Std.Result.ok none
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::find_param]:
+    Source: 'src/vlean/hasher.rs', lines 1740:0-1749:1 -/
+@[reducible]
+def vlean.hasher.find_param
+  (lparams : Slice Std.U32) (p : Std.U32) : Result (Option Std.Usize) := do
+  vlean.hasher.find_param_loop lparams p 0#usize
+
+/-- [leap_kernel::vlean::encoding::hash_object]: loop 0:
+    Source: 'src/vlean/encoding.rs', lines 161:4-164:5
+    Visibility: public -/
+@[rust_loop]
+def vlean.encoding.hash_object_loop
+  (payload : Slice (Array Std.U32 8#usize)) (state : Array Std.U32 8#usize)
+  (i : Std.Usize) :
+  Result (Array Std.U32 8#usize)
+  := do
+  let i1 := Slice.len payload
+  if i < i1
+  then
+    let a ← Slice.index_usize payload i
+    let state1 ← vlean.poseidon2.compress state a
+    let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
+    vlean.encoding.hash_object_loop payload state1 i2
+  else _root_.Aeneas.Std.Result.ok state
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::encoding::hash_object]:
+    Source: 'src/vlean/encoding.rs', lines 158:0-166:1
+    Visibility: public -/
+def vlean.encoding.hash_object
+  (hdr : Array Std.U32 8#usize) (payload : Slice (Array Std.U32 8#usize)) :
+  Result (Array Std.U32 8#usize)
+  := do
+  let state ← vlean.poseidon2.compress vlean.poseidon2.ZERO hdr
+  vlean.encoding.hash_object_loop payload state 0#usize
+
+/-- [leap_kernel::vlean::encoding::hash_tagged]:
+    Source: 'src/vlean/encoding.rs', lines 168:0-171:1
+    Visibility: public -/
+def vlean.encoding.hash_tagged
+  (tag_val : Std.U32) (fields : Slice Std.U64)
+  (payload : Slice (Array Std.U32 8#usize)) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let r ← vlean.encoding.header tag_val fields
+  match r with
+  | core.result.Result.Ok val =>
+    let a ← vlean.encoding.hash_object val payload
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok a)
+  | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok r
+
+/-- [leap_kernel::vlean::encoding::tag::LEVEL_PARAM]
+    Source: 'src/vlean/encoding.rs', lines 26:4-26:35
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.LEVEL_PARAM : Std.U32 := 5#u32
+
+/-- [leap_kernel::vlean::encoding::level_param]:
+    Source: 'src/vlean/encoding.rs', lines 276:0-278:1
+    Visibility: public -/
+def vlean.encoding.level_param
+  (i : Std.U64) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let s ← lift (Array.to_slice (Array.make 1#usize [ i ]))
+  let s1 ← lift (Array.to_slice (Std.Array.empty (Array Std.U32 8#usize)))
+  vlean.encoding.hash_tagged vlean.encoding.tag.LEVEL_PARAM s s1
+
+/-- [leap_kernel::vlean::encoding::H_LEVEL_IMAX]
+    Source: 'src/vlean/encoding.rs', lines 248:0-248:120 -/
+@[global_simps, irreducible]
+def vlean.encoding.H_LEVEL_IMAX : Array Std.U32 8#usize :=
+  Array.make 8#usize [
+    702236721#u32, 166979458#u32, 1057221839#u32, 1154405037#u32,
+    982120232#u32, 258131825#u32, 395487056#u32, 789961464#u32
+    ]
+
+/-- [leap_kernel::vlean::encoding::level_imax]:
+    Source: 'src/vlean/encoding.rs', lines 272:0-274:1
+    Visibility: public -/
+def vlean.encoding.level_imax
+  (a : Array Std.U32 8#usize) (b : Array Std.U32 8#usize) :
+  Result (Array Std.U32 8#usize)
+  := do
+  let a1 ← vlean.poseidon2.compress vlean.encoding.H_LEVEL_IMAX a
+  vlean.poseidon2.compress a1 b
+
+/-- [leap_kernel::vlean::encoding::H_LEVEL_MAX]
+    Source: 'src/vlean/encoding.rs', lines 247:0-247:125 -/
+@[global_simps, irreducible]
+def vlean.encoding.H_LEVEL_MAX : Array Std.U32 8#usize :=
+  Array.make 8#usize [
+    1297816737#u32, 1384611654#u32, 1246005140#u32, 1070009089#u32,
+    1603651479#u32, 1811723124#u32, 1029462474#u32, 1342685028#u32
+    ]
+
+/-- [leap_kernel::vlean::encoding::level_max]:
+    Source: 'src/vlean/encoding.rs', lines 268:0-270:1
+    Visibility: public -/
+def vlean.encoding.level_max
+  (a : Array Std.U32 8#usize) (b : Array Std.U32 8#usize) :
+  Result (Array Std.U32 8#usize)
+  := do
+  let a1 ← vlean.poseidon2.compress vlean.encoding.H_LEVEL_MAX a
+  vlean.poseidon2.compress a1 b
+
+/-- [leap_kernel::vlean::encoding::H_LEVEL_SUCC]
+    Source: 'src/vlean/encoding.rs', lines 246:0-246:120 -/
+@[global_simps, irreducible]
+def vlean.encoding.H_LEVEL_SUCC : Array Std.U32 8#usize :=
+  Array.make 8#usize [
+    1447922234#u32, 13048709#u32, 1688257983#u32, 1724448334#u32,
+    739743355#u32, 42394516#u32, 712569316#u32, 1606215992#u32
+    ]
+
+/-- [leap_kernel::vlean::encoding::level_succ]:
+    Source: 'src/vlean/encoding.rs', lines 264:0-266:1
+    Visibility: public -/
+def vlean.encoding.level_succ
+  (l : Array Std.U32 8#usize) : Result (Array Std.U32 8#usize) := do
+  vlean.poseidon2.compress vlean.encoding.H_LEVEL_SUCC l
+
+/-- [leap_kernel::vlean::encoding::H_LEVEL_ZERO]
+    Source: 'src/vlean/encoding.rs', lines 245:0-245:123 -/
+@[global_simps, irreducible]
+def vlean.encoding.H_LEVEL_ZERO : Array Std.U32 8#usize :=
+  Array.make 8#usize [
+    1559650617#u32, 366314141#u32, 1327563575#u32, 1910825347#u32,
+    115865924#u32, 254944415#u32, 1015327424#u32, 1711277112#u32
+    ]
+
+/-- [leap_kernel::vlean::encoding::level_zero]:
+    Source: 'src/vlean/encoding.rs', lines 260:0-262:1
+    Visibility: public -/
+def vlean.encoding.level_zero : Result (Array Std.U32 8#usize) := do
+  _root_.Aeneas.Std.Result.ok vlean.encoding.H_LEVEL_ZERO
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::hash_level]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 1330:8-1373:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.hash_level_loop
+  (lparams : Slice Std.U32) (stack : alloc.vec.Vec (Std.U32 × Bool))
+  (e : env.Environment) (t : term.Terms) (o : Option Std.U32)
+  (hm : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm1 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm2 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (v : alloc.vec.Vec vlean.hasher.TermCache)
+  (hm3 : std.collections.hash.map.HashMap (alloc.vec.Vec Std.U32) Std.Usize
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm4 : std.collections.hash.map.HashMap (Array Std.U32 8#usize) Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (root : Std.U32)
+  (poly_idx : Std.Usize) (budget : limits.Budget) (ticks : Std.U32) :
+  Result (_root_.Sum ((Array Std.U32 8#usize) × term.Terms × (alloc.vec.Vec
+    vlean.hasher.TermCache) × limits.Budget) ((core.result.Result (Array
+    Std.U32 8#usize) vlean.encoding.HashError) × term.Terms × (alloc.vec.Vec
+    vlean.hasher.TermCache) × limits.Budget))
+  := do
+  let (o1, stack1) ← alloc.vec.Vec.pop alloc.alloc.Global stack
+  match o1 with
+  | none =>
+    let tc ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+        vlean.hasher.TermCache) v poly_idx
+    let a ←
+      std.collections.hash.map.HashMap.Insts.CoreOpsIndexIndexShared0QV.index
+        core.cmp.EqU32 U32.Insts.CoreHashHash (core.borrow.Borrow.Blanket
+        Std.U32) core.cmp.EqU32 U32.Insts.CoreHashHash
+        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher tc.levels
+        root
+    _root_.Aeneas.Std.Result.ok (Sum.inl (a, t, v, budget))
+  | some p =>
+    let (l, ready) := p
+    let ticks1 ← lift (core.num.U32.wrapping_add ticks 1#u32)
+    let i ← lift (ticks1 &&& 255#u32)
+    let s : _root_.Sum _ ((core.result.Result (Array Std.U32 8#usize)
+      vlean.encoding.HashError) × _ × _) ←
+      if i = 0#u32
+      then
+        do
+        let (r, budget1) ← vlean.hasher.poll_cancel budget
+        match r with
+        | core.result.Result.Ok _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (budget1, stack1))
+        | core.result.Result.Err e1 =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e1, t,
+            budget1))
+      else _root_.Aeneas.Std.Result.ok (Sum.inl (budget, stack1))
+    let s1 ←
+      match s with
+      | Sum.inl p1 =>
+        do
+        let (budget1, stack2) := p1
+        let tc ←
+          alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+            vlean.hasher.TermCache) v poly_idx
+        let b ←
+          std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+            U32.Insts.CoreHashHash
+            rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+            (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+            core.cmp.EqU32 tc.levels l
+        if b
+        then
+          _root_.Aeneas.Std.Result.ok (Sum.inr (e, t, o, hm, hm1, hm2, v, hm3,
+            hm4, root, poly_idx, budget1, stack2, ticks1))
+        else
+          let i1 ← lift (UScalar.cast .Usize l)
+          let node ←
+            verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+              level_ast.Univ.Insts.Leap_kernelStoragePageRecord t.u.levels i1
+          if ready
+          then
+            let s2 ←
+              match node with
+              | level_ast.Univ.Zero =>
+                do
+                let d ← vlean.encoding.level_zero
+                _root_.Aeneas.Std.Result.ok (Sum.inl d)
+              | level_ast.Univ.Param p2 =>
+                do
+                let o2 ← vlean.hasher.find_param lparams p2
+                let r ←
+                  core.option.Option.ok_or o2
+                    (vlean.encoding.HashError.UnboundLevelParam p2)
+                let s3 : _root_.Sum (core.result.Result (Array Std.U32 8#usize)
+                  vlean.encoding.HashError) _ ←
+                  match r with
+                  | core.result.Result.Ok val =>
+                    do
+                    let i2 ← lift (UScalar.cast .U64 val)
+                    let r1 ← vlean.encoding.level_param i2
+                    match r1 with
+                    | core.result.Result.Ok val1 =>
+                      _root_.Aeneas.Std.Result.ok (Sum.inr val1)
+                    | core.result.Result.Err _ =>
+                      _root_.Aeneas.Std.Result.ok (Sum.inl r1)
+                  | core.result.Result.Err e1 =>
+                    _root_.Aeneas.Std.Result.ok (Sum.inl
+                      (core.result.Result.Err e1))
+                match s3 with
+                | Sum.inl r1 =>
+                  _root_.Aeneas.Std.Result.ok (Sum.inr (r1, t, budget1))
+                | Sum.inr a => _root_.Aeneas.Std.Result.ok (Sum.inl a)
+              | level_ast.Univ.Succ a =>
+                do
+                let tc1 ←
+                  alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+                    vlean.hasher.TermCache) v poly_idx
+                let da ←
+                  std.collections.hash.map.HashMap.Insts.CoreOpsIndexIndexShared0QV.index
+                    core.cmp.EqU32 U32.Insts.CoreHashHash
+                    (core.borrow.Borrow.Blanket Std.U32) core.cmp.EqU32
+                    U32.Insts.CoreHashHash
+                    rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                    tc1.levels a
+                let d ← vlean.encoding.level_succ da
+                _root_.Aeneas.Std.Result.ok (Sum.inl d)
+              | level_ast.Univ.Max a b1 =>
+                do
+                let tc1 ←
+                  alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+                    vlean.hasher.TermCache) v poly_idx
+                let a1 ←
+                  std.collections.hash.map.HashMap.Insts.CoreOpsIndexIndexShared0QV.index
+                    core.cmp.EqU32 U32.Insts.CoreHashHash
+                    (core.borrow.Borrow.Blanket Std.U32) core.cmp.EqU32
+                    U32.Insts.CoreHashHash
+                    rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                    tc1.levels a
+                let a2 ←
+                  std.collections.hash.map.HashMap.Insts.CoreOpsIndexIndexShared0QV.index
+                    core.cmp.EqU32 U32.Insts.CoreHashHash
+                    (core.borrow.Borrow.Blanket Std.U32) core.cmp.EqU32
+                    U32.Insts.CoreHashHash
+                    rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                    tc1.levels b1
+                let d ← vlean.encoding.level_max a1 a2
+                _root_.Aeneas.Std.Result.ok (Sum.inl d)
+              | level_ast.Univ.IMax a b1 =>
+                do
+                let tc1 ←
+                  alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+                    vlean.hasher.TermCache) v poly_idx
+                let a1 ←
+                  std.collections.hash.map.HashMap.Insts.CoreOpsIndexIndexShared0QV.index
+                    core.cmp.EqU32 U32.Insts.CoreHashHash
+                    (core.borrow.Borrow.Blanket Std.U32) core.cmp.EqU32
+                    U32.Insts.CoreHashHash
+                    rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                    tc1.levels a
+                let a2 ←
+                  std.collections.hash.map.HashMap.Insts.CoreOpsIndexIndexShared0QV.index
+                    core.cmp.EqU32 U32.Insts.CoreHashHash
+                    (core.borrow.Borrow.Blanket Std.U32) core.cmp.EqU32
+                    U32.Insts.CoreHashHash
+                    rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                    tc1.levels b1
+                let d ← vlean.encoding.level_imax a1 a2
+                _root_.Aeneas.Std.Result.ok (Sum.inl d)
+            match s2 with
+            | Sum.inl d =>
+              let (tc1, index_mut_back) ←
+                alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+                  vlean.hasher.TermCache) v poly_idx
+              let (_, hm5) ←
+                std.collections.hash.map.HashMap.insert core.cmp.EqU32
+                  U32.Insts.CoreHashHash
+                  rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                  tc1.levels l d
+              let v1 := index_mut_back { tc1 with levels := hm5 }
+              _root_.Aeneas.Std.Result.ok (Sum.inr (e, t, o, hm, hm1, hm2, v1,
+                hm3, hm4, root, poly_idx, budget1, stack2, ticks1))
+            | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
+          else
+            let stack3 ← alloc.vec.Vec.push stack2 (l, true)
+            let s2 ←
+              match node with
+              | level_ast.Univ.Succ a =>
+                do
+                let stack4 ← alloc.vec.Vec.push stack3 (a, false)
+                _root_.Aeneas.Std.Result.ok (Sum.inr stack4)
+              | level_ast.Univ.Max a b1 =>
+                _root_.Aeneas.Std.Result.ok (Sum.inl (a, b1))
+              | level_ast.Univ.IMax a b1 =>
+                _root_.Aeneas.Std.Result.ok (Sum.inl (a, b1))
+              | _ => _root_.Aeneas.Std.Result.ok (Sum.inr stack3)
+            let stack4 ←
+              match s2 with
+              | Sum.inl p2 =>
+                do
+                let (a, b1) := p2
+                let stack5 ← alloc.vec.Vec.push stack3 (b1, false)
+                alloc.vec.Vec.push stack5 (a, false)
+              | Sum.inr v1 => _root_.Aeneas.Std.Result.ok v1
+            _root_.Aeneas.Std.Result.ok (Sum.inr (e, t, o, hm, hm1, hm2, v,
+              hm3, hm4, root, poly_idx, budget1, stack4, ticks1))
+      | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
+    match s1 with
+    | Sum.inl t1 =>
+      let (r, t2, budget1) := t1
+      _root_.Aeneas.Std.Result.ok (Sum.inr (r, t2, v, budget1))
+    | Sum.inr t1 =>
+      let (e1, t2, o2, hm5, hm6, hm7, v1, hm8, hm9, i1, i2, b, v2, i3) := t1
+      vlean.hasher.StatementHasher.hash_level_loop lparams v2 e1 t2 o2 hm5 hm6
+        hm7 v1 hm8 hm9 i1 i2 b i3
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::hash_level]:
+    Source: 'src/vlean/hasher.rs', lines 1318:4-1373:5 -/
+def vlean.hasher.StatementHasher.hash_level
+  (self : vlean.hasher.StatementHasher) (root : Std.U32)
+  (lparams : Slice Std.U32) (poly_idx : Std.Usize) (budget : limits.Budget) :
+  Result ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+    × vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let tc ←
+    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+      vlean.hasher.TermCache) self.poly_caches poly_idx
+  let o ←
+    std.collections.hash.map.HashMap.get core.cmp.EqU32 U32.Insts.CoreHashHash
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+      (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+      core.cmp.EqU32 tc.levels root
+  match o with
+  | none =>
+    let y ←
+      lift (Std.Array.to_slice (Array.make 1#usize [ (root, false) ] : Array
+        (Std.U32 × Bool) 1#usize))
+    let ret := alloc.slice.Slice.into_vec y
+    let s : _root_.Sum ((Array Std.U32 8#usize) × term.Terms × (alloc.vec.Vec
+      vlean.hasher.TermCache) × limits.Budget) ((core.result.Result (Array
+      Std.U32 8#usize) vlean.encoding.HashError) × term.Terms × (alloc.vec.Vec
+      vlean.hasher.TermCache) × limits.Budget) ←
+      vlean.hasher.StatementHasher.hash_level_loop lparams ret self.env
+        self.terms self.eq_name self.addresses self.names self.mono_exprs
+        self.poly_caches self.poly_index self.seen_display_name root poly_idx
+        budget 0#u32
+    match s with
+    | Sum.inl t =>
+      let (a, t1, v, budget1) := t
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok a,
+        { self with terms := t1, poly_caches := v }, budget1)
+    | Sum.inr t =>
+      let (r, t1, v, budget1) := t
+      _root_.Aeneas.Std.Result.ok (r,
+        { self with terms := t1, poly_caches := v }, budget1)
+  | some d =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok d, self, budget)
+
+/-- [leap_kernel::vlean::encoding::H_LEVEL_LIST_EMPTY]
+    Source: 'src/vlean/encoding.rs', lines 249:0-249:127 -/
+@[global_simps, irreducible]
+def vlean.encoding.H_LEVEL_LIST_EMPTY : Array Std.U32 8#usize :=
+  Array.make 8#usize [
+    217452746#u32, 1975890343#u32, 1449415862#u32, 1748057559#u32,
+    958773945#u32, 1470159607#u32, 674568430#u32, 64004435#u32
+    ]
+
+/-- [leap_kernel::vlean::encoding::tag::LEVEL_LIST]
+    Source: 'src/vlean/encoding.rs', lines 27:4-27:34
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.LEVEL_LIST : Std.U32 := 6#u32
+
+/-- [leap_kernel::vlean::encoding::level_list]:
+    Source: 'src/vlean/encoding.rs', lines 280:0-285:1
+    Visibility: public -/
+def vlean.encoding.level_list
+  (levels : Slice (Array Std.U32 8#usize)) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let b ← core.slice.Slice.is_empty levels
+  if b
+  then
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok
+      vlean.encoding.H_LEVEL_LIST_EMPTY)
+  else
+    let i := Slice.len levels
+    let i1 ← lift (UScalar.cast .U64 i)
+    let s ← lift (Array.to_slice (Array.make 1#usize [ i1 ]))
+    vlean.encoding.hash_tagged vlean.encoding.tag.LEVEL_LIST s levels
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::hash_level_list]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 1384:8-1392:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.hash_level_list_loop
+  (levels : Slice Std.U32) (lparams : Slice Std.U32)
+  (self : vlean.hasher.StatementHasher) (poly_idx : Std.Usize)
+  (budget : limits.Budget) (digests : alloc.vec.Vec (Array Std.U32 8#usize))
+  (i : Std.Usize) :
+  Result ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+    × vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let i1 := Slice.len levels
+  if i < i1
+  then
+    let i2 ← lift (i &&& 255#usize)
+    let s : _root_.Sum _ ((core.result.Result (Array Std.U32 8#usize)
+      vlean.encoding.HashError) × _ × _) ←
+      if i2 = 0#usize
+      then
+        do
+        let (r, budget1) ← vlean.hasher.poll_cancel budget
+        match r with
+        | core.result.Result.Ok _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl budget1)
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e, self,
+            budget1))
+      else _root_.Aeneas.Std.Result.ok (Sum.inl budget)
+    match s with
+    | Sum.inl budget1 =>
+      let i3 ← Slice.index_usize levels i
+      let (r, self1, budget2) ←
+        vlean.hasher.StatementHasher.hash_level self i3 lparams poly_idx
+          budget1
+      match r with
+      | core.result.Result.Ok val =>
+        let digests1 ← alloc.vec.Vec.push digests val
+        let i4 ← lift (Std.Usize.wrapping_add i 1#usize)
+        vlean.hasher.StatementHasher.hash_level_list_loop levels lparams self1
+          poly_idx budget2 digests1 i4
+      | core.result.Result.Err _ =>
+        _root_.Aeneas.Std.Result.ok (r, self1, budget2)
+    | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+  else
+    let s := alloc.vec.Vec.deref digests
+    let r ← vlean.encoding.level_list s
+    _root_.Aeneas.Std.Result.ok (r, self, budget)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::hash_level_list]:
+    Source: 'src/vlean/hasher.rs', lines 1375:4-1392:5 -/
+def vlean.hasher.StatementHasher.hash_level_list
+  (self : vlean.hasher.StatementHasher) (levels : Slice Std.U32)
+  (lparams : Slice Std.U32) (poly_idx : Std.Usize) (budget : limits.Budget) :
+  Result ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+    × vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let i := Slice.len levels
+  let digests := alloc.vec.Vec.with_capacity (Array Std.U32 8#usize) i
+  vlean.hasher.StatementHasher.hash_level_list_loop levels lparams self
+    poly_idx budget digests 0#usize
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::ref_address]:
+    Source: 'src/vlean/hasher.rs', lines 1307:4-1315:5 -/
+def vlean.hasher.StatementHasher.ref_address
+  (self : vlean.hasher.StatementHasher) (n : Std.U32)
+  (own_members : std.collections.hash.map.HashMap Std.U32 (Array Std.U32
+  8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let o ←
+    std.collections.hash.map.HashMap.get core.cmp.EqU32 U32.Insts.CoreHashHash
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+      (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+      core.cmp.EqU32 own_members n
+  match o with
+  | none =>
+    let o1 ←
+      std.collections.hash.map.HashMap.get core.cmp.EqU32
+        U32.Insts.CoreHashHash
+        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+        (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+        core.cmp.EqU32 self.addresses n
+    let o2 ←
+      core.option.OptionShared0T.copied (Array.Insts.CoreMarkerCopy 8#usize
+        core.marker.CopyU32) o1
+    core.option.Option.ok_or o2 (vlean.encoding.HashError.UnknownConstant n)
+  | some d => _root_.Aeneas.Std.Result.ok (core.result.Result.Ok d)
+
+/-- [leap_kernel::vlean::encoding::tag::EXPR_SELF]
+    Source: 'src/vlean/encoding.rs', lines 38:4-38:34
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.EXPR_SELF : Std.U32 := 26#u32
+
+/-- [leap_kernel::vlean::encoding::expr_self]:
+    Source: 'src/vlean/encoding.rs', lines 334:0-336:1
+    Visibility: public -/
+def vlean.encoding.expr_self
+  (i : Std.U64) (levels : Array Std.U32 8#usize) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let s ← lift (Array.to_slice (Array.make 1#usize [ i ]))
+  let s1 ← lift (Array.to_slice (Array.make 1#usize [ levels ]))
+  vlean.encoding.hash_tagged vlean.encoding.tag.EXPR_SELF s s1
+
+/-- [leap_kernel::vlean::encoding::tag::EXPR_STR]
+    Source: 'src/vlean/encoding.rs', lines 37:4-37:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.EXPR_STR : Std.U32 := 25#u32
+
+/-- [leap_kernel::vlean::encoding::expr_str]:
+    Source: 'src/vlean/encoding.rs', lines 329:0-332:1
+    Visibility: public -/
+def vlean.encoding.expr_str
+  (s : Str) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let cps ← vlean.encoding.code_points s
+  let s1 := alloc.vec.Vec.deref cps
+  let s2 ← lift (Array.to_slice (Std.Array.empty (Array Std.U32 8#usize)))
+  vlean.encoding.hash_packed vlean.encoding.tag.EXPR_STR s1 s2
+
+/-- [leap_kernel::vlean::encoding::tag::EXPR_NAT]
+    Source: 'src/vlean/encoding.rs', lines 36:4-36:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.EXPR_NAT : Std.U32 := 24#u32
+
+/-- [leap_kernel::vlean::encoding::expr_nat_digits]:
+    Source: 'src/vlean/encoding.rs', lines 320:0-322:1
+    Visibility: public -/
+def vlean.encoding.expr_nat_digits
+  (digits : Slice Std.U32) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let s ← lift (Array.to_slice (Std.Array.empty (Array Std.U32 8#usize)))
+  vlean.encoding.hash_packed vlean.encoding.tag.EXPR_NAT digits s
+
+/-- [leap_kernel::vlean::encoding::expr_nat]:
+    Source: 'src/vlean/encoding.rs', lines 324:0-327:1
+    Visibility: public -/
+def vlean.encoding.expr_nat
+  (n : num_bigint.biguint.BigUint) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let digits ← vlean.encoding.biguint_base24_digits n
+  let s := alloc.vec.Vec.deref digits
+  vlean.encoding.expr_nat_digits s
+
+/-- [leap_kernel::vlean::encoding::tag::EXPR_PROJ]
+    Source: 'src/vlean/encoding.rs', lines 35:4-35:34
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.EXPR_PROJ : Std.U32 := 23#u32
+
+/-- [leap_kernel::vlean::encoding::expr_proj]:
+    Source: 'src/vlean/encoding.rs', lines 316:0-318:1
+    Visibility: public -/
+def vlean.encoding.expr_proj
+  («structure» : Array Std.U32 8#usize) (idx : Std.U64)
+  (e : Array Std.U32 8#usize) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let s ← lift (Array.to_slice (Array.make 1#usize [ idx ]))
+  let s1 ← lift (Array.to_slice (Array.make 2#usize [ «structure», e ]))
+  vlean.encoding.hash_tagged vlean.encoding.tag.EXPR_PROJ s s1
+
+/-- [leap_kernel::vlean::encoding::H_EXPR_LET]
+    Source: 'src/vlean/encoding.rs', lines 255:0-255:120 -/
+@[global_simps, irreducible]
+def vlean.encoding.H_EXPR_LET : Array Std.U32 8#usize :=
+  Array.make 8#usize [
+    486957972#u32, 468935953#u32, 1007461833#u32, 1142082709#u32,
+    1140813273#u32, 209953887#u32, 124523514#u32, 1119778108#u32
+    ]
+
+/-- [leap_kernel::vlean::encoding::expr_let]:
+    Source: 'src/vlean/encoding.rs', lines 311:0-314:1
+    Visibility: public -/
+def vlean.encoding.expr_let
+  (ty : Array Std.U32 8#usize) (value : Array Std.U32 8#usize)
+  (body : Array Std.U32 8#usize) :
+  Result (Array Std.U32 8#usize)
+  := do
+  let s ← vlean.poseidon2.compress vlean.encoding.H_EXPR_LET ty
+  let a ← vlean.poseidon2.compress s value
+  vlean.poseidon2.compress a body
+
+/-- [leap_kernel::vlean::encoding::H_EXPR_PI]
+    Source: 'src/vlean/encoding.rs', lines 254:0-254:117 -/
+@[global_simps, irreducible]
+def vlean.encoding.H_EXPR_PI : Array Std.U32 8#usize :=
+  Array.make 8#usize [
+    54068152#u32, 655953557#u32, 1717697572#u32, 820713097#u32, 1393299861#u32,
+    1945989872#u32, 11702002#u32, 1817997704#u32
+    ]
+
+/-- [leap_kernel::vlean::encoding::expr_pi]:
+    Source: 'src/vlean/encoding.rs', lines 307:0-309:1
+    Visibility: public -/
+def vlean.encoding.expr_pi
+  (ty : Array Std.U32 8#usize) (body : Array Std.U32 8#usize) :
+  Result (Array Std.U32 8#usize)
+  := do
+  let a ← vlean.poseidon2.compress vlean.encoding.H_EXPR_PI ty
+  vlean.poseidon2.compress a body
+
+/-- [leap_kernel::vlean::encoding::H_EXPR_LAM]
+    Source: 'src/vlean/encoding.rs', lines 253:0-253:118 -/
+@[global_simps, irreducible]
+def vlean.encoding.H_EXPR_LAM : Array Std.U32 8#usize :=
+  Array.make 8#usize [
+    1073980038#u32, 91472648#u32, 1674617680#u32, 515004276#u32,
+    1347648583#u32, 12643804#u32, 883692044#u32, 1817250147#u32
+    ]
+
+/-- [leap_kernel::vlean::encoding::expr_lam]:
+    Source: 'src/vlean/encoding.rs', lines 303:0-305:1
+    Visibility: public -/
+def vlean.encoding.expr_lam
+  (ty : Array Std.U32 8#usize) (body : Array Std.U32 8#usize) :
+  Result (Array Std.U32 8#usize)
+  := do
+  let a ← vlean.poseidon2.compress vlean.encoding.H_EXPR_LAM ty
+  vlean.poseidon2.compress a body
+
+/-- [leap_kernel::vlean::encoding::H_EXPR_APP]
+    Source: 'src/vlean/encoding.rs', lines 252:0-252:118 -/
+@[global_simps, irreducible]
+def vlean.encoding.H_EXPR_APP : Array Std.U32 8#usize :=
+  Array.make 8#usize [
+    1269811600#u32, 547937348#u32, 1784520994#u32, 45720687#u32, 352189810#u32,
+    1827798750#u32, 401177367#u32, 866562623#u32
+    ]
+
+/-- [leap_kernel::vlean::encoding::expr_app]:
+    Source: 'src/vlean/encoding.rs', lines 299:0-301:1
+    Visibility: public -/
+def vlean.encoding.expr_app
+  (f : Array Std.U32 8#usize) (a : Array Std.U32 8#usize) :
+  Result (Array Std.U32 8#usize)
+  := do
+  let a1 ← vlean.poseidon2.compress vlean.encoding.H_EXPR_APP f
+  vlean.poseidon2.compress a1 a
+
+/-- [leap_kernel::vlean::encoding::H_EXPR_CONST]
+    Source: 'src/vlean/encoding.rs', lines 251:0-251:122 -/
+@[global_simps, irreducible]
+def vlean.encoding.H_EXPR_CONST : Array Std.U32 8#usize :=
+  Array.make 8#usize [
+    357350770#u32, 1531728554#u32, 275362017#u32, 1965749727#u32,
+    1778614976#u32, 61156781#u32, 1726714097#u32, 1505684356#u32
+    ]
+
+/-- [leap_kernel::vlean::encoding::expr_const]:
+    Source: 'src/vlean/encoding.rs', lines 295:0-297:1
+    Visibility: public -/
+def vlean.encoding.expr_const
+  (address : Array Std.U32 8#usize) (levels : Array Std.U32 8#usize) :
+  Result (Array Std.U32 8#usize)
+  := do
+  let a ← vlean.poseidon2.compress vlean.encoding.H_EXPR_CONST address
+  vlean.poseidon2.compress a levels
+
+/-- [leap_kernel::vlean::encoding::H_EXPR_SORT]
+    Source: 'src/vlean/encoding.rs', lines 250:0-250:122 -/
+@[global_simps, irreducible]
+def vlean.encoding.H_EXPR_SORT : Array Std.U32 8#usize :=
+  Array.make 8#usize [
+    1855749570#u32, 1699462347#u32, 1209080988#u32, 1019880425#u32,
+    107910371#u32, 174104633#u32, 1815158182#u32, 776003074#u32
+    ]
+
+/-- [leap_kernel::vlean::encoding::expr_sort]:
+    Source: 'src/vlean/encoding.rs', lines 291:0-293:1
+    Visibility: public -/
+def vlean.encoding.expr_sort
+  (l : Array Std.U32 8#usize) : Result (Array Std.U32 8#usize) := do
+  vlean.poseidon2.compress vlean.encoding.H_EXPR_SORT l
+
+/-- [leap_kernel::vlean::encoding::tag::EXPR_BVAR]
+    Source: 'src/vlean/encoding.rs', lines 28:4-28:34
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.EXPR_BVAR : Std.U32 := 16#u32
+
+/-- [leap_kernel::vlean::encoding::expr_bvar]:
+    Source: 'src/vlean/encoding.rs', lines 287:0-289:1
+    Visibility: public -/
+def vlean.encoding.expr_bvar
+  (i : Std.U64) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let s ← lift (Array.to_slice (Array.make 1#usize [ i ]))
+  let s1 ← lift (Array.to_slice (Std.Array.empty (Array Std.U32 8#usize)))
+  vlean.encoding.hash_tagged vlean.encoding.tag.EXPR_BVAR s s1
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::hash_expr_ready]:
+    Source: 'src/vlean/hasher.rs', lines 1457:4-1554:5 -/
+def vlean.hasher.StatementHasher.hash_expr_ready
+  (self : vlean.hasher.StatementHasher) (id : Std.U32)
+  (view : scope_backend.NodeView) (lparams : Slice Std.U32)
+  (poly_idx : Std.Usize)
+  (own_types : std.collections.hash.map.HashMap Std.U32 Std.U64
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (own_members : std.collections.hash.map.HashMap Std.U32 (Array Std.U32
+  8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (own_terms : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (budget : limits.Budget) :
+  Result ((core.result.Result ((Array Std.U32 8#usize) × Bool)
+    vlean.encoding.HashError) × vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  match view with
+  | scope_backend.NodeView.Bound i =>
+    let i1 ← lift (UScalar.cast .U64 i)
+    let r ← vlean.encoding.expr_bvar i1
+    match r with
+    | core.result.Result.Ok val =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (val, false), self,
+        budget)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+  | scope_backend.NodeView.Free _ =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+      vlean.encoding.HashError.FreeVariable, self, budget)
+  | scope_backend.NodeView.Sort l =>
+    let (r, self1, budget1) ←
+      vlean.hasher.StatementHasher.hash_level self l lparams poly_idx budget
+    match r with
+    | core.result.Result.Ok val =>
+      let a ← vlean.encoding.expr_sort val
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (a, false), self1,
+        budget1)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1, budget1)
+  | scope_backend.NodeView.Const n empty_levels =>
+    let s : _root_.Sum _ ((core.result.Result ((Array Std.U32 8#usize) × Bool)
+      vlean.encoding.HashError) × _ × _) ←
+      if empty_levels
+      then
+        do
+        let s1 ←
+          lift (Array.to_slice (Std.Array.empty (Array Std.U32 8#usize)))
+        let r ← vlean.encoding.level_list s1
+        match r with
+        | core.result.Result.Ok val =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (self, budget, n, val))
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e, self,
+            budget))
+      else
+        do
+        let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref self.terms
+        let args ← scope_backend.Storage.const_universe_args s1 id
+        let s2 ←
+          smallvec.SmallVec.Insts.CoreOpsDerefDerefSlice.deref
+            (ArrayT4.Insts.SmallvecArray Std.U32) args
+        let (r, self1, budget1) ←
+          vlean.hasher.StatementHasher.hash_level_list self s2 lparams poly_idx
+            budget
+        match r with
+        | core.result.Result.Ok val =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (self1, budget1, n, val))
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
+            self1, budget1))
+    match s with
+    | Sum.inl t =>
+      let (self1, budget1, n1, us) := t
+      let b ←
+        std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+          U32.Insts.CoreHashHash
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+          (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+          core.cmp.EqU32 own_types n1
+      let touches ←
+        if b
+        then _root_.Aeneas.Std.Result.ok true
+        else
+          std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+            U32.Insts.CoreHashHash
+            rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+            (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+            core.cmp.EqU32 own_members n1
+      let o ←
+        std.collections.hash.map.HashMap.get core.cmp.EqU32
+          U32.Insts.CoreHashHash
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+          (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+          core.cmp.EqU32 own_types n1
+      match o with
+      | none =>
+        let r ← vlean.hasher.StatementHasher.ref_address self1 n1 own_members
+        match r with
+        | core.result.Result.Ok val =>
+          let d ← vlean.encoding.expr_const val us
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (d, touches),
+            self1, budget1)
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1,
+            budget1)
+      | some type_idx =>
+        let r ← vlean.encoding.expr_self type_idx us
+        match r with
+        | core.result.Result.Ok val =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (val, touches),
+            self1, budget1)
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1,
+            budget1)
+    | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+  | scope_backend.NodeView.App f a =>
+    let o ← vlean.hasher.StatementHasher.lookup_expr self f poly_idx own_terms
+    let r ←
+      core.option.Option.ok_or o (vlean.encoding.HashError.MalformedDeclaration
+        0#u32)
+    match r with
+    | core.result.Result.Ok val =>
+      let o1 ←
+        vlean.hasher.StatementHasher.lookup_expr self a poly_idx own_terms
+      let r1 ←
+        core.option.Option.ok_or o1
+          (vlean.encoding.HashError.MalformedDeclaration 0#u32)
+      match r1 with
+      | core.result.Result.Ok val1 =>
+        let b ← std.collections.hash.map.HashMap.is_empty own_terms
+        if b
+        then
+          let a1 ← vlean.encoding.expr_app val val1
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (a1, false), self,
+            budget)
+        else
+          let b1 ←
+            std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+              U32.Insts.CoreHashHash
+              rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+              (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+              core.cmp.EqU32 own_terms f
+          if b1
+          then
+            let a1 ← vlean.encoding.expr_app val val1
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (a1, true),
+              self, budget)
+          else
+            let touches ←
+              std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+                U32.Insts.CoreHashHash
+                rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+                core.cmp.EqU32 own_terms a
+            let a1 ← vlean.encoding.expr_app val val1
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (a1, touches),
+              self, budget)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+  | scope_backend.NodeView.Lam t b =>
+    let o ← vlean.hasher.StatementHasher.lookup_expr self t poly_idx own_terms
+    let r ←
+      core.option.Option.ok_or o (vlean.encoding.HashError.MalformedDeclaration
+        0#u32)
+    match r with
+    | core.result.Result.Ok val =>
+      let o1 ←
+        vlean.hasher.StatementHasher.lookup_expr self b poly_idx own_terms
+      let r1 ←
+        core.option.Option.ok_or o1
+          (vlean.encoding.HashError.MalformedDeclaration 0#u32)
+      match r1 with
+      | core.result.Result.Ok val1 =>
+        let b1 ← std.collections.hash.map.HashMap.is_empty own_terms
+        if b1
+        then
+          let a ← vlean.encoding.expr_lam val val1
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (a, false), self,
+            budget)
+        else
+          let b2 ←
+            std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+              U32.Insts.CoreHashHash
+              rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+              (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+              core.cmp.EqU32 own_terms t
+          if b2
+          then
+            let a ← vlean.encoding.expr_lam val val1
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (a, true), self,
+              budget)
+          else
+            let touches ←
+              std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+                U32.Insts.CoreHashHash
+                rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+                core.cmp.EqU32 own_terms b
+            let a ← vlean.encoding.expr_lam val val1
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (a, touches),
+              self, budget)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+  | scope_backend.NodeView.Pi t b =>
+    let o ← vlean.hasher.StatementHasher.lookup_expr self t poly_idx own_terms
+    let r ←
+      core.option.Option.ok_or o (vlean.encoding.HashError.MalformedDeclaration
+        0#u32)
+    match r with
+    | core.result.Result.Ok val =>
+      let o1 ←
+        vlean.hasher.StatementHasher.lookup_expr self b poly_idx own_terms
+      let r1 ←
+        core.option.Option.ok_or o1
+          (vlean.encoding.HashError.MalformedDeclaration 0#u32)
+      match r1 with
+      | core.result.Result.Ok val1 =>
+        let b1 ← std.collections.hash.map.HashMap.is_empty own_terms
+        if b1
+        then
+          let a ← vlean.encoding.expr_pi val val1
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (a, false), self,
+            budget)
+        else
+          let b2 ←
+            std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+              U32.Insts.CoreHashHash
+              rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+              (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+              core.cmp.EqU32 own_terms t
+          if b2
+          then
+            let a ← vlean.encoding.expr_pi val val1
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (a, true), self,
+              budget)
+          else
+            let touches ←
+              std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+                U32.Insts.CoreHashHash
+                rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+                core.cmp.EqU32 own_terms b
+            let a ← vlean.encoding.expr_pi val val1
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (a, touches),
+              self, budget)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+  | scope_backend.NodeView.Let t v b =>
+    let o ← vlean.hasher.StatementHasher.lookup_expr self t poly_idx own_terms
+    let r ←
+      core.option.Option.ok_or o (vlean.encoding.HashError.MalformedDeclaration
+        0#u32)
+    match r with
+    | core.result.Result.Ok val =>
+      let o1 ←
+        vlean.hasher.StatementHasher.lookup_expr self v poly_idx own_terms
+      let r1 ←
+        core.option.Option.ok_or o1
+          (vlean.encoding.HashError.MalformedDeclaration 0#u32)
+      match r1 with
+      | core.result.Result.Ok val1 =>
+        let o2 ←
+          vlean.hasher.StatementHasher.lookup_expr self b poly_idx own_terms
+        let r2 ←
+          core.option.Option.ok_or o2
+            (vlean.encoding.HashError.MalformedDeclaration 0#u32)
+        match r2 with
+        | core.result.Result.Ok val2 =>
+          let b1 ← std.collections.hash.map.HashMap.is_empty own_terms
+          if b1
+          then
+            let a ← vlean.encoding.expr_let val val1 val2
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (a, false),
+              self, budget)
+          else
+            let b2 ←
+              std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+                U32.Insts.CoreHashHash
+                rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+                core.cmp.EqU32 own_terms t
+            if b2
+            then
+              let a ← vlean.encoding.expr_let val val1 val2
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (a, true),
+                self, budget)
+            else
+              let b3 ←
+                std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+                  U32.Insts.CoreHashHash
+                  rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                  (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+                  core.cmp.EqU32 own_terms v
+              if b3
+              then
+                let a ← vlean.encoding.expr_let val val1 val2
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (a, true),
+                  self, budget)
+              else
+                let touches ←
+                  std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+                    U32.Insts.CoreHashHash
+                    rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                    (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+                    core.cmp.EqU32 own_terms b
+                let a ← vlean.encoding.expr_let val val1 val2
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (a,
+                  touches), self, budget)
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+  | scope_backend.NodeView.Proj n idx x =>
+    let b ←
+      std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+        U32.Insts.CoreHashHash
+        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+        (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+        core.cmp.EqU32 own_types n
+    if b
+    then
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+        (vlean.encoding.HashError.SelfProjection n), self, budget)
+    else
+      let o ←
+        vlean.hasher.StatementHasher.lookup_expr self x poly_idx own_terms
+      let r ←
+        core.option.Option.ok_or o
+          (vlean.encoding.HashError.MalformedDeclaration n)
+      match r with
+      | core.result.Result.Ok val =>
+        let b1 ←
+          std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+            U32.Insts.CoreHashHash
+            rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+            (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+            core.cmp.EqU32 own_members n
+        let touches ←
+          if b1
+          then _root_.Aeneas.Std.Result.ok true
+          else
+            do
+            let b2 ← std.collections.hash.map.HashMap.is_empty own_terms
+            if b2
+            then _root_.Aeneas.Std.Result.ok false
+            else
+              std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+                U32.Insts.CoreHashHash
+                rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+                core.cmp.EqU32 own_terms x
+        let r1 ← vlean.hasher.StatementHasher.ref_address self n own_members
+        match r1 with
+        | core.result.Result.Ok val1 =>
+          let i ← lift (UScalar.cast .U64 idx)
+          let r2 ← vlean.encoding.expr_proj val1 i val
+          match r2 with
+          | core.result.Result.Ok val2 =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (val2, touches),
+              self, budget)
+          | core.result.Result.Err e =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self,
+              budget)
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+  | scope_backend.NodeView.Nat =>
+    let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref self.terms
+    let bu ← scope_backend.Storage.nat_literal s id
+    let r ← vlean.encoding.expr_nat bu
+    match r with
+    | core.result.Result.Ok val =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (val, false), self,
+        budget)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+  | scope_backend.NodeView.Str =>
+    let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref self.terms
+    let s1 ← scope_backend.Storage.str_literal s id
+    let r ← vlean.encoding.expr_str s1
+    match r with
+    | core.result.Result.Ok val =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (val, false), self,
+        budget)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+
+/-- [leap_kernel::vlean::hasher::{impl core::default::Default for leap_kernel::vlean::hasher::TermCache}::default]:
+    Source: 'src/vlean/hasher.rs', lines 50:9-50:16
+    Visibility: public -/
+def vlean.hasher.TermCache.Insts.CoreDefaultDefault.default
+  : Result vlean.hasher.TermCache := do
+  let hm ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 (Array Std.U32 8#usize)
+      rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  let hm1 ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 (Array Std.U32 8#usize)
+      rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  _root_.Aeneas.Std.Result.ok { exprs := hm, levels := hm1 }
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::poly_cache_index]:
+    Source: 'src/vlean/hasher.rs', lines 113:4-121:5 -/
+def vlean.hasher.StatementHasher.poly_cache_index
+  (self : vlean.hasher.StatementHasher) (lparams : Slice Std.U32) :
+  Result (Std.Usize × vlean.hasher.StatementHasher)
+  := do
+  let o ←
+    std.collections.hash.map.HashMap.get (alloc.vec.Vec.Insts.CoreCmpEq
+      alloc.alloc.Global core.cmp.EqU32) (alloc.vec.Vec.Insts.CoreHashHash
+      alloc.alloc.Global U32.Insts.CoreHashHash)
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+      (alloc.vec.Vec.Insts.CoreBorrowBorrowSlice Std.U32 alloc.alloc.Global)
+      (Slice.Insts.CoreHashHash U32.Insts.CoreHashHash) (Slice.Insts.CoreCmpEq
+      core.cmp.EqU32) self.poly_index lparams
+  match o with
+  | none =>
+    let idx := alloc.vec.Vec.len self.poly_caches
+    let tc ← vlean.hasher.TermCache.Insts.CoreDefaultDefault.default
+    let v ← alloc.vec.Vec.push self.poly_caches tc
+    let v1 ← alloc.slice.Slice.to_vec core.clone.CloneU32 lparams
+    let (_, hm) ←
+      std.collections.hash.map.HashMap.insert (alloc.vec.Vec.Insts.CoreCmpEq
+        alloc.alloc.Global core.cmp.EqU32) (alloc.vec.Vec.Insts.CoreHashHash
+        alloc.alloc.Global U32.Insts.CoreHashHash)
+        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+        self.poly_index v1 idx
+    _root_.Aeneas.Std.Result.ok (idx,
+      { self with poly_caches := v, poly_index := hm })
+  | some idx => _root_.Aeneas.Std.Result.ok (idx, self)
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::hash_expr_with_own]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 1420:8-1454:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.hash_expr_with_own_loop
+  (lparams : Slice Std.U32)
+  (own_types : std.collections.hash.map.HashMap Std.U32 Std.U64
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (own_members : std.collections.hash.map.HashMap Std.U32 (Array Std.U32
+  8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (stack : alloc.vec.Vec (Std.U32 × Bool))
+  (self : vlean.hasher.StatementHasher) (root : Std.U32)
+  (budget : limits.Budget) (poly_idx : Std.Usize)
+  (own_terms : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (ticks : Std.U32)
+  (e : env.Environment) (t : term.Terms)
+  (hs : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global)
+  (hm : std.collections.hash.map.HashMap Std.U32 Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm1 : std.collections.hash.map.HashMap Std.U32 (alloc.vec.Vec Std.U32)
+  rustc_hash.FxBuildHasher alloc.alloc.Global) :
+  Result (_root_.Sum ((core.result.Result (Array Std.U32 8#usize)
+    vlean.encoding.HashError) × vlean.hasher.StatementHasher × limits.Budget)
+    ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher × limits.Budget))
+  := do
+  let (o, stack1) ← alloc.vec.Vec.pop alloc.alloc.Global stack
+  match o with
+  | none =>
+    let o1 ←
+      vlean.hasher.StatementHasher.lookup_expr self root poly_idx own_terms
+    let r ←
+      core.option.Option.ok_or o1
+        (vlean.encoding.HashError.MalformedDeclaration 0#u32)
+    _root_.Aeneas.Std.Result.ok (Sum.inl (r, self, budget))
+  | some p =>
+    let (id, ready) := p
+    let ticks1 ← lift (core.num.U32.wrapping_add ticks 1#u32)
+    let i ← lift (ticks1 &&& 255#u32)
+    let s : _root_.Sum _ ((core.result.Result (Array Std.U32 8#usize)
+      vlean.encoding.HashError) × _ × _) ←
+      if i = 0#u32
+      then
+        do
+        let (r, budget1) ← vlean.hasher.poll_cancel budget
+        match r with
+        | core.result.Result.Ok _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (budget1, stack1))
+        | core.result.Result.Err e1 =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e1,
+            self, budget1))
+      else _root_.Aeneas.Std.Result.ok (Sum.inl (budget, stack1))
+    let s1 ←
+      match s with
+      | Sum.inl p1 =>
+        do
+        let (budget1, stack2) := p1
+        let o1 ←
+          vlean.hasher.StatementHasher.lookup_expr self id poly_idx own_terms
+        let b := core.option.Option.is_some o1
+        let s2 : _root_.Sum _ (_root_.Sum _ ((core.result.Result (Array Std.U32
+          8#usize) vlean.encoding.HashError) × _ × _)) ←
+          if b
+          then _root_.Aeneas.Std.Result.ok (Sum.inl stack2)
+          else
+            do
+            let s3 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref self.terms
+            let view ← scope_backend.Storage.view_node s3 id
+            if ready
+            then
+              let (r, self1, budget2) ←
+                vlean.hasher.StatementHasher.hash_expr_ready self id view
+                  lparams poly_idx own_types own_members own_terms budget1
+              match r with
+              | core.result.Result.Ok val =>
+                let (digest, touches_own) := val
+                if touches_own
+                then
+                  let (_, own_terms1) ←
+                    std.collections.hash.map.HashMap.insert core.cmp.EqU32
+                      U32.Insts.CoreHashHash
+                      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                      own_terms id digest
+                  _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (self1, root,
+                    budget2, poly_idx, own_terms1, stack2, ticks1, e, t, hs,
+                    hm, hm1)))
+                else
+                  let s4 ←
+                    term.Terms.Insts.CoreOpsDerefDerefStorage.deref self1.terms
+                  let b1 ← scope_backend.Storage.polymorphic_at s4 id
+                  if b1
+                  then
+                    let (tc, index_mut_back) ←
+                      alloc.vec.Vec.index_mut
+                        (core.slice.index.SliceIndexUsizeSlice
+                        vlean.hasher.TermCache) self1.poly_caches poly_idx
+                    let (_, hm2) ←
+                      std.collections.hash.map.HashMap.insert core.cmp.EqU32
+                        U32.Insts.CoreHashHash
+                        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                        tc.exprs id digest
+                    let v := index_mut_back { tc with exprs := hm2 }
+                    _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl
+                      ({ self1 with poly_caches := v }, root, budget2,
+                      poly_idx, own_terms, stack2, ticks1, e, t, hs, hm, hm1)))
+                  else
+                    let (_, hm2) ←
+                      std.collections.hash.map.HashMap.insert core.cmp.EqU32
+                        U32.Insts.CoreHashHash
+                        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                        self1.mono_exprs id digest
+                    _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl
+                      ({ self1 with mono_exprs := hm2 }, root, budget2,
+                      poly_idx, own_terms, stack2, ticks1, e, t, hs, hm, hm1)))
+              | core.result.Result.Err e1 =>
+                _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr
+                  (core.result.Result.Err e1, self1, budget2)))
+            else
+              let stack3 ← alloc.vec.Vec.push stack2 (id, true)
+              let stack4 ← vlean.hasher.push_expr_children view stack3
+              _root_.Aeneas.Std.Result.ok (Sum.inl stack4)
+        match s2 with
+        | Sum.inl stack3 =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (self, root, budget1, poly_idx,
+            own_terms, stack3, ticks1, e, t, hs, hm, hm1))
+        | Sum.inr s3 =>
+          match s3 with
+          | Sum.inl t1 => _root_.Aeneas.Std.Result.ok (Sum.inr t1)
+          | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
+      | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
+    match s1 with
+    | Sum.inl t1 => _root_.Aeneas.Std.Result.ok (Sum.inr t1)
+    | Sum.inr t1 =>
+      let (sh, i1, b, i2, hm2, v, i3, e1, t2, hs1, hm3, hm4) := t1
+      vlean.hasher.StatementHasher.hash_expr_with_own_loop lparams own_types
+        own_members v sh i1 b i2 hm2 i3 e1 t2 hs1 hm3 hm4
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::hash_expr_with_own]:
+    Source: 'src/vlean/hasher.rs', lines 1405:4-1454:5 -/
+def vlean.hasher.StatementHasher.hash_expr_with_own
+  (self : vlean.hasher.StatementHasher) (root : Std.U32)
+  (lparams : Slice Std.U32)
+  (own_types : std.collections.hash.map.HashMap Std.U32 Std.U64
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (own_members : std.collections.hash.map.HashMap Std.U32 (Array Std.U32
+  8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (budget : limits.Budget) :
+  Result ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+    × vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let (poly_idx, self1) ←
+    vlean.hasher.StatementHasher.poly_cache_index self lparams
+  let own_terms ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 (Array Std.U32 8#usize)
+      rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  let o ←
+    vlean.hasher.StatementHasher.lookup_expr self1 root poly_idx own_terms
+  match o with
+  | none =>
+    let y ←
+      lift (Std.Array.to_slice (Array.make 1#usize [ (root, false) ] : Array
+        (Std.U32 × Bool) 1#usize))
+    let ret := alloc.slice.Slice.into_vec y
+    let s : _root_.Sum ((core.result.Result (Array Std.U32 8#usize)
+      vlean.encoding.HashError) × vlean.hasher.StatementHasher × limits.Budget)
+      ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError) ×
+      vlean.hasher.StatementHasher × limits.Budget) ←
+      vlean.hasher.StatementHasher.hash_expr_with_own_loop lparams own_types
+        own_members ret self1 root budget poly_idx own_terms 0#u32 self1.env
+        self1.terms self1.allowed_decls self1.original_names
+        self1.block_recursors
+    match s with
+    | Sum.inl t => _root_.Aeneas.Std.Result.ok t
+    | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+  | some hit =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok hit, self1, budget)
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::hash_expr]:
+    Source: 'src/vlean/hasher.rs', lines 1395:4-1399:5 -/
+def vlean.hasher.StatementHasher.hash_expr
+  (self : vlean.hasher.StatementHasher) (root : Std.U32)
+  (lparams : Slice Std.U32) (budget : limits.Budget) :
+  Result ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+    × vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let no_types ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 Std.U64 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  let no_members ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 (Array Std.U32 8#usize)
+      rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  vlean.hasher.StatementHasher.hash_expr_with_own self root lparams no_types
+    no_members budget
+
+/-- [leap_kernel::vlean::hasher::push_opt_pin_required]:
+    Source: 'src/vlean/hasher.rs', lines 1605:0-1613:1 -/
+def vlean.hasher.push_opt_pin_required
+  (found : alloc.vec.Vec Std.U32) (handle : Option Std.U32)
+  (pin : vlean.pins.PinId) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) × (alloc.vec.Vec
+    Std.U32))
+  := do
+  let r ←
+    core.option.Option.ok_or handle (vlean.encoding.HashError.PinMismatch pin)
+  match r with
+  | core.result.Result.Ok val =>
+    let found1 ← alloc.vec.Vec.push found val
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), found1)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, found)
+
+/-- [leap_kernel::vlean::hasher::push_literal_pins]:
+    Source: 'src/vlean/hasher.rs', lines 1615:0-1633:1 -/
+def vlean.hasher.push_literal_pins
+  (found : alloc.vec.Vec Std.U32) (saw_nat : Bool) (saw_str : Bool)
+  (implicit_pins : vlean.hasher.ImplicitPins) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) × (alloc.vec.Vec
+    Std.U32))
+  := do
+  if saw_str
+  then
+    let (r, found1) ←
+      vlean.hasher.push_opt_pin_required found implicit_pins.string
+        vlean.pins.PinId.String
+    match r with
+    | core.result.Result.Ok _ =>
+      let (r1, found2) ←
+        vlean.hasher.push_opt_pin_required found1 implicit_pins.string_of_list
+          vlean.pins.PinId.StringOfList
+      match r1 with
+      | core.result.Result.Ok _ =>
+        let (r2, found3) ←
+          vlean.hasher.push_opt_pin_required found2 implicit_pins.list_nil
+            vlean.pins.PinId.ListNil
+        match r2 with
+        | core.result.Result.Ok _ =>
+          let (r3, found4) ←
+            vlean.hasher.push_opt_pin_required found3 implicit_pins.list_cons
+              vlean.pins.PinId.ListCons
+          match r3 with
+          | core.result.Result.Ok _ =>
+            let (r4, found5) ←
+              vlean.hasher.push_opt_pin_required found4 implicit_pins.char_ty
+                vlean.pins.PinId.Char
+            match r4 with
+            | core.result.Result.Ok _ =>
+              let (r5, found6) ←
+                vlean.hasher.push_opt_pin_required found5
+                  implicit_pins.char_of_nat vlean.pins.PinId.CharOfNat
+              match r5 with
+              | core.result.Result.Ok _ =>
+                let (r6, found7) ←
+                  vlean.hasher.push_opt_pin_required found6 implicit_pins.nat
+                    vlean.pins.PinId.Nat
+                match r6 with
+                | core.result.Result.Ok _ =>
+                  _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                    found7)
+                | core.result.Result.Err _ =>
+                  _root_.Aeneas.Std.Result.ok (r6, found7)
+              | core.result.Result.Err _ =>
+                _root_.Aeneas.Std.Result.ok (r5, found6)
+            | core.result.Result.Err _ =>
+              _root_.Aeneas.Std.Result.ok (r4, found5)
+          | core.result.Result.Err _ =>
+            _root_.Aeneas.Std.Result.ok (r3, found4)
+        | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r2, found3)
+      | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r1, found2)
+    | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, found1)
+  else
+    if saw_nat
+    then
+      let (r, found1) ←
+        vlean.hasher.push_opt_pin_required found implicit_pins.nat
+          vlean.pins.PinId.Nat
+      match r with
+      | core.result.Result.Ok _ =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), found1)
+      | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, found1)
+    else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), found)
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::collect_expr_constants]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 941:18-970:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.collect_expr_constants_loop
+  (self : vlean.hasher.StatementHasher) (stack : alloc.vec.Vec Std.U32)
+  (seen : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global) (found : alloc.vec.Vec Std.U32) (saw_nat : Bool)
+  (saw_str : Bool) (budget : limits.Budget) (ticks : Std.U32) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    (std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+    alloc.alloc.Global) × (alloc.vec.Vec Std.U32) × (alloc.vec.Vec Std.U32) ×
+    Bool × Bool × limits.Budget)
+  := do
+  let (o, stack1) ← alloc.vec.Vec.pop alloc.alloc.Global stack
+  match o with
+  | none =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), seen, stack1, found,
+      saw_nat, saw_str, budget)
+  | some e =>
+    let ticks1 ← lift (core.num.U32.wrapping_add ticks 1#u32)
+    let i ← lift (ticks1 &&& 255#u32)
+    let s ←
+      if i = 0#u32
+      then
+        do
+        let (r, budget1) ← vlean.hasher.poll_cancel budget
+        match r with
+        | core.result.Result.Ok _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (stack1, budget1))
+        | core.result.Result.Err _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (r, seen, stack1, found,
+            saw_nat, saw_str, budget1))
+      else _root_.Aeneas.Std.Result.ok (Sum.inl (stack1, budget))
+    match s with
+    | Sum.inl p =>
+      let (stack2, budget1) := p
+      let (b, seen1) ←
+        std.collections.hash.set.HashSet.insert core.cmp.EqU32
+          U32.Insts.CoreHashHash
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher seen e
+      if b
+      then
+        let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref self.terms
+        let nv ← scope_backend.Storage.view_node s1 e
+        let s2 ←
+          match nv with
+          | scope_backend.NodeView.Const n _ =>
+            do
+            let found1 ← alloc.vec.Vec.push found n
+            _root_.Aeneas.Std.Result.ok (Sum.inr (seen1, stack2, found1,
+              saw_nat, saw_str))
+          | scope_backend.NodeView.App a b1 =>
+            _root_.Aeneas.Std.Result.ok (Sum.inl (seen1, a, b1))
+          | scope_backend.NodeView.Lam a b1 =>
+            _root_.Aeneas.Std.Result.ok (Sum.inl (seen1, a, b1))
+          | scope_backend.NodeView.Pi a b1 =>
+            _root_.Aeneas.Std.Result.ok (Sum.inl (seen1, a, b1))
+          | scope_backend.NodeView.Let a v b1 =>
+            do
+            let stack3 ← alloc.vec.Vec.push stack2 a
+            let stack4 ← alloc.vec.Vec.push stack3 v
+            let stack5 ← alloc.vec.Vec.push stack4 b1
+            _root_.Aeneas.Std.Result.ok (Sum.inr (seen1, stack5, found,
+              saw_nat, saw_str))
+          | scope_backend.NodeView.Proj n _ x =>
+            do
+            let found1 ← alloc.vec.Vec.push found n
+            let stack3 ← alloc.vec.Vec.push stack2 x
+            _root_.Aeneas.Std.Result.ok (Sum.inr (seen1, stack3, found1,
+              saw_nat, saw_str))
+          | scope_backend.NodeView.Nat =>
+            _root_.Aeneas.Std.Result.ok (Sum.inr (seen1, stack2, found, true,
+              saw_str))
+          | scope_backend.NodeView.Str =>
+            _root_.Aeneas.Std.Result.ok (Sum.inr (seen1, stack2, found,
+              saw_nat, true))
+          | _ =>
+            _root_.Aeneas.Std.Result.ok (Sum.inr (seen1, stack2, found,
+              saw_nat, saw_str))
+        let (seen2, stack3, found1, saw_nat1, saw_str1) ←
+          match s2 with
+          | Sum.inl t =>
+            do
+            let (seen3, a, b1) := t
+            let stack4 ← alloc.vec.Vec.push stack2 a
+            let stack5 ← alloc.vec.Vec.push stack4 b1
+            _root_.Aeneas.Std.Result.ok (seen3, stack5, found, saw_nat,
+              saw_str)
+          | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+        vlean.hasher.StatementHasher.collect_expr_constants_loop self stack3
+          seen2 found1 saw_nat1 saw_str1 budget1 ticks1
+      else
+        vlean.hasher.StatementHasher.collect_expr_constants_loop self stack2
+          seen1 found saw_nat saw_str budget1 ticks1
+    | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::collect_expr_constants]:
+    Source: 'src/vlean/hasher.rs', lines 929:4-970:5 -/
+def vlean.hasher.StatementHasher.collect_expr_constants
+  (self : vlean.hasher.StatementHasher) (root : Std.U32)
+  (seen : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global) (stack : alloc.vec.Vec Std.U32)
+  (found : alloc.vec.Vec Std.U32) (saw_nat : Bool) (saw_str : Bool)
+  (budget : limits.Budget) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    (std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+    alloc.alloc.Global) × (alloc.vec.Vec Std.U32) × (alloc.vec.Vec Std.U32) ×
+    Bool × Bool × limits.Budget)
+  := do
+  let stack1 ← alloc.vec.Vec.push stack root
+  vlean.hasher.StatementHasher.collect_expr_constants_loop self stack1 seen
+    found saw_nat saw_str budget 0#u32
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::collect_constants_for_roots]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 908:8-926:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.collect_constants_for_roots_loop
+  (self : vlean.hasher.StatementHasher) (roots : Slice Std.U32)
+  (o : Option Std.U32)
+  (hm : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm1 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm2 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (v : alloc.vec.Vec vlean.hasher.TermCache)
+  (hm3 : std.collections.hash.map.HashMap (alloc.vec.Vec Std.U32) Std.Usize
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm4 : std.collections.hash.map.HashMap (Array Std.U32 8#usize) Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (use_implicit_pins : Bool)
+  (implicit_pins : vlean.hasher.ImplicitPins) (budget : limits.Budget)
+  (found : alloc.vec.Vec Std.U32)
+  (seen : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global) (stack : alloc.vec.Vec Std.U32) (saw_nat : Bool)
+  (saw_str : Bool) (r : Std.Usize) :
+  Result ((core.result.Result (alloc.vec.Vec Std.U32) vlean.encoding.HashError)
+    × limits.Budget)
+  := do
+  let i := Slice.len roots
+  if r < i
+  then
+    let i1 ← Slice.index_usize roots r
+    let (r1, seen1, stack1, found1, saw_nat1, saw_str1, budget1) ←
+      vlean.hasher.StatementHasher.collect_expr_constants
+        {
+          self
+            with
+            eq_name := o,
+            addresses := hm,
+            names := hm1,
+            mono_exprs := hm2,
+            poly_caches := v,
+            poly_index := hm3,
+            seen_display_name := hm4
+        } i1 seen stack found saw_nat saw_str budget
+    match r1 with
+    | core.result.Result.Ok _ =>
+      let r2 ← lift (Std.Usize.wrapping_add r 1#usize)
+      vlean.hasher.StatementHasher.collect_constants_for_roots_loop self roots
+        o hm hm1 hm2 v hm3 hm4 use_implicit_pins implicit_pins budget1 found1
+        seen1 stack1 saw_nat1 saw_str1 r2
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, budget1)
+  else
+    if use_implicit_pins
+    then
+      let (r1, found1) ←
+        vlean.hasher.push_literal_pins found saw_nat saw_str implicit_pins
+      match r1 with
+      | core.result.Result.Ok _ =>
+        let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut found1)
+        let s1 ← core.slice.Slice.sort_unstable core.cmp.OrdU32 s
+        let found2 := deref_mut_back s1
+        let found3 ←
+          alloc.vec.Vec.dedup alloc.alloc.Global core.cmp.PartialEqU32 found2
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok found3, budget)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, budget)
+    else
+      let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut found)
+      let s1 ← core.slice.Slice.sort_unstable core.cmp.OrdU32 s
+      let found1 := deref_mut_back s1
+      let found2 ←
+        alloc.vec.Vec.dedup alloc.alloc.Global core.cmp.PartialEqU32 found1
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok found2, budget)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::collect_constants_for_roots]:
+    Source: 'src/vlean/hasher.rs', lines 895:4-926:5 -/
+def vlean.hasher.StatementHasher.collect_constants_for_roots
+  (self : vlean.hasher.StatementHasher) (roots : Slice Std.U32)
+  (use_implicit_pins : Bool) (implicit_pins : vlean.hasher.ImplicitPins)
+  (budget : limits.Budget) :
+  Result ((core.result.Result (alloc.vec.Vec Std.U32) vlean.encoding.HashError)
+    × limits.Budget)
+  := do
+  let seen ←
+    std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  vlean.hasher.StatementHasher.collect_constants_for_roots_loop self roots
+    self.eq_name self.addresses self.names self.mono_exprs self.poly_caches
+    self.poly_index self.seen_display_name use_implicit_pins implicit_pins
+    budget (alloc.vec.Vec.new Std.U32) seen (alloc.vec.Vec.new Std.U32) false
+    false 0#usize
+
+/-- [leap_kernel::vlean::encoding::quot_kind::IND]
+    Source: 'src/vlean/encoding.rs', lines 86:4-86:27
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.quot_kind.IND : Std.U64 := 3#u64
+
+/-- [leap_kernel::vlean::encoding::quot_kind::LIFT]
+    Source: 'src/vlean/encoding.rs', lines 85:4-85:28
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.quot_kind.LIFT : Std.U64 := 2#u64
+
+/-- [leap_kernel::vlean::encoding::quot_kind::MK]
+    Source: 'src/vlean/encoding.rs', lines 84:4-84:26
+    Visibility: public -/
+@[global_simps, irreducible] def vlean.encoding.quot_kind.MK : Std.U64 := 1#u64
+
+/-- [leap_kernel::vlean::encoding::quot_kind::QUOT]
+    Source: 'src/vlean/encoding.rs', lines 83:4-83:28
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.quot_kind.QUOT : Std.U64 := 0#u64
+
+/-- [leap_kernel::vlean::hasher::quot_kind_id]:
+    Source: 'src/vlean/hasher.rs', lines 1751:0-1759:1 -/
+def vlean.hasher.quot_kind_id (kind : Str) : Result (Option Std.U64) := do
+  let b ← Str.Insts.CoreCmpPartialEqStr.eq kind (toStr "type")
+  if b
+  then _root_.Aeneas.Std.Result.ok (some vlean.encoding.quot_kind.QUOT)
+  else
+    let b1 ← Str.Insts.CoreCmpPartialEqStr.eq kind (toStr "ctor")
+    if b1
+    then _root_.Aeneas.Std.Result.ok (some vlean.encoding.quot_kind.MK)
+    else
+      let b2 ← Str.Insts.CoreCmpPartialEqStr.eq kind (toStr "lift")
+      if b2
+      then _root_.Aeneas.Std.Result.ok (some vlean.encoding.quot_kind.LIFT)
+      else
+        let b3 ← Str.Insts.CoreCmpPartialEqStr.eq kind (toStr "ind")
+        if b3
+        then _root_.Aeneas.Std.Result.ok (some vlean.encoding.quot_kind.IND)
+        else _root_.Aeneas.Std.Result.ok none
+
+/-- [leap_kernel::vlean::encoding::tag::ADDR_MEMBER]
+    Source: 'src/vlean/encoding.rs', lines 48:4-48:36
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.ADDR_MEMBER : Std.U32 := 54#u32
+
+/-- [leap_kernel::vlean::encoding::member_address]:
+    Source: 'src/vlean/encoding.rs', lines 415:0-417:1
+    Visibility: public -/
+def vlean.encoding.member_address
+  (block : Array Std.U32 8#usize) (role_val : Std.U64) (i : Std.U64)
+  (j : Std.U64) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let s ← lift (Array.to_slice (Array.make 3#usize [ role_val, i, j ]))
+  let s1 ← lift (Array.to_slice (Array.make 1#usize [ block ]))
+  vlean.encoding.hash_tagged vlean.encoding.tag.ADDR_MEMBER s s1
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::record_block_addresses]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 1205:14-1212:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.record_block_addresses_loop
+  (block_addr : Array Std.U32 8#usize)
+  (members : Slice vlean.hasher.BlockMember)
+  (hm : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (i : Std.Usize) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    (std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+    rustc_hash.FxBuildHasher alloc.alloc.Global))
+  := do
+  let i1 := Slice.len members
+  if i < i1
+  then
+    let m ← Slice.index_usize members i
+    let r ← vlean.encoding.member_address block_addr m.role m.i m.j
+    match r with
+    | core.result.Result.Ok val =>
+      let (_, hm1) ←
+        std.collections.hash.map.HashMap.insert core.cmp.EqU32
+          U32.Insts.CoreHashHash
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher hm 
+          m.name val
+      let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
+      vlean.hasher.StatementHasher.record_block_addresses_loop block_addr
+        members hm1 i2
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, hm)
+  else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), hm)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::record_block_addresses]:
+    Source: 'src/vlean/hasher.rs', lines 1199:4-1212:5 -/
+def vlean.hasher.StatementHasher.record_block_addresses
+  (self : vlean.hasher.StatementHasher) (block_addr : Array Std.U32 8#usize)
+  (members : Slice vlean.hasher.BlockMember) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher)
+  := do
+  let (r, hm) ←
+    vlean.hasher.StatementHasher.record_block_addresses_loop block_addr members
+      self.addresses 0#usize
+  _root_.Aeneas.Std.Result.ok (r, { self with addresses := hm })
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::decl]:
+    Source: 'src/vlean/hasher.rs', lines 464:4-472:5 -/
+def vlean.hasher.StatementHasher.decl
+  (self : vlean.hasher.StatementHasher) (n : Std.U32) :
+  Result (core.result.Result env.Decl vlean.encoding.HashError)
+  := do
+  let b ←
+    std.collections.hash.set.HashSet.contains core.cmp.EqU32
+      U32.Insts.CoreHashHash
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+      (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+      core.cmp.EqU32 self.allowed_decls n
+  if b
+  then
+    let m ← env.Environment.impl.decls self.env
+    let o ←
+      storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+        U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+        core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+        (core.borrow.Borrow.Blanket Std.U32)
+        PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m n
+    match o with
+    | none =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+        (vlean.encoding.HashError.UnknownConstant n))
+    | some d =>
+      let d1 ← lift (alloc.sync.Arc.as_ref d)
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok d1)
+  else
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+      (vlean.encoding.HashError.UnknownConstant n))
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::hash_name_with_budget]: loop 1:
+    Source: 'src/vlean/hasher.rs', lines 414:8-450:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.hash_name_with_budget_loop0_loop0
+  (chain : alloc.vec.Vec (Std.U32 × Std.U32)) (e : env.Environment)
+  (t : term.Terms) (o : Option Std.U32)
+  (hm : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm1 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm2 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (v : alloc.vec.Vec vlean.hasher.TermCache)
+  (hm3 : std.collections.hash.map.HashMap (alloc.vec.Vec Std.U32) Std.Usize
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm4 : std.collections.hash.map.HashMap (Array Std.U32 8#usize) Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (n : Std.U32)
+  (budget : limits.Budget) (cur : Std.U32) (steps : Std.U32)
+  (pop_steps : Std.U32) :
+  Result (_root_.Sum ((core.result.Result (Array Std.U32 8#usize)
+    vlean.encoding.HashError) × (std.collections.hash.map.HashMap Std.U32
+    (Array Std.U32 8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global) ×
+    limits.Budget) ((core.result.Result (Array Std.U32 8#usize)
+    vlean.encoding.HashError) × (std.collections.hash.map.HashMap Std.U32
+    (Array Std.U32 8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global) ×
+    limits.Budget))
+  := do
+  let (o1, chain1) ← alloc.vec.Vec.pop alloc.alloc.Global chain
+  match o1 with
+  | none =>
+    let o2 ←
+      std.collections.hash.map.HashMap.get core.cmp.EqU32
+        U32.Insts.CoreHashHash
+        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+        (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+        core.cmp.EqU32 hm1 n
+    let o3 ←
+      core.option.OptionShared0T.copied (Array.Insts.CoreMarkerCopy 8#usize
+        core.marker.CopyU32) o2
+    let r ←
+      core.option.Option.ok_or o3 (vlean.encoding.HashError.UnknownConstant n)
+    _root_.Aeneas.Std.Result.ok (Sum.inl (r, hm1, budget))
+  | some p =>
+    let (orig_handle, target) := p
+    let pop_steps1 ← lift (core.num.U32.wrapping_add pop_steps 1#u32)
+    let i ← lift (pop_steps1 &&& 63#u32)
+    let s : _root_.Sum _ ((core.result.Result (Array Std.U32 8#usize)
+      vlean.encoding.HashError) × _) ←
+      if i = 0#u32
+      then
+        do
+        let (r, budget1) ← vlean.hasher.poll_cancel budget
+        match r with
+        | core.result.Result.Ok _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (budget1, chain1))
+        | core.result.Result.Err e1 =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e1,
+            budget1))
+      else _root_.Aeneas.Std.Result.ok (Sum.inl (budget, chain1))
+    let s1 ←
+      match s with
+      | Sum.inl p1 =>
+        do
+        let (budget1, chain2) := p1
+        let b ←
+          std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+            U32.Insts.CoreHashHash
+            rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+            (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+            core.cmp.EqU32 hm1 orig_handle
+        if b
+        then
+          _root_.Aeneas.Std.Result.ok (Sum.inr (e, t, o, hm, hm1, hm2, v, hm3,
+            hm4, n, budget1, chain2, cur, steps, pop_steps1))
+        else
+          let nk ← env.Environment.name_key e target
+          let s2 ←
+            match nk with
+            | env.NameKey.Root =>
+              do
+              let d ← vlean.encoding.name_anon
+              _root_.Aeneas.Std.Result.ok (Sum.inl d)
+            | env.NameKey.Str pre s3 =>
+              do
+              let s4 ← lift (alloc.sync.Arc.as_ref s3)
+              let b1 ← Str.Insts.CoreCmpPartialEqStr.eq s4 parse.views.COPY
+              let s5 : _root_.Sum (core.result.Result (Array Std.U32 8#usize)
+                vlean.encoding.HashError) _ ←
+                if b1
+                then
+                  _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err
+                    (vlean.encoding.HashError.ReservedCopyName orig_handle)))
+                else
+                  do
+                  let o2 ←
+                    std.collections.hash.map.HashMap.get core.cmp.EqU32
+                      U32.Insts.CoreHashHash
+                      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                      (core.borrow.Borrow.Blanket Std.U32)
+                      U32.Insts.CoreHashHash core.cmp.EqU32 hm1 pre
+                  let o3 ←
+                    core.option.OptionShared0T.copied
+                      (Array.Insts.CoreMarkerCopy 8#usize core.marker.CopyU32)
+                      o2
+                  let r ←
+                    core.option.Option.ok_or o3
+                      (vlean.encoding.HashError.UnknownConstant pre)
+                  match r with
+                  | core.result.Result.Ok val =>
+                    let s6 ← lift (alloc.sync.Arc.deref s3)
+                    let r1 ← vlean.encoding.name_str val s6
+                    match r1 with
+                    | core.result.Result.Ok val1 =>
+                      _root_.Aeneas.Std.Result.ok (Sum.inr val1)
+                    | core.result.Result.Err _ =>
+                      _root_.Aeneas.Std.Result.ok (Sum.inl r1)
+                  | core.result.Result.Err _ =>
+                    _root_.Aeneas.Std.Result.ok (Sum.inl r)
+              match s5 with
+              | Sum.inl r => _root_.Aeneas.Std.Result.ok (Sum.inr r)
+              | Sum.inr a => _root_.Aeneas.Std.Result.ok (Sum.inl a)
+            | env.NameKey.Num pre num =>
+              do
+              let o2 ←
+                std.collections.hash.map.HashMap.get core.cmp.EqU32
+                  U32.Insts.CoreHashHash
+                  rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                  (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+                  core.cmp.EqU32 hm1 pre
+              let o3 ←
+                core.option.OptionShared0T.copied (Array.Insts.CoreMarkerCopy
+                  8#usize core.marker.CopyU32) o2
+              let r ←
+                core.option.Option.ok_or o3
+                  (vlean.encoding.HashError.UnknownConstant pre)
+              let s3 ←
+                match r with
+                | core.result.Result.Ok val =>
+                  do
+                  let r1 ← vlean.encoding.name_num val num
+                  match r1 with
+                  | core.result.Result.Ok val1 =>
+                    _root_.Aeneas.Std.Result.ok (Sum.inr val1)
+                  | core.result.Result.Err _ =>
+                    _root_.Aeneas.Std.Result.ok (Sum.inl r1)
+                | core.result.Result.Err _ =>
+                  _root_.Aeneas.Std.Result.ok (Sum.inl r)
+              match s3 with
+              | Sum.inl r1 => _root_.Aeneas.Std.Result.ok (Sum.inr r1)
+              | Sum.inr a => _root_.Aeneas.Std.Result.ok (Sum.inl a)
+          let s3 ←
+            match s2 with
+            | Sum.inl d =>
+              do
+              let (_, hm5) ←
+                std.collections.hash.map.HashMap.insert core.cmp.EqU32
+                  U32.Insts.CoreHashHash
+                  rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                  hm1 orig_handle d
+              _root_.Aeneas.Std.Result.ok (Sum.inr (e, t, o, hm, hm5, hm2, v,
+                hm3, hm4, n, budget1, chain2, cur, steps, pop_steps1))
+            | Sum.inr r => _root_.Aeneas.Std.Result.ok (Sum.inl r)
+          match s3 with
+          | Sum.inl r => _root_.Aeneas.Std.Result.ok (Sum.inl (r, budget1))
+          | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inr t1)
+      | Sum.inr p1 => _root_.Aeneas.Std.Result.ok (Sum.inl p1)
+    match s1 with
+    | Sum.inl p1 =>
+      let (r, budget1) := p1
+      _root_.Aeneas.Std.Result.ok (Sum.inr (r, hm1, budget1))
+    | Sum.inr t1 =>
+      let (e1, t2, o2, hm5, hm6, hm7, v1, hm8, hm9, i1, b, v2, i2, i3, i4) :=
+        t1
+      vlean.hasher.StatementHasher.hash_name_with_budget_loop0_loop0 v2 e1 t2
+        o2 hm5 hm6 hm7 v1 hm8 hm9 i1 b i2 i3 i4
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::hash_name_with_budget]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 391:12-394:13 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.hash_name_with_budget_loop0
+  (self : vlean.hasher.StatementHasher) (e : env.Environment) (t : term.Terms)
+  (o : Option Std.U32)
+  (hm : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm1 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm2 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (v : alloc.vec.Vec vlean.hasher.TermCache)
+  (hm3 : std.collections.hash.map.HashMap (alloc.vec.Vec Std.U32) Std.Usize
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm4 : std.collections.hash.map.HashMap (Array Std.U32 8#usize) Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (n : Std.U32)
+  (budget : limits.Budget) (chain : alloc.vec.Vec (Std.U32 × Std.U32))
+  (cur : Std.U32) (steps : Std.U32) :
+  Result (_root_.Sum ((core.result.Result (Array Std.U32 8#usize)
+    vlean.encoding.HashError) × (std.collections.hash.map.HashMap Std.U32
+    (Array Std.U32 8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global) ×
+    limits.Budget) ((core.result.Result (Array Std.U32 8#usize)
+    vlean.encoding.HashError) × (std.collections.hash.map.HashMap Std.U32
+    (Array Std.U32 8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global) ×
+    limits.Budget))
+  := do
+  let steps1 ← lift (core.num.U32.wrapping_add steps 1#u32)
+  let i ← lift (steps1 &&& 63#u32)
+  let s : _root_.Sum _ ((core.result.Result (Array Std.U32 8#usize)
+    vlean.encoding.HashError) × _ × _) ←
+    if i = 0#u32
+    then
+      do
+      let (r, budget1) ← vlean.hasher.poll_cancel budget
+      match r with
+      | core.result.Result.Ok _ =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl budget1)
+      | core.result.Result.Err e1 =>
+        _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e1, hm1,
+          budget1))
+    else _root_.Aeneas.Std.Result.ok (Sum.inl budget)
+  let s1 : _root_.Sum _ (_root_.Sum (env.Environment × term.Terms × (Option
+    Std.U32) × (std.collections.hash.map.HashMap Std.U32 (Array Std.U32
+    8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global) ×
+    (std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+    rustc_hash.FxBuildHasher alloc.alloc.Global) ×
+    (std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+    rustc_hash.FxBuildHasher alloc.alloc.Global) × (alloc.vec.Vec
+    vlean.hasher.TermCache) × (std.collections.hash.map.HashMap (alloc.vec.Vec
+    Std.U32) Std.Usize rustc_hash.FxBuildHasher alloc.alloc.Global) ×
+    (std.collections.hash.map.HashMap (Array Std.U32 8#usize) Std.U32
+    rustc_hash.FxBuildHasher alloc.alloc.Global) × Std.U32 × limits.Budget ×
+    (alloc.vec.Vec (Std.U32 × Std.U32)) × Std.U32 × Std.U32)
+    ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError) ×
+    (std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+    rustc_hash.FxBuildHasher alloc.alloc.Global) × limits.Budget)) ←
+    match s with
+    | Sum.inl budget1 =>
+      do
+      let b ←
+        std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+          U32.Insts.CoreHashHash
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+          (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+          core.cmp.EqU32 hm1 cur
+      let s2 : _root_.Sum _ (_root_.Sum _ ((core.result.Result (Array Std.U32
+        8#usize) vlean.encoding.HashError) × _ × _)) ←
+        if b
+        then _root_.Aeneas.Std.Result.ok (Sum.inl chain)
+        else
+          do
+          let o1 ←
+            std.collections.hash.map.HashMap.get core.cmp.EqU32
+              U32.Insts.CoreHashHash
+              rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+              (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+              core.cmp.EqU32 self.original_names cur
+          let target ←
+            match o1 with
+            | none => _root_.Aeneas.Std.Result.ok cur
+            | some orig => _root_.Aeneas.Std.Result.ok orig
+          let i1 ← lift (UScalar.cast .Usize target)
+          let a ← env.Environment.impl.name_keys e
+          let i2 ← verified_arena.Arena.len a
+          if i1 >= i2
+          then
+            _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr
+              (core.result.Result.Err (vlean.encoding.HashError.UnknownConstant
+              cur), hm1, budget1)))
+          else
+            let chain1 ← alloc.vec.Vec.push chain (cur, target)
+            let nk ← env.Environment.name_key e target
+            match nk with
+            | env.NameKey.Root => _root_.Aeneas.Std.Result.ok (Sum.inl chain1)
+            | env.NameKey.Str pre _ =>
+              _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (e, t, o, hm, hm1,
+                hm2, v, hm3, hm4, n, budget1, chain1, pre, steps1)))
+            | env.NameKey.Num pre _ =>
+              _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (e, t, o, hm, hm1,
+                hm2, v, hm3, hm4, n, budget1, chain1, pre, steps1)))
+      match s2 with
+      | Sum.inl chain1 =>
+        let s3 : _root_.Sum ((core.result.Result (Array Std.U32 8#usize)
+          vlean.encoding.HashError) × (std.collections.hash.map.HashMap Std.U32
+          (Array Std.U32 8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global)
+          × limits.Budget) ((core.result.Result (Array Std.U32 8#usize)
+          vlean.encoding.HashError) × (std.collections.hash.map.HashMap Std.U32
+          (Array Std.U32 8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global)
+          × limits.Budget) ←
+          vlean.hasher.StatementHasher.hash_name_with_budget_loop0_loop0 chain1
+            e t o hm hm1 hm2 v hm3 hm4 n budget1 cur steps1 0#u32
+        match s3 with
+        | Sum.inl t1 => _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr t1))
+        | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
+      | Sum.inr s3 =>
+        match s3 with
+        | Sum.inl _ => _root_.Aeneas.Std.Result.ok (Sum.inr s3)
+        | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
+    | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
+  match s1 with
+  | Sum.inl t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
+  | Sum.inr s2 =>
+    match s2 with
+    | Sum.inl t1 =>
+      let (e1, t2, o1, hm5, hm6, hm7, v1, hm8, hm9, i1, b, v2, i2, i3) := t1
+      vlean.hasher.StatementHasher.hash_name_with_budget_loop0 self e1 t2 o1
+        hm5 hm6 hm7 v1 hm8 hm9 i1 b v2 i2 i3
+    | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inr t1)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::hash_name_with_budget]:
+    Source: 'src/vlean/hasher.rs', lines 383:4-450:5 -/
+def vlean.hasher.StatementHasher.hash_name_with_budget
+  (self : vlean.hasher.StatementHasher) (n : Std.U32) (budget : limits.Budget)
+  :
+  Result ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+    × vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let o ←
+    std.collections.hash.map.HashMap.get core.cmp.EqU32 U32.Insts.CoreHashHash
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+      (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+      core.cmp.EqU32 self.names n
+  match o with
+  | none =>
+    let s : _root_.Sum ((core.result.Result (Array Std.U32 8#usize)
+      vlean.encoding.HashError) × (std.collections.hash.map.HashMap Std.U32
+      (Array Std.U32 8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global) ×
+      limits.Budget) ((core.result.Result (Array Std.U32 8#usize)
+      vlean.encoding.HashError) × (std.collections.hash.map.HashMap Std.U32
+      (Array Std.U32 8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global) ×
+      limits.Budget) ←
+      vlean.hasher.StatementHasher.hash_name_with_budget_loop0 self self.env
+        self.terms self.eq_name self.addresses self.names self.mono_exprs
+        self.poly_caches self.poly_index self.seen_display_name n budget
+        (alloc.vec.Vec.new (Std.U32 × Std.U32)) n 0#u32
+    match s with
+    | Sum.inl t =>
+      let (r, hm, budget1) := t
+      _root_.Aeneas.Std.Result.ok (r, { self with names := hm }, budget1)
+    | Sum.inr t =>
+      let (r, hm, budget1) := t
+      _root_.Aeneas.Std.Result.ok (r, { self with names := hm }, budget1)
+  | some d =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok d, self, budget)
+
+/-- [leap_kernel::vlean::encoding::tag::INFO_REC]
+    Source: 'src/vlean/encoding.rs', lines 61:4-61:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.INFO_REC : Std.U32 := 70#u32
+
+/-- [leap_kernel::vlean::encoding::recursor_info]: loop 0:
+    Source: 'src/vlean/encoding.rs', lines 465:4-468:5
+    Visibility: public -/
+@[rust_loop]
+def vlean.encoding.recursor_info_loop
+  (rules : Slice (Array Std.U32 8#usize))
+  (payload : alloc.vec.Vec (Array Std.U32 8#usize)) (i : Std.Usize) :
+  Result (alloc.vec.Vec (Array Std.U32 8#usize))
+  := do
+  let i1 := Slice.len rules
+  if i < i1
+  then
+    let a ← Slice.index_usize rules i
+    let payload1 ← alloc.vec.Vec.push payload a
+    let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
+    vlean.encoding.recursor_info_loop rules payload1 i2
+  else _root_.Aeneas.Std.Result.ok payload
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::encoding::recursor_info]:
+    Source: 'src/vlean/encoding.rs', lines 450:0-482:1
+    Visibility: public -/
+def vlean.encoding.recursor_info
+  («name» : Array Std.U32 8#usize) (u : Std.U64) (num_params : Std.U64)
+  (num_indices : Std.U64) (num_motives : Std.U64) (num_minors : Std.U64)
+  (k : Bool) (ty : Array Std.U32 8#usize)
+  (rules : Slice (Array Std.U32 8#usize)) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let i := Slice.len rules
+  let i1 ← lift (Std.Usize.wrapping_add 2#usize i)
+  let payload := alloc.vec.Vec.with_capacity (Array Std.U32 8#usize) i1
+  let payload1 ← alloc.vec.Vec.push payload «name»
+  let payload2 ← alloc.vec.Vec.push payload1 ty
+  let payload3 ← vlean.encoding.recursor_info_loop rules payload2 0#usize
+  if k
+  then
+    let i2 := Slice.len rules
+    let i3 ← lift (UScalar.cast .U64 i2)
+    let s ←
+      lift (Array.to_slice
+        (Array.make 7#usize [
+          u, num_params, num_indices, num_motives, num_minors, 1#u64, i3
+          ]))
+    let s1 := alloc.vec.Vec.deref payload3
+    vlean.encoding.hash_tagged vlean.encoding.tag.INFO_REC s s1
+  else
+    let i2 := Slice.len rules
+    let i3 ← lift (UScalar.cast .U64 i2)
+    let s ←
+      lift (Array.to_slice
+        (Array.make 7#usize [
+          u, num_params, num_indices, num_motives, num_minors, 0#u64, i3
+          ]))
+    let s1 := alloc.vec.Vec.deref payload3
+    vlean.encoding.hash_tagged vlean.encoding.tag.INFO_REC s s1
+
+/-- [leap_kernel::vlean::encoding::tag::REC_RULE]
+    Source: 'src/vlean/encoding.rs', lines 62:4-62:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.REC_RULE : Std.U32 := 71#u32
+
+/-- [leap_kernel::vlean::encoding::rec_rule]:
+    Source: 'src/vlean/encoding.rs', lines 445:0-447:1
+    Visibility: public -/
+def vlean.encoding.rec_rule
+  (ctor : Array Std.U32 8#usize) (nfields : Std.U64)
+  (rhs : Array Std.U32 8#usize) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let s ← lift (Array.to_slice (Array.make 1#usize [ nfields ]))
+  let s1 ← lift (Array.to_slice (Array.make 2#usize [ ctor, rhs ]))
+  vlean.encoding.hash_tagged vlean.encoding.tag.REC_RULE s s1
+
+/-- [leap_kernel::vlean::encoding::tag::INFO_CTOR]
+    Source: 'src/vlean/encoding.rs', lines 60:4-60:34
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.INFO_CTOR : Std.U32 := 69#u32
+
+/-- [leap_kernel::vlean::encoding::constructor_info]:
+    Source: 'src/vlean/encoding.rs', lines 435:0-443:1
+    Visibility: public -/
+def vlean.encoding.constructor_info
+  («name» : Array Std.U32 8#usize) (u : Std.U64) (num_params : Std.U64)
+  (num_fields : Std.U64) (ty : Array Std.U32 8#usize) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let s ←
+    lift (Array.to_slice (Array.make 3#usize [ u, num_params, num_fields ]))
+  let s1 ← lift (Array.to_slice (Array.make 2#usize [ «name», ty ]))
+  vlean.encoding.hash_tagged vlean.encoding.tag.INFO_CTOR s s1
+
+/-- [leap_kernel::vlean::encoding::tag::INFO_IND]
+    Source: 'src/vlean/encoding.rs', lines 59:4-59:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.INFO_IND : Std.U32 := 68#u32
+
+/-- [leap_kernel::vlean::encoding::inductive_info]:
+    Source: 'src/vlean/encoding.rs', lines 419:0-433:1
+    Visibility: public -/
+def vlean.encoding.inductive_info
+  («name» : Array Std.U32 8#usize) (u : Std.U64) (num_params : Std.U64)
+  (num_indices : Std.U64) (num_ctors : Std.U64) (is_rec : Bool)
+  (ty : Array Std.U32 8#usize) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  if is_rec
+  then
+    let s ←
+      lift (Array.to_slice
+        (Array.make 5#usize [ u, num_params, num_indices, num_ctors, 1#u64 ]))
+    let s1 ← lift (Array.to_slice (Array.make 2#usize [ «name», ty ]))
+    vlean.encoding.hash_tagged vlean.encoding.tag.INFO_IND s s1
+  else
+    let s ←
+      lift (Array.to_slice
+        (Array.make 5#usize [ u, num_params, num_indices, num_ctors, 0#u64 ]))
+    let s1 ← lift (Array.to_slice (Array.make 2#usize [ «name», ty ]))
+    vlean.encoding.hash_tagged vlean.encoding.tag.INFO_IND s s1
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::relative_member_info]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 1283:16-1302:13 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.relative_member_info_loop
+  (no_types : std.collections.hash.map.HashMap Std.U32 Std.U64
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (references : std.collections.hash.map.HashMap Std.U32 (Array Std.U32
+  8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (self : vlean.hasher.StatementHasher) (budget : limits.Budget)
+  (v : alloc.vec.Vec Std.U32) (params : Std.Usize) (indices : Std.Usize)
+  (motives : Std.Usize) (minors : Std.Usize) (rules : alloc.vec.Vec env.Rule)
+  (k : Bool) (name_digest : Array Std.U32 8#usize) (u : Std.U64)
+  (ty_digest : Array Std.U32 8#usize)
+  (rule_digests : alloc.vec.Vec (Array Std.U32 8#usize)) (i : Std.Usize) :
+  Result (_root_.Sum ((core.result.Result (Array Std.U32 8#usize)
+    vlean.encoding.HashError) × vlean.hasher.StatementHasher × limits.Budget)
+    ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher × limits.Budget))
+  := do
+  let i1 := alloc.vec.Vec.len rules
+  if i < i1
+  then
+    let r ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice env.Rule)
+        rules i
+    let r1 ← vlean.hasher.StatementHasher.ref_address self r.ctor references
+    match r1 with
+    | core.result.Result.Ok val =>
+      let s := alloc.vec.Vec.deref v
+      let (r2, self1, budget1) ←
+        vlean.hasher.StatementHasher.hash_expr_with_own self r.rhs s no_types
+          references budget
+      match r2 with
+      | core.result.Result.Ok val1 =>
+        let i2 ← lift (UScalar.cast .U64 r.nfields)
+        let r3 ← vlean.encoding.rec_rule val i2 val1
+        match r3 with
+        | core.result.Result.Ok val2 =>
+          let rule_digests1 ← alloc.vec.Vec.push rule_digests val2
+          let i3 ← lift (Std.Usize.wrapping_add i 1#usize)
+          vlean.hasher.StatementHasher.relative_member_info_loop no_types
+            references self1 budget1 v params indices motives minors rules k
+            name_digest u ty_digest rule_digests1 i3
+        | core.result.Result.Err _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (r3, self1, budget1))
+      | core.result.Result.Err _ =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (r2, self1, budget1))
+    | core.result.Result.Err _ =>
+      _root_.Aeneas.Std.Result.ok (Sum.inl (r1, self, budget))
+  else
+    let i2 ← lift (UScalar.cast .U64 params)
+    let i3 ← lift (UScalar.cast .U64 indices)
+    let i4 ← lift (UScalar.cast .U64 motives)
+    let i5 ← lift (UScalar.cast .U64 minors)
+    let s := alloc.vec.Vec.deref rule_digests
+    let r ←
+      vlean.encoding.recursor_info name_digest u i2 i3 i4 i5 k ty_digest s
+    _root_.Aeneas.Std.Result.ok (Sum.inr (r, self, budget))
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::relative_member_info]:
+    Source: 'src/vlean/hasher.rs', lines 1242:4-1305:5 -/
+def vlean.hasher.StatementHasher.relative_member_info
+  (self : vlean.hasher.StatementHasher) («name» : Std.U32)
+  (no_types : std.collections.hash.map.HashMap Std.U32 Std.U64
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (references : std.collections.hash.map.HashMap Std.U32 (Array Std.U32
+  8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (budget : limits.Budget) :
+  Result ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+    × vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let r ← vlean.hasher.StatementHasher.decl self «name»
+  match r with
+  | core.result.Result.Ok val =>
+    let (r1, self1, budget1) ←
+      vlean.hasher.StatementHasher.hash_name_with_budget self val.name budget
+    match r1 with
+    | core.result.Result.Ok val1 =>
+      let i := alloc.vec.Vec.len val.params
+      let u ← lift (UScalar.cast .U64 i)
+      let s := alloc.vec.Vec.deref val.params
+      let (r2, self2, budget2) ←
+        vlean.hasher.StatementHasher.hash_expr_with_own self1 val.ty s no_types
+          references budget1
+      match r2 with
+      | core.result.Result.Ok val2 =>
+        match val.kind with
+        | env.Kind.Inductive params indices ctors recursive _ _ _ _ _ =>
+          let i1 ← lift (UScalar.cast .U64 params)
+          let i2 ← lift (UScalar.cast .U64 indices)
+          let i3 := alloc.vec.Vec.len ctors
+          let i4 ← lift (UScalar.cast .U64 i3)
+          let r3 ← vlean.encoding.inductive_info val1 u i1 i2 i4 recursive val2
+          _root_.Aeneas.Std.Result.ok (r3, self2, budget2)
+        | env.Kind.Constructor _ params fields =>
+          let i1 ← lift (UScalar.cast .U64 params)
+          let i2 ← lift (UScalar.cast .U64 fields)
+          let r3 ← vlean.encoding.constructor_info val1 u i1 i2 val2
+          _root_.Aeneas.Std.Result.ok (r3, self2, budget2)
+        | env.Kind.Recursor params indices motives minors rules k _ =>
+          let i1 := alloc.vec.Vec.len rules
+          let rule_digests :=
+            alloc.vec.Vec.with_capacity (Array Std.U32 8#usize) i1
+          let s1 : _root_.Sum ((core.result.Result (Array Std.U32 8#usize)
+            vlean.encoding.HashError) × vlean.hasher.StatementHasher ×
+            limits.Budget) ((core.result.Result (Array Std.U32 8#usize)
+            vlean.encoding.HashError) × vlean.hasher.StatementHasher ×
+            limits.Budget) ←
+            vlean.hasher.StatementHasher.relative_member_info_loop no_types
+              references self2 budget2 val.params params indices motives minors
+              rules k val1 u val2 rule_digests 0#usize
+          match s1 with
+          | Sum.inl t => _root_.Aeneas.Std.Result.ok t
+          | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+        | _ =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+            (vlean.encoding.HashError.MalformedDeclaration val.name), self2,
+            budget2)
+      | core.result.Result.Err _ =>
+        _root_.Aeneas.Std.Result.ok (r2, self2, budget2)
+    | core.result.Result.Err _ =>
+      _root_.Aeneas.Std.Result.ok (r1, self1, budget1)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+
+/-- [leap_kernel::vlean::encoding::tag::MEMBER_INTERFACES]
+    Source: 'src/vlean/encoding.rs', lines 54:4-54:42
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.MEMBER_INTERFACES : Std.U32 := 61#u32
+
+/-- [leap_kernel::vlean::encoding::interface_root]:
+    Source: 'src/vlean/encoding.rs', lines 407:0-409:1
+    Visibility: public -/
+def vlean.encoding.interface_root
+  (interfaces : Slice (Array Std.U32 8#usize)) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let i := Slice.len interfaces
+  let i1 ← lift (UScalar.cast .U64 i)
+  let s ← lift (Array.to_slice (Array.make 1#usize [ i1 ]))
+  vlean.encoding.hash_tagged vlean.encoding.tag.MEMBER_INTERFACES s interfaces
+
+/-- [leap_kernel::vlean::encoding::tag::MEMBER_INTERFACE]
+    Source: 'src/vlean/encoding.rs', lines 52:4-52:41
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.MEMBER_INTERFACE : Std.U32 := 59#u32
+
+/-- [leap_kernel::vlean::encoding::member_interface]:
+    Source: 'src/vlean/encoding.rs', lines 403:0-405:1
+    Visibility: public -/
+def vlean.encoding.member_interface
+  (role_val : Std.U64) (i : Std.U64) (j : Std.U64)
+  (info : Array Std.U32 8#usize) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let s ← lift (Array.to_slice (Array.make 3#usize [ role_val, i, j ]))
+  let s1 ← lift (Array.to_slice (Array.make 1#usize [ info ]))
+  vlean.encoding.hash_tagged vlean.encoding.tag.MEMBER_INTERFACE s s1
+
+/-- [leap_kernel::vlean::encoding::tag::MEMBER_REFERENCE]
+    Source: 'src/vlean/encoding.rs', lines 53:4-53:41
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.MEMBER_REFERENCE : Std.U32 := 60#u32
+
+/-- [leap_kernel::vlean::encoding::member_reference]:
+    Source: 'src/vlean/encoding.rs', lines 399:0-401:1
+    Visibility: public -/
+def vlean.encoding.member_reference
+  (role_val : Std.U64) (i : Std.U64) (j : Std.U64) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let s ← lift (Array.to_slice (Array.make 3#usize [ role_val, i, j ]))
+  let s1 ← lift (Array.to_slice (Std.Array.empty (Array Std.U32 8#usize)))
+  vlean.encoding.hash_tagged vlean.encoding.tag.MEMBER_REFERENCE s s1
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::build_block_interface]: loop 1:
+    Source: 'src/vlean/hasher.rs', lines 1190:8-1197:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.build_block_interface_loop0_loop0
+  (members : Slice vlean.hasher.BlockMember)
+  (self : vlean.hasher.StatementHasher) (budget : limits.Budget)
+  (no_types : std.collections.hash.map.HashMap Std.U32 Std.U64
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (references : std.collections.hash.map.HashMap Std.U32 (Array Std.U32
+  8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global) (i : Std.Usize)
+  (interfaces : alloc.vec.Vec (Array Std.U32 8#usize)) (i1 : Std.Usize)
+  (e : env.Environment) (t : term.Terms) :
+  Result (_root_.Sum ((core.result.Result (Array Std.U32 8#usize)
+    vlean.encoding.HashError) × vlean.hasher.StatementHasher × limits.Budget)
+    ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher × limits.Budget))
+  := do
+  let i2 := Slice.len members
+  if i1 < i2
+  then
+    let m ← Slice.index_usize members i1
+    let (r, self1, budget1) ←
+      vlean.hasher.StatementHasher.relative_member_info self m.name no_types
+        references budget
+    let s ←
+      match r with
+      | core.result.Result.Ok val =>
+        do
+        let r1 ← vlean.encoding.member_interface m.role m.i m.j val
+        match r1 with
+        | core.result.Result.Ok val1 =>
+          let interfaces1 ← alloc.vec.Vec.push interfaces val1
+          let i3 ← lift (Std.Usize.wrapping_add i1 1#usize)
+          _root_.Aeneas.Std.Result.ok (Sum.inr (self1, budget1, no_types,
+            references, i, interfaces1, i3, e, t))
+        | core.result.Result.Err _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (r1, self1, budget1))
+      | core.result.Result.Err _ =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (r, self1, budget1))
+    match s with
+    | Sum.inl t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
+    | Sum.inr t1 =>
+      let (sh, b, hm, hm1, i3, v, i4, e1, t2) := t1
+      vlean.hasher.StatementHasher.build_block_interface_loop0_loop0 members sh
+        b hm hm1 i3 v i4 e1 t2
+  else
+    let s := alloc.vec.Vec.deref interfaces
+    let r ← vlean.encoding.interface_root s
+    _root_.Aeneas.Std.Result.ok (Sum.inr (r, self, budget))
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::build_block_interface]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 1183:8-1197:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.build_block_interface_loop0
+  (self : vlean.hasher.StatementHasher)
+  (members : Slice vlean.hasher.BlockMember) (e : env.Environment)
+  (t : term.Terms) (o : Option Std.U32)
+  (hm : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm1 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm2 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (v : alloc.vec.Vec vlean.hasher.TermCache)
+  (hm3 : std.collections.hash.map.HashMap (alloc.vec.Vec Std.U32) Std.Usize
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm4 : std.collections.hash.map.HashMap (Array Std.U32 8#usize) Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (budget : limits.Budget)
+  (no_types : std.collections.hash.map.HashMap Std.U32 Std.U64
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (references : std.collections.hash.map.HashMap Std.U32 (Array Std.U32
+  8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global) (i : Std.Usize) :
+  Result ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+    × vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let i1 := Slice.len members
+  if i < i1
+  then
+    let m ← Slice.index_usize members i
+    let r ← vlean.encoding.member_reference m.role m.i m.j
+    match r with
+    | core.result.Result.Ok val =>
+      let (_, references1) ←
+        std.collections.hash.map.HashMap.insert core.cmp.EqU32
+          U32.Insts.CoreHashHash
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher references
+          m.name val
+      let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
+      vlean.hasher.StatementHasher.build_block_interface_loop0 self members e t
+        o hm hm1 hm2 v hm3 hm4 budget no_types references1 i2
+    | core.result.Result.Err _ =>
+      _root_.Aeneas.Std.Result.ok (r,
+        {
+          self
+            with
+            env := e,
+            terms := t,
+            eq_name := o,
+            addresses := hm,
+            names := hm1,
+            mono_exprs := hm2,
+            poly_caches := v,
+            poly_index := hm3,
+            seen_display_name := hm4
+        }, budget)
+  else
+    let i2 := Slice.len members
+    let interfaces := alloc.vec.Vec.with_capacity (Array Std.U32 8#usize) i2
+    let s : _root_.Sum ((core.result.Result (Array Std.U32 8#usize)
+      vlean.encoding.HashError) × vlean.hasher.StatementHasher × limits.Budget)
+      ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError) ×
+      vlean.hasher.StatementHasher × limits.Budget) ←
+      vlean.hasher.StatementHasher.build_block_interface_loop0_loop0 members
+        {
+          self
+            with
+            env := e,
+            terms := t,
+            eq_name := o,
+            addresses := hm,
+            names := hm1,
+            mono_exprs := hm2,
+            poly_caches := v,
+            poly_index := hm3,
+            seen_display_name := hm4
+        } budget no_types references i interfaces 0#usize e t
+    match s with
+    | Sum.inl t1 => _root_.Aeneas.Std.Result.ok t1
+    | Sum.inr t1 => _root_.Aeneas.Std.Result.ok t1
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::build_block_interface]:
+    Source: 'src/vlean/hasher.rs', lines 1175:4-1197:5 -/
+def vlean.hasher.StatementHasher.build_block_interface
+  (self : vlean.hasher.StatementHasher)
+  (members : Slice vlean.hasher.BlockMember) (budget : limits.Budget) :
+  Result ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+    × vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let no_types ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 Std.U64 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  let references ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 (Array Std.U32 8#usize)
+      rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  vlean.hasher.StatementHasher.build_block_interface_loop0 self members
+    self.env self.terms self.eq_name self.addresses self.names self.mono_exprs
+    self.poly_caches self.poly_index self.seen_display_name budget no_types
+    references 0#usize
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::record_decl_name]:
+    Source: 'src/vlean/hasher.rs', lines 452:4-461:5 -/
+def vlean.hasher.StatementHasher.record_decl_name
+  (self : vlean.hasher.StatementHasher) (handle : Std.U32)
+  (name_digest : Array Std.U32 8#usize) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher)
+  := do
+  let o ←
+    std.collections.hash.map.HashMap.get (Array.Insts.CoreCmpEq 8#usize
+      core.cmp.EqU32) (Array.Insts.CoreHashHash 8#usize U32.Insts.CoreHashHash)
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+      (core.borrow.Borrow.Blanket (Array Std.U32 8#usize))
+      (Array.Insts.CoreHashHash 8#usize U32.Insts.CoreHashHash)
+      (Array.Insts.CoreCmpEq 8#usize core.cmp.EqU32) self.seen_display_name
+      name_digest
+  match o with
+  | none =>
+    let (_, hm) ←
+      std.collections.hash.map.HashMap.insert (Array.Insts.CoreCmpEq 8#usize
+        core.cmp.EqU32) (Array.Insts.CoreHashHash 8#usize
+        U32.Insts.CoreHashHash)
+        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+        self.seen_display_name name_digest handle
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+      { self with seen_display_name := hm })
+  | some prev =>
+    if prev != handle
+    then
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+        (vlean.encoding.HashError.AmbiguousDisplayName handle), self)
+    else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self)
+
+/-- [leap_kernel::vlean::encoding::role::CONSTRUCTOR]
+    Source: 'src/vlean/encoding.rs', lines 77:4-77:35
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.role.CONSTRUCTOR : Std.U64 := 1#u64
+
+/-- [leap_kernel::vlean::encoding::role::INDUCTIVE]
+    Source: 'src/vlean/encoding.rs', lines 76:4-76:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.role.INDUCTIVE : Std.U64 := 0#u64
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::define_block_spec_member]:
+    Source: 'src/vlean/hasher.rs', lines 1215:4-1240:5 -/
+def vlean.hasher.StatementHasher.define_block_spec_member
+  (self : vlean.hasher.StatementHasher) (m : vlean.hasher.BlockMember)
+  (type_indices : std.collections.hash.map.HashMap Std.U32 Std.U64
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (no_members : std.collections.hash.map.HashMap Std.U32 (Array Std.U32
+  8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (spec_names : alloc.vec.Vec (Array Std.U32 8#usize))
+  (spec_tys : alloc.vec.Vec (Array Std.U32 8#usize))
+  (spec_ctors : alloc.vec.Vec (alloc.vec.Vec ((Array Std.U32 8#usize) × (Array
+  Std.U32 8#usize)))) (budget : limits.Budget) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher × (alloc.vec.Vec (Array Std.U32 8#usize)) ×
+    (alloc.vec.Vec (Array Std.U32 8#usize)) × (alloc.vec.Vec (alloc.vec.Vec
+    ((Array Std.U32 8#usize) × (Array Std.U32 8#usize)))) × limits.Budget)
+  := do
+  let r ← vlean.hasher.StatementHasher.decl self m.name
+  match r with
+  | core.result.Result.Ok val =>
+    let (r1, self1, budget1) ←
+      vlean.hasher.StatementHasher.hash_name_with_budget self val.name budget
+    match r1 with
+    | core.result.Result.Ok val1 =>
+      let (r2, self2) ←
+        vlean.hasher.StatementHasher.record_decl_name self1 val.name val1
+      match r2 with
+      | core.result.Result.Ok _ =>
+        if m.role = vlean.encoding.role.INDUCTIVE
+        then
+          let s := alloc.vec.Vec.deref val.params
+          let (r3, self3, budget2) ←
+            vlean.hasher.StatementHasher.hash_expr_with_own self2 val.ty s
+              type_indices no_members budget1
+          match r3 with
+          | core.result.Result.Ok val2 =>
+            let spec_names1 ← alloc.vec.Vec.push spec_names val1
+            let spec_tys1 ← alloc.vec.Vec.push spec_tys val2
+            let spec_ctors1 ←
+              alloc.vec.Vec.push spec_ctors (alloc.vec.Vec.new ((Array Std.U32
+                8#usize) × (Array Std.U32 8#usize)))
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self3,
+              spec_names1, spec_tys1, spec_ctors1, budget2)
+          | core.result.Result.Err e =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self3,
+              spec_names, spec_tys, spec_ctors, budget2)
+        else
+          if m.role = vlean.encoding.role.CONSTRUCTOR
+          then
+            let s := alloc.vec.Vec.deref val.params
+            let (r3, self3, budget2) ←
+              vlean.hasher.StatementHasher.hash_expr_with_own self2 val.ty s
+                type_indices no_members budget1
+            match r3 with
+            | core.result.Result.Ok val2 =>
+              let i ← lift (UScalar.cast .Usize m.i)
+              let (v, index_mut_back) ←
+                alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice
+                  (alloc.vec.Vec ((Array Std.U32 8#usize) × (Array Std.U32
+                  8#usize)))) spec_ctors i
+              let v1 ← alloc.vec.Vec.push v (val1, val2)
+              let spec_ctors1 := index_mut_back v1
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self3,
+                spec_names, spec_tys, spec_ctors1, budget2)
+            | core.result.Result.Err e =>
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self3,
+                spec_names, spec_tys, spec_ctors, budget2)
+          else
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self2,
+              spec_names, spec_tys, spec_ctors, budget1)
+      | core.result.Result.Err _ =>
+        _root_.Aeneas.Std.Result.ok (r2, self2, spec_names, spec_tys,
+          spec_ctors, budget1)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1, spec_names,
+        spec_tys, spec_ctors, budget1)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, spec_names,
+      spec_tys, spec_ctors, budget)
+
+/-- [leap_kernel::vlean::encoding::tag::ADDR_BLOCK]
+    Source: 'src/vlean/encoding.rs', lines 46:4-46:35
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.ADDR_BLOCK : Std.U32 := 52#u32
+
+/-- [leap_kernel::vlean::encoding::block_structure]:
+    Source: 'src/vlean/encoding.rs', lines 395:0-397:1
+    Visibility: public -/
+def vlean.encoding.block_structure
+  (u : Std.U64) (num_params : Std.U64) (specs : Slice (Array Std.U32 8#usize))
+  :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let i := Slice.len specs
+  let i1 ← lift (UScalar.cast .U64 i)
+  let s ← lift (Array.to_slice (Array.make 3#usize [ u, num_params, i1 ]))
+  vlean.encoding.hash_tagged vlean.encoding.tag.ADDR_BLOCK s specs
+
+/-- [leap_kernel::vlean::encoding::tag::IND_SPEC]
+    Source: 'src/vlean/encoding.rs', lines 47:4-47:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.IND_SPEC : Std.U32 := 53#u32
+
+/-- [leap_kernel::vlean::encoding::ind_spec]: loop 0:
+    Source: 'src/vlean/encoding.rs', lines 387:4-391:5
+    Visibility: public -/
+@[rust_loop]
+def vlean.encoding.ind_spec_loop
+  (ctors : Slice ((Array Std.U32 8#usize) × (Array Std.U32 8#usize)))
+  (payload : alloc.vec.Vec (Array Std.U32 8#usize)) (i : Std.Usize) :
+  Result (alloc.vec.Vec (Array Std.U32 8#usize))
+  := do
+  let i1 := Slice.len ctors
+  if i < i1
+  then
+    let (a, _) ← Slice.index_usize ctors i
+    let payload1 ← alloc.vec.Vec.push payload a
+    let (_, a1) ← Slice.index_usize ctors i
+    let payload2 ← alloc.vec.Vec.push payload1 a1
+    let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
+    vlean.encoding.ind_spec_loop ctors payload2 i2
+  else _root_.Aeneas.Std.Result.ok payload
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::encoding::ind_spec]:
+    Source: 'src/vlean/encoding.rs', lines 382:0-393:1
+    Visibility: public -/
+def vlean.encoding.ind_spec
+  («name» : Array Std.U32 8#usize) (ty : Array Std.U32 8#usize)
+  (ctors : Slice ((Array Std.U32 8#usize) × (Array Std.U32 8#usize))) :
+  Result (core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+  := do
+  let i := Slice.len ctors
+  let i1 ← lift (Std.Usize.wrapping_mul i 2#usize)
+  let i2 ← lift (Std.Usize.wrapping_add 2#usize i1)
+  let payload := alloc.vec.Vec.with_capacity (Array Std.U32 8#usize) i2
+  let payload1 ← alloc.vec.Vec.push payload «name»
+  let payload2 ← alloc.vec.Vec.push payload1 ty
+  let payload3 ← vlean.encoding.ind_spec_loop ctors payload2 0#usize
+  let i3 := Slice.len ctors
+  let i4 ← lift (UScalar.cast .U64 i3)
+  let s ← lift (Array.to_slice (Array.make 1#usize [ i4 ]))
+  let s1 := alloc.vec.Vec.deref payload3
+  vlean.encoding.hash_tagged vlean.encoding.tag.IND_SPEC s s1
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::build_block_structure]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 1134:8-1140:9 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.build_block_structure_loop0
+  (members : Slice vlean.hasher.BlockMember)
+  (type_indices : std.collections.hash.map.HashMap Std.U32 Std.U64
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (num_types : Std.Usize)
+  (i : Std.Usize) :
+  Result ((std.collections.hash.map.HashMap Std.U32 Std.U64
+    rustc_hash.FxBuildHasher alloc.alloc.Global) × Std.Usize × Std.Usize)
+  := do
+  let i1 := Slice.len members
+  if i < i1
+  then
+    let bm ← Slice.index_usize members i
+    let (type_indices1, num_types1) ←
+      if bm.role = vlean.encoding.role.INDUCTIVE
+      then
+        do
+        let bm1 ← Slice.index_usize members i
+        let bm2 ← Slice.index_usize members i
+        let (_, type_indices2) ←
+          std.collections.hash.map.HashMap.insert core.cmp.EqU32
+            U32.Insts.CoreHashHash
+            rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+            type_indices bm1.name bm2.i
+        let num_types2 ← lift (Std.Usize.wrapping_add num_types 1#usize)
+        _root_.Aeneas.Std.Result.ok (type_indices2, num_types2)
+      else _root_.Aeneas.Std.Result.ok (type_indices, num_types)
+    let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
+    vlean.hasher.StatementHasher.build_block_structure_loop0 members
+      type_indices1 num_types1 i2
+  else _root_.Aeneas.Std.Result.ok (type_indices, num_types, i)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::build_block_structure]: loop 2:
+    Source: 'src/vlean/hasher.rs', lines 1160:8-1173:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.build_block_structure_loop1_loop0
+  (members : Slice vlean.hasher.BlockMember)
+  (sh : vlean.hasher.StatementHasher) (first : Std.U32)
+  (budget : limits.Budget)
+  (type_indices : std.collections.hash.map.HashMap Std.U32 Std.U64
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (num_types : Std.Usize)
+  (i : Std.Usize)
+  (no_members : std.collections.hash.map.HashMap Std.U32 (Array Std.U32
+  8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (spec_names : alloc.vec.Vec (Array Std.U32 8#usize))
+  (spec_tys : alloc.vec.Vec (Array Std.U32 8#usize))
+  (spec_ctors : alloc.vec.Vec (alloc.vec.Vec ((Array Std.U32 8#usize) × (Array
+  Std.U32 8#usize)))) (i1 : Std.Usize)
+  (specs : alloc.vec.Vec (Array Std.U32 8#usize)) (t : Std.Usize)
+  (e : env.Environment) (t1 : term.Terms) :
+  Result (_root_.Sum ((core.result.Result (Array Std.U32 8#usize)
+    vlean.encoding.HashError) × vlean.hasher.StatementHasher)
+    ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher))
+  := do
+  let s : _root_.Sum (core.result.Result (Array Std.U32 8#usize)
+    vlean.encoding.HashError) _ ←
+    if t < num_types
+    then
+      do
+      let a ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice (Array
+          Std.U32 8#usize)) spec_names t
+      let a1 ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice (Array
+          Std.U32 8#usize)) spec_tys t
+      let v ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+          (alloc.vec.Vec ((Array Std.U32 8#usize) × (Array Std.U32 8#usize))))
+          spec_ctors t
+      let s1 := alloc.vec.Vec.deref v
+      let r ← vlean.encoding.ind_spec a a1 s1
+      match r with
+      | core.result.Result.Ok val =>
+        let specs1 ← alloc.vec.Vec.push specs val
+        let t2 ← lift (Std.Usize.wrapping_add t 1#usize)
+        _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (sh, first, budget,
+          type_indices, num_types, i, no_members, spec_names, spec_tys,
+          spec_ctors, i1, specs1, t2, e, t1)))
+      | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (Sum.inl r)
+    else
+      do
+      let bm ← Slice.index_usize members 0#usize
+      let r ← vlean.hasher.StatementHasher.decl sh bm.name
+      match r with
+      | core.result.Result.Ok val =>
+        match val.kind with
+        | env.Kind.Inductive num_params _ _ _ _ _ _ _ _ =>
+          let i2 := alloc.vec.Vec.len val.params
+          let i3 ← lift (UScalar.cast .U64 i2)
+          let i4 ← lift (UScalar.cast .U64 num_params)
+          let s1 := alloc.vec.Vec.deref specs
+          let r1 ← vlean.encoding.block_structure i3 i4 s1
+          _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr (r1, sh)))
+        | _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err
+            (vlean.encoding.HashError.MalformedDeclaration first)))
+      | core.result.Result.Err e1 =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e1))
+  match s with
+  | Sum.inl r => _root_.Aeneas.Std.Result.ok (Sum.inl (r, sh))
+  | Sum.inr s1 =>
+    match s1 with
+    | Sum.inl t2 =>
+      let (sh1, i2, b, hm, i3, i4, hm1, v, v1, v2, i5, v3, i6, e1, t3) := t2
+      vlean.hasher.StatementHasher.build_block_structure_loop1_loop0 members
+        sh1 i2 b hm i3 i4 hm1 v v1 v2 i5 v3 i6 e1 t3
+    | Sum.inr p => _root_.Aeneas.Std.Result.ok (Sum.inr p)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::build_block_structure]: loop 1:
+    Source: 'src/vlean/hasher.rs', lines 1146:8-1173:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.build_block_structure_loop1
+  (members : Slice vlean.hasher.BlockMember)
+  (self : vlean.hasher.StatementHasher) (first : Std.U32)
+  (budget : limits.Budget)
+  (type_indices : std.collections.hash.map.HashMap Std.U32 Std.U64
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (num_types : Std.Usize)
+  (i : Std.Usize)
+  (no_members : std.collections.hash.map.HashMap Std.U32 (Array Std.U32
+  8#usize) rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (spec_names : alloc.vec.Vec (Array Std.U32 8#usize))
+  (spec_tys : alloc.vec.Vec (Array Std.U32 8#usize))
+  (spec_ctors : alloc.vec.Vec (alloc.vec.Vec ((Array Std.U32 8#usize) × (Array
+  Std.U32 8#usize)))) (i1 : Std.Usize) (e : env.Environment) (t : term.Terms) :
+  Result ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+    × vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let i2 := Slice.len members
+  if i1 < i2
+  then
+    let bm ← Slice.index_usize members i1
+    let (r, self1, spec_names1, spec_tys1, spec_ctors1, budget1) ←
+      vlean.hasher.StatementHasher.define_block_spec_member self bm
+        type_indices no_members spec_names spec_tys spec_ctors budget
+    match r with
+    | core.result.Result.Ok _ =>
+      let i3 ← lift (Std.Usize.wrapping_add i1 1#usize)
+      vlean.hasher.StatementHasher.build_block_structure_loop1 members self1
+        first budget1 type_indices num_types i no_members spec_names1 spec_tys1
+        spec_ctors1 i3 e t
+    | core.result.Result.Err e1 =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, self1, budget1)
+  else
+    let specs := alloc.vec.Vec.with_capacity (Array Std.U32 8#usize) num_types
+    let s : _root_.Sum ((core.result.Result (Array Std.U32 8#usize)
+      vlean.encoding.HashError) × vlean.hasher.StatementHasher)
+      ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError) ×
+      vlean.hasher.StatementHasher) ←
+      vlean.hasher.StatementHasher.build_block_structure_loop1_loop0 members
+        self first budget type_indices num_types i no_members spec_names
+        spec_tys spec_ctors i1 specs 0#usize e t
+    match s with
+    | Sum.inl p => let (r, sh) := p
+                   _root_.Aeneas.Std.Result.ok (r, sh, budget)
+    | Sum.inr p => let (r, sh) := p
+                   _root_.Aeneas.Std.Result.ok (r, sh, budget)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::build_block_structure]:
+    Source: 'src/vlean/hasher.rs', lines 1125:4-1173:5 -/
+def vlean.hasher.StatementHasher.build_block_structure
+  (self : vlean.hasher.StatementHasher) (first : Std.U32)
+  (members : Slice vlean.hasher.BlockMember) (budget : limits.Budget) :
+  Result ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+    × vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let type_indices ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 Std.U64 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  let (type_indices1, num_types, i) ←
+    vlean.hasher.StatementHasher.build_block_structure_loop0 members
+      type_indices 0#usize 0#usize
+  let no_members ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 (Array Std.U32 8#usize)
+      rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  let spec_names :=
+    alloc.vec.Vec.with_capacity (Array Std.U32 8#usize) num_types
+  let spec_tys := alloc.vec.Vec.with_capacity (Array Std.U32 8#usize) num_types
+  let spec_ctors :=
+    alloc.vec.Vec.with_capacity (alloc.vec.Vec ((Array Std.U32 8#usize) ×
+      (Array Std.U32 8#usize))) num_types
+  vlean.hasher.StatementHasher.build_block_structure_loop1 members self first
+    budget type_indices1 num_types i no_members spec_names spec_tys spec_ctors
+    0#usize self.env self.terms
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::push_block_ctors]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 1099:8-1114:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.push_block_ctors_loop
+  (self : vlean.hasher.StatementHasher) (own_ctors : Slice Std.U32)
+  (o : Option Std.U32)
+  (hm : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm1 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm2 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (v : alloc.vec.Vec vlean.hasher.TermCache)
+  (hm3 : std.collections.hash.map.HashMap (alloc.vec.Vec Std.U32) Std.Usize
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm4 : std.collections.hash.map.HashMap (Array Std.U32 8#usize) Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (type_idx : Std.U64)
+  (ctors : alloc.vec.Vec vlean.hasher.BlockMember) (j : Std.Usize) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) × (alloc.vec.Vec
+    vlean.hasher.BlockMember))
+  := do
+  let i := Slice.len own_ctors
+  if j < i
+  then
+    let ctor_name ← Slice.index_usize own_ctors j
+    let r ←
+      vlean.hasher.StatementHasher.decl
+        {
+          self
+            with
+            eq_name := o,
+            addresses := hm,
+            names := hm1,
+            mono_exprs := hm2,
+            poly_caches := v,
+            poly_index := hm3,
+            seen_display_name := hm4
+        } ctor_name
+    match r with
+    | core.result.Result.Ok val =>
+      let b ←
+        match val.kind with
+        | env.Kind.Constructor _ _ _ => _root_.Aeneas.Std.Result.ok true
+        | _ => _root_.Aeneas.Std.Result.ok false
+      if b
+      then
+        let i1 ← lift (UScalar.cast .U64 j)
+        let ctors1 ←
+          alloc.vec.Vec.push ctors
+            ({
+               role := vlean.encoding.role.CONSTRUCTOR,
+               i := type_idx,
+               j := i1,
+               «name» := val.name
+             } : vlean.hasher.BlockMember)
+        let j1 ← lift (Std.Usize.wrapping_add j 1#usize)
+        vlean.hasher.StatementHasher.push_block_ctors_loop self own_ctors o hm
+          hm1 hm2 v hm3 hm4 type_idx ctors1 j1
+      else
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+          (vlean.encoding.HashError.MalformedDeclaration ctor_name), ctors)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, ctors)
+  else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), ctors)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::push_block_ctors]:
+    Source: 'src/vlean/hasher.rs', lines 1092:4-1114:5 -/
+@[reducible]
+def vlean.hasher.StatementHasher.push_block_ctors
+  (self : vlean.hasher.StatementHasher) (own_ctors : Slice Std.U32)
+  (type_idx : Std.U64) (ctors : alloc.vec.Vec vlean.hasher.BlockMember) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) × (alloc.vec.Vec
+    vlean.hasher.BlockMember))
+  := do
+  vlean.hasher.StatementHasher.push_block_ctors_loop self own_ctors
+    self.eq_name self.addresses self.names self.mono_exprs self.poly_caches
+    self.poly_index self.seen_display_name type_idx ctors 0#usize
+
+/-- [leap_kernel::vlean::encoding::role::RECURSOR]
+    Source: 'src/vlean/encoding.rs', lines 78:4-78:32
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.role.RECURSOR : Std.U64 := 2#u64
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::push_block_recs]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 1075:8-1090:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.push_block_recs_loop
+  (self : vlean.hasher.StatementHasher) (rec_names : Slice Std.U32)
+  (o : Option Std.U32)
+  (hm : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm1 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm2 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (v : alloc.vec.Vec vlean.hasher.TermCache)
+  (hm3 : std.collections.hash.map.HashMap (alloc.vec.Vec Std.U32) Std.Usize
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm4 : std.collections.hash.map.HashMap (Array Std.U32 8#usize) Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (recs : alloc.vec.Vec vlean.hasher.BlockMember) (r : Std.Usize) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) × (alloc.vec.Vec
+    vlean.hasher.BlockMember))
+  := do
+  let i := Slice.len rec_names
+  if r < i
+  then
+    let rec_name ← Slice.index_usize rec_names r
+    let r1 ←
+      vlean.hasher.StatementHasher.decl
+        {
+          self
+            with
+            eq_name := o,
+            addresses := hm,
+            names := hm1,
+            mono_exprs := hm2,
+            poly_caches := v,
+            poly_index := hm3,
+            seen_display_name := hm4
+        } rec_name
+    match r1 with
+    | core.result.Result.Ok val =>
+      let b ←
+        match val.kind with
+        | env.Kind.Recursor _ _ _ _ _ _ _ => _root_.Aeneas.Std.Result.ok true
+        | _ => _root_.Aeneas.Std.Result.ok false
+      if b
+      then
+        let i1 ← lift (UScalar.cast .U64 r)
+        let recs1 ←
+          alloc.vec.Vec.push recs
+            ({
+               role := vlean.encoding.role.RECURSOR,
+               i := i1,
+               j := 0#u64,
+               «name» := val.name
+             } : vlean.hasher.BlockMember)
+        let r2 ← lift (Std.Usize.wrapping_add r 1#usize)
+        vlean.hasher.StatementHasher.push_block_recs_loop self rec_names o hm
+          hm1 hm2 v hm3 hm4 recs1 r2
+      else
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+          (vlean.encoding.HashError.MalformedDeclaration rec_name), recs)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, recs)
+  else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), recs)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::push_block_recs]:
+    Source: 'src/vlean/hasher.rs', lines 1073:4-1090:5 -/
+@[reducible]
+def vlean.hasher.StatementHasher.push_block_recs
+  (self : vlean.hasher.StatementHasher) (rec_names : Slice Std.U32)
+  (recs : alloc.vec.Vec vlean.hasher.BlockMember) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) × (alloc.vec.Vec
+    vlean.hasher.BlockMember))
+  := do
+  vlean.hasher.StatementHasher.push_block_recs_loop self rec_names self.eq_name
+    self.addresses self.names self.mono_exprs self.poly_caches self.poly_index
+    self.seen_display_name recs 0#usize
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::lookup_block_recursors]:
+    Source: 'src/vlean/hasher.rs', lines 1019:4-1028:5 -/
+def vlean.hasher.StatementHasher.lookup_block_recursors
+  (self : vlean.hasher.StatementHasher) (first : Std.U32) (all : Slice Std.U32)
+  (nested : Std.Usize) :
+  Result (core.result.Result (alloc.vec.Vec Std.U32) vlean.encoding.HashError)
+  := do
+  let o ←
+    std.collections.hash.map.HashMap.get core.cmp.EqU32 U32.Insts.CoreHashHash
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+      (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+      core.cmp.EqU32 self.block_recursors first
+  let r ←
+    core.option.Option.ok_or o (vlean.encoding.HashError.MalformedDeclaration
+      first)
+  match r with
+  | core.result.Result.Ok val =>
+    let i := alloc.vec.Vec.len val
+    let i1 := Slice.len all
+    let i2 ← lift (Std.Usize.wrapping_add i1 nested)
+    if i != i2
+    then
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+        (vlean.encoding.HashError.MalformedDeclaration first))
+    else
+      let v ← alloc.vec.CloneVec.clone core.clone.CloneU32 val
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok v)
+  | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok r
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::block_members]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 1046:8-1071:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.block_members_loop
+  (self : vlean.hasher.StatementHasher) (o : Option Std.U32)
+  (hm : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm1 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm2 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (v : alloc.vec.Vec vlean.hasher.TermCache)
+  (hm3 : std.collections.hash.map.HashMap (alloc.vec.Vec Std.U32) Std.Usize
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm4 : std.collections.hash.map.HashMap (Array Std.U32 8#usize) Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (first : Std.U32)
+  (all : alloc.vec.Vec Std.U32) (nested : Std.Usize)
+  (rec_names : alloc.vec.Vec Std.U32)
+  (types : alloc.vec.Vec vlean.hasher.BlockMember)
+  (ctors : alloc.vec.Vec vlean.hasher.BlockMember) (i : Std.Usize) :
+  Result (_root_.Sum (core.result.Result (alloc.vec.Vec
+    vlean.hasher.BlockMember) vlean.encoding.HashError) (alloc.vec.Vec
+    vlean.hasher.BlockMember))
+  := do
+  let i1 := alloc.vec.Vec.len all
+  let s : _root_.Sum (core.result.Result (alloc.vec.Vec
+    vlean.hasher.BlockMember) vlean.encoding.HashError) _ ←
+    if i < i1
+    then
+      do
+      let ind_name ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32) all
+          i
+      let r ←
+        vlean.hasher.StatementHasher.decl
+          {
+            self
+              with
+              eq_name := o,
+              addresses := hm,
+              names := hm1,
+              mono_exprs := hm2,
+              poly_caches := v,
+              poly_index := hm3,
+              seen_display_name := hm4
+          } ind_name
+      let s1 : _root_.Sum (core.result.Result (alloc.vec.Vec
+        vlean.hasher.BlockMember) vlean.encoding.HashError) _ ←
+        match r with
+        | core.result.Result.Ok val =>
+          match val.kind with
+          | env.Kind.Inductive _ _ own_ctors _ _ _ _ _ _ =>
+            do
+            let own_ctors1 ←
+              alloc.vec.CloneVec.clone core.clone.CloneU32 own_ctors
+            let i2 ← lift (UScalar.cast .U64 i)
+            let types1 ←
+              alloc.vec.Vec.push types
+                ({
+                   role := vlean.encoding.role.INDUCTIVE,
+                   i := i2,
+                   j := 0#u64,
+                   «name» := val.name
+                 } : vlean.hasher.BlockMember)
+            let s2 := alloc.vec.Vec.deref own_ctors1
+            let i3 ← lift (UScalar.cast .U64 i)
+            let (r1, ctors1) ←
+              vlean.hasher.StatementHasher.push_block_ctors
+                {
+                  self
+                    with
+                    eq_name := o,
+                    addresses := hm,
+                    names := hm1,
+                    mono_exprs := hm2,
+                    poly_caches := v,
+                    poly_index := hm3,
+                    seen_display_name := hm4
+                } s2 i3 ctors
+            match r1 with
+            | core.result.Result.Ok _ =>
+              let i4 ← lift (Std.Usize.wrapping_add i 1#usize)
+              _root_.Aeneas.Std.Result.ok (Sum.inr (o, hm, hm1, hm2, v, hm3,
+                hm4, first, all, nested, rec_names, types1, ctors1, i4))
+            | core.result.Result.Err e =>
+              _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e))
+          | _ =>
+            _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err
+              (vlean.encoding.HashError.MalformedDeclaration ind_name)))
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e))
+      match s1 with
+      | Sum.inl r1 => _root_.Aeneas.Std.Result.ok (Sum.inl r1)
+      | Sum.inr t => _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl t))
+    else
+      do
+      let i2 := alloc.vec.Vec.len rec_names
+      let recs := alloc.vec.Vec.with_capacity vlean.hasher.BlockMember i2
+      let s1 := alloc.vec.Vec.deref rec_names
+      let (r, recs1) ←
+        vlean.hasher.StatementHasher.push_block_recs
+          {
+            self
+              with
+              eq_name := o,
+              addresses := hm,
+              names := hm1,
+              mono_exprs := hm2,
+              poly_caches := v,
+              poly_index := hm3,
+              seen_display_name := hm4
+          } s1 recs
+      match r with
+      | core.result.Result.Ok _ =>
+        let i3 := alloc.vec.Vec.len types
+        let i4 := alloc.vec.Vec.len ctors
+        let i5 ← lift (Std.Usize.wrapping_add i3 i4)
+        let i6 := alloc.vec.Vec.len recs1
+        let i7 ← lift (Std.Usize.wrapping_add i5 i6)
+        let out := alloc.vec.Vec.with_capacity vlean.hasher.BlockMember i7
+        let out1 ←
+          alloc.vec.Vec.Insts.CoreIterTraitsCollectExtend.extend
+            alloc.alloc.Global (core.iter.traits.collect.IntoIteratorVec
+            vlean.hasher.BlockMember) out types
+        let out2 ←
+          alloc.vec.Vec.Insts.CoreIterTraitsCollectExtend.extend
+            alloc.alloc.Global (core.iter.traits.collect.IntoIteratorVec
+            vlean.hasher.BlockMember) out1 ctors
+        let out3 ←
+          alloc.vec.Vec.Insts.CoreIterTraitsCollectExtend.extend
+            alloc.alloc.Global (core.iter.traits.collect.IntoIteratorVec
+            vlean.hasher.BlockMember) out2 recs1
+        _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr out3))
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e))
+  match s with
+  | Sum.inl r => _root_.Aeneas.Std.Result.ok (Sum.inl r)
+  | Sum.inr s1 =>
+    match s1 with
+    | Sum.inl t =>
+      let (o1, hm5, hm6, hm7, v1, hm8, hm9, i2, v2, i3, v3, v4, v5, i4) := t
+      vlean.hasher.StatementHasher.block_members_loop self o1 hm5 hm6 hm7 v1
+        hm8 hm9 i2 v2 i3 v3 v4 v5 i4
+    | Sum.inr v1 => _root_.Aeneas.Std.Result.ok (Sum.inr v1)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::block_members]:
+    Source: 'src/vlean/hasher.rs', lines 1031:4-1071:5 -/
+def vlean.hasher.StatementHasher.block_members
+  (self : vlean.hasher.StatementHasher) (first : Std.U32) :
+  Result (core.result.Result (alloc.vec.Vec vlean.hasher.BlockMember)
+    vlean.encoding.HashError)
+  := do
+  let r ← vlean.hasher.StatementHasher.decl self first
+  match r with
+  | core.result.Result.Ok val =>
+    match val.kind with
+    | env.Kind.Inductive _ _ _ _ _ nested all _ _ =>
+      let all1 ← alloc.vec.CloneVec.clone core.clone.CloneU32 all
+      let b ← alloc.vec.Vec.is_empty alloc.alloc.Global all1
+      if b
+      then
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+          (vlean.encoding.HashError.MalformedDeclaration first))
+      else
+        let i ←
+          alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
+            all1 0#usize
+        if i != first
+        then
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+            (vlean.encoding.HashError.MalformedDeclaration first))
+        else
+          let s := alloc.vec.Vec.deref all1
+          let r1 ←
+            vlean.hasher.StatementHasher.lookup_block_recursors self first s
+              nested
+          match r1 with
+          | core.result.Result.Ok val1 =>
+            let i1 := alloc.vec.Vec.len all1
+            let types :=
+              alloc.vec.Vec.with_capacity vlean.hasher.BlockMember i1
+            let s1 : _root_.Sum (core.result.Result (alloc.vec.Vec
+              vlean.hasher.BlockMember) vlean.encoding.HashError)
+              (alloc.vec.Vec vlean.hasher.BlockMember) ←
+              vlean.hasher.StatementHasher.block_members_loop self self.eq_name
+                self.addresses self.names self.mono_exprs self.poly_caches
+                self.poly_index self.seen_display_name first all1 nested val1
+                types (alloc.vec.Vec.new vlean.hasher.BlockMember) 0#usize
+            match s1 with
+            | Sum.inl r2 => _root_.Aeneas.Std.Result.ok r2
+            | Sum.inr v =>
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Ok v)
+          | core.result.Result.Err e =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+    | _ =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+        (vlean.encoding.HashError.MalformedDeclaration first))
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+
+/-- [leap_kernel::vlean::encoding::H_BLOCK_INTERFACE]
+    Source: 'src/vlean/encoding.rs', lines 258:0-258:129 -/
+@[global_simps, irreducible]
+def vlean.encoding.H_BLOCK_INTERFACE : Array Std.U32 8#usize :=
+  Array.make 8#usize [
+    1109567834#u32, 679048029#u32, 1723931697#u32, 1108531538#u32,
+    1004863635#u32, 1570687278#u32, 728725414#u32, 1699725152#u32
+    ]
+
+/-- [leap_kernel::vlean::encoding::bind_block]:
+    Source: 'src/vlean/encoding.rs', lines 411:0-413:1
+    Visibility: public -/
+def vlean.encoding.bind_block
+  («structure» : Array Std.U32 8#usize) (interfaces : Array Std.U32 8#usize) :
+  Result (Array Std.U32 8#usize)
+  := do
+  let a ← vlean.poseidon2.compress vlean.encoding.H_BLOCK_INTERFACE «structure»
+  vlean.poseidon2.compress a interfaces
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::define_block]:
+    Source: 'src/vlean/hasher.rs', lines 1117:4-1123:5 -/
+def vlean.hasher.StatementHasher.define_block
+  (self : vlean.hasher.StatementHasher) (first : Std.U32)
+  (budget : limits.Budget) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let r ← vlean.hasher.StatementHasher.block_members self first
+  match r with
+  | core.result.Result.Ok val =>
+    let s := alloc.vec.Vec.deref val
+    let (r1, self1, budget1) ←
+      vlean.hasher.StatementHasher.build_block_structure self first s budget
+    match r1 with
+    | core.result.Result.Ok val1 =>
+      let s1 := alloc.vec.Vec.deref val
+      let (r2, self2, budget2) ←
+        vlean.hasher.StatementHasher.build_block_interface self1 s1 budget1
+      match r2 with
+      | core.result.Result.Ok val2 =>
+        let block_addr ← vlean.encoding.bind_block val1 val2
+        let s2 := alloc.vec.Vec.deref val
+        let (r3, self3) ←
+          vlean.hasher.StatementHasher.record_block_addresses self2 block_addr
+            s2
+        _root_.Aeneas.Std.Result.ok (r3, self3, budget2)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self2, budget2)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1, budget1)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+
+/-- [leap_kernel::vlean::encoding::tag::INFO_QUOT]
+    Source: 'src/vlean/encoding.rs', lines 63:4-63:34
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.INFO_QUOT : Std.U32 := 72#u32
+
+/-- [leap_kernel::vlean::encoding::tag::ADDR_QUOT]
+    Source: 'src/vlean/encoding.rs', lines 50:4-50:34
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.ADDR_QUOT : Std.U32 := 56#u32
+
+/-- [leap_kernel::vlean::encoding::quot_member]:
+    Source: 'src/vlean/encoding.rs', lines 488:0-493:1
+    Visibility: public -/
+def vlean.encoding.quot_member
+  (package : Array Std.U32 8#usize) (kind : Std.U64) (u : Std.U64)
+  (ty : Array Std.U32 8#usize) :
+  Result (core.result.Result vlean.encoding.AddrInfo vlean.encoding.HashError)
+  := do
+  let s ← lift (Array.to_slice (Array.make 1#usize [ kind ]))
+  let s1 ← lift (Array.to_slice (Array.make 1#usize [ package ]))
+  let r ← vlean.encoding.hash_tagged vlean.encoding.tag.ADDR_QUOT s s1
+  match r with
+  | core.result.Result.Ok val =>
+    let s2 ← lift (Array.to_slice (Array.make 1#usize [ u ]))
+    let s3 ← lift (Array.to_slice (Array.make 1#usize [ ty ]))
+    let r1 ← vlean.encoding.hash_tagged vlean.encoding.tag.INFO_QUOT s2 s3
+    match r1 with
+    | core.result.Result.Ok val1 =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok
+        { address := val, info := val1 })
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+
+/-- [leap_kernel::vlean::encoding::H_ADDR_QUOT_PKG]
+    Source: 'src/vlean/encoding.rs', lines 257:0-257:124 -/
+@[global_simps, irreducible]
+def vlean.encoding.H_ADDR_QUOT_PKG : Array Std.U32 8#usize :=
+  Array.make 8#usize [
+    598440360#u32, 887865003#u32, 353149014#u32, 170398805#u32, 1324036700#u32,
+    1711803022#u32, 1621382793#u32, 419984316#u32
+    ]
+
+/-- [leap_kernel::vlean::encoding::quot_package]:
+    Source: 'src/vlean/encoding.rs', lines 484:0-486:1
+    Visibility: public -/
+def vlean.encoding.quot_package
+  (eq_address : Array Std.U32 8#usize) : Result (Array Std.U32 8#usize) := do
+  vlean.poseidon2.compress vlean.encoding.H_ADDR_QUOT_PKG eq_address
+
+/-- [leap_kernel::vlean::encoding::tag::INFO_OPAQUE]
+    Source: 'src/vlean/encoding.rs', lines 58:4-58:36
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.INFO_OPAQUE : Std.U32 := 67#u32
+
+/-- [leap_kernel::vlean::encoding::tag::ADDR_OPAQUE]
+    Source: 'src/vlean/encoding.rs', lines 45:4-45:36
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.ADDR_OPAQUE : Std.U32 := 51#u32
+
+/-- [leap_kernel::vlean::encoding::opaque]:
+    Source: 'src/vlean/encoding.rs', lines 375:0-380:1
+    Visibility: public -/
+def vlean.encoding.opaque
+  (u : Std.U64) («name» : Array Std.U32 8#usize) (ty : Array Std.U32 8#usize)
+  (value : Array Std.U32 8#usize) :
+  Result (core.result.Result vlean.encoding.AddrInfo vlean.encoding.HashError)
+  := do
+  let s ← lift (Array.to_slice (Array.make 1#usize [ u ]))
+  let s1 ← lift (Array.to_slice (Array.make 3#usize [ «name», ty, value ]))
+  let r ← vlean.encoding.hash_tagged vlean.encoding.tag.ADDR_OPAQUE s s1
+  match r with
+  | core.result.Result.Ok val =>
+    let s2 ← lift (Array.to_slice (Array.make 1#usize [ u ]))
+    let s3 ← lift (Array.to_slice (Array.make 2#usize [ «name», ty ]))
+    let r1 ← vlean.encoding.hash_tagged vlean.encoding.tag.INFO_OPAQUE s2 s3
+    match r1 with
+    | core.result.Result.Ok val1 =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok
+        { address := val, info := val1 })
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+
+/-- [leap_kernel::vlean::encoding::tag::INFO_THM]
+    Source: 'src/vlean/encoding.rs', lines 57:4-57:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.INFO_THM : Std.U32 := 66#u32
+
+/-- [leap_kernel::vlean::encoding::tag::ADDR_THM]
+    Source: 'src/vlean/encoding.rs', lines 44:4-44:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.ADDR_THM : Std.U32 := 50#u32
+
+/-- [leap_kernel::vlean::encoding::theorem]:
+    Source: 'src/vlean/encoding.rs', lines 368:0-373:1
+    Visibility: public -/
+def vlean.encoding.theorem
+  (u : Std.U64) («name» : Array Std.U32 8#usize) (ty : Array Std.U32 8#usize) :
+  Result (core.result.Result vlean.encoding.AddrInfo vlean.encoding.HashError)
+  := do
+  let s ← lift (Array.to_slice (Array.make 1#usize [ u ]))
+  let s1 ← lift (Array.to_slice (Array.make 2#usize [ «name», ty ]))
+  let r ← vlean.encoding.hash_tagged vlean.encoding.tag.ADDR_THM s s1
+  match r with
+  | core.result.Result.Ok val =>
+    let s2 ← lift (Array.to_slice (Array.make 1#usize [ u ]))
+    let s3 ← lift (Array.to_slice (Array.make 1#usize [ ty ]))
+    let r1 ← vlean.encoding.hash_tagged vlean.encoding.tag.INFO_THM s2 s3
+    match r1 with
+    | core.result.Result.Ok val1 =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok
+        { address := val, info := val1 })
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+
+/-- [leap_kernel::vlean::encoding::tag::INFO_DEF]
+    Source: 'src/vlean/encoding.rs', lines 56:4-56:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.INFO_DEF : Std.U32 := 65#u32
+
+/-- [leap_kernel::vlean::encoding::tag::ADDR_DEF]
+    Source: 'src/vlean/encoding.rs', lines 43:4-43:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.ADDR_DEF : Std.U32 := 49#u32
+
+/-- [leap_kernel::vlean::encoding::definition]:
+    Source: 'src/vlean/encoding.rs', lines 361:0-366:1
+    Visibility: public -/
+def vlean.encoding.definition
+  (u : Std.U64) («name» : Array Std.U32 8#usize) (ty : Array Std.U32 8#usize)
+  (value : Array Std.U32 8#usize) :
+  Result (core.result.Result vlean.encoding.AddrInfo vlean.encoding.HashError)
+  := do
+  let s ← lift (Array.to_slice (Array.make 1#usize [ u ]))
+  let s1 ← lift (Array.to_slice (Array.make 3#usize [ «name», ty, value ]))
+  let r ← vlean.encoding.hash_tagged vlean.encoding.tag.ADDR_DEF s s1
+  match r with
+  | core.result.Result.Ok val =>
+    let s2 ← lift (Array.to_slice (Array.make 1#usize [ u ]))
+    let s3 ← lift (Array.to_slice (Array.make 2#usize [ ty, value ]))
+    let r1 ← vlean.encoding.hash_tagged vlean.encoding.tag.INFO_DEF s2 s3
+    match r1 with
+    | core.result.Result.Ok val1 =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok
+        { address := val, info := val1 })
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+
+/-- [leap_kernel::vlean::encoding::tag::INFO_AXIOM]
+    Source: 'src/vlean/encoding.rs', lines 55:4-55:35
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.INFO_AXIOM : Std.U32 := 64#u32
+
+/-- [leap_kernel::vlean::encoding::tag::ADDR_AXIOM]
+    Source: 'src/vlean/encoding.rs', lines 42:4-42:35
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.ADDR_AXIOM : Std.U32 := 48#u32
+
+/-- [leap_kernel::vlean::encoding::axiom]:
+    Source: 'src/vlean/encoding.rs', lines 354:0-359:1
+    Visibility: public -/
+def vlean.encoding.axiom
+  (u : Std.U64) («name» : Array Std.U32 8#usize) (ty : Array Std.U32 8#usize) :
+  Result (core.result.Result vlean.encoding.AddrInfo vlean.encoding.HashError)
+  := do
+  let s ← lift (Array.to_slice (Array.make 1#usize [ u ]))
+  let s1 ← lift (Array.to_slice (Array.make 2#usize [ «name», ty ]))
+  let r ← vlean.encoding.hash_tagged vlean.encoding.tag.ADDR_AXIOM s s1
+  match r with
+  | core.result.Result.Ok val =>
+    let s2 ← lift (Array.to_slice (Array.make 1#usize [ u ]))
+    let s3 ← lift (Array.to_slice (Array.make 1#usize [ ty ]))
+    let r1 ← vlean.encoding.hash_tagged vlean.encoding.tag.INFO_AXIOM s2 s3
+    match r1 with
+    | core.result.Result.Ok val1 =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok
+        { address := val, info := val1 })
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::define]:
+    Source: 'src/vlean/hasher.rs', lines 973:4-1015:5 -/
+def vlean.hasher.StatementHasher.define
+  (self : vlean.hasher.StatementHasher) (unit : Std.U32)
+  (budget : limits.Budget) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let r ← vlean.hasher.StatementHasher.decl self unit
+  match r with
+  | core.result.Result.Ok val =>
+    let (k, b) ←
+      match val.kind with
+      | env.Kind.Axiom => _root_.Aeneas.Std.Result.ok (env.Kind.Axiom, false)
+      | env.Kind.Opaque => _root_.Aeneas.Std.Result.ok (env.Kind.Opaque, false)
+      | env.Kind.Inductive _ _ _ _ _ _ _ _ _ =>
+        _root_.Aeneas.Std.Result.ok (val.kind, true)
+      | _ => _root_.Aeneas.Std.Result.ok (val.kind, false)
+    if b
+    then vlean.hasher.StatementHasher.define_block self unit budget
+    else
+      let (r1, self1, budget1) ←
+        vlean.hasher.StatementHasher.hash_name_with_budget self unit budget
+      match r1 with
+      | core.result.Result.Ok val1 =>
+        let (r2, self2) ←
+          vlean.hasher.StatementHasher.record_decl_name self1 unit val1
+        match r2 with
+        | core.result.Result.Ok _ =>
+          let i := alloc.vec.Vec.len val.params
+          let u ← lift (UScalar.cast .U64 i)
+          let s := alloc.vec.Vec.deref val.params
+          let (r3, self3, budget2) ←
+            vlean.hasher.StatementHasher.hash_expr self2 val.ty s budget1
+          match r3 with
+          | core.result.Result.Ok val2 =>
+            match k with
+            | env.Kind.Axiom =>
+              let r4 ← vlean.encoding.axiom u val1 val2
+              match r4 with
+              | core.result.Result.Ok val3 =>
+                let (_, hm) ←
+                  std.collections.hash.map.HashMap.insert core.cmp.EqU32
+                    U32.Insts.CoreHashHash
+                    rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                    self3.addresses unit val3.address
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                  { self3 with addresses := hm }, budget2)
+              | core.result.Result.Err e =>
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self3,
+                  budget2)
+            | env.Kind.Definition value _ =>
+              let s1 := alloc.vec.Vec.deref val.params
+              let (r4, self4, budget3) ←
+                vlean.hasher.StatementHasher.hash_expr self3 value s1 budget2
+              match r4 with
+              | core.result.Result.Ok val3 =>
+                let r5 ← vlean.encoding.definition u val1 val2 val3
+                match r5 with
+                | core.result.Result.Ok val4 =>
+                  let (_, hm) ←
+                    std.collections.hash.map.HashMap.insert core.cmp.EqU32
+                      U32.Insts.CoreHashHash
+                      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                      self4.addresses unit val4.address
+                  _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                    { self4 with addresses := hm }, budget3)
+                | core.result.Result.Err e =>
+                  _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self4,
+                    budget3)
+              | core.result.Result.Err e =>
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self4,
+                  budget3)
+            | env.Kind.Opaque =>
+              let o ←
+                core.option.Option.as_deref (core.ops.deref.DerefArc
+                  env.Identity) val.identity
+              match o with
+              | none =>
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                  (vlean.encoding.HashError.MissingIdentity unit), self3,
+                  budget2)
+              | some i1 =>
+                let s1 : _root_.Sum _ ((core.result.Result Unit
+                  vlean.encoding.HashError) × _ × _) ←
+                  match i1 with
+                  | env.Identity.Body value b1 =>
+                    if b1
+                    then _root_.Aeneas.Std.Result.ok (Sum.inl (self3, budget2))
+                    else
+                      do
+                      let s2 := alloc.vec.Vec.deref val.params
+                      let (r4, self4, budget3) ←
+                        vlean.hasher.StatementHasher.hash_expr self3 value s2
+                          budget2
+                      match r4 with
+                      | core.result.Result.Ok val3 =>
+                        let r5 ← vlean.encoding.opaque u val1 val2 val3
+                        match r5 with
+                        | core.result.Result.Ok val4 =>
+                          let (_, hm) ←
+                            std.collections.hash.map.HashMap.insert
+                              core.cmp.EqU32 U32.Insts.CoreHashHash
+                              rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                              self4.addresses unit val4.address
+                          _root_.Aeneas.Std.Result.ok (Sum.inr
+                            (core.result.Result.Ok (),
+                            { self4 with addresses := hm }, budget3))
+                        | core.result.Result.Err e =>
+                          _root_.Aeneas.Std.Result.ok (Sum.inr
+                            (core.result.Result.Err e, self4, budget3))
+                      | core.result.Result.Err e =>
+                        _root_.Aeneas.Std.Result.ok (Sum.inr
+                          (core.result.Result.Err e, self4, budget3))
+                  | env.Identity.Theorem _ =>
+                    _root_.Aeneas.Std.Result.ok (Sum.inl (self3, budget2))
+                  | _ =>
+                    _root_.Aeneas.Std.Result.ok (Sum.inr
+                      (core.result.Result.Err
+                      (vlean.encoding.HashError.MissingIdentity unit), self3,
+                      budget2))
+                match s1 with
+                | Sum.inl p =>
+                  let (self4, budget3) := p
+                  let r4 ← vlean.encoding.theorem u val1 val2
+                  match r4 with
+                  | core.result.Result.Ok val3 =>
+                    let (_, hm) ←
+                      std.collections.hash.map.HashMap.insert core.cmp.EqU32
+                        U32.Insts.CoreHashHash
+                        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                        self4.addresses unit val3.address
+                    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                      { self4 with addresses := hm }, budget3)
+                  | core.result.Result.Err e =>
+                    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
+                      self4, budget3)
+                | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+            | env.Kind.Quot kind_str =>
+              let s1 ←
+                alloc.string.String.Insts.CoreOpsDerefDerefStr.deref kind_str
+              let o ← vlean.hasher.quot_kind_id s1
+              let r4 ←
+                core.option.Option.ok_or o
+                  (vlean.encoding.HashError.MalformedDeclaration unit)
+              match r4 with
+              | core.result.Result.Ok val3 =>
+                let r5 ←
+                  core.option.Option.ok_or self3.eq_name
+                    (vlean.encoding.HashError.UnknownConstant unit)
+                match r5 with
+                | core.result.Result.Ok val4 =>
+                  let o1 ←
+                    std.collections.hash.map.HashMap.get core.cmp.EqU32
+                      U32.Insts.CoreHashHash
+                      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                      (core.borrow.Borrow.Blanket Std.U32)
+                      U32.Insts.CoreHashHash core.cmp.EqU32 self3.addresses
+                      val4
+                  let o2 ←
+                    core.option.OptionShared0T.copied
+                      (Array.Insts.CoreMarkerCopy 8#usize core.marker.CopyU32)
+                      o1
+                  let r6 ←
+                    core.option.Option.ok_or o2
+                      (vlean.encoding.HashError.UnknownConstant val4)
+                  match r6 with
+                  | core.result.Result.Ok val5 =>
+                    let pkg ← vlean.encoding.quot_package val5
+                    let r7 ← vlean.encoding.quot_member pkg val3 u val2
+                    match r7 with
+                    | core.result.Result.Ok val6 =>
+                      let (_, hm) ←
+                        std.collections.hash.map.HashMap.insert core.cmp.EqU32
+                          U32.Insts.CoreHashHash
+                          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                          self3.addresses unit val6.address
+                      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                        { self3 with addresses := hm }, budget2)
+                    | core.result.Result.Err e =>
+                      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
+                        self3, budget2)
+                  | core.result.Result.Err e =>
+                    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
+                      self3, budget2)
+                | core.result.Result.Err e =>
+                  _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self3,
+                    budget2)
+              | core.result.Result.Err e =>
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self3,
+                  budget2)
+            | _ =>
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                (vlean.encoding.HashError.MalformedDeclaration unit), self3,
+                budget2)
+          | core.result.Result.Err e =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self3,
+              budget2)
+        | core.result.Result.Err _ =>
+          _root_.Aeneas.Std.Result.ok (r2, self2, budget1)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1, budget1)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+
+/-- [leap_kernel::vlean::hasher::check_safe]:
+    Source: 'src/vlean/hasher.rs', lines 1718:0-1723:1 -/
+def vlean.hasher.check_safe
+  (d : env.Decl) :
+  Result (core.result.Result Unit vlean.encoding.HashError)
+  := do
+  if d.unsafe_
+  then
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+      (vlean.encoding.HashError.UnsafeDeclaration d.name))
+  else
+    if d.partial
+    then
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+        (vlean.encoding.HashError.UnsafeDeclaration d.name))
+    else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok ())
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::collect_member_constants]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 878:12-891:9 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.collect_member_constants_loop
+  (self : vlean.hasher.StatementHasher) (o : Option Std.U32)
+  (hm : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm1 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm2 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (v : alloc.vec.Vec vlean.hasher.TermCache)
+  (hm3 : std.collections.hash.map.HashMap (alloc.vec.Vec Std.U32) Std.Usize
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm4 : std.collections.hash.map.HashMap (Array Std.U32 8#usize) Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (seen : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global) (stack : alloc.vec.Vec Std.U32)
+  (found : alloc.vec.Vec Std.U32) (saw_nat : Bool) (saw_str : Bool)
+  (budget : limits.Budget) (rules : alloc.vec.Vec env.Rule) (r : Std.Usize) :
+  Result (_root_.Sum ((core.result.Result Unit vlean.encoding.HashError) ×
+    (std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+    alloc.alloc.Global) × (alloc.vec.Vec Std.U32) × (alloc.vec.Vec Std.U32) ×
+    Bool × Bool × limits.Budget) ((std.collections.hash.set.HashSet Std.U32
+    rustc_hash.FxBuildHasher alloc.alloc.Global) × (alloc.vec.Vec Std.U32) ×
+    (alloc.vec.Vec Std.U32) × Bool × Bool × limits.Budget))
+  := do
+  let i := alloc.vec.Vec.len rules
+  if r < i
+  then
+    let r1 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice env.Rule)
+        rules r
+    let found1 ← alloc.vec.Vec.push found r1.ctor
+    let r2 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice env.Rule)
+        rules r
+    let (r3, seen1, stack1, found2, saw_nat1, saw_str1, budget1) ←
+      vlean.hasher.StatementHasher.collect_expr_constants
+        {
+          self
+            with
+            eq_name := o,
+            addresses := hm,
+            names := hm1,
+            mono_exprs := hm2,
+            poly_caches := v,
+            poly_index := hm3,
+            seen_display_name := hm4
+        } r2.rhs seen stack found1 saw_nat saw_str budget
+    match r3 with
+    | core.result.Result.Ok _ =>
+      let r4 ← lift (Std.Usize.wrapping_add r 1#usize)
+      vlean.hasher.StatementHasher.collect_member_constants_loop self o hm hm1
+        hm2 v hm3 hm4 seen1 stack1 found2 saw_nat1 saw_str1 budget1 rules r4
+    | core.result.Result.Err _ =>
+      _root_.Aeneas.Std.Result.ok (Sum.inl (r3, seen1, stack1, found2,
+        saw_nat1, saw_str1, budget1))
+  else
+    _root_.Aeneas.Std.Result.ok (Sum.inr (seen, stack, found, saw_nat, saw_str,
+      budget))
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::collect_member_constants]:
+    Source: 'src/vlean/hasher.rs', lines 861:4-893:5 -/
+def vlean.hasher.StatementHasher.collect_member_constants
+  (self : vlean.hasher.StatementHasher) (member_name : Std.U32)
+  (own : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global)
+  (seen : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global) (stack : alloc.vec.Vec Std.U32)
+  (found : alloc.vec.Vec Std.U32) (saw_nat : Bool) (saw_str : Bool)
+  (budget : limits.Budget) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    (std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+    alloc.alloc.Global) × (std.collections.hash.set.HashSet Std.U32
+    rustc_hash.FxBuildHasher alloc.alloc.Global) × (alloc.vec.Vec Std.U32) ×
+    (alloc.vec.Vec Std.U32) × Bool × Bool × limits.Budget)
+  := do
+  let r ← vlean.hasher.StatementHasher.decl self member_name
+  match r with
+  | core.result.Result.Ok val =>
+    let r1 ← vlean.hasher.check_safe val
+    match r1 with
+    | core.result.Result.Ok _ =>
+      let (_, own1) ←
+        std.collections.hash.set.HashSet.insert core.cmp.EqU32
+          U32.Insts.CoreHashHash
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher own
+          val.name
+      let (r2, seen1, stack1, found1, saw_nat1, saw_str1, budget1) ←
+        vlean.hasher.StatementHasher.collect_expr_constants self val.ty seen
+          stack found saw_nat saw_str budget
+      match r2 with
+      | core.result.Result.Ok _ =>
+        match val.kind with
+        | env.Kind.Recursor _ _ _ _ rules _ _ =>
+          let s : _root_.Sum ((core.result.Result Unit
+            vlean.encoding.HashError) × (std.collections.hash.set.HashSet
+            Std.U32 rustc_hash.FxBuildHasher alloc.alloc.Global) ×
+            (alloc.vec.Vec Std.U32) × (alloc.vec.Vec Std.U32) × Bool × Bool ×
+            limits.Budget) ((std.collections.hash.set.HashSet Std.U32
+            rustc_hash.FxBuildHasher alloc.alloc.Global) × (alloc.vec.Vec
+            Std.U32) × (alloc.vec.Vec Std.U32) × Bool × Bool × limits.Budget) ←
+            vlean.hasher.StatementHasher.collect_member_constants_loop self
+              self.eq_name self.addresses self.names self.mono_exprs
+              self.poly_caches self.poly_index self.seen_display_name seen1
+              stack1 found1 saw_nat1 saw_str1 budget1 rules 0#usize
+          match s with
+          | Sum.inl t =>
+            let (r3, seen2, stack2, found2, saw_nat2, saw_str2, budget2) := t
+            _root_.Aeneas.Std.Result.ok (r3, own1, seen2, stack2, found2,
+              saw_nat2, saw_str2, budget2)
+          | Sum.inr t =>
+            let (seen2, stack2, found2, saw_nat2, saw_str2, budget2) := t
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), own1, seen2,
+              stack2, found2, saw_nat2, saw_str2, budget2)
+        | _ =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), own1, seen1,
+            stack1, found1, saw_nat1, saw_str1, budget1)
+      | core.result.Result.Err _ =>
+        _root_.Aeneas.Std.Result.ok (r2, own1, seen1, stack1, found1, saw_nat1,
+          saw_str1, budget1)
+    | core.result.Result.Err _ =>
+      _root_.Aeneas.Std.Result.ok (r1, own, seen, stack, found, saw_nat,
+        saw_str, budget)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, own, seen, stack,
+      found, saw_nat, saw_str, budget)
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::block_dependencies]: loop 1:
+    Source: 'src/vlean/hasher.rs', lines 849:8-854:9 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.block_dependencies_loop0_loop0
+  (o : Option Std.U32)
+  (hm : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm1 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm2 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (v : alloc.vec.Vec vlean.hasher.TermCache)
+  (hm3 : std.collections.hash.map.HashMap (alloc.vec.Vec Std.U32) Std.Usize
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm4 : std.collections.hash.map.HashMap (Array Std.U32 8#usize) Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (unit : Std.U32)
+  (use_implicit_pins : Bool) (implicit_pins : vlean.hasher.ImplicitPins)
+  (budget : limits.Budget) (members : alloc.vec.Vec vlean.hasher.BlockMember)
+  (own : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global)
+  (seen : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global) (stack : alloc.vec.Vec Std.U32)
+  (raw_found : alloc.vec.Vec Std.U32) (saw_nat : Bool) (saw_str : Bool)
+  (i : Std.Usize) (filtered : alloc.vec.Vec Std.U32) (f : Std.Usize) :
+  Result (alloc.vec.Vec Std.U32)
+  := do
+  let i1 := alloc.vec.Vec.len raw_found
+  if f < i1
+  then
+    let i2 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
+        raw_found f
+    let b ←
+      std.collections.hash.set.HashSet.contains core.cmp.EqU32
+        U32.Insts.CoreHashHash
+        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+        (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+        core.cmp.EqU32 own i2
+    let filtered1 ←
+      if b
+      then _root_.Aeneas.Std.Result.ok filtered
+      else
+        do
+        let i3 ←
+          alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
+            raw_found f
+        alloc.vec.Vec.push filtered i3
+    let f1 ← lift (Std.Usize.wrapping_add f 1#usize)
+    vlean.hasher.StatementHasher.block_dependencies_loop0_loop0 o hm hm1 hm2 v
+      hm3 hm4 unit use_implicit_pins implicit_pins budget members own seen
+      stack raw_found saw_nat saw_str i filtered1 f1
+  else _root_.Aeneas.Std.Result.ok filtered
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::block_dependencies]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 830:8-858:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.block_dependencies_loop0
+  (self : vlean.hasher.StatementHasher) (o : Option Std.U32)
+  (hm : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm1 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm2 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (v : alloc.vec.Vec vlean.hasher.TermCache)
+  (hm3 : std.collections.hash.map.HashMap (alloc.vec.Vec Std.U32) Std.Usize
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm4 : std.collections.hash.map.HashMap (Array Std.U32 8#usize) Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (unit : Std.U32)
+  (use_implicit_pins : Bool) (implicit_pins : vlean.hasher.ImplicitPins)
+  (budget : limits.Budget) (members : alloc.vec.Vec vlean.hasher.BlockMember)
+  (own : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global)
+  (seen : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global) (stack : alloc.vec.Vec Std.U32)
+  (raw_found : alloc.vec.Vec Std.U32) (saw_nat : Bool) (saw_str : Bool)
+  (i : Std.Usize) :
+  Result (_root_.Sum ((core.result.Result (alloc.vec.Vec Std.U32)
+    vlean.encoding.HashError) × limits.Budget) ((alloc.vec.Vec Std.U32) ×
+    limits.Budget))
+  := do
+  let i1 := alloc.vec.Vec.len members
+  let s : _root_.Sum ((core.result.Result (alloc.vec.Vec Std.U32)
+    vlean.encoding.HashError) × limits.Budget) _ ←
+    if i < i1
+    then
+      do
+      let bm ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+          vlean.hasher.BlockMember) members i
+      let (r, own1, seen1, stack1, raw_found1, saw_nat1, saw_str1, budget1) ←
+        vlean.hasher.StatementHasher.collect_member_constants
+          {
+            self
+              with
+              eq_name := o,
+              addresses := hm,
+              names := hm1,
+              mono_exprs := hm2,
+              poly_caches := v,
+              poly_index := hm3,
+              seen_display_name := hm4
+          } bm.name own seen stack raw_found saw_nat saw_str budget
+      match r with
+      | core.result.Result.Ok _ =>
+        let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
+        _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (o, hm, hm1, hm2, v, hm3,
+          hm4, unit, use_implicit_pins, implicit_pins, budget1, members, own1,
+          seen1, stack1, raw_found1, saw_nat1, saw_str1, i2)))
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e,
+          budget1))
+    else
+      do
+      let s1 : _root_.Sum _ ((core.result.Result (alloc.vec.Vec Std.U32)
+        vlean.encoding.HashError) × _) ←
+        if use_implicit_pins
+        then
+          do
+          let (r, raw_found1) ←
+            vlean.hasher.push_literal_pins raw_found saw_nat saw_str
+              implicit_pins
+          match r with
+          | core.result.Result.Ok _ =>
+            _root_.Aeneas.Std.Result.ok (Sum.inl raw_found1)
+          | core.result.Result.Err e =>
+            _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
+              budget))
+        else _root_.Aeneas.Std.Result.ok (Sum.inl raw_found)
+      match s1 with
+      | Sum.inl raw_found1 =>
+        let i2 := alloc.vec.Vec.len raw_found1
+        let filtered := alloc.vec.Vec.with_capacity Std.U32 i2
+        let filtered1 ←
+          vlean.hasher.StatementHasher.block_dependencies_loop0_loop0 o hm hm1
+            hm2 v hm3 hm4 unit use_implicit_pins implicit_pins budget members
+            own seen stack raw_found1 saw_nat saw_str i filtered 0#usize
+        let (s2, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut filtered1)
+        let s3 ← core.slice.Slice.sort_unstable core.cmp.OrdU32 s2
+        let filtered2 := deref_mut_back s3
+        let filtered3 ←
+          alloc.vec.Vec.dedup alloc.alloc.Global core.cmp.PartialEqU32
+            filtered2
+        _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr (filtered3, budget)))
+      | Sum.inr p => _root_.Aeneas.Std.Result.ok (Sum.inl p)
+  match s with
+  | Sum.inl p => _root_.Aeneas.Std.Result.ok (Sum.inl p)
+  | Sum.inr s1 =>
+    match s1 with
+    | Sum.inl t =>
+      let (o1, hm5, hm6, hm7, v1, hm8, hm9, i2, b, ip, b1, v2, hs, hs1, v3, v4,
+        b2, b3, i3) :=
+        t
+      vlean.hasher.StatementHasher.block_dependencies_loop0 self o1 hm5 hm6 hm7
+        v1 hm8 hm9 i2 b ip b1 v2 hs hs1 v3 v4 b2 b3 i3
+    | Sum.inr p => _root_.Aeneas.Std.Result.ok (Sum.inr p)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::block_dependencies]:
+    Source: 'src/vlean/hasher.rs', lines 815:4-858:5 -/
+def vlean.hasher.StatementHasher.block_dependencies
+  (self : vlean.hasher.StatementHasher) (unit : Std.U32)
+  (use_implicit_pins : Bool) (implicit_pins : vlean.hasher.ImplicitPins)
+  (budget : limits.Budget) :
+  Result ((core.result.Result (alloc.vec.Vec Std.U32) vlean.encoding.HashError)
+    × limits.Budget)
+  := do
+  let r ← vlean.hasher.StatementHasher.block_members self unit
+  match r with
+  | core.result.Result.Ok val =>
+    let own ←
+      std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default
+        Std.U32 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+    let seen ←
+      std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default
+        Std.U32 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+    let s : _root_.Sum ((core.result.Result (alloc.vec.Vec Std.U32)
+      vlean.encoding.HashError) × limits.Budget) ((alloc.vec.Vec Std.U32) ×
+      limits.Budget) ←
+      vlean.hasher.StatementHasher.block_dependencies_loop0 self self.eq_name
+        self.addresses self.names self.mono_exprs self.poly_caches
+        self.poly_index self.seen_display_name unit use_implicit_pins
+        implicit_pins budget val own seen (alloc.vec.Vec.new Std.U32)
+        (alloc.vec.Vec.new Std.U32) false false 0#usize
+    match s with
+    | Sum.inl p => _root_.Aeneas.Std.Result.ok p
+    | Sum.inr p =>
+      let (v, budget1) := p
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok v, budget1)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, budget)
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::dependencies]:
+    Source: 'src/vlean/hasher.rs', lines 756:4-813:5 -/
+def vlean.hasher.StatementHasher.dependencies
+  (self : vlean.hasher.StatementHasher) (unit : Std.U32)
+  (use_implicit_pins : Bool) (implicit_pins : vlean.hasher.ImplicitPins)
+  (budget : limits.Budget) :
+  Result ((core.result.Result (alloc.vec.Vec Std.U32) vlean.encoding.HashError)
+    × limits.Budget)
+  := do
+  let r ← vlean.hasher.StatementHasher.decl self unit
+  match r with
+  | core.result.Result.Ok val =>
+    let r1 ← vlean.hasher.check_safe val
+    match r1 with
+    | core.result.Result.Ok _ =>
+      match val.kind with
+      | env.Kind.Axiom =>
+        let s ← lift (Array.to_slice (Array.make 1#usize [ val.ty ]))
+        vlean.hasher.StatementHasher.collect_constants_for_roots self s
+          use_implicit_pins implicit_pins budget
+      | env.Kind.Definition value _ =>
+        let s ← lift (Array.to_slice (Array.make 2#usize [ val.ty, value ]))
+        vlean.hasher.StatementHasher.collect_constants_for_roots self s
+          use_implicit_pins implicit_pins budget
+      | env.Kind.Opaque =>
+        let o ←
+          core.option.Option.as_deref (core.ops.deref.DerefArc env.Identity)
+            val.identity
+        match o with
+        | none =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+            (vlean.encoding.HashError.MissingIdentity val.name), budget)
+        | some i =>
+          match i with
+          | env.Identity.Body value b =>
+            if b
+            then
+              let s ← lift (Array.to_slice (Array.make 1#usize [ val.ty ]))
+              vlean.hasher.StatementHasher.collect_constants_for_roots self s
+                use_implicit_pins implicit_pins budget
+            else
+              let s ←
+                lift (Array.to_slice (Array.make 2#usize [ val.ty, value ]))
+              vlean.hasher.StatementHasher.collect_constants_for_roots self s
+                use_implicit_pins implicit_pins budget
+          | env.Identity.Theorem _ =>
+            let s ← lift (Array.to_slice (Array.make 1#usize [ val.ty ]))
+            vlean.hasher.StatementHasher.collect_constants_for_roots self s
+              use_implicit_pins implicit_pins budget
+          | _ =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+              (vlean.encoding.HashError.MissingIdentity val.name), budget)
+      | env.Kind.Inductive _ _ _ _ _ _ _ _ _ =>
+        vlean.hasher.StatementHasher.block_dependencies self unit
+          use_implicit_pins implicit_pins budget
+      | env.Kind.Quot kind_str =>
+        let s ← lift (Array.to_slice (Array.make 1#usize [ val.ty ]))
+        let (r2, budget1) ←
+          vlean.hasher.StatementHasher.collect_constants_for_roots self s
+            use_implicit_pins implicit_pins budget
+        match r2 with
+        | core.result.Result.Ok val1 =>
+          let r3 ←
+            core.option.Option.ok_or self.eq_name
+              (vlean.encoding.HashError.UnknownConstant val.name)
+          match r3 with
+          | core.result.Result.Ok val2 =>
+            let val3 ← alloc.vec.Vec.push val1 val2
+            let b ←
+              alloc.string.String.Insts.CoreCmpPartialEqStr.eq kind_str (toStr
+                "lift")
+            if b
+            then
+              if use_implicit_pins
+              then
+                let r4 ←
+                  core.option.Option.ok_or implicit_pins.quot_mk
+                    (vlean.encoding.HashError.PinMismatch
+                    vlean.pins.PinId.QuotMk)
+                match r4 with
+                | core.result.Result.Ok val4 =>
+                  let val5 ← alloc.vec.Vec.push val3 val4
+                  let (s1, deref_mut_back) ←
+                    lift (alloc.vec.Vec.deref_mut val5)
+                  let s2 ← core.slice.Slice.sort_unstable core.cmp.OrdU32 s1
+                  let val6 := deref_mut_back s2
+                  let val7 ←
+                    alloc.vec.Vec.dedup alloc.alloc.Global
+                      core.cmp.PartialEqU32 val6
+                  _root_.Aeneas.Std.Result.ok (core.result.Result.Ok val7,
+                    budget1)
+                | core.result.Result.Err e =>
+                  _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
+                    budget1)
+              else
+                let (s1, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut val3)
+                let s2 ← core.slice.Slice.sort_unstable core.cmp.OrdU32 s1
+                let val4 := deref_mut_back s2
+                let val5 ←
+                  alloc.vec.Vec.dedup alloc.alloc.Global core.cmp.PartialEqU32
+                    val4
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Ok val5,
+                  budget1)
+            else
+              let (s1, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut val3)
+              let s2 ← core.slice.Slice.sort_unstable core.cmp.OrdU32 s1
+              let val4 := deref_mut_back s2
+              let val5 ←
+                alloc.vec.Vec.dedup alloc.alloc.Global core.cmp.PartialEqU32
+                  val4
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Ok val5, budget1)
+          | core.result.Result.Err e =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, budget1)
+        | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r2, budget1)
+      | _ =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+          (vlean.encoding.HashError.MalformedDeclaration unit), budget)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, budget)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, budget)
+
+/-- [leap_kernel::vlean::pins::standard_axiom_bit]:
+    Source: 'src/vlean/pins.rs', lines 699:0-718:1
+    Visibility: public -/
+def vlean.pins.standard_axiom_bit
+  (first : Str) (second : Option Str) :
+  Result (Option (vlean.pins.PinId × Std.U8))
+  := do
+  match second with
+  | none =>
+    let b ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "propext")
+    if b
+    then
+      let i ← vlean.pins.AXIOM_PROPEXT
+      _root_.Aeneas.Std.Result.ok (some (vlean.pins.PinId.Propext, i))
+    else _root_.Aeneas.Std.Result.ok none
+  | some s =>
+    let b ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Classical")
+    let s1 : _root_.Sum _ (Option (vlean.pins.PinId × Std.U8)) ←
+      if b
+      then
+        do
+        let b1 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "choice")
+        if b1
+        then
+          let i ← vlean.pins.AXIOM_CLASSICAL_CHOICE
+          _root_.Aeneas.Std.Result.ok (Sum.inr (some
+            (vlean.pins.PinId.ClassicalChoice, i)))
+        else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+    match s1 with
+    | Sum.inl _ =>
+      let b1 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Quot")
+      if b1
+      then
+        let b2 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "sound")
+        if b2
+        then
+          let i ← vlean.pins.AXIOM_QUOT_SOUND
+          _root_.Aeneas.Std.Result.ok (some (vlean.pins.PinId.QuotSound, i))
+        else _root_.Aeneas.Std.Result.ok none
+      else _root_.Aeneas.Std.Result.ok none
+    | Sum.inr o => _root_.Aeneas.Std.Result.ok o
+
+/-- [leap_kernel::vlean::pins::is_checked_pin]:
+    Source: 'src/vlean/pins.rs', lines 694:0-696:1
+    Visibility: public -/
+def vlean.pins.is_checked_pin
+  (first : Str) (second : Option Str) : Result Bool := do
+  let b ← vlean.pins.is_reserved_target first second
+  if b
+  then _root_.Aeneas.Std.Result.ok true
+  else
+    let b1 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "List")
+    if b1
+    then _root_.Aeneas.Std.Result.ok (core.option.Option.is_none second)
+    else _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::pins::{leap_kernel::vlean::pins::PinId}::index]:
+    Source: 'src/vlean/pins.rs', lines 337:4-392:5
+    Visibility: public -/
+def vlean.pins.PinId.index (self : vlean.pins.PinId) : Result Std.Usize := do
+  match self with
+  | vlean.pins.PinId.Nat => _root_.Aeneas.Std.Result.ok 0#usize
+  | vlean.pins.PinId.NatZero => _root_.Aeneas.Std.Result.ok 1#usize
+  | vlean.pins.PinId.NatSucc => _root_.Aeneas.Std.Result.ok 2#usize
+  | vlean.pins.PinId.BoolTrue => _root_.Aeneas.Std.Result.ok 3#usize
+  | vlean.pins.PinId.BoolFalse => _root_.Aeneas.Std.Result.ok 4#usize
+  | vlean.pins.PinId.String => _root_.Aeneas.Std.Result.ok 5#usize
+  | vlean.pins.PinId.StringOfList => _root_.Aeneas.Std.Result.ok 6#usize
+  | vlean.pins.PinId.Char => _root_.Aeneas.Std.Result.ok 7#usize
+  | vlean.pins.PinId.CharOfNat => _root_.Aeneas.Std.Result.ok 8#usize
+  | vlean.pins.PinId.List => _root_.Aeneas.Std.Result.ok 9#usize
+  | vlean.pins.PinId.ListNil => _root_.Aeneas.Std.Result.ok 10#usize
+  | vlean.pins.PinId.ListCons => _root_.Aeneas.Std.Result.ok 11#usize
+  | vlean.pins.PinId.Eq => _root_.Aeneas.Std.Result.ok 12#usize
+  | vlean.pins.PinId.EagerReduce => _root_.Aeneas.Std.Result.ok 13#usize
+  | vlean.pins.PinId.NatAdd => _root_.Aeneas.Std.Result.ok 14#usize
+  | vlean.pins.PinId.NatBle => _root_.Aeneas.Std.Result.ok 15#usize
+  | vlean.pins.PinId.NatBeq => _root_.Aeneas.Std.Result.ok 16#usize
+  | vlean.pins.PinId.NatSub => _root_.Aeneas.Std.Result.ok 17#usize
+  | vlean.pins.PinId.NatMul => _root_.Aeneas.Std.Result.ok 18#usize
+  | vlean.pins.PinId.NatDiv => _root_.Aeneas.Std.Result.ok 19#usize
+  | vlean.pins.PinId.NatMod => _root_.Aeneas.Std.Result.ok 20#usize
+  | vlean.pins.PinId.NatGcd => _root_.Aeneas.Std.Result.ok 21#usize
+  | vlean.pins.PinId.NatPow => _root_.Aeneas.Std.Result.ok 22#usize
+  | vlean.pins.PinId.NatLand => _root_.Aeneas.Std.Result.ok 23#usize
+  | vlean.pins.PinId.NatLor => _root_.Aeneas.Std.Result.ok 24#usize
+  | vlean.pins.PinId.NatXor => _root_.Aeneas.Std.Result.ok 25#usize
+  | vlean.pins.PinId.NatShiftLeft => _root_.Aeneas.Std.Result.ok 26#usize
+  | vlean.pins.PinId.NatShiftRight => _root_.Aeneas.Std.Result.ok 27#usize
+  | vlean.pins.PinId.Quot => _root_.Aeneas.Std.Result.ok 28#usize
+  | vlean.pins.PinId.QuotMk => _root_.Aeneas.Std.Result.ok 29#usize
+  | vlean.pins.PinId.QuotLift => _root_.Aeneas.Std.Result.ok 30#usize
+  | vlean.pins.PinId.QuotInd => _root_.Aeneas.Std.Result.ok 31#usize
+  | vlean.pins.PinId.QuotSound => _root_.Aeneas.Std.Result.ok 32#usize
+  | vlean.pins.PinId.OptParam => _root_.Aeneas.Std.Result.ok 33#usize
+  | vlean.pins.PinId.AutoParam => _root_.Aeneas.Std.Result.ok 34#usize
+  | vlean.pins.PinId.OutParam => _root_.Aeneas.Std.Result.ok 35#usize
+  | vlean.pins.PinId.SemiOutParam => _root_.Aeneas.Std.Result.ok 36#usize
+  | vlean.pins.PinId.Propext => _root_.Aeneas.Std.Result.ok 37#usize
+  | vlean.pins.PinId.ClassicalChoice => _root_.Aeneas.Std.Result.ok 38#usize
+  | vlean.pins.PinId.NatRec => _root_.Aeneas.Std.Result.ok 39#usize
+  | vlean.pins.PinId.EqRefl => _root_.Aeneas.Std.Result.ok 40#usize
+  | vlean.pins.PinId.EqRec => _root_.Aeneas.Std.Result.ok 41#usize
+  | vlean.pins.PinId.False => _root_.Aeneas.Std.Result.ok 42#usize
+  | vlean.pins.PinId.FalseRec => _root_.Aeneas.Std.Result.ok 43#usize
+  | vlean.pins.PinId.Empty => _root_.Aeneas.Std.Result.ok 44#usize
+  | vlean.pins.PinId.EmptyRec => _root_.Aeneas.Std.Result.ok 45#usize
+  | vlean.pins.PinId.Iff => _root_.Aeneas.Std.Result.ok 46#usize
+  | vlean.pins.PinId.IffIntro => _root_.Aeneas.Std.Result.ok 47#usize
+  | vlean.pins.PinId.IffRec => _root_.Aeneas.Std.Result.ok 48#usize
+  | vlean.pins.PinId.Nonempty => _root_.Aeneas.Std.Result.ok 49#usize
+  | vlean.pins.PinId.NonemptyIntro => _root_.Aeneas.Std.Result.ok 50#usize
+  | vlean.pins.PinId.NonemptyRec => _root_.Aeneas.Std.Result.ok 51#usize
+
+/-- [leap_kernel::vlean::pins::PINNED_DIGESTS]
+    Source: 'src/vlean/pins.rs', lines 10:0-271:2
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.pins.PINNED_DIGESTS : Array (Array Std.U32 8#usize) 52#usize :=
+  Array.make 52#usize [
+    Array.make 8#usize [
+      1864871131#u32, 1010969711#u32, 1895150086#u32, 1058232959#u32,
+      1302846920#u32, 1042136391#u32, 50354296#u32, 752729370#u32
+      ],
+    Array.make 8#usize [
+      108946697#u32, 148578662#u32, 1186512018#u32, 1266477914#u32,
+      1153522438#u32, 1219916774#u32, 1034533578#u32, 1170179233#u32
+      ],
+    Array.make 8#usize [
+      565085245#u32, 1572663805#u32, 736551419#u32, 334257855#u32,
+      1134808765#u32, 966874169#u32, 1392944699#u32, 1314774454#u32
+      ],
+    Array.make 8#usize [
+      1144687920#u32, 1734632888#u32, 1263956087#u32, 940476952#u32,
+      733746634#u32, 1885161207#u32, 415119213#u32, 673339974#u32
+      ],
+    Array.make 8#usize [
+      1176197384#u32, 1486242175#u32, 68743762#u32, 977078204#u32,
+      1455627310#u32, 1617711938#u32, 280379463#u32, 1849935624#u32
+      ],
+    Array.make 8#usize [
+      1101383971#u32, 750023993#u32, 1764700781#u32, 1752714124#u32,
+      97607700#u32, 788520432#u32, 1481286075#u32, 658330904#u32
+      ],
+    Array.make 8#usize [
+      1491898483#u32, 1097993072#u32, 712416257#u32, 1998548175#u32,
+      1764492805#u32, 713356863#u32, 687794218#u32, 525438201#u32
+      ],
+    Array.make 8#usize [
+      1904382826#u32, 151557542#u32, 1841901095#u32, 760385084#u32,
+      1234229697#u32, 1017204580#u32, 1079158481#u32, 1828228474#u32
+      ],
+    Array.make 8#usize [
+      289089868#u32, 146884581#u32, 830446275#u32, 367053145#u32,
+      1975626219#u32, 1723866273#u32, 548691363#u32, 583739792#u32
+      ],
+    Array.make 8#usize [
+      1032159849#u32, 1164804413#u32, 1894082473#u32, 89620334#u32,
+      1829813903#u32, 543663106#u32, 1247851245#u32, 289570400#u32
+      ],
+    Array.make 8#usize [
+      1387929971#u32, 1694420997#u32, 1533079543#u32, 987787519#u32,
+      1577470609#u32, 1360991623#u32, 1518358460#u32, 1333820519#u32
+      ],
+    Array.make 8#usize [
+      1552277227#u32, 1112026471#u32, 1726944892#u32, 759467785#u32,
+      1178898980#u32, 57159518#u32, 1129998501#u32, 1574234170#u32
+      ],
+    Array.make 8#usize [
+      533626474#u32, 3358887#u32, 930649556#u32, 495644496#u32, 1164648859#u32,
+      1916137106#u32, 148579609#u32, 1113082926#u32
+      ],
+    Array.make 8#usize [
+      244270858#u32, 791545245#u32, 1012726459#u32, 819061383#u32,
+      1058855971#u32, 1080666229#u32, 1002913060#u32, 1218844122#u32
+      ],
+    Array.make 8#usize [
+      1088990792#u32, 581087975#u32, 709136733#u32, 497874604#u32,
+      879133486#u32, 701748371#u32, 1220173832#u32, 1616639183#u32
+      ],
+    Array.make 8#usize [
+      587984551#u32, 1691290126#u32, 1336497617#u32, 1952036382#u32,
+      496297549#u32, 1557358311#u32, 469576640#u32, 1833844624#u32
+      ],
+    Array.make 8#usize [
+      352230635#u32, 1121314798#u32, 101093846#u32, 453758124#u32,
+      80205891#u32, 1154239298#u32, 1811312915#u32, 602291089#u32
+      ],
+    Array.make 8#usize [
+      465435842#u32, 1348238699#u32, 633979218#u32, 1620608442#u32,
+      1156316052#u32, 1639603673#u32, 787254663#u32, 1492902776#u32
+      ],
+    Array.make 8#usize [
+      1476327060#u32, 573954168#u32, 1388260059#u32, 867828184#u32,
+      526834787#u32, 1766117244#u32, 1233188562#u32, 404174263#u32
+      ],
+    Array.make 8#usize [
+      351101902#u32, 1315694190#u32, 1646597247#u32, 916204011#u32,
+      872443106#u32, 834172847#u32, 1554848822#u32, 116454590#u32
+      ],
+    Array.make 8#usize [
+      1989858840#u32, 546150928#u32, 330482752#u32, 1627372022#u32,
+      55023772#u32, 380422914#u32, 1730237016#u32, 850681720#u32
+      ],
+    Array.make 8#usize [
+      980922199#u32, 1310638368#u32, 1504254606#u32, 1540397266#u32,
+      1984194497#u32, 70694448#u32, 1278133598#u32, 1732352838#u32
+      ],
+    Array.make 8#usize [
+      1485304279#u32, 386129644#u32, 1908959458#u32, 1328313149#u32,
+      91479681#u32, 1727048665#u32, 516481978#u32, 1882508939#u32
+      ],
+    Array.make 8#usize [
+      1059103424#u32, 331193972#u32, 342628077#u32, 630583124#u32,
+      445599455#u32, 235272975#u32, 33580794#u32, 1362775604#u32
+      ],
+    Array.make 8#usize [
+      521213420#u32, 75483643#u32, 1457431503#u32, 1793429114#u32,
+      1332114040#u32, 61121275#u32, 1997946962#u32, 602171498#u32
+      ],
+    Array.make 8#usize [
+      1992309707#u32, 351574283#u32, 55403498#u32, 558004538#u32,
+      1292596729#u32, 541777113#u32, 837180062#u32, 1148597939#u32
+      ],
+    Array.make 8#usize [
+      1362046280#u32, 75846619#u32, 926054507#u32, 141289402#u32,
+      1801078830#u32, 431293015#u32, 635881873#u32, 204670567#u32
+      ],
+    Array.make 8#usize [
+      1208991742#u32, 1847080028#u32, 979058588#u32, 1724016608#u32,
+      146076765#u32, 572341877#u32, 386055848#u32, 389662795#u32
+      ],
+    Array.make 8#usize [
+      56765697#u32, 1360083903#u32, 928556690#u32, 207590704#u32,
+      1968109964#u32, 1938091585#u32, 1900711157#u32, 1260563624#u32
+      ],
+    Array.make 8#usize [
+      1062864825#u32, 1663961557#u32, 1609919175#u32, 1126086547#u32,
+      1389120767#u32, 89449809#u32, 560030881#u32, 510520201#u32
+      ],
+    Array.make 8#usize [
+      1970265475#u32, 845633147#u32, 1785675508#u32, 71171061#u32,
+      236569185#u32, 581452052#u32, 932535248#u32, 195259743#u32
+      ],
+    Array.make 8#usize [
+      670208997#u32, 529203667#u32, 1616149454#u32, 302588634#u32,
+      935958061#u32, 1416067804#u32, 1604706255#u32, 1345453097#u32
+      ],
+    Array.make 8#usize [
+      424427919#u32, 769427584#u32, 684671073#u32, 152727944#u32, 39497879#u32,
+      919700667#u32, 1225395025#u32, 796141512#u32
+      ],
+    Array.make 8#usize [
+      301532528#u32, 1426264235#u32, 900531572#u32, 1430666211#u32,
+      1448830607#u32, 1905030235#u32, 587280440#u32, 1478548066#u32
+      ],
+    Array.make 8#usize [
+      336873496#u32, 1204335331#u32, 315842028#u32, 1546911603#u32,
+      1799157073#u32, 1420862251#u32, 1030210548#u32, 1263866957#u32
+      ],
+    Array.make 8#usize [
+      1020185011#u32, 1526412553#u32, 1117980346#u32, 1380570559#u32,
+      121058639#u32, 229893684#u32, 1656290524#u32, 889261452#u32
+      ],
+    Array.make 8#usize [
+      97559614#u32, 990229851#u32, 210400215#u32, 1086121779#u32,
+      1913794241#u32, 391240339#u32, 556266710#u32, 1616251652#u32
+      ],
+    Array.make 8#usize [
+      1995565439#u32, 27380808#u32, 931455657#u32, 1818493122#u32,
+      1963319560#u32, 1913765216#u32, 1147881011#u32, 186555332#u32
+      ],
+    Array.make 8#usize [
+      101319535#u32, 1641716893#u32, 503825749#u32, 827679183#u32,
+      1570353832#u32, 1186519538#u32, 1728079523#u32, 1187199932#u32
+      ],
+    Array.make 8#usize [
+      314631833#u32, 1741335621#u32, 1271579897#u32, 323530403#u32,
+      396609730#u32, 440473360#u32, 1603676136#u32, 1440853024#u32
+      ],
+    Array.make 8#usize [
+      1485534803#u32, 876506267#u32, 1372457202#u32, 852236783#u32,
+      544972372#u32, 1692197378#u32, 763914965#u32, 427007425#u32
+      ],
+    Array.make 8#usize [
+      1274183622#u32, 1283062028#u32, 9110884#u32, 787825800#u32,
+      1086921718#u32, 1069138743#u32, 1163831234#u32, 802971456#u32
+      ],
+    Array.make 8#usize [
+      356107566#u32, 5783282#u32, 1246453675#u32, 275173821#u32, 646377699#u32,
+      728616954#u32, 1054570758#u32, 184482866#u32
+      ],
+    Array.make 8#usize [
+      1207493992#u32, 372810419#u32, 1653140306#u32, 1382961239#u32,
+      1362965683#u32, 1029760862#u32, 1729476367#u32, 1671786175#u32
+      ],
+    Array.make 8#usize [
+      1658648919#u32, 1188073991#u32, 526313662#u32, 1013877833#u32,
+      1110162486#u32, 1380221165#u32, 620858577#u32, 35321672#u32
+      ],
+    Array.make 8#usize [
+      253696472#u32, 1876925376#u32, 1601366246#u32, 1966433539#u32,
+      266975030#u32, 571124608#u32, 134030534#u32, 922827525#u32
+      ],
+    Array.make 8#usize [
+      614488340#u32, 1724388369#u32, 1961061789#u32, 279305443#u32,
+      1788012546#u32, 187421952#u32, 867369355#u32, 1393452307#u32
+      ],
+    Array.make 8#usize [
+      735271345#u32, 763432923#u32, 112740644#u32, 415722370#u32,
+      178671524#u32, 1384268362#u32, 815328792#u32, 1829034794#u32
+      ],
+    Array.make 8#usize [
+      111798965#u32, 1990816781#u32, 245928347#u32, 35872747#u32,
+      1549801868#u32, 1953122438#u32, 1521650655#u32, 1867412010#u32
+      ],
+    Array.make 8#usize [
+      1142588313#u32, 53038384#u32, 1474245397#u32, 562259736#u32,
+      1765035878#u32, 1967304021#u32, 1091293695#u32, 1159649067#u32
+      ],
+    Array.make 8#usize [
+      854696475#u32, 955551626#u32, 1748008850#u32, 823992530#u32,
+      490237449#u32, 602706205#u32, 1939649344#u32, 1534140083#u32
+      ],
+    Array.make 8#usize [
+      1984411644#u32, 1863080244#u32, 1202419171#u32, 1844047620#u32,
+      1714588360#u32, 112394607#u32, 1677444087#u32, 265023312#u32
+      ]
+    ]
+
+/-- [leap_kernel::vlean::pins::{leap_kernel::vlean::pins::PinId}::address]:
+    Source: 'src/vlean/pins.rs', lines 512:4-514:5
+    Visibility: public -/
+def vlean.pins.PinId.address
+  (self : vlean.pins.PinId) : Result (Array Std.U32 8#usize) := do
+  let i ← vlean.pins.PinId.index self
+  Array.index_usize vlean.pins.PINNED_DIGESTS i
+
+/-- [leap_kernel::vlean::pins::match_pinned_two_part]:
+    Source: 'src/vlean/pins.rs', lines 542:0-640:1
+    Visibility: public -/
+def vlean.pins.match_pinned_two_part
+  (first : Str) (second : Option Str) :
+  Result (Option (vlean.pins.PinId × (Array Std.U32 8#usize)))
+  := do
+  let o ←
+    match second with
+    | none =>
+      do
+      let b ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Nat")
+      if b
+      then _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.Nat)
+      else
+        let b1 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "String")
+        if b1
+        then _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.String)
+        else
+          let b2 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Char")
+          if b2
+          then _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.Char)
+          else
+            let b3 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "List")
+            if b3
+            then _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.List)
+            else
+              let b4 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Eq")
+              if b4
+              then _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.Eq)
+              else
+                let b5 ←
+                  Str.Insts.CoreCmpPartialEqStr.eq first (toStr "eagerReduce")
+                if b5
+                then
+                  _root_.Aeneas.Std.Result.ok (some
+                    vlean.pins.PinId.EagerReduce)
+                else
+                  let b6 ←
+                    Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Quot")
+                  if b6
+                  then _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.Quot)
+                  else
+                    let b7 ←
+                      Str.Insts.CoreCmpPartialEqStr.eq first (toStr "optParam")
+                    if b7
+                    then
+                      _root_.Aeneas.Std.Result.ok (some
+                        vlean.pins.PinId.OptParam)
+                    else
+                      let b8 ←
+                        Str.Insts.CoreCmpPartialEqStr.eq first (toStr
+                          "autoParam")
+                      if b8
+                      then
+                        _root_.Aeneas.Std.Result.ok (some
+                          vlean.pins.PinId.AutoParam)
+                      else
+                        let b9 ←
+                          Str.Insts.CoreCmpPartialEqStr.eq first (toStr
+                            "outParam")
+                        if b9
+                        then
+                          _root_.Aeneas.Std.Result.ok (some
+                            vlean.pins.PinId.OutParam)
+                        else
+                          let b10 ←
+                            Str.Insts.CoreCmpPartialEqStr.eq first (toStr
+                              "semiOutParam")
+                          if b10
+                          then
+                            _root_.Aeneas.Std.Result.ok (some
+                              vlean.pins.PinId.SemiOutParam)
+                          else
+                            let b11 ←
+                              Str.Insts.CoreCmpPartialEqStr.eq first (toStr
+                                "propext")
+                            if b11
+                            then
+                              _root_.Aeneas.Std.Result.ok (some
+                                vlean.pins.PinId.Propext)
+                            else
+                              let b12 ←
+                                Str.Insts.CoreCmpPartialEqStr.eq first (toStr
+                                  "False")
+                              if b12
+                              then
+                                _root_.Aeneas.Std.Result.ok (some
+                                  vlean.pins.PinId.False)
+                              else
+                                let b13 ←
+                                  Str.Insts.CoreCmpPartialEqStr.eq first (toStr
+                                    "Empty")
+                                if b13
+                                then
+                                  _root_.Aeneas.Std.Result.ok (some
+                                    vlean.pins.PinId.Empty)
+                                else
+                                  let b14 ←
+                                    Str.Insts.CoreCmpPartialEqStr.eq first
+                                      (toStr "Iff")
+                                  if b14
+                                  then
+                                    _root_.Aeneas.Std.Result.ok (some
+                                      vlean.pins.PinId.Iff)
+                                  else
+                                    let b15 ←
+                                      Str.Insts.CoreCmpPartialEqStr.eq first
+                                        (toStr "Nonempty")
+                                    if b15
+                                    then
+                                      _root_.Aeneas.Std.Result.ok (some
+                                        vlean.pins.PinId.Nonempty)
+                                    else _root_.Aeneas.Std.Result.ok none
+    | some s =>
+      do
+      let b ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Nat")
+      if b
+      then
+        let b1 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "zero")
+        if b1
+        then _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatZero)
+        else
+          let b2 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "succ")
+          if b2
+          then _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatSucc)
+          else
+            let b3 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "add")
+            if b3
+            then _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatAdd)
+            else
+              let b4 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "ble")
+              if b4
+              then _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatBle)
+              else
+                let b5 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "beq")
+                if b5
+                then _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatBeq)
+                else
+                  let b6 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "sub")
+                  if b6
+                  then
+                    _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatSub)
+                  else
+                    let b7 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "mul")
+                    if b7
+                    then
+                      _root_.Aeneas.Std.Result.ok (some
+                        vlean.pins.PinId.NatMul)
+                    else
+                      let b8 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "div")
+                      if b8
+                      then
+                        _root_.Aeneas.Std.Result.ok (some
+                          vlean.pins.PinId.NatDiv)
+                      else
+                        let b9 ←
+                          Str.Insts.CoreCmpPartialEqStr.eq s (toStr "mod")
+                        if b9
+                        then
+                          _root_.Aeneas.Std.Result.ok (some
+                            vlean.pins.PinId.NatMod)
+                        else
+                          let b10 ←
+                            Str.Insts.CoreCmpPartialEqStr.eq s (toStr "gcd")
+                          if b10
+                          then
+                            _root_.Aeneas.Std.Result.ok (some
+                              vlean.pins.PinId.NatGcd)
+                          else
+                            let b11 ←
+                              Str.Insts.CoreCmpPartialEqStr.eq s (toStr "pow")
+                            if b11
+                            then
+                              _root_.Aeneas.Std.Result.ok (some
+                                vlean.pins.PinId.NatPow)
+                            else
+                              let b12 ←
+                                Str.Insts.CoreCmpPartialEqStr.eq s (toStr
+                                  "land")
+                              if b12
+                              then
+                                _root_.Aeneas.Std.Result.ok (some
+                                  vlean.pins.PinId.NatLand)
+                              else
+                                let b13 ←
+                                  Str.Insts.CoreCmpPartialEqStr.eq s (toStr
+                                    "lor")
+                                if b13
+                                then
+                                  _root_.Aeneas.Std.Result.ok (some
+                                    vlean.pins.PinId.NatLor)
+                                else
+                                  let b14 ←
+                                    Str.Insts.CoreCmpPartialEqStr.eq s (toStr
+                                      "xor")
+                                  if b14
+                                  then
+                                    _root_.Aeneas.Std.Result.ok (some
+                                      vlean.pins.PinId.NatXor)
+                                  else
+                                    let b15 ←
+                                      Str.Insts.CoreCmpPartialEqStr.eq s (toStr
+                                        "shiftLeft")
+                                    if b15
+                                    then
+                                      _root_.Aeneas.Std.Result.ok (some
+                                        vlean.pins.PinId.NatShiftLeft)
+                                    else
+                                      let b16 ←
+                                        Str.Insts.CoreCmpPartialEqStr.eq s
+                                          (toStr "shiftRight")
+                                      if b16
+                                      then
+                                        _root_.Aeneas.Std.Result.ok (some
+                                          vlean.pins.PinId.NatShiftRight)
+                                      else
+                                        let b17 ←
+                                          Str.Insts.CoreCmpPartialEqStr.eq s
+                                            (toStr "rec")
+                                        if b17
+                                        then
+                                          _root_.Aeneas.Std.Result.ok (some
+                                            vlean.pins.PinId.NatRec)
+                                        else _root_.Aeneas.Std.Result.ok none
+      else
+        let b1 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Bool")
+        if b1
+        then
+          let b2 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "true")
+          if b2
+          then _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.BoolTrue)
+          else
+            let b3 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "false")
+            if b3
+            then _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.BoolFalse)
+            else _root_.Aeneas.Std.Result.ok none
+        else
+          let b2 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "String")
+          if b2
+          then
+            let b3 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "ofList")
+            if b3
+            then
+              _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.StringOfList)
+            else _root_.Aeneas.Std.Result.ok none
+          else
+            let b3 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Char")
+            if b3
+            then
+              let b4 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "ofNat")
+              if b4
+              then
+                _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.CharOfNat)
+              else _root_.Aeneas.Std.Result.ok none
+            else
+              let b4 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "List")
+              if b4
+              then
+                let b5 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "nil")
+                if b5
+                then
+                  _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.ListNil)
+                else
+                  let b6 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "cons")
+                  if b6
+                  then
+                    _root_.Aeneas.Std.Result.ok (some
+                      vlean.pins.PinId.ListCons)
+                  else _root_.Aeneas.Std.Result.ok none
+              else
+                let b5 ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Quot")
+                if b5
+                then
+                  let b6 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "mk")
+                  if b6
+                  then
+                    _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.QuotMk)
+                  else
+                    let b7 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "lift")
+                    if b7
+                    then
+                      _root_.Aeneas.Std.Result.ok (some
+                        vlean.pins.PinId.QuotLift)
+                    else
+                      let b8 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "ind")
+                      if b8
+                      then
+                        _root_.Aeneas.Std.Result.ok (some
+                          vlean.pins.PinId.QuotInd)
+                      else
+                        let b9 ←
+                          Str.Insts.CoreCmpPartialEqStr.eq s (toStr "sound")
+                        if b9
+                        then
+                          _root_.Aeneas.Std.Result.ok (some
+                            vlean.pins.PinId.QuotSound)
+                        else _root_.Aeneas.Std.Result.ok none
+                else
+                  let b6 ←
+                    Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Classical")
+                  if b6
+                  then
+                    let b7 ←
+                      Str.Insts.CoreCmpPartialEqStr.eq s (toStr "choice")
+                    if b7
+                    then
+                      _root_.Aeneas.Std.Result.ok (some
+                        vlean.pins.PinId.ClassicalChoice)
+                    else _root_.Aeneas.Std.Result.ok none
+                  else
+                    let b7 ←
+                      Str.Insts.CoreCmpPartialEqStr.eq first (toStr "Eq")
+                    if b7
+                    then
+                      let b8 ←
+                        Str.Insts.CoreCmpPartialEqStr.eq s (toStr "refl")
+                      if b8
+                      then
+                        _root_.Aeneas.Std.Result.ok (some
+                          vlean.pins.PinId.EqRefl)
+                      else
+                        let b9 ←
+                          Str.Insts.CoreCmpPartialEqStr.eq s (toStr "rec")
+                        if b9
+                        then
+                          _root_.Aeneas.Std.Result.ok (some
+                            vlean.pins.PinId.EqRec)
+                        else _root_.Aeneas.Std.Result.ok none
+                    else
+                      let b8 ←
+                        Str.Insts.CoreCmpPartialEqStr.eq first (toStr "False")
+                      if b8
+                      then
+                        let b9 ←
+                          Str.Insts.CoreCmpPartialEqStr.eq s (toStr "rec")
+                        if b9
+                        then
+                          _root_.Aeneas.Std.Result.ok (some
+                            vlean.pins.PinId.FalseRec)
+                        else _root_.Aeneas.Std.Result.ok none
+                      else
+                        let b9 ←
+                          Str.Insts.CoreCmpPartialEqStr.eq first (toStr
+                            "Empty")
+                        if b9
+                        then
+                          let b10 ←
+                            Str.Insts.CoreCmpPartialEqStr.eq s (toStr "rec")
+                          if b10
+                          then
+                            _root_.Aeneas.Std.Result.ok (some
+                              vlean.pins.PinId.EmptyRec)
+                          else _root_.Aeneas.Std.Result.ok none
+                        else
+                          let b10 ←
+                            Str.Insts.CoreCmpPartialEqStr.eq first (toStr
+                              "Iff")
+                          if b10
+                          then
+                            let b11 ←
+                              Str.Insts.CoreCmpPartialEqStr.eq s (toStr
+                                "intro")
+                            if b11
+                            then
+                              _root_.Aeneas.Std.Result.ok (some
+                                vlean.pins.PinId.IffIntro)
+                            else
+                              let b12 ←
+                                Str.Insts.CoreCmpPartialEqStr.eq s (toStr
+                                  "rec")
+                              if b12
+                              then
+                                _root_.Aeneas.Std.Result.ok (some
+                                  vlean.pins.PinId.IffRec)
+                              else _root_.Aeneas.Std.Result.ok none
+                          else
+                            let b11 ←
+                              Str.Insts.CoreCmpPartialEqStr.eq first (toStr
+                                "Nonempty")
+                            if b11
+                            then
+                              let b12 ←
+                                Str.Insts.CoreCmpPartialEqStr.eq s (toStr
+                                  "intro")
+                              if b12
+                              then
+                                _root_.Aeneas.Std.Result.ok (some
+                                  vlean.pins.PinId.NonemptyIntro)
+                              else
+                                let b13 ←
+                                  Str.Insts.CoreCmpPartialEqStr.eq s (toStr
+                                    "rec")
+                                if b13
+                                then
+                                  _root_.Aeneas.Std.Result.ok (some
+                                    vlean.pins.PinId.NonemptyRec)
+                                else _root_.Aeneas.Std.Result.ok none
+                            else _root_.Aeneas.Std.Result.ok none
+  match o with
+  | some val =>
+    let a ← vlean.pins.PinId.address val
+    _root_.Aeneas.Std.Result.ok (some (val, a))
+  | none => _root_.Aeneas.Std.Result.ok none
+
+/-- [leap_kernel::vlean::hasher::match_name_key_step]:
+    Source: 'src/vlean/hasher.rs', lines 1662:0-1690:1 -/
+def vlean.hasher.match_name_key_step
+  (key : env.NameKey) (claim_name : Slice vlean.hasher.NamePart)
+  (idx : Std.Usize) :
+  Result vlean.hasher.StepMatch
+  := do
+  match key with
+  | env.NameKey.Root =>
+    if idx = 0#usize
+    then _root_.Aeneas.Std.Result.ok vlean.hasher.StepMatch.Done
+    else _root_.Aeneas.Std.Result.ok vlean.hasher.StepMatch.Mismatch
+  | env.NameKey.Str pre s =>
+    if idx = 0#usize
+    then _root_.Aeneas.Std.Result.ok vlean.hasher.StepMatch.Mismatch
+    else
+      let i ← lift (Std.Usize.wrapping_sub idx 1#usize)
+      let np ← Slice.index_usize claim_name i
+      match np with
+      | vlean.hasher.NamePart.Str cs =>
+        let s1 ← alloc.string.String.as_str cs
+        let s2 ← lift (alloc.sync.Arc.as_ref s)
+        let b ← Str.Insts.CoreCmpPartialEqStr.eq s1 s2
+        if b
+        then _root_.Aeneas.Std.Result.ok (vlean.hasher.StepMatch.Next pre)
+        else _root_.Aeneas.Std.Result.ok vlean.hasher.StepMatch.Mismatch
+      | vlean.hasher.NamePart.Num _ =>
+        _root_.Aeneas.Std.Result.ok vlean.hasher.StepMatch.Mismatch
+  | env.NameKey.Num pre num =>
+    if idx = 0#usize
+    then _root_.Aeneas.Std.Result.ok vlean.hasher.StepMatch.Mismatch
+    else
+      let i ← lift (Std.Usize.wrapping_sub idx 1#usize)
+      let np ← Slice.index_usize claim_name i
+      match np with
+      | vlean.hasher.NamePart.Str _ =>
+        _root_.Aeneas.Std.Result.ok vlean.hasher.StepMatch.Mismatch
+      | vlean.hasher.NamePart.Num cn =>
+        let b ←
+          num_bigint.biguint.BigUint.Insts.CoreCmpPartialEqBigUint.eq cn num
+        if b
+        then _root_.Aeneas.Std.Result.ok (vlean.hasher.StepMatch.Next pre)
+        else _root_.Aeneas.Std.Result.ok vlean.hasher.StepMatch.Mismatch
+
+/-- [leap_kernel::vlean::hasher::decl_name_equals_parts]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 1644:12-1660:1 -/
+@[rust_loop]
+def vlean.hasher.decl_name_equals_parts_loop
+  (original_names : std.collections.hash.map.HashMap Std.U32 Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (claim_name : Slice vlean.hasher.NamePart) (env1 : env.Environment)
+  (cur : Std.U32) (idx : Std.Usize) :
+  Result (core.result.Result Bool vlean.encoding.HashError)
+  := do
+  let o ←
+    std.collections.hash.map.HashMap.get core.cmp.EqU32 U32.Insts.CoreHashHash
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+      (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+      core.cmp.EqU32 original_names cur
+  let target ←
+    match o with
+    | none => _root_.Aeneas.Std.Result.ok cur
+    | some orig => _root_.Aeneas.Std.Result.ok orig
+  let i ← lift (UScalar.cast .Usize target)
+  let a ← env.Environment.impl.name_keys env1
+  let i1 ← verified_arena.Arena.len a
+  if i >= i1
+  then
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+      (vlean.encoding.HashError.UnknownConstant cur))
+  else
+    let nk ← env.Environment.name_key env1 target
+    let sm ← vlean.hasher.match_name_key_step nk claim_name idx
+    match sm with
+    | vlean.hasher.StepMatch.Done =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok true)
+    | vlean.hasher.StepMatch.Next pre =>
+      let idx1 ← lift (Std.Usize.wrapping_sub idx 1#usize)
+      vlean.hasher.decl_name_equals_parts_loop original_names claim_name env1
+        pre idx1
+    | vlean.hasher.StepMatch.Mismatch =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok false)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::decl_name_equals_parts]:
+    Source: 'src/vlean/hasher.rs', lines 1635:0-1660:1 -/
+def vlean.hasher.decl_name_equals_parts
+  (env1 : env.Environment)
+  (original_names : std.collections.hash.map.HashMap Std.U32 Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (n : Std.U32)
+  (claim_name : Slice vlean.hasher.NamePart) :
+  Result (core.result.Result Bool vlean.encoding.HashError)
+  := do
+  let idx := Slice.len claim_name
+  vlean.hasher.decl_name_equals_parts_loop original_names claim_name env1 n idx
+
+/-- [leap_kernel::vlean::pins::{leap_kernel::vlean::pins::PinId}::quot_info]:
+    Source: 'src/vlean/pins.rs', lines 518:4-538:5
+    Visibility: public -/
+def vlean.pins.PinId.quot_info
+  (self : vlean.pins.PinId) : Result (Option (Array Std.U32 8#usize)) := do
+  match self with
+  | vlean.pins.PinId.Quot =>
+    _root_.Aeneas.Std.Result.ok (some
+      (Array.make 8#usize [
+        1001308841#u32, 656355523#u32, 1262043308#u32, 86349350#u32,
+        208050154#u32, 1466998799#u32, 1392682850#u32, 285503826#u32
+        ]))
+  | vlean.pins.PinId.QuotMk =>
+    _root_.Aeneas.Std.Result.ok (some
+      (Array.make 8#usize [
+        103890588#u32, 1971068273#u32, 1679145821#u32, 979140777#u32,
+        475362703#u32, 1266115580#u32, 1227056100#u32, 1283155821#u32
+        ]))
+  | vlean.pins.PinId.QuotLift =>
+    _root_.Aeneas.Std.Result.ok (some
+      (Array.make 8#usize [
+        1389742550#u32, 475654369#u32, 1077252134#u32, 260812481#u32,
+        632916338#u32, 626737011#u32, 1699202279#u32, 1038985060#u32
+        ]))
+  | vlean.pins.PinId.QuotInd =>
+    _root_.Aeneas.Std.Result.ok (some
+      (Array.make 8#usize [
+        32702682#u32, 94474011#u32, 748513418#u32, 68272882#u32,
+        1900471648#u32, 866410961#u32, 507435881#u32, 1591051504#u32
+        ]))
+  | _ => _root_.Aeneas.Std.Result.ok none
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::check_quot_header_pin]:
+    Source: 'src/vlean/hasher.rs', lines 725:4-753:5 -/
+def vlean.hasher.StatementHasher.check_quot_header_pin
+  (self : vlean.hasher.StatementHasher) (decl_name : Std.U32)
+  (pin : vlean.pins.PinId) (budget : limits.Budget) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let o ← vlean.pins.PinId.quot_info pin
+  match o with
+  | none =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+      (vlean.encoding.HashError.PinMismatch pin), self, budget)
+  | some expected_info =>
+    let r ← vlean.hasher.StatementHasher.decl self decl_name
+    match r with
+    | core.result.Result.Ok val =>
+      match val.kind with
+      | env.Kind.Quot kind_str =>
+        let s ← alloc.string.String.Insts.CoreOpsDerefDerefStr.deref kind_str
+        let o1 ← vlean.hasher.quot_kind_id s
+        let r1 ←
+          core.option.Option.ok_or o1
+            (vlean.encoding.HashError.MalformedDeclaration decl_name)
+        match r1 with
+        | core.result.Result.Ok val1 =>
+          let r2 ←
+            core.option.Option.ok_or self.eq_name
+              (vlean.encoding.HashError.UnknownConstant decl_name)
+          match r2 with
+          | core.result.Result.Ok val2 =>
+            let o2 ←
+              std.collections.hash.map.HashMap.get core.cmp.EqU32
+                U32.Insts.CoreHashHash
+                rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+                core.cmp.EqU32 self.addresses val2
+            let o3 ←
+              core.option.OptionShared0T.copied (Array.Insts.CoreMarkerCopy
+                8#usize core.marker.CopyU32) o2
+            let r3 ←
+              core.option.Option.ok_or o3
+                (vlean.encoding.HashError.UnknownConstant val2)
+            match r3 with
+            | core.result.Result.Ok val3 =>
+              let s1 := alloc.vec.Vec.deref val.params
+              let (r4, self1, budget1) ←
+                vlean.hasher.StatementHasher.hash_expr self val.ty s1 budget
+              match r4 with
+              | core.result.Result.Ok val4 =>
+                let pkg ← vlean.encoding.quot_package val3
+                let i := alloc.vec.Vec.len val.params
+                let i1 ← lift (UScalar.cast .U64 i)
+                let r5 ← vlean.encoding.quot_member pkg val1 i1 val4
+                match r5 with
+                | core.result.Result.Ok val5 =>
+                  let b ←
+                    core.array.equality.PartialEqArray.ne core.cmp.PartialEqU32
+                      val5.info expected_info
+                  if b
+                  then
+                    _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                      (vlean.encoding.HashError.PinMismatch pin), self1,
+                      budget1)
+                  else
+                    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                      self1, budget1)
+                | core.result.Result.Err e =>
+                  _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1,
+                    budget1)
+              | core.result.Result.Err e =>
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1,
+                  budget1)
+            | core.result.Result.Err e =>
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self,
+                budget)
+          | core.result.Result.Err e =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self,
+              budget)
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+      | _ =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+          (vlean.encoding.HashError.PinMismatch pin), self, budget)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::original_two_part_name]:
+    Source: 'src/vlean/hasher.rs', lines 512:4-540:5 -/
+def vlean.hasher.StatementHasher.original_two_part_name
+  (self : vlean.hasher.StatementHasher) (n : Std.U32) :
+  Result (core.result.Result (Option (Str × (Option Str)))
+    vlean.encoding.HashError)
+  := do
+  let o ←
+    std.collections.hash.map.HashMap.get core.cmp.EqU32 U32.Insts.CoreHashHash
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+      (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+      core.cmp.EqU32 self.original_names n
+  let t1 ←
+    match o with
+    | none => _root_.Aeneas.Std.Result.ok n
+    | some orig => _root_.Aeneas.Std.Result.ok orig
+  let i ← lift (UScalar.cast .Usize t1)
+  let a ← env.Environment.impl.name_keys self.env
+  let i1 ← verified_arena.Arena.len a
+  if i >= i1
+  then
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+      (vlean.encoding.HashError.UnknownConstant n))
+  else
+    let nk ← env.Environment.name_key self.env t1
+    match nk with
+    | env.NameKey.Str pre s1 =>
+      if pre = 0#u32
+      then
+        let s ← lift (alloc.sync.Arc.as_ref s1)
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (some (s, none)))
+      else
+        let o1 ←
+          std.collections.hash.map.HashMap.get core.cmp.EqU32
+            U32.Insts.CoreHashHash
+            rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+            (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+            core.cmp.EqU32 self.original_names pre
+        let t0 ←
+          match o1 with
+          | none => _root_.Aeneas.Std.Result.ok pre
+          | some orig => _root_.Aeneas.Std.Result.ok orig
+        let i2 ← lift (UScalar.cast .Usize t0)
+        let a1 ← env.Environment.impl.name_keys self.env
+        let i3 ← verified_arena.Arena.len a1
+        if i2 >= i3
+        then
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+            (vlean.encoding.HashError.UnknownConstant pre))
+        else
+          let nk1 ← env.Environment.name_key self.env t0
+          match nk1 with
+          | env.NameKey.Str i4 s0 =>
+            match i4 with
+            | 0#uscalar =>
+              let s ← lift (alloc.sync.Arc.as_ref s0)
+              let s2 ← lift (alloc.sync.Arc.as_ref s1)
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (some (s, some
+                s2)))
+            | _ => _root_.Aeneas.Std.Result.ok (core.result.Result.Ok none)
+          | _ => _root_.Aeneas.Std.Result.ok (core.result.Result.Ok none)
+    | _ => _root_.Aeneas.Std.Result.ok (core.result.Result.Ok none)
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::check_certified_member]:
+    Source: 'src/vlean/hasher.rs', lines 660:4-722:5 -/
+def vlean.hasher.StatementHasher.check_certified_member
+  (self : vlean.hasher.StatementHasher) («name» : Std.U32)
+  (target_name_digest : Array Std.U32 8#usize)
+  (claim_name : Slice vlean.hasher.NamePart) (allowed_mask : Std.U8)
+  (budget : limits.Budget) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let r ← vlean.hasher.StatementHasher.decl self «name»
+  match r with
+  | core.result.Result.Ok val =>
+    let (k, is_axiom) ←
+      match val.kind with
+      | env.Kind.Axiom => _root_.Aeneas.Std.Result.ok (env.Kind.Axiom, true)
+      | env.Kind.Opaque => _root_.Aeneas.Std.Result.ok (env.Kind.Opaque, false)
+      | _ => _root_.Aeneas.Std.Result.ok (val.kind, false)
+    let is_quot ←
+      match k with
+      | env.Kind.Quot _ => _root_.Aeneas.Std.Result.ok true
+      | _ => _root_.Aeneas.Std.Result.ok false
+    if val.name = 0#u32
+    then
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+        vlean.encoding.HashError.AnonymousName, self, budget)
+    else
+      let (r1, self1, budget1) ←
+        vlean.hasher.StatementHasher.hash_name_with_budget self val.name budget
+      match r1 with
+      | core.result.Result.Ok val1 =>
+        let b ←
+          core.array.equality.PartialEqArray.eq core.cmp.PartialEqU32 val1
+            target_name_digest
+        if b
+        then
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+            (vlean.encoding.HashError.TargetNameCollision val.name), self1,
+            budget1)
+        else
+          let r2 ←
+            vlean.hasher.decl_name_equals_parts self1.env self1.original_names
+              val.name claim_name
+          match r2 with
+          | core.result.Result.Ok val2 =>
+            if val2
+            then
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                (vlean.encoding.HashError.TargetNameCollision val.name), self1,
+                budget1)
+            else
+              let r3 ←
+                vlean.hasher.StatementHasher.original_two_part_name self1
+                  val.name
+              match r3 with
+              | core.result.Result.Ok val3 =>
+                match val3 with
+                | none =>
+                  if is_axiom
+                  then
+                    _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                      (vlean.encoding.HashError.ForbiddenAxiom val.name),
+                      self1, budget1)
+                  else
+                    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                      self1, budget1)
+                | some p =>
+                  let (first, second) := p
+                  let b1 ←
+                    Str.Insts.CoreCmpPartialEqStr.eq first (toStr "sorryAx")
+                  let s : _root_.Sum _ ((core.result.Result Unit
+                    vlean.encoding.HashError) × _ × _) ←
+                    if b1
+                    then
+                      let b2 := core.option.Option.is_none second
+                      if b2
+                      then
+                        _root_.Aeneas.Std.Result.ok (Sum.inr
+                          (core.result.Result.Err
+                          (vlean.encoding.HashError.ForbiddenAxiom val.name),
+                          self1, budget1))
+                      else _root_.Aeneas.Std.Result.ok (Sum.inl budget1)
+                    else _root_.Aeneas.Std.Result.ok (Sum.inl budget1)
+                  match s with
+                  | Sum.inl budget2 =>
+                    if is_axiom
+                    then
+                      let o ← vlean.pins.standard_axiom_bit first second
+                      match o with
+                      | none =>
+                        _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                          (vlean.encoding.HashError.ForbiddenAxiom val.name),
+                          self1, budget2)
+                      | some p1 =>
+                        let (pin, bit) := p1
+                        let i ← lift (allowed_mask &&& bit)
+                        if i = 0#u8
+                        then
+                          _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                            (vlean.encoding.HashError.ForbiddenAxiom 
+                            val.name), self1, budget2)
+                        else
+                          let expected ← vlean.pins.PinId.address pin
+                          let o1 ←
+                            std.collections.hash.map.HashMap.get core.cmp.EqU32
+                              U32.Insts.CoreHashHash
+                              rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                              (core.borrow.Borrow.Blanket Std.U32)
+                              U32.Insts.CoreHashHash core.cmp.EqU32
+                              self1.addresses val.name
+                          let o2 ←
+                            core.option.OptionShared0T.copied
+                              (Array.Insts.CoreMarkerCopy 8#usize
+                              core.marker.CopyU32) o1
+                          let r4 ←
+                            core.option.Option.ok_or o2
+                              (vlean.encoding.HashError.UnknownConstant
+                              val.name)
+                          match r4 with
+                          | core.result.Result.Ok val4 =>
+                            let b2 ←
+                              core.array.equality.PartialEqArray.ne
+                                core.cmp.PartialEqU32 val4 expected
+                            if b2
+                            then
+                              _root_.Aeneas.Std.Result.ok
+                                (core.result.Result.Err
+                                (vlean.encoding.HashError.PinMismatch pin),
+                                self1, budget2)
+                            else
+                              _root_.Aeneas.Std.Result.ok
+                                (core.result.Result.Ok (), self1, budget2)
+                          | core.result.Result.Err e =>
+                            _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                              e, self1, budget2)
+                    else
+                      let b2 ← vlean.pins.is_checked_pin first second
+                      if b2
+                      then
+                        let o ← vlean.pins.match_pinned_two_part first second
+                        match o with
+                        | none =>
+                          _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                            (vlean.encoding.HashError.MalformedDeclaration
+                            val.name), self1, budget2)
+                        | some p1 =>
+                          let (pin, expected) := p1
+                          let o1 ←
+                            std.collections.hash.map.HashMap.get core.cmp.EqU32
+                              U32.Insts.CoreHashHash
+                              rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                              (core.borrow.Borrow.Blanket Std.U32)
+                              U32.Insts.CoreHashHash core.cmp.EqU32
+                              self1.addresses val.name
+                          let o2 ←
+                            core.option.OptionShared0T.copied
+                              (Array.Insts.CoreMarkerCopy 8#usize
+                              core.marker.CopyU32) o1
+                          let r4 ←
+                            core.option.Option.ok_or o2
+                              (vlean.encoding.HashError.UnknownConstant
+                              val.name)
+                          match r4 with
+                          | core.result.Result.Ok val4 =>
+                            let b3 ←
+                              core.array.equality.PartialEqArray.ne
+                                core.cmp.PartialEqU32 val4 expected
+                            if b3
+                            then
+                              _root_.Aeneas.Std.Result.ok
+                                (core.result.Result.Err
+                                (vlean.encoding.HashError.PinMismatch pin),
+                                self1, budget2)
+                            else
+                              if is_quot
+                              then
+                                let (r5, self2, budget3) ←
+                                  vlean.hasher.StatementHasher.check_quot_header_pin
+                                    self1 val.name pin budget2
+                                match r5 with
+                                | core.result.Result.Ok _ =>
+                                  _root_.Aeneas.Std.Result.ok
+                                    (core.result.Result.Ok (), self2, budget3)
+                                | core.result.Result.Err _ =>
+                                  _root_.Aeneas.Std.Result.ok (r5, self2,
+                                    budget3)
+                              else
+                                _root_.Aeneas.Std.Result.ok
+                                  (core.result.Result.Ok (), self1, budget2)
+                          | core.result.Result.Err e =>
+                            _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                              e, self1, budget2)
+                      else
+                        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                          self1, budget2)
+                  | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+              | core.result.Result.Err e =>
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1,
+                  budget1)
+          | core.result.Result.Err e =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1,
+              budget1)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1, budget1)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::check_certified_unit]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 643:12-655:25 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.check_certified_unit_loop
+  (claim_name : Slice vlean.hasher.NamePart)
+  (self : vlean.hasher.StatementHasher)
+  (target_name_digest : Array Std.U32 8#usize) (allowed_mask : Std.U8)
+  (done1 : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global) (budget : limits.Budget)
+  (members : alloc.vec.Vec vlean.hasher.BlockMember) (i : Std.Usize) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher × (std.collections.hash.set.HashSet Std.U32
+    rustc_hash.FxBuildHasher alloc.alloc.Global) × limits.Budget)
+  := do
+  let i1 := alloc.vec.Vec.len members
+  if i < i1
+  then
+    let bm ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+        vlean.hasher.BlockMember) members i
+    let (r, self1, budget1) ←
+      vlean.hasher.StatementHasher.check_certified_member self bm.name
+        target_name_digest claim_name allowed_mask budget
+    match r with
+    | core.result.Result.Ok _ =>
+      let (_, done2) ←
+        std.collections.hash.set.HashSet.insert core.cmp.EqU32
+          U32.Insts.CoreHashHash
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher done1
+          bm.name
+      let i2 ← lift (Std.Usize.wrapping_add i 1#usize)
+      vlean.hasher.StatementHasher.check_certified_unit_loop claim_name self1
+        target_name_digest allowed_mask done2 budget1 members i2
+    | core.result.Result.Err _ =>
+      _root_.Aeneas.Std.Result.ok (r, self1, done1, budget1)
+  else
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self, done1, budget)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::check_certified_unit]:
+    Source: 'src/vlean/hasher.rs', lines 630:4-658:5 -/
+def vlean.hasher.StatementHasher.check_certified_unit
+  (self : vlean.hasher.StatementHasher) (unit : Std.U32)
+  (target_name_digest : Array Std.U32 8#usize)
+  (claim_name : Slice vlean.hasher.NamePart) (allowed_mask : Std.U8)
+  (done1 : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global) (budget : limits.Budget) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher × (std.collections.hash.set.HashSet Std.U32
+    rustc_hash.FxBuildHasher alloc.alloc.Global) × limits.Budget)
+  := do
+  let r ← vlean.hasher.StatementHasher.decl self unit
+  match r with
+  | core.result.Result.Ok val =>
+    let is_ind ←
+      match val.kind with
+      | env.Kind.Inductive _ _ _ _ _ _ _ _ _ =>
+        _root_.Aeneas.Std.Result.ok true
+      | _ => _root_.Aeneas.Std.Result.ok false
+    if is_ind
+    then
+      let r1 ← vlean.hasher.StatementHasher.block_members self unit
+      match r1 with
+      | core.result.Result.Ok val1 =>
+        vlean.hasher.StatementHasher.check_certified_unit_loop claim_name self
+          target_name_digest allowed_mask done1 budget val1 0#usize
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, done1,
+          budget)
+    else
+      let (r1, self1, budget1) ←
+        vlean.hasher.StatementHasher.check_certified_member self unit
+          target_name_digest claim_name allowed_mask budget
+      _root_.Aeneas.Std.Result.ok (r1, self1, done1, budget1)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, done1, budget)
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::unit]:
+    Source: 'src/vlean/hasher.rs', lines 477:4-510:5 -/
+def vlean.hasher.StatementHasher.unit
+  (self : vlean.hasher.StatementHasher) (n : Std.U32) :
+  Result (core.result.Result Std.U32 vlean.encoding.HashError)
+  := do
+  let r ← vlean.hasher.StatementHasher.decl self n
+  match r with
+  | core.result.Result.Ok val =>
+    match val.kind with
+    | env.Kind.Inductive _ _ _ _ _ _ all _ _ =>
+      let s := alloc.vec.Vec.deref all
+      let o ← core.slice.Slice.first s
+      let r1 ←
+        core.option.Option.ok_or o
+          (vlean.encoding.HashError.MalformedDeclaration n)
+      match r1 with
+      | core.result.Result.Ok val1 =>
+        let r2 ← vlean.hasher.StatementHasher.decl self val1
+        match r2 with
+        | core.result.Result.Ok _ => _root_.Aeneas.Std.Result.ok r1
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+      | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok r1
+    | env.Kind.Constructor induct _ _ =>
+      let r1 ← vlean.hasher.StatementHasher.decl self induct
+      match r1 with
+      | core.result.Result.Ok val1 =>
+        match val1.kind with
+        | env.Kind.Inductive _ _ _ _ _ _ all _ _ =>
+          let s := alloc.vec.Vec.deref all
+          let o ← core.slice.Slice.first s
+          let r2 ←
+            core.option.Option.ok_or o
+              (vlean.encoding.HashError.MalformedDeclaration induct)
+          match r2 with
+          | core.result.Result.Ok val2 =>
+            let r3 ← vlean.hasher.StatementHasher.decl self val2
+            match r3 with
+            | core.result.Result.Ok _ => _root_.Aeneas.Std.Result.ok r2
+            | core.result.Result.Err e =>
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+          | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok r2
+        | _ =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+            (vlean.encoding.HashError.MalformedDeclaration n))
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+    | env.Kind.Recursor _ _ _ _ _ _ _ =>
+      let o ← vlean.cert.recursor_key self.env n
+      let r1 ←
+        core.option.Option.ok_or o
+          (vlean.encoding.HashError.MalformedDeclaration n)
+      match r1 with
+      | core.result.Result.Ok val1 =>
+        let (family, slot) := val1
+        let r2 ← vlean.hasher.StatementHasher.decl self family
+        match r2 with
+        | core.result.Result.Ok val2 =>
+          match val2.kind with
+          | env.Kind.Inductive _ _ _ _ _ nested all _ _ =>
+            let s : _root_.Sum _ (core.result.Result Std.U32
+              vlean.encoding.HashError) ←
+              if slot = 0#usize
+              then _root_.Aeneas.Std.Result.ok (Sum.inl ())
+              else
+                do
+                let s1 := alloc.vec.Vec.deref all
+                let o1 ← core.slice.Slice.first s1
+                let b ←
+                  core.option.Option.Insts.CoreCmpPartialEqOption.eq
+                    (core.cmp.PartialEqShared core.cmp.PartialEqU32) o1 (some
+                    family)
+                if b
+                then
+                  if slot <= nested
+                  then _root_.Aeneas.Std.Result.ok (Sum.inl ())
+                  else
+                    _root_.Aeneas.Std.Result.ok (Sum.inr
+                      (core.result.Result.Err
+                      (vlean.encoding.HashError.MalformedDeclaration n)))
+                else
+                  _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err
+                    (vlean.encoding.HashError.MalformedDeclaration n)))
+            match s with
+            | Sum.inl _ =>
+              let s1 := alloc.vec.Vec.deref all
+              let o1 ← core.slice.Slice.first s1
+              let r3 ←
+                core.option.Option.ok_or o1
+                  (vlean.encoding.HashError.MalformedDeclaration family)
+              match r3 with
+              | core.result.Result.Ok val3 =>
+                let r4 ← vlean.hasher.StatementHasher.decl self val3
+                match r4 with
+                | core.result.Result.Ok _ => _root_.Aeneas.Std.Result.ok r3
+                | core.result.Result.Err e =>
+                  _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+              | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok r3
+            | Sum.inr r3 => _root_.Aeneas.Std.Result.ok r3
+          | _ =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+              (vlean.encoding.HashError.MalformedDeclaration n))
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+    | _ => _root_.Aeneas.Std.Result.ok (core.result.Result.Ok n)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::resolve_cone]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 562:8-565:9 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.resolve_cone_loop0
+  (wanted : alloc.vec.Vec Std.U32) (stack : alloc.vec.Vec (Std.U32 × Bool))
+  (i : Std.Usize) :
+  Result ((alloc.vec.Vec (Std.U32 × Bool)) × Std.Usize)
+  := do
+  if i > 0#usize
+  then
+    let i1 ← lift (Std.Usize.wrapping_sub i 1#usize)
+    let i2 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
+        wanted i1
+    let stack1 ← alloc.vec.Vec.push stack (i2, false)
+    vlean.hasher.StatementHasher.resolve_cone_loop0 wanted stack1 i1
+  else _root_.Aeneas.Std.Result.ok (stack, i)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::resolve_cone]: loop 2:
+    Source: 'src/vlean/hasher.rs', lines 614:12-625:13 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.resolve_cone_loop1_loop0
+  (sh : vlean.hasher.StatementHasher) (wanted : alloc.vec.Vec Std.U32)
+  (check_target : Bool) (target_name_digest : Array Std.U32 8#usize)
+  (allowed_mask : Std.U8) (use_implicit_pins : Bool)
+  (implicit_pins : vlean.hasher.ImplicitPins) (budget : limits.Budget)
+  (stack : alloc.vec.Vec (Std.U32 × Bool)) (i : Std.Usize)
+  (active : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global)
+  (done1 : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global) (ticks : Std.U32) (n : Std.U32) (ready : Bool)
+  (n1 : Std.U32) (ready1 : Bool) (unit : Std.U32) (val : alloc.vec.Vec Std.U32)
+  (j : Std.Usize) (e : env.Environment) (t : term.Terms) :
+  Result (vlean.hasher.StatementHasher × (alloc.vec.Vec (Std.U32 × Bool)))
+  := do
+  if j > 0#usize
+  then
+    let j1 ← lift (Std.Usize.wrapping_sub j 1#usize)
+    let dep ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32) val
+        j1
+    let skip ←
+      if check_target
+      then
+        std.collections.hash.set.HashSet.contains core.cmp.EqU32
+          U32.Insts.CoreHashHash
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+          (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+          core.cmp.EqU32 done1 dep
+      else
+        std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+          U32.Insts.CoreHashHash
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+          (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+          core.cmp.EqU32 sh.addresses dep
+    if skip
+    then
+      vlean.hasher.StatementHasher.resolve_cone_loop1_loop0 sh wanted
+        check_target target_name_digest allowed_mask use_implicit_pins
+        implicit_pins budget stack i active done1 ticks n ready n1 ready1 unit
+        val j1 e t
+    else
+      let stack1 ← alloc.vec.Vec.push stack (dep, false)
+      vlean.hasher.StatementHasher.resolve_cone_loop1_loop0 sh wanted
+        check_target target_name_digest allowed_mask use_implicit_pins
+        implicit_pins budget stack1 i active done1 ticks n ready n1 ready1 unit
+        val j1 e t
+  else _root_.Aeneas.Std.Result.ok (sh, stack)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::resolve_cone]: loop 1:
+    Source: 'src/vlean/hasher.rs', lines 569:8-628:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.resolve_cone_loop1
+  (claim_name : Slice vlean.hasher.NamePart)
+  (stack : alloc.vec.Vec (Std.U32 × Bool)) (sh : vlean.hasher.StatementHasher)
+  (wanted : alloc.vec.Vec Std.U32) (check_target : Bool)
+  (target_name_digest : Array Std.U32 8#usize) (allowed_mask : Std.U8)
+  (use_implicit_pins : Bool) (implicit_pins : vlean.hasher.ImplicitPins)
+  (budget : limits.Budget) (i : Std.Usize)
+  (active : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global)
+  (done1 : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+  alloc.alloc.Global) (ticks : Std.U32) (e : env.Environment) (t : term.Terms)
+  :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let (o, stack1) ← alloc.vec.Vec.pop alloc.alloc.Global stack
+  match o with
+  | none => _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), sh, budget)
+  | some p =>
+    let (n, ready) := p
+    let ticks1 ← lift (core.num.U32.wrapping_add ticks 1#u32)
+    let i1 ← lift (ticks1 &&& 63#u32)
+    let s ←
+      if i1 = 0#u32
+      then
+        do
+        let (r, budget1) ← vlean.hasher.poll_cancel budget
+        match r with
+        | core.result.Result.Ok _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (budget1, stack1))
+        | core.result.Result.Err _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (r, sh, budget1))
+      else _root_.Aeneas.Std.Result.ok (Sum.inl (budget, stack1))
+    match s with
+    | Sum.inl p1 =>
+      let (budget1, stack2) := p1
+      let s1 ←
+        if check_target
+        then
+          do
+          let b ←
+            std.collections.hash.set.HashSet.contains core.cmp.EqU32
+              U32.Insts.CoreHashHash
+              rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+              (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+              core.cmp.EqU32 done1 n
+          if b
+          then
+            _root_.Aeneas.Std.Result.ok (Sum.inr (sh, budget1, active, done1))
+          else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+        else
+          do
+          let b ←
+            std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+              U32.Insts.CoreHashHash
+              rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+              (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+              core.cmp.EqU32 sh.addresses n
+          if b
+          then
+            _root_.Aeneas.Std.Result.ok (Sum.inr (sh, budget1, active, done1))
+          else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      let s2 : _root_.Sum (vlean.hasher.StatementHasher × limits.Budget ×
+        (std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+        alloc.alloc.Global) × (std.collections.hash.set.HashSet Std.U32
+        rustc_hash.FxBuildHasher alloc.alloc.Global)) (_root_.Sum
+        (vlean.hasher.StatementHasher × (alloc.vec.Vec Std.U32) × Bool × (Array
+        Std.U32 8#usize) × Std.U8 × Bool × vlean.hasher.ImplicitPins ×
+        limits.Budget × (alloc.vec.Vec (Std.U32 × Bool)) × Std.Usize ×
+        (std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
+        alloc.alloc.Global) × (std.collections.hash.set.HashSet Std.U32
+        rustc_hash.FxBuildHasher alloc.alloc.Global) × Std.U32 ×
+        env.Environment × term.Terms) ((core.result.Result Unit
+        vlean.encoding.HashError) × vlean.hasher.StatementHasher ×
+        limits.Budget)) ←
+        match s1 with
+        | Sum.inl _ =>
+          do
+          let r ← vlean.hasher.StatementHasher.unit sh n
+          match r with
+          | core.result.Result.Ok val =>
+            let s3 ←
+              if check_target
+              then
+                do
+                let b ←
+                  std.collections.hash.set.HashSet.contains core.cmp.EqU32
+                    U32.Insts.CoreHashHash
+                    rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                    (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+                    core.cmp.EqU32 done1 val
+                if b
+                then
+                  let (_, done2) ←
+                    std.collections.hash.set.HashSet.insert core.cmp.EqU32
+                      U32.Insts.CoreHashHash
+                      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                      done1 n
+                  _root_.Aeneas.Std.Result.ok (Sum.inr (sh, budget1, active,
+                    done2))
+                else _root_.Aeneas.Std.Result.ok (Sum.inl val)
+              else
+                do
+                let b ←
+                  std.collections.hash.map.HashMap.contains_key core.cmp.EqU32
+                    U32.Insts.CoreHashHash
+                    rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                    (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+                    core.cmp.EqU32 sh.addresses val
+                if b
+                then
+                  _root_.Aeneas.Std.Result.ok (Sum.inr (sh, budget1, active,
+                    done1))
+                else _root_.Aeneas.Std.Result.ok (Sum.inl val)
+            let s4 : _root_.Sum _ (_root_.Sum _ ((core.result.Result Unit
+              vlean.encoding.HashError) × vlean.hasher.StatementHasher ×
+              limits.Budget)) ←
+              match s3 with
+              | Sum.inl unit =>
+                if ready
+                then
+                  do
+                  let b ←
+                    std.collections.hash.map.HashMap.contains_key
+                      core.cmp.EqU32 U32.Insts.CoreHashHash
+                      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                      (core.borrow.Borrow.Blanket Std.U32)
+                      U32.Insts.CoreHashHash core.cmp.EqU32 sh.addresses unit
+                  let s5 ←
+                    if b
+                    then _root_.Aeneas.Std.Result.ok (Sum.inl (sh, budget1))
+                    else
+                      do
+                      let (r1, self, budget2) ←
+                        vlean.hasher.StatementHasher.define sh unit budget1
+                      match r1 with
+                      | core.result.Result.Ok _ =>
+                        _root_.Aeneas.Std.Result.ok (Sum.inl (self, budget2))
+                      | core.result.Result.Err _ =>
+                        _root_.Aeneas.Std.Result.ok (Sum.inr (r1, self,
+                          budget2))
+                  match s5 with
+                  | Sum.inl p2 =>
+                    let (self, budget2) := p2
+                    let s6 ←
+                      if check_target
+                      then
+                        do
+                        let (r1, self1, done2, budget3) ←
+                          vlean.hasher.StatementHasher.check_certified_unit
+                            self unit target_name_digest claim_name
+                            allowed_mask done1 budget2
+                        match r1 with
+                        | core.result.Result.Ok _ =>
+                          let (_, done3) ←
+                            std.collections.hash.set.HashSet.insert
+                              core.cmp.EqU32 U32.Insts.CoreHashHash
+                              rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                              done2 unit
+                          _root_.Aeneas.Std.Result.ok (Sum.inl (self1, budget3,
+                            done3))
+                        | core.result.Result.Err _ =>
+                          _root_.Aeneas.Std.Result.ok (Sum.inr (r1, self1,
+                            budget3))
+                      else
+                        _root_.Aeneas.Std.Result.ok (Sum.inl (self, budget2,
+                          done1))
+                    match s6 with
+                    | Sum.inl t1 =>
+                      let (self1, budget3, done2) := t1
+                      let (_, active1) ←
+                        std.collections.hash.set.HashSet.remove core.cmp.EqU32
+                          U32.Insts.CoreHashHash
+                          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                          (core.borrow.Borrow.Blanket Std.U32)
+                          U32.Insts.CoreHashHash core.cmp.EqU32 active unit
+                      _root_.Aeneas.Std.Result.ok (Sum.inl (self1, budget3,
+                        active1, done2))
+                    | Sum.inr t1 =>
+                      _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr t1))
+                  | Sum.inr t1 =>
+                    _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr t1))
+                else
+                  do
+                  let (b, active1) ←
+                    std.collections.hash.set.HashSet.insert core.cmp.EqU32
+                      U32.Insts.CoreHashHash
+                      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                      active unit
+                  if b
+                  then
+                    let stack3 ← alloc.vec.Vec.push stack2 (unit, true)
+                    let (r1, budget2) ←
+                      vlean.hasher.StatementHasher.dependencies sh unit
+                        use_implicit_pins implicit_pins budget1
+                    match r1 with
+                    | core.result.Result.Ok val1 =>
+                      let j := alloc.vec.Vec.len val1
+                      let (sh1, stack4) ←
+                        vlean.hasher.StatementHasher.resolve_cone_loop1_loop0
+                          sh wanted check_target target_name_digest
+                          allowed_mask use_implicit_pins implicit_pins budget2
+                          stack3 i active1 done1 ticks1 n ready n ready unit
+                          val1 j e t
+                      _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (sh1,
+                        wanted, check_target, target_name_digest, allowed_mask,
+                        use_implicit_pins, implicit_pins, budget2, stack4, i,
+                        active1, done1, ticks1, e, t)))
+                    | core.result.Result.Err e1 =>
+                      _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr
+                        (core.result.Result.Err e1, sh, budget2)))
+                  else
+                    _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr
+                      (core.result.Result.Err
+                      (vlean.encoding.HashError.CyclicDependency unit), sh,
+                      budget1)))
+              | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
+            match s4 with
+            | Sum.inl _ => _root_.Aeneas.Std.Result.ok s4
+            | Sum.inr _ => _root_.Aeneas.Std.Result.ok s4
+          | core.result.Result.Err e1 =>
+            _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr
+              (core.result.Result.Err e1, sh, budget1)))
+        | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
+      match s2 with
+      | Sum.inl t1 =>
+        let (sh1, budget2, active1, done2) := t1
+        vlean.hasher.StatementHasher.resolve_cone_loop1 claim_name stack2 sh1
+          wanted check_target target_name_digest allowed_mask use_implicit_pins
+          implicit_pins budget2 i active1 done2 ticks1 e t
+      | Sum.inr s3 =>
+        match s3 with
+        | Sum.inl t1 =>
+          let (sh1, v, b, a, i2, b1, ip, b2, v1, i3, hs, hs1, i4, e1, t2) := t1
+          vlean.hasher.StatementHasher.resolve_cone_loop1 claim_name v1 sh1 v b
+            a i2 b1 ip b2 i3 hs hs1 i4 e1 t2
+        | Sum.inr t1 => _root_.Aeneas.Std.Result.ok t1
+    | Sum.inr t1 => _root_.Aeneas.Std.Result.ok t1
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::resolve_cone]:
+    Source: 'src/vlean/hasher.rs', lines 549:4-628:5 -/
+def vlean.hasher.StatementHasher.resolve_cone
+  (self : vlean.hasher.StatementHasher) (wanted : alloc.vec.Vec Std.U32)
+  (check_target : Bool) (target_name_digest : Array Std.U32 8#usize)
+  (claim_name : Slice vlean.hasher.NamePart) (allowed_mask : Std.U8)
+  (use_implicit_pins : Bool) (implicit_pins : vlean.hasher.ImplicitPins)
+  (budget : limits.Budget) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let i := alloc.vec.Vec.len wanted
+  let stack := alloc.vec.Vec.with_capacity (Std.U32 × Bool) i
+  let i1 := alloc.vec.Vec.len wanted
+  let (stack1, i2) ←
+    vlean.hasher.StatementHasher.resolve_cone_loop0 wanted stack i1
+  let active ←
+    std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  let done1 ←
+    std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  vlean.hasher.StatementHasher.resolve_cone_loop1 claim_name stack1 self wanted
+    check_target target_name_digest allowed_mask use_implicit_pins
+    implicit_pins budget i2 active done1 0#u32 self.env self.terms
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::address_with_budget]:
+    Source: 'src/vlean/hasher.rs', lines 227:4-242:5 -/
+def vlean.hasher.StatementHasher.address_with_budget
+  (self : vlean.hasher.StatementHasher) (n : Std.U32) (budget : limits.Budget)
+  :
+  Result ((core.result.Result (Array Std.U32 8#usize) vlean.encoding.HashError)
+    × vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let y ←
+    lift (Std.Array.to_slice (Array.make 1#usize [ n ] : Array Std.U32
+      1#usize))
+  let ret := alloc.slice.Slice.into_vec y
+  let s ← lift (Array.to_slice (Std.Array.empty vlean.hasher.NamePart))
+  let ip ← vlean.hasher.ImplicitPins.Insts.CoreDefaultDefault.default
+  let (r, self1, budget1) ←
+    vlean.hasher.StatementHasher.resolve_cone self ret false
+      vlean.poseidon2.ZERO s 0#u8 false ip budget
+  match r with
+  | core.result.Result.Ok _ =>
+    let o ←
+      std.collections.hash.map.HashMap.get core.cmp.EqU32
+        U32.Insts.CoreHashHash
+        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+        (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+        core.cmp.EqU32 self1.addresses n
+    let o1 ←
+      core.option.OptionShared0T.copied (Array.Insts.CoreMarkerCopy 8#usize
+        core.marker.CopyU32) o
+    let r1 ←
+      core.option.Option.ok_or o1 (vlean.encoding.HashError.UnknownConstant n)
+    _root_.Aeneas.Std.Result.ok (r1, self1, budget1)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1, budget1)
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::check_permission_axiom]:
+    Source: 'src/vlean/hasher.rs', lines 207:4-224:5 -/
+def vlean.hasher.StatementHasher.check_permission_axiom
+  (self : vlean.hasher.StatementHasher) (allowed_mask : Std.U8) (bit : Std.U8)
+  (bound_handle : Option Std.U32) (pin : vlean.pins.PinId)
+  (budget : limits.Budget) :
+  Result ((core.result.Result Unit vlean.encoding.HashError) ×
+    vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let i ← lift (allowed_mask &&& bit)
+  if i != 0#u8
+  then
+    let r ←
+      core.option.Option.ok_or bound_handle
+        (vlean.encoding.HashError.PinMismatch pin)
+    match r with
+    | core.result.Result.Ok val =>
+      let expected ← vlean.pins.PinId.address pin
+      let (r1, self1, budget1) ←
+        vlean.hasher.StatementHasher.address_with_budget self val budget
+      match r1 with
+      | core.result.Result.Ok val1 =>
+        let b ←
+          core.array.equality.PartialEqArray.ne core.cmp.PartialEqU32 val1
+            expected
+        if b
+        then
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+            (vlean.encoding.HashError.PinMismatch pin), self1, budget1)
+        else
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self1,
+            budget1)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1, budget1)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+  else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self, budget)
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::certify_theorem]: loop 0:
+    Source: 'src/vlean/hasher.rs', lines 146:8-205:5 -/
+@[rust_loop]
+def vlean.hasher.StatementHasher.certify_theorem_loop
+  (self : vlean.hasher.StatementHasher)
+  (claim_name : Slice vlean.hasher.NamePart) (params : Slice Std.U32)
+  (e : env.Environment) (t : term.Terms) (o : Option Std.U32)
+  (hm : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm1 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm2 : std.collections.hash.map.HashMap Std.U32 (Array Std.U32 8#usize)
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (v : alloc.vec.Vec vlean.hasher.TermCache)
+  (hm3 : std.collections.hash.map.HashMap (alloc.vec.Vec Std.U32) Std.Usize
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (hm4 : std.collections.hash.map.HashMap (Array Std.U32 8#usize) Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global) (ty : Std.U32)
+  (allowed_mask : Std.U8) (allowed_axioms : Array (Option Std.U32) 3#usize)
+  (implicit_pins : vlean.hasher.ImplicitPins) (budget : limits.Budget)
+  (ci : Std.Usize) :
+  Result (_root_.Sum ((core.result.Result vlean.hasher.StatementHash
+    vlean.encoding.HashError) × vlean.hasher.StatementHasher × limits.Budget)
+    (vlean.hasher.StatementHash × vlean.hasher.StatementHasher ×
+    limits.Budget))
+  := do
+  let i := Slice.len claim_name
+  let s ←
+    if ci < i
+    then
+      do
+      let np ← Slice.index_usize claim_name ci
+      let s1 : _root_.Sum _ ((core.result.Result vlean.hasher.StatementHash
+        vlean.encoding.HashError) × _ × _) ←
+        match np with
+        | vlean.hasher.NamePart.Str s2 =>
+          do
+          let b ←
+            alloc.string.String.Insts.CoreCmpPartialEqStr.eq s2
+              parse.views.COPY
+          if b
+          then
+            _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err
+              (vlean.encoding.HashError.ReservedCopyName 0#u32),
+              {
+                self
+                  with
+                  env := e,
+                  terms := t,
+                  eq_name := o,
+                  addresses := hm,
+                  names := hm1,
+                  mono_exprs := hm2,
+                  poly_caches := v,
+                  poly_index := hm3,
+                  seen_display_name := hm4
+              }, budget))
+          else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+        | vlean.hasher.NamePart.Num _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      match s1 with
+      | Sum.inl _ =>
+        let ci1 ← lift (Std.Usize.wrapping_add ci 1#usize)
+        _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (e, t, o, hm, hm1, hm2,
+          v, hm3, hm4, ty, allowed_mask, allowed_axioms, implicit_pins, budget,
+          ci1)))
+      | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
+    else
+      do
+      let o1 ← vlean.hasher.claim_two_part_name claim_name
+      let s1 : _root_.Sum _ ((core.result.Result vlean.hasher.StatementHash
+        vlean.encoding.HashError) × _ × _) ←
+        match o1 with
+        | none => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+        | some p =>
+          do
+          let (first, second) := p
+          let b ← Str.Insts.CoreCmpPartialEqStr.eq first (toStr "sorryAx")
+          let s2 : _root_.Sum _ vlean.encoding.HashError ←
+            if b
+            then
+              let b1 := core.option.Option.is_none second
+              if b1
+              then
+                _root_.Aeneas.Std.Result.ok (Sum.inr
+                  (vlean.encoding.HashError.ForbiddenAxiom 0#u32))
+              else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+            else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+          let s3 : _root_.Sum vlean.encoding.HashError _ ←
+            match s2 with
+            | Sum.inl _ =>
+              do
+              let b1 ← vlean.pins.is_reserved_target first second
+              if b1
+              then
+                _root_.Aeneas.Std.Result.ok (Sum.inl
+                  (vlean.encoding.HashError.ReservedTarget 0#u32))
+              else _root_.Aeneas.Std.Result.ok (Sum.inr ())
+            | Sum.inr he => _root_.Aeneas.Std.Result.ok (Sum.inl he)
+          match s3 with
+          | Sum.inl he =>
+            _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err he,
+              {
+                self
+                  with
+                  env := e,
+                  terms := t,
+                  eq_name := o,
+                  addresses := hm,
+                  names := hm1,
+                  mono_exprs := hm2,
+                  poly_caches := v,
+                  poly_index := hm3,
+                  seen_display_name := hm4
+              }, budget))
+          | Sum.inr _ => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      match s1 with
+      | Sum.inl _ =>
+        let r ← vlean.hasher.hash_name_parts claim_name
+        let s2 : _root_.Sum ((core.result.Result vlean.hasher.StatementHash
+          vlean.encoding.HashError) × vlean.hasher.StatementHasher ×
+          limits.Budget) (vlean.hasher.StatementHash ×
+          vlean.hasher.StatementHasher × limits.Budget) ←
+          match r with
+          | core.result.Result.Ok val =>
+            do
+            let s3 ← lift (Array.to_slice (Array.make 1#usize [ ty ]))
+            let (r1, budget1) ←
+              vlean.hasher.StatementHasher.collect_constants_for_roots
+                {
+                  self
+                    with
+                    env := e,
+                    terms := t,
+                    eq_name := o,
+                    addresses := hm,
+                    names := hm1,
+                    mono_exprs := hm2,
+                    poly_caches := v,
+                    poly_index := hm3,
+                    seen_display_name := hm4
+                } s3 true implicit_pins budget
+            let s4 : _root_.Sum ((core.result.Result vlean.hasher.StatementHash
+              vlean.encoding.HashError) × _ × _) (vlean.hasher.StatementHash ×
+              _ × _) ←
+              match r1 with
+              | core.result.Result.Ok val1 =>
+                do
+                let (r2, self1, budget2) ←
+                  vlean.hasher.StatementHasher.resolve_cone
+                    {
+                      self
+                        with
+                        env := e,
+                        terms := t,
+                        eq_name := o,
+                        addresses := hm,
+                        names := hm1,
+                        mono_exprs := hm2,
+                        poly_caches := v,
+                        poly_index := hm3,
+                        seen_display_name := hm4
+                    } val1 true val claim_name allowed_mask true implicit_pins
+                    budget1
+                match r2 with
+                | core.result.Result.Ok _ =>
+                  let (r3, self2, budget3) ←
+                    vlean.hasher.StatementHasher.hash_expr self1 ty params
+                      budget2
+                  match r3 with
+                  | core.result.Result.Ok val2 =>
+                    let i1 := Slice.len params
+                    let i2 ← lift (UScalar.cast .U64 i1)
+                    let r4 ← vlean.encoding.theorem i2 val val2
+                    match r4 with
+                    | core.result.Result.Ok val3 =>
+                      let o2 ← Array.index_usize allowed_axioms 0#usize
+                      let i3 ← vlean.pins.AXIOM_PROPEXT
+                      let (r5, self3, budget4) ←
+                        vlean.hasher.StatementHasher.check_permission_axiom
+                          self2 allowed_mask i3 o2 vlean.pins.PinId.Propext
+                          budget3
+                      match r5 with
+                      | core.result.Result.Ok _ =>
+                        let o3 ← Array.index_usize allowed_axioms 1#usize
+                        let i4 ← vlean.pins.AXIOM_CLASSICAL_CHOICE
+                        let (r6, self4, budget5) ←
+                          vlean.hasher.StatementHasher.check_permission_axiom
+                            self3 allowed_mask i4 o3
+                            vlean.pins.PinId.ClassicalChoice budget4
+                        match r6 with
+                        | core.result.Result.Ok _ =>
+                          let o4 ← Array.index_usize allowed_axioms 2#usize
+                          let i5 ← vlean.pins.AXIOM_QUOT_SOUND
+                          let (r7, self5, budget6) ←
+                            vlean.hasher.StatementHasher.check_permission_axiom
+                              self4 allowed_mask i5 o4
+                              vlean.pins.PinId.QuotSound budget5
+                          match r7 with
+                          | core.result.Result.Ok _ =>
+                            _root_.Aeneas.Std.Result.ok (Sum.inr
+                              (({
+                                  address := val3.address,
+                                  info := val3.info,
+                                  «name» := val,
+                                  statement := val2
+                                } : vlean.hasher.StatementHash), self5,
+                              budget6))
+                          | core.result.Result.Err e1 =>
+                            _root_.Aeneas.Std.Result.ok (Sum.inl
+                              (core.result.Result.Err e1, self5, budget6))
+                        | core.result.Result.Err e1 =>
+                          _root_.Aeneas.Std.Result.ok (Sum.inl
+                            (core.result.Result.Err e1, self4, budget5))
+                      | core.result.Result.Err e1 =>
+                        _root_.Aeneas.Std.Result.ok (Sum.inl
+                          (core.result.Result.Err e1, self3, budget4))
+                    | core.result.Result.Err e1 =>
+                      _root_.Aeneas.Std.Result.ok (Sum.inl
+                        (core.result.Result.Err e1, self2, budget3))
+                  | core.result.Result.Err e1 =>
+                    _root_.Aeneas.Std.Result.ok (Sum.inl
+                      (core.result.Result.Err e1, self2, budget3))
+                | core.result.Result.Err e1 =>
+                  _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err
+                    e1, self1, budget2))
+              | core.result.Result.Err e1 =>
+                _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err
+                  e1,
+                  {
+                    self
+                      with
+                      env := e,
+                      terms := t,
+                      eq_name := o,
+                      addresses := hm,
+                      names := hm1,
+                      mono_exprs := hm2,
+                      poly_caches := v,
+                      poly_index := hm3,
+                      seen_display_name := hm4
+                  }, budget1))
+            match s4 with
+            | Sum.inl _ => _root_.Aeneas.Std.Result.ok s4
+            | Sum.inr _ => _root_.Aeneas.Std.Result.ok s4
+          | core.result.Result.Err e1 =>
+            _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e1,
+              {
+                self
+                  with
+                  env := e,
+                  terms := t,
+                  eq_name := o,
+                  addresses := hm,
+                  names := hm1,
+                  mono_exprs := hm2,
+                  poly_caches := v,
+                  poly_index := hm3,
+                  seen_display_name := hm4
+              }, budget))
+        match s2 with
+        | Sum.inl t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
+        | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr t1))
+      | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
+  match s with
+  | Sum.inl t1 => _root_.Aeneas.Std.Result.ok (Sum.inl t1)
+  | Sum.inr s1 =>
+    match s1 with
+    | Sum.inl t1 =>
+      let (e1, t2, o1, hm5, hm6, hm7, v1, hm8, hm9, i1, i2, a, ip, b, i3) := t1
+      vlean.hasher.StatementHasher.certify_theorem_loop self claim_name params
+        e1 t2 o1 hm5 hm6 hm7 v1 hm8 hm9 i1 i2 a ip b i3
+    | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inr t1)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::certify_theorem]:
+    Source: 'src/vlean/hasher.rs', lines 131:4-205:5 -/
+def vlean.hasher.StatementHasher.certify_theorem
+  (self : vlean.hasher.StatementHasher)
+  (claim_name : Slice vlean.hasher.NamePart) (params : Slice Std.U32)
+  (ty : Std.U32) (allowed_mask : Std.U8)
+  (allowed_axioms : Array (Option Std.U32) 3#usize)
+  (implicit_pins : vlean.hasher.ImplicitPins) (budget : limits.Budget) :
+  Result ((core.result.Result vlean.hasher.StatementHash
+    vlean.encoding.HashError) × vlean.hasher.StatementHasher × limits.Budget)
+  := do
+  let r ← vlean.hasher.check_distinct_params params
+  match r with
+  | core.result.Result.Ok _ =>
+    let b ← core.slice.Slice.is_empty claim_name
+    if b
+    then
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+        vlean.encoding.HashError.AnonymousName, self, budget)
+    else
+      let s : _root_.Sum ((core.result.Result vlean.hasher.StatementHash
+        vlean.encoding.HashError) × vlean.hasher.StatementHasher ×
+        limits.Budget) (vlean.hasher.StatementHash ×
+        vlean.hasher.StatementHasher × limits.Budget) ←
+        vlean.hasher.StatementHasher.certify_theorem_loop self claim_name
+          params self.env self.terms self.eq_name self.addresses self.names
+          self.mono_exprs self.poly_caches self.poly_index
+          self.seen_display_name ty allowed_mask allowed_axioms implicit_pins
+          budget 0#usize
+      match s with
+      | Sum.inl t => _root_.Aeneas.Std.Result.ok t
+      | Sum.inr t =>
+        let (sh, self1, budget1) := t
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok sh, self1, budget1)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, budget)
+
+/-- [leap_kernel::vlean::hasher::{leap_kernel::vlean::hasher::StatementHasher<'a>}::new]:
+    Source: 'src/vlean/hasher.rs', lines 89:4-111:5 -/
+def vlean.hasher.StatementHasher.new
+  (env1 : env.Environment) (terms : term.Terms)
+  (allowed_decls : std.collections.hash.set.HashSet Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (original_names : std.collections.hash.map.HashMap Std.U32 Std.U32
+  rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (block_recursors : std.collections.hash.map.HashMap Std.U32 (alloc.vec.Vec
+  Std.U32) rustc_hash.FxBuildHasher alloc.alloc.Global)
+  (eq_name : Option Std.U32) :
+  Result vlean.hasher.StatementHasher
+  := do
+  let hm ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 (Array Std.U32 8#usize)
+      rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  let hm1 ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 (Array Std.U32 8#usize)
+      rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  let hm2 ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      Std.U32 (Array Std.U32 8#usize)
+      rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  let hm3 ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      (alloc.vec.Vec Std.U32) Std.Usize
+      rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  let hm4 ←
+    std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
+      (Array Std.U32 8#usize) Std.U32
+      rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+  _root_.Aeneas.Std.Result.ok
+    {
+      env := env1,
+      terms,
+      allowed_decls,
+      original_names,
+      block_recursors,
+      eq_name,
+      addresses := hm,
+      names := hm1,
+      mono_exprs := hm2,
+      poly_caches := (alloc.vec.Vec.new vlean.hasher.TermCache),
+      poly_index := hm3,
+      seen_display_name := hm4
+    }
+
+/-- [leap_kernel::vlean::cert::poll_grammar_cancel]:
+    Source: 'src/vlean/cert.rs', lines 794:0-799:1 -/
+def vlean.cert.poll_grammar_cancel
+  (budget : limits.Budget) :
+  Result ((core.result.Result Unit vlean.cert.GrammarError) × limits.Budget)
+  := do
+  let (r, budget1) ← limits.Budget.check_cancel budget
+  match r with
+  | core.result.Result.Ok _ =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), budget1)
+  | core.result.Result.Err _ =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+      vlean.cert.GrammarError.Cancelled, budget1)
+
+/-- [leap_kernel::vlean::cert::parse_decimal_biguint]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 810:10-818:1 -/
+@[rust_loop]
+def vlean.cert.parse_decimal_biguint_loop
+  (bytes : Slice Std.U8) (budget : limits.Budget)
+  (acc : num_bigint.biguint.BigUint) (ten : num_bigint.biguint.BigUint)
+  (i : Std.Usize) :
+  Result ((core.result.Result num_bigint.biguint.BigUint
+    vlean.cert.GrammarError) × limits.Budget)
+  := do
+  let i1 := Slice.len bytes
+  if i < i1
+  then
+    let i2 ← lift (i &&& 255#usize)
+    let s : _root_.Sum _ ((core.result.Result num_bigint.biguint.BigUint
+      vlean.cert.GrammarError) × _) ←
+      if i2 = 0#usize
+      then
+        do
+        let (r, budget1) ← vlean.cert.poll_grammar_cancel budget
+        match r with
+        | core.result.Result.Ok _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl budget1)
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
+            budget1))
+      else _root_.Aeneas.Std.Result.ok (Sum.inl budget)
+    match s with
+    | Sum.inl budget1 =>
+      let bu ←
+        num_bigint.biguint.BigUint.Insts.CoreOpsArithMulShared0BigUintBigUint.mul
+          acc ten
+      let i3 ← Slice.index_usize bytes i
+      let i4 ← lift (Std.U8.wrapping_sub i3 48#u8)
+      let i5 ← lift (UScalar.cast .U32 i4)
+      let bu1 ← num_bigint.biguint.BigUint.Insts.CoreConvertFromU32.from i5
+      let acc1 ←
+        num_bigint.biguint.BigUint.Insts.CoreOpsArithAddBigUintBigUint.add bu
+          bu1
+      let i6 ← lift (Std.Usize.wrapping_add i 1#usize)
+      vlean.cert.parse_decimal_biguint_loop bytes budget1 acc1 ten i6
+    | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+  else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok acc, budget)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::parse_decimal_biguint]:
+    Source: 'src/vlean/cert.rs', lines 803:0-818:1 -/
+def vlean.cert.parse_decimal_biguint
+  (bytes : Slice Std.U8) (budget : limits.Budget) :
+  Result ((core.result.Result num_bigint.biguint.BigUint
+    vlean.cert.GrammarError) × limits.Budget)
+  := do
+  let acc ← num_bigint.biguint.BigUint.Insts.CoreConvertFromU32.from 0#u32
+  let ten ← num_bigint.biguint.BigUint.Insts.CoreConvertFromU32.from 10#u32
+  vlean.cert.parse_decimal_biguint_loop bytes budget acc ten 0#usize
+
+/-- [leap_kernel::vlean::cert::find_close_guillemet_from]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 773:10-780:1 -/
+@[rust_loop]
+def vlean.cert.find_close_guillemet_from_loop
+  (bytes : Slice Std.U8) (i : Std.Usize) : Result (Option Std.Usize) := do
+  let i1 ← lift (Std.Usize.wrapping_add i 1#usize)
+  let i2 := Slice.len bytes
+  if i1 < i2
+  then
+    let i3 ← Slice.index_usize bytes i
+    let s : _root_.Sum _ (Option Std.Usize) ←
+      if i3 = 194#u8
+      then
+        do
+        let i4 ← lift (Std.Usize.wrapping_add i 1#usize)
+        let i5 ← Slice.index_usize bytes i4
+        if i5 = 187#u8
+        then _root_.Aeneas.Std.Result.ok (Sum.inr (some i))
+        else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+    match s with
+    | Sum.inl _ =>
+      let i4 ← lift (Std.Usize.wrapping_add i 1#usize)
+      vlean.cert.find_close_guillemet_from_loop bytes i4
+    | Sum.inr o => _root_.Aeneas.Std.Result.ok o
+  else _root_.Aeneas.Std.Result.ok none
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::find_close_guillemet_from]:
+    Source: 'src/vlean/cert.rs', lines 771:0-780:1 -/
+@[reducible]
+def vlean.cert.find_close_guillemet_from
+  (bytes : Slice Std.U8) (start : Std.Usize) : Result (Option Std.Usize) := do
+  vlean.cert.find_close_guillemet_from_loop bytes start
+
+/-- [leap_kernel::vlean::cert::find_byte_from]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 761:10-768:1 -/
+@[rust_loop]
+def vlean.cert.find_byte_from_loop
+  (bytes : Slice Std.U8) (needle : Std.U8) (i : Std.Usize) :
+  Result (Option Std.Usize)
+  := do
+  let i1 := Slice.len bytes
+  if i < i1
+  then
+    let i2 ← Slice.index_usize bytes i
+    if i2 = needle
+    then _root_.Aeneas.Std.Result.ok (some i)
+    else
+      let i3 ← lift (Std.Usize.wrapping_add i 1#usize)
+      vlean.cert.find_byte_from_loop bytes needle i3
+  else _root_.Aeneas.Std.Result.ok none
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::find_byte_from]:
+    Source: 'src/vlean/cert.rs', lines 759:0-768:1 -/
+@[reducible]
+def vlean.cert.find_byte_from
+  (bytes : Slice Std.U8) (start : Std.Usize) (needle : Std.U8) :
+  Result (Option Std.Usize)
+  := do
+  vlean.cert.find_byte_from_loop bytes needle start
+
+/-- [leap_kernel::vlean::cert::bytes_contain_guillemet]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 750:4-757:1 -/
+@[rust_loop]
+def vlean.cert.bytes_contain_guillemet_loop
+  (bytes : Slice Std.U8) (i : Std.Usize) : Result Bool := do
+  let i1 ← lift (Std.Usize.wrapping_add i 1#usize)
+  let i2 := Slice.len bytes
+  if i1 < i2
+  then
+    let i3 ← Slice.index_usize bytes i
+    let s ←
+      if i3 = 194#u8
+      then
+        do
+        let i4 ← lift (Std.Usize.wrapping_add i 1#usize)
+        let i5 ← Slice.index_usize bytes i4
+        if i5 = 171#u8
+        then _root_.Aeneas.Std.Result.ok (Sum.inr true)
+        else
+          let i6 ← lift (Std.Usize.wrapping_add i 1#usize)
+          let i7 ← Slice.index_usize bytes i6
+          if i7 = 187#u8
+          then _root_.Aeneas.Std.Result.ok (Sum.inr true)
+          else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+    match s with
+    | Sum.inl _ =>
+      let i4 ← lift (Std.Usize.wrapping_add i 1#usize)
+      vlean.cert.bytes_contain_guillemet_loop bytes i4
+    | Sum.inr b => _root_.Aeneas.Std.Result.ok b
+  else _root_.Aeneas.Std.Result.ok false
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::bytes_contain_guillemet]:
+    Source: 'src/vlean/cert.rs', lines 748:0-757:1 -/
+@[reducible]
+def vlean.cert.bytes_contain_guillemet
+  (bytes : Slice Std.U8) : Result Bool := do
+  vlean.cert.bytes_contain_guillemet_loop bytes 0#usize
+
+/-- [leap_kernel::vlean::cert::bytes_contain_byte]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 738:10-745:1 -/
+@[rust_loop]
+def vlean.cert.bytes_contain_byte_loop
+  (bytes : Slice Std.U8) (needle : Std.U8) (i : Std.Usize) : Result Bool := do
+  let i1 := Slice.len bytes
+  if i < i1
+  then
+    let i2 ← Slice.index_usize bytes i
+    if i2 = needle
+    then _root_.Aeneas.Std.Result.ok true
+    else
+      let i3 ← lift (Std.Usize.wrapping_add i 1#usize)
+      vlean.cert.bytes_contain_byte_loop bytes needle i3
+  else _root_.Aeneas.Std.Result.ok false
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::bytes_contain_byte]:
+    Source: 'src/vlean/cert.rs', lines 736:0-745:1 -/
+@[reducible]
+def vlean.cert.bytes_contain_byte
+  (bytes : Slice Std.U8) (needle : Std.U8) : Result Bool := do
+  vlean.cert.bytes_contain_byte_loop bytes needle 0#usize
+
+/-- [leap_kernel::vlean::cert::bytes_all_ascii_digits]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 727:10-734:1 -/
+@[rust_loop]
+def vlean.cert.bytes_all_ascii_digits_loop
+  (bytes : Slice Std.U8) (i : Std.Usize) : Result Bool := do
+  let i1 := Slice.len bytes
+  if i < i1
+  then
+    let i2 ← Slice.index_usize bytes i
+    let b ← core.num.U8.is_ascii_digit i2
+    if b
+    then
+      let i3 ← lift (Std.Usize.wrapping_add i 1#usize)
+      vlean.cert.bytes_all_ascii_digits_loop bytes i3
+    else _root_.Aeneas.Std.Result.ok false
+  else _root_.Aeneas.Std.Result.ok true
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::bytes_all_ascii_digits]:
+    Source: 'src/vlean/cert.rs', lines 725:0-734:1 -/
+@[reducible]
+def vlean.cert.bytes_all_ascii_digits
+  (bytes : Slice Std.U8) : Result Bool := do
+  vlean.cert.bytes_all_ascii_digits_loop bytes 0#usize
+
+/-- [leap_kernel::vlean::cert::parse_one_claim_component]:
+    Source: 'src/vlean/cert.rs', lines 822:0-896:1 -/
+def vlean.cert.parse_one_claim_component
+  (s : Str) (bytes : Slice Std.U8) (pos : Std.Usize) (budget : limits.Budget) :
+  Result ((core.result.Result (vlean.hasher.NamePart × Std.Usize)
+    vlean.cert.GrammarError) × limits.Budget)
+  := do
+  let i ← lift (Std.Usize.wrapping_add pos 1#usize)
+  let i1 := Slice.len bytes
+  let s1 : _root_.Sum Unit ((core.result.Result (vlean.hasher.NamePart ×
+    Std.Usize) vlean.cert.GrammarError) × limits.Budget) ←
+    if i < i1
+    then
+      do
+      let i2 ← Slice.index_usize bytes pos
+      let s2 : _root_.Sum _ ((core.result.Result (vlean.hasher.NamePart ×
+        Std.Usize) vlean.cert.GrammarError) × _) ←
+        if i2 = 194#u8
+        then
+          do
+          let i3 ← lift (Std.Usize.wrapping_add pos 1#usize)
+          let i4 ← Slice.index_usize bytes i3
+          if i4 = 171#u8
+          then
+            let inner_start ← lift (Std.Usize.wrapping_add pos 2#usize)
+            let o ← vlean.cert.find_close_guillemet_from bytes inner_start
+            match o with
+            | none =>
+              let s3 ←
+                core.convert.IntoFrom.into
+                  alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+                  "unclosed guillemet in certificate name literal")
+              _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err
+                (vlean.cert.GrammarError.Invalid s3), budget))
+            | some «end» =>
+              let inner_bytes ←
+                core.slice.index.Slice.index
+                  (core.slice.index.SliceIndexRangeUsizeSlice Std.U8) bytes
+                  { start := inner_start, «end» }
+              let b ← vlean.cert.bytes_contain_guillemet inner_bytes
+              if b
+              then
+                let s3 ←
+                  core.convert.IntoFrom.into
+                    alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+                    "certificate name component contains unrepresentable guillemets")
+                _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err
+                  (vlean.cert.GrammarError.Invalid s3), budget))
+              else
+                let b1 ← core.slice.Slice.is_empty inner_bytes
+                let needs_quotes ←
+                  if b1
+                  then _root_.Aeneas.Std.Result.ok true
+                  else
+                    do
+                    let b2 ← vlean.cert.bytes_contain_byte inner_bytes 46#u8
+                    if b2
+                    then _root_.Aeneas.Std.Result.ok true
+                    else vlean.cert.bytes_all_ascii_digits inner_bytes
+                if needs_quotes
+                then
+                  let inner ←
+                    Str.Insts.CoreOpsIndexIndex.index
+                      core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr
+                      s { start := inner_start, «end» }
+                  let after ← lift (Std.Usize.wrapping_add «end» 2#usize)
+                  let i5 := Slice.len bytes
+                  if after < i5
+                  then
+                    let i6 ← Slice.index_usize bytes after
+                    if i6 != 46#u8
+                    then
+                      let s3 ←
+                        core.convert.IntoFrom.into
+                          alloc.string.String.Insts.CoreConvertFromShared0Str
+                          (toStr
+                          "malformed separator after quoted certificate name component")
+                      _root_.Aeneas.Std.Result.ok (Sum.inr
+                        (core.result.Result.Err
+                        (vlean.cert.GrammarError.Invalid s3), budget))
+                    else
+                      let i7 ← lift (Std.Usize.wrapping_add after 1#usize)
+                      let i8 := Slice.len bytes
+                      if i7 = i8
+                      then
+                        let s3 ←
+                          core.convert.IntoFrom.into
+                            alloc.string.String.Insts.CoreConvertFromShared0Str
+                            (toStr
+                            "malformed separator after quoted certificate name component")
+                        _root_.Aeneas.Std.Result.ok (Sum.inr
+                          (core.result.Result.Err
+                          (vlean.cert.GrammarError.Invalid s3), budget))
+                      else
+                        let s3 ←
+                          Str.Insts.AllocBorrowToOwnedString.to_owned inner
+                        let i9 ← lift (Std.Usize.wrapping_add after 1#usize)
+                        _root_.Aeneas.Std.Result.ok (Sum.inr
+                          (core.result.Result.Ok (vlean.hasher.NamePart.Str s3,
+                          i9), budget))
+                  else
+                    let s3 ← Str.Insts.AllocBorrowToOwnedString.to_owned inner
+                    _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Ok
+                      (vlean.hasher.NamePart.Str s3, after), budget))
+                else
+                  let s3 ←
+                    core.convert.IntoFrom.into
+                      alloc.string.String.Insts.CoreConvertFromShared0Str
+                      (toStr
+                      "certificate name literal must use shortest canonical quoting")
+                  _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err
+                    (vlean.cert.GrammarError.Invalid s3), budget))
+          else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+        else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      match s2 with
+      | Sum.inl _ => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      | Sum.inr _ => _root_.Aeneas.Std.Result.ok s2
+    else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+  match s1 with
+  | Sum.inl _ =>
+    let o ← vlean.cert.find_byte_from bytes pos 46#u8
+    let s2 : _root_.Sum _ ((core.result.Result (vlean.hasher.NamePart ×
+      Std.Usize) vlean.cert.GrammarError) × _) ←
+      match o with
+      | none =>
+        let i2 := Slice.len bytes
+        let i3 := Slice.len bytes
+        _root_.Aeneas.Std.Result.ok (Sum.inl (i2, i3))
+      | some dot =>
+        do
+        let i2 ← lift (Std.Usize.wrapping_add dot 1#usize)
+        let i3 := Slice.len bytes
+        if i2 = i3
+        then
+          let s3 ←
+            core.convert.IntoFrom.into
+              alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+              "empty component in certificate name literal")
+          _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err
+            (vlean.cert.GrammarError.Invalid s3), budget))
+        else
+          let i4 ← lift (Std.Usize.wrapping_add dot 1#usize)
+          _root_.Aeneas.Std.Result.ok (Sum.inl (dot, i4))
+    match s2 with
+    | Sum.inl p =>
+      let (part_end, next_pos) := p
+      let part_bytes ←
+        core.slice.index.Slice.index
+          (core.slice.index.SliceIndexRangeUsizeSlice Std.U8) bytes
+          { start := pos, «end» := part_end }
+      let b ← core.slice.Slice.is_empty part_bytes
+      if b
+      then
+        let s3 ←
+          core.convert.IntoFrom.into
+            alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+            "empty component in certificate name literal")
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+          (vlean.cert.GrammarError.Invalid s3), budget)
+      else
+        let b1 ← vlean.cert.bytes_contain_guillemet part_bytes
+        if b1
+        then
+          let s3 ←
+            core.convert.IntoFrom.into
+              alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+              "certificate name component contains unrepresentable guillemets")
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+            (vlean.cert.GrammarError.Invalid s3), budget)
+        else
+          let b2 ← vlean.cert.bytes_all_ascii_digits part_bytes
+          if b2
+          then
+            let i2 := Slice.len part_bytes
+            let s3 : _root_.Sum _ ((core.result.Result (vlean.hasher.NamePart ×
+              Std.Usize) vlean.cert.GrammarError) × _) ←
+              if i2 > 1#usize
+              then
+                do
+                let i3 ← Slice.index_usize part_bytes 0#usize
+                if i3 = 48#u8
+                then
+                  let s4 ←
+                    core.convert.IntoFrom.into
+                      alloc.string.String.Insts.CoreConvertFromShared0Str
+                      (toStr
+                      "numeric certificate name component cannot have leading zeros")
+                  _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err
+                    (vlean.cert.GrammarError.Invalid s4), budget))
+                else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+              else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+            match s3 with
+            | Sum.inl _ =>
+              let (r, budget1) ←
+                vlean.cert.parse_decimal_biguint part_bytes budget
+              match r with
+              | core.result.Result.Ok val =>
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Ok
+                  (vlean.hasher.NamePart.Num val, next_pos), budget1)
+              | core.result.Result.Err e =>
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, budget1)
+            | Sum.inr p1 => _root_.Aeneas.Std.Result.ok p1
+          else
+            let part ←
+              Str.Insts.CoreOpsIndexIndex.index
+                core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr
+                s { start := pos, «end» := part_end }
+            let s3 ← Str.Insts.AllocBorrowToOwnedString.to_owned part
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok
+              (vlean.hasher.NamePart.Str s3, next_pos), budget)
+    | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+  | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+
+/-- [leap_kernel::vlean::cert::parse_claim_name_with_budget]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 913:4-923:1 -/
+@[rust_loop]
+def vlean.cert.parse_claim_name_with_budget_loop
+  (s : Str) (budget : limits.Budget) (bytes : Slice Std.U8)
+  (parts : alloc.vec.Vec vlean.hasher.NamePart) (pos : Std.Usize)
+  (steps : Std.U32) :
+  Result (_root_.Sum ((core.result.Result (alloc.vec.Vec vlean.hasher.NamePart)
+    vlean.cert.GrammarError) × limits.Budget) ((alloc.vec.Vec
+    vlean.hasher.NamePart) × limits.Budget))
+  := do
+  let i := Slice.len bytes
+  if pos < i
+  then
+    let steps1 ← lift (core.num.U32.wrapping_add steps 1#u32)
+    let i1 ← lift (steps1 &&& 63#u32)
+    let s1 : _root_.Sum _ ((core.result.Result (alloc.vec.Vec
+      vlean.hasher.NamePart) vlean.cert.GrammarError) × _) ←
+      if i1 = 0#u32
+      then
+        do
+        let (r, budget1) ← vlean.cert.poll_grammar_cancel budget
+        match r with
+        | core.result.Result.Ok _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl budget1)
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
+            budget1))
+      else _root_.Aeneas.Std.Result.ok (Sum.inl budget)
+    let s2 : _root_.Sum ((core.result.Result (alloc.vec.Vec
+      vlean.hasher.NamePart) vlean.cert.GrammarError) × limits.Budget) _ ←
+      match s1 with
+      | Sum.inl budget1 =>
+        do
+        let (r, budget2) ←
+          vlean.cert.parse_one_claim_component s bytes pos budget1
+        match r with
+        | core.result.Result.Ok val =>
+          let (part, next_pos) := val
+          let parts1 ← alloc.vec.Vec.push parts part
+          _root_.Aeneas.Std.Result.ok (Sum.inr (budget2, bytes, parts1,
+            next_pos, steps1))
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e,
+            budget2))
+      | Sum.inr p => _root_.Aeneas.Std.Result.ok (Sum.inl p)
+    match s2 with
+    | Sum.inl p => _root_.Aeneas.Std.Result.ok (Sum.inl p)
+    | Sum.inr t =>
+      let (b, s3, v, i2, i3) := t
+      vlean.cert.parse_claim_name_with_budget_loop s b s3 v i2 i3
+  else _root_.Aeneas.Std.Result.ok (Sum.inr (parts, budget))
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::parse_claim_name_with_budget]:
+    Source: 'src/vlean/cert.rs', lines 900:0-923:1 -/
+def vlean.cert.parse_claim_name_with_budget
+  (s : Str) (budget : limits.Budget) :
+  Result ((core.result.Result (alloc.vec.Vec vlean.hasher.NamePart)
+    vlean.cert.GrammarError) × limits.Budget)
+  := do
+  let bytes ← core.str.Str.as_bytes s
+  let b ← core.slice.Slice.is_empty bytes
+  if b
+  then
+    let s1 ←
+      core.convert.IntoFrom.into
+        alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+        "certificate name literal cannot be empty")
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+      (vlean.cert.GrammarError.Invalid s1), budget)
+  else
+    let s1 : _root_.Sum ((core.result.Result (alloc.vec.Vec
+      vlean.hasher.NamePart) vlean.cert.GrammarError) × limits.Budget)
+      ((alloc.vec.Vec vlean.hasher.NamePart) × limits.Budget) ←
+      vlean.cert.parse_claim_name_with_budget_loop s budget bytes
+        (alloc.vec.Vec.new vlean.hasher.NamePart) 0#usize 0#u32
+    match s1 with
+    | Sum.inl p => _root_.Aeneas.Std.Result.ok p
+    | Sum.inr p =>
+      let (v, budget1) := p
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok v, budget1)
+
+/-- [leap_kernel::vlean::cert::validate_cert_spine]:
+    Source: 'src/vlean/cert.rs', lines 1269:0-1354:1 -/
+def vlean.cert.validate_cert_spine
+  (env1 : env.Environment) (terms : term.Terms) (d : env.Decl) (cur : Std.U32)
+  (cap : vlean.cert.CertifiedJob) (budget : limits.Budget) :
+  Result ((core.result.Result ((alloc.vec.Vec vlean.hasher.NamePart) × (Slice
+    Std.U8)) vlean.cert.GrammarError) × limits.Budget)
+  := do
+  let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+  let nv ← scope_backend.Storage.view_node s cur
+  match nv with
+  | scope_backend.NodeView.App f3 true_intro =>
+    let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+    let nv1 ← scope_backend.Storage.view_node s1 f3
+    match nv1 with
+    | scope_backend.NodeView.App f2 p_expr =>
+      let s2 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+      let nv2 ← scope_backend.Storage.view_node s2 f2
+      match nv2 with
+      | scope_backend.NodeView.App f1 claim_lit =>
+        let s3 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+        let nv3 ← scope_backend.Storage.view_node s3 f1
+        match nv3 with
+        | scope_backend.NodeView.App head name_lit =>
+          let s4 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+          let nv4 ← scope_backend.Storage.view_node s4 head
+          match nv4 with
+          | scope_backend.NodeView.Const head_const head_empty =>
+            if head_const != cap.vlean_sound
+            then
+              let s5 ←
+                core.convert.IntoFrom.into
+                  alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+                  "certificate head must be VLean.sound with 0 universe arguments")
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                (vlean.cert.GrammarError.Invalid s5), budget)
+            else
+              if head_empty
+              then
+                let s5 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                let nv5 ← scope_backend.Storage.view_node s5 true_intro
+                match nv5 with
+                | scope_backend.NodeView.Const ti_const ti_empty =>
+                  if ti_empty
+                  then
+                    let b ←
+                      std.collections.hash.set.HashSet.contains core.cmp.EqU32
+                        U32.Insts.CoreHashHash
+                        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                        (core.borrow.Borrow.Blanket Std.U32)
+                        U32.Insts.CoreHashHash core.cmp.EqU32
+                        cap.predecessor_decls ti_const
+                    if b
+                    then
+                      let b1 ←
+                        vlean.cert.is_canonical_two_part env1 ti_const (toStr
+                          "True") (toStr "intro")
+                      if b1
+                      then
+                        let m ← env.Environment.impl.decls env1
+                        let o ←
+                          storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+                            U32.Insts.Leap_kernelStorageStableHash
+                            U32.Insts.CoreHashHash core.cmp.EqU32
+                            U32.Insts.Leap_kernelStorageStableHash
+                            (core.borrow.Borrow.Blanket Std.U32)
+                            PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m
+                            ti_const
+                        match o with
+                        | none =>
+                          let s6 ←
+                            core.convert.IntoFrom.into
+                              alloc.string.String.Insts.CoreConvertFromShared0Str
+                              (toStr "True.intro is not installed")
+                          _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                            (vlean.cert.GrammarError.Invalid s6), budget)
+                        | some ti_decl =>
+                          let d1 ← lift (alloc.sync.Arc.deref ti_decl)
+                          if d1.unsafe_
+                          then
+                            let s6 ←
+                              core.convert.IntoFrom.into
+                                alloc.string.String.Insts.CoreConvertFromShared0Str
+                                (toStr
+                                "True.intro is not the pinned safe constructor")
+                            _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                              (vlean.cert.GrammarError.Invalid s6), budget)
+                          else
+                            let d2 ← lift (alloc.sync.Arc.deref ti_decl)
+                            if d2.partial
+                            then
+                              let s6 ←
+                                core.convert.IntoFrom.into
+                                  alloc.string.String.Insts.CoreConvertFromShared0Str
+                                  (toStr
+                                  "True.intro is not the pinned safe constructor")
+                              _root_.Aeneas.Std.Result.ok
+                                (core.result.Result.Err
+                                (vlean.cert.GrammarError.Invalid s6), budget)
+                            else
+                              let d3 ← lift (alloc.sync.Arc.deref ti_decl)
+                              let b2 ←
+                                match d3.kind with
+                                | env.Kind.Constructor _ i i1 =>
+                                  match i.val with
+                                  | 0 =>
+                                    match i1.val with
+                                    | 0 => _root_.Aeneas.Std.Result.ok true
+                                    | _ => _root_.Aeneas.Std.Result.ok false
+                                  | _ => _root_.Aeneas.Std.Result.ok false
+                                | _ => _root_.Aeneas.Std.Result.ok false
+                              if b2
+                              then
+                                let s6 ←
+                                  term.Terms.Insts.CoreOpsDerefDerefStorage.deref
+                                    terms
+                                let nv6 ←
+                                  scope_backend.Storage.view_node s6 name_lit
+                                let b3 ←
+                                  match nv6 with
+                                  | scope_backend.NodeView.Str =>
+                                    _root_.Aeneas.Std.Result.ok true
+                                  | _ => _root_.Aeneas.Std.Result.ok false
+                                if b3
+                                then
+                                  let s7 ←
+                                    term.Terms.Insts.CoreOpsDerefDerefStorage.deref
+                                      terms
+                                  let s8 ←
+                                    scope_backend.Storage.str_literal s7
+                                      name_lit
+                                  let (r, budget1) ←
+                                    vlean.cert.parse_claim_name_with_budget s8
+                                      budget
+                                  match r with
+                                  | core.result.Result.Ok val =>
+                                    let s9 ←
+                                      term.Terms.Insts.CoreOpsDerefDerefStorage.deref
+                                        terms
+                                    let nv7 ←
+                                      scope_backend.Storage.view_node s9
+                                        claim_lit
+                                    let b4 ←
+                                      match nv7 with
+                                      | scope_backend.NodeView.Str =>
+                                        _root_.Aeneas.Std.Result.ok true
+                                      | _ => _root_.Aeneas.Std.Result.ok false
+                                    if b4
+                                    then
+                                      let s10 ←
+                                        term.Terms.Insts.CoreOpsDerefDerefStorage.deref
+                                          terms
+                                      let s11 ←
+                                        scope_backend.Storage.str_literal s10
+                                          claim_lit
+                                      let claim_bytes ←
+                                        core.str.Str.as_bytes s11
+                                      let i := Slice.len claim_bytes
+                                      let i1 ← vlean.verifier.MAX_CLAIM_BYTES
+                                      let i2 ← lift (UScalar.cast .Usize i1)
+                                      if i > i2
+                                      then
+                                        let s12 ←
+                                          core.convert.IntoFrom.into
+                                            alloc.string.String.Insts.CoreConvertFromShared0Str
+                                            (toStr
+                                            "certificate claim exceeds maximum size")
+                                        _root_.Aeneas.Std.Result.ok
+                                          (core.result.Result.Err
+                                          (vlean.cert.GrammarError.Invalid
+                                          s12), budget1)
+                                      else
+                                        let b5 ←
+                                          declaration.identical.same_replay_type
+                                            terms p_expr d.ty
+                                        if b5
+                                        then
+                                          _root_.Aeneas.Std.Result.ok
+                                            (core.result.Result.Ok (val,
+                                            claim_bytes), budget1)
+                                        else
+                                          let s12 ←
+                                            core.convert.IntoFrom.into
+                                              alloc.string.String.Insts.CoreConvertFromShared0Str
+                                              (toStr
+                                              "certificate proposition does not match declared theorem type")
+                                          _root_.Aeneas.Std.Result.ok
+                                            (core.result.Result.Err
+                                            (vlean.cert.GrammarError.Invalid
+                                            s12), budget1)
+                                    else
+                                      let s10 ←
+                                        core.convert.IntoFrom.into
+                                          alloc.string.String.Insts.CoreConvertFromShared0Str
+                                          (toStr
+                                          "certificate claim argument must be a string literal")
+                                      _root_.Aeneas.Std.Result.ok
+                                        (core.result.Result.Err
+                                        (vlean.cert.GrammarError.Invalid s10),
+                                        budget1)
+                                  | core.result.Result.Err e =>
+                                    _root_.Aeneas.Std.Result.ok
+                                      (core.result.Result.Err e, budget1)
+                                else
+                                  let s7 ←
+                                    core.convert.IntoFrom.into
+                                      alloc.string.String.Insts.CoreConvertFromShared0Str
+                                      (toStr
+                                      "certificate name argument must be a string literal")
+                                  _root_.Aeneas.Std.Result.ok
+                                    (core.result.Result.Err
+                                    (vlean.cert.GrammarError.Invalid s7),
+                                    budget)
+                              else
+                                let s6 ←
+                                  core.convert.IntoFrom.into
+                                    alloc.string.String.Insts.CoreConvertFromShared0Str
+                                    (toStr
+                                    "True.intro is not the pinned safe constructor")
+                                _root_.Aeneas.Std.Result.ok
+                                  (core.result.Result.Err
+                                  (vlean.cert.GrammarError.Invalid s6), budget)
+                      else
+                        let s6 ←
+                          core.convert.IntoFrom.into
+                            alloc.string.String.Insts.CoreConvertFromShared0Str
+                            (toStr
+                            "certificate sentinel must be canonical True.intro with 0 universe arguments")
+                        _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                          (vlean.cert.GrammarError.Invalid s6), budget)
+                    else
+                      let s6 ←
+                        core.convert.IntoFrom.into
+                          alloc.string.String.Insts.CoreConvertFromShared0Str
+                          (toStr
+                          "certificate sentinel must be canonical True.intro with 0 universe arguments")
+                      _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                        (vlean.cert.GrammarError.Invalid s6), budget)
+                  else
+                    let s6 ←
+                      core.convert.IntoFrom.into
+                        alloc.string.String.Insts.CoreConvertFromShared0Str
+                        (toStr
+                        "certificate sentinel must be canonical True.intro with 0 universe arguments")
+                    _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                      (vlean.cert.GrammarError.Invalid s6), budget)
+                | _ =>
+                  let s6 ←
+                    core.convert.IntoFrom.into
+                      alloc.string.String.Insts.CoreConvertFromShared0Str
+                      (toStr "certificate sentinel must be True.intro")
+                  _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                    (vlean.cert.GrammarError.Invalid s6), budget)
+              else
+                let s5 ←
+                  core.convert.IntoFrom.into
+                    alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+                    "certificate head must be VLean.sound with 0 universe arguments")
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                  (vlean.cert.GrammarError.Invalid s5), budget)
+          | _ =>
+            let s5 ←
+              core.convert.IntoFrom.into
+                alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+                "certificate head must be VLean.sound")
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+              (vlean.cert.GrammarError.Invalid s5), budget)
+        | _ =>
+          let s4 ←
+            core.convert.IntoFrom.into
+              alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+              "certificate spine must apply VLean.sound to 4 arguments")
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+            (vlean.cert.GrammarError.Invalid s4), budget)
+      | _ =>
+        let s3 ←
+          core.convert.IntoFrom.into
+            alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+            "certificate spine must apply VLean.sound to 4 arguments")
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+          (vlean.cert.GrammarError.Invalid s3), budget)
+    | _ =>
+      let s2 ←
+        core.convert.IntoFrom.into
+          alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+          "certificate spine must apply VLean.sound to 4 arguments")
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+        (vlean.cert.GrammarError.Invalid s2), budget)
+  | _ =>
+    let s1 ←
+      core.convert.IntoFrom.into
+        alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+        "certificate spine must apply VLean.sound to 4 arguments")
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+      (vlean.cert.GrammarError.Invalid s1), budget)
+
+/-- [leap_kernel::vlean::cert::is_level_one]:
+    Source: 'src/vlean/cert.rs', lines 1411:0-1413:1 -/
+def vlean.cert.is_level_one
+  (terms : term.Terms) (l : Std.U32) : Result Bool := do
+  let i ← lift (UScalar.cast .Usize l)
+  let u ←
+    verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+      level_ast.Univ.Insts.Leap_kernelStoragePageRecord terms.u.levels i
+  match u with
+  | level_ast.Univ.Succ inner =>
+    let b ← vlean.cert.is_level_zero terms inner
+    if b
+    then _root_.Aeneas.Std.Result.ok true
+    else _root_.Aeneas.Std.Result.ok false
+  | _ => _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::cert::const_has_single_level_one]:
+    Source: 'src/vlean/cert.rs', lines 1427:0-1433:1 -/
+def vlean.cert.const_has_single_level_one
+  (terms : term.Terms) (e : Std.U32) (empty_levels : Bool) : Result Bool := do
+  if empty_levels
+  then _root_.Aeneas.Std.Result.ok false
+  else
+    let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+    let args ← scope_backend.Storage.const_universe_args s e
+    let i ← smallvec.SmallVec.len (ArrayT4.Insts.SmallvecArray Std.U32) args
+    if i = 1#usize
+    then
+      let i1 ←
+        smallvec.SmallVec.Insts.CoreOpsIndexIndex.index
+          (ArrayT4.Insts.SmallvecArray Std.U32)
+          (core.slice.index.SliceIndexUsizeSlice Std.U32) args 0#usize
+      vlean.cert.is_level_one terms i1
+    else _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::cert::is_const_level_one]:
+    Source: 'src/vlean/cert.rs', lines 1435:0-1437:1 -/
+def vlean.cert.is_const_level_one
+  (terms : term.Terms) (e : Std.U32) (expected : Std.U32) : Result Bool := do
+  let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+  let nv ← scope_backend.Storage.view_node s e
+  match nv with
+  | scope_backend.NodeView.Const n empty =>
+    if n = expected
+    then
+      let b ← vlean.cert.const_has_single_level_one terms e empty
+      if b
+      then _root_.Aeneas.Std.Result.ok true
+      else _root_.Aeneas.Std.Result.ok false
+    else _root_.Aeneas.Std.Result.ok false
+  | _ => _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::cert::is_sort_one]:
+    Source: 'src/vlean/cert.rs', lines 1419:0-1421:1 -/
+def vlean.cert.is_sort_one
+  (terms : term.Terms) (e : Std.U32) : Result Bool := do
+  let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+  let nv ← scope_backend.Storage.view_node s e
+  match nv with
+  | scope_backend.NodeView.Sort l =>
+    let b ← vlean.cert.is_level_one terms l
+    if b
+    then _root_.Aeneas.Std.Result.ok true
+    else _root_.Aeneas.Std.Result.ok false
+  | _ => _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::cert::is_quot_sound_level1_type]:
+    Source: 'src/vlean/cert.rs', lines 1557:0-1615:1 -/
+def vlean.cert.is_quot_sound_level1_type
+  (env1 : env.Environment) (terms : term.Terms) (context : synthetic.Context) (ty : Std.U32) : Result Bool := do
+  let o ← synthetic.resolve env1 context (toStr "Eq")
+  match o with
+  | none => _root_.Aeneas.Std.Result.ok false
+  | some eq_name =>
+    let o1 ← synthetic.resolve env1 context (toStr "Quot")
+    match o1 with
+    | none => _root_.Aeneas.Std.Result.ok false
+    | some quot_name =>
+      let o2 ← synthetic.resolve env1 context (toStr "Quot.mk")
+      match o2 with
+      | none => _root_.Aeneas.Std.Result.ok false
+      | some qmk_name =>
+        let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+        let nv ← scope_backend.Storage.view_node s ty
+        match nv with
+        | scope_backend.NodeView.Pi d_alpha b0 =>
+          let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+          let nv1 ← scope_backend.Storage.view_node s1 b0
+          match nv1 with
+          | scope_backend.NodeView.Pi d_r b1 =>
+            let s2 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+            let nv2 ← scope_backend.Storage.view_node s2 b1
+            match nv2 with
+            | scope_backend.NodeView.Pi d_a b2 =>
+              let s3 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+              let nv3 ← scope_backend.Storage.view_node s3 b2
+              match nv3 with
+              | scope_backend.NodeView.Pi d_b b3 =>
+                let s4 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                let nv4 ← scope_backend.Storage.view_node s4 b3
+                match nv4 with
+                | scope_backend.NodeView.Pi d_h b4 =>
+                  let b ← vlean.cert.is_sort_one terms d_alpha
+                  if b
+                  then
+                    let b5 ← vlean.cert.is_bvar terms d_a 1#u32
+                    if b5
+                    then
+                      let b6 ← vlean.cert.is_bvar terms d_b 2#u32
+                      if b6
+                      then
+                        let s5 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                        let nv5 ← scope_backend.Storage.view_node s5 d_r
+                        match nv5 with
+                        | scope_backend.NodeView.Pi r0 r_b0 =>
+                          let s6 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                          let nv6 ← scope_backend.Storage.view_node s6 r_b0
+                          match nv6 with
+                          | scope_backend.NodeView.Pi r1 r_b1 =>
+                            let b7 ← vlean.cert.is_bvar terms r0 0#u32
+                            if b7
+                            then
+                              let b8 ← vlean.cert.is_bvar terms r1 1#u32
+                              if b8
+                              then
+                                let b9 ← vlean.cert.is_sort_zero terms r_b1
+                                if b9
+                                then
+                                  let s7 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                                  let nv7 ← scope_backend.Storage.view_node s7 d_h
+                                  match nv7 with
+                                  | scope_backend.NodeView.App r_a h_b =>
+                                    let s8 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                                    let nv8 ← scope_backend.Storage.view_node s8 r_a
+                                    match nv8 with
+                                    | scope_backend.NodeView.App r_var h_a =>
+                                      let b10 ← vlean.cert.is_bvar terms r_var 2#u32
+                                      if b10
+                                      then
+                                        let b11 ← vlean.cert.is_bvar terms h_a 1#u32
+                                        if b11
+                                        then
+                                          let b12 ← vlean.cert.is_bvar terms h_b 0#u32
+                                          if b12
+                                          then
+                                            let s9 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                                            let nv9 ← scope_backend.Storage.view_node s9 b4
+                                            match nv9 with
+                                            | scope_backend.NodeView.App eq_lhs rhs =>
+                                              let s10 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                                              let nv10 ← scope_backend.Storage.view_node s10 eq_lhs
+                                              match nv10 with
+                                              | scope_backend.NodeView.App eq_ty lhs =>
+                                                let s11 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                                                let nv11 ← scope_backend.Storage.view_node s11 eq_ty
+                                                match nv11 with
+                                                | scope_backend.NodeView.App eq_c q_ty =>
+                                                  let b13 ← vlean.cert.is_const_level_one terms eq_c eq_name
+                                                  if b13
+                                                  then
+                                                    let s12 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                                                    let nv12 ← scope_backend.Storage.view_node s12 q_ty
+                                                    match nv12 with
+                                                    | scope_backend.NodeView.App q_alpha q_r =>
+                                                      let s13 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                                                      let nv13 ← scope_backend.Storage.view_node s13 q_alpha
+                                                      match nv13 with
+                                                      | scope_backend.NodeView.App q_c q_a_arg =>
+                                                        let b14 ← vlean.cert.is_const_level_one terms q_c quot_name
+                                                        if b14
+                                                        then
+                                                          let b15 ← vlean.cert.is_bvar terms q_a_arg 4#u32
+                                                          if b15
+                                                          then
+                                                            let b16 ← vlean.cert.is_bvar terms q_r 3#u32
+                                                            if b16
+                                                            then
+                                                              let s14 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                                                              let nv14 ← scope_backend.Storage.view_node s14 lhs
+                                                              match nv14 with
+                                                              | scope_backend.NodeView.App lmk_r lmk_a =>
+                                                                let s15 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                                                                let nv15 ← scope_backend.Storage.view_node s15 lmk_r
+                                                                match nv15 with
+                                                                | scope_backend.NodeView.App lmk_al lmk_r_arg =>
+                                                                  let s16 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                                                                  let nv16 ← scope_backend.Storage.view_node s16 lmk_al
+                                                                  match nv16 with
+                                                                  | scope_backend.NodeView.App lmk_c lmk_al_arg =>
+                                                                    let b17 ← vlean.cert.is_const_level_one terms lmk_c qmk_name
+                                                                    if b17
+                                                                    then
+                                                                      let b18 ← vlean.cert.is_bvar terms lmk_al_arg 4#u32
+                                                                      if b18
+                                                                      then
+                                                                        let b19 ← vlean.cert.is_bvar terms lmk_r_arg 3#u32
+                                                                        if b19
+                                                                        then
+                                                                          let b20 ← vlean.cert.is_bvar terms lmk_a 2#u32
+                                                                          if b20
+                                                                          then
+                                                                            let s17 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                                                                            let nv17 ← scope_backend.Storage.view_node s17 rhs
+                                                                            match nv17 with
+                                                                            | scope_backend.NodeView.App rmk_r rmk_b =>
+                                                                              let s18 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                                                                              let nv18 ← scope_backend.Storage.view_node s18 rmk_r
+                                                                              match nv18 with
+                                                                              | scope_backend.NodeView.App rmk_al rmk_r_arg =>
+                                                                                let s19 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                                                                                let nv19 ← scope_backend.Storage.view_node s19 rmk_al
+                                                                                match nv19 with
+                                                                                | scope_backend.NodeView.App rmk_c rmk_al_arg =>
+                                                                                  let b21 ← vlean.cert.is_const_level_one terms rmk_c qmk_name
+                                                                                  if b21
+                                                                                  then
+                                                                                    let b22 ← vlean.cert.is_bvar terms rmk_al_arg 4#u32
+                                                                                    if b22
+                                                                                    then
+                                                                                      let b23 ← vlean.cert.is_bvar terms rmk_r_arg 3#u32
+                                                                                      if b23
+                                                                                      then vlean.cert.is_bvar terms rmk_b 1#u32
+                                                                                      else _root_.Aeneas.Std.Result.ok false
+                                                                                    else _root_.Aeneas.Std.Result.ok false
+                                                                                  else _root_.Aeneas.Std.Result.ok false
+                                                                                | _ => _root_.Aeneas.Std.Result.ok false
+                                                                              | _ => _root_.Aeneas.Std.Result.ok false
+                                                                            | _ => _root_.Aeneas.Std.Result.ok false
+                                                                          else _root_.Aeneas.Std.Result.ok false
+                                                                        else _root_.Aeneas.Std.Result.ok false
+                                                                      else _root_.Aeneas.Std.Result.ok false
+                                                                    else _root_.Aeneas.Std.Result.ok false
+                                                                  | _ => _root_.Aeneas.Std.Result.ok false
+                                                                | _ => _root_.Aeneas.Std.Result.ok false
+                                                              | _ => _root_.Aeneas.Std.Result.ok false
+                                                            else _root_.Aeneas.Std.Result.ok false
+                                                          else _root_.Aeneas.Std.Result.ok false
+                                                        else _root_.Aeneas.Std.Result.ok false
+                                                      | _ => _root_.Aeneas.Std.Result.ok false
+                                                    | _ => _root_.Aeneas.Std.Result.ok false
+                                                  else _root_.Aeneas.Std.Result.ok false
+                                                | _ => _root_.Aeneas.Std.Result.ok false
+                                              | _ => _root_.Aeneas.Std.Result.ok false
+                                            | _ => _root_.Aeneas.Std.Result.ok false
+                                          else _root_.Aeneas.Std.Result.ok false
+                                        else _root_.Aeneas.Std.Result.ok false
+                                      else _root_.Aeneas.Std.Result.ok false
+                                    | _ => _root_.Aeneas.Std.Result.ok false
+                                  | _ => _root_.Aeneas.Std.Result.ok false
+                                else _root_.Aeneas.Std.Result.ok false
+                              else _root_.Aeneas.Std.Result.ok false
+                            else _root_.Aeneas.Std.Result.ok false
+                          | _ => _root_.Aeneas.Std.Result.ok false
+                        | _ => _root_.Aeneas.Std.Result.ok false
+                      else _root_.Aeneas.Std.Result.ok false
+                    else _root_.Aeneas.Std.Result.ok false
+                  else _root_.Aeneas.Std.Result.ok false
+                | _ => _root_.Aeneas.Std.Result.ok false
+              | _ => _root_.Aeneas.Std.Result.ok false
+            | _ => _root_.Aeneas.Std.Result.ok false
+          | _ => _root_.Aeneas.Std.Result.ok false
+        | _ => _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::cert::is_classical_choice_level1_type]:
+    Source: 'src/vlean/cert.rs', lines 1539:0-1553:1 -/
+def vlean.cert.is_classical_choice_level1_type
+  (env1 : env.Environment) (terms : term.Terms) (context : synthetic.Context)
+  (ty : Std.U32) :
+  Result Bool
+  := do
+  let o ← synthetic.resolve env1 context (toStr "Nonempty")
+  match o with
+  | none => _root_.Aeneas.Std.Result.ok false
+  | some nonempty =>
+    let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+    let nv ← scope_backend.Storage.view_node s ty
+    match nv with
+    | scope_backend.NodeView.Pi da ba =>
+      let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+      let nv1 ← scope_backend.Storage.view_node s1 ba
+      match nv1 with
+      | scope_backend.NodeView.Pi dh bh =>
+        let b ← vlean.cert.is_sort_one terms da
+        if b
+        then
+          let b1 ← vlean.cert.is_bvar terms bh 1#u32
+          if b1
+          then
+            let s2 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+            let nv2 ← scope_backend.Storage.view_node s2 dh
+            match nv2 with
+            | scope_backend.NodeView.App ne_c ne_arg =>
+              let b2 ← vlean.cert.is_const_level_one terms ne_c nonempty
+              if b2
+              then vlean.cert.is_bvar terms ne_arg 0#u32
+              else _root_.Aeneas.Std.Result.ok false
+            | _ => _root_.Aeneas.Std.Result.ok false
+          else _root_.Aeneas.Std.Result.ok false
+        else _root_.Aeneas.Std.Result.ok false
+      | _ => _root_.Aeneas.Std.Result.ok false
+    | _ => _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::cert::is_propext_type]:
+    Source: 'src/vlean/cert.rs', lines 1507:0-1536:1 -/
+def vlean.cert.is_propext_type
+  (env1 : env.Environment) (terms : term.Terms) (context : synthetic.Context)
+  (ty : Std.U32) :
+  Result Bool
+  := do
+  let o ← synthetic.resolve env1 context (toStr "Eq")
+  match o with
+  | none => _root_.Aeneas.Std.Result.ok false
+  | some eq_name =>
+    let o1 ← synthetic.resolve env1 context (toStr "Iff")
+    match o1 with
+    | none => _root_.Aeneas.Std.Result.ok false
+    | some iff_name =>
+      let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+      let nv ← scope_backend.Storage.view_node s ty
+      match nv with
+      | scope_backend.NodeView.Pi da ba =>
+        let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+        let nv1 ← scope_backend.Storage.view_node s1 ba
+        match nv1 with
+        | scope_backend.NodeView.Pi db bb =>
+          let s2 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+          let nv2 ← scope_backend.Storage.view_node s2 bb
+          match nv2 with
+          | scope_backend.NodeView.Pi dh bh =>
+            let b ← vlean.cert.is_sort_zero terms da
+            if b
+            then
+              let b1 ← vlean.cert.is_sort_zero terms db
+              if b1
+              then
+                let s3 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                let nv3 ← scope_backend.Storage.view_node s3 dh
+                match nv3 with
+                | scope_backend.NodeView.App iff_a iff_b =>
+                  let s4 ←
+                    term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+                  let nv4 ← scope_backend.Storage.view_node s4 iff_a
+                  match nv4 with
+                  | scope_backend.NodeView.App iff_c iff_a_arg =>
+                    let b2 ← vlean.cert.is_const_no_levels terms iff_c iff_name
+                    if b2
+                    then
+                      let b3 ← vlean.cert.is_bvar terms iff_a_arg 1#u32
+                      if b3
+                      then
+                        let b4 ← vlean.cert.is_bvar terms iff_b 0#u32
+                        if b4
+                        then
+                          let s5 ←
+                            term.Terms.Insts.CoreOpsDerefDerefStorage.deref
+                              terms
+                          let nv5 ← scope_backend.Storage.view_node s5 bh
+                          match nv5 with
+                          | scope_backend.NodeView.App eq_ab eq_b_arg =>
+                            let s6 ←
+                              term.Terms.Insts.CoreOpsDerefDerefStorage.deref
+                                terms
+                            let nv6 ← scope_backend.Storage.view_node s6 eq_ab
+                            match nv6 with
+                            | scope_backend.NodeView.App eq_ta eq_a_arg =>
+                              let s7 ←
+                                term.Terms.Insts.CoreOpsDerefDerefStorage.deref
+                                  terms
+                              let nv7 ←
+                                scope_backend.Storage.view_node s7 eq_ta
+                              match nv7 with
+                              | scope_backend.NodeView.App eq_c eq_ty_arg =>
+                                let b5 ←
+                                  vlean.cert.is_const_level_one terms eq_c
+                                    eq_name
+                                if b5
+                                then
+                                  let b6 ←
+                                    vlean.cert.is_sort_zero terms eq_ty_arg
+                                  if b6
+                                  then
+                                    let b7 ←
+                                      vlean.cert.is_bvar terms eq_a_arg 2#u32
+                                    if b7
+                                    then
+                                      vlean.cert.is_bvar terms eq_b_arg 1#u32
+                                    else _root_.Aeneas.Std.Result.ok false
+                                  else _root_.Aeneas.Std.Result.ok false
+                                else _root_.Aeneas.Std.Result.ok false
+                              | _ => _root_.Aeneas.Std.Result.ok false
+                            | _ => _root_.Aeneas.Std.Result.ok false
+                          | _ => _root_.Aeneas.Std.Result.ok false
+                        else _root_.Aeneas.Std.Result.ok false
+                      else _root_.Aeneas.Std.Result.ok false
+                    else _root_.Aeneas.Std.Result.ok false
+                  | _ => _root_.Aeneas.Std.Result.ok false
+                | _ => _root_.Aeneas.Std.Result.ok false
+              else _root_.Aeneas.Std.Result.ok false
+            else _root_.Aeneas.Std.Result.ok false
+          | _ => _root_.Aeneas.Std.Result.ok false
+        | _ => _root_.Aeneas.Std.Result.ok false
+      | _ => _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::cert::is_canonical_one_part]:
+    Source: 'src/vlean/cert.rs', lines 44:0-49:1 -/
+def vlean.cert.is_canonical_one_part
+  (env1 : env.Environment) (n : Std.U32) (first : Str) : Result Bool := do
+  let i ← lift (UScalar.cast .Usize n)
+  let a ← env.Environment.impl.name_keys env1
+  let i1 ← verified_arena.Arena.len a
+  if i >= i1
+  then _root_.Aeneas.Std.Result.ok false
+  else
+    let nk ← env.Environment.name_key env1 n
+    match nk with
+    | env.NameKey.Str i2 s =>
+      match i2 with
+      | 0#uscalar =>
+        let s1 ← lift (alloc.sync.Arc.as_ref s)
+        let b ← Str.Insts.CoreCmpPartialEqStr.eq s1 first
+        if b
+        then _root_.Aeneas.Std.Result.ok true
+        else _root_.Aeneas.Std.Result.ok false
+      | _ => _root_.Aeneas.Std.Result.ok false
+    | _ => _root_.Aeneas.Std.Result.ok false
+
+/-- [leap_kernel::vlean::cert::validate_one_cert_let]:
+    Source: 'src/vlean/cert.rs', lines 1203:0-1267:1 -/
+def vlean.cert.validate_one_cert_let
+  (env1 : env.Environment) (terms : term.Terms) (context : synthetic.Context)
+  (cap : vlean.cert.CertifiedJob) (let_ty : Std.U32) (let_val : Std.U32)
+  (let_body : Std.U32) (next_order : Std.U8) (allowed_mask : Std.U8) :
+  Result (core.result.Result (Std.U8 × Std.U8 × Std.Usize × Std.U32) String)
+  := do
+  let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+  let i ← scope_backend.Storage.short_bound_at s let_body
+  if i != 0#u16
+  then
+    let s1 ←
+      core.convert.IntoFrom.into
+        alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+        "certificate let binder is referenced in body")
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err s1)
+  else
+    let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+    let b ← scope_backend.Storage.has_free_at s1 let_ty
+    if b
+    then
+      let s2 ←
+        core.convert.IntoFrom.into
+          alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+          "certificate let contains free variables or universe parameters")
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err s2)
+    else
+      let s2 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+      let b1 ← scope_backend.Storage.has_free_at s2 let_val
+      if b1
+      then
+        let s3 ←
+          core.convert.IntoFrom.into
+            alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+            "certificate let contains free variables or universe parameters")
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err s3)
+      else
+        let s3 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+        let b2 ← scope_backend.Storage.polymorphic_at s3 let_ty
+        if b2
+        then
+          let s4 ←
+            core.convert.IntoFrom.into
+              alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+              "certificate let contains free variables or universe parameters")
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err s4)
+        else
+          let s4 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+          let b3 ← scope_backend.Storage.polymorphic_at s4 let_val
+          if b3
+          then
+            let s5 ←
+              core.convert.IntoFrom.into
+                alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+                "certificate let contains free variables or universe parameters")
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err s5)
+          else
+            let s5 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+            let nv ← scope_backend.Storage.view_node s5 let_val
+            match nv with
+            | scope_backend.NodeView.Const ax empty_levels =>
+              let b4 ←
+                std.collections.hash.set.HashSet.contains core.cmp.EqU32
+                  U32.Insts.CoreHashHash
+                  rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                  (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+                  core.cmp.EqU32 cap.predecessor_decls ax
+              if b4
+              then
+                let m ← env.Environment.impl.decls env1
+                let o ←
+                  storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+                    U32.Insts.Leap_kernelStorageStableHash
+                    U32.Insts.CoreHashHash core.cmp.EqU32
+                    U32.Insts.Leap_kernelStorageStableHash
+                    (core.borrow.Borrow.Blanket Std.U32)
+                    PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m ax
+                match o with
+                | none =>
+                  let s6 ←
+                    core.convert.IntoFrom.into
+                      alloc.string.String.Insts.CoreConvertFromShared0Str
+                      (toStr "certificate let axiom is not installed")
+                  _root_.Aeneas.Std.Result.ok (core.result.Result.Err s6)
+                | some ax_decl =>
+                  let d ← lift (alloc.sync.Arc.deref ax_decl)
+                  if d.unsafe_
+                  then
+                    let s6 ←
+                      core.convert.IntoFrom.into
+                        alloc.string.String.Insts.CoreConvertFromShared0Str
+                        (toStr "certificate let constant is not a safe axiom")
+                    _root_.Aeneas.Std.Result.ok (core.result.Result.Err s6)
+                  else
+                    let d1 ← lift (alloc.sync.Arc.deref ax_decl)
+                    if d1.partial
+                    then
+                      let s6 ←
+                        core.convert.IntoFrom.into
+                          alloc.string.String.Insts.CoreConvertFromShared0Str
+                          (toStr
+                          "certificate let constant is not a safe axiom")
+                      _root_.Aeneas.Std.Result.ok (core.result.Result.Err s6)
+                    else
+                      let d2 ← lift (alloc.sync.Arc.deref ax_decl)
+                      let b5 ←
+                        match d2.kind with
+                        | env.Kind.Axiom => _root_.Aeneas.Std.Result.ok true
+                        | _ => _root_.Aeneas.Std.Result.ok false
+                      if b5
+                      then
+                        let b6 ←
+                          vlean.cert.is_canonical_one_part env1 ax (toStr
+                            "propext")
+                        let s6 : _root_.Sum (Std.U8 × Std.U8 × Std.Usize)
+                          (core.result.Result (Std.U8 × Std.U8 × Std.Usize ×
+                          Std.U32) String) ←
+                          if b6
+                          then
+                            if empty_levels
+                            then
+                              do
+                              let b7 ←
+                                vlean.cert.is_propext_type env1 terms context
+                                  let_ty
+                              if b7
+                              then
+                                let i1 ← vlean.pins.AXIOM_PROPEXT
+                                _root_.Aeneas.Std.Result.ok (Sum.inl (0#u8, i1,
+                                  0#usize))
+                              else
+                                let s7 ←
+                                  core.convert.IntoFrom.into
+                                    alloc.string.String.Insts.CoreConvertFromShared0Str
+                                    (toStr
+                                    "propext certificate let type mismatch")
+                                _root_.Aeneas.Std.Result.ok (Sum.inr
+                                  (core.result.Result.Err s7))
+                            else
+                              do
+                              let s7 ←
+                                core.convert.IntoFrom.into
+                                  alloc.string.String.Insts.CoreConvertFromShared0Str
+                                  (toStr
+                                  "propext in certificate let must have 0 universe arguments")
+                              _root_.Aeneas.Std.Result.ok (Sum.inr
+                                (core.result.Result.Err s7))
+                          else
+                            do
+                            let b7 ←
+                              vlean.cert.is_canonical_two_part env1 ax (toStr
+                                "Classical") (toStr "choice")
+                            let s7 : _root_.Sum _ (core.result.Result (Std.U8 ×
+                              Std.U8 × Std.Usize × Std.U32) String) ←
+                              if b7
+                              then
+                                do
+                                let b8 ←
+                                  vlean.cert.const_has_single_level_one terms
+                                    let_val empty_levels
+                                if b8
+                                then
+                                  let b9 ←
+                                    vlean.cert.is_classical_choice_level1_type
+                                      env1 terms context let_ty
+                                  if b9
+                                  then
+                                    let i1 ← vlean.pins.AXIOM_CLASSICAL_CHOICE
+                                    _root_.Aeneas.Std.Result.ok (Sum.inl (1#u8,
+                                      i1, 1#usize))
+                                  else
+                                    let s8 ←
+                                      core.convert.IntoFrom.into
+                                        alloc.string.String.Insts.CoreConvertFromShared0Str
+                                        (toStr
+                                        "Classical.choice certificate let type mismatch")
+                                    _root_.Aeneas.Std.Result.ok (Sum.inr
+                                      (core.result.Result.Err s8))
+                                else
+                                  let s8 ←
+                                    core.convert.IntoFrom.into
+                                      alloc.string.String.Insts.CoreConvertFromShared0Str
+                                      (toStr
+                                      "Classical.choice in certificate let must have universe [1]")
+                                  _root_.Aeneas.Std.Result.ok (Sum.inr
+                                    (core.result.Result.Err s8))
+                              else
+                                do
+                                let b8 ←
+                                  vlean.cert.is_canonical_two_part env1 ax
+                                    (toStr "Quot") (toStr "sound")
+                                if b8
+                                then
+                                  let b9 ←
+                                    vlean.cert.const_has_single_level_one terms
+                                      let_val empty_levels
+                                  if b9
+                                  then
+                                    let b10 ←
+                                      vlean.cert.is_quot_sound_level1_type env1
+                                        terms context let_ty
+                                    if b10
+                                    then
+                                      let i1 ← vlean.pins.AXIOM_QUOT_SOUND
+                                      _root_.Aeneas.Std.Result.ok (Sum.inl
+                                        (2#u8, i1, 2#usize))
+                                    else
+                                      let s8 ←
+                                        core.convert.IntoFrom.into
+                                          alloc.string.String.Insts.CoreConvertFromShared0Str
+                                          (toStr
+                                          "Quot.sound certificate let type mismatch")
+                                      _root_.Aeneas.Std.Result.ok (Sum.inr
+                                        (core.result.Result.Err s8))
+                                  else
+                                    let s8 ←
+                                      core.convert.IntoFrom.into
+                                        alloc.string.String.Insts.CoreConvertFromShared0Str
+                                        (toStr
+                                        "Quot.sound in certificate let must have universe [1]")
+                                    _root_.Aeneas.Std.Result.ok (Sum.inr
+                                      (core.result.Result.Err s8))
+                                else
+                                  let s8 ←
+                                    core.convert.IntoFrom.into
+                                      alloc.string.String.Insts.CoreConvertFromShared0Str
+                                      (toStr
+                                      "unexpected constant in certificate let")
+                                  _root_.Aeneas.Std.Result.ok (Sum.inr
+                                    (core.result.Result.Err s8))
+                            match s7 with
+                            | Sum.inl _ => _root_.Aeneas.Std.Result.ok s7
+                            | Sum.inr _ => _root_.Aeneas.Std.Result.ok s7
+                        match s6 with
+                        | Sum.inl t =>
+                          let (order, bit, slot) := t
+                          if order < next_order
+                          then
+                            let s7 ←
+                              core.convert.IntoFrom.into
+                                alloc.string.String.Insts.CoreConvertFromShared0Str
+                                (toStr
+                                "certificate let bindings out of canonical order or duplicated")
+                            _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                              s7)
+                          else
+                            let i1 ← lift (allowed_mask &&& bit)
+                            if i1 != 0#u8
+                            then
+                              let s7 ←
+                                core.convert.IntoFrom.into
+                                  alloc.string.String.Insts.CoreConvertFromShared0Str
+                                  (toStr
+                                  "certificate let bindings out of canonical order or duplicated")
+                              _root_.Aeneas.Std.Result.ok
+                                (core.result.Result.Err s7)
+                            else
+                              let i2 ← lift (Std.U8.wrapping_add order 1#u8)
+                              let i3 ← lift (allowed_mask ||| bit)
+                              _root_.Aeneas.Std.Result.ok
+                                (core.result.Result.Ok (i2, i3, slot, ax))
+                        | Sum.inr r => _root_.Aeneas.Std.Result.ok r
+                      else
+                        let s6 ←
+                          core.convert.IntoFrom.into
+                            alloc.string.String.Insts.CoreConvertFromShared0Str
+                            (toStr
+                            "certificate let constant is not a safe axiom")
+                        _root_.Aeneas.Std.Result.ok (core.result.Result.Err s6)
+              else
+                let s6 ←
+                  core.convert.IntoFrom.into
+                    alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+                    "certificate let axiom is not installed in predecessor")
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err s6)
+            | _ =>
+              let s6 ←
+                core.convert.IntoFrom.into
+                  alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+                  "certificate let value must be a standard axiom constant")
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Err s6)
+
+/-- [leap_kernel::vlean::cert::validate_vlean_builtins]:
+    Source: 'src/vlean/cert.rs', lines 1147:0-1200:1 -/
+def vlean.cert.validate_vlean_builtins
+  (env1 : env.Environment) (terms : term.Terms) (context : synthetic.Context)
+  (cap : vlean.cert.CertifiedJob) :
+  Result (core.result.Result Unit String)
+  := do
+  let b ←
+    std.collections.hash.set.HashSet.contains core.cmp.EqU32
+      U32.Insts.CoreHashHash
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+      (core.borrow.Borrow.Blanket Std.U32) U32.Insts.CoreHashHash
+      core.cmp.EqU32 cap.predecessor_decls cap.vlean_sound
+  if b
+  then
+    let m ← env.Environment.impl.decls env1
+    let o ←
+      storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+        U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+        core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+        (core.borrow.Borrow.Blanket Std.U32)
+        PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m cap.vlean_sound
+    match o with
+    | none =>
+      let s ←
+        core.convert.IntoFrom.into
+          alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+          "VLean.sound is not installed")
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err s)
+    | some sound_decl =>
+      let b1 ← vlean.cert.is_canonical_vlean_sound env1 cap.vlean_sound
+      if b1
+      then
+        let d ← lift (alloc.sync.Arc.deref sound_decl)
+        if d.unsafe_
+        then
+          let s ←
+            core.convert.IntoFrom.into
+              alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+              "VLean.sound is not the pinned safe axiom")
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err s)
+        else
+          let d1 ← lift (alloc.sync.Arc.deref sound_decl)
+          if d1.partial
+          then
+            let s ←
+              core.convert.IntoFrom.into
+                alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+                "VLean.sound is not the pinned safe axiom")
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err s)
+          else
+            let d2 ← lift (alloc.sync.Arc.deref sound_decl)
+            let b2 ←
+              match d2.kind with
+              | env.Kind.Axiom => _root_.Aeneas.Std.Result.ok true
+              | _ => _root_.Aeneas.Std.Result.ok false
+            if b2
+            then
+              let d3 ← lift (alloc.sync.Arc.deref sound_decl)
+              let b3 ← alloc.vec.Vec.is_empty alloc.alloc.Global d3.params
+              if b3
+              then
+                match cap.vlean_accepted with
+                | none =>
+                  let s ←
+                    core.convert.IntoFrom.into
+                      alloc.string.String.Insts.CoreConvertFromShared0Str
+                      (toStr "VLean.Accepted is not installed")
+                  _root_.Aeneas.Std.Result.ok (core.result.Result.Err s)
+                | some acc_name =>
+                  let b4 ←
+                    std.collections.hash.set.HashSet.contains core.cmp.EqU32
+                      U32.Insts.CoreHashHash
+                      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+                      (core.borrow.Borrow.Blanket Std.U32)
+                      U32.Insts.CoreHashHash core.cmp.EqU32
+                      cap.predecessor_decls acc_name
+                  if b4
+                  then
+                    let m1 ← env.Environment.impl.decls env1
+                    let o1 ←
+                      storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+                        U32.Insts.Leap_kernelStorageStableHash
+                        U32.Insts.CoreHashHash core.cmp.EqU32
+                        U32.Insts.Leap_kernelStorageStableHash
+                        (core.borrow.Borrow.Blanket Std.U32)
+                        PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m1
+                        acc_name
+                    match o1 with
+                    | none =>
+                      let s ←
+                        core.convert.IntoFrom.into
+                          alloc.string.String.Insts.CoreConvertFromShared0Str
+                          (toStr "VLean.Accepted is not installed")
+                      _root_.Aeneas.Std.Result.ok (core.result.Result.Err s)
+                    | some acc_decl =>
+                      let b5 ←
+                        vlean.cert.is_canonical_vlean_accepted env1 acc_name
+                      if b5
+                      then
+                        let d4 ← lift (alloc.sync.Arc.deref acc_decl)
+                        if d4.unsafe_
+                        then
+                          let s ←
+                            core.convert.IntoFrom.into
+                              alloc.string.String.Insts.CoreConvertFromShared0Str
+                              (toStr
+                              "VLean.Accepted is not the pinned safe opaque")
+                          _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                            s)
+                        else
+                          let d5 ← lift (alloc.sync.Arc.deref acc_decl)
+                          if d5.partial
+                          then
+                            let s ←
+                              core.convert.IntoFrom.into
+                                alloc.string.String.Insts.CoreConvertFromShared0Str
+                                (toStr
+                                "VLean.Accepted is not the pinned safe opaque")
+                            _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+                              s)
+                          else
+                            let d6 ← lift (alloc.sync.Arc.deref acc_decl)
+                            let b6 ←
+                              match d6.kind with
+                              | env.Kind.Opaque =>
+                                _root_.Aeneas.Std.Result.ok true
+                              | _ => _root_.Aeneas.Std.Result.ok false
+                            if b6
+                            then
+                              let d7 ← lift (alloc.sync.Arc.deref acc_decl)
+                              let b7 ←
+                                alloc.vec.Vec.is_empty alloc.alloc.Global
+                                  d7.params
+                              if b7
+                              then
+                                let d8 ← lift (alloc.sync.Arc.deref acc_decl)
+                                let o2 ←
+                                  core.option.Option.as_deref
+                                    (core.ops.deref.DerefArc env.Identity)
+                                    d8.identity
+                                match o2 with
+                                | none =>
+                                  let s ←
+                                    core.convert.IntoFrom.into
+                                      alloc.string.String.Insts.CoreConvertFromShared0Str
+                                      (toStr
+                                      "VLean.Accepted must be a non-theorem opaque with canonical body")
+                                  _root_.Aeneas.Std.Result.ok
+                                    (core.result.Result.Err s)
+                                | some i =>
+                                  match i with
+                                  | env.Identity.Body acc_body b8 =>
+                                    if b8
+                                    then
+                                      let s ←
+                                        core.convert.IntoFrom.into
+                                          alloc.string.String.Insts.CoreConvertFromShared0Str
+                                          (toStr
+                                          "VLean.Accepted must be a non-theorem opaque with canonical body")
+                                      _root_.Aeneas.Std.Result.ok
+                                        (core.result.Result.Err s)
+                                    else
+                                      let o3 ←
+                                        synthetic.resolve env1 context (toStr
+                                          "String")
+                                      match o3 with
+                                      | none =>
+                                        let s ←
+                                          core.convert.IntoFrom.into
+                                            alloc.string.String.Insts.CoreConvertFromShared0Str
+                                            (toStr
+                                            "String is not resolved in context")
+                                        _root_.Aeneas.Std.Result.ok
+                                          (core.result.Result.Err s)
+                                      | some string_name =>
+                                        let d9 ←
+                                          lift (alloc.sync.Arc.deref acc_decl)
+                                        let b9 ←
+                                          vlean.cert.is_vlean_accepted_type
+                                            terms d9.ty string_name
+                                        if b9
+                                        then
+                                          let b10 ←
+                                            vlean.cert.is_vlean_accepted_body
+                                              terms acc_body string_name
+                                          if b10
+                                          then
+                                            let d10 ←
+                                              lift (alloc.sync.Arc.deref
+                                                sound_decl)
+                                            let b11 ←
+                                              vlean.cert.is_vlean_sound_type
+                                                env1 terms d10.ty string_name
+                                            if b11
+                                            then
+                                              _root_.Aeneas.Std.Result.ok
+                                                (core.result.Result.Ok ())
+                                            else
+                                              let s ←
+                                                core.convert.IntoFrom.into
+                                                  alloc.string.String.Insts.CoreConvertFromShared0Str
+                                                  (toStr
+                                                  "VLean.sound signature mismatch")
+                                              _root_.Aeneas.Std.Result.ok
+                                                (core.result.Result.Err s)
+                                          else
+                                            let s ←
+                                              core.convert.IntoFrom.into
+                                                alloc.string.String.Insts.CoreConvertFromShared0Str
+                                                (toStr
+                                                "VLean.Accepted signature or body mismatch")
+                                            _root_.Aeneas.Std.Result.ok
+                                              (core.result.Result.Err s)
+                                        else
+                                          let s ←
+                                            core.convert.IntoFrom.into
+                                              alloc.string.String.Insts.CoreConvertFromShared0Str
+                                              (toStr
+                                              "VLean.Accepted signature or body mismatch")
+                                          _root_.Aeneas.Std.Result.ok
+                                            (core.result.Result.Err s)
+                                  | _ =>
+                                    let s ←
+                                      core.convert.IntoFrom.into
+                                        alloc.string.String.Insts.CoreConvertFromShared0Str
+                                        (toStr
+                                        "VLean.Accepted must be a non-theorem opaque with canonical body")
+                                    _root_.Aeneas.Std.Result.ok
+                                      (core.result.Result.Err s)
+                              else
+                                let s ←
+                                  core.convert.IntoFrom.into
+                                    alloc.string.String.Insts.CoreConvertFromShared0Str
+                                    (toStr
+                                    "VLean.Accepted is not the pinned safe opaque")
+                                _root_.Aeneas.Std.Result.ok
+                                  (core.result.Result.Err s)
+                            else
+                              let s ←
+                                core.convert.IntoFrom.into
+                                  alloc.string.String.Insts.CoreConvertFromShared0Str
+                                  (toStr
+                                  "VLean.Accepted is not the pinned safe opaque")
+                              _root_.Aeneas.Std.Result.ok
+                                (core.result.Result.Err s)
+                      else
+                        let s ←
+                          core.convert.IntoFrom.into
+                            alloc.string.String.Insts.CoreConvertFromShared0Str
+                            (toStr
+                            "VLean.Accepted is not the pinned safe opaque")
+                        _root_.Aeneas.Std.Result.ok (core.result.Result.Err s)
+                  else
+                    let s ←
+                      core.convert.IntoFrom.into
+                        alloc.string.String.Insts.CoreConvertFromShared0Str
+                        (toStr
+                        "VLean.Accepted is not installed in predecessor")
+                    _root_.Aeneas.Std.Result.ok (core.result.Result.Err s)
+              else
+                let s ←
+                  core.convert.IntoFrom.into
+                    alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+                    "VLean.sound is not the pinned safe axiom")
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err s)
+            else
+              let s ←
+                core.convert.IntoFrom.into
+                  alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+                  "VLean.sound is not the pinned safe axiom")
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Err s)
+      else
+        let s ←
+          core.convert.IntoFrom.into
+            alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+            "VLean.sound is not the pinned safe axiom")
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err s)
+  else
+    let s ←
+      core.convert.IntoFrom.into
+        alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+        "VLean.sound is not installed in predecessor")
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err s)
+
+/-- [leap_kernel::vlean::cert::{impl core::convert::From<alloc::string::String> for leap_kernel::vlean::cert::GrammarError}::from]:
+    Source: 'src/vlean/cert.rs', lines 789:4-791:5
+    Visibility: public -/
+def vlean.cert.GrammarError.Insts.CoreConvertFromString.from
+  (s : String) : Result vlean.cert.GrammarError := do
+  _root_.Aeneas.Std.Result.ok (vlean.cert.GrammarError.Invalid s)
+
+/-- Trait implementation: [leap_kernel::vlean::cert::{impl core::convert::From<alloc::string::String> for leap_kernel::vlean::cert::GrammarError}]
+    Source: 'src/vlean/cert.rs', lines 788:0-792:1 -/
+@[reducible]
+def vlean.cert.GrammarError.Insts.CoreConvertFromString : core.convert.From
+  vlean.cert.GrammarError String := {
+  «from» := vlean.cert.GrammarError.Insts.CoreConvertFromString.from
+}
+
+/-- [leap_kernel::vlean::cert::validate_certificate_grammar]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 1379:4-1403:90 -/
+@[rust_loop]
+def vlean.cert.validate_certificate_grammar_loop
+  (env1 : env.Environment) (terms : term.Terms) (context : synthetic.Context)
+  (d : env.Decl) (value : Std.U32) (cap : vlean.cert.CertifiedJob)
+  (budget : limits.Budget) (cur : Std.U32) (allowed_mask : Std.U8)
+  (allowed_axioms : Array (Option Std.U32) 3#usize) (next_order : Std.U8)
+  (let_count : Std.Usize) :
+  Result (_root_.Sum ((core.result.Result (Std.U8 × (Array (Option Std.U32)
+    3#usize) × (alloc.vec.Vec vlean.hasher.NamePart) × (Slice Std.U8))
+    vlean.cert.GrammarError) × limits.Budget) (Std.U8 × (Array (Option Std.U32)
+    3#usize) × (alloc.vec.Vec vlean.hasher.NamePart) × (Slice Std.U8) ×
+    limits.Budget))
+  := do
+  let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+  let nv ← scope_backend.Storage.view_node s cur
+  let s1 : _root_.Sum ((core.result.Result (Std.U8 × (Array (Option Std.U32)
+    3#usize) × (alloc.vec.Vec vlean.hasher.NamePart) × (Slice Std.U8))
+    vlean.cert.GrammarError) × _) _ ←
+    match nv with
+    | scope_backend.NodeView.Let let_ty let_val let_body =>
+      do
+      let s2 : _root_.Sum (core.result.Result (Std.U8 × (Array (Option Std.U32)
+        3#usize) × (alloc.vec.Vec vlean.hasher.NamePart) × (Slice Std.U8))
+        vlean.cert.GrammarError) _ ←
+        if let_count >= 3#usize
+        then
+          do
+          let s3 ←
+            core.convert.IntoFrom.into
+              alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+              "too many let bindings in certificate wrapper")
+          _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err
+            (vlean.cert.GrammarError.Invalid s3)))
+        else
+          do
+          let r ←
+            vlean.cert.validate_one_cert_let env1 terms context cap let_ty
+              let_val let_body next_order allowed_mask
+          match r with
+          | core.result.Result.Ok val =>
+            let (o, m, slot, ax) := val
+            let a ← Array.update allowed_axioms slot (some ax)
+            let let_count1 ← lift (Std.Usize.wrapping_add let_count 1#usize)
+            _root_.Aeneas.Std.Result.ok (Sum.inr (env1, terms, context, d,
+              value, cap, budget, let_body, m, a, o, let_count1))
+          | core.result.Result.Err e =>
+            let e1 ←
+              vlean.cert.GrammarError.Insts.CoreConvertFromString.«from» e
+            _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e1))
+      match s2 with
+      | Sum.inl r => _root_.Aeneas.Std.Result.ok (Sum.inl (r, budget))
+      | Sum.inr t => _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl t))
+    | _ =>
+      do
+      let (r, budget1) ←
+        vlean.cert.validate_cert_spine env1 terms d cur cap budget
+      match r with
+      | core.result.Result.Ok p =>
+        let (claim_name, claim_bytes) := p
+        _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr (allowed_mask,
+          allowed_axioms, claim_name, claim_bytes, budget1)))
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e,
+          budget1))
+  match s1 with
+  | Sum.inl p => _root_.Aeneas.Std.Result.ok (Sum.inl p)
+  | Sum.inr s2 =>
+    match s2 with
+    | Sum.inl t =>
+      let (e, t1, c, d1, i, cj, b, i1, i2, a, i3, i4) := t
+      vlean.cert.validate_certificate_grammar_loop e t1 c d1 i cj b i1 i2 a i3
+        i4
+    | Sum.inr t => _root_.Aeneas.Std.Result.ok (Sum.inr t)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::validate_certificate_grammar]:
+    Source: 'src/vlean/cert.rs', lines 1358:0-1405:1 -/
+def vlean.cert.validate_certificate_grammar
+  (env1 : env.Environment) (terms : term.Terms) (context : synthetic.Context)
+  (d : env.Decl) (value : Std.U32) (cap : vlean.cert.CertifiedJob)
+  (budget : limits.Budget) :
+  Result ((core.result.Result (Std.U8 × (Array (Option Std.U32) 3#usize) ×
+    (alloc.vec.Vec vlean.hasher.NamePart) × (Slice Std.U8))
+    vlean.cert.GrammarError) × limits.Budget)
+  := do
+  let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref terms
+  let b ← scope_backend.Storage.has_free_at s value
+  if b
+  then
+    let s1 ←
+      core.convert.IntoFrom.into
+        alloc.string.String.Insts.CoreConvertFromShared0Str (toStr
+        "certificate contains free variables")
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err
+      (vlean.cert.GrammarError.Invalid s1), budget)
+  else
+    let r ← vlean.cert.validate_vlean_builtins env1 terms context cap
+    match r with
+    | core.result.Result.Ok _ =>
+      let s1 : _root_.Sum ((core.result.Result (Std.U8 × (Array (Option
+        Std.U32) 3#usize) × (alloc.vec.Vec vlean.hasher.NamePart) × (Slice
+        Std.U8)) vlean.cert.GrammarError) × limits.Budget) (Std.U8 × (Array
+        (Option Std.U32) 3#usize) × (alloc.vec.Vec vlean.hasher.NamePart) ×
+        (Slice Std.U8) × limits.Budget) ←
+        vlean.cert.validate_certificate_grammar_loop env1 terms context d value
+          cap budget value 0#u8 (Array.make 3#usize [ none, none, none ]) 0#u8
+          0#usize
+      match s1 with
+      | Sum.inl p => _root_.Aeneas.Std.Result.ok p
+      | Sum.inr t =>
+        let (i, a, v, s2, budget1) := t
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (i, a, v, s2),
+          budget1)
+    | core.result.Result.Err e =>
+      let e1 ← vlean.cert.GrammarError.Insts.CoreConvertFromString.«from» e
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, budget)
+
+/-- [leap_kernel::vlean::pins::{leap_kernel::vlean::pins::PinId}::spelling]:
+    Source: 'src/vlean/pins.rs', lines 454:4-509:5
+    Visibility: public -/
+def vlean.pins.PinId.spelling (self : vlean.pins.PinId) : Result Str := do
+  match self with
+  | vlean.pins.PinId.Nat => _root_.Aeneas.Std.Result.ok (toStr "Nat")
+  | vlean.pins.PinId.NatZero => _root_.Aeneas.Std.Result.ok (toStr "Nat.zero")
+  | vlean.pins.PinId.NatSucc => _root_.Aeneas.Std.Result.ok (toStr "Nat.succ")
+  | vlean.pins.PinId.BoolTrue =>
+    _root_.Aeneas.Std.Result.ok (toStr "Bool.true")
+  | vlean.pins.PinId.BoolFalse =>
+    _root_.Aeneas.Std.Result.ok (toStr "Bool.false")
+  | vlean.pins.PinId.String => _root_.Aeneas.Std.Result.ok (toStr "String")
+  | vlean.pins.PinId.StringOfList =>
+    _root_.Aeneas.Std.Result.ok (toStr "String.ofList")
+  | vlean.pins.PinId.Char => _root_.Aeneas.Std.Result.ok (toStr "Char")
+  | vlean.pins.PinId.CharOfNat =>
+    _root_.Aeneas.Std.Result.ok (toStr "Char.ofNat")
+  | vlean.pins.PinId.List => _root_.Aeneas.Std.Result.ok (toStr "List")
+  | vlean.pins.PinId.ListNil => _root_.Aeneas.Std.Result.ok (toStr "List.nil")
+  | vlean.pins.PinId.ListCons =>
+    _root_.Aeneas.Std.Result.ok (toStr "List.cons")
+  | vlean.pins.PinId.Eq => _root_.Aeneas.Std.Result.ok (toStr "Eq")
+  | vlean.pins.PinId.EagerReduce =>
+    _root_.Aeneas.Std.Result.ok (toStr "eagerReduce")
+  | vlean.pins.PinId.NatAdd => _root_.Aeneas.Std.Result.ok (toStr "Nat.add")
+  | vlean.pins.PinId.NatBle => _root_.Aeneas.Std.Result.ok (toStr "Nat.ble")
+  | vlean.pins.PinId.NatBeq => _root_.Aeneas.Std.Result.ok (toStr "Nat.beq")
+  | vlean.pins.PinId.NatSub => _root_.Aeneas.Std.Result.ok (toStr "Nat.sub")
+  | vlean.pins.PinId.NatMul => _root_.Aeneas.Std.Result.ok (toStr "Nat.mul")
+  | vlean.pins.PinId.NatDiv => _root_.Aeneas.Std.Result.ok (toStr "Nat.div")
+  | vlean.pins.PinId.NatMod => _root_.Aeneas.Std.Result.ok (toStr "Nat.mod")
+  | vlean.pins.PinId.NatGcd => _root_.Aeneas.Std.Result.ok (toStr "Nat.gcd")
+  | vlean.pins.PinId.NatPow => _root_.Aeneas.Std.Result.ok (toStr "Nat.pow")
+  | vlean.pins.PinId.NatLand => _root_.Aeneas.Std.Result.ok (toStr "Nat.land")
+  | vlean.pins.PinId.NatLor => _root_.Aeneas.Std.Result.ok (toStr "Nat.lor")
+  | vlean.pins.PinId.NatXor => _root_.Aeneas.Std.Result.ok (toStr "Nat.xor")
+  | vlean.pins.PinId.NatShiftLeft =>
+    _root_.Aeneas.Std.Result.ok (toStr "Nat.shiftLeft")
+  | vlean.pins.PinId.NatShiftRight =>
+    _root_.Aeneas.Std.Result.ok (toStr "Nat.shiftRight")
+  | vlean.pins.PinId.Quot => _root_.Aeneas.Std.Result.ok (toStr "Quot")
+  | vlean.pins.PinId.QuotMk => _root_.Aeneas.Std.Result.ok (toStr "Quot.mk")
+  | vlean.pins.PinId.QuotLift =>
+    _root_.Aeneas.Std.Result.ok (toStr "Quot.lift")
+  | vlean.pins.PinId.QuotInd => _root_.Aeneas.Std.Result.ok (toStr "Quot.ind")
+  | vlean.pins.PinId.QuotSound =>
+    _root_.Aeneas.Std.Result.ok (toStr "Quot.sound")
+  | vlean.pins.PinId.OptParam => _root_.Aeneas.Std.Result.ok (toStr "optParam")
+  | vlean.pins.PinId.AutoParam =>
+    _root_.Aeneas.Std.Result.ok (toStr "autoParam")
+  | vlean.pins.PinId.OutParam => _root_.Aeneas.Std.Result.ok (toStr "outParam")
+  | vlean.pins.PinId.SemiOutParam =>
+    _root_.Aeneas.Std.Result.ok (toStr "semiOutParam")
+  | vlean.pins.PinId.Propext => _root_.Aeneas.Std.Result.ok (toStr "propext")
+  | vlean.pins.PinId.ClassicalChoice =>
+    _root_.Aeneas.Std.Result.ok (toStr "Classical.choice")
+  | vlean.pins.PinId.NatRec => _root_.Aeneas.Std.Result.ok (toStr "Nat.rec")
+  | vlean.pins.PinId.EqRefl => _root_.Aeneas.Std.Result.ok (toStr "Eq.refl")
+  | vlean.pins.PinId.EqRec => _root_.Aeneas.Std.Result.ok (toStr "Eq.rec")
+  | vlean.pins.PinId.False => _root_.Aeneas.Std.Result.ok (toStr "False")
+  | vlean.pins.PinId.FalseRec =>
+    _root_.Aeneas.Std.Result.ok (toStr "False.rec")
+  | vlean.pins.PinId.Empty => _root_.Aeneas.Std.Result.ok (toStr "Empty")
+  | vlean.pins.PinId.EmptyRec =>
+    _root_.Aeneas.Std.Result.ok (toStr "Empty.rec")
+  | vlean.pins.PinId.Iff => _root_.Aeneas.Std.Result.ok (toStr "Iff")
+  | vlean.pins.PinId.IffIntro =>
+    _root_.Aeneas.Std.Result.ok (toStr "Iff.intro")
+  | vlean.pins.PinId.IffRec => _root_.Aeneas.Std.Result.ok (toStr "Iff.rec")
+  | vlean.pins.PinId.Nonempty => _root_.Aeneas.Std.Result.ok (toStr "Nonempty")
+  | vlean.pins.PinId.NonemptyIntro =>
+    _root_.Aeneas.Std.Result.ok (toStr "Nonempty.intro")
+  | vlean.pins.PinId.NonemptyRec =>
+    _root_.Aeneas.Std.Result.ok (toStr "Nonempty.rec")
+
+/-- [leap_kernel::vlean::cert::push_display_name]:
+    Source: 'src/vlean/cert.rs', lines 1043:0-1049:1 -/
+def vlean.cert.push_display_name
+  (out : String) (env1 : env.Environment) (n : Std.U32) : Result String := do
+  let i ← lift (UScalar.cast .Usize n)
+  let a ← env.Environment.impl.names env1
+  let i1 ← verified_arena.Arena.len a
+  if i < i1
+  then
+    let a1 ← env.Environment.impl.names env1
+    let i2 ← lift (UScalar.cast .Usize n)
+    let a2 ←
+      verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+        alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a1 i2
+    let s ← lift (alloc.sync.Arc.as_ref a2)
+    alloc.string.String.push_str out s
+  else let i2 ← lift (UScalar.cast .U64 n)
+       env.push_decimal out i2
+
+/-- [leap_kernel::vlean::cert::format_named_error]:
+    Source: 'src/vlean/cert.rs', lines 1059:0-1064:1 -/
+def vlean.cert.format_named_error
+  (env1 : env.Environment) («prefix» : Str) (n : Std.U32) (suffix : Str) :
+  Result String
+  := do
+  let out ← alloc.string.String.Insts.CoreConvertFromShared0Str.from «prefix»
+  let out1 ← vlean.cert.push_display_name out env1 n
+  alloc.string.String.push_str out1 suffix
+
+/-- [leap_kernel::vlean::cert::format_hash_error]:
+    Source: 'src/vlean/cert.rs', lines 1066:0-1145:1 -/
+def vlean.cert.format_hash_error
+  (env1 : env.Environment) (err : vlean.encoding.HashError) :
+  Result String
+  := do
+  match err with
+  | vlean.encoding.HashError.SmallFieldTooLarge _ =>
+    alloc.string.String.Insts.CoreConvertFromShared0Str.from (toStr
+      "statement contains an index or size outside the vlean hash bound")
+  | vlean.encoding.HashError.FreeVariable =>
+    alloc.string.String.Insts.CoreConvertFromShared0Str.from (toStr
+      "statement contains a free variable")
+  | vlean.encoding.HashError.UnboundLevelParam n =>
+    vlean.cert.format_named_error env1 (toStr
+      "unbound or duplicate universe parameter `") n (toStr "`")
+  | vlean.encoding.HashError.UnknownConstant n =>
+    vlean.cert.format_named_error env1 (toStr "unknown constant `") n (toStr
+      "` in statement")
+  | vlean.encoding.HashError.UnsafeDeclaration n =>
+    vlean.cert.format_named_error env1 (toStr "its statement uses `") n (toStr
+      "`, which is unsafe or partial")
+  | vlean.encoding.HashError.MissingIdentity n =>
+    vlean.cert.format_named_error env1 (toStr "declaration `") n (toStr
+      "` is missing its kernel identity")
+  | vlean.encoding.HashError.MalformedDeclaration n =>
+    vlean.cert.format_named_error env1 (toStr "declaration `") n (toStr
+      "` is malformed")
+  | vlean.encoding.HashError.ReservedCopyName n =>
+    if n = 0#u32
+    then
+      alloc.string.String.Insts.CoreConvertFromShared0Str.from (toStr
+        "claim name contains reserved internal component `_leap_copy`")
+    else
+      vlean.cert.format_named_error env1 (toStr "declaration `") n (toStr
+        "` has an unmapped internal copy name")
+  | vlean.encoding.HashError.AmbiguousDisplayName n =>
+    vlean.cert.format_named_error env1 (toStr "declaration `") n (toStr
+      "` shares its display name with another reached declaration")
+  | vlean.encoding.HashError.CyclicDependency n =>
+    vlean.cert.format_named_error env1 (toStr "cyclic dependency at `") n
+      (toStr "`")
+  | vlean.encoding.HashError.SelfProjection n =>
+    vlean.cert.format_named_error env1 (toStr
+      "self-projection through inductive type `") n (toStr
+      "` is not supported")
+  | vlean.encoding.HashError.PinMismatch pin =>
+    let out ←
+      alloc.string.String.Insts.CoreConvertFromShared0Str.from (toStr
+        "declaration `")
+    let s ← vlean.pins.PinId.spelling pin
+    let out1 ← alloc.string.String.push_str out s
+    alloc.string.String.push_str out1 (toStr
+      "` does not match its pinned Lean 4.36 definition")
+  | vlean.encoding.HashError.AnonymousName =>
+    alloc.string.String.Insts.CoreConvertFromShared0Str.from (toStr
+      "anonymous declaration name is not allowed")
+  | vlean.encoding.HashError.ReservedTarget _ =>
+    alloc.string.String.Insts.CoreConvertFromShared0Str.from (toStr
+      "claim name is a reserved vlean target")
+  | vlean.encoding.HashError.TargetNameCollision n =>
+    vlean.cert.format_named_error env1 (toStr
+      "claim name collides with reached declaration `") n (toStr "`")
+  | vlean.encoding.HashError.ForbiddenAxiom n =>
+    if n = 0#u32
+    then
+      alloc.string.String.Insts.CoreConvertFromShared0Str.from (toStr
+        "`sorryAx` is not allowed as a certified target")
+    else
+      vlean.cert.format_named_error env1 (toStr
+        "its statement rests on the axiom `") n (toStr "`")
+  | vlean.encoding.HashError.Cancelled =>
+    alloc.string.String.Insts.CoreConvertFromShared0Str.from (toStr
+      "statement hashing was cancelled")
+
+/-- [leap_kernel::vlean::cert::format_vlean_refusal_message]:
+    Source: 'src/vlean/cert.rs', lines 1051:0-1057:1 -/
+def vlean.cert.format_vlean_refusal_message
+  (env1 : env.Environment) (decl_name : Std.U32) (detail : Str) :
+  Result String
+  := do
+  let out ←
+    alloc.string.String.Insts.CoreConvertFromShared0Str.from (toStr
+      "the vlean certificate of `")
+  let out1 ← vlean.cert.push_display_name out env1 decl_name
+  let out2 ← alloc.string.String.push_str out1 (toStr "` is refused: ")
+  alloc.string.String.push_str out2 detail
+
+/-- [leap_kernel::error::{leap_kernel::error::Diagnostic}::vlean_refused]:
+    Source: 'src/error.rs', lines 239:4-244:5 -/
+def error.Diagnostic.vlean_refused
+  (message : String) (diag : vlean.verifier.RefusalDiagnostic) :
+  Result error.Diagnostic
+  := do
+  let s ← alloc.string.String.Insts.CoreCloneClone.clone message
+  error.Diagnostic.new (error.KernelException.Other s)
+    (error.Presentation.VleanRefusal (message, diag))
+
+/-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::vlean_refused]:
+    Source: 'src/error.rs', lines 376:4-378:5 -/
+def error.ErrorDiagnostic.vlean_refused
+  (message : String) (diag : vlean.verifier.RefusalDiagnostic) :
+  Result (error_ast.Error error.Diagnostic)
+  := do
+  let d ← error.Diagnostic.vlean_refused message diag
+  _root_.Aeneas.Std.Result.ok (error_ast.Error.Invalid d)
+
+/-- [leap_kernel::vlean::cert::check_certified_job]:
+    Source: 'src/vlean/cert.rs', lines 941:0-1041:1 -/
+def vlean.cert.check_certified_job
+  (env1 : env.Environment) (terms : term.Terms) (context : synthetic.Context)
+  (d : env.Decl) (value : Std.U32) (cap : vlean.cert.CertifiedJob)
+  (budget : limits.Budget) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    limits.Budget)
+  := do
+  let (r, budget1) ← limits.Budget.check_cancel budget
+  match r with
+  | core.result.Result.Ok _ =>
+    let (r1, budget2) ←
+      vlean.cert.validate_certificate_grammar env1 terms context d value cap
+        budget1
+    match r1 with
+    | core.result.Result.Ok t =>
+      let (allowed_mask, allowed_axioms, claim_name, claim_bytes) := t
+      let hasher ←
+        vlean.hasher.StatementHasher.new env1 terms cap.predecessor_decls
+          cap.original_names cap.block_recursors cap.implicit_pins.eq
+      let s := alloc.vec.Vec.deref claim_name
+      let s1 := alloc.vec.Vec.deref d.params
+      let (r2, _, budget3) ←
+        vlean.hasher.StatementHasher.certify_theorem hasher s s1 d.ty
+          allowed_mask allowed_axioms cap.implicit_pins budget2
+      match r2 with
+      | core.result.Result.Ok sh =>
+        let (r3, budget4) ← limits.Budget.check_cancel budget3
+        match r3 with
+        | core.result.Result.Ok _ =>
+          let vv ←
+            vlean.verifier.verify_claim sh.address sh.info allowed_mask
+              claim_bytes
+          match vv with
+          | vlean.verifier.VerifyVerdict.Accepted =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), budget4)
+          | vlean.verifier.VerifyVerdict.Refused reason detail =>
+            let s2 ←
+              alloc.string.String.Insts.CoreOpsDerefDerefStr.deref detail
+            let message ←
+              vlean.cert.format_vlean_refusal_message env1 d.name s2
+            let e ←
+              error.ErrorDiagnostic.vlean_refused message
+                {
+                  decl_name := d.name,
+                  reason,
+                  detail,
+                  hash_error := none,
+                  hashes := (some sh)
+                }
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, budget4)
+          | vlean.verifier.VerifyVerdict.TransportError detail =>
+            let s2 ←
+              alloc.string.String.Insts.CoreOpsDerefDerefStr.deref detail
+            let message ←
+              vlean.cert.format_vlean_refusal_message env1 d.name s2
+            let e ←
+              error.ErrorDiagnostic.vlean_refused message
+                {
+                  decl_name := d.name,
+                  reason := vlean.verifier.RefusalReason.HelperUnavailable,
+                  detail,
+                  hash_error := none,
+                  hashes := (some sh)
+                }
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, budget4)
+        | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r3, budget4)
+      | core.result.Result.Err he =>
+        match he with
+        | vlean.encoding.HashError.FreeVariable =>
+          let detail ←
+            vlean.cert.format_hash_error env1
+              vlean.encoding.HashError.FreeVariable
+          let s2 ← alloc.string.String.Insts.CoreOpsDerefDerefStr.deref detail
+          let message ← vlean.cert.format_vlean_refusal_message env1 d.name s2
+          let e ←
+            error.ErrorDiagnostic.vlean_refused message
+              {
+                decl_name := d.name,
+                reason := vlean.verifier.RefusalReason.HashError,
+                detail,
+                hash_error := (some vlean.encoding.HashError.FreeVariable),
+                hashes := none
+              }
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, budget3)
+        | vlean.encoding.HashError.AnonymousName =>
+          let detail ←
+            vlean.cert.format_hash_error env1
+              vlean.encoding.HashError.AnonymousName
+          let s2 ← alloc.string.String.Insts.CoreOpsDerefDerefStr.deref detail
+          let message ← vlean.cert.format_vlean_refusal_message env1 d.name s2
+          let e ←
+            error.ErrorDiagnostic.vlean_refused message
+              {
+                decl_name := d.name,
+                reason := vlean.verifier.RefusalReason.HashError,
+                detail,
+                hash_error := (some vlean.encoding.HashError.AnonymousName),
+                hashes := none
+              }
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, budget3)
+        | vlean.encoding.HashError.Cancelled =>
+          let (r3, budget4) ← limits.Budget.check_cancel budget3
+          match r3 with
+          | core.result.Result.Ok _ =>
+            let e ←
+              core.convert.IntoFrom.into
+                error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
+                (toStr "vlean certificate check cancelled")
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, budget4)
+          | core.result.Result.Err _ =>
+            _root_.Aeneas.Std.Result.ok (r3, budget4)
+        | _ =>
+          let detail ← vlean.cert.format_hash_error env1 he
+          let s2 ← alloc.string.String.Insts.CoreOpsDerefDerefStr.deref detail
+          let message ← vlean.cert.format_vlean_refusal_message env1 d.name s2
+          let e ←
+            error.ErrorDiagnostic.vlean_refused message
+              {
+                decl_name := d.name,
+                reason := vlean.verifier.RefusalReason.HashError,
+                detail,
+                hash_error := (some he),
+                hashes := none
+              }
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, budget3)
+    | core.result.Result.Err ge =>
+      match ge with
+      | vlean.cert.GrammarError.Invalid detail =>
+        let s ← alloc.string.String.Insts.CoreOpsDerefDerefStr.deref detail
+        let message ← vlean.cert.format_vlean_refusal_message env1 d.name s
+        let e ←
+          error.ErrorDiagnostic.vlean_refused message
+            {
+              decl_name := d.name,
+              reason := vlean.verifier.RefusalReason.InvalidCertificate,
+              detail,
+              hash_error := none,
+              hashes := none
+            }
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, budget2)
+      | vlean.cert.GrammarError.Cancelled =>
+        let (r2, budget3) ← limits.Budget.check_cancel budget2
+        match r2 with
+        | core.result.Result.Ok _ =>
+          let e ←
+            core.convert.IntoFrom.into
+              error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+              "vlean certificate check cancelled")
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, budget3)
+        | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r2, budget3)
+  | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, budget1)
 
 /-- [leap_kernel::verified_arena::{leap_kernel::verified_arena::Arena<T>}::shared_base]:
     Source: 'src/verified_arena.rs', lines 34:4-37:5 -/
@@ -107794,12 +120619,6 @@ def limits.Budget.finish
   | some limit =>
     let e ← limits.exceeded limit
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
-
-/-- [leap_kernel::limits::{leap_kernel::limits::Budget}::from]:
-    Source: 'src/limits.rs', lines 211:4-213:5 -/
-def limits.Budget.from (limits1 : limits.Limits) : Result limits.Budget := do
-  _root_.Aeneas.Std.Result.ok
-    { left := limits1.heartbeats, cancel := limits1.cancel, reached := none }
 
 /-- [leap_kernel::limits::{leap_kernel::limits::Limits}::max_rec_depth]:
     Source: 'src/limits.rs', lines 158:4-160:5 -/
@@ -107972,7 +120791,7 @@ def check.check_typed
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, en1)
 
 /-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::is_unknown_local]:
-    Source: 'src/error.rs', lines 336:4-338:5 -/
+    Source: 'src/error.rs', lines 352:4-354:5 -/
 def error.ErrorDiagnostic.is_unknown_local
   (self : error_ast.Error error.Diagnostic) : Result Bool := do
   let ke ← error.ErrorDiagnostic.exception self
@@ -108792,8 +121611,80 @@ def check.check_declaration
       _root_.Aeneas.Std.Result.ok (core.result.Result.Err error3)
   _root_.Aeneas.Std.Result.ok (t2, store3, r2)
 
+/-- [leap_kernel::parse::check_certified_dispatch]:
+    Source: 'src/parse.rs', lines 3641:0-3671:1 -/
+def parse.check_certified_dispatch
+  (t : term.Terms) (env1 : env.Environment) (store : nbe.Store)
+  (job : parse.Job) (cert : vlean.cert.CertifiedJob) :
+  Result (term.Terms × nbe.Store × (core.result.Result Unit (error_ast.Error
+    error.Diagnostic)))
+  := do
+  let s : _root_.Sum Unit (term.Terms × nbe.Store × (core.result.Result Unit
+    (error_ast.Error error.Diagnostic))) ←
+    if job.theorem
+    then
+      do
+      let d ← lift (alloc.sync.Arc.deref job.decl)
+      let s1 : _root_.Sum _ (_ × _ × (core.result.Result Unit (error_ast.Error
+        error.Diagnostic))) ←
+        if d.unsafe_
+        then _root_.Aeneas.Std.Result.ok (Sum.inl ())
+        else
+          do
+          let d1 ← lift (alloc.sync.Arc.deref job.decl)
+          if d1.partial
+          then _root_.Aeneas.Std.Result.ok (Sum.inl ())
+          else
+            match job.value with
+            | none =>
+              let e ←
+                core.convert.IntoFrom.into
+                  error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
+                  (toStr "missing certificate value")
+              _root_.Aeneas.Std.Result.ok (Sum.inr (t, store,
+                core.result.Result.Err e))
+            | some value =>
+              let c ← lift (alloc.sync.Arc.deref job.context)
+              let d2 ← lift (alloc.sync.Arc.deref job.decl)
+              let (t1, store1, r) ←
+                check.check_declaration t env1 c store d2 none true job.limits
+              let b ← core.result.Result.is_err r
+              if b
+              then _root_.Aeneas.Std.Result.ok (Sum.inr (t1, store1, r))
+              else
+                let budget ← limits.Budget.from job.limits
+                let (r1, budget1) ← limits.Budget.check_cancel budget
+                match r1 with
+                | core.result.Result.Ok _ =>
+                  let c1 ← lift (alloc.sync.Arc.deref job.context)
+                  let d3 ← lift (alloc.sync.Arc.deref job.decl)
+                  let (cert_res, budget2) ←
+                    vlean.cert.check_certified_job env1 t1 c1 d3 value cert
+                      budget1
+                  let (r2, _) ← limits.Budget.check_cancel budget2
+                  match r2 with
+                  | core.result.Result.Ok _ =>
+                    _root_.Aeneas.Std.Result.ok (Sum.inr (t1, store1,
+                      cert_res))
+                  | core.result.Result.Err _ =>
+                    _root_.Aeneas.Std.Result.ok (Sum.inr (t1, store1, r2))
+                | core.result.Result.Err _ =>
+                  _root_.Aeneas.Std.Result.ok (Sum.inr (t1, store1, r1))
+      match s1 with
+      | Sum.inl _ => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      | Sum.inr _ => _root_.Aeneas.Std.Result.ok s1
+    else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+  match s with
+  | Sum.inl _ =>
+    let e ←
+      core.convert.IntoFrom.into
+        error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+        "invalid certified theorem job")
+    _root_.Aeneas.Std.Result.ok (t, store, core.result.Result.Err e)
+  | Sum.inr t1 => _root_.Aeneas.Std.Result.ok t1
+
 /-- [leap_kernel::parse::check_job]:
-    Source: 'src/parse.rs', lines 3579:0-3594:1 -/
+    Source: 'src/parse.rs', lines 3619:0-3637:1 -/
 def parse.check_job
   (t : term.Terms) (env1 : env.Environment) (store : nbe.Store)
   (job : parse.Job) :
@@ -108802,16 +121693,22 @@ def parse.check_job
   := do
   let c ← lift (alloc.sync.Arc.deref job.context)
   let store1 ← nbe.Store.for_context store c
-  let c1 ← lift (alloc.sync.Arc.deref job.context)
-  let d ← lift (alloc.sync.Arc.deref job.decl)
-  check.check_declaration t env1 c1 store1 d job.value job.theorem job.limits
+  let o ←
+    core.option.Option.as_deref (core.ops.deref.DerefBoxInst
+      vlean.cert.CertifiedJob) job.cert
+  match o with
+  | none =>
+    let c1 ← lift (alloc.sync.Arc.deref job.context)
+    let d ← lift (alloc.sync.Arc.deref job.decl)
+    check.check_declaration t env1 c1 store1 d job.value job.theorem job.limits
+  | some cert => parse.check_certified_dispatch t env1 store1 job cert
 
 /-- [leap_kernel::parse::DECAY_STREAK]
-    Source: 'src/parse.rs', lines 2944:0-2944:28 -/
+    Source: 'src/parse.rs', lines 2982:0-2982:28 -/
 @[global_simps, irreducible] def parse.DECAY_STREAK : Std.U32 := 4#u32
 
 /-- [leap_kernel::parse::{leap_kernel::parse::CheckingBudget}::decide]:
-    Source: 'src/parse.rs', lines 3185:4-3209:5 -/
+    Source: 'src/parse.rs', lines 3223:4-3247:5 -/
 def parse.CheckingBudget.decide
   (self : parse.CheckingBudget) (live_before : Std.Usize)
   (live_size : Std.Usize) (cap_size : Std.Usize) :
@@ -109106,7 +122003,7 @@ def nbe.Store.finish_job_size
     { self with discarded_peak := 0#usize, support := u })
 
 /-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::context]:
-    Source: 'src/error.rs', lines 371:4-375:5 -/
+    Source: 'src/error.rs', lines 394:4-398:5 -/
 def error.ErrorDiagnostic.context
   (self : error_ast.Error error.Diagnostic) («prefix» : Str) :
   Result (error_ast.Error error.Diagnostic)
@@ -109117,7 +122014,7 @@ def error.ErrorDiagnostic.context
   _root_.Aeneas.Std.Result.ok (diagnostic_mut_back { d with contexts := v })
 
 /-- [leap_kernel::parse::check_one]:
-    Source: 'src/parse.rs', lines 3492:0-3526:1 -/
+    Source: 'src/parse.rs', lines 3532:0-3566:1 -/
 def parse.check_one
   (t : term.Terms) (env1 : env.Environment) (store : nbe.Store)
   (job : parse.Job) (base : term.TermsCheckpoint)
@@ -109171,7 +122068,7 @@ def parse.check_one
     _root_.Aeneas.Std.Result.ok ((t1, s, core.result.Result.Err e1), budget1)
 
 /-- [leap_kernel::parse::cover]:
-    Source: 'src/parse.rs', lines 3152:0-3157:1 -/
+    Source: 'src/parse.rs', lines 3190:0-3195:1 -/
 def parse.cover
   (covered : alloc.vec.Vec (Std.Usize × Std.Usize)) (position : Std.Usize) :
   Result (alloc.vec.Vec (Std.Usize × Std.Usize))
@@ -109198,7 +122095,7 @@ def parse.cover
       alloc.vec.Vec.push covered1 (position, i1)
 
 /-- [leap_kernel::parse::check_positions]: loop 0:
-    Source: 'src/parse.rs', lines 3477:4-3488:1 -/
+    Source: 'src/parse.rs', lines 3517:4-3528:1 -/
 @[rust_loop]
 def parse.check_positions_loop
   (jobs : Slice parse.Job) (order : Slice Std.Usize) (t : term.Terms)
@@ -109230,7 +122127,7 @@ def parse.check_positions_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::check_positions]:
-    Source: 'src/parse.rs', lines 3465:0-3488:1 -/
+    Source: 'src/parse.rs', lines 3505:0-3528:1 -/
 def parse.check_positions
   (t : term.Terms) (env1 : env.Environment) (store : nbe.Store)
   (jobs : Slice parse.Job) (order : Slice Std.Usize)
@@ -109248,7 +122145,7 @@ def parse.check_positions
   _root_.Aeneas.Std.Result.ok ((t1, s, r), covered1, budget1)
 
 /-- [leap_kernel::parse::worker_loop]: loop 0:
-    Source: 'src/parse.rs', lines 3352:14-3361:1 -/
+    Source: 'src/parse.rs', lines 3392:14-3401:1 -/
 @[rust_loop]
 def parse.worker_loop_loop
   {T0 : Type _} (RangesInst : parse.Ranges T0) (jobs : Slice parse.Job)
@@ -109282,7 +122179,7 @@ def parse.worker_loop_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::worker_loop]:
-    Source: 'src/parse.rs', lines 3341:0-3361:1 -/
+    Source: 'src/parse.rs', lines 3381:0-3401:1 -/
 def parse.worker_loop
   {T0 : Type _} (RangesInst : parse.Ranges T0) (terms : term.Terms)
   (env1 : env.Environment) (store : nbe.Store) (jobs : Slice parse.Job)
@@ -109299,7 +122196,7 @@ def parse.worker_loop
   _root_.Aeneas.Std.Result.ok ((t, s, r), ranges1, progress1, covered1)
 
 /-- [leap_kernel::parse::worker_run]:
-    Source: 'src/parse.rs', lines 3387:0-3404:1 -/
+    Source: 'src/parse.rs', lines 3427:0-3444:1 -/
 def parse.worker_run
   {R : Type _} (RangesInst : parse.Ranges R) (state : parse.WorkerState R)
   (progress : parse.Progress) :
@@ -109314,7 +122211,7 @@ def parse.worker_run
   _root_.Aeneas.Std.Result.ok ((r, store, covered), progress1)
 
 /-- [leap_kernel::parse::{impl core::ops::function::FnOnce<(leap_kernel::parse::WorkerState<'_0, R>, &'_1 mut leap_kernel::parse::Progress), (core::result::Result<(), (usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>)>, leap_kernel::nbe::Store, alloc::vec::Vec<(usize, usize)>)> for for<'_0_1, '_1_1> leap_kernel::parse::worker_run<'_0_1, '_1_1, R>[TraitClause0]}::call_once]:
-    Source: 'src/parse.rs', lines 3387:0-3404:1 -/
+    Source: 'src/parse.rs', lines 3427:0-3444:1 -/
 def
   parse.worker_run.Insts.CoreOpsFunctionFnOncePairWorkerStateMut1ProgressTupleResultTuplePairUsizeErrorDiagnosticStoreVecPairUsizeUsize.call_once
   {R : Type _} (RangesInst : parse.Ranges R) (_ : Unit)
@@ -109327,7 +122224,7 @@ def
   parse.worker_run RangesInst ws p
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::ops::function::FnOnce<(leap_kernel::parse::WorkerState<'_0, R>, &'_1 mut leap_kernel::parse::Progress), (core::result::Result<(), (usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>)>, leap_kernel::nbe::Store, alloc::vec::Vec<(usize, usize)>)> for for<'_0_1, '_1_1> leap_kernel::parse::worker_run<'_0_1, '_1_1, R>[TraitClause0]}]
-    Source: 'src/parse.rs', lines 3387:0-3404:1 -/
+    Source: 'src/parse.rs', lines 3427:0-3444:1 -/
 @[reducible]
 def
   parse.worker_run.Insts.CoreOpsFunctionFnOncePairWorkerStateMut1ProgressTupleResultTuplePairUsizeErrorDiagnosticStoreVecPairUsizeUsize
@@ -109341,7 +122238,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::CheckingBudget}::new]:
-    Source: 'src/parse.rs', lines 3175:4-3183:5 -/
+    Source: 'src/parse.rs', lines 3213:4-3221:5 -/
 def parse.CheckingBudget.new
   (base : Std.Usize) (max : Std.Usize) : Result parse.CheckingBudget := do
   let i ← lift (core.cmp.impls.OrdUsize.max max base)
@@ -109355,7 +122252,7 @@ def parse.CheckingBudget.new
     }
 
 /-- [leap_kernel::parse::worker_entry]:
-    Source: 'src/parse.rs', lines 3442:0-3461:1 -/
+    Source: 'src/parse.rs', lines 3482:0-3501:1 -/
 def parse.worker_entry
   {T0 : Type _} (RangesInst : parse.Ranges T0) (terms : term.Terms)
   (env1 : env.Environment) (store : nbe.Store) (jobs : Slice parse.Job)
@@ -109387,7 +122284,7 @@ def parse.worker_entry
       alloc.vec.Vec.new (Std.Usize × Std.Usize)), false)
 
 /-- [leap_kernel::parse::remaining]:
-    Source: 'src/parse.rs', lines 3332:0-3337:1 -/
+    Source: 'src/parse.rs', lines 3372:0-3377:1 -/
 def parse.remaining
   (queues : Slice (std.sync.poison.mutex.Mutex (Std.Usize × Std.Usize)))
   (idx : Std.Usize) :
@@ -109408,7 +122305,7 @@ def parse.remaining
   _root_.Aeneas.Std.Result.ok rem
 
 /-- [leap_kernel::parse::fullest]:
-    Source: 'src/parse.rs', lines 3312:0-3329:1 -/
+    Source: 'src/parse.rs', lines 3352:0-3369:1 -/
 def parse.fullest
   (queues : Slice (std.sync.poison.mutex.Mutex (Std.Usize × Std.Usize)))
   (worker_id : Std.Usize) (idx : Std.Usize) (best_idx : Std.Usize)
@@ -109435,15 +122332,15 @@ def parse.fullest
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::STEAL_MAX]
-    Source: 'src/parse.rs', lines 2949:0-2949:29 -/
+    Source: 'src/parse.rs', lines 2987:0-2987:29 -/
 @[global_simps, irreducible] def parse.STEAL_MAX : Std.Usize := 512#usize
 
 /-- [leap_kernel::parse::LOCAL_CHUNK]
-    Source: 'src/parse.rs', lines 2948:0-2948:30 -/
+    Source: 'src/parse.rs', lines 2986:0-2986:30 -/
 @[global_simps, irreducible] def parse.LOCAL_CHUNK : Std.Usize := 64#usize
 
 /-- [leap_kernel::parse::claim_range]:
-    Source: 'src/parse.rs', lines 3278:0-3308:1 -/
+    Source: 'src/parse.rs', lines 3318:0-3348:1 -/
 def parse.claim_range
   (queues : Slice (std.sync.poison.mutex.Mutex (Std.Usize × Std.Usize)))
   (worker_id : Std.Usize) :
@@ -109513,7 +122410,7 @@ def parse.claim_range
         _root_.Aeneas.Std.Result.ok (some (i9, e))
 
 /-- [leap_kernel::parse::{impl leap_kernel::parse::Ranges for leap_kernel::parse::Shared<'_0>}::next_range]:
-    Source: 'src/parse.rs', lines 3269:4-3271:5 -/
+    Source: 'src/parse.rs', lines 3309:4-3311:5 -/
 def parse.Shared.Insts.Leap_kernelParseRanges.next_range
   (self : parse.Shared) :
   Result ((Option (Std.Usize × Std.Usize)) × parse.Shared)
@@ -109522,14 +122419,14 @@ def parse.Shared.Insts.Leap_kernelParseRanges.next_range
   _root_.Aeneas.Std.Result.ok (o, self)
 
 /-- Trait implementation: [leap_kernel::parse::{impl leap_kernel::parse::Ranges for leap_kernel::parse::Shared<'_0>}]
-    Source: 'src/parse.rs', lines 3268:0-3272:1 -/
+    Source: 'src/parse.rs', lines 3308:0-3312:1 -/
 @[reducible]
 def parse.Shared.Insts.Leap_kernelParseRanges : parse.Ranges parse.Shared := {
   next_range := parse.Shared.Insts.Leap_kernelParseRanges.next_range
 }
 
 /-- [leap_kernel::parse::{impl leap_kernel::parse::Ranges for leap_kernel::parse::Cursor}::next_range]:
-    Source: 'src/parse.rs', lines 3252:4-3259:5 -/
+    Source: 'src/parse.rs', lines 3292:4-3299:5 -/
 def parse.Cursor.Insts.Leap_kernelParseRanges.next_range
   (self : parse.Cursor) :
   Result ((Option (Std.Usize × Std.Usize)) × parse.Cursor)
@@ -109544,14 +122441,14 @@ def parse.Cursor.Insts.Leap_kernelParseRanges.next_range
       { self with next := i2 })
 
 /-- Trait implementation: [leap_kernel::parse::{impl leap_kernel::parse::Ranges for leap_kernel::parse::Cursor}]
-    Source: 'src/parse.rs', lines 3251:0-3260:1 -/
+    Source: 'src/parse.rs', lines 3291:0-3300:1 -/
 @[reducible]
 def parse.Cursor.Insts.Leap_kernelParseRanges : parse.Ranges parse.Cursor := {
   next_range := parse.Cursor.Insts.Leap_kernelParseRanges.next_range
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Work}::run]:
-    Source: 'src/parse.rs', lines 3429:4-3437:5 -/
+    Source: 'src/parse.rs', lines 3469:4-3477:5 -/
 def parse.Work.run
   (self : parse.Work) :
   Result (((core.result.Result Unit (Std.Usize × (error_ast.Error
@@ -109774,7 +122671,7 @@ def parse.checkers.Checkers.run
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch]: loop 0:
-    Source: 'src/parse.rs', lines 2860:25-2876:5 -/
+    Source: 'src/parse.rs', lines 2895:25-2911:5 -/
 @[rust_loop]
 def parse.Input.dispatch_loop
   {T0 : Type _} (coreopsfunctionFnMutT0TupleUsizeTermsStoreWorkInst :
@@ -109813,7 +122710,7 @@ def parse.Input.dispatch_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch]:
-    Source: 'src/parse.rs', lines 2854:4-2876:5 -/
+    Source: 'src/parse.rs', lines 2889:4-2911:5 -/
 def parse.Input.dispatch
   {T0 : Type _} (coreopsfunctionFnMutT0TupleUsizeTermsStoreWorkInst :
   core.ops.function.FnMut T0 (Std.Usize × term.Terms × nbe.Store) parse.Work)
@@ -109826,7 +122723,7 @@ def parse.Input.dispatch
     { start := 0#usize, «end» := workers } self work dispatched
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnMut<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#2}<'_0, '_1, '_2, '_3, '_4, '_5>}::call_mut]:
-    Source: 'src/parse.rs', lines 2837:35-2840:13 -/
+    Source: 'src/parse.rs', lines 2872:35-2875:13 -/
 def
   parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeTermsStoreWork.call_mut
   (c : parse.Input.dispatch_batch.closure_2)
@@ -109851,7 +122748,7 @@ def
      }, c)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnOnce<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#2}<'_0, '_1, '_2, '_3, '_4, '_5>}::call_once]:
-    Source: 'src/parse.rs', lines 2837:35-2840:13 -/
+    Source: 'src/parse.rs', lines 2872:35-2875:13 -/
 def
   parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnOnceTupleUsizeTermsStoreWork.call_once
   (c : parse.Input.dispatch_batch.closure_2)
@@ -109864,7 +122761,7 @@ def
   _root_.Aeneas.Std.Result.ok w
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnOnce<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#2}<'_0, '_1, '_2, '_3, '_4, '_5>}]
-    Source: 'src/parse.rs', lines 2837:35-2840:13 -/
+    Source: 'src/parse.rs', lines 2872:35-2875:13 -/
 @[reducible]
 def
   parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnOnceTupleUsizeTermsStoreWork
@@ -109875,7 +122772,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnMut<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#2}<'_0, '_1, '_2, '_3, '_4, '_5>}]
-    Source: 'src/parse.rs', lines 2837:35-2840:13 -/
+    Source: 'src/parse.rs', lines 2872:35-2875:13 -/
 @[reducible]
 def
   parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeTermsStoreWork
@@ -109888,7 +122785,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnMut<(usize,), std::sync::poison::mutex::Mutex<(usize, usize)>> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#1}<'_0, '_1>}::call_mut]:
-    Source: 'src/parse.rs', lines 2830:25-2834:21 -/
+    Source: 'src/parse.rs', lines 2865:25-2869:21 -/
 def
   parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeMutexPairUsizeUsize.call_mut
   (c : parse.Input.dispatch_batch.closure_1) (tupled_args : Std.Usize) :
@@ -109905,7 +122802,7 @@ def
   _root_.Aeneas.Std.Result.ok (m, c)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnOnce<(usize,), std::sync::poison::mutex::Mutex<(usize, usize)>> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#1}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 2830:25-2834:21 -/
+    Source: 'src/parse.rs', lines 2865:25-2869:21 -/
 def
   parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeMutexPairUsizeUsize.call_once
   (c : parse.Input.dispatch_batch.closure_1) (i : Std.Usize) :
@@ -109917,7 +122814,7 @@ def
   _root_.Aeneas.Std.Result.ok m
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnOnce<(usize,), std::sync::poison::mutex::Mutex<(usize, usize)>> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#1}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 2830:25-2834:21 -/
+    Source: 'src/parse.rs', lines 2865:25-2869:21 -/
 @[reducible]
 def
   parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeMutexPairUsizeUsize
@@ -109928,7 +122825,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnMut<(usize,), std::sync::poison::mutex::Mutex<(usize, usize)>> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#1}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 2830:25-2834:21 -/
+    Source: 'src/parse.rs', lines 2865:25-2869:21 -/
 @[reducible]
 def
   parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeMutexPairUsizeUsize
@@ -109941,7 +122838,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnMut<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure}<'_0, '_1, '_2, '_3, '_4>}::call_mut]:
-    Source: 'src/parse.rs', lines 2819:29-2822:13 -/
+    Source: 'src/parse.rs', lines 2854:29-2857:13 -/
 def
   parse.Input.dispatch_batch.closure.Insts.CoreOpsFunctionFnMutTupleUsizeTermsStoreWork.call_mut
   (c : parse.Input.dispatch_batch.closure)
@@ -109965,7 +122862,7 @@ def
      }, c)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnOnce<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure}<'_0, '_1, '_2, '_3, '_4>}::call_once]:
-    Source: 'src/parse.rs', lines 2819:29-2822:13 -/
+    Source: 'src/parse.rs', lines 2854:29-2857:13 -/
 def
   parse.Input.dispatch_batch.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeTermsStoreWork.call_once
   (c : parse.Input.dispatch_batch.closure)
@@ -109978,7 +122875,7 @@ def
   _root_.Aeneas.Std.Result.ok w
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnOnce<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'src/parse.rs', lines 2819:29-2822:13 -/
+    Source: 'src/parse.rs', lines 2854:29-2857:13 -/
 @[reducible]
 def
   parse.Input.dispatch_batch.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeTermsStoreWork
@@ -109989,7 +122886,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnMut<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'src/parse.rs', lines 2819:29-2822:13 -/
+    Source: 'src/parse.rs', lines 2854:29-2857:13 -/
 @[reducible]
 def
   parse.Input.dispatch_batch.closure.Insts.CoreOpsFunctionFnMutTupleUsizeTermsStoreWork
@@ -110242,7 +123139,7 @@ def env.Environment.snapshot_for_checking
     })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch]:
-    Source: 'src/parse.rs', lines 2793:4-2850:5 -/
+    Source: 'src/parse.rs', lines 2828:4-2885:5 -/
 def parse.Input.dispatch_batch
   (self : parse.Input) (p : (Std.Usize × Std.Usize)) :
   Result ((core.result.Result ((alloc.vec.Vec parse.Dispatched) × parse.Batch)
@@ -110360,7 +123257,7 @@ def parse.Input.dispatch_batch
       (error_ast.Error.Internal d), self2)
 
 /-- [leap_kernel::parse::covered_indices]: loop 1:
-    Source: 'src/parse.rs', lines 3532:4-3545:5 -/
+    Source: 'src/parse.rs', lines 3572:4-3585:5 -/
 @[rust_loop]
 def parse.covered_indices_loop0_loop0
   (iter : core.slice.iter.Iter Std.Usize) (seen : Slice Bool)
@@ -110401,7 +123298,7 @@ def parse.covered_indices_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::covered_indices]: loop 0:
-    Source: 'src/parse.rs', lines 3532:4-3547:1 -/
+    Source: 'src/parse.rs', lines 3572:4-3587:1 -/
 @[rust_loop]
 def parse.covered_indices_loop0
   (order : Slice Std.Usize)
@@ -110439,7 +123336,7 @@ def parse.covered_indices_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::covered_indices]:
-    Source: 'src/parse.rs', lines 3530:0-3547:1 -/
+    Source: 'src/parse.rs', lines 3570:0-3587:1 -/
 def parse.covered_indices
   (order : Slice Std.Usize) (covered : Slice (Std.Usize × Std.Usize))
   (seen : Slice Bool) :
@@ -110451,7 +123348,7 @@ def parse.covered_indices
   parse.covered_indices_loop0 order iter seen 0#usize
 
 /-- [leap_kernel::parse::keep_earliest::{impl core::ops::function::FnOnce<(&'_0 (usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>),), bool> for leap_kernel::parse::keep_earliest::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 3235:32-3235:61 -/
+    Source: 'src/parse.rs', lines 3275:32-3275:61 -/
 def
   parse.keep_earliest.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PairUsizeErrorDiagnosticBool.call_once
   (c : parse.keep_earliest.closure)
@@ -110462,7 +123359,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (c < best))
 
 /-- Trait implementation: [leap_kernel::parse::keep_earliest::{impl core::ops::function::FnOnce<(&'_0 (usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>),), bool> for leap_kernel::parse::keep_earliest::{closure}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 3235:32-3235:61 -/
+    Source: 'src/parse.rs', lines 3275:32-3275:61 -/
 @[reducible]
 def
   parse.keep_earliest.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PairUsizeErrorDiagnosticBool
@@ -110473,7 +123370,7 @@ def
 }
 
 /-- [leap_kernel::parse::keep_earliest]:
-    Source: 'src/parse.rs', lines 3234:0-3238:1 -/
+    Source: 'src/parse.rs', lines 3274:0-3278:1 -/
 def parse.keep_earliest
   (slot : Option (Std.Usize × (error_ast.Error error.Diagnostic)))
   (failure : (Std.Usize × (error_ast.Error error.Diagnostic))) :
@@ -110490,7 +123387,7 @@ def parse.keep_earliest
   else _root_.Aeneas.Std.Result.ok slot
 
 /-- [leap_kernel::parse::recheck_run]: loop 0:
-    Source: 'src/parse.rs', lines 3563:4-3577:1 -/
+    Source: 'src/parse.rs', lines 3603:4-3617:1 -/
 @[rust_loop]
 def parse.recheck_run_loop
   (state : parse.RecheckState) (t : term.Terms) (s : nbe.Store)
@@ -110531,7 +123428,7 @@ def parse.recheck_run_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::recheck_run]:
-    Source: 'src/parse.rs', lines 3561:0-3577:1 -/
+    Source: 'src/parse.rs', lines 3601:0-3617:1 -/
 def parse.recheck_run
   (state : parse.RecheckState) (progress : parse.Progress) :
   Result (((Option (Std.Usize × (error_ast.Error error.Diagnostic))) ×
@@ -110543,7 +123440,7 @@ def parse.recheck_run
   _root_.Aeneas.Std.Result.ok ((o, s), progress1)
 
 /-- [leap_kernel::parse::{impl core::ops::function::FnOnce<(leap_kernel::parse::RecheckState<'_0>, &'_1 mut leap_kernel::parse::Progress), (core::option::Option<(usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>)>, leap_kernel::nbe::Store)> for for<'_0_1, '_1_1> leap_kernel::parse::recheck_run<'_0_1, '_1_1>}::call_once]:
-    Source: 'src/parse.rs', lines 3561:0-3577:1 -/
+    Source: 'src/parse.rs', lines 3601:0-3617:1 -/
 def
   parse.recheck_run.Insts.CoreOpsFunctionFnOncePairRecheckStateMut1ProgressPairOptionPairUsizeErrorDiagnosticStore.call_once
   (_ : Unit) (args : (parse.RecheckState × parse.Progress)) :
@@ -110554,7 +123451,7 @@ def
   parse.recheck_run rs p
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::ops::function::FnOnce<(leap_kernel::parse::RecheckState<'_0>, &'_1 mut leap_kernel::parse::Progress), (core::option::Option<(usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>)>, leap_kernel::nbe::Store)> for for<'_0_1, '_1_1> leap_kernel::parse::recheck_run<'_0_1, '_1_1>}]
-    Source: 'src/parse.rs', lines 3561:0-3577:1 -/
+    Source: 'src/parse.rs', lines 3601:0-3617:1 -/
 @[reducible]
 def
   parse.recheck_run.Insts.CoreOpsFunctionFnOncePairRecheckStateMut1ProgressPairOptionPairUsizeErrorDiagnosticStore
@@ -110566,7 +123463,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::recheck::{impl core::ops::function::FnOnce<((usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>),), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::recheck::{closure}}::call_once]:
-    Source: 'src/parse.rs', lines 2666:26-2666:40 -/
+    Source: 'src/parse.rs', lines 2701:26-2701:40 -/
 def
   parse.Input.recheck.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeErrorDiagnosticErrorDiagnostic.call_once
   (_ : parse.Input.recheck.closure)
@@ -110577,7 +123474,7 @@ def
   _root_.Aeneas.Std.Result.ok err
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::recheck::{impl core::ops::function::FnOnce<((usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>),), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::recheck::{closure}}]
-    Source: 'src/parse.rs', lines 2666:26-2666:40 -/
+    Source: 'src/parse.rs', lines 2701:26-2701:40 -/
 @[reducible]
 def
   parse.Input.recheck.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeErrorDiagnosticErrorDiagnostic
@@ -110588,7 +123485,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::recheck]:
-    Source: 'src/parse.rs', lines 2654:4-2674:5 -/
+    Source: 'src/parse.rs', lines 2689:4-2709:5 -/
 def parse.Input.recheck
   (self : parse.Input) (batch : parse.Batch) (seen : Slice Bool)
   (before : Std.Usize) :
@@ -110636,7 +123533,7 @@ def parse.Input.recheck
       })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{impl core::ops::function::FnMut<(&'_0 bool,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{closure}<'_0>}::call_mut]:
-    Source: 'src/parse.rs', lines 2629:80-2629:86 -/
+    Source: 'src/parse.rs', lines 2664:80-2664:86 -/
 def
   parse.Input.settle_batch.closure.Insts.CoreOpsFunctionFnMutTupleShared0BoolBool.call_mut
   (_ : parse.Input.settle_batch.closure) (tupled_args : Bool) :
@@ -110645,7 +123542,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args, ())
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{impl core::ops::function::FnOnce<(&'_0 bool,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 2629:80-2629:86 -/
+    Source: 'src/parse.rs', lines 2664:80-2664:86 -/
 def
   parse.Input.settle_batch.closure.Insts.CoreOpsFunctionFnOnceTupleShared0BoolBool.call_once
   (_ : parse.Input.settle_batch.closure) (b : Bool) : Result Bool := do
@@ -110655,7 +123552,7 @@ def
   _root_.Aeneas.Std.Result.ok b1
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{impl core::ops::function::FnOnce<(&'_0 bool,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 2629:80-2629:86 -/
+    Source: 'src/parse.rs', lines 2664:80-2664:86 -/
 @[reducible]
 def
   parse.Input.settle_batch.closure.Insts.CoreOpsFunctionFnOnceTupleShared0BoolBool
@@ -110665,7 +123562,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{impl core::ops::function::FnMut<(&'_0 bool,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 2629:80-2629:86 -/
+    Source: 'src/parse.rs', lines 2664:80-2664:86 -/
 @[reducible]
 def
   parse.Input.settle_batch.closure.Insts.CoreOpsFunctionFnMutTupleShared0BoolBool
@@ -110677,7 +123574,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch]: loop 0:
-    Source: 'src/parse.rs', lines 2609:8-2625:9 -/
+    Source: 'src/parse.rs', lines 2644:8-2660:9 -/
 @[rust_loop]
 def parse.Input.settle_batch_loop
   (iter : alloc.vec.into_iter.IntoIter parse.Dispatched) (self : parse.Input)
@@ -110747,7 +123644,7 @@ def parse.Input.settle_batch_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch]:
-    Source: 'src/parse.rs', lines 2601:4-2651:5 -/
+    Source: 'src/parse.rs', lines 2636:4-2686:5 -/
 def parse.Input.settle_batch
   (self : parse.Input) (dispatched : alloc.vec.Vec parse.Dispatched)
   (batch : parse.Batch) :
@@ -110847,7 +123744,7 @@ def parse.Input.settle_batch
     _root_.Aeneas.Std.Result.ok (r, { self2 with t := c })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_queued::{impl core::ops::function::FnOnce<(&'_1 mut leap_kernel::parse::Input,), core::result::Result<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::parse::{leap_kernel::parse::Input}::check_queued::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 2787:21-2790:9 -/
+    Source: 'src/parse.rs', lines 2822:21-2825:9 -/
 def
   parse.Input.check_queued.closure.Insts.CoreOpsFunctionFnOnceTupleMut1InputResultTupleErrorDiagnostic.call_once
   (c : parse.Input.check_queued.closure) (tupled_args : parse.Input) :
@@ -110863,7 +123760,7 @@ def
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, tupled_args1)
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_queued::{impl core::ops::function::FnOnce<(&'_1 mut leap_kernel::parse::Input,), core::result::Result<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::parse::{leap_kernel::parse::Input}::check_queued::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 2787:21-2790:9 -/
+    Source: 'src/parse.rs', lines 2822:21-2825:9 -/
 @[reducible]
 def
   parse.Input.check_queued.closure.Insts.CoreOpsFunctionFnOnceTupleMut1InputResultTupleErrorDiagnostic
@@ -110875,7 +123772,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_queued]:
-    Source: 'src/parse.rs', lines 2783:4-2791:5 -/
+    Source: 'src/parse.rs', lines 2818:4-2826:5 -/
 def parse.Input.check_queued
   (self : parse.Input) (store_budget : (Std.Usize × Std.Usize)) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -110890,7 +123787,7 @@ def parse.Input.check_queued
       self store_budget
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::clique_complete]:
-    Source: 'src/parse.rs', lines 2774:4-2782:5 -/
+    Source: 'src/parse.rs', lines 2809:4-2817:5 -/
 def parse.Input.clique_complete
   (self : parse.Input) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -110928,7 +123825,7 @@ def parse.Input.clique_complete
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::flush::{impl core::ops::function::FnOnce<((),), core::result::Result<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::parse::{leap_kernel::parse::Input}::flush::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 2770:81-2770:108 -/
+    Source: 'src/parse.rs', lines 2805:81-2805:108 -/
 def
   parse.Input.flush.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
   (c : parse.Input.flush.closure) (_ : Unit) :
@@ -110937,7 +123834,7 @@ def
   parse.Input.clique_complete c
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::flush::{impl core::ops::function::FnOnce<((),), core::result::Result<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::parse::{leap_kernel::parse::Input}::flush::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 2770:81-2770:108 -/
+    Source: 'src/parse.rs', lines 2805:81-2805:108 -/
 @[reducible]
 def
   parse.Input.flush.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic
@@ -110963,7 +123860,7 @@ def parse.transaction.Input.transaction_result
   else _root_.Aeneas.Std.Result.ok (result, self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::flush]:
-    Source: 'src/parse.rs', lines 2768:4-2772:5
+    Source: 'src/parse.rs', lines 2803:4-2807:5
     Visibility: public -/
 def parse.Input.flush
   (self : parse.Input) :
@@ -110984,7 +123881,7 @@ def parse.Input.flush
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::clear_dependencies]:
-    Source: 'src/parse.rs', lines 2537:4-2542:5 -/
+    Source: 'src/parse.rs', lines 2572:4-2577:5 -/
 def parse.Input.clear_dependencies
   (self : parse.Input) : Result parse.Input := do
   let nm ←
@@ -111002,7 +123899,7 @@ def parse.Input.clear_dependencies
     }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::in_root_view::{impl core::ops::function::FnOnce<(u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::in_root_view::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 648:35-648:64 -/
+    Source: 'src/parse.rs', lines 661:35-661:64 -/
 def
   parse.Input.in_root_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
   (c : parse.Input.in_root_view.closure) (tupled_args : Std.U32) :
@@ -111011,7 +123908,7 @@ def
   parse.views.Input.current_module_is c tupled_args
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::in_root_view::{impl core::ops::function::FnOnce<(u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::in_root_view::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 648:35-648:64 -/
+    Source: 'src/parse.rs', lines 661:35-661:64 -/
 @[reducible]
 def parse.Input.in_root_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool :
   core.ops.function.FnOnce parse.Input.in_root_view.closure Std.U32 Bool := {
@@ -111020,7 +123917,7 @@ def parse.Input.in_root_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool :
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::in_root_view]:
-    Source: 'src/parse.rs', lines 647:4-649:5 -/
+    Source: 'src/parse.rs', lines 660:4-662:5 -/
 def parse.Input.in_root_view (self : parse.Input) : Result Bool := do
   core.option.Option.is_some_and
     parse.Input.in_root_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool
@@ -113629,7 +126526,7 @@ def declaration.Declaration.names
     _root_.Aeneas.Std.Result.ok (names, alloc.vec.Vec.new Std.U32)
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed::{impl core::ops::function::FnOnce<(u32,), bool> for leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed::{closure}<'_0>}::call_once]:
-    Source: 'src/parse/views.rs', lines 1339:42-1339:99 -/
+    Source: 'src/parse/views.rs', lines 1354:42-1354:99 -/
 def
   parse.views.Input.register_installed.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
   (c : parse.views.Input.register_installed.closure) (tupled_args : Std.U32) :
@@ -113642,7 +126539,7 @@ def
   _root_.Aeneas.Std.Result.ok (core.option.Option.is_some o)
 
 /-- Trait implementation: [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed::{impl core::ops::function::FnOnce<(u32,), bool> for leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed::{closure}<'_0>}]
-    Source: 'src/parse/views.rs', lines 1339:42-1339:99 -/
+    Source: 'src/parse/views.rs', lines 1354:42-1354:99 -/
 @[reducible]
 def
   parse.views.Input.register_installed.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool
@@ -113653,7 +126550,7 @@ def
 }
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed]: loop 0:
-    Source: 'src/parse/views.rs', lines 1311:8-1314:9 -/
+    Source: 'src/parse/views.rs', lines 1326:8-1329:9 -/
 @[rust_loop]
 def parse.views.Input.register_installed_loop0
   (types : Slice Std.U32) (self : parse.Input)
@@ -113673,7 +126570,7 @@ def parse.views.Input.register_installed_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed]: loop 1:
-    Source: 'src/parse/views.rs', lines 1321:12-1342:5 -/
+    Source: 'src/parse/views.rs', lines 1336:12-1357:5 -/
 @[rust_loop]
 def parse.views.Input.register_installed_loop1
   (i : parse.Input) (installed : alloc.vec.Vec Std.U32) (i1 : Std.Usize)
@@ -113696,7 +126593,7 @@ def parse.views.Input.register_installed_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed]: loop 2:
-    Source: 'src/parse/views.rs', lines 1330:8-1335:9 -/
+    Source: 'src/parse/views.rs', lines 1345:8-1350:9 -/
 @[rust_loop]
 def parse.views.Input.register_installed_loop2
   (self : parse.Input) (installed : alloc.vec.Vec Std.U32) (changed : Bool)
@@ -113719,7 +126616,7 @@ def parse.views.Input.register_installed_loop2
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::register_installed]:
-    Source: 'src/parse/views.rs', lines 1308:4-1342:5 -/
+    Source: 'src/parse/views.rs', lines 1323:4-1357:5 -/
 def parse.views.Input.register_installed
   (self : parse.Input) (names : Slice Std.U32) (types : Slice Std.U32) :
   Result parse.Input
@@ -113760,7 +126657,7 @@ def parse.views.Input.register_installed
   else _root_.Aeneas.Std.Result.ok self4
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::screen_copy_names]: loop 0:
-    Source: 'src/parse/views.rs', lines 1164:14-1169:5 -/
+    Source: 'src/parse/views.rs', lines 1179:14-1184:5 -/
 @[rust_loop]
 def parse.views.Input.screen_copy_names_loop
   (names : Slice Std.U32) (self : parse.Input) (i : Std.Usize) :
@@ -113780,7 +126677,7 @@ def parse.views.Input.screen_copy_names_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::screen_copy_names]:
-    Source: 'src/parse/views.rs', lines 1162:4-1169:5 -/
+    Source: 'src/parse/views.rs', lines 1177:4-1184:5 -/
 @[reducible]
 def parse.views.Input.screen_copy_names
   (self : parse.Input) (names : Slice Std.U32) :
@@ -115417,8 +128314,21 @@ def error.KernelException.Insts.CoreFmtDebug : core.fmt.Debug
   fmt := error.KernelException.Insts.CoreFmtDebug.fmt
 }
 
+/-- [leap_kernel::error::{leap_kernel::error::Diagnostic}::vlean_refusal]:
+    Source: 'src/error.rs', lines 246:4-251:5
+    Visibility: public -/
+def error.Diagnostic.vlean_refusal
+  (self : error.Diagnostic) :
+  Result (Option vlean.verifier.RefusalDiagnostic)
+  := do
+  match self.presentation with
+  | error.Presentation.VleanRefusal boxed =>
+    let (_, rd) := boxed
+    _root_.Aeneas.Std.Result.ok (some rd)
+  | _ => _root_.Aeneas.Std.Result.ok none
+
 /-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::provisional_constants]:
-    Source: 'src/error.rs', lines 319:4-321:5
+    Source: 'src/error.rs', lines 335:4-337:5
     Visibility: public -/
 def error.ErrorDiagnostic.provisional_constants
   (self : error_ast.Error error.Diagnostic) :
@@ -115427,10 +128337,20 @@ def error.ErrorDiagnostic.provisional_constants
   let d ← error.ErrorDiagnostic.diagnostic self
   _root_.Aeneas.Std.Result.ok (alloc.vec.Vec.deref d.provisional_constants)
 
+/-- [leap_kernel::error::{leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::vlean_refusal]:
+    Source: 'src/error.rs', lines 380:4-382:5
+    Visibility: public -/
+def error.ErrorDiagnostic.vlean_refusal
+  (self : error_ast.Error error.Diagnostic) :
+  Result (Option vlean.verifier.RefusalDiagnostic)
+  := do
+  let d ← error.ErrorDiagnostic.diagnostic self
+  error.Diagnostic.vlean_refusal d
+
 mutual
 
 /-- [leap_kernel::error::{leap_kernel::error::Storage}::show]:
-    Source: 'src/error.rs', lines 448:4-466:5 -/
+    Source: 'src/error.rs', lines 472:4-490:5 -/
 def error.Storage.show
   (self : error.Storage) (e : Std.U32) (depth : Std.Usize) :
   Result String
@@ -115610,7 +128530,7 @@ def error.Storage.show
 partial_fixpoint
 
 /-- [leap_kernel::error::{leap_kernel::error::Storage}::show::{impl core::ops::function::Fn<(u32,), alloc::string::String> for leap_kernel::error::{leap_kernel::error::Storage}::show::{closure}<'_0, '_1>}::call]:
-    Source: 'src/error.rs', lines 452:18-452:45 -/
+    Source: 'src/error.rs', lines 476:18-476:45 -/
 def error.Storage.show.closure.Insts.CoreOpsFunctionFnTupleU32String.call
   (c : error.Storage.show.closure) (tupled_args : Std.U32) :
   Result String
@@ -115623,7 +128543,7 @@ partial_fixpoint
 end
 
 /-- [leap_kernel::error::{impl core::fmt::Display for leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::fmt]: loop 0:
-    Source: 'src/error.rs', lines 414:23-443:5
+    Source: 'src/error.rs', lines 437:23-467:5
     Visibility: public -/
 @[rust_loop]
 def error_ast.ErrorDiagnostic.Insts.CoreFmtDisplay.fmt_loop
@@ -115654,7 +128574,7 @@ def error_ast.ErrorDiagnostic.Insts.CoreFmtDisplay.fmt_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::error::{impl core::fmt::Display for leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}::fmt]:
-    Source: 'src/error.rs', lines 412:4-443:5
+    Source: 'src/error.rs', lines 435:4-467:5
     Visibility: public -/
 def error_ast.ErrorDiagnostic.Insts.CoreFmtDisplay.fmt
   (self : error_ast.Error error.Diagnostic) (f : core.fmt.Formatter) :
@@ -115716,10 +128636,13 @@ def error_ast.ErrorDiagnostic.Insts.CoreFmtDisplay.fmt
             116#u8, 104#u8, 32#u8, 192#u8, 1#u8, 41#u8, 0#u8
             ]) (Array.make 5#usize [ a, a1, a2, a3, a4 ])
       core.fmt.Formatter.write_fmt f1 a5
+    | error.Presentation.VleanRefusal boxed =>
+      let (s2, _) := boxed
+      alloc.string.String.Insts.CoreFmtDisplay.fmt s2 f1
   | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- Trait implementation: [leap_kernel::error::{impl core::fmt::Display for leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>}]
-    Source: 'src/error.rs', lines 411:0-444:1 -/
+    Source: 'src/error.rs', lines 434:0-468:1 -/
 @[reducible]
 def error_ast.ErrorDiagnostic.Insts.CoreFmtDisplay : core.fmt.Display
   (error_ast.Error error.Diagnostic) := {
@@ -115995,7 +128918,7 @@ def flat.HASH : Array Std.U8 24#usize :=
 
 /-- [leap_kernel::flat::VERSION]
     Source: 'src/flat.rs', lines 33:0-33:24 -/
-@[global_simps, irreducible] def flat.VERSION : Std.U64 := 10#u64
+@[global_simps, irreducible] def flat.VERSION : Std.U64 := 11#u64
 
 /-- [leap_kernel::flat::MAGIC]
     Source: 'src/flat.rs', lines 32:0-32:36 -/
@@ -118256,7 +131179,7 @@ impl_def json.Elements.Insts.CoreIterTraitsIteratorIteratorValue :
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::base_decl::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::base_decl::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 846:43-846:65 -/
+    Source: 'src/parse.rs', lines 866:43-866:65 -/
 def
   parse.Input.base_decl.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticShared0Str.call_once
   (_ : parse.Input.base_decl.closure) (_ : error_ast.Error error.Diagnostic) :
@@ -118265,7 +131188,7 @@ def
   _root_.Aeneas.Std.Result.ok (toStr "invalid isUnsafe")
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::base_decl::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::base_decl::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 846:43-846:65 -/
+    Source: 'src/parse.rs', lines 866:43-866:65 -/
 @[reducible]
 def
   parse.Input.base_decl.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticShared0Str
@@ -118276,7 +131199,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::name::{closure}}::call_once]:
-    Source: 'src/parse.rs', lines 812:24-812:54 -/
+    Source: 'src/parse.rs', lines 832:24-832:54 -/
 def
   parse.Input.name.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
   (_ : parse.Input.name.closure) (_ : Unit) :
@@ -118287,7 +131210,7 @@ def
     "unknown name index")
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::name::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::name::{closure}}]
-    Source: 'src/parse.rs', lines 812:24-812:54 -/
+    Source: 'src/parse.rs', lines 832:24-832:54 -/
 @[reducible]
 def parse.Input.name.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic :
   core.ops.function.FnOnce parse.Input.name.closure Unit (error_ast.Error
@@ -118484,7 +131407,7 @@ def ingest.index
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name]:
-    Source: 'src/parse.rs', lines 809:4-813:5 -/
+    Source: 'src/parse.rs', lines 829:4-833:5 -/
 def parse.Input.name
   (self : parse.Input) (v : json.Value) :
   Result (core.result.Result Std.U32 (error_ast.Error error.Diagnostic))
@@ -118500,7 +131423,7 @@ def parse.Input.name
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::names]: loop 0:
-    Source: 'src/parse.rs', lines 833:8-835:9 -/
+    Source: 'src/parse.rs', lines 853:8-855:9 -/
 @[rust_loop]
 def parse.Input.impl.names_loop
   (iter : json.Elements) (self : parse.Input) (names : alloc.vec.Vec Std.U32) :
@@ -118523,7 +131446,7 @@ def parse.Input.impl.names_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::names]:
-    Source: 'src/parse.rs', lines 831:4-837:5 -/
+    Source: 'src/parse.rs', lines 851:4-857:5 -/
 def parse.Input.impl.names
   (self : parse.Input) (v : json.Value) :
   Result (core.result.Result (alloc.vec.Vec Std.U32) (error_ast.Error
@@ -118545,7 +131468,7 @@ def parse.Input.impl.names
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::expr::{closure}}::call_once]:
-    Source: 'src/parse.rs', lines 829:24-829:60 -/
+    Source: 'src/parse.rs', lines 849:24-849:60 -/
 def
   parse.Input.expr.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
   (_ : parse.Input.expr.closure) (_ : Unit) :
@@ -118556,7 +131479,7 @@ def
     "unknown expression index")
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::expr::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::expr::{closure}}]
-    Source: 'src/parse.rs', lines 829:24-829:60 -/
+    Source: 'src/parse.rs', lines 849:24-849:60 -/
 @[reducible]
 def parse.Input.expr.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic :
   core.ops.function.FnOnce parse.Input.expr.closure Unit (error_ast.Error
@@ -118566,7 +131489,7 @@ def parse.Input.expr.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic :
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr]:
-    Source: 'src/parse.rs', lines 826:4-830:5 -/
+    Source: 'src/parse.rs', lines 846:4-850:5 -/
 def parse.Input.expr
   (self : parse.Input) (v : json.Value) :
   Result (core.result.Result Std.U32 (error_ast.Error error.Diagnostic))
@@ -118582,7 +131505,7 @@ def parse.Input.expr
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::constant_name]:
-    Source: 'src/parse.rs', lines 814:4-816:5 -/
+    Source: 'src/parse.rs', lines 834:4-836:5 -/
 def parse.Input.constant_name
   (self : parse.Input) (v : json.Value) :
   Result (core.result.Result Std.U32 (error_ast.Error error.Diagnostic))
@@ -118611,7 +131534,7 @@ def json.Value.as_bool
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::base_decl]:
-    Source: 'src/parse.rs', lines 838:4-858:5 -/
+    Source: 'src/parse.rs', lines 858:4-878:5 -/
 def parse.Input.base_decl
   (self : parse.Input) (v : json.Value) (kind : env.Kind) :
   Result (core.result.Result env.Decl (error_ast.Error error.Diagnostic))
@@ -118690,7 +131613,7 @@ def parse.Input.base_decl
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::constant_names]: loop 0:
-    Source: 'src/parse.rs', lines 820:8-823:9 -/
+    Source: 'src/parse.rs', lines 840:8-843:9 -/
 @[rust_loop]
 def parse.Input.constant_names_loop
   (self : parse.Input) (names : alloc.vec.Vec Std.U32) (i : Std.Usize) :
@@ -118713,7 +131636,7 @@ def parse.Input.constant_names_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::constant_names]:
-    Source: 'src/parse.rs', lines 817:4-825:5 -/
+    Source: 'src/parse.rs', lines 837:4-845:5 -/
 def parse.Input.constant_names
   (self : parse.Input) (v : json.Value) :
   Result (core.result.Result (alloc.vec.Vec Std.U32) (error_ast.Error
@@ -118727,7 +131650,7 @@ def parse.Input.constant_names
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok r
 
 /-- [leap_kernel::parse::flag::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::flag::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 423:17-423:59 -/
+    Source: 'src/parse.rs', lines 425:17-425:59 -/
 def
   parse.flag.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : parse.flag.closure) (_ : error_ast.Error error.Diagnostic) :
@@ -118749,7 +131672,7 @@ def
     error_ast.ErrorDiagnostic.Insts.CoreConvertFromString s1
 
 /-- Trait implementation: [leap_kernel::parse::flag::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::flag::{closure}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 423:17-423:59 -/
+    Source: 'src/parse.rs', lines 425:17-425:59 -/
 @[reducible]
 def
   parse.flag.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -118760,7 +131683,7 @@ def
 }
 
 /-- [leap_kernel::parse::flag]:
-    Source: 'src/parse.rs', lines 420:0-424:1 -/
+    Source: 'src/parse.rs', lines 422:0-426:1 -/
 def parse.flag
   (v : json.Value) (k : Str) :
   Result (core.result.Result Bool (error_ast.Error error.Diagnostic))
@@ -118776,7 +131699,7 @@ def parse.flag
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::uint::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::uint::{closure#2}}::call_once]:
-    Source: 'src/parse.rs', lines 418:17-418:47 -/
+    Source: 'src/parse.rs', lines 420:17-420:47 -/
 def
   parse.uint.closure_2.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorErrorDiagnostic.call_once
   (_ : parse.uint.closure_2) (_ : core.num.error.TryFromIntError) :
@@ -118787,7 +131710,7 @@ def
     "integer too large")
 
 /-- Trait implementation: [leap_kernel::parse::uint::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::uint::{closure#2}}]
-    Source: 'src/parse.rs', lines 418:17-418:47 -/
+    Source: 'src/parse.rs', lines 420:17-420:47 -/
 @[reducible]
 def
   parse.uint.closure_2.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorErrorDiagnostic
@@ -118798,13 +131721,13 @@ def
 }
 
 /-- [leap_kernel::parse::uint::{impl core::ops::function::FnOnce<(u32,), usize> for leap_kernel::parse::uint::{closure#1}}::call_once]:
-    Source: 'src/parse.rs', lines 417:13-417:27 -/
+    Source: 'src/parse.rs', lines 419:13-419:27 -/
 def parse.uint.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Usize.call_once
   (_ : parse.uint.closure_1) (tupled_args : Std.U32) : Result Std.Usize := do
   _root_.Aeneas.Std.Result.ok (UScalar.cast .Usize tupled_args)
 
 /-- Trait implementation: [leap_kernel::parse::uint::{impl core::ops::function::FnOnce<(u32,), usize> for leap_kernel::parse::uint::{closure#1}}]
-    Source: 'src/parse.rs', lines 417:13-417:27 -/
+    Source: 'src/parse.rs', lines 419:13-419:27 -/
 @[reducible]
 def parse.uint.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Usize :
   core.ops.function.FnOnce parse.uint.closure_1 Std.U32 Std.Usize := {
@@ -118813,7 +131736,7 @@ def parse.uint.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Usize :
 }
 
 /-- [leap_kernel::parse::uint::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), &'_0 str> for leap_kernel::parse::uint::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 415:17-415:51 -/
+    Source: 'src/parse.rs', lines 417:17-417:51 -/
 def
   parse.uint.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticShared0Str.call_once
   (_ : parse.uint.closure) (_ : error_ast.Error error.Diagnostic) :
@@ -118822,7 +131745,7 @@ def
   _root_.Aeneas.Std.Result.ok (toStr "expected nonnegative integer")
 
 /-- Trait implementation: [leap_kernel::parse::uint::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), &'_0 str> for leap_kernel::parse::uint::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 415:17-415:51 -/
+    Source: 'src/parse.rs', lines 417:17-417:51 -/
 @[reducible]
 def
   parse.uint.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticShared0Str
@@ -118871,7 +131794,7 @@ def json.Value.as_u64
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::uint]:
-    Source: 'src/parse.rs', lines 411:0-419:1 -/
+    Source: 'src/parse.rs', lines 413:0-421:1 -/
 def parse.uint
   (v : json.Value) (k : Str) :
   Result (core.result.Result Std.Usize (error_ast.Error error.Diagnostic))
@@ -124158,12 +137081,12 @@ def parse.query.Query.Insts.CoreMarkerCopy : core.marker.Copy parse.query.Query
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::live_known]:
-    Source: 'src/parse.rs', lines 2718:4-2720:5 -/
+    Source: 'src/parse.rs', lines 2753:4-2755:5 -/
 def parse.Input.live_known (self : parse.Input) : Result nbe.Known := do
   nbe.Known.new self.env synthetic.Context.LIVE
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::pooled_verdicts]: loop 1:
-    Source: 'src/parse.rs', lines 2709:16-2711:17 -/
+    Source: 'src/parse.rs', lines 2744:16-2746:17 -/
 @[rust_loop]
 def parse.Input.pooled_verdicts_loop0_loop0
   (iter : std.collections.hash.map.Iter Std.U32 Bool) (i : parse.Input)
@@ -124191,7 +137114,7 @@ def parse.Input.pooled_verdicts_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::pooled_verdicts]: loop 0:
-    Source: 'src/parse.rs', lines 2707:8-2714:9 -/
+    Source: 'src/parse.rs', lines 2742:8-2749:9 -/
 @[rust_loop]
 def parse.Input.pooled_verdicts_loop0
   (i : parse.Input) (known : nbe.Known)
@@ -124227,7 +137150,7 @@ def parse.Input.pooled_verdicts_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::pooled_verdicts]:
-    Source: 'src/parse.rs', lines 2701:4-2716:5 -/
+    Source: 'src/parse.rs', lines 2736:4-2751:5 -/
 def parse.Input.pooled_verdicts
   (self : parse.Input) (known : nbe.Known) :
   Result (std.collections.hash.map.HashMap Std.U32 Bool
@@ -125695,7 +138618,7 @@ def parse.views.Input.declared
   else _root_.Aeneas.Std.Result.ok false
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::repeated]:
-    Source: 'src/parse/views.rs', lines 1127:4-1129:5
+    Source: 'src/parse/views.rs', lines 1142:4-1144:5
     Visibility: public -/
 def parse.views.Input.repeated
   (self : parse.Input) (n : Std.U32) : Result Bool := do
@@ -125715,14 +138638,14 @@ def parse.views.Input.repeated
       PairU32U32.Insts.Leap_kernelStoragePageRecord self.views.local n
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::view_generation]:
-    Source: 'src/parse/views.rs', lines 1131:4-1133:5
+    Source: 'src/parse/views.rs', lines 1146:4-1148:5
     Visibility: public -/
 def parse.views.Input.view_generation
   (self : parse.Input) : Result Std.U64 := do
   _root_.Aeneas.Std.Result.ok self.views.generation
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::read_name_part]:
-    Source: 'src/parse/views.rs', lines 1136:4-1140:5 -/
+    Source: 'src/parse/views.rs', lines 1151:4-1155:5 -/
 def parse.views.Input.read_name_part
   (self : parse.Input) (part : Str) : Result parse.Input := do
   let i ← core.str.Str.len part
@@ -125738,7 +138661,7 @@ def parse.views.Input.read_name_part
   else _root_.Aeneas.Std.Result.ok self
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::check_quotient_bucket]: loop 0:
-    Source: 'src/parse/views.rs', lines 1248:8-1264:5 -/
+    Source: 'src/parse/views.rs', lines 1263:8-1279:5 -/
 @[rust_loop]
 def parse.views.Input.check_quotient_bucket_loop
   (candidates : Slice Std.U32) (kind : Str) (self : parse.Input)
@@ -125827,7 +138750,7 @@ def parse.views.Input.check_quotient_bucket_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::check_quotient_bucket]:
-    Source: 'src/parse/views.rs', lines 1245:4-1264:5 -/
+    Source: 'src/parse/views.rs', lines 1260:4-1279:5 -/
 @[reducible]
 def parse.views.Input.check_quotient_bucket
   (self : parse.Input) (candidates : Slice Std.U32) (kind : Str) :
@@ -125837,7 +138760,7 @@ def parse.views.Input.check_quotient_bucket
     (alloc.vec.Vec.new Std.U32) 0#usize
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::check_quotient_members]: loop 0:
-    Source: 'src/parse/views.rs', lines 1234:8-1242:5 -/
+    Source: 'src/parse/views.rs', lines 1249:8-1257:5 -/
 @[rust_loop]
 def parse.views.Input.check_quotient_members_loop
   (iter : core.array.iter.IntoIter (Str × Str) 3#usize) (self : parse.Input) :
@@ -125893,7 +138816,7 @@ def parse.views.Input.check_quotient_members_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::check_quotient_members]:
-    Source: 'src/parse/views.rs', lines 1233:4-1242:5 -/
+    Source: 'src/parse/views.rs', lines 1248:4-1257:5 -/
 def parse.views.Input.check_quotient_members
   (self : parse.Input) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -126567,14 +139490,14 @@ def parse.StreamMemo.propagate_pair
     _root_.Aeneas.Std.Result.ok { self1 with deps_ok := v }
 
 /-- [leap_kernel::parse::{impl core::clone::Clone for leap_kernel::parse::DecimalCounter}::clone]:
-    Source: 'src/parse.rs', lines 442:9-442:14
+    Source: 'src/parse.rs', lines 444:9-444:14
     Visibility: public -/
 def parse.DecimalCounter.Insts.CoreCloneClone.clone
   (self : parse.DecimalCounter) : Result parse.DecimalCounter := do
   _root_.Aeneas.Std.Result.ok self
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::clone::Clone for leap_kernel::parse::DecimalCounter}]
-    Source: 'src/parse.rs', lines 442:9-442:14 -/
+    Source: 'src/parse.rs', lines 444:9-444:14 -/
 @[reducible]
 def parse.DecimalCounter.Insts.CoreCloneClone : core.clone.Clone
   parse.DecimalCounter := {
@@ -126582,7 +139505,7 @@ def parse.DecimalCounter.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::marker::Copy for leap_kernel::parse::DecimalCounter}]
-    Source: 'src/parse.rs', lines 442:16-442:20 -/
+    Source: 'src/parse.rs', lines 444:16-444:20 -/
 @[reducible]
 def parse.DecimalCounter.Insts.CoreMarkerCopy : core.marker.Copy
   parse.DecimalCounter := {
@@ -126590,7 +139513,7 @@ def parse.DecimalCounter.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::DecimalCounter}::encode]: loop 0:
-    Source: 'src/parse.rs', lines 475:12-479:13 -/
+    Source: 'src/parse.rs', lines 477:12-481:13 -/
 @[rust_loop]
 def parse.DecimalCounter.encode_loop
   (n : Std.Usize) (tmp : Array Std.U8 20#usize) (v : Std.Usize)
@@ -126610,7 +139533,7 @@ def parse.DecimalCounter.encode_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::DecimalCounter}::encode]:
-    Source: 'src/parse.rs', lines 467:4-521:5 -/
+    Source: 'src/parse.rs', lines 469:4-523:5 -/
 def parse.DecimalCounter.encode
   (n : Std.Usize) : Result parse.DecimalCounter := do
   let tmp := Array.repeat 20#usize 0#u8
@@ -126699,13 +139622,13 @@ def parse.DecimalCounter.encode
       }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::DecimalCounter}::new]:
-    Source: 'src/parse.rs', lines 462:4-464:5 -/
+    Source: 'src/parse.rs', lines 464:4-466:5 -/
 def parse.DecimalCounter.new
   (n : Std.Usize) : Result parse.DecimalCounter := do
   parse.DecimalCounter.encode n
 
 /-- [leap_kernel::parse::match_digits_cold]: loop 0:
-    Source: 'src/parse.rs', lines 616:8-620:9 -/
+    Source: 'src/parse.rs', lines 618:8-622:9 -/
 @[rust_loop]
 def parse.match_digits_cold_loop
   (buf : Array Std.U8 20#usize) (v : Std.Usize) (pos : Std.Usize) :
@@ -126724,7 +139647,7 @@ def parse.match_digits_cold_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::match_digits_cold]:
-    Source: 'src/parse.rs', lines 608:0-623:1 -/
+    Source: 'src/parse.rs', lines 610:0-625:1 -/
 def parse.match_digits_cold
   (value : Std.Usize) (rest : Slice Std.U8) :
   Result (Option (Slice Std.U8))
@@ -126749,7 +139672,7 @@ def parse.match_digits_cold
       core.cmp.PartialEqU8 rest s
 
 /-- [leap_kernel::parse::match_with_brace_eol_cold]:
-    Source: 'src/parse.rs', lines 627:0-635:1 -/
+    Source: 'src/parse.rs', lines 629:0-637:1 -/
 def parse.match_with_brace_eol_cold
   (value : Std.Usize) (rest : Slice Std.U8) :
   Result (Option ((Slice Std.U8) × Bool))
@@ -126778,7 +139701,7 @@ def parse.match_with_brace_eol_cold
   | none => _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::parse::{leap_kernel::parse::DecimalCounter}::match_with_brace_eol]:
-    Source: 'src/parse.rs', lines 524:4-538:5 -/
+    Source: 'src/parse.rs', lines 526:4-540:5 -/
 def parse.DecimalCounter.match_with_brace_eol
   (self : parse.DecimalCounter) (c : ingest.Exact) :
   Result ((Option Bool) × ingest.Exact)
@@ -126834,7 +139757,7 @@ def parse.DecimalCounter.match_with_brace_eol
   | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::parse::{leap_kernel::parse::DecimalCounter}::match_digits]:
-    Source: 'src/parse.rs', lines 541:4-557:5 -/
+    Source: 'src/parse.rs', lines 543:4-559:5 -/
 def parse.DecimalCounter.match_digits
   (self : parse.DecimalCounter) (c : ingest.Exact) :
   Result ((Option Unit) × ingest.Exact)
@@ -126895,7 +139818,7 @@ def parse.DecimalCounter.match_digits
   | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::parse::carry_ascii_pair]: loop 0:
-    Source: 'src/parse.rs', lines 590:4-603:5 -/
+    Source: 'src/parse.rs', lines 592:4-605:5 -/
 @[rust_loop]
 def parse.carry_ascii_pair_loop
   (buf : Array Std.U8 16#usize) (i : Std.Usize) :
@@ -126935,7 +139858,7 @@ def parse.carry_ascii_pair_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::carry_ascii_pair]:
-    Source: 'src/parse.rs', lines 584:0-604:1 -/
+    Source: 'src/parse.rs', lines 586:0-606:1 -/
 def parse.carry_ascii_pair
   (lo : Std.U64) (hi : Std.U64) (len : Std.U8) :
   Result (Std.U64 × Std.U64)
@@ -126963,7 +139886,7 @@ def parse.carry_ascii_pair
   parse.carry_ascii_pair_loop buf2 i1
 
 /-- [leap_kernel::parse::{leap_kernel::parse::DecimalCounter}::bump]:
-    Source: 'src/parse.rs', lines 559:4-577:5 -/
+    Source: 'src/parse.rs', lines 561:4-579:5 -/
 def parse.DecimalCounter.bump
   (self : parse.DecimalCounter) : Result parse.DecimalCounter := do
   let i ← lift (Std.Usize.wrapping_add self.value 1#usize)
@@ -127009,11 +139932,11 @@ def parse.DecimalCounter.bump
   | Sum.inr dc => _root_.Aeneas.Std.Result.ok dc
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::new]:
-    Source: 'src/parse.rs', lines 698:4-736:5
+    Source: 'src/parse.rs', lines 717:4-756:5
     Visibility: public -/
 def parse.Input.new
   (threads : core.num.nonzero.NonZero Std.Usize
-  core.num.niche_types.NonZeroUsizeInner) :
+  core.num.niche_types.NonZeroUsizeInner) (vlean_enabled : Bool) :
   Result parse.Input
   := do
   let t ← term.Terms.new
@@ -127092,27 +140015,28 @@ def parse.Input.new
       views := mv,
       fingerprints := f,
       root := false,
-      root_view := none
+      root_view := none,
+      vlean_enabled
     }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::into_root]:
-    Source: 'src/parse.rs', lines 661:4-664:5 -/
+    Source: 'src/parse.rs', lines 674:4-677:5 -/
 def parse.Input.into_root (self : parse.Input) : Result parse.Input := do
   _root_.Aeneas.Std.Result.ok { self with root := true }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::new_root]:
-    Source: 'src/parse.rs', lines 639:4-641:5
+    Source: 'src/parse.rs', lines 642:4-644:5
     Visibility: public -/
 def parse.Input.new_root
   (threads : core.num.nonzero.NonZero Std.Usize
-  core.num.niche_types.NonZeroUsizeInner) :
+  core.num.niche_types.NonZeroUsizeInner) (vlean_enabled : Bool) :
   Result parse.Input
   := do
-  let i ← parse.Input.new threads
+  let i ← parse.Input.new threads vlean_enabled
   parse.Input.into_root i
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::freeze_views]:
-    Source: 'src/parse.rs', lines 651:4-654:5 -/
+    Source: 'src/parse.rs', lines 664:4-667:5 -/
 def parse.Input.freeze_views
   (self : parse.Input) : Result (parse.FrozenViews × parse.Input) := do
   let mv ← parse.views.ModuleViews.seal self.views
@@ -127120,20 +140044,20 @@ def parse.Input.freeze_views
   _root_.Aeneas.Std.Result.ok (mv1, { self with views := mv })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::thaw_views]:
-    Source: 'src/parse.rs', lines 656:4-658:5 -/
+    Source: 'src/parse.rs', lines 669:4-671:5 -/
 def parse.Input.thaw_views
   (self : parse.Input) (frozen : parse.FrozenViews) : Result parse.Input := do
   let mv ← parse.views.ModuleViews.share frozen
   _root_.Aeneas.Std.Result.ok { self with views := mv }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::{impl core::ops::function::FnOnce<(leap_kernel::parse::Input,), leap_kernel::parse::Input> for leap_kernel::parse::{leap_kernel::parse::Input}::into_root}::call_once]:
-    Source: 'src/parse.rs', lines 661:4-664:5 -/
+    Source: 'src/parse.rs', lines 674:4-677:5 -/
 def parse.Input.into_root.Insts.CoreOpsFunctionFnOnceTupleInputInput.call_once
   (_ : Unit) (args : parse.Input) : Result parse.Input := do
   parse.Input.into_root args
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::{impl core::ops::function::FnOnce<(leap_kernel::parse::Input,), leap_kernel::parse::Input> for leap_kernel::parse::{leap_kernel::parse::Input}::into_root}]
-    Source: 'src/parse.rs', lines 661:4-664:5 -/
+    Source: 'src/parse.rs', lines 674:4-677:5 -/
 @[reducible]
 def parse.Input.into_root.Insts.CoreOpsFunctionFnOnceTupleInputInput :
   core.ops.function.FnOnce Unit parse.Input parse.Input := {
@@ -127142,7 +140066,7 @@ def parse.Input.into_root.Insts.CoreOpsFunctionFnOnceTupleInputInput :
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::ensure_reads]:
-    Source: 'src/parse.rs', lines 667:4-672:5 -/
+    Source: 'src/parse.rs', lines 680:4-685:5 -/
 def parse.Input.ensure_reads
   (self : parse.Input) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -127157,7 +140081,7 @@ def parse.Input.ensure_reads
   else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok ())
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::ensure_quiescent]:
-    Source: 'src/parse.rs', lines 682:4-693:5 -/
+    Source: 'src/parse.rs', lines 695:4-706:5 -/
 def parse.Input.ensure_quiescent
   (self : parse.Input) :
   Result (core.result.Result Unit core.io.error.Error)
@@ -127205,7 +140129,7 @@ def parse.Input.ensure_quiescent
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::bind_checkers]:
-    Source: 'src/parse.rs', lines 695:4-697:5
+    Source: 'src/parse.rs', lines 708:4-710:5
     Visibility: public -/
 def parse.Input.bind_checkers
   (self : parse.Input) (checkers : parse.checkers.Checkers) :
@@ -127214,7 +140138,7 @@ def parse.Input.bind_checkers
   _root_.Aeneas.Std.Result.ok { self with checkers }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::get_decl]:
-    Source: 'src/parse.rs', lines 738:4-740:5
+    Source: 'src/parse.rs', lines 758:4-760:5
     Visibility: public -/
 def parse.Input.get_decl
   (self : parse.Input) («name» : Std.U32) :
@@ -127223,14 +140147,14 @@ def parse.Input.get_decl
   env.Environment.get self.env «name»
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_key]:
-    Source: 'src/parse.rs', lines 742:4-744:5
+    Source: 'src/parse.rs', lines 762:4-764:5
     Visibility: public -/
 def parse.Input.name_key
   (self : parse.Input) («name» : Std.U32) : Result env.NameKey := do
   env.Environment.name_key self.env «name»
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_text]:
-    Source: 'src/parse.rs', lines 746:4-748:5
+    Source: 'src/parse.rs', lines 766:4-768:5
     Visibility: public -/
 def parse.Input.name_text
   (self : parse.Input) («name» : Std.U32) : Result Str := do
@@ -127242,14 +140166,14 @@ def parse.Input.name_text
   _root_.Aeneas.Std.Result.ok (alloc.sync.Arc.deref a1)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_count]:
-    Source: 'src/parse.rs', lines 750:4-752:5
+    Source: 'src/parse.rs', lines 770:4-772:5
     Visibility: public -/
 def parse.Input.name_count (self : parse.Input) : Result Std.Usize := do
   let a ← env.Environment.impl.names self.env
   verified_arena.Arena.len a
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::get_level]:
-    Source: 'src/parse.rs', lines 754:4-756:5
+    Source: 'src/parse.rs', lines 774:4-776:5
     Visibility: public -/
 def parse.Input.get_level
   (self : parse.Input) (level : Std.U32) : Result level_ast.Univ := do
@@ -127258,7 +140182,7 @@ def parse.Input.get_level
     level_ast.Univ.Insts.Leap_kernelStoragePageRecord self.t.u.levels i
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::get_node]:
-    Source: 'src/parse.rs', lines 758:4-760:5
+    Source: 'src/parse.rs', lines 778:4-780:5
     Visibility: public -/
 def parse.Input.get_node
   (self : parse.Input) (expr : Std.U32) : Result expr_ast.Node := do
@@ -127266,7 +140190,7 @@ def parse.Input.get_node
   scope_backend.Storage.unpack s expr
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::term_counts]:
-    Source: 'src/parse.rs', lines 763:4-765:5
+    Source: 'src/parse.rs', lines 783:4-785:5
     Visibility: public -/
 def parse.Input.term_counts
   (self : parse.Input) : Result (Std.Usize × Std.Usize) := do
@@ -127276,13 +140200,13 @@ def parse.Input.term_counts
   _root_.Aeneas.Std.Result.ok (i, i1)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::count]:
-    Source: 'src/parse.rs', lines 768:4-770:5
+    Source: 'src/parse.rs', lines 788:4-790:5
     Visibility: public -/
 def parse.Input.impl.count (self : parse.Input) : Result Std.Usize := do
   _root_.Aeneas.Std.Result.ok self.count
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::str_name]:
-    Source: 'src/parse.rs', lines 772:4-774:5
+    Source: 'src/parse.rs', lines 792:4-794:5
     Visibility: public -/
 def parse.Input.str_name
   (self : parse.Input) («prefix» : Std.U32) (part : Str) :
@@ -127292,7 +140216,7 @@ def parse.Input.str_name
   _root_.Aeneas.Std.Result.ok (i, { self with env := e })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::num_name]:
-    Source: 'src/parse.rs', lines 776:4-778:5
+    Source: 'src/parse.rs', lines 796:4-798:5
     Visibility: public -/
 def parse.Input.num_name
   (self : parse.Input) («prefix» : Std.U32) (part : num_bigint.biguint.BigUint)
@@ -127303,7 +140227,7 @@ def parse.Input.num_name
   _root_.Aeneas.Std.Result.ok (i, { self with env := e })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::level]:
-    Source: 'src/parse.rs', lines 780:4-785:5
+    Source: 'src/parse.rs', lines 800:4-805:5
     Visibility: public -/
 def parse.Input.level
   (self : parse.Input) (level : level_ast.Univ) :
@@ -127324,7 +140248,7 @@ def parse.Input.level
     _root_.Aeneas.Std.Result.ok (i, { self with t })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_node_name]:
-    Source: 'src/parse.rs', lines 787:4-791:5 -/
+    Source: 'src/parse.rs', lines 807:4-811:5 -/
 def parse.Input.check_node_name
   (self : parse.Input) (node : expr_ast.Node) : Result Unit := do
   let s ←
@@ -127342,7 +140266,7 @@ def parse.Input.check_node_name
   | Sum.inr _ => _root_.Aeneas.Std.Result.ok ()
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::node]:
-    Source: 'src/parse.rs', lines 793:4-796:5
+    Source: 'src/parse.rs', lines 813:4-816:5
     Visibility: public -/
 def parse.Input.node
   (self : parse.Input) (node : expr_ast.Node) :
@@ -127391,7 +140315,7 @@ def term.Terms.import_node_with_hints
   _root_.Aeneas.Std.Result.ok (i, { self with scope := s })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::append_node]:
-    Source: 'src/parse.rs', lines 802:4-808:5
+    Source: 'src/parse.rs', lines 822:4-828:5
     Visibility: public -/
 def parse.Input.append_node
   (self : parse.Input) (node : expr_ast.Node) :
@@ -127469,7 +140393,7 @@ def term.Terms.clear_hints (self : term.Terms) : Result term.Terms := do
     { self with scope := { self.scope with hints := th } }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::release_ingest_tables]:
-    Source: 'src/parse.rs', lines 876:4-889:5 -/
+    Source: 'src/parse.rs', lines 896:4-909:5 -/
 def parse.Input.release_ingest_tables
   (self : parse.Input) : Result parse.Input := do
   let im ← parse.IndexMap.Insts.CoreDefaultDefault.default
@@ -127507,7 +140431,7 @@ def parse.Input.release_ingest_tables
     }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner]:
-    Source: 'src/parse.rs', lines 890:4-1029:5 -/
+    Source: 'src/parse.rs', lines 910:4-1049:5 -/
 def parse.Input.read_inner
   {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
   (self : parse.Input) (input : T0) (size : Option Std.U64)
@@ -127857,7 +140781,7 @@ def parse.Input.read_inner
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::read]:
-    Source: 'src/parse.rs', lines 862:4-866:5 -/
+    Source: 'src/parse.rs', lines 882:4-886:5 -/
 def parse.Input.read
   {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
   (self : parse.Input) (input : T0) (size : Option Std.U64) :
@@ -127873,7 +140797,7 @@ def parse.Input.read
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_and_check]:
-    Source: 'src/parse.rs', lines 871:4-875:5 -/
+    Source: 'src/parse.rs', lines 891:4-895:5 -/
 def parse.Input.read_and_check
   {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
   (self : parse.Input) (input : T0) (size : Option Std.U64) :
@@ -127887,7 +140811,7 @@ def parse.Input.read_and_check
   _root_.Aeneas.Std.Result.ok (result, self1.count)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_list]: loop 0:
-    Source: 'src/parse.rs', lines 2397:8-2403:9 -/
+    Source: 'src/parse.rs', lines 2432:8-2438:9 -/
 @[rust_loop]
 def parse.Input.name_list_loop
   (c : ingest.Exact) (self : parse.Input) (names : alloc.vec.Vec Std.U32) :
@@ -127916,7 +140840,7 @@ def parse.Input.name_list_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_list]:
-    Source: 'src/parse.rs', lines 2392:4-2404:5 -/
+    Source: 'src/parse.rs', lines 2427:4-2439:5 -/
 def parse.Input.name_list
   (self : parse.Input) (c : ingest.Exact) :
   Result ((Option (alloc.vec.Vec Std.U32)) × ingest.Exact)
@@ -127929,7 +140853,7 @@ def parse.Input.name_list
   else parse.Input.name_list_loop c1 self (alloc.vec.Vec.new Std.U32)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::skip_name_list]: loop 0:
-    Source: 'src/parse.rs', lines 2384:12-2384:42 -/
+    Source: 'src/parse.rs', lines 2419:12-2419:42 -/
 @[rust_loop]
 def parse.Input.skip_name_list_loop
   (self : parse.Input) (c : ingest.Exact) (a : Array Std.U8 1#usize) :
@@ -127968,7 +140892,7 @@ def parse.Input.skip_name_list_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::skip_name_list]:
-    Source: 'src/parse.rs', lines 2379:4-2390:5 -/
+    Source: 'src/parse.rs', lines 2414:4-2425:5 -/
 def parse.Input.skip_name_list
   (self : parse.Input) (c : ingest.Exact) :
   Result ((Option Unit) × ingest.Exact)
@@ -127987,7 +140911,7 @@ def parse.Input.skip_name_list
     | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_declaration]:
-    Source: 'src/parse.rs', lines 2325:4-2377:5 -/
+    Source: 'src/parse.rs', lines 2360:4-2412:5 -/
 def parse.Input.fast_declaration
   (self : parse.Input) (rest : Slice Std.U8) :
   Result (Option (env.Decl × Std.U32 × Bool × Std.Usize))
@@ -128243,7 +141167,7 @@ def parse.Input.fast_declaration
   | Sum.inr o1 => _root_.Aeneas.Std.Result.ok o1
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#2}<'_0, '_1>}::call_mut]:
-    Source: 'src/parse.rs', lines 1676:86-1676:112 -/
+    Source: 'src/parse.rs', lines 1696:86-1696:112 -/
 def
   parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
   (c : parse.Input.check_kept_handles.closure_2) (tupled_args : Std.U32) :
@@ -128253,7 +141177,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (i < c), c)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#2}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 1676:86-1676:112 -/
+    Source: 'src/parse.rs', lines 1696:86-1696:112 -/
 def
   parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
   (c : parse.Input.check_kept_handles.closure_2) (i : Std.U32) :
@@ -128265,7 +141189,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#2}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 1676:86-1676:112 -/
+    Source: 'src/parse.rs', lines 1696:86-1696:112 -/
 @[reducible]
 def
   parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool
@@ -128276,7 +141200,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#2}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 1676:86-1676:112 -/
+    Source: 'src/parse.rs', lines 1696:86-1696:112 -/
 @[reducible]
 def
   parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool
@@ -128289,7 +141213,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#1}<'_0, '_1>}::call_mut]:
-    Source: 'src/parse.rs', lines 1676:33-1676:58 -/
+    Source: 'src/parse.rs', lines 1696:33-1696:58 -/
 def
   parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
   (c : parse.Input.check_kept_handles.closure_1) (tupled_args : Std.U32) :
@@ -128299,7 +141223,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (i < c), c)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#1}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 1676:33-1676:58 -/
+    Source: 'src/parse.rs', lines 1696:33-1696:58 -/
 def
   parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
   (c : parse.Input.check_kept_handles.closure_1) (i : Std.U32) :
@@ -128311,7 +141235,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#1}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 1676:33-1676:58 -/
+    Source: 'src/parse.rs', lines 1696:33-1696:58 -/
 @[reducible]
 def
   parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool
@@ -128322,7 +141246,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#1}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 1676:33-1676:58 -/
+    Source: 'src/parse.rs', lines 1696:33-1696:58 -/
 @[reducible]
 def
   parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool
@@ -128335,7 +141259,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure}<'_0>}::call_mut]:
-    Source: 'src/parse.rs', lines 1668:78-1668:87 -/
+    Source: 'src/parse.rs', lines 1688:78-1688:87 -/
 def
   parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32.call_mut
   (_ : parse.Input.check_kept_handles.closure) (tupled_args : env.Rule) :
@@ -128344,7 +141268,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.rhs, ())
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 1668:78-1668:87 -/
+    Source: 'src/parse.rs', lines 1688:78-1688:87 -/
 def
   parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnOnceTupleShared0RuleU32.call_once
   (_ : parse.Input.check_kept_handles.closure) (r : env.Rule) :
@@ -128356,7 +141280,7 @@ def
   _root_.Aeneas.Std.Result.ok i
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 1668:78-1668:87 -/
+    Source: 'src/parse.rs', lines 1688:78-1688:87 -/
 @[reducible]
 def
   parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnOnceTupleShared0RuleU32
@@ -128367,7 +141291,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 1668:78-1668:87 -/
+    Source: 'src/parse.rs', lines 1688:78-1688:87 -/
 @[reducible]
 def
   parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32
@@ -128380,7 +141304,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles]: loop 0:
-    Source: 'src/parse.rs', lines 1662:8-1681:5 -/
+    Source: 'src/parse.rs', lines 1682:8-1701:5 -/
 @[rust_loop]
 def parse.Input.check_kept_handles_loop
   (iter : core.slice.iter.Iter Std.U32) (i : parse.Input) (nodes : Std.Usize)
@@ -128509,7 +141433,7 @@ def parse.Input.check_kept_handles_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles]:
-    Source: 'src/parse.rs', lines 1660:4-1681:5 -/
+    Source: 'src/parse.rs', lines 1680:4-1701:5 -/
 def parse.Input.check_kept_handles
   (self : parse.Input) (written : Slice Std.U32) (nodes : Std.Usize) :
   Result Unit
@@ -128560,7 +141484,7 @@ def quotient.add
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::clique_member::{impl core::ops::function::FnOnce<(), leap_kernel::parse::Clique> for leap_kernel::parse::{leap_kernel::parse::Input}::clique_member::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 1761:59-1765:9 -/
+    Source: 'src/parse.rs', lines 1781:59-1785:9 -/
 def
   parse.Input.clique_member.closure.Insts.CoreOpsFunctionFnOnceTupleClique.call_once
   (c : parse.Input.clique_member.closure) (_ : Unit) :
@@ -128573,7 +141497,7 @@ def
   _root_.Aeneas.Std.Result.ok { all := v2, safety := s, defs := v1 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::clique_member::{impl core::ops::function::FnOnce<(), leap_kernel::parse::Clique> for leap_kernel::parse::{leap_kernel::parse::Input}::clique_member::{closure}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 1761:59-1765:9 -/
+    Source: 'src/parse.rs', lines 1781:59-1785:9 -/
 @[reducible]
 def parse.Input.clique_member.closure.Insts.CoreOpsFunctionFnOnceTupleClique :
   core.ops.function.FnOnce parse.Input.clique_member.closure Unit parse.Clique
@@ -128583,7 +141507,7 @@ def parse.Input.clique_member.closure.Insts.CoreOpsFunctionFnOnceTupleClique :
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::clique_member]:
-    Source: 'src/parse.rs', lines 1760:4-1799:5 -/
+    Source: 'src/parse.rs', lines 1780:4-1819:5 -/
 def parse.Input.clique_member
   (self : parse.Input) (d : env.Decl) (all : alloc.vec.Vec Std.U32)
   (safety : declaration.Safety) :
@@ -128719,7 +141643,7 @@ def parse.Input.clique_member
           { self with clique := o2 })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::constant::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::constant::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 1723:37-1723:68 -/
+    Source: 'src/parse.rs', lines 1743:37-1743:68 -/
 def
   parse.Input.constant.closure.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str.call_once
   (_ : parse.Input.constant.closure) (_ : core.num.error.TryFromIntError) :
@@ -128728,7 +141652,7 @@ def
   _root_.Aeneas.Std.Result.ok (toStr "definition height too big")
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::constant::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::constant::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 1723:37-1723:68 -/
+    Source: 'src/parse.rs', lines 1743:37-1743:68 -/
 @[reducible]
 def
   parse.Input.constant.closure.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str
@@ -128739,7 +141663,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::constant]:
-    Source: 'src/parse.rs', lines 1689:4-1755:5 -/
+    Source: 'src/parse.rs', lines 1709:4-1775:5 -/
 def parse.Input.constant
   (self : parse.Input) (v : json.Value) (c : parse.Constant) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -129088,7 +142012,7 @@ def parse.Input.constant
   | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::only_anonymous_namespace_gap]: loop 1:
-    Source: 'src/parse.rs', lines 1584:16-1589:17 -/
+    Source: 'src/parse.rs', lines 1604:16-1609:17 -/
 @[rust_loop]
 def parse.Input.only_anonymous_namespace_gap_loop0_loop0
   (i : parse.Input) (anonymous : Std.U32) (found : Bool) (i1 : Std.Usize)
@@ -129124,7 +142048,7 @@ def parse.Input.only_anonymous_namespace_gap_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::only_anonymous_namespace_gap]: loop 0:
-    Source: 'src/parse.rs', lines 1579:14-1598:5 -/
+    Source: 'src/parse.rs', lines 1599:14-1618:5 -/
 @[rust_loop]
 def parse.Input.only_anonymous_namespace_gap_loop0
   (self : parse.Input) (anonymous : Std.U32) (found : Bool) (i : Std.Usize) :
@@ -129162,14 +142086,14 @@ def parse.Input.only_anonymous_namespace_gap_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::only_anonymous_namespace_gap]:
-    Source: 'src/parse.rs', lines 1576:4-1598:5 -/
+    Source: 'src/parse.rs', lines 1596:4-1618:5 -/
 @[reducible]
 def parse.Input.only_anonymous_namespace_gap
   (self : parse.Input) (anonymous : Std.U32) : Result Bool := do
   parse.Input.only_anonymous_namespace_gap_loop0 self anonymous false 1#usize
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::record]: loop 0:
-    Source: 'src/parse.rs', lines 1641:8-1650:9 -/
+    Source: 'src/parse.rs', lines 1661:8-1670:9 -/
 @[rust_loop]
 def parse.Input.record_loop
   (v : json.Value)
@@ -129193,7 +142117,7 @@ def parse.Input.record_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::record]:
-    Source: 'src/parse.rs', lines 1603:4-1652:5 -/
+    Source: 'src/parse.rs', lines 1623:4-1672:5 -/
 def parse.Input.record
   (self : parse.Input) (v : json.Value) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -129363,7 +142287,7 @@ def expr_ast.universe_args.UniverseArgs.Insts.CoreConvertFromVecU32 :
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::expr_index::{closure}}::call_once]:
-    Source: 'src/parse.rs', lines 1463:24-1463:60 -/
+    Source: 'src/parse.rs', lines 1483:24-1483:60 -/
 def
   parse.Input.expr_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
   (_ : parse.Input.expr_index.closure) (_ : Unit) :
@@ -129374,7 +142298,7 @@ def
     "unknown expression index")
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::expr_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::expr_index::{closure}}]
-    Source: 'src/parse.rs', lines 1463:24-1463:60 -/
+    Source: 'src/parse.rs', lines 1483:24-1483:60 -/
 @[reducible]
 def
   parse.Input.expr_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
@@ -129385,7 +142309,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr_index]:
-    Source: 'src/parse.rs', lines 1460:4-1464:5 -/
+    Source: 'src/parse.rs', lines 1480:4-1484:5 -/
 def parse.Input.expr_index
   (self : parse.Input) (i : ingest.Index) :
   Result (core.result.Result Std.U32 (error_ast.Error error.Diagnostic))
@@ -129396,7 +142320,7 @@ def parse.Input.expr_index
     o ()
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::level_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::level_index::{closure}}::call_once]:
-    Source: 'src/parse.rs', lines 1458:24-1458:58 -/
+    Source: 'src/parse.rs', lines 1478:24-1478:58 -/
 def
   parse.Input.level_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
   (_ : parse.Input.level_index.closure) (_ : Unit) :
@@ -129407,7 +142331,7 @@ def
     "unknown universe index")
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::level_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::level_index::{closure}}]
-    Source: 'src/parse.rs', lines 1458:24-1458:58 -/
+    Source: 'src/parse.rs', lines 1478:24-1478:58 -/
 @[reducible]
 def
   parse.Input.level_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
@@ -129418,7 +142342,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::level_index]:
-    Source: 'src/parse.rs', lines 1455:4-1459:5 -/
+    Source: 'src/parse.rs', lines 1475:4-1479:5 -/
 def parse.Input.level_index
   (self : parse.Input) (i : ingest.Index) :
   Result (core.result.Result Std.U32 (error_ast.Error error.Diagnostic))
@@ -129429,7 +142353,7 @@ def parse.Input.level_index
     o ()
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::name_index::{closure}}::call_once]:
-    Source: 'src/parse.rs', lines 1453:24-1453:54 -/
+    Source: 'src/parse.rs', lines 1473:24-1473:54 -/
 def
   parse.Input.name_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
   (_ : parse.Input.name_index.closure) (_ : Unit) :
@@ -129440,7 +142364,7 @@ def
     "unknown name index")
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::name_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::name_index::{closure}}]
-    Source: 'src/parse.rs', lines 1453:24-1453:54 -/
+    Source: 'src/parse.rs', lines 1473:24-1473:54 -/
 @[reducible]
 def
   parse.Input.name_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
@@ -129451,7 +142375,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_index]:
-    Source: 'src/parse.rs', lines 1450:4-1454:5 -/
+    Source: 'src/parse.rs', lines 1470:4-1474:5 -/
 def parse.Input.name_index
   (self : parse.Input) (i : ingest.Index) :
   Result (core.result.Result Std.U32 (error_ast.Error error.Diagnostic))
@@ -129462,7 +142386,7 @@ def parse.Input.name_index
     o ()
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr_record]: loop 0:
-    Source: 'src/parse.rs', lines 1535:16-1539:13 -/
+    Source: 'src/parse.rs', lines 1555:16-1559:13 -/
 @[rust_loop]
 def parse.Input.expr_record_loop
   (iter : core.slice.iter.Iter ingest.Index) (i : parse.Input)
@@ -129485,7 +142409,7 @@ def parse.Input.expr_record_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr_record]:
-    Source: 'src/parse.rs', lines 1525:4-1573:5 -/
+    Source: 'src/parse.rs', lines 1545:4-1593:5 -/
 def parse.Input.expr_record
   (self : parse.Input) (id : ingest.Index) (expr : ingest.ExprRecord) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -129673,7 +142597,7 @@ def parse.Input.expr_record
         _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::level_record]:
-    Source: 'src/parse.rs', lines 1498:4-1524:5 -/
+    Source: 'src/parse.rs', lines 1518:4-1544:5 -/
 def parse.Input.level_record
   (self : parse.Input) (id : ingest.Index) (level : ingest.LevelRecord) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -129741,7 +142665,7 @@ def parse.Input.level_record
         _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::export_string_prefix]:
-    Source: 'src/parse.rs', lines 1472:4-1481:5 -/
+    Source: 'src/parse.rs', lines 1492:4-1501:5 -/
 def parse.Input.export_string_prefix
   (self : parse.Input) (pre : Std.U32) (part : Str) : Result Std.U32 := do
   let b ← core.str.Str.as_bytes part
@@ -129781,7 +142705,7 @@ def parse.Input.export_string_prefix
   else _root_.Aeneas.Std.Result.ok pre
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_record]:
-    Source: 'src/parse.rs', lines 1483:4-1497:5 -/
+    Source: 'src/parse.rs', lines 1503:4-1517:5 -/
 def parse.Input.name_record
   (self : parse.Input) (id : ingest.Index) («prefix» : ingest.Index)
   (part : ingest.NamePart) :
@@ -129817,7 +142741,7 @@ def parse.Input.name_record
       _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::commit_term]:
-    Source: 'src/parse.rs', lines 1068:4-1076:5 -/
+    Source: 'src/parse.rs', lines 1088:4-1096:5 -/
 def parse.Input.commit_term
   (self : parse.Input) (record : ingest.Record) :
   Result ((core.result.Result (Option json.Value) (error_ast.Error
@@ -129849,7 +142773,7 @@ def parse.Input.commit_term
     _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (some v), self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::commit_inner]:
-    Source: 'src/parse.rs', lines 1052:4-1065:5 -/
+    Source: 'src/parse.rs', lines 1072:4-1085:5 -/
 def parse.Input.commit_inner
   (self : parse.Input) (record : ingest.Record) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -129879,7 +142803,7 @@ def parse.Input.commit_inner
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::commit]:
-    Source: 'src/parse.rs', lines 1047:4-1051:5 -/
+    Source: 'src/parse.rs', lines 1067:4-1071:5 -/
 def parse.Input.commit
   (self : parse.Input) (record : ingest.Record) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -129893,7 +142817,7 @@ def parse.Input.commit
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::general_line::{impl core::ops::function::FnOnce<(core::str::error::Utf8Error,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::general_line::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 1038:53-1038:83 -/
+    Source: 'src/parse.rs', lines 1058:53-1058:83 -/
 def
   parse.Input.general_line.closure.Insts.CoreOpsFunctionFnOnceTupleUtf8ErrorShared0Str.call_once
   (_ : parse.Input.general_line.closure) (_ : core.str.error.Utf8Error) :
@@ -129902,7 +142826,7 @@ def
   _root_.Aeneas.Std.Result.ok (toStr "input is not valid UTF-8")
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::general_line::{impl core::ops::function::FnOnce<(core::str::error::Utf8Error,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::general_line::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 1038:53-1038:83 -/
+    Source: 'src/parse.rs', lines 1058:53-1058:83 -/
 @[reducible]
 def
   parse.Input.general_line.closure.Insts.CoreOpsFunctionFnOnceTupleUtf8ErrorShared0Str
@@ -129913,7 +142837,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::general_line]:
-    Source: 'src/parse.rs', lines 1032:4-1045:5 -/
+    Source: 'src/parse.rs', lines 1052:4-1065:5 -/
 def parse.Input.general_line
   (self : parse.Input) (doc : json.Document) (first : Bool)
   (line : Slice Std.U8) :
@@ -129944,7 +142868,7 @@ def parse.Input.general_line
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, self, doc)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{closure#2}<'_0, T0>}::call_once]:
-    Source: 'src/parse.rs', lines 970:29-970:70 -/
+    Source: 'src/parse.rs', lines 990:29-990:70 -/
 def
   parse.Input.read_inner.closure.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   {T0 : Type _} (_ : alloc.io.read.Read T0)
@@ -129964,7 +142888,7 @@ def
   error.ErrorDiagnostic.context tupled_args s2
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{closure#2}<'_0, T0>}]
-    Source: 'src/parse.rs', lines 970:29-970:70 -/
+    Source: 'src/parse.rs', lines 990:29-990:70 -/
 @[reducible]
 def
   parse.Input.read_inner.closure.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -129977,7 +142901,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{closure#1}<'_0, T0>}::call_once]:
-    Source: 'src/parse.rs', lines 960:37-960:78 -/
+    Source: 'src/parse.rs', lines 980:37-980:78 -/
 def
   parse.Input.read_inner.closure.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   {T0 : Type _} (_ : alloc.io.read.Read T0)
@@ -129997,7 +142921,7 @@ def
   error.ErrorDiagnostic.context tupled_args s2
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{closure#1}<'_0, T0>}]
-    Source: 'src/parse.rs', lines 960:37-960:78 -/
+    Source: 'src/parse.rs', lines 980:37-980:78 -/
 @[reducible]
 def
   parse.Input.read_inner.closure.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -130010,7 +142934,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{closure}<T0>}::call_once]:
-    Source: 'src/parse.rs', lines 944:29-944:52 -/
+    Source: 'src/parse.rs', lines 964:29-964:52 -/
 def
   parse.Input.read_inner.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   {T0 : Type _} (_ : alloc.io.read.Read T0)
@@ -130021,7 +142945,7 @@ def
   error.ErrorDiagnostic.context tupled_args (toStr "line 1")
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{closure}<T0>}]
-    Source: 'src/parse.rs', lines 944:29-944:52 -/
+    Source: 'src/parse.rs', lines 964:29-964:52 -/
 @[reducible]
 def
   parse.Input.read_inner.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -130034,7 +142958,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{impl core::ops::function::FnMut<(&'_6 [u8],), core::result::Result<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, T0>}::call_mut]: loop 0:
-    Source: 'src/parse.rs', lines 951:16-967:17 -/
+    Source: 'src/parse.rs', lines 971:16-987:17 -/
 @[rust_loop]
 def
   parse.Input.read_inner.closure.Insts.CoreOpsFunctionFnMutTupleShared6SliceU8ResultTupleErrorDiagnostic.call_mut_loop
@@ -130148,7 +143072,7 @@ def
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{impl core::ops::function::FnMut<(&'_6 [u8],), core::result::Result<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, T0>}::call_mut]:
-    Source: 'src/parse.rs', lines 938:55-976:9 -/
+    Source: 'src/parse.rs', lines 958:55-996:9 -/
 def
   parse.Input.read_inner.closure.Insts.CoreOpsFunctionFnMutTupleShared6SliceU8ResultTupleErrorDiagnostic.call_mut
   {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
@@ -130730,7 +143654,7 @@ def term.Terms.import_app
   _root_.Aeneas.Std.Result.ok (i, { self with scope := s })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::binder_fields]:
-    Source: 'src/parse.rs', lines 1440:4-1449:5 -/
+    Source: 'src/parse.rs', lines 1460:4-1469:5 -/
 def parse.Input.binder_fields
   (self : parse.Input) (c : ingest.Exact) :
   Result ((Option (Std.U32 × Std.U32)) × ingest.Exact)
@@ -130795,7 +143719,7 @@ def parse.Input.binder_fields
   | none => _root_.Aeneas.Std.Result.ok (none, c1)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_compound]:
-    Source: 'src/parse.rs', lines 1151:4-1225:5 -/
+    Source: 'src/parse.rs', lines 1171:4-1245:5 -/
 def parse.Input.fast_compound
   (self : parse.Input) (c : ingest.Exact) (next_ie : parse.DecimalCounter)
   (recording_deps : Bool) :
@@ -131034,7 +143958,7 @@ def parse.Input.fast_compound
     | _ => _root_.Aeneas.Std.Result.ok (parse.FastStep.TryOther, self, c)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::take_large_checking_release]:
-    Source: 'src/parse.rs', lines 2677:4-2679:5
+    Source: 'src/parse.rs', lines 2712:4-2714:5
     Visibility: public -/
 def parse.Input.take_large_checking_release
   (self : parse.Input) : Result (Bool × parse.Input) := do
@@ -131043,7 +143967,7 @@ def parse.Input.take_large_checking_release
   _root_.Aeneas.Std.Result.ok (b, { self with large_checking_release := b1 })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::release_checking_memory]: loop 0:
-    Source: 'src/parse.rs', lines 2689:8-2692:9
+    Source: 'src/parse.rs', lines 2724:8-2727:9
     Visibility: public -/
 @[rust_loop]
 def parse.Input.release_checking_memory_loop
@@ -131062,7 +143986,7 @@ def parse.Input.release_checking_memory_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::release_checking_memory]:
-    Source: 'src/parse.rs', lines 2683:4-2695:5
+    Source: 'src/parse.rs', lines 2718:4-2730:5
     Visibility: public -/
 def parse.Input.release_checking_memory
   (self : parse.Input) :
@@ -131087,7 +144011,7 @@ def parse.Input.release_checking_memory
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::with_saved_decls]:
-    Source: 'src/parse.rs', lines 2900:4-2911:5 -/
+    Source: 'src/parse.rs', lines 2938:4-2949:5 -/
 def parse.Input.with_saved_decls
   {T : Type _} {T1 : Type _}
   (coreopsfunctionFnOnceT1TupleMut0InputResultTErrorDiagnosticInst :
@@ -131113,14 +144037,14 @@ def parse.Input.with_saved_decls
     _root_.Aeneas.Std.Result.ok (r, { self1 with env := e1 })
 
 /-- [leap_kernel::parse::{impl core::clone::Clone for leap_kernel::parse::StoreAction}::clone]:
-    Source: 'src/parse.rs', lines 3159:9-3159:14
+    Source: 'src/parse.rs', lines 3197:9-3197:14
     Visibility: public -/
 def parse.StoreAction.Insts.CoreCloneClone.clone
   (self : parse.StoreAction) : Result parse.StoreAction := do
   _root_.Aeneas.Std.Result.ok self
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::clone::Clone for leap_kernel::parse::StoreAction}]
-    Source: 'src/parse.rs', lines 3159:9-3159:14 -/
+    Source: 'src/parse.rs', lines 3197:9-3197:14 -/
 @[reducible]
 def parse.StoreAction.Insts.CoreCloneClone : core.clone.Clone parse.StoreAction
   := {
@@ -131128,7 +144052,7 @@ def parse.StoreAction.Insts.CoreCloneClone : core.clone.Clone parse.StoreAction
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::marker::Copy for leap_kernel::parse::StoreAction}]
-    Source: 'src/parse.rs', lines 3159:16-3159:20 -/
+    Source: 'src/parse.rs', lines 3197:16-3197:20 -/
 @[reducible]
 def parse.StoreAction.Insts.CoreMarkerCopy : core.marker.Copy parse.StoreAction
   := {
@@ -131136,14 +144060,14 @@ def parse.StoreAction.Insts.CoreMarkerCopy : core.marker.Copy parse.StoreAction
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::marker::StructuralPartialEq for leap_kernel::parse::StoreAction}]
-    Source: 'src/parse.rs', lines 3159:22-3159:31 -/
+    Source: 'src/parse.rs', lines 3197:22-3197:31 -/
 @[reducible]
 def parse.StoreAction.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq parse.StoreAction := {
 }
 
 /-- [leap_kernel::parse::{impl core::cmp::PartialEq<leap_kernel::parse::StoreAction> for leap_kernel::parse::StoreAction}::eq]:
-    Source: 'src/parse.rs', lines 3159:22-3159:31
+    Source: 'src/parse.rs', lines 3197:22-3197:31
     Visibility: public -/
 def parse.StoreAction.Insts.CoreCmpPartialEqStoreAction.eq
   (self : parse.StoreAction) (other : parse.StoreAction) : Result Bool := do
@@ -131152,7 +144076,7 @@ def parse.StoreAction.Insts.CoreCmpPartialEqStoreAction.eq
   _root_.Aeneas.Std.Result.ok (Decidable.decide (self1 = other1))
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::cmp::PartialEq<leap_kernel::parse::StoreAction> for leap_kernel::parse::StoreAction}]
-    Source: 'src/parse.rs', lines 3159:22-3159:31 -/
+    Source: 'src/parse.rs', lines 3197:22-3197:31 -/
 @[reducible]
 impl_def parse.StoreAction.Insts.CoreCmpPartialEqStoreAction :
   core.cmp.PartialEq parse.StoreAction parse.StoreAction := {
@@ -131162,14 +144086,14 @@ impl_def parse.StoreAction.Insts.CoreCmpPartialEqStoreAction :
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::cmp::Eq for leap_kernel::parse::StoreAction}]
-    Source: 'src/parse.rs', lines 3159:33-3159:35 -/
+    Source: 'src/parse.rs', lines 3197:33-3197:35 -/
 @[reducible]
 def parse.StoreAction.Insts.CoreCmpEq : core.cmp.Eq parse.StoreAction := {
   partialEqInst := parse.StoreAction.Insts.CoreCmpPartialEqStoreAction
 }
 
 /-- [leap_kernel::parse::{impl core::fmt::Debug for leap_kernel::parse::StoreAction}::fmt]:
-    Source: 'src/parse.rs', lines 3159:37-3159:42
+    Source: 'src/parse.rs', lines 3197:37-3197:42
     Visibility: public -/
 def parse.StoreAction.Insts.CoreFmtDebug.fmt
   (self : parse.StoreAction) (f : core.fmt.Formatter) :
@@ -131182,7 +144106,7 @@ def parse.StoreAction.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "Release")
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::fmt::Debug for leap_kernel::parse::StoreAction}]
-    Source: 'src/parse.rs', lines 3159:37-3159:42 -/
+    Source: 'src/parse.rs', lines 3197:37-3197:42 -/
 @[reducible]
 def parse.StoreAction.Insts.CoreFmtDebug : core.fmt.Debug parse.StoreAction
   := {
@@ -137213,7 +150137,7 @@ def storage.Map.renew_pages
     else _root_.Aeneas.Std.Result.ok self
 
 /-- [leap_kernel::snapshot::thaw::{leap_kernel::snapshot::thaw::Frozen}::renew_pages]:
-    Source: 'src/snapshot/thaw.rs', lines 115:4-124:5 -/
+    Source: 'src/snapshot/thaw.rs', lines 118:4-127:5 -/
 def snapshot.thaw.Frozen.renew_pages
   (self : snapshot.thaw.Frozen) : Result snapshot.thaw.Frozen := do
   let fs ← scope_backend.FrozenStorage.renew_pages self.storage
@@ -137299,7 +150223,7 @@ def storage.Map.shared_page_bytes
       storage.Base.shared_page_bytes fm.entries
 
 /-- [leap_kernel::snapshot::thaw::{leap_kernel::snapshot::thaw::Frozen}::shared_page_bytes]:
-    Source: 'src/snapshot/thaw.rs', lines 105:4-114:5 -/
+    Source: 'src/snapshot/thaw.rs', lines 108:4-117:5 -/
 def snapshot.thaw.Frozen.shared_page_bytes
   (self : snapshot.thaw.Frozen) : Result Std.Usize := do
   let i ← scope_backend.FrozenStorage.shared_page_bytes self.storage
@@ -137331,13 +150255,13 @@ def snapshot.thaw.Frozen.shared_page_bytes
   _root_.Aeneas.Std.Result.ok (Std.Usize.wrapping_add i12 i13)
 
 /-- [leap_kernel::snapshot::thaw::held]:
-    Source: 'src/snapshot/thaw.rs', lines 99:0-101:1 -/
+    Source: 'src/snapshot/thaw.rs', lines 102:0-104:1 -/
 def snapshot.thaw.held : Result core.io.error.Error := do
   snapshot.thaw.refused (toStr
     "freezing an input that a fork or a checking family holds")
 
 /-- [leap_kernel::snapshot::thaw::freeze_within]:
-    Source: 'src/snapshot/thaw.rs', lines 44:0-91:1 -/
+    Source: 'src/snapshot/thaw.rs', lines 46:0-94:1 -/
 def snapshot.thaw.freeze_within
   (input : parse.Input) (budget : Std.Usize) :
   Result (core.result.Result (alloc.sync.Arc snapshot.thaw.Frozen)
@@ -137476,7 +150400,8 @@ def snapshot.thaw.freeze_within
                             decls,
                             views,
                             count := input1.count,
-                            verdicts := (known, verdicts1)
+                            verdicts := (known, verdicts1),
+                            vlean_enabled := input1.vlean_enabled
                           }
                       if i1 > budget
                       then
@@ -137493,7 +150418,8 @@ def snapshot.thaw.freeze_within
                               decls,
                               views,
                               count := input1.count,
-                              verdicts := (known, verdicts1)
+                              verdicts := (known, verdicts1),
+                              vlean_enabled := input1.vlean_enabled
                             }
                         let a1 ← lift (alloc.sync.Arc.new frozen)
                         _root_.Aeneas.Std.Result.ok (core.result.Result.Ok a1)
@@ -137511,14 +150437,15 @@ def snapshot.thaw.freeze_within
                                decls,
                                views,
                                count := input1.count,
-                               verdicts := (known, verdicts1)
+                               verdicts := (known, verdicts1),
+                               vlean_enabled := input1.vlean_enabled
                              } : snapshot.thaw.Frozen))
                         _root_.Aeneas.Std.Result.ok (core.result.Result.Ok a1)
   | core.result.Result.Err error1 =>
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err (error1, input))
 
 /-- [leap_kernel::snapshot::thaw::freeze]:
-    Source: 'src/snapshot/thaw.rs', lines 39:0-41:1
+    Source: 'src/snapshot/thaw.rs', lines 41:0-43:1
     Visibility: public -/
 def snapshot.thaw.freeze
   (input : parse.Input) :
@@ -137543,7 +150470,7 @@ def verified_interner.Interner.from_base
     { base := a, tail := hm, «private» := false, leases := 0#usize }
 
 /-- [leap_kernel::snapshot::thaw::thaw]:
-    Source: 'src/snapshot/thaw.rs', lines 130:0-148:1
+    Source: 'src/snapshot/thaw.rs', lines 133:0-151:1
     Visibility: public -/
 def snapshot.thaw.thaw'
   (base : alloc.sync.Arc snapshot.thaw.Frozen)
@@ -137565,28 +150492,29 @@ def snapshot.thaw.thaw'
     verified_interner.Interner.from_base level_ast.Univ.Insts.CoreHashHash
       level_ast.Univ.Insts.CoreCmpEq
       level_ast.Univ.Insts.Leap_kernelStorageStableHash m
-  let input ← parse.Input.new threads
   let f3 ← lift (alloc.sync.Arc.deref base)
-  let b1 ← storage.Base.share f3.names
-  let a1 ← verified_arena.Arena.from_base b1
+  let input ← parse.Input.new threads f3.vlean_enabled
   let f4 ← lift (alloc.sync.Arc.deref base)
-  let b2 ← storage.Base.share f4.name_keys
-  let a2 ← verified_arena.Arena.from_base b2
+  let b1 ← storage.Base.share f4.names
+  let a1 ← verified_arena.Arena.from_base b1
   let f5 ← lift (alloc.sync.Arc.deref base)
+  let b2 ← storage.Base.share f5.name_keys
+  let a2 ← verified_arena.Arena.from_base b2
+  let f6 ← lift (alloc.sync.Arc.deref base)
   let m1 ←
     storage.Map.Insts.CoreCloneClone.clone (core.clone.CloneArc Str)
-      core.clone.CloneU32 f5.name_map
-  let f6 ← lift (alloc.sync.Arc.deref base)
+      core.clone.CloneU32 f6.name_map
+  let f7 ← lift (alloc.sync.Arc.deref base)
   let m2 ←
     storage.Map.Insts.CoreCloneClone.clone env.NameKey.Insts.CoreCloneClone
-      core.clone.CloneU32 f6.name_intern
-  let f7 ← lift (alloc.sync.Arc.deref base)
+      core.clone.CloneU32 f7.name_intern
+  let f8 ← lift (alloc.sync.Arc.deref base)
   let m3 ←
     storage.Map.Insts.CoreCloneClone.clone core.clone.CloneU32
-      (core.clone.CloneArc env.Decl) f7.decls
+      (core.clone.CloneArc env.Decl) f8.decls
   let e ← env.Environment.from_loaded a1 a2 m1 m2 m3
-  let f8 ← lift (alloc.sync.Arc.deref base)
   let f9 ← lift (alloc.sync.Arc.deref base)
+  let f10 ← lift (alloc.sync.Arc.deref base)
   let input1 ←
     parse.Input.thaw_views
       {
@@ -137594,12 +150522,12 @@ def snapshot.thaw.thaw'
           with
           t := { terms with scope := s, u := { levels := a, map := i } },
           env := e,
-          count := f8.count
-      } f9.views
-  let f10 ← lift (alloc.sync.Arc.deref base)
+          count := f9.count
+      } f10.views
+  let f11 ← lift (alloc.sync.Arc.deref base)
   let p ←
     (BuiltinClone (nbe.Known × (std.collections.hash.map.HashMap Std.U32 Bool
-      rustc_hash.FxBuildHasher alloc.alloc.Global))).clone f10.verdicts
+      rustc_hash.FxBuildHasher alloc.alloc.Global))).clone f11.verdicts
   let a3 ← lift (alloc.sync.Arc.new p)
   parse.views.Input.refresh_context { input1 with base_verdicts := a3 } false
 
@@ -137698,7 +150626,7 @@ def storage.page_cache.Pages.new
   _root_.Aeneas.Std.Result.ok { cache := a }
 
 /-- [leap_kernel::snapshot::thaw::base]:
-    Source: 'src/snapshot/thaw.rs', lines 203:0-205:1 -/
+    Source: 'src/snapshot/thaw.rs', lines 211:0-213:1 -/
 def snapshot.thaw.base
   {T : Type _} (storagePageRecordInst : storage.PageRecord T)
   (image : alloc.sync.Arc flat.Image) (len : Std.Usize) :
@@ -137708,11 +150636,11 @@ def snapshot.thaw.base
   storage.Base.from_packed storagePageRecordInst len p
 
 /-- [leap_kernel::snapshot::thaw::from_image]:
-    Source: 'src/snapshot/thaw.rs', lines 151:0-200:1 -/
+    Source: 'src/snapshot/thaw.rs', lines 155:0-208:1 -/
 def snapshot.thaw.from_image
   (image : alloc.sync.Arc flat.Image)
   (threads : core.num.nonzero.NonZero Std.Usize
-  core.num.niche_types.NonZeroUsizeInner) :
+  core.num.niche_types.NonZeroUsizeInner) (vlean_enabled : Bool) :
   Result (core.result.Result parse.Input core.io.error.Error)
   := do
   let a ← lift (alloc.sync.Arc.clone image)
@@ -137834,7 +150762,7 @@ def snapshot.thaw.from_image
     let decls ←
       storage.Map.from_mapped_dense U32.Insts.CoreHashHash core.cmp.EqU32
         U32.Insts.Leap_kernelStorageStableHash b12 di
-    let input ← parse.Input.new threads
+    let input ← parse.Input.new threads vlean_enabled
     let e ←
       env.Environment.from_loaded names name_keys name_map name_intern decls
     let i33 ← lift (alloc.sync.Arc.deref image)
@@ -137852,7 +150780,7 @@ def snapshot.thaw.from_image
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::snapshot::{impl core::ops::drop::Drop for leap_kernel::snapshot::Staged}::drop]:
-    Source: 'src/snapshot.rs', lines 112:4-116:5
+    Source: 'src/snapshot.rs', lines 113:4-117:5
     Visibility: public -/
 def snapshot.Staged.Insts.CoreOpsDropDrop.drop
   (self : snapshot.Staged) : Result snapshot.Staged := do
@@ -137865,7 +150793,7 @@ def snapshot.Staged.Insts.CoreOpsDropDrop.drop
     _root_.Aeneas.Std.Result.ok self
 
 /-- [leap_kernel::snapshot::{leap_kernel::snapshot::Staged}::discard]:
-    Source: 'src/snapshot.rs', lines 104:4-108:5 -/
+    Source: 'src/snapshot.rs', lines 105:4-109:5 -/
 def snapshot.Staged.discard
   (self : snapshot.Staged) (error1 : core.io.error.Error) :
   Result core.io.error.Error
@@ -137876,7 +150804,7 @@ def snapshot.Staged.discard
   _root_.Aeneas.Std.Result.ok error1
 
 /-- [leap_kernel::snapshot::{leap_kernel::snapshot::Staged}::create]:
-    Source: 'src/snapshot.rs', lines 86:4-92:5 -/
+    Source: 'src/snapshot.rs', lines 87:4-93:5 -/
 def snapshot.Staged.create
   (destination : std.path.Path) :
   Result (core.result.Result (snapshot.Staged × std.fs.File)
@@ -137911,7 +150839,7 @@ def snapshot.Staged.create
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::snapshot::write_staged]:
-    Source: 'src/snapshot.rs', lines 52:0-73:1 -/
+    Source: 'src/snapshot.rs', lines 53:0-74:1 -/
 def snapshot.write_staged
   (destination : std.path.Path) (input : parse.Input)
   (bootstrap : Slice Std.U8)
@@ -137959,7 +150887,7 @@ def snapshot.write_staged
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::snapshot::{leap_kernel::snapshot::Staged}::rename]:
-    Source: 'src/snapshot.rs', lines 95:4-101:5 -/
+    Source: 'src/snapshot.rs', lines 96:4-102:5 -/
 def snapshot.Staged.rename
   (self : snapshot.Staged) (destination : std.path.Path) :
   Result (core.result.Result Unit core.io.error.Error)
@@ -137977,7 +150905,7 @@ def snapshot.Staged.rename
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- Trait implementation: [leap_kernel::snapshot::{impl core::ops::drop::Drop for leap_kernel::snapshot::Staged}]
-    Source: 'src/snapshot.rs', lines 111:0-117:1 -/
+    Source: 'src/snapshot.rs', lines 112:0-118:1 -/
 @[reducible]
 def snapshot.Staged.Insts.CoreOpsDropDrop : core.ops.drop.Drop snapshot.Staged
   := {
@@ -137985,18 +150913,18 @@ def snapshot.Staged.Insts.CoreOpsDropDrop : core.ops.drop.Drop snapshot.Staged
 }
 
 /-- [leap_kernel::snapshot::BOOTSTRAP_SOURCE]
-    Source: 'src/snapshot.rs', lines 123:0-123:44 -/
+    Source: 'src/snapshot.rs', lines 124:0-124:44 -/
 @[global_simps, irreducible]
 def snapshot.BOOTSTRAP_SOURCE : (Std.U64 × Std.U64) := (0#u64, 0#u64)
 
 /-- [leap_kernel::snapshot::STAGING_LOCK]
-    Source: 'src/snapshot.rs', lines 128:0-128:48 -/
+    Source: 'src/snapshot.rs', lines 129:0-129:48 -/
 @[global_simps, irreducible]
 def snapshot.STAGING_LOCK : Result (std.sync.poison.mutex.Mutex Unit) :=
   std.sync.poison.mutex.Mutex.new ()
 
 /-- [leap_kernel::snapshot::write_bootstrap]:
-    Source: 'src/snapshot.rs', lines 133:0-151:1
+    Source: 'src/snapshot.rs', lines 134:0-152:1
     Visibility: public -/
 def snapshot.write_bootstrap
   (input : parse.Input) (destination : std.path.Path)
@@ -138039,22 +150967,64 @@ def snapshot.write_bootstrap
       _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok r
 
+/-- [leap_kernel::vlean::cert::env_has_canonical_vlean_sound]: loop 0:
+    Source: 'src/vlean/cert.rs', lines 75:4-83:1 -/
+@[rust_loop]
+def vlean.cert.env_has_canonical_vlean_sound_loop
+  (env1 : env.Environment) (len : Std.Usize) (i : Std.Usize) :
+  Result Bool
+  := do
+  if i < len
+  then
+    let n ← lift (UScalar.cast .U32 i)
+    let b ← vlean.cert.is_canonical_vlean_sound env1 n
+    let s ←
+      if b
+      then
+        do
+        let m ← env.Environment.impl.decls env1
+        let b1 ←
+          storage.Map.contains_key U32.Insts.CoreHashHash core.cmp.EqU32
+            U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+            core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+            (core.borrow.Borrow.Blanket Std.U32)
+            PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m n
+        if b1
+        then _root_.Aeneas.Std.Result.ok (Sum.inr true)
+        else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+    match s with
+    | Sum.inl _ =>
+      let i1 ← lift (Std.Usize.wrapping_add i 1#usize)
+      vlean.cert.env_has_canonical_vlean_sound_loop env1 len i1
+    | Sum.inr b1 => _root_.Aeneas.Std.Result.ok b1
+  else _root_.Aeneas.Std.Result.ok false
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::cert::env_has_canonical_vlean_sound]:
+    Source: 'src/vlean/cert.rs', lines 72:0-83:1 -/
+def vlean.cert.env_has_canonical_vlean_sound
+  (env1 : env.Environment) : Result Bool := do
+  let a ← env.Environment.impl.name_keys env1
+  let len ← verified_arena.Arena.len a
+  vlean.cert.env_has_canonical_vlean_sound_loop env1 len 0#usize
+
 /-- [leap_kernel::snapshot::load_bootstrap_mapped]:
-    Source: 'src/snapshot.rs', lines 155:0-170:1
+    Source: 'src/snapshot.rs', lines 157:0-176:1
     Visibility: public -/
 def snapshot.load_bootstrap_mapped
   (backing : alloc.sync.Arc (Dyn (fun _dyn => core.convert.AsRef _dyn (Slice
   Std.U8)))) (sections : Slice (Std.U32 × (Array Std.U8 32#usize)))
   (toolchain : Array Std.U8 32#usize)
   (threads : core.num.nonzero.NonZero Std.Usize
-  core.num.niche_types.NonZeroUsizeInner) :
+  core.num.niche_types.NonZeroUsizeInner) (vlean_enabled : Bool) :
   Result (core.result.Result parse.Input core.io.error.Error)
   := do
   let r ← flat.Image.load backing snapshot.BOOTSTRAP_SOURCE
   match r with
   | core.result.Result.Ok val =>
     let a ← lift (alloc.sync.Arc.clone val)
-    let r1 ← snapshot.thaw.from_image a threads
+    let r1 ← snapshot.thaw.from_image a threads vlean_enabled
     match r1 with
     | core.result.Result.Ok val1 =>
       let i ← lift (alloc.sync.Arc.deref val)
@@ -138063,17 +151033,34 @@ def snapshot.load_bootstrap_mapped
           toolchain
       match r2 with
       | core.result.Result.Ok _ =>
-        let r3 ← parse.views.Input.check_quotient_members val2
-        match r3 with
-        | core.result.Result.Ok _ =>
-          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok val2)
-        | core.result.Result.Err error1 =>
-          let s ←
-            alloc.string.ToString.Blanket.to_string
-              error_ast.ErrorDiagnostic.Insts.CoreFmtDisplay error1
-          let s1 ← alloc.string.String.Insts.CoreOpsDerefDerefStr.deref s
-          let e ← flat.bad s1
-          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+        let s : _root_.Sum _ (core.result.Result parse.Input
+          core.io.error.Error) ←
+          if vlean_enabled
+          then _root_.Aeneas.Std.Result.ok (Sum.inl val2)
+          else
+            do
+            let b ← vlean.cert.env_has_canonical_vlean_sound val2.env
+            if b
+            then
+              let e ←
+                flat.bad (toStr
+                  "kernel bootstrap image contains VLean.sound while vlean is disabled")
+              _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e))
+            else _root_.Aeneas.Std.Result.ok (Sum.inl val2)
+        match s with
+        | Sum.inl input =>
+          let r3 ← parse.views.Input.check_quotient_members input
+          match r3 with
+          | core.result.Result.Ok _ =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok input)
+          | core.result.Result.Err error1 =>
+            let s1 ←
+              alloc.string.ToString.Blanket.to_string
+                error_ast.ErrorDiagnostic.Insts.CoreFmtDisplay error1
+            let s2 ← alloc.string.String.Insts.CoreOpsDerefDerefStr.deref s1
+            let e ← flat.bad s2
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
+        | Sum.inr r3 => _root_.Aeneas.Std.Result.ok r3
       | core.result.Result.Err error1 =>
         let s ←
           alloc.string.ToString.Blanket.to_string
@@ -138086,17 +151073,19 @@ def snapshot.load_bootstrap_mapped
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::snapshot::load_bootstrap_mapped_root]:
-    Source: 'src/snapshot.rs', lines 175:0-182:1
+    Source: 'src/snapshot.rs', lines 181:0-189:1
     Visibility: public -/
 def snapshot.load_bootstrap_mapped_root
   (backing : alloc.sync.Arc (Dyn (fun _dyn => core.convert.AsRef _dyn (Slice
   Std.U8)))) (sections : Slice (Std.U32 × (Array Std.U8 32#usize)))
   (toolchain : Array Std.U8 32#usize)
   (threads : core.num.nonzero.NonZero Std.Usize
-  core.num.niche_types.NonZeroUsizeInner) :
+  core.num.niche_types.NonZeroUsizeInner) (vlean_enabled : Bool) :
   Result (core.result.Result parse.Input core.io.error.Error)
   := do
-  let r ← snapshot.load_bootstrap_mapped backing sections toolchain threads
+  let r ←
+    snapshot.load_bootstrap_mapped backing sections toolchain threads
+      vlean_enabled
   core.result.Result.map
     parse.Input.into_root.Insts.CoreOpsFunctionFnOnceTupleInputInput r ()
 
@@ -138903,6 +151892,1358 @@ def verified_universe.Classification.Insts.CoreCloneClone : core.clone.Clone
 def verified_universe.Classification.Insts.CoreMarkerCopy : core.marker.Copy
   verified_universe.Classification := {
   cloneInst := verified_universe.Classification.Insts.CoreCloneClone
+}
+
+/-- [leap_kernel::vlean::encoding::tag::LEVEL_ZERO]
+    Source: 'src/vlean/encoding.rs', lines 22:4-22:34
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.LEVEL_ZERO : Std.U32 := 1#u32
+
+/-- [leap_kernel::vlean::encoding::tag::LEVEL_SUCC]
+    Source: 'src/vlean/encoding.rs', lines 23:4-23:34
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.LEVEL_SUCC : Std.U32 := 2#u32
+
+/-- [leap_kernel::vlean::encoding::tag::LEVEL_MAX]
+    Source: 'src/vlean/encoding.rs', lines 24:4-24:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.LEVEL_MAX : Std.U32 := 3#u32
+
+/-- [leap_kernel::vlean::encoding::tag::LEVEL_IMAX]
+    Source: 'src/vlean/encoding.rs', lines 25:4-25:34
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.LEVEL_IMAX : Std.U32 := 4#u32
+
+/-- [leap_kernel::vlean::encoding::tag::EXPR_SORT]
+    Source: 'src/vlean/encoding.rs', lines 29:4-29:34
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.EXPR_SORT : Std.U32 := 17#u32
+
+/-- [leap_kernel::vlean::encoding::tag::EXPR_CONST]
+    Source: 'src/vlean/encoding.rs', lines 30:4-30:35
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.EXPR_CONST : Std.U32 := 18#u32
+
+/-- [leap_kernel::vlean::encoding::tag::EXPR_APP]
+    Source: 'src/vlean/encoding.rs', lines 31:4-31:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.EXPR_APP : Std.U32 := 19#u32
+
+/-- [leap_kernel::vlean::encoding::tag::EXPR_LAM]
+    Source: 'src/vlean/encoding.rs', lines 32:4-32:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.EXPR_LAM : Std.U32 := 20#u32
+
+/-- [leap_kernel::vlean::encoding::tag::EXPR_PI]
+    Source: 'src/vlean/encoding.rs', lines 33:4-33:32
+    Visibility: public -/
+@[global_simps, irreducible] def vlean.encoding.tag.EXPR_PI : Std.U32 := 21#u32
+
+/-- [leap_kernel::vlean::encoding::tag::EXPR_LET]
+    Source: 'src/vlean/encoding.rs', lines 34:4-34:33
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.EXPR_LET : Std.U32 := 22#u32
+
+/-- [leap_kernel::vlean::encoding::tag::NAME_ANON]
+    Source: 'src/vlean/encoding.rs', lines 39:4-39:34
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.NAME_ANON : Std.U32 := 32#u32
+
+/-- [leap_kernel::vlean::encoding::tag::ADDR_QUOT_PKG]
+    Source: 'src/vlean/encoding.rs', lines 49:4-49:38
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.ADDR_QUOT_PKG : Std.U32 := 55#u32
+
+/-- [leap_kernel::vlean::encoding::tag::BLOCK_INTERFACE]
+    Source: 'src/vlean/encoding.rs', lines 51:4-51:40
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.BLOCK_INTERFACE : Std.U32 := 58#u32
+
+/-- [leap_kernel::vlean::encoding::tag::AXSET]
+    Source: 'src/vlean/encoding.rs', lines 64:4-64:30
+    Visibility: public -/
+@[global_simps, irreducible] def vlean.encoding.tag.AXSET : Std.U32 := 80#u32
+
+/-- [leap_kernel::vlean::encoding::tag::CORE]
+    Source: 'src/vlean/encoding.rs', lines 65:4-65:29
+    Visibility: public -/
+@[global_simps, irreducible] def vlean.encoding.tag.CORE : Std.U32 := 81#u32
+
+/-- [leap_kernel::vlean::encoding::tag::LEAF]
+    Source: 'src/vlean/encoding.rs', lines 66:4-66:29
+    Visibility: public -/
+@[global_simps, irreducible] def vlean.encoding.tag.LEAF : Std.U32 := 82#u32
+
+/-- [leap_kernel::vlean::encoding::tag::NODE]
+    Source: 'src/vlean/encoding.rs', lines 67:4-67:29
+    Visibility: public -/
+@[global_simps, irreducible] def vlean.encoding.tag.NODE : Std.U32 := 83#u32
+
+/-- [leap_kernel::vlean::encoding::tag::EMPTY]
+    Source: 'src/vlean/encoding.rs', lines 68:4-68:30
+    Visibility: public -/
+@[global_simps, irreducible] def vlean.encoding.tag.EMPTY : Std.U32 := 84#u32
+
+/-- [leap_kernel::vlean::encoding::tag::EXPORT_NODE]
+    Source: 'src/vlean/encoding.rs', lines 69:4-69:36
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.EXPORT_NODE : Std.U32 := 85#u32
+
+/-- [leap_kernel::vlean::encoding::tag::EXPORT_EMPTY]
+    Source: 'src/vlean/encoding.rs', lines 70:4-70:37
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.encoding.tag.EXPORT_EMPTY : Std.U32 := 86#u32
+
+/-- [leap_kernel::vlean::encoding::tag::IMPORTS]
+    Source: 'src/vlean/encoding.rs', lines 71:4-71:32
+    Visibility: public -/
+@[global_simps, irreducible] def vlean.encoding.tag.IMPORTS : Std.U32 := 87#u32
+
+/-- [leap_kernel::vlean::encoding::{impl core::clone::Clone for leap_kernel::vlean::encoding::AddrInfo}::clone]:
+    Source: 'src/vlean/encoding.rs', lines 90:9-90:14
+    Visibility: public -/
+def vlean.encoding.AddrInfo.Insts.CoreCloneClone.clone
+  (self : vlean.encoding.AddrInfo) : Result vlean.encoding.AddrInfo := do
+  _root_.Aeneas.Std.Result.ok self
+
+/-- Trait implementation: [leap_kernel::vlean::encoding::{impl core::clone::Clone for leap_kernel::vlean::encoding::AddrInfo}]
+    Source: 'src/vlean/encoding.rs', lines 90:9-90:14 -/
+@[reducible]
+def vlean.encoding.AddrInfo.Insts.CoreCloneClone : core.clone.Clone
+  vlean.encoding.AddrInfo := {
+  clone := vlean.encoding.AddrInfo.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [leap_kernel::vlean::encoding::{impl core::marker::Copy for leap_kernel::vlean::encoding::AddrInfo}]
+    Source: 'src/vlean/encoding.rs', lines 90:16-90:20 -/
+@[reducible]
+def vlean.encoding.AddrInfo.Insts.CoreMarkerCopy : core.marker.Copy
+  vlean.encoding.AddrInfo := {
+  cloneInst := vlean.encoding.AddrInfo.Insts.CoreCloneClone
+}
+
+/-- [leap_kernel::vlean::encoding::{impl core::fmt::Debug for leap_kernel::vlean::encoding::AddrInfo}::fmt]:
+    Source: 'src/vlean/encoding.rs', lines 90:22-90:27
+    Visibility: public -/
+def vlean.encoding.AddrInfo.Insts.CoreFmtDebug.fmt
+  (self : vlean.encoding.AddrInfo) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn :=
+    Dyn.mk _ (Array.Insts.CoreFmtDebug 8#usize core.fmt.DebugU32) self.address
+  let dyn1 :=
+    Dyn.mk _ (core.fmt.DebugShared (Array.Insts.CoreFmtDebug 8#usize
+      core.fmt.DebugU32)) self.info
+  core.fmt.Formatter.debug_struct_field2_finish f (toStr "AddrInfo") (toStr
+    "address") dyn (toStr "info") dyn1
+
+/-- Trait implementation: [leap_kernel::vlean::encoding::{impl core::fmt::Debug for leap_kernel::vlean::encoding::AddrInfo}]
+    Source: 'src/vlean/encoding.rs', lines 90:22-90:27 -/
+@[reducible]
+def vlean.encoding.AddrInfo.Insts.CoreFmtDebug : core.fmt.Debug
+  vlean.encoding.AddrInfo := {
+  fmt := vlean.encoding.AddrInfo.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [leap_kernel::vlean::encoding::{impl core::marker::StructuralPartialEq for leap_kernel::vlean::encoding::AddrInfo}]
+    Source: 'src/vlean/encoding.rs', lines 90:29-90:38 -/
+@[reducible]
+def vlean.encoding.AddrInfo.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq vlean.encoding.AddrInfo := {
+}
+
+/-- [leap_kernel::vlean::encoding::{impl core::cmp::PartialEq<leap_kernel::vlean::encoding::AddrInfo> for leap_kernel::vlean::encoding::AddrInfo}::eq]:
+    Source: 'src/vlean/encoding.rs', lines 90:29-90:38
+    Visibility: public -/
+def vlean.encoding.AddrInfo.Insts.CoreCmpPartialEqAddrInfo.eq
+  (self : vlean.encoding.AddrInfo) (other : vlean.encoding.AddrInfo) :
+  Result Bool
+  := do
+  let b ←
+    core.array.equality.PartialEqArray.eq core.cmp.PartialEqU32 self.address
+      other.address
+  if b
+  then
+    core.array.equality.PartialEqArray.eq core.cmp.PartialEqU32 self.info
+      other.info
+  else _root_.Aeneas.Std.Result.ok false
+
+/-- Trait implementation: [leap_kernel::vlean::encoding::{impl core::cmp::PartialEq<leap_kernel::vlean::encoding::AddrInfo> for leap_kernel::vlean::encoding::AddrInfo}]
+    Source: 'src/vlean/encoding.rs', lines 90:29-90:38 -/
+@[reducible]
+impl_def vlean.encoding.AddrInfo.Insts.CoreCmpPartialEqAddrInfo :
+  core.cmp.PartialEq vlean.encoding.AddrInfo vlean.encoding.AddrInfo := {
+  eq := vlean.encoding.AddrInfo.Insts.CoreCmpPartialEqAddrInfo.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    vlean.encoding.AddrInfo.Insts.CoreCmpPartialEqAddrInfo
+}
+
+/-- Trait implementation: [leap_kernel::vlean::encoding::{impl core::cmp::Eq for leap_kernel::vlean::encoding::AddrInfo}]
+    Source: 'src/vlean/encoding.rs', lines 90:40-90:42 -/
+@[reducible]
+def vlean.encoding.AddrInfo.Insts.CoreCmpEq : core.cmp.Eq
+  vlean.encoding.AddrInfo := {
+  partialEqInst := vlean.encoding.AddrInfo.Insts.CoreCmpPartialEqAddrInfo
+}
+
+/-- [leap_kernel::vlean::encoding::{impl core::clone::Clone for leap_kernel::vlean::encoding::HashError}::clone]:
+    Source: 'src/vlean/encoding.rs', lines 97:9-97:14
+    Visibility: public -/
+def vlean.encoding.HashError.Insts.CoreCloneClone.clone
+  (self : vlean.encoding.HashError) : Result vlean.encoding.HashError := do
+  _root_.Aeneas.Std.Result.ok self
+
+/-- Trait implementation: [leap_kernel::vlean::encoding::{impl core::clone::Clone for leap_kernel::vlean::encoding::HashError}]
+    Source: 'src/vlean/encoding.rs', lines 97:9-97:14 -/
+@[reducible]
+def vlean.encoding.HashError.Insts.CoreCloneClone : core.clone.Clone
+  vlean.encoding.HashError := {
+  clone := vlean.encoding.HashError.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [leap_kernel::vlean::encoding::{impl core::marker::Copy for leap_kernel::vlean::encoding::HashError}]
+    Source: 'src/vlean/encoding.rs', lines 97:16-97:20 -/
+@[reducible]
+def vlean.encoding.HashError.Insts.CoreMarkerCopy : core.marker.Copy
+  vlean.encoding.HashError := {
+  cloneInst := vlean.encoding.HashError.Insts.CoreCloneClone
+}
+
+/-- [leap_kernel::vlean::pins::{impl core::fmt::Debug for leap_kernel::vlean::pins::PinId}::fmt]:
+    Source: 'src/vlean/pins.rs', lines 279:22-279:27
+    Visibility: public -/
+def vlean.pins.PinId.Insts.CoreFmtDebug.fmt
+  (self : vlean.pins.PinId) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | vlean.pins.PinId.Nat => core.fmt.Formatter.write_str f (toStr "Nat")
+  | vlean.pins.PinId.NatZero =>
+    core.fmt.Formatter.write_str f (toStr "NatZero")
+  | vlean.pins.PinId.NatSucc =>
+    core.fmt.Formatter.write_str f (toStr "NatSucc")
+  | vlean.pins.PinId.BoolTrue =>
+    core.fmt.Formatter.write_str f (toStr "BoolTrue")
+  | vlean.pins.PinId.BoolFalse =>
+    core.fmt.Formatter.write_str f (toStr "BoolFalse")
+  | vlean.pins.PinId.String => core.fmt.Formatter.write_str f (toStr "String")
+  | vlean.pins.PinId.StringOfList =>
+    core.fmt.Formatter.write_str f (toStr "StringOfList")
+  | vlean.pins.PinId.Char => core.fmt.Formatter.write_str f (toStr "Char")
+  | vlean.pins.PinId.CharOfNat =>
+    core.fmt.Formatter.write_str f (toStr "CharOfNat")
+  | vlean.pins.PinId.List => core.fmt.Formatter.write_str f (toStr "List")
+  | vlean.pins.PinId.ListNil =>
+    core.fmt.Formatter.write_str f (toStr "ListNil")
+  | vlean.pins.PinId.ListCons =>
+    core.fmt.Formatter.write_str f (toStr "ListCons")
+  | vlean.pins.PinId.Eq => core.fmt.Formatter.write_str f (toStr "Eq")
+  | vlean.pins.PinId.EagerReduce =>
+    core.fmt.Formatter.write_str f (toStr "EagerReduce")
+  | vlean.pins.PinId.NatAdd => core.fmt.Formatter.write_str f (toStr "NatAdd")
+  | vlean.pins.PinId.NatBle => core.fmt.Formatter.write_str f (toStr "NatBle")
+  | vlean.pins.PinId.NatBeq => core.fmt.Formatter.write_str f (toStr "NatBeq")
+  | vlean.pins.PinId.NatSub => core.fmt.Formatter.write_str f (toStr "NatSub")
+  | vlean.pins.PinId.NatMul => core.fmt.Formatter.write_str f (toStr "NatMul")
+  | vlean.pins.PinId.NatDiv => core.fmt.Formatter.write_str f (toStr "NatDiv")
+  | vlean.pins.PinId.NatMod => core.fmt.Formatter.write_str f (toStr "NatMod")
+  | vlean.pins.PinId.NatGcd => core.fmt.Formatter.write_str f (toStr "NatGcd")
+  | vlean.pins.PinId.NatPow => core.fmt.Formatter.write_str f (toStr "NatPow")
+  | vlean.pins.PinId.NatLand =>
+    core.fmt.Formatter.write_str f (toStr "NatLand")
+  | vlean.pins.PinId.NatLor => core.fmt.Formatter.write_str f (toStr "NatLor")
+  | vlean.pins.PinId.NatXor => core.fmt.Formatter.write_str f (toStr "NatXor")
+  | vlean.pins.PinId.NatShiftLeft =>
+    core.fmt.Formatter.write_str f (toStr "NatShiftLeft")
+  | vlean.pins.PinId.NatShiftRight =>
+    core.fmt.Formatter.write_str f (toStr "NatShiftRight")
+  | vlean.pins.PinId.Quot => core.fmt.Formatter.write_str f (toStr "Quot")
+  | vlean.pins.PinId.QuotMk => core.fmt.Formatter.write_str f (toStr "QuotMk")
+  | vlean.pins.PinId.QuotLift =>
+    core.fmt.Formatter.write_str f (toStr "QuotLift")
+  | vlean.pins.PinId.QuotInd =>
+    core.fmt.Formatter.write_str f (toStr "QuotInd")
+  | vlean.pins.PinId.QuotSound =>
+    core.fmt.Formatter.write_str f (toStr "QuotSound")
+  | vlean.pins.PinId.OptParam =>
+    core.fmt.Formatter.write_str f (toStr "OptParam")
+  | vlean.pins.PinId.AutoParam =>
+    core.fmt.Formatter.write_str f (toStr "AutoParam")
+  | vlean.pins.PinId.OutParam =>
+    core.fmt.Formatter.write_str f (toStr "OutParam")
+  | vlean.pins.PinId.SemiOutParam =>
+    core.fmt.Formatter.write_str f (toStr "SemiOutParam")
+  | vlean.pins.PinId.Propext =>
+    core.fmt.Formatter.write_str f (toStr "Propext")
+  | vlean.pins.PinId.ClassicalChoice =>
+    core.fmt.Formatter.write_str f (toStr "ClassicalChoice")
+  | vlean.pins.PinId.NatRec => core.fmt.Formatter.write_str f (toStr "NatRec")
+  | vlean.pins.PinId.EqRefl => core.fmt.Formatter.write_str f (toStr "EqRefl")
+  | vlean.pins.PinId.EqRec => core.fmt.Formatter.write_str f (toStr "EqRec")
+  | vlean.pins.PinId.False => core.fmt.Formatter.write_str f (toStr "False")
+  | vlean.pins.PinId.FalseRec =>
+    core.fmt.Formatter.write_str f (toStr "FalseRec")
+  | vlean.pins.PinId.Empty => core.fmt.Formatter.write_str f (toStr "Empty")
+  | vlean.pins.PinId.EmptyRec =>
+    core.fmt.Formatter.write_str f (toStr "EmptyRec")
+  | vlean.pins.PinId.Iff => core.fmt.Formatter.write_str f (toStr "Iff")
+  | vlean.pins.PinId.IffIntro =>
+    core.fmt.Formatter.write_str f (toStr "IffIntro")
+  | vlean.pins.PinId.IffRec => core.fmt.Formatter.write_str f (toStr "IffRec")
+  | vlean.pins.PinId.Nonempty =>
+    core.fmt.Formatter.write_str f (toStr "Nonempty")
+  | vlean.pins.PinId.NonemptyIntro =>
+    core.fmt.Formatter.write_str f (toStr "NonemptyIntro")
+  | vlean.pins.PinId.NonemptyRec =>
+    core.fmt.Formatter.write_str f (toStr "NonemptyRec")
+
+/-- Trait implementation: [leap_kernel::vlean::pins::{impl core::fmt::Debug for leap_kernel::vlean::pins::PinId}]
+    Source: 'src/vlean/pins.rs', lines 279:22-279:27 -/
+@[reducible]
+def vlean.pins.PinId.Insts.CoreFmtDebug : core.fmt.Debug vlean.pins.PinId := {
+  fmt := vlean.pins.PinId.Insts.CoreFmtDebug.fmt
+}
+
+/-- [leap_kernel::vlean::encoding::{impl core::fmt::Debug for leap_kernel::vlean::encoding::HashError}::fmt]:
+    Source: 'src/vlean/encoding.rs', lines 97:22-97:27
+    Visibility: public -/
+def vlean.encoding.HashError.Insts.CoreFmtDebug.fmt
+  (self : vlean.encoding.HashError) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | vlean.encoding.HashError.SmallFieldTooLarge __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "SmallFieldTooLarge")
+      __self_01
+  | vlean.encoding.HashError.FreeVariable =>
+    core.fmt.Formatter.write_str f (toStr "FreeVariable")
+  | vlean.encoding.HashError.UnboundLevelParam __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "UnboundLevelParam")
+      __self_01
+  | vlean.encoding.HashError.UnknownConstant __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "UnknownConstant")
+      __self_01
+  | vlean.encoding.HashError.UnsafeDeclaration __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "UnsafeDeclaration")
+      __self_01
+  | vlean.encoding.HashError.MissingIdentity __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "MissingIdentity")
+      __self_01
+  | vlean.encoding.HashError.MalformedDeclaration __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr
+      "MalformedDeclaration") __self_01
+  | vlean.encoding.HashError.ReservedCopyName __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "ReservedCopyName")
+      __self_01
+  | vlean.encoding.HashError.AmbiguousDisplayName __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr
+      "AmbiguousDisplayName") __self_01
+  | vlean.encoding.HashError.CyclicDependency __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "CyclicDependency")
+      __self_01
+  | vlean.encoding.HashError.SelfProjection __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "SelfProjection")
+      __self_01
+  | vlean.encoding.HashError.PinMismatch __self_0 =>
+    let __self_01 :=
+      Dyn.mk _ (core.fmt.DebugShared vlean.pins.PinId.Insts.CoreFmtDebug)
+        __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "PinMismatch")
+      __self_01
+  | vlean.encoding.HashError.AnonymousName =>
+    core.fmt.Formatter.write_str f (toStr "AnonymousName")
+  | vlean.encoding.HashError.ReservedTarget __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "ReservedTarget")
+      __self_01
+  | vlean.encoding.HashError.TargetNameCollision __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr
+      "TargetNameCollision") __self_01
+  | vlean.encoding.HashError.ForbiddenAxiom __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "ForbiddenAxiom")
+      __self_01
+  | vlean.encoding.HashError.Cancelled =>
+    core.fmt.Formatter.write_str f (toStr "Cancelled")
+
+/-- Trait implementation: [leap_kernel::vlean::encoding::{impl core::fmt::Debug for leap_kernel::vlean::encoding::HashError}]
+    Source: 'src/vlean/encoding.rs', lines 97:22-97:27 -/
+@[reducible]
+def vlean.encoding.HashError.Insts.CoreFmtDebug : core.fmt.Debug
+  vlean.encoding.HashError := {
+  fmt := vlean.encoding.HashError.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [leap_kernel::vlean::encoding::{impl core::marker::StructuralPartialEq for leap_kernel::vlean::encoding::HashError}]
+    Source: 'src/vlean/encoding.rs', lines 97:29-97:38 -/
+@[reducible]
+def vlean.encoding.HashError.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq vlean.encoding.HashError := {
+}
+
+/-- [leap_kernel::vlean::pins::{impl core::cmp::PartialEq<leap_kernel::vlean::pins::PinId> for leap_kernel::vlean::pins::PinId}::eq]:
+    Source: 'src/vlean/pins.rs', lines 279:29-279:38
+    Visibility: public -/
+def vlean.pins.PinId.Insts.CoreCmpPartialEqPinId.eq
+  (self : vlean.pins.PinId) (other : vlean.pins.PinId) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  _root_.Aeneas.Std.Result.ok (Decidable.decide (self1 = other1))
+
+/-- Trait implementation: [leap_kernel::vlean::pins::{impl core::cmp::PartialEq<leap_kernel::vlean::pins::PinId> for leap_kernel::vlean::pins::PinId}]
+    Source: 'src/vlean/pins.rs', lines 279:29-279:38 -/
+@[reducible]
+impl_def vlean.pins.PinId.Insts.CoreCmpPartialEqPinId : core.cmp.PartialEq
+  vlean.pins.PinId vlean.pins.PinId := {
+  eq := vlean.pins.PinId.Insts.CoreCmpPartialEqPinId.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    vlean.pins.PinId.Insts.CoreCmpPartialEqPinId
+}
+
+/-- [leap_kernel::vlean::encoding::{impl core::cmp::PartialEq<leap_kernel::vlean::encoding::HashError> for leap_kernel::vlean::encoding::HashError}::eq]:
+    Source: 'src/vlean/encoding.rs', lines 97:29-97:38
+    Visibility: public -/
+def vlean.encoding.HashError.Insts.CoreCmpPartialEqHashError.eq
+  (self : vlean.encoding.HashError) (other : vlean.encoding.HashError) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | vlean.encoding.HashError.SmallFieldTooLarge __self_0 =>
+      match other with
+      | vlean.encoding.HashError.SmallFieldTooLarge __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU64.eq __self_0 __arg1_0)
+      | _ => _root_.Aeneas.Std.Result.ok true
+    | vlean.encoding.HashError.UnboundLevelParam __self_0 =>
+      match other with
+      | vlean.encoding.HashError.UnboundLevelParam __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU32.eq __self_0 __arg1_0)
+      | _ => _root_.Aeneas.Std.Result.ok true
+    | vlean.encoding.HashError.UnknownConstant __self_0 =>
+      match other with
+      | vlean.encoding.HashError.UnknownConstant __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU32.eq __self_0 __arg1_0)
+      | _ => _root_.Aeneas.Std.Result.ok true
+    | vlean.encoding.HashError.UnsafeDeclaration __self_0 =>
+      match other with
+      | vlean.encoding.HashError.UnsafeDeclaration __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU32.eq __self_0 __arg1_0)
+      | _ => _root_.Aeneas.Std.Result.ok true
+    | vlean.encoding.HashError.MissingIdentity __self_0 =>
+      match other with
+      | vlean.encoding.HashError.MissingIdentity __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU32.eq __self_0 __arg1_0)
+      | _ => _root_.Aeneas.Std.Result.ok true
+    | vlean.encoding.HashError.MalformedDeclaration __self_0 =>
+      match other with
+      | vlean.encoding.HashError.MalformedDeclaration __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU32.eq __self_0 __arg1_0)
+      | _ => _root_.Aeneas.Std.Result.ok true
+    | vlean.encoding.HashError.ReservedCopyName __self_0 =>
+      match other with
+      | vlean.encoding.HashError.ReservedCopyName __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU32.eq __self_0 __arg1_0)
+      | _ => _root_.Aeneas.Std.Result.ok true
+    | vlean.encoding.HashError.AmbiguousDisplayName __self_0 =>
+      match other with
+      | vlean.encoding.HashError.AmbiguousDisplayName __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU32.eq __self_0 __arg1_0)
+      | _ => _root_.Aeneas.Std.Result.ok true
+    | vlean.encoding.HashError.CyclicDependency __self_0 =>
+      match other with
+      | vlean.encoding.HashError.CyclicDependency __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU32.eq __self_0 __arg1_0)
+      | _ => _root_.Aeneas.Std.Result.ok true
+    | vlean.encoding.HashError.SelfProjection __self_0 =>
+      match other with
+      | vlean.encoding.HashError.SelfProjection __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU32.eq __self_0 __arg1_0)
+      | _ => _root_.Aeneas.Std.Result.ok true
+    | vlean.encoding.HashError.PinMismatch __self_0 =>
+      match other with
+      | vlean.encoding.HashError.PinMismatch __arg1_0 =>
+        vlean.pins.PinId.Insts.CoreCmpPartialEqPinId.eq __self_0 __arg1_0
+      | _ => _root_.Aeneas.Std.Result.ok true
+    | vlean.encoding.HashError.ReservedTarget __self_0 =>
+      match other with
+      | vlean.encoding.HashError.ReservedTarget __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU32.eq __self_0 __arg1_0)
+      | _ => _root_.Aeneas.Std.Result.ok true
+    | vlean.encoding.HashError.TargetNameCollision __self_0 =>
+      match other with
+      | vlean.encoding.HashError.TargetNameCollision __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU32.eq __self_0 __arg1_0)
+      | _ => _root_.Aeneas.Std.Result.ok true
+    | vlean.encoding.HashError.ForbiddenAxiom __self_0 =>
+      match other with
+      | vlean.encoding.HashError.ForbiddenAxiom __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU32.eq __self_0 __arg1_0)
+      | _ => _root_.Aeneas.Std.Result.ok true
+    | _ => _root_.Aeneas.Std.Result.ok true
+  else _root_.Aeneas.Std.Result.ok false
+
+/-- Trait implementation: [leap_kernel::vlean::encoding::{impl core::cmp::PartialEq<leap_kernel::vlean::encoding::HashError> for leap_kernel::vlean::encoding::HashError}]
+    Source: 'src/vlean/encoding.rs', lines 97:29-97:38 -/
+@[reducible]
+impl_def vlean.encoding.HashError.Insts.CoreCmpPartialEqHashError :
+  core.cmp.PartialEq vlean.encoding.HashError vlean.encoding.HashError := {
+  eq := vlean.encoding.HashError.Insts.CoreCmpPartialEqHashError.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    vlean.encoding.HashError.Insts.CoreCmpPartialEqHashError
+}
+
+/-- Trait implementation: [leap_kernel::vlean::encoding::{impl core::cmp::Eq for leap_kernel::vlean::encoding::HashError}]
+    Source: 'src/vlean/encoding.rs', lines 97:40-97:42 -/
+@[reducible]
+def vlean.encoding.HashError.Insts.CoreCmpEq : core.cmp.Eq
+  vlean.encoding.HashError := {
+  partialEqInst := vlean.encoding.HashError.Insts.CoreCmpPartialEqHashError
+}
+
+/-- [leap_kernel::vlean::encoding::hex_nibble]:
+    Source: 'src/vlean/encoding.rs', lines 513:0-532:1 -/
+def vlean.encoding.hex_nibble (n : Std.U32) : Result Char := do
+  match n with
+  | 0#uscalar => _root_.Aeneas.Std.Result.ok '0'
+  | 1#uscalar => _root_.Aeneas.Std.Result.ok '1'
+  | 2#uscalar => _root_.Aeneas.Std.Result.ok '2'
+  | 3#uscalar => _root_.Aeneas.Std.Result.ok '3'
+  | 4#uscalar => _root_.Aeneas.Std.Result.ok '4'
+  | 5#uscalar => _root_.Aeneas.Std.Result.ok '5'
+  | 6#uscalar => _root_.Aeneas.Std.Result.ok '6'
+  | 7#uscalar => _root_.Aeneas.Std.Result.ok '7'
+  | 8#uscalar => _root_.Aeneas.Std.Result.ok '8'
+  | 9#uscalar => _root_.Aeneas.Std.Result.ok '9'
+  | 10#uscalar => _root_.Aeneas.Std.Result.ok 'a'
+  | 11#uscalar => _root_.Aeneas.Std.Result.ok 'b'
+  | 12#uscalar => _root_.Aeneas.Std.Result.ok 'c'
+  | 13#uscalar => _root_.Aeneas.Std.Result.ok 'd'
+  | 14#uscalar => _root_.Aeneas.Std.Result.ok 'e'
+  | _ => _root_.Aeneas.Std.Result.ok 'f'
+
+/-- [leap_kernel::vlean::encoding::to_hex]: loop 1:
+    Source: 'src/vlean/encoding.rs', lines 502:8-511:1
+    Visibility: public -/
+@[rust_loop]
+def vlean.encoding.to_hex_loop0_loop0
+  (out : String) (w : Std.U32) (k : Std.U32) : Result String := do
+  if k < 8#u32
+  then
+    let i ← lift (Std.U32.wrapping_sub 7#u32 k)
+    let shift ← lift (Std.U32.wrapping_mul i 4#u32)
+    let i1 ← lift (Std.U32.wrapping_shr w shift)
+    let nibble ← lift (i1 &&& 15#u32)
+    let c ← vlean.encoding.hex_nibble nibble
+    let out1 ← alloc.string.String.push out c
+    let k1 ← lift (Std.U32.wrapping_add k 1#u32)
+    vlean.encoding.to_hex_loop0_loop0 out1 w k1
+  else _root_.Aeneas.Std.Result.ok out
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::encoding::to_hex]: loop 0:
+    Source: 'src/vlean/encoding.rs', lines 499:4-511:1
+    Visibility: public -/
+@[rust_loop]
+def vlean.encoding.to_hex_loop0
+  (d : Array Std.U32 8#usize) (out : String) (i : Std.Usize) :
+  Result String
+  := do
+  if i < 8#usize
+  then
+    let w ← Array.index_usize d i
+    let out1 ← vlean.encoding.to_hex_loop0_loop0 out w 0#u32
+    let i1 ← lift (Std.Usize.wrapping_add i 1#usize)
+    vlean.encoding.to_hex_loop0 d out1 i1
+  else _root_.Aeneas.Std.Result.ok out
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::vlean::encoding::to_hex]:
+    Source: 'src/vlean/encoding.rs', lines 496:0-511:1
+    Visibility: public -/
+def vlean.encoding.to_hex (d : Array Std.U32 8#usize) : Result String := do
+  let out ← alloc.string.String.with_capacity 64#usize
+  vlean.encoding.to_hex_loop0 d out 0#usize
+
+/-- [leap_kernel::vlean::hasher::{impl core::clone::Clone for leap_kernel::vlean::hasher::NamePart}::clone]:
+    Source: 'src/vlean/hasher.rs', lines 21:9-21:14
+    Visibility: public -/
+def vlean.hasher.NamePart.Insts.CoreCloneClone.clone
+  (self : vlean.hasher.NamePart) : Result vlean.hasher.NamePart := do
+  match self with
+  | vlean.hasher.NamePart.Str __self_0 =>
+    let s ← alloc.string.String.Insts.CoreCloneClone.clone __self_0
+    _root_.Aeneas.Std.Result.ok (vlean.hasher.NamePart.Str s)
+  | vlean.hasher.NamePart.Num __self_0 =>
+    let bu ← num_bigint.biguint.BigUint.Insts.CoreCloneClone.clone __self_0
+    _root_.Aeneas.Std.Result.ok (vlean.hasher.NamePart.Num bu)
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::clone::Clone for leap_kernel::vlean::hasher::NamePart}]
+    Source: 'src/vlean/hasher.rs', lines 21:9-21:14 -/
+@[reducible]
+def vlean.hasher.NamePart.Insts.CoreCloneClone : core.clone.Clone
+  vlean.hasher.NamePart := {
+  clone := vlean.hasher.NamePart.Insts.CoreCloneClone.clone
+}
+
+/-- [leap_kernel::vlean::hasher::{impl core::fmt::Debug for leap_kernel::vlean::hasher::NamePart}::fmt]:
+    Source: 'src/vlean/hasher.rs', lines 21:16-21:21
+    Visibility: public -/
+def vlean.hasher.NamePart.Insts.CoreFmtDebug.fmt
+  (self : vlean.hasher.NamePart) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | vlean.hasher.NamePart.Str __self_0 =>
+    let __self_01 :=
+      Dyn.mk _ (core.fmt.DebugShared alloc.string.String.Insts.CoreFmtDebug)
+        __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "Str") __self_01
+  | vlean.hasher.NamePart.Num __self_0 =>
+    let __self_01 :=
+      Dyn.mk _ (core.fmt.DebugShared
+        num_bigint.biguint.BigUint.Insts.CoreFmtDebug) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "Num") __self_01
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::fmt::Debug for leap_kernel::vlean::hasher::NamePart}]
+    Source: 'src/vlean/hasher.rs', lines 21:16-21:21 -/
+@[reducible]
+def vlean.hasher.NamePart.Insts.CoreFmtDebug : core.fmt.Debug
+  vlean.hasher.NamePart := {
+  fmt := vlean.hasher.NamePart.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::marker::StructuralPartialEq for leap_kernel::vlean::hasher::NamePart}]
+    Source: 'src/vlean/hasher.rs', lines 21:23-21:32 -/
+@[reducible]
+def vlean.hasher.NamePart.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq vlean.hasher.NamePart := {
+}
+
+/-- [leap_kernel::vlean::hasher::{impl core::cmp::PartialEq<leap_kernel::vlean::hasher::NamePart> for leap_kernel::vlean::hasher::NamePart}::eq]:
+    Source: 'src/vlean/hasher.rs', lines 21:23-21:32
+    Visibility: public -/
+def vlean.hasher.NamePart.Insts.CoreCmpPartialEqNamePart.eq
+  (self : vlean.hasher.NamePart) (other : vlean.hasher.NamePart) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | vlean.hasher.NamePart.Str __self_0 =>
+      match other with
+      | vlean.hasher.NamePart.Str __arg1_0 =>
+        alloc.string.String.Insts.CoreCmpPartialEqString.eq __self_0 __arg1_0
+      | vlean.hasher.NamePart.Num _ => _root_.Aeneas.Std.Result.fail panic
+    | vlean.hasher.NamePart.Num __self_0 =>
+      match other with
+      | vlean.hasher.NamePart.Str _ => _root_.Aeneas.Std.Result.fail panic
+      | vlean.hasher.NamePart.Num __arg1_0 =>
+        num_bigint.biguint.BigUint.Insts.CoreCmpPartialEqBigUint.eq __self_0
+          __arg1_0
+  else _root_.Aeneas.Std.Result.ok false
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::cmp::PartialEq<leap_kernel::vlean::hasher::NamePart> for leap_kernel::vlean::hasher::NamePart}]
+    Source: 'src/vlean/hasher.rs', lines 21:23-21:32 -/
+@[reducible]
+impl_def vlean.hasher.NamePart.Insts.CoreCmpPartialEqNamePart :
+  core.cmp.PartialEq vlean.hasher.NamePart vlean.hasher.NamePart := {
+  eq := vlean.hasher.NamePart.Insts.CoreCmpPartialEqNamePart.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    vlean.hasher.NamePart.Insts.CoreCmpPartialEqNamePart
+}
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::cmp::Eq for leap_kernel::vlean::hasher::NamePart}]
+    Source: 'src/vlean/hasher.rs', lines 21:34-21:36 -/
+@[reducible]
+def vlean.hasher.NamePart.Insts.CoreCmpEq : core.cmp.Eq vlean.hasher.NamePart
+  := {
+  partialEqInst := vlean.hasher.NamePart.Insts.CoreCmpPartialEqNamePart
+}
+
+/-- [leap_kernel::vlean::hasher::{impl core::clone::Clone for leap_kernel::vlean::hasher::ImplicitPins}::clone]:
+    Source: 'src/vlean/hasher.rs', lines 28:9-28:14
+    Visibility: public -/
+def vlean.hasher.ImplicitPins.Insts.CoreCloneClone.clone
+  (self : vlean.hasher.ImplicitPins) : Result vlean.hasher.ImplicitPins := do
+  _root_.Aeneas.Std.Result.ok self
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::clone::Clone for leap_kernel::vlean::hasher::ImplicitPins}]
+    Source: 'src/vlean/hasher.rs', lines 28:9-28:14 -/
+@[reducible]
+def vlean.hasher.ImplicitPins.Insts.CoreCloneClone : core.clone.Clone
+  vlean.hasher.ImplicitPins := {
+  clone := vlean.hasher.ImplicitPins.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::marker::Copy for leap_kernel::vlean::hasher::ImplicitPins}]
+    Source: 'src/vlean/hasher.rs', lines 28:16-28:20 -/
+@[reducible]
+def vlean.hasher.ImplicitPins.Insts.CoreMarkerCopy : core.marker.Copy
+  vlean.hasher.ImplicitPins := {
+  cloneInst := vlean.hasher.ImplicitPins.Insts.CoreCloneClone
+}
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::default::Default for leap_kernel::vlean::hasher::ImplicitPins}]
+    Source: 'src/vlean/hasher.rs', lines 28:22-28:29 -/
+@[reducible]
+def vlean.hasher.ImplicitPins.Insts.CoreDefaultDefault : core.default.Default
+  vlean.hasher.ImplicitPins := {
+  default := vlean.hasher.ImplicitPins.Insts.CoreDefaultDefault.default
+}
+
+/-- [leap_kernel::vlean::hasher::{impl core::clone::Clone for leap_kernel::vlean::hasher::StatementHash}::clone]:
+    Source: 'src/vlean/hasher.rs', lines 42:9-42:14
+    Visibility: public -/
+def vlean.hasher.StatementHash.Insts.CoreCloneClone.clone
+  (self : vlean.hasher.StatementHash) : Result vlean.hasher.StatementHash := do
+  _root_.Aeneas.Std.Result.ok self
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::clone::Clone for leap_kernel::vlean::hasher::StatementHash}]
+    Source: 'src/vlean/hasher.rs', lines 42:9-42:14 -/
+@[reducible]
+def vlean.hasher.StatementHash.Insts.CoreCloneClone : core.clone.Clone
+  vlean.hasher.StatementHash := {
+  clone := vlean.hasher.StatementHash.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::marker::Copy for leap_kernel::vlean::hasher::StatementHash}]
+    Source: 'src/vlean/hasher.rs', lines 42:16-42:20 -/
+@[reducible]
+def vlean.hasher.StatementHash.Insts.CoreMarkerCopy : core.marker.Copy
+  vlean.hasher.StatementHash := {
+  cloneInst := vlean.hasher.StatementHash.Insts.CoreCloneClone
+}
+
+/-- [leap_kernel::vlean::hasher::{impl core::fmt::Debug for leap_kernel::vlean::hasher::StatementHash}::fmt]:
+    Source: 'src/vlean/hasher.rs', lines 42:22-42:27
+    Visibility: public -/
+def vlean.hasher.StatementHash.Insts.CoreFmtDebug.fmt
+  (self : vlean.hasher.StatementHash) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn :=
+    Dyn.mk _ (Array.Insts.CoreFmtDebug 8#usize core.fmt.DebugU32) self.address
+  let dyn1 :=
+    Dyn.mk _ (Array.Insts.CoreFmtDebug 8#usize core.fmt.DebugU32) self.info
+  let dyn2 :=
+    Dyn.mk _ (Array.Insts.CoreFmtDebug 8#usize core.fmt.DebugU32) self.name
+  let dyn3 :=
+    Dyn.mk _ (core.fmt.DebugShared (Array.Insts.CoreFmtDebug 8#usize
+      core.fmt.DebugU32)) self.statement
+  core.fmt.Formatter.debug_struct_field4_finish f (toStr "StatementHash")
+    (toStr "address") dyn (toStr "info") dyn1 (toStr "name") dyn2 (toStr
+    "statement") dyn3
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::fmt::Debug for leap_kernel::vlean::hasher::StatementHash}]
+    Source: 'src/vlean/hasher.rs', lines 42:22-42:27 -/
+@[reducible]
+def vlean.hasher.StatementHash.Insts.CoreFmtDebug : core.fmt.Debug
+  vlean.hasher.StatementHash := {
+  fmt := vlean.hasher.StatementHash.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::marker::StructuralPartialEq for leap_kernel::vlean::hasher::StatementHash}]
+    Source: 'src/vlean/hasher.rs', lines 42:29-42:38 -/
+@[reducible]
+def vlean.hasher.StatementHash.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq vlean.hasher.StatementHash := {
+}
+
+/-- [leap_kernel::vlean::hasher::{impl core::cmp::PartialEq<leap_kernel::vlean::hasher::StatementHash> for leap_kernel::vlean::hasher::StatementHash}::eq]:
+    Source: 'src/vlean/hasher.rs', lines 42:29-42:38
+    Visibility: public -/
+def vlean.hasher.StatementHash.Insts.CoreCmpPartialEqStatementHash.eq
+  (self : vlean.hasher.StatementHash) (other : vlean.hasher.StatementHash) :
+  Result Bool
+  := do
+  let b ←
+    core.array.equality.PartialEqArray.eq core.cmp.PartialEqU32 self.address
+      other.address
+  if b
+  then
+    let b1 ←
+      core.array.equality.PartialEqArray.eq core.cmp.PartialEqU32 self.info
+        other.info
+    if b1
+    then
+      let b2 ←
+        core.array.equality.PartialEqArray.eq core.cmp.PartialEqU32 self.name
+          other.name
+      if b2
+      then
+        core.array.equality.PartialEqArray.eq core.cmp.PartialEqU32
+          self.statement other.statement
+      else _root_.Aeneas.Std.Result.ok false
+    else _root_.Aeneas.Std.Result.ok false
+  else _root_.Aeneas.Std.Result.ok false
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::cmp::PartialEq<leap_kernel::vlean::hasher::StatementHash> for leap_kernel::vlean::hasher::StatementHash}]
+    Source: 'src/vlean/hasher.rs', lines 42:29-42:38 -/
+@[reducible]
+impl_def vlean.hasher.StatementHash.Insts.CoreCmpPartialEqStatementHash :
+  core.cmp.PartialEq vlean.hasher.StatementHash vlean.hasher.StatementHash := {
+  eq := vlean.hasher.StatementHash.Insts.CoreCmpPartialEqStatementHash.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    vlean.hasher.StatementHash.Insts.CoreCmpPartialEqStatementHash
+}
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::cmp::Eq for leap_kernel::vlean::hasher::StatementHash}]
+    Source: 'src/vlean/hasher.rs', lines 42:40-42:42 -/
+@[reducible]
+def vlean.hasher.StatementHash.Insts.CoreCmpEq : core.cmp.Eq
+  vlean.hasher.StatementHash := {
+  partialEqInst :=
+    vlean.hasher.StatementHash.Insts.CoreCmpPartialEqStatementHash
+}
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::default::Default for leap_kernel::vlean::hasher::TermCache}]
+    Source: 'src/vlean/hasher.rs', lines 50:9-50:16 -/
+@[reducible]
+def vlean.hasher.TermCache.Insts.CoreDefaultDefault : core.default.Default
+  vlean.hasher.TermCache := {
+  default := vlean.hasher.TermCache.Insts.CoreDefaultDefault.default
+}
+
+/-- [leap_kernel::vlean::hasher::{impl core::clone::Clone for leap_kernel::vlean::hasher::BlockMember}::clone]:
+    Source: 'src/vlean/hasher.rs', lines 57:9-57:14
+    Visibility: public -/
+def vlean.hasher.BlockMember.Insts.CoreCloneClone.clone
+  (self : vlean.hasher.BlockMember) : Result vlean.hasher.BlockMember := do
+  _root_.Aeneas.Std.Result.ok self
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::clone::Clone for leap_kernel::vlean::hasher::BlockMember}]
+    Source: 'src/vlean/hasher.rs', lines 57:9-57:14 -/
+@[reducible]
+def vlean.hasher.BlockMember.Insts.CoreCloneClone : core.clone.Clone
+  vlean.hasher.BlockMember := {
+  clone := vlean.hasher.BlockMember.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::marker::Copy for leap_kernel::vlean::hasher::BlockMember}]
+    Source: 'src/vlean/hasher.rs', lines 57:16-57:20 -/
+@[reducible]
+def vlean.hasher.BlockMember.Insts.CoreMarkerCopy : core.marker.Copy
+  vlean.hasher.BlockMember := {
+  cloneInst := vlean.hasher.BlockMember.Insts.CoreCloneClone
+}
+
+/-- [leap_kernel::vlean::hasher::{impl core::fmt::Debug for leap_kernel::vlean::hasher::BlockMember}::fmt]:
+    Source: 'src/vlean/hasher.rs', lines 57:22-57:27
+    Visibility: public -/
+def vlean.hasher.BlockMember.Insts.CoreFmtDebug.fmt
+  (self : vlean.hasher.BlockMember) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugU64 self.role
+  let dyn1 := Dyn.mk _ core.fmt.DebugU64 self.i
+  let dyn2 := Dyn.mk _ core.fmt.DebugU64 self.j
+  let dyn3 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) self.name
+  core.fmt.Formatter.debug_struct_field4_finish f (toStr "BlockMember") (toStr
+    "role") dyn (toStr "i") dyn1 (toStr "j") dyn2 (toStr "name") dyn3
+
+/-- Trait implementation: [leap_kernel::vlean::hasher::{impl core::fmt::Debug for leap_kernel::vlean::hasher::BlockMember}]
+    Source: 'src/vlean/hasher.rs', lines 57:22-57:27 -/
+@[reducible]
+def vlean.hasher.BlockMember.Insts.CoreFmtDebug : core.fmt.Debug
+  vlean.hasher.BlockMember := {
+  fmt := vlean.hasher.BlockMember.Insts.CoreFmtDebug.fmt
+}
+
+/-- [leap_kernel::vlean::pins::PIN_COUNT]
+    Source: 'src/vlean/pins.rs', lines 6:0-6:32
+    Visibility: public -/
+@[global_simps, irreducible] def vlean.pins.PIN_COUNT : Std.Usize := 52#usize
+
+/-- [leap_kernel::vlean::pins::{impl core::clone::Clone for leap_kernel::vlean::pins::PinId}::clone]:
+    Source: 'src/vlean/pins.rs', lines 279:9-279:14
+    Visibility: public -/
+def vlean.pins.PinId.Insts.CoreCloneClone.clone
+  (self : vlean.pins.PinId) : Result vlean.pins.PinId := do
+  _root_.Aeneas.Std.Result.ok self
+
+/-- Trait implementation: [leap_kernel::vlean::pins::{impl core::clone::Clone for leap_kernel::vlean::pins::PinId}]
+    Source: 'src/vlean/pins.rs', lines 279:9-279:14 -/
+@[reducible]
+def vlean.pins.PinId.Insts.CoreCloneClone : core.clone.Clone vlean.pins.PinId
+  := {
+  clone := vlean.pins.PinId.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [leap_kernel::vlean::pins::{impl core::marker::Copy for leap_kernel::vlean::pins::PinId}]
+    Source: 'src/vlean/pins.rs', lines 279:16-279:20 -/
+@[reducible]
+def vlean.pins.PinId.Insts.CoreMarkerCopy : core.marker.Copy vlean.pins.PinId
+  := {
+  cloneInst := vlean.pins.PinId.Insts.CoreCloneClone
+}
+
+/-- Trait implementation: [leap_kernel::vlean::pins::{impl core::marker::StructuralPartialEq for leap_kernel::vlean::pins::PinId}]
+    Source: 'src/vlean/pins.rs', lines 279:29-279:38 -/
+@[reducible]
+def vlean.pins.PinId.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq vlean.pins.PinId := {
+}
+
+/-- Trait implementation: [leap_kernel::vlean::pins::{impl core::cmp::Eq for leap_kernel::vlean::pins::PinId}]
+    Source: 'src/vlean/pins.rs', lines 279:40-279:42 -/
+@[reducible]
+def vlean.pins.PinId.Insts.CoreCmpEq : core.cmp.Eq vlean.pins.PinId := {
+  partialEqInst := vlean.pins.PinId.Insts.CoreCmpPartialEqPinId
+}
+
+/-- [leap_kernel::vlean::pins::{leap_kernel::vlean::pins::PinId}::from_index]:
+    Source: 'src/vlean/pins.rs', lines 395:4-451:5
+    Visibility: public -/
+def vlean.pins.PinId.from_index
+  (idx : Std.Usize) : Result (Option vlean.pins.PinId) := do
+  match idx.val with
+  | 0 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.Nat)
+  | 1 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatZero)
+  | 2 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatSucc)
+  | 3 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.BoolTrue)
+  | 4 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.BoolFalse)
+  | 5 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.String)
+  | 6 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.StringOfList)
+  | 7 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.Char)
+  | 8 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.CharOfNat)
+  | 9 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.List)
+  | 10 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.ListNil)
+  | 11 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.ListCons)
+  | 12 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.Eq)
+  | 13 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.EagerReduce)
+  | 14 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatAdd)
+  | 15 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatBle)
+  | 16 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatBeq)
+  | 17 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatSub)
+  | 18 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatMul)
+  | 19 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatDiv)
+  | 20 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatMod)
+  | 21 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatGcd)
+  | 22 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatPow)
+  | 23 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatLand)
+  | 24 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatLor)
+  | 25 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatXor)
+  | 26 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatShiftLeft)
+  | 27 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatShiftRight)
+  | 28 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.Quot)
+  | 29 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.QuotMk)
+  | 30 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.QuotLift)
+  | 31 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.QuotInd)
+  | 32 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.QuotSound)
+  | 33 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.OptParam)
+  | 34 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.AutoParam)
+  | 35 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.OutParam)
+  | 36 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.SemiOutParam)
+  | 37 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.Propext)
+  | 38 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.ClassicalChoice)
+  | 39 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NatRec)
+  | 40 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.EqRefl)
+  | 41 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.EqRec)
+  | 42 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.False)
+  | 43 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.FalseRec)
+  | 44 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.Empty)
+  | 45 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.EmptyRec)
+  | 46 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.Iff)
+  | 47 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.IffIntro)
+  | 48 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.IffRec)
+  | 49 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.Nonempty)
+  | 50 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NonemptyIntro)
+  | 51 => _root_.Aeneas.Std.Result.ok (some vlean.pins.PinId.NonemptyRec)
+  | _ => _root_.Aeneas.Std.Result.ok none
+
+/-- [leap_kernel::vlean::verifier::RESPONSE_HEADER_LEN]
+    Source: 'src/vlean/verifier.rs', lines 27:0-27:42
+    Visibility: public -/
+@[global_simps, irreducible]
+def vlean.verifier.RESPONSE_HEADER_LEN : Std.Usize := 18#usize
+
+/-- [leap_kernel::vlean::verifier::{impl core::clone::Clone for leap_kernel::vlean::verifier::RefusalReason}::clone]:
+    Source: 'src/vlean/verifier.rs', lines 36:9-36:14
+    Visibility: public -/
+def vlean.verifier.RefusalReason.Insts.CoreCloneClone.clone
+  (self : vlean.verifier.RefusalReason) :
+  Result vlean.verifier.RefusalReason
+  := do
+  _root_.Aeneas.Std.Result.ok self
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::clone::Clone for leap_kernel::vlean::verifier::RefusalReason}]
+    Source: 'src/vlean/verifier.rs', lines 36:9-36:14 -/
+@[reducible]
+def vlean.verifier.RefusalReason.Insts.CoreCloneClone : core.clone.Clone
+  vlean.verifier.RefusalReason := {
+  clone := vlean.verifier.RefusalReason.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::marker::Copy for leap_kernel::vlean::verifier::RefusalReason}]
+    Source: 'src/vlean/verifier.rs', lines 36:16-36:20 -/
+@[reducible]
+def vlean.verifier.RefusalReason.Insts.CoreMarkerCopy : core.marker.Copy
+  vlean.verifier.RefusalReason := {
+  cloneInst := vlean.verifier.RefusalReason.Insts.CoreCloneClone
+}
+
+/-- [leap_kernel::vlean::verifier::{impl core::fmt::Debug for leap_kernel::vlean::verifier::RefusalReason}::fmt]:
+    Source: 'src/vlean/verifier.rs', lines 36:22-36:27
+    Visibility: public -/
+def vlean.verifier.RefusalReason.Insts.CoreFmtDebug.fmt
+  (self : vlean.verifier.RefusalReason) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | vlean.verifier.RefusalReason.Disabled =>
+    core.fmt.Formatter.write_str f (toStr "Disabled")
+  | vlean.verifier.RefusalReason.InvalidCertificate =>
+    core.fmt.Formatter.write_str f (toStr "InvalidCertificate")
+  | vlean.verifier.RefusalReason.HashError =>
+    core.fmt.Formatter.write_str f (toStr "HashError")
+  | vlean.verifier.RefusalReason.NotAClaim =>
+    core.fmt.Formatter.write_str f (toStr "NotAClaim")
+  | vlean.verifier.RefusalReason.OtherKind =>
+    core.fmt.Formatter.write_str f (toStr "OtherKind")
+  | vlean.verifier.RefusalReason.OtherVersion =>
+    core.fmt.Formatter.write_str f (toStr "OtherVersion")
+  | vlean.verifier.RefusalReason.Damaged =>
+    core.fmt.Formatter.write_str f (toStr "Damaged")
+  | vlean.verifier.RefusalReason.Conditional =>
+    core.fmt.Formatter.write_str f (toStr "Conditional")
+  | vlean.verifier.RefusalReason.Unproven =>
+    core.fmt.Formatter.write_str f (toStr "Unproven")
+  | vlean.verifier.RefusalReason.OpeningMismatch =>
+    core.fmt.Formatter.write_str f (toStr "OpeningMismatch")
+  | vlean.verifier.RefusalReason.HelperUnavailable =>
+    core.fmt.Formatter.write_str f (toStr "HelperUnavailable")
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::fmt::Debug for leap_kernel::vlean::verifier::RefusalReason}]
+    Source: 'src/vlean/verifier.rs', lines 36:22-36:27 -/
+@[reducible]
+def vlean.verifier.RefusalReason.Insts.CoreFmtDebug : core.fmt.Debug
+  vlean.verifier.RefusalReason := {
+  fmt := vlean.verifier.RefusalReason.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::marker::StructuralPartialEq for leap_kernel::vlean::verifier::RefusalReason}]
+    Source: 'src/vlean/verifier.rs', lines 36:29-36:38 -/
+@[reducible]
+def vlean.verifier.RefusalReason.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq vlean.verifier.RefusalReason := {
+}
+
+/-- [leap_kernel::vlean::verifier::{impl core::cmp::PartialEq<leap_kernel::vlean::verifier::RefusalReason> for leap_kernel::vlean::verifier::RefusalReason}::eq]:
+    Source: 'src/vlean/verifier.rs', lines 36:29-36:38
+    Visibility: public -/
+def vlean.verifier.RefusalReason.Insts.CoreCmpPartialEqRefusalReason.eq
+  (self : vlean.verifier.RefusalReason) (other : vlean.verifier.RefusalReason)
+  :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  _root_.Aeneas.Std.Result.ok (Decidable.decide (self1 = other1))
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::cmp::PartialEq<leap_kernel::vlean::verifier::RefusalReason> for leap_kernel::vlean::verifier::RefusalReason}]
+    Source: 'src/vlean/verifier.rs', lines 36:29-36:38 -/
+@[reducible]
+impl_def vlean.verifier.RefusalReason.Insts.CoreCmpPartialEqRefusalReason :
+  core.cmp.PartialEq vlean.verifier.RefusalReason vlean.verifier.RefusalReason
+  := {
+  eq := vlean.verifier.RefusalReason.Insts.CoreCmpPartialEqRefusalReason.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    vlean.verifier.RefusalReason.Insts.CoreCmpPartialEqRefusalReason
+}
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::cmp::Eq for leap_kernel::vlean::verifier::RefusalReason}]
+    Source: 'src/vlean/verifier.rs', lines 36:40-36:42 -/
+@[reducible]
+def vlean.verifier.RefusalReason.Insts.CoreCmpEq : core.cmp.Eq
+  vlean.verifier.RefusalReason := {
+  partialEqInst :=
+    vlean.verifier.RefusalReason.Insts.CoreCmpPartialEqRefusalReason
+}
+
+/-- [leap_kernel::vlean::verifier::{leap_kernel::vlean::verifier::RefusalReason}::to_wire_code]:
+    Source: 'src/vlean/verifier.rs', lines 66:4-80:5
+    Visibility: public -/
+def vlean.verifier.RefusalReason.to_wire_code
+  (self : vlean.verifier.RefusalReason) : Result Std.U8 := do
+  match self with
+  | vlean.verifier.RefusalReason.NotAClaim => _root_.Aeneas.Std.Result.ok 1#u8
+  | vlean.verifier.RefusalReason.OtherKind => _root_.Aeneas.Std.Result.ok 2#u8
+  | vlean.verifier.RefusalReason.OtherVersion =>
+    _root_.Aeneas.Std.Result.ok 3#u8
+  | vlean.verifier.RefusalReason.Damaged => _root_.Aeneas.Std.Result.ok 4#u8
+  | vlean.verifier.RefusalReason.Conditional =>
+    _root_.Aeneas.Std.Result.ok 5#u8
+  | vlean.verifier.RefusalReason.Unproven => _root_.Aeneas.Std.Result.ok 6#u8
+  | vlean.verifier.RefusalReason.OpeningMismatch =>
+    _root_.Aeneas.Std.Result.ok 7#u8
+  | _ => _root_.Aeneas.Std.Result.ok 0#u8
+
+/-- [leap_kernel::vlean::verifier::{impl core::clone::Clone for leap_kernel::vlean::verifier::RefusalDiagnostic}::clone]:
+    Source: 'src/vlean/verifier.rs', lines 84:9-84:14
+    Visibility: public -/
+def vlean.verifier.RefusalDiagnostic.Insts.CoreCloneClone.clone
+  (self : vlean.verifier.RefusalDiagnostic) :
+  Result vlean.verifier.RefusalDiagnostic
+  := do
+  let i ← lift (core.clone.impls.CloneU32.clone self.decl_name)
+  let rr ← vlean.verifier.RefusalReason.Insts.CoreCloneClone.clone self.reason
+  let s ← alloc.string.String.Insts.CoreCloneClone.clone self.detail
+  let o ←
+    core.option.Option.Insts.CoreCloneClone.clone
+      vlean.encoding.HashError.Insts.CoreCloneClone self.hash_error
+  let o1 ←
+    core.option.Option.Insts.CoreCloneClone.clone
+      vlean.hasher.StatementHash.Insts.CoreCloneClone self.hashes
+  _root_.Aeneas.Std.Result.ok
+    { decl_name := i, reason := rr, detail := s, hash_error := o, hashes := o1
+    }
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::clone::Clone for leap_kernel::vlean::verifier::RefusalDiagnostic}]
+    Source: 'src/vlean/verifier.rs', lines 84:9-84:14 -/
+@[reducible]
+def vlean.verifier.RefusalDiagnostic.Insts.CoreCloneClone : core.clone.Clone
+  vlean.verifier.RefusalDiagnostic := {
+  clone := vlean.verifier.RefusalDiagnostic.Insts.CoreCloneClone.clone
+}
+
+/-- [leap_kernel::vlean::verifier::{impl core::fmt::Debug for leap_kernel::vlean::verifier::RefusalDiagnostic}::fmt]:
+    Source: 'src/vlean/verifier.rs', lines 84:16-84:21
+    Visibility: public -/
+def vlean.verifier.RefusalDiagnostic.Insts.CoreFmtDebug.fmt
+  (self : vlean.verifier.RefusalDiagnostic) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugU32 self.decl_name
+  let dyn1 :=
+    Dyn.mk _ vlean.verifier.RefusalReason.Insts.CoreFmtDebug self.reason
+  let dyn2 := Dyn.mk _ alloc.string.String.Insts.CoreFmtDebug self.detail
+  let dyn3 :=
+    Dyn.mk _ (core.option.Option.Insts.CoreFmtDebug
+      vlean.encoding.HashError.Insts.CoreFmtDebug) self.hash_error
+  let dyn4 :=
+    Dyn.mk _ (core.fmt.DebugShared (core.option.Option.Insts.CoreFmtDebug
+      vlean.hasher.StatementHash.Insts.CoreFmtDebug)) self.hashes
+  core.fmt.Formatter.debug_struct_field5_finish f (toStr "RefusalDiagnostic")
+    (toStr "decl_name") dyn (toStr "reason") dyn1 (toStr "detail") dyn2 (toStr
+    "hash_error") dyn3 (toStr "hashes") dyn4
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::fmt::Debug for leap_kernel::vlean::verifier::RefusalDiagnostic}]
+    Source: 'src/vlean/verifier.rs', lines 84:16-84:21 -/
+@[reducible]
+def vlean.verifier.RefusalDiagnostic.Insts.CoreFmtDebug : core.fmt.Debug
+  vlean.verifier.RefusalDiagnostic := {
+  fmt := vlean.verifier.RefusalDiagnostic.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::marker::StructuralPartialEq for leap_kernel::vlean::verifier::RefusalDiagnostic}]
+    Source: 'src/vlean/verifier.rs', lines 84:23-84:32 -/
+@[reducible]
+def vlean.verifier.RefusalDiagnostic.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq vlean.verifier.RefusalDiagnostic := {
+}
+
+/-- [leap_kernel::vlean::verifier::{impl core::cmp::PartialEq<leap_kernel::vlean::verifier::RefusalDiagnostic> for leap_kernel::vlean::verifier::RefusalDiagnostic}::eq]:
+    Source: 'src/vlean/verifier.rs', lines 84:23-84:32
+    Visibility: public -/
+def vlean.verifier.RefusalDiagnostic.Insts.CoreCmpPartialEqRefusalDiagnostic.eq
+  (self : vlean.verifier.RefusalDiagnostic)
+  (other : vlean.verifier.RefusalDiagnostic) :
+  Result Bool
+  := do
+  if self.decl_name = other.decl_name
+  then
+    let b ←
+      vlean.verifier.RefusalReason.Insts.CoreCmpPartialEqRefusalReason.eq
+        self.reason other.reason
+    if b
+    then
+      let b1 ←
+        alloc.string.String.Insts.CoreCmpPartialEqString.eq self.detail
+          other.detail
+      if b1
+      then
+        let b2 ←
+          core.option.Option.Insts.CoreCmpPartialEqOption.eq
+            vlean.encoding.HashError.Insts.CoreCmpPartialEqHashError
+            self.hash_error other.hash_error
+        if b2
+        then
+          core.option.Option.Insts.CoreCmpPartialEqOption.eq
+            vlean.hasher.StatementHash.Insts.CoreCmpPartialEqStatementHash
+            self.hashes other.hashes
+        else _root_.Aeneas.Std.Result.ok false
+      else _root_.Aeneas.Std.Result.ok false
+    else _root_.Aeneas.Std.Result.ok false
+  else _root_.Aeneas.Std.Result.ok false
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::cmp::PartialEq<leap_kernel::vlean::verifier::RefusalDiagnostic> for leap_kernel::vlean::verifier::RefusalDiagnostic}]
+    Source: 'src/vlean/verifier.rs', lines 84:23-84:32 -/
+@[reducible]
+impl_def
+  vlean.verifier.RefusalDiagnostic.Insts.CoreCmpPartialEqRefusalDiagnostic :
+  core.cmp.PartialEq vlean.verifier.RefusalDiagnostic
+  vlean.verifier.RefusalDiagnostic := {
+  eq :=
+    vlean.verifier.RefusalDiagnostic.Insts.CoreCmpPartialEqRefusalDiagnostic.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    vlean.verifier.RefusalDiagnostic.Insts.CoreCmpPartialEqRefusalDiagnostic
+}
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::cmp::Eq for leap_kernel::vlean::verifier::RefusalDiagnostic}]
+    Source: 'src/vlean/verifier.rs', lines 84:34-84:36 -/
+@[reducible]
+def vlean.verifier.RefusalDiagnostic.Insts.CoreCmpEq : core.cmp.Eq
+  vlean.verifier.RefusalDiagnostic := {
+  partialEqInst :=
+    vlean.verifier.RefusalDiagnostic.Insts.CoreCmpPartialEqRefusalDiagnostic
+}
+
+/-- [leap_kernel::vlean::verifier::{impl core::clone::Clone for leap_kernel::vlean::verifier::VerifyVerdict}::clone]:
+    Source: 'src/vlean/verifier.rs', lines 97:9-97:14
+    Visibility: public -/
+def vlean.verifier.VerifyVerdict.Insts.CoreCloneClone.clone
+  (self : vlean.verifier.VerifyVerdict) :
+  Result vlean.verifier.VerifyVerdict
+  := do
+  match self with
+  | vlean.verifier.VerifyVerdict.Accepted =>
+    _root_.Aeneas.Std.Result.ok vlean.verifier.VerifyVerdict.Accepted
+  | vlean.verifier.VerifyVerdict.Refused __self_0 __self_1 =>
+    let rr ← vlean.verifier.RefusalReason.Insts.CoreCloneClone.clone __self_0
+    let s ← alloc.string.String.Insts.CoreCloneClone.clone __self_1
+    _root_.Aeneas.Std.Result.ok (vlean.verifier.VerifyVerdict.Refused rr s)
+  | vlean.verifier.VerifyVerdict.TransportError __self_0 =>
+    let s ← alloc.string.String.Insts.CoreCloneClone.clone __self_0
+    _root_.Aeneas.Std.Result.ok (vlean.verifier.VerifyVerdict.TransportError s)
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::clone::Clone for leap_kernel::vlean::verifier::VerifyVerdict}]
+    Source: 'src/vlean/verifier.rs', lines 97:9-97:14 -/
+@[reducible]
+def vlean.verifier.VerifyVerdict.Insts.CoreCloneClone : core.clone.Clone
+  vlean.verifier.VerifyVerdict := {
+  clone := vlean.verifier.VerifyVerdict.Insts.CoreCloneClone.clone
+}
+
+/-- [leap_kernel::vlean::verifier::{impl core::fmt::Debug for leap_kernel::vlean::verifier::VerifyVerdict}::fmt]:
+    Source: 'src/vlean/verifier.rs', lines 97:16-97:21
+    Visibility: public -/
+def vlean.verifier.VerifyVerdict.Insts.CoreFmtDebug.fmt
+  (self : vlean.verifier.VerifyVerdict) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | vlean.verifier.VerifyVerdict.Accepted =>
+    core.fmt.Formatter.write_str f (toStr "Accepted")
+  | vlean.verifier.VerifyVerdict.Refused __self_0 __self_1 =>
+    let __self_01 :=
+      Dyn.mk _ vlean.verifier.RefusalReason.Insts.CoreFmtDebug __self_0
+    let __self_11 :=
+      Dyn.mk _ (core.fmt.DebugShared alloc.string.String.Insts.CoreFmtDebug)
+        __self_1
+    core.fmt.Formatter.debug_tuple_field2_finish f (toStr "Refused") __self_01
+      __self_11
+  | vlean.verifier.VerifyVerdict.TransportError __self_0 =>
+    let __self_01 :=
+      Dyn.mk _ (core.fmt.DebugShared alloc.string.String.Insts.CoreFmtDebug)
+        __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "TransportError")
+      __self_01
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::fmt::Debug for leap_kernel::vlean::verifier::VerifyVerdict}]
+    Source: 'src/vlean/verifier.rs', lines 97:16-97:21 -/
+@[reducible]
+def vlean.verifier.VerifyVerdict.Insts.CoreFmtDebug : core.fmt.Debug
+  vlean.verifier.VerifyVerdict := {
+  fmt := vlean.verifier.VerifyVerdict.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::marker::StructuralPartialEq for leap_kernel::vlean::verifier::VerifyVerdict}]
+    Source: 'src/vlean/verifier.rs', lines 97:23-97:32 -/
+@[reducible]
+def vlean.verifier.VerifyVerdict.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq vlean.verifier.VerifyVerdict := {
+}
+
+/-- [leap_kernel::vlean::verifier::{impl core::cmp::PartialEq<leap_kernel::vlean::verifier::VerifyVerdict> for leap_kernel::vlean::verifier::VerifyVerdict}::eq]:
+    Source: 'src/vlean/verifier.rs', lines 97:23-97:32
+    Visibility: public -/
+def vlean.verifier.VerifyVerdict.Insts.CoreCmpPartialEqVerifyVerdict.eq
+  (self : vlean.verifier.VerifyVerdict) (other : vlean.verifier.VerifyVerdict)
+  :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | vlean.verifier.VerifyVerdict.Accepted => _root_.Aeneas.Std.Result.ok true
+    | vlean.verifier.VerifyVerdict.Refused __self_0 __self_1 =>
+      match other with
+      | vlean.verifier.VerifyVerdict.Refused __arg1_0 __arg1_1 =>
+        let b ←
+          vlean.verifier.RefusalReason.Insts.CoreCmpPartialEqRefusalReason.eq
+            __self_0 __arg1_0
+        if b
+        then
+          alloc.string.String.Insts.CoreCmpPartialEqString.eq __self_1 __arg1_1
+        else _root_.Aeneas.Std.Result.ok false
+      | _ => _root_.Aeneas.Std.Result.ok true
+    | vlean.verifier.VerifyVerdict.TransportError __self_0 =>
+      match other with
+      | vlean.verifier.VerifyVerdict.TransportError __arg1_0 =>
+        alloc.string.String.Insts.CoreCmpPartialEqString.eq __self_0 __arg1_0
+      | _ => _root_.Aeneas.Std.Result.ok true
+  else _root_.Aeneas.Std.Result.ok false
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::cmp::PartialEq<leap_kernel::vlean::verifier::VerifyVerdict> for leap_kernel::vlean::verifier::VerifyVerdict}]
+    Source: 'src/vlean/verifier.rs', lines 97:23-97:32 -/
+@[reducible]
+impl_def vlean.verifier.VerifyVerdict.Insts.CoreCmpPartialEqVerifyVerdict :
+  core.cmp.PartialEq vlean.verifier.VerifyVerdict vlean.verifier.VerifyVerdict
+  := {
+  eq := vlean.verifier.VerifyVerdict.Insts.CoreCmpPartialEqVerifyVerdict.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    vlean.verifier.VerifyVerdict.Insts.CoreCmpPartialEqVerifyVerdict
+}
+
+/-- Trait implementation: [leap_kernel::vlean::verifier::{impl core::cmp::Eq for leap_kernel::vlean::verifier::VerifyVerdict}]
+    Source: 'src/vlean/verifier.rs', lines 97:34-97:36 -/
+@[reducible]
+def vlean.verifier.VerifyVerdict.Insts.CoreCmpEq : core.cmp.Eq
+  vlean.verifier.VerifyVerdict := {
+  partialEqInst :=
+    vlean.verifier.VerifyVerdict.Insts.CoreCmpPartialEqVerifyVerdict
 }
 
 end Kernel

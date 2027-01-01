@@ -30,7 +30,7 @@ fn roundtrip_bootstrap(name: &str, populate: impl FnOnce(&mut Input)) -> Input {
         "leap-bootstrap-api-{name}-{}.kernelbase",
         std::process::id()
     )));
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let module = Module { index: 1, name: "M", imports: &[], toolchain: TOOLCHAIN, partial_axioms: &[], expose_all: true, expose_private_of: &[] };
     input.name_native_module(1, "M").unwrap();
     let cp = input.begin_module_artifact(&module).unwrap();
@@ -49,19 +49,19 @@ fn roundtrip_bootstrap(name: &str, populate: impl FnOnce(&mut Input)) -> Input {
         }
     }
     let backing: snapshot::Backing = Arc::new(Owned(words, bytes.len()));
-    snapshot::load_bootstrap_mapped(backing, &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap()
+    snapshot::load_bootstrap_mapped(backing, &sections, TOOLCHAIN, NonZeroUsize::MIN, true).unwrap()
 }
 
 #[test]
 #[should_panic(expected = "used an invalid child")]
 fn typed_sort_rejects_a_missing_universe_handle() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     input.node(Node::Sort(1));
 }
 
 #[test]
 fn unused_typed_constant_rejects_a_missing_universe_handle_before_flush() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let name = input.str_name(0, "unused");
     let param = input.str_name(0, "u");
     let level = input.level(Univ::Param(param));
@@ -74,7 +74,7 @@ fn unused_typed_constant_rejects_a_missing_universe_handle_before_flush() {
 
 #[test]
 fn typed_syntax_rejects_unknown_name_handles_before_interning() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let unknown = input.name_count() as u32;
     let prop = input.node(Node::Sort(0));
     let prefix = input.term_counts();
@@ -286,7 +286,7 @@ fn unsafe_and_partial_entries_keep_their_flags_and_identity_in_snapshots() {
 
 #[test]
 fn generated_recursors_are_readable_through_public_handles() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let unit = input.str_name(0, "Unit'");
     let mk = input.str_name(unit, "mk");
     let one = input.level(Univ::Succ(0));
@@ -385,7 +385,7 @@ fn computed_reflexive_metadata_survives_a_snapshot_and_redeclaration() {
 
 #[test]
 fn an_occupied_elimination_universe_is_named_like_lean() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let unit = input.str_name(0, "PUnit'");
     let mk = input.str_name(unit, "mk");
     let u = input.str_name(0, "u");

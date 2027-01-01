@@ -75,7 +75,7 @@ theorem decls_lookup (w64 : System.Platform.numBits = 64) {all : Slice U8} {d : 
     {img : alloc.sync.Arc Kernel.flat.Image} (hL : Loaded all d img)
     {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
     {input : Kernel.parse.Input}
-    (h : Kernel.snapshot.thaw.from_image img threads = Result.ok (.Ok input))
+    {enabled : Bool} (h : Kernel.snapshot.thaw.from_image img threads enabled = Result.ok (.Ok input))
     (hpages : ∀ n pages, Kernel.flat.Image.records img Kernel.flat.DECLS = Result.ok n →
       PagesReturn DeclInst img n pages ∧ PagesHostReads DeclInst img n pages)
     (k : U32) :

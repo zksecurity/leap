@@ -2,6 +2,7 @@ module
 
 public import LeapRefinement.Host.SessionPages
 public import LeapRefinement.Host.SessionDraws
+public import LeapRefinement.Host.UncertifiedCatch
 public import LeapRefinement.Host.EntrySameHistories
 
 /-! (B) at `catchWorker` in a session run: all three `catch_worker` arms (`workerCursor`, `workerShared`, `recheck`),
@@ -20,13 +21,6 @@ def catchReply : (k : CatchKind) → k.Arg → PureSite.Reply (.catchWorker k) �
   | .workerCursor, a, v, t => ⟨.catchWorker_parse_worker_entry_0, a, v, t⟩
   | .workerShared, a, v, t => ⟨.catchWorker_parse_worker_entry_1, a, v, t⟩
   | .recheck, a, v, t => ⟨.catchWorker_parse_Input_recheck_0, a, v, t⟩
-
-/-- The fine caught closure body for each `catch_worker` arm. -/
-noncomputable def catchFineBody : (k : CatchKind) → k.Arg → Body Generated.signature (k.OkVal × parse.Progress)
-  | .workerCursor, (s, o, f) => Leap.Host.Generated.Body.SiteSource.catchWorkerCursor s o f
-  | .workerShared, (s, o, f) => Leap.Host.Generated.Body.SiteSource.catchWorkerShared s o f
-  | .recheck, (s, o, f) =>
-      Leap.Host.Generated.Body.Kernel.parse.recheck_run.Insts.CoreOpsFunctionFnOncePairRecheckStateMut1ProgressPairOptionPairUsizeErrorDiagnosticStore.call_once f (s, o)
 
 /-- The twin caught closure body for each `catch_worker` arm. -/
 noncomputable def catchTwinBody : (k : CatchKind) → k.Arg → Body pureSignature (k.OkVal × parse.Progress)

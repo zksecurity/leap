@@ -16,7 +16,7 @@ fn constant(input: &mut Input, name: Name, levels: &[u32]) -> Expr {
 /// holds by conversion only if ι reduces the recursor at the variable `h` by η-expanding it.
 /// `v` is the level that `instance` builds from the parameter `u` and `1`.
 fn recursor_at_variable(instance: fn(&mut Input, u32, u32) -> u32) -> Result<(), leap_kernel::error::Error> {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let u = input.str_name(0, "u");
     let parameter = input.level(Univ::Param(u));
     let zero = input.level(Univ::Zero);

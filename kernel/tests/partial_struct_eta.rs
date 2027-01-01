@@ -43,7 +43,7 @@ fn plain(name: Name, ty: Expr) -> Signature {
 
 impl Env {
     fn new() -> Self {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new(NonZeroUsize::MIN, true);
         let zero = input.level(Univ::Zero);
         let one = input.level(Univ::Succ(zero));
         let prop = input.node(Node::Sort(zero));

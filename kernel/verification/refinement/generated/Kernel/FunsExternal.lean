@@ -898,7 +898,7 @@ axiom alloc.sync.Arc.strong_count
   {T : Type _} (A : Type _) : alloc.sync.Arc T → Result Std.Usize
 
 /-- The ABI emitted by the stamped kernel's build script. -/
-def flat.fingerprint : Result Std.U64 := ok 0x4f05e3b44f9f0070#u64
+def flat.fingerprint : Result Std.U64 := ok 0x232b770d8e5c2dc4#u64
 
 axiom flat.invalidDataError : Str → core.io.error.Error
 
@@ -1602,3 +1602,54 @@ def flat.mapped.Mapped.read (m : flat.mapped.Mapped) : Result (Slice Std.U8) := 
 /-- `mapped::aligned`: the host's answer (the `mappedAligned` site); equal bytes at two addresses can differ in
 alignment, and an unaligned image is only refused. -/
 axiom flat.mapped.aligned : Slice Std.U8 → Result Bool
+
+/-! Verifier transport. The host graph supplies each reply, including the session returned by exchange.
+The sealed values only give the pure translation a type-correct erasure. The refusal check excludes
+these values from generated cores and arm equations. -/
+
+def vlean.verifier.transport.acquire.source :
+    Result (core.result.Result (vlean.verifier.transport.Session × Std.U64) String) := .div
+
+opaque vlean.verifier.transport.acquire.sealed :
+    {r : Result (core.result.Result (vlean.verifier.transport.Session × Std.U64) String) //
+      r = vlean.verifier.transport.acquire.source} := ⟨_, rfl⟩
+
+def vlean.verifier.transport.acquire :
+    Result (core.result.Result (vlean.verifier.transport.Session × Std.U64) String) :=
+  (vlean.verifier.transport.acquire.sealed).1
+
+theorem vlean.verifier.transport.acquire.eq_source :
+    vlean.verifier.transport.acquire = vlean.verifier.transport.acquire.source := by
+  exact (vlean.verifier.transport.acquire.sealed).2
+
+def vlean.verifier.transport.exchange.source (_ : vlean.verifier.transport.Session) (_ : Slice Std.U8) :
+    Result ((core.result.Result ((Array Std.U8 18#usize) × (alloc.vec.Vec Std.U8)) String) × vlean.verifier.transport.Session) := .div
+
+opaque vlean.verifier.transport.exchange.sealed (s : vlean.verifier.transport.Session) (bytes : Slice Std.U8) :
+    {r : Result ((core.result.Result ((Array Std.U8 18#usize) × (alloc.vec.Vec Std.U8)) String) × vlean.verifier.transport.Session) //
+      r = vlean.verifier.transport.exchange.source s bytes} := ⟨_, rfl⟩
+
+def vlean.verifier.transport.exchange (s : vlean.verifier.transport.Session) (bytes : Slice Std.U8) :
+    Result ((core.result.Result ((Array Std.U8 18#usize) × (alloc.vec.Vec Std.U8)) String) × vlean.verifier.transport.Session) :=
+  (vlean.verifier.transport.exchange.sealed s bytes).1
+
+theorem vlean.verifier.transport.exchange.eq_source :
+    vlean.verifier.transport.exchange = vlean.verifier.transport.exchange.source := by
+  funext s bytes
+  exact (vlean.verifier.transport.exchange.sealed s bytes).2
+
+def vlean.verifier.transport.finish.source (_ : vlean.verifier.transport.Session) (_ : Bool) :
+    Result Unit := .div
+
+opaque vlean.verifier.transport.finish.sealed (s : vlean.verifier.transport.Session) (reuse : Bool) :
+    {r : Result Unit //
+      r = vlean.verifier.transport.finish.source s reuse} := ⟨_, rfl⟩
+
+def vlean.verifier.transport.finish (s : vlean.verifier.transport.Session) (reuse : Bool) :
+    Result Unit :=
+  (vlean.verifier.transport.finish.sealed s reuse).1
+
+theorem vlean.verifier.transport.finish.eq_source :
+    vlean.verifier.transport.finish = vlean.verifier.transport.finish.source := by
+  funext s reuse
+  exact (vlean.verifier.transport.finish.sealed s reuse).2

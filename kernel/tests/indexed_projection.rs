@@ -11,7 +11,7 @@ use std::num::NonZeroUsize;
 
 #[test]
 fn projection_out_of_an_indexed_family_is_rejected() {
-    let mut input = Input::new(NonZeroUsize::MIN);
+    let mut input = Input::new(NonZeroUsize::MIN, true);
     let zero = input.level(Univ::Zero);
     let one = input.level(Univ::Succ(zero));
     let two = input.level(Univ::Succ(one));

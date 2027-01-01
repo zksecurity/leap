@@ -24,4 +24,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.native.Verif
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.native.Verifier.start
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.Engine.check_value
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.diagnostic.build_diagnostic
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.vlean.hasher.StatementHasher.check_permission_axiom
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L019_1

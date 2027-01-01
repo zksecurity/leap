@@ -18,4 +18,5 @@ meta import LeapRefinement.Host.SameCores
 derive_same_for LeapRefinement.Host.Twin.Bodies.L018_2 Kernel.nbe.diagnostic.diagnostic_term
 derive_same_for LeapRefinement.Host.Twin.Bodies.L018_2 Kernel.parse.Input.check_dependencies
 derive_same_for LeapRefinement.Host.Twin.Bodies.L018_2 Kernel.parse.query.open
+derive_same_for LeapRefinement.Host.Twin.Bodies.L018_2 Kernel.vlean.hasher.StatementHasher.address_with_budget
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L018_2

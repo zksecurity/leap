@@ -1815,7 +1815,7 @@ theorem stepsTo_of_eq_entry {A : ABI} {e : Entry A} {c₁ c₂ : EntryCode e}
   subst heq
   exact ⟨f, res, hpref, hread⟩
 
-private theorem abi_sendTask_origin (hH : WellBehavedHost H) (r : Run b H)
+theorem abi_sendTask_origin (hH : WellBehavedHost H) (r : Run b H)
     {p_tsend : Nat} (hp : p_tsend < r.log.length)
     {act : Activation r.p} {th : std.sync.mpsc.Sender parse.checkers.Task}
     {work' : parse.Work} {tx : std.sync.mpsc.Sender WorkerValue} {tk_s : Nat}

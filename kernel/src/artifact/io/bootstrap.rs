@@ -7,7 +7,7 @@ use crate::storage::packed::{DenseIndex, MappedArtifactRows, OwnerMap};
 use std::ops::Range;
 use std::sync::Arc;
 
-const MAGIC: &[u8] = b"leap-stock-bootstrp2";
+const MAGIC: &[u8] = b"leap-vlean-bootstrp3";
 const IDENTITY_WIDTH: usize = 4 + 32 + 1;
 
 pub(crate) fn encode_bootstrap_registry_head(

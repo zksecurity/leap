@@ -18,7 +18,7 @@ namespace Leap.Image
 open Aeneas Aeneas.Std Result Leap.Refinement.Fixpoint Leap.Refinement.Models
 
 theorem input_new_seed {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
-    {input : Kernel.parse.Input} (h : Kernel.parse.Input.new threads = Result.ok input) :
+    {input : Kernel.parse.Input} {enabled : Bool} (h : Kernel.parse.Input.new threads enabled = Result.ok input) :
     (∀ m yes, (m, yes) ∉ input.base_verdicts.2.contents.entries) ∧ input.stores.val = [] := by
   unfold Kernel.parse.Input.new at h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -54,7 +54,7 @@ theorem input_new_seed {threads : core.num.nonzero.NonZero Usize core.num.niche_
 theorem from_image_seed {img : alloc.sync.Arc Kernel.flat.Image}
     {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
     {input : Kernel.parse.Input}
-    (h : Kernel.snapshot.thaw.from_image img threads = Result.ok (.Ok input)) :
+    {enabled : Bool} (h : Kernel.snapshot.thaw.from_image img threads enabled = Result.ok (.Ok input)) :
     (∀ m yes, (m, yes) ∉ input.base_verdicts.2.contents.entries) ∧ input.stores.val = [] := by
   unfold Kernel.snapshot.thaw.from_image at h
   iterate 50 obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -79,7 +79,7 @@ theorem thaw_seed {base : alloc.sync.Arc Kernel.snapshot.thaw.Frozen}
     {inp : Kernel.parse.Input} (h : Kernel.snapshot.thaw.thaw' base threads = Result.ok inp) :
     inp.stores.val = [] := by
   unfold Kernel.snapshot.thaw.thaw' at h
-  iterate 9 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 10 obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨input0, hnew, h⟩ := bind_eq_ok h
   iterate 15 obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨input1, hv, h⟩ := bind_eq_ok h

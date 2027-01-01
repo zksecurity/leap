@@ -1188,6 +1188,26 @@ def alloc.vec.Vec.as_slice
   {T : Type _} (_ : Type _) : alloc.vec.Vec T → Result (Slice T) :=
   fun v => Std.Result.ok v.slice
 
+@[rust_fun "alloc::slice::{core::borrow::Borrow<alloc::vec::Vec<@T>, [@T]>}::borrow"]
+def alloc.vec.Vec.Insts.CoreBorrowBorrowSlice.borrow
+    {T : Type _} (A : Type _) : alloc.vec.Vec T → Result (Slice T) :=
+  alloc.vec.Vec.as_slice A
+
+/-- Keep the first element in each run. Rust compares the next element with the last one retained. -/
+@[rust_fun "alloc::vec::{alloc::vec::Vec<@T>}::dedup"]
+def alloc.vec.Vec.dedup {T : Type _} (_ : Type _) (cmp : core.cmp.PartialEq T T)
+    (v : alloc.vec.Vec T) : Result (alloc.vec.Vec T) :=
+  let step (kept : List T) (x : T) : Result (List T) :=
+    match kept with
+    | [] => ok [x]
+    | y :: _ => do
+      let same ← cmp.eq x y
+      if same then ok kept else ok (x :: kept)
+  v.val.foldlM step [] >>= fun rev =>
+  if h : rev.length ≤ Usize.max then
+    ok (.from rev.reverse (by simpa using h))
+  else fail .panic
+
 /-- [alloc::vec::{alloc::vec::Vec<T>}::as_mut_slice]:
     Source: '/rustc/library/alloc/src/vec/mod.rs', lines 1892:4-1892:52
     Name pattern: [alloc::vec::{alloc::vec::Vec<@T>}::as_mut_slice]
@@ -2580,6 +2600,10 @@ def alloc.string.String.with_capacity : Std.Usize → Result String :=
 @[rust_fun "alloc::string::{alloc::string::String}::as_str"]
 def alloc.string.String.as_str : String → Result Str :=
   StdModel.strOfString
+
+@[rust_fun "alloc::string::{alloc::string::String}::is_empty"]
+def alloc.string.String.is_empty : String → Result Bool :=
+  fun s => ok s.isEmpty
 
 /-- [alloc::string::{alloc::string::String}::push_str]:
     Source: '/rustc/library/alloc/src/string.rs', lines 1122:4-1122:44

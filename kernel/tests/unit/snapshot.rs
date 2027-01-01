@@ -13,7 +13,7 @@ mod tests {
 
     /// An input over a loaded image, the fixture's terms in its pages.
     fn image_backed() -> Input {
-        from_image(encoded(&fixture()), NonZeroUsize::MIN).unwrap()
+        from_image(encoded(&fixture()), NonZeroUsize::MIN, true).unwrap()
     }
 
     #[test]
@@ -38,7 +38,7 @@ mod tests {
         let mut thawed = thaw(&frozen, NonZeroUsize::MIN);
         let pi = thawed.node(Node::Pi(lam, prop));
         let app = thawed.append_node(Node::App(pi, copy));
-        let loaded = from_image(encoded(&thawed), NonZeroUsize::MIN).unwrap();
+        let loaded = from_image(encoded(&thawed), NonZeroUsize::MIN, true).unwrap();
         assert_eq!(loaded.get_node(text), literal);
         assert_eq!(loaded.get_node(copy), Node::Sort(0));
         assert_eq!(loaded.get_node(wide), Node::Bound(70_000));
@@ -150,7 +150,7 @@ mod tests {
     fn a_failed_flush_refuses_the_snapshot() {
         use crate::declaration::{Declaration, Safety, Signature};
         let fixture = Fixture::new();
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         let name = input.env.name("bad");
         // `bad : Prop := Prop` is ill-typed: `Prop : Type`.
         let prop = input.t.node(Node::Sort(0));
@@ -172,7 +172,7 @@ mod tests {
     fn the_fixture_image_has_its_golden_digest() {
         let mut bytes = encode(&fixture(), b"registry", &[], (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner();
         bytes[40..48].fill(0);
-        assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "6fb4ea308b8707d43fefc43a8f24d637b8738bc10841eb9b69c8abf51e52ae0f");
+        assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "ba639dcd1de6ef5d8e152e8dcd2bd1a283b2f6156bc0582cfc40c4e071b12f3a");
     }
 
     /// An input loaded from an image encodes to the image's own bytes.
@@ -181,7 +181,7 @@ mod tests {
         let bytes = encode(&fixture(), b"registry", &[], (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner();
         let image = Image::load(flat::owned(&bytes), (3, 4)).unwrap();
         let registry = image.bootstrap().to_vec();
-        let loaded = from_image(image, NonZeroUsize::MIN).unwrap();
+        let loaded = from_image(image, NonZeroUsize::MIN, true).unwrap();
         assert_eq!(encode(&loaded, &registry, &[], (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner(), bytes);
     }
 
@@ -225,7 +225,7 @@ mod tests {
     }
 
     fn fixture() -> Input {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         let prefix = input.env.name("test");
         input.env.str_name(prefix, "a.b");
         input.env.num_name(prefix, BigUint::from(1u32) << 90);
@@ -310,7 +310,7 @@ mod tests {
     fn loading_restores_canonical_free_variable_nodes() {
         let mut original = fixture();
         let free = original.t.free_variable(5).unwrap();
-        let mut loaded = from_image(encoded(&original), NonZeroUsize::MIN).unwrap();
+        let mut loaded = from_image(encoded(&original), NonZeroUsize::MIN, true).unwrap();
         assert_eq!(loaded.t.free_names.get(&(5, 0, 0)), Some(free));
         let len = loaded.t.node_len();
         assert_eq!(loaded.t.free_variable(5), Some(free));
@@ -321,7 +321,7 @@ mod tests {
     fn loading_restores_every_free_variable_pair() {
         let mut original = fixture();
         let free: Vec<_> = [5, 7, 9].into_iter().map(|v| (v, original.t.free_variable(v).unwrap())).collect();
-        let loaded = from_image(encoded(&original), NonZeroUsize::MIN).unwrap();
+        let loaded = from_image(encoded(&original), NonZeroUsize::MIN, true).unwrap();
         for (v, node) in free {
             assert_eq!(loaded.t.free_names.get(&(v, 0, 0)), Some(node));
         }
@@ -331,7 +331,7 @@ mod tests {
     fn colliding_term_hints_survive_fork_rewind_and_snapshot() {
         use crate::verified_node_eq::fingerprint;
 
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         let sort = Node::Sort(0);
         let bound = Node::Bound((fingerprint(&sort) as u32)
             .wrapping_sub(fingerprint(&Node::Bound(0)) as u32));
@@ -350,11 +350,11 @@ mod tests {
         input.t.freeze();
         assert_eq!(input.t.node(sort.clone()), first);
 
-        let mut loaded = from_image(encoded(&input), NonZeroUsize::MIN).unwrap();
+        let mut loaded = from_image(encoded(&input), NonZeroUsize::MIN, true).unwrap();
         assert_eq!(loaded.t.node(bound.clone()), second);
         assert_eq!(loaded.t.node(sort.clone()), first);
         let third = loaded.t.node(Node::Bound(0));
-        let mut reloaded = from_image(encoded(&loaded), NonZeroUsize::MIN).unwrap();
+        let mut reloaded = from_image(encoded(&loaded), NonZeroUsize::MIN, true).unwrap();
         assert_eq!(reloaded.t.node(sort.clone()), first);
         assert_eq!(reloaded.t.node(bound.clone()), second);
         assert_eq!(reloaded.t.node(Node::Bound(0)), third);
@@ -377,12 +377,12 @@ mod tests {
 
         // Put the older collision in the mutable base or the separate image index.
         for packed in [false, true] {
-            let mut input = Input::new(NonZeroUsize::MIN);
+            let mut input = Input::new_default(NonZeroUsize::MIN);
             let first = input.t.node(sort.clone());
             let other = input.t.node(Node::Bound(7));
             input.t.freeze();
             if packed {
-                input = from_image(encoded(&input), NonZeroUsize::MIN).unwrap();
+                input = from_image(encoded(&input), NonZeroUsize::MIN, true).unwrap();
             }
             let (fork, lease) = input.t.fork_leased();
             let before = encoded(&input);
@@ -439,7 +439,7 @@ mod tests {
 
         // A chain already visits newer IDs first. Start in the opposite order here so dropping
         // the ID tiebreak changes the result. All of these nodes belong to the final leaf bucket.
-        let mut leaves = Input::new(NonZeroUsize::MIN);
+        let mut leaves = Input::new_default(NonZeroUsize::MIN);
         let older = leaves.t.node(a.clone());
         let newer = leaves.t.node(b.clone());
         let mut ids = vec![older, newer, leaves.t.node(c.clone())];
@@ -458,12 +458,12 @@ mod tests {
 
         // Exercise the same tie within the mutable bucket and across the merge with the base.
         for split in [false, true] {
-            let mut input = Input::new(NonZeroUsize::MIN);
+            let mut input = Input::new_default(NonZeroUsize::MIN);
             let f = input.t.node(Node::Sort(0));
             if split {
                 input.t.node(a.clone());
             }
-            let mut input = from_image(encoded(&input), NonZeroUsize::MIN).unwrap();
+            let mut input = from_image(encoded(&input), NonZeroUsize::MIN, true).unwrap();
             let base_count = input.t.node_len();
             let older = input.t.node(a.clone());
             assert_eq!((older as usize) < base_count, split);
@@ -511,8 +511,8 @@ mod tests {
         input.t.node(Node::Bound((fingerprint(&sort) as u32).wrapping_sub(fingerprint(&Node::Bound(0)) as u32)));
         input.t.freeze();
         let nodes: Vec<Node> = (0..input.t.node_len()).map(|i| input.t.unpack(i as u32)).collect();
-        let mut loaded = from_image(encoded(&input), NonZeroUsize::MIN).unwrap();
-        let mut reloaded = from_image(encoded(&loaded), NonZeroUsize::MIN).unwrap();
+        let mut loaded = from_image(encoded(&input), NonZeroUsize::MIN, true).unwrap();
+        let mut reloaded = from_image(encoded(&loaded), NonZeroUsize::MIN, true).unwrap();
         let mut checked = 0;
         for n in nodes.into_iter().filter(|n| !matches!(n, Node::Free(_))) {
             let expected = input.t.node(n.clone());
@@ -532,7 +532,7 @@ mod tests {
         // Offsets running backwards and past the records, and ids past the nodes.
         image.sections[HINT_TABLE - 1] = Data::U32(Arc::new((0..keys as u32).map(|k| (keys as u32 - k) * 7).collect()));
         image.sections[HINTS - 1] = Data::U32(Arc::new((0..records as u32 * 2).map(|i| if i % 2 == 0 { i } else { u32::MAX - i }).collect()));
-        let mut loaded = from_image(Arc::new(image), NonZeroUsize::MIN).unwrap();
+        let mut loaded = from_image(Arc::new(image), NonZeroUsize::MIN, true).unwrap();
         for n in nodes.into_iter().filter(|n| !matches!(n, Node::Free(_))) {
             let id = loaded.t.node(n.clone());
             assert_eq!(loaded.t.unpack(id), n);
@@ -543,7 +543,7 @@ mod tests {
         use crate::storage::PageCache;
 
         let original = fixture();
-        let mut input = from_image(encoded(&original), NonZeroUsize::MIN).unwrap();
+        let mut input = from_image(encoded(&original), NonZeroUsize::MIN, true).unwrap();
         let base_decl = input.env.name("decl5");
         let added_name = input.env.name("extension");
         let added_term = input.t.node(Node::Bound(9999));
@@ -589,10 +589,10 @@ mod tests {
 
     #[test]
     fn oversized_literal_payload_counts_toward_the_page_budget() {
-        let mut original = Input::new(NonZeroUsize::MIN);
+        let mut original = Input::new_default(NonZeroUsize::MIN);
         let s = Arc::new("x".repeat(65536));
         let id = original.t.node(Node::Str(s.clone()));
-        let mut input = from_image(encoded(&original), NonZeroUsize::MIN).unwrap();
+        let mut input = from_image(encoded(&original), NonZeroUsize::MIN, true).unwrap();
         assert_eq!(input.t.unpack(id), Node::Str(s.clone()));
         crate::parse::pages::trim(&mut input, s.len() / 2);
         assert_eq!(input.t.strs_base().decoded_pages(), 0);
@@ -602,7 +602,7 @@ mod tests {
     #[test]
     fn flat_roundtrip_preserves_handles_safety_and_lazy_forks() {
         let original = fixture();
-        let mut loaded = from_image(encoded(&original), NonZeroUsize::MIN).unwrap();
+        let mut loaded = from_image(encoded(&original), NonZeroUsize::MIN, true).unwrap();
         assert_eq!(loaded.t.packed_base().decoded_pages(), 0);
         assert_eq!(original.count, loaded.count);
         for i in 0..original.t.node_len() {
@@ -670,9 +670,9 @@ mod tests {
     #[test]
     fn fresh_export_indices_and_checked_extension_survive_loading() {
         let text=b"{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n{\"in\":1,\"str\":{\"pre\":0,\"str\":\"Dependency\"}}\n{\"ie\":0,\"sort\":0}\n{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":0,\"isUnsafe\":false}}\n";
-        let mut original = Input::new(NonZeroUsize::MIN);
+        let mut original = Input::new_default(NonZeroUsize::MIN);
         original.read(&text[..], None).unwrap();
-        let mut input = from_image(encoded(&original), NonZeroUsize::MIN).unwrap();
+        let mut input = from_image(encoded(&original), NonZeroUsize::MIN, true).unwrap();
         let extension=b"{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n{\"in\":1,\"str\":{\"pre\":0,\"str\":\"Extension\"}}\n{\"in\":2,\"str\":{\"pre\":0,\"str\":\"Dependency\"}}\n{\"ie\":0,\"sort\":0}\n{\"ie\":1,\"const\":{\"name\":2,\"us\":[]}}\n{\"def\":{\"name\":1,\"levelParams\":[],\"type\":0,\"value\":1,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[1]}}\n";
         input.read(&extension[..], None).unwrap();
         assert_eq!(input.count, 2);
@@ -681,7 +681,7 @@ mod tests {
     #[test]
     fn uninterpreted_definitions_keep_unsafe_and_partial_flags() {
         use crate::declaration::{Declaration, Safety, Signature};
-        let mut original = Input::new(NonZeroUsize::MIN);
+        let mut original = Input::new_default(NonZeroUsize::MIN);
         let prop = original.t.node(Node::Sort(0));
         for (label, safety) in [("unsafe", Safety::Unsafe), ("partial", Safety::Partial)] {
             let name = original.env.name(label);
@@ -693,7 +693,7 @@ mod tests {
             }).unwrap();
         }
         original.flush().unwrap();
-        let input = from_image(encoded(&original), NonZeroUsize::MIN).unwrap();
+        let input = from_image(encoded(&original), NonZeroUsize::MIN, true).unwrap();
         let unsafe_decl = input.env.get(input.env.name_map()["unsafe"]).unwrap();
         assert!(unsafe_decl.unsafe_);
         assert!(!unsafe_decl.partial);
@@ -704,7 +704,7 @@ mod tests {
     #[test]
     fn encoding_a_mapped_base_does_not_populate_decoded_pages() {
         let original = encode(&fixture(), &[], &[], (0, 0), io::Cursor::new(Vec::new())).unwrap().into_inner();
-        let loaded = from_image(Image::load(flat::owned(&original), (0, 0)).unwrap(), NonZeroUsize::MIN).unwrap();
+        let loaded = from_image(Image::load(flat::owned(&original), (0, 0)).unwrap(), NonZeroUsize::MIN, true).unwrap();
         let reencoded = encode(&loaded, &[], &[], (0, 0), io::Cursor::new(Vec::new()))
             .unwrap()
             .into_inner();
@@ -788,7 +788,7 @@ mod tests {
 
         let mut full = fixture();
         let img1 = encoded(&full);
-        let mut incremental = from_image(img1, NonZeroUsize::MIN).unwrap();
+        let mut incremental = from_image(img1, NonZeroUsize::MIN, true).unwrap();
 
         extend(&mut full);
         extend(&mut incremental);
@@ -822,8 +822,8 @@ mod tests {
             assert_eq!(inc_img.section_bytes(sec), full_img.section_bytes(sec), "section {sec} mismatch");
         }
 
-        let mut from_full = from_image(full_img, NonZeroUsize::MIN).unwrap();
-        let mut from_inc = from_image(inc_img, NonZeroUsize::MIN).unwrap();
+        let mut from_full = from_image(full_img, NonZeroUsize::MIN, true).unwrap();
+        let mut from_inc = from_image(inc_img, NonZeroUsize::MIN, true).unwrap();
         assert_eq!(from_inc.count, from_full.count);
         assert_eq!(from_inc.t.node_len(), from_full.t.node_len());
         assert_eq!(from_full.t.node_len(), full.t.node_len());
@@ -853,7 +853,7 @@ mod tests {
         let mut replacement = (*from_inc.env.decls()[&decl1]).clone();
         replacement.partial = !replacement.partial;
         from_inc.env.decls_mut().insert(decl1, Arc::new(replacement.clone()));
-        let mutated = from_image(encoded(&from_inc), NonZeroUsize::MIN).unwrap();
+        let mutated = from_image(encoded(&from_inc), NonZeroUsize::MIN, true).unwrap();
         assert!(mutated.env.decls().get(&decl0).is_none());
         assert_eq!(mutated.env.decls()[&decl1].partial, replacement.partial);
     }
@@ -941,7 +941,7 @@ mod tests {
 
     #[test]
     fn freeze_thaw_preserves_unfrozen_saturated_free_nodes() {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         let sort = input.t.node(Node::Sort(0));
         // Push unfrozen saturated free nodes (free = 127 and 201) without calling `input.t.freeze()`.
         let f126 = input.t.free_variable(126).unwrap();
@@ -964,7 +964,7 @@ mod tests {
         assert_eq!(thawed.t.node_len(), len_after_thaw);
 
         // Encoding the thawed input also preserves all saturated bounds.
-        let reloaded = from_image(encoded(&thawed), NonZeroUsize::MIN).unwrap();
+        let reloaded = from_image(encoded(&thawed), NonZeroUsize::MIN, true).unwrap();
         assert_eq!(reloaded.t.free_at(f126), 127);
         assert_eq!(reloaded.t.free_at(f200), 201);
         assert_eq!(reloaded.t.free_at(app), 201);
@@ -989,7 +989,7 @@ mod tests {
         inc.t.rewind(cp);
         inc.t.freeze();
         assert_eq!(inc.t.node_len(), base_nodes + 1);
-        let roundtripped = from_image(encoded(&inc), NonZeroUsize::MIN).unwrap();
+        let roundtripped = from_image(encoded(&inc), NonZeroUsize::MIN, true).unwrap();
         assert_eq!(roundtripped.t.node_len(), base_nodes + 1);
         assert_eq!(roundtripped.t.unpack(kept), inc.t.unpack(kept));
         assert_eq!(roundtripped.t.meta_at(kept), inc.t.meta_at(kept));
@@ -1007,11 +1007,11 @@ mod tests {
                 crate::fixtures::text!("tests/nat-alias-conversion"),
                 crate::fixtures::text!("tests/nat-big-alias-conversion"),
             ] {
-                let (alias_res, _) = Input::new(NonZeroUsize::MIN).read_and_check(fixture.as_bytes(), None);
+                let (alias_res, _) = Input::new_default(NonZeroUsize::MIN).read_and_check(fixture.as_bytes(), None);
                 alias_res.unwrap();
             }
             let fixture = Fixture::new();
-            let mut input = Input::new(NonZeroUsize::MIN);
+            let mut input = Input::new_default(NonZeroUsize::MIN);
             input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
             let bytes = encode(&input, &[], &[], (0, 0), io::Cursor::new(Vec::new())).unwrap().into_inner();
             fs::write(&fixture.0, bytes).unwrap();
@@ -1038,7 +1038,7 @@ mod tests {
         };
         let bytes = fs::read(path).unwrap();
         let image = Image::load(flat::owned(&bytes), (0, 0)).unwrap();
-        let mut input = from_image(image, NonZeroUsize::MIN).unwrap();
+        let mut input = from_image(image, NonZeroUsize::MIN, true).unwrap();
         // Query on a fresh thread before any declaration or main-thread TLS read.
         let mut input = std::thread::spawn(move || {
             use crate::limits::{Limits, Rules, configure, with_limits};
@@ -1113,10 +1113,10 @@ mod tests {
         // identical expression avoids numeral reduction, so Leap accepts `oneAlias` at all limits (including 0 and 7,
         // where stock refuses) and accepts `big` at any limit >= 8 (including default 128 MiB, where stock refuses;
         // limits < 8 refuse the 8-byte `2` and `16777217` literals themselves).
-        let (alias_res, _) = Input::new(NonZeroUsize::MIN)
+        let (alias_res, _) = Input::new_default(NonZeroUsize::MIN)
             .read_and_check(crate::fixtures::text!("tests/nat-alias-conversion").as_bytes(), None);
         alias_res.unwrap();
-        let (big_res, _) = Input::new(NonZeroUsize::MIN)
+        let (big_res, _) = Input::new_default(NonZeroUsize::MIN)
             .read_and_check(crate::fixtures::text!("tests/nat-big-alias-conversion").as_bytes(), None);
         assert_eq!(big_res.is_ok(), limit >= 8);
         if let Err(err) = big_res {
@@ -1144,7 +1144,7 @@ mod tests {
     /// A frozen base carries the native verdicts of the operations it declares into every input thawed from it.
     #[test]
     fn a_thaw_starts_with_the_bases_native_verdicts() {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let frozen = freeze(input).unwrap_or_else(|(e, _)| panic!("{e}"));
         let thawed = thaw(&frozen, NonZeroUsize::new(2).unwrap());
@@ -1164,7 +1164,7 @@ mod tests {
         let text = crate::fixtures::text!("tests/nat-init");
         let modulo = crate::fixtures::name_id(text, "Nat.mod");
         let cut = text.find(&format!(r#"{{"def":{{"all":[{modulo}],"#)).unwrap();
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         input.read(text[..cut].as_bytes(), None).unwrap();
         let modulo = input.env.name_map()["Nat.mod"];
         assert!(!input.env.contains_decl(modulo));
@@ -1244,7 +1244,7 @@ mod tests {
                 let prev = slot.borrow_mut().replace(StagingHook { entered: entered_tx, release: release_rx });
                 assert!(prev.is_none(), "unexpected active staging hook");
             });
-            let input_a = Input::new(NonZeroUsize::MIN);
+            let input_a = Input::new_default(NonZeroUsize::MIN);
             write_bootstrap(&input_a, &dest_a_worker, &[], tc_a).unwrap();
             let remaining = STAGING_HOOK.with(|slot| slot.borrow_mut().take().is_some());
             assert!(!remaining, "staging rendezvous hook was not consumed");
@@ -1271,7 +1271,7 @@ mod tests {
                 }
             };
             checked_tx.send(contended).unwrap();
-            let input_b = Input::new(NonZeroUsize::MIN);
+            let input_b = Input::new_default(NonZeroUsize::MIN);
             write_bootstrap(&input_b, &dest_b_worker, &[], tc_b).unwrap();
         });
 
@@ -1287,10 +1287,10 @@ mod tests {
 
         let bytes_a = fs::read(&dest_a).unwrap();
         let bytes_b = fs::read(&dest_b).unwrap();
-        assert!(load_bootstrap_mapped(flat::owned(&bytes_a), &[], tc_a, NonZeroUsize::MIN).is_ok());
-        assert!(load_bootstrap_mapped(flat::owned(&bytes_a), &[], tc_b, NonZeroUsize::MIN).is_err());
-        assert!(load_bootstrap_mapped(flat::owned(&bytes_b), &[], tc_b, NonZeroUsize::MIN).is_ok());
-        assert!(load_bootstrap_mapped(flat::owned(&bytes_b), &[], tc_a, NonZeroUsize::MIN).is_err());
+        assert!(load_bootstrap_mapped(flat::owned(&bytes_a), &[], tc_a, NonZeroUsize::MIN, true).is_ok());
+        assert!(load_bootstrap_mapped(flat::owned(&bytes_a), &[], tc_b, NonZeroUsize::MIN, true).is_err());
+        assert!(load_bootstrap_mapped(flat::owned(&bytes_b), &[], tc_b, NonZeroUsize::MIN, true).is_ok());
+        assert!(load_bootstrap_mapped(flat::owned(&bytes_b), &[], tc_a, NonZeroUsize::MIN, true).is_err());
     }
 
     /// A panic while `STAGING_LOCK` is held poisons the mutex, and a subsequent `write_bootstrap`
@@ -1306,10 +1306,10 @@ mod tests {
         let dir = TempDir::new("poison");
         let dest = dir.0.join("base");
         let tc: Digest = [0x33; 32];
-        let input = Input::new(NonZeroUsize::MIN);
+        let input = Input::new_default(NonZeroUsize::MIN);
         write_bootstrap(&input, &dest, &[], tc).unwrap();
         let bytes = fs::read(&dest).unwrap();
-        assert!(load_bootstrap_mapped(flat::owned(&bytes), &[], tc, NonZeroUsize::MIN).is_ok());
+        assert!(load_bootstrap_mapped(flat::owned(&bytes), &[], tc, NonZeroUsize::MIN, true).is_ok());
     }
 
     fn build_bootstrap_replay(
@@ -1319,12 +1319,12 @@ mod tests {
         use crate::declaration::{Declaration, Signature};
         use crate::parse::artifact::{Import, Module, Provenance};
 
-        let mut replay = Input::new(NonZeroUsize::MIN);
+        let mut replay = Input::new_default(NonZeroUsize::MIN);
         let mut sections: Vec<(u32, Digest)> = Vec::new();
         let mut committed: Vec<(u32, String, Vec<Import>, Vec<u8>, Digest)> = Vec::new();
 
         for (i, (index, name, direct_repeats)) in module_specs.iter().enumerate() {
-            let mut producer = Input::new(NonZeroUsize::MIN);
+            let mut producer = Input::new_default(NonZeroUsize::MIN);
             for (dep_idx, dep_name, dep_imports, dep_bytes, dep_hash) in &committed {
                 producer.name_native_module(*dep_idx, dep_name).unwrap();
                 let dep_mod = Module {
@@ -1401,7 +1401,7 @@ mod tests {
             let actual_img = fs::read(&dest).unwrap();
             assert_eq!(actual_img, expected_img, "byte mismatch for {count} sections");
 
-            let loaded = load_bootstrap_mapped(flat::owned(&actual_img), &sections, tc, NonZeroUsize::MIN).unwrap();
+            let loaded = load_bootstrap_mapped(flat::owned(&actual_img), &sections, tc, NonZeroUsize::MIN, true).unwrap();
             let dest_re = dir.0.join(format!("base-re-{count}"));
             write_bootstrap(&loaded, &dest_re, &sections, tc).unwrap();
             assert_eq!(fs::read(&dest_re).unwrap(), expected_img, "extending re-encode mismatch for {count} sections");
@@ -1575,7 +1575,7 @@ mod tests {
         let orig_b100 = original.t.node(Node::Bound(100));
         let orig_let = original.t.node(Node::Let(orig_s0, orig_b0, orig_b100));
         let _orig_proj = original.t.node(Node::Proj(0, 0, orig_let));
-        let mut input = from_image(encoded(&original), NonZeroUsize::MIN).unwrap();
+        let mut input = from_image(encoded(&original), NonZeroUsize::MIN, true).unwrap();
         let base_nodes = input.t.node_len();
         let base_names = input.env.names().len();
         assert!(input.t.extra_base().len() > 0);
@@ -1644,7 +1644,7 @@ mod tests {
 
         // Build a mapped base with a structure, two axioms, and a function so we can trigger both
         // Text and Application diagnostics (with repeated Const and nested Proj) after a transaction rollback.
-        let mut base = Input::new(NonZeroUsize::MIN);
+        let mut base = Input::new_default(NonZeroUsize::MIN);
         let prop = base.t.u.level(Univ::Zero);
         let type0 = base.t.u.level(Univ::Succ(prop));
         let sort0 = base.t.node(Node::Sort(prop));
@@ -1722,7 +1722,7 @@ mod tests {
         base.flush().unwrap();
 
         let bytes = encoded(&base);
-        let mut mapped = from_image(bytes.clone(), NonZeroUsize::MIN).unwrap();
+        let mut mapped = from_image(bytes.clone(), NonZeroUsize::MIN, true).unwrap();
         let mut plain = base;
 
         // 1. Application mismatch with repeated Const (`f`) and nested Proj (`Box1.0(Box2.0(x))`).
@@ -1757,7 +1757,7 @@ mod tests {
         assert_eq!(mapped.env.names().base().decoded_pages(), 0);
 
         // 2. Text error (`ThmTypeIsNotProp`) also keeps names pages at 0.
-        let mut mapped2 = from_image(bytes, NonZeroUsize::MIN).unwrap();
+        let mut mapped2 = from_image(bytes, NonZeroUsize::MIN, true).unwrap();
         let bad_thm = mapped2.env.name("bad_thm");
         let a_nm = mapped2.env.name("A");
         let a_e = mapped2.t.node(Node::Const(a_nm, UniverseArgs::new(vec![])));
@@ -1772,5 +1772,5 @@ mod tests {
 
 /// Keep a test input's views and replace its environment with the corresponding image-backed tables.
 pub(crate) fn mapped_env(input: &Input) -> crate::env::Environment {
-    from_image(tests::encoded(input), NonZeroUsize::MIN).unwrap().env
+    from_image(tests::encoded(input), NonZeroUsize::MIN, true).unwrap().env
 }
