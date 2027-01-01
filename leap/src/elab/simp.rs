@@ -6176,6 +6176,15 @@ impl<C: Core> Elab<C> {
         self.with_goal_type_check_note(g, |me| me.dsimp_at_core(ctx, g, &xs, target, goals))
     }
 
+    /// Lean's `dsimpMainCore`: one run of `dsimp`. What it simplified before is kept for the next run in the same context.
+    fn dsimp_main(&mut self, ctx: &mut SimpCtx, e: Expr) -> R<Expr> {
+        // `SimpM.run`'s `setLctxInitIndices`.
+        ctx.lctx_init = self.m.ctx_len(self.m.lctx()) as usize;
+        let r = self.dsimp(ctx, e)?;
+        self.record_simp_uses(ctx)?;
+        Ok(r)
+    }
+
     fn dsimp_at_core(&mut self, ctx: &mut SimpCtx, mut g: u32, xs: &[u32], target: bool, goals: &mut Vec<u32>) -> R<()> {
         // `dsimpGoal`: the hypotheses by their place in the context, which `replace_local_defeq` keeps.
         let order = self.m.ctx_fvars(self.m.lctx());
@@ -6186,9 +6195,7 @@ impl<C: Core> Elab<C> {
             let x = self.m.ctx_fvars(self.m.lctx())[i];
             let t = self.m.fdecl(x).ty;
             let t = self.m.instantiate_mvars(t);
-            let t2 = self.dsimp(ctx, t)?;
-            // `dsimpMainCore`'s `recordSimpUses`.
-            self.record_simp_uses(ctx)?;
+            let t2 = self.dsimp_main(ctx, t)?;
             if self.is_false(t2) {
                 let target = self.goal_type(g);
                 let u = self.m.get_level(target)?;
@@ -6223,9 +6230,7 @@ impl<C: Core> Elab<C> {
         let d = self.m.mdecl(g);
         let (t, lctx) = (d.ty, d.lctx);
         self.m.set_lctx(lctx);
-        let t2 = self.dsimp(ctx, t)?;
-        // `dsimpMainCore`'s `recordSimpUses`.
-        self.record_simp_uses(ctx)?;
+        let t2 = self.dsimp_main(ctx, t)?;
         if self.is_true(t2) {
             let v = self.mk_const_app("True.intro", &[], &[]);
             self.m.assign(g, v);

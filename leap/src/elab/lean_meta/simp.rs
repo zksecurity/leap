@@ -107,6 +107,8 @@ struct FrameSettings {
     main_module: Name,
     namespace: Name,
     opens: Obj<lean_rt::view::List<lean::OpenDecl>>,
+    /// The syntax of the running tactic, where the messages and errors of Lean code are shown.
+    reference: crate::syntax::Syntax,
     max_rec_depth: Option<u64>,
     init_heartbeats: u64,
     suppress_elab_errors: bool,
@@ -122,6 +124,7 @@ impl PartialEq for FrameSettings {
         };
         same_user && self.cfg == o.cfg && self.config_key == o.config_key && self.options.borrow().same(o.options.borrow())
             && self.main_module == o.main_module && self.namespace == o.namespace && self.opens.borrow().same(o.opens.borrow())
+            && std::sync::Arc::ptr_eq(&self.reference.0, &o.reference.0) && self.reference.1 == o.reference.1
             && self.max_rec_depth == o.max_rec_depth && self.init_heartbeats == o.init_heartbeats
             && self.suppress_elab_errors == o.suppress_elab_errors && self.check_deprecated == o.check_deprecated
     }
@@ -1845,7 +1848,7 @@ fn frame_settings<C: Core>(rt: &mut Rt<H<C>>, ctx: &SimpCtx) -> R<FrameSettings>
     let e = rt.elab();
     Ok(FrameSettings {
         cfg: ctx.cfg, user_config: ctx.user_config.as_ref().map(|o| o.0.clone()), config_key: e.m.meta_config_key(), options,
-        main_module: crate::elab::hygiene::quot_context(e.main_module()), namespace: e.command.scope.ns, opens,
+        main_module: crate::elab::hygiene::quot_context(e.main_module()), namespace: e.command.scope.ns, opens, reference: e.get_ref().clone(),
         max_rec_depth: e.m.recursion_depth().limit, init_heartbeats: e.m.hb_core_init(), suppress_elab_errors: e.suppress_elab_errors,
         check_deprecated: (e.check_deprecated != crate::elab::DeprecationCheck::None, e.check_deprecated == crate::elab::DeprecationCheck::UserWritten),
     })
@@ -1864,9 +1867,10 @@ fn lean_frame<C: Core>(rt: &mut Rt<H<C>>, ctx: &mut SimpCtx, env: Ref<'_>) -> R<
     let main_module = super::syntax::lean_name_owned(&mut rt.host, settings.main_module);
     let namespace = super::syntax::lean_name_owned(&mut rt.host, settings.namespace);
     let max_rec_depth = settings.max_rec_depth.map_or(Obj::none(), |n| Obj::some(Obj::<Nat>::of_u64(n)));
+    let reference = super::syntax::to_lean_owned(&mut rt.host, &settings.reference);
     let (check, user_written) = settings.check_deprecated;
     let made = lean_rt::calls::simp_callback_frame(rt, env.to_owned(), lean_config(&settings.cfg), user, settings.options.borrow(), super::trace_classes().borrow(),
-        main_module, namespace, settings.opens.clone(), max_rec_depth, settings.config_key, check, user_written, Erased)?;
+        main_module, namespace, settings.opens.clone(), max_rec_depth, settings.config_key, reference, check, user_written, Erased)?;
     let made = super::io_value(rt, made, "simp's callback contexts")?;
     let frame = match made.borrow().view() {
         lean::ExceptView::Error(e) => return Ok(Err(crate::meta::Ex::error(e.field0().as_str().to_string()))),
@@ -1957,7 +1961,7 @@ fn native_callback<C: Core, T>(rt: &mut Rt<H<C>>, f: &Obj, ctx: &mut SimpCtx, ro
         let sctx = {
             let mut s = shared.simp_context().to_owned().into_mut();
             s.set_simp_theorems(thms);
-            s.set_lctx_init_indices(Obj::<Nat>::small(start.locals));
+            s.set_lctx_init_indices(Obj::<Nat>::small(ctx.lctx_init));
             s.into_obj()
         };
         let (sctx, meta_ctx) = with_zeta_delta_set(rt, ctx, sctx, shared.meta_context().to_owned())?;
@@ -1979,10 +1983,27 @@ fn native_callback<C: Core, T>(rt: &mut Rt<H<C>>, f: &Obj, ctx: &mut SimpCtx, ro
             }
         }
         super::messages::finish_core(rt, initial_messages, senv.cs_ref.borrow())?;
+        take_left(rt, shared, &senv)?;
         result
     })();
     state::stash_callback(rt, outer);
     r
+}
+
+/// Take up what the call that ran in `e` left in its states beside what the next call finds: traces, info trees and
+/// diagnostics, also of a call that threw.
+fn take_left<C: Core>(rt: &mut Rt<H<C>>, shared: Ref<'_, lean::SimpCallbackFrame>, e: &SimpEnv) -> R<()> {
+    let (core, meta) = (e.cs_ref.borrow().get_owned(), e.ms_ref.borrow().get_owned());
+    let (c, m, c0, m0) = (core.borrow(), meta.borrow(), shared.core_state(), shared.meta_state());
+    if c.trace_state().same(c0.trace_state()) && c.info_state().same(c0.info_state()) && m.diag().same(m0.diag()) {
+        return Ok(());
+    }
+    let left = lean_rt::calls::left_in_states(rt, meta, core, Erased)?;
+    let (trees, left) = (left.borrow().fst(), left.borrow().snd());
+    super::diagnostics::collect(rt, left.fst())?;
+    let trees = super::info::lean_trees(trees);
+    rt.elab().push_lean_info_trees(trees);
+    super::traces::retain_frame_traces(rt, left.snd())
 }
 
 /// The `Simp.Context` and Meta context of a callback of the run `ctx` with the run's let variables to unfold, as
@@ -2603,10 +2624,13 @@ fn continue_run<'a, C: Core, T>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: bo
     let r = super::overlay::with_core(rt, m.csref, |rt| {
         Ok(match boundary::enter_core(rt, m.cctx, m.csref) {
             Ok(reader) => {
-                let r = match to_expr_here(rt, e) {
-                    Ok(e) => f(rt.elab(), &mut ctx, e),
-                    Err(t) => Err(crate::meta::Ex::error(format!("meta layer: {}", t.0))),
-                };
+                // In the options and the names of the caller, which can have changed them since the run called it.
+                let names = super::scopes::enter_names(rt, m.cctx.to_cold());
+                let r = lean_rt::calls::core_options(rt, m.cctx).and_then(|opts| super::options::with_native(rt, opts, |rt| {
+                    let e = to_expr_here(rt, e)?;
+                    Ok(f(rt.elab(), &mut ctx, e))
+                })).and_then(|r| r).unwrap_or_else(|t| Err(crate::meta::Ex::error(format!("meta layer: {}", t.0))));
+                super::scopes::set_names(rt, names);
                 if let Err(t) = boundary::leave_core(rt, m.csref, reader) {
                     Err(crate::meta::Ex::error(format!("meta layer: {}", t.0)))
                 } else {
