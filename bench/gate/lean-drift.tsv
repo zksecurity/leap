@@ -74,7 +74,7 @@ v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/Basic.lean	c169c6942f03	2a0bc7b
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/Eqns.lean	2dd06fd2b391	ec8c91bba20d	b19386b8ba45	ported 4.38 rwLitMatcherLHS?, simpMatchEqn?, and tryContradiction (useDecide := false)
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/EqnsUtils.lean	6ce1ea52a904	e17151b89ca8	2631f34a27b8	ported 4.38 rwLitMatcherLHS?, simpMatchEqn?, and tryContradiction (useDecide := false)
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/PartialFixpoint/Induction.lean	ce6671aad07f	e63348659c5a	d18c3ecfd9b3	ported mkAdmProj(n,i), fix_strong_induct with hle, and mkSomeLeHyp in fixpoint_induct.rs
-v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/Structural/SmartUnfolding.lean	f77d9d7f017c	3e48f79a89b1	01cbe769957c	ported sunfoldMatchInputs bitmask in smart_unfolding.rs
+v4.37.0	v4.38.0-rc2	port	Lean/Elab/PreDefinition/Structural/SmartUnfolding.lean	f77d9d7f017c	3e48f79a89b1	48b62417de84	ported sunfoldMatchInputs bitmask in smart_unfolding.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Tactic/Ext.lean	a9d62bc1cc25	6805a35cbfdb	55cc37b2b37a	ported checkExtApplicability error reporting and withExt1 failIfUnchanged in ext.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Tactic/Induction.lean	a3cc62738840	d3dfa6fb789c	69fc2e0188b7	ported bijection-wrapped target reparametrization and invertBijections in induction.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Elab/Tactic/RCases.lean	2d752fd5869e	c7c9bfd40c25	dbdaf28f7a2e	ported invertBijections := true in rcases.rs
@@ -93,8 +93,8 @@ v4.37.0	v4.38.0-rc2	port	Lean/Meta/Sym/SymM.lean	b9ccdbb61168	74c08f669c99	d48b4
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/SynthInstance.lean	7ab10f746328	28fd55e96bc0	c48ea79e5fe0	exportBorrowAnnotation on lean_synth_pending only
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Cases.lean	593cdf9daf3c	28479a190d83	7dddd0093a09	ported invertBijections and Lean.HasNotBit in meta_cases.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Grind/ForallProp.lean	b333281eb713	47bfcc59b171	c02fb75a7c63	simp_grind.rs ports ForallProp simprocs only; goal internalizer runs in Lean
-v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Simp/Main.lean	57e015128656	619c990dedbc	b761d07cd3e9	4.38 tryMatchEqTheorem? and borrow annotations ported in simp.rs
-v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Simp/Rewrite.lean	cdcdb5cce0d0	fd54c9d9f51f	b761d07cd3e9	4.38 tryMatchEqTheorem? and borrow annotations ported in simp.rs
+v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Simp/Main.lean	57e015128656	619c990dedbc	420750d6b215	4.38 tryMatchEqTheorem? and borrow annotations ported in simp.rs
+v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Simp/Rewrite.lean	cdcdb5cce0d0	fd54c9d9f51f	420750d6b215	4.38 tryMatchEqTheorem? and borrow annotations ported in simp.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Simp/Types.lean	8cf6035cd9ff	3457f5e222e7	5b2d0954b9bd	4.38 tryMatchEqTheorem? and borrow annotations ported in simp.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/Split.lean	287c417fa5c4	ba659468de74	40fbb6331be7	ported mkDestructHint constructor/cases wording in split.rs; wellBehavedDischarge cache hint
 v4.37.0	v4.38.0-rc2	port	Lean/Meta/Tactic/SplitIf.lean	ae183a44c0e3	c0b5fcc65884	fc4ef2c25975	ported mkDestructHint constructor/cases wording in split.rs; wellBehavedDischarge cache hint
@@ -162,7 +162,7 @@ v4.37.0	v4.38.0-rc2	cited	Lean.Elab.Term.elabFunValues	1decf3a3edf6	f78e963d729e
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.WF.GuessLex.BasicMeasure	0b015d771f28	93082d1f4894	3f47c727db20	ported 4.38 GuessLex ParamWfRel.Unusable and GuessLexRel.toWFRel
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.WF.GuessLex.GuessLexRel.toWFRel	-	10b1a0a8a510	6d47dddc2fcb	ported 4.38 GuessLex ParamWfRel.Unusable and GuessLexRel.toWFRel
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.WF.GuessLex.complexMeasures	b3310e84be47	98b8eb6cccc6	461879dacf83	ported 4.38 GuessLex ParamWfRel.Unusable and GuessLexRel.toWFRel
-v4.37.0	v4.38.0-rc2	cited	Lean.Elab.WF.GuessLex.evalRecCall	848d4d2a4e2e	b5561cc4db83	ed620dbf9677	ported 4.38 GuessLex ParamWfRel.Unusable and GuessLexRel.toWFRel
+v4.37.0	v4.38.0-rc2	cited	Lean.Elab.WF.GuessLex.evalRecCall	848d4d2a4e2e	b5561cc4db83	2fb08841b5ab	ported 4.38 GuessLex ParamWfRel.Unusable and GuessLexRel.toWFRel
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.WF.GuessLex.simpleMeasures	7be7b9c0b321	014a71ca0932	f233f8a12378	ported 4.38 GuessLex ParamWfRel.Unusable and GuessLexRel.toWFRel
 v4.37.0	v4.38.0-rc2	cited	Lean.Elab.wfRecursion	a299c736f612	bc2a56214d81	ed078f97d4e5	ported 4.38 GuessLex ParamWfRel.Unusable and GuessLexRel.toWFRel
 v4.37.0	v4.38.0-rc2	cited	Lean.Environment.ofKernelEnv	ebb44aa777d4	f6e48519339d	7a91ed568a1e	4.38 Environment/IR/Kernel.Exception updates ported in env.rs, modules.rs, kernel_exception.rs
