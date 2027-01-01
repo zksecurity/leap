@@ -2209,6 +2209,49 @@ fn a_function_seen_without_its_body_has_it_in_later_modules() {
     assert_eq!(ours, stocks);
 }
 
+/// A shared library of C code that calls Lean, linked with Lean's own flags (`buildLeanSharedLib`): the modules of a precompiled
+/// library that links it (`moreLinkLibs`) run its functions, as with stock.
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_shared_library_linked_with_leans_flags_is_loaded() {
+    use std::fs;
+    let fixture = Project::temporary("lean-shared-lib");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    const C: &str = "#include <lean/lean.h>\n\
+        LEAN_EXPORT uint32_t c_size(uint32_t n, b_lean_obj_arg s) { return n + (uint32_t)lean_string_size(s); }\n\
+        LEAN_EXPORT lean_obj_res c_text(uint32_t n) { return lean_mk_string(\"from C\"); }\n";
+    let build = |name: &str, bin: &std::path::Path| {
+        let dir = root.join(name);
+        fs::create_dir(&dir).unwrap();
+        for (file, text) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.lean", "import Lake\nopen Lake DSL System\npackage p\n\
+                target c_o pkg : FilePath := do\n  let lean ← getLeanInstall\n  \
+                  buildO (pkg.buildDir / \"c.o\") (← inputTextFile (pkg.dir / \"c.c\")) #[\"-I\", lean.includeDir.toString] #[\"-fPIC\"] \"cc\"\n\
+                target c_shared pkg : Dynlib := do\n  \
+                  buildLeanSharedLib \"c_shared\" (pkg.sharedLibDir / nameToSharedLib \"c_shared\") #[← c_o.fetch] #[]\n\
+                lean_lib Calls where\n  precompileModules := true\n  moreLinkLibs := #[`@/c_shared]\n\
+                @[default_target] lean_lib Runs\n"),
+            ("c.c", C),
+            ("Calls.lean", "@[extern \"c_size\"] opaque size (n : UInt32) (s : @& String) : UInt32\n\
+                @[extern \"c_text\"] opaque text (n : UInt32) : String\n\
+                def both (n : UInt32) : String := s!\"{size n \"abcd\"} {text n}\"\n"),
+            ("Runs.lean", "import Calls\n#eval both 3\n"),
+        ] { fs::write(dir.join(file), text).unwrap(); }
+        let mut command = Command::new(bin);
+        command.arg("build").current_dir(&dir).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false")
+            .env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE");
+        let out = run_fixture_command(&mut command);
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    for (name, bin) in [("leap", &leap), ("stock", &stock)] {
+        let (built, text) = build(name, bin);
+        assert!(built && text.contains("info: Runs.lean:2:0: \"8 from C\""), "{name}:\n{text}");
+    }
+}
+
 /// `lake env lean [--run] FILE` runs no job of a built project, whoever built it, though a library there needs a target and links C
 /// code: leap runs that code as it was linked last, and where it never linked it, calling it is an error, as with stock's `lean`.
 #[test]

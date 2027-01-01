@@ -2636,7 +2636,6 @@ fn diagnostics_share_only_the_same_universe_assignment() {
             level_assign_depth: 0,
             exprs: vec![],
             levels: vec![(i, 0, assignment)],
-            fvar_assignments: Default::default(),
         };
         let first = diagnostic_context(rt, variables(None)).unwrap();
         let second = diagnostic_context(rt, variables(None)).unwrap();

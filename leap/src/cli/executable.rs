@@ -2,48 +2,14 @@
 //! and compile/link pure-Lean native executables directly without spawning Lake.
 #![forbid(unsafe_code)]
 mod kit;
-#[cfg(target_os = "linux")]
 pub(super) mod llvm;
-#[cfg(target_os = "linux")]
 mod pipeline;
 
-#[cfg(target_os = "linux")]
 pub(crate) use pipeline::{DirectLlvmPipeline, PipelineHandoff};
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) struct PipelineHandoff;
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) struct DirectLlvmPipeline;
-
-#[cfg(not(target_os = "linux"))]
-impl DirectLlvmPipeline {
-    pub(crate) fn needs_module(&self, _module: &str) -> bool {
-        false
-    }
-    pub(crate) fn seed_artifact(&self, _module: &str, _hash: Hash, _path: PathBuf) {}
-    pub(crate) fn on_module_built_hex(
-        &self,
-        _module: &str,
-        _hex_hash: &str,
-        _run_artifacts: &Path,
-        _user_store: &Path,
-    ) {
-    }
-    pub(crate) fn set_spare_cores(&self, _spare: usize) {}
-    pub(crate) fn cancel(&mut self) {}
-    pub(crate) fn stop_for_link(self) -> Option<PipelineHandoff> {
-        None
-    }
-}
 
 use super::{BuildCfg, Plan, Workspace, fail, load_manifest, lock_file, linked_modules, log_warn};
 use crate::artifact::{Hash, hex};
-use crate::build::{
-    executable::{FileStamp, RecordState, Slot, Slots, file_stamp},
-    plan::{Exe, ExeLinkSpec, NativeCompileSpec},
-    user_cache::UserCache,
-};
+use crate::build::plan::{Exe, ExeLinkSpec, NativeCompileSpec};
 use rustc_hash::FxHashMap;
 
 use std::collections::BTreeMap;
@@ -51,6 +17,27 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct FileStamp {
+    len: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ino: u64,
+}
+
+pub(super) fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some(FileStamp {
+        len: meta.len(),
+        mtime_sec: meta.mtime(),
+        mtime_nsec: meta.mtime_nsec(),
+        ino: meta.ino(),
+    })
+}
 
 const LOADERS: &[&str] = &[
     "lean_load_dynlib",
@@ -137,6 +124,7 @@ fn check_symbol_name(raw: &str, bad: &BTreeMap<String, String>) -> Option<String
     }
     None
 }
+#[cfg(any(not(target_os = "macos"), test))]
 fn check_symbols(output: &str, bad: &BTreeMap<String, String>) -> Option<String> {
     for line in output.lines() {
         if let Some(reason) = check_symbol_name(line, bad) {
@@ -332,15 +320,99 @@ fn inspect_files_with_llvm_nm(kit: &Path, files: Vec<PathBuf>, bad: &BTreeMap<St
     Ok(None)
 }
 
+/// Inspect a 64-bit little-endian Mach-O relocatable object's undefined symbols in process.
+/// Returns `Err(())` when `bytes` is not a standard 64-bit `MH_OBJECT` with `LC_SYMTAB` so the
+/// caller can fall back to `llvm-nm`.
+fn check_macho64_obj_undefined(bytes: &[u8], bad: &BTreeMap<String, String>) -> Result<Option<String>, ()> {
+    if bytes.len() < 32 || bytes[0..4] != [0xcf, 0xfa, 0xed, 0xfe] {
+        return Err(());
+    }
+    let read_u32 = |off: usize| -> Result<u32, ()> {
+        let s = bytes.get(off..off + 4).ok_or(())?;
+        Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    };
+    let read_u64 = |off: usize| -> Result<u64, ()> {
+        let s = bytes.get(off..off + 8).ok_or(())?;
+        Ok(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+    };
+    // `MH_OBJECT == 1`
+    if read_u32(12)? != 1 {
+        return Err(());
+    }
+    let ncmds = usize::try_from(read_u32(16)?).map_err(|_| ())?;
+    let sizeofcmds = usize::try_from(read_u32(20)?).map_err(|_| ())?;
+    let cmds_end = 32usize.checked_add(sizeofcmds).ok_or(())?;
+    if cmds_end > bytes.len() {
+        return Err(());
+    }
+
+    let mut off = 32usize;
+    let mut saw_symtab = false;
+    for _ in 0..ncmds {
+        if off.checked_add(8).ok_or(())? > cmds_end {
+            return Err(());
+        }
+        let cmd = read_u32(off)?;
+        let cmdsize = usize::try_from(read_u32(off + 4)?).map_err(|_| ())?;
+        if cmdsize < 8 || off.checked_add(cmdsize).ok_or(())? > cmds_end {
+            return Err(());
+        }
+        // `LC_SYMTAB == 0x2`
+        if cmd == 0x2 {
+            if cmdsize < 24 {
+                return Err(());
+            }
+            saw_symtab = true;
+            let symoff = usize::try_from(read_u32(off + 8)?).map_err(|_| ())?;
+            let nsyms = usize::try_from(read_u32(off + 12)?).map_err(|_| ())?;
+            let stroff = usize::try_from(read_u32(off + 16)?).map_err(|_| ())?;
+            let strsize = usize::try_from(read_u32(off + 20)?).map_err(|_| ())?;
+            let sym_end = symoff.checked_add(nsyms.checked_mul(16).ok_or(())?).ok_or(())?;
+            let str_end = stroff.checked_add(strsize).ok_or(())?;
+            if sym_end > bytes.len() || str_end > bytes.len() {
+                return Err(());
+            }
+            let strtab = &bytes[stroff..str_end];
+            for i in 0..nsyms {
+                let ent = symoff + i * 16;
+                let n_strx = usize::try_from(read_u32(ent)?).map_err(|_| ())?;
+                let n_type = bytes[ent + 4];
+                let n_value = read_u64(ent + 8)?;
+                // Skip STAB debug entries (`N_STAB == 0xe0`). Match `N_UNDF == 0x0` with
+                // `n_value == 0` (excluding common symbols) and `N_PBUD == 0xc`.
+                if (n_type & 0xe0) != 0 {
+                    continue;
+                }
+                let kind = n_type & 0x0e;
+                let is_undef = (kind == 0x0 && n_value == 0) || kind == 0x0c;
+                if is_undef && n_strx != 0 {
+                    let tail = strtab.get(n_strx..).ok_or(())?;
+                    let nul = tail.iter().position(|&b| b == 0).ok_or(())?;
+                    let raw = std::str::from_utf8(&tail[..nul]).map_err(|_| ())?;
+                    let sym = raw.strip_prefix('_').unwrap_or(raw);
+                    if let Some(reason) = check_symbol_name(sym, bad) {
+                        return Ok(Some(reason));
+                    }
+                }
+            }
+        }
+        off += cmdsize;
+    }
+    if saw_symtab { Ok(None) } else { Err(()) }
+}
+
 pub(super) fn inspect_object_file(kit: &Path, path: &Path, bad: &BTreeMap<String, String>) -> Result<Option<String>, String> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) => return Ok(Some(format!("cannot inspect {}: {e}", path.display()))),
     };
-    match check_elf64_rel_undefined(&bytes, bad) {
-        Ok(reason) => Ok(reason),
-        Err(()) => inspect_files_with_llvm_nm(kit, vec![path.to_path_buf()], bad),
+    if let Ok(reason) = check_elf64_rel_undefined(&bytes, bad) {
+        return Ok(reason);
     }
+    if let Ok(reason) = check_macho64_obj_undefined(&bytes, bad) {
+        return Ok(reason);
+    }
+    inspect_files_with_llvm_nm(kit, vec![path.to_path_buf()], bad)
 }
 
 fn inspect(mut inputs: Inputs) -> Result<Option<String>, String> {
@@ -477,7 +549,6 @@ pub(super) struct ObjectMeta {
     pub(super) ll_hash: Option<Hash>,
 }
 
-#[cfg(target_os = "linux")]
 pub(super) fn compute_obj_inputs_hash(
     compiler_id: &[u8; 32],
     base_key: &Hash,
@@ -500,7 +571,6 @@ pub(super) fn compute_obj_inputs_hash(
     oh.finalize().into()
 }
 
-#[cfg(target_os = "linux")]
 pub(super) fn module_cgu_o_path(o_path: &Path, idx: usize) -> PathBuf {
     let fname = o_path
         .file_name()
@@ -510,7 +580,6 @@ pub(super) fn module_cgu_o_path(o_path: &Path, idx: usize) -> PathBuf {
     o_path.with_file_name(format!("{stem}.cgu{idx}.llvm.o"))
 }
 
-#[cfg(target_os = "linux")]
 pub(super) fn meta_objects_match(o_path: &Path, meta: &ObjectMeta) -> bool {
     if meta.cgu_stamps.is_empty() {
         file_stamp(o_path) == Some(meta.o_stamp)
@@ -522,7 +591,6 @@ pub(super) fn meta_objects_match(o_path: &Path, meta: &ObjectMeta) -> bool {
     }
 }
 
-#[cfg(target_os = "linux")]
 pub(super) fn remove_stale_module_objects(o_path: &Path, prev_cgu_count: usize, new_cgu_count: usize) {
     if new_cgu_count == 0 {
         for k in 0..prev_cgu_count {
@@ -581,24 +649,6 @@ struct ExeStamp {
 
 fn split_flags(s: &str) -> impl Iterator<Item = &str> {
     s.split(' ').filter(|p| !p.is_empty())
-}
-
-fn c_compile_args(kit: &Path, custom_cc: bool, spec: &NativeCompileSpec) -> Vec<String> {
-    let kit_str = kit.to_string_lossy();
-    let mut args = Vec::with_capacity(20 + spec.weak_leanc_args.len() + spec.leanc_args.len());
-    args.push("-I".to_owned());
-    args.push(kit.join("include").to_string_lossy().into_owned());
-    args.extend(split_flags(lean_rt::prims::sys::LEANC_EXTRA_FLAGS).map(str::to_owned));
-    args.push("-Wno-unused-command-line-argument".to_owned());
-    if !custom_cc {
-        args.extend(
-            split_flags(lean_rt::prims::sys::LEANC_INTERNAL_FLAGS).map(|tok| tok.replace("ROOT", &kit_str)),
-        );
-    }
-    args.extend(spec.weak_leanc_args.iter().cloned());
-    args.extend(spec.leanc_args.iter().cloned());
-    args.push("-DLEAN_EXPORTING".to_owned());
-    args
 }
 
 /// Core static linker flags matching `Lean.Compiler.FFI.getBuiltinLinkerFlags (linkStatic := true)`,
@@ -665,11 +715,6 @@ fn write_rsp(path: &Path, args: &[String]) -> std::io::Result<()> {
     std::fs::write(path, out)
 }
 
-fn module_rel_o_path(name: &str) -> PathBuf {
-    module_rel_path_with_ext(name, "c.o.export")
-}
-
-#[cfg(target_os = "linux")]
 fn module_rel_llvm_o_path(name: &str) -> PathBuf {
     module_rel_path_with_ext(name, "llvm.o")
 }
@@ -687,12 +732,10 @@ fn module_rel_path_with_ext(name: &str, ext: &str) -> PathBuf {
     path
 }
 
-/// On Linux, all Lean modules for native executables compile via the direct
 /// Hash the transitive world state visible to `module_name` from `direct`. Every direct import
 /// must either already appear in `mod_world_hash` (in topological order) or belong to the base
 /// toolchain set (`base_modules`, covered by `base_key`); an unknown or out-of-order import fails
 /// explicitly instead of being silently omitted from the object cache key.
-#[cfg(target_os = "linux")]
 pub(super) fn compute_import_world_hash(
     base_key: &Hash,
     module_name: &str,
@@ -804,9 +847,7 @@ pub(super) struct Programs {
     _lock: std::fs::File,
     kit: Option<PathBuf>,
     abi_sha256: String,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     base_key: Hash,
-    pub slots: Slots,
     symbols: BTreeMap<String, String>,
     // The CLI releases the plan's modules while its build worker runs.
     // Link set in Lake link order: exe root first, then all transitive workspace imports in topological order.
@@ -817,12 +858,11 @@ pub(super) struct Programs {
     native_specs: FxHashMap<String, Option<NativeCompileSpec>>,
     sources: FxHashMap<String, (PathBuf, blake3::Hash, Option<FileStamp>)>,
     refused: FxHashMap<String, String>,
-    direct_llvm_roots: rustc_hash::FxHashSet<String>,
 }
 
 pub(super) fn program_dir_in(ws_state: &Path, file: &Path) -> PathBuf {
     let id = hex(blake3::hash(file.as_os_str().as_encoded_bytes()).as_bytes());
-    // Identical C can still link to a different runtime after a patch change.
+    // Identical IR can still link to a different runtime after a patch change.
     ws_state
         .join("executables")
         .join(lean_rt::patches::active().version)
@@ -844,14 +884,12 @@ fn objects_dir(ws: &Workspace) -> PathBuf {
     objects_dir_in(&ws.state)
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) struct DirectLinkPaths {
     pub dir: PathBuf,
     pub state: PathBuf,
     pub base: PathBuf,
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) enum DirectLinkErr {
     Refused(String),
     Fatal(String),
@@ -887,56 +925,9 @@ pub(crate) fn bundle_base_core_mask(ws_base: &Path, base_key: &Hash, out: &Path)
 /// Shared library objects live under `objects_dir` so multi-executable workspaces compile
 /// each library module once; the executable's own root stays under its private `ir_dir`
 /// so executable-specific `moreLeancArgs` never collide with libraries or other executables.
-fn module_o_path(ir_dir: &Path, objects_dir: &Path, exe_root: &str, name: &str) -> PathBuf {
-    let base = if name == exe_root { ir_dir } else { objects_dir };
-    base.join(module_rel_o_path(name))
-}
-
-#[cfg(target_os = "linux")]
 fn module_llvm_o_path(ir_dir: &Path, objects_dir: &Path, exe_root: &str, name: &str) -> PathBuf {
     let base = if name == exe_root { ir_dir } else { objects_dir };
     base.join(module_rel_llvm_o_path(name))
-}
-
-fn cached_dep_refusal_reason(plan: &Plan, needed: &rustc_hash::FxHashSet<&str>, missing: &[&str]) -> String {
-    let missing_set: rustc_hash::FxHashSet<&str> = missing.iter().copied().collect();
-    let pkg_of: FxHashMap<&str, Option<&str>> = plan
-        .modules
-        .iter()
-        .map(|m| (m.name.as_str(), m.package.as_deref()))
-        .collect();
-    let mut direct_pkgs: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-    for m in &plan.modules {
-        if m.package == plan.root && needed.contains(m.name.as_str()) {
-            for imp in &m.imports {
-                if missing_set.contains(imp.module.as_str())
-                    && let Some(Some(pkg)) = pkg_of.get(imp.module.as_str())
-                {
-                    direct_pkgs.insert(*pkg);
-                }
-            }
-        }
-    }
-    let mut other_pkgs: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-    for &name in missing {
-        if let Some(Some(pkg)) = pkg_of.get(name)
-            && !direct_pkgs.contains(pkg)
-        {
-            other_pkgs.insert(*pkg);
-        }
-    }
-    let mut pkgs: Vec<&str> = direct_pkgs.into_iter().collect();
-    pkgs.extend(other_pkgs);
-    match pkgs.as_slice() {
-        [] => format!("cached dependency {} has no C output", missing[0]),
-        [only] => format!("dependency {only} is cached without C output"),
-        [a, b] => format!("dependencies {a}, {b} are cached without C output"),
-        [a, b, c] => format!("dependencies {a}, {b}, {c} are cached without C output"),
-        [a, b, c, rest @ ..] => format!(
-            "dependencies {a}, {b}, {c} (+{} more) are cached without C output",
-            rest.len()
-        ),
-    }
 }
 
 impl Programs {
@@ -944,8 +935,6 @@ impl Programs {
         ws: &Workspace,
         plan: &Plan,
         exes: &[&Exe],
-        native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>,
-        cached_deps: &FxHashMap<String, Hash>,
         cfg: BuildCfg,
         check: bool,
     ) -> Self {
@@ -954,7 +943,6 @@ impl Programs {
             lock_file(&dir.join("lock"), true).unwrap_or_else(|e| fail(&format!("locking {}: {e}", dir.display())));
         let mut this = Self {
             _lock: lock,
-            slots: Slots::default(),
             symbols: BTreeMap::new(),
             closures: FxHashMap::default(),
             checked: FxHashMap::default(),
@@ -962,7 +950,6 @@ impl Programs {
             native_specs: FxHashMap::default(),
             sources: FxHashMap::default(),
             refused: FxHashMap::default(),
-            direct_llvm_roots: rustc_hash::FxHashSet::default(),
             kit: None,
             abi_sha256: String::new(),
             base_key: [0; 32],
@@ -977,60 +964,14 @@ impl Programs {
                 roots.push(exe.root.clone());
             }
         }
-        let sources_dir = dir.join("sources");
-        // Never discard cached dependencies to emit C: refuse C-route executables whose closure
-        // reaches a cached dependency lacking a matching C slot before touching the native kit or
-        // reading dependency sources. Direct-LLVM executables read `.oleap` artifacts directly and
-        // need no C output from cached dependencies.
-        let mut record_cache: FxHashMap<&str, RecordState> = FxHashMap::default();
-        let mut active: Vec<(String, rustc_hash::FxHashSet<&str>, bool)> = Vec::with_capacity(roots.len());
+        let mut active: Vec<(String, rustc_hash::FxHashSet<&str>)> = Vec::with_capacity(roots.len());
         for root in roots {
             let needed = linked_modules(plan, &root);
             if needed.is_empty() {
                 this.refused.insert(root, "no current native build plan".into());
                 continue;
             }
-            // On Linux, all executables compile Lean modules via the direct LLVM route without
-            // emitting C during elaboration.
-            let is_llvm = cfg!(target_os = "linux");
-            if !is_llvm && !cached_deps.is_empty() {
-                let mut missing: Vec<&str> = Vec::new();
-                let mut postponed: Option<&str> = None;
-                for m in &plan.modules {
-                    let name = m.name.as_str();
-                    if !needed.contains(name) {
-                        continue;
-                    }
-                    let Some(h) = cached_deps.get(name) else {
-                        continue;
-                    };
-                    let state = *record_cache
-                        .entry(name)
-                        .or_insert_with(|| Slot::artifact_record_state(&sources_dir, name, h));
-                    match state {
-                        RecordState::WithC => {}
-                        RecordState::Postponed => {
-                            if postponed.is_none() {
-                                postponed = Some(name);
-                            }
-                        }
-                        RecordState::Missing => missing.push(name),
-                    }
-                }
-                if !missing.is_empty() {
-                    this.refused
-                        .insert(root, cached_dep_refusal_reason(plan, &needed, &missing));
-                    continue;
-                }
-                if let Some(name) = postponed {
-                    this.refused.insert(
-                        root,
-                        format!("{name} has declarations deferred by compiler.postponeCompile"),
-                    );
-                    continue;
-                }
-            }
-            active.push((root, needed, is_llvm));
+            active.push((root, needed));
         }
         if active.is_empty() {
             return this;
@@ -1094,7 +1035,7 @@ impl Programs {
         let obtained = match kit::obtain(&base, cfg.no_cache || check) {
             Ok(obtained) => obtained,
             Err(reason) => {
-                for (root, _, _) in active {
+                for (root, _) in active {
                     this.refused.insert(root.clone(), reason.clone());
                 }
                 return this;
@@ -1123,8 +1064,7 @@ impl Programs {
             .map(|m| (m.name.as_str(), m.module))
             .collect();
         let mut selected = rustc_hash::FxHashSet::default();
-        let mut c_selected = rustc_hash::FxHashSet::default();
-        for (root, needed, is_llvm) in active {
+        for (root, needed) in active {
             let runtime_only = is_module_root.get(root.as_str()).copied().unwrap_or(false);
             let initializers = if runtime_only {
                 &rt_initializers
@@ -1144,11 +1084,6 @@ impl Programs {
                 needed.iter().map(|&n| n.to_owned()).collect()
             };
             selected.extend(needed.iter().copied());
-            if is_llvm {
-                this.direct_llvm_roots.insert(root.clone());
-            } else {
-                c_selected.extend(needed.iter().copied());
-            }
             // Match Lake's `recComputeModuleLinkInfo` order: root first, then transitive imports
             // in topological order.
             let mut ordered = Vec::with_capacity(needed.len());
@@ -1165,76 +1100,12 @@ impl Programs {
         if this.closures.is_empty() {
             return this;
         }
-        let settings = plan.settings_for(&c_selected);
         for m in plan.modules.iter().filter(|m| selected.contains(m.name.as_str())) {
             let path = ws.dir.join(&m.file);
             let stamp = file_stamp(&path);
             let source = std::fs::read(&path).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
             this.sources.insert(m.name.clone(), (path, blake3::hash(&source), stamp));
             this.native_specs.insert(m.name.clone(), m.native.clone());
-            if c_selected.contains(m.name.as_str()) {
-                let key = UserCache::module_key_with_natives(
-                    &base,
-                    &m.name,
-                    &source,
-                    settings.get(&m.name).map_or("", |v| v.get()),
-                    native_keys.get(&m.name).map(|n| n.key.as_str()),
-                );
-                let imports: Vec<_> = m
-                    .imports
-                    .iter()
-                    .filter_map(|i| this.slots.get(&i.module).map(|s| s.inputs))
-                    .collect();
-                let inputs = UserCache::key(&key, &imports);
-                this.slots
-                    .insert(m.name.clone(), Slot::new(&sources_dir, &m.name, inputs));
-            }
-        }
-        // Full cryptographic verification for C-route executables: a cached dependency whose
-        // `record.json` named the right artifact hash might still fail input-key or C-content
-        // digest validation in `Slot::new`.
-        if !cached_deps.is_empty() && !c_selected.is_empty() {
-            let mut drop_roots: Vec<(String, String)> = Vec::new();
-            for (root, ordered) in &this.closures {
-                if this.direct_llvm_roots.contains(root) {
-                    continue;
-                }
-                let missing: Vec<&str> = ordered
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|&name| {
-                        cached_deps
-                            .get(name)
-                            .is_some_and(|h| this.slots.get(name).and_then(|s| s.reusable.as_ref()) != Some(h))
-                    })
-                    .collect();
-                if !missing.is_empty() {
-                    let needed: rustc_hash::FxHashSet<&str> = ordered.iter().map(String::as_str).collect();
-                    drop_roots.push((root.clone(), cached_dep_refusal_reason(plan, &needed, &missing)));
-                }
-            }
-            if !drop_roots.is_empty() {
-                for (root, reason) in drop_roots {
-                    this.closures.remove(&root);
-                    this.checked.remove(&root);
-                    this.core_masks.remove(&root);
-                    this.refused.insert(root, reason);
-                }
-                let still_selected: rustc_hash::FxHashSet<&str> = this
-                    .closures
-                    .values()
-                    .flat_map(|v| v.iter().map(String::as_str))
-                    .collect();
-                let still_c_selected: rustc_hash::FxHashSet<&str> = this
-                    .closures
-                    .iter()
-                    .filter(|(r, _)| !this.direct_llvm_roots.contains(*r))
-                    .flat_map(|(_, v)| v.iter().map(String::as_str))
-                    .collect();
-                this.slots.retain(|name, _| still_c_selected.contains(name.as_str()));
-                this.sources.retain(|name, _| still_selected.contains(name.as_str()));
-                this.native_specs.retain(|name, _| still_selected.contains(name.as_str()));
-            }
         }
         if !this.closures.is_empty() {
             this.kit = Some(obtained.dir);
@@ -1265,327 +1136,6 @@ impl Programs {
         if let Err(e) = self.verify_sources_unchanged_result(needed) {
             fail(&e);
         }
-    }
-
-    /// Direct Rust native compile + link + stamp path for standard pure-Lean executables
-    /// (no `extern_lib`, `moreLinkObjs`, `moreLinkLibs`, or `bootstrap`).
-    /// Returns `Some(result)` when handled directly (including immediate refusals),
-    /// or `None` when Lake must handle external native targets.
-    fn try_direct_program(
-        &self,
-        ws: &Workspace,
-        exe: &Exe,
-        kit: &Path,
-        needed: &[String],
-        checked: &rustc_hash::FxHashSet<String>,
-        files: &[(&str, PathBuf, Hash)],
-        cfg: BuildCfg,
-        check: bool,
-    ) -> Option<Result<ProgramReady, String>> {
-        let link: &ExeLinkSpec = exe.link.as_ref()?;
-        if link.support_interpreter {
-            return Some(Err("the target requests interpreter support".into()));
-        }
-        if link.shared_lean {
-            return Some(Err("the target requires shared Lean libraries".into()));
-        }
-        let mut specs: Vec<(&str, &NativeCompileSpec)> = Vec::with_capacity(needed.len());
-        for name in needed {
-            let spec = if name == &exe.root {
-                &link.root_native
-            } else {
-                self.native_specs.get(name)?.as_ref()?
-            };
-            if spec.backend_llvm {
-                return Some(Err(format!("{name} uses the LLVM backend")));
-            }
-            if let Some(facet) = &spec.custom_native_facet {
-                return Some(Err(format!("{name} uses the custom native facet {facet}")));
-            }
-            if spec.has_link_inputs || spec.pkg_bootstrap {
-                return None;
-            }
-            specs.push((name.as_str(), spec));
-        }
-        if link.has_extern_libs {
-            return None;
-        }
-
-        let mut user_link_args = Vec::with_capacity(
-            link.exe_only_link_args.len() + link.weak_link_args.len() + link.link_args.len(),
-        );
-        user_link_args.extend(link.exe_only_link_args.iter().cloned());
-        user_link_args.extend(link.weak_link_args.iter().cloned());
-        user_link_args.extend(link.link_args.iter().cloned());
-
-        let raw_objects = match check_link_args(&user_link_args, Some(&ws.dir)) {
-            Ok(raw) => raw,
-            Err(reason) => return Some(Err(reason)),
-        };
-
-        let (cc, custom_cc) = toolchain_cc(kit);
-        let file = ws.exe_path(exe);
-        let dir = program_dir(ws, &file);
-        let program = dir.join("program");
-        let stamp_path = dir.join("stamp.json");
-
-        // Compute deterministic hash over all inputs to `dir/program`.
-        let mut h = blake3::Hasher::new();
-        h.update(env!("LEAP_BUILD_ID").as_bytes()).update(b"\0");
-        h.update(kit.as_os_str().as_encoded_bytes()).update(b"\0");
-        h.update(self.abi_sha256.as_bytes()).update(b"\0");
-        h.update(lean_rt::patches::active().version.as_bytes()).update(b"\0");
-        h.update(cc.as_os_str().as_encoded_bytes()).update(b"\0");
-        h.update(&[u8::from(custom_cc)]);
-        let core_mask = self.core_masks.get(&exe.root).copied().unwrap_or(0);
-        h.update(&[core_mask]);
-        h.update(&(user_link_args.len() as u64).to_le_bytes());
-        for a in &user_link_args {
-            h.update(&(a.len() as u64).to_le_bytes()).update(a.as_bytes());
-        }
-        for raw in &raw_objects {
-            let Ok(bytes) = std::fs::read(raw) else {
-                return Some(Err(format!("cannot inspect {}", raw.display())));
-            };
-            h.update(raw.as_os_str().as_encoded_bytes()).update(b"\0");
-            h.update(blake3::hash(&bytes).as_bytes());
-        }
-        h.update(&(files.len() as u64).to_le_bytes());
-        for ((name, _, c_hash), (_, spec)) in files.iter().zip(&specs) {
-            h.update(&(name.len() as u64).to_le_bytes()).update(name.as_bytes());
-            h.update(&[u8::from(checked.contains(*name))]);
-            h.update(c_hash);
-            h.update(&(spec.weak_leanc_args.len() as u64).to_le_bytes());
-            for a in &spec.weak_leanc_args {
-                h.update(&(a.len() as u64).to_le_bytes()).update(a.as_bytes());
-            }
-            h.update(&(spec.leanc_args.len() as u64).to_le_bytes());
-            for a in &spec.leanc_args {
-                h.update(&(a.len() as u64).to_le_bytes()).update(a.as_bytes());
-            }
-        }
-        let inputs_hash: Hash = h.finalize().into();
-
-        // Fast no-op stamp check: zero compiler/linker/hash work when inputs and outputs match.
-        if let Ok(bytes) = std::fs::read(&stamp_path)
-            && let Ok(stamp) = serde_json::from_slice::<ExeStamp>(&bytes)
-            && stamp.inputs_hash == inputs_hash
-            && file_stamp(&program) == Some(stamp.program_stamp)
-            && is_executable_file(&program)
-        {
-            self.verify_sources_unchanged(needed);
-            let already_published = stamp.published_stamp.is_some()
-                && file_stamp(&file) == stamp.published_stamp
-                && is_executable_file(&file);
-            return Some(Ok(if already_published {
-                ProgramReady::UpToDate
-            } else {
-                ProgramReady::Direct(program)
-            }));
-        }
-
-        if check {
-            return Some(Err("native inputs changed".into()));
-        }
-
-        let sdk_lib = match resolve_sdk_lib_dir(custom_cc) {
-            Ok(dir) => dir,
-            Err(reason) => return Some(Err(reason)),
-        };
-
-        // Compile dirty C modules to `.c.o.export` in parallel and verify their undefined symbols.
-        let ir_dir = dir.join("ir");
-        let obj_dir = objects_dir(ws);
-        for d in [&ir_dir, &obj_dir] {
-            if let Err(e) = std::fs::create_dir_all(d) {
-                fail(&format!("{}: {e}", d.display()));
-            }
-        }
-        let jobs = cfg
-            .jobs
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
-            .max(1);
-
-        let tasks: Vec<_> = files
-            .iter()
-            .zip(&specs)
-            .map(|((name, c_path, c_hash), (_, spec))| {
-                let o_path = module_o_path(&ir_dir, &obj_dir, &exe.root, name);
-                let meta_path = o_path.with_extension("export.meta");
-                let cflags = c_compile_args(kit, custom_cc, spec);
-                let mut oh = blake3::Hasher::new();
-                oh.update(env!("LEAP_BUILD_ID").as_bytes()).update(b"\0");
-                oh.update(c_hash);
-                oh.update(kit.as_os_str().as_encoded_bytes()).update(b"\0");
-                oh.update(self.abi_sha256.as_bytes()).update(b"\0");
-                oh.update(cc.as_os_str().as_encoded_bytes()).update(b"\0");
-                for a in &cflags {
-                    oh.update(&(a.len() as u64).to_le_bytes()).update(a.as_bytes());
-                }
-                let o_inputs_hash: Hash = oh.finalize().into();
-                (checked.contains(*name), c_path, o_path, meta_path, cflags, o_inputs_hash)
-            })
-            .collect();
-
-        enum CompileOutcome {
-            Ok(String),
-            Refused(String),
-            Failed(String),
-        }
-
-        let next_idx = AtomicUsize::new(0);
-        let ws_dir: &Path = &ws.dir;
-        let symbols = &self.symbols;
-        let cc_ref: &Path = &cc;
-        let outcomes: Vec<Option<CompileOutcome>> = std::thread::scope(|s| {
-            let worker_count = jobs.min(tasks.len()).max(1);
-            let mut handles = Vec::with_capacity(worker_count);
-            for _ in 0..worker_count {
-                handles.push(s.spawn(|| {
-                    let mut local: Vec<(usize, CompileOutcome)> = Vec::new();
-                    loop {
-                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                        if idx >= tasks.len() {
-                            break;
-                        }
-                        let (is_checked, c_path, o_path, meta_path, cflags, o_inputs_hash) = &tasks[idx];
-                        if let Ok(bytes) = std::fs::read(meta_path)
-                            && let Ok(meta) = serde_json::from_slice::<ObjectMeta>(&bytes)
-                            && meta.inputs_hash == *o_inputs_hash
-                            && file_stamp(o_path) == Some(meta.o_stamp)
-                        {
-                            local.push((
-                                idx,
-                                match meta.refused.filter(|_| *is_checked) {
-                                    Some(reason) => CompileOutcome::Refused(reason),
-                                    None => CompileOutcome::Ok(String::new()),
-                                },
-                            ));
-                            continue;
-                        }
-                        if let Some(parent) = o_path.parent()
-                            && let Err(e) = std::fs::create_dir_all(parent)
-                        {
-                            local.push((idx, CompileOutcome::Failed(format!("{}: {e}", parent.display()))));
-                            continue;
-                        }
-                        let o_tmp = o_path.with_extension(format!("export.tmp.{}", leap_sys::fs::unique_name()));
-                        let out = Command::new(cc_ref)
-                            .current_dir(ws_dir)
-                            .arg("-c")
-                            .arg("-o")
-                            .arg(&o_tmp)
-                            .arg(c_path)
-                            .args(cflags)
-                            .output();
-                        let out = match out {
-                            Ok(o) => o,
-                            Err(e) => {
-                                let _ = std::fs::remove_file(&o_tmp);
-                                local.push((idx, CompileOutcome::Failed(format!("running {}: {e}", cc_ref.display()))));
-                                continue;
-                            }
-                        };
-                        let diag = format!(
-                            "{}{}",
-                            String::from_utf8_lossy(&out.stdout),
-                            String::from_utf8_lossy(&out.stderr)
-                        );
-                        if !out.status.success() {
-                            let _ = std::fs::remove_file(&o_tmp);
-                            local.push((
-                                idx,
-                                CompileOutcome::Failed(format!("compiling {}: {}", c_path.display(), diag.trim())),
-                            ));
-                            continue;
-                        }
-                        let refused = match inspect_object_file(kit, &o_tmp, symbols) {
-                            Ok(r) => r,
-                            Err(e) => {
-                                let _ = std::fs::remove_file(&o_tmp);
-                                local.push((idx, CompileOutcome::Failed(e)));
-                                continue;
-                            }
-                        };
-                        if let Err(e) = std::fs::rename(&o_tmp, o_path) {
-                            let _ = std::fs::remove_file(&o_tmp);
-                            local.push((idx, CompileOutcome::Failed(format!("writing {}: {e}", o_path.display()))));
-                            continue;
-                        }
-                        if let Some(o_stamp) = file_stamp(o_path)
-                            && let Ok(meta_bytes) = serde_json::to_vec(&ObjectMeta {
-                                inputs_hash: *o_inputs_hash,
-                                o_stamp,
-                                cgu_stamps: Vec::new(),
-                                refused: refused.clone(),
-                                ll_hash: None,
-                            })
-                        {
-                            let _ = super::write_atomic(meta_path, &meta_bytes);
-                        }
-                        local.push((
-                            idx,
-                            match refused.filter(|_| *is_checked) {
-                                Some(reason) => CompileOutcome::Refused(reason),
-                                None => CompileOutcome::Ok(diag),
-                            },
-                        ));
-                    }
-                    local
-                }));
-            }
-            let mut ordered: Vec<Option<CompileOutcome>> = (0..tasks.len()).map(|_| None).collect();
-            for h in handles {
-                for (idx, outcome) in h.join().expect("compile worker panicked") {
-                    ordered[idx] = Some(outcome);
-                }
-            }
-            ordered
-        });
-
-        for outcome in outcomes.into_iter().flatten() {
-            match outcome {
-                CompileOutcome::Ok(diag) => {
-                    let trimmed = diag.trim();
-                    if !trimmed.is_empty() {
-                        log_warn(cfg, trimmed);
-                    }
-                }
-                CompileOutcome::Refused(reason) => return Some(Err(reason)),
-                CompileOutcome::Failed(msg) => fail(&format!("building {}: {msg}", file.display())),
-            }
-        }
-
-        // Inspect any raw object files supplied directly in link args.
-        if !raw_objects.is_empty() {
-            match inspect_files_with_llvm_nm(kit, raw_objects.clone(), &self.symbols) {
-                Ok(Some(reason)) => return Some(Err(reason)),
-                Ok(None) => {}
-                Err(e) => fail(&e),
-            }
-        }
-
-        let object_paths: Vec<&Path> = tasks.iter().map(|(_, _, o_path, _, _, _)| o_path.as_path()).collect();
-        self.link_direct_program(
-            ws,
-            kit,
-            &cc,
-            custom_cc,
-            sdk_lib.as_deref(),
-            &file,
-            &dir,
-            &program,
-            &stamp_path,
-            inputs_hash,
-            None,
-            core_mask,
-            needed,
-            &object_paths,
-            &user_link_args,
-            raw_objects.is_empty(),
-            cfg,
-        );
-        Some(Ok(ProgramReady::Direct(program)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1631,7 +1181,18 @@ impl Programs {
         if let Err(e) = write_rsp(&rsp_path, &rsp_args) {
             return Err(format!("writing {}: {e}", rsp_path.display()));
         }
-        let prog_tmp = dir.join(format!("program.tmp.{}", leap_sys::fs::unique_name()));
+        // Stage into a unique subdirectory using the final executable basename so macOS arm64's
+        // linker ad-hoc codesign embeds a deterministic CodeDirectory identifier rather than a
+        // per-invocation temp filename.
+        let stage_dir = super::TempPath::new(dir.join(format!("link.tmp.{}", leap_sys::fs::unique_name())));
+        if let Err(e) = std::fs::create_dir_all(stage_dir.path()) {
+            return Err(format!("creating {}: {e}", stage_dir.path().display()));
+        }
+        let exe_name = file
+            .file_name()
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| std::ffi::OsStr::new("program"));
+        let prog_tmp = stage_dir.path().join(exe_name);
         let link_out = Command::new(cc)
             .current_dir(ws_dir)
             .arg("-o")
@@ -1645,14 +1206,13 @@ impl Programs {
             String::from_utf8_lossy(&link_out.stderr)
         );
         if !link_out.status.success() {
-            let _ = std::fs::remove_file(&prog_tmp);
             return Err(format!("building {}: {}", file.display(), link_diag.trim()));
         }
         let warning = (!link_diag.trim().is_empty()).then(|| link_diag.trim().to_owned());
         if let Err(e) = std::fs::rename(&prog_tmp, program) {
-            let _ = std::fs::remove_file(&prog_tmp);
             return Err(format!("writing {}: {e}", program.display()));
         }
+        drop(stage_dir);
 
         self.verify_sources_unchanged_result(needed)?;
 
@@ -1714,12 +1274,11 @@ impl Programs {
         }
     }
 
-    /// Direct `Lean.IR -> LLVM IR -> .o` compile + link + stamp path on Linux, reading checked
+    /// Direct `Lean.IR -> LLVM IR -> .o` compile + link + stamp path, reading checked
     /// `.oleap` artifacts directly without emitting C during elaboration or invoking `clang -c`
     /// on Lean modules. When the executable depends on external native targets (`extern_lib`,
     /// `moreLinkObjs`, `moreLinkLibs`, `pkg_bootstrap`), Lake handles those targets and links the
     /// prebuilt direct-LLVM `.o` files via `LakeOptions.executable`.
-    #[cfg(target_os = "linux")]
     fn try_direct_llvm_program(
         &self,
         ws: &Workspace,
@@ -1761,7 +1320,6 @@ impl Programs {
     }
 
     /// Whether every module in `root`'s executable closure is present in `artifacts`.
-    #[cfg(target_os = "linux")]
     pub(crate) fn closure_covered(
         &self,
         root: &str,
@@ -1775,8 +1333,7 @@ impl Programs {
     /// Build and link a pure-Lean direct-LLVM executable from pre-resolved artifacts so linking
     /// can overlap with `DependencySet::update` inside a scoped worker thread without touching
     /// `ws.set()`, stderr, or exiting the process. Returns `None` when the target needs the main
-    /// thread (non-direct-LLVM, already refused, missing pre-resolved artifact, or Lake-linked).
-    #[cfg(target_os = "linux")]
+    /// thread (already refused, missing pre-resolved artifact, or Lake-linked).
     pub(crate) fn build_direct_llvm_overlapped(
         &self,
         paths: &DirectLinkPaths,
@@ -1787,7 +1344,7 @@ impl Programs {
         cfg: BuildCfg,
     ) -> (Option<Result<ProgramReady, DirectLinkErr>>, Vec<String>) {
         let mut warnings = Vec::new();
-        if self.refused.contains_key(&exe.root) || !self.direct_llvm_roots.contains(&exe.root) {
+        if self.refused.contains_key(&exe.root) {
             return (None, warnings);
         }
         let Some(kit) = self.kit.as_ref() else {
@@ -1845,7 +1402,6 @@ impl Programs {
         (Some(res), warnings)
     }
 
-    #[cfg(target_os = "linux")]
     #[allow(clippy::too_many_arguments)]
     fn try_direct_llvm_program_inner(
         &self,
@@ -2021,6 +1577,15 @@ impl Programs {
         if check && (!needs_lake || !program.is_file() || !file.is_file()) {
             return Err(DirectLinkErr::Refused("native inputs changed".into()));
         }
+
+        // On macOS, Lake helper builds (`needs_lake`) need Xcode Command Line Tools both for
+        // `libSystem.tbd` during linking and for `/usr/bin/ld -r` if a module splits into
+        // multiple CGUs. Resolve once up front when `!check` so missing CLT refuses cleanly.
+        let lake_sdk_lib = if needs_lake && !check {
+            resolve_sdk_lib_dir(custom_cc).map_err(DirectLinkErr::Refused)?
+        } else {
+            None
+        };
 
         let ir_dir = dir.join("ir");
         let obj_dir = objects_dir_in(ws_state);
@@ -2947,17 +2512,18 @@ impl Programs {
             let output = dir.join("result.json");
             let _ = std::fs::remove_file(&stamp_path);
             let me = leap_sys::process::current_exe().expect("this executable");
-            let request = serde_json::json!({
+            let mut request = serde_json::json!({
                 "root": exe.root,
                 "file": file,
                 "dir": dir,
-                "sources": [],
                 "objects": req_objects,
                 "checked": req_checked,
-                "jobs": jobs,
                 "checkOnly": check,
                 "checker": me,
             });
+            if let Some(sdk_lib) = lake_sdk_lib {
+                request["sdkLibDir"] = serde_json::json!(sdk_lib);
+            }
             super::write_output(&input, request.to_string());
             let _ = std::fs::remove_file(&output);
             let resolver = super::resolver(ws_base);
@@ -3071,6 +2637,7 @@ impl Programs {
             });
         }
 
+        let sdk_lib = resolve_sdk_lib_dir(custom_cc).map_err(DirectLinkErr::Refused)?;
         let object_paths: Vec<&Path> = owned_object_paths.iter().map(PathBuf::as_path).collect();
         if let Some(diag) = self
             .link_direct_program_result(
@@ -3078,7 +2645,7 @@ impl Programs {
                 kit,
                 &cc,
                 custom_cc,
-                None,
+                sdk_lib.as_deref(),
                 file,
                 &dir,
                 &program,
@@ -3112,119 +2679,7 @@ impl Programs {
         let kit = self.kit.as_ref().ok_or("no native kit")?;
         let needed = &self.closures[&exe.root];
         let checked = &self.checked[&exe.root];
-        #[cfg(target_os = "linux")]
-        if self.direct_llvm_roots.contains(&exe.root) {
-            return self.try_direct_llvm_program(
-                ws,
-                exe,
-                kit,
-                needed,
-                checked,
-                handed_world,
-                cfg,
-                check,
-            );
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = handed_world;
-        let manifest = crate::build::deps::SetManifest::load(&ws.set());
-        let installed: FxHashMap<_, _> = manifest.modules.iter().map(|(n, h)| (n.as_str(), h)).collect();
-        let mut files: Vec<(&str, PathBuf, Hash)> = Vec::with_capacity(needed.len());
-        for name in needed {
-            let slot = self.slots.get(name).ok_or_else(|| format!("{name}: no C input"))?;
-            let installed_hash = installed.get(name.as_str()).copied();
-            // Reuse the verified record read during `prepare` when the build did not replace this module's artifact.
-            let record = match slot.initial.as_ref().filter(|r| installed_hash == Some(&r.artifact)) {
-                Some(rec) => rec.clone(),
-                None => match slot.read() {
-                    Some(rec) => rec,
-                    None => return Err(format!("{name}: no current C output")),
-                },
-            };
-            if installed_hash != Some(&record.artifact) {
-                return Err(format!("{name}: the checked artifact changed"));
-            }
-            let Some(refs) = record.references else {
-                return Err(format!("{name} has declarations deferred by compiler.postponeCompile"));
-            };
-            if checked.contains(name) {
-                for symbol in refs {
-                    if let Some(reason) = self.symbols.get(&symbol) {
-                        return Err(format!("{name} references {reason}"));
-                    }
-                }
-            }
-            files.push((name.as_str(), slot.path(), record.source_hash));
-        }
-        drop(manifest);
-
-        if let Some(direct) = self.try_direct_program(ws, exe, kit, needed, checked, &files, cfg, check) {
-            return direct;
-        }
-
-        let file = ws.exe_path(exe);
-        let dir = program_dir(ws, &file);
-        let program = dir.join("program");
-        if check && (!program.is_file() || !file.is_file()) {
-            return Err("no native build".into());
-        }
-        let sdk_lib = if check {
-            None
-        } else {
-            resolve_sdk_lib_dir(toolchain_cc(kit).1)?
-        };
-        let input = dir.join("request.json");
-        let output = dir.join("result.json");
-        let _ = std::fs::remove_file(dir.join("stamp.json"));
-        let me = leap_sys::process::current_exe().expect("this executable");
-        let jobs = cfg
-            .jobs
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
-            .max(1);
-        let req_files: Vec<(&str, &Path)> = files.iter().map(|(n, p, _)| (*n, p.as_path())).collect();
-        let req_checked: Vec<&str> = files
-            .iter()
-            .filter_map(|(n, _, _)| checked.contains(*n).then_some(*n))
-            .collect();
-        let mut request = serde_json::json!({"root":exe.root,"file":file,"dir":dir,"sources":req_files,
-            "objects":[],"checked":req_checked,"jobs":jobs,"checkOnly":check,"checker":me});
-        if let Some(sdk_lib) = sdk_lib {
-            request["sdkLibDir"] = serde_json::json!(sdk_lib);
-        }
-        super::write_output(&input, request.to_string());
-        let _ = std::fs::remove_file(&output);
-        let resolver = super::resolver(&ws.base);
-        let args = [
-            "executable".to_owned(),
-            input.display().to_string(),
-            output.display().to_string(),
-            ws.prefix.display().to_string(),
-            kit.display().to_string(),
-        ];
-        let env = super::resolver_given(&resolver, &ws.base);
-        let (status, _, log) = super::run_resolver(&resolver, &args, &me, &ws.dir, &env);
-        if status != 0 {
-            if check {
-                return Err("native inputs need rebuilding".into());
-            }
-            fail(&format!(
-                "building {}: {}",
-                file.display(),
-                String::from_utf8_lossy(&log)
-            ));
-        }
-        let result: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(&output).unwrap_or_else(|e| fail(&format!("{}: {e}", output.display()))),
-        )
-        .unwrap_or_else(|e| fail(&e.to_string()));
-        if let Some(reason) = result["reason"].as_str() {
-            return Err(reason.to_owned());
-        }
-        if result["program"].as_str().map(Path::new) != Some(program.as_path()) {
-            fail("unexpected Lake executable path");
-        }
-        self.verify_sources_unchanged(needed);
-        Ok(ProgramReady::Helper(program))
+        self.try_direct_llvm_program(ws, exe, kit, needed, checked, handed_world, cfg, check)
     }
 
     pub fn start_llvm_pipeline(
@@ -3234,15 +2689,7 @@ impl Programs {
         cfg: BuildCfg,
         uncached_names: &rustc_hash::FxHashSet<&str>,
     ) -> Option<DirectLlvmPipeline> {
-        #[cfg(target_os = "linux")]
-        {
-            DirectLlvmPipeline::start(self, ws, plan, cfg, uncached_names)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (ws, plan, cfg, uncached_names);
-            None
-        }
+        DirectLlvmPipeline::start(self, ws, plan, cfg, uncached_names)
     }
 
     pub fn publish(&self, ws: &Workspace, exe: &Exe, cfg: BuildCfg, check: bool) -> bool {
@@ -3431,6 +2878,70 @@ mod tests {
         );
     }
 
+    fn synthetic_macho64_obj(syms: &[(&str, u8, u64)]) -> Vec<u8> {
+        let mut strtab = vec![0u8];
+        let mut symtab = Vec::new();
+        for &(name, n_type, n_value) in syms {
+            let off = strtab.len() as u32;
+            strtab.extend_from_slice(name.as_bytes());
+            strtab.push(0);
+            let mut ent = [0u8; 16];
+            ent[0..4].copy_from_slice(&off.to_le_bytes());
+            ent[4] = n_type;
+            ent[8..16].copy_from_slice(&n_value.to_le_bytes());
+            symtab.extend_from_slice(&ent);
+        }
+        let symoff = 32u32 + 24u32;
+        let stroff = symoff + symtab.len() as u32;
+
+        let mut buf = vec![0u8; 32];
+        buf[0..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]); // MH_MAGIC_64
+        buf[12..16].copy_from_slice(&1u32.to_le_bytes()); // MH_OBJECT
+        buf[16..20].copy_from_slice(&1u32.to_le_bytes()); // ncmds = 1
+        buf[20..24].copy_from_slice(&24u32.to_le_bytes()); // sizeofcmds = 24
+
+        let mut lc = [0u8; 24];
+        lc[0..4].copy_from_slice(&0x2u32.to_le_bytes()); // LC_SYMTAB
+        lc[4..8].copy_from_slice(&24u32.to_le_bytes());
+        lc[8..12].copy_from_slice(&symoff.to_le_bytes());
+        lc[12..16].copy_from_slice(&(syms.len() as u32).to_le_bytes());
+        lc[16..20].copy_from_slice(&stroff.to_le_bytes());
+        lc[20..24].copy_from_slice(&(strtab.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&lc);
+        buf.extend_from_slice(&symtab);
+        buf.extend_from_slice(&strtab);
+        buf
+    }
+
+    #[test]
+    fn macho64_obj_parser_detects_undef_only() {
+        let bad = BTreeMap::from([("l_Lib_f".into(), "signature".into())]);
+        // Defined (`N_SECT | N_EXT = 0x0f`), STAB (`0x20`), common (`N_UNDF | N_EXT = 0x01`, value > 0)
+        // and clean undefined symbol are ignored.
+        let clean = synthetic_macho64_obj(&[
+            ("_l_Lib_f", 0x0f, 0),
+            ("_l_Lib_f", 0x20, 0),
+            ("_l_Lib_f", 0x01, 8),
+            ("_lean_apply_1", 0x01, 0),
+        ]);
+        assert_eq!(check_macho64_obj_undefined(&clean, &bad), Ok(None));
+
+        // Undefined initializer `__init_l_Lib_f` (Mach-O `_` prefix + `_init_l_Lib_f`) is caught.
+        let undef_bad = synthetic_macho64_obj(&[("__init_l_Lib_f", 0x01, 0)]);
+        assert_eq!(
+            check_macho64_obj_undefined(&undef_bad, &bad),
+            Ok(Some("signature".into()))
+        );
+
+        let undef_loader = synthetic_macho64_obj(&[("_lean_load_dynlib", 0x01, 0)]);
+        assert!(
+            check_macho64_obj_undefined(&undef_loader, &bad)
+                .unwrap()
+                .unwrap()
+                .contains("lean_load_dynlib")
+        );
+    }
+
     #[test]
     fn elf64_rel_parser_detects_undef_only() {
         let bad = BTreeMap::from([("l_Lib_f".into(), "signature".into())]);
@@ -3514,20 +3025,20 @@ mod tests {
         let ir_b = Path::new("/ws/.lake/leap/executables/4.37.0/bbb/ir");
         let shared = Path::new("/ws/.lake/leap/executables/4.37.0/objects");
         assert_eq!(
-            module_o_path(ir_a, shared, "MainA", "Lib.Sub"),
-            module_o_path(ir_b, shared, "MainB", "Lib.Sub")
+            module_llvm_o_path(ir_a, shared, "MainA", "Lib.Sub"),
+            module_llvm_o_path(ir_b, shared, "MainB", "Lib.Sub")
         );
         assert_eq!(
-            module_o_path(ir_a, shared, "MainA", "Lib.Sub"),
-            shared.join("Lib/Sub.c.o.export")
+            module_llvm_o_path(ir_a, shared, "MainA", "Lib.Sub"),
+            shared.join("Lib/Sub.llvm.o")
         );
         assert_eq!(
-            module_o_path(ir_a, shared, "MainA", "MainA"),
-            ir_a.join("MainA.c.o.export")
+            module_llvm_o_path(ir_a, shared, "MainA", "MainA"),
+            ir_a.join("MainA.llvm.o")
         );
         assert_ne!(
-            module_o_path(ir_a, shared, "Main", "Main"),
-            module_o_path(ir_b, shared, "Main", "Main")
+            module_llvm_o_path(ir_a, shared, "Main", "Main"),
+            module_llvm_o_path(ir_b, shared, "Main", "Main")
         );
     }
 
@@ -3548,85 +3059,6 @@ mod tests {
         assert!(host_lib.join("libSystem.tbd").is_file());
     }
 
-    #[test]
-    fn cached_dep_refusal_prioritizes_direct_packages() {
-        let mk_mod = |name: &str, pkg: &str, imports: &[&str]| crate::build::plan::Module {
-            name: name.into(),
-            file: PathBuf::from(format!("{name}.lean")),
-            package: Some(pkg.into()),
-            module: false,
-            imports: imports
-                .iter()
-                .map(|m| crate::build::plan::Import {
-                    module: (*m).into(),
-                    import_all: false,
-                    is_exported: true,
-                    is_meta: false,
-                })
-                .collect(),
-            settings: serde_json::value::RawValue::from_string("[]".into()).unwrap(),
-            precompile: false,
-            warnings: Vec::new(),
-            olean: None,
-            lean_args: Vec::new(),
-            weak_lean_args: Vec::new(),
-            server_options: None,
-            skip_stock_olean: false,
-            olean_as_is: None,
-            untraced_olean: false,
-            cli_defines: Vec::new(),
-            raw_lean: false,
-            by_src_owner: false, given_imports: false, given_module: false,
-            plugins: Vec::new(),
-            native: None,
-        };
-        let plan = Plan {
-            package_of: Default::default(),
-            root: Some("app".into()),
-            targets: Vec::new(),
-            modules: vec![
-                mk_mod("Aesop.A", "aesop", &[]),
-                mk_mod("Batteries.B", "batteries", &[]),
-                mk_mod("ImportGraph.I", "importGraph", &[]),
-                mk_mod("Qq.Q", "Qq", &[]),
-                mk_mod("Mathlib.Rat", "mathlib", &["Aesop.A", "Batteries.B", "ImportGraph.I", "Qq.Q"]),
-                mk_mod("Main", "app", &["Mathlib.Rat"]),
-            ],
-            env: Vec::new(),
-            natives: Vec::new(),
-            leap_only: false,
-            olean_only: false,
-            custom_targets: Vec::new(),
-            elab_only_targets: Vec::new(),
-            needs: Vec::new(),
-            native_files: None,
-            root_lean_options: None,
-            root_lean_args: Vec::new(),
-            more_global_server_args: Vec::new(),
-            root_server_options: None,
-            git_checkouts: Vec::new(),
-            lean_version: "4.37.0".into(),
-            workspace: Default::default(),
-            source_hash: None,
-        };
-        let needed: rustc_hash::FxHashSet<&str> = ["Main", "Mathlib.Rat", "Aesop.A", "Batteries.B", "ImportGraph.I", "Qq.Q"]
-            .into_iter()
-            .collect();
-        assert_eq!(
-            cached_dep_refusal_reason(&plan, &needed, &["Mathlib.Rat"]),
-            "dependency mathlib is cached without C output"
-        );
-        assert_eq!(
-            cached_dep_refusal_reason(
-                &plan,
-                &needed,
-                &["Aesop.A", "Batteries.B", "ImportGraph.I", "Qq.Q", "Mathlib.Rat"]
-            ),
-            "dependencies mathlib, Qq, aesop (+2 more) are cached without C output"
-        );
-    }
-
-    #[cfg(target_os = "linux")]
     #[test]
     fn compute_import_world_hash_rejects_missing_and_separates_base() {
         let base_key: Hash = [0x11; 32];

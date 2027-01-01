@@ -326,7 +326,6 @@ pub(super) fn base_parsers(
 fn lookup_check_only_hit(
     cache: &super::user_cache::UserCache,
     key: &crate::artifact::Hash,
-    m: &str,
     source: &Path,
     workspace: &Path,
     leap_only: bool,
@@ -352,7 +351,6 @@ fn lookup_check_only_hit(
     if json_messages && !entry.messages.is_empty() {
         return None;
     }
-    if !super::executable::accepts(m, &entry.artifact) { return None; }
     if reject_stand_in && super::user_cache::stand_in(cache, &entry) { return None; }
     Some(entry.messages)
 }
@@ -553,7 +551,6 @@ fn build_with(
             (rows.settings_for(&buildable), plan_precompiled, rows.leap_only, rows.olean_only, resolved.unverified_modules, resolved.fingerprints)
         }
     };
-    super::executable::configure(&mut layout);
     let mut settings = share_settings(settings);
     // `leap build`'s cache of module artifacts across builds, from which a plan's build takes the modules it has; a
     // program's run builds its one module afresh.
@@ -608,7 +605,6 @@ fn build_with(
             let hit_messages = lookup_check_only_hit(
                 cache_ref,
                 &key,
-                m,
                 &layout.files[k],
                 &workspace,
                 leap_only,
@@ -1690,7 +1686,6 @@ fn build_with(
             let module_check_only = check_only
                 && !on_baseline
                 && cx.reference.is_none()
-                && super::executable::slot(m).is_none()
                 && only.iter().any(|t| t == m)
                 && !(full_deps..layout.names.len()).any(|j| j != k && layout.dependencies(j).any(|d| d == k));
             let check_only_hit = if module_check_only
@@ -1702,7 +1697,6 @@ fn build_with(
                 lookup_check_only_hit(
                     cache,
                     key,
-                    m,
                     &layout.files[k],
                     &workspace,
                     leap_only,
@@ -1735,7 +1729,6 @@ fn build_with(
                         }
                         // Under `--olean-only`, never serve a cached stock `.olean` stand-in for a module with unverified
                         // native libraries once stock Lake no longer considers that `.olean` up to date (e.g. after a C edit).
-                        if !super::executable::accepts(m, &entry.artifact) { return None; }
                         if reject_stand_in && super::user_cache::stand_in(cache, &entry) {
                             return None;
                         }
@@ -5635,12 +5628,6 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
     };
     let parser = crate::parse::state::Module { imports, entries: parser_entries };
     let ilean = ilean_collector.map(|collector| super::ilean::encode_section(&collector.finish(&cx.e.m.st.names, &entries)));
-    let emitted = if let Some(slot) = super::executable::slot(m) {
-        match crate::elab::lean_meta::emit_c::emit_c(&mut cx.e) {
-            Ok(code) => Some((slot, code)),
-            Err(reason) => return Status::Failed { stage: "emit C", command: None, line: None, kind: None, reason },
-        }
-    } else { None };
     let emitted_c_file = if let Some(c_path) = emit_c_path {
         match crate::elab::lean_meta::emit_c::emit_c_source(&mut cx.e) {
             Ok(source) => Some((c_path, source)),
@@ -5659,11 +5646,6 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
         s => s,
     };
     if matches!(s, Status::Built { .. }) {
-        if let Some((slot, code)) = emitted
-            && let Err(reason) = slot.save(cx.artifacts.hash(k), code)
-        {
-            return Status::Failed { stage: "write", command: None, line: None, kind: None, reason };
-        }
         if let Some((c_path, source)) = emitted_c_file
             && let Err(reason) = write_file_atomically(c_path, source.as_bytes())
         {
