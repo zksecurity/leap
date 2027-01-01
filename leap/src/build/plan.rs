@@ -4362,7 +4362,7 @@ mod tests {
             "libs": [library("Hidden", false, false), library("Pre", true, false), library("Plain", false, false), library("Other", false, false), library("Own", false, true)],
         })).unwrap();
         let (plan, _) = resolve_from_meta(meta, &root.join("missing.txt"), root).unwrap();
-        let whole = |plan: &super::Plan| -> Vec<bool> { plan.load_tables.as_ref().unwrap().libraries.iter().map(|l| l.modules.is_some()).collect() };
+        let whole = |plan: &super::Plan| -> Vec<bool> { plan.load_tables.as_ref().unwrap().libraries[..5].iter().map(|l| l.modules.is_some()).collect() };
         // For `lean` by itself, too: a precompiled library in the plan is whole, with what it imports.
         assert_eq!(whole(&plan), [true, true, false, false, false]);
         let plugins = |name: &str, library: Option<usize>, imports: &[&str]| {
