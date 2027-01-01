@@ -1284,13 +1284,18 @@ fn mod_expr_eq(arena: &ModArena, a: u32, b: u32) -> bool {
                     return false;
                 }
             }
-            (ModExpr::App(f1, a1), ModExpr::App(f2, a2))
-            | (ModExpr::Lam(f1, a1, ..), ModExpr::Lam(f2, a2, ..))
-            | (ModExpr::Pi(f1, a1, ..), ModExpr::Pi(f2, a2, ..)) => {
+            (ModExpr::App(f1, a1), ModExpr::App(f2, a2)) => {
                 stack.push((*f1, *f2));
                 stack.push((*a1, *a2));
             }
-            (ModExpr::Let(t1, v1, b1, _, nd1), ModExpr::Let(t2, v2, b2, _, nd2)) if nd1 == nd2 => {
+            (ModExpr::Lam(f1, a1, n1, bi1), ModExpr::Lam(f2, a2, n2, bi2))
+            | (ModExpr::Pi(f1, a1, n1, bi1), ModExpr::Pi(f2, a2, n2, bi2))
+                if n1 == n2 && bi1 == bi2 =>
+            {
+                stack.push((*f1, *f2));
+                stack.push((*a1, *a2));
+            }
+            (ModExpr::Let(t1, v1, b1, n1, nd1), ModExpr::Let(t2, v2, b2, n2, nd2)) if n1 == n2 && nd1 == nd2 => {
                 stack.push((*t1, *t2));
                 stack.push((*v1, *v2));
                 stack.push((*b1, *b2));
@@ -4227,18 +4232,9 @@ struct LiteralSupportKNames {
 
 impl LiteralSupportKNames {
     fn new(input: &mut Input) -> Self {
-        let nat = ["Nat", "Nat.zero", "Nat.succ"].map(|s| intern_dotted_kname(input, s));
-        let byte_array = [
-            "ByteArray", "ByteArray.mk", "Array", "Array.mk", "UInt8", "UInt8.ofNat",
-            "List", "List.nil", "List.cons", "Nat", "Nat.zero", "Nat.succ",
-        ]
-        .map(|s| intern_dotted_kname(input, s));
-        let string = [
-            "String", "String.ofList", "Char", "Char.ofNat",
-            "ByteArray", "ByteArray.mk", "Array", "Array.mk", "UInt8", "UInt8.ofNat",
-            "List", "List.nil", "List.cons", "Nat", "Nat.zero", "Nat.succ",
-        ]
-        .map(|s| intern_dotted_kname(input, s));
+        let nat = super::leanchecker::NAT_LITERAL_SUPPORT_NAMES.map(|s| intern_dotted_kname(input, s));
+        let byte_array = super::leanchecker::BYTE_ARRAY_LITERAL_SUPPORT_NAMES.map(|s| intern_dotted_kname(input, s));
+        let string = super::leanchecker::STRING_LITERAL_SUPPORT_NAMES.map(|s| intern_dotted_kname(input, s));
         Self { nat, byte_array, string }
     }
 }
@@ -8095,6 +8091,26 @@ mod tests {
         let mut bk_levels = vec![bi_input.level(KUniv::Zero)];
         let err = br.next_module(&mut bi_input, &mut bk_names, &mut bk_levels, 0, false).err().expect("must reject bi=4");
         assert!(err.contains("binder metadata out of range"), "unexpected error: {err}");
+
+        // `mod_expr_eq` (part-consistency check) must distinguish binder names, BinderInfo, and `let` names.
+        let mut eq_arena = ModArena::new();
+        let p = eq_arena.push_expr(ModExpr::Sort(0));
+        let b = eq_arena.push_expr(ModExpr::BVar(0));
+        let nx = eq_arena.intern_name(ModName::Str(0, "x".into()));
+        let ny = eq_arena.intern_name(ModName::Str(0, "y".into()));
+        let pi_x_def = eq_arena.push_expr(ModExpr::Pi(p, b, nx, 0));
+        let pi_y_def = eq_arena.push_expr(ModExpr::Pi(p, b, ny, 0));
+        let pi_x_imp = eq_arena.push_expr(ModExpr::Pi(p, b, nx, 1));
+        let lam_x_def = eq_arena.push_expr(ModExpr::Lam(p, b, nx, 0));
+        let lam_y_def = eq_arena.push_expr(ModExpr::Lam(p, b, ny, 0));
+        let lam_x_imp = eq_arena.push_expr(ModExpr::Lam(p, b, nx, 1));
+        let let_x = eq_arena.push_expr(ModExpr::Let(p, p, b, nx, false));
+        let let_y = eq_arena.push_expr(ModExpr::Let(p, p, b, ny, false));
+        assert!(!mod_expr_eq(&eq_arena, pi_x_def, pi_y_def));
+        assert!(!mod_expr_eq(&eq_arena, pi_x_def, pi_x_imp));
+        assert!(!mod_expr_eq(&eq_arena, lam_x_def, lam_y_def));
+        assert!(!mod_expr_eq(&eq_arena, lam_x_def, lam_x_imp));
+        assert!(!mod_expr_eq(&eq_arena, let_x, let_y));
     }
 
     #[test]
