@@ -2998,3 +2998,185 @@ run_cmd liftTermElabM do
         "outer_pending kernel paths\n{messages}"
     );
 }
+
+/// Lean 4.38 stops exporting proof-triggered reserved equation theorems (`fooNat.eq_1`) while still
+/// keeping equations realized in exposed definitions and intentionally exposed (`forceExpose := true`)
+/// theorems under reserved equation names. Compares the A -> B -> C chain (`sawIt`, `usesIt`, owner,
+/// and `Box.eq_1` proof-shape rebuild) directly against stock Lean 4.38.
+#[test]
+fn proof_triggered_equations_not_exported_matches_stock() {
+    let fixture = Project::temporary("proof_triggered_eqns_438");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let lakefile = "name = \"eqexport\"\ndefaultTargets = [\"Test\"]\n\n[[lean_lib]]\nname = \"Test\"\nglobs = [\"Test.+\"]\n";
+    let a_template = |box_val: &str| {
+        format!(
+            r#"module
+public import Lean
+open Lean
+
+@[expose] public def fooNat (n : Nat) := n + 2
+public theorem test (x : Nat) : fooNat x = x + 2 := by simp only [fooNat]
+
+@[expose] public def fooExp (n : Nat) := n + 3
+@[expose] public def expUser : {{k : Nat // fooExp 1 = k}} := ⟨4, fooExp.eq_1 1⟩
+
+@[expose] public def fooChk (n : Nat) := n + 4
+#check fooChk.eq_1
+
+@[expose] public def fooForced (n : Nat) := n + 5
+run_meta do
+  let nat := mkConst ``Nat
+  let lhs := mkApp (mkConst `fooForced) (mkBVar 0)
+  let addNat := mkApp (mkConst ``instHAdd [0]) (mkConst ``instAddNat)
+  let rhs := mkAppN (mkConst ``HAdd.hAdd [0, 0, 0]) #[nat, nat, nat, addNat, mkBVar 0, mkNatLit 5]
+  let eqTy := mkForall `n .default nat (mkApp3 (mkConst ``Eq [1]) nat lhs rhs)
+  let eqVal := mkLambda `n .default nat (mkApp2 (mkConst ``Eq.refl [1]) nat lhs)
+  addDecl (forceExpose := true) (.thmDecl {{
+    name := `fooForced.eq_1
+    levelParams := []
+    type := eqTy
+    value := eqVal
+  }})
+
+run_meta do
+  addDecl (forceExpose := true) (.thmDecl {{
+    name := `Box.eq_1
+    levelParams := []
+    type := mkConst ``True
+    value := {box_val}
+  }})
+"#
+        )
+    };
+    let b_src = r#"module
+public import Test.A
+open Lean Elab Term
+
+elab "seen" : term => do
+  let e ← getEnv
+  let some (.thmInfo _) := e.find? (skipRealize := true) `fooNat.eq_1 | return mkNatLit 0
+  return mkNatLit 1
+
+@[expose] public def sawIt : Nat := seen
+@[expose] public def usesIt : {k : Nat // fooNat 1 = k} := ⟨3, fooNat.eq_1 1⟩
+
+elab "proofShape" : term => do
+  let .thmInfo t ← getConstInfo `Box.eq_1 | throwError "expected a theorem"
+  return mkNatLit (if t.value.isConstOf ``True.intro then 1 else 2)
+
+@[expose] public def boxOutcome : Nat := proofShape
+
+run_meta do
+  let e ← getEnv
+  let kindOf (n : Name) : String :=
+    match e.find? (skipRealize := true) n with
+    | none => "none"
+    | some (.axiomInfo _) => "axiom"
+    | some (.thmInfo _) => "thm"
+    | some (.defnInfo _) => "defn"
+    | some _ => "other"
+  let ownerOf (n : Name) : String :=
+    match e.getModuleIdxFor? n with
+    | none => "local"
+    | some idx => toString (e.allImportedModuleNames[idx.toNat]!)
+  let natOf (n : Name) : String :=
+    match e.find? n with
+    | some (.defnInfo d) => toString d.value
+    | _ => "?"
+  IO.println s!"B_PROBE: sawIt={natOf `sawIt} boxOutcome={natOf `boxOutcome} fooNat={kindOf `fooNat.eq_1}/{ownerOf `fooNat.eq_1} fooExp={kindOf `fooExp.eq_1}/{ownerOf `fooExp.eq_1} fooChk={kindOf `fooChk.eq_1}/{ownerOf `fooChk.eq_1} fooForced={kindOf `fooForced.eq_1}/{ownerOf `fooForced.eq_1}"
+"#;
+    let c_src = r#"module
+public import Test.B
+open Lean
+
+run_meta do
+  let e ← getEnv
+  let kindOf (n : Name) : String :=
+    match e.find? (skipRealize := true) n with
+    | none => "none"
+    | some (.axiomInfo _) => "axiom"
+    | some (.thmInfo _) => "thm"
+    | some (.defnInfo _) => "defn"
+    | some _ => "other"
+  let ownerOf (n : Name) : String :=
+    match e.getModuleIdxFor? n with
+    | none => "local"
+    | some idx => toString (e.allImportedModuleNames[idx.toNat]!)
+  let natOf (n : Name) : String :=
+    match e.find? n with
+    | some (.defnInfo d) => toString d.value
+    | _ => "?"
+  IO.println s!"C_PROBE: sawIt={natOf `sawIt} boxOutcome={natOf `boxOutcome} fooNat={kindOf `fooNat.eq_1}/{ownerOf `fooNat.eq_1} fooForced={kindOf `fooForced.eq_1}/{ownerOf `fooForced.eq_1}"
+"#;
+
+    let a_v1 = a_template("mkConst ``True.intro");
+    let a_v2 = a_template("mkApp2 (mkConst ``id [Level.zero]) (mkConst ``True) (mkConst ``True.intro)");
+    let extract_probes = |out: &str| -> Vec<String> {
+        out.lines()
+            .filter_map(|line| {
+                let pos = line.find("B_PROBE:").or_else(|| line.find("C_PROBE:"))?;
+                Some(line[pos..].trim().to_owned())
+            })
+            .collect()
+    };
+
+    let mut results: Vec<(&str, Vec<String>, Vec<String>)> = Vec::new();
+    let lake = elan.join("toolchains").join(toolchain).join("bin/lake");
+    for (label, is_leap) in [("stock", false), ("leap", true)] {
+        let ws = root.join(label);
+        std::fs::create_dir_all(ws.join("Test")).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", lakefile),
+            ("Test/A.lean", a_v1.as_str()),
+            ("Test/B.lean", b_src),
+            ("Test/C.lean", c_src),
+        ] {
+            std::fs::write(ws.join(rel), src).unwrap();
+        }
+        let run_build_cmd = || {
+            let mut cmd = Command::new(if is_leap { &leap } else { &lake });
+            cmd.current_dir(&ws)
+                .args(["build", "Test.C"])
+                .env("ELAN_HOME", &elan)
+                .env("LAKE_NO_CACHE", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH");
+            if is_leap {
+                cmd.env("HOME", &home)
+                    .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+                    .env("LEAP_BUILD_LANES", "1")
+                    .env_remove("LEAP_BUILD_CACHE");
+            }
+            run_fixture_command(&mut cmd)
+        };
+        let r1 = run_build_cmd();
+        let o1 = format!("{}\n{}", String::from_utf8_lossy(&r1.stdout), String::from_utf8_lossy(&r1.stderr));
+        assert!(r1.status.success(), "{label} build 1 failed:\n{o1}");
+        let p1 = extract_probes(&o1);
+
+        // Second build: change only the axiom-free proof shape of the intentionally exposed `Box.eq_1`.
+        std::fs::write(ws.join("Test/A.lean"), &a_v2).unwrap();
+        let r2 = run_build_cmd();
+        let o2 = format!("{}\n{}", String::from_utf8_lossy(&r2.stdout), String::from_utf8_lossy(&r2.stderr));
+        assert!(r2.status.success(), "{label} build 2 failed:\n{o2}");
+        let p2 = extract_probes(&o2);
+        results.push((label, p1, p2));
+    }
+
+    let (_, stock_p1, stock_p2) = &results[0];
+    let (_, leap_p1, leap_p2) = &results[1];
+    assert_eq!(leap_p1, stock_p1, "build 1 probes diverged from stock");
+    assert_eq!(leap_p2, stock_p2, "build 2 probes diverged from stock");
+    assert!(
+        stock_p1.iter().any(|l| l.contains("C_PROBE: sawIt=0 boxOutcome=1 fooNat=axiom/Test.B fooForced=thm/Test.A"))
+            || stock_p1.iter().any(|l| l.contains("C_PROBE: sawIt=0 boxOutcome=1") && l.contains("fooNat=") && l.contains("/Test.B") && l.contains("fooForced=thm/Test.A")),
+        "unexpected stock build 1 probes: {stock_p1:?}"
+    );
+    assert!(
+        stock_p2.iter().any(|l| l.contains("C_PROBE: sawIt=0 boxOutcome=2")),
+        "expected boxOutcome=2 after proof-shape edit: {stock_p2:?}"
+    );
+}
