@@ -11983,25 +11983,30 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
 
     let mk_base = |priv_extra: &str,
                    opaque_rhs: &str,
+                   all_rhs: &str,
                    borrow_rhs: &str,
                    inline_rhs: &str,
                    spec_rhs: &str,
                    exp_rhs: &str,
-                   inst_tag: &str,
+                   extra_inst: &str,
                    macro_rhs: &str| {
         format!(
             "module\n\
              private def privVal : Nat := 1\n\
              {priv_extra}\n\
              public def opaqueFn (x : Nat) : Nat := {opaque_rhs}\n\
+             public def allFn : Nat := {all_rhs}\n\
              public def borrowFn (a : Array Nat) : Nat := {borrow_rhs}\n\
              @[inline] public def inlineFn (x : Nat) : Nat := {inline_rhs}\n\
              @[specialize] public def specFn (f : Nat -> Nat) (x : Nat) : Nat := {spec_rhs}\n\
              @[expose] public def expVal : Nat := {exp_rhs}\n\
              public class MyTag (a : Type) where\n  tag : Nat\n\
-             public instance : MyTag Nat where\n  tag := {inst_tag}\n\
-             public syntax \"dep_magic\" : term\n\
-             public macro_rules\n  | `(dep_magic) => `({macro_rhs})\n"
+             public instance instTagBase : MyTag Nat where\n  tag := 1\n\
+             {extra_inst}\n\
+             public section\n\
+             syntax \"dep_magic\" : term\n\
+             macro_rules\n  | `(dep_magic) => `({macro_rhs})\n\
+             end\n"
         )
     };
     let mk_mid_pub = |exp_expected: &str| {
@@ -12019,16 +12024,16 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     };
     write(
         "dep/Dep/Base.lean",
-        &mk_base("", "x + 10", "a.size", "x + 100", "f x + 1", "7", "1", "42"),
+        &mk_base("", "x + 10", "1", "a.size", "x + 100", "f x + 1", "7", "", "42"),
     );
     write("dep/Dep/MidPub.lean", &mk_mid_pub("7"));
     write(
         "dep/Dep/MidAll.lean",
-        "module\nimport all Dep.Base\npublic theorem checkPriv : privVal = 1 := rfl\n",
+        "module\nimport all Dep.Base\npublic theorem checkAll : True := by\n  have : allFn = 1 := rfl\n  trivial\n",
     );
     write(
         "Main.lean",
-        "import Dep.MidPub\nimport Dep.MidAll\ndef main : IO Unit := do\n  let _ := checkExp\n  let _ := checkPriv\n  IO.println s!\"{useOpaque 5},{useBorrow #[1, 2, 3]},{useInline 5},{useSpec 5},{useInst},{useMacro}\"\n",
+        "import Dep.MidPub\nimport Dep.MidAll\ndef main : IO Unit := do\n  let _ := checkExp\n  let _ := checkAll\n  IO.println s!\"{useOpaque 5},{useBorrow #[1, 2, 3]},{useInline 5},{useSpec 5},{useInst},{useMacro}\"\n",
     );
 
     let build = |expect_ok: bool| -> (String, std::collections::HashMap<String, serde_json::Value>) {
@@ -12089,7 +12094,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     //    while Dep.MidAll (`import all`) must rebuild.
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 10", "a.size", "x + 100", "f x + 1", "7", "1", "42"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 10", "1", "a.size", "x + 100", "f x + 1", "7", "", "42"),
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.Base"]["cached"], true, "Dep.Base must rebuild:\n{txt}");
@@ -12102,17 +12107,18 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     //    yet compiled execution picks up the updated body of `opaqueFn`.
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 20", "a.size", "x + 100", "f x + 1", "7", "1", "42"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "a.size", "x + 100", "f x + 1", "7", "", "42"),
     );
     let (txt, rows) = build(true);
     assert_eq!(rows["Dep.MidPub"]["cached"], true, "Dep.MidPub should skip elaboration on opaque body change:\n{txt}\n{rows:?}");
     assert_ne!(rows["Dep.MidPub"]["ifaceHit"], true, "Dep.MidPub must have exact manifest:\n{rows:?}");
+    assert_ne!(rows["Dep.MidAll"]["cached"], true, "Dep.MidAll (`import all`) must rebuild on opaque body change:\n{txt}\n{rows:?}");
     assert_eq!(run_app(), "26,6,105,11,1,42");
 
     // 4. `@[inline]` body edit must rebuild Dep.MidPub so the inlined copy updates.
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 20", "a.size", "x + 200", "f x + 1", "7", "1", "42"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "a.size", "x + 200", "f x + 1", "7", "", "42"),
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.MidPub"]["cached"], true, "`@[inline]` body edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
@@ -12121,7 +12127,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     // 5. `@[specialize]` body edit must rebuild Dep.MidPub so the specialized copy updates.
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 20", "a.size", "x + 200", "f x + 2", "7", "1", "42"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "a.size", "x + 200", "f x + 2", "7", "", "42"),
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.MidPub"]["cached"], true, "`@[specialize]` body edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
@@ -12130,16 +12136,17 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     // 6. Borrow-signature change (`a.size` borrowed -> `(a.push 9).size` owned) must rebuild Dep.MidPub.
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 20", "(a.push 9).size", "x + 200", "f x + 2", "7", "1", "42"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "7", "", "42"),
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.MidPub"]["cached"], true, "borrow-signature change must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
     assert_eq!(run_app(), "26,7,205,12,1,42");
 
-    // 7. Public instance edit must rebuild Dep.MidPub.
+    // 7. Adding a higher-priority public instance must rebuild Dep.MidPub so typeclass synthesis switches.
+    let high_inst = "public instance (priority := high) instTagHigh : MyTag Nat where\n  tag := 9";
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 20", "(a.push 9).size", "x + 200", "f x + 2", "7", "9", "42"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "7", high_inst, "42"),
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.MidPub"]["cached"], true, "instance edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
@@ -12148,7 +12155,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     // 8. Public macro edit must rebuild Dep.MidPub.
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 20", "(a.push 9).size", "x + 200", "f x + 2", "7", "9", "77"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "7", high_inst, "77"),
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.MidPub"]["cached"], true, "macro edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
@@ -12157,13 +12164,21 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     // 9. `@[expose]` value edit must rebuild Dep.MidPub and fail the now-false `expVal = 7 := rfl` proof.
     write(
         "dep/Dep/Base.lean",
-        &mk_base("private def extraPriv : Nat := 99", "x + 20", "(a.push 9).size", "x + 200", "f x + 2", "8", "9", "77"),
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "(a.push 9).size", "x + 200", "f x + 2", "8", high_inst, "77"),
     );
     let (txt, _) = build(false);
     assert!(txt.contains("Dep.MidPub") || txt.contains("rfl") || txt.contains("type mismatch"), "expected Dep.MidPub failure:\n{txt}");
 
-    // 10. Updating Dep.MidPub to `expVal = 8` succeeds and prints the current values.
+    // 10. Updating Dep.MidPub to `expVal = 8` succeeds; then editing `allFn` must break `import all` Dep.MidAll.
     write("dep/Dep/MidPub.lean", &mk_mid_pub("8"));
     build(true);
     assert_eq!(run_app(), "26,7,205,12,9,77");
+
+    write(
+        "dep/Dep/Base.lean",
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "2", "(a.push 9).size", "x + 200", "f x + 2", "8", high_inst, "77"),
+    );
+    let (txt, rows) = build(false);
+    assert_eq!(rows["Dep.MidPub"]["cached"], true, "Dep.MidPub should skip elaboration on `allFn` opaque body change:\n{txt}\n{rows:?}");
+    assert!(txt.contains("Dep.MidAll") || txt.contains("rfl") || txt.contains("type mismatch"), "expected Dep.MidAll (`import all`) failure:\n{txt}");
 }
