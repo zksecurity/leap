@@ -4151,6 +4151,19 @@ enum StreamEvent {
     Eof { n_mods: u32, discover_ms: u64, decode_ms: u64, child_rss_kib: u64 },
 }
 
+struct LiteralSupportKNames {
+    nat: [kt::Name; 3],
+    string: [kt::Name; 10],
+}
+
+impl LiteralSupportKNames {
+    fn new(input: &mut Input) -> Self {
+        let nat = super::leanchecker::NAT_LITERAL_SUPPORT_NAMES.map(|s| intern_dotted_kname(input, s));
+        let string = super::leanchecker::STRING_LITERAL_SUPPORT_NAMES.map(|s| intern_dotted_kname(input, s));
+        Self { nat, string }
+    }
+}
+
 /// Compute `used_consts` in the clean parent from the received expressions (zero trust in child).
 /// Records only intra-module dependencies plus any external constant that fails the closed-world
 /// import visibility check, pruning subtrees with neither in O(1) using topological expr order.
@@ -4159,12 +4172,22 @@ fn compute_pipe_used_consts(
     k_names: &[kt::Name],
     owners: &FlatOwners,
     trans_imports: &ModBitSet,
+    lit_support: &LiteralSupportKNames,
 ) {
     let mut local_safe: FxHashSet<u32> =
         FxHashSet::with_capacity_and_hasher(pm.consts.len(), Default::default());
+    let mut local_nat: SmallVec<[u32; 3]> = SmallVec::new();
+    let mut local_str: SmallVec<[u32; 10]> = SmallVec::new();
     for c in &pm.consts {
         if !c.unsafe_ && !matches!(c.kind, ModKind::Def { partial: true, .. }) {
             local_safe.insert(c.name);
+            let kn = k_names[c.name as usize];
+            if lit_support.nat.contains(&kn) {
+                local_nat.push(c.name);
+            }
+            if lit_support.string.contains(&kn) {
+                local_str.push(c.name);
+            }
         }
     }
 
@@ -4196,6 +4219,8 @@ fn compute_pipe_used_consts(
                 interesting[*t as usize] || interesting[*v as usize] || interesting[*b as usize]
             }
             ModExpr::Proj(s, _, inner) => interesting[*inner as usize] || is_interesting_name(*s),
+            ModExpr::Nat(_) | ModExpr::BigNat(_) => !local_nat.is_empty(),
+            ModExpr::Str(_) => !local_str.is_empty(),
             _ => false,
         };
     }
@@ -4271,6 +4296,20 @@ fn compute_pipe_used_consts(
                     push_n(*s);
                     if interesting[*inner as usize] {
                         stack.push(*inner);
+                    }
+                }
+                ModExpr::Nat(_) | ModExpr::BigNat(_) => {
+                    for &n in &local_nat {
+                        if n != c.name {
+                            push_n(n);
+                        }
+                    }
+                }
+                ModExpr::Str(_) => {
+                    for &n in &local_str {
+                        if n != c.name {
+                            push_n(n);
+                        }
                     }
                 }
                 _ => {}
@@ -5095,8 +5134,6 @@ fn feed_module_flat(
     owners: &mut FlatOwners,
     trans_imports: &ModBitSet,
     quot_declared: &mut bool,
-    str_of_list: kt::Name,
-    char_of_nat: kt::Name,
     eq_name: kt::Name,
     is_fresh: bool,
     in_view: bool,
@@ -5585,33 +5622,6 @@ fn feed_module_flat(
         }
     }
 
-    for prelude_kn in [str_of_list, char_of_nat] {
-        if let Some(&ci) = by_kname.get(&prelude_kn)
-            && state[ci as usize] == 0
-        {
-            replay_one(
-                prelude_kn,
-                ci as usize,
-                mod_idx,
-                mod_headers,
-                &pm.consts,
-                &mut tr,
-                input,
-                &by_kname,
-                &mut state,
-                post,
-                owners,
-                trans_imports,
-                quot_declared,
-                eq_name,
-                is_fresh,
-                in_view,
-                emit_timing,
-                timings,
-            )?;
-        }
-    }
-
     safe_order.sort_unstable_by_key(|&(kn, _)| kn);
     for (kn, ci) in safe_order {
         if state[ci as usize] == 0 {
@@ -5801,11 +5811,8 @@ fn replay_views_stream<R: Read>(
     let mut k_names: Vec<kt::Name> = vec![0];
     let mut k_levels: Vec<kt::Level> = vec![input.level(KUniv::Zero)];
 
-    let string_n = input.str_name(0, "String");
-    let str_of_list = input.str_name(string_n, "ofList");
-    let char_n = input.str_name(0, "Char");
-    let char_of_nat = input.str_name(char_n, "ofNat");
     let eq_name = input.str_name(0, "Eq");
+    let lit_support = LiteralSupportKNames::new(&mut input);
     let quot_name = input.str_name(0, "Quot");
 
     let allowed_axiom_knames: FxHashSet<kt::Name> = allowed_axioms_opt
@@ -5924,7 +5931,7 @@ fn replay_views_stream<R: Read>(
         }
         active_mods += 1;
 
-        compute_pipe_used_consts(&mut pm, &k_names, &owners, &trans_imports[idx]);
+        compute_pipe_used_consts(&mut pm, &k_names, &owners, &trans_imports[idx], &lit_support);
         if let Some(t) = t_r {
             timings.read_and_deps += t.elapsed();
         }
@@ -5993,8 +6000,6 @@ fn replay_views_stream<R: Read>(
             &mut owners,
             &trans_imports[idx],
             &mut quot_declared,
-            str_of_list,
-            char_of_nat,
             eq_name,
             false,
             true,
@@ -6712,11 +6717,8 @@ fn replay_flat_modules(
     let mut k_names: Vec<kt::Name> = vec![0];
     let mut k_levels: Vec<kt::Level> = vec![input.level(KUniv::Zero)];
 
-    let string_n = input.str_name(0, "String");
-    let str_of_list = input.str_name(string_n, "ofList");
-    let char_n = input.str_name(0, "Char");
-    let char_of_nat = input.str_name(char_n, "ofNat");
     let eq_name = input.str_name(0, "Eq");
+    let lit_support = LiteralSupportKNames::new(&mut input);
 
     let allowed_axiom_knames: FxHashSet<kt::Name> = allowed_axioms_opt
         .map(|list| list.iter().map(|s| intern_dotted_kname(&mut input, s)).collect())
@@ -6767,7 +6769,7 @@ fn replay_flat_modules(
                 continue;
             }
         }
-        compute_pipe_used_consts(&mut pm, &k_names, &owners, &mod_trans_imports[idx]);
+        compute_pipe_used_consts(&mut pm, &k_names, &owners, &mod_trans_imports[idx], &lit_support);
         if let Some(t) = t_r {
             timings.read_and_deps += t.elapsed();
         }
@@ -6795,8 +6797,6 @@ fn replay_flat_modules(
             &mut owners,
             &mod_trans_imports[idx],
             &mut quot_declared,
-            str_of_list,
-            char_of_nat,
             eq_name,
             req.fresh,
             false,
@@ -7925,5 +7925,107 @@ mod tests {
             "Step 5 must reject file mutated on disk after Step 4"
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn canonical_quotient_k_declarations_match_kernel() {
+        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let u = input.str_name(0, "u");
+        let lu = input.level(KUniv::Param(u));
+        let zero = input.level(KUniv::Zero);
+        let prop = input.node(KNode::Sort(zero));
+        let sort_u = input.node(KNode::Sort(lu));
+        let b0 = input.node(KNode::Bound(0));
+        let b1 = input.node(KNode::Bound(1));
+        let eq_n = input.str_name(0, "Eq");
+        let eq_refl_n = input.str_name(eq_n, "refl");
+        let eq_c = input.node(KNode::Const(eq_n, kt::universe_args(&[lu])));
+        let eq_ty = {
+            let p2 = input.node(KNode::Pi(b1, prop));
+            let p1 = input.node(KNode::Pi(b0, p2));
+            input.node(KNode::Pi(sort_u, p1))
+        };
+        let eq_refl_ty = {
+            let app1 = input.node(KNode::App(eq_c, b1));
+            let app2 = input.node(KNode::App(app1, b0));
+            let app3 = input.node(KNode::App(app2, b0));
+            let p1 = input.node(KNode::Pi(b0, app3));
+            input.node(KNode::Pi(sort_u, p1))
+        };
+        input
+            .declare(Declaration::Inductive(InductiveBlock {
+                params: 2,
+                types: vec![Inductive {
+                    signature: Signature { name: eq_n, params: vec![u], ty: eq_ty },
+                    indices: 1,
+                    constructors: vec![Constructor {
+                        signature: Signature { name: eq_refl_n, params: vec![u], ty: eq_refl_ty },
+                        fields: 0,
+                        unsafe_: false,
+                    }],
+                    unsafe_: false,
+                }],
+            }))
+            .unwrap();
+        declare_canonical_quotient_k(&mut input).expect("declare_canonical_quotient_k must match kernel");
+    }
+
+    #[test]
+    fn literal_support_constants_ordered_before_literal_users() {
+        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let lit_support = LiteralSupportKNames::new(&mut input);
+        let mut k_names = vec![0];
+        let mut intern = |s: &str| -> u32 {
+            let kn = intern_dotted_kname(&mut input, s);
+            let gid = k_names.len() as u32;
+            k_names.push(kn);
+            gid
+        };
+
+        let aaa_nat = intern("AAA_UsesNat");
+        let aaa_str = intern("AAA_UsesStr");
+        let nat_gids = ["Nat", "Nat.zero", "Nat.succ"].map(&mut intern);
+        let str_extra = ["List", "List.nil", "List.cons", "Char", "Char.ofNat", "String", "String.ofList"].map(&mut intern);
+
+        let exprs = vec![ModExpr::Sort(0), ModExpr::Nat(42), ModExpr::Str("hi".into())];
+        let mut consts = vec![
+            ModConst {
+                name: aaa_nat,
+                lparams: vec![],
+                ty: 0,
+                kind: ModKind::Def { value: 1, hints: Hints::Opaque, all: vec![aaa_nat], partial: false },
+                unsafe_: false,
+                used_consts: vec![],
+            },
+            ModConst {
+                name: aaa_str,
+                lparams: vec![],
+                ty: 0,
+                kind: ModKind::Def { value: 2, hints: Hints::Opaque, all: vec![aaa_str], partial: false },
+                unsafe_: false,
+                used_consts: vec![],
+            },
+        ];
+        for &g in nat_gids.iter().chain(&str_extra) {
+            consts.push(ModConst {
+                name: g,
+                lparams: vec![],
+                ty: 0,
+                kind: ModKind::Axiom,
+                unsafe_: false,
+                used_consts: vec![],
+            });
+        }
+        let mut pm = PipeMod { exprs, u32_pool: vec![], consts, unexposed_defs: vec![] };
+        let owners = FlatOwners::default();
+        let trans = ModBitSet::new(1);
+        compute_pipe_used_consts(&mut pm, &k_names, &owners, &trans, &lit_support);
+
+        for &g in &nat_gids {
+            assert!(pm.consts[0].used_consts.contains(&g), "Nat literal must depend on gid {g}");
+        }
+        for &g in nat_gids.iter().chain(&str_extra) {
+            assert!(pm.consts[1].used_consts.contains(&g), "String literal must depend on gid {g}");
+        }
     }
 }

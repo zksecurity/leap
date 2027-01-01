@@ -2694,6 +2694,11 @@ theorem openTerm_noPriv_of_lvlMapEq {ls : List ULevel} :
 
 theorem openTerm_privLevelsOk_exposeStep {rows₀ : List Row} {ls : List ULevel} {x y : OpenTerm}
     (h : ExposeStepT rows₀ x y) (hx : privLevelsOk ls x) : privLevelsOk ls y := by
+  refine h.preserve (privLevelsOk ls)
+    (fun he => openTerm_privLevelsOk_spine_iff.mp he) openTerm_privLevelsOk_apps
+    (by intro o i s ht; cases o with | name _ => exact ht | priv _ => cases ht)
+    (by intro o i s t hs ht; cases o with | name _ => exact ht | priv _ => cases hs) hx ?_
+  intro x y h hx
   rcases h with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
     ⟨n, us, rest, r, v, hdef, V', hsp, _, _, _, _, _, _, hlvl, rfl⟩
   · have ⟨hlam, hargs⟩ := openTerm_privLevelsOk_spine_iff.mp hx

@@ -12028,9 +12028,9 @@ impl<C: Core> Elab<C> {
         let k = self.m.st_ref().names.display(stx.kind());
         match k.as_str() {
             "term_/_" if stx.args().len() == 3 => {
-                self.is_static_rel_file_path(&stx.args()[0]) && self.is_static_rel_file_path(&stx.args()[2])
+                [0, 2].iter().all(|&i| self.is_static_rel_file_path(&stx.arg(i)))
             }
-            "Lean.Parser.Term.paren" if stx.args().len() == 3 => self.is_static_rel_file_path(&stx.args()[1]),
+            "Lean.Parser.Term.paren" if stx.args().len() == 3 => self.is_static_rel_file_path(&stx.arg(1)),
             _ => false,
         }
     }
@@ -12045,7 +12045,7 @@ impl<C: Core> Elab<C> {
         // `ctx.fileName`'s directory and returns only the file's contents; track the read relative to `source.parent()`.
         let static_rel_include_str = kind == "Lean.includeStr"
             && stx.args().len() == 2
-            && self.is_static_rel_file_path(&stx.args()[1]);
+            && self.is_static_rel_file_path(&stx.arg(1));
         let no_parser_view = self.parser_view.is_none();
         let is_quot_kind = no_parser_view && (self.m.st_ref().names.last_str(k) == Some("quot")
             || matches!(kind.as_str(), "Lean.Parser.Term.dynamicQuot" | "Lean.Parser.Tactic.quotSeq"));

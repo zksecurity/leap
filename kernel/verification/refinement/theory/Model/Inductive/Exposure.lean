@@ -349,13 +349,15 @@ theorem openTermH_spine_apps_eq {Hd : Type} : ∀ e : OpenTermH Hd, e.spine.1.ap
 /-! ### 1. Canonical head exposure (`ExposeStepCanon`) and `LvlMapEq` bisimulation -/
 
 /-- Canonical one-step head exposure (β, ζ, or δ using exact `substLevels` without `LvlMapEq`). -/
-def ExposeStepCanon (rows₀ : List Row) (x y : OpenTerm) : Prop :=
+def ExposeHeadCanon (rows₀ : List Row) (x y : OpenTerm) : Prop :=
   (∃ A b v rest, x.spine = (.lam A b, v :: rest) ∧ y = (b.substOne v 0).apps rest) ∨
   (∃ A v b rest, x.spine = (.letE A v b, rest) ∧ y = (b.substOne v 0).apps rest) ∨
   (∃ n us rest r v h, x.spine = (.const (.name n) us, rest) ∧
     r ∈ rows₀ ∧ r.name = n ∧ r.kind = .definition v h ∧
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ us.length = r.params.length ∧
     y = (v.toOpen.substLevels r.params us).apps rest)
+
+abbrev ExposeStepCanon (rows : List Row) := ProjectionStep rows (ExposeHeadCanon rows)
 
 private theorem row_eq_of_name_eq_exp {rows : List Row} (hnd : (rows.map (·.name)).Nodup)
     {r₁ r₂ : Row} (h₁ : r₁ ∈ rows) (h₂ : r₂ ∈ rows) (hnm : r₁.name = r₂.name) :
@@ -372,10 +374,10 @@ private theorem row_eq_of_name_eq_exp {rows : List Row} (hnd : (rows.map (·.nam
       · exact absurd (List.mem_map.mpr ⟨r₁, h₁', hnm⟩) hnd.1
       · exact ih hnd.2 h₁' h₂'
 
-/-- `ExposeStepCanon` is deterministic when `rows₀` has unique names. -/
-theorem exposeStepCanon_det {rows₀ : List Row} (hnd : (rows₀.map (·.name)).Nodup)
+/-- `ExposeHeadCanon` is deterministic when `rows₀` has unique names. -/
+private theorem exposeHeadCanon_det {rows₀ : List Row} (hnd : (rows₀.map (·.name)).Nodup)
     {x y₁ y₂ : OpenTerm}
-    (h₁ : ExposeStepCanon rows₀ x y₁) (h₂ : ExposeStepCanon rows₀ x y₂) : y₁ = y₂ := by
+    (h₁ : ExposeHeadCanon rows₀ x y₁) (h₂ : ExposeHeadCanon rows₀ x y₂) : y₁ = y₂ := by
   rcases h₁ with ⟨A₁, b₁, v₁, rest₁, hsp₁, rfl⟩ | ⟨A₁, v₁, b₁, rest₁, hsp₁, rfl⟩ |
       ⟨n₁, us₁, rest₁, r₁, v₁, h₁', hsp₁, hr₁, hnm₁, hk₁, _, _, _, rfl⟩
   · rcases h₂ with ⟨A₂, b₂, v₂, rest₂, hsp₂, rfl⟩ | ⟨A₂, v₂, b₂, rest₂, hsp₂, rfl⟩ |
@@ -404,16 +406,73 @@ theorem exposeStepCanon_det {rows₀ : List Row} (hnd : (rows₀.map (·.name)).
       subst hvEq
       rfl
 
+private theorem exposeHeadCanon_not_proj {rows : List Row} {x y : OpenTerm} {o i s}
+    (h : ExposeHeadCanon rows x y) (hp : x.spine.1 = .proj o i s) : False := by
+  rcases h with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, _, hsp, _⟩ <;>
+    rw [hsp] at hp <;> cases hp
+
+private theorem SelectedFieldT.stuck {rows : List Row} (hnd : (rows.map (·.name)).Nodup)
+    {o i s f t} (hf : SelectedFieldT rows o i s f) (hs : ExposeStepCanon rows s t) : False := by
+  obtain ⟨r, hr, _, _, _, hc, hk, _⟩ := hf
+  cases hs with
+  | select hp _ | receiver hp _ => rw [hc] at hp; cases hp
+  | head h =>
+    rcases h with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ |
+        ⟨n, _, _, d, _, _, hsp, hd, hn, hdKind, _⟩ <;> rw [hsp] at hc
+    · cases hc
+    · cases hc
+    · have hnm : n = r.name := by cases hc; rfl
+      have := row_eq_of_name_eq_exp hnd hd hr (hn.trans hnm)
+      subst d; rw [hk] at hdKind; cases hdKind
+
+/-- A constructor cannot unfold, so selecting its field never competes with a receiver step. -/
+theorem exposeStepCanon_det {rows₀ : List Row} (hnd : (rows₀.map (·.name)).Nodup)
+    {x y₁ y₂ : OpenTerm}
+    (h₁ : ExposeStepCanon rows₀ x y₁) (h₂ : ExposeStepCanon rows₀ x y₂) : y₁ = y₂ := by
+  induction h₁ generalizing y₂ with
+  | head h =>
+    cases h₂ with
+    | head h' => exact exposeHeadCanon_det hnd h h'
+    | select hp _ | receiver hp _ => exact (exposeHeadCanon_not_proj h hp).elim
+  | select hp hf =>
+    cases h₂ with
+    | head h => exact (exposeHeadCanon_not_proj h hp).elim
+    | receiver hp' hs =>
+      rw [hp] at hp'; cases hp'
+      exact (hf.stuck hnd hs).elim
+    | select hp' hf' =>
+      rw [hp] at hp'; cases hp'
+      obtain ⟨r, hr, _, _, _, hc, hk, _, _, _, _, he⟩ := hf
+      obtain ⟨d, hd, _, _, _, hc', hk', _, _, _, _, he'⟩ := hf'
+      rw [hc] at hc'
+      have hnm : r.name = d.name := by simpa using (OpenTermH.const.inj hc').1
+      have := row_eq_of_name_eq_exp hnd hr hd hnm
+      subst d; rw [hk] at hk'; cases hk'
+      rw [he] at he'; cases he'; rfl
+  | receiver hp hs ih =>
+    cases h₂ with
+    | head h => exact (exposeHeadCanon_not_proj h hp).elim
+    | select hp' hf =>
+      rw [hp'] at hp; cases hp
+      exact (hf.stuck hnd hs).elim
+    | receiver hp' hs' =>
+      rw [hp] at hp'; cases hp'
+      rw [ih hs']
+
 /-- `.pi` is never an `ExposeStepCanon` redex. -/
 theorem exposeStepCanon_not_pi {rows₀ : List Row} {A B y : OpenTerm} :
     ¬ ExposeStepCanon rows₀ (.pi A B) y := by
-  rintro (⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, _, hsp, _⟩) <;>
-    simp [OpenTermH.spine] at hsp
+  intro h
+  cases h with
+  | select hp _ | receiver hp _ => cases hp
+  | head hh =>
+    rcases hh with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, _, hsp, _⟩ <;>
+      simp [OpenTermH.spine] at hsp
 
-/-- `ExposeStepT` bisimulates `ExposeStepCanon` up to `OpenTermH.LvlMapEq`. -/
-theorem exposeStepT_to_canon {rows₀ : List Row} {x₀ x y : OpenTerm}
-    (hlvl : OpenTermH.LvlMapEq x₀ x) (hstep : ExposeStepT rows₀ x y) :
-    ∃ y₀, ExposeStepCanon rows₀ x₀ y₀ ∧ OpenTermH.LvlMapEq y₀ y := by
+/-- `ExposeHeadT` bisimulates `ExposeHeadCanon` up to `OpenTermH.LvlMapEq`. -/
+private theorem exposeHeadT_to_canon {rows₀ : List Row} {x₀ x y : OpenTerm}
+    (hlvl : OpenTermH.LvlMapEq x₀ x) (hstep : ExposeHeadT rows₀ x y) :
+    ∃ y₀, ExposeHeadCanon rows₀ x₀ y₀ ∧ OpenTermH.LvlMapEq y₀ y := by
   have ⟨hHd, hArgs⟩ := openTermH_lvlMapEq_spine hlvl
   generalize hhd0 : x₀.spine.1 = hd₀ at hHd
   generalize hargs0 : x₀.spine.2 = args₀ at hArgs
@@ -442,17 +501,61 @@ theorem exposeStepT_to_canon {rows₀ : List Row} {x₀ x y : OpenTerm}
         openTermH_lvlMapEq_apps
           (openTermH_lvlMapEq_trans (openTermH_lvlMapEq_substLevels hus v.toOpen) hV') hArgs⟩
 
-/-- `ExposeStepCanon` bisimulates itself up to `OpenTermH.LvlMapEq`. -/
-theorem exposeStepCanon_lvlMapEq {rows₀ : List Row} {x₁ x₂ y₁ : OpenTerm}
-    (hlvl : OpenTermH.LvlMapEq x₁ x₂) (hstep : ExposeStepCanon rows₀ x₁ y₁) :
-    ∃ y₂, ExposeStepCanon rows₀ x₂ y₂ ∧ OpenTermH.LvlMapEq y₁ y₂ := by
-  have hT : ExposeStepT rows₀ x₁ y₁ := by
+/-- `ExposeStepT` bisimulates `ExposeStepCanon` up to `OpenTermH.LvlMapEq`. -/
+theorem exposeStepT_to_canon {rows₀ : List Row} {x₀ x y : OpenTerm}
+    (hlvl : OpenTermH.LvlMapEq x₀ x) (hstep : ExposeStepT rows₀ x y) :
+    ∃ y₀, ExposeStepCanon rows₀ x₀ y₀ ∧ OpenTermH.LvlMapEq y₀ y := by
+  induction hstep generalizing x₀ with
+  | head h =>
+    obtain ⟨y₀, h₀, hy⟩ := exposeHeadT_to_canon hlvl h
+    exact ⟨y₀, .head h₀, hy⟩
+  | receiver hp _ ih =>
+    obtain ⟨hhd, hargs⟩ := openTermH_lvlMapEq_spine hlvl
+    generalize he : x₀.spine.1 = hd at hhd
+    rw [hp] at hhd
+    cases hhd with
+    | proj hs =>
+      obtain ⟨t, ht, heq⟩ := ih hs
+      exact ⟨_, .receiver he ht, openTermH_lvlMapEq_apps (.proj heq) hargs⟩
+  | @select x o i s f hp hf =>
+    obtain ⟨hhd, hargs⟩ := openTermH_lvlMapEq_spine hlvl
+    generalize he : x₀.spine.1 = hd at hhd
+    rw [hp] at hhd
+    cases hhd with
+    | @proj _ _ s₀ _ hs =>
+      obtain ⟨r, hr, us, np, nf, hc, hk, hu, ht, hlen, hi, hget⟩ := hf
+      obtain ⟨hch, hfields⟩ := openTermH_lvlMapEq_spine hs
+      generalize hch₀ : s₀.spine.1 = ch at hch
+      rw [hc] at hch
+      cases hch with
+      | const _ =>
+        have hl := hfields.length_eq.trans hlen
+        have hidx : np + i < s₀.spine.2.length := by omega
+        have hfield := hfields.get (i := np + i) hidx (by omega)
+        obtain ⟨_, hval⟩ := List.getElem?_eq_some_iff.mp hget
+        rw [List.get_eq_getElem, List.get_eq_getElem, hval] at hfield
+        exact ⟨_, .select he ⟨r, hr, _, np, nf, hch₀, hk, hu, ht, hl, hi, List.getElem?_eq_getElem hidx⟩,
+          openTermH_lvlMapEq_apps hfield hargs⟩
+
+/-- Exact substitution also satisfies the level-equivalence condition of a field walk. -/
+theorem exposeStepCanon_to_T {rows₀ : List Row} {x₁ y₁ : OpenTerm}
+    (hstep : ExposeStepCanon rows₀ x₁ y₁) : ExposeStepT rows₀ x₁ y₁ := by
+  induction hstep with
+  | select hp hf => exact .select hp hf
+  | receiver hp _ ih => exact .receiver hp ih
+  | head hstep =>
+    apply ProjectionStep.head
     rcases hstep with h1 | h2 | ⟨n, us, rest, r, v, h, hsp, hr, hnm, hk, hu, hp, hlen, rfl⟩
     · exact Or.inl h1
     · exact Or.inr (Or.inl h2)
     · exact Or.inr (Or.inr ⟨n, us, rest, r, v, h, v.toOpen.substLevels r.params us,
         hsp, hr, hnm, hk, hu, hp, hlen, openTermH_lvlMapEq_refl _, rfl⟩)
-  obtain ⟨y₂, hstep₂, hlvl₂⟩ := exposeStepT_to_canon (openTermH_lvlMapEq_symm hlvl) hT
+
+/-- `ExposeStepCanon` bisimulates itself up to `OpenTermH.LvlMapEq`. -/
+theorem exposeStepCanon_lvlMapEq {rows₀ : List Row} {x₁ x₂ y₁ : OpenTerm}
+    (hlvl : OpenTermH.LvlMapEq x₁ x₂) (hstep : ExposeStepCanon rows₀ x₁ y₁) :
+    ∃ y₂, ExposeStepCanon rows₀ x₂ y₂ ∧ OpenTermH.LvlMapEq y₁ y₂ := by
+  obtain ⟨y₂, hstep₂, hlvl₂⟩ := exposeStepT_to_canon (openTermH_lvlMapEq_symm hlvl) (exposeStepCanon_to_T hstep)
   exact ⟨y₂, hstep₂, openTermH_lvlMapEq_symm hlvl₂⟩
 
 /-- `OpenTermH.LvlMapEq` commutes with `.pi` peeling. -/
@@ -553,6 +656,16 @@ def DefRowsRead {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
         (t : Expr ζ ℓ 0),
         let lsFun : Param r.params.length → Level ℓ := fun i => ls[i.val]'(by omega)
         ρ.denote rc ls = some t → (E[.nil] ⊢ t ≡ v₀{lsFun} : ty₀{lsFun})
+
+/-- In addition to δ at safe definitions, a projection step needs the actual constructor
+coordinate and the owner's parameter and field counts in the same world. -/
+def ExposureRowsRead {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
+    (ρ : Roles E pre) (rows : List Row) : Prop :=
+  DefRowsRead E ρ rows ∧
+  ∀ r ∈ rows, ∀ o np nf, r.kind = .ctor o np nf →
+    ∃ (ι : IndSig) (η : Head ζ (.inductive ι)) (s : Fin ι.nsorts) (c : Fin (ι.nctors s)),
+      ρ.coord r.name = some (.ctor η s c) ∧ ρ.coord o = some (.ind η s) ∧
+      np = ι.nparams ∧ nf = ι.allCtorArity (.inl s) c
 
 /-! #### 2.1 Substitution and renaming under local binders -/
 
@@ -1221,14 +1334,14 @@ private theorem defeq_wkClosed_local {ζ : Sigs} {E : Env ζ} {ℓ m : Nat}
     rw [Expr.wkClosed_eq_rename (n := m) x, ← Expr.subst_vars]; congr 1; funext v; exact v.elim0
   rwa [hwk, hwk, hwk] at h1
 
-/-- One-step `ExposeStepCanon` soundness on `Reads` + `Defeq`. -/
-theorem reads_exposeStepCanon {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre : punitEnv.as ⟶ E.as}
+/-- One-step `ExposeHeadCanon` soundness on `Reads` + `Defeq`. -/
+private theorem reads_exposeHeadCanon {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre : punitEnv.as ⟶ E.as}
     {ρ : Roles E pre} {rows₀ : List Row} (hdefs : DefRowsRead E ρ rows₀)
     {ps : List Name} (hnd : ps.Nodup) {priv : Nat → Name}
     {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ : Nat → Option (Var n)}
     {x₀ y₀ : OpenTerm} {e : Expr ζ ps.length n} {T : Expr ζ ps.length m}
     (hΓ : E[Ξ.toCtx] ⊢ ok) (hcl : x₀.ClosedAt 0)
-    (hstep : ExposeStepCanon rows₀ x₀ y₀)
+    (hstep : ExposeHeadCanon rows₀ x₀ y₀)
     (hrx : Reads E .all ρ ps hnd Ξ φ (OpenTerm.close priv x₀) e)
     (hty : E[Ξ.toCtx] ⊢ e.subst Ξ.letSubst : T) :
     y₀.ClosedAt 0 ∧
@@ -1365,6 +1478,84 @@ theorem reads_exposeStepCanon {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre : pun
       rw [foldl_app_subst, foldl_app_subst]
       exact hcongr
 
+/-- One-step `ExposeStepCanon` soundness on `Reads` + `Defeq`. -/
+theorem reads_exposeStepCanon {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre : punitEnv.as ⟶ E.as}
+    {ρ : Roles E pre} {rows₀ : List Row} (hdefs : ExposureRowsRead E ρ rows₀)
+    {ps : List Name} (hnd : ps.Nodup) {priv : Nat → Name}
+    {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ : Nat → Option (Var n)}
+    {x₀ y₀ : OpenTerm} {e : Expr ζ ps.length n} {T : Expr ζ ps.length m}
+    (hΓ : E[Ξ.toCtx] ⊢ ok) (hcl : x₀.ClosedAt 0)
+    (hstep : ExposeStepCanon rows₀ x₀ y₀)
+    (hrx : Reads E .all ρ ps hnd Ξ φ (OpenTerm.close priv x₀) e)
+    (hty : E[Ξ.toCtx] ⊢ e.subst Ξ.letSubst : T) :
+    y₀.ClosedAt 0 ∧
+    ∃ e' : Expr ζ ps.length n,
+      Reads E .all ρ ps hnd Ξ φ (OpenTerm.close priv y₀) e' ∧
+      (E[Ξ.toCtx] ⊢ e.subst Ξ.letSubst ≡ e'.subst Ξ.letSubst : T) := by
+  induction hstep generalizing e T with
+  | head h => exact reads_exposeHeadCanon hE hdefs.1 hnd hΓ hcl h hrx hty
+  | @receiver x o i s t hp _ ih =>
+    obtain ⟨hclS, hclArgs⟩ := openTermH_closedAt_spine hcl
+    rw [hp] at hclS
+    have hx := openTermH_spine_apps_eq x
+    rw [hp] at hx
+    rw [← hx] at hrx
+    obtain ⟨_, xs, rfl, hproj, hxs⟩ := reads_apps_inv hrx
+    cases hproj with
+    | proj hco hdec huniq hlt hfi hs hsty hok hgp =>
+      obtain ⟨hclT, z, hz, he⟩ := ih hclS hs hsty
+      refine ⟨openTermH_closedAt_apps (f := .proj o i t) hclT hclArgs, _,
+        reads_apps_build (.proj hco hdec huniq hlt hfi hz he.right hok hgp) hxs, ?_⟩
+      rw [foldl_app_subst] at hty
+      rw [foldl_app_subst, foldl_app_subst]
+      obtain ⟨Tf, htyP⟩ := foldl_app_head_typing hΓ _ hty
+      refine foldl_app_head_congr (Tf := Tf) hE hΓ _ ?_ hty
+      rw [canonicalProjTerm_subst] at htyP
+      obtain ⟨hps, _⟩ := canonicalProjTerm_typing_inv hE htyP
+      rw [canonicalProjTerm_subst, canonicalProjTerm_subst]
+      subst hfi
+      exact Defeq.retype hE hΓ (hgp.1.congr hE hps he) htyP
+  | @select x o i s f hp hf =>
+    obtain ⟨hclS, hclArgs⟩ := openTermH_closedAt_spine hcl
+    rw [hp] at hclS
+    have hclF := (openTermH_closedAt_spine (e := s) hclS).2 f hf.mem
+    have hx := openTermH_spine_apps_eq x
+    rw [hp] at hx
+    rw [← hx] at hrx
+    obtain ⟨_, xs, rfl, hproj, hxs⟩ := reads_apps_inv hrx
+    cases hproj with
+    | proj hco hdec huniq hlt hfi hs _ _ hgp =>
+      obtain ⟨r, hr, us, np, nf, hc, hk, _, _, hlen, hi, hget⟩ := hf
+      obtain ⟨_, _, _, c, hctor, howner, hnp, hnf⟩ := hdefs.2 r hr o np nf hk
+      change ρ.coord o = _ at hco
+      rw [hco] at howner; cases howner
+      rcases huniq c with rfl
+      have hsEq := openTermH_spine_apps_eq s
+      rw [hc] at hsEq
+      rw [← hsEq] at hs
+      obtain ⟨_, es, rfl, hconst, hes⟩ := reads_apps_inv (priv := priv) hs
+      cases hconst with
+      | const _ hden =>
+        simp only [Roles.head, SessionHead.close, hctor, Bind.bind, Option.bind_some,
+          Roles.denote, hdec, Option.bind_eq_some_iff, pure, Option.some.injEq] at hden
+        obtain ⟨lsCtor, _, rfl⟩ := hden
+        have hlen' : es.length = np + nf := hes.length_eq.symm.trans hlen
+        have hfield := hes.get (i := np + i) (by omega) (by omega)
+        obtain ⟨_, hval⟩ := List.getElem?_eq_some_iff.mp hget
+        rw [List.get_eq_getElem, hval, List.get_eq_getElem] at hfield
+        refine ⟨openTermH_closedAt_apps hclF hclArgs, _, reads_apps_build hfield hxs, ?_⟩
+        rw [foldl_app_subst] at hty
+        rw [foldl_app_subst, foldl_app_subst]
+        obtain ⟨Tf, htyP⟩ := foldl_app_head_typing hΓ _ hty
+        refine foldl_app_head_congr (Tf := Tf) hE hΓ _ ?_ hty
+        rw [canonicalProjTerm_subst, foldl_app_subst, Expr.wkClosed_subst] at htyP ⊢
+        have hlenMap := (List.length_map (f := Expr.subst Ξ.letSubst) (as := es)).trans hlen'
+        rw [hnp, hnf] at hlenMap
+        subst hfi
+        have he := Leap.SessionTheory.canonicalProjTerm_ctor (lsCtor := lsCtor) (i := i)
+          hE hΓ rfl hgp.1 hlenMap htyP
+        simpa only [List.getElem_map, hnp] using he
+
 private theorem listToFinFun_some_length {α : Type} {xs : List α} {n : Nat} {f : Fin n → α}
     (h : Leap.EndStatement.listToFinFun xs n = some f) : xs.length = n := by
   unfold Leap.EndStatement.listToFinFun at h
@@ -1500,15 +1691,15 @@ theorem reads_unannotates {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre : punitEn
                 injection harg with hEq; subst hEq
                 obtain ⟨r, hr, hrNm, hrU, hrP, p, h, hrPs, hrK⟩ := hg.1 nm (List.contains_iff_mem.mp hmem)
                 obtain ⟨u, rfl⟩ := gadget_singleton hdefs hrx hsp hr hrNm hrK hrU hrP hrPs
-                have hstep1 : ExposeStepCanon rows₀ x ((OpenTermH.lam (.sort u) (.bound 0)).app a1) :=
+                have hstep1 : ExposeHeadCanon rows₀ x ((OpenTermH.lam (.sort u) (.bound 0)).app a1) :=
                   Or.inr (Or.inr ⟨nm, ([u]), ([a1]), r, _, h, hsp, hr, hrNm, hrK, hrU, hrP, by simp [hrPs], by
                     simp [hrPs, Term.toOpen, OpenTermH.substLevels, ULevel.subst, OpenTermH.apps]⟩)
-                obtain ⟨hcl1, e₁, hr₁, hdeq₁⟩ := reads_exposeStepCanon hE hdefs hnd hΓ hcl hstep1 hrx hty
-                have hstep2 : ExposeStepCanon rows₀ ((OpenTermH.lam (.sort u) (.bound 0)).app a1) a1 :=
+                obtain ⟨hcl1, e₁, hr₁, hdeq₁⟩ := reads_exposeHeadCanon hE hdefs hnd hΓ hcl hstep1 hrx hty
+                have hstep2 : ExposeHeadCanon rows₀ ((OpenTermH.lam (.sort u) (.bound 0)).app a1) a1 :=
                   Or.inl ⟨.sort u, .bound 0, a1, [], by simp [OpenTermH.spine], by
                     simp [OpenTermH.substOne, OpenTermH.mapVars, OpenTermH.apps,
                       openTermH_shift_eq_self hcl1.2]⟩
-                obtain ⟨hcl2, e₂, hr₂, hdeq₂⟩ := reads_exposeStepCanon hE hdefs hnd hΓ hcl1 hstep2 hr₁ hdeq₁.right
+                obtain ⟨hcl2, e₂, hr₂, hdeq₂⟩ := reads_exposeHeadCanon hE hdefs hnd hΓ hcl1 hstep2 hr₁ hdeq₁.right
                 obtain ⟨hcly, e₃, hr₃, hdeq₃⟩ := ih hcl2 hr₂ hdeq₂.right
                 exact ⟨hcly, e₃, hr₃, hdeq₁.trans (hdeq₂.trans hdeq₃)⟩
               · cases harg
@@ -1522,23 +1713,23 @@ theorem reads_unannotates {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre : punitEn
                   obtain ⟨r, hr, hrNm, hrU, hrP, p, A, h, hrPs, hrK⟩ := hg.2 nm (List.contains_iff_mem.mp hmem)
                   obtain ⟨u, rfl⟩ := gadget_singleton hdefs hrx hsp hr hrNm hrK hrU hrP hrPs
                   let A' := A.toOpen.substLevels ([p]) ([u])
-                  have hstep1 : ExposeStepCanon rows₀ x
+                  have hstep1 : ExposeHeadCanon rows₀ x
                       (((OpenTermH.lam (.sort u) (.lam A' (.bound 1))).app a1).app a2) :=
                     Or.inr (Or.inr ⟨nm, ([u]), ([a1, a2]), r, _, h, hsp, hr, hrNm, hrK, hrU, hrP, by simp [hrPs], by
                       simp [hrPs, Term.toOpen, OpenTermH.substLevels, ULevel.subst, OpenTermH.apps, A']⟩)
-                  obtain ⟨hcl1, e₁, hr₁, hdeq₁⟩ := reads_exposeStepCanon hE hdefs hnd hΓ hcl hstep1 hrx hty
+                  obtain ⟨hcl1, e₁, hr₁, hdeq₁⟩ := reads_exposeHeadCanon hE hdefs hnd hΓ hcl hstep1 hrx hty
                   have ha1_cl : a1.ClosedAt 0 := hcl1.1.2
-                  have hstep2 : ExposeStepCanon rows₀
+                  have hstep2 : ExposeHeadCanon rows₀
                       (((OpenTermH.lam (.sort u) (.lam A' (.bound 1))).app a1).app a2)
                       ((OpenTermH.lam (A'.substOne a1 0) a1).app a2) :=
                     Or.inl ⟨.sort u, .lam A' (.bound 1), a1, ([a2]), by simp [OpenTermH.spine], by
                       simp [OpenTermH.substOne, OpenTermH.mapVars, OpenTermH.apps,
                         openTermH_shift_eq_self ha1_cl]⟩
-                  obtain ⟨hcl2, e₂, hr₂, hdeq₂⟩ := reads_exposeStepCanon hE hdefs hnd hΓ hcl1 hstep2 hr₁ hdeq₁.right
-                  have hstep3 : ExposeStepCanon rows₀ ((OpenTermH.lam (A'.substOne a1 0) a1).app a2) a1 :=
+                  obtain ⟨hcl2, e₂, hr₂, hdeq₂⟩ := reads_exposeHeadCanon hE hdefs hnd hΓ hcl1 hstep2 hr₁ hdeq₁.right
+                  have hstep3 : ExposeHeadCanon rows₀ ((OpenTermH.lam (A'.substOne a1 0) a1).app a2) a1 :=
                     Or.inl ⟨A'.substOne a1 0, a1, a2, [], by simp [OpenTermH.spine], by
                       simp [OpenTermH.apps, openTermH_substOne_of_closedAt ha1_cl]⟩
-                  obtain ⟨hcl3, e₃, hr₃, hdeq₃⟩ := reads_exposeStepCanon hE hdefs hnd hΓ hcl2 hstep3 hr₂ hdeq₂.right
+                  obtain ⟨hcl3, e₃, hr₃, hdeq₃⟩ := reads_exposeHeadCanon hE hdefs hnd hΓ hcl2 hstep3 hr₂ hdeq₂.right
                   obtain ⟨hcly, e₄, hr₄, hdeq₄⟩ := ih hcl3 hr₃ hdeq₃.right
                   exact ⟨hcly, e₄, hr₄, hdeq₁.trans (hdeq₂.trans (hdeq₃.trans hdeq₄))⟩
                 · cases harg
@@ -2722,6 +2913,16 @@ theorem defAuxEnv_defRowsRead {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {bev
   have hden1 := Roles.denote_map hext hden0
   rw [hden] at hden1; injection hden1 with htEq; subst htEq
   simpa only [Ctx.map, Tele.map, Expr.map_instL] using (hdelta0 ls hlen t₀ hden0).map hpre
+
+theorem defAuxEnv_exposureRowsRead {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {bev : BlockEv P b syn} :
+    ExposureRowsRead (defAuxEnv P b syn bev) (defAuxRoles P b syn bev) P.rows := by
+  refine ⟨defAuxEnv_defRowsRead, ?_⟩
+  intro r hr o np nf hk
+  obtain ⟨rc, _, _, _, hco, _, _, _, _, _, _, hctor, _⟩ := P.denotes.reads r hr
+  obtain ⟨ι, η, s, c, rfl, ho, hp, hf, _⟩ := hctor o np nf hk
+  have hext := baseToDefAux_extends P b syn bev
+  exact ⟨ι, η.map (baseToDefAux P b syn bev).sigs, s, c,
+    hext.coord_mono _ _ hco, hext.coord_mono _ _ ho, hp, hf⟩
 
 private theorem unfoldDefAux_paramType {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
     {bev : BlockEv P b syn} {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs) {ι' : IndSig}
@@ -4358,24 +4559,48 @@ theorem specOpen_exposeStepCanon {kLevels : List Name} {us : List ULevel}
       r.params.Nodup ∧ Term.LevelsIn r.params v ∧ ∀ x, v.toOpen.freeIn x = false)
     {x y : OpenTerm} (hstep : ExposeStepCanon rows₀ x y) :
     ExposeStepCanon rows₀ (specOpen kLevels us θ fl x) (specOpen kLevels us θ fl y) := by
-  rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
-      ⟨n, ws, rest, r, v, h, hsp, hr, hnm, hk, hu, hp, hlen, rfl⟩
-  · left
-    refine ⟨specOpen kLevels us θ fl A, specOpen kLevels us θ fl b, specOpen kLevels us θ fl v,
-      rest.map (specOpen kLevels us θ fl), ?_, ?_⟩
-    · exact specOpen_spine_nonFree hsp (fun _ _ h => by cases h) (fun _ h => by cases h)
-    · rw [specOpen_apps, specOpen_substOne hθ]
-  · right; left
-    refine ⟨specOpen kLevels us θ fl A, specOpen kLevels us θ fl v, specOpen kLevels us θ fl b,
-      rest.map (specOpen kLevels us θ fl), ?_, ?_⟩
-    · exact specOpen_spine_nonFree hsp (fun _ _ h => by cases h) (fun _ h => by cases h)
-    · rw [specOpen_apps, specOpen_substOne hθ]
-  · right; right
-    obtain ⟨_, hlvl, hnoF⟩ := hrows r hr v h hk hu hp
-    refine ⟨n, ws.map (ULevel.subst kLevels us), rest.map (specOpen kLevels us θ fl),
-      r, v, h, ?_, hr, hnm, hk, hu, hp, by simp [hlen], ?_⟩
-    · exact specOpen_spine_nonFree hsp (fun _ _ h => by cases h) (fun _ h => by cases h)
-    · rw [specOpen_apps, specOpen_substLevels hlen v hnoF hlvl]
+  induction hstep with
+  | @receiver x o i s t hp _ ih =>
+    have hsp := specOpen_spine_nonFree (kLevels := kLevels) (us := us) (θ := θ) (fl := fl)
+      (x := x) (args := x.spine.2) (Prod.ext hp rfl) (fun _ _ h => by cases h) (fun _ h => by cases h)
+    have htail : (specOpen kLevels us θ fl x).spine.2 = x.spine.2.map (specOpen kLevels us θ fl) :=
+      congrArg Prod.snd hsp
+    rw [specOpen_apps, ← htail]
+    exact .receiver (o := o) (i := i) (s := specOpen kLevels us θ fl s)
+      (t := specOpen kLevels us θ fl t) (congrArg Prod.fst hsp) ih
+  | @select x o i s f hp hf =>
+    obtain ⟨r, hr, ws, np, nf, hc, hk, hu, ht, hlen, hi, hget⟩ := hf
+    have hsp := specOpen_spine_nonFree (kLevels := kLevels) (us := us) (θ := θ) (fl := fl)
+      (x := x) (args := x.spine.2) (Prod.ext hp rfl) (fun _ _ h => by cases h) (fun _ h => by cases h)
+    have hsc := specOpen_spine_nonFree (kLevels := kLevels) (us := us) (θ := θ) (fl := fl)
+      (x := s) (args := s.spine.2) (Prod.ext hc rfl) (fun _ _ h => by cases h) (fun _ h => by cases h)
+    have htail : (specOpen kLevels us θ fl x).spine.2 = x.spine.2.map (specOpen kLevels us θ fl) :=
+      congrArg Prod.snd hsp
+    rw [specOpen_apps, ← htail]
+    refine .select (o := o) (s := specOpen kLevels us θ fl s) (i := i) (congrArg Prod.fst hsp)
+      ⟨r, hr, ws.map (ULevel.subst kLevels us), np, nf, congrArg Prod.fst hsc, hk, hu, ht, ?_, hi, ?_⟩
+    · simp [hsc, hlen]
+    · simp [hsc, List.getElem?_map, hget]
+  | head hstep =>
+    apply ProjectionStep.head
+    rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
+        ⟨n, ws, rest, r, v, h, hsp, hr, hnm, hk, hu, hp, hlen, rfl⟩
+    · left
+      refine ⟨specOpen kLevels us θ fl A, specOpen kLevels us θ fl b, specOpen kLevels us θ fl v,
+        rest.map (specOpen kLevels us θ fl), ?_, ?_⟩
+      · exact specOpen_spine_nonFree hsp (fun _ _ h => by cases h) (fun _ h => by cases h)
+      · rw [specOpen_apps, specOpen_substOne hθ]
+    · right; left
+      refine ⟨specOpen kLevels us θ fl A, specOpen kLevels us θ fl v, specOpen kLevels us θ fl b,
+        rest.map (specOpen kLevels us θ fl), ?_, ?_⟩
+      · exact specOpen_spine_nonFree hsp (fun _ _ h => by cases h) (fun _ h => by cases h)
+      · rw [specOpen_apps, specOpen_substOne hθ]
+    · right; right
+      obtain ⟨_, hlvl, hnoF⟩ := hrows r hr v h hk hu hp
+      refine ⟨n, ws.map (ULevel.subst kLevels us), rest.map (specOpen kLevels us θ fl),
+        r, v, h, ?_, hr, hnm, hk, hu, hp, by simp [hlen], ?_⟩
+      · exact specOpen_spine_nonFree hsp (fun _ _ h => by cases h) (fun _ h => by cases h)
+      · rw [specOpen_apps, specOpen_substLevels hlen v hnoF hlvl]
 
 private def openTermH_size {Hd : Type} : OpenTermH Hd → Nat
   | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => 1

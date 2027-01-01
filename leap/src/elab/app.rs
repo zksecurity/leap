@@ -446,6 +446,10 @@ impl<C: Core> Elab<C> {
         self.effects.parser.extend(f.effects.2.iter().cloned());
         self.effects.commands.extend(f.effects.3.iter().cloned());
         self.realized_undo.extend(f.realized.iter().copied());
+        // The main branch's realizations of theorems that proofs made first.
+        for undo in f.realized.iter().filter(|undo| undo.export.is_some()) {
+            self.m.set_const_export(undo.name, crate::modules::Exported::Axiom);
+        }
         self.replayed.extend(f.replayed.iter().copied());
         for &(n, branch, asynchronous) in &f.realized_now {
             if branch { self.branch_realized.insert(n); } else { self.branch_realized.remove(&n); }
@@ -520,7 +524,8 @@ impl<C: Core> Elab<C> {
         self.command.marked_meta.truncate(s.marked_meta);
         let mut undone = Vec::new();
         while self.realized_undo.len() > s.realized {
-            let super::RealizationUndo { name: n, branch, asynchronous, .. } = self.realized_undo.pop().expect("a realization mark past the checkpoint");
+            let super::RealizationUndo { name: n, branch, asynchronous, export, .. } = self.realized_undo.pop().expect("a realization mark past the checkpoint");
+            if let Some(export) = export { self.m.set_const_export(n, export); }
             if branch { self.branch_realized.insert(n); } else { self.branch_realized.remove(&n); }
             if asynchronous { self.command.async_realized.insert(n); } else { self.command.async_realized.remove(&n); }
             undone.push(n);
@@ -1042,6 +1047,19 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    /// The state of a failed attempt since `base`, which [`Self::goto_failed_attempt`] goes to after others: a saved state can only
+    /// be gone back to. `trees` is how many info trees there were at `base`.
+    pub(super) fn failed_attempt(&self, base: &ElabSaved<C>, trees: usize) -> ElabBranch<C::Snap> {
+        ElabBranch { info_trees: self.info.trees[trees..].to_vec(), ..self.elab_branch(base) }
+    }
+
+    pub(super) fn goto_failed_attempt(&mut self, base: &ElabSaved<C>, trees: usize, attempt: &ElabBranch<C::Snap>) {
+        self.goto_elab(base, attempt);
+        self.info.assignment = attempt.info_assignment.clone();
+        self.info.trees.truncate(trees);
+        self.info.trees.extend(attempt.info_trees.iter().cloned());
+    }
+
     pub(super) fn goto_elab(&mut self, base: &ElabSaved<C>, s: &ElabBranch<C::Snap>) {
         self.restore_env(&base.env);
         self.m.goto(&base.meta, &s.meta);
@@ -1205,7 +1223,7 @@ impl<C: Core> Elab<C> {
         base: &ElabSaved<C>,
         results: &mut AppResults<C::Snap>,
     ) -> R<()> {
-        let n = id.ident_name().unwrap();
+        let n = id.get_id();
         // `resolveName`'s `CompletionInfo.id`.
         if self.info.enabled {
             self.push_info_leaf(super::info_tree::Info::IdCompletion { stx: id.clone(), id: n, dangling: false, lctx: self.m.lctx(), expected });

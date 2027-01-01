@@ -39,6 +39,16 @@ mapfile -t targets < "$work/targets.txt"
 printf '%s\n' "$status" > "$out/build.exit"
 tail -n 15 "$out/build.out"
 state=$project/.lake/leap
+# settle: what the last command started apart from itself has ended (`leap cache complete` and `leap cache ready`, their pids in completion.pid
+# and ready.pid): it reads and writes the dependency set and the cache.
+settle() {
+  local f pid
+  for f in "$state/completion.pid" "$state/ready.pid"; do
+    [ -e "$f" ] || continue
+    pid=$(cat "$f")
+    while kill -0 "$pid" 2> /dev/null; do sleep 0.5; done
+  done
+}
 # The build's log, plan and parts' status rows and messages, kept before the executable checks, whose `leap exe` runs
 # write their own plan and builds (a later build over the cached dependency set removes the dependencies part's).
 for name in build.log plan.json; do
@@ -68,6 +78,7 @@ if [ "$status" = 0 ] && [ -f "$checks" ]; then
       '{exe: $exe, input: $input, expected: $expected, actual: $actual, same: ($expected == $actual)}' >> "$out/exe-checks.jsonl"
   done < "$checks"
 fi
+settle
 if [ -s "$state/set/modules.txt" ]; then
   retained=$out/.lake
   mkdir -p "$retained"
@@ -87,6 +98,7 @@ if [ -n "${LEAP_HEARTBEAT_SYNC:-}" ] && [ "$status" = 0 ]; then
   printf '{"exit": %s, "wallSeconds": %s}\n' "$sync_status" "$(awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')" > "$out/sync-pass.json"
   python3 -B "$repo/bench/heartbeats/leap-rows.py" "$state" > "$out/heartbeats-sync.tsv" ||
     printf 'The synchronous pass'"'"'s heartbeat rows could not be read.\n' >&2
+  settle
 fi
 if [ -d "$out/.lake/leap" ]; then
   python3 - "$sources" "$out" "$base/modules.txt" "${modules:+closure}" "$scope_sources" "$olean" <<'PY'

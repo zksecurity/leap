@@ -66,25 +66,35 @@ theorem freeIn_exposeStep {nodes : Nat → Option expr_ast.Node} {levels : Nat �
     (hrows : ∀ n d value hints V, rows n = some d → d.kind = .Definition value hints → RawTermDenotes nodes value V →
       ∀ i, ¬ FreeIn i V)
     {r r1 : RawTerm} (h : ExposeStep nodes levels rows r r1) {i : U32} (hi : FreeIn i r1) : FreeIn i r := by
-  rcases h with ⟨ty, b, a, rest, hsp, rfl⟩ | ⟨ty, v, b, hsp, rfl⟩ |
-    ⟨n, us, d, value, hints, vals, V, V', hsp, hd, hk, -, -, -, -, hV, hmap, rfl⟩
-  · rcases freeIn_foldl_app hi with h1 | ⟨x, hx, h1⟩
-    · rcases freeIn_substBlock h1 with h2 | ⟨y, hy, h2⟩
-      · exact freeIn_spine_head (by rw [hsp]; exact .inr h2)
-      · rw [List.mem_singleton] at hy
-        rw [hy] at h2
-        exact freeIn_spine_arg (r := r) (x := a) (by rw [hsp]; exact List.mem_cons_self) h2
-    · exact freeIn_spine_arg (r := r) (x := x) (by rw [hsp]; exact List.mem_cons_of_mem _ hx) h1
-  · rcases freeIn_foldl_app hi with h1 | ⟨x, hx, h1⟩
-    · rcases freeIn_substBlock h1 with h2 | ⟨y, hy, h2⟩
-      · exact freeIn_spine_head (by rw [hsp]; exact .inr (.inr h2))
-      · rw [List.mem_singleton] at hy
-        rw [hy] at h2
-        exact freeIn_spine_head (by rw [hsp]; exact .inr (.inl h2))
-    · exact freeIn_spine_arg hx h1
-  · rcases freeIn_foldl_app hi with h | ⟨x, hx, h⟩
-    · exact (hrows n d value hints V hd hk hV i (freeIn_rawLvlMap hmap h)).elim
+  induction h with
+  | @select _ _ _ recv _ hsp hf =>
+    rcases freeIn_foldl_app hi with h | ⟨x, hx, h⟩
+    · exact freeIn_spine_head (by rw [hsp]; exact freeIn_spine_arg (r := recv) hf.mem h)
     · exact freeIn_spine_arg hx h
+  | receiver hsp _ ih =>
+    rcases freeIn_foldl_app hi with h | ⟨x, hx, h⟩
+    · exact freeIn_spine_head (by rw [hsp]; exact ih h)
+    · exact freeIn_spine_arg hx h
+  | @head r _ h =>
+    rcases h with ⟨ty, b, a, rest, hsp, rfl⟩ | ⟨ty, v, b, hsp, rfl⟩ |
+      ⟨n, us, d, value, hints, vals, V, V', hsp, hd, hk, -, -, -, -, hV, hmap, rfl⟩
+    · rcases freeIn_foldl_app hi with h1 | ⟨x, hx, h1⟩
+      · rcases freeIn_substBlock h1 with h2 | ⟨y, hy, h2⟩
+        · exact freeIn_spine_head (by rw [hsp]; exact .inr h2)
+        · rw [List.mem_singleton] at hy
+          rw [hy] at h2
+          exact freeIn_spine_arg (r := r) (x := a) (by rw [hsp]; exact List.mem_cons_self) h2
+      · exact freeIn_spine_arg (r := r) (x := x) (by rw [hsp]; exact List.mem_cons_of_mem _ hx) h1
+    · rcases freeIn_foldl_app hi with h1 | ⟨x, hx, h1⟩
+      · rcases freeIn_substBlock h1 with h2 | ⟨y, hy, h2⟩
+        · exact freeIn_spine_head (by rw [hsp]; exact .inr (.inr h2))
+        · rw [List.mem_singleton] at hy
+          rw [hy] at h2
+          exact freeIn_spine_head (by rw [hsp]; exact .inr (.inl h2))
+      · exact freeIn_spine_arg hx h1
+    · rcases freeIn_foldl_app hi with h | ⟨x, hx, h⟩
+      · exact (hrows n d value hints V hd hk hV i (freeIn_rawLvlMap hmap h)).elim
+      · exact freeIn_spine_arg hx h
 
 /-- `positive`'s walk from a term mentioning only allowed locals opens a scoped telescope and ends at a
 residual mentioning only the allowed and opened locals. -/

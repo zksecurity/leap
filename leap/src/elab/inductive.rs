@@ -755,7 +755,7 @@ impl<C: Core> Elab<C> {
                 let t = me.mk_forall_bound(&bound, t, false)?;
                 me.m.set_lctx(flctx);
                 members.state.fields.push(StructureField { name: n, ty: t, reference: id.clone() });
-                let x = me.m.push_local(id.ident_name().expect("a field identifier"), t, None, bi, false);
+                let x = me.m.push_local(id.get_id(), t, None, bi, false);
                 members.locals.insert(n, x);
                 members.state.constructor_fields.push(ConstructorField {
                     local: x, name: n, projection: field.decl, reference: id.clone(), binder_info: bi,

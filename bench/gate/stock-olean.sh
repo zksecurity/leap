@@ -46,10 +46,28 @@ BIN=$repo/leap/target/release/leap-elab
 TC=$HOME/.elan/toolchains/$LEAN_ELAN/bin
 set=$S/deps/leap/$(python3 -B bench/leapmeta-key.py dir HEAD)
 w=$(mktemp -d "${TMPDIR:-/tmp}/gate-stock-olean-XXXXXX") || exit 1
-trap 'rm -rf "$w"' EXIT
+trap 'remove "$w"' EXIT
 rm -rf "$out"; mkdir -p "$out"
 results=$out/results.jsonl
 row() { python3 -c 'import json, sys; print(json.dumps({"case": sys.argv[1], "pass": sys.argv[2] == "1", "detail": sys.argv[3]}))' "$@" >> "$results"; }
+# settle DIR...: what the builds in the workspaces under each DIR started apart from themselves, `leap cache ready`, has ended: it writes there and
+# in their homes after them, and what it makes is there for a later build. Its pid is in the workspace's .lake/leap/ready.pid, which can be older
+# than the workspace's directory, copied with it: only a process of this leap that runs this command in that workspace is waited for.
+settle() {
+  local dir file pid argv
+  for dir; do
+    for file in "$dir"/{,.lake/leap/,*/.lake/leap/,*/*/.lake/leap/}ready.pid; do
+      [ -e "$file" ] || continue
+      pid=$(cat "$file" 2> /dev/null) || continue
+      while [ "/proc/$pid/exe" -ef "$BIN" ] && [ "/proc/$pid/cwd" -ef "${file%/.lake/leap/ready.pid}" ] && mapfile -d '' argv 2> /dev/null < "/proc/$pid/cmdline" \
+        && [ "${argv[*]:1:2}" = 'cache ready' ]; do
+        sleep 0.1
+      done
+    done
+  done
+}
+# remove DIR...: the workspaces and homes gone, and nothing writes there again.
+remove() { settle "$@"; rm -rf "$@"; }
 # A `leap build` in DIR with the HOME of HOME_NAME (by default NAME, a fresh one), its output in OUT/NAME.log; the leap
 # cache out of reach.
 build() {
@@ -90,7 +108,7 @@ HOME_NAME=no-olean build no-olean "$w/convert" --no-olean; code=$?
 n=$(converted "$w/convert"); cached=$(cat "$w/convert"/.lake/leap/*/status.jsonl 2>/dev/null | grep -c '"cached":true')
 [ $code = 0 ] && [ "$n" = 0 ] && [ "$cached" = 0 ] && [ "$(rows "$w/convert")" -ge 3 ]
 row no-olean $(( $? == 0 )) "exit $code, $n converted, $cached from the cache"
-rm -rf "$w/home-no-olean"
+remove "$w/home-no-olean"
 # An edit over the conversions the cache kept (same checkout): the edited module builds from source, the others come
 # from the cache, and Lake's check of the stock .olean files does not run (none is both up to date and missing).
 echo '-- an edit' >> "$w/convert/Tiny/B.lean"
@@ -122,7 +140,7 @@ PY
 edit_prov=$?
 [ $code = 0 ] && [ $edit_again = 0 ] && [ $edit_root = 0 ] && [ $edit_prov = 0 ] && ! grep -q "Converting" "$out/edit.log" && [[ $b == *'"status":"built"'* && $b != *'"olean":true'* ]]
 row edit $(( $? == 0 )) "exit $code/$edit_again/$edit_root prov $edit_prov in $ms ms; $(grep -c Converting "$out/edit.log") Converting lines; Tiny.B: ${b:0:80}"
-rm -rf "$w/convert" "$w/home-convert"
+remove "$w/convert" "$w/home-convert"
 
 # The mixing rule, over an import leap built: bench/gate/stock-olean/mix's Mix.A built by leap alone, then the rest
 # converted over it with the same cache. Mix.Run is edited, so that leap builds it and runs Mix.Pos's converted code.
@@ -190,7 +208,7 @@ row mix-aux-other $(( $? == 0 )) "Mix.Q: ${q#*not used: }; Mix.R: ${r:0:80}"
 why=$(refused mix-other Mix.Spec)
 [ "$spec" = 0 ] && [[ $why == *"List.mapM.loop._at_.wrapAll.spec_0, which leap's compiler made in Mix.A: different exported Lean.Compiler.LCNF.baseExt entries"* ]]
 row mix-specialised $(( $? == 0 )) "$spec_detail; mismatch: ${why#*not used: }"
-rm -rf "$w/mix-other" "$w/home-mix-other"
+remove "$w/mix-other" "$w/home-mix-other"
 
 # Calls the fixture cannot write (LEAP_TEST_IR_USE adds one to each converted module's compiled code): of a function no
 # import defines, and of Mix.A's theorem scale_zero, which has no compiled code. Mix.Pos is refused for each.
@@ -199,7 +217,7 @@ for use in Mix.nowhere scale_zero; do
   HOME_NAME=mix-$use build "mix-$use-a" "$w/mix-$use" --no-olean Mix.A
   LEAP_TEST_IR_USE=$use HOME_NAME=mix-$use build "mix-$use" "$w/mix-$use"
   grep -h "Mix.Pos: its stock .olean is not used" "$w/mix-$use"/.lake/leap/*.log 2>/dev/null | head -1 > "$out/mix-$use.why"
-  rm -rf "$w/mix-$use" "$w/home-mix-$use"
+  remove "$w/mix-$use" "$w/home-mix-$use"
 done
 # Stock's build of Mix.A without the compiled code of a function (LEAP_TEST_STOCK_IR_DROP): scale, which Mix.Pos calls,
 # and lenA, the wrapper of the lenA._redArg Mix.Red calls; and Mix.A's stock .olean damaged after Lake's build, which
@@ -216,7 +234,7 @@ for i in 0 1 2; do
     LEAP_TEST_STOCK_IR_DROP=$drop HOME_NAME=mix-head-$i build "mix-head-$i" "$w/mix-head-$i"
   fi
   grep -h "$caller: its stock .olean is not used" "$w/mix-head-$i"/.lake/leap/*.log 2>/dev/null | head -1 > "$out/mix-head-$i.why"
-  rm -rf "$w/mix-head-$i" "$w/home-mix-head-$i"
+  remove "$w/mix-head-$i" "$w/home-mix-head-$i"
 done
 grep -q "calls Mix.nowhere, which none of its imports defines" "$out/mix-Mix.nowhere.why" \
   && grep -q "calls scale_zero, of which leap's build of Mix.A has no compiled code" "$out/mix-scale_zero.why" \
@@ -253,7 +271,7 @@ case_refused() {
   local why; why=$(refused "$name" Tiny.A)
   [ $code = 0 ] && [[ $why == *"$want"* ]] && grep -q '"module":"Tiny.A","status":"built"' "$w/$name"/.lake/leap/build/status.jsonl
   row "$name" $(( $? == 0 )) "exit $code; ${why:-Tiny.A not refused}"
-  rm -rf "$w/$name" "$w/home-$name"
+  remove "$w/$name" "$w/home-$name"
 }
 cp -r "$w/base" "$w/overwritten"
 python3 -c "import sys; p=sys.argv[1]; b=bytearray(open(p,'rb').read()); b[200]^=0xff; open(p,'wb').write(b)" "$w/overwritten/$A.olean"
@@ -299,10 +317,11 @@ for phase in read decode records install; do
   why=$(refused "fault-$phase" Tiny.A)
   [ $code = 0 ] && [ "$n" = 0 ] && [ "$all" -ge 3 ] && [[ $why == *SIGABRT* ]]
   row "fault-$phase" $(( $? == 0 )) "exit $code, $n converted of $all rows; ${why:-no reason given}"
-  rm -rf "$w/fault-$phase" "$w/home-fault-$phase"
+  remove "$w/fault-$phase" "$w/home-fault-$phase"
 done
 
-cp -al "$S/ml-check" "$w/mathlib" 2>/dev/null || { rm -rf "$w/mathlib"; cp -r "$S/ml-check" "$w/mathlib"; }
+# A copy also of a checkout that is a link here: the build writes into it.
+cp -alH "$S/ml-check" "$w/mathlib" 2>/dev/null || { rm -rf "$w/mathlib"; cp -rH "$S/ml-check" "$w/mathlib"; }
 rm -rf "$w/mathlib/.lake/leap"
 build mathlib "$w/mathlib" Mathlib.Logic.Equiv.Array Mathlib.Computability.TuringMachine.ToPartrec; code=$?
 n=$(converted "$w/mathlib"); all=$(rows "$w/mathlib")
@@ -319,7 +338,7 @@ else
   [ $code = 0 ] && [ "$n" -ge 870 ] && [ $(( n + nrefused )) = "$all" ]
 fi
 row mathlib $(( $? == 0 )) "exit $code, $n of $all converted, $nrefused refused with a reason ($renamed for names leap's toolchain renames)"
-rm -rf "$w/mathlib" "$w/home-mathlib"
+remove "$w/mathlib" "$w/home-mathlib"
 
 # LSP end-to-end on a `lake build`-only workspace: open Tiny/B.lean via `leap serve` and wait for fileProgress.
 lsp_open() {
@@ -448,7 +467,7 @@ cp -r "$w/base" "$w/lsp-never"
 lsp_open lsp-never "$w/lsp-never" never; code=$?
 n=$(converted "$w/lsp-never")
 errs=$(python3 -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().splitlines()[-1]); print(d["errors"])' "$out/lsp-never.log" 2>/dev/null || echo 99)
-rm -rf "$w/lsp-never" "$w/home-lsp-never"
+remove "$w/lsp-never" "$w/home-lsp-never"
 cp -r "$w/base" "$w/lsp-never-stale"
 printf '\ndef extraStale : Nat := 7\n' >> "$w/lsp-never-stale/Tiny/A.lean"
 lsp_open lsp-never-stale "$w/lsp-never-stale" never; scode=$?
@@ -457,7 +476,7 @@ stale_built=$(cat "$w/lsp-never-stale"/.lake/leap/*/status.jsonl 2>/dev/null | g
 stale_built=${stale_built:-0}
 [ $code = 0 ] && [ "$errs" = 0 ] && [ "$n" -ge 1 ] && [ $scode = 0 ] && [ "$serrs" -ge 1 ] && [ "$stale_built" = 0 ]
 row lsp-never $(( $? == 0 )) "exit $code, errors $errs, $n converted; stale exit $scode, errors $serrs, built $stale_built"
-rm -rf "$w/lsp-never-stale" "$w/home-lsp-never-stale"
+remove "$w/lsp-never-stale" "$w/home-lsp-never-stale"
 
 # lsp-always: fresh `lake build`-only workspace converts Tiny.A from stock .olean, and a second open reuses it.
 cp -r "$w/base" "$w/lsp-always"
@@ -474,7 +493,7 @@ reopen_ok=0
   && reopen_ok=1
 [ $code = 0 ] && [ "$errs" = 0 ] && [ "$n" -ge 1 ] && [ $acode = 0 ] && [ "$reopen_ok" = 1 ]
 row lsp-always $(( $? == 0 )) "exit $code, errors $errs, $n converted; reopen exit $acode, sentinel+inode($ino0==$ino1) ok=$reopen_ok"
-rm -rf "$w/lsp-always" "$w/home-lsp-always"
+remove "$w/lsp-always" "$w/home-lsp-always"
 
 # path-olean: stock .olean conversions isolate unequal-length checkouts and distinct lexical symlinks sharing one
 # canonical file (derived-only getFileName.utf8ByteSize, no path bytes), preserve same-checkout warm hits, and keep
@@ -529,15 +548,15 @@ HOME_NAME=po-shared build po-A "$w/po-A" PathOlean; c_po_a=$?
 cp "$w/po-A/.lake/leap/build/status.jsonl" "$out/po-A.status.jsonl" 2>/dev/null || true
 HOME_NAME=po-shared build po-B "$w/po-checkout-B" PathOlean PathOlean.FreshB; c_po_b=$?
 cp "$w/po-checkout-B/.lake/leap/build/status.jsonl" "$out/po-B.status.jsonl" 2>/dev/null || true
-rm -rf "$w/po-checkout-B/.lake/leap"
+remove "$w/po-checkout-B/.lake/leap"
 HOME_NAME=po-shared build po-B-warm "$w/po-checkout-B" PathOlean PathOlean.FreshB; c_po_bw=$?
 cp "$w/po-checkout-B/.lake/leap/build/status.jsonl" "$out/po-B-warm.status.jsonl" 2>/dev/null || true
-rm -rf "$w/po-A/.lake/leap"
+remove "$w/po-A/.lake/leap"
 HOME_NAME=po-shared build po-A-warm "$w/po-A" PathOlean; c_po_aw=$?
 cp "$w/po-A/.lake/leap/build/status.jsonl" "$out/po-A-warm.status.jsonl" 2>/dev/null || true
 HOME_NAME=po-clean build po-clean-B "$w/po-clean-B" PathOlean PathOlean.FreshB; c_po_cl=$?
 cp "$w/po-clean-B/.lake/leap/build/status.jsonl" "$out/po-clean-B.status.jsonl" 2>/dev/null || true
-rm -rf "$w/po-A/.lake/leap" "$w/po-checkout-B/.lake/leap"
+remove "$w/po-A/.lake/leap" "$w/po-checkout-B/.lake/leap"
 HOME_NAME=po-shared build po-A-noolean "$w/po-A" --no-olean PathOlean; c_po_na=$?
 cp "$w/po-A/.lake/leap/build/status.jsonl" "$out/po-A-noolean.status.jsonl" 2>/dev/null || true
 HOME_NAME=po-shared build po-B-noolean "$w/po-checkout-B" --no-olean PathOlean PathOlean.FreshB; c_po_nb=$?
@@ -763,7 +782,7 @@ print(f"A={len_a}, B={len_b}, cleanB={len_cl}, sym1={len_s1}, sym2={len_s2}, war
 PY
 )
 row path-olean $(( $? == 0 )) "$po_detail"
-rm -rf "$w/po-A" "$w/po-checkout-B" "$w/po-clean-B" "$w/po-sym-shared" "$w/po-sym-1" "$w/po-sym-checkout-2" "$w/po-dep" "$w/home-po-shared" "$w/home-po-clean" "$w/home-po-sym" "$w/home-po-dep"
+remove "$w/po-A" "$w/po-checkout-B" "$w/po-clean-B" "$w/po-sym-shared" "$w/po-sym-1" "$w/po-sym-checkout-2" "$w/po-dep" "$w/home-po-shared" "$w/home-po-clean" "$w/home-po-sym" "$w/home-po-dep"
 
 # path-source: source-built derived-only values (direct utf8ByteSize, markLinear, propagateMark, realPath) isolate
 # unequal-length checkouts without thrashing while preserving portable hits on path-independent modules.
@@ -853,10 +872,10 @@ make_path_src_ws "$w/ps-checkout-B"
 HOME_NAME=ps-shared build ps-A "$w/ps-A" --no-olean; c_ps_a=$?
 HOME_NAME=ps-shared build ps-B "$w/ps-checkout-B" --no-olean; c_ps_b=$?
 cp "$w/ps-checkout-B/.lake/leap/build/status.jsonl" "$out/ps-B.status.jsonl"
-rm -rf "$w/ps-checkout-B/.lake/leap" "$w/ps-A/.lake/leap"
+remove "$w/ps-checkout-B/.lake/leap" "$w/ps-A/.lake/leap"
 HOME_NAME=ps-shared build ps-B-warm "$w/ps-checkout-B" --no-olean; c_ps_bw=$?
 cp "$w/ps-checkout-B/.lake/leap/build/status.jsonl" "$out/ps-B-warm.status.jsonl"
-rm -rf "$w/ps-checkout-B/.lake/leap"
+remove "$w/ps-checkout-B/.lake/leap"
 HOME_NAME=ps-shared build ps-B-cached "$w/ps-checkout-B" --no-olean; c_ps_bc=$?
 HOME_NAME=ps-shared build ps-A-warm "$w/ps-A" --no-olean; c_ps_aw=$?
 ps_detail=$(python3 - "$w" "$out" "$c_ps_a" "$c_ps_b" "$c_ps_bw" "$c_ps_bc" "$c_ps_aw" <<'PY'
@@ -886,7 +905,7 @@ print("the module that holds its checkout's path is each checkout's own without 
 PY
 )
 row path-source $(( $? == 0 )) "$ps_detail"
-rm -rf "$w/ps-A" "$w/ps-checkout-B" "$w/home-ps-shared"
+remove "$w/ps-A" "$w/ps-checkout-B" "$w/home-ps-shared"
 
 # path-symlink: stock Lake parity for symlinked workspaces and individual symlinked `.lean` files with unequal
 # adjacent `include_str` data, numeric-only observations, symlink retargeting while old targets remain on disk,
@@ -981,7 +1000,7 @@ make_psym_ws "$w/psym-real" "from-real-ws" 0
 ln -s "$w/psym-real" "$w/psym-link"
 (cd "$w/psym-link" && "$TC/lake" build SymPkg) > "$out/psym-lake-linkws.log" 2>&1; c_sym_lkl=$?
 HOME_NAME=psym-linkws build psym-linkws "$w/psym-link" --no-olean; c_sym_lwl=$?
-rm -rf "$w/psym-real/.lake/leap"
+remove "$w/psym-real/.lake/leap"
 HOME_NAME=psym-linkws build psym-realws-warm "$w/psym-real" --no-olean; c_sym_lwr=$?
 
 # 2. Individual symlinked `.lean` files with unequal adjacent `data.txt`: stock Lake vs clean Leap + portable cross-checkout hit + warm hits.
@@ -995,7 +1014,7 @@ HOME_NAME=psym-shared build psym-ws3 "$w/psym-ws-3" --no-olean; c_sym_w3=$?
 cp "$w/psym-ws-3/.lake/leap/build/status.jsonl" "$out/psym-ws3.status.jsonl" 2>/dev/null || true
 HOME_NAME=psym-shared build psym-ws2 "$w/psym-ws-checkout-2" --no-olean; c_sym_w2=$?
 cp "$w/psym-ws-checkout-2/.lake/leap/build/status.jsonl" "$out/psym-ws2.status.jsonl" 2>/dev/null || true
-rm -rf "$w/psym-ws-1/.lake/leap" "$w/psym-ws-checkout-2/.lake/leap"
+remove "$w/psym-ws-1/.lake/leap" "$w/psym-ws-checkout-2/.lake/leap"
 HOME_NAME=psym-shared build psym-ws2-warm "$w/psym-ws-checkout-2" --no-olean; c_sym_w2w=$?
 HOME_NAME=psym-shared build psym-ws1-warm "$w/psym-ws-1" --no-olean; c_sym_w1w=$?
 cp "$w/psym-ws-1/.lake/leap/build/status.jsonl" "$out/psym-ws1-warm.status.jsonl" 2>/dev/null || true
@@ -1287,7 +1306,7 @@ HOME="$w/home-psym-nd" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
   bash -c 'cd "$1" && exec -a leap "$2" lean srcB/LibB/M.lean' _ "$w/psym-nd/ws" "$BIN" \
   > "$out/psym-nd-cold.log" 2>&1; c_sym_ndc=$?
 # Now warm default target `LibA` ONLY, then run warm `leap lean srcB/LibB/M.lean` AND open `srcB/LibB/M.lean` in LSP:
-rm -rf "$w/psym-nd/ws/.lake/leap"
+remove "$w/psym-nd/ws/.lake/leap"
 HOME_NAME=psym-nd build psym-nd-warmA "$w/psym-nd/ws" --no-olean; c_sym_nda=$?
 HOME="$w/home-psym-nd" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
   bash -c 'cd "$1" && exec -a leap "$2" lean srcB/LibB/M.lean' _ "$w/psym-nd/ws" "$BIN" \
@@ -1569,12 +1588,12 @@ print(f"link-ws/ws1/ws2 exact Lake parity, ws3 portable include_str hit, retarge
 PY
 )
 row path-symlink $(( $? == 0 )) "$psym_detail"
-rm -rf "$w/psym-shared" "$w/psym-targets" "$w/psym-real" "$w/psym-link" "$w/psym-ws-1" "$w/psym-ws-checkout-2" "$w/psym-ws-3" "$w/psym-ret" "$w/psym-pack" "$w/psym-cwd" "$w/psym-nd" "$w/psym-cd" "$w/home-psym-linkws" "$w/home-psym-shared" "$w/home-psym-ret" "$w/home-psym-pack" "$w/home-psym-cwd" "$w/home-psym-cwd-dep" "$w/home-psym-nd" "$w/home-psym-cd"
+remove "$w/psym-shared" "$w/psym-targets" "$w/psym-real" "$w/psym-link" "$w/psym-ws-1" "$w/psym-ws-checkout-2" "$w/psym-ws-3" "$w/psym-ret" "$w/psym-pack" "$w/psym-cwd" "$w/psym-nd" "$w/psym-cd" "$w/home-psym-linkws" "$w/home-psym-shared" "$w/home-psym-ret" "$w/home-psym-pack" "$w/home-psym-cwd" "$w/home-psym-cwd-dep" "$w/home-psym-nd" "$w/home-psym-cd"
 
 # native-olean-only & lsp-native-never-always: pure-C native fixtures (root + dependency package) prebuilt with stock `lake build`.
 make_native_fixture() {
   local dir=$1
-  rm -rf "$dir" && mkdir -p "$dir/c" "$dir/NatLib"
+  remove "$dir" && mkdir -p "$dir/c" "$dir/NatLib"
   printf '%s\n' "$LEAN_TOOLCHAIN" > "$dir/lean-toolchain"
   cat > "$dir/c/add.c" <<'E'
 #include <stdint.h>
@@ -1632,7 +1651,7 @@ E
 
 make_dep_native_fixture() {
   local root=$1
-  rm -rf "$root" && mkdir -p "$root/dep_nat/c" "$root/dep_nat/DepNat" "$root/app"
+  remove "$root" && mkdir -p "$root/dep_nat/c" "$root/dep_nat/DepNat" "$root/app"
   printf '%s\n' "$LEAN_TOOLCHAIN" > "$root/dep_nat/lean-toolchain"
   printf '%s\n' "$LEAN_TOOLCHAIN" > "$root/app/lean-toolchain"
   cat > "$root/dep_nat/c/add.c" <<'E'
@@ -1685,7 +1704,7 @@ E
 
 make_materialized_native_fixture() {
   local dir=$1
-  rm -rf "$dir" && mkdir -p "$dir/c" "$dir/NatMat"
+  remove "$dir" && mkdir -p "$dir/c" "$dir/NatMat"
   printf '%s\n' "$LEAN_TOOLCHAIN" > "$dir/lean-toolchain"
   cat > "$dir/c/add.c" <<'E'
 #include <stdint.h>
@@ -1819,7 +1838,7 @@ else
     row native-task-edits 0 "expected native edit and interpreted delayedLength, see task-edits.log"
   fi
 fi
-rm -rf "$task_edits" "$w/home-task-edits"
+remove "$task_edits" "$w/home-task-edits"
 
 make_native_fixture "$w/native-base" || {
   row native-olean-only 0 "lake build of native fixture failed"
@@ -1916,7 +1935,7 @@ E
     && [ $ok_cedit_o = 1 ] && [ $ok_cedit_n = 1 ] && [ $ok_swap_o = 1 ] && [ $ok_swap_n = 1 ] \
     && [ $ok_stale_o = 1 ] && [ $ok_stale_n = 1 ] && [ $clean_cli = 1 ] && [ $ok_dep_cli = 1 ]
   row native-olean-only $(( $? == 0 )) "cold($c1,$no_nat1) miss($c2,$no_nat2) norm($c3,$ok3) cedit($ok_cedit_o,$ok_cedit_n) swap($ok_swap_o,$ok_swap_n) stale($ok_stale_o,$ok_stale_n) clean($clean_cli) dep($ok_dep_cli)"
-  rm -rf "$w/nat-cli" "$w/nat-dep-cli" "$w/home-nat-cli"
+  remove "$w/nat-cli" "$w/nat-dep-cli" "$w/home-nat-cli"
 
   # lsp-native-never-always:
   # - LSP never converts without building natives or panicking, strictly produces missing-primitive error & no stale #eval;
@@ -2056,9 +2075,9 @@ E
   [ $ok_never = 1 ] && [ $ok_always = 1 ] && [ $ok_cedit_lsp = 1 ] && [ $ok_swap_never = 1 ] \
     && [ $ok_swap_always = 1 ] && [ $ok_sn = 1 ] && [ $ok_sa = 1 ] && [ $clean_lsp = 1 ] && [ $ok_dep_lsp = 1 ] && [ $ok_mat_lsp = 1 ]
   row lsp-native-never-always $(( $? == 0 )) "never($ok_never) always($ok_always) cedit($ok_cedit_lsp) swap($ok_swap_never,$ok_swap_always) stale($ok_sn,$ok_sa) clean($clean_lsp) dep($ok_dep_lsp) mat($ok_mat_lsp)"
-  rm -rf "$w/nat-lsp" "$w/nat-dep-lsp" "$w/nat-mat-lsp" "$w/home-nat-lsp"
+  remove "$w/nat-lsp" "$w/nat-dep-lsp" "$w/nat-mat-lsp" "$w/home-nat-lsp"
 fi
-rm -rf "$w/native-base"
+remove "$w/native-base"
 
 # concurrent-plans:
 # Wave 1: concurrent CLI (normal, --no-olean, --olean-only, same-key, >KEEP distinct targets) + LSP (never, always)
@@ -2092,7 +2111,7 @@ if (cd "$w/conc" && "$TC/lake" build Mod.M0 Mod.M1 Mod.M2 Mod.M3 Mod.M4 Mod.M5 M
   # Warm resolver and lsp-server once so all concurrent processes race directly on plan_cache, build, and set.
   HOME_NAME=conc build conc-warm "$w/conc" --no-ansi --olean-only Mod.M0 >/dev/null 2>&1 || true
   HOME_NAME=conc lsp_open conc-warm-lsp "$w/conc" never Mod/M0.lean >/dev/null 2>&1 || true
-  rm -rf "$w/conc/.lake/leap"
+  remove "$w/conc/.lake/leap"
   conc_pids=()
   for i in 1 2 3 4 5; do
     HOME_NAME=conc build "conc-norm-$i" "$w/conc" --no-ansi "Mod.M$i" &
@@ -2181,7 +2200,7 @@ PY
 else
   row concurrent-plans 0 "lake build of conc fixture failed"
 fi
-rm -rf "$w/conc" "$w/home-conc"
+remove "$w/conc" "$w/home-conc"
 
 # lake-lean-args: Lake `moreLeanArgs` / `weakLeanArgs` `-D` parity across `leap build`, `leap lean`, and `leap serve`
 # (per-package/library/exe scope, precedence, setup and source overrides, dependency isolation, warm option-change
@@ -2684,7 +2703,7 @@ print("scope/precedence/exe/dep-isolation ok, weak build vs lean ok, 20k heartbe
 PY
 )
 row lake-lean-args $(( $? == 0 )) "$la_detail"
-rm -rf "$w/la-dep" "$w/la-ws" "$w/la-weak" "$w/la-hb" "$w/la-diag" "$w/la-scratch" "$w/la-standalone" "$w/home-la-ws" "$w/home-la-weak" "$w/home-la-hb" "$w/home-la-diag" "$w/home-la-scratch" "$w/home-la-standalone"
+remove "$w/la-dep" "$w/la-ws" "$w/la-weak" "$w/la-hb" "$w/la-diag" "$w/la-scratch" "$w/la-standalone" "$w/home-la-ws" "$w/home-la-weak" "$w/home-la-hb" "$w/home-la-diag" "$w/home-la-scratch" "$w/home-la-standalone"
 
 # CLI `-Dname=value` support for `leap lean` (standalone, scratch, declared target, declared dependency under
 # `.lake/packages`), matching stock Lean 4.36 two-phase validation (`Shell.lean:264-276`), exact-key setup merge
@@ -2907,7 +2926,7 @@ LEAN
   expect_fail_has "$dashd_dir/ws-strong" "must be a natural number" "$LEAP" lean -DmaxHeartbeats=bad WsStrong.lean
 
   # Reclaim intermediate dependency-set snapshots before section 4 so peak temp disk stays small.
-  rm -rf "$dashd_home/.cache/leap/sets" "$dashd_home/.cache/leap/snapshots" "$dashd_home/.cache/leap/startup"
+  remove "$dashd_home/.cache/leap/sets" "$dashd_home/.cache/leap/snapshots" "$dashd_home/.cache/leap/startup"
 
   # 4. Raw-lean shim mode (`leap env lean`, `lake env lean`, `lean` shim) vs Lake setup (`leap lean`):
   #    - `ws-weak`: `leap env lean -Dweak.maxHeartbeats=bad` fails (no Lake setup override), matching stock `lake env lean`.
@@ -3092,7 +3111,7 @@ LEAN
 ) 2>&1
 dashd_rc=$?
 row lean-dash-d $(( dashd_rc == 0 )) "$dashd_detail"
-rm -rf "$dashd_dir" "$dashd_home"
+remove "$dashd_dir" "$dashd_home"
 
 # lake-config-coexistence: stock Lake and Leap must keep disjoint config caches (`.lake/config` vs `.lake/leap/config`)
 # across cold/warm `stock -> leap lean/build/test/lake-options -> stock`, root `lakefile.toml` + dep `lakefile.lean`
@@ -3277,7 +3296,7 @@ LEAN
 ) 2>&1
 lcfg_rc=$?
 row lake-config-coexistence $(( lcfg_rc == 0 )) "$lcfg_detail"
-rm -rf "$lcfg_dir" "$lcfg_home"
+remove "$lcfg_dir" "$lcfg_home"
 
 # dep-warning-replay: warm packed dependency-set warning replay parity across `leap build`, `leap lean`,
 # `leap env lean`, and `lean` shim (transitive import scoping, `--wfail`, target-only `warningAsError`,
@@ -3473,7 +3492,7 @@ LEAN
 ) 2>&1
 dwr_rc=$?
 row dep-warning-replay $(( dwr_rc == 0 )) "$dwr_detail"
-rm -rf "$dwr_dir" "$dwr_home"
+remove "$dwr_dir" "$dwr_home"
 
 # Single-file plan isolation (`leap lean FILE` reusing cached default or cross-target plans):
 # verifies that `restrict_plan_to_module` strips custom targets and unrelated native libraries,
@@ -3481,7 +3500,7 @@ rm -rf "$dwr_dir" "$dwr_home"
 # hijacks `Workspace.findModuleBySrc?` on either default-plan or cross-target hits.
 sfpi_dir="$w/single-file-plan-isolation"
 sfpi_home="$w/home-single-file-plan-isolation"
-rm -rf "$sfpi_dir" "$sfpi_home"
+remove "$sfpi_dir" "$sfpi_home"
 mkdir -p "$sfpi_dir/bin" "$sfpi_dir/ws" "$sfpi_dir/ws-defexe" "$sfpi_home/.cache/leap/toolchains"
 ln -sfn "$BIN" "$sfpi_dir/bin/leap"
 link_toolchains "$sfpi_home"
@@ -3580,7 +3599,7 @@ LEAN
   out=$(run_in "$sfpi_dir/ws" "$LEAP" build NatLib PureLib) || { echo "build NatLib PureLib failed: $out"; exit 1; }
   [ -f "$sfpi_dir/ws/.native-ran" ] || { echo "expected .native-ran from NatLib PureLib: $out"; exit 1; }
   rm -f "$sfpi_dir/ws/.native-ran"
-  rm -rf "$sfpi_dir/ws/.lake/leap/natives-check"
+  remove "$sfpi_dir/ws/.lake/leap/natives-check"
   txt=$(run_in "$sfpi_dir/ws" "$LEAP" -v lean PureLib.lean) || { echo "leap lean PureLib.lean failed: $txt"; exit 1; }
   grep -qF "Using cached workspace plan." <<< "$txt" || { echo "expected cached plan hit for PureLib.lean: $txt"; exit 1; }
   [ ! -e "$sfpi_dir/ws/.native-ran" ] || { echo "leap lean PureLib.lean triggered unrelated NatLib native hook"; exit 1; }
@@ -3594,7 +3613,7 @@ LEAN
   fresh_txt=$(run_in "$sfpi_dir/ws" "$LEAP" lean --reconfigure Shared.lean) || { echo "fresh Shared.lean failed: $fresh_txt"; exit 1; }
   grep -qF "SHARED_PP:false" <<< "$fresh_txt" || { echo "expected SHARED_PP:false on fresh Shared.lean: $fresh_txt"; exit 1; }
   # Remove [file_spec] entry so only sharedexe's cross-target plan exists, then verify `leap lean Shared.lean` does NOT hijack sharedexe's options.
-  rm -rf "$sfpi_dir/ws/.lake/leap/plans"
+  remove "$sfpi_dir/ws/.lake/leap/plans"
   out=$(run_in "$sfpi_dir/ws" "$LEAP" build sharedexe) || { echo "build sharedexe (2) failed: $out"; exit 1; }
   lean_txt=$(run_in "$sfpi_dir/ws" "$LEAP" lean Shared.lean) || { echo "leap lean Shared.lean failed: $lean_txt"; exit 1; }
   grep -qF "SHARED_PP:false" <<< "$lean_txt" || { echo "cross-target sharedexe hijacked leap lean Shared.lean: $lean_txt"; exit 1; }
@@ -3632,7 +3651,7 @@ LEAN
 ) 2>&1
 sfpi_rc=$?
 row single-file-plan-isolation $(( sfpi_rc == 0 )) "$sfpi_detail"
-rm -rf "$sfpi_dir" "$sfpi_home"
+remove "$sfpi_dir" "$sfpi_home"
 
 # metadata-cache-invalidation: `System.FilePath.pathExists`/`metadata` on regular files must invalidate `UserCache`,
 # `dependency_set`, and warm importers on deletion/restoration/creation while preserving warm cache reuse when
@@ -3818,7 +3837,7 @@ LEAN
 ) 2>&1
 meta_rc=$?
 row metadata-cache-invalidation $(( meta_rc == 0 )) "$meta_detail"
-rm -rf "$meta_dir" "$meta_home"
+remove "$meta_dir" "$meta_home"
 
 # lake-target-facets: support Lake `:facet` target specs on clean & warm builds, verify built artifacts and
 # consumers, preserve filenames/paths containing colons, and report clear diagnostics on invalid/unsupported facets.
@@ -3945,7 +3964,7 @@ LEAN
 ) 2>&1
 facet_rc=$?
 row lake-target-facets $(( facet_rc == 0 )) "$facet_detail"
-rm -rf "$facet_dir" "$facet_home"
+remove "$facet_dir" "$facet_home"
 
 # olean-limits: stock .olean conversion respects each module's effective maxHeartbeats and maxRecDepth
 # (preserving explicit 0 = unlimited), rejects refusals atomically without partial commits or option leakage,
@@ -3953,7 +3972,7 @@ rm -rf "$facet_dir" "$facet_home"
 # clean-process recovery (or clean failure without in-process retry when unsupervised) with zero stale cache.
 ol_dir=$w/olean-limits
 ol_home=$w/home-olean-limits
-rm -rf "$ol_dir" "$ol_home"
+remove "$ol_dir" "$ol_home"
 mkdir -p "$ol_dir" "$ol_home"
 ol_detail=$(
   set -euo pipefail
@@ -4218,7 +4237,7 @@ PY
 ) 2>&1
 ol_rc=$?
 row olean-limits $(( ol_rc == 0 )) "$ol_detail"
-rm -rf "$ol_dir" "$ol_home"
+remove "$ol_dir" "$ol_home"
 
 # legacy-private-parser-import: non-`module` (legacy) files have `globalLevel == .private` and inherit
 # parser extensions transitively across non-public `meta import` edges behind `module` imports (cold & warm),
@@ -4316,7 +4335,7 @@ LEAN
 ) 2>&1
 lpi_rc=$?
 row legacy-private-parser-import $(( lpi_rc == 0 )) "$lpi_detail"
-rm -rf "$lpi_dir" "$lpi_home"
+remove "$lpi_dir" "$lpi_home"
 
 # delayed-mvar-let-preserve: two-pass `instantiate_mvars` + raw-goal `revert`/`assert`/`subst`/`rw ... at`
 # preserve delayed `syntheticOpaque` MVars across `mkForallFVars` (usedLetOnly := true), emit `FVarAlias`
@@ -4399,7 +4418,7 @@ LEAN
 ) 2>&1
 dml_rc=$?
 row delayed-mvar-let-preserve $(( dml_rc == 0 )) "$dml_detail"
-rm -rf "$dml_dir" "$dml_home"
+remove "$dml_dir" "$dml_home"
 
 # olean-adoption: stock .olean adoption preserves legitimate duplicate realizations (including behind private
 # imports, warm cached replay, and downstream public views), declines mismatched/non-Prop adoptions cleanly
@@ -4407,7 +4426,7 @@ rm -rf "$dml_dir" "$dml_home"
 # and recovers cleanly via source retry.
 oa_dir=$w/olean-adoption
 oa_home=$w/home-olean-adoption
-rm -rf "$oa_dir" "$oa_home"
+remove "$oa_dir" "$oa_home"
 mkdir -p "$oa_dir" "$oa_home"
 oa_detail=$(
   set -euo pipefail
@@ -4616,7 +4635,7 @@ PY
 ) 2>&1
 oa_rc=$?
 row olean-adoption $(( oa_rc == 0 )) "$oa_detail"
-rm -rf "$oa_dir" "$oa_home"
+remove "$oa_dir" "$oa_home"
 
 # sibling-catalog-parity: primed WorkspaceCatalog hits on sibling `.lean` files and seeds `natives-check` inline
 # without spawning LakeOptions, and matches `--reconfigure` on relative, `..`, `.`, `//`, `:facet`, and symlink paths.
@@ -5101,7 +5120,7 @@ SH
 ) 2>&1
 scp_rc=$?
 row sibling-catalog-parity $(( scp_rc == 0 )) "$scp_detail"
-rm -rf "$scp_dir" "$scp_home"
+remove "$scp_dir" "$scp_home"
 
 # staged-query-shim-replay: staged-query fixture (caughtLow 100 immediate, pendingLow 100 deferred,
 # restoredHigh 20000 deferred, explicitZero 0 deferred) in a 20k-heartbeat workspace with a
@@ -5110,7 +5129,7 @@ rm -rf "$scp_dir" "$scp_home"
 # promotion, and `--wfail` vs target-only WAE).
 sqs_dir="$w/staged-query-shim-replay"
 sqs_home="$w/home-staged-query-shim-replay"
-rm -rf "$sqs_dir" "$sqs_home"
+remove "$sqs_dir" "$sqs_home"
 mkdir -p "$sqs_dir/ws/App" "$sqs_dir/ws/.lake/packages/warndep/WarnDep" "$sqs_dir/bin" "$sqs_home/.cache/leap/toolchains"
 link_toolchains "$sqs_home"
 for shared_cache in native prepared image-hashes; do
@@ -5367,7 +5386,7 @@ LEAN
 ) 2>&1
 sqs_rc=$?
 row staged-query-shim-replay $(( sqs_rc == 0 )) "$sqs_detail"
-rm -rf "$sqs_dir" "$sqs_home"
+remove "$sqs_dir" "$sqs_home"
 
 # raw-lean-output-diff: byte-identical stdout, stderr (empty on normal runs), and exit code
 # between stock `lake env lean` and Leap's `leap env lean`, `lake env lean`, and raw `lean` shim
@@ -5376,7 +5395,7 @@ rm -rf "$sqs_dir" "$sqs_home"
 # import headers, cold/warm cache, and warning-producing dependencies.
 rlo_dir="$w/raw-lean-output-diff"
 rlo_home="$w/home-raw-lean-output-diff"
-rm -rf "$rlo_dir" "$rlo_home"
+remove "$rlo_dir" "$rlo_home"
 mkdir -p "$rlo_dir/bin" "$rlo_dir/ws/App" "$rlo_home/.cache/leap/toolchains"
 link_toolchains "$rlo_home"
 for shared_cache in native prepared image-hashes; do
@@ -5510,7 +5529,7 @@ LEAN
 ) 2>&1
 rlo_rc=$?
 row raw-lean-output-diff $(( rlo_rc == 0 )) "$rlo_detail"
-rm -rf "$rlo_dir" "$rlo_home"
+remove "$rlo_dir" "$rlo_home"
 
 # Differential parity of generated auxiliary declaration names (`auxDeclNGen` semantics): every non-`_eval` constant
 # name emitted by Leap matches stock Lean 4.36 across `where finally` + `abstractProof` (public `assemble₁._proof_3`),
@@ -5659,7 +5678,7 @@ LEAN
   fi
   (cd "$ws" && PATH="$TC:$PATH" "$TC/lake" env "$TC/lean" Parity/Checks.lean) >"$outd/stock.out" 2>"$outd/stock.err"
   # Remove stock .lake artifacts so Leap elaborates both Parity.Base and Parity.Checks from source.
-  rm -rf "$ws/.lake"
+  remove "$ws/.lake"
   if ! (cd "$ws" && HOME="$adn_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" "$LEAP" build Parity.Base) >"$outd/leap-base.log" 2>&1; then
     echo "leap build Parity.Base failed:"
     cat "$outd/leap-base.log"
@@ -5681,7 +5700,7 @@ LEAN
 ) 2>&1
 adn_rc=$?
 row aux-decl-ngen-parity $(( adn_rc == 0 )) "$adn_detail"
-rm -rf "$adn_dir" "$adn_home"
+remove "$adn_dir" "$adn_home"
 
 # Two concurrent `lake-options` processes on a fresh `frontend-options.json` must both succeed via unique temp files.
 foc_dir=$(mktemp -d "${TMPDIR:-/tmp}/leap-foc-XXXXXX")
@@ -5705,7 +5724,7 @@ LEAN
   for rdir in "$HOME/.cache/leap/resolver"/*; do
     rm -f "$rdir/frontend-options.json" "$rdir"/frontend-options.json.tmp*
   done
-  rm -rf "$HOME/.cache/leap/options"
+  remove "$HOME/.cache/leap/options"
   "$BIN" lake-options "$foc_dir/ws" Foc > "$foc_dir/out/p1.json" 2> "$foc_dir/out/p1.err" &
   pid1=$!
   "$BIN" lake-options "$foc_dir/ws" Foc > "$foc_dir/out/p2.json" 2> "$foc_dir/out/p2.err" &
@@ -5732,7 +5751,7 @@ LEAN
 ) 2>&1
 foc_rc=$?
 row frontend-options-concurrent-write $(( foc_rc == 0 )) "$foc_detail"
-rm -rf "$foc_dir" "$foc_home"
+remove "$foc_dir" "$foc_home"
 
 # Edit-after-stock-build subset target: a stock-converted dependency set whose warmed `parsers-base-*.bin`
 # holds a Lean-written parser from one dependency module (`Dep.Parser`) must not panic in `parse::cache::bind`
@@ -5813,6 +5832,7 @@ LEAN
   # DepParser.customParser via `--startup-only`, and builds App.
   (cd "$slp_dir/app" && LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
     bash -c 'exec -a leap "$0" "$@"' "$BIN" build) > "$slp_dir/leap-full.log" 2>&1
+  settle "$slp_dir"
   parsers_base=$(grep -l -a 'my_custom_kw' "$HOME/.cache/leap/snapshots"/*/parsers-base-*.bin 2>/dev/null | head -n 1 || true)
   [ -n "$parsers_base" ] || { echo "expected warmed parsers-base-*.bin containing my_custom_kw after full build"; exit 1; }
   parsers_ino=$(stat -c '%i:%s:%Y' "$parsers_base")
@@ -5867,7 +5887,7 @@ PY
 ) 2>&1
 slp_rc=$?
 row stock-dep-subset-lean-parser $(( slp_rc == 0 )) "$slp_detail"
-rm -rf "$slp_dir" "$slp_home"
+remove "$slp_dir" "$slp_home"
 
 # Canonical external dependency startup roots:
 # 1. Single-target builds over a shared dependency set reuse the warmed `startup/` cache without creating new entries.
@@ -6084,6 +6104,7 @@ LEAN
   # Full build: packs and warms the shared external dependency set (all Dep.* + PreDep).
   cdsr_build "$cdsr_dir/leap-full.log" "" env LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
     bash -c 'exec -a leap "$0" "$@"'
+  settle "$cdsr_dir"
   startup_before=$(ls -1 "$HOME/.cache/leap/startup" | sort)
   [ -n "$startup_before" ] || { echo "expected warmed startup/ entry after full build"; exit 1; }
 
@@ -6210,7 +6231,7 @@ LEAN
 ) 2>&1
 cdsr_rc=$?
 row canonical-dep-startup-roots $(( cdsr_rc == 0 )) "$cdsr_detail"
-rm -rf "$cdsr_dir" "$cdsr_home"
+remove "$cdsr_dir" "$cdsr_home"
 
 # Mixed-build cache stability (#177): a source build of a module in another workspace sharing HOME must not
 # invalidate a warm mixed workspace's still-valid stock `.olean` stand-in and its downstream dependents, while
@@ -6219,7 +6240,7 @@ rm -rf "$cdsr_dir" "$cdsr_home"
 mcs_dir="$w/mixed-cache-stability"
 mcs_home="$w/home-mixed-cache-stability"
 mcs_home_stale="$w/home-mixed-cache-stability-stale"
-rm -rf "$mcs_dir" "$mcs_home" "$mcs_home_stale"
+remove "$mcs_dir" "$mcs_home" "$mcs_home_stale"
 mkdir -p "$mcs_dir/src/MixStab" "$mcs_home/.cache/leap/toolchains" "$mcs_home_stale/.cache/leap/toolchains"
 link_toolchains "$mcs_home"
 link_toolchains "$mcs_home_stale"
@@ -6359,7 +6380,7 @@ PY
 ) 2>&1
 mcs_rc=$?
 row mixed-cache-stability $(( mcs_rc == 0 )) "$mcs_detail"
-rm -rf "$mcs_dir" "$mcs_home" "$mcs_home_stale"
+remove "$mcs_dir" "$mcs_home" "$mcs_home_stale"
 
 # External Lake dependency stand-in provenance: a converted stock `.olean` in an external dependency
 # (both direct and transitive through a source-built external dependency module) must keep
@@ -6490,7 +6511,7 @@ PY
 ) 2>&1
 dsp_rc=$?
 row dep-standin-provenance $(( dsp_rc == 0 )) "$dsp_detail"
-rm -rf "$dsp_dir" "$dsp_home"
+remove "$dsp_dir" "$dsp_home"
 
 # `lake setup-file` + `lean --setup` round-trip over the tiny project.
 sf_dir="$w/setup-file"
@@ -6516,4 +6537,4 @@ PY
 ) 2>&1
 sf_rc=$?
 row setup-file $(( sf_rc == 0 )) "$sf_detail"
-rm -rf "$sf_dir" "$sf_home"
+remove "$sf_dir" "$sf_home"

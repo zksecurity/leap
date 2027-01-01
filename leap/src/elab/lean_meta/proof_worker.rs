@@ -200,7 +200,7 @@ impl Realized {
                 continue;
             }
             let private = e.command.private_realizations.get(n).map(|owner| owner.map(&mut name));
-            names.push((name(*n), e.command.branch_only_realized.contains(n), private));
+            names.push((name(*n), e.command.unreserved_in_proof.contains(n), private));
             if let Some(owner) = e.realization_owner(*n, e.m.env.unseen_index_of(*n)) {
                 owners.push((name(*n), name(owner.name)));
             }
@@ -310,7 +310,7 @@ impl Realized {
                     && (command.realized_by.contains_key(&n) || command.realized_consts.contains(&n)));
                 if on_main { continue; }
                 command.async_realized.insert(n);
-                if branch { command.branch_only_realized.insert(n); }
+                if branch { command.unreserved_in_proof.insert(n); }
                 if let Some(owner) = private { command.private_realizations.insert(n, owner.map(|i| terms.names[i])); }
             }
         }

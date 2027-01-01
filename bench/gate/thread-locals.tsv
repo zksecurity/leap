@@ -1,0 +1,110 @@
+# bench/gate/thread-locals.tsv: audit table of every non-test `thread_local!` static under `leap/` and `kernel/`.
+# Lean tasks run on cooperative fibers multiplexed onto one OS thread (`leap/lean-rt/src/tasks/`). Every static here
+# is audited as either `per-thread` (safe across fiber switches) or `per-fiber` (naming where it is swapped).
+# Columns (tab-separated): FILE, NAME, CLASS (per-thread|per-fiber), SWAP (- or swap site), REASON.
+kernel/src/diagnostic.rs	CALLS	per-thread	-	diagnostic call stack in the kernel crate, which does not depend on the Lean runtime and can never yield to a fiber
+kernel/src/limits.rs	DECLARING	per-thread	-	kernel declaration-limit counters; the kernel crate does not depend on the Lean runtime and can never yield to a fiber
+leap/lean-native/src/emit.rs	MSGS	per-thread	-	LLVM IR emitter scratch table populated and drained synchronously inside emit_function; never yields to a fiber
+leap/lean-rt/src/capi.rs	CURRENT	per-fiber	leap/lean-rt/src/tasks/mod.rs:swap_context	active C-ABI callback runtime pointer; saved and restored per fiber via capi::swap_fiber_state
+leap/lean-rt/src/capi.rs	TRAPPED	per-fiber	leap/lean-rt/src/tasks/mod.rs:swap_context	first trap raised by Lean callbacks inside the fiber's C call; saved and restored per fiber via capi::swap_fiber_state
+leap/lean-rt/src/interp.rs	COMMAND_RUNTIME	per-thread	-	runtime pointer while a command elaborates on this thread; shared by all fibers of that runtime
+leap/lean-rt/src/interp.rs	FILE_NAME_CAPI	per-thread	-	current module file name set per elaboration pass on this thread; read-only across fibers of that module
+leap/lean-rt/src/ir.rs	LOCAL_PACKED_DECODED	per-thread	-	thread-local cache of decoded packed IR tables; pure memoization keyed by table address
+leap/lean-rt/src/obj.rs	BIG_LIVE_DELTA	per-thread	-	thread-local live-object counter delta flushed to the global counter; additive across fibers on one thread
+leap/lean-rt/src/obj.rs	DROPPED_PROMISES	per-thread	-	queue of promises whose last handle dropped on this thread; drained by the scheduler for the thread's runtime
+leap/lean-rt/src/obj.rs	FREE	per-thread	-	thread-local object free-list allocator; shared across all fibers on one OS thread
+leap/lean-rt/src/obj.rs	FREE_IN_USE	per-thread	-	re-entrancy guard around synchronous FREE list operations; never held across a fiber switch
+leap/lean-rt/src/obj.rs	IMMUTABLE_SPAN_CACHE	per-thread	-	memoized immutable region address spans for this process; pure read-only cache
+leap/lean-rt/src/obj.rs	RELEASES	per-thread	-	synchronous iterative drop queue draining nested object releases; never yields to a fiber
+leap/lean-rt/src/prims/uv/handles.rs	CURRENT	per-thread	-	active libuv loop callback context during uv_run; completion paths defer fiber switches while inside_run()
+leap/lean-rt/src/prims/uv/handles.rs	FAILURE	per-thread	-	trap recorded during a synchronous libuv callback inside uv_run; completion paths defer fiber switches while inside_run()
+leap/lean-rt/src/segv.rs	FRAMES	per-thread	-	this thread's runtime pointer and frame-formatter for SIGSEGV reporting; one runtime per OS thread
+leap/lean-rt/src/segv.rs	GUARD	per-fiber	leap/lean-rt/src/tasks/mod.rs:swap_context	active stack guard page range for SIGSEGV stack-overflow detection; switched via segv::run_on
+leap/lean-rt/src/segv.rs	THREAD_GUARD	per-thread	-	OS thread's own stack guard page range; immutable after install and restored when the main fiber runs
+leap/lean-rt/src/tasks/blocking.rs	PENDING_WORK	per-thread	-	thread-local blocking work queue owned by this thread's scheduler; never scoped to a single fiber
+leap/lean-rt/src/tasks/mod.rs	ALARMS	per-thread	-	timer alarm heap owned by this thread's scheduler; multiplexed across all fibers on the thread
+leap/leap-sys/src/uv.rs	LOOP	per-thread	-	thread-local libuv event loop owned by this OS thread's scheduler
+leap/src/build/plan_cache.rs	QUERY_CACHE	per-thread	-	thread-scoped memo of read-only Git queries for one CLI command; never runs inside a Lean fiber
+leap/src/build/startup_files.rs	SNAPSHOTS	per-thread	-	per-process startup pagemap snapshots captured before MADV_DONTNEED and consumed once by record()
+leap/src/cli.rs	LOADED_MANIFESTS	per-thread	-	memoized immutable dependency-set manifests for one CLI command
+leap/src/cli.rs	LOADED_SETS	per-thread	-	memoized immutable dependency sets for one CLI command
+leap/src/elab/hygiene.rs	QUOT	per-thread	-	macro quotation context/scope state, currently shared across fibers on one thread; fiber isolation evaluated in #1800
+leap/src/elab/lean_meta.rs	ALLOW_STARTUP_PACK_CREATE	per-thread	-	process-level build flag set before loading the meta layer; read-only during elaboration
+leap/src/elab/lean_meta.rs	BUILD_MODULES	per-thread	-	immutable set of workspace module names configured for the build process
+leap/src/elab/lean_meta.rs	COMPILE_INSTRUCTIONS	per-thread	-	cumulative instruction counter for compileDecls on this thread; drained by the driver per module
+leap/src/elab/lean_meta.rs	CORE_STATE_ACTIVE	per-fiber	leap/src/elab/lean_meta.rs:TaskContext::exchange	whether the running fiber holds a live Core.State cell; updated via MetaHost::replace_core_state
+leap/src/elab/lean_meta.rs	DEPENDENCY_IMAGES	per-thread	-	loaded dependency module images for this build process; shared across fibers
+leap/src/elab/lean_meta.rs	DIRECT_IMPORTS	per-thread	-	target direct import roots configured before meta-layer load; read-only during elaboration
+leap/src/elab/lean_meta.rs	IMPORTS	per-thread	-	target dependency import roots configured before meta-layer load; read-only during elaboration
+leap/src/elab/lean_meta.rs	INHERITED	per-thread	-	count of zygote-inherited images and mapped build regions set once at lane fork time
+leap/src/elab/lean_meta.rs	INHERITED_EXTERNS	per-thread	-	count of zygote-inherited externs_reached entries set once at lane fork time
+leap/src/elab/lean_meta.rs	LOG_EPOCH	per-thread	-	current constants epoch for the module's append-only RECORDS log; synchronized with env::select_epoch
+leap/src/elab/lean_meta.rs	PROGRAM_ROOTS	per-thread	-	--run-main static import roots configured before runtime start; read-only during execution
+leap/src/elab/lean_meta.rs	RECORDS	per-thread	-	module-level persistent extension record log; shared across tasks in the module (temporarily viewed read-only during synchronous message formatting)
+leap/src/elab/lean_meta.rs	RECORD_REVISION	per-thread	-	monotonic revision counter for the module's extension record log
+leap/src/elab/lean_meta.rs	REGION_HEADERS	per-thread	-	persistent cache of mapped region section headers for this process
+leap/src/elab/lean_meta.rs	RUNNING_PROGRAM	per-thread	-	process-level --run-main flag configured before runtime start
+leap/src/elab/lean_meta.rs	STARTUP_PACK	per-thread	-	mapped read-only startup region pack for this process; immutable once opened
+leap/src/elab/lean_meta.rs	STARTUP_ROOTS	per-thread	-	startup initializer roots configured before runtime start; read-only during elaboration
+leap/src/elab/lean_meta.rs	TERM_ELAB_KINDS	per-thread	-	monotonically grown set of syntax kinds with non-core [term_elab] entries for the current module
+leap/src/elab/lean_meta.rs	TERM_ELAB_KINDS_READY	per-thread	-	initialization latch for TERM_ELAB_KINDS on this thread
+leap/src/elab/lean_meta.rs	TERM_ELAB_KIND_CACHE	per-thread	-	memo table over TERM_ELAB_KINDS invalidated whenever TERM_ELAB_KINDS grows
+leap/src/elab/lean_meta.rs	TOOLCHAIN	per-thread	-	OnceCell holding the process's loaded toolchain dependency images
+leap/src/elab/lean_meta.rs	TOOLCHAIN_RENAMES	per-thread	-	toolchain auxiliary declaration rename table populated once on toolchain load
+leap/src/elab/lean_meta/env.rs	ZYGOTE_ARENA	per-thread	-	zygote MAP_SHARED IR region arena populated in the parent before forking lanes
+leap/src/elab/lean_meta/env/realize.rs	for_context::EMPTY_LAYERED_BASES	per-thread	-	immutable empty Shared<FxHashMap> sentinel cloned on demand
+leap/src/elab/lean_meta/env/realize.rs	for_context::EMPTY_RECORD_LAYERS	per-thread	-	immutable empty Shared<RecordLayers> sentinel cloned on demand
+leap/src/elab/lean_meta/grind.rs	PARAM_CODE_ACTION	per-thread	-	immutable interned Lean Name constant `grind.param.codeAction`
+leap/src/elab/lean_meta/lcnf.rs	COLLECTOR_SCRATCH	per-thread	-	reusable scratch sets taken and returned synchronously inside FVarCollector; never held across a fiber switch
+leap/src/elab/lean_meta/lcnf.rs	INDEX	per-thread	-	single-entry memo table keyed by Obj pointer identity of an immutable LCNF decl array
+leap/src/elab/lean_meta/lcnf_simp.rs	SIMP_SCRATCH	per-thread	-	pooled scratch struct taken by value and returned synchronously around non-yielding LCNF simplification
+leap/src/elab/lean_meta/lend.rs	META_EPOCH	per-thread	-	monotonic cache-invalidation epoch bumped on every meta-layer entry, exit, and fiber switch
+leap/src/elab/lean_meta/lend.rs	SLOT	per-fiber	leap/src/elab/lean_meta.rs:MetaHost::switch_task	mutual borrow slot between Meta and Elab; exchanged per fiber via lend::Hold::exchange
+leap/src/elab/lean_meta/lrat.rs	format_to_string::FORMAT_BUF	per-thread	-	reusable byte buffer borrowed only during synchronous LRAT proof formatting; never yields
+leap/src/elab/lean_meta/lrat.rs	sat_trace_enabled::SAT_TRACE_KEYS	per-thread	-	immutable interned Lean Name constants for trace.Meta.Tactic.sat and profiler options
+leap/src/elab/lean_meta/meters.rs	COUNTS	per-thread	-	exclusive boundary profiler; totals and active category currently shared per thread; fiber isolation evaluated in #1800
+leap/src/elab/lean_meta/meters.rs	ENABLED	per-thread	-	process-level LEAP_PROFILE_META flag enabled once before profiling
+leap/src/elab/lean_meta/meters.rs	PUBLICATIONS	per-thread	-	cumulative profiling table of extension publication timings per thread
+leap/src/elab/lean_meta/options.rs	CHECK_CACHE_HITS	per-thread	-	immutable interned Lean Name constant `debug.synthInstance.checkCacheHits`
+leap/src/elab/lean_meta/options.rs	IGNORE_BORROW_ANNOTATION	per-thread	-	immutable interned Lean Name constant `compiler.ignoreBorrowAnnotation`
+leap/src/elab/lean_meta/options.rs	INHERITED	per-thread	-	inherited Lean options snapshot for native callbacks, currently shared across fibers on one thread; fiber isolation evaluated in #1800
+leap/src/elab/lean_meta/options.rs	SMART_UNFOLDING	per-thread	-	immutable interned Lean Name constant `smartUnfolding`
+leap/src/elab/lean_meta/precompiled.rs	EXPORT_HANDLES	per-thread	-	process-lifetime dlopen handles keeping loaded @[export] symbol addresses valid
+leap/src/elab/lean_meta/precompiled.rs	LOADED	per-thread	-	set of precompiled modules already loaded into this process
+leap/src/elab/lean_meta/precompiled.rs	LOADED_EXPORTS	per-thread	-	table of loaded @[export] C symbol addresses keyed by owner module; lookup resolves against the active host's visible modules
+leap/src/elab/lean_meta/precompiled.rs	NATIVES	per-thread	-	process-level map of precompiled module native link-input libraries configured before elaboration
+leap/src/elab/lean_meta/precompiled.rs	NATIVES_LOADED	per-thread	-	set of native link-input shared libraries already dlopen'd into this process
+leap/src/elab/lean_meta/precompiled.rs	PRECOMPILED	per-thread	-	process-level set of modules Lake precompiles, configured before elaboration
+leap/src/elab/lean_meta/precompiled.rs	STARTUP_SCOPE	per-thread	-	process-level startup module filter set during startup precompiled install before elaboration
+leap/src/elab/lean_meta/syntax.rs	LARGE	per-thread	-	append-only intern table mapping large Lean syntax positions to u32 indices for this thread
+leap/src/elab/lean_meta/syntax/pretty.rs	PP_OPT_KEYS	per-thread	-	immutable interned Lean Name constants for PrettyPrinter options
+leap/src/elab/lean_meta/terms.rs	eq::SEEN	per-thread	-	pooled cycle-avoidance set taken by value into SeenGuard and returned on drop during synchronous expr equality
+leap/src/elab/lean_meta/terms.rs	eq_native_lean::SEEN	per-thread	-	pooled cycle-avoidance set taken by value into SeenGuard and returned on drop during synchronous native/Lean expr equality
+leap/src/elab/stx_tmpl.rs	PARSED	per-thread	-	memo table of parsed static syntax templates keyed by &'static str pointer address
+leap/src/info.rs	lookup::MEMO	per-thread	-	direct-mapped reducibility cache keyed by (version, Name); pure memoization safe across fibers
+leap/src/instr.rs	BACKGROUND	per-thread	-	cumulative background thread user-instruction counter for this OS thread
+leap/src/instr.rs	BACKGROUND_CPU	per-thread	-	cumulative background CPU time counter for this OS thread
+leap/src/instr.rs	BACKGROUND_CYCLES	per-thread	-	cumulative background cycle counter for this OS thread
+leap/src/instr.rs	CYCLES_THREADS	per-thread	-	OS thread perf_event cycles counter descriptor
+leap/src/instr.rs	EXCLUDED	per-thread	-	cumulative excluded user instructions for this OS thread
+leap/src/instr.rs	EXCLUDING	per-thread	-	active excluded-instruction span state, currently shared across fibers on one thread; fiber isolation evaluated in #1800
+leap/src/instr.rs	FD	per-thread	-	OS thread perf_event user-instruction counter descriptor
+leap/src/instr.rs	FD_THREADS	per-thread	-	OS thread + ended-children perf_event user-instruction counter descriptor
+leap/src/instr.rs	TOOLS	per-thread	-	cumulative external-tool instruction counter for this OS thread
+leap/src/instr.rs	TOOLS_CPU	per-thread	-	cumulative external-tool CPU time counter for this OS thread
+leap/src/instr.rs	TOOLS_CYCLES	per-thread	-	cumulative external-tool cycle counter for this OS thread
+leap/src/instr.rs	UNCHARGED	per-thread	-	cumulative uncharged instruction counter for this OS thread
+leap/src/instr.rs	UNSOUND	per-thread	-	OS thread perf-counter soundness flag cleared on fork
+leap/src/kernel/worker.rs	SLOT	per-thread	-	kernel-worker slot served by this dedicated kernel worker thread; never runs Lean fibers
+leap/src/meta/discr.rs	empty_values::EMPTY	per-thread	-	immutable empty Arc<Vec<u32>> sentinel cloned on demand
+leap/src/meta/discr.rs	new::EMPTY	per-thread	-	immutable empty Trie sentinel cloned on demand
+leap/src/meta/ex.rs	HAS_PENDING	per-fiber	leap/src/elab/lean_meta.rs:TaskContext::exchange	fast-path flag mirroring PENDING; updated per fiber via meta::swap_pending
+leap/src/meta/ex.rs	PENDING	per-fiber	leap/src/elab/lean_meta.rs:TaskContext::exchange	swallowed runtime exception re-raised on next limit check; swapped per fiber via meta::swap_pending
+leap/src/parse/module.rs	RAW_HEADER_GRAMMAR	per-thread	-	memoized read-only Lean module header grammar used synchronously during header parsing
+leap/src/parse/tokens.rs	TOKENS	per-thread	-	append-only &'static str token intern table for this thread
+leap/src/stack.rs	BASE	per-fiber	leap/src/elab/lean_meta.rs:MetaHost::switch_task	stack top used by stack::ok() limit checks; switched to the running fiber's stack via stack::switch
+leap/src/stack.rs	EXCEEDED	per-thread	-	stack-limit exceeded flag, currently shared across fibers on one thread; fiber isolation evaluated in #1800
+leap/src/stack.rs	THREAD_BASE	per-thread	-	OS thread's own stack top recorded at thread start; restored when switching back to the thread's fiber
+leap/src/tactic_dump.rs	RECORDER	per-thread	-	process-level divergence-probe recorder initialized once before elaboration
+leap/src/term.rs	expr_equal::SEEN	per-thread	-	pooled cycle-avoidance set taken by value into SeenGuard and returned on drop during synchronous expr equality
+leap/src/units.rs	UNITS	per-thread	-	per-thread heartbeat-unit path counters accumulated for the OS thread

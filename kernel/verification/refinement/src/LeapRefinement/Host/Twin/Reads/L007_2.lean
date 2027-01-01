@@ -7,8 +7,10 @@ public import LeapRefinement.Host.Twin.Reads.L000_8
 public import LeapRefinement.Host.Twin.Reads.L001_1
 public import LeapRefinement.Host.Twin.Reads.L002_2
 public import LeapRefinement.Host.Twin.Reads.L002_5
+public import LeapRefinement.Host.Twin.Reads.L002_6
 public import LeapRefinement.Host.Twin.Reads.L003_6
 public import LeapRefinement.Host.Twin.Reads.L004_2
+public import LeapRefinement.Host.Twin.Reads.L004_6
 public import LeapRefinement.Host.Twin.Reads.L006_0
 public import LeapRefinement.Host.Twin.Reads.L006_1
 public import LeapRefinement.Host.Twin.Reads.L006_2
@@ -20,6 +22,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.inductive.ind_app.closure_3.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.inductive.may_have_nested_loop0_loop0_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.inductive.projected_field
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.inductive.reject_block_nested_names
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.inductive.reject_omitted_reductions_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.inductive.uniform
@@ -29,5 +32,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.native.fix_f
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.nbe.Engine.levels_eq
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.nbe.Engine.sparse_key
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.nbe.Engine.subst_list
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.nbe.string_schema.matches_schema.closure_11.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L007_2

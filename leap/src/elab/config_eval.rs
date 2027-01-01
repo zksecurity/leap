@@ -486,7 +486,7 @@ impl<C: Core> Elab<C> {
             match self.m.st_ref().names.display(e.kind()).as_str() {
                 "Lean.Elab.ConfigEval.configEntryOmit" => {
                     for f in e.arg(1).args().iter().filter(|a| a.is_ident()) {
-                        let n = f.ident_name().unwrap();
+                        let n = f.get_id();
                         view.omit.push(self.m.st().names.erase_macro_scopes(n));
                     }
                 }

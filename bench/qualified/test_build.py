@@ -1,6 +1,7 @@
 """build.py's records: which builds are measurements, with validate-part.sh, stock-wall.py and run.sh stood in."""
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -81,6 +82,36 @@ sys.exit({exit})
             records, _ = self.unit(arm, name, script, body)
             self.assertTrue(records and not any(r['ok'] for r in records), name)
             self.assertIn('exited 2', records[0]['why'])
+
+    def lean_file(self, peak=7, fails=''):
+        """unit()'s records of `lean FILE`, whose sampled.sh, given PEAK CPUS WINDOW -- CMD, does CMD and leaves PEAK, and whose lean-file.py FAILS at that step."""
+        did = []
+
+        def run(command, **options):
+            args = [str(c) for c in command]
+            sampled = args[0] == 'bash'
+            if sampled:
+                self.assertEqual((Path(args[1]).name, args[5]), ('sampled.sh', '--'))
+                Path(args[2]).write_text(f'{peak} 9')
+                args = args[6:]
+            self.assertEqual([args[0], args[1], Path(args[2]).name, args[3]], ['python3', '-B', 'lean-file.py', 'stock'])
+            did.append((args[4], sampled, args[5]))
+            Path(args[6]).write_text(json.dumps({'wallSeconds': 0.2}))
+            return subprocess.CompletedProcess(args, int(args[4] == fails))
+        with mock.patch.object(build.subprocess, 'run', run):
+            records = self.unit('stock', 'lean-file', 'bench/sampled.sh', '')[0]
+        return records, did
+
+    def test_lean_on_a_file_is_read_in_a_filled_and_in_a_new_home(self):
+        records, did = self.lean_file()
+        self.assertEqual([(r['cache'], r['ok'], r['why'], r['window'], r['peakCgroup']) for r in records],
+                         [(c, True, None, {'wallSeconds': 0.2}, 7) for c in ('filled', 'new')])
+        # The warm-up is in no peak, and all three have one directory.
+        self.assertEqual([d[:2] for d in did], [('warm-up', False), ('filled', True), ('new', True)])
+        self.assertEqual(len({at for *_, at in did}), 1)
+        self.assertEqual([r['why'] for r in self.lean_file(fails='warm-up')[0]], ['lean-file.py warm-up exited 1'] * 2)
+        self.assertEqual([r['why'] for r in self.lean_file(fails='new')[0]], [None, 'lean-file.py new exited 1'])
+        self.assertEqual([r['why'] for r in self.lean_file(peak=0)[0]], ['its memory was not sampled'] * 2)
 
     EDITED = {'edit': "info: U/Basic.lean:7:0: 'editN' depends on axioms: [propext]\n[1/2] Built U.Basic (1s)\n[2/2] Built U (1s)",
               'project-edit': 'info: CompPoly/A.lean:7:0: editN (a b : ℕ) : a + b = b + a\n[1/3] Built CompPoly.A (1s)\n[2/3] Built CompPoly.B (1s)\n[3/3] Built CompPoly (1s)'}

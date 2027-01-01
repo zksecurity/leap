@@ -1,0 +1,1 @@
+- **The first command in a project with Mathlib starts sooner.** Since 0.20 leap ran Lake to read such a project's configuration, though a release brings the evaluated ones of Mathlib and ProofWidgets.

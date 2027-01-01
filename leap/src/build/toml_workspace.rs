@@ -1366,7 +1366,7 @@ fn canonicalize_observed(obs: &mut super::plan_cache::ObservedRecorder, path: &P
     obs.canonicalize(path)
 }
 
-const PKG_CONFIG_CACHE_VERSION: u32 = 1;
+const PKG_CONFIG_CACHE_VERSION: u32 = 2;
 
 /// Serialized `LeanConfig` extracted from a `lakefile.lean` package by `LakeOptions`.
 #[derive(Deserialize, Serialize, Clone)]
@@ -1393,6 +1393,25 @@ pub struct CachedLeanCfg {
     pub requires_module_system: bool,
 }
 
+/// A target that a library or executable needs first (`LakeOptions.neededTargetsJ`): of its own package when `package` is absent.
+#[derive(Deserialize, Serialize, Clone)]
+pub struct CachedNeed {
+    pub package: Option<String>,
+    pub name: String,
+    pub facet: Option<String>,
+}
+
+fn cached_needs_to_keys(needs: &[CachedNeed]) -> Option<Vec<BuildKey>> {
+    needs.iter().map(|need| {
+        let owner = need.package.as_deref().map_or(Some(LeanName::anonymous()), LeanName::parse)?;
+        let target = BuildKey::PackageTarget(owner, LeanName::parse(&need.name)?);
+        Some(match &need.facet {
+            Some(facet) => BuildKey::Facet(Box::new(target), LeanName::parse(facet)?),
+            None => target,
+        })
+    }).collect()
+}
+
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct CachedLibCfg {
@@ -1405,6 +1424,8 @@ pub struct CachedLibCfg {
     #[serde(default)]
     pub precompile_imports: bool,
     pub has_extra_deps: bool,
+    /// Those of its package and `extraDepTargets` too.
+    pub needs: Vec<CachedNeed>,
     /// Absent from the package configurations of toolchain sets published before it: Lake's default, `leanArts`.
     #[serde(default)]
     pub elab_only_default: bool,
@@ -1421,6 +1442,8 @@ pub struct CachedExeCfg {
     pub root: String,
     pub exe_name: String,
     pub has_extra_deps: bool,
+    /// Those of its package and `extraDepTargets` too.
+    pub needs: Vec<CachedNeed>,
     #[serde(default)]
     pub support_interpreter: bool,
     #[serde(default)]
@@ -1481,10 +1504,6 @@ pub struct CachedPkgConfig {
     pub precompile_imports: bool,
     pub more_global_server_args: Vec<String>,
     pub has_extra_dep_targets: bool,
-    /// Whether a target may need Lean code of the workspace first (`needsJ?`), which is Lake's to say. Absent from the package
-    /// configurations of toolchain sets published before it.
-    #[serde(default)]
-    pub may_need_lean: bool,
     pub has_extern_libs: bool,
     /// Absent from package configurations of toolchain sets published before native executable metadata was added.
     #[serde(default)]
@@ -1508,6 +1527,8 @@ pub struct ExtractedPkgConfig {
     pub rel_config_file: String,
     #[serde(default)]
     pub lake_opts: Vec<(String, String)>,
+    /// The package's place in the workspace that was loaded ([`place_of`]).
+    pub place: String,
     pub pkg: CachedPkgConfig,
 }
 
@@ -1572,7 +1593,6 @@ fn cached_pkg_to_parsed(
     ws_idx: u64,
     assigned_name: Option<LeanName>,
 ) -> Option<ParsedPkgCfg> {
-    if c.may_need_lean { return None; }
     let orig_name = LeanName::parse(&c.orig_name)?;
     let base_name = assigned_name.unwrap_or_else(|| orig_name.clone());
     let key_name = base_name.push_num(ws_idx);
@@ -1597,7 +1617,7 @@ fn cached_pkg_to_parsed(
             precompile_imports: lib.precompile_imports,
             has_extra_deps: lib.has_extra_deps,
             extra_dep_targets: Vec::new(),
-            needs: Vec::new(),
+            needs: cached_needs_to_keys(&lib.needs)?,
             elab_only_default: lib.elab_only_default,
             custom_native_facet: lib.custom_native_facet.clone(),
             lean: cached_lean_cfg_to_parsed(&lib.lean)?,
@@ -1612,7 +1632,7 @@ fn cached_pkg_to_parsed(
             exe_name: exe.exe_name.clone(),
             has_extra_deps: exe.has_extra_deps,
             extra_dep_targets: Vec::new(),
-            needs: Vec::new(),
+            needs: cached_needs_to_keys(&exe.needs)?,
             support_interpreter: exe.support_interpreter,
             shared_lean: exe.shared_lean,
             exe_only_link_args: exe.exe_only_link_args.clone(),
@@ -1675,9 +1695,19 @@ fn cached_pkg_to_parsed(
     })
 }
 
+/// A package's place in a workspace, as `LakeOptions.pkgConfigJ` says it: its name there and its number. A configuration can look at it
+/// (`__name__`), and be another one elsewhere. The root's is the same in every workspace.
+fn place_of(ws_idx: u64, assigned_name: Option<&LeanName>) -> String {
+    match assigned_name {
+        Some(name) if ws_idx > 0 => name.push_num(ws_idx).to_string_escaped(),
+        _ => String::from("0"),
+    }
+}
+
 /// Content key for a `lakefile.lean` package configuration: covers format version, toolchain key,
 /// host OS/arch, BLAKE3 of `lakefile.lean` bytes, and sorted `lakeOpts` passed by the parent `require`.
-pub fn package_config_key(toolchain_key: &str, source_bytes: &[u8], lake_opts: &[(String, String)]) -> String {
+/// `place` is where the package was evaluated ([`place_of`]); none for a configuration that is the same everywhere.
+pub fn package_config_key(toolchain_key: &str, source_bytes: &[u8], lake_opts: &[(String, String)], place: Option<&str>) -> String {
     let mut sorted_opts = lake_opts.to_vec();
     sorted_opts.sort();
     let mut h = blake3::Hasher::new();
@@ -1691,6 +1721,7 @@ pub fn package_config_key(toolchain_key: &str, source_bytes: &[u8], lake_opts: &
         h.update(k.as_bytes()).update(b" ");
         h.update(v.as_bytes()).update(b" ");
     }
+    if let Some(place) = place { h.update(place.as_bytes()); }
     h.finalize().to_hex()[..32].to_owned()
 }
 
@@ -1765,25 +1796,22 @@ fn is_standard_lake_env(name: &str) -> bool {
     )
 }
 
-fn pkg_config_search_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(root) = crate::cli::exe_root() {
-        let p = root.join("programs/package-configs");
-        if p.is_dir() {
-            dirs.push(p);
-        }
-    }
-    if let Some(tc) = std::env::var_os("LEAP_TOOLCHAIN") {
-        let p = PathBuf::from(tc).join("package-configs");
-        if p.is_dir() && !dirs.contains(&p) {
-            dirs.push(p);
-        }
+/// Where evaluated configurations are, those of every place and those of their own.
+enum PkgConfigDir {
+    /// A release's: each for every place.
+    Shipped(PathBuf),
+    /// The user's cache: each for the place where it was evaluated ([`place_of`]).
+    Evaluated(PathBuf),
+}
+
+fn pkg_config_search_dirs() -> Vec<PkgConfigDir> {
+    let mut shipped: Vec<PathBuf> = Vec::new();
+    for root in [crate::cli::exe_root().map(|root| root.join("programs")), std::env::var_os("LEAP_TOOLCHAIN").map(PathBuf::from)].into_iter().flatten() {
+        let dir = root.join("package-configs");
+        if dir.is_dir() && !shipped.contains(&dir) { shipped.push(dir); }
     }
     let user = crate::elab::lean_meta::cache_dir().join("package-configs");
-    if user.is_dir() && !dirs.contains(&user) {
-        dirs.push(user);
-    }
-    dirs
+    shipped.into_iter().map(PkgConfigDir::Shipped).chain(std::iter::once(PkgConfigDir::Evaluated(user))).collect()
 }
 
 fn write_pkg_config_entry(dir: &Path, key: &str, entry: &LeanPkgCacheEntry) -> std::io::Result<()> {
@@ -1794,14 +1822,18 @@ fn write_pkg_config_entry(dir: &Path, key: &str, entry: &LeanPkgCacheEntry) -> s
 }
 
 /// Write a pre-evaluated bundled `lakefile.lean` package config entry (with no extra env/file dependencies)
-/// into `dir/<key>.json` during `bundle-programs`.
+/// into `dir/<key>.json` during `bundle-programs`: an error when a project would not take it, and start Lake instead.
 pub fn write_bundled_pkg_config(
     dir: &Path,
     toolchain_key: &str,
     source_bytes: &[u8],
     extracted: &ExtractedPkgConfig,
 ) -> std::io::Result<String> {
-    let key = package_config_key(toolchain_key, source_bytes, &extracted.lake_opts);
+    // It is evaluated once for every place.
+    for word in ["__name__", "_package", "nameExt", "keyName"] {
+        if source_bytes.windows(word.len()).any(|w| w == word.as_bytes()) { return Err(std::io::Error::other(format!("it can depend on its place, by `{word}`"))); }
+    }
+    let key = package_config_key(toolchain_key, source_bytes, &extracted.lake_opts, None);
     let entry = LeanPkgCacheEntry {
         version: PKG_CONFIG_CACHE_VERSION,
         pkg: extracted.pkg.clone(),
@@ -1809,6 +1841,12 @@ pub fn write_bundled_pkg_config(
         extra_files: Vec::new(),
     };
     write_pkg_config_entry(dir, &key, &entry)?;
+    let taken = (|| {
+        let opts = extracted.lake_opts.iter().map(|(k, v)| Some((LeanName::parse(k)?, v.clone()))).collect::<Option<Vec<_>>>()?;
+        let mut obs = super::plan_cache::ObservedRecorder::new();
+        lookup_lean_pkg_config(&mut obs, &[PkgConfigDir::Shipped(dir.to_path_buf())], toolchain_key, PathBuf::from(&extracted.pkg_dir), source_bytes, &opts, 1, None)
+    })();
+    if taken.is_none() { return Err(std::io::Error::other("no project would take this configuration")); }
     Ok(key)
 }
 
@@ -1950,7 +1988,7 @@ pub fn store_lean_pkg_configs(toolchain_key: &str, configs: &[ExtractedPkgConfig
         extra_files.sort_by(|a, b| a.0.cmp(&b.0));
         extra_files.dedup();
 
-        let key = package_config_key(toolchain_key, &source_bytes, &cfg.lake_opts);
+        let key = package_config_key(toolchain_key, &source_bytes, &cfg.lake_opts, Some(&cfg.place));
         let entry = LeanPkgCacheEntry {
             version: PKG_CONFIG_CACHE_VERSION,
             pkg: cfg.pkg.clone(),
@@ -1967,6 +2005,7 @@ fn read_observed_bytes(obs: &mut super::plan_cache::ObservedRecorder, path: &Pat
 
 fn lookup_lean_pkg_config(
     obs: &mut super::plan_cache::ObservedRecorder,
+    dirs: &[PkgConfigDir],
     toolchain_key: &str,
     pkg_dir: PathBuf,
     source_bytes: &[u8],
@@ -1985,10 +2024,13 @@ fn lookup_lean_pkg_config(
         .iter()
         .map(|(k, v)| (k.to_string_escaped(), v.clone()))
         .collect();
-    let key = package_config_key(toolchain_key, source_bytes, &opts_pairs);
-    let file_name = format!("{key}.json");
-    for dir in pkg_config_search_dirs() {
-        let candidate = dir.join(&file_name);
+    let place = place_of(ws_idx, assigned_name.as_ref());
+    for dir in dirs {
+        let (dir, place, shipped) = match dir {
+            PkgConfigDir::Shipped(dir) => (dir, None, true),
+            PkgConfigDir::Evaluated(dir) => (dir, Some(place.as_str()), false),
+        };
+        let candidate = dir.join(format!("{}.json", package_config_key(toolchain_key, source_bytes, &opts_pairs, place)));
         let Ok(bytes) = std::fs::read(&candidate) else { continue };
         let Ok(entry) = serde_json::from_slice::<LeanPkgCacheEntry>(&bytes) else { continue };
         if entry.version != PKG_CONFIG_CACHE_VERSION {
@@ -2014,7 +2056,10 @@ fn lookup_lean_pkg_config(
                 }
             }
         }
-        return cached_pkg_to_parsed(&entry.pkg, pkg_dir, ws_idx, assigned_name);
+        let mut parsed = cached_pkg_to_parsed(&entry.pkg, pkg_dir, ws_idx, assigned_name)?;
+        // Loaded alone, a package is the root, at another place than it has here, which its targets can read.
+        if ws_idx > 0 { parsed.standalone_safe = shipped && lean_lakefile_standalone_safe(source_str); }
+        return Some(parsed);
     }
     None
 }
@@ -2045,7 +2090,7 @@ fn resolve_config_file(obs: &mut super::plan_cache::ObservedRecorder, pkg_dir: &
     canonicalize_observed(obs, &toml_path).map(ConfigFile::Toml)
 }
 
-/// Whether a dependency `lakefile.lean` avoids workspace/root-sensitive APIs that behave
+/// Whether a shipped dependency `lakefile.lean` avoids workspace/root-sensitive APIs that behave
 /// differently when loaded as a standalone 1-package root workspace.
 fn lean_lakefile_standalone_safe(text: &str) -> bool {
     const WORKSPACE_TOKENS: &[&str] = &[
@@ -2081,11 +2126,7 @@ fn load_pkg_config(
         }
         ConfigFile::Lean(path) => {
             let bytes = read_observed_bytes(obs, &path)?;
-            let mut parsed = lookup_lean_pkg_config(obs, toolchain_key, pkg_dir.clone(), &bytes, lake_opts, ws_idx, assigned_name)?;
-            if ws_idx > 0 {
-                let text = std::str::from_utf8(&bytes).unwrap_or("");
-                parsed.standalone_safe = lean_lakefile_standalone_safe(text);
-            }
+            let parsed = lookup_lean_pkg_config(obs, &pkg_config_search_dirs(), toolchain_key, pkg_dir.clone(), &bytes, lake_opts, ws_idx, assigned_name)?;
             (path, parsed)
         }
     };
@@ -3307,7 +3348,6 @@ mod tests {
                 precompile_imports: false,
                 more_global_server_args: Vec::new(),
                 has_extra_dep_targets: false,
-                may_need_lean: false,
                 has_extern_libs: false,
                 has_native_exe_meta: true,
                 enable_artifact_cache: None,
@@ -3370,11 +3410,14 @@ mod tests {
         assert!(lakefile_imports_are_toolchain_only("import Lake\nopen Lake DSL\npackage foo where\n"));
         assert!(lakefile_imports_are_toolchain_only("import Lake\nimport Lean.Data.Json\nimport Init.System.IO\nimport Std\n"));
         assert!(!lakefile_imports_are_toolchain_only("import Lake\nimport MyLocalHelper\n"));
-        let k1 = package_config_key("tc1", b"package foo", &[("a".into(), "1".into()), ("b".into(), "2".into())]);
-        let k2 = package_config_key("tc1", b"package foo", &[("b".into(), "2".into()), ("a".into(), "1".into())]);
-        let k3 = package_config_key("tc2", b"package foo", &[("a".into(), "1".into()), ("b".into(), "2".into())]);
-        let k4 = package_config_key("tc1", b"package bar", &[("a".into(), "1".into()), ("b".into(), "2".into())]);
-        let k5 = package_config_key("tc1", b"package foo", &[]);
+        let k1 = package_config_key("tc1", b"package foo", &[("a".into(), "1".into()), ("b".into(), "2".into())], None);
+        let k2 = package_config_key("tc1", b"package foo", &[("b".into(), "2".into()), ("a".into(), "1".into())], None);
+        let k3 = package_config_key("tc2", b"package foo", &[("a".into(), "1".into()), ("b".into(), "2".into())], None);
+        let k4 = package_config_key("tc1", b"package bar", &[("a".into(), "1".into()), ("b".into(), "2".into())], None);
+        let k5 = package_config_key("tc1", b"package foo", &[], None);
+        let at = |place| package_config_key("tc1", b"package foo", &[], Some(place));
+        assert!(at("foo.1") != at("foo.2") && at("foo.1") != k5 && at("0") != k5);
+        assert_eq!((place_of(0, None), place_of(0, LeanName::parse("foo").as_ref()), place_of(3, LeanName::parse("foo").as_ref())), ("0".into(), "0".into(), "foo.3".into()));
         assert_eq!(k1, k2);
         assert_ne!(k1, k3);
         assert_ne!(k1, k4);
@@ -3609,6 +3652,7 @@ scope = "org"
             pkg_dir: root.display().to_string(),
             rel_config_file: String::from("lakefile.lean"),
             lake_opts: Vec::new(),
+            place: String::from("0"),
             pkg: CachedPkgConfig {
                 orig_name: String::from("RacePkg"),
                 bootstrap: false,
@@ -3623,7 +3667,6 @@ scope = "org"
                 precompile_imports: false,
                 more_global_server_args: Vec::new(),
                 has_extra_dep_targets: false,
-                may_need_lean: false,
                 has_extern_libs: false,
                 has_native_exe_meta: true,
                 enable_artifact_cache: None,
@@ -3661,8 +3704,8 @@ scope = "org"
         store_lean_pkg_configs(&tc_key, std::slice::from_ref(&cfg), &obs);
 
         let cache_dir = crate::elab::lean_meta::cache_dir().join("package-configs");
-        let edited_key = package_config_key(&tc_key, edited, &[]);
-        let orig_key = package_config_key(&tc_key, orig, &[]);
+        let edited_key = package_config_key(&tc_key, edited, &[], Some("0"));
+        let orig_key = package_config_key(&tc_key, orig, &[], Some("0"));
         let edited_cached = cache_dir.join(format!("{edited_key}.json"));
         let orig_cached = cache_dir.join(format!("{orig_key}.json"));
         assert!(!edited_cached.exists(), "must not cache old pkg config under edited lakefile.lean key");
@@ -3679,13 +3722,13 @@ scope = "org"
 
         let mut rec1 = crate::build::plan_cache::ObservedRecorder::new();
         assert!(
-            lookup_lean_pkg_config(&mut rec1, &tc_key, root.clone(), orig, &[], 0, None).is_some(),
+            lookup_lean_pkg_config(&mut rec1, &pkg_config_search_dirs(), &tc_key, root.clone(), orig, &[], 0, None).is_some(),
             "package config must hit while stat-only optional file remains absent"
         );
         std::fs::write(&opt_cfg, b"enabled = true\n").unwrap();
         let mut rec2 = crate::build::plan_cache::ObservedRecorder::new();
         assert!(
-            lookup_lean_pkg_config(&mut rec2, &tc_key, root.clone(), orig, &[], 0, None).is_none(),
+            lookup_lean_pkg_config(&mut rec2, &pkg_config_search_dirs(), &tc_key, root.clone(), orig, &[], 0, None).is_none(),
             "creating stat-only optional file must invalidate cached package config"
         );
 
