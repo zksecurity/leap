@@ -86,7 +86,7 @@ v4.37.0	v4.36.0	port	Init/Meta/Defs.lean	c58311518e3a	065574b0b9e7	c380b687e486	
 v4.37.0	v4.36.0	port	Init/Prelude.lean	7ce2fe6965b8	1da3c2322a2d	726319a3e8c9	the cited functions on syntax positions are the same in both
 v4.37.0	v4.36.0	port	Init/System/IO.lean	39cb5bce48d9	955ab59db3b6	cea5e86fad65	processes stay on lean-4.36's own implementation (runtime/process.cpp); the merge adds only C ABI IO.Error/Task helpers and fiber command turns
 v4.37.0	v4.36.0	port	Lean/AddDecl.lean	342692841403	593a87cae4f4	24e16f703a4d	4.37 changes only how maxRecDepth is passed to the kernel; the registration of namespaces is the same
-v4.37.0	v4.36.0	port	Lean/Attributes.lean	898669687e76	aba843d6d947	83c9aacaac97	4.37 adds automationAttrsRef for its further reports of deprecated names; lookups in module entries give the same result
+v4.37.0	v4.36.0	port	Lean/Attributes.lean	898669687e76	aba843d6d947	8cae6d8ad57a	4.37 adds automationAttrsRef for its further reports of deprecated names; lookups in module entries give the same result
 v4.37.0	v4.36.0	port	Lean/Compiler/IR/Checker.lean	327007d2a3b6	b8596d1ee67a	aac0fb35313d	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Compiler/LCNF/EmitC.lean	7aa0d50562a3	297998c5327e	0198280ce514	the initializers and main that leap writes for a native program are the same, read from 4.36's module data, which has five fields before its flag; 4.37 only writes Nat literals of 64 bits in another way, in code that Lean's own emitter makes
 v4.37.0	v4.36.0	port	Lean/Compiler/LCNF/InferBorrow.lean	02b3801c0b46	30562118ea19	be58981f78fd	4.37 owns allocated literals (literalResult); lean-4.36's worklists do not, and the merge leaves them as they were
@@ -95,11 +95,11 @@ v4.37.0	v4.36.0	port	Lean/Data/Lsp/Internal.lean	37f897753c9b	be8c32f3eaac	e4b90
 v4.37.0	v4.36.0	port	Lean/Data/Lsp/LanguageFeatures.lean	afde4fc7070d	d383bbb447d2	9553b236a821	4.37 adds markup token types and modifiers; leap 4.36 sends 4.36's types, by Lean's own numbers
 v4.37.0	v4.36.0	port	Lean/Data/Name.lean	-	751882317ce7	2891bfe2c905	4.36 has Name.hasNum in addition; hash and quickCmp are the same
 v4.37.0	v4.36.0	port	Lean/Elab/App.lean	52df47469968	64fab100533f	64bbc6636408	lean-4.36's own code, which this merge leaves as it was
-v4.37.0	v4.36.0	port	Lean/Elab/Attributes.lean	bf972083cda6	723e6baf49f5	7d49b461a77d	4.37 adds declAttrsStx? for its further reports of deprecated names
-v4.37.0	v4.36.0	port	Lean/Elab/BuiltinCommand.lean	08fedb60cf2c	251278b287f8	30c320a8cdeb	without_check_deprecated and the alternatives of deprecated_syntax are 4.37 only, and lean-4.36 does not have them
+v4.37.0	v4.36.0	port	Lean/Elab/Attributes.lean	bf972083cda6	723e6baf49f5	10c83d58668f	4.37 adds declAttrsStx? for its further reports of deprecated names
+v4.37.0	v4.36.0	port	Lean/Elab/BuiltinCommand.lean	08fedb60cf2c	251278b287f8	0b9a2983810a	without_check_deprecated and the alternatives of deprecated_syntax are 4.37 only, and lean-4.36 does not have them
 v4.37.0	v4.36.0	port	Lean/Elab/BuiltinTerm.lean	adcc15389115	b59112278eab	f04d43025df0	4.37 replaces mkFreshTypeMVarFor with mkLitTypeFor in elabNumLit/elabScientificLit and adds checkDeprecatedCore/checkDeprecatedOpenedName; lean-4.36 matches 4.36
-v4.37.0	v4.36.0	port	Lean/Elab/DeclModifiers.lean	84e5d22ebf80	d6096f1530ed	ea0d7e8c6e96	4.37 adds checks and contexts for reports of deprecated names and syntax, as for do elements; leap 4.36 reports them where 4.36 does
-v4.37.0	v4.36.0	port	Lean/Elab/Declaration.lean	cffeca7f3d24	f6c7266ca2cc	7d49b461a77d	4.37 adds checks and contexts for reports of deprecated names and syntax, as for do elements; leap 4.36 reports them where 4.36 does
+v4.37.0	v4.36.0	port	Lean/Elab/DeclModifiers.lean	84e5d22ebf80	d6096f1530ed	4fad775bf9aa	4.37 adds checks and contexts for reports of deprecated names and syntax, as for do elements; leap 4.36 reports them where 4.36 does
+v4.37.0	v4.36.0	port	Lean/Elab/Declaration.lean	cffeca7f3d24	f6c7266ca2cc	10c83d58668f	4.37 adds checks and contexts for reports of deprecated names and syntax, as for do elements; leap 4.36 reports them where 4.36 does
 v4.37.0	v4.36.0	port	Lean/Elab/Deriving/Basic.lean	2f8fa2673c37	f0b97fb699ed	47d7933f3b91	delta deriving names its instance as 4.36 does; the rest is 4.37's further reports of deprecated names
 v4.37.0	v4.36.0	port	Lean/Elab/MutualDef.lean	4ad35a0fdca8	87a2ce0fff42	7d2ebdc4a20f	4.37 also records whether a declaration's value is a proof (DeclValueInfo), which 4.36 does not; the passes of instantiateMVars are the same
 v4.37.0	v4.36.0	port	Lean/Elab/PatternVar.lean	a615baaa198b	e068dc72b2c8	c86e1681c6de	4.37 adds checks and contexts for reports of deprecated names and syntax, as for do elements; leap 4.36 reports them where 4.36 does
@@ -107,13 +107,13 @@ v4.37.0	v4.36.0	port	Lean/Elab/PreDefinition/Eqns.lean	186651f3190c	69b644d3f4f8
 v4.37.0	v4.36.0	port	Lean/Elab/PreDefinition/Structural/SmartUnfolding.lean	0cb7b4a8ae31	fa1fee8a05c3	39c9814d3131	4.37 generalizes addSmartUnfoldingDef/addSmartUnfoldingDefAux from recArgPos to recFns across the mutual clique; lean-4.36 checks only the function's own (p.name, rec_arg_pos), matching 4.36
 v4.37.0	v4.36.0	port	Lean/Elab/Quotation.lean	-	391d38798ba5	64b49835e281	4.36 has resolveSectionVariable in addition; addNamedQuotInfo is the same
 v4.37.0	v4.36.0	port	Lean/Elab/StructInst.lean	1c1d450b6bd3	0311986bd6af	19706465b9a8	lean-4.36's own code, which this merge leaves as it was
-v4.37.0	v4.36.0	port	Lean/Elab/SyntheticMVars.lean	d129ac22431e	d2c5f69a57cd	0c0649c76776	4.37 remembers stuck instances (stuckTCMVars); lean-4.36 does not, and the merge leaves that as it was; the priorities of default instances are read the same way in both
+v4.37.0	v4.36.0	port	Lean/Elab/SyntheticMVars.lean	d129ac22431e	d2c5f69a57cd	9f3169aee837	4.37 remembers stuck instances (stuckTCMVars); lean-4.36 does not, and the merge leaves that as it was; the priorities of default instances are read the same way in both
 v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Basic.lean	2025ded68ccb	43ae15930c2d	e9193ff13df3	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Conv/Unfold.lean	5d37ae80910b	1d607d987dfb	d081ed5dfe6c	4.37 adds checks and contexts for reports of deprecated names and syntax, as for do elements; leap 4.36 reports them where 4.36 does
 v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Induction.lean	64b22cf81b63	08064689bbbc	69fc2e0188b7	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Simp.lean	3151da1fb084	b8046b6b93fb	c1447803d9fe	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Elab/Tactic/Unfold.lean	421cdb3ea39e	5e415c2cbdd4	303eb527b43b	4.37 adds checks and contexts for reports of deprecated names and syntax, as for do elements; leap 4.36 reports them where 4.36 does
-v4.37.0	v4.36.0	port	Lean/Elab/Term/TermElabM.lean	3141e932c3e0	cb30ae30b869	5e6bf379c18a	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	port	Lean/Elab/Term/TermElabM.lean	3141e932c3e0	cb30ae30b869	5e6bf379c18a	4.37 moves checkDeprecated to Core.Context, adds withoutCheckDeprecated in applyAttributesCore, and adds withoutCheckDeprecatedSynthetic; lean-4.36 keeps Term.Context bool checkDeprecated and does not suppress deprecations during attribute application
 v4.37.0	v4.36.0	port	Lean/Environment.lean	34927517b622	0f279fd363ea	80c6e8cc58c8	4.36's getModuleIdxFor? and isImportedConst ignore whether the module exports, and leap 4.36 does as they do; the other cited functions are the same but for 4.37's imported constant tries, which lean-4.36 does not have; the files of a stock build that --setup reads have the same names; the initialization of a plugin (`Leap.runModuleInits`) reads only the module data that both have
 v4.37.0	v4.36.0	port	Lean/Level.lean	d263f44d173c	-	8270fbc01b4f	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Meta/Basic.lean	efc434e4bca0	3af0be1aba9b	b312938f83d6	no ported function that the merge changes differs
@@ -185,7 +185,7 @@ v4.37.0	v4.36.0	cited	Lean.Expr.cleanupAnnotations	ed52381f0909	edac1d7eb8f6	ebc
 v4.37.0	v4.36.0	cited	Lean.Expr.consumeTypeAnnotations	adc4e18e94b7	41f5bc3fb995	5786d16bec51	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.Expr.hash	b504d2f392e8	f4d6659c0fb7	5722ab3e36b6	ported for 4.36: mixHash over whole data words with the depth, and Nat literals by hash n (closed_expr_lean_hash)
 v4.37.0	v4.36.0	cited	Lean.Kernel.Environment.addDecl	c1138d7ae194	ffe2dbcf8889	153db0e2661a	lean-4.36's own code, which this merge leaves as it was
-v4.37.0	v4.36.0	cited	Lean.Linter.deprecatedAttr	20901f139192	6608758d93b5	568945a4acd1	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	cited	Lean.Linter.deprecatedAttr	20901f139192	6608758d93b5	504c510da739	4.37 checks types via findConstVal? instead of find? in deprecatedAttr; leap delegates [deprecated] to the toolchain and does not suppress deprecations during attribute application
 v4.37.0	v4.36.0	cited	Lean.Lsp.ModuleRefs	893eec124d3d	fba356217cb1	38fd06c48dd5	ported for 4.36: an object keyed by the identity's compressed JSON (.ilean version 5)
 v4.37.0	v4.36.0	cited	Lean.Lsp.RefIdent.toJson	2e299f55659f	70eec8b9644e	89a2ce8007bf	ported for 4.36: an object with the key c or f (RefIdentJsonRepr, .ilean version 5)
 v4.37.0	v4.36.0	cited	Lean.MVarId.clear	562fcf19d41e	4bb58986268b	742b714859e4	lean-4.36's own code, which this merge leaves as it was
