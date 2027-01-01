@@ -22,7 +22,7 @@ step() {
   return "$status"
 }
 cargo_args=(build --profile measure -q --bin leap-elab --bin leap-launch --target-dir "$target")
-flags=-Ctarget-cpu=x86-64-v3
+flags="-Ctarget-cpu=x86-64-v3 -Cforce-frame-pointers=yes"
 # Validation also runs this script against revisions predating the training profile: those are untrained.
 [[ -d pgo ]] || training=untrained
 recipe="profile=measure flags=$flags training=$training"

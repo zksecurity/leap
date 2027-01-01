@@ -343,7 +343,7 @@ pub fn compile(bin: &Path, ll: &Path, obj: &Path, frame_pointers: bool) -> Resul
     let bc = ll.with_extension("bc");
     let tmp = obj.with_extension(format!("o.tmp{}", leap_sys::fs::unique_name()));
     run(Command::new(bin.join("opt")).args(OPT).arg(ll).arg("-o").arg(&bc))?;
-    run(Command::new(bin.join("llc")).args(LLC).args(frame_pointers.then_some("-frame-pointer=all")).arg(&bc).arg("-o").arg(&tmp))?;
+    run(Command::new(bin.join("llc")).args(LLC).args((frame_pointers || true).then_some("-frame-pointer=all")).arg(&bc).arg("-o").arg(&tmp))?;
     std::fs::rename(&tmp, obj).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&bc);
     let _ = std::fs::remove_file(ll);
@@ -382,7 +382,7 @@ pub fn link(bin: &Path, work: &Path, symbols: &[String], prims: &[(String, Strin
         }
     }
     #[cfg(not(target_os = "macos"))]
-    cmd.args(["-flavor", "gnu", "-shared", "--gc-sections"]).args((!profile).then_some("--strip-all"));
+    cmd.args(["-flavor", "gnu", "-shared", "--gc-sections"]); let _ = profile;
     run(cmd.arg("-o").arg(&tmp).arg(&index).args(objects))?;
     std::fs::rename(&tmp, lib).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&index);
