@@ -167,7 +167,7 @@ pub(crate) fn take_answer(body: impl Read, content_type: &str, content_range: Op
 /// curl's errors go to `errors`. A piece that `take` refuses ends the download.
 pub(crate) fn fetch(url: &str, pieces: &Pieces, wanted: impl IntoIterator<Item = usize>, errors: &Path, mut take: impl FnMut(usize, Vec<u8>) -> Result<(), String>) -> Result<u64, String> {
     let mut left: std::collections::VecDeque<usize> = wanted.into_iter().filter(|&i| { let (start, end) = pieces.place(i); start < end }).collect();
-    let (mut bytes, mut attempts, mut broken) = (0, 0, 0);
+    let (mut bytes, mut tries) = (0, Tries::default());
     while !left.is_empty() {
         let stretches = pieces.stretches(left.iter().copied());
         let asked = requests(&stretches).next().expect("a stretch");
@@ -182,17 +182,43 @@ pub(crate) fn fetch(url: &str, pieces: &Pieces, wanted: impl IntoIterator<Item =
         match answer {
             Ok(()) => {
                 bytes += asked.iter().map(|s| s.end - s.start).sum::<u64>();
-                attempts = 0;
+                tries.came();
             }
             Err(e) => {
-                attempts = if came > 0 { 1 } else { attempts + 1 };
-                broken += 1;
-                if refused || attempts == ATTEMPTS || broken == BROKEN { return Err(format!("{url}: {e}")); }
-                std::thread::sleep(WAIT * 2u32.pow(attempts - 1));
+                if refused || tries.end(came, &e) { return Err(format!("{url}: {e}")); }
+                std::thread::sleep(WAIT * 2u32.pow(tries.in_a_row - 1));
             }
         }
     }
     Ok(bytes)
+}
+
+/// The requests of a download that failed so far.
+#[derive(Default)]
+struct Tries {
+    /// Those in a row that brought no piece, with the one before them that brought some and broke off.
+    in_a_row: u32,
+    /// All that broke off.
+    broken: u32,
+    /// Those in a row that got no connection ([`super::dependency_cache::unreachable`]).
+    offline: u32,
+    /// Whether any brought a piece.
+    any: bool,
+}
+
+impl Tries {
+    /// A request went well.
+    fn came(&mut self) { (self.in_a_row, self.offline, self.any) = (0, 0, true); }
+
+    /// Whether the download ends with a request that failed with `error` after `came` pieces. Without a connection the second time in a row it does
+    /// when it never brought anything: there is likely none to wait for.
+    fn end(&mut self, came: usize, error: &str) -> bool {
+        self.in_a_row = if came > 0 { 1 } else { self.in_a_row + 1 };
+        self.broken += 1;
+        self.any |= came > 0;
+        self.offline = if came == 0 && super::dependency_cache::unreachable(error).is_some() { self.offline + 1 } else { 0 };
+        !self.any && self.offline == 2 || self.in_a_row == ATTEMPTS || self.broken == BROKEN
+    }
 }
 
 /// One request for `stretches` of the file at `url`, and its answer ([`take_answer`]).
@@ -482,6 +508,23 @@ mod tests {
         });
         assert!(fetched(&url, &pieces, &(0..200).step_by(2).collect::<Vec<_>>()).is_err());
         assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), BROKEN);
+    }
+
+    /// Two requests in a row without a connection end a download that brought nothing; another failure between them, or a piece that came, does not
+    /// count as one.
+    #[test]
+    fn a_download_without_a_connection_ends_sooner() {
+        let (offline, other) = ("curl: (7) Failed to connect to h port 80", "curl: (52) Empty reply from server");
+        let ends = |failures: &[(usize, &str)]| { let mut tries = Tries::default(); failures.iter().position(|&(came, error)| tries.end(came, error)).map(|i| i + 1) };
+        assert_eq!(ends(&[(0, offline), (0, offline)]), Some(2));
+        assert_eq!(ends(&[(0, other), (0, offline)]), None);
+        assert_eq!(ends(&[(0, other), (0, offline), (0, offline)]), Some(3));
+        assert_eq!(ends(&[(0, offline), (0, other), (0, offline)]), None);
+        assert_eq!(ends(&[(1, other), (0, offline), (0, offline)]), None);
+        assert_eq!(ends(&[(1, other), (0, offline), (0, offline), (0, offline)]), Some(ATTEMPTS as usize));
+        let mut tries = Tries::default();
+        tries.came();
+        assert!(!tries.end(0, offline) && !tries.end(0, offline));
     }
 
     #[test]

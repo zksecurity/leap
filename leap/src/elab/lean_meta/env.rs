@@ -13680,8 +13680,11 @@ struct AxiomCtx<'a> {
     mod_arrs: FxHashMap<usize, Option<Ref<'static>>>,
     memo: FxHashMap<Name, AxSet>,
     in_progress: FxHashSet<Name>,
-    /// Compact `u64` axiom bitmask cache for pure compound `Expr` nodes (when <= 64 distinct axioms).
-    expr_done: FxHashMap<crate::expr::Expr, u64>,
+    /// The axioms of pure compound `Expr` nodes, as places in `masks` (when <= 64 distinct axioms).
+    expr_done: crate::expr_table::ExprTable,
+    /// The sets of axioms met, as bitmasks: few, where the terms are many.
+    masks: Vec<u64>,
+    mask_of: FxHashMap<u64, u32>,
     /// Reusable per-root scratch buffers to avoid per-constant heap allocations.
     local_seen: FxHashSet<crate::expr::Expr>,
     stack: Vec<AxFrame>,
@@ -13698,7 +13701,9 @@ fn exported_axioms<C: Core>(rt: &mut Rt<H<C>>, module: Name, consts: &[Name], is
         mod_arrs: FxHashMap::default(),
         memo: FxHashMap::default(),
         in_progress: FxHashSet::default(),
-        expr_done: FxHashMap::default(),
+        expr_done: crate::expr_table::ExprTable::new(rt.elab().m.st_ref()),
+        masks: Vec::new(),
+        mask_of: FxHashMap::default(),
         local_seen: FxHashSet::default(),
         stack: Vec::with_capacity(64),
         interner: AxiomInterner::default(),
@@ -13730,8 +13735,8 @@ fn collect_expr_axioms<C: Core>(
     acc: &mut AxSet,
 ) -> R<bool> {
     use crate::expr::E;
-    if let Some(&bits) = ctx.expr_done.get(&root) {
-        acc.bits |= bits;
+    if let Some(mask) = ctx.expr_done.get(root) {
+        acc.bits |= ctx.masks[mask as usize];
         return Ok(true);
     }
     let mut local_seen = std::mem::take(&mut ctx.local_seen);
@@ -13752,8 +13757,8 @@ fn collect_expr_axioms<C: Core>(
                     Err(err) => break Err(err),
                 },
                 node => {
-                    if let Some(&bits) = ctx.expr_done.get(&e) {
-                        (AxSet { bits, extra: None }, true)
+                    if let Some(mask) = ctx.expr_done.get(e) {
+                        (AxSet { bits: ctx.masks[mask as usize], extra: None }, true)
                     } else if !local_seen.insert(e) {
                         (AxSet::empty(), false)
                     } else {
@@ -13809,7 +13814,12 @@ fn collect_expr_axioms<C: Core>(
                 }
                 let finished = stack.pop().unwrap();
                 if finished.pure && finished.ax.extra.is_none() {
-                    ctx.expr_done.insert(finished.e, finished.ax.bits);
+                    let bits = finished.ax.bits;
+                    let mask = *ctx.mask_of.entry(bits).or_insert_with(|| {
+                        ctx.masks.push(bits);
+                        ctx.masks.len() as u32 - 1
+                    });
+                    ctx.expr_done.insert(finished.e, mask);
                 }
                 res_ax = finished.ax;
                 res_pure = finished.pure;
