@@ -8207,7 +8207,7 @@ impl<C: Core> MetaHost<C> {
         self.macro_state = None;
         self.tactic_state = None;
         self.term_entries = None;
-        self.lacks_term_state = false;
+        self.lacks_term_state = true;
         self.term_mark = None;
         TERM_ELAB_KIND_CACHE.with(|c| c.borrow_mut().clear());
         self.reducible_target_cache = None;
