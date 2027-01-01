@@ -1058,8 +1058,7 @@ mod tests {
             base: [0; 32],
             direct: Vec::new(),
         };
-        let imports = crate::artifact::Imports::over(std::iter::empty(), std::iter::empty());
-        let h = crate::artifact::store_raw(&store, &header, &imports, &[(crate::artifact::Section::Module, b"{}", None)]).unwrap();
+        let h = crate::kernel::recorded::store_for_test(&store, &header, &[], &[(crate::artifact::Section::Module, b"{}")]).unwrap();
 
         let set_dir = dir.path().join("sets").join("k");
         let head = tc_dir.join("head.jsonl");
