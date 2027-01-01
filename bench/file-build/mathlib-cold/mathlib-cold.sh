@@ -54,10 +54,14 @@ settle() {
 for name in build.log plan.json; do
   if [ -f "$state/$name" ]; then cp "$state/$name" "$out/"; fi
 done
-# Under LEAP_PROFILE_BUILD (the nightly's), the build's per-command heartbeats (bench/heartbeats/leap-rows.py), from its
-# logs and its lanes' before anything else runs in the workspace.
-[ -z "${LEAP_PROFILE_BUILD:-}" ] || python3 -B "$repo/bench/heartbeats/leap-rows.py" "$state" > "$out/heartbeats.tsv" ||
-  printf 'The build'"'"'s heartbeat rows could not be read.\n' >&2
+# heartbeat_rows LOG ROWS: the per-command heartbeats in a build's log (bench/heartbeats/leap-rows.py) into OUT/ROWS. Without them the
+# run fails, once it has done the rest.
+lost=
+heartbeat_rows() {
+  python3 -B "$repo/bench/heartbeats/leap-rows.py" "$1" > "$out/$2" || lost="$lost $2"
+}
+# Under LEAP_PROFILE_BUILD (the nightly's), the build's.
+[ -z "${LEAP_PROFILE_BUILD:-}" ] || heartbeat_rows "$out/build.log" heartbeats.tsv
 for part in dependencies build; do
   if [ -f "$state/$part/status.jsonl" ]; then
     kept=$out/.lake/leap/$part
@@ -91,13 +95,12 @@ fi
 # (LEAP_ELAB_SYNC), each command's proofs and linters inside it as on stock's side of the report, over the dependencies
 # the build made; its per-command rows (OUT/heartbeats-sync.tsv) and its exit and wall time (OUT/sync-pass.json).
 if [ -n "${LEAP_HEARTBEAT_SYNC:-}" ] && [ "$status" = 0 ]; then
-  find "$state" -name '*.log' -delete
+  rm -f "$state/build.log"
   start=$(date +%s.%N)
   sync_status=0
   LEAP_ELAB_SYNC=1 "${sandbox[@]}" "$project" build "${targets[@]}" > "$out/build-sync.out" 2>&1 || sync_status=$?
   printf '{"exit": %s, "wallSeconds": %s}\n' "$sync_status" "$(awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')" > "$out/sync-pass.json"
-  python3 -B "$repo/bench/heartbeats/leap-rows.py" "$state" > "$out/heartbeats-sync.tsv" ||
-    printf 'The synchronous pass'"'"'s heartbeat rows could not be read.\n' >&2
+  heartbeat_rows "$state/build.log" heartbeats-sync.tsv
   settle
 fi
 if [ -d "$out/.lake/leap" ]; then
@@ -261,5 +264,9 @@ else
     printf 'Cold Mathlib produced no build status.\n' >&2
     exit 1
   fi
+fi
+if [ -n "$lost" ]; then
+  printf 'The heartbeat rows could not be read:%s\n' "$lost" >&2
+  [ "$status" != 0 ] || status=1
 fi
 exit "$status"

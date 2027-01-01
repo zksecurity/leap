@@ -83,8 +83,10 @@ impl<C: Core> Elab<C> {
     /// `with_decl_name% id e` (Lean's `elabWithDeclName`): `e` elaborated as part of the declaration `id`, its
     /// auxiliary declarations named after it; `with_decl_name% ?id e` takes `id` in the current namespace.
     pub(super) fn elab_with_decl_name(&mut self, stx: &Syntax, expected: Option<crate::expr::Expr>) -> R<crate::expr::Expr> {
-        let id = stx.arg(2).ident_name().unwrap_or(Name::ANON);
+        let id = stx.arg(2).get_id();
         let id = if stx.arg(1).nargs() == 0 { id } else { self.m.st().names.append(self.command.scope.ns, id) };
+        // No name here stands for no declaration. One that isn't typed yet leaves the declaration around it.
+        let id = if id.is_anon() { self.decl_name } else { id };
         let saved = std::mem::replace(&mut self.decl_name, id);
         let r = self.with_save_parent_decl_info_context(id, |e| e.with_aux_name_base(id, |e| e.elab(&stx.arg(3), expected)));
         self.decl_name = saved;

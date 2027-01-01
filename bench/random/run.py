@@ -3,8 +3,9 @@
 
 A generator is a module of this directory (generators, below): its `declarations(random, n)` gives a file's prelude and N declarations, the same for the
 same seed, its `COMPONENT` names the part of leap they are about, and its docstring says what they try. Each run makes K files of every generator from the
-seed N. The files are elaborated by leap's release build of this checkout (leap/target/release, with its native library) on its published toolchain set
-(bench/leap-toolchain.sh), and by elan's Lean of the version that leap is built for (leap/lean-meta/lean-toolchain).
+seed N. The files are elaborated by leap's release build of this checkout (leap/target/release) on its published toolchain set (bench/leap-toolchain.sh),
+with the native library of the two, which is made first if there is none (leap/native.sh), and by elan's Lean of the version that leap is built for
+(leap/lean-meta/lean-toolchain).
 
 What is compared are the messages (`--json`): position, severity and text, line by line, and beside them the exit status. In the text metavariables and unnamed
 variables are numbered by their first place in the message, and the module's own name within private names and macro scopes is left out, as the two count and name these
@@ -66,6 +67,8 @@ def sides(work: Path) -> tuple[Side, Side]:
     # Started as `lean`, leap takes Lean's options.
     (work / 'lean').symlink_to(REPO / 'leap/target/release/leap-elab')
     env = {k: v for k, v in os.environ.items() if not k.startswith(('LEAP_', 'LEAN_'))}
+    # leap's native library is one of this program and this toolchain set. leap would make it at its first start, which can take longer than a file may.
+    subprocess.run(['bash', REPO / 'leap/native.sh'], check=True, env=env | {'LEAP_TOOLCHAIN': published}, stdout=sys.stderr)
     return (Side([str(elan / 'toolchains' / name / 'bin/lean'), '--json'], env),
             Side([str(work.resolve() / 'lean'), '--json'], env | {'HOME': str(work.resolve() / 'home'), 'ELAN_HOME': str(elan), 'LEAP_NO_UPDATE_CHECK': '1'}))
 

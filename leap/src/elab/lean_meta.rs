@@ -470,8 +470,11 @@ pub struct MetaHost<C: Core> {
     outer_scopes: Vec<scopes::OuterList>,
     /// The scopes of the running top-level command (`scopes::Opened`).
     opened: scopes::Opened,
-    /// The last top-level command syntax converted to Lean, reused between a builtin command and its frontend linters.
-    last_cmd_stx: Option<(crate::syntax::Syntax, Obj<lean_rt::views::Syntax>)>,
+    /// The last top-level command syntax converted to Lean, with its source text, reused between a builtin command and its
+    /// frontend linters.
+    last_cmd_stx: Option<(Obj<lean_rt::view::Str>, crate::syntax::Syntax, Obj<lean_rt::views::Syntax>)>,
+    /// The syntax converted to Lean in the running command, or in the running task or proof body of it.
+    converted: syntax::Converted,
     scope_frame: Option<scopes::CommandFrame>,
     /// `Macro.Methods`, the closures of the host's macro methods, persistent: every expansion's context shares it.
     macro_methods: Obj,
@@ -608,6 +611,8 @@ struct TaskCalls<C: Core> {
     formatting_message: bool,
     format_names: reserved::FormatNames,
     unfold_reducible_caches: smallvec::SmallVec<[(usize, terms::transform::UnfoldCache); 2]>,
+    /// Its own, as what is converted already costs nothing: what other tasks converted has no part in its count.
+    converted: syntax::Converted,
     /// Whether it is a linter's (`Io::set_linting`).
     linting: bool,
 }
@@ -664,6 +669,7 @@ impl<C: Core> TaskContext<C> {
                 formatting_message: false,
                 format_names: Default::default(),
                 unfold_reducible_caches: smallvec::SmallVec::new(),
+                converted: Default::default(),
                 linting: rt.io.is_linting(),
             },
         }
@@ -726,7 +732,7 @@ impl<C: Core> TaskContext<C> {
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(swap(&mut h.$f, &mut c.$f);)* } }
         fields!(tasks, core_depth, in_diagnostic_run, realize_scope, proof_run_epoch, simp_runs, parsing, info_conv, realizing, command, lean_frames, command_aux, adds_native, eval_envs,
             eval_envs_held, term_states, unfold_failure, fresh_marks, message_scope, forward_depth, formatting_message, format_names,
-            unfold_reducible_caches);
+            unfold_reducible_caches, converted);
         c.linting = rt.io.set_linting(c.linting);
         // Native code holds the cell; the task's Lean caller is its value.
         c.core_state = h.replace_core_state(c.core_state.take());
@@ -3236,6 +3242,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         outer_scopes: Vec::new(),
         opened: Default::default(),
         last_cmd_stx: None,
+        converted: Default::default(),
         scope_frame: None,
         macro_methods: Obj::scalar(0),
         expanded_macro_decls: Vec::new(),
@@ -5026,6 +5033,11 @@ pub(crate) fn end_scopes<C: Core>(elab: &mut Elab<C>) {
     scopes::end_with_environment(&mut meta.rt);
 }
 
+/// A command of the file ended: no other has the syntax it converted to Lean.
+pub(crate) fn forget_converted_syntax<C: Core>() {
+    if let Some(mut meta) = Meta::<C>::enter_alone() { meta.rt.host.converted.clear(); }
+}
+
 /// The records of the layers Lean code entered native work in so far are the module's (`Elab::take_effects`).
 pub(crate) fn settle_record_layers<C: Core>() -> bool {
     Meta::<C>::enter_alone().is_some_and(|mut meta| env::settle_record_layers(&mut meta.rt))
@@ -5173,6 +5185,7 @@ pub(crate) fn restore_frontend_linters<C: Core>(e: &mut Elab<C>, saved: &Fronten
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
     rt.host.last_cmd_stx = None;
+    rt.host.converted.clear();
     rt.host.overlays = Default::default();
     // A native restore replaces the references' values: Lean code has taken none of them (`ref_set`'s protocol on a
     // shared reference), so each is swapped whole, its previous value released.
@@ -5248,6 +5261,7 @@ fn prepare_module_header<C: Core>(rt: &mut Rt<MetaHost<C>>, module: crate::name:
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
     rt.host.last_cmd_stx = None;
+    rt.host.converted.clear();
     let source = persistent_source(text);
     set_source_file(rt, file, source)
         .and_then(|()| options::prepare_import(rt, settings))
@@ -5349,6 +5363,7 @@ pub fn begin_stand_in_module<C: Core>(
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
     rt.host.last_cmd_stx = None;
+    rt.host.converted.clear();
     let source = persistent_source(text);
     let private_data = images.olean.root(images.parts - 1)
         .downcast::<lean_rt::views::ModuleData>()
@@ -8035,7 +8050,8 @@ pub(in crate::elab::lean_meta) fn with_diagnostic_run<C: Core, T>(
 }
 
 /// Run a top-level asynchronous theorem proof body in its own `proof_run_epoch` ID slice so whether the proof runs
-/// inline on the owner or on a proof reader never shifts `rt.host.runs` or the proof's own `_uniq` names.
+/// inline on the owner or on a proof reader never shifts `rt.host.runs` or the proof's own `_uniq` names. It converts the
+/// syntax it needs to Lean itself, so that its heartbeats are the same either way.
 pub(in crate::elab) fn with_proof_body_runs<C: Core, T>(
     e: &mut Elab<C>,
     epoch: Option<u32>,
@@ -8049,18 +8065,19 @@ pub(in crate::elab) fn with_proof_body_runs<C: Core, T>(
             meta.rt.host.proof_run_epoch = Some(epoch);
             meta.rt.host.proof_run_counts.remove(&epoch);
         }
-        (prev, fresh)
+        (prev, fresh, fresh.then(|| std::mem::take(&mut meta.rt.host.converted)))
     });
     struct Reset<C: Core> {
-        entered: Option<(Option<u32>, bool)>,
+        entered: Option<(Option<u32>, bool, Option<syntax::Converted>)>,
         epoch: u32,
         _marker: std::marker::PhantomData<fn() -> C>,
     }
     impl<C: Core> Drop for Reset<C> {
         fn drop(&mut self) {
-            if let Some((prev, fresh)) = self.entered {
+            if let Some((prev, fresh, converted)) = self.entered.take() {
                 let mut meta = Meta::<C>::enter_alone().expect("meta layer loaded on proof-body exit");
                 meta.rt.host.proof_run_epoch = prev;
+                if let Some(converted) = converted { meta.rt.host.converted = converted; }
                 if fresh && (self.epoch as usize) <= frame::PROOF_RUN_MAX_EPOCHS {
                     let lo = frame::PROOF_RUN_BASE + (self.epoch as usize - 1) * frame::PROOF_RUN_STRIDE;
                     let hi = lo + frame::PROOF_RUN_STRIDE;

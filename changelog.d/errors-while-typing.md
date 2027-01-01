@@ -1,0 +1,1 @@
+- The editor shows fewer errors that are only due to unfinished text: a documentation comment without its end no longer adds errors about `decl_name%` and a parameter `ref`, and an `opaque` or `axiom` without a name no longer adds one from the kernel ([#1789](https://github.com/zksecurity/leap/issues/1789)).
