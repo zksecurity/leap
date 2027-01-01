@@ -8211,6 +8211,7 @@ pub fn forget_terms<C: Core>() {
         } else {
             m.rt.host.exts.forget_terms();
         }
+        m.rt.host.simp_reference = None;
         m.rt.host.sync.end_declaration();
         let host = &mut m.rt.host;
         host.exts.forget_tactics(&mut host.frozen_mctxs);
@@ -8226,7 +8227,6 @@ pub fn forget_terms<C: Core>() {
         m.rt.host.macro_stacks.clear();
         m.rt.host.smart_unfolding_cache = None;
         m.rt.host.option_diff_cache = None;
-        m.rt.host.simp_reference = None;
         m.rt.host.simp_reducible_cfg_cache = None;
         m.rt.host.simp_bases_cache = None;
         crate::shared::clear_map(&mut m.rt.host.simp_closest_cache);
