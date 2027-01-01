@@ -21987,6 +21987,7 @@ package dep
                 module: "App.Check".to_owned(),
                 rel_file: "App/Check.lean".to_owned(),
                 should_precompile_imports: false,
+                library: Some(0),
             })
         );
         assert_eq!(super::pkg_key_prefix("app.0"), "app");

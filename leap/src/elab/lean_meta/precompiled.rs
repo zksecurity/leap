@@ -5,6 +5,7 @@
 //! A dependency's module that Lake precompiled (stock's shared library for it beside its olean) gets its native code
 //! the same way in the processes that import it. No other module gets native code beyond the toolchain's library.
 #![forbid(unsafe_code)]
+use super::lend::Lend;
 use super::{MetaHost, NativeMode, cache_dir, native_mode};
 use crate::build::load_order::{Load, Loads};
 use crate::core::Core;
