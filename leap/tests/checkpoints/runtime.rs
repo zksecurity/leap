@@ -2876,7 +2876,7 @@ fn isolated_run_ignores_planted_startup_caches_in_run_cache() {
         ws.join("lakefile.toml"),
         "name = \"app\"\ndefaultTargets = [\"Lib\"]\n[[lean_lib]]\nname = \"Lib\"\n",
     ).unwrap();
-    fs::write(ws.join("Lib.lean"), "axiom myAx : Nat\ndef usesAx : Nat := myAx\n").unwrap();
+    fs::write(ws.join("Lib.lean"), "axiom myAx : Nat\nnoncomputable def usesAx : Nat := myAx\n").unwrap();
     fs::write(ws.join("Probe.lean"), "import Lib\n#print axioms usesAx\n").unwrap();
 
     let base_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
