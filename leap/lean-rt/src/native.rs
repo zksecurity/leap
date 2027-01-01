@@ -64,15 +64,16 @@ pub fn image_hash(path: &std::path::Path) -> std::io::Result<[u8; 32]> {
 
 /// Image hashes by the identity of their files, kept in a file so that a process hashes only the images that changed.
 pub struct HashCache {
-    file: std::path::PathBuf,
+    file: Option<std::path::PathBuf>,
     known: rustc_hash::FxHashMap<String, (String, [u8; 32])>,
     added: bool,
 }
 
 impl HashCache {
-    pub fn open(file: std::path::PathBuf) -> HashCache {
+    /// Open the hash cache from `read`, saving new entries to `write` when `Some` (read-only when `None`).
+    pub fn open(read: &std::path::Path, write: Option<std::path::PathBuf>) -> HashCache {
         let mut known = rustc_hash::FxHashMap::default();
-        for l in std::fs::read_to_string(&file).unwrap_or_default().lines() {
+        for l in std::fs::read_to_string(read).unwrap_or_default().lines() {
             let mut it = l.splitn(3, ' ');
             if let (Some(id), Some(h), Some(p)) = (it.next(), it.next(), it.next())
                 && let Some(h) = unhex(h)
@@ -80,7 +81,7 @@ impl HashCache {
                 known.insert(p.to_string(), (id.to_string(), h));
             }
         }
-        HashCache { file, known, added: false }
+        HashCache { file: write, known, added: false }
     }
 
     /// [`image_hash`] of the image at `path`.
@@ -120,16 +121,17 @@ impl HashCache {
         Ok(h)
     }
 
-    /// Write the hashes computed, replacing the file.
+    /// Write the hashes computed, replacing the file when opened writable.
     pub fn save(&self) {
+        let Some(file) = &self.file else { return; };
         if !self.added { return; }
         let mut out = String::new();
         for (p, (id, h)) in &self.known {
             out += &format!("{id} {} {p}\n", hex(h));
         }
-        let tmp = self.file.with_extension(format!("tmp{}", leap_sys::fs::unique_name()));
+        let tmp = file.with_extension(format!("tmp{}", leap_sys::fs::unique_name()));
         if std::fs::write(&tmp, out).is_ok() {
-            let _ = std::fs::rename(&tmp, &self.file);
+            let _ = std::fs::rename(&tmp, file);
         }
     }
 }

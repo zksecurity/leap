@@ -2850,6 +2850,171 @@ os.execve(lake, [lake, "build"], env)
     );
 }
 
+/// An isolated run (`$HOME/.cache/leap` read-only, caching in `.lake/leap/run-cache`) must never link
+/// `startup/` or `image-hashes` into the run cache, must ignore even validly-framed poisoned startup
+/// cache files planted inside `.lake/leap/run-cache/startup/` during the run, and must not write new
+/// startup/term-index/learned/image-hashes files into the run cache (#1832).
+#[test]
+fn isolated_run_ignores_planted_startup_caches_in_run_cache() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    let fixture = Project::temporary("isolated_startup_trust");
+    let root = &fixture.0;
+    let (leap, leap_home, _elan) = leap_install(root);
+    let shims = root.join("shims");
+    fs::create_dir_all(&shims).unwrap();
+    for name in ["leap", "lake", "lean"] {
+        std::os::unix::fs::symlink(&leap, shims.join(name)).unwrap();
+    }
+
+    let ws = root.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        ws.join("lakefile.toml"),
+        "name = \"app\"\ndefaultTargets = [\"Lib\"]\n[[lean_lib]]\nname = \"Lib\"\n",
+    ).unwrap();
+    fs::write(ws.join("Lib.lean"), "axiom myAx : Nat\ndef usesAx : Nat := myAx\n").unwrap();
+    fs::write(ws.join("Probe.lean"), "import Lib\n#print axioms usesAx\n").unwrap();
+
+    let base_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+    let path_with_shims = format!("{}:{base_path}", shims.display());
+    let leap_lake = shims.join("lake");
+    let leap_bin = shims.join("leap");
+
+    // 1. Warm the writable home cache so `$HOME/.cache/leap/startup/<dir>/olean-entries.bin` exists,
+    //    and craft a validly-framed poisoned `LOEI0002` `olean-entries.bin` with empty directories.
+    let warm = Command::new(&leap_lake)
+        .current_dir(&ws)
+        .arg("build")
+        .env("HOME", &leap_home)
+        .env("PATH", &path_with_shims)
+        .env("LEAP_NATIVE", "off")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .output()
+        .expect("warm lake build");
+    assert!(
+        warm.status.success(),
+        "warm build failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&warm.stdout),
+        String::from_utf8_lossy(&warm.stderr),
+    );
+    let home_startup = leap_home.join(".cache/leap/startup");
+    let (set_dir_name, orig_olean_bytes) = fs::read_dir(&home_startup)
+        .expect("home startup dir")
+        .flatten()
+        .find_map(|e| {
+            let p = e.path().join("olean-entries.bin");
+            let bytes = fs::read(&p).ok()?;
+            Some((e.file_name().to_string_lossy().into_owned(), bytes))
+        })
+        .expect("expected olean-entries.bin in home startup cache");
+
+    // Build a validly framed `LOEI0002` file with the exact real key, build_id, and module table,
+    // but zero extension entries (which breaks elaboration / `#print axioms` if loaded).
+    let (hdr, orig_payload) = orig_olean_bytes.split_at(64);
+    assert_eq!(&orig_payload[..8], b"LOEI0002");
+    let bid_len = u32::from_le_bytes(orig_payload[8..12].try_into().unwrap()) as usize;
+    let bid_end = 12 + bid_len;
+    let orig_mod_off = u64::from_le_bytes(orig_payload[bid_end..bid_end + 8].try_into().unwrap()) as usize;
+    let mods_section = &orig_payload[orig_mod_off..];
+    let mut poisoned_payload = Vec::new();
+    poisoned_payload.extend_from_slice(&orig_payload[..bid_end]);
+    let mod_off_pos = poisoned_payload.len();
+    poisoned_payload.extend_from_slice(&0u64.to_le_bytes());
+    // Two empty directories: (ext_count=0u32, data_len=0u64) each.
+    poisoned_payload.extend_from_slice(&0u32.to_le_bytes());
+    poisoned_payload.extend_from_slice(&0u64.to_le_bytes());
+    poisoned_payload.extend_from_slice(&0u32.to_le_bytes());
+    poisoned_payload.extend_from_slice(&0u64.to_le_bytes());
+    let new_mod_off = poisoned_payload.len() as u64;
+    poisoned_payload[mod_off_pos..mod_off_pos + 8].copy_from_slice(&new_mod_off.to_le_bytes());
+    poisoned_payload.extend_from_slice(mods_section);
+    let mut poisoned_olean = Vec::with_capacity(64 + poisoned_payload.len());
+    poisoned_olean.extend_from_slice(&hdr[..32]);
+    poisoned_olean.extend_from_slice(blake3::hash(&poisoned_payload).as_bytes());
+    poisoned_olean.extend_from_slice(&poisoned_payload);
+    let poisoned_path = root.join("poisoned-olean-entries.bin");
+    fs::write(&poisoned_path, &poisoned_olean).unwrap();
+
+    // 2. Make `$HOME/.cache/leap` read-only and run an isolated `lake env` that plants the poisoned
+    //    `olean-entries.bin` (and bogus `region-headers.bin` / `ir-functions.bin`) into `.lake/leap/run-cache/startup/`.
+    let ro_cache = leap_home.join(".cache/leap");
+    let orig_mode = fs::metadata(&ro_cache).unwrap().permissions().mode();
+    let _restore = {
+        struct Restore(PathBuf, u32);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+            }
+        }
+        fs::set_permissions(&ro_cache, fs::Permissions::from_mode(0o555)).unwrap();
+        Restore(ro_cache.clone(), orig_mode)
+    };
+
+    let run_probe = |home: &std::path::Path, label: &str| {
+        let script = format!(
+            "set -euo pipefail; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/startup\"; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/image-hashes\"; \
+             mkdir -p \"$LEAP_RUN_CACHE_DIR/startup/{set_dir}\"; \
+             cp \"{poison}\" \"$LEAP_RUN_CACHE_DIR/startup/{set_dir}/olean-entries.bin\"; \
+             printf 'poison' > \"$LEAP_RUN_CACHE_DIR/startup/{set_dir}/ir-functions.bin\"; \
+             printf 'poison' > \"$LEAP_RUN_CACHE_DIR/startup/region-headers.bin\"; \
+             \"{leap}\" lean Probe.lean; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/term-index\"; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/learned\"; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/image-hashes\"",
+            set_dir = set_dir_name,
+            poison = poisoned_path.display(),
+            leap = leap_bin.display(),
+        );
+        let out = Command::new(&leap_lake)
+            .current_dir(&ws)
+            .args(["env", "bash", "-c", &script])
+            .env("HOME", home)
+            .env("PATH", &path_with_shims)
+            .env("LEAP_NATIVE", "off")
+            .env("LEAN_ABORT_ON_PANIC", "1")
+            .env_remove("LEAP_RUN_CACHE_DIR")
+            .output()
+            .expect("isolated lake env probe");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{label}: isolated run failed:\nstdout={stdout}\nstderr={stderr}",
+        );
+        assert!(
+            stdout.contains("'usesAx' depends on axioms: [myAx]"),
+            "{label}: expected #print axioms output, got:\nstdout={stdout}\nstderr={stderr}",
+        );
+    };
+
+    // Case A: read-only warm home cache.
+    run_probe(&leap_home, "warm read-only home cache");
+
+    // Case B: read-only home cache with `startup/` absent (miss in home cache must still ignore run-cache poison).
+    let empty_home = root.join("empty-home");
+    let empty_ro = empty_home.join(".cache/leap");
+    fs::create_dir_all(&empty_ro).unwrap();
+    std::os::unix::fs::symlink(ro_cache.join("toolchains"), empty_ro.join("toolchains")).unwrap();
+    let _ = std::os::unix::fs::symlink(ro_cache.join("native"), empty_ro.join("native"));
+    fs::set_permissions(&empty_ro, fs::Permissions::from_mode(0o555)).unwrap();
+    let _restore_empty = {
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        Restore(empty_ro.clone())
+    };
+    run_probe(&empty_home, "empty read-only home cache");
+}
+
 /// `leap env lean --stdin` and `lean --stdin` match stock `lean --stdin` across messages, virtual file names,
 /// exit codes, `--json`, `-D`, `--run`, workspace imports, and error cases (#1250).
 #[test]

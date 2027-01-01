@@ -2153,28 +2153,26 @@ impl RegionHeaderCache {
         out
     }
 
-    fn cache_path() -> std::path::PathBuf {
-        cache_dir().join("startup").join("region-headers.bin")
-    }
-
-    fn load() -> Self {
+    fn load_from(dirs: &[std::path::PathBuf]) -> Self {
         let mut entries = FxHashMap::default();
-        if let Ok(raw) = std::fs::read(Self::cache_path()) {
-            Self::decode_into(&raw, &mut entries);
-        }
-        for root in crate::build::cache::bundled_startup_roots() {
-            let bundled = root.join("region-headers.bin");
-            if let Ok(raw) = std::fs::read(bundled) {
+        for root in dirs {
+            let path = root.join("region-headers.bin");
+            if let Ok(raw) = std::fs::read(path) {
                 Self::decode_into(&raw, &mut entries);
             }
         }
         Self { entries, dirty: false }
     }
 
+    fn load() -> Self {
+        Self::load_from(&TrustedCacheDirs::startup().read_dirs)
+    }
+
     fn save(&mut self) {
         if !self.dirty { return; }
         self.dirty = false;
-        let path = Self::cache_path();
+        let Some(root) = TrustedCacheDirs::startup().write_dir else { return; };
+        let path = root.join("region-headers.bin");
         if let Some(parent) = path.parent()
             && std::fs::create_dir_all(parent).is_err()
         {
@@ -3427,20 +3425,10 @@ impl<C: Core> Meta<C> {
         // closure's modules (`lean-native`), and the interpreter's prepared code for the rest.
         let cache = cache_dir();
         crate::build::output::create_cache_dir(&cache);
-        // Resolved native slots map directly to function ids and are trusted: an isolated run whose run cache is
-        // project-writable reads only from the immutable home cache and bundled distribution, and writes nothing.
-        let slots_cache = if let Some(base) = cache_base_dir() {
-            let mut read_dirs = vec![base.join("native-slots")];
-            read_dirs.extend(crate::build::cache::bundled_native_slots_roots());
-            lean_rt::native::SlotsCache { read_dirs, write_dir: None }
-        } else {
-            let dir = cache.join("native-slots");
-            let mut read_dirs = vec![dir.clone()];
-            read_dirs.extend(crate::build::cache::bundled_native_slots_roots());
-            lean_rt::native::SlotsCache { read_dirs, write_dir: Some(dir) }
-        };
-        rt.set_slots_cache(slots_cache);
-        let mut hashes = lean_rt::native::HashCache::open(cache.join("image-hashes"));
+        let slots = TrustedCacheDirs::native_slots();
+        rt.set_slots_cache(lean_rt::native::SlotsCache { read_dirs: slots.read_dirs, write_dir: slots.write_dir });
+        let (hashes_read, hashes_write) = trusted_cache_file("image-hashes");
+        let mut hashes = lean_rt::native::HashCache::open(&hashes_read, hashes_write);
         // Hashing an image is once per file on a machine (`image-hashes`), uncharged as compiling native code is.
         // An artifact image's IR is its artifact's, which its hash names.
         let hashed: Vec<[u8; 32]> = crate::instr::uncharged(|| im.modules().iter().zip(&mod_names).map(|(m, name)| {
@@ -4814,7 +4802,14 @@ fn persisted_learned_file(cache: &std::path::Path, key: &str) -> std::path::Path
 /// ([`persisted_learned_file`]), so a new `lsp-template` can resolve signatures, prepared code,
 /// and pure constants before its first fork.
 pub fn load_persisted_learned(key: &str) -> Vec<lean_rt::learned::Learned> {
-    load_learned_file(&persisted_learned_file(&cache_dir(), key))
+    let dirs = TrustedCacheDirs::for_subdir("learned", Vec::new());
+    for dir in dirs.read_dirs {
+        let rows = load_learned_file(&dir.join(format!("{key}-2.bin")));
+        if !rows.is_empty() {
+            return rows;
+        }
+    }
+    Vec::new()
 }
 
 fn load_learned_file(path: &std::path::Path) -> Vec<lean_rt::learned::Learned> {
@@ -4826,7 +4821,8 @@ fn load_learned_file(path: &std::path::Path) -> Vec<lean_rt::learned::Learned> {
 /// Merge process-independent `(encoded_name, computed)` entries into `key`'s [`persisted_learned_file`]
 /// (atomically replaced) when any new name or computed flag is learned.
 pub fn merge_persisted_learned(key: &str, rows: &[(Vec<u8>, bool)]) {
-    merge_learned_file(&persisted_learned_file(&cache_dir(), key), rows);
+    let Some(dir) = TrustedCacheDirs::for_subdir("learned", Vec::new()).write_dir else { return; };
+    merge_learned_file(&dir.join(format!("{key}-2.bin")), rows);
 }
 
 fn merge_learned_file(path: &std::path::Path, rows: &[(Vec<u8>, bool)]) {
@@ -6212,12 +6208,74 @@ pub(crate) fn home_cache_dir() -> std::path::PathBuf {
 /// sets it, and one that finds it set uses that cache.
 const RUN_CACHE_DIR: &str = "LEAP_RUN_CACHE_DIR";
 
-/// The home cache's entries a run's cache links in: what resolving the workspace and starting a process read, the image
-/// hashes, and the libraries linked from a workspace's own native code (keyed by their inputs' content), but nothing that
-/// lets a module skip its build or its check. Those (artifacts, index entries, snapshots, precompiled module libraries)
-/// the run reads from the home cache itself ([`cache_base_dir`]); region packs and file stamps it does without.
+/// Trusted locations for a startup cache directory (such as `startup`, `native-slots`, `term-index`, or `learned`).
+///
+/// In a normal run (`cache_base_dir().is_none()`), reads check `cache_dir()/<subdir>` followed by any immutable
+/// bundled roots, and writes go to `Some(cache_dir()/<subdir>)`.
+///
+/// In an isolated run (`LEAP_RUN_CACHE_DIR` set, `cache_base_dir().is_some()`), the run cache lives in the
+/// project-writable workspace (`.lake/leap/run-cache`) and can be modified by project code during the run. Trusted
+/// startup caches therefore read only from `[home_cache_dir()/<subdir>, ...bundled]` and write nothing.
+pub(crate) struct TrustedCacheDirs {
+    pub read_dirs: Vec<std::path::PathBuf>,
+    pub write_dir: Option<std::path::PathBuf>,
+}
+
+impl TrustedCacheDirs {
+    fn from_roots(
+        base: Option<std::path::PathBuf>,
+        cache: std::path::PathBuf,
+        subdir: &str,
+        bundled: Vec<std::path::PathBuf>,
+    ) -> Self {
+        let (mut read_dirs, write_dir) = if let Some(base) = base {
+            (vec![base.join(subdir)], None)
+        } else {
+            let own = cache.join(subdir);
+            (vec![own.clone()], Some(own))
+        };
+        for root in bundled {
+            if !read_dirs.contains(&root) {
+                read_dirs.push(root);
+            }
+        }
+        Self { read_dirs, write_dir }
+    }
+
+    pub(crate) fn for_subdir(subdir: &str, bundled: Vec<std::path::PathBuf>) -> Self {
+        Self::from_roots(cache_base_dir(), cache_dir(), subdir, bundled)
+    }
+
+    /// Trusted `startup/` cache roots (`olean-entries.bin`, `ir-functions.bin`, `region-headers.bin`,
+    /// `module-visibility.bin`, and any other startup-set cache).
+    pub(crate) fn startup() -> Self {
+        Self::for_subdir("startup", crate::build::cache::bundled_startup_roots())
+    }
+
+    /// Trusted `native-slots/` cache roots.
+    pub(crate) fn native_slots() -> Self {
+        Self::for_subdir("native-slots", crate::build::cache::bundled_native_slots_roots())
+    }
+}
+
+/// Trusted file path for a single-file cache directly under the cache root (such as `image-hashes`):
+/// `(read_path, write_path)`, where isolated runs read only from the immutable home cache and write nothing.
+pub(crate) fn trusted_cache_file(name: &str) -> (std::path::PathBuf, Option<std::path::PathBuf>) {
+    if let Some(base) = cache_base_dir() {
+        (base.join(name), None)
+    } else {
+        let path = cache_dir().join(name);
+        (path.clone(), Some(path))
+    }
+}
+
+/// The home cache's entries a run's cache links in: what resolving the workspace and prefetching pages read, and the
+/// libraries linked from a workspace's own native code (keyed by their inputs' content), but nothing trusted by the
+/// runtime, elaborator, or kernel. Those (artifacts, index entries, snapshots, precompiled module libraries, startup
+/// caches, native slots, term indexes, learned sets, image hashes) the run reads from the home cache itself
+/// ([`cache_base_dir`] / [`TrustedCacheDirs`]); region packs and file stamps it does without.
 const RUN_CACHE_LINKED: &[&str] = &[
-    "resolver", "startup", "startup-files", "package-configs", "lake-config", "options", "image-hashes", "toolchains",
+    "resolver", "startup-files", "package-configs", "lake-config", "options", "toolchains",
     "native/libraries",
 ];
 
@@ -6723,8 +6781,8 @@ mod run_cache_tests {
             std::fs::create_dir_all(home.join(dir)).unwrap();
         }
         std::fs::write(home.join("resolver/abc/plan.json"), "{}").unwrap();
+        std::fs::write(home.join("resolver/k.lease"), "").unwrap();
         std::fs::write(home.join("startup/k/image"), "image").unwrap();
-        std::fs::write(home.join("startup/k.lease"), "").unwrap();
         std::fs::write(home.join("image-hashes"), "").unwrap();
         std::fs::write(home.join("native/libraries/ab.so"), "").unwrap();
         std::fs::write(home.join("index/aa"), "{}").unwrap();
@@ -6744,13 +6802,23 @@ mod run_cache_tests {
         assert_eq!(left, ["run-cache", "run.lock"], "the workspace's state before the run");
         assert!(!dir.join("index").exists(), "a planted cache");
         assert_eq!(std::fs::read_link(dir.join("resolver/abc/plan.json")).unwrap(), home.join("resolver/abc/plan.json"));
-        assert_eq!(std::fs::read_link(dir.join("image-hashes")).unwrap(), home.join("image-hashes"));
         assert_eq!(std::fs::read_link(dir.join("native/libraries/ab.so")).unwrap(), home.join("native/libraries/ab.so"));
-        let lease = std::fs::symlink_metadata(dir.join("startup/k.lease")).unwrap();
+        let lease = std::fs::symlink_metadata(dir.join("resolver/k.lease")).unwrap();
         assert!(lease.is_file() && !lease.permissions().readonly(), "a lease is the run's own file");
-        for trusted in ["artifacts", "index", "snapshots", "native/precompiled", "native/toolchain", "native-slots"] {
+        for trusted in [
+            "artifacts", "index", "snapshots", "startup", "image-hashes",
+            "native/precompiled", "native/toolchain", "native-slots",
+        ] {
             assert!(!dir.join(trusted).exists(), "{trusted} linked into a run's cache");
         }
+        // TrustedCacheDirs never includes the run cache or returns a write dir in isolated runs.
+        let bundled = vec![root.join("bundled/startup")];
+        let isolated = super::TrustedCacheDirs::from_roots(Some(home.clone()), dir.clone(), "startup", bundled.clone());
+        assert_eq!(isolated.read_dirs, vec![home.join("startup"), root.join("bundled/startup")]);
+        assert!(isolated.write_dir.is_none());
+        let normal = super::TrustedCacheDirs::from_roots(None, home.clone(), "startup", bundled);
+        assert_eq!(normal.read_dirs, vec![home.join("startup"), root.join("bundled/startup")]);
+        assert_eq!(normal.write_dir, Some(home.join("startup")));
         // The run holds the workspace until it ends.
         let lock = std::fs::File::open(state.join("run.lock")).unwrap();
         assert!(lock.try_lock().is_err(), "another run in the workspace");
@@ -6952,14 +7020,15 @@ pub(crate) fn region_packs_off() -> bool {
 /// The startup cache directory of `key` (`startup/` in [`cache_dir`], named by the key's first 16 bytes), created and
 /// marked used now. A process reads and writes its startup caches while it starts, so [`prune_startup`] removes the
 /// directories that are not among the most recently used and that no process has used for a day. Processes prune
-/// concurrently: a directory or file another process removes in between is gone, a cache miss for whoever reads it,
-/// and the cache files are each written beside their place and renamed into it.
-pub(crate) fn startup_cache(key: &blake3::Hash) -> std::path::PathBuf {
-    let root = cache_dir().join("startup");
+/// Prepare and prune a writable startup-set directory `<root>/<hex(key)>` under a trusted writable `startup/` root
+/// ([`TrustedCacheDirs::startup`]). Multiple processes share the cache concurrently: a directory or file another
+/// process removes in between is gone, a cache miss for whoever reads it, and the cache files are each written beside
+/// their place and renamed into it.
+pub(crate) fn prepare_startup_cache_dir(root: &std::path::Path, key: &blake3::Hash) -> std::path::PathBuf {
     let dir = root.join(lean_rt::native::hex(&key.as_bytes()[..16]));
     let now = std::time::SystemTime::now();
     take_startup_dir(&dir, now, writable);
-    prune_startup(&root, now).unwrap_or_else(|e| crate::build::output::cache_folder_error(&root, e));
+    prune_startup(root, now).unwrap_or_else(|e| crate::build::output::cache_folder_error(root, e));
     dir
 }
 
@@ -7276,7 +7345,8 @@ pub fn native_env(args: &[String]) {
     let path = runtime_search_path().expect("LEAP_TOOLCHAIN or LEAP_LEAN_PATH");
     let cache = cache_dir();
     crate::build::output::create_cache_dir(&cache);
-    let mut hashes = lean_rt::native::HashCache::open(cache.join("image-hashes"));
+    let (hashes_read, hashes_write) = trusted_cache_file("image-hashes");
+    let mut hashes = lean_rt::native::HashCache::open(&hashes_read, hashes_write);
     let key = toolchain_library_key(&path, &mut hashes, profile);
     let lib = if in_cache { cached_toolchain_library_path(&cache, &key) } else { bundled_toolchain_library_path(&key) };
     hashes.save();

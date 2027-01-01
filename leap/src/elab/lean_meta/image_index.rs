@@ -503,16 +503,17 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
         .collect::<Result<_, _>>()?;
     let key = full_key(images, &regions);
     let dir_name = lean_rt::native::hex(&key.as_bytes()[..16]);
-    let mut search_dirs = vec![super::cache_dir().join("startup")];
-    for bundled in crate::build::cache::bundled_startup_roots() {
-        if !search_dirs.contains(&bundled) {
-            search_dirs.push(bundled);
-        }
-    }
-    let dir = super::startup_cache(&key);
-    let path = dir.join("olean-entries.bin");
-    let path = path.as_path();
-    images.registration_cache = Some((dir.join("ir-functions.bin"), key));
+    let startup = super::TrustedCacheDirs::startup();
+    let search_dirs = startup.read_dirs;
+    let write_dir = startup
+        .write_dir
+        .as_deref()
+        .map(|root| super::prepare_startup_cache_dir(root, &key));
+    images.registration_cache = Some(lean_rt::images::RegistrationCache {
+        dir_name: dir_name.clone(),
+        write_path: write_dir.as_ref().map(|d| d.join("ir-functions.bin")),
+        identity: key,
+    });
     images.startup_search_dirs = search_dirs.clone();
     images.startup_prefix_key_salt = Some(env!("LEAP_IMAGE_CACHE_ID"));
     for root in &search_dirs {
@@ -653,17 +654,20 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
     if let (Some(indices), Some(ir_indices)) = (resolve_directory(&directory, &regions), resolve_ir_directory(&ir_directory, &ir_regions)) {
         images.set_entry_directory(indices, ir_indices);
     }
-    let cached = CachedIndex {
-        build_id: env!("LEAP_IMAGE_CACHE_ID").to_string(),
-        modules: fps,
-        directory,
-        ir_directory,
-    };
-    let payload = encode_index(&cached);
-    // A pruning process may have removed the directory meanwhile: the next process then builds the index again.
-    match crate::env::replace_parts(path, &[key.as_bytes(), blake3::hash(&payload).as_bytes(), &payload]) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        r => r?,
+    if let Some(dir) = write_dir {
+        let path = dir.join("olean-entries.bin");
+        let cached = CachedIndex {
+            build_id: env!("LEAP_IMAGE_CACHE_ID").to_string(),
+            modules: fps,
+            directory,
+            ir_directory,
+        };
+        let payload = encode_index(&cached);
+        // A pruning process may have removed the directory meanwhile: the next process then builds the index again.
+        match crate::env::replace_parts(&path, &[key.as_bytes(), blake3::hash(&payload).as_bytes(), &payload]) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            r => r?,
+        }
     }
     Ok(())
 }
