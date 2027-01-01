@@ -4689,8 +4689,8 @@ fn kexpr_eq_in(input: &mut Input, a: kt::Expr, b: kt::Expr) -> bool {
                     && u1.len() == u2.len()
                     && u1.iter().zip(u2.iter()).all(|(&l1, &l2)| klevel_eq_in(input, l1, l2)) => {}
             (KNode::App(f1, a1), KNode::App(f2, a2))
-            | (KNode::Lam(f1, a1, ..), KNode::Lam(f2, a2, ..))
-            | (KNode::Pi(f1, a1, ..), KNode::Pi(f2, a2, ..)) => {
+            | (KNode::Lam(f1, a1, _, _), KNode::Lam(f2, a2, _, _))
+            | (KNode::Pi(f1, a1, _, _), KNode::Pi(f2, a2, _, _)) => {
                 stack.push((f1, f2));
                 stack.push((a1, a2));
             }
@@ -5249,9 +5249,6 @@ fn feed_module_flat(
     owners: &mut FlatOwners,
     trans_imports: &ModBitSet,
     quot_declared: &mut bool,
-    string_n: kt::Name,
-    byte_array_n: kt::Name,
-    uint8_of_nat: kt::Name,
     eq_name: kt::Name,
     is_fresh: bool,
     in_view: bool,
@@ -5750,33 +5747,6 @@ fn feed_module_flat(
         }
     }
 
-    for prelude_kn in [string_n, byte_array_n, uint8_of_nat] {
-        if let Some(&ci) = by_kname.get(&prelude_kn)
-            && state[ci as usize] == 0
-        {
-            replay_one(
-                prelude_kn,
-                ci as usize,
-                mod_idx,
-                mod_headers,
-                &pm.consts,
-                &mut tr,
-                input,
-                &by_kname,
-                &mut state,
-                post,
-                owners,
-                trans_imports,
-                quot_declared,
-                eq_name,
-                is_fresh,
-                in_view,
-                emit_timing,
-                timings,
-            )?;
-        }
-    }
-
     safe_order.sort_unstable_by_key(|&(kn, _)| kn);
     for (kn, ci) in safe_order {
         if state[ci as usize] == 0 {
@@ -5950,10 +5920,6 @@ fn replay_views_stream<R: Read>(
     let mut k_names: Vec<kt::Name> = vec![0];
     let mut k_levels: Vec<kt::Level> = vec![input.level(KUniv::Zero)];
 
-    let string_n = input.str_name(0, "String");
-    let byte_array_n = input.str_name(0, "ByteArray");
-    let uint8_n = input.str_name(0, "UInt8");
-    let uint8_of_nat = input.str_name(uint8_n, "ofNat");
     let eq_name = input.str_name(0, "Eq");
     let lit_support = LiteralSupportKNames::new(&mut input);
     let quot_name = input.str_name(0, "Quot");
@@ -6143,9 +6109,6 @@ fn replay_views_stream<R: Read>(
             &mut owners,
             &trans_imports[idx],
             &mut quot_declared,
-            string_n,
-            byte_array_n,
-            uint8_of_nat,
             eq_name,
             false,
             true,
@@ -6833,10 +6796,6 @@ fn replay_flat_stream<R: Read>(
     let mut k_names: Vec<kt::Name> = vec![0];
     let mut k_levels: Vec<kt::Level> = vec![input.level(KUniv::Zero)];
 
-    let string_n = input.str_name(0, "String");
-    let byte_array_n = input.str_name(0, "ByteArray");
-    let uint8_n = input.str_name(0, "UInt8");
-    let uint8_of_nat = input.str_name(uint8_n, "ofNat");
     let eq_name = input.str_name(0, "Eq");
     let lit_support = LiteralSupportKNames::new(&mut input);
 
@@ -6918,9 +6877,6 @@ fn replay_flat_stream<R: Read>(
             &mut owners,
             &mod_trans_imports[idx],
             &mut quot_declared,
-            string_n,
-            byte_array_n,
-            uint8_of_nat,
             eq_name,
             req.fresh,
             false,
@@ -8139,5 +8095,133 @@ mod tests {
         let mut bk_levels = vec![bi_input.level(KUniv::Zero)];
         let err = br.next_module(&mut bi_input, &mut bk_names, &mut bk_levels, 0, false).err().expect("must reject bi=4");
         assert!(err.contains("binder metadata out of range"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn canonical_quotient_k_declarations_match_kernel() {
+        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let u = input.str_name(0, "u");
+        let lu = input.level(KUniv::Param(u));
+        let zero = input.level(KUniv::Zero);
+        let prop = input.node(KNode::Sort(zero));
+        let sort_u = input.node(KNode::Sort(lu));
+        let b0 = input.node(KNode::Bound(0));
+        let b1 = input.node(KNode::Bound(1));
+        let eq_n = input.str_name(0, "Eq");
+        let eq_refl_n = input.str_name(eq_n, "refl");
+        let eq_c = input.node(KNode::Const(eq_n, kt::universe_args(&[lu])));
+        let eq_ty = {
+            let p2 = input.node(KNode::pi(b1, prop));
+            let p1 = input.node(KNode::pi(b0, p2));
+            input.node(KNode::pi(sort_u, p1))
+        };
+        let eq_refl_ty = {
+            let app1 = input.node(KNode::App(eq_c, b1));
+            let app2 = input.node(KNode::App(app1, b0));
+            let app3 = input.node(KNode::App(app2, b0));
+            let p1 = input.node(KNode::pi(b0, app3));
+            input.node(KNode::pi(sort_u, p1))
+        };
+        input
+            .declare(Declaration::Inductive(InductiveBlock {
+                params: 2,
+                types: vec![Inductive {
+                    signature: Signature { name: eq_n, params: vec![u], ty: eq_ty },
+                    indices: 1,
+                    constructors: vec![Constructor {
+                        signature: Signature { name: eq_refl_n, params: vec![u], ty: eq_refl_ty },
+                        fields: 0,
+                        unsafe_: false,
+                    }],
+                    unsafe_: false,
+                    is_impredicative: true,
+                    is_k: true,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: false,
+                }],
+            }))
+            .unwrap();
+        declare_canonical_quotient_k(&mut input).expect("declare_canonical_quotient_k must match kernel");
+    }
+
+    #[test]
+    fn literal_support_constants_ordered_before_literal_users() {
+        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let lit_support = LiteralSupportKNames::new(&mut input);
+        let mut k_names = vec![0];
+        let mut intern = |s: &str| -> u32 {
+            let kn = intern_dotted_kname(&mut input, s);
+            let gid = k_names.len() as u32;
+            k_names.push(kn);
+            gid
+        };
+
+        let aaa_nat = intern("AAA_UsesNat");
+        let aaa_ba = intern("AAA_UsesBytes");
+        let aaa_str = intern("AAA_UsesStr");
+        let nat_gids = ["Nat", "Nat.zero", "Nat.succ"].map(&mut intern);
+        let ba_extra = [
+            "List", "List.nil", "List.cons", "UInt8", "UInt8.ofNat", "Array", "Array.mk", "ByteArray", "ByteArray.mk",
+        ]
+        .map(&mut intern);
+        let str_extra = ["Char", "Char.ofNat", "String", "String.ofList"].map(&mut intern);
+
+        let exprs = vec![
+            ModExpr::Sort(0),
+            ModExpr::Nat(42),
+            ModExpr::ByteArray(vec![1, 2].into_boxed_slice()),
+            ModExpr::Str("hi".into()),
+        ];
+        let mut consts = vec![
+            ModConst {
+                name: aaa_nat,
+                lparams: vec![],
+                ty: 0,
+                kind: ModKind::Def { value: 1, hints: Hints::Opaque, all: vec![aaa_nat], partial: false },
+                unsafe_: false,
+                used_consts: vec![],
+            },
+            ModConst {
+                name: aaa_ba,
+                lparams: vec![],
+                ty: 0,
+                kind: ModKind::Def { value: 2, hints: Hints::Opaque, all: vec![aaa_ba], partial: false },
+                unsafe_: false,
+                used_consts: vec![],
+            },
+            ModConst {
+                name: aaa_str,
+                lparams: vec![],
+                ty: 0,
+                kind: ModKind::Def { value: 3, hints: Hints::Opaque, all: vec![aaa_str], partial: false },
+                unsafe_: false,
+                used_consts: vec![],
+            },
+        ];
+        for &g in nat_gids.iter().chain(&ba_extra).chain(&str_extra) {
+            consts.push(ModConst {
+                name: g,
+                lparams: vec![],
+                ty: 0,
+                kind: ModKind::Axiom,
+                unsafe_: false,
+                used_consts: vec![],
+            });
+        }
+        let mut pm = PipeMod { exprs, u32_pool: vec![], consts, unexposed_defs: vec![] };
+        let owners = FlatOwners::default();
+        let trans = ModBitSet::new(1);
+        compute_pipe_used_consts(&mut pm, &k_names, &owners, &trans, &lit_support);
+
+        for &g in &nat_gids {
+            assert!(pm.consts[0].used_consts.contains(&g), "Nat literal must depend on gid {g}");
+        }
+        for &g in nat_gids.iter().chain(&ba_extra) {
+            assert!(pm.consts[1].used_consts.contains(&g), "ByteArray literal must depend on gid {g}");
+        }
+        for &g in nat_gids.iter().chain(&ba_extra).chain(&str_extra) {
+            assert!(pm.consts[2].used_consts.contains(&g), "String literal must depend on gid {g}");
+        }
     }
 }
