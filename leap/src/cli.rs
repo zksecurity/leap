@@ -8391,16 +8391,20 @@ impl Workspace {
             let order = crate::build::plan::dependency_order(&partial_deps);
             let partial_modules: Vec<(String, crate::artifact::Hash)> =
                 order.iter().map(|&k| (partial_entries[k].0.clone(), partial_entries[k].2.artifact)).collect();
-            let sets_root = crate::elab::lean_meta::cache_dir().join("sets");
-            let partial_dir = dependency_set_dir(&sets_root, &base, &partial_modules);
-            // Reuse any already-warmed partial dependency set regardless of size. Only pay to
-            // materialize a brand-new partial snapshot/parser set when the cached prefix is large
-            // enough to outweigh restoring only the dirty modules' imports over `base`.
-            let partial_warm = crate::build::deps::DependencySet::is_complete(&partial_dir)
-                && (has_snapshot(&partial_dir) || has_image(&partial_dir));
+            let set_key = crate::build::deps::DependencySet::key_of(
+                base.modules.iter().map(|m| &m.hash).chain(partial_modules.iter().map(|(_, h)| h)),
+            );
+            let cache_dir = crate::elab::lean_meta::cache_dir();
+            // Reuse any partial dependency set that already has a cached snapshot or kernel image
+            // (including downloaded packages whose `sets/` directory has not been materialized yet),
+            // regardless of size. Only pay to build a brand-new partial snapshot/parser set when
+            // the cached prefix is large enough to outweigh restoring only dirty imports over `base`.
+            let partial_warm = has_snapshot_for_key(&set_key)
+                || crate::build::cache::has_kernel_image(&cache_dir, &set_key);
             if !partial_warm && partial_modules.len() < crate::build::LIVE_WS_RESTAGE_MIN_SUFFIX {
                 return DependencySetMatch::None;
             }
+            let sets_root = cache_dir.join("sets");
             let covered: rustc_hash::FxHashSet<String> =
                 partial_entries.iter().map(|(m, _, _)| m.clone()).collect();
             let packed = pack_ordered_dependency_set_in(
@@ -10755,24 +10759,15 @@ fn pack_ordered_dependency_set_in(
     PackedDeps { dir: write_dependency_set(sets_root, base, head, store, modules), messages }
 }
 
-/// Canonical directory under `sets_root` for the dependency set of `base` followed by `modules`.
-fn dependency_set_dir(
-    sets_root: &Path,
-    base: &crate::build::deps::DependencySet,
-    modules: &[(String, crate::artifact::Hash)],
-) -> PathBuf {
+/// The dependency set under `sets_root` of the modules of `base` and then `modules`, each with its artifact in `store`, in canonical order:
+/// written unless it is there.
+fn write_dependency_set(sets_root: &Path, base: &crate::build::deps::DependencySet, head: &Path, store: &Path, modules: &[(String, crate::artifact::Hash)]) -> PathBuf {
     let mut key = blake3::Hasher::new();
     for hash in base.modules.iter().map(|m| &m.hash).chain(modules.iter().map(|(_, h)| h)) {
         key.update(hash);
     }
     key.update(crate::build::deps::Layers::over(base).text().as_bytes());
-    sets_root.join(key.finalize().to_hex().as_str())
-}
-
-/// The dependency set under `sets_root` of the modules of `base` and then `modules`, each with its artifact in `store`, in canonical order:
-/// written unless it is there.
-fn write_dependency_set(sets_root: &Path, base: &crate::build::deps::DependencySet, head: &Path, store: &Path, modules: &[(String, crate::artifact::Hash)]) -> PathBuf {
-    let dir = dependency_set_dir(sets_root, base, modules);
+    let dir = sets_root.join(key.finalize().to_hex().as_str());
     if crate::build::deps::DependencySet::is_complete(&dir) {
         crate::build::deps::DependencySet::renew(&dir);
     } else {
@@ -13389,8 +13384,16 @@ fn load_manifest(dir: &Path) -> std::rc::Rc<crate::build::deps::SetManifest> {
 
 /// Whether the user's cache has the snapshot of the set `dir`.
 fn has_snapshot(dir: &Path) -> bool {
-    let key = crate::build::cache::dependency_set(&load_manifest(dir).key());
-    crate::build::cache::snapshot_complete(&crate::build::cache::cache_root(&crate::elab::lean_meta::cache_dir()).join(&key), &key)
+    has_snapshot_for_key(&load_manifest(dir).key())
+}
+
+/// Whether the user's cache has the snapshot of a dependency set with key `set_key`.
+fn has_snapshot_for_key(set_key: &crate::artifact::Hash) -> bool {
+    let key = crate::build::cache::dependency_set(set_key);
+    crate::build::cache::snapshot_complete(
+        &crate::build::cache::cache_root(&crate::elab::lean_meta::cache_dir()).join(&key),
+        &key,
+    )
 }
 
 /// Whether the kernel image of the dependency set `dir`'s own is in the user's cache.
