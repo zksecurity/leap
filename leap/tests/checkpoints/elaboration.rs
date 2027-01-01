@@ -633,6 +633,13 @@ fn core_macros_expand_with_their_positions() {
     check_project(&[("CompPoly", include_str!("../fixtures/core_macro_positions.lean"))]);
 }
 
+/// The tactics that Lean defines as macros, and `match`, `intro` and others that elaborate a quotation, leave Lean's
+/// goals and report their errors where Lean does.
+#[test]
+fn tactic_macros_expand_with_their_positions() {
+    check_project(&[("CompPoly", include_str!("../fixtures/tactic_macro_positions.lean"))]);
+}
+
 /// Long chains and deep nests of notations and tactics that Lean's macros expand cost what they are long.
 #[test]
 fn macros_cost_what_they_are_long() {

@@ -957,15 +957,47 @@ fn call_big_bin(f: &mut ExeFun<'_, '_>, sym: &str, a: &str, b: &str, bool_ret: b
 fn emit_nat_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Option<String> {
     let res = match c_sym {
         "lean_nat_add" => {
-            let (fast, slow_a, slow_b, done) = (f.l(), f.l(), f.l(), f.l());
+            // Both operands are tagged scalars `2*n + 1` (`0 <= n <= MAX_SMALL_NAT`).
+            // Clearing the tag bit on one operand gives `even = 2*n2`:
+            //   - `t1 + even = 2*(n1 + n2) + 1`, which overflows `u64` iff `n1 + n2 > MAX_SMALL_NAT`
+            //   - when it fits, the sum is already `box(n1 + n2)` with no shifts or retagging
+            //   - on overflow, `(t1 >> 1) + (t2 >> 1) = n1 + n2 < 2^64` passes straight to `lean_big_usize_to_nat`
+            let (fast, fit, ov_lbl, slow_a, slow_b, done) =
+                (f.l(), f.l(), f.l(), f.l(), f.l(), f.l());
             br_both_scalars_split(f, &vs[0], &vs[1], &fast, &slow_a, &slow_b);
             f.begin(&fast);
-            let n1 = f.unbx(&vs[0]);
-            let n2 = f.unbx(&vs[1]);
+            let t1 = f.coerce(&vs[0], true, false);
+            let t2 = f.coerce(&vs[1], true, false);
+            let even = f.t();
+            f.line(&format!("{even} = xor i64 {t2}, 1"));
+            f.declare_c(
+                "llvm.uadd.with.overflow.i64",
+                "declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64) nounwind",
+            );
+            let w = f.t();
+            f.line(&format!(
+                "{w} = call {{ i64, i1 }} @llvm.uadd.with.overflow.i64(i64 {t1}, i64 {even})"
+            ));
             let sum = f.t();
-            f.line(&format!("{sum} = add i64 {n1}, {n2}"));
-            let vf = box_nat_u64(f, &sum, "lean_big_usize_to_nat");
-            let fast_end = f.cur();
+            f.line(&format!("{sum} = extractvalue {{ i64, i1 }} {w}, 0"));
+            let ov = f.t();
+            f.line(&format!("{ov} = extractvalue {{ i64, i1 }} {w}, 1"));
+            f.line(&format!("br i1 {ov}, label %{ov_lbl}, label %{fit}, !prof !0"));
+            f.begin(&fit);
+            let vf = f.coerce(&sum, false, true);
+            let fit_end = f.cur();
+            f.line(&format!("br label %{done}"));
+            f.begin(&ov_lbl);
+            let n1 = f.t();
+            f.line(&format!("{n1} = lshr i64 {t1}, 1"));
+            let n2 = f.t();
+            f.line(&format!("{n2} = lshr i64 {t2}, 1"));
+            let u = f.t();
+            f.line(&format!("{u} = add i64 {n1}, {n2}"));
+            f.declare_c("lean_big_usize_to_nat", "declare ptr @lean_big_usize_to_nat(i64)");
+            let vo = f.t();
+            f.line(&format!("{vo} = call ptr @lean_big_usize_to_nat(i64 {u})"));
+            let ov_end = f.cur();
             f.line(&format!("br label %{done}"));
             let ((va, ea), (vb, eb)) = emit_big_bin_slow_pair(
                 f, "lean_nat_big_add", &vs[0], &vs[1], false, &slow_a, &slow_b, &done,
@@ -973,23 +1005,31 @@ fn emit_nat_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Option
             f.begin(&done);
             let r = f.t();
             f.line(&format!(
-                "{r} = phi ptr [ {vf}, %{fast_end} ], [ {va}, %{ea} ], [ {vb}, %{eb} ]"
+                "{r} = phi ptr [ {vf}, %{fit_end} ], [ {vo}, %{ov_end} ], [ {va}, %{ea} ], [ {vb}, %{eb} ]"
             ));
             r
         }
         "lean_nat_sub" => {
+            // Both operands are tagged scalars `2*n + 1` (`0 <= n <= MAX_SMALL_NAT`).
+            // Clearing the tag bit on the subtrahend gives `even_b = 2*n2`:
+            //   - `n1 < n2`  <=> `2*n1 + 1 < 2*n2`  (`ult`), saturated result is `box(0) = 1`
+            //   - `n1 >= n2` <=> `2*n1 + 1 > 2*n2`, `(2*n1 + 1) - 2*n2 = 2*(n1 - n2) + 1 = box(n1 - n2)`
+            // Operating directly on the tagged representation avoids `lshr`/`shl`/`or` in the fast
+            // path and lowers to `subs` + `csinc`/`cmovb` on AArch64 and x86-64.
             let (fast, slow_a, slow_b, done) = (f.l(), f.l(), f.l(), f.l());
             br_both_scalars_split(f, &vs[0], &vs[1], &fast, &slow_a, &slow_b);
             f.begin(&fast);
-            let n1 = f.unbx(&vs[0]);
-            let n2 = f.unbx(&vs[1]);
+            let t1 = f.coerce(&vs[0], true, false);
+            let t2 = f.coerce(&vs[1], true, false);
+            let even_b = f.t();
+            f.line(&format!("{even_b} = xor i64 {t2}, 1"));
             let lt = f.t();
-            f.line(&format!("{lt} = icmp ult i64 {n1}, {n2}"));
+            f.line(&format!("{lt} = icmp ult i64 {t1}, {even_b}"));
             let diff = f.t();
-            f.line(&format!("{diff} = sub i64 {n1}, {n2}"));
+            f.line(&format!("{diff} = sub i64 {t1}, {even_b}"));
             let d = f.t();
-            f.line(&format!("{d} = select i1 {lt}, i64 0, i64 {diff}"));
-            let vf = f.bx(&d);
+            f.line(&format!("{d} = select i1 {lt}, i64 1, i64 {diff}"));
+            let vf = f.coerce(&d, false, true);
             let fast_end = f.cur();
             f.line(&format!("br label %{done}"));
             let ((va, ea), (vb, eb)) = emit_big_bin_slow_pair(

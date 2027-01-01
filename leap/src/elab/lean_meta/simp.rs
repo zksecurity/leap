@@ -1097,7 +1097,8 @@ fn take_simprocs<C: Core>(rt: &mut Rt<H<C>>, ctx: &mut SimpCtx, simprocs: Ref<'_
         }
     };
     for sp in simprocs.iter() {
-        let s = cached_simprocs_of(rt, sp, &sp_bases)?;
+        let default = rt.host.simproc_defaults.of(sp, &sp_bases);
+        let s = cached_simprocs_as(rt, sp, default)?;
         add_simprocs(ctx, &s);
     }
     Ok(())
@@ -1105,12 +1106,15 @@ fn take_simprocs<C: Core>(rt: &mut Rt<H<C>>, ctx: &mut SimpCtx, simprocs: Ref<'_
 
 /// `simprocs_of` of `sp` (borrowed), cached per its trees and its default-set interpretation under `sp_bases`.
 pub(super) fn cached_simprocs_of<C: Core>(rt: &mut Rt<H<C>>, sp: Ref<'_, lean::MetaSimpSimprocs>, sp_bases: &[(Obj<lean::Name>, Obj<lean::MetaSimpSimprocs>)]) -> Result<Rc<SimprocsOf>, String> {
+    cached_simprocs_as(rt, sp, default_simprocs(sp, sp_bases))
+}
+
+/// [`cached_simprocs_of`] of `sp`, the default set or not as `default` says.
+fn cached_simprocs_as<C: Core>(rt: &mut Rt<H<C>>, sp: Ref<'_, lean::MetaSimpSimprocs>, default: bool) -> Result<Rc<SimprocsOf>, String> {
     // A reference-counted state, held by the cache, keeps its address while the entry lives; a persistent one can be
     // reclaimed with its environment, so it is converted on each call.
     let cached = !sp.is_persistent();
-    // Equal wrappers share their immutable trees. The source reference keeps those trees alive; the default-set
-    // interpretation is recomputed under the current environment's registry.
-    let default = default_simprocs(sp, sp_bases);
+    // Equal wrappers share their immutable trees. The source reference keeps those trees alive.
     let key = ([sp.pre().addr(), sp.post().addr(), sp.simproc_names().addr(), sp.erased().addr()], default);
     if cached && let Some((_, s)) = rt.host.simprocs_cache.get(&key) {
         return Ok(s.clone());
@@ -1123,6 +1127,28 @@ pub(super) fn cached_simprocs_of<C: Core>(rt: &mut Rt<H<C>>, sp: Ref<'_, lean::M
         rt.host.simprocs_cache.insert(key, (sp.to_owned(), s.clone()));
     }
     Ok(s)
+}
+
+/// [`default_simprocs`] of the sets asked about under one registry, `bases`: of each object, which the table holds, as
+/// another with the same trees can be another extension's. A persistent one can be reclaimed with its environment, so it
+/// is looked at each time.
+#[derive(Default)]
+pub(super) struct SimprocDefaults {
+    bases: Option<Rc<Vec<(Obj<lean::Name>, Obj<lean::MetaSimpSimprocs>)>>>,
+    known: rustc_hash::FxHashMap<usize, (Obj<lean::MetaSimpSimprocs>, bool)>,
+}
+
+impl SimprocDefaults {
+    fn of(&mut self, sp: Ref<'_, lean::MetaSimpSimprocs>, bases: &Rc<Vec<(Obj<lean::Name>, Obj<lean::MetaSimpSimprocs>)>>) -> bool {
+        if sp.is_persistent() { return default_simprocs(sp, bases); }
+        if !self.bases.as_ref().is_some_and(|b| Rc::ptr_eq(b, bases)) || self.known.len() >= 256 {
+            self.known.clear();
+            self.bases = Some(bases.clone());
+        }
+        // Made for a kept answer too: it is a counted object, and what is kept has no part in a command's heartbeats.
+        let name = Obj::<lean::Name>::of_str(DEFAULT_SIMPROCS);
+        self.known.entry(sp.addr()).or_insert_with(|| (sp.to_owned(), extends_named(sp, bases, name.borrow()))).1
+    }
 }
 
 /// What one `Simprocs` of a `SimprocsArray` gives a native run: whether it is the default set (the native default
@@ -1138,9 +1164,15 @@ pub struct SimprocsOf {
 
 /// Whether `sp` extends the default set in this environment's extension registry.
 fn default_simprocs(sp: Ref<'_, lean::MetaSimpSimprocs>, sp_bases: &[(Obj<lean::Name>, Obj<lean::MetaSimpSimprocs>)]) -> bool {
-    let default_n = Obj::<lean::Name>::of_str("simprocAttr");
+    extends_named(sp, sp_bases, Obj::of_str(DEFAULT_SIMPROCS).borrow())
+}
+
+const DEFAULT_SIMPROCS: &str = "simprocAttr";
+
+/// Whether the registered set that `sp` extends is the one named `name`.
+fn extends_named(sp: Ref<'_, lean::MetaSimpSimprocs>, sp_bases: &[(Obj<lean::Name>, Obj<lean::MetaSimpSimprocs>)], name: Ref<'_, lean::Name>) -> bool {
     // SAFETY: the bases' keys are the extensions' names.
-    closest(sp_bases, sp).is_some_and(|j| sp_bases[j].0.borrow().eq(default_n.borrow()))
+    closest(sp_bases, sp).is_some_and(|j| sp_bases[j].0.borrow().eq(name))
 }
 
 /// Whether `a` and `b` (`Sum Simproc DSimproc`) represent the exact same builtin simproc callback:
@@ -2458,6 +2490,7 @@ use crate::expr::Expr;
 /// Release the bounded cache of native conversions and the source states it retains.
 pub(super) fn clear_simprocs_cache<C: Core>(rt: &mut Rt<H<C>>) {
     rt.host.simprocs_cache.clear();
+    rt.host.simproc_defaults = Default::default();
 }
 
 /// The native run a `SimpM` call with the methods `methods` continues: the innermost one whose callback received them.
@@ -3055,6 +3088,19 @@ mod tests {
         let bases = [base("simprocAttr", &default), base("custom_proc", &alias)];
         assert!(default_simprocs(default.borrow(), &bases));
         assert!(!default_simprocs(alias.borrow(), &bases));
+        // So also when the answers are kept, which another registry drops.
+        let (bases, mut kept) = (Rc::new(Vec::from(bases)), SimprocDefaults::default());
+        let other = Rc::new(vec![base("simprocAttr", &alias), base("custom_proc", &default)]);
+        for _ in 0..2 {
+            assert!(kept.of(default.borrow(), &bases) && !kept.of(alias.borrow(), &bases));
+            assert!(!kept.of(default.borrow(), &other) && kept.of(alias.borrow(), &other));
+        }
+        let mut counted = || {
+            let before = lean_rt::obj::heartbeats();
+            kept.of(default.borrow(), &bases);
+            lean_rt::obj::heartbeats() - before
+        };
+        assert_eq!(counted(), counted(), "a kept answer counts what finding it does");
     }
 
     #[test]

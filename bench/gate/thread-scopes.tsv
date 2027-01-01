@@ -18,6 +18,5 @@ leap/src/build/leanchecker_stream.rs	run_decode_child_cone	3	runs inside a spawn
 leap/src/build/leanchecker_stream.rs	run_isolated_check_sharded	1	leap check/leanchecker subcommand spawning child processes via exec; never forks
 leap/src/cli.rs	long_phase	1	outer CLI progress timer in leap build (spawns build-worker via Command); never forks
 leap/src/cli/executable.rs	try_direct_llvm_program_inner	3	post-build executable linking after Lean module builds finish; never precedes fork()
-leap/src/cli/executable.rs	try_direct_program	1	post-build executable linking after Lean module builds finish; never precedes fork()
 leap/src/kernel/worker.rs	replay_bootstrap_sections	1	runs inside the spawned kernel worker process; never forks
 leap/src/kernel/worker.rs	start_write_image	1	runs inside the spawned kernel worker process; never forks

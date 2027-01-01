@@ -289,10 +289,10 @@ impl<C: Core> Elab<C> {
             let v = self.lit_nat(a[2])?;
             return Some(self.int_lit_expr(BigInt::from(v)));
         }
-        if n == 3 && self.m.st_ref().names.display(c) == "Complement.complement" {
+        if n == 3 && self.m.st_ref().names.displays(c, "Complement.complement") {
             let ty_clean = self.cleanup_annotations_ref(a[0]);
             let (t, bits) = UINTS.iter().copied().find(|(t, _)| {
-                self.m.st_ref().const_name(ty_clean).is_some_and(|cn| self.m.st_ref().names.display(cn) == *t)
+                self.m.st_ref().const_name(ty_clean).is_some_and(|cn| self.m.st_ref().names.displays(cn, t))
             })?;
             if !self.simproc_on(ctx, &format!("{t}.reduceNot")) {
                 return None;
@@ -336,7 +336,7 @@ impl<C: Core> Elab<C> {
                 "LE" => x <= y,
                 _ => x == y,
             }
-        } else if let Some(&(t, bits)) = UINTS.iter().find(|(t, _)| self.m.st_ref().const_name(a[0]).is_some_and(|c| self.m.st_ref().names.display(c) == *t)) {
+        } else if let Some(&(t, bits)) = UINTS.iter().find(|(t, _)| self.m.st_ref().const_name(a[0]).is_some_and(|c| self.m.st_ref().names.displays(c, t))) {
             // `UIntN.reduceLT`, …, `reduceEq`, `reduceNe`: on the values (`fromExpr`, the literal modulo the size).
             if !self.simproc_on(ctx, &format!("{t}.reduce{op}")) {
                 return Ok(None);
@@ -402,7 +402,8 @@ impl<C: Core> Elab<C> {
     /// `declare_uint_simprocs`' dsimprocs on the application of `c` to `a`: arithmetic, `==`, `!=`, `ofNat`,
     /// `ofNatLT` and `toNat` on literals.
     fn uint_dsimproc(&mut self, ctx: &SimpCtx, c: Name, a: &[Expr]) -> Option<Expr> {
-        let cname = self.m.st_ref().names.display(c);
+        let cname = self.m.st_ref().names.text(c);
+        let cname = cname.as_str();
         // `UIntN.ofNat n`, `UIntN.ofNatLT n h`, `UIntN.toNat x`.
         for &(t, bits) in &UINTS {
             let Some(op) = cname.strip_prefix(t).and_then(|s| s.strip_prefix('.')) else { continue };
@@ -423,7 +424,7 @@ impl<C: Core> Elab<C> {
                 _ => None,
             };
         }
-        let ty_of = |me: &Self, e: Expr| UINTS.iter().copied().find(|(t, _)| me.m.st_ref().const_name(e).is_some_and(|c| me.m.st_ref().names.display(c) == *t));
+        let ty_of = |me: &Self, e: Expr| UINTS.iter().copied().find(|(t, _)| me.m.st_ref().const_name(e).is_some_and(|c| me.m.st_ref().names.displays(c, t)));
         let bin = [
             ("HAdd.hAdd", "reduceAdd"),
             ("HMul.hMul", "reduceMul"),

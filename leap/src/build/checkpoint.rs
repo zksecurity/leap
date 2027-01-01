@@ -2987,7 +2987,6 @@ impl<'a> Zygote<'a> {
                         .flatten();
                     let try_read = |key: &crate::artifact::Hash| -> Option<super::user_cache::CandidateEntry> {
                         let cand = c.cache.read_candidate(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))?;
-                        if !super::executable::accepts(&layout.names[k], &cand.artifact) { return None; }
                         if reject_stand_in && (cand.from_stand_in || super::user_cache::stand_in_artifact(c.cache, &cand.artifact)) {
                             return None;
                         }
@@ -3126,7 +3125,6 @@ impl<'a> Zygote<'a> {
                     .flatten();
                 let try_lookup = |key: &crate::artifact::Hash| -> Option<super::user_cache::Entry> {
                     c.cache.lookup_in_precomputed(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))
-                        .filter(|entry| super::executable::accepts(&layout.names[k], &entry.artifact))
                         .filter(|entry| !(reject_stand_in && super::user_cache::stand_in(c.cache, entry)))
                 };
                 let trans_info = layout.imports[k].iter().map(|(j, flags)| {
@@ -6616,7 +6614,6 @@ pub(super) fn precompute_user_cache(
             .flatten();
         let try_read = |key: &crate::artifact::Hash| -> Option<super::user_cache::CandidateEntry> {
             let cand = c.cache.read_candidate(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))?;
-            if !super::executable::accepts(&layout.names[k], &cand.artifact) { return None; }
             if reject_stand_in && (cand.from_stand_in || super::user_cache::stand_in_artifact(c.cache, &cand.artifact)) {
                 return None;
             }
@@ -6756,7 +6753,6 @@ pub(super) fn precompute_user_cache(
                     .flatten();
                 let try_lookup = |key: &crate::artifact::Hash| -> Option<super::user_cache::Entry> {
                     c.cache.lookup_in_precomputed(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))
-                        .filter(|entry| super::executable::accepts(&layout.names[k], &entry.artifact))
                         .filter(|entry| !(reject_stand_in && super::user_cache::stand_in(c.cache, entry)))
                 };
                 let trans_info = layout.imports[k].iter().map(|(j, flags)| {

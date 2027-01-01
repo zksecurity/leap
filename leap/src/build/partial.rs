@@ -37,6 +37,17 @@ pub(crate) struct Record {
     /// The extensions whose entries the artifact's ColdEntries section holds, as its module data names them
     /// (`ModuleData::cold_entries_exts`): none when it does not, an empty list when it holds none.
     pub cold_exts: Option<Vec<String>>,
+    /// Where the artifact's kernel section is by itself ([`super::singles`]), which adds the module to a kernel image without its proofs.
+    pub kernel: Option<KernelPiece>,
+}
+
+/// The piece that has a kernel section by itself: `len` bytes from `at` of the file at `url`, of `total` bytes.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct KernelPiece {
+    pub url: String,
+    pub total: u64,
+    pub at: u64,
+    pub len: u64,
 }
 
 /// Why an artifact could not be completed: no verdict on the Lean input, a cache failure the build reports as such. It
@@ -481,6 +492,15 @@ fn fetch_frame(d: &Deferred) -> Result<Vec<u8>, String> {
     decode_frame(&d.url, &compressed)
 }
 
+/// curl for a download from the leap cache's server: by HTTP alone, also where it redirects, and given up when it stalls. Its URL goes last, after
+/// a `--`: one that a record names is no option.
+pub(super) fn curl() -> std::process::Command {
+    let mut curl = std::process::Command::new("curl");
+    curl.args(["--proto", "=http,https", "--proto-redir", "=http,https", "--max-redirs", "5", "--connect-timeout", stalled_after(),
+        "--speed-limit", "1", "--speed-time", stalled_after(), "--show-error", "--location"]);
+    curl
+}
+
 /// For how many seconds a download may bring nothing before it is given up.
 const STALLED: &str = "30";
 #[cfg(not(test))]
@@ -511,13 +531,12 @@ fn fetch_range(url: &str, at: u64, len: u64) -> Result<Vec<u8>, String> {
 
 /// [`fetch_range`] by one request: an error with how long to wait at least before another request, none when that is no use.
 fn request_range(url: &str, at: u64, len: u64) -> Result<Vec<u8>, (String, Option<std::time::Duration>)> {
-    let mut curl = std::process::Command::new("curl");
+    let mut curl = curl();
     // Without retries of curl's own, also where the user's configuration of curl asks for them: it would write the range again after what it has
     // written of it.
-    curl.args(["--silent", "--show-error", "--location", "--fail", "--no-buffer", "--retry", "0", "--dump-header", "/dev/stderr"])
-        .args(["--connect-timeout", stalled_after(), "--speed-limit", "1", "--speed-time", stalled_after(), "--range"])
+    curl.args(["--silent", "--fail", "--no-buffer", "--retry", "0", "--dump-header", "/dev/stderr", "--range"])
         .arg(format!("{at}-{}", at + len - 1))
-        .arg(url);
+        .args(["--", url]);
     // Nothing is set up in the child, whose start would otherwise fork this process and copy its page tables: 40 ms for one with
     // Mathlib loaded, and a search makes hundreds of requests. A `curl` that outlives this process ends at its closed pipe with the
     // next bytes that come, which it doesn't hold back (`--no-buffer`), or when it stalls.
@@ -626,12 +645,26 @@ fn complete_locked<F: AsRef<[u8]>>(cache: &Path, hash: &Hash, prefix_from: &Path
 /// downloaded once each, a run of frames adjacent in a pack by one range request, one run after another, each frame
 /// decompressed once, the frames of a run in parallel, and the artifacts completed from them. How many it completed.
 pub(crate) fn complete_all(cache: &Path, hashes: &[Hash]) -> Result<usize, CacheError> {
+    complete_batch(cache, hashes, false)
+}
+
+/// Unlike an arbitrary set of modules, every hash requested by the decoder must have a record.
+pub(super) fn complete_requested(cache: &Path, hashes: &[Hash]) -> Result<(), CacheError> {
+    complete_batch(cache, hashes, true).map(|_| ())
+}
+
+fn complete_batch(cache: &Path, hashes: &[Hash], require_records: bool) -> Result<usize, CacheError> {
     let fail = |hash: &Hash, cause: String| CacheError { artifact: *hash, module: None, theorem: None, cause };
     // By pack, by frame, the artifacts still partial.
     let mut by_pack: std::collections::BTreeMap<String, std::collections::BTreeMap<(u64, u64), Vec<Hash>>> = Default::default();
     let hashes: std::collections::BTreeSet<&Hash> = hashes.iter().collect();
     for hash in hashes {
-        let Some(record) = record(cache, hash).map_err(|e| fail(hash, e))? else { continue };
+        let Some(record) = record(cache, hash).map_err(|e| fail(hash, e))? else {
+            if require_records {
+                return Err(fail(hash, "no record of a partial artifact in the user's cache".into()));
+            }
+            continue;
+        };
         let path = crate::artifact::path(&cache.join("artifacts"), hash);
         let len = std::fs::metadata(&path).map_err(|e| fail(hash, format!("{}: {e}", path.display())))?.len();
         if len == record.cut {
@@ -647,9 +680,9 @@ pub(crate) fn complete_all(cache: &Path, hashes: &[Hash]) -> Result<usize, Cache
             let (start, end) = (run[0].0.0, run.last().map(|&((at, len), _)| at + len).expect("a run's frame"));
             let range = temp(&records(cache), "frames", &first);
             let downloaded = (|| {
-                let mut curl = std::process::Command::new("curl");
-                curl.args(["--silent", "--show-error", "--location", "--fail", "--retry", "2", "--range"])
-                    .arg(format!("{start}-{}", end - 1)).arg("--output").arg(&range).arg(&url);
+                let mut curl = curl();
+                curl.args(["--silent", "--fail", "--retry", "2", "--range"])
+                    .arg(format!("{start}-{}", end - 1)).arg("--output").arg(&range).args(["--", &url]);
                 leap_sys::process::die_with_parent_cmd(&mut curl);
                 let out = curl.output().map_err(|e| format!("curl: {e}"))?;
                 if !out.status.success() {
@@ -698,6 +731,134 @@ fn frame_runs<T>(frames: std::collections::BTreeMap<(u64, u64), T>) -> Vec<Vec<(
         }
     }
     runs
+}
+
+/// What the downloads of a workspace brought and is to be completed: a note of its own for each download, which stays as it is until a completion
+/// that has read it removes it.
+pub(crate) struct ToComplete {
+    state: PathBuf,
+}
+
+impl ToComplete {
+    /// In the workspace's `.lake/leap` directory `state`.
+    pub(crate) fn of(state: &Path) -> Self { ToComplete { state: state.to_path_buf() } }
+
+    fn dir(&self) -> PathBuf { self.state.join("to-complete") }
+
+    /// Note the artifacts `hashes`. The note is whole when it is there.
+    pub(crate) fn add(&self, hashes: &[Hash]) -> Result<(), String> {
+        let (dir, name) = (self.dir(), leap_sys::fs::unique_name().to_string());
+        let staged = self.state.join(format!("to-complete-{name}.tmp"));
+        let text: String = hashes.iter().map(|hash| crate::artifact::hex(hash) + "\n").collect();
+        let result = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&staged, text)).and_then(|()| std::fs::rename(&staged, dir.join(name)));
+        result.map_err(|e| {
+            let _ = std::fs::remove_file(&staged);
+            format!("{}: {e}", dir.display())
+        })
+    }
+
+    fn notes(&self) -> std::io::Result<Vec<PathBuf>> {
+        match std::fs::read_dir(self.dir()) {
+            Ok(notes) => notes.map(|note| Ok(note?.path())).collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether there is a note, or what may be one, which cannot be read.
+    pub(crate) fn is_pending(&self) -> bool { self.notes().map_or(true, |notes| !notes.is_empty()) }
+
+    /// The notes there are now, for the caller to remove once their artifacts are complete, and the artifacts that they name.
+    pub(crate) fn read(&self) -> Result<(Vec<PathBuf>, Vec<Hash>), String> {
+        let (all, mut notes, mut hashes) = (self.notes().map_err(|e| format!("{}: {e}", self.dir().display()))?, Vec::new(), Vec::new());
+        for note in all {
+            let text = match std::fs::read_to_string(&note) {
+                Ok(text) => text,
+                // Another completion removed it.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("{}: {e}", note.display())),
+            };
+            for line in text.lines() { hashes.push(crate::artifact::of_hex(line).map_err(|e| format!("{}: {e}", note.display()))?); }
+            notes.push(note);
+        }
+        Ok((notes, hashes))
+    }
+}
+
+/// The kernel section of the partial artifact `hash` by itself, under the artifact's name, by which a failure to read it is one of that
+/// artifact. It stays when the artifact is completed, as a replay may be about to read it, for [`KERNELS_STAY`].
+fn kernel_alone(cache: &Path, hash: &Hash) -> PathBuf { cache.join("kernels").join(format!("{}.kernel", crate::artifact::hex(hash))) }
+
+/// How long after its last use a kernel section by itself goes: no replay takes as long.
+const KERNELS_STAY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// The lock under which a kernel section by itself comes into its place, is found there and used again, or goes: held for as long as that takes,
+/// and not while anything is downloaded.
+fn lock_kernels(cache: &Path) -> Result<super::cache::ExclusiveLock, String> {
+    let lock = cache.join("kernels.lock");
+    super::cache::lock_exclusive_path(&lock, false).map_err(|e| format!("{}: {e}", lock.display()))
+}
+
+/// Remove the kernel sections by themselves that nothing has used for `unused`.
+fn remove_kernels(cache: &Path, unused: std::time::Duration) {
+    if !cache.join("kernels").exists() { return; }
+    let Ok(_lock) = lock_kernels(cache) else { return };
+    for file in std::fs::read_dir(cache.join("kernels")).into_iter().flatten().flatten() {
+        let is_old = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > unused));
+        if is_old { let _ = std::fs::remove_file(file.path()); }
+    }
+}
+
+/// `ats` with the kernel sections of partial artifacts that are pieces by themselves ([`KernelPiece`]) downloaded and in their own files, each
+/// checked against its hash. One that does not come so stays as it is, past its artifact's end, for [`complete_sections`].
+pub(crate) fn kernel_sections_alone(mut ats: Vec<crate::kernel::worker::SectionAt>) -> Vec<crate::kernel::worker::SectionAt> {
+    if fetch_allowed().is_err() || crate::elab::lean_meta::cache_base_dir().is_some() { return ats; }
+    let cache = crate::artifact::user_cache();
+    remove_kernels(&cache, KERNELS_STAY);
+    alone(&cache, &mut ats);
+    ats
+}
+
+pub(super) fn alone(cache: &Path, ats: &mut [crate::kernel::worker::SectionAt]) {
+    let dir = cache.join("kernels");
+    let mut by_file: std::collections::BTreeMap<(String, u64), Vec<(u64, u64, usize)>> = Default::default();
+    let Ok(lock) = lock_kernels(cache) else { return };
+    for (i, at) in ats.iter_mut().enumerate() {
+        if std::fs::metadata(&at.path).is_ok_and(|m| at.offset.checked_add(at.len).is_some_and(|end| end <= m.len())) { continue; }
+        let Some(artifact) = crate::artifact::hash_of(&at.path) else { continue };
+        let own = kernel_alone(cache, &artifact);
+        // One that another replay left, if it is what it was, used again now.
+        if std::fs::read(&own).is_ok_and(|bytes| bytes.len() as u64 == at.len && blake3::hash(&bytes).as_bytes() == &at.hash)
+            && std::fs::File::open(&own).and_then(|f| f.set_modified(std::time::SystemTime::now())).is_ok()
+        {
+            (at.path, at.offset) = (own, 0);
+            continue;
+        }
+        let Some(piece) = record(cache, &artifact).ok().flatten().and_then(|r| r.kernel) else { continue };
+        by_file.entry((piece.url, piece.total)).or_default().push((piece.at, piece.len, i));
+    }
+    drop(lock);
+    if by_file.is_empty() || std::fs::create_dir_all(&dir).is_err() { return; }
+    for ((url, total), mut places) in by_file {
+        places.sort_unstable();
+        places.dedup_by_key(|&mut (at, ..)| at);
+        let Ok(pieces) = super::stretches::Pieces::at(places.iter().map(|&(at, len, _)| (at, len)), total) else { continue };
+        let errors = temp(&dir, "errors", &ats[places[0].2].hash);
+        // What came stays when the rest does not.
+        let _ = super::stretches::fetch(&url, &pieces, 0..places.len(), &errors, |n, piece| {
+            let at = &mut ats[places[n].2];
+            let bytes = super::singles::kernel(&piece, &at.hash)?;
+            if bytes.len() != at.len as usize { return Err("a kernel section of another length".into()); }
+            let own = kernel_alone(cache, &crate::artifact::hash_of(&at.path).ok_or("a section of no artifact")?);
+            let staged = temp(&dir, "kernel", &at.hash);
+            std::fs::write(&staged, bytes).map_err(|e| format!("{}: {e}", staged.display()))?;
+            let _lock = lock_kernels(cache)?;
+            std::fs::rename(&staged, &own).map_err(|e| format!("{}: {e}", own.display()))?;
+            (at.path, at.offset) = (own, 0);
+            Ok(())
+        });
+        let _ = std::fs::remove_file(&errors);
+    }
 }
 
 /// Complete together the partial artifacts whose kernel sections among `ats` lie past their files' ends
@@ -1066,6 +1227,7 @@ pub(crate) mod tests {
             cut: at as u64, prefix: blake3::hash(prefix).to_hex().to_string(), suffix: suffix_digest,
             deferred: Deferred { url: url.clone(), frame_at: 7, frame: frame.len() as u64, offset: 100, len: suffix.len() as u64 },
             cold_exts: None,
+            kernel: None,
         };
         let write_record = |r: &Record| {
             std::fs::create_dir_all(records(&cache)).unwrap();
@@ -1137,6 +1299,7 @@ pub(crate) mod tests {
             cut: at as u64, prefix: blake3::hash(prefix).to_hex().to_string(), suffix: blake3::hash(suffix).to_hex().to_string(),
             deferred: Deferred { url: url.into(), frame_at: 0, frame: frame.len() as u64, offset: 0, len: suffix.len() as u64 },
             cold_exts: None,
+            kernel: None,
         }).unwrap();
         std::fs::write(&path, prefix).unwrap();
         (path, whole, frame)
@@ -1559,7 +1722,7 @@ pub(crate) mod tests {
         let whole = std::fs::read(&path).unwrap();
         let at = cut(&Artifact::map(&path, &hash).unwrap()).unwrap();
         let record = Record { cut: at as u64, prefix: blake3::hash(&whole[..at]).to_hex().to_string(), suffix: blake3::hash(&whole[at..]).to_hex().to_string(),
-            deferred: Deferred { url: "http://127.0.0.1:1/none".into(), frame_at: 0, frame: 1, offset: 0, len: 1 }, cold_exts: Some(Vec::new()) };
+            deferred: Deferred { url: "http://127.0.0.1:1/none".into(), frame_at: 0, frame: 1, offset: 0, len: 1 }, cold_exts: Some(Vec::new()), kernel: None };
         let staged = root.join("staged");
         std::fs::write(&staged, &whole[..at]).unwrap();
         admit(&cache, &hash, &record, &staged).unwrap();
@@ -1597,5 +1760,54 @@ pub(crate) mod tests {
         let Kind::Thm { value, .. } = &c.kind else { panic!("a theorem") };
         env.thm_value(&st, value).expect("completed theorem in artifact");
         panic!("the proof read");
+    }
+
+    /// What a download notes while a completion runs is there after it.
+    #[test]
+    fn a_completion_takes_the_notes_that_it_read() {
+        let state = std::env::temp_dir().join(format!("leap-to-complete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
+        let noted = ToComplete::of(&state);
+        assert!(!noted.is_pending() && noted.read().unwrap() == (vec![], vec![]));
+        noted.add(&[[1; 32], [2; 32]]).unwrap();
+        noted.add(&[]).unwrap();
+        let (notes, hashes) = noted.read().unwrap();
+        assert_eq!((notes.len(), hashes), (2, vec![[1; 32], [2; 32]]));
+        noted.add(&[[3; 32]]).unwrap();
+        for note in &notes { std::fs::remove_file(note).unwrap(); }
+        assert!(noted.is_pending());
+        let (notes, hashes) = noted.read().unwrap();
+        assert_eq!((notes.len(), hashes), (1, vec![[3; 32]]));
+        // One that cannot be read, or says something else, is no empty one.
+        std::fs::create_dir(state.join("to-complete/directory")).unwrap();
+        assert!(noted.read().is_err() && noted.is_pending());
+        std::fs::remove_dir(state.join("to-complete/directory")).unwrap();
+        std::fs::write(state.join("to-complete/other"), "x\n").unwrap();
+        assert!(noted.read().is_err());
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    /// A kernel section by itself that is used again while the unused ones are removed stays.
+    #[test]
+    fn a_kernel_section_in_use_stays() {
+        let cache = std::env::temp_dir().join(format!("leap-kernels-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        std::fs::create_dir_all(cache.join("kernels")).unwrap();
+        let file = kernel_alone(&cache, &[1; 32]);
+        std::fs::write(&file, b"kernel").unwrap();
+        let used = |ago| std::fs::File::open(&file).unwrap().set_modified(std::time::SystemTime::now() - ago).unwrap();
+        used(2 * KERNELS_STAY);
+        let lock = lock_kernels(&cache).unwrap();
+        let removal = std::thread::spawn({ let cache = cache.clone(); move || remove_kernels(&cache, KERNELS_STAY) });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        used(std::time::Duration::ZERO);
+        drop(lock);
+        removal.join().unwrap();
+        assert!(file.exists());
+        used(2 * KERNELS_STAY);
+        remove_kernels(&cache, KERNELS_STAY);
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&cache);
     }
 }

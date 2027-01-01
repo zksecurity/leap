@@ -1259,7 +1259,7 @@ impl Meta {
         let r = (|| {
             let (_, body) = self.forall_telescope_reducing(ty)?;
             let Some(class) = self.is_class(body)? else {
-                return Err(Ex::error("type class instance expected"));
+                return Err(Ex::error(self.message_from_parts(vec!["type class instance expected".into(), super::msg_data::MsgData::Indent(body)])));
             };
             if self.searching > 0 {
                 self.synth.record_class(class);

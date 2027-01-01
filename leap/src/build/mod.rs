@@ -23,7 +23,6 @@ mod completion;
 pub mod driver;
 pub mod equiv;
 pub(crate) mod export;
-pub(crate) mod executable;
 pub(crate) mod found;
 #[cfg(test)]
 mod format_fixtures;
@@ -47,7 +46,9 @@ pub(crate) mod partial;
 pub(crate) mod plan_cache;
 pub(crate) mod program_streams;
 pub(crate) mod recovery;
+pub(crate) mod singles;
 pub(crate) mod slim_image;
+mod stretches;
 pub(crate) mod toml_parse;
 pub(crate) mod toml_workspace;
 pub(crate) mod user_cache;

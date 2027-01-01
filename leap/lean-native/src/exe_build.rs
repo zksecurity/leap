@@ -48,6 +48,7 @@ const EXE_LLC: &[&str] = &[
     "-mtriple=arm64-apple-macosx14.0",
     "-mcpu=apple-m1",
     "-relocation-model=pic",
+    "-fp-contract=off",
     "-function-sections",
     "-data-sections",
     "-filetype=obj",
@@ -885,15 +886,29 @@ fn compile_ll_to_o(bin: &Path, ll: &Path, obj: &Path, flags: &ExeCompileFlags) -
     res
 }
 
-/// Merge multiple relocatable ELF object files into a single relocatable object (`-r`) using
-/// bundled `rust-lld` (used when Lake's external-target link helper expects one `.o` per module).
+/// Merge multiple relocatable object files into a single relocatable object (`-r`)
+/// (used when Lake's external-target link helper expects one `.o` per module).
 pub fn merge_relocatable_objects(objs: &[PathBuf], output: &Path) -> Result<(), String> {
-    let bin = crate::tools();
     let tmp = output.with_extension(format!("merged.o.tmp.{}", leap_sys::fs::unique_name()));
-    let mut cmd = Command::new(bin.join("rust-lld"));
-    cmd.args(["-flavor", "gnu", "-r", "-o"])
-        .arg(&tmp)
-        .args(objs);
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        // lld's Mach-O driver (`rust-lld -flavor darwin`) does not implement `-r`; Apple's
+        // `/usr/bin/ld` (from Xcode Command Line Tools, already required for macOS linking) does.
+        // `-keep_private_externs` preserves `hidden` (`N_PEXT`) Lean internal symbols (`t_*`) so
+        // other modules' `.o` files can still link against them after multi-CGU merging.
+        let mut c = Command::new("/usr/bin/ld");
+        c.args(["-r", "-keep_private_externs", "-arch", "arm64", "-o"])
+            .arg(&tmp)
+            .args(objs);
+        c
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut cmd = {
+        let bin = crate::tools();
+        let mut c = Command::new(bin.join("rust-lld"));
+        c.args(["-flavor", "gnu", "-r", "-o"]).arg(&tmp).args(objs);
+        c
+    };
     let res = crate::run(&mut cmd)
         .and_then(|()| std::fs::rename(&tmp, output).map_err(|e| e.to_string()));
     if res.is_err() {
@@ -1242,6 +1257,223 @@ mod tests {
         assert!(live_res.is_err(), "cancelled compile must return Err");
         assert!(!live_obj.exists(), "cancelled compile must not publish output");
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn macho_arm64_aliases_wide_tailcc_shim_and_dwarf_link_with_dead_strip() {
+        let bin = crate::tools();
+        let dir = std::env::temp_dir().join(format!("leap-macho-arm64-{}", leap_sys::fs::unique_name()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mod_a = dir.join("a.ll");
+        let shim = dir.join("shim.ll");
+        let shim_bc = dir.join("shim.bc");
+        let linked_bc = dir.join("linked.bc");
+        let mod_b = dir.join("b.ll");
+        let a_bc = dir.join("a.opt.bc");
+        let b_bc = dir.join("b.opt.bc");
+        let a_o = dir.join("a.o");
+        let b_o = dir.join("b.o");
+        let exe = dir.join("out");
+
+        // Exercise:
+        // 1. Exact-ABI aliases (`@l_alive`, `@my_export`) targeting `dso_local hidden` `@t_alive`,
+        //    plus an unreferenced aliased sibling (`@l_dead` -> `@t_dead`) stripped by `-dead_strip`.
+        // 2. Wide-arity (12-arg) `tailcc` callee + `linkonce_odr dso_local hidden` `@leap.exe.tshim.12`
+        //    emitted in two objects and deduplicated by `rust-lld -flavor darwin`.
+        // 3. `"probe-stack"="inline-asm"` on a large stack frame.
+        // 4. `llvm-link` merging bare LLVM IR with a macOS-triple inline-C bitcode shim.
+        // 5. DWARF `-g` (`!dbg` metadata) on `arm64-apple-macosx14.0`.
+        std::fs::write(
+            &mod_a,
+            r#"
+declare void @ext_use(ptr) nounwind
+declare i64 @inline_shim(i64) nounwind
+
+@l_alive = dso_local alias i8, ptr @t_alive
+@my_export = dso_local alias i8, ptr @t_alive
+@l_dead = dso_local alias i8, ptr @t_dead
+
+define dso_local hidden i64 @t_alive(i64 %x) nounwind uwtable "probe-stack"="inline-asm" !dbg !8 {
+  %s = call i64 @inline_shim(i64 %x)
+  %y = add i64 %s, 11
+  ret i64 %y
+}
+
+define dso_local hidden i64 @t_dead(i64 %x) nounwind uwtable {
+  %y = add i64 %x, 22
+  ret i64 %y
+}
+
+define dso_local i64 @big_stack(i64 %x) nounwind uwtable "probe-stack"="inline-asm" {
+  %buf = alloca [4096 x i64], align 8
+  store i64 %x, ptr %buf
+  call void @ext_use(ptr %buf)
+  %v = load i64, ptr %buf
+  ret i64 %v
+}
+
+define dso_local hidden tailcc i64 @t_wide(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7, i64 %a8, i64 %a9, i64 %a10, i64 %a11) nounwind uwtable "probe-stack"="inline-asm" {
+  %s0 = add i64 %a0, %a8
+  %s1 = add i64 %s0, %a11
+  ret i64 %s1
+}
+
+define linkonce_odr dso_local hidden i64 @leap.exe.tshim.12(ptr %f, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7, i64 %a8, i64 %a9, i64 %a10, i64 %a11) noinline nounwind uwtable "probe-stack"="inline-asm" {
+  %r = notail call tailcc i64 %f(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7, i64 %a8, i64 %a9, i64 %a10, i64 %a11)
+  ret i64 %r
+}
+
+!llvm.dbg.cu = !{!0}
+!llvm.module.flags = !{!2, !3}
+!0 = distinct !DICompileUnit(language: DW_LANG_C99, file: !1, producer: "leap", isOptimized: true, runtimeVersion: 0, emissionKind: LineTablesOnly)
+!1 = !DIFile(filename: "MachOTest.lean", directory: ".")
+!2 = !{i32 7, !"Dwarf Version", i32 4}
+!3 = !{i32 2, !"Debug Info Version", i32 3}
+!6 = !DISubroutineType(types: !7)
+!7 = !{}
+!8 = distinct !DISubprogram(name: "t_alive", linkageName: "t_alive", scope: !1, file: !1, line: 1, type: !6, scopeLine: 1, spFlags: DISPFlagDefinition, unit: !0)
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &shim,
+            r#"
+target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
+target triple = "arm64-apple-macosx15.0.0"
+define dso_local i64 @inline_shim(i64 %x) nounwind {
+  %r = add i64 %x, 7
+  ret i64 %r
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &mod_b,
+            r#"
+declare dso_local i64 @my_export(i64) nounwind
+declare dso_local i64 @big_stack(i64) nounwind
+declare dso_local hidden tailcc i64 @t_wide(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) nounwind
+
+define linkonce_odr dso_local hidden i64 @leap.exe.tshim.12(ptr %f, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7, i64 %a8, i64 %a9, i64 %a10, i64 %a11) noinline nounwind uwtable "probe-stack"="inline-asm" {
+  %r = notail call tailcc i64 %f(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7, i64 %a8, i64 %a9, i64 %a10, i64 %a11)
+  ret i64 %r
+}
+
+define void @ext_use(ptr %p) nounwind {
+  ret void
+}
+
+define dso_local i32 @main(i32 %argc, ptr %argv) nounwind uwtable "probe-stack"="inline-asm" {
+  %r1 = call i64 @my_export(i64 10)
+  %r2 = call i64 @leap.exe.tshim.12(ptr @t_wide, i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7, i64 8, i64 9, i64 10, i64 11, i64 12)
+  %r3 = call i64 @big_stack(i64 %r2)
+  %s = add i64 %r1, %r3
+  %t = trunc i64 %s to i32
+  ret i32 %t
+}
+"#,
+        )
+        .unwrap();
+
+        let mac_opt = ["-O3", "-mtriple=arm64-apple-macosx14.0", "-mcpu=apple-m1"];
+        let mac_llc = [
+            "-O3",
+            "-mtriple=arm64-apple-macosx14.0",
+            "-mcpu=apple-m1",
+            "-relocation-model=pic",
+            "-fp-contract=off",
+            "-function-sections",
+            "-data-sections",
+            "-filetype=obj",
+        ];
+        crate::run(Command::new(bin.join("opt")).args(["-O0"]).arg(&shim).arg("-o").arg(&shim_bc)).unwrap();
+        crate::run(Command::new(bin.join("llvm-link")).arg(&mod_a).arg(&shim_bc).arg("-o").arg(&linked_bc)).unwrap();
+        crate::run(Command::new(bin.join("opt")).args(mac_opt).arg(&linked_bc).arg("-o").arg(&a_bc)).unwrap();
+        crate::run(Command::new(bin.join("llc")).args(mac_llc).arg(&a_bc).arg("-o").arg(&a_o)).unwrap();
+        crate::run(Command::new(bin.join("opt")).args(mac_opt).arg(&mod_b).arg("-o").arg(&b_bc)).unwrap();
+        crate::run(Command::new(bin.join("llc")).args(mac_llc).arg(&b_bc).arg("-o").arg(&b_o)).unwrap();
+        crate::run(
+            Command::new(bin.join("rust-lld"))
+                .args([
+                    "-flavor",
+                    "darwin",
+                    "-arch",
+                    "arm64",
+                    "-platform_version",
+                    "macos",
+                    "14.0",
+                    "14.0",
+                    "-dead_strip",
+                    "-e",
+                    "_main",
+                ])
+                .arg(&a_o)
+                .arg(&b_o)
+                .arg("-o")
+                .arg(&exe),
+        )
+        .unwrap();
+
+        let nm = Command::new(bin.join("llvm-nm")).arg("-m").arg(&exe).output().unwrap();
+        assert!(nm.status.success());
+        let syms = String::from_utf8_lossy(&nm.stdout);
+        assert!(syms.contains(" _my_export\n"), "{syms}");
+        assert!(syms.contains(" _t_alive\n"), "{syms}");
+        assert!(syms.contains(" _leap.exe.tshim.12\n"), "{syms}");
+        assert!(!syms.contains(" _t_dead\n"), "dead aliasee should be stripped: {syms}");
+        assert!(!syms.contains(" _l_dead\n"), "dead alias should be stripped: {syms}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_relocatable_objects_combines_two_objects() {
+        let dir = std::env::temp_dir().join(format!("leap-merge-r-{}", leap_sys::fs::unique_name()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a_o = dir.join("a.o");
+        let b_o = dir.join("b.o");
+        let merged_o = dir.join("merged.o");
+        let flags = ExeCompileFlags::default();
+
+        compile_cgu_ll_to_obj(
+            "define dso_local hidden i64 @merge_test_a(i64 %x) nounwind {\n  %y = add i64 %x, 1\n  ret i64 %y\n}\n"
+                .to_owned(),
+            false,
+            &a_o,
+            &flags,
+        )
+        .unwrap();
+        compile_cgu_ll_to_obj(
+            "declare i64 @merge_test_a(i64) nounwind\ndefine dso_local i64 @merge_test_b(i64 %x) nounwind {\n  %y = call i64 @merge_test_a(i64 %x)\n  %z = add i64 %y, 2\n  ret i64 %z\n}\n"
+                .to_owned(),
+            false,
+            &b_o,
+            &flags,
+        )
+        .unwrap();
+
+        merge_relocatable_objects(&[a_o.clone(), b_o.clone()], &merged_o).unwrap();
+        assert!(merged_o.is_file());
+
+        // Verify both symbols remain external (`T`, not demoted to local `t` by `ld -r`).
+        let nm = Command::new(crate::tools().join("llvm-nm"))
+            .arg("--defined-only")
+            .arg(&merged_o)
+            .output()
+            .unwrap();
+        assert!(nm.status.success(), "{}", String::from_utf8_lossy(&nm.stderr));
+        let ext_syms: Vec<&str> = std::str::from_utf8(&nm.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|l| {
+                let mut parts = l.split_whitespace();
+                let (_addr, kind, name) = (parts.next()?, parts.next()?, parts.next()?);
+                (kind == "T").then(|| name.strip_prefix('_').unwrap_or(name))
+            })
+            .collect();
+        assert!(ext_syms.contains(&"merge_test_a"), "hidden symbol must remain external T: {ext_syms:?}");
+        assert!(ext_syms.contains(&"merge_test_b"), "missing merge_test_b in {ext_syms:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
