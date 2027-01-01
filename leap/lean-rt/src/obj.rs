@@ -2794,7 +2794,6 @@ impl<'a, T> Ref<'a, T> {
                 CLOSURE => 24 + 8 * r.closure_parts().expect("closure").0.fixed as usize,
                 PROMISE | REF | THUNK | TASK => if h.other == CELL_CONTEXT_MARK { 32 } else { 24 },
                 EXTERNAL => h.size() as usize,
-                MPZ => 8 + std::mem::size_of::<BigInt>(),
                 t => unreachable!("data byte size of an object with tag {t}"),
             }
         }
