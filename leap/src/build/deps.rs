@@ -239,10 +239,8 @@ pub(crate) fn kept_facts(hash: &Hash) -> Option<std::sync::Arc<super::user_cache
     FACTS.lock().expect("the entries' facts").as_ref()?.get(hash).cloned()
 }
 
-fn cache_index_path(manifest_hash: &Hash) -> PathBuf {
-    crate::elab::lean_meta::cache_dir()
-        .join("set-indices")
-        .join(format!("{}.bin", crate::artifact::hex(manifest_hash)))
+fn trusted_set_indices_dirs() -> crate::elab::lean_meta::TrustedCacheDirs {
+    crate::elab::lean_meta::TrustedCacheDirs::for_subdir("set-indices", Vec::new())
 }
 
 fn set_index_header_matches(path: &Path, toolchain: &Hash, manifest_hash: &Hash, expected_len: usize) -> bool {
@@ -626,11 +624,16 @@ impl SetText {
         *blake3::hash(self.manifest.as_bytes()).as_bytes()
     }
 
-    /// The modules the index at `dir` or the user cache's has of this manifest, if one has it and its artifacts are there.
+    /// The modules the index at `dir` or the trusted user cache's has of this manifest, if one has it and its artifacts are there.
     fn indexed_modules(&self, dir: &Path) -> Option<Vec<Module>> {
         let (toolchain, hash, n) = (crate::artifact::toolchain(), self.hash(), self.manifest.lines().count());
-        let index = try_read_set_index(&dir.join(SET_INDEX), &toolchain, &hash, n)
-            .or_else(|| try_read_set_index(&cache_index_path(&hash), &toolchain, &hash, n))?;
+        let file = format!("{}.bin", crate::artifact::hex(&hash));
+        let index = try_read_set_index(&dir.join(SET_INDEX), &toolchain, &hash, n).or_else(|| {
+            trusted_set_indices_dirs()
+                .read_dirs
+                .iter()
+                .find_map(|root| try_read_set_index(&root.join(&file), &toolchain, &hash, n))
+        })?;
         let store = dir.join("artifacts");
         let present = |m: Option<&SetIndexEntry>| m.is_none_or(|m| crate::artifact::path(&store, &m.hash).is_file());
         (present(index.first()) && present(index.last())).then(|| {
@@ -866,8 +869,13 @@ impl DependencySet {
             if modules.len() >= 16 {
                 let hash = text.hash();
                 let index = encode_set_index(&crate::artifact::toolchain(), &hash, &IndexBase::default(), &modules.iter().map(Module::row).collect::<Vec<_>>());
-                if crate::cli::write_atomic(&dir.join(SET_INDEX), &index).is_err() {
-                    let _ = crate::cli::write_atomic(&cache_index_path(&hash), &index);
+                if crate::cli::write_atomic(&dir.join(SET_INDEX), &index).is_err()
+                    && let Some(write_dir) = trusted_set_indices_dirs().write_dir
+                {
+                    let _ = crate::cli::write_atomic(
+                        &write_dir.join(format!("{}.bin", crate::artifact::hex(&hash))),
+                        &index,
+                    );
                 }
             }
             modules

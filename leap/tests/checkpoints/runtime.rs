@@ -2912,6 +2912,63 @@ fn isolated_run_ignores_planted_startup_caches_in_run_cache() {
         })
         .expect("expected olean-entries.bin in home startup cache");
 
+    // Collect every warm snapshot's canonical mirror key (`blake3(canon)[..32]`) so the isolated probe can plant
+    // bogus `run-cache/snapshot-mirrors/<key>/` directories at the exact paths `writable_snapshot` used to look up.
+    let mut snapshot_mirror_keys: Vec<String> = Vec::new();
+    for sub in ["snapshots", "ws-snapshots"] {
+        if let Ok(entries) = fs::read_dir(leap_home.join(".cache/leap").join(sub)) {
+            for e in entries.flatten() {
+                if e.path().is_dir()
+                    && let Ok(canon) = fs::canonicalize(e.path())
+                {
+                    let h = blake3::hash(canon.as_os_str().as_encoded_bytes()).to_hex();
+                    snapshot_mirror_keys.push(h[..32].to_string());
+                }
+            }
+        }
+    }
+    assert!(!snapshot_mirror_keys.is_empty(), "expected at least one snapshot in warm home cache");
+
+    // Warm `toolchain-is-module-*.bin` via a standalone `leap lean` and craft a validly-encoded poisoned copy
+    // with every `is_module` boolean flipped.
+    let warm_probe = Command::new(&leap_bin)
+        .current_dir(&ws)
+        .args(["lean", "Probe.lean"])
+        .env("HOME", &leap_home)
+        .env("PATH", &path_with_shims)
+        .env("LEAP_NATIVE", "off")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .output()
+        .expect("warm leap lean Probe.lean");
+    assert!(
+        warm_probe.status.success(),
+        "warm probe failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&warm_probe.stdout),
+        String::from_utf8_lossy(&warm_probe.stderr),
+    );
+    let (is_module_name, is_module_poison) = fs::read_dir(leap_home.join(".cache/leap/set-indices"))
+        .expect("home set-indices dir")
+        .flatten()
+        .find_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("toolchain-is-module-") || !name.ends_with(".bin") {
+                return None;
+            }
+            let bytes = fs::read(e.path()).ok()?;
+            // Encode a valid `bincode` `Vec<bool>` of the same length with every boolean flipped.
+            let len = u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?) as usize;
+            if bytes.len() != 8 + len {
+                return None;
+            }
+            let mut flipped = Vec::with_capacity(bytes.len());
+            flipped.extend_from_slice(&(len as u64).to_le_bytes());
+            flipped.extend(bytes[8..].iter().map(|&b| u8::from(b == 0)));
+            let path = root.join(format!("poisoned-{name}"));
+            fs::write(&path, &flipped).ok()?;
+            Some((name, path))
+        })
+        .expect("expected toolchain-is-module-*.bin in home set-indices cache");
+
     // Build a validly framed `LOEI0002` file with the exact real key, build_id, and module table,
     // but zero extension entries (which breaks elaboration / `#print axioms` if loaded).
     let (hdr, orig_payload) = orig_olean_bytes.split_at(64);
@@ -2954,21 +3011,46 @@ fn isolated_run_ignores_planted_startup_caches_in_run_cache() {
         Restore(ro_cache.clone(), orig_mode)
     };
 
+    let plant_mirrors: String = snapshot_mirror_keys
+        .iter()
+        .map(|k| {
+            format!(
+                "mkdir -p \"$LEAP_RUN_CACHE_DIR/snapshot-mirrors/{k}/views\"; \
+                 printf 'poison' > \"$LEAP_RUN_CACHE_DIR/snapshot-mirrors/{k}/env.bin\"; \
+                 printf 'poison' > \"$LEAP_RUN_CACHE_DIR/snapshot-mirrors/{k}/names.bin\"; \
+                 printf 'poison' > \"$LEAP_RUN_CACHE_DIR/snapshot-mirrors/{k}/modules.txt\"; \
+                 printf 'poison' > \"$LEAP_RUN_CACHE_DIR/snapshot-mirrors/{k}/module-visibility.bin\"; "
+            )
+        })
+        .collect();
+    let plant_set_index = format!(
+        "mkdir -p \"$LEAP_RUN_CACHE_DIR/set-indices\"; \
+         cp \"{}\" \"$LEAP_RUN_CACHE_DIR/set-indices/{is_module_name}\"; ",
+        is_module_poison.display()
+    );
+
     let run_probe = |home: &std::path::Path, label: &str| {
         let script = format!(
             "set -euo pipefail; \
              test ! -e \"$LEAP_RUN_CACHE_DIR/startup\"; \
              test ! -e \"$LEAP_RUN_CACHE_DIR/image-hashes\"; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/snapshot-mirrors\"; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/set-indices\"; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/prepared\"; \
              mkdir -p \"$LEAP_RUN_CACHE_DIR/startup/{set_dir}\"; \
              cp \"{poison}\" \"$LEAP_RUN_CACHE_DIR/startup/{set_dir}/olean-entries.bin\"; \
              printf 'poison' > \"$LEAP_RUN_CACHE_DIR/startup/{set_dir}/ir-functions.bin\"; \
              printf 'poison' > \"$LEAP_RUN_CACHE_DIR/startup/region-headers.bin\"; \
+             {plant_mirrors}{plant_set_index}\
              \"{leap}\" lean Probe.lean; \
              test ! -e \"$LEAP_RUN_CACHE_DIR/term-index\"; \
              test ! -e \"$LEAP_RUN_CACHE_DIR/learned\"; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/prepared\"; \
              test ! -e \"$LEAP_RUN_CACHE_DIR/image-hashes\"",
             set_dir = set_dir_name,
             poison = poisoned_path.display(),
+            plant_mirrors = plant_mirrors,
+            plant_set_index = plant_set_index,
             leap = leap_bin.display(),
         );
         let out = Command::new(&leap_lake)

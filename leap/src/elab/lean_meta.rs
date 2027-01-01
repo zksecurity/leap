@@ -3487,7 +3487,8 @@ impl<C: Core> Meta<C> {
             .filter(|(_, p)| core_module(&p.name))
             .map(|(i, _)| i)
             .collect();
-        rt.open_prepared(cache.join("prepared"), prepared);
+        let prepared_dirs = TrustedCacheDirs::for_subdir("prepared", Vec::new());
+        rt.open_prepared(prepared_dirs.read_dirs, prepared_dirs.write_dir, prepared);
         TERM_ELAB_KINDS_READY.set(false);
         TERM_ELAB_KIND_CACHE.with(|c| c.borrow_mut().clear());
         rt.host.im = im;
@@ -6256,6 +6257,33 @@ impl TrustedCacheDirs {
     pub(crate) fn native_slots() -> Self {
         Self::for_subdir("native-slots", crate::build::cache::bundled_native_slots_roots())
     }
+
+    /// Trusted read/write directories for sidecars stored beside a dependency snapshot (`module-visibility.bin`,
+    /// `parser-plan-*.bin`, `parsers-base-*.bin`, `views/*.bin`).
+    ///
+    /// In normal runs (`cache_base_dir().is_none()`), reads and writes use `snapshot` directly (already a home-cache
+    /// mirror for bundled snapshots). In isolated runs (`cache_base_dir().is_some()`), sidecars are never written and
+    /// never read from the project-writable run cache (`cache_dir()`); reads check `snapshot` itself when it lies
+    /// outside the run cache, plus any existing home-cache mirror under `$HOME/.cache/leap/snapshot-mirrors/`.
+    pub(crate) fn snapshot_sidecars(snapshot: &std::path::Path) -> Self {
+        let canon = std::fs::canonicalize(snapshot).unwrap_or_else(|_| snapshot.to_path_buf());
+        if let Some(base) = cache_base_dir() {
+            let run_cache = cache_dir();
+            let run_canon = std::fs::canonicalize(&run_cache).unwrap_or_else(|_| run_cache.clone());
+            let in_run_cache = snapshot.starts_with(&run_cache) || canon.starts_with(&run_canon);
+            let mut read_dirs = Vec::new();
+            if !in_run_cache {
+                read_dirs.push(canon.clone());
+            }
+            let mirror = snapshot_mirror_path_in(&base, &canon);
+            if mirror.is_dir() && !read_dirs.contains(&mirror) {
+                read_dirs.push(mirror);
+            }
+            Self { read_dirs, write_dir: None }
+        } else {
+            Self { read_dirs: vec![canon.clone()], write_dir: Some(canon) }
+        }
+    }
 }
 
 /// Trusted file path for a single-file cache directly under the cache root (such as `image-hashes`):
@@ -6688,32 +6716,39 @@ fn make_run_cache(base: &std::path::Path, workspace: &std::path::Path) -> std::i
     Ok(dir)
 }
 
-/// Cache mirror directory for `snapshot` inside `cache_dir()/snapshot-mirrors/`. Snapshot directories are
+/// Cache mirror directory for `snapshot` inside `<root>/snapshot-mirrors/`. Snapshot directories are
 /// content-addressed by hash, so keying by canonical path preserves existing mirrors across permission changes.
-fn snapshot_mirror_path(snapshot: &std::path::Path) -> std::path::PathBuf {
+fn snapshot_mirror_path_in(root: &std::path::Path, snapshot: &std::path::Path) -> std::path::PathBuf {
     let key = blake3::hash(snapshot.as_os_str().as_encoded_bytes()).to_hex();
-    cache_dir().join("snapshot-mirrors").join(&key[..32])
+    root.join("snapshot-mirrors").join(&key[..32])
 }
 
-/// The existing writable mirror of `snapshot`, if one has already been created in `cache_dir()/snapshot-mirrors/`.
+/// The existing trusted mirror of `snapshot`, if one has already been created in the trusted `snapshot-mirrors/` root.
+/// In isolated runs this checks only `$HOME/.cache/leap/snapshot-mirrors/`, never `LEAP_RUN_CACHE_DIR`.
 pub(crate) fn existing_writable_snapshot(snapshot: &std::path::Path) -> Option<std::path::PathBuf> {
-    let mirror = snapshot_mirror_path(snapshot);
-    mirror.is_dir().then_some(mirror)
+    let key = blake3::hash(snapshot.as_os_str().as_encoded_bytes()).to_hex();
+    let mirrors = TrustedCacheDirs::for_subdir("snapshot-mirrors", Vec::new());
+    mirrors
+        .read_dirs
+        .into_iter()
+        .map(|root| root.join(&key[..32]))
+        .find(|mirror| mirror.is_dir())
 }
 
 /// A writable view of `snapshot`: returned directly when `snapshot` is already in this process's own writable cache
-/// and not an immutable bundled snapshot, or else mirrored via symlinks in `cache_dir()/snapshot-mirrors/` so sidecar
-/// files (`views/`, `parser-plan-*.bin`, `parsers-base-*.bin`, `module-visibility.bin`) never touch the distribution
-/// or a read-only base cache.
+/// and not an immutable bundled snapshot, or else mirrored via symlinks in `$HOME/.cache/leap/snapshot-mirrors/` so
+/// sidecar files (`views/`, `parser-plan-*.bin`, `parsers-base-*.bin`, `module-visibility.bin`) never touch the
+/// distribution. In isolated runs (`cache_base_dir().is_some()`), snapshots are never mirrored into the
+/// project-writable run cache; `snapshot` is returned directly and sidecars are read-only via
+/// [`TrustedCacheDirs::snapshot_sidecars`].
 pub(crate) fn writable_snapshot(snapshot: &std::path::Path, always_mirror: bool) -> std::io::Result<std::path::PathBuf> {
-    if !always_mirror && cache_base_dir().is_none() {
+    if cache_base_dir().is_some() {
         return Ok(snapshot.to_path_buf());
     }
-    let own = cache_dir();
-    if !always_mirror && snapshot.starts_with(std::fs::canonicalize(&own).unwrap_or(own)) {
+    if !always_mirror {
         return Ok(snapshot.to_path_buf());
     }
-    let mirror = snapshot_mirror_path(snapshot);
+    let mirror = snapshot_mirror_path_in(&cache_dir(), snapshot);
     if mirror.is_dir() {
         return Ok(mirror);
     }
@@ -7928,13 +7963,14 @@ fn toolchain_set() -> Option<std::rc::Rc<FxHashMap<String, DependencyImage>>> {
         }
         let is_modules: Vec<bool> = if complete {
             let key = set.key();
-            let cache_path = cache_dir()
-                .join("set-indices")
-                .join(format!("toolchain-is-module-{}.bin", crate::artifact::hex(&key)));
-            let cached = std::fs::read(&cache_path)
-                .ok()
-                .and_then(|bytes| bincode::deserialize::<Vec<bool>>(&bytes).ok())
-                .filter(|v| v.len() == set.modules.len());
+            let file_name = format!("toolchain-is-module-{}.bin", crate::artifact::hex(&key));
+            let set_indices = TrustedCacheDirs::for_subdir("set-indices", Vec::new());
+            let cached = set_indices.read_dirs.iter().find_map(|dir| {
+                std::fs::read(dir.join(&file_name))
+                    .ok()
+                    .and_then(|bytes| bincode::deserialize::<Vec<bool>>(&bytes).ok())
+                    .filter(|v| v.len() == set.modules.len())
+            });
             if let Some(flags) = cached {
                 flags
             } else {
@@ -7949,13 +7985,15 @@ fn toolchain_set() -> Option<std::rc::Rc<FxHashMap<String, DependencyImage>>> {
                         None
                     }
                 }).unwrap_or_else(|| set.module_data().into_iter().map(|d| d.is_module()).collect());
-                if let Some(parent) = cache_path.parent()
-                    && std::fs::create_dir_all(parent).is_ok()
-                    && let Ok(bytes) = bincode::serialize(&flags)
-                {
-                    let tmp = cache_path.with_extension(format!("bin.tmp.{}", leap_sys::fs::unique_name()));
-                    if std::fs::write(&tmp, &bytes).is_ok() {
-                        let _ = std::fs::rename(&tmp, &cache_path);
+                if let Some(write_dir) = &set_indices.write_dir {
+                    let cache_path = write_dir.join(&file_name);
+                    if std::fs::create_dir_all(write_dir).is_ok()
+                        && let Ok(bytes) = bincode::serialize(&flags)
+                    {
+                        let tmp = cache_path.with_extension(format!("bin.tmp.{}", leap_sys::fs::unique_name()));
+                        if std::fs::write(&tmp, &bytes).is_ok() {
+                            let _ = std::fs::rename(&tmp, &cache_path);
+                        }
                     }
                 }
                 flags

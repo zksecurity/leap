@@ -2168,21 +2168,10 @@ impl Modules {
 
     /// Dependency visibility cached inside the build's binary- and input-keyed snapshot lease.
     pub(crate) fn load_cached(dir: &Path, names: &mut Names, env: &Env) -> Modules {
-        let path = dir.join(VISIBILITY_CACHE);
-        if crate::elab::lean_meta::cache_base_dir().is_some() {
-            // In an isolated run, never read or write `module-visibility.bin` inside the project-writable
-            // run cache (such as `run-cache/snapshot-mirrors/`), while still reading read-only from immutable
-            // snapshot directories outside it.
-            let run_cache = crate::elab::lean_meta::cache_dir();
-            let in_run_cache = dir.starts_with(&run_cache)
-                || std::fs::canonicalize(dir)
-                    .ok()
-                    .zip(std::fs::canonicalize(&run_cache).ok())
-                    .is_some_and(|(d, r)| d.starts_with(&r));
-            let read_paths = if in_run_cache { &[][..] } else { std::slice::from_ref(&path) };
-            return Self::cached(read_paths, None, dir, names, env);
-        }
-        Self::cached(std::slice::from_ref(&path), Some(&path), dir, names, env)
+        let sidecars = crate::elab::lean_meta::TrustedCacheDirs::snapshot_sidecars(dir);
+        let read_paths: Vec<std::path::PathBuf> = sidecars.read_dirs.iter().map(|d| d.join(VISIBILITY_CACHE)).collect();
+        let write_path = sidecars.write_dir.as_deref().map(|d| d.join(VISIBILITY_CACHE));
+        Self::cached(&read_paths, write_path.as_deref(), dir, names, env)
     }
 
     /// Whether `bytes` are a visibility cache ([`VISIBILITY_CACHE`]) this binary reads, of a snapshot of the modules

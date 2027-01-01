@@ -8685,7 +8685,7 @@ mod tests {
             };
 
             let mut rt1 = Rt::new(TestHost);
-            rt1.open_prepared(dir.clone(), mk_img());
+            rt1.open_prepared(vec![dir.clone()], Some(dir.clone()), mk_img());
             let (f1, p1) = build_prog(&mut rt1, "Test.prepId", "Test.prepLoop", 70_000);
             assert!(p1.ops.iter().any(|op| matches!(op, Op::BiCase { .. })));
             assert!(p1.ops.iter().any(|op| matches!(op, Op::TailAdd { .. })));
@@ -8698,7 +8698,7 @@ mod tests {
             for k in 0..10 {
                 rt2.fun_id_of(Obj::<crate::views::Name>::of_str(&format!("Test.shift{k}")).persist());
             }
-            rt2.open_prepared(dir.clone(), mk_img());
+            rt2.open_prepared(vec![dir.clone()], Some(dir.clone()), mk_img());
             let (f2, _) = build_prog(&mut rt2, "Test.prepId", "Test.prepLoop", 70_000);
             assert_ne!(f1, f2);
             let loaded = Box::leak(Box::new(rt2.prepared_code(f2).expect("prepared hit")));
