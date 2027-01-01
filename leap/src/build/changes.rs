@@ -111,7 +111,7 @@ fn as_name(o: Ref<'static>) -> Option<Ref<'static, lean_rt::views::Name>> {
         let (tag, [prefix, part]) = (at.object_kind(), at.ctor_fields()?) else { return None };
         let is_part = match tag {
             ObjKind::Ctor(1) => part.object_kind() == ObjKind::String,
-            ObjKind::Ctor(2) => matches!(part.object_kind(), ObjKind::Scalar | ObjKind::BigNum),
+            ObjKind::Ctor(2) => matches!(part.object_kind(), ObjKind::Scalar | ObjKind::ScalarArray),
             _ => false,
         };
         if !is_part { return None; }
