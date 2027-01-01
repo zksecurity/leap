@@ -202,7 +202,11 @@ fn fork_child_lazy_table_init_and_parent_slot_absorption() {
             for m in im.modules() {
                 h.update(&m.ir.fingerprint);
             }
-            im.registration_cache = Some((startup_cache.clone(), h.finalize()));
+            im.registration_cache = Some(lean_rt::images::RegistrationCache {
+                dir_name: "startup".to_string(),
+                write_path: Some(startup_cache.clone()),
+                identity: h.finalize(),
+            });
             let (mut rt_real, im) = lean_rt::load::load(TestHost, im, &[], |_| {}).unwrap();
             let slots_dir = dir.join("slots");
             rt_real.set_slots_cache(lean_rt::native::SlotsCache {
