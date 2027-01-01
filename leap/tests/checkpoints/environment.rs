@@ -11922,6 +11922,12 @@ inductive LamNames where
   | a : List ((fun (x : Nat) => LamNames) 0) → List ((fun (y : Nat) => LamNames) 0) → LamNames
 inductive LamFlags where
   | a : List ((fun (x : Nat) => LamFlags) 0) → List ((fun {x : Nat} => LamFlags) (x := 0)) → LamFlags
+
+def rigidHave (n : Nat) : Nat :=
+  have x : Nat := n
+  x
+
+theorem rigidHaveEq (n : Nat) : rigidHave n = (have y : Nat := n; y) := rfl
 "#,
     )
     .unwrap();

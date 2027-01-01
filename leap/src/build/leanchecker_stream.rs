@@ -4513,9 +4513,53 @@ struct PipeTranslator<'a> {
     small_nats: &'a [Arc<BigUint>],
     cache: &'a mut TranslationCache,
     in_view: bool,
+    keep_binders: Vec<bool>,
     k_exprs: Vec<kt::Expr>,
     stack: Vec<(u32, bool)>,
     lv_buf: SmallVec<[kt::Level; 8]>,
+}
+
+/// Premark every subexpression transitively reachable from an inductive or constructor type in `pm`.
+/// Lean 4.39's kernel declaration admission reads `Lam`/`Pi` binder names, `BinderInfo`, and `Let`
+/// names only in `same_nested_key` (nested inductive template matching over inductive and constructor
+/// types), while `Let.nonDep` is always preserved everywhere. Premarking before translating any root
+/// guarantees that an expression shared between an ordinary declaration and an inductive/constructor
+/// type keeps its full annotations even if the ordinary declaration is translated first.
+fn mark_inductive_binder_exprs(pm: &PipeMod) -> Vec<bool> {
+    let mut keep = vec![false; pm.exprs.len()];
+    let mut work: Vec<u32> = Vec::new();
+    for c in &pm.consts {
+        if matches!(c.kind, ModKind::Induct { .. } | ModKind::Ctor { .. }) {
+            let idx = c.ty as usize;
+            if idx < keep.len() && !keep[idx] {
+                keep[idx] = true;
+                work.push(c.ty);
+            }
+        }
+    }
+    while let Some(id) = work.pop() {
+        let mut push = |child: u32| {
+            let idx = child as usize;
+            if idx < keep.len() && !keep[idx] {
+                keep[idx] = true;
+                work.push(child);
+            }
+        };
+        match &pm.exprs[id as usize] {
+            ModExpr::App(f, a) | ModExpr::Lam(f, a, ..) | ModExpr::Pi(f, a, ..) => {
+                push(*f);
+                push(*a);
+            }
+            ModExpr::Let(t, v, b, _, _) => {
+                push(*t);
+                push(*v);
+                push(*b);
+            }
+            ModExpr::Proj(_, _, inner) => push(*inner),
+            _ => {}
+        }
+    }
+    keep
 }
 
 impl<'a> PipeTranslator<'a> {
@@ -4534,6 +4578,7 @@ impl<'a> PipeTranslator<'a> {
             small_nats,
             cache,
             in_view,
+            keep_binders: mark_inductive_binder_exprs(pm),
             k_exprs: vec![u32::MAX; pm.exprs.len()],
             stack: Vec::with_capacity(256),
             lv_buf: SmallVec::new(),
@@ -4612,17 +4657,28 @@ impl<'a> PipeTranslator<'a> {
                 }
                 ModExpr::App(f, a) => KNode::App(self.k_exprs[*f as usize], self.k_exprs[*a as usize]),
                 ModExpr::Lam(t, b, n, bi) => {
-                    KNode::Lam(self.k_exprs[*t as usize], self.k_exprs[*b as usize], self.k_names[*n as usize], *bi)
+                    let (name, info) = if self.keep_binders[id as usize] {
+                        (self.k_names[*n as usize], *bi)
+                    } else {
+                        (0, 0)
+                    };
+                    KNode::Lam(self.k_exprs[*t as usize], self.k_exprs[*b as usize], name, info)
                 }
                 ModExpr::Pi(t, b, n, bi) => {
-                    KNode::Pi(self.k_exprs[*t as usize], self.k_exprs[*b as usize], self.k_names[*n as usize], *bi)
+                    let (name, info) = if self.keep_binders[id as usize] {
+                        (self.k_names[*n as usize], *bi)
+                    } else {
+                        (0, 0)
+                    };
+                    KNode::Pi(self.k_exprs[*t as usize], self.k_exprs[*b as usize], name, info)
                 }
                 ModExpr::Let(t, v, b, n, nd) => {
+                    let name = if self.keep_binders[id as usize] { self.k_names[*n as usize] } else { 0 };
                     KNode::Let(
                         self.k_exprs[*t as usize],
                         self.k_exprs[*v as usize],
                         self.k_exprs[*b as usize],
-                        self.k_names[*n as usize],
+                        name,
                         *nd,
                     )
                 }
@@ -8082,6 +8138,7 @@ mod tests {
         let let_specs = [("let_dep", false), ("let_nondep", true)];
 
         let mut const_vals = Vec::new();
+        let ind_name = st.names.of("I0");
         for (i, &(name, bi)) in lam_specs.iter().enumerate() {
             let bn = st.names.of(name);
             let ty = st.lam(bn, bi, prop, b0);
@@ -8089,7 +8146,7 @@ mod tests {
                 name: st.names.of(&format!("C{i}")),
                 lparams: vec![],
                 ty,
-                kind: crate::env::Kind::Axiom,
+                kind: crate::env::Kind::Ctor { induct: ind_name, idx: i as u32, params: 0, fields: 0 },
                 unsafe_: false,
             });
         }
@@ -8100,7 +8157,7 @@ mod tests {
                 name: st.names.of(&format!("C{}", 4 + i)),
                 lparams: vec![],
                 ty,
-                kind: crate::env::Kind::Axiom,
+                kind: crate::env::Kind::Ctor { induct: ind_name, idx: (4 + i) as u32, params: 0, fields: 0 },
                 unsafe_: false,
             });
         }
@@ -8111,7 +8168,47 @@ mod tests {
                 name: st.names.of(&format!("C{}", 8 + i)),
                 lparams: vec![],
                 ty,
-                kind: crate::env::Kind::Axiom,
+                kind: crate::env::Kind::Ctor { induct: ind_name, idx: (8 + i) as u32, params: 0, fields: 0 },
+                unsafe_: false,
+            });
+        }
+        // Ordinary declarations: non-inductive binders share canonical (0, 0) in PipeTranslator while
+        // keeping exact annotations in ModExpr and always preserving Let.nonDep.
+        let ord_lam_a = st.lam(st.names.of("ord_a"), crate::expr::BI::Default, prop, b0);
+        let ord_lam_b = st.lam(st.names.of("ord_b"), crate::expr::BI::Implicit, prop, b0);
+        let ord_let_dep = st.mk(crate::expr::E::Let(st.names.of("ord_ld"), prop, prop, b0, false));
+        let ord_let_nondep = st.mk(crate::expr::E::Let(st.names.of("ord_lnd"), prop, prop, b0, true));
+        // Shared expression translated via an ordinary declaration FIRST, also used by an Inductive.
+        let shared_pi = st.pi(st.names.of("shared_x"), crate::expr::BI::StrictImplicit, prop, b0);
+        for (cname, ty, kind) in [
+            ("OrdLamA", ord_lam_a, crate::env::Kind::Axiom),
+            ("OrdLamB", ord_lam_b, crate::env::Kind::Axiom),
+            ("OrdLetDep", ord_let_dep, crate::env::Kind::Axiom),
+            ("OrdLetNonDep", ord_let_nondep, crate::env::Kind::Axiom),
+            ("OrdSharedFirst", shared_pi, crate::env::Kind::Axiom),
+            (
+                "IndSharedSecond",
+                shared_pi,
+                crate::env::Kind::Induct {
+                    params: 0,
+                    indices: 0,
+                    all: vec![st.names.of("IndSharedSecond")],
+                    ctors: vec![],
+                    rec: false,
+                    is_unsafe: false,
+                    reflexive: false,
+                    nested: 0,
+                    impredicative: false,
+                    is_k: false,
+                    large_elim: true,
+                },
+            ),
+        ] {
+            const_vals.push(crate::env::Const {
+                name: st.names.of(cname),
+                lparams: vec![],
+                ty,
+                kind,
                 unsafe_: false,
             });
         }
@@ -8195,6 +8292,45 @@ mod tests {
                     }
                     other => panic!("{label}: expected Let, got {other:?}"),
                 }
+            }
+            // Ordinary declarations keep exact ModExpr annotations (for mod_expr_eq) but canonicalize
+            // binder name/info in PipeTranslator so differently annotated ordinary binders share one KNode.
+            match pm.exprs[pm.consts[10].ty as usize] {
+                ModExpr::Lam(_, _, n, bi) => {
+                    assert_eq!(input.name_text(k_names[n as usize]), "ord_a", "{label}: mod_expr ord_a");
+                    assert_eq!(bi, 0, "{label}: mod_expr ord_a bi");
+                }
+                ref other => panic!("{label}: expected ModExpr::Lam, got {other:?}"),
+            }
+            match pm.exprs[pm.consts[11].ty as usize] {
+                ModExpr::Lam(_, _, n, bi) => {
+                    assert_eq!(input.name_text(k_names[n as usize]), "ord_b", "{label}: mod_expr ord_b");
+                    assert_eq!(bi, 1, "{label}: mod_expr ord_b bi");
+                }
+                ref other => panic!("{label}: expected ModExpr::Lam, got {other:?}"),
+            }
+            let ke_ord_a = tr.expr(&mut input, pm.consts[10].ty);
+            let ke_ord_b = tr.expr(&mut input, pm.consts[11].ty);
+            assert_eq!(ke_ord_a, ke_ord_b, "{label}: ordinary Lam nodes with different binder annotations must share");
+            assert!(matches!(input.get_node(ke_ord_a), KNode::Lam(_, _, 0, 0)), "{label}: ordinary Lam canonicalized");
+            // Ordinary Let canonicalizes name to 0 but MUST preserve nonDep (true vs false).
+            let ke_ord_dep = tr.expr(&mut input, pm.consts[12].ty);
+            let ke_ord_nondep = tr.expr(&mut input, pm.consts[13].ty);
+            assert_ne!(ke_ord_dep, ke_ord_nondep, "{label}: ordinary Let must distinguish nonDep");
+            assert!(matches!(input.get_node(ke_ord_dep), KNode::Let(_, _, _, 0, false)), "{label}: ordinary Let dep");
+            assert!(matches!(input.get_node(ke_ord_nondep), KNode::Let(_, _, _, 0, true)), "{label}: ordinary Let nonDep");
+            // Shared expression translated via an ordinary declaration FIRST must still retain its
+            // full annotations because premarking covers the later Inductive using the same expr ID.
+            assert_eq!(pm.consts[14].ty, pm.consts[15].ty, "{label}: shared expr id");
+            let ke_first = tr.expr(&mut input, pm.consts[14].ty);
+            let ke_second = tr.expr(&mut input, pm.consts[15].ty);
+            assert_eq!(ke_first, ke_second, "{label}: shared expr handle");
+            match input.get_node(ke_second) {
+                KNode::Pi(_, _, name, bi) => {
+                    assert_eq!(input.name_text(name), "shared_x", "{label}: shared_x preserved");
+                    assert_eq!(bi, crate::expr::BI::StrictImplicit.code(), "{label}: shared bi preserved");
+                }
+                other => panic!("{label}: expected Pi, got {other:?}"),
             }
         }
         let _ = std::fs::remove_dir_all(&tmp);
