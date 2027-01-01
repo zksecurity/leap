@@ -4358,6 +4358,7 @@ mod tests {
         let meta: WorkspaceMeta = serde_json::from_value(serde_json::json!({
             "root": "p", "rootBaseName": "p", "rootModules": [], "env": [], "customTargets": [],
             "targets": [{"target": "t", "modules": ["Pre.A", "Plain.A", "Own.A"], "exe": null}],
+            "packages": [{"baseName": "p", "keyName": "p", "dir": root, "leanLibDir": "lib", "irDir": "ir"}],
             "seedModules": [seed("Pre.A", "Pre", true, false), seed("Plain.A", "Plain", false, false), seed("Own.A", "Own", false, true)],
             "libs": [library("Hidden", false, false), library("Pre", true, false), library("Plain", false, false), library("Other", false, false), library("Own", false, true)],
         })).unwrap();
