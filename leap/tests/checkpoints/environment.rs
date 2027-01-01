@@ -5755,6 +5755,135 @@ def main : IO Unit := do\n\
     assert_eq!(String::from_utf8_lossy(&out_rec2.stdout).trim(), "63 true true");
 }
 
+/// Repeated edits to a small local dependency skip writing a new dependency `kernel.image`,
+/// live-replay the layered dependency suffix on subsequent workspace edits, and still reject
+/// an invalid proof in the kernel.
+#[test]
+fn incremental_dependency_edits_skip_kernel_image_and_still_kernel_check() {
+    use std::fs;
+    use std::os::unix::process::CommandExt;
+
+    let project = Project::temporary("DepEditSkipImg");
+    let dir = &project.0;
+    let write = |path: &str, body: &str| fs::write(dir.join(path), body).unwrap();
+    fs::create_dir_all(dir.join("dep/Lib")).unwrap();
+    write("lean-toolchain", include_str!("../../lean-meta/lean-toolchain"));
+    write(
+        "lakefile.toml",
+        "name = \"App\"\n\
+[[require]]\nname = \"lib\"\npath = \"dep\"\n\
+[[lean_lib]]\nname = \"Main\"\n",
+    );
+    write("dep/lakefile.toml", "name = \"lib\"\n[[lean_lib]]\nname = \"Lib\"\n");
+
+    let mut leaf_imports = String::new();
+    for i in 0..9 {
+        write(&format!("dep/Lib/M{i}.lean"), &format!("def m{i} : Nat := {i}\n"));
+        leaf_imports.push_str(&format!("import Lib.M{i}\n"));
+    }
+    write("dep/Lib/M9.lean", &format!("{leaf_imports}def m9 : Nat := m0 + m8 + 1\n"));
+    write("Main.lean", "import Lib.M9\ndef answer : Nat := m9 + 1\n");
+
+    let run_leap_raw = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_leap-elab"));
+        cmd.arg0("leap").args(args).current_dir(dir)
+            .env("HOME", dir).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off")
+            .env_remove("LEAP_BUILD_CACHE").env_remove("LEAP_RUN_CACHE_DIR")
+            .env("LEAP_LOG_STARTUP", "1").env("LEAP_NO_INSTR", "1");
+        run_fixture_command(&mut cmd)
+    };
+    let run_leap = |args: &[&str]| {
+        let output = run_leap_raw(args);
+        assert!(
+            output.status.success(),
+            "leap {:?} failed:\nstdout:\n{}\nstderr:\n{}",
+            args,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+    let cache = dir.join(".cache/leap");
+    let count_images = || {
+        fs::read_dir(cache.join("snapshots"))
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().join("kernel.image").is_file())
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+
+    // Cold build creates the initial 10-module dependency kernel image.
+    run_leap(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+    let images_after_cold = count_images();
+    assert_eq!(images_after_cold, 1, "cold build should publish one dependency kernel image");
+
+    // Three consecutive edits to the local dependency skip rewriting `kernel.image`.
+    for v in 2..=4 {
+        write("dep/Lib/M9.lean", &format!("{leaf_imports}def m9 : Nat := m0 + m8 + {v}\n"));
+        run_leap(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+        assert_eq!(
+            count_images(),
+            images_after_cold,
+            "incremental dependency edit #{v} must not write a new kernel.image"
+        );
+    }
+
+    // A subsequent workspace edit live-replays the 10-module layered dependency suffix in memory.
+    write("Main.lean", "import Lib.M9\ndef answer : Nat := m9 + 2\n");
+    run_leap(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+    let build_log = fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap();
+    assert!(
+        build_log.contains("kernel.image: live-replayed 10 modules over"),
+        "expected layered dependency live replay in build.log:\n{build_log}"
+    );
+    assert_eq!(
+        count_images(),
+        images_after_cold,
+        "workspace edit over live-replayed dependency suffix must not write a new kernel.image"
+    );
+
+    // An edit that adds a kernel-rejected false proof in the dependency must still fail in the kernel.
+    write(
+        "dep/Lib/M9.lean",
+        &format!(
+            "{leaf_imports}import Lean\n\
+open Lean Elab Command\n\
+elab \"#add_bad\" : command => do\n\
+  let d := Declaration.thmDecl {{\n\
+    name := `badDepProof\n\
+    levelParams := []\n\
+    type := mkConst ``False\n\
+    value := mkConst ``True.intro\n\
+  }}\n\
+  liftCoreM <| addDecl d\n\
+#add_bad\n\
+def m9 : Nat := m0 + m8 + 5\n"
+        ),
+    );
+    let bad = run_leap_raw(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+    assert!(!bad.status.success(), "false proof in local dependency must fail the build");
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&bad.stdout),
+        String::from_utf8_lossy(&bad.stderr)
+    );
+    assert!(
+        combined.contains("(kernel) declaration type mismatch"),
+        "expected kernel rejection diagnostic, got:\n{combined}"
+    );
+
+    // Restoring a valid dependency recovers cleanly without writing a new kernel image.
+    write("dep/Lib/M9.lean", &format!("{leaf_imports}def m9 : Nat := m0 + m8 + 6\n"));
+    run_leap(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+    assert_eq!(
+        count_images(),
+        images_after_cold,
+        "recovery edit must still avoid writing a redundant kernel.image"
+    );
+}
+
 /// Interactive LSP queries (`plainGoal`, `getInteractiveGoals`, `hover`, `completion`) must answer
 /// promptly once the elaboration they depend on is ready, without waiting behind trailing commands
 /// or post-edit `$/leap/moduleRefs` collection.

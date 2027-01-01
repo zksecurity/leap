@@ -8400,9 +8400,7 @@ impl Workspace {
             let order = crate::build::plan::dependency_order(&partial_deps);
             let partial_modules: Vec<(String, crate::artifact::Hash)> =
                 order.iter().map(|&k| (partial_entries[k].0.clone(), partial_entries[k].2.artifact)).collect();
-            let set_key = crate::build::deps::DependencySet::key_of(
-                base.modules.iter().map(|m| &m.hash).chain(partial_modules.iter().map(|(_, h)| h)),
-            );
+            let set_key = dependency_set_key(&base, &partial_modules);
             let cache_dir = crate::elab::lean_meta::cache_dir();
             // Reuse any partial dependency set that contains deferred (partial) downloaded artifacts
             // (which rely on their downloaded snapshot/image rather than zygote restore), or that
@@ -10777,6 +10775,17 @@ fn pack_ordered_dependency_set_in(
     PackedDeps { dir: write_dependency_set(sets_root, base, head, store, modules), messages }
 }
 
+/// The manifest identity (`DependencySet::key` / `SetManifest::key`) of the set formed by
+/// appending `modules` onto `base`, shared between warm-cache lookups and `write_dependency_set`.
+fn dependency_set_key(
+    base: &crate::build::deps::DependencySet,
+    modules: &[(String, crate::artifact::Hash)],
+) -> crate::artifact::Hash {
+    crate::build::deps::DependencySet::key_of(
+        base.modules.iter().map(|m| &m.hash).chain(modules.iter().map(|(_, h)| h)),
+    )
+}
+
 /// The dependency set under `sets_root` of the modules of `base` and then `modules`, each with its artifact in `store`, in canonical order:
 /// written unless it is there.
 fn write_dependency_set(sets_root: &Path, base: &crate::build::deps::DependencySet, head: &Path, store: &Path, modules: &[(String, crate::artifact::Hash)]) -> PathBuf {
@@ -10792,6 +10801,10 @@ fn write_dependency_set(sets_root: &Path, base: &crate::build::deps::DependencyS
         crate::build::deps::DependencySet::write(&dir, base, store, modules, head, Some(crate::build::deps::Layers::over(base)))
             .unwrap_or_else(|e| fail(&e));
     }
+    debug_assert_eq!(
+        crate::build::deps::SetManifest::load(&dir).key(),
+        dependency_set_key(base, modules),
+    );
     dir
 }
 
@@ -21994,6 +22007,61 @@ package dep
             ws.dependency_set_match(&plan, &native_keys, false, true, false, None)
         }));
         assert!(caught.is_err(), "stale source_hash on fast_key hit must panic in test/debug cross-check");
+    }
+
+    #[test]
+    fn write_dependency_set_manifest_key_matches_dependency_set_key() {
+        let tmp = super::TempDir::new("leap-dep-set-key-parity");
+        let base_dir = tmp.path().join("base");
+        let sets_root = tmp.path().join("sets");
+        let store = tmp.path().join("store");
+        let head = tmp.path().join("head.jsonl");
+        std::fs::create_dir_all(base_dir.join("artifacts")).unwrap();
+        std::fs::create_dir_all(&sets_root).unwrap();
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(&head, "").unwrap();
+        std::fs::write(base_dir.join("format"), crate::artifact::hex(&crate::artifact::toolchain())).unwrap();
+        std::fs::write(base_dir.join("head.jsonl"), "").unwrap();
+        std::fs::write(base_dir.join(crate::build::deps::BUILTIN_PARSER), "").unwrap();
+
+        let make_art = |dir: &std::path::Path, module: &str, payload: &[u8]| -> crate::artifact::Hash {
+            let header = crate::artifact::Header {
+                module: module.into(),
+                origin: crate::artifact::Origin::Built,
+                base: [0; 32],
+                direct: Vec::new(),
+            };
+            crate::kernel::recorded::store_for_test(
+                dir,
+                &header,
+                &[],
+                &[(crate::artifact::Section::Module, payload)],
+            )
+            .unwrap()
+        };
+        let h_base = make_art(&base_dir.join("artifacts"), "Base.A", b"base");
+        std::fs::write(
+            base_dir.join("modules.txt"),
+            format!("Base.A {}\n", crate::artifact::hex(&h_base)),
+        )
+        .unwrap();
+        let base = crate::build::deps::DependencySet::load(&base_dir);
+        let h1 = make_art(&store, "Dep.One", b"one");
+        let h2 = make_art(&store, "Dep.Two", b"two");
+        let modules = vec![("Dep.One".to_owned(), h1), ("Dep.Two".to_owned(), h2)];
+
+        let expected = super::dependency_set_key(&base, &modules);
+        let packed = super::write_dependency_set(&sets_root, &base, &head, &store, &modules);
+        assert_eq!(
+            crate::build::deps::SetManifest::load(&packed).key(),
+            expected,
+            "write_dependency_set manifest key must match dependency_set_key"
+        );
+        assert_eq!(
+            crate::build::deps::DependencySet::load(&packed).key(),
+            expected,
+            "loaded DependencySet key must match dependency_set_key"
+        );
     }
 
     #[test]

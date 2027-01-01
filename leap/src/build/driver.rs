@@ -799,6 +799,7 @@ fn build_with(
     let mut bound_program_extra: Vec<(usize, crate::artifact::Hash)> = Vec::new();
     let mut early_sources = crate::kernel::worker::KernelSources::default();
     let mut pending_live_ws_placed: Option<Vec<crate::kernel::worker::SectionAt>> = None;
+    let mut pending_live_ws_base: Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>, Option<std::fs::File>)> = None;
     if is_ws_set
         && preselected_ws_kernel.is_some()
         && let Some(expected_sections) = preselected_dep_sections.take()
@@ -869,6 +870,7 @@ fn build_with(
         && preselected_ws_kernel.is_none()
         && kernel_worker.is_ok()
         && (expect_kernel_work || *startup_only)
+        && try_read_dep_kernel_sections(&set.key(), set.modules.len(), cache_source).is_none()
     {
         let placed = place_kernel_sections(&set);
         if try_cached_ws_bootstrap(&set, &placed, cache_source).is_none() {
@@ -877,9 +879,9 @@ fn build_with(
                 early_kernel_hashes = Some(plan.sections);
                 early_sources.image_slots = Some(plan.slots);
                 projected_replay = plan.replay;
-            } else if let Some((_, base_secs, _)) = find_base_kernel_image(&set, cache_source, &placed)
-                && placed.len().saturating_sub(base_secs.len()) < LIVE_WS_RESTAGE_MIN_SUFFIX
-                && placed[base_secs.len()..].iter().all(|at| {
+            } else if let Some(base) = find_base_kernel_image(&set, cache_source, &placed)
+                && placed.len().saturating_sub(base.1.len()) < LIVE_WS_RESTAGE_MIN_SUFFIX
+                && placed[base.1.len()..].iter().all(|at| {
                     std::fs::metadata(&at.path)
                         .is_ok_and(|meta| at.offset.saturating_add(at.len) <= meta.len())
                 })
@@ -888,6 +890,7 @@ fn build_with(
                     skip_startup_only_kernel_image = true;
                 } else {
                     pending_live_ws_placed = Some(placed);
+                    pending_live_ws_base = Some(base);
                 }
             }
         }
@@ -901,7 +904,7 @@ fn build_with(
             && let Ok(kernel) = kernel_worker.as_mut()
         {
             let graph = crate::modules::Modules::from_import_graph(&set.import_edges(), is_module);
-            if let Some(replay) = try_start_live_ws_replay(kernel, &set, &layout, placed, partial_axioms, unexposed_defs, &graph, cache_source) {
+            if let Some(replay) = try_start_live_ws_replay(kernel, &set, &layout, placed, partial_axioms, unexposed_defs, &graph, cache_source, pending_live_ws_base.take()) {
                 early_kernel_hashes = Some(placed.iter().enumerate().map(|(k, at)| (k as u32, at.hash)).collect());
                 deferred_dep_replay = Some(replay);
                 pending_live_ws_placed = None;
@@ -955,7 +958,7 @@ fn build_with(
         && let Ok(kernel) = kernel_worker.as_mut()
     {
         let graph = crate::modules::Modules::from_import_graph(&set.import_edges(), set_data.is_module_flags());
-        if let Some(replay) = try_start_live_ws_replay(kernel, &set, &layout, &placed, artifacts.partial_axioms(), artifacts.unexposed_defs(), &graph, cache_source) {
+        if let Some(replay) = try_start_live_ws_replay(kernel, &set, &layout, &placed, artifacts.partial_axioms(), artifacts.unexposed_defs(), &graph, cache_source, pending_live_ws_base.take()) {
             for (k, at) in placed.iter().enumerate() {
                 artifacts.set_kernel(k, at.hash);
             }
@@ -3845,9 +3848,10 @@ fn try_start_live_ws_replay(
     unexposed_defs: &crate::kernel::worker::HiddenByModule,
     modules: &crate::modules::Modules,
     source: &Path,
+    preselected_base: Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>, Option<std::fs::File>)>,
 ) -> Option<DeferredDepKernelReplay> {
     let key = KernelImageKeys::dependencies().key(&set.key());
-    let (base_path, base_secs, base_lease) = find_base_kernel_image(set, source, placed)?;
+    let (base_path, base_secs, base_lease) = preselected_base.or_else(|| find_base_kernel_image(set, source, placed))?;
     let start = base_secs.len();
     if start == 0 || start >= placed.len() {
         return None;
