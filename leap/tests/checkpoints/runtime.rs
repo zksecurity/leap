@@ -3468,3 +3468,174 @@ fn capi_dynlib_matches_stock_lean() {
         String::from_utf8_lossy(&out.stderr),
     );
 }
+
+/// Standalone `leap lean` and `lean` preserve exit codes and diagnostics on crashes, stack overflow,
+/// out-of-memory failures, and Ctrl-C (`SIGINT`) without spawning extra `leap-elab` execs.
+#[test]
+fn standalone_lean_crash_stack_oom_and_sigint() {
+    use std::fs;
+    use std::os::unix::process::CommandExt;
+    use std::path::Path;
+    use std::process::Stdio;
+
+    let fixture = Project::temporary("standalone-lean-faults");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let lean_shim = root.join("lean");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_leap-elab"), &lean_shim).unwrap();
+
+    let run = |bin: &Path, args: &[&str]| -> std::process::Output {
+        let mut cmd = Command::new(bin);
+        cmd.args(args)
+            .current_dir(root)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", toolchain_set())
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE");
+        run_fixture_command(&mut cmd)
+    };
+
+    // 1. Clean check via both `leap lean` and `lean` shim.
+    let ok_file = root.join("Ok.lean");
+    fs::write(&ok_file, "theorem t : 1 + 1 = 2 := by simp\n").unwrap();
+    for (bin, args) in [
+        (&leap, vec!["lean", ok_file.to_str().unwrap()]),
+        (&lean_shim, vec![ok_file.to_str().unwrap()]),
+    ] {
+        let out = run(bin, &args);
+        assert!(
+            out.status.success(),
+            "clean standalone check failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // 2. Crash (`SIGSEGV`) inside the file's own `#eval`.
+    let segv_file = root.join("CrashSegv.lean");
+    fs::write(
+        &segv_file,
+        "#eval show IO Unit from do\n  let pid ← IO.Process.getPID\n  let _ ← IO.Process.output { cmd := \"kill\", args := #[\"-SEGV\", toString pid] }\n",
+    )
+    .unwrap();
+    let segv = run(&leap, &["lean", segv_file.to_str().unwrap()]);
+    let segv_err = String::from_utf8_lossy(&segv.stderr);
+    assert_eq!(segv.status.code(), Some(1), "SIGSEGV exit status: {:?}\nstderr:\n{segv_err}", segv.status);
+    assert!(
+        segv_err.contains("error: ") && segv_err.contains("build worker terminated by signal:") && segv_err.contains("SIGSEGV"),
+        "unexpected SIGSEGV stderr:\n{segv_err}",
+    );
+
+    // 3. Stack overflow inside the file's own `#eval`.
+    let stack_file = root.join("StackOverflow.lean");
+    fs::write(
+        &stack_file,
+        "partial def loop (n : Nat) : IO Nat := do\n  let x ← loop (n + 1)\n  pure (x + 1)\n#eval loop 0\n",
+    )
+    .unwrap();
+    let stack = run(&leap, &["lean", stack_file.to_str().unwrap()]);
+    let stack_err = String::from_utf8_lossy(&stack.stderr);
+    assert_eq!(stack.status.code(), Some(1), "stack overflow exit status: {:?}\nstderr:\n{stack_err}", stack.status);
+    assert!(
+        stack_err.contains("error: ") && stack_err.contains("build worker terminated by signal:"),
+        "unexpected stack overflow stderr:\n{stack_err}",
+    );
+
+    // 4a. External/OOM `SIGKILL` of the worker inside the file's own `#eval`.
+    let kill_file = root.join("OomSigkill.lean");
+    fs::write(
+        &kill_file,
+        "#eval show IO Unit from do\n  let pid ← IO.Process.getPID\n  let _ ← IO.Process.output { cmd := \"kill\", args := #[\"-KILL\", toString pid] }\n",
+    )
+    .unwrap();
+    let killed = run(&leap, &["lean", kill_file.to_str().unwrap()]);
+    let killed_err = String::from_utf8_lossy(&killed.stderr);
+    assert_eq!(killed.status.code(), Some(1), "SIGKILL exit status: {:?}\nstderr:\n{killed_err}", killed.status);
+    assert!(
+        killed_err.contains("SIGKILL") && killed_err.contains("file build worker terminated"),
+        "unexpected SIGKILL stderr:\n{killed_err}",
+    );
+
+    // 4b. Virtual-memory OOM inside the file's own `#eval` (Linux `RLIMIT_AS`, zero physical RAM touched).
+    #[cfg(target_os = "linux")]
+    {
+        let oom_file = root.join("AllocOom.lean");
+        fs::write(
+            &oom_file,
+            "#eval show IO Nat from do\n  let mut bufs : Array ByteArray := #[]\n  for _ in [:24] do\n    bufs := bufs.push (ByteArray.emptyWithCapacity (1 <<< 30))\n  pure bufs.size\n",
+        )
+        .unwrap();
+        let mut cmd = Command::new("bash");
+        cmd.args(["-c", "ulimit -v 12582912 && exec \"$1\" lean \"$2\"", "_", leap.to_str().unwrap(), oom_file.to_str().unwrap()])
+            .current_dir(root)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", toolchain_set())
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE");
+        let oom = run_fixture_command(&mut cmd);
+        let oom_err = String::from_utf8_lossy(&oom.stderr);
+        assert!(
+            matches!(oom.status.code(), Some(1 | 76)),
+            "RLIMIT_AS OOM exit status: {:?}\nstderr:\n{oom_err}",
+            oom.status,
+        );
+        assert!(oom_err.contains("error: "), "expected error message on RLIMIT_AS OOM:\n{oom_err}");
+    }
+
+    // 5. Ctrl-C (`SIGINT` to the process group) while the file's `#eval` is running.
+    for (label, bin, args_prefix) in [
+        ("leap-lean", &leap, vec!["lean"]),
+        ("lean-shim", &lean_shim, vec![]),
+    ] {
+        let ready = root.join(format!("ready-{label}"));
+        let slow = root.join(format!("Slow-{label}.lean"));
+        fs::write(
+            &slow,
+            format!(
+                "#eval show IO Unit from do\n  IO.FS.writeFile \"{}\" \"ok\"\n  IO.sleep 30000\n",
+                ready.display(),
+            ),
+        )
+        .unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.args(&args_prefix)
+            .arg(&slow)
+            .current_dir(root)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", toolchain_set())
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !ready.exists() && child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(ready.exists(), "{label}: slow file did not reach ready marker before deadline");
+        let pgid = child.id() as i32;
+        let sent_at = std::time::Instant::now();
+        let kill_status = Command::new("kill").args(["-INT", "--", &format!("-{pgid}")]).status().unwrap();
+        assert!(kill_status.success(), "{label}: kill -INT -- -{pgid} failed");
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            sent_at.elapsed() < std::time::Duration::from_secs(10),
+            "{label}: did not terminate promptly after SIGINT ({:?})",
+            sent_at.elapsed(),
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(130),
+            "{label}: unexpected exit status after SIGINT: {:?}\nstderr:\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}

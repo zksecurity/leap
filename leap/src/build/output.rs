@@ -22,11 +22,22 @@ pub(crate) struct Errors {
 }
 
 impl Errors {
-    fn open() -> io::Result<Self> {
+    pub(crate) fn open() -> io::Result<Self> {
         let (read, write) = io::pipe()?;
         leap_sys::process::set_nonblocking(read.as_fd(), true)?;
         leap_sys::process::set_nonblocking(write.as_fd(), true)?;
         Ok(Self { read: Mutex::new(Some(read)), write: Some(write), pending: Mutex::new(Vec::new()) })
+    }
+
+    /// Close the write end in the parent after forking a worker so EOF is observed once the worker and its helpers exit.
+    pub(crate) fn close_writer(&mut self) {
+        let _ = self.write.take();
+    }
+
+    /// Close the read end in a forked worker and install the write end as this process's diagnostic sink.
+    pub(crate) fn adopt_in_forked_worker(mut self) {
+        let _ = self.read.lock().unwrap_or_else(|e| e.into_inner()).take();
+        *inherited_writer_slot().lock().unwrap_or_else(|e| e.into_inner()) = self.write.take();
     }
 
     /// Spawn `cmd` with a fresh build-diagnostic pipe inherited via `LEAP_BUILD_ERROR_FD`.
@@ -79,6 +90,27 @@ impl Errors {
 
     pub(crate) fn diagnostic(&self) -> Option<String> {
         self.receive().map(|message| single_line(&message))
+    }
+
+    /// Drain all lines written to the pipe, prioritizing a fatal build error over warnings and combining an image
+    /// warning with a cache warning, matching [`check`] + [`finish`].
+    pub(crate) fn finish_diagnostic(&self) -> Option<String> {
+        let mut image_warning: Option<String> = None;
+        let mut cache_warning: Option<String> = None;
+        while let Some(message) = self.receive() {
+            if message.starts_with(IMAGE_PREFIX) {
+                image_warning.get_or_insert(message);
+            } else if message.starts_with(WARNING) {
+                cache_warning.get_or_insert(message);
+            } else {
+                return Some(single_line(&message));
+            }
+        }
+        match (image_warning, cache_warning) {
+            (Some(image), Some(cache)) => Some(single_line(&format!("{image}. {cache}"))),
+            (Some(message), None) | (None, Some(message)) => Some(single_line(&message)),
+            (None, None) => None,
+        }
     }
 }
 

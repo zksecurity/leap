@@ -723,6 +723,11 @@ pub fn kill_and_reap(pid: i32) {
     let _ = wait(pid);
 }
 
+/// Place the calling process in its own process group (`setpgid(0, 0)`).
+pub fn set_own_pgrp() -> io::Result<()> {
+    rustix::process::setpgid(None, None).map_err(io::Error::from)
+}
+
 /// Whether descriptor `fd` is a terminal.
 pub fn isatty(fd: i32) -> bool {
     // SAFETY: a query on a descriptor, no memory involved.
@@ -1320,6 +1325,11 @@ pub fn forget_dir_at_exit(dir: &std::path::Path) -> bool {
     let before = dirs.len();
     dirs.retain(|d| d != dir);
     dirs.len() < before
+}
+
+/// Drop all directory removals inherited across `fork()` so a forked child never removes parent-owned directories.
+pub fn clear_registered_dir_cleanups() {
+    ATEXIT_DIRS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// Register `dir` to be removed recursively when the process exits normally (`atexit`).

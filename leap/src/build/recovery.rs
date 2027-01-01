@@ -12,14 +12,14 @@ use std::time::Duration;
 use crate::kernel::running;
 use crate::kernel::worker::{lost_endpoint, KERNEL_ENDED, KERNEL_PANICKED, LOST_IDLE, LOST_IN_REQUEST};
 
-const RECOVERY: &str = "LEAP_BUILD_RECOVERY";
+pub(crate) const RECOVERY: &str = "LEAP_BUILD_RECOVERY";
 
 /// The environment variables that make a build process a lane of another build (its stripe, the shared checkpoint
 /// store, its recovery directory and its kernel worker), which a lane sets for itself and its Lean code reads, and a
 /// dependency run sets for its build (the checkpoint store).
 pub(crate) const LANE_VARIABLES: [&str; 5] =
     ["LEAP_BUILD_STRIPE", "LEAP_BUILD_CHECKPOINTS", RECOVERY, "LEAP_BUILD_MODULE", super::partial::FAILURE_VAR];
-type Failures = BTreeMap<String, Failure>;
+pub(crate) type Failures = BTreeMap<String, Failure>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Phase {
@@ -37,7 +37,7 @@ struct Position {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) enum Cause {
+pub(crate) enum Cause {
     Panic(String),
     Signal(i32),
     OutOfMemory,
@@ -85,7 +85,7 @@ impl Cause {
 const KERNEL_LOSSES: u32 = 3;
 
 #[derive(Default, Serialize, Deserialize)]
-pub(super) struct Failure {
+pub(crate) struct Failure {
     /// Whether the kernel process ended while a request of the module's build ran ([`LOST_IN_REQUEST`]): it builds
     /// again with a kernel process of its own.
     pub kernel_lost: bool,
@@ -97,7 +97,7 @@ pub(super) struct Failure {
     pub olean: Option<Cause>,
 }
 
-pub(super) fn remove_if_present(path: &Path) -> std::io::Result<()> {
+pub(crate) fn remove_if_present(path: &Path) -> std::io::Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         result => result,
@@ -183,7 +183,7 @@ fn parse_oom_kill_counter(text: &str) -> Option<u64> {
 /// snapshot (`consume_since`) enforces both a one-event-per-kill bound and causality: pre-fork kills of non-lane
 /// processes or exiting workers cannot justify attributing a newly forked lane's external `SIGKILL`, while concurrent
 /// genuine OOM kills can still be attributed in any reaping order.
-struct OomTracker {
+pub(crate) struct OomTracker {
     source: PathBuf,
     initial: Option<u64>,
     high_water: Option<u64>,
@@ -191,7 +191,7 @@ struct OomTracker {
 }
 
 impl OomTracker {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let source = leap_sys::memory::self_cgroup_v2_dir()
             .map(|dir| dir.join("memory.events"))
             .filter(|p| fs::read_to_string(p).ok().as_deref().and_then(parse_oom_kill_counter).is_some())
@@ -229,13 +229,13 @@ impl OomTracker {
 
     /// Snapshot the current counter before forking a lane, keeping prior unclaimed events available for already-running
     /// lanes while ensuring the newly forked lane can only match increments strictly after this snapshot.
-    fn snapshot(&mut self) -> Option<u64> {
+    pub(crate) fn snapshot(&mut self) -> Option<u64> {
         self.refresh()
     }
 
     /// Consume the earliest unclaimed `oom_kill` counter increment strictly after `at_fork` as evidence for a `SIGKILL`
     /// exit. Returns `false` if no eligible counter increment occurred since that fork.
-    fn consume_since(&mut self, at_fork: Option<u64>) -> bool {
+    pub(crate) fn consume_since(&mut self, at_fork: Option<u64>) -> bool {
         let (Some(_), Some(at_fork)) = (self.refresh(), at_fork) else { return false };
         let Some(pos) = self.unclaimed.iter().position(|&seq| seq > at_fork) else { return false };
         self.unclaimed.remove(pos);
@@ -256,7 +256,7 @@ impl OomTracker {
     }
 
     /// Re-sync the baseline when no lane processes are alive so unrelated kills outside a wave cannot carry over.
-    fn sync_idle(&mut self) {
+    pub(crate) fn sync_idle(&mut self) {
         self.unclaimed.clear();
         if let Some(now) = self.read_now() {
             self.high_water = Some(now);
@@ -312,9 +312,9 @@ fn rollback_lane_attempt(
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct WorkerExit {
-    code: i32,
-    detail: Option<String>,
+pub(crate) struct WorkerExit {
+    pub(crate) code: i32,
+    pub(crate) detail: Option<String>,
 }
 
 fn compact_cause(detail: &str) -> String {
@@ -445,6 +445,12 @@ fn finalize_terminal_lane_exit(
 #[allow(clippy::too_many_arguments)]
 fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, active_file: &Path,
     failures: &mut Failures, outside_kernel_losses: &mut u32, out: &Path, checks: Option<&Path>) -> std::io::Result<Option<WorkerExit>> {
+    replay_after_logged(result, oom_evidence, panic_file, active_file, failures, outside_kernel_losses, out, checks, &mut |line| eprintln!("{line}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn replay_after_logged(result: ExitStatus, oom_evidence: bool, panic_file: &Path, active_file: &Path,
+    failures: &mut Failures, outside_kernel_losses: &mut u32, out: &Path, checks: Option<&Path>, log: &mut dyn FnMut(&str)) -> std::io::Result<Option<WorkerExit>> {
     let code = result.code().unwrap_or_else(|| 128 + result.signal().unwrap_or(0));
     // A cache failure ends the build: no verdict on the module, which neither builds again nor stands in.
     if result.code() == Some(super::partial::EXIT) {
@@ -457,7 +463,7 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
         (Some(sig @ (libc::SIGSEGV | libc::SIGBUS | libc::SIGABRT | libc::SIGFPE | libc::SIGILL)), _) => Cause::Signal(sig),
         _ => {
             let detail = if !result.success() && code != NEXT_MODULE {
-                eprintln!("file build worker terminated: {result}");
+                log(&format!("file build worker terminated: {result}"));
                 Some(if let Some(sig) = result.signal() {
                     format!("build worker terminated by {}", leap_sys::process::wait_status(sig))
                 } else {
@@ -484,19 +490,19 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
         Err(err) if err.kind() == std::io::ErrorKind::NotFound && lost.is_some() => {
             if *outside_kernel_losses < KERNEL_LOSSES {
                 *outside_kernel_losses += 1;
-                eprintln!(
+                log(&format!(
                     "file build worker lost its kernel outside an active module ({}/{KERNEL_LOSSES}), replaying: {}",
                     *outside_kernel_losses,
                     cause.reason(),
-                );
+                ));
                 return Ok(None);
             }
             let detail = format!("lost kernel outside an active module after {KERNEL_LOSSES} retries: {}", cause.reason());
-            eprintln!("file build worker {detail}");
+            log(&format!("file build worker {detail}"));
             return Ok(Some(WorkerExit { code, detail: Some(detail) }));
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("file build worker crashed outside an active module: {}", cause.reason());
+            log(&format!("file build worker crashed outside an active module: {}", cause.reason()));
             return Ok(Some(WorkerExit { code, detail: Some(cause.reason()) }));
         }
         Err(err) => return Err(err),
@@ -517,7 +523,7 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
     {
         failure.kernel_losses += 1;
         let again = if in_request { "building it again with a kernel process of its own" } else { "building it again" };
-        eprintln!("module {module}: {}, {again}", cause.reason());
+        log(&format!("module {module}: {}, {again}", cause.reason()));
         if let Some(dir) = checks { running::note(dir, &format!("{module}: the kernel process ended {}, {again}", check.map_or("before it was done".into(), |check| format!("while it checked {check}")))); }
         failure.kernel_lost |= in_request;
         remove_outputs(out, &module)?;
@@ -543,10 +549,10 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
     };
     if slot.is_some() {
         let detail = format!("repeated fault during {stage}: {}", cause.reason());
-        eprintln!("module {module}: {detail}");
+        log(&format!("module {module}: {detail}"));
         return Ok(Some(WorkerExit { code, detail: Some(detail) }));
     }
-    eprintln!("module {module}: {} during {stage}, replaying file build: {}", cause.stage(), cause.reason());
+    log(&format!("module {module}: {} during {stage}, replaying file build: {}", cause.stage(), cause.reason()));
     *slot = Some(cause);
     remove_outputs(out, &module)?;
     Ok(None)

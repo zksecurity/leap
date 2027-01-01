@@ -265,7 +265,13 @@ impl Stages {
 }
 
 pub fn build(inputs: &super::Inputs, out: &Path, targets: &super::Targets) {
-    build_with(inputs, out, targets, None, None, None);
+    build_with(inputs, out, targets, None, None, None, None);
+}
+
+/// Build an in-memory plan directly in the current worker process without serializing `plan.json`.
+pub(crate) fn build_plan_in_process(base: &Path, plan: super::plan::Plan, out: &Path, targets: &super::Targets) {
+    let inputs = super::Inputs::Plan { plan: std::path::PathBuf::new(), deps: super::for_toolchain(base.to_path_buf()) };
+    build_with(&inputs, out, targets, None, None, None, Some((plan, super::plan::RunPlanMeta::default())));
 }
 
 /// Build in `lanes` forked from this process once it has loaded the dependencies, which the lanes then share: the
@@ -284,7 +290,7 @@ pub(super) fn build_lanes(
     ),
 ) -> i32 {
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        build_with(inputs, out, targets, Some(lanes), Some(out_selected), Some(preloaded))
+        build_with(inputs, out, targets, Some(lanes), Some(out_selected), Some(preloaded), None)
     }));
     match built {
         Ok(Some(code)) => code,
@@ -383,6 +389,7 @@ fn build_with(
         Layout,
         Option<(super::plan::Plan, super::plan::RunPlanMeta)>,
     )>,
+    preloaded_plan: Option<(super::plan::Plan, super::plan::RunPlanMeta)>,
 ) -> Option<i32> {
     let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, exact_image, run_main, app_path, lean_file, file_name, json_messages, emit_c_path, emit_ilean_path, lean_env, no_user_cache, dynlibs, check_only } = targets;
     let (only, parser_bootstrap, lake_workspace, toolchain, header_references, run_main, app_path, file_name, json_messages, emit_c_path, emit_ilean_path, no_user_cache, check_only) =
@@ -405,19 +412,22 @@ fn build_with(
     };
     // `--run-main`'s program's executable: `--app-path`'s, or one that runs this build again up to its OUT argument,
     // with the arguments after it but the program's (run_module_main).
-    let app = match app_path { Some(file) => App::File(file.to_path_buf()), None => App::Rerun({
-        let path = |p: &Path| std::path::absolute(p).expect("an absolute path").display().to_string();
-        let exe = leap_sys::process::current_exe().expect("this executable").display().to_string();
-        let mut head = vec![exe, "build".into()];
-        head.extend(inputs.args());
-        let mut tail: Vec<String> = parser_bootstrap.iter().flat_map(|p| ["--parser-bootstrap".into(), path(p)]).collect();
-        tail.extend(lake_workspace.iter().flat_map(|p| ["--lake-workspace".into(), path(p)]));
-        if header_references {
-            tail.push("--header-references".into());
-        }
-        tail.extend(only.iter().cloned());
-        (head, tail)
-    }) };
+    let app = run_main.map(|_| match app_path {
+        Some(file) => App::File(file.to_path_buf()),
+        None => App::Rerun({
+            let path = |p: &Path| std::path::absolute(p).expect("an absolute path").display().to_string();
+            let exe = leap_sys::process::current_exe().expect("this executable").display().to_string();
+            let mut head = vec![exe, "build".into()];
+            head.extend(inputs.args());
+            let mut tail: Vec<String> = parser_bootstrap.iter().flat_map(|p| ["--parser-bootstrap".into(), path(p)]).collect();
+            tail.extend(lake_workspace.iter().flat_map(|p| ["--lake-workspace".into(), path(p)]));
+            if header_references {
+                tail.push("--header-references".into());
+            }
+            tail.extend(only.iter().cloned());
+            (head, tail)
+        }),
+    });
     if matches!(inputs, super::Inputs::Plan { .. })
         && std::env::var_os("LEAP_PROFILE_BUILD").is_none()
         && std::env::var_os("LEAP_PROFILE_META").is_none()
@@ -450,7 +460,14 @@ fn build_with(
         }
         _ => match preloaded {
             Some((set, layout, loaded_plan)) => (set, layout, loaded_plan),
-            None => inputs.layout_with_plan(),
+            None => match preloaded_plan {
+                Some((loaded, run_meta)) => {
+                    let set = super::deps::DependencySet::load(inputs.deps());
+                    let layout = Layout::plan(&set, &loaded);
+                    (set, layout, Some((loaded, run_meta)))
+                }
+                None => inputs.layout_with_plan(),
+            },
         },
     };
     // The modules of a Lake project have their references for the language server.
@@ -1994,7 +2011,7 @@ fn build_with(
                 if let Some(args) = run_main && only.first().is_some_and(|t| t == m)
                     && matches!(s, Status::Built { .. } | Status::Incompatible { .. })
                 {
-                    run_module_main(&mut cx, m, args, &app);
+                    run_module_main(&mut cx, m, args, app.as_ref().expect("app for --run-main"));
                 }
                 s
                 }

@@ -1211,6 +1211,19 @@ impl TempDir {
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }
+
+    /// Release ownership in a forked child without removing the parent-owned directory.
+    pub(crate) fn disarm_after_fork(self) {
+        std::mem::forget(self);
+    }
+}
+
+/// Drop inherited temp-directory cleanup registrations in a forked child so the child never removes parent-owned
+/// temporary directories or paths on exit or failure.
+fn clear_temp_dirs_after_fork() {
+    TEMP_DIRS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    TEMP_PATHS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    leap_sys::process::clear_registered_dir_cleanups();
 }
 
 impl Drop for TempDir {
@@ -1526,9 +1539,9 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
         return 1;
     }
     if matches!(cmd, "build" | "exe" | "exec" | "test" | "lint" | "lean" | "setup-file") && !opts.wants_help
-        && std::env::var_os(crate::build::partial::EVICT_VAR).is_none()
+        && let Some(code) = enter_cache_eviction_supervisor(false)
     {
-        return rerun_past_cache_misses();
+        return code;
     }
 
     match cmd {
@@ -3214,6 +3227,19 @@ fn run_standalone_plan_build(
     no_user_cache: bool,
     dynlibs: &[PathBuf],
 ) -> i32 {
+    if plan.modules.len() == 1 && plan.modules[0].name == module_name && plan.natives.is_empty() {
+        return run_standalone_single_forked(
+            base,
+            plan,
+            file_abs,
+            display_root,
+            module_name,
+            lean_file,
+            cfg,
+            no_user_cache,
+            dynlibs,
+        );
+    }
     let temp = TempDir::new("leap-lean");
     let plan_path = temp.path().join("plan.json");
     let json = serde_json::to_string(plan).expect("serialize standalone plan");
@@ -3281,6 +3307,280 @@ fn run_standalone_plan_build(
     if failed.is_empty() { 0 } else { 1 }
 }
 
+/// Run a single-module standalone plan in a directly forked worker process (avoiding `leap-elab build` and
+/// `leap-elab build-worker` execs and `plan.json` round-trips) while preserving crash, stack-overflow, OOM,
+/// signal, cache-failure, and kernel-loss recovery semantics.
+#[allow(clippy::too_many_arguments)]
+fn run_standalone_single_forked(
+    base: &Path,
+    plan: &Plan,
+    file_abs: &Path,
+    display_root: &Path,
+    module_name: &str,
+    lean_file: Option<LeanFile<'_>>,
+    cfg: BuildCfg,
+    no_user_cache: bool,
+    dynlibs: &[PathBuf],
+) -> i32 {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::ExitStatusExt;
+
+    let temp = TempDir::new("leap-lean");
+    let out = temp.path().join("build");
+    let log_path = temp.path().join("build.log");
+    let work = out.join(".recovery");
+    std::fs::create_dir_all(&work).unwrap_or_else(|e| fail(&format!("{}: {e}", work.display())));
+    let running_dir = crate::kernel::running::beside(&out);
+    let active_file = work.join("active.json");
+    let panic_file = work.join("panic.txt");
+    let cache_failure_file = work.join(crate::build::partial::FAILURE_FILE);
+    let skips_file = work.join("skips.json");
+    let status_path = out.join("status.jsonl");
+
+    let requested = [module_name.to_owned()];
+    let scope = ReportScope::new(plan, &requested, lean_file);
+    let files: rustc_hash::FxHashMap<&str, &Path> =
+        plan.modules.iter().map(|m| (m.name.as_str(), m.file.as_path())).collect();
+    let stream_warnings: rustc_hash::FxHashMap<String, Vec<String>> = plan
+        .modules
+        .iter()
+        .filter(|m| !m.warnings.is_empty())
+        .map(|m| (m.name.clone(), m.warnings.clone()))
+        .collect();
+    let plan_warnings: rustc_hash::FxHashMap<&str, &[String]> = stream_warnings
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_slice()))
+        .collect();
+
+    let mut failures = crate::build::recovery::Failures::new();
+    let mut outside_kernel_losses = 0u32;
+    let mut oom_tracker = crate::build::recovery::OomTracker::new();
+    let mut checks = crate::kernel::running::Told::of(&out);
+    let lean_env_vec: Vec<(String, Option<String>)> = lean_file.map_or_else(Vec::new, |lf| lf.env.to_vec());
+
+    loop {
+        check_received_signal();
+        leap_sys::process::install_managed_child_signals();
+        let _ = crate::build::recovery::remove_if_present(&active_file);
+        let _ = crate::build::recovery::remove_if_present(&panic_file);
+        let _ = crate::build::recovery::remove_if_present(&cache_failure_file);
+        let skips_bytes = if failures.is_empty() {
+            b"{}".to_vec()
+        } else {
+            serde_json::to_vec(&failures).expect("serialize recovery skips")
+        };
+        std::fs::write(&skips_file, skips_bytes)
+            .unwrap_or_else(|e| fail(&format!("{}: {e}", skips_file.display())));
+
+        let mut errors = crate::build::output::Errors::open()
+            .unwrap_or_else(|e| fail(&format!("open build diagnostic pipe: {e}")));
+        let log_file = std::fs::File::create(&log_path)
+            .unwrap_or_else(|e| fail(&format!("{}: {e}", log_path.display())));
+        let devnull = std::fs::File::open("/dev/null")
+            .unwrap_or_else(|e| fail(&format!("/dev/null: {e}")));
+        let oom_at_fork = {
+            oom_tracker.sync_idle();
+            oom_tracker.snapshot()
+        };
+        let started = std::time::Instant::now();
+        let mut startup_noted = false;
+
+        let (pid, pidfd) = match leap_sys::process::fork_child_pidfd("standalone lean worker") {
+            Err(e) => fail(&format!("run the build: {e}")),
+            Ok(None) => {
+                let _ = leap_sys::process::set_own_pgrp();
+                clear_temp_dirs_after_fork();
+                temp.disarm_after_fork();
+                let _ = leap_sys::process::dup2(devnull.as_raw_fd(), 0);
+                let _ = leap_sys::process::dup2(log_file.as_raw_fd(), 1);
+                let _ = leap_sys::process::dup2(log_file.as_raw_fd(), 2);
+                drop(devnull);
+                drop(log_file);
+                errors.adopt_in_forked_worker();
+                for v in crate::build::recovery::LANE_VARIABLES {
+                    leap_sys::process::remove_env_var(v);
+                }
+                leap_sys::process::remove_env_var(crate::build::DEFER_ROOTS);
+                leap_sys::process::remove_env_var(crate::build::ONLY_CACHED);
+                leap_sys::process::set_env_var("LEAP_BUILD_LANES", cfg.jobs.unwrap_or(1).to_string());
+                leap_sys::process::set_env_var(crate::build::recovery::RECOVERY, &work);
+                leap_sys::process::set_env_var(crate::build::partial::FAILURE_VAR, &cache_failure_file);
+                leap_sys::process::set_env_var(crate::kernel::running::DIRECTORY, &running_dir);
+                if let Err(e) = std::env::set_current_dir(display_root) {
+                    crate::build::output::fatal(format_args!("chdir {}", display_root.display()), e);
+                }
+                crate::instr::after_fork();
+                crate::elab::allocator_after_fork();
+                leap_sys::allocator::configure_build_allocator();
+                lean_rt::obj::prepare_file_build_allocator();
+                let targets = crate::build::Targets {
+                    only: vec![module_name.to_owned()],
+                    parser_bootstrap: None,
+                    lake_workspace: None,
+                    toolchain: false,
+                    header_references: false,
+                    startup_only: false,
+                    exact_image: false,
+                    run_main: None,
+                    app_path: None,
+                    lean_file: Some(file_abs),
+                    file_name: lean_file.and_then(|lf| lf.file_name_override),
+                    json_messages: lean_file.and_then(|lf| lf.json.then_some(lf.name)),
+                    emit_c_path: lean_file.and_then(|lf| lf.emit_c),
+                    emit_ilean_path: lean_file.and_then(|lf| lf.emit_ilean),
+                    lean_env: lean_env_vec,
+                    no_user_cache,
+                    dynlibs: dynlibs.to_vec(),
+                    check_only: !cfg.olean_only,
+                };
+                crate::build::driver::build_plan_in_process(base, plan.clone(), &out, &targets);
+                if std::env::var_os("LEAP_PROFILE_BUILD").is_none() {
+                    crate::fast_exit(0);
+                }
+                std::process::exit(0);
+            }
+            Ok(Some((pid, pidfd))) => (pid, pidfd),
+        };
+
+        drop(devnull);
+        drop(log_file);
+        errors.close_writer();
+        let mut guard = ActiveChildGuard::arm(pid as u32);
+        let mut interrupted = None;
+
+        let status = loop {
+            if leap_sys::process::received_signal() != 0 {
+                interrupted = Some(checks.unfinished());
+                let _ = leap_sys::process::kill(pid, true);
+                let _ = leap_sys::process::kill(pid, false);
+                let raw = leap_sys::process::wait(pid)
+                    .unwrap_or_else(|e| fail(&format!("wait for the build: {}", std::io::Error::from_raw_os_error(e))));
+                break leap_sys::process::wait_status(raw);
+            }
+            let (errors_now, news) = checks.news();
+            startup_noted |= !errors_now.is_empty() || !news.is_empty();
+            for told in errors_now { log_error(cfg, &told); }
+            for told in news { log_line(cfg, &told); }
+            if !startup_noted && started.elapsed() >= std::time::Duration::from_secs(2) {
+                startup_noted = true;
+                log_progress(cfg, "Loading toolchain and dependency snapshot...");
+            }
+            match leap_sys::process::try_wait(pid) {
+                Ok(Some(raw)) => break leap_sys::process::wait_status(raw),
+                Ok(None) => {}
+                Err(e) => fail(&format!("wait for the build: {}", std::io::Error::from_raw_os_error(e))),
+            }
+            match leap_sys::process::poll_read(pidfd.as_raw_fd(), 50) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => fail(&format!("wait for the build: {e}")),
+            }
+        };
+        guard.disarm();
+        for told in checks.rest() { log_line(cfg, &told); }
+        if leap_sys::process::received_signal() != 0 {
+            keep_interrupted_log(cfg, &log_path, &interrupted.unwrap_or_else(|| checks.unfinished()));
+            check_received_signal();
+        }
+        report_build_diagnostic(errors.finish_diagnostic()).unwrap_or_else(|e| fail(&e));
+
+        if status.code() == Some(crate::build::partial::EXIT) {
+            check_cache_failure_with(status.code(), &log_path, Some(&cache_failure_file))
+                .unwrap_or_else(|e| e.exit());
+        }
+
+        let oom_evidence = status.signal() == Some(libc::SIGKILL) && oom_tracker.consume_since(oom_at_fork);
+        let mut recovery_log = |line: &str| {
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&log_path) {
+                let _ = writeln!(f, "{line}");
+            }
+        };
+        let exit = crate::build::recovery::replay_after_logged(
+            status,
+            oom_evidence,
+            &panic_file,
+            &active_file,
+            &mut failures,
+            &mut outside_kernel_losses,
+            &out,
+            Some(&running_dir),
+            &mut recovery_log,
+        )
+        .unwrap_or_else(|e| fail(&format!("recover standalone build: {e}")));
+
+        if exit.is_none() {
+            if let Some(cause) = failures.get(module_name).and_then(|f| f.build.as_ref()) {
+                let reason = cause.reason();
+                let row = StatusRowRef {
+                    module: module_name,
+                    status: Some("failed"),
+                    cached: false,
+                    olean: false,
+                    elapsed_ms: None,
+                    reason: Some(&reason),
+                };
+                let mut stdout_w = std::io::stdout().lock();
+                let mut stderr_w = std::io::stderr().lock();
+                emit_status_row_ref_to_writers(
+                    &mut |module| {
+                        files
+                            .get(module)
+                            .map(|f| f.strip_prefix(display_root).unwrap_or(f).display().to_string())
+                            .unwrap_or_default()
+                    },
+                    files.get(module_name).copied(),
+                    &plan_warnings,
+                    None,
+                    row,
+                    "",
+                    None,
+                    1,
+                    1,
+                    cfg,
+                    false,
+                    &scope,
+                    &mut stdout_w,
+                    &mut stderr_w,
+                );
+                return 1;
+            }
+            continue;
+        }
+
+        if !status.success() || !status_path.is_file() {
+            fail_with_log(&format!("the build ended with {status}"), &log_path);
+        }
+
+        let mut failed: Vec<String> = Vec::new();
+        let text = std::fs::read_to_string(&status_path)
+            .unwrap_or_else(|e| fail(&format!("{}: {e}", status_path.display())));
+        let mut index = 0usize;
+        for line in text.lines() {
+            if line.trim().is_empty() { continue; }
+            if let Ok(row) = serde_json::from_str::<serde_json::Value>(line)
+                && row["module"].as_str().is_some()
+            {
+                index += 1;
+                failed.extend(emit_status_row(
+                    display_root,
+                    &files,
+                    &plan_warnings,
+                    None,
+                    &out,
+                    &row,
+                    index,
+                    1,
+                    cfg,
+                    false,
+                    &scope,
+                ));
+            }
+        }
+        return if failed.is_empty() { 0 } else { 1 };
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_standalone_file(
     base: &Path,
@@ -3297,6 +3597,39 @@ fn build_standalone_file(
     root_lean_args: &[String],
 ) -> i32 {
     let base_set = load_manifest(base);
+    build_standalone_file_with_manifest(
+        base,
+        &base_set,
+        file_abs,
+        display_root,
+        lean_file,
+        is_module,
+        imports,
+        cfg,
+        defines,
+        dynlibs,
+        mode,
+        root_lean_options,
+        root_lean_args,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_standalone_file_with_manifest(
+    base: &Path,
+    base_set: &crate::build::deps::SetManifest,
+    file_abs: &Path,
+    display_root: &Path,
+    lean_file: Option<LeanFile<'_>>,
+    is_module: bool,
+    imports: &[crate::build::plan::Import],
+    cfg: BuildCfg,
+    defines: &[(String, String)],
+    dynlibs: &[PathBuf],
+    mode: LeanInvocationMode,
+    root_lean_options: Option<&serde_json::value::RawValue>,
+    root_lean_args: &[String],
+) -> i32 {
     let root_dir = lean_file.and_then(|lf| lf.root_dir);
     let module_name = if let Some(vname) = lean_file.and_then(|lf| lf.file_name_override) {
         stdin_module_name(Some(vname), root_dir, |name| base_set.names().any(|n| n == name))
@@ -3756,8 +4089,8 @@ fn run_leap_lean(
     let Some((is_module, imports)) = standalone_header(&file_lex) else { return 1; };
     let base = toolchain_set();
     use_toolchain(&base);
-    if elsewhere(&base).is_some_and(|elsewhere| misses_own(&base, &elsewhere)) { return 1; }
     let base_set = load_manifest(&base);
+    if raw_header.as_ref().and_then(|_| elsewhere_of_lean_manifest(&base_set, lake_env)).is_some_and(|elsewhere| misses_own(&base, &elsewhere)) { return 1; }
     let base_names: rustc_hash::FxHashSet<&str> = base_set.names().collect();
     if let Some(missing) = imports.iter().find(|i| !base_names.contains(i.module.as_str())) {
         if mode == LeanInvocationMode::RawLean {
@@ -3773,13 +4106,17 @@ fn run_leap_lean(
             workspace.display()
         ));
     }
-    build_standalone_file(&base, &file_lex, &ws_lex, lean_file, is_module, &imports, cfg, defines, dynlibs, mode, None, &[])
+    build_standalone_file_with_manifest(&base, &base_set, &file_lex, &ws_lex, lean_file, is_module, &imports, cfg, defines, dynlibs, mode, None, &[])
 }
 
 /// The roots of Lean's own modules, of the toolchain's set `base`, that `lean` looks for in another directory: one before the toolchain's on
 /// the search path has something of them. `lake_env` is what `lake env` changes in the environment.
 fn elsewhere_of_lean(base: &Path, lake_env: &[(String, Option<String>)]) -> Option<crate::build::found::Elsewhere> {
-    crate::build::found::Elsewhere::new(olean_search_path(Some(lake_env), None), |_| &[], &toolchain_libs(), load_manifest(base).names())
+    elsewhere_of_lean_manifest(&load_manifest(base), lake_env)
+}
+
+fn elsewhere_of_lean_manifest(base_set: &crate::build::deps::SetManifest, lake_env: &[(String, Option<String>)]) -> Option<crate::build::found::Elsewhere> {
+    crate::build::found::Elsewhere::new(olean_search_path(Some(lake_env), None), |_| &[], &toolchain_libs(), base_set.names())
 }
 
 /// The error of `lean` for the imports `imports` of a file when it misses one of Lean's own modules, of the toolchain's set `base`, that
@@ -11926,7 +12263,11 @@ fn keep_interrupted_log(cfg: BuildCfg, log_path: &Path, unfinished: &crate::kern
 }
 
 fn report_build_output(errors: &crate::build::output::Errors) -> Result<(), String> {
-    let Some(message) = errors.diagnostic() else { return Ok(()) };
+    report_build_diagnostic(errors.diagnostic())
+}
+
+fn report_build_diagnostic(diagnostic: Option<String>) -> Result<(), String> {
+    let Some(message) = diagnostic else { return Ok(()) };
     if !message.starts_with(crate::build::output::WARNING) { return Err(message); }
     clear_any_transient();
     eprintln!("{message}");
@@ -14462,13 +14803,15 @@ fn take_stdin_source() -> StdinSource {
     StdinSource { path, _temp: Some(dir) }
 }
 
-fn rerun_past_cache_misses() -> i32 {
-    rerun_past_cache_misses_with_stdin(false)
-}
-
-fn rerun_past_cache_misses_with_stdin(spool_stdin: bool) -> i32 {
-    use std::os::unix::process::{CommandExt, ExitStatusExt};
-    // Spool `--stdin` once into a private `0700` `TempDir` before spawning children so any cache-eviction
+/// Fork this command into a child process carrying `build::partial::EVICT_VAR`, retrying after evicting any partial
+/// artifacts the child could not complete or switching off baselines once. Returns `None` in the child (which runs
+/// the command in place) and `Some(code)` in the parent once the command finishes.
+fn enter_cache_eviction_supervisor(spool_stdin: bool) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    if std::env::var_os(crate::build::partial::EVICT_VAR).is_some() {
+        return None;
+    }
+    // Spool `--stdin` once into a private `0700` `TempDir` before forking children so any cache-eviction
     // retry sees the same input bytes, and `--stdin --run`'s `main` observes EOF on stdin as in stock Lean.
     let spooled_stdin = if spool_stdin && std::env::var_os(STDIN_FILE_VAR).is_none() {
         let mut bytes = Vec::new();
@@ -14488,26 +14831,32 @@ fn rerun_past_cache_misses_with_stdin(spool_stdin: bool) -> i32 {
     let evict = std::path::absolute(evict_dir.path().join("evict"))
         .unwrap_or_else(|e| fail(&format!("the directory for temporary files: {e}")));
     crate::build::partial::forget_failures(&evict);
-    let mut argv = std::env::args_os();
-    let arg0 = argv.next().expect("the command's name");
-    let rest: Vec<std::ffi::OsString> = argv.collect();
-    let exe = leap_sys::process::current_exe().unwrap_or_else(|e| fail(&format!("this program's path: {e}")));
     leap_sys::process::install_managed_child_signals();
     let mut retried = std::collections::BTreeSet::new();
     let mut without_baselines = false;
     let code = loop {
-        let mut run = Command::new(&exe);
-        run.arg0(&arg0).args(&rest).env(crate::build::partial::EVICT_VAR, &evict);
-        if let Some((_, ref stdin_path)) = spooled_stdin {
-            run.env(STDIN_FILE_VAR, stdin_path);
-        }
-        leap_sys::process::die_with_parent_cmd(&mut run);
-        let mut child = run.spawn().unwrap_or_else(|e| fail(&format!("{}: {e}", exe.display())));
+        check_received_signal();
+        let (pid, pidfd) = match leap_sys::process::fork_child_pidfd("cache-eviction run") {
+            Err(e) => fail(&format!("fork cache-eviction run: {e}")),
+            Ok(None) => {
+                clear_temp_dirs_after_fork();
+                evict_dir.disarm_after_fork();
+                if let Some((dir, path)) = spooled_stdin {
+                    dir.disarm_after_fork();
+                    leap_sys::process::set_env_var(STDIN_FILE_VAR, path);
+                }
+                leap_sys::process::set_env_var(crate::build::partial::EVICT_VAR, &evict);
+                crate::instr::after_fork();
+                crate::elab::allocator_after_fork();
+                return None;
+            }
+            Ok(Some((pid, pidfd))) => (pid, pidfd),
+        };
         // The run's pid leads no process group, so that the signal handler's kill of its group reaches nothing and the
         // handler leaves this process to wait for the run.
-        leap_sys::process::register_child_pgid(child.id() as i32);
-        let status = wait_through_signals(&mut child);
-        leap_sys::process::clear_active_child_pgid(child.id() as i32);
+        leap_sys::process::register_child_pgid(pid);
+        let status = wait_through_signals_pidfd(pid, &pidfd);
+        leap_sys::process::clear_active_child_pgid(pid);
         let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
         if code != crate::build::partial::EXIT || leap_sys::process::received_signal() != 0 { break code; }
         if !without_baselines && let Some(module) = crate::build::partial::baseline_failed(&evict) {
@@ -14524,33 +14873,35 @@ fn rerun_past_cache_misses_with_stdin(spool_stdin: bool) -> i32 {
         }
     };
     crate::build::partial::forget_failures(&evict);
-    code
+    Some(code)
 }
 
-/// The exit status of `child`, a run of this command ([`rerun_past_cache_misses`]), once it ends: on its own, or, a
-/// signal to this process having gone unanswered for a grace period, killed. A `SIGTERM`, which a terminal does not
-/// send to the run as it does `SIGINT`, the run gets too.
-fn wait_through_signals(child: &mut std::process::Child) -> std::process::ExitStatus {
+/// The exit status of child `pid` (watched by `pidfd`) once it ends: on its own, or, a signal to this process having
+/// gone unanswered for a grace period, killed. A `SIGTERM`, which a terminal does not send to the run as it does
+/// `SIGINT`, the run gets too.
+fn wait_through_signals_pidfd(pid: libc::pid_t, pidfd: &leap_sys::process::PidFd) -> std::process::ExitStatus {
     const GRACE: std::time::Duration = std::time::Duration::from_secs(5);
-    // The run's pidfd, which polls readable once the run ends: the wait between looks for signals sees its end at once,
-    // and a signal interrupts it. The run stays unreaped until its status is taken, so a signal by its pid reaches it alone.
-    let pidfd = leap_sys::process::pidfd_open(child.id() as libc::pid_t)
-        .unwrap_or_else(|e| fail(&format!("wait for the build: {e}")));
     let mut signalled: Option<std::time::Instant> = None;
     loop {
-        if let Some(status) = child.try_wait().unwrap_or_else(|e| fail(&format!("wait for the build: {e}"))) { return status; }
+        match leap_sys::process::try_wait(pid) {
+            Ok(Some(raw)) => return leap_sys::process::wait_status(raw),
+            Ok(None) => {}
+            Err(e) => fail(&format!("wait for the build: {}", std::io::Error::from_raw_os_error(e))),
+        }
         let sig = leap_sys::process::received_signal();
         if sig != 0 {
             let at = *signalled.get_or_insert_with(|| {
-                if sig == libc::SIGTERM { let _ = leap_sys::process::terminate(child.id() as i32); }
+                if sig == libc::SIGTERM { let _ = leap_sys::process::terminate(pid); }
                 std::time::Instant::now()
             });
             if at.elapsed() > GRACE {
-                let _ = child.kill();
-                return child.wait().unwrap_or_else(|e| fail(&format!("wait for the build: {e}")));
+                let _ = leap_sys::process::kill(pid, false);
+                let raw = leap_sys::process::wait(pid)
+                    .unwrap_or_else(|e| fail(&format!("wait for the build: {}", std::io::Error::from_raw_os_error(e))));
+                return leap_sys::process::wait_status(raw);
             }
         }
-        match leap_sys::process::poll_read(std::os::fd::AsRawFd::as_raw_fd(&pidfd), 10) {
+        match leap_sys::process::poll_read(std::os::fd::AsRawFd::as_raw_fd(pidfd), 10) {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => fail(&format!("wait for the build: {e}")),
@@ -14560,9 +14911,14 @@ fn wait_through_signals(child: &mut std::process::Child) -> std::process::ExitSt
 
 /// A helper can record the failed artifact for eviction instead of printing its error.
 fn check_cache_failure(code: Option<i32>, log: &Path) -> Result<(), ProgramError> {
+    check_cache_failure_with(code, log, None)
+}
+
+fn check_cache_failure_with(code: Option<i32>, log: &Path, failure_file: Option<&Path>) -> Result<(), ProgramError> {
     use crate::build::partial;
     if code != Some(partial::EXIT) { return Ok(()); }
     let log = std::fs::read_to_string(log).unwrap_or_default();
+    let from_file = || failure_file.and_then(|p| std::fs::read_to_string(p).ok()).filter(|s| !s.trim().is_empty());
     let recorded = || {
         let file = std::env::var_os(partial::EVICT_VAR)?;
         partial::read_failures(Path::new(&file), false).ok()?.pop().map(|f| f.message)
@@ -14571,8 +14927,11 @@ fn check_cache_failure(code: Option<i32>, log: &Path) -> Result<(), ProgramError
         Some(message) => (message.to_owned(), false),
         None => match recorded() {
             Some(message) => (message, true),
-            // The command that runs this one again knows of it, or says that it ended.
-            None => ("the leap cache: an artifact could not be completed".into(), std::env::var_os(partial::EVICT_VAR).is_some()),
+            None => match from_file() {
+                Some(message) => (message.trim().to_owned(), false),
+                // The command that runs this one again knows of it, or says that it ended.
+                None => ("the leap cache: an artifact could not be completed".into(), std::env::var_os(partial::EVICT_VAR).is_some()),
+            },
         },
     };
     Err(ProgramError::Cache { message: message.trim_start_matches("error: ").to_owned(), is_recorded })
@@ -15573,8 +15932,8 @@ fn run_lean_shim_check(
         }
     }
     // A file or script, which may read a dependency's deferred part, runs past the cache's failures.
-    if std::env::var_os(crate::build::partial::EVICT_VAR).is_none() {
-        return rerun_past_cache_misses_with_stdin(inv.stdin);
+    if let Some(code) = enter_cache_eviction_supervisor(inv.stdin) {
+        return code;
     }
     let stdin_src = inv.stdin.then(take_stdin_source);
     let lake_env = ws_ctx.map_or_else(Vec::new, |(ws, _, opts)| resolve_lake_env(ws, opts));
