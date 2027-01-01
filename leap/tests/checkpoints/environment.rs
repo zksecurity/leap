@@ -2254,7 +2254,8 @@ fn a_shared_library_linked_with_leans_flags_is_loaded() {
 
 /// The C libraries of a project are loaded for the modules that Lake names them to, in Lake's order: `dynlibs` of a library whose code is not
 /// precompiled, `moreLinkLibs` and `moreLinkObjs` of a library that is, those of a library that it imports in another of its modules, and
-/// `extern_lib`s. Each module's C functions are of its own libraries, in one process that builds them all, and after the C code changes.
+/// `extern_lib`s. The process's own functions come before them, but not before those that a library links itself. Each module's C functions are of
+/// its own libraries, in one process that builds them all, and after the C code changes.
 #[test]
 #[cfg(not(target_os = "macos"))]
 fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
@@ -2327,8 +2328,9 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
     let (ours_back, _) = build(&make("leap-backwards"), &leap, &backwards);
     let ((first, text), (stock_first, stock_text)) = (build(&ours, &leap, &users), build(&stocks, &stock, &users));
     assert_eq!(stock_first.len(), 10, "{stock_text}");
-    for (module, value) in [("UsesA", 1), ("UsesAOwn", 3), ("UsesB", 1), ("UsesPlain", 2), ("UsesWhole", 2), ("UsesObject", 4), ("UsesArchive", 5), ("UsesDep", 6)] {
-        assert!(stock_first.contains(&format!("info: {module}.lean:2:0: ({value}, 65)")), "{module}: {stock_text}");
+    for (module, value) in [("UsesA", "(1, 65)"), ("UsesAOwn", "(3, 65)"), ("UsesB", "(1, 65)"), ("UsesPlain", "(2, 65)"), ("UsesWhole", "(2, 65)"),
+        ("UsesObject", "(4, 77)"), ("UsesArchive", "(5, 77)"), ("UsesDep", "(6, 65)")] {
+        assert!(stock_first.contains(&format!("info: {module}.lean:2:0: {value}")), "{module}: {stock_text}");
     }
     assert_eq!(first, stock_first, "{text}");
     assert_eq!(ours_back, stock_first);
