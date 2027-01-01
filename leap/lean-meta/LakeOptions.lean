@@ -1106,6 +1106,33 @@ unsafe def customTargetsLines (ws : Workspace) (lines : Array String) : IO Unit 
       return (← (pkg.target name).fetch).toOpaque
     return Job.mixArray jobs
 
+/-- A shared library that a target built, with those it needs. -/
+partial def foreignJ (lib : Lake.Dynlib) : Json :=
+  Json.mkObj [("name", lib.name), ("path", lib.path.toString), ("plugin", lib.plugin),
+    ("deps", Json.arr (lib.deps.map foreignJ)), ("runtimeOnlyDeps", Json.arr (lib.runtimeOnlyDeps.map foreignJ))]
+
+/-- What library `lib` links or has Lean load besides Lean code, built: `objects` (`moreLinkObjs`), `externs` (its package's `extern_lib`s, each with
+its name and its static library), `moreLinkLibs` and `dynlibs`; and its `trace` (`fetchModuleInputs`). Without `links`, the trace
+alone: leap loads no native code for its modules. -/
+def fetchNatives (lib : LeanLib) (links : Bool) : FetchM (Job (List (String × Json))) := withCurrPackage lib.pkg do
+  let ws ← getWorkspace
+  let foreign (libs : TargetArray Lake.Dynlib) : TargetArray Lake.Dynlib :=
+    if links then libs.filter fun target => (leanDynlib? ws lib.pkg target.key).isNone else #[]
+  let trace ← fetchModuleInputs lib
+  let objects ← Job.collectArray (traceCaption := "natives:objects") <$> if links then lib.moreLinkObjs.mapM (·.fetchIn lib.pkg) else pure #[]
+  let externLibs := if links then lib.pkg.externLibs else #[]
+  let externs ← Job.collectArray (traceCaption := "natives:externs") <$> externLibs.mapM (·.static.fetch)
+  let linked ← (foreign lib.moreLinkLibs).fetchIn lib.pkg "natives:libraries"
+  let loaded ← (foreign lib.dynlibs).fetchIn lib.pkg "natives:dynlibs"
+  trace.bindM (sync := true) fun trace => objects.bindM (sync := true) fun (objects : Array System.FilePath) =>
+    externs.bindM (sync := true) fun (externs : Array System.FilePath) => linked.bindM (sync := true) fun linked =>
+      loaded.mapM (sync := true) fun loaded => return [
+        ("objects", toJson (objects.map (·.toString))),
+        ("externs", toJson (externLibs.zipWith (fun lib file => (lib.name.toString, file.toString)) externs)),
+        ("moreLinkLibs", Json.arr (linked.map foreignJ)),
+        ("dynlibs", Json.arr (loaded.map foreignJ)),
+        ("trace", toJson trace)]
+
 /-- Build native inputs for the `PACKAGE LIBRARY` specs in `lines` (and any inline custom targets in
 `customTargetLines` inside the same native child-env window), writing the native result JSON to `out`. -/
 unsafe def buildNativesLines (ws : Workspace) (lines : Array String) (out : System.FilePath)
@@ -1122,19 +1149,10 @@ unsafe def buildNativesLines (ws : Workspace) (lines : Array String) (out : Syst
   IO.FS.writeFile envStartTmp ""
   IO.FS.rename envStartTmp envStart
   let rows ← (withLeanSources ws).runBuild do
-    let jobs ← libs.mapM fun (lib, links) => withCurrPackage lib.pkg do
-      let dep ← fetchModuleInputs lib
-      let objs ← if links then lib.moreLinkObjs.mapM (·.fetchIn lib.pkg) else pure #[]
-      let externs ← if links then lib.pkg.externLibs.mapM (·.static.fetch) else pure #[]
-      let dynlibs ← if links then lib.moreLinkLibs.mapM (·.fetchIn lib.pkg) else pure #[]
-      let objs := Job.collectArray (objs ++ externs) "natives:objects"
-      let dynlibs := Job.collectArray dynlibs "natives:libraries"
-      let job ← dep.bindM (sync := true) fun trace => objs.bindM (sync := true) fun (os : Array System.FilePath) =>
-        dynlibs.mapM (sync := true) fun (ls : Array Lake.Dynlib) =>
-          pure <| Json.mkObj [("package", toJson lib.pkg.baseName), ("library", toJson lib.name),
-            ("objects", toJson (os.map (·.toString))), ("libraries", toJson (ls.map (·.path.toString))),
-            ("trace", toJson trace)]
-      return job
+    let jobs ← libs.mapM fun (lib, links) => do
+      let fields ← fetchNatives lib links
+      return fields.map (sync := true) fun fields =>
+        Json.mkObj (("package", toJson lib.pkg.baseName) :: ("library", toJson lib.name) :: fields)
     return Job.collectArray jobs "natives"
   if !customTargetLines.isEmpty then
     customTargetsLines ws customTargetLines
@@ -1197,17 +1215,7 @@ unsafe def nativesCheckLines (ws : Workspace) (nativesSysroot : System.FilePath)
     let wsNat := withLeanSources (← withNativesSysroot ws nativesSysroot)
     let jobs ← mkJobQueue
     let bctx ← mkNoBuildContext wsNat jobs
-    let fetch : FetchM (Job (Array String × Array String × String)) := withCurrPackage lib.pkg do
-      let dep ← fetchModuleInputs lib
-      let objs ← if links then lib.moreLinkObjs.mapM (·.fetchIn lib.pkg) else pure #[]
-      let externs ← if links then lib.pkg.externLibs.mapM (·.static.fetch) else pure #[]
-      let dynlibs ← if links then lib.moreLinkLibs.mapM (·.fetchIn lib.pkg) else pure #[]
-      let objs := Job.collectArray (objs ++ externs) "natives-check:objects"
-      let dynlibs := Job.collectArray dynlibs "natives-check:libraries"
-      dep.bindM (sync := true) fun trace => objs.bindM (sync := true) fun (os : Array System.FilePath) =>
-        dynlibs.mapM (sync := true) fun (ls : Array Lake.Dynlib) =>
-          pure (os.map (·.toString), ls.map (·.path.toString), trace)
-    let fetchRes ← (fetch.run.run'.run bctx).run Log.empty
+    let fetchRes ← ((fetchNatives lib links).run.run'.run bctx).run Log.empty
     let mainRes ← match fetchRes with
       | .ok job _ => pure (some job.task.get)
       | .error _ _ => pure none
@@ -1226,31 +1234,15 @@ unsafe def nativesCheckLines (ws : Workspace) (nativesSysroot : System.FilePath)
       let errRes := match r with | .error _ _ => true | .ok _ _ => false
       if st.wantsRebuild || (!j.optional && (errRes || logFailed)) then
         regOk := false
-    let row := match mainRes with
-      | some (.ok (os, ls, trace) st) =>
+    let named := [("package", toJson lib.pkg.baseName), ("library", toJson lib.name)]
+    let fields? := match mainRes with
+      | some (.ok fields st) =>
         let logFailed := st.log.hasEntries && st.log.maxLv ≥ .error
-        if regOk && !st.wantsRebuild && !logFailed then
-          Json.mkObj [
-            ("package", toJson lib.pkg.baseName),
-            ("library", toJson lib.name),
-            ("upToDate", toJson true),
-            ("objects", toJson os),
-            ("libraries", toJson ls),
-            ("trace", toJson trace)]
-        else
-          Json.mkObj [
-            ("package", toJson lib.pkg.baseName),
-            ("library", toJson lib.name),
-            ("upToDate", toJson false),
-            ("objects", Json.arr #[]),
-            ("libraries", Json.arr #[])]
-      | _ =>
-        Json.mkObj [
-          ("package", toJson lib.pkg.baseName),
-          ("library", toJson lib.name),
-          ("upToDate", toJson false),
-          ("objects", Json.arr #[]),
-          ("libraries", Json.arr #[])]
+        if regOk && !st.wantsRebuild && !logFailed then some fields else none
+      | _ => none
+    let row := Json.mkObj <| named ++ match fields? with
+      | some fields => ("upToDate", toJson true) :: fields
+      | none => [("upToDate", toJson false)]
     rows := rows.push row
     IO.FS.writeFile sepTmp ""
     IO.FS.rename sepTmp sep
@@ -1508,7 +1500,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("plugins", ← pluginsJ ws lib),
         ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet))),
         ("native", libNativeSpecJ lib),
-        ("loadOrder", if loads then ← loadOrderJ lib else Json.null)
+        ("loadOrder", ← if loads then loadOrderJ lib else pure Json.null)
       ]
       if let some row := needsJ? ws lib then needs := needs.push row
     for exe in pkg.leanExes.reverse do
