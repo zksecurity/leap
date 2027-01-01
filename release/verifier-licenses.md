@@ -226,13 +226,13 @@ A release is not built while one of these 3 is open. [`crate-licenses/`](crate-l
 | typewit | 1.15.2 | Zlib | package | https://crates.io/crates/typewit/1.15.2 |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | package | https://crates.io/crates/unicode-ident/1.0.27 |
 | unicode-xid | 0.2.6 | MIT OR Apache-2.0 | package | https://crates.io/crates/unicode-xid/0.2.6 |
-| vlean-cert | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/e0bfa19ed99f41c609c792a71b7d3ec23098d838 |
-| vlean-circuit | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/e0bfa19ed99f41c609c792a71b7d3ec23098d838 |
-| vlean-export | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/e0bfa19ed99f41c609c792a71b7d3ec23098d838 |
-| vlean-hash | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/e0bfa19ed99f41c609c792a71b7d3ec23098d838 |
-| vlean-join | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/e0bfa19ed99f41c609c792a71b7d3ec23098d838 |
-| vlean-link | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/e0bfa19ed99f41c609c792a71b7d3ec23098d838 |
-| vlean-verify | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/e0bfa19ed99f41c609c792a71b7d3ec23098d838 |
+| vlean-cert | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/c484a2a9d6ca4403ef010e5477593f9119b41cee |
+| vlean-circuit | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/c484a2a9d6ca4403ef010e5477593f9119b41cee |
+| vlean-export | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/c484a2a9d6ca4403ef010e5477593f9119b41cee |
+| vlean-hash | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/c484a2a9d6ca4403ef010e5477593f9119b41cee |
+| vlean-join | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/c484a2a9d6ca4403ef010e5477593f9119b41cee |
+| vlean-link | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/c484a2a9d6ca4403ef010e5477593f9119b41cee |
+| vlean-verify | 0.0.0 | Apache-2.0 | repository | https://github.com/zksecurity/vlean/tree/c484a2a9d6ca4403ef010e5477593f9119b41cee |
 | winnow | 0.5.40 | MIT | package | https://crates.io/crates/winnow/0.5.40 |
 | wyz | 0.5.1 | MIT | package | https://crates.io/crates/wyz/0.5.1 |
 | zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | package | https://crates.io/crates/zerocopy/0.8.66 |
