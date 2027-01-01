@@ -3,7 +3,7 @@
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 /// The variable naming a run's own build cache.
@@ -47,6 +47,19 @@ impl Drop for ExclusiveLock {
     }
 }
 
+/// Count of writable snapshot leases acquired by this process (`Lease` with a lock file).
+/// This over-approximates the exact condition that can self-deadlock (holding a lease on the same
+/// snapshot key a nested `leap-elab build` must rewrite), and `LspBase` intentionally forgets its
+/// lease (`std::mem::forget`) so the count stays non-zero for the life of that process. Callers
+/// only use it as a `== 0` guard before spawning a nested build.
+static ACTIVE_LEASES: AtomicUsize = AtomicUsize::new(0);
+
+/// Number of writable snapshot leases acquired and not dropped by this process (used only as a
+/// `== 0` guard before spawning a nested `leap-elab build`).
+pub(crate) fn active_leases() -> usize {
+    ACTIVE_LEASES.load(Ordering::Acquire)
+}
+
 /// A shared lease lasts for the entire file build, including accesses after the initial mapping.
 pub(crate) struct Lease {
     pub path: PathBuf,
@@ -61,6 +74,8 @@ pub(crate) struct Lease {
     /// Whether `file` currently holds `LOCK_EX` (so dropping the lease in `owner` must unlock it rather than
     /// leaving an inherited copy holding an exclusive lock). Cleared once downgraded to `LOCK_SH`.
     exclusive_lease: AtomicBool,
+    /// Whether this lease incremented `ACTIVE_LEASES` at construction (true iff constructed with `file: Some(_)`).
+    counted: bool,
     owner: u32,
 }
 
@@ -273,8 +288,30 @@ pub(crate) fn bundled_native_slots_roots() -> Vec<PathBuf> {
 }
 
 impl Lease {
+    fn new(
+        path: PathBuf,
+        file: Option<File>,
+        writer: Option<ExclusiveLock>,
+        maker_slot: Option<ExclusiveLock>,
+        exclusive: bool,
+    ) -> Self {
+        let counted = file.is_some();
+        if counted {
+            ACTIVE_LEASES.fetch_add(1, Ordering::AcqRel);
+        }
+        Self {
+            path,
+            file,
+            writer,
+            maker_slot,
+            exclusive_lease: AtomicBool::new(exclusive),
+            counted,
+            owner: std::process::id(),
+        }
+    }
+
     pub(super) fn reader(path: PathBuf, file: File) -> Self {
-        Self { path, file: Some(file), writer: None, maker_slot: None, exclusive_lease: AtomicBool::new(false), owner: std::process::id() }
+        Self::new(path, Some(file), None, None, false)
     }
 
     /// Whether this lease points at an immutable bundled/read-only snapshot (`file` is `None`).
@@ -292,7 +329,7 @@ impl Lease {
         for root in bundled_snapshot_roots() {
             let dir = root.join(key);
             if SnapshotFiles::complete(&dir, key).unwrap_or(false) {
-                return Some(Self { path: dir, file: None, writer: None, maker_slot: None, exclusive_lease: AtomicBool::new(false), owner: std::process::id() });
+                return Some(Self::new(dir, None, None, None, false));
             }
         }
         None
@@ -335,7 +372,7 @@ impl Lease {
         let (root, _) = project_cache(source);
         let (path, file) = try_lease_existing(&root, key)?;
         touch_lease(&root, key);
-        Some(Lease { path, file: Some(file), writer: None, maker_slot: None, exclusive_lease: AtomicBool::new(false), owner: std::process::id() })
+        Some(Self::new(path, Some(file), None, None, false))
     }
 
     pub fn try_acquire_ws_kernel(source: &Path, key: &str) -> io::Result<Self> {
@@ -364,7 +401,7 @@ impl Lease {
         if !root.join(key).exists() && std::env::var_os(RUN_CACHE).is_none() {
             prune(root, key, SystemTime::now(), retention)?;
         }
-        Ok(Self { path: root.join(key), file: Some(file), writer: Some(writer), maker_slot: None, exclusive_lease: AtomicBool::new(false), owner: std::process::id() })
+        Ok(Self::new(root.join(key), Some(file), Some(writer), None, false))
     }
 
     fn try_in_project_nonblocking(root: &Path, key: &str, retention: Retention) -> io::Result<Option<Self>> {
@@ -392,7 +429,7 @@ impl Lease {
                 Err(e) => return Err(e),
             }
             file.set_modified(SystemTime::now())?;
-            return Ok(Some(Self { path, file: Some(file), writer: Some(writer), maker_slot: None, exclusive_lease: AtomicBool::new(false), owner: std::process::id() }));
+            return Ok(Some(Self::new(path, Some(file), Some(writer), None, false)));
         }
         // Admit both exclusive entry lease and a maker slot before pruning so an optional publication skipped
         // on reader or slot contention never evicts an existing valid snapshot.
@@ -412,14 +449,7 @@ impl Lease {
         if !path.exists() && std::env::var_os(RUN_CACHE).is_none() {
             prune(root, key, SystemTime::now(), retention)?;
         }
-        Ok(Some(Self {
-            path,
-            file: Some(ex_lease.into_file()),
-            writer: Some(writer),
-            maker_slot: Some(slot),
-            exclusive_lease: AtomicBool::new(true),
-            owner: std::process::id(),
-        }))
+        Ok(Some(Self::new(path, Some(ex_lease.into_file()), Some(writer), Some(slot), true)))
     }
 
     /// Upgrade `self.file` (`KEY.lease`) to `LOCK_EX` (blocking or non-blocking) and record ownership so
@@ -925,6 +955,9 @@ impl Drop for Lease {
             if self.exclusive_lease.load(Ordering::Acquire) && std::process::id() == self.owner {
                 let _ = file.unlock();
             }
+        }
+        if self.counted {
+            ACTIVE_LEASES.fetch_sub(1, Ordering::AcqRel);
         }
     }
 }
