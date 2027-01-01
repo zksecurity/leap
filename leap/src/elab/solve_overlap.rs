@@ -83,7 +83,8 @@ impl<C: Core> Elab<C> {
                 continue;
             }
             let t = self.m.fdecl(x).ty;
-            let Some((lhs, rhs)) = self.injection_any_candidate(t)? else { continue };
+            // `injectionAnyCandidate?`.
+            let Some((_, lhs, rhs)) = self.match_eq_heq(t)? else { continue };
             if self.m.is_def_eq(lhs, rhs)? {
                 continue;
             }
@@ -99,7 +100,7 @@ impl<C: Core> Elab<C> {
             let lctx = self.m.lctx();
             match self.injection(g, x) {
                 Ok(None) => return Ok(InjectionAny::Solved),
-                Ok(Some(g2)) => return Ok(InjectionAny::Subgoal(x, g2)),
+                Ok(Some((_, g2))) => return Ok(InjectionAny::Subgoal(x, g2)),
                 Err(_) => {
                     self.restore_elab(&s);
                     self.m.set_lctx(lctx);
@@ -110,51 +111,61 @@ impl<C: Core> Elab<C> {
         Ok(InjectionAny::Failed)
     }
 
-    /// Lean's `injectionAnyCandidate?`.
-    fn injection_any_candidate(&mut self, t: Expr) -> R<Option<(Expr, Expr)>> {
-        if let Some((_, l, r)) = self.match_eq(t)? {
-            return Ok(Some((l, r)));
-        }
-        if let Some((a, l, b, r)) = self.match_heq(t)?
-            && self.m.is_def_eq(a, b)?
-        {
-            return Ok(Some((l, r)));
-        }
-        Ok(None)
-    }
-
-    /// `(α, a, β, b)` of `HEq a b`.
-    pub(super) fn match_heq(&mut self, t: Expr) -> R<Option<(Expr, Expr, Expr, Expr)>> {
-        let t = self.m.whnf_r(t)?;
-        let (f, args) = self.m.st_ref().app_args(t);
-        Ok((self.m.st_ref().const_name(f) == Some(self.m.n("HEq")) && args.len() == 4).then(|| (args[0], args[1], args[2], args[3])))
-    }
-
-    /// Lean's `MVarId.injection`: `injectionCore` on `h`, the field equations introduced (an `HEq` within one type as
-    /// an `Eq`) and `h` cleared if possible; `None` when the constructors differ.
-    fn injection(&mut self, g: u32, h: u32) -> R<Option<u32>> {
+    /// Lean's `injection`: `injectionCore` on `h`, then the field equations introduced, each made an `Eq` where its sides have
+    /// one type (`injectionIntro`): those equations and the goal, `None` when the constructors differ.
+    pub(super) fn injection(&mut self, g: u32, h: u32) -> R<Option<(Vec<u32>, u32)>> {
         let Some((mut g, k)) = self.injection_core(g, h)? else { return Ok(None) };
+        let mut eqs = Vec::with_capacity(k);
         for _ in 0..k {
-            let (xs, g2) = self.intro_n(g, 1, &[], false, false)?;
-            g = g2;
-            let x = xs[0];
-            let (xn, xt) = {
-                let d = self.m.fdecl(x);
-                (d.name, d.ty)
-            };
-            if let Some((a, l, b, r)) = self.match_heq(xt)?
-                && self.m.is_def_eq(a, b)?
-            {
-                let xe = self.m.st().fvar(x);
-                let u = self.m.get_level(a)?;
-                let pf = self.mk_const_app("eq_of_heq", &[u], &[a, l, r, xe]);
-                let eq = self.mk_eq(l, r)?;
-                let g2 = self.assert_hyp(g, xn, eq, pf)?;
-                let (_, g3) = self.intro_n(g2, 1, &[xn], false, true)?;
-                g = self.clear(g3, x).unwrap_or(g3);
-            }
+            let (xs, introduced) = self.intro_n(g, 1, &[], false, false)?;
+            let (eq, made) = self.heq_to_eq(introduced, xs[0])?;
+            eqs.push(eq);
+            g = made;
         }
-        Ok(Some(self.clear(g, h).unwrap_or(g)))
+        Ok(Some((eqs, g)))
+    }
+
+    /// Lean's `injections`: `injection` on every equation between constructors, and on the equations it gives, that is not
+    /// in `forbidden`, which gets those it was applied to.
+    pub(super) fn injections(&mut self, g: u32, forbidden: &mut FxHashSet<u32>) -> R<Injections> {
+        self.goal_type(g);
+        let xs = self.m.ctx_fvars(self.m.lctx());
+        self.injections_go(5, xs.into(), g, forbidden)
+    }
+
+    fn injections_go(&mut self, depth: usize, mut xs: std::collections::VecDeque<u32>, g: u32, forbidden: &mut FxHashSet<u32>) -> R<Injections> {
+        if depth == 0 {
+            return self.throw_tactic_ex("injections", g, "recursion depth exceeded".into());
+        }
+        while let Some(x) = xs.pop_front() {
+            if forbidden.contains(&x) {
+                continue;
+            }
+            self.goal_type(g);
+            let t = self.m.fdecl(x).ty;
+            let Some((_, l, r)) = self.match_eq_heq(t)? else { continue };
+            let (l, r) = (self.m.whnf(l)?, self.m.whnf(r)?);
+            let raw_nat = |e: E| matches!(e, E::Nat(_) | E::BigNat(_));
+            if raw_nat(self.m.st_ref().get(l)) && raw_nat(self.m.st_ref().get(r)) {
+                continue;
+            }
+            // `commitIfNoEx`: with an error, here or further on, this equation is left as it is.
+            let saved = self.m.save();
+            let mut below = forbidden.clone();
+            let step = self.injection(g, x).and_then(|step| match step {
+                None => Ok(Injections::Solved),
+                Some((eqs, g)) => {
+                    below.insert(x);
+                    self.injections_go(depth - 1, eqs.into_iter().chain(xs.iter().copied()).collect(), g, &mut below)
+                }
+            });
+            if let Some(done) = crate::meta::none_on_error(step.map(Some))? {
+                *forbidden = below;
+                return Ok(done);
+            }
+            self.m.restore(saved);
+        }
+        Ok(Injections::Subgoal(g))
     }
 
     /// Lean's `substVars`: `subst` on the first hypothesis it applies to, until none does.
@@ -228,4 +239,11 @@ enum InjectionAny {
     Solved,
     Failed,
     Subgoal(u32, u32),
+}
+
+/// What `injections` left.
+pub(super) enum Injections {
+    /// The goal is closed.
+    Solved,
+    Subgoal(u32),
 }

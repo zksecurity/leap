@@ -258,9 +258,6 @@ pub(crate) struct DeclarationIdentity<'a> {
     pub row: u32,
 }
 
-/// Marker in `reorder_jobs` for an upper bound on job indices.
-const CHECKED_UNOWNED: u32 = u32::MAX - 2;
-
 /// Transient per-expression scratch tables used during monotonic one-shot import
 /// and dropped before checking workers spawn.
 #[derive(Default)]
@@ -921,8 +918,7 @@ impl Input {
         // When `monotonic_deps` holds (consuming one-shot stream with no views or
         // transactions), `stream_memo.deps_ok` propagates constant-dependency verification
         // bottom-up during fast-path node creation so `check_dependencies` returns in O(1)
-        // for verified expressions, and `ns_lex_order` schedules large batches by
-        // `(generation, ns_key, original_index)`.
+        // for verified expressions.
         let use_hints = !drop_ingest;
         let track_all_displays = !drop_ingest;
         let prev_import_hints = std::mem::replace(&mut self.import_hints, use_hints);
@@ -986,7 +982,7 @@ impl Input {
                 if drop_ingest {
                     self.release_ingest_tables();
                 }
-                self.check_queued_with_order((STORE_BASE_BYTES, STORE_BYTES), monotonic_deps)?;
+                self.check_queued((STORE_BASE_BYTES, STORE_BYTES))?;
             }
             return Err(late_err);
         }
@@ -1029,7 +1025,7 @@ impl Input {
         if drop_ingest {
             self.release_ingest_tables();
         }
-        self.flush_with_order(monotonic_deps)
+        self.flush()
     }
     /// Read a line with the general reader and commit it; the first line is
     /// the metadata.
@@ -2770,11 +2766,8 @@ impl Input {
     /// block begun by NDJSON records to be complete. After failure, roll back
     /// the active checkpoint or discard the input.
     pub fn flush(&mut self) -> Result<()> {
-        self.flush_with_order(false)
-    }
-    fn flush_with_order(&mut self, use_ns_lex: bool) -> Result<()> {
         self.transaction_ready()?;
-        let result = self.check_queued_with_order((STORE_BASE_BYTES, STORE_BYTES), use_ns_lex).and_then(|()| self.clique_complete());
+        let result = self.check_queued((STORE_BASE_BYTES, STORE_BYTES)).and_then(|()| self.clique_complete());
         self.transaction_result(result)
     }
     /// Every mutual definition block that was begun has all its members.
@@ -2787,38 +2780,27 @@ impl Input {
             }
         }
     }
-    fn check_queued_with_order(&mut self, store_budget: (usize, usize), use_ns_lex: bool) -> Result<()> {
+    fn check_queued(&mut self, store_budget: (usize, usize)) -> Result<()> {
         if self.jobs.is_empty() {
             return Ok(());
         }
         self.guarded(|input| {
-            let (dispatched, batch) = input.dispatch_batch(store_budget, use_ns_lex)?;
+            let (dispatched, batch) = input.dispatch_batch(store_budget)?;
             input.settle_batch(dispatched, batch)
         })
     }
     /// Dispatch the queued jobs as a stack-local batch (`check_queued`).
-    fn dispatch_batch(&mut self, (store_base, store_max): (usize, usize), use_ns_lex: bool) -> Result<(Vec<Dispatched>, Batch)> {
+    fn dispatch_batch(&mut self, (store_base, store_max): (usize, usize)) -> Result<(Vec<Dispatched>, Batch)> {
         self.t.freeze();
-        // Schedule declarations for worker Store cache locality: stable lexicographical
-        // namespace order on the monotonic one-shot path (O(n log n) over job names, zero
-        // expression-DAG walk), or LIFO topological dependency order otherwise.
         let jobs = std::sync::Arc::new(std::mem::take(&mut self.jobs));
         self.stream_memo = StreamMemo::default();
         let reordered = jobs.len() >= REORDER_MIN_JOBS;
         let order = std::sync::Arc::new(if reordered {
-            if use_ns_lex {
-                ns_lex_order(&jobs, &self.env)
-            } else {
-                let mut order = reorder_jobs(&jobs, &self.t);
-                // Jobs of one context generation run together, as a store serves one generation. Generations grow in
-                // submission order, so the order stays topological.
-                order.sort_by_key(|&i| jobs[i].context.generation);
-                order
-            }
+            ns_lex_order(&jobs, &self.env)
         } else {
             (0..jobs.len()).collect()
         });
-        let (env, snapshot) = self.env.snapshot_for_checking();
+        let (env, snapshot) = self.env.snapshot_for_checking(reordered);
         // The batch owns the one checking environment; the workers get clones of it, members of its family.
         let batch = Batch {
             jobs: jobs.clone(),
@@ -2840,7 +2822,7 @@ impl Input {
             })
         } else {
             // Partition the reordered schedule into contiguous ranges, one per
-            // worker, so each worker walks a single coherent dependency cluster
+            // worker, so each worker walks a contiguous group of namespaces
             // without jumping across other workers' ranges. Idle workers steal
             // from the back of the largest remaining range for load balance.
             let queues: std::sync::Arc<Vec<std::sync::Mutex<(usize, usize)>>> = std::sync::Arc::new(
@@ -3155,169 +3137,6 @@ fn ns_lex_order(jobs: &[Job], env: &Environment) -> Vec<usize> {
         .collect();
     keyed.sort_unstable();
     keyed.into_iter().map(|(_, _, i)| i).collect()
-}
-
-/// Schedule `jobs` in LIFO topological dependency order so each declaration
-/// immediately follows the definitions and shared subterms it depends on.
-/// Every edge goes from an earlier job index `j < i` to `i`, so the graph is
-/// acyclic and every job is visited exactly once in O(|nodes| + |edges|). Its tables hold the jobs' names and the
-/// pages of the nodes their declarations reach, not the store's.
-fn reorder_jobs(jobs: &[Job], t: &Terms) -> Vec<usize> {
-    let n = jobs.len();
-    assert!(n < CHECKED_UNOWNED as usize, "too many queued jobs");
-    let mut name_to_job: FxHashMap<Name, u32> = FxHashMap::default();
-    for (i, job) in jobs.iter().enumerate() {
-        name_to_job.insert(job.decl.name, i as u32);
-    }
-    let view = t.base_view();
-    // The job that reached each node first, plus one: 0 for none.
-    let mut owner: NodeMemo<u32> = NodeMemo::default();
-    owner.cover(t.node_len());
-    let mut dep_stamp = vec![u32::MAX; n];
-    let mut in_deg = vec![0u32; n];
-    let mut out_deg = vec![0u32; n];
-    let mut edges: Vec<(u32, u32)> = Vec::with_capacity(n * 3);
-    let mut todo: Vec<Expr> = Vec::with_capacity(256);
-
-    for (i, job) in jobs.iter().enumerate() {
-        let iu = i as u32;
-        todo.clear();
-        todo.push(job.decl.ty);
-        if let Some(v) = job.value {
-            todo.push(v);
-        }
-        while let Some(e) = todo.pop() {
-            let idx = e as usize;
-            let prev = owner.get(idx).wrapping_sub(1);
-            if prev == iu {
-                continue;
-            }
-            match view.view_node(e) {
-                crate::term::NodeView::Const(name, _) => {
-                    owner.replace(idx, iu + 1);
-                    let dep = name_to_job.get(&name).copied().unwrap_or(u32::MAX);
-                    if dep < iu && dep_stamp[dep as usize] != iu {
-                        dep_stamp[dep as usize] = iu;
-                        edges.push((dep, iu));
-                        in_deg[i] += 1;
-                        out_deg[dep as usize] += 1;
-                    }
-                }
-                crate::term::NodeView::Proj(name, _, s) => {
-                    if prev != u32::MAX {
-                        if prev < iu && dep_stamp[prev as usize] != iu {
-                            dep_stamp[prev as usize] = iu;
-                            edges.push((prev, iu));
-                            in_deg[i] += 1;
-                            out_deg[prev as usize] += 1;
-                        }
-                        continue;
-                    }
-                    owner.replace(idx, iu + 1);
-                    let dep = name_to_job.get(&name).copied().unwrap_or(u32::MAX);
-                    if dep < iu && dep_stamp[dep as usize] != iu {
-                        dep_stamp[dep as usize] = iu;
-                        edges.push((dep, iu));
-                        in_deg[i] += 1;
-                        out_deg[dep as usize] += 1;
-                    }
-                    todo.push(s);
-                }
-                crate::term::NodeView::App(a, b)
-                | crate::term::NodeView::Lam(a, b)
-                | crate::term::NodeView::Pi(a, b) => {
-                    if prev != u32::MAX {
-                        if prev < iu && dep_stamp[prev as usize] != iu {
-                            dep_stamp[prev as usize] = iu;
-                            edges.push((prev, iu));
-                            in_deg[i] += 1;
-                            out_deg[prev as usize] += 1;
-                        }
-                        continue;
-                    }
-                    owner.replace(idx, iu + 1);
-                    todo.push(a);
-                    todo.push(b);
-                }
-                crate::term::NodeView::Let(a, v, b) => {
-                    if prev != u32::MAX {
-                        if prev < iu && dep_stamp[prev as usize] != iu {
-                            dep_stamp[prev as usize] = iu;
-                            edges.push((prev, iu));
-                            in_deg[i] += 1;
-                            out_deg[prev as usize] += 1;
-                        }
-                        continue;
-                    }
-                    owner.replace(idx, iu + 1);
-                    todo.push(a);
-                    todo.push(v);
-                    todo.push(b);
-                }
-                _ => {}
-            }
-        }
-    }
-    drop(owner);
-    drop(name_to_job);
-    drop(dep_stamp);
-    drop(todo);
-
-    kahn_lifo_order(n, edges, in_deg, out_deg)
-}
-
-fn kahn_lifo_order(
-    n: usize,
-    edges: Vec<(u32, u32)>,
-    in_deg: Vec<u32>,
-    out_deg: Vec<u32>,
-) -> Vec<usize> {
-    let mut offsets = vec![0usize; n + 1];
-    for i in 0..n {
-        offsets[i + 1] = offsets[i] + out_deg[i] as usize;
-    }
-    drop(out_deg);
-    kahn_lifo_from_offsets(n, edges, in_deg, offsets)
-}
-
-fn kahn_lifo_from_offsets(
-    n: usize,
-    edges: Vec<(u32, u32)>,
-    mut in_deg: Vec<u32>,
-    offsets: Vec<usize>,
-) -> Vec<usize> {
-    // Build CSR adjacency list of dependents.
-    let mut cursor = offsets[..n].to_vec();
-    let mut targets = vec![0u32; edges.len()];
-    for (dep, user) in edges {
-        let pos = cursor[dep as usize];
-        cursor[dep as usize] = pos + 1;
-        targets[pos] = user;
-    }
-    drop(cursor);
-
-    // LIFO Kahn's topological sort: push in reverse order so earlier jobs pop first.
-    let mut stack = Vec::with_capacity(n);
-    for i in (0..n).rev() {
-        if in_deg[i] == 0 {
-            stack.push(i as u32);
-        }
-    }
-    let mut order = Vec::with_capacity(n);
-    while let Some(u) = stack.pop() {
-        order.push(u as usize);
-        let start = offsets[u as usize];
-        let end = offsets[u as usize + 1];
-        for &v in targets[start..end].iter().rev() {
-            let d = &mut in_deg[v as usize];
-            *d -= 1;
-            if *d == 0 {
-                stack.push(v);
-            }
-        }
-    }
-    assert_eq!(order.len(), n, "dependency order must include every job");
-    order
 }
 
 /// What a worker yields: its first error, keyed by the failing job's original

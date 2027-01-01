@@ -460,6 +460,32 @@ impl<C: Core> Elab<C> {
         Ok(self.eq_args(t))
     }
 
+    /// Lean's `Expr.heq?`: the types and sides `(α, a, β, b)` of a direct heterogeneous equality application.
+    fn heq_args(&self, t: Expr) -> Option<(Expr, Expr, Expr, Expr)> {
+        let (f, args) = self.m.st_ref().app_args(t);
+        if !self.m.st_ref().is_const_of(f, self.m.k().heq) { return None; }
+        let [a, lhs, b, rhs] = args[..] else { return None };
+        Some((a, lhs, b, rhs))
+    }
+
+    /// Lean's `matchHEq?`: recognize a heterogeneous equation directly, or reduce using the caller's transparency.
+    pub(super) fn match_heq(&mut self, t: Expr) -> R<Option<(Expr, Expr, Expr, Expr)>> {
+        if let Some(r) = self.heq_args(t) {
+            return Ok(Some(r));
+        }
+        let t = self.m.whnf(t)?;
+        Ok(self.heq_args(t))
+    }
+
+    /// Lean's `matchEqHEq?`: the type and sides of an equation, of a heterogeneous one only between terms of one type.
+    pub(super) fn match_eq_heq(&mut self, t: Expr) -> R<Option<(Expr, Expr, Expr)>> {
+        if let Some(r) = self.match_eq(t)? {
+            return Ok(Some(r));
+        }
+        let Some((a, lhs, b, rhs)) = self.match_heq(t)? else { return Ok(None) };
+        Ok(self.m.is_def_eq(a, b)?.then_some((a, lhs, rhs)))
+    }
+
     /// Lean's `substCore`: with `h : a = b` (`b = a` when `symm`) and `a` a free variable, replace
     /// `a` by `b` everywhere, by `Eq.rec`/`Eq.ndrec` on the reverted goal.
     pub(super) fn subst_core(&mut self, g: u32, h: u32, symm: bool, mut fsub: FVarSubst, try_to_skip: bool) -> R<(FVarSubst, u32)> {
@@ -655,10 +681,8 @@ impl<C: Core> Elab<C> {
         if self.match_eq(t)?.is_some() {
             return Ok(self.subst_eq(g, h, FVarSubst::default())?.1);
         }
-        // `matchHEq?`: a heterogeneous equation between terms of the same type is made homogeneous first.
-        let t = self.m.instantiate_mvars(t);
-        let (f, args) = self.m.st_ref().app_args(t);
-        if args.len() == 4 && self.m.st_ref().const_name(f) == Some(self.m.n("HEq")) {
+        // A heterogeneous equation between terms of the same type is made homogeneous first.
+        if self.match_heq(t)?.is_some() {
             let (h2, g2) = self.heq_to_eq(g, h)?;
             if g2 == g {
                 return self.subst_var(g, h);

@@ -3816,7 +3816,7 @@ impl<C: Core> Elab<C> {
             let vars = self.command.scope.vars.clone();
             self.reset();
             // `runTermElabM`'s universe names: the scope's.
-            self.level_names = self.command.scope.univs.clone();
+            self.start_level_names();
             let lctx = self.m.lctx();
             let before = self.aux_decls.len();
             let r = self.with_command_aux_names(|me| me.elab_section_vars(&vars, first_new, c.arg(1).tail_end_canonical()));

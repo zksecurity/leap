@@ -232,8 +232,8 @@ theorem from_loaded_decls {names name_keys name_map name_intern decls} {e : env.
   rfl
 
 /-- A checking snapshot shares the declaration map, and the environment keeps it. -/
-theorem snapshot_for_checking_decls {e e' : env.Environment} {s lease}
-    (h : env.Environment.snapshot_for_checking e = Result.ok ((s, lease), e')) :
+theorem snapshot_for_checking_decls {dense : Bool} {e e' : env.Environment} {s lease}
+    (h : env.Environment.snapshot_for_checking e dense = Result.ok ((s, lease), e')) :
     e'.decls = e.decls ∧ s.decls = e.decls := by
   unfold env.Environment.snapshot_for_checking at h
   simp only [lift, alloc.sync.Arc.clone, Std.bind_ok] at h

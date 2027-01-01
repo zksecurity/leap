@@ -1,3 +1,0 @@
-The fixture constructs a submodule using inherited carrier, additive closure, zero closure, and scalar closure fields. It checks the generated public proof-helper types and exported forms against Lean 4.35 and rejects an invalid zero-membership proof.
-
-Regenerate `stock.bin` and `stock-forms.jsonl` by compiling `CompPoly.lean` in an isolated stock source directory, running `leapexport --modules=OUT CompPoly -- CompPoly` with that directory first in `LEAN_PATH`, and running `expected-type-regress/StockForms.lean` on the compiled module. Compile `Invalid.lean` separately as `CompPoly.lean` to check stock rejection.

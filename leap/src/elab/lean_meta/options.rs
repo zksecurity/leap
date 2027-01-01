@@ -579,7 +579,9 @@ pub(super) fn install_package<C: Core>(rt: &mut Rt<MetaHost<C>>, environment: en
     let output = env::State::from(lean_rt::calls::install_module_package(rt, environment.ref_handle().to_owned(), setup)?.erase());
     let changed = env::changed_extensions(rt, environment.ref_handle(), super::env::Env::of(output.ref_handle())?)?;
     let indices: Vec<_> = changed.into_iter().map(|(_, _, index)| index).collect();
-    env::carry(rt, super::env::Env::of(output.ref_handle())?, &indices)?;
+    let checked = super::env::Env::of(output.ref_handle())?;
+    env::carry(rt, checked, &indices)?;
+    env::carry_forwarded_header(rt, checked);
     Ok(output)
 }
 
