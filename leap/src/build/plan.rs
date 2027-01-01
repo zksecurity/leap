@@ -175,7 +175,7 @@ pub struct NativeFile {
     pub file: Option<PathBuf>,
     /// The shared libraries that it links or has Lean load, those of the package's `extern_lib`s linked by leap.
     pub foreign: super::load_order::ForeignLibraries,
-    /// Content hash (BLAKE3 hex) of all `inputs`, empty without any.
+    /// Content hash (BLAKE3 hex) of all `inputs` and of what `foreign` has in which order, empty when there is nothing of it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hash: String,
     /// What `file` and the `extern_lib`s are linked from, and the other shared libraries, with their file stamps, so stale mappings
@@ -228,10 +228,11 @@ impl NativeFile {
     /// The shared libraries that leap linked for it.
     fn linked(&self) -> impl Iterator<Item = &PathBuf> { self.file.iter().chain(self.foreign.extern_libs.iter().map(|lib| &lib.path)) }
 
-    /// Whether this native mapping carries package/library identity, its linked shared libraries still exist on disk
-    /// with a non-empty content hash and recorded inputs, and every recorded input still exists with the same stamp.
+    /// Whether this native mapping carries package/library identity, a content hash if it has anything, its linked shared libraries still
+    /// exist on disk with recorded inputs, and every recorded input still exists with the same stamp.
     pub fn is_fresh(&self) -> bool {
-        if self.package.is_empty() || self.library.is_empty() || self.inputs.is_empty() != self.hash.is_empty() { return false; }
+        let links = self.file.is_some() || !self.foreign.is_empty();
+        if self.package.is_empty() || self.library.is_empty() || links == self.hash.is_empty() { return false; }
         if self.linked().any(|file| self.inputs.is_empty() || !file.is_file()) { return false; }
         self.inputs.iter().all(|inp| {
             super::plan_cache::stamp(&inp.path)

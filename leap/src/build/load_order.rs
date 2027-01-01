@@ -81,6 +81,8 @@ pub struct ForeignLibraries {
 }
 
 impl ForeignLibraries {
+    pub fn is_empty(&self) -> bool { self.extern_libs.is_empty() && self.more_link_libs.is_empty() && self.dynlibs.is_empty() }
+
     /// Every one of other code, with those that they need.
     pub fn paths(&self) -> Vec<&Path> {
         let mut paths = Vec::new();
@@ -161,7 +163,7 @@ impl Tables {
     /// The libraries whose shared library is in each module's list ([`Graph::list`]), by module.
     pub fn listed(&self) -> Vec<LibrarySet> {
         let none = LibrarySet(vec![0; self.libraries.len().div_ceil(64)]);
-        if !self.libraries.iter().any(|l| l.precompile || l.precompile_imports) { return vec![none; self.modules.len()]; }
+        if !self.libraries.iter().any(|l| l.precompile || l.precompile_imports || !l.loads.is_empty()) { return vec![none; self.modules.len()]; }
         // By module, the libraries of all that it imports, and of the precompiled ones among that.
         let (mut all, mut precompiled) = (vec![none.clone(); self.modules.len()], vec![none.clone(); self.modules.len()]);
         for module in self.closure(0..self.modules.len()) {
@@ -537,5 +539,19 @@ mod tests {
             libraries.sort_unstable();
             assert_eq!(listed[module].iter().collect::<Vec<_>>(), libraries, "{}", graph.tables.modules[module].name);
         }
+    }
+
+    /// A library that another one names is loaded though nothing is precompiled.
+    #[test]
+    fn a_named_library_needs_no_precompilation() {
+        let library = |name: &str, modules: Vec<usize>| Library { package: "p".into(), name: name.into(), shared: name.into(), modules, ..Default::default() };
+        let named = ForeignLibraries { dynlibs: vec![Linked::Library("p".into(), "D".into())], ..Default::default() };
+        let module = |name: &str, library: usize, imports: Vec<usize>| Module { name: name.into(), shared: name.into(), library, imports };
+        let tables = Tables {
+            libraries: vec![library("D", vec![0]), Library { loads: vec![0], foreign: named, ..library("UsesD", vec![1]) }],
+            modules: vec![module("D", 0, vec![]), module("UsesD", 1, vec![0])],
+        };
+        assert_eq!(tables.linked(&FxHashSet::from_iter(["UsesD"])).iter().collect::<Vec<_>>(), [0]);
+        assert_eq!(Graph::new(tables).list(1), [Entry::Library(0)]);
     }
 }

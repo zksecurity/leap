@@ -8126,7 +8126,7 @@ impl Workspace {
             modules: n.modules.clone(),
             file,
             foreign,
-            hash: if inputs.is_empty() { String::new() } else { hash.finalize().to_hex()[..32].to_owned() },
+            hash: if parts.is_empty() { String::new() } else { hash.finalize().to_hex()[..32].to_owned() },
             inputs,
             trace: Some(parts.trace),
         })
@@ -18409,6 +18409,13 @@ mod tests {
         }
         let hash = |parts: &super::NativeParts| super::foreign_hash(parts);
         for (i, parts) in all.iter().enumerate() { assert!(all[i + 1..].iter().all(|other| hash(other) != hash(parts)), "{i}"); }
+        // Libraries of Lean code alone, which have no file here.
+        let named = |names: [&str; 2]| super::NativeParts { dynlibs: names.map(|name| super::Linked::Library("p".into(), name.into())).into(), ..native_objects(&[]) };
+        let (one, other) = (named(["A", "B"]), named(["B", "A"]));
+        assert!(!one.is_empty() && one.are_of(&rows(&one), &[]) && !one.are_of(&rows(&other), &[]) && hash(&one) != hash(&other));
+        let row = rows(&one);
+        assert!(row.is_fresh() && row.as_linked() == Some(row.clone()));
+        assert!(!crate::build::plan::NativeFile { hash: String::new(), ..row }.is_fresh());
     }
 
     /// The functions of a project's libraries are not the process's own, nor are those of the libraries that come with them, wherever they lie.
