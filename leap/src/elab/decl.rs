@@ -1280,9 +1280,7 @@ impl<C: Core> Elab<C> {
                 // `elabAttr`: the declaration is a dependency, exported unless it is private or every attribute local.
                 let exporting = !self.m.st_ref().names.is_private(decl) && global.is_some();
                 self.with_exporting(exporting, |me| me.record_extra_mod_use_from_decl(decl, false))?;
-                // `applyAttributesCore` suppresses deprecation warnings if the target is deprecated or being deprecated.
-                let deprecated = additions.iter().any(|a| self.attr_named(a, "deprecated")) || self.is_deprecated_decl(decl)?;
-                self.with_deprecation_context(deprecated, |me| me.with_save_parent_decl_info_context(decl, |me| me.with_aux_name_base(decl, |me| {
+                self.with_save_parent_decl_info_context(decl, |me| me.with_aux_name_base(decl, |me| {
                     for attr in &additions {
                         // Each handler runs in the environment its preceding handlers leave.
                         let before = me.aux_decls.len();
@@ -1291,7 +1289,7 @@ impl<C: Core> Elab<C> {
                         me.publish_pending_entries();
                     }
                     Ok(())
-                })))?;
+                }))?;
                 for &attr in &erasures {
                     self.erase_attribute(decl, attr, ident)?;
                 }

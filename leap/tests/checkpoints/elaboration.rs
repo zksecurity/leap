@@ -3049,3 +3049,13 @@ fn declarations_of_each_kind_are_stocks() {
 fn mutual_structural_smart_unfolding_matches_stock_436() {
     check_project(&[("CompPoly", include_str!("../fixtures/mutual_structural_sunfold.lean"))]);
 }
+
+/// Attribute application on a deprecated declaration does not suppress deprecation warnings in Lean 4.36
+/// (`applyAttributesCore` in `Lean/Elab/Term/TermElabM.lean`).
+#[test]
+fn attribute_application_does_not_suppress_deprecation_on_436() {
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/attr_deprecation_producer.lean")),
+        ("CompPoly", include_str!("../fixtures/attr_deprecation_consumer.lean")),
+    ]);
+}

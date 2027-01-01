@@ -436,7 +436,6 @@ enum ImplicitLambda {
 #[derive(Clone)]
 pub struct AttrCtx {
     pub decl_attrs: bool,
-    pub check_deprecated: bool,
     pub aux_name_base: Name,
     pub aux_name_idx: usize,
     pub aux_name_parents: Vec<usize>,
