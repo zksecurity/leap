@@ -11,6 +11,7 @@ use std::fs::File;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::io::Write;
+use crate::name::Comp;
 
 const HEADER: usize = 88;
 /// Byte offset where v4 compacted data begins (after the 8-byte `data_size` field following `HEADER`): the `root` word
@@ -1576,7 +1577,9 @@ pub mod module_data {
 /// non-`MPZ`/non-`REF` objects via `SharedMap`).
 ///
 /// Returns `Ok(None)` when the exported slice has no surviving non-empty extensions.
-pub fn hash_exported_entries(bytes: &[u8], skip_ext: &str) -> Result<Option<[u8; 32]>, Error> {
+pub fn hash_exported_entries(bytes: &[u8], skip_ext: &[Comp<'_>]) -> Result<Option<[u8; 32]>, Error> {
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Part<'a> { Str(&'a str), Num(Vec<u64>) }
     let fail = |msg: &str| Error::Format(msg.to_owned());
     let read_u64 = |off: usize| -> Result<u64, Error> {
         let slice = bytes.get(off..off + 8).ok_or_else(|| fail("truncated compacted region"))?;
@@ -1625,78 +1628,35 @@ pub fn hash_exported_entries(bytes: &[u8], skip_ext: &str) -> Result<Option<[u8;
         std::str::from_utf8(slice).map_err(|_| fail("invalid utf-8 in extension name"))
     };
 
-    let decode_name = |mut w: u64| -> Result<String, Error> {
-        enum Comp<'a> {
-            Str(&'a str),
-            Num(String),
-        }
-        let mut parts: Vec<Comp<'_>> = Vec::with_capacity(8);
-        let mut depth = 0usize;
+    // A name's components, outermost first: a string's text is not the name it looks like, nor a number the string of its digits.
+    let decode_name = |mut w: u64| -> Result<Vec<Part<'_>>, Error> {
+        let mut parts = Vec::with_capacity(8);
         while w & 1 == 0 {
-            depth += 1;
-            if depth > 4096 {
-                return Err(fail("name depth limit exceeded"));
-            }
+            if parts.len() == 4096 { return Err(fail("name depth limit exceeded")); }
             let off = resolve_off(w)?;
-            let tag = bytes[off + 7];
-            let other = bytes[off + 6];
-            if other < 2 {
-                return Err(fail("malformed Name ctor"));
-            }
-            let pre = read_u64(off + 8)?;
-            let arg = read_u64(off + 16)?;
-            match tag {
-                1 => parts.push(Comp::Str(decode_str(arg)?)),
+            if bytes[off + 6] < 2 { return Err(fail("malformed Name ctor")); }
+            let part = read_u64(off + 16)?;
+            parts.push(match bytes[off + 7] {
+                1 => Part::Str(decode_str(part)?),
+                2 if part & 1 == 1 => Part::Num(vec![part >> 1]),
                 2 => {
-                    if arg & 1 == 1 {
-                        parts.push(Comp::Num((arg >> 1).to_string()));
-                    } else {
-                        let moff = resolve_off(arg)?;
-                        if bytes[moff + 7] != MPZ {
-                            return Err(fail("expected MPZ in Name.num"));
-                        }
-                        let signed = read_i32(moff + 12)?;
-                        let nlimbs = signed.unsigned_abs() as usize;
-                        let mut limbs = Vec::with_capacity(nlimbs);
-                        for i in 0..nlimbs {
-                            limbs.push(read_u64(moff + 24 + 8 * i)?);
-                        }
-                        let sign = if signed < 0 {
-                            num_bigint::Sign::Minus
-                        } else if nlimbs == 0 {
-                            num_bigint::Sign::NoSign
-                        } else {
-                            num_bigint::Sign::Plus
-                        };
-                        let big = num_bigint::BigInt::from_slice(
-                            sign,
-                            &limbs
-                                .iter()
-                                .flat_map(|&l| [l as u32, (l >> 32) as u32])
-                                .collect::<Vec<u32>>(),
-                        );
-                        parts.push(Comp::Num(big.to_string()));
-                    }
+                    let number = resolve_off(part)?;
+                    if bytes[number + 7] != MPZ { return Err(fail("expected MPZ in Name.num")); }
+                    let limbs = usize::try_from(read_i32(number + 12)?).map_err(|_| fail("a negative number in Name.num"))?;
+                    Part::Num((0..limbs).map(|i| read_u64(number + 24 + 8 * i)).collect::<Result<_, _>>()?)
                 }
                 _ => return Err(fail("unexpected Name ctor tag")),
-            }
-            w = pre;
+            });
+            w = read_u64(off + 8)?;
         }
-        if parts.is_empty() {
-            return Ok("[anonymous]".to_owned());
-        }
-        let mut out = String::new();
-        for (i, part) in parts.into_iter().rev().enumerate() {
-            if i != 0 {
-                out.push('.');
-            }
-            match part {
-                Comp::Str(s) => out.push_str(s),
-                Comp::Num(s) => out.push_str(&s),
-            }
-        }
-        Ok(out)
+        parts.reverse();
+        Ok(parts)
     };
+    let is_skipped = |name: &[Part<'_>]| name.len() == skip_ext.len() && name.iter().zip(skip_ext).all(|(a, b)| match (a, b) {
+        (Part::Str(a), Comp::Str(b)) => a == b,
+        (Part::Num(a), Comp::Num(b)) => a[..] == [*b],
+        _ => false,
+    });
 
     let root_off = resolve_off(root_word)?;
     if bytes[root_off + 7] > MAX_CTOR_TAG || bytes[root_off + 6] < 1 {
@@ -1712,7 +1672,7 @@ pub fn hash_exported_entries(bytes: &[u8], skip_ext: &str) -> Result<Option<[u8;
         return Ok(None);
     }
 
-    let mut pairs: Vec<(String, u64)> = Vec::with_capacity(n);
+    let mut pairs: Vec<(Vec<Part<'_>>, u64)> = Vec::with_capacity(n);
     for k in 0..n {
         let pair_word = read_u64(exported_off + 24 + 8 * k)?;
         let pair_off = resolve_off(pair_word)?;
@@ -1729,7 +1689,7 @@ pub fn hash_exported_entries(bytes: &[u8], skip_ext: &str) -> Result<Option<[u8;
         }
         let ext_name_word = read_u64(pair_off + 8)?;
         let ext_name = decode_name(ext_name_word)?;
-        if ext_name == skip_ext {
+        if is_skipped(&ext_name) {
             continue;
         }
         pairs.push((ext_name, pair_word));
@@ -2275,7 +2235,8 @@ mod tests {
         let c3 = compact(r3.borrow(), 0x1000_0000_0000, &mut |_| unreachable!()).unwrap();
         let ce = compact(r_empty.borrow(), 0x1000_0000_0000, &mut |_| unreachable!()).unwrap();
 
-        let skip = "_private.Lean.OriginalConstKind.0.ext";
+        use Comp::{Num, Str};
+        let skip = &[Str("_private"), Str("Lean"), Str("OriginalConstKind"), Num(0), Str("ext")];
         let h1 = hash_exported_entries(&c1.bytes, skip).unwrap().expect("non-empty");
         let h2 = hash_exported_entries(&c2.bytes, skip).unwrap().expect("non-empty");
         let h3 = hash_exported_entries(&c3.bytes, skip).unwrap().expect("non-empty");
@@ -2284,6 +2245,22 @@ mod tests {
         assert_eq!(h1, h2, "hash must ignore base, extension order, skipped/empty extensions, and server/private siblings");
         assert_ne!(h1, h3, "hash must change when an exported entry changes");
         assert_eq!(he, None, "skipped + empty extensions only must yield None");
+
+        // The skipped extension is so by its name's components, not by their text.
+        let dotted = |k: usize| {
+            let root = mk_root(vec![ext_a(), mk_pair(mk_name(&["_private.Lean.OriginalConstKind.0.ext"]), vec![Obj::scalar(k)])], Vec::new(), Vec::new());
+            let c = compact(root.borrow(), 0x1000_0000_0000, &mut |_| unreachable!()).unwrap();
+            hash_exported_entries(&c.bytes, skip).unwrap().expect("non-empty")
+        };
+        assert_ne!(dotted(1), dotted(2));
+        // The number in a hidden name `x._@.M._hyg.k` counts, also where a term has a binder: an importer can read it.
+        let hidden = |k: usize| {
+            let name = Obj::ctor(2, [mk_name(&["x", "_@", "M", "_hyg"]), Obj::scalar(k)], 8);
+            let root = mk_root(vec![mk_pair(mk_name(&["Lean", "extA"]), vec![Obj::ctor(6, [name, Obj::scalar(1), Obj::scalar(2)], 0)])], Vec::new(), Vec::new());
+            let c = compact(root.borrow(), 0x1000_0000_0000, &mut |_| unreachable!()).unwrap();
+            hash_exported_entries(&c.bytes, skip).unwrap().expect("non-empty")
+        };
+        assert_ne!(hidden(5), hidden(6));
     }
 
     #[test]

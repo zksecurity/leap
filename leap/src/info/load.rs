@@ -345,6 +345,16 @@ impl Info {
         }
         self.instances.len() > instances
     }
+    /// Take the matchers' overlaps in the order of the `stored` records of the module that made them, so that the modules after it in this
+    /// process see what those that load its artifact see.
+    pub(crate) fn order_overlaps_as_stored(&mut self, stored: &[Record]) {
+        for r in stored {
+            let Record::Matcher { name, overlaps, .. } = r else { continue };
+            let Some(mut m) = self.matchers.get(name).map(|m| m.to_owned()).filter(|m| m.overlaps != *overlaps) else { continue };
+            m.overlaps.clone_from(overlaps);
+            self.matchers.insert(*name, m);
+        }
+    }
     fn record(&mut self, names: &mut Names, v: &J, module: u32) {
         // An imported module's `extraModUses` entries are dropped on import (`addImportedFn _ := {}`).
         if v.get("extraModUse").is_some() {

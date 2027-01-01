@@ -625,8 +625,12 @@ impl<C: Core> Elab<C> {
         let ty = self.m.mk_forall(&params, eq)?;
         let proof = self.size_of_aux_lemma_proof(cx, ind, lhs_new)?;
         let value = self.m.mk_lambda(&params, proof)?;
-        // Added `withoutExporting`.
-        let exported = if self.module_file { Exported::Absent } else { Exported::AsIs };
+        // `addDecl` exports a theorem's statement, whatever scope adds it, unless its name is private.
+        let exported = match (self.module_file, self.m.st_ref().names.is_private(thm)) {
+            (false, _) => Exported::AsIs,
+            (true, true) => Exported::Absent,
+            (true, false) => Exported::Axiom,
+        };
         self.add_derived(Const { name: thm, lparams, ty, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false }, exported, &[])
     }
 

@@ -839,95 +839,67 @@ impl<C: Core> Elab<C> {
     pub(crate) fn sparse_cases_on_eq_decl(&mut self, s: Name) -> R<crate::env::Const> {
         let Some(si) = self.m.info().sparse_cases_on.get(&s).map(|s| s.to_owned()) else { return err("not a sparse casesOn combinator") };
         let Some(c) = self.m.find(s).cloned() else { return err("unknown sparse casesOn combinator") };
-        let Some(Kind::Induct { nparams, nindices, ctors: all, .. }) = self.m.const_kind(si.ind).cloned() else {
-            return err("sparse casesOn of a non-inductive type");
-        };
-        let (np, ni) = (nparams as usize, nindices as usize);
         let thm = self.m.st().names.str(s, "else_eq");
         let us: Vec<Level> = c.lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();
-        let mut idxs = Vec::new();
-        for &k in &si.ctors {
-            let Some(Kind::Ctor { cidx, .. }) = self.m.const_kind(k).cloned() else { return err("sparse casesOn: constructor expected") };
-            idxs.push(cidx as usize);
-        }
         let saved = self.m.lctx();
         let r = (|| {
             let (xs, _) = self.telescope(c.ty);
             if xs.len() != si.arity as usize {
                 return err("sparse casesOn: unexpected arity");
             }
-            let params = xs[..np].to_vec();
-            let motive = xs[np];
-            let ism = xs[np + 1..np + 2 + ni].to_vec();
-            let minors = xs[np + 2 + ni..xs.len() - 1].to_vec();
+            let major = xs[si.major_pos as usize];
             let else_ = xs[xs.len() - 1];
-            let else_ty = self.m.fdecl(self.m.fvar_id(else_)).ty;
-            let else_whnf = self.whnf_forall(else_ty)?;
-            let E::Pi(_, _, hyp, _) = self.m.st_ref().get(else_whnf) else { return err("sparse casesOn: catch-all type") };
-            let hn = self.m.n("h");
-            let h = self.m.push_local(hn, hyp, None, BI::Default, false);
+            let else_ty = self.m.infer(else_)?;
+            let (hyps, _) = self.telescope(else_ty);
+            let [hyp] = hyps[..] else { return err("sparse casesOn: catch-all type") };
+            let binders = [&xs[..], &[hyp]].concat();
+            let ctx = self.m.lctx();
             let lhs = self.m.st().cnst(s, &us);
             let lhs = self.m.st().apps(lhs, &xs);
-            let rhs = self.m.st().app(else_, h);
+            let rhs = self.m.st().app(else_, hyp);
             let eq = self.mk_eq(lhs, rhs)?;
-            let ty = self.m.mk_forall(&[&xs[..], &[h]].concat(), eq)?;
-            // The motive generalizes the indices, the major premise and the catch-all, whose type mentions them.
-            let en = self.m.n("else");
-            let e2 = self.m.push_local(en, else_ty, None, BI::Default, false);
-            let h2 = self.m.push_local(hn, hyp, None, BI::Default, false);
-            let lhs2 = self.m.st().cnst(s, &us);
-            let lhs2 = self.m.st().apps(lhs2, &[&params[..], &[motive], &ism[..], &minors[..], &[e2]].concat());
-            let rhs2 = self.m.st().app(e2, h2);
-            let eq2 = self.mk_eq(lhs2, rhs2)?;
-            let body = self.m.mk_forall(&[e2, h2], eq2)?;
-            let motive2 = self.m.mk_lambda(&ism, body)?;
-            let cases_on = self.m.st().names.str(si.ind, "casesOn");
-            let mut cus = vec![crate::level::LevelStore::ZERO];
-            cus.extend_from_slice(&us[1..]);
-            let mut e = self.m.st().cnst(cases_on, &cus);
-            e = self.m.st().apps(e, &params);
-            e = self.m.st().app(e, motive2);
-            e = self.m.st().apps(e, &ism);
-            let mut t = self.m.infer(e)?;
-            for (k, _) in all.iter().enumerate() {
-                t = self.whnf_forall(t)?;
-                let E::Pi(_, _, alt_ty, rest) = self.m.st_ref().get(t) else { return err("sparse casesOn: casesOn type") };
-                let saved2 = self.m.lctx();
-                // The constructor's fields, then the motive's catch-all and hypothesis.
-                let (ys, goal) = self.telescope(alt_ty);
-                let [.., e3, h3] = ys[..] else { return err("sparse casesOn: arm type") };
-                let prf = if idxs.contains(&k) {
-                    // `refutableHasNotBit?`: `h` at a constructor of an arm is `lhs ≠ rhs` with `lhs = rhs` by
-                    // `Nat.beq`.
-                    let lit = self.m.st().nat_lit(k as u64);
-                    let hb = self.mk_has_not_bit(lit, &idxs)?;
-                    let Some(u) = self.m.unfold_definition(hb)? else { return err("hasNotBit: cannot unfold") };
-                    let u = self.m.st().head_beta(u);
-                    let (_, args) = self.m.st_ref().app_args(u);
-                    let (l, r) = (args[1], args[2]);
-                    let b = self.m.n("Bool");
-                    let b = self.m.st().cnst(b, &[]);
-                    let tt = self.m.n("Bool.true");
-                    let tt = self.m.st().cnst(tt, &[]);
-                    let one = self.m.st().lv.one();
-                    let rfl = self.mk_const_app("Eq.refl", &[one], &[b, tt]);
-                    let p = self.mk_const_app("Nat.eq_of_beq_eq_true", &[], &[l, r, rfl]);
-                    let f = self.m.st().app(h3, p);
-                    self.mk_const_app("False.elim", &[crate::level::LevelStore::ZERO], &[goal, f])
-                } else {
-                    let r = self.m.st().app(e3, h3);
-                    let rt = self.m.infer(r)?;
-                    let u = self.m.get_level(rt)?;
-                    self.mk_const_app("Eq.refl", &[u], &[rt, r])
-                };
-                let alt = self.m.mk_lambda(&ys, prf)?;
-                self.m.set_lctx(saved2);
-                e = self.m.st().app(e, alt);
-                t = self.m.st().instantiate1(rest, alt);
+            let main = self.m.new_mvar(eq, crate::meta::MKind::SyntheticOpaque);
+            // `hasNotBit mask x.ctorIdx` is separated into `hasNotBit mask i` and `i = x.ctorIdx`: the kernel then doesn't reduce
+            // `hasNotBit` without native natural numbers.
+            let hyp_ty = self.m.infer(hyp)?;
+            let (_, bit) = self.m.st_ref().app_args(hyp_ty);
+            let [mask, ctor_idx] = bit[..] else { return err("sparse casesOn: unexpected hypothesis type") };
+            let nat = self.mk_const_app("Nat", &[], &[]);
+            let (idx, hidx) = (self.m.n("idx"), self.m.n("hidx"));
+            let g = self.assert_ext(self.mvar_id(main), idx, nat, ctor_idx, hidx)?;
+            let (idx, g) = self.intro_n(g, 1, &[], false, true)?;
+            let (idx_eq, g) = self.intro_n(g, 1, &[], false, true)?;
+            self.goal_type(g);
+            let idx = self.m.st().fvar(idx[0]);
+            let hyp2_ty = self.mk_const_app("Nat.hasNotBit", &[], &[mask, idx]);
+            let hyp2_val = self.m.new_mvar(hyp2_ty, crate::meta::MKind::SyntheticOpaque);
+            let (subst, hyp_goal) = self.subst_eq(self.mvar_id(hyp2_val), idx_eq[0], FVarSubst::default())?;
+            let old = self.fsub_apply(&subst, hyp);
+            self.m.assign(hyp_goal, old);
+            let hn = self.m.n("h");
+            let g = self.assert_hyp(g, hn, hyp2_ty, hyp2_val)?;
+            let (hyp2, g) = self.intro_n(g, 1, &[], false, true)?;
+            let (hyp2, idx_eq) = (self.m.st().fvar(hyp2[0]), self.m.st().fvar(idx_eq[0]));
+            for sub in self.meta_cases(g, self.m.fvar_id(major), &[], false, None)? {
+                let Some(ctor) = sub.ctor else { return err("sparse casesOn: a constructor's case expected") };
+                if !si.ctors.contains(&ctor) {
+                    self.mvar_refl(sub.g)?;
+                    continue;
+                }
+                let (hyp2, idx_eq) = (self.fsub_apply(&sub.subst, hyp2), self.fsub_apply(&sub.subst, idx_eq));
+                let (subst, g) = self.subst_eq(sub.g, self.m.fvar_id(idx_eq), FVarSubst::default())?;
+                let hyp2 = self.fsub_apply(&subst, hyp2);
+                let target = self.goal_type(g);
+                let hyp2_ty = self.m.infer(hyp2)?;
+                let Some(set) = self.refutable_has_not_bit(hyp2_ty)? else { return err("sparse casesOn: an arm's hypothesis is not refutable") };
+                let p = self.m.infer(set)?;
+                let u = self.m.get_level(target)?;
+                let absurd = self.mk_const_app("absurd", &[u], &[p, target, set, hyp2]);
+                self.m.assign(g, absurd);
             }
-            let e = self.m.st().apps(e, &[else_, h]);
-            let value = self.m.mk_lambda(&[&xs[..], &[h]].concat(), e)?;
-            Ok((ty, value))
+            self.m.set_lctx(ctx);
+            let proof = self.m.instantiate_mvars(main);
+            Ok((self.m.mk_forall(&binders, eq)?, self.m.mk_lambda(&binders, proof)?))
         })();
         self.m.set_lctx(saved);
         let (ty, value) = r?;

@@ -233,7 +233,7 @@ impl<C: Core> Elab<C> {
     /// `checkMutVarsForShadowing`.
     pub(super) fn check_mut_shadowing(&mut self, ctx: &DoCtx<C>, vars: &[Syntax]) -> R<()> {
         for id in vars {
-            let x = id.ident_name().expect("pattern variable is an identifier");
+            let x = id.get_id();
             if Self::find_mut_var(ctx, x).is_some() {
                 let name = self.m.st_ref().names.erase_macro_scopes(x);
                 return self.with_ref(id, |me| err(format!("mutable variable `{}` cannot be shadowed", me.m.st_ref().names.display(name))));
@@ -245,7 +245,7 @@ impl<C: Core> Elab<C> {
     /// `throwUnlessMutVarsDeclared`.
     fn check_mut_declared(&mut self, ctx: &DoCtx<C>, vars: &[Syntax]) -> R<()> {
         for id in vars {
-            let x = id.ident_name().expect("pattern variable is an identifier");
+            let x = id.get_id();
             if Self::find_mut_var(ctx, x).is_none() {
                 let s = self.m.st_ref().names.display(self.m.st_ref().names.erase_macro_scopes(x));
                 return self.with_ref(id, |_| err(format!(
@@ -260,7 +260,7 @@ impl<C: Core> Elab<C> {
     pub(super) fn declare_mut_vars(&mut self, ctx: &DoCtx<C>, vars: &[Syntax], erased: bool) -> R<DoCtx<C>> {
         let mut muts = (*ctx.muts).clone();
         for ident in vars {
-            let name = ident.ident_name().expect("mutable binder is an identifier");
+            let name = ident.get_id();
             let local = self.do_local(name)?;
             muts.push(MutVar { name, ident: ident.clone(), base: self.m.fvar_id(local), erased });
         }
@@ -275,7 +275,7 @@ impl<C: Core> Elab<C> {
         };
         if kind == LetKind::Reassign {
             for id in vars {
-                self.register_mut_var_alias(&next_ctx, id.ident_name().unwrap())?;
+                self.register_mut_var_alias(&next_ctx, id.get_id())?;
             }
         }
         Ok(next_ctx)
@@ -305,18 +305,17 @@ impl<C: Core> Elab<C> {
         if id.kind() != self.k.let_id_decl || id.arg(1).nargs() != 0 {
             return err("unsupported syntax");
         }
-        let mut args = id.args().to_vec();
-        let mut rhs = args[4].clone();
-        if args[2].nargs() != 0 {
-            let ty = args[2].arg(0).arg(1);
+        let (mut rhs, mut id) = (id.arg(4), id);
+        if id.arg(2).nargs() != 0 {
+            let ty = id.arg(2).arg(0).arg(1);
             rhs = self.type_ascription(rhs, ty.clone());
             let erased = self.quoted_global("Erased");
             let wrapped = Syntax::node(self.k.app, vec![erased, self.null(vec![ty])]);
-            args[2] = self.null(vec![Syntax::node(self.k.type_spec, vec![Syntax::atom(":"), wrapped])]);
+            id = id.set_arg(2, self.null(vec![Syntax::node(self.k.type_spec, vec![Syntax::atom(":"), wrapped])]));
         }
         let mk = self.quoted_global("Erased.mk");
-        args[4] = Syntax::node(self.k.app, vec![mk, self.null(vec![rhs])]);
-        Ok(Syntax::node(self.k.let_decl, vec![Syntax::node(self.k.let_id_decl, args)]))
+        let id = id.set_arg(4, Syntax::node(self.k.app, vec![mk, self.null(vec![rhs])]));
+        Ok(Syntax::node(self.k.let_decl, vec![Syntax::node(self.k.let_id_decl, id.args().to_vec())]))
     }
 
     /// `elabDoLetOrReassign`.
@@ -327,7 +326,7 @@ impl<C: Core> Elab<C> {
                 self.check_mut_declared(ctx, &vars)?;
                 if vars.len() != 1 {
                     for var in &vars {
-                        let name = var.ident_name().unwrap();
+                        let name = var.get_id();
                         if Self::find_mut_var(ctx, name).is_some_and(|v| v.erased) {
                             let n = self.m.st_ref().names.display(name);
                             return self.with_ref(var, |_| err(format!("an erased variable takes a plain reassignment, as in `{n} := e`")));
@@ -392,7 +391,7 @@ impl<C: Core> Elab<C> {
             if let Some(h) = &cfg.eq {
                 let eq = self.mk_eq(x, val)?;
                 let refl = self.mk_eq_refl(x)?;
-                let hyp = self.m.push_binder(h.ident_name().unwrap(), eq, Some(refl), BI::Default, true);
+                let hyp = self.m.push_binder(h.get_id(), eq, Some(refl), BI::Default, true);
                 self.add_local_var_info(h, hyp);
                 let ids = [id, self.m.fvar_id(hyp)];
                 let body = self.continue_with_reassignments(ctx, kind, &vars, dec)?;
@@ -691,7 +690,7 @@ impl<C: Core> Elab<C> {
                 mutable: candidate.mutable,
             });
         }
-        let x = candidate.id.ident_name().expect("do binder is an identifier");
+        let x = candidate.id.get_id();
         let kty = self.fresh_result_type(ctx, "kResultTy");
         let xf = self.m.push_binder(x, ety, None, BI::Default, false);
         let id = self.m.fvar_id(xf);
@@ -758,13 +757,11 @@ impl<C: Core> Elab<C> {
             let x = d.arg(0).arg(0);
             let given = if d.arg(2).nargs() > 0 { Some(self.elab_type(&d.arg(2).arg(0).arg(1))?) } else { None };
             self.elab_ensuring(&x, given)?;
-            let n = x.ident_name().unwrap();
+            let n = x.get_id();
             let t = self.local_type(n)?;
             let ts = self.expr_to_syntax(t)?;
             let ty = self.null(vec![Syntax::node(self.k.type_spec, vec![Syntax::atom(":"), ts])]);
-            let mut args = d.args().to_vec();
-            args[2] = ty;
-            return Ok(Syntax::node(self.k.let_decl, vec![Syntax::node(d.kind(), args)]));
+            return Ok(Syntax::node(self.k.let_decl, vec![Syntax::node(d.kind(), d.set_arg(2, ty).args().to_vec())]));
         }
         let pat = if d.arg(2).nargs() > 0 { self.type_ascription(d.arg(0), d.arg(2).arg(0).arg(1)) } else { d.arg(0) };
         let recover = std::mem::replace(&mut self.err_to_sorry, false);
@@ -779,7 +776,7 @@ impl<C: Core> Elab<C> {
 
     /// `elabDoIdDecl`: `rhs` bound to `x`, then `k` in the local context of the element.
     pub(super) fn elab_do_id_decl(&mut self, ctx: &DoCtx<C>, id: Syntax, ty: Option<Syntax>, rhs: &Syntax, k: DoK<C>, dup: bool) -> R<Expr> {
-        let x = id.ident_name().expect("do binder is an identifier");
+        let x = id.get_id();
         let ty_stx = ty.unwrap_or_else(|| Syntax::with_info(Node::Node(self.k.hole, vec![Syntax::atom("_")]), id.synth_info()));
         let ty = self.elab_type(&ty_stx)?;
         let lctx = self.m.lctx();
@@ -852,7 +849,7 @@ impl<C: Core> Elab<C> {
             let ty = match ty {
                 Some(t) => t,
                 None => {
-                    let t = self.local_type(x.ident_name().unwrap())?;
+                    let t = self.local_type(x.get_id())?;
                     self.expr_to_syntax(t)?
                 }
             };

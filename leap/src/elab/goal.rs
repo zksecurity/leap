@@ -420,13 +420,21 @@ impl<C: Core> Elab<C> {
         Ok(self.mvar_id(ng))
     }
 
-    /// Lean's `MVarId.assertExt`: introduce `name : ty` and its equality to `val`.
-    pub(super) fn assert_ext(&mut self, g: u32, name: Name, ty: Expr, val: Expr) -> R<u32> {
+    /// Lean's `MVarId.define`: the new goal `let name : ty := val; target`.
+    pub(super) fn define_hyp(&mut self, g: u32, name: Name, ty: Expr, val: Expr) -> R<u32> {
+        let target = self.raw_goal_type(g);
+        let t = self.m.st().mk(E::Let(name, ty, val, target, false));
+        let ng = self.new_goal_of(g, t);
+        self.m.assign(g, ng);
+        Ok(self.mvar_id(ng))
+    }
+
+    /// Lean's `MVarId.assertExt`: introduce `name : ty` and `hname`, its equality to `val`.
+    pub(super) fn assert_ext(&mut self, g: u32, name: Name, ty: Expr, val: Expr, hname: Name) -> R<u32> {
         let target = self.raw_goal_type(g);
         let u = self.m.get_level(ty)?;
         let x = self.m.st().bvar(0);
         let heq = self.mk_const_app("Eq", &[u], &[ty, x, val]);
-        let hname = self.m.n("h");
         let t = self.m.st().pi(hname, BI::Default, heq, target);
         let t = self.m.st().pi(name, BI::Default, ty, t);
         let ng = self.new_goal_of(g, t);

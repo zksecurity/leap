@@ -267,7 +267,7 @@ impl<C: Core> Elab<C> {
                     FieldVal::Source(e) => TraceField::Source(*e),
                     FieldVal::Proj(i) => {
                         let parent = &lifted[*i];
-                        TraceField::Proj(parent.stx.clone(), parent.parent, parent.ident.ident_name().expect("parent field"))
+                        TraceField::Proj(parent.stx.clone(), parent.parent, parent.ident.get_id())
                     }
                     FieldVal::Nested { fields, sources, .. } => {
                         let stx = self.nested_struct_syntax(&field.ident, fields, &[], &Syntax::node(self.k.null, vec![]));
@@ -577,7 +577,7 @@ impl<C: Core> Elab<C> {
     }
 
     fn nested_struct_syntax(&mut self, ident: &Syntax, fields: &[Syntax], sources: &[ExplicitSource], ellipsis: &Syntax) -> Syntax {
-        let name = ident.ident_name().expect("a normalized field name");
+        let name = ident.get_id();
         let projected = sources.iter().map(|source| {
             let mut proj_name = Syntax::ident(name);
             proj_name.1 = source.stx.synth_info();
@@ -640,7 +640,7 @@ impl<C: Core> Elab<C> {
         let stx = parent_field.stx.clone();
         let v = self.elab_ensuring(&stx, Some(pt))?;
         if let Some(proj) = proj {
-            let field = parent_field.ident.ident_name().expect("a parent field");
+            let field = parent_field.ident.get_id();
             self.push_info_leaf(super::info_tree::Info::Field { proj, field, lctx: self.m.lctx(), val: v, stx: parent_field.ident.clone() });
         }
         let v = self.m.instantiate_mvars(v);

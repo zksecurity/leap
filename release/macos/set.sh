@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
 # release/macos/set.sh OUT: the artifact toolchain set of this checkout for macOS arm64, into OUT/leap/set:
-# Lean core and LeapMeta built from source by the checkout's leap-elab (cargo's `release` profile, with its native
-# library), each module of Lean core compared with stock's. Fails when one differs.
+# Lean core and LeapMeta built from source by the checkout's `target/measure` leap-elab (built first by
+# `release/build.sh --build-cargo`, with its native library), each module of Lean core compared with stock's.
+# Fails if `target/measure` binaries are missing, `target/release` already exists, or any module differs.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1")
-(cd leap && cargo build --release -q --bin leap-elab --bin leap-launch --bin leap-unpack && cd lean-meta && lake build -q)
+for bin in leap-elab leap-launch leap-unpack; do
+  [ -x "leap/target/measure/$bin" ] || {
+    echo "release/macos/set.sh: missing leap/target/measure/$bin (run release/build.sh --build-cargo first)" >&2
+    exit 1
+  }
+done
+if [ -e leap/target/release ] || [ -L leap/target/release ]; then
+  echo "release/macos/set.sh: refusing preexisting leap/target/release" >&2
+  exit 1
+fi
+ln -s measure leap/target/release
+(cd leap/lean-meta && lake build -q)
 (cd leap && ./native.sh target/release/leap-elab)
 mkdir -p "$out" "$HOME/code/leap-scratch/baseline-run/out" "$HOME/code/leap-scratch/deps/leap"
 run_part() {
