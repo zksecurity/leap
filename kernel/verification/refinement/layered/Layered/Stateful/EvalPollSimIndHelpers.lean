@@ -1,3 +1,4 @@
+import Model.ProofParts
 import Layered.Stateful.EvalPollSimChecker
 import LeapRefinement.Host.Twin.Bodies.L005_1
 import LeapRefinement.Host.Twin.Bodies.L006_0
@@ -5,6 +6,8 @@ import LeapRefinement.Host.Twin.Bodies.L006_1
 import LeapRefinement.Host.Twin.Bodies.L007_1
 import LeapRefinement.Host.Twin.Bodies.L009_0
 import LeapRefinement.Host.Twin.Bodies.L016_0
+import LeapRefinement.Host.Twin.Bodies.L018_0
+import LeapRefinement.Transfer.Twin.Term
 import LeapRefinement.Transfer.Twin.FixedInputReplay
 import LeapRefinement.Transfer.Twin.ProjectionReplay
 import LeapRefinement.Transfer.Twin.ReadOnlyLoopReplay
@@ -1106,5 +1109,485 @@ theorem inductive_expose_head_flat_src
     have fin := (body_lift_ok run).1
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
     exact ⟨rfl, hwf, EngineStepFrame.refl _, id⟩
+
+open scoped Model.ProofParts
+
+private def exposureFlags (ck : check.Checker) := (ck.en.budget.cancel, ck.en.aborted)
+
+private theorem expose_head_flags {ck ck' : check.Checker} {e : U32}
+    {o : Option U32} {q rest : Cursor pureSignature}
+    (run : (Twin.Body.Kernel.inductive.expose_head ck e).eval
+      (Twin.Body.Kernel.inductive.expose_head ck e).entry q = .ok ((o, ck'), rest)) :
+    exposureFlags ck' = exposureFlags ck := by
+  rw [Twin.Body.Kernel.inductive.expose_head.eq_body] at run
+  obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
+  obtain ⟨_, _, run⟩ := body_bind_lift_ok run
+  obtain ⟨nv, _, _, run⟩ := body_bind_ok run
+  cases nv
+  case Const =>
+    obtain ⟨hidden, _, run⟩ := body_bind_lift_ok run
+    cases hidden
+    case true =>
+      replace run := (body_dite_pos (show true = true from rfl)).symm.trans run
+      cases Result.ok_injective (body_lift_ok run).1
+      rfl
+    replace run := (body_dite_neg Bool.false_ne_true).symm.trans run
+    obtain ⟨_, _, run⟩ := body_bind_lift_ok run
+    obtain ⟨item, _, _, run⟩ := body_bind_ok run
+    cases item
+    case some =>
+      obtain ⟨d, _, run⟩ := body_bind_lift_ok run
+      generalize d.kind = k at run
+      cases k
+      case Definition =>
+        obtain ⟨_, _, _, run⟩ := body_bind_ok run
+        obtain ⟨d₁, _, run⟩ := body_bind_lift_ok run
+        by_cases unsafeDecl : d₁.unsafe_ = true
+        · cases Result.ok_injective (body_lift_ok ((body_dite_pos unsafeDecl).symm.trans run)).1
+          rfl
+        replace run := (body_dite_neg unsafeDecl).symm.trans run
+        obtain ⟨d₂, _, run⟩ := body_bind_lift_ok run
+        by_cases partialDecl : d₂.partial = true
+        · cases Result.ok_injective (body_lift_ok ((body_dite_pos partialDecl).symm.trans run)).1
+          rfl
+        replace run := (body_dite_neg partialDecl).symm.trans run
+        obtain ⟨d₃, _, run⟩ := body_bind_lift_ok run
+        obtain ⟨len, _, run⟩ := body_bind_lift_ok run
+        by_cases bad : (alloc.vec.Vec.len d₃.params != len) = true
+        · cases Result.ok_injective (body_lift_ok ((body_dite_pos bad).symm.trans run)).1
+          rfl
+        replace run := (body_dite_neg bad).symm.trans run
+        iterate 2
+          iterate 2 obtain ⟨_, _, run⟩ := body_bind_lift_ok run
+          obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
+        cases Result.ok_injective (body_lift_ok run).1
+        rfl
+      all_goals cases Result.ok_injective (body_lift_ok run).1; rfl
+    cases Result.ok_injective (body_lift_ok run).1
+    rfl
+  case Lam =>
+    obtain ⟨_, _, run⟩ := body_bind_lift_ok run
+    obtain ⟨args, _, run⟩ := body_bind_lift_ok run
+    cases args
+    case some =>
+      iterate 2 obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
+      cases Result.ok_injective (body_lift_ok run).1
+      rfl
+    cases Result.ok_injective (body_lift_ok run).1
+    rfl
+  case' «Let» =>
+    obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
+    iterate 2 obtain ⟨_, _, run⟩ := body_bind_lift_ok run
+    obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
+  all_goals cases Result.ok_injective (body_lift_ok run).1; rfl
+
+private def rebuildChecker : (check.Checker × U32) ⊕ check.Checker → check.Checker
+  | .inl (ck, _) | .inr ck => ck
+
+private theorem rebuild_flags {ck : check.Checker} {e : U32}
+    {outer : alloc.vec.Vec U32} {out} {q rest : Cursor pureSignature}
+    (run : (Twin.Body.Kernel.inductive.expose_step_loop0_loop0 outer ck e).eval
+      (Twin.Body.Kernel.inductive.expose_step_loop0_loop0 outer ck e).entry q = .ok (out, rest)) :
+    exposureFlags (rebuildChecker out) = exposureFlags ck := by
+  rw [Twin.Body.Kernel.inductive.expose_step_loop0_loop0.eq_body] at run
+  let spec (_ : Unit) (p : alloc.vec.Vec U32 × check.Checker × U32) (_ : Cursor pureSignature)
+      (res : (check.Checker × U32) ⊕ check.Checker) (_ : Cursor pureSignature) :=
+    exposureFlags (rebuildChecker res) = exposureFlags p.2.1
+  apply Body.mutual_spec (spec := spec) _ ?_ () (outer, ck, e) q out rest run
+  intro _ ⟨outer, ck, e⟩ calls ih start value finish run
+  dsimp only at run ⊢
+  obtain ⟨⟨opt, tail⟩, _, run⟩ := bind_lift_ok run
+  cases opt
+  · cases Result.ok_injective (MBody.evalWith_lift_ok run).1; rfl
+  obtain ⟨⟨_, _⟩, _, _, run⟩ := bind_body_ok run
+  obtain ⟨_, _, run⟩ := bind_lift_ok run
+  obtain ⟨nv, _, _, run⟩ := bind_body_ok run
+  cases nv
+  case Proj =>
+    obtain ⟨⟨_, _⟩, _, _, run⟩ := bind_body_ok run
+    obtain ⟨_, _, run⟩ := bind_lift_ok run
+    obtain ⟨⟨_, _⟩, _, _, run⟩ := bind_body_ok run
+    have tailFlags := ih _ _ _ _ _ (MBody.evalWith_call_ok run)
+    exact tailFlags
+  all_goals cases Result.ok_injective (MBody.evalWith_lift_ok run).1; rfl
+
+theorem expose_step_flags {ck ck' : check.Checker} {e : U32}
+    {o : Option U32} {q rest : Cursor pureSignature}
+    (run : (Twin.Body.Kernel.inductive.expose_step ck e).eval
+      (Twin.Body.Kernel.inductive.expose_step ck e).entry q = .ok ((o, ck'), rest)) :
+    ck'.en.budget.cancel = ck.en.budget.cancel ∧ ck'.en.aborted = ck.en.aborted := by
+  apply Prod.mk.inj
+  rw [Twin.Body.Kernel.inductive.expose_step.eq_body] at run
+  rw [Twin.Body.Kernel.inductive.expose_step_loop0.eq_body] at run
+  let spec (_ : Unit) (p : check.Checker × U32 × alloc.vec.Vec U32 × env.Environment × synthetic.Context)
+      (_ : Cursor pureSignature) (res : Option U32 × check.Checker) (_ : Cursor pureSignature) :=
+    exposureFlags res.2 = exposureFlags p.1
+  apply Body.mutual_spec (spec := spec) _ ?_ ()
+    (ck, e, alloc.vec.Vec.new U32, ck.en.env, ck.en.context) q (o, ck') rest run
+  intro _ ⟨outerCk, i, stack, ev, ctx⟩ calls ih start value finish run
+  dsimp only at run ⊢
+  obtain ⟨⟨opt, mid⟩, _, head, run⟩ := bind_body_ok run
+  have flags := expose_head_flags head
+  obtain ⟨branch, _, pick, run⟩ := MBody.evalWith_bind_ok run
+  have saved : (match branch with
+      | .inl (c, _) | .inr (.inl (c, _, _, _, _)) | .inr (.inr (_, c)) => exposureFlags c) =
+      exposureFlags mid := by
+    cases opt
+    case some => cases Result.ok_injective (MBody.evalWith_lift_ok pick).1; rfl
+    obtain ⟨⟨_, _⟩, _, _, pick⟩ := bind_body_ok pick
+    obtain ⟨_, _, pick⟩ := bind_lift_ok pick
+    obtain ⟨nv, _, _, pick⟩ := bind_body_ok pick
+    cases nv
+    case Proj =>
+      obtain ⟨field, _, _, pick⟩ := bind_body_ok pick
+      cases field
+      case some =>
+        obtain ⟨⟨_, _⟩, _, _, pick⟩ := bind_body_ok pick
+        obtain ⟨_, _, pick⟩ := bind_lift_ok pick
+        obtain ⟨⟨_, _⟩, _, _, pick⟩ := bind_body_ok pick
+        cases Result.ok_injective (MBody.evalWith_lift_ok pick).1; rfl
+      obtain ⟨_, _, push⟩ := bind_eq_ok (MBody.evalWith_lift_ok pick).1
+      cases Result.ok_injective push; rfl
+    all_goals cases Result.ok_injective (MBody.evalWith_lift_ok pick).1; rfl
+  refine Eq.trans ?_ (saved.trans flags)
+  rcases branch with ⟨c, next⟩ | ⟨c, receiver, more, ev', ctx'⟩ | ⟨result, c⟩
+  · obtain ⟨out, _, rebuild, run⟩ := bind_body_ok run
+    have same := rebuild_flags rebuild
+    rcases out with ⟨c', j⟩ | c' <;>
+      cases Result.ok_injective (MBody.evalWith_lift_ok run).1 <;> exact same
+  · exact ih _ _ _ _ _ (MBody.evalWith_call_ok run)
+  · cases Result.ok_injective (MBody.evalWith_lift_ok run).1; rfl
+
+private theorem projected_bind {α : Type} {v : Result α} {x : α}
+    {k : α → Result (Option U32)} {result : Option U32}
+    (h : v = Result.ok x) (next : k x = Result.ok result) :
+    Aeneas.Std.bind v k = Result.ok result := by
+  rw [h, bind_ok]; exact next
+
+private theorem projected_guard {p : Prop} [Decidable p] {b : ¬p → Body pureSignature (Option U32)}
+    {source : Result (Option U32)} {q rest : Cursor pureSignature} {result : Option U32}
+    (run : (dite p (fun _ => Body.lift (Result.ok none)) b).eval
+      (dite p (fun _ => Body.lift (Result.ok none)) b).entry q = Result.ok (result, rest))
+    (next : ∀ h : ¬p, (b h).eval (b h).entry q = Result.ok (result, rest) → source = Result.ok result) :
+    (if p then Result.ok none else source) = Result.ok result := by
+  by_cases h : p
+  · rw [ite_eq_left h]
+    exact (body_lift_ok ((body_dite_pos h).symm.trans run)).1
+  rw [ite_eq_right h]
+  exact next h ((body_dite_neg h).symm.trans run)
+
+start_proof projected_field_flat_src
+    {en : nbe.Engine} {owner index recv : U32} {result : Option U32}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    (wf : EvalTransferWF en) (legal : AllReplies (LegalReply pureClosures own) q)
+    (run : (Twin.Body.Kernel.inductive.projected_field en.t en.env owner index recv).eval
+      (Twin.Body.Kernel.inductive.projected_field en.t en.env owner index recv).entry q =
+        Result.ok (result, rest)) :
+    inductive.projected_field en.t en.env owner index recv = Result.ok result := by
+  rw [Twin.Body.Kernel.inductive.projected_field.eq_body] at run
+  unfold inductive.projected_field
+  obtain ⟨⟨f, args⟩, _, sp, run⟩ := body_bind_ok run
+  obtain ⟨_, pre⟩ := body_prefix _ _ sp
+  rw [term.Terms.spine_src wf.storeWF.packed.base wf.storeWF.extra.base legal sp, bind_ok]
+  replace legal := allReplies_suffix (pre ▸ legal)
+  simp only [Aeneas.Std.uncurry_apply_pair]
+  obtain ⟨s, hs, run⟩ := body_bind_lift_ok run
+  refine projected_bind hs ?_
+  cases Result.ok_injective (show Result.ok en.t.scope = Result.ok s from hs)
+  obtain ⟨nv, _, view, run⟩ := body_bind_ok run
+  obtain ⟨_, pre⟩ := body_prefix _ _ view
+  rw [scope_backend.Storage.view_node_src wf.storeWF.packed wf.storeWF.extra legal view, bind_ok]
+  replace legal := allReplies_suffix (pre ▸ legal)
+  cases nv <;> try exact (body_lift_ok run).1
+  rename_i n empty
+  dsimp only at run ⊢
+  obtain ⟨m, hm, run⟩ := body_bind_lift_ok run
+  refine projected_bind hm ?_
+  cases Result.ok_injective (show Result.ok (alloc.sync.Arc.deref en.env.decls) = Result.ok m from hm)
+  obtain ⟨opt, _, get, run⟩ := body_bind_ok run
+  obtain ⟨_, pre⟩ := body_prefix _ _ get
+  rw [mapGet_U32_Arc_Decl_EqU32_Blanket_PairU32ArcDecl wf.declsFlat legal get, bind_ok]
+  replace legal := allReplies_suffix (pre ▸ legal)
+  cases opt
+  · exact (body_lift_ok run).1
+  dsimp only at run ⊢
+  obtain ⟨d, hd, run⟩ := body_bind_lift_ok run
+  refine projected_bind hd ?_
+  generalize d.kind = k at run ⊢
+  cases k <;> try exact (body_lift_ok run).1
+  dsimp only at run ⊢
+  clear * - wf legal run
+
+resume_proof projected_field_flat_src := by
+  iterate 2
+    obtain ⟨_, h, run⟩ := body_bind_lift_ok run
+    refine projected_bind h ?_
+  refine projected_guard run fun _ run => ?_
+  obtain ⟨_, h, run⟩ := body_bind_lift_ok run
+  refine projected_bind h ?_
+  iterate 3 refine projected_guard run fun _ run => ?_
+  obtain ⟨_, h, run⟩ := body_bind_lift_ok run
+  refine projected_bind h ?_
+  refine projected_guard run fun _ run => ?_
+  iterate 2
+    obtain ⟨_, h, run⟩ := body_bind_lift_ok run
+    refine projected_bind h ?_
+  refine projected_guard run fun _ run => ?_
+  obtain ⟨s, hs, run⟩ := body_bind_lift_ok run
+  refine projected_bind hs ?_
+  cases Result.ok_injective (show Result.ok en.t.scope = Result.ok s from hs)
+  obtain ⟨_, _, levels, run⟩ := body_bind_ok run
+  obtain ⟨_, pre⟩ := body_prefix _ _ levels
+  rw [scope_backend.Storage.const_universe_args_src wf.storeWF.packed wf.storeWF.level_args legal levels, bind_ok]
+  replace legal := allReplies_suffix (pre ▸ legal)
+  clear * - wf legal run
+
+resume_proof projected_field_flat_src := by
+  iterate 2
+    obtain ⟨_, h, run⟩ := body_bind_lift_ok run
+    refine projected_bind h ?_
+  refine projected_guard run fun _ run => ?_
+  obtain ⟨m, hm, run⟩ := body_bind_lift_ok run
+  refine projected_bind hm ?_
+  cases Result.ok_injective (show Result.ok (alloc.sync.Arc.deref en.env.decls) = Result.ok m from hm)
+  obtain ⟨opt, _, get, run⟩ := body_bind_ok run
+  obtain ⟨_, pre⟩ := body_prefix _ _ get
+  rw [mapGet_U32_Arc_Decl_EqU32_Blanket_PairU32ArcDecl wf.declsFlat legal get, bind_ok]
+  replace legal := allReplies_suffix (pre ▸ legal)
+  cases opt
+  · exact (body_lift_ok run).1
+  dsimp only at run ⊢
+  obtain ⟨d, hd, run⟩ := body_bind_lift_ok run
+  refine projected_bind hd ?_
+  generalize d.kind = k at run ⊢
+  cases k <;> try exact (body_lift_ok run).1
+  dsimp only at run ⊢
+  clear * - wf legal run
+
+finish_proof projected_field_flat_src := by
+  iterate 2
+    obtain ⟨_, h, run⟩ := body_bind_lift_ok run
+    refine projected_bind h ?_
+    refine projected_guard run fun _ run => ?_
+  iterate 2
+    obtain ⟨_, h, run⟩ := body_bind_lift_ok run
+    refine projected_bind h ?_
+  iterate 4 refine projected_guard run fun _ run => ?_
+  obtain ⟨_, h, run⟩ := body_bind_lift_ok run
+  refine projected_bind h ?_
+  refine projected_guard run fun _ run => ?_
+  obtain ⟨_, _, positive, run⟩ := body_bind_ok run
+  rw [term.Terms.positive_src wf.termLevelsWF legal positive, bind_ok]
+  exact (body_lift_ok run).1
+
+private def rebuildToken (tok : limits.CancelToken) :
+    (check.Checker × U32) ⊕ check.Checker → (check.Checker × U32) ⊕ check.Checker
+  | .inl (ck, next) => .inl (withTokenChecker tok ck, next)
+  | .inr ck => .inr (withTokenChecker tok ck)
+
+private theorem rebuild_flat_src {ck : check.Checker} {e : U32}
+    {outer : alloc.vec.Vec U32} {out} {own : Option InputId} {q rest : Cursor pureSignature}
+    (tok : limits.CancelToken) (wf : EvalTransferWF ck.en)
+    (legal : AllReplies (LegalReply pureClosures own) q)
+    (run : (Twin.Body.Kernel.inductive.expose_step_loop0_loop0 outer ck e).eval
+      (Twin.Body.Kernel.inductive.expose_step_loop0_loop0 outer ck e).entry q = .ok (out, rest)) :
+    inductive.expose_step_loop0_loop0 outer (withTokenChecker tok ck) e = Result.ok (rebuildToken tok out) ∧
+    EvalTransferWF (rebuildChecker out).en ∧ EngineStepFrame ck.en (rebuildChecker out).en ∧
+    (RecordedModeOK ck.en → RecordedModeOK (rebuildChecker out).en) := by
+  rw [Twin.Body.Kernel.inductive.expose_step_loop0_loop0.eq_body] at run
+  let spec (_ : Unit) (p : alloc.vec.Vec U32 × check.Checker × U32) (start : Cursor pureSignature)
+      (res : (check.Checker × U32) ⊕ check.Checker) (finish : Cursor pureSignature) :=
+    (∃ u, start = u ++ finish) ∧
+    (EvalTransferWF p.2.1.en → AllReplies (LegalReply pureClosures own) start →
+      inductive.expose_step_loop0_loop0 p.1 (withTokenChecker tok p.2.1) p.2.2 = Result.ok (rebuildToken tok res) ∧
+      EvalTransferWF (rebuildChecker res).en ∧ EngineStepFrame p.2.1.en (rebuildChecker res).en ∧
+      (RecordedModeOK p.2.1.en → RecordedModeOK (rebuildChecker res).en))
+  refine (Body.mutual_spec (spec := spec) _ ?_ () (outer, ck, e) q out rest run).2 wf legal
+  intro _ ⟨stack, c, next⟩ calls ih start value finish run
+  have consumed := fun j x q w mid c => (ih j x q w mid c).1
+  refine ⟨member_prefix consumed _ _ run, ?_⟩
+  intro wf0 leg0
+  dsimp only at wf0 run ⊢
+  rw [inductive.expose_step_loop0_loop0.eq_def]
+  obtain ⟨⟨opt, tail⟩, pop, run⟩ := bind_lift_ok run
+  rw [pop, bind_ok]
+  simp only [Aeneas.Std.uncurry_apply_pair]
+  cases opt
+  · cases Result.ok_injective (MBody.evalWith_lift_ok run).1
+    exact ⟨rfl, wf0, EngineStepFrame.refl _, id⟩
+  dsimp only at run ⊢
+  obtain ⟨⟨_, _⟩, _, sp, run⟩ := bind_body_ok run
+  obtain ⟨_, pre⟩ := body_prefix _ _ sp
+  have leg1 := allReplies_suffix (pre ▸ leg0)
+  erw [term.Terms.spine_src wf0.storeWF.packed.base wf0.storeWF.extra.base leg0 sp, bind_ok]
+  simp only [Aeneas.Std.uncurry_apply_pair]
+  obtain ⟨s, hs, run⟩ := bind_lift_ok run
+  cases Result.ok_injective (show Result.ok c.en.t.scope = Result.ok s from hs)
+  obtain ⟨view, _, vRun, run⟩ := bind_body_ok run
+  obtain ⟨_, pre⟩ := body_prefix _ _ vRun
+  have leg2 := allReplies_suffix (pre ▸ leg1)
+  erw [hs, bind_ok, scope_backend.Storage.view_node_src wf0.storeWF.packed wf0.storeWF.extra leg1 vRun, bind_ok]
+  cases view
+  case Proj =>
+    dsimp only at run ⊢
+    obtain ⟨⟨_, _⟩, _, node, run⟩ := bind_body_ok run
+    obtain ⟨_, pre⟩ := body_prefix _ _ node
+    have leg3 := allReplies_suffix (pre ▸ leg2)
+    obtain ⟨src1, flat1, hu1, grow1⟩ := term_node_flat_src (TermsFlatWF.of_evalTransferWF wf0) leg2 node
+    obtain ⟨_, deref, run⟩ := bind_lift_ok run
+    obtain ⟨⟨_, _⟩, _, apps, run⟩ := bind_body_ok run
+    obtain ⟨_, pre⟩ := body_prefix _ _ apps
+    have leg4 := allReplies_suffix (pre ▸ leg3)
+    obtain ⟨src2, flat2, hu2, grow2⟩ := terms_apps_flat_src flat1 leg3 apps
+    obtain ⟨src, post, frame, mode⟩ := (ih _ _ _ _ _ (MBody.evalWith_call_ok run)).2
+      (EvalTransferWF.withTerms wf0 flat2 (hu2.trans hu1)) leg4
+    erw [src1, bind_ok]
+    simp only [Aeneas.Std.uncurry_apply_pair]
+    rw [deref, bind_ok, src2, bind_ok]
+    exact ⟨src, post, ⟨frame.1, frame.2.1, grow1.trans (grow2.trans frame.2.2)⟩, mode⟩
+  all_goals
+    cases Result.ok_injective (MBody.evalWith_lift_ok run).1
+    exact ⟨rfl, wf0, EngineStepFrame.refl _, id⟩
+
+private abbrev ExposureBranch := (check.Checker × U32) ⊕
+    ((check.Checker × U32 × alloc.vec.Vec U32 × env.Environment × synthetic.Context) ⊕
+      (Option U32 × check.Checker))
+
+private def branchChecker : ExposureBranch → check.Checker
+  | .inl (c, _) | .inr (.inl (c, _, _, _, _)) | .inr (.inr (_, c)) => c
+
+private def branchToken (tok : limits.CancelToken) : ExposureBranch → ExposureBranch
+  | .inl (c, j) => .inl (withTokenChecker tok c, j)
+  | .inr (.inl (c, j, s, ev, ctx)) => .inr (.inl (withTokenChecker tok c, j, s, ev, ctx))
+  | .inr (.inr (r, c)) => .inr (.inr (r, withTokenChecker tok c))
+
+private theorem exposure_bind {α β : Type} {v : Result α} {x : α}
+    {k : α → Result β} {y : β} {P Q : Prop}
+    (choose : v = Result.ok x ∧ P) (next : P → k x = Result.ok y ∧ Q) :
+    Aeneas.Std.bind v k = Result.ok y ∧ Q := by
+  rw [choose.1, bind_ok]
+  exact next choose.2
+
+start_proof exposure_flat_src {ck ck' : check.Checker} {e : U32} {o : Option U32}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    (tok : limits.CancelToken) (wf : EvalTransferWF ck.en)
+    (legal : AllReplies (LegalReply pureClosures own) q)
+    (run : (Twin.Body.Kernel.inductive.expose_step ck e).eval
+      (Twin.Body.Kernel.inductive.expose_step ck e).entry q = Result.ok ((o, ck'), rest)) :
+    inductive.expose_step (withTokenChecker tok ck) e = Result.ok (o, withTokenChecker tok ck') ∧
+    EvalTransferWF ck'.en ∧ EngineStepFrame ck.en ck'.en ∧
+    (RecordedModeOK ck.en → RecordedModeOK ck'.en) := by
+  rw [Twin.Body.Kernel.inductive.expose_step.eq_body] at run
+  rw [Twin.Body.Kernel.inductive.expose_step_loop0.eq_body] at run
+  let spec (_ : Unit) (p : check.Checker × U32 × alloc.vec.Vec U32 × env.Environment × synthetic.Context)
+      (start : Cursor pureSignature) (res : Option U32 × check.Checker) (finish : Cursor pureSignature) :=
+    (∃ u, start = u ++ finish) ∧ (EvalTransferWF p.1.en → AllReplies (LegalReply pureClosures own) start →
+      inductive.expose_step_loop0 (withTokenChecker tok p.1) p.2.1 p.2.2.1 p.2.2.2.1 p.2.2.2.2 =
+        Result.ok (res.1, withTokenChecker tok res.2) ∧
+      EvalTransferWF res.2.en ∧ EngineStepFrame p.1.en res.2.en ∧
+      (RecordedModeOK p.1.en → RecordedModeOK res.2.en))
+  refine (Body.mutual_spec (spec := spec) _ ?_ ()
+    (ck, e, alloc.vec.Vec.new U32, ck.en.env, ck.en.context) q (o, ck') rest run).2 wf legal
+  intro _ ⟨c, i, stack, ev, ctx⟩ calls ih start value finish run
+  have consumed := fun j x q w mid c => (ih j x q w mid c).1
+  refine ⟨member_prefix consumed _ _ run, ?_⟩
+  intro wf0 leg0
+  dsimp only at wf0 run ⊢
+  rw [inductive.expose_step_loop0.eq_def]
+  obtain ⟨⟨opt, mid⟩, _, head, run⟩ := bind_body_ok run
+  obtain ⟨_, pre⟩ := body_prefix _ _ head
+  have leg1 := allReplies_suffix (pre ▸ leg0)
+  obtain ⟨src, wf1, frame1, mode1⟩ := inductive_expose_head_flat_src tok wf0 leg0 head
+  rw [src, bind_ok]
+  simp only [Aeneas.Std.uncurry_apply_pair]
+  obtain ⟨branch, _, pick, run⟩ := MBody.evalWith_bind_ok run
+  obtain ⟨_, pre⟩ := member_prefix consumed _ _ pick
+  have leg2 := allReplies_suffix (pre ▸ leg1)
+  clear * - pick run leg1 leg2 wf1 frame1 mode1 ih tok
+
+resume_proof exposure_flat_src := by
+  refine exposure_bind (x := branchToken tok branch) (P :=
+    EvalTransferWF (branchChecker branch).en ∧
+    EngineStepFrame mid.en (branchChecker branch).en ∧
+    (RecordedModeOK mid.en → RecordedModeOK (branchChecker branch).en)) ?pickSrc ?after
+  case' after =>
+    intro post
+    clear * - post frame1 mode1 ih run leg2 tok
+  case' pickSrc =>
+    cases opt
+    case some =>
+      cases Result.ok_injective (MBody.evalWith_lift_ok pick).1
+      exact ⟨rfl, wf1, .refl _, id⟩
+    obtain ⟨⟨_, _⟩, _, arity, pick⟩ := bind_body_ok pick
+    obtain ⟨_, pre⟩ := body_prefix _ _ arity
+    have legA := allReplies_suffix (pre ▸ leg1)
+    dsimp only
+    erw [term.Terms.head_arity_src wf1.storeWF.packed.base wf1.storeWF.extra.base leg1 arity, bind_ok]
+    simp only [Aeneas.Std.uncurry_apply_pair]
+    obtain ⟨s, hs, pick⟩ := bind_lift_ok pick
+    cases Result.ok_injective (show Result.ok mid.en.t.scope = Result.ok s from hs)
+    obtain ⟨nv, _, view, pick⟩ := bind_body_ok pick
+    obtain ⟨_, pre⟩ := body_prefix _ _ view
+    have legB := allReplies_suffix (pre ▸ legA)
+    erw [hs, bind_ok, scope_backend.Storage.view_node_src wf1.storeWF.packed wf1.storeWF.extra legA view, bind_ok]
+    cases nv
+    case' Proj =>
+      dsimp only at pick ⊢
+      obtain ⟨field, _, selected, pick⟩ := bind_body_ok pick
+      obtain ⟨_, pre⟩ := body_prefix _ _ selected
+      have legC := allReplies_suffix (pre ▸ legB)
+      erw [projected_field_flat_src wf1 legB selected, bind_ok]
+      clear * - wf1 legC pick
+    all_goals
+      try
+        cases Result.ok_injective (MBody.evalWith_lift_ok pick).1
+        exact ⟨rfl, wf1, .refl _, id⟩
+
+resume_proof exposure_flat_src := by
+  cases field
+  all_goals dsimp only at pick ⊢
+  · obtain ⟨_, push, ret⟩ := bind_eq_ok (MBody.evalWith_lift_ok pick).1
+    cases Result.ok_injective ret
+    rw [push, bind_ok]
+    exact ⟨rfl, wf1, .refl _, id⟩
+  obtain ⟨⟨_, _⟩, _, sp, pick⟩ := bind_body_ok pick
+  obtain ⟨_, pre⟩ := body_prefix _ _ sp
+  have legD := allReplies_suffix (pre ▸ legC)
+  erw [term.Terms.spine_src wf1.storeWF.packed.base wf1.storeWF.extra.base legC sp, bind_ok]
+  simp only [Aeneas.Std.uncurry_apply_pair]
+  obtain ⟨_, deref, pick⟩ := bind_lift_ok pick
+  obtain ⟨⟨_, _⟩, _, apps, pick⟩ := bind_body_ok pick
+  obtain ⟨src, flat, hu, grow⟩ := terms_apps_flat_src (TermsFlatWF.of_evalTransferWF wf1) legD apps
+  erw [deref, bind_ok, src, bind_ok]
+  cases Result.ok_injective (MBody.evalWith_lift_ok pick).1
+  exact ⟨rfl, EvalTransferWF.withTerms wf1 flat hu, ⟨rfl, rfl, grow⟩, id⟩
+
+finish_proof exposure_flat_src := by
+  obtain ⟨wf2, frame2, mode2⟩ := post
+  have frame := frame1.trans frame2
+  have mode := mode2 ∘ mode1
+  rcases branch with ⟨c', j⟩ | ⟨c', r, tail, ev', ctx'⟩ | ⟨res, c'⟩
+  · obtain ⟨out, _, rebuild, run⟩ := bind_body_ok run
+    obtain ⟨src, post, f, m⟩ := rebuild_flat_src tok wf2 leg2 rebuild
+    refine exposure_bind ⟨src, post⟩ ?_
+    intro wfOut
+    rcases out with ⟨c'', next⟩ | c'' <;>
+      cases Result.ok_injective (MBody.evalWith_lift_ok run).1 <;>
+      exact ⟨rfl, wfOut, frame.trans f, m ∘ mode⟩
+  · obtain ⟨src, post, f, m⟩ := (ih _ _ _ _ _ (MBody.evalWith_call_ok run)).2 wf2 leg2
+    exact ⟨src, post, frame.trans f, m ∘ mode⟩
+  · cases Result.ok_injective (MBody.evalWith_lift_ok run).1
+    exact ⟨rfl, wf2, frame, mode⟩
+
+theorem inductive_expose_step_flat_src {ck ck' : check.Checker} {e : U32} {o : Option U32}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    (tok : limits.CancelToken) (wf : EvalTransferWF ck.en)
+    (legal : AllReplies (LegalReply pureClosures own) q)
+    (run : (Twin.Body.Kernel.inductive.expose_step ck e).eval
+      (Twin.Body.Kernel.inductive.expose_step ck e).entry q = Result.ok ((o, ck'), rest)) :
+    inductive.expose_step (withTokenChecker tok ck) e = Result.ok (o, withTokenChecker tok ck') ∧
+    EvalTransferWF ck'.en ∧ EngineStepFrame ck.en ck'.en ∧
+    (RecordedModeOK ck.en → RecordedModeOK ck'.en) :=
+  exposure_flat_src tok wf legal run
 
 end Layered.Stateful.EvalPollSim

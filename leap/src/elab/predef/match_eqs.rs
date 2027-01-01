@@ -241,7 +241,7 @@ impl<C: Core> Elab<C> {
         let n_alts = mi.alt_num_params.len();
         let eqn_names: Vec<Name> = (1..=n_alts).map(|i| self.m.st().names.str(base, &format!("eq_{i}"))).collect();
         let Some(c) = self.m.find(m).cloned() else { return err("unknown matcher") };
-        let (_, alt_infos) = self.match_eqns_types_and_infos(m, &mi)?;
+        let alt_infos = self.for_match_eqns(m, &mi, &mut |_, _, _, _| Ok(()))?;
         let splitter_info = MatcherInfo { alt_infos, ..mi.clone() };
         let np = self.m.n("namedPattern");
         let splitter_type = if !mi.overlaps.is_empty() || self.mentions_any(c.ty, &[np]) {
@@ -263,13 +263,10 @@ impl<C: Core> Elab<C> {
         let eqn_names: Vec<Name> = (1..=n_alts).map(|i| self.m.st().names.str(base, &format!("eq_{i}"))).collect();
         let Some(c) = self.m.find(m).cloned() else { return err("unknown matcher") };
         let us: Vec<crate::level::Level> = c.lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();
-        let (types, alt_infos) = self.match_eqns_types_and_infos(m, &mi)?;
-        for (i, (n, t)) in eqn_names.iter().zip(types).enumerate() {
-            if self.m.find(*n).is_some() {
-                continue;
-            }
-            self.add_match_eqn(m, i, mi.num_discrs as usize, alt_infos[i].num_overlaps as usize, *n, c.lparams.clone(), t)?;
-        }
+        let alt_infos = self.for_match_eqns(m, &mi, &mut |me, i, t, info| {
+            if me.m.find(eqn_names[i]).is_some() { return Ok(()); }
+            me.add_match_eqn(m, i, mi.num_discrs as usize, info.num_overlaps as usize, eqn_names[i], c.lparams.clone(), t)
+        })?;
         // Without overlaps or named patterns the matcher is its own splitter.
         let np = self.m.n("namedPattern");
         let splitter_info = MatcherInfo { alt_infos, ..mi.clone() };
@@ -292,7 +289,9 @@ impl<C: Core> Elab<C> {
         Ok(MatchEqns { eqn_names, splitter, splitter_info, splitter_type: c.ty })
     }
 
-    fn match_eqns_types_and_infos(&mut self, m: Name, mi: &MatcherInfo) -> R<(Vec<Expr>, Vec<crate::info::AltInfo>)> {
+    /// Call `each` with the statement of the equation of every alternative of `m` and the alternative's part of the splitter's info, which are
+    /// returned. As in Lean, an equation is proved before the next one is stated: both take macro scopes, which name its binders.
+    fn for_match_eqns(&mut self, m: Name, mi: &MatcherInfo, each: &mut dyn FnMut(&mut Self, usize, Expr, &crate::info::AltInfo) -> R<()>) -> R<Vec<crate::info::AltInfo>> {
         let n_alts = mi.alt_num_params.len();
         let Some(c) = self.m.find(m).cloned() else { return err("unknown matcher") };
         let num_discr_eqs = mi.discr_hnames.iter().filter(|h| h.is_some()).count();
@@ -306,13 +305,12 @@ impl<C: Core> Elab<C> {
             let motive = xs[np];
             let discrs = xs[np + 1..np + 1 + nd].to_vec();
             let alts = xs[xs.len() - n_alts..].to_vec();
-            let mut types = Vec::new();
             let mut not_alts: Vec<Expr> = Vec::new();
             let mut alt_infos = Vec::new();
             for i in 0..n_alts {
                 let ai = &mi.alt_infos[i];
                 let alt_ty = self.m.fdecl(self.m.fvar_id(alts[i])).ty;
-                let overlapping: Vec<usize> = mi.overlaps.iter().filter(|(k, _)| *k as usize == i).flat_map(|(_, v)| v.iter().map(|&j| j as usize)).collect();
+                let overlapping = crate::info::overlapping(&mi.overlaps, i);
                 let saved2 = self.m.lctx();
                 let r = (|| {
                     let (ys, _eqs, rhs_args, alt_result) = self.forall_alt_telescope(alt_ty, ai.num_fields as usize, ai.has_unit_thunk, num_discr_eqs)?;
@@ -370,15 +368,16 @@ impl<C: Core> Elab<C> {
                     let t = self.m.mk_forall(&bs, t)?;
                     let has_unit_thunk = ys.is_empty() && hs.is_empty() && num_discr_eqs == 0;
                     let info = crate::info::AltInfo { num_fields: ys.len() as u32, num_overlaps: hs.len() as u32, has_unit_thunk };
-                    Ok::<_, crate::meta::Ex>((self.unfold_named_pattern(t), not_alt, info))
+                    let t = self.unfold_named_pattern(t);
+                    each(self, i, t, &info)?;
+                    Ok::<_, crate::meta::Ex>((not_alt, info))
                 })();
                 self.m.set_lctx(saved2);
-                let (t, na, info) = r?;
-                types.push(t);
+                let (na, info) = r?;
                 not_alts.push(na);
                 alt_infos.push(info);
             }
-            Ok::<_, crate::meta::Ex>((types, alt_infos))
+            Ok::<_, crate::meta::Ex>(alt_infos)
         })();
         self.m.set_lctx(saved);
         r
@@ -462,7 +461,7 @@ impl<C: Core> Elab<C> {
             };
             let ai = &mi.alt_infos[alt_idx];
             let alt_ty = self.m.fdecl(self.m.fvar_id(alts[alt_idx])).ty;
-            let overlapping: Vec<usize> = mi.overlaps.iter().filter(|(k, _)| *k as usize == alt_idx).flat_map(|(_, v)| v.iter().map(|&j| j as usize)).collect();
+            let overlapping = crate::info::overlapping(&mi.overlaps, alt_idx);
             let saved2 = self.m.lctx();
             let r = (|| {
                 // `forallAltVarsTelescope`: the pattern variables, the discriminant equations left in the type.

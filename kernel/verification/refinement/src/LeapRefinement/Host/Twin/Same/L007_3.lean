@@ -18,6 +18,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.nbe.string_schema.matches_schema.closure_11.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.nbe.string_schema.matches_schema.closure_12.closure_1.closure_1'.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.nbe.string_schema.matches_schema.closure_12.closure_1.closure_1'.closure_1''.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.Input.mutual_definitions_loop0_loop0
@@ -29,5 +30,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.artifact.dec
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.artifact.decls.validate_inductive_links_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.views.Input.check_quotient_members_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.views.Input.declaration_name
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L007_3

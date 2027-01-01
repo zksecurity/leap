@@ -93,6 +93,8 @@ struct Quot {
     next: u64,
     /// The counter shared by deferred handlers of the current declaration.
     handlers: Option<Rc<Cell<u64>>>,
+    /// In a declaration's context, the one it was entered from.
+    enclosing: Option<DeclQuotOuter>,
 }
 
 /// The quotation state between two commands, for `Elab::restore_command_snapshot`: a command elaborated again takes the
@@ -109,16 +111,19 @@ pub(super) fn restore_quotation(saved: &SavedQuotation) {
 
 impl Default for Quot {
     fn default() -> Self {
-        Quot { module: None, used: Contexts::default(), context: None, next: FIRST_SCOPE, handlers: None }
+        Quot { module: None, used: Contexts::default(), context: None, next: FIRST_SCOPE, handlers: None, enclosing: None }
     }
 }
 
 /// The quotation context, counter and scope a declaration's context was entered from.
+#[derive(Clone)]
 pub(crate) struct DeclQuotOuter {
     context: Option<Name>,
-    next: u64,
+    /// What runs there while the declaration's context is entered (`Elab::in_enclosing_quot_context`) goes on with it.
+    next: Rc<Cell<u64>>,
     handlers: Option<Rc<Cell<u64>>>,
     scope: u64,
+    enclosing: Option<Box<DeclQuotOuter>>,
 }
 
 /// The quotation context and macro scope in which a declaration queued a handler.
@@ -382,12 +387,39 @@ impl<C: Core> Elab<C> {
     /// `leave_decl_quot_context`.
     pub(crate) fn enter_decl_quot_context(&mut self, hint: u64) -> DeclQuotOuter {
         let (context, next, handlers, scope) = self.enter_quot_context(hint);
-        DeclQuotOuter { context, next, handlers, scope }
+        QUOT.with(|q| {
+            let mut q = q.borrow_mut();
+            let outer = DeclQuotOuter { context, next: Rc::new(Cell::new(next)), handlers, scope, enclosing: q.enclosing.take().map(Box::new) };
+            q.enclosing = Some(outer.clone());
+            outer
+        })
+    }
+
+    /// `f` in the context the current declaration's was entered from, whose counter goes on: Lean elaborates a definition's modifiers
+    /// (`elabModifiers`) before it enters the definition's context.
+    pub(super) fn in_enclosing_quot_context<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let Some(outer) = QUOT.with(|q| q.borrow().enclosing.clone()) else { return f(self) };
+        let DeclQuotOuter { context, next, handlers, scope, enclosing } = outer.clone();
+        let inner = QUOT.with(|q| {
+            let mut q = q.borrow_mut();
+            q.enclosing = enclosing.map(|e| *e);
+            (std::mem::replace(&mut q.context, context), std::mem::replace(&mut q.next, next.get()), std::mem::replace(&mut q.handlers, handlers))
+        });
+        let scope = std::mem::replace(&mut self.command_scope, scope);
+        let r = f(self);
+        self.command_scope = scope;
+        QUOT.with(|q| {
+            let mut q = q.borrow_mut();
+            next.set(q.next);
+            (q.context, q.next, q.handlers) = inner;
+            q.enclosing = Some(outer);
+        });
+        r
     }
 
     /// Leave a declaration's quotation context for the enclosing one `outer`.
     pub(crate) fn leave_decl_quot_context(&mut self, outer: DeclQuotOuter) {
-        let DeclQuotOuter { context, next, handlers, scope } = outer;
+        let DeclQuotOuter { context, next, handlers, scope, enclosing } = outer;
         let inner_scope = std::mem::replace(&mut self.command_scope, scope);
         self.decl_quotation = Some(QUOT.with(|q| {
             let mut q = q.borrow_mut();
@@ -396,7 +428,7 @@ impl<C: Core> Elab<C> {
             }
             // A counter of its own: the deriving handlers the declaration queued continue from where it ended.
             let ended = HandlerQuotation { context: q.context, next: Rc::new(Cell::new(q.next)), scope: inner_scope };
-            (q.context, q.next, q.handlers) = (context, next, handlers);
+            (q.context, q.next, q.handlers, q.enclosing) = (context, next.get(), handlers, enclosing.map(|e| *e));
             ended
         }));
     }

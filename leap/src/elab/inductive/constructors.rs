@@ -25,7 +25,7 @@ impl<C: Core> Elab<C> {
                 && let Some(range) = mods.arg(2).range_with_trailing()
             {
                 // The preview starts after the documentation and stops at the constructor name.
-                let mods = Syntax::node(mods.kind(), mods.args()[1..].to_vec());
+                let mods = Syntax::node(mods.kind(), mods.args().get(1..).unwrap_or_default().to_vec());
                 let preview = Syntax::node(ctor.kind(), vec![mods, ctor.arg(3)]);
                 let edit = crate::meta::HintSuggestion::text("", range)
                     .with_title("Delete `private` modifier").with_preview(preview);

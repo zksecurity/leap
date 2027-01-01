@@ -633,6 +633,12 @@ fn core_macros_expand_with_their_positions() {
     check_project(&[("CompPoly", include_str!("../fixtures/core_macro_positions.lean"))]);
 }
 
+/// Long chains and deep nests of notations and tactics that Lean's macros expand cost what they are long.
+#[test]
+fn macros_cost_what_they_are_long() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/macros_cost_what_they_are_long.lean"))]);
+}
+
 /// The syntax the `have`, `let` and `suffices` tactics elaborate has the positions of the quotations that make it: an
 /// error about a placeholder left in a `have`'s value is reported at the tactic.
 #[test]
@@ -800,6 +806,12 @@ fn read_select_rebuilds_synth_cache_from_outer() {
 #[test]
 fn nested_projections_reduce_before_assigning_the_structure() {
     check_project(&[("Aeneas", include_str!("../fixtures/projection_dependent_width.lean"))]);
+}
+
+/// A pattern's unknowns, which are undone when it is refused, keep numbers of their own in the error.
+#[test]
+fn refused_patterns_number_their_unknowns() {
+    check_project(&[("CompPoly", include_str!("../fixtures/pattern_unknowns.lean"))]);
 }
 
 #[test]

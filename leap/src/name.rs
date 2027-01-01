@@ -163,9 +163,12 @@ pub(crate) fn split_module_text(text: &str) -> (Option<&str>, &str) {
 }
 
 /// The Lean name `n` of a module, spelled as [`Names::module_text`] spells it.
-pub(crate) fn lean_module_text(n: lean_rt::obj::Ref<'_, lean_rt::views::Name>) -> String {
+pub(crate) fn lean_module_text(n: lean_rt::obj::Ref<'_, lean_rt::views::Name>) -> String { module_text(&lean_rt::name::name_components(n)) }
+
+/// The name of these components, spelled the same.
+pub(crate) fn module_text(parts: &[lean_rt::name::Comp<'_>]) -> String {
     let mut out = String::new();
-    for part in lean_rt::name::name_components(n) {
+    for part in parts {
         match part {
             lean_rt::name::Comp::Str(s) => push_module_part(&mut out, s),
             lean_rt::name::Comp::Num(k) => {

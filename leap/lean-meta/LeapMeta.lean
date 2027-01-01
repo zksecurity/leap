@@ -3159,9 +3159,10 @@ def simpSetExt (set : Name) : IO SimpExtension := do
 unsafe def simpThmEntries (env : Environment) (set thm proof : Name) (levelParams : Array Name)
     (keys : Array DiscrTree.Key) (priority : Nat) (post perm inv rfl backwardRfl : Bool) (scope : Name) :
     IO (Array RecordEntry) := do
-  let proof ← recordProof env proof
+  unless env.contains proof do throw <| IO.userError s!"a record's proof {proof} is not in the environment"
+  -- `mkSimpTheoremFromConst` names the constant without levels, which `SimpTheorem.getValue` fills in.
   let e : SimpEntry := .thm {
-    keys, levelParams, proof, priority, post, perm
+    keys, levelParams, proof := mkConst proof, priority, post, perm
     origin := .decl thm post inv
     rfl, backwardRfl }
   return #[recordEntry (← simpSetExt set).ext.name (scopedEntry scope e)]

@@ -1759,8 +1759,11 @@ private noncomputable def BlockEv.withCanonFormers {P : Pred} {b : BlockDecl} {s
 private theorem exposeStepT_not_simple {rows₀ : List Row} {x y : OpenTerm}
     (hx : x.Simple) (hstep : ExposeStepT rows₀ x y) : False := by
   have hsp : x.spine = (x, []) := by cases x <;> first | rfl | cases hx
-  rcases hstep with ⟨_, _, _, _, h, _⟩ | ⟨_, _, _, _, h, _⟩ | ⟨_, _, _, _, _, _, _, h, _⟩ <;>
-    (rw [hsp] at h; cases x <;> cases hx <;> cases h)
+  cases hstep with
+  | select h _ | receiver h _ => rw [hsp] at h; cases x <;> cases hx <;> cases h
+  | head hstep =>
+    rcases hstep with ⟨_, _, _, _, h, _⟩ | ⟨_, _, _, _, h, _⟩ | ⟨_, _, _, _, _, _, _, h, _⟩ <;>
+      (rw [hsp] at h; cases x <;> cases hx <;> cases h)
 
 private theorem openTerm_simple_isWhnfShape {Hd : Type} {x : OpenTermH Hd}
     (hx : x.Simple) : x.isWhnfShape = true := by

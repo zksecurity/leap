@@ -7,8 +7,11 @@ public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_3
 public import LeapRefinement.Host.Twin.Same.L003_1
 public import LeapRefinement.Host.Twin.Same.L003_2
+public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L003_7
+public import LeapRefinement.Host.Twin.Same.L006_5
 public import LeapRefinement.Host.Twin.Same.L007_0
+public import LeapRefinement.Host.Twin.Same.L007_2
 public import LeapRefinement.Host.Twin.Same.L008_1
 public import LeapRefinement.Host.Twin.Same.L011_1
 public import LeapRefinement.Host.Twin.Same.L012_0
@@ -32,9 +35,9 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.inductive.Nested.i
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.inductive.Recursors.rule_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.inductive.check_block_literals_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.inductive.check_block_literals_loop1_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.inductive.expose_step_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.inductive.verify_recs
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.native.Verifier.cdite
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.native.Verifier.eq_nat
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.native.Verifier.euclid_call
-derive_same_for LeapRefinement.Host.Twin.Bodies.L017_0 Kernel.native.Verifier.le
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L017_0

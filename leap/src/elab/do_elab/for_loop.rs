@@ -53,7 +53,7 @@ impl<C: Core> Elab<C> {
         let decls: Vec<Syntax> = stx.arg(1).args().iter().filter(|d| d.atom_val().is_none()).cloned().collect();
         let [d] = decls.as_slice() else { return err("`for` over several collections not expanded") };
         let Some(x) = d.arg(1).ident_name() else { return err("`for` with a pattern not expanded") };
-        let h = (d.arg(0).nargs() > 0).then(|| d.arg(0).arg(0).ident_name().unwrap());
+        let h = (d.arg(0).nargs() > 0).then(|| d.arg(0).arg(0).get_id());
         let body = stx.arg(5);
         let dec = self.ensure_unit_at(ctx, dec, &stx.arg(0))?;
         self.check_mut_shadowing(ctx, &[d.arg(1)])?;

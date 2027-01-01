@@ -624,7 +624,7 @@ impl<C: Core> Elab<C> {
             // `(eq := h)`: `h : x = val := rfl`, nondependent.
             let eq = self.mk_eq(x, val)?;
             let refl = self.mk_eq_refl(x)?;
-            let hyp = self.m.push_binder(h.ident_name().expect("an identifier"), eq, Some(refl), BI::Default, true);
+            let hyp = self.m.push_binder(h.get_id(), eq, Some(refl), BI::Default, true);
             self.add_local_var_info(&h, hyp);
             let ids = [xid, self.m.fvar_id(hyp)];
             let b = self.elab_let_body(&body, expected, &cfg, x, val)?;

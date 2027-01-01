@@ -22,7 +22,7 @@ open Leap.SessionTheory (SessionHead AuxKeyAt)
 
 /-- One head-exposure step (β, ζ, or strictly positive δ at a safe total definition in `rows₀`,
 up to semantic level equality `LvlMapEq`). -/
-def ExposeStepT (rows₀ : List Row) (x y : OpenTerm) : Prop :=
+def ExposeHeadT (rows₀ : List Row) (x y : OpenTerm) : Prop :=
   (∃ A b v rest, x.spine = (.lam A b, v :: rest) ∧ y = (b.substOne v 0).apps rest) ∨
   (∃ A v b rest, x.spine = (.letE A v b, rest) ∧ y = (b.substOne v 0).apps rest) ∨
   (∃ n us rest r v h V', x.spine = (.const (.name n) us, rest) ∧
@@ -30,6 +30,50 @@ def ExposeStepT (rows₀ : List Row) (x y : OpenTerm) : Prop :=
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ us.length = r.params.length ∧
     OpenTermH.LvlMapEq (v.toOpen.substLevels r.params us) V' ∧
     y = V'.apps rest)
+
+/-- The selected field in the source order of a saturated constructor of the owner.
+Both names refer to earlier rows. -/
+def SelectedFieldT (rows : List Row) (owner : Name) (idx : Nat) (receiver field : OpenTerm) : Prop :=
+  ∃ r ∈ rows, ∃ us np nf, receiver.spine.1 = .const (.name r.name) us ∧
+    r.kind = .ctor owner np nf ∧ r.unsafeFlag = false ∧ r.partialFlag = false ∧
+    receiver.spine.2.length = np + nf ∧ idx < nf ∧ receiver.spine.2[np + idx]? = some field
+
+theorem SelectedFieldT.mem {rows : List Row} {o : Name} {i : Nat} {s f : OpenTerm}
+    (h : SelectedFieldT rows o i s f) : f ∈ s.spine.2 := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hget⟩ := h
+  exact List.mem_of_getElem? hget
+
+/-- A single source contraction, with descent only into the receiver of a projection.
+The head rule determines how the levels of an unfolded definition are compared. -/
+inductive ProjectionStep (rows : List Row) (headRule : OpenTerm → OpenTerm → Prop) :
+    OpenTerm → OpenTerm → Prop
+  | head {x y} : headRule x y → ProjectionStep rows headRule x y
+  | select {x : OpenTerm} {o i s f} : x.spine.1 = .proj (.name o) i s →
+      SelectedFieldT rows o i s f → ProjectionStep rows headRule x (f.apps x.spine.2)
+  | receiver {x : OpenTerm} {o i s t} : x.spine.1 = .proj o i s →
+      ProjectionStep rows headRule s t → ProjectionStep rows headRule x ((OpenTermH.proj o i t).apps x.spine.2)
+
+abbrev ExposeStepT (rows : List Row) := ProjectionStep rows (ExposeHeadT rows)
+
+/-- A property checked throughout a spine survives a step if it survives the head
+rule, passes to a projection receiver and can be restored around that receiver. -/
+theorem ProjectionStep.preserve {rows : List Row} {rule : OpenTerm → OpenTerm → Prop}
+    {x y : OpenTerm} (h : ProjectionStep rows rule x y) (P : OpenTerm → Prop)
+    (spine : ∀ {e}, P e → P e.spine.1 ∧ ∀ a ∈ e.spine.2, P a)
+    (apps : ∀ {f xs}, P f → (∀ a ∈ xs, P a) → P (f.apps xs))
+    (recv : ∀ {o i s}, P (.proj o i s) → P s)
+    (rebuild : ∀ {o i s t}, P (.proj o i s) → P t → P (.proj o i t))
+    (hx : P x) (head : ∀ {a b}, rule a b → P a → P b) : P y := by
+  induction h with
+  | head hh => exact head hh hx
+  | select hp hf =>
+    obtain ⟨hh, ha⟩ := spine hx
+    rw [hp] at hh
+    exact apps ((spine (recv hh)).2 _ hf.mem) ha
+  | receiver hp _ ih =>
+    obtain ⟨hh, ha⟩ := spine hx
+    rw [hp] at hh
+    exact apps (rebuild hh (ih (recv hh))) ha
 
 /-- Purely variable/sort/product syntactic terms (no constants, apps, lets, projections, or literals). -/
 def OpenTermH.Simple {Hd : Type} : OpenTermH Hd → Prop

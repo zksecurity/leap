@@ -510,6 +510,8 @@ pub trait Core: 'static {
     fn push_impl_detail(&mut self, name: Name, ty: Expr, val: Option<Expr>, nondep: bool) -> Expr;
     fn push_local_raw(&mut self, name: Name, ty: Expr, val: Option<Expr>, bi: BI) -> Expr;
     fn ctx_fvars(&self, c: Ctx) -> Vec<u32>;
+    /// Lean's `LocalContext.isSubPrefixOf`: the variables of `a` are in `b`, in their order.
+    fn is_sub_prefix_of(&self, a: Ctx, b: Ctx) -> bool;
     /// Whether variable `x` is in context `c`, and how many variables `c` has.
     fn ctx_contains(&self, c: Ctx, x: u32) -> bool;
     fn local_fvar(&self, c: Ctx, x: u32) -> Option<u32>;
@@ -1978,6 +1980,9 @@ impl Core for Meta {
     }
     fn ctx_fvars(&self, c: Ctx) -> Vec<u32> {
         Meta::ctx_fvars(self, c)
+    }
+    fn is_sub_prefix_of(&self, a: Ctx, b: Ctx) -> bool {
+        self.is_sub_prefix(a, b, &[])
     }
     fn local_fvar(&self, c: Ctx, x: u32) -> Option<u32> {
         Meta::local_fvar(self, c, x)

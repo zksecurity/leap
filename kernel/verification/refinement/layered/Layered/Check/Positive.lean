@@ -9,7 +9,7 @@ import Layered.Check.QuoteInv
 # Positivity of a Field (`inductive::positive`)
 
 `positive` walks a constructor field's type: while the residual mentions the block's families it
-contracts the head by source β, ζ or δ, and peels a Π whose domain avoids the block and is
+contracts the head by source β, ζ, δ or projection, and peels a Π whose domain avoids the block and is
 independent of the earlier fields, binding the domain (gadget annotations stripped) to a fresh
 checker local. It accepts a residual that avoids the block, or an application of a block member
 whose indices avoid it. `PosSteps` records that walk on decoded terms.
@@ -33,18 +33,6 @@ theorem QuotePost.with_budget {rows : U32 → Option env.Decl} {G G' : Ghost} {�
     h.verdictKnown⟩
   · rw [hW]; exact h.inv.with_budget b
   · rw [hW]; exact h.wx
-
-theorem ExposeStep.mono {a b : scope_backend.Storage} {la lb : verified_arena.Arena level_ast.Univ}
-    {rows : U32 → Option env.Decl} {raw raw' : RawTerm}
-    (hn : TermArenasExtend a b) (hl : ArenaExtends la lb)
-    (h : ExposeStep (termCell a) (arenaCell la) rows raw raw') :
-    ExposeStep (termCell b) (arenaCell lb) rows raw raw' := by
-  rcases h with h | h | ⟨n, us, d, value, hints, vals, V, V', h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩
-  · exact .inl h
-  · exact .inr (.inl h)
-  · refine .inr (.inr ⟨n, us, d, value, hints, vals, V, V', h1, h2, h3, h4, h5,
-      h6.imp (fun _ _ hv => hv.mono hl), h7, ?_, h9.mono (fun _ _ hs => hs.mono hl), h10⟩)
-    exact h8.mono hn.cells
 
 /-- How `positive` walks a field type from `raw` to the residual `raw'`, binding checker locals in
 order: head contractions, and Π peels whose domains avoid the block and are independent of the
@@ -263,7 +251,7 @@ theorem positive_loop_ok (rows : U32 → Option env.Decl)
     obtain ⟨⟨o1, ck1⟩, hexp, h⟩ := bind_eq_ok h
     simp only [Aeneas.Std.uncurry_apply_pair] at h
     obtain ⟨hck1, hx1, hl1, hok1, hlw1, hinst1, hexpo⟩ :=
-      expose_head_ok (ctx := cx) (rows := rows) hok hlw hinst (by rw [hev]; exact hE) hr hexp
+      expose_step_ok (ctx := cx) (rows := rows) hok hlw hinst (by rw [hev]; exact hE) hr hexp
     have henv1 : ck1.en.env = c.en.env := by rw [hck1]
     have hctx1 : ck1.en.context = c.en.context := by rw [hck1]
     have hkn1 : ck1.en.known = c.en.known := by rw [hck1]
