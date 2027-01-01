@@ -242,13 +242,7 @@ trace: [Meta.Tactic.simp.rewrite] tagEq:1000:
     ==>
       2
 [Meta.Tactic.simp] 2 after 4
--/
-#guard_msgs in
-set_option trace.Meta.Tactic.simp true in
-run_meta run ``given ``givenEq (Simp.mkMethods #[] solve true)
-
-/--
-trace: [Meta.Tactic.simp.rewrite] tagEq:1000:
+[Meta.Tactic.simp.rewrite] tagEq:1000:
       tag 2
     ==>
       2
@@ -270,8 +264,10 @@ trace: [Meta.Tactic.simp.rewrite] tagEq:1000:
         (fun x => 1) = fun x => 1
       ==>
         True
-[Meta.Tactic.simp] found 2 after 4
+[Meta.Tactic.simp] found 2 after 9
 -/
 #guard_msgs in
 set_option trace.Meta.Tactic.simp true in
-run_meta do run ``found ``foundEq (Simp.mkDefaultMethodsCore (← Simp.SimprocsArray.add #[] ``counts true))
+run_meta do
+  run ``given ``givenEq (Simp.mkMethods #[] solve true)
+  run ``found ``foundEq (Simp.mkDefaultMethodsCore (← Simp.SimprocsArray.add #[] ``counts true))
