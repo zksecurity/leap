@@ -13,6 +13,7 @@ public import LeapRefinement.Host.Twin.Reads.L016_1
 public import LeapRefinement.Host.Twin.Reads.L017_1
 public import LeapRefinement.Host.Twin.Reads.L018_0
 public import LeapRefinement.Host.Twin.Reads.L018_1
+public import LeapRefinement.Host.Twin.Reads.L018_2
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 

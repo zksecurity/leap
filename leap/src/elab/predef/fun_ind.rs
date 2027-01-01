@@ -515,8 +515,7 @@ impl<C: Core> Elab<C> {
     /// loaded holder module (covering both the original defining module and adopters when a
     /// realization merged with an imported copy), or Lean's `funIndInfoExt` (for dependency images).
     /// Taking the first visible holder that has an entry matches stock's first-holder lookup because
-    /// every holder that realized an outer principle records identical metadata, while a nested unary
-    /// principle is exported by none.
+    /// every holder that exports an entry for a principle records identical metadata.
     pub(in crate::elab) fn lookup_fun_ind_info(&mut self, induct_name: Name) -> R<Option<FunIndInfo>> {
         let cur = self.current_def_owner();
         if let Some(info) = self.command.definitions.fun_ind_infos.get(&(induct_name, cur)) {
@@ -1682,14 +1681,13 @@ impl<C: Core> Elab<C> {
         Ok(mask)
     }
 
-    /// Register the correspondence of a realized principle: the module's `funIndInfoExt` entry when `exported`; a
-    /// principle realized inside another's realization has it in that realization's environment branch alone, which
-    /// keeps none of it (`MapDeclarationExtension`'s `replay?` takes the outer realization's constants' entries).
-    fn set_fun_ind_info(&mut self, info: FunIndInfo, exported: bool) {
+    /// Lean's `setFunIndInfo`: the correspondence of a realized principle, the module's `funIndInfoExt` entry. Which
+    /// entries the module exports is decided where it ends (`CommandState::exports_declaration_entry`).
+    fn set_fun_ind_info(&mut self, info: FunIndInfo) {
         let record = crate::record::Record::FunIndInfo { name: info.induct_name, fun_name: info.fun_name, level_mask: info.level_mask.clone(), params: info.params.iter().map(|p| p.to_string()).collect() };
         let owner = self.current_def_owner();
         self.command.definitions.fun_ind_infos.insert((info.induct_name, owner), info);
-        if self.in_file && exported {
+        if self.in_file {
             self.m.add_entry(&record);
             self.effects.entries.push(record);
         }
@@ -1712,10 +1710,8 @@ impl<C: Core> Elab<C> {
         self.m.st().names.str(f, &s)
     }
 
-    /// Lean's `deriveUnaryInduction`: `name.induct` of a unary function by well-founded recursion. `nested`: its
-    /// realization runs inside another's (`_unary.induct` inside `f.induct`'s), whose environment branch keeps its
-    /// `funIndInfoExt` entry; the module exports none.
-    fn derive_unary_induction(&mut self, unfolding: bool, name: Name, nested: bool) -> R<Name> {
+    /// Lean's `deriveUnaryInduction`: `name.induct` of a unary function by well-founded recursion.
+    fn derive_unary_induction(&mut self, unfolding: bool, name: Name) -> R<Name> {
         let induct = self.fun_ind_name(name, "induct", unfolding);
         if self.m.find(induct).is_some() {
             return Ok(induct);
@@ -1845,7 +1841,7 @@ impl<C: Core> Elab<C> {
         let level_mask = self.add_fun_ind_thm(induct, &info.lparams, r)?;
         let mut params: Vec<_> = param_mask.into_iter().map(|used| if used { "param" } else { "dropped" }).collect();
         params.push("target");
-        self.set_fun_ind_info(FunIndInfo { fun_name: name, induct_name: induct, level_mask, params }, !nested);
+        self.set_fun_ind_info(FunIndInfo { fun_name: name, induct_name: induct, level_mask, params });
         Ok(induct)
     }
 
@@ -1891,7 +1887,7 @@ impl<C: Core> Elab<C> {
                     let mutual = self.unpack_mutual_induction(unfolding, info)?;
                     self.project_mutual_induct(unfolding, decl_names, mutual)?;
                 } else if *non_rec == decl_names[0] {
-                    self.derive_unary_induction(unfolding, *non_rec, false)?;
+                    self.derive_unary_induction(unfolding, *non_rec)?;
                 } else {
                     let _ = ap;
                     self.unpack_mutual_induction(unfolding, info)?;
@@ -1939,7 +1935,7 @@ impl<C: Core> Elab<C> {
         if self.m.find(induct).is_some() {
             return Ok(induct);
         }
-        let unary = self.derive_unary_induction(unfolding, *non_rec, true)?;
+        let unary = self.derive_unary_induction(unfolding, *non_rec)?;
         let failure = crate::md![
             "Cannot unpack functional cases principle ", MsgData::ConstName(unary), " (please report this issue)",
         ];
@@ -2012,7 +2008,7 @@ impl<C: Core> Elab<C> {
             if j + 1 != unary_info.params.len() {
                 return err("unary induction principle argument metadata has the wrong arity");
             }
-            self.set_fun_ind_info(FunIndInfo { fun_name: decl_names[0], induct_name: induct, level_mask: unary_info.level_mask, params }, true);
+            self.set_fun_ind_info(FunIndInfo { fun_name: decl_names[0], induct_name: induct, level_mask: unary_info.level_mask, params });
         }
         Ok(induct)
     }
@@ -2402,7 +2398,7 @@ impl<C: Core> Elab<C> {
                 Some(_) => "dropped",
                 None => "target",
             }).collect();
-            self.set_fun_ind_info(FunIndInfo { fun_name: names[0], induct_name: induct, level_mask, params }, true);
+            self.set_fun_ind_info(FunIndInfo { fun_name: names[0], induct_name: induct, level_mask, params });
         }
         Ok(induct)
     }
@@ -2565,7 +2561,7 @@ impl<C: Core> Elab<C> {
                 if used { "param" } else { "dropped" }
             }
         }).collect();
-        self.set_fun_ind_info(FunIndInfo { fun_name: name, induct_name: cases, level_mask, params }, true);
+        self.set_fun_ind_info(FunIndInfo { fun_name: name, induct_name: cases, level_mask, params });
         Ok(cases)
     }
 }
@@ -2810,11 +2806,9 @@ mod reserved_tests {
         assert_eq!(e.current_def_owner(), real2);
         e.set_fun_ind_info(
             FunIndInfo { fun_name: f_name, induct_name: unary_ind, level_mask: vec![], params: vec!["param", "target"] },
-            false,
         );
         e.set_fun_ind_info(
             FunIndInfo { fun_name: f_name, induct_name: pub_ind, level_mask: vec![], params: vec!["target", "target"] },
-            true,
         );
         let found_in_real2 = e.lookup_fun_ind_info(unary_ind).unwrap().expect("must find current module's FunIndInfo on adopted unary");
         assert_eq!(found_in_real2.params, vec!["param", "target"]);

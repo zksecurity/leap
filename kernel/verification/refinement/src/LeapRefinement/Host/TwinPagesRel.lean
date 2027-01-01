@@ -439,6 +439,10 @@ derive_pages_rel_body Leap.Host.Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.i
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.inductive.independent_loop
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.inductive.independent
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.inductive.expose_head
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.inductive.projected_field
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.inductive.expose_step_loop0_loop0
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.inductive.expose_step_loop0
+derive_pages_rel_body Leap.Host.Twin.Body.Kernel.inductive.expose_step
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.inductive.computed_head
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.inductive.positive_loop
 derive_pages_rel_body Leap.Host.Twin.Body.Kernel.inductive.positive

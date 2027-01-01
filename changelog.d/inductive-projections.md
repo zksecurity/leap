@@ -1,0 +1,1 @@
+- Leap accepts more inductive declarations whose recursive occurrences become visible through structure projections, including `bignum`’s `Eventually`, where the kernel previously rejected a constructor using `⊆` ([#1715](https://github.com/zksecurity/leap/issues/1715)).

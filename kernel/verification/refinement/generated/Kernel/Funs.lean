@@ -68943,7 +68943,7 @@ def parse.Input.take_package_store
   _root_.Aeneas.Std.Result.ok (store2, { self with t, package_verdicts := p })
 
 /-- [leap_kernel::inductive::replace]:
-    Source: 'src/inductive.rs', lines 2190:0-2192:1 -/
+    Source: 'src/inductive.rs', lines 2247:0-2249:1 -/
 def inductive.replace
   (input : parse.Input) (d : env.Decl) : Result parse.Input := do
   let a ← lift (alloc.sync.Arc.new d)
@@ -69036,7 +69036,7 @@ def env.Decl.Insts.CoreCloneClone.clone
     }
 
 /-- [leap_kernel::inductive::install_inductive_metadata]: loop 0:
-    Source: 'src/inductive.rs', lines 3850:4-3874:5 -/
+    Source: 'src/inductive.rs', lines 3907:4-3931:5 -/
 @[rust_loop]
 def inductive.install_inductive_metadata_loop
   (iter : core.iter.adapters.zip.Zip (core.slice.iter.Iter inductive.Ind)
@@ -69083,7 +69083,7 @@ def inductive.install_inductive_metadata_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::install_inductive_metadata]:
-    Source: 'src/inductive.rs', lines 3841:0-3875:1 -/
+    Source: 'src/inductive.rs', lines 3898:0-3932:1 -/
 def inductive.install_inductive_metadata
   (input : parse.Input) (inds : Slice inductive.Ind) (recursive : Bool)
   (reflexive : Bool) (nested : Std.Usize) (result : Std.U32)
@@ -69100,7 +69100,7 @@ def inductive.install_inductive_metadata
     nested result
 
 /-- [leap_kernel::inductive::constructor_field_origins]: loop 0:
-    Source: 'src/inductive.rs', lines 1151:4-1157:5 -/
+    Source: 'src/inductive.rs', lines 1208:4-1214:5 -/
 @[rust_loop]
 def inductive.constructor_field_origins_loop0
   (t : term.Terms) (c : inductive.Ctor)
@@ -69132,7 +69132,7 @@ def inductive.constructor_field_origins_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::constructor_field_origins]: loop 1:
-    Source: 'src/inductive.rs', lines 1159:4-1166:5 -/
+    Source: 'src/inductive.rs', lines 1216:4-1223:5 -/
 @[rust_loop]
 def inductive.constructor_field_origins_loop1
   (context : error.LocalContext)
@@ -69179,7 +69179,7 @@ def inductive.constructor_field_origins_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::constructor_field_origins]: loop 2:
-    Source: 'src/inductive.rs', lines 1168:4-1175:5 -/
+    Source: 'src/inductive.rs', lines 1225:4-1232:5 -/
 @[rust_loop]
 def inductive.constructor_field_origins_loop2
   (lc : error.LocalContext)
@@ -69226,7 +69226,7 @@ def inductive.constructor_field_origins_loop2
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::constructor_field_origins]:
-    Source: 'src/inductive.rs', lines 1146:0-1176:1 -/
+    Source: 'src/inductive.rs', lines 1203:0-1233:1 -/
 def inductive.constructor_field_origins
   (t : term.Terms) (c : inductive.Ctor)
   (error1 : error_ast.Error error.Diagnostic) :
@@ -69262,7 +69262,7 @@ def error.ErrorDiagnostic.with_provisional_constants
   error.ErrorDiagnostic.attach self1 terms env1
 
 /-- [leap_kernel::inductive::generation_error]: loop 0:
-    Source: 'src/inductive.rs', lines 1181:4-1181:74 -/
+    Source: 'src/inductive.rs', lines 1238:4-1238:74 -/
 @[rust_loop]
 def inductive.generation_error_loop0
   (iter : core.slice.iter.Iter inductive.Ctor) (input : parse.Input)
@@ -69278,7 +69278,7 @@ def inductive.generation_error_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::generation_error]: loop 1:
-    Source: 'src/inductive.rs', lines 1183:4-1187:5 -/
+    Source: 'src/inductive.rs', lines 1240:4-1244:5 -/
 @[rust_loop]
 def inductive.generation_error_loop1
   (iter : core.slice.iter.Iter inductive.Ind) (input : parse.Input)
@@ -69312,7 +69312,7 @@ def inductive.generation_error_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::generation_error]: loop 2:
-    Source: 'src/inductive.rs', lines 1188:4-1192:5 -/
+    Source: 'src/inductive.rs', lines 1245:4-1249:5 -/
 @[rust_loop]
 def inductive.generation_error_loop2
   (iter : core.slice.iter.Iter inductive.Ctor) (input : parse.Input)
@@ -69346,7 +69346,7 @@ def inductive.generation_error_loop2
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::generation_error]: loop 3:
-    Source: 'src/inductive.rs', lines 1193:4-1197:5 -/
+    Source: 'src/inductive.rs', lines 1250:4-1254:5 -/
 @[rust_loop]
 def inductive.generation_error_loop3
   (iter : core.slice.iter.Iter Std.U32) (input : parse.Input)
@@ -69380,7 +69380,7 @@ def inductive.generation_error_loop3
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::generation_error]:
-    Source: 'src/inductive.rs', lines 1180:0-1199:1 -/
+    Source: 'src/inductive.rs', lines 1237:0-1256:1 -/
 def inductive.generation_error
   (input : parse.Input) (inds : Slice inductive.Ind)
   (ctors : Slice inductive.Ctor) (recnames : Slice Std.U32)
@@ -69409,7 +69409,7 @@ def inductive.generation_error
     input.t input.env
 
 /-- [leap_kernel::inductive::generate_auxiliary::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_auxiliary::{closure#1}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/inductive.rs', lines 3641:17-3641:97 -/
+    Source: 'src/inductive.rs', lines 3698:17-3698:97 -/
 def
   inductive.generate_auxiliary.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : inductive.generate_auxiliary.closure_1)
@@ -69422,7 +69422,7 @@ def
   inductive.generation_error i s1 s2 s tupled_args
 
 /-- Trait implementation: [leap_kernel::inductive::generate_auxiliary::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_auxiliary::{closure#1}<'_0, '_1, '_2>}]
-    Source: 'src/inductive.rs', lines 3641:17-3641:97 -/
+    Source: 'src/inductive.rs', lines 3698:17-3698:97 -/
 @[reducible]
 def
   inductive.generate_auxiliary.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -69433,7 +69433,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::constructor_origin]: loop 0:
-    Source: 'src/inductive.rs', lines 2968:8-2980:9 -/
+    Source: 'src/inductive.rs', lines 3025:8-3037:9 -/
 @[rust_loop]
 def inductive.Nested.constructor_origin_loop
   (self : inductive.Nested) (input : parse.Input) («name» : Std.U32)
@@ -69498,7 +69498,7 @@ def inductive.Nested.constructor_origin_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::constructor_origin]:
-    Source: 'src/inductive.rs', lines 2964:4-2982:5 -/
+    Source: 'src/inductive.rs', lines 3021:4-3039:5 -/
 def inductive.Nested.constructor_origin
   (self : inductive.Nested) (input : parse.Input)
   (origin : (Std.U32 × Std.U32)) :
@@ -69509,7 +69509,7 @@ def inductive.Nested.constructor_origin
     position 0#usize
 
 /-- [leap_kernel::inductive::signature_binder_origins::{impl core::ops::function::FnOnce<(u32,), leap_kernel::scope_backend::NodeView> for leap_kernel::inductive::signature_binder_origins::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 2316:34-2316:52 -/
+    Source: 'src/inductive.rs', lines 2373:34-2373:52 -/
 def
   inductive.signature_binder_origins.closure.Insts.CoreOpsFunctionFnOnceTupleU32NodeView.call_once
   (c : inductive.signature_binder_origins.closure) (tupled_args : Std.U32) :
@@ -69519,7 +69519,7 @@ def
   scope_backend.Storage.view_node s tupled_args
 
 /-- Trait implementation: [leap_kernel::inductive::signature_binder_origins::{impl core::ops::function::FnOnce<(u32,), leap_kernel::scope_backend::NodeView> for leap_kernel::inductive::signature_binder_origins::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 2316:34-2316:52 -/
+    Source: 'src/inductive.rs', lines 2373:34-2373:52 -/
 @[reducible]
 def
   inductive.signature_binder_origins.closure.Insts.CoreOpsFunctionFnOnceTupleU32NodeView
@@ -69530,7 +69530,7 @@ def
 }
 
 /-- [leap_kernel::inductive::signature_binder_origins]: loop 0:
-    Source: 'src/inductive.rs', lines 2313:4-2353:5 -/
+    Source: 'src/inductive.rs', lines 2370:4-2410:5 -/
 @[rust_loop]
 def inductive.signature_binder_origins_loop
   (todo : alloc.vec.Vec ((Option Std.U32) × Std.U32)) (t : term.Terms)
@@ -69762,7 +69762,7 @@ def inductive.signature_binder_origins_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::signature_binder_origins]:
-    Source: 'src/inductive.rs', lines 2309:0-2354:1 -/
+    Source: 'src/inductive.rs', lines 2366:0-2411:1 -/
 def inductive.signature_binder_origins
   (t : term.Terms) (original : Option Std.U32) (translated : Std.U32)
   (origins : std.collections.hash.map.HashMap Std.U32 (Option Std.U32)
@@ -69792,7 +69792,7 @@ def error.ErrorDiagnostic.refresh_storage
   error.ErrorDiagnostic.attach self1 terms env1
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::source_error]: loop 5:
-    Source: 'src/inductive.rs', lines 2925:21-2925:25 -/
+    Source: 'src/inductive.rs', lines 2982:21-2982:25 -/
 @[rust_loop]
 def inductive.Nested.source_error_loop0_loop0
   (n : inductive.Nested) (input : parse.Input)
@@ -69823,7 +69823,7 @@ def inductive.Nested.source_error_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::source_error]: loop 0:
-    Source: 'src/inductive.rs', lines 2923:8-2929:9 -/
+    Source: 'src/inductive.rs', lines 2980:8-2986:9 -/
 @[rust_loop]
 def inductive.Nested.source_error_loop0
   (inds : Slice inductive.Ind) (iter : core.slice.iter.Iter inductive.Ind)
@@ -69850,7 +69850,7 @@ def inductive.Nested.source_error_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::source_error]: loop 4:
-    Source: 'src/inductive.rs', lines 2932:21-2932:26 -/
+    Source: 'src/inductive.rs', lines 2989:21-2989:26 -/
 @[rust_loop]
 def inductive.Nested.source_error_loop1_loop0
   (n : inductive.Nested) (input : parse.Input)
@@ -69881,7 +69881,7 @@ def inductive.Nested.source_error_loop1_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::source_error]: loop 1:
-    Source: 'src/inductive.rs', lines 2930:8-2936:9 -/
+    Source: 'src/inductive.rs', lines 2987:8-2993:9 -/
 @[rust_loop]
 def inductive.Nested.source_error_loop1
   (ctors : Slice inductive.Ctor) (iter : core.slice.iter.Iter inductive.Ctor)
@@ -69908,7 +69908,7 @@ def inductive.Nested.source_error_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::source_error]: loop 2:
-    Source: 'src/inductive.rs', lines 2939:12-2947:13 -/
+    Source: 'src/inductive.rs', lines 2996:12-3004:13 -/
 @[rust_loop]
 def inductive.Nested.source_error_loop2
   (n : inductive.Nested) (input : parse.Input)
@@ -69963,7 +69963,7 @@ def inductive.Nested.source_error_loop2
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::source_error]: loop 3:
-    Source: 'src/inductive.rs', lines 2949:12-2957:13 -/
+    Source: 'src/inductive.rs', lines 3006:12-3014:13 -/
 @[rust_loop]
 def inductive.Nested.source_error_loop3
   (n : inductive.Nested) (input : parse.Input)
@@ -70018,7 +70018,7 @@ def inductive.Nested.source_error_loop3
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::source_error]:
-    Source: 'src/inductive.rs', lines 2921:4-2960:5 -/
+    Source: 'src/inductive.rs', lines 2978:4-3017:5 -/
 def inductive.Nested.source_error
   (self : inductive.Nested) (input : parse.Input) (inds : Slice inductive.Ind)
   (ctors : Slice inductive.Ctor) (error1 : error_ast.Error error.Diagnostic) :
@@ -70052,7 +70052,7 @@ def inductive.Nested.source_error
     error.ErrorDiagnostic.refresh_storage error2 input.t input.env
 
 /-- [leap_kernel::inductive::generate_auxiliary::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_auxiliary::{closure}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/inductive.rs', lines 3637:21-3637:75 -/
+    Source: 'src/inductive.rs', lines 3694:21-3694:75 -/
 def
   inductive.generate_auxiliary.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : inductive.generate_auxiliary.closure)
@@ -70063,7 +70063,7 @@ def
   inductive.Nested.source_error n i s s1 tupled_args
 
 /-- Trait implementation: [leap_kernel::inductive::generate_auxiliary::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_auxiliary::{closure}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/inductive.rs', lines 3637:21-3637:75 -/
+    Source: 'src/inductive.rs', lines 3694:21-3694:75 -/
 @[reducible]
 def
   inductive.generate_auxiliary.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -70074,7 +70074,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_container_levels::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_container_levels::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3137:53-3137:73 -/
+    Source: 'src/inductive.rs', lines 3194:53-3194:73 -/
 def
   inductive.Nested.check_container_levels.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool.call_mut
   (c : inductive.Nested.check_container_levels.closure)
@@ -70084,7 +70084,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (tupled_args.d.name = c), c)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_container_levels::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_container_levels::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 3137:53-3137:73 -/
+    Source: 'src/inductive.rs', lines 3194:53-3194:73 -/
 def
   inductive.Nested.check_container_levels.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool.call_once
   (c : inductive.Nested.check_container_levels.closure) (i : inductive.Ind) :
@@ -70096,7 +70096,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_container_levels::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_container_levels::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3137:53-3137:73 -/
+    Source: 'src/inductive.rs', lines 3194:53-3194:73 -/
 @[reducible]
 def
   inductive.Nested.check_container_levels.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool
@@ -70107,7 +70107,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_container_levels::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_container_levels::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3137:53-3137:73 -/
+    Source: 'src/inductive.rs', lines 3194:53-3194:73 -/
 @[reducible]
 def
   inductive.Nested.check_container_levels.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool
@@ -70120,7 +70120,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_container_levels]: loop 1:
-    Source: 'src/inductive.rs', lines 3115:12-3117:13 -/
+    Source: 'src/inductive.rs', lines 3172:12-3174:13 -/
 @[rust_loop]
 def inductive.Nested.check_container_levels_loop0_loop0
   (input : parse.Input) (occurrence : Std.U32) : Result Std.U32 := do
@@ -70133,7 +70133,7 @@ def inductive.Nested.check_container_levels_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_container_levels]: loop 0:
-    Source: 'src/inductive.rs', lines 3113:8-3144:5 -/
+    Source: 'src/inductive.rs', lines 3170:8-3201:5 -/
 @[rust_loop]
 def inductive.Nested.check_container_levels_loop0
   (index_levels : Slice Std.U32)
@@ -70233,7 +70233,7 @@ def inductive.Nested.check_container_levels_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_container_levels]:
-    Source: 'src/inductive.rs', lines 3112:4-3144:5 -/
+    Source: 'src/inductive.rs', lines 3169:4-3201:5 -/
 def inductive.Nested.check_container_levels
   (self : inductive.Nested) (input : parse.Input) (result : Std.U32)
   (index_levels : Slice Std.U32) :
@@ -70263,7 +70263,7 @@ def term.Terms.subst
   term.Terms.subst_at self e val 0#u32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnMut<(&'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#4}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3250:58-3250:80 -/
+    Source: 'src/inductive.rs', lines 3307:58-3307:80 -/
 def
   inductive.Nested.restore.closure_4.Insts.CoreOpsFunctionFnMutTupleShared0PairU32U32Bool.call_mut
   (c : inductive.Nested.restore.closure_4) (tupled_args : (Std.U32 × Std.U32))
@@ -70274,7 +70274,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide («name» = c), c)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnOnce<(&'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#4}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 3250:58-3250:80 -/
+    Source: 'src/inductive.rs', lines 3307:58-3307:80 -/
 def
   inductive.Nested.restore.closure_4.Insts.CoreOpsFunctionFnOnceTupleShared0PairU32U32Bool.call_once
   (c : inductive.Nested.restore.closure_4) (p : (Std.U32 × Std.U32)) :
@@ -70286,7 +70286,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnOnce<(&'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#4}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3250:58-3250:80 -/
+    Source: 'src/inductive.rs', lines 3307:58-3307:80 -/
 @[reducible]
 def
   inductive.Nested.restore.closure_4.Insts.CoreOpsFunctionFnOnceTupleShared0PairU32U32Bool
@@ -70297,7 +70297,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnMut<(&'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#4}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3250:58-3250:80 -/
+    Source: 'src/inductive.rs', lines 3307:58-3307:80 -/
 @[reducible]
 def
   inductive.Nested.restore.closure_4.Insts.CoreOpsFunctionFnMutTupleShared0PairU32U32Bool
@@ -70310,7 +70310,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#3}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3231:26-3231:46 -/
+    Source: 'src/inductive.rs', lines 3288:26-3288:46 -/
 def
   inductive.Nested.restore.closure_3.Insts.CoreOpsFunctionFnMutTupleShared2Shared0PairU32U32Bool.call_mut
   (c : inductive.Nested.restore.closure_3) (tupled_args : (Std.U32 × Std.U32))
@@ -70321,7 +70321,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (an = c), c)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#3}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 3231:26-3231:46 -/
+    Source: 'src/inductive.rs', lines 3288:26-3288:46 -/
 def
   inductive.Nested.restore.closure_3.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0PairU32U32Bool.call_once
   (c : inductive.Nested.restore.closure_3) (p : (Std.U32 × Std.U32)) :
@@ -70333,7 +70333,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#3}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3231:26-3231:46 -/
+    Source: 'src/inductive.rs', lines 3288:26-3288:46 -/
 @[reducible]
 def
   inductive.Nested.restore.closure_3.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0PairU32U32Bool
@@ -70344,7 +70344,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#3}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3231:26-3231:46 -/
+    Source: 'src/inductive.rs', lines 3288:26-3288:46 -/
 @[reducible]
 def
   inductive.Nested.restore.closure_3.Insts.CoreOpsFunctionFnMutTupleShared2Shared0PairU32U32Bool
@@ -70357,7 +70357,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#2}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3226:46-3226:67 -/
+    Source: 'src/inductive.rs', lines 3283:46-3283:67 -/
 def
   inductive.Nested.restore.closure_2.Insts.CoreOpsFunctionFnMutTupleShared2Shared0TupleU32U32U32Bool.call_mut
   (c : inductive.Nested.restore.closure_2)
@@ -70368,7 +70368,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (an = c), c)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#2}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 3226:46-3226:67 -/
+    Source: 'src/inductive.rs', lines 3283:46-3283:67 -/
 def
   inductive.Nested.restore.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0TupleU32U32U32Bool.call_once
   (c : inductive.Nested.restore.closure_2) (t : (Std.U32 × Std.U32 × Std.U32))
@@ -70381,7 +70381,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#2}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3226:46-3226:67 -/
+    Source: 'src/inductive.rs', lines 3283:46-3283:67 -/
 @[reducible]
 def
   inductive.Nested.restore.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0TupleU32U32U32Bool
@@ -70392,7 +70392,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#2}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3226:46-3226:67 -/
+    Source: 'src/inductive.rs', lines 3283:46-3283:67 -/
 @[reducible]
 def
   inductive.Nested.restore.closure_2.Insts.CoreOpsFunctionFnMutTupleShared2Shared0TupleU32U32U32Bool
@@ -70405,7 +70405,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#1}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3222:79-3222:99 -/
+    Source: 'src/inductive.rs', lines 3279:79-3279:99 -/
 def
   inductive.Nested.restore.closure_1.Insts.CoreOpsFunctionFnMutTupleShared2Shared0PairU32U32Bool.call_mut
   (c : inductive.Nested.restore.closure_1) (tupled_args : (Std.U32 × Std.U32))
@@ -70416,7 +70416,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (aux = c), c)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#1}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 3222:79-3222:99 -/
+    Source: 'src/inductive.rs', lines 3279:79-3279:99 -/
 def
   inductive.Nested.restore.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0PairU32U32Bool.call_once
   (c : inductive.Nested.restore.closure_1) (p : (Std.U32 × Std.U32)) :
@@ -70428,7 +70428,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#1}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3222:79-3222:99 -/
+    Source: 'src/inductive.rs', lines 3279:79-3279:99 -/
 @[reducible]
 def
   inductive.Nested.restore.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0PairU32U32Bool
@@ -70439,7 +70439,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#1}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3222:79-3222:99 -/
+    Source: 'src/inductive.rs', lines 3279:79-3279:99 -/
 @[reducible]
 def
   inductive.Nested.restore.closure_1.Insts.CoreOpsFunctionFnMutTupleShared2Shared0PairU32U32Bool
@@ -70452,7 +70452,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3212:56-3212:76 -/
+    Source: 'src/inductive.rs', lines 3269:56-3269:76 -/
 def
   inductive.Nested.restore.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared0PairU32U32Bool.call_mut
   (c : inductive.Nested.restore.closure) (tupled_args : (Std.U32 × Std.U32)) :
@@ -70462,7 +70462,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (old = c), c)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 3212:56-3212:76 -/
+    Source: 'src/inductive.rs', lines 3269:56-3269:76 -/
 def
   inductive.Nested.restore.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0PairU32U32Bool.call_once
   (c : inductive.Nested.restore.closure) (p : (Std.U32 × Std.U32)) :
@@ -70474,7 +70474,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3212:56-3212:76 -/
+    Source: 'src/inductive.rs', lines 3269:56-3269:76 -/
 @[reducible]
 def
   inductive.Nested.restore.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0PairU32U32Bool
@@ -70485,7 +70485,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3212:56-3212:76 -/
+    Source: 'src/inductive.rs', lines 3269:56-3269:76 -/
 @[reducible]
 def
   inductive.Nested.restore.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared0PairU32U32Bool
@@ -70508,7 +70508,7 @@ def nbe.Engine.initialize_locals
   _root_.Aeneas.Std.Result.ok { self with locals }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::bind]:
-    Source: 'src/inductive.rs', lines 2894:4-2909:5 -/
+    Source: 'src/inductive.rs', lines 2951:4-2966:5 -/
 def inductive.Nested.bind
   (self : inductive.Nested) (input : parse.Input) (e : Std.U32) (lambda : Bool)
   :
@@ -70537,7 +70537,7 @@ def inductive.Nested.bind
 mutual
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_all]: loop 0:
-    Source: 'src/inductive.rs', lines 3057:18-3061:5 -/
+    Source: 'src/inductive.rs', lines 3114:18-3118:5 -/
 @[rust_loop]
 def inductive.Nested.restore_all_loop
   (recmap : Slice (Std.U32 × Std.U32)) (iter : core.slice.iter.Iter Std.U32)
@@ -70560,7 +70560,7 @@ def inductive.Nested.restore_all_loop
 partial_fixpoint
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_all]:
-    Source: 'src/inductive.rs', lines 3050:4-3061:5 -/
+    Source: 'src/inductive.rs', lines 3107:4-3118:5 -/
 def inductive.Nested.restore_all
   (self : inductive.Nested) (input : parse.Input) (es : Slice Std.U32)
   (recmap : Slice (Std.U32 × Std.U32)) :
@@ -70575,7 +70575,7 @@ def inductive.Nested.restore_all
 partial_fixpoint
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore]: loop 0:
-    Source: 'src/inductive.rs', lines 3256:16-3265:13 -/
+    Source: 'src/inductive.rs', lines 3313:16-3322:13 -/
 @[rust_loop]
 def inductive.Nested.restore_loop
   (recmap : Slice (Std.U32 × Std.U32)) (n : inductive.Nested)
@@ -70651,7 +70651,7 @@ def inductive.Nested.restore_loop
 partial_fixpoint
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore]:
-    Source: 'src/inductive.rs', lines 3209:4-3289:5 -/
+    Source: 'src/inductive.rs', lines 3266:4-3346:5 -/
 def inductive.Nested.restore
   (self : inductive.Nested) (input : parse.Input) (e : Std.U32)
   (recmap : Slice (Std.U32 × Std.U32)) :
@@ -70940,7 +70940,7 @@ partial_fixpoint
 end
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_binders]: loop 0:
-    Source: 'src/inductive.rs', lines 3366:8-3375:5 -/
+    Source: 'src/inductive.rs', lines 3423:8-3432:5 -/
 @[rust_loop]
 def inductive.Nested.restore_binders_loop
   (recmap : Slice (Std.U32 × Std.U32)) (iter : core.slice.iter.Iter Std.U32)
@@ -70984,7 +70984,7 @@ def inductive.Nested.restore_binders_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_binders]:
-    Source: 'src/inductive.rs', lines 3359:4-3375:5 -/
+    Source: 'src/inductive.rs', lines 3416:4-3432:5 -/
 def inductive.Nested.restore_binders
   (self : inductive.Nested) (input : parse.Input) (e : Std.U32)
   (recmap : Slice (Std.U32 × Std.U32)) :
@@ -71033,7 +71033,7 @@ def term.Terms.head_arity
   verified_structural.head_arity self.scope e
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnOnce<(&'_0 (u32, u32),), u32> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#5}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 3333:32-3340:17 -/
+    Source: 'src/inductive.rs', lines 3390:32-3397:17 -/
 def
   inductive.Nested.restore_recursor.closure_5.Insts.CoreOpsFunctionFnOnceTupleShared0PairU32U32U32.call_once
   (c : inductive.Nested.restore_recursor.closure_5)
@@ -71049,7 +71049,7 @@ def
   | _ => _root_.Aeneas.Std.Result.fail panic
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnOnce<(&'_0 (u32, u32),), u32> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#5}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3333:32-3340:17 -/
+    Source: 'src/inductive.rs', lines 3390:32-3397:17 -/
 @[reducible]
 def
   inductive.Nested.restore_recursor.closure_5.Insts.CoreOpsFunctionFnOnceTupleShared0PairU32U32U32
@@ -71060,7 +71060,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#4}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3332:22-3332:47 -/
+    Source: 'src/inductive.rs', lines 3389:22-3389:47 -/
 def
   inductive.Nested.restore_recursor.closure_4.Insts.CoreOpsFunctionFnMutTupleShared2Shared0PairU32U32Bool.call_mut
   (c : inductive.Nested.restore_recursor.closure_4)
@@ -71071,7 +71071,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (aux = c), c)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#4}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 3332:22-3332:47 -/
+    Source: 'src/inductive.rs', lines 3389:22-3389:47 -/
 def
   inductive.Nested.restore_recursor.closure_4.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0PairU32U32Bool.call_once
   (c : inductive.Nested.restore_recursor.closure_4) (p : (Std.U32 × Std.U32)) :
@@ -71083,7 +71083,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#4}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3332:22-3332:47 -/
+    Source: 'src/inductive.rs', lines 3389:22-3389:47 -/
 @[reducible]
 def
   inductive.Nested.restore_recursor.closure_4.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0PairU32U32Bool
@@ -71094,7 +71094,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#4}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3332:22-3332:47 -/
+    Source: 'src/inductive.rs', lines 3389:22-3389:47 -/
 @[reducible]
 def
   inductive.Nested.restore_recursor.closure_4.Insts.CoreOpsFunctionFnMutTupleShared2Shared0PairU32U32Bool
@@ -71107,7 +71107,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnOnce<(&'_0 (u32, u32, u32),), u32> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#3}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 3321:35-3321:53 -/
+    Source: 'src/inductive.rs', lines 3378:35-3378:53 -/
 def
   inductive.Nested.restore_recursor.closure_3.Insts.CoreOpsFunctionFnOnceTupleShared0TupleU32U32U32U32.call_once
   (_ : inductive.Nested.restore_recursor.closure_3)
@@ -71118,7 +71118,7 @@ def
   _root_.Aeneas.Std.Result.ok old
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnOnce<(&'_0 (u32, u32, u32),), u32> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#3}<'_0>}]
-    Source: 'src/inductive.rs', lines 3321:35-3321:53 -/
+    Source: 'src/inductive.rs', lines 3378:35-3378:53 -/
 @[reducible]
 def
   inductive.Nested.restore_recursor.closure_3.Insts.CoreOpsFunctionFnOnceTupleShared0TupleU32U32U32U32
@@ -71129,7 +71129,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#2}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3320:22-3320:53 -/
+    Source: 'src/inductive.rs', lines 3377:22-3377:53 -/
 def
   inductive.Nested.restore_recursor.closure_2.Insts.CoreOpsFunctionFnMutTupleShared2Shared0TupleU32U32U32Bool.call_mut
   (c : inductive.Nested.restore_recursor.closure_2)
@@ -71140,7 +71140,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (aux = c), c)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#2}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 3320:22-3320:53 -/
+    Source: 'src/inductive.rs', lines 3377:22-3377:53 -/
 def
   inductive.Nested.restore_recursor.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0TupleU32U32U32Bool.call_once
   (c : inductive.Nested.restore_recursor.closure_2)
@@ -71153,7 +71153,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#2}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3320:22-3320:53 -/
+    Source: 'src/inductive.rs', lines 3377:22-3377:53 -/
 @[reducible]
 def
   inductive.Nested.restore_recursor.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0TupleU32U32U32Bool
@@ -71164,7 +71164,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#2}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3320:22-3320:53 -/
+    Source: 'src/inductive.rs', lines 3377:22-3377:53 -/
 @[reducible]
 def
   inductive.Nested.restore_recursor.closure_2.Insts.CoreOpsFunctionFnMutTupleShared2Shared0TupleU32U32U32Bool
@@ -71177,7 +71177,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnOnce<(&'_0 (u32, u32),), u32> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#1}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 3301:28-3301:43 -/
+    Source: 'src/inductive.rs', lines 3358:28-3358:43 -/
 def
   inductive.Nested.restore_recursor.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0PairU32U32U32.call_once
   (_ : inductive.Nested.restore_recursor.closure_1)
@@ -71188,7 +71188,7 @@ def
   _root_.Aeneas.Std.Result.ok new
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnOnce<(&'_0 (u32, u32),), u32> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#1}<'_0>}]
-    Source: 'src/inductive.rs', lines 3301:28-3301:43 -/
+    Source: 'src/inductive.rs', lines 3358:28-3358:43 -/
 @[reducible]
 def
   inductive.Nested.restore_recursor.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0PairU32U32U32
@@ -71199,7 +71199,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3300:18-3300:43 -/
+    Source: 'src/inductive.rs', lines 3357:18-3357:43 -/
 def
   inductive.Nested.restore_recursor.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared0PairU32U32Bool.call_mut
   (c : inductive.Nested.restore_recursor.closure)
@@ -71210,7 +71210,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (old = c), c)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 3300:18-3300:43 -/
+    Source: 'src/inductive.rs', lines 3357:18-3357:43 -/
 def
   inductive.Nested.restore_recursor.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0PairU32U32Bool.call_once
   (c : inductive.Nested.restore_recursor.closure) (p : (Std.U32 × Std.U32)) :
@@ -71222,7 +71222,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3300:18-3300:43 -/
+    Source: 'src/inductive.rs', lines 3357:18-3357:43 -/
 @[reducible]
 def
   inductive.Nested.restore_recursor.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0PairU32U32Bool
@@ -71233,7 +71233,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3300:18-3300:43 -/
+    Source: 'src/inductive.rs', lines 3357:18-3357:43 -/
 @[reducible]
 def
   inductive.Nested.restore_recursor.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared0PairU32U32Bool
@@ -71246,7 +71246,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor]: loop 0:
-    Source: 'src/inductive.rs', lines 3316:8-3358:5 -/
+    Source: 'src/inductive.rs', lines 3373:8-3415:5 -/
 @[rust_loop]
 def inductive.Nested.restore_recursor_loop
   (recmap : Slice (Std.U32 × Std.U32))
@@ -71282,7 +71282,7 @@ def inductive.Nested.restore_recursor_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor]:
-    Source: 'src/inductive.rs', lines 3292:4-3358:5 -/
+    Source: 'src/inductive.rs', lines 3349:4-3415:5 -/
 def inductive.Nested.restore_recursor
   (self : inductive.Nested) (input : parse.Input) (d : env.Decl)
   (recmap : Slice (Std.U32 × Std.U32)) :
@@ -71346,7 +71346,7 @@ def inductive.Nested.restore_recursor
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input1)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursors]: loop 0:
-    Source: 'src/inductive.rs', lines 2833:17-2837:5 -/
+    Source: 'src/inductive.rs', lines 2890:17-2894:5 -/
 @[rust_loop]
 def inductive.Nested.restore_recursors_loop
   (recmap : Slice (Std.U32 × Std.U32))
@@ -71370,7 +71370,7 @@ def inductive.Nested.restore_recursors_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursors]:
-    Source: 'src/inductive.rs', lines 2826:4-2837:5 -/
+    Source: 'src/inductive.rs', lines 2883:4-2894:5 -/
 def inductive.Nested.restore_recursors
   (self : inductive.Nested) (input : parse.Input)
   (generated : alloc.vec.Vec env.Decl) (recmap : Slice (Std.U32 × Std.U32)) :
@@ -71391,7 +71391,7 @@ def term.Terms.param_levels
   _root_.Aeneas.Std.Result.ok (v, { self with u })
 
 /-- [leap_kernel::inductive::declare]: loop 0:
-    Source: 'src/inductive.rs', lines 3919:13-3923:1 -/
+    Source: 'src/inductive.rs', lines 3976:13-3980:1 -/
 @[rust_loop]
 def inductive.declare_loop
   (iter : core.slice.iter.Iter env.Decl) (input : parse.Input) :
@@ -71410,7 +71410,7 @@ def inductive.declare_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::declare]:
-    Source: 'src/inductive.rs', lines 3918:0-3923:1 -/
+    Source: 'src/inductive.rs', lines 3975:0-3980:1 -/
 def inductive.declare
   (input : parse.Input) (decls : Slice env.Decl) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -71422,7 +71422,7 @@ def inductive.declare
   inductive.declare_loop iter input
 
 /-- [leap_kernel::inductive::declare_constructors]: loop 0:
-    Source: 'src/inductive.rs', lines 3907:13-3917:1 -/
+    Source: 'src/inductive.rs', lines 3964:13-3974:1 -/
 @[rust_loop]
 def inductive.declare_constructors_loop
   (iter : core.slice.iter.Iter inductive.Ctor) (input : parse.Input)
@@ -71445,7 +71445,7 @@ def inductive.declare_constructors_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::declare_constructors]:
-    Source: 'src/inductive.rs', lines 3906:0-3917:1 -/
+    Source: 'src/inductive.rs', lines 3963:0-3974:1 -/
 def inductive.declare_constructors
   (input : parse.Input) (ctors : Slice inductive.Ctor) (np : Std.Usize) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -71457,7 +71457,7 @@ def inductive.declare_constructors
   inductive.declare_constructors_loop iter input np
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Gadgets}::find::{impl core::ops::function::Fn<(&'_3 str, bool), core::option::Option<u32>> for leap_kernel::inductive::{leap_kernel::inductive::Gadgets}::find::{closure}<'_0, '_1, '_2>}::call]:
-    Source: 'src/inductive.rs', lines 570:24-599:9 -/
+    Source: 'src/inductive.rs', lines 627:24-656:9 -/
 def
   inductive.Gadgets.find.closure.Insts.CoreOpsFunctionFnPairShared3StrBoolOptionU32.call
   (c : inductive.Gadgets.find.closure) (tupled_args : (Str × Bool)) :
@@ -71559,7 +71559,7 @@ def
   | none => _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Gadgets}::find]:
-    Source: 'src/inductive.rs', lines 569:4-604:5 -/
+    Source: 'src/inductive.rs', lines 626:4-661:5 -/
 def inductive.Gadgets.find
   (t : term.Terms) (env1 : env.Environment) (context : synthetic.Context) :
   Result inductive.Gadgets
@@ -71583,7 +71583,7 @@ def inductive.Gadgets.find
     }
 
 /-- [leap_kernel::inductive::unannotated]: loop 0:
-    Source: 'src/inductive.rs', lines 623:4-632:5 -/
+    Source: 'src/inductive.rs', lines 680:4-689:5 -/
 @[rust_loop]
 def inductive.unannotated_loop
   (t : term.Terms) (e : env.Environment) (c : synthetic.Context)
@@ -71689,7 +71689,7 @@ def inductive.unannotated_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::unannotated]:
-    Source: 'src/inductive.rs', lines 612:0-634:1 -/
+    Source: 'src/inductive.rs', lines 669:0-691:1 -/
 def inductive.unannotated
   (ck : check.Checker) (ty : Std.U32) : Result (Std.U32 × check.Checker) := do
   let (g, gadgets) ←
@@ -71713,7 +71713,7 @@ def inductive.unannotated
   _root_.Aeneas.Std.Result.ok (e, { ck with gadgets := (some g) })
 
 /-- [leap_kernel::inductive::whnf_fields::{impl core::ops::function::FnMut<(&'_1 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::whnf_fields::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 2129:43-2132:9 -/
+    Source: 'src/inductive.rs', lines 2186:43-2189:9 -/
 def
   inductive.whnf_fields.closure.Insts.CoreOpsFunctionFnMutTupleMut1CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
   (_ : inductive.whnf_fields.closure)
@@ -71728,7 +71728,7 @@ def
     ())
 
 /-- [leap_kernel::inductive::whnf_fields::{impl core::ops::function::FnOnce<(&'_1 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::whnf_fields::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 2129:43-2132:9 -/
+    Source: 'src/inductive.rs', lines 2186:43-2189:9 -/
 def
   inductive.whnf_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut1CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_once
   (_ : inductive.whnf_fields.closure)
@@ -71742,7 +71742,7 @@ def
   _root_.Aeneas.Std.Result.ok (r, c)
 
 /-- Trait implementation: [leap_kernel::inductive::whnf_fields::{impl core::ops::function::FnOnce<(&'_1 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::whnf_fields::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 2129:43-2132:9 -/
+    Source: 'src/inductive.rs', lines 2186:43-2189:9 -/
 @[reducible]
 def
   inductive.whnf_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut1CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic
@@ -71754,7 +71754,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::whnf_fields::{impl core::ops::function::FnMut<(&'_1 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::whnf_fields::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 2129:43-2132:9 -/
+    Source: 'src/inductive.rs', lines 2186:43-2189:9 -/
 @[reducible]
 def
   inductive.whnf_fields.closure.Insts.CoreOpsFunctionFnMutTupleMut1CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic
@@ -72202,7 +72202,7 @@ def check.Checker.telescope
     self next (alloc.vec.Vec.new Std.U32) e
 
 /-- [leap_kernel::inductive::whnf_fields]: loop 0:
-    Source: 'src/inductive.rs', lines 2129:25-2132:12 -/
+    Source: 'src/inductive.rs', lines 2186:25-2189:12 -/
 @[rust_loop]
 def inductive.whnf_fields_loop
   (c : check.Checker) (cty : Std.U32) (fields : alloc.vec.Vec Std.U32)
@@ -72258,7 +72258,7 @@ def inductive.whnf_fields_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::whnf_fields]:
-    Source: 'src/inductive.rs', lines 2126:0-2139:1 -/
+    Source: 'src/inductive.rs', lines 2183:0-2196:1 -/
 @[reducible]
 def inductive.whnf_fields
   (ck : check.Checker) (cty : Std.U32) :
@@ -72269,7 +72269,7 @@ def inductive.whnf_fields
     ck.en.context
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::RecursorApp<'_0>}::check_rule::{impl core::ops::function::FnMut<(&'_5 mut leap_kernel::check::Checker<'_2>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::{leap_kernel::inductive::RecursorApp<'_0>}::check_rule::{closure}<'_0, '_1, '_2, '_3, '_4>}::call_mut]:
-    Source: 'src/inductive.rs', lines 2096:42-2098:9 -/
+    Source: 'src/inductive.rs', lines 2153:42-2155:9 -/
 def
   inductive.RecursorApp.check_rule.closure.Insts.CoreOpsFunctionFnMutTupleMut5CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
   (c : inductive.RecursorApp.check_rule.closure)
@@ -72289,7 +72289,7 @@ def
   _root_.Aeneas.Std.Result.ok (core.result.Result.Ok o1, c, c1)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::RecursorApp<'_0>}::check_rule::{impl core::ops::function::FnOnce<(&'_5 mut leap_kernel::check::Checker<'_2>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::{leap_kernel::inductive::RecursorApp<'_0>}::check_rule::{closure}<'_0, '_1, '_2, '_3, '_4>}::call_once]:
-    Source: 'src/inductive.rs', lines 2096:42-2098:9 -/
+    Source: 'src/inductive.rs', lines 2153:42-2155:9 -/
 def
   inductive.RecursorApp.check_rule.closure.Insts.CoreOpsFunctionFnOnceTupleMut5CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_once
   (c : inductive.RecursorApp.check_rule.closure)
@@ -72303,7 +72303,7 @@ def
   _root_.Aeneas.Std.Result.ok (r, c1)
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::RecursorApp<'_0>}::check_rule::{impl core::ops::function::FnOnce<(&'_5 mut leap_kernel::check::Checker<'_2>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::{leap_kernel::inductive::RecursorApp<'_0>}::check_rule::{closure}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'src/inductive.rs', lines 2096:42-2098:9 -/
+    Source: 'src/inductive.rs', lines 2153:42-2155:9 -/
 @[reducible]
 def
   inductive.RecursorApp.check_rule.closure.Insts.CoreOpsFunctionFnOnceTupleMut5CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic
@@ -72315,7 +72315,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::RecursorApp<'_0>}::check_rule::{impl core::ops::function::FnMut<(&'_5 mut leap_kernel::check::Checker<'_2>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::{leap_kernel::inductive::RecursorApp<'_0>}::check_rule::{closure}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'src/inductive.rs', lines 2096:42-2098:9 -/
+    Source: 'src/inductive.rs', lines 2153:42-2155:9 -/
 @[reducible]
 def
   inductive.RecursorApp.check_rule.closure.Insts.CoreOpsFunctionFnMutTupleMut5CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic
@@ -72344,7 +72344,7 @@ def check.Checker.infer
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, { self with en })
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::RecursorApp<'_0>}::check_rule]:
-    Source: 'src/inductive.rs', lines 2079:4-2122:5 -/
+    Source: 'src/inductive.rs', lines 2136:4-2179:5 -/
 def inductive.RecursorApp.check_rule
   (self : inductive.RecursorApp) (ck : check.Checker) (rule : env.Rule) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -72507,7 +72507,7 @@ def inductive.RecursorApp.check_rule
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, ck)
 
 /-- [leap_kernel::inductive::recursor_rules_preserve_types::{impl core::ops::function::FnMut<(&'_2 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::recursor_rules_preserve_types::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 2031:48-2037:5 -/
+    Source: 'src/inductive.rs', lines 2088:48-2094:5 -/
 def
   inductive.recursor_rules_preserve_types.closure.Insts.CoreOpsFunctionFnMutTupleMut2CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
   (c : inductive.recursor_rules_preserve_types.closure)
@@ -72525,7 +72525,7 @@ def
   else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok none, c1, c)
 
 /-- [leap_kernel::inductive::recursor_rules_preserve_types::{impl core::ops::function::FnOnce<(&'_2 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::recursor_rules_preserve_types::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 2031:48-2037:5 -/
+    Source: 'src/inductive.rs', lines 2088:48-2094:5 -/
 def
   inductive.recursor_rules_preserve_types.closure.Insts.CoreOpsFunctionFnOnceTupleMut2CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_once
   (c : inductive.recursor_rules_preserve_types.closure)
@@ -72539,7 +72539,7 @@ def
   _root_.Aeneas.Std.Result.ok (r, c1)
 
 /-- Trait implementation: [leap_kernel::inductive::recursor_rules_preserve_types::{impl core::ops::function::FnOnce<(&'_2 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::recursor_rules_preserve_types::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 2031:48-2037:5 -/
+    Source: 'src/inductive.rs', lines 2088:48-2094:5 -/
 @[reducible]
 def
   inductive.recursor_rules_preserve_types.closure.Insts.CoreOpsFunctionFnOnceTupleMut2CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic
@@ -72551,7 +72551,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::recursor_rules_preserve_types::{impl core::ops::function::FnMut<(&'_2 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::recursor_rules_preserve_types::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 2031:48-2037:5 -/
+    Source: 'src/inductive.rs', lines 2088:48-2094:5 -/
 @[reducible]
 def
   inductive.recursor_rules_preserve_types.closure.Insts.CoreOpsFunctionFnMutTupleMut2CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic
@@ -72608,7 +72608,7 @@ def check.Checker.pi
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, self1)
 
 /-- [leap_kernel::inductive::recursor_rules_preserve_types]: loop 0:
-    Source: 'src/inductive.rs', lines 2060:4-2064:1 -/
+    Source: 'src/inductive.rs', lines 2117:4-2121:1 -/
 @[rust_loop]
 def inductive.recursor_rules_preserve_types_loop
   (iter : core.slice.iter.Iter env.Rule) (ck : check.Checker)
@@ -72629,7 +72629,7 @@ def inductive.recursor_rules_preserve_types_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::recursor_rules_preserve_types]:
-    Source: 'src/inductive.rs', lines 2016:0-2064:1 -/
+    Source: 'src/inductive.rs', lines 2073:0-2121:1 -/
 def inductive.recursor_rules_preserve_types
   (ck : check.Checker) (d : env.Decl) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -72727,7 +72727,7 @@ def inductive.recursor_rules_preserve_types
   | _ => _root_.Aeneas.Std.Result.fail panic
 
 /-- [leap_kernel::inductive::check_recursor_rules]:
-    Source: 'src/inductive.rs', lines 2000:0-2015:1 -/
+    Source: 'src/inductive.rs', lines 2057:0-2072:1 -/
 def inductive.check_recursor_rules
   (input : parse.Input) (config : limits.Config) (checks : nbe.Store)
   (d : env.Decl) :
@@ -72746,7 +72746,7 @@ def inductive.check_recursor_rules
   _root_.Aeneas.Std.Result.ok (r, { input with t := t1 }, checks1)
 
 /-- [leap_kernel::inductive::check_computation_rules]: loop 0:
-    Source: 'src/inductive.rs', lines 1995:13-1999:1 -/
+    Source: 'src/inductive.rs', lines 2052:13-2056:1 -/
 @[rust_loop]
 def inductive.check_computation_rules_loop
   (iter : core.slice.iter.Iter env.Decl) (input : parse.Input)
@@ -72769,7 +72769,7 @@ def inductive.check_computation_rules_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_computation_rules]:
-    Source: 'src/inductive.rs', lines 1994:0-1999:1 -/
+    Source: 'src/inductive.rs', lines 2051:0-2056:1 -/
 def inductive.check_computation_rules
   (input : parse.Input) (config : limits.Config) (checks : nbe.Store)
   (recs : Slice env.Decl) :
@@ -72782,7 +72782,7 @@ def inductive.check_computation_rules
   inductive.check_computation_rules_loop iter input config checks
 
 /-- [leap_kernel::inductive::install_rules]: loop 0:
-    Source: 'src/inductive.rs', lines 1989:4-1991:5 -/
+    Source: 'src/inductive.rs', lines 2046:4-2048:5 -/
 @[rust_loop]
 def inductive.install_rules_loop
   (iter : core.slice.iter.Iter env.Decl) (input : parse.Input) :
@@ -72798,7 +72798,7 @@ def inductive.install_rules_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::install_rules]:
-    Source: 'src/inductive.rs', lines 1988:0-1993:1 -/
+    Source: 'src/inductive.rs', lines 2045:0-2050:1 -/
 def inductive.install_rules
   (input : parse.Input) (checks : nbe.Store) (recs : Slice env.Decl) :
   Result (parse.Input × nbe.Store)
@@ -72818,7 +72818,7 @@ def env.Decl.Insts.CoreCloneClone : core.clone.Clone env.Decl := {
 }
 
 /-- [leap_kernel::inductive::without_rules]: loop 0:
-    Source: 'src/inductive.rs', lines 1979:4-1983:5 -/
+    Source: 'src/inductive.rs', lines 2036:4-2040:5 -/
 @[rust_loop]
 def inductive.without_rules_loop
   (iter : core.slice.iter.IterMut env.Decl)
@@ -72848,7 +72848,7 @@ def inductive.without_rules_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::without_rules]:
-    Source: 'src/inductive.rs', lines 1977:0-1985:1 -/
+    Source: 'src/inductive.rs', lines 2034:0-2042:1 -/
 def inductive.without_rules
   (recs : Slice env.Decl) : Result (alloc.vec.Vec env.Decl) := do
   let out ← alloc.slice.Slice.to_vec env.Decl.Insts.CoreCloneClone recs
@@ -72859,7 +72859,7 @@ def inductive.without_rules
   _root_.Aeneas.Std.Result.ok (into_iter_back back)
 
 /-- [leap_kernel::inductive::fresh_universe::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::inductive::fresh_universe::{closure}<'_0, '_1, '_2>}::call_mut]:
-    Source: 'src/inductive.rs', lines 1650:24-1650:66 -/
+    Source: 'src/inductive.rs', lines 1707:24-1707:66 -/
 def
   inductive.fresh_universe.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
   (c : inductive.fresh_universe.closure) (tupled_args : Std.U32) :
@@ -72876,7 +72876,7 @@ def
   _root_.Aeneas.Std.Result.ok (b, c)
 
 /-- [leap_kernel::inductive::fresh_universe::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::inductive::fresh_universe::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/inductive.rs', lines 1650:24-1650:66 -/
+    Source: 'src/inductive.rs', lines 1707:24-1707:66 -/
 def
   inductive.fresh_universe.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
   (c : inductive.fresh_universe.closure) (i : Std.U32) : Result Bool := do
@@ -72886,7 +72886,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::fresh_universe::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::inductive::fresh_universe::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/inductive.rs', lines 1650:24-1650:66 -/
+    Source: 'src/inductive.rs', lines 1707:24-1707:66 -/
 @[reducible]
 def
   inductive.fresh_universe.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool
@@ -72896,7 +72896,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::fresh_universe::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::inductive::fresh_universe::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/inductive.rs', lines 1650:24-1650:66 -/
+    Source: 'src/inductive.rs', lines 1707:24-1707:66 -/
 @[reducible]
 def
   inductive.fresh_universe.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool
@@ -72908,7 +72908,7 @@ def
 }
 
 /-- [leap_kernel::inductive::fresh_universe]: loop 0:
-    Source: 'src/inductive.rs', lines 1650:4-1654:5 -/
+    Source: 'src/inductive.rs', lines 1707:4-1711:5 -/
 @[rust_loop]
 def inductive.fresh_universe_loop
   (ps : Slice Std.U32) (env1 : env.Environment) (s : String) (idx : Std.U64) :
@@ -72930,7 +72930,7 @@ def inductive.fresh_universe_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::fresh_universe]:
-    Source: 'src/inductive.rs', lines 1647:0-1656:1 -/
+    Source: 'src/inductive.rs', lines 1704:0-1713:1 -/
 def inductive.fresh_universe
   (env1 : env.Environment) (ps : Slice Std.U32) :
   Result (Std.U32 × env.Environment)
@@ -72941,7 +72941,7 @@ def inductive.fresh_universe
   env.Environment.name env1 s2
 
 /-- [leap_kernel::inductive::check_ctor::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), alloc::string::String> for leap_kernel::inductive::check_ctor::{closure#1}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 1618:64-1620:9 -/
+    Source: 'src/inductive.rs', lines 1675:64-1677:9 -/
 def
   inductive.check_ctor.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticString.call_once
   (c : inductive.check_ctor.closure_1) (_ : error_ast.Error error.Diagnostic) :
@@ -72972,7 +72972,7 @@ def
   core.hint.must_use s
 
 /-- Trait implementation: [leap_kernel::inductive::check_ctor::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), alloc::string::String> for leap_kernel::inductive::check_ctor::{closure#1}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 1618:64-1620:9 -/
+    Source: 'src/inductive.rs', lines 1675:64-1677:9 -/
 @[reducible]
 def
   inductive.check_ctor.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticString
@@ -72983,7 +72983,7 @@ def
 }
 
 /-- [leap_kernel::inductive::independent::{impl core::ops::function::FnMut<(&'_0 u32,), u32> for leap_kernel::inductive::independent::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 639:13-642:9 -/
+    Source: 'src/inductive.rs', lines 696:13-699:9 -/
 def
   inductive.independent.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32U32.call_mut
   (c : inductive.independent.closure) (tupled_args : Std.U32) :
@@ -72996,7 +72996,7 @@ def
   | _ => _root_.Aeneas.Std.Result.fail panic
 
 /-- [leap_kernel::inductive::independent::{impl core::ops::function::FnOnce<(&'_0 u32,), u32> for leap_kernel::inductive::independent::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 639:13-642:9 -/
+    Source: 'src/inductive.rs', lines 696:13-699:9 -/
 def
   inductive.independent.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32U32.call_once
   (c : inductive.independent.closure) (i : Std.U32) : Result Std.U32 := do
@@ -73006,7 +73006,7 @@ def
   _root_.Aeneas.Std.Result.ok i1
 
 /-- Trait implementation: [leap_kernel::inductive::independent::{impl core::ops::function::FnOnce<(&'_0 u32,), u32> for leap_kernel::inductive::independent::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 639:13-642:9 -/
+    Source: 'src/inductive.rs', lines 696:13-699:9 -/
 @[reducible]
 def inductive.independent.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32U32
   : core.ops.function.FnOnce inductive.independent.closure Std.U32 Std.U32 := {
@@ -73015,7 +73015,7 @@ def inductive.independent.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32U32
 }
 
 /-- Trait implementation: [leap_kernel::inductive::independent::{impl core::ops::function::FnMut<(&'_0 u32,), u32> for leap_kernel::inductive::independent::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 639:13-642:9 -/
+    Source: 'src/inductive.rs', lines 696:13-699:9 -/
 @[reducible]
 def inductive.independent.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32U32
   : core.ops.function.FnMut inductive.independent.closure Std.U32 Std.U32 := {
@@ -73026,7 +73026,7 @@ def inductive.independent.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32U32
 }
 
 /-- [leap_kernel::inductive::independent]: loop 0:
-    Source: 'src/inductive.rs', lines 649:4-674:1 -/
+    Source: 'src/inductive.rs', lines 706:4-731:1 -/
 @[rust_loop]
 def inductive.independent_loop
   (todo : alloc.vec.Vec Std.U32) (t : term.Terms) (e : Std.U32)
@@ -73129,7 +73129,7 @@ def inductive.independent_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::independent]:
-    Source: 'src/inductive.rs', lines 636:0-674:1 -/
+    Source: 'src/inductive.rs', lines 693:0-731:1 -/
 def inductive.independent
   (t : term.Terms) (e : Std.U32) (fields : Slice Std.U32) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -73589,7 +73589,7 @@ def universe.Terms.level_le
   term.Universes.level_le self.u a b
 
 /-- [leap_kernel::inductive::recursive_argument::{impl core::ops::function::FnOnce<((usize, alloc::vec::Vec<u32>),), (u32, alloc::vec::Vec<u32>)> for leap_kernel::inductive::recursive_argument::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 552:63-552:74 -/
+    Source: 'src/inductive.rs', lines 609:63-609:74 -/
 def
   inductive.recursive_argument.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeVecU32PairU32VecU32.call_once
   (c : inductive.recursive_argument.closure)
@@ -73600,7 +73600,7 @@ def
   _root_.Aeneas.Std.Result.ok (i, v)
 
 /-- Trait implementation: [leap_kernel::inductive::recursive_argument::{impl core::ops::function::FnOnce<((usize, alloc::vec::Vec<u32>),), (u32, alloc::vec::Vec<u32>)> for leap_kernel::inductive::recursive_argument::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 552:63-552:74 -/
+    Source: 'src/inductive.rs', lines 609:63-609:74 -/
 @[reducible]
 def
   inductive.recursive_argument.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeVecU32PairU32VecU32
@@ -73627,7 +73627,7 @@ def check.Checker.checked_local
       { self with en := e })
 
 /-- [leap_kernel::inductive::recursive_argument]: loop 0:
-    Source: 'src/inductive.rs', lines 550:12-550:24 -/
+    Source: 'src/inductive.rs', lines 607:12-607:24 -/
 @[rust_loop]
 def inductive.recursive_argument_loop
   (inds : Slice inductive.Ind) (params : Slice Std.U32)
@@ -73675,7 +73675,7 @@ def inductive.recursive_argument_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::recursive_argument]:
-    Source: 'src/inductive.rs', lines 541:0-559:1 -/
+    Source: 'src/inductive.rs', lines 598:0-616:1 -/
 @[reducible]
 def inductive.recursive_argument
   (ck : check.Checker) (e : Std.U32) (inds : Slice inductive.Ind)
@@ -73687,7 +73687,7 @@ def inductive.recursive_argument
     Std.U32) ck.en.env ck.en.context
 
 /-- [leap_kernel::inductive::computed_head::{impl core::ops::function::FnOnce<(&'_0 alloc::sync::Arc<leap_kernel::env::Decl>,), bool> for leap_kernel::inductive::computed_head::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 532:84-536:9 -/
+    Source: 'src/inductive.rs', lines 589:84-593:9 -/
 def
   inductive.computed_head.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcDeclBool.call_once
   (_ : inductive.computed_head.closure) (tupled_args : alloc.sync.Arc env.Decl)
@@ -73710,7 +73710,7 @@ def
   | _ => _root_.Aeneas.Std.Result.ok false
 
 /-- Trait implementation: [leap_kernel::inductive::computed_head::{impl core::ops::function::FnOnce<(&'_0 alloc::sync::Arc<leap_kernel::env::Decl>,), bool> for leap_kernel::inductive::computed_head::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 532:84-536:9 -/
+    Source: 'src/inductive.rs', lines 589:84-593:9 -/
 @[reducible]
 def
   inductive.computed_head.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcDeclBool
@@ -73721,7 +73721,7 @@ def
 }
 
 /-- [leap_kernel::inductive::computed_head]:
-    Source: 'src/inductive.rs', lines 527:0-539:1 -/
+    Source: 'src/inductive.rs', lines 584:0-596:1 -/
 def inductive.computed_head
   (ck : check.Checker) (e : Std.U32) : Result Bool := do
   let (f, _) ← term.Terms.spine ck.en.t e
@@ -73743,7 +73743,7 @@ def inductive.computed_head
   | _ => _root_.Aeneas.Std.Result.ok false
 
 /-- [leap_kernel::inductive::expose_head]:
-    Source: 'src/inductive.rs', lines 494:0-524:1 -/
+    Source: 'src/inductive.rs', lines 552:0-582:1 -/
 def inductive.expose_head
   (ck : check.Checker) (e : Std.U32) :
   Result ((Option Std.U32) × check.Checker)
@@ -73831,8 +73831,225 @@ def inductive.expose_head
       { ck with en := { ck.en with t := t1 } })
   | _ => _root_.Aeneas.Std.Result.ok (none, ck)
 
+/-- [leap_kernel::inductive::projected_field]:
+    Source: 'src/inductive.rs', lines 520:0-546:1 -/
+def inductive.projected_field
+  (t : term.Terms) (env1 : env.Environment) (owner : Std.U32) (index : Std.U32)
+  (receiver : Std.U32) :
+  Result (Option Std.U32)
+  := do
+  let (head, args) ← term.Terms.spine t receiver
+  let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref t
+  let nv ← scope_backend.Storage.view_node s head
+  match nv with
+  | scope_backend.NodeView.Const «name» _ =>
+    let m ← env.Environment.impl.decls env1
+    let o ←
+      storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+        U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
+        core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+        (core.borrow.Borrow.Blanket Std.U32)
+        PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m «name»
+    match o with
+    | some val =>
+      let d ← lift (alloc.sync.Arc.deref val)
+      match d.kind with
+      | env.Kind.Constructor induct params fields =>
+        let i ← lift (UScalar.cast .Usize index)
+        let d1 ← lift (alloc.sync.Arc.deref val)
+        if d1.unsafe_
+        then _root_.Aeneas.Std.Result.ok none
+        else
+          let d2 ← lift (alloc.sync.Arc.deref val)
+          if d2.partial
+          then _root_.Aeneas.Std.Result.ok none
+          else
+            if induct != owner
+            then _root_.Aeneas.Std.Result.ok none
+            else
+              if i >= fields
+              then _root_.Aeneas.Std.Result.ok none
+              else
+                let s1 ←
+                  small_args.Arguments.Insts.CoreOpsDerefDerefSliceU32.deref
+                    args
+                let i1 := Slice.len s1
+                if params > i1
+                then _root_.Aeneas.Std.Result.ok none
+                else
+                  let s2 ←
+                    small_args.Arguments.Insts.CoreOpsDerefDerefSliceU32.deref
+                      args
+                  let i2 := Slice.len s2
+                  let i3 ← lift (Std.Usize.wrapping_sub i2 params)
+                  if i3 != fields
+                  then _root_.Aeneas.Std.Result.ok none
+                  else
+                    let s3 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref t
+                    let sv ← scope_backend.Storage.const_universe_args s3 head
+                    let i4 ←
+                      smallvec.SmallVec.len (ArrayT4.Insts.SmallvecArray
+                        Std.U32) sv
+                    let d3 ← lift (alloc.sync.Arc.deref val)
+                    let i5 := alloc.vec.Vec.len d3.params
+                    if i4 != i5
+                    then _root_.Aeneas.Std.Result.ok none
+                    else
+                      let m1 ← env.Environment.impl.decls env1
+                      let o1 ←
+                        storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
+                          U32.Insts.Leap_kernelStorageStableHash
+                          U32.Insts.CoreHashHash core.cmp.EqU32
+                          U32.Insts.Leap_kernelStorageStableHash
+                          (core.borrow.Borrow.Blanket Std.U32)
+                          PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m1
+                          owner
+                      match o1 with
+                      | some val1 =>
+                        let d4 ← lift (alloc.sync.Arc.deref val1)
+                        match d4.kind with
+                        | env.Kind.Inductive np indices ctors _ _ _ _ result _
+                          =>
+                          let d5 ← lift (alloc.sync.Arc.deref val1)
+                          if d5.unsafe_
+                          then _root_.Aeneas.Std.Result.ok none
+                          else
+                            let d6 ← lift (alloc.sync.Arc.deref val1)
+                            if d6.partial
+                            then _root_.Aeneas.Std.Result.ok none
+                            else
+                              let d7 ← lift (alloc.sync.Arc.deref val1)
+                              let i6 := alloc.vec.Vec.len d7.params
+                              let d8 ← lift (alloc.sync.Arc.deref val)
+                              let i7 := alloc.vec.Vec.len d8.params
+                              if i6 != i7
+                              then _root_.Aeneas.Std.Result.ok none
+                              else
+                                if np != params
+                                then _root_.Aeneas.Std.Result.ok none
+                                else
+                                  if indices != 0#usize
+                                  then _root_.Aeneas.Std.Result.ok none
+                                  else
+                                    let i8 := alloc.vec.Vec.len ctors
+                                    if i8 != 1#usize
+                                    then _root_.Aeneas.Std.Result.ok none
+                                    else
+                                      let i9 ←
+                                        alloc.vec.Vec.index
+                                          (core.slice.index.SliceIndexUsizeSlice
+                                          Std.U32) ctors 0#usize
+                                      if i9 != «name»
+                                      then _root_.Aeneas.Std.Result.ok none
+                                      else
+                                        let b ← term.Terms.positive t result
+                                        if b
+                                        then
+                                          let s4 ←
+                                            small_args.Arguments.Insts.CoreOpsDerefDerefSliceU32.deref
+                                              args
+                                          let i10 ←
+                                            lift (Std.Usize.wrapping_add params
+                                              i)
+                                          let i11 ← Slice.index_usize s4 i10
+                                          _root_.Aeneas.Std.Result.ok (some
+                                            i11)
+                                        else _root_.Aeneas.Std.Result.ok none
+                        | _ => _root_.Aeneas.Std.Result.ok none
+                      | none => _root_.Aeneas.Std.Result.ok none
+      | _ => _root_.Aeneas.Std.Result.ok none
+    | none => _root_.Aeneas.Std.Result.ok none
+  | _ => _root_.Aeneas.Std.Result.ok none
+
+/-- [leap_kernel::inductive::expose_step]: loop 1:
+    Source: 'src/inductive.rs', lines 507:4-514:5 -/
+@[rust_loop]
+def inductive.expose_step_loop0_loop0
+  (outer : alloc.vec.Vec Std.U32) (c : check.Checker) (next : Std.U32) :
+  Result (_root_.Sum (check.Checker × Std.U32) check.Checker)
+  := do
+  let (o, outer1) ← alloc.vec.Vec.pop alloc.alloc.Global outer
+  match o with
+  | none => _root_.Aeneas.Std.Result.ok (Sum.inl (c, next))
+  | some parent =>
+    let (f, args) ← term.Terms.spine c.en.t parent
+    let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref c.en.t
+    let nv ← scope_backend.Storage.view_node s f
+    match nv with
+    | scope_backend.NodeView.Proj owner index _ =>
+      let (proj, t) ←
+        term.Terms.node c.en.t (expr_ast.Node.Proj owner index next)
+      let s1 ← small_args.Arguments.Insts.CoreOpsDerefDerefSliceU32.deref args
+      let (next1, t1) ← term.Terms.apps t proj s1
+      inductive.expose_step_loop0_loop0 outer1
+        { c with en := { c.en with t := t1 } } next1
+    | _ => _root_.Aeneas.Std.Result.ok (Sum.inr c)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::inductive::expose_step]: loop 0:
+    Source: 'src/inductive.rs', lines 493:8-516:1 -/
+@[rust_loop]
+def inductive.expose_step_loop0
+  (c : check.Checker) (e : Std.U32) (outer : alloc.vec.Vec Std.U32)
+  (e1 : env.Environment) (c1 : synthetic.Context) :
+  Result ((Option Std.U32) × check.Checker)
+  := do
+  let (o, ck) ← inductive.expose_head c e
+  let s : _root_.Sum _ (_root_.Sum _ ((Option Std.U32) × _)) ←
+    match o with
+    | none =>
+      do
+      let (f, _) ← term.Terms.head_arity ck.en.t e
+      let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref ck.en.t
+      let nv ← scope_backend.Storage.view_node s1 f
+      match nv with
+      | scope_backend.NodeView.Proj owner index receiver =>
+        let o1 ←
+          inductive.projected_field ck.en.t ck.en.env owner index receiver
+        match o1 with
+        | none =>
+          let outer1 ← alloc.vec.Vec.push outer e
+          _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (ck, receiver, outer1,
+            e1, c1)))
+        | some field =>
+          let (_, args) ← term.Terms.spine ck.en.t e
+          let s2 ←
+            small_args.Arguments.Insts.CoreOpsDerefDerefSliceU32.deref args
+          let (next, t) ← term.Terms.apps ck.en.t field s2
+          _root_.Aeneas.Std.Result.ok (Sum.inl
+            ({ ck with en := { ck.en with t } }, next))
+      | _ => _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr (none, ck)))
+    | some head => _root_.Aeneas.Std.Result.ok (Sum.inl (ck, head))
+  match s with
+  | Sum.inl p =>
+    let (ck1, next) := p
+    let s1 : _root_.Sum (check.Checker × Std.U32) check.Checker ←
+      inductive.expose_step_loop0_loop0 outer ck1 next
+    match s1 with
+    | Sum.inl p1 =>
+      let (c2, next1) := p1
+      _root_.Aeneas.Std.Result.ok (some next1, c2)
+    | Sum.inr c2 => _root_.Aeneas.Std.Result.ok (none, c2)
+  | Sum.inr s1 =>
+    match s1 with
+    | Sum.inl t =>
+      let (c2, i, v, e2, c3) := t
+      inductive.expose_step_loop0 c2 i v e2 c3
+    | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::inductive::expose_step]:
+    Source: 'src/inductive.rs', lines 490:0-516:1 -/
+@[reducible]
+def inductive.expose_step
+  (ck : check.Checker) (e : Std.U32) :
+  Result ((Option Std.U32) × check.Checker)
+  := do
+  inductive.expose_step_loop0 ck e (alloc.vec.Vec.new Std.U32) ck.en.env
+    ck.en.context
+
 /-- [leap_kernel::inductive::positive::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::positive::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 450:32-450:44 -/
+    Source: 'src/inductive.rs', lines 448:32-448:44 -/
 def
   inductive.positive.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32.call_mut
   (_ : inductive.positive.closure) (tupled_args : inductive.Ind) :
@@ -73841,7 +74058,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d.name, ())
 
 /-- [leap_kernel::inductive::positive::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::positive::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 450:32-450:44 -/
+    Source: 'src/inductive.rs', lines 448:32-448:44 -/
 def
   inductive.positive.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32.call_once
   (_ : inductive.positive.closure) (i : inductive.Ind) : Result Std.U32 := do
@@ -73851,7 +74068,7 @@ def
   _root_.Aeneas.Std.Result.ok i1
 
 /-- Trait implementation: [leap_kernel::inductive::positive::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::positive::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 450:32-450:44 -/
+    Source: 'src/inductive.rs', lines 448:32-448:44 -/
 @[reducible]
 def inductive.positive.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32 :
   core.ops.function.FnOnce inductive.positive.closure inductive.Ind Std.U32
@@ -73861,7 +74078,7 @@ def inductive.positive.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32 :
 }
 
 /-- Trait implementation: [leap_kernel::inductive::positive::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::positive::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 450:32-450:44 -/
+    Source: 'src/inductive.rs', lines 448:32-448:44 -/
 @[reducible]
 def inductive.positive.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32 :
   core.ops.function.FnMut inductive.positive.closure inductive.Ind Std.U32 := {
@@ -73872,7 +74089,7 @@ def inductive.positive.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32 :
 }
 
 /-- [leap_kernel::inductive::positive]: loop 0:
-    Source: 'src/inductive.rs', lines 452:12-455:9 -/
+    Source: 'src/inductive.rs', lines 450:12-453:9 -/
 @[rust_loop]
 def inductive.positive_loop
   (inds : Slice inductive.Ind) (params : Slice Std.U32)
@@ -73898,7 +74115,7 @@ def inductive.positive_loop
       else _root_.Aeneas.Std.Result.ok (Sum.inl ())
   match s1 with
   | Sum.inl _ =>
-    let (o, ck) ← inductive.expose_head c e
+    let (o, ck) ← inductive.expose_step c e
     let s2 : _root_.Sum _ ((core.result.Result (Option (Std.U32 ×
       (alloc.vec.Vec Std.U32))) (error_ast.Error error.Diagnostic)) × _) ←
       match o with
@@ -74122,7 +74339,7 @@ def inductive.positive_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::positive]:
-    Source: 'src/inductive.rs', lines 440:0-488:1 -/
+    Source: 'src/inductive.rs', lines 438:0-486:1 -/
 def inductive.positive
   (ck : check.Checker) (e : Std.U32) (inds : Slice inductive.Ind)
   (params : Slice Std.U32) (levels : Slice Std.U32) (earlier : Slice Std.U32)
@@ -74155,7 +74372,7 @@ def check.Checker.annotation
   _root_.Aeneas.Std.Result.ok i2
 
 /-- [leap_kernel::inductive::check_ctor::{impl core::ops::function::FnMut<(&'_13 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::check_ctor::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, '_6, '_7, '_8, '_9, '_10, '_11, '_12>}::call_mut]: loop 0:
-    Source: 'src/inductive.rs', lines 1601:16-1603:17 -/
+    Source: 'src/inductive.rs', lines 1658:16-1660:17 -/
 @[rust_loop]
 def
   inductive.check_ctor.closure.Insts.CoreOpsFunctionFnMutTupleMut13CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut_loop
@@ -74172,7 +74389,7 @@ def
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_ctor::{impl core::ops::function::FnMut<(&'_13 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::check_ctor::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, '_6, '_7, '_8, '_9, '_10, '_11, '_12>}::call_mut]:
-    Source: 'src/inductive.rs', lines 1563:44-1611:5 -/
+    Source: 'src/inductive.rs', lines 1620:44-1668:5 -/
 def
   inductive.check_ctor.closure.Insts.CoreOpsFunctionFnMutTupleMut13CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
   (c : inductive.check_ctor.closure)
@@ -74680,7 +74897,7 @@ def check.Checker.telescope01check_ctorclosure
     s2, v1, s3, b1, v2), (i, s, c, v, i1, f, s1, s2, v1, s3, b, v5))
 
 /-- [leap_kernel::inductive::check_ctor]: loop 0:
-    Source: 'src/inductive.rs', lines 1617:4-1630:1 -/
+    Source: 'src/inductive.rs', lines 1674:4-1687:1 -/
 @[rust_loop]
 def inductive.check_ctor_loop
   (inds : Slice inductive.Ind) (ck : check.Checker) (c : inductive.Ctor)
@@ -74780,7 +74997,7 @@ def inductive.check_ctor_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_ctor]:
-    Source: 'src/inductive.rs', lines 1547:0-1630:1 -/
+    Source: 'src/inductive.rs', lines 1604:0-1687:1 -/
 def inductive.check_ctor
   (ck : check.Checker) (c : inductive.Ctor) (inds : Slice inductive.Ind)
   (params : Slice Std.U32) (levels : Slice Std.U32) (result : Std.U32)
@@ -74854,7 +75071,7 @@ def inductive.check_ctor
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, ck1)
 
 /-- [leap_kernel::inductive::check_ctors]: loop 0:
-    Source: 'src/inductive.rs', lines 1528:13-1542:1 -/
+    Source: 'src/inductive.rs', lines 1585:13-1599:1 -/
 @[rust_loop]
 def inductive.check_ctors_loop
   (inds : Slice inductive.Ind) (params : Slice Std.U32)
@@ -74889,7 +75106,7 @@ def inductive.check_ctors_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_ctors]:
-    Source: 'src/inductive.rs', lines 1516:0-1542:1 -/
+    Source: 'src/inductive.rs', lines 1573:0-1599:1 -/
 def inductive.check_ctors
   (ck : check.Checker) (ctors : Slice inductive.Ctor)
   (inds : Slice inductive.Ind) (params : Slice Std.U32)
@@ -74906,7 +75123,7 @@ def inductive.check_ctors
     false (alloc.vec.Vec.new (alloc.vec.Vec (Option (Std.U32 × Std.Usize))))
 
 /-- [leap_kernel::inductive::ctors_of]: loop 0:
-    Source: 'src/inductive.rs', lines 1491:4-1495:5 -/
+    Source: 'src/inductive.rs', lines 1548:4-1552:5 -/
 @[rust_loop]
 def inductive.ctors_of_loop
   (iter : core.slice.iter.Iter inductive.Ctor) (induct : Std.U32)
@@ -74925,7 +75142,7 @@ def inductive.ctors_of_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::ctors_of]:
-    Source: 'src/inductive.rs', lines 1489:0-1497:1 -/
+    Source: 'src/inductive.rs', lines 1546:0-1554:1 -/
 def inductive.ctors_of
   (ctors : Slice inductive.Ctor) (induct : Std.U32) :
   Result (alloc.vec.Vec Std.U32)
@@ -74936,7 +75153,7 @@ def inductive.ctors_of
   inductive.ctors_of_loop iter induct (alloc.vec.Vec.new Std.U32)
 
 /-- [leap_kernel::inductive::declare_checked_inductives]: loop 0:
-    Source: 'src/inductive.rs', lines 1464:4-1487:1 -/
+    Source: 'src/inductive.rs', lines 1521:4-1544:1 -/
 @[rust_loop]
 def inductive.declare_checked_inductives_loop
   (inds : Slice inductive.Ind) (ctors : Slice inductive.Ctor)
@@ -75011,7 +75228,7 @@ def inductive.declare_checked_inductives_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::declare_checked_inductives]:
-    Source: 'src/inductive.rs', lines 1452:0-1487:1 -/
+    Source: 'src/inductive.rs', lines 1509:0-1544:1 -/
 def inductive.declare_checked_inductives
   (input : parse.Input) (inds : Slice inductive.Ind)
   (ctors : Slice inductive.Ctor) (names : Slice Std.U32) (recursive : Bool)
@@ -75048,7 +75265,7 @@ def inductive.declare_checked_inductives
     | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::inductive::has_recursive_ctor]: loop 1:
-    Source: 'src/inductive.rs', lines 1439:8-1442:9 -/
+    Source: 'src/inductive.rs', lines 1496:8-1499:9 -/
 @[rust_loop]
 def inductive.has_recursive_ctor_loop0_loop0
   (t : term.Terms) (todo : alloc.vec.Vec Std.U32) (ty : Std.U32) :
@@ -75064,7 +75281,7 @@ def inductive.has_recursive_ctor_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::has_recursive_ctor]: loop 0:
-    Source: 'src/inductive.rs', lines 1437:4-1443:5 -/
+    Source: 'src/inductive.rs', lines 1494:4-1500:5 -/
 @[rust_loop]
 def inductive.has_recursive_ctor_loop0
   (iter : core.slice.iter.Iter inductive.Ctor) (t : term.Terms)
@@ -75080,7 +75297,7 @@ def inductive.has_recursive_ctor_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::has_recursive_ctor]:
-    Source: 'src/inductive.rs', lines 1435:0-1449:1 -/
+    Source: 'src/inductive.rs', lines 1492:0-1506:1 -/
 def inductive.has_recursive_ctor
   (t : term.Terms) (env1 : env.Environment) (ctors : Slice inductive.Ctor)
   (names : Slice Std.U32) :
@@ -75102,7 +75319,7 @@ def inductive.has_recursive_ctor
     _root_.Aeneas.Std.Result.ok b1
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Recursors<'_0>}::rule]: loop 0:
-    Source: 'src/inductive.rs', lines 1951:8-1960:9 -/
+    Source: 'src/inductive.rs', lines 2008:8-2017:9 -/
 @[rust_loop]
 def inductive.Recursors.rule_loop
   (self : inductive.Recursors)
@@ -75134,7 +75351,7 @@ def inductive.Recursors.rule_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Recursors<'_0>}::rule]:
-    Source: 'src/inductive.rs', lines 1942:4-1972:5 -/
+    Source: 'src/inductive.rs', lines 1999:4-2029:5 -/
 def inductive.Recursors.rule
   (self : inductive.Recursors) (ck : check.Checker) (ctor : Std.U32)
   (fields : Slice Std.U32)
@@ -75159,7 +75376,7 @@ def inductive.Recursors.rule
   _root_.Aeneas.Std.Result.ok ({ ctor, nfields := i, rhs := rhs5 }, ck4)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Recursors<'_0>}::rules]: loop 0:
-    Source: 'src/inductive.rs', lines 1933:8-1939:9 -/
+    Source: 'src/inductive.rs', lines 1990:8-1996:9 -/
 @[rust_loop]
 def inductive.Recursors.rules_loop
   (self : inductive.Recursors)
@@ -75195,7 +75412,7 @@ def inductive.Recursors.rules_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Recursors<'_0>}::rules]:
-    Source: 'src/inductive.rs', lines 1924:4-1941:5 -/
+    Source: 'src/inductive.rs', lines 1981:4-1998:5 -/
 def inductive.Recursors.rules
   (self : inductive.Recursors) (ck : check.Checker) (induct : Std.U32)
   (ctors : Slice inductive.Ctor)
@@ -75215,7 +75432,7 @@ def inductive.Recursors.rules
     (alloc.vec.Vec.new env.Rule)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Recursors<'_0>}::declarations]: loop 0:
-    Source: 'src/inductive.rs', lines 1891:8-1919:9 -/
+    Source: 'src/inductive.rs', lines 1948:8-1976:9 -/
 @[rust_loop]
 def inductive.Recursors.declarations_loop
   (self : inductive.Recursors) (inds : Slice inductive.Ind)
@@ -75274,7 +75491,7 @@ def inductive.Recursors.declarations_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Recursors<'_0>}::declarations]:
-    Source: 'src/inductive.rs', lines 1881:4-1921:5 -/
+    Source: 'src/inductive.rs', lines 1938:4-1978:5 -/
 def inductive.Recursors.declarations
   (self : inductive.Recursors) (ck : check.Checker)
   (inds : Slice inductive.Ind) (infos : Slice inductive.Info)
@@ -75291,7 +75508,7 @@ def inductive.Recursors.declarations
     self.k ck (alloc.vec.Vec.new env.Decl) 0#usize
 
 /-- [leap_kernel::inductive::minor_premise::{impl core::ops::function::FnMut<(&'_2 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::minor_premise::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 1817:55-1824:13 -/
+    Source: 'src/inductive.rs', lines 1874:55-1881:13 -/
 def
   inductive.minor_premise.closure.Insts.CoreOpsFunctionFnMutTupleMut2CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
   (c : inductive.minor_premise.closure)
@@ -75317,7 +75534,7 @@ def
       _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, tupled_args1, c)
 
 /-- [leap_kernel::inductive::minor_premise::{impl core::ops::function::FnOnce<(&'_2 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::minor_premise::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 1817:55-1824:13 -/
+    Source: 'src/inductive.rs', lines 1874:55-1881:13 -/
 def
   inductive.minor_premise.closure.Insts.CoreOpsFunctionFnOnceTupleMut2CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_once
   (c : inductive.minor_premise.closure)
@@ -75331,7 +75548,7 @@ def
   _root_.Aeneas.Std.Result.ok (r, c1)
 
 /-- Trait implementation: [leap_kernel::inductive::minor_premise::{impl core::ops::function::FnOnce<(&'_2 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::minor_premise::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 1817:55-1824:13 -/
+    Source: 'src/inductive.rs', lines 1874:55-1881:13 -/
 @[reducible]
 def
   inductive.minor_premise.closure.Insts.CoreOpsFunctionFnOnceTupleMut2CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic
@@ -75343,7 +75560,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::minor_premise::{impl core::ops::function::FnMut<(&'_2 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::minor_premise::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 1817:55-1824:13 -/
+    Source: 'src/inductive.rs', lines 1874:55-1881:13 -/
 @[reducible]
 def
   inductive.minor_premise.closure.Insts.CoreOpsFunctionFnMutTupleMut2CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic
@@ -75357,7 +75574,7 @@ def
 }
 
 /-- [leap_kernel::inductive::ctor_fields::{impl core::ops::function::FnMut<(&'_1 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::ctor_fields::{closure#1}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 680:21-683:5 -/
+    Source: 'src/inductive.rs', lines 737:21-740:5 -/
 def
   inductive.ctor_fields.closure_1.Insts.CoreOpsFunctionFnMutTupleMut1CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
   (_ : inductive.ctor_fields.closure_1)
@@ -75376,7 +75593,7 @@ def
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, tupled_args1, ())
 
 /-- [leap_kernel::inductive::ctor_fields::{impl core::ops::function::FnOnce<(&'_1 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::ctor_fields::{closure#1}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 680:21-683:5 -/
+    Source: 'src/inductive.rs', lines 737:21-740:5 -/
 def
   inductive.ctor_fields.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut1CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_once
   (_ : inductive.ctor_fields.closure_1)
@@ -75390,7 +75607,7 @@ def
   _root_.Aeneas.Std.Result.ok (r, c)
 
 /-- Trait implementation: [leap_kernel::inductive::ctor_fields::{impl core::ops::function::FnOnce<(&'_1 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::ctor_fields::{closure#1}<'_0>}]
-    Source: 'src/inductive.rs', lines 680:21-683:5 -/
+    Source: 'src/inductive.rs', lines 737:21-740:5 -/
 @[reducible]
 def
   inductive.ctor_fields.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut1CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic
@@ -75402,7 +75619,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::ctor_fields::{impl core::ops::function::FnMut<(&'_1 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::ctor_fields::{closure#1}<'_0>}]
-    Source: 'src/inductive.rs', lines 680:21-683:5 -/
+    Source: 'src/inductive.rs', lines 737:21-740:5 -/
 @[reducible]
 def
   inductive.ctor_fields.closure_1.Insts.CoreOpsFunctionFnMutTupleMut1CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic
@@ -75416,7 +75633,7 @@ def
 }
 
 /-- [leap_kernel::inductive::ctor_fields::{impl core::ops::function::FnMut<(&'_2 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::ctor_fields::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 676:40-676:79 -/
+    Source: 'src/inductive.rs', lines 733:40-733:79 -/
 def
   inductive.ctor_fields.closure.Insts.CoreOpsFunctionFnMutTupleMut2CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
   (c : inductive.ctor_fields.closure)
@@ -75431,7 +75648,7 @@ def
   _root_.Aeneas.Std.Result.ok (core.result.Result.Ok o1, c1, c)
 
 /-- [leap_kernel::inductive::ctor_fields::{impl core::ops::function::FnOnce<(&'_2 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::ctor_fields::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 676:40-676:79 -/
+    Source: 'src/inductive.rs', lines 733:40-733:79 -/
 def
   inductive.ctor_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut2CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_once
   (c : inductive.ctor_fields.closure)
@@ -75445,7 +75662,7 @@ def
   _root_.Aeneas.Std.Result.ok (r, c1)
 
 /-- Trait implementation: [leap_kernel::inductive::ctor_fields::{impl core::ops::function::FnOnce<(&'_2 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::ctor_fields::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 676:40-676:79 -/
+    Source: 'src/inductive.rs', lines 733:40-733:79 -/
 @[reducible]
 def
   inductive.ctor_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut2CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic
@@ -75457,7 +75674,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::ctor_fields::{impl core::ops::function::FnMut<(&'_2 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::ctor_fields::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 676:40-676:79 -/
+    Source: 'src/inductive.rs', lines 733:40-733:79 -/
 @[reducible]
 def
   inductive.ctor_fields.closure.Insts.CoreOpsFunctionFnMutTupleMut2CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic
@@ -75471,7 +75688,7 @@ def
 }
 
 /-- [leap_kernel::inductive::ctor_fields]:
-    Source: 'src/inductive.rs', lines 675:0-684:1 -/
+    Source: 'src/inductive.rs', lines 732:0-741:1 -/
 def inductive.ctor_fields
   (ck : check.Checker) (c : inductive.Ctor) (params : Slice Std.U32) :
   Result ((core.result.Result ((alloc.vec.Vec Std.U32) × Std.U32)
@@ -75500,7 +75717,7 @@ def inductive.ctor_fields
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, ck1)
 
 /-- [leap_kernel::inductive::minor_premise]: loop 0:
-    Source: 'src/inductive.rs', lines 1813:4-1843:1 -/
+    Source: 'src/inductive.rs', lines 1870:4-1900:1 -/
 @[rust_loop]
 def inductive.minor_premise_loop
   (inds : Slice inductive.Ind) (params : Slice Std.U32)
@@ -75679,7 +75896,7 @@ def inductive.minor_premise_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::minor_premise]:
-    Source: 'src/inductive.rs', lines 1791:0-1843:1 -/
+    Source: 'src/inductive.rs', lines 1848:0-1900:1 -/
 def inductive.minor_premise
   (ck : check.Checker) (c : inductive.Ctor)
   (shapes : Slice (Option (Std.U32 × Std.Usize))) (inds : Slice inductive.Ind)
@@ -75752,7 +75969,7 @@ def inductive.minor_premise
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, ck1)
 
 /-- [leap_kernel::inductive::minor_premises]: loop 0:
-    Source: 'src/inductive.rs', lines 1859:18-1865:1 -/
+    Source: 'src/inductive.rs', lines 1916:18-1922:1 -/
 @[rust_loop]
 def inductive.minor_premises_loop
   (inds : Slice inductive.Ind) (params : Slice Std.U32)
@@ -75791,7 +76008,7 @@ def inductive.minor_premises_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::minor_premises]:
-    Source: 'src/inductive.rs', lines 1848:0-1865:1 -/
+    Source: 'src/inductive.rs', lines 1905:0-1922:1 -/
 def inductive.minor_premises
   (ck : check.Checker) (ctors : Slice inductive.Ctor)
   (shapes : Slice (alloc.vec.Vec (Option (Std.U32 × Std.Usize))))
@@ -75814,7 +76031,7 @@ def inductive.minor_premises
     (alloc.vec.Vec Std.U32)))))
 
 /-- [leap_kernel::inductive::index_locals]: loop 0:
-    Source: 'src/inductive.rs', lines 1736:13-1736:26 -/
+    Source: 'src/inductive.rs', lines 1793:13-1793:26 -/
 @[rust_loop]
 def inductive.index_locals_loop
   (c : check.Checker) (ty : Std.U32) (indices : alloc.vec.Vec Std.U32)
@@ -75856,7 +76073,7 @@ def inductive.index_locals_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::index_locals]:
-    Source: 'src/inductive.rs', lines 1733:0-1745:1 -/
+    Source: 'src/inductive.rs', lines 1790:0-1802:1 -/
 @[reducible]
 def inductive.index_locals
   (ck : check.Checker) (ty : Std.U32) :
@@ -75867,7 +76084,7 @@ def inductive.index_locals
     ck.en.context
 
 /-- [leap_kernel::inductive::instantiate_pis]: loop 0:
-    Source: 'src/inductive.rs', lines 1726:14-1731:1 -/
+    Source: 'src/inductive.rs', lines 1783:14-1788:1 -/
 @[rust_loop]
 def inductive.instantiate_pis_loop
   (iter : core.slice.iter.Iter Std.U32) (c : check.Checker) (ty : Std.U32) :
@@ -75890,7 +76107,7 @@ def inductive.instantiate_pis_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::instantiate_pis]:
-    Source: 'src/inductive.rs', lines 1725:0-1731:1 -/
+    Source: 'src/inductive.rs', lines 1782:0-1788:1 -/
 def inductive.instantiate_pis
   (ck : check.Checker) (ty : Std.U32) (values : Slice Std.U32) :
   Result ((core.result.Result Std.U32 (error_ast.Error error.Diagnostic)) ×
@@ -75902,7 +76119,7 @@ def inductive.instantiate_pis
   inductive.instantiate_pis_loop iter ck ty
 
 /-- [leap_kernel::inductive::motive_info]:
-    Source: 'src/inductive.rs', lines 1746:0-1771:1 -/
+    Source: 'src/inductive.rs', lines 1803:0-1828:1 -/
 def inductive.motive_info
   (ck : check.Checker) (i : inductive.Ind) (params : Slice Std.U32)
   (levels : Slice Std.U32) (elim : Std.U32) :
@@ -75955,7 +76172,7 @@ def inductive.motive_info
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, ck1)
 
 /-- [leap_kernel::inductive::motive_infos]: loop 0:
-    Source: 'src/inductive.rs', lines 1780:13-1784:1 -/
+    Source: 'src/inductive.rs', lines 1837:13-1841:1 -/
 @[rust_loop]
 def inductive.motive_infos_loop
   (params : Slice Std.U32) (levels : Slice Std.U32)
@@ -75978,7 +76195,7 @@ def inductive.motive_infos_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::motive_infos]:
-    Source: 'src/inductive.rs', lines 1772:0-1784:1 -/
+    Source: 'src/inductive.rs', lines 1829:0-1841:1 -/
 def inductive.motive_infos
   (ck : check.Checker) (inds : Slice inductive.Ind) (params : Slice Std.U32)
   (levels : Slice Std.U32) (elim : Std.U32) :
@@ -75992,7 +76209,7 @@ def inductive.motive_infos
     inductive.Info)
 
 /-- [leap_kernel::inductive::binder_locals]: loop 0:
-    Source: 'src/inductive.rs', lines 1715:4-1723:1 -/
+    Source: 'src/inductive.rs', lines 1772:4-1780:1 -/
 @[rust_loop]
 def inductive.binder_locals_loop
   (iter : core.ops.range.Range Std.Usize) (c : check.Checker) (ty : Std.U32)
@@ -76024,7 +76241,7 @@ def inductive.binder_locals_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::binder_locals]:
-    Source: 'src/inductive.rs', lines 1713:0-1723:1 -/
+    Source: 'src/inductive.rs', lines 1770:0-1780:1 -/
 @[reducible]
 def inductive.binder_locals
   (ck : check.Checker) (ty : Std.U32) (n : Std.Usize) :
@@ -76035,7 +76252,7 @@ def inductive.binder_locals
     (alloc.vec.Vec.new Std.U32)
 
 /-- [leap_kernel::inductive::recursor_declarations::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Info,), u32> for leap_kernel::inductive::recursor_declarations::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 1369:35-1369:53 -/
+    Source: 'src/inductive.rs', lines 1426:35-1426:53 -/
 def
   inductive.recursor_declarations.closure.Insts.CoreOpsFunctionFnMutTupleShared0InfoU32.call_mut
   (_ : inductive.recursor_declarations.closure) (tupled_args : inductive.Info)
@@ -76045,7 +76262,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.motive, ())
 
 /-- [leap_kernel::inductive::recursor_declarations::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Info,), u32> for leap_kernel::inductive::recursor_declarations::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 1369:35-1369:53 -/
+    Source: 'src/inductive.rs', lines 1426:35-1426:53 -/
 def
   inductive.recursor_declarations.closure.Insts.CoreOpsFunctionFnOnceTupleShared0InfoU32.call_once
   (_ : inductive.recursor_declarations.closure) (i : inductive.Info) :
@@ -76057,7 +76274,7 @@ def
   _root_.Aeneas.Std.Result.ok i1
 
 /-- Trait implementation: [leap_kernel::inductive::recursor_declarations::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Info,), u32> for leap_kernel::inductive::recursor_declarations::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 1369:35-1369:53 -/
+    Source: 'src/inductive.rs', lines 1426:35-1426:53 -/
 @[reducible]
 def
   inductive.recursor_declarations.closure.Insts.CoreOpsFunctionFnOnceTupleShared0InfoU32
@@ -76068,7 +76285,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::recursor_declarations::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Info,), u32> for leap_kernel::inductive::recursor_declarations::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 1369:35-1369:53 -/
+    Source: 'src/inductive.rs', lines 1426:35-1426:53 -/
 @[reducible]
 def
   inductive.recursor_declarations.closure.Insts.CoreOpsFunctionFnMutTupleShared0InfoU32
@@ -76081,7 +76298,7 @@ def
 }
 
 /-- [leap_kernel::inductive::recursor_declarations]:
-    Source: 'src/inductive.rs', lines 1354:0-1381:1 -/
+    Source: 'src/inductive.rs', lines 1411:0-1438:1 -/
 def inductive.recursor_declarations
   (ck : check.Checker) (inds : Slice inductive.Ind)
   (ctors : Slice inductive.Ctor)
@@ -76186,7 +76403,7 @@ def check.Checker.is_prop
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, { self with en })
 
 /-- [leap_kernel::inductive::has_unfixed_data_field]: loop 0:
-    Source: 'src/inductive.rs', lines 1637:4-1644:1 -/
+    Source: 'src/inductive.rs', lines 1694:4-1701:1 -/
 @[rust_loop]
 def inductive.has_unfixed_data_field_loop
   (iter : alloc.vec.into_iter.IntoIter Std.U32) (ck : check.Checker)
@@ -76215,7 +76432,7 @@ def inductive.has_unfixed_data_field_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::has_unfixed_data_field]:
-    Source: 'src/inductive.rs', lines 1633:0-1644:1 -/
+    Source: 'src/inductive.rs', lines 1690:0-1701:1 -/
 def inductive.has_unfixed_data_field
   (ck : check.Checker) (c : inductive.Ctor) (params : Slice Std.U32) :
   Result ((core.result.Result Bool (error_ast.Error error.Diagnostic)) ×
@@ -76239,7 +76456,7 @@ def inductive.has_unfixed_data_field
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, ck1)
 
 /-- [leap_kernel::inductive::eliminates_only_into_prop]:
-    Source: 'src/inductive.rs', lines 1334:0-1349:1 -/
+    Source: 'src/inductive.rs', lines 1391:0-1406:1 -/
 def inductive.eliminates_only_into_prop
   (ck : check.Checker) (inds : Slice inductive.Ind)
   (ctors : Slice inductive.Ctor) (params : Slice Std.U32) (result : Std.U32) :
@@ -76265,7 +76482,7 @@ def inductive.eliminates_only_into_prop
   else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (! b), ck)
 
 /-- [leap_kernel::inductive::generate_inner::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::generate_inner::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 1240:32-1240:44 -/
+    Source: 'src/inductive.rs', lines 1297:32-1297:44 -/
 def
   inductive.generate_inner.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32.call_mut
   (_ : inductive.generate_inner.closure) (tupled_args : inductive.Ind) :
@@ -76274,7 +76491,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d.name, ())
 
 /-- [leap_kernel::inductive::generate_inner::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::generate_inner::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 1240:32-1240:44 -/
+    Source: 'src/inductive.rs', lines 1297:32-1297:44 -/
 def
   inductive.generate_inner.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32.call_once
   (_ : inductive.generate_inner.closure) (i : inductive.Ind) :
@@ -76286,7 +76503,7 @@ def
   _root_.Aeneas.Std.Result.ok i1
 
 /-- Trait implementation: [leap_kernel::inductive::generate_inner::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::generate_inner::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 1240:32-1240:44 -/
+    Source: 'src/inductive.rs', lines 1297:32-1297:44 -/
 @[reducible]
 def
   inductive.generate_inner.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32
@@ -76297,7 +76514,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::generate_inner::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::generate_inner::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 1240:32-1240:44 -/
+    Source: 'src/inductive.rs', lines 1297:32-1297:44 -/
 @[reducible]
 def
   inductive.generate_inner.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32
@@ -76331,7 +76548,7 @@ def term.Terms.max
   _root_.Aeneas.Std.Result.ok (i, { self with u })
 
 /-- [leap_kernel::inductive::type_former_telescope]: loop 0:
-    Source: 'src/inductive.rs', lines 1671:4-1705:1 -/
+    Source: 'src/inductive.rs', lines 1728:4-1762:1 -/
 @[rust_loop]
 def inductive.type_former_telescope_loop
   (ck : check.Checker) (ty : Std.U32) (np : Std.Usize) (first : Bool)
@@ -76483,7 +76700,7 @@ def inductive.type_former_telescope_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::type_former_telescope]:
-    Source: 'src/inductive.rs', lines 1661:0-1705:1 -/
+    Source: 'src/inductive.rs', lines 1718:0-1762:1 -/
 def inductive.type_former_telescope
   (ck : check.Checker) (ty : Std.U32) (np : Std.Usize) (first : Bool)
   (params : alloc.vec.Vec Std.U32) :
@@ -76544,7 +76761,7 @@ def check.Checker.ensure_sort
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self1)
 
 /-- [leap_kernel::inductive::check_type_formers]: loop 0:
-    Source: 'src/inductive.rs', lines 1415:4-1433:1 -/
+    Source: 'src/inductive.rs', lines 1472:4-1490:1 -/
 @[rust_loop]
 def inductive.check_type_formers_loop
   (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter
@@ -76623,7 +76840,7 @@ def inductive.check_type_formers_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_type_formers]:
-    Source: 'src/inductive.rs', lines 1407:0-1433:1 -/
+    Source: 'src/inductive.rs', lines 1464:0-1490:1 -/
 def inductive.check_type_formers
   (ck : check.Checker) (inds : Slice inductive.Ind) (np : Std.Usize)
   (params : alloc.vec.Vec Std.U32) :
@@ -76640,7 +76857,7 @@ def inductive.check_type_formers
   inductive.check_type_formers_loop iter ck np params 0#u32 index_levels
 
 /-- [leap_kernel::inductive::check_ctor_param_domains::{impl core::ops::function::FnMut<(&'_4 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::check_ctor_param_domains::{closure}<'_0, '_1, '_2, '_3>}::call_mut]:
-    Source: 'src/inductive.rs', lines 1389:29-1403:9 -/
+    Source: 'src/inductive.rs', lines 1446:29-1460:9 -/
 def
   inductive.check_ctor_param_domains.closure.Insts.CoreOpsFunctionFnMutTupleMut4CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
   (c : inductive.check_ctor_param_domains.closure)
@@ -76715,7 +76932,7 @@ def
     | Sum.inr t => _root_.Aeneas.Std.Result.ok t
 
 /-- [leap_kernel::inductive::check_ctor_param_domains::{impl core::ops::function::FnOnce<(&'_4 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::check_ctor_param_domains::{closure}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/inductive.rs', lines 1389:29-1403:9 -/
+    Source: 'src/inductive.rs', lines 1446:29-1460:9 -/
 def
   inductive.check_ctor_param_domains.closure.Insts.CoreOpsFunctionFnOnceTupleMut4CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_once
   (c : inductive.check_ctor_param_domains.closure)
@@ -76729,7 +76946,7 @@ def
   _root_.Aeneas.Std.Result.ok (r, c1)
 
 /-- Trait implementation: [leap_kernel::inductive::check_ctor_param_domains::{impl core::ops::function::FnOnce<(&'_4 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::check_ctor_param_domains::{closure}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/inductive.rs', lines 1389:29-1403:9 -/
+    Source: 'src/inductive.rs', lines 1446:29-1460:9 -/
 @[reducible]
 def
   inductive.check_ctor_param_domains.closure.Insts.CoreOpsFunctionFnOnceTupleMut4CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic
@@ -76741,7 +76958,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::check_ctor_param_domains::{impl core::ops::function::FnMut<(&'_4 mut leap_kernel::check::Checker<'_0>, usize, u32, u32), core::result::Result<core::option::Option<u32>, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::check_ctor_param_domains::{closure}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/inductive.rs', lines 1389:29-1403:9 -/
+    Source: 'src/inductive.rs', lines 1446:29-1460:9 -/
 @[reducible]
 def
   inductive.check_ctor_param_domains.closure.Insts.CoreOpsFunctionFnMutTupleMut4CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic
@@ -76755,7 +76972,7 @@ def
 }
 
 /-- [leap_kernel::inductive::check_ctor_param_domains]: loop 0:
-    Source: 'src/inductive.rs', lines 1388:13-1406:1 -/
+    Source: 'src/inductive.rs', lines 1445:13-1463:1 -/
 @[rust_loop]
 def inductive.check_ctor_param_domains_loop
   (params : Slice Std.U32) (iter : core.slice.iter.Iter inductive.Ctor)
@@ -76779,7 +76996,7 @@ def inductive.check_ctor_param_domains_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_ctor_param_domains]:
-    Source: 'src/inductive.rs', lines 1387:0-1406:1 -/
+    Source: 'src/inductive.rs', lines 1444:0-1463:1 -/
 def inductive.check_ctor_param_domains
   (ck : check.Checker) (ctors : Slice inductive.Ctor) (params : Slice Std.U32)
   (np : Std.Usize) :
@@ -76792,7 +77009,7 @@ def inductive.check_ctor_param_domains
   inductive.check_ctor_param_domains_loop params iter ck np
 
 /-- [leap_kernel::inductive::check_formers_and_domains]:
-    Source: 'src/inductive.rs', lines 1220:0-1230:1 -/
+    Source: 'src/inductive.rs', lines 1277:0-1287:1 -/
 def inductive.check_formers_and_domains
   (ck : check.Checker) (inds : Slice inductive.Ind)
   (ctors : Slice inductive.Ctor) (np : Std.Usize)
@@ -77938,7 +78155,7 @@ def check.Checker.continuing
     { en := { e1 with local_binders }, gadgets := none }
 
 /-- [leap_kernel::inductive::generate_inner]:
-    Source: 'src/inductive.rs', lines 1232:0-1331:1 -/
+    Source: 'src/inductive.rs', lines 1289:0-1388:1 -/
 def inductive.generate_inner
   (input : parse.Input) (config : limits.Config) (checks : nbe.Store)
   (inds : Slice inductive.Ind) (ctors : Slice inductive.Ctor)
@@ -78145,7 +78362,7 @@ def inductive.generate_inner
       { input with t := t2 }, checks1)
 
 /-- [leap_kernel::inductive::generate::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate::{closure}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/inductive.rs', lines 1216:17-1216:78 -/
+    Source: 'src/inductive.rs', lines 1273:17-1273:78 -/
 def
   inductive.generate.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : inductive.generate.closure)
@@ -78156,7 +78373,7 @@ def
   inductive.generation_error i s s1 s2 tupled_args
 
 /-- Trait implementation: [leap_kernel::inductive::generate::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate::{closure}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/inductive.rs', lines 1216:17-1216:78 -/
+    Source: 'src/inductive.rs', lines 1273:17-1273:78 -/
 @[reducible]
 def
   inductive.generate.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -78167,7 +78384,7 @@ def
 }
 
 /-- [leap_kernel::inductive::generate]:
-    Source: 'src/inductive.rs', lines 1207:0-1217:1 -/
+    Source: 'src/inductive.rs', lines 1264:0-1274:1 -/
 def inductive.generate
   (input : parse.Input) (config : limits.Config) (checks : nbe.Store)
   (inds : Slice inductive.Ind) (ctors : Slice inductive.Ctor)
@@ -78185,7 +78402,7 @@ def inductive.generate
   _root_.Aeneas.Std.Result.ok (r1, input1, checks1)
 
 /-- [leap_kernel::inductive::generate_auxiliary]:
-    Source: 'src/inductive.rs', lines 3625:0-3643:1 -/
+    Source: 'src/inductive.rs', lines 3682:0-3700:1 -/
 def inductive.generate_auxiliary
   (input : parse.Input) (config : limits.Config) (checks : nbe.Store)
   (nested : inductive.Nested) (inds : Slice inductive.Ind)
@@ -78234,7 +78451,7 @@ def inductive.generate_auxiliary
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input1, checks1)
 
 /-- [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(&'_7 mut leap_kernel::parse::Input,), core::result::Result<(bool, bool, u32, alloc::vec::Vec<u32>, alloc::vec::Vec<leap_kernel::env::Decl>), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::inductive::generate_nested::{closure#1}<'_0, '_1, '_2, '_3, '_4, '_5, '_6>}::call_once]:
-    Source: 'src/inductive.rs', lines 3814:31-3814:125 -/
+    Source: 'src/inductive.rs', lines 3871:31-3871:125 -/
 def
   inductive.generate_nested.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut7InputResultTupleBoolBoolU32VecU32VecDeclErrorDiagnostic.call_once
   (c : inductive.generate_nested.closure_1) (tupled_args : parse.Input) :
@@ -78579,7 +78796,7 @@ def
       v, v1))
 
 /-- [leap_kernel::inductive::restored_types]: loop 0:
-    Source: 'src/inductive.rs', lines 3617:8-3620:5 -/
+    Source: 'src/inductive.rs', lines 3674:8-3677:5 -/
 @[rust_loop]
 def inductive.restored_types_loop
   (iter : core.slice.iter.Iter env.Rule) (ck : check.Checker) :
@@ -78598,7 +78815,7 @@ def inductive.restored_types_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::restored_types]:
-    Source: 'src/inductive.rs', lines 3614:0-3622:1 -/
+    Source: 'src/inductive.rs', lines 3671:0-3679:1 -/
 def inductive.restored_types
   (ck : check.Checker) (d : env.Decl) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -78623,7 +78840,7 @@ def inductive.restored_types
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, ck1)
 
 /-- [leap_kernel::inductive::check_restored]:
-    Source: 'src/inductive.rs', lines 3598:0-3613:1 -/
+    Source: 'src/inductive.rs', lines 3655:0-3670:1 -/
 def inductive.check_restored
   (input : parse.Input) (config : limits.Config) (checks : nbe.Store)
   (d : env.Decl) :
@@ -78642,7 +78859,7 @@ def inductive.check_restored
   _root_.Aeneas.Std.Result.ok (r, { input with t := t1 }, checks1)
 
 /-- [leap_kernel::inductive::check_all_restored]: loop 0:
-    Source: 'src/inductive.rs', lines 3925:13-3929:1 -/
+    Source: 'src/inductive.rs', lines 3982:13-3986:1 -/
 @[rust_loop]
 def inductive.check_all_restored_loop
   (iter : core.slice.iter.Iter env.Decl) (input : parse.Input)
@@ -78664,7 +78881,7 @@ def inductive.check_all_restored_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_all_restored]:
-    Source: 'src/inductive.rs', lines 3924:0-3929:1 -/
+    Source: 'src/inductive.rs', lines 3981:0-3986:1 -/
 def inductive.check_all_restored
   (input : parse.Input) (config : limits.Config) (checks : nbe.Store)
   (restored : Slice env.Decl) :
@@ -78677,7 +78894,7 @@ def inductive.check_all_restored
   inductive.check_all_restored_loop iter input config checks
 
 /-- [leap_kernel::inductive::declare_inductives::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::declare_inductives::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3884:32-3884:44 -/
+    Source: 'src/inductive.rs', lines 3941:32-3941:44 -/
 def
   inductive.declare_inductives.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32.call_mut
   (_ : inductive.declare_inductives.closure) (tupled_args : inductive.Ind) :
@@ -78686,7 +78903,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d.name, ())
 
 /-- [leap_kernel::inductive::declare_inductives::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::declare_inductives::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 3884:32-3884:44 -/
+    Source: 'src/inductive.rs', lines 3941:32-3941:44 -/
 def
   inductive.declare_inductives.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32.call_once
   (_ : inductive.declare_inductives.closure) (i : inductive.Ind) :
@@ -78698,7 +78915,7 @@ def
   _root_.Aeneas.Std.Result.ok i1
 
 /-- Trait implementation: [leap_kernel::inductive::declare_inductives::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::declare_inductives::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 3884:32-3884:44 -/
+    Source: 'src/inductive.rs', lines 3941:32-3941:44 -/
 @[reducible]
 def
   inductive.declare_inductives.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32
@@ -78709,7 +78926,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::declare_inductives::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::declare_inductives::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 3884:32-3884:44 -/
+    Source: 'src/inductive.rs', lines 3941:32-3941:44 -/
 @[reducible]
 def
   inductive.declare_inductives.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32
@@ -78722,7 +78939,7 @@ def
 }
 
 /-- [leap_kernel::inductive::declare_inductives]: loop 0:
-    Source: 'src/inductive.rs', lines 3885:23-3905:1 -/
+    Source: 'src/inductive.rs', lines 3942:23-3962:1 -/
 @[rust_loop]
 def inductive.declare_inductives_loop
   (inds : Slice inductive.Ind)
@@ -78775,7 +78992,7 @@ def inductive.declare_inductives_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::declare_inductives]:
-    Source: 'src/inductive.rs', lines 3877:0-3905:1 -/
+    Source: 'src/inductive.rs', lines 3934:0-3962:1 -/
 def inductive.declare_inductives
   (input : parse.Input) (inds : Slice inductive.Ind) (recursive : Bool)
   (result : Std.U32) (index_levels : Slice Std.U32) :
@@ -78803,7 +79020,7 @@ def inductive.declare_inductives
   inductive.declare_inductives_loop inds iter input recursive result names
 
 /-- [leap_kernel::inductive::package_error::{impl core::ops::function::FnMut<(&'_0 leap_kernel::env::Decl,), u32> for leap_kernel::inductive::package_error::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 1203:40-1203:50 -/
+    Source: 'src/inductive.rs', lines 1260:40-1260:50 -/
 def
   inductive.package_error.closure.Insts.CoreOpsFunctionFnMutTupleShared0DeclU32.call_mut
   (_ : inductive.package_error.closure) (tupled_args : env.Decl) :
@@ -78812,7 +79029,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.name, ())
 
 /-- [leap_kernel::inductive::package_error::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::env::Decl,), u32> for leap_kernel::inductive::package_error::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 1203:40-1203:50 -/
+    Source: 'src/inductive.rs', lines 1260:40-1260:50 -/
 def
   inductive.package_error.closure.Insts.CoreOpsFunctionFnOnceTupleShared0DeclU32.call_once
   (_ : inductive.package_error.closure) (d : env.Decl) : Result Std.U32 := do
@@ -78822,7 +79039,7 @@ def
   _root_.Aeneas.Std.Result.ok i
 
 /-- Trait implementation: [leap_kernel::inductive::package_error::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::env::Decl,), u32> for leap_kernel::inductive::package_error::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 1203:40-1203:50 -/
+    Source: 'src/inductive.rs', lines 1260:40-1260:50 -/
 @[reducible]
 def
   inductive.package_error.closure.Insts.CoreOpsFunctionFnOnceTupleShared0DeclU32
@@ -78833,7 +79050,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::package_error::{impl core::ops::function::FnMut<(&'_0 leap_kernel::env::Decl,), u32> for leap_kernel::inductive::package_error::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 1203:40-1203:50 -/
+    Source: 'src/inductive.rs', lines 1260:40-1260:50 -/
 @[reducible]
 def
   inductive.package_error.closure.Insts.CoreOpsFunctionFnMutTupleShared0DeclU32
@@ -78846,7 +79063,7 @@ def
 }
 
 /-- [leap_kernel::inductive::package_error]:
-    Source: 'src/inductive.rs', lines 1202:0-1205:1 -/
+    Source: 'src/inductive.rs', lines 1259:0-1262:1 -/
 def inductive.package_error
   (input : parse.Input) (inds : Slice inductive.Ind)
   (ctors : Slice inductive.Ctor) (generated : Slice env.Decl)
@@ -78869,7 +79086,7 @@ def inductive.package_error
   inductive.generation_error input inds ctors s error1
 
 /-- [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#9}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/inductive.rs', lines 3836:17-3836:76 -/
+    Source: 'src/inductive.rs', lines 3893:17-3893:76 -/
 def
   inductive.generate_nested.closure_9.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : inductive.generate_nested.closure_9)
@@ -78881,7 +79098,7 @@ def
   inductive.package_error i s s1 s2 tupled_args
 
 /-- Trait implementation: [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#9}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/inductive.rs', lines 3836:17-3836:76 -/
+    Source: 'src/inductive.rs', lines 3893:17-3893:76 -/
 @[reducible]
 def
   inductive.generate_nested.closure_9.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -78892,7 +79109,7 @@ def
 }
 
 /-- [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#8}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/inductive.rs', lines 3834:17-3834:76 -/
+    Source: 'src/inductive.rs', lines 3891:17-3891:76 -/
 def
   inductive.generate_nested.closure_8.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : inductive.generate_nested.closure_8)
@@ -78904,7 +79121,7 @@ def
   inductive.package_error i s s1 s2 tupled_args
 
 /-- Trait implementation: [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#8}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/inductive.rs', lines 3834:17-3834:76 -/
+    Source: 'src/inductive.rs', lines 3891:17-3891:76 -/
 @[reducible]
 def
   inductive.generate_nested.closure_8.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -78915,7 +79132,7 @@ def
 }
 
 /-- [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#7}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/inductive.rs', lines 3832:17-3832:76 -/
+    Source: 'src/inductive.rs', lines 3889:17-3889:76 -/
 def
   inductive.generate_nested.closure_7.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : inductive.generate_nested.closure_7)
@@ -78927,7 +79144,7 @@ def
   inductive.package_error i s s1 s2 tupled_args
 
 /-- Trait implementation: [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#7}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/inductive.rs', lines 3832:17-3832:76 -/
+    Source: 'src/inductive.rs', lines 3889:17-3889:76 -/
 @[reducible]
 def
   inductive.generate_nested.closure_7.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -78938,7 +79155,7 @@ def
 }
 
 /-- [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#6}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/inductive.rs', lines 3830:17-3830:76 -/
+    Source: 'src/inductive.rs', lines 3887:17-3887:76 -/
 def
   inductive.generate_nested.closure_6.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : inductive.generate_nested.closure_6)
@@ -78950,7 +79167,7 @@ def
   inductive.package_error i s s1 s2 tupled_args
 
 /-- Trait implementation: [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#6}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/inductive.rs', lines 3830:17-3830:76 -/
+    Source: 'src/inductive.rs', lines 3887:17-3887:76 -/
 @[reducible]
 def
   inductive.generate_nested.closure_6.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -78961,7 +79178,7 @@ def
 }
 
 /-- [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#5}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/inductive.rs', lines 3827:17-3827:76 -/
+    Source: 'src/inductive.rs', lines 3884:17-3884:76 -/
 def
   inductive.generate_nested.closure_5.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : inductive.generate_nested.closure_5)
@@ -78973,7 +79190,7 @@ def
   inductive.package_error i s s1 s2 tupled_args
 
 /-- Trait implementation: [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#5}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/inductive.rs', lines 3827:17-3827:76 -/
+    Source: 'src/inductive.rs', lines 3884:17-3884:76 -/
 @[reducible]
 def
   inductive.generate_nested.closure_5.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -78984,7 +79201,7 @@ def
 }
 
 /-- [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#4}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/inductive.rs', lines 3825:17-3825:76 -/
+    Source: 'src/inductive.rs', lines 3882:17-3882:76 -/
 def
   inductive.generate_nested.closure_4.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : inductive.generate_nested.closure_4)
@@ -78996,7 +79213,7 @@ def
   inductive.package_error i s s1 s2 tupled_args
 
 /-- Trait implementation: [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#4}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/inductive.rs', lines 3825:17-3825:76 -/
+    Source: 'src/inductive.rs', lines 3882:17-3882:76 -/
 @[reducible]
 def
   inductive.generate_nested.closure_4.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -79007,7 +79224,7 @@ def
 }
 
 /-- [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#3}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/inductive.rs', lines 3823:17-3823:76 -/
+    Source: 'src/inductive.rs', lines 3880:17-3880:76 -/
 def
   inductive.generate_nested.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : inductive.generate_nested.closure_3)
@@ -79019,7 +79236,7 @@ def
   inductive.package_error i s s1 s2 tupled_args
 
 /-- Trait implementation: [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#3}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/inductive.rs', lines 3823:17-3823:76 -/
+    Source: 'src/inductive.rs', lines 3880:17-3880:76 -/
 @[reducible]
 def
   inductive.generate_nested.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -79030,7 +79247,7 @@ def
 }
 
 /-- [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#2}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/inductive.rs', lines 3821:17-3821:76 -/
+    Source: 'src/inductive.rs', lines 3878:17-3878:76 -/
 def
   inductive.generate_nested.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : inductive.generate_nested.closure_2)
@@ -79042,7 +79259,7 @@ def
   inductive.package_error i s s1 s2 tupled_args
 
 /-- Trait implementation: [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::generate_nested::{closure#2}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/inductive.rs', lines 3821:17-3821:76 -/
+    Source: 'src/inductive.rs', lines 3878:17-3878:76 -/
 @[reducible]
 def
   inductive.generate_nested.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -79053,7 +79270,7 @@ def
 }
 
 /-- [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::generate_nested::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3802:27-3802:50 -/
+    Source: 'src/inductive.rs', lines 3859:27-3859:50 -/
 def
   inductive.generate_nested.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool.call_mut
   (c : inductive.generate_nested.closure) (tupled_args : inductive.Ind) :
@@ -79062,7 +79279,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.nested != c, c)
 
 /-- [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::generate_nested::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 3802:27-3802:50 -/
+    Source: 'src/inductive.rs', lines 3859:27-3859:50 -/
 def
   inductive.generate_nested.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool.call_once
   (c : inductive.generate_nested.closure) (i : inductive.Ind) :
@@ -79074,7 +79291,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::generate_nested::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3802:27-3802:50 -/
+    Source: 'src/inductive.rs', lines 3859:27-3859:50 -/
 @[reducible]
 def
   inductive.generate_nested.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool
@@ -79085,7 +79302,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::generate_nested::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::generate_nested::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3802:27-3802:50 -/
+    Source: 'src/inductive.rs', lines 3859:27-3859:50 -/
 @[reducible]
 def
   inductive.generate_nested.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool
@@ -79098,7 +79315,7 @@ def
 }
 
 /-- [leap_kernel::inductive::may_have_nested::{closure#2}::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::inductive::may_have_nested::{closure#2}::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3760:67-3760:86 -/
+    Source: 'src/inductive.rs', lines 3817:67-3817:86 -/
 def
   inductive.may_have_nested.closure_2.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
   (c : inductive.may_have_nested.closure_2.closure) (tupled_args : Std.U32) :
@@ -79112,7 +79329,7 @@ def
   _root_.Aeneas.Std.Result.ok (b, c)
 
 /-- [leap_kernel::inductive::may_have_nested::{closure#2}::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::inductive::may_have_nested::{closure#2}::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 3760:67-3760:86 -/
+    Source: 'src/inductive.rs', lines 3817:67-3817:86 -/
 def
   inductive.may_have_nested.closure_2.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
   (c : inductive.may_have_nested.closure_2.closure) (i : Std.U32) :
@@ -79124,7 +79341,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::may_have_nested::{closure#2}::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::inductive::may_have_nested::{closure#2}::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3760:67-3760:86 -/
+    Source: 'src/inductive.rs', lines 3817:67-3817:86 -/
 @[reducible]
 def
   inductive.may_have_nested.closure_2.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool
@@ -79135,7 +79352,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::may_have_nested::{closure#2}::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::inductive::may_have_nested::{closure#2}::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3760:67-3760:86 -/
+    Source: 'src/inductive.rs', lines 3817:67-3817:86 -/
 @[reducible]
 def
   inductive.may_have_nested.closure_2.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool
@@ -79148,7 +79365,7 @@ def
 }
 
 /-- [leap_kernel::inductive::may_have_nested::{impl core::ops::function::FnOnce<(&'_1 [u32],), bool> for leap_kernel::inductive::may_have_nested::{closure#2}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 3760:32-3760:87 -/
+    Source: 'src/inductive.rs', lines 3817:32-3817:87 -/
 def
   inductive.may_have_nested.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared1SliceU32Bool.call_once
   (c : inductive.may_have_nested.closure_2) (tupled_args : Slice Std.U32) :
@@ -79162,7 +79379,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::may_have_nested::{impl core::ops::function::FnOnce<(&'_1 [u32],), bool> for leap_kernel::inductive::may_have_nested::{closure#2}<'_0>}]
-    Source: 'src/inductive.rs', lines 3760:32-3760:87 -/
+    Source: 'src/inductive.rs', lines 3817:32-3817:87 -/
 @[reducible]
 def
   inductive.may_have_nested.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared1SliceU32Bool
@@ -79173,7 +79390,7 @@ def
 }
 
 /-- [leap_kernel::inductive::may_have_nested::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::may_have_nested::{closure#1}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3704:43-3704:55 -/
+    Source: 'src/inductive.rs', lines 3761:43-3761:55 -/
 def
   inductive.may_have_nested.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0IndU32.call_mut
   (_ : inductive.may_have_nested.closure_1) (tupled_args : inductive.Ind) :
@@ -79182,7 +79399,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d.name, ())
 
 /-- [leap_kernel::inductive::may_have_nested::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::may_have_nested::{closure#1}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 3704:43-3704:55 -/
+    Source: 'src/inductive.rs', lines 3761:43-3761:55 -/
 def
   inductive.may_have_nested.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32.call_once
   (_ : inductive.may_have_nested.closure_1) (i : inductive.Ind) :
@@ -79194,7 +79411,7 @@ def
   _root_.Aeneas.Std.Result.ok i1
 
 /-- Trait implementation: [leap_kernel::inductive::may_have_nested::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::may_have_nested::{closure#1}<'_0>}]
-    Source: 'src/inductive.rs', lines 3704:43-3704:55 -/
+    Source: 'src/inductive.rs', lines 3761:43-3761:55 -/
 @[reducible]
 def
   inductive.may_have_nested.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32
@@ -79205,7 +79422,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::may_have_nested::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::may_have_nested::{closure#1}<'_0>}]
-    Source: 'src/inductive.rs', lines 3704:43-3704:55 -/
+    Source: 'src/inductive.rs', lines 3761:43-3761:55 -/
 @[reducible]
 def
   inductive.may_have_nested.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0IndU32
@@ -79218,7 +79435,7 @@ def
 }
 
 /-- [leap_kernel::inductive::may_have_nested::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::may_have_nested::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3685:27-3685:44 -/
+    Source: 'src/inductive.rs', lines 3742:27-3742:44 -/
 def
   inductive.may_have_nested.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool.call_mut
   (_ : inductive.may_have_nested.closure) (tupled_args : inductive.Ind) :
@@ -79227,7 +79444,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.nested != 0#usize, ())
 
 /-- [leap_kernel::inductive::may_have_nested::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::may_have_nested::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 3685:27-3685:44 -/
+    Source: 'src/inductive.rs', lines 3742:27-3742:44 -/
 def
   inductive.may_have_nested.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool.call_once
   (_ : inductive.may_have_nested.closure) (i : inductive.Ind) :
@@ -79239,7 +79456,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::may_have_nested::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::may_have_nested::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 3685:27-3685:44 -/
+    Source: 'src/inductive.rs', lines 3742:27-3742:44 -/
 @[reducible]
 def
   inductive.may_have_nested.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool
@@ -79250,7 +79467,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::may_have_nested::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::may_have_nested::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 3685:27-3685:44 -/
+    Source: 'src/inductive.rs', lines 3742:27-3742:44 -/
 @[reducible]
 def
   inductive.may_have_nested.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool
@@ -79263,7 +79480,7 @@ def
 }
 
 /-- [leap_kernel::inductive::nested_container_hit]:
-    Source: 'src/inductive.rs', lines 3647:0-3671:1 -/
+    Source: 'src/inductive.rs', lines 3704:0-3728:1 -/
 def inductive.nested_container_hit
   {T0 : Type _} (coreopsfunctionFnOnceT0TupleSharedASliceU32BoolInst :
   core.ops.function.FnOnce T0 (Slice Std.U32) Bool) (t : term.Terms)
@@ -79321,7 +79538,7 @@ def inductive.nested_container_hit
   | _ => _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::inductive::pi_arity]: loop 0:
-    Source: 'src/inductive.rs', lines 2284:4-2290:5 -/
+    Source: 'src/inductive.rs', lines 2341:4-2347:5 -/
 @[rust_loop]
 def inductive.pi_arity_loop
   (t : term.Terms) (e : Std.U32) (arity : Std.Usize) : Result Std.Usize := do
@@ -79335,13 +79552,13 @@ def inductive.pi_arity_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::pi_arity]:
-    Source: 'src/inductive.rs', lines 2282:0-2291:1 -/
+    Source: 'src/inductive.rs', lines 2339:0-2348:1 -/
 @[reducible]
 def inductive.pi_arity (t : term.Terms) (e : Std.U32) : Result Std.Usize := do
   inductive.pi_arity_loop t e 0#usize
 
 /-- [leap_kernel::inductive::may_have_nested]: loop 2:
-    Source: 'src/inductive.rs', lines 3711:8-3779:9 -/
+    Source: 'src/inductive.rs', lines 3768:8-3836:9 -/
 @[rust_loop]
 def inductive.may_have_nested_loop0_loop0_loop0
   (todo : alloc.vec.Vec (Std.U32 × Bool)) (i : parse.Input)
@@ -79601,7 +79818,7 @@ def inductive.may_have_nested_loop0_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::may_have_nested]: loop 1:
-    Source: 'src/inductive.rs', lines 3709:4-3780:5 -/
+    Source: 'src/inductive.rs', lines 3766:4-3837:5 -/
 @[rust_loop]
 def inductive.may_have_nested_loop0_loop0
   (iter : alloc.vec.into_iter.IntoIter Std.U32) (i : parse.Input)
@@ -79632,7 +79849,7 @@ def inductive.may_have_nested_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::may_have_nested]: loop 3:
-    Source: 'src/inductive.rs', lines 3696:8-3703:5 -/
+    Source: 'src/inductive.rs', lines 3753:8-3760:5 -/
 @[rust_loop]
 def inductive.may_have_nested_loop0_loop1
   (iter : core.ops.range.Range Std.Usize) (i : parse.Input)
@@ -79658,7 +79875,7 @@ def inductive.may_have_nested_loop0_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::may_have_nested]: loop 0:
-    Source: 'src/inductive.rs', lines 3694:4-3782:1 -/
+    Source: 'src/inductive.rs', lines 3751:4-3839:1 -/
 @[rust_loop]
 def inductive.may_have_nested_loop0
   (inds : Slice inductive.Ind) (i : parse.Input)
@@ -79725,7 +79942,7 @@ def inductive.may_have_nested_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::may_have_nested]:
-    Source: 'src/inductive.rs', lines 3678:0-3782:1 -/
+    Source: 'src/inductive.rs', lines 3735:0-3839:1 -/
 def inductive.may_have_nested
   (input : parse.Input) (inds : Slice inductive.Ind)
   (ctors : Slice inductive.Ctor) (records : inductive.BlockRecords) :
@@ -79767,7 +79984,7 @@ def inductive.may_have_nested
   | Sum.inr b => _root_.Aeneas.Std.Result.ok b
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_original_ctors::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_original_ctors::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 2868:36-2868:48 -/
+    Source: 'src/inductive.rs', lines 2925:36-2925:48 -/
 def
   inductive.Nested.check_original_ctors.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32.call_mut
   (_ : inductive.Nested.check_original_ctors.closure)
@@ -79777,7 +79994,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d.name, ())
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_original_ctors::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_original_ctors::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 2868:36-2868:48 -/
+    Source: 'src/inductive.rs', lines 2925:36-2925:48 -/
 def
   inductive.Nested.check_original_ctors.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32.call_once
   (_ : inductive.Nested.check_original_ctors.closure) (i : inductive.Ind) :
@@ -79789,7 +80006,7 @@ def
   _root_.Aeneas.Std.Result.ok i1
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_original_ctors::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_original_ctors::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 2868:36-2868:48 -/
+    Source: 'src/inductive.rs', lines 2925:36-2925:48 -/
 @[reducible]
 def
   inductive.Nested.check_original_ctors.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32
@@ -79800,7 +80017,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_original_ctors::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_original_ctors::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 2868:36-2868:48 -/
+    Source: 'src/inductive.rs', lines 2925:36-2925:48 -/
 @[reducible]
 def
   inductive.Nested.check_original_ctors.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32
@@ -79813,7 +80030,7 @@ def
 }
 
 /-- [leap_kernel::inductive::param_locals]: loop 0:
-    Source: 'src/inductive.rs', lines 2295:4-2305:1 -/
+    Source: 'src/inductive.rs', lines 2352:4-2362:1 -/
 @[rust_loop]
 def inductive.param_locals_loop
   (iter : core.ops.range.Range Std.Usize) (c : check.Checker) (ty : Std.U32)
@@ -79849,7 +80066,7 @@ def inductive.param_locals_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::param_locals]:
-    Source: 'src/inductive.rs', lines 2293:0-2305:1 -/
+    Source: 'src/inductive.rs', lines 2350:0-2362:1 -/
 @[reducible]
 def inductive.param_locals
   (ck : check.Checker) (ty : Std.U32) (np : Std.Usize) :
@@ -79860,7 +80077,7 @@ def inductive.param_locals
     (alloc.vec.Vec.new Std.U32)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_original_ctors]:
-    Source: 'src/inductive.rs', lines 2867:4-2893:5 -/
+    Source: 'src/inductive.rs', lines 2924:4-2950:5 -/
 def inductive.Nested.check_original_ctors
   (self : inductive.Nested) (input : parse.Input) (checks : nbe.Store)
   (inds : Slice inductive.Ind) (ctors : Slice inductive.Ctor)
@@ -79912,7 +80129,7 @@ def inductive.Nested.check_original_ctors
       { input with t := t1 }, checks1)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_occurrences]: loop 0:
-    Source: 'src/inductive.rs', lines 2856:32-2856:45 -/
+    Source: 'src/inductive.rs', lines 2913:32-2913:45 -/
 @[rust_loop]
 def inductive.Nested.check_occurrences_loop
   (n : inductive.Nested) (i : parse.Input) (checks : nbe.Store)
@@ -79955,7 +80172,7 @@ def inductive.Nested.check_occurrences_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_occurrences]:
-    Source: 'src/inductive.rs', lines 2841:4-2864:5 -/
+    Source: 'src/inductive.rs', lines 2898:4-2921:5 -/
 def inductive.Nested.check_occurrences
   (self : inductive.Nested) (input : parse.Input) (checks : nbe.Store) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -79988,7 +80205,7 @@ def inductive.Nested.check_occurrences
   _root_.Aeneas.Std.Result.ok (result, { i with t := t2 }, checks2)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ctor,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{closure#1}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 2817:41-2817:60 -/
+    Source: 'src/inductive.rs', lines 2874:41-2874:60 -/
 def
   inductive.Nested.recursor_names.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0CtorBool.call_mut
   (c : inductive.Nested.recursor_names.closure_1)
@@ -79998,7 +80215,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (tupled_args.d.name = c), c)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ctor,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{closure#1}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 2817:41-2817:60 -/
+    Source: 'src/inductive.rs', lines 2874:41-2874:60 -/
 def
   inductive.Nested.recursor_names.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0CtorBool.call_once
   (c : inductive.Nested.recursor_names.closure_1) (c1 : inductive.Ctor) :
@@ -80010,7 +80227,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ctor,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{closure#1}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 2817:41-2817:60 -/
+    Source: 'src/inductive.rs', lines 2874:41-2874:60 -/
 @[reducible]
 def
   inductive.Nested.recursor_names.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0CtorBool
@@ -80021,7 +80238,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ctor,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{closure#1}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 2817:41-2817:60 -/
+    Source: 'src/inductive.rs', lines 2874:41-2874:60 -/
 @[reducible]
 def
   inductive.Nested.recursor_names.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0CtorBool
@@ -80034,7 +80251,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 2816:35-2816:54 -/
+    Source: 'src/inductive.rs', lines 2873:35-2873:54 -/
 def
   inductive.Nested.recursor_names.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool.call_mut
   (c : inductive.Nested.recursor_names.closure) (tupled_args : inductive.Ind) :
@@ -80043,7 +80260,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (tupled_args.d.name = c), c)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 2816:35-2816:54 -/
+    Source: 'src/inductive.rs', lines 2873:35-2873:54 -/
 def
   inductive.Nested.recursor_names.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool.call_once
   (c : inductive.Nested.recursor_names.closure) (i : inductive.Ind) :
@@ -80055,7 +80272,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 2816:35-2816:54 -/
+    Source: 'src/inductive.rs', lines 2873:35-2873:54 -/
 @[reducible]
 def
   inductive.Nested.recursor_names.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool
@@ -80066,7 +80283,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 2816:35-2816:54 -/
+    Source: 'src/inductive.rs', lines 2873:35-2873:54 -/
 @[reducible]
 def
   inductive.Nested.recursor_names.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool
@@ -80079,7 +80296,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names]: loop 0:
-    Source: 'src/inductive.rs', lines 2808:8-2825:5 -/
+    Source: 'src/inductive.rs', lines 2865:8-2882:5 -/
 @[rust_loop]
 def inductive.Nested.recursor_names_loop
   (inds : Slice inductive.Ind)
@@ -80157,7 +80374,7 @@ def inductive.Nested.recursor_names_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names]:
-    Source: 'src/inductive.rs', lines 2800:4-2825:5 -/
+    Source: 'src/inductive.rs', lines 2857:4-2882:5 -/
 def inductive.Nested.recursor_names
   (self : inductive.Nested) (input : parse.Input) (inds : Slice inductive.Ind)
   (recnames : Slice Std.U32) :
@@ -80177,7 +80394,7 @@ def inductive.Nested.recursor_names
     (alloc.vec.Vec.new (Std.U32 × Std.U32))
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::set_nested_count]: loop 0:
-    Source: 'src/inductive.rs', lines 2793:8-2795:9 -/
+    Source: 'src/inductive.rs', lines 2850:8-2852:9 -/
 @[rust_loop]
 def inductive.Nested.set_nested_count_loop
   (iter : core.slice.iter.IterMut inductive.Ind)
@@ -80198,7 +80415,7 @@ def inductive.Nested.set_nested_count_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::set_nested_count]:
-    Source: 'src/inductive.rs', lines 2792:4-2796:5 -/
+    Source: 'src/inductive.rs', lines 2849:4-2853:5 -/
 def inductive.Nested.set_nested_count
   (self : inductive.Nested) (nnested : Std.Usize) :
   Result inductive.Nested
@@ -80211,7 +80428,7 @@ def inductive.Nested.set_nested_count
   _root_.Aeneas.Std.Result.ok { self with inds := v }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order::{impl core::ops::function::FnMut<(&'_1 &'_0 bool,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 2780:48-2780:55 -/
+    Source: 'src/inductive.rs', lines 2837:48-2837:55 -/
 def
   inductive.Nested.group_order.closure.Insts.CoreOpsFunctionFnMutTupleShared1Shared0BoolBool.call_mut
   (_ : inductive.Nested.group_order.closure) (tupled_args : Bool) :
@@ -80220,7 +80437,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args, ())
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order::{impl core::ops::function::FnOnce<(&'_1 &'_0 bool,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 2780:48-2780:55 -/
+    Source: 'src/inductive.rs', lines 2837:48-2837:55 -/
 def
   inductive.Nested.group_order.closure.Insts.CoreOpsFunctionFnOnceTupleShared1Shared0BoolBool.call_once
   (_ : inductive.Nested.group_order.closure) (b : Bool) : Result Bool := do
@@ -80230,7 +80447,7 @@ def
   _root_.Aeneas.Std.Result.ok b1
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order::{impl core::ops::function::FnOnce<(&'_1 &'_0 bool,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 2780:48-2780:55 -/
+    Source: 'src/inductive.rs', lines 2837:48-2837:55 -/
 @[reducible]
 def
   inductive.Nested.group_order.closure.Insts.CoreOpsFunctionFnOnceTupleShared1Shared0BoolBool
@@ -80241,7 +80458,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order::{impl core::ops::function::FnMut<(&'_1 &'_0 bool,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 2780:48-2780:55 -/
+    Source: 'src/inductive.rs', lines 2837:48-2837:55 -/
 @[reducible]
 def
   inductive.Nested.group_order.closure.Insts.CoreOpsFunctionFnMutTupleShared1Shared0BoolBool
@@ -80479,7 +80696,7 @@ def term.Terms.same_nested_key
   nested_key.same_key self.scope self.u.levels a b
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::has_own_prefix]: loop 1:
-    Source: 'src/inductive.rs', lines 2495:16-2497:17 -/
+    Source: 'src/inductive.rs', lines 2552:16-2554:17 -/
 @[rust_loop]
 def inductive.Nested.has_own_prefix_loop0_loop0
   (params : Slice Std.U32) (t : term.Terms) (param : Std.U32)
@@ -80507,7 +80724,7 @@ def inductive.Nested.has_own_prefix_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::has_own_prefix]: loop 0:
-    Source: 'src/inductive.rs', lines 2488:22-2504:5 -/
+    Source: 'src/inductive.rs', lines 2545:22-2561:5 -/
 @[rust_loop]
 def inductive.Nested.has_own_prefix_loop0
   (members : Slice Std.U32) (params : Slice Std.U32)
@@ -80554,7 +80771,7 @@ def inductive.Nested.has_own_prefix_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::has_own_prefix]:
-    Source: 'src/inductive.rs', lines 2487:4-2504:5 -/
+    Source: 'src/inductive.rs', lines 2544:4-2561:5 -/
 def inductive.Nested.has_own_prefix
   (t : term.Terms) (members : Slice Std.U32) (params : Slice Std.U32) :
   Result Bool
@@ -80565,7 +80782,7 @@ def inductive.Nested.has_own_prefix
   inductive.Nested.has_own_prefix_loop0 members params iter t
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order]: loop 1:
-    Source: 'src/inductive.rs', lines 2700:12-2703:13 -/
+    Source: 'src/inductive.rs', lines 2757:12-2760:13 -/
 @[rust_loop]
 def inductive.Nested.group_order_loop0_loop0
   (n : inductive.Nested)
@@ -80590,7 +80807,7 @@ def inductive.Nested.group_order_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order]: loop 3:
-    Source: 'src/inductive.rs', lines 2763:8-2768:9 -/
+    Source: 'src/inductive.rs', lines 2820:8-2825:9 -/
 @[rust_loop]
 def inductive.Nested.group_order_loop0_loop1_loop0
   (n : inductive.Nested) (input : parse.Input) (ngroups : Std.Usize)
@@ -80624,7 +80841,7 @@ def inductive.Nested.group_order_loop0_loop1_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order]: loop 5:
-    Source: 'src/inductive.rs', lines 2772:12-2777:13 -/
+    Source: 'src/inductive.rs', lines 2829:12-2834:13 -/
 @[rust_loop]
 def inductive.Nested.group_order_loop0_loop1_loop1_loop0
   (iter : core.slice.iter.Iter Std.Usize) (n : inductive.Nested)
@@ -80662,7 +80879,7 @@ def inductive.Nested.group_order_loop0_loop1_loop1_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order]: loop 4:
-    Source: 'src/inductive.rs', lines 2770:8-2779:9 -/
+    Source: 'src/inductive.rs', lines 2827:8-2836:9 -/
 @[rust_loop]
 def inductive.Nested.group_order_loop0_loop1_loop1
   (n : inductive.Nested) (input : parse.Input) (ngroups : Std.Usize)
@@ -80695,7 +80912,7 @@ def inductive.Nested.group_order_loop0_loop1_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order]: loop 6:
-    Source: 'src/inductive.rs', lines 2728:12-2760:9 -/
+    Source: 'src/inductive.rs', lines 2785:12-2817:9 -/
 @[rust_loop]
 def inductive.Nested.group_order_loop0_loop1_loop2
   (ret : alloc.vec.Vec Std.U32) (n : inductive.Nested) (input : parse.Input)
@@ -80830,7 +81047,7 @@ def inductive.Nested.group_order_loop0_loop1_loop2
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order]: loop 2:
-    Source: 'src/inductive.rs', lines 2721:8-2791:5 -/
+    Source: 'src/inductive.rs', lines 2778:8-2848:5 -/
 @[rust_loop]
 def inductive.Nested.group_order_loop0_loop1
   (n : inductive.Nested) (input : parse.Input) (ngroups : Std.Usize)
@@ -80964,7 +81181,7 @@ def inductive.Nested.group_order_loop0_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order]: loop 0:
-    Source: 'src/inductive.rs', lines 2697:8-2791:5 -/
+    Source: 'src/inductive.rs', lines 2754:8-2848:5 -/
 @[rust_loop]
 def inductive.Nested.group_order_loop0
   (n : inductive.Nested) (input : parse.Input) (ngroups : Std.Usize)
@@ -81054,7 +81271,7 @@ def inductive.Nested.group_order_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order]:
-    Source: 'src/inductive.rs', lines 2691:4-2791:5 -/
+    Source: 'src/inductive.rs', lines 2748:4-2848:5 -/
 def inductive.Nested.group_order
   (self : inductive.Nested) (input : parse.Input) :
   Result (core.result.Result (alloc.vec.Vec Std.Usize) (error_ast.Error
@@ -81069,7 +81286,7 @@ def inductive.Nested.group_order
     0#usize
 
 /-- [leap_kernel::inductive::zero_rank_check_acyclic]: loop 0:
-    Source: 'src/inductive.rs', lines 3570:4-3573:5 -/
+    Source: 'src/inductive.rs', lines 3627:4-3630:5 -/
 @[rust_loop]
 def inductive.zero_rank_check_acyclic_loop0
   (iter : std.collections.hash.set.Iter (Std.Usize × Std.Usize))
@@ -81099,7 +81316,7 @@ def inductive.zero_rank_check_acyclic_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::zero_rank_check_acyclic]: loop 1:
-    Source: 'src/inductive.rs', lines 3575:4-3579:5 -/
+    Source: 'src/inductive.rs', lines 3632:4-3636:5 -/
 @[rust_loop]
 def inductive.zero_rank_check_acyclic_loop1
   (iter : core.ops.range.Range Std.Usize) (waiting : alloc.vec.Vec Std.Usize)
@@ -81122,7 +81339,7 @@ def inductive.zero_rank_check_acyclic_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::zero_rank_check_acyclic]: loop 3:
-    Source: 'src/inductive.rs', lines 3584:8-3589:9 -/
+    Source: 'src/inductive.rs', lines 3641:8-3646:9 -/
 @[rust_loop]
 def inductive.zero_rank_check_acyclic_loop2_loop0
   (iter : core.slice.iter.Iter Std.Usize) (waiting : alloc.vec.Vec Std.Usize)
@@ -81149,7 +81366,7 @@ def inductive.zero_rank_check_acyclic_loop2_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::zero_rank_check_acyclic]: loop 2:
-    Source: 'src/inductive.rs', lines 3581:4-3590:5 -/
+    Source: 'src/inductive.rs', lines 3638:4-3647:5 -/
 @[rust_loop]
 def inductive.zero_rank_check_acyclic_loop2
   (waiting : alloc.vec.Vec Std.Usize)
@@ -81177,7 +81394,7 @@ def inductive.zero_rank_check_acyclic_loop2
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::zero_rank_check_acyclic]:
-    Source: 'src/inductive.rs', lines 3567:0-3595:1 -/
+    Source: 'src/inductive.rs', lines 3624:0-3652:1 -/
 def inductive.zero_rank_check_acyclic
   (ngroups : Std.Usize)
   (edges : std.collections.hash.set.HashSet (Std.Usize × Std.Usize)
@@ -81210,7 +81427,7 @@ def inductive.zero_rank_check_acyclic
   else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok ())
 
 /-- [leap_kernel::inductive::zero_rank_scan_field]: loop 0:
-    Source: 'src/inductive.rs', lines 3509:4-3511:5 -/
+    Source: 'src/inductive.rs', lines 3566:4-3568:5 -/
 @[rust_loop]
 def inductive.zero_rank_scan_field_loop0
   (t : term.Terms) (t_tail : Std.U32) : Result Std.U32 := do
@@ -81222,7 +81439,7 @@ def inductive.zero_rank_scan_field_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::zero_rank_scan_field]: loop 1:
-    Source: 'src/inductive.rs', lines 3519:4-3522:5 -/
+    Source: 'src/inductive.rs', lines 3576:4-3579:5 -/
 @[rust_loop]
 def inductive.zero_rank_scan_field_loop1
   (t : term.Terms) (pi_doms : alloc.vec.Vec Std.U32) (b_tail : Std.U32) :
@@ -81238,7 +81455,7 @@ def inductive.zero_rank_scan_field_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::zero_rank_scan_field]: loop 2:
-    Source: 'src/inductive.rs', lines 3536:14-3565:1 -/
+    Source: 'src/inductive.rs', lines 3593:14-3622:1 -/
 @[rust_loop]
 def inductive.zero_rank_scan_field_loop2
   (group_of : std.collections.hash.map.HashMap Std.U32 Std.Usize
@@ -81339,7 +81556,7 @@ def inductive.zero_rank_scan_field_loop2
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::zero_rank_scan_field]:
-    Source: 'src/inductive.rs', lines 3499:0-3565:1 -/
+    Source: 'src/inductive.rs', lines 3556:0-3622:1 -/
 def inductive.zero_rank_scan_field
   (t : term.Terms) (g : Std.Usize) (ti : Std.U32) (bi : Std.U32)
   (target_map : std.collections.hash.map.HashMap Std.U32 Std.U32
@@ -81401,7 +81618,7 @@ def inductive.zero_rank_scan_field
   inductive.zero_rank_scan_field_loop2 group_of todo t g edges seen
 
 /-- [leap_kernel::inductive::zero_rank_peel_domains]: loop 0:
-    Source: 'src/inductive.rs', lines 3448:13-3463:1 -/
+    Source: 'src/inductive.rs', lines 3505:13-3520:1 -/
 @[rust_loop]
 def inductive.zero_rank_peel_domains_loop0
   (arity_msg : Str) (iter : core.ops.range.Range Std.Usize) (t : term.Terms)
@@ -81426,7 +81643,7 @@ def inductive.zero_rank_peel_domains_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::zero_rank_peel_domains]: loop 1:
-    Source: 'src/inductive.rs', lines 3455:4-3463:1 -/
+    Source: 'src/inductive.rs', lines 3512:4-3520:1 -/
 @[rust_loop]
 def inductive.zero_rank_peel_domains_loop1
   (field_msg : Str) (iter : core.ops.range.Range Std.Usize) (t : term.Terms)
@@ -81453,7 +81670,7 @@ def inductive.zero_rank_peel_domains_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::zero_rank_peel_domains]:
-    Source: 'src/inductive.rs', lines 3440:0-3463:1 -/
+    Source: 'src/inductive.rs', lines 3497:0-3520:1 -/
 def inductive.zero_rank_peel_domains
   (t : term.Terms) (cur : Std.U32) (skip : Std.Usize) (fields : Std.Usize)
   (arity_msg : Str) (field_msg : Str) :
@@ -81471,7 +81688,7 @@ def inductive.zero_rank_peel_domains
   | Sum.inr e => _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::inductive::zero_rank_scan_ctor]: loop 0:
-    Source: 'src/inductive.rs', lines 3493:4-3497:1 -/
+    Source: 'src/inductive.rs', lines 3550:4-3554:1 -/
 @[rust_loop]
 def inductive.zero_rank_scan_ctor_loop
   (target_map : std.collections.hash.map.HashMap Std.U32 Std.U32
@@ -81509,7 +81726,7 @@ def inductive.zero_rank_scan_ctor_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::zero_rank_scan_ctor]:
-    Source: 'src/inductive.rs', lines 3466:0-3497:1 -/
+    Source: 'src/inductive.rs', lines 3523:0-3554:1 -/
 def inductive.zero_rank_scan_ctor
   (t : term.Terms) (np_tmpl : Std.Usize) (block_np : Std.Usize) (g : Std.Usize)
   (tmpl_ty : Std.U32) (b_ctor : inductive.Ctor)
@@ -81554,7 +81771,7 @@ def inductive.zero_rank_scan_ctor
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, edges)
 
 /-- [leap_kernel::inductive::zero_rank_scan_family]: loop 1:
-    Source: 'src/inductive.rs', lines 3411:8-3423:9 -/
+    Source: 'src/inductive.rs', lines 3468:8-3480:9 -/
 @[rust_loop]
 def inductive.zero_rank_scan_family_loop0_loop0
   (target_map : std.collections.hash.map.HashMap Std.U32 Std.U32
@@ -81595,7 +81812,7 @@ def inductive.zero_rank_scan_family_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::zero_rank_scan_family]: loop 0:
-    Source: 'src/inductive.rs', lines 3407:4-3426:1 -/
+    Source: 'src/inductive.rs', lines 3464:4-3483:1 -/
 @[rust_loop]
 def inductive.zero_rank_scan_family_loop0
   (target_map : std.collections.hash.map.HashMap Std.U32 Std.U32
@@ -81643,7 +81860,7 @@ def inductive.zero_rank_scan_family_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::zero_rank_scan_family]:
-    Source: 'src/inductive.rs', lines 3398:0-3426:1 -/
+    Source: 'src/inductive.rs', lines 3455:0-3483:1 -/
 def inductive.zero_rank_scan_family
   (t : term.Terms) (block_np : Std.Usize) (g : Std.Usize)
   (family : Slice (Std.Usize × (alloc.vec.Vec Std.U32) × (alloc.vec.Vec
@@ -81665,7 +81882,7 @@ def inductive.zero_rank_scan_family
     edges
 
 /-- [leap_kernel::inductive::find_nested_key]: loop 0:
-    Source: 'src/inductive.rs', lines 3430:10-3438:1 -/
+    Source: 'src/inductive.rs', lines 3487:10-3495:1 -/
 @[rust_loop]
 def inductive.find_nested_key_loop
   (mapping : Slice (Std.U32 × Std.U32)) (t : term.Terms) (inst_occ : Std.U32)
@@ -81687,7 +81904,7 @@ def inductive.find_nested_key_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::find_nested_key]:
-    Source: 'src/inductive.rs', lines 3428:0-3438:1 -/
+    Source: 'src/inductive.rs', lines 3485:0-3495:1 -/
 @[reducible]
 def inductive.find_nested_key
   (mapping : Slice (Std.U32 × Std.U32)) (t : term.Terms) (inst_occ : Std.U32) :
@@ -81709,7 +81926,7 @@ def inductive.Ctor.Insts.CoreCloneClone.clone
     { d, induct := i, index := i1, params := i2, fields := i3 }
 
 /-- [leap_kernel::inductive::collect_block_ctors]: loop 0:
-    Source: 'src/inductive.rs', lines 3390:4-3394:5 -/
+    Source: 'src/inductive.rs', lines 3447:4-3451:5 -/
 @[rust_loop]
 def inductive.collect_block_ctors_loop
   (iter : core.slice.iter.Iter inductive.Ctor) (induct : Std.U32)
@@ -81729,7 +81946,7 @@ def inductive.collect_block_ctors_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::collect_block_ctors]:
-    Source: 'src/inductive.rs', lines 3388:0-3396:1 -/
+    Source: 'src/inductive.rs', lines 3445:0-3453:1 -/
 def inductive.collect_block_ctors
   (ctors : Slice inductive.Ctor) (induct : Std.U32) :
   Result (alloc.vec.Vec inductive.Ctor)
@@ -81741,7 +81958,7 @@ def inductive.collect_block_ctors
     inductive.Ctor)
 
 /-- [leap_kernel::inductive::collect_tmpl_ctor_tys]: loop 0:
-    Source: 'src/inductive.rs', lines 3380:4-3384:5 -/
+    Source: 'src/inductive.rs', lines 3437:4-3441:5 -/
 @[rust_loop]
 def inductive.collect_tmpl_ctor_tys_loop
   (iter : core.slice.iter.Iter inductive.Ctor) (induct : Std.U32)
@@ -81760,7 +81977,7 @@ def inductive.collect_tmpl_ctor_tys_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::collect_tmpl_ctor_tys]:
-    Source: 'src/inductive.rs', lines 3378:0-3386:1 -/
+    Source: 'src/inductive.rs', lines 3435:0-3443:1 -/
 def inductive.collect_tmpl_ctor_tys
   (ctors : Slice inductive.Ctor) (induct : Std.U32) :
   Result (alloc.vec.Vec Std.U32)
@@ -81771,7 +81988,7 @@ def inductive.collect_tmpl_ctor_tys
   inductive.collect_tmpl_ctor_tys_loop iter induct (alloc.vec.Vec.new Std.U32)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::instantiate_params]: loop 0:
-    Source: 'src/inductive.rs', lines 2911:18-2918:5 -/
+    Source: 'src/inductive.rs', lines 2968:18-2975:5 -/
 @[rust_loop]
 def inductive.Nested.instantiate_params_loop
   (iter : core.slice.iter.Iter Std.U32) (input : parse.Input) (e : Std.U32) :
@@ -81797,7 +82014,7 @@ def inductive.Nested.instantiate_params_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::instantiate_params]:
-    Source: 'src/inductive.rs', lines 2910:4-2918:5 -/
+    Source: 'src/inductive.rs', lines 2967:4-2975:5 -/
 def inductive.Nested.instantiate_params
   (_ : inductive.Nested) (input : parse.Input) (e : Std.U32)
   (params : Slice Std.U32) :
@@ -81810,7 +82027,7 @@ def inductive.Nested.instantiate_params
   inductive.Nested.instantiate_params_loop iter input e
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::fresh_local_name]:
-    Source: 'src/inductive.rs', lines 2454:4-2464:5 -/
+    Source: 'src/inductive.rs', lines 2511:4-2521:5 -/
 def inductive.Nested.fresh_local_name
   (self : inductive.Nested) (env_names_len : Std.Usize) :
   Result ((core.result.Result (Option Std.U32) (error_ast.Error
@@ -82453,7 +82670,7 @@ def env.Environment.replace_prefix
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::add_auxiliary_ctor]:
-    Source: 'src/inductive.rs', lines 3165:4-3208:5 -/
+    Source: 'src/inductive.rs', lines 3222:4-3265:5 -/
 def inductive.Nested.add_auxiliary_ctor
   (self : inductive.Nested) (input : parse.Input) (j : Std.U32) (aux : Std.U32)
   (idx : Std.Usize) (cn : Std.U32) (us : Slice Std.U32)
@@ -82548,7 +82765,7 @@ def inductive.Nested.add_auxiliary_ctor
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, input)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::auxiliary_name::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::auxiliary_name::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3157:78-3157:97 -/
+    Source: 'src/inductive.rs', lines 3214:78-3214:97 -/
 def
   inductive.Nested.auxiliary_name.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool.call_mut
   (c : inductive.Nested.auxiliary_name.closure) (tupled_args : inductive.Ind) :
@@ -82557,7 +82774,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (tupled_args.d.name = c), c)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::auxiliary_name::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::auxiliary_name::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 3157:78-3157:97 -/
+    Source: 'src/inductive.rs', lines 3214:78-3214:97 -/
 def
   inductive.Nested.auxiliary_name.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool.call_once
   (c : inductive.Nested.auxiliary_name.closure) (i : inductive.Ind) :
@@ -82569,7 +82786,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::auxiliary_name::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::auxiliary_name::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3157:78-3157:97 -/
+    Source: 'src/inductive.rs', lines 3214:78-3214:97 -/
 @[reducible]
 def
   inductive.Nested.auxiliary_name.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool
@@ -82580,7 +82797,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::auxiliary_name::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::auxiliary_name::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3157:78-3157:97 -/
+    Source: 'src/inductive.rs', lines 3214:78-3214:97 -/
 @[reducible]
 def
   inductive.Nested.auxiliary_name.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool
@@ -82681,7 +82898,7 @@ def env.Environment.append_after
       _root_.Aeneas.Std.Result.ok (out1, self2)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::auxiliary_name]: loop 0:
-    Source: 'src/inductive.rs', lines 3150:8-3160:9 -/
+    Source: 'src/inductive.rs', lines 3207:8-3217:9 -/
 @[rust_loop]
 def inductive.Nested.auxiliary_name_loop
   (self : inductive.Nested) (i : parse.Input) (j : Std.U32) :
@@ -82725,7 +82942,7 @@ def inductive.Nested.auxiliary_name_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::auxiliary_name]:
-    Source: 'src/inductive.rs', lines 3146:4-3161:5 -/
+    Source: 'src/inductive.rs', lines 3203:4-3218:5 -/
 def inductive.Nested.auxiliary_name
   (self : inductive.Nested) (input : parse.Input) (j : Std.U32) :
   Result ((core.result.Result Std.U32 (error_ast.Error error.Diagnostic)) ×
@@ -82746,7 +82963,7 @@ def inductive.Nested.auxiliary_name
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1, input)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::add_auxiliary]: loop 0:
-    Source: 'src/inductive.rs', lines 3086:8-3109:5 -/
+    Source: 'src/inductive.rs', lines 3143:8-3166:5 -/
 @[rust_loop]
 def inductive.Nested.add_auxiliary_loop
   (us : Slice Std.U32) (params : Slice Std.U32)
@@ -82776,7 +82993,7 @@ def inductive.Nested.add_auxiliary_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::add_auxiliary]:
-    Source: 'src/inductive.rs', lines 3064:4-3109:5 -/
+    Source: 'src/inductive.rs', lines 3121:4-3166:5 -/
 def inductive.Nested.add_auxiliary
   (self : inductive.Nested) (input : parse.Input) (j : Std.U32)
   (us : Slice Std.U32) (params : Slice Std.U32) :
@@ -82866,7 +83083,7 @@ def inductive.Nested.add_auxiliary
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, input)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure#3}}::call_once]:
-    Source: 'src/inductive.rs', lines 3034:37-3034:87 -/
+    Source: 'src/inductive.rs', lines 3091:37-3091:87 -/
 def
   inductive.Nested.replace_uncached.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
   (_ : inductive.Nested.replace_uncached.closure_3) (_ : Unit) :
@@ -82877,7 +83094,7 @@ def
     "nested mutual group missing its member")
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure#3}}]
-    Source: 'src/inductive.rs', lines 3034:37-3034:87 -/
+    Source: 'src/inductive.rs', lines 3091:37-3091:87 -/
 @[reducible]
 def
   inductive.Nested.replace_uncached.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
@@ -82888,7 +83105,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{impl core::ops::function::FnMut<(&'_3 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure#2}<'_0, '_1, '_2>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3015:22-3015:66 -/
+    Source: 'src/inductive.rs', lines 3072:22-3072:66 -/
 def
   inductive.Nested.replace_uncached.closure_2.Insts.CoreOpsFunctionFnMutTupleShared3Shared0PairU32U32Bool.call_mut
   (c : inductive.Nested.replace_uncached.closure_2)
@@ -82901,7 +83118,7 @@ def
   _root_.Aeneas.Std.Result.ok (b, c)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{impl core::ops::function::FnOnce<(&'_3 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure#2}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/inductive.rs', lines 3015:22-3015:66 -/
+    Source: 'src/inductive.rs', lines 3072:22-3072:66 -/
 def
   inductive.Nested.replace_uncached.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared3Shared0PairU32U32Bool.call_once
   (c : inductive.Nested.replace_uncached.closure_2) (p : (Std.U32 × Std.U32)) :
@@ -82913,7 +83130,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{impl core::ops::function::FnOnce<(&'_3 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure#2}<'_0, '_1, '_2>}]
-    Source: 'src/inductive.rs', lines 3015:22-3015:66 -/
+    Source: 'src/inductive.rs', lines 3072:22-3072:66 -/
 @[reducible]
 def
   inductive.Nested.replace_uncached.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared3Shared0PairU32U32Bool
@@ -82924,7 +83141,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{impl core::ops::function::FnMut<(&'_3 &'_0 (u32, u32),), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure#2}<'_0, '_1, '_2>}]
-    Source: 'src/inductive.rs', lines 3015:22-3015:66 -/
+    Source: 'src/inductive.rs', lines 3072:22-3072:66 -/
 @[reducible]
 def
   inductive.Nested.replace_uncached.closure_2.Insts.CoreOpsFunctionFnMutTupleShared3Shared0PairU32U32Bool
@@ -82937,7 +83154,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure#1}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 3003:37-3003:71 -/
+    Source: 'src/inductive.rs', lines 3060:37-3060:71 -/
 def
   inductive.Nested.replace_uncached.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
   (c : inductive.Nested.replace_uncached.closure_1) (tupled_args : Std.U32) :
@@ -82948,7 +83165,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (i > 0#u16), c)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure#1}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 3003:37-3003:71 -/
+    Source: 'src/inductive.rs', lines 3060:37-3060:71 -/
 def
   inductive.Nested.replace_uncached.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
   (c : inductive.Nested.replace_uncached.closure_1) (i : Std.U32) :
@@ -82960,7 +83177,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure#1}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3003:37-3003:71 -/
+    Source: 'src/inductive.rs', lines 3060:37-3060:71 -/
 @[reducible]
 def
   inductive.Nested.replace_uncached.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool
@@ -82971,7 +83188,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure#1}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 3003:37-3003:71 -/
+    Source: 'src/inductive.rs', lines 3060:37-3060:71 -/
 @[reducible]
 def
   inductive.Nested.replace_uncached.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool
@@ -83002,7 +83219,7 @@ def inductive.has_occ_any
     _root_.Aeneas.Std.Result.ok b1
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{impl core::ops::function::FnOnce<(&'_3 [u32],), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/inductive.rs', lines 2997:12-2997:87 -/
+    Source: 'src/inductive.rs', lines 3054:12-3054:87 -/
 def
   inductive.Nested.replace_uncached.closure.Insts.CoreOpsFunctionFnOnceTupleShared3SliceU32Bool.call_once
   (c : inductive.Nested.replace_uncached.closure) (tupled_args : Slice Std.U32)
@@ -83014,7 +83231,7 @@ def
   inductive.has_occ_any t e tupled_args s
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{impl core::ops::function::FnOnce<(&'_3 [u32],), bool> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/inductive.rs', lines 2997:12-2997:87 -/
+    Source: 'src/inductive.rs', lines 3054:12-3054:87 -/
 @[reducible]
 def
   inductive.Nested.replace_uncached.closure.Insts.CoreOpsFunctionFnOnceTupleShared3SliceU32Bool
@@ -83025,7 +83242,7 @@ def
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached]: loop 0:
-    Source: 'src/inductive.rs', lines 3024:12-3034:88 -/
+    Source: 'src/inductive.rs', lines 3081:12-3091:88 -/
 @[rust_loop]
 def inductive.Nested.replace_uncached_loop
   (self : inductive.Nested) (input : parse.Input) (e : Std.U32) (f : Std.U32)
@@ -83107,7 +83324,7 @@ partial_fixpoint monotonicity by kernel_monotonicity
 mutual
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace]:
-    Source: 'src/inductive.rs', lines 2983:4-2990:5 -/
+    Source: 'src/inductive.rs', lines 3040:4-3047:5 -/
 def inductive.Nested.replace
   (self : inductive.Nested) (input : parse.Input) (e : Std.U32) :
   Result ((core.result.Result Std.U32 (error_ast.Error error.Diagnostic)) ×
@@ -83136,7 +83353,7 @@ def inductive.Nested.replace
 partial_fixpoint
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached]:
-    Source: 'src/inductive.rs', lines 2991:4-3049:5 -/
+    Source: 'src/inductive.rs', lines 3048:4-3106:5 -/
 def inductive.Nested.replace_uncached
   (self : inductive.Nested) (input : parse.Input) (e : Std.U32) :
   Result ((core.result.Result Std.U32 (error_ast.Error error.Diagnostic)) ×
@@ -83329,7 +83546,7 @@ partial_fixpoint
 end
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_ctors]: loop 0:
-    Source: 'src/inductive.rs', lines 2469:8-2483:5 -/
+    Source: 'src/inductive.rs', lines 2526:8-2540:5 -/
 @[rust_loop]
 def inductive.Nested.replace_ctors_loop
   (self : inductive.Nested) (input : parse.Input) (idx : Std.Usize) :
@@ -83377,7 +83594,7 @@ def inductive.Nested.replace_ctors_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_ctors]:
-    Source: 'src/inductive.rs', lines 2467:4-2483:5 -/
+    Source: 'src/inductive.rs', lines 2524:4-2540:5 -/
 @[reducible]
 def inductive.Nested.replace_ctors
   (self : inductive.Nested) (input : parse.Input) :
@@ -83387,7 +83604,7 @@ def inductive.Nested.replace_ctors
   inductive.Nested.replace_ctors_loop self input 0#usize
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::new_inner::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::new_inner::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 2443:39-2443:51 -/
+    Source: 'src/inductive.rs', lines 2500:39-2500:51 -/
 def
   inductive.Nested.new_inner.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32.call_mut
   (_ : inductive.Nested.new_inner.closure) (tupled_args : inductive.Ind) :
@@ -83396,7 +83613,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d.name, ())
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::new_inner::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::new_inner::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 2443:39-2443:51 -/
+    Source: 'src/inductive.rs', lines 2500:39-2500:51 -/
 def
   inductive.Nested.new_inner.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32.call_once
   (_ : inductive.Nested.new_inner.closure) (i : inductive.Ind) :
@@ -83408,7 +83625,7 @@ def
   _root_.Aeneas.Std.Result.ok i1
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::new_inner::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::new_inner::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 2443:39-2443:51 -/
+    Source: 'src/inductive.rs', lines 2500:39-2500:51 -/
 @[reducible]
 def
   inductive.Nested.new_inner.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32
@@ -83419,7 +83636,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{leap_kernel::inductive::Nested}::new_inner::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::{leap_kernel::inductive::Nested}::new_inner::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 2443:39-2443:51 -/
+    Source: 'src/inductive.rs', lines 2500:39-2500:51 -/
 @[reducible]
 def
   inductive.Nested.new_inner.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32
@@ -83471,7 +83688,7 @@ def inductive.Ind.Insts.CoreCloneClone : core.clone.Clone inductive.Ind := {
 }
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::new_inner]:
-    Source: 'src/inductive.rs', lines 2404:4-2453:5 -/
+    Source: 'src/inductive.rs', lines 2461:4-2510:5 -/
 def inductive.Nested.new_inner
   (input : parse.Input) (config : limits.Config) (checks : nbe.Store)
   (inds : Slice inductive.Ind) (ctors : Slice inductive.Ctor)
@@ -83547,7 +83764,7 @@ def inductive.Nested.new_inner
       { input with t := t2 }, checks1)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::new_template]:
-    Source: 'src/inductive.rs', lines 2394:4-2403:5 -/
+    Source: 'src/inductive.rs', lines 2451:4-2460:5 -/
 def inductive.Nested.new_template
   (input : parse.Input) (config : limits.Config) (checks : nbe.Store)
   (inds : Slice inductive.Ind) (ctors : Slice inductive.Ctor)
@@ -83559,7 +83776,7 @@ def inductive.Nested.new_template
     (some core.num.U32.MAX)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::zero_rank_nested_family]: loop 2:
-    Source: 'src/inductive.rs', lines 2674:8-2678:9 -/
+    Source: 'src/inductive.rs', lines 2731:8-2735:9 -/
 @[rust_loop]
 def inductive.Nested.zero_rank_nested_family_loop0_loop0_loop0
   (k_all : Slice Std.U32) (g_auxs : Slice Std.U32)
@@ -83587,7 +83804,7 @@ def inductive.Nested.zero_rank_nested_family_loop0_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::zero_rank_nested_family]: loop 3:
-    Source: 'src/inductive.rs', lines 2679:8-2683:9 -/
+    Source: 'src/inductive.rs', lines 2736:8-2740:9 -/
 @[rust_loop]
 def inductive.Nested.zero_rank_nested_family_loop0_loop0_loop1
   (iter : core.slice.iter.Iter (Std.U32 × Std.U32)) (n : inductive.Nested)
@@ -83612,7 +83829,7 @@ def inductive.Nested.zero_rank_nested_family_loop0_loop0_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::zero_rank_nested_family]: loop 1:
-    Source: 'src/inductive.rs', lines 2663:8-2685:5 -/
+    Source: 'src/inductive.rs', lines 2720:8-2742:5 -/
 @[rust_loop]
 def inductive.Nested.zero_rank_nested_family_loop0_loop0
   (k_all : Slice Std.U32) (g_auxs : Slice Std.U32) (us : Slice Std.U32)
@@ -83721,7 +83938,7 @@ def inductive.Nested.zero_rank_nested_family_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::zero_rank_nested_family]: loop 4:
-    Source: 'src/inductive.rs', lines 2627:8-2657:9 -/
+    Source: 'src/inductive.rs', lines 2684:8-2714:9 -/
 @[rust_loop]
 def inductive.Nested.zero_rank_nested_family_loop0_loop1
   (k_all : Slice Std.U32) (iter : core.ops.range.Range Std.Usize)
@@ -83815,7 +84032,7 @@ def inductive.Nested.zero_rank_nested_family_loop0_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::zero_rank_nested_family]: loop 0:
-    Source: 'src/inductive.rs', lines 2627:8-2685:5 -/
+    Source: 'src/inductive.rs', lines 2684:8-2742:5 -/
 @[rust_loop]
 def inductive.Nested.zero_rank_nested_family_loop0
   (k_all : Slice Std.U32) (g_auxs : Slice Std.U32) (us : Slice Std.U32)
@@ -83910,7 +84127,7 @@ def inductive.Nested.zero_rank_nested_family_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::zero_rank_nested_family]:
-    Source: 'src/inductive.rs', lines 2614:4-2685:5 -/
+    Source: 'src/inductive.rs', lines 2671:4-2742:5 -/
 def inductive.Nested.zero_rank_nested_family
   (self : inductive.Nested) (input : parse.Input) (k_np : Std.Usize)
   (k_all : Slice Std.U32) (g_auxs : Slice Std.U32) (us : Slice Std.U32)
@@ -83931,7 +84148,7 @@ def inductive.Nested.zero_rank_nested_family
     self input k_np target_map k_inds (alloc.vec.Vec.new inductive.Ctor)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::zero_rank_ordinary_family]: loop 1:
-    Source: 'src/inductive.rs', lines 2605:16-2610:9 -/
+    Source: 'src/inductive.rs', lines 2662:16-2667:9 -/
 @[rust_loop]
 def inductive.Nested.zero_rank_ordinary_family_loop0_loop0
   (iter : alloc.vec.into_iter.IntoIter Std.U32) (i : parse.Input)
@@ -83954,7 +84171,7 @@ def inductive.Nested.zero_rank_ordinary_family_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::zero_rank_ordinary_family]: loop 0:
-    Source: 'src/inductive.rs', lines 2597:8-2612:5 -/
+    Source: 'src/inductive.rs', lines 2654:8-2669:5 -/
 @[rust_loop]
 def inductive.Nested.zero_rank_ordinary_family_loop0
   (k_all : Slice Std.U32) (g_auxs : Slice Std.U32)
@@ -84009,7 +84226,7 @@ def inductive.Nested.zero_rank_ordinary_family_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::zero_rank_ordinary_family]:
-    Source: 'src/inductive.rs', lines 2589:4-2612:5 -/
+    Source: 'src/inductive.rs', lines 2646:4-2669:5 -/
 def inductive.Nested.zero_rank_ordinary_family
   (self : inductive.Nested) (input : parse.Input) (k_np : Std.Usize)
   (k_all : Slice Std.U32) (g_auxs : Slice Std.U32) :
@@ -84026,7 +84243,7 @@ def inductive.Nested.zero_rank_ordinary_family
     { start := 0#usize, «end» := i1 } self input k_np family
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_zero_rank_inner]: loop 3:
-    Source: 'src/inductive.rs', lines 2546:12-2548:13 -/
+    Source: 'src/inductive.rs', lines 2603:12-2605:13 -/
 @[rust_loop]
 def inductive.Nested.check_zero_rank_inner_loop0_loop0
   (iter : core.ops.range.Range Std.Usize) (n : inductive.Nested)
@@ -84051,7 +84268,7 @@ def inductive.Nested.check_zero_rank_inner_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_zero_rank_inner]: loop 0:
-    Source: 'src/inductive.rs', lines 2544:8-2549:9 -/
+    Source: 'src/inductive.rs', lines 2601:8-2606:9 -/
 @[rust_loop]
 def inductive.Nested.check_zero_rank_inner_loop0
   (iter : core.ops.range.Range Std.Usize) (n : inductive.Nested)
@@ -84085,7 +84302,7 @@ def inductive.Nested.check_zero_rank_inner_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_zero_rank_inner]: loop 2:
-    Source: 'src/inductive.rs', lines 2572:12-2576:13 -/
+    Source: 'src/inductive.rs', lines 2629:12-2633:13 -/
 @[rust_loop]
 def inductive.Nested.check_zero_rank_inner_loop1_loop0
   (iter : core.ops.range.Range Std.Usize) (n : inductive.Nested)
@@ -84122,7 +84339,7 @@ def inductive.Nested.check_zero_rank_inner_loop1_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_zero_rank_inner]: loop 1:
-    Source: 'src/inductive.rs', lines 2551:8-2587:5 -/
+    Source: 'src/inductive.rs', lines 2608:8-2644:5 -/
 @[rust_loop]
 def inductive.Nested.check_zero_rank_inner_loop1
   (iter : core.ops.range.Range Std.Usize) (n : inductive.Nested)
@@ -84254,7 +84471,7 @@ def inductive.Nested.check_zero_rank_inner_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_zero_rank_inner]:
-    Source: 'src/inductive.rs', lines 2541:4-2587:5 -/
+    Source: 'src/inductive.rs', lines 2598:4-2644:5 -/
 def inductive.Nested.check_zero_rank_inner
   (self : inductive.Nested) (input : parse.Input) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -84274,7 +84491,7 @@ def inductive.Nested.check_zero_rank_inner
     { start := 0#usize, «end» := ngroups } self input ngroups group_of1 edges
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_zero_rank]: loop 0:
-    Source: 'src/inductive.rs', lines 2516:8-2527:9 -/
+    Source: 'src/inductive.rs', lines 2573:8-2584:9 -/
 @[rust_loop]
 def inductive.Nested.check_zero_rank_loop
   (self : inductive.Nested) (i : parse.Input) (result : Std.U32)
@@ -84341,7 +84558,7 @@ def inductive.Nested.check_zero_rank_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_zero_rank]:
-    Source: 'src/inductive.rs', lines 2510:4-2538:5 -/
+    Source: 'src/inductive.rs', lines 2567:4-2595:5 -/
 def inductive.Nested.check_zero_rank
   (self : inductive.Nested) (input : parse.Input) (result : Std.U32) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -84364,7 +84581,7 @@ def inductive.Nested.check_zero_rank
     else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), i)
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::new]:
-    Source: 'src/inductive.rs', lines 2386:4-2388:5 -/
+    Source: 'src/inductive.rs', lines 2443:4-2445:5 -/
 def inductive.Nested.new
   (input : parse.Input) (config : limits.Config) (checks : nbe.Store)
   (inds : Slice inductive.Ind) (ctors : Slice inductive.Ctor) :
@@ -84375,7 +84592,7 @@ def inductive.Nested.new
     Std.U32) none
 
 /-- [leap_kernel::inductive::generate_nested]:
-    Source: 'src/inductive.rs', lines 3783:0-3839:1 -/
+    Source: 'src/inductive.rs', lines 3840:0-3896:1 -/
 def inductive.generate_nested
   (input : parse.Input) (config : limits.Config) (checks : nbe.Store)
   (inds : Slice inductive.Ind) (ctors : Slice inductive.Ctor)
@@ -84597,7 +84814,7 @@ def inductive.generate_nested
       _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input1, checks1)
 
 /-- [leap_kernel::inductive::verify_rec::{impl core::ops::function::FnMut<(&'_0 leap_kernel::env::Rule,), bool> for leap_kernel::inductive::verify_rec::{closure#1}<'_0, '_1, '_2>}::call_mut]:
-    Source: 'src/inductive.rs', lines 2219:21-2219:74 -/
+    Source: 'src/inductive.rs', lines 2276:21-2276:74 -/
 def
   inductive.verify_rec.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0RuleBool.call_mut
   (c : inductive.verify_rec.closure_1) (tupled_args : env.Rule) :
@@ -84609,7 +84826,7 @@ def
   _root_.Aeneas.Std.Result.ok (! b, c)
 
 /-- [leap_kernel::inductive::verify_rec::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::env::Rule,), bool> for leap_kernel::inductive::verify_rec::{closure#1}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/inductive.rs', lines 2219:21-2219:74 -/
+    Source: 'src/inductive.rs', lines 2276:21-2276:74 -/
 def
   inductive.verify_rec.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0RuleBool.call_once
   (c : inductive.verify_rec.closure_1) (r : env.Rule) : Result Bool := do
@@ -84619,7 +84836,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::verify_rec::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::env::Rule,), bool> for leap_kernel::inductive::verify_rec::{closure#1}<'_0, '_1, '_2>}]
-    Source: 'src/inductive.rs', lines 2219:21-2219:74 -/
+    Source: 'src/inductive.rs', lines 2276:21-2276:74 -/
 @[reducible]
 def
   inductive.verify_rec.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0RuleBool
@@ -84629,7 +84846,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::verify_rec::{impl core::ops::function::FnMut<(&'_0 leap_kernel::env::Rule,), bool> for leap_kernel::inductive::verify_rec::{closure#1}<'_0, '_1, '_2>}]
-    Source: 'src/inductive.rs', lines 2219:21-2219:74 -/
+    Source: 'src/inductive.rs', lines 2276:21-2276:74 -/
 @[reducible]
 def
   inductive.verify_rec.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0RuleBool
@@ -84641,7 +84858,7 @@ def
 }
 
 /-- [leap_kernel::inductive::verify_rec::{impl core::ops::function::FnMut<(&'_2 &'_0 leap_kernel::env::Decl,), bool> for leap_kernel::inductive::verify_rec::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 2201:14-2201:41 -/
+    Source: 'src/inductive.rs', lines 2258:14-2258:41 -/
 def
   inductive.verify_rec.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared0DeclBool.call_mut
   (c : inductive.verify_rec.closure) (tupled_args : env.Decl) :
@@ -84651,7 +84868,7 @@ def
     c)
 
 /-- [leap_kernel::inductive::verify_rec::{impl core::ops::function::FnOnce<(&'_2 &'_0 leap_kernel::env::Decl,), bool> for leap_kernel::inductive::verify_rec::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 2201:14-2201:41 -/
+    Source: 'src/inductive.rs', lines 2258:14-2258:41 -/
 def
   inductive.verify_rec.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0DeclBool.call_once
   (c : inductive.verify_rec.closure) (d : env.Decl) : Result Bool := do
@@ -84661,7 +84878,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::verify_rec::{impl core::ops::function::FnOnce<(&'_2 &'_0 leap_kernel::env::Decl,), bool> for leap_kernel::inductive::verify_rec::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 2201:14-2201:41 -/
+    Source: 'src/inductive.rs', lines 2258:14-2258:41 -/
 @[reducible]
 def
   inductive.verify_rec.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0DeclBool
@@ -84671,7 +84888,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::verify_rec::{impl core::ops::function::FnMut<(&'_2 &'_0 leap_kernel::env::Decl,), bool> for leap_kernel::inductive::verify_rec::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 2201:14-2201:41 -/
+    Source: 'src/inductive.rs', lines 2258:14-2258:41 -/
 @[reducible]
 def
   inductive.verify_rec.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared0DeclBool
@@ -84811,7 +85028,7 @@ def SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter (T : Type _)
 }
 
 /-- [leap_kernel::inductive::verify_rec]: loop 1:
-    Source: 'src/inductive.rs', lines 2259:4-2261:5 -/
+    Source: 'src/inductive.rs', lines 2316:4-2318:5 -/
 @[rust_loop]
 def inductive.verify_rec_loop0_loop0
   (iter : core.slice.iter.Iter env.Rule) (i : parse.Input)
@@ -84831,7 +85048,7 @@ def inductive.verify_rec_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::verify_rec]: loop 2:
-    Source: 'src/inductive.rs', lines 2270:4-2278:5 -/
+    Source: 'src/inductive.rs', lines 2327:4-2335:5 -/
 @[rust_loop]
 def inductive.verify_rec_loop0_loop1
   (iter : core.iter.adapters.zip.Zip (core.slice.iter.Iter Std.U32)
@@ -84892,7 +85109,7 @@ def inductive.verify_rec_loop0_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::verify_rec]: loop 0:
-    Source: 'src/inductive.rs', lines 2249:4-2280:1 -/
+    Source: 'src/inductive.rs', lines 2306:4-2337:1 -/
 @[rust_loop]
 def inductive.verify_rec_loop0
   (iter : core.iter.adapters.zip.Zip (core.slice.iter.Iter env.Rule)
@@ -85004,7 +85221,7 @@ def inductive.verify_rec_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::verify_rec]:
-    Source: 'src/inductive.rs', lines 2195:0-2280:1 -/
+    Source: 'src/inductive.rs', lines 2252:0-2337:1 -/
 def inductive.verify_rec
   (input : parse.Input) (actual : inductive.Rec) (generated : Slice env.Decl)
   (names : Slice Std.U32) :
@@ -85151,7 +85368,7 @@ def inductive.verify_rec
       _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, input)
 
 /-- [leap_kernel::inductive::declare_supplied::{impl core::ops::function::FnMut<(&'_2 &'_0 leap_kernel::env::Decl,), bool> for leap_kernel::inductive::declare_supplied::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 2180:46-2180:66 -/
+    Source: 'src/inductive.rs', lines 2237:46-2237:66 -/
 def
   inductive.declare_supplied.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared0DeclBool.call_mut
   (c : inductive.declare_supplied.closure) (tupled_args : env.Decl) :
@@ -85160,7 +85377,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (tupled_args.name = c), c)
 
 /-- [leap_kernel::inductive::declare_supplied::{impl core::ops::function::FnOnce<(&'_2 &'_0 leap_kernel::env::Decl,), bool> for leap_kernel::inductive::declare_supplied::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 2180:46-2180:66 -/
+    Source: 'src/inductive.rs', lines 2237:46-2237:66 -/
 def
   inductive.declare_supplied.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0DeclBool.call_once
   (c : inductive.declare_supplied.closure) (d : env.Decl) : Result Bool := do
@@ -85170,7 +85387,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::declare_supplied::{impl core::ops::function::FnOnce<(&'_2 &'_0 leap_kernel::env::Decl,), bool> for leap_kernel::inductive::declare_supplied::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 2180:46-2180:66 -/
+    Source: 'src/inductive.rs', lines 2237:46-2237:66 -/
 @[reducible]
 def
   inductive.declare_supplied.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0DeclBool
@@ -85181,7 +85398,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::declare_supplied::{impl core::ops::function::FnMut<(&'_2 &'_0 leap_kernel::env::Decl,), bool> for leap_kernel::inductive::declare_supplied::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 2180:46-2180:66 -/
+    Source: 'src/inductive.rs', lines 2237:46-2237:66 -/
 @[reducible]
 def
   inductive.declare_supplied.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared0DeclBool
@@ -85194,7 +85411,7 @@ def
 }
 
 /-- [leap_kernel::inductive::declare_supplied]: loop 0:
-    Source: 'src/inductive.rs', lines 2178:4-2187:5 -/
+    Source: 'src/inductive.rs', lines 2235:4-2244:5 -/
 @[rust_loop]
 def inductive.declare_supplied_loop
   (generated : Slice env.Decl) (iter : core.slice.iter.Iter inductive.Rec)
@@ -85227,7 +85444,7 @@ def inductive.declare_supplied_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::declare_supplied]:
-    Source: 'src/inductive.rs', lines 2177:0-2188:1 -/
+    Source: 'src/inductive.rs', lines 2234:0-2245:1 -/
 def inductive.declare_supplied
   (input : parse.Input) (recs : Slice inductive.Rec)
   (generated : Slice env.Decl) :
@@ -85239,7 +85456,7 @@ def inductive.declare_supplied
   inductive.declare_supplied_loop generated iter input
 
 /-- [leap_kernel::inductive::reject_omitted_reductions::{impl core::ops::function::FnMut<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::inductive::reject_omitted_reductions::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 2168:46-2168:55 -/
+    Source: 'src/inductive.rs', lines 2225:46-2225:55 -/
 def
   inductive.reject_omitted_reductions.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32.call_mut
   (_ : inductive.reject_omitted_reductions.closure) (tupled_args : env.Rule) :
@@ -85248,7 +85465,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.rhs, ())
 
 /-- [leap_kernel::inductive::reject_omitted_reductions::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::inductive::reject_omitted_reductions::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 2168:46-2168:55 -/
+    Source: 'src/inductive.rs', lines 2225:46-2225:55 -/
 def
   inductive.reject_omitted_reductions.closure.Insts.CoreOpsFunctionFnOnceTupleShared0RuleU32.call_once
   (_ : inductive.reject_omitted_reductions.closure) (r : env.Rule) :
@@ -85260,7 +85477,7 @@ def
   _root_.Aeneas.Std.Result.ok i
 
 /-- Trait implementation: [leap_kernel::inductive::reject_omitted_reductions::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::inductive::reject_omitted_reductions::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 2168:46-2168:55 -/
+    Source: 'src/inductive.rs', lines 2225:46-2225:55 -/
 @[reducible]
 def
   inductive.reject_omitted_reductions.closure.Insts.CoreOpsFunctionFnOnceTupleShared0RuleU32
@@ -85271,7 +85488,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::reject_omitted_reductions::{impl core::ops::function::FnMut<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::inductive::reject_omitted_reductions::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 2168:46-2168:55 -/
+    Source: 'src/inductive.rs', lines 2225:46-2225:55 -/
 @[reducible]
 def
   inductive.reject_omitted_reductions.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32
@@ -85284,7 +85501,7 @@ def
 }
 
 /-- [leap_kernel::inductive::reject_omitted_reductions]: loop 0:
-    Source: 'src/inductive.rs', lines 2164:18-2174:1 -/
+    Source: 'src/inductive.rs', lines 2221:18-2231:1 -/
 @[rust_loop]
 def inductive.reject_omitted_reductions_loop
   (omitted : Slice Std.U32) (iter : core.slice.iter.Iter inductive.Rec)
@@ -85324,7 +85541,7 @@ def inductive.reject_omitted_reductions_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::reject_omitted_reductions]:
-    Source: 'src/inductive.rs', lines 2163:0-2174:1 -/
+    Source: 'src/inductive.rs', lines 2220:0-2231:1 -/
 def inductive.reject_omitted_reductions
   (input : parse.Input) (recs : Slice inductive.Rec) (omitted : Slice Std.U32)
   :
@@ -85336,7 +85553,7 @@ def inductive.reject_omitted_reductions
   inductive.reject_omitted_reductions_loop omitted iter input
 
 /-- [leap_kernel::inductive::verify_recs::{closure#1}::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Rec,), bool> for leap_kernel::inductive::verify_recs::{closure#1}::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 2146:37-2146:54 -/
+    Source: 'src/inductive.rs', lines 2203:37-2203:54 -/
 def
   inductive.verify_recs.closure_1.closure.Insts.CoreOpsFunctionFnMutTupleShared0RecBool.call_mut
   (c : inductive.verify_recs.closure_1.closure) (tupled_args : inductive.Rec) :
@@ -85345,7 +85562,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d.name != c, c)
 
 /-- [leap_kernel::inductive::verify_recs::{closure#1}::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Rec,), bool> for leap_kernel::inductive::verify_recs::{closure#1}::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 2146:37-2146:54 -/
+    Source: 'src/inductive.rs', lines 2203:37-2203:54 -/
 def
   inductive.verify_recs.closure_1.closure.Insts.CoreOpsFunctionFnOnceTupleShared0RecBool.call_once
   (c : inductive.verify_recs.closure_1.closure) (r : inductive.Rec) :
@@ -85357,7 +85574,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::verify_recs::{closure#1}::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Rec,), bool> for leap_kernel::inductive::verify_recs::{closure#1}::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 2146:37-2146:54 -/
+    Source: 'src/inductive.rs', lines 2203:37-2203:54 -/
 @[reducible]
 def
   inductive.verify_recs.closure_1.closure.Insts.CoreOpsFunctionFnOnceTupleShared0RecBool
@@ -85368,7 +85585,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::verify_recs::{closure#1}::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Rec,), bool> for leap_kernel::inductive::verify_recs::{closure#1}::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 2146:37-2146:54 -/
+    Source: 'src/inductive.rs', lines 2203:37-2203:54 -/
 @[reducible]
 def
   inductive.verify_recs.closure_1.closure.Insts.CoreOpsFunctionFnMutTupleShared0RecBool
@@ -85381,7 +85598,7 @@ def
 }
 
 /-- [leap_kernel::inductive::verify_recs::{impl core::ops::function::FnMut<(&'_1 u32,), bool> for leap_kernel::inductive::verify_recs::{closure#1}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 2146:16-2146:55 -/
+    Source: 'src/inductive.rs', lines 2203:16-2203:55 -/
 def
   inductive.verify_recs.closure_1.Insts.CoreOpsFunctionFnMutTupleShared1U32Bool.call_mut
   (c : inductive.verify_recs.closure_1) (tupled_args : Std.U32) :
@@ -85395,7 +85612,7 @@ def
   _root_.Aeneas.Std.Result.ok (b, c)
 
 /-- [leap_kernel::inductive::verify_recs::{impl core::ops::function::FnOnce<(&'_1 u32,), bool> for leap_kernel::inductive::verify_recs::{closure#1}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 2146:16-2146:55 -/
+    Source: 'src/inductive.rs', lines 2203:16-2203:55 -/
 def
   inductive.verify_recs.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared1U32Bool.call_once
   (c : inductive.verify_recs.closure_1) (i : Std.U32) : Result Bool := do
@@ -85405,7 +85622,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::verify_recs::{impl core::ops::function::FnOnce<(&'_1 u32,), bool> for leap_kernel::inductive::verify_recs::{closure#1}<'_0>}]
-    Source: 'src/inductive.rs', lines 2146:16-2146:55 -/
+    Source: 'src/inductive.rs', lines 2203:16-2203:55 -/
 @[reducible]
 def
   inductive.verify_recs.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared1U32Bool
@@ -85415,7 +85632,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::verify_recs::{impl core::ops::function::FnMut<(&'_1 u32,), bool> for leap_kernel::inductive::verify_recs::{closure#1}<'_0>}]
-    Source: 'src/inductive.rs', lines 2146:16-2146:55 -/
+    Source: 'src/inductive.rs', lines 2203:16-2203:55 -/
 @[reducible]
 def
   inductive.verify_recs.closure_1.Insts.CoreOpsFunctionFnMutTupleShared1U32Bool
@@ -85427,7 +85644,7 @@ def
 }
 
 /-- [leap_kernel::inductive::verify_recs::{impl core::ops::function::FnMut<(&'_0 leap_kernel::env::Decl,), u32> for leap_kernel::inductive::verify_recs::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 2145:13-2145:23 -/
+    Source: 'src/inductive.rs', lines 2202:13-2202:23 -/
 def
   inductive.verify_recs.closure.Insts.CoreOpsFunctionFnMutTupleShared0DeclU32.call_mut
   (_ : inductive.verify_recs.closure) (tupled_args : env.Decl) :
@@ -85436,7 +85653,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.name, ())
 
 /-- [leap_kernel::inductive::verify_recs::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::env::Decl,), u32> for leap_kernel::inductive::verify_recs::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 2145:13-2145:23 -/
+    Source: 'src/inductive.rs', lines 2202:13-2202:23 -/
 def
   inductive.verify_recs.closure.Insts.CoreOpsFunctionFnOnceTupleShared0DeclU32.call_once
   (_ : inductive.verify_recs.closure) (d : env.Decl) : Result Std.U32 := do
@@ -85446,7 +85663,7 @@ def
   _root_.Aeneas.Std.Result.ok i
 
 /-- Trait implementation: [leap_kernel::inductive::verify_recs::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::env::Decl,), u32> for leap_kernel::inductive::verify_recs::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 2145:13-2145:23 -/
+    Source: 'src/inductive.rs', lines 2202:13-2202:23 -/
 @[reducible]
 def
   inductive.verify_recs.closure.Insts.CoreOpsFunctionFnOnceTupleShared0DeclU32
@@ -85457,7 +85674,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::verify_recs::{impl core::ops::function::FnMut<(&'_0 leap_kernel::env::Decl,), u32> for leap_kernel::inductive::verify_recs::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 2145:13-2145:23 -/
+    Source: 'src/inductive.rs', lines 2202:13-2202:23 -/
 @[reducible]
 def inductive.verify_recs.closure.Insts.CoreOpsFunctionFnMutTupleShared0DeclU32
   : core.ops.function.FnMut inductive.verify_recs.closure env.Decl Std.U32 := {
@@ -85468,7 +85685,7 @@ def inductive.verify_recs.closure.Insts.CoreOpsFunctionFnMutTupleShared0DeclU32
 }
 
 /-- [leap_kernel::inductive::verify_recs]: loop 0:
-    Source: 'src/inductive.rs', lines 2149:4-2151:5 -/
+    Source: 'src/inductive.rs', lines 2206:4-2208:5 -/
 @[rust_loop]
 def inductive.verify_recs_loop0
   (generated : Slice env.Decl) (names : Slice Std.U32)
@@ -85489,7 +85706,7 @@ def inductive.verify_recs_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::verify_recs]: loop 1:
-    Source: 'src/inductive.rs', lines 2158:4-2160:5 -/
+    Source: 'src/inductive.rs', lines 2215:4-2217:5 -/
 @[rust_loop]
 def inductive.verify_recs_loop1
   (iter : core.slice.iter.Iter Std.U32)
@@ -85508,7 +85725,7 @@ def inductive.verify_recs_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::verify_recs]:
-    Source: 'src/inductive.rs', lines 2140:0-2162:1 -/
+    Source: 'src/inductive.rs', lines 2197:0-2219:1 -/
 def inductive.verify_recs
   (input : parse.Input) (recs : Slice inductive.Rec)
   (generated : Slice env.Decl) (names : Slice Std.U32) :
@@ -85560,7 +85777,7 @@ def inductive.verify_recs
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, input)
 
 /-- [leap_kernel::inductive::validate_all::{impl core::ops::function::FnOnce<(), alloc::string::String> for leap_kernel::inductive::validate_all::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 1051:24-1051:91 -/
+    Source: 'src/inductive.rs', lines 1108:24-1108:91 -/
 def
   inductive.validate_all.closure.Insts.CoreOpsFunctionFnOnceTupleString.call_once
   (c : inductive.validate_all.closure) (_ : Unit) : Result String := do
@@ -85584,7 +85801,7 @@ def
   core.hint.must_use s
 
 /-- Trait implementation: [leap_kernel::inductive::validate_all::{impl core::ops::function::FnOnce<(), alloc::string::String> for leap_kernel::inductive::validate_all::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 1051:24-1051:91 -/
+    Source: 'src/inductive.rs', lines 1108:24-1108:91 -/
 @[reducible]
 def inductive.validate_all.closure.Insts.CoreOpsFunctionFnOnceTupleString :
   core.ops.function.FnOnce inductive.validate_all.closure Unit String := {
@@ -85593,7 +85810,7 @@ def inductive.validate_all.closure.Insts.CoreOpsFunctionFnOnceTupleString :
 }
 
 /-- [leap_kernel::inductive::validate_all]: loop 1:
-    Source: 'src/inductive.rs', lines 1056:8-1060:9 -/
+    Source: 'src/inductive.rs', lines 1113:8-1117:9 -/
 @[rust_loop]
 def inductive.validate_all_loop0_loop0
   (iter : core.slice.iter.Iter env.Rule) (input : parse.Input)
@@ -85621,7 +85838,7 @@ def inductive.validate_all_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::validate_all]: loop 0:
-    Source: 'src/inductive.rs', lines 1049:4-1065:1 -/
+    Source: 'src/inductive.rs', lines 1106:4-1122:1 -/
 @[rust_loop]
 def inductive.validate_all_loop0
   (iter : std.collections.hash.set.IntoIter Std.U32 alloc.alloc.Global)
@@ -85690,7 +85907,7 @@ def inductive.validate_all_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::validate_all]:
-    Source: 'src/inductive.rs', lines 1048:0-1065:1 -/
+    Source: 'src/inductive.rs', lines 1105:0-1122:1 -/
 def inductive.validate_all
   (input : parse.Input)
   (used : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
@@ -85704,7 +85921,7 @@ def inductive.validate_all
   inductive.validate_all_loop0 iter input
 
 /-- [leap_kernel::inductive::check_recursor_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ctor,), bool> for leap_kernel::inductive::check_recursor_names::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 1040:32-1040:50 -/
+    Source: 'src/inductive.rs', lines 1097:32-1097:50 -/
 def
   inductive.check_recursor_names.closure.Insts.CoreOpsFunctionFnMutTupleShared0CtorBool.call_mut
   (c : inductive.check_recursor_names.closure) (tupled_args : inductive.Ctor) :
@@ -85713,7 +85930,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (tupled_args.d.name = c), c)
 
 /-- [leap_kernel::inductive::check_recursor_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ctor,), bool> for leap_kernel::inductive::check_recursor_names::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 1040:32-1040:50 -/
+    Source: 'src/inductive.rs', lines 1097:32-1097:50 -/
 def
   inductive.check_recursor_names.closure.Insts.CoreOpsFunctionFnOnceTupleShared0CtorBool.call_once
   (c : inductive.check_recursor_names.closure) (c1 : inductive.Ctor) :
@@ -85725,7 +85942,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::check_recursor_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ctor,), bool> for leap_kernel::inductive::check_recursor_names::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 1040:32-1040:50 -/
+    Source: 'src/inductive.rs', lines 1097:32-1097:50 -/
 @[reducible]
 def
   inductive.check_recursor_names.closure.Insts.CoreOpsFunctionFnOnceTupleShared0CtorBool
@@ -85736,7 +85953,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::check_recursor_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ctor,), bool> for leap_kernel::inductive::check_recursor_names::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 1040:32-1040:50 -/
+    Source: 'src/inductive.rs', lines 1097:32-1097:50 -/
 @[reducible]
 def
   inductive.check_recursor_names.closure.Insts.CoreOpsFunctionFnMutTupleShared0CtorBool
@@ -85749,7 +85966,7 @@ def
 }
 
 /-- [leap_kernel::inductive::check_recursor_names]: loop 0:
-    Source: 'src/inductive.rs', lines 1037:4-1046:1 -/
+    Source: 'src/inductive.rs', lines 1094:4-1103:1 -/
 @[rust_loop]
 def inductive.check_recursor_names_loop
   (names : Slice Std.U32) (ctors : Slice inductive.Ctor)
@@ -85797,7 +86014,7 @@ def inductive.check_recursor_names_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_recursor_names]:
-    Source: 'src/inductive.rs', lines 1031:0-1046:1 -/
+    Source: 'src/inductive.rs', lines 1088:0-1103:1 -/
 def inductive.check_recursor_names
   (input : parse.Input) (recnames : Slice Std.U32) (names : Slice Std.U32)
   (ctors : Slice inductive.Ctor) :
@@ -85809,7 +86026,7 @@ def inductive.check_recursor_names
   inductive.check_recursor_names_loop names ctors iter input
 
 /-- [leap_kernel::inductive::reserved_recursor_names]: loop 0:
-    Source: 'src/inductive.rs', lines 1026:4-1028:5 -/
+    Source: 'src/inductive.rs', lines 1083:4-1085:5 -/
 @[rust_loop]
 def inductive.reserved_recursor_names_loop
   (iter : core.slice.iter.Iter Std.U32) (input : parse.Input)
@@ -85827,7 +86044,7 @@ def inductive.reserved_recursor_names_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::reserved_recursor_names]:
-    Source: 'src/inductive.rs', lines 1024:0-1030:1 -/
+    Source: 'src/inductive.rs', lines 1081:0-1087:1 -/
 def inductive.reserved_recursor_names
   (input : parse.Input) (names : Slice Std.U32) :
   Result ((alloc.vec.Vec Std.U32) × parse.Input)
@@ -85840,7 +86057,7 @@ def inductive.reserved_recursor_names
   inductive.reserved_recursor_names_loop iter input recnames
 
 /-- [leap_kernel::inductive::reject_nested_names]: loop 0:
-    Source: 'src/inductive.rs', lines 1116:4-1142:1 -/
+    Source: 'src/inductive.rs', lines 1173:4-1199:1 -/
 @[rust_loop]
 def inductive.reject_nested_names_loop
   (todo : alloc.vec.Vec Std.U32) (input : parse.Input) («name» : Std.U32)
@@ -85984,7 +86201,7 @@ def inductive.reject_nested_names_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::reject_nested_names]:
-    Source: 'src/inductive.rs', lines 1107:0-1142:1 -/
+    Source: 'src/inductive.rs', lines 1164:0-1199:1 -/
 def inductive.reject_nested_names
   (input : parse.Input) («name» : Std.U32) (e : Std.U32)
   (seen : std.collections.hash.set.HashSet Std.U32 rustc_hash.FxBuildHasher
@@ -85998,7 +86215,7 @@ def inductive.reject_nested_names
   inductive.reject_nested_names_loop todo2 input «name» seen
 
 /-- [leap_kernel::inductive::reject_block_nested_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ctor,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::reject_block_nested_names::{closure#1}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 1013:32-1013:40 -/
+    Source: 'src/inductive.rs', lines 1070:32-1070:40 -/
 def
   inductive.reject_block_nested_names.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0CtorShared1Decl.call_mut
   (_ : inductive.reject_block_nested_names.closure_1)
@@ -86008,7 +86225,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d, ())
 
 /-- [leap_kernel::inductive::reject_block_nested_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ctor,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::reject_block_nested_names::{closure#1}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 1013:32-1013:40 -/
+    Source: 'src/inductive.rs', lines 1070:32-1070:40 -/
 def
   inductive.reject_block_nested_names.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0CtorShared1Decl.call_once
   (_ : inductive.reject_block_nested_names.closure_1) (c : inductive.Ctor) :
@@ -86020,7 +86237,7 @@ def
   _root_.Aeneas.Std.Result.ok d
 
 /-- Trait implementation: [leap_kernel::inductive::reject_block_nested_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ctor,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::reject_block_nested_names::{closure#1}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 1013:32-1013:40 -/
+    Source: 'src/inductive.rs', lines 1070:32-1070:40 -/
 @[reducible]
 def
   inductive.reject_block_nested_names.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0CtorShared1Decl
@@ -86031,7 +86248,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::reject_block_nested_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ctor,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::reject_block_nested_names::{closure#1}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 1013:32-1013:40 -/
+    Source: 'src/inductive.rs', lines 1070:32-1070:40 -/
 @[reducible]
 def
   inductive.reject_block_nested_names.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0CtorShared1Decl
@@ -86044,7 +86261,7 @@ def
 }
 
 /-- [leap_kernel::inductive::reject_block_nested_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::reject_block_nested_names::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 1012:13-1012:21 -/
+    Source: 'src/inductive.rs', lines 1069:13-1069:21 -/
 def
   inductive.reject_block_nested_names.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndShared1Decl.call_mut
   (_ : inductive.reject_block_nested_names.closure)
@@ -86054,7 +86271,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d, ())
 
 /-- [leap_kernel::inductive::reject_block_nested_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::reject_block_nested_names::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 1012:13-1012:21 -/
+    Source: 'src/inductive.rs', lines 1069:13-1069:21 -/
 def
   inductive.reject_block_nested_names.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndShared1Decl.call_once
   (_ : inductive.reject_block_nested_names.closure) (i : inductive.Ind) :
@@ -86066,7 +86283,7 @@ def
   _root_.Aeneas.Std.Result.ok d
 
 /-- Trait implementation: [leap_kernel::inductive::reject_block_nested_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::reject_block_nested_names::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 1012:13-1012:21 -/
+    Source: 'src/inductive.rs', lines 1069:13-1069:21 -/
 @[reducible]
 def
   inductive.reject_block_nested_names.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndShared1Decl
@@ -86077,7 +86294,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::reject_block_nested_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::reject_block_nested_names::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 1012:13-1012:21 -/
+    Source: 'src/inductive.rs', lines 1069:13-1069:21 -/
 @[reducible]
 def
   inductive.reject_block_nested_names.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndShared1Decl
@@ -86090,7 +86307,7 @@ def
 }
 
 /-- [leap_kernel::inductive::reject_block_nested_names]: loop 0:
-    Source: 'src/inductive.rs', lines 1010:4-1022:1 -/
+    Source: 'src/inductive.rs', lines 1067:4-1079:1 -/
 @[rust_loop]
 def inductive.reject_block_nested_names_loop
   (iter : core.iter.adapters.chain.Chain (core.iter.adapters.map.Map
@@ -86157,7 +86374,7 @@ def inductive.reject_block_nested_names_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::reject_block_nested_names]:
-    Source: 'src/inductive.rs', lines 1007:0-1022:1 -/
+    Source: 'src/inductive.rs', lines 1064:0-1079:1 -/
 def inductive.reject_block_nested_names
   (input : parse.Input) (inds : Slice inductive.Ind)
   (ctors : Slice inductive.Ctor) :
@@ -86691,7 +86908,7 @@ def inductive.uniform
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_ctor_params]: loop 0:
-    Source: 'src/inductive.rs', lines 996:4-1006:1 -/
+    Source: 'src/inductive.rs', lines 1053:4-1063:1 -/
 @[rust_loop]
 def inductive.check_ctor_params_loop
   (ps : Slice Std.U32) (names : Slice Std.U32) (levels : Slice Std.U32)
@@ -86743,7 +86960,7 @@ def inductive.check_ctor_params_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_ctor_params]:
-    Source: 'src/inductive.rs', lines 986:0-1006:1 -/
+    Source: 'src/inductive.rs', lines 1043:0-1063:1 -/
 def inductive.check_ctor_params
   (input : parse.Input) (ctors : Slice inductive.Ctor) (ps : Slice Std.U32)
   (np : Std.Usize) (names : Slice Std.U32) (levels : Slice Std.U32)
@@ -86759,7 +86976,7 @@ def inductive.check_ctor_params
   inductive.check_ctor_params_loop ps names levels iter input np unsafe_ seen
 
 /-- [leap_kernel::inductive::check_ind_metadata]: loop 0:
-    Source: 'src/inductive.rs', lines 976:4-985:1 -/
+    Source: 'src/inductive.rs', lines 1033:4-1042:1 -/
 @[rust_loop]
 def inductive.check_ind_metadata_loop
   (ps : Slice Std.U32) (names : Slice Std.U32)
@@ -86812,7 +87029,7 @@ def inductive.check_ind_metadata_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_ind_metadata]:
-    Source: 'src/inductive.rs', lines 975:0-985:1 -/
+    Source: 'src/inductive.rs', lines 1032:0-1042:1 -/
 def inductive.check_ind_metadata
   (inds : Slice inductive.Ind) (np : Std.Usize) (ps : Slice Std.U32)
   (names : Slice Std.U32) (unsafe_ : Bool) :
@@ -86824,7 +87041,7 @@ def inductive.check_ind_metadata
   inductive.check_ind_metadata_loop ps names iter np unsafe_
 
 /-- [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnMut<(&'_2 &'_0 leap_kernel::inductive::Ctor,), bool> for leap_kernel::inductive::reserve_names::{closure#4}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 967:39-967:56 -/
+    Source: 'src/inductive.rs', lines 1024:39-1024:56 -/
 def
   inductive.reserve_names.closure_4.Insts.CoreOpsFunctionFnMutTupleShared2Shared0CtorBool.call_mut
   (c : inductive.reserve_names.closure_4) (tupled_args : inductive.Ctor) :
@@ -86833,7 +87050,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (tupled_args.d.name = c), c)
 
 /-- [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnOnce<(&'_2 &'_0 leap_kernel::inductive::Ctor,), bool> for leap_kernel::inductive::reserve_names::{closure#4}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 967:39-967:56 -/
+    Source: 'src/inductive.rs', lines 1024:39-1024:56 -/
 def
   inductive.reserve_names.closure_4.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0CtorBool.call_once
   (c : inductive.reserve_names.closure_4) (c1 : inductive.Ctor) :
@@ -86845,7 +87062,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnOnce<(&'_2 &'_0 leap_kernel::inductive::Ctor,), bool> for leap_kernel::inductive::reserve_names::{closure#4}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 967:39-967:56 -/
+    Source: 'src/inductive.rs', lines 1024:39-1024:56 -/
 @[reducible]
 def
   inductive.reserve_names.closure_4.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0CtorBool
@@ -86856,7 +87073,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnMut<(&'_2 &'_0 leap_kernel::inductive::Ctor,), bool> for leap_kernel::inductive::reserve_names::{closure#4}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 967:39-967:56 -/
+    Source: 'src/inductive.rs', lines 1024:39-1024:56 -/
 @[reducible]
 def
   inductive.reserve_names.closure_4.Insts.CoreOpsFunctionFnMutTupleShared2Shared0CtorBool
@@ -86869,7 +87086,7 @@ def
 }
 
 /-- [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::reserve_names::{closure#3}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 966:55-966:72 -/
+    Source: 'src/inductive.rs', lines 1023:55-1023:72 -/
 def
   inductive.reserve_names.closure_3.Insts.CoreOpsFunctionFnMutTupleShared0IndBool.call_mut
   (c : inductive.reserve_names.closure_3) (tupled_args : inductive.Ind) :
@@ -86878,7 +87095,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (tupled_args.d.name = c), c)
 
 /-- [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::reserve_names::{closure#3}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 966:55-966:72 -/
+    Source: 'src/inductive.rs', lines 1023:55-1023:72 -/
 def
   inductive.reserve_names.closure_3.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool.call_once
   (c : inductive.reserve_names.closure_3) (i : inductive.Ind) :
@@ -86890,7 +87107,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::reserve_names::{closure#3}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 966:55-966:72 -/
+    Source: 'src/inductive.rs', lines 1023:55-1023:72 -/
 @[reducible]
 def
   inductive.reserve_names.closure_3.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool
@@ -86901,7 +87118,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::reserve_names::{closure#3}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 966:55-966:72 -/
+    Source: 'src/inductive.rs', lines 1023:55-1023:72 -/
 @[reducible]
 def
   inductive.reserve_names.closure_3.Insts.CoreOpsFunctionFnMutTupleShared0IndBool
@@ -86914,7 +87131,7 @@ def
 }
 
 /-- [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Rec,), u32> for leap_kernel::inductive::reserve_names::{closure#2}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 963:31-963:43 -/
+    Source: 'src/inductive.rs', lines 1020:31-1020:43 -/
 def
   inductive.reserve_names.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0RecU32.call_mut
   (_ : inductive.reserve_names.closure_2) (tupled_args : inductive.Rec) :
@@ -86923,7 +87140,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d.name, ())
 
 /-- [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Rec,), u32> for leap_kernel::inductive::reserve_names::{closure#2}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 963:31-963:43 -/
+    Source: 'src/inductive.rs', lines 1020:31-1020:43 -/
 def
   inductive.reserve_names.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared0RecU32.call_once
   (_ : inductive.reserve_names.closure_2) (r : inductive.Rec) :
@@ -86935,7 +87152,7 @@ def
   _root_.Aeneas.Std.Result.ok i
 
 /-- Trait implementation: [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Rec,), u32> for leap_kernel::inductive::reserve_names::{closure#2}<'_0>}]
-    Source: 'src/inductive.rs', lines 963:31-963:43 -/
+    Source: 'src/inductive.rs', lines 1020:31-1020:43 -/
 @[reducible]
 def
   inductive.reserve_names.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared0RecU32
@@ -86946,7 +87163,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Rec,), u32> for leap_kernel::inductive::reserve_names::{closure#2}<'_0>}]
-    Source: 'src/inductive.rs', lines 963:31-963:43 -/
+    Source: 'src/inductive.rs', lines 1020:31-1020:43 -/
 @[reducible]
 def
   inductive.reserve_names.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0RecU32
@@ -86959,7 +87176,7 @@ def
 }
 
 /-- [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ctor,), u32> for leap_kernel::inductive::reserve_names::{closure#1}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 962:32-962:44 -/
+    Source: 'src/inductive.rs', lines 1019:32-1019:44 -/
 def
   inductive.reserve_names.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0CtorU32.call_mut
   (_ : inductive.reserve_names.closure_1) (tupled_args : inductive.Ctor) :
@@ -86968,7 +87185,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d.name, ())
 
 /-- [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ctor,), u32> for leap_kernel::inductive::reserve_names::{closure#1}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 962:32-962:44 -/
+    Source: 'src/inductive.rs', lines 1019:32-1019:44 -/
 def
   inductive.reserve_names.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0CtorU32.call_once
   (_ : inductive.reserve_names.closure_1) (c : inductive.Ctor) :
@@ -86980,7 +87197,7 @@ def
   _root_.Aeneas.Std.Result.ok i
 
 /-- Trait implementation: [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ctor,), u32> for leap_kernel::inductive::reserve_names::{closure#1}<'_0>}]
-    Source: 'src/inductive.rs', lines 962:32-962:44 -/
+    Source: 'src/inductive.rs', lines 1019:32-1019:44 -/
 @[reducible]
 def
   inductive.reserve_names.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0CtorU32
@@ -86991,7 +87208,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ctor,), u32> for leap_kernel::inductive::reserve_names::{closure#1}<'_0>}]
-    Source: 'src/inductive.rs', lines 962:32-962:44 -/
+    Source: 'src/inductive.rs', lines 1019:32-1019:44 -/
 @[reducible]
 def
   inductive.reserve_names.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0CtorU32
@@ -87004,7 +87221,7 @@ def
 }
 
 /-- [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::reserve_names::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 961:13-961:25 -/
+    Source: 'src/inductive.rs', lines 1018:13-1018:25 -/
 def
   inductive.reserve_names.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32.call_mut
   (_ : inductive.reserve_names.closure) (tupled_args : inductive.Ind) :
@@ -87013,7 +87230,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d.name, ())
 
 /-- [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::reserve_names::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 961:13-961:25 -/
+    Source: 'src/inductive.rs', lines 1018:13-1018:25 -/
 def
   inductive.reserve_names.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32.call_once
   (_ : inductive.reserve_names.closure) (i : inductive.Ind) :
@@ -87025,7 +87242,7 @@ def
   _root_.Aeneas.Std.Result.ok i1
 
 /-- Trait implementation: [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::reserve_names::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 961:13-961:25 -/
+    Source: 'src/inductive.rs', lines 1018:13-1018:25 -/
 @[reducible]
 def
   inductive.reserve_names.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32
@@ -87036,7 +87253,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::reserve_names::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::reserve_names::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 961:13-961:25 -/
+    Source: 'src/inductive.rs', lines 1018:13-1018:25 -/
 @[reducible]
 def
   inductive.reserve_names.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32
@@ -87049,7 +87266,7 @@ def
 }
 
 /-- [leap_kernel::inductive::reserve_names]: loop 0:
-    Source: 'src/inductive.rs', lines 959:4-974:1 -/
+    Source: 'src/inductive.rs', lines 1016:4-1031:1 -/
 @[rust_loop]
 def inductive.reserve_names_loop
   (iter : core.iter.adapters.chain.Chain (core.iter.adapters.chain.Chain
@@ -87099,7 +87316,7 @@ def inductive.reserve_names_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::reserve_names]:
-    Source: 'src/inductive.rs', lines 952:0-974:1 -/
+    Source: 'src/inductive.rs', lines 1009:0-1031:1 -/
 def inductive.reserve_names
   (input : parse.Input) (inds : Slice inductive.Ind)
   (ctors : Slice inductive.Ctor) (recs : Slice inductive.Rec) :
@@ -87315,7 +87532,7 @@ def parse.Input.check_string_literals
     | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::inductive::check_block_literals::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ctor,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_literals::{closure#1}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 849:62-849:70 -/
+    Source: 'src/inductive.rs', lines 906:62-906:70 -/
 def
   inductive.check_block_literals.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0CtorShared1Decl.call_mut
   (_ : inductive.check_block_literals.closure_1) (tupled_args : inductive.Ctor)
@@ -87325,7 +87542,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d, ())
 
 /-- [leap_kernel::inductive::check_block_literals::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ctor,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_literals::{closure#1}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 849:62-849:70 -/
+    Source: 'src/inductive.rs', lines 906:62-906:70 -/
 def
   inductive.check_block_literals.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0CtorShared1Decl.call_once
   (_ : inductive.check_block_literals.closure_1) (c : inductive.Ctor) :
@@ -87337,7 +87554,7 @@ def
   _root_.Aeneas.Std.Result.ok d
 
 /-- Trait implementation: [leap_kernel::inductive::check_block_literals::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ctor,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_literals::{closure#1}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 849:62-849:70 -/
+    Source: 'src/inductive.rs', lines 906:62-906:70 -/
 @[reducible]
 def
   inductive.check_block_literals.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0CtorShared1Decl
@@ -87348,7 +87565,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::check_block_literals::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ctor,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_literals::{closure#1}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 849:62-849:70 -/
+    Source: 'src/inductive.rs', lines 906:62-906:70 -/
 @[reducible]
 def
   inductive.check_block_literals.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0CtorShared1Decl
@@ -87361,7 +87578,7 @@ def
 }
 
 /-- [leap_kernel::inductive::check_block_literals::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_literals::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 849:29-849:37 -/
+    Source: 'src/inductive.rs', lines 906:29-906:37 -/
 def
   inductive.check_block_literals.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndShared1Decl.call_mut
   (_ : inductive.check_block_literals.closure) (tupled_args : inductive.Ind) :
@@ -87370,7 +87587,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d, ())
 
 /-- [leap_kernel::inductive::check_block_literals::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_literals::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 849:29-849:37 -/
+    Source: 'src/inductive.rs', lines 906:29-906:37 -/
 def
   inductive.check_block_literals.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndShared1Decl.call_once
   (_ : inductive.check_block_literals.closure) (i : inductive.Ind) :
@@ -87382,7 +87599,7 @@ def
   _root_.Aeneas.Std.Result.ok d
 
 /-- Trait implementation: [leap_kernel::inductive::check_block_literals::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_literals::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 849:29-849:37 -/
+    Source: 'src/inductive.rs', lines 906:29-906:37 -/
 @[reducible]
 def
   inductive.check_block_literals.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndShared1Decl
@@ -87393,7 +87610,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::check_block_literals::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_literals::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 849:29-849:37 -/
+    Source: 'src/inductive.rs', lines 906:29-906:37 -/
 @[reducible]
 def
   inductive.check_block_literals.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndShared1Decl
@@ -87406,7 +87623,7 @@ def
 }
 
 /-- [leap_kernel::inductive::check_block_literals]: loop 0:
-    Source: 'src/inductive.rs', lines 849:13-863:1 -/
+    Source: 'src/inductive.rs', lines 906:13-920:1 -/
 @[rust_loop]
 def inductive.check_block_literals_loop0
   (iter : core.iter.adapters.chain.Chain (core.iter.adapters.map.Map
@@ -87437,7 +87654,7 @@ def inductive.check_block_literals_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_block_literals]: loop 2:
-    Source: 'src/inductive.rs', lines 856:16-859:13 -/
+    Source: 'src/inductive.rs', lines 913:16-916:13 -/
 @[rust_loop]
 def inductive.check_block_literals_loop1_loop0
   (iter : core.slice.iter.Iter env.Rule) (input : parse.Input)
@@ -87464,7 +87681,7 @@ def inductive.check_block_literals_loop1_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_block_literals]: loop 1:
-    Source: 'src/inductive.rs', lines 852:4-861:5 -/
+    Source: 'src/inductive.rs', lines 909:4-918:5 -/
 @[rust_loop]
 def inductive.check_block_literals_loop1
   (iter : core.slice.iter.Iter inductive.Rec) (input : parse.Input)
@@ -87506,7 +87723,7 @@ def inductive.check_block_literals_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_block_literals]:
-    Source: 'src/inductive.rs', lines 848:0-863:1 -/
+    Source: 'src/inductive.rs', lines 905:0-920:1 -/
 def inductive.check_block_literals
   (input : parse.Input) (inds : Slice inductive.Ind)
   (ctors : Slice inductive.Ctor) (recursors : inductive.BlockRecords) :
@@ -87556,7 +87773,7 @@ def inductive.check_block_literals
   | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::inductive::check_block_closed::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ctor,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_closed::{closure#1}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 832:62-832:70 -/
+    Source: 'src/inductive.rs', lines 889:62-889:70 -/
 def
   inductive.check_block_closed.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0CtorShared1Decl.call_mut
   (_ : inductive.check_block_closed.closure_1) (tupled_args : inductive.Ctor) :
@@ -87565,7 +87782,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d, ())
 
 /-- [leap_kernel::inductive::check_block_closed::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ctor,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_closed::{closure#1}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 832:62-832:70 -/
+    Source: 'src/inductive.rs', lines 889:62-889:70 -/
 def
   inductive.check_block_closed.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0CtorShared1Decl.call_once
   (_ : inductive.check_block_closed.closure_1) (c : inductive.Ctor) :
@@ -87577,7 +87794,7 @@ def
   _root_.Aeneas.Std.Result.ok d
 
 /-- Trait implementation: [leap_kernel::inductive::check_block_closed::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ctor,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_closed::{closure#1}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 832:62-832:70 -/
+    Source: 'src/inductive.rs', lines 889:62-889:70 -/
 @[reducible]
 def
   inductive.check_block_closed.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0CtorShared1Decl
@@ -87588,7 +87805,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::check_block_closed::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ctor,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_closed::{closure#1}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 832:62-832:70 -/
+    Source: 'src/inductive.rs', lines 889:62-889:70 -/
 @[reducible]
 def
   inductive.check_block_closed.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0CtorShared1Decl
@@ -87601,7 +87818,7 @@ def
 }
 
 /-- [leap_kernel::inductive::check_block_closed::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_closed::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 832:29-832:37 -/
+    Source: 'src/inductive.rs', lines 889:29-889:37 -/
 def
   inductive.check_block_closed.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndShared1Decl.call_mut
   (_ : inductive.check_block_closed.closure) (tupled_args : inductive.Ind) :
@@ -87610,7 +87827,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d, ())
 
 /-- [leap_kernel::inductive::check_block_closed::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_closed::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 832:29-832:37 -/
+    Source: 'src/inductive.rs', lines 889:29-889:37 -/
 def
   inductive.check_block_closed.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndShared1Decl.call_once
   (_ : inductive.check_block_closed.closure) (i : inductive.Ind) :
@@ -87622,7 +87839,7 @@ def
   _root_.Aeneas.Std.Result.ok d
 
 /-- Trait implementation: [leap_kernel::inductive::check_block_closed::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_closed::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 832:29-832:37 -/
+    Source: 'src/inductive.rs', lines 889:29-889:37 -/
 @[reducible]
 def
   inductive.check_block_closed.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndShared1Decl
@@ -87633,7 +87850,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::check_block_closed::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), &'_1 leap_kernel::env::Decl> for leap_kernel::inductive::check_block_closed::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 832:29-832:37 -/
+    Source: 'src/inductive.rs', lines 889:29-889:37 -/
 @[reducible]
 def
   inductive.check_block_closed.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndShared1Decl
@@ -87646,7 +87863,7 @@ def
 }
 
 /-- [leap_kernel::inductive::check_block_closed]: loop 0:
-    Source: 'src/inductive.rs', lines 832:13-846:1 -/
+    Source: 'src/inductive.rs', lines 889:13-903:1 -/
 @[rust_loop]
 def inductive.check_block_closed_loop0
   (iter : core.iter.adapters.chain.Chain (core.iter.adapters.map.Map
@@ -87675,7 +87892,7 @@ def inductive.check_block_closed_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_block_closed]: loop 2:
-    Source: 'src/inductive.rs', lines 839:16-842:13 -/
+    Source: 'src/inductive.rs', lines 896:16-899:13 -/
 @[rust_loop]
 def inductive.check_block_closed_loop1_loop0
   (iter : core.slice.iter.Iter env.Rule) (input : parse.Input)
@@ -87701,7 +87918,7 @@ def inductive.check_block_closed_loop1_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_block_closed]: loop 1:
-    Source: 'src/inductive.rs', lines 835:4-844:5 -/
+    Source: 'src/inductive.rs', lines 892:4-901:5 -/
 @[rust_loop]
 def inductive.check_block_closed_loop1
   (iter : core.slice.iter.Iter inductive.Rec) (input : parse.Input)
@@ -87742,7 +87959,7 @@ def inductive.check_block_closed_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_block_closed]:
-    Source: 'src/inductive.rs', lines 831:0-846:1 -/
+    Source: 'src/inductive.rs', lines 888:0-903:1 -/
 def inductive.check_block_closed
   (input : parse.Input) (inds : Slice inductive.Ind)
   (ctors : Slice inductive.Ctor) (recursors : inductive.BlockRecords) :
@@ -87790,7 +88007,7 @@ def inductive.check_block_closed
   | Sum.inr r => _root_.Aeneas.Std.Result.ok r
 
 /-- [leap_kernel::inductive::check_block_with_store::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::check_block_with_store::{closure#2}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/inductive.rs', lines 828:17-828:79 -/
+    Source: 'src/inductive.rs', lines 885:17-885:79 -/
 def
   inductive.check_block_with_store.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : inductive.check_block_with_store.closure_2)
@@ -87804,7 +88021,7 @@ def
   inductive.package_error i s s1 s2 tupled_args
 
 /-- Trait implementation: [leap_kernel::inductive::check_block_with_store::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::check_block_with_store::{closure#2}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/inductive.rs', lines 828:17-828:79 -/
+    Source: 'src/inductive.rs', lines 885:17-885:79 -/
 @[reducible]
 def
   inductive.check_block_with_store.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -87815,7 +88032,7 @@ def
 }
 
 /-- [leap_kernel::inductive::check_block_with_store::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::check_block_with_store::{closure#1}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/inductive.rs', lines 818:25-818:87 -/
+    Source: 'src/inductive.rs', lines 875:25-875:87 -/
 def
   inductive.check_block_with_store.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : inductive.check_block_with_store.closure_1)
@@ -87829,7 +88046,7 @@ def
   inductive.package_error i s s1 s2 tupled_args
 
 /-- Trait implementation: [leap_kernel::inductive::check_block_with_store::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::inductive::check_block_with_store::{closure#1}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/inductive.rs', lines 818:25-818:87 -/
+    Source: 'src/inductive.rs', lines 875:25-875:87 -/
 @[reducible]
 def
   inductive.check_block_with_store.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -87840,7 +88057,7 @@ def
 }
 
 /-- [leap_kernel::inductive::check_block_with_store::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::check_block_with_store::{closure}<'_0, '_1, '_2>}::call_mut]:
-    Source: 'src/inductive.rs', lines 814:31-814:87 -/
+    Source: 'src/inductive.rs', lines 871:31-871:87 -/
 def
   inductive.check_block_with_store.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool.call_mut
   (c : inductive.check_block_with_store.closure) (tupled_args : inductive.Ind)
@@ -87853,7 +88070,7 @@ def
   else _root_.Aeneas.Std.Result.ok (tupled_args.reflexive != b1, c)
 
 /-- [leap_kernel::inductive::check_block_with_store::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::check_block_with_store::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/inductive.rs', lines 814:31-814:87 -/
+    Source: 'src/inductive.rs', lines 871:31-871:87 -/
 def
   inductive.check_block_with_store.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool.call_once
   (c : inductive.check_block_with_store.closure) (i : inductive.Ind) :
@@ -87865,7 +88082,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::check_block_with_store::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::check_block_with_store::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/inductive.rs', lines 814:31-814:87 -/
+    Source: 'src/inductive.rs', lines 871:31-871:87 -/
 @[reducible]
 def
   inductive.check_block_with_store.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndBool
@@ -87876,7 +88093,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::check_block_with_store::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), bool> for leap_kernel::inductive::check_block_with_store::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/inductive.rs', lines 814:31-814:87 -/
+    Source: 'src/inductive.rs', lines 871:31-871:87 -/
 @[reducible]
 def
   inductive.check_block_with_store.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool
@@ -87889,7 +88106,7 @@ def
 }
 
 /-- [leap_kernel::inductive::check_block_with_store]: loop 0:
-    Source: 'src/inductive.rs', lines 821:12-823:13 -/
+    Source: 'src/inductive.rs', lines 878:12-880:13 -/
 @[rust_loop]
 def inductive.check_block_with_store_loop
   (iter : core.slice.iter.Iter env.Decl)
@@ -87911,7 +88128,7 @@ def inductive.check_block_with_store_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::check_block_with_store]:
-    Source: 'src/inductive.rs', lines 783:0-829:1 -/
+    Source: 'src/inductive.rs', lines 840:0-886:1 -/
 def inductive.check_block_with_store
   (input : parse.Input) (config : limits.Config) (checks : nbe.Store)
   (inds : alloc.vec.Vec inductive.Ind) (ctors : alloc.vec.Vec inductive.Ctor)
@@ -88081,7 +88298,7 @@ def inductive.check_block_with_store
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, input, checks)
 
 /-- [leap_kernel::inductive::check_block]:
-    Source: 'src/inductive.rs', lines 770:0-782:1 -/
+    Source: 'src/inductive.rs', lines 827:0-839:1 -/
 def inductive.check_block
   (input : parse.Input) (inds : alloc.vec.Vec inductive.Ind)
   (ctors : alloc.vec.Vec inductive.Ctor) (header : inductive.BlockHeader)
@@ -88098,7 +88315,7 @@ def inductive.check_block
   _root_.Aeneas.Std.Result.ok (result, input3)
 
 /-- [leap_kernel::inductive::add_typed::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), &'_0 str> for leap_kernel::inductive::add_typed::{closure#2}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 755:53-755:80 -/
+    Source: 'src/inductive.rs', lines 812:53-812:80 -/
 def
   inductive.add_typed.closure_2.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str.call_once
   (_ : inductive.add_typed.closure_2) (_ : core.num.error.TryFromIntError) :
@@ -88107,7 +88324,7 @@ def
   _root_.Aeneas.Std.Result.ok (toStr "too many constructors")
 
 /-- Trait implementation: [leap_kernel::inductive::add_typed::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), &'_0 str> for leap_kernel::inductive::add_typed::{closure#2}<'_0>}]
-    Source: 'src/inductive.rs', lines 755:53-755:80 -/
+    Source: 'src/inductive.rs', lines 812:53-812:80 -/
 @[reducible]
 def
   inductive.add_typed.closure_2.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str
@@ -88118,7 +88335,7 @@ def
 }
 
 /-- [leap_kernel::inductive::add_typed::{impl core::ops::function::FnMut<(&'_0 leap_kernel::declaration::Constructor,), u32> for leap_kernel::inductive::add_typed::{closure#1}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 742:51-742:71 -/
+    Source: 'src/inductive.rs', lines 799:51-799:71 -/
 def
   inductive.add_typed.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0ConstructorU32.call_mut
   (_ : inductive.add_typed.closure_1) (tupled_args : declaration.Constructor) :
@@ -88127,7 +88344,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.signature.name, ())
 
 /-- [leap_kernel::inductive::add_typed::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::declaration::Constructor,), u32> for leap_kernel::inductive::add_typed::{closure#1}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 742:51-742:71 -/
+    Source: 'src/inductive.rs', lines 799:51-799:71 -/
 def
   inductive.add_typed.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0ConstructorU32.call_once
   (_ : inductive.add_typed.closure_1) (c : declaration.Constructor) :
@@ -88139,7 +88356,7 @@ def
   _root_.Aeneas.Std.Result.ok i
 
 /-- Trait implementation: [leap_kernel::inductive::add_typed::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::declaration::Constructor,), u32> for leap_kernel::inductive::add_typed::{closure#1}<'_0>}]
-    Source: 'src/inductive.rs', lines 742:51-742:71 -/
+    Source: 'src/inductive.rs', lines 799:51-799:71 -/
 @[reducible]
 def
   inductive.add_typed.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0ConstructorU32
@@ -88150,7 +88367,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::add_typed::{impl core::ops::function::FnMut<(&'_0 leap_kernel::declaration::Constructor,), u32> for leap_kernel::inductive::add_typed::{closure#1}<'_0>}]
-    Source: 'src/inductive.rs', lines 742:51-742:71 -/
+    Source: 'src/inductive.rs', lines 799:51-799:71 -/
 @[reducible]
 def
   inductive.add_typed.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0ConstructorU32
@@ -88163,7 +88380,7 @@ def
 }
 
 /-- [leap_kernel::inductive::add_typed::{impl core::ops::function::FnMut<(&'_0 leap_kernel::declaration::Inductive,), u32> for leap_kernel::inductive::add_typed::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 736:13-736:33 -/
+    Source: 'src/inductive.rs', lines 793:13-793:33 -/
 def
   inductive.add_typed.closure.Insts.CoreOpsFunctionFnMutTupleShared0InductiveU32.call_mut
   (_ : inductive.add_typed.closure) (tupled_args : declaration.Inductive) :
@@ -88172,7 +88389,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.signature.name, ())
 
 /-- [leap_kernel::inductive::add_typed::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::declaration::Inductive,), u32> for leap_kernel::inductive::add_typed::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 736:13-736:33 -/
+    Source: 'src/inductive.rs', lines 793:13-793:33 -/
 def
   inductive.add_typed.closure.Insts.CoreOpsFunctionFnOnceTupleShared0InductiveU32.call_once
   (_ : inductive.add_typed.closure) (i : declaration.Inductive) :
@@ -88184,7 +88401,7 @@ def
   _root_.Aeneas.Std.Result.ok i1
 
 /-- Trait implementation: [leap_kernel::inductive::add_typed::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::declaration::Inductive,), u32> for leap_kernel::inductive::add_typed::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 736:13-736:33 -/
+    Source: 'src/inductive.rs', lines 793:13-793:33 -/
 @[reducible]
 def
   inductive.add_typed.closure.Insts.CoreOpsFunctionFnOnceTupleShared0InductiveU32
@@ -88195,7 +88412,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::add_typed::{impl core::ops::function::FnMut<(&'_0 leap_kernel::declaration::Inductive,), u32> for leap_kernel::inductive::add_typed::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 736:13-736:33 -/
+    Source: 'src/inductive.rs', lines 793:13-793:33 -/
 @[reducible]
 def
   inductive.add_typed.closure.Insts.CoreOpsFunctionFnMutTupleShared0InductiveU32
@@ -88208,7 +88425,7 @@ def
 }
 
 /-- [leap_kernel::inductive::ctor_position::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::inductive::ctor_position::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/inductive.rs', lines 940:26-940:44 -/
+    Source: 'src/inductive.rs', lines 997:26-997:44 -/
 def
   inductive.ctor_position.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
   (c : inductive.ctor_position.closure) (tupled_args : Std.U32) :
@@ -88217,7 +88434,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (tupled_args = c.d.name), c)
 
 /-- [leap_kernel::inductive::ctor_position::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::inductive::ctor_position::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/inductive.rs', lines 940:26-940:44 -/
+    Source: 'src/inductive.rs', lines 997:26-997:44 -/
 def
   inductive.ctor_position.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
   (c : inductive.ctor_position.closure) (i : Std.U32) : Result Bool := do
@@ -88227,7 +88444,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::inductive::ctor_position::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::inductive::ctor_position::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 940:26-940:44 -/
+    Source: 'src/inductive.rs', lines 997:26-997:44 -/
 @[reducible]
 def
   inductive.ctor_position.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool
@@ -88237,7 +88454,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::ctor_position::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::inductive::ctor_position::{closure}<'_0, '_1>}]
-    Source: 'src/inductive.rs', lines 940:26-940:44 -/
+    Source: 'src/inductive.rs', lines 997:26-997:44 -/
 @[reducible]
 def
   inductive.ctor_position.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool
@@ -88249,7 +88466,7 @@ def
 }
 
 /-- [leap_kernel::inductive::ctor_position]:
-    Source: 'src/inductive.rs', lines 939:0-941:1 -/
+    Source: 'src/inductive.rs', lines 996:0-998:1 -/
 def inductive.ctor_position
   (order : Slice Std.U32) (c : inductive.Ctor) :
   Result (Option Std.Usize)
@@ -88262,7 +88479,7 @@ def inductive.ctor_position
   _root_.Aeneas.Std.Result.ok o
 
 /-- [leap_kernel::inductive::all_ordered]: loop 0:
-    Source: 'src/inductive.rs', lines 944:13-950:1 -/
+    Source: 'src/inductive.rs', lines 1001:13-1007:1 -/
 @[rust_loop]
 def inductive.all_ordered_loop
   (order : Slice Std.U32) (iter : core.slice.iter.Iter inductive.Ctor) :
@@ -88280,7 +88497,7 @@ def inductive.all_ordered_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::all_ordered]:
-    Source: 'src/inductive.rs', lines 943:0-950:1 -/
+    Source: 'src/inductive.rs', lines 1000:0-1007:1 -/
 def inductive.all_ordered
   (order : Slice Std.U32) (ctors : Slice inductive.Ctor) : Result Bool := do
   let iter ←
@@ -88289,7 +88506,7 @@ def inductive.all_ordered
   inductive.all_ordered_loop order iter
 
 /-- [leap_kernel::inductive::ctor_order]: loop 0:
-    Source: 'src/inductive.rs', lines 934:4-936:5 -/
+    Source: 'src/inductive.rs', lines 991:4-993:5 -/
 @[rust_loop]
 def inductive.ctor_order_loop
   (iter : core.slice.iter.Iter inductive.Ind) (order : alloc.vec.Vec Std.U32) :
@@ -88305,7 +88522,7 @@ def inductive.ctor_order_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::ctor_order]:
-    Source: 'src/inductive.rs', lines 932:0-938:1 -/
+    Source: 'src/inductive.rs', lines 989:0-995:1 -/
 def inductive.ctor_order
   (inds : Slice inductive.Ind) : Result (alloc.vec.Vec Std.U32) := do
   let iter ←
@@ -88314,7 +88531,7 @@ def inductive.ctor_order
   inductive.ctor_order_loop iter (alloc.vec.Vec.new Std.U32)
 
 /-- [leap_kernel::inductive::ordered_ctors::{impl core::ops::function::FnMut<(&'_1 leap_kernel::inductive::Ctor,), core::option::Option<usize>> for leap_kernel::inductive::ordered_ctors::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 726:22-726:50 -/
+    Source: 'src/inductive.rs', lines 783:22-783:50 -/
 def
   inductive.ordered_ctors.closure.Insts.CoreOpsFunctionFnMutTupleShared1CtorOptionUsize.call_mut
   (c : inductive.ordered_ctors.closure) (tupled_args : inductive.Ctor) :
@@ -88325,7 +88542,7 @@ def
   _root_.Aeneas.Std.Result.ok (o, c)
 
 /-- [leap_kernel::inductive::ordered_ctors::{impl core::ops::function::FnOnce<(&'_1 leap_kernel::inductive::Ctor,), core::option::Option<usize>> for leap_kernel::inductive::ordered_ctors::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 726:22-726:50 -/
+    Source: 'src/inductive.rs', lines 783:22-783:50 -/
 def
   inductive.ordered_ctors.closure.Insts.CoreOpsFunctionFnOnceTupleShared1CtorOptionUsize.call_once
   (c : inductive.ordered_ctors.closure) (c1 : inductive.Ctor) :
@@ -88337,7 +88554,7 @@ def
   _root_.Aeneas.Std.Result.ok o
 
 /-- Trait implementation: [leap_kernel::inductive::ordered_ctors::{impl core::ops::function::FnOnce<(&'_1 leap_kernel::inductive::Ctor,), core::option::Option<usize>> for leap_kernel::inductive::ordered_ctors::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 726:22-726:50 -/
+    Source: 'src/inductive.rs', lines 783:22-783:50 -/
 @[reducible]
 def
   inductive.ordered_ctors.closure.Insts.CoreOpsFunctionFnOnceTupleShared1CtorOptionUsize
@@ -88348,7 +88565,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::ordered_ctors::{impl core::ops::function::FnMut<(&'_1 leap_kernel::inductive::Ctor,), core::option::Option<usize>> for leap_kernel::inductive::ordered_ctors::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 726:22-726:50 -/
+    Source: 'src/inductive.rs', lines 783:22-783:50 -/
 @[reducible]
 def
   inductive.ordered_ctors.closure.Insts.CoreOpsFunctionFnMutTupleShared1CtorOptionUsize
@@ -88361,7 +88578,7 @@ def
 }
 
 /-- [leap_kernel::inductive::ordered_ctors]:
-    Source: 'src/inductive.rs', lines 720:0-728:1 -/
+    Source: 'src/inductive.rs', lines 777:0-785:1 -/
 def inductive.ordered_ctors
   (inds : Slice inductive.Ind) (ctors : alloc.vec.Vec inductive.Ctor) :
   Result (core.result.Result (alloc.vec.Vec inductive.Ctor) (error_ast.Error
@@ -88398,7 +88615,7 @@ def inductive.ordered_ctors
       _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::inductive::block_header::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::block_header::{closure}<'_0>}::call_mut]:
-    Source: 'src/inductive.rs', lines 709:32-709:44 -/
+    Source: 'src/inductive.rs', lines 766:32-766:44 -/
 def
   inductive.block_header.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32.call_mut
   (_ : inductive.block_header.closure) (tupled_args : inductive.Ind) :
@@ -88407,7 +88624,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args.d.name, ())
 
 /-- [leap_kernel::inductive::block_header::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::block_header::{closure}<'_0>}::call_once]:
-    Source: 'src/inductive.rs', lines 709:32-709:44 -/
+    Source: 'src/inductive.rs', lines 766:32-766:44 -/
 def
   inductive.block_header.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32.call_once
   (_ : inductive.block_header.closure) (i : inductive.Ind) :
@@ -88419,7 +88636,7 @@ def
   _root_.Aeneas.Std.Result.ok i1
 
 /-- Trait implementation: [leap_kernel::inductive::block_header::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::block_header::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 709:32-709:44 -/
+    Source: 'src/inductive.rs', lines 766:32-766:44 -/
 @[reducible]
 def
   inductive.block_header.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32
@@ -88430,7 +88647,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::inductive::block_header::{impl core::ops::function::FnMut<(&'_0 leap_kernel::inductive::Ind,), u32> for leap_kernel::inductive::block_header::{closure}<'_0>}]
-    Source: 'src/inductive.rs', lines 709:32-709:44 -/
+    Source: 'src/inductive.rs', lines 766:32-766:44 -/
 @[reducible]
 def inductive.block_header.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32
   : core.ops.function.FnMut inductive.block_header.closure inductive.Ind
@@ -88442,7 +88659,7 @@ def inductive.block_header.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndU32
 }
 
 /-- [leap_kernel::inductive::block_header]:
-    Source: 'src/inductive.rs', lines 705:0-719:1 -/
+    Source: 'src/inductive.rs', lines 762:0-776:1 -/
 def inductive.block_header
   (input : parse.Input) (inds : Slice inductive.Ind) :
   Result ((core.result.Result inductive.BlockHeader (error_ast.Error
@@ -88784,7 +89001,7 @@ def declaration.Signature.into_decl
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::inductive::add_typed]: loop 1:
-    Source: 'src/inductive.rs', lines 740:4-765:5 -/
+    Source: 'src/inductive.rs', lines 797:4-822:5 -/
 @[rust_loop]
 def inductive.add_typed_loop0_loop0
   (iter : core.iter.adapters.enumerate.Enumerate (alloc.vec.into_iter.IntoIter
@@ -88848,7 +89065,7 @@ def inductive.add_typed_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::add_typed]: loop 0:
-    Source: 'src/inductive.rs', lines 740:4-769:1 -/
+    Source: 'src/inductive.rs', lines 797:4-826:1 -/
 @[rust_loop]
 def inductive.add_typed_loop0
   (iter : alloc.vec.into_iter.IntoIter declaration.Inductive)
@@ -88925,7 +89142,7 @@ def inductive.add_typed_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::add_typed]:
-    Source: 'src/inductive.rs', lines 729:0-769:1 -/
+    Source: 'src/inductive.rs', lines 786:0-826:1 -/
 def inductive.add_typed
   (input : parse.Input) (block : declaration.InductiveBlock) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -117290,14 +117507,14 @@ def hint_index.HintIndex.impl.image
   _root_.Aeneas.Std.Result.ok self.image
 
 /-- [leap_kernel::inductive::{impl core::clone::Clone for leap_kernel::inductive::Gadgets}::clone]:
-    Source: 'src/inductive.rs', lines 563:9-563:14
+    Source: 'src/inductive.rs', lines 620:9-620:14
     Visibility: public -/
 def inductive.Gadgets.Insts.CoreCloneClone.clone
   (self : inductive.Gadgets) : Result inductive.Gadgets := do
   _root_.Aeneas.Std.Result.ok self
 
 /-- Trait implementation: [leap_kernel::inductive::{impl core::clone::Clone for leap_kernel::inductive::Gadgets}]
-    Source: 'src/inductive.rs', lines 563:9-563:14 -/
+    Source: 'src/inductive.rs', lines 620:9-620:14 -/
 @[reducible]
 def inductive.Gadgets.Insts.CoreCloneClone : core.clone.Clone inductive.Gadgets
   := {
@@ -117305,7 +117522,7 @@ def inductive.Gadgets.Insts.CoreCloneClone : core.clone.Clone inductive.Gadgets
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{impl core::marker::Copy for leap_kernel::inductive::Gadgets}]
-    Source: 'src/inductive.rs', lines 563:16-563:20 -/
+    Source: 'src/inductive.rs', lines 620:16-620:20 -/
 @[reducible]
 def inductive.Gadgets.Insts.CoreMarkerCopy : core.marker.Copy inductive.Gadgets
   := {
@@ -118684,7 +118901,7 @@ def parse.uint
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::inductive::read_rec]: loop 0:
-    Source: 'src/inductive.rs', lines 1084:4-1105:1 -/
+    Source: 'src/inductive.rs', lines 1141:4-1162:1 -/
 @[rust_loop]
 def inductive.read_rec_loop
   (r : json.Value) (iter : json.Elements) (input : parse.Input)
@@ -118859,7 +119076,7 @@ def inductive.read_rec_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::read_rec]:
-    Source: 'src/inductive.rs', lines 1066:0-1105:1 -/
+    Source: 'src/inductive.rs', lines 1123:0-1162:1 -/
 def inductive.read_rec
   (input : parse.Input) (r : json.Value) :
   Result ((core.result.Result inductive.Rec (error_ast.Error error.Diagnostic))
@@ -118906,7 +119123,7 @@ def inductive.read_rec
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
 
 /-- [leap_kernel::inductive::read_recs]: loop 0:
-    Source: 'src/inductive.rs', lines 926:4-928:5 -/
+    Source: 'src/inductive.rs', lines 983:4-985:5 -/
 @[rust_loop]
 def inductive.read_recs_loop
   (iter : json.Elements) (input : parse.Input)
@@ -118930,7 +119147,7 @@ def inductive.read_recs_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::read_recs]:
-    Source: 'src/inductive.rs', lines 924:0-930:1 -/
+    Source: 'src/inductive.rs', lines 981:0-987:1 -/
 def inductive.read_recs
   (input : parse.Input) (records : json.Value) :
   Result ((core.result.Result (alloc.vec.Vec inductive.Rec) (error_ast.Error
@@ -118952,7 +119169,7 @@ def inductive.read_recs
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
 
 /-- [leap_kernel::inductive::read_ctors]: loop 0:
-    Source: 'src/inductive.rs', lines 900:4-923:1 -/
+    Source: 'src/inductive.rs', lines 957:4-980:1 -/
 @[rust_loop]
 def inductive.read_ctors_loop
   (iter : json.Elements) (input : parse.Input) (d : json.Document)
@@ -119080,7 +119297,7 @@ def inductive.read_ctors_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::read_ctors]:
-    Source: 'src/inductive.rs', lines 898:0-923:1 -/
+    Source: 'src/inductive.rs', lines 955:0-980:1 -/
 def inductive.read_ctors
   (input : parse.Input) (records : json.Value) :
   Result ((core.result.Result (alloc.vec.Vec inductive.Ctor) (error_ast.Error
@@ -119100,7 +119317,7 @@ def inductive.read_ctors
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
 
 /-- [leap_kernel::inductive::read_inds]: loop 0:
-    Source: 'src/inductive.rs', lines 867:4-897:1 -/
+    Source: 'src/inductive.rs', lines 924:4-954:1 -/
 @[rust_loop]
 def inductive.read_inds_loop
   (iter : json.Elements) (input : parse.Input) (d : json.Document)
@@ -119308,7 +119525,7 @@ def inductive.read_inds_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::inductive::read_inds]:
-    Source: 'src/inductive.rs', lines 865:0-897:1 -/
+    Source: 'src/inductive.rs', lines 922:0-954:1 -/
 def inductive.read_inds
   (input : parse.Input) (types : json.Value) :
   Result ((core.result.Result (alloc.vec.Vec inductive.Ind) (error_ast.Error
@@ -119328,7 +119545,7 @@ def inductive.read_inds
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
 
 /-- [leap_kernel::inductive::add]:
-    Source: 'src/inductive.rs', lines 685:0-693:1 -/
+    Source: 'src/inductive.rs', lines 742:0-750:1 -/
 def inductive.add
   (input : parse.Input) (v : json.Value) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -119390,14 +119607,14 @@ def inductive.add
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
 
 /-- [leap_kernel::inductive::{impl core::clone::Clone for leap_kernel::inductive::Fields}::clone]:
-    Source: 'src/inductive.rs', lines 1508:9-1508:14
+    Source: 'src/inductive.rs', lines 1565:9-1565:14
     Visibility: public -/
 def inductive.Fields.Insts.CoreCloneClone.clone
   (self : inductive.Fields) : Result inductive.Fields := do
   _root_.Aeneas.Std.Result.ok self
 
 /-- Trait implementation: [leap_kernel::inductive::{impl core::clone::Clone for leap_kernel::inductive::Fields}]
-    Source: 'src/inductive.rs', lines 1508:9-1508:14 -/
+    Source: 'src/inductive.rs', lines 1565:9-1565:14 -/
 @[reducible]
 def inductive.Fields.Insts.CoreCloneClone : core.clone.Clone inductive.Fields
   := {
@@ -119405,7 +119622,7 @@ def inductive.Fields.Insts.CoreCloneClone : core.clone.Clone inductive.Fields
 }
 
 /-- Trait implementation: [leap_kernel::inductive::{impl core::marker::Copy for leap_kernel::inductive::Fields}]
-    Source: 'src/inductive.rs', lines 1508:16-1508:20 -/
+    Source: 'src/inductive.rs', lines 1565:16-1565:20 -/
 @[reducible]
 def inductive.Fields.Insts.CoreMarkerCopy : core.marker.Copy inductive.Fields
   := {

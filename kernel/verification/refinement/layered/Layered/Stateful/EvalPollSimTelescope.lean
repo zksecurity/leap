@@ -1167,7 +1167,7 @@ resume_proof inductive_positive_false_poll_sim_gen := by
   case' inl =>
     obtain ⟨⟨o, ck1⟩, mid3, exRun, run⟩ := bind_body_ok run
     obtain ⟨u3, pre3⟩ := body_prefix _ _ exRun
-    obtain ⟨hexSrc, hwf1, hfr1, hrec1⟩ := inductive_expose_head_flat_src tok₀ hwf0 hleg2 exRun
+    obtain ⟨hexSrc, hwf1, hfr1, hrec1⟩ := inductive_expose_step_flat_src tok₀ hwf0 hleg2 exRun
     have hleg3 := allReplies_suffix (pre3 ▸ hleg2)
     have hfalse3 := allFalsePolls_split_right hfalse2 pre3
     rw [hexSrc, bind_ok]

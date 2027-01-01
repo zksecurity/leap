@@ -3701,7 +3701,7 @@ impl<C: Core> Elab<C> {
             });
         }
         // `mkMapDeclarationExtension`'s export: the entries of the declarations the module's environment contains.
-        if !self.command.branch_only_realized.is_empty() {
+        if !self.command.unreserved_in_proof.is_empty() {
             effects.entries.retain(|r| self.command.exports_declaration_entry(r));
         }
         effects

@@ -53,6 +53,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.indu
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.inductive.Recursors.rule_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.inductive.check_block_literals_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.inductive.check_block_literals_loop1_loop0
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.inductive.expose_step_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.inductive.verify_recs
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.native.Verifier.cdite
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.native.Verifier.eq_nat
@@ -84,6 +85,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.indu
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.inductive.Nested.zero_rank_nested_family_loop0_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.inductive.Recursors.rule
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.inductive.check_block_literals_loop1
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.inductive.expose_step
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.native.Verifier.descent
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.native.Verifier.euclid_on_false
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L016 Kernel.native.Verifier.fix_go
