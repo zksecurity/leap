@@ -2270,7 +2270,7 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
         def shared (pkg : Package) (name : String) : FetchM (Job Dynlib) := do\n  \
           buildSharedLib name (pkg.sharedLibDir / nameToSharedLib name) #[← object pkg name] #[] (linker := \"cc\")\n\
         target c1 pkg : Dynlib := shared pkg \"c1\"\ntarget c2 pkg : Dynlib := shared pkg \"c2\"\ntarget c3 pkg : Dynlib := shared pkg \"c3\"\n\
-        target c4 pkg : FilePath := object pkg \"c4\"\ntarget c8 pkg : FilePath := object pkg \"c8\"\n\
+        target c4 pkg : FilePath := object pkg \"c4\"\ntarget c8 pkg : FilePath := object pkg \"c8\"\ntarget c9 pkg : FilePath := object pkg \"c9\"\n\
         target c5 pkg : FilePath := do buildStaticLib (pkg.buildDir / \"libc5.a\") #[← object pkg \"c5\"]\n\
         lean_lib Hidden where moreLinkLibs := #[`@/c1]\n\
         lean_lib A where\n  roots := #[`A.Focus, `A.Extra]\n  precompileModules := true\n  moreLinkLibs := #[`@/c2]\n\
@@ -2291,17 +2291,19 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
         lean_lib Object4 where moreLinkObjs := #[c4]\nlean_lib D where precompileModules := true\n\
         lean_lib UsesD where dynlibs := #[`@/Object4:shared, `@/c3]\n\
         lean_lib Object8 where moreLinkObjs := #[c8]\nlean_lib UsesNamed where dynlibs := #[`@/Object4:shared, `@/Object8:shared]\n\
-        lean_lib Simple where moreLinkObjs := #[c4]\nlean_lib UsesSimple where dynlibs := #[`@/Simple:shared]\n";
+        lean_lib Simple where moreLinkObjs := #[c4]\nlean_lib UsesSimple where dynlibs := #[`@/Simple:shared]\n\
+        lean_lib Object9 where\n  moreLinkObjs := #[c9]\n\
+        lean_lib E where\n  precompileModules := true\n  moreLinkLibs := #[`@/Object4:shared, `@/Object9:shared]\nlean_lib UsesE\n";
     let code = |value: u32| format!("#include <stdint.h>\nuint32_t sample(uint32_t n) {{ return {value}; }}\nuint32_t toupper(uint32_t n) {{ return 77; }}\n");
     let externs = |name: &str| format!("@[extern \"sample\"] opaque {name}Sample (n : UInt32) : UInt32\n\
         @[extern \"toupper\"] opaque {name}Upper (n : UInt32) : UInt32\ndef {name}Both (n : UInt32) : UInt32 × UInt32 := ({name}Sample n, {name}Upper n)\n");
     let uses = |module: &str, name: &str| format!("import {module}\n#eval {name}Both 97\n");
-    let users = ["UsesA", "UsesAOwn", "UsesB", "UsesPlain", "UsesPlainOwn", "UsesWhole", "UsesObject", "UsesArchive", "UsesDep", "UsesC", "UsesExports", "UsesBridge", "UsesOrdered", "UsesD", "UsesNamed", "UsesSimple", "Declares"];
+    let users = ["UsesA", "UsesAOwn", "UsesB", "UsesPlain", "UsesPlainOwn", "UsesWhole", "UsesObject", "UsesArchive", "UsesDep", "UsesC", "UsesExports", "UsesBridge", "UsesOrdered", "UsesD", "UsesNamed", "UsesSimple", "UsesE", "Declares"];
     let make = |name: &str| {
         let dir = root.join(name);
         for (path, text) in [
             ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()), ("lakefile.lean", lakefile.to_owned()),
-            ("c1.c", code(1)), ("c2.c", code(2)), ("c3.c", code(3)), ("c4.c", code(4)), ("c5.c", code(5)), ("c8.c", code(8)),
+            ("c1.c", code(1)), ("c2.c", code(2)), ("c3.c", code(3)), ("c4.c", code(4)), ("c5.c", code(5)), ("c8.c", code(8)), ("c9.c", code(9)),
             ("Hidden.lean", "def hidden := 1\n".to_owned()),
             ("A/Focus.lean", externs("a")), ("A/Extra.lean", "import Hidden\ndef aExtra := hidden\n".to_owned()),
             ("B/Focus.lean", externs("b")), ("B/Extra.lean", "import Hidden\ndef bExtra := hidden\n".to_owned()),
@@ -2313,6 +2315,7 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
             ("UsesOrdered.lean", uses("Ordered", "ordered")),
             ("Object4.lean", "def object4 := 1\n".to_owned()), ("D.lean", externs("d")), ("UsesD.lean", uses("D", "d")),
             ("Object8.lean", "def object8 := 1\n".to_owned()), ("UsesNamed.lean", uses("D", "d")), ("Simple.lean", externs("simple")), ("UsesSimple.lean", uses("Simple", "simple")),
+            ("Object9.lean", "def object9 := 1\n".to_owned()), ("E.lean", externs("e")), ("UsesE.lean", uses("E", "e")),
             ("UsesA.lean", uses("A.Focus", "a")), ("UsesAOwn.lean", uses("A.Focus", "a")), ("UsesB.lean", uses("B.Focus", "b")),
             ("UsesPlain.lean", uses("Plain", "plain")), ("UsesPlainOwn.lean", uses("Plain", "plain")), ("UsesWhole.lean", uses("Whole", "whole")),
             ("UsesObject.lean", uses("Object", "object")), ("UsesArchive.lean", uses("Archive", "archive")), ("UsesDep.lean", uses("Dep", "dep")),
@@ -2343,10 +2346,10 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
     let backwards: Vec<&str> = users.iter().rev().copied().collect();
     let (ours_back, _) = build(&make("leap-backwards"), &leap, &backwards);
     let ((first, text), (stock_first, stock_text)) = (build(&ours, &leap, &users), build(&stocks, &stock, &users));
-    assert_eq!(stock_first.len(), 17, "{stock_text}");
+    assert_eq!(stock_first.len(), 18, "{stock_text}");
     for (module, value) in [("UsesA", "(1, 65)"), ("UsesAOwn", "(3, 65)"), ("UsesB", "(1, 65)"), ("UsesPlain", "(2, 65)"), ("UsesWhole", "(2, 65)"),
         ("UsesObject", "(4, 77)"), ("UsesArchive", "(5, 77)"), ("UsesDep", "(6, 65)"), ("UsesC", "(5, 65)"),
-        ("UsesExports", "(9, 97)"), ("UsesBridge", "(9, 65)"), ("UsesOrdered", "(1, 65)"), ("UsesD", "(4, 65)"), ("UsesNamed", "(4, 65)"), ("UsesSimple", "(4, 77)")] {
+        ("UsesExports", "(9, 97)"), ("UsesBridge", "(9, 65)"), ("UsesOrdered", "(1, 65)"), ("UsesD", "(4, 65)"), ("UsesNamed", "(4, 65)"), ("UsesSimple", "(4, 77)"), ("UsesE", "(4, 65)")] {
         assert!(stock_first.contains(&format!("info: {module}.lean:2:0: {value}")), "{module}: {stock_text}");
     }
     assert_eq!(first, stock_first, "{text}");
@@ -2377,8 +2380,10 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
         assert_eq!(ours, stocks, "{text}");
     };
     // The order alone, of libraries of C code and of Lean code: every file stays as it is.
-    let swapped = lakefile.replace("#[`@/c1, `@/c2]", "#[`@/c2, `@/c1]").replace("#[`@/Object4:shared, `@/Object8:shared]", "#[`@/Object8:shared, `@/Object4:shared]");
-    again(&|dir| fs::write(dir.join("lakefile.lean"), &swapped).unwrap(), &["UsesOrdered.lean:2:0: (2, 65)", "UsesNamed.lean:2:0: (8, 65)"]);
+    let swapped = lakefile.replace("#[`@/c1, `@/c2]", "#[`@/c2, `@/c1]").replace("#[`@/Object4:shared, `@/Object8:shared]", "#[`@/Object8:shared, `@/Object4:shared]")
+        // By a name that isn't its root's, a library is no plugin, and comes before those that are.
+        .replace("moreLinkObjs := #[c9]\n", "moreLinkObjs := #[c9]\n  libName := \"other9\"\n");
+    again(&|dir| fs::write(dir.join("lakefile.lean"), &swapped).unwrap(), &["UsesOrdered.lean:2:0: (2, 65)", "UsesNamed.lean:2:0: (8, 65)", "UsesE.lean:2:0: (9, 65)"]);
     again(&|dir| for (file, value) in [("c1.c", 11), ("c3.c", 13), ("c4.c", 14), ("c5.c", 15), ("dep/c6.c", 16)] {
         fs::write(dir.join(file), code(value)).unwrap();
     }, &["UsesB.lean:2:0: (11, 65)", "UsesSimple.lean:2:0: (14, 77)"]);

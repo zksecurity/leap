@@ -154,10 +154,13 @@ impl Tables {
             .filter(|&l| seen.insert(self.libraries[l].name.as_str())).collect()
     }
 
-    /// What decides, besides the C libraries, the order in which those come that the shared library of `library` needs.
+    /// What decides, besides the C libraries, where the shared library of `library` and of its modules come in a list, and which others come with
+    /// them: all that [`Graph`] asks of it.
     pub fn order_text(&self, library: usize) -> String {
-        let name = |l: usize| [self.libraries[l].package.as_str(), self.libraries[l].name.as_str()].join("/");
-        std::iter::once(library).chain(self.imported(library)).map(name).collect::<Vec<_>>().join(" ")
+        let Library { package, name, shared, plugin, precompile_modules, precompile, precompile_imports, natives: _, links: _, loads: _, modules, foreign: _ } = &self.libraries[library];
+        let modules: Vec<&str> = modules.iter().map(|&m| self.modules[m].shared.as_str()).collect();
+        let imported: Vec<[&str; 2]> = self.imported(library).into_iter().map(|l| [self.libraries[l].package.as_str(), self.libraries[l].name.as_str()]).collect();
+        serde_json::to_string(&(package, name, shared, (plugin, precompile_modules, precompile, precompile_imports), modules, imported)).expect("serialize a library")
     }
 
     /// The libraries whose shared library is in each module's list ([`Graph::list`]), by module.
@@ -552,6 +555,12 @@ mod tests {
             modules: vec![module("D", 0, vec![]), module("UsesD", 1, vec![0])],
         };
         assert_eq!(tables.linked(&FxHashSet::from_iter(["UsesD"])).iter().collect::<Vec<_>>(), [0]);
-        assert_eq!(Graph::new(tables).list(1), [Entry::Library(0)]);
+        assert_eq!(Graph::new(tables.clone()).list(1), [Entry::Library(0)]);
+        // A plugin comes after the others, and a name that came before doesn't come again.
+        for change in [|l: &mut Library| l.plugin = true, |l: &mut Library| l.shared = "other".into(), |l: &mut Library| l.precompile = true] {
+            let mut changed = tables.clone();
+            change(&mut changed.libraries[0]);
+            assert_ne!(changed.order_text(0), tables.order_text(0));
+        }
     }
 }

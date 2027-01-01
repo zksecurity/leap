@@ -880,27 +880,27 @@ impl Plan {
         let listed = self.load_tables.as_ref().map(|tables| {
             let native: Vec<Option<usize>> = tables.libraries.iter()
                 .map(|l| lib_index.get(&(l.package.as_str(), l.name.as_str())).copied()).collect();
-            let sets = tables.modules.iter().map(|m| m.name.as_str()).zip(tables.listed()).collect::<rustc_hash::FxHashMap<_, _>>();
-            let order: Vec<String> = (0..tables.libraries.len())
-                .map(|l| if sets.values().any(|set| set.contains(l)) { tables.order_text(l) } else { String::new() }).collect();
-            (native, order, sets)
+            let sets: rustc_hash::FxHashMap<&str, (super::load_order::LibrarySet, usize)> =
+                tables.modules.iter().zip(tables.listed()).map(|(m, set)| (m.name.as_str(), (set, m.library))).collect();
+            let order: Vec<std::cell::OnceCell<String>> = vec![Default::default(); tables.libraries.len()];
+            (tables, native, order, sets)
         });
-        if let Some((native, _, sets)) = &listed {
+        if let Some((_, native, _, sets)) = &listed {
             for (idx, m) in self.modules.iter().enumerate() {
-                let Some(set) = sets.get(m.name.as_str()) else { continue };
+                let Some((set, _)) = sets.get(m.name.as_str()) else { continue };
                 for bit in set.iter().filter_map(|l| native[l]) { bits[idx * words + bit / 64] |= 1 << (bit % 64); }
             }
         }
 
         // Memoize hashes by exact bitset so long chains sharing the same native closure hash once.
-        let mut hash_cache: rustc_hash::FxHashMap<(&[u64], Option<&super::load_order::LibrarySet>), String> = Default::default();
+        let mut hash_cache: rustc_hash::FxHashMap<(&[u64], Option<&(super::load_order::LibrarySet, usize)>), String> = Default::default();
         let mut out = std::collections::HashMap::new();
         for (idx, m) in self.modules.iter().enumerate() {
             let slice = &bits[idx * words..(idx + 1) * words];
             if slice.iter().all(|&w| w == 0) {
                 continue;
             }
-            let list = listed.as_ref().and_then(|(_, _, sets)| sets.get(m.name.as_str()));
+            let list = listed.as_ref().and_then(|(.., sets)| sets.get(m.name.as_str()));
             let fp = hash_cache
                 .entry((slice, list))
                 .or_insert_with(|| {
@@ -922,10 +922,12 @@ impl Plan {
                             rem &= rem - 1;
                         }
                     }
-                    // Which of them is loaded first decides which one's function is called.
-                    for l in list.iter().flat_map(|list| list.iter()) {
-                        let order = &listed.as_ref().expect("the lists").1[l];
-                        h.update(&(order.len() as u64).to_le_bytes()).update(order.as_bytes());
+                    // Which of them is loaded first decides which one's function is called: by what its own library asks for and by what the listed are.
+                    if let Some(((tables, _, order, _), (set, own))) = listed.as_ref().zip(list) {
+                        for l in std::iter::once(*own).chain(set.iter()) {
+                            let order = order[l].get_or_init(|| tables.order_text(l));
+                            h.update(&(order.len() as u64).to_le_bytes()).update(order.as_bytes());
+                        }
                     }
                     let prefix = if any_unverified { "u:" } else { "v:" };
                     format!("{prefix}{}", h.finalize().to_hex())
