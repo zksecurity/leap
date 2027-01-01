@@ -664,8 +664,11 @@ fn declare_canonical_quotient(st: &mut Store, input: &mut Input, to: &mut ToKern
     let v = st.names.str(Name::ANON, "v");
     let lu = st.lv.param(u);
     let lv = st.lv.param(v);
+    let one = st.lv.succ(crate::level::LevelStore::ZERO);
+    let max_1_u = st.lv.max(one, lu);
     let prop = st.sort(crate::level::LevelStore::ZERO);
     let sort_u = st.sort(lu);
+    let sort_max_1_u = st.sort(max_1_u);
     let sort_v = st.sort(lv);
     let a_n = st.names.str(Name::ANON, "α");
     let b_n = st.names.str(Name::ANON, "β");
@@ -689,9 +692,9 @@ fn declare_canonical_quotient(st: &mut Store, input: &mut Input, to: &mut ToKern
         st.pi(Name::ANON, BI::Default, b0, inner)
     };
 
-    // Quot.{u} : {α : Sort u} → (α → α → Prop) → Sort u
+    // Quot.{u} : {α : Sort u} → (α → α → Prop) → Sort (max 1 u)
     let quot_ty = {
-        let inner = st.pi(r_n, BI::Default, r_ty, sort_u);
+        let inner = st.pi(r_n, BI::Default, r_ty, sort_max_1_u);
         st.pi(a_n, BI::Implicit, sort_u, inner)
     };
 
