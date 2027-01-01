@@ -354,6 +354,7 @@ pub(super) struct LocalContexts {
     ctx_of: FxHashMap<usize, (Obj<lean::LocalContext>, Ctx)>,
     /// The Lean local contexts of `ctx_of` by the address of their last `decls` slot.
     by_last_slot: FxHashMap<usize, Vec<usize>>,
+    steps: ContextSteps,
     /// The variables engine contexts give IDs with several declarations: `(reset_gen, log_len, mapped)`.
     alternatives: FxHashMap<u32, (u64, usize, std::rc::Rc<Vec<(NameKey, u32)>>)>,
     /// Converted context prefixes, shared by their predecessor and immutable declaration ID.
@@ -364,6 +365,41 @@ pub(super) struct LocalContexts {
     /// `ctx_of.len()` and `matched.len()` after the last mid-command sweep.
     collected_at: usize,
     matched_collected_at: usize,
+}
+
+/// What engine contexts became with one more declaration, so that equal contexts are one: an engine context has an
+/// identity of its own, by which others remember what they found in it, and Lean code often builds a context of the
+/// declarations of another.
+#[derive(Default)]
+struct ContextSteps {
+    /// By the declaration's address. `decls` holds those declarations.
+    by_decl: FxHashMap<(Ctx, usize), Ctx>,
+    decls: FxHashMap<usize, Obj<lean::LocalDecl>>,
+    /// By the variable with its user name and binder info, where the context isn't the variable's home.
+    by_variable: FxHashMap<(Ctx, u32, crate::name::Name, crate::expr::BI), Ctx>,
+}
+
+impl ContextSteps {
+    /// How many declarations' steps are held at most.
+    const DECLS: usize = 1 << 16;
+
+    fn after(&self, c: Ctx, d: Ref<'_, lean::LocalDecl>) -> Option<Ctx> {
+        self.by_decl.get(&(c, d.addr())).copied()
+    }
+
+    /// `c` extended by `d` is `next`, unless an equal step is known. An auxiliary declaration's name is its context's
+    /// (`auxDeclToFullName`), so its step is not the same in each.
+    fn add(&mut self, c: Ctx, d: Ref<'_, lean::LocalDecl>, next: Ctx) {
+        if decl_parts(d).kind > 1 { return; }
+        if self.by_decl.len() == Self::DECLS { self.forget_decls(); }
+        self.by_decl.entry((c, d.addr())).or_insert(next);
+        self.decls.entry(d.addr()).or_insert_with(|| d.to_owned());
+    }
+
+    fn forget_decls(&mut self) {
+        self.by_decl.clear();
+        self.decls.clear();
+    }
 }
 
 /// Universe inputs of one native call. Conversions request declarations in first-use
@@ -930,13 +966,19 @@ impl<C: Core> Sync<C> {
         }
     }
 
-    /// The longest prefix of Lean's `decls` slots `slots` that are the slots of a converted Lean context: its length
-    /// and engine context.
-    fn converted_prefix(&self, slots: &[Ref<'_, Opt<lean::LocalDecl>>]) -> Option<(usize, Ctx)> {
-        for k in (1..=slots.len()).rev() {
-            let Some(ls) = self.locals.by_last_slot.get(&slots[k - 1].addr()) else { continue };
-            if let Some(l) = ls.iter().rev().find(|l| pa_is(self.locals.ctx_of[l].0.borrow().decls(), &slots[..k])) {
-                return Some((k, self.locals.ctx_of[l].1));
+    /// The longest prefix of Lean's `decls` slots that are the slots of a converted Lean context: its length and engine
+    /// context. Contexts with the same last slot mostly have the others in common too, so few are compared.
+    fn converted_prefix(&self, decls: Ref<'_, PersistentArray<Opt<lean::LocalDecl>>>) -> Option<(usize, Ctx)> {
+        const COMPARED: usize = 4;
+        let mut compared = 0;
+        for k in (1..=decls.size().small()?).rev() {
+            let Some(contexts) = self.locals.by_last_slot.get(&pa_get(decls, k - 1)?.addr()) else { continue };
+            for address in contexts.iter().rev() {
+                let (l, c) = &self.locals.ctx_of[address];
+                if l.borrow().decls().size().small() != Some(k) { continue; }
+                if pa_starts_with(decls, l.borrow().decls()) { return Some((k, *c)); }
+                compared += 1;
+                if compared == COMPARED { return None; }
             }
         }
         None
@@ -1172,6 +1214,7 @@ impl<C: Core> Sync<C> {
     fn collect_locals(&mut self) {
         // Drop unreferenced metavariable contexts first so dead `MetavarDecl.lctx` fields release their references.
         self.collect_versions();
+        self.locals.steps.forget_decls();
         self.locals.ctx_of.retain(|_, (l, _)| !l.borrow().erase().is_sole_reference());
         let ctx_of = &self.locals.ctx_of;
         self.locals.by_last_slot.retain(|_, addrs| {
@@ -1217,6 +1260,9 @@ impl<C: Core> Sync<C> {
         crate::shared::clear_map(&mut self.locals.insts_of);
         crate::shared::clear_map(&mut self.locals.ctx_of);
         crate::shared::clear_map(&mut self.locals.by_last_slot);
+        crate::shared::clear_map(&mut self.locals.steps.by_decl);
+        crate::shared::clear_map(&mut self.locals.steps.decls);
+        crate::shared::clear_map(&mut self.locals.steps.by_variable);
         crate::shared::clear_map(&mut self.locals.alternatives);
         self.locals.collected_at = 0;
         self.locals.matched_collected_at = 0;
@@ -1325,6 +1371,15 @@ pub(super) fn diagnostic_reader<C: Core>(
     Ok(ctx.into_obj())
 }
 
+/// Engine context `c`, which Lean has as `l`, is the one before it extended by the last declaration of `l`.
+fn remember_step<C: Core>(rt: &mut Rt<MetaHost<C>>, c: Ctx, l: Ref<'_, lean::LocalContext>) {
+    let (el, sync) = rt.host.elab_and_sync();
+    if el.m.is_custom_inst_ctx(c) { return; }
+    if let (Some((before, _)), Some(d)) = (el.m.ctx_tail(c), pa_last(l.decls()).and_then(|d| d.get())) {
+        sync.locals.steps.add(before, d, c);
+    }
+}
+
 /// The Lean `LocalContext` of engine context `c`, owned independently of the cache.
 pub fn lean_lctx<C: Core>(rt: &mut Rt<MetaHost<C>>, c: Ctx) -> R<Obj<lean::LocalContext>> {
     if let Some(l) = rt.host.sync.locals.lctx_of.get(&c.0) {
@@ -1351,9 +1406,11 @@ pub fn lean_lctx<C: Core>(rt: &mut Rt<MetaHost<C>>, c: Ctx) -> R<Obj<lean::Local
             l = rt.host.sync.locals.converted[e].lctx.clone();
             prev = Some(e);
             rt.host.sync.locals.converted_ctx.insert(ctx.0, prev);
+            remember_step(rt, ctx, l.borrow());
             continue;
         }
         l = append_local(rt, l, x, name, local_bi)?;
+        remember_step(rt, ctx, l.borrow());
         let e = rt.host.sync.locals.converted.len();
         rt.host.sync.locals.converted.push(Converted { lctx: l.clone() });
         rt.host.sync.locals.converted_step.insert((prev, x, name, local_bi), e);
@@ -1655,21 +1712,40 @@ pub(super) fn pa_last<T>(pa: Ref<'_, PersistentArray<T>>) -> Option<Ref<'_, T>> 
     }
 }
 
-/// Whether the elements of a `PersistentArray` are `xs`, by address.
-fn pa_is<T>(pa: Ref<'_, PersistentArray<T>>, xs: &[Ref<'_, T>]) -> bool {
-    fn node<T>(n: Ref<'_, PersistentArrayNode<T>>, xs: &[Ref<'_, T>], i: &mut usize) -> bool {
+/// Element `i` of a `PersistentArray`.
+fn pa_get<T>(pa: Ref<'_, PersistentArray<T>>, i: usize) -> Option<Ref<'_, T>> {
+    let tail_off = pa.tail_off().small()?;
+    if i >= tail_off { return pa.tail().get(i - tail_off); }
+    let (mut n, mut shift) = (pa.root(), pa.shift());
+    loop {
         match n.view() {
-            PersistentArrayNodeView::Node(n) => n.cs().iter().all(|c| node(c, xs, i)),
-            PersistentArrayNodeView::Leaf(n) => n.vs().iter().all(|x| {
-                let ok = xs.get(*i).is_some_and(|y| y.same(x));
-                *i += 1;
-                ok
-            }),
+            PersistentArrayNodeView::Node(c) => n = c.cs().get((i >> shift) % PA_BRANCHING)?,
+            PersistentArrayNodeView::Leaf(l) => return l.vs().get(i % PA_BRANCHING),
+        }
+        shift = shift.saturating_sub(PA_INIT_SHIFT);
+    }
+}
+
+/// Whether `pa` starts with the elements of `prefix`, by address. What the two share is not read.
+fn pa_starts_with<T>(pa: Ref<'_, PersistentArray<T>>, prefix: Ref<'_, PersistentArray<T>>) -> bool {
+    fn node<T>(n: Ref<'_, PersistentArrayNode<T>>, prefix: Ref<'_, PersistentArrayNode<T>>) -> bool {
+        if n.same(prefix) { return true; }
+        match (n.view(), prefix.view()) {
+            (PersistentArrayNodeView::Node(n), PersistentArrayNodeView::Node(p)) => {
+                p.cs().len() <= n.cs().len() && p.cs().iter().zip(n.cs().iter()).all(|(p, n)| node(n, p))
+            }
+            (PersistentArrayNodeView::Leaf(n), PersistentArrayNodeView::Leaf(p)) => {
+                p.vs().len() <= n.vs().len() && p.vs().iter().zip(n.vs().iter()).all(|(p, n)| n.same(p))
+            }
+            _ => false,
         }
     }
-    if pa.size().small() != Some(xs.len()) { return false; }
-    let mut i = 0;
-    node(pa.root(), xs, &mut i) && pa.tail().iter().all(|x| { let ok = xs.get(i).is_some_and(|y| y.same(x)); i += 1; ok })
+    let (Some(size), Some(tail_off)) = (prefix.size().small(), prefix.tail_off().small()) else { return false };
+    if pa.size().small().is_none_or(|n| n < size) { return false; }
+    let same = |i: usize| matches!((pa_get(pa, i), pa_get(prefix, i)), (Some(x), Some(y)) if x.same(y));
+    // A tree that has grown a level has the smaller one as its first child.
+    let tree = if pa.shift() == prefix.shift() { node(pa.root(), prefix.root()) } else { (0..tail_off).all(same) };
+    tree && (tail_off..size).all(same)
 }
 
 /// A Lean local declaration's fields.
@@ -1759,7 +1835,7 @@ pub(super) fn whnf_ctx<'a, C: Core>(
     }
     let mut decls: Vec<_> = decls.into_iter().collect();
     decls.sort_unstable_by_key(|&(i, _)| i);
-    let c = convert_ctx(rt, l, &decls.into_iter().map(|(_, d)| d).collect::<Vec<_>>())?;
+    let c = extend_ctx(rt, l, Ctx(0), &decls.into_iter().map(|(_, d)| d).collect::<Vec<_>>())?;
     rt.host.sync.maybe_collect_locals();
     Ok(c)
 }
@@ -1780,20 +1856,67 @@ pub fn to_ctx_typed<C: Core>(rt: &mut Rt<MetaHost<C>>, l: Ref<'_, lean::LocalCon
         name_alternatives(rt, c);
         return Ok(c);
     }
-    let mut slots = Vec::new();
-    pa_elems(l.decls(), &mut slots);
-    let c = match rt.host.sync.converted_prefix(&slots) {
-        // Lean's contexts are persistent: one that extends a converted context shares its declarations.
-        Some((k, base)) => {
-            name_alternatives(rt, base);
-            extend_ctx(rt, l, base, &slot_decls(&slots[k..]))?
-        }
-        None => convert_ctx(rt, l, &slot_decls(&slots))?,
+    // Lean's contexts are persistent: one that extends a converted context shares its declarations.
+    let (k, base) = rt.host.sync.converted_prefix(l.decls()).unwrap_or((0, Ctx(0)));
+    let size = l.decls().size().small().expect("a local context's size");
+    let added: Vec<_> = if k == 0 {
+        let mut slots = Vec::with_capacity(size);
+        pa_elems(l.decls(), &mut slots);
+        slots.into_iter().filter_map(|d| d.get()).collect()
+    } else {
+        (k..size).filter_map(|i| pa_get(l.decls(), i).expect("a slot of the local context").get()).collect()
     };
+    let c = extend_ctx(rt, l, base, &added)?;
     rt.host.sync.cache_context(l, c);
     rt.host.sync.maybe_collect_locals();
     Ok(c)
 }
+/// The variables that engine context `c` gives the IDs with several declarations: the first declared of each that it
+/// has. They are those of the nearest context before it that is known, with what was declared again since (the log)
+/// and the variables from there to `c`.
+fn alternatives<C: Core>(rt: &mut Rt<MetaHost<C>>, c: Ctx) -> Rc<Vec<(NameKey, u32)>> {
+    let (reset_gen, log_len) = (rt.host.hs.alts_reset_gen(), rt.host.hs.fvar_alts_log().len());
+    let MetaHost { sync, hs, .. } = &rt.host;
+    let m = &rt.host.elab_ref().m;
+    let (alts, known) = (hs.fvar_alts(), &sync.locals.alternatives);
+    // Looking for each ID in `c` is the alternative.
+    let limit = alts.len().max(16);
+    let (mut tips, mut at) = (Vec::new(), c);
+    let start = loop {
+        if at.0 == 0 { break Some((log_len, Rc::default())); }
+        if let Some((generation, seen, mapped)) = known.get(&at.0) && *generation == reset_gen {
+            break (tips.len() + log_len - seen <= limit).then(|| (*seen, mapped.clone()));
+        }
+        if tips.len() == limit { break None; }
+        let Some((before, x)) = m.ctx_tail(at) else { break None };
+        tips.push(x);
+        at = before;
+    };
+    let mapped = match start {
+        Some((seen, mut mapped)) => {
+            for (id, x) in &hs.fvar_alts_log()[seen..] {
+                if m.ctx_contains(at, *x) && !mapped.iter().any(|(k, _)| k == id) {
+                    Rc::make_mut(&mut mapped).push((id.clone(), *x));
+                }
+            }
+            for x in tips.into_iter().rev() {
+                let Some((id, xs)) = hs.fvar_name.get(&x).and_then(|id| Some((id, alts.get(id)?))) else { continue };
+                match mapped.iter().position(|(k, _)| k == id) {
+                    None => Rc::make_mut(&mut mapped).push((id.clone(), x)),
+                    Some(i) => {
+                        let declared = |y: u32| xs.iter().position(|&x| x == y);
+                        if declared(x) < declared(mapped[i].1) { Rc::make_mut(&mut mapped)[i].1 = x; }
+                    }
+                }
+            }
+            mapped
+        }
+        None => Rc::new(alts.iter().filter_map(|(id, xs)| xs.iter().find(|&&x| m.ctx_contains(c, x)).map(|&x| (id.clone(), x))).collect()),
+    };
+    rt.host.sync.locals.alternatives.insert(c.0, (reset_gen, log_len, mapped.clone()));
+    mapped
+}
+
 /// An ID with several declarations names the one of engine context `c`.
 fn name_alternatives<C: Core>(rt: &mut Rt<MetaHost<C>>, c: Ctx) {
     if rt.host.hs.fvar_alts().is_empty() {
@@ -1804,73 +1927,7 @@ fn name_alternatives<C: Core>(rt: &mut Rt<MetaHost<C>>, c: Ctx) {
     if rt.host.sync.active_ctx_alts == Some((c.0, alts_gen, map_gen)) {
         return;
     }
-    let reset_gen = rt.host.hs.alts_reset_gen();
-    let log_len = rt.host.hs.fvar_alts_log().len();
-    let mapped_rc: std::rc::Rc<Vec<(NameKey, u32)>> = match rt.host.sync.locals.alternatives.get(&c.0) {
-        Some((rg, seen, rc)) if *rg == reset_gen && *seen == log_len => rc.clone(),
-        Some((rg, seen, rc)) if *rg == reset_gen && log_len.saturating_sub(*seen) <= rt.host.hs.fvar_alts().len() => {
-            let seen = *seen;
-            let mut rc = rc.clone();
-            let m = &rt.host.elab_ref().m;
-            let log = rt.host.hs.fvar_alts_log();
-            for (id, x) in &log[seen..log_len] {
-                if m.ctx_contains(c, *x) && !rc.iter().any(|(k, _)| k == id) {
-                    std::rc::Rc::make_mut(&mut rc).push((id.clone(), *x));
-                }
-            }
-            rt.host.sync.locals.alternatives.insert(c.0, (reset_gen, log_len, rc.clone()));
-            rc
-        }
-        _ => {
-            let m = &rt.host.elab_ref().m;
-            let inherited = m.ctx_tail(c).and_then(|(prev, tip_x)| {
-                let (rg, seen, prev_rc) = rt.host.sync.locals.alternatives.get(&prev.0)?;
-                if *rg != reset_gen || *seen != log_len {
-                    return None;
-                }
-                let mut rc = prev_rc.clone();
-                if let Some(id) = rt.host.hs.fvar_name.get(&tip_x)
-                    && let Some(xs) = rt.host.hs.fvar_alts().get(id)
-                {
-                    if let Some((_, existing_x)) = rc.iter().find(|(k, _)| k == id) {
-                        // Keep whichever of existing_x / tip_x appears first in `xs` (oldest first).
-                        let pos_ex = xs.iter().position(|&y| y == *existing_x);
-                        let pos_tip = xs.iter().position(|&y| y == tip_x);
-                        if let (Some(pe), Some(pt)) = (pos_ex, pos_tip) && pt < pe {
-                            let vec = std::rc::Rc::make_mut(&mut rc);
-                            if let Some(entry) = vec.iter_mut().find(|(k, _)| k == id) {
-                                entry.1 = tip_x;
-                            }
-                        }
-                    } else {
-                        std::rc::Rc::make_mut(&mut rc).push((id.clone(), tip_x));
-                    }
-                }
-                Some(rc)
-            });
-            let rc = match inherited {
-                Some(rc) => rc,
-                None => {
-                    let alts = rt.host.hs.fvar_alts();
-                    let mapped: Vec<(NameKey, u32)> = if alts.len() <= m.ctx_len(c) as usize {
-                        alts.iter().filter_map(|(k, xs)| xs.iter().find(|&&x| m.ctx_contains(c, x)).map(|&x| (k.clone(), x))).collect()
-                    } else {
-                        let have = m.ctx_fvars(c);
-                        let here: FxHashSet<u32> = have.iter().copied().collect();
-                        let mut ids = NameSet::default();
-                        have.iter().filter_map(|x| {
-                            let id = rt.host.hs.fvar_name.get(x)?;
-                            let y = *alts.get(id)?.iter().find(|y| here.contains(y))?;
-                            ids.insert(id.clone()).then(|| (id.clone(), y))
-                        }).collect()
-                    };
-                    std::rc::Rc::new(mapped)
-                }
-            };
-            rt.host.sync.locals.alternatives.insert(c.0, (reset_gen, log_len, rc.clone()));
-            rc
-        }
-    };
+    let mapped_rc = alternatives(rt, c);
     let MetaHost { sync, hs, .. } = &mut rt.host;
     if sync.active_rc_alts.as_ref().is_some_and(|(rc, mg)| *mg == hs.fvar_map_gen() && std::rc::Rc::ptr_eq(rc, &mapped_rc)) {
         sync.active_ctx_alts = Some((c.0, alts_gen, hs.fvar_map_gen()));
@@ -1886,87 +1943,38 @@ fn name_alternatives<C: Core>(rt: &mut Rt<MetaHost<C>>, c: Ctx) {
     sync.active_ctx_alts = Some((c.0, alts_gen, final_map_gen));
 }
 
-/// The local declarations of `decls` slots, in order.
-fn slot_decls<'a>(slots: &[Ref<'a, Opt<lean::LocalDecl>>]) -> Vec<Ref<'a, lean::LocalDecl>> {
-    slots.iter().filter_map(|d| d.get()).collect()
-}
-
-/// The engine context of Lean's local declarations `decls` of local context `l`, converted from none.
-fn convert_ctx<C: Core>(rt: &mut Rt<MetaHost<C>>, l: Ref<'_, lean::LocalContext>, decls: &[Ref<'_, lean::LocalDecl>]) -> R<Ctx> {
-    let mut known = Vec::new();
-    for &d in decls {
-        let Some(x) = known_decl(rt, l, Ctx(0), d)? else { break };
-        known.push(x);
-        // After the first ID with multiple declarations, its dependents
-        // need the resolved prefix to determine which declaration they use.
-        let st = rt.host.elab_ref().m.st_ref();
-        if !st.aliased_roots.is_empty() && st.aliased_roots.contains_key(&st.fvar_root(x)) {
-            break;
-        }
-    }
-    let i = known.len();
-    // Lean's user names of the known variables in this context (`LocalDecl.userName`; `MVarId.rename` changes one
-    // context's).
-    let names: Vec<crate::name::Name> = decls[..i].iter()
-        .map(|&d| native_name_ref(&mut rt.host, decl_parts(d).user_name)).collect();
-    // And their binder infos (`LocalDecl.binderInfo`, which Lean code changes per context: `setBinderInfosD`).
-    let bis: Vec<crate::expr::BI> = decls[..i].iter().map(|&d| decl_parts(d).bi).collect();
-    let mut c = match known.last() {
-        None => Ctx(0),
-        Some(&last) => {
-            let home = rt.elab().m.fdecl(last).home;
-            let have = rt.elab().m.ctx_fvars(home);
-            if have == known {
-                home
-            } else {
-                // `known` must be a subsequence of the home context's variables.
-                let mut k = 0;
-                let mut drop = Vec::new();
-                for &x in &have {
-                    if k < known.len() && known[k] == x { k += 1 } else { drop.push(x) }
-                }
-                if k < known.len() {
-                    // Variables of different engine contexts, or in another order: a context of their own.
-                    Ctx(0)
-                } else {
-                    rt.elab().m.ctx_erase(home, &drop)
-                }
-            }
-        }
-    };
-    let named: Vec<(u32, crate::name::Name)> = known.iter().copied().zip(names.iter().copied()).collect();
-    let rebinds = known.iter().zip(&bis).any(|(&x, &bi)| rt.elab().m.local_bi(c, x) != bi);
-    if rebinds || rt.elab().m.is_custom_inst_ctx(c) || rt.elab().m.ctx_named(c) != named {
-        // Another order, other engine contexts, filtered-instance contexts, or variables Lean code renamed or rebound: a context of their own.
-        c = Ctx(0);
-        for (&(x, n), &bi) in named.iter().zip(&bis) {
-            c = rt.elab().m.ctx_push_bi(c, x, n, bi);
-        }
-    }
-    extend_ctx(rt, l, c, &decls[i..])
-}
-
-/// Engine context `c` extended by Lean's local declarations `decls` of local context `l`: a known variable is the next
-/// of its home context when that extends `c` under the same user name and binder info, and those Lean added become
-/// the engine's.
+/// Engine context `c` extended by Lean's local declarations `decls` of local context `l`. A step taken before leads to
+/// the same context. A known variable is the next of its home context when that extends `c` under the same user name
+/// and binder info, and those Lean added become the engine's.
 fn extend_ctx<C: Core>(rt: &mut Rt<MetaHost<C>>, l: Ref<'_, lean::LocalContext>, mut c: Ctx, decls: &[Ref<'_, lean::LocalDecl>]) -> R<Ctx> {
-    if decls.is_empty() {
-        return Ok(c);
-    }
     let saved = rt.elab().m.lctx();
+    // Whether IDs with several declarations name those of `c`.
+    let mut named = false;
     for &d in decls {
+        if let Some(next) = rt.host.sync.locals.steps.after(c, d) {
+            c = next;
+            named = false;
+            continue;
+        }
+        if !named {
+            name_alternatives(rt, c);
+            named = true;
+        }
+        let before = c;
         let parts = decl_parts(d);
         let id = parts.id;
         if let Some(x) = known_decl(rt, l, c, d)? {
             let n = native_name_ref(&mut rt.host, parts.user_name);
             let bi = parts.bi;
-            let m = &mut rt.elab().m;
+            let (el, sync) = rt.host.elab_and_sync();
+            let m = &mut el.m;
             let home = m.fdecl(x).home;
             c = if !m.is_custom_inst_ctx(home) && m.ctx_tail(home) == Some((c, x)) && m.local_name(home, x) == n && m.local_bi(home, x) == bi {
                 home
             } else {
-                m.ctx_push_bi(c, x, n, bi)
+                *sync.locals.steps.by_variable.entry((c, x, n, bi)).or_insert_with(|| m.ctx_push_bi(c, x, n, bi))
             };
+            rt.host.sync.locals.steps.add(before, d, c);
             continue;
         }
         rt.elab().m.set_lctx(c);
@@ -1985,6 +1993,7 @@ fn extend_ctx<C: Core>(rt: &mut Rt<MetaHost<C>>, l: Ref<'_, lean::LocalContext>,
             rt.elab().m.declare_fvar(x, un, ty, val, bi, nondep, kind);
             rt.host.sync.locals.matched.insert(x, d.to_owned());
             c = rt.elab().m.lctx();
+            rt.host.sync.locals.steps.add(before, d, c);
             continue;
         }
         let kind = local_kind(rt, l, &parts)?;
@@ -2001,7 +2010,9 @@ fn extend_ctx<C: Core>(rt: &mut Rt<MetaHost<C>>, l: Ref<'_, lean::LocalContext>,
         }
         rt.host.sync.locals.matched.insert(x, d.to_owned());
         c = rt.elab().m.lctx();
+        rt.host.sync.locals.steps.add(before, d, c);
     }
+    if !named { name_alternatives(rt, c); }
     rt.elab().m.set_lctx(saved);
     Ok(c)
 }
@@ -2606,6 +2617,7 @@ fn forget_level_inputs<C: Core>(h: &mut MetaHost<C>) {
     locals.ctx_of.clear();
     locals.by_last_slot.clear();
     locals.matched.clear();
+    locals.steps.forget_decls();
 }
 
 pub(super) fn bind_level<C: Core>(h: &mut MetaHost<C>, name: NameKey, i: u32) {
@@ -4371,13 +4383,7 @@ mod prefix_tests {
     fn local_decls(l: Ref<'_, lean::LocalContext>) -> Vec<Ref<'_, lean::LocalDecl>> {
         let mut slots = Vec::new();
         pa_elems(l.decls(), &mut slots);
-        slot_decls(&slots)
-    }
-
-    fn slots(l: Ref<'_, lean::LocalContext>) -> Vec<Ref<'_, Opt<lean::LocalDecl>>> {
-        let mut slots = Vec::new();
-        pa_elems(l.decls(), &mut slots);
-        slots
+        slots.into_iter().filter_map(|d| d.get()).collect()
     }
 
     #[test]
@@ -4452,7 +4458,7 @@ mod prefix_tests {
                     let ty = super::super::handles::term(&mut rt.host, sort);
                     l = lean_rt::calls::lctx_mk_local_decl(rt, l, id, user, ty, 0, 0).unwrap();
                 }
-                assert_eq!(rt.host.sync.converted_prefix(&slots(l.borrow())), Some((40, c0)));
+                assert_eq!(rt.host.sync.converted_prefix(l.borrow().decls()), Some((40, c0)));
                 let c1 = to_ctx(rt, l.borrow().erase()).unwrap();
                 let ys: Vec<u32> = ids.iter().map(|id| rt.host.hs.fvar_of[&NameRef(id.borrow())]).collect();
                 let mut c = c1;
@@ -4467,7 +4473,7 @@ mod prefix_tests {
                 let user = persistent("z");
                 let ty = super::super::handles::term(&mut rt.host, sort);
                 let l2 = lean_rt::calls::lctx_mk_local_decl(rt, l.clone(), id.clone(), user, ty, 0, 0).unwrap();
-                assert_eq!(rt.host.sync.converted_prefix(&slots(l2.borrow())), Some((70, c1)));
+                assert_eq!(rt.host.sync.converted_prefix(l2.borrow().decls()), Some((70, c1)));
                 let c2 = to_ctx(rt, l2.borrow().erase()).unwrap();
                 assert_eq!(rt.elab().m.ctx_tail(c2), Some((c1, rt.host.hs.fvar_of[&NameRef(id.borrow())])));
                 // The same declarations in slots of their own are the same variables, converted from none.
@@ -4477,18 +4483,35 @@ mod prefix_tests {
                 for (id, user, ty) in parts {
                     copy = lean_rt::calls::lctx_mk_local_decl(rt, copy, id, user, ty, 0, 0).unwrap();
                 }
-                assert_eq!(rt.host.sync.converted_prefix(&slots(copy.borrow())), None);
+                assert_eq!(rt.host.sync.converted_prefix(copy.borrow().decls()), None);
                 let c3 = to_ctx(rt, copy.borrow().erase()).unwrap();
-                assert_eq!(rt.elab().m.ctx_fvars(c3), rt.elab().m.ctx_fvars(c2));
-                assert_eq!(rt.elab().m.ctx_named(c3), rt.elab().m.ctx_named(c2));
+                assert_eq!(c3, c2);
+                // So are those of a context without one of them: the same context each time it is built.
+                let without = |rt: &mut Rt<MetaHost<Native>>| {
+                    let mut l = lean_rt::calls::lctx_empty(rt).unwrap();
+                    for (i, d) in local_decls(l2.borrow()).into_iter().enumerate().filter(|&(i, _)| i != 50) {
+                        let p = decl_parts(d);
+                        let (id, user, ty) = (p.id.to_owned(), p.user_name.to_owned(), p.ty.to_owned());
+                        l = lean_rt::calls::lctx_mk_local_decl(rt, l, id, user, ty, 0, 0).unwrap();
+                        if i == 49 { assert_eq!(to_ctx(rt, l.borrow().erase()).unwrap().0, rt.elab().m.fdecl(ys[9]).home.0); }
+                    }
+                    to_ctx(rt, l.borrow().erase()).unwrap()
+                };
+                let (first, second) = (without(rt), without(rt));
+                assert_eq!(first, second);
+                let xs: Vec<u32> = rt.elab().m.ctx_fvars(c2).into_iter().enumerate().filter(|&(i, _)| i != 50).map(|(_, x)| x).collect();
+                assert_eq!(rt.elab().m.ctx_fvars(first), xs);
                 // A context that renames an earlier declaration keeps the last slot, and only the prefix before it.
                 let w = persistent("w");
                 let renamed = lean_rt::calls::lctx_set_user_name(rt, l2.clone(), ids[0].clone(), w).unwrap();
-                assert_eq!(rt.host.sync.converted_prefix(&slots(renamed.borrow())), Some((40, c0)));
+                assert_eq!(rt.host.sync.converted_prefix(renamed.borrow().decls()), Some((40, c0)));
                 let c4 = to_ctx(rt, renamed.borrow().erase()).unwrap();
                 let named = rt.elab().m.ctx_named(c4);
                 assert_eq!(named[40], (ys[0], rt.elab().m.n("w")));
                 assert_eq!(rt.elab().m.ctx_fvars(c4), rt.elab().m.ctx_fvars(c2));
+                let again = lean_rt::calls::lctx_set_user_name(rt, l2.clone(), ids[0].clone(), persistent("w")).unwrap();
+                assert_eq!(to_ctx(rt, again.borrow().erase()).unwrap(), c4);
+                drop(again);
                 drop((l, l2, copy, renamed));
                 rt.host.sync.end_declaration();
                 rt.host.hs.end_declaration();
@@ -4649,6 +4672,28 @@ mod pa_tests {
         assert_eq!(elems.len(), n);
         for (i, e) in elems.into_iter().enumerate() {
             assert_eq!(e.small(), Some(i));
+        }
+    }
+
+    /// A persistent array starts with the ones it was made from, and not with one that differs in an element, at each size
+    /// around those where its tail moves into the tree and where the tree grows a level.
+    #[test]
+    fn a_persistent_array_starts_with_its_prefixes() {
+        use super::{pa_elems, pa_empty, pa_get, pa_push, pa_starts_with};
+        use lean_rt::{obj::Obj, view::Opt};
+        let element = |i| Obj::<Opt<lean_rt::view::Nat>>::some(Obj::small(i));
+        let mut all = vec![pa_empty::<Opt<lean_rt::view::Nat>>()];
+        for i in 0..1100 { let next = pa_push(all[i].clone(), element(i)); all.push(next); }
+        for n in [1, 31, 32, 33, 64, 65, 1023, 1024, 1025, 1056, 1057, 1100] {
+            let pa = all[n].borrow();
+            let mut elems = Vec::new();
+            pa_elems(pa, &mut elems);
+            assert!((0..n).all(|i| pa_get(pa, i).unwrap().same(elems[i])) && pa_get(pa, n).is_none(), "{n}");
+            for k in [0, 1, 31, 32, 33, 64, 1023, 1024, 1025, 1056, 1057, 1100] {
+                assert_eq!(pa_starts_with(pa, all[k].borrow()), k <= n, "{k} of {n}");
+                // Equal elements in cells of their own are others.
+                if k > 0 { assert!(!pa_starts_with(pa, pa_push(all[k - 1].clone(), element(k - 1)).borrow()), "{k} of {n}"); }
+            }
         }
     }
 

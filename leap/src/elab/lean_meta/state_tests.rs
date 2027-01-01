@@ -53,11 +53,13 @@ fn context_maps_release_each_owned_reference_at_declaration_end() {
         Obj::<lean::PersistentArrayNode<Opt<lean::LocalDecl>>>::node(Obj::<Array<_>>::empty()),
         Obj::<Array<_>>::array_of(std::iter::once(slot.clone())), Obj::small(1), 5, Obj::small(0));
     let lctx = Obj::<lean::LocalContext>::new(super::super::metam::testing::empty_map(), decls, Obj::<lean::TreeImpl<_, _>>::leaf());
+    // The slots of a context that Lean code made of these.
+    let array = |slots: &[Ref<'_, Opt<lean::LocalDecl>>]| super::pa_from_vec(slots.iter().map(|s| s.to_owned()).collect());
     let (s, none) = (slot.borrow(), Obj::<Opt<lean::LocalDecl>>::none());
     sync.cache_context(lctx.borrow(), Ctx(1));
-    assert_eq!(sync.converted_prefix(&[s]), Some((1, Ctx(1))));
-    assert_eq!(sync.converted_prefix(&[s, s]), Some((1, Ctx(1))));
-    assert_eq!(sync.converted_prefix(&[none.borrow(), s]), None);
+    assert_eq!(sync.converted_prefix(array(&[s]).borrow()), Some((1, Ctx(1))));
+    assert_eq!(sync.converted_prefix(array(&[s, s]).borrow()), Some((1, Ctx(1))));
+    assert_eq!(sync.converted_prefix(array(&[none.borrow(), s]).borrow()), None);
     assert!(!lctx.is_exclusive(), "the reverse map holds the context");
     sync.cache_context(lctx.borrow(), Ctx(2));
     assert_eq!(sync.locals.ctx_of[&lctx.borrow().addr()].1, Ctx(2));
@@ -70,22 +72,22 @@ fn context_maps_release_each_owned_reference_at_declaration_end() {
     assert!(sync.locals.matched.is_empty());
     let inner_decl = local("z");
     sync.locals.matched.insert(2, inner_decl.clone());
-    assert_eq!(sync.converted_prefix(&[s]), None);
+    assert_eq!(sync.converted_prefix(array(&[s]).borrow()), None);
     let nested = lctx.clone().into_mut().into_obj();
     sync.cache_context(nested.borrow(), Ctx(3));
     sync.locals.lctx_of.insert(3, nested.clone());
-    assert_eq!(sync.converted_prefix(&[s]), Some((1, Ctx(3))));
+    assert_eq!(sync.converted_prefix(array(&[s]).borrow()), Some((1, Ctx(3))));
     sync.install_command(caller);
     assert!(inner_decl.is_exclusive());
     assert!(sync.locals.matched[&2].borrow().same(outer_decl.borrow()));
     assert!(nested.is_exclusive(), "the nested command releases both context maps");
-    assert_eq!(sync.converted_prefix(&[s]), Some((1, Ctx(2))));
+    assert_eq!(sync.converted_prefix(array(&[s]).borrow()), Some((1, Ctx(2))));
     assert!(!lctx.is_exclusive(), "the caller still owns its projections");
     sync.end_declaration();
     assert!(outer_decl.is_exclusive());
     assert!(lctx.is_exclusive(), "ending the declaration releases both maps' references");
     assert!(sync.locals.ctx_of.is_empty());
-    assert_eq!(sync.converted_prefix(&[s]), None);
+    assert_eq!(sync.converted_prefix(array(&[s]).borrow()), None);
     sync.end_declaration();
     assert!(lctx.is_exclusive());
 }
@@ -148,7 +150,7 @@ fn collect_locals_reclaims_unreferenced_lean_contexts_and_keeps_engine_caches() 
 
     assert!(sync.locals.ctx_of.contains_key(&live_addr));
     assert!(sync.locals.matched.contains_key(&2));
-    assert_eq!(sync.converted_prefix(&[live_slot.borrow()]), Some((1, Ctx(2))));
+    assert_eq!(sync.converted_prefix(live_lctx.borrow().decls()), Some((1, Ctx(2))));
 
     assert!(sync.locals.ctx_of.contains_key(&eng_addr));
     assert!(sync.locals.lctx_of.contains_key(&3));
