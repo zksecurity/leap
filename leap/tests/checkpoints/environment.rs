@@ -5846,7 +5846,44 @@ fn incremental_dependency_edits_skip_kernel_image_and_still_kernel_check() {
     }
 
     // A subsequent workspace edit live-replays the 10-module layered dependency suffix in memory.
-    write("Main.lean", "import Lib.M9\ndef answer : Nat := m9 + 2\n");
+    // Verify the kernel sees the updated `m9 = 12` (not the cold image's stale `m9 = 9`) via
+    // `addDecl`: `m9 = 9` with `Eq.refl` must be rejected by the kernel, while `m9 = 12` succeeds.
+    let main_check_m9 = |expected: u32, name: &str| {
+        format!(
+            "import Lib.M9\n\
+import Lean\n\
+open Lean Elab Command\n\
+elab \"#check_m9\" : command => do\n\
+  let d := Declaration.thmDecl {{\n\
+    name := `{name}\n\
+    levelParams := []\n\
+    type := mkApp3 (mkConst ``Eq [Level.succ .zero]) (mkConst ``Nat) (mkConst `m9) (mkNatLit {expected})\n\
+    value := mkApp2 (mkConst ``Eq.refl [Level.succ .zero]) (mkConst ``Nat) (mkConst `m9)\n\
+  }}\n\
+  liftCoreM <| addDecl d\n\
+#check_m9\n\
+def answer : Nat := m9 + 2\n"
+        )
+    };
+    write("Main.lean", &main_check_m9(9, "staleM9"));
+    let stale = run_leap_raw(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
+    assert!(!stale.status.success(), "stale m9 = 9 proof must fail in the kernel");
+    let stale_out = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&stale.stdout),
+        String::from_utf8_lossy(&stale.stderr)
+    );
+    assert!(
+        stale_out.contains("(kernel)"),
+        "expected kernel rejection for stale m9 = 9, got:\n{stale_out}"
+    );
+    let stale_log = fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap();
+    assert!(
+        stale_log.contains("kernel.image: live-replayed 10 modules over"),
+        "expected layered dependency live replay in build.log:\n{stale_log}"
+    );
+
+    write("Main.lean", &main_check_m9(12, "freshM9"));
     run_leap(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
     let build_log = fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap();
     assert!(

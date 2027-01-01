@@ -1292,6 +1292,7 @@ fn build_with(
     if !defer_kernel_init && !skip_startup_only_kernel_image {
         if let Some(replay) = deferred_dep_replay.take() {
             if cx.e.m.kernel.is_some() {
+                let live_dep_suffix = !is_ws_set && replay.suffix_imported.len() >= super::checkpoint::MIN_WS_KERNEL_IMAGE_MODULES;
                 deferred_dep_write = finish_live_ws_bootstrap(
                     &mut cx,
                     replay,
@@ -1299,6 +1300,9 @@ fn build_with(
                     &mut _live_ws_base_lease,
                     !*startup_only,
                 );
+                if live_dep_suffix && !*startup_only {
+                    let _ = std::fs::write(out.join("live-replayed-dep"), b"");
+                }
             }
         } else if cx.e.m.kernel.is_some() {
             bootstrap_lease = install_dependencies(&mut cx, bootstrap_lease.take().expect("the dependencies' kernel image"));

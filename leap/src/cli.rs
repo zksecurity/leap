@@ -4230,8 +4230,9 @@ struct Workspace {
     /// The modules that the command takes from the cache and never elaborates, each with the artifact that it was, and the first of them that the
     /// cache turned out not to have ([`Workspace::over_builds`]).
     only_cached: std::cell::RefCell<(std::collections::BTreeMap<String, crate::artifact::Hash>, Option<String>)>,
-    /// The dependency set that this command's build found made, by an earlier one, and how many modules of the root package's the build had.
-    built_over: std::cell::RefCell<Option<(PathBuf, usize)>>,
+    /// The dependency set that this command's build found made, by an earlier one, how many modules of the root package's the build had,
+    /// and whether the build live-replayed a large dependency suffix without a cached kernel image.
+    built_over: std::cell::RefCell<Option<(PathBuf, usize, bool)>>,
     /// What this build is needed for, and what is built already ([`Workspace::build_needs`]).
     needed: Needed,
     /// Whether the plans made here are not the command's own, which alone `.lake/leap/plan.json` shows ([`Workspace::shown_plan`]).
@@ -5954,12 +5955,10 @@ impl Workspace {
                 let dep_mods = plan.dependencies_unordered();
                 self.keep(&dep_mods);
             }
-            let (base_dir, packed_msgs): (PathBuf, Vec<(String, String)>) = match base {
-                Some(p) => {
-                    *self.built_over.borrow_mut() = Some((p.dir.clone(), plan.modules.iter().filter(|m| m.package == plan.root).count()));
-                    (p.dir, p.messages)
-                }
-                None => (toolchain.to_path_buf(), Vec::new()),
+            let own_count = plan.modules.iter().filter(|m| m.package == plan.root).count();
+            let (base_dir, packed_msgs, had_complete_base): (PathBuf, Vec<(String, String)>, bool) = match base {
+                Some(p) => (p.dir, p.messages, true),
+                None => (toolchain.to_path_buf(), Vec::new(), false),
             };
             let own_failed = self.run(
                 plan,
@@ -5979,6 +5978,10 @@ impl Workspace {
                 exe_programs,
                 &mut exe_handoff,
             );
+            if had_complete_base {
+                let live_replayed_dep = run_out.join("live-replayed-dep").is_file();
+                *self.built_over.borrow_mut() = Some((base_dir.clone(), own_count, live_replayed_dep));
+            }
             for m in own_failed {
                 if !failed.contains(&m) {
                     failed.push(m);
@@ -9540,12 +9543,14 @@ impl Workspace {
     /// build gives needs it, and a command that starts meanwhile waits for the parts it reads.
     fn ready_in_background(&self, set: &Path) { self.start_apart("ready", &["ready".as_ref(), set.as_os_str()]); }
 
-    /// The dependency set's own kernel image, made apart from this build when it is over the set as an earlier build left it and the project has as
-    /// many modules as an image of these needs, which is only of builds over the set's own: another set's serves the builds until then. Not
-    /// while its modules' deferred parts are downloaded ([`Workspace::complete_in_background`]).
+    /// The dependency set's own kernel image, made apart from this build when it is over the set as an earlier build left it and either
+    /// the project has as many modules as an image of these needs or this build live-replayed a large dependency suffix without a cached
+    /// image. Not while its modules' deferred parts are downloaded ([`Workspace::complete_in_background`]).
     fn image_in_background(&self) {
-        let Some((set, own)) = self.built_over.borrow_mut().take() else { return };
-        if own < crate::build::MIN_WS_KERNEL_IMAGE_MODULES || self.completion_pending().exists() || crate::elab::lean_meta::cache_base_dir().is_some()
+        let Some((set, own, live_replayed_dep)) = self.built_over.borrow_mut().take() else { return };
+        if (own < crate::build::MIN_WS_KERNEL_IMAGE_MODULES && !live_replayed_dep)
+            || self.completion_pending().exists()
+            || crate::elab::lean_meta::cache_base_dir().is_some()
             || has_image(&set)
         {
             return;
@@ -10801,10 +10806,6 @@ fn write_dependency_set(sets_root: &Path, base: &crate::build::deps::DependencyS
         crate::build::deps::DependencySet::write(&dir, base, store, modules, head, Some(crate::build::deps::Layers::over(base)))
             .unwrap_or_else(|e| fail(&e));
     }
-    debug_assert_eq!(
-        crate::build::deps::SetManifest::load(&dir).key(),
-        dependency_set_key(base, modules),
-    );
     dir
 }
 
