@@ -1014,11 +1014,20 @@ impl Programs {
         let mut root_allows_meta_prune: FxHashMap<&str, bool> = FxHashMap::default();
         for exe in exes {
             let allows = exe.link.as_ref().is_some_and(|l| {
+                let mut user_link_args = Vec::with_capacity(
+                    l.exe_only_link_args.len() + l.weak_link_args.len() + l.link_args.len(),
+                );
+                user_link_args.extend(l.exe_only_link_args.iter().cloned());
+                user_link_args.extend(l.weak_link_args.iter().cloned());
+                user_link_args.extend(l.link_args.iter().cloned());
+                let has_raw_link_objects = check_link_args(&user_link_args, Some(&ws.dir))
+                    .map_or(true, |objs| !objs.is_empty());
                 !l.support_interpreter
                     && !l.shared_lean
                     && !l.has_extern_libs
                     && !l.root_native.has_link_inputs
                     && !l.root_native.pkg_bootstrap
+                    && !has_raw_link_objects
             });
             root_allows_meta_prune
                 .entry(exe.root.as_str())
