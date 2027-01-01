@@ -1219,6 +1219,31 @@ impl Plan {
         self.natives.retain(|n| n.links || !n.modules.is_empty());
     }
 
+    /// Keep of the native parts those that the dependency packages' modules need.
+    pub fn keep_dependency_natives(&mut self) {
+        let modules: rustc_hash::FxHashSet<String> = self.dependencies_unordered().into_iter().map(|m| m.name.clone()).collect();
+        let names: rustc_hash::FxHashSet<&str> = modules.iter().map(String::as_str).collect();
+        let linked = self.load_tables.as_ref().map(|tables| tables.linked_names(&names)).unwrap_or_default();
+        self.natives.retain(|n| n.modules.iter().any(|m| modules.contains(m)) || linked.contains(&(n.package.as_str(), n.library.as_str())));
+    }
+
+    /// Add the native parts of another plan of the same workspace.
+    pub fn merge_natives(&mut self, natives: Vec<Natives>, load_tables: Option<super::load_order::Tables>) {
+        for other in natives {
+            let Some(n) = self.natives.iter_mut().find(|n| n.package == other.package && n.library == other.library) else {
+                self.natives.push(other);
+                continue;
+            };
+            n.links |= other.links;
+            for m in other.modules { if !n.modules.contains(&m) { n.modules.push(m); } }
+        }
+        match (&mut self.load_tables, load_tables) {
+            (Some(tables), Some(other)) => tables.merge(other),
+            (tables, other) => if tables.is_none() { *tables = other },
+        }
+        self.source_hash = None;
+    }
+
     /// Have the native parts of a file that imports `imports` too: one of the workspace's modules, `name`, whose library is `library` in the
     /// workspace's order, or one of no library.
     pub fn add_file_natives(&mut self, name: &str, library: Option<usize>, imports: &[String]) {
@@ -2676,9 +2701,9 @@ fn shared_libraries(
 /// Have `natives` say which libraries' native code Lean loads for the modules `planned`, with those none of whose modules is
 /// planned, which another's shared library needs.
 fn link_natives(natives: &mut Vec<Natives>, tables: Option<&super::load_order::Tables>, planned: &rustc_hash::FxHashSet<&str>) {
+    for n in &mut *natives { n.links = false; }
     let Some(tables) = tables else { return };
     let linked = tables.linked(planned);
-    for n in &mut *natives { n.links = false; }
     for lib in linked.iter().map(|l| &tables.libraries[l]).filter(|lib| lib.natives) {
         if let Some(n) = natives.iter_mut().find(|n| n.package == lib.package && n.library == lib.name) {
             n.links = true;

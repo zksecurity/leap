@@ -3754,8 +3754,8 @@ struct Chosen {
     stock: rustc_hash::FxHashMap<String, PathBuf>,
     /// Those of the others that the set has lost, each with the artifact that it was.
     lost: std::collections::BTreeMap<String, crate::artifact::Hash>,
-    /// What the others' libraries take more than their modules.
-    natives: Vec<crate::build::plan::Natives>,
+    /// What the libraries of the plans that they are from take more than their modules.
+    natives: Vec<(Vec<crate::build::plan::Natives>, Option<crate::build::load_order::Tables>)>,
     /// Whether no plan of Lake's has one of the others.
     is_undeclared: bool,
 }
@@ -8901,13 +8901,7 @@ impl Workspace {
 
     /// `plan` with the native libraries that its dependency modules take built, and their native fingerprints.
     fn with_natives(&self, mut plan: Plan, cfg: BuildCfg) -> (Plan, std::collections::HashMap<String, crate::build::plan::NativeKey>) {
-        let modules: rustc_hash::FxHashSet<String> = plan.dependencies().into_iter().map(|m| m.name.clone()).collect();
-        let linked = plan.load_tables.as_ref().map(|tables| {
-            let names: rustc_hash::FxHashSet<&str> = modules.iter().map(String::as_str).collect();
-            tables.linked_names(&names).into_iter().map(|(package, library)| (package.to_owned(), library.to_owned())).collect::<rustc_hash::FxHashSet<_>>()
-        });
-        plan.natives.retain(|n| n.modules.iter().any(|m| modules.contains(m))
-            || linked.as_ref().is_some_and(|linked| linked.contains(&(n.package.clone(), n.library.clone()))));
+        plan.keep_dependency_natives();
         self.natives(&plan, cfg);
         let (rows, verified) = self.available_natives(&plan);
         let native_keys = plan.native_fingerprints(&rows, &verified);
@@ -9265,8 +9259,7 @@ impl Workspace {
         let mut plan = self.plan(&[], cfg);
         if plan.dependencies().is_empty() { fail("the workspace imports no dependency module: a baseline has none to bring"); }
         // The dependency packages' native libraries, built as a build links them: their modules' keys take them.
-        let dependency_modules: rustc_hash::FxHashSet<String> = plan.dependencies().into_iter().map(|m| m.name.clone()).collect();
-        plan.natives.retain(|n| n.modules.iter().any(|m| dependency_modules.contains(m)));
+        plan.keep_dependency_natives();
         self.natives(&plan, cfg);
         let dependencies = plan.dependencies();
         let cache = crate::elab::lean_meta::cache_dir();
@@ -9776,8 +9769,7 @@ impl Workspace {
         // The dependency packages' native libraries, which a build of the workspace links, build while the archives
         // download: those of libraries with dependency modules. The root package's, which the user may be editing, are
         // left to `leap build`.
-        let dependency_modules: rustc_hash::FxHashSet<String> = plan.dependencies().into_iter().map(|m| m.name.clone()).collect();
-        plan.natives.retain(|n| n.modules.iter().any(|m| dependency_modules.contains(m)));
+        plan.keep_dependency_natives();
         let downloads = download_archives(archives, &plan, &self.base, cfg);
         if pinned { self.natives(&plan, cfg); }
         // The archives enter the user's cache under the keys of their modules, which take the native libraries'.
@@ -10030,7 +10022,9 @@ impl Workspace {
             for m in &mut others { package_of.insert(m.name.clone(), std::mem::replace(&mut m.package, packages.root.clone())); }
         }
         let targets: Vec<String> = others.iter().map(|m| m.name.clone()).collect();
-        let mut plan = Plan { modules: others, natives, source_hash: None, package_of, ..packages };
+        let mut plan = Plan { modules: others, natives: Vec::new(), load_tables: None, source_hash: None, package_of, ..packages };
+        for (natives, tables) in natives { plan.merge_natives(natives, tables); }
+        plan.keep_natives();
         self.allow(ProjectWork::MissingModules);
         self.only_cached.replace((lost, None));
         let failed = self.build_inner(&mut plan, &targets, cfg, true, Leaves::Builds, None, Some(Over { base: &base, stock: &stock }), &[]);
@@ -10080,7 +10074,7 @@ impl Workspace {
         #[derive(Default)]
         struct Planned {
             modules: Map<String, Module>,
-            natives: Vec<Natives>,
+            natives: Vec<(Vec<Natives>, Option<crate::build::load_order::Tables>)>,
             /// The dependencies that the user's cache has as their sources are.
             cached: Set<String>,
         }
@@ -10092,12 +10086,7 @@ impl Workspace {
                 planned.cached.extend(plan.dependencies_unordered().iter().map(|m| m.name.clone()));
             }
             if let Some(baseline) = self.baseline_set(&plan) { planned.cached.extend(load_manifest(&baseline).names().map(String::from)); }
-            for n in plan.natives {
-                match planned.natives.iter_mut().find(|had| (&had.package, &had.library) == (&n.package, &n.library)) {
-                    Some(had) => for m in n.modules { if !had.modules.contains(&m) { had.modules.push(m); } },
-                    None => planned.natives.push(n),
-                }
-            }
+            planned.natives.push((plan.natives, plan.load_tables));
             for m in plan.modules { planned.modules.entry(m.name.clone()).or_insert(m); }
         };
         let is_over_whole = |root: &crate::build::Waits, whole: &Set<&str>| root.imports.iter().all(|(i, _)| toolchain.contains(i.as_str()) || whole.contains(i.as_str()));
@@ -10193,11 +10182,7 @@ impl Workspace {
         for m in set.iter().flat_map(|set| set.modules.iter().rev()) {
             if taken.contains(&m.header.module) { taken.extend(m.header.direct.iter().map(|i| i.module.clone()).filter(|i| !toolchain.contains(i.as_str()))); }
         }
-        for n in of_sources.natives {
-            if !planned.natives.iter().any(|had| (&had.package, &had.library) == (&n.package, &n.library)) { planned.natives.push(n); }
-        }
-        for n in &mut planned.natives { n.modules.retain(|m| others.contains_key(m)); }
-        planned.natives.retain(|n| !n.modules.is_empty());
+        planned.natives.extend(of_sources.natives);
         Ok(Chosen {
             of_leap: set.iter().flat_map(|set| &set.modules).filter(|m| taken.contains(&m.header.module)).map(|m| (m.header.module.clone(), m.hash)).collect(),
             others: order.into_iter().map(|name| others.remove(&name).expect("a chosen module")).collect(),
@@ -17266,22 +17251,7 @@ fn merge_plan_modules(plan: &mut Plan, extra: Plan) {
             plan.modules.push(m);
         }
     }
-    for en in extra.natives {
-        if let Some(n) = plan.natives.iter_mut().find(|n| n.package == en.package && n.library == en.library) {
-            for m in en.modules {
-                if !n.modules.contains(&m) {
-                    n.modules.push(m);
-                }
-            }
-        } else {
-            plan.natives.push(en);
-        }
-    }
-    match (&mut plan.load_tables, extra.load_tables) {
-        (Some(tables), Some(extra)) => tables.merge(extra),
-        (tables, extra) => if tables.is_none() { *tables = extra },
-    }
-    plan.source_hash = None;
+    plan.merge_natives(extra.natives, extra.load_tables);
 }
 
 impl WorkspaceSetupAnalysis {

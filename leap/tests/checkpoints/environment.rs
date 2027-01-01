@@ -2274,6 +2274,7 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
         lean_lib Hidden where moreLinkLibs := #[`@/c1]\n\
         lean_lib A where\n  roots := #[`A.Focus, `A.Extra]\n  precompileModules := true\n  moreLinkLibs := #[`@/c2]\n\
         lean_lib B where\n  roots := #[`B.Focus, `B.Extra]\n  precompileModules := true\n\
+        lean_lib Declares where\n  precompileModules := true\n  moreLinkLibs := #[`@/c2]\n\
         lean_lib Plain where moreLinkLibs := #[`@/c2]\n\
         lean_lib Whole where\n  precompileLibrary := true\n  moreLinkLibs := #[`@/c2]\n\
         lean_lib Object where\n  precompileModules := true\n  moreLinkObjs := #[c4]\n  moreLinkLibs := #[`@/c2]\n\
@@ -2285,16 +2286,16 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
     let externs = |name: &str| format!("@[extern \"sample\"] opaque {name}Sample (n : UInt32) : UInt32\n\
         @[extern \"toupper\"] opaque {name}Upper (n : UInt32) : UInt32\ndef {name}Both (n : UInt32) : UInt32 × UInt32 := ({name}Sample n, {name}Upper n)\n");
     let uses = |module: &str, name: &str| format!("import {module}\n#eval {name}Both 97\n");
-    let users = ["UsesA", "UsesAOwn", "UsesB", "UsesPlain", "UsesPlainOwn", "UsesWhole", "UsesObject", "UsesArchive", "UsesDep"];
+    let users = ["UsesA", "UsesAOwn", "UsesB", "UsesPlain", "UsesPlainOwn", "UsesWhole", "UsesObject", "UsesArchive", "UsesDep", "Declares"];
     let make = |name: &str| {
         let dir = root.join(name);
         for (path, text) in [
             ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()), ("lakefile.lean", lakefile.to_owned()),
             ("c1.c", code(1)), ("c2.c", code(2)), ("c3.c", code(3)), ("c4.c", code(4)), ("c5.c", code(5)),
             ("Hidden.lean", "def hidden := 1\n".to_owned()),
-            ("A/Focus.lean", externs("a") + "#eval aBoth 97\n"), ("A/Extra.lean", "import Hidden\ndef aExtra := hidden\n".to_owned()),
+            ("A/Focus.lean", externs("a")), ("A/Extra.lean", "import Hidden\ndef aExtra := hidden\n".to_owned()),
             ("B/Focus.lean", externs("b")), ("B/Extra.lean", "import Hidden\ndef bExtra := hidden\n".to_owned()),
-            ("Plain.lean", externs("plain")), ("Whole.lean", externs("whole")), ("Object.lean", externs("object")), ("Archive.lean", externs("archive")),
+            ("Declares.lean", externs("declares") + "#eval declaresBoth 97\n"), ("Plain.lean", externs("plain")), ("Whole.lean", externs("whole")), ("Object.lean", externs("object")), ("Archive.lean", externs("archive")),
             ("UsesA.lean", uses("A.Focus", "a")), ("UsesAOwn.lean", uses("A.Focus", "a")), ("UsesB.lean", uses("B.Focus", "b")),
             ("UsesPlain.lean", uses("Plain", "plain")), ("UsesPlainOwn.lean", uses("Plain", "plain")), ("UsesWhole.lean", uses("Whole", "whole")),
             ("UsesObject.lean", uses("Object", "object")), ("UsesArchive.lean", uses("Archive", "archive")), ("UsesDep.lean", uses("Dep", "dep")),
