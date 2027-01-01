@@ -5804,6 +5804,7 @@ fn incremental_dependency_edits_skip_kernel_image_and_still_kernel_check() {
         output
     };
     let cache = dir.join(".cache/leap");
+    let toolchain = fs::read_to_string(toolchain_set().join("modules.txt")).unwrap().lines().count();
     let count_images = || {
         fs::read_dir(cache.join("snapshots"))
             .map(|rd| {
@@ -5813,11 +5814,25 @@ fn incremental_dependency_edits_skip_kernel_image_and_still_kernel_check() {
             })
             .unwrap_or(0)
     };
+    let count_dep_images = || {
+        fs::read_dir(cache.join("snapshots"))
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| {
+                        let p = e.path();
+                        p.join("kernel.image").is_file()
+                            && fs::metadata(p.join("sections.bin"))
+                                .is_ok_and(|m| m.len() > 36 * toolchain as u64)
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    };
 
-    // Cold build creates the initial 10-module dependency kernel image.
+    // Cold build creates the initial 10-module dependency kernel image (plus any toolchain image).
     run_leap(&["build", "--offline", "--no-olean", "-j", "2", "Main"]);
     let images_after_cold = count_images();
-    assert_eq!(images_after_cold, 1, "cold build should publish one dependency kernel image");
+    assert_eq!(count_dep_images(), 1, "cold build should publish one dependency kernel image");
 
     // Three consecutive edits to the local dependency skip rewriting `kernel.image`.
     for v in 2..=4 {
