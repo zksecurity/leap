@@ -1567,6 +1567,7 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
             Ok(m) => m,
             Err(why) => return Ok(SimpRunOut::Fallback(why)),
         };
+        let reference = reference_of(rt, refs.cctx.ref_())?;
         let run = senv.id();
         state::run_entered(rt, run);
         let t = if prof { crate::instr::count() } else { 0 };
@@ -1577,7 +1578,6 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
             let (_, caches) = rt.host.simp_state_caches.take().expect("the state's caches");
             m.ctx.set_caches(caches);
         }
-        let reference = reference_of(rt, refs.cctx.ref_())?;
         // What the native simp adds for Lean code (`mkAuxLemma`, realizations) uses the caller's environment and generator.
         let outer_core = rt.host.replace_core_state(Some(refs.csref.to_owned()));
         let reader = boundary::enter_core(rt, refs.cctx, refs.csref);

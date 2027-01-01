@@ -123,7 +123,7 @@ pub(super) fn with_lean_code<C: Core, T>(
     let scope = std::mem::take(&mut rt.elab().trace_scope);
     let result = match scope.node {
         None => hand_over(rt, state).and_then(|()| f(rt)),
-        Some(from) => {
+        Some(from) => (|| {
             let inside = rt.elab().traces.0.as_mut().map_or_else(Vec::new, |t| t.entries.split_off(from));
             let outside = replace_traces(rt, state, state::pa_from_vec(inside))?;
             let result = f(rt);
@@ -131,7 +131,7 @@ pub(super) fn with_lean_code<C: Core, T>(
             let mut entries = Vec::new();
             state::pa_elems(inside.borrow(), &mut entries);
             retain(rt, entries.into_iter()).and(result)
-        }
+        })(),
     };
     rt.elab().trace_scope = scope;
     result
