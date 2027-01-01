@@ -2935,10 +2935,10 @@ fn visit_startup_pack_sections(
 
 /// Whether `prepare_startup_pack` may build a new shared region pack inline during a build.
 ///
-/// On 4 KiB-page hosts, standalone single-module builds reuse the toolchain pack prewarmed during
-/// installation or background workspace setup (`start_pack_prewarm`), while inline pack creation in
-/// `prepare_startup_pack` stays limited to multi-module builds and shared workspace-prefix sets so a
-/// single-file check never blocks writing a new pack. On hosts with larger pages (e.g. Apple Silicon
+/// On 4 KiB-page hosts, standalone single-module builds reuse the toolchain pack lazily prewarmed on
+/// first standalone use or background workspace setup (`start_pack_prewarm`), while inline pack
+/// creation in `prepare_startup_pack` stays limited to multi-module builds and shared
+/// workspace-prefix sets so a single-file check never blocks writing a new pack. On hosts with larger pages (e.g. Apple Silicon
 /// macOS at 16 KiB or 64 KiB aarch64 Linux), most 4 KiB-aligned sections cannot fixed-map and would
 /// otherwise be displaced and CoW-relocated into ~1.2 GiB of private anonymous memory on every
 /// small-project build, so creating the pack once inline pays off immediately even for single-module
@@ -7115,7 +7115,7 @@ mod startup_cache_tests {
     fn workspace_subpack_min_respects_threshold_ratio() {
         use super::{PackedSection, startup_pack_key, subpack_min_ratio, workspace_subpack, workspace_subpack_loaded, workspace_subpack_min};
         assert_eq!(subpack_min_ratio(true), (3, 4));
-        assert_eq!(subpack_min_ratio(false), (1, 10));
+        assert_eq!(subpack_min_ratio(false), (1, 4));
         let dir = std::env::temp_dir().join(format!("leap-subpack-ratio-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
