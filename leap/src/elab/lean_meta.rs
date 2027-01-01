@@ -8185,6 +8185,7 @@ impl<C: Core> MetaHost<C> {
             || !self.macro_stacks.is_empty()
             || !self.fresh_marks.is_empty()
             || self.forward_depth != 0
+            || self.suspended_calls.get() != 0
             || self.lean_commands != 0
             || self.core_depth != 0
             || !self.simp_runs.is_empty()
@@ -8205,6 +8206,10 @@ impl<C: Core> MetaHost<C> {
         self.find_neg_cache.clear();
         self.macro_state = None;
         self.tactic_state = None;
+        self.term_entries = None;
+        self.lacks_term_state = false;
+        self.term_mark = None;
+        TERM_ELAB_KIND_CACHE.with(|c| c.borrow_mut().clear());
         self.reducible_target_cache = None;
         self.smart_unfolding_cache = None;
         self.option_diff_cache = None;
@@ -8234,6 +8239,7 @@ impl<C: Core> MetaHost<C> {
             term_fns,
             macro_extension,
             tactic_extension,
+            term_extension,
             do_builtins,
             keyed_attrs,
             core_modules,
@@ -8294,6 +8300,9 @@ impl<C: Core> MetaHost<C> {
             macros: _,
             macro_state: _,
             tactic_state: _,
+            term_entries: _,
+            lacks_term_state: _,
+            term_mark: _,
             handler_state_version: _,
             core_macro_kinds: _,
             core_tactic_kinds: _,
@@ -8363,6 +8372,7 @@ impl<C: Core> MetaHost<C> {
             has_tag_depth: _,
             thrown_environment: _,
             forward_depth: _,
+            suspended_calls: _,
             applied_parser_effects: _,
             lean_commands: _,
             forwarding_parser_entries: _,
@@ -8387,6 +8397,7 @@ impl<C: Core> MetaHost<C> {
         self.term_fns = term_fns;
         self.macro_extension = macro_extension;
         self.tactic_extension = tactic_extension;
+        self.term_extension = term_extension;
         self.do_builtins = do_builtins;
         self.keyed_attrs = keyed_attrs;
         self.core_modules = core_modules;
