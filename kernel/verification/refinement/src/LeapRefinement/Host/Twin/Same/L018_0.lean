@@ -42,9 +42,9 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.inductive.Nested.r
 derive_same_for LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.inductive.Nested.zero_rank_nested_family_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.inductive.Recursors.rule
 derive_same_for LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.inductive.check_block_literals_loop1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.inductive.expose_step
 derive_same_for LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.native.Verifier.descent
 derive_same_for LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.native.Verifier.euclid_on_false
 derive_same_for LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.native.Verifier.fix_go
 derive_same_for LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.native.Verifier.if_true
-derive_same_for LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.native.Verifier.lt
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L018_0

@@ -19,6 +19,7 @@ meta import LeapRefinement.Host.SameCores
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.nbe.Engine.scan_word
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.declaration_name
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.quotient_member
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.register_installed
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.replay_declaration_name

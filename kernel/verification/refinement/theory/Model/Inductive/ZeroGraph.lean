@@ -298,16 +298,25 @@ theorem Term.toOpen_not_mentions_priv (a : Nat) :
     · cases hm
     · exact Term.toOpen_not_mentions_priv a s hm
 
-/-- A private head at the end of a field walk was already in the walked term. -/
-theorem mentions_priv_of_fieldWalk {rows₀ : List Row} {Avoid Indep : OpenTerm → Prop}
-    {unary binary : List Name} {x z : OpenTerm} {bs : List OpenBinderT} (a : Nat)
-    (hw : FieldWalkT rows₀ Avoid Indep unary binary x bs z)
-    (hz : z.MentionsHd (.priv a)) : x.MentionsHd (.priv a) := by
-  induction hw with
-  | done => exact hz
-  | expose hexp _ ih =>
-    rename_i x y _ _
-    have hy := ih hz
+/-- Projection only selects an existing field or steps inside the receiver.
+Unfolding a prior definition cannot introduce a private head. -/
+theorem mentions_priv_of_exposeStep {rows₀ : List Row} {x y : OpenTerm} {a : Nat}
+    (h : ExposeStepT rows₀ x y) (hy : y.MentionsHd (.priv a)) : x.MentionsHd (.priv a) := by
+  induction h with
+  | select hp hf =>
+    apply OpenTermH.mentionsHd_of_spine
+    rw [hp]
+    rcases OpenTermH.mentionsHd_apps _ _ hy with h | h
+    · exact .inl (.inr (OpenTermH.mentionsHd_of_spine (.inr ⟨_, hf.mem, h⟩)))
+    · exact .inr h
+  | receiver hp _ ih =>
+    apply OpenTermH.mentionsHd_of_spine
+    rw [hp]
+    rcases OpenTermH.mentionsHd_apps _ _ hy with (h | h) | h
+    · exact .inl (.inl h)
+    · exact .inl (.inr (ih h))
+    · exact .inr h
+  | head hexp =>
     rcases hexp with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
         ⟨n, us, rest, r, v, hdef, V', hsp, _, _, _, _, _, _, hlv, rfl⟩
     · apply OpenTermH.mentionsHd_of_spine
@@ -330,6 +339,15 @@ theorem mentions_priv_of_fieldWalk {rows₀ : List Row} {Avoid Indep : OpenTerm 
       · exact absurd (OpenTermH.mentionsHd_substLevels (OpenTermH.mentionsHd_of_lvlMapEq hlv h1))
           (Term.toOpen_not_mentions_priv a v)
       · exact Or.inr ⟨y, hy, h1⟩
+
+/-- A private head at the end of a field walk was already in the walked term. -/
+theorem mentions_priv_of_fieldWalk {rows₀ : List Row} {Avoid Indep : OpenTerm → Prop}
+    {unary binary : List Name} {x z : OpenTerm} {bs : List OpenBinderT} (a : Nat)
+    (hw : FieldWalkT rows₀ Avoid Indep unary binary x bs z)
+    (hz : z.MentionsHd (.priv a)) : x.MentionsHd (.priv a) := by
+  induction hw with
+  | done => exact hz
+  | expose hexp _ ih => exact mentions_priv_of_exposeStep hexp (ih hz)
   | peel _ _ _ _ ih =>
     rcases OpenTermH.mentionsHd_substOne (ih hz) with h1 | h1
     · exact Or.inr h1

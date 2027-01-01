@@ -928,28 +928,36 @@ private theorem hasPriv_spine (a : Nat) (e : OpenTerm) :
 
 private theorem hasPriv_exposeStepT {rows₀ : List Row} {a : Nat} {x y : OpenTerm}
     (hstep : ExposeStepT rows₀ x y) (hy : y.HasPriv a) : x.HasPriv a := by
-  rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
-      ⟨nm, us, rest, r, v, h, V', hsp, _, _, _, _, _, _, hEq, rfl⟩
-  · rw [hasPriv_apps] at hy
-    rw [hasPriv_spine, hsp]
-    rcases hy with hbv | ⟨z, hz, hzp⟩
-    · rcases hasPriv_substOne a 0 b hbv with hb | hv
-      · exact Or.inl (Or.inr hb)
-      · exact Or.inr ⟨v, List.mem_cons_self .., hv⟩
-    · exact Or.inr ⟨z, List.mem_cons_of_mem _ hz, hzp⟩
-  · rw [hasPriv_apps] at hy
-    rw [hasPriv_spine, hsp]
-    rcases hy with hbv | ⟨z, hz, hzp⟩
-    · rcases hasPriv_substOne a 0 b hbv with hb | hv
-      · exact Or.inl (Or.inr (Or.inr hb))
-      · exact Or.inl (Or.inr (Or.inl hv))
-    · exact Or.inr ⟨z, hz, hzp⟩
-  · rw [hasPriv_apps] at hy
-    rw [hasPriv_spine, hsp]
-    rcases hy with hv | ⟨z, hz, hzp⟩
-    · rw [← hasPriv_lvlMapEq a hEq, hasPriv_substLevels] at hv
-      exact absurd hv (hasPriv_toOpen a v)
-    · exact Or.inr ⟨z, hz, hzp⟩
+  induction hstep with
+  | @select x _ _ s f hp hf =>
+    rw [hasPriv_spine, hp]
+    exact ((hasPriv_apps a _ _).mp hy).imp_left fun h => (hasPriv_spine a s).mpr (.inr ⟨f, hf.mem, h⟩)
+  | receiver hp _ ih =>
+    rw [hasPriv_spine, hp]
+    exact ((hasPriv_apps a _ _).mp hy).imp_left ih
+  | @head x y hstep =>
+    rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
+        ⟨nm, us, rest, r, v, h, V', hsp, _, _, _, _, _, _, hEq, rfl⟩
+    · rw [hasPriv_apps] at hy
+      rw [hasPriv_spine, hsp]
+      rcases hy with hbv | ⟨z, hz, hzp⟩
+      · rcases hasPriv_substOne a 0 b hbv with hb | hv
+        · exact Or.inl (Or.inr hb)
+        · exact Or.inr ⟨v, List.mem_cons_self .., hv⟩
+      · exact Or.inr ⟨z, List.mem_cons_of_mem _ hz, hzp⟩
+    · rw [hasPriv_apps] at hy
+      rw [hasPriv_spine, hsp]
+      rcases hy with hbv | ⟨z, hz, hzp⟩
+      · rcases hasPriv_substOne a 0 b hbv with hb | hv
+        · exact Or.inl (Or.inr (Or.inr hb))
+        · exact Or.inl (Or.inr (Or.inl hv))
+      · exact Or.inr ⟨z, hz, hzp⟩
+    · rw [hasPriv_apps] at hy
+      rw [hasPriv_spine, hsp]
+      rcases hy with hv | ⟨z, hz, hzp⟩
+      · rw [← hasPriv_lvlMapEq a hEq, hasPriv_substLevels] at hv
+        exact absurd hv (hasPriv_toOpen a v)
+      · exact Or.inr ⟨z, hz, hzp⟩
 
 private theorem hasPriv_fieldWalkT {rows₀ : List Row} {Avoid Indep : OpenTerm → Prop}
     {unary binary : List Name} {a : Nat} {x z : OpenTerm} {bs : List OpenBinderT}

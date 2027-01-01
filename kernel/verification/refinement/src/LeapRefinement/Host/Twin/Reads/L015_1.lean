@@ -25,6 +25,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.Input.check_dependencies_loop_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.Input.check_dependencies_monotonic_loop_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.Input.check_string_literals_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.Input.check_uninterpreted_expr_loop0

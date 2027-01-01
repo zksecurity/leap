@@ -253,6 +253,132 @@ theorem canonicalProjTerm_typing_inv {ζ : Sigs} {E : Env ζ} {ℓ n : Nat}
     exact Defeq.defeqDF hindEq hmaj.right
   exact ⟨hps_r, hmaj_r⟩
 
+theorem foldl_app_eq_apps_of_length {ζ : Sigs} {ℓ n k : Nat}
+    (h : Expr ζ ℓ n) (args : List (Expr ζ ℓ n)) (hlen : args.length = k) :
+    args.foldl Expr.app h = h.apps (fun i : Fin k => args[i.val]'(by omega)) := by
+  induction args using List.reverseRecOn generalizing k with
+  | nil =>
+    cases hlen; simp [Expr.apps]
+  | append_singleton init last ih =>
+    cases k with
+    | zero => simp at hlen
+    | succ k' =>
+      have hinit : init.length = k' := by simp at hlen; omega
+      rw [List.foldl_append, Expr.apps_last]
+      dsimp only [List.foldl]
+      rw [ih hinit]
+      congr 1
+      · congr 1; funext i
+        have hi : i.val < init.length := by omega
+        simp [List.getElem_append_left hi]
+      · simp [List.getElem_append_right (Nat.le_of_eq hinit), hinit]
+
+/-- A typed projection of a saturated constructor selects the field in written order.
+The constructor telescope and projection use inverse directions of the same permutation. -/
+theorem canonicalProjTerm_ctor {ζ : Sigs} {E : Env ζ} {ℓ m : Nat}
+    {Γ : Ctx ζ ℓ 0 m} {ι : IndSig} {η : Head ζ (.inductive ι)}
+    {ηU : Head ζ (.inductive PUnit.sig)} {sSort : Fin ι.nsorts} {c : Fin (ι.nctors sSort)}
+    {hi : IsEmpty (Fin (ι.nindices sSort))} {ls lsCtor : Fin ι.nlevels → Level ℓ} {v : Level ℓ}
+    {ps_raw : Fin ι.nparams → Expr ζ ℓ m}
+    {perm : Perm (ι.allCtorArity (.inl sSort) c)}
+    {fields : Ctx ζ ℓ ι.nparams (ι.nparams + ι.allCtorArity (.inl sSort) c)}
+    {i : Nat} {hlt_i : i < ι.allCtorArity (.inl sSort) c}
+    {fieldIdx : Fin (ι.ctors sSort c).nfields ⊕ Fin (ι.ctors sSort c).nrecFields}
+    {args : List (Expr ζ ℓ m)} {T : Expr ζ ℓ m}
+    (hE : EnvWF E) (hΓ : E[Γ] ⊢ ok)
+    (hfi : fieldIdx = splitFields (perm.toMeta ⟨i, hlt_i⟩))
+    (hgp : GenericProjOK E η ηU sSort c hi ls v fieldIdx)
+    (hlen : args.length = ι.nparams + ι.allCtorArity (.inl sSort) c)
+    (hpTy : E[Γ] ⊢ canonicalProjTerm E η ηU sSort c hi ls v ps_raw fieldIdx
+      (args.foldl Expr.app (ctorHeadSpec E η sSort c lsCtor perm fields).term.wkClosed) : T) :
+    E[Γ] ⊢ canonicalProjTerm E η ηU sSort c hi ls v ps_raw fieldIdx
+      (args.foldl Expr.app (ctorHeadSpec E η sSort c lsCtor perm fields).term.wkClosed) ≡
+      args[ι.nparams + i]'(by omega) : T := by
+  obtain ⟨hpsRaw, hrecvTy⟩ := canonicalProjTerm_typing_inv hE hpTy
+  set H := ctorHeadSpec E η sSort c lsCtor perm fields
+  have hargsLen : args.length = H.arity := hlen
+  let xs : Fin H.arity → Expr ζ ℓ m := fun j => args[j.val]'(by omega)
+  have happsEq : args.foldl Expr.app H.term.wkClosed = H.term.wkClosed.apps xs :=
+    foldl_app_eq_apps_of_length H.term.wkClosed args hargsLen
+  have hrecvTy' : E[Γ] ⊢ H.term.wkClosed.apps xs : .ind η sSort ls ps_raw hi.elim := by
+    simpa [happsEq] using hrecvTy
+  have hbeta : E[Γ] ⊢ H.term.wkClosed.apps xs ≡ H.body.subst xs :
+      .ind η sSort ls ps_raw hi.elim :=
+    H.term_saturate_defeq hE hΓ hrecvTy'
+  let ps_c : Fin ι.nparams → Expr ζ ℓ m :=
+    fun q => xs ⟨q.val, by change q.val < ι.nparams + _; omega⟩
+  have harity_eq : ι.allCtorArity (.inl sSort) c =
+      (ι.ctors sSort c).nfields + (ι.ctors sSort c).nrecFields := rfl
+  let fds_c : Fin (ι.ctors sSort c).nfields → Expr ζ ℓ m :=
+    fun f₀ => xs ⟨ι.nparams + (perm.toLean (f₀.castAdd (ι.ctors sSort c).nrecFields)).val,
+      by have := (perm.toLean (f₀.castAdd (ι.ctors sSort c).nrecFields)).isLt
+         change ι.nparams + _ < ι.nparams + _; omega⟩
+  let rec_c : Fin (ι.ctors sSort c).nrecFields → Expr ζ ℓ m :=
+    fun r₀ => xs ⟨ι.nparams + (perm.toLean (Fin.natAdd (ι.ctors sSort c).nfields r₀)).val,
+      by have := (perm.toLean (Fin.natAdd (ι.ctors sSort c).nfields r₀)).isLt
+         change ι.nparams + _ < ι.nparams + _; omega⟩
+  have hbodySub : H.body.subst xs = .ctor η sSort c lsCtor ps_c fds_c rec_c := rfl
+  rw [hbodySub] at hbeta
+  have hctorTy : E[Γ] ⊢ .ctor η sSort c lsCtor ps_c fds_c rec_c :
+      .ind η sSort ls ps_raw hi.elim := hbeta.right
+  obtain ⟨ps₁, fds₁, _, hps₁Eq, _, _, hind₁Eq, htIndEq⟩ := Defeq.ctor_inv hctorTy
+  have hps_c_ty : ∀ q, E[Γ] ⊢ ps_c q : (E.get η).block.paramType lsCtor ps_c q := fun q => by
+    have hTEq := (hE.inductiveWF η).paramType_congr q hps₁Eq
+    exact hTEq.conv (hps₁Eq q).right
+  have hindTarget1 : (fun idx : Fin (ι.nindices sSort) =>
+      ((E.get η).block.ctors sSort c).targetIndex lsCtor ps₁ fds₁ idx) = hi.elim :=
+    funext fun idx => hi.elim idx
+  have hindTarget2 : (fun idx : Fin (ι.nindices sSort) =>
+      ((E.get η).block.ctors sSort c).targetIndex lsCtor ps_c fds_c idx) = hi.elim :=
+    funext fun idx => hi.elim idx
+  rw [hindTarget1] at htIndEq hind₁Eq
+  rw [hindTarget2] at hind₁Eq
+  have hindTEq : E[Γ] ⊢ .ind η sSort ls ps_raw hi.elim ≡
+      .ind η sSort lsCtor ps_c hi.elim typ :=
+    htIndEq.trans (.ofDefEq hind₁Eq)
+  obtain ⟨_, hindDefEq⟩ := hindTEq.sort_uniq hE hΓ
+  have hindSortRaw : E[Γ] ⊢ .ind η sSort ls ps_raw hi.elim :
+      .sort (E.get η).block.level{ls} :=
+    Defeq.indDF hpsRaw (fun idx => hi.elim idx)
+  have hindDefEq' := Defeq.retype hE hΓ hindDefEq hindSortRaw
+  obtain ⟨hlsEq, hpsRawEq, _⟩ := Defeq.ind_inj hE hΓ hindDefEq'
+  subst hlsEq
+  have hpsCongr : ∀ q, E[Γ] ⊢ ps_raw q ≡ ps_c q :
+      (E.get η).block.paramType ls ps_raw q := fun q => by
+    obtain ⟨_, hq⟩ := hpsRawEq q
+    exact Defeq.retype hE hΓ hq (hpsRaw q)
+  have hctorTyC : E[Γ] ⊢ .ctor η sSort c ls ps_c fds_c rec_c :
+      .ind η sSort ls ps_c hi.elim := hindTEq.conv hctorTy
+  have hrecvBeta : E[Γ] ⊢ args.foldl Expr.app H.term.wkClosed ≡
+      .ctor η sSort c ls ps_c fds_c rec_c : .ind η sSort ls ps_raw hi.elim := by
+    simpa [happsEq] using hbeta
+  have hcongr := hgp.congr hE hpsCongr hrecvBeta
+  have hiota := hgp.iota hE hΓ hps_c_ty hctorTyC
+  have hfieldEq : fieldIdx.elim fds_c rec_c = args[ι.nparams + i]'(by omega) := by
+    subst hfi
+    have hnf_def : ι.allCtorNfields (.inl sSort) c = (ι.ctors sSort c).nfields := rfl
+    have hnr_def : ι.allCtorNrecFields (.inl sSort) c = (ι.ctors sSort c).nrecFields := rfl
+    simp only [splitFields]
+    split
+    · rename_i hlt_f
+      simp only [Sum.elim_inl, fds_c, xs]
+      congr 1
+      have hcast : (⟨(perm.toMeta ⟨i, hlt_i⟩).val, hlt_f⟩ : Fin (ι.ctors sSort c).nfields).castAdd
+          (ι.ctors sSort c).nrecFields = perm.toMeta ⟨i, hlt_i⟩ := Fin.ext rfl
+      rw [hcast, perm.left_inv]
+    · rename_i hge_f
+      simp only [Sum.elim_inr, rec_c, xs]
+      congr 1
+      have hnat : Fin.natAdd (ι.ctors sSort c).nfields
+          ⟨(perm.toMeta ⟨i, hlt_i⟩).val - (ι.ctors sSort c).nfields, by
+            have := (perm.toMeta ⟨i, hlt_i⟩).isLt
+            omega⟩ = perm.toMeta ⟨i, hlt_i⟩ := by
+        apply Fin.ext; simp only [Fin.val_natAdd]; omega
+      rw [hnat, perm.left_inv]
+  rw [hfieldEq] at hiota
+  have hchain := hcongr.trans (Defeq.retype hE hΓ hiota hcongr.right)
+  exact Defeq.retype hE hΓ hchain hpTy
+
 /-- `CtxEquiv` is transitive. -/
 theorem ctxEquiv_trans {ζ : Sigs} {E : Env ζ} {ℓ : Nat} :
     ∀ {n : Nat} {Γ₁ Γ₂ Γ₃ : Ctx ζ ℓ 0 n},

@@ -6682,10 +6682,10 @@ theorem exprDenotes_substBlock_free {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ
     cases freeMapOfList qs hlen fv <;> rfl
   rwa [hφEq] at hres
 
-/-- **Soundness of `ExposeStep` (β, ζ, δ) in `Metalean`:** every head contraction (`expose_head`)
-on a well-typed term with `r1.maxBound = 0` yields a definitionally equal type `e2'` denoting `e2`
+/-- **Soundness of `ExposeHead` (β, ζ, δ) in `Metalean`:** every head contraction (`expose_head`)
+on a well-typed term with `r1.maxBound = 0` yields a definitionally equal term `e2'` at the same type denoting `e2`
 (with `ExprProjTeleOK` and `r2.maxBound = 0`), using `RowReadsAsC` for safe definitions on δ. -/
-theorem exposeStep_defeq {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
+private theorem exposeHead_defeq {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     {pre : punitEnv.as ⟶ E.as} {B : BindingTable E pre}
     {nodes : Nat → Option expr_ast.Node} {levels : Nat → Option level_ast.Univ}
     {rows : U32 → Option env.Decl} {ps : List U32} {hnodup : ps.Nodup}
@@ -6696,20 +6696,19 @@ theorem exposeStep_defeq {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     (hR1 : RawTermDenotes nodes e1 r1)
     (hR2 : RawTermDenotes nodes e2 r2)
     (hmb1 : r1.maxBound = 0)
-    (hexp : ExposeStep nodes levels rows r1 r2) :
+    (hexp : ExposeHead nodes levels rows r1 r2) :
     ∀ {m : Nat} (Γm : Metalean.Ctx ζ ps.length 0 m) (φm : U32 → Option (Var m))
-      (e1' : Expr ζ ps.length m) (u1 : Level ps.length),
+      (e1' tyIn : Expr ζ ps.length m),
       (E[Γm] ⊢ ok) →
       ExprDenotes E .all B nodes levels ps hnodup (varTele Γm) φm e1 e1' →
       ExprProjTeleOK E B nodes e1 e1' →
-      (E[Γm] ⊢ e1' : .sort u1) →
-      ∃ (e2' : Expr ζ ps.length m) (u2 : Level ps.length),
+      (E[Γm] ⊢ e1' : tyIn) →
+      ∃ (e2' : Expr ζ ps.length m),
         r2.maxBound = 0 ∧
         ExprDenotes E .all B nodes levels ps hnodup (varTele Γm) φm e2 e2' ∧
         ExprProjTeleOK E B nodes e2 e2' ∧
-        (E[Γm] ⊢ e2' : .sort u2) ∧
-        (E[Γm] ⊢ e1' ≡ e2' typ) := by
-  intro m Γm φm e1' u1 hΓ hD1 hP1 hTy1
+        (E[Γm] ⊢ e1' ≡ e2' : tyIn) := by
+  intro m Γm φm e1' tyIn hΓ hD1 hP1 hTy1
   obtain ⟨hmbHead, hmbArgs⟩ := rawTerm_spine_maxBound r1 hmb1
   rcases hexp with ⟨rty, rb, ra, rest, hsp, rfl⟩ | ⟨rty, rv, rb, hsp, rfl⟩ |
     ⟨cname, us, d, value, hints, vals, V, V', hsp, hrow, hkind, huns, hpart, _, hlen, hrV, hmapV, rfl⟩
@@ -6755,7 +6754,7 @@ theorem exposeStep_defeq {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
         have hBeta : E[Γm] ⊢ .app (.lam ty' b') a' ≡ b'.inst a' : B1.inst a' :=
           Defeq.beta hTySort hB1Sort hbTy haTy' hB1Inst hbInst
         have hSpineEq : E[Γm] ⊢ rest'.foldl .app (.app (.lam ty' b') a') ≡
-            rest'.foldl .app (b'.inst a') : .sort u1 :=
+            rest'.foldl .app (b'.inst a') : tyIn :=
           foldl_app_defeq hE hΓ rest' hBeta hTy1
         have hSubDen : ∀ u, RawTermDenotes nodes u (rb.substOne ra 0) →
             ExprDenotes E .all B nodes levels ps hnodup (varTele Γm) φm u (b'.inst a') ∧
@@ -6785,8 +6784,8 @@ theorem exposeStep_defeq {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
           simpa [Expr.inst] using hres
         have hRestDen := forall₂_rawTerm_denotes hfrRest hfdRest hfpRest
         obtain ⟨hD2, hP2⟩ := exprDenotes_foldl_app_of_raw hRestDen hSubDen hR2
-        refine ⟨rest'.foldl .app (b'.inst a'), u1, hmb2, hD2, hP2, hSpineEq.right, ?_⟩
-        rw [he1Eq]; exact Relation.TransGen.single ⟨u1, hSpineEq⟩
+        refine ⟨rest'.foldl .app (b'.inst a'), hmb2, hD2, hP2, ?_⟩
+        rw [he1Eq]; exact hSpineEq
       | _ => simp_all only [Option.some.injEq, reduceCtorEq]
     | _ => simp_all only [Option.some.injEq, reduceCtorEq]
   · -- ζ contraction
@@ -6815,7 +6814,7 @@ theorem exposeStep_defeq {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
         have hZeta : E[Γm] ⊢ .letE ty' v' b' ≡ b'.inst v' : r0 :=
           Defeq.zeta hTSort hvTy hr0Sort hbInst
         have hSpineEq : E[Γm] ⊢ args'.foldl .app (.letE ty' v' b') ≡
-            args'.foldl .app (b'.inst v') : .sort u1 :=
+            args'.foldl .app (b'.inst v') : tyIn :=
           foldl_app_defeq hE hΓ args' hZeta hTy1
         have hSubDen : ∀ u, RawTermDenotes nodes u (rb.substOne rv 0) →
             ExprDenotes E .all B nodes levels ps hnodup (varTele Γm) φm u (b'.inst v') ∧
@@ -6846,8 +6845,8 @@ theorem exposeStep_defeq {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
           simpa [Expr.inst] using hres
         have hRestDen := forall₂_rawTerm_denotes hfr hfd hfp
         obtain ⟨hD2, hP2⟩ := exprDenotes_foldl_app_of_raw hRestDen hSubDen hR2
-        refine ⟨args'.foldl .app (b'.inst v'), u1, hmb2, hD2, hP2, hSpineEq.right, ?_⟩
-        rw [he1Eq]; exact Relation.TransGen.single ⟨u1, hSpineEq⟩
+        refine ⟨args'.foldl .app (b'.inst v'), hmb2, hD2, hP2, ?_⟩
+        rw [he1Eq]; exact hSpineEq
       | _ => simp_all only [Option.some.injEq, reduceCtorEq]
     | _ => simp_all only [Option.some.injEq, reduceCtorEq]
   · -- δ contraction
@@ -6887,7 +6886,7 @@ theorem exposeStep_defeq {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
         hDefEq0.wkClosed
       rw [he1Eq] at hTy1
       have hSpineEq : E[Γm] ⊢ args'.foldl .app t.wkClosed ≡
-          args'.foldl .app (v₀{lsFun}).wkClosed : .sort u1 :=
+          args'.foldl .app (v₀{lsFun}).wkClosed : tyIn :=
         foldl_app_defeq hE hΓ args' hDefEqΓ hTy1
       have hV'Den : ∀ u, RawTermDenotes nodes u V' →
           ExprDenotes E .all B nodes levels ps hnodup (varTele Γm) φm u (v₀{lsFun}).wkClosed ∧
@@ -6900,8 +6899,131 @@ theorem exposeStep_defeq {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
         exact exprDenotes_wkClosed Γm φm hu hD0 hP0 ⟨ty₀{lsFun}, hDefEq0.right⟩
       have hRestDen := forall₂_rawTerm_denotes hfr hfd hfp
       obtain ⟨hD2, hP2⟩ := exprDenotes_foldl_app_of_raw hRestDen hV'Den hR2
-      refine ⟨args'.foldl .app (v₀{lsFun}).wkClosed, u1, hmb2, hD2, hP2, hSpineEq.right, ?_⟩
-      rw [he1Eq]; exact Relation.TransGen.single ⟨u1, hSpineEq⟩
+      refine ⟨args'.foldl .app (v₀{lsFun}).wkClosed, hmb2, hD2, hP2, ?_⟩
+      rw [he1Eq]; exact hSpineEq
+    | _ => simp_all only [Option.some.injEq, reduceCtorEq]
+
+
+/-- Only these two kinds of row participate in a head contraction. In particular neither
+can be one of the block's newly installed type formers. -/
+inductive ExposureKind : env.Kind → Prop
+  | definition {v h} : ExposureKind (.Definition v h)
+  | ctor {o p f} : ExposureKind (.Constructor o p f)
+
+private theorem raw_foldl_head_handle {nodes : Nat → Option expr_ast.Node}
+    {args : List RawTerm} {x : RawTerm} {e : U32}
+    (h : RawTermDenotes nodes e (args.foldl .app x)) : ∃ f, RawTermDenotes nodes f x := by
+  induction args generalizing x with
+  | nil => exact ⟨e, h⟩
+  | cons a rest ih =>
+    obtain ⟨_, hf⟩ := ih (x := .app x a) h
+    cases hf with | app _ h' _ => exact ⟨_, h'⟩
+
+/-- Each contraction denotes an equal term of the original type, including in receivers
+whose type is a structure rather than a sort. -/
+theorem exposeStep_defeq {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
+    {pre : punitEnv.as ⟶ E.as} {B : BindingTable E pre}
+    {nodes : Nat → Option expr_ast.Node} {levels : Nat → Option level_ast.Univ}
+    {rows : U32 → Option env.Decl} {ps : List U32} {hnodup : ps.Nodup}
+    (hRows : ∀ n d occ, rows n = some d → ExposureKind d.kind →
+      d.unsafe_ = false → d.«partial» = false → B.resolve n = some occ →
+      RowReadsAsC (LogicalWorld.mk ζ E hE pre B nodes levels ps hnodup false false) (declInfo d) occ)
+    {e1 e2 : U32} {r1 r2 : RawTerm}
+    (hR1 : RawTermDenotes nodes e1 r1)
+    (hR2 : RawTermDenotes nodes e2 r2)
+    (hmb1 : r1.maxBound = 0)
+    (hexp : ExposeStep nodes levels rows r1 r2) :
+    ∀ {m : Nat} (Γm : Metalean.Ctx ζ ps.length 0 m) (φm : U32 → Option (Var m))
+      (e1' tyIn : Expr ζ ps.length m),
+      (E[Γm] ⊢ ok) →
+      ExprDenotes E .all B nodes levels ps hnodup (varTele Γm) φm e1 e1' →
+      ExprProjTeleOK E B nodes e1 e1' →
+      (E[Γm] ⊢ e1' : tyIn) →
+      ∃ (e2' : Expr ζ ps.length m),
+        r2.maxBound = 0 ∧
+        ExprDenotes E .all B nodes levels ps hnodup (varTele Γm) φm e2 e2' ∧
+        ExprProjTeleOK E B nodes e2 e2' ∧
+        (E[Γm] ⊢ e1' ≡ e2' : tyIn) := by
+
+  induction hexp generalizing e1 e2 with
+  | head h =>
+    exact exposeHead_defeq hE
+      (fun n d _ _ occ hr hk => hRows n d occ hr (by rw [hk]; exact .definition)) hR1 hR2 hmb1 h
+  | @select x owner idx receiver field hsp hf =>
+    intro m Γ φ e' T hΓ hD hP ht
+    obtain ⟨hmb, hargs⟩ := rawTerm_spine_maxBound x hmb1
+    rw [hsp] at hmb
+    have hmbf := (rawTerm_spine_maxBound receiver hmb).2 _ hf.mem
+    obtain ⟨eH, h', argHs, args', rfl, hrH, hdH, hpH, hfr, hfd, hfp⟩ :=
+      exprDenotes_spine_decomp x hR1 hD hP
+    obtain ⟨T_head, hpTy⟩ := foldl_app_head_ty args' ht
+    rw [hsp] at hrH
+    cases hrH with | proj hc hrS =>
+    cases hdH with
+    | proj hc' hres hco hdec huniq hlt hfi hdS _ _ hgp =>
+      rw [hc] at hc'; cases hc'
+      obtain ⟨hpS, _⟩ := exprProjTeleOK_proj_inv hc hres hco hdec hpH
+      obtain ⟨ec, ch, handles, es, heq, hrc, hdc, _, hrs, hds, hps⟩ :=
+        exprDenotes_spine_decomp receiver hrS hdS hpS
+      subst heq; subst hfi
+      obtain ⟨n, us, d, p, f, hctor, hrow, hkind, hu, hp, hlen, hi, hget⟩ := hf
+      rw [hctor] at hrc
+      obtain ⟨_, hcC, _⟩ := rtd_const_inv hrc
+      cases hdc with
+      | @const _ _ _ _ _ _ _ _ occ _ _ hcC' hresC hcoC _ hden =>
+        rw [hcC] at hcC'; cases hcC'
+        obtain ⟨_, _, _, _, hcoord, _, _, _, _, _, _, hCtor, _⟩ :=
+          hRows n d occ hrow (by rw [hkind]; exact .ctor) hu hp hresC
+        rw [hcoC] at hcoord; cases hcoord
+        obtain ⟨_, _, _, c, _, rfl, hres', hco', hnp, hnf, _⟩ :=
+          hCtor owner p f (by simpa [declInfo] using hkind)
+        rw [hres] at hres'; cases hres'
+        rw [hco] at hco'; cases hco'
+        rcases huniq c with rfl
+        simp only [denoteCoord, Bind.bind, Option.bind_eq_some_iff, Pure.pure,
+          Option.some.injEq] at hden
+        obtain ⟨_, hdec', lsCtor, _, rfl⟩ := hden
+        rw [hdec] at hdec'; cases hdec'
+        have hreads := forall₂_rawTerm_denotes hrs hds hps
+        have hlen' : es.length = p.val + f.val := hreads.length_eq.symm.trans hlen
+        have harg := hreads.get (i := p.val + idx.val) (by omega) (by omega)
+        obtain ⟨_, heq⟩ := List.getElem?_eq_some_iff.mp hget
+        rw [List.get_eq_getElem, heq, List.get_eq_getElem] at harg
+        obtain ⟨hd2, hp2⟩ :=
+          exprDenotes_foldl_app_of_raw (forall₂_rawTerm_denotes hfr hfd hfp) harg hR2
+        refine ⟨_, rawTerm_foldl_app_maxBound _ _ hmbf hargs, hd2, hp2, ?_⟩
+        refine foldl_app_defeq (T_head := T_head) hE hΓ args' ?_ ht
+        rw [hnp, hnf] at hlen'
+        have he := Leap.SessionTheory.canonicalProjTerm_ctor (lsCtor := lsCtor) (i := idx.val)
+          hE hΓ rfl hgp.1 hlen' hpTy
+        simpa only [hnp] using he
+      | _ => simp_all only [Option.some.injEq, reduceCtorEq]
+    | _ => simp_all only [Option.some.injEq, reduceCtorEq]
+  | @receiver x owner idx s s' hsp _ ih =>
+    intro m Γ φ e' T hΓ hD hP ht
+    obtain ⟨hmb, hargs⟩ := rawTerm_spine_maxBound x hmb1
+    rw [hsp] at hmb
+    obtain ⟨eH, h', argHs, args', rfl, hrH, hdH, hpH, hfr, hfd, hfp⟩ :=
+      exprDenotes_spine_decomp x hR1 hD hP
+    obtain ⟨_, hpTy⟩ := foldl_app_head_ty args' ht
+    rw [hsp] at hrH
+    cases hrH with | proj hc hrS =>
+    cases hdH with
+    | proj hc' hres hco hdec huniq hlt hfi hdS _ hok hgp =>
+      rw [hc] at hc'; cases hc'
+      obtain ⟨hpS, hptok⟩ := exprProjTeleOK_proj_inv hc hres hco hdec hpH
+      obtain ⟨hps, hty⟩ := Leap.SessionTheory.canonicalProjTerm_typing_inv hE hpTy
+      obtain ⟨eh, hrh⟩ := raw_foldl_head_handle hR2
+      cases hrh with | proj hcell hrS' =>
+      obtain ⟨z, hmb', hdS', hpS', he⟩ := ih hrS hrS' hmb Γ φ _ _ hΓ hdS hpS hty
+      have hd' := ExprDenotes.proj hcell hres hco hdec huniq hlt hfi hdS'
+        (by simpa only [varTele_toCtx, varTele_letSubst, Expr.subst_id] using he.right) hok hgp
+      obtain ⟨hd2, hp2⟩ := exprDenotes_foldl_app_of_raw (forall₂_rawTerm_denotes hfr hfd hfp)
+        (fun _ hr => exprDenotes_rawTerm_eq (.proj hcell hrS') hr hd'
+          (.proj hcell hres hco hdec huniq hlt hfi hpS' hptok)) hR2
+      refine ⟨_, rawTerm_foldl_app_maxBound _ _ hmb' hargs, hd2, hp2, ?_⟩
+      subst hfi
+      exact foldl_app_defeq hE hΓ args' (hgp.1.congr hE hps he) ht
     | _ => simp_all only [Option.some.injEq, reduceCtorEq]
 
 /-! ### 3b. Constructor & Positivity Telescope Bridges (`PosWalk` / `CtorTele` → `TeleWF`) -/
@@ -7236,7 +7358,7 @@ private theorem posWalk_read_peel {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
 
 /-- **Positivity-walk bridge (`Positive.PosWalk` → `Metalean.TeleWF` + `TypeEq` + `Avoid`/`Indep`):**
 walks an accepted `Positive.PosWalk` derivation from a well-typed constructor field type `e'` in
-`E[Γ]` (with `raw.maxBound = 0`), contracting heads via `exposeStep_defeq` (β, ζ, δ) and peeling
+`E[Γ]` (with `raw.maxBound = 0`), contracting heads via `exposeStep_defeq` (β, ζ, δ or projection) and peeling
 Π binders into a `Metalean` telescope `Δ_rec` with `TeleWF E (fun _ => True) Γ Δ_rec`, the exact
 free-variable map `φF` on `qs` and outside `qs`, per-binder `Avoid` / `Indep` / `Unannotates` /
 `ExprDenotes` correspondence on every binder of `Δ_rec`, residual expression `ef'` denoting `ef`
@@ -7246,7 +7368,7 @@ theorem posWalk_to_recField {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre : punit
     {t : term.Terms}
     {rows : U32 → Option env.Decl} {Avoid Indep : RawTerm → Prop}
     {ps : List U32} {hnodup : ps.Nodup}
-    (hDefSound : ∀ n d value hints occ, rows n = some d → d.kind = .Definition value hints →
+    (hRows : ∀ n d occ, rows n = some d → ExposureKind d.kind →
       d.unsafe_ = false → d.«partial» = false → B.resolve n = some occ →
       RowReadsAsC (LogicalWorld.mk ζ E hE pre B (termCell t.scope) (arenaCell t.u.levels)
         ps hnodup false false) (declInfo d) occ)
@@ -7306,11 +7428,11 @@ theorem posWalk_to_recField {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre : punit
       hR, hD, hP, hTy, TypeEq.ofDefEq hTy, .nil⟩
   | expose hR1 hR2 hexp _ ih =>
     intro n Γ φ e' u hmb hΓ hD hP hTy hfresh
-    obtain ⟨e2', u2, hmb2, hD2, hP2, hTy2, hEq12⟩ :=
-      exposeStep_defeq hE hDefSound hR1 hR2 hmb hexp Γ φ e' u hΓ hD hP hTy
+    obtain ⟨e2', hmb2, hD2, hP2, hEq12⟩ :=
+      exposeStep_defeq hE hRows hR1 hR2 hmb hexp Γ φ e' (.sort u) hΓ hD hP hTy
     obtain ⟨doms, hdoms, rAs, hrAs, Δ_rec, φF, ef', uf, hWF, hMap, hOut, hBind, hRf, hDf, hPf, hTyf, hEq2, hLR⟩ :=
-      ih Γ φ e2' u2 hmb2 hΓ hD2 hP2 hTy2 hfresh
-    exact ⟨doms, hdoms, rAs, hrAs, Δ_rec, φF, ef', uf, hWF, hMap, hOut, hBind, hRf, hDf, hPf, hTyf, hEq12.trans hEq2,
+      ih Γ φ e2' u hmb2 hΓ hD2 hP2 hEq12.right hfresh
+    exact ⟨doms, hdoms, rAs, hrAs, Δ_rec, φF, ef', uf, hWF, hMap, hOut, hBind, hRf, hDf, hPf, hTyf, (TypeEq.ofDefEq hEq12).trans hEq2,
       hLR⟩
   | peel hc hRA hRB hRopen hAv hInd hg walk ih =>
     exact posWalk_read_peel hE hGS hc hRA hRB hRopen hAv hInd (hg.imp fun _ h => h.2) ih

@@ -207,9 +207,12 @@ pub struct CommandRoots {
     /// Realizations requested on the main branch after reading a proof
     /// but before its declarations reached the module's ordered journal.
     pub(super) main_projections: PersistentSet<Name>,
-    /// Realizations an asynchronous proof made that stay on its branch (not reserved names): the module's
-    /// environment does not contain them, so map-declaration extensions export no entry of theirs.
-    pub(super) branch_only_realized: PersistentSet<Name>,
+    /// Realizations asynchronous proofs made whose names are not reserved. While `async_realized` has one too, only
+    /// its proof's branch does: the module's environment finds what a proof realized by its reserved name alone.
+    pub(super) unreserved_in_proof: PersistentSet<Name>,
+    /// The map-declaration entries that commands of the module made for realizations on proofs' branches alone: the
+    /// module exports one once the main branch realizes its declaration too.
+    pub(super) branch_only_entries: PersistentMap<Name, crate::record::Record>,
     /// The module's private realizations the public view finds through `allRealizations` only: `addDecl` leaves
     /// them out of the public `asyncConstsMap` collection.
     /// Each with the constant of the module that it is realized for, whose realization context can export it; none when
@@ -384,12 +387,19 @@ impl PublishedCommand {
 }
 
 impl CommandState {
-    /// An entry of a map declaration extension is exported only if its
-    /// declaration belongs to the module's environment.
-    pub(super) fn exports_declaration_entry(&self, record: &crate::record::Record) -> bool {
+    /// Whether the module's environment lacks the realization `n`: only the branch of a proof has it.
+    pub(super) fn on_proof_branch_alone(&self, n: Name) -> bool {
+        self.async_realized.contains(&n) && self.unreserved_in_proof.contains(&n)
+    }
+
+    /// An entry of a map declaration extension is exported only if its declaration belongs to the module's
+    /// environment: whether `record` is, one that is not kept in `branch_only_entries`.
+    pub(super) fn exports_declaration_entry(&mut self, record: &crate::record::Record) -> bool {
         use crate::record::Record;
-        !matches!(record, Record::FunIndInfo { name, .. } | Record::CongrKinds { name, .. }
-            if self.branch_only_realized.contains(name))
+        let (Record::FunIndInfo { name, .. } | Record::CongrKinds { name, .. }) = record else { return true };
+        if !self.on_proof_branch_alone(*name) { return true; }
+        self.branch_only_entries.insert(*name, record.clone());
+        false
     }
 
     /// A snapshot task has to be replayed by the runtime that created it.
@@ -596,6 +606,30 @@ mod tests {
         assert!(!elab.command.main_projections.contains(&n));
     }
 
+    /// A realization that a proof made first, asked for by an alternative that fails and by the next: the module exports
+    /// its entry with the request that stays.
+    #[test]
+    fn a_proofs_entry_is_exported_by_the_request_that_stays() {
+        let mut elab = Elab::new(Meta::new(Store::empty(), Env::new(Vec::new()), Default::default()));
+        elab.in_file = true;
+        let n = elab.m.st.names.of("f._unary.induct");
+        let entry = crate::record::Record::FunIndInfo { name: n, fun_name: elab.m.st.names.of("f._unary"), level_mask: Vec::new(), params: vec!["target".into()] };
+        elab.command.async_realized.insert(n);
+        elab.command.unreserved_in_proof.insert(n);
+        assert!(!elab.command.exports_declaration_entry(&entry));
+        let start = elab.save_env();
+        elab.note_realized(n);
+        assert!(elab.command.exports_declaration_entry(&entry) && elab.effects.entries.contains(&entry));
+        let asked = elab.env_forward(&start);
+        elab.restore_env(&start);
+        assert!(!elab.command.exports_declaration_entry(&entry) && !elab.effects.entries.contains(&entry));
+        elab.note_realized(n);
+        assert!(elab.command.exports_declaration_entry(&entry) && elab.effects.entries.contains(&entry));
+        elab.restore_env(&start);
+        elab.replay_env(&asked);
+        assert!(elab.command.exports_declaration_entry(&entry) && elab.effects.entries.contains(&entry));
+    }
+
     #[test]
     fn readers_keep_their_lexical_scope_and_declaration_sites() {
         let mut elab = Elab::new(Meta::new(Store::empty(), Env::new(Vec::new()), Default::default()));
@@ -641,7 +675,7 @@ mod tests {
         elab.unlinted_realizations.insert(inner);
         elab.realizations_off.insert(inner, vec![inner].into());
         elab.realized_undo.push(crate::elab::RealizationUndo {
-            name: inner, branch: false, asynchronous: true, added_projection: false, proof_only: false, export: None,
+            name: inner, branch: false, asynchronous: true, added_projection: false, export: None,
         });
         elab.restore_command_snapshot(&restart);
         let resumed = &elab.command;
