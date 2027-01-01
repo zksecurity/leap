@@ -26,6 +26,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.Input.check_dependencies_loop_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.Input.check_dependencies_monotonic_loop_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.Input.check_string_literals_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.Input.check_uninterpreted_expr_loop0

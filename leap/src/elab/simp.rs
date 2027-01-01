@@ -1022,7 +1022,7 @@ impl<C: Core> Elab<C> {
             return r;
         }
         let (f, args) = self.m.st_ref().app_args(e);
-        let r = if self.m.st_ref().get(f) == E::FVar(x) {
+        let r = if matches!(self.m.st_ref().get(f), E::FVar(y) if self.m.st_ref().same_fvar(x, y)) {
             let b = self.m.st().beta(v, &args);
             self.zeta_delta_fvar(b, x, v, cache)
         } else {
@@ -1121,8 +1121,9 @@ impl<C: Core> Elab<C> {
                     if let crate::meta::whnf::Matcher::Reduced(r) = self.m.reduce_matcher(e)? {
                         return Ok(Step::Done(SRes::same(r)));
                     }
+                    // `Simp.simpMatchCore` visits what the equation gives: a `match` in the alternative reduces in the same step.
                     return Ok(match self.try_match_equations(ctx, e, app.matcher_name, app.remaining.len())? {
-                        Some(r) => Step::Done(r),
+                        Some(r) => Step::Visit(r),
                         None => Step::Continue(None),
                     });
                 }
@@ -6173,7 +6174,7 @@ impl<C: Core> Elab<C> {
     fn dsimp_at_core(&mut self, ctx: &mut SimpCtx, mut g: u32, xs: &[u32], target: bool, goals: &mut Vec<u32>) -> R<()> {
         // `dsimpGoal`: the hypotheses by their place in the context, which `replace_local_defeq` keeps.
         let order = self.m.ctx_fvars(self.m.lctx());
-        let places: Vec<usize> = xs.iter().filter_map(|x| order.iter().position(|y| y == x)).collect();
+        let places: Vec<usize> = xs.iter().filter_map(|&x| self.m.st_ref().fvar_pos(&order, x)).collect();
         let mut progress = false;
         for i in places {
             self.goal_type(g);

@@ -302,7 +302,8 @@ impl<C: Core> Elab<C> {
         let mut lv = vec![su];
         lv.extend_from_slice(&us);
         let sort = self.m.st().sort(u);
-        let motive = self.m.mk_lambda(&[x], sort)?;
+        let binder = self.m.n("_x");
+        let motive = self.m.st().lam(binder, BI::Default, xt, sort);
         Ok(self.const_app("PSum.casesOn", &lv, &[ab[0], ab[1], motive, x, minor1, minor2]))
     }
 

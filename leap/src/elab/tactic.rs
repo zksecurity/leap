@@ -2983,17 +2983,12 @@ impl<C: Core> Elab<C> {
         let lctx = self.m.lctx();
         // `assertAfter'`: insert after the last local the type or its metavariables' contexts mention.
         let all = self.m.ctx_fvars(lctx);
-        let mut at = all.iter().position(|&y| y == x).expect("the hypothesis is in the goal's context");
-        let mvars = self.m.collect_mvars(t_new);
-        let mut deps = self.fvars_of(t_new);
-        for mv in mvars {
-            deps.extend(self.m.ctx_fvars(self.m.mdecl(mv).lctx));
-        }
-        for (i, &y) in all.iter().enumerate().skip(at + 1) {
-            if deps.contains(&y) {
-                at = i;
-            }
-        }
+        let mut at = self.m.st_ref().fvar_pos(&all, x).expect("the hypothesis is in the goal's context");
+        let deps = self.fvars_of(t_new);
+        let mut contexts: Vec<_> = self.m.collect_mvars(t_new).into_iter().map(|mv| self.m.mdecl(mv).lctx).collect();
+        contexts.dedup();
+        let is_dep = |&i: &usize| deps.contains(&all[i]) || contexts.iter().any(|&c| self.m.local_fvar(c, all[i]).is_some());
+        at = (at + 1..all.len()).rev().find(is_dep).unwrap_or(at);
         // `assertAfter` reverts the suffix, retaining ordinary lets even when unused, then introduces it again.
         let (reverted, ng) = self.revert_clearing_aux(g, &all[at + 1..], true)?;
         let ng = self.assert_hyp(ng, xname, t_new, hv)?;

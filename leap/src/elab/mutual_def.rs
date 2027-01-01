@@ -112,7 +112,7 @@ impl<C: Core> Elab<C> {
     /// `_root_` name, whose namespace `ensureValidNamespace` checks.
     pub(super) fn expand_decl_namespace(&mut self, cmd: &Syntax) -> R<Option<(Name, Syntax)>> {
         let Some((id, ident)) = self.decl_name_id(cmd) else { return Ok(None) };
-        let name = ident.ident_name().expect("a declaration name");
+        let name = ident.get_id();
         let root = self.m.k().root_prefix;
         if let Some(rest) = self.m.st().names.strip_prefix(root, name) {
             self.ensure_valid_namespace(rest)?;
@@ -142,7 +142,7 @@ impl<C: Core> Elab<C> {
         let mut commands = Vec::with_capacity(block.arg(1).nargs());
         for cmd in block.arg(1).args() {
             let (id, ident) = self.decl_name_id(cmd).expect("a named declaration");
-            let (base, scopes) = self.split_macro_scopes(ident.ident_name().expect("a declaration name"));
+            let (base, scopes) = self.split_macro_scopes(ident.get_id());
             let short = self.m.st().names.strip_prefix(prefix, base).expect("common namespace prefix");
             let short = self.review(short, scopes);
             commands.push(self.set_decl_name(cmd, &id, short));
@@ -159,7 +159,7 @@ impl<C: Core> Elab<C> {
         let short = self.short_decl_name(&decl_id, id, mods.arg(3).has_atom("protected"))?;
         let header_ref = self.header_ref(&d);
         self.check_not_section_var(&header_ref, short)?;
-        let mut attrs = self.elab_decl_attrs(&mods.arg(1).arg(0))?;
+        let mut attrs = self.in_enclosing_quot_context(|me| me.elab_decl_attrs(&mods.arg(1).arg(0)))?;
         if !example {
             self.mark_defeq_syntax(&val, &mut attrs);
         }

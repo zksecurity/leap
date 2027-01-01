@@ -174,6 +174,9 @@ pub struct Out {
     check_limits: rustc_hash::FxHashMap<Name, crate::kernel::worker::CheckLimit>,
     groups: Vec<super::decl::PreDefGroup>,
     pub parser: Vec<(Entry, Kind)>,
+    /// The node kinds of the parsers among them, for what checks a kind before their attribute has run, which adds them to Lean's
+    /// parser extension.
+    pub kinds: Vec<Name>,
     pub docs: Vec<(Name, Stx)>,
     pub attrs: Vec<(Name, Stx)>,
     /// The errors of the commands the command is made of, which Lean logs: what the others made stays.
@@ -328,6 +331,16 @@ pub fn kind_is<H: Host>(h: &H, stx: &Stx, k: &str) -> bool {
 
 pub fn arg(stx: &Stx, i: usize) -> Stx {
     stx.args().get(i).cloned().unwrap_or(Stx::Missing)
+}
+
+/// Lean's `Syntax.getKind`.
+fn kind_of<H: Host>(h: &mut H, stx: &Stx) -> Name {
+    match stx {
+        Stx::Ident(..) => h.st().names.of("ident"),
+        Stx::Atom(_, v) => h.st().names.str(Name::ANON, v),
+        Stx::Missing => h.st().names.of("missing"),
+        Stx::Node(_, k, _) => *k,
+    }
 }
 
 /// Lean's `Syntax.isNone`: missing, or an empty null node.

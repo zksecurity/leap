@@ -18,6 +18,7 @@ meta import LeapRefinement.Host.ReadsCores
 @[expose] public section
 
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.nbe.Engine.scan_word
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.declaration_name
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.quotient_member
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.register_installed
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.replay_declaration_name

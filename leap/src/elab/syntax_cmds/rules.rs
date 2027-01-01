@@ -3,7 +3,7 @@
 //! alternatives' syntax match elaborated by the term elaborator.
 use super::cmd::{attr_kind, private_name};
 use super::quot::{Pat, Q};
-use super::{Host, Out, R, arg, ident, is_none};
+use super::{Host, Out, R, arg, ident, is_none, kind_of};
 use crate::env::Kind as ConstKind;
 use crate::expr::Expr;
 use crate::name::{Name, Part};
@@ -189,16 +189,7 @@ fn alt_kind<H: Host>(h: &mut H, alt: &Stx) -> R<Name> {
         return Err("unsupported syntax".into());
     }
     let content = q.quot_content_pub(pat);
-    Ok(quoted_kind(h, &content))
-}
-
-fn quoted_kind<H: Host>(h: &mut H, content: &Stx) -> Name {
-    match content {
-        Stx::Ident(..) => h.st().names.of("ident"),
-        Stx::Atom(_, v) => h.st().names.str(Name::ANON, v),
-        Stx::Missing => h.st().names.of("missing"),
-        Stx::Node(_, k, _) => *k,
-    }
+    Ok(kind_of(h, &content))
 }
 
 /// Lean's `checkRuleAltKind`: the alternative `alt` with its first pattern's quotation one of kind `expected` (of an
@@ -211,7 +202,7 @@ fn check_alt<H: Host>(h: &mut H, alt: &Stx, expected: Name, cmd: &str) -> R<(Stx
         return Err("unsupported syntax".into());
     }
     let quoted = q.quot_content_pub(first);
-    let actual = quoted_kind(h, &quoted);
+    let actual = kind_of(h, &quoted);
     if check_rule_kind(h, actual, expected) {
         return Ok((alt.clone(), quoted));
     }
@@ -223,9 +214,9 @@ fn check_alt<H: Host>(h: &mut H, alt: &Stx, expected: Name, cmd: &str) -> R<(Stx
         return refused(h, "unexpected", actual);
     }
     for choice in quoted.args() {
-        let actual = quoted_kind(h, choice);
+        let actual = kind_of(h, choice);
         if check_rule_kind(h, actual, expected) {
-            let at = alt.args()[1].args().iter().position(|g| !matches!(g, Stx::Atom(..))).expect("a pattern group");
+            let at = arg(alt, 1).args().iter().position(|g| !matches!(g, Stx::Atom(..))).expect("a pattern group");
             return Ok((with_arg(alt, &[1, at, 0, 1], choice.clone()), choice.clone()));
         }
     }

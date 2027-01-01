@@ -2462,7 +2462,7 @@ impl<C: Core> Elab<C> {
                 continue;
             }
             match self.m.st_ref().get(e) {
-                E::FVar(id) if id == target => return true,
+                E::FVar(id) if self.m.st_ref().same_fvar(id, target) => return true,
                 E::App(f, a) => { stack.push(f); stack.push(a); }
                 E::Lam(_, _, d, b) | E::Pi(_, _, d, b) => { stack.push(d); stack.push(b); }
                 E::Let(_, t, v, b, _) => { stack.push(t); stack.push(v); stack.push(b); }
@@ -2562,7 +2562,8 @@ fn name_quick_cmp_aux(names: &crate::name::Names, a: Name, b: Name) -> std::cmp:
     last.then_with(|| name_quick_cmp_aux(names, names.prefix(a), names.prefix(b)))
 }
 
-// --- Exact JSON serialization matching `LeapMeta.lean` (`levelJson`, `exprJson`, `headJson`) ---
+// --- Exact JSON serialization matching `LeapMeta.lean` (`levelJson`, `exprJson`, `headJson`), whose objects have their
+// fields in alphabetical order (`Json.mkObj`) ---
 
 fn level_to_grind_json(st: &crate::env::Store, l: Level) -> Value {
     match st.lv.get(l) {
@@ -2611,7 +2612,7 @@ fn expr_to_grind_json(st: &crate::env::Store, e: Expr) -> Value {
                 };
                 json!([crate::record::name_json(&st.names, *k), vj])
             }).collect();
-            json!({ "mdata": expr_to_grind_json(st, inner), "data": data })
+            json!({ "data": data, "mdata": expr_to_grind_json(st, inner) })
         }
         E::Proj(s, i, inner) => {
             let idx = i.small().unwrap_or(0);

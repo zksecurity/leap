@@ -1,0 +1,1 @@
+- Typing a `match` in a proof, or a pattern of `macro_rules`, no longer crashes the language server's process for the file, which then started again at every keystroke. All releases so far did that while the `with`, an alternative's `=>` or the rest of the pattern wasn't there yet ([#1789](https://github.com/zksecurity/leap/issues/1789)).

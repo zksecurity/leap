@@ -367,15 +367,13 @@ impl<C: Core> Elab<C> {
                     cases.push((name, [alt.arg(0), alt.arg(2)], rhs.clone()));
                     Syntax::node(synth_k, vec![Syntax::atom("?"), Syntax::ident(name)])
                 };
-                let mut args = alt.args().to_vec();
-                args[1] = Syntax::node(Name::ANON, vec![group.clone()]);
-                args[3] = new_rhs;
-                new_alts.push(Syntax::node(alt_k, args));
+                let alt = alt.set_arg(1, Syntax::node(Name::ANON, vec![group.clone()])).set_arg(3, new_rhs);
+                new_alts.push(Syntax::node(alt_k, alt.args().to_vec()));
             }
         }
-        let mut args = stx.args().to_vec();
-        args[5] = Syntax::node(self.k.match_alts, vec![Syntax::node(Name::ANON, new_alts)]);
-        let term = Syntax::node(self.k.match_, args);
+        // A `match` that isn't complete can end before its alternatives.
+        let term = stx.set_arg(5, Syntax::node(self.k.match_alts, vec![Syntax::node(Name::ANON, new_alts)]));
+        let term = Syntax::node(self.k.match_, term.args().to_vec());
         let term = Syntax::node(self.k.no_implicit_lambda, vec![Syntax::atom("no_implicit_lambda%"), term]);
         let refine = Syntax::node(self.k.tactic_refine, vec![Syntax::atom("refine"), term]);
         // The node of `refine` and the `case`s.
@@ -639,7 +637,7 @@ impl<C: Core> Elab<C> {
         // `sortFVarIds`: cleared from the last in the context.
         let mut xs = self.local_ids(&stx.arg(1))?;
         let order = self.m.ctx_fvars(self.m.lctx());
-        xs.sort_by_key(|x| order.iter().position(|y| y == x));
+        xs.sort_by_key(|&x| self.m.st_ref().fvar_pos(&order, x));
         for &x in xs.iter().rev() {
             g = self.clear(g, x)?;
         }
@@ -806,9 +804,7 @@ impl<C: Core> Elab<C> {
     /// Changed declarations have new engine handles for the same Lean free variables.
     pub(super) fn replace_local_defeq(&mut self, g: u32, h: u32, t: Expr) -> R<(FVarSubst, u32)> {
         let goal = self.m.mdecl(g).clone();
-        if !self.m.ctx_contains(goal.lctx, h) {
-            return err("replaceLocalDeclDefEq: unknown hypothesis");
-        }
+        let Some(h) = self.m.local_fvar(goal.lctx, h) else { return err("replaceLocalDeclDefEq: unknown hypothesis") };
         self.m.set_lctx(goal.lctx);
         let old = self.m.fdecl(h).ty;
         let mut subst = FVarSubst::default();
@@ -881,7 +877,7 @@ impl<C: Core> Elab<C> {
             } else {
                 let fresh = self.fresh_macro_scope();
                 let hole = self.scoped_hole(tag, fresh);
-                cases.push((hole.arg(1).ident_name().expect("a hole's name"), token, branch));
+                cases.push((hole.arg(1).get_id(), token, branch));
                 holes.push(hole);
             }
         }
@@ -1466,7 +1462,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `refutableHasNotBit?`: a proof that the bit `Nat.hasNotBit mask i` denies is set, for a closed `i`.
-    fn refutable_has_not_bit(&mut self, t: Expr) -> R<Option<Expr>> {
+    pub(super) fn refutable_has_not_bit(&mut self, t: Expr) -> R<Option<Expr>> {
         let (f, args) = self.m.st_ref().app_args(t);
         let hnb = self.m.n("Nat.hasNotBit");
         if self.m.st_ref().const_name(f) != Some(hnb) || args.len() != 2 {

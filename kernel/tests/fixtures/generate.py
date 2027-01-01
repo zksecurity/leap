@@ -10,6 +10,7 @@ CACHE = KERNEL / "target" / "fixtures"
 
 
 def generate(root: Path):
+    import inductive
     import small
     import verification
 
@@ -33,6 +34,7 @@ def generate(root: Path):
     (slices / "warm-iff.ndjson").write_bytes(
         export(KERNEL / "tests/slices/WarmIff.lean", ["warmIff", "readIff_eq"])
     )
+    inductive.generate(tests)
     gate = KERNEL / "tests" / "lean-deviations" / "Gate.lean"
     # Stock Lean 4.37 no longer unfolds opaque theorem major premises for Acc.rec iota, so Gate.lean's
     # historical 4.35/4.36 deviation fixture must be exported with the 4.36 pin.

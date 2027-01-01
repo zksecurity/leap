@@ -3813,7 +3813,7 @@ impl Meta {
         while let Some(e) = todo.pop() {
             if (!self.st.has_fvar(e) && !self.st.has_mvar(e)) || !seen.insert(e) { continue; }
             match self.st.get(e) {
-                E::FVar(x) if !self.ctx_contains(lctx, x) => return false,
+                E::FVar(x) if self.local_fvar(lctx, x).is_none() => return false,
                 E::MVar(m) if !self.is_sub_prefix(self.mdecl(m).lctx, lctx, &[]) => {
                     let Some(value) = self.assignment(m) else { return false };
                     todo.push(value);
@@ -3834,7 +3834,8 @@ impl Meta {
             if self.is_sub_prefix(context, self.lctx, &[]) { return Ok(self.st.mvar(m)); }
             if let Some(value) = self.assignment(m) {
                 let value = self.instantiate_mvars(value);
-                if self.well_formed_in(value, self.lctx) { return Ok(value); }
+                // Its variables by their declarations here, as the value can name them by others.
+                if self.well_formed_in(value, self.lctx) { return Ok(self.fvars_in_context(self.lctx, value)); }
                 let value = crate::pp::pp(self, value, 8);
                 return err(format!("synthetic hole has already been defined and assigned to value incompatible with the current context\n  {value}"));
             }
@@ -6737,6 +6738,35 @@ mod fvars_in_context_incremental_tests {
         assert_eq!(m.fvars_in_context(ctx1_alt2, x1_alt), x1_alt2);
         assert_eq!(m.fvars_in_context(ctx3, x1_alt2), x1);
         m.lctx = m_saved;
+    }
+
+    /// The value of a named hole is well formed where all its variables are declared, also by another declaration, which it
+    /// then names.
+    #[test]
+    fn a_synthetic_hole_is_reused_in_a_context_that_declares_its_variables_again() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let prop = m.st.prop();
+        let [x, y, hole] = ["x", "y", "hole"].map(|n| m.n(n));
+        let x = m.push_local(x, prop, None, BI::Default, false);
+        let y = m.push_local(y, prop, None, BI::Default, false);
+        let original = m.lctx;
+        let value_of = |m: &mut Meta, value: Expr| {
+            let here = m.lctx;
+            m.lctx = original;
+            let first = m.synthetic_hole(hole, Some(prop)).unwrap();
+            let E::MVar(id) = m.st.get(first) else { unreachable!() };
+            m.assign(id, value);
+            m.lctx = here;
+            let reused = m.synthetic_hole(hole, Some(prop));
+            reused.map(|e| m.instantiate_mvars(e))
+        };
+        m.lctx = Ctx(0);
+        let id = m.fvar_id(x);
+        let again = m.push_local_alias(original, id, prop, None, false);
+        let saved = m.save();
+        assert_eq!(value_of(&mut m, x).unwrap(), again);
+        m.restore(saved);
+        assert!(value_of(&mut m, y).is_err(), "`y` isn't in the context");
     }
 
     /// Contexts on sibling branches of one prefix, each with its own declarations of the same variables, read in

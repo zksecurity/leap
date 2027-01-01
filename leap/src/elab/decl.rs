@@ -1817,7 +1817,7 @@ impl<C: Core> Elab<C> {
         self.start_level_names();
 
         let mods = stx.arg(0);
-        let mut attrs = self.elab_decl_attrs(&mods.arg(1).arg(0))?;
+        let mut attrs = self.in_enclosing_quot_context(|me| me.elab_decl_attrs(&mods.arg(1).arg(0)))?;
         if !self.in_example {
             self.mark_defeq_syntax(&val, &mut attrs);
         }
@@ -1973,7 +1973,7 @@ impl<C: Core> Elab<C> {
     pub(super) fn header_ref(&self, d: &Syntax) -> Syntax {
         // `stx.getArgs[*...n]`, as many as a partial (error-recovered) declaration has.
         let n = if d.kind() == self.k.instance { 5 } else if d.kind() == self.k.example { 2 } else { 3 };
-        Syntax::node(self.k.null, d.args()[..n.min(d.nargs())].to_vec())
+        Syntax::node(self.k.null, d.args().iter().take(n).cloned().collect())
     }
 
     /// Lean's `cleanupOfNat` on an instance's type: `OfNat T (OfNat.ofNat Nat n _)` as `OfNat T n`.

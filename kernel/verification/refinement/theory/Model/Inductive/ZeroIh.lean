@@ -583,21 +583,27 @@ private theorem exposeStepT_not_of_peeledHead {rows₀ : List Row} {hd : Session
   intro x y hhd hstep
   have hnotPi : ∀ (A B : OpenTerm), ExposeStepT rows₀ (.pi A B) y → False := by
     intro A B hs
-    rcases hs with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ |
-        ⟨_, _, _, _, _, _, _, hsp, _, _, _, _, _, _, _, _⟩ <;>
-      simp [OpenTermH.spine] at hsp
+    cases hs with
+    | select h _ | receiver h _ => cases h
+    | head hs =>
+      rcases hs with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ |
+          ⟨_, _, _, _, _, _, _, hsp, _, _, _, _, _, _, _, _⟩ <;>
+        simp [OpenTermH.spine] at hsp
   cases x with
   | pi A B => exact hnotPi A B hstep
   | _ =>
     simp only [openTermPeeledHead] at hhd
-    rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ |
-        ⟨n, us, rest, r, v, hdef, V', hsp, hr, hnm, _, _, _, _, _, _⟩
-    · rw [hsp] at hhd; cases hhd
-    · rw [hsp] at hhd; cases hhd
-    · rw [hsp] at hhd
-      simp only [Option.some.injEq] at hhd
-      subst hnm
-      exact hneutral r hr hhd.symm
+    cases hstep with
+    | select hp _ | receiver hp _ => rw [hp] at hhd; cases hhd
+    | head hstep =>
+      rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ |
+          ⟨n, us, rest, r, v, hdef, V', hsp, hr, hnm, _, _, _, _, _, _⟩
+      · rw [hsp] at hhd; cases hhd
+      · rw [hsp] at hhd; cases hhd
+      · rw [hsp] at hhd
+        simp only [Option.some.injEq] at hhd
+        subst hnm
+        exact hneutral r hr hhd.symm
 
 private theorem fieldWalk_peeledHead_preserved {rows₀ : List Row} {Avoid Indep : OpenTerm → Prop}
     {unary binary : List Name} {hd : SessionHead}

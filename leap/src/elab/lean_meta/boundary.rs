@@ -3240,7 +3240,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
         m.replace_core_budget((now, outer_budget.1));
         outer_budget
     };
-    let outer_indices = state::replace_projection_counters(rt, (0, 0));
+    let outer_indices = state::replace_projection_counters(rt, Default::default());
     let command = std::mem::replace(&mut rt.host.command, false);
     let lean_frames = std::mem::replace(&mut rt.host.lean_frames, 0);
     // The caller's `suppressElabErrors` and `checkDeprecated` (`Command.Context`) are the command's.

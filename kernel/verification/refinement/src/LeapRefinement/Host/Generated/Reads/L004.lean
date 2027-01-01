@@ -304,6 +304,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.indu
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.find_nested_key_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.ind_app.closure_3.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.may_have_nested_loop0_loop0_loop0
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.projected_field
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.reject_block_nested_names
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.reject_omitted_reductions_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.uniform

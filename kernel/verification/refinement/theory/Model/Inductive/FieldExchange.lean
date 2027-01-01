@@ -1597,6 +1597,11 @@ theorem avoidsPriv_exposeStep (P : Pred) {priv : Nat → Name}
     (hnone : ∀ a, P.ρ.coord (priv a) = none)
     {x y : OpenTerm} (h : ExposeStepT P.rows x y) (hx : x.AvoidsPriv priv) :
     y.AvoidsPriv priv := by
+  refine h.preserve (fun e => e.AvoidsPriv priv)
+    avoidsPriv_spine avoidsPriv_apps
+    (by intro o i s ht; cases o with | name _ => exact ht.2 | priv _ => exact ht)
+    (by intro o i s t hs ht; cases o with | name _ => exact ⟨hs.1, ht⟩ | priv _ => exact ht) hx ?_
+  intro x y h hx
   have ⟨hhd, hargs⟩ := avoidsPriv_spine hx
   rcases h with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
     ⟨n, us, rest, r, v, hints, V', hsp, hrmem, _, hrkind, hrU, hrP, _, hlvl, rfl⟩

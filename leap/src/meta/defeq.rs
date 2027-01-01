@@ -1104,7 +1104,7 @@ impl Meta {
         Ok(nm)
     }
     /// Lean's `LocalContext.isSubPrefixOf`: `a`'s variables, but for `extra`, are in `b` in their order.
-    pub(super) fn is_sub_prefix(&self, mut a: super::Ctx, mut b: super::Ctx, extra: &[u32]) -> bool {
+    pub(crate) fn is_sub_prefix(&self, mut a: super::Ctx, mut b: super::Ctx, extra: &[u32]) -> bool {
         // Reverse subsequence matching follows the contexts' persistent tails and stops at a shared prefix.
         while a.0 != 0 && a != b {
             let an = self.ctx_nodes[a.0 as usize];
@@ -1543,7 +1543,8 @@ impl Meta {
         }
         let all = self.ctx_fvars(self.lctx);
         let pos: FxHashMap<u32, usize> = all.iter().enumerate().map(|(i, &y)| (y, i)).collect();
-        let ids: Vec<u32> = xs.iter().map(|&x| self.fvar_id(x)).collect();
+        // By the context's declarations: a term may name a variable by another (an alias).
+        let ids: Vec<u32> = xs.iter().map(|&x| self.fvar_id(x)).map(|x| self.local_fvar(self.lctx, x).unwrap_or(x)).collect();
         let (Some(&start), Some(&stop)) = (pos.get(&ids[0]), pos.get(ids.last().unwrap())) else { return self.mk_lambda_eta(xs, v) };
         // `hasLetDeclsInBetween`: none when the first argument does not come before the last.
         // `LocalDecl.isLet`: a `have` (`nondep`) is not a `let`.
@@ -1578,6 +1579,7 @@ impl Meta {
             }
             match self.st.get(e) {
                 E::FVar(y) => {
+                    let y = self.local_fvar(self.lctx, y).unwrap_or(y);
                     if self.fvars[y as usize].val.is_some() && !self.fvars[y as usize].nondep && pos.get(&y).is_some_and(|&p| p > start) {
                         set.insert(y);
                     }
@@ -2040,6 +2042,32 @@ impl Meta {
         if !ops.contains(&c) {
             return None;
         }
+        // What nests such operations asks about each of them, and a comparison about what it nests.
+        crate::units::unit(crate::units::Path::Traverse);
+        self.eval_nat_operation(e, c)
+    }
+
+    /// The operation and operands of `e`, an application of the heterogeneous operation `c` at the `Nat` instance, which
+    /// has been recognized before.
+    fn known_nat_operation(&self, e: Expr, c: Name) -> Option<(char, Expr, Expr)> {
+        let k = &self.k;
+        let (op, _) = [('+', k.hadd), ('*', k.hmul), ('-', k.hsub), ('%', k.hmod), ('/', k.hdiv), ('^', k.hpow)].into_iter().find(|&(_, name)| name == c)?;
+        let E::App(f, b) = self.st.get(e) else { return None };
+        let E::App(f, a) = self.st.get(f) else { return None };
+        let E::App(f, i) = self.st.get(f) else { return None };
+        if !self.syntactic.nat_instances.contains(&(i, c)) { return None; }
+        // The operation itself with its three types: an annotated head can have arguments of its own.
+        let mut head = f;
+        for _ in 0..3 {
+            let E::App(f, _) = self.st.get(head) else { return None };
+            head = f;
+        }
+        self.st.is_const_of(head, c).then_some((op, a, b))
+    }
+
+    /// `evalNat` of `e`, an application of the operation `c`.
+    fn eval_nat_operation(&mut self, e: Expr, c: Name) -> Option<BigUint> {
+        if let Some((op, a, b)) = self.known_nat_operation(e, c) { return self.eval_nat_operands(op, a, b); }
         let (_, args) = self.match_expr(e);
         let k = &self.k;
         let is = |me: &Self, i: Expr, c: Name| me.st.is_const_of(me.cleanup_annotations(i), c);
@@ -2048,7 +2076,6 @@ impl Meta {
             let (f, xs) = me.match_expr(i);
             me.st.is_const_of(f, h) && xs.len() == 2 && is(me, xs[1], c)
         };
-        let bin = |me: &mut Self, a: Expr, b: Expr| -> Option<(BigUint, BigUint)> { Some((me.eval_nat(a)?, me.eval_nat(b)?)) };
         let (op, a, b) = match args.len() {
             1 if c == k.nat_succ => return Some(self.eval_nat(args[0])? + 1u32),
             2 if c == k.nat_add => ('+', args[0], args[1]),
@@ -2083,12 +2110,17 @@ impl Meta {
             } => ('^', args[4], args[5]),
             _ => return None,
         };
+        if args.len() == 6 { self.syntactic.nat_instances.insert((args[3], c)); }
+        self.eval_nat_operands(op, a, b)
+    }
+
+    fn eval_nat_operands(&mut self, op: char, a: Expr, b: Expr) -> Option<BigUint> {
         if op == '^' {
             let n = self.eval_nat(b)?;
             if !self.check_exponent(&n, true) { return None; }
             return Some(self.eval_nat(a)?.pow(u32::try_from(&n).ok()?));
         }
-        let (x, y) = bin(self, a, b)?;
+        let (x, y) = (self.eval_nat(a)?, self.eval_nat(b)?);
         Some(match op {
             '+' => x + y,
             '-' => if x >= y { x - y } else { BigUint::default() },
@@ -2967,6 +2999,25 @@ mod tests {
     use super::*;
     use crate::env::{Const, Env, Store};
 
+    /// The `let` between two variables is bound with them also when the first is named by another of its declarations.
+    #[test]
+    fn let_dependencies_are_found_through_an_alias() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let prop = m.st.prop();
+        let root = m.push_local(Name::ANON, prop, None, BI::Default, false);
+        let original = m.lctx;
+        m.lctx = crate::meta::Ctx(0);
+        let id = m.fvar_id(root);
+        let alias = m.push_local_alias(original, id, prop, None, false);
+        let sort = m.st.lv.one();
+        let sort = m.st.sort(sort);
+        let between = m.push_local(Name::ANON, sort, Some(prop), BI::Default, false);
+        let last = m.push_local(Name::ANON, between, None, BI::Default, false);
+        let expected = m.mk_lambda_with_let_deps(&[alias, last], last).unwrap();
+        assert!(matches!(m.st.get(expected), E::Lam(.., body) if matches!(m.st.get(body), E::Let(..))));
+        assert_eq!(m.mk_lambda_with_let_deps(&[root, last], last).unwrap(), expected);
+    }
+
     #[test]
     fn literal_equality_survives_persistence() {
         let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
@@ -2982,6 +3033,49 @@ mod tests {
         }
         let other = m.st.nat_lit(500);
         assert!(!m.is_def_eq(numeral, other).unwrap());
+    }
+
+    /// G4 of ideas/heartbeats.md for `evalNat`: what it visits counts, a nested sum once for each of its sums.
+    #[test]
+    fn numeral_checks_count_what_they_visit() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let nat = m.st.cnst(m.k.nat, &[]);
+        let add_nat = m.st.cnst(m.k.inst_add_nat, &[]);
+        let inst_hadd = m.st.cnst(m.k.inst_hadd, &[]);
+        let inst = m.st.apps(inst_hadd, &[nat, add_nat]);
+        let hadd = m.st.cnst(m.k.hadd, &[]);
+        let sum = |m: &mut Meta, a: Expr, b: Expr| m.st.apps(hadd, &[nat, nat, nat, inst, a, b]);
+        let one = m.st.nat_lit(1);
+        let x = m.push_local(Name::ANON, nat, None, BI::Default, false);
+        let visited = |m: &mut Meta, e: Expr| {
+            let path = crate::units::Path::Traverse as usize;
+            let before = crate::units::by_path()[path];
+            (m.eval_nat(e), crate::units::by_path()[path] - before)
+        };
+        assert_eq!(visited(&mut m, one), (Some(1u32.into()), 0));
+        let (mut number, mut open) = (one, x);
+        for n in 1..=40u64 {
+            number = sum(&mut m, number, one);
+            open = sum(&mut m, open, one);
+            if n % 20 == 0 { assert_eq!(visited(&mut m, number), (Some((n + 1).into()), n)); }
+        }
+        for _ in 0..2 { assert_eq!(visited(&mut m, open), (None, 40)); }
+    }
+
+    /// A known instance makes no operation of an application with more arguments, some under an annotation of the head.
+    #[test]
+    fn an_annotated_head_with_arguments_is_no_known_operation() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let nat = m.st.cnst(m.k.nat, &[]);
+        let (add_nat, inst_hadd) = (m.st.cnst(m.k.inst_add_nat, &[]), m.st.cnst(m.k.inst_hadd, &[]));
+        let inst = m.st.apps(inst_hadd, &[nat, add_nat]);
+        let (hadd, one) = (m.st.cnst(m.k.hadd, &[]), m.st.nat_lit(1));
+        let sum = m.st.apps(hadd, &[nat, nat, nat, inst, one, one]);
+        assert_eq!(m.eval_nat(sum), Some(2u32.into()));
+        let (head, key) = (m.st.app(hadd, nat), m.st.kv(&[]));
+        let head = m.st.mdata(key, head);
+        let longer = m.st.apps(head, &[nat, nat, inst, inst, one, one]);
+        assert_eq!(m.eval_nat(longer), None);
     }
 
     #[test]

@@ -106,7 +106,7 @@ The proof establishes metalean's support predicate for every settled safe induct
 
 Examples of safe inductive declarations that stock Lean 4.37 accepts and Leap can decline or reject include the following.
 
-- Constructor fields whose positivity relies on a head recursor, projection, or quotient reduction rather than beta, zeta, or delta alone (listed in [deviations.tsv](../tests/deviations.tsv)).
+- Constructor fields whose positivity requires a recursor or quotient reduction, or a projection outside the supported cases (see [deviations.tsv](../tests/deviations.tsv)). The checker can expose a field through nested projections of fully applied constructors of data structures. It checks the entire field type again after each reduction.
 - Nested blocks triggering Leap's ordinary-group cycle or own-prefix guards, its auxiliary index-level check, or (only for `Prop`/`Sort u` blocks nesting through an already-nested container) its zero-rank check.
 - Raw declarations relying on stock's late checking of constructor parameter domains or dropped nested parameters in an environment that already contains the new constructors and recursors.
 
