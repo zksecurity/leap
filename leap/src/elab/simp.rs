@@ -1121,8 +1121,9 @@ impl<C: Core> Elab<C> {
                     if let crate::meta::whnf::Matcher::Reduced(r) = self.m.reduce_matcher(e)? {
                         return Ok(Step::Done(SRes::same(r)));
                     }
+                    // `Simp.simpMatchCore` visits what the equation gives: a `match` in the alternative reduces in the same step.
                     return Ok(match self.try_match_equations(ctx, e, app.matcher_name, app.remaining.len())? {
-                        Some(r) => Step::Done(r),
+                        Some(r) => Step::Visit(r),
                         None => Step::Continue(None),
                     });
                 }

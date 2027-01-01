@@ -168,6 +168,8 @@ fn command() {
             }
         }
         Some("artifact-changes") => build::changes::command(),
+        Some("artifact-interface") => std::thread::Builder::new().stack_size(stack::STACK_BYTES).spawn(build::changes::interface_command)
+            .expect("a thread").join().expect("the comparison"),
         Some("import-changes") => build::views::command(std::path::Path::new(args.get(2).expect("import-changes TOOLCHAIN"))),
         Some("cache-identity") => std::process::exit(cli::cache_identity_command()),
         Some("compare-artifacts") => {

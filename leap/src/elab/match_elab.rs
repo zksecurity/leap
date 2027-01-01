@@ -71,7 +71,7 @@ impl<C: Core> Elab<C> {
                 return self.expand_simple_match(&discrs[0].arg(1), y, &alts[0].rhs, expected);
             }
         }
-        if motive.nargs() == 0 && !discrs.iter().all(|d| self.is_atomic_discr(&d.arg(1))) {
+        if motive.nargs() == 0 && !self.are_atomic_discrs(discrs.iter().map(|d| d.arg(1)))? {
             return self.elab_lifting_discrs(stx, 3, &discrs, |d| d.arg(1), |d, hole| d.set_arg(1, hole), expected);
         }
         if motive.nargs() > 0 && discrs.iter().any(|d| d.arg(0).nargs() > 0) {
@@ -312,7 +312,7 @@ impl<C: Core> Elab<C> {
     /// non-atomic ones bound first by `let_mvar%`.
     pub(super) fn elab_no_match(&mut self, stx: &Syntax, expected: Option<Expr>) -> R<Expr> {
         let discrs: Vec<Syntax> = stx.arg(1).args().iter().step_by(2).cloned().collect();
-        if discrs.iter().all(|d| self.is_atomic_discr(d)) {
+        if self.are_atomic_discrs(discrs.iter().cloned())? {
             let expected = self.wait_expected_type(expected)?;
             // Wait for the discriminants' types.
             for d in &discrs {
@@ -348,9 +348,15 @@ impl<C: Core> Elab<C> {
         self.elab_term(&f, expected, true, true)
     }
 
-    /// Lean's `isAtomicDiscr`.
-    fn is_atomic_discr(&self, d: &Syntax) -> bool {
-        d.is_ident() || (d.kind() == self.k.explicit && d.arg(1).is_ident()) || d.kind() == self.k.synthetic_hole
+    /// Lean's `isAtomicDiscr`. A discriminant that isn't typed yet ends the elaboration of the `match`, with no error besides
+    /// the parser's.
+    fn is_atomic_discr(&self, d: &Syntax) -> R<bool> {
+        if d.is_missing() { return Err(crate::meta::Ex::abort_term()); }
+        Ok(d.is_ident() || (d.kind() == self.k.explicit && d.arg(1).is_ident()) || d.kind() == self.k.synthetic_hole)
+    }
+
+    fn are_atomic_discrs(&self, mut discrs: impl Iterator<Item = Syntax>) -> R<bool> {
+        discrs.try_fold(true, |all, d| Ok(all && self.is_atomic_discr(&d)?))
     }
 
     /// The macro expansion of `stx` whose argument `at`, the discriminants `discrs`, has a fresh `?x` in place of each
@@ -363,7 +369,7 @@ impl<C: Core> Elab<C> {
         let mut lets = Vec::new();
         for d in discrs {
             let t = term(d);
-            if self.is_atomic_discr(&t) {
+            if self.is_atomic_discr(&t)? {
                 lifted.push(d.clone());
                 continue;
             }
@@ -642,7 +648,8 @@ impl<C: Core> Elab<C> {
         let (mut discrs, mut match_type, mut alts) = (discrs, match_type, alts);
         let mut to_clear: Vec<u32> = Vec::new();
         let base_trees = self.info.trees.len();
-        let mut first: Option<(super::app::ElabSaved<C>, Vec<super::info_tree::Tree>, crate::meta::Ex)> = None;
+        let base = self.save_elab();
+        let mut first: Option<(super::app::ElabBranch<C::Snap>, crate::meta::Ex)> = None;
         loop {
             let s = self.save_elab();
             let (discrs2, to_clear2, match_type2, alts2, refined) = self.match_generalize(discrs.clone(), match_type, alts.clone(), generalizing)?;
@@ -660,18 +667,17 @@ impl<C: Core> Elab<C> {
                 }
             }
             let Some(ex) = failure else { return Ok((discrs2, match_type2, out, first.is_some() || refined)) };
-            let throw = |me: &mut Self, first: Option<(super::app::ElabSaved<C>, Vec<super::info_tree::Tree>, crate::meta::Ex)>, ex: crate::meta::Ex| -> R<(Vec<Discr>, Expr, Vec<(AltLhs, Expr)>, bool)> {
+            let throw = |me: &mut Self, first: Option<(super::app::ElabBranch<C::Snap>, crate::meta::Ex)>, ex: crate::meta::Ex| -> R<(Vec<Discr>, Expr, Vec<(AltLhs, Expr)>, bool)> {
                 match first {
-                    Some((st, trees, e)) => {
-                        me.restore_elab_info(&st);
-                        me.info.trees.truncate(base_trees);
-                        me.info.trees.extend(trees);
+                    Some((attempt, e)) => {
+                        me.goto_failed_attempt(&base, base_trees, &attempt);
                         Err(e)
                     }
                     None => Err(ex),
                 }
             };
-            let Some((idx, path)) = self.pattern_refinement.take() else { return throw(self, first, ex) };
+            // Only for a pattern whose type mismatches (stock's `PatternElabException`) does the first attempt's error count.
+            let Some((idx, path)) = self.pattern_refinement.take() else { return Err(ex) };
             let discr = discrs[idx].clone();
             let Some(index) = self.index_to_include(discr.expr, &path)? else { return throw(self, first, ex) };
             let mut present = false;
@@ -685,8 +691,7 @@ impl<C: Core> Elab<C> {
                 return throw(self, first, ex);
             }
             if first.is_none() {
-                let saved_trees = self.info.trees[base_trees..].to_vec();
-                first = Some((self.save_elab(), saved_trees, ex));
+                first = Some((self.failed_attempt(&base, base_trees), ex));
             }
             self.restore_elab_info(&s);
             let exprs: Vec<Expr> = discrs.iter().map(|d| d.expr).collect();
@@ -1171,7 +1176,7 @@ impl<C: Core> Elab<C> {
             if let Some(h) = &d.h {
                 let pe = self.pattern_expr(p);
                 let t = self.mk_eq_heq(d.expr, pe)?;
-                let eq = self.m.push_local(h.ident_name().expect("an identifier"), t, None, BI::Default, false);
+                let eq = self.m.push_local(h.get_id(), t, None, BI::Default, false);
                 self.add_local_var_info(h, eq);
                 out.push(eq);
             }

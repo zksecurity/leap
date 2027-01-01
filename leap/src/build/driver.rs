@@ -7549,6 +7549,7 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     let cur_mod = cx.e.m.modules.as_ref().and_then(|m| m.current);
     let constants = super::write::Writer::checkpoint_in(&cx.e.m.st, consts, &cx.e.m.env, cur_mod);
     let hashed_constants = crate::artifact::Hashed::of(&constants);
+    let records = &*super::interface::stored_records(&cx.e.m.st.names, records);
     let records_bytes = crate::record_bin::encode(&cx.e.m.st.names, records);
     let header = cx.artifacts.header(k, origin);
     let (self_digests, section_hashes) = super::interface::compute_self_digests_with_hashes(&super::interface::DigestInputs {
@@ -7595,6 +7596,7 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     if !install_for_next {
         return Ok(None);
     }
+    cx.e.m.info.order_overlaps_as_stored(records);
     let artifact = crate::artifact::Artifact::open(&cx.artifacts.dir, &hash)?;
     cx.artifacts.record_partial_axioms(k, &cx.e.m.st, consts.iter().copied(), &data.visibility);
     let unexposed = cx.artifacts.record_unexposed_defs(k, &cx.e.m.st, consts.iter().copied(), &data.visibility);

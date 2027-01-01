@@ -273,11 +273,8 @@ impl<C: Core> Elab<C> {
             return Ok(None);
         }
         if self.is_recursive_definition(c) {
-            if self.m.info().structural_rec.contains_key(&c) {
-                return self.with_equation_options(c, |me| me.structural_unfold_eqn(c, name));
-            }
-            // `copyPrivateUnfoldTheorem`: a definition by well-founded recursion of another module that does not
-            // expose its body has its eagerly proved `eq_def` private to that module; this module's aliases it.
+            // `copyPrivateUnfoldTheorem`: the `eq_def` that the definition's own module has privately, as the eagerly proved one of
+            // a definition by well-founded recursion that does not expose its body, is what this module's stands for.
             if let Some(module) = self.m.module_of(c) {
                 let user = self.private_to_user(c);
                 let user_eq = self.m.st().names.str(user, "eq_def");
@@ -293,6 +290,9 @@ impl<C: Core> Elab<C> {
                     self.add_realized_const(c, Const { name, lparams: k.lparams, ty: k.ty, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false })?;
                     return Ok(Some(name));
                 }
+            }
+            if self.m.info().structural_rec.contains_key(&c) {
+                return self.with_equation_options(c, |me| me.structural_unfold_eqn(c, name));
             }
             // `PartialFixpoint.getUnfoldFor?`; well-founded recursion proves `c.eq_def` eagerly.
             return Ok(self.pf_unfold_eq(c, name)?.then_some(name));
@@ -996,7 +996,7 @@ impl<C: Core> Elab<C> {
         let target = self.goal_type(g);
         let Some((_, lhs, rhs)) = self.match_eq(target)? else { return Ok(None) };
         let reduced = self.whnf_equation_lhs(lhs)?;
-        if reduced == lhs {
+        if self.m.st_ref().expr_eqv(reduced, lhs) {
             return Ok(None);
         }
         self.replace_equation_target(g, reduced, rhs).map(Some)

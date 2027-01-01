@@ -61,10 +61,8 @@ impl<C: Core> Host for ElabHost<'_, C> {
         self.e.m.find(n)
     }
     fn finish_syntax(&mut self, out: &mut Out) -> R<()> {
-        for (entry, _) in &out.parser {
-            if let crate::parse::state::Entry::Kind(k) = entry {
-                Arc::make_mut(&mut self.view.scope).kinds.insert(*k);
-            }
+        for k in &out.kinds {
+            Arc::make_mut(&mut self.view.scope).kinds.insert(*k);
         }
         self.e.apply_out(std::mem::take(out)).and_then(|()| self.e.finish_command()).map_err(super::Error::from)
     }
@@ -724,9 +722,6 @@ impl<C: Core> Elab<C> {
             self.after_compile.push(crate::elab::AfterCompilation::ParserEntries(entries));
         }
         for (e, k) in out.parser {
-            if matches!(e, crate::parse::state::Entry::Kind(_)) {
-                continue;
-            }
             let layer = self.m.local_entry_layer();
             self.effects.parser.push(ParserEffect::Register(e, k, layer));
         }
@@ -744,18 +739,11 @@ impl<C: Core> Elab<C> {
             self.add_native_macro(kind, m);
         }
         for (k, decl, kind) in out.macros {
-            // Lean's `[macro k]` entry, which Lean code and the importers' macro expansion read, once `decl` is compiled.
+            // Lean's `[macro k]` entry, which Lean code and the importers' macro expansion read, once `decl` is compiled: the attribute's
+            // own, of which the module's record is made (`KEPT_RECORDED_EXTENSIONS`).
             let inst = self.attr_instance("macro", k, kind);
             let deprecated = self.syntax_is_deprecated(k)?;
             self.with_deprecation_context(deprecated, |me| me.defer_attribute(decl, &inst));
-            let scope = match kind {
-                Kind::Global => None,
-                Kind::Scoped(ns) => Some(ns),
-                Kind::Local => continue,
-            };
-            let rec = crate::record::Record::Macro { name: k, decl, scope };
-            self.m.add_entry(&rec);
-            self.effects.entries.push(rec);
         }
         // `@[app_unexpander c] decl`, Lean's entry the pretty printer reads, once `decl` is compiled.
         // Lean 4.37 `elabNotation`: `delabDecl` (including its `@[app_unexpander]` attribute) runs under `withoutCheckDeprecated`.

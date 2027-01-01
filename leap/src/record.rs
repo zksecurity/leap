@@ -539,7 +539,7 @@ impl Record {
                 put("altInfos", Value::Array(alt_infos.iter().map(|a| json!({ "hasUnitThunk": a.has_unit_thunk, "numFields": a.num_fields, "numOverlaps": a.num_overlaps })).collect()));
                 put("uElimPos", json!(u_elim_pos));
                 put("discrInfos", Value::Array(discr_infos.iter().map(|h| json!({ "hName": on(*h) })).collect()));
-                put("overlaps", Value::Array(overlaps.iter().map(|(a, w)| json!([a, w])).collect()));
+                put("overlaps", Value::Array(crate::info::sorted_overlaps(overlaps).iter().map(|(a, w)| json!([a, w])).collect()));
             }
             Record::CongrKinds { name, kinds } => { put("congrKinds", n(*name)); put("kinds", json!(kinds)); }
             Record::Congr { name, fun, hyps, priority, scope } => {

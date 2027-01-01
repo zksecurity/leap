@@ -2562,7 +2562,8 @@ fn name_quick_cmp_aux(names: &crate::name::Names, a: Name, b: Name) -> std::cmp:
     last.then_with(|| name_quick_cmp_aux(names, names.prefix(a), names.prefix(b)))
 }
 
-// --- Exact JSON serialization matching `LeapMeta.lean` (`levelJson`, `exprJson`, `headJson`) ---
+// --- Exact JSON serialization matching `LeapMeta.lean` (`levelJson`, `exprJson`, `headJson`), whose objects have their
+// fields in alphabetical order (`Json.mkObj`) ---
 
 fn level_to_grind_json(st: &crate::env::Store, l: Level) -> Value {
     match st.lv.get(l) {
@@ -2611,7 +2612,7 @@ fn expr_to_grind_json(st: &crate::env::Store, e: Expr) -> Value {
                 };
                 json!([crate::record::name_json(&st.names, *k), vj])
             }).collect();
-            json!({ "mdata": expr_to_grind_json(st, inner), "data": data })
+            json!({ "data": data, "mdata": expr_to_grind_json(st, inner) })
         }
         E::Proj(s, i, inner) => {
             let idx = i.small().unwrap_or(0);

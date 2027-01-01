@@ -191,7 +191,7 @@ impl<C: Core> Elab<C> {
             let name = id.ident_name().unwrap_or(Name::ANON);
             let unscoped = self.m.st().names.erase_macro_scopes(name);
             let span = if stx.nargs() == 4 + usize::from(explicit_ref) {
-                Syntax::with_info(crate::syntax::Node::Node(stx.kind(), stx.args()[..stx.nargs() - 1].to_vec()), stx.1)
+                Syntax::with_info(crate::syntax::Node::Node(stx.kind(), stx.args().iter().take(stx.nargs() - 1).cloned().collect()), stx.1)
             } else {
                 stx.clone()
             };
@@ -318,7 +318,7 @@ impl<C: Core> Elab<C> {
         let id = stx.arg(1);
         self.with_ref(&id, |me| {
             let Some(e) = me.resolve_id(&id, "term", true)? else {
-                let name = id.ident_name().expect("resolveId checked the syntax");
+                let name = id.get_id();
                 return Err(Ex::error(me.unknown_constant(name)));
             };
             match me.m.st_ref().get(e) {

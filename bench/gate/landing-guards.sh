@@ -27,6 +27,10 @@ over=$(python3 -B "$remote/../gate/unsafe-budget.py" check "$checked" "$head") |
 # in bench/gate/thread-scopes.tsv with a reason confirming they never precede fork().
 python3 -B "$remote/../gate/thread-scope-check.py" check "$checked" "$head" >&2 ||
   { echo "land: raw std::thread::scope sites do not match bench/gate/thread-scopes.tsv (above): use leap_sys::process::scope, or allow-list post-fork sites in bench/gate/thread-scopes.tsv" >&2; exit 1; }
+# Non-test thread_local! audit table: every thread_local! under leap/ must be audited as either per-thread
+# (safe across cooperative fiber switches) or per-fiber (swapped in swap_context or Host::switch_task).
+python3 -B "$remote/../gate/thread-local-check.py" check "$checked" "$head" >&2 ||
+  { echo "land: non-test thread_local! statics under leap/ do not match bench/gate/thread-locals.tsv (above): audit each new static as per-thread or swap it per-fiber" >&2; exit 1; }
 # Lean-version drift: no-op on same-version PRs; on a cross-version merge or toolchain bump, requires every
 # drifting override, view, port and option to be reviewed in bench/gate/lean-drift.tsv.
 python3 -B "$remote/../gate/lean-drift.py" check "$checked" "$head" >&2 ||

@@ -5,6 +5,13 @@
 #   convert     bench/gate/stock-olean/tiny: every module converted, stock's messages replayed; a rebuild does nothing
 #   edit        then an edit of Tiny/B.lean: it builds from source, the rest from the cache, without Lake's check
 #   no-olean    then `--no-olean`: every module built by leap, none of the cache's conversions taken
+#   interface   bench/gate/stock-olean/interface: importers see the same of stock's build of each module as of leap's own, so
+#               the first edit of a file that stock built rebuilds no other; `leap-elab artifact-interface` names the rest
+#   observed-C-B  the other way round, bench/gate/stock-olean/observed: a change C of something that is no declaration but that an
+#               importer's elaborator reads (`entry`: a hidden name's number in an entry of the project's own extension; `mark`: a mark on a
+#               definition's value) gives the importer its new value, over stock's build (B `stock`) and over leap's (`own`; a mark isn't in
+#               those)
+#   observed-overlaps  an importer sees an imported matcher's overlaps in the same order over its artifact and in the process that built it
 #   mix-undefined  a call no import defines, one of a declaration with no compiled code (LEAP_TEST_IR_USE), ones of
 #                  functions stock's build of the import has no compiled code of (LEAP_TEST_STOCK_IR_DROP), and ones
 #                  over a damaged stock .olean of the import: refused
@@ -141,6 +148,42 @@ edit_prov=$?
 [ $code = 0 ] && [ $edit_again = 0 ] && [ $edit_root = 0 ] && [ $edit_prov = 0 ] && ! grep -q "Converting" "$out/edit.log" && [[ $b == *'"status":"built"'* && $b != *'"olean":true'* ]]
 row edit $(( $? == 0 )) "exit $code/$edit_again/$edit_root prov $edit_prov in $ms ms; $(grep -c Converting "$out/edit.log") Converting lines; Tiny.B: ${b:0:80}"
 remove "$w/convert" "$w/home-convert"
+
+cp -r bench/gate/stock-olean/interface "$w/interface"
+(cd "$w/interface" && "$TC/lake" build) > "$out/interface-lake.log" 2>&1; code=$?
+cp -r "$w/interface" "$w/interface-own"
+build interface "$w/interface" && build interface-own "$w/interface-own" --no-olean || code=1
+LEAP_TOOLCHAIN=$set python3 -B bench/gate/interface.py "$BIN" "$w/interface" "$w/home-interface" "$w/interface-own" "$w/home-interface-own" \
+  > "$out/interface.txt" 2>&1; same=$?
+[ $code = 0 ] && [ "$(converted "$w/interface")" = 7 ] && [ "$(converted "$w/interface-own")" = 0 ] && [ $same = 0 ]
+row interface $(( $? == 0 )) "builds $code, $(converted "$w/interface") of 7 converted; $(tail -n 1 "$out/interface.txt" | cut -c1-600)"
+rm -rf "$w/interface" "$w/interface-own" "$w/home-interface" "$w/home-interface-own"
+
+(cp -r bench/gate/stock-olean/observed "$w/observed" && cd "$w/observed" && "$TC/lake" build) > "$out/observed-lake.log" 2>&1; code=$?
+# CHANGE BASE FILE EDIT WAS NOW: the importer's message, which has both values it read, before and after EDIT in Observed/FILE.lean.
+while read -r change base file edit was now; do
+  p=observed-$change-$base; cp -r "$w/observed" "$w/$p"
+  HOME_NAME=$p build "$p-before" "$w/$p" $([ $base = own ] && echo --no-olean) && grep -q "${was/,/, }" "$out/$p-before.log"; before=$?
+  sed -i "${edit//_/ }" "$w/$p/Observed/$file.lean"
+  HOME_NAME=$p build "$p" "$w/$p" $([ $base = own ] && echo --no-olean) && grep -q "${now/,/, }" "$out/$p.log"; after=$?
+  [ $code = 0 ] && [ $before = 0 ] && [ $after = 0 ]
+  row "observed-$change-$base" $(( $? == 0 )) "lake build $code; $was before: $before, $now after: $after"
+  rm -rf "$w/$p" "$w/home-$p"
+done <<'CASES'
+entry stock Stored s/key_5$/key_6/ (1,1) (0,1)
+entry own Stored s/key_5$/key_6/ (1,0) (0,0)
+mark stock Marked s/=_marked$/=_17/ (1,1) (1,0)
+CASES
+# Observed.Overlaps over the artifact of Observed.Choose, as `leap build` builds each module in a process of its own, and in the process that
+# built Observed.Choose before.
+build observed-overlaps "$w/observed" --no-olean Observed.Overlaps; apart=$(grep -o 'root [0-9]* of \[0, 1\]' "$out/observed-overlaps.log")
+link_toolchains "$w/home-observed-together"
+(cd "$w/observed" && HOME="$w/home-observed-together" LEAP_TOOLCHAIN="$set" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+  "$BIN" build-worker --plan .lake/leap/plan.json "$set" "$w/observed-together" Observed.Overlaps) > "$out/observed-together.log" 2>&1
+together=$(grep -hso 'root [0-9]* of \[0, 1\]' -r "$out/observed-together.log" "$w/observed-together" | head -1)
+[ -n "$apart" ] && [ "$apart" = "$together" ]
+row observed-overlaps $(( $? == 0 )) "over the artifact: $apart; in one process: $together"
+rm -rf "$w/observed" "$w/observed-together" "$w/home-observed-overlaps" "$w/home-observed-together"
 
 # The mixing rule, over an import leap built: bench/gate/stock-olean/mix's Mix.A built by leap alone, then the rest
 # converted over it with the same cache. Mix.Run is edited, so that leap builds it and runs Mix.Pos's converted code.

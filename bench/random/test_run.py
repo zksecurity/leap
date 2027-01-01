@@ -31,7 +31,7 @@ def answer(word: str, by: str, severity: str = 'information') -> str:
 
 
 class RunTest(unittest.TestCase):
-    def run_with(self, leap: str = '', stock: str = '', accepted: str = '[]', args: tuple[str, ...] = ()) -> tuple[subprocess.CompletedProcess[str], list[dict[str, str]]]:
+    def run_with(self, leap: str = '', stock: str = '', accepted: str = '[]', args: tuple[str, ...] = (), native: str = '') -> tuple[subprocess.CompletedProcess[str], list[dict[str, str]]]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             here = root / 'bench/random'
@@ -42,6 +42,9 @@ class RunTest(unittest.TestCase):
             (root / 'leap/lean-meta').mkdir(parents=True)
             (root / 'leap/lean-meta/lean-toolchain').write_text('leanprover/lean4:v4.0.0\n')
             (root / 'bench/leap-toolchain.sh').write_text(f'echo {root}\n')
+            (root / 'leap/native.sh').write_text(native or f'[ "$LEAP_TOOLCHAIN" = {root} ] && touch {root}/library\n')
+            # leap answers only with its native library.
+            leap = f"if not os.path.exists('{root}/library'): status = 1; answers = []; print('no native library', file=sys.stderr)\n{leap}"
             for file, wrong in (('elan/toolchains/leanprover--lean4---v4.0.0/bin/lean', stock), ('leap/target/release/leap-elab', leap)):
                 (root / file).parent.mkdir(parents=True)
                 (root / file).write_text(LEAN.format(wrong=wrong))
@@ -109,6 +112,10 @@ class RunTest(unittest.TestCase):
     def test_programs_that_do_not_answer_are_no_comparison(self) -> None:
         self.assert_no_comparison('stock does not answer', stock='answers = []', leap='answers = []')
         self.assert_no_comparison('leap does not answer: exit status 1', leap="status = 1; answers = []; print('no toolchain set', file=sys.stderr)")
+
+    def test_a_native_library_that_is_not_made_is_no_comparison(self) -> None:
+        self.assert_no_comparison('native.sh', native='exit 1')
+        self.assert_no_comparison('leap does not answer: exit status 1', native='true')
 
     def test_a_prelude_that_stock_speaks_about_is_no_comparison(self) -> None:
         self.assert_no_comparison('stock on the prelude', stock="answers += [] if text.startswith('#check') else [(1, 'warning', 'unused')]")

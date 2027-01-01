@@ -742,7 +742,8 @@ impl<C: Core> Elab<C> {
         }
         let parent = names.prefix(name);
         let c = self.m.find(parent)?;
-        if c.unsafe_ || !matches!(c.kind, Kind::Def { .. }) {
+        // `Environment.isSafeDefinition`: an axiom in the exported view if its body isn't exposed.
+        if c.unsafe_ || !matches!(c.kind, Kind::Def { .. }) || (self.exporting() && !self.has_exposed_body(parent)) {
             return None;
         }
         let unfolding = suffix.ends_with("_unfolding");

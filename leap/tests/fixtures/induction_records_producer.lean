@@ -138,29 +138,27 @@ def oneD (n : Nat) : Nat := if n = 0 then 0 else oneD (n - 1)
 termination_by n
 decreasing_by all_goals (simp_wf; omega)
 
-end Local
-
-theorem Local.theorem_asks : True := by
+theorem theorem_asks : True := by
   have := @Local.byTheorem.induct
   have := @Local.byTheorem.induct_unfolding
   trivial
 
-def Local.defAsks : Nat := by
+def defAsks : Nat := by
   have := @Local.byDef.induct
   have := @Local.byDef.induct_unfolding
   exact 1
 
-theorem Local.theorem_asks_first : True := by
+theorem theorem_asks_first : True := by
   have := @Local.byTheoremThenDef.induct
   trivial
-def Local.defAsksSecond : Nat := by
+def defAsksSecond : Nat := by
   have := @Local.byTheoremThenDef.induct
   exact 1
 
-def Local.defAsksFirst : Nat := by
+def defAsksFirst : Nat := by
   have := @Local.byDefThenTheorem.induct
   exact 1
-theorem Local.theorem_asks_second : True := by
+theorem theorem_asks_second : True := by
   have := @Local.byDefThenTheorem.induct
   trivial
 
@@ -168,42 +166,44 @@ example : True := by
   have := @Local.byExample.induct
   trivial
 
-instance Local.instanceAsks : Inhabited (Fin 1) := ⟨by
+instance instanceAsks : Inhabited (Fin 1) := ⟨by
   have := @Local.byInstance.induct
   exact 0⟩
 
-theorem Local.fun_induction_asks (n acc : Nat) : Local.byFunInduction n acc = n + acc := by
+theorem fun_induction_asks (n acc : Nat) : Local.byFunInduction n acc = n + acc := by
   fun_induction Local.byFunInduction n acc <;> omega
 
 set_option Elab.async false in
-theorem Local.sync_theorem_asks : True := by
+theorem sync_theorem_asks : True := by
   have := @Local.bySyncTheorem.induct
   trivial
 
-theorem Local.mutual_theorem_asks : True := by
+theorem mutual_theorem_asks : True := by
   have := @Local.evenT.induct
   have := @Local.oneT.induct
   trivial
-def Local.mutualDefAsks : Nat := by
+def mutualDefAsks : Nat := by
   have := @Local.evenD.mutual_induct
   have := @Local.oneD.induct_unfolding
   exact 1
 
-theorem Local.theorem_asks_before_again : True := by
+theorem theorem_asks_before_again : True := by
   have := @Local.byTheoremThenAgain.induct
   trivial
-def Local.defAsksAgain : Nat := by
+def defAsksAgain : Nat := by
   first
   | have := @Local.byTheoremThenAgain.induct
     fail
   | have := @Local.byTheoremThenAgain.induct
     exact 1
 
-theorem Local.theorem_asks_before_failure : True := by
+theorem theorem_asks_before_failure : True := by
   have := @Local.byTheoremThenFailure.induct
   trivial
-def Local.defAsksInVain : Nat := by
+def defAsksInVain : Nat := by
   first
   | have := @Local.byTheoremThenFailure.induct
     fail
   | exact 1
+
+end Local

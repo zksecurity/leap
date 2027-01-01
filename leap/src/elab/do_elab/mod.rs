@@ -459,7 +459,7 @@ impl<C: Core> Elab<C> {
     /// Give source occurrences the underlying type while the surrounding state carries `Erased α`.
     fn with_erased_projections<'v>(&mut self, ctx: &DoCtx<C>, mut vars: impl Iterator<Item = &'v Syntax>, info: bool, k: impl FnOnce(&mut Self) -> R<Expr>) -> R<Expr> {
         let Some(ident) = vars.next() else { return k(self); };
-        let name = ident.ident_name().unwrap();
+        let name = ident.get_id();
         let carried = self.do_local(name)?;
         let carried_id = self.m.fvar_id(carried);
         // `let_expr`'s `instantiateMVarsIfMVarApp`: a type whose head is a metavariable is instantiated first.
@@ -1226,7 +1226,7 @@ impl<C: Core> Elab<C> {
     }
 
     fn make_bind_fallback_cont(id: Syntax, ety: Expr, mutable: bool, next_dec: DoCont<C>) -> DoCont<C> {
-        let x = id.ident_name().expect("do binder is an identifier");
+        let x = id.get_id();
         let k: DoK<C> = Rc::new(move |me: &mut Self, ctx: &DoCtx<C>| {
             let fvar = me.do_local(x)?;
             me.add_local_var_info(&id, fvar);

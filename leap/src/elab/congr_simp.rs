@@ -326,7 +326,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// `mkCongrSimpCore?`'s `mkProof`: `Eq.rec` along each rewritten argument's equation, `Subsingleton.elim` for a
-    /// resynthesized instance, `Eq.refl` at the end.
+    /// resynthesized instance, `Eq.refl` at the end. Its binders are the statement's (`withNext`).
     fn congr_simp_proof(&mut self, ty: Expr, kinds: &[Kind]) -> R<Expr> {
         let saved = self.m.lctx();
         let r = self.congr_simp_proof_go(ty, kinds, 0);
@@ -340,8 +340,8 @@ impl<C: Core> Elab<C> {
             let u = self.m.get_level(alpha)?;
             return Ok(self.mk_const_app("Eq.refl", &[u], &[alpha, lhs]));
         }
-        let E::Pi(xn, _, xd, rest) = self.m.st_ref().get(ty) else { return crate::meta::err("congr_simp: a binder expected") };
-        let x = self.m.push_local(xn, xd, None, BI::Default, false);
+        let E::Pi(xn, xb, xd, rest) = self.m.st_ref().get(ty) else { return crate::meta::err("congr_simp: a binder expected") };
+        let x = self.m.push_local(xn, xd, None, xb, false);
         let rest = self.m.st().instantiate1(rest, x);
         match kinds[i] {
             Kind::Fixed | Kind::Cast => {
@@ -349,27 +349,27 @@ impl<C: Core> Elab<C> {
                 self.m.mk_lambda(&[x], p)
             }
             Kind::Eq => {
-                let E::Pi(rn, _, rd, r2) = self.m.st_ref().get(rest) else { return crate::meta::err("congr_simp: a binder expected") };
+                let E::Pi(rn, rb, rd, r2) = self.m.st_ref().get(rest) else { return crate::meta::err("congr_simp: a binder expected") };
                 let alpha = self.m.infer(x)?;
                 let u = self.m.get_level(alpha)?;
                 let refl = self.mk_const_app("Eq.refl", &[u], &[alpha, x]);
                 let E::Pi(_, _, _, r3) = self.m.st_ref().get(r2) else { return crate::meta::err("congr_simp: a binder expected") };
                 let sub = self.m.st().instantiate_rev(r3, &[x, refl]);
                 let proof_sub = self.congr_simp_proof_go(sub, kinds, i + 1)?;
-                let rhs = self.m.push_local(rn, rd, None, BI::Default, false);
+                let rhs = self.m.push_local(rn, rd, None, rb, false);
                 let r2 = self.m.st().instantiate1(r2, rhs);
-                let E::Pi(hn, _, hd, r3) = self.m.st_ref().get(r2) else { return crate::meta::err("congr_simp: a binder expected") };
-                let heq = self.m.push_local(hn, hd, None, BI::Default, false);
+                let E::Pi(hn, hb, hd, r3) = self.m.st_ref().get(r2) else { return crate::meta::err("congr_simp: a binder expected") };
+                let heq = self.m.push_local(hn, hd, None, hb, false);
                 let body = self.m.st().instantiate1(r3, heq);
                 let motive = self.m.mk_lambda(&[rhs, heq], body)?;
                 let rec = self.mk_const_app("Eq.rec", &[LevelStore::ZERO, u], &[alpha, x, motive, proof_sub, rhs, heq]);
                 self.m.mk_lambda(&[x, rhs, heq], rec)
             }
             Kind::Subsingleton => {
-                let E::Pi(rn, _, rd, r2) = self.m.st_ref().get(rest) else { return crate::meta::err("congr_simp: a binder expected") };
+                let E::Pi(rn, rb, rd, r2) = self.m.st_ref().get(rest) else { return crate::meta::err("congr_simp: a binder expected") };
                 let sub = self.m.st().instantiate1(r2, x);
                 let proof_sub = self.congr_simp_proof_go(sub, kinds, i + 1)?;
-                let rhs = self.m.push_local(rn, rd, None, BI::Default, false);
+                let rhs = self.m.push_local(rn, rd, None, rb, false);
                 let body = self.m.st().instantiate1(r2, rhs);
                 let motive = self.m.mk_lambda(&[rhs], body)?;
                 let heq = self.mk_app_m("Subsingleton.elim", &[x, rhs])?;

@@ -119,7 +119,7 @@ lean_rt::prim! {
         }
         let native = {
             let e = rt.elab();
-            e.m.find(name).is_none() && e.reserved_name(name).is_some()
+            e.m.find(name).is_none() && e.is_reserved_in(name, checked_env.exporting())
         };
         let parent = rt.elab().m.st_ref().names.prefix(name);
         if !native || super::env::hidden(rt, checked_env, parent) {
@@ -553,7 +553,8 @@ fn reserved_in<C: Core>(rt: &mut Rt<MetaHost<C>>, env: Obj<Any>, lname: Obj<lean
     }
     let name = native_name_ref(&mut rt.host, lname.borrow());
     let parent = rt.elab().m.st_ref().names.prefix(name);
-    if rt.elab().reserved_name(name).is_some() && !super::env::hidden(rt, super::env::Env::of(env.borrow())?, parent) {
+    let checked = super::env::Env::of(env.borrow())?;
+    if rt.elab().is_reserved_in(name, checked.exporting()) && !super::env::hidden(rt, checked, parent) {
         return Ok(true);
     }
     rt.fallback_fn((env, lname))

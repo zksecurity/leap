@@ -312,7 +312,7 @@ impl<C: Core> Elab<C> {
             for i in 0..n_alts {
                 let ai = &mi.alt_infos[i];
                 let alt_ty = self.m.fdecl(self.m.fvar_id(alts[i])).ty;
-                let overlapping: Vec<usize> = mi.overlaps.iter().filter(|(k, _)| *k as usize == i).flat_map(|(_, v)| v.iter().map(|&j| j as usize)).collect();
+                let overlapping = crate::info::overlapping(&mi.overlaps, i);
                 let saved2 = self.m.lctx();
                 let r = (|| {
                     let (ys, _eqs, rhs_args, alt_result) = self.forall_alt_telescope(alt_ty, ai.num_fields as usize, ai.has_unit_thunk, num_discr_eqs)?;
@@ -462,7 +462,7 @@ impl<C: Core> Elab<C> {
             };
             let ai = &mi.alt_infos[alt_idx];
             let alt_ty = self.m.fdecl(self.m.fvar_id(alts[alt_idx])).ty;
-            let overlapping: Vec<usize> = mi.overlaps.iter().filter(|(k, _)| *k as usize == alt_idx).flat_map(|(_, v)| v.iter().map(|&j| j as usize)).collect();
+            let overlapping = crate::info::overlapping(&mi.overlaps, alt_idx);
             let saved2 = self.m.lctx();
             let r = (|| {
                 // `forallAltVarsTelescope`: the pattern variables, the discriminant equations left in the type.
