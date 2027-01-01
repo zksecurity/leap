@@ -58,7 +58,7 @@ fn congr_view<C: Core>(rt: &mut Rt<H<C>>, state: Obj<CongrTheorems>) -> R<CongrV
 pub(super) type CongrTheorems = lean::SMap<lean::Name, lean_rt::view::List<lean::MetaSimpCongrTheorem>>;
 
 /// A Lean function a native simp run calls (a closure, one reference held). It runs in the run's `LeanEnv`, or, for
-/// a native simp tactic's run, in a context made for each call with the run's configuration.
+/// a native simp tactic's run, in the run's contexts and states of its own (`LeanFrame`).
 pub struct LeanFn {
     f: Obj,
 }
@@ -80,6 +80,54 @@ pub struct LeanThms {
     thms: Obj<Array<lean::MetaSimpTheorems>>,
     version: u32,
     full: Obj<Array<lean::MetaSimpTheorems>>,
+}
+
+impl LeanThms {
+    /// Whether they were made from the simp sets `ctx` has.
+    fn of_sets(&self, ctx: &SimpCtx) -> bool {
+        self.base == ctx.base && self.sets == ctx.sets
+    }
+}
+
+/// What the Lean code a native simp tactic's run calls back runs in, as far as all calls share it
+/// (`Leap.SimpCallbackFrame`), with the settings it was made for. Each call runs in copies of the states, so that what
+/// one leaves in them, also one that throws or is interrupted, is in no other's.
+pub struct LeanFrame {
+    frame: Obj<lean::SimpCallbackFrame>,
+    settings: FrameSettings,
+}
+
+/// The native elaborator's settings a `LeanFrame` is made from. Lean code that the run calls back can change them for the steps it
+/// continues the run with (`withOptions`, `withReducible`).
+struct FrameSettings {
+    cfg: SimpCfg,
+    user_config: Option<Obj<lean::Options>>,
+    config_key: u64,
+    options: Obj<lean::Options>,
+    main_module: Name,
+    namespace: Name,
+    opens: Obj<lean_rt::view::List<lean::OpenDecl>>,
+    /// The syntax of the running tactic, where the messages and errors of Lean code are shown.
+    reference: crate::syntax::Syntax,
+    max_rec_depth: Option<u64>,
+    init_heartbeats: u64,
+    suppress_elab_errors: bool,
+    /// Whether deprecated declarations are reported, and only the ones the user wrote.
+    check_deprecated: (bool, bool),
+}
+
+impl PartialEq for FrameSettings {
+    fn eq(&self, o: &Self) -> bool {
+        let same_user = match (&self.user_config, &o.user_config) {
+            (Some(a), Some(b)) => a.borrow().same(b.borrow()),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        same_user && self.cfg == o.cfg && self.config_key == o.config_key && self.options.borrow().same(o.options.borrow())
+            && self.main_module == o.main_module && self.namespace == o.namespace && self.opens.borrow().same(o.opens.borrow())
+            && std::sync::Arc::ptr_eq(&self.reference.0, &o.reference.0) && self.reference.1 == o.reference.1
+            && self.max_rec_depth == o.max_rec_depth && self.init_heartbeats == o.init_heartbeats
+            && self.suppress_elab_errors == o.suppress_elab_errors && self.check_deprecated == o.check_deprecated
+    }
 }
 
 /// A `SimpM` and `MetaM` context: methods, `Simp.Context`, `Simp.State` reference, `Meta.Context`, `Meta.State`
@@ -115,6 +163,15 @@ struct SimpEnv {
 impl SimpEnv {
     fn id(self: &Rc<Self>) -> usize {
         Rc::as_ptr(self) as usize
+    }
+
+    /// The context of the run's callbacks in a step with which Lean code continues it: the run's methods and states, and the caller's Meta and Core
+    /// contexts `m`.
+    fn continued(&self, m: boundary::MetaRefs<'_>) -> SimpEnv {
+        SimpEnv {
+            methods: self.methods.clone(), sctx: self.sctx.clone(), sref: self.sref.clone(), meta_ctx: m.ctx.to_owned(),
+            ms_ref: m.sref.to_owned(), core_ctx: m.cctx.to_owned(), cs_ref: m.csref.to_owned(), last_meta_ctx: std::cell::RefCell::new(None),
+        }
     }
 }
 
@@ -1511,7 +1568,13 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
         }
     };
     let refs = args.m;
-    let env = SimpEnv { methods: args.methods.clone().erase(), sctx: args.ctx.clone(), sref, meta_ctx,
+    // `SimpM.run`'s `setLctxInitIndices`.
+    let sctx = {
+        let mut s = args.ctx.clone().into_mut();
+        s.set_lctx_init_indices(refs.ctx.lctx().decls().size().to_owned());
+        s.into_obj()
+    };
+    let env = SimpEnv { methods: args.methods.clone().erase(), sctx, sref, meta_ctx,
         ms_ref: refs.sref.to_owned(), core_ctx: refs.cctx.to_owned(), cs_ref: refs.csref.to_owned(), last_meta_ctx: std::cell::RefCell::new(None) };
     let old = refs.enter(rt)?;
     let senv = Rc::new(env);
@@ -1536,6 +1599,7 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
             Ok(m) => m,
             Err(why) => return Ok(SimpRunOut::Fallback(why)),
         };
+        let reference = reference_of(rt, refs.cctx.ref_())?;
         let run = senv.id();
         state::run_entered(rt, run);
         let t = if prof { crate::instr::count() } else { 0 };
@@ -1549,12 +1613,21 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
         // What the native simp adds for Lean code (`mkAuxLemma`, realizations) uses the caller's environment and generator.
         let outer_core = rt.host.replace_core_state(Some(refs.csref.to_owned()));
         let reader = boundary::enter_core(rt, refs.cctx, refs.csref);
+        let names = super::scopes::enter_names(rt, refs.cctx.to_cold());
         // In the caller's options (`diagnostics` decides what the run counts).
         let r = reader.and_then(|reader| {
             let r = lean_rt::calls::core_options(rt, refs.cctx)
-                .and_then(|opts| super::options::with_native(rt, opts, |rt| native_simp(rt, &mut m, &senv, args.e.borrow())));
+                .and_then(|opts| super::traces::with_core_traces(rt, refs.csref, |rt| super::options::with_native(rt, opts, |rt| {
+                    let outer = match rt.elab().enter_ref(&reference) {
+                        Ok(outer) => outer,
+                        Err(ex) => return Err(ex),
+                    };
+                    let r = native_simp(rt, &mut m, &senv, args.e.borrow());
+                    rt.elab().leave_ref(outer, r)
+                }))?);
             boundary::leave_core(rt, refs.csref, reader).and(r)
         });
+        super::scopes::set_names(rt, names);
         rt.host.replace_core_state(outer_core);
         let t_simp = if prof { crate::instr::count() } else { 0 };
         let rec = if matches!(&r, Ok(Ok(_))) {
@@ -1824,78 +1897,151 @@ fn lean_opt_expr<C: Core>(rt: &mut Rt<H<C>>, e: Option<Expr>) -> Obj<Opt<lean::E
     }
 }
 
-/// Call `h` on `arg` (borrowed) with its `SimpM` context, the engine's local context, metavariable context and
-/// discharge depth: the value of its result.
-/// `callback` for a simproc a native simp tactic uses: in a `SimpM` context made for the call (`Leap.simpCallbackEnv`)
-/// over the engine's state, the run's own synchronized versions set aside meanwhile.
+/// The settings Lean code called back now runs in.
+fn frame_settings<C: Core>(rt: &mut Rt<H<C>>, ctx: &SimpCtx) -> R<FrameSettings> {
+    let options = super::options::caller(rt)?;
+    let opens = rt.elab().command.scope.opens.clone();
+    let opens = super::scopes::open_decls_cached(&mut rt.host, &opens);
+    let e = rt.elab();
+    Ok(FrameSettings {
+        cfg: ctx.cfg, user_config: ctx.user_config.as_ref().map(|o| o.0.clone()), config_key: e.m.meta_config_key_at(ctx.lean_transparency), options,
+        main_module: crate::elab::hygiene::quot_context(e.main_module()), namespace: e.command.scope.ns, opens, reference: e.get_ref().clone(),
+        max_rec_depth: e.m.recursion_depth().limit, init_heartbeats: e.m.hb_core_init(), suppress_elab_errors: e.suppress_elab_errors,
+        check_deprecated: (e.check_deprecated != crate::elab::DeprecationCheck::None, e.check_deprecated == crate::elab::DeprecationCheck::UserWritten),
+    })
+}
+
+/// What the run's callbacks share (`LeanFrame`), for the settings now; `env` is the environment now.
+fn lean_frame<C: Core>(rt: &mut Rt<H<C>>, ctx: &mut SimpCtx, env: Ref<'_>) -> R<crate::meta::R<Rc<LeanFrame>>> {
+    let settings = frame_settings(rt, ctx)?;
+    if let Some(kept) = ctx.lean_frame.as_ref().filter(|f| f.settings == settings) {
+        return Ok(Ok(kept.clone()));
+    }
+    let user = match &settings.user_config {
+        Some(options) => options.clone(),
+        None => lean_rt::calls::options_empty(rt)?,
+    };
+    let main_module = super::syntax::lean_name_owned(&mut rt.host, settings.main_module);
+    let namespace = super::syntax::lean_name_owned(&mut rt.host, settings.namespace);
+    let max_rec_depth = settings.max_rec_depth.map_or(Obj::none(), |n| Obj::some(Obj::<Nat>::of_u64(n)));
+    let reference = super::syntax::to_lean_owned(&mut rt.host, &settings.reference);
+    let (check, user_written) = settings.check_deprecated;
+    let made = lean_rt::calls::simp_callback_frame(rt, env.to_owned(), lean_config(&settings.cfg), user, settings.options.borrow(), super::trace_classes().borrow(),
+        main_module, namespace, settings.opens.clone(), max_rec_depth, settings.config_key, reference, check, user_written, Erased)?;
+    let made = super::io_value(rt, made, "simp's callback contexts")?;
+    let frame = match made.borrow().view() {
+        lean::ExceptView::Error(e) => return Ok(Err(crate::meta::Ex::error(e.field0().as_str().to_string()))),
+        lean::ExceptView::Ok(f) => {
+            // Each call has the environment of its time.
+            let mut f = f.field0().to_owned().into_mut();
+            f.update_core_state(|s| {
+                let mut s = s.into_mut();
+                s.set_env(Obj::scalar(0));
+                s.into_obj()
+            });
+            f.into_obj()
+        }
+    };
+    let kept = Rc::new(LeanFrame { frame, settings });
+    ctx.lean_frame = Some(kept.clone());
+    Ok(Ok(kept))
+}
+
+/// Call `f` on `root` for a simproc a native simp tactic uses: in the run's `SimpM` contexts (`LeanFrame`) and states
+/// of the call's own over the engine's state, the run's own synchronized versions set aside meanwhile.
 fn native_callback<C: Core, T>(rt: &mut Rt<H<C>>, f: &Obj, ctx: &mut SimpCtx, root: Expr) -> R<crate::meta::R<Obj<T>>> {
+    if let Err(ex) = rt.elab().retain_meta_traces() { return Ok(Err(ex)); }
     let outer = rt.host.sync.suspend();
     let r = (|| -> R<crate::meta::R<Obj<T>>> {
         let mut roots = vec![root];
-        let same_sets = |t: &LeanThms| t.base == ctx.base && t.sets == ctx.sets;
-        let current = ctx.lean_thms.as_ref().filter(|t| same_sets(t) && t.version == ctx.overlay_version).map(|t| t.full.clone());
-        let mk = match current {
-            Some(_) => {
+        let current = ctx.lean_thms.as_ref().filter(|t| t.of_sets(ctx) && t.version == ctx.overlay_version).map(|t| t.full.clone());
+        // The run's theorems, or the overlay to make them from.
+        let thms = match current {
+            Some(thms) => {
                 callback_thms_roots(rt, ctx, 0, &mut roots);
-                Obj::scalar(0)
+                Ok(thms)
             }
-            None => {
-                let inputs = callback_thms_inputs(rt, ctx, &mut roots)?;
-                callback_thms_closure(rt, inputs)?
-            }
+            None => Err(callback_thms_inputs(rt, ctx, &mut roots)?),
         };
         let c = rt.elab().m.lctx();
         let epoch0 = rt.host.exts.newest_epoch();
-        let spec = super::frame::callback_spec(rt, super::frame::FrameIn { lctx: c, roots: &roots, ref_stx: Obj::<lean_rt::views::Syntax>::missing(), command: false })?;
-        let env0 = env::State::of(spec.borrow().env());
-        let config = lean_config(&ctx.cfg);
-        let user = match &ctx.user_config {
-            Some(options) => options.0.clone(),
-            None => lean_rt::calls::options_empty(rt)?,
+        let start = super::frame::callback_start(rt, c, &roots)?;
+        let env0 = start.env;
+        let shared = match lean_frame(rt, ctx, env0.ref_handle())? {
+            Ok(shared) => shared,
+            Err(ex) => return Ok(Err(ex)),
         };
-        let cached = match ctx.lean_thms.as_ref().filter(|t| same_sets(t)) {
-            Some(t) => Obj::some(t.thms.clone()),
-            None => Obj::none(),
-        };
-        let full = match &current {
-            Some(t) => Obj::some(t.clone()),
-            None => Obj::none(),
+        let thms = match thms {
+            Ok(thms) => thms,
+            Err(CallbackThms { sets, has_base, thms, unfold, erased }) => {
+                let cached = match ctx.lean_thms.as_ref().filter(|t| t.of_sets(ctx)) {
+                    Some(t) => Obj::some(t.thms.clone()),
+                    None => Obj::none(),
+                };
+                let made = lean_rt::calls::callback_simp_theorems(rt, env0.ref_handle().to_owned(), sets.borrow(), has_base, thms.borrow(), unfold.borrow(), erased.borrow(), cached, Erased)?;
+                let full = made.borrow().fst().to_owned();
+                ctx.lean_thms = Some(LeanThms {
+                    sets: ctx.sets.clone(), base: ctx.base, thms: made.borrow().snd().to_owned(), version: ctx.overlay_version, full: full.clone(),
+                });
+                full
+            }
         };
         let initial_messages = super::messages::current_logs(rt)?;
-        let ex = lean_rt::calls::simp_callback_env(rt, config, user, full.borrow(), cached, mk, spec, Erased)?;
-        let result = super::io_value(rt, ex, "simp's callback environment")?;
-        // `Except String (MethodsRef × Context × … × IO.Ref Core.State × SimpTheoremsArray × SimpTheoremsArray)`.
-        let t = match result.borrow().view() {
-            lean::ExceptView::Error(e) => return Ok(Err(crate::meta::Ex::error(e.field0().as_str().to_string()))),
-            lean::ExceptView::Ok(t) => t.field0(),
+        let shared = shared.frame.borrow();
+        let core_state = {
+            let mut s = shared.core_state().to_owned().into_mut();
+            s.set_env(env0.ref_handle().to_owned());
+            s.set_next_macro_scope(Obj::<Nat>::of_u64(start.next_macro_scope));
+            s.update_ngen(|names| {
+                let mut names = names.into_mut();
+                names.set_idx(Obj::<Nat>::small(start.first_name));
+                names.into_obj()
+            });
+            s.set_aux_decl_n_gen(boundary::decl_ngen(&mut rt.host));
+            s.set_messages(initial_messages.log());
+            s.set_snapshot_tasks(initial_messages.tasks());
+            if !rt.elab().info.enabled {
+                s.update_info_state(|i| {
+                    let mut i = i.into_mut();
+                    i.set_enabled(false);
+                    i.into_obj()
+                });
+            }
+            s.into_obj()
         };
-        let (methods, t) = (t.fst(), t.snd());
-        let (sctx, t) = (t.fst(), t.snd());
-        let (sref, t) = (t.fst(), t.snd());
-        let (meta_ctx, t) = (t.fst(), t.snd());
-        let (ms_ref, t) = (t.fst(), t.snd());
-        let (core_ctx, t) = (t.fst(), t.snd());
-        let (cs_ref, t) = (t.fst(), t.snd());
-        let (sctx, meta_ctx) = with_zeta_delta_set(rt, ctx, sctx, meta_ctx)?;
+        let info = core_state.borrow().info_state().to_owned();
+        let meta_state = {
+            let mut s = shared.meta_state().to_owned().into_mut();
+            s.set_mctx(start.mctx);
+            s.into_obj()
+        };
+        let core_ctx = {
+            let mut c = shared.core_context().to_owned().into_mut();
+            c.update_to_cold(|cold| {
+                let mut cold = cold.into_mut();
+                cold.set_curr_macro_scope(Obj::<Nat>::of_u64(start.curr_macro_scope));
+                cold.into_obj()
+            });
+            c.into_obj()
+        };
+        let sctx = {
+            let mut s = shared.simp_context().to_owned().into_mut();
+            s.set_simp_theorems(thms);
+            s.set_lctx_init_indices(Obj::<Nat>::small(ctx.lctx_init));
+            s.into_obj()
+        };
+        let (sctx, meta_ctx) = with_zeta_delta_set(rt, ctx, sctx, shared.meta_context().to_owned())?;
         let env = SimpEnv {
-            methods: methods.to_owned(), sctx,
-            sref: sref.as_st_ref::<lean::MetaSimpState>().map_err(lean_rt::interp::Trap)?.to_owned(),
-            meta_ctx,
-            ms_ref: ms_ref.as_st_ref::<lean::MetaState>().map_err(lean_rt::interp::Trap)?.to_owned(),
-            core_ctx: core_ctx.to_owned(),
-            cs_ref: cs_ref.as_st_ref::<lean::CoreState>().map_err(lean_rt::interp::Trap)?.to_owned(),
+            methods: shared.methods().to_owned(), sctx, sref: rt.new_ref(shared.simp_state().to_owned()), meta_ctx,
+            ms_ref: rt.new_ref(meta_state), core_ctx, cs_ref: rt.new_ref(core_state),
             last_meta_ctx: std::cell::RefCell::new(None),
         };
-        if current.is_none() {
-            ctx.lean_thms = Some(LeanThms {
-                sets: ctx.sets.clone(), base: ctx.base, thms: t.snd().to_owned(), version: ctx.overlay_version, full: t.fst().to_owned(),
-            });
-        }
-        drop(result);
         let senv = Rc::new(env);
         state::run_entered(rt, senv.id());
         let outer_core = rt.host.replace_core_state(Some(senv.cs_ref.clone()));
+        let traces = std::mem::take(&mut rt.elab().trace_scope);
         let result = callback_in(rt, f, &senv, ctx, root);
+        rt.elab().trace_scope = traces;
         rt.host.replace_core_state(outer_core);
         state::run_dropped(rt, senv.id());
         if result.is_ok() {
@@ -1905,10 +2051,27 @@ fn native_callback<C: Core, T>(rt: &mut Rt<H<C>>, f: &Obj, ctx: &mut SimpCtx, ro
             }
         }
         super::messages::finish_core(rt, initial_messages, senv.cs_ref.borrow())?;
+        take_left(rt, shared, info.borrow(), &senv)?;
         result
     })();
     state::stash_callback(rt, outer);
     r
+}
+
+/// Take up what the call that ran in `e` left in its states beside what the next call finds: traces, info trees and
+/// diagnostics, also of a call that threw. It started from the states of `shared` and the info state `info`.
+fn take_left<C: Core>(rt: &mut Rt<H<C>>, shared: Ref<'_, lean::SimpCallbackFrame>, info: Ref<'_, lean::InfoState>, e: &SimpEnv) -> R<()> {
+    let (core, meta) = (e.cs_ref.borrow().get_owned(), e.ms_ref.borrow().get_owned());
+    let (c, m, c0, m0) = (core.borrow(), meta.borrow(), shared.core_state(), shared.meta_state());
+    if c.trace_state().same(c0.trace_state()) && c.info_state().same(info) && m.diag().same(m0.diag()) {
+        return Ok(());
+    }
+    let left = lean_rt::calls::left_in_states(rt, meta.clone(), c)?;
+    let (trees, left) = (left.borrow().fst(), left.borrow().snd());
+    super::diagnostics::collect(rt, left.fst())?;
+    let trees = super::info::lean_trees(trees);
+    rt.elab().push_lean_info_trees(trees);
+    super::traces::retain_frame_traces(rt, left.snd())
 }
 
 /// The `Simp.Context` and Meta context of a callback of the run `ctx` with the run's let variables to unfold, as
@@ -1916,10 +2079,10 @@ fn native_callback<C: Core, T>(rt: &mut Rt<H<C>>, f: &Obj, ctx: &mut SimpCtx, ro
 /// context (`withTrackingZetaDeltaSet`): Lean code the run calls back (a simproc's discharger simplifying a side goal)
 /// unfolds them as the run does.
 fn with_zeta_delta_set<C: Core>(
-    rt: &mut Rt<H<C>>, ctx: &SimpCtx, sctx: Ref<'_, lean::MetaSimpContext>, meta_ctx: Ref<'_, lean::MetaContext>,
+    rt: &mut Rt<H<C>>, ctx: &SimpCtx, sctx: Obj<lean::MetaSimpContext>, meta_ctx: Obj<lean::MetaContext>,
 ) -> R<(Obj<lean::MetaSimpContext>, Obj<lean::MetaContext>)> {
     if ctx.zeta_delta_args.is_empty() {
-        return Ok((sctx.to_owned(), meta_ctx.to_owned()));
+        return Ok((sctx, meta_ctx));
     }
     let mut set = Obj::<lean::TreeImpl<lean::FVarId, Any>>::leaf();
     for &x in &ctx.zeta_delta_args {
@@ -1929,10 +2092,10 @@ fn with_zeta_delta_set<C: Core>(
     for &x in ctx.zeta_delta_args.iter().filter(|x| ctx.init_used_zeta_delta.contains(x)) {
         used = super::terms::name_set_insert_obj(used, super::handles::fvar_name(&mut rt.host, x))?;
     }
-    let mut s = sctx.to_owned().into_mut();
+    let mut s = sctx.into_mut();
     s.set_zeta_delta_set(set.clone());
     s.set_init_used_zeta_delta(used);
-    let mut m = meta_ctx.to_owned().into_mut();
+    let mut m = meta_ctx.into_mut();
     m.set_track_zeta_delta(true);
     m.set_zeta_delta_set(set);
     Ok((s.into_obj(), m.into_obj()))
@@ -2019,8 +2182,17 @@ fn sort_callback_erased<T>(entries: &mut [(u8, Option<Obj<lean::Name>>, u32, boo
     });
 }
 
+/// The run's theorem overlay as `Leap.callbackSimpTheorems` takes it.
+struct CallbackThms {
+    sets: Obj<Array<lean::Name>>,
+    has_base: bool,
+    thms: Obj<Array<lean::MetaSimpTheorem>>,
+    unfold: Obj<Array<lean::Name>>,
+    erased: Obj<Array<lean::SimpOrigin>>,
+}
+
 /// Encode the run's theorem overlay, putting each proof's metavariables in the callback's frame.
-fn callback_thms_inputs<C: Core>(rt: &mut Rt<H<C>>, ctx: &SimpCtx, roots: &mut Vec<Expr>) -> R<[Obj; 5]> {
+fn callback_thms_inputs<C: Core>(rt: &mut Rt<H<C>>, ctx: &SimpCtx, roots: &mut Vec<Expr>) -> R<CallbackThms> {
     use crate::elab::simp_stats::{Origin, OriginId};
     let thms = callback_theorems(rt, ctx, 0, roots)?;
     let mut unfold_names: Vec<Obj<lean::Name>> = ctx.unfold.iter()
@@ -2029,8 +2201,8 @@ fn callback_thms_inputs<C: Core>(rt: &mut Rt<H<C>>, ctx: &SimpCtx, roots: &mut V
     sort_callback_names(&mut unfold_names);
     let mut unfold_fvars: Vec<u32> = ctx.unfold_fvars.iter().copied().collect();
     unfold_fvars.sort_unstable();
-    let mut unfold: Vec<Obj> = unfold_names.into_iter().map(Obj::erase).collect();
-    unfold.extend(unfold_fvars.into_iter().map(|x| super::handles::fvar_name(&mut rt.host, x).erase()));
+    let mut unfold = unfold_names;
+    unfold.extend(unfold_fvars.into_iter().map(|x| super::handles::fvar_name(&mut rt.host, x)));
     let mut erased_entries: Vec<_> = ctx.erased.iter().map(|&id| match id {
         OriginId::Decl(name, inv) => (0u8, Some(super::syntax::lean_name_owned(&mut rt.host, name)), 0u32, inv, Origin::Decl { name, post: true, inv }),
         OriginId::Fvar(x) => (1u8, None, x, false, Origin::Fvar(x)),
@@ -2039,16 +2211,10 @@ fn callback_thms_inputs<C: Core>(rt: &mut Rt<H<C>>, ctx: &SimpCtx, roots: &mut V
     sort_callback_erased(&mut erased_entries);
     let erased: Vec<_> = erased_entries.into_iter().map(|(_, _, _, _, origin)| lean_origin(rt, &[], &origin)).collect();
     let has_base = ctx.base.is_some_and(|base| ctx.sets.first() == Some(&base));
-    Ok([callback_names(rt, &ctx.sets).erase(), Obj::scalar(has_base as usize), Obj::<Array<lean::MetaSimpTheorem>>::array_of(thms.into_iter()).erase(),
-        Obj::<Array<Any>>::array_of(unfold.into_iter()).erase(), Obj::<Array<lean::SimpOrigin>>::array_of(erased.into_iter()).erase()])
-}
-
-/// `Leap.callbackSimpTheorems` applied to the run's theorem overlay.
-fn callback_thms_closure<C: Core>(rt: &mut Rt<H<C>>, fixed: [Obj; 5]) -> R<Obj> {
-    let f = rt.find_str("Leap.callbackSimpTheorems").expect("Leap.callbackSimpTheorems");
-    let f = super::boxed_function(rt, f)?;
-    let arity = rt.arity(f).expect("IR of Leap.callbackSimpTheorems");
-    Ok(lean_rt::obj::Obj::closure_of(f, arity, fixed.into()))
+    Ok(CallbackThms {
+        sets: callback_names(rt, &ctx.sets), has_base, thms: Obj::array_of(thms.into_iter()),
+        unfold: Obj::array_of(unfold.into_iter()), erased: Obj::array_of(erased.into_iter()),
+    })
 }
 
 /// Lean's `withNewLemmas` extends the first theorem set in the reader context too:
@@ -2084,7 +2250,8 @@ fn callback<C: Core, T>(rt: &mut Rt<H<C>>, h: &LeanFn, ctx: &mut SimpCtx, root: 
     match ctx.lean_env.clone() {
         Some(e) => {
             let initial = super::messages::resume_core(rt, e.run.cs_ref.borrow())?;
-            let result = callback_in(rt, &h.f, &e.run, ctx, root);
+            if let Err(ex) = rt.elab().retain_meta_traces() { return Ok(Err(ex)); }
+            let result = super::traces::with_lean_code(rt, e.run.cs_ref.borrow(), |rt| callback_in(rt, &h.f, &e.run, ctx, root));
             super::messages::finish_core(rt, initial, e.run.cs_ref.borrow())?;
             result
         }
@@ -2498,12 +2665,32 @@ fn active_run<C: Core, T>(rt: &Rt<H<C>>, methods: Ref<'_, T>) -> Option<usize> {
     rt.host.simp_runs.iter().rposition(|r| r.methods == methods.addr())
 }
 
+/// The reference of the Lean code that continues the run `ctx`, with the Core context `cctx`: the one the run called it with, or one it set (`withRef`).
+fn caller_reference<C: Core>(rt: &mut Rt<H<C>>, ctx: &SimpCtx, cctx: Ref<'_, lean::CoreContext>) -> R<crate::syntax::Syntax> {
+    match &ctx.lean_frame {
+        Some(f) if f.frame.borrow().core_context().ref_().same(cctx.ref_()) => Ok(f.settings.reference.clone()),
+        None if ctx.lean_env.as_ref().is_some_and(|e| e.run.core_ctx.borrow().ref_().same(cctx.ref_())) => Ok(rt.elab().get_ref().clone()),
+        _ => reference_of(rt, cctx.ref_()),
+    }
+}
+
+/// The reference `s` of Lean code, converted once while the calls come with the same one.
+fn reference_of<C: Core>(rt: &mut Rt<H<C>>, s: Ref<'_, lean::Syntax>) -> R<crate::syntax::Syntax> {
+    if let Some((lean, native)) = &rt.host.simp_reference && lean.borrow().same(s) { return Ok(native.clone()); }
+    let native = super::syntax::of_lean(&mut rt.host, s.erase())?;
+    rt.host.simp_reference = Some((s.to_owned(), native.clone()));
+    Ok(native)
+}
+
 /// Run `f` on the native run `ctx` with the step's expression `e` and its `MetaM` references `m` (borrowed) as
 /// `mainCore` runs the native simp: Lean's metavariable context synchronized in, and back with what the engine added
 /// (`roots` of the value).
 fn continue_run<'a, C: Core, T>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: boundary::MetaRefs<'a>, active: usize, roots: impl Fn(&T) -> Vec<Expr>,
     f: impl FnOnce(&mut Elab<C>, &mut SimpCtx, Expr) -> crate::meta::R<T>) -> R<(boundary::ExitedMeta<'a>, crate::meta::R<T>)> {
     let old = m.enter(rt)?;
+    let trees = boundary::info_mark(rt);
+    let recording = m.csref.with_value(rt, |st| st.info_state().enabled());
+    let recording = std::mem::replace(&mut rt.elab().info.enabled, recording);
     // The step's callbacks continue the caller's context: a run's callbacks through the run's callback context, a
     // native simp tactic's through its callback frames. The caller then goes on from what they left of it.
     enum Callers {
@@ -2511,6 +2698,13 @@ fn continue_run<'a, C: Core, T>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: bo
         Frames(usize, Obj<lean_rt::views::MetavarContext>, u64),
     }
     let mut ctx = std::mem::take(&mut rt.host.simp_runs[active].ctx);
+    let transparency = std::mem::replace(&mut ctx.lean_transparency, rt.elab().m.transparency());
+    // The callbacks of a run that Lean code started have its contexts. In the step they have the caller's, which can have changed them.
+    let reference = caller_reference(rt, &ctx, m.cctx);
+    let outer_env = ctx.lean_env.clone();
+    if let Some(e) = &mut ctx.lean_env {
+        e.run = Rc::new(e.run.continued(m));
+    }
     let callers = match ctx.lean_env.as_ref().map(|e| e.run.id()) {
         Some(run) => {
             state::run_entered(rt, run);
@@ -2527,10 +2721,21 @@ fn continue_run<'a, C: Core, T>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: bo
     let r = super::overlay::with_core(rt, m.csref, |rt| {
         Ok(match boundary::enter_core(rt, m.cctx, m.csref) {
             Ok(reader) => {
-                let r = match to_expr_here(rt, e) {
-                    Ok(e) => f(rt.elab(), &mut ctx, e),
-                    Err(t) => Err(crate::meta::Ex::error(format!("meta layer: {}", t.0))),
-                };
+                // With the options, the names and the reference of the caller, which can have changed them since the run called it, and with its
+                // traces after the caller's.
+                let names = super::scopes::enter_names(rt, m.cctx.to_cold());
+                let r = (|| {
+                    let reference = reference?;
+                    let (opts, outer) = (lean_rt::calls::core_options(rt, m.cctx)?, super::options::caller(rt)?);
+                    let traces = (!opts.borrow().same(outer.borrow())).then(|| ctx.replace_traces(Default::default()));
+                    let r = super::traces::with_core_traces(rt, m.csref, |rt| super::options::with_native(rt, opts, |rt| {
+                        let e = to_expr_here(rt, e)?;
+                        Ok(rt.elab().with_ref(&reference, |elab| f(elab, &mut ctx, e)))
+                    })).and_then(|r| r).and_then(|r| r);
+                    if let Some(traces) = traces { ctx.replace_traces(traces); }
+                    r
+                })().unwrap_or_else(|t: lean_rt::interp::Trap| Err(crate::meta::Ex::error(format!("meta layer: {}", t.0))));
+                super::scopes::set_names(rt, names);
                 if let Err(t) = boundary::leave_core(rt, m.csref, reader) {
                     Err(crate::meta::Ex::error(format!("meta layer: {}", t.0)))
                 } else {
@@ -2541,8 +2746,10 @@ fn continue_run<'a, C: Core, T>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: bo
         })
     }).unwrap_or_else(|t| Err(crate::meta::Ex::error(format!("meta layer: {}", t.0))));
     rt.host.replace_core_state(outer_core);
+    ctx.lean_transparency = transparency;
+    let step_env = std::mem::replace(&mut ctx.lean_env, outer_env);
     rt.host.simp_runs[active].ctx = ctx;
-    let m = match callers {
+    let left = match callers {
         Callers::Run(run) => state::run_left(rt, run),
         Callers::Frames(n, v0, caller) => {
             state::truncate(rt, n);
@@ -2552,8 +2759,11 @@ fn continue_run<'a, C: Core, T>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: bo
             }
         }
     };
+    drop(step_env);
+    rt.elab().info.enabled = recording;
     let rs = r.as_ref().map(&roots).unwrap_or_default();
-    let caller = boundary::leave_from(rt, old, &rs, m)?;
+    let caller = boundary::leave_from(rt, old, &rs, left)?;
+    boundary::hand_info_trees(rt, trees, m)?;
     Ok((caller, r))
 }
 

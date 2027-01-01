@@ -94,6 +94,7 @@ Lean.Meta.Simp.Stats as MetaSimpStats
 Lean.Meta.InstanceEntry
 Lean.Meta.Instances
 Leap.FrameSpec as FrameSpec
+Leap.SimpCallbackFrame as SimpCallbackFrame
 Leap.Out as FrameOut
 EST.Out as EstOut
 Except
@@ -177,6 +178,7 @@ Lean.ScopedEnvExtension.State as ScopedState
 Lean.Option as LeanOption
 Leap.LakeSetup
 Lean.TraceElem
+Lean.TraceState
 Lean.Elab.Command.Structure.StructFieldDefault as StructFieldDefault
 Leap.TraceField
 Leap.StructureTracePart

@@ -164,7 +164,7 @@ pub(in crate::elab::lean_meta) fn core_state<H: lean_rt::interp::Host>(
         Obj::small(0),
         Obj::<lean::NameGenerator>::new(Obj::<lean::Name>::of_str("_uniq"), Obj::small(1)),
         Obj::<lean::DeclNameGenerator>::new(Obj::<lean::Name>::anonymous_impl(), Obj::small(1), Obj::list_of(std::iter::empty())),
-        z(),
+        Obj::<lean::TraceState>::new(0, super::state::pa_empty()),
         caches,
         recorded_deps,
         messages,
