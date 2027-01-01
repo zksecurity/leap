@@ -475,6 +475,9 @@ impl Reader {
             let mut handles = std::mem::take(&mut rt.host.hs);
             handles.retire_reader_private(rt.host.elab_ref().m.st_ref());
             rt.host.hs = handles;
+            // What this job converted has no part in the heartbeats of the next, which can be any other.
+            rt.host.converted.clear();
+            rt.host.last_cmd_stx = None;
             rt.host.proof_run_epoch = None;
             rt.host.proof_run_counts.clear();
             rt.host.proof_overflow_runs = 0;

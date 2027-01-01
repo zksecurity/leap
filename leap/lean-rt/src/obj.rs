@@ -3893,6 +3893,11 @@ pub fn take_dropped_promises() -> Vec<usize> {
     DROPPED_PROMISES.with(|d| std::mem::take(&mut *d.borrow_mut()))
 }
 
+/// Whether [`take_dropped_promises`] has any.
+pub(crate) fn has_dropped_promises() -> bool {
+    DROPPED_PROMISES.with(|d| !d.borrow().is_empty())
+}
+
 /// Free the memory of `o` alone (the IR's `del`, and after `destroy` released its children).
 ///
 /// # Safety

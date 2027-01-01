@@ -244,9 +244,7 @@ impl<C: Core> Elab<C> {
                 }
                 Origin::Fvar(x) => {
                     // `lctx.find?`: a hypothesis of the context; one of a scope `contextual` entered is gone.
-                    if !self.m.ctx_fvars(lctx).contains(&x) {
-                        continue;
-                    }
+                    let Some(x) = self.m.local_fvar(lctx, x) else { continue };
                     let (user, has_value) = {
                         let d = self.m.fdecl(x);
                         (d.name, d.val.is_some())

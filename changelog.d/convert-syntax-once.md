@@ -1,0 +1,1 @@
+- Long chains and deep nests of notations, such as hundreds of `∀`, `∧` or `?_` in one term, elaborate in time proportional to their length ([#1803](https://github.com/zksecurity/leap/issues/1803)).

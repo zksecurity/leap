@@ -4723,7 +4723,8 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
     // Lean's frontend logs a command's parse and elaboration errors and goes on with the next command; a module whose
     // messages have errors fails, at its first.
     let mut first_error: Option<Status> = None;
-    let mut early_errors = super::early_errors::Errors::of(m);
+    let early_errors = std::rc::Rc::new(std::cell::RefCell::new(super::early_errors::Errors::of(m)));
+    e.tell_errors_so_far(super::early_errors::OfRunningCommand(std::rc::Rc::downgrade(&early_errors)));
     let lint_mode = std::env::var("LEAP_TEST_LINT_MODE");
     let reader_available = matches!(lint_mode.as_deref(), Ok("worker"));
     let mut pipeline = CommandPipeline {
@@ -4749,7 +4750,10 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
     // The module's errors by now, those of the parser and of earlier commands' linters and proofs too, before a command that
     // can take long.
     macro_rules! keep_first_errors {
-        () => { if early_errors.has_new(e.module_error_count()) { early_errors.found(e.first_errors(super::early_errors::KEPT)); } };
+        () => {{
+            let mut early_errors = early_errors.borrow_mut();
+            if early_errors.has_new(e.module_error_count()) { early_errors.found(e.first_errors(super::early_errors::KEPT)); }
+        }};
     }
     for k in 0.. {
         let i0 = crate::instr::raw();
@@ -5251,8 +5255,8 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
         }
         // Its messages come with the module's end, and a later command can take long.
         keep_first_errors!();
-        if early_errors.wants() && let Some(captured) = &mut captured_lint && let Ok(errors) = e.pending_errors(&mut captured.lint) {
-            early_errors.found(errors);
+        if early_errors.borrow().wants() && let Some(captured) = &mut captured_lint && let Ok(errors) = e.pending_errors(&mut captured.lint) {
+            early_errors.borrow_mut().found(errors);
         }
         if let Some(proof) = scheduled {
             let Some(lint) = captured_lint else {

@@ -182,6 +182,8 @@ const KEPT_RECORDED_EXTENSIONS: &[&str] = &["Lean.Elab.Term.termElabAttribute", 
 /// The interpreter's host: the elaborator it runs on behalf of.
 pub struct MetaHost<C: Core> {
     elab: lend::ElabSlot<C>,
+    /// Whether the running task works for no elaborator ([`FiberContext::free`]).
+    free_task: Option<u64>,
     /// Frontend output written directly to the process, such as the profiler's listening address.
     console_to_process: bool,
     /// Native names as Lean objects (persistent), and the native names of persistent Lean names by address.
@@ -470,8 +472,11 @@ pub struct MetaHost<C: Core> {
     outer_scopes: Vec<scopes::OuterList>,
     /// The scopes of the running top-level command (`scopes::Opened`).
     opened: scopes::Opened,
-    /// The last top-level command syntax converted to Lean, reused between a builtin command and its frontend linters.
-    last_cmd_stx: Option<(crate::syntax::Syntax, Obj<lean_rt::views::Syntax>)>,
+    /// The last top-level command syntax converted to Lean, with its source text, reused between a builtin command and its
+    /// frontend linters.
+    last_cmd_stx: Option<(Obj<lean_rt::view::Str>, crate::syntax::Syntax, Obj<lean_rt::views::Syntax>)>,
+    /// The syntax converted to Lean in the running command, or in the running task or proof body of it.
+    converted: syntax::Converted,
     scope_frame: Option<scopes::CommandFrame>,
     /// `Macro.Methods`, the closures of the host's macro methods, persistent: every expansion's context shares it.
     macro_methods: Obj,
@@ -510,6 +515,9 @@ type TaskMark = (super::TaskEntryMark, usize, Vec<usize>, Option<crate::meta::He
 struct FiberContext<C: Core> {
     hold: lend::Hold<C>,
     task: Option<Box<TaskContext<C>>>,
+    /// For a task created outside elaboration, the scope it went on in last: it goes on in whichever is open, unless it
+    /// opened one itself since, which `hold` names then.
+    free: Option<u64>,
 }
 
 /// What a Lean task's elaboration has of its own while another task runs, as a thread of its own has in stock: the
@@ -524,7 +532,8 @@ struct FiberContext<C: Core> {
 /// Lean names of the engine's variables are shared, while the bindings from Lean names to engine metavariables
 /// follow the task's synchronized contexts.
 struct TaskContext<C: Core> {
-    generation: u64,
+    /// The scope of the elaborator it is of, and that elaborator's declaration.
+    generation: (u64, u64),
     world: Option<C::Snap>,
     /// While it is suspended with native calls running.
     in_native_calls: Option<SuspendedCalls>,
@@ -608,6 +617,8 @@ struct TaskCalls<C: Core> {
     formatting_message: bool,
     format_names: reserved::FormatNames,
     unfold_reducible_caches: smallvec::SmallVec<[(usize, terms::transform::UnfoldCache); 2]>,
+    /// Its own, as what is converted already costs nothing: what other tasks converted has no part in its count.
+    converted: syntax::Converted,
     /// Whether it is a linter's (`Io::set_linting`).
     linting: bool,
 }
@@ -633,7 +644,7 @@ impl<C: Core> TaskContext<C> {
         let el = h.elab_ref();
         let held: Vec<Obj> = h.eval_envs.iter().map(|env| env.clone().into_obj()).collect();
         TaskContext {
-            generation: el.reset_generation,
+            generation: (h.elab.scope(), el.reset_generation),
             world: None,
             in_native_calls: None,
             elaboration,
@@ -664,6 +675,7 @@ impl<C: Core> TaskContext<C> {
                 formatting_message: false,
                 format_names: Default::default(),
                 unfold_reducible_caches: smallvec::SmallVec::new(),
+                converted: Default::default(),
                 linting: rt.io.is_linting(),
             },
         }
@@ -674,7 +686,7 @@ impl<C: Core> TaskContext<C> {
     /// Outside elaboration (the runtime's initializers) a task has no elaboration state.
     fn switch(rt: &mut Rt<MetaHost<C>>, theirs: Option<Box<Self>>, finished: bool, task: bool) -> Option<Box<Self>> {
         if !rt.host.has_elab() { return None; }
-        let generation = rt.elab().reset_generation;
+        let generation = (rt.host.elab.scope(), rt.elab().reset_generation);
         let mut next = match theirs {
             Some(c) if c.generation == generation => c,
             // A task of an earlier declaration resumes in none of its world: its terms are gone. It has no native calls running
@@ -726,7 +738,7 @@ impl<C: Core> TaskContext<C> {
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(swap(&mut h.$f, &mut c.$f);)* } }
         fields!(tasks, core_depth, in_diagnostic_run, realize_scope, proof_run_epoch, simp_runs, parsing, info_conv, realizing, command, lean_frames, command_aux, adds_native, eval_envs,
             eval_envs_held, term_states, unfold_failure, fresh_marks, message_scope, forward_depth, formatting_message, format_names,
-            unfold_reducible_caches);
+            unfold_reducible_caches, converted);
         c.linting = rt.io.set_linting(c.linting);
         // Native code holds the cell; the task's Lean caller is its value.
         c.core_state = h.replace_core_state(c.core_state.take());
@@ -813,23 +825,47 @@ impl<C: Core> Host for MetaHost<C> {
         if !rt.host.has_elab() { return Default::default(); }
         lean_rt::tasks::HostState(Some(Box::new(TaskContext::created(rt))))
     }
+    /// While a scope with an elaborator of its own is open, the elaborators around it have lent it their state: the tasks that
+    /// work for one of them wait for its end. A task created outside elaboration works for none and goes on in any scope,
+    /// unless it opened one itself. A queued task whose own scope has ended goes on in the open one.
+    fn task_place(rt: &Rt<Self>, state: &lean_rt::tasks::HostState) -> lean_rt::tasks::Place {
+        use lean_rt::tasks::Place;
+        let Some(state) = &state.0 else { return Place::Anywhere };
+        let place = |scope: u64| if scope == lend::open_scope() { Place::Here } else { Place::Elsewhere };
+        if let Some(fiber) = state.downcast_ref::<FiberContext<C>>() {
+            return if fiber.free == Some(fiber.hold.scope()) { Place::Anywhere } else { place(fiber.hold.scope()) };
+        }
+        let (scope, _) = state.downcast_ref::<TaskContext<C>>().expect("the meta layer's task context").generation;
+        Self::scope_place(rt, scope)
+    }
+    fn task_scope(rt: &Rt<Self>) -> Option<u64> {
+        let scope = rt.host.elab.scope();
+        (rt.host.has_elab() && rt.host.free_task != Some(scope)).then_some(scope)
+    }
+    fn scope_place(_: &Rt<Self>, scope: u64) -> lean_rt::tasks::Place {
+        use lean_rt::tasks::Place;
+        if scope == lend::open_scope() { Place::Here } else if lend::is_open(scope) { Place::Elsewhere } else { Place::Anywhere }
+    }
     /// Each task keeps what it holds of the layer and the elaborator (`lend::Hold`) and its own context
-    /// (`TaskContext`), and the stack limit counts from its own stack. A task that has not run holds what the running
-    /// one does, in the context it was created with.
+    /// (`TaskContext`), and the stack limit counts from its own stack. A task that has not run, or that works for no
+    /// elaborator, holds what the running one does; the first starts in the context it was created with.
     fn switch_task(rt: &mut Rt<Self>, out: &mut lean_rt::tasks::HostState, into: &mut lean_rt::tasks::HostState, finished: bool, stack_top: Option<usize>) {
         crate::stack::switch(stack_top);
-        let (mut hold, task) = match into.0.take() {
+        let running = lend::Hold::running(&rt.host);
+        let scope = running.scope();
+        let (mut hold, task, free) = match into.0.take() {
             Some(b) if b.is::<FiberContext<C>>() => {
-                let FiberContext { hold, task } = *b.downcast::<FiberContext<C>>().expect("a fiber context");
-                (hold, task)
+                let FiberContext { hold, task, free } = *b.downcast::<FiberContext<C>>().expect("a fiber context");
+                if free == Some(hold.scope()) { (running, task, Some(scope)) } else { (hold, task, free) }
             }
-            Some(b) => (lend::Hold::running(&rt.host), Some(b.downcast::<TaskContext<C>>().expect("the meta layer's task context"))),
-            None => (lend::Hold::running(&rt.host), None),
+            Some(b) => (running, Some(b.downcast::<TaskContext<C>>().expect("the meta layer's task context")), None),
+            None => (running, None, Some(scope)),
         };
+        let free = std::mem::replace(&mut rt.host.free_task, free);
         let task = TaskContext::switch(rt, task, finished, stack_top.is_some());
         hold.exchange(&mut rt.host);
         if !finished {
-            out.0 = Some(Box::new(FiberContext { hold, task }));
+            out.0 = Some(Box::new(FiberContext { hold, task, free }));
         }
     }
     fn with_shared_init<T>(rt: &mut Rt<Self>, init: impl FnOnce(&mut Rt<Self>) -> T) -> T {
@@ -3143,6 +3179,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         core_modules: Default::default(),
         core_tactics: Vec::new(),
         core_depth: 0,
+        free_task: None,
         hs: handles::Handles::default(),
         sync: state::Sync::new(state::Fns::default()),
         fns: HostFns::default(),
@@ -3236,6 +3273,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         outer_scopes: Vec::new(),
         opened: Default::default(),
         last_cmd_stx: None,
+        converted: Default::default(),
         scope_frame: None,
         macro_methods: Obj::scalar(0),
         expanded_macro_decls: Vec::new(),
@@ -5026,6 +5064,11 @@ pub(crate) fn end_scopes<C: Core>(elab: &mut Elab<C>) {
     scopes::end_with_environment(&mut meta.rt);
 }
 
+/// A command of the file ended: no other has the syntax it converted to Lean.
+pub(crate) fn forget_converted_syntax<C: Core>() {
+    if let Some(mut meta) = Meta::<C>::enter_alone() { meta.rt.host.converted.clear(); }
+}
+
 /// The records of the layers Lean code entered native work in so far are the module's (`Elab::take_effects`).
 pub(crate) fn settle_record_layers<C: Core>() -> bool {
     Meta::<C>::enter_alone().is_some_and(|mut meta| env::settle_record_layers(&mut meta.rt))
@@ -5173,6 +5216,7 @@ pub(crate) fn restore_frontend_linters<C: Core>(e: &mut Elab<C>, saved: &Fronten
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
     rt.host.last_cmd_stx = None;
+    rt.host.converted.clear();
     rt.host.overlays = Default::default();
     // A native restore replaces the references' values: Lean code has taken none of them (`ref_set`'s protocol on a
     // shared reference), so each is swapped whole, its previous value released.
@@ -5248,6 +5292,7 @@ fn prepare_module_header<C: Core>(rt: &mut Rt<MetaHost<C>>, module: crate::name:
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
     rt.host.last_cmd_stx = None;
+    rt.host.converted.clear();
     let source = persistent_source(text);
     set_source_file(rt, file, source)
         .and_then(|()| options::prepare_import(rt, settings))
@@ -5349,6 +5394,7 @@ pub fn begin_stand_in_module<C: Core>(
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
     rt.host.last_cmd_stx = None;
+    rt.host.converted.clear();
     let source = persistent_source(text);
     let private_data = images.olean.root(images.parts - 1)
         .downcast::<lean_rt::views::ModuleData>()
@@ -8035,7 +8081,8 @@ pub(in crate::elab::lean_meta) fn with_diagnostic_run<C: Core, T>(
 }
 
 /// Run a top-level asynchronous theorem proof body in its own `proof_run_epoch` ID slice so whether the proof runs
-/// inline on the owner or on a proof reader never shifts `rt.host.runs` or the proof's own `_uniq` names.
+/// inline on the owner or on a proof reader never shifts `rt.host.runs` or the proof's own `_uniq` names. It converts the
+/// syntax it needs to Lean itself, so that its heartbeats are the same either way.
 pub(in crate::elab) fn with_proof_body_runs<C: Core, T>(
     e: &mut Elab<C>,
     epoch: Option<u32>,
@@ -8049,18 +8096,19 @@ pub(in crate::elab) fn with_proof_body_runs<C: Core, T>(
             meta.rt.host.proof_run_epoch = Some(epoch);
             meta.rt.host.proof_run_counts.remove(&epoch);
         }
-        (prev, fresh)
+        (prev, fresh, fresh.then(|| std::mem::take(&mut meta.rt.host.converted)))
     });
     struct Reset<C: Core> {
-        entered: Option<(Option<u32>, bool)>,
+        entered: Option<(Option<u32>, bool, Option<syntax::Converted>)>,
         epoch: u32,
         _marker: std::marker::PhantomData<fn() -> C>,
     }
     impl<C: Core> Drop for Reset<C> {
         fn drop(&mut self) {
-            if let Some((prev, fresh)) = self.entered {
+            if let Some((prev, fresh, converted)) = self.entered.take() {
                 let mut meta = Meta::<C>::enter_alone().expect("meta layer loaded on proof-body exit");
                 meta.rt.host.proof_run_epoch = prev;
+                if let Some(converted) = converted { meta.rt.host.converted = converted; }
                 if fresh && (self.epoch as usize) <= frame::PROOF_RUN_MAX_EPOCHS {
                     let lo = frame::PROOF_RUN_BASE + (self.epoch as usize - 1) * frame::PROOF_RUN_STRIDE;
                     let hi = lo + frame::PROOF_RUN_STRIDE;
@@ -8145,7 +8193,7 @@ pub fn keeps_terms<C: Core>() -> bool {
 
 pub(super) fn reset_forwarded_indices<C: Core>(elab: &mut Elab<C>) {
     let mut meta = Meta::enter(elab).expect("a forwarded command's meta layer");
-    state::replace_projection_counters(&mut meta.rt, (0, 0));
+    state::replace_projection_counters(&mut meta.rt, Default::default());
 }
 
 pub fn forget_terms<C: Core>() {
@@ -8522,7 +8570,7 @@ pub(crate) struct PendingCommandLint {
     task_logs: Vec<super::TaskLog>,
     decl_kernel: rustc_hash::FxHashMap<Name, super::DeclKernelPos>,
     pub(crate) frame: LintFrame,
-    /// The task messages that [`Elab::pending_messages`] rendered.
+    /// The messages that were rendered while the command ran, then the task messages that [`Elab::pending_messages`] rendered.
     rendered: Vec<std::rc::Rc<super::log::Message>>,
 }
 
@@ -9220,7 +9268,9 @@ impl<C: Core> Elab<C> {
     /// The messages of the command that `pending` has, its own and its tasks', before its kernel checks and linters add theirs.
     pub(crate) fn pending_messages(&mut self, pending: &mut PendingCommandLint) -> R<[Vec<std::rc::Rc<super::log::Message>>; 2]> {
         let hb = self.m.enter_realization_heartbeats();
+        self.rendered_early = std::mem::take(&mut pending.rendered);
         let messages = self.messages_so_far(&pending.messages, &pending.task_logs);
+        self.rendered_early.clear();
         self.m.leave_realization_heartbeats(hb);
         let messages = messages?;
         pending.rendered = messages[1].clone();
@@ -9236,6 +9286,7 @@ impl<C: Core> Elab<C> {
     }
 
     fn freeze_lint_inputs(&mut self, top_ref: &crate::syntax::Syntax, all: Vec<Name>, info: CommandInfo) -> R<PendingCommandLint> {
+        self.finish_logged_tasks();
         self.freeze_diagnostics();
         let guard_kind = self.m.n("Lean.guardMsgsCmd");
         let is_guard = syntax_has_kind(top_ref, guard_kind);
@@ -9286,7 +9337,7 @@ impl<C: Core> Elab<C> {
                 all,
                 parser_view: self.parser_view.clone(),
             },
-            rendered: Vec::new(),
+            rendered: std::mem::take(&mut self.rendered_early),
         };
         Ok(pending)
     }

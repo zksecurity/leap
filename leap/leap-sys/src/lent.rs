@@ -130,6 +130,11 @@ impl<E> PeerSlot<E> {
         Self { ptr: std::ptr::null_mut(), fork: 0 }
     }
 
+    /// The forked peer scope it was published in, 0 outside of any.
+    pub fn fork(&self) -> u64 {
+        self.fork
+    }
+
     pub fn is_present(&self) -> bool {
         !self.ptr.is_null()
     }
@@ -281,13 +286,19 @@ impl MutualSlot {
         Hold { layer: self.layer.get(), peer: *peer }
     }
 
+    /// The innermost forked peer scope that is open, 0 outside of any.
+    pub fn innermost_fork(&self) -> u64 {
+        self.forks.borrow().last().copied().unwrap_or(0)
+    }
+
+    /// Whether the forked peer scope `fork` is open, as the one outside of any (0) always is.
+    pub fn is_open(&self, fork: u64) -> bool {
+        fork == 0 || self.forks.borrow().contains(&fork)
+    }
+
     /// Exchange what the running fiber holds with `held`, asserting any forked peer scope in `held` is still live.
     pub fn exchange_hold<E>(&self, held: &mut Hold<E>, peer: &mut PeerSlot<E>) {
-        let fork = held.peer.fork;
-        assert!(
-            fork == 0 || self.forks.borrow().contains(&fork),
-            "a Lean task runs after the realization it works for ended"
-        );
+        assert!(self.is_open(held.peer.fork), "a Lean task runs after the realization it works for ended");
         held.layer = self.layer.replace(held.layer);
         std::mem::swap(&mut held.peer, peer);
     }
@@ -343,6 +354,13 @@ impl<L: MutualLayer> Drop for Installed<L> {
 pub struct Hold<E> {
     layer: *mut (),
     peer: PeerSlot<E>,
+}
+
+impl<E> Hold<E> {
+    /// The forked peer scope its holder works in, 0 outside of any.
+    pub fn fork(&self) -> u64 {
+        self.peer.fork
+    }
 }
 
 /// Active entry into a [`MutualSlot`], restoring the outer peer and slot pointer on drop.

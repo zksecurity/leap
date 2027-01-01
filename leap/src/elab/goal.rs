@@ -89,6 +89,13 @@ impl<C: Core> Elab<C> {
         self.m.instantiate_mvars(ty)
     }
 
+    /// The variable that the term `e` is, by its declaration in the current context: a term may name a variable by another of
+    /// its declarations (an alias).
+    pub(super) fn local_of(&self, e: Expr) -> Option<u32> {
+        let E::FVar(x) = self.m.st_ref().get(e) else { return None };
+        Some(self.m.local_fvar(self.m.lctx(), x).unwrap_or(x))
+    }
+
     /// Whether `e` mentions the free variable `x`.
     pub(super) fn depends_on(&mut self, e: Expr, x: u32) -> bool {
         self.fvar_dependency(e, x, false)
@@ -652,10 +659,12 @@ impl<C: Core> Elab<C> {
             let Some((_, lhs, rhs)) = self.match_eq(t)? else { continue };
             let lhs = self.m.instantiate_mvars(lhs);
             let rhs = self.m.instantiate_mvars(rhs);
-            if matches!(self.m.st_ref().get(rhs), E::FVar(z) if z == x) && !self.depends_on(lhs, x) {
+            let is_x = |e: Expr| matches!(self.m.st_ref().get(e), E::FVar(z) if self.m.st_ref().same_fvar(z, x));
+            let (x_right, x_left) = (is_x(rhs), is_x(lhs));
+            if x_right && !self.depends_on(lhs, x) {
                 return Ok(self.subst_core(g, y, true, FVarSubst::default(), true)?.1);
             }
-            if matches!(self.m.st_ref().get(lhs), E::FVar(z) if z == x) && !self.depends_on(rhs, x) {
+            if x_left && !self.depends_on(rhs, x) {
                 return Ok(self.subst_core(g, y, false, FVarSubst::default(), true)?.1);
             }
         }
@@ -1010,6 +1019,26 @@ mod dependency_tests {
             for &x in &xs { assert_eq!(e.depends_on(term, x), free.contains(&x)); }
         }
     }
+}
+
+/// An elaborator whose context has `A`, `z : A` and `v`, of which the first two have been declared again (aliases), with the
+/// terms that name the three by their first declarations, and the context's variables.
+#[cfg(test)]
+pub(in crate::elab) fn with_aliases() -> (Elab<crate::meta::Meta>, [Expr; 3], [u32; 3]) {
+    let mut el = Elab::new(crate::meta::Meta::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), Default::default()));
+    let (prop, one, key) = (el.m.st.prop(), el.m.st.lv.one(), el.m.st.kv(&[]));
+    let sort = el.m.st.sort(one);
+    let wrapped = el.m.st.mdata(key, prop);
+    let [a, z, v] = ["A", "z", "v"].map(|n| el.m.n(n));
+    let a = el.m.push_local(a, prop, None, BI::Default, false);
+    let z = el.m.push_local(z, a, None, BI::Default, false);
+    let v = el.m.push_local(v, sort, None, BI::Default, false);
+    let goal = el.m.new_mvar(prop, MKind::SyntheticOpaque);
+    let (_, next) = el.replace_local_defeq(el.mvar_id(goal), el.m.fvar_id(a), wrapped).unwrap();
+    el.enter_goal(next);
+    let now: [u32; 3] = el.m.ctx_fvars(el.m.lctx()).try_into().unwrap();
+    assert!(now[0] != el.m.fvar_id(a) && now[1] != el.m.fvar_id(z) && now[2] == el.m.fvar_id(v));
+    (el, [a, z, v], now)
 }
 
 #[cfg(test)]

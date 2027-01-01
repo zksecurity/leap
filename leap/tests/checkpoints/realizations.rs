@@ -1902,6 +1902,23 @@ fn restored_states_forget_reused_realizations() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/reused_realizations_after_restore.lean"))]);
 }
 
+/// A Lean task that pauses goes on with the elaborator it works for, not with the one of a scope open by then, such as a
+/// command's linters, and one that is logged goes on before its declaration's terms go.
+#[test]
+fn tasks_go_on_in_the_scope_they_work_for() {
+    let project = fixture(&[
+        ("Aeneas", include_str!("../fixtures/tasks_in_scopes_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/tasks_in_scopes.lean")),
+    ]);
+    for width in ["0", "2"] {
+        let out = project.0.join(width);
+        let stderr = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        assert_eq!(statuses(&out, &stderr), ["Aeneas", "AeneasMeta"], "{width}: {stderr}");
+        let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
+        assert_eq!(messages, include_str!("../fixtures/tasks_in_scopes.messages"), "{width}");
+    }
+}
+
 /// The equations of a `match` are proved where a sparse `casesOn` is applied to an offset such as `n + 1`, a constructor application.
 #[test]
 fn a_match_with_a_literal_and_an_offset_has_its_equations() {
@@ -3029,11 +3046,18 @@ fn import_refuses_principles_that_synchronous_proofs_realized_twice() {
 
 /// The records of induction principles (`funIndInfoExt`) that a module exports, by the kind of declaration that asks
 /// for the principle, of its own functions and of imported ones: the unary helper's principle has one unless only
-/// theorems' proofs asked.
+/// theorems' proofs asked. Their importer reads the same from the files, whichever process elaborated the proofs.
 #[test]
 fn induction_principle_records_by_asking_declaration() {
-    check_project(&[
+    let files = [
         ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/induction_records_producer.lean")),
-        ("CompPoly", include_str!("../fixtures/induction_records_consumer.lean")),
-    ]);
+        ("CompPoly.Data.Bytes.Bias", include_str!("../fixtures/induction_records_consumer.lean")),
+        ("CompPoly", include_str!("../fixtures/induction_records_root.lean")),
+    ];
+    let project = check_project(&files);
+    let out = project.0.join("readers");
+    let stderr = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
+    assert_eq!(statuses(&out, &stderr), files.map(|(name, _)| name), "{stderr}");
+    // The seven asynchronous theorems of the producer, and those of the consumer.
+    assert_eq!(stderr.matches("proof reader: completed=7 resumed=0 ").count(), 2, "{stderr}");
 }
