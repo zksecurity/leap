@@ -292,6 +292,8 @@ pub struct MetaHost<C: Core> {
     alpha_share_scratch: Option<terms::sharing::ShareScratch>,
     smart_unfolding_cache: Option<(Obj<lean_rt::views::Options>, bool)>,
     option_diff_cache: Option<(Obj<lean_rt::views::Options>, Obj<lean_rt::views::Options>, std::rc::Rc<[(String, String)]>)>,
+    /// The reference of the Lean code that started or continued a native simp run last, and its conversion.
+    simp_reference: Option<(Obj<lean_rt::views::Syntax>, crate::syntax::Syntax)>,
     simp_reducible_cfg_cache: Option<(Obj<lean_rt::views::MetaConfigWithKey>, u8, Obj<lean_rt::views::MetaConfigWithKey>)>,
     simp_method_const_cache: FxHashMap<u32, lean_rt::interp::SimpMethodConst>,
     simp_bases_cache: Option<(Obj, Obj, env::BuiltStateStamp, Vec<(usize, Option<usize>)>, std::rc::Rc<Vec<(Obj<lean_rt::views::Name>, Obj<lean_rt::views::MetaSimpTheorems>)>>)>,
@@ -3192,6 +3194,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         alpha_share_scratch: None,
         smart_unfolding_cache: None,
         option_diff_cache: None,
+        simp_reference: None,
         simp_reducible_cfg_cache: None,
         simp_method_const_cache: FxHashMap::default(),
         simp_bases_cache: None,
@@ -8221,6 +8224,7 @@ pub fn forget_terms<C: Core>() {
         m.rt.host.macro_stacks.clear();
         m.rt.host.smart_unfolding_cache = None;
         m.rt.host.option_diff_cache = None;
+        m.rt.host.simp_reference = None;
         m.rt.host.simp_reducible_cfg_cache = None;
         m.rt.host.simp_bases_cache = None;
         crate::shared::clear_map(&mut m.rt.host.simp_closest_cache);

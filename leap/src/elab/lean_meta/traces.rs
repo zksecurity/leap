@@ -33,12 +33,26 @@ pub(crate) fn finish_profile<C: Core>(elab: &mut Elab<C>, name: &str) -> Result<
 #[derive(Default)]
 pub(in crate::elab) struct Traces(Option<Box<Captured>>);
 
+/// Where the native elaborator's traces go.
+#[derive(Default, Clone, Copy)]
+pub(in crate::elab) struct TraceScope {
+    /// The innermost open trace node, by the number of entries before it.
+    node: Option<usize>,
+    /// Whether the entries are handed to the calling Core state when the native work ends, so that Meta traces join them in order and don't go
+    /// to that state themselves.
+    handed: bool,
+}
+
 /// The `TraceElem`s of the array `traces` a Lean run added, the current command's.
 pub(super) fn retain_frame_traces<C: Core>(rt: &mut Rt<MetaHost<C>>, traces: Ref<'_, lean_rt::view::Array<lean::TraceElem>>) -> lean_rt::interp::R<()> {
     if traces.len() == 0 { return Ok(()); }
+    retain(rt, traces.iter())
+}
+
+fn retain<'a, C: Core>(rt: &mut Rt<MetaHost<C>>, traces: impl Iterator<Item = Ref<'a, lean::TraceElem>>) -> lean_rt::interp::R<()> {
     let mut captured = rt.elab().traces.0.take().unwrap_or_default();
     let mut result = Ok(());
-    for t in traces.iter() {
+    for t in traces {
         match captured.objects.copy(rt, t) {
             Ok(copy) => captured.entries.push(copy),
             Err(e) => { result = Err(e); break; }
@@ -53,9 +67,9 @@ pub(super) fn with_command_traces<C: Core, T>(
     rt: &mut Rt<MetaHost<C>>, state: Ref<'_, lean_rt::view::StRef<lean_rt::views::CommandState>>, f: impl FnOnce(&mut Rt<MetaHost<C>>) -> T,
 ) -> lean_rt::interp::R<T> {
     let outer = std::mem::take(&mut rt.elab().traces);
-    let outer_floor = std::mem::replace(&mut rt.elab().trace_floor, 0);
+    let outer_scope = std::mem::replace(&mut rt.elab().trace_scope, TraceScope { node: None, handed: true });
     let result = f(rt);
-    rt.elab().trace_floor = outer_floor;
+    rt.elab().trace_scope = outer_scope;
     if let Some(traces) = std::mem::replace(&mut rt.elab().traces, outer).0 {
         if !traces.entries.is_empty() {
             let entries = Obj::array_of(traces.entries.into_iter());
@@ -70,19 +84,57 @@ pub(super) fn with_core_traces<C: Core, T>(
     rt: &mut Rt<MetaHost<C>>, state: Ref<'_, lean_rt::view::StRef<lean_rt::views::CoreState>>, f: impl FnOnce(&mut Rt<MetaHost<C>>) -> T,
 ) -> lean_rt::interp::R<T> {
     let outer = std::mem::take(&mut rt.elab().traces);
-    let outer_floor = std::mem::replace(&mut rt.elab().trace_floor, 0);
+    let outer_scope = std::mem::replace(&mut rt.elab().trace_scope, TraceScope { node: None, handed: true });
     let result = f(rt);
     let handed = hand_over(rt, state);
-    rt.elab().trace_floor = outer_floor;
+    rt.elab().trace_scope = outer_scope;
     rt.elab().traces = outer;
     handed.map(|()| result)
 }
 
 /// The traces of the native elaborator, which Lean code with the Core state `state` is to go on after, into that state.
-pub(super) fn hand_over<C: Core>(rt: &mut Rt<MetaHost<C>>, state: Ref<'_, lean_rt::view::StRef<lean_rt::views::CoreState>>) -> lean_rt::interp::R<()> {
+fn hand_over<C: Core>(rt: &mut Rt<MetaHost<C>>, state: Ref<'_, lean_rt::view::StRef<lean_rt::views::CoreState>>) -> lean_rt::interp::R<()> {
     let Some(traces) = rt.elab().traces.0.take().filter(|t| !t.entries.is_empty()) else { return Ok(()) };
     let entries = Obj::array_of(traces.entries.into_iter());
     state.take_with(rt, |rt, st| Ok((lean_rt::calls::append_native_meta_traces(rt, st, entries.borrow())?, ())))
+}
+
+/// Exchange the traces of the Core state `state` for `traces`.
+fn replace_traces<C: Core>(
+    rt: &mut Rt<MetaHost<C>>, state: Ref<'_, lean_rt::view::StRef<lean_rt::views::CoreState>>, traces: Obj<lean::PersistentArray<lean::TraceElem>>,
+) -> lean_rt::interp::R<Obj<lean::PersistentArray<lean::TraceElem>>> {
+    state.take_with(rt, |_, st| {
+        let mut st = st.into_mut();
+        let mut old = None;
+        st.update_trace_state(|t| {
+            let mut t = t.into_mut();
+            old = Some(t.replace_traces(traces));
+            t.into_obj()
+        });
+        Ok((st.into_obj(), old.expect("the traces")))
+    })
+}
+
+/// Run the Lean code `f`, which a native run that Lean code started calls back in that code's Core state `state`. It goes on after the traces of the
+/// run. In an open trace node it finds the node's alone, as in Lean's `withTraceNode`, and what it adds is the node's.
+pub(super) fn with_lean_code<C: Core, T>(
+    rt: &mut Rt<MetaHost<C>>, state: Ref<'_, lean_rt::view::StRef<lean_rt::views::CoreState>>, f: impl FnOnce(&mut Rt<MetaHost<C>>) -> lean_rt::interp::R<T>,
+) -> lean_rt::interp::R<T> {
+    let scope = std::mem::take(&mut rt.elab().trace_scope);
+    let result = match scope.node {
+        None => hand_over(rt, state).and_then(|()| f(rt)),
+        Some(from) => {
+            let inside = rt.elab().traces.0.as_mut().map_or_else(Vec::new, |t| t.entries.split_off(from));
+            let outside = replace_traces(rt, state, state::pa_from_vec(inside))?;
+            let result = f(rt);
+            let inside = replace_traces(rt, state, outside)?;
+            let mut entries = Vec::new();
+            state::pa_elems(inside.borrow(), &mut entries);
+            retain(rt, entries.into_iter()).and(result)
+        }
+    };
+    rt.elab().trace_scope = scope;
+    result
 }
 
 #[derive(Default)]
@@ -244,7 +296,7 @@ pub(super) fn emit_meta<C: Core>(
         .collect::<lean_rt::interp::R<Vec<_>>>();
     rt.elab().m.resume_can_unfold(suspended);
     let entries = entries?;
-    if let Some(messages::Caller::Core(cell)) = rt.host.message_scope.clone() {
+    if !rt.elab().trace_scope.handed && let Some(messages::Caller::Core(cell)) = rt.host.message_scope.clone() {
         let entries = Obj::array_of(entries.into_iter());
         cell.borrow()
             .take_with(rt, |rt, state| Ok((lean_rt::calls::append_native_meta_traces(rt, state, entries.borrow())?, ())))?;
@@ -309,11 +361,12 @@ impl<C: Core> Elab<C> {
         };
         self.retain_meta_traces()?;
         let from = self.traces.0.as_ref().map_or(0, |t| t.entries.len());
-        let floor = std::mem::replace(&mut self.trace_floor, from);
+        let outer = self.trace_scope;
+        self.trace_scope.node = Some(from);
         let start = measure(self);
         let result = body(self);
         let stop = measure(self);
-        self.trace_floor = floor;
+        self.trace_scope = outer;
         self.retain_meta_traces()?;
         let unit = if opts.trace_profiler_heartbeats { 1 } else { 1_000_000 };
         if !enabled && stop.saturating_sub(start) <= opts.trace_profiler_threshold.saturating_mul(unit) { return result; }
@@ -399,7 +452,7 @@ impl<C: Core> Elab<C> {
     /// body (all of them outside one) become messages.
     pub(in crate::elab) fn add_traces_as_messages(&mut self, reference: &Syntax) -> crate::meta::R<()> {
         self.retain_meta_traces()?;
-        let floor = self.trace_floor;
+        let floor = self.trace_scope.node.unwrap_or(0);
         let Some(captured) = self.traces.0.as_mut() else { return Ok(()) };
         if captured.entries.len() <= floor {
             return Ok(());

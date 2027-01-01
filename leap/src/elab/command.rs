@@ -347,13 +347,13 @@ impl<C: Core> Elab<C> {
     /// end, the traces it captured logged as the command's.
     fn with_handler_traces(&mut self, reference: &Syntax, f: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
         let outer = std::mem::take(&mut self.traces);
-        let outer_floor = std::mem::replace(&mut self.trace_floor, 0);
+        let outer_scope = std::mem::take(&mut self.trace_scope);
         let r = f(self).and_then(|()| {
             self.retain_meta_traces()?;
             self.finish_command()
         });
         let traces = std::mem::replace(&mut self.traces, outer);
-        self.trace_floor = outer_floor;
+        self.trace_scope = outer_scope;
         self.flush_traces(reference, traces)?;
         r
     }
@@ -514,7 +514,7 @@ impl<C: Core> Elab<C> {
         };
         let reference = s.clone();
         let outer_traces = std::mem::take(&mut self.traces);
-        let outer_floor = std::mem::replace(&mut self.trace_floor, 0);
+        let outer_scope = std::mem::take(&mut self.trace_scope);
         let outer_work = self.take_command_work();
         let tasks = self.task_logs.len();
         self.commands_running += 1;
@@ -551,7 +551,7 @@ impl<C: Core> Elab<C> {
         };
         self.commands_running -= 1;
         let traces = std::mem::replace(&mut self.traces, outer_traces);
-        self.trace_floor = outer_floor;
+        self.trace_scope = outer_scope;
         let cleanup = (|| -> R<()> {
             self.flush_traces(&reference, traces)?;
             // `doElab` captures the whole top-level command, including synchronous linters.

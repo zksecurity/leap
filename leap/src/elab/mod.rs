@@ -651,9 +651,8 @@ pub struct Elab<C: Core> {
     pub(crate) defer_task_logs: bool,
     pending_diagnostics: lean_meta::Captures,
     traces: lean_meta::traces::Traces,
-    /// The traces before the innermost open trace node's: those of its body come after (Lean's `withTraceNode`
-    /// runs its body on traces of its own).
-    trace_floor: usize,
+    /// Where its traces go and which of them an open trace node collects.
+    trace_scope: lean_meta::traces::TraceScope,
     module_messages: log::ModuleMessages,
     /// Who is told of a command's errors while it runs on.
     errors_so_far: Option<log::ErrorsSoFar>,
@@ -1170,7 +1169,7 @@ impl<C: Core> Elab<C> {
             proof_nodes: None,
             pending_diagnostics: Default::default(),
             traces: Default::default(),
-            trace_floor: 0,
+            trace_scope: Default::default(),
             module_messages: Default::default(),
             errors_so_far: None,
             command: CommandState::default(),

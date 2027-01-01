@@ -1577,6 +1577,7 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
             let (_, caches) = rt.host.simp_state_caches.take().expect("the state's caches");
             m.ctx.set_caches(caches);
         }
+        let reference = reference_of(rt, refs.cctx.ref_())?;
         // What the native simp adds for Lean code (`mkAuxLemma`, realizations) uses the caller's environment and generator.
         let outer_core = rt.host.replace_core_state(Some(refs.csref.to_owned()));
         let reader = boundary::enter_core(rt, refs.cctx, refs.csref);
@@ -1585,8 +1586,12 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
         let r = reader.and_then(|reader| {
             let r = lean_rt::calls::core_options(rt, refs.cctx)
                 .and_then(|opts| super::traces::with_core_traces(rt, refs.csref, |rt| super::options::with_native(rt, opts, |rt| {
+                    let outer = match rt.elab().enter_ref(&reference) {
+                        Ok(outer) => outer,
+                        Err(ex) => return Err(ex),
+                    };
                     let r = native_simp(rt, &mut m, &senv, args.e.borrow());
-                    rt.elab().retain_meta_traces().and(r)
+                    rt.elab().leave_ref(outer, r)
                 }))?);
             boundary::leave_core(rt, refs.csref, reader).and(r)
         });
@@ -2002,7 +2007,9 @@ fn native_callback<C: Core, T>(rt: &mut Rt<H<C>>, f: &Obj, ctx: &mut SimpCtx, ro
         let senv = Rc::new(env);
         state::run_entered(rt, senv.id());
         let outer_core = rt.host.replace_core_state(Some(senv.cs_ref.clone()));
+        let traces = std::mem::take(&mut rt.elab().trace_scope);
         let result = callback_in(rt, f, &senv, ctx, root);
+        rt.elab().trace_scope = traces;
         rt.host.replace_core_state(outer_core);
         state::run_dropped(rt, senv.id());
         if result.is_ok() {
@@ -2027,9 +2034,7 @@ fn take_left<C: Core>(rt: &mut Rt<H<C>>, shared: Ref<'_, lean::SimpCallbackFrame
     if c.trace_state().same(c0.trace_state()) && c.info_state().same(info) && m.diag().same(m0.diag()) {
         return Ok(());
     }
-    // In a step of Lean code they go on to its state (`continue_run`).
-    let profiled = rt.host.core_state().is_none();
-    let left = lean_rt::calls::left_in_states(rt, meta.borrow(), core, profiled, Erased)?;
+    let left = lean_rt::calls::left_in_states(rt, meta.borrow(), core)?;
     let (trees, left) = (left.borrow().fst(), left.borrow().snd());
     super::diagnostics::collect(rt, left.fst())?;
     let trees = super::info::lean_trees(trees);
@@ -2214,8 +2219,7 @@ fn callback<C: Core, T>(rt: &mut Rt<H<C>>, h: &LeanFn, ctx: &mut SimpCtx, root: 
         Some(e) => {
             let initial = super::messages::resume_core(rt, e.run.cs_ref.borrow())?;
             if let Err(ex) = rt.elab().retain_meta_traces() { return Ok(Err(ex)); }
-            super::traces::hand_over(rt, e.run.cs_ref.borrow())?;
-            let result = callback_in(rt, &h.f, &e.run, ctx, root);
+            let result = super::traces::with_lean_code(rt, e.run.cs_ref.borrow(), |rt| callback_in(rt, &h.f, &e.run, ctx, root));
             super::messages::finish_core(rt, initial, e.run.cs_ref.borrow())?;
             result
         }
@@ -2633,8 +2637,16 @@ fn caller_reference<C: Core>(rt: &mut Rt<H<C>>, ctx: &SimpCtx, cctx: Ref<'_, lea
     match &ctx.lean_frame {
         Some(f) if f.frame.borrow().core_context().ref_().same(cctx.ref_()) => Ok(f.settings.reference.clone()),
         None if ctx.lean_env.as_ref().is_some_and(|e| e.run.core_ctx.borrow().ref_().same(cctx.ref_())) => Ok(rt.elab().get_ref().clone()),
-        _ => super::syntax::of_lean(&mut rt.host, cctx.ref_().erase()),
+        _ => reference_of(rt, cctx.ref_()),
     }
+}
+
+/// The reference `s` of Lean code, converted once while the calls come with the same one.
+fn reference_of<C: Core>(rt: &mut Rt<H<C>>, s: Ref<'_, lean::Syntax>) -> R<crate::syntax::Syntax> {
+    if let Some((lean, native)) = &rt.host.simp_reference && lean.borrow().same(s) { return Ok(native.clone()); }
+    let native = super::syntax::of_lean(&mut rt.host, s.erase())?;
+    rt.host.simp_reference = Some((s.to_owned(), native.clone()));
+    Ok(native)
 }
 
 /// Run `f` on the native run `ctx` with the step's expression `e` and its `MetaM` references `m` (borrowed) as

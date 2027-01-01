@@ -197,3 +197,81 @@ info: mark 7: 512 [anonymous] Lean.Meta.TransparencyMode.reducible, 1 of 1 local
 #guard_msgs in
 run_meta withLocalDeclD `m (mkConst ``Nat) fun _ => do
   discard <| Simp.mainCore (mkApp (mkConst ``mark) (mkNatLit 7)) (← Simp.mkContext {} #[]) (methods := { pre := again })
+
+/-! In a run that Lean code starts, what a discharger or a simproc traces is inside the trace node of the discharge, where its state has the node's traces
+alone. -/
+
+def tag (n : Nat) := n
+theorem tagEq (n : Nat) : tag n = n := rfl
+def given (n : Nat) := n
+theorem givenEq (n : Nat) (_ : True) : given n = n := rfl
+def found (n : Nat) := n
+theorem foundEq (n : Nat) (_ : (fun _ : Nat => mark 1) = fun _ => 1) : found n = n := rfl
+
+meta def solve : Simp.Discharge := fun e => do
+  trace[Meta.Tactic.simp] "solving {e} after {(← getTraces).size}"
+  return some (mkConst ``True.intro)
+
+dsimproc_decl counts (mark _) := fun e => do
+  let_expr mark n ← e | return .continue
+  trace[Meta.Tactic.simp] "counting {(← getTraces).size}"
+  return .done n
+
+/-- `f (tag (tag 2))` simplified with `tagEq`, `eq_self` and `thm`. -/
+meta def run (f thm : Name) (methods : Simp.Methods) : MetaM Unit := do
+  let mut thms : SimpTheorems := {}
+  for n in [``tagEq, ``eq_self, thm] do thms ← thms.addConst n
+  let e := mkApp (mkConst f) (mkApp (mkConst ``tag) (mkApp (mkConst ``tag) (mkNatLit 2)))
+  let r ← Simp.mainCore e (← Simp.mkContext {} #[thms]) (methods := methods)
+  trace[Meta.Tactic.simp] "{r.1.expr} after {(← getTraces).size}"
+
+/--
+trace: [Meta.Tactic.simp.rewrite] tagEq:1000:
+      tag 2
+    ==>
+      2
+[Meta.Tactic.simp.rewrite] tagEq:1000:
+      tag 2
+    ==>
+      2
+[Meta.Tactic.simp.discharge] ✅️ givenEq discharge ✅️
+      True
+  [Meta.Tactic.simp] solving True after 0
+[Meta.Tactic.simp.rewrite] givenEq:1000:
+      given 2
+    ==>
+      2
+[Meta.Tactic.simp] 2 after 4
+-/
+#guard_msgs in
+set_option trace.Meta.Tactic.simp true in
+run_meta run ``given ``givenEq (Simp.mkMethods #[] solve true)
+
+/--
+trace: [Meta.Tactic.simp.rewrite] tagEq:1000:
+      tag 2
+    ==>
+      2
+[Meta.Tactic.simp.rewrite] tagEq:1000:
+      tag 2
+    ==>
+      2
+[Meta.Tactic.simp.discharge] ✅️ foundEq discharge ❌️ failed to assign proof
+      (fun x => mark 1) = fun x => 1
+  [Meta.Tactic.simp] counting 0
+  [Meta.Tactic.simp.rewrite] eq_self:1000:
+        (fun x => 1) = fun x => 1
+      ==>
+        True
+[Meta.Tactic.simp.discharge] ✅️ foundEq discharge ❌️ failed to assign proof
+      (fun x => mark 1) = fun x => 1
+  [Meta.Tactic.simp] counting 0
+  [Meta.Tactic.simp.rewrite] eq_self:1000:
+        (fun x => 1) = fun x => 1
+      ==>
+        True
+[Meta.Tactic.simp] found 2 after 4
+-/
+#guard_msgs in
+set_option trace.Meta.Tactic.simp true in
+run_meta do run ``found ``foundEq (Simp.mkDefaultMethodsCore (← Simp.SimprocsArray.add #[] ``counts true))
