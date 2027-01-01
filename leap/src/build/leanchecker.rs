@@ -43,6 +43,15 @@ use std::path::{Path, PathBuf};
 
 pub(super) const STOCK_TOOLCHAIN: Toolchain<'static> =
     Toolchain { version: env!("LEAN_VERSION"), githash: env!("LEAN_GITHASH") };
+/// Literal-support constant names matching `kernel/src/term.rs` (`NAT_LITERAL_NAMES`,
+/// `STRING_LITERAL_NAMES`). Shared by both `leanchecker.rs` and `leanchecker_stream.rs`.
+pub(super) const NAT_LITERAL_SUPPORT_NAMES: [&str; 3] = ["Nat", "Nat.zero", "Nat.succ"];
+pub(super) const STRING_LITERAL_SUPPORT_NAMES: [&str; 10] = [
+    "String", "String.ofList", "Char", "Char.ofNat",
+    "List", "List.nil", "List.cons",
+    "Nat", "Nat.zero", "Nat.succ",
+];
+
 const CORE_ROOTS: &[&str] = &["Init", "Std", "Lean", "Lake"];
 
 const HELP: &str = "\
@@ -878,13 +887,7 @@ fn replay_consts(
         }
     }
 
-    let literal_support: [Name; 10] = [
-        "Nat", "Nat.zero", "Nat.succ",
-        "List", "List.nil", "List.cons",
-        "Char", "Char.ofNat",
-        "String", "String.ofList",
-    ]
-    .map(|s| st.names.of(s));
+    let literal_support: [Name; 10] = STRING_LITERAL_SUPPORT_NAMES.map(|s| st.names.of(s));
     let eq_name = st.names.str(Name::ANON, "Eq");
 
     #[allow(clippy::too_many_arguments)]
@@ -2227,11 +2230,6 @@ mod tests {
                     unsafe_: false,
                 }],
                 unsafe_: false,
-                is_impredicative: true,
-                is_k: true,
-                has_projections: false,
-                has_eta: false,
-                has_large_elim: false,
             }],
         });
         input.declare(eq_ind).unwrap();

@@ -4146,13 +4146,8 @@ struct LiteralSupportKNames {
 
 impl LiteralSupportKNames {
     fn new(input: &mut Input) -> Self {
-        let nat = ["Nat", "Nat.zero", "Nat.succ"].map(|s| intern_dotted_kname(input, s));
-        let string = [
-            "String", "String.ofList", "Char", "Char.ofNat",
-            "List", "List.nil", "List.cons",
-            "Nat", "Nat.zero", "Nat.succ",
-        ]
-        .map(|s| intern_dotted_kname(input, s));
+        let nat = super::leanchecker::NAT_LITERAL_SUPPORT_NAMES.map(|s| intern_dotted_kname(input, s));
+        let string = super::leanchecker::STRING_LITERAL_SUPPORT_NAMES.map(|s| intern_dotted_kname(input, s));
         Self { nat, string }
     }
 }
@@ -7824,11 +7819,6 @@ mod tests {
                         unsafe_: false,
                     }],
                     unsafe_: false,
-                    is_impredicative: true,
-                    is_k: true,
-                    has_projections: false,
-                    has_eta: false,
-                    has_large_elim: false,
                 }],
             }))
             .unwrap();
