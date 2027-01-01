@@ -219,7 +219,7 @@ v4.37.0	v4.38.0-rc2	cited	Lean.Meta.Tactic.Cbv.isPartialAppQuick	-	7f4094529708	
 v4.37.0	v4.38.0-rc2	cited	Lean.Meta.Tactic.Cbv.reduceRecMatcher	6ea6e778ea4d	7868fbd86726	21b54c1f53bc	ported 4.38 isPartialAppQuick and sym_share in cbv_reduce_rec_matcher
 v4.37.0	v4.38.0-rc2	cited	Lean.Meta.defaultInstanceExtension	899037020f6a	191b2080d393	cdf59b44e87f	4.38 DefaultInstances layout and export filter match #1424 decode_default_instances_state and Leap info.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Meta.etaStructExpand?	7217bbf525f1	b1f3a9bced54	09caab7cd61e	ported 4.38 InductFlags.has_eta check in wrap_instance.rs
-v4.37.0	v4.38.0-rc2	cited	Lean.Meta.getSparseCasesOnEq	77fed9cd9d72	c9200d3b7570	b3481cdbf8c7	ported 4.38 Lean.HasNotBit and sparseCasesOnKey visibility in meta_cases.rs and tactic_basic.rs
+v4.37.0	v4.38.0-rc2	cited	Lean.Meta.getSparseCasesOnEq	77fed9cd9d72	c9200d3b7570	fb6abeada3af	ported 4.38 Lean.HasNotBit and sparseCasesOnKey visibility in meta_cases.rs and tactic_basic.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Meta.isLevelDefEqAuxImpl	01e7af67f166	147d07b71005	4b96343ecd8b	ported 4.38 Level and LevelDefEq updates in level.rs and levels.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Meta.isMajorProof	fe79f03be5bd	1619b5abb70a	1c06830abab3	ported 4.38 ByteArray reduction, sunfoldMatchInputs, and matcher_alt MData preservation in whnf.rs
 v4.37.0	v4.38.0-rc2	cited	Lean.Meta.isMatchValue	16e0cc4dff39	2e1073f24f04	531b4322dd7a	ported 4.38 ByteArray/Int8..Int64 lit values, refutation, and MatcherApp.transform
