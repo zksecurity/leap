@@ -2558,10 +2558,9 @@ struct LoadedSubpack {
 /// Minimum `(num, den)` fraction of sections and bytes a subpack must cover to be reused.
 /// Builds allowed to create a shared pack (`--startup-only` dependency warmup, workspace-prefix sets,
 /// or multi-module builds) require 75% so they do not stay stuck on a toolchain-only subpack; one-off
-/// single-module builds that will not write a new pack accept 10% so a Mathlib-sized closure still
-/// reuses the toolchain pack instead of mapping thousands of toolchain sections individually.
+/// single-module builds that will not write a new pack accept 25%.
 fn subpack_min_ratio(allow_create: bool) -> (usize, usize) {
-    if allow_create { (3, 4) } else { (1, 10) }
+    if allow_create { (3, 4) } else { (1, 4) }
 }
 
 /// Reuse an existing region pack whose sections cover at least 75% of the requested sections and bytes
@@ -2775,23 +2774,31 @@ pub fn prewarm_startup_pack_from_set(set: &crate::build::deps::DependencySet) {
     let _ = write_startup_pack_if_missing(raw, 4);
 }
 
+const STARTUP_PACK_FLAG_CREATE: u8 = 1;
+const STARTUP_PACK_FLAG_STANDALONE: u8 = 2;
+
 thread_local! {
-    static ALLOW_STARTUP_PACK_CREATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static ALLOW_STANDALONE_TOOLCHAIN_PACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ALLOW_STARTUP_PACK_CREATE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 static STARTUP_PACK_BG_PREWARM: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
 
 /// Allow single-target builds over a cached workspace-prefix set to write a shared read-only region pack.
 pub(crate) fn set_allow_startup_pack_create(allow: bool) {
-    ALLOW_STARTUP_PACK_CREATE.with(|c| c.set(allow));
+    ALLOW_STARTUP_PACK_CREATE.with(|c| {
+        let v = c.get();
+        c.set(if allow { v | STARTUP_PACK_FLAG_CREATE } else { v & !STARTUP_PACK_FLAG_CREATE });
+    });
 }
 
 /// Allow standalone toolchain-only single-module builds (e.g. `leap lean FILE` outside a project or in
 /// a standalone project) to lazily prewarm the shared toolchain region pack on a background thread
 /// joined before the build exits.
 pub(crate) fn set_allow_standalone_toolchain_pack(allow: bool) {
-    ALLOW_STANDALONE_TOOLCHAIN_PACK.with(|c| c.set(allow));
+    ALLOW_STARTUP_PACK_CREATE.with(|c| {
+        let v = c.get();
+        c.set(if allow { v | STARTUP_PACK_FLAG_STANDALONE } else { v & !STARTUP_PACK_FLAG_STANDALONE });
+    });
 }
 
 /// Wait for any in-process lazy toolchain pack write before exiting the build process.
@@ -2944,7 +2951,7 @@ fn prepare_startup_pack(roots: &[String]) -> StartupPackMatch {
     if region_packs_off() { return StartupPackMatch::None; }
     let allow_create = should_create_startup_pack(
         is_multi_module_build(),
-        ALLOW_STARTUP_PACK_CREATE.with(std::cell::Cell::get),
+        ALLOW_STARTUP_PACK_CREATE.with(|c| (c.get() & STARTUP_PACK_FLAG_CREATE) != 0),
         leap_sys::mmap::page_size(),
     );
     let mut keys: Vec<([u8; 32], usize)> = Vec::new();
@@ -3002,7 +3009,9 @@ fn prepare_startup_pack(roots: &[String]) -> StartupPackMatch {
             let Some((key, pack_path, idx_path)) = write_startup_pack_if_missing(raw, 16) else { return StartupPackMatch::None; };
             (load_from_paths(key, &pack_path, &idx_path), true)
         } else {
-            if !is_multi_module_build() && ALLOW_STANDALONE_TOOLCHAIN_PACK.with(std::cell::Cell::get) {
+            if !is_multi_module_build()
+                && ALLOW_STARTUP_PACK_CREATE.with(|c| (c.get() & STARTUP_PACK_FLAG_STANDALONE) != 0)
+            {
                 start_standalone_toolchain_pack_bg();
             }
             return StartupPackMatch::None;
@@ -7114,29 +7123,29 @@ mod startup_cache_tests {
         let h2 = [2u8; 32];
         let h3 = [3u8; 32];
         let h4 = [4u8; 32];
-        let h5 = [5u8; 32];
-        // Pack covers 1 of 5 sections (20% count, 20% bytes): passes 1/10 (toolchain over Mathlib), fails 3/4.
+        // Pack covers 2 of 4 sections (50% count, 50% bytes): passes 1/4, fails 3/4.
         let entries = vec![
             (h1, PackedSection { offset: 0, size: 100, root_rel: 0, parts_rel: [0; 4] }),
+            (h2, PackedSection { offset: 100, size: 100, root_rel: 0, parts_rel: [0; 4] }),
         ];
         let key = startup_pack_key(entries.iter().map(|(h, e)| (h, e.size)));
-        let idx_path = dir.join("toolchain.idx");
-        let pack_path = dir.join("toolchain.pack");
-        std::fs::write(&pack_path, vec![0u8; 100]).unwrap();
-        std::fs::write(&idx_path, bincode::serialize(&(key, 100usize, entries.clone())).unwrap()).unwrap();
+        let idx_path = dir.join("half.idx");
+        let pack_path = dir.join("half.pack");
+        std::fs::write(&pack_path, vec![0u8; 200]).unwrap();
+        std::fs::write(&idx_path, bincode::serialize(&(key, 200usize, entries.clone())).unwrap()).unwrap();
 
-        let wanted: rustc_hash::FxHashSet<[u8; 32]> = [h1, h2, h3, h4, h5].into_iter().collect();
+        let wanted: rustc_hash::FxHashSet<[u8; 32]> = [h1, h2, h3, h4].into_iter().collect();
         let (c_num, c_den) = subpack_min_ratio(true);
-        assert!(workspace_subpack(&dir, &wanted, 500).is_none());
-        assert!(workspace_subpack_loaded(&dir, &wanted, 500, c_num, c_den).is_none());
+        assert!(workspace_subpack(&dir, &wanted, 400).is_none());
+        assert!(workspace_subpack_loaded(&dir, &wanted, 400, c_num, c_den).is_none());
         let (r_num, r_den) = subpack_min_ratio(false);
-        let hit = workspace_subpack_min(&dir, &wanted, 500, r_num, r_den).expect("1/10 threshold should accept 20% subpack");
+        let hit = workspace_subpack_min(&dir, &wanted, 400, r_num, r_den).expect("1/4 threshold should accept 50% subpack");
         assert_eq!(hit.0, key);
         assert_eq!(hit.1, pack_path);
         assert_eq!(hit.2, idx_path);
-        let loaded = workspace_subpack_loaded(&dir, &wanted, 500, r_num, r_den).expect("loaded subpack");
+        let loaded = workspace_subpack_loaded(&dir, &wanted, 400, r_num, r_den).expect("loaded subpack");
         assert_eq!(loaded.key, key);
-        assert_eq!(loaded.pack_len, 100);
+        assert_eq!(loaded.pack_len, 200);
         assert_eq!(loaded.entries, entries);
         let _ = std::fs::remove_dir_all(&dir);
     }
