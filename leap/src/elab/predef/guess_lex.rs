@@ -536,7 +536,7 @@ impl<C: Core> Elab<C> {
                 let s2 = self.m.save();
                 let mv = self.m.new_mvar(goal, crate::meta::MKind::SyntheticOpaque);
                 let E::MVar(g) = self.m.st_ref().get(mv) else { unreachable!() };
-                let g = self.mvar_cleanup(g)?;
+                let g = self.mvar_cleanup(g, true)?;
                 let ok = if rel == Rel::Eq {
                     self.m.with_transparency(Transparency::Default, |m| m.is_def_eq(arg, param)).unwrap_or(false)
                 } else {

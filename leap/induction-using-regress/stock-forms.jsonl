@@ -1,8 +1,0 @@
-{"form":"axiom","module":"CompPoly","name":"LeapInductionUsingRegress.applied"}
-{"form":"axiom","module":"CompPoly","name":"LeapInductionUsingRegress.boolCases"}
-{"form":"axiom","module":"CompPoly","name":"LeapInductionUsingRegress.eta"}
-{"form":"axiom","module":"CompPoly","name":"LeapInductionUsingRegress.lambda"}
-{"form":"axiom","module":"CompPoly","name":"LeapInductionUsingRegress.localElim"}
-{"form":"axiom","module":"CompPoly","name":"LeapInductionUsingRegress.named"}
-{"form":"as-is","module":"CompPoly","name":"LeapInductionUsingRegress.natInd"}
-{"form":"axiom","module":"CompPoly","name":"LeapInductionUsingRegress.recovered"}

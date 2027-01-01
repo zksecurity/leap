@@ -33,7 +33,7 @@ class BenchWidth(unittest.TestCase):
         self.assertEqual(ask('0').stdout, '')
 
     def test_a_file_builds_counters_leave_room_for_leaps_own_five(self):
-        events, = re.findall(r'window\.py" --cpus "\$cpus" --events (\S+)', Path(window.__file__).with_name('validate-builds.sh').read_text())
+        events, = re.findall(r'sampled\.sh" "\$d\.peak" "\$cpus" --events (\S+)', Path(window.__file__).with_name('validate-builds.sh').read_text())
         self.assertLessEqual(len(events.split(',')) + 5, 6)
 
     def test_a_window_counts_the_events_asked_for(self):

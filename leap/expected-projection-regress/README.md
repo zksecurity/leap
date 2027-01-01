@@ -1,3 +1,0 @@
-The fixture infers a field's output type through a lambda while the field receiver has pending instances. A bare result metavariable can prune those instances' local contexts and retain the projected type.
-
-`stock.bin` contains this module's declarations exported by Lean 4.35. The regression compares every declaration, including the public `chunks` theorem type, modulo hygienic names; `stock-forms.jsonl` records public export forms. Regenerate them by compiling `CompPoly.lean` in an isolated stock source directory, running `leapexport --modules=OUT CompPoly -- CompPoly` with that directory first in `LEAN_PATH`, and running `expected-type-regress/StockForms.lean` on the compiled module.

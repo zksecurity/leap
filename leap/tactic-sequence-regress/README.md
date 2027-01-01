@@ -1,3 +1,0 @@
-The fixture checks tactic sequences emitted by Lean's `match` elaborator: named discriminant equations, nested matches, grouped patterns, dependent hypotheses and explicit branch holes. The invalid fixture supplies a proof of the wrong proposition in a later branch. The script compares public theorem types and forms.
-
-`stock.bin` contains the module exported by Lean 4.35, and `stock-forms.jsonl` records its public export forms. Regenerate them by compiling `CompPoly.lean` in an isolated stock source directory, running `leapexport --modules=OUT CompPoly -- CompPoly` with that directory first in `LEAN_PATH`, and running `expected-type-regress/StockForms.lean` on the compiled module.

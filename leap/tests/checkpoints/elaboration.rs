@@ -363,6 +363,12 @@ fn extra_ctor_params_except_ctor_params() {
     check_project(&[("CompPoly", include_str!("../fixtures/ctor_param_mvar_field.lean"))]);
 }
 
+/// The hypotheses of a match's equations are about the parameters in force, whichever of them their types depend on.
+#[test]
+fn overlapping_patterns_on_dependent_families_have_equations() {
+    check_project(&[("CompPoly", include_str!("../fixtures/match_overlap_types.lean"))]);
+}
+
 /// `match`'s `withToClear` keeps a generalized variable the alternative's type may depend on through a metavariable.
 #[test]
 fn match_keeps_variables_the_type_may_depend_on() {
@@ -3098,4 +3104,11 @@ fn a_macro_that_declines_is_asked_once() {
         ("Aeneas", include_str!("../fixtures/declining_macro_defs.lean")),
         ("AeneasMeta", include_str!("../fixtures/declining_macro.lean")),
     ]);
+}
+
+/// Recursors, dependent and inherited fields, expected types, matches that leave cases out, list syntax, the reducibility of well-founded recursion
+/// and the principles of functional induction.
+#[test]
+fn declarations_of_each_kind_are_stocks() {
+    check_project(&[("CompPoly", include_str!("../fixtures/elaboration_cases.lean"))]);
 }

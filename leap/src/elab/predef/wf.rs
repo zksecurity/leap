@@ -564,7 +564,7 @@ impl<C: Core> Elab<C> {
         let decreasing = self.mk_rec_app_with_syntax(decreasing, &reference);
         let h = self.m.new_mvar(decreasing, MKind::SyntheticOpaque);
         let hid = self.mvar_id(h);
-        self.mvar_cleanup(hid)?;
+        self.mvar_cleanup(hid, true)?;
         let mut r = self.m.st().app(r, h);
         for &a in &args[fixed + 1..] {
             let a = self.wf_loop(fn_name, fixed, f, a, memo)?;

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end regression suite for `lake setup-file` / `leap setup-file` and `bin/lean --setup` (#1004),
-# comparing field-by-field against stock Lean 4.37.0 and verifying artifact-set trust invariants.
+# comparing field-by-field against stock Lean (of the version in lean-meta/lean-toolchain) and verifying artifact-set trust invariants.
 set -euo pipefail
 
 BIN="${1:-}"
@@ -592,6 +592,8 @@ if [ "$LPU_S_RC" = 0 ] && [ "$LPU_L_RC" = 0 ] && [ "$(cat "$TMP/lpu-s.out")" = "
 else
   fail "lean-setup-lean-path-fallback-matches-stock (stock=$LPU_S_RC:'$(cat "$TMP/lpu-s.out")' leap=$LPU_L_RC:'$(cat "$TMP/lpu-l.out")' err='$(cat "$TMP/lpu-l.err")')"
 fi
+# Each names the toolchain's own directory, stock's with its links resolved.
+sed -i "s|$(realpath "$ELAN_DIR")/|$ELAN_DIR/|g" "$TMP"/lp{u,c}-{s,l}miss.{out,err}
 if [ "$LPU_SMISS_RC" = "$LPU_LMISS_RC" ] && [ "$LPU_LMISS_RC" = 1 ] \
   && [ "$(cat "$TMP/lpu-smiss.out")" = "$(cat "$TMP/lpu-lmiss.out")" ] \
   && [ "$(cat "$TMP/lpu-smiss.err")" = "$(cat "$TMP/lpu-lmiss.err")" ] \

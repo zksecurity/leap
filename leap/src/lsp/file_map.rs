@@ -82,7 +82,8 @@ impl FileMap {
             Err(i) => i.saturating_sub(1),
         };
         let start = self.line_starts[line];
-        let character: u32 = self.text[start..pos].chars().map(|c| c.len_utf16() as u32).sum();
+        // A character has one byte that doesn't continue one, and takes two UTF-16 units when it has four bytes.
+        let character: u32 = self.text.as_bytes()[start..pos].iter().map(|&b| (b as i8 >= -0x40) as u32 + (b >= 0xf0) as u32).sum();
         Position { line: line as u32, character }
     }
 
