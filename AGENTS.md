@@ -4,7 +4,7 @@ Notes for coding agents, and people, working on leap. [CONTRIBUTING.md](CONTRIBU
 
 ## Build
 
-leap runs on Linux, on x86-64 with AVX2 and on aarch64, each with its own release build and binary cache ([release/README.md](release/README.md)). The Rust toolchain is pinned in `leap/rust-toolchain.toml` (rustup picks it up), and the Lean toolchain in `leap/lean-meta/lean-toolchain` (elan picks it up).
+leap runs on Linux (on x86-64 with AVX2 and on aarch64) and on macOS (Apple silicon), each with its own release build and binary cache ([release/README.md](release/README.md)). The Rust toolchain is pinned in `leap/rust-toolchain.toml` (rustup picks it up), and the Lean toolchain in `leap/lean-meta/lean-toolchain` (elan picks it up).
 
 ```sh
 cd leap
@@ -18,8 +18,10 @@ Build on a machine with enough cores and memory: a release build of `leap-elab` 
 ## Test
 
 - Unit tests: `cargo test --release --lib --bins` in `leap/` and in `leap/lean-rt/`, `cargo test --release --lib` in `leap/leap-sys/`, `cargo test --release --locked` in `kernel/` (`bench/gate/unit-tests.sh` runs them).
-- A feature's fixture against stock Lean: the `leap/*-regress.sh` scripts.
+- What stock Lean does with a source: the fixtures of `leap/tests/checkpoints/` (`cargo test --release --test checkpoints`), over the data that only the CI's machines have.
+- The tools beside the elaborator (`lake check`, `leanchecker`, `lake setup-file`) against stock Lean's: `bench/gate/stock-tools.sh OUT`.
 - Lean's own test suite: `bench/lean-tests/run.py`.
+- Random declarations against stock Lean: `bench/random/run.py`. A part of leap whose behaviour a change reworks gets a generator there.
 - A failed CI item again, as the CI ran it: the `bench/gate/rerun.sh` command the failing check names.
 
 The CI's jobs (`bench/ci/job.sh`) also build Lean core and project modules over prebuilt dependency data that only the CI's machines have. Test what you changed locally, and leave the full runs to the CI.

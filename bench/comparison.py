@@ -49,7 +49,7 @@ def unlike(before, after):
 
 
 # What measures a part of validation, beside this script.
-SCRIPTS = ('validate-part.sh', 'validate-builds.sh', 'cgroup-anon-peak.py', 'window.py')
+SCRIPTS = ('validate-part.sh', 'validate-builds.sh', 'sampled.sh', 'caller_slice.py', 'cgroup-anon-peak.py', 'window.py')
 
 
 def modules(directory):

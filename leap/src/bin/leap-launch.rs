@@ -3,10 +3,12 @@
 //! 1. **Program executable launcher**: when a [`format::Payload`] trailer is appended by `leap build`,
 //!    execs `payload.runtime run-program <exe> <args...>`.
 //! 2. **Version-free front**: installed as `$LEAP_HOME/bin/leap` and symlinked from
-//!    `$LEAP_HOME/front/bin/{leap,lean,lake}`. Reads the nearest `lean-toolchain` (respecting `-d`/`--dir`),
+//!    `$LEAP_HOME/front/bin/{leap,lean,lake,leanchecker}`. Reads the nearest `lean-toolchain` (respecting `-d`/`--dir`),
 //!    selects the newest installed release under `$LEAP_HOME/toolchains/<version>/`, installs it on first use
 //!    via `$LEAP_HOME/current/bin/leap toolchain install <version>` under an exclusive lock, and execs its
 //!    `bin/<name>` directly.
+#[path = "../commands.rs"]
+mod commands;
 #[path = "../launch/format.rs"]
 mod format;
 
@@ -54,11 +56,7 @@ fn leap_home() -> PathBuf {
 }
 
 fn invoked_name(arg0: &OsStr) -> &'static str {
-    match Path::new(arg0).file_name().and_then(OsStr::to_str) {
-        Some("lean") => "lean",
-        Some("lake") => "lake",
-        _ => "leap",
-    }
+    commands::lookup_shipped(arg0).unwrap_or("leap")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -72,7 +70,7 @@ enum FrontAction {
 /// `exe`/`exec`/`env` arguments).
 fn parse_front_args(name: &str, args: &[OsString]) -> FrontAction {
     let mut dir = PathBuf::from(".");
-    if name == "lean" {
+    if !matches!(name, "leap" | "lake") {
         return FrontAction::Resolve { dir };
     }
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -328,10 +326,11 @@ mod tests {
 
     #[test]
     fn invoked_name_dispatch() {
-        assert_eq!(invoked_name(OsStr::new("leap")), "leap");
+        for cmd in commands::shipped() {
+            assert_eq!(invoked_name(OsStr::new(cmd)), cmd);
+            assert_eq!(invoked_name(OsStr::new(&format!("/home/u/.leap/front/bin/{cmd}"))), cmd);
+        }
         assert_eq!(invoked_name(OsStr::new("/home/u/.leap/bin/leap")), "leap");
-        assert_eq!(invoked_name(OsStr::new("/home/u/.leap/front/bin/lean")), "lean");
-        assert_eq!(invoked_name(OsStr::new("/home/u/.leap/front/bin/lake")), "lake");
         assert_eq!(invoked_name(OsStr::new("/opt/bin/leap-launch")), "leap");
     }
 
@@ -351,6 +350,7 @@ mod tests {
         assert_eq!(parse_front_args("leap", &os(&["toolchain", "list"])), FrontAction::CurrentLeap);
         assert_eq!(parse_front_args("lake", &os(&["--dir", "p35", "serve"])), FrontAction::Resolve { dir: PathBuf::from("p35") });
         assert_eq!(parse_front_args("lean", &os(&["-d", "p35", "--version"])), FrontAction::Resolve { dir: PathBuf::from(".") });
+        assert_eq!(parse_front_args("leanchecker", &os(&["-d", "p35", "--fresh", "Foo"])), FrontAction::Resolve { dir: PathBuf::from(".") });
     }
 
     #[test]

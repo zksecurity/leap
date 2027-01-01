@@ -1,0 +1,1 @@
+- Building a pure-Lean executable from scratch or after a multi-module edit is faster on Linux: `StrataToCBMC` cold builds drop from 74.1 s to 63.5 s and `cedar-authorize` cold builds from 9.8 s to 8.6 s on 8 cores, because direct-LLVM object compilation overlaps with elaboration on spare cores and linking overlaps with workspace set updates (#1702).

@@ -43319,6 +43319,104 @@ impl<T0> Obj<BvTimedOut<T0>> {
     }
 }
 
+/// `Lean.Parser.InputContext`
+pub enum InputContext {}
+
+impl Shape for InputContext {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 4, size } if size >= 40 => { todo.push::<Str>(o, 0); todo.push::<Str>(o, 1); todo.push::<FileMap>(o, 2); todo.push::<Nat>(o, 3); Ok(()) }
+            c => Err(crate::verified::bad_shape("a Lean.Parser.InputContext", c)),
+        }
+    }
+}
+
+impl Erasable for InputContext {}
+
+impl<'a> Ref<'a, InputContext> {
+    /// `input_string : String`
+    #[inline(always)]
+    pub fn input_string(self) -> Ref<'a, Str> { unsafe { self.obj_field(0, 4, 0) } }
+    /// `file_name : String`
+    #[inline(always)]
+    pub fn file_name(self) -> Ref<'a, Str> { unsafe { self.obj_field(0, 4, 1) } }
+    /// `file_map : Lean.FileMap`
+    #[inline(always)]
+    pub fn file_map(self) -> Ref<'a, FileMap> { unsafe { self.obj_field(0, 4, 2) } }
+    /// `end_pos : String.Pos.Raw`
+    #[inline(always)]
+    pub fn end_pos(self) -> Ref<'a, Nat> { unsafe { self.obj_field(0, 4, 3) } }
+}
+
+impl Obj<InputContext> {
+    /// `Lean.Parser.InputContext.mk'`
+    pub fn new(input_string: Obj<Str>, file_name: Obj<Str>, file_map: Obj<FileMap>, end_pos: Obj<Nat>) -> Self {
+        let mut o = Obj::ctor::<4>(0, [input_string.erase_any(), file_name.erase_any(), file_map.erase_any(), end_pos.erase_any()], 0);
+        unsafe { o.cast() }
+    }
+}
+
+/// A `Lean.Parser.InputContext.mk'`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct InputContextMut(Obj<InputContext>);
+
+impl InputContextMut {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, InputContext> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<InputContext> { self.0 }
+    /// `input_string : String`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_input_string(&mut self, v: Obj<Str>) -> Obj<Str> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
+    /// `input_string : String`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_input_string(&mut self, f: impl FnOnce(Obj<Str>) -> Obj<Str>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
+    /// `input_string : String`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_input_string<E>(mut self, f: impl FnOnce(Obj<Str>) -> Result<Obj<Str>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_input_string(&mut self, v: Obj<Str>) { self.0.set_field(0, v.erase_any()) }
+    /// `file_name : String`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_file_name(&mut self, v: Obj<Str>) -> Obj<Str> { unsafe { self.0.replace_field(1, v.erase_any()).cast() } }
+    /// `file_name : String`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_file_name(&mut self, f: impl FnOnce(Obj<Str>) -> Obj<Str>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase_any()) } }
+    /// `file_name : String`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_file_name<E>(mut self, f: impl FnOnce(Obj<Str>) -> Result<Obj<Str>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_file_name(&mut self, v: Obj<Str>) { self.0.set_field(1, v.erase_any()) }
+    /// `file_map : Lean.FileMap`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_file_map(&mut self, v: Obj<FileMap>) -> Obj<FileMap> { unsafe { self.0.replace_field(2, v.erase_any()).cast() } }
+    /// `file_map : Lean.FileMap`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_file_map(&mut self, f: impl FnOnce(Obj<FileMap>) -> Obj<FileMap>) { unsafe { self.0.update_field(2, |old| f(old.cast()).erase_any()) } }
+    /// `file_map : Lean.FileMap`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_file_map<E>(mut self, f: impl FnOnce(Obj<FileMap>) -> Result<Obj<FileMap>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(2, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_file_map(&mut self, v: Obj<FileMap>) { self.0.set_field(2, v.erase_any()) }
+    /// `end_pos : String.Pos.Raw`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_end_pos(&mut self, v: Obj<Nat>) -> Obj<Nat> { unsafe { self.0.replace_field(3, v.erase_any()).cast() } }
+    /// `end_pos : String.Pos.Raw`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_end_pos(&mut self, f: impl FnOnce(Obj<Nat>) -> Obj<Nat>) { unsafe { self.0.update_field(3, |old| f(old.cast()).erase_any()) } }
+    /// `end_pos : String.Pos.Raw`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_end_pos<E>(mut self, f: impl FnOnce(Obj<Nat>) -> Result<Obj<Nat>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(3, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_end_pos(&mut self, v: Obj<Nat>) { self.0.set_field(3, v.erase_any()) }
+}
+
+impl Obj<InputContext> {
+    /// The value, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> InputContextMut { InputContextMut(self.unshared_obj()) }
+}
+
 /// The constructors these views read, as every compiled use must build them.
 pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Lean.Name.anonymous._impl", cidx: 0, size: 0, usize: 0, ssize: 0 },
@@ -43924,4 +44022,5 @@ pub const LAYOUTS: &[Layout] = &[
     Layout { name: "IO.Process.Output.mk", cidx: 0, size: 2, usize: 0, ssize: 4 },
     Layout { name: "Lean.Meta.Tactic.BVDecide.External.TimedOut.success", cidx: 0, size: 1, usize: 0, ssize: 0 },
     Layout { name: "Lean.Meta.Tactic.BVDecide.External.TimedOut.timeout", cidx: 1, size: 0, usize: 0, ssize: 0 },
+    Layout { name: "Lean.Parser.InputContext.mk'", cidx: 0, size: 4, usize: 0, ssize: 0 },
 ];

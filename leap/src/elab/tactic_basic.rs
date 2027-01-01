@@ -964,7 +964,7 @@ impl<C: Core> Elab<C> {
         config.native |= native;
         if config.revert {
             let g = self.main_goal_pub(goals)?;
-            let g = self.mvar_cleanup(g)?;
+            let g = self.mvar_cleanup(g, true)?;
             let locals = self.m.ctx_fvars(self.m.mdecl(g).lctx);
             goals[0] = self.revert_clearing_aux(g, &locals, false)?.1;
         }
@@ -1332,9 +1332,6 @@ impl<C: Core> Elab<C> {
                 self.m.assign(g, v);
                 return Ok(true);
             }
-            let tw = self.m.whnf_r(t)?;
-            let (f, args) = self.m.st_ref().app_args(tw);
-            let head = self.m.st_ref().const_name(f).map(|c| self.m.st_ref().names.display(c));
             // `(h : x ≠ x)`.
             if let Some((_, lhs, rhs)) = self.match_ne(t)? {
                 let s = self.m.save();
@@ -1347,12 +1344,25 @@ impl<C: Core> Elab<C> {
                 }
                 self.m.restore(s);
             }
-            let is_eq = head.as_deref() == Some("Eq") && args.len() == 3;
             // `(h : ctor₁ … = ctor₂ …)`.
-            if is_eq && self.different_ctors(args[1], args[2])? {
+            let eq = self.match_eq(t)?;
+            if let Some((_, lhs, rhs)) = eq && self.different_ctors(lhs, rhs)? {
                 let v = self.mk_no_confusion(target, h)?;
                 self.m.assign(g, v);
                 return Ok(true);
+            }
+            // `(h : HEq (ctor₁ …) (ctor₂ …))` over one type.
+            let heq = self.match_heq(t)?;
+            if let Some((a, lhs, b, rhs)) = heq && self.different_ctors(lhs, rhs)? {
+                let s = self.m.save();
+                if self.m.is_def_eq(a, b)? {
+                    let u = self.m.get_level(a)?;
+                    let eq = self.mk_const_app("eq_of_heq", &[u], &[a, lhs, rhs, h]);
+                    let v = self.mk_no_confusion(target, eq)?;
+                    self.m.assign(g, v);
+                    return Ok(true);
+                }
+                self.m.restore(s);
             }
             // `(h : p)` with `decide p` evaluating to `false`.
             if use_decide && !self.m.st_ref().has_fvar(t) && !self.m.st_ref().has_mvar(t) && self.m.is_prop(t)? {
@@ -1372,19 +1382,6 @@ impl<C: Core> Elab<C> {
                     }
                 }
             }
-            // `(h : HEq (ctor₁ …) (ctor₂ …))` over one type.
-            let is_heq = head.as_deref() == Some("HEq") && args.len() == 4;
-            if is_heq && self.different_ctors(args[1], args[3])? {
-                let s = self.m.save();
-                if self.m.is_def_eq(args[0], args[2])? {
-                    let u = self.m.get_level(args[0])?;
-                    let eq = self.mk_const_app("eq_of_heq", &[u], &[args[0], args[1], args[3], h]);
-                    let v = self.mk_no_confusion(target, eq)?;
-                    self.m.assign(g, v);
-                    return Ok(true);
-                }
-                self.m.restore(s);
-            }
             if gen_diseq && self.is_eqn_thm_hypothesis(t)?
                 && let Some(proof) = self.with_new_mctx_depth(|me| me.process_gen_diseq(h, t))?
             {
@@ -1393,7 +1390,7 @@ impl<C: Core> Elab<C> {
                 return Ok(true);
             }
             // `(h : T)` for an inductive `T` without constructors or with indices.
-            if empty_type && !is_eq && !is_heq && self.elim_empty_candidate(t)? {
+            if empty_type && eq.is_none() && heq.is_none() && self.elim_empty_candidate(t)? {
                 let s = self.save_elab();
                 let g2 = self.exfalso_goal(g)?;
                 let mut fuel = 16;

@@ -957,7 +957,7 @@ impl<C: Core> Elab<C> {
     fn elab_do_repeat(&mut self, ctx: &DoCtx<C>, stx: &Syntax, dec: DoCont<C>) -> R<Expr> {
         let seq = stx.arg(3);
         let hole = Syntax::node(self.k.hole, vec![Syntax::atom("_")]);
-        let lm = self.core_macro_global(self.command_scope, "Lean.Loop.mk");
+        let lm = self.quoted_global( "Lean.Loop.mk");
         let d = Syntax::node(self.k.do_for_decl, vec![self.null(vec![]), hole, Syntax::atom("in"), lm]);
         let mut token = Syntax::atom("for");
         token.1 = stx.arg(0).synth_info();

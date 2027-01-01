@@ -12,7 +12,8 @@ measured one finds the packages' builds and Lake's configurations made. The shar
 builds already (the runner's part).
 unit is one measured build of UNIT by ARM, `stock` or a leap checkout, prepared, into OUT/records.json: of a verification
 project's own modules over its built dependencies (validate-part.sh's files-P for leap, stock-wall.py's build of the
-same modules for stock), once from a dropped page cache (cold) and again from the page cache that left (warm); of all of
+same modules for stock), once from a dropped page cache (cold) and again from the page cache that left (warm), each with its
+own peak of anonymous memory (peakCgroup; sampled.sh); of all of
 Mathlib from source, cold, as the workspace (mathlib-workspace) or a fresh project's dependency (mathlib-dependency),
 the latter then again after a small edit, the middle of three such builds, of the project's one module (edit) and of a
 module in the middle of a real project (project-edit); or
@@ -41,9 +42,11 @@ MATHLIB = {'mathlib-workspace': 'root', 'mathlib-dependency': 'user', 'new-proje
 # The shapes over each tool's published cache.
 CACHED = ('cached', 'more', 'part', 'bare')
 UNITS = [*PROJECTS, *MATHLIB]
+# Why a build is no measurement whose sampler ended before its first look (cgroup-anon-peak.py then says 0), or left nothing.
+UNSAMPLED = 'its memory was not sampled'
 # What measures stock's builds.
 SCRIPTS = ['bench/qualified/build.py', 'bench/stock-wall.py', 'bench/stock-deps.sh', 'bench/window.py',
-           'bench/memory-milestone/run.sh', 'bench/cgroup-anon-peak.py']
+           'bench/memory-milestone/run.sh', 'bench/sampled.sh', 'bench/caller_slice.py', 'bench/cgroup-anon-peak.py']
 # Machine settings that move a build's speed; an absent one reads null.
 SETTINGS = ['/sys/devices/system/cpu/smt/control', '/sys/devices/system/cpu/cpufreq/boost',
             '/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor', '/sys/kernel/mm/transparent_hugepage/enabled',
@@ -104,8 +107,9 @@ def suite_stock(p, out):
     if r.returncode != 0 or not (out / 'stock-wall.json').exists():
         return [{'cache': c, 'ok': False, 'why': f'stock-wall.py exited {r.returncode}'} for c in ('cold', 'warm')]
     w = json.loads((out / 'stock-wall.json').read_text())
-    return [{'cache': c, 'ok': x['exit'] == 0, 'why': None if x['exit'] == 0 else f'the build exited {x["exit"]}', 'window': x}
-            for c, x in (('cold', w['windows'][0]), ('warm', w['warmWindow']))]
+    why = lambda x, peak: f'the build exited {x["exit"]}' if x['exit'] != 0 else None if peak > 0 else UNSAMPLED
+    return [{'cache': c, 'ok': why(x, peak) is None, 'why': why(x, peak), 'window': x, 'peakCgroup': peak}
+            for c, x, peak in (('cold', w['windows'][0], w['peakCgroup']), ('warm', w['warmWindow'], w['warmPeakCgroup']))]
 
 
 def incomplete(status, expected):
@@ -128,16 +132,16 @@ def suite_leap(tree, p, out):
     w = json.loads(wall.read_text())
     expected = [f.removesuffix('.lean').replace('/', '.') for f in (SHARED / f'baseline-run/out/{p}/files.txt').read_text().split()]
     records, cold = [], None
-    for cache, window, lanes, startup, status in (('cold', w['window'], w['lanes'], w['startupList'], 'status.jsonl'),
-                                                  ('warm', w['warmWindow'], w['warmLanes'], w['warmStartupList'], 'warm-status.jsonl')):
+    for cache, window, lanes, startup, peak, status in (('cold', w['window'], w['lanes'], w['startupList'], w['peakCgroup'], 'status.jsonl'),
+                                                        ('warm', w['warmWindow'], w['warmLanes'], w['warmStartupList'], w['warmPeakCgroup'], 'warm-status.jsonl')):
         if not window or window['exit'] != 0:
             why = 'no build' if not window else f'the build exited {window["exit"]}'
         else:
-            why = incomplete(out / f'files/{p}' / status, expected)
+            why = incomplete(out / f'files/{p}' / status, expected) or (None if peak else UNSAMPLED)
         # What a failed cold build left in the page cache is no warm build's start.
         why = why or (cold and f'its cold build: {cold}')
         cold = why
-        records.append({'cache': cache, 'ok': why is None, 'why': why, 'window': window, 'lanes': lanes, 'startupList': startup})
+        records.append({'cache': cache, 'ok': why is None, 'why': why, 'window': window, 'lanes': lanes, 'startupList': startup, 'peakCgroup': peak})
     return records
 
 

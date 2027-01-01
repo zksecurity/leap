@@ -8,13 +8,16 @@ public import LeapRefinement.Host.Twin.Same.L000_7
 public import LeapRefinement.Host.Twin.Same.L000_9
 public import LeapRefinement.Host.Twin.Same.L001_1
 public import LeapRefinement.Host.Twin.Same.L001_5
+public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L002_4
 public import LeapRefinement.Host.Twin.Same.L002_5
 public import LeapRefinement.Host.Twin.Same.L003_0
 public import LeapRefinement.Host.Twin.Same.L003_5
 public import LeapRefinement.Host.Twin.Same.L004_5
 public import LeapRefinement.Host.Twin.Same.L004_6
+public import LeapRefinement.Host.Twin.Same.L004_7
 public import LeapRefinement.Host.Twin.Same.L005_0
+public import LeapRefinement.Host.Twin.Same.L005_5
 public import LeapRefinement.Host.Twin.Same.L005_6
 public import LeapRefinement.Host.Twin.Same.L005_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -22,7 +25,6 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.views.Input.quotient_member_among
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.views.Input.register_installed_loop2
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.views.Input.restore_partial_definitions
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.views.Input.view_declaration_name
@@ -34,4 +36,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.scope_backend.Stor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.scope_backend.Storage.try_meta_at
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.scope_backend.StorageView.with_const_universe_args0TupleBoolBoolU128params_within_fastclosure
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.scope_backend.StorageView.with_const_universe_args0TupleBoolBoolU128params_within_fastclosure_1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.snapshot.thaw.from_image
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L006_4

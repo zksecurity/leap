@@ -9,8 +9,8 @@ Leap is a Lean 4 toolchain written in Rust with an independent type-checking ker
 
 ## Platform and Prerequisites
 
-- **Supported platforms:** Linux on x86-64 with AVX2 (`x86-64-v3`) and on aarch64. macOS and other non-Linux platforms are not supported yet.
-- **Required host tools:** `curl`, `tar`, `sha256sum`, `git`, a C compiler (`cc`), `nm`, and `flock`. Lean, `elan`, and Rust do not need to be installed.
+- **Supported platforms:** Linux on x86-64 with AVX2 (`x86-64-v3`) and on aarch64, and macOS on Apple silicon (`darwin-aarch64`). Windows and Intel macOS are not supported yet.
+- **Required host tools:** `curl`, `tar`, `sha256sum` (or `shasum` on macOS), `git`, a C compiler (`cc`), `nm`, and `flock` (on Linux; macOS uses `perl` for installer locking). On macOS, Xcode Command Line Tools (`xcode-select --install`) provide `cc` and the SDK for linking executables. Lean, `elan`, and Rust do not need to be installed.
 - **Supported Lean versions:** Check [published Lean versions](https://github.com/zksecurity/leap/blob/main/release/versions.txt) and [the release list](https://github.com/zksecurity/leap/releases).
 
 ## Installation, Upgrades, Toolchains, and Caches
@@ -38,7 +38,7 @@ Toolchain, update, and cache commands:
 - `leap update` (alias `leap self-update`): installs the newest release for each installed Lean version and for the latest release's Lean version, reporting each change. Flags: `--check` (check without installing), `--prune` (remove older releases from `~/.leap/toolchains`), or `leap update <TAG>` (install a specific release).
 - `leap toolchain list|install <VERSION>|remove <VERSION>`: lists installed and published toolchains, installs a toolchain for a Lean version, or removes one.
 - `leap cache get`: fetches Leap's prebuilt dependency cache for the workspace (in Mathlib projects, use `leap cache get` for Leap's cache, while `leap exe cache get` and `lake exe cache get` run Mathlib's own cache executable for stock `.olean` files). Leap imports cached modules and loads cached kernel images without checking their declarations again locally, so using the cache trusts the cache host (see [kernel assumptions](https://github.com/zksecurity/leap/blob/main/kernel/verification/ASSUMPTIONS.md#multi-process-builds)).
-- `leap cache status` / `leap cache clean`: inspects or clears cached build data under `~/.cache/leap` while keeping installed toolchains. On hosts with `> 4 KiB` pages (such as Apple Silicon macOS at 16 KiB), `~/.cache/leap/region-packs` retains recently used shared region packs up to an 8 GiB budget (~2.3 GiB per Mathlib pack, ~1.5 GiB for the toolchain pack).
+- `leap cache status` / `leap cache clean`: inspects or clears cached build data under `~/.cache/leap` while keeping installed toolchains. On hosts with `> 4 KiB` pages (such as Apple silicon macOS at 16 KiB), `~/.cache/leap/region-packs` retains recently used shared region packs up to an 8 GiB budget (~1.4 GiB per Mathlib pack, ~0.6 GiB for the toolchain pack).
 - Each release records its artifact format in `metadata.json` beside its tarball; artifacts built under a different format rebuild automatically on first use.
 - **Uninstall:** remove `~/.leap`, `~/.cache/leap`, and the `PATH` line added to your shell profile.
 
@@ -96,7 +96,7 @@ To switch a project back to stock Lean, run `elan override unset` and restart th
   - If a metaprogram catches a type mismatch after a declaration check has used part of its heartbeat budget, Leap can give recovery a fresh budget and install a named axiom where stock leaves the name unavailable. Use `#print axioms MyTheorem` to inspect dependencies.
   - Leap rejects conflicting definitions of the same name even when one enters through a private import.
   - Diagnostic wording and warning counts can differ slightly from stock Lean.
-- **Not yet supported:** macOS and other non-Linux platforms, Lean versions outside the published list, and general Lake subcommands such as `lake script` (use stock `lake` for scripts).
+- **Not yet supported:** Windows, Intel macOS, Lean versions outside the published list, and general Lake subcommands such as `lake script` (use stock `lake` for scripts).
 
 ## Measuring and Troubleshooting
 

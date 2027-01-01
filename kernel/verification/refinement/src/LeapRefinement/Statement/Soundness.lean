@@ -194,6 +194,33 @@ structure InterpretedEnv where
   env : Env sigs
   roles : Roles env
 
+/-- The name is fresh. The submitted type and any body have typed readings in the
+environment before the declaration, with the same reading of the type for the body. -/
+def TypedBefore (e : InterpretedEnv) (s : Signature) (body : Option Term) (isThm : Bool) : Prop :=
+  e.roles.coord s.name = none ∧ s.params.Nodup ∧
+  ∃ (A : Expr e.sigs s.params.length 0) (u : Level s.params.length),
+    TypedReads e.env e.roles s.params .nil s.type A (.sort u) ∧
+    (isThm = true → u = .zero) ∧
+    ∀ v, body = some v → ∃ w, TypedReads e.env e.roles s.params .nil v w A
+
+/-- The extra typing condition applies to the four forms of safe constant. -/
+def ConstantTypedBefore (e : InterpretedEnv) : Decl → Prop
+  | .axiom s false => TypedBefore e s none false
+  | .definition s v _ .safe => TypedBefore e s (some v) false
+  | .theorem s v => TypedBefore e s (some v) true
+  | .opaque s v false => TypedBefore e s (some v) false
+  | .axiom _ true | .definition _ _ _ .«unsafe» | .definition _ _ _ .«partial»
+  | .opaque _ _ true | .inductive .. | .quotient .. | .mutualDefs .. => True
+
+/-- One environment for each cut in the settled list, including cuts inside a batch. -/
+def ConstantPrefixTyping (ds : List Decl) : Prop :=
+  ∃ atCut : Nat → InterpretedEnv,
+    (∀ j, j ≤ ds.length →
+      EnvWF (atCut j).env ∧ Realizes (atCut j).env (atCut j).roles (ds.take j)) ∧
+    (∀ j (hj : j < ds.length),
+      EnvExtends (atCut j).env (atCut j).roles (atCut (j + 1)).env (atCut (j + 1)).roles ∧
+      ConstantTypedBefore (atCut j) ds[j])
+
 /-- Every dependency-closed part of `ds` (under `closed`) whose safe axioms are standard is
 realized by some well-formed, consistent environment. -/
 def SubenvConsistent (closed : List Decl → List Decl → Prop) (ds : List Decl) : Prop :=

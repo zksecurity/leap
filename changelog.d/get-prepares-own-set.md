@@ -1,0 +1,1 @@
+- `leap cache get` ends sooner in a project that imports a part of Mathlib. It prepared all of Mathlib too, for checking single files with other imports; that happens in the background after the first build now.

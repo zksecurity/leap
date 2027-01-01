@@ -68,7 +68,7 @@ mod tests {
             identity: None,
         })
         .unwrap();
-        let (snapshot, snapshot_lease) = env.snapshot_for_checking();
+        let (snapshot, snapshot_lease) = env.snapshot_for_checking(true);
         assert!(Arc::ptr_eq(&env.decls, &snapshot.decls));
         assert!(Arc::ptr_eq(&env.name_map, &snapshot.name_map));
         let second = env.name("second");
@@ -165,7 +165,7 @@ mod tests {
         let a = env.name("a");
         let text = env.str_name(a, "#0");
         let numeric = env.num_name(a, 0u8.into());
-        let (snapshot, snapshot_lease) = env.snapshot_for_checking();
+        let (snapshot, snapshot_lease) = env.snapshot_for_checking(true);
         let _new = env.name("later.added");
         assert!(snapshot.same_name(text, &env, text));
         assert!(snapshot.same_name(numeric, &env, numeric));
@@ -173,7 +173,7 @@ mod tests {
         assert_eq!(snapshot.names.len(), 4);
         drop(snapshot);
         env.retire_snapshot(snapshot_lease);
-        let (snapshot, snapshot_lease) = env.snapshot_for_checking();
+        let (snapshot, snapshot_lease) = env.snapshot_for_checking(true);
         assert_eq!(
             snapshot.name_map.get("later.added"),
             env.name_map.get("later.added")
@@ -210,7 +210,7 @@ mod tests {
         let (a, b) = (env.name("A"), env.name("B"));
         let axiom = |name| Decl { name, params: vec![], ty: 0, kind: Kind::Axiom, unsafe_: false, partial: false, identity: None };
         env.insert(axiom(a)).unwrap();
-        let (snapshot, lease) = env.snapshot_for_checking();
+        let (snapshot, lease) = env.snapshot_for_checking(true);
         env.insert(axiom(b)).unwrap();
         assert!(snapshot.checking_cache().is_some());
         assert!(snapshot.contains_decl(a) && !snapshot.contains_decl(b));
@@ -273,13 +273,13 @@ mod tests {
             identity: None,
         });
         env.replace_view_declaration(replaced);
-        let (snap_tx, snap_tx_lease) = env.snapshot_for_checking();
+        let (snap_tx, snap_tx_lease) = env.snapshot_for_checking(true);
         assert!(snap_tx.get(a).unwrap().unsafe_);
         assert!(matches!(snap_tx.get(a).unwrap().kind, Kind::Opaque));
         drop(snap_tx);
         env.retire_snapshot(snap_tx_lease);
         env.rollback_transaction(cp);
-        let (snap_rb, snap_rb_lease) = env.snapshot_for_checking();
+        let (snap_rb, snap_rb_lease) = env.snapshot_for_checking(true);
         assert!(!snap_rb.get(a).unwrap().unsafe_);
         assert!(matches!(snap_rb.get(a).unwrap().kind, Kind::Axiom));
         drop(snap_rb);
@@ -336,7 +336,7 @@ mod tests {
 
         // Freeze `name_keys` part-way via `snapshot_for_checking`, exercising the non-empty-base
         // (`self.name_keys[idx]`) lookup path for both existing frozen names and newly interned tail names.
-        let (snap, lease) = compact.snapshot_for_checking();
+        let (snap, lease) = compact.snapshot_for_checking(true);
         assert!(compact.name_keys().unfrozen_tail().is_empty());
         assert_eq!(reference.str_name_in(0, "a.b 0", &mut buf_r, false), compact.str_name_in(0, "a.b 0", &mut buf_c, false));
         assert_eq!(reference.num_name_in(0, BigUint::from(u64::MAX), &mut buf_r, false), compact.num_name_in(0, BigUint::from(u64::MAX), &mut buf_c, false));
@@ -406,7 +406,7 @@ mod tests {
         assert!(env.contains_decl(a) && !env.contains_decl(b) && !env.contains_decl(c));
 
         // Shared fallback path: when a snapshot already holds `decls`, `save_decls` keeps the Arc clone.
-        let (snap, lease) = env.snapshot_for_checking();
+        let (snap, lease) = env.snapshot_for_checking(true);
         let s3 = env.save_decls();
         assert!(s3.map.is_some());
         env.insert(axiom(d)).unwrap();

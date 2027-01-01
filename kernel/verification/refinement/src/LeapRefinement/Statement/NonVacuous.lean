@@ -10283,16 +10283,15 @@ private theorem mapLedger_release_single_ok (lbl : U64) :
     hsub1, hidx0', hswap, uncurry, bind_ok]
 
 private theorem env_snapshot_and_retire {p : Nat} {tls : ThreadLocal p} (tyId : U32) :
-    ∃ (envW : alloc.sync.Arc env.Environment) (lease : env.SnapshotLease) (envL : env.Environment)
-      (cc : alloc.sync.Arc env.CheckingCache),
-      QuietEval tls (Body.Kernel.env.Environment.snapshot_for_checking (env2 tyId))
+    ∃ (envW : alloc.sync.Arc env.Environment) (lease : env.SnapshotLease) (envL : env.Environment),
+      QuietEval tls (Body.Kernel.env.Environment.snapshot_for_checking (env2 tyId) false)
         ((envW, lease), envL) ∧
       env.Environment.retire_snapshot envL lease = Result.ok { env2 tyId with
         names := { base := { values := env1.names.tail, len := 2#usize, flat := none },
                    tail := alloc.vec.Vec.new (alloc.sync.Arc Str), «private» := false, leases := 0#usize },
         name_keys := { base := { values := env1.name_keys.tail, len := 2#usize, flat := none },
                        tail := alloc.vec.Vec.new env.NameKey, «private» := false, leases := 0#usize } } ∧
-      envW.checking_cache = some cc ∧
+      envW.checking_cache = none ∧
       envW.names.base.len = 2#usize ∧
       envW.names.tail = alloc.vec.Vec.new (alloc.sync.Arc Str) ∧
       core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice (alloc.sync.Arc Str))
@@ -10305,83 +10304,6 @@ private theorem env_snapshot_and_retire {p : Nat} {tls : ThreadLocal p} (tyId : 
   let nkeysF : verified_arena.Arena env.NameKey :=
     { base := { values := env1.name_keys.tail, len := 2#usize, flat := none },
       tail := alloc.vec.Vec.new env.NameKey, «private» := false, leases := 0#usize }
-  let envF : env.Environment := { env2 tyId with names := namesF, name_keys := nkeysF }
-  have hct : ∃ cc : alloc.sync.Arc env.CheckingCache, env.Environment.checking_tables envF = Result.ok cc := by
-    unfold env.Environment.checking_tables
-    have hloc : storage.Map.is_local_only U32.Insts.CoreHashHash core.cmp.EqU32
-        U32.Insts.Leap_kernelStorageStableHash envF.decls = Result.ok true := by
-      unfold envF env2 singletonMap storage.Map.is_local_only; rfl
-    have hnlen : verified_arena.Arena.len envF.names = Result.ok 2#usize :=
-      arena_len_empty_tail namesF (vec_new_val _)
-    let dm0 : env.DeclMeta := { «class» := 0#u8, flags := 0#u8, height := 0#u32 }
-    have hdm : env.DeclMeta.Insts.CoreDefaultDefault.default = Result.ok dm0 := by
-      unfold env.DeclMeta.Insts.CoreDefaultDefault.default dm0
-      simp only [core.default.DefaultU8.default, core.default.DefaultU32.default]
-      rfl
-    have hcl_opt : (core.option.Option.Insts.CoreCloneClone (core.clone.CloneArc env.Decl)).clone none = Result.ok none := rfl
-    have hcl_dm : env.DeclMeta.Insts.CoreCloneClone.clone dm0 = Result.ok dm0 := by
-      unfold env.DeclMeta.Insts.CoreCloneClone.clone dm0
-      simp
-    obtain ⟨dense0, hdense0, hdense0_eq⟩ :=
-      wp_spec_ok (alloc.vec.from_elem_spec (core.option.Option.Insts.CoreCloneClone (core.clone.CloneArc env.Decl))
-        (none : Option (alloc.sync.Arc env.Decl)) 2#usize hcl_opt)
-    obtain ⟨meta0, hmeta0, hmeta0_eq⟩ :=
-      wp_spec_ok (alloc.vec.from_elem_spec env.DeclMeta.Insts.CoreCloneClone dm0 2#usize hcl_dm)
-    have hdense0_len : dense0.val.length = 2 := by rw [hdense0_eq.1]; simp
-    have hmeta0_len : meta0.val.length = 2 := by rw [hmeta0_eq.1]; simp
-    have hrows : storage.Map.local_entries U32.Insts.CoreHashHash core.cmp.EqU32
-        U32.Insts.Leap_kernelStorageStableHash envF.decls =
-        Result.ok { remaining := [(1#u32, envDeclDef tyId)] } := by
-      have hper := (KernelModel.mapOrderVal envF.decls.local).property
-      unfold envF env2 singletonMap singletonHashMap putHashMap emptyHashMap at hper
-      simp only [KernelModel.FiniteMap.put, KernelModel.FiniteMap.empty,
-        KernelModel.FiniteMap.erase, List.filter_nil] at hper
-      have hmo : KernelModel.mapOrder envF.decls.local = [(1#u32, envDeclDef tyId)] :=
-        List.perm_singleton.mp hper
-      unfold storage.Map.local_entries std.collections.hash.map.HashMap.iter
-      simp only [envF, env2, singletonMap, core.option.Option.is_none, Option.isNone, massert,
-        ↓reduceIte, bind_ok]
-      exact congrArg (fun l => Result.ok ({ remaining := l } : std.collections.hash.map.Iter U32 (alloc.sync.Arc env.Decl))) hmo
-    have hloop : ∃ d1 m1, env.Environment.checking_tables_loop
-        { remaining := [(1#u32, envDeclDef tyId)] } envF 2#usize dense0 meta0 envF.decls =
-        Result.ok (d1, m1) := by
-      have hnext0 : std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.next
-          { remaining := [(1#u32, envDeclDef tyId)] } =
-          Result.ok (some (1#u32, envDeclDef tyId), { remaining := [] }) := rfl
-      have hcast1 : UScalar.cast .Usize 1#u32 = 1#usize := cast_u32_to_usize_eq rfl
-      have hlt12 : 1#usize < 2#usize := by scalar_tac
-      have hcls : env.classify_decl_meta (envDeclDef tyId).kind =
-          Result.ok (1#u8, 1#u8 ||| (UScalar.wrapping_shl_IScalar 2#u8 2#i32), 0#u32) := by
-        unfold envDeclDef env.classify_decl_meta; simp [lift, bind_ok]
-      have hd_mut : ∃ f, alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice (Option (alloc.sync.Arc env.Decl))) dense0 1#usize =
-          Result.ok (dense0.val[1]'(by omega), f) := by
-        unfold alloc.vec.Vec.index_mut core.slice.index.SliceIndexUsizeSlice core.slice.index.Usize.index_mut
-        have hlt : 1#usize.val < dense0.val.length := by scalar_tac
-        obtain ⟨⟨x, f⟩, hf, hxeq, _⟩ := wp_spec_ok (Slice.index_mut_usize_spec dense0.slice 1#usize hlt)
-        refine ⟨fun o' => { slice := f o' }, ?_⟩
-        simp only [hf, Bind.bind, bind_ok]; congr 2
-      obtain ⟨fd, hfd⟩ := hd_mut
-      have hm_mut : ∃ f, alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice env.DeclMeta) meta0 1#usize =
-          Result.ok (meta0.val[1]'(by omega), f) := by
-        unfold alloc.vec.Vec.index_mut core.slice.index.SliceIndexUsizeSlice core.slice.index.Usize.index_mut
-        have hlt : 1#usize.val < meta0.val.length := by scalar_tac
-        obtain ⟨⟨x, f⟩, hf, hxeq, _⟩ := wp_spec_ok (Slice.index_mut_usize_spec meta0.slice 1#usize hlt)
-        refine ⟨fun o' => { slice := f o' }, ?_⟩
-        simp only [hf, Bind.bind, bind_ok]; congr 2
-      obtain ⟨fm, hfm⟩ := hm_mut
-      have hnext1 : std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.next
-          ({ remaining := [] } : std.collections.hash.map.Iter U32 (alloc.sync.Arc env.Decl)) =
-          Result.ok (none, { remaining := [] }) := rfl
-      refine ⟨fd (some (envDeclDef tyId)), fm { «class» := 1#u8, flags := 1#u8 ||| (UScalar.wrapping_shl_IScalar 2#u8 2#i32), height := 0#u32 }, ?_⟩
-      rw [env.Environment.checking_tables_loop.eq_def, hnext0, bind_ok]
-      simp only [uncurry, lift, hcast1, hlt12, ↓reduceIte, alloc.sync.Arc.deref, hcls, hfm, hfd,
-        alloc.sync.Arc.clone, bind_ok]
-      rw [env.Environment.checking_tables_loop.eq_def, hnext1, bind_ok]; rfl
-    obtain ⟨d1, m1, hloop_eq⟩ := hloop
-    refine ⟨alloc.sync.Arc.new { dense_decls := some d1, decl_meta := some m1 }, ?_⟩
-    simp only [alloc.sync.Arc.deref, lift, hloc, hnlen, hdm, hdense0, hmeta0, ↓reduceIte,
-      hrows, hloop_eq, uncurry, bind_ok]
-  obtain ⟨cc, hcc⟩ := hct
   have hhold_d : (env2 tyId).decls_ledger.hold =
       Result.ok (3#u64, { label := 3#u64, holders := alloc.vec.Vec.from [(3#u64, 1#usize)] (by scalar_tac) }) :=
     mapLedger_hold_empty_ok 3#u64
@@ -10403,7 +10325,7 @@ private theorem env_snapshot_and_retire {p : Nat} {tls : ThreadLocal p} (tyId : 
     name_intern := { flat := none, «local» := emptyHashMap env.NameKey U32,
                      removed := emptyHashSet env.NameKey, len := 0#usize, undo := none },
     compact_name_intern := none,
-    checking_cache := some cc,
+    checking_cache := none,
     decls_ledger := { (env2 tyId).decls_ledger with holders := alloc.vec.Vec.new (U64 × Usize) },
     names_ledger := { (env2 tyId).names_ledger with holders := alloc.vec.Vec.new (U64 × Usize) },
     last_label := (env2 tyId).last_label,
@@ -10415,14 +10337,14 @@ private theorem env_snapshot_and_retire {p : Nat} {tls : ThreadLocal p} (tyId : 
     name_keys := { nkeysF with leases := 1#usize },
     decls_ledger := { label := 3#u64, holders := alloc.vec.Vec.from [(3#u64, 1#usize)] (by scalar_tac) },
     names_ledger := { label := 2#u64, holders := alloc.vec.Vec.from [(2#u64, 1#usize)] (by scalar_tac) } }
-  refine ⟨envW, lease, envL, cc, ?_, ?_, rfl, rfl, rfl, ?_, ?_⟩
+  refine ⟨envW, lease, envL, ?_, ?_, rfl, rfl, rfl, ?_, ?_⟩
   · unfold Body.Kernel.env.Environment.snapshot_for_checking
     apply QuietEval.bind (quietEval_arena_freeze_name env1.names.tail (x := emptyStr) (xs := [strD]) rfl 2#usize (by rfl))
     apply QuietEval.bind (QuietEval.lift (v := ()) (by simp [massert]))
     apply QuietEval.bind (quietEval_arena_freeze_nameKey env1.name_keys.tail
       (x := env.NameKey.Root) (xs := [env.NameKey.Str 0#u32 strD]) rfl 2#usize (by rfl))
     apply QuietEval.lift
-    dsimp only [uncurry, massert]; rw [ite_eq_left rfl, bind_ok, hcc, bind_ok]
+    dsimp only [uncurry, massert]; simp only [↓reduceIte, Bool.false_eq_true, bind_ok]
     simp only [lift, alloc.sync.Arc.clone, bind_ok]
     have hfk_n := arena_fork_leased_ok namesF (vec_new_val _) rfl rfl
     have hfk_k := arena_fork_leased_ok nkeysF (vec_new_val _) rfl rfl
@@ -11777,7 +11699,7 @@ private theorem cursorEval_dispatch_batch_one
     (hthreads : inp.threads = oneThread)
     (hcheckers : inp.checkers = parse.checkers.Checkers.Process)
     (hcFreeze : CursorEval (Body.Kernel.term.Terms.freeze inp.t) qFreeze tFrozen)
-    (hcSnap : CursorEval (Body.Kernel.env.Environment.snapshot_for_checking (env2 tyId)) qSnap ((envW, snapLease), envL))
+    (hcSnap : CursorEval (Body.Kernel.env.Environment.snapshot_for_checking (env2 tyId) false) qSnap ((envW, snapLease), envL))
     (hforkT : term.Terms.fork_leased tFrozen = Result.ok ((tw, tLease), tL))
     (hcPool : CursorEval (Body.Kernel.parse.Input.pooled_store inpMid) qPool (s0, inpMid))
     (hmid : inpMid = { inp with
@@ -11799,7 +11721,7 @@ private theorem cursorEval_dispatch_batch_one
       reordered := false, store_base := 4194304#usize, store_max := 226492416#usize }
     let dispVec : alloc.vec.Vec parse.Dispatched := alloc.vec.Vec.from [{ handle := handleM, lease := tLease }] (by scalar_tac)
     CursorEval
-      (Body.Kernel.parse.Input.dispatch_batch { inp with transaction_failed := true } (4194304#usize, 226492416#usize) false)
+      (Body.Kernel.parse.Input.dispatch_batch { inp with transaction_failed := true } (4194304#usize, 226492416#usize))
       ((qFreeze ++ qSnap ++ qPool) ++ qDisp)
       (.Ok (dispVec, batch), inpMid) := by
   intro jobsArc orderArc batch dispVec
@@ -11834,18 +11756,18 @@ private theorem cursorEval_dispatch_batch_one
   have hrun : CursorEval (Body.Kernel.parse.checkers.Checkers.run parse.checkers.Checkers.Process work) qDisp (.Ok handleM) := by
     rw [hqDisp]; exact cursorEval_checkers_run_one resTx resRx taskTx taskRx idleEmpty handleM work workerLaneId
   have hdloop : CursorEval
-      (Body.Kernel.parse.Input.dispatch.i957972759
+      (Body.Kernel.parse.Input.dispatch.i553265416
         { inp with t := tFrozen, env := envL, jobs := alloc.vec.Vec.new parse.Job, stream_memo := streamDef, transaction_failed := true }
         1#usize (envW, jobsArc, orderArc, 4194304#usize, 226492416#usize))
       (qPool ++ qDisp) (.Ok dispVec, { inp with t := tL, env := envL, jobs := alloc.vec.Vec.new parse.Job, stream_memo := streamDef, transaction_failed := true }) := by
-    unfold Body.Kernel.parse.Input.dispatch.i957972759
-      Body.Kernel.parse.Input.dispatch_loop.i2535383966
+    unfold Body.Kernel.parse.Input.dispatch.i553265416
+      Body.Kernel.parse.Input.dispatch_loop.i3310911449
     apply CursorEval.ofMutual; dsimp only
     apply MCursorEval.bind_lift range_next_0_1
     apply MCursorEval.bind_lift hforkT
     apply MCursorEval.bind (MCursorEval.ofBody hcPool)
     apply MCursorEval.bind_lift (v := (work, (envW, jobsArc, orderArc, 4194304#usize, 226492416#usize))) (by
-      unfold parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeTermsStoreWork.call_mut
+      unfold parse.Input.dispatch_batch.closure.Insts.CoreOpsFunctionFnMutTupleUsizeTermsStoreWork.call_mut
       simp only [work, alloc.sync.Arc.clone, lift, bind_ok]; rfl)
     have hrun' : CursorEval (Body.Kernel.parse.checkers.Checkers.run inp.checkers work) qDisp (.Ok handleM) := by
       rw [hcheckers]; exact hrun
@@ -11862,11 +11784,11 @@ private theorem cursorEval_dispatch_batch_one
   apply CursorEval.bind_lift hsm
   apply CursorEval.bind_lift (v := alloc.vec.Vec.from [job] (by scalar_tac)) rfl
   rw [hlen1, dite_eq_right hlt256]
-  apply CursorEval.bind_lift (v := (alloc.vec.Vec.new parse.Job, alloc.vec.Vec.from [0#usize] (by scalar_tac))) (by
+  apply CursorEval.bind_lift (v := alloc.vec.Vec.from [0#usize] (by scalar_tac)) (by
     dsimp only [jobsArc, alloc.sync.Arc.deref, alloc.sync.Arc.new, lift]
-    rw [bind_ok, hlen1, range_collect_0_1, bind_ok])
+    rw [bind_ok, hlen1, range_collect_0_1])
   apply CursorEval.bind_lift (v := orderArc) rfl
-  apply CursorEval.bind (by rw [henv]; exact hcSnap)
+  apply CursorEval.bind (by rw [henv, decide_eq_false hlt256]; exact hcSnap)
   apply CursorEval.bind_lift (v := jobsArc) rfl
   apply CursorEval.bind_lift (v := orderArc) rfl
   apply CursorEval.bind_lift (by rw [hthreads]; exact hnz)
@@ -11891,7 +11813,7 @@ private theorem cursorEval_flush_wrap_one
     (htf : inp.transaction_failed = false)
     (hclique : inpSettled.clique = none)
     (hdisp : CursorEval
-      (Body.Kernel.parse.Input.dispatch_batch { inp with transaction_failed := true } (4194304#usize, 226492416#usize) false)
+      (Body.Kernel.parse.Input.dispatch_batch { inp with transaction_failed := true } (4194304#usize, 226492416#usize))
       (qPre ++ qDisp) (.Ok (dispVec, batch), inpMid))
     (hsettle : CursorEval (Body.Kernel.parse.Input.settle_batch inpMid dispVec batch) (qWait ++ qPost)
       (retFinal, { inpSettled with env := envRet, t := tFinal })) :
@@ -11901,7 +11823,7 @@ private theorem cursorEval_flush_wrap_one
       | .Err _ => { inpAfterGuarded with transaction_failed := true }
     CursorEval (Body.Kernel.parse.Input.flush inp) (qPre ++ qDisp ++ qWait ++ qPost) (retFinal, inpFinal) := by
   intro inpAfterGuarded inpFinal
-  unfold Body.Kernel.parse.Input.flush Body.Kernel.parse.Input.flush_with_order
+  unfold Body.Kernel.parse.Input.flush
   have htr : parse.transaction.Input.transaction_ready inp = Result.ok (.Ok ()) := by
     unfold parse.transaction.Input.transaction_ready; rw [htf]; simp
   have hne_jobs : alloc.vec.Vec.is_empty alloc.alloc.Global inp.jobs = Result.ok false := by
@@ -11917,15 +11839,15 @@ private theorem cursorEval_flush_wrap_one
   apply CursorEval.bind_lift parse_store_base_bytes_ok
   apply CursorEval.bind_lift parse_store_bytes_ok
   apply CursorEval.bind (a := (retFinal, inpAfterGuarded))
-  · unfold Body.Kernel.parse.Input.check_queued_with_order
+  · unfold Body.Kernel.parse.Input.check_queued
     apply CursorEval.bind_lift hne_jobs
     rw [dite_eq_right (by decide)]
-    unfold Body.Kernel.parse.Input.guarded.i1379490956
-      Body.Kernel.parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once
+    unfold Body.Kernel.parse.Input.guarded.i2926873426
+      Body.Kernel.parse.Input.check_queued.closure.Insts.CoreOpsFunctionFnOnceTupleMut1InputResultTupleErrorDiagnostic.call_once
     have hrep : core.mem.replace inp.transaction_failed true = (false, true) := by rw [htf]; rfl
     rw [hrep]; dsimp only
     have hds : CursorEval
-        ((Body.Kernel.parse.Input.dispatch_batch { inp with transaction_failed := true } (4194304#usize, 226492416#usize) false).bind
+        ((Body.Kernel.parse.Input.dispatch_batch { inp with transaction_failed := true } (4194304#usize, 226492416#usize)).bind
           fun a => core.result.Result.casesOn a.1
             (fun a_1 => Body.Kernel.parse.Input.settle_batch a.2 a_1.1 a_1.2)
             (fun a_1 => Body.lift (Result.ok (.Err a_1, a.2))))
@@ -11935,16 +11857,16 @@ private theorem cursorEval_flush_wrap_one
     apply CursorEval.bind_nil hds
     exact CursorEval.lift rfl
   · have hand : CursorEval
-        (Body.Kernel.core.result.Result.and_then.i3263203804
+        (Body.Kernel.core.result.Result.and_then.i3072847488
           retFinal inpAfterGuarded) List.nil retFinal := by
-      unfold Body.Kernel.core.result.Result.and_then.i3263203804
+      unfold Body.Kernel.core.result.Result.and_then.i3072847488
       cases retFinal with
       | Ok u =>
         cases u
         have hcc_body : CursorEval
-            (Body.Kernel.parse.Input.flush_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
+            (Body.Kernel.parse.Input.flush.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
               inpAfterGuarded ()) List.nil (.Ok ()) := by
-          unfold Body.Kernel.parse.Input.flush_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
+          unfold Body.Kernel.parse.Input.flush.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
             Body.Kernel.parse.Input.clique_complete
           dsimp only [inpAfterGuarded]
           rw [hclique]
@@ -11998,7 +11920,7 @@ private theorem flush_cursorEval_gen {p : Nat} {tls : ThreadLocal p}
     (taskTx : std.sync.mpsc.Sender parse.checkers.Task)
     (taskRx : std.sync.mpsc.Receiver parse.checkers.Task)
     (workerLaneId : Nat) (handleCellId : Nat) :
-    ∃ (qPre : Cursor Generated.signature) (work : parse.Work) (cc : alloc.sync.Arc env.CheckingCache),
+    ∃ (qPre : Cursor Generated.signature) (work : parse.Work),
       QuietCursorOK tls qPre ∧
       work.share = .Whole ∧
       work.budget = (4194304#usize, 226492416#usize) ∧
@@ -12032,7 +11954,7 @@ private theorem flush_cursorEval_gen {p : Nat} {tls : ThreadLocal p}
       work.terms.u.map.base = tFrozen.u.map.base ∧
       work.terms.u.map.tail = emptyHashMap level_ast.Univ U32 ∧
       work.terms.u.map.«private» = true ∧
-      work.env.checking_cache = some cc ∧
+      work.env.checking_cache = none ∧
       work.env.names.base.len = 2#usize ∧
       work.env.names.tail = alloc.vec.Vec.new (alloc.sync.Arc Str) ∧
       core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice (alloc.sync.Arc Str))
@@ -12064,7 +11986,7 @@ private theorem flush_cursorEval_gen {p : Nat} {tls : ThreadLocal p}
         ∃ inp' : parse.Input,
           CursorEval (Body.Kernel.parse.Input.flush inp) (qPre ++ qDisp ++ qWait ++ qPost) (retFinal, inp')) := by
   obtain ⟨qFreeze, hqFreeze, hcFreeze⟩ := ht_freeze.toCursorEval
-  obtain ⟨envW, snapLease, envL, cc, hsnap, hretireSnap, hcc, hnbLen, hntail, hget0, hget1⟩ :=
+  obtain ⟨envW, snapLease, envL, hsnap, hretireSnap, hcc, hnbLen, hntail, hget0, hget1⟩ :=
     env_snapshot_and_retire (tls := tls) tyId
   obtain ⟨qSnap, hqSnap, hcSnap⟩ := hsnap.toCursorEval
   obtain ⟨tLease, tL, hforkT, hretireT⟩ :=
@@ -12110,7 +12032,7 @@ private theorem flush_cursorEval_gen {p : Nat} {tls : ThreadLocal p}
                tail := alloc.vec.Vec.new (alloc.sync.Arc Str), «private» := false, leases := 0#usize },
     name_keys := { base := { values := env1.name_keys.tail, len := 2#usize, flat := none },
                    tail := alloc.vec.Vec.new env.NameKey, «private» := false, leases := 0#usize } }
-  refine ⟨qFreeze ++ qSnap ++ qPool, work, cc, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+  refine ⟨qFreeze ++ qSnap ++ qPool, work, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hpk_none, rfl, rfl, rfl, rfl, rfl,
     hcc, hnbLen, hntail, hget0, hget1, hs0_init, ?_⟩
   · exact quietCursorOK_append (quietCursorOK_append hqFreeze hqSnap) hqPool
@@ -12122,7 +12044,7 @@ private theorem flush_cursorEval_gen {p : Nat} {tls : ThreadLocal p}
     let dispVec : alloc.vec.Vec parse.Dispatched := alloc.vec.Vec.from [dispElem] (singleton_len_le_usize dispElem)
     -- Step 1: dispatch_batch cursor eval
     have hdisp : CursorEval
-        (Body.Kernel.parse.Input.dispatch_batch { inp with transaction_failed := true } (4194304#usize, 226492416#usize) false)
+        (Body.Kernel.parse.Input.dispatch_batch { inp with transaction_failed := true } (4194304#usize, 226492416#usize))
         ((qFreeze ++ qSnap ++ qPool) ++ qDisp)
         (.Ok (dispVec, batch), inpMid) :=
       cursorEval_dispatch_batch_one inp inpMid job tyId tFrozen tw tL envW envL snapLease tLease s0
@@ -12136,7 +12058,7 @@ private theorem flush_cursorEval_gen {p : Nat} {tls : ThreadLocal p}
         (retFinal, { inpSettled with env := envRet, t := tFinal }) :=
       cursorEval_settle_batch_one inp inpMid job tL tFrozen tFinal envL envRet batch tLease resRx handleM
         r1 store1 largeRel covered1 qPost qWait retFinal hstores rfl rfl rfl rfl rfl rfl hretireT hretireSnap hcase rfl
-    -- Step 3: assemble flush_with_order -> check_queued_with_order -> guarded -> and_then -> transaction_result
+    -- Step 3: assemble flush -> check_queued -> guarded -> and_then -> transaction_result
     exact ⟨_, cursorEval_flush_wrap_one inp inpMid inpSettled job tFinal envRet dispVec batch
       (qFreeze ++ qSnap ++ qPool) qDisp qWait qPost retFinal hjobs htf hclique hdisp hsettle⟩
 
@@ -13784,7 +13706,7 @@ private theorem execPinnedConcurrent_snoc_flush_oneWorker {b : BuildIdentity} {p
     (htf : inp.transaction_failed = false)
     (hclique : inp.clique = none)
     (P : core.result.Result Unit (error_ast.Error error.Diagnostic) → Prop)
-    (hworker : ∀ (work : parse.Work) (cc : alloc.sync.Arc env.CheckingCache),
+    (hworker : ∀ (work : parse.Work),
       work.share = .Whole →
       work.budget = (4194304#usize, 226492416#usize) →
       work.jobs = alloc.sync.Arc.new (alloc.vec.Vec.from [job] (singleton_len_le_usize job)) →
@@ -13817,7 +13739,7 @@ private theorem execPinnedConcurrent_snoc_flush_oneWorker {b : BuildIdentity} {p
       work.terms.u.map.base = tFrozen.u.map.base →
       work.terms.u.map.tail = emptyHashMap level_ast.Univ U32 →
       work.terms.u.map.«private» = true →
-      work.env.checking_cache = some cc →
+      work.env.checking_cache = none →
       work.env.names.base.len = 2#usize →
       work.env.names.tail = alloc.vec.Vec.new (alloc.sync.Arc Str) →
       core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice (alloc.sync.Arc Str))
@@ -13889,7 +13811,7 @@ private theorem execPinnedConcurrent_snoc_flush_oneWorker {b : BuildIdentity} {p
   let taskTx : std.sync.mpsc.Sender parse.checkers.Task := ⟨taskTxId.serial⟩
   let taskRx : std.sync.mpsc.Receiver parse.checkers.Task := ⟨taskRxId.serial⟩
   -- 2. Instantiate flush_cursorEval_gen and hworker
-  obtain ⟨qPre, work, cc, hqPre, hshare, hbudget, hwjobs, hworder,
+  obtain ⟨qPre, work, hqPre, hshare, hbudget, hwjobs, hworder,
           hwpk_b, hwpk_t, hwpk_p, hwex_b, hwex_t, hwex_p, hwla_t, hwwm_t, hwna_t, hwst_t,
           hwfb_b, hwfb_t, hwbl, hwsub, hwabs, hwblk, hwfn, hwhp, hwhh_b, hwhh_t, hwhh_p,
           hwhm, hwhpk, hwul_b, hwul_t, hwum_b, hwum_t, hwum_p,
@@ -13912,7 +13834,7 @@ private theorem execPinnedConcurrent_snoc_flush_oneWorker {b : BuildIdentity} {p
     order := (alloc.sync.Arc.deref work.order).deref, base := cp }
   let prog0 : parse.Progress := { «at» := 0#usize, budget := witnessBudget }
   obtain ⟨r1, store1, covered1, prog1, qW, hqW, hevalW, hpostCont⟩ :=
-    hworker work cc hshare hbudget hwjobs hworder
+    hworker work hshare hbudget hwjobs hworder
       hwpk_b hwpk_t hwpk_p hwex_b hwex_t hwex_p hwla_t hwwm_t hwna_t hwst_t
       hwfb_b hwfb_t hwbl hwsub hwabs hwblk hwfn hwhp hwhh_b hwhh_t hwhh_p
       hwhm hwhpk hwul_b hwul_t hwum_b hwum_t hwum_p
@@ -14043,16 +13965,15 @@ theorem step_flush_good {b : BuildIdentity} {pref : RustPrefix} {σ : Concurrent
       (jobDef 1#u32 witnessLimits) rfl rfl rfl rfl rfl rfl rfl rfl
       (· = .Ok ())
       (by
-        intro work cc hshare hbudget hwjobs hworder
+        intro work hshare hbudget hwjobs hworder
           hwpk_b hwpk_t hwpk_p hwex_b hwex_t hwex_p hwla_t hwwm_t hwna_t hwst_t
           hwfb_b hwfb_t hwbl hwsub hwabs hwblk hwfn hwhp hwhh_b hwhh_t hwhh_p
           hwhm hwhpk hwul_b hwul_t hwum_b hwum_t hwum_p
           hwcc hwnbl hwnt hwn0 hwn1 hwstore cp ws prog0
         have hcc_ok : ∃ dm, env.Environment.impl.checking_cache (alloc.sync.Arc.deref work.env) = Result.ok dm :=
-          ⟨some cc, by
+          ⟨none, by
             unfold env.Environment.impl.checking_cache core.option.Option.as_deref core.ops.deref.DerefArc
-            rw [show (alloc.sync.Arc.deref work.env).checking_cache = some cc from hwcc]
-            simp [alloc.sync.Arc.deref, bind_ok]⟩
+            rw [show (alloc.sync.Arc.deref work.env).checking_cache = none from hwcc]⟩
         have hp_len : 2 ≤ (alloc.vec.Vec.deref work.terms.scope.packed.base.values).val.length := by
           rw [hwpk_b]; simp [termsFrozen_good, scopeFrozen, alloc.vec.Vec.deref]
         have hp0 : (alloc.vec.Vec.deref work.terms.scope.packed.base.values).val[0]'(by omega) = packedSort 0#u32 := by
@@ -14121,16 +14042,15 @@ theorem step_flush_bad {b : BuildIdentity} {pref : RustPrefix} {σ : ConcurrentR
       (jobDef 0#u32 witnessLimits) rfl rfl rfl rfl rfl rfl rfl rfl
       (fun r => ∃ err, r = .Err err)
       (by
-        intro work cc hshare hbudget hwjobs hworder
+        intro work hshare hbudget hwjobs hworder
           hwpk_b hwpk_t hwpk_p hwex_b hwex_t hwex_p hwla_t hwwm_t hwna_t hwst_t
           hwfb_b hwfb_t hwbl hwsub hwabs hwblk hwfn hwhp hwhh_b hwhh_t hwhh_p
           hwhm hwhpk hwul_b hwul_t hwum_b hwum_t hwum_p
           hwcc hwnbl hwnt hwn0 hwn1 hwstore cp ws prog0
         have hcc_ok : ∃ dm, env.Environment.impl.checking_cache (alloc.sync.Arc.deref work.env) = Result.ok dm :=
-          ⟨some cc, by
+          ⟨none, by
             unfold env.Environment.impl.checking_cache core.option.Option.as_deref core.ops.deref.DerefArc
-            rw [show (alloc.sync.Arc.deref work.env).checking_cache = some cc from hwcc]
-            simp [alloc.sync.Arc.deref, bind_ok]⟩
+            rw [show (alloc.sync.Arc.deref work.env).checking_cache = none from hwcc]⟩
         have hp_len : 1 ≤ (alloc.vec.Vec.deref work.terms.scope.packed.base.values).val.length := by
           rw [hwpk_b]; simp [termsFrozen_bad, scopeFrozen, alloc.vec.Vec.deref]
         have hp0 : (alloc.vec.Vec.deref work.terms.scope.packed.base.values).val[0]'(by omega) = packedSort 0#u32 := by

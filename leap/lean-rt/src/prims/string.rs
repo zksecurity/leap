@@ -172,24 +172,27 @@ crate::prim! {
         next(s, p)
     }
 }
+pub(crate) fn string_utf8_prev_val(s: Ref<Str>, p: Ref<Nat>) -> Obj<Nat> {
+    let b = s.bytes();
+    let Some(mut i) = p.small() else {
+        return Obj::<Nat>::of_big(p.big() - 1);
+    };
+    if i == 0 {
+        return Obj::small(0);
+    }
+    if i > b.len() {
+        return Obj::small(i - 1);
+    }
+    i -= 1;
+    while !first_byte(b[i]) {
+        i -= 1;
+    }
+    Obj::small(i)
+}
 crate::prim! {
     pub(crate) fn s_prev(rt, s: Ref<Str>, p: Ref<Nat>) -> Obj<Nat> {
         rt.observe_str(s.addr());
-        let s = s.bytes();
-        let Some(mut i) = p.small() else {
-            return Ok(Obj::<Nat>::of_big(p.big() - 1));
-        };
-        if i == 0 {
-            return Ok(Obj::small(0));
-        }
-        if i > s.len() {
-            return Ok(Obj::small(i - 1));
-        }
-        i -= 1;
-        while !first_byte(s[i]) {
-            i -= 1;
-        }
-        Ok(Obj::small(i))
+        Ok(string_utf8_prev_val(s, p))
     }
 }
 crate::prim! {
@@ -209,22 +212,25 @@ crate::prim! {
         Ok(i == s.len() || (i < s.len() && first_byte(s[i])))
     }
 }
+pub(crate) fn string_utf8_extract_val(s: Ref<Str>, b: Ref, e: Ref) -> Obj<Str> {
+    let (text, bytes) = (s.as_str(), s.bytes());
+    let (bb, mut ee) = (b.index(), e.index());
+    let sz = bytes.len();
+    if bb >= ee || bb >= sz || !first_byte(bytes[bb]) {
+        return Obj::string_of("");
+    }
+    if ee > sz {
+        ee = sz;
+    }
+    if ee < sz && !first_byte(bytes[ee]) {
+        ee = sz;
+    }
+    Obj::string_of(&text[bb..ee])
+}
 crate::prim! {
     pub(crate) fn s_extract(rt, s: Ref<Str>, b: Ref, e: Ref) -> Obj<Str> {
         rt.observe_str(s.addr());
-        let (text, s) = (s.as_str(), s.bytes());
-        let (bb, mut e) = (b.index(), e.index());
-        let sz = s.len();
-        if bb >= e || bb >= sz || !first_byte(s[bb]) {
-            return Ok(Obj::string_of(""));
-        }
-        if e > sz {
-            e = sz;
-        }
-        if e < sz && !first_byte(s[e]) {
-            e = sz;
-        }
-        Ok(Obj::string_of(&text[bb..e]))
+        Ok(string_utf8_extract_val(s, b, e))
     }
 }
 crate::prim! {
@@ -275,35 +281,64 @@ crate::prim! {
         Ok(s.bytes()[p.borrow().unbox()])
     }
 }
+#[inline(always)]
+pub(crate) fn string_eq_val(s: Ref<Str>, t: Ref<Str>) -> bool { s.bytes() == t.bytes() }
+#[inline(always)]
+pub(crate) fn string_lt_val(s: Ref<Str>, t: Ref<Str>) -> bool { s.bytes() < t.bytes() }
+#[inline(always)]
+pub(crate) fn string_compare_val(s: Ref<Str>, t: Ref<Str>) -> u8 {
+    match s.bytes().cmp(t.bytes()) {
+        std::cmp::Ordering::Less => 0,
+        std::cmp::Ordering::Equal => 1,
+        std::cmp::Ordering::Greater => 2,
+    }
+}
+#[inline(always)]
+pub(crate) fn string_hash_val(s: Ref<Str>) -> u64 { string_hash(s.bytes()) }
+#[inline(always)]
+pub(crate) fn string_memcmp_val(x: Ref<Str>, y: Ref<Str>, l: Ref, r: Ref, n: Ref) -> bool {
+    let (l, r, n) = (l.unbox(), r.unbox(), n.unbox());
+    x.bytes()[l..l + n] == y.bytes()[r..r + n]
+}
+#[inline(always)]
+pub(crate) fn string_memcmp_lt_val(x: Ref<Str>, y: Ref<Str>, l: Ref, r: Ref, n: Ref) -> bool {
+    let (l, r, n) = (l.unbox(), r.unbox(), n.unbox());
+    x.bytes()[l..l + n] < y.bytes()[r..r + n]
+}
+#[inline(always)]
+pub(crate) fn string_memcmp_compare_val(x: Ref<Str>, y: Ref<Str>, l: Ref, r: Ref, n: Ref) -> u8 {
+    let (l, r, n) = (l.unbox(), r.unbox(), n.unbox());
+    match x.bytes()[l..l + n].cmp(&y.bytes()[r..r + n]) {
+        std::cmp::Ordering::Less => 0,
+        std::cmp::Ordering::Equal => 1,
+        std::cmp::Ordering::Greater => 2,
+    }
+}
 crate::prim! {
     pub(crate) fn s_eq(rt, s: Ref<Str>, t: Ref<Str>) -> bool {
         rt.observe_str(s.addr());
         rt.observe_str(t.addr());
-        Ok(s.bytes() == t.bytes())
+        Ok(string_eq_val(s, t))
     }
 }
 crate::prim! {
     pub(crate) fn s_lt(rt, s: Ref<Str>, t: Ref<Str>) -> bool {
         rt.observe_str(s.addr());
         rt.observe_str(t.addr());
-        Ok(s.bytes() < t.bytes())
+        Ok(string_lt_val(s, t))
     }
 }
 crate::prim! {
     pub(crate) fn s_compare(rt, s: Ref<Str>, t: Ref<Str>) -> u8 {
         rt.observe_str(s.addr());
         rt.observe_str(t.addr());
-        Ok(match s.bytes().cmp(t.bytes()) {
-            std::cmp::Ordering::Less => 0,
-            std::cmp::Ordering::Equal => 1,
-            std::cmp::Ordering::Greater => 2,
-        })
+        Ok(string_compare_val(s, t))
     }
 }
 crate::prim! {
     pub(crate) fn s_hash(rt, s: Ref<Str>) -> u64 {
         rt.observe_str(s.addr());
-        Ok(string_hash(s.bytes()))
+        Ok(string_hash_val(s))
     }
 }
 crate::prim! {
@@ -311,9 +346,7 @@ crate::prim! {
     pub(crate) fn s_memcmp(rt, x: Ref<Str>, y: Ref<Str>, l: Ref, r: Ref, n: Ref, _h1: Erased, _h2: Erased) -> bool {
         rt.observe_str(x.addr());
         rt.observe_str(y.addr());
-        let (x, y) = (x.bytes(), y.bytes());
-        let (l, r, n) = (l.unbox(), r.unbox(), n.unbox());
-        Ok(x[l..l + n] == y[r..r + n])
+        Ok(string_memcmp_val(x, y, l, r, n))
     }
 }
 crate::prim! {
@@ -321,9 +354,7 @@ crate::prim! {
     pub(crate) fn s_memcmp_lt(rt, x: Ref<Str>, y: Ref<Str>, l: Ref, r: Ref, n: Ref, _h1: Erased, _h2: Erased) -> bool {
         rt.observe_str(x.addr());
         rt.observe_str(y.addr());
-        let (x, y) = (x.bytes(), y.bytes());
-        let (l, r, n) = (l.unbox(), r.unbox(), n.unbox());
-        Ok(x[l..l + n] < y[r..r + n])
+        Ok(string_memcmp_lt_val(x, y, l, r, n))
     }
 }
 crate::prim! {
@@ -331,13 +362,7 @@ crate::prim! {
     pub(crate) fn s_memcmp_compare(rt, x: Ref<Str>, y: Ref<Str>, l: Ref, r: Ref, n: Ref, _h1: Erased, _h2: Erased) -> u8 {
         rt.observe_str(x.addr());
         rt.observe_str(y.addr());
-        let (x, y) = (x.bytes(), y.bytes());
-        let (l, r, n) = (l.unbox(), r.unbox(), n.unbox());
-        Ok(match x[l..l + n].cmp(&y[r..r + n]) {
-            std::cmp::Ordering::Less => 0,
-            std::cmp::Ordering::Equal => 1,
-            std::cmp::Ordering::Greater => 2,
-        })
+        Ok(string_memcmp_compare_val(x, y, l, r, n))
     }
 }
 /// The string of the characters `l` lists, which it consumes.
@@ -353,21 +378,19 @@ crate::prim! {
     /// `String.ofList` consumes the list.
     pub(crate) fn s_of_list(rt) for crate::overrides::StringOfList => (l) -> Obj<Str> { Ok(string_of_list(l)) }
 }
-crate::prim! {
-    pub(crate) fn s_of_usize(rt, n: usize) -> Obj<Str> {
-        let mut buf = [0u8; 20];
-        let mut pos = buf.len();
-        let mut x = n;
-        loop {
-            pos -= 1;
-            buf[pos] = b'0' + (x % 10) as u8;
-            x /= 10;
-            if x == 0 { break; }
-        }
-        let s = std::str::from_utf8(&buf[pos..]).expect("ASCII digits");
-        Ok(Obj::string_of(s))
+pub(crate) fn string_of_usize_val(n: usize) -> Obj<Str> {
+    let mut buf = [0u8; 20];
+    let mut pos = buf.len();
+    let mut x = n;
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (x % 10) as u8;
+        x /= 10;
+        if x == 0 { break; }
     }
+    Obj::<Str>::string_of_ascii(&buf[pos..])
 }
+crate::prim! { pub(crate) fn s_of_usize(rt, n: usize) -> Obj<Str> { Ok(string_of_usize_val(n)) } }
 crate::prim! {
     /// `String.ofByteArray (b) (h)` consumes the byte array.
     pub(crate) fn s_from_utf8(rt, b: Obj<ByteArray>, _h: Erased) -> Obj<Str> {
@@ -463,23 +486,23 @@ crate::prim! {
         Ok(dest.copy_slice(src, src_off.borrow().index(), dest_off.borrow().index(), len.borrow().index(), exact != 0))
     }
 }
-crate::prim! {
-    pub(crate) fn ba_hash(rt, b: Ref<ByteArray>) -> u64 {
-        Ok(string_hash(b.as_slice()))
-    }
+#[inline(always)]
+pub(crate) fn ba_hash_val(b: Ref<ByteArray>) -> u64 { string_hash(b.as_slice()) }
+pub(crate) fn ba_mk_val(a: Obj<Array<Any>>) -> Obj<ByteArray> {
+    let v: Vec<u8> = a.borrow().iter().map(|x| x.unbox() as u8).collect();
+    Obj::of_slice(&v)
 }
+pub(crate) fn ba_data_val(b: Obj<ByteArray>) -> Obj<Array<Any>> {
+    Obj::array_of(b.borrow().as_slice().iter().map(|&c| Obj::scalar(c as usize)))
+}
+crate::prim! { pub(crate) fn ba_hash(rt, b: Ref<ByteArray>) -> u64 { Ok(ba_hash_val(b)) } }
 crate::prim! {
     /// `ByteArray.mk` consumes an `Array UInt8`.
-    pub(crate) fn ba_mk(rt, a: Obj<Array<Any>>) -> Obj<ByteArray> {
-        let v: Vec<u8> = a.borrow().iter().map(|x| x.unbox() as u8).collect();
-        Ok(Obj::of_slice(&v))
-    }
+    pub(crate) fn ba_mk(rt, a: Obj<Array<Any>>) -> Obj<ByteArray> { Ok(ba_mk_val(a)) }
 }
 crate::prim! {
     /// `ByteArray.data` consumes the byte array.
-    pub(crate) fn ba_data(rt, b: Obj<ByteArray>) -> Obj<Array<Any>> {
-        Ok(Obj::array_of(b.borrow().as_slice().iter().map(|&c| Obj::scalar(c as usize))))
-    }
+    pub(crate) fn ba_data(rt, b: Obj<ByteArray>) -> Obj<Array<Any>> { Ok(ba_data_val(b)) }
 }
 crate::prim! {
     /// `String.getUtf8Byte (s) (p) (h)` consumes the string.
@@ -538,14 +561,26 @@ crate::prim! {
 fn slice_bytes<'a>(s: Ref<'a>) -> &'a [u8] {
     &s.field(0).bytes()[s.field(1).unbox()..s.field(2).unbox()]
 }
+#[inline(always)]
+pub(crate) fn slice_hash_val(s: Ref) -> u64 { string_hash(slice_bytes(s)) }
 crate::prim! {
     /// `String.Slice.hash (s : @& Slice)`.
     pub(crate) fn slice_hash(rt, s: Ref) -> u64 {
         rt.observe_str(s.field(0).addr());
-        Ok(string_hash(slice_bytes(s)))
+        Ok(slice_hash_val(s))
     }
 }
 
+#[inline(always)]
+pub(crate) fn ba_lt_val(a: Ref<ByteArray>, b: Ref<ByteArray>) -> bool { a.as_slice() < b.as_slice() }
+#[inline(always)]
+pub(crate) fn ba_compare_val(a: Ref<ByteArray>, b: Ref<ByteArray>) -> u8 {
+    match a.as_slice().cmp(b.as_slice()) {
+        std::cmp::Ordering::Less => 0,
+        std::cmp::Ordering::Equal => 1,
+        std::cmp::Ordering::Greater => 2,
+    }
+}
 crate::prim! {
     /// `ByteArray.beq (a b : @& ByteArray)` and `ByteArray.decEq`.
     pub(crate) fn ba_eq(rt, a: Ref<ByteArray>, b: Ref<ByteArray>) -> bool {
@@ -554,19 +589,11 @@ crate::prim! {
 }
 crate::prim! {
     /// `ByteArray.compare (a b : @& ByteArray) : Ordering`.
-    pub(crate) fn ba_compare(rt, a: Ref<ByteArray>, b: Ref<ByteArray>) -> u8 {
-        Ok(match a.as_slice().cmp(b.as_slice()) {
-            std::cmp::Ordering::Less => 0,
-            std::cmp::Ordering::Equal => 1,
-            std::cmp::Ordering::Greater => 2,
-        })
-    }
+    pub(crate) fn ba_compare(rt, a: Ref<ByteArray>, b: Ref<ByteArray>) -> u8 { Ok(ba_compare_val(a, b)) }
 }
 crate::prim! {
     /// `ByteArray.decidableLT (a b : @& ByteArray) : Decidable (a < b)`.
-    pub(crate) fn ba_dec_lt(rt, a: Ref<ByteArray>, b: Ref<ByteArray>) -> bool {
-        Ok(a.as_slice() < b.as_slice())
-    }
+    pub(crate) fn ba_dec_lt(rt, a: Ref<ByteArray>, b: Ref<ByteArray>) -> bool { Ok(ba_lt_val(a, b)) }
 }
 /// A `ByteSlice`'s bytes: fields `byteArray`, `start` and `stop`.
 fn byteslice_bytes<'a>(s: Ref<'a>) -> &'a [u8] {
@@ -608,19 +635,21 @@ crate::prim! {
         Ok(Obj::<FloatArray>::empty_with_capacity(c.index().min(1 << 27)))
     }
 }
+pub(crate) fn fa_mk_val(a: Obj<Array<Any>>) -> R<Obj<FloatArray>> {
+    let a = a.downcast_elements::<Float>().map_err(crate::interp::Trap)?;
+    let v: Vec<f64> = a.borrow().iter().map(|x| x.value()).collect();
+    Ok(Obj::of_slice(&v))
+}
+pub(crate) fn fa_data_val(a: Obj<FloatArray>) -> Obj<Array<Float>> {
+    Obj::array_of(a.borrow().as_slice().iter().map(|&x| Obj::<Float>::boxed(x)))
+}
 crate::prim! {
     /// `FloatArray.mk` consumes an `Array Float`.
-    pub(crate) fn fa_mk(rt, a: Obj<Array<Any>>) -> Obj<FloatArray> {
-        let a = a.downcast_elements::<Float>().map_err(crate::interp::Trap)?;
-        let v: Vec<f64> = a.borrow().iter().map(|x| x.value()).collect();
-        Ok(Obj::of_slice(&v))
-    }
+    pub(crate) fn fa_mk(rt, a: Obj<Array<Any>>) -> Obj<FloatArray> { fa_mk_val(a) }
 }
 crate::prim! {
     /// `FloatArray.data` consumes the float array.
-    pub(crate) fn fa_data(rt, a: Obj<FloatArray>) -> Obj<Array<Float>> {
-        Ok(Obj::array_of(a.borrow().as_slice().iter().map(|&x| Obj::<Float>::boxed(x))))
-    }
+    pub(crate) fn fa_data(rt, a: Obj<FloatArray>) -> Obj<Array<Float>> { Ok(fa_data_val(a)) }
 }
 crate::prim! {
     pub(crate) fn fa_size(rt, a: Ref<FloatArray>) -> Obj<Nat> {
@@ -670,3 +699,41 @@ crate::prim! {
         Ok(a.set(i, x))
     }
 }
+
+/// `lean_utf8_n_strlen`: count UTF-8 scalar values in `bytes`.
+pub(crate) fn utf8_n_strlen_val(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| (b & 0xc0) != 0x80).count()
+}
+/// `lean_mk_string_from_bytes_unchecked`: valid UTF-8 bytes with computed char count.
+pub(crate) fn mk_string_from_bytes_unchecked_val(bytes: &[u8]) -> Obj<Str> {
+    Obj::<Str>::from_bytes_unchecked(bytes, utf8_n_strlen_val(bytes))
+}
+/// `lean_mk_string_unchecked`: valid UTF-8 bytes with caller-supplied char count.
+pub(crate) fn mk_string_unchecked_val(bytes: &[u8], len_chars: usize) -> Obj<Str> {
+    Obj::<Str>::from_bytes_unchecked(bytes, len_chars)
+}
+/// `lean_mk_ascii_string_unchecked`: ASCII bytes (`len_chars == bytes.len()`).
+pub(crate) fn mk_ascii_string_unchecked_val(bytes: &[u8]) -> Obj<Str> {
+    Obj::<Str>::from_bytes_unchecked(bytes, bytes.len())
+}
+/// `lean_string_mk`: consumes `List Char`.
+pub(crate) fn string_mk_val(l: Obj<List<Any>>) -> Obj<Str> { string_of_list(l) }
+/// `lean_string_utf8_get`.
+pub(crate) fn string_utf8_get_val(s: Ref<Str>, i: Ref) -> u32 { get(s, i).unwrap() }
+/// `lean_string_utf8_get_fast_cold`: decode multi-byte UTF-8 sequence at `i` in `bytes`.
+pub(crate) fn string_utf8_get_fast_cold_val(bytes: &[u8], i: usize, _c: u8) -> u32 {
+    get_at(bytes, i).unwrap_or(DEFAULT_CHAR)
+}
+/// `lean_string_utf8_next`.
+pub(crate) fn string_utf8_next_val(s: Ref<Str>, p: Ref<Nat>) -> Obj<Nat> { next(s, p).unwrap() }
+/// `lean_string_utf8_next_fast_cold`: advance byte offset `i` by UTF-8 lead byte `c`'s width.
+pub(crate) fn string_utf8_next_fast_cold_val(i: usize, c: u8) -> Obj<Nat> {
+    let k = if c & 0xe0 == 0xc0 { 2 } else if c & 0xf0 == 0xe0 { 3 } else if c & 0xf8 == 0xf0 { 4 } else { 1 };
+    Obj::<Nat>::of_u64(i as u64 + k)
+}
+/// `lean_string_utf8_set`.
+pub(crate) fn string_utf8_set_val(s: Obj<Str>, p: Ref, c: u32) -> Obj<Str> { set(s, p, c).unwrap() }
+/// `lean_byte_array_push`.
+pub(crate) fn ba_push_val(b: Obj<ByteArray>, v: u8) -> Obj<ByteArray> { b.push(v) }
+/// `lean_float_array_push`.
+pub(crate) fn fa_push_val(a: Obj<FloatArray>, x: f64) -> Obj<FloatArray> { a.push(x) }

@@ -7,10 +7,10 @@
 # build serves whatever tag it is published as.
 #
 # The tarball's directory leap-COMMIT-PLATFORM/:
-#   bin/leap          symlink to leap-elab (`bin/lean` and `bin/lake` likewise); leap-elab dispatches on argv[0],
+#   bin/leap          symlink to leap-elab (`bin/lean`, `bin/lake` and `bin/leanchecker` likewise); leap-elab dispatches on argv[0],
 #                     finds its release root from its own executable path, and configures ELAN_HOME and LLVM tools
 #   bin/leap-elab     the binary (cargo's `measure` profile: fat LTO; x86-64-v3 on x86-64, ARMv8.0-A on aarch64)
-#   bin/leap-launch   version-free front (installed as ~/.leap/bin/leap and ~/.leap/front/bin/{leap,lean,lake}) and
+#   bin/leap-launch   version-free front (installed as ~/.leap/bin/leap and ~/.leap/front/bin/{leap,lean,lake,leanchecker}) and
 #                     stub for compiled Lean executables
 #   bin/leap-unpack   the standalone extractor for a published tar.zst, also shipped as a separate download
 #   bin/native/       the toolchain's native library, built for this binary over SET (`leap-elab native-env`)
@@ -190,11 +190,13 @@ else
   "$root/sysroot/$tools/rust-lld" -flavor darwin --version > /dev/null
 fi
 
-# The commands: symlinks to bin/leap-elab, which dispatches on argv[0] and resolves its own release root
-# (bundled elan/, sysroot/, toolchain/, src/lean/).
-for command in leap lean lake; do
+# The commands (release/commands.txt): symlinks to bin/leap-elab, which dispatches on argv[0] and resolves its own
+# release root (bundled elan/, sysroot/, toolchain/, src/lean/).
+cp "$repo/release/commands.txt" "$root/commands.txt"
+while IFS= read -r command; do
+  case $command in ''|'#'*) continue ;; esac
   ln -s leap-elab "$root/bin/$command"
-done
+done < "$repo/release/commands.txt"
 # Mathlib's cache tool takes leantar from the toolchain it runs in, by its prefix.
 cp "${ELAN_HOME:-$HOME/.elan}/toolchains/$toolchain/bin/leantar" "$root/bin/leantar"
 "$("$root/bin/lean" --print-prefix)/bin/leantar" --version

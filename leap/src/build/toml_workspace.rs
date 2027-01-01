@@ -5,7 +5,8 @@
 #![forbid(unsafe_code)]
 
 use crate::build::plan::{
-    ExeLinkSpec, ExeMeta, GlobMeta, LibMeta, NativeCompileSpec, PkgMeta, SeedModuleMeta, WorkspaceCatalog,
+    ExeLinkSpec, ExeMeta, GlobMeta, LibMeta, NativeCompileSpec, NeedsMeta, PkgMeta, SeedModuleMeta,
+    WorkspaceCatalog,
 };
 use crate::build::toml_parse::{self, Table, Value};
 use crate::parse::chars::{is_id_first, is_id_rest};
@@ -436,6 +437,80 @@ impl Default for LeanCfg {
     }
 }
 
+/// A Lake `BuildKey` parsed as a `PartialBuildKey` (`Lake.PartialBuildKey.parse`, `Lake/Build/Key.lean`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BuildKey {
+    Module(LeanName),
+    Package(LeanName),
+    PackageModule(LeanName, LeanName),
+    PackageTarget(LeanName, LeanName),
+    Facet(Box<BuildKey>, LeanName),
+}
+
+impl BuildKey {
+    /// Port of `Lake.PartialBuildKey.parse`.
+    fn parse_partial(s: &str) -> Option<Self> {
+        if s.is_empty() {
+            return None;
+        }
+        let mut parts = s.split(':');
+        let target_str = parts.next()?;
+        let mut key = Self::parse_target(target_str)?;
+        for facet in parts {
+            if facet.is_empty() {
+                return None;
+            }
+            key = Self::Facet(Box::new(key), LeanName::legal_or_simple(facet));
+        }
+        Some(key)
+    }
+
+    fn parse_target(s: &str) -> Option<Self> {
+        let mut slash = s.split('/');
+        let first = slash.next()?;
+        let Some(second) = slash.next() else {
+            if first.is_empty() {
+                return Some(Self::Package(LeanName::anonymous()));
+            }
+            if let Some(pkg) = first.strip_prefix('@') {
+                return Some(if pkg.is_empty() {
+                    Self::Package(LeanName::anonymous())
+                } else {
+                    Self::Package(LeanName::legal_or_simple(pkg))
+                });
+            }
+            if let Some(mod_name) = first.strip_prefix('+') {
+                if mod_name.is_empty() {
+                    return None;
+                }
+                return Some(Self::Module(LeanName::legal_or_simple(mod_name)));
+            }
+            return Self::parse_package_target(LeanName::anonymous(), first);
+        };
+        if slash.next().is_some() {
+            return None;
+        }
+        let pkg = first.strip_prefix('@').unwrap_or(first);
+        let owner = if pkg.is_empty() {
+            LeanName::anonymous()
+        } else {
+            LeanName::legal_or_simple(pkg)
+        };
+        Self::parse_package_target(owner, second)
+    }
+
+    fn parse_package_target(owner: LeanName, target: &str) -> Option<Self> {
+        if target.is_empty() {
+            return None;
+        }
+        if let Some(mod_name) = target.strip_prefix('+') {
+            Some(Self::PackageModule(owner, LeanName::legal_or_simple(mod_name)))
+        } else {
+            Some(Self::PackageTarget(owner, LeanName::legal_or_simple(target)))
+        }
+    }
+}
+
 #[derive(Clone)]
 struct ParsedLibCfg {
     name: LeanName,
@@ -445,6 +520,8 @@ struct ParsedLibCfg {
     precompile_modules: bool,
     precompile_imports: bool,
     has_extra_deps: bool,
+    extra_dep_targets: Vec<LeanName>,
+    needs: Vec<BuildKey>,
     /// Its `defaultFacets` are `elabArts` alone: the library builds its modules without their IR.
     elab_only_default: bool,
     custom_native_facet: Option<String>,
@@ -458,6 +535,8 @@ struct ParsedExeCfg {
     root: LeanName,
     exe_name: String,
     has_extra_deps: bool,
+    extra_dep_targets: Vec<LeanName>,
+    needs: Vec<BuildKey>,
     support_interpreter: bool,
     shared_lean: bool,
     exe_only_link_args: Vec<String>,
@@ -497,6 +576,7 @@ struct ParsedPkgCfg {
     precompile_imports: bool,
     more_global_server_args: Vec<String>,
     has_extra_dep_targets: bool,
+    extra_dep_targets: Vec<LeanName>,
     has_extern_libs: bool,
     has_native_exe_meta: bool,
     enable_artifact_cache: Option<bool>,
@@ -685,6 +765,16 @@ fn decode_globs(v: &Value) -> Option<Vec<GlobMeta>> {
     match v {
         Value::Array(items) => items.iter().map(decode_glob).collect(),
         other => Some(vec![decode_glob(other)?]),
+    }
+}
+
+fn decode_partial_build_key_array(v: &Value) -> Option<Vec<BuildKey>> {
+    match v {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| BuildKey::parse_partial(&decode_string(item)?))
+            .collect(),
+        _ => None,
     }
 }
 
@@ -911,10 +1001,11 @@ fn parse_pkg_toml(
             _ => {}
         }
     }
-    let has_extra_dep_targets = match table.get("extraDepTargets") {
-        Some(v) => decode_nonempty_array(v)?,
-        None => false,
+    let extra_dep_targets = match table.get("extraDepTargets") {
+        Some(v) => decode_name_array(v)?,
+        None => Vec::new(),
     };
+    let has_extra_dep_targets = !extra_dep_targets.is_empty();
     let lean = decode_lean_cfg(&table)?;
     let default_targets = match table.get("defaultTargets") {
         Some(v) => decode_string_array(v)?
@@ -964,13 +1055,13 @@ fn parse_pkg_toml(
                 Some(v) => decode_bool(v)?,
                 None => false,
             };
-            let has_needs = match t.get("needs") {
-                Some(v) => decode_nonempty_array(v)?,
-                None => false,
+            let lib_needs = match t.get("needs") {
+                Some(v) => decode_partial_build_key_array(v)?,
+                None => Vec::new(),
             };
-            let has_extra = match t.get("extraDepTargets") {
-                Some(v) => decode_nonempty_array(v)?,
-                None => false,
+            let lib_extra_dep_targets = match t.get("extraDepTargets") {
+                Some(v) => decode_name_array(v)?,
+                None => Vec::new(),
             };
             // `decodeFacets`: each facet under the library facet kind; Lake's default is `leanArts`.
             let elab_only_default = match t.get("defaultFacets") {
@@ -985,7 +1076,9 @@ fn parse_pkg_toml(
                 globs,
                 precompile_modules: lib_precompile,
                 precompile_imports: lib_precompile_imports,
-                has_extra_deps: has_needs || has_extra,
+                has_extra_deps: !lib_needs.is_empty() || !lib_extra_dep_targets.is_empty(),
+                extra_dep_targets: lib_extra_dep_targets,
+                needs: lib_needs,
                 elab_only_default,
                 custom_native_facet: None,
                 lean: lib_lean,
@@ -1018,13 +1111,13 @@ fn parse_pkg_toml(
                 Some(v) => decode_string(v)?,
                 None => name.to_string_with_sep("-", false),
             };
-            let has_needs = match t.get("needs") {
-                Some(v) => decode_nonempty_array(v)?,
-                None => false,
+            let exe_needs = match t.get("needs") {
+                Some(v) => decode_partial_build_key_array(v)?,
+                None => Vec::new(),
             };
-            let has_extra = match t.get("extraDepTargets") {
-                Some(v) => decode_nonempty_array(v)?,
-                None => false,
+            let exe_extra_dep_targets = match t.get("extraDepTargets") {
+                Some(v) => decode_name_array(v)?,
+                None => Vec::new(),
             };
             let support_interpreter = match t.get("supportInterpreter") {
                 Some(v) => decode_bool(v)?,
@@ -1041,28 +1134,15 @@ fn parse_pkg_toml(
                 src_dir: exe_src_dir,
                 root,
                 exe_name,
-                has_extra_deps: has_needs || has_extra,
+                has_extra_deps: !exe_needs.is_empty() || !exe_extra_dep_targets.is_empty(),
+                extra_dep_targets: exe_extra_dep_targets,
+                needs: exe_needs,
                 support_interpreter,
                 shared_lean: false,
                 exe_only_link_args,
                 custom_native_facet: None,
                 lean: exe_lean,
             });
-        }
-    }
-
-    // Which Lean code of the workspace a target needs is Lake's to say.
-    let configs = std::iter::once(&table).chain(["lean_lib", "lean_exe"].iter().filter_map(|kw| table.get(kw)).flat_map(|v| match v {
-        Value::Array(items) => &items[..],
-        _ => &[],
-    }).filter_map(|item| match item { Value::Table(t) => Some(t), _ => None }));
-    for config in configs {
-        for target in ["needs", "extraDepTargets"].iter().filter_map(|key| config.get(key)) {
-            let lean = |target: &String| target.contains(['/', '@', '+', ':']) || {
-                let name = LeanName::legal_or_simple(target);
-                libs.iter().any(|lib| lib.name == name) || exes.iter().any(|exe| exe.name == name)
-            };
-            if decode_string_array(target)?.iter().any(lean) { return None; }
         }
     }
 
@@ -1098,6 +1178,7 @@ fn parse_pkg_toml(
         precompile_imports,
         more_global_server_args,
         has_extra_dep_targets,
+        extra_dep_targets,
         has_extern_libs: false,
         has_native_exe_meta: true,
         enable_artifact_cache,
@@ -1515,6 +1596,8 @@ fn cached_pkg_to_parsed(
             precompile_modules: lib.precompile_modules,
             precompile_imports: lib.precompile_imports,
             has_extra_deps: lib.has_extra_deps,
+            extra_dep_targets: Vec::new(),
+            needs: Vec::new(),
             elab_only_default: lib.elab_only_default,
             custom_native_facet: lib.custom_native_facet.clone(),
             lean: cached_lean_cfg_to_parsed(&lib.lean)?,
@@ -1528,6 +1611,8 @@ fn cached_pkg_to_parsed(
             root: LeanName::parse(&exe.root)?,
             exe_name: exe.exe_name.clone(),
             has_extra_deps: exe.has_extra_deps,
+            extra_dep_targets: Vec::new(),
+            needs: Vec::new(),
             support_interpreter: exe.support_interpreter,
             shared_lean: exe.shared_lean,
             exe_only_link_args: exe.exe_only_link_args.clone(),
@@ -1573,6 +1658,7 @@ fn cached_pkg_to_parsed(
         precompile_imports: c.precompile_imports,
         more_global_server_args: c.more_global_server_args.clone(),
         has_extra_dep_targets: c.has_extra_dep_targets,
+        extra_dep_targets: Vec::new(),
         has_extern_libs: c.has_extern_libs,
         has_native_exe_meta: c.has_native_exe_meta,
         enable_artifact_cache: c.enable_artifact_cache,
@@ -2717,6 +2803,91 @@ fn resolve_packages(
     Packages::Ready { pkgs, git_checkouts }
 }
 
+/// Port of `LakeOptions.needsJ?` / `leanTarget?` / `neededTargets`: the workspace libraries and
+/// executables among what `lib_name` (a `lean_lib`, or a `lean_exe`'s `toLeanLib`) needs first.
+fn needs_meta_for(
+    pkgs: &[ParsedPkgCfg],
+    pkg: &ParsedPkgCfg,
+    lib_name: &LeanName,
+    lib_extra_dep_targets: &[LeanName],
+    lib_needs: &[BuildKey],
+) -> Option<NeedsMeta> {
+    let is_lean_facet = |f: &LeanName| -> bool {
+        matches!(
+            f.0.as_slice(),
+            [NamePart::Str(s)] if matches!(s.as_str(), "default" | "leanArts" | "elabArts" | "irArts" | "exe")
+        )
+    };
+    let resolve_key = |key: &BuildKey| -> Option<(String, Option<String>)> {
+        let (owner, target_name, facet_suffix) = match key {
+            BuildKey::PackageTarget(owner, name) => (owner, name, String::new()),
+            BuildKey::Facet(inner, facet) => {
+                if !is_lean_facet(facet) {
+                    return None;
+                }
+                let BuildKey::PackageTarget(owner, name) = inner.as_ref() else {
+                    return None;
+                };
+                let suffix = if matches!(facet.0.as_slice(), [NamePart::Str(s)] if s == "default") {
+                    String::new()
+                } else {
+                    format!(":{}", facet.to_string_unescaped())
+                };
+                (owner, name, suffix)
+            }
+            _ => return None,
+        };
+        let target_pkg = if owner.is_anonymous() {
+            pkg
+        } else {
+            pkgs.iter()
+                .find(|p| p.key_name == *owner || p.base_name == *owner)?
+        };
+        if let Some(exe) = target_pkg.exes.iter().find(|e| e.name == *target_name) {
+            return Some((
+                format!(
+                    "@{}/{}{facet_suffix}",
+                    target_pkg.base_name.to_string_unescaped(),
+                    exe.name.to_string_unescaped(),
+                ),
+                Some(exe.root.to_string_escaped()),
+            ));
+        }
+        if let Some(lib) = target_pkg.libs.iter().find(|l| l.name == *target_name) {
+            return Some((
+                format!(
+                    "@{}/{}{facet_suffix}",
+                    target_pkg.base_name.to_string_unescaped(),
+                    lib.name.to_string_unescaped(),
+                ),
+                None,
+            ));
+        }
+        None
+    };
+
+    let mut targets = Vec::new();
+    for name in pkg.extra_dep_targets.iter().chain(lib_extra_dep_targets) {
+        let key = BuildKey::PackageTarget(LeanName::anonymous(), name.clone());
+        if let Some(t) = resolve_key(&key) {
+            targets.push(t);
+        }
+    }
+    for key in lib_needs {
+        if let Some(t) = resolve_key(key) {
+            targets.push(t);
+        }
+    }
+    if targets.is_empty() {
+        return None;
+    }
+    Some(NeedsMeta {
+        package: pkg.base_name.to_string_escaped(),
+        library: lib_name.to_string_escaped(),
+        targets,
+    })
+}
+
 /// Resolve a workspace in pure Rust into a [`WorkspaceCatalog`] + [`Observed`], reading `lakefile.toml`
 /// packages directly and `lakefile.lean` packages from the content-keyed package-config cache.
 pub fn resolve_workspace(
@@ -2754,6 +2925,7 @@ pub fn resolve_workspace(
     let mut packages_meta: Vec<PkgMeta> = Vec::with_capacity(pkgs.len());
     let mut libs_meta: Vec<LibMeta> = Vec::new();
     let mut exes_meta: Vec<ExeMeta> = Vec::new();
+    let mut needs_meta: Vec<NeedsMeta> = Vec::new();
     let root_bootstrap = pkgs[0].bootstrap;
     let root_enable_artifact_cache = pkgs[0].enable_artifact_cache;
     let root_restore_all_artifacts = pkgs[0].restore_all_artifacts;
@@ -2887,9 +3059,15 @@ pub fn resolve_workspace(
                 elab_only_default: lib.elab_only_default,
                 native: make_native_spec(pkg, eff_bt, &lib.lean, &lib.custom_native_facet),
             });
+            if let Some(row) = needs_meta_for(&pkgs, pkg, &lib.name, &lib.extra_dep_targets, &lib.needs) {
+                needs_meta.push(row);
+            }
         }
 
         for exe in pkg.exes.iter().rev() {
+            if let Some(row) = needs_meta_for(&pkgs, pkg, &exe.name, &exe.extra_dep_targets, &exe.needs) {
+                needs_meta.push(row);
+            }
             let eff_bt = pkg.lean.build_type.min(exe.lean.build_type);
             let mut lean_opts = LeanOptionsMap::default();
             lean_opts.add_build_type(eff_bt);
@@ -3003,8 +3181,7 @@ pub fn resolve_workspace(
         libs: libs_meta,
         exes: exes_meta,
         packages: packages_meta,
-        // A workspace that has some is Lake's to resolve (`may_need_lean`).
-        needs: Vec::new(),
+        needs: needs_meta,
         git_checkouts,
         env,
         root_lean_options: Some(root_lean_options),
@@ -3585,6 +3762,173 @@ scope = "org"
         };
         let dep_meta2 = catalog2.packages.iter().find(|p| p.base_name == "dep").unwrap();
         assert!(dep_meta2.standalone.is_some(), "matching cache settings should allow standalone");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn partial_build_key_parse_matches_lake() {
+        let n = LeanName::legal_or_simple;
+        assert_eq!(BuildKey::parse_partial(""), None);
+        assert_eq!(BuildKey::parse_partial("Foo:"), None);
+        assert_eq!(BuildKey::parse_partial("Foo::bar"), None);
+        assert_eq!(BuildKey::parse_partial("+"), None);
+        assert_eq!(BuildKey::parse_partial("pkg/"), None);
+        assert_eq!(BuildKey::parse_partial("a/b/c"), None);
+
+        assert_eq!(BuildKey::parse_partial("@"), Some(BuildKey::Package(LeanName::anonymous())));
+        assert_eq!(BuildKey::parse_partial("@pkg"), Some(BuildKey::Package(n("pkg"))));
+        assert_eq!(BuildKey::parse_partial("+Mod.A"), Some(BuildKey::Module(n("Mod.A"))));
+        assert_eq!(
+            BuildKey::parse_partial("Strata"),
+            Some(BuildKey::PackageTarget(LeanName::anonymous(), n("Strata")))
+        );
+        assert_eq!(
+            BuildKey::parse_partial("/Strata"),
+            Some(BuildKey::PackageTarget(LeanName::anonymous(), n("Strata")))
+        );
+        assert_eq!(
+            BuildKey::parse_partial("@/Strata"),
+            Some(BuildKey::PackageTarget(LeanName::anonymous(), n("Strata")))
+        );
+        assert_eq!(
+            BuildKey::parse_partial("dep/DepLib:leanArts"),
+            Some(BuildKey::Facet(
+                Box::new(BuildKey::PackageTarget(n("dep"), n("DepLib"))),
+                n("leanArts"),
+            ))
+        );
+        assert_eq!(
+            BuildKey::parse_partial("@dep/DepExe:default:exe"),
+            Some(BuildKey::Facet(
+                Box::new(BuildKey::Facet(
+                    Box::new(BuildKey::PackageTarget(n("dep"), n("DepExe"))),
+                    n("default"),
+                )),
+                n("exe"),
+            ))
+        );
+        assert_eq!(
+            BuildKey::parse_partial("@dep/+Mod"),
+            Some(BuildKey::PackageModule(n("dep"), n("Mod")))
+        );
+    }
+
+    #[test]
+    fn resolves_needs_and_extra_dep_targets_across_packages() {
+        let dir = std::env::temp_dir().join(format!("leap-toml-needs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dep = dir.join("dep");
+        std::fs::create_dir_all(&dep).unwrap();
+        std::fs::write(
+            dir.join("lakefile.toml"),
+            r#"
+name = "root"
+extraDepTargets = ["BaseLib", "nonLeanTarget"]
+defaultTargets = ["RootExe"]
+
+[[require]]
+name = "dep"
+path = "dep"
+
+[[lean_lib]]
+name = "BaseLib"
+
+[[lean_lib]]
+name = "MidLib"
+extraDepTargets = ["BaseLib"]
+needs = ["@dep/DepLib:leanArts", "dep/DepExe:exe", "@dep/DepLib:default", "@dep/DepLib:shared", "@dep/DepLib:default:leanArts", "+SomeMod", "unknownTarget"]
+
+[[lean_exe]]
+name = "RootExe"
+root = "Scripts.RootMain"
+needs = ["MidLib", "HelperExe", "@dep/DepExe"]
+
+[[lean_exe]]
+name = "HelperExe"
+root = "Scripts.Helper"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("lake-manifest.json"),
+            "{\"version\":\"1.3.0\",\"packagesDir\":\".lake/packages\",\"packages\":[{\"type\":\"path\",\"scope\":\"\",\"name\":\"dep\",\"manifestFile\":\"lake-manifest.json\",\"inherited\":false,\"dir\":\"dep\",\"copy\":false,\"configFile\":\"lakefile.toml\"}],\"name\":\"root\",\"lakeDir\":\".lake\",\"fixedToolchain\":false}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dep.join("lakefile.toml"),
+            r#"
+name = "dep"
+defaultTargets = ["DepLib"]
+
+[[lean_lib]]
+name = "DepLib"
+
+[[lean_exe]]
+name = "DepExe"
+root = "Dep.Main"
+"#,
+        )
+        .unwrap();
+        let prefix = dir.join("tc");
+        std::fs::create_dir_all(&prefix).unwrap();
+        let NativeTomlResult::Resolved { catalog, .. } =
+            resolve_workspace(&dir, &prefix, "leap-test", "tc", None, &[])
+        else {
+            panic!("expected native TOML resolution with needs");
+        };
+
+        // Order matches LakeOptions: `pkg.leanLibs.reverse` (MidLib, BaseLib), then `pkg.leanExes.reverse` (HelperExe, RootExe).
+        assert_eq!(
+            catalog.needs,
+            vec![
+                NeedsMeta {
+                    package: "root".into(),
+                    library: "MidLib".into(),
+                    targets: vec![
+                        ("@root/BaseLib".into(), None),
+                        ("@root/BaseLib".into(), None),
+                        ("@dep/DepLib:leanArts".into(), None),
+                        ("@dep/DepExe:exe".into(), Some("Dep.Main".into())),
+                        ("@dep/DepLib".into(), None),
+                    ],
+                },
+                NeedsMeta {
+                    package: "root".into(),
+                    library: "BaseLib".into(),
+                    targets: vec![("@root/BaseLib".into(), None)],
+                },
+                NeedsMeta {
+                    package: "root".into(),
+                    library: "HelperExe".into(),
+                    targets: vec![("@root/BaseLib".into(), None)],
+                },
+                NeedsMeta {
+                    package: "root".into(),
+                    library: "RootExe".into(),
+                    targets: vec![
+                        ("@root/BaseLib".into(), None),
+                        ("@root/MidLib".into(), None),
+                        ("@root/HelperExe".into(), Some("Scripts.Helper".into())),
+                        ("@dep/DepExe".into(), Some("Dep.Main".into())),
+                    ],
+                },
+            ]
+        );
+        let root_exe = catalog.exes.iter().find(|e| e.name == "RootExe").unwrap();
+        assert!(root_exe.root.has_natives);
+        assert!(root_exe.root.exe_inputs);
+
+        // Invalid PartialBuildKey in `needs` falls back cleanly to Lake for exact diagnostics.
+        std::fs::write(
+            dir.join("lakefile.toml"),
+            "name = \"root\"\n[[lean_lib]]\nname = \"BaseLib\"\nneeds = [\"bad::facet\"]\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            resolve_workspace(&dir, &prefix, "leap-test", "tc", None, &[]),
+            NativeTomlResult::Fallback
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

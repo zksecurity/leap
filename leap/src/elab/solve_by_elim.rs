@@ -844,7 +844,8 @@ impl<C: Core> Elab<C> {
         let saved_lctx = self.m.lctx();
         let lctx = self.m.mdecl(g).lctx;
         self.m.set_lctx(lctx);
-        let res = self.elab_context_lemmas_in_ctx(cfg, spec, symm_cache, lctx);
+        // `TermElabM.run'` around all of them.
+        let res = self.with_no_level_names(|me| me.elab_context_lemmas_in_ctx(cfg, spec, symm_cache, lctx));
         self.m.set_lctx(saved_lctx);
         res
     }

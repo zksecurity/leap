@@ -10,7 +10,7 @@ meta import LeapRefinement.Host.SameCores
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.Input.clique_complete
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeMutexPairUsizeUsize.call_mut
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeMutexPairUsizeUsize.call_mut
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.Input.get_level
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.Input.join_abandoned_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.Input.name_text

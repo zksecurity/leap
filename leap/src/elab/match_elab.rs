@@ -52,6 +52,9 @@ impl<C: Core> Elab<C> {
     pub(super) fn elab_match(&mut self, stx: &Syntax, expected: Option<Expr>) -> R<Expr> {
         // `adaptExpander match_syntax.expand`.
         if self.is_syntax_match(stx) {
+            if self.parser_view.is_none() {
+                return Err(crate::meta::Ex::unsupported_syntax());
+            }
             let term = self.expand_syntax_match(stx)?.with_quotation_info(stx.synth_info(), stx);
             return self.with_macro_expansion_info(stx, &term, |me| me.elab(&term, expected));
         }

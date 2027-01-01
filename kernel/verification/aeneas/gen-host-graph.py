@@ -424,7 +424,7 @@ def check_site_functions(bodies):
         "parse.checkers.Pool.new": ("alloc.vec.Vec.new parse.checkers.Thread", 1),
         "parse.checkers.pool": ("alloc.vec.Vec.new parse.checkers.Thread", 1),
         "parse.checkers.Checkers.run": (None, 1),
-        "parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeMutexPairUsizeUsize.call_mut": (None, 1),
+        "parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeMutexPairUsizeUsize.call_mut": (None, 1),
         "storage.page_cache.Cache.new_empty": (None, 1),
         "snapshot.STAGING_LOCK": (None, 1),
     }

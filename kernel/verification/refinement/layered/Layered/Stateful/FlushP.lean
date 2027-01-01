@@ -3853,9 +3853,9 @@ structure ActiveBatch (s₀ : parse.Input) (k : Model.K) (g : RepGhost)
     s.env.name_intern = s₀.env.name_intern ∧ s.env.compact_name_intern = none
 
 /-- Taking the snapshot preserves the live owner's declaration and name maps. -/
-theorem snapshotOwnerMaps {ev owner : env.Environment}
+theorem snapshotOwnerMaps {dense : Bool} {ev owner : env.Environment}
     {snapshot : alloc.sync.Arc env.Environment} {lease : env.SnapshotLease}
-    (call : env.Environment.snapshot_for_checking ev = .ok ((snapshot, lease), owner)) :
+    (call : env.Environment.snapshot_for_checking ev dense = .ok ((snapshot, lease), owner)) :
     owner.decls = ev.decls ∧ owner.name_map = ev.name_map :=
   ⟨(Layered.Check.snapshot_for_checking_decls call).1,
     Layered.Check.snapshot_for_checking_nameMap call⟩
@@ -6701,13 +6701,13 @@ private theorem arena_freeze_name_key_snap_src {o : Option InputId} {a : verifie
   rw [eq, bind_tc_ok]
   exact (body_lift_ok run).1
 
-private theorem snapshot_for_checking_src {o : Option InputId} {q rest : Cursor pureSignature}
+private theorem snapshot_for_checking_src {dense : Bool} {o : Option InputId} {q rest : Cursor pureSignature}
     {ev : env.Environment}
     {out : (alloc.sync.Arc env.Environment × env.SnapshotLease) × env.Environment}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.env.Environment.snapshot_for_checking ev
+    (run : let b := Twin.Body.Kernel.env.Environment.snapshot_for_checking ev dense
       b.eval b.entry q = .ok (out, rest)) :
-    env.Environment.snapshot_for_checking ev = .ok out := by
+    env.Environment.snapshot_for_checking ev dense = .ok out := by
   dsimp only at run
   rw [Twin.Body.Kernel.env.Environment.snapshot_for_checking.eq_body] at run
   unfold env.Environment.snapshot_for_checking
@@ -7180,7 +7180,7 @@ private theorem ActiveBatch.of_dispatch_init
     {sm : parse.StreamMemo} {reordered : Bool} {storeBase storeMax : Usize}
     (entry : FlushInput s₀ k g)
     (hFreeze : term.Terms.freeze s₀.t = .ok tFrozen)
-    (hSnap : env.Environment.snapshot_for_checking s₀.env = .ok ((evSnap, snapLease), evOwner))
+    (hSnap : env.Environment.snapshot_for_checking s₀.env reordered = .ok ((evSnap, snapLease), evOwner))
     (hJobs : jobsArc = s₀.jobs) :
     ActiveBatch s₀ k g
       { snapshot := snapLease, jobs := jobsArc, env := evSnap, order := orderArc,
@@ -7273,7 +7273,7 @@ private theorem ActiveBatch.of_dispatch_init
         name_keys := keysChild,
         name_intern := mEmpty,
         compact_name_intern := none,
-        checking_cache := some ct,
+        checking_cache := ct,
         decls_ledger := { s₀.env.decls_ledger with holders := alloc.vec.Vec.new _ },
         names_ledger := { s₀.env.names_ledger with holders := alloc.vec.Vec.new _ },
         saved_decls_undo := 0#usize,
@@ -7348,12 +7348,21 @@ private theorem ActiveBatch.of_dispatch_init
   have hMidEnvRows : EnvRows { s₀.env with names := an, name_keys := ak } g.rows :=
     ⟨hp.envRows.map, hp.envRows.names, hp.envRows.dense, hp.envRows.metaAbsent,
      hp.envRows.metaClass, hp.envRows.metaNonrec, hp.envRows.metaPresent⟩
-  have hCtRows := Layered.Check.checking_tables_envRows hMidEnvRows
+  have hTable (c : alloc.sync.Arc env.CheckingCache) (hc : ct = some c) :
+      env.Environment.checking_tables { s₀.env with names := an, name_keys := ak } = .ok c := by
+    subst ct
+    split at hct
+    · obtain ⟨tbl, htbl, ht⟩ := bind_eq_ok hct
+      cases Option.some.inj (Result.ok_injective ht)
+      exact htbl
+    · cases Result.ok_injective hct
+  have hCtRows (c : alloc.sync.Arc env.CheckingCache) (hc : ct = some c) :=
+    Layered.Check.checking_tables_envRows hMidEnvRows
     (fun n d hd => by
       change n.val < arenaLen an
       rw [hAnLen, ← hp.envRows.names n d hd]
       exact (hp.envNames n d hd).1)
-    hAnWF hct
+    hAnWF (hTable c hc)
   have hSnapEnvRows : EnvRows
       { s₀.env with
         decls := s₀.env.decls,
@@ -7362,17 +7371,17 @@ private theorem ActiveBatch.of_dispatch_init
         name_keys := keysChild,
         name_intern := mEmpty,
         compact_name_intern := none,
-        checking_cache := some ct,
+        checking_cache := ct,
         decls_ledger := { s₀.env.decls_ledger with holders := alloc.vec.Vec.new _ },
         names_ledger := { s₀.env.names_ledger with holders := alloc.vec.Vec.new _ },
         saved_decls_undo := 0#usize,
         written := none } g.rows :=
     ⟨hp.envRows.map, hp.envRows.names,
-     fun c ds hc hds => by cases Option.some.inj hc; exact hCtRows.1 ds hds,
-     fun c ms hc hms => by cases Option.some.inj hc; exact hCtRows.2.1 ms hms,
-     fun c ms hc hms => by cases Option.some.inj hc; exact hCtRows.2.2.1 ms hms,
-     fun c ms hc hms => by cases Option.some.inj hc; exact hCtRows.2.2.2.1 ms hms,
-     fun c ms hc hms => by cases Option.some.inj hc; exact hCtRows.2.2.2.2 ms hms⟩
+     fun c ds hc hds => (hCtRows c hc).1 ds hds,
+     fun c ms hc hms => (hCtRows c hc).2.1 ms hms,
+     fun c ms hc hms => (hCtRows c hc).2.2.1 ms hms,
+     fun c ms hc hms => (hCtRows c hc).2.2.2.1 ms hms,
+     fun c ms hc hms => (hCtRows c hc).2.2.2.2 ms hms⟩
   exact
     { entry := entry
       guarded := rfl
@@ -7672,13 +7681,13 @@ private theorem dispatch_handles_push {o : Option InputId} {s₀ : parse.Input}
     · exact absurd rfl (hfresh (h, w') hmem)
 
 private abbrev DispatchLoop1Args :=
-  core.ops.range.Range Usize × parse.Input × parse.Input.dispatch_batch.closure_1 ×
+  core.ops.range.Range Usize × parse.Input × parse.Input.dispatch_batch.closure ×
     alloc.vec.Vec parse.Dispatched
 
 private theorem dispatch_loop1_phys_frameP
     {o : Option InputId} {used rest : Cursor pureSignature} {σ σ' : ReplyState}
     {s₀ s s' : parse.Input} {k : Model.K} {g : RepGhost} {batch : parse.Batch}
-    {iter : core.ops.range.Range Usize} {work : parse.Input.dispatch_batch.closure_1}
+    {iter : core.ops.range.Range Usize} {work : parse.Input.dispatch_batch.closure}
     {dispatched : alloc.vec.Vec parse.Dispatched}
     {r : core.result.Result (alloc.vec.Vec parse.Dispatched) String}
     (hact : ActiveBatch s₀ k g batch s dispatched.val.length)
@@ -7686,7 +7695,7 @@ private theorem dispatch_loop1_phys_frameP
     (hreg : ∀ d ∈ dispatched.val, (∃ w, (d.handle, w) ∈ σ.handles) ∧
       ∀ w, (d.handle, w) ∈ σ.handles → WorkRunsOK o s₀ g.rows batch w)
     (hq : SimpleReplies pureSessionProgram.closures o σ used σ')
-    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1
+    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i3310911449.LeapRefinement.Host.Twin.Bodies.L008_1
       iter s work dispatched) used rest (r, s')) :
     (∀ dVec, r = .Ok dVec →
       ActiveBatch s₀ k g batch s' dVec.val.length ∧
@@ -7713,7 +7722,7 @@ private theorem dispatch_loop1_phys_frameP
     have hu := List.append_cancel_right hcur
     subst consumed
     exact post σ σ' hq hact hwork hreg
-  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hrun
+  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i3310911449.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hrun
   refine Body.mutual_spec (spec := spec) _ ?_ () _ _ _ _ hrun
   intro _ args calls ih start out tail run
   rcases args with ⟨it, cur, wClos, disp⟩
@@ -7759,7 +7768,7 @@ private theorem dispatch_loop1_phys_frameP
               rw [dispatch_vec_push_val hPush]; simp
             rw [hlen, hMidEq]
             exact hAct1.withPool hRemPool
-          unfold parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeTermsStoreWork.call_mut at hClosCall
+          unfold parse.Input.dispatch_batch.closure.Insts.CoreOpsFunctionFnMutTupleUsizeTermsStoreWork.call_mut at hClosCall
           simp only [lift, alloc.sync.Arc.clone, bind_ok] at hClosCall
           obtain ⟨hwValEq, hClosEq⟩ := Prod.mk.inj (Result.ok_injective hClosCall)
           subst hClosEq
@@ -7806,13 +7815,13 @@ private theorem dispatch_loop1_phys_frameP
           exact ⟨(fun _ he => by cases he), fun _ _ => hAct0⟩
 
 private abbrev DispatchLoop3Args :=
-  core.ops.range.Range Usize × parse.Input × parse.Input.dispatch_batch.closure_3 ×
+  core.ops.range.Range Usize × parse.Input × parse.Input.dispatch_batch.closure_2 ×
     alloc.vec.Vec parse.Dispatched
 
 private theorem dispatch_loop3_phys_frameP
     {o : Option InputId} {used rest : Cursor pureSignature} {σ σ' : ReplyState}
     {s₀ s s' : parse.Input} {k : Model.K} {g : RepGhost} {batch : parse.Batch}
-    {iter : core.ops.range.Range Usize} {work : parse.Input.dispatch_batch.closure_3}
+    {iter : core.ops.range.Range Usize} {work : parse.Input.dispatch_batch.closure_2}
     {dispatched : alloc.vec.Vec parse.Dispatched}
     {r : core.result.Result (alloc.vec.Vec parse.Dispatched) String}
     (hact : ActiveBatch s₀ k g batch s dispatched.val.length)
@@ -7820,7 +7829,7 @@ private theorem dispatch_loop3_phys_frameP
     (hreg : ∀ d ∈ dispatched.val, (∃ w, (d.handle, w) ∈ σ.handles) ∧
       ∀ w, (d.handle, w) ∈ σ.handles → WorkRunsOK o s₀ g.rows batch w)
     (hq : SimpleReplies pureSessionProgram.closures o σ used σ')
-    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1
+    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i334120501.LeapRefinement.Host.Twin.Bodies.L008_1
       iter s work dispatched) used rest (r, s')) :
     (∀ dVec, r = .Ok dVec →
       ActiveBatch s₀ k g batch s' dVec.val.length ∧
@@ -7847,7 +7856,7 @@ private theorem dispatch_loop3_phys_frameP
     have hu := List.append_cancel_right hcur
     subst consumed
     exact post σ σ' hq hact hwork hreg
-  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hrun
+  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i334120501.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hrun
   refine Body.mutual_spec (spec := spec) _ ?_ () _ _ _ _ hrun
   intro _ args calls ih start out tail run
   rcases args with ⟨it, cur, wClos, disp⟩
@@ -7893,7 +7902,7 @@ private theorem dispatch_loop3_phys_frameP
               rw [dispatch_vec_push_val hPush]; simp
             rw [hlen, hMidEq]
             exact hAct1.withPool hRemPool
-          unfold parse.Input.dispatch_batch.closure_3.Insts.CoreOpsFunctionFnMutTupleUsizeTermsStoreWork.call_mut at hClosCall
+          unfold parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeTermsStoreWork.call_mut at hClosCall
           simp only [lift, alloc.sync.Arc.clone, bind_ok] at hClosCall
           obtain ⟨hwValEq, hClosEq⟩ := Prod.mk.inj (Result.ok_injective hClosCall)
           subst hClosEq
@@ -7943,13 +7952,13 @@ private theorem dispatch_loop3_phys_frameP
 theorem dispatch_batch_phys_frameP
     {o : Option InputId} {used rest : Cursor pureSignature} {σ σ' : ReplyState}
     {s₀ s' : parse.Input} {k : Model.K} {g : RepGhost}
-    {storeBudget : Usize × Usize} {useNsLex : Bool}
+    {storeBudget : Usize × Usize}
     {r : core.result.Result (alloc.vec.Vec parse.Dispatched × parse.Batch)
       (error_ast.Error error.Diagnostic)}
     (entry : FlushInput s₀ k g)
     (legal : SimpleReplies pureSessionProgram.closures o σ used σ')
     (run : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_batch
-      { s₀ with transaction_failed := true } storeBudget useNsLex) used rest (r, s')) :
+      { s₀ with transaction_failed := true } storeBudget) used rest (r, s')) :
     (∀ dispatched batch, r = .Ok (dispatched, batch) →
       ActiveBatch s₀ k g batch s' dispatched.val.length ∧
       ∀ d ∈ dispatched.val, (∃ work, (d.handle, work) ∈ σ'.handles) ∧
@@ -7971,20 +7980,8 @@ theorem dispatch_batch_phys_frameP
   have hJobsEq : jobsArc = s₀.jobs := (Result.ok_injective hJobsArc).symm
   obtain ⟨sm, _, run⟩ := run.lift_bind
   obtain ⟨vLen, _, run⟩ := run.lift_bind
-  obtain ⟨⟨vEmpty2, orderVec⟩, qOrder, qAfterOrder, rfl, orderRun, run⟩ := run.bind
+  obtain ⟨_, qOrder, qAfterOrder, rfl, _, run⟩ := run.bind
   obtain ⟨σ2, _, afterOrderLegal⟩ := SimpleReplies.split afterFreezeLegal
-  have hvEmpty2 : vEmpty2 = alloc.vec.Vec.new parse.Job := by
-    by_cases hMin : vLen.len ≥ parse.REORDER_MIN_JOBS
-    · have hOrd := (body_dite_pos hMin).symm.trans orderRun
-      obtain ⟨_, _, _, hTail⟩ := body_bind_ok hOrd
-      obtain ⟨hVal, _⟩ := body_lift_ok hTail
-      exact (Prod.mk.inj (Result.ok_injective hVal)).1.symm
-    · have hOrd := (body_dite_neg hMin).symm.trans orderRun
-      obtain ⟨hVal, _⟩ := body_lift_ok hOrd
-      obtain ⟨_, _, hVal⟩ := bind_eq_ok hVal
-      obtain ⟨_, _, hVal⟩ := bind_eq_ok hVal
-      exact (Prod.mk.inj (Result.ok_injective hVal)).1.symm
-  subst hvEmpty2
   obtain ⟨orderArc, _, run⟩ := run.lift_bind
   obtain ⟨⟨⟨evSnap, snapLease⟩, evOwner⟩, qSnap, qAfterSnap, rfl, snapRun, run⟩ := run.bind
   obtain ⟨σ3, snapLegal, afterSnapLegal⟩ := SimpleReplies.split afterOrderLegal
@@ -8027,7 +8024,7 @@ theorem dispatch_batch_phys_frameP
     · have hD : BodyRun _ _ _ _ := (body_dite_pos hOne).symm.trans dispRun
       obtain ⟨⟨dRes, s2⟩, loopRun, retLift⟩ := hD.bind_lift
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective retLift)
-      unfold Twin.Body.Kernel.parse.Input.dispatch.i957972759.LeapRefinement.Host.Twin.Bodies.L009_1 at loopRun
+      unfold Twin.Body.Kernel.parse.Input.dispatch.i553265416.LeapRefinement.Host.Twin.Bodies.L008_1 at loopRun
       exact dispatch_loop1_phys_frameP (batch := batch)
         (by simpa [alloc.vec.Vec.with_capacity] using hAct0)
         ⟨rfl, rfl, rfl⟩ (by simp [alloc.vec.Vec.with_capacity]) afterSnapLegal loopRun
@@ -8038,7 +8035,7 @@ theorem dispatch_batch_phys_frameP
       obtain ⟨_, _, hD⟩ := hD.lift_bind
       obtain ⟨⟨dRes, s2⟩, loopRun, retLift⟩ := hD.bind_lift
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective retLift)
-      unfold Twin.Body.Kernel.parse.Input.dispatch.i3750508433.LeapRefinement.Host.Twin.Bodies.L009_1 at loopRun
+      unfold Twin.Body.Kernel.parse.Input.dispatch.i1059912316.LeapRefinement.Host.Twin.Bodies.L008_1 at loopRun
       exact dispatch_loop3_phys_frameP (batch := batch)
         (by simpa [alloc.vec.Vec.with_capacity] using hAct0)
         ⟨rfl, rfl, rfl⟩ (by simp [alloc.vec.Vec.with_capacity]) afterColLegal loopRun
@@ -8060,26 +8057,26 @@ theorem dispatch_batch_phys_frameP
     exact (releasedBatch_post (hDispatch.2 e1 rfl) hRel).1
 
 /-- Ordered queued checks preserve the shared frame before the outer transaction result sets the poison flag. -/
-theorem check_queued_with_order_simP
+theorem check_queued_simP
     {o : Option InputId} {used rest : Cursor pureSignature} {σ σ' : ReplyState}
-    {s out : parse.Input} {k : Model.K} {g : RepGhost} {budget : Usize × Usize} {lex : Bool}
+    {s out : parse.Input} {k : Model.K} {g : RepGhost} {budget : Usize × Usize}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (entry : FlushInput s k g) (safe : SafeRowsFor s k g) (inv : Model.Inv k)
     (legal : SimpleReplies pureSessionProgram.closures o σ used σ')
-    (run : BodyRun (Twin.Body.Kernel.parse.Input.check_queued_with_order s budget lex) used rest (r, out)) :
+    (run : BodyRun (Twin.Body.Kernel.parse.Input.check_queued s budget) used rest (r, out)) :
     FlushFrame s out g ∧
     (r = .Ok () → k.FlushOK ∧ ArenasExtend out s ∧ out.jobs.val = [] ∧ FlushInput out k.flushed g) := by
-  rw [Twin.Body.Kernel.parse.Input.check_queued_with_order.eq_body] at run
+  rw [Twin.Body.Kernel.parse.Input.check_queued.eq_body] at run
   obtain ⟨empty, hempty, run⟩ := run.lift_bind
   cases empty
   · rw [dite_eq_right Bool.false_ne_true] at run
-    erw [Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0.eq_body] at run
+    erw [Twin.Body.Kernel.parse.Input.guarded.i2926873426.LeapRefinement.Host.Twin.Bodies.L042_0.eq_body] at run
     obtain ⟨⟨settled, guarded⟩, body, ret⟩ := run.bind_lift
     have result : Result.ok (settled, { guarded with transaction_failed := false }) = .ok (r, out) := by
       simp only [core.mem.replace, entry.notFailed.1] at ret
       exact ret
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective result)
-    erw [Twin.Body.Kernel.parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once.eq_body]
+    erw [Twin.Body.Kernel.parse.Input.check_queued.closure.Insts.CoreOpsFunctionFnOnceTupleMut1InputResultTupleErrorDiagnostic.call_once.eq_body]
       at body
     obtain ⟨⟨dispatched, mid⟩, first, last, rfl, dispatch, settle⟩ := body.bind
     obtain ⟨_, dispatchLegal, settleLegal⟩ := SimpleReplies.split legal
@@ -8116,15 +8113,15 @@ theorem check_queued_with_order_simP
     exact (Bool.noConfusion (unchecked.symm.trans (checked e (List.mem_of_getElem? atIdx))))
 
 /-- Ordered flush establishes the shared frame and records the poisoned result. -/
-theorem flush_with_order_simP
+theorem flush_frame_simP
     {o : Option InputId} {used rest : Cursor pureSignature} {σ σ' : ReplyState}
-    {s out : parse.Input} {k : Model.K} {g : RepGhost} {useNsLex : Bool}
+    {s out : parse.Input} {k : Model.K} {g : RepGhost}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (hrep : FlushInput s k g) (safe : SafeRowsFor s k g) (inv : Model.Inv k)
     (legal : SimpleReplies pureSessionProgram.closures o σ used σ')
-    (run : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.flush_with_order s useNsLex) used rest (r, out)) :
+    (run : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.flush s) used rest (r, out)) :
     FlushPost s out k g r := by
-  rw [Leap.Host.Twin.Body.Kernel.parse.Input.flush_with_order.eq_body] at run
+  rw [Leap.Host.Twin.Body.Kernel.parse.Input.flush.eq_body] at run
   obtain ⟨ready, hready, hrun⟩ := BodyRun.lift_bind run
   have hrdy : ready = .Ok () := by
     simp only [parse.transaction.Input.transaction_ready, hrep.notFailed.1, Bool.false_eq_true,
@@ -8135,20 +8132,20 @@ theorem flush_with_order_simP
   obtain ⟨max, _, hrun⟩ := BodyRun.lift_bind hrun
   obtain ⟨⟨checked, mid⟩, first, last, rfl, hcheck, hfinish⟩ := BodyRun.bind hrun
   obtain ⟨_, hfirst, _⟩ := SimpleReplies.split legal
-  obtain ⟨frame, hok⟩ := check_queued_with_order_simP hrep safe inv hfirst hcheck
-  change BodyRun ((Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L043_0
+  obtain ⟨frame, hok⟩ := check_queued_simP hrep safe inv hfirst hcheck
+  change BodyRun ((Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3072847488.LeapRefinement.Host.Twin.Bodies.L043_0
     checked mid).bind fun result => Body.lift (parse.transaction.Input.transaction_result mid result)) _ _ _ at hfinish
   obtain ⟨post, hand, htransaction⟩ := BodyRun.bind_lift hfinish
-  rw [Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at hand
+  rw [Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3072847488.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at hand
   cases checked with
   | Ok u =>
     cases u
     obtain ⟨hflush, hback, hjobs, hrep'⟩ := hok rfl
     have hclique := hrep'.caches.entry.2
     obtain ⟨⟨result, flag⟩, hpair, hpost⟩ := BodyRun.bind_lift hand
-    change BodyRun ((Leap.Host.Twin.Body.Kernel.parse.Input.flush_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
+    change BodyRun ((Leap.Host.Twin.Body.Kernel.parse.Input.flush.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
       mid ()).bind fun result => Body.lift (Result.ok (result, false))) _ _ _ at hpair
-    rw [Leap.Host.Twin.Body.Kernel.parse.Input.flush_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once.eq_body,
+    rw [Leap.Host.Twin.Body.Kernel.parse.Input.flush.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once.eq_body,
       Leap.Host.Twin.Body.Kernel.parse.Input.clique_complete.eq_body, hclique] at hpair
     obtain ⟨value, hvalue, hpair⟩ := BodyRun.lift_bind hpair
     have hv : value = core.result.Result.Ok () := (Result.ok_injective hvalue).symm
@@ -10394,10 +10391,7 @@ start_proof query_simP_proof {o : Option InputId} {used rest : Cursor pureSignat
       have hflushRunBody : BodyRun (Twin.Body.Kernel.parse.Input.flush s) uFlush qFlush (rFlush, self1) := by
         simpa only [BodyRun, hqFlush] using flushRun
       have hflushLegal := (poolHandleFrame (flush_balanced s) hflushRunBody hqFlushRep).2
-      have hflushOrd : BodyRun (Twin.Body.Kernel.parse.Input.flush_with_order s false) uFlush qFlush (rFlush, self1) := by
-        dsimp only [BodyRun] at hflushRunBody ⊢
-        rwa [Twin.Body.Kernel.parse.Input.flush.eq_body] at hflushRunBody
-      have fpost := flush_with_order_simP hrep hsafe hinv hflushLegal hflushOrd
+      have fpost := flush_frame_simP hrep hsafe hinv hflushLegal hflushRunBody
       cases rFlush
       case Err err =>
         dsimp only at run3
@@ -10773,7 +10767,7 @@ finish_proof query_simP_proof := by
   exact query_post_of_loop hfr13 hflushOK hrep3 hps3 hnd hqBound3 qlp
 
 /-- A query on a represented input, run on replies that obey the simple host's rules.
-The body validates the parameters and operands, flushes (`flush_with_order_simP` through the nested run),
+The body validates the parameters and operands, flushes (`flush_frame_simP` through the nested run),
 checks the parameters for duplicates and runs the query loop (`query_loop_simP`). -/
 theorem query_simP {o : Option InputId} {used rest : Cursor pureSignature} {σ σ' : ReplyState}
     {s s' : parse.Input} {k : Model.K} {g : RepGhost}

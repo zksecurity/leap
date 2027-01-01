@@ -16,8 +16,8 @@ meta import LeapRefinement.Host.SameCores
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.nested_key.same_levels_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnOnceTupleUsizeMutexPairUsizeUsize.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.Input.flush_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeMutexPairUsizeUsize.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.Input.flush.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.Input.freeze_views
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.Input.join_abandoned
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.Input.name_key

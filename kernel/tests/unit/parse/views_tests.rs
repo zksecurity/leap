@@ -835,7 +835,7 @@ fn a_store_does_not_carry_one_views_recognitions_into_another() {
     assert_eq!(jobs[1].context.get("And"), None);
     assert_ne!(jobs[0].context.generation, jobs[1].context.generation);
     b.input.t.freeze();
-    let (env, env_lease) = b.input.env.snapshot_for_checking();
+    let (env, env_lease) = b.input.env.snapshot_for_checking(true);
     for (first, second) in [(0, 1), (1, 0)] {
         let (base, lease) = b.input.t.fork_leased();
         let (_, store, r) = crate::parse::check_job(base.fork(), &env, crate::nbe::Store::default(), &jobs[first]);
@@ -1063,7 +1063,7 @@ fn a_check_refuses_a_numeral_under_a_route_to_a_copy() {
     })
     .unwrap();
     input.t.freeze();
-    let (env, env_lease) = input.env.snapshot_for_checking();
+    let (env, env_lease) = input.env.snapshot_for_checking(true);
     let nat = env.name_map()["Nat"];
     let (base, lease) = input.t.fork_leased();
     let (_, _, r) = crate::parse::check_job(base.fork(), &env, crate::nbe::Store::default(), &job.unwrap());
@@ -1115,7 +1115,7 @@ fn a_rollback_or_an_ownership_starts_a_context_generation() {
     .unwrap();
     b.input.flush().unwrap();
     b.input.t.freeze();
-    let (env, env_lease) = b.input.env.snapshot_for_checking();
+    let (env, env_lease) = b.input.env.snapshot_for_checking(true);
     for pair in [[0, 1], [2, 3]] {
         let [earlier, later] = pair.map(|i| &jobs[i]);
         assert!(later.context.generation > earlier.context.generation);
@@ -1464,7 +1464,7 @@ fn check_builtin_nat_jobs(
     cases.sort_by_key(|(_, sees)| !sees);
     let nat = input.env.name_map()["Nat"];
     input.t.freeze();
-    let (env, env_lease) = input.env.snapshot_for_checking();
+    let (env, env_lease) = input.env.snapshot_for_checking(true);
     let (base, lease) = input.t.fork_leased();
     let mut store = crate::nbe::Store::default();
     for (i, (context, sees)) in cases.iter().enumerate() {
