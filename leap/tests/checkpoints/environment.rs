@@ -11923,6 +11923,10 @@ inductive LamNames where
 inductive LamFlags where
   | a : List ((fun (x : Nat) => LamFlags) 0) → List ((fun {x : Nat} => LamFlags) (x := 0)) → LamFlags
 
+def G (α : Type) : Type := (x : Nat) → α
+inductive ViaDef where
+  | a : List (G ViaDef) → List ((x : Nat) → ViaDef) → ViaDef
+
 def rigidHave (n : Nat) : Nat :=
   have x : Nat := n
   x
@@ -11952,6 +11956,12 @@ theorem useLetRec2 (xs : List (let y : Nat := 0; LetNames)) : True :=
     (fun _ _ ih1 ih2 => True.intro)
     True.intro (fun _ _ _ ih => ih)
     True.intro (fun _ _ _ ih => ih) xs
+
+theorem useViaDef (x : ViaDef) : True :=
+  @ViaDef.rec (fun _ => True) (fun _ => True) (fun _ => True)
+    (fun _ _ _ _ => True.intro)
+    True.intro (fun _ _ _ ih => ih)
+    True.intro (fun _ _ _ ih => ih) x
 "#,
     )
     .unwrap();
