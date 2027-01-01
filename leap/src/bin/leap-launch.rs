@@ -62,7 +62,7 @@ fn invoked_name(arg0: &OsStr) -> &'static str {
 #[derive(Debug, PartialEq, Eq)]
 enum FrontAction {
     CurrentLeap,
-    Resolve { dir: PathBuf },
+    Resolve { dir: PathBuf, untrusted: bool },
 }
 
 /// Determine whether a `leap` invocation is version-free (`update`, `self-update`, `toolchain`) or
@@ -70,8 +70,9 @@ enum FrontAction {
 /// `exe`/`exec`/`env` arguments).
 fn parse_front_args(name: &str, args: &[OsString]) -> FrontAction {
     let mut dir = PathBuf::from(".");
+    let mut untrusted = false;
     if !matches!(name, "leap" | "lake") {
-        return FrontAction::Resolve { dir };
+        return FrontAction::Resolve { dir, untrusted };
     }
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum NextValue {
@@ -130,11 +131,14 @@ fn parse_front_args(name: &str, args: &[OsString]) -> FrontAction {
         if name == "leap" && matches!(bytes, b"update" | b"self-update" | b"toolchain") {
             return FrontAction::CurrentLeap;
         }
+        if bytes == b"check" {
+            untrusted = true;
+        }
         if matches!(bytes, b"exe" | b"exec" | b"env") {
             break;
         }
     }
-    FrontAction::Resolve { dir }
+    FrontAction::Resolve { dir, untrusted }
 }
 
 fn parse_toolchain_line(line: &str) -> Option<String> {
@@ -144,26 +148,65 @@ fn parse_toolchain_line(line: &str) -> Option<String> {
         None => cleaned.as_str(),
     };
     let ver = after_colon.strip_prefix('v').unwrap_or(after_colon);
-    let (major, rest) = ver.split_once('.')?;
+    if ver.len() > 64 || ver.contains("..") {
+        return None;
+    }
+    let (core, pre) = match ver.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (ver, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?;
+    let minor = parts.next()?;
     if major.is_empty()
+        || minor.is_empty()
         || !major.bytes().all(|b| b.is_ascii_digit())
-        || !rest.bytes().next().is_some_and(|b| b.is_ascii_digit())
+        || !minor.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    for part in parts {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    if let Some(p) = pre
+        && (p.is_empty()
+            || !p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
     {
         return None;
     }
     Some(ver.to_owned())
 }
 
-/// Read the Lean version from the nearest `lean-toolchain` at or above `dir`.
-/// Returns `None` if no `lean-toolchain` exists or the nearest one names no numeric Lean version (such as `leap`).
-fn read_toolchain_version(dir: &Path) -> Option<String> {
+/// Read the Lean version from the nearest `lean-toolchain` at or above `dir`, bounding the read
+/// to 4 KiB and rejecting non-regular files (such as FIFOs or device nodes). When `nofollow` is set
+/// (`leap check` / `lake check`), symlinks are refused via `O_NOFOLLOW`.
+/// Returns `None` if no readable regular `lean-toolchain` exists or the nearest one names no numeric
+/// Lean version (such as `leap`).
+fn read_toolchain_version(dir: &Path, nofollow: bool) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const MAX_TOOLCHAIN_BYTES: u64 = 4096;
+    let flags = libc::O_NONBLOCK | libc::O_CLOEXEC | if nofollow { libc::O_NOFOLLOW } else { 0 };
     let mut cur = fs::canonicalize(dir).ok()?;
     loop {
         let candidate = cur.join("lean-toolchain");
-        if candidate.is_file() {
-            let text = fs::read_to_string(&candidate).ok()?;
-            let first_line = text.lines().next().unwrap_or("");
-            return parse_toolchain_line(first_line);
+        match OpenOptions::new().read(true).custom_flags(flags).open(&candidate) {
+            Ok(file) => {
+                let meta = file.metadata().ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                let mut bytes = Vec::new();
+                file.take(MAX_TOOLCHAIN_BYTES).read_to_end(&mut bytes).ok()?;
+                let text = String::from_utf8(bytes).ok()?;
+                let first_line = text.lines().next().unwrap_or("");
+                return parse_toolchain_line(first_line);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return None,
         }
         if !cur.pop() {
             return None;
@@ -246,7 +289,7 @@ fn run_front() -> ! {
     let name = invoked_name(args.first().map_or(OsStr::new("leap"), OsString::as_os_str));
     let rest = if args.len() > 1 { &args[1..] } else { &[] };
 
-    let dir = match parse_front_args(name, rest) {
+    let (dir, untrusted) = match parse_front_args(name, rest) {
         FrontAction::CurrentLeap => {
             let target = home.join("current/bin/leap");
             if !is_executable_file(&target) {
@@ -254,10 +297,10 @@ fn run_front() -> ! {
             }
             exec_target(&target, rest);
         }
-        FrontAction::Resolve { dir } => dir,
+        FrontAction::Resolve { dir, untrusted } => (dir, untrusted),
     };
 
-    let Some(version) = read_toolchain_version(&dir) else {
+    let Some(version) = read_toolchain_version(&dir, untrusted) else {
         let target = home.join("current/bin").join(name);
         if !is_executable_file(&target) {
             fail(&format!("no leap toolchain installed in {} (run the installer again)", home.display()));
@@ -336,21 +379,23 @@ mod tests {
 
     #[test]
     fn parse_front_args_handles_dir_and_version_free_commands() {
-        assert_eq!(parse_front_args("leap", &os(&["build", "X"])), FrontAction::Resolve { dir: PathBuf::from(".") });
-        assert_eq!(parse_front_args("leap", &os(&["-d", "p35", "build"])), FrontAction::Resolve { dir: PathBuf::from("p35") });
-        assert_eq!(parse_front_args("leap", &os(&["-q", "--dir=p35/sub", "build"])), FrontAction::Resolve { dir: PathBuf::from("p35/sub") });
-        assert_eq!(parse_front_args("leap", &os(&["-j", "4", "-d", "../p36", "build"])), FrontAction::Resolve { dir: PathBuf::from("../p36") });
-        assert_eq!(parse_front_args("leap", &os(&["-dp35", "build"])), FrontAction::Resolve { dir: PathBuf::from("p35") });
-        assert_eq!(parse_front_args("leap", &os(&["-d=p35", "build"])), FrontAction::Resolve { dir: PathBuf::from("p35") });
-        assert_eq!(parse_front_args("leap", &os(&["--", "-d", "p35"])), FrontAction::Resolve { dir: PathBuf::from(".") });
-        assert_eq!(parse_front_args("leap", &os(&["exe", "foo", "-d", "bar"])), FrontAction::Resolve { dir: PathBuf::from(".") });
-        assert_eq!(parse_front_args("leap", &os(&["env", "lean", "-d", "bar"])), FrontAction::Resolve { dir: PathBuf::from(".") });
+        assert_eq!(parse_front_args("leap", &os(&["build", "X"])), FrontAction::Resolve { dir: PathBuf::from("."), untrusted: false });
+        assert_eq!(parse_front_args("leap", &os(&["-d", "p35", "build"])), FrontAction::Resolve { dir: PathBuf::from("p35"), untrusted: false });
+        assert_eq!(parse_front_args("leap", &os(&["-q", "--dir=p35/sub", "build"])), FrontAction::Resolve { dir: PathBuf::from("p35/sub"), untrusted: false });
+        assert_eq!(parse_front_args("leap", &os(&["-j", "4", "-d", "../p36", "build"])), FrontAction::Resolve { dir: PathBuf::from("../p36"), untrusted: false });
+        assert_eq!(parse_front_args("leap", &os(&["-dp35", "build"])), FrontAction::Resolve { dir: PathBuf::from("p35"), untrusted: false });
+        assert_eq!(parse_front_args("leap", &os(&["-d=p35", "build"])), FrontAction::Resolve { dir: PathBuf::from("p35"), untrusted: false });
+        assert_eq!(parse_front_args("leap", &os(&["--", "-d", "p35"])), FrontAction::Resolve { dir: PathBuf::from("."), untrusted: false });
+        assert_eq!(parse_front_args("leap", &os(&["exe", "foo", "-d", "bar"])), FrontAction::Resolve { dir: PathBuf::from("."), untrusted: false });
+        assert_eq!(parse_front_args("leap", &os(&["env", "lean", "-d", "bar"])), FrontAction::Resolve { dir: PathBuf::from("."), untrusted: false });
+        assert_eq!(parse_front_args("leap", &os(&["check", "-d", "untrusted"])), FrontAction::Resolve { dir: PathBuf::from("untrusted"), untrusted: true });
+        assert_eq!(parse_front_args("lake", &os(&["-d", "untrusted", "check"])), FrontAction::Resolve { dir: PathBuf::from("untrusted"), untrusted: true });
         assert_eq!(parse_front_args("leap", &os(&["update"])), FrontAction::CurrentLeap);
         assert_eq!(parse_front_args("leap", &os(&["self-update", "--check"])), FrontAction::CurrentLeap);
         assert_eq!(parse_front_args("leap", &os(&["toolchain", "list"])), FrontAction::CurrentLeap);
-        assert_eq!(parse_front_args("lake", &os(&["--dir", "p35", "serve"])), FrontAction::Resolve { dir: PathBuf::from("p35") });
-        assert_eq!(parse_front_args("lean", &os(&["-d", "p35", "--version"])), FrontAction::Resolve { dir: PathBuf::from(".") });
-        assert_eq!(parse_front_args("leanchecker", &os(&["-d", "p35", "--fresh", "Foo"])), FrontAction::Resolve { dir: PathBuf::from(".") });
+        assert_eq!(parse_front_args("lake", &os(&["--dir", "p35", "serve"])), FrontAction::Resolve { dir: PathBuf::from("p35"), untrusted: false });
+        assert_eq!(parse_front_args("lean", &os(&["-d", "p35", "--version"])), FrontAction::Resolve { dir: PathBuf::from("."), untrusted: false });
+        assert_eq!(parse_front_args("leanchecker", &os(&["-d", "p35", "--fresh", "Foo"])), FrontAction::Resolve { dir: PathBuf::from("."), untrusted: false });
     }
 
     #[test]
@@ -360,6 +405,13 @@ mod tests {
         assert_eq!(parse_toolchain_line(" 4.36.0-rc1 "), Some("4.36.0-rc1".into()));
         assert_eq!(parse_toolchain_line("leap"), None);
         assert_eq!(parse_toolchain_line(""), None);
+        // Reject path traversal and unexpected characters so `lean-toolchain` cannot escape
+        // `$LEAP_HOME/toolchains/<version>` or inject flags into `toolchain install`.
+        assert_eq!(parse_toolchain_line("4.37.0/../../../../tmp/evil"), None);
+        assert_eq!(parse_toolchain_line("4.37.0\\..\\evil"), None);
+        assert_eq!(parse_toolchain_line("4.37.0-.."), None);
+        assert_eq!(parse_toolchain_line("4.37."), None);
+        assert_eq!(parse_toolchain_line("4.37.0-"), None);
     }
 
     #[test]
@@ -374,8 +426,15 @@ mod tests {
         fs::write(outer.join("lean-toolchain"), "leanprover/lean4:v4.36.0\n").unwrap();
         fs::write(outer.join("inner_leap/lean-toolchain"), "leap\n").unwrap();
 
-        assert_eq!(read_toolchain_version(&sub), Some("4.36.0".into()));
-        assert_eq!(read_toolchain_version(&inner_leap), None);
+        assert_eq!(read_toolchain_version(&sub, false), Some("4.36.0".into()));
+        assert_eq!(read_toolchain_version(&inner_leap, false), None);
+
+        // Under `nofollow` (`leap check` / `lake check`), a symlinked `lean-toolchain` is rejected.
+        let sym_dir = root.join("sym_check");
+        fs::create_dir_all(&sym_dir).unwrap();
+        std::os::unix::fs::symlink(outer.join("lean-toolchain"), sym_dir.join("lean-toolchain")).unwrap();
+        assert_eq!(read_toolchain_version(&sym_dir, true), None);
+        assert_eq!(read_toolchain_version(&sym_dir, false), Some("4.36.0".into()));
         let _ = fs::remove_dir_all(&root);
     }
 

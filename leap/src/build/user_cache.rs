@@ -233,6 +233,8 @@ pub(crate) struct UserCache {
     file_stamps: RwLock<Option<FileStampStore>>,
     /// The index of an archive being admitted, read where the cache's own has no entry ([`UserCache::with_staged`]).
     staged: Option<PathBuf>,
+    /// The headers of artifacts that are not in the store, by their hashes, which stand for them in a lookup ([`UserCache::with_headers`]).
+    headers: Option<PathBuf>,
     /// The file `lean` checks ([`UserCache::for_lean_file`]).
     lean_file: Option<PathBuf>,
     /// Whether lookups for [`UserCache::lean_file`] must always miss (e.g. `--load-dynlib`, which is not in the cache key).
@@ -871,6 +873,7 @@ impl UserCache {
             stamps_dir,
             file_stamps: RwLock::new(None),
             staged: None,
+            headers: None,
             lean_file: None,
             bypass_lean_file: false,
             set: Mutex::new(None),
@@ -921,6 +924,14 @@ impl UserCache {
         let mut cache = UserCache::open();
         cache.stamps_dir = None;
         cache.staged = Some(staged);
+        cache
+    }
+
+    /// [`UserCache::with_staged`] with entries of artifacts of which only the headers are here, in the directory `headers`: what a lookup finds
+    /// tells which artifacts a set's modules have, not that they are here.
+    pub(crate) fn with_headers(staged: PathBuf, headers: PathBuf) -> UserCache {
+        let mut cache = UserCache::with_staged(staged);
+        cache.headers = Some(headers);
         cache
     }
 
@@ -1471,7 +1482,7 @@ impl UserCache {
         let artifact = crate::artifact::of_hex(entry.artifact.as_str().expect("an index entry's artifact"))
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let stored = crate::artifact::path(&self.read_store, &artifact);
-        let file = regular_file(&stored)?;
+        let file = regular_file(&stored).or_else(|| regular_file(&self.headers.as_ref()?.join(crate::artifact::hex(&artifact))))?;
         if crate::build::partial::evicted(&artifact, &stored) {
             return None;
         }
@@ -2216,12 +2227,25 @@ pub(crate) fn stand_in(cache: &UserCache, entry: &Entry) -> bool {
 }
 
 fn leap_built_artifact(cache: &UserCache, artifact: &Hash) -> bool {
+    use crate::artifact::Artifact;
     let path = crate::artifact::path(cache.store(), artifact);
-    crate::artifact::Artifact::map(&path, artifact).and_then(|a| is_leap_built(&a)).unwrap_or(false)
+    // One that is not here, from its header.
+    if let Some(headers) = cache.headers.as_ref().filter(|_| regular_file(&path).is_none()) {
+        return std::fs::read(headers.join(crate::artifact::hex(artifact))).map_err(|e| e.to_string()).and_then(|bytes| {
+            let (header, directory) = Artifact::header_alone(&bytes, artifact)?;
+            Ok(is_without_stand_ins(&header, &directory.imports(&bytes)?))
+        }).unwrap_or(false);
+    }
+    Artifact::map(&path, artifact).and_then(|a| is_leap_built(&a)).unwrap_or(false)
 }
 
 fn is_leap_built(artifact: &crate::artifact::Artifact) -> Result<bool, String> {
-    Ok(artifact.header.origin != crate::artifact::Origin::StandIn && !artifact.imports()?.stand_ins())
+    Ok(is_without_stand_ins(&artifact.header, &artifact.imports()?))
+}
+
+/// Whether neither the artifact of the header `header` nor any that it is over, by `imports`, is a stand-in.
+fn is_without_stand_ins(header: &crate::artifact::Header, imports: &crate::artifact::Imports) -> bool {
+    header.origin != crate::artifact::Origin::StandIn && !imports.stand_ins()
 }
 
 /// Whether the artifact of `entry` is leap's own build over leap's own builds: not a stand-in of stock's build of the
@@ -3008,6 +3032,7 @@ mod tests {
                 stamps_dir: Some(stamps_dir.clone()),
                 file_stamps: std::sync::RwLock::new(None),
                 staged: None,
+                headers: None,
                 lean_file: None,
                 bypass_lean_file: false,
                 set: std::sync::Mutex::new(None),
@@ -3076,6 +3101,7 @@ mod tests {
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
+            headers: None,
             lean_file: None,
             bypass_lean_file: false,
             set: std::sync::Mutex::new(None),
@@ -3153,6 +3179,7 @@ mod tests {
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
+            headers: None,
             lean_file: None,
             bypass_lean_file: false,
             set: std::sync::Mutex::new(None),
