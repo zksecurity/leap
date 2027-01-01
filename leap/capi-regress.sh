@@ -37,6 +37,8 @@ cat > "$work/test_capi.c" <<'EOF'
 #include <string.h>
 #include <lean/lean.h>
 
+extern void lean_notify_assert(const char * fileName, int line, const char * condition);
+
 /* Force eager resolution (-Wl,-z,now) of every callable LEAN_EXPORT symbol in lean.h. */
 static void * volatile sym_table[] = {
     (void *)&lean_register_external_class,
