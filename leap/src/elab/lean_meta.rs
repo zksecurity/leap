@@ -5109,6 +5109,9 @@ pub fn finish_run<C: Core>() {
 pub fn unverified_externs_reached<C: Core>() -> serde_json::Value {
     let Some(meta) = Meta::<C>::enter_alone() else { return serde_json::json!([]) };
     let rt = &meta.rt;
+    if rt.externs_reached.is_empty() {
+        return serde_json::json!([]);
+    }
     let mut rows: Vec<(&str, &str)> = lean_rt::externs::table::<MetaHost<C>>().iter().chain(externs::table::<C>().iter())
         .filter(|x| x.status == lean_rt::externs::Status::Unverified)
         .filter(|x| rt.find_str(x.lean).is_some_and(|g| rt.externs_reached.contains(&g)))

@@ -431,6 +431,7 @@ fn build_with(
     output::create_dir_all(out);
     let track_mem = std::env::var_os("LEAP_PROFILE_BUILD").is_some() || !matches!(inputs, super::Inputs::Plan { .. });
     let mut memory = (lanes.is_none() && track_mem).then(|| super::memory::Tracker::start(out, recovery.replaying()));
+    let fast_check_only = check_only && memory.is_none();
     // Bootstrap the kernel before retaining the elaborator's imported environment and parser state.
     let kernel_start = crate::instr::count_with_workers();
     // A probe checks too: Lean code that catches the kernel's refusal of a declaration takes another path. A lanes
@@ -1071,7 +1072,7 @@ fn build_with(
     crate::elab::lean_meta::set_build_imports(&roots, startup_roots, &layout.names[full_deps..], images);
     crate::elab::lean_meta::set_program_roots(program_roots);
     crate::elab::lean_meta::set_direct_imports(direct_fallback.zip(reachable_names));
-    if lanes.is_none() {
+    if lanes.is_none() && !fast_check_only {
         set_digests.clear();
         set_digests.shrink_to_fit();
         crate::elab::return_freed_memory();
@@ -1114,7 +1115,9 @@ fn build_with(
     };
     m.info.plan_views(m.modules.as_ref().expect("the build's modules"), planned_modules.iter().copied());
     m.modules.as_mut().expect("the build's modules").clear_closures();
-    crate::elab::return_freed_memory();
+    if !fast_check_only {
+        crate::elab::return_freed_memory();
+    }
     startup_phase("module visibility", &mut phase);
     let parser_prefixes = {
         let dependency_names: rustc_hash::FxHashSet<&str> = layout.names[..layout.deps].iter().map(String::as_str).collect();
@@ -1158,7 +1161,9 @@ fn build_with(
     let mut e = crate::elab::Elab::new(m);
     // Attach the set's modules' recursion index (functional induction, equations) lazily.
     e.set_base_recursion(base_recursion);
-    crate::elab::return_freed_memory();
+    if !fast_check_only {
+        crate::elab::return_freed_memory();
+    }
     let parser_boot = bootstrap.map(|set| std::rc::Rc::new(load_parser_bootstrap(set, &mut e.m.st.names)));
     let first_parser_name = e.m.st.names.len();
     let runtime = if shared_base_ps.is_some() {
@@ -1552,7 +1557,9 @@ fn build_with(
             crate::elab::lean_meta::set_single_module_mode(&mut cx.e);
             cx.e.m.kernel_replayed.clear();
             cx.e.m.kernel_replayed.shrink_to_fit();
-            crate::elab::return_freed_memory();
+            if !fast_check_only {
+                crate::elab::return_freed_memory();
+            }
         }
         out
     };
@@ -2040,7 +2047,7 @@ fn build_with(
         if let Some(reference) = &mut cx.reference { reference.visibility.remove(&layout.stock[k]); }
         // Completed module outputs and extension entries own their persistent terms. Discard the final
         // command's scratch state before retaining the module or starting its successor.
-        if !(recovery::in_lane() && memory.is_none()) {
+        if !((recovery::in_lane() || (fast_check_only && order.len() == 1)) && memory.is_none()) {
             let meta0 = meta_instructions();
             let workers0 = (crate::instr::background(), crate::instr::tools());
             let i0 = crate::instr::raw();
@@ -2176,11 +2183,13 @@ fn build_with(
     }
     crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
     // A compiled program's report: the unverified externs the build's interpreted code reached.
+    // Standalone `--check-only` runs never read or keep `externs.json`.
     let externs_path = out.join("externs.json");
-    let externs_unchanged = recovery::in_lane()
-        && stripe.is_some()
-        && externs_path.is_file()
-        && crate::elab::lean_meta::externs_unchanged_since_fork::<crate::meta::Meta>();
+    let externs_unchanged = check_only
+        || (recovery::in_lane()
+            && stripe.is_some()
+            && externs_path.is_file()
+            && crate::elab::lean_meta::externs_unchanged_since_fork::<crate::meta::Meta>());
     if !externs_unchanged {
         let mut externs = crate::elab::lean_meta::unverified_externs_reached::<crate::meta::Meta>();
         let skip_externs = stripe.is_some() && externs.as_array().is_some_and(|a| a.is_empty()) && externs_path.is_file();
@@ -2213,9 +2222,17 @@ fn build_with(
         cx.forget();
     } else if !profiling {
         // The process ends here and the OS reclaims its memory: only shut its kernel worker down rather than walk
-        // and free the loaded environment. Shut the worker down before dropping any unfinished image write so no
-        // background thread races with staging directory removal.
-        drop(cx.e.m.kernel.take());
+        // and free the loaded environment. In `--check-only` mode with no unsettled image writes, every declaration
+        // has already been verified (`verify_module`), so close the kernel pipe and let `kernel-worker` exit on EOF
+        // instead of waiting synchronously for `Quit`. Otherwise shut the worker down before dropping any unfinished
+        // image write so no background thread races with staging directory removal.
+        if check_only && unsettled_restage.is_none() && unsettled_dep_write.is_none() {
+            if let Some(kernel) = cx.e.m.kernel.take() {
+                kernel.detach_for_fast_exit();
+            }
+        } else {
+            drop(cx.e.m.kernel.take());
+        }
         drop(unsettled_restage);
         drop(unsettled_dep_write);
         cx.forget();
@@ -4780,7 +4797,9 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
         drain_pending_begin(cx);
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
     }
-    if drop_export_after_start {
+    let profiling = std::env::var_os("LEAP_PROFILE_BUILD").is_some();
+    let skip_scrub = check_only && !profiling;
+    if drop_export_after_start && !skip_scrub {
         cx.e.m.info.clear_views();
         crate::elab::return_freed_memory();
     }
@@ -4799,13 +4818,15 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
         let mut src = Src::new(&mut cx.e, boot);
         if drop_export_after_start {
             fe.start_once(&mut cx.ps, &mut src, &cx.export);
-            cx.export = Default::default();
-            cx.ps.release_single_module_scratch();
-            cx.e.m.env.clear_decode_memos();
-            cx.e.reset();
-            cx.e.m.st.ex.release_unused_pages();
-            lean_rt::obj::reclaim_unused_small_objects_now();
-            crate::elab::return_freed_memory();
+            if !skip_scrub {
+                cx.export = Default::default();
+                cx.ps.release_single_module_scratch();
+                cx.e.m.env.clear_decode_memos();
+                cx.e.reset();
+                cx.e.m.st.ex.release_unused_pages();
+                lean_rt::obj::reclaim_unused_small_objects_now();
+                crate::elab::return_freed_memory();
+            }
         } else {
             fe.start(&mut cx.ps, &mut src, &cx.export);
         }
@@ -4837,7 +4858,6 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
     }
     let (mut consts, mut parser_entries) = (Vec::new(), Vec::new());
     let aliases = cx.ps.alias_info.clone();
-    let profiling = std::env::var_os("LEAP_PROFILE_BUILD").is_some();
     // Lean's frontend logs a command's parse and elaboration errors and goes on with the next command; a module whose
     // messages have errors fails, at its first.
     let mut first_error: Option<Status> = None;
@@ -5503,7 +5523,7 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
         Err(x) => return Status::Failed { stage: "elaborate", command: None, line: None, kind: None, reason: message(e, x) },
     }
     let imports = std::mem::take(&mut fe.imports);
-    if drop_export_after_start {
+    if drop_export_after_start && !skip_scrub {
         fe.scopes.clear();
         fe.scopes.shrink_to_fit();
         drop(fe);
@@ -5512,9 +5532,9 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
         cx.ps = Lent::new(empty_ps);
         crate::elab::return_freed_memory();
         startup_phase("module drop parsers", &mut mod_phase);
-    } else if forget_lane_state {
-        // Single-module forked lanes `_exit` right after publishing without dropping `cx`: forgetting `fe` avoids
-        // CoW-dirtying inherited zygote `Arc`/`Rc` refcounts in `fe.scopes` (`discr::Node`, `TokenStr`) on drop.
+    } else if forget_lane_state || (skip_scrub && drop_export_after_start) {
+        // Single-module forked lanes and standalone `--check-only` runs `_exit` right after finishing without
+        // dropping `cx`: forgetting `fe` avoids walking parser scopes or CoW-dirtying inherited `Arc`/`Rc` refcounts.
         std::mem::forget(fe);
     }
     let e = &mut cx.e;

@@ -1,0 +1,1 @@
+- Checking standalone files with `leap lean` and `lean` has less startup and teardown overhead.

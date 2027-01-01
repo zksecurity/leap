@@ -967,9 +967,23 @@ impl BuildKernel {
     /// closing the inherited pipe and control descriptors (`stdin`, `stdout`, `ctrl`, `cancel`, panic pipe)
     /// without sending `Quit`, reaping the parent's worker child, or removing the parent's trust log.
     pub fn close_inherited_in_fork(self) {
+        self.detach(false);
+    }
+
+    /// Detach a worker right before process exit (`_exit`) after every verification verdict has been received:
+    /// removes the owned trust journal if any and closes the input/control pipes so `kernel-worker` observes EOF
+    /// and exits asynchronously without waiting for a synchronous `Quit` RPC or `waitpid`.
+    pub fn detach_for_fast_exit(self) {
+        self.detach(true);
+    }
+
+    fn detach(self, remove_owned_trust_log: bool) {
         match self {
             Self::Background(mut slot) => {
                 let Some(w) = slot.worker.get_mut() else { return };
+                if remove_owned_trust_log && w.owns_trust_log && let Some(path) = &w.trust_log {
+                    remove_trust_log(path);
+                }
                 w.ended = true;
                 w.owns_trust_log = false;
                 w.ctrl = None;
@@ -13925,5 +13939,25 @@ mod tests {
         assert_eq!(b_dom.info, 1, "first reachable wire binder has implicit info 1");
         assert_eq!(b_body.info, 1, "shared kernel node uses first reachable wire binder info 1");
         assert!(matches!(shared_report.names[b_body.name.unwrap() as usize].as_slice(), [Part::Str(s)] if s == "x"));
+    }
+
+    #[test]
+    fn detach_for_fast_exit_removes_trust_log_and_ends_worker_on_eof() {
+        let exe = std::env::current_exe().unwrap();
+        let bin = exe
+            .ancestors()
+            .map(|d| d.join("leap-elab"))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("no leap-elab binary above {}", exe.display()));
+        let kernel = BuildKernel::start_bin(&bin).expect("start kernel worker");
+        let pid = kernel.worker_pid().expect("worker pid") as i32;
+        let trust_log = kernel.trust_log_path().map(std::path::Path::to_path_buf);
+        kernel.detach_for_fast_exit();
+        if let Some(path) = trust_log {
+            assert!(!path.exists(), "detach_for_fast_exit left trust log behind: {}", path.display());
+        }
+        let raw = leap_sys::process::wait(pid).expect("reap detached kernel worker");
+        let status = leap_sys::process::wait_status(raw);
+        assert!(status.success(), "detached kernel worker did not exit cleanly on EOF: {status}");
     }
 }
