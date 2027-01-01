@@ -1176,13 +1176,25 @@ impl DependencySet {
         head: &Path,
         layers: Option<Layers>,
     ) -> Result<(), String> {
-        Self::write_from(dir, base, &Artifacts::Stores(stores), modules, extra_lossy, head, layers)
+        Self::write_from(dir, base, &Artifacts::Stores(stores), modules, extra_lossy, head, layers, None)
+    }
+
+    pub(crate) fn write_from_stores_with_digests(
+        dir: &Path,
+        base: &DependencySet,
+        stores: &[&Path],
+        modules: &[(String, Hash)],
+        head: &Path,
+        layers: Option<Layers>,
+        self_digests: &[Option<super::interface::SelfDigests>],
+    ) -> Result<(), String> {
+        Self::write_from(dir, base, &Artifacts::Stores(stores), modules, &[], head, layers, Some(self_digests))
     }
 
     /// Write the dependency set `dir` over `base` of `modules`, some of this set's, which is over `base` too. It has no artifacts of its
     /// own but reads this set's, for as long as this set's readers' lease ([`DependencySet::reader_lease`]) is held.
     pub(crate) fn write_part(&self, dir: &Path, base: &DependencySet, modules: &[(String, Hash)]) -> Result<(), String> {
-        Self::write_from(dir, base, &Artifacts::Of(self), modules, &[], &base.dir.join("head.jsonl"), Some(Layers::over(base)))
+        Self::write_from(dir, base, &Artifacts::Of(self), modules, &[], &base.dir.join("head.jsonl"), Some(Layers::over(base)), None)
     }
 
     /// The interface digests of those of `modules` that are the workspace's own in this set, as their artifacts have them, for a part of the set
@@ -1209,6 +1221,7 @@ impl DependencySet {
         extra_lossy: &[String],
         head: &Path,
         layers: Option<Layers>,
+        pre_digests: Option<&[Option<super::interface::SelfDigests>]>,
     ) -> Result<(), String> {
         // Written in a unique sibling staging directory and renamed into place, so a set exists only complete.
         let cleanup = stage_set(dir, head)?;
@@ -1270,6 +1283,12 @@ impl DependencySet {
             let rows: Vec<IndexRow> = base.modules.iter().map(Module::row).chain(added.iter().map(SetIndexEntry::row)).collect();
             let index = encode_set_index(&crate::artifact::toolchain(), &manifest_hash, &IndexBase::default(), &rows);
             let _ = crate::cli::write_atomic(&staging.join(SET_INDEX), &index);
+        }
+        if layers.is_some() {
+            let dep_digests = DepSelfDigests::collect_for_write(base, from, modules, &artifacts, pre_digests);
+            if !dep_digests.modules.is_empty() {
+                let _ = DepSelfDigests::write_atomic(staging, &dep_digests);
+            }
         }
         publish_complete_dir(staging, dir, Self::is_complete).map_err(|e| format!("{}: {e}", dir.display()))
     }
@@ -1969,6 +1988,137 @@ pub(crate) struct WsSetMeta {
 
 const WS_SET_META_FILE: &str = "ws-meta.bin";
 const WS_SET_META_MAGIC: &[u8; 8] = b"LWSM0002";
+
+const DEP_SELF_DIGESTS_FILE: &str = "dep-self-digests.bin";
+const DEP_SELF_DIGESTS_MAGIC: &[u8; 8] = b"LDSD0001";
+
+/// Sidecar storing per-module [`super::interface::SelfDigests`] for non-toolchain modules in a layered
+/// [`DependencySet`] (dependency sets, baseline sets, and `ws-sets` inheriting their base dependency set's digests),
+/// so [`super::interface::dep_set_digests`] recovers exact interface digests without opening every module artifact.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DepSelfDigests {
+    pub(crate) modules: Vec<(String, Hash, super::interface::SelfDigests)>,
+}
+
+impl DepSelfDigests {
+    pub(crate) fn read_raw(dir: &Path) -> Option<Vec<u8>> {
+        std::fs::read(dir.join(DEP_SELF_DIGESTS_FILE)).ok()
+    }
+
+    pub(crate) fn decode_raw(bytes: &[u8]) -> Option<Self> {
+        let body = bytes.strip_prefix(DEP_SELF_DIGESTS_MAGIC)?;
+        bincode::deserialize(body).ok()
+    }
+
+    pub(crate) fn read(dir: &Path) -> Option<Self> {
+        let bytes = Self::read_raw(dir)?;
+        Self::decode_raw(&bytes)
+    }
+
+    pub(crate) fn write_atomic(dir: &Path, meta: &Self) -> std::io::Result<()> {
+        let body = bincode::serialize(meta)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let mut bytes = Vec::with_capacity(DEP_SELF_DIGESTS_MAGIC.len() + body.len());
+        bytes.extend_from_slice(DEP_SELF_DIGESTS_MAGIC);
+        bytes.extend_from_slice(&body);
+        crate::cli::write_atomic(&dir.join(DEP_SELF_DIGESTS_FILE), &bytes)
+    }
+
+    pub(crate) fn read_artifact_self_digests(path: &Path, hash: &Hash) -> Option<super::interface::SelfDigests> {
+        #[derive(serde::Deserialize)]
+        struct Digests {
+            #[serde(default)]
+            self_digests: Option<super::interface::SelfDigests>,
+        }
+        let art = Artifact::map(path, hash).ok()?;
+        let sec = art.section(Section::Module).ok()?;
+        crate::json::from_slice_deep::<Digests>(sec).ok()?.self_digests
+    }
+
+    pub(crate) fn collect_for_write(
+        base: &DependencySet,
+        from: &Artifacts,
+        modules: &[(String, Hash)],
+        artifacts_dir: &Path,
+        pre_digests: Option<&[Option<super::interface::SelfDigests>]>,
+    ) -> Self {
+        let mut owned_known: rustc_hash::FxHashMap<(String, Hash), super::interface::SelfDigests> = Default::default();
+        if let Some(prev) = Self::read(&base.dir) {
+            for (name, hash, sd) in prev.modules {
+                owned_known.insert((name, hash), sd);
+            }
+        }
+        if let Some(ws_meta) = WsSetMeta::read(&base.dir) {
+            for m in ws_meta.modules {
+                if let Some(sd) = m.self_digests {
+                    owned_known.insert((m.name, m.artifact), sd);
+                }
+            }
+        }
+
+        let tc = base.toolchain_len();
+        let base_missing: Vec<&Module> = base.modules[tc..]
+            .iter()
+            .filter(|m| !owned_known.contains_key(&(m.header.module.clone(), m.hash)))
+            .collect();
+        if !base_missing.is_empty() {
+            let loaded: Vec<(String, Hash, Option<super::interface::SelfDigests>)> =
+                super::par::map(&base_missing, |m| {
+                    let sd = m
+                        .directory
+                        .has_section(Section::Module)
+                        .then(|| Self::read_artifact_self_digests(&m.path, &m.hash))
+                        .flatten();
+                    (m.header.module.clone(), m.hash, sd)
+                });
+            for (name, hash, sd) in loaded {
+                if let Some(sd) = sd {
+                    owned_known.insert((name, hash), sd);
+                }
+            }
+        }
+
+        let mut out = Vec::with_capacity((base.modules.len() - tc) + modules.len());
+        for m in &base.modules[tc..] {
+            if let Some(&sd) = owned_known.get(&(m.header.module.clone(), m.hash)) {
+                out.push((m.header.module.clone(), m.hash, sd));
+            }
+        }
+
+        let of_paths: Option<rustc_hash::FxHashMap<&Hash, &Path>> = match from {
+            Artifacts::Of(set) => Some(set.modules.iter().map(|m| (&m.hash, m.path.as_path())).collect()),
+            Artifacts::Stores(_) => None,
+        };
+        let mut new_missing: Vec<(usize, &str, Hash)> = Vec::new();
+        let mut new_resolved: Vec<Option<super::interface::SelfDigests>> = vec![None; modules.len()];
+        for (i, (name, hash)) in modules.iter().enumerate() {
+            if let Some(sd) = pre_digests.and_then(|d| d.get(i).copied().flatten()) {
+                new_resolved[i] = Some(sd);
+            } else {
+                new_missing.push((i, name.as_str(), *hash));
+            }
+        }
+        if !new_missing.is_empty() {
+            let loaded: Vec<(usize, Option<super::interface::SelfDigests>)> =
+                super::par::map(&new_missing, |&(i, _, hash)| {
+                    let path = of_paths
+                        .as_ref()
+                        .and_then(|map| map.get(&hash).map(|p| p.to_path_buf()))
+                        .unwrap_or_else(|| crate::artifact::path(artifacts_dir, &hash));
+                    (i, Self::read_artifact_self_digests(&path, &hash))
+                });
+            for (i, sd) in loaded {
+                new_resolved[i] = sd;
+            }
+        }
+        for ((name, hash), sd) in modules.iter().zip(new_resolved) {
+            if let Some(sd) = sd {
+                out.push((name.clone(), *hash, sd));
+            }
+        }
+        DepSelfDigests { modules: out }
+    }
+}
 
 impl WsSetMeta {
     pub(crate) fn read_raw(dir: &Path) -> Option<Vec<u8>> {

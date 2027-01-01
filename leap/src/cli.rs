@@ -10755,6 +10755,8 @@ fn pack_canonical_dependency_set_in(
     let order = crate::build::plan::dependency_order(deps);
     let modules: Vec<(String, crate::artifact::Hash)> =
         order.iter().map(|&k| (entries[k].0.clone(), entries[k].2.artifact)).collect();
+    let self_digests: Vec<Option<crate::build::interface::SelfDigests>> =
+        order.iter().map(|&k| entries[k].2.self_digests).collect();
     let messages: Vec<(String, String)> = order
         .iter()
         .filter_map(|&k| {
@@ -10762,12 +10764,23 @@ fn pack_canonical_dependency_set_in(
             (!entry.messages.is_empty()).then(|| (name.clone(), entry.messages.clone()))
         })
         .collect();
-    PackedDeps { dir: write_dependency_set(sets_root, base, head, store, &modules), messages }
+    PackedDeps { dir: write_dependency_set_with_digests(sets_root, base, head, store, &modules, Some(&self_digests)), messages }
 }
 
 /// The dependency set under `sets_root` of the modules of `base` and then `modules`, each with its artifact in `store`, in canonical order:
 /// written unless it is there.
 fn write_dependency_set(sets_root: &Path, base: &crate::build::deps::DependencySet, head: &Path, store: &Path, modules: &[(String, crate::artifact::Hash)]) -> PathBuf {
+    write_dependency_set_with_digests(sets_root, base, head, store, modules, None)
+}
+
+fn write_dependency_set_with_digests(
+    sets_root: &Path,
+    base: &crate::build::deps::DependencySet,
+    head: &Path,
+    store: &Path,
+    modules: &[(String, crate::artifact::Hash)],
+    self_digests: Option<&[Option<crate::build::interface::SelfDigests>]>,
+) -> PathBuf {
     let mut key = blake3::Hasher::new();
     for hash in base.modules.iter().map(|m| &m.hash).chain(modules.iter().map(|(_, h)| h)) {
         key.update(hash);
@@ -10776,6 +10789,17 @@ fn write_dependency_set(sets_root: &Path, base: &crate::build::deps::DependencyS
     let dir = sets_root.join(key.finalize().to_hex().as_str());
     if crate::build::deps::DependencySet::is_complete(&dir) {
         crate::build::deps::DependencySet::renew(&dir);
+    } else if let Some(digests) = self_digests {
+        crate::build::deps::DependencySet::write_from_stores_with_digests(
+            &dir,
+            base,
+            &[store],
+            modules,
+            head,
+            Some(crate::build::deps::Layers::over(base)),
+            digests,
+        )
+        .unwrap_or_else(|e| fail(&e));
     } else {
         crate::build::deps::DependencySet::write(&dir, base, store, modules, head, Some(crate::build::deps::Layers::over(base)))
             .unwrap_or_else(|e| fail(&e));
@@ -13215,13 +13239,16 @@ fn select_or_create_ws_prefix_set_in(
             &loaded_full
         }
     };
-    crate::build::deps::DependencySet::write_from_stores(
+    let self_digests: Vec<Option<crate::build::interface::SelfDigests>> =
+        exact_hits.iter().map(|&(_, entry)| entry.self_digests).collect();
+    crate::build::deps::DependencySet::write_from_stores_with_digests(
         &dir,
         full_base,
         &[store],
         &pairs,
         &full_base.dir.join("head.jsonl"),
         Some(crate::build::deps::Layers::over(full_base)),
+        &self_digests,
     ).ok()?;
     let meta = crate::build::deps::WsSetMeta { base_key, workspace, modules: meta_modules };
     if crate::build::deps::WsSetMeta::write_atomic(&dir, &meta).is_err() {

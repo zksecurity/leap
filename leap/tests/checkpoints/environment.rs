@@ -11965,3 +11965,205 @@ finally:
         ],
     );
 }
+
+#[test]
+fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
+    use std::fs;
+    let fixture = Project::temporary("dep-early-cutoff");
+    let (leap, home, elan) = leap_install(&fixture.0);
+    let dir = fixture.0.join("workspace");
+    fs::create_dir_all(dir.join("dep/Dep")).unwrap();
+    let write = |rel: &str, text: &str| fs::write(dir.join(rel), text).unwrap();
+    write("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n"));
+    write(
+        "lakefile.toml",
+        "name = \"app\"\ndefaultTargets = [\"app\"]\n[[require]]\nname = \"dep\"\npath = \"dep\"\n[[lean_exe]]\nname = \"app\"\nroot = \"Main\"\n",
+    );
+    write("dep/lakefile.toml", "name = \"dep\"\n[[lean_lib]]\nname = \"Dep\"\n");
+
+    let mk_base = |priv_extra: &str,
+                   opaque_rhs: &str,
+                   borrow_rhs: &str,
+                   inline_rhs: &str,
+                   spec_rhs: &str,
+                   exp_rhs: &str,
+                   inst_tag: &str,
+                   macro_rhs: &str| {
+        format!(
+            "module\n\
+             private def privVal : Nat := 1\n\
+             {priv_extra}\n\
+             public def opaqueFn (x : Nat) : Nat := {opaque_rhs}\n\
+             public def borrowFn (a : Array Nat) : Nat := {borrow_rhs}\n\
+             @[inline] public def inlineFn (x : Nat) : Nat := {inline_rhs}\n\
+             @[specialize] public def specFn (f : Nat -> Nat) (x : Nat) : Nat := {spec_rhs}\n\
+             @[expose] public def expVal : Nat := {exp_rhs}\n\
+             public class MyTag (a : Type) where\n  tag : Nat\n\
+             public instance : MyTag Nat where\n  tag := {inst_tag}\n\
+             public syntax \"dep_magic\" : term\n\
+             public macro_rules\n  | `(dep_magic) => `({macro_rhs})\n"
+        )
+    };
+    let mk_mid_pub = |exp_expected: &str| {
+        format!(
+            "module\n\
+             public import Dep.Base\n\
+             public def useOpaque (x : Nat) : Nat := opaqueFn x + 1\n\
+             public def useBorrow (a : Array Nat) : Nat := borrowFn a + a.size\n\
+             public def useInline (x : Nat) : Nat := inlineFn x\n\
+             public def useSpec (x : Nat) : Nat := specFn (fun n => n * 2) x\n\
+             public def useInst : Nat := MyTag.tag Nat\n\
+             public def useMacro : Nat := dep_magic\n\
+             public theorem checkExp : expVal = {exp_expected} := rfl\n"
+        )
+    };
+    write(
+        "dep/Dep/Base.lean",
+        &mk_base("", "x + 10", "a.size", "x + 100", "f x + 1", "7", "1", "42"),
+    );
+    write("dep/Dep/MidPub.lean", &mk_mid_pub("7"));
+    write(
+        "dep/Dep/MidAll.lean",
+        "module\nimport all Dep.Base\npublic theorem checkPriv : privVal = 1 := rfl\n",
+    );
+    write(
+        "Main.lean",
+        "import Dep.MidPub\nimport Dep.MidAll\ndef main : IO Unit := do\n  let _ := checkExp\n  let _ := checkPriv\n  IO.println s!\"{useOpaque 5},{useBorrow #[1, 2, 3]},{useInline 5},{useSpec 5},{useInst},{useMacro}\"\n",
+    );
+
+    let build = |expect_ok: bool| -> (String, std::collections::HashMap<String, serde_json::Value>) {
+        let out = run_fixture_command(
+            Command::new(&leap)
+                .current_dir(&dir)
+                .args(["build", "--offline", "-j", "2", "app"])
+                .env("HOME", &home)
+                .env("ELAN_HOME", &elan)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LAKE_NO_CACHE", "1")
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_NO_INSTR", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH"),
+        );
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.success(), expect_ok, "build status mismatch:\n{text}");
+        let status_text = fs::read_to_string(dir.join(".lake/leap/build/status.jsonl")).unwrap_or_default();
+        let mut rows = std::collections::HashMap::new();
+        for line in status_text.lines().filter(|l| !l.trim().is_empty()) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line)
+                && let Some(m) = v["module"].as_str()
+            {
+                rows.insert(m.to_owned(), v);
+            }
+        }
+        (text, rows)
+    };
+    let run_app = || -> String {
+        let out = run_fixture_command(
+            Command::new(&leap)
+                .current_dir(&dir)
+                .args(["exe", "--offline", "app"])
+                .env("HOME", &home)
+                .env("ELAN_HOME", &elan)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LAKE_NO_CACHE", "1")
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_NO_INSTR", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH"),
+        );
+        assert!(
+            out.status.success(),
+            "leap exe app failed:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+
+    // 1. Cold build.
+    build(true);
+    assert_eq!(run_app(), "16,6,105,11,1,42");
+
+    // 2. Private-only edit in Dep.Base: Dep.MidPub skips elaboration (kernel-repacked/renewed, exact manifest),
+    //    while Dep.MidAll (`import all`) must rebuild.
+    write(
+        "dep/Dep/Base.lean",
+        &mk_base("private def extraPriv : Nat := 99", "x + 10", "a.size", "x + 100", "f x + 1", "7", "1", "42"),
+    );
+    let (txt, rows) = build(true);
+    assert_ne!(rows["Dep.Base"]["cached"], true, "Dep.Base must rebuild:\n{txt}");
+    assert_eq!(rows["Dep.MidPub"]["cached"], true, "Dep.MidPub should skip elaboration via early cutoff:\n{txt}\n{rows:?}");
+    assert_ne!(rows["Dep.MidPub"]["ifaceHit"], true, "Dep.MidPub dependency must end with an exact manifest:\n{rows:?}");
+    assert_ne!(rows["Dep.MidAll"]["cached"], true, "Dep.MidAll (`import all`) must rebuild:\n{txt}\n{rows:?}");
+    assert_eq!(run_app(), "16,6,105,11,1,42");
+
+    // 3. Non-transparent `public def` body edit (same borrow/impure signature): Dep.MidPub skips elaboration,
+    //    yet compiled execution picks up the updated body of `opaqueFn`.
+    write(
+        "dep/Dep/Base.lean",
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "a.size", "x + 100", "f x + 1", "7", "1", "42"),
+    );
+    let (txt, rows) = build(true);
+    assert_eq!(rows["Dep.MidPub"]["cached"], true, "Dep.MidPub should skip elaboration on opaque body change:\n{txt}\n{rows:?}");
+    assert_ne!(rows["Dep.MidPub"]["ifaceHit"], true, "Dep.MidPub must have exact manifest:\n{rows:?}");
+    assert_eq!(run_app(), "26,6,105,11,1,42");
+
+    // 4. `@[inline]` body edit must rebuild Dep.MidPub so the inlined copy updates.
+    write(
+        "dep/Dep/Base.lean",
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "a.size", "x + 200", "f x + 1", "7", "1", "42"),
+    );
+    let (txt, rows) = build(true);
+    assert_ne!(rows["Dep.MidPub"]["cached"], true, "`@[inline]` body edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
+    assert_eq!(run_app(), "26,6,205,11,1,42");
+
+    // 5. `@[specialize]` body edit must rebuild Dep.MidPub so the specialized copy updates.
+    write(
+        "dep/Dep/Base.lean",
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "a.size", "x + 200", "f x + 2", "7", "1", "42"),
+    );
+    let (txt, rows) = build(true);
+    assert_ne!(rows["Dep.MidPub"]["cached"], true, "`@[specialize]` body edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
+    assert_eq!(run_app(), "26,6,205,12,1,42");
+
+    // 6. Borrow-signature change (`a.size` borrowed -> `(a.push 9).size` owned) must rebuild Dep.MidPub.
+    write(
+        "dep/Dep/Base.lean",
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "(a.push 9).size", "x + 200", "f x + 2", "7", "1", "42"),
+    );
+    let (txt, rows) = build(true);
+    assert_ne!(rows["Dep.MidPub"]["cached"], true, "borrow-signature change must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
+    assert_eq!(run_app(), "26,7,205,12,1,42");
+
+    // 7. Public instance edit must rebuild Dep.MidPub.
+    write(
+        "dep/Dep/Base.lean",
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "(a.push 9).size", "x + 200", "f x + 2", "7", "9", "42"),
+    );
+    let (txt, rows) = build(true);
+    assert_ne!(rows["Dep.MidPub"]["cached"], true, "instance edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
+    assert_eq!(run_app(), "26,7,205,12,9,42");
+
+    // 8. Public macro edit must rebuild Dep.MidPub.
+    write(
+        "dep/Dep/Base.lean",
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "(a.push 9).size", "x + 200", "f x + 2", "7", "9", "77"),
+    );
+    let (txt, rows) = build(true);
+    assert_ne!(rows["Dep.MidPub"]["cached"], true, "macro edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
+    assert_eq!(run_app(), "26,7,205,12,9,77");
+
+    // 9. `@[expose]` value edit must rebuild Dep.MidPub and fail the now-false `expVal = 7 := rfl` proof.
+    write(
+        "dep/Dep/Base.lean",
+        &mk_base("private def extraPriv : Nat := 99", "x + 20", "(a.push 9).size", "x + 200", "f x + 2", "8", "9", "77"),
+    );
+    let (txt, _) = build(false);
+    assert!(txt.contains("Dep.MidPub") || txt.contains("rfl") || txt.contains("type mismatch"), "expected Dep.MidPub failure:\n{txt}");
+
+    // 10. Updating Dep.MidPub to `expVal = 8` succeeds and prints the current values.
+    write("dep/Dep/MidPub.lean", &mk_mid_pub("8"));
+    build(true);
+    assert_eq!(run_app(), "26,7,205,12,9,77");
+}

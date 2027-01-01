@@ -194,21 +194,29 @@ const DEP_DIGESTS_MAGIC: &[u8; 8] = b"LEAPDIG1";
 const DEP_DIGESTS_RECORD_BYTES: usize = 8 * 32;
 const DEP_DIGESTS_HEADER_BYTES: usize = 8 + 32 + 4;
 
-fn dep_set_digests_cache_key(set: &crate::build::deps::DependencySet, ws_meta_raw: Option<&[u8]>) -> Hash {
+fn dep_set_digests_cache_key(
+    set: &crate::build::deps::DependencySet,
+    ws_meta_raw: Option<&[u8]>,
+    dep_self_raw: Option<&[u8]>,
+) -> Hash {
     // Each module's artifact hash (`m.hash`) cryptographically commits to `m.header` (including
     // `module` and every `direct` import and flag), so hashing the ordered artifact hashes plus
-    // `ws-meta.bin` uniquely identifies all inputs without re-hashing ~40k import strings per start.
-    let mut h = blake3::Hasher::new_derive_key("leap dep set digests cache v2");
+    // `ws-meta.bin` and `dep-self-digests.bin` uniquely identifies all inputs without re-hashing
+    // ~40k import strings per start.
+    let mut h = blake3::Hasher::new_derive_key("leap dep set digests cache v3");
     h.update(&(set.modules.len() as u64).to_le_bytes());
+    h.update(&(set.toolchain_len() as u64).to_le_bytes());
     for m in &set.modules {
         h.update(&m.hash);
     }
-    if let Some(raw) = ws_meta_raw {
-        h.update(&[1u8]);
-        h.update(&(raw.len() as u64).to_le_bytes());
-        h.update(raw);
-    } else {
-        h.update(&[0u8]);
+    for raw in [ws_meta_raw, dep_self_raw] {
+        if let Some(raw) = raw {
+            h.update(&[1u8]);
+            h.update(&(raw.len() as u64).to_le_bytes());
+            h.update(raw);
+        } else {
+            h.update(&[0u8]);
+        }
     }
     *h.finalize().as_bytes()
 }
@@ -296,8 +304,11 @@ pub(crate) fn dep_set_digests(set: &crate::build::deps::DependencySet) -> Vec<Mo
 
 fn dep_set_digests_with_cache(set: &crate::build::deps::DependencySet, use_disk_cache: bool) -> Vec<ModuleDigests> {
     let ws_meta_raw = crate::build::deps::WsSetMeta::read_raw(&set.dir);
+    let dep_self_raw = use_disk_cache
+        .then(|| crate::build::deps::DepSelfDigests::read_raw(&set.dir))
+        .flatten();
     let cache_key = (use_disk_cache && set.modules.len() >= 16)
-        .then(|| dep_set_digests_cache_key(set, ws_meta_raw.as_deref()));
+        .then(|| dep_set_digests_cache_key(set, ws_meta_raw.as_deref(), dep_self_raw.as_deref()));
     if let Some(key) = cache_key.as_ref() {
         let local = set.dir.join(DEP_DIGESTS_FILE);
         if let Some(cached) = read_dep_digests_file(&local, key, set.modules.len())
@@ -306,25 +317,54 @@ fn dep_set_digests_with_cache(set: &crate::build::deps::DependencySet, use_disk_
             return cached;
         }
     }
-    let ws_self: FxHashMap<String, SelfDigests> = ws_meta_raw
-        .as_deref()
-        .and_then(crate::build::deps::WsSetMeta::decode_raw)
-        .map(|meta| {
-            meta.modules
-                .into_iter()
-                .filter_map(|m| m.self_digests.map(|d| (m.name, d)))
-                .collect()
+    let mut known_self: FxHashMap<(String, Hash), SelfDigests> = Default::default();
+    if let Some(dep_self) = dep_self_raw.as_deref().and_then(crate::build::deps::DepSelfDigests::decode_raw) {
+        for (name, hash, sd) in dep_self.modules {
+            known_self.insert((name, hash), sd);
+        }
+    }
+    if let Some(ws_meta) = ws_meta_raw.as_deref().and_then(crate::build::deps::WsSetMeta::decode_raw) {
+        for m in ws_meta.modules {
+            if let Some(sd) = m.self_digests {
+                known_self.insert((m.name, m.artifact), sd);
+            }
+        }
+    }
+    // For non-toolchain modules whose `self_digests` were not carried in a sidecar (e.g. older sets on disk
+    // or isolated runs with disk sidecars disabled), read `self_digests` directly from their `Section::Module`.
+    let tc = set.toolchain_len();
+    let missing_non_tc: Vec<usize> = (tc..set.modules.len())
+        .filter(|&i| {
+            let m = &set.modules[i];
+            m.directory.has_section(crate::artifact::Section::Module)
+                && !known_self.contains_key(&(m.header.module.clone(), m.hash))
         })
-        .unwrap_or_default();
+        .collect();
+    if !missing_non_tc.is_empty() {
+        let loaded: Vec<(usize, Option<SelfDigests>)> = super::par::map(&missing_non_tc, |&i| {
+            let m = &set.modules[i];
+            (i, crate::build::deps::DepSelfDigests::read_artifact_self_digests(&m.path, &m.hash))
+        });
+        for (i, sd) in loaded {
+            if let Some(sd) = sd {
+                let m = &set.modules[i];
+                known_self.insert((m.header.module.clone(), m.hash), sd);
+            }
+        }
+    }
     let mut by_name: FxHashMap<&str, ModuleDigests> = FxHashMap::with_capacity_and_hasher(set.modules.len(), Default::default());
     let mut out = Vec::with_capacity(set.modules.len());
-    for m in &set.modules {
-        let self_d = ws_self
-            .get(&m.header.module)
-            .copied()
-            .unwrap_or_else(|| SelfDigests::opaque(m.hash));
-        // Dependency sets are immutable during a workspace build; whether a set module is `module` or legacy does not
-        // matter when `self_d` is opaque, and its direct imports' `public`/`all`/`meta` flags are in `m.header.direct`.
+    for (idx, m) in set.modules.iter().enumerate() {
+        let self_d = if idx < tc {
+            SelfDigests::opaque(m.hash)
+        } else {
+            known_self
+                .get(&(m.header.module.clone(), m.hash))
+                .copied()
+                .unwrap_or_else(|| SelfDigests::opaque(m.hash))
+        };
+        // `compute_import_and_trans`'s `trans_d` depends only on each direct import's flags (`public`/`all`/`meta`)
+        // and digests, not on `is_module`.
         let (_, trans_d) = compute_import_and_trans(
             true,
             m.header.direct.iter().map(|d| {
@@ -2745,11 +2785,103 @@ mod tests {
 
         // Isolated-run mode (`use_disk_cache = false`, matching `cache_base_dir().is_some()`) ignores even a
         // header-valid, key-matching tampered `dep-digests.bin` and recomputes the true digests.
-        let key_third = dep_set_digests_cache_key(&set, WsSetMeta::read_raw(&set_dir).as_deref());
+        let key_third = dep_set_digests_cache_key(&set, WsSetMeta::read_raw(&set_dir).as_deref(), crate::build::deps::DepSelfDigests::read_raw(&set_dir).as_deref());
         let mut tampered = third.clone();
         tampered[0].self_d.pub_hash = [0xEE; 32];
         assert!(write_dep_digests_file(&cache_file, &key_third, &tampered));
         assert_eq!(dep_set_digests_with_cache(&set, false), third);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dep_set_digests_preserves_dependency_self_digests_across_layers_and_fallback() {
+        use crate::artifact::{DirectImport, Header, Origin, Section};
+        use crate::build::deps::{DependencySet, DepSelfDigests, Layers};
+
+        let dir = std::env::temp_dir().join(format!("leap-dep-self-digests-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let head = dir.join("head.jsonl");
+        let parse = dir.join("parse.jsonl");
+        std::fs::write(&head, "").unwrap();
+        std::fs::write(&parse, "{\"builtin\":{\"inits\":[],\"kinds\":[]}}\n").unwrap();
+        let empty_dir = dir.join("empty");
+        crate::build::deps::empty(&head, &parse, &empty_dir);
+        let store = dir.join("store");
+        std::fs::create_dir_all(&store).unwrap();
+
+        let mk_mod = |name: &str, direct: Vec<DirectImport>, sd: Option<SelfDigests>| -> Hash {
+            let header = Header { module: name.to_owned(), origin: Origin::Built, base: [0; 32], direct };
+            let mod_json = match sd {
+                Some(sd) => serde_json::json!({"renames": [], "recursion": {}, "visibility": {"module": true}, "self_digests": sd}).to_string(),
+                None => "{\"renames\":[],\"recursion\":{},\"visibility\":{\"module\":true}}".to_owned(),
+            };
+            let secs = [
+                (Section::Kernel, format!("k-{name}").into_bytes()),
+                (Section::Constants, Vec::new()),
+                (Section::Records, Vec::new()),
+                (Section::Module, mod_json.into_bytes()),
+            ];
+            let sec_refs: Vec<(Section, &[u8])> = secs.iter().map(|(s, b)| (*s, b.as_slice())).collect();
+            crate::kernel::recorded::store_for_test(&store, &header, &[], &sec_refs).unwrap()
+        };
+
+        let sd_tc = SelfDigests { pub_hash: [1; 32], meta_hash: [2; 32], all_hash: [3; 32], kernel_pub_hash: [4; 32] };
+        let sd_dep = SelfDigests { pub_hash: [11; 32], meta_hash: [12; 32], all_hash: [13; 32], kernel_pub_hash: [14; 32] };
+        let sd_ws = SelfDigests { pub_hash: [21; 32], meta_hash: [22; 32], all_hash: [23; 32], kernel_pub_hash: [24; 32] };
+
+        let h_tc = mk_mod("Tc.Core", Vec::new(), Some(sd_tc));
+        let h_dep = mk_mod("Dep.A", vec![DirectImport { module: "Tc.Core".into(), public: true, all: false, meta: false }], Some(sd_dep));
+        let h_ws = mk_mod("Ws.B", vec![DirectImport { module: "Dep.A".into(), public: true, all: false, meta: false }], Some(sd_ws));
+
+        let empty = DependencySet::load(&empty_dir);
+        let tc_dir = dir.join("tc");
+        DependencySet::write(&tc_dir, &empty, &store, &[("Tc.Core".into(), h_tc)], &head, None).unwrap();
+        let tc_set = DependencySet::load(&tc_dir);
+
+        let dep_dir = dir.join("dep-set");
+        DependencySet::write_from_stores_with_digests(
+            &dep_dir,
+            &tc_set,
+            &[store.as_path()],
+            &[("Dep.A".into(), h_dep)],
+            &head,
+            Some(Layers::over(&tc_set)),
+            &[Some(sd_dep)],
+        ).unwrap();
+        assert!(DepSelfDigests::read(&dep_dir).is_some(), "layered dependency set should write dep-self-digests.bin");
+
+        let dep_set = DependencySet::load(&dep_dir);
+        let dep_digs = dep_set_digests_with_cache(&dep_set, true);
+        assert_eq!(dep_digs[0].self_d, SelfDigests::opaque(h_tc), "toolchain modules stay opaque");
+        assert_eq!(dep_digs[1].self_d, sd_dep, "dependency modules preserve real SelfDigests");
+
+        // A second layered set (e.g. ws-set over dep-set) inherits Dep.A's SelfDigests automatically.
+        let ws_dir = dir.join("ws-set");
+        DependencySet::write_from_stores_with_digests(
+            &ws_dir,
+            &dep_set,
+            &[store.as_path()],
+            &[("Ws.B".into(), h_ws)],
+            &head,
+            Some(Layers::over(&dep_set)),
+            &[Some(sd_ws)],
+        ).unwrap();
+        let ws_set = DependencySet::load(&ws_dir);
+        let ws_digs = dep_set_digests_with_cache(&ws_set, true);
+        assert_eq!(ws_digs[0].self_d, SelfDigests::opaque(h_tc));
+        assert_eq!(ws_digs[1].self_d, sd_dep);
+        assert_eq!(ws_digs[2].self_d, sd_ws);
+        assert_eq!(ws_digs[2].trans_d, {
+            let (_, t) = compute_import_and_trans(true, [(ImportEdge { module: "Dep.A", public: true, all: false, meta: false }, ws_digs[1])], []);
+            t
+        });
+
+        // Isolated-run mode (ignoring sidecar) and missing sidecar both recover identical digests from Section::Module.
+        assert_eq!(dep_set_digests_with_cache(&ws_set, false), ws_digs);
+        std::fs::remove_file(ws_dir.join("dep-self-digests.bin")).unwrap();
+        assert_eq!(dep_set_digests_with_cache(&ws_set, true), ws_digs);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

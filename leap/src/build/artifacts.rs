@@ -30,10 +30,6 @@ pub(super) struct Artifacts {
     names: Vec<String>,
     /// The number of dependencies, which come first in the build's order.
     deps: usize,
-    /// End index of all dependency-package modules (including those being built into the dependency set during a
-    /// cold combined build). Modules below `dep_end` propagate opaque artifact digests so workspace `interface_key`s
-    /// match `dep_set_digests` on subsequent incremental builds over the packed dependency set.
-    dep_end: usize,
     /// The number of the toolchain's modules among them, which come first.
     toolchain: usize,
     /// The artifact of each dependency, and whether it is a stand-in.
@@ -56,7 +52,7 @@ pub(super) struct Artifacts {
     kernel: Vec<Option<Hash>>,
     /// Per-module self and transitive interface digests (in build order) propagated to importers.
     digests: Vec<Option<super::interface::ModuleDigests>>,
-    /// Each module's own computed `SelfDigests` (recorded in `UserCache` and `status.jsonl` even when `k < dep_end`).
+    /// Each module's own computed `SelfDigests` (recorded in `UserCache` and `status.jsonl`).
     own_self_digests: Vec<Option<super::interface::SelfDigests>>,
     /// What was compared between each module's listing and its kernel section when this process stored them.
     compared: Vec<Option<crate::kernel::recorded::Compared>>,
@@ -120,7 +116,7 @@ impl Artifacts {
                 }
             }
         }
-        Artifacts { dir, cached: None, base: set.toolchain_key(), names: layout.names.clone(), deps: layout.deps, dep_end: layout.dep_end, toolchain: set.toolchain_len(),
+        Artifacts { dir, cached: None, base: set.toolchain_key(), names: layout.names.clone(), deps: layout.deps, toolchain: set.toolchain_len(),
             dep_artifacts, direct, plugins: layout.plugins.clone(), order: std::cell::RefCell::new(None), closure_bits: std::cell::RefCell::new(vec![None; n]), by_name: Default::default(), outside: Default::default(),
             present: vec![None; n], kernel: vec![None; n], digests, own_self_digests: vec![None; n], compared: vec![None; n], rows: Default::default(),
             baseline_override: vec![false; n], waiting: vec![false; n], dep_store: set.dir.join("artifacts"), partial_axioms, partial_axioms_gen: 0, unexposed_defs,
@@ -219,12 +215,7 @@ impl Artifacts {
             }, dep))
         }).collect::<Option<Vec<_>>>() else { return };
         let (_, trans_d) = super::interface::compute_import_and_trans(is_module, edges, []);
-        let propagated_self = if k < self.dep_end {
-            self.present[k].map_or(self_d, |(h, _)| super::interface::SelfDigests::opaque(h))
-        } else {
-            self_d
-        };
-        self.digests[k] = Some(super::interface::ModuleDigests { self_d: propagated_self, trans_d });
+        self.digests[k] = Some(super::interface::ModuleDigests { self_d, trans_d });
     }
 
     pub(super) fn set_compared(&mut self, k: usize, compared: crate::kernel::recorded::Compared) {
@@ -1038,7 +1029,6 @@ mod tests {
             base: [0; 32],
             names: names.clone(),
             deps: 3,
-            dep_end: 3,
             toolchain: 1,
             dep_artifacts: vec![([0; 32], false), ([1; 32], false), ([2; 32], true)],
             direct: packed_direct,
@@ -1098,7 +1088,6 @@ mod tests {
             base: [0; 32],
             names: mod_names,
             deps: 0,
-            dep_end: 0,
             toolchain: 0,
             dep_artifacts: Vec::new(),
             direct: vec![Vec::new(); n],
@@ -1255,7 +1244,6 @@ mod tests {
             base: [0; 32],
             names: mod_names,
             deps: 0,
-            dep_end: 0,
             toolchain: 0,
             dep_artifacts: Vec::new(),
             direct: vec![Vec::new(); n],
