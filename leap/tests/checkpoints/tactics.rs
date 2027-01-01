@@ -133,6 +133,12 @@ fn show_coerces_its_body() {
     check_project(&[("CompPoly", include_str!("../fixtures/show_coerced_body.lean"))]);
 }
 
+/// `subst`, `injection`, `contradiction` and the others see the equation that a hypothesis' type unfolds to.
+#[test]
+fn tactics_see_equations_behind_definitions() {
+    check_project(&[("CompPoly", include_str!("../fixtures/hidden_equations.lean"))]);
+}
+
 /// `h ▸ e` takes the equation type's level from its constant's type instantiated with the universe metavariables
 /// the application wrote, which instantiate afterwards without simplification.
 #[test]
@@ -459,6 +465,12 @@ fn guess_lex_tactic_goal_is_cleaned_up() {
     check_project(&[("CompPoly", include_str!("../fixtures/guess_lex_cleanup.lean"))]);
 }
 
+/// `ac_rfl` proves equations alone: a goal that isn't one, `True` too, is refused as Lean's `rfl` refuses it.
+#[test]
+fn ac_rfl_proves_equations_alone() {
+    check_project(&[("CompPoly", include_str!("../fixtures/ac_rfl_goal.lean"))]);
+}
+
 /// Match branch variables retain their link to generalized binders for info-tree linters.
 #[test]
 fn match_generalized_binder_info() {
@@ -497,6 +509,28 @@ fn simp_callbacks_record_no_simp_set_extension() {
 #[test]
 fn simp_callback_checkpoint_survives_version_collection() {
     check_project(&[("CompPoly", include_str!("../fixtures/simp_callback_version_gc.lean"))]);
+}
+
+/// Local definitions and what depends on them, congruence over decidable predicates, goal names, holes, eliminators, patterns, branches and fields: the
+/// proofs are stock's, and so are the messages of what is refused.
+#[test]
+fn tactics_and_their_refusals_are_stocks() {
+    check_project(&[("CompPoly", include_str!("../fixtures/tactic_cases.lean"))]);
+}
+
+/// Tactics read another module's functions, rules, attributes, options, reducibility and patterns as stock does.
+#[test]
+fn tactics_over_declarations_of_another_module_are_stocks() {
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/imported_metadata_producer.lean")),
+        ("CompPoly", include_str!("../fixtures/imported_metadata_consumer.lean")),
+    ]);
+}
+
+/// A tactic that runs others, one of them in an environment that it discards: the next doesn't bring back what that one added.
+#[test]
+fn a_discarded_environment_stays_discarded_for_the_next_tactic() {
+    check_project(&[("CompPoly", include_str!("../fixtures/callback_environments.lean"))]);
 }
 
 /// Callback and frame `MetavarContext` floors prevent rollback below entry across erasures, replacements,

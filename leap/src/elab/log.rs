@@ -676,7 +676,7 @@ impl<C: Core> Elab<C> {
 
     /// Construct a plain-text error message at `reference` without going through the Lean meta layer.
     fn plain_error_message(&self, reference: &Syntax, text: String) -> Message {
-        let src = self.parser_view.as_ref().map_or("", |v| &v.src);
+        let src = self.source_text();
         let line_col = |pos: u32| {
             let pos = pos as usize;
             let prefix = &src[..src.floor_char_boundary(pos.min(src.len()))];
@@ -1085,6 +1085,7 @@ impl<C: Core> Elab<C> {
     /// and module constants list (matching Lean 4.37's `Environment.realizeConst`, which leaves `env.checked`
     /// at the pre-realization kernel environment without adding axioms).
     pub(crate) fn omit_realized_kernel_group(&mut self, group: &[crate::name::Name], consts: &mut Vec<crate::env::Const>) {
+        // `Meta::retract_declarations` only parks/discards in-memory kernel records and always returns `Ok(())`.
         let _ = self.m.retract_declarations(group);
         for &c in group {
             if self.m.env_get(c).is_some() {

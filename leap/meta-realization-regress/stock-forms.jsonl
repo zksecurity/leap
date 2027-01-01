@@ -1,8 +1,0 @@
-{"form":"axiom","module":"CompPoly.Data.Option.Lemmas","name":"CongrKindsFixture.dependent"}
-{"form":"axiom","module":"CompPoly.Data.Option.Lemmas","name":"CongrKindsFixture.realize._proof_1"}
-{"form":"as-is","module":"CompPoly.Data.Option.Lemmas","name":"CongrKindsFixture.dependent.congr_simp"}
-{"form":"axiom","module":"CompPoly.Data.Option.Lemmas","name":"CongrKindsFixture.realize"}
-{"form":"axiom","module":"CompPoly","name":"CongrKindsFixture.imported._proof_1"}
-{"form":"axiom","module":"CompPoly","name":"CongrKindsFixture.imported"}
-{"form":"as-is","module":"CompPoly","name":"CongrKindsFixture.dependent.hcongr_2"}
-{"form":"axiom","module":"CompPoly","name":"CongrKindsFixture.repeated"}

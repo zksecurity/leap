@@ -21,11 +21,12 @@ open Layered.Terms Layered.Nbe Layered.Nbe.Physical
 
 namespace Layered.Check
 
-theorem snapshot_for_checking_nameMap {ev : env.Environment} {p}
-    (h : env.Environment.snapshot_for_checking ev = Result.ok p) : p.2.name_map = ev.name_map := by
+theorem snapshot_for_checking_nameMap {dense : Bool} {ev : env.Environment} {p}
+    (h : env.Environment.snapshot_for_checking ev dense = Result.ok p) : p.2.name_map = ev.name_map := by
   unfold env.Environment.snapshot_for_checking at h
   unwind h
-  cases Result.ok_injective h
-  rfl
+  all_goals
+    cases Result.ok_injective h
+    rfl
 
 end Layered.Check

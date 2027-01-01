@@ -18,7 +18,8 @@ Build on a machine with enough cores and memory: a release build of `leap-elab` 
 ## Test
 
 - Unit tests: `cargo test --release --lib --bins` in `leap/` and in `leap/lean-rt/`, `cargo test --release --lib` in `leap/leap-sys/`, `cargo test --release --locked` in `kernel/` (`bench/gate/unit-tests.sh` runs them).
-- A feature's fixture against stock Lean: the `leap/*-regress.sh` scripts.
+- What stock Lean does with a source: the fixtures of `leap/tests/checkpoints/` (`cargo test --release --test checkpoints`), over the data that only the CI's machines have.
+- The tools beside the elaborator (`lake check`, `leanchecker`, `lake setup-file`) against stock Lean's: `bench/gate/stock-tools.sh OUT`.
 - Lean's own test suite: `bench/lean-tests/run.py`.
 - Random declarations against stock Lean: `bench/random/run.py`. A part of leap whose behaviour a change reworks gets a generator there.
 - A failed CI item again, as the CI ran it: the `bench/gate/rerun.sh` command the failing check names.

@@ -687,21 +687,20 @@ derive_tx_frame Kernel.parse.Input.dispatch_batch
 derive_tx_frame Kernel.parse.Input.recheck
 derive_tx_frame Kernel.parse.Input.settle_batch_loop
 derive_tx_frame Kernel.parse.Input.settle_batch
-derive_tx_frame Kernel.parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once
+derive_tx_frame Kernel.parse.Input.check_queued.closure.Insts.CoreOpsFunctionFnOnceTupleMut1InputResultTupleErrorDiagnostic.call_once
 
-theorem _root_.Layered.Stateful.HeldOwnersDistinctProof.TxFrames.Kernel.parse.Input.check_queued_with_order.kept
-    (self : parse.Input) (store_budget : Usize × Usize) (use_ns_lex : Bool) (out)
-    (h : parse.Input.check_queued_with_order self store_budget use_ns_lex = Result.ok out) :
+theorem _root_.Layered.Stateful.HeldOwnersDistinctProof.TxFrames.Kernel.parse.Input.check_queued.kept
+    (self : parse.Input) (store_budget : Usize × Usize) (out)
+    (h : parse.Input.check_queued self store_budget = Result.ok out) :
     KeepsTx.keeps self.transaction out := by
-  unfold parse.Input.check_queued_with_order at h
+  unfold parse.Input.check_queued at h
   tx_unwind h
   · have := Result.ok_injective h; subst this; exact ⟨trivial, rfl⟩
   · refine ⟨trivial, guarded_tx_kept ?_ h⟩
     intro inp out' hc
-    exact (TxFrames.Kernel.parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once.kept
-      (store_budget, use_ns_lex) inp out' hc).2
+    exact (TxFrames.Kernel.parse.Input.check_queued.closure.Insts.CoreOpsFunctionFnOnceTupleMut1InputResultTupleErrorDiagnostic.call_once.kept
+      store_budget inp out' hc).2
 
-derive_tx_frame Kernel.parse.Input.flush_with_order
 derive_tx_frame Kernel.parse.Input.flush
 derive_tx_frame Kernel.parse.Input.string_literal_support
 derive_tx_frame Kernel.parse.Input.check_string_literals_loop
@@ -3905,7 +3904,7 @@ private theorem import_err_failed_same {s s' : parse.Input} {rawMod : parse.arti
       s rawMod rawBytes rawHash) used rest (.Err err, s')) :
     s' = s := by
   rw [BodyRun, Leap.Host.Twin.Body.Kernel.parse.artifact.io.Input.import_module_artifact.eq_body,
-    Leap.Host.Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L047_0.eq_body] at hrun
+    Leap.Host.Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L046_0.eq_body] at hrun
   obtain ⟨_, _, hrun⟩ := BodyRun.lift_bind hrun
   obtain ⟨b, _, hrun⟩ := BodyRun.lift_bind hrun
   cases b with

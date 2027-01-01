@@ -134,8 +134,9 @@ impl<C: Core> Elab<C> {
         Err(crate::meta::Ex::error(msg))
     }
 
-    /// Recover a predefinition body after reporting its unassigned universes. Substitution
-    /// is local to this value: another declaration may need to report the same metavariable.
+    /// Recover a predefinition body after reporting its unassigned universes (`setLevelMVarsAtPreDef`). Substitution
+    /// is local to this value: another declaration may need to report the same metavariable. As in Lean's `replaceLevel`
+    /// every level of the value is built anew.
     pub(super) fn recover_predef_levels(&mut self, name: crate::name::Name, value: Expr) -> R<Expr> {
         if !self.m.st_ref().ex.has_lmvar(value) { return Ok(value); }
         let mut pending = Vec::new();
@@ -146,7 +147,6 @@ impl<C: Core> Elab<C> {
             }
         }
         Ok(self.m.st().replace(value, &mut |st, e, _| {
-            if !st.ex.has_lmvar(e) { return Some(e); }
             match st.get(e) {
                 E::Sort(u) => {
                     let level = st.lv.replace_mvars(u, LevelStore::ZERO);

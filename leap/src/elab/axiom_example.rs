@@ -27,15 +27,13 @@ impl<C: Core> Elab<C> {
         let id = decl_id.arg(0).ident_name().unwrap_or(Name::ANON);
         let short = self.short_decl_name(&decl_id, id, mods.arg(3).has_atom("protected"))?;
         self.check_not_section_var(c, short)?;
-        let saved_univs = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
         self.command.scope.sync(&mut self.m);
         let lctx = self.m.lctx();
         let before = self.aux_decls.len();
         let attrs = self.elab_decl_attrs(&mods.arg(1).arg(0))?;
         // A public axiom's type is a signature: elaborated in the public scope, as stock's `withExporting`.
-        let r = self.with_public_def_view(|me| me.axiom_type(&d.arg(1), &d.arg(2), short, &attrs));
+        let r = self.with_scope_level_names(|me| me.with_public_def_view(|me| me.axiom_type(&d.arg(1), &d.arg(2), short, &attrs)));
         self.m.set_lctx(lctx);
-        self.level_names = saved_univs;
         let (lparams, ty) = r?;
         self.commit_aux_since(before)?;
         let unsafe_ = mods.arg(5).nargs() > 0;
@@ -74,9 +72,9 @@ impl<C: Core> Elab<C> {
         let var_fvars = self.add_auto_bound_inferring_names(var_autos, var_fvars, &mut [])?;
         self.decl_doc_lctx = Some((self.m.lctx(), self.reset_generation));
         // `scopeLevelNames`: those of the scope and the section variables; then the axiom's own.
-        let scope_univs = self.level_names.clone();
+        let scope = self.level_names.clone();
         self.add_decl_univs(decl_id)?;
-        let user_univs = self.level_names.clone();
+        let univs = self.header_level_names(&scope);
         let binders: Vec<Syntax> = sig.arg(0).args().to_vec();
         let ty_stx = sig.arg(1).arg(1);
         let decl_name = self.decl_name;
@@ -95,7 +93,7 @@ impl<C: Core> Elab<C> {
         if self.m.st().ex.has_any_mvar(ty) {
             return self.throw_msg(crate::md!["don't know how to synthesize placeholder in the axiom's type: ", ty]);
         }
-        let lparams = self.sort_level_params(&scope_univs, &user_univs, &[ty])?;
+        let lparams = self.sort_level_params(&univs, &[ty])?;
         Ok((lparams, ty))
     }
 

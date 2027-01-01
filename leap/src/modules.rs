@@ -123,11 +123,34 @@ mod tests {
                     }
                 }
             };
+            // What a module's imports see, all at once, is what each sees by itself.
+            let check_views = |modules: &Modules| {
+                for m in 0..modules.names.len() as u32 {
+                    let direct: Vec<u32> = modules.imports[m as usize].iter().map(|i| i.module).collect();
+                    let Some(views) = modules.views_of_imports(m) else {
+                        assert!(modules.imports.iter().enumerate().any(|(u, imports)| imports.iter().any(|i| i.module as usize >= u)), "seed {seed}: a graph in order has views");
+                        continue;
+                    };
+                    let (own, seen): (_, Vec<ModuleSet>) = (modules.visible(m), direct.iter().map(|&x| modules.visible(x)).collect());
+                    for u in 0..modules.names.len() as u32 {
+                        for (d, set) in seen.iter().enumerate() {
+                            let (data, private) = views.0[u as usize];
+                            assert_eq!((data >> d & 1 != 0, private >> d & 1 != 0), (set.contains(u), set.private(u)), "seed {seed}, {m}'s import {}, of {u}", direct[d]);
+                        }
+                        for other in 0..u {
+                            let one = seen.iter().any(|set| [u, other].iter().all(|&h| set.access(h) >= own.access(h).max(1)));
+                            assert_eq!(views.one_sees(&own, [u, other].into_iter()), one, "seed {seed}, root {m}, modules {u} and {other}");
+                        }
+                    }
+                }
+            };
             check(&modules);
+            check_views(&modules);
             let saved = modules.clone();
             let replacement = modules.stand_in(5);
             check(&modules);
             check(&saved);
+            check_views(&modules);
             for (before, after) in saved.imports.iter().zip(modules.imports.iter()) {
                 if before.iter().any(|i| i.module == 5) {
                     assert!(!after.iter().any(|i| i.module == 5));
@@ -1331,6 +1354,16 @@ pub(crate) fn bodies_seen<I: Iterator<Item = u32>>(root: u32, all: impl Fn(u32) 
         }
     }
     private
+}
+
+/// By module, the direct imports of one that see its data, and those that see its private part too, a bit for each ([`Modules::views_of_imports`]).
+pub(crate) struct ViewsOfImports(Vec<(u64, u64)>);
+
+impl ViewsOfImports {
+    /// Whether one import sees all `modules`, each at least as `v` does: it is itself among those it sees.
+    pub(crate) fn one_sees(&self, v: &ModuleSet, modules: impl Iterator<Item = u32>) -> bool {
+        modules.fold(u64::MAX, |by, h| { let (data, private) = self.0[h as usize]; by & if v.private(h) { private } else { data } }) != 0
+    }
 }
 
 /// Access to declarations along an import path. The root's private import level applies transitively.
@@ -2870,25 +2903,42 @@ impl Modules {
         })
     }
 
-    /// Cheap pre-check whether constant slot `i` has any holder (owner or adopter) other than `current` that is
-    /// both ranked in `rank` and visible in `v`, without decoding the constant record.
-    pub(crate) fn has_ranked_visible_holder(&self, v: &ModuleSet, rank: &[u32], current: u32, i: usize) -> bool {
-        let holder_visible = |h: u32, form: Exported| {
-            if h == current || rank.get(h as usize).copied().unwrap_or(u32::MAX) == u32::MAX {
-                return false;
+    /// Which modules the first 64 direct imports of `m` see themselves, a bit for each import (`needsData` and `allOf` of Lean's
+    /// `checkImportConflicts`). None when a module comes before one it imports.
+    pub(crate) fn views_of_imports(&self, m: u32) -> Option<ViewsOfImports> {
+        // By module and level, the direct imports that reach it so.
+        let mut reached = vec![[0u64; 3]; self.imports.len()];
+        let slot = |level: ImportAccess| match level { ImportAccess::Exported => 0, ImportAccess::All => 1, ImportAccess::Legacy => 2 };
+        for (d, x) in self.imports[m as usize].iter().take(64).map(|i| i.module).enumerate() {
+            let level = if self.is_module(x) { ImportAccess::All } else { ImportAccess::Legacy };
+            reached[x as usize][slot(level)] |= 1 << d;
+        }
+        for u in (0..self.imports.len()).rev() {
+            let by = reached[u];
+            if by == [0; 3] { continue; }
+            for i in &self.imports[u] {
+                if i.module as usize >= u { return None; }
+                for level in [ImportAccess::Exported, ImportAccess::All, ImportAccess::Legacy] {
+                    if by[slot(level)] != 0 && let Some(through) = level.through(i) {
+                        reached[i.module as usize][slot(through)] |= by[slot(level)];
+                    }
+                }
             }
+        }
+        Some(ViewsOfImports(reached.iter().map(|r| (r[0] | r[1] | r[2], r[1] | r[2])).collect()))
+    }
+
+    /// The modules but `current` that `rank` ranks and through which `v` sees constant `i`: its owner and any adopters.
+    pub(crate) fn ranked_visible_holders<'a>(&'a self, v: &'a ModuleSet, rank: &'a [u32], current: u32, i: usize) -> impl Iterator<Item = u32> + 'a {
+        let adopters = if self.has_adopted(i) { self.adopted.get(&(i as u32)) } else { None };
+        std::iter::once((self.of_const[i], self.form[i])).chain(adopters.into_iter().flatten().copied()).filter(move |&(h, form)| {
+            if h == current || rank.get(h as usize).copied().unwrap_or(u32::MAX) == u32::MAX { return false; }
             match v.access(h) {
                 0 => false,
                 3 => true,
                 _ => !self.is_module[h as usize] || form != Exported::Absent,
             }
-        };
-        if holder_visible(self.of_const[i], self.form[i]) {
-            return true;
-        }
-        self.has_adopted(i) && self.adopted.get(&(i as u32)).is_some_and(|adopters| {
-            adopters.iter().any(|&(a, f)| holder_visible(a, f))
-        })
+        }).map(|(h, _)| h)
     }
 
     /// Each module in `v` that exposes constant `i` (its owner and any adopters), with the view `v` sees through

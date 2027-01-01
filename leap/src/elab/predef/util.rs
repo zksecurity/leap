@@ -260,10 +260,10 @@ impl<C: Core> Elab<C> {
         self.m.push_local(n, ty, None, BI::Default, false)
     }
 
-    /// Lean's `MVarId.cleanup`: the goal `g` in a context of the locals its target uses, their dependencies, and the
-    /// propositions and local definitions mentioning a used local; returns the new goal. A `have`'s value is not
-    /// looked at (`LocalDecl.value?`).
-    pub(in crate::elab) fn mvar_cleanup(&mut self, g: u32) -> R<u32> {
+    /// Lean's `MVarId.cleanup`: the goal `g` in a context of the locals its target uses, their dependencies, and with
+    /// `indirect_props` the propositions and local definitions mentioning a used local; returns the new goal. A `have`'s
+    /// value is not looked at (`LocalDecl.value?`).
+    pub(in crate::elab) fn mvar_cleanup(&mut self, g: u32, indirect_props: bool) -> R<u32> {
         let saved = self.m.lctx();
         let target = self.goal_type(g);
         let lctx = self.m.lctx();
@@ -279,6 +279,9 @@ impl<C: Core> Elab<C> {
                         todo.extend(self.fvars_of(v));
                     }
                 }
+            }
+            if !indirect_props {
+                break;
             }
             let mut changed = false;
             for &x in &decls {

@@ -11,7 +11,7 @@ pub(super) struct Header {
     pub ty: Expr,
     pub params: Vec<Expr>,
     pub nindices: u32,
-    level_names: Vec<Name>,
+    level_names: super::super::level_names::LevelNames,
 }
 
 impl<C: Core> Elab<C> {

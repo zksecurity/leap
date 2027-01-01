@@ -15,5 +15,5 @@ meta import LeapRefinement.Host.SameCores
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L043_0 Kernel.inductive.add_typed_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L043_0 Kernel.parse.Input.flush_with_order
+derive_same_for LeapRefinement.Host.Twin.Bodies.L043_0 Kernel.parse.Input.flush
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L043_0

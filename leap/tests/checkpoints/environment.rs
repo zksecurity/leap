@@ -11371,3 +11371,11 @@ fn leanchecker_reads_stock_modules_and_refuses_damaged_ones() {
         }
     }
 }
+
+/// Commands elaborated through `Elab.IO.processCommands` over an `importModules` environment run natively and match
+/// stock Lean on private names, custom `setMainModule`, anonymous instances, `panic!`, syntax/macros, `sorry`
+/// diagnostics/info trees, `realizeConst`/`getEqnsFor?`, environment branching, `loadExts := false`, and Lake DSL.
+#[test]
+fn process_commands_in_import_root_matches_stock() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/process_commands_import_root.lean"))]);
+}

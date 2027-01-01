@@ -559,7 +559,7 @@ impl<C: Core> GlobalNames for Elab<C> {
         if self.module_file && self.exporting() && !self.m.opts().private_in_public {
             return Vec::new();
         }
-        let mut ms = vec![self.module];
+        let mut ms = vec![self.main_module()];
         if self.module_file {
             ms.extend(self.m.import_all_modules().iter().copied());
         }
