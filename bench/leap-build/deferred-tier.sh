@@ -140,7 +140,7 @@ for f in $(cd "$work/served-again" && find . -path '*/packs/*.tar.zst'); do
   [ -e "$work/served/$f" ] || fail "base's pack is not the same packed again"
 done
 
-# consumer NAME [--full]: a fresh home and copy of the workspace, its dependency downloaded partial, or whole with --full; HOME and the
+# consumer NAME [--full | --none]: a fresh home and copy of the workspace, its dependency downloaded partial, whole with --full, or not at all with --none; HOME and the
 # working directory its. The previous consumer's home and workspace go, each about 2 GB of what its builds derived.
 # settle: what a build of the current consumer started apart from itself has ended (`leap cache complete` and `leap cache ready`, their pids in
 # .lake/leap/completion.pid and ready.pid), so that it sends no request while another consumer counts them, and what it makes is there.
@@ -151,6 +151,11 @@ settle() {
     pid=$(cat "$f")
     while kill -0 "$pid" 2> /dev/null; do sleep 0.2; done
   done
+}
+# plan_of TARGET: the plan that the workspace shows is still the build's of TARGET alone, after what it started apart from itself has ended.
+plan_of() {
+  python3 -c 'import json, sys; sys.exit([t["target"] for t in json.load(open(".lake/leap/plan.json"))["targets"]] != sys.argv[1:])' "$1" ||
+    fail "the plan of the build of $1 was replaced after it"
 }
 consumer=
 consumer() {
@@ -166,6 +171,7 @@ consumer() {
   tar -C "$work/producer-ws" --exclude=./.lake/leap --exclude=./.lake/build -cf - . | tar -C "$work/$1-ws" -xf -
   cd "$work/$1-ws"
   serve
+  [ "${2:-}" != --none ] || return 0
   leap cache get "${@:2}" > "$work/$1-get.log" 2>&1 || { cat "$work/$1-get.log" >&2; fail "$1: leap cache get failed"; }
   for p in dep base; do
     grep -q "^downloaded $p " "$work/$1-get.log" || { cat "$work/$1-get.log" >&2; fail "$1: leap cache get did not download $p"; }
@@ -538,6 +544,7 @@ printf '\ntheorem Few.third : Dep.val = 41 := Few.val\n' >> "$work/few/Few.lean"
 leap build Root > "$work/gap-ready.log" 2>&1 || { cat "$work/gap-ready.log" >&2; fail "gap: the build after another edit of a package failed"; }
 [ -e .lake/leap/ready.pid ] || { cat "$work/gap-ready.log" >&2; fail "gap: the build of a new dependency set left nothing to make ready"; }
 settle
+plan_of Root
 [ ! -e "$work/side-ran" ] || { cat .lake/leap/ready.log >&2; fail "gap: a job of a library that was not asked for ran after the build"; }
 # The image of them all has modules that the workspace now has none of (Many's own) or has as its own (Many): the language server serves files over it,
 # and then, over what these share, one that imports the module of its own; a build does, too.
@@ -779,21 +786,27 @@ stop
 leap build --offline Proof > "$work/background-offline.log" 2>&1 || { cat "$work/background-offline.log" >&2; fail "background: the offline build reading a proof failed"; }
 no_cache_failure "$work/background-offline.log"
 ! grep -q "building it from source" "$work/background-offline.log" || { cat "$work/background-offline.log" >&2; fail "background: the offline build evicted an artifact"; }
+# own_library: a library of the workspace that is no default target, of as many modules as an image of the dependencies' set needs, over a part of Dep.
+own_library() {
+  local i
+  mkdir Own
+  printf '\nlean_lib Own\n' >> lakefile.lean
+  for i in $(seq 16); do
+    printf 'import Dep.Basic\n\ntheorem Own.val%s : Dep.val = 41 := rfl\n' "$i" > "Own/M$i.lean"
+    printf 'import Own.M%s\n' "$i"
+  done > Own.lean
+}
 # 8a. A project of as many modules as an image of these needs, over a part of the package: once the downloaded artifacts are whole, a build over
 # the package's image leaves the image of the dependencies' own set to be made apart from it, once, with no request, though the set was made of
 # the prefixes; the builds after it, also those after an edit of the root file alone, are over that image.
 printf 'import Dep.Basic\n\ntheorem Root.val : Dep.val = 41 := rfl\n' > "$work/producer-ws/Root.lean"
 consumer own-image
 cp "$work/ws/Root.lean" "$work/producer-ws/Root.lean"
-mkdir Own
-printf '\nlean_lib Own\n' >> lakefile.lean
-for i in $(seq 16); do
-  printf 'import Dep.Basic\n\ntheorem Own.val%s : Dep.val = 41 := rfl\n' "$i" > "Own/M$i.lean"
-  printf 'import Own.M%s\n' "$i"
-done > Own.lean
+own_library
 n=$(images)
 leap build Own > "$work/own-image.log" 2>&1 || { cat "$work/own-image.log" >&2; fail "own-image: the first build failed"; }
 settle
+plan_of Own
 [ "$(partial)" = 0 ] || fail "own-image: $(partial) artifacts still partial after the background completion"
 [ "$(set_links_partial)" -gt 0 ] || fail "own-image: the dependency set links no prefix, which the image is to be made from"
 stop
@@ -808,10 +821,20 @@ for i in 1 2 3; do
     [ "$(images)" = "$n" ] || fail "own-image: the image was made before its maker was ended"
   fi
   settle
+  plan_of Own
   no_cache_failure "$work/own-image$i.log"
   ! grep -q "building it from source\|Built \(Dep\|Base\)\b" "$work/own-image$i.log" || { cat "$work/own-image$i.log" >&2; fail "own-image: build $i built a downloaded module"; }
 done
 [ "$(images)" = $((n + 1)) ] || { cat "$work/own-image"?.log .lake/leap/ready.log >&2; fail "own-image: $(images) images after the builds, not $((n + 1))"; }
+
+# The same build in a fresh home, which downloads the packages itself, with the modules that the workspace doesn't import: their plan isn't the build's.
+consumer own-download --none
+own_library
+leap build Own > "$work/own-download.log" 2>&1 || { cat "$work/own-download.log" >&2; fail "own-download: the build failed"; }
+plan_of Own
+grep -q "^downloaded dep " "$work/own-download.log" || { cat "$work/own-download.log" >&2; fail "own-download: the build did not download the package"; }
+settle
+plan_of Own
 
 # 8b. A module of a dependency that the workspace did not import at the get: a package comes whole, so that a build that comes to import it
 # takes it from the cache, without the server and with a home that cannot be written.

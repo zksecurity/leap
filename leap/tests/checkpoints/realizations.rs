@@ -1901,6 +1901,23 @@ fn restored_states_forget_reused_realizations() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/reused_realizations_after_restore.lean"))]);
 }
 
+/// A Lean task that pauses goes on with the elaborator it works for, not with the one of a scope open by then, such as a
+/// command's linters, and one that is logged goes on before its declaration's terms go.
+#[test]
+fn tasks_go_on_in_the_scope_they_work_for() {
+    let project = fixture(&[
+        ("Aeneas", include_str!("../fixtures/tasks_in_scopes_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/tasks_in_scopes.lean")),
+    ]);
+    for width in ["0", "2"] {
+        let out = project.0.join(width);
+        let stderr = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        assert_eq!(statuses(&out, &stderr), ["Aeneas", "AeneasMeta"], "{width}: {stderr}");
+        let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
+        assert_eq!(messages, include_str!("../fixtures/tasks_in_scopes.messages"), "{width}");
+    }
+}
+
 /// The equations of a `match` are proved where a sparse `casesOn` is applied to an offset such as `n + 1`, a constructor application.
 #[test]
 fn a_match_with_a_literal_and_an_offset_has_its_equations() {
@@ -3186,4 +3203,49 @@ run_meta do
         ],
         "unexpected stock build 2 probes: {stock_p2:?}"
     );
+}
+
+/// Two modules whose theorems, elaborated synchronously, asked for the induction principle of an imported function each
+/// export it as an axiom, as any declaration's request does: a `module` that imports both is refused, as by Lean.
+#[test]
+fn import_refuses_principles_that_synchronous_proofs_realized_twice() {
+    let importer = "CompPoly";
+    let asks = |theorem: &str| format!("module\npublic import CompPoly.Bivariate.Bytes\npublic section\nset_option Elab.async false in\n\
+        theorem {theorem} : True := by have := @countdown.induct; trivial\n");
+    let project = fixture_header_references(&[
+        ("CompPoly.Bivariate.Bytes", "module\n@[expose] public section\ndef countdown (n : Nat) : Nat := if n = 0 then 0 else countdown (n - 1)\n\
+            termination_by n\ndecreasing_by all_goals (simp_wf; omega)\n"),
+        ("CompPoly.Bivariate.CMvEquiv", &asks("first")),
+        ("CompPoly.Bivariate.Kronecker", &asks("second")),
+        (importer, "module\nimport CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Bivariate.Kronecker\n"),
+    ]);
+    let out = project.0.join("out");
+    let stderr = run_build_header_references(&project, &out, importer, &[]);
+    let all = rows(&out);
+    for dep in ["CompPoly.Bivariate.Bytes", "CompPoly.Bivariate.CMvEquiv", "CompPoly.Bivariate.Kronecker"] {
+        let r = all.iter().find(|r| r["module"] == dep).unwrap_or_else(|| panic!("{dep}: {stderr}"));
+        assert_eq!((&r["status"], &r["onStandIns"]), (&"built".into(), &false.into()), "{r}\n{stderr}");
+    }
+    let row = all.into_iter().find(|r| r["module"] == importer).unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!((&row["status"], &row["stage"]), (&"failed".into(), &"import".into()), "{row}\n{stderr}");
+    assert_eq!(row["reason"], "import CompPoly.Bivariate.Kronecker failed, environment already contains 'countdown.induct' \
+        from CompPoly.Bivariate.CMvEquiv", "{row}");
+}
+
+/// The records of induction principles (`funIndInfoExt`) that a module exports, by the kind of declaration that asks
+/// for the principle, of its own functions and of imported ones: the unary helper's principle has one unless only
+/// theorems' proofs asked. Their importer reads the same from the files, whichever process elaborated the proofs.
+#[test]
+fn induction_principle_records_by_asking_declaration() {
+    let files = [
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/induction_records_producer.lean")),
+        ("CompPoly.Data.Bytes.Bias", include_str!("../fixtures/induction_records_consumer.lean")),
+        ("CompPoly", include_str!("../fixtures/induction_records_root.lean")),
+    ];
+    let project = check_project(&files);
+    let out = project.0.join("readers");
+    let stderr = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
+    assert_eq!(statuses(&out, &stderr), files.map(|(name, _)| name), "{stderr}");
+    // The seven asynchronous theorems of the producer, and those of the consumer.
+    assert_eq!(stderr.matches("proof reader: completed=7 resumed=0 ").count(), 2, "{stderr}");
 }

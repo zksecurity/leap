@@ -89,7 +89,7 @@ impl<C: Core> Elab<C> {
 
     /// The identifier `x.f`: the field `f` of the variable `x`, with `x`'s macro scopes.
     pub(super) fn ds_field(&mut self, x: &Syntax, f: Name) -> Syntax {
-        let n = x.ident_name().expect("an identifier");
+        let n = x.get_id();
         let names = &mut self.m.st().names;
         let base = names.erase_macro_scopes(n);
         let scopes = names.strip_prefix(base, n);

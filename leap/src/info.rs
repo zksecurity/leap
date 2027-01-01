@@ -472,6 +472,34 @@ pub struct ProjInfo {
     pub from_class: bool,
 }
 
+/// Lean's `Match.Overlaps`: for each alternative that others may overlap those others, both in the order in which Lean inserts
+/// them. The trees of Lean's table have their shape from that order, which an importer can see.
+pub type Overlaps = Vec<(u32, Vec<u32>)>;
+
+/// Lean's `Overlaps.insert`.
+pub fn insert_overlap(overlaps: &mut Overlaps, overlapping: usize, overlapped: usize) {
+    let (overlapping, overlapped) = (overlapping as u32, overlapped as u32);
+    match overlaps.iter_mut().find(|(i, _)| *i == overlapped) {
+        Some((_, js)) => if !js.contains(&overlapping) { js.push(overlapping) },
+        None => overlaps.push((overlapped, vec![overlapping])),
+    }
+}
+
+/// Lean's `Overlaps.overlapping`: in ascending order.
+pub fn overlapping(overlaps: &[(u32, Vec<u32>)], overlapped: usize) -> Vec<usize> {
+    let mut js: Vec<usize> = overlaps.iter().filter(|(i, _)| *i as usize == overlapped).flat_map(|(_, js)| js.iter().map(|&j| j as usize)).collect();
+    js.sort_unstable();
+    js
+}
+
+/// `overlaps` with everything in ascending order, as `LeapMeta.matcherRecord` writes stock's.
+pub fn sorted_overlaps(overlaps: &[(u32, Vec<u32>)]) -> Overlaps {
+    let mut sorted = overlaps.to_vec();
+    for (_, js) in &mut sorted { js.sort_unstable(); }
+    sorted.sort_unstable();
+    sorted
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MatcherInfo {
     pub num_params: u32,
@@ -483,7 +511,7 @@ pub struct MatcherInfo {
     pub discr_hnames: Vec<Option<Name>>,
     /// For each alternative that earlier ones overlap, the indices of those earlier alternatives (Lean's
     /// `Overlaps`: an overlapped alternative to the alternatives overlapping it).
-    pub overlaps: Vec<(u32, Vec<u32>)>,
+    pub overlaps: Overlaps,
 }
 
 /// A matcher alternative: its fields, its overlap hypotheses, and whether it takes a `Unit` thunk (no fields).

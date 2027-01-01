@@ -1,0 +1,1 @@
+- `rw … at h` no longer fails with "unknown free variable" when the rewritten hypothesis mentions a placeholder whose context has a later hypothesis ([#1812](https://github.com/zksecurity/leap/issues/1812)).

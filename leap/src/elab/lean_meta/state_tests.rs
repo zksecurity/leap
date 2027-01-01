@@ -1422,7 +1422,8 @@ fn isolated_indices_leave_the_callers_numbering() {
     let mut isolated = caller.isolated(3, &crate::meta::Undone::default());
     assert_eq!(isolated.get(2), Some(2));
     assert_eq!(isolated.reserve(5, isolated.next, |id| id == 3), 4);
-    assert_eq!((isolated.get(3), isolated.get(4)), (Some(2), Some(3)));
+    // The undone one has the number that the live one after it gets again.
+    assert_eq!((isolated.get(3), isolated.get(4)), (Some(3), Some(3)));
     isolated.set(1, 7);
     assert_eq!(isolated.get(1), Some(7));
     // The caller has none of the isolated context's indices.
@@ -2663,7 +2664,8 @@ fn a_diagnostic_context_keeps_its_counters_and_depths() {
         let past = levels.iter().map(|l| rt.host.sync.level_indices.get(l.0).unwrap() + 1).max().unwrap();
         let mut made = Vec::new();
         for (counters, depth, level_assign_depth) in [(first, 0, 0), (first, 2, 1), ((first.0 + 40, first.1 + 50), 2, 1), ((0, 0), 1, 1), (first, 0, 0)] {
-            replace_projection_counters(rt, counters);
+            let counter = |live| Counter { live, undone: 0 };
+            replace_projection_counters(rt, (counter(counters.0), counter(counters.1)));
             let variables = crate::meta::projection::Metavariables { depth, level_assign_depth, levels: levels.clone(), ..Default::default() };
             let context = diagnostic_context(rt, variables).unwrap();
             made.push((context, [counters.0, counters.1.max(past), depth as usize, level_assign_depth as usize]));

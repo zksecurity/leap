@@ -75,7 +75,7 @@ pub struct ElabSaved<C: Core> {
     synth_refs: super::SynthRefs,
     stuck_tc_mvars: super::StuckTCMVars,
     mvar_errors: super::mvar_errors::MVarErrors,
-    level_names: usize,
+    level_names: super::level_names::LevelNames,
     next_param_idx: u32,
     let_recs: usize,
     info_assignment: super::info_tree::InfoAssignment,
@@ -123,7 +123,7 @@ pub(super) struct ElabBranch<S> {
     synth: super::Synth,
     synth_refs: super::SynthRefs,
     stuck_tc_mvars: super::StuckTCMVars,
-    level_names: Vec<Name>,
+    level_names: super::level_names::LevelNames,
     let_recs: Vec<Vec<super::let_rec::LetRecToLift>>,
     next_param_idx: u32,
     messages: super::log::MessageLog,
@@ -148,7 +148,7 @@ pub(crate) struct TaskTerm {
     synth: super::Synth,
     synth_refs: super::SynthRefs,
     stuck_tc_mvars: super::StuckTCMVars,
-    level_names: Vec<Name>,
+    level_names: super::level_names::LevelNames,
     let_recs: Vec<Vec<super::let_rec::LetRecToLift>>,
     next_param_idx: u32,
     mvar_errors: super::mvar_errors::MVarErrors,
@@ -184,7 +184,6 @@ pub(crate) struct TaskTerm {
     aux_name_base: Name,
     aux_name_idx: usize,
     aux_name_parents: Vec<usize>,
-    scope_level_names: Vec<Name>,
     section_fvars: Vec<(Name, Expr)>,
     aux_rec_decls: std::rc::Rc<Vec<(u32, Name)>>,
     /// The namespace and `open`s that names resolve in, and whether the section is noncomputable.
@@ -291,7 +290,7 @@ impl<C: Core> Elab<C> {
             synth_refs: self.synth_refs.clone(),
             stuck_tc_mvars: self.stuck_tc_mvars.clone(),
             mvar_errors: self.mvar_errors.clone(),
-            level_names: self.level_names.len(),
+            level_names: self.level_names.clone(),
             next_param_idx: self.next_param_idx,
             let_recs: self.let_recs_to_lift.len(),
             info_assignment: self.info.assignment.clone(),
@@ -320,7 +319,7 @@ impl<C: Core> Elab<C> {
         self.synth_refs = s.synth_refs.clone();
         self.stuck_tc_mvars = s.stuck_tc_mvars.clone();
         self.mvar_errors = s.mvar_errors.clone();
-        self.level_names.truncate(s.level_names);
+        self.level_names = s.level_names.clone();
         self.next_param_idx = s.next_param_idx;
         self.let_recs_to_lift.truncate(s.let_recs);
     }
@@ -332,7 +331,6 @@ impl<C: Core> Elab<C> {
         let meta = self.m.snapshot(&base.meta);
         let lctx = self.m.lctx();
         let env = self.env_forward(&base.env);
-        let levels = self.level_names.split_off(base.level_names);
         let recs = self.let_recs_to_lift.split_off(base.let_recs);
         self.restore_elab(base);
         let result = f(self);
@@ -341,7 +339,6 @@ impl<C: Core> Elab<C> {
         self.m.set_lctx(lctx);
         self.replay_env(&env);
         self.restore_term_state(&current);
-        self.level_names.extend(levels);
         self.let_recs_to_lift.extend(recs);
         result
     }
@@ -451,6 +448,10 @@ impl<C: Core> Elab<C> {
         self.effects.parser.extend(f.effects.2.iter().cloned());
         self.effects.commands.extend(f.effects.3.iter().cloned());
         self.realized_undo.extend(f.realized.iter().copied());
+        // The main branch's realizations of theorems that proofs made first.
+        for undo in f.realized.iter().filter(|undo| undo.export.is_some()) {
+            self.m.set_const_export(undo.name, crate::modules::Exported::Axiom);
+        }
         self.replayed.extend(f.replayed.iter().copied());
         for &(n, branch, asynchronous) in &f.realized_now {
             if branch { self.branch_realized.insert(n); } else { self.branch_realized.remove(&n); }
@@ -527,7 +528,8 @@ impl<C: Core> Elab<C> {
         self.command.marked_meta.truncate(s.marked_meta);
         let mut undone = Vec::new();
         while self.realized_undo.len() > s.realized {
-            let super::RealizationUndo { name: n, branch, asynchronous, .. } = self.realized_undo.pop().expect("a realization mark past the checkpoint");
+            let super::RealizationUndo { name: n, branch, asynchronous, export, .. } = self.realized_undo.pop().expect("a realization mark past the checkpoint");
+            if let Some(export) = export { self.m.set_const_export(n, export); }
             if branch { self.branch_realized.insert(n); } else { self.branch_realized.remove(&n); }
             if asynchronous { self.command.async_realized.insert(n); } else { self.command.async_realized.remove(&n); }
             undone.push(n);
@@ -719,7 +721,7 @@ impl<C: Core> Elab<C> {
         if self.aux_rec_name(f).is_none() {
             return value;
         }
-        let source = self.parser_view.as_ref().map_or_else(|| "".into(), |view| view.src.clone());
+        let source = self.source_arc();
         let syntax = crate::expr::syntax_value::SyntaxValue::capture(stx, &self.m.st_ref().names, &source);
         let key = self.m.n("_recApp");
         let mut fields = vec![(key, crate::expr::KVal::Syntax(syntax.into()))];
@@ -903,7 +905,6 @@ impl<C: Core> Elab<C> {
             aux_name_base: self.aux_name_base,
             aux_name_idx: self.aux_name_idx,
             aux_name_parents: self.aux_name_parents.clone(),
-            scope_level_names: self.scope_level_names.clone(),
             section_fvars: self.section_fvars.clone(),
             aux_rec_decls: self.aux_rec_decls.clone(),
             names: (self.command.scope.ns, self.command.scope.opens.clone(), self.command.scope.noncomputable),
@@ -1021,7 +1022,7 @@ impl<C: Core> Elab<C> {
             term_reader, auto_bound, auto_bound_forbidden, in_pattern, holes_as_synthetic_opaque, ignore_tc_failures,
             save_rec_app_syntax, suppress_elab_errors, pattern_refinement, linter_realized,
             module_marks, aux_decls, module_aux_lemmas, module_matchers, command_aux_commits,
-            decl_name, decl_short, aux_name_base, aux_name_idx, aux_name_parents, scope_level_names,
+            decl_name, decl_short, aux_name_base, aux_name_idx, aux_name_parents,
             section_fvars, aux_rec_decls);
         swap(&mut self.let_recs_to_lift, &mut t.let_recs);
         // A scope that others share is copied when it is written.
@@ -1049,6 +1050,19 @@ impl<C: Core> Elab<C> {
             info_assignment: self.info.assignment.clone(),
             info_trees: Vec::new(),
         }
+    }
+
+    /// The state of a failed attempt since `base`, which [`Self::goto_failed_attempt`] goes to after others: a saved state can only
+    /// be gone back to. `trees` is how many info trees there were at `base`.
+    pub(super) fn failed_attempt(&self, base: &ElabSaved<C>, trees: usize) -> ElabBranch<C::Snap> {
+        ElabBranch { info_trees: self.info.trees[trees..].to_vec(), ..self.elab_branch(base) }
+    }
+
+    pub(super) fn goto_failed_attempt(&mut self, base: &ElabSaved<C>, trees: usize, attempt: &ElabBranch<C::Snap>) {
+        self.goto_elab(base, attempt);
+        self.info.assignment = attempt.info_assignment.clone();
+        self.info.trees.truncate(trees);
+        self.info.trees.extend(attempt.info_trees.iter().cloned());
     }
 
     pub(super) fn goto_elab(&mut self, base: &ElabSaved<C>, s: &ElabBranch<C::Snap>) {
@@ -1214,7 +1228,7 @@ impl<C: Core> Elab<C> {
         base: &ElabSaved<C>,
         results: &mut AppResults<C::Snap>,
     ) -> R<()> {
-        let n = id.ident_name().unwrap();
+        let n = id.get_id();
         // `resolveName`'s `CompletionInfo.id`.
         if self.info.enabled {
             self.push_info_leaf(super::info_tree::Info::IdCompletion { stx: id.clone(), id: n, dangling: false, lctx: self.m.lctx(), expected });

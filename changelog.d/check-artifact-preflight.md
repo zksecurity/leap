@@ -1,0 +1,1 @@
+- Sandboxed `leap check` and `lake check` now inspect build artifacts inside the decoder sandbox. Previously, the parent process could follow symlinks in the artifact set and create files outside the workspace.

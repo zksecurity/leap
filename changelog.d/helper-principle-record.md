@@ -1,0 +1,1 @@
+- A module that asks for the functional induction principle of a function by well-founded recursion with several arguments records the principle of its unary helper too, as stock Lean does, and a theorem with `Elab.async` off exports the principles it asks for as stock does ([#1747](https://github.com/zksecurity/leap/issues/1747)).

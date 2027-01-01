@@ -224,6 +224,8 @@ impl<C: Core> Elab<C> {
         }
         if !xs.is_empty() {
             self.goal_type(g);
+            let lctx = self.m.lctx();
+            for x in &mut xs { *x = self.m.local_fvar(lctx, *x).unwrap_or(*x); }
             let all = self.m.ctx_fvars(self.m.lctx());
             for y in all {
                 let d = self.m.fdecl(y);

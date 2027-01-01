@@ -295,3 +295,83 @@ fn declarations_that_are_taken_back_leave_nothing() {
         assert_eq!(messages("Back"), messages("Skip"), "{} after the others were taken back", kind.name);
     }
 }
+
+/// Repeated declarations in a dependency package (`lazy_deps.bin`'s `alike_repeated` path): identical theorems
+/// across dependency `module` files succeed, while copies differing in type, level parameters, `all`, or
+/// theorem-vs-unsafe-axiom, as well as a workspace clash on a listed dependency name, are refused.
+#[test]
+fn dependency_imports_of_two_declarations_of_a_name() {
+    let fixture = Project::temporary("name-clash-dep-imports");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let workspace = root.join("dep_imports");
+    clash_workspace(&workspace, "\n[[require]]\nname = \"dependency\"\npath = \"dependency\"\n");
+    std::fs::create_dir_all(workspace.join("dependency/D")).unwrap();
+    std::fs::write(
+        workspace.join("dependency/lakefile.toml"),
+        "name = \"dependency\"\n\n[[lean_lib]]\nname = \"D\"\nglobs = [\"D.+\"]\n",
+    )
+    .unwrap();
+
+    let dep_modules = [
+        ("PrivA", "module\nprivate theorem samePriv : 1 + 1 = 2 := rfl\npublic theorem samePub : 1 + 1 = 2 := rfl\n"),
+        ("PrivB", "module\nprivate theorem samePriv : 1 + 1 = 2 := by decide\npublic theorem samePub : 1 + 1 = 2 := by decide\n"),
+        ("DiffTyA", "theorem diffTy : 1 + 1 = 2 := rfl\n"),
+        ("DiffTyB", "theorem diffTy : 1 + 1 = 3 → True := fun _ => trivial\n"),
+        ("DiffLpA", "universe u\ntheorem diffLp : PUnit.{u + 1} = PUnit.{u + 1} := rfl\n"),
+        ("DiffLpB", "universe v\ntheorem diffLp : PUnit.{v + 1} = PUnit.{v + 1} := rfl\n"),
+        ("DiffAllA", "import Lean\nopen Lean\nrun_meta do\n  addDecl (.thmDecl { name := `diffAll, levelParams := [], type := mkConst ``True, value := mkConst ``True.intro, all := [`diffAll, `diffAll2] })\n"),
+        ("DiffAllB", "theorem diffAll : True := trivial\n"),
+        ("ThmAxA", "theorem thmAx : 1 + 1 = 2 := rfl\n"),
+        ("ThmAxB", "axiom thmAx : 1 + 1 = 2\n"),
+        ("ThmUnsafeA", "theorem thmUnsafe : 1 + 1 = 2 := rfl\n"),
+        ("ThmUnsafeB", "unsafe axiom thmUnsafe : 1 + 1 = 2\n"),
+    ];
+    for (name, body) in dep_modules {
+        std::fs::write(workspace.join(format!("dependency/D/{name}.lean")), body).unwrap();
+    }
+
+    let ws_modules = [
+        ("UseAlike", "import D.PrivA\nimport D.PrivB\n#check samePub\n"),
+        ("UseDiffTy", "import D.DiffTyA\nimport D.DiffTyB\n#check diffTy\n"),
+        ("UseDiffLp", "import D.DiffLpA\nimport D.DiffLpB\n#check @diffLp\n"),
+        ("UseDiffAll", "import D.DiffAllA\nimport D.DiffAllB\n#check diffAll\n"),
+        ("UseThmAx", "import D.ThmAxA\nimport D.ThmAxB\n#check thmAx\n"),
+        ("UseThmUnsafe", "import D.ThmUnsafeA\nimport D.ThmUnsafeB\n#check thmUnsafe\n"),
+        ("WsClash", "theorem samePub : True := trivial\n"),
+        ("UseWsClash", "import D.PrivA\nimport D.PrivB\nimport S.WsClash\n#check samePub\n"),
+    ];
+    for (name, body) in ws_modules {
+        std::fs::write(workspace.join(format!("S/{name}.lean")), body).unwrap();
+    }
+
+    let mut command = Command::new(&leap);
+    command
+        .current_dir(&workspace)
+        .args(["build"])
+        .env("HOME", &home)
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .env_remove("LEAP_BUILD_CACHE");
+    let out = run_fixture_command(&mut command);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    let lines: std::collections::HashSet<&str> = text.lines().collect();
+    for ok in ["S.UseAlike", "S.UseThmAx", "S.WsClash"] {
+        assert!(!text.contains(&format!("error: {ok}:")) && !lines.contains(format!("- {ok}").as_str()), "{ok}:\n{text}");
+    }
+    for (module, bad_imp, decl, first_imp) in [
+        ("S.UseDiffTy", "D.DiffTyB", "diffTy", "D.DiffTyA"),
+        ("S.UseDiffLp", "D.DiffLpB", "diffLp", "D.DiffLpA"),
+        ("S.UseDiffAll", "D.DiffAllB", "diffAll", "D.DiffAllA"),
+        ("S.UseThmUnsafe", "D.ThmUnsafeB", "thmUnsafe", "D.ThmUnsafeA"),
+        ("S.UseWsClash", "S.WsClash", "samePub", "D.PrivA"),
+    ] {
+        let refusal = format!("error: {module}: import {bad_imp} failed, environment already contains '{decl}' from {first_imp}");
+        assert!(lines.contains(refusal.as_str()), "missing {refusal}\n{text}");
+        assert!(lines.contains(format!("- {module}").as_str()), "missing failure summary for {module}\n{text}");
+    }
+}

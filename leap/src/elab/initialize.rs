@@ -83,8 +83,10 @@ impl<C: Core> Elab<C> {
     /// `with_decl_name% id e` (Lean's `elabWithDeclName`): `e` elaborated as part of the declaration `id`, its
     /// auxiliary declarations named after it; `with_decl_name% ?id e` takes `id` in the current namespace.
     pub(super) fn elab_with_decl_name(&mut self, stx: &Syntax, expected: Option<crate::expr::Expr>) -> R<crate::expr::Expr> {
-        let id = stx.arg(2).ident_name().unwrap_or(Name::ANON);
+        let id = stx.arg(2).get_id();
         let id = if stx.arg(1).nargs() == 0 { id } else { self.m.st().names.append(self.command.scope.ns, id) };
+        // No name here stands for no declaration. One that isn't typed yet leaves the declaration around it.
+        let id = if id.is_anon() { self.decl_name } else { id };
         let saved = std::mem::replace(&mut self.decl_name, id);
         let r = self.with_save_parent_decl_info_context(id, |e| e.with_aux_name_base(id, |e| e.elab(&stx.arg(3), expected)));
         self.decl_name = saved;
@@ -99,16 +101,16 @@ impl<C: Core> Elab<C> {
     /// column in characters).
     pub(super) fn elab_panic(&mut self, stx: &crate::syntax::Syntax, expected: Option<crate::expr::Expr>) -> R<crate::expr::Expr> {
         let pos = stx.head_pos().unwrap_or(0) as usize;
-        let (line, col) = match &self.parser_view {
-            Some(v) => {
-                let before = &v.src[..pos.min(v.src.len())];
-                let line = before.matches('\n').count() + 1;
-                let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count());
-                (line, col)
-            }
-            None => (1, 0),
+        let src = self.source_text();
+        let (line, col) = if !src.is_empty() {
+            let before = &src[..pos.min(src.len())];
+            let line = before.matches('\n').count() + 1;
+            let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count());
+            (line, col)
+        } else {
+            (1, 0)
         };
-        let module = self.m.st_ref().names.module_text(self.module);
+        let module = self.m.st_ref().names.module_text(self.main_module());
         let arg = stx.arg(1);
         let (line, col) = (self.ds_num(line as u64), self.ds_num(col as u64));
         let m = self.ds_str(&module);
@@ -190,6 +192,7 @@ impl<C: Core> Elab<C> {
         // declaration's terms and metavariables are not carried into the commands after it, whose runs of Lean code
         // would otherwise take them in.
         self.reset();
+        self.begin_errors_so_far();
         self.end_of_input = false;
         self.m.begin_heartbeats();
         self.begin_command_records();

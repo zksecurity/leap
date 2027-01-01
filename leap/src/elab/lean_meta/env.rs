@@ -2336,10 +2336,20 @@ pub(super) fn cap_env_to_lsp_snapshot<C: Core>(
 /// initialized via `realize::active_environment`).
 fn build_module_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name, with_async_consts: bool) -> R<(State, bool)> {
     if let Some(mut env) = realize::active_environment(rt, module) {
-        if let Some(states) = rt.host.exts.states.forwarded_exts.clone()
-            && !Env::of(env.ref_handle()).map(|e| e.exts())?.same(states.ref_handle())
-        {
-            env = State::from(with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env.ref_handle(), |kernel| replace_field(kernel, 3, states.into_obj())));
+        let checked = Env::of(env.ref_handle())?;
+        let states = rt.host.exts.states.forwarded_exts.clone().filter(|s| !checked.exts().same(s.ref_handle()));
+        let header = rt.host.exts.states.forwarded_header.clone().filter(|h| !checked.kernel().field(7).same(h.ref_handle()));
+        if states.is_some() || header.is_some() {
+            env = State::from(with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env.ref_handle(), |kernel| {
+                let mut kernel = kernel.copy_ctor();
+                if let Some(states) = states {
+                    kernel.set(3, states.into_obj());
+                }
+                if let Some(header) = header {
+                    kernel.set(7, header.into_obj());
+                }
+                kernel
+            }));
         }
         return Ok((env, false));
     }
@@ -3630,6 +3640,10 @@ impl<'a> Env<'a> {
     pub(super) fn header(self) -> Ref<'a, lean::EnvironmentHeader> {
         self.kernel.downcast::<lean::KernelEnvironment>().expect("resolved kernel environment").header()
     }
+    /// The Lean `EnvironmentHeader.mainModule` name of this environment.
+    pub(super) fn main_module(self) -> Ref<'a, lean::Name> {
+        self.header().main_module()
+    }
     /// Whether this environment uses Lean's module system.
     pub(super) fn is_module(self) -> bool { self.header().is_module() }
 }
@@ -3681,11 +3695,20 @@ pub(super) fn completed_environment<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, e
 }
 
 
+/// Whether the active `run_in_command_scope` is an import root (`IO.processCommands` / `importModules`).
+pub(super) fn in_active_import_root<C: Core>(rt: &Rt<H<C>>) -> bool {
+    let id = rt.host.exts.realizations.command_scope();
+    id != 0 && realize::in_import_root(rt, id)
+}
+
 /// Whether Lean code's elaboration in `env` (borrowed) runs on the native elaborator: in an environment of the build's
-/// own, not of an import root a running program's `importModules` made, which its own Lean frontend elaborates in, and
-/// not one that keeps constants of a discarded branch (an `example`'s matcher), which the engine does not have.
+/// own, or in an active import-root `run_in_command_scope` with extensions loaded, and not one that keeps constants of
+/// a discarded branch (an `example`'s matcher), which the engine does not have.
 pub(super) fn elaborates_natively<C: Core>(rt: &Rt<H<C>>, env: Env<'_>) -> bool {
-    env.engine() && !realize::in_import_root(rt, env.scope()) && !rt.host.exts.sees_discarded(env)
+    env.engine()
+        && (!realize::in_import_root(rt, env.scope())
+            || (rt.host.exts.realizations.command_scope() == env.scope() && realize::extensions_loaded(rt)))
+        && !rt.host.exts.sees_discarded(env)
 }
 
 
@@ -4513,7 +4536,7 @@ fn sync_forwarded_declarations<C: Core>(rt: &mut Rt<H<C>>) {
 /// `names`, starting from the module's extension states `before`: a new constants epoch, at which the caller's
 /// environment sees them, what Lean code added under the command and the extension states it left; an earlier
 /// environment sees none of it ([`end_forwarded`]).
-pub fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, names: &[Name], states: State,
+pub fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, names: &[Name], states: State, header: Option<State>,
     state: Ref<'_, lean_rt::view::StRef<lean_rt::views::CommandState>>) -> R<usize> {
     let parent = state.with_value(rt, |st| Env::lean(st.env()).epoch());
     let module = rt.elab().module;
@@ -4527,6 +4550,9 @@ pub fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, nam
         with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env, |kernel| {
             let mut kernel = replace_field(kernel, 0, consts);
             kernel.set(3, states.into_obj());
+            if let Some(header) = header {
+                kernel.set(7, header.into_obj());
+            }
             kernel
         })
     })?;
@@ -4534,16 +4560,36 @@ pub fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, nam
     Ok(epoch)
 }
 
-/// Use the caller's explicit extension states when a forwarded command runs Lean code.
+/// Record a changed `EnvironmentHeader` (such as `setMainModule`) from Lean code inside an active
+/// import-root forwarded command so subsequent native operations, callbacks, and `Command.State.env` see it.
+pub(super) fn carry_forwarded_header<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) {
+    let Some(cur) = &rt.host.exts.states.forwarded_header else { return };
+    let new_header = env.kernel().field(7);
+    if new_header.same(cur.ref_handle()) {
+        return;
+    }
+    rt.host.exts.states.forwarded_header = Some(State::of(new_header));
+    rt.host.exts.clear_envs();
+    let main_mod = super::syntax::native_name_ref(&mut rt.host, env.main_module());
+    let is_mod = env.is_module();
+    let el = rt.elab();
+    el.main_module = Some(main_mod);
+    el.module_file = is_mod;
+}
+
+/// Use the caller's explicit extension states (and header in an import-root command scope) when a forwarded
+/// command runs Lean code.
 pub(super) fn with_forwarded_extensions<C: Core, T>(
-    rt: &mut Rt<H<C>>, states: State, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
-) -> R<(T, State)> {
+    rt: &mut Rt<H<C>>, states: State, header: Option<State>, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
+) -> R<(T, State, Option<State>)> {
     let outer = rt.host.exts.states.forwarded_exts.replace(states);
+    let outer_header = std::mem::replace(&mut rt.host.exts.states.forwarded_header, header);
     rt.host.exts.clear_envs();
     let result = f(rt);
     let states = std::mem::replace(&mut rt.host.exts.states.forwarded_exts, outer).expect("forwarded extension states");
+    let header = std::mem::replace(&mut rt.host.exts.states.forwarded_header, outer_header);
     rt.host.exts.clear_envs();
-    result.map(|value| (value, states))
+    result.map(|value| (value, states, header))
 }
 
 /// Run native elaboration in the caller's Core state reference `state`. Nested Lean code reads the caller's
@@ -4552,12 +4598,28 @@ pub(super) fn with_forwarded_extensions<C: Core, T>(
 pub(super) fn with_caller_extensions<C: Core, T>(
     rt: &mut Rt<H<C>>, state: CoreRef<'_>, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
 ) -> R<T> {
-    let states = state.with_value(rt, |st| Env::of(st.env()).map(|e| State::of(e.exts())))?;
-    let (value, states) = with_forwarded_extensions(rt, states, f)?;
-    let changed = state.with_value(rt, |st| Env::of(st.env()).map(|e| e.exts()).map(|exts| !exts.same(states.ref_handle())))?;
-    if changed {
+    let (states, header) = state.with_value(rt, |st| {
+        Env::of(st.env()).map(|e| (State::of(e.exts()), in_active_import_root(rt).then(|| State::of(e.kernel().field(7)))))
+    })?;
+    let (value, states, header) = with_forwarded_extensions(rt, states, header, f)?;
+    let (exts_changed, header_changed) = state.with_value(rt, |st| {
+        Env::of(st.env()).map(|e| (
+            !e.exts().same(states.ref_handle()),
+            header.as_ref().is_some_and(|h| !e.kernel().field(7).same(h.ref_handle())),
+        ))
+    })?;
+    if exts_changed || header_changed {
         let owner = rt.tasks.owner_id();
-        update_state_environment(rt, state, |rt, env| with_env_kernel(&mut rt.host.exts, owner, env, |kernel| replace_field(kernel, 3, states.into_obj())))?;
+        update_state_environment(rt, state, |rt, env| with_env_kernel(&mut rt.host.exts, owner, env, |kernel| {
+            let mut kernel = kernel.copy_ctor();
+            if exts_changed {
+                kernel.set(3, states.into_obj());
+            }
+            if header_changed && let Some(header) = header {
+                kernel.set(7, header.into_obj());
+            }
+            kernel
+        }))?;
     }
     Ok(value)
 }
@@ -6741,10 +6803,11 @@ fn environment_contains_miss<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref
         let n = super::syntax::native_name_ref(&mut rt.host, name);
         if !skip_realize {
             if contains_any_named(rt, env, name, n)? == 1 { return Ok(1); }
-            // `findAsyncConst?`'s `allRealizations`: a reserved name the module realized, on whichever branch and
-            // whatever the environment exports, keyed on it or made by the realization of another key.
+            // `findAsyncConst?`'s `allRealizations`: a name reserved in the environment's view that the module realized, on
+            // whichever branch, keyed on it or made by the realization of another key.
             let e = rt.elab();
-            return Ok((e.realization_of(n).is_some() && e.reserved_name(n).is_some()) as u64);
+            if e.realization_of(n).is_none() { return Ok(0); }
+            return Ok(e.is_reserved_in(n, env.exporting()) as u64);
         }
         contains_in_named(rt, env, name, n)
     });
@@ -7053,6 +7116,50 @@ pub(super) fn lean_module_idx<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> R<Optio
         memo.record_recent(addr, r);
     }
     Ok(r)
+}
+
+/// Extract `<Mod>` from a Lean private declaration name `_private.<Mod>.0.<rest>`, matching `LeapMeta.privateModule?`.
+fn private_module_name(mut n: Ref<'_, lean::Name>) -> Option<Obj<lean::Name>> {
+    fn strip_root_private(n: Ref<'_, lean::Name>) -> Option<Obj<lean::Name>> {
+        match n.view() {
+            lean::NameView::Anonymous => None,
+            lean::NameView::Str(s) => {
+                if matches!(s.pre().view(), lean::NameView::Anonymous) {
+                    (s.str().as_str() == "_private").then(|| lean_rt::name::anonymous().to_owned())
+                } else {
+                    Some(Obj::<lean::Name>::str(strip_root_private(s.pre())?, s.str().to_owned()))
+                }
+            }
+            lean::NameView::Num(num) => Some(Obj::<lean::Name>::num(strip_root_private(num.pre())?, num.i().to_owned())),
+        }
+    }
+    loop {
+        match n.view() {
+            lean::NameView::Anonymous => return None,
+            lean::NameView::Str(s) => n = s.pre(),
+            lean::NameView::Num(num) => {
+                if num.i().to_machine::<u64>() == Some(0)
+                    && let Some(m) = strip_root_private(num.pre())
+                {
+                    return Some(m);
+                }
+                n = num.pre();
+            }
+        }
+    }
+}
+
+/// Whether `n` (borrowed Lean `Name`) is declared by one of the current module's imports, including a `private`
+/// declaration `_private.<Mod>.0.*` (matching `LeapMeta.moduleOptions`).
+pub(super) fn plugin_owns_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> R<bool> {
+    if lean_module_idx(rt, n)?.is_some() {
+        return Ok(true);
+    }
+    let Ok(name) = n.downcast::<lean::Name>() else { return Ok(false) };
+    let Some(priv_mod) = private_module_name(name) else { return Ok(false) };
+    let mod_name = super::syntax::native_name_ref(&mut rt.host, priv_mod.borrow().erase());
+    let module = rt.elab().module;
+    Ok(imported(rt, module)?.by_native_module.contains_key(&mod_name))
 }
 
 /// A declaration as held by the first importing part. When parts disagree on its form,
@@ -13193,10 +13300,11 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
     let mut cold_levels: [Vec<(String, Obj)>; 3] = Default::default();
     let mut legacy_ir: Vec<(String, Obj)> = Vec::new();
     let current = rt.elab().m.st_ref().names.module_text(module);
-    // Decode the original journal entries with their Lean payloads.
+    // Decode the original journal entries with their Lean payloads. The journal has the entries of proofs' branches too.
     let mut by_extension: FxHashMap<String, Vec<State>> = FxHashMap::default();
     let use_order = &order.uses;
     for rec in order.ordered(super::records_of(&current, 0), |entry| entry.id as usize) {
+        if !rt.elab().command.exports_entry(&rec.record) { continue; }
         let entries = record_entries(rt, env, &rec)?;
         let entries = entries.ref_handle();
         for j in 0..entries.array_size() {
@@ -18341,6 +18449,9 @@ fn invalidate_after_initializers<C: Core>(
                 rt.host.exts.dependency_states.retain(|&(_, j), _| j != i && Some(j) != parser_i);
             }
             rt.host.exts.imported_states.retain(|&(_, j), _| j != i && Some(j) != parser_i);
+            if realize::in_import_root(rt, rt.host.exts.realizations.active()) {
+                super::invalidate_keyed_tables(rt);
+            }
         }
         InitInvalidation::All => {
             rt.host.exts.scoped_imports.clear();
@@ -18355,6 +18466,7 @@ fn invalidate_after_initializers<C: Core>(
             rt.host.exts.registries.clear();
             rt.host.exts.envs.clear();
             rt.host.exts.resolve_env = None;
+            super::invalidate_keyed_tables(rt);
         }
     }
     forget_states(rt);
@@ -19580,11 +19692,13 @@ lean_rt::prim! {
     fn process_commands_incrementally[C: Core](rt: H<C>, input: Obj, parser_state: Obj, command_state: Obj, old: Obj,
         w: Erased) -> Obj {
         if old.borrow().is_scalar() {
-            return realize::run_in_command_scope(rt, command_state, |rt, command_state| {
+            return realize::run_in_command_scope(rt, input, command_state, |rt, input, command_state| {
                 rt.fallback_fn((input, parser_state, command_state, old, w))
             });
         }
-        super::state::isolated(rt, |rt| rt.fallback_fn((input, parser_state, command_state, old, w)))
+        realize::without_command_scope(rt, |rt| {
+            super::state::isolated(rt, |rt| rt.fallback_fn((input, parser_state, command_state, old, w)))
+        })
     }
 }
 

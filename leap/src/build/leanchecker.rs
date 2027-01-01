@@ -1118,7 +1118,11 @@ fn replay_consts(
         res.map_err(|e| format!("while replaying declaration '{dname}':\n{e}"))
     }
 
+<<<<<<< HEAD
     // Literal checking requires the canonical Nat/ByteArray/String support constants before declarations
+=======
+    // Literal checking requires the canonical Nat/String support constants before declarations
+>>>>>>> origin/main
     // containing literals in the same module (e.g. `Init.Prelude`), so replay them first if present.
     for prelude_n in literal_support {
         replay_one(
@@ -2274,11 +2278,14 @@ mod tests {
                     unsafe_: false,
                 }],
                 unsafe_: false,
+<<<<<<< HEAD
                 is_impredicative: true,
                 is_k: true,
                 has_projections: false,
                 has_eta: false,
                 has_large_elim: false,
+=======
+>>>>>>> origin/main
             }],
         });
         input.declare(eq_ind).unwrap();

@@ -8667,6 +8667,7 @@ mod tests {
             const_index: &const_index,
             module_recs: &[crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 1, 0], _pad: 0 }],
             repeated: &[],
+            alike_repeated: &[],
             modules_txt: "LazyKernel\n",
             imports_txt: "\n",
             visibility_jsonl: "{\"module\":false,\"absent\":[],\"axioms\":[]}\n",

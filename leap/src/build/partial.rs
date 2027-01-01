@@ -626,12 +626,26 @@ fn complete_locked<F: AsRef<[u8]>>(cache: &Path, hash: &Hash, prefix_from: &Path
 /// downloaded once each, a run of frames adjacent in a pack by one range request, one run after another, each frame
 /// decompressed once, the frames of a run in parallel, and the artifacts completed from them. How many it completed.
 pub(crate) fn complete_all(cache: &Path, hashes: &[Hash]) -> Result<usize, CacheError> {
+    complete_batch(cache, hashes, false)
+}
+
+/// Unlike an arbitrary set of modules, every hash requested by the decoder must have a record.
+pub(super) fn complete_requested(cache: &Path, hashes: &[Hash]) -> Result<(), CacheError> {
+    complete_batch(cache, hashes, true).map(|_| ())
+}
+
+fn complete_batch(cache: &Path, hashes: &[Hash], require_records: bool) -> Result<usize, CacheError> {
     let fail = |hash: &Hash, cause: String| CacheError { artifact: *hash, module: None, theorem: None, cause };
     // By pack, by frame, the artifacts still partial.
     let mut by_pack: std::collections::BTreeMap<String, std::collections::BTreeMap<(u64, u64), Vec<Hash>>> = Default::default();
     let hashes: std::collections::BTreeSet<&Hash> = hashes.iter().collect();
     for hash in hashes {
-        let Some(record) = record(cache, hash).map_err(|e| fail(hash, e))? else { continue };
+        let Some(record) = record(cache, hash).map_err(|e| fail(hash, e))? else {
+            if require_records {
+                return Err(fail(hash, "no record of a partial artifact in the user's cache".into()));
+            }
+            continue;
+        };
         let path = crate::artifact::path(&cache.join("artifacts"), hash);
         let len = std::fs::metadata(&path).map_err(|e| fail(hash, format!("{}: {e}", path.display())))?.len();
         if len == record.cut {
