@@ -3904,7 +3904,14 @@ impl<C: Core> Meta<C> {
             }
             let t = std::time::Instant::now();
             let n = rt.init_order.len();
-            let kept = if allow_kept && fresh && program_order.is_none() && active_scope.is_none() {
+            // When `active_scope` is set on a fresh single-file run, `in_scope` includes every
+            // module in `runs` (and `dup_hit || link_hit` already fell back if any hidden module
+            // collided or was linked by an in-scope module), so the startup initializers run
+            // identically to an unrestricted run and can safely share the kept image.
+            let kept = if allow_kept && fresh && program_order.is_none() {
+                debug_assert!(active_scope.as_ref().is_none_or(|s| {
+                    runs.iter().enumerate().all(|(i, &r)| !r || s.get(i).copied().unwrap_or(false))
+                }));
                 kept_initialized::Kept::of(&rt, &runs, has_precompiled_in_runs)
             } else {
                 None

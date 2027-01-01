@@ -45,8 +45,8 @@ pub(super) struct Kept {
 
 impl Kept {
     /// Resolve the kept-initializer image location for this fresh startup run, or `None` when kept
-    /// initializers do not apply (program init order, restricted scope, precompiled startup plugins,
-    /// or `LEAP_NO_KEPT_INITS`).
+    /// initializers do not apply (program init order, precompiled startup plugins, or
+    /// `LEAP_NO_KEPT_INITS`).
     pub(super) fn of<C: Core>(
         rt: &Rt<MetaHost<C>>,
         runs: &[bool],
