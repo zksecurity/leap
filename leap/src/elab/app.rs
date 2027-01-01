@@ -1047,6 +1047,19 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    /// The state of a failed attempt since `base`, which [`Self::goto_failed_attempt`] goes to after others: a saved state can only
+    /// be gone back to. `trees` is how many info trees there were at `base`.
+    pub(super) fn failed_attempt(&self, base: &ElabSaved<C>, trees: usize) -> ElabBranch<C::Snap> {
+        ElabBranch { info_trees: self.info.trees[trees..].to_vec(), ..self.elab_branch(base) }
+    }
+
+    pub(super) fn goto_failed_attempt(&mut self, base: &ElabSaved<C>, trees: usize, attempt: &ElabBranch<C::Snap>) {
+        self.goto_elab(base, attempt);
+        self.info.assignment = attempt.info_assignment.clone();
+        self.info.trees.truncate(trees);
+        self.info.trees.extend(attempt.info_trees.iter().cloned());
+    }
+
     pub(super) fn goto_elab(&mut self, base: &ElabSaved<C>, s: &ElabBranch<C::Snap>) {
         self.restore_env(&base.env);
         self.m.goto(&base.meta, &s.meta);
@@ -1210,7 +1223,7 @@ impl<C: Core> Elab<C> {
         base: &ElabSaved<C>,
         results: &mut AppResults<C::Snap>,
     ) -> R<()> {
-        let n = id.ident_name().unwrap();
+        let n = id.get_id();
         // `resolveName`'s `CompletionInfo.id`.
         if self.info.enabled {
             self.push_info_leaf(super::info_tree::Info::IdCompletion { stx: id.clone(), id: n, dangling: false, lctx: self.m.lctx(), expected });

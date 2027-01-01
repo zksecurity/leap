@@ -489,7 +489,7 @@ fn check_file(e: &mut Elab<crate::meta::Meta>, ps: &mut Parsers, export: &Export
         // The elaborator's scope: its scope commands elaborated, `cmd` of `cmd in cmd'` until the command's end.
         let k = got.node_kind().map(|k| e.m.st.names.display(k)).unwrap_or_default();
         let saved = (k == "Lean.Parser.Command.in").then(|| e.command.scope.clone());
-        let scope_cmd = if saved.is_some() { got.args()[0].clone() } else { got.clone() };
+        let scope_cmd = if saved.is_some() { super::arg(&got, 0) } else { got.clone() };
         if SCOPE_KINDS.contains(&kind_of_stx(e, &scope_cmd).as_str()) {
             e.set_parser_view(ParserView { scope: fe.scope().clone(), aliases: aliases.clone(), src: fe.file.src.clone() });
             if let Err(x) = e.elab_command(&scope_cmd) {
@@ -632,7 +632,7 @@ fn kind_of_stx(e: &Elab<crate::meta::Meta>, stx: &Stx) -> String {
 fn unwrap_in(e: &mut Elab<crate::meta::Meta>, got: &Stx, want: &Value) -> (Stx, Value) {
     let k = e.m.st.names.of("Lean.Parser.Command.in");
     if got.node_kind() == Some(k) {
-        return unwrap_in(e, &got.args()[2], &want["c"][2]);
+        return unwrap_in(e, &super::arg(got, 2), &want["c"][2]);
     }
     (got.clone(), want.clone())
 }

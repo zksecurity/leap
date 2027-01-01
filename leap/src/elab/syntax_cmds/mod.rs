@@ -330,6 +330,16 @@ pub fn arg(stx: &Stx, i: usize) -> Stx {
     stx.args().get(i).cloned().unwrap_or(Stx::Missing)
 }
 
+/// Lean's `Syntax.getKind`.
+fn kind_of<H: Host>(h: &mut H, stx: &Stx) -> Name {
+    match stx {
+        Stx::Ident(..) => h.st().names.of("ident"),
+        Stx::Atom(_, v) => h.st().names.str(Name::ANON, v),
+        Stx::Missing => h.st().names.of("missing"),
+        Stx::Node(_, k, _) => *k,
+    }
+}
+
 /// Lean's `Syntax.isNone`: missing, or an empty null node.
 pub fn is_none<H: Host>(h: &H, stx: &Stx) -> bool {
     match stx {

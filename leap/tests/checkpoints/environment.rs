@@ -1579,6 +1579,67 @@ fn toml_workspace_needs_match_lake_options() {
     );
 }
 
+/// The configuration of a package written in Lean, once Lake has evaluated it, resolves another workspace without Lake: also with a library
+/// that needs another one first. Which one can depend on the package's place in the workspace, so it is evaluated anew at another place.
+#[test]
+fn needs_of_a_lean_package_resolve_in_another_workspace_without_lake() {
+    use std::fs;
+    let fixture = Project::temporary("lean_needs_again");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write("widgets/lakefile.lean", "import Lake\nopen Lake DSL System\n\npackage widgets where\n\ntarget stamp pkg : FilePath := do\n  let file := pkg.dir / \"stamp\"\n  \
+        buildFileUnlessUpToDate' file (IO.FS.writeFile file (toString __name__))\n  return .pure file\n\n@[default_target]\nlean_lib Widgets\n\nlean_lib Demos\n\nlean_lib Tools\n\n\
+        lean_lib Stamped where\n  needs := #[stamp, Demos]\n\nlean_lib Checks where\n  needs := if __name__ == Lean.Name.num `widgets 1 then #[Demos] else #[Tools]\n");
+    for (module, text) in [("Widgets", "def widget := 1\n"), ("Demos", "#eval \"the demos are built\"\n"), ("Tools", "#eval \"the tools are built\"\n"), ("Checks", "def check := 1\n"), ("Stamped", "def stamped := 1\n")] {
+        write(&format!("widgets/{module}.lean"), text);
+    }
+    write("other/lakefile.toml", "name = \"other\"\n");
+    let require = |name: &str| format!("[[require]]\nname = \"{name}\"\npath = \"../{name}\"\n\n");
+    // Lake takes the last requirement first: in the third workspace, the package has another one before it.
+    for (ws, requires) in [("first", require("widgets")), ("second", require("widgets")), ("third", require("widgets") + &require("other"))] {
+        write(&format!("{ws}/lakefile.toml"), &format!("name = \"{ws}\"\n\n{requires}[[lean_lib]]\nname = \"Root\"\n\n[[lean_lib]]\nname = \"Uses\"\n"));
+        write(&format!("{ws}/Root.lean"), "import Widgets\n");
+        write(&format!("{ws}/Uses.lean"), "import Stamped\n");
+        write(&format!("{ws}/lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n"));
+    }
+    let build = |ws: &str, target: &str| {
+        let mut command = Command::new(&leap);
+        command.current_dir(root.join(ws)).args(["build", target]).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache())
+            .env("LAKE_NO_CACHE", "1").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success(), "{ws}, {target}:\n{text}");
+        text
+    };
+    let anew = |ws: &str| {
+        fs::remove_dir_all(root.join(ws).join(".lake")).unwrap();
+        build(ws, "Root");
+        root.join(ws).join(".lake/leap/config").exists()
+    };
+    // Each once without a manifest, which Lake makes and reads the configurations for, and anew with it.
+    let by_lake = ["first", "second", "third"].map(|ws| { build(ws, "Root"); anew(ws) });
+    assert_eq!(by_lake, [true, false, true], "whether Lake resolved each workspace with its manifest");
+    assert!(!anew("third"), "the third workspace was resolved by Lake once it had been");
+    // Nothing imports them: the library that needs them has them built.
+    for (ws, built, other) in [("first", "demos", "tools"), ("second", "demos", "tools"), ("third", "tools", "demos")] {
+        let text = build(ws, "Checks");
+        assert!(text.contains(&format!("the {built} are built")) && !text.contains(&format!("the {other} are built")), "{ws}:\n{text}");
+    }
+    // A target runs at its package's place in the workspace that builds it, whether Lake evaluated the package for this build or an earlier one.
+    for evaluated in [true, false, true] {
+        for built in ["first/.lake", "widgets/.lake"] { fs::remove_dir_all(root.join(built)).unwrap(); }
+        for built in ["widgets/stamp", "widgets/stamp.trace"] { let _ = fs::remove_file(root.join(built)); }
+        if evaluated { fs::remove_dir_all(leap_home.join(".cache/leap/package-configs")).unwrap(); }
+        build("first", "Uses");
+        assert_eq!(fs::read_to_string(root.join("widgets/stamp")).unwrap(), "widgets.1", "evaluated for this build: {evaluated}");
+    }
+}
+
 #[test]
 fn empty_environment_is_the_engines() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/empty_environment.lean"))]);
@@ -5250,6 +5311,42 @@ fn bundled_programs_lake_configs_hit_on_cold_build_and_first_rebuild() {
     }
     assert!(key_dirs >= 2, "expected bundled mathlib and proofwidgets lake-configs, found {key_dirs}");
     assert!(trace_count >= 3, "expected default + mathlib-opts bundled lake-configs, found {trace_count}");
+
+    // A new project over the pinned Mathlib and all its packages, by their configurations: none is evaluated, as the release brings each that
+    // is written in Lean. One that it lacks, has of another Mathlib or that is not taken has Lake's resolver start, which is made ready then.
+    let new = root.join("new");
+    let mathlib = scratch().join("ml-check");
+    let checkouts = fs::read_dir(mathlib.join(".lake/packages")).unwrap().map(|e| e.unwrap().path());
+    let packages: Vec<(String, PathBuf)> = std::iter::once(("mathlib".to_owned(), mathlib.clone()))
+        .chain(checkouts.map(|dir| (dir.file_name().unwrap().to_str().unwrap().to_owned(), dir))).collect();
+    let mut in_lean = Vec::new();
+    for (name, dir) in &packages {
+        let to = new.join("packages").join(name);
+        fs::create_dir_all(&to).unwrap();
+        let config = if dir.join("lakefile.lean").exists() { "lakefile.lean" } else { "lakefile.toml" };
+        fs::write(to.join(config), fs::read(dir.join(config)).unwrap()).unwrap();
+        if config == "lakefile.lean" { in_lean.push(name.as_str()); }
+    }
+    assert!(packages.len() > 5 && in_lean.contains(&"mathlib"), "{packages:?}");
+    let entries: Vec<_> = packages.iter().map(|(name, _)| serde_json::json!({
+        "type": "path", "scope": "", "name": name, "manifestFile": "lake-manifest.json", "inherited": name != "mathlib", "dir": format!("packages/{name}"), "copy": false,
+        "configFile": if in_lean.contains(&name.as_str()) { "lakefile.lean" } else { "lakefile.toml" },
+    })).collect();
+    let manifest = serde_json::json!({"version": "1.3.0", "packagesDir": ".lake/packages", "packages": entries, "name": "new", "lakeDir": ".lake"});
+    fs::write(new.join("lake-manifest.json"), manifest.to_string()).unwrap();
+    fs::write(new.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(new.join("lakefile.toml"), "name = \"new\"\ndefaultTargets = [\"New\"]\n[[require]]\nname = \"mathlib\"\npath = \"packages/mathlib\"\n[[lean_lib]]\nname = \"New\"\n").unwrap();
+    fs::write(new.join("New.lean"), "def x : Nat := 1\n").unwrap();
+    let new_home = root.join("new-home");
+    fs::create_dir_all(&new_home).unwrap();
+    let mut cmd = Command::new(&leap);
+    cmd.args(["build", "--no-cache"]).current_dir(&new).env("HOME", &new_home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1").env("LEAP_NATIVE", "off")
+        .env_remove("LEAP_TOOLCHAIN").env_remove("LEAP_BUILD_CACHE").env_remove("LEAP_RUN_CACHE_DIR");
+    let out = run_fixture_command(&mut cmd);
+    let log = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{log}");
+    assert!(!new.join(".lake/leap/config").exists() && !new_home.join(".cache/leap/resolver").exists(),
+        "a new project with Mathlib starts Lake's resolver, though the release brings configurations for {in_lean:?}:\n{log}");
 
     // Build a minimal `lakefile.toml` workspace depending on the shipped `proofwidgets` lakefile.lean.
     let ws = root.join("ws");
@@ -10866,6 +10963,29 @@ fn lsp_files_outside_a_project_import_from_the_servers_directory_or_lean_path() 
             .map(|(case, messages)| (case, messages, told.get(case))).collect();
         assert!(differ.is_empty(), "built by leap: {built_by_leap}. The case, stock's messages and leap's: {differ:#?}");
     }
+}
+
+/// Commands of most kinds cut off after each of their words, as they are while they are typed: what isn't there yet must not
+/// end the file's process (#1789).
+#[test]
+fn lsp_half_typed_commands_are_elaborated() {
+    const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/lsp_half_typed.py");
+    let fixture = Project::temporary("lsp_half_typed");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let lean = root.join("bin/lean");
+    std::os::unix::fs::symlink(&leap, &lean).unwrap();
+    let files = root.join("files");
+    std::fs::create_dir(&files).unwrap();
+    std::fs::write(files.join("lean-toolchain"), env!("LEAN_TOOLCHAIN")).unwrap();
+    let out = run_fixture_command(Command::new("python3").args(["-B", SCRIPT]).args([&lean, &files])
+        .env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+    let (shown, errors) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{shown}\n{errors}");
+    let result: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert!(result["states"].as_u64() > Some(1000), "{shown}");
+    assert_eq!(result["failed"], serde_json::json!([]), "{errors}");
 }
 
 /// Files of one project open at the same time as in stock's server while the server builds the imports of each (#1087),

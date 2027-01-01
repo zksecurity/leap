@@ -24,7 +24,7 @@ pub fn attr_kind<H: Host>(h: &mut H, cmd: &Stx, idx: usize) -> R<Kind> {
     let ns = h.namespace();
     if ns.is_anon() {
         let null = h.st().names.of("null");
-        let rest = Stx::node(null, cmd.args()[idx + 1..].to_vec());
+        let rest = Stx::node(null, cmd.args().get(idx + 1..).unwrap_or_default().to_vec());
         return Err(super::Error::at(&rest, "Scoped attributes must be used inside namespaces"));
     }
     Ok(Kind::Scoped(ns))
@@ -33,7 +33,7 @@ pub fn attr_kind<H: Host>(h: &mut H, cmd: &Stx, idx: usize) -> R<Kind> {
 /// The command after its `attrKind` (argument `idx`), where its expansion's errors are.
 pub fn after_attr_kind<H: Host>(h: &mut H, cmd: &Stx, idx: usize) -> Stx {
     let null = h.st().names.of("null");
-    Stx::node(null, cmd.args()[idx + 1..].to_vec())
+    Stx::node(null, cmd.args().get(idx + 1..).unwrap_or_default().to_vec())
 }
 
 /// The name a declaration `name` gets in namespace `ns` (`mkDeclName`): `_root_.n` is `n`.

@@ -774,6 +774,17 @@ def globJ : Lake.Glob → Json
   | .submodules n => Json.mkObj [("kind", "submodules"), ("name", n.toString)]
   | .andSubmodules n => Json.mkObj [("kind", "andSubmodules"), ("name", n.toString)]
 
+/-- What library `lib` needs first (`neededTargets`), of what can be Lean code of a workspace (`leanTarget?`): each target with its package
+and its facet. One of the library's own package is without the package, whose key has its place in the workspace that is loaded now. -/
+def neededTargetsJ (lib : LeanLib) : Json :=
+  let target (owner name : Name) (facet? : Option Name) :=
+    let owner? := if owner.isAnonymous || owner == lib.pkg.keyName then none else some owner.toString
+    Json.mkObj [("package", toJson owner?), ("name", toJson name.toString), ("facet", toJson (facet?.map (·.toString)))]
+  Json.arr <| (neededTargets lib).filterMap fun key => match (key : BuildKey) with
+    | .packageTarget owner name => some (target owner name none)
+    | .facet (.packageTarget owner name) facet => some (target owner name (some facet))
+    | _ => none
+
 def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
   let customDecls := pkg.targetDecls.filterMap fun d =>
     if d.kind.isAnonymous then some d.name.toString else none
@@ -785,6 +796,7 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
     ("precompileModules", toJson lib.config.precompileModules),
     ("precompileImports", toJson lib.config.precompileImports),
     ("hasExtraDeps", toJson (!lib.config.needs.isEmpty || !lib.extraDepTargets.isEmpty)),
+    ("needs", neededTargetsJ lib),
     ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet))),
     ("customNativeFacet", toJson (customNativeFacet? (lib.nativeFacets false))),
     ("lean", leanCfgJ lib.config.toLeanConfig)
@@ -795,6 +807,7 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
     ("root", toJson exe.config.root.toString),
     ("exeName", toJson exe.config.exeName),
     ("hasExtraDeps", toJson (!exe.config.needs.isEmpty || !exe.config.extraDepTargets.isEmpty)),
+    ("needs", neededTargetsJ exe.toLeanLib),
     ("supportInterpreter", toJson exe.supportInterpreter),
     ("sharedLean", toJson exe.sharedLean),
     ("exeOnlyLinkArgs", toJson exe.exeOnlyLinkArgs),
@@ -806,16 +819,12 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
     ("src", depSrcJ d.src?),
     ("opts", nameMapStrJ d.opts)
   ]
-  -- Whether a library or executable may need Lean code of the workspace, which this package alone doesn't tell of another's target.
-  let mayNeedLean := (pkg.leanLibs ++ pkg.leanExes.map (·.toLeanLib)).any fun lib => (neededTargets lib).any fun key =>
-    match (key : BuildKey) with
-    | .packageTarget owner name | .facet (.packageTarget owner name) _ =>
-      !owner.isAnonymous || (pkg.findLeanExe? name).isSome || (pkg.findLeanLib? name).isSome
-    | _ => true
   Json.mkObj [
     ("pkgDir", toJson pkg.dir.toString),
     ("relConfigFile", toJson pkg.relConfigFile.toString),
     ("lakeOpts", nameMapStrJ lakeOpts),
+    -- The package's place in the workspace, which its configuration can look at (`__name__`): the root's is the same in each.
+    ("place", toJson <| match pkg.keyName with | .num _ 0 => "0" | name => name.toString),
     ("pkg", Json.mkObj [
       ("origName", toJson pkg.origName.toString),
       ("bootstrap", toJson pkg.bootstrap),
@@ -830,7 +839,6 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
       ("precompileImports", toJson pkg.precompileImports),
       ("moreGlobalServerArgs", toJson pkg.moreGlobalServerArgs),
       ("hasExtraDepTargets", toJson (!pkg.extraDepTargets.isEmpty)),
-      ("mayNeedLean", toJson mayNeedLean),
       ("hasExternLibs", toJson (!pkg.externLibs.isEmpty)),
       ("hasNativeExeMeta", toJson true),
       ("enableArtifactCache", toJson pkg.enableArtifactCache?),
