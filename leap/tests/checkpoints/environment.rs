@@ -2354,6 +2354,8 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
     for dir in [&ours, &stocks] {
         for (file, value) in [("c1.c", 11), ("c3.c", 13), ("c4.c", 14), ("c5.c", 15), ("dep/c6.c", 16)] { fs::write(dir.join(file), code(value)).unwrap(); }
     }
+    // Lake takes a result for up to date as long as the library that links the C code is the same file: stock builds all anew.
+    for built in [".lake/build", "dep/.lake/build"] { let _ = fs::remove_dir_all(stocks.join(built)); }
     let ((second, text), (stock_second, stock_text)) = (build(&ours, &leap, &users), build(&stocks, &stock, &users));
     assert!(stock_second.contains(&"info: UsesB.lean:2:0: (11, 65)".to_owned()), "{stock_text}");
     assert_eq!(second, stock_second, "{text}");
