@@ -12020,7 +12020,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     write("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n"));
     write(
         "lakefile.toml",
-        "name = \"app\"\ndefaultTargets = [\"app\"]\n[[require]]\nname = \"dep\"\npath = \"dep\"\n[[lean_exe]]\nname = \"app\"\nroot = \"Main\"\n",
+        "name = \"app\"\ndefaultTargets = [\"app\"]\n[[require]]\nname = \"dep\"\npath = \"dep\"\n[[lean_lib]]\nname = \"WsMod\"\n[[lean_lib]]\nname = \"WsSeparate\"\n[[lean_exe]]\nname = \"app\"\nroot = \"Main\"\n",
     );
     write("dep/lakefile.toml", "name = \"dep\"\n[[lean_lib]]\nname = \"Dep\"\n");
 
@@ -12070,20 +12070,45 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
         &mk_base("", "x + 10", "1", "a.size", "x + 100", "f x + 1", "7", "", "42"),
     );
     write("dep/Dep/MidPub.lean", &mk_mid_pub("7"));
+    // Multi-hop chain inside the dependency package: Dep.Top -> Dep.MidPub -> Dep.Base.
+    write(
+        "dep/Dep/Top.lean",
+        "module\npublic import Dep.MidPub\npublic def topOpaque (x : Nat) : Nat := useOpaque x + 10\n",
+    );
     write(
         "dep/Dep/MidAll.lean",
         "module\nimport all Dep.Base\npublic theorem checkAll : True := by\n  have : allFn = 1 := rfl\n  trivial\n",
     );
+    // Non-`module` (legacy) file inside the dependency package: must rebuild on any private edit.
+    write(
+        "dep/Dep/Legacy.lean",
+        "import Dep.Base\ndef legacyVal : Nat := opaqueFn 1\n",
+    );
+    // `meta import` inside the dependency package: depends on `meta_hash` (includes IR, ignores private theorems).
+    write(
+        "dep/Dep/MetaUser.lean",
+        "module\nmeta import Dep.Base\npublic def metaUserVal : Nat := 3\n",
+    );
+    // Workspace `module` files importing the dependency chain.
+    write(
+        "WsMod.lean",
+        "module\npublic import Dep.Top\npublic def wsSummary (x : Nat) : Nat := topOpaque x\n",
+    );
+    write(
+        "WsSeparate.lean",
+        "module\npublic import Dep.Top\npublic def wsSeparateVal : Nat := topOpaque 2\n",
+    );
     write(
         "Main.lean",
-        "import Dep.MidPub\nimport Dep.MidAll\ndef main : IO Unit := do\n  let _ := checkExp\n  let _ := checkAll\n  IO.println s!\"{useOpaque 5},{useBorrow #[1, 2, 3]},{useInline 5},{useSpec 5},{useInst},{useMacro}\"\n",
+        "import WsMod\nimport Dep.MidAll\nimport Dep.Legacy\nimport Dep.MetaUser\ndef main : IO Unit := do\n  let _ := checkExp\n  let _ := checkAll\n  IO.println s!\"{wsSummary 5},{useOpaque 5},{useBorrow #[1, 2, 3]},{useInline 5},{useSpec 5},{useInst},{useMacro},{legacyVal},{metaUserVal}\"\n",
     );
 
-    let build = |expect_ok: bool| -> (String, std::collections::HashMap<String, serde_json::Value>) {
+    let build_target = |target: &str, expect_ok: bool| -> (String, std::collections::HashMap<String, serde_json::Value>) {
+        // Non-isolated build (`LEAP_RUN_CACHE_DIR` unset, writable `HOME`): exercises `dep-digests.bin` disk caching.
         let out = run_fixture_command(
             Command::new(&leap)
                 .current_dir(&dir)
-                .args(["build", "--offline", "-j", "2", "app"])
+                .args(["build", "--offline", "-j", "2", target])
                 .env("HOME", &home)
                 .env("ELAN_HOME", &elan)
                 .env("LEAP_BUILD_CACHE", run_cache())
@@ -12094,7 +12119,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
                 .env_remove("LEAP_LEAN_PATH"),
         );
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert_eq!(out.status.success(), expect_ok, "build status mismatch:\n{text}");
+        assert_eq!(out.status.success(), expect_ok, "build {target} status mismatch:\n{text}");
         let status_text = fs::read_to_string(dir.join(".lake/leap/build/status.jsonl")).unwrap_or_default();
         let mut rows = std::collections::HashMap::new();
         for line in status_text.lines().filter(|l| !l.trim().is_empty()) {
@@ -12106,6 +12131,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
         }
         (text, rows)
     };
+    let build = |expect_ok: bool| build_target("app", expect_ok);
     let run_app = || -> String {
         let out = run_fixture_command(
             Command::new(&leap)
@@ -12129,25 +12155,69 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     };
 
-    // 1. Cold build.
-    build(true);
-    assert_eq!(run_app(), "16,6,105,11,1,42");
+    // 1. Cold build of `app` and `WsSeparate` (so `WsSeparate` is cached against the v1 packed dep set).
+    let (_, cold_rows) = build(true);
+    let mid_art_v1 = cold_rows["Dep.MidPub"]["artifact"].as_str().unwrap().to_owned();
+    let top_art_v1 = cold_rows["Dep.Top"]["artifact"].as_str().unwrap().to_owned();
+    let ws_art_v1 = cold_rows["WsMod"]["artifact"].as_str().unwrap().to_owned();
+    let (_, ws_sep_v1) = build_target("WsSeparate", true);
+    let ws_sep_art_v1 = ws_sep_v1["WsSeparate"]["artifact"].as_str().unwrap().to_owned();
+    assert_eq!(run_app(), "26,16,6,105,11,1,42,11,3");
 
-    // 2. Private-only edit in Dep.Base: Dep.MidPub skips elaboration (kernel-repacked/renewed, exact manifest),
-    //    while Dep.MidAll (`import all`) must rebuild.
+    // 2a. Private theorem edit in Dep.Base (no IR change, so `pub_hash` AND `meta_hash` are unchanged):
+    //     Dep.MidPub skips & repacks to a new artifact hash; Dep.Top skips & repacks in the next wave over
+    //     Dep.MidPub's new hash; Dep.MetaUser (`meta import`) skips & repacks; workspace `module` WsMod skips
+    //     (repacked over updated Dep.Top because legacy Main imports it); Dep.MidAll (`import all`) and
+    //     Dep.Legacy (non-`module`) must rebuild.
+    write(
+        "dep/Dep/Base.lean",
+        &mk_base("private theorem extraPrivThm : True := trivial", "x + 10", "1", "a.size", "x + 100", "f x + 1", "7", "", "42"),
+    );
+    let (txt, rows) = build(true);
+    assert_ne!(rows["Dep.Base"]["cached"], true, "Dep.Base must rebuild:\n{txt}");
+    assert_eq!(rows["Dep.MidPub"]["cached"], true, "Dep.MidPub should skip elaboration:\n{txt}\n{rows:?}");
+    assert_ne!(rows["Dep.MidPub"]["ifaceHit"], true, "Dep.MidPub must end with exact manifest:\n{rows:?}");
+    let mid_art_v2 = rows["Dep.MidPub"]["artifact"].as_str().unwrap().to_owned();
+    assert_ne!(mid_art_v2, mid_art_v1, "repacked Dep.MidPub must get a fresh artifact hash over Dep.Base@v2");
+    assert_eq!(rows["Dep.Top"]["cached"], true, "Dep.Top should skip elaboration in the next wave:\n{txt}\n{rows:?}");
+    assert_ne!(rows["Dep.Top"]["ifaceHit"], true, "Dep.Top must end with exact manifest:\n{rows:?}");
+    assert_ne!(rows["Dep.Top"]["artifact"].as_str().unwrap(), top_art_v1, "repacked Dep.Top must get a fresh artifact hash");
+    assert_eq!(rows["Dep.MetaUser"]["cached"], true, "Dep.MetaUser (`meta import`) should skip on private theorem edit:\n{txt}\n{rows:?}");
+    assert_ne!(rows["Dep.MetaUser"]["ifaceHit"], true, "Dep.MetaUser must end with exact manifest:\n{rows:?}");
+    assert_eq!(rows["WsMod"]["cached"], true, "workspace `module` WsMod should skip elaboration over private dep edit:\n{txt}\n{rows:?}");
+    assert_ne!(rows["WsMod"]["ifaceHit"], true, "WsMod (imported by legacy Main) must be repacked to an exact manifest:\n{rows:?}");
+    assert_ne!(rows["WsMod"]["artifact"].as_str().unwrap(), ws_art_v1, "repacked WsMod must get a fresh artifact hash");
+    assert_ne!(rows["Dep.MidAll"]["cached"], true, "Dep.MidAll (`import all`) must rebuild:\n{txt}\n{rows:?}");
+    assert_ne!(rows["Dep.Legacy"]["cached"], true, "Dep.Legacy (non-module in dep package) must rebuild:\n{txt}\n{rows:?}");
+    assert_eq!(run_app(), "26,16,6,105,11,1,42,11,3");
+
+    // 2b. Separate workspace `module` target (`WsSeparate`) built over the ALREADY-PACKED changed dependency set:
+    //     `dep_set_digests` exposes Dep.Top's real `self_digests`, so `WsSeparate` hits `iface_key` over the
+    //     new packed dependency set without elaborating (and cannot substitute a set module as baseline, so it
+    //     either keeps an interface hit or repacks without re-elaborating).
+    let (txt, rows) = build_target("WsSeparate", true);
+    assert_eq!(rows["WsSeparate"]["cached"], true, "WsSeparate must skip elaboration over already-packed changed dep set:\n{txt}\n{rows:?}");
+    assert!(
+        rows["WsSeparate"]["artifact"].as_str().unwrap() != ws_sep_art_v1 || rows["WsSeparate"]["ifaceHit"] == true,
+        "WsSeparate must either repack over the new packed dep set or record an interface hit:\n{rows:?}"
+    );
+
+    // 2c. Private `def` edit in Dep.Base (changes IR -> changes `meta_hash`, leaves `pub_hash` unchanged):
+    //     Dep.MidPub, Dep.Top, and WsMod still skip elaboration, while Dep.MetaUser (`meta import`) MUST rebuild.
     write(
         "dep/Dep/Base.lean",
         &mk_base("private def extraPriv : Nat := 99", "x + 10", "1", "a.size", "x + 100", "f x + 1", "7", "", "42"),
     );
     let (txt, rows) = build(true);
-    assert_ne!(rows["Dep.Base"]["cached"], true, "Dep.Base must rebuild:\n{txt}");
-    assert_eq!(rows["Dep.MidPub"]["cached"], true, "Dep.MidPub should skip elaboration via early cutoff:\n{txt}\n{rows:?}");
-    assert_ne!(rows["Dep.MidPub"]["ifaceHit"], true, "Dep.MidPub dependency must end with an exact manifest:\n{rows:?}");
-    assert_ne!(rows["Dep.MidAll"]["cached"], true, "Dep.MidAll (`import all`) must rebuild:\n{txt}\n{rows:?}");
-    assert_eq!(run_app(), "16,6,105,11,1,42");
+    assert_eq!(rows["Dep.MidPub"]["cached"], true, "Dep.MidPub should skip on private def edit:\n{txt}\n{rows:?}");
+    assert_eq!(rows["Dep.Top"]["cached"], true, "Dep.Top should skip on private def edit:\n{txt}\n{rows:?}");
+    assert_eq!(rows["WsMod"]["cached"], true, "WsMod should skip on private def edit:\n{txt}\n{rows:?}");
+    assert_ne!(rows["Dep.MetaUser"]["cached"], true, "Dep.MetaUser (`meta import`) must rebuild on private def IR edit:\n{txt}\n{rows:?}");
+    assert_ne!(rows["Dep.Legacy"]["cached"], true, "Dep.Legacy must rebuild on private def edit:\n{txt}\n{rows:?}");
+    assert_eq!(run_app(), "26,16,6,105,11,1,42,11,3");
 
-    // 3. Non-transparent `public def` body edit (same borrow/impure signature): Dep.MidPub skips elaboration,
-    //    yet compiled execution picks up the updated body of `opaqueFn`.
+    // 3. Non-transparent `public def` body edit (same borrow/impure signature): Dep.MidPub, Dep.Top, and WsMod
+    //    skip elaboration, yet compiled execution picks up the updated body of `opaqueFn`.
     write(
         "dep/Dep/Base.lean",
         &mk_base("private def extraPriv : Nat := 99", "x + 20", "1", "a.size", "x + 100", "f x + 1", "7", "", "42"),
@@ -12155,8 +12225,10 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     let (txt, rows) = build(true);
     assert_eq!(rows["Dep.MidPub"]["cached"], true, "Dep.MidPub should skip elaboration on opaque body change:\n{txt}\n{rows:?}");
     assert_ne!(rows["Dep.MidPub"]["ifaceHit"], true, "Dep.MidPub must have exact manifest:\n{rows:?}");
+    assert_eq!(rows["Dep.Top"]["cached"], true, "Dep.Top should skip elaboration on opaque body change:\n{txt}\n{rows:?}");
+    assert_eq!(rows["WsMod"]["cached"], true, "WsMod should skip elaboration on opaque body change:\n{txt}\n{rows:?}");
     assert_ne!(rows["Dep.MidAll"]["cached"], true, "Dep.MidAll (`import all`) must rebuild on opaque body change:\n{txt}\n{rows:?}");
-    assert_eq!(run_app(), "26,6,105,11,1,42");
+    assert_eq!(run_app(), "36,26,6,105,11,1,42,21,3");
 
     // 4. `@[inline]` body edit must rebuild Dep.MidPub so the inlined copy updates.
     write(
@@ -12165,7 +12237,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.MidPub"]["cached"], true, "`@[inline]` body edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
-    assert_eq!(run_app(), "26,6,205,11,1,42");
+    assert_eq!(run_app(), "36,26,6,205,11,1,42,21,3");
 
     // 5. `@[specialize]` body edit must rebuild Dep.MidPub so the specialized copy updates.
     write(
@@ -12174,7 +12246,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.MidPub"]["cached"], true, "`@[specialize]` body edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
-    assert_eq!(run_app(), "26,6,205,12,1,42");
+    assert_eq!(run_app(), "36,26,6,205,12,1,42,21,3");
 
     // 6. Borrow-signature change (`a.size` borrowed -> `(a.push 9).size` owned) must rebuild Dep.MidPub.
     write(
@@ -12183,7 +12255,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.MidPub"]["cached"], true, "borrow-signature change must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
-    assert_eq!(run_app(), "26,7,205,12,1,42");
+    assert_eq!(run_app(), "36,26,7,205,12,1,42,21,3");
 
     // 7. Adding a higher-priority public instance must rebuild Dep.MidPub so typeclass synthesis switches.
     let high_inst = "public instance (priority := high) instTagHigh : MyTag Nat where\n  tag := 9";
@@ -12193,7 +12265,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.MidPub"]["cached"], true, "instance edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
-    assert_eq!(run_app(), "26,7,205,12,9,42");
+    assert_eq!(run_app(), "36,26,7,205,12,9,42,21,3");
 
     // 8. Public macro edit must rebuild Dep.MidPub.
     write(
@@ -12202,7 +12274,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     );
     let (txt, rows) = build(true);
     assert_ne!(rows["Dep.MidPub"]["cached"], true, "macro edit must rebuild Dep.MidPub:\n{txt}\n{rows:?}");
-    assert_eq!(run_app(), "26,7,205,12,9,77");
+    assert_eq!(run_app(), "36,26,7,205,12,9,77,21,3");
 
     // 9. `@[expose]` value edit must rebuild Dep.MidPub and fail the now-false `expVal = 7 := rfl` proof.
     write(
@@ -12215,7 +12287,7 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     // 10. Updating Dep.MidPub to `expVal = 8` succeeds; then editing `allFn` must break `import all` Dep.MidAll.
     write("dep/Dep/MidPub.lean", &mk_mid_pub("8"));
     build(true);
-    assert_eq!(run_app(), "26,7,205,12,9,77");
+    assert_eq!(run_app(), "36,26,7,205,12,9,77,21,3");
 
     write(
         "dep/Dep/Base.lean",
@@ -12224,4 +12296,118 @@ fn dependency_module_early_cutoff_repacks_and_rebuilds_semantic_changes() {
     let (txt, rows) = build(false);
     assert_eq!(rows["Dep.MidPub"]["cached"], true, "Dep.MidPub should skip elaboration on `allFn` opaque body change:\n{txt}\n{rows:?}");
     assert!(txt.contains("Dep.MidAll") || txt.contains("rfl") || txt.contains("type mismatch"), "expected Dep.MidAll (`import all`) failure:\n{txt}");
+}
+
+/// Soundness rests on the kernel, not on cached interface digests: forging a false cutoff (rewriting
+/// `Dep.Base`'s cached `self_digests` to claim an unchanged public interface after changing its public type)
+/// must be refused by the kernel during repack and fall back to rebuilding `Dep.Mid` from source.
+#[test]
+fn dependency_repack_kernel_rejects_forged_cutoff() {
+    use std::fs;
+    let fixture = Project::temporary("dep-repack-soundness");
+    let (leap, home, elan) = leap_install(&fixture.0);
+    let dir = fixture.0.join("workspace");
+    fs::create_dir_all(dir.join("dep")).unwrap();
+    let write = |rel: &str, text: &str| fs::write(dir.join(rel), text).unwrap();
+    write("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n"));
+    write(
+        "lakefile.toml",
+        "name = \"app\"\ndefaultTargets = [\"app\"]\n[[require]]\nname = \"dep\"\npath = \"dep\"\n[[lean_exe]]\nname = \"app\"\nroot = \"Main\"\n",
+    );
+    write(
+        "dep/lakefile.toml",
+        "name = \"dep\"\n[[lean_lib]]\nname = \"DepBase\"\n[[lean_lib]]\nname = \"DepMid\"\n",
+    );
+    write("dep/DepBase.lean", "module\npublic def val : Nat := 1\n");
+    write("dep/DepMid.lean", "module\npublic import DepBase\npublic def out := val + 1\n");
+    write("Main.lean", "import DepMid\ndef main : IO Unit := IO.println s!\"{out}\"\n");
+
+    let build_target = |target: &str, expect_ok: bool| -> (String, std::collections::HashMap<String, serde_json::Value>) {
+        let out = run_fixture_command(
+            Command::new(&leap)
+                .current_dir(&dir)
+                .args(["build", "--offline", "-j", "2", target])
+                .env("HOME", &home)
+                .env("ELAN_HOME", &elan)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LAKE_NO_CACHE", "1")
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_NO_INSTR", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH"),
+        );
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.success(), expect_ok, "build {target} status mismatch:\n{text}");
+        let status_text = fs::read_to_string(dir.join(".lake/leap/build/status.jsonl")).unwrap_or_default();
+        let mut rows = std::collections::HashMap::new();
+        for line in status_text.lines().filter(|l| !l.trim().is_empty()) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line)
+                && let Some(m) = v["module"].as_str()
+            {
+                rows.insert(m.to_owned(), v);
+            }
+        }
+        (text, rows)
+    };
+    let index_dir = home.join(".cache/leap/index");
+    let find_self_digests = |artifact_hex: &str| -> serde_json::Value {
+        for entry in fs::read_dir(&index_dir).unwrap().flatten() {
+            let Ok(bytes) = fs::read(entry.path()) else { continue };
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
+            if v["artifact"].as_str() == Some(artifact_hex) && v.get("self_digests").is_some() {
+                return v["self_digests"].clone();
+            }
+        }
+        panic!("missing UserCache index entry with self_digests for {artifact_hex}");
+    };
+    let forge_self_digests = |artifact_hex: &str, forged: &serde_json::Value| -> usize {
+        let mut patched = 0;
+        for entry in fs::read_dir(&index_dir).unwrap().flatten() {
+            let path = entry.path();
+            let Ok(bytes) = fs::read(&path) else { continue };
+            let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
+            if v["artifact"].as_str() == Some(artifact_hex) {
+                v["self_digests"] = forged.clone();
+                fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+                patched += 1;
+            }
+        }
+        assert!(patched > 0, "expected at least one index entry for {artifact_hex}");
+        patched
+    };
+
+    // 1. Cold build with `val : Nat := 1`; capture DepBase@v1's self_digests.
+    let (_, rows_v1) = build_target("app", true);
+    let base_v1_art = rows_v1["DepBase"]["artifact"].as_str().unwrap().to_owned();
+    let forged_sd = find_self_digests(&base_v1_art);
+
+    // 2. Change DepBase to `public def val : UInt32 := 1` and build only DepBase, then forge its
+    //    cached `self_digests` back to v1's so `DepMid` gets a false `iface_key` hit whose cached
+    //    artifact computes `Nat.add val 1` over `val : UInt32`. The kernel must refuse the repack and
+    //    rebuild `DepMid` from source, succeeding with `out : UInt32`.
+    write("dep/DepBase.lean", "module\npublic def val : UInt32 := 1\n");
+    let (_, rows_base_v2) = build_target("DepBase", true);
+    let base_v2_art = rows_base_v2["DepBase"]["artifact"].as_str().unwrap().to_owned();
+    assert_ne!(base_v2_art, base_v1_art);
+    forge_self_digests(&base_v2_art, &forged_sd);
+
+    let (txt, rows_v2) = build_target("app", true);
+    assert!(
+        txt.contains("DepMid: kernel repack failed, rebuilding from source"),
+        "expected kernel repack refusal and source rebuild:\n{txt}"
+    );
+    assert_ne!(rows_v2["DepMid"]["cached"], true, "DepMid must be rebuilt from source after kernel refusal:\n{rows_v2:?}");
+
+    // 3. Repeat with `public def val : String := "bad"`: forged cutoff still triggers kernel repack
+    //    refusal, and rebuilding `DepMid` from source must fail with a type error (`String + 1`).
+    write("dep/DepBase.lean", "module\npublic def val : String := \"bad\"\n");
+    let (_, rows_base_v3) = build_target("DepBase", true);
+    let base_v3_art = rows_base_v3["DepBase"]["artifact"].as_str().unwrap().to_owned();
+    forge_self_digests(&base_v3_art, &forged_sd);
+
+    let (txt, _) = build_target("app", false);
+    assert!(
+        txt.contains("DepMid: kernel repack failed, rebuilding from source"),
+        "expected kernel repack refusal before source type error:\n{txt}"
+    );
 }

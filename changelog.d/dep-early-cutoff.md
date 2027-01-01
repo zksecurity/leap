@@ -1,1 +1,1 @@
-Reuse unchanged downstream dependency `module` files via public-interface early cutoff (renewing or kernel-repacking them to exact manifests) when editing a dependency package.
+- After an edit inside a dependency package, downstream modules that cannot observe the change are not elaborated again.
