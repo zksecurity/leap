@@ -54,7 +54,7 @@ const MOST_TERMS: usize = 1 << 27;
 /// The most sections and the most bytes of an image that a pack has, which are fewer than the kernel's format allows: a small slim form can name a
 /// large image.
 const MOST_SECTIONS: usize = 64;
-const MOST_BYTES: usize = 16 << 30;
+const MOST_BYTES: usize = 4 << 30;
 /// The bytes a section's rest is written out in.
 const CHUNK: usize = 1 << 20;
 
@@ -587,14 +587,91 @@ pub(crate) fn rebuild(mut slim: impl Read, base: &[u8], out: &mut impl Write) ->
 /// Where the section of the entry `e` ends, which its offset and size were checked to have.
 fn end_of(e: &[usize; 7]) -> usize { e[0] + e[1] }
 
-/// [`rebuild`] of the file `slim` over the image file `base` into the new file `out`.
-pub(crate) fn rebuild_file(slim: &Path, base: &Path, out: &Path) -> Result<(), String> {
-    let map = |p: &Path| std::fs::File::open(p).and_then(|f| crate::artifact::map_immutable(&f)).map_err(|e| format!("{}: {e}", p.display()));
-    let (slim, base) = (map(slim)?, map(base)?);
-    let file = std::fs::File::create_new(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let mut writer = std::io::BufWriter::with_capacity(CHUNK, file);
-    rebuild(&slim[..], &base, &mut writer)?;
-    writer.into_inner().map_err(|e| e.to_string())?.sync_all().map_err(|e| format!("{}: {e}", out.display()))
+/// [`rebuild`] of what `slim` reads over the image file `base` into the new file `out`, on a thread of its own, so that it goes on while more
+/// of `slim` comes. What is written goes to the disk meanwhile, so that little is left to wait for when the image is installed.
+pub(crate) fn rebuild_file(slim: impl Read, base: &Path, out: &Path) -> Result<(), String> {
+    let of = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    let base = std::fs::File::open(base).and_then(|f| crate::artifact::map_immutable(&f)).map_err(|e| of(base, e))?;
+    let file = std::fs::File::create_new(out).map_err(|e| of(out, e))?;
+    rebuild_synced(slim, &base, file, SYNC, |file| file.sync_data().map_err(|e| of(out, e)))
+}
+
+/// [`rebuild_file`] over the image `base` into `file`, which `sync` brings to the disk: each time `every` more bytes are written, and at the end. A
+/// failure of any of them is the rebuild's, as the system tells a file's failed write once: a later sync of it can succeed.
+fn rebuild_synced(mut slim: impl Read, base: &[u8], file: std::fs::File, every: usize, sync: impl Fn(&std::fs::File) -> Result<(), String> + Sync) -> Result<(), String> {
+    let (sent, received) = std::sync::mpsc::sync_channel(PIECES);
+    let (more, written) = std::sync::mpsc::sync_channel::<()>(1);
+    let (file, sync) = (&file, &sync);
+    let sync_meanwhile = move || written.iter().try_for_each(|()| sync(file));
+    let make = move || -> Result<(), String> {
+        let mut writer = std::io::BufWriter::with_capacity(CHUNK, Synced { file, every, new: 0, more });
+        rebuild(Pieces { received, piece: Vec::new(), at: 0 }, base, &mut writer)?;
+        writer.flush().map_err(|e| e.to_string())?;
+        sync(file)
+    };
+    leap_sys::process::scope(|scope| {
+        let syncing = scope.spawn_join(sync_meanwhile);
+        let making = scope.spawn_join(make);
+        // It goes before the threads are waited for, which end once it has, also in a panic here.
+        let sent = sent;
+        let read = loop {
+            let mut piece = Vec::with_capacity(CHUNK);
+            match slim.by_ref().take(CHUNK as u64).read_to_end(&mut piece) {
+                Ok(0) => break Ok(()),
+                // A rebuild that has ended says why.
+                Ok(_) => if sent.send(piece).is_err() { break Ok(()) },
+                Err(e) => break Err(e.to_string()),
+            }
+        };
+        drop(sent);
+        let made = making.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        let synced = syncing.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        read.and(made).and(synced)
+    })
+}
+
+/// A file that asks for a sync each time `every` more bytes are written, unless one is asked for already.
+struct Synced<'a> {
+    file: &'a std::fs::File,
+    every: usize,
+    new: usize,
+    more: std::sync::mpsc::SyncSender<()>,
+}
+
+const SYNC: usize = 64 << 20;
+
+impl Write for Synced<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.file.write(buf)?;
+        self.new += n;
+        if self.new >= self.every && self.more.try_send(()).is_ok() { self.new = 0; }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> { self.file.flush() }
+}
+
+/// How many pieces of a slim image wait for its rebuild.
+const PIECES: usize = 16;
+
+/// What the pieces `received` have, one after another.
+struct Pieces {
+    received: std::sync::mpsc::Receiver<Vec<u8>>,
+    piece: Vec<u8>,
+    at: usize,
+}
+
+impl Read for Pieces {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.at == self.piece.len() {
+            let Ok(piece) = self.received.recv() else { return Ok(0) };
+            (self.piece, self.at) = (piece, 0);
+        }
+        let n = buf.len().min(self.piece.len() - self.at);
+        buf[..n].copy_from_slice(&self.piece[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
 }
 
 /// [`write`] of the image file `image` over the image file `base` into the new file `out`, once that rebuilds to `image`.
@@ -676,6 +753,32 @@ mod tests {
         *damaged.last_mut().unwrap() ^= 1;
         assert!(super::rebuild(&damaged[..], &base, &mut Vec::new()).unwrap_err().contains("not the image"));
         assert!(super::rebuild(&slim[..slim.len() - 1], &base, &mut Vec::new()).is_err());
+    }
+
+    /// A sync that fails while an image is made fails it, though the later ones succeed; what is written last is synced too.
+    #[test]
+    fn a_failed_sync_is_not_forgotten() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let base = image(&[(16, records(16, 40, 1))]);
+        let full = image(&[(16, records(16, 400, 1))]);
+        let mut slim = Vec::new();
+        super::write(&full, &base, &mut slim).unwrap();
+        let path = std::env::temp_dir().join(format!("leap-synced-image-{}", std::process::id()));
+        // The bytes that are written come at once: one sync while it is made, one at the end.
+        let made = |fails: usize| {
+            let syncs = AtomicUsize::new(0);
+            let file = std::fs::File::create(&path).unwrap();
+            let sync = |file: &std::fs::File| {
+                assert_eq!(file.metadata().unwrap().len(), full.len() as u64);
+                if syncs.fetch_add(1, Ordering::SeqCst) + 1 == fails { Err(format!("sync {fails} failed")) } else { Ok(()) }
+            };
+            let made = super::rebuild_synced(&slim[..], &base, file, 1, sync);
+            (made, syncs.into_inner(), std::fs::read(&path).unwrap() == full)
+        };
+        assert_eq!(made(0), (Ok(()), 2, true));
+        assert_eq!(made(1), (Err("sync 1 failed".into()), 2, true));
+        assert_eq!(made(2), (Err("sync 2 failed".into()), 2, true));
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// The tables of an image's names are not in its slim form, and come back; an image with other tables has them.

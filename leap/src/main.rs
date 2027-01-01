@@ -8,6 +8,7 @@ mod shared;
 mod elab;
 mod env;
 mod expr;
+mod expr_table;
 mod branch_terms;
 mod instr;
 mod info;
@@ -119,7 +120,7 @@ fn command() {
             };
             tactic_dump::init(&build::layout::source(p(2), &args[8]), p(7), args[9].parse().expect("START"), args[10].parse().expect("END"), traces);
             let targets = build::Targets { only: args[8..9].to_vec(), parser_bootstrap: bootstrap, lake_workspace: None, toolchain: false,
-                header_references: false, startup_only: false, exact_image: false, run_main: None, app_path: None, lean_file: None, file_name: None, json_messages: None, emit_c_path: None, emit_ilean_path: None, lean_env: Vec::new(), no_user_cache: false, dynlibs: Vec::new(), check_only: false };
+                header_references: false, startup_only: false, exact_image: false, image_coming: false, run_main: None, app_path: None, lean_file: None, file_name: None, json_messages: None, emit_c_path: None, emit_ilean_path: None, lean_env: Vec::new(), no_user_cache: false, dynlibs: Vec::new(), check_only: false };
             let (inputs, _) = build::Inputs::parse(&args[2..]);
             build::driver::build(&inputs, p(7), &targets);
         }

@@ -2998,6 +2998,8 @@ pub struct Worker {
     /// queue is the last check incorporated into the client's tentative layers.
     pending: VecDeque<PendingBatch>,
     submitted: u64,
+    /// How many lasting terms there were when declarations were sent last.
+    terms_sent: usize,
     /// Pipelined `Request::ImportSection` / `Request::ImportCachedSection` requests awaiting their `Ok(())` replies.
     pending_imports: usize,
     /// For each pending import, in order, the artifact of the user's cache whose section it is, and its module's name.
@@ -3271,6 +3273,10 @@ struct PendingBatch {
     preliminary: Vec<Refusal>,
 }
 
+/// The new terms of a batch of declarations, about 4 MiB to send, from which on the kernel needs much longer for it than
+/// this process does to give back its unused memory.
+const LARGE_BATCH: usize = 1 << 19;
+
 impl Worker {
     fn retract(&mut self, env: &Env, names: &[Name]) -> Vec<Installation> {
         // A failed batch is the module's failure; its layer is not installed.
@@ -3498,6 +3504,11 @@ impl Worker {
         &mut self, st: &Store, env_view: Declarations<'_>, cs: &[&Const],
         preliminary: Vec<Refusal>, staged: Option<&[(Const, CheckLimit)]>,
     ) {
+        // Writing a large batch takes memory, and the kernel works on it for a while. What Lean code freed while it made the
+        // proofs would stay with this process until the next declaration ends.
+        let terms = st.ex.persisted_len();
+        let large = terms.saturating_sub(std::mem::replace(&mut self.terms_sent, terms)) >= LARGE_BATCH;
+        if large { lean_rt::obj::reclaim_unused_small_objects_now(); }
         let (packet, written) = Writer::transport_ordered_in(st, env_view.env, cs);
         let batch: Vec<_> = written.iter().map(|c| {
             let key = self.kept.key(st, env_view, c).filter(|k| staged.is_none() || !matches!(k, Confirmed::Named(_)));
@@ -3508,6 +3519,8 @@ impl Worker {
             Budget::apply_staged(&mut budgets, &written, staged);
         }
         self.request(&Request::Check(packet, budgets));
+        // The packet's memory, which the allocator keeps while this process waits.
+        if large { crate::elab::return_freed_memory(); }
         self.submitted += 1;
         let end = batch.iter().all(|(_, key, _)| matches!(key, Some(Confirmed::At(_) | Confirmed::Held(_))))
             .then_some(env_view.env.len());
@@ -3520,7 +3533,7 @@ impl Worker {
     /// The worker on these pipes, once it reports that it is ready.
     fn ready(child: Option<Child>, input: Box<dyn Write + Send>, output: Box<dyn Read + Send>, fd: std::os::fd::RawFd) -> Result<BuildKernel, String> {
         let mut worker = Worker {
-            output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId::new(0, 0, 0), child, panicked: None, ctrl: None, cancel_w: None, session_stream: None, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_cached: VecDeque::new(), pending_replay: Vec::new(), unexposed: Vec::new(), wire_axioms: WireAxiomEncoder::default(), pending_begin_module: None, pending_retract: false, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
+            output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId::new(0, 0, 0), child, panicked: None, ctrl: None, cancel_w: None, session_stream: None, pending: VecDeque::new(), submitted: 0, terms_sent: 0, pending_imports: 0, pending_cached: VecDeque::new(), pending_replay: Vec::new(), unexposed: Vec::new(), wire_axioms: WireAxiomEncoder::default(), pending_begin_module: None, pending_retract: false, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
             kept: Kept::default(), absent: FxHashSet::default(), branch: None, revision: None, own_from: 0, report: None, refused: Vec::new(), refused_before: Default::default(), limits: Default::default(),
             installed: Vec::new(), replayed: 0, active_module: None, registered: Vec::new(), retired: Vec::new(),
             trust_log: None, owns_trust_log: false, ended: false, waiting_root: None,
