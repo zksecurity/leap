@@ -114,8 +114,9 @@ def declarations(r: Random, n: int) -> tuple[str, list[str]]:
 
     def declaration() -> str:
         tactic = f'first | {simp()} | {simp()} | skip' if r.random() < .5 else f'first | {simp()} | skip'
-        # leap doesn't trace the attempts at congruence theorems (#1886).
-        trace = 'set_option trace.Meta.Tactic.simp true in\nset_option trace.Meta.Tactic.simp.congr false in\n' if r.random() < .4 else ''
+        # leap doesn't trace the attempts at congruence theorems (#1886), and `simp_all` names and orders the hypotheses that it changed in its own way.
+        traced = 'simp_all' not in tactic and r.random() < .5
+        trace = 'set_option trace.Meta.Tactic.simp true in\nset_option trace.Meta.Tactic.simp.congr false in\n' if traced else ''
         return f'{trace}example (a b : Nat) (h : {prop(["a", "b"], 1)}) : {prop(["a", "b"], 2)} := by\n  {tactic}\n  all_goals sorry'
 
     return PRELUDE, [declaration() for _ in range(n)]
