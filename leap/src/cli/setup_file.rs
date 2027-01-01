@@ -409,7 +409,7 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
         };
 
         let library = identified.as_ref().and_then(|m| m.library);
-        dep_plan.set_file_imports(&module_name, library, &direct_ws_imports);
+        dep_plan.set_file_imports(&module_name, library, &direct_ws_imports, &ws.dir);
         dep_plan.add_file_natives(&module_name, library);
 
         // Full transitive workspace import closure (both public and private imports, matching `inServer := true`).

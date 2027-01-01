@@ -1258,10 +1258,16 @@ impl Plan {
     }
 
     /// Let the file `name` import `imports`: one of the workspace's modules, whose library is `library` in the workspace's order, or one of no
-    /// library. The modules whose initializers Lean runs for it, as the plugins that it loads for the imports have them.
-    pub fn set_file_imports(&mut self, name: &str, library: Option<usize>, imports: &[String]) -> Vec<String> {
+    /// library. The modules whose initializers Lean runs for it, as the plugins that it loads for the imports have them. `dir` is the workspace's.
+    pub fn set_file_imports(&mut self, name: &str, library: Option<usize>, imports: &[String], dir: &Path) -> Vec<String> {
         let Some(tables) = &mut self.load_tables else { return Vec::new() };
         tables.set_imports(name, library, imports);
+        // The plan has whole libraries for its own modules. The file can need others.
+        loop {
+            let unread = super::load_order::Graph::new(tables).unread(name);
+            if unread.is_empty() { break; }
+            for library in unread { self.workspace.read_library(tables, library, dir); }
+        }
         super::load_order::Graph::new(tables).plugins(name).into_iter().map(str::to_owned).collect()
     }
 
@@ -2417,6 +2423,46 @@ impl WorkspaceLayout {
         }
     }
 
+    /// Mirror `Workspace.findModule?` (`Lake/Config/Workspace.lean:274`): return the index into
+    /// `self.libraries` of the first buildable library for `module` (packages forward, `pkg.leanLibs` reversed).
+    fn find_buildable_lib_idx(&self, module: &str) -> Option<usize> {
+        let parts = split_lean_name(module);
+        for pkg in &self.packages {
+            if let Some(idx) = self
+                .libraries
+                .iter()
+                .position(|l| l.pkg_key_name == pkg.key_name && l.is_buildable_parts(&parts))
+            {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    /// Read the headers of all modules of `library`, and of what they import, into `tables`, which has the workspace's libraries in this order. One
+    /// that can't be read is left out, as in a plan.
+    fn read_library(&self, tables: &mut super::load_order::Tables, library: usize, dir: &Path) {
+        let lib = &self.libraries[library];
+        let listed = collect_glob_modules(&lib.src_dir, &lib.globs, dir, true, &mut Vec::new(), &mut Default::default(), &mut Vec::new())
+            .unwrap_or_else(|| lib.roots.clone());
+        let mut seen: rustc_hash::FxHashSet<String> = tables.modules.iter().map(|m| m.name.clone()).collect();
+        let mut open: Vec<String> = listed.iter().chain(&tables.libraries[library].root).filter(|name| seen.insert((*name).clone())).cloned().collect();
+        let mut read = Vec::new();
+        while !open.is_empty() {
+            let headers = super::par::map(&open, |name| {
+                let library = self.find_buildable_lib_idx(name)?;
+                let text = std::fs::read_to_string(clean_lexical_path(dir, &self.libraries[library].src_file(name))).ok()?;
+                let (_, imports) = lake_imports(&text).ok()?;
+                Some((name.clone(), library, imports.into_iter().map(|i| i.module).collect::<Vec<_>>()))
+            });
+            let found = read.len();
+            read.extend(headers.into_iter().flatten());
+            open = read[found..].iter().flat_map(|(_, _, imports)| imports).filter(|name| seen.insert((*name).clone())).cloned().collect();
+        }
+        tables.add_modules(read);
+        tables.set_modules(library, &listed);
+    }
+
     /// Package-relative source path (`mod.relLeanFile`) for `abs_src` owned by package `pkg_key_name`.
     pub fn rel_lean_file(&self, pkg_key_name: &str, abs_src: &Path, cwd: &Path) -> String {
         let clean = clean_lexical_path(cwd, abs_src);
@@ -2767,17 +2813,17 @@ fn load_tables(
     meta: &WorkspaceMeta, scanned: &rustc_hash::FxHashMap<String, Scanned>, whole: &rustc_hash::FxHashMap<usize, Vec<String>>, seed_idx: &rustc_hash::FxHashMap<&str, usize>,
     find_ws_lib: &mut impl FnMut(&str) -> Option<usize>,
 ) -> super::load_order::Tables {
-    use super::load_order::{ForeignLibraries, Library, Module, Tables};
+    use super::load_order::{ForeignLibraries, Library, Tables};
     let mut libraries: Vec<Library> = meta.libs.iter().map(|lib| Library {
         package: lib.pkg_base_name.clone(), name: lib.name.clone(), shared: lib.shared_name.clone(),
-        root: plugin_root(lib).filter(|root| matches!(scanned.get(*root), Some(Scanned::Ok { .. })) && find_ws_lib(root).is_some_and(|l| std::ptr::eq(&meta.libs[l], lib))).cloned(),
+        root: plugin_root(lib).cloned(),
         precompile_modules: lib.precompile, precompile: lib.precompile || lib.precompile_library, precompile_imports: lib.precompile || lib.precompile_imports,
         natives: lib.has_natives, modules: None,
         foreign: ForeignLibraries { more_link_libs: lib.more_link_libs.clone(), dynlibs: lib.dynlibs.clone(), ..Default::default() },
     }).collect();
     let mut names: Vec<&str> = scanned.iter().filter(|(_, scan)| matches!(scan, Scanned::Ok { .. })).map(|(name, _)| name.as_str()).collect();
     names.sort_unstable();
-    let mut modules: Vec<Module> = Vec::with_capacity(names.len());
+    let mut read = Vec::with_capacity(names.len());
     for name in names {
         let library = match seed_idx.get(name) {
             Some(&i) => {
@@ -2793,34 +2839,18 @@ fn load_tables(
             }
             None => match find_ws_lib(name) { Some(library) => library, None => continue },
         };
-        modules.push(Module { name: name.to_owned(), library, imports: Vec::new() });
+        let Some(Scanned::Ok { imports, .. }) = scanned.get(name) else { unreachable!("a module that was read") };
+        read.push((name.to_owned(), library, imports.iter().map(|i| i.module.clone()).collect()));
     }
-    let index: rustc_hash::FxHashMap<String, usize> = modules.iter().enumerate().map(|(i, m)| (m.name.clone(), i)).collect();
-    for module in &mut modules {
-        let Some(Scanned::Ok { imports, .. }) = scanned.get(&module.name) else { unreachable!("a module that was read") };
-        for import in imports {
-            if let Some(&i) = index.get(&import.module) && !module.imports.contains(&i) { module.imports.push(i); }
-        }
+    let mut tables = Tables { libraries, modules: Vec::new() };
+    tables.add_modules(read);
+    for (&library, listed) in whole { tables.set_modules(library, listed); }
+    // An executable's root is all that there is of its library.
+    for library in meta.libs.len()..tables.libraries.len() {
+        let roots: Vec<String> = tables.modules.iter().filter(|m| m.library == library).map(|m| m.name.clone()).collect();
+        tables.set_modules(library, &roots);
     }
-    // `LeanLib.recCollectLocalModules`: what the globs match, each after the library's own modules that it imports.
-    for (&library, listed) in whole {
-        let (mut all, mut seen) = (Vec::new(), rustc_hash::FxHashSet::default());
-        for &start in listed.iter().filter_map(|name| index.get(name)) {
-            let mut open = vec![(start, 0)];
-            if !seen.insert(start) { continue; }
-            while let Some((module, next)) = open.last_mut() {
-                let Some(&import) = modules[*module].imports.get(*next) else {
-                    all.push(*module);
-                    open.pop();
-                    continue;
-                };
-                *next += 1;
-                if modules[import].library == library && seen.insert(import) { open.push((import, 0)); }
-            }
-        }
-        libraries[library].modules = Some(all);
-    }
-    Tables { libraries, modules }
+    tables
 }
 
 pub fn resolve_from_meta(meta: WorkspaceMeta, kept_path: &Path, cwd: &Path) -> Result<(Plan, ScannedHeaders), String> {
@@ -3018,7 +3048,8 @@ fn resolve_from_meta_with_kept(
                     let imported: Vec<usize> = imports.iter().filter_map(|imp| find_ws_lib(&imp.module)).collect();
                     let named = m_lib.into_iter().flat_map(|li| linked_libraries(&meta, &meta.libs[li].dynlibs, &mut find_ws_lib));
                     let loaded = imported.into_iter().filter(|&li| Some(li) != m_lib && (should_precompile[li] || m_precompile_imports || in_expanded));
-                    for li in loaded.chain(named) {
+                    // A precompiled library is loaded whole for what imports it, which can be a file that isn't in the plan.
+                    for li in loaded.chain(named).chain(m_lib.filter(|&li| should_precompile[li])) {
                         if expanded_shared_libs.insert(li) { pending_shared_libs.push(li); }
                     }
                 }
@@ -4296,6 +4327,57 @@ mod tests {
         assert_eq!(err, "import cycle at App.Main");
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A file that the plan doesn't have, or has with other imports, can need whole libraries of which the plan has a module or none: their other
+    /// modules bring libraries too.
+    #[test]
+    fn a_files_imports_bring_whole_libraries() {
+        use super::{WorkspaceMeta, resolve_from_meta};
+        let root = crate::cli::TempDir::new("leap-whole-libraries");
+        let root = root.path();
+        for (file, text) in [
+            ("Hidden.lean", ""), ("Pre/A.lean", ""), ("Pre/B.lean", "import Hidden\n"), ("Plain/A.lean", ""), ("Plain/B.lean", "import Other\n"), ("Other.lean", ""),
+            ("Own/A.lean", ""), ("Own/B.lean", ""),
+        ] {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let library = |name: &str, precompile: bool, imports: bool| serde_json::json!({
+            "pkgId": "p", "pkgBaseName": "p", "pkgKeyName": "p", "pkgPrettyName": "p", "pkgDir": root, "name": name, "srcDir": root,
+            "roots": [name], "globs": [{"kind": "andSubmodules", "name": name}], "settings": [], "precompile": precompile, "precompileImports": precompile || imports,
+            "isPlugin": (["Hidden", "Other"].contains(&name)), "sharedName": format!("p_{name}"),
+            "allowNonModules": false, "requiresModuleSystem": false, "hasNatives": false, "plugins": [], "elabOnlyDefault": false, "native": null
+        });
+        let seed = |name: &str, library: &str, precompile: bool, imports: bool| serde_json::json!({
+            "name": name, "file": root.join(name.replace('.', "/") + ".lean"), "relFile": name.replace('.', "/") + ".lean", "pkgId": "p", "pkgBaseName": "p", "pkgKeyName": "p",
+            "pkgPrettyName": "p", "libName": library, "settings": [], "precompile": precompile, "precompileImports": precompile || imports, "allowNonModules": false,
+            "requiresModuleSystem": false, "hasNatives": false, "plugins": [], "exeInputs": false, "elabOnlyDefault": false, "native": null
+        });
+        let meta: WorkspaceMeta = serde_json::from_value(serde_json::json!({
+            "root": "p", "rootBaseName": "p", "rootModules": [], "env": [], "customTargets": [],
+            "targets": [{"target": "t", "modules": ["Pre.A", "Plain.A", "Own.A"], "exe": null}],
+            "seedModules": [seed("Pre.A", "Pre", true, false), seed("Plain.A", "Plain", false, false), seed("Own.A", "Own", false, true)],
+            "libs": [library("Hidden", false, false), library("Pre", true, false), library("Plain", false, false), library("Other", false, false), library("Own", false, true)],
+        })).unwrap();
+        let (plan, _) = resolve_from_meta(meta, &root.join("missing.txt"), root).unwrap();
+        let whole = |plan: &super::Plan| -> Vec<bool> { plan.load_tables.as_ref().unwrap().libraries.iter().map(|l| l.modules.is_some()).collect() };
+        // For `lean` by itself, too: a precompiled library in the plan is whole, with what it imports.
+        assert_eq!(whole(&plan), [true, true, false, false, false]);
+        let plugins = |name: &str, library: Option<usize>, imports: &[&str]| {
+            let mut plan = plan.clone();
+            let imports: Vec<String> = imports.iter().map(|i| (*i).to_owned()).collect();
+            let plugins = plan.set_file_imports(name, library, &imports, root);
+            (plugins, whole(&plan))
+        };
+        assert_eq!(plugins("File", None, &["Pre.A"]), (vec!["Hidden".to_owned()], vec![true, true, false, false, false]));
+        // No library of this file precompiles what it imports.
+        assert_eq!(plugins("File", None, &["Plain.A"]), (vec![], vec![true, true, false, false, false]));
+        // Its library does, and the saved file doesn't import this, nor does the plan have the file.
+        for file in ["Own.A", "Own.B"] {
+            assert_eq!(plugins(file, Some(4), &["Plain.A"]), (vec!["Other".to_owned()], vec![true, true, true, true, false]), "{file}");
+        }
     }
 
     /// Individual symlinked `.lean` files and symlinked subdirectories keep Lake's lexical `mod.leanFile` path

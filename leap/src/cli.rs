@@ -3723,9 +3723,10 @@ fn run_leap_lean(
         let lean_args = plan.root_lean_args.clone();
         let mut synth_mod = crate::build::plan::Module { package: plan.root.clone(), settings, lean_args,
             ..file_module(&synth_name, &file_in_ws, is_module, imports) };
+        let import_plugins = plan.set_file_imports(&synth_name, None, &ws_imports, &ws.dir);
         if mode == LeanInvocationMode::LakeSetup {
             let mut ext_plugins = plan.workspace.root_plugins.clone();
-            for p in plan.set_file_imports(&synth_name, None, &ws_imports) {
+            for p in import_plugins {
                 if !ext_plugins.contains(&p) { ext_plugins.push(p); }
             }
             if !ext_plugins.is_empty() {
@@ -3746,8 +3747,7 @@ fn run_leap_lean(
         }
         apply_lean_invocation(&mut synth_mod, mode, defines);
         plan.modules.push(synth_mod);
-        // `lean` alone loads no library for it.
-        if mode == LeanInvocationMode::LakeSetup { plan.add_file_natives(&synth_name, None); }
+        plan.add_file_natives(&synth_name, None);
         return build_file(&mut plan, &[synth_name]);
     }
 
@@ -17177,7 +17177,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         };
         let direct: Vec<String> = parsed_imports.iter()
             .filter(|imp| !has_ws_setup_failure || base_modules.contains(*imp) || needed_ws_imports.contains(*imp)).cloned().collect();
-        for p in plan.set_file_imports(&module_name, identified_mod.as_ref().and_then(|m| m.library), &direct) {
+        for p in plan.set_file_imports(&module_name, identified_mod.as_ref().and_then(|m| m.library), &direct, &ws.dir) {
             if !resolved.contains(&p) { resolved.push(p); }
         }
         if !resolved.is_empty() {
