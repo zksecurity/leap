@@ -79,18 +79,18 @@ private theorem join_abandoned_body_root_view_local {s s' : parse.Input}
       exact ih () _ _ _ _ (MBody.evalWith_call_ok run5)
 
 private theorem dispatch_loop_1_root_view_local {iter : core.ops.range.Range Usize} {s s' : parse.Input}
-    {work : parse.Input.dispatch_batch.closure_1} {dispatched : alloc.vec.Vec parse.Dispatched}
+    {work : parse.Input.dispatch_batch.closure} {dispatched : alloc.vec.Vec parse.Dispatched}
     {r : core.result.Result (alloc.vec.Vec parse.Dispatched) String}
     {used rest : Cursor pureSignature}
-    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1
+    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i3310911449.LeapRefinement.Host.Twin.Bodies.L008_1
       iter s work dispatched) used rest (r, s')) :
     s'.root_view = s.root_view := by
   let spec := fun (_ : Unit)
-      (args : core.ops.range.Range Usize × parse.Input × parse.Input.dispatch_batch.closure_1 × alloc.vec.Vec parse.Dispatched)
+      (args : core.ops.range.Range Usize × parse.Input × parse.Input.dispatch_batch.closure × alloc.vec.Vec parse.Dispatched)
       (_ : Cursor pureSignature) (out : core.result.Result (alloc.vec.Vec parse.Dispatched) String × parse.Input)
       (_ : Cursor pureSignature) =>
     out.2.root_view = args.2.1.root_view
-  rw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hrun
+  rw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i3310911449.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hrun
   refine Body.mutual_spec (spec := spec) _ ?_ () (iter, s, work, dispatched) (used ++ rest) (r, s') rest hrun
   intro _ ⟨it, inp, wk, disp⟩ calls ih start out tail run
   dsimp only [spec] at run ⊢
@@ -126,18 +126,18 @@ private theorem dispatch_loop_1_root_view_local {iter : core.ops.range.Range Usi
       rw [← hOut]; exact hs2.trans hs1
 
 private theorem dispatch_loop_3_root_view_local {iter : core.ops.range.Range Usize} {s s' : parse.Input}
-    {work : parse.Input.dispatch_batch.closure_3} {dispatched : alloc.vec.Vec parse.Dispatched}
+    {work : parse.Input.dispatch_batch.closure_2} {dispatched : alloc.vec.Vec parse.Dispatched}
     {r : core.result.Result (alloc.vec.Vec parse.Dispatched) String}
     {used rest : Cursor pureSignature}
-    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1
+    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i334120501.LeapRefinement.Host.Twin.Bodies.L008_1
       iter s work dispatched) used rest (r, s')) :
     s'.root_view = s.root_view := by
   let spec := fun (_ : Unit)
-      (args : core.ops.range.Range Usize × parse.Input × parse.Input.dispatch_batch.closure_3 × alloc.vec.Vec parse.Dispatched)
+      (args : core.ops.range.Range Usize × parse.Input × parse.Input.dispatch_batch.closure_2 × alloc.vec.Vec parse.Dispatched)
       (_ : Cursor pureSignature) (out : core.result.Result (alloc.vec.Vec parse.Dispatched) String × parse.Input)
       (_ : Cursor pureSignature) =>
     out.2.root_view = args.2.1.root_view
-  rw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hrun
+  rw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i334120501.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hrun
   refine Body.mutual_spec (spec := spec) _ ?_ () (iter, s, work, dispatched) (used ++ rest) (r, s') rest hrun
   intro _ ⟨it, inp, wk, disp⟩ calls ih start out tail run
   dsimp only [spec] at run ⊢
@@ -180,10 +180,10 @@ private theorem release_batch_root_view_local {s s' : parse.Input} {b : parse.Ba
   cases Result.ok_injective h; rfl
 
 private theorem dispatch_batch_body_root_view_local {s s' : parse.Input}
-    {p : Usize × Usize} {useNsLex : Bool}
+    {p : Usize × Usize}
     {r : core.result.Result (alloc.vec.Vec parse.Dispatched × parse.Batch) (error_ast.Error error.Diagnostic)}
     {used rest : Cursor pureSignature}
-    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_batch s p useNsLex) used rest (r, s')) :
+    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_batch s p) used rest (r, s')) :
     s'.root_view = s.root_view := by
   rw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_batch.eq_body] at hrun
   obtain ⟨_, _, _, rfl, _, hrun⟩ := BodyRun.bind hrun
@@ -206,7 +206,7 @@ private theorem dispatch_batch_body_root_view_local {s s' : parse.Input}
     · obtain ⟨⟨d1, s2⟩, hd1, hret⟩ := BodyRun.bind_lift hdisp
       obtain ⟨h2, _⟩ := Prod.mk.inj (Result.ok_injective hret)
       rw [← h2]
-      erw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch.i957972759.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hd1
+      erw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch.i553265416.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hd1
       exact (dispatch_loop_1_root_view_local hd1).trans rfl
     · obtain ⟨_, _, hdisp⟩ := BodyRun.lift_bind hdisp
       obtain ⟨_, _, _, rfl, _, hdisp⟩ := BodyRun.bind hdisp
@@ -214,7 +214,7 @@ private theorem dispatch_batch_body_root_view_local {s s' : parse.Input}
       obtain ⟨⟨d1, s2⟩, hd1, hret⟩ := BodyRun.bind_lift hdisp
       obtain ⟨h2, _⟩ := Prod.mk.inj (Result.ok_injective hret)
       rw [← h2]
-      erw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch.i3750508433.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hd1
+      erw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch.i1059912316.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hd1
       exact (dispatch_loop_3_root_view_local hd1).trans rfl
   obtain ⟨hfin, -⟩ := BodyRun.lift hfin
   cases disp with
@@ -386,7 +386,6 @@ private theorem flush_body_root_view_local {s s' : parse.Input}
     (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.flush s) used rest (r, s')) :
     s'.root_view = s.root_view := by
   rw [Leap.Host.Twin.Body.Kernel.parse.Input.flush.eq_body] at hrun
-  rw [Leap.Host.Twin.Body.Kernel.parse.Input.flush_with_order.eq_body] at hrun
   obtain ⟨ready, _, hrun⟩ := BodyRun.lift_bind hrun
   cases ready with
   | Err _ =>
@@ -398,7 +397,7 @@ private theorem flush_body_root_view_local {s s' : parse.Input}
     obtain ⟨_, _, hrun⟩ := BodyRun.lift_bind hrun
     obtain ⟨⟨checked, mid⟩, _, _, rfl, hcheck, hfinish⟩ := BodyRun.bind hrun
     have hmid : mid.root_view = s.root_view := by
-      rw [Leap.Host.Twin.Body.Kernel.parse.Input.check_queued_with_order.eq_body] at hcheck
+      rw [Leap.Host.Twin.Body.Kernel.parse.Input.check_queued.eq_body] at hcheck
       obtain ⟨empty, _, hcheck⟩ := BodyRun.lift_bind hcheck
       cases empty with
       | true =>
@@ -408,12 +407,12 @@ private theorem flush_body_root_view_local {s s' : parse.Input}
         rw [← hOut]
       | false =>
         rw [dite_eq_right Bool.false_ne_true] at hcheck
-        erw [Leap.Host.Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0.eq_body] at hcheck
+        erw [Leap.Host.Twin.Body.Kernel.parse.Input.guarded.i2926873426.LeapRefinement.Host.Twin.Bodies.L042_0.eq_body] at hcheck
         obtain ⟨⟨_, g1⟩, hbody, hret⟩ := BodyRun.bind_lift hcheck
         simp only [core.mem.replace] at hret
         obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hret)
         rw [← hOut]
-        erw [Leap.Host.Twin.Body.Kernel.parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once.eq_body] at hbody
+        erw [Leap.Host.Twin.Body.Kernel.parse.Input.check_queued.closure.Insts.CoreOpsFunctionFnOnceTupleMut1InputResultTupleErrorDiagnostic.call_once.eq_body] at hbody
         obtain ⟨⟨disp, s1⟩, _, _, rfl, hdisp, hsettle⟩ := BodyRun.bind hbody
         have hs1 : s1.root_view = s.root_view :=
           dispatch_batch_body_root_view_local (s := { s with transaction_failed := true }) hdisp
@@ -547,12 +546,7 @@ private theorem flush_repM_without_blocks
      fun h d hd hu hp => let ⟨r, hr, hdn⟩ := rows.sound h d hd hu hp; ⟨r, hr, hdn.mono hExt0⟩⟩
   have legal := (poolHandleFrame (flush_balanced s0) hrun hq).2
   have hrootView : sFl0.root_view = s.root_view := (flush_body_root_view_local hrun).trans rfl
-  have hflWO : BodyRun (Twin.Body.Kernel.parse.Input.flush_with_order s0 false) used rest (r, sFl0) := by
-    change (Twin.Body.Kernel.parse.Input.flush s0).eval
-      (Twin.Body.Kernel.parse.Input.flush s0).entry (used ++ rest) = .ok ((r, sFl0), rest) at hrun
-    rw [Twin.Body.Kernel.parse.Input.flush.eq_body] at hrun
-    exact hrun
-  have post := flush_with_order_simP entry0 rows0 hinv.base legal hflWO
+  have post := flush_frame_simP entry0 rows0 hinv.base legal hrun
   let sFl : parse.Input := { sFl0 with views := s.views }
   have hsFlEq : sFl = { sFl0 with views := { sFl0.views with installed_blocks := s.views.installed_blocks } } := by
     dsimp only [sFl]
@@ -5595,8 +5589,7 @@ private theorem flush_when_failed_twin {s s' : parse.Input}
     (∃ err, r = .Err err) ∧ s' = s := by
   change (Twin.Body.Kernel.parse.Input.flush s).eval
     (Twin.Body.Kernel.parse.Input.flush s).entry (used ++ rest) = .ok ((r, s'), rest) at hrun
-  rw [Twin.Body.Kernel.parse.Input.flush.eq_body,
-    Twin.Body.Kernel.parse.Input.flush_with_order.eq_body] at hrun
+  rw [Twin.Body.Kernel.parse.Input.flush.eq_body] at hrun
   obtain ⟨r0, hr0, hrun⟩ := body_bind_lift_ok hrun
   have hr0Err : ∃ e, r0 = .Err e := by
     unfold parse.transaction.Input.transaction_ready at hr0
@@ -5617,8 +5610,7 @@ theorem flush_when_empty_twin {s s' : parse.Input}
     r = .Ok () ∧ s' = s := by
   change (Twin.Body.Kernel.parse.Input.flush s).eval
     (Twin.Body.Kernel.parse.Input.flush s).entry (used ++ rest) = .ok ((r, s'), rest) at hrun
-  rw [Twin.Body.Kernel.parse.Input.flush.eq_body,
-    Twin.Body.Kernel.parse.Input.flush_with_order.eq_body] at hrun
+  rw [Twin.Body.Kernel.parse.Input.flush.eq_body] at hrun
   obtain ⟨r0, hr0, hrun1⟩ := body_bind_lift_ok hrun
   have hr0Ok : r0 = .Ok () := by
     unfold parse.transaction.Input.transaction_ready at hr0
@@ -5629,7 +5621,7 @@ theorem flush_when_empty_twin {s s' : parse.Input}
   obtain ⟨i1, _, hrun3⟩ := body_bind_lift_ok hrun2
   obtain ⟨⟨r1, s1⟩, _, hcq, hrun4⟩ := body_bind_ok hrun3
   have hcqEq : r1 = .Ok () ∧ s1 = s := by
-    rw [Twin.Body.Kernel.parse.Input.check_queued_with_order.eq_body] at hcq
+    rw [Twin.Body.Kernel.parse.Input.check_queued.eq_body] at hcq
     obtain ⟨b, hb, hcq⟩ := body_bind_lift_ok hcq
     have hbTrue : b = true := by
       unfold alloc.vec.Vec.is_empty at hb
@@ -5643,11 +5635,11 @@ theorem flush_when_empty_twin {s s' : parse.Input}
   obtain ⟨rfl, rfl⟩ := hcqEq
   obtain ⟨res, _, hat, hrun5⟩ := body_bind_ok hrun4
   have hresOk : res = .Ok () := by
-    rw [Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at hat
+    rw [Twin.Body.Kernel.core.result.Result.and_then.i3072847488.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at hat
     dsimp only at hat
     obtain ⟨⟨r2, b2⟩, _, hclWrap, hrestHat⟩ := body_bind_ok hat
     obtain ⟨r3, _, hcl, hclFin⟩ := body_bind_ok hclWrap
-    rw [Twin.Body.Kernel.parse.Input.flush_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once.eq_body,
+    rw [Twin.Body.Kernel.parse.Input.flush.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once.eq_body,
       Twin.Body.Kernel.parse.Input.clique_complete.eq_body] at hcl
     rw [hclique] at hcl; dsimp only at hcl
     have hr3 : r3 = .Ok () := (Result.ok_injective (body_lift_ok hcl).1).symm
@@ -7489,9 +7481,9 @@ private theorem encode_of_prepublish
     (hrep : RepMPrePublish s k M g ctr)
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (hrun :
-      (Twin.Body.Kernel.parse.artifact.encode.i3339980759.LeapRefinement.Host.Twin.Bodies.L047_0
+      (Twin.Body.Kernel.parse.artifact.encode.i3339980759.LeapRefinement.Host.Twin.Bodies.L046_0
         s rawMod rawProv imports blocks ()).eval
-      (Twin.Body.Kernel.parse.artifact.encode.i3339980759.LeapRefinement.Host.Twin.Bodies.L047_0
+      (Twin.Body.Kernel.parse.artifact.encode.i3339980759.LeapRefinement.Host.Twin.Bodies.L046_0
         s rawMod rawProv imports blocks ()).entry q = .ok (rEnc, [])) :
     parse.artifact.encode
       parse.artifact.io.Blake3.Insts.Leap_kernelParseArtifactSectionHasher
@@ -7586,7 +7578,7 @@ theorem commit_encodes
     cases uPub
     have hsRootFalse : s.root = false := ensure_publishes_root hPub
     -- Step 1: Peel `commit_hashed_artifact.i39615072.L046_0.eq_body`
-    rw [Twin.Body.Kernel.parse.artifact.Input.commit_hashed_artifact.i39615072.LeapRefinement.Host.Twin.Bodies.L047_0.eq_body] at hrun
+    rw [Twin.Body.Kernel.parse.artifact.Input.commit_hashed_artifact.i39615072.LeapRefinement.Host.Twin.Bodies.L046_0.eq_body] at hrun
     obtain ⟨rOwn, hOwn, hrun⟩ := BodyRun.lift_bind hrun
     cases rOwn with
     | Err errOwn =>

@@ -1,3 +1,0 @@
-The fixture selects `conv congr` argument goals by binder name, changes arguments in reverse order, and nests congruence steps. Array indexing exercises a dependent proof argument that must be transported when the index changes. The invalid fixture gives a proof of the wrong proposition to a selected conversion goal.
-
-`stock.bin` contains this module exported by Lean 4.35. Regenerate it and `stock-forms.jsonl` by compiling `CompPoly.lean` in an isolated stock source directory, running `leapexport --modules=OUT CompPoly -- CompPoly` with that directory first in `LEAN_PATH`, and running `expected-type-regress/StockForms.lean` on the compiled module.

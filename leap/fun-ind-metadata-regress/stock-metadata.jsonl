@@ -1,8 +1,0 @@
-{"funIndInfo":"LeapFunIndMetadata.remaining.induct_unfolding","funName":"LeapFunIndMetadata.remaining","levelMask":[],"params":["param","target"]}
-{"funIndInfo":"LeapFunIndMetadata.count.induct_unfolding","funName":"LeapFunIndMetadata.count","levelMask":[true],"params":["param","param","param","target"]}
-{"funIndInfo":"LeapFunIndMetadata.count.induct","funName":"LeapFunIndMetadata.count","levelMask":[false],"params":["dropped","dropped","dropped","target"]}
-{"funIndInfo":"LeapFunIndMetadata.countdown.induct_unfolding","funName":"LeapFunIndMetadata.countdown","levelMask":[],"params":["target","target"]}
-{"funIndInfo":"LeapFunIndMetadata.choose.fun_cases_unfolding","funName":"LeapFunIndMetadata.choose","levelMask":[],"params":["param"]}
-{"funIndInfo":"LeapFunIndMetadata.countdownSync.induct_unfolding","funName":"LeapFunIndMetadata.countdownSync","levelMask":[],"params":["target","target"]}
-{"funIndInfo":"LeapFunIndMetadata.walk.induct_unfolding","funName":"LeapFunIndMetadata.walk","levelMask":[],"params":["target"]}
-{"funIndInfo":"LeapFunIndMetadata.countdownSync._unary.induct_unfolding","funName":"LeapFunIndMetadata.countdownSync._unary","levelMask":[],"params":["target"]}

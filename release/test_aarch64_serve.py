@@ -61,6 +61,17 @@ class ServeTests(unittest.TestCase):
         with self.assertRaisesRegex(urllib.error.HTTPError, "416"):
             urllib.request.urlopen(beyond, timeout=10)
 
+    def test_batched_package_directories_alongside_cache_artifacts(self) -> None:
+        url = self.url(
+            {},
+            {
+                "cache-4.37.0-mathlib/4.37.0/f/manifests/mathlib": "top",
+                "4.37.0-batteries-abc/4.37.0/f/manifests/batteries": "dep",
+            },
+        )
+        self.assertEqual(self.get(f"{url}/f/manifests/mathlib"), "top")
+        self.assertEqual(self.get(f"{url}/f/manifests/batteries"), "dep")
+
     def test_a_file_neither_has(self) -> None:
         url = self.url({}, {"cache-new/4.37.0/f/x": "made"})
         for path in ("f/y", "../cache-new/4.37.0/f/x"):

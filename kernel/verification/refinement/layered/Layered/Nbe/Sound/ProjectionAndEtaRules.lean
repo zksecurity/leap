@@ -27,7 +27,8 @@ open Aeneas Aeneas.Std Kernel Metalean CategoryTheory
 open Leap.EndStatement
   (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext denoteCoord litC litN litL litS
    StageOwnerOK splitFields ExprDenotes UnivDenotes RawUnivDenotes fixedSpellings)
-open Leap.SessionTheory (ctxEquiv_toLeft substEquiv_symm canonicalProjTerm_typing_inv)
+open Leap.SessionTheory (ctxEquiv_toLeft substEquiv_symm canonicalProjTerm_typing_inv
+  foldl_app_eq_apps_of_length canonicalProjTerm_ctor)
 
 namespace Layered.Nbe.Sound
 
@@ -986,23 +987,8 @@ theorem repC_unique_defeq {W : World} {g : GenContextC} {K : Std.U32 → Prop}
 
 theorem applyArgs_eq_apps {ζ : Sigs} {ℓ n k : Nat}
     (h : Expr ζ ℓ n) (args : List (Expr ζ ℓ n)) (hlen : args.length = k) :
-    applyArgs h args = h.apps (fun i : Fin k => args[i.val]'(by omega)) := by
-  induction args using List.reverseRecOn generalizing k with
-  | nil =>
-    cases hlen; simp [applyArgs, Expr.apps]
-  | append_singleton init last ih =>
-    cases k with
-    | zero => simp at hlen
-    | succ k' =>
-      have hinit : init.length = k' := by simp at hlen; omega
-      rw [applyArgs_append, applyArgs, Expr.apps_last]
-      dsimp only [List.foldl]
-      rw [ih hinit]
-      congr 1
-      · congr 1; funext i
-        have hi : i.val < init.length := by omega
-        simp [List.getElem_append_left hi]
-      · simp [List.getElem_append_right (Nat.le_of_eq hinit), hinit]
+    applyArgs h args = h.apps (fun i : Fin k => args[i.val]'(by omega)) :=
+  foldl_app_eq_apps_of_length h args hlen
 
 /-- Shared core for `ctorProjNever` and `ctorProjChecked`: `CHeadRep.proj` already carries
 `GenericProjOK`, so `HeadSpec.term_saturate_defeq` + `Defeq.ctor_inv` + `Defeq.ind_inj` +
@@ -1047,103 +1033,14 @@ theorem sound_ctorProj {W : World} {g : GenContextC} {Δ : Ctx}
             Option.some.injEq] at hden_c
           obtain ⟨dec', hdec', ls_c_fn, _, rfl⟩ := hden_c
           rw [hdec] at hdec'; cases hdec'
-          set perm := dec.ctorPerm (.inl sSort) c'
-          set H := Metalean.Checker.Value.ctorHeadSpec L.E η sSort c' ls_c_fn perm
-            (dec.srcFields (.inl sSort) c'){ls_c_fn}
-          have hargsLen : args'.length = H.arity := by
-            have h1 : ι.allCtorArity (.inl sSort) c' =
-                (ι.ctors sSort c').nfields + (ι.ctors sSort c').nrecFields := rfl
-            change args'.length = ι.nparams + ((ι.ctors sSort c').nfields + (ι.ctors sSort c').nrecFields)
-            omega
-          let xs : Fin H.arity → Expr L.ζ L.ps.length m := fun j => args'[j.val]'(by omega)
-          have happsEq : applyArgs H.term.wkClosed args' = H.term.wkClosed.apps xs :=
-            applyArgs_eq_apps H.term.wkClosed args' hargsLen
-          have hrecvTy' : L.E[Γ] ⊢ H.term.wkClosed.apps xs : .ind η sSort ls ps_raw hi.elim := by
-            simpa [happsEq] using hrecvTy
-          have hbeta : L.E[Γ] ⊢ H.term.wkClosed.apps xs ≡ H.body.subst xs :
-              .ind η sSort ls ps_raw hi.elim :=
-            H.term_saturate_defeq L.hE hΓ hrecvTy'
-          let ps_c : Fin ι.nparams → Expr L.ζ L.ps.length m :=
-            fun q => xs ⟨q.val, by change q.val < ι.nparams + _; omega⟩
-          have harity_eq : ι.allCtorArity (.inl sSort) c' =
-              (ι.ctors sSort c').nfields + (ι.ctors sSort c').nrecFields := rfl
-          let fds_c : Fin (ι.ctors sSort c').nfields → Expr L.ζ L.ps.length m :=
-            fun f₀ => xs ⟨ι.nparams + (perm.toLean (f₀.castAdd (ι.ctors sSort c').nrecFields)).val,
-              by have := (perm.toLean (f₀.castAdd (ι.ctors sSort c').nrecFields)).isLt
-                 change ι.nparams + _ < ι.nparams + _; omega⟩
-          let rec_c : Fin (ι.ctors sSort c').nrecFields → Expr L.ζ L.ps.length m :=
-            fun r₀ => xs ⟨ι.nparams + (perm.toLean (Fin.natAdd (ι.ctors sSort c').nfields r₀)).val,
-              by have := (perm.toLean (Fin.natAdd (ι.ctors sSort c').nfields r₀)).isLt
-                 change ι.nparams + _ < ι.nparams + _; omega⟩
-          have hbodySub : H.body.subst xs = .ctor η sSort c' ls_c_fn ps_c fds_c rec_c := rfl
-          rw [hbodySub] at hbeta
-          have hctorTy : L.E[Γ] ⊢ .ctor η sSort c' ls_c_fn ps_c fds_c rec_c :
-              .ind η sSort ls ps_raw hi.elim := hbeta.right
-          obtain ⟨ps₁, fds₁, _, hps₁Eq, _, _, hind₁Eq, htIndEq⟩ := Defeq.ctor_inv hctorTy
-          have hps_c_ty : ∀ q, L.E[Γ] ⊢ ps_c q : (L.E.get η).block.paramType ls_c_fn ps_c q := fun q => by
-            have hTEq := (L.hE.inductiveWF η).paramType_congr q hps₁Eq
-            exact hTEq.conv (hps₁Eq q).right
-          have hindTarget1 : (fun idx : Fin (ι.nindices sSort) =>
-              ((L.E.get η).block.ctors sSort c').targetIndex ls_c_fn ps₁ fds₁ idx) = hi.elim :=
-            funext fun idx => hi.elim idx
-          have hindTarget2 : (fun idx : Fin (ι.nindices sSort) =>
-              ((L.E.get η).block.ctors sSort c').targetIndex ls_c_fn ps_c fds_c idx) = hi.elim :=
-            funext fun idx => hi.elim idx
-          rw [hindTarget1] at htIndEq hind₁Eq
-          rw [hindTarget2] at hind₁Eq
-          have hindTEq : L.E[Γ] ⊢ .ind η sSort ls ps_raw hi.elim ≡
-              .ind η sSort ls_c_fn ps_c hi.elim typ :=
-            htIndEq.trans (.ofDefEq hind₁Eq)
-          obtain ⟨_, hindDefEq⟩ := hindTEq.sort_uniq L.hE hΓ
-          obtain ⟨_, hpTy'⟩ := hpTy
-          obtain ⟨hpsRaw, _⟩ := canonicalProjTerm_typing_inv L.hE hpTy'
-          have hindSortRaw : L.E[Γ] ⊢ .ind η sSort ls ps_raw hi.elim :
-              .sort (L.E.get η).block.level{ls} :=
-            Defeq.indDF hpsRaw (fun idx => hi.elim idx)
-          have hindDefEq' := Defeq.retype L.hE hΓ hindDefEq hindSortRaw
-          obtain ⟨hlsEq, hpsRawEq, _⟩ := Defeq.ind_inj L.hE hΓ hindDefEq'
-          subst hlsEq
-          have hpsCongr : ∀ q, L.E[Γ] ⊢ ps_raw q ≡ ps_c q :
-              (L.E.get η).block.paramType ls ps_raw q := fun q => by
-            obtain ⟨_, hq⟩ := hpsRawEq q
-            exact Defeq.retype L.hE hΓ hq (hpsRaw q)
-          have hctorTyC : L.E[Γ] ⊢ .ctor η sSort c' ls ps_c fds_c rec_c :
-              .ind η sSort ls ps_c hi.elim := hindTEq.conv hctorTy
-          have hrecvBeta : L.E[Γ] ⊢ applyArgs H.term.wkClosed args' ≡
-              .ctor η sSort c' ls ps_c fds_c rec_c : .ind η sSort ls ps_raw hi.elim := by
-            simpa [happsEq] using hbeta
-          have hcongr := hgp.congr L.hE hpsCongr hrecvBeta
-          have hiota := hgp.iota L.hE hΓ hps_c_ty hctorTyC
-          have hfieldEq : fieldIdx.elim fds_c rec_c = args'[p.val + i]'(hlenArgs ▸ hltIdx) := by
-            subst hfi
-            have hnf_def : ι.allCtorNfields (.inl sSort) c' = (ι.ctors sSort c').nfields := rfl
-            have hnr_def : ι.allCtorNrecFields (.inl sSort) c' = (ι.ctors sSort c').nrecFields := rfl
-            simp only [splitFields]
-            split
-            · rename_i hlt_f
-              simp only [Sum.elim_inl, fds_c, xs]
-              congr 1
-              have hcast : (⟨(perm.toMeta ⟨i, hlt_i⟩).val, hlt_f⟩ : Fin (ι.ctors sSort c').nfields).castAdd
-                  (ι.ctors sSort c').nrecFields = perm.toMeta ⟨i, hlt_i⟩ := Fin.ext rfl
-              rw [hcast, perm.left_inv]
-              simp [hpEq]
-            · rename_i hge_f
-              simp only [Sum.elim_inr, rec_c, xs]
-              congr 1
-              have hnat : Fin.natAdd (ι.ctors sSort c').nfields
-                  ⟨(perm.toMeta ⟨i, hlt_i⟩).val - (ι.ctors sSort c').nfields, by
-                    have := (perm.toMeta ⟨i, hlt_i⟩).isLt
-                    omega⟩ = perm.toMeta ⟨i, hlt_i⟩ := by
-                apply Fin.ext; simp only [Fin.val_natAdd]; omega
-              rw [hnat, perm.left_inv]
-              simp [hpEq]
-          rw [hfieldEq] at hiota
+          have hlen' : args'.length = ι.nparams + ι.allCtorArity (.inl sSort) c' := by omega
           have hrepR : RepC W L Γ ρ r (args'[p.val + i]'(hlenArgs ▸ hltIdx)) := by
             have := hargsRep (p.val + i) hltIdx
             simpa [hrEq] using this
           refine ⟨hrB, args'[p.val + i]'(hlenArgs ▸ hltIdx), hrepR, fun U hU => ?_⟩
-          have hchain := hcongr.trans (Defeq.retype L.hE hΓ hiota hcongr.right)
-          exact Defeq.retype L.hE hΓ hchain hU
+          have heq := canonicalProjTerm_ctor (lsCtor := ls_c_fn)
+            (fields := (dec.srcFields (.inl sSort) c'){ls_c_fn}) L.hE hΓ hfi hgp hlen' hU
+          simpa only [hpEq, applyArgs] using heq
 
 /-! ### 3. `inferProj` (`.io` and `.full`) -/
 

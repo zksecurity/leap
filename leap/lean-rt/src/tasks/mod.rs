@@ -92,6 +92,7 @@ struct Context {
     native_cell_context: *const usize,
     native_trapped: u64,
     native_trap: Option<Trap>,
+    capi: crate::capi::FiberState,
     host: HostState,
 }
 
@@ -108,6 +109,7 @@ impl Context {
             native_cell_context: &ESCAPED_CONTEXT,
             native_trapped: 0,
             native_trap: None,
+            capi: crate::capi::FiberState::default(),
             host: HostState::default(),
         }
     }
@@ -353,6 +355,7 @@ fn swap_context<H: Host>(rt: &mut Rt<H>, ctx: &mut Context, saving: bool) {
         ctx.native_trapped = st.ctx.trapped.replace(ctx.native_trapped);
         std::mem::swap(&mut st.trap, &mut ctx.native_trap);
     }
+    crate::capi::swap_fiber_state(&mut ctx.capi);
     let beats = if saving { H::heartbeats(rt) } else { 0 };
     // The host swaps each fiber's fractional work with its registers.
     // Only the whole counter is thread-local. IO.setNumHeartbeats would
@@ -1899,6 +1902,91 @@ mod tests {
         assert_eq!(err.0, "boom (in prim_boom < task_inner)");
         assert_eq!(rt.trap_frames(), "prim_wait < waiter_outer");
         assert!(rt.trapped_frames.is_empty());
+    }
+
+    /// Two fibers inside C calls concurrently that leave in the opposite order keep their own `CURRENT` and `TRAPPED`
+    /// state: neither loses its active runtime on a later callback nor steals the other fiber's trap (#1752).
+    #[test]
+    fn capi_current_and_trapped_are_isolated_per_fiber() {
+        let mut rt = Rt::new(NoHost);
+        let p1 = new_promise(&mut rt);
+        let p1_wait = p1.borrow().task().to_owned();
+        let p2 = new_promise(&mut rt);
+        let p2_wait = p2.borrow().task().to_owned();
+        let t1 = pending_task(&mut rt, Obj::scalar(0));
+        let t1_handle = t1.clone();
+        let t2 = pending_task(&mut rt, Obj::scalar(0));
+        let t2_handle = t2.clone();
+
+        spawn(&mut rt, t1.clone(), HostState::default(), move |rt| {
+            let rt_ptr = rt as *mut Rt<NoHost> as *mut ();
+            let guard = crate::capi::Current::enter(rt_ptr, crate::interp::dispatch_from_c::<NoHost>);
+            // Suspend inside C while fiber 2 enters C, traps, and wakes us.
+            let _ = task_value(rt, p1_wait)?;
+            // Fiber 1's own C callback must still see its runtime and no trap from fiber 2.
+            let _ = crate::capi::test_run_callback(|got| {
+                assert_eq!(got, rt_ptr);
+                Ok(Obj::scalar(1).into_raw() as u64)
+            });
+            assert!(guard.leave().is_ok(), "fiber 1 must not steal fiber 2's trap");
+            resolve(rt, p2.borrow(), Obj::scalar(0))?;
+            complete(rt, t1_handle.borrow(), Obj::scalar(1))
+        });
+
+        spawn(&mut rt, t2.clone(), HostState::default(), move |rt| {
+            let rt_ptr = rt as *mut Rt<NoHost> as *mut ();
+            let guard = crate::capi::Current::enter(rt_ptr, crate::interp::dispatch_from_c::<NoHost>);
+            // Record a trap on fiber 2, then wake fiber 1 so fiber 1 leaves C first.
+            let _ = crate::capi::test_run_callback(|got| {
+                assert_eq!(got, rt_ptr);
+                trap("fiber 2 capi trap")
+            });
+            resolve(rt, p1.borrow(), Obj::scalar(0))?;
+            let _ = task_value(rt, p2_wait)?;
+            // After fiber 1 has left C, fiber 2 must still have its active runtime for another callback and its own trap.
+            let _ = crate::capi::test_run_callback(|got| {
+                assert_eq!(got, rt_ptr);
+                Ok(Obj::scalar(2).into_raw() as u64)
+            });
+            let err = guard.leave().expect_err("fiber 2 must keep its own trap");
+            assert_eq!(err.0, "fiber 2 capi trap");
+            complete(rt, t2_handle.borrow(), Obj::scalar(2))
+        });
+
+        assert_eq!(task_value(&mut rt, t1).unwrap().borrow().unbox(), 1);
+        assert_eq!(task_value(&mut rt, t2).unwrap().borrow().unbox(), 2);
+    }
+
+    /// A fiber that finishes while leaving `CURRENT`/`TRAPPED` set does not leak either into another fiber (#1752).
+    #[test]
+    fn capi_state_of_finished_fiber_does_not_leak() {
+        let mut rt = Rt::new(NoHost);
+        let p1 = new_promise(&mut rt);
+        let p1_wait = p1.borrow().task().to_owned();
+        let t1 = pending_task(&mut rt, Obj::scalar(0));
+        let t1_handle = t1.clone();
+        let t2 = pending_task(&mut rt, Obj::scalar(0));
+        let t2_handle = t2.clone();
+
+        spawn(&mut rt, t1.clone(), HostState::default(), move |rt| {
+            let rt_ptr = rt as *mut Rt<NoHost> as *mut ();
+            let guard = crate::capi::Current::enter(rt_ptr, crate::interp::dispatch_from_c::<NoHost>);
+            let _ = task_value(rt, p1_wait)?;
+            assert!(guard.leave().is_ok(), "finished fiber 2 must not leak its trap into fiber 1");
+            complete(rt, t1_handle.borrow(), Obj::scalar(1))
+        });
+
+        spawn(&mut rt, t2.clone(), HostState::default(), move |rt| {
+            let rt_ptr = rt as *mut Rt<NoHost> as *mut ();
+            let _guard = crate::capi::Current::enter(rt_ptr, crate::interp::dispatch_from_c::<NoHost>);
+            let _ = crate::capi::test_run_callback(|_| trap("leaked fiber 2 trap"));
+            resolve(rt, p1.borrow(), Obj::scalar(0))?;
+            // Exit without calling `leave()`; fiber 2's C ABI state must be discarded with the fiber.
+            complete(rt, t2_handle.borrow(), Obj::scalar(2))
+        });
+
+        assert_eq!(task_value(&mut rt, t1).unwrap().borrow().unbox(), 1);
+        assert_eq!(task_value(&mut rt, t2).unwrap().borrow().unbox(), 2);
     }
 }
 

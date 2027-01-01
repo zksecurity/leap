@@ -1350,7 +1350,7 @@ theorem repRows_checkpoint {s s' : parse.Input} {k : Model.K} {g : RepGhost} {ow
 `guarded`, and `transaction_result` writes only on `Err`. -/
 theorem flush_quiescent_eq {s s' : parse.Input} (hq : s.jobs.val = [])
     (hcall : parse.Input.flush s = .ok (.Ok (), s')) : s' = s := by
-  unfold parse.Input.flush parse.Input.flush_with_order at hcall
+  unfold parse.Input.flush at hcall
   obtain ⟨r, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
   cases r with
   | Err e => cases (Prod.mk.inj (Result.ok_injective h)).1
@@ -1360,7 +1360,7 @@ theorem flush_quiescent_eq {s s' : parse.Input} (hq : s.jobs.val = [])
     obtain ⟨_, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
     obtain ⟨⟨r1, s1⟩, hq1, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
     simp only [Aeneas.Std.uncurry_apply_pair] at h
-    unfold parse.Input.check_queued_with_order alloc.vec.Vec.is_empty at hq1
+    unfold parse.Input.check_queued alloc.vec.Vec.is_empty at hq1
     simp only [hq, List.isEmpty_nil, bind_ok, ↓reduceIte] at hq1
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hq1)
     obtain ⟨result, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
@@ -2886,7 +2886,7 @@ private theorem transaction_ready_failed {s : parse.Input} (hfail : s.transactio
 private theorem flush_failed {s s' : parse.Input} (hfail : s.transaction_failed = true)
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (h : parse.Input.flush s = .ok (r, s')) : (∃ e, r = .Err e) ∧ s' = s := by
-  unfold parse.Input.flush parse.Input.flush_with_order at h
+  unfold parse.Input.flush at h
   obtain ⟨r0, hr0, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   obtain ⟨e, rfl⟩ := transaction_ready_failed hfail hr0
   have hk' : (Result.ok (core.result.Result.Err _, _) : Result _) = Result.ok (_, _) := h

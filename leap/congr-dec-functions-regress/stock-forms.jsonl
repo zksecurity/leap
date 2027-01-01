@@ -1,9 +1,0 @@
-{"form":"as-is","module":"CompPoly","name":"LeapCongrDecFunctions.proposition.congr_simp"}
-{"form":"as-is","module":"CompPoly","name":"LeapCongrDecFunctions.proposition"}
-{"form":"axiom","module":"CompPoly","name":"LeapCongrDecFunctions.proposition_eq"}
-{"form":"as-is","module":"CompPoly","name":"LeapCongrDecFunctions.relation"}
-{"form":"axiom","module":"CompPoly","name":"LeapCongrDecFunctions.relation_eq"}
-{"form":"as-is","module":"CompPoly","name":"LeapCongrDecFunctions.predicate"}
-{"form":"as-is","module":"CompPoly","name":"LeapCongrDecFunctions.relation.congr_simp"}
-{"form":"axiom","module":"CompPoly","name":"LeapCongrDecFunctions.predicate_eq"}
-{"form":"as-is","module":"CompPoly","name":"LeapCongrDecFunctions.predicate.congr_simp"}

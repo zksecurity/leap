@@ -8,6 +8,7 @@ import Layered.Stateful.EvalPollSimRecMutual
 import Layered.Stateful.EvalPollSimArbitrary
 import Layered.Nbe.TableHas
 import Layered.Stateful.EvalPollSimRecBase
+import Layered.Stateful.EvalPollSimIndHelpers
 import LeapRefinement.Host.Twin.Bodies.L015_1
 import LeapRefinement.Host.Twin.Bodies.L016_2
 import LeapRefinement.Host.Twin.Bodies.L020_1
@@ -24,6 +25,7 @@ import LeapRefinement.Host.Twin.Reads.L004_0
 import LeapRefinement.Host.Twin.Reads.L006_0
 import LeapRefinement.Host.Twin.Reads.L012_0
 import LeapRefinement.Host.Twin.Reads.L015_1
+import LeapRefinement.Host.Twin.Reads.L018_0
 import LeapRefinement.Host.Twin.Reads.L020_0
 import LeapRefinement.Host.ReadsCores
 
@@ -15187,71 +15189,10 @@ private theorem ctor_recursive_clear {own : Option InputId} {q rest : Cursor pur
 
 private theorem ctor_expose_clear {ck ck' : check.Checker} {e : U32}
     {o : Option U32} {q rest : Cursor pureSignature} (ready : ck.en.aborted = false)
-    (run : (Twin.Body.Kernel.inductive.expose_head ck e).eval
-      (Twin.Body.Kernel.inductive.expose_head ck e).entry q = .ok ((o, ck'), rest)) :
+    (run : (Twin.Body.Kernel.inductive.expose_step ck e).eval
+      (Twin.Body.Kernel.inductive.expose_step ck e).entry q = .ok ((o, ck'), rest)) :
     ClearRun q rest ck'.en := by
-  refine quiet_clear run ?_ (by reads_within)
-  rw [Twin.Body.Kernel.inductive.expose_head.eq_body] at run
-  obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
-  obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-  obtain ⟨nv, _, _, run⟩ := body_bind_ok run
-  cases nv
-  case Const =>
-    obtain ⟨hidden, _, run⟩ := body_bind_lift_ok run
-    cases hidden
-    case true =>
-      replace run := (body_dite_pos (show true = true from rfl)).symm.trans run
-      cases Result.ok_injective (body_lift_ok run).1
-      exact ready
-    replace run := (body_dite_neg Bool.false_ne_true).symm.trans run
-    obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-    obtain ⟨item, _, _, run⟩ := body_bind_ok run
-    cases item
-    case some =>
-      obtain ⟨d, _, run⟩ := body_bind_lift_ok run
-      generalize d.kind = k at run
-      cases k
-      case Definition =>
-        obtain ⟨_, _, _, run⟩ := body_bind_ok run
-        obtain ⟨d₁, _, run⟩ := body_bind_lift_ok run
-        by_cases unsafeDecl : d₁.unsafe_ = true
-        · cases Result.ok_injective (body_lift_ok ((body_dite_pos unsafeDecl).symm.trans run)).1
-          exact ready
-        replace run := (body_dite_neg unsafeDecl).symm.trans run
-        obtain ⟨d₂, _, run⟩ := body_bind_lift_ok run
-        by_cases partialDecl : d₂.partial = true
-        · cases Result.ok_injective (body_lift_ok ((body_dite_pos partialDecl).symm.trans run)).1
-          exact ready
-        replace run := (body_dite_neg partialDecl).symm.trans run
-        obtain ⟨d₃, _, run⟩ := body_bind_lift_ok run
-        obtain ⟨len, _, run⟩ := body_bind_lift_ok run
-        by_cases bad : (alloc.vec.Vec.len d₃.params != len) = true
-        · cases Result.ok_injective (body_lift_ok ((body_dite_pos bad).symm.trans run)).1
-          exact ready
-        replace run := (body_dite_neg bad).symm.trans run
-        iterate 2
-          iterate 2 obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-          obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
-        cases Result.ok_injective (body_lift_ok run).1
-        exact ready
-      all_goals cases Result.ok_injective (body_lift_ok run).1; exact ready
-    cases Result.ok_injective (body_lift_ok run).1
-    exact ready
-  case Lam =>
-    obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-    obtain ⟨args, _, run⟩ := body_bind_lift_ok run
-    cases args
-    case some =>
-      iterate 2 obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
-      cases Result.ok_injective (body_lift_ok run).1
-      exact ready
-    cases Result.ok_injective (body_lift_ok run).1
-    exact ready
-  case' «Let» =>
-    obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
-    iterate 2 obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-    obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
-  all_goals cases Result.ok_injective (body_lift_ok run).1; exact ready
+  exact quiet_clear run ((expose_step_flags run).2.trans ready) (by reads_within)
 
 private theorem ctor_beat_clear {ck : check.Checker} {b : limits.Budget} {u : Unit}
     {q rest : Cursor pureSignature} (ready : ck.en.aborted = false)

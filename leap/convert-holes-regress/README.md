@@ -1,3 +1,0 @@
-The fixture converts a polymorphic semiring theorem with explicit holes, executes a tactic argument before congruence, solves an instance goal explicitly, and recovers from a failed conversion. Separate negative cases leave an instance goal unproved and supply an invalid equality proof.
-
-`stock.bin` and `stock-forms.jsonl` come from Lean 4.35. Regenerate them by compiling `CompPoly.lean` in an isolated stock source directory, running `leapexport --modules=OUT CompPoly -- CompPoly` with that directory first in `LEAN_PATH`, and running `expected-type-regress/StockForms.lean` on the compiled module. Compile `Unfilled.lean` and `Invalid.lean` separately as `CompPoly.lean` to check stock rejection.

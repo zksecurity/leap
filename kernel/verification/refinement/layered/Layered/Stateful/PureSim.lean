@@ -322,7 +322,7 @@ theorem flush_simP {o : Option InputId} {used rest : Cursor pureSignature} {σ �
     (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.flush s) used rest (r, s')) :
     FlushSimPost s k g ctr r s' := by
   obtain ⟨entry, rows⟩ := session_supplier hrep
-  exact session_flush_post hrep (flush_with_order_simP entry rows hinv hq hrun)
+  exact session_flush_post hrep (flush_frame_simP entry rows hinv hq hrun)
 
 /-- A successful `checkpoint_after_flush` hands out the identity it was given. -/
 theorem checkpoint_after_flush_owner {s s' : parse.Input} {o : U64} {q rest : Cursor pureSignature}
@@ -466,13 +466,13 @@ private theorem flush_quiescent_selfP {s : parse.Input} {i i1 : Usize}
     (htf : s.transaction_failed = false) (hjobs : s.jobs.val = []) (hcl : s.clique = none)
     (hbase : parse.STORE_BASE_BYTES = .ok i) (hmax : parse.STORE_BYTES = .ok i1) :
     parse.Input.flush s = .ok (.Ok (), s) := by
-  unfold parse.Input.flush parse.Input.flush_with_order
+  unfold parse.Input.flush
   simp only [parse.transaction.Input.transaction_ready, htf, Bool.false_eq_true, ↓reduceIte,
     bind_ok, hbase, hmax]
-  simp only [parse.Input.check_queued_with_order, alloc.vec.Vec.is_empty, hjobs,
+  simp only [parse.Input.check_queued, alloc.vec.Vec.is_empty, hjobs,
     List.isEmpty_nil, ↓reduceIte, bind_ok]
   simp [core.result.Result.and_then,
-    parse.Input.flush_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once,
+    parse.Input.flush.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once,
     parse.Input.clique_complete, hcl,
     parse.transaction.Input.transaction_result, core.result.Result.is_err]
 
@@ -564,9 +564,9 @@ theorem commit_checkpoint_owned_simP {o : Option InputId} {used rest : Cursor pu
       fun r hr => hlegal r (List.mem_append_left _ hr)
     have hct' := commit_transaction_twin_src hlw (BodyRun.truncate hct)
     -- the budget constants, read off the twin flush run
-    have hfl0 : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.flush_with_order s false) _ _
+    have hfl0 : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.flush s) _ _
         (core.result.Result.Ok (), s1) := hfl
-    rw [Leap.Host.Twin.Body.Kernel.parse.Input.flush_with_order.eq_body] at hfl0
+    rw [Leap.Host.Twin.Body.Kernel.parse.Input.flush.eq_body] at hfl0
     obtain ⟨rTr, hTr, hfl0⟩ := BodyRun.lift_bind hfl0
     have hrTr : rTr = .Ok () := by
       simp only [parse.transaction.Input.transaction_ready, hrep.1, Bool.false_eq_true, ↓reduceIte] at hTr
@@ -1082,8 +1082,7 @@ theorem failedFlushRun {q rest : Cursor pureSignature} {s out : parse.Input}
     (hrun : (Twin.Body.Kernel.parse.Input.flush s).eval
       (Twin.Body.Kernel.parse.Input.flush s).entry q = .ok ((ret, out), rest)) :
     ∃ err, ret = .Err err ∧ out = s := by
-  simp only [Twin.Body.Kernel.parse.Input.flush,
-    Twin.Body.Kernel.parse.Input.flush_with_order] at hrun
+  simp only [Twin.Body.Kernel.parse.Input.flush] at hrun
   obtain ⟨ready, hready, hrun⟩ := body_bind_lift_ok hrun
   unfold parse.transaction.Input.transaction_ready at hready
   simp only [hfailed, ↓reduceIte] at hready

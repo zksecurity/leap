@@ -19,7 +19,7 @@ pub mod constructions;
 mod cases_on_same_ctor;
 mod computed_fields;
 mod config_eval;
-mod core_macros;
+mod quotations;
 mod inductive;
 pub mod congr;
 pub mod congr_simp;
@@ -65,6 +65,7 @@ pub mod let_rec;
 pub mod local_entries;
 mod module_list;
 mod level_errors;
+mod level_names;
 pub mod mutual_def;
 mod mvar_errors;
 pub mod notation;
@@ -408,7 +409,7 @@ pub struct SavedTermContext {
     reader: lean_meta::TermReader,
     options: crate::meta::Opts,
     decl_name: Name,
-    level_names: Vec<Name>,
+    level_names: level_names::LevelNames,
     check_deprecated: DeprecationCheck,
 }
 
@@ -725,12 +726,7 @@ pub struct Elab<C: Core> {
     pub synth: Synth,
     pub synth_refs: SynthRefs,
     pub stuck_tc_mvars: StuckTCMVars,
-    /// Universe names usable in the declaration, in order.
-    /// Universe names of the declaration, oldest first (Lean keeps them newest first).
-    pub level_names: Vec<Name>,
-    /// Lean's `scopeLevelNames` of the declaration: its universe names before its own `.{…}`, the scope's and those
-    /// its section variables bound.
-    pub scope_level_names: Vec<Name>,
+    pub level_names: level_names::LevelNames,
     pub next_param_idx: u32,
     mvar_errors: mvar_errors::MVarErrors,
     pub may_postpone: bool,
@@ -784,6 +780,9 @@ pub struct Elab<C: Core> {
     pub omega_heads: rustc_hash::FxHashMap<Name, std::rc::Rc<str>>,
     pub trace_omega: bool,
     pub module: Name,
+    /// The Lean `EnvironmentHeader.mainModule` when it differs from `module` (import roots use an internal
+    /// `_leap_import_root_N` key for `module`, while `mainModule` is `Name::ANON` or what `setMainModule` set).
+    pub main_module: Option<Name>,
     /// Errors raised while resuming postponed problems with `postponeOnError` off.
     pub errors: Vec<String>,
     pub trace: bool,
@@ -1207,8 +1206,7 @@ impl<C: Core> Elab<C> {
             synth: Synth::default(),
             synth_refs: SynthRefs::default(),
             stuck_tc_mvars: StuckTCMVars::default(),
-            level_names: Vec::new(),
-            scope_level_names: Vec::new(),
+            level_names: Default::default(),
             next_param_idx: 1,
             mvar_errors: Default::default(),
             may_postpone: true,
@@ -1224,6 +1222,7 @@ impl<C: Core> Elab<C> {
             omega_heads: Default::default(),
             trace_omega: std::env::var_os("LEAP_TRACE_OMEGA").is_some(),
             module: Name::ANON,
+            main_module: None,
             errors: Vec::new(),
             trace: std::env::var_os("LEAP_TRACE").is_some(),
             discarding_errors: 0,
@@ -1320,6 +1319,26 @@ impl<C: Core> Elab<C> {
             grind_norm_cache: None,
             grind_prio_cache: None,
         }
+    }
+
+    /// The Lean `EnvironmentHeader.mainModule` for private names, quotation contexts, anonymous instances, `panic!`,
+    /// and `sorry` labels.
+    #[inline]
+    pub fn main_module(&self) -> Name {
+        self.main_module.unwrap_or(self.module)
+    }
+
+    /// Source text for the current command: the parser view's when parsed natively, else `file_text`
+    /// (populated for Lean-parsed `IO.processCommands` runs).
+    #[inline]
+    pub(crate) fn source_text(&self) -> &str {
+        self.parser_view.as_ref().map_or(&self.file_text, |v| &v.src)
+    }
+
+    /// Owned handle to [`Self::source_text`].
+    #[inline]
+    pub(crate) fn source_arc(&self) -> std::sync::Arc<str> {
+        self.parser_view.as_ref().map_or_else(|| self.file_text.clone(), |v| v.src.clone())
     }
 
     /// The registrations of the auxiliary declarations registered since the `aux_restore` entry `from`, as they are
@@ -1697,7 +1716,7 @@ impl<C: Core> Elab<C> {
         self.synth.clear();
         self.synth_refs.clear();
         self.stuck_tc_mvars.clear();
-        self.level_names.clear();
+        self.level_names = Default::default();
         self.next_param_idx = 1;
         self.mvar_errors = Default::default();
         self.may_postpone = true;
@@ -2688,19 +2707,13 @@ impl<C: Core> Elab<C> {
             return Ok(TermMacro::Native);
         }
 
-        // A builtin macro that rewrites a binder or a show term must surround elaboration
-        // of the result, including postponed terms and tactics, with its macro stack entry.
-        if let Some(result) = self.builtin_term_macro(stx) {
-            return result.map(native);
+        // Lean's own macros of these kinds, which have no elaborator or one that takes what the macro leaves. The expansion surrounds the
+        // elaboration of the result, including postponed terms and tactics, with its macro stack entry.
+        let k = &self.k;
+        if [k.struct_inst, k.show, k.fun_, k.explicit, k.forall, k.assumption_term, k.tuple, k.show_term].contains(&kind) {
+            return self.lean_meta_expand_interpreted_macro(stx).transpose().map(native);
         }
-        match kind {
-            kind if kind == self.k.assumption_term || kind == self.k.tuple => self.lean_meta_expand_imported_macro(stx).transpose().map(native),
-            kind if kind == self.k.show_term => {
-                let term = Syntax::node(self.k.show_term_impl, stx.args().to_vec());
-                Ok(TermMacro::Expansion(Syntax::node(self.k.no_implicit_lambda, vec![Syntax::atom("no_implicit_lambda%"), term])))
-            }
-            _ => Ok(TermMacro::Native),
-        }
+        Ok(TermMacro::Native)
     }
 
     /// `elab_term` after `elabTermAux`'s scopes: also the body of an implicit lambda (`elabImplicitLambdaAux`).
@@ -2845,17 +2858,15 @@ impl<C: Core> Elab<C> {
         let opens = std::mem::replace(&mut self.command.scope.opens, context.opens.clone());
         let scope_options = std::mem::replace(&mut self.command.scope.options, context.scope_options.clone());
         let options = self.m.replace_opts(context.options);
-        let levels = std::mem::replace(&mut self.level_names, context.level_names.clone());
         let decl = std::mem::replace(&mut self.decl_name, context.decl_name);
         let recover = std::mem::replace(&mut self.err_to_sorry, context.err_to_sorry);
         let reader = std::mem::replace(&mut self.term_reader, context.reader.clone());
         let check = std::mem::replace(&mut self.check_deprecated, context.check_deprecated);
-        let r = context.inherited_options.with(|| f(self));
+        let r = context.inherited_options.with(|| self.with_level_names(context.level_names.clone(), f));
         self.check_deprecated = check;
         self.term_reader = reader;
         self.err_to_sorry = recover;
         self.decl_name = decl;
-        self.level_names = levels;
         self.m.set_opts(options);
         self.command.scope.options = scope_options;
         self.command.scope.opens = opens;
@@ -3406,7 +3417,7 @@ impl<C: Core> Elab<C> {
                     // `mkIdent paramName`: the name as an identifier, its macro scopes sanitized.
                     return self.throw_msg(crate::md!["unknown universe level `", MsgData::Syntax(Syntax::ident(n)), "`"]);
                 }
-                self.level_names.push(n);
+                self.level_names.declare(n);
             }
             return Ok(self.m.st().lv.param(n));
         }
@@ -3422,7 +3433,7 @@ impl<C: Core> Elab<C> {
         loop {
             let n = self.m.st().names.of(&format!("u_{i}"));
             if !self.level_names.contains(&n) {
-                self.level_names.push(n);
+                self.level_names.declare(n);
                 return self.m.st().lv.param(n);
             }
             i += 1;
@@ -3438,17 +3449,15 @@ impl<C: Core> Elab<C> {
         let mut taken: Vec<Name> = Vec::new();
         let mut cache = rustc_hash::FxHashMap::default();
         let r = self.l2p_main(e, &mut taken, &mut cache);
-        self.level_names.extend(taken);
+        taken.into_iter().for_each(|n| self.level_names.declare(n));
         self.m.instantiate_mvars(r)
     }
 
     /// Lean's `withLevelNames allUserLevelNames <| levelMVarToParamTypesPreDecls`: [`Self::level_mvar_to_param`] of the types of
     /// definitions whose headers have the universe names `header`. A name that a body made is free again, as `u_1` of a
     /// `Type*` in it: a universe that the header left open can get it, and is the same then.
-    pub(in crate::elab) fn type_level_mvars_to_params<'a>(&mut self, header: &[Name], types: impl IntoIterator<Item = &'a mut Expr>) {
-        let body = std::mem::replace(&mut self.level_names, header.to_vec());
-        for ty in types { *ty = self.level_mvar_to_param(*ty); }
-        self.level_names = body;
+    pub(in crate::elab) fn type_level_mvars_to_params<'a>(&mut self, header: &level_names::LevelNames, types: impl IntoIterator<Item = &'a mut Expr>) {
+        self.with_level_names(header.clone(), |me| for ty in types { *ty = me.level_mvar_to_param(*ty); });
     }
 
     fn l2p_main(&mut self, e: Expr, taken: &mut Vec<Name>, cache: &mut rustc_hash::FxHashMap<Expr, Expr>) -> Expr {
@@ -3706,7 +3715,6 @@ pub(in crate::elab) struct RealizationUndo {
     branch: bool,
     asynchronous: bool,
     added_projection: bool,
-    proof_only: bool,
     export: Option<crate::modules::Exported>,
 }
 
@@ -3827,7 +3835,6 @@ impl<C: Core> Elab<C> {
                 branch: true,
                 asynchronous: self.command.async_realized.contains(&n),
                 added_projection: false,
-                proof_only: false,
                 export: None,
             });
         }

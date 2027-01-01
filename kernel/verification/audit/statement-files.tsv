@@ -246,7 +246,7 @@ src/LeapRefinement/Statement/MultiProcessSoundness.lean	def	ConsistentFamily
 layered/Layered/Theorem.lean	blob	168bf8cd1f3d7256202f3bc4f0a596bdd6acdaab
 layered/Layered/MultiProcessTheorem.lean	blob	802eeded575e3cecf1be9fdc6bef41da45201a03
 src/LeapRefinement/Statement/KernelAPI.lean	blob	cc9594cec36ff499a9b98ff375b1905c386688d6
-src/LeapRefinement/Statement/BuildPremises.lean	blob	e171bc742b717ff667f1121fa8021c0267e54a38
+src/LeapRefinement/Statement/BuildPremises.lean	blob	2bf2412ea11e6796affafa67dc850ae60a660966
 src/LeapRefinement/Statement/Reads.lean	blob	3eebfde3bfdafc76a1c55760bac0bb0e0901472e
 src/LeapRefinement/Statement/Realizes.lean	blob	f9578e475ccedc0c3e1b6b7958693cdd7e6769de
 src/LeapRefinement/Statement/Reading.lean	blob	7cd0637fdf4790ca2bea44b55c6fea71038d87dc

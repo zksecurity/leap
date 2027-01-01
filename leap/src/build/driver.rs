@@ -4658,29 +4658,6 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
             cx.retire_kernel(why);
         }
     };
-    // Lean's frontend stops at a header whose parse logged errors: they are the module's messages, and neither its
-    // imports nor its commands are processed. The messages are positioned in the file without importing anything.
-    if !fe.file.errors.is_empty() {
-        if let Err(reason) = crate::elab::lean_meta::diagnostic_file(&mut cx.e, &display, &text) {
-            drain_pending_begin(cx);
-            return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason };
-        }
-        for (pos, end, msg) in std::mem::take(&mut fe.file.errors) {
-            if let Err(x) = cx.e.log_parse_error(pos, end, msg) {
-                let reason = message(&mut cx.e, x);
-                drain_pending_begin(cx);
-                return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason };
-            }
-        }
-        let errors = cx.e.command_logged_errors();
-        drain_pending_begin(cx);
-        return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason: errors.join("\n") };
-    }
-    // Lean's environment construction finds a declaration two imports both define, once the header is processed.
-    if let Some(reason) = cx.e.m.import_conflict() {
-        drain_pending_begin(cx);
-        return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
-    }
     if let Err(reason) = crate::elab::lean_meta::begin_module(&mut cx.e, &display, &text, settings, cx.plugin_modules.get(&k).copied()) {
         drain_pending_begin(cx);
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };

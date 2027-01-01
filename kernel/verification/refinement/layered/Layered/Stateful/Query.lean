@@ -6651,12 +6651,36 @@ private theorem positiveExposeHeadFrame {keeps : term.Terms → term.Terms → P
     exact ⟨rfl, laws.trans (termsSubstFrame laws hsub) (recursorAppsFrame laws happs)⟩
   | _ => exact noExp (Result.ok_injective hcall)
 
-private theorem positiveExposeHeadCtx {keeps : term.Terms → term.Terms → Prop}
+private theorem projectionRebuildFrame {keeps : term.Terms → term.Terms → Prop}
+    (laws : CheckerTermFrame keeps) {t t' : term.Terms} {stack : List U32}
+    {next : U32} {res : Option U32} (run : ProjectionRebuild t stack next res t') :
+    keeps t t' := by
+  induction run with
+  | done | stop => exact laws.sameStores rfl rfl
+  | step _ _ node _ apps _ ih =>
+    exact laws.trans (laws.node node) (laws.trans (recursorAppsFrame laws apps) ih)
+
+theorem positiveExposeStepFrame {keeps : term.Terms → term.Terms → Prop}
     (laws : CheckerTermFrame keeps) {ck ck' : check.Checker} {e : U32} {res : Option U32}
-    (hcall : inductive.expose_head ck e = .ok (res, ck')) :
-    ck'.en.context = ck.en.context := by
-  have eq := (positiveExposeHeadFrame laws hcall).1
-  rw [eq]
+    (hcall : inductive.expose_step ck e = .ok (res, ck')) :
+    ck' = { ck with en := { ck.en with t := ck'.en.t } } ∧ keeps ck.en.t ck'.en.t := by
+  have work {c c' : check.Checker} {i stack result} (run : ExposureRun c i stack result c') :
+      c' = { c with en := { c.en with t := c'.en.t } } ∧ keeps c.en.t c'.en.t := by
+    induction run with
+    | stop h => exact positiveExposeHeadFrame laws h
+    | head h rebuild =>
+      obtain ⟨eq, first⟩ := positiveExposeHeadFrame laws h
+      exact ⟨by rw [eq], laws.trans first (projectionRebuildFrame laws rebuild)⟩
+    | select h _ _ _ _ _ apps rebuild =>
+      obtain ⟨eq, first⟩ := positiveExposeHeadFrame laws h
+      exact ⟨by rw [eq], laws.trans first
+        (laws.trans (recursorAppsFrame laws apps) (projectionRebuildFrame laws rebuild))⟩
+    | descend h _ _ _ ih =>
+      obtain ⟨eq, first⟩ := positiveExposeHeadFrame laws h
+      obtain ⟨eq', rest⟩ := ih
+      rw [eq] at eq'
+      exact ⟨eq', laws.trans first rest⟩
+  exact work (exposure_trace hcall)
 
 private theorem positiveCheckedCtx {ck ck' : check.Checker} {e : U32} {binder : Option U32}
     {r : core.result.Result U32 (error_ast.Error error.Diagnostic)}
@@ -6691,8 +6715,8 @@ private theorem positiveLoopFrame {keeps : term.Terms → term.Terms → Prop}
     exact ⟨laws.refl _, rfl⟩
   | inl u =>
     obtain ⟨⟨contractum, mid⟩, expose, call⟩ := bind_eq_ok call
-    have hmidKeep : keeps ck.en.t mid.en.t := (positiveExposeHeadFrame laws expose).2
-    have hmidCtx : mid.en.context = ck.en.context := positiveExposeHeadCtx laws expose
+    obtain ⟨shape, hmidKeep⟩ := positiveExposeStepFrame laws expose
+    have hmidCtx : mid.en.context = ck.en.context := by rw [shape]
     obtain ⟨branch, choose, call⟩ := bind_eq_ok call
     have frame : match branch with
         | .inl p => keeps mid.en.t p.1.en.t ∧ p.1.en.context = mid.en.context

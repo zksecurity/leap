@@ -402,11 +402,12 @@ def memberFields (ι : IndSig) (t c : Nat) : Nat :=
   | none => 0
 
 /-- The tests a source walk makes on declaration heads, supplied by the instance: the active expanded
-members, the safe total definitions with their level parameters and bodies, the canonical gadget slots,
+members, the safe total definitions and constructors, the canonical gadget slots,
 and whether a literal's supporting names include an active member. A miss is `none` or `false`. -/
 structure HeadTests (Hd : Type) where
   memberOf : Hd → Option Nat
   defs : Hd → Option (List Lean.Name × DExpr Hd)
+  ctor : Hd → Hd → Nat → Nat → Prop
   unary : Hd → Bool
   binary : Hd → Bool
   natSupportActive : Bool
@@ -428,13 +429,22 @@ def mentions : DExpr Hd → Bool
   | .letE t v b => mentions t || mentions v || mentions b
   | _ => false
 
-/-- One head exposure: β with the first argument, ζ, or δ at a safe total definition with matching
-level arity. -/
-def Expose (x y : DExpr Hd) : Prop :=
-  (∃ A b v rest, x.spine = (.lam A b, v :: rest) ∧ y = rest.foldl .app (DExpr.instAt v 0 b)) ∨
-  (∃ A v b rest, x.spine = (.letE A v b, rest) ∧ y = rest.foldl .app (DExpr.instAt v 0 b)) ∨
-  (∃ hd us rest ps body, x.spine = (.const hd us, rest) ∧ T.defs hd = some (ps, body) ∧
-    us.length = ps.length ∧ y = rest.foldl .app (DExpr.instLevels ps us body))
+/-- A single source contraction, with the remaining arguments reapplied in order.
+A projection selects the written field of a saturated constructor of its owner or
+takes one step in its receiver. -/
+inductive Expose : DExpr Hd → DExpr Hd → Prop
+  | beta {x : DExpr Hd} {A b v rest} : x.spine = (.lam A b, v :: rest) →
+      Expose x (rest.foldl .app (DExpr.instAt v 0 b))
+  | zeta {x : DExpr Hd} {A v b rest} : x.spine = (.letE A v b, rest) →
+      Expose x (rest.foldl .app (DExpr.instAt v 0 b))
+  | delta {x : DExpr Hd} {hd us rest ps body} : x.spine = (.const hd us, rest) →
+      T.defs hd = some (ps, body) → us.length = ps.length →
+      Expose x (rest.foldl .app (DExpr.instLevels ps us body))
+  | select {x s : DExpr Hd} {o i c us np nf f} : x.spine.1 = .proj o i s →
+      s.spine.1 = .const c us → T.ctor c o np nf → s.spine.2.length = np + nf →
+      i < nf → s.spine.2[np + i]? = some f → Expose x (x.spine.2.foldl .app f)
+  | receiver {x : DExpr Hd} {o i s t} : x.spine.1 = .proj o i s → Expose s t →
+      Expose x (x.spine.2.foldl .app (.proj o i t))
 
 /-- The argument of a canonical gadget. -/
 def gadgetArg : DExpr Hd → Option (DExpr Hd)

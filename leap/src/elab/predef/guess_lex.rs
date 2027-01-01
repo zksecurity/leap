@@ -287,7 +287,8 @@ impl<C: Core> Elab<C> {
             let offset = offset as usize;
             let line = self.file_lines.partition_point(|&start| start as usize <= offset).saturating_sub(1);
             let start = self.file_lines[line] as usize;
-            let column = self.parser_view.as_ref().and_then(|view| view.src.get(start..offset))
+            let src = self.source_text();
+            let column = (!src.is_empty()).then(|| src.get(start..offset)).flatten()
                 .map_or(offset - start, |text| text.chars().count());
             (line + 1, column)
         };
@@ -493,7 +494,7 @@ impl<C: Core> Elab<C> {
                 let s2 = self.m.save();
                 let mv = self.m.new_mvar(goal, crate::meta::MKind::SyntheticOpaque);
                 let E::MVar(g) = self.m.st_ref().get(mv) else { unreachable!() };
-                let g = self.mvar_cleanup(g)?;
+                let g = self.mvar_cleanup(g, true)?;
                 let ok = if rel == Rel::Eq {
                     self.m.with_transparency(Transparency::Default, |m| m.is_def_eq(arg, param)).unwrap_or(false)
                 } else {
@@ -503,7 +504,7 @@ impl<C: Core> Elab<C> {
                     let tactics: SmallVec<[&Syntax; 2]> = clean.iter().chain(std::iter::once(tac)).collect();
                     // Under `withoutModifyingState`: what the tactics add to the environment is discarded. The tactics
                     // run under `withoutErrToSorry` and `withoutRecover`, so a failure is the proof's, not logged.
-                    self.without_modifying_env(|me| me.discarding(|me| me.with_aux_name_base(caller, |me| me.without_recover(|me| me.run_tactics_on(vec![g], &tactics))))).0.is_ok_and(|rest| rest.is_empty())
+                    self.without_modifying_env(|me| me.discarding(|me| me.with_aux_name_base(caller, |me| me.with_no_level_names(|me| me.without_recover(|me| me.run_tactics_on(vec![g], &tactics)))))).0.is_ok_and(|rest| rest.is_empty())
                 };
                 self.m.restore(s2);
                 if ok {

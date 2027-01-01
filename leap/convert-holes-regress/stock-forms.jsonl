@@ -1,6 +1,0 @@
-{"form":"axiom","module":"CompPoly","name":"LeapConvertHoles.instance_goal"}
-{"form":"axiom","module":"CompPoly","name":"LeapConvertHoles.recovery"}
-{"form":"axiom","module":"CompPoly","name":"LeapConvertHoles.rule"}
-{"form":"axiom","module":"CompPoly","name":"LeapConvertHoles.class_rule"}
-{"form":"axiom","module":"CompPoly","name":"LeapConvertHoles.explicit_holes"}
-{"form":"axiom","module":"CompPoly","name":"LeapConvertHoles.tactic_argument"}

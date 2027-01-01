@@ -433,10 +433,8 @@ fn ind_app(
 /// positively, and none of the `earlier` recursive fields. A recursive field
 /// gives the block application its Π telescope ends in, and the locals of that
 /// telescope after the locals `xs` already opened. A field that is not clean
-/// has its head exposed by source β, ζ and δ steps alone (`expose_head`) and is
-/// tested again before every step, so no reduct read back from evaluation
-/// decides positivity. A head that only an earlier recursor, a projection or a
-/// quotient eliminator would expose is declined as unsupported.
+/// is tested again after each source contraction, including one in a projection
+/// receiver. No reduct read back from evaluation decides positivity.
 fn positive(
     ck: &mut Checker<'_>,
     mut e: Expr,
@@ -453,7 +451,7 @@ fn positive(
         if !occurs && independent(&ck.en.t, e, earlier).is_ok() {
             return Ok(None);
         }
-        if let Some(contractum) = expose_head(ck, e) {
+        if let Some(contractum) = expose_step(ck, e) {
             ck.en.budget.beat()?;
             e = contractum;
             continue;
@@ -485,6 +483,66 @@ fn positive(
         return Err(format!("arg #{} of '{}' contains a non valid occurrence of the datatypes being declared",
             argument.1 + 1, ck.en.env.names()[argument.0 as usize]).into());
     }
+}
+/// One source contraction, possibly under projections. Keep the enclosing
+/// spines so the occurrence and independence tests always see the whole field.
+/// In particular the receiver may mention the block in an unselected field.
+fn expose_step(ck: &mut Checker<'_>, mut e: Expr) -> Option<Expr> {
+    let mut outer = Vec::new();
+    let mut next = loop {
+        if let Some(head) = expose_head(ck, e) {
+            break head;
+        }
+        let (f, _) = ck.en.t.head_arity(e);
+        let NodeView::Proj(owner, index, receiver) = ck.en.t.view_node(f) else {
+            return None;
+        };
+        if let Some(field) = projected_field(&ck.en.t, ck.en.env, owner, index, receiver) {
+            let (_, args) = ck.en.t.spine(e);
+            break ck.en.t.apps(field, &args);
+        }
+        outer.push(e);
+        e = receiver;
+    };
+    while let Some(parent) = outer.pop() {
+        let (f, args) = ck.en.t.spine(parent);
+        let NodeView::Proj(owner, index, _) = ck.en.t.view_node(f) else {
+            return None;
+        };
+        let proj = ck.en.t.node(Node::Proj(owner, index, next));
+        next = ck.en.t.apps(proj, &args);
+    }
+    Some(next)
+}
+
+/// Select a field of a saturated constructor of a data structure. The
+/// constructor spine lists the parameters first, then the fields in order.
+fn projected_field(t: &Terms, env: &Environment, owner: Name, index: u32, receiver: Expr) -> Option<Expr> {
+    let (head, args) = t.spine(receiver);
+    let NodeView::Const(name, _) = t.view_node(head) else {
+        return None;
+    };
+    let ctor = env.decls().get(&name)?;
+    let Kind::Constructor { induct, params, fields } = ctor.kind else {
+        return None;
+    };
+    let i = index as usize;
+    if ctor.unsafe_ || ctor.partial || induct != owner || i >= fields
+        || params > args.len() || args.len() - params != fields
+        || t.const_universe_args(head).len() != ctor.params.len()
+    {
+        return None;
+    }
+    let decl = env.decls().get(&owner)?;
+    let Kind::Inductive { params: np, indices, ref ctors, result, .. } = decl.kind else {
+        return None;
+    };
+    if decl.unsafe_ || decl.partial || decl.params.len() != ctor.params.len()
+        || np != params || indices != 0 || ctors.len() != 1 || ctors[0] != name || !t.positive(result)
+    {
+        return None;
+    }
+    Some(args[params + i])
 }
 /// One source contraction at the head of `e`, its trailing arguments
 /// reapplied: β of a head λ with its first argument, ζ of a head `let` with
@@ -522,8 +580,7 @@ fn expose_head(ck: &mut Checker<'_>, e: Expr) -> Option<Expr> {
     };
     Some(t.apps(head, rest))
 }
-/// Whether the head of `e` is an earlier recursor, a projection or a quotient
-/// eliminator, which a field's head exposure does not compute.
+/// Whether a stuck head could need computation outside source exposure.
 fn computed_head(ck: &Checker<'_>, e: Expr) -> bool {
     let t = &ck.en.t;
     let (f, _) = t.spine(e);

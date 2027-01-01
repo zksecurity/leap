@@ -258,7 +258,6 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.artifact.decls.validate_rules
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry_loop0_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.query.check_levels
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.reorder_jobs_loop1_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.Input.check_quotient_bucket
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.Input.quotient_member_among
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.Input.register_installed_loop2
@@ -305,6 +304,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.indu
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.find_nested_key_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.ind_app.closure_3.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.may_have_nested_loop0_loop0_loop0
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.projected_field
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.reject_block_nested_names
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.reject_omitted_reductions_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.inductive.uniform
@@ -326,7 +326,6 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.artifact.decls.BlockReader.declaration_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.artifact.decls.validate_inductive_links_loop1
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry_loop0
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.reorder_jobs_loop1
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.Input.check_quotient_members_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.Input.declaration_name
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.parse.views.Input.quotient_member

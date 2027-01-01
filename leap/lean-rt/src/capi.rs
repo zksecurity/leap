@@ -503,21 +503,38 @@ type HostDispatch = unsafe fn(*mut (), HostReq<'_>) -> crate::interp::R<u64>;
 /// thunks, `ST.Ref`, `dbg_*`) and the first trap they raised.
 pub struct Current {
     previous: Option<(*mut (), HostDispatch)>,
+    previous_trapped: Option<crate::interp::Trap>,
 }
 
+/// Per-fiber C ABI callback state (`CURRENT` and `TRAPPED`), swapped with the thread-locals across [`crate::tasks`]
+/// fiber switches so concurrent C calls on different fibers stay isolated.
+#[derive(Default)]
+pub(crate) struct FiberState {
+    current: Option<(*mut (), HostDispatch)>,
+    trapped: Option<crate::interp::Trap>,
+}
 thread_local! {
     static CURRENT: std::cell::Cell<Option<(*mut (), HostDispatch)>> = const { std::cell::Cell::new(None) };
     static TRAPPED: std::cell::RefCell<Option<crate::interp::Trap>> = const { std::cell::RefCell::new(None) };
 }
 
+pub(crate) fn swap_fiber_state(slot: &mut FiberState) {
+    slot.current = CURRENT.with(|c| c.replace(slot.current));
+    TRAPPED.with(|t| std::mem::swap(&mut *t.borrow_mut(), &mut slot.trapped));
+}
+
 impl Current {
     pub(crate) fn enter(rt: *mut (), dispatch: HostDispatch) -> Current {
-        Current { previous: CURRENT.with(|c| c.replace(Some((rt, dispatch)))) }
+        Current {
+            previous: CURRENT.with(|c| c.replace(Some((rt, dispatch)))),
+            previous_trapped: TRAPPED.with(|t| t.borrow_mut().take()),
+        }
     }
     /// End the call into C: its trap, if Lean code it ran raised one.
     pub fn leave(self) -> crate::interp::R<()> {
         CURRENT.with(|c| c.set(self.previous));
-        match TRAPPED.with(|t| t.borrow_mut().take()) {
+        let cur = TRAPPED.with(|t| std::mem::replace(&mut *t.borrow_mut(), self.previous_trapped));
+        match cur {
             Some(t) => Err(t),
             None => Ok(()),
         }
@@ -537,6 +554,12 @@ fn try_current() -> Option<(*mut (), HostDispatch)> {
 
 fn current() -> (*mut (), HostDispatch) {
     try_current().expect("C code ran Lean code outside a Lean runtime's call into C")
+}
+
+#[cfg(test)]
+pub(crate) fn test_run_callback(f: impl FnOnce(*mut ()) -> crate::interp::R<u64>) -> u64 {
+    let (rt, _) = current();
+    ran_word(f(rt))
 }
 
 unsafe fn dispatch(req: HostReq<'_>) -> u64 {
@@ -734,6 +757,26 @@ mod tests {
         let _ = unsafe { lean_io_get_task_state_core(word_to_o(failing.borrow().addr() as u64)) };
         let state_trap = g2.leave().expect_err("lean_io_get_task_state_core must trap on a failed task");
         assert_eq!(state_trap.0, "capi boom");
+    }
+
+    #[test]
+    fn nested_c_call_scopes_trap_to_outer_call() {
+        struct NoHost;
+        impl crate::interp::Host for NoHost {
+            fn can_hold_local_handles(&self) -> bool { false }
+            fn ext_tag(_: &mut crate::interp::Rt<Self>, _: Ref<'_>) -> crate::interp::R<usize> { unreachable!() }
+            fn ext_proj<'a>(_: &mut crate::interp::Rt<Self>, _: Ref<'a>, _: usize) -> crate::interp::R<Ref<'a>> { unreachable!() }
+            fn ext_sproj(_: &mut crate::interp::Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> crate::interp::R<u64> { unreachable!() }
+        }
+        let mut rt = crate::interp::Rt::new(NoHost);
+        let failing = crate::tasks::failed_task_for_test(&mut rt, "outer boom");
+        let rt_ptr = &mut rt as *mut crate::interp::Rt<NoHost> as *mut ();
+        let outer = Current::enter(rt_ptr, crate::interp::dispatch_from_c::<NoHost>);
+        let _ = dispatch_op(RtOp::TaskGet(failing.borrow()));
+        let inner = Current::enter(rt_ptr, crate::interp::dispatch_from_c::<NoHost>);
+        assert!(inner.leave().is_ok(), "inner C call must not inherit outer C call's pending trap");
+        let trap = outer.leave().expect_err("outer C call must retain its own trap");
+        assert_eq!(trap.0, "outer boom");
     }
 
     #[cfg(not(miri))]

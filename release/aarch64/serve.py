@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """release/aarch64/serve.py CACHES UPSTREAM PORT LEAN: the release server's directory of Lean version LEAN as it will be once the
-archives under CACHES (CACHES/cache-ID/LEAN/, each package's cache script's output) are published: a file that one of them
+archives under CACHES (CACHES/<dir>/LEAN/, each package's cache script's output) are published: a file that one of them
 has, else what the server has already (a redirect to UPSTREAM). A cache script leaves no archive for a package whose
 archive the server has, so CACHES can lack some or all of them. A request for one range of bytes gets that range, as from
 the server: leap takes parts of a deferred pack so. Serves on 127.0.0.1:PORT, 0 for a free one, which it prints."""
@@ -56,7 +56,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def serve(caches: Path, upstream: str, port: int, lean: str) -> ThreadingHTTPServer:
-    roots = sorted(p for p in caches.glob(f"cache-*/{lean}") if p.is_dir())
+    roots = sorted(p for p in caches.glob(f"*/{lean}") if p.is_dir())
     return ThreadingHTTPServer(("127.0.0.1", port), partial(Handler, roots=roots, upstream=upstream.rstrip("/")))
 
 

@@ -260,7 +260,7 @@ impl<C: Core> Elab<C> {
         self.section_fvars.clear();
         // The universe names: the scope's, those the section variables auto-bind, then the declaration's own
         // (`expandDeclId` inside `runTermElabM`), the same for every type.
-        self.level_names = self.command.scope.univs.clone();
+        self.start_level_names();
         // Section variables (Lean's `runTermElabM`), auto-bound implicits first, in the command's visibility.
         let (var_fvars, var_autos) = self.with_exporting(command_view, |me| {
             me.with_command_aux_names(|me| me.elab_section_vars(vars, vars.len(), None))
@@ -278,10 +278,10 @@ impl<C: Core> Elab<C> {
         &mut self, views: &[IndView], vars: &[Var], var_fvars: Vec<Expr>, unsafe_: bool,
     ) -> R<InductiveBlock> {
         let section_lctx = self.m.lctx();
-        let scope_level_count = self.level_names.len();
+        let scope_level_names = self.level_names.clone();
         let mut member_levels = Vec::with_capacity(views.len());
         for view in views {
-            self.level_names.truncate(scope_level_count);
+            self.level_names = scope_level_names.clone();
             self.add_decl_univs(&view.d.arg(1))?;
             let levels = self.level_names.clone();
             if self.m.opts().trace_structure && matches!(view.ctors, Ctors::Structure { .. }) {
@@ -312,7 +312,7 @@ impl<C: Core> Elab<C> {
                 }
             }
         }
-        let user_univs = self.level_names.clone();
+        let univs = self.header_level_names(&scope_level_names);
         let (params, _) = self.forall_bounded(checked[0].ty, checked[0].params.len())?;
         let mut inds = Vec::with_capacity(views.len());
         let mut headers = Vec::with_capacity(views.len());
@@ -467,7 +467,7 @@ impl<C: Core> Elab<C> {
         checked?;
         let mut types = headers.clone();
         types.extend(ctors_of.iter().flatten().map(|c| c.ty));
-        let lparams = self.with_ref(&views[0].d.arg(1), |me| me.sort_level_params(&user_univs[..scope_level_count], &user_univs, &types))?;
+        let lparams = self.with_ref(&views[0].d.arg(1), |me| me.sort_level_params(&univs, &types))?;
         let us: Vec<Level> = lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();
         // `replaceIndFVarsWithConsts`: each type's local becomes its constant applied to the section variables.
         let used_fvars: Vec<Expr> = used.iter().map(|&x| self.m.st().fvar(x)).collect();

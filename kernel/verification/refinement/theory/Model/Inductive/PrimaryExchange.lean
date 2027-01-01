@@ -451,6 +451,11 @@ theorem openTerm_closedAt_bindRaw {Hd : Type} {lambda : Bool} :
 
 theorem openTerm_closedAt_exposeStep (P : Pred) {x y : OpenTerm}
     (h : ExposeStepT P.rows x y) (hx : x.ClosedAt 0) : y.ClosedAt 0 := by
+  refine h.preserve (fun e => e.ClosedAt 0)
+    openTerm_closedAt_spine openTerm_closedAt_apps
+    (fun h => h)
+    (fun _ h => h) hx ?_
+  intro x y h hx
   have ⟨hhd, hargs⟩ := openTerm_closedAt_spine hx
   rcases h with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
     ⟨n, us, rest, r, v, hints, V', hsp, hrmem, _, hrkind, hrU, hrP, _, hlvl, rfl⟩
