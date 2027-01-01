@@ -10,7 +10,6 @@ leap/leap-sys/src/process.rs	scope	1	implementation of leap_sys::process::scope;
 leap/src/build/compare_artifacts.rs	compare	1	standalone compare-artifacts subcommand; never forks
 leap/src/build/compare_artifacts.rs	compare_parallel	1	standalone compare-artifacts subcommand; never forks
 leap/src/build/compare_artifacts.rs	importer_records	1	standalone compare-artifacts subcommand; never forks
-leap/src/build/dependency_cache.rs	start	1	runs on a short-lived download thread joined before returning; never executes on the forking main thread
 leap/src/build/leanchecker_stream.rs	child_discover_topo	1	runs inside a spawned leanchecker/check child process; never forks
 leap/src/build/leanchecker_stream.rs	replay_flat_stream	1	leanchecker and leap check replay after spawning the decoder via exec; the reader is joined before return and neither caller forks
 leap/src/build/leanchecker_stream.rs	run_decode_child	1	runs inside a spawned leanchecker/check child process; never forks

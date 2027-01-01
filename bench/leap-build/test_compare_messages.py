@@ -133,6 +133,16 @@ class CompareMessagesTest(unittest.TestCase):
         results = run_compare_fixture([('Proof.Audit.Axioms', [audit_35347], [audit_35348])], inputs_text=other_pin)
         self.assertFalse(results['Proof.Audit.Axioms']['messagesCompatible'])
 
+    def test_compare_names_a_row_of_another_project_pin_though_the_messages_agree(self):
+        other = '12c7bc6000000000000000000000000000000000'
+        results = run_compare_fixture([('Proof.Audit.Axioms', [audit_35348], [audit_35348]), ('Proof.Audit.Other', [audit_35348], [audit_35348])],
+                                      inputs_text=f'Workspace {ka_workspace}\nProject {other}\n')
+        row = results['Proof.Audit.Axioms']
+        self.assertFalse(row['messagesCompatible'])
+        self.assertIn(ka_pin, row['firstMessageDifference'])
+        self.assertIn(other, row['firstMessageDifference'])
+        self.assertTrue(results['Proof.Audit.Other']['messagesCompatible'])
+
     def test_compare_rejects_other_workspace_with_identical_pin_and_messages(self):
         other_ws = f'Workspace other-project\nProject {ka_pin}\n'
         results = run_compare_fixture([('Proof.Audit.Axioms', [audit_35347], [audit_35348])], inputs_text=other_ws)

@@ -365,18 +365,12 @@ pub(crate) struct DerivedAsk<'a> {
     pub taken: &'a dyn Fn(bool) -> bool,
 }
 
-/// The kernel image staged in `dir` (a pack of [`PACKED_IMAGE_FILES`]) made from its slim form over `toolchain`, in this binary's
-/// files or the user's snapshot cache `root` ([`toolchain_image`]), which the slim form names and refuses another for.
-fn rebuild_image(dir: &Path, root: &Path, toolchain: ToolchainImage) -> Result<(), String> {
-    let (base, _lease) = match toolchain_image(root, &toolchain.artifacts) {
-        Some(found) => found,
-        None => {
-            (toolchain.make)()?;
-            toolchain_image(root, &toolchain.artifacts).ok_or("this binary's toolchain image is not here")?
-        }
-    };
-    super::slim_image::rebuild_file(&dir.join(SLIM_IMAGE), &base, &dir.join("kernel.image"))?;
-    std::fs::remove_file(dir.join(SLIM_IMAGE)).map_err(|e| format!("{SLIM_IMAGE}: {e}"))
+/// The toolchain image that a downloaded image is slim over, in this binary's files or the user's snapshot cache `root` ([`toolchain_image`]),
+/// where it is made when it isn't there.
+fn base_image(root: &Path, toolchain: ToolchainImage) -> Result<(PathBuf, Option<std::fs::File>), String> {
+    if let Some(found) = toolchain_image(root, &toolchain.artifacts) { return Ok(found); }
+    (toolchain.make)()?;
+    toolchain_image(root, &toolchain.artifacts).ok_or_else(|| "this binary's toolchain image is not here".into())
 }
 
 /// What `get`s took of a manifest into the user's cache (`downloads/VERSION/KEY`): the manifest's URL, whether they took all of it, else
@@ -448,6 +442,26 @@ impl Needed {
     }
 }
 
+/// The modules that the server has of the package of `key`, by its manifest as the user's cache `cache` keeps it ([`kept_manifest`]): none
+/// without one, or with one of packs alone.
+pub(crate) fn listed(cache: &Path, key: &Hash) -> Option<std::collections::HashSet<String>> {
+    let manifest: Manifest = read_manifest(std::fs::File::open(kept_manifest(cache, key)).ok()?).ok()?;
+    Some(manifest.singles?.modules.into_iter().collect())
+}
+
+/// What curl said in the error `error` of a download when it got no connection to the server: no name for its host or its proxy's (5, 6), none that
+/// took one (7), or no answer in time (28).
+pub(crate) fn unreachable(error: &str) -> Option<String> {
+    let code = |mark: &str| {
+        let at = error.find(mark)?;
+        let digits: String = error[at + mark.len()..].chars().take_while(char::is_ascii_digit).collect();
+        Some((at, digits.parse::<u32>().ok()?))
+    };
+    let (at, code) = code("curl: (").or_else(|| code("curl exit status: "))?;
+    let said = error[at..].lines().next()?;
+    matches!(code, 5 | 6 | 7 | 28).then(|| said.split(" (exit status").next().unwrap_or(said).trim_end_matches(" (HTTP 000)").to_owned())
+}
+
 /// The artifacts the server's manifest of `key` brought into the user's cache `cache` ([`Taken`]): none when it brought none.
 pub(crate) fn admitted(cache: &Path, key: &Hash) -> Result<Vec<Hash>, String> {
     let marker = download_marker(cache, key);
@@ -486,6 +500,8 @@ pub(crate) enum Fetched {
     Had,
     /// The server has no manifest of the key.
     Missing,
+    /// It did not come, and why.
+    Failed(String),
 }
 
 /// An artifact of a staged pack, checked against its hash: of the module its header names, a prefix with its record
@@ -533,9 +549,9 @@ enum DerivedDownload {
     Failed(String),
 }
 
-/// The packs of what the build derived from the dependency set, the image's and then the snapshot's, each staged under
-/// `staging/image` and `staging/snapshot` on a thread of their own while the package's artifacts are admitted, and the image made whole
-/// there on another ([`rebuild_image`]) while the snapshot downloads: each one's size, or why it did not come, once it ends; none when it is not needed (the cache has it, or the snapshot is of
+/// The packs of what the build derived from the dependency set, the snapshot's and then the image's, each staged under
+/// `staging/snapshot` and `staging/image` on a thread of their own while the package's artifacts are admitted, the image made whole
+/// while it comes ([`super::slim_image::rebuild_file`]): each one's size, or why it did not come, once it ends; none when it is not needed (the cache has it, or the snapshot is of
 /// another set than the workspace's). Dropping it waits for the thread, which writes under the staging directory.
 struct DerivedFetch {
     image: Option<std::sync::mpsc::Receiver<Result<u64, String>>>,
@@ -554,21 +570,16 @@ impl DerivedFetch {
         let (server, url, staging) = (server.to_string(), url.to_string(), staging.to_path_buf());
         let fetching = image.is_some() || snapshot.is_some();
         let thread = fetching.then(|| std::thread::Builder::new().spawn(move || {
-            let fetch = |id: &str, dir: &str, role: Role| -> Result<u64, String> {
+            let fetch = |id: &str, dir: &str, role: Role<'_>| -> Result<u64, String> {
                 if !is_sha256(id) { return Err(format!("{url}: a pack not named by a SHA-256: {id}")); }
                 stream_pack(&format!("{server}/{}", pack_path(id)), id, &staging, &staging.join(dir), role, progress).map(|(_, b)| b)
             };
-            std::thread::scope(|threads| {
-                if let (Some((id, root, toolchain)), Some(sent)) = (image, image_sent) {
-                    let fetched = fetch(&id, "image", Role::Image);
-                    let dir = staging.join("image");
-                    // Without a thread, `sent` goes, which is why the image did not come.
-                    let _ = std::thread::Builder::new().spawn_scoped(threads, move || {
-                        let _ = sent.send(fetched.and_then(|bytes| rebuild_image(&dir, &root, toolchain).map(|()| bytes).map_err(|e| format!("the kernel image: {e}"))));
-                    });
-                }
-                if let (Some(id), Some(sent)) = (snapshot, snapshot_sent) { let _ = sent.send(fetch(&id, "snapshot", Role::Snapshot)); }
-            });
+            if let (Some(id), Some(sent)) = (snapshot, snapshot_sent) { let _ = sent.send(fetch(&id, "snapshot", Role::Snapshot)); }
+            if let (Some((id, root, toolchain)), Some(sent)) = (image, image_sent) {
+                let fetched = base_image(&root, toolchain).map_err(|e| format!("the kernel image: {e}"))
+                    .and_then(|(base, _lease)| fetch(&id, "image", Role::Image(&base)));
+                let _ = sent.send(fetched);
+            }
         })).transpose().map_err(refused)?;
         Ok(DerivedFetch { image: image_received, snapshot: snapshot_received, thread })
     }
@@ -660,7 +671,7 @@ impl Staged {
     /// this binary computes for that set and loaded once against the set's modules, its snapshot only under that set's
     /// name and when it loads over the set, the set recorded first as the top package's ([`DownloadedSet`]). The size of what came, or why it did not, which leaves the package's admission as it is; none when it was not
     /// asked for or the manifest names none. Once each part is in the cache, `downloads/VERSION/KEY.derived` names them.
-    pub(crate) fn admit_derived(&mut self, cache: &Path, reconstruct: impl FnOnce(&DerivedRefs) -> Result<VerifiedSet, String>) -> Option<Result<u64, String>> {
+    pub(crate) fn admit_derived(&mut self, cache: &Path, reconstruct: impl FnOnce(&DerivedRefs) -> Result<VerifiedSet, String>, before_image: &mut dyn FnMut()) -> Option<Result<u64, String>> {
         let (refs, mut fetch, marker, named) = match std::mem::replace(&mut self.derived, DerivedDownload::NotAsked) {
             DerivedDownload::NotAsked => return None,
             DerivedDownload::Absent(marker) => return write_marker(&self.staging, &marker, "[]").err().map(Err),
@@ -678,16 +689,17 @@ impl Staged {
         let root = cache.join("snapshots");
         let mut bytes = 0;
         let mut failed = Vec::new();
-        if let Some(image) = fetch.image() {
-            match image.and_then(|b| install_image(&self.staging.join("image"), &set, &root).map(|()| b)) {
-                Ok(b) => bytes += b,
-                Err(e) => failed.push(e),
-            }
-        }
         // A snapshot not staged is in the cache, or of another set than the workspace's: the marker names it, and a later
         // get of a workspace of its set, which finds it missing, takes it.
         if let Some(snapshot) = fetch.snapshot() {
             match snapshot.and_then(|b| install_snapshot(&self.staging.join("snapshot"), &set, &root).map(|()| b)) {
+                Ok(b) => bytes += b,
+                Err(e) => failed.push(e),
+            }
+        }
+        if fetch.image.is_some() { before_image(); }
+        if let Some(image) = fetch.image() {
+            match image.and_then(|b| install_image(&self.staging.join("image"), &set, &root).map(|()| b)) {
                 Ok(b) => bytes += b,
                 Err(e) => failed.push(e),
             }
@@ -715,7 +727,7 @@ fn snapshot_present(root: &Path, set: &Hash) -> bool {
     super::cache::snapshot_complete(&root.join(&name), &name)
 }
 
-/// The kernel image staged in `dir` and made whole there ([`rebuild_image`]) into the user's snapshot cache `root` as the
+/// The kernel image staged in `dir` ([`IMAGE_FILES`]) into the user's snapshot cache `root` as the
 /// image of the set `set`, sealed here under the name this binary computes for it: when its section order replays each
 /// of the set's modules once, by its kernel section, it loads as a replay of those sections over this binary's toolchain, and its manifest, when it has one, is of the set's toolchain and modules.
 fn install_image(dir: &Path, set: &VerifiedSet, root: &Path) -> Result<(), String> {
@@ -1010,6 +1022,7 @@ fn download_from(server: &str, key: &Hash, cache: &Path, needed: Needed, mut der
         if let (Some(some), Some(places)) = (&needed, &singles) && let Some(some) = chosen(places, some) {
             match stream_singles(server, &some, &staging, progress) {
                 Ok(came) => one_by_one = Some(came),
+                Err(e) if unreachable(&e).is_some() => return Err(e),
                 Err(e) => {
                     eprintln!("warning: the leap cache: {e}: downloading the whole package instead");
                     let _ = std::fs::remove_dir_all(staging.join("singles"));
@@ -1063,8 +1076,8 @@ fn download_from(server: &str, key: &Hash, cache: &Path, needed: Needed, mut der
         });
         Ok(Some((entries, artifacts, bytes, derived, taken, file.map(|file| (file, kept_manifest(cache, key))))))
     })();
-    // A manifest that does not hold what it names is asked for again.
-    if result.is_err() { let _ = std::fs::remove_file(kept_manifest(cache, key)); }
+    // A manifest that does not hold what it names is asked for again; without a connection it says what there is.
+    if result.as_ref().is_err_and(|e| unreachable(e).is_none()) { let _ = std::fs::remove_file(kept_manifest(cache, key)); }
     match result {
         Ok(Some((entries, artifacts, bytes, derived, taken, manifest))) => Ok(Fetched::Staged(Staged {
             url, staging, entries, artifacts, artifacts_admitted: false, bytes, marker, taken, manifest, derived,
@@ -1450,7 +1463,7 @@ impl Read for Transfer {
 
 /// The pack `id` at `url`, of the role `role`, unpacked into `root` as it streams in and checked against its SHA-256,
 /// which `id` is: its files and its size. With `progress`, curl's progress bar on standard error when it is a terminal.
-fn stream_pack(url: &str, id: &str, staging: &Path, root: &Path, role: Role, progress: bool) -> Result<(Vec<PathBuf>, u64), String> {
+fn stream_pack(url: &str, id: &str, staging: &Path, root: &Path, role: Role<'_>, progress: bool) -> Result<(Vec<PathBuf>, u64), String> {
     let transfer = Transfer::start(url, staging.join(format!("curl-{id}.err")), progress)?;
     let mut reader = Hashing::new(std::io::BufReader::with_capacity(1 << 20, transfer));
     // The pack streams from curl through the SHA-256 into the decoder and the untar, so that it is unpacked when it has
@@ -1531,12 +1544,12 @@ fn sha256(file: &Path) -> Result<String, String> {
 
 /// What a pack holds: a package's artifacts, or what a build derived from a dependency set.
 #[derive(Clone, Copy, PartialEq)]
-enum Role {
+enum Role<'a> {
     /// `groups/N`, of artifacts ([`group`]), `artifacts/NAME`, one too large for a group, `partial/NAME` and `deferred`, which names its deferred
     /// pack.
     Artifacts,
-    /// A kernel image's files ([`IMAGE_FILES`]), under no name.
-    Image,
+    /// A kernel image's files ([`PACKED_IMAGE_FILES`]), under no name, over the toolchain image that is given: unpacked, they are [`IMAGE_FILES`].
+    Image(&'a Path),
     /// A dependency snapshot's files, under `snapshots/NAME/`.
     Snapshot,
 }
@@ -1544,7 +1557,7 @@ enum Role {
 /// The zstd-compressed tar archive of a pack of the role `role`, `archive` (named `what` in errors), unpacked into
 /// `staging`: its files' paths. A pack holds regular files of its role's paths, each once, and artifacts in groups
 /// ([`group`]), which decode here while the pack streams in.
-fn extract(archive: impl Read, what: &str, staging: &Path, role: Role) -> Result<Vec<PathBuf>, String> {
+fn extract(archive: impl Read, what: &str, staging: &Path, role: Role<'_>) -> Result<Vec<PathBuf>, String> {
     if role != Role::Artifacts { return extract_with(archive, what, staging, role, || true, |_| unreachable!("a group in a pack of artifacts alone")); }
     let store = staging.join("artifacts");
     std::fs::create_dir_all(&store).map_err(|e| format!("{}: {e}", store.display()))?;
@@ -1610,10 +1623,10 @@ fn ungroup(group: &[u8], staging: &Path, files: &mut Vec<PathBuf>) -> Result<(),
 }
 
 /// [`extract`]'s files but those in groups, each group's bytes given to `decode`, which says whether it took them; as long as `goes_on`.
-fn extract_with(archive: impl Read, what: &str, staging: &Path, role: Role, goes_on: impl Fn() -> bool, mut decode: impl FnMut(Vec<u8>) -> bool) -> Result<Vec<PathBuf>, String> {
+fn extract_with(archive: impl Read, what: &str, staging: &Path, role: Role<'_>, goes_on: impl Fn() -> bool, mut decode: impl FnMut(Vec<u8>) -> bool) -> Result<Vec<PathBuf>, String> {
     let mut decoder = zstd::stream::read::Decoder::new(archive).map_err(|e| format!("{what}: {e}"))?;
     decoder.window_log_max(WINDOW_LOG).map_err(|e| format!("{what}: {e}"))?;
-    let mut tar = tar::Archive::new(decoder.take(if role == Role::Image { IMAGE } else { u64::MAX }));
+    let mut tar = tar::Archive::new(decoder.take(if matches!(role, Role::Image(_)) { IMAGE } else { u64::MAX }));
     let mut files = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for entry in tar.entries().map_err(|e| format!("{what}: {e}"))? {
@@ -1625,7 +1638,7 @@ fn extract_with(archive: impl Read, what: &str, staging: &Path, role: Role, goes
             && match (role, rel.components().next().map(|c| c.as_os_str())) {
                 (Role::Artifacts, Some(d)) if d == "groups" || d == "artifacts" || d == "partial" => depth == 2,
                 (Role::Artifacts, Some(d)) if d == "deferred" => depth == 1,
-                (Role::Image, Some(d)) => depth == 1 && PACKED_IMAGE_FILES.iter().any(|f| d == *f),
+                (Role::Image(_), Some(d)) => depth == 1 && PACKED_IMAGE_FILES.iter().any(|f| d == *f),
                 (Role::Snapshot, Some(d)) if d == "snapshots" => depth >= 3,
                 _ => false,
             };
@@ -1645,6 +1658,11 @@ fn extract_with(archive: impl Read, what: &str, staging: &Path, role: Role, goes
         }
         let to = staging.join(&rel);
         std::fs::create_dir_all(to.parent().expect("an entry's directory")).map_err(|e| format!("{}: {e}", to.display()))?;
+        if let Role::Image(base) = role && rel == Path::new(SLIM_IMAGE) {
+            super::slim_image::rebuild_file(&mut entry, base, &staging.join(IMAGE_FILES[0])).map_err(|e| format!("{what}: {}: {e}", rel.display()))?;
+            files.push(IMAGE_FILES[0].into());
+            continue;
+        }
         entry.unpack(&to).map_err(|e| format!("{}: {e}", to.display()))?;
         files.push(rel);
     }
@@ -2119,11 +2137,12 @@ pub(super) mod tests {
                 staged.admit_artifacts(cache, |_| true)?;
                 let keys = all_keys(&staged);
                 let got = staged.admit(cache, &keys)?;
-                if let Some(derived) = staged.admit_derived(cache, reconstruct) { derived?; }
+                if let Some(derived) = staged.admit_derived(cache, reconstruct, &mut || {}) { derived?; }
                 Ok(got)
             }
             Fetched::Had => Ok(Got::Had),
             Fetched::Missing => Ok(Got::Missing),
+            Fetched::Failed(e) => Err(e),
         }
     }
 
@@ -2613,7 +2632,7 @@ pub(super) mod tests {
         // An image of its section order alone, and one whose slim image is damaged.
         let sections = publish(8, &dir, &files[1..]);
         let e = refused("sections", &sections, &set_graph(), fixture_set());
-        assert!(e.contains("kernel.slim: No such file"), "{e}");
+        assert!(e.contains("kernel.image: No such file"), "{e}");
         let damaged = root.join("damaged");
         std::fs::create_dir_all(&damaged).unwrap();
         let mut bytes = std::fs::read(dir.join(SLIM_IMAGE)).unwrap();
@@ -2625,6 +2644,20 @@ pub(super) mod tests {
         assert!(e.contains("not the image it was made of"), "{e}");
         assert!(!root.join("to/startup").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Without a connection an error says so, in curl's words; an answer that is no good, or a connection that broke off, is another error.
+    #[test]
+    fn an_error_says_whether_there_was_a_connection() {
+        for (error, why) in [
+            ("http://h/x: curl: (7) Failed to connect to h port 80 after 0 ms: Could not connect to server (exit status: 7)", Some("curl: (7) Failed to connect to h port 80 after 0 ms: Could not connect to server")),
+            ("http://h/x: curl: (6) Could not resolve host: h (HTTP 000)", Some("curl: (6) Could not resolve host: h")),
+            ("http://h/x: curl exit status: 28", Some("curl exit status: 28")),
+            ("http://h/x: curl: (22) The requested URL returned error: 404 (exit status: 22)", None),
+            ("http://h/x: curl: (56) Recv failure: Connection reset by peer", None),
+            ("http://h/x: curl exit status: 70", None),
+            ("http://h/x: SHA-256 7, not the pack's", None),
+        ] { assert_eq!(super::unreachable(error).as_deref(), why, "{error}"); }
     }
 
     /// A manifest of two packs of cut artifacts, each with its own deferred pack: both download, and `get --full`'s
@@ -2773,7 +2806,7 @@ pub(super) mod tests {
         let below = DerivedAsk { graph: set_graph(), toolchain: toolchain_made_by(|| Err("a toolchain image made".into())), taken: &|has| { assert!(told.replace(Some(has)).is_none()); false } };
         let Ok(Fetched::Staged(mut staged)) = download_from(&server, &key, &root.join("below"), Needed::All, Some(below), false, || {}) else { panic!("a staged download") };
         assert_eq!(told.get(), Some(true));
-        assert!(staged.admit_derived(&root.join("below"), |_| fixture()).is_none());
+        assert!(staged.admit_derived(&root.join("below"), |_| fixture(), &mut || {}).is_none());
         drop(staged);
         // As a package another depends on: nothing derived.
         assert!(matches!(get_with(&server, &key, &cache, None, |_| fixture(), || {}), Ok(Got::Unpacked { .. })));
@@ -2852,7 +2885,7 @@ pub(super) mod tests {
         let admitting = std::thread::spawn(move || {
             admitted.admit_artifacts(&into, |_| true).unwrap();
             assert!(matches!(admitted.admit(&into, &all_keys(&admitted)), Ok(Got::Unpacked { .. })));
-            let derived = admitted.admit_derived(&into, |_| Err("no set".into()));
+            let derived = admitted.admit_derived(&into, |_| Err("no set".into()), &mut || {});
             assert!(matches!(derived, Some(Err(e)) if e.contains("no set")));
             assert!(admitted.staging.is_dir());
         });
@@ -3042,6 +3075,7 @@ pub(super) mod tests {
                 }
                 Fetched::Had => Ok(Got::Had),
                 Fetched::Missing => Ok(Got::Missing),
+                Fetched::Failed(e) => Err(e),
             }
         };
         let some = |modules: &[usize]| Needed::Some(modules.iter().map(|i| format!("M{i}")).collect());
