@@ -75,7 +75,7 @@ pub struct ElabSaved<C: Core> {
     synth_refs: super::SynthRefs,
     stuck_tc_mvars: super::StuckTCMVars,
     mvar_errors: super::mvar_errors::MVarErrors,
-    level_names: usize,
+    level_names: super::level_names::LevelNames,
     next_param_idx: u32,
     let_recs: usize,
     info_assignment: super::info_tree::InfoAssignment,
@@ -122,7 +122,7 @@ pub(super) struct ElabBranch<S> {
     synth: super::Synth,
     synth_refs: super::SynthRefs,
     stuck_tc_mvars: super::StuckTCMVars,
-    level_names: Vec<Name>,
+    level_names: super::level_names::LevelNames,
     let_recs: Vec<Vec<super::let_rec::LetRecToLift>>,
     next_param_idx: u32,
     messages: super::log::MessageLog,
@@ -147,7 +147,7 @@ pub(crate) struct TaskTerm {
     synth: super::Synth,
     synth_refs: super::SynthRefs,
     stuck_tc_mvars: super::StuckTCMVars,
-    level_names: Vec<Name>,
+    level_names: super::level_names::LevelNames,
     let_recs: Vec<Vec<super::let_rec::LetRecToLift>>,
     next_param_idx: u32,
     mvar_errors: super::mvar_errors::MVarErrors,
@@ -183,8 +183,6 @@ pub(crate) struct TaskTerm {
     aux_name_base: Name,
     aux_name_idx: usize,
     aux_name_parents: Vec<usize>,
-    scope_level_names: Vec<Name>,
-    extra_level_names: Vec<Name>,
     section_fvars: Vec<(Name, Expr)>,
     aux_rec_decls: std::rc::Rc<Vec<(u32, Name)>>,
     /// The namespace and `open`s that names resolve in, and whether the section is noncomputable.
@@ -291,7 +289,7 @@ impl<C: Core> Elab<C> {
             synth_refs: self.synth_refs.clone(),
             stuck_tc_mvars: self.stuck_tc_mvars.clone(),
             mvar_errors: self.mvar_errors.clone(),
-            level_names: self.level_names.len(),
+            level_names: self.level_names.clone(),
             next_param_idx: self.next_param_idx,
             let_recs: self.let_recs_to_lift.len(),
             info_assignment: self.info.assignment.clone(),
@@ -320,7 +318,7 @@ impl<C: Core> Elab<C> {
         self.synth_refs = s.synth_refs.clone();
         self.stuck_tc_mvars = s.stuck_tc_mvars.clone();
         self.mvar_errors = s.mvar_errors.clone();
-        self.level_names.truncate(s.level_names);
+        self.level_names = s.level_names.clone();
         self.next_param_idx = s.next_param_idx;
         self.let_recs_to_lift.truncate(s.let_recs);
     }
@@ -332,7 +330,6 @@ impl<C: Core> Elab<C> {
         let meta = self.m.snapshot(&base.meta);
         let lctx = self.m.lctx();
         let env = self.env_forward(&base.env);
-        let levels = self.level_names.split_off(base.level_names);
         let recs = self.let_recs_to_lift.split_off(base.let_recs);
         self.restore_elab(base);
         let result = f(self);
@@ -341,7 +338,6 @@ impl<C: Core> Elab<C> {
         self.m.set_lctx(lctx);
         self.replay_env(&env);
         self.restore_term_state(&current);
-        self.level_names.extend(levels);
         self.let_recs_to_lift.extend(recs);
         result
     }
@@ -622,7 +618,7 @@ impl<C: Core> Elab<C> {
         for (k, v) in self.command.scope.options.iter() {
             opts.set(k, v);
         }
-        *self.m.opts_mut() = opts;
+        self.m.set_opts(opts);
 
         // Clear caches that depend on command-local declarations or macros.
         self.deprecated_syntax = None;
@@ -899,8 +895,6 @@ impl<C: Core> Elab<C> {
             aux_name_base: self.aux_name_base,
             aux_name_idx: self.aux_name_idx,
             aux_name_parents: self.aux_name_parents.clone(),
-            scope_level_names: self.scope_level_names.clone(),
-            extra_level_names: self.extra_level_names.clone(),
             section_fvars: self.section_fvars.clone(),
             aux_rec_decls: self.aux_rec_decls.clone(),
             names: (self.command.scope.ns, self.command.scope.opens.clone(), self.command.scope.noncomputable),
@@ -1018,7 +1012,7 @@ impl<C: Core> Elab<C> {
             term_reader, auto_bound, auto_bound_forbidden, in_pattern, holes_as_synthetic_opaque, ignore_tc_failures,
             save_rec_app_syntax, suppress_elab_errors, pattern_refinement, linter_realized,
             module_marks, aux_decls, module_aux_lemmas, module_matchers, command_aux_commits,
-            decl_name, decl_short, aux_name_base, aux_name_idx, aux_name_parents, scope_level_names, extra_level_names,
+            decl_name, decl_short, aux_name_base, aux_name_idx, aux_name_parents,
             section_fvars, aux_rec_decls);
         swap(&mut self.let_recs_to_lift, &mut t.let_recs);
         // A scope that others share is copied when it is written.

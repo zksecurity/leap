@@ -73,6 +73,15 @@ reject("consistent other proof", {THEOREM: replaced("Layered.Stateful.kernel_con
 reject("mp consistent weaker statement", {MULTI_PROCESS_THEOREM: replaced(
     "→ ConsistentFamily F W :=", "→ True ∨ ConsistentFamily F W :=")},
     "kernel_consistent differs from the reviewed statement")
+reject("predecessor typing without valid meanings", {THEOREM: replaced(
+    "ValidHandleInterp tr ms ∧", "True ∧")},
+    "kernel_constant_prefix_typing differs from the reviewed statement")
+reject("mp predecessor typing with arbitrary exception", {MULTI_PROCESS_THEOREM: replaced(
+    "HasBlake3Collision F ∨", "True ∨")},
+    "kernel_constant_prefix_typing differs from the reviewed statement")
+reject("type read after insertion", {SOUNDNESS: replaced(
+    "ConstantTypedBefore (atCut j) ds[j]", "ConstantTypedBefore (atCut (j + 1)) ds[j]")},
+    "differs from the reviewed blob")
 reject("private kernel_sound", {THEOREM: replaced("theorem kernel_sound", "private theorem kernel_sound")},
        "unreviewed declaration private theorem kernel_sound")
 reject("helper theorem", {READS: lambda t: end_of(t)("theorem helper : True := trivial\n")},

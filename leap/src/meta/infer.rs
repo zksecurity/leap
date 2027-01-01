@@ -243,13 +243,13 @@ impl Meta {
                     if let Some(&t) = self.caches.infer.get(&(e, all)) {
                         return Ok(t);
                     }
-                    if (!self.eta_struct || !self.smart_unfolding) && self.config_stashable() {
+                    if (!self.eta_struct || !self.opts.smart_unfolding) && self.config_stashable() {
                         if let Some((c, _)) = &self.config_stash[Self::config_slot(true, self.zeta_delta, true)]
                             && let Some(&t) = c.infer.get(&(e, all))
                         {
                             return Ok(t);
                         }
-                        if !self.eta_struct && !self.smart_unfolding {
+                        if !self.eta_struct && !self.opts.smart_unfolding {
                             for slot in [
                                 Self::config_slot(false, self.zeta_delta, true),
                                 Self::config_slot(true, self.zeta_delta, false),
@@ -268,14 +268,14 @@ impl Meta {
                     if let Some(&(t, v)) = self.caches.infer_fvar.get(&fkey) && v == ver {
                         return Ok(t);
                     }
-                    if (!self.eta_struct || !self.smart_unfolding) && self.config_stashable() {
+                    if (!self.eta_struct || !self.opts.smart_unfolding) && self.config_stashable() {
                         if let Some((c, _)) = &self.config_stash[Self::config_slot(true, self.zeta_delta, true)]
                             && let Some(&(t, v)) = c.infer_fvar.get(&fkey)
                             && v == ver
                         {
                             return Ok(t);
                         }
-                        if !self.eta_struct && !self.smart_unfolding {
+                        if !self.eta_struct && !self.opts.smart_unfolding {
                             for slot in [
                                 Self::config_slot(false, self.zeta_delta, true),
                                 Self::config_slot(true, self.zeta_delta, false),

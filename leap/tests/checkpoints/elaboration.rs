@@ -305,6 +305,12 @@ fn synth_cache_spans_cleaned_locals() {
     check_project(&[("Aeneas", include_str!("../fixtures/synth_cache_cleaned_locals.lean"))]);
 }
 
+/// `simp`'s comparisons see through the local definitions of its `zetaDeltaSet`, not through those it unfolds.
+#[test]
+fn simp_compares_under_its_own_zeta_delta_set() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/simp_zeta_delta_set.lean"))]);
+}
+
 /// Typeclass search stays within the default heartbeat budget when a local `let` or `have` carries a delayed proof.
 #[test]
 fn delayed_let_value_does_not_exhaust_synth_heartbeats() {
@@ -355,6 +361,12 @@ fn macro_trace_messages_are_traced() {
 #[test]
 fn extra_ctor_params_except_ctor_params() {
     check_project(&[("CompPoly", include_str!("../fixtures/ctor_param_mvar_field.lean"))]);
+}
+
+/// The hypotheses of a match's equations are about the parameters in force, whichever of them their types depend on.
+#[test]
+fn overlapping_patterns_on_dependent_families_have_equations() {
+    check_project(&[("CompPoly", include_str!("../fixtures/match_overlap_types.lean"))]);
 }
 
 /// `match`'s `withToClear` keeps a generalized variable the alternative's type may depend on through a metavariable.
@@ -444,6 +456,24 @@ fn method_specs_non_class() {
 #[test]
 fn example_section_variables_take_scope_universes() {
     check_project(&[("CompPoly", include_str!("../fixtures/example_section_universe.lean"))]);
+}
+
+/// A body's own universe names are free again once it ends: a universe that the header leaves open can get the same one.
+#[test]
+fn a_body_and_its_header_can_share_a_universe_name() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/body_universe_names.lean"))]);
+}
+
+/// Each part of a declaration knows the universe names of its own scope, no more and no fewer.
+#[test]
+fn universe_names_end_with_their_scope() {
+    check_project(&[("CompPoly", include_str!("../fixtures/universe_names_scope.lean"))]);
+}
+
+/// `decreasing_by` and `where … finally` run in term elaborations of their own, which know no universe names and number theirs anew.
+#[test]
+fn proofs_after_a_declaration_start_without_universe_names() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/universe_names_fresh.lean"))]);
 }
 
 /// `instantiateMVars` of a metavariable Lean code assigned is the value it assigned, the same object wherever the
@@ -597,11 +627,34 @@ fn declining_term_elaborator_restores_pending_work() {
     ]);
 }
 
+/// The expansions of Lean's core macros have the positions Lean gives them, and code that a deriving handler makes expands as code from a file.
+#[test]
+fn core_macros_expand_with_their_positions() {
+    check_project(&[("CompPoly", include_str!("../fixtures/core_macro_positions.lean"))]);
+}
+
 /// The syntax the `have`, `let` and `suffices` tactics elaborate has the positions of the quotations that make it: an
 /// error about a placeholder left in a `have`'s value is reported at the tactic.
 #[test]
 fn refine_lift_syntax_has_its_reference_positions() {
     check_project(&[("CompPoly", include_str!("../fixtures/tactic_refine_lift_positions.lean"))]);
+}
+
+/// A macro's expansion has the coercions its definition was elaborated with, Lean's and the project's.
+#[test]
+fn macro_expansions_have_their_quotations_coercions() {
+    let project = fixture(&[("AeneasMeta", include_str!("../fixtures/macro_coercions.lean"))]);
+    let out = project.0.join("out");
+    let macros = project.0.join("macros");
+    let stderr = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_NATIVE_MACROS", macros.clone())]);
+    assert_eq!(statuses(&out, &stderr), ["AeneasMeta"], "{stderr}");
+    let macros = std::fs::read_to_string(macros).unwrap();
+    let kinds = |how: &str| -> Vec<String> { macros.lines().filter_map(|l| l.strip_suffix(how)).map(|k| k.trim_end().to_owned()).collect() };
+    // Quotations as they are written: of a variable whose kind is the one asked for, or only changed to it.
+    assert_eq!(kinds(" native"), ["tacticFun₁_", "tacticFun₂_", "tacticTerm₁_", "tacticTerm₂_", "_private.AeneasMeta.0.tacticTerm₃_", "annotAnnotOf_"]);
+    // A coercion that adds nodes or takes some away, by Lean's quotation, a project's or the constructor, in all
+    // alternatives or one, and a variable alone.
+    assert_eq!(kinds(" code"), ["tacticPat₁_", "tacticPat₂_", "pat₃", "tacticIntro₁_", "commandDefine__", "tacticBoth_", "tacticMarked_", "tacticMarked₁_", "tacticMarked₂_", "tacticMarked₃___", "termSame_", "tacticIpure_:_"]);
 }
 
 /// A `·` function's expansion rebuilds the nodes it passes through as synthetic: a deprecated syntax inside one is
@@ -1368,6 +1421,18 @@ fn inference_and_checking_report_the_constant_with_its_universe_arguments() {
     check_project(&[("CompPoly", include_str!("../fixtures/constant_universes.lean"))]);
 }
 
+/// `set_option smartUnfolding false` holds for what the elaborator itself compares and reduces.
+#[test]
+fn declarations_elaborate_with_their_smart_unfolding() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/smart_unfolding_option.lean"))]);
+}
+
+/// Reducing a `match` fails where its matcher is no constant of the view, as that of a definition whose body isn't exposed.
+#[test]
+fn a_matcher_outside_the_view_is_unknown() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/matcher_out_of_view.lean"))]);
+}
+
 #[test]
 fn exporting_unknown_constant_preserves_exporting_reader() {
     check_project(&[("CompPoly", include_str!("../fixtures/exporting_unknown_constant.lean"))]);
@@ -1403,6 +1468,12 @@ fn instance_answers_end_with_the_local_instance_their_unification_hint_used() {
 #[test]
 fn comparisons_with_instance_searches_follow_the_local_instances() {
     check_project(&[("CompPoly", include_str!("../fixtures/instance_search_in_a_comparison.lean"))]);
+}
+
+/// An instance's size is the one Lean counts, whatever answers earlier searches left for its parts.
+#[test]
+fn an_instance_has_the_same_size_after_a_search_for_a_part_of_it() {
+    check_project(&[("CompPoly", include_str!("../fixtures/instance_size_limit.lean"))]);
 }
 
 /// A comparison's results end with its call in the caches of every setting, those the call switches to among them.
@@ -2977,4 +3048,11 @@ fn a_macro_that_declines_is_asked_once() {
         ("Aeneas", include_str!("../fixtures/declining_macro_defs.lean")),
         ("AeneasMeta", include_str!("../fixtures/declining_macro.lean")),
     ]);
+}
+
+/// Recursors, dependent and inherited fields, expected types, matches that leave cases out, list syntax, the reducibility of well-founded recursion
+/// and the principles of functional induction.
+#[test]
+fn declarations_of_each_kind_are_stocks() {
+    check_project(&[("CompPoly", include_str!("../fixtures/elaboration_cases.lean"))]);
 }

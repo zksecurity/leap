@@ -554,7 +554,7 @@ impl Meta {
         self.hidden_instances = env.hidden_instances.clone();
         self.import_all_modules = env.import_all_modules.clone();
         self.aux = super::aux::AuxDecls::from_snapshot(env.aux.clone());
-        self.opts = env.opts;
+        self.set_opts(env.opts);
         self.project_opts = env.opts;
         self.active_ns = env.active.clone();
         self.unification_hint_scope.clone_from(&env.unification_hint_scope);

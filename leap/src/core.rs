@@ -164,6 +164,10 @@ pub trait Core: 'static {
     fn is_hidden(&self, n: Name) -> bool;
     /// See `Meta::branch_hides`.
     fn branch_hides(&self, n: Name) -> bool;
+    /// See `Meta::has_branch_view`.
+    fn has_branch_view(&self) -> bool;
+    /// See `Meta::extend_branch_hidden_nested_recursors`.
+    fn extend_branch_hidden_nested_recursors(&self, first: Name, out: &mut Vec<Name>);
     /// The constant `n` of the current environment (`Meta::const_index`).
     fn const_index(&self, n: Name) -> Option<usize>;
     /// The installation selected by the current environment.
@@ -424,7 +428,21 @@ pub trait Core: 'static {
     /// Stamp identifying the active overlay and entry state for nested overlay deduplication.
     fn overlay_stamp(&self) -> (u64, u64, u64, usize, usize);
     fn opts(&self) -> &Opts;
+    /// The options, to change one that no cache set stands for (all but `smartUnfolding`).
     fn opts_mut(&mut self) -> &mut Opts;
+    /// Install `opts` as a whole, `smartUnfolding` with its caches.
+    fn set_opts(&mut self, opts: Opts);
+    fn replace_opts(&mut self, opts: Opts) -> Opts {
+        let old = *self.opts();
+        self.set_opts(opts);
+        old
+    }
+    /// Set the option `name` to `value` as `set_option` does.
+    fn set_option(&mut self, name: &str, value: &str) {
+        let mut opts = *self.opts();
+        opts.set(name, value);
+        self.set_opts(opts);
+    }
     /// The project's options, which a command's scope options are set over.
     fn project_opts(&self) -> Opts;
     fn reset_command_caches(&mut self);
@@ -1193,6 +1211,12 @@ impl Core for Meta {
     fn branch_hides(&self, n: Name) -> bool {
         Meta::branch_hides(self, n)
     }
+    fn has_branch_view(&self) -> bool {
+        Meta::has_branch_view(self)
+    }
+    fn extend_branch_hidden_nested_recursors(&self, first: Name, out: &mut Vec<Name>) {
+        Meta::extend_branch_hidden_nested_recursors(self, first, out)
+    }
     fn const_index(&self, n: Name) -> Option<usize> {
         Meta::const_index(self, n)
     }
@@ -1816,6 +1840,9 @@ impl Core for Meta {
     }
     fn opts_mut(&mut self) -> &mut Opts {
         &mut self.opts
+    }
+    fn set_opts(&mut self, opts: Opts) {
+        Meta::set_opts(self, opts);
     }
     fn project_opts(&self) -> Opts {
         self.project_opts

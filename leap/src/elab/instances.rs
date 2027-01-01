@@ -268,17 +268,16 @@ impl<C: Core> Elab<C> {
         let exporting = self.replace_exporting(exporting);
         let saved_errors = std::mem::take(&mut self.errors);
         let lctx = self.m.lctx();
-        let univs = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
         let vars = self.command.scope.vars.clone();
         // `runTermElabM`'s `sectionFVars`: the variables' unique names stand for these locals.
         let section_fvars = std::mem::take(&mut self.section_fvars);
-        let name: R<Name> = (|| {
+        let name: R<Name> = self.with_scope_level_names(|me| {
             // Auto-implicit binder types may depend on the section variables in scope at the restart.
-            let (locals, autos) = self.elab_section_vars(&vars, vars.len(), None)?;
-            let locals = self.add_auto_bound_inferring_names(autos, locals, &mut [])?;
+            let (locals, autos) = me.elab_section_vars(&vars, vars.len(), None)?;
+            let locals = me.add_auto_bound_inferring_names(autos, locals, &mut [])?;
             let declared = &locals[locals.len() - vars.len()..];
-            self.section_fvars.extend(vars.iter().map(|v| v.uid).zip(declared.iter().copied()));
-            let (name, _) = self.with_auto_bound(|me| me.elab_binders_then(binders, |me, xs| {
+            me.section_fvars.extend(vars.iter().map(|v| v.uid).zip(declared.iter().copied()));
+            let (name, _) = me.with_auto_bound(|me| me.elab_binders_then(binders, |me, xs| {
                 me.without_err_to_sorry(|me| {
                     let t = me.elab_type(ty)?;
                     let t = me.m.instantiate_mvars(t);
@@ -287,7 +286,7 @@ impl<C: Core> Elab<C> {
                 })
             }))?;
             Ok(name)
-        })();
+        });
         let name = match name {
             Ok(n) => n,
             Err(_) => {
@@ -300,7 +299,6 @@ impl<C: Core> Elab<C> {
         let result = self.unused_base_name(name);
         self.restore_elab(&saved);
         self.m.set_lctx(lctx);
-        self.level_names = univs;
         self.section_fvars = section_fvars;
         self.info = info;
         self.errors = saved_errors;
@@ -737,7 +735,7 @@ impl<C: Core> Elab<C> {
                 Some(v) => format!("lit:{v}"),
                 None => return err("a key's literal is not in the literal table"),
             },
-            Key::Str(n) => format!("lit:{}", super::core_macros::quote_str(names.last_str(n).expect("literal string component"))),
+            Key::Str(n) => format!("lit:{}", super::quotations::quote_str(names.last_str(n).expect("literal string component"))),
             Key::Star => "*".into(),
             Key::Other => "other".into(),
             Key::Arrow => "arrow".into(),

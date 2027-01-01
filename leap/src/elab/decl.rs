@@ -118,9 +118,7 @@ pub(super) struct ProofBody {
     section: Vec<(Name, u32)>,
     aux: Vec<(u32, Name)>,
     short: Name,
-    levels: Vec<Name>,
-    scope_levels: Vec<Name>,
-    extra_levels: Vec<Name>,
+    levels: super::level_names::LevelNames,
 }
 
 impl ProofBody {
@@ -135,8 +133,7 @@ impl ProofBody {
             inputs, commit, context,
             matchers: e.module_matchers.clone(), lemmas: e.module_aux_lemmas.clone(),
             section, aux: (*e.aux_rec_decls).clone(), short: e.decl_short,
-            levels: e.level_names.clone(), scope_levels: e.scope_level_names.clone(),
-            extra_levels: e.extra_level_names.clone(),
+            levels: e.level_names.clone(),
         }
     }
 
@@ -153,8 +150,6 @@ impl ProofBody {
         e.module_matchers.install(self.matchers.clone());
         e.module_aux_lemmas.install(self.lemmas.clone());
         e.level_names = self.levels.clone();
-        e.scope_level_names = self.scope_levels.clone();
-        e.extra_level_names = self.extra_levels.clone();
         e.aux_rec_decls = std::rc::Rc::new(self.aux.clone());
         e.section_fvars = self.section.iter().map(|&(n, id)| (n, e.m.st.fvar(id))).collect();
         e.info.enabled = commit.info_enabled;
@@ -192,7 +187,7 @@ struct DeclBodyInputs {
     var_ids: Vec<u32>,
     fun_local: Option<u32>,
     termination: super::predef::TerminationHints,
-    user_univs: Vec<Name>,
+    univs: super::level_names::HeaderLevelNames,
     modifiers: super::predef::Modifiers,
     fork: bool,
 }
@@ -229,7 +224,7 @@ mod branch_body_tests {
             var_ids: Vec::new(),
             fun_local: None,
             termination: super::super::predef::TerminationHints::none(),
-            user_univs: Vec::new(),
+            univs: Default::default(),
             modifiers: super::super::predef::Modifiers::default(),
             fork: true,
         };
@@ -1702,12 +1697,10 @@ impl<C: Core> Elab<C> {
         let vars = self.command.scope.vars.clone();
         let lctx = self.m.lctx();
         // `runTermElabM`'s universe names: the scope's.
-        let level_names = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
         let before = self.aux_decls.len();
-        let elaborated = self.with_command_aux_names(|me| {
+        let elaborated = self.with_scope_level_names(|me| me.with_command_aux_names(|me| {
             me.with_exporting(exporting, |me| me.elab_section_vars(&vars, vars.len(), None))
-        });
-        self.level_names = level_names;
+        }));
         self.m.set_lctx(lctx);
         elaborated?;
         self.publish_aux_decls_from(before)
@@ -1821,7 +1814,7 @@ impl<C: Core> Elab<C> {
         };
         let header_ref = self.header_ref(&d);
         self.check_not_section_var(&header_ref, self.decl_short)?;
-        self.level_names = self.command.scope.univs.clone();
+        self.start_level_names();
 
         let mods = stx.arg(0);
         let mut attrs = self.elab_decl_attrs(&mods.arg(1).arg(0))?;
@@ -2101,10 +2094,6 @@ impl<C: Core> Elab<C> {
     }
 
     fn elab_decl_with_section_vars(&mut self, kind: DeclKind, decl: &Syntax, sig: &Syntax, val: &Syntax, header_ref: Syntax, vars: &[Var], decl_id: &Syntax, termination: super::predef::TerminationHints, mut modifiers: super::predef::Modifiers, var_fvars: Vec<Expr>) -> R<Declaration> {
-        // `expandDeclId` inside `runTermElabM`: the declaration's own universes after the scope's and those the section
-        // variables bound.
-        self.scope_level_names = self.level_names.clone();
-        self.add_decl_univs(decl_id)?;
         self.section_fvars = vars.iter().map(|v| v.uid).zip(var_fvars[var_fvars.len() - vars.len()..].iter().copied()).collect();
         self.decl_doc_lctx = Some((self.m.lctx(), self.reset_generation));
         // Header (Lean's `elabHeaders`).
@@ -2117,43 +2106,48 @@ impl<C: Core> Elab<C> {
         } else {
             None
         };
-        // The header under `withDeclName`: a fresh name generator.
+        let scope_univs = self.level_names.clone();
         let decl_name = self.decl_name;
-        let short = [self.decl_short];
-        let (((binder_ids, bfvars), ty), autos) = self.with_public_def_view(|me| {
-            me.with_reuse_context(&header_ref, |me| me.with_deprecation_attrs(&modifiers.attrs, |me| me.with_save_parent_decl_info_context(decl_name, |me| me.with_aux_name_base(decl_name, |me| me.with_auto_bound_forbidding(&short, |me| me.elab_binders_ex_then(&binders, |me, xs| {
-                let (binder_ids, bfvars): (Vec<Syntax>, Vec<Expr>) = xs.into_iter().unzip();
-                let ty = me.elab_def_header_type(ty_stx.as_ref(), val)?;
-                me.register_def_type_error(ty, decl, ty_stx.as_ref(), kind);
-                me.synthesize(Postpone::No)?;
-                Ok(((binder_ids, bfvars), ty))
-            }))))))
+        let (univs, binder_ids, bound, header, is_prop) = self.with_level_names(scope_univs.clone(), |me| -> R<_> {
+            // `expandDeclId` inside `runTermElabM`: the declaration's own universes after the scope's and those the section
+            // variables bound.
+            me.add_decl_univs(decl_id)?;
+            // The header under `withDeclName`: a fresh name generator.
+            let short = [me.decl_short];
+            let (((binder_ids, bfvars), ty), autos) = me.with_public_def_view(|me| {
+                me.with_reuse_context(&header_ref, |me| me.with_deprecation_attrs(&modifiers.attrs, |me| me.with_save_parent_decl_info_context(decl_name, |me| me.with_aux_name_base(decl_name, |me| me.with_auto_bound_forbidding(&short, |me| me.elab_binders_ex_then(&binders, |me, xs| {
+                    let (binder_ids, bfvars): (Vec<Syntax>, Vec<Expr>) = xs.into_iter().unzip();
+                    let ty = me.elab_def_header_type(ty_stx.as_ref(), val)?;
+                    me.register_def_type_error(ty, decl, ty_stx.as_ref(), kind);
+                    me.synthesize(Postpone::No)?;
+                    Ok(((binder_ids, bfvars), ty))
+                }))))))
+            })?;
+            let mut ty = me.m.instantiate_mvars(ty);
+            if kind == DeclKind::Instance {
+                ty = me.cleanup_of_nat(ty);
+            }
+            let inlay_pos = Self::decl_auto_implicit_inlay_hint_pos(kind, decl, decl_id);
+            let bound = me.collect_auto_bound(autos, bfvars, inlay_pos)?;
+            let header = me.mk_forall_bound(&bound, ty, true)?;
+            let mut header = me.m.instantiate_mvars(header);
+            let is_prop = me.m.is_prop(header)?;
+            if kind == DeclKind::Theorem || is_prop {
+                header = me.level_mvar_to_param(header);
+            }
+            if ty_stx.is_some() {
+                me.log_header_errors(header, kind == DeclKind::Theorem, kind == DeclKind::Opaque, &binders)?;
+            }
+            let checked = HeaderCheck::new(kind, &modifiers, me.level_names.to_vec(), me.in_example);
+            me.check_def_header(&header_ref, &checked, None)?;
+            if me.info.enabled {
+                me.push_info_leaf(super::info_tree::Info::DeclValue {
+                    stx: val.clone(), decl_name, header_ref, is_proof: is_prop,
+                });
+            }
+            me.instance_header_reducibility(kind, decl_name, header, &modifiers.attrs)?;
+            Ok((me.header_level_names(&scope_univs), binder_ids, bound, header, is_prop))
         })?;
-        let mut ty = self.m.instantiate_mvars(ty);
-        if kind == DeclKind::Instance {
-            ty = self.cleanup_of_nat(ty);
-        }
-        let inlay_pos = Self::decl_auto_implicit_inlay_hint_pos(kind, decl, decl_id);
-        let bound = self.collect_auto_bound(autos, bfvars, inlay_pos)?;
-        let header = self.mk_forall_bound(&bound, ty, true)?;
-        let mut header = self.m.instantiate_mvars(header);
-        let is_prop = self.m.is_prop(header)?;
-        if kind == DeclKind::Theorem || is_prop {
-            header = self.level_mvar_to_param(header, true);
-        }
-        if ty_stx.is_some() {
-            self.log_header_errors(header, kind == DeclKind::Theorem, kind == DeclKind::Opaque, &binders)?;
-        }
-        let checked = HeaderCheck::new(kind, &modifiers, self.level_names.clone(), self.in_example);
-        self.check_def_header(&header_ref, &checked, None)?;
-        if self.info.enabled {
-            self.push_info_leaf(super::info_tree::Info::DeclValue {
-                stx: val.clone(), decl_name, header_ref, is_proof: is_prop,
-            });
-        }
-        self.instance_header_reducibility(kind, decl_name, header, &modifiers.attrs)?;
-        // Lean's `allUserLevelNames`: the universe names once the header is elaborated.
-        let user_univs = self.level_names.clone();
         // Section variables of the declaration.
         let var_ids: Vec<u32> = var_fvars.iter().map(|&x| self.m.fvar_id(x)).collect();
         let used_for_thm = if self.restrict_theorem_section_vars(kind) {
@@ -2184,10 +2178,9 @@ impl<C: Core> Elab<C> {
             let committed = (|| {
                 let included = used_for_thm.as_ref().expect("an async theorem has header section variables");
                 let vars: Vec<u32> = var_ids.iter().copied().filter(|x| included.contains(x)).collect();
-                let ty = self.m.mk_binding(false, &vars, header, false)?;
-                let ty = self.level_mvar_to_param(ty, false);
-                let scope_univs = self.scope_level_names.clone();
-                let lparams = self.sort_level_params(&scope_univs, &user_univs, &[ty])?;
+                let mut ty = self.m.mk_binding(false, &vars, header, false)?;
+                self.type_level_mvars_to_params(&univs.all, [&mut ty]);
+                let lparams = self.sort_level_params(&univs, &[ty])?;
                 // Lean commits the closed, cleaned signature on the command before starting the proof snapshot.
                 let ty = if self.m.opts().cleanup_let_to_have {
                     self.with_ref(decl_id, |me| me.m.let_to_have(ty))?
@@ -2260,7 +2253,7 @@ impl<C: Core> Elab<C> {
         let inputs = DeclBodyInputs {
             kind, decl: decl.clone(), val: val.clone(), decl_id: decl_id.clone(), decl_name,
             header, ty, ty_stx, saved, header_ids, bfvars, body_lctx, used_for_thm, var_ids,
-            fun_local, termination, user_univs, modifiers, fork,
+            fun_local, termination, univs, modifiers, fork,
         };
         let result = if let Some((lparams, ty, export)) = signature {
             let abandoned = crate::env::Const { name: decl_name, lparams: lparams.clone(), ty, kind: crate::env::Kind::Axiom, unsafe_: false };
@@ -2452,7 +2445,7 @@ impl<C: Core> Elab<C> {
         let DeclBodyInputs {
             kind, decl, val, decl_id, decl_name, header, ty, ty_stx, saved,
             header_ids, bfvars, body_lctx, used_for_thm, var_ids, fun_local, termination,
-            user_univs, modifiers, fork,
+            univs, modifiers, fork,
         } = inputs;
         // The branch's additions to `auxLemmasExt` and `matcherExt` (`asyncMode := .local`) are discarded with the
         // branch.
@@ -2477,7 +2470,7 @@ impl<C: Core> Elab<C> {
                 me.m.begin_heartbeats();
             }
             let r = me.with_reuse_context(&val, |me| me.with_deprecation_attrs(&modifiers.attrs, |me| {
-                me.elab_fun_value(kind, &val, header, ty)
+                me.with_level_names(univs.all.clone(), |me| me.elab_fun_value(kind, &val, header, ty))
             }));
             let r = r.and_then(|value| {
                 if ty_stx.is_none() {
@@ -2521,7 +2514,7 @@ impl<C: Core> Elab<C> {
         };
         // `let rec`s and `where` declarations: `MutualClosure.main` and `addPreDefinitions` on all the definitions.
         if !self.let_recs_to_lift.is_empty() {
-            let main = super::let_rec::MainDef { ref_: self.pre_def_ref(&decl), declaration: decl.clone(), name: self.decl_name, kind, example: self.in_example, header, value, fun_local, var_ids: var_ids.clone(), used: used_for_thm, user_univs, modifiers, termination };
+            let main = super::let_rec::MainDef { ref_: self.pre_def_ref(&decl), declaration: decl.clone(), name: self.decl_name, kind, example: self.in_example, header, value, fun_local, var_ids: var_ids.clone(), used: used_for_thm, univs, modifiers, termination };
             return self.add_on_branch(branch, |me| me.let_rec_closure(vec![main]));
         }
         // `elabMutualDef` instantiates elaborated values again after `elabFunValues` (`MutualDef.lean:1404`)
@@ -2532,14 +2525,13 @@ impl<C: Core> Elab<C> {
             None => self.used_vars(&var_ids, &[header, value]),
         };
         let used_ordered: Vec<u32> = var_ids.iter().copied().filter(|x| used.contains(x)).collect();
-        let fty = self.m.mk_binding(false, &used_ordered, header, false)?;
+        let mut fty = self.m.mk_binding(false, &used_ordered, header, false)?;
         self.check_theorem_type(kind, self.decl_name, fty, &decl)?;
         let fval = self.m.mk_binding(true, &used_ordered, value, false)?;
-        let fty = self.level_mvar_to_param(fty, false);
+        self.type_level_mvars_to_params(&univs.all, [&mut fty]);
         let fty = self.m.instantiate_mvars(fty);
         let fval = self.m.instantiate_mvars(fval);
-        let scope_univs = self.scope_level_names.clone();
-        let lparams = self.sort_level_params(&scope_univs, &user_univs, &[fty, fval])?;
+        let lparams = self.sort_level_params(&univs, &[fty, fval])?;
         // Lean's `MutualClosure`: the function's local replaced by its constant, applied to the section
         // variables the declaration takes.
         let fval = match fun_local.filter(|_| recursive) {
@@ -3299,14 +3291,15 @@ impl<C: Core> Elab<C> {
             if self.level_names.contains(&u) {
                 return self.with_ref(id, |me| err(format!("a universe level named `{}` has already been declared", me.m.st_ref().names.display(u))));
             }
-            self.level_names.push(u);
+            self.level_names.declare(u);
         }
         Ok(())
     }
 
-    /// `sortDeclLevelParams`: the universes of `user` that `es` use in order, then the others by `Name.lt`; an
-    /// error for the last declared of `user` that `es` do not use and that is not one of the `scope`'s.
-    pub(super) fn sort_level_params(&mut self, scope: &[Name], user: &[Name], es: &[Expr]) -> R<Vec<Name>> {
+    /// `sortDeclLevelParams`: the universes of the header that `es` use in order, then the others by `Name.lt`; an
+    /// error for the last declared of the header that `es` do not use and that is not one of the scope's.
+    pub(super) fn sort_level_params(&mut self, univs: &super::level_names::HeaderLevelNames, es: &[Expr]) -> R<Vec<Name>> {
+        let (scope, user) = (&univs.scope, &univs.all);
         let mut used: Vec<Name> = Vec::new();
         let mut seen = VisitedExprs::default();
         for &e in es {

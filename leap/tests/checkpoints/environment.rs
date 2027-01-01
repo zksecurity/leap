@@ -1419,6 +1419,125 @@ fn toml_workspace_settings_match_lake_options_and_reuse_user_cache() {
     );
 }
 
+/// Native `toml_workspace` must resolve `needs` and `extraDepTargets` on `lean_lib`/`lean_exe`
+/// identically to `LakeOptions meta`, without falling back to Lake.
+#[test]
+fn toml_workspace_needs_match_lake_options() {
+    use std::fs;
+    let fixture = Project::temporary("toml_needs_parity");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+
+    let ws_lean = root.join("ws_lean");
+    let ws_toml = root.join("ws_toml");
+    fs::create_dir_all(&ws_lean).unwrap();
+    fs::create_dir_all(&ws_toml).unwrap();
+    let tc = concat!(env!("LEAN_TOOLCHAIN"), "\n");
+
+    let write_sources = |ws: &std::path::Path| {
+        fs::write(ws.join("lean-toolchain"), tc).unwrap();
+        fs::write(ws.join("LibA.lean"), "def aVal : Nat := 1\n").unwrap();
+        fs::write(ws.join("LibB.lean"), "def bVal : Nat := 2\n").unwrap();
+        fs::write(ws.join("HelperMain.lean"), "def main : IO Unit := IO.println \"helper\"\n").unwrap();
+        fs::write(ws.join("DriverMain.lean"), "import LibB\ndef main : IO Unit := IO.println bVal\n").unwrap();
+        fs::write(ws.join("TargetMain.lean"), "import LibA\ndef main : IO Unit := IO.println aVal\n").unwrap();
+    };
+    write_sources(&ws_lean);
+    write_sources(&ws_toml);
+
+    fs::write(
+        ws_lean.join("lakefile.lean"),
+        concat!(
+            "import Lake\nopen Lake DSL\n\n",
+            "package needspkg\n\n",
+            "lean_lib LibA\n\n",
+            "lean_lib LibB where\n",
+            "  extraDepTargets := #[`LibA]\n\n",
+            "lean_exe HelperExe where\n",
+            "  root := `HelperMain\n\n",
+            "lean_exe DriverExe where\n",
+            "  root := `DriverMain\n",
+            "  needs := #[PartialBuildKey.mk (.packageTarget .anonymous `LibA), PartialBuildKey.mk (.facet (.packageTarget .anonymous `LibB) `leanArts), PartialBuildKey.mk (.facet (.packageTarget .anonymous `LibA) `default), PartialBuildKey.mk (.packageTarget .anonymous `HelperExe)]\n\n",
+            "lean_exe TargetExe where\n",
+            "  root := `TargetMain\n",
+        ),
+    )
+    .unwrap();
+
+    fs::write(
+        ws_toml.join("lakefile.toml"),
+        concat!(
+            "name = \"needspkg\"\n\n",
+            "[[lean_lib]]\n",
+            "name = \"LibA\"\n\n",
+            "[[lean_lib]]\n",
+            "name = \"LibB\"\n",
+            "extraDepTargets = [\"LibA\"]\n\n",
+            "[[lean_exe]]\n",
+            "name = \"HelperExe\"\n",
+            "root = \"HelperMain\"\n\n",
+            "[[lean_exe]]\n",
+            "name = \"DriverExe\"\n",
+            "root = \"DriverMain\"\n",
+            "needs = [\"LibA\", \"LibB:leanArts\", \"LibA:default\", \"HelperExe\"]\n\n",
+            "[[lean_exe]]\n",
+            "name = \"TargetExe\"\n",
+            "root = \"TargetMain\"\n",
+        ),
+    )
+    .unwrap();
+
+    let run_build_in = |ws: &std::path::Path, target: &str, label: &str| {
+        let mut command = Command::new(&leap);
+        command
+            .current_dir(ws)
+            .args(["build", target])
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_BUILD_CACHE", run_cache())
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_BUILD_LANES", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        assert!(
+            output.status.success(),
+            "{label}:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        let bytes = fs::read(ws.join(".lake/leap/plan.json")).expect("plan.json");
+        let plan: serde_json::Value = serde_json::from_slice(&bytes).expect("parse plan.json");
+        plan.get("needs").cloned().unwrap_or(serde_json::Value::Null)
+    };
+
+    let lean_driver_needs = run_build_in(&ws_lean, "DriverExe", "lakefile.lean DriverExe");
+    let toml_driver_needs = run_build_in(&ws_toml, "DriverExe", "lakefile.toml DriverExe");
+    assert_eq!(
+        toml_driver_needs, lean_driver_needs,
+        "toml_workspace and LakeOptions must emit identical plan.needs for DriverExe"
+    );
+    assert!(
+        !toml_driver_needs.is_null() && !toml_driver_needs.as_array().unwrap().is_empty(),
+        "expected non-empty plan.needs for DriverExe"
+    );
+    assert!(
+        !ws_toml.join(".lake/leap/config").exists(),
+        "expected ws_toml DriverExe to resolve via native toml_workspace without LakeOptions"
+    );
+
+    let lean_target_needs = run_build_in(&ws_lean, "TargetExe", "lakefile.lean TargetExe");
+    let toml_target_needs = run_build_in(&ws_toml, "TargetExe", "lakefile.toml TargetExe");
+    assert_eq!(
+        toml_target_needs, lean_target_needs,
+        "toml_workspace and LakeOptions must emit identical plan.needs for TargetExe"
+    );
+    assert!(
+        !ws_toml.join(".lake/leap/config").exists(),
+        "expected ws_toml TargetExe to resolve via native toml_workspace without LakeOptions"
+    );
+}
+
 #[test]
 fn empty_environment_is_the_engines() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/empty_environment.lean"))]);

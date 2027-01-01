@@ -376,7 +376,7 @@ impl Meta {
                 let p = self.st.lv.param(self.k.fun_info_param);
                 let mut v: SmallVec<[Level; 8]> = SmallVec::from_slice(self.st.lv.list_get(us));
                 for l in &mut v {
-                    *l = self.st.lv.replace_mvars(*l, p);
+                    if self.st.lv.has_mvar(*l) { *l = self.st.lv.replace_mvars(*l, p); }
                 }
                 self.st.cnst(c, &v)
             }

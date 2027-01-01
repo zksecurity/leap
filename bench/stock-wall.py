@@ -3,8 +3,8 @@
 8-core build validation measures ours on, validate-part.sh's files-P): a `lake build` of the modules ours builds (the
 baseline's, baseline-run/out/P/files.txt; no executable is linked) of the pinned project against its built
 dependencies, from a fresh copy, timed from after the page cache drop as file_build times ours (bench/window.py's build window): once from a dropped
-page cache (cold, `wall`) and once more from the page cache it left (warm), into OUT.json (each run's wall seconds and
-window, with the CPU, cpu-id.sh's). A single build is indicative only (validation's view); the headline's stock
+page cache (cold, `wall`) and once more from the page cache it left (warm), into OUT.json (each run's wall seconds,
+window and peak memory, sampled as ours is (sampled.sh), with the CPU, cpu-id.sh's). A single build is indicative only (validation's view); the headline's stock
 numbers come from the qualified sessions' paired rounds (bench/qualified). P is one of the projects validation builds (aeneas, comppoly,
 compstark) or the verification suite's other two (strata, veil).
 --prepare P makes one such build, unmeasured and with the page cache left as it is (a machine shared with other jobs
@@ -44,25 +44,25 @@ def build(cold):
         subprocess.run(['rsync', '-a', '--exclude=/.git', '--exclude=/.lake', f'{project}/', f'{tmp}/'], check=True)
         os.mkdir(f'{tmp}/.lake')
         os.symlink(project / '.lake/packages', f'{tmp}/.lake/packages')
-        command = ['taskset', '-c', cpus, str(Path.home() / '.elan/bin/lake'), '--old', '--no-cache', 'build', *modules]
+        command = [str(Path.home() / '.elan/bin/lake'), '--old', '--no-cache', 'build', *modules]
         if prepare:
-            return subprocess.run(command, cwd=tmp, env=env).returncode
+            return subprocess.run(['taskset', '-c', cpus, *command], cwd=tmp, env=env).returncode
         if cold:
             subprocess.run(['bash', '-c', 'sync && echo 3 | sudo -n tee /proc/sys/vm/drop_caches > /dev/null'], check=True)
-        measured = Path(tmp) / 'window.json'
-        subprocess.run(['python3', '-B', window.__file__, '--cpus', cpus, str(measured), *command],
-                       cwd=tmp, env=env, check=True)
-        return json.loads(measured.read_text())
+        measured, peak = Path(tmp) / 'window.json', Path(tmp) / 'peak'
+        subprocess.run(['bash', str(Path(__file__).parent / 'sampled.sh'), str(peak), cpus, str(measured), '--', *command], cwd=tmp, env=env, check=True)
+        return json.loads(measured.read_text()), int(peak.read_text().split()[0])
 
 
 if prepare:
     sys.exit(build(False))
-windows = [build(True)]
+cold, cold_peak = build(True)
+windows = [cold]
 print(f'stock {p} ({width}c) cold run: {windows[0]["wallSeconds"]:.1f} s', flush=True)
-warm = build(False)
+warm, warm_peak = build(False)
 print(f'stock {p} ({width}c) warm run: {warm["wallSeconds"]:.1f} s', flush=True)
 cpu = subprocess.run([Path(__file__).parent / 'cpu-id.sh'], capture_output=True, text=True, check=True).stdout.strip()
 walls = [w['wallSeconds'] for w in windows]
 out.write_text(json.dumps({'project': p, 'width': width, 'cpus': cpus, 'cpu': cpu, 'walls': walls,
                            'wall': statistics.median(walls), 'warm': warm['wallSeconds'],
-                           'windows': windows, 'warmWindow': warm}) + '\n')
+                           'windows': windows, 'warmWindow': warm, 'peakCgroup': cold_peak, 'warmPeakCgroup': warm_peak}) + '\n')

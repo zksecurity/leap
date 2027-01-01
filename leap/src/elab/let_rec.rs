@@ -48,7 +48,8 @@ pub(super) struct MainDef {
     pub var_ids: Vec<u32>,
     /// A theorem's section variables (those of its header), as `withHeaderSecVars` gives them.
     pub used: Option<Vec<u32>>,
-    pub user_univs: Vec<Name>,
+    /// The universe names of the header, the first of a block's.
+    pub univs: super::level_names::HeaderLevelNames,
     pub modifiers: Modifiers,
     pub termination: TerminationHints,
 }
@@ -327,7 +328,7 @@ impl<C: Core> Elab<C> {
         }
         self.m.set_lctx(saved_lctx);
         let main0 = &mains[0];
-        let (kind0, user_univs, var_ids) = (main0.kind, main0.user_univs.clone(), main0.var_ids.clone());
+        let (kind0, univs, var_ids) = (main0.kind, main0.univs.clone(), main0.var_ids.clone());
         // Lean's `getModifiersForLetRecs`: the lifted definitions share the modifiers of the enclosing block.
         let modifiers = Modifiers {
             compute_kind: mains.iter().map(|m| m.modifiers.compute_kind).max().unwrap_or_default(),
@@ -449,16 +450,13 @@ impl<C: Core> Elab<C> {
             });
         }
         // `levelMVarToParamTypesPreDecls` and `fixLevelParams`: the level parameters of all the definitions.
-        for p in preds.iter_mut() {
-            p.ty = self.level_mvar_to_param(p.ty, false);
-        }
+        self.type_level_mvars_to_params(&univs.all, preds.iter_mut().map(|p| &mut p.ty));
         for p in preds.iter_mut() {
             p.ty = self.m.instantiate_mvars(p.ty);
             p.value = self.m.instantiate_mvars(p.value);
         }
         let all: Vec<Expr> = preds.iter().flat_map(|p| [p.ty, p.value]).collect();
-        let scope_univs = self.scope_level_names.clone();
-        let lparams = self.sort_level_params(&scope_univs, &user_univs, &all)?;
+        let lparams = self.sort_level_params(&univs, &all)?;
         let us: Vec<crate::level::Level> = lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();
         let names: Vec<Name> = preds.iter().map(|p| p.name).collect();
         for p in preds.iter_mut() {

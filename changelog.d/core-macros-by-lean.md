@@ -1,0 +1,1 @@
+- Lean's core notations (operators, `if`, `show`, `fun`, list literals, interpolated strings and others) are expanded by Lean's own macros, so errors in them are reported at the positions Lean gives, and names in the expansions resolve as Lean's do ([#1756](https://github.com/zksecurity/leap/issues/1756)).

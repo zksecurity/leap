@@ -1505,7 +1505,7 @@ impl<C: Core> Elab<C> {
             if private_proofs {
                 me.set_exporting(false);
             }
-            let r = me.run_tactics_reporting(goals_run.clone(), &[&tactic]);
+            let r = me.with_no_level_names(|me| me.run_tactics_reporting(goals_run.clone(), &[&tactic]));
             if private_proofs {
                 me.set_exporting(true);
             }

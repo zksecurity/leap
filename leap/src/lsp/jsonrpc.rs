@@ -54,13 +54,13 @@ pub enum Message {
 
 impl Message {
     pub fn from_value(v: Value) -> Result<Self, String> {
-        let Some(obj) = v.as_object() else {
+        let Value::Object(mut obj) = v else {
             return Err("JSON-RPC message must be a JSON object".into());
         };
         let has_id = obj.contains_key("id");
         let method = obj.get("method").and_then(Value::as_str).map(str::to_owned);
         if let Some(method) = method {
-            let params = obj.get("params").cloned().unwrap_or(Value::Null);
+            let params = obj.remove("params").unwrap_or(Value::Null);
             if has_id {
                 let id: RequestId = serde_json::from_value(obj["id"].clone())
                     .map_err(|e| format!("invalid request id: {e}"))?;
@@ -71,13 +71,13 @@ impl Message {
         } else if has_id {
             let id: RequestId = serde_json::from_value(obj["id"].clone())
                 .map_err(|e| format!("invalid response id: {e}"))?;
-            if let Some(err) = obj.get("error").and_then(Value::as_object) {
+            if let Some(Value::Object(err)) = obj.get_mut("error") {
                 let code = err.get("code").and_then(Value::as_i64).unwrap_or(ErrorCode::InternalError as i64) as i32;
                 let message = err.get("message").and_then(Value::as_str).unwrap_or("").to_owned();
-                let data = err.get("data").cloned();
+                let data = err.remove("data");
                 Ok(Message::ResponseError { id, code, message, data })
             } else {
-                let result = obj.get("result").cloned().unwrap_or(Value::Null);
+                let result = obj.remove("result").unwrap_or(Value::Null);
                 Ok(Message::Response { id, result })
             }
         } else {

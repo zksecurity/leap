@@ -425,10 +425,11 @@ impl Environment {
     ///
     /// The snapshot shares the name arenas' bases, which this environment counts until `retire_snapshot` takes the
     /// lease back, once the snapshot and every clone of it are gone.
-    pub(crate) fn snapshot_for_checking(&mut self) -> (Arc<Self>, SnapshotLease) {
+    /// Small batches use the shared declaration map directly to avoid indexing the whole environment.
+    pub(crate) fn snapshot_for_checking(&mut self, dense: bool) -> (Arc<Self>, SnapshotLease) {
         assert!(self.names.freeze(), "cannot freeze displayed names");
         assert!(self.name_keys.freeze(), "cannot freeze structural names");
-        let checking_cache = Some(self.checking_tables());
+        let checking_cache = if dense { Some(self.checking_tables()) } else { None };
         let decls = Arc::clone(&self.decls);
         let name_map = Arc::clone(&self.name_map);
         let (names, names_lease) = self.names.fork_leased();

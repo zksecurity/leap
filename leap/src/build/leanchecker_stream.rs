@@ -4,13 +4,13 @@
 //! Architecture:
 //! - The clean parent process runs the modeled typed `leap_kernel::parse::Input` API, closed-world checks,
 //!   duplicate-theorem checks, post-flush inductive/constructor/recursor/quotient comparisons, and exit status.
-//!   It never opens or decodes `.olean` or `.oleap` files.
+//!   Only the child decodes declarations from `.olean` or `.oleap` files for replay.
 //! - A fresh child executable (`--leanchecker-decode-child`) discovers the transitive import graph in parallel,
 //!   decodes `.oleap` (`Section::Module` + `Section::Constants` only, never `Section::Kernel`) and `.olean`
 //!   files in parallel across worker threads, deduplicates names and universe levels globally across the stream,
 //!   and writes validated binary module frames over a stdout pipe to the parent.
-//! - Any truncated stream, protocol error, invalid index, disallowed omitted proof, or non-zero child exit is a
-//!   hard failure in the parent.
+//! - Acceptance requires a complete stream with valid indices and proof coverage, and a successful child exit.
+//!   A restart with exact module views discards the flat attempt and checks a new stream.
 
 use super::const_section::{ConstSection, RawConstKind};
 use super::olean_safe::{ObjRef, OleanBufPool, SafeOlean, Val};
@@ -3717,16 +3717,42 @@ fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) ->
 }
 
 // ---------------------------------------------------------------------------
-// Clean parent pipe reader & strict validation (parent NEVER opens .olean/.oleap)
+// Parent pipe reader and validation of decoded declarations
 // ---------------------------------------------------------------------------
+
+/// Stream indices only. The reader has no kernel handles and never accesses the input.
+enum WireDef {
+    Str(u32, String),
+    Num(u32, u64),
+    Succ(u32),
+    Max(u32, u32),
+    IMax(u32, u32),
+    Param(u32),
+}
+
+impl WireDef {
+    fn install(self, input: &mut Input, names: &mut Vec<kt::Name>, levels: &mut Vec<kt::Level>) {
+        match self {
+            Self::Str(p, s) => names.push(input.str_name(names[p as usize], &s)),
+            Self::Num(p, k) => names.push(input.num_name(names[p as usize], BigUint::from(k))),
+            Self::Succ(u) => levels.push(input.level(KUniv::Succ(levels[u as usize]))),
+            Self::Max(u, v) => levels.push(input.level(KUniv::Max(levels[u as usize], levels[v as usize]))),
+            Self::IMax(u, v) => levels.push(input.level(KUniv::IMax(levels[u as usize], levels[v as usize]))),
+            Self::Param(n) => levels.push(input.level(KUniv::Param(names[n as usize]))),
+        }
+    }
+}
 
 struct WireReader<R: Read> {
     r: R,
+    names: usize,
+    levels: usize,
 }
 
 impl<R: Read> WireReader<R> {
     fn new(r: R) -> Self {
-        Self { r }
+        // Both replay paths start their handle vectors with the anonymous name and level zero.
+        Self { r, names: 1, levels: 1 }
     }
     #[inline]
     fn u8(&mut self) -> Result<u8, String> {
@@ -3843,77 +3869,63 @@ impl<R: Read> WireReader<R> {
         expected_mod_idx: u32,
         allow_thm_omitted: bool,
     ) -> Result<StreamEvent, String> {
+        self.read_event(expected_mod_idx, allow_thm_omitted, |def| def.install(input, k_names, k_levels))
+    }
+
+    fn read_event(
+        &mut self,
+        expected_mod_idx: u32,
+        allow_thm_omitted: bool,
+        mut define: impl FnMut(WireDef),
+    ) -> Result<StreamEvent, String> {
         loop {
             let tag = self.u8()?;
             match tag {
-                TAG_DEF_NAME_STR => {
+                TAG_DEF_NAME_STR | TAG_DEF_NAME_NUM => {
                     let pre = self.u32()?;
-                    let s = self.str()?;
-                    let &kpre = k_names
-                        .get(pre as usize)
-                        .ok_or_else(|| format!("decoder stream name parent {pre} out of range"))?;
-                    let kn = input.str_name(kpre, &s);
-                    k_names.push(kn);
-                }
-                TAG_DEF_NAME_NUM => {
-                    let pre = self.u32()?;
-                    let k = self.u64()?;
-                    let &kpre = k_names
-                        .get(pre as usize)
-                        .ok_or_else(|| format!("decoder stream name parent {pre} out of range"))?;
-                    let kn = input.num_name(kpre, BigUint::from(k));
-                    k_names.push(kn);
+                    let def = if tag == TAG_DEF_NAME_STR {
+                        WireDef::Str(pre, self.str()?)
+                    } else {
+                        WireDef::Num(pre, self.u64()?)
+                    };
+                    if pre as usize >= self.names {
+                        return Err(format!("decoder stream name parent {pre} out of range"));
+                    }
+                    define(def);
+                    self.names += 1;
                 }
                 TAG_DEF_LEVEL => {
-                    let ltag = self.u8()?;
-                    let kl = match ltag {
-                        1 => {
-                            let u = self.u32()?;
-                            let &ku = k_levels
-                                .get(u as usize)
-                                .ok_or_else(|| format!("decoder stream level {u} out of range"))?;
-                            input.level(KUniv::Succ(ku))
-                        }
-                        2 => {
+                    let levels = self.levels;
+                    let check = |u: u32| {
+                        if (u as usize) < levels { Ok(u) } else { Err(format!("decoder stream level {u} out of range")) }
+                    };
+                    let def = match self.u8()? {
+                        1 => WireDef::Succ(check(self.u32()?)?),
+                        tag @ (2 | 3) => {
                             let u = self.u32()?;
                             let v = self.u32()?;
-                            let &ku = k_levels
-                                .get(u as usize)
-                                .ok_or_else(|| format!("decoder stream level {u} out of range"))?;
-                            let &kv = k_levels
-                                .get(v as usize)
-                                .ok_or_else(|| format!("decoder stream level {v} out of range"))?;
-                            input.level(KUniv::Max(ku, kv))
-                        }
-                        3 => {
-                            let u = self.u32()?;
-                            let v = self.u32()?;
-                            let &ku = k_levels
-                                .get(u as usize)
-                                .ok_or_else(|| format!("decoder stream level {u} out of range"))?;
-                            let &kv = k_levels
-                                .get(v as usize)
-                                .ok_or_else(|| format!("decoder stream level {v} out of range"))?;
-                            input.level(KUniv::IMax(ku, kv))
+                            let (u, v) = (check(u)?, check(v)?);
+                            if tag == 2 { WireDef::Max(u, v) } else { WireDef::IMax(u, v) }
                         }
                         4 => {
                             let n = self.u32()?;
-                            let &kn = k_names
-                                .get(n as usize)
-                                .ok_or_else(|| format!("decoder stream level param name {n} out of range"))?;
-                            input.level(KUniv::Param(kn))
+                            if n as usize >= self.names {
+                                return Err(format!("decoder stream level param name {n} out of range"));
+                            }
+                            WireDef::Param(n)
                         }
                         t => return Err(format!("decoder stream invalid level tag {t}")),
                     };
-                    k_levels.push(kl);
+                    define(def);
+                    self.levels += 1;
                 }
                 TAG_MODULE => {
                     let mod_idx = self.u32()?;
                     if mod_idx != expected_mod_idx {
                         return Err(format!("decoder stream expected module {expected_mod_idx}, got {mod_idx}"));
                     }
-                    let max_n = k_names.len();
-                    let max_l = k_levels.len();
+                    let max_n = self.names;
+                    let max_l = self.levels;
 
                     let pool_len = self.u32()? as usize;
                     if pool_len > MAX_WIRE_COUNT {
@@ -5666,13 +5678,29 @@ fn spawn_decoder_child(req: &DecodeRequest) -> Result<(std::process::Child, Wire
     Ok((child, WireReader::new(BufReader::with_capacity(256 * 1024, stdout))))
 }
 
+// Dropping the completion callback on an early return must unblock a pending pipe read
+// before leaving the thread scope, including on a restart with exact module views.
+struct Decoder(Option<std::process::Child>);
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.take() {
+            kill_child(child);
+        }
+    }
+}
+
 fn finish_child(mut child: std::process::Child, reader: &mut WireReader<BufReader<std::process::ChildStdout>>) -> Result<(), String> {
     // Confirm no trailing bytes after TAG_EOF.
     let mut extra = [0u8; 1];
-    if reader.r.read(&mut extra).map_err(|e| format!("decoder pipe read: {e}"))? != 0 {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("decoder child sent trailing bytes after EOF".into());
+    match reader.r.read(&mut extra) {
+        Ok(0) => {}
+        other => {
+            kill_child(child);
+            return Err(match other {
+                Err(e) => format!("decoder pipe read: {e}"),
+                Ok(_) => "decoder child sent trailing bytes after EOF".into(),
+            });
+        }
     }
     let status = child.wait().map_err(|e| format!("wait for decoder child: {e}"))?;
     if !status.success() {
@@ -6595,37 +6623,18 @@ fn run_isolated_check_inner(
         );
     }
 
-    let mut child = Some(child);
+    let mut decoder = Decoder(Some(child));
     match replay_flat_stream(
-        &mut reader,
-        header,
-        req,
-        verbose,
-        silent,
-        t_total,
-        emit_timing,
-        k_threads,
-        allowed_axioms_opt,
-        |r| finish_child(child.take().unwrap(), r),
-    ) {
-        Ok(FlatStreamOutcome::Done(res)) => Ok(res),
-        Ok(FlatStreamOutcome::NeedViewsFallback) => {
-            if let Some(c) = child.take() {
-                kill_child(c);
-            }
-            replay_views_isolated(req, verbose, silent, k_threads, allowed_axioms_opt)
-        }
-        Err(e) => {
-            if let Some(c) = child.take() {
-                kill_child(c);
-            }
-            Err(e)
-        }
+        &mut reader, header, req, verbose, silent, t_total, emit_timing, k_threads, allowed_axioms_opt,
+        move |r| finish_child(decoder.0.take().unwrap(), r),
+    )? {
+        FlatStreamOutcome::Done(res) => Ok(res),
+        FlatStreamOutcome::NeedViewsFallback => replay_views_isolated(req, verbose, silent, k_threads, allowed_axioms_opt),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn replay_flat_stream<R: Read>(
+fn replay_flat_stream<R: Read + Send>(
     reader: &mut WireReader<R>,
     header: PipeHeader,
     req: &DecodeRequest,
@@ -6637,6 +6646,55 @@ fn replay_flat_stream<R: Read>(
     allowed_axioms_opt: Option<&[&str]>,
     on_eof: impl FnOnce(&mut WireReader<R>) -> Result<(), String>,
 ) -> Result<FlatStreamOutcome, String> {
+    // A rendezvous lets the reader prepare at most one more module while the caller
+    // replays this one. Only the replay thread installs definitions, in wire order.
+    std::thread::scope(|scope| {
+        let (send, events) = std::sync::mpsc::sync_channel(0);
+        let mods = &header.mods;
+        let worker = std::thread::Builder::new().name("leanchecker-reader".into()).spawn_scoped(scope, move || {
+            for idx in 0..=mods.len() {
+                let allow_omit = !req.fresh && req.skip_import_thm_proofs && mods.get(idx).is_some_and(|m| !m.is_target);
+                let mut defs = Vec::new();
+                let event = reader.read_event(idx as u32, allow_omit, |def| defs.push(def));
+                let stop = !matches!(event, Ok(StreamEvent::Module(_)));
+                if send.send(event.map(|e| (defs, e))).is_err() || stop {
+                    break;
+                }
+            }
+            reader
+        }).map_err(|e| format!("start decoder pipe reader: {e}"))?;
+        let mut worker = Some(worker);
+        let result = replay_flat_modules(
+            events, &header, req, verbose, silent, t_total, emit_timing, k_threads, allowed_axioms_opt,
+            || on_eof(worker.take().unwrap().join().map_err(|_| "decoder pipe reader panicked")?),
+        );
+        if let Some(worker) = worker {
+            worker.join().map_err(|_| "decoder pipe reader panicked")?;
+        }
+        result
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replay_flat_modules(
+    events: std::sync::mpsc::Receiver<Result<(Vec<WireDef>, StreamEvent), String>>,
+    header: &PipeHeader,
+    req: &DecodeRequest,
+    verbose: bool,
+    silent: bool,
+    t_total: Instant,
+    emit_timing: bool,
+    k_threads: std::num::NonZeroUsize,
+    allowed_axioms_opt: Option<&[&str]>,
+    on_eof: impl FnOnce() -> Result<(), String>,
+) -> Result<FlatStreamOutcome, String> {
+    let receive = |input: &mut Input, names: &mut Vec<kt::Name>, levels: &mut Vec<kt::Level>| {
+        let (defs, event) = events.recv().map_err(|_| "decoder pipe reader stopped")??;
+        for def in defs {
+            def.install(input, names, levels);
+        }
+        Ok::<_, String>(event)
+    };
     let n_mods = header.mods.len();
     let total_imports = header.mods.iter().filter(|m| !m.is_target).count();
 
@@ -6682,9 +6740,8 @@ fn replay_flat_stream<R: Read>(
 
     for idx in 0..n_mods {
         let m = &header.mods[idx];
-        let allow_omit = !req.fresh && req.skip_import_thm_proofs && !m.is_target;
         let t_r = emit_timing.then(Instant::now);
-        let mut pm = match reader.next_module(&mut input, &mut k_names, &mut k_levels, idx as u32, allow_omit)? {
+        let mut pm = match receive(&mut input, &mut k_names, &mut k_levels)? {
             StreamEvent::Module(pm) => pm,
             StreamEvent::Eof { .. } => {
                 return Err("decoder stream ended before all modules were sent".into());
@@ -6803,7 +6860,7 @@ fn replay_flat_stream<R: Read>(
     }
 
     let (discover_ms, decode_ms, child_rss_kib) =
-        match reader.next_module(&mut input, &mut k_names, &mut k_levels, n_mods as u32, false)? {
+        match receive(&mut input, &mut k_names, &mut k_levels)? {
             StreamEvent::Eof { n_mods: eof_n, discover_ms, decode_ms, child_rss_kib }
                 if eof_n as usize == n_mods =>
             {
@@ -6813,7 +6870,7 @@ fn replay_flat_stream<R: Read>(
                 return Err("decoder stream module count mismatch at EOF".into());
             }
         };
-    on_eof(reader)?;
+    on_eof()?;
 
     // Build sorted `usedAxioms` / `illegalAxioms` before freeing maps or flushing kernel.
     let (used_axioms, illegal_axioms) = if allowed_axioms_opt.is_some() {
@@ -6950,6 +7007,58 @@ mod tests {
             buf.extend_from_slice(&0u32.to_le_bytes()); // n_imps
         }
         buf
+    }
+
+    #[test]
+    fn flat_replay_checks_the_last_event_before_finishing() {
+        let req = DecodeRequest {
+            fresh: true,
+            skip_import_thm_proofs: false,
+            targets: vec!["A".into()],
+            oleap_set_dir: None,
+            lean_path: vec![],
+            release_core_dir: None,
+            report_target_err: false,
+            decode_threads: Some(1),
+            sandbox_ro_paths: None,
+        };
+        #[cfg(panic = "unwind")]
+        {
+            struct PanickingReader;
+            impl Read for PanickingReader {
+                fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                    panic!("test reader failure")
+                }
+            }
+            let bytes = encode_header(&[("A", false, true)]);
+            let header = WireReader::new(&bytes[..]).read_header(&req.targets).unwrap();
+            let result = replay_flat_stream(
+                &mut WireReader::new(PanickingReader), header, &req, false, true, Instant::now(), false,
+                std::num::NonZeroUsize::MIN, None, |_| panic!("unexpected EOF"),
+            );
+            assert_eq!(result.err().unwrap(), "decoder pipe reader panicked");
+        }
+        let mut bytes = encode_header(&[("A", false, true)]);
+        let mut writer = WireWriter::new(&mut bytes);
+        writer.write_module(0, &DecodedMod { consts: vec![], arena: ModArena::new(), unexposed_defs: vec![] }).unwrap();
+        let check = |bytes: &[u8]| {
+            let mut reader = WireReader::new(bytes);
+            let header = reader.read_header(&req.targets).unwrap();
+            let result = replay_flat_stream(
+                &mut reader, header, &req, false, true, Instant::now(), false, std::num::NonZeroUsize::MIN, None,
+                |_| Err("decoder exit failure".into()),
+            );
+            result.err().expect("invalid stream or failed decoder must be refused")
+        };
+        assert!(check(&bytes).contains("truncated"));
+        let mut bad = bytes.clone();
+        WireWriter::new(&mut bad).write_error("late failure").unwrap();
+        assert_eq!(check(&bad), "late failure");
+        let mut wrong_count = bytes.clone();
+        WireWriter::new(&mut wrong_count).write_eof(2, 0, 0, 0).unwrap();
+        assert!(check(&wrong_count).contains("module count mismatch"));
+        WireWriter::new(&mut bytes).write_eof(1, 0, 0, 0).unwrap();
+        assert_eq!(check(&bytes), "decoder exit failure");
     }
 
     #[test]
@@ -7522,6 +7631,36 @@ mod tests {
         // 1. Crafted artifact: `A` declares unused `axiom cheat`, `M` (not importing `A`) declares
         //    `theorem bad := cheat`. Flat mode must fall back to views, and views must reject `bad`.
         let hostile = build_stream(&[("A", mk_unused_axiom_mod("cheat")), ("M", mk_crafted_use_mod("bad", "cheat"))]);
+        // A restart must close a stalled writer before joining the reader. The child
+        // emits a byte after a deadline so a missing cancellation fails instead of hanging.
+        {
+            struct StalledPipe(std::process::ChildStdout);
+            impl Read for StalledPipe {
+                fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                    let n = self.0.read(buf)?;
+                    assert_eq!(n, 0, "decoder was not cancelled");
+                    Ok(n)
+                }
+            }
+            let mut child = Command::new("python3").args(["-c", "import time; time.sleep(20); print(1)"])
+                .stdout(Stdio::piped()).spawn().unwrap();
+            let pipe = StalledPipe(child.stdout.take().unwrap());
+            let decoder = Decoder(Some(child));
+            let mut eof = Vec::new();
+            WireWriter::new(&mut eof).write_eof(2, 0, 0, 0).unwrap();
+            let mut reader = WireReader::new(hostile.strip_suffix(&eof[..]).unwrap().chain(pipe));
+            let req = DecodeRequest {
+                fresh: true, skip_import_thm_proofs: false, targets: vec!["A".into(), "M".into()],
+                oleap_set_dir: None, lean_path: vec![], release_core_dir: None, report_target_err: false,
+                decode_threads: Some(1), sandbox_ro_paths: None,
+            };
+            let header = reader.read_header(&req.targets).unwrap();
+            let outcome = replay_flat_stream(
+                &mut reader, header, &req, false, true, Instant::now(), false, one, Some(&[]),
+                move |_| { drop(decoder); panic!("unexpected EOF") },
+            ).unwrap();
+            assert!(matches!(outcome, FlatStreamOutcome::NeedViewsFallback));
+        }
         for allowed in [&[][..], &["cheat"][..]] {
             let (fell_back, res) = run_flat_and_views(&hostile, &["A", "M"], allowed);
             assert!(fell_back, "flat mode must fall back to views on out-of-scope axiom ref (allowed={allowed:?})");

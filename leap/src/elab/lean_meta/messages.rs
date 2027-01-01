@@ -625,6 +625,8 @@ pub(super) fn run_frame<C: Core, T>(
     let caller = rt.host.sync.suspend();
     let floor = rt.elab().m.level_floor();
     let depth = rt.elab().m.mctx_depth();
+    // What reports isn't part of the elaboration, whose names it leaves.
+    let level_names = rt.elab().level_names.clone();
     let result = (|| {
         let ref_stx = syntax::to_lean_owned(&mut rt.host, reference);
         let epoch0 = rt.host.exts.newest_epoch();
@@ -636,6 +638,7 @@ pub(super) fn run_frame<C: Core, T>(
     })();
     rt.elab().m.set_mctx_depth(depth);
     rt.elab().m.set_level_floor(floor);
+    rt.elab().level_names = level_names;
     state::resume(rt, caller);
     result.unwrap_or_else(|t| Err(crate::meta::Ex::trap(t)))
 }

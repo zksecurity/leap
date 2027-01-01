@@ -2,7 +2,7 @@
 
 `leap-kernel` is Leap's kernel: a fast Lean 4 kernel in safe Rust, with a [machine-checked proof](verification/README.md) that it is sound and consistent. Leap uses it to check every declaration it builds and every `.olean` it converts.
 
-- **Sound:** every safe declaration it accepts follows Lean's typing rules, as formalized in [metalean](https://github.com/intgrah/metalean).
+- **Sound:** every safe declaration it [accepts](verification/ASSUMPTIONS.md#what-a-successful-check-means) follows Lean's typing rules, as formalized in [metalean](https://github.com/intgrah/metalean).
 - **Consistent:** with only Lean's three standard axioms, you can't prove `False`, and everything you prove is true in a set-theoretic model.
 - **Fast:** it checks all of Mathlib in under 30 seconds on the [Lean Kernel Arena](https://arena.lean-lang.org/), using 4 threads. The official kernel takes 11 minutes.
 - **The real thing:** the proof is about the optimized Rust code that Leap runs, not a slower reference version.

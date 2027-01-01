@@ -1,0 +1,1 @@
+- `termination_by`, `decreasing_by` and `where finally` no longer accept universe names of the declaration's own header, and the last two none of the section's; universe names made there are numbered anew, as in Lean, where some such declarations were refused ([#1762](https://github.com/zksecurity/leap/issues/1762)).

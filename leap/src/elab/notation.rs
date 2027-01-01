@@ -590,7 +590,7 @@ impl<C: Core> Elab<C> {
         }).unwrap_or_default();
         let value = self.text(&stx.arg(3)).trim().to_string();
         let saved = *self.m.opts();
-        self.m.opts_mut().set(&name, &value);
+        self.m.set_option(&name, &value);
         let report_diagnostics = name == "diagnostics";
         self.command.scope.options.push((name, value));
         let mut depth = self.m.recursion_depth();
@@ -602,7 +602,7 @@ impl<C: Core> Elab<C> {
         }
         self.m.replace_recursion_depth(outer_depth);
         self.command.scope.options.pop();
-        *self.m.opts_mut() = saved;
+        self.m.set_opts(saved);
         result
     }
 

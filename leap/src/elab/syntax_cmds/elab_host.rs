@@ -172,7 +172,7 @@ impl<C: Core> Host for ElabHost<'_, C> {
         self.e.command.scope.options.push(("quotPrecheck.allowSectionVars".into(), "true".into()));
         let r = f(self);
         self.e.command.scope.options.pop();
-        *self.e.m.opts_mut() = opts;
+        self.e.m.set_opts(opts);
         r
     }
     fn set_exporting(&mut self, exporting: bool) -> bool {
@@ -234,15 +234,13 @@ impl<C: Core> Elab<C> {
         let saved = self.save_elab();
         let lctx = self.m.lctx();
         let errors = std::mem::take(&mut self.errors);
-        let univs = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
         let vars = self.command.scope.vars.clone();
         let messages = self.messages.clone();
-        let _ = self.elab_section_vars(&vars, vars.len(), None);
+        let _ = self.with_scope_level_names(|me| me.elab_section_vars(&vars, vars.len(), None));
         self.messages = messages;
         self.restore_elab(&saved);
         self.m.set_lctx(lctx);
         self.errors = errors;
-        self.level_names = univs;
     }
 
     /// The definition `decl : ty := value` as `meta def` elaborates it: the auxiliary declarations the elaboration
@@ -284,18 +282,16 @@ impl<C: Core> Elab<C> {
         };
         // `runTermElabM` elaborates the section variables first. The check of a local notation's quotation can name them.
         let vars = self.command.scope.vars.clone();
-        let r: crate::meta::R<_> = if vars.is_empty() { elab(self) } else {
-            let lctx = self.m.lctx();
-            let univs = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
-            let r = self.with_section_vars(&vars, |me, locals| {
+        let r: crate::meta::R<_> = self.with_scope_level_names(|me| if vars.is_empty() { elab(me) } else {
+            let lctx = me.m.lctx();
+            let r = me.with_section_vars(&vars, |me, locals| {
                 me.section_fvars = vars.iter().map(|v| v.uid).zip(locals[locals.len() - vars.len()..].iter().copied()).collect();
                 elab(me)
             });
-            self.section_fvars.clear();
-            self.level_names = univs;
-            self.m.set_lctx(lctx);
+            me.section_fvars.clear();
+            me.m.set_lctx(lctx);
             r
-        };
+        });
         let (ty, mut x) = r?;
         // `elabMutualDef` instantiates elaborated values again after `elabFunValues` (`MutualDef.lean:1404`),
         // resolving delayed metavariables whose pending values became mvar-free during the first pass's write-back.
@@ -317,7 +313,7 @@ impl<C: Core> Elab<C> {
                 fun_local: None,
                 var_ids: Vec::new(),
                 used: None,
-                user_univs: Vec::new(),
+                univs: Default::default(),
                 modifiers: crate::elab::predef::Modifiers {
                     compute_kind: crate::elab::predef::ComputeKind::Meta,
                     ..Default::default()

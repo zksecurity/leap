@@ -310,7 +310,7 @@ theorem into_decl_denotes {s : parse.Input} {rows : U32 → Option env.Decl}
 /-! ### Shared failed-core invariant (`IndFailCore`) -/
 
 /-- Physical core preserved by every mutation inside `declare_inner` / `inductive::add_typed` /
-`check_queued_with_order` on `Err`, before `transaction_result` flips `transaction_failed` to
+`check_queued` on `Err`, before `transaction_result` flips `transaction_failed` to
 `true`. Shared across `Declare`, `Inductive`, `InductiveZeroRank`, and `Flush`. -/
 def IndFailCore (s₀ : parse.Input) (k : Model.K) (g : RepGhost) (ctr : Nat)
     (s : parse.Input) : Prop :=

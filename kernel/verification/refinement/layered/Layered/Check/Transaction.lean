@@ -154,7 +154,7 @@ theorem flush_idle
     inp'.t = inp.t ∧ inp'.env = inp.env ∧ inp'.jobs.val = [] ∧
       inp'.views = inp.views ∧ inp'.transaction = inp.transaction ∧ inp'.transaction_failed = false := by
   obtain ⟨htf, bb, sb, -, -, hchk, -⟩ := flush_success_binds h
-  unfold parse.Input.check_queued_with_order at hchk
+  unfold parse.Input.check_queued at hchk
   obtain ⟨b, hb, hchk⟩ := bind_eq_ok hchk
   have hbTrue : b = true := by
     simp only [alloc.vec.Vec.is_empty, hj, List.isEmpty_nil] at hb

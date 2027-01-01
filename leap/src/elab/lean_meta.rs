@@ -4296,9 +4296,6 @@ impl<C: Core> Meta<C> {
         let mut ran = frame::finish(rt, &env0, r, epoch0).map_err(tr)?;
         ran.check()?;
         let term = ran.value().erase();
-        // The universe names after it, the oldest first.
-        let names = frame::decode_levels(rt, ran.out.borrow().level_names());
-        rt.elab().level_names = names;
         // The synthetic metavariables it left pending become the caller's, as in Lean's one term state.
         register_pending(rt, ran.out.borrow().pending()).map_err(tr)?;
         let e = handles::to_expr_here(&mut rt.host, term).map_err(tr)?;
@@ -9028,9 +9025,10 @@ impl<C: Core> Meta<C> {
             let lstx = syntax::to_lean_owned(&mut self.rt.host, stx);
             // Lean's `elabUsingElabFnsAux` restores the term state with the metavariable context: the pending work of
             // the terms an elaborator elaborated before it declined is gone with their metavariables, and so are the
-            // messages they logged.
+            // messages they logged and what they made of the universe names. An error keeps those.
             let term_state = boundary::NativeTermState::capture(self.rt.elab());
             let messages = self.rt.elab().messages.clone();
+            let level_names = self.rt.elab().level_names.clone();
             let r = self.run_term(f, lstx, expected);
             if !r.as_ref().err().is_none_or(crate::meta::Ex::is_abort_tactic) {
                 // Initializing the empty Lean context can fail before creating a version.
@@ -9047,6 +9045,7 @@ impl<C: Core> Meta<C> {
             match r {
                 Err(ex) if ex.is_unsupported_syntax() => {
                     self.rt.elab().messages = messages;
+                    self.rt.elab().level_names = level_names;
                     continue;
                 }
                 Err(ex) if self.rt.trace_frames => {
@@ -9260,12 +9259,12 @@ impl<C: Core> Elab<C> {
     pub(super) fn without_modifying_elab_meta_state_with_info<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         let meta = self.m.save();
         let term = boundary::NativeTermState::capture(self);
-        let levels = self.level_names.len();
+        let levels = self.level_names.clone();
         let next = self.next_param_idx;
         let recs = self.let_recs_to_lift.len();
         let result = f(self);
         term.swap(self);
-        self.level_names.truncate(levels);
+        self.level_names = levels;
         self.next_param_idx = next;
         self.let_recs_to_lift.truncate(recs);
         self.m.restore(meta);
@@ -12045,7 +12044,7 @@ impl<C: Core> Elab<C> {
         self.set_eqn_options(entries);
         let result = f(self);
         self.command.scope.options = outer_scope;
-        *self.m.opts_mut() = opts;
+        self.m.set_opts(opts);
         result
     }
 
@@ -12077,16 +12076,16 @@ impl<C: Core> Elab<C> {
         let opts = *self.m.opts();
         let outer_scope = self.command.scope.options.clone();
         if let Some((declared, scope)) = self.command.declaration_options.get(&decl).cloned() {
-            *self.m.opts_mut() = declared;
+            self.m.set_opts(declared);
             self.command.scope.options = scope;
         } else if self.is_imported_const(decl) {
-            *self.m.opts_mut() = self.m.project_opts();
+            self.m.set_opts(self.m.project_opts());
             self.command.scope.options = Default::default();
         }
         self.set_eqn_options(entries);
         let result = f(self);
         self.command.scope.options = outer_scope;
-        *self.m.opts_mut() = opts;
+        self.m.set_opts(opts);
         result
     }
 
@@ -12099,7 +12098,7 @@ impl<C: Core> Elab<C> {
         ];
         let defaults = DEFAULTS.iter().map(|&(k, v)| (k.to_owned(), v.to_owned()));
         for (key, value) in defaults.chain(saved) {
-            self.m.opts_mut().set(&key, &value);
+            self.m.set_option(&key, &value);
             self.command.scope.options.push((key, value));
         }
     }
@@ -12118,22 +12117,26 @@ impl<C: Core> Elab<C> {
     /// Publish a kernel-checked inductive block in the current environment.
     pub(super) fn declare_inductive(&mut self, block: &[crate::env::Const], nested: crate::env::NestedRecursors) -> Result<(), String> {
         use crate::env::Kind;
-        if block.iter().any(|c| self.m.branch_hides(c.name)) {
-            let mut names: Vec<_> = block.iter().map(|c| c.name).collect();
+        if self.m.has_branch_view() {
+            let mut names: Vec<_> = block.iter()
+                .map(|c| c.name)
+                .filter(|&n| self.m.branch_hides(n) && !self.m.sees_name_in_view(n))
+                .collect();
             let mut types = block.iter().filter(|c| matches!(c.kind, Kind::Induct { .. }));
             if let Some(first) = types.next() {
                 for ty in std::iter::once(first).chain(types) {
-                    names.push(self.m.st().names.str(ty.name, "rec"));
+                    if let Some(rec) = self.m.st_ref().names.find_str(ty.name, "rec")
+                        && self.m.branch_hides(rec)
+                        && !self.m.sees_name_in_view(rec)
+                    {
+                        names.push(rec);
+                    }
                 }
-                let nested = match self.m.env_get(first.name).map(|c| &c.kind) {
-                    Some(Kind::Induct { nnested, .. }) => *nnested,
-                    _ => 0,
-                };
-                for i in 1..=nested {
-                    names.push(self.m.st().names.str(first.name, &format!("rec_{i}")));
-                }
+                self.m.extend_branch_hidden_nested_recursors(first.name, &mut names);
             }
-            self.supersede_hidden_names(&names).map_err(|e| format!("{e:?}"))?;
+            if !names.is_empty() {
+                self.supersede_hidden_names(&names).map_err(|e| format!("{e:?}"))?;
+            }
         }
         self.checked_prefix().map_err(|e| format!("{e:?}"))?.declare_inductive(block, nested)
     }
@@ -12278,7 +12281,7 @@ impl<C: Core> Elab<C> {
             // They are tried again among all of the kind.
             super::hygiene::set_next_scope(next);
         }
-        self.lean_meta_expand_imported_macro(stx)
+        self.lean_meta_expand_interpreted_macro(stx)
     }
 
     /// Run a term's macro dispatch when the module or a dependency provides a macro. The outer
@@ -12316,32 +12319,6 @@ impl<C: Core> Elab<C> {
         self.latch_handler_cache(version);
         self.dep_macro_of.insert(key, has);
         has
-    }
-
-    /// `lean_meta_expand_macro` by the imported macros: Lean's own macros of a kind ported natively expand natively
-    /// when no dependency declares one for it, taking the elaborator's scope as Lean's macro try does.
-    pub(crate) fn lean_meta_expand_imported_macro(&mut self, stx: &Stx) -> Option<crate::meta::R<Stx>> {
-        if let Some(r) = self.lean_meta_expand_core_macro(stx) {
-            return r;
-        }
-        self.lean_meta_expand_interpreted_macro(stx)
-    }
-
-    /// The native expansion by Lean's own macro of `stx`'s kind, when it is ported and no dependency declares a
-    /// macro for the kind.
-    fn lean_meta_expand_core_macro(&mut self, stx: &Stx) -> Option<Option<crate::meta::R<Stx>>> {
-        if !matches!(&*stx.0, crate::syntax::Node::Node(..)) || self.has_dependency_macro_of(stx) {
-            return None;
-        }
-        Some(match self.core_macro(stx)? {
-            Ok(Some(x)) => match self.record_term_macro(stx) {
-                Ok(()) => Some(Ok(x.with_quotation_info(stx.synth_info(), stx))),
-                Err(e) => Some(Err(e)),
-            },
-            Ok(None) => None,
-            Err(e) if e.is_error() || e.is_runtime() => Some(Err(e)),
-            Err(_) => Some(crate::meta::err("core macro")),
-        })
     }
 
     /// `liftMacroM`'s record of the macro `elabTermAux` expands the term `stx` with, before any elaborator of its kind,
@@ -12448,7 +12425,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// The expansion by the imported macros run by the meta layer.
-    fn lean_meta_expand_interpreted_macro(&mut self, stx: &Stx) -> Option<crate::meta::R<Stx>> {
+    pub(super) fn lean_meta_expand_interpreted_macro(&mut self, stx: &Stx) -> Option<crate::meta::R<Stx>> {
         let mut meta = Meta::enter(self)?;
         if let Some(e) = &meta.rt.host.exts.states.module_error {
             return Some(crate::meta::err(e.clone()));

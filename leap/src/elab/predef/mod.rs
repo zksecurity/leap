@@ -22,6 +22,7 @@ mod fixpoint_induct;
 pub(crate) mod fun_ind;
 mod guess_lex;
 mod match_eqs;
+mod simp_h;
 mod match_rewrite;
 mod matcher_app;
 mod monotonicity;

@@ -1,0 +1,1 @@
+- Meta code that restores an earlier environment state and then declares an inductive type whose recursor name (such as `D.rec` or `N.rec_1`) was declared before the restore no longer fails with `(kernel) constant has already been declared` ([#1672](https://github.com/zksecurity/leap/issues/1672)).

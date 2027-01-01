@@ -995,6 +995,124 @@ LEAN
     if launcher; then echo 'expected native cs_exe after IO UInt32 -> IO Unit flip' >&2; exit 1; fi
     "$file"
   )
+
+  # Overlapped link must see updated dependency artifacts (never stale hashes from the previous
+  # workspace set) and match the non-overlapped SetManifest link byte for byte.
+  mkdir -p "$work/dep-change-lib" "$work/dep-change-app"
+  cp lean-toolchain "$work/dep-change-lib/"
+  cp lean-toolchain "$work/dep-change-app/"
+  (
+    cd "$work/dep-change-lib"
+    cat >lakefile.toml <<'TOML'
+name = "dep_change_lib"
+[[lean_lib]]
+name = "DepChange"
+TOML
+    cat >DepChange.lean <<'LEAN'
+def depValue : Nat := 10
+LEAN
+    cd "$work/dep-change-app"
+    cat >lakefile.toml <<TOML
+name = "dep_change_app"
+[[require]]
+name = "dep_change_lib"
+path = "$work/dep-change-lib"
+[[lean_exe]]
+name = "dep_app"
+root = "Main"
+TOML
+    cat >Main.lean <<'LEAN'
+import DepChange
+def main : IO Unit := IO.println s!"val={depValue}"
+LEAN
+    file=.lake/build/bin/dep_app
+    "$work/release/bin/lake" update
+    build dep_app
+    if launcher; then echo 'expected native dep_app on initial build' >&2; exit 1; fi
+    test "$("$file")" = "val=10"
+
+    cat >"$work/dep-change-lib/DepChange.lean" <<'LEAN'
+def depValue : Nat := 99
+LEAN
+    build dep_app
+    if launcher; then echo 'expected native dep_app after dependency change' >&2; exit 1; fi
+    test "$("$file")" = "val=99"
+    cp "$file" "$work/dep-app-overlapped"
+
+    # Rebuild the executable only (from the already-updated workspace set, non-overlapped) and
+    # verify byte-identical output.
+    rm -rf .lake/leap/executables "$file"
+    build dep_app
+    if launcher; then echo 'expected native dep_app on non-overlapped rebuild' >&2; exit 1; fi
+    cmp -s "$work/dep-app-overlapped" "$file" || {
+      echo 'overlapped link after dependency change differs from non-overlapped SetManifest link' >&2
+      exit 1
+    }
+  )
+
+  # Cold pipelined direct-LLVM build and final-path-only build must produce byte-identical ELFs.
+  mkdir -p "$work/pipe-parity"
+  cp lean-toolchain "$work/pipe-parity/"
+  (
+    cd "$work/pipe-parity"
+    cat >lakefile.toml <<'TOML'
+name = "pipe_parity"
+[[lean_lib]]
+name = "PipeParity"
+roots = ["OtherLeaf", "Leaf", "Left", "Right"]
+[[lean_exe]]
+name = "other_exe"
+root = "OtherMain"
+[[lean_exe]]
+name = "diamond_exe"
+root = "DiamondMain"
+TOML
+    cat >OtherLeaf.lean <<'LEAN'
+def otherTag : String := "other"
+LEAN
+    cat >OtherMain.lean <<'LEAN'
+import OtherLeaf
+def main : IO Unit := IO.println otherTag
+LEAN
+    cat >Leaf.lean <<'LEAN'
+def leafConst : Nat := 17
+def leafStep (f : Nat → Nat) (n : Nat) : Nat := f (n + leafConst)
+LEAN
+    cat >Left.lean <<'LEAN'
+import Leaf
+def leftVal (x : Nat) : Nat := leafStep (· * 2) x
+LEAN
+    cat >Right.lean <<'LEAN'
+import Leaf
+def rightVal (x : Nat) : Nat := leafStep (· + 3) x
+LEAN
+    cat >DiamondMain.lean <<'LEAN'
+import Left
+import Right
+initialize do
+  IO.println "diamond-init"
+def main : IO Unit := do
+  IO.println s!"sum={leftVal 5 + rightVal 7}"
+LEAN
+    file=.lake/build/bin/diamond_exe
+    # 1. Cold pipelined build: `diamond_exe` is the sole target so DirectLlvmPipeline compiles it.
+    "$leap" --offline -j 4 build diamond_exe
+    if launcher; then echo 'expected native diamond_exe (pipelined)' >&2; exit 1; fi
+    test "$("$file")" = "$(printf 'diamond-init\nsum=71')"
+    cp "$file" "$work/diamond-pipelined"
+
+    # 2. Final-path-only build: `other_exe` is first in `plan.targets` (disjoint closure), so
+    #    DirectLlvmPipeline runs on `other_exe` while every object of `diamond_exe` is compiled
+    #    exclusively in `try_direct_llvm_program_inner`.
+    rm -rf .lake/leap/executables "$file"
+    "$leap" --offline -j 4 build other_exe diamond_exe
+    if launcher; then echo 'expected native diamond_exe (final path)' >&2; exit 1; fi
+    test "$("$file")" = "$(printf 'diamond-init\nsum=71')"
+    cmp -s "$work/diamond-pipelined" "$file" || {
+      echo 'pipelined direct-LLVM executable differs from final-path build' >&2
+      exit 1
+    }
+  )
 fi
 
 if [[ $os == Darwin ]]; then

@@ -4494,7 +4494,7 @@ pub(super) fn enter_module(cx: &mut Cx, m: &str) -> crate::name::Name {
 pub(super) fn enter_module_name(cx: &mut Cx, name: crate::name::Name) {
     cx.e.m.project_opts = Default::default();
     cx.e.project_options.clear();
-    cx.e.m.opts = cx.e.m.project_opts;
+    cx.e.m.set_opts(cx.e.m.project_opts);
     cx.e.module = name;
     cx.e.m.enter_module(name);
     cx.e.refused_consts.clear();
@@ -4507,7 +4507,7 @@ pub(super) fn enter_module_name(cx: &mut Cx, name: crate::name::Name) {
 pub(super) fn enter_module_engine(cx: &mut Cx, m: &str) -> crate::name::Name {
     cx.e.m.project_opts = Default::default();
     cx.e.project_options.clear();
-    cx.e.m.opts = cx.e.m.project_opts;
+    cx.e.m.set_opts(cx.e.m.project_opts);
     let name = crate::meta::discr::parse_name(&mut cx.e.m.st.names, m);
     cx.e.module = name;
     cx.e.m.enter_module(name);
@@ -4520,7 +4520,7 @@ pub(super) fn enter_module_engine(cx: &mut Cx, m: &str) -> crate::name::Name {
 pub(super) fn enter_module_restore(cx: &mut Cx, m: &str, warm_views: bool) -> crate::name::Name {
     cx.e.m.project_opts = Default::default();
     cx.e.project_options.clear();
-    cx.e.m.opts = cx.e.m.project_opts;
+    cx.e.m.set_opts(cx.e.m.project_opts);
     let name = crate::meta::discr::parse_name(&mut cx.e.m.st.names, m);
     cx.e.module = name;
     cx.e.m.enter_module_for_restore(name, warm_views);
@@ -4658,29 +4658,6 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
             cx.retire_kernel(why);
         }
     };
-    // Lean's frontend stops at a header whose parse logged errors: they are the module's messages, and neither its
-    // imports nor its commands are processed. The messages are positioned in the file without importing anything.
-    if !fe.file.errors.is_empty() {
-        if let Err(reason) = crate::elab::lean_meta::diagnostic_file(&mut cx.e, &display, &text) {
-            drain_pending_begin(cx);
-            return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason };
-        }
-        for (pos, end, msg) in std::mem::take(&mut fe.file.errors) {
-            if let Err(x) = cx.e.log_parse_error(pos, end, msg) {
-                let reason = message(&mut cx.e, x);
-                drain_pending_begin(cx);
-                return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason };
-            }
-        }
-        let errors = cx.e.command_logged_errors();
-        drain_pending_begin(cx);
-        return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason: errors.join("\n") };
-    }
-    // Lean's environment construction finds a declaration two imports both define, once the header is processed.
-    if let Some(reason) = cx.e.m.import_conflict() {
-        drain_pending_begin(cx);
-        return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
-    }
     if let Err(reason) = crate::elab::lean_meta::begin_module(&mut cx.e, &display, &text, settings, cx.plugin_modules.get(&k).copied()) {
         drain_pending_begin(cx);
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
@@ -4736,7 +4713,7 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
     crate::tactic_dump::options(e);
     e.m.project_opts = crate::meta::Opts::default();
     for (key, value) in &e.project_options { e.m.project_opts.set(key, value); }
-    e.m.opts = e.m.project_opts;
+    e.m.set_opts(e.m.project_opts);
     if let Err(x) = e.lean_meta_header_checks(&header.to_syntax()) {
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason: message(e, x) };
     }
@@ -6246,7 +6223,7 @@ fn enter_stand_in(cx: &mut Cx, m: &str, start: usize) -> u32 {
     // stand-in module needs `MetaM` for `no_index` simp keys or `sparse_cases_on` realization).
     cx.e.m.project_opts = Default::default();
     cx.e.project_options.clear();
-    cx.e.m.opts = cx.e.m.project_opts;
+    cx.e.m.set_opts(cx.e.m.project_opts);
     let name = crate::meta::discr::parse_name(&mut cx.e.m.st.names, m);
     cx.e.m.enter_module_for_stand_in(name);
     cx.e.refused_consts.clear();
@@ -6361,7 +6338,7 @@ fn from_olean(cx: &mut Cx, m: &str, k: usize, olean: &std::path::Path, file: &st
         for (key, value) in &cx.e.project_options {
             cx.e.m.project_opts.set(key, value);
         }
-        cx.e.m.opts = cx.e.m.project_opts;
+        cx.e.m.set_opts(cx.e.m.project_opts);
         let limits = crate::kernel::worker::Limits::from_options(&cx.e.m.opts);
         // Over its imports, as its header has them (after `begin_stand_in_module` so `env::environment` is reused).
         if !cx.set_renamed_stock.is_empty() || !leap_built.is_empty() {
@@ -6397,7 +6374,7 @@ fn from_olean(cx: &mut Cx, m: &str, k: usize, olean: &std::path::Path, file: &st
         drop(cx.e.take_module_messages());
         cx.e.project_options.clear();
         cx.e.m.project_opts = crate::meta::Opts::default();
-        cx.e.m.opts = cx.e.m.project_opts;
+        cx.e.m.set_opts(cx.e.m.project_opts);
         cx.e.m.entries_changed();
     }
     attempt

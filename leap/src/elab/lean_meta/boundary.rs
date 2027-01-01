@@ -3498,10 +3498,10 @@ fn enter_auto_bound<C: Core>(rt: &mut Rt<H<C>>, tctx: Ref<'_, lean::TermContext>
 /// it changed of them goes back there.
 fn with_term_levels<C: Core, T>(rt: &mut Rt<H<C>>, tsref: Ref<'_, StRef<lean::TermState>>, f: impl FnOnce(&mut Rt<H<C>>) -> T) -> T {
     let names = super::frame::decode_levels(rt, tsref.get_owned().borrow().level_names());
-    let saved = std::mem::replace(&mut rt.elab().level_names, names.clone());
+    let outer = rt.elab().enter_level_names_of_lean(names.clone());
     let result = f(rt);
-    if rt.elab().level_names != names {
-        let current = rt.elab().level_names.clone();
+    if rt.elab().level_names[..] != names[..] {
+        let current = rt.elab().level_names.to_vec();
         let levels = super::frame::encode_levels(rt, &current);
         tsref.modify(rt, |st| {
             let mut st = st.into_mut();
@@ -3509,7 +3509,7 @@ fn with_term_levels<C: Core, T>(rt: &mut Rt<H<C>>, tsref: Ref<'_, StRef<lean::Te
             (st.into_obj(), ())
         }).expect("the term state holds the level names Lean code set");
     }
-    rt.elab().level_names = saved;
+    rt.elab().level_names = outer;
     result
 }
 
