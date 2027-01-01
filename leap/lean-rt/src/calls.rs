@@ -99,10 +99,10 @@ pub fn callback_simp_theorems<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, sets: Ref<
     rt.call_stub(14, (env, sets, has_base, thms, unfold, erased, cached, field7, ))
 }
 
-/// `Leap.leftInStates : Lean.Meta.State → Lean.Core.State → Bool → BaseIO (Prod (Array Lean.Elab.InfoTree) (Prod (Option Leap.NativeDiagnostics) (Array Lean.TraceElem)))`
+/// `Leap.leftInStates : Lean.Meta.State → Lean.Core.State → Prod (Array Lean.Elab.InfoTree) (Prod (Option Leap.NativeDiagnostics) (Array Lean.TraceElem))`
 #[inline(always)]
-pub fn left_in_states<H: Host>(rt: &mut Rt<H>, ms: Ref<'_, MetaState>, cs: Obj<CoreState>, profiled: bool, field3: Erased) -> R<Obj<Prod<Array<InfoTree>, Prod<Opt<LeapNativeDiagnostics>, Array<TraceElem>>>>> {
-    rt.call_stub(15, (ms, cs, profiled, field3, ))
+pub fn left_in_states<H: Host>(rt: &mut Rt<H>, ms: Obj<MetaState>, cs: Ref<'_, CoreState>) -> R<Obj<Prod<Array<InfoTree>, Prod<Opt<LeapNativeDiagnostics>, Array<TraceElem>>>>> {
+    rt.call_stub(15, (ms, cs, ))
 }
 
 /// `Lean.Environment.setExporting : Lean.Environment → Bool → Lean.Environment`
@@ -3608,7 +3608,7 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.cachedAuxLemma", Sig { params: &[<Ref<'static, PhmNode<Any, Prod<Name, List<Name>>>> as Param>::PASS, <Obj<Expr> as Param>::PASS, <bool as Param>::PASS, <bool as Param>::PASS], result: <Obj<Name> as Param>::PASS }),
     ("Leap.simpCallbackFrame", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<MetaSimpConfig> as Param>::PASS, <Obj<Options> as Param>::PASS, <Ref<'static, Options> as Param>::PASS, <Ref<'static, List<Name>> as Param>::PASS, <Obj<Name> as Param>::PASS, <Obj<Name> as Param>::PASS, <Obj<List<OpenDecl>> as Param>::PASS, <Obj<Opt<Nat>> as Param>::PASS, <u64 as Param>::PASS, <Obj<Syntax> as Param>::PASS, <bool as Param>::PASS, <bool as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Except<Str, SimpCallbackFrame>>> as Param>::PASS }),
     ("Leap.callbackSimpTheorems", Sig { params: &[<Obj<Any> as Param>::PASS, <Ref<'static, Array<Name>> as Param>::PASS, <bool as Param>::PASS, <Ref<'static, Array<MetaSimpTheorem>> as Param>::PASS, <Ref<'static, Array<Name>> as Param>::PASS, <Ref<'static, Array<SimpOrigin>> as Param>::PASS, <Obj<Opt<Array<MetaSimpTheorems>>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<Prod<Array<MetaSimpTheorems>, Array<MetaSimpTheorems>>> as Param>::PASS }),
-    ("Leap.leftInStates", Sig { params: &[<Ref<'static, MetaState> as Param>::PASS, <Obj<CoreState> as Param>::PASS, <bool as Param>::PASS, <Erased as Param>::PASS], result: <Obj<Prod<Array<InfoTree>, Prod<Opt<LeapNativeDiagnostics>, Array<TraceElem>>>> as Param>::PASS }),
+    ("Leap.leftInStates", Sig { params: &[<Obj<MetaState> as Param>::PASS, <Ref<'static, CoreState> as Param>::PASS], result: <Obj<Prod<Array<InfoTree>, Prod<Opt<LeapNativeDiagnostics>, Array<TraceElem>>>> as Param>::PASS }),
     ("Lean.Environment.setExporting", Sig { params: &[<Obj<Any> as Param>::PASS, <bool as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
     ("Lean.Meta.instanceExtension", Sig { params: &[], result: <Obj<ScopedEnvExtension<MetaInstanceEntry, MetaInstanceEntry, MetaInstances>> as Param>::PASS }),
     ("Lean.PersistentEnvExtension.getState._redArg", Sig { params: &[<Obj<Any> as Param>::PASS, <Ref<'static, PersistentEnvExtension<Any, Any, Any>> as Param>::PASS, <Obj<Any> as Param>::PASS, <Ref<'static, Any> as Param>::PASS, <Obj<Name> as Param>::PASS, <bool as Param>::PASS], result: <Obj<Any> as Param>::PASS }),

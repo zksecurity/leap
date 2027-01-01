@@ -2034,7 +2034,7 @@ fn take_left<C: Core>(rt: &mut Rt<H<C>>, shared: Ref<'_, lean::SimpCallbackFrame
     if c.trace_state().same(c0.trace_state()) && c.info_state().same(info) && m.diag().same(m0.diag()) {
         return Ok(());
     }
-    let left = lean_rt::calls::left_in_states(rt, meta.borrow(), core)?;
+    let left = lean_rt::calls::left_in_states(rt, meta.clone(), c)?;
     let (trees, left) = (left.borrow().fst(), left.borrow().snd());
     super::diagnostics::collect(rt, left.fst())?;
     let trees = super::info::lean_trees(trees);

@@ -1971,7 +1971,7 @@ impl Shape for CoreState {
     #[inline]
     fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
         match Ctor::of(o) {
-            Ctor::Heap { tag: 0, objs: 10, size } if size >= 88 => { todo.push::<Any>(o, 0); todo.push::<Nat>(o, 1); todo.push::<NameGenerator>(o, 2); todo.push::<DeclNameGenerator>(o, 3); todo.push::<Any>(o, 4); todo.push::<CoreCache>(o, 5); todo.push::<Any>(o, 6); todo.push::<MessageLog>(o, 7); todo.push::<InfoState>(o, 8); todo.push::<Array<Any>>(o, 9); Ok(()) }
+            Ctor::Heap { tag: 0, objs: 10, size } if size >= 88 => { todo.push::<Any>(o, 0); todo.push::<Nat>(o, 1); todo.push::<NameGenerator>(o, 2); todo.push::<DeclNameGenerator>(o, 3); todo.push::<TraceState>(o, 4); todo.push::<CoreCache>(o, 5); todo.push::<Any>(o, 6); todo.push::<MessageLog>(o, 7); todo.push::<InfoState>(o, 8); todo.push::<Array<Any>>(o, 9); Ok(()) }
             c => Err(crate::verified::bad_shape("a Lean.Core.State", c)),
         }
     }
@@ -1994,7 +1994,7 @@ impl<'a> Ref<'a, CoreState> {
     pub fn aux_decl_n_gen(self) -> Ref<'a, DeclNameGenerator> { unsafe { self.obj_field(0, 10, 3) } }
     /// `trace_state : Lean.TraceState`
     #[inline(always)]
-    pub fn trace_state(self) -> Ref<'a, Any> { unsafe { self.obj_field(0, 10, 4) } }
+    pub fn trace_state(self) -> Ref<'a, TraceState> { unsafe { self.obj_field(0, 10, 4) } }
     /// `cache : Lean.Core.Cache`
     #[inline(always)]
     pub fn cache(self) -> Ref<'a, CoreCache> { unsafe { self.obj_field(0, 10, 5) } }
@@ -2014,7 +2014,7 @@ impl<'a> Ref<'a, CoreState> {
 
 impl Obj<CoreState> {
     /// `Lean.Core.State.mk`
-    pub fn new(env: Obj<Any>, next_macro_scope: Obj<Nat>, ngen: Obj<NameGenerator>, aux_decl_n_gen: Obj<DeclNameGenerator>, trace_state: Obj<Any>, cache: Obj<CoreCache>, recorded_deps: Obj<Any>, messages: Obj<MessageLog>, info_state: Obj<InfoState>, snapshot_tasks: Obj<Array<Any>>) -> Self {
+    pub fn new(env: Obj<Any>, next_macro_scope: Obj<Nat>, ngen: Obj<NameGenerator>, aux_decl_n_gen: Obj<DeclNameGenerator>, trace_state: Obj<TraceState>, cache: Obj<CoreCache>, recorded_deps: Obj<Any>, messages: Obj<MessageLog>, info_state: Obj<InfoState>, snapshot_tasks: Obj<Array<Any>>) -> Self {
         let mut o = Obj::ctor::<10>(0, [env.erase_any(), next_macro_scope.erase_any(), ngen.erase_any(), aux_decl_n_gen.erase_any(), trace_state.erase_any(), cache.erase_any(), recorded_deps.erase_any(), messages.erase_any(), info_state.erase_any(), snapshot_tasks.erase_any()], 0);
         unsafe { o.cast() }
     }
@@ -2075,15 +2075,15 @@ impl CoreStateMut {
     pub fn set_aux_decl_n_gen(&mut self, v: Obj<DeclNameGenerator>) { self.0.set_field(3, v.erase_any()) }
     /// `trace_state : Lean.TraceState`, replaced by `v`: the old value.
     #[inline(always)]
-    pub fn replace_trace_state(&mut self, v: Obj<Any>) -> Obj<Any> { unsafe { self.0.replace_field(4, v.erase_any()).cast() } }
+    pub fn replace_trace_state(&mut self, v: Obj<TraceState>) -> Obj<TraceState> { unsafe { self.0.replace_field(4, v.erase_any()).cast() } }
     /// `trace_state : Lean.TraceState`, given to `f`, which gives the new value.
     #[inline(always)]
-    pub fn update_trace_state(&mut self, f: impl FnOnce(Obj<Any>) -> Obj<Any>) { unsafe { self.0.update_field(4, |old| f(old.cast()).erase_any()) } }
+    pub fn update_trace_state(&mut self, f: impl FnOnce(Obj<TraceState>) -> Obj<TraceState>) { unsafe { self.0.update_field(4, |old| f(old.cast()).erase_any()) } }
     /// `trace_state : Lean.TraceState`, given to `f`, which gives the new value or an error, which drops the whole value.
     #[inline(always)]
-    pub fn try_update_trace_state<E>(mut self, f: impl FnOnce(Obj<Any>) -> Result<Obj<Any>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(4, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    pub fn try_update_trace_state<E>(mut self, f: impl FnOnce(Obj<TraceState>) -> Result<Obj<TraceState>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(4, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
     #[inline(always)]
-    pub fn set_trace_state(&mut self, v: Obj<Any>) { self.0.set_field(4, v.erase_any()) }
+    pub fn set_trace_state(&mut self, v: Obj<TraceState>) { self.0.set_field(4, v.erase_any()) }
     /// `cache : Lean.Core.Cache`, replaced by `v`: the old value.
     #[inline(always)]
     pub fn replace_cache(&mut self, v: Obj<CoreCache>) -> Obj<CoreCache> { unsafe { self.0.replace_field(5, v.erase_any()).cast() } }
@@ -23032,7 +23032,7 @@ impl Shape for CommandState {
     #[inline]
     fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
         match Ctor::of(o) {
-            Ctor::Heap { tag: 0, objs: 13, size } if size >= 112 => { todo.push::<Any>(o, 0); todo.push::<MessageLog>(o, 1); todo.push::<List<CommandScope>>(o, 2); todo.push::<TreeImpl<Name, Any>>(o, 3); todo.push::<Nat>(o, 4); todo.push::<Nat>(o, 5); todo.push::<NameGenerator>(o, 6); todo.push::<DeclNameGenerator>(o, 7); todo.push::<InfoState>(o, 8); todo.push::<Any>(o, 9); todo.push::<Array<Any>>(o, 10); todo.push::<Opt<Any>>(o, 11); todo.push::<Array<Any>>(o, 12); Ok(()) }
+            Ctor::Heap { tag: 0, objs: 13, size } if size >= 112 => { todo.push::<Any>(o, 0); todo.push::<MessageLog>(o, 1); todo.push::<List<CommandScope>>(o, 2); todo.push::<TreeImpl<Name, Any>>(o, 3); todo.push::<Nat>(o, 4); todo.push::<Nat>(o, 5); todo.push::<NameGenerator>(o, 6); todo.push::<DeclNameGenerator>(o, 7); todo.push::<InfoState>(o, 8); todo.push::<TraceState>(o, 9); todo.push::<Array<Any>>(o, 10); todo.push::<Opt<Any>>(o, 11); todo.push::<Array<Any>>(o, 12); Ok(()) }
             c => Err(crate::verified::bad_shape("a Lean.Elab.Command.State", c)),
         }
     }
@@ -23070,7 +23070,7 @@ impl<'a> Ref<'a, CommandState> {
     pub fn info_state(self) -> Ref<'a, InfoState> { unsafe { self.obj_field(0, 13, 8) } }
     /// `trace_state : Lean.TraceState`
     #[inline(always)]
-    pub fn trace_state(self) -> Ref<'a, Any> { unsafe { self.obj_field(0, 13, 9) } }
+    pub fn trace_state(self) -> Ref<'a, TraceState> { unsafe { self.obj_field(0, 13, 9) } }
     /// `snapshot_tasks : Array (Lean.Language.SnapshotTask Lean.Language.SnapshotTree)`
     #[inline(always)]
     pub fn snapshot_tasks(self) -> Ref<'a, Array<Any>> { unsafe { self.obj_field(0, 13, 10) } }
@@ -23084,7 +23084,7 @@ impl<'a> Ref<'a, CommandState> {
 
 impl Obj<CommandState> {
     /// `Lean.Elab.Command.State.mk`
-    pub fn new(env: Obj<Any>, messages: Obj<MessageLog>, scopes: Obj<List<CommandScope>>, used_quot_ctxts: Obj<TreeImpl<Name, Any>>, next_macro_scope: Obj<Nat>, max_rec_depth: Obj<Nat>, ngen: Obj<NameGenerator>, aux_decl_n_gen: Obj<DeclNameGenerator>, info_state: Obj<InfoState>, trace_state: Obj<Any>, snapshot_tasks: Obj<Array<Any>>, prev_linter_states: Obj<Opt<Any>>, code_quality_entry_tasks: Obj<Array<Any>>) -> Self {
+    pub fn new(env: Obj<Any>, messages: Obj<MessageLog>, scopes: Obj<List<CommandScope>>, used_quot_ctxts: Obj<TreeImpl<Name, Any>>, next_macro_scope: Obj<Nat>, max_rec_depth: Obj<Nat>, ngen: Obj<NameGenerator>, aux_decl_n_gen: Obj<DeclNameGenerator>, info_state: Obj<InfoState>, trace_state: Obj<TraceState>, snapshot_tasks: Obj<Array<Any>>, prev_linter_states: Obj<Opt<Any>>, code_quality_entry_tasks: Obj<Array<Any>>) -> Self {
         let mut o = Obj::ctor::<13>(0, [env.erase_any(), messages.erase_any(), scopes.erase_any(), used_quot_ctxts.erase_any(), next_macro_scope.erase_any(), max_rec_depth.erase_any(), ngen.erase_any(), aux_decl_n_gen.erase_any(), info_state.erase_any(), trace_state.erase_any(), snapshot_tasks.erase_any(), prev_linter_states.erase_any(), code_quality_entry_tasks.erase_any()], 0);
         unsafe { o.cast() }
     }
@@ -23200,15 +23200,15 @@ impl CommandStateMut {
     pub fn set_info_state(&mut self, v: Obj<InfoState>) { self.0.set_field(8, v.erase_any()) }
     /// `trace_state : Lean.TraceState`, replaced by `v`: the old value.
     #[inline(always)]
-    pub fn replace_trace_state(&mut self, v: Obj<Any>) -> Obj<Any> { unsafe { self.0.replace_field(9, v.erase_any()).cast() } }
+    pub fn replace_trace_state(&mut self, v: Obj<TraceState>) -> Obj<TraceState> { unsafe { self.0.replace_field(9, v.erase_any()).cast() } }
     /// `trace_state : Lean.TraceState`, given to `f`, which gives the new value.
     #[inline(always)]
-    pub fn update_trace_state(&mut self, f: impl FnOnce(Obj<Any>) -> Obj<Any>) { unsafe { self.0.update_field(9, |old| f(old.cast()).erase_any()) } }
+    pub fn update_trace_state(&mut self, f: impl FnOnce(Obj<TraceState>) -> Obj<TraceState>) { unsafe { self.0.update_field(9, |old| f(old.cast()).erase_any()) } }
     /// `trace_state : Lean.TraceState`, given to `f`, which gives the new value or an error, which drops the whole value.
     #[inline(always)]
-    pub fn try_update_trace_state<E>(mut self, f: impl FnOnce(Obj<Any>) -> Result<Obj<Any>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(9, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    pub fn try_update_trace_state<E>(mut self, f: impl FnOnce(Obj<TraceState>) -> Result<Obj<TraceState>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(9, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
     #[inline(always)]
-    pub fn set_trace_state(&mut self, v: Obj<Any>) { self.0.set_field(9, v.erase_any()) }
+    pub fn set_trace_state(&mut self, v: Obj<TraceState>) { self.0.set_field(9, v.erase_any()) }
     /// `snapshot_tasks : Array (Lean.Language.SnapshotTask Lean.Language.SnapshotTree)`, replaced by `v`: the old value.
     #[inline(always)]
     pub fn replace_snapshot_tasks(&mut self, v: Obj<Array<Any>>) -> Obj<Array<Any>> { unsafe { self.0.replace_field(10, v.erase_any()).cast() } }
@@ -27115,6 +27115,68 @@ impl TraceElemMut {
 impl Obj<TraceElem> {
     /// The value, exclusive: itself when it is, else a copy sharing its fields.
     pub fn into_mut(self) -> TraceElemMut { TraceElemMut(self.unshared_obj()) }
+}
+
+/// `Lean.TraceState`
+pub enum TraceState {}
+
+impl Shape for TraceState {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 1, size } if size >= 24 => { todo.push::<PersistentArray<TraceElem>>(o, 0); Ok(()) }
+            c => Err(crate::verified::bad_shape("a Lean.TraceState", c)),
+        }
+    }
+}
+
+impl Erasable for TraceState {}
+
+impl<'a> Ref<'a, TraceState> {
+    /// `tid : UInt64`
+    #[inline(always)]
+    pub fn tid(self) -> u64 { self.scalar_at(0, 1, 1, 0) }
+    /// `traces : Lean.PersistentArray Lean.TraceElem`
+    #[inline(always)]
+    pub fn traces(self) -> Ref<'a, PersistentArray<TraceElem>> { unsafe { self.obj_field(0, 1, 0) } }
+}
+
+impl Obj<TraceState> {
+    /// `Lean.TraceState.mk`
+    pub fn new(tid: u64, traces: Obj<PersistentArray<TraceElem>>) -> Self {
+        let mut o = Obj::ctor::<1>(0, [traces.erase_any()], 8);
+        o.set_scalar_field(1, 0, tid);
+        unsafe { o.cast() }
+    }
+}
+
+/// A `Lean.TraceState.mk`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct TraceStateMut(Obj<TraceState>);
+
+impl TraceStateMut {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, TraceState> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<TraceState> { self.0 }
+    #[inline(always)]
+    pub fn set_tid(&mut self, v: u64) { self.0.set_scalar_at(1, 0, v) }
+    /// `traces : Lean.PersistentArray Lean.TraceElem`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_traces(&mut self, v: Obj<PersistentArray<TraceElem>>) -> Obj<PersistentArray<TraceElem>> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
+    /// `traces : Lean.PersistentArray Lean.TraceElem`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_traces(&mut self, f: impl FnOnce(Obj<PersistentArray<TraceElem>>) -> Obj<PersistentArray<TraceElem>>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
+    /// `traces : Lean.PersistentArray Lean.TraceElem`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_traces<E>(mut self, f: impl FnOnce(Obj<PersistentArray<TraceElem>>) -> Result<Obj<PersistentArray<TraceElem>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_traces(&mut self, v: Obj<PersistentArray<TraceElem>>) { self.0.set_field(0, v.erase_any()) }
+}
+
+impl Obj<TraceState> {
+    /// The value, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> TraceStateMut { TraceStateMut(self.unshared_obj()) }
 }
 
 /// `Lean.Elab.Command.Structure.StructFieldDefault`
@@ -43926,6 +43988,7 @@ pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Lean.Option.mk", cidx: 0, size: 2, usize: 0, ssize: 0 },
     Layout { name: "Leap.LakeSetup.mk", cidx: 0, size: 3, usize: 0, ssize: 0 },
     Layout { name: "Lean.TraceElem.mk", cidx: 0, size: 2, usize: 0, ssize: 0 },
+    Layout { name: "Lean.TraceState.mk", cidx: 0, size: 1, usize: 0, ssize: 8 },
     Layout { name: "Lean.Elab.Command.Structure.StructFieldDefault.optParam", cidx: 0, size: 1, usize: 0, ssize: 0 },
     Layout { name: "Lean.Elab.Command.Structure.StructFieldDefault.autoParam", cidx: 1, size: 1, usize: 0, ssize: 0 },
     Layout { name: "Leap.TraceField.term", cidx: 0, size: 1, usize: 0, ssize: 0 },
