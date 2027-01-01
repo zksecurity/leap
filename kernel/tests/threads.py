@@ -19,7 +19,8 @@ import regress
 
 THREADS = [3, 16]
 NO_VERDICT = {"timeout", "out-of-memory"}
-INIT = [(None, "arena/init.ndjson", regress.ARENA / "_build/tests/init.ndjson", 300)] if regress.ARENA is not None else []
+INIT = [regress.Case("arena/init.ndjson", regress.ARENA / "_build/tests/init.ndjson", 300,
+                     regress.ACCEPT, regress.ACCEPT, "")] if regress.ARENA is not None else []
 
 
 def normalized(detail):
@@ -27,8 +28,7 @@ def normalized(detail):
 
 
 def run(case):
-    _expected, name, path, timeout = case
-    runs = {threads: regress.check(path, timeout, threads) for threads in [1, *THREADS]}
+    runs = {threads: regress.check(case.path, case.timeout, threads) for threads in [1, *THREADS]}
     outcomes = {t: (actual, normalized(detail)) for t, (actual, detail) in runs.items()}
     if any(actual in NO_VERDICT for actual, _ in outcomes.values()):
         kind = "skip"
@@ -36,11 +36,11 @@ def run(case):
         kind = "differ"
     else:
         kind = "same"
-    return kind, name, outcomes
+    return kind, case.name, outcomes
 
 
 def main():
-    selected = [c for c in [*regress.cases(), *INIT] if len(sys.argv) == 1 or any(f in c[1] for f in sys.argv[1:])]
+    selected = [c for c in [*regress.cases(), *INIT] if len(sys.argv) == 1 or any(f in c.name for f in sys.argv[1:])]
     with concurrent.futures.ThreadPoolExecutor(max_workers=int(os.environ.get("REGRESS_JOBS", "4"))) as pool:
         results = list(pool.map(run, selected))
     for kind, name, outcomes in results:

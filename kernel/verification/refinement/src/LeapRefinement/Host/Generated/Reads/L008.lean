@@ -170,6 +170,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.chec
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.error.Diagnostic.attach_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.error.ErrorDiagnostic.import_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.error.LocalDeclaration.import_exprs
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.inductive.expose_step_loop0_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.inductive.verify_rec
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.native.Verifier.app
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.native.Verifier.base_case

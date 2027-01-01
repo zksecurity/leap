@@ -2343,12 +2343,12 @@ theorem unannotatesT_prune_rename {ν : Renaming} {S : List Name} {keepFn : Name
     refine ⟨hzS, UnannotatesT.strip ?_ hu'⟩
     rw [openTerm_gadgetArg_prune_rename hkeepU hkeepB hxS, hsome]; rfl
 
-theorem exposeStepT_closed_rename {rows' : List Row} {ν : Renaming} {sp : List Name} {before : List Entry}
+private theorem exposeHeadT_closed_rename {rows' : List Row} {ν : Renaming} {sp : List Name} {before : List Entry}
     {d : Decl} {rs : List Row} (hH : ∀ r ∈ cone sp before d rs, r.rename ν ∈ rows')
-    {x y : OpenTerm} (hstep : ExposeStepT (logical before) x y)
+    {x y : OpenTerm} (hstep : ExposeHeadT (logical before) x y)
     (hxS : ∀ m ∈ x.allNames, m ∈ coneReach sp before d rs) :
     (∀ m ∈ y.allNames, m ∈ coneReach sp before d rs) ∧
-    ExposeStepT rows' (OpenTerm.rename ν x) (OpenTerm.rename ν y) := by
+    ExposeHeadT rows' (OpenTerm.rename ν x) (OpenTerm.rename ν y) := by
   rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
       ⟨n, us, rest, r, v, h, V', hsp, hr, hrNm, hrK, hrU, hrP, husLen, hlvl, rfl⟩
   · have hargsS : ∀ a ∈ v :: rest, ∀ m ∈ a.allNames, m ∈ coneReach sp before d rs := fun a ha m hm =>
@@ -2400,6 +2400,58 @@ theorem exposeStepT_closed_rename {rows' : List Row} {ν : Renaming} {sp : List 
       rw [← openTermH_mapHead_substLevels]
       exact openTermH_lvlMapEq_mapHead _ hlvl
     · simp only [OpenTerm.rename, openTermH_mapHead_apps]
+
+theorem exposeStepT_closed_rename {rows' : List Row} {ν : Renaming} {sp : List Name} {before : List Entry}
+    {d : Decl} {rs : List Row} (hH : ∀ r ∈ cone sp before d rs, r.rename ν ∈ rows')
+    {x y : OpenTerm} (hstep : ExposeStepT (logical before) x y)
+    (hxS : ∀ m ∈ x.allNames, m ∈ coneReach sp before d rs) :
+    (∀ m ∈ y.allNames, m ∈ coneReach sp before d rs) ∧
+    ExposeStepT rows' (OpenTerm.rename ν x) (OpenTerm.rename ν y) := by
+  induction hstep with
+  | head h =>
+    obtain ⟨hn, h'⟩ := exposeHeadT_closed_rename hH h hxS
+    exact ⟨hn, .head h'⟩
+  | @select x o i s f hp hf =>
+    have hs : ∀ m ∈ s.allNames, m ∈ coneReach sp before d rs := fun m hm =>
+      hxS m ((openTerm_spine_allNames x m).mpr (.inl (by rw [hp]; exact List.mem_cons_of_mem _ hm)))
+    constructor
+    · intro m hm
+      rcases (openTerm_apps_allNames _ _ m).mp hm with h | h
+      · exact hs m ((openTerm_spine_allNames s m).mpr (.inr ⟨_, hf.mem, h⟩))
+      · exact hxS m ((openTerm_spine_allNames x m).mpr (.inr h))
+    · obtain ⟨r, hr, us, np, nf, hc, hk, hu, ht, hl, hi, hget⟩ := hf
+      have hn := hs r.name ((openTerm_spine_allNames s r.name).mpr
+        (.inl (by rw [hc]; exact List.mem_singleton_self _)))
+      have hp' : (OpenTerm.rename ν x).spine.1 = .proj (.name (ν.f o)) i (OpenTerm.rename ν s) := by
+        simp only [OpenTerm.rename, openTermH_mapHead_spine, hp]; rfl
+      have hf' : SelectedFieldT rows' (ν.f o) i (OpenTerm.rename ν s) (OpenTerm.rename ν f) := by
+        refine ⟨r.rename ν, hosts_of_coneReach hH hr hn, us, np, nf, ?_, ?_, hu, ht, ?_, hi, ?_⟩
+        · simp only [OpenTerm.rename, openTermH_mapHead_spine, hc]; rfl
+        · simp only [Row.rename, Kind.rename, hk]
+        · simp only [OpenTerm.rename, openTermH_mapHead_spine, List.length_map, hl]
+        · simp only [OpenTerm.rename, openTermH_mapHead_spine, List.getElem?_map, hget, Option.map_some]
+      simpa only [OpenTerm.rename, openTermH_mapHead_spine, openTermH_mapHead_apps] using
+        (ProjectionStep.select (headRule := ExposeHeadT rows') hp' hf')
+  | @receiver x o i s t hp _ ih =>
+    have hs : ∀ m ∈ s.allNames, m ∈ coneReach sp before d rs := fun m hm =>
+      hxS m ((openTerm_spine_allNames x m).mpr (.inl (by
+        rw [hp]; cases o with | name _ => exact List.mem_cons_of_mem _ hm | priv _ => exact hm)))
+    obtain ⟨ht, ht'⟩ := ih hs
+    constructor
+    · intro m hm
+      rcases (openTerm_apps_allNames _ _ m).mp hm with h | h
+      · cases o with
+        | priv _ => exact ht m h
+        | name _ =>
+          rcases List.mem_cons.mp h with rfl | hm'
+          · exact hxS _ ((openTerm_spine_allNames x _).mpr (.inl (by rw [hp]; exact List.mem_cons_self)))
+          · exact ht m hm'
+      · exact hxS m ((openTerm_spine_allNames x m).mpr (.inr h))
+    · have hp' : (OpenTerm.rename ν x).spine.1 =
+          .proj (SessionHead.rename ν o) i (OpenTerm.rename ν s) := by
+        simp only [OpenTerm.rename, openTermH_mapHead_spine, hp]; rfl
+      simpa only [OpenTerm.rename, openTermH_mapHead_spine, openTermH_mapHead_apps, OpenTermH.mapHead] using
+        (ProjectionStep.receiver hp' ht')
 
 theorem openTerm_isWhnfShape_rename (ν : Renaming) (x : OpenTerm) :
     (OpenTerm.rename ν x).isWhnfShape = x.isWhnfShape := by

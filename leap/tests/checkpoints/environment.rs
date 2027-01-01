@@ -955,6 +955,47 @@ fn leap_install(root: &std::path::Path) -> (PathBuf, PathBuf, PathBuf) {
     (leap, leap_home, elan)
 }
 
+/// What a build over a new dependency set starts apart from itself (`leap cache ready`) plans the workspace's default targets, and leaves the
+/// build's own plan in `.lake/leap/plan.json`.
+#[test]
+fn what_a_build_starts_apart_leaves_its_plan() {
+    use std::fs;
+    let fixture = Project::temporary("plan-of-the-build");
+    let (leap, home, elan) = leap_install(&fixture.0);
+    let workspace = fixture.0.join("workspace");
+    fs::create_dir_all(workspace.join("dep/Dep")).unwrap();
+    let write = |file: &str, text: &str| fs::write(workspace.join(file), text).unwrap();
+    write("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n"));
+    write("lakefile.toml", "name = \"plans\"\ndefaultTargets = [\"Rest\"]\n\n[[require]]\nname = \"dep\"\npath = \"dep\"\n\n[[lean_lib]]\nname = \"Own\"\n\n[[lean_lib]]\nname = \"Rest\"\n");
+    write("dep/lakefile.toml", "name = \"dep\"\n\n[[lean_lib]]\nname = \"Dep\"\n");
+    // As many modules as a set takes for a build to make it ready.
+    let modules: Vec<String> = (0..40).map(|i| format!("M{i}")).collect();
+    for module in &modules { write(&format!("dep/Dep/{module}.lean"), &format!("def Dep.{module} : Nat := 41\n")); }
+    write("dep/Dep.lean", &modules.iter().map(|m| format!("import Dep.{m}\n")).collect::<String>());
+    write("Own.lean", "import Dep\n\ntheorem Own.val : Dep.M0 = 41 := rfl\n");
+    write("Rest.lean", "import Dep\n");
+    let mut command = Command::new(&leap);
+    command.current_dir(&workspace).args(["build", "Own"]).env("HOME", &home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
+        .env("LEAP_CACHE_URL", "http://127.0.0.1:9").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE");
+    let out = run_fixture_command(&mut command);
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let state = workspace.join(".lake/leap");
+    let pid = fs::read_to_string(state.join("ready.pid")).expect("the build makes its new dependency set ready apart from itself");
+    let start = std::time::Instant::now();
+    loop {
+        let out = Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if stat.is_empty() || stat.starts_with('Z') { break; }
+        assert!(start.elapsed().as_secs() < 300, "`leap cache ready` goes on");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let log = fs::read_to_string(state.join("ready.log")).unwrap();
+    assert!(log.contains("Preparing the dependencies"), "{log}");
+    let plan: serde_json::Value = serde_json::from_slice(&fs::read(state.join("plan.json")).unwrap()).unwrap();
+    let targets: Vec<&str> = plan["targets"].as_array().unwrap().iter().map(|t| t["target"].as_str().unwrap()).collect();
+    assert_eq!(targets, ["Own"], "{log}");
+}
+
 /// Each lakefile elaborates with its own declarations, including Lake's generated `_package`.
 #[test]
 fn frontend_lakefiles_check_in_separate_environments() {

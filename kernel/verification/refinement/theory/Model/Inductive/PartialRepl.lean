@@ -821,9 +821,34 @@ private theorem partialRepl_spine_constName_right {s b : OpenTerm} {nm : Name} {
     simp only [OpenTermH.spine] at hsp; injection hsp with hhd _; cases hhd
 termination_by sizeOf b
 
-private theorem row_name_ne_of_former_def {rows₀ : List Row} (hnd : (rows₀.map (·.name)).Nodup)
+private theorem partialRepl_spine_proj {s b : OpenTerm} {o : SessionHead} {i : Nat}
+    (h : PartialRepl P lsB reg s b) :
+    (∀ x, s.spine.1 = .proj o i x → ∃ y, b.spine.1 = .proj o i y ∧
+      PartialRepl P lsB reg x y ∧ List.Forall₂ (PartialRepl P lsB reg) s.spine.2 b.spine.2) ∧
+    (∀ y, b.spine.1 = .proj o i y → ∃ x, s.spine.1 = .proj o i x ∧
+      PartialRepl P lsB reg x y ∧ List.Forall₂ (PartialRepl P lsB reg) s.spine.2 b.spine.2) := by
+  match h with
+  | .hit _ =>
+    rw [openTermH_spine_apps_nonApp (fun _ _ hc => by cases hc),
+      openTermH_spine_apps_nonApp (fun _ _ hc => by cases hc)]
+    constructor <;> intro _ he <;> cases he
+  | .app hf ha =>
+    have ih := partialRepl_spine_proj (o := o) (i := i) hf
+    constructor
+    · intro x he
+      obtain ⟨y, hp, hr, hargs⟩ := ih.1 x he
+      exact ⟨y, hp, hr, list_forall₂_append hargs (.cons ha .nil)⟩
+    · intro y he
+      obtain ⟨x, hp, hr, hargs⟩ := ih.2 y he
+      exact ⟨x, hp, hr, list_forall₂_append hargs (.cons ha .nil)⟩
+  | .proj hr => constructor <;> intro _ he <;> cases he <;> exact ⟨_, rfl, hr, .nil⟩
+  | .bound | .free | .sort | .const | .natLit | .strLit | .lam _ _ | .pi _ _ | .letE _ _ _ =>
+    constructor <;> intro _ he <;> cases he
+termination_by sizeOf s
+
+private theorem row_name_ne_of_former_nonformer {rows₀ : List Row} (hnd : (rows₀.map (·.name)).Nodup)
     {r₁ r₂ : Row} (h1 : r₁ ∈ rows₀) (h2 : r₂ ∈ rows₀)
-    (hf : r₁.kind.isFormer = true) {v : Term} {h : Hints} (hd : r₂.kind = .definition v h) :
+    (hf : r₁.kind.isFormer = true) (hd : r₂.kind.isFormer = false) :
     r₁.name ≠ r₂.name := by
   intro heq
   have hreq : r₁ = r₂ := by
@@ -839,13 +864,13 @@ private theorem row_name_ne_of_former_def {rows₀ : List Row} (hnd : (rows₀.m
 
 /-! #### Bidirectional `ExposeStepCanon` simulation (7) -/
 
-theorem PartialRepl.step_expose_fwd {rows₀ : List Row} (hnd : (rows₀.map (·.name)).Nodup)
+private theorem PartialRepl.head_expose_fwd {rows₀ : List Row} (hnd : (rows₀.map (·.name)).Nodup)
     (hregClosed : ∀ a : Fin reg.length, ∀ p ∈ reg[a].key.abstractedParams,
       (dexprOpenAt P p).ClosedAt 0 ∧ ScopedT (P.map Prod.fst) (dexprOpenAt P p))
     (hregFormer : ∀ a : Fin reg.length, ∃ r ∈ rows₀, r.name = reg[a].key.containerOcc ∧ r.kind.isFormer = true)
     {s b s' : OpenTerm}
-    (h : PartialRepl P lsB reg s b) (hstep : ExposeStepCanon rows₀ s s') :
-    ∃ b', ExposeStepCanon rows₀ b b' ∧ PartialRepl P lsB reg s' b' := by
+    (h : PartialRepl P lsB reg s b) (hstep : ExposeHeadCanon rows₀ s s') :
+    ∃ b', ExposeHeadCanon rows₀ b b' ∧ PartialRepl P lsB reg s' b' := by
   rcases hstep with ⟨A, body, v, rest, hsp, rfl⟩ | ⟨A, v, body, rest, hsp, rfl⟩ |
       ⟨nm, us, args, r, val, hints, hsp, hr, hname, hk, hu, hp, hlen, rfl⟩
   · obtain ⟨A', body', args', hspB, _, hbody, hfa⟩ := partialRepl_spine_lam_left h hsp
@@ -858,18 +883,18 @@ theorem PartialRepl.step_expose_fwd {rows₀ : List Row} (hnd : (rows₀.map (·
       PartialRepl.apps (PartialRepl.substOne hregClosed hbody hv 0) hfa⟩
   · have hnotHit : ∀ a : Fin reg.length, reg[a].key.containerOcc ≠ nm := fun a => by
       obtain ⟨rf, hrf, hnm, hform⟩ := hregFormer a
-      rw [← hnm, ← hname]; exact row_name_ne_of_former_def hnd hrf hr hform hk
+      rw [← hnm, ← hname]; exact row_name_ne_of_former_nonformer hnd hrf hr hform (by rw [hk]; rfl)
     obtain ⟨args', hspB, hfa⟩ := partialRepl_spine_constName_left h hsp hnotHit
     exact ⟨(val.toOpen.substLevels r.params us).apps args',
       Or.inr (Or.inr ⟨nm, us, args', r, val, hints, hspB, hr, hname, hk, hu, hp, hlen, rfl⟩),
       PartialRepl.apps (PartialRepl.refl _) hfa⟩
 
-theorem PartialRepl.step_expose_bwd {rows₀ : List Row}
+private theorem PartialRepl.head_expose_bwd {rows₀ : List Row}
     (hregClosed : ∀ a : Fin reg.length, ∀ p ∈ reg[a].key.abstractedParams,
       (dexprOpenAt P p).ClosedAt 0 ∧ ScopedT (P.map Prod.fst) (dexprOpenAt P p))
     {s b b' : OpenTerm}
-    (h : PartialRepl P lsB reg s b) (hstep : ExposeStepCanon rows₀ b b') :
-    ∃ s', ExposeStepCanon rows₀ s s' ∧ PartialRepl P lsB reg s' b' := by
+    (h : PartialRepl P lsB reg s b) (hstep : ExposeHeadCanon rows₀ b b') :
+    ∃ s', ExposeHeadCanon rows₀ s s' ∧ PartialRepl P lsB reg s' b' := by
   rcases hstep with ⟨A', body', v', rest', hspB, rfl⟩ | ⟨A', v', body', rest', hspB, rfl⟩ |
       ⟨nm, us, args', r, val, hints, hspB, hr, hname, hk, hu, hp, hlen, rfl⟩
   · obtain ⟨A, body, args, hspS, _, hbody, hfa⟩ := partialRepl_spine_lam_right h hspB
@@ -884,6 +909,65 @@ theorem PartialRepl.step_expose_bwd {rows₀ : List Row}
     exact ⟨(val.toOpen.substLevels r.params us).apps args,
       Or.inr (Or.inr ⟨nm, us, args, r, val, hints, hspS, hr, hname, hk, hu, hp, hlen, rfl⟩),
       PartialRepl.apps (PartialRepl.refl _) hfa⟩
+
+theorem PartialRepl.step_expose_fwd {rows₀ : List Row} (hnd : (rows₀.map (·.name)).Nodup)
+    (hregClosed : ∀ a : Fin reg.length, ∀ p ∈ reg[a].key.abstractedParams,
+      (dexprOpenAt P p).ClosedAt 0 ∧ ScopedT (P.map Prod.fst) (dexprOpenAt P p))
+    (hregFormer : ∀ a : Fin reg.length, ∃ r ∈ rows₀, r.name = reg[a].key.containerOcc ∧ r.kind.isFormer = true)
+    {s b s' : OpenTerm}
+    (h : PartialRepl P lsB reg s b) (hstep : ExposeStepCanon rows₀ s s') :
+    ∃ b', ExposeStepCanon rows₀ b b' ∧ PartialRepl P lsB reg s' b' := by
+  induction hstep generalizing b with
+  | head hh =>
+    obtain ⟨_, hh', hr⟩ := h.head_expose_fwd hnd hregClosed hregFormer hh
+    exact ⟨_, .head hh', hr⟩
+  | receiver hp _ ih =>
+    obtain ⟨_, hp', hr, ha⟩ := (partialRepl_spine_proj h).1 _ hp
+    obtain ⟨_, ht, hr'⟩ := ih hr
+    exact ⟨_, .receiver hp' ht, (PartialRepl.proj hr').apps ha⟩
+  | @select _ o i x f hp hf =>
+    obtain ⟨y, hp', hr, ha⟩ := (partialRepl_spine_proj h).1 _ hp
+    obtain ⟨r, hr₀, us, np, nf, hc, hk, hu, ht, hl, hi, he⟩ := hf
+    have hne : ∀ a : Fin reg.length, reg[a].key.containerOcc ≠ r.name := fun a => by
+      obtain ⟨rf, hrf, hnm, hform⟩ := hregFormer a
+      rw [← hnm]
+      exact row_name_ne_of_former_nonformer hnd hrf hr₀ hform (by rw [hk]; rfl)
+    obtain ⟨ys, hsp, hargs⟩ := partialRepl_spine_constName_left (args := x.spine.2) hr (Prod.ext hc rfl) hne
+    have hy := hargs.length_eq.symm.trans hl
+    have hf' := hargs.get (i := np + i) (by omega) (by omega)
+    obtain ⟨_, hval⟩ := List.getElem?_eq_some_iff.mp he
+    rw [List.get_eq_getElem, hval, List.get_eq_getElem] at hf'
+    refine ⟨_, .select hp' ⟨r, hr₀, us, np, nf, ?_, hk, hu, ht, ?_, hi, ?_⟩, hf'.apps ha⟩
+    · rw [hsp]
+    · rw [hsp]; exact hy
+    · rw [hsp]; dsimp only; exact List.getElem?_eq_getElem (by omega)
+
+theorem PartialRepl.step_expose_bwd {rows₀ : List Row}
+    (hregClosed : ∀ a : Fin reg.length, ∀ p ∈ reg[a].key.abstractedParams,
+      (dexprOpenAt P p).ClosedAt 0 ∧ ScopedT (P.map Prod.fst) (dexprOpenAt P p))
+    {s b b' : OpenTerm}
+    (h : PartialRepl P lsB reg s b) (hstep : ExposeStepCanon rows₀ b b') :
+    ∃ s', ExposeStepCanon rows₀ s s' ∧ PartialRepl P lsB reg s' b' := by
+  induction hstep generalizing s with
+  | head hh =>
+    obtain ⟨_, hh', hr⟩ := h.head_expose_bwd hregClosed hh
+    exact ⟨_, .head hh', hr⟩
+  | receiver hp _ ih =>
+    obtain ⟨_, hp', hr, ha⟩ := (partialRepl_spine_proj h).2 _ hp
+    obtain ⟨_, ht, hr'⟩ := ih hr
+    exact ⟨_, .receiver hp' ht, (PartialRepl.proj hr').apps ha⟩
+  | @select _ o i y f hp hf =>
+    obtain ⟨x, hp', hr, ha⟩ := (partialRepl_spine_proj h).2 _ hp
+    obtain ⟨r, hr₀, us, np, nf, hc, hk, hu, ht, hl, hi, he⟩ := hf
+    obtain ⟨xs, hsp, hargs⟩ := partialRepl_spine_constName_right (args' := y.spine.2) hr (Prod.ext hc rfl)
+    have hx := hargs.length_eq.trans hl
+    have hf' := hargs.get (i := np + i) (by omega) (by omega)
+    obtain ⟨_, hval⟩ := List.getElem?_eq_some_iff.mp he
+    rw [List.get_eq_getElem, List.get_eq_getElem, hval] at hf'
+    refine ⟨_, .select hp' ⟨r, hr₀, us, np, nf, ?_, hk, hu, ht, ?_, hi, ?_⟩, hf'.apps ha⟩
+    · rw [hsp]
+    · rw [hsp]; exact hx
+    · rw [hsp]; dsimp only; exact List.getElem?_eq_getElem (by omega)
 
 /-! #### Bidirectional `UnannotatesT` simulation (8) -/
 
@@ -915,7 +999,7 @@ private theorem partialRepl_gadgetArg_fwd {rows₀ : List Row} (hnd : (rows₀.m
                 obtain ⟨rg, hrg, hnmG, _, _, _, _, _, hkd⟩ := hg.1 nm hmem
                 have hnotHit : ∀ idx : Fin reg.length, reg[idx].key.containerOcc ≠ nm := fun idx => by
                   obtain ⟨rf, hrf, hnmF, hform⟩ := hregFormer idx
-                  rw [← hnmF, ← hnmG]; exact row_name_ne_of_former_def hnd hrf hrg hform hkd
+                  rw [← hnmF, ← hnmG]; exact row_name_ne_of_former_nonformer hnd hrf hrg hform (by rw [hkd]; rfl)
                 obtain ⟨args', hspB, hfa⟩ := partialRepl_spine_constName_left h hsp hnotHit
                 cases hfa with
                 | cons ha hnil =>
@@ -931,7 +1015,7 @@ private theorem partialRepl_gadgetArg_fwd {rows₀ : List Row} (hnd : (rows₀.m
                   obtain ⟨rg, hrg, hnmG, _, _, _, _, _, _, hkd⟩ := hg.2 nm hmem
                   have hnotHit : ∀ idx : Fin reg.length, reg[idx].key.containerOcc ≠ nm := fun idx => by
                     obtain ⟨rf, hrf, hnmF, hform⟩ := hregFormer idx
-                    rw [← hnmF, ← hnmG]; exact row_name_ne_of_former_def hnd hrf hrg hform hkd
+                    rw [← hnmF, ← hnmG]; exact row_name_ne_of_former_nonformer hnd hrf hrg hform (by rw [hkd]; rfl)
                   obtain ⟨args', hspB, hfa⟩ := partialRepl_spine_constName_left h hsp hnotHit
                   cases hfa with
                   | cons ha hfa2 =>

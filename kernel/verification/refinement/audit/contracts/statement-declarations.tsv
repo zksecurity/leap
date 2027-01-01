@@ -286,6 +286,7 @@ Kernel.Funs	abbrev	Kernel.inductive.dependencies.DependencyWalk.expressions	publ
 Kernel.Funs	abbrev	Kernel.inductive.dependencies.DependencyWalk.expressions_resolving	public
 Kernel.Funs	abbrev	Kernel.inductive.dependencies.append_known_names	public
 Kernel.Funs	abbrev	Kernel.inductive.dependencies.record_known_names	public
+Kernel.Funs	abbrev	Kernel.inductive.expose_step	public
 Kernel.Funs	abbrev	Kernel.inductive.find_nested_key	public
 Kernel.Funs	abbrev	Kernel.inductive.fresh_universe.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool	public
 Kernel.Funs	abbrev	Kernel.inductive.fresh_universe.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool	public
@@ -1399,6 +1400,8 @@ Kernel.Funs	def	Kernel.inductive.dependencies.resolve	public
 Kernel.Funs	def	Kernel.inductive.dependencies.resolve_known_name	public
 Kernel.Funs	def	Kernel.inductive.eliminates_only_into_prop	public
 Kernel.Funs	def	Kernel.inductive.expose_head	public
+Kernel.Funs	def	Kernel.inductive.expose_step_loop0	public
+Kernel.Funs	def	Kernel.inductive.expose_step_loop0_loop0	public
 Kernel.Funs	def	Kernel.inductive.find_nested_key_loop	public
 Kernel.Funs	def	Kernel.inductive.fresh_universe	public
 Kernel.Funs	def	Kernel.inductive.fresh_universe.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut	public
@@ -1513,6 +1516,7 @@ Kernel.Funs	def	Kernel.inductive.positive.closure.Insts.CoreOpsFunctionFnMutTupl
 Kernel.Funs	def	Kernel.inductive.positive.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndU32.call_once	public
 Kernel.Funs	def	Kernel.inductive.positive_loop	public
 Kernel.Funs	def	Kernel.inductive.positive_loop.mutual	public
+Kernel.Funs	def	Kernel.inductive.projected_field	public
 Kernel.Funs	def	Kernel.inductive.recursive_argument.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeVecU32PairU32VecU32.call_once	public
 Kernel.Funs	def	Kernel.inductive.recursive_argument_loop	public
 Kernel.Funs	def	Kernel.inductive.recursor_declarations	public
@@ -7076,6 +7080,7 @@ LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.in
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.inductive.params_within_loop	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.inductive.pi_arity	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.inductive.pi_arity_loop	public
+LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.inductive.projected_field	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.inductive.reject_block_nested_names	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.inductive.reject_block_nested_names_loop	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.inductive.reject_nested_names	public
@@ -7342,6 +7347,7 @@ LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.in
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.inductive.declare_checked_inductives	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.inductive.declare_constructors	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.inductive.declare_inductives	public
+LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.inductive.expose_step_loop0_loop0	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.inductive.find_nested_key	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.inductive.ind_app	public
 LeapRefinement.Host.Generated.Bodies.L008	def	Leap.Host.Generated.Body.Kernel.inductive.may_have_nested	public
@@ -7754,6 +7760,8 @@ LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.in
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.ctor_fields.closure_1.Insts.CoreOpsFunctionFnMutTupleMut1CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut	public
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.eliminates_only_into_prop	public
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.expose_head	public
+LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.expose_step	public
+LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.expose_step_loop0	public
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.generate.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once	public
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.generate_auxiliary.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once	public
 LeapRefinement.Host.Generated.Bodies.L016	def	Leap.Host.Generated.Body.Kernel.inductive.generate_auxiliary.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once	public

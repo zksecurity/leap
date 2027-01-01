@@ -2999,3 +2999,41 @@ run_cmd liftTermElabM do
         "outer_pending kernel paths\n{messages}"
     );
 }
+
+/// Two modules whose theorems, elaborated synchronously, asked for the induction principle of an imported function each
+/// export it as an axiom, as any declaration's request does: a `module` that imports both is refused, as by Lean.
+#[test]
+fn import_refuses_principles_that_synchronous_proofs_realized_twice() {
+    let importer = "CompPoly";
+    let asks = |theorem: &str| format!("module\npublic import CompPoly.Bivariate.Bytes\npublic section\nset_option Elab.async false in\n\
+        theorem {theorem} : True := by have := @countdown.induct; trivial\n");
+    let project = fixture_header_references(&[
+        ("CompPoly.Bivariate.Bytes", "module\n@[expose] public section\ndef countdown (n : Nat) : Nat := if n = 0 then 0 else countdown (n - 1)\n\
+            termination_by n\ndecreasing_by all_goals (simp_wf; omega)\n"),
+        ("CompPoly.Bivariate.CMvEquiv", &asks("first")),
+        ("CompPoly.Bivariate.Kronecker", &asks("second")),
+        (importer, "module\nimport CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Bivariate.Kronecker\n"),
+    ]);
+    let out = project.0.join("out");
+    let stderr = run_build_header_references(&project, &out, importer, &[]);
+    let all = rows(&out);
+    for dep in ["CompPoly.Bivariate.Bytes", "CompPoly.Bivariate.CMvEquiv", "CompPoly.Bivariate.Kronecker"] {
+        let r = all.iter().find(|r| r["module"] == dep).unwrap_or_else(|| panic!("{dep}: {stderr}"));
+        assert_eq!((&r["status"], &r["onStandIns"]), (&"built".into(), &false.into()), "{r}\n{stderr}");
+    }
+    let row = all.into_iter().find(|r| r["module"] == importer).unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!((&row["status"], &row["stage"]), (&"failed".into(), &"import".into()), "{row}\n{stderr}");
+    assert_eq!(row["reason"], "import CompPoly.Bivariate.Kronecker failed, environment already contains 'countdown.induct' \
+        from CompPoly.Bivariate.CMvEquiv", "{row}");
+}
+
+/// The records of induction principles (`funIndInfoExt`) that a module exports, by the kind of declaration that asks
+/// for the principle, of its own functions and of imported ones: the unary helper's principle has one unless only
+/// theorems' proofs asked.
+#[test]
+fn induction_principle_records_by_asking_declaration() {
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/induction_records_producer.lean")),
+        ("CompPoly", include_str!("../fixtures/induction_records_consumer.lean")),
+    ]);
+}

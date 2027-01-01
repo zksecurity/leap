@@ -2045,18 +2045,6 @@ private theorem CheckerTwinPhysPost.of_budget {rows : U32 → Option env.Decl} {
     fun hn => ⟨hn.tNames, hn.storeNames, hn.envRows, hn.envNames, hn.keys, hn.known, hn.ctxNames, hn.params, hn.failureNames⟩⟩
     (wf.of_fixed_t_env_u rfl rfl rfl) ⟨mode.1, mode.2.1, mode.2.2⟩ rfl
 
-private theorem CheckerTermFrame.substOne {P : term.Terms → term.Terms → Prop}
-    (F : CheckerTermFrame P) {t t' : term.Terms} {body arg value : U32}
-    (call : term.Terms.subst t body arg = .ok (value, t')) : P t t' := by
-  let singleton : Slice U32 := { leng := 1, list := .cons arg .nil, bound := by scalar_tac }
-  have many : term.Terms.subst_many t body singleton = .ok (value, t') := by
-    have len : Slice.len singleton = 1#usize := UScalar.eq_of_val_eq rfl
-    have index : Slice.index_usize singleton 0#usize = .ok arg := rfl
-    unfold term.Terms.subst_many term.scope_adapter.many
-    rw [len, ite_eq_left rfl, index, bind_ok]
-    exact call
-  exact F.substMany many
-
 private theorem view_node_bound {t : term.Terms} {e : U32} {nv : scope_backend.NodeView}
     (ht : TermsPhysOK t) (hview : scope_backend.Storage.view_node t.scope e = .ok nv) :
     e.val < termLen t.scope := by
@@ -2069,180 +2057,31 @@ private theorem view_node_bound {t : term.Terms} {e : U32} {nv : scope_backend.N
     exact ht.store.terms.store.packed.arenaCell_of_packed_uncached hp
   exact ht.store.terms.store.packed.some_lt hc
 
-private theorem terms_apps_term_frame {P : term.Terms → term.Terms → Prop}
-    (F : CheckerTermFrame P) {t t' : term.Terms} {f out : U32} {args : Slice U32}
-    (hcall : term.Terms.apps t f args = .ok (out, t')) : P t t' := by
-  unfold term.Terms.apps at hcall
-  obtain ⟨it, _, hcall⟩ := bind_eq_ok hcall
-  suffices h : ∀ (it : core.slice.iter.Iter U32) (t0 : term.Terms) (f0 : U32) (res : U32 × term.Terms),
-      term.Terms.apps_loop it t0 f0 = .ok res → P t0 res.2 from h it t f (out, t') hcall
-  partial_induct term.Terms.apps_loop
-  intro _ ih it0 t0 f0 res hloop
-  obtain ⟨⟨o, it1⟩, _, hloop⟩ := bind_eq_ok hloop
-  cases o with
-  | none =>
-    cases Result.ok_injective hloop
-    exact F.sameStores rfl rfl
-  | some a =>
-    obtain ⟨⟨f1, t1⟩, happ, hloop⟩ := bind_eq_ok hloop
-    unfold term.Terms.app at happ
-    exact F.trans (F.node happ) (ih it1 t1 f1 res hloop)
-
-private theorem expose_head_shape_and_frame {P : term.Terms → term.Terms → Prop}
-    (F : CheckerTermFrame P) {ck ck' : check.Checker} {e : U32} {res : Option U32}
-    (hcall : inductive.expose_head ck e = .ok (res, ck')) :
-    ck' = { ck with en := { ck.en with t := ck'.en.t } } ∧ P ck.en.t ck'.en.t := by
-  have noExp : (none, ck) = (res, ck') →
-      ck' = { ck with en := { ck.en with t := ck'.en.t } } ∧ P ck.en.t ck'.en.t := by
-    intro h; cases (Prod.mk.inj h).2; exact ⟨rfl, F.sameStores rfl rfl⟩
-  unfold inductive.expose_head at hcall
-  obtain ⟨⟨head, args⟩, _, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨store, _, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨view, _, hcall⟩ := bind_eq_ok hcall
-  cases view with
-  | Const nm empty =>
-    obtain ⟨hidden, _, hcall⟩ := bind_eq_ok hcall
-    cases hidden
-    case true => exact noExp (Result.ok_injective hcall)
-    obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
-    obtain ⟨o, _, hcall⟩ := bind_eq_ok hcall
-    cases o with
-    | none => exact noExp (Result.ok_injective hcall)
-    | some val =>
-      obtain ⟨d0, _, hcall⟩ := bind_eq_ok hcall
-      cases hkd : d0.kind with
-      | Definition _ _ =>
-        rw [hkd] at hcall
-        obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
-        obtain ⟨d1, _, hcall⟩ := bind_eq_ok hcall
-        by_cases h1 : d1.unsafe_ = true
-        · simp only [h1, ↓reduceIte] at hcall; exact noExp (Result.ok_injective hcall)
-        · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hcall
-          obtain ⟨d2, _, hcall⟩ := bind_eq_ok hcall
-          by_cases h2 : d2.«partial» = true
-          · simp only [h2, ↓reduceIte] at hcall; exact noExp (Result.ok_injective hcall)
-          · simp only [h2, Bool.false_eq_true, ↓reduceIte] at hcall
-            obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
-            obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
-            split at hcall
-            · exact noExp (Result.ok_injective hcall)
-            · obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
-              obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
-              obtain ⟨⟨_, mid⟩, hinst, hcall⟩ := bind_eq_ok hcall
-              obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
-              obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
-              obtain ⟨⟨_, t2⟩, happs, hcall⟩ := bind_eq_ok hcall
-              cases (Prod.mk.inj (Result.ok_injective hcall)).2
-              exact ⟨rfl, F.trans (F.instantiate hinst) (terms_apps_term_frame F happs)⟩
-      | _ => rw [hkd] at hcall; exact noExp (Result.ok_injective hcall)
-  | Lam _ _ =>
-    obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
-    obtain ⟨first, _, hcall⟩ := bind_eq_ok hcall
-    cases first with
-    | none => exact noExp (Result.ok_injective hcall)
-    | some _ =>
-      obtain ⟨⟨_, _⟩, hsub, hcall⟩ := bind_eq_ok hcall
-      obtain ⟨⟨_, _⟩, happs, hcall⟩ := bind_eq_ok hcall
-      cases (Prod.mk.inj (Result.ok_injective hcall)).2
-      exact ⟨rfl, F.trans (F.substOne hsub) (terms_apps_term_frame F happs)⟩
-  | Let _ _ _ =>
-    obtain ⟨⟨_, _⟩, hsub, hcall⟩ := bind_eq_ok hcall
-    obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
-    obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
-    obtain ⟨⟨_, _⟩, happs, hcall⟩ := bind_eq_ok hcall
-    cases (Prod.mk.inj (Result.ok_injective hcall)).2
-    exact ⟨rfl, F.trans (F.substOne hsub) (terms_apps_term_frame F happs)⟩
-  | _ => exact noExp (Result.ok_injective hcall)
-
-private theorem inductive_expose_head_twin_phys {own : Option InputId} {rows : U32 → Option env.Decl}
+private theorem inductive_expose_step_twin_phys {own : Option InputId} {rows : U32 → Option env.Decl}
     {ck ck' : check.Checker} {e : U32} {o : Option U32} {q rest : Cursor pureSignature}
     (wf : EvalTransferWF ck.en) (hp : EnginePhysOK rows ck.en)
     (hh : EnvHandlesIn ck.en.t rows) (mode : HasRecMode false ck.en)
     (he : e.val < termLen ck.en.t.scope) (legal : AllReplies (LegalReply pureClosures own) q)
-    (run : (Twin.Body.Kernel.inductive.expose_head ck e).eval
-      (Twin.Body.Kernel.inductive.expose_head ck e).entry q = .ok ((o, ck'), rest)) :
+    (run : (Twin.Body.Kernel.inductive.expose_step ck e).eval
+      (Twin.Body.Kernel.inductive.expose_step ck e).entry q = .ok ((o, ck'), rest)) :
     CheckerTwinPhysPost rows ck.en ck'.en ∧ (∀ e', o = some e' → e'.val < termLen ck'.en.t.scope) ∧
       AllReplies (LegalReply pureClosures own) rest := by
-  obtain ⟨hsrc, wf', _, _⟩ := inductive_expose_head_flat_src ck.en.budget.cancel wf legal run
+  obtain ⟨hsrc, wf', _, _⟩ := inductive_expose_step_flat_src ck.en.budget.cancel wf legal run
   have hwt0 : withTokenChecker ck.en.budget.cancel ck = ck := by
     rcases ck with ⟨en⟩; rcases en with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, bud, _, _, _, _, _, _, _⟩
     cases bud; rfl
-  have hsrc' : inductive.expose_head ck e = .ok (o, withTokenChecker ck.en.budget.cancel ck') := by
+  have hsrc' : inductive.expose_step ck e = .ok (o, withTokenChecker ck.en.budget.cancel ck') := by
     rwa [hwt0] at hsrc
-  have hbud : ck'.en.budget.cancel = ck.en.budget.cancel := by
-    rw [Twin.Body.Kernel.inductive.expose_head.eq_body] at run
-    obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
-    obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-    obtain ⟨view, _, _, run⟩ := body_bind_ok run
-    cases view with
-    | Const _ _ =>
-      obtain ⟨hidden, _, run⟩ := body_bind_lift_ok run
-      cases hidden
-      case true =>
-        replace run := (body_dite_pos (show true = true from rfl)).symm.trans run
-        obtain ⟨h, _⟩ := body_lift_ok run
-        cases (Prod.mk.inj (Result.ok_injective h)).2
-        rfl
-      replace run := (body_dite_neg Bool.false_ne_true).symm.trans run
-      obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-      obtain ⟨o0, _, _, run⟩ := body_bind_ok run
-      cases o0 with
-      | none => obtain ⟨h, _⟩ := body_lift_ok run; cases (Prod.mk.inj (Result.ok_injective h)).2; rfl
-      | some _ =>
-        obtain ⟨d0, _, run⟩ := body_bind_lift_ok run
-        cases hkd : d0.kind with
-        | Definition _ _ =>
-          rw [hkd] at run
-          obtain ⟨_, _, _, run⟩ := body_bind_ok run
-          obtain ⟨d1, _, run⟩ := body_bind_lift_ok run
-          by_cases h1 : d1.unsafe_ = true
-          · replace run := (body_dite_pos h1).symm.trans run
-            obtain ⟨h, _⟩ := body_lift_ok run; cases (Prod.mk.inj (Result.ok_injective h)).2; rfl
-          · replace run := (body_dite_neg h1).symm.trans run
-            obtain ⟨d2, _, run⟩ := body_bind_lift_ok run
-            by_cases h2 : d2.«partial» = true
-            · replace run := (body_dite_pos h2).symm.trans run
-              obtain ⟨h, _⟩ := body_lift_ok run; cases (Prod.mk.inj (Result.ok_injective h)).2; rfl
-            · replace run := (body_dite_neg h2).symm.trans run
-              obtain ⟨d3, _, run⟩ := body_bind_lift_ok run
-              obtain ⟨i1, _, run⟩ := body_bind_lift_ok run
-              by_cases hne : (alloc.vec.Vec.len d3.params != i1) = true
-              · replace run := (body_dite_pos hne).symm.trans run
-                obtain ⟨h, _⟩ := body_lift_ok run; cases (Prod.mk.inj (Result.ok_injective h)).2; rfl
-              · replace run := (body_dite_neg hne).symm.trans run
-                obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-                obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-                obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
-                obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-                obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-                obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
-                obtain ⟨h, _⟩ := body_lift_ok run; cases (Prod.mk.inj (Result.ok_injective h)).2; rfl
-        | _ => rw [hkd] at run; obtain ⟨h, _⟩ := body_lift_ok run; cases (Prod.mk.inj (Result.ok_injective h)).2; rfl
-    | Lam _ _ =>
-      obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-      obtain ⟨first, _, run⟩ := body_bind_lift_ok run
-      cases first with
-      | none => obtain ⟨h, _⟩ := body_lift_ok run; cases (Prod.mk.inj (Result.ok_injective h)).2; rfl
-      | some _ =>
-        obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
-        obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
-        obtain ⟨h, _⟩ := body_lift_ok run; cases (Prod.mk.inj (Result.ok_injective h)).2; rfl
-    | Let _ _ _ =>
-      obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
-      obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-      obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-      obtain ⟨⟨_, _⟩, _, _, run⟩ := body_bind_ok run
-      obtain ⟨h, _⟩ := body_lift_ok run; cases (Prod.mk.inj (Result.ok_injective h)).2; rfl
-    | _ => obtain ⟨h, _⟩ := body_lift_ok run; cases (Prod.mk.inj (Result.ok_injective h)).2; rfl
+  have hbud := (expose_step_flags run).1
   have hckEq : withTokenChecker ck.en.budget.cancel ck' = ck' := by
     rw [← hbud]
     rcases ck' with ⟨en⟩; rcases en with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, bud, _, _, _, _, _, _, _⟩
     cases bud; rfl
   rw [hckEq] at hsrc'
-  obtain ⟨hp', hpre, henv, hbound⟩ := expose_head_phys_frame hp hh he hsrc'
-  obtain ⟨hshape, hback⟩ := expose_head_shape_and_frame checkerBackingFrame hsrc'
-  have hflat := (expose_head_shape_and_frame checkerPackedBases hsrc').2
-  have hutf8 := (expose_head_shape_and_frame checkerUtf8Frame hsrc').2
+  obtain ⟨⟨hp', hpre, henv⟩, hbound⟩ := expose_step_phys_frame hp hh he hsrc'
+  obtain ⟨hshape, hback⟩ := positiveExposeStepFrame checkerBackingFrame hsrc'
+  have hflat := (positiveExposeStepFrame checkerPackedBases hsrc').2
+  have hutf8 := (positiveExposeStepFrame checkerUtf8Frame hsrc').2
   have hsameRest : ck'.en = { ck.en with t := ck'.en.t } := congrArg check.Checker.en hshape
   have hmode' : HasRecMode false ck'.en := by
     have hnat : ck'.en.native = ck.en.native := by rw [hsameRest]
@@ -2502,7 +2341,7 @@ private theorem positive_twin_phys {own : Option InputId} {rows : U32 → Option
       refine TwinPhys.bind (Q := fun r => CheckerTwinPhysPost rows c0.en r.2.en ∧
           ∀ e', r.1 = some e' → e'.val < termLen r.2.en.t.scope)
         (TwinPhys.ofBody fun q r rest exRun leg => by
-          obtain ⟨p1, hbd, leg1⟩ := inductive_expose_head_twin_phys (rows := rows)
+          obtain ⟨p1, hbd, leg1⟩ := inductive_expose_step_twin_phys (rows := rows)
             wf0 hp0 hh0 mode0 he0 leg exRun
           exact ⟨⟨p1, hbd⟩, leg1⟩) fun ⟨o, ck1⟩ ⟨p1, hoBound⟩ => ?_
       have hxs1 : ∀ v ∈ xs0.val, v.val < termLen ck1.en.t.scope :=
