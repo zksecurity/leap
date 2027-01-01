@@ -91,6 +91,13 @@ fn simproc_calls_find_what_their_run_left() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/simproc_call_state.lean"))]);
 }
 
+/// A simproc's messages, errors and traces are at the `simp` that calls it, and it runs with the macro scope, the count of local declarations and
+/// the settings it has in stock.
+#[test]
+fn simprocs_run_where_their_simp_does() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/simproc_place.lean"))]);
+}
+
 /// `simp +arith` normalizes natural coefficients larger than a machine word.
 #[test]
 fn simp_arith_unbounded_nat_coefficients() {

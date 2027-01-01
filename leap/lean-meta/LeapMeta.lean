@@ -2261,8 +2261,8 @@ def callbackSimpTheorems (env : Environment) (sets : Array Name) (hasBase : Bool
   return (arr, base)
 
 /-- What the simprocs a native simp run calls back run in (`SimpM` and below), as far as all calls share it: the native
-run's methods, a `Simp.Context` with the run's configuration and congruence theorems, the Meta context as `SimpM.run`
-sets it (`withSimpContext`: reducible, the configuration's `etaStruct`), the Core context, and the states a call starts
+run's methods, a `Simp.Context` with the run's configuration and congruence theorems, the Meta context of the configuration
+with the key `configKey` and `config`'s `etaStruct` (`withSimpContext`), the Core context, and the states a call starts
 from. The host gives each call copies of the states and what is the call's own: the theorems and the local context; the
 Core state's environment, macro scope, name generators, messages and snapshot tasks; and the metavariable context. -/
 structure SimpCallbackFrame where
@@ -2283,7 +2283,7 @@ def simpCallbackFrame (env : Environment) (config : Simp.Config) (userConfig opt
   let metaState : Meta.State := {}
   let mk : MetaM (Simp.Context × Meta.Context) := do
     let simpContext ← Simp.mkContext config #[] (← getSimpCongrTheorems) userConfig
-    withConfig (fun c => { c with etaStruct := config.etaStruct }) <| withReducible do
+    withConfig (fun c => { c with etaStruct := config.etaStruct }) do
       return (simpContext, ← read)
   match ← ((mk.run' { keyedConfig := keptKeyedConfig configKey } metaState).run' coreContext coreState).toBaseIO with
   | .ok (simpContext, metaContext) =>

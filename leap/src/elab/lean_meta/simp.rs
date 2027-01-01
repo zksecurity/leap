@@ -1847,7 +1847,7 @@ fn frame_settings<C: Core>(rt: &mut Rt<H<C>>, ctx: &SimpCtx) -> R<FrameSettings>
     let opens = super::scopes::open_decls_cached(&mut rt.host, &opens);
     let e = rt.elab();
     Ok(FrameSettings {
-        cfg: ctx.cfg, user_config: ctx.user_config.as_ref().map(|o| o.0.clone()), config_key: e.m.meta_config_key(), options,
+        cfg: ctx.cfg, user_config: ctx.user_config.as_ref().map(|o| o.0.clone()), config_key: e.m.meta_config_key_at(ctx.lean_transparency), options,
         main_module: crate::elab::hygiene::quot_context(e.main_module()), namespace: e.command.scope.ns, opens, reference: e.get_ref().clone(),
         max_rec_depth: e.m.recursion_depth().limit, init_heartbeats: e.m.hb_core_init(), suppress_elab_errors: e.suppress_elab_errors,
         check_deprecated: (e.check_deprecated != crate::elab::DeprecationCheck::None, e.check_deprecated == crate::elab::DeprecationCheck::UserWritten),
@@ -2608,6 +2608,7 @@ fn continue_run<'a, C: Core, T>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: bo
         Frames(usize, Obj<lean_rt::views::MetavarContext>, u64),
     }
     let mut ctx = std::mem::take(&mut rt.host.simp_runs[active].ctx);
+    let transparency = std::mem::replace(&mut ctx.lean_transparency, rt.elab().m.transparency());
     let callers = match ctx.lean_env.as_ref().map(|e| e.run.id()) {
         Some(run) => {
             state::run_entered(rt, run);
@@ -2641,6 +2642,7 @@ fn continue_run<'a, C: Core, T>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: bo
         })
     }).unwrap_or_else(|t| Err(crate::meta::Ex::error(format!("meta layer: {}", t.0))));
     rt.host.replace_core_state(outer_core);
+    ctx.lean_transparency = transparency;
     rt.host.simp_runs[active].ctx = ctx;
     let m = match callers {
         Callers::Run(run) => state::run_left(rt, run),

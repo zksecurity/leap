@@ -397,6 +397,9 @@ pub struct SimpCtx {
     /// What the Lean code a native simp tactic's run calls back runs in, as far as all calls share it; made at the
     /// first callback.
     pub lean_frame: Option<std::rc::Rc<super::lean_meta::LeanFrame>>,
+    /// The transparency of the Lean code that the run calls back: reducible (`withSimpContext`), and what the caller set
+    /// (`withTransparency`) in a step with which Lean code continues the run.
+    pub(crate) lean_transparency: crate::meta::Transparency,
     /// Changes with every change of the overlay of local theorems, erasures and declarations to unfold (`local`,
     /// `erased`, `unfold`, `unfold_fvars`), which `lean_thms` was made at.
     pub overlay_version: u32,
@@ -589,6 +592,7 @@ impl SimpCtx {
             lean_env: None,
             lean_thms: None,
             lean_frame: None,
+            lean_transparency: crate::meta::Transparency::Reducible,
             overlay_version: 0,
             lean_simproc_tables: Vec::new(),
             wf_param: false,
