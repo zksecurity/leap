@@ -3655,14 +3655,12 @@ impl Meta {
     }
     /// The local instances of a context, newest first.
     pub fn ctx_insts(&self, c: Ctx) -> Vec<u32> {
-        let mut v = Vec::new();
-        let mut n = self.ctx_nodes[c.0 as usize].last_inst;
-        while n.0 != 0 {
-            let node = self.ctx_nodes[n.0 as usize];
-            v.push(node.fvar);
-            n = self.ctx_nodes[node.prev.0 as usize].last_inst;
-        }
-        v
+        std::iter::successors(self.ctx_last_inst(c), |&(_, _, before)| self.ctx_last_inst(before)).map(|(_, x, _)| x).collect()
+    }
+    pub fn ctx_last_inst(&self, c: Ctx) -> Option<(Ctx, u32, Ctx)> {
+        let n = self.ctx_nodes[c.0 as usize].last_inst;
+        let node = self.ctx_nodes[n.0 as usize];
+        (n.0 != 0).then_some((n, node.fvar, node.prev))
     }
     /// A context with the same local declarations (names, binder infos, order, and scoping) as `c`,
     /// but with its local-instance chain (`last_inst`) restricted to fvars whose root is in `allowed_roots`.
