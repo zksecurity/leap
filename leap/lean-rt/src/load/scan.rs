@@ -3,7 +3,7 @@
 //! [`crate::interp::Fun`] or a name table entry each.
 #![forbid(unsafe_code)]
 use super::directory::{Location, Regions, encode_binding, encode_flat_row};
-use crate::images::{Images, Module};
+use crate::images::Images;
 use crate::interp::{Host, Kind, Registry, Rt};
 use crate::obj::Ref;
 use crate::region::Error;
@@ -30,9 +30,9 @@ struct Scan<H: Host> {
     sigs: Vec<u8>,
 }
 
-fn scan_module<H: Host>(regions: &Regions, registry: &Registry<'_, H>, m: &Module) -> Result<Scan<H>, Error> {
+fn scan_module<H: Host>(im: &Images, regions: &Regions, registry: &Registry<'_, H>, module_idx: usize) -> Result<Scan<H>, Error> {
     let mut out = Scan { decls: Vec::new(), sigs: Vec::new() };
-    let Some(ds) = Images::ir_decls(m) else { return Ok(out) };
+    let Some(ds) = im.ir_decls(module_idx) else { return Ok(out) };
     out.decls.reserve(ds.len());
     for d in ds.iter() {
         let (name, ext) = match d.view() {
@@ -52,11 +52,12 @@ fn scan_module<H: Host>(regions: &Regions, registry: &Registry<'_, H>, m: &Modul
     Ok(out)
 }
 
-/// Read the declarations of `modules`, each module's apart, on as many threads as the machine has.
-fn scan<H: Host>(im: &Images, registry: &Registry<'_, H>, modules: &[Module]) -> Result<Vec<Scan<H>>, Error> {
-    let workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 16).min(modules.len().max(1));
+/// Read the declarations of `start_mod..`, each module's apart, on as many threads as the machine has.
+fn scan<H: Host>(im: &Images, registry: &Registry<'_, H>, start_mod: usize) -> Result<Vec<Scan<H>>, Error> {
+    let count = im.modules().len().saturating_sub(start_mod);
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 16).min(count.max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut scans: Vec<Option<Result<Scan<H>, Error>>> = (0..modules.len()).map(|_| None).collect();
+    let mut scans: Vec<Option<Result<Scan<H>, Error>>> = (0..count).map(|_| None).collect();
     leap_sys::process::scope(|scope| {
         let workers: Vec<_> = (0..workers)
             .map(|_| {
@@ -65,8 +66,8 @@ fn scan<H: Host>(im: &Images, registry: &Registry<'_, H>, modules: &[Module]) ->
                     let mut done = Vec::new();
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(m) = modules.get(i) else { break };
-                        done.push((i, scan_module(&regions, registry, m)));
+                        if i >= count { break; }
+                        done.push((i, scan_module(im, &regions, registry, start_mod + i)));
                     }
                     done
                 })
@@ -101,7 +102,7 @@ pub(super) fn link<H: Host>(
     rt: &mut Rt<H>, im: &Images, first: &[bool], start_mod: usize, sig_base: usize, regions: &Regions,
     dup_collisions: &mut FxHashSet<(u32, u32)>,
 ) -> Result<Scanned<H>, Error> {
-    let scans = scan(im, &rt.registry(), &im.modules()[start_mod..])?;
+    let scans = scan(im, &rt.registry(), start_mod)?;
     let total: usize = scans.iter().map(|s| s.decls.len()).sum();
     let start_fn = rt.fns.len();
     let mut out = Scanned {

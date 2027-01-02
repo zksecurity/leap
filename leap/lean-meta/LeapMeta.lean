@@ -1108,6 +1108,10 @@ def scopeOptionChanges (base opts : Options) : IO (Array (String × String)) := 
         changes := changes.push (k.toString, literal)
   return changes
 
+/-- `Core.Context.checkDeprecated` from the native elaborator's setting: whether it checks, and only what the user wrote. -/
+def deprecationCheck (check userWritten : Bool) : Core.DeprecationCheck :=
+  if !check then .none else if userWritten then .userWritten else .all
+
 /-- `FrameSpec`'s constructor, which the native elaborator calls. -/
 def mkFrameSpec (env : Environment) (opts : Options) (traces : List Name) (mainModule currNamespace : Name)
     (openDecls : List OpenDecl) (currMacroScope nextMacroScope : Nat) (namePrefix : Name) (ngenIdx : Nat) (ref : Syntax)
@@ -1122,8 +1126,7 @@ def mkFrameSpec (env : Environment) (opts : Options) (traces : List Name) (mainM
   { env := env.setExporting isExporting, opts, traces, mainModule, currNamespace, openDecls, currMacroScope, nextMacroScope, namePrefix, ngenIdx, ref, lctx, localInstances,
     mctx, configKey, declName?, levelNames, autoBoundVars?, sectionFVars, mayPostpone, errToSorry, heedElabAsElim, saveRecAppSyntax, inPattern,
     isNoncomputableSection, isMetaSection, isPublic, expose, varDecls, varUIds, macroStack, fixedTermElabs, scopeHeader, includedVars, omittedVars, outerScopes, recDepth, maxRecDepth?, postponed,
-    checkDeprecated := if !checkDeprecated then .none else if checkDeprecatedUserWritten then .userWritten else .all,
-    ignoreTCFailures, holesAsSyntheticOpaque }
+    checkDeprecated := deprecationCheck checkDeprecated checkDeprecatedUserWritten, ignoreTCFailures, holesAsSyntheticOpaque }
 
 def postponedFromArray (entries : Array Meta.PostponedEntry) : PersistentArray Meta.PostponedEntry :=
   entries.foldl PersistentArray.push {}
@@ -1160,17 +1163,22 @@ def FrameSpec.frameOptions (s : FrameSpec) : BaseIO FrameOptions :=
 def FrameSpec.options (s : FrameSpec) : BaseIO Options := do
   return (← s.frameOptions).options
 
-def FrameSpec.coreContext (s : FrameSpec) : IO Core.Context := do
-  let fo ← s.frameOptions
+/-- The Core context of Lean code the native elaborator runs, in the file's source and the running command's budget. -/
+def coreContextOf (fo : FrameOptions) (mainModule currNamespace : Name) (openDecls : List OpenDecl) (currMacroScope recDepth : Nat)
+    (maxRecDepth? : Option Nat) (ref : Syntax) (checkDeprecated : Core.DeprecationCheck) : IO Core.Context := do
   let (fileName, fileMap) ← fileRef.get
   let initHeartbeats ← initHeartbeats
   let ctx : Core.Context := {
-    fileName, fileMap, options := fo.options, currNamespace := s.currNamespace, openDecls := s.openDecls,
-    maxRecDepth := s.maxRecDepth?.getD fo.maxRecDepth, currRecDepth := s.recDepth, ref := s.ref, maxHeartbeats := fo.maxHeartbeats,
-    initHeartbeats, quotContext := s.mainModule, currMacroScope := s.currMacroScope,
+    fileName, fileMap, options := fo.options, currNamespace, openDecls,
+    maxRecDepth := maxRecDepth?.getD fo.maxRecDepth, currRecDepth := recDepth, ref, maxHeartbeats := fo.maxHeartbeats,
+    initHeartbeats, quotContext := mainModule, currMacroScope,
     suppressElabErrors := ← suppressElabErrors,
-    checkDeprecated := s.checkDeprecated }
+    checkDeprecated }
   return ctx
+
+def FrameSpec.coreContext (s : FrameSpec) : IO Core.Context := do
+  coreContextOf (← s.frameOptions) s.mainModule s.currNamespace s.openDecls s.currMacroScope s.recDepth s.maxRecDepth? s.ref
+    s.checkDeprecated
 
 def FrameSpec.coreState (s : FrameSpec) : BaseIO Core.State := do
   let auxDeclNGen ← auxDeclNGen
@@ -2224,9 +2232,9 @@ def addedInstances (env₀ env : Environment) : Array (Name × Nat) :=
 
 /-- Overlay the native run's additions and erasures on its first theorem set. Return the original sets
 for reuse by subsequent callbacks, which may run under different local hypotheses. -/
-def callbackSimpTheorems (sets : Array Name) (hasBase : Bool) (thms : Array SimpTheorem)
+def callbackSimpTheorems (env : Environment) (sets : Array Name) (hasBase : Bool) (thms : Array SimpTheorem)
     (unfold : Array Name) (erased : Array Meta.Origin) (cached : Option SimpTheoremsArray) :
-    MetaM (SimpTheoremsArray × SimpTheoremsArray) := do
+    BaseIO (SimpTheoremsArray × SimpTheoremsArray) := do
   let base ← match cached with
     | some base => pure base
     | none => do
@@ -2235,7 +2243,7 @@ def callbackSimpTheorems (sets : Array Name) (hasBase : Bool) (thms : Array Simp
       -- them here is the callback's, which records nothing.
       for n in sets do
         if let some ext := (← simpExtensionMapRef.get)[n]? then
-          base := base.push (← ext.getTheorems)
+          base := base.push (ext.getState env)
       pure base
   let mut t := base[0]?.getD {}
   for thm in thms do
@@ -2247,28 +2255,34 @@ def callbackSimpTheorems (sets : Array Name) (hasBase : Bool) (thms : Array Simp
   let arr := if base.isEmpty then #[t] else base.set! 0 t
   return (arr, base)
 
-/-- What a simproc a native simp run calls back runs in (`SimpM` and below): the native run's methods, a
-`Simp.Context` with `config`, the run's theorems and simp congruence theorems, a fresh
-`Simp.State`, and the frame's Meta and Core contexts and states (`s`), the Meta context as `SimpM.run` sets it
-(`withSimpContext`: reducible, `config`'s `etaStruct`); and the run's theorems and its unmodified theorem sets, for the next
-callbacks: `full` and `cached` when the run's overlay has not changed since, `cached` alone when only the overlay has. -/
-def simpCallbackEnv (config : Simp.Config) (userConfig : Options) (full : Option SimpTheoremsArray) (cached : Option SimpTheoremsArray)
-    (mkThms : Option SimpTheoremsArray → MetaM (SimpTheoremsArray × SimpTheoremsArray)) (s : FrameSpec) :
-    IO (Except String (Simp.MethodsRef × Simp.Context × IO.Ref Simp.State × Meta.Context × IO.Ref Meta.State ×
-      Core.Context × IO.Ref Core.State × SimpTheoremsArray × SimpTheoremsArray)) := do
-  let coreCtx ← s.coreContext
-  let coreRef ← IO.mkRef (← s.coreState)
-  let metaRef ← IO.mkRef s.metaState
-  let mk : MetaM (Simp.Context × Meta.Context × SimpTheoremsArray × SimpTheoremsArray) := do
-    let (thms, base) ← match full, cached with
-      | some thms, some base => pure (thms, base)
-      | _, _ => mkThms cached
-    let sctx ← (← Simp.mkContext config thms (← getSimpCongrTheorems) userConfig).setLctxInitIndices
+/-- What the simprocs a native simp run calls back run in (`SimpM` and below), as far as all calls share it: the native
+run's methods, a `Simp.Context` with the run's configuration and congruence theorems, the Meta context as `SimpM.run`
+sets it (`withSimpContext`: reducible, the configuration's `etaStruct`), the Core context, and the states a call starts
+from. The host gives each call copies of the states and what is the call's own: the theorems and the local context; the
+Core state's environment, macro scope, name generators, messages and snapshot tasks; and the metavariable context. -/
+structure SimpCallbackFrame where
+  methods : Simp.MethodsRef
+  simpContext : Simp.Context
+  metaContext : Meta.Context
+  coreContext : Core.Context
+  simpState : Simp.State
+  metaState : Meta.State
+  coreState : Core.State
+
+def simpCallbackFrame (env : Environment) (config : Simp.Config) (userConfig opts : Options) (traces : List Name)
+    (mainModule currNamespace : Name) (openDecls : List OpenDecl) (maxRecDepth? : Option Nat) (configKey : UInt64)
+    (checkDeprecated checkDeprecatedUserWritten : Bool) : IO (Except String SimpCallbackFrame) := do
+  let coreContext ← coreContextOf (keptFrameOptions opts traces) mainModule currNamespace openDecls firstFrontendMacroScope 0
+    maxRecDepth? .missing (deprecationCheck checkDeprecated checkDeprecatedUserWritten)
+  let coreState : Core.State := { env }
+  let metaState : Meta.State := {}
+  let mk : MetaM (Simp.Context × Meta.Context) := do
+    let simpContext ← Simp.mkContext config #[] (← getSimpCongrTheorems) userConfig
     withConfig (fun c => { c with etaStruct := config.etaStruct }) <| withReducible do
-      return (sctx, ← read, thms, base)
-  match ← ((mk s.metaContext metaRef) coreCtx coreRef).toBaseIO with
-  | .ok (sctx, metaCtx, thms, base) =>
-    return .ok (nativeMethods.toMethodsRef, sctx, ← IO.mkRef {}, metaCtx, metaRef, coreCtx, coreRef, thms, base)
+      return (simpContext, ← read)
+  match ← ((mk.run' { keyedConfig := keptKeyedConfig configKey } metaState).run' coreContext coreState).toBaseIO with
+  | .ok (simpContext, metaContext) =>
+    return .ok { methods := nativeMethods.toMethodsRef, simpContext, metaContext, coreContext, simpState := {}, metaState, coreState }
   | .error e => return .error (← e.toMessageData.toString)
 
 def simpCongrTheoremsIn (env : Environment) : SimpCongrTheorems :=

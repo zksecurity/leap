@@ -1497,6 +1497,39 @@ pub(super) fn without_command_scope<C: Core, T>(rt: &mut Rt<H<C>>, f: impl FnOnc
 /// lookup and `addDecl` then runs directly in the active scope without per-call `fork_realization` / `Info::clone`
 /// overhead, and every `Environment` in the returned state (including messages and snapshots) already points to the
 /// finalized context.
+/// Rewind local scratch terms once an idle top-level API session crosses the scratch threshold and no
+/// local handles, pending tasks, or live variables remain.
+pub(in crate::elab::lean_meta) fn trace_session_reset(event: &str) {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ENABLED.get_or_init(|| std::env::var_os("LEAP_TRACE_SESSION_RESET").is_some()) {
+        eprintln!("[leap-session-reset] {event}");
+    }
+}
+
+fn maybe_rewind_scratch_terms<C: Core>(rt: &mut Rt<H<C>>, top_level: bool) {
+    if top_level
+        && rt.host.exts.realizations.active == 0
+        && rt.host.elab_ref().m.st_ref().ex.local_len() >= (1 << 15)
+        && !rt.tasks.has_pending()
+        && super::super::host_idle_for_reset(rt)
+        && rt.elab().m.has_no_live_variables()
+        && {
+            rt.host.hs.release_conversions();
+            rt.host.hs.sweep_unused_local_entries();
+            rt.host.hs.has_no_local_handles()
+        }
+    {
+        trace_session_reset("scratch_rewind");
+        super::super::messages::freeze(rt);
+        rt.host.sync.end_declaration();
+        rt.host.macro_stacks.clear();
+        rt.host.clear_term_caches();
+        rt.host.hs.end_declaration();
+        rt.elab().m.rewind_scratch_terms();
+        rt.elab().bump_reset_generation();
+    }
+}
+
 pub(super) fn run_in_command_scope<C: Core>(
     rt: &mut Rt<H<C>>,
     input: Obj,
@@ -1536,10 +1569,34 @@ pub(super) fn run_in_command_scope<C: Core>(
     let run_id = run_ctx._slot.id;
     let outer_in_file = rt.elab().in_file;
     let captured_pending = capture_outer_pending(rt, outer_in_file);
+    let isolate_locals = suspended.is_none()
+        && rt.host.exts.realizations.active == 0
+        && super::super::host_idle_for_reset(rt)
+        && {
+            rt.host.hs.forget_variable_memos();
+            rt.host.hs.sweep_unused_local_entries();
+            rt.host.hs.has_no_open_local_handles(rt.host.elab_ref().m.st_ref())
+        };
+    if isolate_locals {
+        trace_session_reset("isolated_locals");
+        if !rt.elab().m.has_no_live_variables() {
+            super::super::messages::freeze(rt);
+            rt.host.sync.end_declaration();
+            rt.host.info_projection = None;
+            rt.host.info_history = Default::default();
+            rt.elab().m.reset_command_variables();
+            rt.elab().bump_reset_generation();
+        }
+        rt.host.hs.forget_variable_conversions();
+        maybe_rewind_scratch_terms(rt, true);
+    }
     let (core, enabled, barriers, mut initial_view, initial_records, retagged_env) = {
         let body = src_ctx.body();
         let retagged = retag_environment(rt, env, src_id, run_id, &body.view.constants.added_at)?;
-        let core = rt.elab().m.fork_realization(&body.native);
+        let mut core = rt.elab().m.fork_realization(&body.native);
+        if isolate_locals {
+            core.independent_command_locals(&mut rt.elab().m);
+        }
         (core, body.realizations_enabled.clone(), body.realization_barriers.clone(), body.view.clone(), body.records.clone(), retagged)
     };
     if checked.full() {
@@ -1551,6 +1608,7 @@ pub(super) fn run_in_command_scope<C: Core>(
     let mut elab = crate::elab::Elab::with_kinds(core, kinds);
     elab.in_file = true;
     elab.isolated_realization = true;
+    elab.owns_command_locals = isolate_locals;
     elab.m.engine().isolated_outer_pending = outer_pending;
     elab.module = src_ctx.module;
     elab.main_module = main_module;
@@ -1702,12 +1760,33 @@ pub(super) fn run_in_command_scope<C: Core>(
         rt.host.reducibility = reducibility;
         rt.host.sync.end_declaration();
         rt.host.sync = sync;
-        rt.host.hs.swap_context(&mut names);
-        names.end_declaration();
+        if isolate_locals {
+            rt.host.clear_volatile_caches();
+            rt.host.hs.forget_variable_memos();
+            rt.host.hs.sweep_unused_local_entries();
+            if !rt.tasks.has_pending()
+                && rt.host.suspended_calls.get() == 0
+                && super::super::other_fibers_idle(rt)
+                && rt.host.hs.has_no_open_local_handles(rt.host.elab_ref().m.st_ref())
+            {
+                rt.host.hs.swap_context(&mut names);
+                names.end_declaration();
+                rt.host.hs.forget_variable_conversions();
+            } else {
+                names.end_declaration();
+                rt.elab().m.keep_command_locals();
+            }
+        } else {
+            rt.host.hs.swap_context(&mut names);
+            names.end_declaration();
+        }
         rt.host.exts.realizations.active = active;
         rt.host.exts.realizations.command_scope = command_scope;
         rt.host.exts.realizations.invocation = invocation;
         super::super::RECORDS.with(|r| r.replace(records));
+        if suspended.is_none() && active == 0 && !rt.host.command && rt.host.forward_depth == 0 {
+            rt.host.exts.realizations.end_declaration();
+        }
         rt.host.exts.forget_terms();
         rt.host.exts.states.base.clear();
         rt.host.exts.states.applied = Default::default();
@@ -1729,6 +1808,7 @@ pub(super) fn run_in_command_scope<C: Core>(
     rt.elab().messages.suppressed_kernel_refusals.append(elab.messages.suppressed_kernel_refusals);
     rt.elab().messages.pending_kernel_markers.extend(elab.messages.pending_kernel_markers);
     rt.elab().m.restore_realization(elab.m);
+    maybe_rewind_scratch_terms(rt, suspended.is_none());
     if let Some(ctx) = suspended { *ctx.body.borrow_mut() = None; }
     result
 }

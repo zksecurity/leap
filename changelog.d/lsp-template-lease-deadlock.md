@@ -1,0 +1,1 @@
+- `leap serve`'s template process no longer deadlocks on its own snapshot lease when building `LeapServer` in an isolated run, and exits cleanly with its child processes if the editor closes while the template is still loading ([#1878](https://github.com/zksecurity/leap/issues/1878)).
