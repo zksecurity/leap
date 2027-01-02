@@ -1,0 +1,1 @@
+- Lean code that asks which module a compiled helper is from (`getModuleIdxFor?`), or reads a module's `extraConstNames`, gets the answer that Lean gives: a module's private helpers show only where its compiled code is loaded, and the list has Lean's order. `leap build` rebuilds the importer when the list changes ([#1790](https://github.com/zksecurity/leap/issues/1790)).

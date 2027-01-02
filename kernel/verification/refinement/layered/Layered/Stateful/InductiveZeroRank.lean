@@ -6217,7 +6217,7 @@ private theorem foldl_update_at_nodup {mapL foundL : List (U32 × U32)} {tmap0 :
   rw [hfix _ _ hnotAfter]
   simp [Function.update]
 
-private theorem zr_r2_loop (k_all g_auxs us p_args : Slice U32) (nst tmpl : inductive.Nested)
+private theorem zr_r2_loop {div : Bool} (k_all g_auxs us p_args : Slice U32) (nst tmpl : inductive.Nested)
     (s0 : parse.Input) (k_np : Usize) (k_inds : alloc.vec.Vec inductive.Ind)
     (k_ctors : alloc.vec.Vec inductive.Ctor) (tmpl_checks : nbe.Store)
     (tmap0 : U32 → Option U32)
@@ -6228,7 +6228,7 @@ private theorem zr_r2_loop (k_all g_auxs us p_args : Slice U32) (nst tmpl : indu
     ∀ (it : core.slice.iter.Iter (U32 × U32)) (inp : parse.Input)
       (tmap : std.collections.hash.map.HashMap U32 U32 rustc_hash.FxBuildHasher alloc.alloc.Global)
       (found : alloc.vec.Vec (U32 × U32)) out,
-      inductive.Nested.zero_rank_nested_family_loop0_loop0 k_all g_auxs us p_args it nst inp k_np
+      inductive.Nested.zero_rank_nested_family_loop0_loop0 k_all g_auxs us p_args it nst inp div k_np
         tmap k_inds k_ctors tmpl_checks tmpl found = .ok out →
       it.slice.val = tmpl.mapping.val →
       found.val.length = it.i →
@@ -6471,7 +6471,7 @@ private abbrev KCtorsRel (rows : U32 → Option env.Decl) :
     c.params = spec.1.params ∧
     ∃ indNm p, c.d.kind = .Constructor indNm p c.fields
 
-private theorem zr_loop0_loop1
+private theorem zr_loop0_loop1 {div : Bool}
     (k_all : Slice U32) (nst : inductive.Nested) (inp : parse.Input) (k_np : Usize)
     (tmap : std.collections.hash.map.HashMap U32 U32 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (k_inds : alloc.vec.Vec inductive.Ind) (j : U32) (iter1 : core.slice.iter.Iter U32)
@@ -6485,7 +6485,7 @@ private theorem zr_loop0_loop1
     (hrowJ : rows j = some (env.Decl.mk i1 v i2
       (.Inductive params indices ctors b b1 i3 v1 i4 i5) b2 b3 o)) :
     ∀ (iter : core.ops.range.Range Usize) (k_ctors : alloc.vec.Vec inductive.Ctor) out,
-      inductive.Nested.zero_rank_nested_family_loop0_loop1 k_all iter nst inp k_np tmap k_inds k_ctors
+      inductive.Nested.zero_rank_nested_family_loop0_loop1 k_all iter nst inp div k_np tmap k_inds k_ctors
         j iter1 j1 i1 v i2 params indices ctors b b1 i3 v1 i4 i5 b2 b3 o params1 indices1 cs = .ok out →
       iter.start.val ≤ iter.«end».val →
       iter.«end».val = cs.val.length →
@@ -6587,7 +6587,7 @@ private theorem zr_loop0_loop1
         refine .cons ⟨hrowCn, by rw [hjEq, hindName], rfl, h8.symm, ⟨indNm, p, hck⟩⟩ ?_
         simpa only [hstart] using hfor
 
-private theorem zr_loop0
+private theorem zr_loop0 {div : Bool}
     (k_all g_auxs us p_args : Slice U32) (nst : inductive.Nested)
     (s0 : parse.Input) (rows : U32 → Option env.Decl) (k_np : Usize)
     (tmap0 : std.collections.hash.map.HashMap U32 U32 rustc_hash.FxBuildHasher alloc.alloc.Global)
@@ -6598,9 +6598,10 @@ private theorem zr_loop0
       (k_inds : alloc.vec.Vec inductive.Ind) (k_ctors : alloc.vec.Vec inductive.Ctor)
       (r : core.result.Result (alloc.vec.Vec FamilyEntry) (error_ast.Error error.Diagnostic))
       (s' : parse.Input)
+      (flag : Bool)
       (tmap' : std.collections.hash.map.HashMap U32 U32 rustc_hash.FxBuildHasher alloc.alloc.Global),
-      inductive.Nested.zero_rank_nested_family_loop0 k_all g_auxs us p_args it nst s0 k_np tmap0 k_inds k_ctors =
-        .ok (r, s', tmap') →
+      inductive.Nested.zero_rank_nested_family_loop0 k_all g_auxs us p_args it nst s0 div k_np tmap0 k_inds k_ctors =
+        .ok (r, s', flag, tmap') →
       it.slice.val = k_all.val →
       k_inds.val.length = it.i →
       it.i ≤ k_all.val.length →
@@ -6625,7 +6626,7 @@ private theorem zr_loop0
             (w.foundPairs.foldl (fun m (p : U32 × U32) => Function.update m p.1 (some p.2))
               tmap0.contents.lookup) k) := by
   partial_induct inductive.Nested.zero_rank_nested_family_loop0
-  intro loop ih it k_inds k_ctors r s' tmap' hcall hsl hlen hle hindWF hctWF hindMatch hctExact
+  intro loop ih it k_inds k_ctors r s' flag tmap' hcall hsl hlen hle hindWF hctWF hindMatch hctExact
   obtain ⟨⟨o, it1⟩, hnext, hcall⟩ := bind_eq_ok hcall
   rcases sliceIter_next_cases hnext with ⟨rfl, hempty⟩ | ⟨j, rfl, hcons⟩
   · have hitEnd : it.i = k_all.val.length := by
@@ -6827,7 +6828,7 @@ private theorem zr_loop0
             rw [h0, List.drop_zero] at hforAdded
             exact hforAdded
           rw [hi4Eq] at hcall
-          exact ih it1 k_inds1 k_ctors1 r s' tmap' hcall hit1Sl
+          exact ih it1 k_inds1 k_ctors1 r s' flag tmap' hcall hit1Sl
             (by rw [hki1Val, List.length_append, List.length_singleton, hlen, hit1I])
             (by rw [hit1I]; omega) hind1WF hct1WF hind1Match hct1Exact
 
@@ -6837,7 +6838,7 @@ template auxiliary `(t_aux, t_occ)` at `(us, p_args[..k_np])` via `copy_levels`/
 `instantiate_params`/`find_nested_key`, and records `(t_aux, b_aux)` into `target_map'`. When
 `arenaLen s.env.names ≤ Usize.max`, every template key satisfies `arenaLen s.env.names ≤ p.1.val`.
 Mutates only `s.t` and `target_map`. -/
-theorem zero_rank_nested_family_spec {nst : inductive.Nested} {s s' : parse.Input}
+theorem zero_rank_nested_family_spec {div divOut : Bool} {nst : inductive.Nested} {s s' : parse.Input}
     {rows : U32 → Option env.Decl} {k_np : Usize} {k_all g_auxs us p_args : Slice U32}
     {target_map target_map' : std.collections.hash.map.HashMap U32 U32
       rustc_hash.FxBuildHasher alloc.alloc.Global}
@@ -6847,8 +6848,8 @@ theorem zero_rank_nested_family_spec {nst : inductive.Nested} {s s' : parse.Inpu
     (ht : TermsPhysOK s.t) (her : EnvRows s.env rows) (heh : EnvHandlesIn s.t rows)
     (hnst : NestedTermsWF nst s.t)
     (hpargs : ∀ p ∈ p_args.val, p.val < termLen s.t.scope)
-    (hcall : inductive.Nested.zero_rank_nested_family nst s k_np k_all g_auxs us p_args
-      target_map = .ok (r, s', target_map')) :
+    (hcall : inductive.Nested.zero_rank_nested_family nst s div k_np k_all g_auxs us p_args
+      target_map = .ok (r, s', divOut, target_map')) :
     s' = { s with t := s'.t } ∧
     TermsPhysOK s'.t ∧ TermsPrefix s.t s'.t ∧ TermsMetaKept s.t s'.t ∧
     ∀ family, r = .Ok family →
@@ -6864,7 +6865,7 @@ theorem zero_rank_nested_family_spec {nst : inductive.Nested} {s s' : parse.Inpu
   unfold SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at hiter
   cases Result.ok_injective hiter
   exact zr_loop0 k_all g_auxs us p_args nst s rows k_np target_map ht her heh hnst hpargs
-    _ _ _ r s' target_map' hcall rfl
+    _ _ _ r s' divOut target_map' hcall rfl
     (by simp [alloc.vec.Vec.with_capacity]) (Nat.zero_le _)
     (by intro _ h; simp [alloc.vec.Vec.with_capacity] at h)
     (by intro _ h; simp [alloc.vec.Vec.new] at h)
@@ -7658,10 +7659,10 @@ private theorem innerLoop1Spec (nst : inductive.Nested) (s0 : parse.Input) (rows
     (ht0 : TermsPhysOK s0.t) (her : EnvRows s0.env rows) (heh : EnvHandlesIn s0.t rows)
     (hnst0 : NestedTermsWF nst s0.t)
     (hng : ngroups.val = nst.groups.val.length) :
-    ∀ (iter : core.ops.range.Range Usize) (inp s' : parse.Input)
+    ∀ (iter : core.ops.range.Range Usize) (inp s' : parse.Input) (div divOut : Bool)
       (edges : std.collections.hash.set.HashSet (Usize × Usize) rustc_hash.FxBuildHasher alloc.alloc.Global)
       (r : core.result.Result Unit (error_ast.Error error.Diagnostic)),
-      inductive.Nested.check_zero_rank_inner_loop1 iter nst inp ngroups group_of edges = .ok (r, s') →
+      inductive.Nested.check_zero_rank_inner_loop1 iter nst inp div ngroups group_of edges = .ok (r, s', divOut) →
       iter.«end».val = nst.groups.val.length →
       iter.start.val ≤ iter.«end».val →
       inp = { s0 with t := inp.t } →
@@ -7674,11 +7675,11 @@ private theorem innerLoop1Spec (nst : inductive.Nested) (s0 : parse.Input) (rows
         ∃ pos : Fin nst.groups.val.length → Nat,
           ∀ g : Fin nst.groups.val.length, ZeroRankGroupOK nst s0 rows pos g) := by
   partial_induct inductive.Nested.check_zero_rank_inner_loop1
-  intro loop ih iter inp s' edges r hcall hend hle hinpEq ht hpreS
+  intro loop ih iter inp s' div divOut edges r hcall hend hle hinpEq ht hpreS
   obtain ⟨⟨o, iter1⟩, hnext, hcall⟩ := bind_eq_ok hcall
   rcases Layered.Check.range_next_cases hnext with ⟨hendle, rfl, rfl⟩ | ⟨hlt, rfl, hstart, hendEq⟩
   · obtain ⟨rAc, hac, hcall⟩ := bind_eq_ok hcall
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
+    cases Result.ok_injective hcall
     refine ⟨hinpEq, ht, Layered.Check.TermsPrefix.refl _, TermsMetaKept.refl _, ?_⟩
     intro hrOk _ _ hprev
     subst hrOk
@@ -7804,7 +7805,7 @@ private theorem innerLoop1Spec (nst : inductive.Nested) (s0 : parse.Input) (rows
               exact ⟨occ', hmAt⟩
             obtain ⟨s2Sum, hs2Sum, hcall⟩ := bind_eq_ok hcall
             have hbranch :
-                (∀ inp1 tmap2 fam, s2Sum = .inl (inp1, tmap2, fam) →
+                (∀ inp1 flag tmap2 fam, s2Sum = .inl (inp1, flag, tmap2, fam) →
                   inp1 = { s0 with t := inp1.t } ∧ TermsPhysOK inp1.t ∧ TermsPrefix inp.t inp1.t ∧
                   TermsMetaKept inp.t inp1.t ∧ ZeroRankFamilyHandlesIn inp1.t fam.val ∧
                   (arenaLen s0.env.names ≤ Usize.max → ∀ j, j.val < arenaLen s0.env.names →
@@ -7816,7 +7817,7 @@ private theorem innerLoop1Spec (nst : inductive.Nested) (s0 : parse.Input) (rows
                     Nonempty (ZeroRankTemplateWitness nst { s0 with t := inp.t } rows k_np
                       (alloc.vec.Vec.deref k_all) (alloc.vec.Vec.deref g_auxs1)
                       (alloc.vec.Vec.deref us) (alloc.vec.Vec.deref p_args) inp1.t tmap2.contents.lookup fam.val))) ∧
-                (∀ rE inpE, s2Sum = .inr (rE, inpE) →
+                (∀ rE inpE flag, s2Sum = .inr (rE, inpE, flag) →
                   rE ≠ .Ok () ∧ inpE = { s0 with t := inpE.t } ∧ TermsPhysOK inpE.t ∧
                   TermsPrefix inp.t inpE.t ∧ TermsMetaKept inp.t inpE.t) := by
               by_cases hkn0 : k_nested = 0#usize
@@ -7825,8 +7826,8 @@ private theorem innerLoop1Spec (nst : inductive.Nested) (s0 : parse.Input) (rows
                 cases rOrd with
                 | Err e =>
                   cases Result.ok_injective hs2Sum
-                  exact ⟨by simp, fun rE inpE h => by
-                    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj h)
+                  exact ⟨by simp, fun rE inpE flag h => by
+                    cases Sum.inr.inj h
                     exact ⟨by simp, hinpEq, ht, Layered.Check.TermsPrefix.refl _, TermsMetaKept.refl _⟩⟩
                 | Ok fam =>
                   cases Result.ok_injective hs2Sum
@@ -7835,14 +7836,14 @@ private theorem innerLoop1Spec (nst : inductive.Nested) (s0 : parse.Input) (rows
                     envHandlesIn_mono_terms ht0.store.terms.store ht.store.terms.store ht0.levels.mem ht.levels.mem heh hpreS
                   have hnstInp : NestedTermsWF nst inp.t := nestedTermsWF_grow hnst0 ht0 ht hpreS
                   obtain ⟨_, hfamWF, _⟩ := zero_rank_ordinary_family_spec (henv ▸ her) hehInp hnstInp hordCall
-                  refine ⟨fun inp1 tmap2 fam' h => ?_, by simp⟩
-                  obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Sum.inl.inj h)
+                  refine ⟨fun inp1 flag tmap2 fam' h => ?_, by simp⟩
+                  cases Sum.inl.inj h
                   exact ⟨hinpEq, ht, Layered.Check.TermsPrefix.refl _, TermsMetaKept.refl _, hfamWF,
                     fun _ j _ => htmap1Prim j,
                     fun _ => zero_rank_ordinary_family_env_only henv hordCall,
                     fun hne => (hne hkn0).elim⟩
               · simp only [hkn0, ↓reduceIte] at hs2Sum
-                obtain ⟨⟨rNest, inp1, tmap2⟩, hnestCall, hs2Sum⟩ := bind_eq_ok hs2Sum
+                obtain ⟨⟨rNest, inp1, nextFlag, tmap2⟩, hnestCall, hs2Sum⟩ := bind_eq_ok hs2Sum
                 have henv : inp.env = s0.env := by rw [hinpEq]
                 have hehInp : EnvHandlesIn inp.t rows :=
                   envHandlesIn_mono_terms ht0.store.terms.store ht.store.terms.store ht0.levels.mem ht.levels.mem heh hpreS
@@ -7858,14 +7859,14 @@ private theorem innerLoop1Spec (nst : inductive.Nested) (s0 : parse.Input) (rows
                 cases rNest with
                 | Err e =>
                   cases Result.ok_injective hs2Sum
-                  exact ⟨by simp, fun rE inpE h => by
-                    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj h)
+                  exact ⟨by simp, fun rE inpE flag h => by
+                    cases Sum.inr.inj h
                     exact ⟨by simp, hinp1Eq, ht1, hpre1, hmeta1⟩⟩
                 | Ok fam =>
                   cases Result.ok_injective hs2Sum
                   obtain ⟨hfamWF, w, hfpBound, htmap2Eq⟩ := hokNest fam rfl
-                  refine ⟨fun inp1' tmap2' fam' h => ?_, by simp⟩
-                  obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Sum.inl.inj h)
+                  refine ⟨fun inp1' flag tmap2' fam' h => ?_, by simp⟩
+                  cases Sum.inl.inj h
                   refine ⟨hinp1Eq, ht1, hpre1, hmeta1, hfamWF, ?_, fun h0 => (hkn0 h0).elim, ?_⟩
                   · intro hbd j hj
                     rw [htmap2Eq j]
@@ -7882,14 +7883,14 @@ private theorem innerLoop1Spec (nst : inductive.Nested) (s0 : parse.Input) (rows
             obtain ⟨hbrOk, hbrErr⟩ := hbranch
             cases s2Sum with
             | inr pErr =>
-              obtain ⟨rE, inpE⟩ := pErr
+              obtain ⟨rE, inpE, flag⟩ := pErr
               cases Result.ok_injective hcall
-              obtain ⟨hrNe, heqE, htE, hpreE, hmetaE⟩ := hbrErr r s' rfl
+              obtain ⟨hrNe, heqE, htE, hpreE, hmetaE⟩ := hbrErr r s' _ rfl
               exact ⟨heqE, htE, hpreE, hmetaE, fun h => (hrNe h).elim⟩
             | inl tOk =>
-              obtain ⟨inp1, tmap2, fam⟩ := tOk
+              obtain ⟨inp1, flag, tmap2, fam⟩ := tOk
               obtain ⟨hinp1Eq, ht1, hpre1, hmeta1, hfamWF, htmap2Prim, hordWit, hnestWit⟩ :=
-                hbrOk inp1 tmap2 fam rfl
+                hbrOk inp1 flag tmap2 fam rfl
               obtain ⟨⟨rScan, edges1⟩, hscan, hcall⟩ := bind_eq_ok hcall
               cases rScan with
               | Err e =>
@@ -7900,7 +7901,7 @@ private theorem innerLoop1Spec (nst : inductive.Nested) (s0 : parse.Input) (rows
                 obtain ⟨hmonoE, _, hscanFam⟩ :=
                   zero_rank_scan_family_spec ht1 (by simpa [vec_deref_val] using hfamWF) hscan
                 obtain ⟨shR, htR, hpreR, hmetaR, hokR⟩ :=
-                  ih iter1 inp1 s' edges1 r hcall (by rw [hendEq]; exact hend)
+                  ih iter1 inp1 s' flag divOut edges1 r hcall (by rw [hendEq]; exact hend)
                     (by rw [hstart, hendEq]; omega) hinp1Eq ht1 (hpreS.trans hpre1)
                 refine ⟨shR, htR, hpre1.trans hpreR, hmeta1.trans hmetaR, ?_⟩
                 intro hrOk hbd hgMap hprev
@@ -7946,12 +7947,12 @@ private theorem innerLoop1Spec (nst : inductive.Nested) (s0 : parse.Input) (rows
 mutates only `s.t` (preserving `TermsMetaKept`). On `.Ok ()`, given `arenaLen s.env.names ≤ Usize.max`
 and nondecreasing group starts, yields a strict group rank `pos : Fin nst.groups.val.length → Nat`
 witnessing `ZeroRankGroupOK` for every group `g`. -/
-theorem check_zero_rank_inner_terms_frame {nst : inductive.Nested} {s s' : parse.Input}
+theorem check_zero_rank_inner_terms_frame {div divOut : Bool} {nst : inductive.Nested} {s s' : parse.Input}
     {rows : U32 → Option env.Decl}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (ht : TermsPhysOK s.t) (her : EnvRows s.env rows) (heh : EnvHandlesIn s.t rows)
     (hnst : NestedTermsWF nst s.t) (hnd : (nst.mapping.val.map Prod.fst).Nodup)
-    (hcall : inductive.Nested.check_zero_rank_inner nst s = .ok (r, s')) :
+    (hcall : inductive.Nested.check_zero_rank_inner nst s div = .ok (r, s', divOut)) :
     s' = { s with t := s'.t } ∧
     TermsPhysOK s'.t ∧ TermsPrefix s.t s'.t ∧ TermsMetaKept s.t s'.t ∧
     (r = .Ok () → arenaLen s.env.names ≤ Usize.max →
@@ -7967,7 +7968,7 @@ theorem check_zero_rank_inner_terms_frame {nst : inductive.Nested} {s s' : parse
     alloc.vec.Vec.len_val nst.groups
   obtain ⟨sh, ht', hpre, hmeta, hok⟩ :=
     innerLoop1Spec nst s rows (alloc.vec.Vec.len nst.groups) group_of1 ht her heh hnst
-      hlenG _ s s' edges0 r hcall hlenG
+      hlenG _ s s' div divOut edges0 r hcall hlenG
       (Nat.zero_le _) rfl ht (Layered.Check.TermsPrefix.refl _)
   refine ⟨sh, ht', hpre, hmeta, fun hrOk hbd hord => ?_⟩
   have hgMap0 : GroupMapFirst nst 0 group_of0 := by
@@ -7988,9 +7989,9 @@ end CheckZeroRankInner
 
 /-- Rewinding the name-blind scratch store to its checkpoint restores the entry term and level
 cells and preserves the exact packed backing. -/
-theorem zero_rank_rewind_restores_phys {s₀ s : parse.Input} {rows : U32 → Option env.Decl}
+theorem zero_rank_rewind_restores_phys {lease : StoreLease} {s₀ s : parse.Input} {rows : U32 → Option env.Decl}
     {t_cp : term.TermsCheckpoint} {t₁ t' : term.Terms}
-    (hp : RepStoreCore s rows) (hext : ArenasExtend s₀ s)
+    (hp : RepStoreCoreAt lease s rows) (hext : ArenasExtend s₀ s)
     (hcp : term.Terms.checkpoint s.t = .ok t_cp)
     (ht₁ : TermsPhysOK t₁) (hpre : TermsPrefix s.t t₁) (hmeta : TermsMetaKept s.t t₁)
     (hrew : term.Terms.rewind t₁ t_cp = .ok t') :
@@ -7998,7 +7999,7 @@ theorem zero_rank_rewind_restores_phys {s₀ s : parse.Input} {rows : U32 → Op
     TermsPhysOK t' ∧ TermNamesIn t' s.env.names ∧
     TermsPrefix s.t t' ∧ TermsPrefix t' s.t ∧
     ArenasExtend s₀ s' ∧ ArenasExtend s s' ∧ ArenasExtend s' s ∧
-    RepStoreCore s' rows ∧ BlockPackedFrame s s' := by
+    RepStoreCoreAt lease s' rows ∧ BlockPackedFrame s s' := by
   have within : t₁.scope.base_len.val ≤ termLen s.t.scope := by
     rw [hmeta.baseLen]
     exact hp.terms.store.terms.freeBounds.baseLen
@@ -8031,8 +8032,8 @@ theorem zero_rank_rewind_restores_phys {s₀ s : parse.Input} {rows : U32 → Op
     hp.of_terms_growth terms names grow kept bases.2.2.2.2.2.2.2.2,
     BlockPackedFrame.of_terms_growth (s := s) hp.terms terms grow kept bases strs⟩
 
-private theorem zero_rank_scan_fields (res : U32) :
-    ∀ nst inp g out, inductive.Nested.check_zero_rank_loop nst inp res g = .ok out →
+theorem zero_rank_scan_fields (res : U32) (div : Bool) :
+    ∀ nst inp g out, inductive.Nested.check_zero_rank_loop nst inp res div g = .ok out →
       out.1 = nst ∧ out.2.1 = inp := by
   partial_induct inductive.Nested.check_zero_rank_loop
   intro loop ih nst inp g out h
@@ -8043,38 +8044,38 @@ private theorem zero_rank_scan_fields (res : U32) :
 
 /-- The zero-rank check restores the checkpointed term store and the common packed stage
 on both verdicts. -/
-theorem check_zero_rank_core_frame {s s' : parse.Input} {rows : U32 → Option env.Decl}
-    {nst : inductive.Nested} {res : U32}
+theorem check_zero_rank_core_frame {lease : StoreLease} {s s' : parse.Input} {rows : U32 → Option env.Decl}
+    {div divOut : Bool} {nst : inductive.Nested} {res : U32}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (hp : RepStoreCore s rows) (hnst : NestedTermsWF nst s.t)
+    (hp : RepStoreCoreAt lease s rows) (hnst : NestedTermsWF nst s.t)
     (hnd : (nst.mapping.val.map Prod.fst).Nodup)
-    (hcall : inductive.Nested.check_zero_rank nst s res = .ok (r, s')) :
+    (hcall : inductive.Nested.check_zero_rank nst s res div = .ok (r, s', divOut)) :
     s' = { s with t := s'.t } ∧ ArenasExtend s s' ∧ ArenasExtend s' s ∧
-    RepStoreCore s' rows ∧ BlockPackedFrame s s' := by
+    RepStoreCoreAt lease s' rows ∧ BlockPackedFrame s s' := by
   unfold inductive.Nested.check_zero_rank at hcall
   obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
   split at hcall
   · cases Result.ok_injective hcall
     exact ⟨rfl, ArenasExtend.refl _, ArenasExtend.refl _, hp, BlockPackedFrame.refl _⟩
   · obtain ⟨⟨found, base, nested⟩, scan, hcall⟩ := bind_eq_ok hcall
-    obtain ⟨foundEq, baseEq⟩ := zero_rank_scan_fields _ _ _ _ _ scan
+    obtain ⟨foundEq, baseEq⟩ := zero_rank_scan_fields _ _ _ _ _ _ scan
     dsimp only at foundEq baseEq
     subst found
     subst base
-    let run : Result (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input) :=
+    let run : Result (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input × Bool) :=
       env.Environment.impl.names s.env >>= fun a =>
       verified_arena.Arena.len a >>= fun _ =>
       term.Terms.checkpoint s.t >>= fun cp =>
-      inductive.Nested.check_zero_rank_inner nst s >>= fun (answer, scratch) =>
+      inductive.Nested.check_zero_rank_inner nst s div >>= fun (answer, scratch, flag) =>
       term.Terms.rewind scratch.t cp >>= fun t =>
-      .ok (answer, { scratch with t })
-    change (if nested then run else Result.ok (.Ok (), s)) = .ok (r, s') at hcall
+      .ok (answer, { scratch with t }, flag)
+    change (if nested then run else Result.ok (.Ok (), s, div)) = .ok (r, s', divOut) at hcall
     split at hcall
-    · change run = .ok (r, s') at hcall
+    · change run = .ok (r, s', divOut) at hcall
       dsimp only [run] at hcall
       iterate 2 obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
       obtain ⟨cp, checkpoint, hcall⟩ := bind_eq_ok hcall
-      obtain ⟨⟨answer, scratch⟩, inner, hcall⟩ := bind_eq_ok hcall
+      obtain ⟨⟨answer, scratch, flag⟩, inner, hcall⟩ := bind_eq_ok hcall
       obtain ⟨t, rewind, hcall⟩ := bind_eq_ok hcall
       obtain ⟨scratchEq, scratchTerms, pre, kept, _⟩ :=
         check_zero_rank_inner_terms_frame hp.terms hp.envRows hp.envHandles hnst hnd inner

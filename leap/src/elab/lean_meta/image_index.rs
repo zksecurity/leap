@@ -687,10 +687,12 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
         ir_directory,
     };
     let raw = encode_index_framed(&cached, key);
-    // A pruning process may have removed the directory meanwhile: the next process then builds the index again.
-    match crate::env::replace_parts(path, &[&raw]) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        r => r?,
+    // Without it the next process builds the index again, as when a pruning process removed the directory meanwhile.
+    if !crate::build::output::skip_cache_writes() {
+        match crate::env::replace_parts(path, &[&raw]) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => crate::build::output::cache_failure(path, e),
+            _ => {}
+        }
     }
     if let Some((raw_arc, dir_toc, ir_toc)) = decode_lazy(raw, key, n) {
         images.set_lazy_entry_directory(raw_arc, dir_toc, ir_toc);

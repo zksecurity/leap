@@ -6681,7 +6681,7 @@ private theorem bindRangeLoopSupport {self : check.Checker}
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)}
-    {o1 : Option U32} {b4 : Bool} {fl : Option nbe.Failure}
+    {o1 : Option U32} {b4 : Option nbe.ProbeAbort} {fl : Option nbe.Failure}
     {o2 : Option inductive.Gadgets}
     {lambda : Bool} {first last first1 last1 lo : U32} :
     ∀ (iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32))
@@ -6723,7 +6723,7 @@ private theorem bindFreeLoopSupport {self : check.Checker}
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)}
-    {o1 : Option U32} {b4 : Bool} {fl : Option nbe.Failure}
+    {o1 : Option U32} {b4 : Option nbe.ProbeAbort} {fl : Option nbe.Failure}
     {lambda : Bool} :
     ∀ (iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter U32))
       (t : term.Terms) (body : U32) (res : term.Terms × U32),
@@ -14652,7 +14652,7 @@ private theorem replay_block_loop_run {owner : Option InputId}
     | Err error =>
       have returned := (MBody.evalWith_lift_ok run).1
       cases Result.ok_injective returned
-      exact .inl ⟨(⟨0#u64, ()⟩ : limits.Config), rfl, views⟩
+      exact .inl ⟨(⟨0#u64, false, ()⟩ : limits.Config), rfl, views⟩
     | Ok row =>
       obtain ⟨nextDecls, pushed, run⟩ := bind_lift_ok run
       obtain ⟨_, advance, run⟩ := bind_lift_ok run
@@ -14740,7 +14740,7 @@ private theorem replay_block_loop_run {owner : Option InputId}
       | inr stopped =>
         have returned := (MBody.evalWith_lift_ok run).1
         cases Result.ok_injective returned
-        exact .inl ⟨(⟨0#u64, ()⟩ : limits.Config), rfl, partialViews _ rfl⟩
+        exact .inl ⟨(⟨0#u64, false, ()⟩ : limits.Config), rfl, partialViews _ rfl⟩
       | inl proceed =>
         cases proceed
         obtain ⟨_, pre⟩ := member_prefix prefixOf _ _ partialRun
@@ -14787,7 +14787,7 @@ private theorem replay_block_loop_run {owner : Option InputId}
           cases linkStep with
           | inr stopped =>
             cases Result.ok_injective (MBody.evalWith_lift_ok run).1
-            exact .inl ⟨(⟨0#u64, ()⟩ : limits.Config), rfl, linkedViews _ rfl⟩
+            exact .inl ⟨(⟨0#u64, false, ()⟩ : limits.Config), rfl, linkedViews _ rfl⟩
           | inl proceed =>
             cases proceed
             obtain ⟨_, split⟩ := member_prefix prefixOf _ _ linkRun
@@ -14807,7 +14807,7 @@ private theorem replay_block_loop_run {owner : Option InputId}
                 · cases Result.ok_injective bootstrapAt
                 · obtain ⟨_, _, bootstrapAt⟩ := bind_eq_ok bootstrapAt
                   cases Result.ok_injective bootstrapAt
-                  exact .inl ⟨(⟨0#u64, ()⟩ : limits.Config), rfl, views⟩
+                  exact .inl ⟨(⟨0#u64, false, ()⟩ : limits.Config), rfl, views⟩
               · rw [ite_eq_right isBootstrap] at bootstrapAt
                 cases Result.ok_injective bootstrapAt
             | inl proceed =>
@@ -14855,10 +14855,10 @@ private theorem replay_block_loop_run {owner : Option InputId}
                   · simp only [ite_eq_right isQuot]
                     cases Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_neg isQuot).symm.trans memberRun)).1
                     cases Result.ok_injective returned
-                    exact .inl ⟨(⟨0#u64, ()⟩ : limits.Config), by simp only [bind_ok], packed, views, wellFormed⟩
+                    exact .inl ⟨(⟨0#u64, false, ()⟩ : limits.Config), by simp only [bind_ok], packed, views, wellFormed⟩
                 · simp only [ite_eq_right isSingle]
                   cases Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_neg isSingle).symm.trans checkedRun)).1
-                  exact .inl ⟨(⟨0#u64, ()⟩ : limits.Config), rfl, packed, views, wellFormed⟩
+                  exact .inl ⟨(⟨0#u64, false, ()⟩ : limits.Config), rfl, packed, views, wellFormed⟩
               · intro final
                 obtain ⟨_, split⟩ := member_prefix prefixOf _ _ checkedRun
                 have legal := allReplies_suffix (split ▸ legal)
@@ -14958,7 +14958,7 @@ private theorem replay_blocks_loop_src {owner : Option InputId}
     cases status with
     | Err _ =>
       cases Result.ok_injective (MBody.evalWith_lift_ok run).1
-      exact ⟨fun _ => (⟨0#u64, ()⟩ : limits.Config), fun cfgAt _ => ⟨by
+      exact ⟨fun _ => (⟨0#u64, false, ()⟩ : limits.Config), fun cfgAt _ => ⟨by
         rw [readBlocksLoopAt.eq_1]
         simp only [ite_eq_left more, groupAt, sizeAt, followingAt, blockAt, bind_ok], fun impossible => nomatch impossible⟩⟩
     | Ok number =>
@@ -14999,7 +14999,7 @@ private theorem replay_blocks_loop_src {owner : Option InputId}
         · exact (refused rfl).elim
   · have returned := (MBody.evalWith_lift_ok ((evalWith_dite_neg more).symm.trans run)).1
     cases Result.ok_injective returned
-    exact ⟨fun _ => (⟨0#u64, ()⟩ : limits.Config), fun cfgAt _ => ⟨by rw [readBlocksLoopAt.eq_1]; simp only [ite_eq_right more],
+    exact ⟨fun _ => (⟨0#u64, false, ()⟩ : limits.Config), fun cfgAt _ => ⟨by rw [readBlocksLoopAt.eq_1]; simp only [ite_eq_right more],
       fun _ => ⟨rows, packed, views⟩⟩⟩
 
 private theorem replay_read_blocks_src {owner : Option InputId}

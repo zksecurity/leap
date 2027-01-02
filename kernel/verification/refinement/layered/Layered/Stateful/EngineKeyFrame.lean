@@ -680,8 +680,10 @@ derive_key_frame Kernel.nbe.Engine.pi_uses_binder
 derive_key_frame Kernel.nbe.Engine.eval_const_head
 derive_key_frame Kernel.nbe.Engine.eval_lam_args_loop0_loop0
 derive_key_frame Kernel.nbe.Engine.major_function_expected
+derive_key_frame Kernel.nbe.Engine.native_range
 derive_key_frame Kernel.nbe.Engine.native_count
 derive_key_frame Kernel.nbe.Engine.oversized_nat
+derive_key_frame Kernel.nbe.Engine.oversized_result
 derive_key_frame Kernel.nbe.Engine.finish_increment_pending_loop
 derive_key_frame Kernel.nbe.Engine.finish_increment_pending
 derive_key_frame Kernel.nbe.Engine.take_failure

@@ -59,7 +59,7 @@ pub(crate) enum Step {
     Continue(Option<SRes>),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SimpCfg {
     pub max_steps: u32,
     pub single_pass: bool,
@@ -394,6 +394,9 @@ pub struct SimpCtx {
     /// The run's theorems as Lean code it calls back reads them, made at the first callback and kept while the
     /// overlay they were made at is current.
     pub lean_thms: Option<super::lean_meta::LeanThms>,
+    /// What the Lean code a native simp tactic's run calls back runs in, as far as all calls share it; made at the
+    /// first callback.
+    pub lean_frame: Option<std::rc::Rc<super::lean_meta::LeanFrame>>,
     /// Changes with every change of the overlay of local theorems, erasures and declarations to unfold (`local`,
     /// `erased`, `unfold`, `unfold_fvars`), which `lean_thms` was made at.
     pub overlay_version: u32,
@@ -468,6 +471,7 @@ impl SimpCtx {
         self.theorem_traces = None;
         self.ground_trace = None;
         self.lean_thms = None;
+        self.lean_frame = None;
         self.lctx_init = 0;
         self.local.clear();
         self.local_pre = Default::default();
@@ -584,6 +588,7 @@ impl SimpCtx {
             lean_well_behaved_discharge: true,
             lean_env: None,
             lean_thms: None,
+            lean_frame: None,
             overlay_version: 0,
             lean_simproc_tables: Vec::new(),
             wf_param: false,

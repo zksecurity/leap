@@ -29,13 +29,13 @@ namespace Layered.Stateful.EvalPollSim.RecL014
 
 /-! ### 1. Additional `rec_mode` registrations & small helper lemmas -/
 
-theorem nbe.Engine.view.rec_mode (nv₀ : nbe.Native) (wn₀ : Option U32) (ab₀ : Bool) (pr₀ : Option U32)
+theorem nbe.Engine.view.rec_mode (nv₀ : nbe.Native) (wn₀ : Option U32) (ab₀ : Option nbe.ProbeAbort) (pr₀ : Option U32)
     {en : nbe.Engine} {vw : nbe.View} (_ : RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ en)
     (_ : nbe.Engine.view en = Result.ok vw) :
     RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ vw := trivial
 
 theorem term.Terms.Insts.CoreOpsDerefDerefStorage.deref.rec_mode
-    (nv₀ : nbe.Native) (wn₀ : Option U32) (ab₀ : Bool) (pr₀ : Option U32)
+    (nv₀ : nbe.Native) (wn₀ : Option U32) (ab₀ : Option nbe.ProbeAbort) (pr₀ : Option U32)
     {t : term.Terms} {st : scope_backend.Storage}
     (_ : term.Terms.Insts.CoreOpsDerefDerefStorage.deref t = Result.ok st) :
     RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ st := trivial
@@ -65,13 +65,13 @@ theorem native_eq_onDemand_false_of_recorded {nv : nbe.Native} {b : Bool}
 
 theorem hasRecMode_of_fields {strict : Bool} {en : nbe.Engine}
     (hn : en.native = .Recorded) (hw : en.wanted = none)
-    (hsp : strict = true → en.aborted = false ∧ en.probe = none) :
+    (hsp : strict = true → en.aborted = none ∧ en.probe = none) :
     HasRecMode strict en :=
   ⟨hn, hw, hsp⟩
 
 theorem hasRecMode_of_fields_uncond {strict : Bool} {en : nbe.Engine}
     (hn : en.native = .Recorded) (hw : en.wanted = none)
-    (ha : en.aborted = false) (hp : en.probe = none) :
+    (ha : en.aborted = none) (hp : en.probe = none) :
     HasRecMode strict en :=
   ⟨hn, hw, fun _ => ⟨ha, hp⟩⟩
 
@@ -82,13 +82,13 @@ theorem hasRecMode_wanted {strict : Bool} {en : nbe.Engine} (h : HasRecMode stri
     en.wanted = none := h.2.1
 
 theorem hasRecMode_aborted {en : nbe.Engine} (h : HasRecMode true en) :
-    en.aborted = false := (h.2.2 rfl).1
+    en.aborted = none := (h.2.2 rfl).1
 
 theorem hasRecMode_probe {en : nbe.Engine} (h : HasRecMode true en) :
     en.probe = none := (h.2.2 rfl).2
 
 theorem hasRecMode_strict_imp {strict : Bool} {en : nbe.Engine} (h : HasRecMode strict en) :
-    strict = true → en.aborted = false ∧ en.probe = none := h.2.2
+    strict = true → en.aborted = none ∧ en.probe = none := h.2.2
 
 theorem hasRecMode_with_probe_eq {strict : Bool} {en : nbe.Engine} {o : Option U32}
     (h : HasRecMode strict en) (ho : o = en.probe) :
@@ -626,7 +626,7 @@ private meta partial def proveTrivRecOut (ty s x : Expr) : MetaM (Option Expr) :
   return none
 
 /-- Prove `RecOutStrict.holds strict e` / `HasRecMode strict e` / `nv = .Recorded` / `wn = none` /
-`ab = false` / `pr = none` from local hypotheses, including probe weakening & restoration. -/
+`ab = none` / `pr = none` from local hypotheses, including probe weakening & restoration. -/
 theorem hasRecMode_of_probe_is_some {strict : Bool} {en en' : nbe.Engine}
     (hrec : HasRecMode strict en')
     (hsome : core.option.Option.is_some en'.probe = true)
@@ -636,6 +636,13 @@ theorem hasRecMode_of_probe_is_some {strict : Bool} {en en' : nbe.Engine}
     have hpr := (hrec.2.2 hs).2
     rw [hpr] at hsome
     cases hsome⟩
+
+theorem probe_present_of_unwrap {p : Option U32} {n : U32}
+    (h : core.option.Option.unwrap p = Result.ok n) :
+    core.option.Option.is_some p = true := by
+  cases p with
+  | none => exact (vis_not_ok h).elim
+  | some => rfl
 
 meta partial def proveRecStrict (goal : Expr) : MetaM (Option Expr) := do
   let goal0 := goal.consumeMData.headBeta
@@ -693,6 +700,9 @@ meta partial def proveRecStrict (goal : Expr) : MetaM (Option Expr) := do
       let pImp ← mkAppM ``hasRecMode_strict_imp #[e]
       hs := hs.push (pImp, ← inferType pImp)
     if let some (_, lhs, rhs) := ty.eq? then
+      if lhs.isAppOf ``core.option.Option.unwrap && rhs.isAppOf ``Result.ok then
+        if let some p ← (try some <$> mkAppM ``probe_present_of_unwrap #[e] catch _ => pure none) then
+          hs := hs.push (p, ← inferType p)
       if lhs.isAppOf ``core.mem.take && rhs.isAppOf ``Result.ok then
         if let some p ← (try some <$> mkAppM ``mem_take_bool_snd #[e] catch _ => pure none) then
           hs := hs.push (p, ← inferType p)
@@ -704,7 +714,8 @@ meta partial def proveRecStrict (goal : Expr) : MetaM (Option Expr) := do
     let ldeclTy ← instantiateMVars ldecl.type
     if ← isProp ldeclTy then
       if let some (_, _, r) := ldeclTy.eq? then
-        if r.isAppOf ``Result.ok && !ldeclTy.getAppArgs[1]!.isAppOf ``core.mem.take then continue
+        if r.isAppOf ``Result.ok && !ldeclTy.getAppArgs[1]!.isAppOf ``core.mem.take &&
+            !ldeclTy.getAppArgs[1]!.isAppOf ``core.option.Option.unwrap then continue
       let (hs, rs) ← collect ldecl.toExpr ldeclTy
       hyps := hyps ++ hs
       recHyps := recHyps ++ rs
@@ -740,12 +751,12 @@ meta partial def proveRecStrict (goal : Expr) : MetaM (Option Expr) := do
           catch _ => pure none) then
           return some pw
     -- (b) Componentwise construction from `en.native = .Recorded`, `en.wanted = none`, and either
-    --     (i) `en.aborted = false ∧ en.probe = none` (unconditional — e.g., after `mem.take` + `probe := none`!), or
-    --     (ii) `strict = true → en.aborted = false ∧ en.probe = none`, or
+    --     (i) `en.aborted = none ∧ en.probe = none` (unconditional — e.g., after `Option.take` + `probe := none`!), or
+    --     (ii) `strict = true → en.aborted = none ∧ en.probe = none`, or
     --     (iii) `gStrict = false`!
     let nvExpr ← mkProjection gEn `native
     let wnExpr ← mkProjection gEn `wanted
-    let abExpr ← mkProjection gEn `aborted
+    let abExpr ← whnf (← mkProjection gEn `aborted)
     let prExpr ← whnf (← mkProjection gEn `probe)
     let nvEq ← mkEq nvExpr (mkConst ``nbe.Native.Recorded)
     let wnEq ← mkEq wnExpr (mkApp (mkConst ``Option.none (List.cons Level.zero List.nil)) (mkConst ``U32))
@@ -754,17 +765,17 @@ meta partial def proveRecStrict (goal : Expr) : MetaM (Option Expr) := do
     if gStrict.isConstOf ``Bool.false then
       let fImp ← withLocalDeclD `hc (← mkEq (mkConst ``Bool.false) (mkConst ``Bool.true)) fun hc => do
         let tgt ← mkAppM ``And #[
-          ← mkEq abExpr (mkConst ``Bool.false),
+          ← mkEq abExpr (mkApp (mkConst ``Option.none (List.cons Level.zero List.nil)) (mkConst ``nbe.ProbeAbort)),
           ← mkEq prExpr (mkApp (mkConst ``Option.none (List.cons Level.zero List.nil)) (mkConst ``U32))]
         let prf ← mkAppOptM ``false_eq_true_elim #[some tgt, some hc]
         mkLambdaFVars #[hc] prf
       return some (← mkAppOptM ``hasRecMode_of_fields #[some gStrict, some gEn, some pNv, some pWn, some fImp])
-    -- Try unconditional `ab = false ∧ pr = none`
-    let abEq ← mkEq abExpr (mkConst ``Bool.false)
+    -- Try unconditional `ab = none ∧ pr = none`
+    let abEq ← mkEq abExpr (mkApp (mkConst ``Option.none (List.cons Level.zero List.nil)) (mkConst ``nbe.ProbeAbort))
     let prEq ← mkEq prExpr (mkApp (mkConst ``Option.none (List.cons Level.zero List.nil)) (mkConst ``U32))
     if let (some pAb, some pPr) := (← proveEqFromHyps hyps abEq, ← proveEqFromHyps hyps prEq) then
       return some (← mkAppOptM ``hasRecMode_of_fields_uncond #[some gStrict, some gEn, some pNv, some pWn, some pAb, some pPr])
-    -- Try matching `gStrict = true → ab = false ∧ pr = none`
+    -- Try matching `gStrict = true → ab = none ∧ pr = none`
     let impTy ← mkArrow (← mkEq gStrict (mkConst ``Bool.true)) (← mkAppM ``And #[abEq, prEq])
     for (e, ty) in hyps do
       if ← withReducible (isDefEq ty impTy) then
@@ -836,12 +847,61 @@ private meta partial def liftRmStrict (hrec p pTy tgt : Expr) : MetaM (Option Ex
     return some (← mkAppM ``And.intro #[a, b])
   return none
 
+/-- Range failures can change the abort reason only inside a probe. -/
+private theorem range_mode {strict : Bool} {en out : nbe.Engine} (mode : HasRecMode strict en)
+    (call : nbe.Engine.native_range en = Result.ok out) : HasRecMode strict out := by
+  unfold nbe.Engine.native_range at call
+  split at call
+  · change (if core.option.Option.is_some en.probe = true then _ else _) = _ at call
+    split at call
+    · rename_i active
+      cases Result.ok_injective call
+      refine ⟨mode.1, mode.2.1, fun hs => ?_⟩
+      rw [(mode.2.2 hs).2] at active
+      cases active
+    · cases Result.ok_injective call
+      exact mode
+  · cases Result.ok_injective call
+    exact mode
+
+private theorem oversized_mode {strict : Bool} {en : nbe.Engine} {out : nbe.Fail × nbe.Engine}
+    (mode : HasRecMode strict en) (call : nbe.Engine.oversized_result en = Result.ok out) :
+    RecOutStrict.holds strict out := by
+  unfold nbe.Engine.oversized_result at call
+  obtain ⟨marked, range, call⟩ := bind_eq_ok call
+  have frame := Rec.nbe.Engine.oversized_nat.rec_mode marked.native marked.wanted marked.aborted
+    marked.probe marked out ⟨rfl, rfl, rfl, rfl⟩ call
+  exact ⟨trivial, (range_mode mode range).of_recModeFrame frame.2⟩
+
+private theorem count_mode {strict : Bool} {en : nbe.Engine} {n : num_bigint.biguint.BigUint}
+    {op : Str} {out : core.result.Result U32 nbe.Fail × nbe.Engine}
+    (mode : HasRecMode strict en) (call : nbe.Engine.native_count en n op = Result.ok out) :
+    RecOutStrict.holds strict out := by
+  unfold nbe.Engine.native_count at call
+  obtain ⟨o, _, call⟩ := bind_eq_ok call
+  cases o with
+  | some _ =>
+    cases Result.ok_injective call
+    exact ⟨trivial, mode⟩
+  | none =>
+    obtain ⟨marked, range, call⟩ := bind_eq_ok call
+    iterate 6 obtain ⟨_, _, call⟩ := bind_eq_ok call
+    obtain ⟨⟨f, next⟩, fail, call⟩ := bind_eq_ok call
+    cases Result.ok_injective call
+    have frame := Rec.nbe.Engine.fail.rec_mode marked.native marked.wanted marked.aborted
+      marked.probe _ marked _ (f, next) ⟨rfl, rfl, rfl, rfl⟩ fail
+    exact ⟨trivial, (range_mode mode range).of_recModeFrame frame.2⟩
+
 /-- Lift a `RecModeFrame` lemma for a pure helper `fnName` to `RecOutStrict.holds strict r`. -/
 private meta def applyRecModeHelper (fnName : Name) (lhs hTy gTy : Expr) (h : FVarId) (strict : Expr) :
     MetaM (Option Expr) := do
   let env ← getEnv
   let lemName := recThmName fnName
-  unless env.contains lemName do return none
+  let modeLemma := if fnName == ``nbe.Engine.native_range then some ``range_mode
+    else if fnName == ``nbe.Engine.oversized_result then some ``oversized_mode
+    else if fnName == ``nbe.Engine.native_count then some ``count_mode
+    else none
+  unless modeLemma.isSome || env.contains lemName do return none
   let args := lhs.getAppArgs
   let mut srcEn? : Option (Expr × Expr) := none
   for a in args do
@@ -851,6 +911,8 @@ private meta def applyRecModeHelper (fnName : Name) (lhs hTy gTy : Expr) (h : FV
         srcEn? := some (a, hrec)
         break
   let some (en, hrec) := srcEn? | return none
+  if let some lemmaName := modeLemma then
+    return some (← mkAppM lemmaName #[hrec, mkFVar h])
   let nv ← mkProjection en `native
   let wn ← mkProjection en `wanted
   let ab ← mkProjection en `aborted

@@ -4,6 +4,7 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L001_9
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L000_3
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
@@ -12,4 +13,5 @@ meta import LeapRefinement.Host.SameCores
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.nbe.wide.WideReads.step
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.nbe.wide.Words.insert_loop0_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.verified_universe.compare
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_9

@@ -618,7 +618,7 @@ pub struct ZetaTrackSaved {
     entry_trail: usize,
     entry_undo: u64,
     caches: Box<inst::Caches>,
-    transient: FxHashMap<defeq::DefEqKey, defeq::Verdict>,
+    transient: FxHashMap<defeq::DefEqKey, defeq::Answer>,
     memo: WhnfMemo,
     infer_memo: InferMemo,
     synth: synth::Answers,
@@ -645,7 +645,7 @@ pub struct ZetaSaved {
     /// The enclosing frame's caches when not stashed in `config_stash`.
     held: Option<(Box<inst::Caches>, WhnfMemo)>,
     /// The transient defeq cache, set aside while a nonempty `zetaDeltaSet` runs on fresh caches.
-    transient: Option<FxHashMap<defeq::DefEqKey, defeq::Verdict>>,
+    transient: Option<FxHashMap<defeq::DefEqKey, defeq::Answer>>,
 }
 
 /// The caches of the other `eta_struct` setting, which `exit_eta_struct` brings back.
@@ -1629,6 +1629,7 @@ pub struct TaskRegisters {
     config_stash: [Option<(Box<inst::Caches>, WhnfMemo)>; 8],
     zeta_tracked: Option<ZetaTracking>,
     whnf_let_mvar: bool,
+    defeq_elsewhere: bool,
     infer_dep_mvar: bool,
     infer_dep_alias: bool,
     cache_infer_type: bool,
@@ -1652,7 +1653,7 @@ pub struct TaskRegisters {
 /// The caches valid under a task's settings that depend on them.
 pub struct TaskCaches {
     caches: Box<inst::Caches>,
-    transient: FxHashMap<defeq::DefEqKey, defeq::Verdict>,
+    transient: FxHashMap<defeq::DefEqKey, defeq::Answer>,
     whnf_memo: WhnfMemo,
     infer_memo: InferMemo,
 }
@@ -1887,6 +1888,9 @@ pub struct Meta {
     /// then holds only while no assignment changes. Every cache keyed on metavariable-free terms must respect it, as
     /// a let variable reaches a later assignment through its value.
     whnf_let_mvar: bool,
+    /// Whether the running comparison used an answer found elsewhere ([`defeq::Found`]), as Lean's caches within one
+    /// `isDefEq` have them: its result then needn't be what this state gives.
+    defeq_elsewhere: bool,
     infer_dep_mvar: bool,
     infer_dep_alias: bool,
     /// `Meta.Context.cacheInferType`, including inference nested in reduction and unification.
@@ -2283,6 +2287,7 @@ impl Meta {
             zeta_tracked: None,
             next_zeta_tracking_id: 0,
             whnf_let_mvar: false,
+            defeq_elsewhere: false,
             infer_dep_mvar: false,
             infer_dep_alias: false,
             cache_infer_type: true,
@@ -5009,7 +5014,7 @@ impl Meta {
         self.snap_path.1.push((snap.clone(), self.trail.len()));
     }
     /// The registers of a task that starts now: the settings of the running one, whose caches it shares, outside the
-    /// native scopes running (zeta tracking, a custom unfolding predicate on the running caller's objects).
+    /// native scopes running (a comparison, zeta tracking, a custom unfolding predicate on the running caller's objects).
     pub fn new_task_registers(&self) -> TaskRegisters {
         TaskRegisters {
             lctx: self.lctx,
@@ -5023,6 +5028,7 @@ impl Meta {
             config_stash: [const { None }; 8],
             zeta_tracked: None,
             whnf_let_mvar: self.whnf_let_mvar,
+            defeq_elsewhere: false,
             infer_dep_mvar: self.infer_dep_mvar,
             infer_dep_alias: self.infer_dep_alias,
             cache_infer_type: self.cache_infer_type,
@@ -5035,7 +5041,7 @@ impl Meta {
             cfg: self.cfg,
             opts: self.opts,
             hb: Heartbeats { core_init: self.hb.core_init, synth_init: self.hb.synth_init, timeout: None, units: crate::units::cost(), remainder: 0 },
-            defeq_depth: self.defeq_depth,
+            defeq_depth: 0,
             recursion_depth: self.recursion_depth,
             track: self.track,
             exporting: self.exporting,
@@ -5048,7 +5054,7 @@ impl Meta {
         use std::mem::swap;
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(swap(&mut self.$f, &mut r.$f);)* } }
         fields!(lctx, depth, native_mctx_scopes, level_assign_depth, transparency, eta_struct, zeta_delta, zeta_delta_set,
-            config_stash, zeta_tracked, whnf_let_mvar, infer_dep_mvar, infer_dep_alias, cache_infer_type, reduction_diagnostics, at_matcher, can_unfold_custom, can_unfold_id, lean_fresh,
+            config_stash, zeta_tracked, whnf_let_mvar, defeq_elsewhere, infer_dep_mvar, infer_dep_alias, cache_infer_type, reduction_diagnostics, at_matcher, can_unfold_custom, can_unfold_id, lean_fresh,
             mvars_to_abstract, cfg, opts, hb, defeq_depth, recursion_depth, track, exporting);
         swap(&mut self.synth.pending_depth, &mut r.synth_pending_depth);
     }
