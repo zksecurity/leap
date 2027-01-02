@@ -706,7 +706,6 @@ mod tests {
 
         let ir_cache = dir.join("startup").join("ir-functions.bin");
         std::fs::create_dir_all(ir_cache.parent().unwrap()).unwrap();
-        let empty_imports = lean_rt::obj::Persistent::empty_array();
         let make_images = |count_a: Arc<AtomicUsize>, count_b: Arc<AtomicUsize>, count_u: Arc<AtomicUsize>| {
             let specs = [
                 ("DefA", p_a.clone(), len_a, h_a, count_a),
@@ -728,15 +727,15 @@ mod tests {
                 let fp = lean_rt::region::section_fingerprint(&hash);
                 let olean_path = path.clone();
                 Some(lean_rt::images::Provided {
-                    ir: Some(lean_rt::images::ProvidedIr::Deferred(lean_rt::images::DeferredIr {
-                        fingerprint: fp,
-                        imports: empty_imports,
-                        map: Box::new(move || {
+                    ir: Some(lean_rt::images::ProvidedIr::Deferred(lean_rt::images::DeferredIr::new(
+                        fp,
+                        Vec::new(),
+                        Box::new(move || {
                             counter.fetch_add(1, Ordering::Relaxed);
                             let f = std::fs::File::open(&path).unwrap();
                             lean_rt::region::map_section(&path, &f, 0, len, &hash).unwrap()
                         }),
-                    })),
+                    ))),
                     olean: lean_rt::images::ProvidedOlean::Deferred(lean_rt::images::DeferredOlean {
                         fingerprint: fp,
                         map: Box::new(move || {
