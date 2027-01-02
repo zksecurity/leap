@@ -1610,65 +1610,6 @@ impl<C: Core> Elab<C> {
         Ok(self.ds_def(true, ctx.is_some(), aux, binders, fmt, body, None))
     }
 
-    /// Lean's `Hashable` handler (`mkHashableHandler`): `@[no_expose] def instHashableT.hash … : UInt64` mixing each
-    /// constructor's index with its fields' hashes, and the instance.
-    fn derive_hashable(&mut self, block: &[Name]) -> R<bool> {
-        let t = block[0];
-        let ctx = self.deriving_context("Hashable", "hash", t, true)?;
-        let mut defs = Vec::new();
-        for (ind, &aux) in ctx.types.clone().iter().zip(&ctx.aux.clone()) {
-            let h = self.header("Hashable", 1, ind)?;
-            let mut alts = Vec::new();
-            for (idx, &ctor) in ind.ctors.iter().enumerate() {
-                let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::error("unknown constructor"))?;
-                let lctx = self.m.lctx();
-                let (xs, _) = self.m.forall_telescope_reducing(c.ty)?;
-                let mut pats: Vec<Syntax> = (0..ind.nindices).map(|_| self.ds_hole()).collect();
-                let mut rhs = self.ds_num(idx as u64);
-                let mut args: Vec<Syntax> = (0..ind.nparams).map(|_| self.ds_hole()).collect();
-                for &x in &xs[ind.nparams..] {
-                    let a = self.ds_fresh("a");
-                    args.push(a.clone());
-                    let xt = self.m.infer(x)?;
-                    let xt = self.m.whnf(xt)?;
-                    // `mixHash rhs (aux a)` for a field of a type of the block, `mixHash rhs (hash a)` otherwise.
-                    let h = match ctx.aux_of(self.m.st_ref().head_const(xt)) {
-                        Some(f) => self.ds_app(Syntax::ident(f), vec![a]),
-                        None => {
-                            let hash = self.ds_q("hash", &["Hashable.hash"]);
-                            self.ds_app(hash, vec![a])
-                        }
-                    };
-                    let h = self.ds_paren(h);
-                    let mix = self.ds_q("mixHash", &["mixHash"]);
-                    rhs = self.ds_app(mix, vec![rhs, h]);
-                }
-                self.m.set_lctx(lctx);
-                pats.push(self.ds_explicit_app(Syntax::ident(ctor), args));
-                alts.push((pats, rhs));
-            }
-            let mut discrs: Vec<Syntax> = h.args[ind.nparams..].to_vec();
-            discrs.push(h.targets[0].clone());
-            let body = self.ds_match(discrs, alts);
-            let body = if ctx.partial { self.local_instance_lets(&ctx, "Hashable", &h.args, body)? } else { body };
-            let uint64 = self.ds_q("UInt64", &["UInt64"]);
-            defs.push(self.ds_def(!ctx.partial, ctx.partial, aux, h.binders, uint64, body, None));
-        }
-        // `mkHashFuncs`: a `mutual` block, also of one function.
-        let mut cmds = vec![self.ds_mutual(defs)];
-        for (ind_i, &aux_i) in ctx.types.clone().iter().zip(&ctx.aux.clone()) {
-            if !block.contains(&ind_i.name) {
-                continue;
-            }
-            cmds.push(self.instance_cmd("Hashable", ind_i, aux_i, true)?);
-        }
-        self.deriving_trace("Elab.Deriving.hashable", Part::Syntaxes(&cmds))?;
-        for cmd in cmds {
-            self.ds_command(cmd);
-        }
-        Ok(true)
-    }
-
     /// Lean's `Ord` handler (`Lean.Elab.Deriving.Ord.mkOrdInstance`): `compare x.ctorIdx y.ctorIdx` for an
     /// enumeration, otherwise a `mutual` block of `ord` functions (`partial` with local `Ord` instances for
     /// recursive, nested or mutual inductives), the `Ord` instance, and `@[method_specs]` unless `partial`.

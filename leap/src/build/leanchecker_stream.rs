@@ -3423,7 +3423,7 @@ fn run_decode_child_cone<W: Write>(
         "Nat", "Nat.zero", "Nat.succ", "Nat.add", "Nat.sub", "Nat.mul", "Nat.div", "Nat.mod", "Nat.pow",
         "Nat.beq", "Nat.ble", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft", "Nat.shiftRight",
         "Bool", "Bool.true", "Bool.false", "Char", "Char.ofNat", "String", "String.ofList",
-        "ByteArray", "ByteArray.mk", "UInt8", "UInt8.ofNat", "UInt8.mk",
+        "ByteArray", "ByteArray.mk", "UInt8", "UInt8.ofNat", "UInt8.ofBitVec",
         "BitVec", "BitVec.ofFin", "Fin", "Fin.mk", "Array", "Array.mk",
         "List", "List.nil", "List.cons", "Eq", "Eq.refl", "Quot", "Quot.mk", "Quot.lift", "Quot.ind",
         "PUnit", "Unit", "True", "False", "Empty",
