@@ -1082,28 +1082,85 @@ fn prune(root: &Path, current: &str, now: SystemTime, retention: Retention) -> s
         sets.push((used, name, lease_path, lease));
     }
     sets.sort_by(|a, b| b.0.cmp(&a.0));
-    let mut idle = Vec::new();
-    // Count protected sets first, so an older active set takes precedence over a newer idle set.
-    let mut retained: usize = 1;
-    for (used, name, lease_path, lease) in sets {
-        let path = root.join(&name);
-        if lock(&lease, libc::LOCK_EX | libc::LOCK_NB).is_err() {
-            retained += 1;
-            continue;
+    let is_expired = |used: SystemTime| {
+        retention.idle.is_some_and(|idle| now.duration_since(used).unwrap_or_default() >= idle)
+    };
+    let live_all = sets.iter().filter(|(_, name, ..)| !name.ends_with(".tmp")).count();
+    let mut to_remove = Vec::new();
+    if 1 + live_all <= retention.keep {
+        // Even if every live set (including expired ones) were held by a running process,
+        // all non-`.tmp` sets fit inside `retention.keep`; never take `LOCK_EX` (or scan
+        // `/proc`) on unexpired sets, so concurrent non-blocking readers (`try_lease_existing`)
+        // cannot transiently miss a fresh snapshot or kernel image during pruning.
+        for (used, name, lease_path, lease) in sets {
+            if name.ends_with(".tmp") || is_expired(used) {
+                to_remove.push((used, name, lease_path, lease));
+            }
         }
-        let lease = ExclusiveLock::from_locked(lease);
-        match process_holds(&path) {
-            Ok(false) => idle.push((used, name, lease_path, lease)),
-            Ok(true) | Err(_) => retained += 1,
+    } else {
+        // Count protected sets first (including expired sets still held by running processes),
+        // so an older active set takes precedence over a newer idle set. Release each probe
+        // lock immediately instead of holding `LOCK_EX` across `/proc` scans.
+        let mut retained: usize = 1;
+        let mut unexpired = Vec::new();
+        for (used, name, lease_path, lease) in sets {
+            if name.ends_with(".tmp") {
+                to_remove.push((used, name, lease_path, lease));
+                continue;
+            }
+            if is_expired(used) {
+                let path = root.join(&name);
+                if lock(&lease, libc::LOCK_EX | libc::LOCK_NB).is_err() {
+                    retained += 1;
+                    continue;
+                }
+                let _ = lock(&lease, libc::LOCK_UN);
+                match process_holds(&path) {
+                    Ok(false) => to_remove.push((used, name, lease_path, lease)),
+                    Ok(true) | Err(_) => retained += 1,
+                }
+            } else {
+                unexpired.push((used, name, lease_path, lease));
+            }
+        }
+        // Only probe unexpired sets when the remaining budget cannot hold them all.
+        if retained + unexpired.len() > retention.keep {
+            let mut idle = Vec::new();
+            for (used, name, lease_path, lease) in unexpired {
+                let path = root.join(&name);
+                if lock(&lease, libc::LOCK_EX | libc::LOCK_NB).is_err() {
+                    retained += 1;
+                    continue;
+                }
+                let _ = lock(&lease, libc::LOCK_UN);
+                match process_holds(&path) {
+                    Ok(false) => idle.push((used, name, lease_path, lease)),
+                    Ok(true) | Err(_) => retained += 1,
+                }
+            }
+            for (used, name, lease_path, lease) in idle {
+                if retained >= retention.keep {
+                    to_remove.push((used, name, lease_path, lease));
+                } else {
+                    retained += 1;
+                }
+            }
         }
     }
-    for (used, name, lease_path, _lease) in idle {
-        let expired = retention.idle.is_some_and(|idle| now.duration_since(used).unwrap_or_default() >= idle);
-        if expired || retained >= retention.keep || name.ends_with(".tmp") {
-            remove_idle(root, &name, &lease_path)?;
+    for (used, name, lease_path, lease) in to_remove {
+        let path = root.join(&name);
+        if lock(&lease, libc::LOCK_EX | libc::LOCK_NB).is_err() {
             continue;
         }
-        retained += 1;
+        let _lease = ExclusiveLock::from_locked(lease);
+        if !name.ends_with(".tmp")
+            && lease_path.metadata().and_then(|m| m.modified()).is_ok_and(|mtime| mtime > used)
+        {
+            continue;
+        }
+        if matches!(process_holds(&path), Ok(false)) {
+            remove_idle(root, &name, &lease_path)?;
+        }
     }
     sweep_ws_kernel_staging_in(root);
     Ok(())
@@ -1983,5 +2040,101 @@ pub(crate) mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let err = lock_exclusive_path(&link, true).err().expect("symlink lock path must fail");
         assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+    }
+
+    #[test]
+    fn prune_keeps_within_budget_and_evicts_oldest_over_budget() {
+        let project = Project::new();
+        let root = &project.0;
+        let now = SystemTime::now();
+        let retention = Retention { keep: 3, idle: Some(Duration::from_secs(3600)) };
+        let make = |name: &str, age_secs: u64| {
+            let mut w = Lease::in_project(root, name, Retention { keep: 16, idle: None });
+            w.prepare_snapshot(|dir| {
+                fs::write(dir.join("kernel.image"), name.as_bytes()).unwrap();
+            }).unwrap();
+            w.published();
+            drop(w);
+            let mtime = now - Duration::from_secs(age_secs);
+            File::options().write(true).open(root.join(format!("{name}.lease"))).unwrap().set_modified(mtime).unwrap();
+        };
+
+        make("s1", 30);
+        make("s2", 20);
+        // 1 (current "s3") + 2 unexpired <= keep (3): neither s1 nor s2 is evicted, while an abandoned .tmp is.
+        fs::create_dir_all(root.join("orphan.tmp")).unwrap();
+        drop(open_lock(&root.join("orphan.lease")).unwrap());
+        prune(root, "s3", now, retention).unwrap();
+        assert!(root.join("s1/kernel.image").is_file());
+        assert!(root.join("s2/kernel.image").is_file());
+        assert!(!root.join("orphan.tmp").exists());
+
+        // Add s4 (newest); now 1 (current "s5") + 3 unexpired > keep (3), so oldest idle (s1) is evicted.
+        make("s4", 10);
+        prune(root, "s5", now, retention).unwrap();
+        assert!(!root.join("s1").exists(), "oldest idle entry over budget must be evicted");
+        assert!(root.join("s2/kernel.image").is_file());
+        assert!(root.join("s4/kernel.image").is_file());
+    }
+
+    /// Exhaustive 64-case table over three other sets (expired/unexpired x leased/idle) with `PROJECT`
+    /// retention: every lazy shortcut in `prune` must produce the exact same surviving set as the plain
+    /// reference rule (count held sets first, then keep idle unexpired newest-first up to `keep`, drop idle expired).
+    #[test]
+    fn prune_matches_reference_retention_across_all_three_set_combinations() {
+        let now = SystemTime::now();
+        let no_prune = Retention { keep: 16, idle: None };
+        for mask in 0u8..64 {
+            let project = Project::new();
+            let mut states = [(false, false); 3];
+            let mut held_leases = Vec::new();
+            // i = 0 is newest, i = 2 is oldest within each expired/unexpired group.
+            for (i, slot) in states.iter_mut().enumerate() {
+                let bits = (mask >> (2 * i)) & 0b11;
+                let expired = (bits & 1) != 0;
+                let leased = (bits & 2) != 0;
+                *slot = (expired, leased);
+                let name = format!("s{i}");
+                let age = if expired { 7200 + (i as u64) * 60 } else { 10 + (i as u64) * 10 };
+                if leased {
+                    let mut lease = Lease::in_project(&project.0, &name, no_prune);
+                    std::fs::create_dir_all(&lease.path).unwrap();
+                    lease.published();
+                    lease
+                        .file
+                        .as_ref()
+                        .unwrap()
+                        .set_modified(now - Duration::from_secs(age))
+                        .unwrap();
+                    held_leases.push(lease);
+                } else {
+                    project.set(&name, age);
+                }
+            }
+
+            let current = project.acquire("current");
+
+            // Plain reference rule: count current + all held sets first, then newest idle unexpired up to PROJECT.keep.
+            let mut retained: usize = 1 + states.iter().filter(|&&(_, leased)| leased).count();
+            let mut expected = [false; 3];
+            for (i, &(expired, leased)) in states.iter().enumerate() {
+                if leased {
+                    expected[i] = true;
+                } else if !expired && retained < PROJECT.keep {
+                    expected[i] = true;
+                    retained += 1;
+                }
+            }
+            for (i, &want) in expected.iter().enumerate() {
+                let name = format!("s{i}");
+                assert_eq!(
+                    project.0.join(&name).is_dir(),
+                    want,
+                    "mask={mask:#08b} states={states:?} set={name} expected={want}"
+                );
+            }
+            drop(current);
+            drop(held_leases);
+        }
     }
 }

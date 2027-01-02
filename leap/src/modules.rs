@@ -2168,8 +2168,10 @@ impl Modules {
 
     /// Dependency visibility cached inside the build's binary- and input-keyed snapshot lease.
     pub(crate) fn load_cached(dir: &Path, names: &mut Names, env: &Env) -> Modules {
-        let path = dir.join(VISIBILITY_CACHE);
-        Self::cached(&path, Some(&path), dir, names, env)
+        let sidecars = crate::elab::lean_meta::TrustedCacheDirs::snapshot_sidecars(dir);
+        let read_paths: Vec<std::path::PathBuf> = sidecars.read_dirs.iter().map(|d| d.join(VISIBILITY_CACHE)).collect();
+        let write_path = sidecars.write_dir.as_deref().map(|d| d.join(VISIBILITY_CACHE));
+        Self::cached(&read_paths, write_path.as_deref(), dir, names, env)
     }
 
     /// Whether `bytes` are a visibility cache ([`VISIBILITY_CACHE`]) this binary reads, of a snapshot of the modules
@@ -2198,65 +2200,69 @@ impl Modules {
             h.update(&lean_rt::region::file_identity(&m));
         }
         let key = h.finalize();
+        let startup = crate::elab::lean_meta::TrustedCacheDirs::startup();
         let dir_name = lean_rt::native::hex(&key.as_bytes()[..16]);
-        let read_path = crate::elab::lean_meta::trusted_cache_dir()
-            .join("startup")
-            .join(&dir_name)
-            .join("module-visibility.bin");
-        let write_path = crate::elab::lean_meta::trusts_run_cache()
-            .then(|| crate::elab::lean_meta::startup_cache(&key).join("module-visibility.bin"));
-        Self::cached(&read_path, write_path.as_deref(), dir, names, env)
+        let read_paths: Vec<std::path::PathBuf> = startup
+            .read_dirs
+            .iter()
+            .map(|root| root.join(&dir_name).join("module-visibility.bin"))
+            .collect();
+        let write_path = startup.write_dir.as_deref().map(|root| {
+            crate::elab::lean_meta::prepare_startup_cache_dir(root, &key).join("module-visibility.bin")
+        });
+        Self::cached(&read_paths, write_path.as_deref(), dir, names, env)
     }
-    fn cached(read_path: &Path, write_path: Option<&Path>, dir: &Path, names: &mut Names, env: &Env) -> Modules {
-        match std::fs::read(read_path) {
-            Ok(bytes) => {
-                let flat = decode_flat_modules(&bytes).expect("dependency module visibility");
-                flat.added_names.restore(names);
-                let mut by_name = FxHashMap::with_capacity_and_hasher(flat.names.len(), Default::default());
-                for (i, &n) in flat.names.iter().enumerate() {
-                    by_name.insert(n, i as u32);
-                }
-                let by_name = by_name.into();
-                let axioms = Axioms::from_indices(flat.axioms);
-                let base_lossy_until = if Self::is_lossy_snapshot(dir) { flat.names.len() as u32 } else { 0 };
-                let lossy_stand_ins = Self::read_lossy_modules(dir, &by_name, names).into();
-                Modules {
-                    current: None, closures: Default::default(), headers: Default::default(), server: Default::default(),
-                    names: flat.names.into(), by_name, imports: flat.imports.into(),
-                    is_module: flat.is_module.into(), of_const: flat.of_const.into(), by_module: flat.by_module,
-                    form: flat.form.into(), axioms, adopted: flat.adopted.into(), adopted_bits: flat.adopted_bits.into(),
-                    base_lossy_until, lossy_stand_ins, adopted_exact_ty: Default::default(),
-                    state_gen: next_module_id(), graph_gen: next_module_id(),
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let first = names.len();
-                let modules = Self::read(dir, names, env);
-                let added_names = NameDelta::capture(names, first);
-                let axioms: Vec<u32> = modules.axioms.keys().collect();
-                let flat_bytes = encode_flat_modules(
-                    &added_names,
-                    &modules.names,
-                    &modules.imports,
-                    &modules.is_module,
-                    &modules.of_const,
-                    &modules.form,
-                    &axioms,
-                    &modules.by_module,
-                    &modules.adopted,
-                    &modules.adopted_bits,
-                );
-                // Without it the next process reads the modules again, as when a pruning process removed the directory meanwhile.
-                if let Some(path) = write_path && !crate::build::output::skip_cache_writes() {
-                    match crate::env::replace(path, &flat_bytes) {
-                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => crate::build::output::cache_failure(path, e),
-                        _ => {}
+    fn cached(read_paths: &[std::path::PathBuf], write_path: Option<&Path>, dir: &Path, names: &mut Names, env: &Env) -> Modules {
+        for path in read_paths {
+            match std::fs::read(path) {
+                Ok(bytes) => {
+                    let flat = decode_flat_modules(&bytes).expect("dependency module visibility");
+                    flat.added_names.restore(names);
+                    let mut by_name = FxHashMap::with_capacity_and_hasher(flat.names.len(), Default::default());
+                    for (i, &n) in flat.names.iter().enumerate() {
+                        by_name.insert(n, i as u32);
                     }
+                    let by_name = by_name.into();
+                    let axioms = Axioms::from_indices(flat.axioms);
+                    let base_lossy_until = if Self::is_lossy_snapshot(dir) { flat.names.len() as u32 } else { 0 };
+                    let lossy_stand_ins = Self::read_lossy_modules(dir, &by_name, names).into();
+                    return Modules {
+                        current: None, closures: Default::default(), headers: Default::default(), server: Default::default(),
+                        names: flat.names.into(), by_name, imports: flat.imports.into(),
+                        is_module: flat.is_module.into(), of_const: flat.of_const.into(), by_module: flat.by_module,
+                        form: flat.form.into(), axioms, adopted: flat.adopted.into(), adopted_bits: flat.adopted_bits.into(),
+                        base_lossy_until, lossy_stand_ins, adopted_exact_ty: Default::default(),
+                        state_gen: next_module_id(), graph_gen: next_module_id(),
+                    };
                 }
-                modules
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => panic!("{}: {e}", path.display()),
             }
-            Err(e) => panic!("{}: {e}", read_path.display()),
         }
+        let first = names.len();
+        let modules = Self::read(dir, names, env);
+        if let Some(path) = write_path && !crate::build::output::skip_cache_writes() {
+            let added_names = NameDelta::capture(names, first);
+            let axioms: Vec<u32> = modules.axioms.keys().collect();
+            let flat_bytes = encode_flat_modules(
+                &added_names,
+                &modules.names,
+                &modules.imports,
+                &modules.is_module,
+                &modules.of_const,
+                &modules.form,
+                &axioms,
+                &modules.by_module,
+                &modules.adopted,
+                &modules.adopted_bits,
+            );
+            // Without it the next process reads the modules again, as when a pruning process removed the directory meanwhile.
+            match crate::env::replace(path, &flat_bytes) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => crate::build::output::cache_failure(path, e),
+                _ => {}
+            }
+        }
+        modules
     }
     /// Dependency axiom views are made only as the modules read them.
     fn read(dir: &Path, names: &mut Names, env: &Env) -> Modules {
