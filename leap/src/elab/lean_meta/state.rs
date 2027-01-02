@@ -1196,6 +1196,22 @@ impl<C: Core> Sync<C> {
     }
 
     /// Forget everything of the declaration.
+    /// Whether no Lean code holds any non-empty synchronized `MetavarContext` or active simp run.
+    pub(crate) fn has_no_live_mctxs_readonly(&self) -> bool {
+        self.runs.is_empty()
+            && self.floors.is_empty()
+            && self.live_versions.iter().all(|&i| {
+                let v = &self.versions[i];
+                v.is_empty || v.obj.as_ref().is_none_or(|o| !held(o.borrow().erase()))
+            })
+            && self.held.values().all(|v| v.is_empty || !held(v.context().erase()))
+    }
+
+    pub(crate) fn has_no_live_mctxs(&mut self) -> bool {
+        self.compressed.clear();
+        self.has_no_live_mctxs_readonly()
+    }
+
     pub fn end_declaration(&mut self) {
         debug_assert!(self.runs.is_empty(), "a native simp run's callback context outlives its run");
         debug_assert!(self.floors.is_empty(), "an active callback floor outlives its declaration");

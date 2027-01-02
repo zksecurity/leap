@@ -839,7 +839,7 @@ private abbrev UnannotatedLoopIn :=
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Bool × Option nbe.Failure ×
+      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Option nbe.ProbeAbort × Option nbe.Failure ×
   inductive.Gadgets × U32 × inductive.Gadgets × U32
 
 private theorem inductive_unannotated_loop_flat_src
@@ -855,7 +855,7 @@ private theorem inductive_unannotated_loop_flat_src
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
     (o2 : Option U32)
-    (b4 : Bool) (o3 : Option nbe.Failure) (g : inductive.Gadgets) (ty : U32)
+    (b4 : Option nbe.ProbeAbort) (o3 : Option nbe.Failure) (g : inductive.Gadgets) (ty : U32)
     (gadgets : inductive.Gadgets) (e1 : U32) {out : U32}
     {own : Option InputId} {q rest : Cursor pureSignature}
     (ht : TermStoreWF t.scope)

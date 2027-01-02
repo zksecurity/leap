@@ -7,6 +7,7 @@
 //! another type or value or be gone, and code may be another: what looks one of them up or runs it asks for its name. An
 //! added declaration that does something when it is imported is refused.
 use crate::artifact::{Artifact, Section};
+use crate::elab::lean_meta::EXTRA_CONST_NAMES_EXT;
 use crate::env::{Const, Kind, LazyExpr, Store};
 use crate::expr::{E, Expr};
 use crate::name::{Name, Names};
@@ -33,9 +34,10 @@ pub(crate) const MODULE_DOCS: &str = "_private.Lean.DocString.Extension.0.Lean.m
 const RANGES: &str = "Lean.declRangeExt";
 /// The extension of the namespaces, by name. Lean code that gets its state gets all of them.
 pub(crate) const NAMESPACES: &str = "_private.Lean.Namespace.0.Lean.namespacesExt";
-/// Extensions of the compiler that hold the code of declarations and what follows from it, under the name of the code.
-const CODE: [&str; 6] = ["Lean.IR.declMapExt", "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
-    "Lean.Compiler.LCNF.specExtension", "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt"];
+/// Extensions of the compiler that hold the code of declarations and what follows from it, under the name of the code. The last is the list of
+/// those names, of which Lean code that reads it gets all.
+const CODE: [&str; 7] = ["Lean.IR.declMapExt", "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
+    "Lean.Compiler.LCNF.specExtension", "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt", EXTRA_CONST_NAMES_EXT];
 /// The extension of the matchers, by name. Lean code that gets its state gets all of them.
 pub(crate) const MATCHERS: &str = "Lean.Meta.Match.Extension.extension";
 /// The extensions of the functions defined by recursion, by name.
@@ -69,7 +71,7 @@ const BY_NAME: [&str; 49] = [
 /// Whether the entries of extension `ext` are those of declarations or namespaces and are only asked for by their names, unless Lean
 /// code gets them whole.
 pub(crate) fn is_by_name(ext: &str) -> bool {
-    matches!(ext, NAMESPACES | MATCHERS) || THEOREM_EXTS.contains(&ext) || BY_NAME.contains(&ext)
+    matches!(ext, NAMESPACES | MATCHERS | EXTRA_CONST_NAMES_EXT) || THEOREM_EXTS.contains(&ext) || BY_NAME.contains(&ext)
 }
 
 /// What an importer has of a module: what the module exports, with all of its code, or everything (`import all`, and a file outside the
@@ -376,7 +378,8 @@ pub(crate) fn changes(old: &Build, new: &Build, level: Level) -> Result<Changes,
     };
     // The printed names of the module's code, in the order of the table that has it, which is compared below.
     for (module, entries) in [(&old_module, &old_entries), (&new_module, &new_entries)] {
-        let printed: Vec<Value> = table(&entries[0], CODE[0]).into_iter().flat_map(elements).filter_map(key).map(|name| Value::String(lean_rt::name::to_string(name))).collect();
+        let printed: Vec<Value> = table(&entries[0], CODE[0]).into_iter().flat_map(elements).filter_map(key)
+            .map(|name| Value::String(String::from_utf8_lossy(&crate::elab::lean_meta::code_name_text(name.erase())).into_owned())).collect();
         if module.get("ir_decls").and_then(Value::as_array).map_or(&[][..], Vec::as_slice) != printed { return Err("the list of the module's code".into()); }
     }
     for field in old_module.keys().chain(new_module.keys()).collect::<BTreeSet<_>>() {

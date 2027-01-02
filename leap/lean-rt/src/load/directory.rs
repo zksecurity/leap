@@ -277,7 +277,12 @@ pub(crate) struct Regions {
 
 impl Regions {
     pub(crate) fn new(images: &Images) -> Self {
-        let ordered: Vec<_> = images.modules().iter().flat_map(|m| [m.ir_sig.unwrap_or(m.ir), m.ir]).collect();
+        let ordered: Vec<_> = (0..images.modules().len())
+            .flat_map(|i| {
+                let ir = images.ir(i);
+                [images.modules()[i].ir_sig.unwrap_or(ir), ir]
+            })
+            .collect();
         let mut by_address: Vec<_> = (0..ordered.len()).collect();
         by_address.sort_unstable_by_key(|&i| (ordered[i].begin, i));
         Self { ordered, by_address }
@@ -308,6 +313,15 @@ fn resolve_location(regions: &[Region], region: u32, offset: u64) -> Option<Ref<
     r.object_at(off, 16)
 }
 
+fn resolve_location_lazy(images: &Images, region: u32, offset: u64) -> Option<Ref<'static>> {
+    if region == u32::MAX {
+        return (offset == 1).then_some(Ref::scalar(0));
+    }
+    let r = images.ir_slot((region / 2) as usize, (region & 1) == 0)?;
+    let off = usize::try_from(offset).ok()?;
+    r.object_at(off, 16)
+}
+
 pub(super) const FLAT_ROW_BYTES: usize = 32;
 const DIRECTORY_FORMAT_VERSION: u32 = 5;
 
@@ -322,7 +336,7 @@ const BINDING_EXPAND: u32 = 4 << BINDING_SHIFT;
 /// Read-only `mmap`ped view of `ir-rows-*.bin` backing lazy chunked [`Functions`] decoding.
 pub(crate) struct MappedRows {
     rows: Bytes,
-    regions: Box<[Region]>,
+    images: Images,
     sig_table: u16,
     signatures: &'static [u8],
     len: usize,
@@ -331,6 +345,12 @@ pub(crate) struct MappedRows {
 }
 
 impl MappedRows {
+    /// Underlying imported images backing deferred IR region resolution.
+    #[inline]
+    pub(crate) fn images(&self) -> &Images {
+        &self.images
+    }
+
     /// Restrict decoded IR declarations to images marked `true` in `mask`.
     pub(crate) fn set_allowed_modules(&mut self, mask: Box<[bool]>) {
         self.allowed_modules = Some(mask);
@@ -361,7 +381,7 @@ impl MappedRows {
 
     #[inline]
     fn resolve_raw(&self, region: u32, offset: u64) -> Option<Ref<'static>> {
-        resolve_location(&self.regions, region, offset)
+        resolve_location_lazy(&self.images, region, offset)
     }
 
     #[inline]
@@ -376,6 +396,34 @@ impl MappedRows {
             .expect("IR decl name")
     }
 
+    #[inline(always)]
+    pub(crate) fn has_decl_at(&self, id: usize) -> bool {
+        let base = id * FLAT_ROW_BYTES;
+        let chunk = &self.rows[base..base + FLAT_ROW_BYTES];
+        let region = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        self.is_allowed_region(region)
+    }
+
+    /// `(module_idx, decl_offset)` for row `id` when backed by a module IR region (not `.ir.sig` or scalar),
+    /// without mapping deferred `Section::Ir`.
+    #[inline(always)]
+    pub(crate) fn decl_location_at(&self, id: usize) -> Option<(usize, u32)> {
+        let base = id * FLAT_ROW_BYTES;
+        let chunk = &self.rows[base..base + FLAT_ROW_BYTES];
+        let region = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        if region == u32::MAX || !self.is_allowed_region(region) {
+            return None;
+        }
+        let module_idx = (region / 2) as usize;
+        // `.ir.sig` (even slot when `ir_sig` is present) has a separate base address; only match
+        // main IR region slots directly by offset.
+        if (region & 1) == 0 && self.images.modules().get(module_idx).is_some_and(|m| m.ir_sig.is_some()) {
+            return None;
+        }
+        let offset = u64::from_le_bytes([chunk[16], chunk[17], chunk[18], chunk[19], chunk[20], chunk[21], chunk[22], chunk[23]]);
+        u32::try_from(offset).ok().map(|off| (module_idx, off))
+    }
+
     #[inline]
     pub(crate) fn decl_addr_at(&self, id: usize) -> Option<usize> {
         let base = id * FLAT_ROW_BYTES;
@@ -388,7 +436,8 @@ impl MappedRows {
         Some(if region == u32::MAX {
             offset as usize
         } else {
-            self.regions[region as usize].begin + offset as usize
+            let r = self.images.ir_slot((region / 2) as usize, (region & 1) == 0)?;
+            r.begin + offset as usize
         })
     }
 
@@ -743,7 +792,7 @@ impl Cache {
         if !self.no_first_order || im.startup_search_dirs.is_empty() {
             return None;
         }
-        let fps: Vec<[u8; 32]> = im.modules().iter().map(|m| m.ir.fingerprint).collect();
+        let fps: Vec<[u8; 32]> = im.modules().iter().map(|m| m.ir_fingerprint()).collect();
         let mut best: Option<(usize, PathBuf, Directory)> = None;
         let try_candidate = |cand: PathBuf, expected_key: Option<blake3::Hash>, best: &mut Option<(usize, PathBuf, Directory)>| {
             let Ok(data) = std::fs::read(&cand) else { return false };
@@ -922,14 +971,13 @@ impl Cache {
     /// untouched, when one is not a name.
     fn install<H: Host>(rt: &mut Rt<H>, im: &Images, parts: Parts<'_>) -> bool {
         let n = parts.rows.len() / FLAT_ROW_BYTES;
-        let regions = Regions::new(im).ordered.into_boxed_slice();
         let mut registered = FxHashMap::with_capacity_and_hasher(parts.registered_ids.len(), Default::default());
         for &id in parts.registered_ids {
             let base = (id as usize) * FLAT_ROW_BYTES;
             let chunk = &parts.rows[base..base + FLAT_ROW_BYTES];
             let name_region = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
             let name_offset = u64::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14], chunk[15]]);
-            let Some(raw_name) = resolve_location(&regions, name_region, name_offset) else { return false };
+            let Some(raw_name) = resolve_location_lazy(im, name_region, name_offset) else { return false };
             let Ok(name) = raw_name.downcast::<crate::views::Name>() else { return false };
             registered.insert(id, rt.registered_kind(name));
         }
@@ -937,7 +985,7 @@ impl Cache {
         let sig_table = crate::ir::register_packed_signatures(parts.signatures);
         let mapped = MappedRows {
             rows: parts.rows,
-            regions,
+            images: im.clone(),
             sig_table,
             signatures: parts.signatures,
             len: n,
@@ -976,7 +1024,7 @@ impl Cache {
         let prefix_fns = base.map_or(0, |b| b.fns);
         debug_assert_eq!(rt.fns.len(), prefix_fns);
         let Some((sig_hash, sig_len)) =
-            write_sidecar_parts(&self.path, "ir-signatures", &[base.map_or(&[][..], |b| b.signatures), &scanned.signatures])?
+            write_sidecar_parts(&self.path, "ir-signatures", &[base.map_or(&[][..], |b| b.signatures), &scanned.signatures])
         else {
             return Ok(None);
         };
@@ -1012,7 +1060,7 @@ impl Cache {
         let sig_table = crate::ir::register_packed_signatures(signatures);
         let mapped = MappedRows {
             rows: Bytes::Own(rows.clone()),
-            regions: Regions::new(im).ordered.into_boxed_slice(),
+            images: im.clone(),
             sig_table,
             signatures,
             len: n,
@@ -1107,41 +1155,41 @@ impl Cache {
                 encode_flat_row(&mut new_rows_bytes, name, declaration, binding, sig);
             }
         }
-        let Some(signatures) = write_sidecar_parts(&self.path, "ir-signatures", &[prefix_sig, &new_packed])? else {
+        let Some(signatures) = write_sidecar_parts(&self.path, "ir-signatures", &[prefix_sig, &new_packed]) else {
             return Ok(None);
         };
         drop(new_packed);
         let mut registered_ids = base.map_or_else(Vec::new, |b| b.registered_ids.to_vec());
         let rows_file = if rt.fns.changed_is_empty() {
-            let Some(file) = write_sidecar_parts(&self.path, "ir-rows", &[prefix_rows, &new_rows_bytes])? else {
+            let Some(file) = write_sidecar_parts(&self.path, "ir-rows", &[prefix_rows, &new_rows_bytes]) else {
                 return Ok(None);
             };
             file
         } else {
             let patched_prefix;
             (patched_prefix, registered_ids) = patch_rows(rt, prefix_rows, registered_ids)?;
-            let Some(file) = write_sidecar_parts(&self.path, "ir-rows", &[&patched_prefix, &new_rows_bytes])? else {
+            let Some(file) = write_sidecar_parts(&self.path, "ir-rows", &[&patched_prefix, &new_rows_bytes]) else {
                 return Ok(None);
             };
             file
         };
         drop(new_rows_bytes);
         registered_ids.extend(added_registered_ids);
-        let Some(hashes_file) = write_sidecar_parts(&self.path, "ir-hashes", &[prefix_hashes, &new_hashes_bytes])? else {
+        let Some(hashes_file) = write_sidecar_parts(&self.path, "ir-hashes", &[prefix_hashes, &new_hashes_bytes]) else {
             return Ok(None);
         };
         let slots_file = {
             let (slots_bytes, slots_id_mask) = FunctionIndex::extended_bytes(
                 base.map(|b| (b.slots, b.slots_id_mask)), prefix_fns, prefix_hashes, &new_hashes, &new_hashes_bytes,
             );
-            let Some((hash, len)) = write_sidecar_parts(&self.path, "ir-slots", &[&slots_bytes])? else {
+            let Some((hash, len)) = write_sidecar_parts(&self.path, "ir-slots", &[&slots_bytes]) else {
                 return Ok(None);
             };
             (hash, len, slots_id_mask)
         };
         drop(new_hashes_bytes);
         drop(new_hashes);
-        let modules: Vec<[u8; 32]> = im.modules().iter().map(|m| m.ir.fingerprint).collect();
+        let modules: Vec<[u8; 32]> = im.modules().iter().map(|m| m.ir_fingerprint()).collect();
         let dir = Directory {
             version: DIRECTORY_FORMAT_VERSION,
             modules,
@@ -1170,15 +1218,9 @@ impl Cache {
             file.write_all(&payload)?;
             std::fs::rename(&tmp, &self.path)
         };
-        match write() {
-            // A pruning process may have removed the directory meanwhile: the next process then links the images again.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => {
-                let _ = std::fs::remove_file(tmp);
-                return Err(e.into());
-            }
-            Ok(()) => {}
-        }
+        // A pruning process may have removed the directory meanwhile, or the disk is full: the next process then links the
+        // images again.
+        if write().is_err() { let _ = std::fs::remove_file(tmp); }
         Ok(Some(dir))
     }
 }
@@ -1220,7 +1262,9 @@ fn sidecar_path_beside(dir_path: &std::path::Path, prefix: &str, hash: &[u8; 32]
     dir_path.with_file_name(format!("{prefix}-{name}.bin"))
 }
 
-fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]) -> Result<Option<([u8; 32], u64)>, Error> {
+/// Write a sidecar of `parts` beside `dir_path`, unless it is there: its hash and length. `None` when it can't be written, as in a
+/// directory that a pruning process removed, or on a full disk.
+fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]) -> Option<([u8; 32], u64)> {
     let mut hasher = blake3::Hasher::new();
     let mut len = 0u64;
     for part in parts {
@@ -1229,7 +1273,7 @@ fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]
     }
     let hash = *hasher.finalize().as_bytes();
     let path = sidecar_path_beside(dir_path, prefix, &hash);
-    if !path.exists() {
+    if !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == len) {
         let tmp = path.with_extension(format!("{}.tmp", leap_sys::fs::unique_name()));
         let write = || -> io::Result<()> {
             let mut file = std::fs::File::create(&tmp)?;
@@ -1238,18 +1282,16 @@ fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]
                     file.write_all(part)?;
                 }
             }
+            // A full disk can show only here.
+            file.sync_data()?;
             std::fs::rename(&tmp, &path)
         };
-        match write() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => {
-                let _ = std::fs::remove_file(tmp);
-                return Err(e.into());
-            }
-            Ok(()) => {}
+        if write().is_err() {
+            let _ = std::fs::remove_file(tmp);
+            return None;
         }
     }
-    Ok(Some((hash, len)))
+    Some((hash, len))
 }
 
 /// Map a content-addressed read-only sidecar file of exact length `len` for the process.

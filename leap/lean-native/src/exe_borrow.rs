@@ -199,13 +199,15 @@ pub fn borrow_worker_sym(name: &ExeName, summary: BorrowWorkerSummary) -> String
 /// either `lean.h` (`exe_lean_h.rs`) or `libleanrt.a`, performs no IO/blocking/non-OOM panic
 /// side effects, and cannot observe object drop timing. No prefix matching is used.
 ///
-/// Format: `(lean_name_hint, c_sym, purity_reason)`.
+/// Format: `(doc_hint, c_sym, purity_reason)`. Matching is by `c_sym` only; `doc_hint` is
+/// documentation naming the corresponding Lean `@[extern]` declaration (or `"lean.h"` for C-only
+/// helpers in `lean.h`).
 pub const PURE_TOTAL_C_EXTERNS: &[(&str, &str, &str)] = &[
     // String read-only comparisons, lengths, hashes, and UTF-8 accessors (total, no mutation/panic).
     ("String.decEq", "lean_string_dec_eq", "compares string bytes only"),
-    ("String.beq", "lean_string_eq", "compares string bytes only"),
-    ("String.decLt", "lean_string_dec_lt", "lexicographic byte compare only"),
-    ("String.lt", "lean_string_lt", "lexicographic byte compare only"),
+    ("lean.h", "lean_string_eq", "compares string bytes only"),
+    ("String.decidableLT", "lean_string_dec_lt", "lexicographic byte compare only"),
+    ("lean.h", "lean_string_lt", "lexicographic byte compare only"),
     ("String.length", "lean_string_length", "reads string m_length field"),
     ("String.utf8ByteSize", "lean_string_utf8_byte_size", "reads string m_size field"),
     ("String.hash", "lean_string_hash", "hashes string bytes only"),
@@ -216,9 +218,9 @@ pub const PURE_TOTAL_C_EXTERNS: &[(&str, &str, &str)] = &[
     ("String.next", "lean_string_utf8_next", "advances byte offset by UTF-8 char width"),
     ("String.next'", "lean_string_utf8_next_fast", "advances valid byte offset by UTF-8 char width"),
     ("String.prev", "lean_string_utf8_prev", "steps byte offset back one UTF-8 char"),
-    ("String.getByteFast", "lean_string_get_byte_fast", "reads single byte at valid offset"),
-    ("String.ugetByteFast", "lean_string_uget_byte_fast", "reads single byte at valid USize offset"),
-    ("String.memcmp", "lean_string_memcmp", "compares byte slices only"),
+    ("String.Internal.getUTF8Byte", "lean_string_get_byte_fast", "reads single byte at valid offset"),
+    ("String.Internal.ugetUTF8Byte", "lean_string_uget_byte_fast", "reads single byte at valid USize offset"),
+    ("String.Slice.Pattern.Internal.memcmpStr", "lean_string_memcmp", "compares byte slices only"),
     // Nat pure total arithmetic, bitwise ops, comparisons, and hashes (excludes shiftl/shiftr/pow
     // which call `lean_internal_panic` on >32-bit exponents in Lean 4.37 `object.cpp`).
     ("Nat.decEq", "lean_nat_dec_eq", "pure Nat equality"),
@@ -236,7 +238,7 @@ pub const PURE_TOTAL_C_EXTERNS: &[(&str, &str, &str)] = &[
     ("Nat.xor", "lean_nat_lxor", "pure bitwise Nat XOR"),
     ("Nat.gcd", "lean_nat_gcd", "pure Nat GCD"),
     ("Nat.log2", "lean_nat_log2", "pure Nat log2"),
-    ("Nat.hash", "lean_nat_hash", "pure Nat hash"),
+    ("Lean.Literal.natHash", "lean_nat_hash", "pure Nat hash"),
     ("Int.ofNat", "lean_nat_to_int", "pure Nat to Int conversion"),
     // Int pure total arithmetic and comparisons.
     ("Int.decEq", "lean_int_dec_eq", "pure Int equality"),
@@ -246,9 +248,9 @@ pub const PURE_TOTAL_C_EXTERNS: &[(&str, &str, &str)] = &[
     ("Int.add", "lean_int_add", "pure Int addition"),
     ("Int.sub", "lean_int_sub", "pure Int subtraction"),
     ("Int.mul", "lean_int_mul", "pure Int multiplication"),
-    ("Int.div", "lean_int_div", "pure total Int tdiv"),
+    ("Int.tdiv", "lean_int_div", "pure total Int tdiv"),
     ("Int.divExact", "lean_int_div_exact", "pure total exact Int div"),
-    ("Int.mod", "lean_int_mod", "pure total Int tmod"),
+    ("Int.tmod", "lean_int_mod", "pure total Int tmod"),
     ("Int.ediv", "lean_int_ediv", "pure total Int ediv"),
     ("Int.emod", "lean_int_emod", "pure total Int emod"),
     ("Int.neg", "lean_int_neg", "pure Int negation"),
@@ -258,27 +260,27 @@ pub const PURE_TOTAL_C_EXTERNS: &[(&str, &str, &str)] = &[
     ("Array.size", "lean_array_get_size", "reads array m_size field"),
     ("Array.usize", "lean_array_size", "reads array m_size field as USize"),
     ("Array.uget", "lean_array_uget", "reads in-bounds array element and increments its RC"),
-    ("Array.fget", "lean_array_fget", "reads in-bounds array element and increments its RC"),
+    ("Array.getInternal", "lean_array_fget", "reads in-bounds array element and increments its RC"),
     ("Array.ugetBorrowed", "lean_array_uget_borrowed", "reads in-bounds array element borrowed"),
-    ("Array.fgetBorrowed", "lean_array_fget_borrowed", "reads in-bounds array element borrowed"),
+    ("Array.getInternalBorrowed", "lean_array_fget_borrowed", "reads in-bounds array element borrowed"),
     ("ByteArray.size", "lean_byte_array_size", "reads scalar array m_size field"),
     ("ByteArray.usize", "lean_sarray_size", "reads scalar array m_size field as USize"),
     ("ByteArray.uget", "lean_byte_array_uget", "reads in-bounds byte element"),
-    ("ByteArray.fget", "lean_byte_array_fget", "reads in-bounds byte element"),
+    ("ByteArray.get", "lean_byte_array_fget", "reads in-bounds byte element"),
     ("ByteArray.hash", "lean_byte_array_hash", "hashes byte array contents"),
     ("ByteArray.decEq", "lean_sarray_dec_eq", "compares scalar array bytes"),
-    ("ByteArray.decLt", "lean_byte_array_dec_lt", "lexicographic byte array compare"),
-    ("ByteArray.lt", "lean_byte_array_lt", "lexicographic byte array compare"),
+    ("ByteArray.decidableLT", "lean_byte_array_dec_lt", "lexicographic byte array compare"),
+    ("lean.h", "lean_byte_array_lt", "lexicographic byte array compare"),
     ("FloatArray.size", "lean_float_array_size", "reads float array m_size field"),
     ("FloatArray.uget", "lean_float_array_uget", "reads in-bounds float element"),
-    ("FloatArray.fget", "lean_float_array_fget", "reads in-bounds float element"),
+    ("FloatArray.get", "lean_float_array_fget", "reads in-bounds float element"),
     // Lean Name/Expr read-only structural comparisons & hashes (in `libleancpp`; `lean_expr_eqv`,
     // `lean_expr_equal`, `lean_name_hash`, and `lean_name_hash_ptr` can raise on deeply nested
     // terms, so they are not strictly total on unbounded depth, but they perform no exclusivity
     // tests, mutations, or drop-timing observations).
     ("Lean.Name.beq", "lean_name_eq", "compares Name structure only"),
     ("Lean.Name.hash", "lean_name_hash", "reads cached Name hash (no exclusivity/drop effect)"),
-    ("Lean.Name.hashPtr", "lean_name_hash_ptr", "reads cached Name hash (no exclusivity/drop effect)"),
+    ("lean.h", "lean_name_hash_ptr", "reads cached Name hash (no exclusivity/drop effect)"),
     ("Lean.Expr.eqv", "lean_expr_eqv", "compares Expr structure only (no exclusivity/drop effect)"),
     ("Lean.Expr.equal", "lean_expr_equal", "compares Expr structure and binder info (no exclusivity/drop effect)"),
     ("Lean.Expr.hash", "lean_expr_hash", "reads cached Expr hash"),
@@ -296,10 +298,9 @@ pub const PURE_TOTAL_C_EXTERNS: &[(&str, &str, &str)] = &[
     ("Bool.toInt32", "lean_bool_to_int32", "pure Bool to Int32"),
     ("Bool.toInt64", "lean_bool_to_int64", "pure Bool to Int64"),
     ("Bool.toISize", "lean_bool_to_isize", "pure Bool to ISize"),
-    ("UInt64.mixHash", "lean_uint64_mix_hash", "pure 64-bit hash mixing"),
-    ("USize.mixHash", "lean_usize_mix_hash", "pure pointer-size hash mixing"),
-    ("Std.HashMap.mkIdx", "lean_hashmap_mk_idx", "pure bitmask index computation"),
-    ("Std.HashSet.mkIdx", "lean_hashset_mk_idx", "pure bitmask index computation"),
+    ("mixHash", "lean_uint64_mix_hash", "pure 64-bit hash mixing"),
+    ("lean.h", "lean_hashmap_mk_idx", "pure bitmask index computation"),
+    ("lean.h", "lean_hashset_mk_idx", "pure bitmask index computation"),
     // UInt8 pure scalar ops.
     ("UInt8.ofNat", "lean_uint8_of_nat", "pure Nat to UInt8 truncation"),
     ("UInt8.toNat", "lean_uint8_to_nat", "pure UInt8 to Nat boxing"),

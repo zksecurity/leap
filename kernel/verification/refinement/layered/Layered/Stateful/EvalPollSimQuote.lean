@@ -1293,7 +1293,7 @@ private theorem diagnostic_context_call_mut_loop_tok (tok₀ : limits.CancelToke
     (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
-    (pr : Option U32) (ab : Bool)
+    (pr : Option U32) (ab : Option nbe.ProbeAbort)
       (fl : Option nbe.Failure) (i : Usize) (ty : U32) (vo : Option U32)
       (i' : Usize) (ty' : U32) (vo' : Option U32) (idx : U32)
       (it : core.slice.iter.Iter (U32 × U32)) (out : Option U32),

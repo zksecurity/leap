@@ -166,7 +166,7 @@ theorem whnf_walk_loop0_stepP {W : World} {cl : PureClosures} {own : Option Inpu
               obtain ⟨_, _, call⟩ := bind_eq_ok call
               obtain ⟨⟨f, _⟩, fail, call⟩ := bind_eq_ok call
               cases Result.ok_injective call
-              have aborted : EnginePost W J Δ dst { dst with aborted := true } J :=
+              have aborted : EnginePost W J Δ dst { dst with aborted := some .Cycle } J :=
                 post.inv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl post.inv.trialEvals
               exact now.state.failure (post.trans (aborted.trans (EnginePost.of_fail aborted.inv fail)))
                 (FailureIn.of_plain (fail_from_diag_plain fail))

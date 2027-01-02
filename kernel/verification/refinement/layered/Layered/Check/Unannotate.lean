@@ -97,16 +97,16 @@ theorem unannotated_loop_ok :
     (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × Std.U32))
-    (o1 : Option Std.U32) (b4 : Bool) (fl : Option nbe.Failure) (g : inductive.Gadgets) (ty : Std.U32) (gadgets : inductive.Gadgets)
+    (o1 : Option Std.U32) (abort : Option nbe.ProbeAbort) (fl : Option nbe.Failure) (g : inductive.Gadgets) (ty : Std.U32) (gadgets : inductive.Gadgets)
       (e1 : Std.U32) (r : U32),
-      inductive.unannotated_loop t e c s v v1 v2 t1 t2 v3 i b k cf o b1 nativeMode wideInference wideRemaining wanted i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o1 b4 fl g ty
+      inductive.unannotated_loop t e c s v v1 v2 t1 t2 v3 i b k cf o b1 nativeMode wideInference wideRemaining wanted i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o1 abort fl g ty
         gadgets e1 = Result.ok r →
       TermStoreWF t.scope → ∀ raw, RawTermDenotes (termCell t.scope) e1 raw →
         ∃ raw', RawTermDenotes (termCell t.scope) r raw' ∧
           Unannotates gadgets.unary.val gadgets.binary.val raw raw' := by
   partial_induct inductive.unannotated_loop
   intro loop ih t e c s v v1 v2 t1 t2 v3 i b k cf o b1 nativeMode wideInference wideRemaining wanted i1 i2 i3 b2 a b3 i4
-    v4 threshold region fps keys closures spineSearch retry o1 b4 fl g ty gadgets e1 r h hw raw hr
+    v4 threshold region fps keys closures spineSearch retry o1 abort fl g ty gadgets e1 r h hw raw hr
   have hstop : e1 = r → Unannotates gadgets.unary.val gadgets.binary.val raw raw → ∃ raw', RawTermDenotes (termCell t.scope) r raw' ∧
       Unannotates gadgets.unary.val gadgets.binary.val raw raw' := fun h hu => ⟨raw, h ▸ hr, hu⟩
   simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at h

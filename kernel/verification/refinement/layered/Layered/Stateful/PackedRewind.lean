@@ -37,7 +37,7 @@ private theorem arenaCell_below_same_base {T : Type} [ArenaRecord T] {a b : veri
     (k := 0) (by simp [baseOnly, alloc.vec.Vec.new]) i inside
   exact scratch.symm.trans entry
 
-private theorem truncate_flat_at_checkpoint {T : Type} [ArenaRecord T]
+theorem truncate_flat_at_checkpoint {T : Type} [ArenaRecord T]
     {entry built out : verified_arena.Arena T} {n : Usize}
     (aOK : ArenaWF entry) (bOK : ArenaWF built) (flat : built.base.flat = entry.base.flat)
     (bound : entry.base.len.val ≤ n.val)

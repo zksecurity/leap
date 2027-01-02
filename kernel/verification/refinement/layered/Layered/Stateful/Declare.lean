@@ -1083,7 +1083,7 @@ theorem insert_decl_core_phys {s s' : parse.Input} {rows : U32 → Option env.De
   obtain ⟨absent, table, names, nameMap, keys, intern⟩ := env_insert_rows phys.envRows ins
   obtain ⟨flat, holders, ledger, undo, compact, _⟩ := env_insert_backing ins
   have unleased : Unleased s' := by
-    simpa only [Unleased, terms, names, keys, holders, ledger, undo] using phys.unleased
+    simpa only [Unleased, terms, names, keys, holders, ledger, undo] using (show Unleased s from phys.unleased)
   obtain ⟨extend, core, frame⟩ := phys.of_decl_update table terms names nameMap keys intern flat
     compact deps unleased handlesOK namesOK quotValid
   exact ⟨core, extend, frame, absent⟩
