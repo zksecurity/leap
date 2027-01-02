@@ -502,7 +502,7 @@ fn declaration_indices_survive_partial_and_nested_projections() {
             };
             let outer_hole = hole(&mut rt.elab().m);
             // The outer hole arrives with its index. The next native hole is undone before projection.
-            rt.elab().m.set_lean_decl(0, 0, 0);
+            rt.elab().m.set_lean_decl(0, crate::name::Name::ANON, 0, 0);
             rt.elab().m.redeclare_lmvar(0, 0, 0);
             rt.host.sync.expr_indices.lean_declared(0, 0);
             rt.host.sync.level_indices.lean_declared(0, 0);
@@ -2882,6 +2882,32 @@ fn a_user_name_means_the_goal_that_leans_table_has() {
         let alone = add_expr_decl(base.clone(), a.borrow(), decl(&tag, 0));
         sync(rt, alone.borrow()).unwrap();
         assert_eq!(rt.elab().m.find_user_mvar(native), id(rt, &a));
+        // The same before the first synchronization, and a table that changes alone.
+        sync(rt, base.borrow()).unwrap();
+        let other = Obj::<lean::Name>::of_str("other");
+        let named = add_decl_of(alone.clone(), a.borrow(), decl(&other, 0));
+        sync(rt, named.borrow()).unwrap();
+        let holders = |rt: &mut Rt<MetaHost<crate::meta::Meta>>| ["tag", "other"].map(|n| { let n = rt.elab().m.st.names.of(n); rt.elab().m.find_user_mvar(n) });
+        assert_eq!(holders(rt), [id(rt, &a), None]);
+        let dropped = erase_user_name(named.clone(), tag.borrow());
+        sync(rt, dropped.borrow()).unwrap();
+        assert_eq!(holders(rt), [None, None]);
+        let moved = add_user_name(dropped, other, a.borrow());
+        sync(rt, moved.borrow()).unwrap();
+        assert_eq!(holders(rt), [None, id(rt, &a)]);
+        // A goal that only the engine has keeps its user name from a declaration that Lean's table doesn't have, a new
+        // one, a changed one and one that goes.
+        sync(rt, base.borrow()).unwrap();
+        let mine = rt.elab().m.new_mvar_named(prop, MKind::Natural, native);
+        let E::MVar(mine) = rt.elab().m.st.get(mine) else { unreachable!() };
+        let base = hand_over(rt, base, &[]).unwrap();
+        let anonymous = Obj::<lean::Name>::anonymous_impl();
+        let temporary = add_decl_of(base.clone(), b.borrow(), decl(&tag, 0));
+        for m in [temporary.clone(), add_decl_of(temporary.clone(), b.borrow(), decl(&anonymous, 0)), temporary.clone(),
+            erase_field(temporary, mctx::DECLS, b.borrow())] {
+            sync(rt, m.borrow()).unwrap();
+            assert_eq!(rt.elab().m.find_user_mvar(native), Some(mine));
+        }
     });
 }
 

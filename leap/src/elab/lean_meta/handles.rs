@@ -2561,7 +2561,7 @@ pub(super) fn undeclared_mvar<C: Core>(h: &mut MetaHost<C>, id: Ref<lean_rt::vie
             let engine = &mut h.elab_held().m;
             engine.set_assignment_opt(m, None);
             engine.clear_delayed(m);
-            if engine.mdecl(m).declared() { engine.undeclare_mvar(m, name); }
+            if engine.mdecl(m).declared() { engine.undeclare_lean_mvar(m, name); }
             m
         }
         None => {

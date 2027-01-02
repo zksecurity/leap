@@ -3179,6 +3179,22 @@ fn forward_diff<'m>(base: Option<Ref<'_, lean::MetavarContext>>, m: Ref<'m, lean
     a
 }
 
+/// The user names that `m`'s table has for another metavariable than `base`'s (none without it), or that it lacks: each
+/// with the metavariable in `base` and the one in `m`. The table is Lean's own: a declaration can have a user name that it
+/// doesn't have (`setMVarUserNameTemporarily`).
+fn user_name_changes(base: Option<Ref<'_, lean::MetavarContext>>, m: Ref<'_, lean::MetavarContext>) -> Vec<(Obj<lean::Name>, Option<Obj<lean::Name>>, Option<Obj<lean::Name>>)> {
+    let (old, new) = (base.map(|b| b.user_names()), m.user_names());
+    let mut added = Vec::new();
+    let removed = phm_added_all(old, new, &mut added);
+    let mut out: Vec<_> = added.into_iter().map(|(name, id, before)| (name.to_owned(), before, Some(id.to_owned()))).collect();
+    if removed && let Some(old) = old {
+        let mut gone = Vec::new();
+        phm_removed_keys(old, new, &mut gone);
+        out.extend(gone.into_iter().map(|name| { let before = super::phm::name_value(old, name.borrow()).map(Ref::to_owned); (name, before, None) }));
+    }
+    out
+}
+
 /// Bidirectional diff `(base -> m)` across all five maps using `phm_diff` forward and (only when keys
 /// were removed) in reverse.
 fn full_diff<'m>(base: Ref<'_, lean::MetavarContext>, m: Ref<'m, lean::MetavarContext>) -> (Added<'m>, Removed) {
@@ -3607,13 +3623,10 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
             lopen.remove(&j);
         }
     }
-    // The user names of the declarations that come, change or go.
-    let mut user_names: Vec<crate::name::Name> = Vec::new();
     for key in &removed.decls {
         if let Some(&j) = rt.host.hs.mvar_bindings().get(&NameRef(key.borrow())) {
             let diag = native_name_ref(&mut rt.host, key.borrow());
-            user_names.push(rt.elab().m.mdecl(j).user_name);
-            rt.elab().m.undeclare_mvar(j, diag);
+            rt.elab().m.undeclare_lean_mvar(j, diag);
             open.remove(&j);
             declared.remove(&j);
         }
@@ -3687,7 +3700,6 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
                 (c, to_expr_in(rt, c, d.type_().erase())?)
             }
         };
-        if let Some(j) = known && rt.elab().m.mdecl(j).declared() { user_names.push(rt.elab().m.mdecl(j).user_name); }
         let (user_name, kind, num_scope_args) = (native_name_ref(&mut rt.host, d.user_name()), kind_of(d.kind()), num_scope_args(d)?);
         // The type and the local context can mention the name themselves, which has a metavariable since.
         let j = match known.or_else(|| rt.host.hs.known_mvar(key, false)) {
@@ -3710,11 +3722,11 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
                 // At the depth Lean declared it (`MetavarDecl.depth`), not the version's: an earlier depth's metavariable
                 // that a deeper context first mentions stays assignable at its own depth.
                 set_depth(rt, mdepth as usize);
-                let mv = rt.elab().m.new_mvar_named(ty, kind, user_name);
+                let mv = rt.elab().m.new_mvar_named(ty, kind, crate::name::Name::ANON);
                 set_depth(rt, depth);
                 rt.elab().m.set_lctx(saved);
                 let E::MVar(j) = rt.elab().m.st_ref().get(mv) else { unreachable!("a metavariable") };
-                rt.elab().m.set_lean_decl(j, num_scope_args, index);
+                rt.elab().m.set_lean_decl(j, user_name, num_scope_args, index);
                 let shown = native_name_ref(&mut rt.host, key);
                 rt.elab().m.lean_mvar_made(j, shown);
                 let k = NameKey::of(key);
@@ -3731,17 +3743,12 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
         if rt.elab().m.assignment(j).is_none() && rt.elab().m.delayed(j).is_none() {
             open.insert(j);
         }
-        user_names.push(user_name);
     }
-    // Lean's table says which goal a user name means, also one that several declarations have.
-    user_names.sort_unstable();
-    user_names.dedup();
-    for name in user_names {
-        if name.is_anon() { continue; }
-        let lean = super::syntax::lean_name_owned(&mut rt.host, name);
-        let holder = super::phm::name_value(mc.user_names(), lean.borrow()).and_then(|id| rt.host.hs.known_mvar(id, false));
-        // One that only the engine has keeps its name.
-        if holder.is_some() || rt.elab().m.find_user_mvar(name).is_some_and(|j| declared.contains(&j)) {
+    for (name, before, holder) in user_name_changes((!independent).then(|| rt.host.sync.versions[i].context()), mc) {
+        let name = native_name_ref(&mut rt.host, name.borrow());
+        let [before, holder] = [before, holder].map(|id| id.and_then(|id| rt.host.hs.known_mvar(id.borrow(), false)));
+        // A goal that only the engine has keeps a user name that Lean's table drops.
+        if holder.is_some() || rt.elab().m.find_user_mvar(name) == before {
             rt.elab().m.set_user_name_holder(name, holder);
         }
     }
