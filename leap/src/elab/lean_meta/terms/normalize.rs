@@ -581,7 +581,7 @@ mod tests {
                 let info = lean_rt::calls::info_state_default(rt).expect("Lean's default info state");
                 let empty_opts = Obj::<lean::Options>::new(Obj::<lean::TreeImpl<lean::Name, lean::DataValue>>::leaf(), false).erase();
                 let recorded_deps = Obj::ctor(0, [Obj::<Array<Any>>::array_of(std::iter::empty()).erase(), empty_opts, Obj::<Array<Any>>::array_of(std::iter::empty()).erase(), Obj::small(0).erase(), Obj::small(0).erase(), Obj::small(0).erase()], 0);
-                let state = rt.new_ref(Obj::<lean::CoreState>::new(z(), Obj::small(0), Obj::<lean::NameGenerator>::new(Obj::<lean::Name>::of_str("_uniq"), Obj::small(1)), Obj::<lean::DeclNameGenerator>::new(Obj::<lean::Name>::anonymous_impl(), Obj::small(1), Obj::list_of(std::iter::empty())), z(), caches, recorded_deps, messages, info, Obj::<Array<Any>>::array_of(std::iter::empty())));
+                let state = rt.new_ref(Obj::<lean::CoreState>::new(z(), Obj::small(0), Obj::<lean::NameGenerator>::new(Obj::<lean::Name>::of_str("_uniq"), Obj::small(1)), Obj::<lean::DeclNameGenerator>::new(Obj::<lean::Name>::anonymous_impl(), Obj::small(1), Obj::list_of(std::iter::empty())), Obj::<lean::TraceState>::new(0, crate::elab::lean_meta::state::pa_empty()), caches, recorded_deps, messages, info, Obj::<Array<Any>>::array_of(std::iter::empty())));
                 let name = Obj::<lean::Name>::of_str("u");
                 let param = constructors::mk_level_param(name.clone());
                 let succ = constructors::mk_level_succ(rt, param.clone()).unwrap();
@@ -765,7 +765,7 @@ mod tests {
                         Obj::small(0),
                         Obj::<lean::NameGenerator>::new(Obj::<lean::Name>::of_str("_uniq"), Obj::small(1)),
                         Obj::<lean::DeclNameGenerator>::new(Obj::<lean::Name>::anonymous_impl(), Obj::small(1), Obj::list_of(std::iter::empty())),
-                        z(),
+                        Obj::<lean::TraceState>::new(0, crate::elab::lean_meta::state::pa_empty()),
                         caches,
                         recorded_deps,
                         messages,

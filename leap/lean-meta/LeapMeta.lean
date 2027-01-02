@@ -1294,6 +1294,21 @@ def finishFrontendProfile (name : String) (finalOpts : Options) : IO Unit := do
   else
     Firefox.Profile.serve json
 
+/-- What the states a run ends with hold for the native caller beside the run's value, environment and metavariables: the
+info trees it recorded, holes filled in, its diagnostics, and its traces. -/
+def leftInStates (ms : Meta.State) (cs : Core.State) : Array Elab.InfoTree × Option NativeDiagnostics × Array TraceElem :=
+  let collect (counters : PHashMap Name Nat) :=
+    counters.foldl (fun acc name count => acc.push (name, count)) #[]
+  let diag := ms.diag
+  let diagnostics? :=
+    if diag.unfoldCounter.isEmpty && diag.unfoldAxiomCounter.isEmpty && diag.heuristicCounter.isEmpty &&
+       diag.instanceCounter.isEmpty && diag.synthPendingFailures.isEmpty then none
+    else some {
+      unfolded := collect diag.unfoldCounter, axioms := collect diag.unfoldAxiomCounter
+      heuristics := collect diag.heuristicCounter, instances := collect diag.instanceCounter
+      pending := diag.synthPendingFailures.foldl (fun acc type msg => acc.push (type, msg)) #[] }
+  (cs.infoState.trees.toArray.map (·.substitute cs.infoState.assignment), diagnostics?, cs.traceState.traces.toArray)
+
 /-- Run `x` in the frame `s`: every exception it throws caught with the states it leaves, its traces and message log
 returned to the caller, its declaration name generator the native elaborator's again. -/
 def runFrame (s : FrameSpec) (x : TermElabM α) : IO (Out α) := do
@@ -1317,25 +1332,13 @@ def runFrame (s : FrameSpec) (x : TermElabM α) : IO (Out α) := do
     st |>.toBaseIO
   match r with
   | .ok (((result, ts), ms), cs) =>
-    captureFrontendTrace cs.traceState
     setAuxDeclNGen cs.auxDeclNGen
     commitMessages initial cs.messages
     commitSnapshotTasks initialTasks cs.snapshotTasks
-    let collect (counters : PHashMap Name Nat) :=
-      counters.foldl (fun acc name count => acc.push (name, count)) #[]
-    let diag := ms.diag
-    let diagnostics? :=
-      if diag.unfoldCounter.isEmpty && diag.unfoldAxiomCounter.isEmpty && diag.heuristicCounter.isEmpty &&
-         diag.instanceCounter.isEmpty && diag.synthPendingFailures.isEmpty then none
-      else some {
-        unfolded := collect diag.unfoldCounter, axioms := collect diag.unfoldAxiomCounter
-        heuristics := collect diag.heuristicCounter, instances := collect diag.instanceCounter
-        pending := diag.synthPendingFailures.foldl (fun acc type msg => acc.push (type, msg)) #[] }
+    let (infoTrees, diagnostics?, traces) := leftInStates ms cs
     return {
       result, env := cs.env, mctx := ms.mctx, nextMacroScope := cs.nextMacroScope, levelNames := ts.levelNames,
-      pending := pendingOuts ts,
-      infoTrees := cs.infoState.trees.toArray.map (·.substitute cs.infoState.assignment),
-      postponed := ms.postponed.toArray, diagnostics?, traces := cs.traceState.traces.toArray }
+      pending := pendingOuts ts, infoTrees, postponed := ms.postponed.toArray, diagnostics?, traces }
   | .error _ => unreachable!
 
 /-- What exception `e` is, for the native caller: an error (0), a postponement (1), a stuck unification (2), a rejected
@@ -2256,8 +2259,8 @@ def callbackSimpTheorems (env : Environment) (sets : Array Name) (hasBase : Bool
   return (arr, base)
 
 /-- What the simprocs a native simp run calls back run in (`SimpM` and below), as far as all calls share it: the native
-run's methods, a `Simp.Context` with the run's configuration and congruence theorems, the Meta context as `SimpM.run`
-sets it (`withSimpContext`: reducible, the configuration's `etaStruct`), the Core context, and the states a call starts
+run's methods, a `Simp.Context` with the run's configuration and congruence theorems, the Meta context of the configuration
+with the key `configKey` and `config`'s `etaStruct` (`withSimpContext`), the Core context, and the states a call starts
 from. The host gives each call copies of the states and what is the call's own: the theorems and the local context; the
 Core state's environment, macro scope, name generators, messages and snapshot tasks; and the metavariable context. -/
 structure SimpCallbackFrame where
@@ -2271,14 +2274,14 @@ structure SimpCallbackFrame where
 
 def simpCallbackFrame (env : Environment) (config : Simp.Config) (userConfig opts : Options) (traces : List Name)
     (mainModule currNamespace : Name) (openDecls : List OpenDecl) (maxRecDepth? : Option Nat) (configKey : UInt64)
-    (checkDeprecated checkDeprecatedUserWritten : Bool) : IO (Except String SimpCallbackFrame) := do
+    (ref : Syntax) (checkDeprecated checkDeprecatedUserWritten : Bool) : IO (Except String SimpCallbackFrame) := do
   let coreContext ← coreContextOf (keptFrameOptions opts traces) mainModule currNamespace openDecls firstFrontendMacroScope 0
-    maxRecDepth? .missing (deprecationCheck checkDeprecated checkDeprecatedUserWritten)
+    maxRecDepth? ref (deprecationCheck checkDeprecated checkDeprecatedUserWritten)
   let coreState : Core.State := { env }
   let metaState : Meta.State := {}
   let mk : MetaM (Simp.Context × Meta.Context) := do
     let simpContext ← Simp.mkContext config #[] (← getSimpCongrTheorems) userConfig
-    withConfig (fun c => { c with etaStruct := config.etaStruct }) <| withReducible do
+    withConfig (fun c => { c with etaStruct := config.etaStruct }) do
       return (simpContext, ← read)
   match ← ((mk.run' { keyedConfig := keptKeyedConfig configKey } metaState).run' coreContext coreState).toBaseIO with
   | .ok (simpContext, metaContext) =>
@@ -4377,10 +4380,14 @@ def appendNativeCommandTraces (state : Command.State) (entries : Array TraceElem
   { state with traceState.traces := entries.foldl (·.push ·) state.traceState.traces }
 
 
+/-- Log a command's traces as messages, or give them to the profile that is exported instead. The runs they come from hand them on, so each is counted here
+alone. -/
 def flushNativeTraces (s : FrameSpec) (entries : Array TraceElem) : IO (Out Unit) :=
   runFrame s <| withOptions (fun _ => s.opts) do
     modifyTraces (fun traces => entries.foldl (·.push ·) traces)
     addTraceAsMessages
+    captureFrontendTrace (← getTraceState)
+    resetTraceState
 
 /-- Trace the descriptive name computed for an anonymous or explicitly named instance. -/
 def traceInstanceName : Command.CommandElab := fun stx => withRef stx[0] do

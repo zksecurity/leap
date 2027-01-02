@@ -397,6 +397,9 @@ pub struct SimpCtx {
     /// What the Lean code a native simp tactic's run calls back runs in, as far as all calls share it; made at the
     /// first callback.
     pub lean_frame: Option<std::rc::Rc<super::lean_meta::LeanFrame>>,
+    /// The transparency of the Lean code that the run calls back: reducible (`withSimpContext`), and what the caller set
+    /// (`withTransparency`) in a step with which Lean code continues the run.
+    pub(crate) lean_transparency: crate::meta::Transparency,
     /// Changes with every change of the overlay of local theorems, erasures and declarations to unfold (`local`,
     /// `erased`, `unfold`, `unfold_fvars`), which `lean_thms` was made at.
     pub overlay_version: u32,
@@ -455,7 +458,19 @@ impl Default for SimpCtx {
     }
 }
 
+/// Which of simp's traces are on, read from the options when first asked.
+#[derive(Default)]
+pub(crate) struct SimpTraces {
+    theorem: Option<TheoremTraces>,
+    ground: Option<bool>,
+}
+
 impl SimpCtx {
+    /// The run's answers on its traces, which are those of its options, in exchange for `traces`.
+    pub(crate) fn replace_traces(&mut self, traces: SimpTraces) -> SimpTraces {
+        SimpTraces { theorem: std::mem::replace(&mut self.theorem_traces, traces.theorem), ground: std::mem::replace(&mut self.ground_trace, traces.ground) }
+    }
+
     /// Reset per-run mutable state so a prepared `SimpCtx` (theorem sets + simprocs + cfg) can be reused.
     pub(crate) fn clear_run_state(&mut self) {
         self.cache.clear();
@@ -589,6 +604,7 @@ impl SimpCtx {
             lean_env: None,
             lean_thms: None,
             lean_frame: None,
+            lean_transparency: crate::meta::Transparency::Reducible,
             overlay_version: 0,
             lean_simproc_tables: Vec::new(),
             wf_param: false,
@@ -6176,6 +6192,15 @@ impl<C: Core> Elab<C> {
         self.with_goal_type_check_note(g, |me| me.dsimp_at_core(ctx, g, &xs, target, goals))
     }
 
+    /// Lean's `dsimpMainCore`: one run of `dsimp`. What it simplified before is kept for the next run in the same context.
+    fn dsimp_main(&mut self, ctx: &mut SimpCtx, e: Expr) -> R<Expr> {
+        // `SimpM.run`'s `setLctxInitIndices`.
+        ctx.lctx_init = self.m.ctx_len(self.m.lctx()) as usize;
+        let r = self.dsimp(ctx, e)?;
+        self.record_simp_uses(ctx)?;
+        Ok(r)
+    }
+
     fn dsimp_at_core(&mut self, ctx: &mut SimpCtx, mut g: u32, xs: &[u32], target: bool, goals: &mut Vec<u32>) -> R<()> {
         // `dsimpGoal`: the hypotheses by their place in the context, which `replace_local_defeq` keeps.
         let order = self.m.ctx_fvars(self.m.lctx());
@@ -6186,9 +6211,7 @@ impl<C: Core> Elab<C> {
             let x = self.m.ctx_fvars(self.m.lctx())[i];
             let t = self.m.fdecl(x).ty;
             let t = self.m.instantiate_mvars(t);
-            let t2 = self.dsimp(ctx, t)?;
-            // `dsimpMainCore`'s `recordSimpUses`.
-            self.record_simp_uses(ctx)?;
+            let t2 = self.dsimp_main(ctx, t)?;
             if self.is_false(t2) {
                 let target = self.goal_type(g);
                 let u = self.m.get_level(target)?;
@@ -6223,9 +6246,7 @@ impl<C: Core> Elab<C> {
         let d = self.m.mdecl(g);
         let (t, lctx) = (d.ty, d.lctx);
         self.m.set_lctx(lctx);
-        let t2 = self.dsimp(ctx, t)?;
-        // `dsimpMainCore`'s `recordSimpUses`.
-        self.record_simp_uses(ctx)?;
+        let t2 = self.dsimp_main(ctx, t)?;
         if self.is_true(t2) {
             let v = self.mk_const_app("True.intro", &[], &[]);
             self.m.assign(g, v);

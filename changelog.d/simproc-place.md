@@ -1,0 +1,1 @@
+- What a simproc logs, throws or traces is shown at the `simp` that calls it. Messages were at the top of the file, errors at the theorem's `by`, and traces were missing. Options that a simproc sets around a discharge now apply in it, and `withFreshMacroScope` gives it a scope of its own ([#1876](https://github.com/zksecurity/leap/issues/1876)).

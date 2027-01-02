@@ -768,7 +768,9 @@ pub trait Core: 'static {
     fn set_transparency(&mut self, t: Transparency);
     /// The engine's `Meta.Config` as Lean's `Config.toKey` packs it, the fields the engine has no setting for at
     /// Lean's defaults.
-    fn meta_config_key(&self) -> u64;
+    fn meta_config_key(&self) -> u64 { self.meta_config_key_at(self.transparency()) }
+    /// `meta_config_key` with the transparency `t`.
+    fn meta_config_key_at(&self, t: crate::meta::Transparency) -> u64;
     /// Take up the Meta settings of Lean code calling the engine: the `Meta.Config` its key packs, `zetaDeltaSet`,
     /// `univApprox`, `inTypeClassResolution`, `trackZetaDelta` and `customCanUnfoldPredicate?`, until
     /// `exit_meta_config` brings the engine's back.
@@ -2417,8 +2419,8 @@ impl Core for Meta {
     fn set_transparency(&mut self, t: Transparency) {
         self.transparency = t;
     }
-    fn meta_config_key(&self) -> u64 {
-        let t = self.transparency.lean_code() as u64;
+    fn meta_config_key_at(&self, t: crate::meta::Transparency) -> u64 {
+        let t = t.lean_code() as u64;
         let c = &self.cfg;
         let b = |x: bool, i: u32| (x as u64) << i;
         let eta = if !self.eta_struct { 2 } else if c.eta_not_classes { 1 } else { 0 };
