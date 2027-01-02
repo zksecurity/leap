@@ -14,7 +14,7 @@ pub(in crate::elab) use do_handlers::DoOp;
 mod env;
 pub(crate) mod emit_c;
 pub(crate) mod emit_ilean;
-pub(crate) use env::{SPEC_CACHE_EXT, ignores_imported_entries};
+pub(crate) use env::{EXTRA_CONST_NAMES_EXT, code_name_text, SPEC_CACHE_EXT, ignores_imported_entries};
 #[cfg(test)]
 pub(crate) use env::split_entries;
 pub(crate) mod stock;
@@ -4817,10 +4817,15 @@ impl<C: Core> Meta<C> {
         // traps is discarded (the one it started from is kept), and the one a command leaves, with or without errors,
         // drops what it restored away (`withoutModifyingEnv`).
         let drop = |rt: &mut Rt<MetaHost<C>>, env: Ref<'_>| -> Result<(), String> {
-            if env.same(env0_root.ref_handle()) && rt.elab().reset_generation == generation {
-                rt.elab().restore_async_views(mark0);
+            let left = env::Env::of(env).map_err(|lean_rt::interp::Trap(t)| t)?;
+            if rt.elab().reset_generation == generation {
+                // The environment the command started in, or one beside those its requests added to.
+                let all = env.same(env0_root.ref_handle());
+                let back: Vec<_> = rt.elab().realized_undo.iter().skip(mark0).map(|undo| undo.name).collect();
+                let back = back.into_iter().filter(|&n| all || env::lacks_reuse(rt, left, n)).collect();
+                rt.elab().restore_async_views(mark0, &back);
             }
-            env::end_forwarded(rt, forwarded0, env::Env::of(env).map_err(|lean_rt::interp::Trap(t)| t)?);
+            env::end_forwarded(rt, forwarded0, left);
             if forget_unseen(rt, epoch0, env)? {
                 rt.elab().m.engine().xcache_keep_stored_by(xcache_stored0);
             }
@@ -5650,7 +5655,16 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
         dropped.gone.extend(left);
     }
     // The realizations the environment left are not the module's unless a request replays them into it.
-    rt.elab().hold_realizations(&dropped.held);
+    // A proof that asks for one later has it in the exported view if its name is reserved.
+    let mut held = Vec::with_capacity(dropped.held.len());
+    for &n in &dropped.held {
+        let lean_reserved = rt.elab().reserved_name(n).is_none() && {
+            let name = syntax::lean_name_owned(&mut rt.host, n);
+            lean_rt::calls::is_reserved_name(rt, env.to_owned(), name).map_err(|Trap(t)| t)?
+        };
+        held.push((n, lean_reserved));
+    }
+    rt.elab().hold_realizations(&held);
     // A name whose later installation left: the module's constant is the earlier one the environment has again, and
     // the later one's entry leaves the module's constants.
     env::note_code_left(rt, &dropped.superseded.iter().map(|&(n, _)| n).collect::<Vec<_>>());
@@ -6180,7 +6194,7 @@ fn ir_summary(ir_root: Ref<'_>) -> (Vec<String>, Vec<String>) {
         .get("Lean.IR.declMapExt")
         .map_or_else(Vec::new, |&decls| {
             (0..decls.array_size())
-                .map(|k| lean_rt::name::to_string(decls.array_get(k).field(0).downcast().expect("IR declaration name")))
+                .map(|k| String::from_utf8(env::code_name_text(decls.array_get(k).field(0)).to_vec()).expect("a name's text"))
                 .collect()
         });
     (exts, decls)
@@ -7628,22 +7642,28 @@ pub(crate) fn startup_cache(key: &blake3::Hash) -> std::path::PathBuf {
     let root = cache_dir().join("startup");
     let dir = root.join(lean_rt::native::hex(&key.as_bytes()[..16]));
     let now = std::time::SystemTime::now();
-    take_startup_dir(&dir, now, writable);
-    prune_startup(&root, now).unwrap_or_else(|e| crate::build::output::cache_folder_error(&root, e));
+    match take_startup_dir(&dir, now, writable) {
+        // Its files are made again by the next process.
+        Err(e) if crate::build::output::is_full(&e) => crate::build::output::cache_failure(&dir, e),
+        Err(e) => crate::build::output::cache_folder_error(&dir, e),
+        Ok(()) => prune_startup(&root, now).unwrap_or_else(|e| crate::build::output::cache_folder_error(&root, e)),
+    }
     dir
 }
 
 /// Make the startup caches' directory `dir`, check with `writable` that files can be written in it, and mark it used
 /// `now`. A pruning process may remove an idle directory at any point before its use mark: then it is made again.
-fn take_startup_dir(dir: &std::path::Path, now: std::time::SystemTime, mut writable: impl FnMut(&std::path::Path) -> std::io::Result<bool>) {
+fn take_startup_dir(
+    dir: &std::path::Path, now: std::time::SystemTime, mut writable: impl FnMut(&std::path::Path) -> std::io::Result<bool>,
+) -> std::io::Result<()> {
     loop {
-        crate::build::output::create_cache_dir(dir);
+        std::fs::create_dir_all(dir)?;
         let taken = writable(dir)
             .and_then(|yes| if yes { Ok(()) } else { Err(std::io::ErrorKind::PermissionDenied.into()) })
             .and_then(|()| std::fs::File::open(dir)?.set_modified(now));
         match taken {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            r => return r.unwrap_or_else(|e| crate::build::output::cache_folder_error(dir, e)),
+            r => return r,
         }
     }
 }
@@ -7706,7 +7726,7 @@ mod startup_cache_tests {
                 return Err(std::io::ErrorKind::NotFound.into());
             }
             super::writable(dir)
-        });
+        }).unwrap();
         assert_eq!(probes, 2);
         assert_eq!(std::fs::metadata(&dir).unwrap().modified().unwrap(), now);
         std::fs::remove_dir(&dir).unwrap();
@@ -8039,7 +8059,7 @@ pub(crate) fn run_main<C: Core>(e: &mut Elab<C>, args: &[String], app_path: &str
     let after_segments = meta.rt.io.take_observed_after_segments();
     meta.rt.io.clear_path_redirect();
     let code = result?;
-    std::fs::write(observed, serde_json::to_vec(&record).expect("observations as JSON")).expect("write the program's observations");
+    crate::build::output::write(observed, serde_json::to_vec(&record).expect("observations as JSON"));
     if let Some(path) = after_out
         && !after_segments.is_empty()
     {

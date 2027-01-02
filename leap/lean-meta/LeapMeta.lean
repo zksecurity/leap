@@ -4598,10 +4598,18 @@ def runCompileCommand (s : FrameSpec) (cmd : Command.CommandElab) :
     IO (Bool × CommandOutput) :=
   runCommandWith s cmd .missing Prod.mk
 
-/-- Extra IR constant names from the `lean` elaboration pass that `.olean` / `.olean.private`
-record in `ModuleData.extraConstNames` (`Lean/Environment.lean:2261`, `IR/CompilerM.lean:229`). -/
-def leanIrSelfExtraConsts (env : Environment) : Array Name :=
-  Lean.IR.getIRExtraConstNames env (if env.header.isModule then .exported else .private)
+/-- The names of the code of the module `env` is of, as `ModuleData.extraConstNames` of its `.ir` has them if `ir`, which
+are all of them, and otherwise as that of its `.olean` parts has them (`mkIRData` and `mkModuleData`, `Lean/Environment.lean`). -/
+def extraConstNames (env : Environment) (ir : Bool) : Array Name :=
+  Lean.IR.getIRExtraConstNames env (if ir || !env.header.isModule then .private else .exported) (includeDecls := ir)
+
+/-- `ModuleData.constTrie?` of a file with these constants, as `ModuleData.setupTries` makes it. -/
+def constTrie (names : Array Name) (constants : Array ConstantInfo) : Option (ConstTrie ConstantInfo) :=
+  some (.ofArrays names constants)
+
+/-- `ModuleData.extraConstTrie?` of a file with these `extraConstNames`, as `ModuleData.setupTries` makes it. -/
+def extraConstTrie (names : Array Name) : Option (ConstTrie Unit) :=
+  some (.ofNames names)
 
 /-- Reset local compiler extensions to match `LeanIR.lean`'s fresh compilation process before
 recompiling all postponed declarations of a `compiler.postponeCompile = true` module in

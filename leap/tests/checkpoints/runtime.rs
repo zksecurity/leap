@@ -1746,16 +1746,20 @@ def main : IO Unit :=
         "env lean --run in p_newest expected {script_want:?}, got:\n{out}\n{err}");
 
     // A child `leap` spawned from inside a base-patch Lean process (`IO.Process`) targeting the newest-patch
-    // project must resolve its own `lean-toolchain` and never inherit the parent's patch identity.
+    // project has the version that `ELAN_TOOLCHAIN` names, the parent's, as with elan; without it, that of the project's `lean-toolchain`.
     let child_src = format!(
-        "def main : IO Unit := do\n  let out ← IO.Process.output {{ cmd := {:?}, args := #[\"-d\", {:?}, \"--version\"] }}\n  IO.println out.stdout\n",
+        "def main : IO Unit := do\n  for env in [#[], #[(\"ELAN_TOOLCHAIN\", (none : Option String))]] do\n    \
+            let out ← IO.Process.output {{ cmd := {:?}, args := #[\"-d\", {:?}, \"--version\"], env }}\n    IO.println s!\"CHILD {{env.size}}: {{out.stdout}}\"\n",
         leap.display().to_string(),
         p_newest.display().to_string(),
     );
     fs::write(p_base.join("Child.lean"), child_src).unwrap();
     let (ok, out, err) = run_in(&p_base, &["env", "lean", "--run", "Child.lean"]);
-    assert!(ok && out.contains(&format!("Lean {}", newest.version)),
-        "child leap spawned from base-patch Lean should report Lean {}, got:\n{out}\n{err}", newest.version);
+    let child = |given: usize| out.split("CHILD ").find(|part| part.starts_with(&format!("{given}: "))).unwrap_or_default();
+    for (given, patch) in [(0, base), (1, newest)] {
+        assert!(ok && child(given).contains(&format!("Lean {}", patch.version)),
+            "child leap spawned from base-patch Lean should report Lean {} ({given} variables given), got:\n{out}\n{err}", patch.version);
+    }
 
     // Language server (`leap serve`) in `p_newest` elaborates open documents under the newest patch.
     use std::io::{BufRead, BufReader, Read, Write};

@@ -3828,6 +3828,8 @@ pub(in crate::elab) struct RealizationStart {
 /// first kept replay. The kernel keeps its check until the module ends (`BuildKernel::keep_module`).
 #[derive(Clone, Default)]
 pub(in crate::elab) struct HeldRealization {
+    /// Whether Lean reserves the name by a predicate that `Elab::reserved_name` doesn't have (`C.hinj`, or a library's own).
+    lean_reserved: bool,
     consts: Vec<crate::env::Const>,
     aux_decls: Vec<decl::AuxDecl>,
     aux_lemmas: Vec<AuxLemma>,
@@ -3871,15 +3873,16 @@ impl<C: Core> Elab<C> {
 
     /// The realizations among the module's constants that the environment Lean code goes on with left (`held`): their
     /// entries leave the module's lists until a request replays them into the module's environment. The record
-    /// layers leave with the selected environment independently of the constant lists.
-    pub(in crate::elab) fn hold_realizations(&mut self, held: &[Name]) {
-        for &n in held {
-            self.hold_realization(n);
+    /// layers leave with the selected environment independently of the constant lists. Each comes with whether only Lean
+    /// knows that its name is reserved (`HeldRealization::lean_reserved`).
+    pub(in crate::elab) fn hold_realizations(&mut self, held: &[(Name, bool)]) {
+        for &(n, lean_reserved) in held {
+            self.hold_realization(n, lean_reserved);
         }
     }
 
     /// Realization `n`, made on a branch the module's environment left, leaves the module's lists and stays held.
-    fn hold_realization(&mut self, n: Name) {
+    fn hold_realization(&mut self, n: Name, lean_reserved: bool) {
         if self.branch_realized.remove(&n) {
             self.unlinted_realizations.remove(&n);
             self.realized_undo.push(RealizationUndo {
@@ -3891,6 +3894,7 @@ impl<C: Core> Elab<C> {
             });
         }
         let held = HeldRealization {
+            lean_reserved,
             consts: take_named(&mut self.effects.consts, n, |c| c.name),
             aux_decls: self.aux_decls.extract_from(0, |d| d.name == n).collect(),
             aux_lemmas: self.module_aux_lemmas.extract_from(0, |l| l.name == n).collect(),
@@ -4040,15 +4044,14 @@ impl<C: Core> Elab<C> {
                 self.implemented_by.extend(held.implementations);
             }
             if restore_const {
-                // An earlier discarded command cannot put the realization on the main branch. If the first kept
-                // request is in a proof, a reserved name reaches the public view through `allRealizations`.
+                // A discarded command cannot put the realization on the main branch. Made or restored in a proof, it is
+                // on that proof's branch: a reserved name reaches the public view through `allRealizations`, another none.
                 if self.async_proof.is_some()
                     && !was_async
                     && let Some(c) = held.consts.first()
                     && let Some(owner) = self.realization_owner(n, self.m.env().unseen_index_of(n))
-                    && self.reserved_name(n).is_some()
                 {
-                    let export = self.realized_export(owner.name, c, false);
+                    let export = self.realized_export(owner.name, c, held.lean_reserved);
                     if self.m.adopt_const(c, export) {
                         self.note_realized(n);
                     }

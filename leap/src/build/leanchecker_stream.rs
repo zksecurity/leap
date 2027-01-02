@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use super::leanchecker::{STOCK_TOOLCHAIN, kernel_threads, println_unless_silent};
+use super::leanchecker::{STOCK_TOOLCHAIN, kernel_threads, println_unless_silent, string_literal_refs};
 
 // ---------------------------------------------------------------------------
 // IPC request & binary wire format constants
@@ -5864,7 +5864,7 @@ fn replay_views_stream<R: Read>(
     let allowed_axiom_knames: FxHashSet<kt::Name> = allowed_axioms_opt
         .map(|list| list.iter().map(|s| intern_dotted_kname(&mut input, s)).collect())
         .unwrap_or_default();
-    let mut axiom_gids: FxHashMap<u32, SmallVec<[u32; 1]>> = FxHashMap::default();
+    let mut axiom_modules: FxHashMap<kt::Name, SmallVec<[u32; 1]>> = FxHashMap::default();
     let mut axiom_best_ref: FxHashMap<kt::Name, kt::Name> = FxHashMap::default();
     let mut has_illegal_axiom = false;
     let mut deferred_kernel_err: Option<String> = None;
@@ -5942,7 +5942,8 @@ fn replay_views_stream<R: Read>(
                 &k_names,
                 &input,
                 &trans_imports[idx],
-                &mut axiom_gids,
+                &lit_support,
+                &mut axiom_modules,
                 &mut axiom_best_ref,
                 &allowed_axiom_knames,
                 &mut has_illegal_axiom,
@@ -6212,31 +6213,29 @@ fn record_module_used_axioms(
     k_names: &[kt::Name],
     input: &Input,
     trans_imports: &ModBitSet,
-    axiom_gids: &mut FxHashMap<u32, SmallVec<[u32; 1]>>,
+    lit_support: &LiteralSupportKNames,
+    axiom_modules: &mut FxHashMap<kt::Name, SmallVec<[u32; 1]>>,
     axiom_best_ref: &mut FxHashMap<kt::Name, kt::Name>,
     allowed_axioms: &FxHashSet<kt::Name>,
     has_illegal_axiom: &mut bool,
 ) -> bool {
     for c in &pm.consts {
         if !c.unsafe_ && matches!(c.kind, ModKind::Axiom) {
-            axiom_gids.entry(c.name).or_default().push(mod_idx);
+            axiom_modules.entry(k_names[c.name as usize]).or_default().push(mod_idx);
         }
     }
-    if axiom_gids.is_empty() {
+    if axiom_modules.is_empty() {
         return false;
     }
-    let is_visible_ax = |n: u32| -> bool {
-        let Some(mods) = axiom_gids.get(&n) else {
-            return false;
-        };
-        mods.iter().any(|&m| m == mod_idx || trans_imports.contains(m))
-    };
+    let axiom = |n| axiom_modules.get(&n).map(|mods| (n, mods.as_slice()));
+    let string_axioms = lit_support.string.map(axiom);
     // Single forward pass over `pm.exprs` (wire order guarantees `child < parent`).
     let mut has_ax = vec![false; pm.exprs.len()];
     let mut any_ax = false;
     for (i, ex) in pm.exprs.iter().enumerate() {
         let hit = match ex {
-            ModExpr::Const(n, _, _) => axiom_gids.contains_key(n),
+            ModExpr::Const(n, ..) => axiom(k_names[*n as usize]).is_some(),
+            ModExpr::Str(s) => string_literal_refs(&string_axioms, s).next().is_some(),
             ModExpr::App(f, a) | ModExpr::Lam(f, a) | ModExpr::Pi(f, a) => {
                 has_ax[*f as usize] || has_ax[*a as usize]
             }
@@ -6289,34 +6288,25 @@ fn record_module_used_axioms(
             stamp = 1;
         }
         let ref_kn = k_names[c.name as usize];
+        let mut record = |(ax_kn, mods): (kt::Name, &[u32])| {
+            if !mods.iter().any(|&m| m == mod_idx || trans_imports.contains(m)) {
+                saw_out_of_scope_ax = true;
+            } else if ax_kn != ref_kn {
+                *has_illegal_axiom |= !allowed_axioms.contains(&ax_kn);
+                let best = axiom_best_ref.entry(ax_kn).or_insert(ref_kn);
+                if cmp_kname(input, ref_kn, *best).is_lt() {
+                    *best = ref_kn;
+                }
+            }
+        };
         while let Some(eid) = stack.pop() {
             if seen_expr[eid as usize] == stamp {
                 continue;
             }
             seen_expr[eid as usize] = stamp;
             match &pm.exprs[eid as usize] {
-                ModExpr::Const(n, _, _) => {
-                    if axiom_gids.contains_key(n) {
-                        if is_visible_ax(*n) {
-                            if *n != c.name {
-                                let ax_kn = k_names[*n as usize];
-                                if !allowed_axioms.contains(&ax_kn) {
-                                    *has_illegal_axiom = true;
-                                }
-                                axiom_best_ref
-                                    .entry(ax_kn)
-                                    .and_modify(|cur| {
-                                        if cmp_kname(input, ref_kn, *cur) == std::cmp::Ordering::Less {
-                                            *cur = ref_kn;
-                                        }
-                                    })
-                                    .or_insert(ref_kn);
-                            }
-                        } else {
-                            saw_out_of_scope_ax = true;
-                        }
-                    }
-                }
+                ModExpr::Const(n, ..) => axiom(k_names[*n as usize]).into_iter().for_each(&mut record),
+                ModExpr::Str(s) => string_literal_refs(&string_axioms, s).for_each(&mut record),
                 ModExpr::App(f, a) | ModExpr::Lam(f, a) | ModExpr::Pi(f, a) => {
                     if has_ax[*f as usize] {
                         stack.push(*f);
@@ -6770,7 +6760,7 @@ fn replay_flat_modules(
     let allowed_axiom_knames: FxHashSet<kt::Name> = allowed_axioms_opt
         .map(|list| list.iter().map(|s| intern_dotted_kname(&mut input, s)).collect())
         .unwrap_or_default();
-    let mut axiom_gids: FxHashMap<u32, SmallVec<[u32; 1]>> = FxHashMap::default();
+    let mut axiom_modules: FxHashMap<kt::Name, SmallVec<[u32; 1]>> = FxHashMap::default();
     let mut axiom_best_ref: FxHashMap<kt::Name, kt::Name> = FxHashMap::default();
     let mut has_illegal_axiom = false;
     let mut deferred_kernel_err: Option<String> = None;
@@ -6803,7 +6793,8 @@ fn replay_flat_modules(
                 &k_names,
                 &input,
                 &mod_trans_imports[idx],
-                &mut axiom_gids,
+                &lit_support,
+                &mut axiom_modules,
                 &mut axiom_best_ref,
                 &allowed_axiom_knames,
                 &mut has_illegal_axiom,
@@ -8150,6 +8141,37 @@ mod tests {
             }))
             .unwrap();
         declare_canonical_quotient_k(&mut input).expect("declare_canonical_quotient_k must match kernel");
+    }
+
+    #[test]
+    fn string_literal_axioms_respect_imports() {
+        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let support = LiteralSupportKNames::new(&mut input);
+        let names = [0, intern_dotted_kname(&mut input, "Char.ofNat"), input.str_name(0, "witness")];
+        let decl = |name, kind| ModConst { name, kind, ty: 0, lparams: vec![], unsafe_: false, used_consts: vec![] };
+        let mut pm = PipeMod {
+            exprs: vec![ModExpr::Sort(0), ModExpr::Str("λ".into())],
+            consts: vec![decl(1, ModKind::Axiom)],
+            u32_pool: vec![],
+            unexposed_defs: vec![],
+        };
+        let mut axioms = FxHashMap::default();
+        let mut imports = ModBitSet::new(2);
+        let mut scan = |idx, pm: &PipeMod, imports: &ModBitSet| {
+            let mut refs = FxHashMap::default();
+            let mut illegal = false;
+            let fallback = record_module_used_axioms(
+                idx, pm, &names, &input, imports, &support, &mut axioms, &mut refs, &FxHashSet::default(), &mut illegal,
+            );
+            (fallback, illegal, refs.get(&names[1]).copied())
+        };
+        assert_eq!(scan(0, &pm, &imports), (false, false, None));
+        pm.consts = vec![decl(2, ModKind::Thm { value: 1, all: vec![2] })];
+        assert_eq!(scan(1, &pm, &imports), (true, false, None));
+        imports.insert(0);
+        assert_eq!(scan(1, &pm, &imports), (false, true, Some(names[2])));
+        pm.exprs[1] = ModExpr::Str("".into());
+        assert_eq!(scan(1, &pm, &imports), (false, false, None));
     }
 
     #[test]
