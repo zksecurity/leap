@@ -274,7 +274,7 @@ pub(crate) fn encode_name_into(mut n: Ref<'_, crate::views::Name>, out: &mut Vec
 }
 
 /// Lean's `Name.hash` of an [`encode_name`] byte slice without allocating a `Name` or re-checking UTF-8.
-pub(crate) fn encoded_name_hash(bytes: &[u8]) -> u64 {
+pub fn encoded_name_hash(bytes: &[u8]) -> u64 {
     let mut at = 0;
     let count = get_uleb(bytes, &mut at);
     let mut h = 1723u64;
@@ -376,7 +376,7 @@ pub(crate) fn decode_name_obj(bytes: &[u8]) -> Obj<Name> {
 
 /// Whether [`encode_name`]'s `bytes` are `name`. Components arrive in root-first order, while Lean names link toward
 /// the root: they are compared in Lean's order.
-pub(crate) fn encoded_is(bytes: &[u8], mut name: Ref<'_, Name>) -> bool {
+pub fn encoded_is(bytes: &[u8], mut name: Ref<'_, Name>) -> bool {
     use crate::views::NameView;
     enum RawComp<'a> { Str(&'a [u8]), Num(u64) }
     let mut at = 0;

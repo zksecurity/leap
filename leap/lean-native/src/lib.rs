@@ -16,12 +16,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use lean_rt::native::hex;
 
-/// The key of the toolchain's library for one binary (`binary`, the hash of its content, which includes this compiler
-/// and the functions the runtime does not run from their IR), the modules `modules` (names and image
-/// hashes) and whether the library profiles.
-pub fn toolchain_key<S: AsRef<str>>(binary: &[u8], modules: impl IntoIterator<Item = (S, [u8; 32])>, profile: bool) -> String {
+/// The key of the toolchain's library for one build (`build_id`, a build identity such as `LEAP_NATIVE_ID` covering
+/// the runtime, host registrations, native compiler crate, and compiler/target/profile flags), the modules `modules`
+/// (names and image hashes) and whether the library profiles.
+pub fn toolchain_key<S: AsRef<str>>(build_id: &[u8], modules: impl IntoIterator<Item = (S, [u8; 32])>, profile: bool) -> String {
     let mut h = blake3::Hasher::new();
-    h.update(binary);
+    h.update(build_id);
     h.update(&[profile as u8]);
     for (name, image) in modules {
         h.update(name.as_ref().as_bytes());

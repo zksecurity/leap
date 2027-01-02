@@ -4152,7 +4152,6 @@ impl<C: Core> Meta<C> {
             if pack_span.is_some() { release_startup_pack_pages(); }
         }
         alias_stock_names(&mut rt, path);
-        crate::elab::return_freed_memory();
         log_meta("release_ir_pages");
         // Code prepared ahead of time, by content in this machine's cache: native code compiled from the IR of the
         // closure's modules (`lean-native`), and the interpreter's prepared code for the rest.
@@ -4161,7 +4160,7 @@ impl<C: Core> Meta<C> {
         let slots = TrustedCacheDirs::native_slots();
         rt.set_slots_cache(lean_rt::native::SlotsCache { read_dirs: slots.read_dirs, write_dir: slots.write_dir });
         let (hashes_read, hashes_write) = trusted_cache_file("image-hashes");
-        let mut hashes = lean_rt::native::HashCache::open(&hashes_read, hashes_write);
+        let mut hashes = LazyHashCache::new(hashes_read, hashes_write);
         // Hashing an image is once per file on a machine (`image-hashes`), uncharged as compiling native code is.
         // An artifact image's IR is its artifact's, which its hash names.
         let hashed: Vec<[u8; 32]> = crate::instr::uncharged(|| im.modules().iter().zip(&mod_names).map(|(m, name)| {
@@ -4182,12 +4181,42 @@ impl<C: Core> Meta<C> {
             // the dependencies' code and the build's own run interpreted, as in stock.
             let lib = crate::instr::uncharged(|| toolchain_library(path, &mut hashes, mode == NativeMode::Profile));
             hashes.save();
-            let images: NameMap<lean_rt::native::Image> = im.modules().iter().zip(&prepared).map(|(m, p)| {
-                (NameKey::of(m.name), lean_rt::native::Image { hash: p.hash, begin: p.begin, size: p.size, module_idx: p.module_idx })
-            }).collect();
-            let mut image = |n: Ref<lean_rt::views::Name>| images.get(&NameRef(n)).map(|p| lean_rt::native::ModuleSource::Image(lean_rt::native::Image { hash: p.hash, begin: p.begin, size: p.size, module_idx: p.module_idx }));
+            // Index loaded modules by Lean's 64-bit `Name.hash` so `load_native_encoded` matches `.so` descriptors
+            // directly against `im.modules()` without building a `NameMap` or decoding 2,500 persistent `Name` trees.
+            let mut by_hash: FxHashMap<u64, usize> =
+                FxHashMap::with_capacity_and_hasher(im.modules().len(), Default::default());
+            let mut hash_collisions: Vec<(u64, usize)> = Vec::new();
+            for (idx, m) in im.modules().iter().enumerate() {
+                let h = lean_rt::name::hash(m.name);
+                match by_hash.entry(h) {
+                    std::collections::hash_map::Entry::Vacant(slot) => { slot.insert(idx); }
+                    std::collections::hash_map::Entry::Occupied(_) => hash_collisions.push((h, idx)),
+                }
+            }
+            let image_of = |idx: usize| {
+                let p = &prepared[idx];
+                lean_rt::native::ModuleSource::Image(lean_rt::native::Image {
+                    hash: p.hash,
+                    begin: p.begin,
+                    size: p.size,
+                    module_idx: p.module_idx,
+                })
+            };
+            let mut image = |encoded: &[u8]| {
+                let h = lean_rt::native::encoded_name_hash(encoded);
+                let &first = by_hash.get(&h)?;
+                if lean_rt::native::encoded_is(encoded, im.modules()[first].name) {
+                    return Some(image_of(first));
+                }
+                for &(ch, idx) in &hash_collisions {
+                    if ch == h && lean_rt::native::encoded_is(encoded, im.modules()[idx].name) {
+                        return Some(image_of(idx));
+                    }
+                }
+                None
+            };
             let before = lean_rt::native::resident();
-            let loaded = rt.load_native(&lib, &mut image).unwrap_or_else(|e| panic!("native code: {e}"));
+            let loaded = rt.load_native_encoded(&lib, &mut image).unwrap_or_else(|e| panic!("native code: {e}"));
             if std::env::var_os("LEAP_NATIVE_REPORT").is_some() {
                 eprintln!("[native] {} modules, {} functions indexed, resident +{} MB at load (+{} MB mapping the library); {} stale: {}", loaded.modules, loaded.functions,
                     lean_rt::native::resident().saturating_sub(before) >> 20, loaded.resident_open >> 20, loaded.stale.len(), loaded.stale.join(" "));
@@ -4217,7 +4246,9 @@ impl<C: Core> Meta<C> {
                 }
             }
         }
-        crate::elab::return_freed_memory();
+        if MULTI_MODULE_BUILD.load(std::sync::atomic::Ordering::Relaxed) || !file_build() {
+            crate::elab::return_freed_memory();
+        }
         log_meta("load_native");
         rt.host.core_modules = prepared.iter().enumerate()
             .filter(|(_, p)| core_module(&p.name))
@@ -8049,13 +8080,38 @@ fn toolchain_images(path: &str) -> Vec<(String, std::path::PathBuf)> {
     found
 }
 
+/// Opens `image-hashes` on demand only when an image lacks an artifact IR hash (raw stock `.olean` paths).
+struct LazyHashCache {
+    read_path: std::path::PathBuf,
+    write_path: Option<std::path::PathBuf>,
+    inner: Option<lean_rt::native::HashCache>,
+}
+
+impl LazyHashCache {
+    fn new(read_path: std::path::PathBuf, write_path: Option<std::path::PathBuf>) -> Self {
+        Self { read_path, write_path, inner: None }
+    }
+
+    fn hash(&mut self, path: &std::path::Path) -> std::io::Result<[u8; 32]> {
+        self.inner
+            .get_or_insert_with(|| lean_rt::native::HashCache::open(&self.read_path, self.write_path.clone()))
+            .hash(path)
+    }
+
+    fn save(&self) {
+        if let Some(inner) = &self.inner {
+            inner.save();
+        }
+    }
+}
+
 /// The native library of the toolchain on the Lean path `path` (`toolchain_images`) for this binary: in `native/` next
-/// to the binary, keyed by the binary's content, the toolchain's images and `profile`. Installing leap builds it
+/// to the binary, keyed by `LEAP_NATIVE_ID`, the toolchain's images and `profile`. Installing leap builds it
 /// (`leap/native.sh`); in a release distribution it is read without mutating mtimes, and any unbundled variant
 /// (e.g. `LEAP_NATIVE=profile`) is built into the user's writable cache (`native/toolchain/`) instead of the
 /// distribution. In an isolated run (`cache_base_dir().is_some()`), only the bundled library or the read-only home
 /// cache's `native/toolchain/` is trusted: never the project-writable run cache.
-fn toolchain_library(path: &str, hashes: &mut lean_rt::native::HashCache, profile: bool) -> std::path::PathBuf {
+fn toolchain_library(path: &str, hashes: &mut LazyHashCache, profile: bool) -> std::path::PathBuf {
     let key = toolchain_library_key(path, hashes, profile);
     let bundled = bundled_toolchain_library_path(&key);
     if let Some(base) = cache_base_dir() {
@@ -8114,14 +8170,12 @@ fn build_toolchain_library(lib: &std::path::Path, in_cache: bool, profile: bool)
     assert!(lib.exists(), "building the toolchain's native library made no {}", lib.display());
 }
 
-fn toolchain_library_key(path: &str, hashes: &mut lean_rt::native::HashCache, profile: bool) -> String {
-    let exe = leap_sys::process::current_exe().expect("this executable");
-    let binary = hashes.file(&exe).unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
+fn toolchain_library_key(path: &str, hashes: &mut LazyHashCache, profile: bool) -> String {
     let images = toolchain_images(path).into_iter().map(|(name, p)| {
         let hash = artifact_ir_hash(&name).unwrap_or_else(|| hashes.hash(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())));
         (name, hash)
     });
-    lean_native::toolchain_key(&binary, images, profile)
+    lean_native::toolchain_key(env!("LEAP_NATIVE_ID").as_bytes(), images, profile)
 }
 
 fn bundled_toolchain_library_path(key: &str) -> std::path::PathBuf {
@@ -8151,7 +8205,7 @@ pub fn native_env(args: &[String]) {
     let cache = cache_dir();
     crate::build::output::create_cache_dir(&cache);
     let (hashes_read, hashes_write) = trusted_cache_file("image-hashes");
-    let mut hashes = lean_rt::native::HashCache::open(&hashes_read, hashes_write);
+    let mut hashes = LazyHashCache::new(hashes_read, hashes_write);
     let key = toolchain_library_key(&path, &mut hashes, profile);
     let lib = if in_cache { cached_toolchain_library_path(&cache, &key) } else { bundled_toolchain_library_path(&key) };
     hashes.save();
