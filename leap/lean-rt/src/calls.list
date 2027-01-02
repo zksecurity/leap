@@ -11,7 +11,9 @@ Leap.simprocsArray as simprocs_array
 Leap.isSimprocDecl as is_simproc_decl
 Lean.Meta.auxLemmasExt as aux_lemmas_ext
 Leap.cachedAuxLemma as cached_aux_lemma
-Leap.simpCallbackEnv as simp_callback_env
+Leap.simpCallbackFrame as simp_callback_frame
+Leap.callbackSimpTheorems as callback_simp_theorems
+Lean.Environment.setExporting as set_exporting
 Lean.Meta.instanceExtension as instance_extension
 Lean.PersistentEnvExtension.getState._redArg as pext_get_state
 _private.Lean.Compiler.IR.CompilerM.0.Lean.IR.findInterpDecl as find_ir_decl

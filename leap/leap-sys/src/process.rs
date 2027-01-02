@@ -1286,6 +1286,16 @@ pub fn register_child_pgid(pgid: i32) {
     assert!(ACTIVE_CHILDREN.iter().any(|slot| slot.compare_exchange(0, pgid, Ordering::AcqRel, Ordering::Acquire).is_ok()));
 }
 
+/// Send `SIGKILL` to every registered managed child process group.
+pub fn kill_active_children() {
+    for slot in &ACTIVE_CHILDREN {
+        let pgid = slot.load(Ordering::Acquire);
+        if pgid > 0 {
+            let _ = kill(pgid, true);
+        }
+    }
+}
+
 /// Unregister just this child, leaving concurrent process groups armed.
 pub fn clear_active_child_pgid(pgid: i32) {
     for slot in &ACTIVE_CHILDREN {
@@ -1343,30 +1353,12 @@ struct WaitChildArgs {
     close_fd: libc::c_int,
 }
 
-#[cfg(target_os = "linux")]
-#[repr(C)]
-struct DirtyWriterArgs {
-    parent: libc::pid_t,
-    req_rx: libc::c_int,
-    req_tx: libc::c_int,
-    ack_rx: libc::c_int,
-    ack_tx: libc::c_int,
-    bytes: usize,
-}
-
-#[cfg(target_os = "linux")]
-#[allow(dead_code)]
-enum CloneArgs {
-    Wait(Box<WaitChildArgs>),
-    Dirty(Box<DirtyWriterArgs>),
-}
-
 /// A child started via `libc::clone`, keeping its stack and argument storage alive until reaped.
 #[cfg(target_os = "linux")]
 pub struct ClonedChild {
     pid: libc::pid_t,
     _stack: Vec<u128>,
-    _args: CloneArgs,
+    _args: Box<WaitChildArgs>,
     reaped: bool,
 }
 
@@ -1459,98 +1451,7 @@ pub fn clone_wait_child(shared_vm: bool) -> io::Result<(ClonedChild, io::PipeWri
     if pid < 0 {
         Err(io::Error::last_os_error())
     } else {
-        Ok((ClonedChild { pid, _stack: stack, _args: CloneArgs::Wait(args), reaped: false }, tx))
-    }
-}
-
-#[cfg(target_os = "linux")]
-extern "C" fn dirty_writer_child(arg: *mut libc::c_void) -> libc::c_int {
-    // SAFETY: `arg` points to a heap-allocated `DirtyWriterArgs` copied CoW into the child (`!CLONE_VM`)
-    // and kept alive by `ClonedChild` until reaped; only async-signal-safe syscalls are used.
-    unsafe {
-        let args = &*(arg as *const DirtyWriterArgs);
-        #[cfg(target_os = "linux")]
-        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 || libc::getppid() != args.parent {
-            return 1;
-        }
-        libc::close(args.req_tx);
-        libc::close(args.ack_rx);
-        let mut byte = 0u8;
-        loop {
-            let n = libc::read(args.req_rx, (&mut byte as *mut u8).cast(), 1);
-            if n == 1 {
-                break;
-            }
-            if n == 0 || errno() != libc::EINTR {
-                return 1;
-            }
-        }
-        let block = libc::mmap(
-            std::ptr::null_mut(),
-            args.bytes,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-            -1,
-            0,
-        );
-        if block == libc::MAP_FAILED {
-            return 2;
-        }
-        for page in (0..args.bytes).step_by(4096) {
-            std::ptr::write_volatile(block.cast::<u8>().add(page), 1);
-        }
-        loop {
-            let n = libc::write(args.ack_tx, b"x".as_ptr().cast(), 1);
-            if n == 1 {
-                break;
-            }
-            if n == 0 || errno() != libc::EINTR {
-                return 3;
-            }
-        }
-        libc::close(args.ack_tx);
-        loop {
-            let n = libc::read(args.req_rx, (&mut byte as *mut u8).cast(), 1);
-            if n >= 0 {
-                break;
-            }
-            if errno() != libc::EINTR {
-                return 4;
-            }
-        }
-    }
-    0
-}
-
-/// Spawn a private-VM `clone()` child that waits for a byte on the returned request pipe, maps and touches `bytes`
-/// of fresh anonymous memory, writes a byte to the returned ack pipe, and waits for a second byte (or EOF) before
-/// exiting. The child-side pipe ends are closed in the parent before returning.
-#[cfg(target_os = "linux")]
-pub fn clone_dirty_writer_child(bytes: usize) -> io::Result<(ClonedChild, io::PipeWriter, io::PipeReader)> {
-    let mut stack = vec![0u128; 4096];
-    let top = stack.as_mut_ptr_range().end;
-    let _guard = CLONE_PIPE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (req_rx, req_tx) = io::pipe()?;
-    let (ack_rx, ack_tx) = io::pipe()?;
-    let args = Box::new(DirtyWriterArgs {
-        parent: std::process::id() as libc::pid_t,
-        req_rx: req_rx.as_raw_fd(),
-        req_tx: req_tx.as_raw_fd(),
-        ack_rx: ack_rx.as_raw_fd(),
-        ack_tx: ack_tx.as_raw_fd(),
-        bytes,
-    });
-    let arg_ptr = (&*args as *const DirtyWriterArgs).cast_mut().cast();
-    // SAFETY: `SIGCHLD` without `CLONE_VM` gives the child a private CoW address space where `args` and `stack`
-    // remain valid; `ClonedChild` keeps both alive until reaped and `dirty_writer_child` uses only async-signal-safe syscalls.
-    let pid = unsafe { libc::clone(dirty_writer_child, top.cast(), libc::SIGCHLD, arg_ptr) };
-    drop(req_rx);
-    drop(ack_tx);
-    drop(_guard);
-    if pid < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok((ClonedChild { pid, _stack: stack, _args: CloneArgs::Dirty(args), reaped: false }, req_tx, ack_rx))
+        Ok((ClonedChild { pid, _stack: stack, _args: args, reaped: false }, tx))
     }
 }
 

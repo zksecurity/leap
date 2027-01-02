@@ -5089,6 +5089,232 @@ fn lsp_template_reports_startup_failures() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
+/// Regression test for #1878: starting `lsp-template` over the toolchain base in an isolated run
+/// (`LEAP_RUN_CACHE_DIR` set with an empty home cache, so neither the toolchain snapshot nor `LeapServer`
+/// is cached) must not self-deadlock on `<run-cache>/snapshots/<key>.lease`, and terminating the
+/// watchdog while a template is loading must stop the template and clean up its socket promptly.
+#[test]
+fn lsp_template_isolated_cold_start_does_not_deadlock_and_exits_with_watchdog() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::{SocketAddr, UnixStream};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let connect_template = |state_dir: &std::path::Path, sock_name: &str| -> std::io::Result<UnixStream> {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = state_dir;
+            use std::os::linux::net::SocketAddrExt;
+            let addr = SocketAddr::from_abstract_name(sock_name)?;
+            UnixStream::connect_addr(&addr)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let addr = SocketAddr::from_pathname(state_dir.join(format!("{sock_name}.sock")))?;
+            UnixStream::connect_addr(&addr)
+        }
+    };
+
+    let project = Project::temporary("LspTemplateIsolated");
+    let dir = &project.0;
+    let empty_home = dir.join("empty-home");
+    let run_cache = dir.join("run-cache");
+    let state_dir = dir.join("state");
+    std::fs::create_dir_all(&empty_home).unwrap();
+    std::fs::create_dir_all(&run_cache).unwrap();
+    std::fs::create_dir_all(&state_dir).unwrap();
+
+    let tc = toolchain_set();
+    let manifest = std::fs::read_to_string(tc.join("modules.txt")).unwrap();
+    let lossy_path = tc.join("lossy-modules.txt");
+    let lossy = lossy_path.is_file().then(|| std::fs::read_to_string(&lossy_path).unwrap());
+    let mut hash = blake3::Hasher::new();
+    for line in manifest.lines() {
+        let (_, artifact) = line.split_once(' ').unwrap();
+        hash.update(blake3::Hash::from_hex(artifact).unwrap().as_bytes());
+    }
+    let base_key = serde_json::to_string(hash.finalize().as_bytes()).unwrap();
+    let set_json = serde_json::to_string(&tc).unwrap();
+    let lean_version = serde_json::to_string(lean_rt::patches::base().version).unwrap();
+    let set_text_val = serde_json::json!({ "manifest": manifest, "layers": null, "lossy": lossy });
+
+    // 1. Watchdog dies while template is loading: template must exit promptly (not linger orphaned).
+    let mut dummy_wd = Command::new("sleep").arg("60").spawn().unwrap();
+    let wd_pid = dummy_wd.id();
+    let evict_wd = dir.join("evict-wd");
+    let fail_wd = dir.join("fail-wd");
+    let tpl_wd = format!(
+        r#"{{"spec":{{"set_dir":{set_json},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"natives":{{}},"precompiled":[]}},"toolchain":{set_json},"src_search_path":null,"watchdog":{wd_pid},"lean_version":{lean_version}}}"#
+    );
+    let payload_wd = serde_json::to_vec(&(serde_json::from_str::<serde_json::Value>(&tpl_wd).unwrap(), &set_text_val)).unwrap();
+    let mut child_wd = Command::new(env!("CARGO_BIN_EXE_leap-elab"))
+        .arg("lsp-template")
+        .env("HOME", &empty_home)
+        .env("LEAP_RUN_CACHE_DIR", &run_cache)
+        .env("LEAP_LSP_STATE_DIR", &state_dir)
+        .env("LEAP_TOOLCHAIN", &tc)
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env("LEAP_CACHE_EVICT", &evict_wd)
+        .env("LEAP_CACHE_FAILURE", &fail_wd)
+        .env_remove("LEAP_BUILD_ERROR_FD")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child_wd.stdin.take().unwrap().write_all(&payload_wd).unwrap();
+    let mut key1 = blake3::Hasher::new();
+    key1.update(tpl_wd.as_bytes()).update(state_dir.as_os_str().as_encoded_bytes());
+    let sock1 = format!("leap-lsp-template-{wd_pid}-{}", &key1.finalize().to_hex()[..32]);
+    let deadline1 = Instant::now() + Duration::from_secs(15);
+    while connect_template(&state_dir, &sock1).is_err() && Instant::now() < deadline1 {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Wait until the nested `LeapServer` build subprocess actually holds a snapshot `.build` or
+    // `.lease` lock in `run_cache/snapshots` before killing the watchdog, so we prove that
+    // `kill_active_children()` terminates the build's process group rather than leaving it alive.
+    let snap_dir1 = run_cache.join("snapshots");
+    let snap_lock_files = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e == "lease" || e == "build")
+            })
+            .collect()
+    };
+    let held_deadline = Instant::now() + Duration::from_secs(30);
+    let mut saw_held_lock = false;
+    while Instant::now() < held_deadline {
+        for p in snap_lock_files(&snap_dir1) {
+            if let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(&p)
+                && matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+            {
+                saw_held_lock = true;
+                break;
+            }
+        }
+        if saw_held_lock {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        saw_held_lock,
+        "expected nested LeapServer build to hold a snapshot lock in {} before watchdog exit",
+        snap_dir1.display()
+    );
+    let _ = dummy_wd.kill();
+    let _ = dummy_wd.wait();
+    let wait_deadline = Instant::now() + Duration::from_secs(10);
+    let exited = loop {
+        if let Some(status) = child_wd.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() >= wait_deadline {
+            let _ = child_wd.kill();
+            let _ = child_wd.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert!(exited.is_some(), "lsp-template outlived its watchdog while loading");
+    // Verify that `kill_active_children()` also terminated the nested build's process group so no
+    // orphaned subprocess still holds any `.lease` or `.build` lock in `run_cache/snapshots`.
+    let release_deadline = Instant::now() + Duration::from_secs(3);
+    let mut still_locked = Vec::new();
+    while Instant::now() < release_deadline {
+        still_locked.clear();
+        for p in snap_lock_files(&snap_dir1) {
+            if let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(&p)
+                && f.try_lock().is_err()
+            {
+                still_locked.push(p);
+            }
+        }
+        if still_locked.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        still_locked.is_empty(),
+        "orphaned child process still holds snapshot locks after watchdog exit: {still_locked:?}"
+    );
+
+    // 2. Live watchdog in an isolated run with empty home cache: template must finish loading
+    // (including building `LeapServer` over the toolchain base) without self-deadlocking on `.lease`.
+    let run_cache2 = dir.join("run-cache-2");
+    std::fs::create_dir_all(&run_cache2).unwrap();
+    let mut live_wd = Command::new("sleep").arg("180").spawn().unwrap();
+    let live_pid = live_wd.id();
+    let tpl_ok = format!(
+        r#"{{"spec":{{"set_dir":{set_json},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"natives":{{}},"precompiled":[]}},"toolchain":{set_json},"src_search_path":null,"watchdog":{live_pid},"lean_version":{lean_version}}}"#
+    );
+    let payload_ok = serde_json::to_vec(&(serde_json::from_str::<serde_json::Value>(&tpl_ok).unwrap(), &set_text_val)).unwrap();
+    let evict_ok = dir.join("evict-ok");
+    let fail_ok = dir.join("fail-ok");
+    let mut child_ok = Command::new(env!("CARGO_BIN_EXE_leap-elab"))
+        .arg("lsp-template")
+        .env("HOME", &empty_home)
+        .env("LEAP_RUN_CACHE_DIR", &run_cache2)
+        .env("LEAP_LSP_STATE_DIR", &state_dir)
+        .env("LEAP_TOOLCHAIN", &tc)
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env("LEAP_CACHE_EVICT", &evict_ok)
+        .env("LEAP_CACHE_FAILURE", &fail_ok)
+        .env_remove("LEAP_BUILD_ERROR_FD")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child_ok.stdin.take().unwrap().write_all(&payload_ok).unwrap();
+    let mut key2 = blake3::Hasher::new();
+    key2.update(tpl_ok.as_bytes()).update(state_dir.as_os_str().as_encoded_bytes());
+    let sock2 = format!("leap-lsp-template-{live_pid}-{}", &key2.finalize().to_hex()[..32]);
+    let deadline2 = Instant::now() + Duration::from_secs(30);
+    let mut stream = loop {
+        match connect_template(&state_dir, &sock2) {
+            Ok(s) => break s,
+            Err(_) if Instant::now() < deadline2 => {
+                assert!(child_ok.try_wait().unwrap().is_none(), "lsp-template exited early before binding socket");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("lsp-template never bound its socket: {e}"),
+        }
+    };
+    stream.set_read_timeout(Some(Duration::from_secs(120))).unwrap();
+    // Send an unknown command byte `0`: the template only accepts and closes it once `LspBase::load`
+    // has completed (a deadlocked template stays blocked inside `LspBase::load` and times out).
+    stream.write_all(&[0u8]).unwrap();
+    let mut probe = [0u8; 1];
+    let n = stream.read(&mut probe).expect("template must finish loading and accept without deadlocking");
+    assert_eq!(n, 0, "template finished LspBase::load and closed unknown-command probe cleanly");
+    let _ = live_wd.kill();
+    let _ = live_wd.wait();
+    let end_deadline = Instant::now() + Duration::from_secs(10);
+    let ended = loop {
+        if let Some(status) = child_ok.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() >= end_deadline {
+            let _ = child_ok.kill();
+            let _ = child_ok.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert!(ended.is_some(), "lsp-template must exit once its watchdog exits");
+}
+
 /// A warm build cannot rely on its own output files to tell the caller it ran out of space.
 #[test]
 fn disk_full_skips_cache_writes_and_stops_on_required_output() {
@@ -11735,6 +11961,57 @@ fn leanchecker_reads_stock_modules_and_refuses_damaged_ones() {
 #[test]
 fn process_commands_in_import_root_matches_stock() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/process_commands_import_root.lean"))]);
+}
+
+/// Long `--run` API sessions isolate variables and rewind local scratch terms safely across sequential calls,
+/// multi-command runs, nested `processCommands`, escaped open `FVar`/`MVar`/`LMVar` handles, suspended fibers with
+/// live native frames, pending tasks, and active outer `MetaM` calls.
+#[test]
+fn api_session_reset_and_rewind_matches_stock() {
+    use std::fs;
+    let fixture = Project::temporary("api-session-isolation");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let dir = root.join("p");
+    fs::create_dir(&dir).unwrap();
+    for (file, text) in [
+        ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+        ("lakefile.toml", "name = \"p\"\n"),
+        ("lake-manifest.json", "{\"version\": \"1.1.0\", \"packagesDir\": \".lake/packages\", \"packages\": [], \"lakeDir\": \".lake\"}\n"),
+        ("Session.lean", include_str!("../fixtures/api_session_isolation.lean")),
+        ("Reset.lean", include_str!("../fixtures/process_commands_session_reset.lean")),
+    ] { fs::write(dir.join(file), text).unwrap(); }
+    let run = |bin: &std::path::Path, args: &[&str], trace: bool| {
+        let mut command = Command::new(bin);
+        command.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).current_dir(&dir)
+            .args(args)
+            .env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1")
+            .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        if trace { command.env("LEAP_TRACE_SESSION_RESET", "1"); }
+        let output = run_fixture_command(&mut command);
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    let expected = run(&stock, &["env", "lean", "--run", "Session.lean"], false);
+    assert!(expected.0 == Some(0) && expected.1.contains("rewind_outer_meta_ok=true"), "{expected:?}");
+    assert_eq!(run(&leap, &["env", "lean", "--run", "Session.lean"], false), expected);
+
+    // Pin that all three reset/isolation paths actually fire during the session fixture.
+    let traced = run(&leap, &["env", "lean", "--run", "Session.lean"], true);
+    assert_eq!((traced.0, &traced.1), (expected.0, &expected.1));
+    for marker in [
+        "[leap-session-reset] isolated_locals",
+        "[leap-session-reset] between_command_reset",
+        "[leap-session-reset] scratch_rewind",
+    ] {
+        assert!(traced.2.contains(marker), "missing {marker} in stderr:\n{}", traced.2);
+    }
+
+    // Batched section variables + kernel refusal, held MetavarContext/FVar in messages,
+    // concurrent tasks, held ConstantInfo/Expr, and outer MetaM across processCommands.
+    let expected_reset = run(&stock, &["env", "lean", "Reset.lean"], false);
+    assert_eq!(expected_reset.0, Some(0), "{expected_reset:?}");
+    assert_eq!(run(&leap, &["env", "lean", "Reset.lean"], false), expected_reset);
 }
 
 /// Precompiled module libraries (`precompileModules`, `precompileImports`, `precompileLibrary`) run their runtime

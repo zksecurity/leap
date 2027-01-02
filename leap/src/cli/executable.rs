@@ -1761,7 +1761,8 @@ impl Programs {
                             deltas: &mut [Option<lean_native::exe_meta::ModuleWorldDelta>],
                             applied_to_world: &mut [bool],
                             cached_world_info: &[Option<(u64, Hash)>],
-                            tasks: &[LlvmTask<'_>]| -> Result<(), DirectLinkErr> {
+                            tasks: &[LlvmTask<'_>]|
+         -> Result<(), DirectLinkErr> {
             let to_load: Vec<usize> = topo_indices
                 .iter()
                 .copied()
@@ -1771,11 +1772,25 @@ impl Programs {
                         && cached_world_info[idx].is_some()
                 })
                 .collect();
+            let need_base = lazy_world.is_none();
+            let mut base_result: Option<Result<lean_native::exe_meta::ExeWorld, String>> = None;
             if !to_load.is_empty() {
+                let overlap_base = need_base && jobs > 1;
                 let next = AtomicUsize::new(0);
-                let worker_count = jobs.min(to_load.len()).max(1);
+                let worker_count = if overlap_base {
+                    (jobs - 1).min(to_load.len()).max(1)
+                } else {
+                    jobs.min(to_load.len()).max(1)
+                };
                 let results = std::sync::Mutex::new(Vec::with_capacity(to_load.len()));
+                let base_slot = std::sync::Mutex::new(None);
                 leap_sys::process::scope(|s| {
+                    if overlap_base {
+                        s.spawn(|| {
+                            let res = llvm::load_base_world(ws_base, &self.base_key, jobs);
+                            *base_slot.lock().expect("base world lock") = Some(res);
+                        });
+                    }
                     for _ in 0..worker_count {
                         s.spawn(|| {
                             let mut local = Vec::new();
@@ -1800,12 +1815,14 @@ impl Programs {
                         });
                     }
                 });
+                base_result = base_slot.into_inner().expect("base world result");
                 for (idx, d) in results.into_inner().expect("delta load results") {
                     deltas[idx] = d;
                 }
             }
-            if lazy_world.is_none() {
-                let mut w = llvm::load_base_world(ws_base, &self.base_key, jobs)
+            if need_base {
+                let mut w = base_result
+                    .unwrap_or_else(|| llvm::load_base_world(ws_base, &self.base_key, jobs))
                     .map_err(|e| DirectLinkErr::Fatal(format!("building {}: {e}", file.display())))?;
                 // Pre-intern every workspace task in `0..tasks.len()` order so `idx as u32`
                 // matches `world.module_id(&task_exe_names[idx])` identically.
@@ -1816,10 +1833,16 @@ impl Programs {
                 *lazy_world = Some(w);
             }
             let world = lazy_world.as_mut().expect("world initialized");
+            let additional_decls: usize = topo_indices
+                .iter()
+                .filter(|&&i| !applied_to_world[i])
+                .filter_map(|&i| deltas[i].as_ref().map(|d| d.ir_decls.len()))
+                .sum();
+            world.reserve_decls(additional_decls);
             for &prev_idx in &topo_indices {
                 if !applied_to_world[prev_idx] {
                     if let Some(prev_delta) = deltas[prev_idx].take() {
-                        world.apply_delta(&prev_delta, false);
+                        world.apply_delta_owned(prev_delta, false);
                         applied_to_world[prev_idx] = true;
                     } else if cached_world_info[prev_idx].is_some() {
                         let t = &tasks[prev_idx];
@@ -1831,7 +1854,7 @@ impl Programs {
                             &import_closures[prev_idx],
                         )
                         .map_err(|e| DirectLinkErr::Fatal(format!("building {}: {e}", file.display())))?;
-                        world.apply_delta(&d, false);
+                        world.apply_delta_owned(d, false);
                         applied_to_world[prev_idx] = true;
                     }
                 }

@@ -3301,7 +3301,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     })?;
     scopes?;
     messages?;
-    match r? {
+    let out = match r? {
         Ok(Some(report)) => match entry {
             CommandEntry::Command => super::kernel_exception::log(rt, syntax, cctx, csref, &report),
             CommandEntry::Declaration => {
@@ -3311,7 +3311,26 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
         },
         Ok(None) => Ok(Obj::<IoResult<Any>>::ok(Obj::scalar(0))),
         Err(ex) => ex_result(rt, ex),
+    }?;
+    if rt.elab().owns_command_locals
+        && super::env::in_active_import_root(rt)
+        && super::host_idle_for_reset(rt)
+        && {
+            rt.host.hs.forget_variable_memos();
+            rt.host.hs.sweep_unused_local_entries();
+            rt.host.hs.has_no_open_local_handles(rt.host.elab_ref().m.st_ref())
+        }
+    {
+        super::env::realize::trace_session_reset("between_command_reset");
+        super::messages::freeze(rt);
+        rt.host.sync.end_declaration();
+        rt.host.hs.forget_variable_conversions();
+        rt.host.info_projection = None;
+        rt.host.info_history = Default::default();
+        rt.elab().m.reset_command_variables();
+        rt.elab().bump_reset_generation();
     }
+    Ok(out)
 }
 
 /// The command `stx` elaborated for the Lean caller of `elab_command` (its arguments `a`), in the namespace and

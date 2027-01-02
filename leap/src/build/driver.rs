@@ -2200,6 +2200,12 @@ fn build_with(
             output::write(&externs_path, format!("{externs}\n"));
         }
     }
+    if std::env::var_os("LEAP_LOG_STARTUP").is_some() {
+        crate::elab::lean_meta::Meta::log_mapped_oleans(&mut cx.e);
+    }
+    if !recovery::in_lane() {
+        crate::elab::lean_meta::save_region_headers();
+    }
     let teardown = crate::instr::count_with_workers();
     if recovery::in_lane() && let (Some(path), Some(m)) = (super::census::file(), &built_module) {
         super::census::append(&path, &cx.e.m, &cx.ps, "lane", m);
