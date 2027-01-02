@@ -23,16 +23,66 @@ pub(crate) struct StockRecord {
     /// Those of its `.olean` parts, and of its `.ir.sig` and `.ir`.
     pub oleans: Vec<String>,
     pub irs: Vec<String>,
-    /// The auxiliary definitions and the compiled functions that are not the same in both builds ([`differences`]), by name
-    /// ([`crate::record::name_json`]).
-    pub differs: Vec<serde_json::Value>,
+    pub differs: Differences,
+}
+
+/// What is not the same in leap's build of a module and stock's, as [`super::driver`]'s `mixing` asks of an import, by name
+/// ([`crate::record::name_json`]). Each list answers for every name of leap's build that its question can be asked of.
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
+pub(crate) struct Differences {
+    /// The auxiliary definitions that are others, or in one of the builds alone.
+    pub auxiliaries: Vec<serde_json::Value>,
+    /// The functions that stock compiled to another interface, or not at all.
+    pub interfaces: Vec<serde_json::Value>,
+    /// The functions whose compiled bodies, or whose definitions for an importer's compiler, differ.
+    pub helpers: Vec<serde_json::Value>,
+}
+
+/// [`Differences`] with the names of a build.
+#[derive(Default)]
+pub(super) struct Differing {
+    pub auxiliaries: FxHashSet<Name>,
+    pub interfaces: FxHashSet<Name>,
+    pub helpers: FxHashSet<Name>,
+}
+
+impl Differing {
+    pub(super) fn of(names: &mut crate::name::Names, recorded: &Differences) -> Self {
+        let mut read = |list: &[serde_json::Value]| list.iter().map(|n| crate::info::name(names, n)).collect();
+        Differing { auxiliaries: read(&recorded.auxiliaries), interfaces: read(&recorded.interfaces), helpers: read(&recorded.helpers) }
+    }
+
+    fn record(&self, names: &crate::name::Names) -> Differences {
+        let write = |set: &FxHashSet<Name>| {
+            let mut list: Vec<serde_json::Value> = set.iter().map(|&n| crate::record::name_json(names, n)).collect();
+            list.sort_by_key(|n| n.to_string());
+            list
+        };
+        Differences { auxiliaries: write(&self.auxiliaries), interfaces: write(&self.interfaces), helpers: write(&self.helpers) }
+    }
 }
 
 /// The records of a build, by the artifact of leap's build of the module.
 pub(crate) type Records = FxHashMap<crate::artifact::Hash, Arc<StockRecord>>;
 
+/// The records that a check of stock's builds takes in place of their files, by module, each with leap's artifact that it is of.
+#[derive(Default, Clone)]
+pub(crate) struct Recorded(pub std::collections::BTreeMap<String, (crate::artifact::Hash, Arc<StockRecord>)>);
+
+impl Recorded {
+    /// As `LakeOptions`' `stock` reads them.
+    pub(crate) fn json(&self) -> Vec<u8> {
+        let records: std::collections::BTreeMap<&str, &StockRecord> = self.0.iter().map(|(m, (_, record))| (m.as_str(), &**record)).collect();
+        serde_json::to_vec(&records).expect("records")
+    }
+
+    pub(crate) fn artifacts(&self) -> std::collections::HashMap<String, crate::artifact::Hash> {
+        self.0.iter().map(|(m, (artifact, _))| (m.clone(), *artifact)).collect()
+    }
+}
+
 /// The comparison that the variable [`REQUEST`] asks of a build: of each of `modules`, which the built module imports, with its
-/// stock `.olean`, what differs, written to the file `out`, a JSON object of the names by module, or why one can't be compared.
+/// stock `.olean`, what differs, written to the file `out`, a JSON object by module, or why one can't be compared.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Request {
     pub modules: Vec<(String, PathBuf)>,
@@ -44,7 +94,7 @@ pub(crate) const REQUEST: &str = "LEAP_STOCK_DIFFERENCES";
 
 /// What a [`Request`]'s `out` has of a module.
 #[derive(Serialize, Deserialize)]
-pub(crate) enum Compared { Differs(Vec<serde_json::Value>), Not(String) }
+pub(crate) enum Compared { Differs(Differences), Not(String) }
 
 /// The comparison this process's build was asked for.
 pub(super) fn request() -> Option<Request> {
@@ -67,19 +117,10 @@ pub(super) fn answer(cx: &mut Cx, request: &Request) {
     for ((module, olean), constants) in request.modules.iter().zip(constants) {
         let definer = crate::meta::discr::parse_name(&mut cx.e.m.st.names, module);
         let compared = match super::driver::stock_differences(cx, definer, olean, &constants) {
-            Ok(differs) => {
-                let mut names: Vec<serde_json::Value> = differs.into_iter().map(|n| crate::record::name_json(&cx.e.m.st.names, n)).collect();
-                names.sort_by_key(|n| n.to_string());
-                Compared::Differs(names)
-            }
+            Ok(differs) => Compared::Differs(differs.record(&cx.e.m.st.names)),
             Err(why) => Compared::Not(why),
         };
         answers.insert(module.clone(), serde_json::to_value(compared).expect("an answer"));
     }
     std::fs::write(&request.out, serde_json::Value::Object(answers).to_string()).unwrap_or_else(|e| panic!("{}: {e}", request.out.display()));
-}
-
-/// The names that `record` says differ.
-pub(super) fn differs(names: &mut crate::name::Names, record: &StockRecord) -> FxHashSet<Name> {
-    record.differs.iter().map(|n| crate::info::name(names, n)).collect()
 }

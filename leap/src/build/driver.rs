@@ -526,6 +526,8 @@ fn build_with(
     let mut untraced_oleans: rustc_hash::FxHashSet<String> = Default::default();
     let mut given_headers: FxHashMap<String, super::layout::Given> = Default::default();
     let mut archives: FxHashMap<String, crate::artifact::Hash> = Default::default();
+    // The imports whose builds by stock Lake's check took from the leap cache's records, with leap's artifact that each record is of.
+    let mut recorded_builds: std::collections::HashMap<String, crate::artifact::Hash> = Default::default();
     let (settings, plan_precompiled, leap_only, olean_only, skip_precompile, mut native_keys) = match inputs {
         super::Inputs::Stock { project, .. } => {
             let targets: Vec<_> = (full_deps..layout.names.len()).filter(|&k| selected[k]).map(|k| layout.names[k].as_str()).collect();
@@ -552,6 +554,7 @@ fn build_with(
             let plan_precompiled = rows.precompiled_modules(&run_meta.precompiled_deps);
             search_path = rows.search_path();
             archives = rows.modules.iter().filter_map(|m| Some((m.name.clone(), *run_meta.archives.get(rows.package_of.get(&m.name).unwrap_or(&m.package).as_deref()?)?))).collect();
+            recorded_builds = run_meta.recorded;
             untraced_oleans = rows.modules.iter().filter(|m| m.untraced_olean).map(|m| m.name.clone()).collect();
             given_headers = rows.modules.iter().filter(|m| m.given_imports || m.given_module)
                 .map(|m| (m.name.clone(), super::layout::Given { imports: m.given_imports, module: m.given_module })).collect();
@@ -1254,7 +1257,7 @@ fn build_with(
     };
     startup_phase("parser tables", &mut phase);
     let stock_records = match &cache {
-        Some(_) if layout.oleans.iter().any(Option::is_some) => super::dependency_cache::stock_records(&crate::elab::lean_meta::cache_dir(), archives.values()),
+        Some(_) if !recorded_builds.is_empty() => super::dependency_cache::stock_records(&crate::elab::lean_meta::cache_dir(), archives.values()),
         _ => Default::default(),
     };
     let stock_request = super::stock_records::request();
@@ -1867,6 +1870,7 @@ fn build_with(
                 Status::Built { compared: None }
             } else {
                 let mut olean_error: Option<OleanError> = None;
+                let mut over_records = false;
                 let dynlib_target = is_dynlib_file(&layout.files[k]);
                 let stood = if !dynlib_target && let Some(olean) = layout.oleans[k].clone() {
                     if let Some(cause) = failure.and_then(|f| f.olean.as_ref()) {
@@ -1884,6 +1888,7 @@ fn build_with(
                         let imports = layout.imports[k].iter().map(|(j, flags)| crate::parse::state::Import {
                             module: layout.names[*j].clone(), exported: flags.contains('p'), all: flags.contains('a') }).collect();
                         // The modules of its import closure leap built itself, but the toolchain's ([`mixing`]).
+                        let mut unfounded = None;
                         let leap_built: Vec<LeapBuilt> = {
                             let mut seen = vec![false; layout.names.len()];
                             let mut todo: Vec<usize> = layout.imports[k].iter().map(|&(j, _)| j).collect();
@@ -1893,19 +1898,27 @@ fn build_with(
                                 todo.extend(layout.imports[j].iter().map(|&(i, _)| i));
                                 let n = &layout.names[j];
                                 let own = if j < layout.deps { !stock_deps.contains(n) } else { !held.stand_in[j] };
-                                if own && !crate::elab::lean_meta::toolchain_module(n) {
+                                if crate::elab::lean_meta::toolchain_module(n) { continue; }
+                                // Lake's check read stock's build of the import, or took the record of it, which is of one build of leap's.
+                                let record = recorded_builds.get(n).and_then(|recorded| {
                                     let artifact = if j < layout.deps { set_hashes[j] } else { cx.artifacts.hash(j) };
-                                    out.push(LeapBuilt { module: n.clone(), source: layout.files[j].clone(), record: cx.stock_records.get(&artifact).cloned() });
-                                }
+                                    let record = cx.stock_records.get(recorded).filter(|_| *recorded == artifact).cloned();
+                                    if record.is_none() && unfounded.is_none() { unfounded = Some(n.clone()); }
+                                    record
+                                });
+                                if own { out.push(LeapBuilt { module: n.clone(), source: layout.files[j].clone(), record }); }
                             }
                             out
                         };
                         let ilean = emit_ilean.then(|| std::fs::read(olean.with_extension("ilean")).ok()).flatten().map(|raw| super::ilean::encode_section(&raw));
                         let i0 = crate::instr::count_with_workers();
-                        let r = from_olean(&mut cx, m, k, &olean, &layout.files[k], untraced_oleans.contains(m), imports, settings.as_deref().map(|raw| raw.get()),
+                        let r = if let Some(import) = unfounded {
+                            Err(OleanError::retryable(format!("the leap cache records stock's build of {import} beside another build than the one that is taken of it")))
+                        } else { from_olean(&mut cx, m, k, &olean, &layout.files[k], untraced_oleans.contains(m), imports, settings.as_deref().map(|raw| raw.get()),
                             &leap_built, start, &mut stages, batch_has_more, crate::elab::lean_meta::is_precompiled_module(m),
-                            ilean.as_deref());
+                            ilean.as_deref()) };
                         stages.stand_in += delta(crate::instr::count_with_workers(), i0);
+                        over_records = leap_built.iter().any(|b| b.record.is_some());
                         match r {
                             Ok(stood) => {
                                 recovery.leave();
@@ -1938,8 +1951,9 @@ fn build_with(
                     if let (Some(cache), Some(module), Some(key)) = (&cache, &module_key, &key) {
                         // Stock `.olean` elaboration was not observed by `lean-rt`: scope conservatively to this
                         // workspace, canonical source, and stock file hashes rather than publishing to `index/<key>`.
+                        // A record is of one build of an import: another one of the same interface can differ in what the conversion relied on.
                         cache.record_stand_in_with_interface(
-                            module, key, iface_key.as_ref(), cx.artifacts.self_digests(k), &cx.artifacts.hash(k), &messages,
+                            module, key, iface_key.as_ref().filter(|_| !over_records), cx.artifacts.self_digests(k), &cx.artifacts.hash(k), &messages,
                             native_keys.get(m).and_then(|n| n.inputs.as_deref()), &layout.files[k], &workspace, &stock_files, &cx.artifacts.dir,
                         );
                     }
@@ -2605,6 +2619,7 @@ pub(super) fn snapshot_loads(dir: &Path, modules: &[SnapshotModule], names: &str
         && read("imports.txt").is_some_and(|b| b == imports.as_bytes())
         && read("export-format").is_some_and(|b| b == export_format.as_bytes())
         && !dir.join(super::deps::LOSSY_MODULES).exists()
+        && !dir.join(super::deps::CONVERTED_MODULES).exists()
         && load_snapshot(dir, modules).is_some()
 }
 
@@ -3103,9 +3118,9 @@ fn deps_snapshot_with_hook(
         }
         drop(base_lease_guard);
         write_snapshot_file(temp.join(SET_DATA), set_data.as_bytes())?;
-        let of_stock = set.stock_modules();
-        if !of_stock.is_empty() {
-            write_snapshot_file(temp.join(super::deps::LOSSY_MODULES), of_stock.join("\n") + "\n")?;
+        for (file, listed) in [(super::deps::LOSSY_MODULES, lossy_modules.to_vec()), (super::deps::CONVERTED_MODULES, set.converted_modules())] {
+            if listed.is_empty() { continue; }
+            write_snapshot_file(temp.join(file), listed.join("\n") + "\n")?;
         }
         startup_phase("cache snapshot write", &mut phase);
         Ok(())
@@ -4595,7 +4610,7 @@ pub(super) struct Cx {
     /// Of stock's builds that leap's package cache records, by leap's artifact of the module.
     pub(super) stock_records: super::stock_records::Records,
     /// Of imports leap built whose stock build is recorded and not here, what differs between the two ([`recorded`]).
-    pub(super) stock_recorded: FxHashMap<Name, Option<std::rc::Rc<FxHashSet<Name>>>>,
+    pub(super) stock_recorded: FxHashMap<Name, Option<std::rc::Rc<super::stock_records::Differing>>>,
     /// Where `lean` looks for the `.olean` files of the plan's modules.
     pub(super) search_path: Vec<String>,
     /// Of auxiliary definitions of imports leap built that were compared with stock's ([`same_auxiliaries`]), by import
@@ -6479,7 +6494,7 @@ fn enter_stand_in(cx: &mut Cx, m: &str, start: usize) -> u32 {
     let modules = meta.modules.as_mut().expect("the build's modules");
     let ours = modules.index(name).expect("a project module");
     let stand_in_mod = modules.stand_in(ours);
-    modules.mark_lossy(stand_in_mod);
+    if cx.reference.is_some() { modules.mark_lossy(stand_in_mod) } else { modules.mark_converted(stand_in_mod) }
     modules.current = Some(stand_in_mod);
     meta.enter_stand_in_view();
     meta.entries_changed();
@@ -6772,7 +6787,7 @@ fn mixing(cx: &mut Cx, stock: &crate::elab::lean_meta::stock::StockModule, leap_
                 if !missing.is_empty() {
                     let checked = match recorded(cx, &sources, definer) {
                         Some(differs) => crate::elab::lean_meta::helper_uses(&mut cx.e, definer, phase, &missing).map(|uses| missing.iter().zip(uses)
-                            .map(|(f, uses)| if differs.contains(f) { Err("stock's is another".into()) } else { uses }).collect()),
+                            .map(|(f, uses)| if differs.helpers.contains(f) { Err("stock's is another".into()) } else { uses }).collect()),
                         None => provider_code(&mut provider, cx, &sources, definer, phase).and_then(|code| code.helpers(&mut cx.e, &missing)),
                     }.unwrap_or_else(|e| vec![Err(e); missing.len()]);
                     for (f, result) in missing.into_iter().zip(checked) {
@@ -6838,10 +6853,11 @@ fn same_auxiliaries(cx: &mut Cx, sources: &Sources, theirs: &FxHashSet<Name>,
             decls.dedup();
             let verdicts = match recorded(cx, sources, definer) {
                 Some(differs) => {
-                    let env = &cx.e.m.env;
-                    Ok(decls.iter().map(|&n| match (differs.contains(&n), env.unseen_index_of(n)) {
+                    let meta = &cx.e.m;
+                    Ok(decls.iter().map(|&n| match (differs.auxiliaries.contains(&n), meta.env.unseen_index_of(n)) {
                         (true, _) => Some(Some("another".to_string())),
-                        (false, Some(_)) => Some(None),
+                        (false, Some(i)) => Some((!matches!(meta.env.at(&meta.st, i).kind, crate::env::Kind::Def { .. } | crate::env::Kind::Opaque { .. }))
+                            .then(|| NOT_A_DEFINITION.to_string())),
                         (false, None) => None,
                     }).collect())
                 }
@@ -6912,6 +6928,8 @@ fn auxiliary_verdicts(cx: &mut Cx, olean: &crate::elab::lean_meta::StockOlean, d
     }).collect())
 }
 
+const NOT_A_DEFINITION: &str = "another: not a definition in both builds";
+
 /// How stock's constant `stock` of an auxiliary definition differs from leap's `ours` of the same name, as a refusal
 /// says it; none when they are the same definition: both definitions or both opaque ones, of the same universe
 /// parameters, and of type and value the same up to binder names and metadata ([`first_difference`]).
@@ -6923,7 +6941,7 @@ fn stock_differs(st: &crate::env::Store, stock: &crate::env::Const, ours: &crate
         _ => None,
     };
     let (Some((stock_opaque, x)), Some((opaque, y))) = (value(stock), value(ours)) else {
-        return Some("another: not a definition in both builds".into());
+        return Some(NOT_A_DEFINITION.into());
     };
     if stock_opaque != opaque {
         Some(format!("another: {} where leap's is {}", if stock_opaque { "opaque" } else { "a definition" }, if opaque { "opaque" } else { "a definition" }))
@@ -7058,7 +7076,7 @@ fn same_interfaces(cx: &mut Cx, sources: &Sources, calls: &[(Name, Name)], mut p
             return Err(format!("its compiled code calls {}, of which leap's build of {} has no compiled code", names.display(f), names.display(definer)));
         };
         match recorded(cx, sources, definer) {
-            Some(differs) if differs.contains(&f) => {
+            Some(differs) if differs.interfaces.contains(&f) => {
                 let names = &cx.e.m.st.names;
                 return Err(format!("its compiled code calls {}, which leap's build of {} compiles to another interface than stock's", names.display(f), names.display(definer)));
             }
@@ -7129,7 +7147,7 @@ impl Called {
     }
 }
 
-/// An import that leap built itself: its source, and what leap's package cache records of stock's build of it.
+/// An import that leap built itself: its source, and what leap's package cache records of stock's build of it, when Lake's check took that in place of its files.
 pub(super) struct LeapBuilt {
     module: String,
     source: std::path::PathBuf,
@@ -7138,23 +7156,23 @@ pub(super) struct LeapBuilt {
 
 type Sources<'a> = FxHashMap<Name, &'a LeapBuilt>;
 
-/// What differs between stock's build of the import `definer` and leap's by the record of it: none where stock's files are here, which tell
-/// it themselves, and where nothing is recorded.
-fn recorded(cx: &mut Cx, sources: &Sources, definer: Name) -> Option<std::rc::Rc<FxHashSet<Name>>> {
+/// What differs between stock's build of the import `definer` and leap's by the record of it: none where Lake's check read stock's files,
+/// which tell it themselves.
+fn recorded(cx: &mut Cx, sources: &Sources, definer: Name) -> Option<std::rc::Rc<super::stock_records::Differing>> {
     if let Some(known) = cx.stock_recorded.get(&definer) { return known.clone(); }
     let import = sources[&definer];
-    let differs = import.record.as_ref().filter(|_| super::lsp_env::find_olean(&import.module, &cx.search_path, &[]).is_none())
-        .map(|record| std::rc::Rc::new(super::stock_records::differs(&mut cx.e.m.st.names, record)));
+    let differs = import.record.as_ref().map(|record| std::rc::Rc::new(super::stock_records::Differing::of(&mut cx.e.m.st.names, &record.differs)));
     cx.stock_recorded.insert(definer, differs.clone());
     differs
 }
 
-/// The names of the import `definer` that [`mixing`] would refuse for a difference between leap's build of it and stock's, whose `.olean`
-/// is `olean`: its auxiliary definitions, the interfaces of its functions, and its compiler-generated helpers. `constants` are the
-/// positions of its constants.
-pub(super) fn stock_differences(cx: &mut Cx, definer: Name, olean: &std::path::Path, constants: &[usize]) -> Result<Vec<Name>, String> {
+/// What [`mixing`] would refuse of the import `definer` for a difference between leap's build of it and stock's, whose `.olean` is `olean`.
+/// Which question is asked of a name depends on the importer: a function is a declaration of `definer` or a helper by which module's copy of a
+/// constant the importer sees. So each is asked of every name here that it can be asked of. `constants` are the positions of the constants
+/// that `definer` has.
+pub(super) fn stock_differences(cx: &mut Cx, definer: Name, olean: &std::path::Path, constants: &[usize]) -> Result<super::stock_records::Differing, String> {
     let files = crate::elab::lean_meta::StockFiles::of(olean)?;
-    let mut differs = FxHashSet::default();
+    let mut differing = super::stock_records::Differing::default();
     let mut auxiliaries = Vec::new();
     for &i in constants {
         let meta = &mut cx.e.m;
@@ -7170,29 +7188,28 @@ pub(super) fn stock_differences(cx: &mut Cx, definer: Name, olean: &std::path::P
     auxiliaries.dedup();
     if !auxiliaries.is_empty() {
         let verdicts = auxiliary_verdicts(cx, &crate::elab::lean_meta::StockOlean::read(&files)?, &auxiliaries)?;
-        differs.extend(auxiliaries.iter().zip(verdicts).filter(|(_, v)| matches!(v, Some(Some(_)))).map(|(&n, _)| n));
+        differing.auxiliaries.extend(auxiliaries.iter().zip(verdicts).filter(|(_, v)| matches!(v, Some(Some(_)))).map(|(&n, _)| n));
     }
-    let own: FxHashSet<Name> = constants.iter().map(|&i| cx.e.m.env.name_at(i)).collect();
-    for phase in [HelperPhase::Lcnf, HelperPhase::Ir] {
-        let functions = match phase {
-            HelperPhase::Lcnf => crate::elab::lean_meta::inlinable_functions(&mut cx.e, definer)?,
-            HelperPhase::Ir => crate::elab::lean_meta::compiled_functions(&mut cx.e, definer)?,
-        };
+    let compiled = crate::elab::lean_meta::compiled_functions(&mut cx.e, definer)?;
+    let mut inlinable = crate::elab::lean_meta::inlinable_functions(&mut cx.e, definer)?;
+    inlinable.extend(&compiled);
+    inlinable.sort_unstable();
+    inlinable.dedup();
+    for (phase, functions) in [(HelperPhase::Lcnf, &inlinable), (HelperPhase::Ir, &compiled)] {
         if functions.is_empty() { continue; }
         let code = StockCode::read(&files, definer, phase)?;
-        let (declared, helpers): (Vec<Name>, Vec<Name>) = functions.into_iter().partition(|&f| own.contains(&compiled_declaration(&cx.e.m.st.names, f)));
-        let checked = code.helpers(&mut cx.e, &helpers)?;
-        differs.extend(helpers.iter().zip(checked).filter(|(_, c)| c.is_err()).map(|(&f, _)| f));
+        let checked = code.helpers(&mut cx.e, functions)?;
+        differing.helpers.extend(functions.iter().zip(checked).filter(|(_, c)| c.is_err()).map(|(&f, _)| f));
         if phase == HelperPhase::Lcnf { continue; }
-        let mut calls = Vec::with_capacity(declared.len());
-        for f in declared { calls.extend(called(cx, definer, f)?); }
+        let mut calls = Vec::with_capacity(compiled.len());
+        for &f in &compiled { calls.extend(called(cx, definer, f)?); }
         let mut asked: Vec<Name> = calls.iter().flat_map(Called::names).collect();
         asked.sort_unstable();
         asked.dedup();
         let heads: FxHashMap<Name, Option<Head>> = asked.iter().copied().zip(code.heads(&mut cx.e, &asked)?).collect();
-        differs.extend(calls.iter().filter(|c| c.differs(|n| heads[&n].as_ref()).is_some()).map(|c| c.function));
+        differing.interfaces.extend(calls.iter().filter(|c| c.differs(|n| heads[&n].as_ref()).is_some()).map(|c| c.function));
     }
-    Ok(differs.into_iter().collect())
+    Ok(differing)
 }
 
 /// Install the stand-in `s` of module `m` (the `k`-th), entered ([`enter_stand_in`]): its constants checked
@@ -7918,7 +7935,8 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     let module_data = ModuleData::splice_self_digests(module_data_raw, &self_digests);
     let imports = cx.artifacts.imports(k);
     let route = if origin == crate::artifact::Origin::StandIn { crate::kernel::recorded::Route::Converted } else { crate::kernel::recorded::Route::Built };
-    let checked = crate::kernel::recorded::check(&header.module, route, &constants, &kernel.1, &kernel.1.redeclared, &mut cx.artifacts.import_rows(k), &mut cx.e.m, cur_mod.expect("the built module"), cx.reference.is_some())?;
+    let checked = crate::kernel::recorded::check(&header.module, route, &constants, &kernel.1, &kernel.1.redeclared, &mut cx.artifacts.import_rows(k), &mut cx.e.m, cur_mod.expect("the built module"),
+            super::checkpoint::terms_of(crate::artifact::Origin::Built, cx.reference.is_some()))?;
     let mut sections = vec![
         (Section::Records, &records_bytes[..], Some(section_hashes.records)),
         (Section::Module, &module_data[..], None),

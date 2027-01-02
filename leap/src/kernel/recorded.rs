@@ -507,9 +507,9 @@ pub(crate) fn store_for_test(dir: &Path, header: &Header, closure: &[artifact::I
 /// must be recorded the same, and either be the same as the listed one, type and value compared, but for a theorem's proof;
 /// or the kernel said when it took a declaration of that name, in the session that made this section, that it had it already
 /// (`redeclared`, which can also name one with a row). Either way it must have the terms of the import's, but for what the
-/// kernel doesn't have of a term, and a theorem the proof the kernel section of an import has. `lossy`: the module is of stock's build, whose metadata is not compared with leap's.
+/// kernel doesn't have of a term, and a theorem the proof the kernel section of an import has. `origin` is that of the module's terms.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel: &'a [u8], redeclared: &[WireName], imports: &mut dyn Imports, meta: &mut Meta, m: u32, lossy: bool) -> Result<Checked<'a>, String> {
+pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel: &'a [u8], redeclared: &[WireName], imports: &mut dyn Imports, meta: &mut Meta, m: u32, origin: crate::modules::TermOrigin) -> Result<Checked<'a>, String> {
     if fault(module, route) {
         return Err(compare(&with_another_safety(constants), kernel, imports).err().expect("a listing with another safety"));
     }
@@ -524,7 +524,7 @@ pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel:
             listing.decode_const(i, Some(u32::MAX), &mut sink, &mut Default::default())
         };
         let own = Recorded::of(&c);
-        let seen = meta.imported_constant(m, c.name).is_some_and(|copy| Recorded::of(copy) == own) && meta.is_imported_constant(m, &c, lossy);
+        let seen = meta.imported_constant(m, c.name).is_some_and(|copy| Recorded::of(copy) == own) && meta.is_imported_constant(m, &c, origin);
         let display = || meta.st.names.display(c.name).to_string();
         // The kernel sees a theorem over what other imports have of its name (`ModuleViews::select`), the elaborator the constant
         // of one of them by their order.
@@ -1407,7 +1407,7 @@ mod tests {
             // By their positions in `hashes`: `Other` is one of the last two.
             let modules = vec![hashes[0], hashes[if order.contains(&2) { 2 } else { 1 }]];
             let mut imports = Stored { dir: &dir, modules, closure: order.iter().map(|&i| u32::from(i > 0)).collect(), of: vec![] };
-            super::check("N", Route::Built, &bytes, &own_kernel, &[], &mut imports, meta, module, false).map(|checked| checked.compared)
+            super::check("N", Route::Built, &bytes, &own_kernel, &[], &mut imports, meta, module, crate::modules::TermOrigin::Leap).map(|checked| checked.compared)
         };
         let found = |proofs, chosen, ambiguous| Ok(Compared { recorded: 2, imported: 0, proofs, chosen, ambiguous });
         let another = Err("the module lists N.thm with another proof than the kernel has".into());
@@ -1430,7 +1430,7 @@ mod tests {
             let bytes = listing(&meta.st, &[theorem(lemma, by_ax), theorem(thm, through), Const { kind: K::Thm { value: value.into(), all: Block::Alone }, ..proved.clone() }]);
             let modules = vec![hashes[0], hashes[if order.contains(&2) { 2 } else { 1 }]];
             let mut imports = Stored { dir: &dir, modules, closure: order.iter().map(|&i| u32::from(i > 0)).collect(), of: vec![] };
-            super::check("N", Route::Built, &bytes, &own_kernel, &[], &mut imports, meta, module, false).map(|checked| checked.compared)
+            super::check("N", Route::Built, &bytes, &own_kernel, &[], &mut imports, meta, module, crate::modules::TermOrigin::Leap).map(|checked| checked.compared)
         };
         assert_eq!(check_taken(&mut meta, one, &[0], by_ax), Ok(Compared { recorded: 2, imported: 1, proofs: 3, ..Compared::default() }));
         for value in [through, same, nobody] {
@@ -1581,7 +1581,7 @@ mod tests {
         let mut check = |taken: Expr| {
             let bytes = listing(&meta.st, &[listed[4][0].clone(), theorem(t, taken)]);
             let of = vec![vec![], vec![0], vec![0], vec![0, 1], vec![]];
-            super::check("N", Route::Built, &bytes, &kernel, &[], &mut Stored { dir: &dir, modules: stored.clone(), closure: vec![0, 1, 3, 2], of }, &mut meta, index[4], false).map(|checked| checked.compared)
+            super::check("N", Route::Built, &bytes, &kernel, &[], &mut Stored { dir: &dir, modules: stored.clone(), closure: vec![0, 1, 3, 2], of }, &mut meta, index[4], crate::modules::TermOrigin::Leap).map(|checked| checked.compared)
         };
         assert_eq!(check(by_h), Ok(Compared { recorded: 1, imported: 1, proofs: 2, chosen: 1, ambiguous: 0 }));
         for other in [by_ax, through, same] {
@@ -1648,7 +1648,7 @@ mod tests {
         assert_eq!(found.others.iter().filter_map(|(_, place)| *place).filter(|(module, _)| *module != "Base").map(|(module, _)| module).collect::<rustc_hash::FxHashSet<_>>(), ["A"].into_iter().collect());
         let mut check = |own: &[Const]| {
             let bytes = listing(&meta.st, own);
-            super::check("N", Route::Built, &bytes, &kernel, &[], &mut Stored { dir: &dir, modules: stored.clone(), closure: vec![0, 1, 2], of: vec![] }, &mut meta, index[3], false).map(|checked| checked.compared)
+            super::check("N", Route::Built, &bytes, &kernel, &[], &mut Stored { dir: &dir, modules: stored.clone(), closure: vec![0, 1, 2], of: vec![] }, &mut meta, index[3], crate::modules::TermOrigin::Leap).map(|checked| checked.compared)
         };
         assert_eq!(check(&own), Ok(Compared { recorded: own.len(), imported: 0, proofs: 1, chosen: 1, ambiguous: 0 }));
         let mut changed = own.clone();
@@ -1680,7 +1680,7 @@ mod tests {
             let mut check = |c: Const, redeclared: &[WireName]| {
                 let bytes = listing(&meta.st, &[c]);
                 let of = vec![vec![], vec![0], vec![0], vec![]];
-                super::check("N", Route::Built, &bytes, &kernel, redeclared, &mut Stored { dir: &dir, modules: stored.clone(), closure: vec![0, 1, 2], of }, &mut meta, index[3], false).map(|checked| checked.compared)
+                super::check("N", Route::Built, &bytes, &kernel, redeclared, &mut Stored { dir: &dir, modules: stored.clone(), closure: vec![0, 1, 2], of }, &mut meta, index[3], crate::modules::TermOrigin::Leap).map(|checked| checked.compared)
             };
             let what = format!("the theorem in {}, the imports {imports:?}", if theorem_first { "A" } else { "Z" });
             assert_eq!(check(proved(by_ax), &redeclared), Ok(Compared { imported: 1, proofs: 1, ..Compared::default() }), "{what}");
@@ -1714,7 +1714,7 @@ mod tests {
         ]);
         let mut check = |value| {
             let bytes = listing(&meta.st, &[theorem(goal, value)]);
-            super::check("N", Route::Built, &bytes, &kernel, &[], &mut Stored { dir: &dir, modules: stored.clone(), closure: vec![0, 1, 2], of: vec![] }, &mut meta, index[3], false).map(|checked| checked.compared)
+            super::check("N", Route::Built, &bytes, &kernel, &[], &mut Stored { dir: &dir, modules: stored.clone(), closure: vec![0, 1, 2], of: vec![] }, &mut meta, index[3], crate::modules::TermOrigin::Leap).map(|checked| checked.compared)
         };
         assert_eq!(check(proof), Ok(Compared { recorded: 1, proofs: 1, ..Compared::default() }));
         assert_eq!(check(another), Err("the module lists goal with another proof than the kernel has".into()));
@@ -1744,7 +1744,7 @@ mod tests {
         let mut check = |c: &Const, redeclared: &[Name]| {
             let bytes = listing(&meta.st, &constants.iter().chain([c]).cloned().collect::<Vec<_>>());
             let redeclared: Vec<WireName> = redeclared.iter().map(|&n| crate::kernel::worker::wire_name(&meta.st.names, n)).collect();
-            super::check("M", Route::Built, &bytes, &kernel, &redeclared, &mut Alone, &mut meta, m, false).map(|checked| checked.compared)
+            super::check("M", Route::Built, &bytes, &kernel, &redeclared, &mut Alone, &mut meta, m, crate::modules::TermOrigin::Leap).map(|checked| checked.compared)
         };
         let taken = Ok(Compared { recorded: 17, imported: 1, proofs: 1, ..Compared::default() });
         assert_eq!(check(&one, &[]), taken);
@@ -1798,7 +1798,7 @@ mod tests {
         let mut check = |c: &Const| {
             let bytes = listing(&meta.st, &constants.iter().chain([c]).cloned().collect::<Vec<_>>());
             let redeclared = [crate::kernel::worker::wire_name(&meta.st.names, c.name)];
-            super::check("M", Route::Built, &bytes, &kernel, &redeclared, &mut Alone, &mut meta, m, false).map(|checked| checked.compared)
+            super::check("M", Route::Built, &bytes, &kernel, &redeclared, &mut Alone, &mut meta, m, crate::modules::TermOrigin::Leap).map(|checked| checked.compared)
         };
         // The one the module sees, as it is, needs no word of the kernel's; the other does, and both must be recorded alike.
         let seen: Vec<bool> = [opaque(mixed, value), Const { kind: K::Axiom, ..opaque(mixed, value) }].iter().map(|c| check(c).is_ok()).collect();
@@ -1834,7 +1834,7 @@ mod tests {
         let mut check = |name: Name, redeclared: &[Name]| {
             let bytes = listing(&meta.st, &constants.iter().cloned().chain([one(name)]).collect::<Vec<_>>());
             let redeclared: Vec<WireName> = redeclared.iter().map(|&n| crate::kernel::worker::wire_name(&meta.st.names, n)).collect();
-            super::check("M", Route::Built, &bytes, &kernel, &redeclared, &mut Alone, &mut meta, m, false).map(|checked| checked.compared)
+            super::check("M", Route::Built, &bytes, &kernel, &redeclared, &mut Alone, &mut meta, m, crate::modules::TermOrigin::Leap).map(|checked| checked.compared)
         };
         assert_eq!(check(kept, &[]), Ok(Compared { recorded: 17, imported: 1, proofs: 1, ..Compared::default() }));
         for name in [dropped, before, own] {

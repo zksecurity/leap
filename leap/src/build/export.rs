@@ -225,13 +225,21 @@ impl<'a> Env<'a> {
         // `finalizeImport`, in import order: a later copy that subsumes the kept one replaces it, one the kept copy
         // subsumes is dropped, and any other stops the import, naming the module that declared the name first.
         twice.sort_by_key(|&(_, _, (m, i))| (m, i));
+        // The first copy of each origin, with which later ones of the same origin compare.
+        let mut first_of: FxHashMap<(Name, bool), Const> = FxHashMap::default();
         for (n, first, then) in twice {
             let kept_at = env.at[&n];
             let (kept, later) = (env.statement(kept_at), env.statement(then));
-            let mixed = of_stock[kept_at.0 as usize] != of_stock[then.0 as usize];
-            if env.subsumes(&later, &kept, mixed) {
+            let (kept_stock, later_stock) = (of_stock[kept_at.0 as usize], of_stock[then.0 as usize]);
+            first_of.entry((n, kept_stock)).or_insert_with(|| kept.clone());
+            let same = match first_of.entry((n, later_stock)) {
+                Entry::Occupied(other) => env.st.expr_eqv(other.get().ty, later.ty),
+                Entry::Vacant(slot) => { slot.insert(later.clone()); true }
+            };
+            let mixed = kept_stock != later_stock;
+            if same && env.subsumes(&later, &kept, mixed) {
                 env.at.insert(n, then);
-            } else if !env.subsumes(&kept, &later, mixed) {
+            } else if !same || !env.subsumes(&kept, &later, mixed) {
                 return Err(format!("import {} failed, environment already contains '{}' from {}",
                     modules[then.0 as usize], env.st.names.display(n), modules[first as usize]));
             }
@@ -926,6 +934,11 @@ mod tests {
             let env = Env::new(vec![Source::new(ConstSection::parse(&a).unwrap()), Source::new(ConstSection::parse(&b).unwrap())], &modules, &of_stock);
             assert_eq!(env.is_ok(), taken, "{of_stock:?}");
         }
+        // A copy of stock's between two of leap's that differ in metadata does not hide that from them.
+        let plain = section(&[&thm(pe, h2e)]);
+        let refused = Env::new(vec![Source::new(ConstSection::parse(&a).unwrap()), Source::new(ConstSection::parse(&plain).unwrap()), Source::new(ConstSection::parse(&b).unwrap())],
+            &["A".to_owned(), "B".to_owned(), "C".to_owned()], &[false, true, false]).err().expect("a conflict");
+        assert_eq!(refused, "import C failed, environment already contains 'T' from A");
         // A later axiom of the statement the earlier theorem proves: the theorem subsumes it and stays. A third module's
         // copy is then compared with the theorem kept, and its refusal names the module that declared the name first.
         let modules = ["A".to_owned(), "B".to_owned(), "C".to_owned()];

@@ -20,6 +20,9 @@ pub const BUILTIN_PARSER: &str = "builtin-parser.jsonl";
 /// `let`'s `nonDep` and strips metadata). Absent when every module in the set is lossless.
 pub const LOSSY_MODULES: &str = "lossy-modules.txt";
 
+/// The file of a snapshot with the names of its modules that are converted from stock's `.olean` files, a line each, if it has any.
+pub const CONVERTED_MODULES: &str = "converted-modules.txt";
+
 /// Sidecar file keyed by the BLAKE3 hash of `modules.txt` (line 1), followed by `<module> <hash>` lines for
 /// every module in the set with [`crate::artifact::Origin::StandIn`]. Lets mixed builds discover a workspace's
 /// prior stand-in choices without deserializing `set-index.bin` or opening `.oleap` headers.
@@ -930,14 +933,10 @@ impl DependencySet {
         &self.lossy_modules
     }
 
-    /// The sorted names of the modules from stock's build, whose metadata is not compared with that of leap's build of another
-    /// ([`crate::modules::Modules::is_lossy`]): those, and the ones converted from stock's `.olean` files.
-    pub(crate) fn stock_modules(&self) -> Vec<String> {
-        let converted = self.modules.iter().filter(|m| m.header.origin == crate::artifact::Origin::StandIn).map(|m| m.header.module.clone());
-        let mut all: Vec<String> = self.lossy_modules.iter().cloned().chain(converted).collect();
-        all.sort();
-        all.dedup();
-        all
+    /// The names of the modules converted from stock's `.olean` files, but for those of a lossy reference.
+    pub(crate) fn converted_modules(&self) -> Vec<String> {
+        self.modules.iter().filter(|m| m.header.origin == crate::artifact::Origin::StandIn && self.lossy_modules.binary_search(&m.header.module).is_err())
+            .map(|m| m.header.module.clone()).collect()
     }
 
     /// The set's identity: its modules' artifact hashes in build order.

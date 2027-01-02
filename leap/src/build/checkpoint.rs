@@ -561,7 +561,7 @@ fn install_prefetched_artifact_timed(
         return None;
     }
     let is_stand_in = artifact.header.origin == crate::artifact::Origin::StandIn;
-    if is_stand_in && (from_user_cache || verified_manifest) && !validate_stand_in_artifact_visibility(&cx.e.m, module, &artifact, &output.visibility) {
+    if is_stand_in && (from_user_cache || verified_manifest) && !validate_stand_in_artifact_visibility(&cx.e.m, module, &artifact, &output.visibility, cx.reference.is_some()) {
         return None;
     }
     let t0 = crate::instr::count_with_workers();
@@ -592,7 +592,7 @@ fn install_prefetched_artifact_timed(
         && let Some(modules) = meta.modules.as_mut()
         && let Some(cur) = modules.current
     {
-        modules.mark_lossy(cur);
+        if cx.reference.is_some() { modules.mark_lossy(cur) } else { modules.mark_converted(cur) }
     }
     let first_env = meta.env.len();
     let index = meta.modules.as_ref().expect("the build's modules").current.expect("the module entered");
@@ -761,7 +761,8 @@ fn install_prefetched_artifact_timed(
         // committed the module by then, but its section's bytes are only in this process, so nothing can import them, and a
         // build started again comes to this comparison again. A lane comes here with a module that a session
         // (`dispatch_repacks`) refused.
-        let checked = crate::kernel::recorded::check(module, crate::kernel::recorded::Route::Rechecked, constants, &new_kernel_bytes, &new_kernel_bytes.redeclared, &mut cx.artifacts.import_rows(k), meta, index, cx.reference.is_some() || is_stand_in)
+        let origin = terms_of(artifact.header.origin, cx.reference.is_some());
+        let checked = crate::kernel::recorded::check(module, crate::kernel::recorded::Route::Rechecked, constants, &new_kernel_bytes, &new_kernel_bytes.redeclared, &mut cx.artifacts.import_rows(k), meta, index, origin)
             .unwrap_or_else(|e| panic!("{module}: {e}"));
         let mut sections: Vec<(Section, &[u8], Option<crate::artifact::Hash>)> = vec![
             (Section::Records, &records, None),
@@ -980,7 +981,7 @@ fn install_repack_only_artifact(
         return None;
     }
     let is_stand_in = artifact.header.origin == crate::artifact::Origin::StandIn;
-    if is_stand_in && (from_user_cache || verified_manifest) && !validate_stand_in_artifact_visibility(&cx.e.m, module, &artifact, &output.visibility) {
+    if is_stand_in && (from_user_cache || verified_manifest) && !validate_stand_in_artifact_visibility(&cx.e.m, module, &artifact, &output.visibility, cx.reference.is_some()) {
         return None;
     }
     let t0 = crate::instr::count_with_workers();
@@ -990,7 +991,7 @@ fn install_repack_only_artifact(
         && let Some(modules) = meta.modules.as_mut()
         && let Some(cur) = modules.current
     {
-        modules.mark_lossy(cur);
+        if cx.reference.is_some() { modules.mark_lossy(cur) } else { modules.mark_converted(cur) }
     }
     let index = meta.modules.as_ref().expect("the build's modules").current.expect("the module entered");
     let (const_off, const_len, _) = artifact.place(Section::Constants).unwrap_or_else(|e| panic!("{module}: {e}"));
@@ -3251,7 +3252,7 @@ impl<'a> Zygote<'a> {
                     return None;
                 }
                 let is_stand_in = artifact.header.origin == crate::artifact::Origin::StandIn;
-                if is_stand_in && !validate_stand_in_artifact_visibility(&self.cx.e.m, m, artifact, prefetched.visibility()) {
+                if is_stand_in && !validate_stand_in_artifact_visibility(&self.cx.e.m, m, artifact, prefetched.visibility(), self.cx.reference.is_some()) {
                     return None;
                 }
                 return Some(true);
@@ -3265,7 +3266,7 @@ impl<'a> Zygote<'a> {
     fn check_recorded<'s>(&mut self, k: usize, route: crate::kernel::recorded::Route, old: &'s Artifact, kernel: &'s [u8], redeclared: &[crate::kernel::worker::WireName]) -> Result<crate::kernel::recorded::Checked<'s>, String> {
         let m = self.cx.artifacts.native(k, self.cx.e.m.modules.as_ref().expect("the build's modules")).index;
         let checked = crate::kernel::recorded::check(&self.layout.names[k], route, old.section(Section::Constants)?, kernel, redeclared, &mut self.cx.artifacts.import_rows(k), &mut self.cx.e.m, m,
-            self.cx.reference.is_some() || old.header.origin == crate::artifact::Origin::StandIn)?;
+            terms_of(old.header.origin, self.cx.reference.is_some()))?;
         self.cx.artifacts.set_compared(k, checked.compared);
         Ok(checked)
     }
@@ -9051,6 +9052,13 @@ fn find_json_name(names: &crate::name::Names, v: &serde_json::Value) -> Option<N
     Some(n)
 }
 
+/// The origin of the terms of a module whose artifact is of `origin`, in a build that compares with a reference of stock's (`is_reference`),
+/// whose stand-ins are of that.
+pub(super) fn terms_of(origin: crate::artifact::Origin, is_reference: bool) -> crate::modules::TermOrigin {
+    use crate::modules::TermOrigin;
+    if is_reference { TermOrigin::Stripped } else if origin == crate::artifact::Origin::StandIn { TermOrigin::Stock } else { TermOrigin::Leap }
+}
+
 /// Pre-validate an `Origin::StandIn` artifact's constants BEFORE mutating `meta`, `lean_meta`,
 /// `cx.artifacts`, or the kernel. Rejects stale/mismatched stand-in artifacts cleanly (`false` -> `None`).
 pub(crate) fn validate_stand_in_artifact(
@@ -9059,7 +9067,7 @@ pub(crate) fn validate_stand_in_artifact(
     artifact: &Artifact,
     output: &ModuleData,
 ) -> bool {
-    validate_stand_in_artifact_visibility(meta, module, artifact, &output.visibility)
+    validate_stand_in_artifact_visibility(meta, module, artifact, &output.visibility, false)
 }
 
 fn validate_stand_in_artifact_visibility(
@@ -9067,6 +9075,7 @@ fn validate_stand_in_artifact_visibility(
     module: &str,
     artifact: &Artifact,
     visibility: &Value,
+    is_reference: bool,
 ) -> bool {
     let Some(modules) = meta.modules.as_ref() else { return false };
     let Some(mod_name) = find_module_name(&meta.st.names, module) else { return false };
@@ -9115,7 +9124,7 @@ fn validate_stand_in_artifact_visibility(
             });
             let form = forms_map.get(&name).copied().unwrap_or(Exported::AsIs);
             let c = sec.decode_const(ci, None, &mut sink, &mut memo);
-            match meta.check_stand_in_adoption(m, &loaded, &visible, &c, form, true, true) {
+            match meta.check_stand_in_adoption(m, &loaded, &visible, &c, form, true, terms_of(crate::artifact::Origin::StandIn, is_reference)) {
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => return false,
             }

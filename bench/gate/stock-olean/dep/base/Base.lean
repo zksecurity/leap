@@ -1,3 +1,5 @@
+import Lean
+
 /-! A dependency package the gate builds with leap alone; `top`'s modules are converted over it. -/
 
 @[noinline] def scaleB (k n : Nat) : Nat := k * n + 1
@@ -6,3 +8,11 @@
 def lenB {α : Type} : List α → Nat
   | [] => 0
   | _ :: xs => lenB xs + 1
+
+open Lean Elab Command in
+/-- Defines `baseDepth`, which its users expand to the recursion limit that this module was built with: nothing but their own code tells it. -/
+elab "define_depth" : command => do
+  let depth := quote (maxRecDepth.get (← getOptions))
+  elabCommand (← `(macro "baseDepth" : term => `($depth)))
+
+define_depth

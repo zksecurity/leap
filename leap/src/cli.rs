@@ -4291,7 +4291,7 @@ struct Workspace {
     inline_natives: std::cell::RefCell<Option<Vec<BuiltNative>>>,
     inline_custom_targets: std::cell::RefCell<Option<Vec<crate::build::plan::CustomTarget>>>,
     /// The modules that Lake's check of stock's builds was asked for with the last plan, and its answer.
-    inline_stock: std::cell::RefCell<Option<(rustc_hash::FxHashSet<String>, rustc_hash::FxHashMap<String, PathBuf>)>>,
+    inline_stock: std::cell::RefCell<Option<(rustc_hash::FxHashSet<String>, StockBuilds)>>,
     /// In-flight background `plan_cache::store_bytes` thread, joined before refreshing the entry or exiting.
     plan_store: std::cell::RefCell<JoinOnDrop>,
     /// In-flight background region-pack prewarm started alongside the resolver, joined before spawning the build.
@@ -5259,7 +5259,7 @@ impl Workspace {
             let mut inline_natives_sent = false;
             let mut inline_natives_checked_only = false;
             let mut inline_custom_targets_sent = false;
-            let mut inline_stock_sent: Option<rustc_hash::FxHashSet<String>> = None;
+            let mut inline_stock_sent: Option<(rustc_hash::FxHashSet<String>, std::collections::HashMap<String, crate::artifact::Hash>)> = None;
             // On a fresh checkout only Lake knows a Lean root's requirements. Keep
             // the lock in this process across the root handshake and the checkouts,
             // even if the resolver dies while a sibling is starting Git.
@@ -5445,13 +5445,13 @@ impl Workspace {
                                 if !eligible.is_empty() {
                                     let records = std::cell::OnceCell::new();
                                     let records = || records.get_or_init(|| self.stock_records(plan, &all_mods));
-                                    let fresh = lake_fresh_for(&all_mods, &eligible, |ms| plan.workspace.lake_traced(ms), |m| records().contains_key(m));
+                                    let fresh = lake_fresh_for(&all_mods, &eligible, |ms| plan.workspace.lake_traced(ms), |m| records().0.contains_key(m));
                                     let names: String = eligible.into_iter()
                                         .filter(|m| fresh.contains(m.name.as_str()))
                                         .map(|m| format!("{}\n", m.name))
                                         .collect();
                                     if !names.is_empty() && std::fs::write(stock_list, names).is_ok()
-                                        && std::fs::write(stock_records, serde_json::to_vec(records()).expect("records")).is_ok()
+                                        && std::fs::write(stock_records, records().json()).is_ok()
                                     {
                                         let _ = std::fs::remove_file(stock_out);
                                         let line = format!(
@@ -5463,7 +5463,7 @@ impl Workspace {
                                         );
                                         let _ = std::io::Write::write_all(&mut pipe, line.as_bytes());
                                         let _ = std::io::Write::flush(&mut pipe);
-                                        inline_stock_sent = Some(fresh);
+                                        inline_stock_sent = Some((fresh, records().artifacts()));
                                     }
                                 }
                             }
@@ -5583,14 +5583,14 @@ impl Workspace {
                     .unwrap_or_default();
                 *self.inline_natives.borrow_mut() = (!fresh_rows.is_empty()).then_some(fresh_rows);
             }
-            if let Some(asked) = inline_stock_sent
+            if let Some((asked, recorded)) = inline_stock_sent
                 && !inline_natives_linked
                 && let Some(ref stock_out) = stock_out_opt
                 && let Ok(text) = std::fs::read_to_string(stock_out)
                 && let Ok(map) = serde_json::from_str::<rustc_hash::FxHashMap<String, PathBuf>>(&text)
             {
                 let _ = std::fs::remove_file(stock_out);
-                *self.inline_stock.borrow_mut() = Some((asked, map));
+                *self.inline_stock.borrow_mut() = Some((asked, StockBuilds { oleans: map, recorded }));
             }
             // The first pass spans changes to the workspace. Cache observations
             // only from the ordinary Lake load against the materialized sources.
@@ -6808,7 +6808,7 @@ impl Workspace {
         } else {
             let cached: rustc_hash::FxHashSet<&str> = hits.iter().map(|(m, _, _, _)| m.as_str()).collect();
             let from_stock: Vec<_> = unbuilt.iter().copied().filter(|m| Some(m.file.as_path()) != checked).collect();
-            let oleans = self.compute_plan_oleans(plan, &from_stock, &cached, cfg);
+            let StockBuilds { oleans, recorded } = self.compute_plan_oleans(plan, &from_stock, &cached, cfg);
             if cfg.olean_only && oleans.is_empty() && !has_any_cached_artifact(&cache, base_view, &unbuilt, &settings, native_keys, &self.dir, &self.archives_of(plan)) {
                 let status = out.join("status.jsonl");
                 std::fs::create_dir_all(out).and_then(|()| std::fs::write(&status, ""))
@@ -6995,6 +6995,7 @@ impl Workspace {
                 plan,
                 native_files,
                 &oleans,
+                &recorded,
                 (!is_deps && oleans.is_empty()).then_some((&present, &ws_covered_names, &*native_keys)),
                 cfg,
             );
@@ -7311,26 +7312,28 @@ impl Workspace {
         modules: &[&crate::build::plan::Module],
         cached: &rustc_hash::FxHashSet<&str>,
         cfg: BuildCfg,
-    ) -> rustc_hash::FxHashMap<String, PathBuf> {
-        let oleans = if cfg.no_olean {
+    ) -> StockBuilds {
+        let builds = if cfg.no_olean {
             Default::default()
         } else if !self.runs_jobs() {
-            modules.iter().filter(|m| !cached.contains(m.name.as_str()))
-                .filter_map(|m| Some((m.name.clone(), m.olean_as_is.clone()?))).collect()
+            StockBuilds {
+                oleans: modules.iter().filter(|m| !cached.contains(m.name.as_str())).filter_map(|m| Some((m.name.clone(), m.olean_as_is.clone()?))).collect(),
+                recorded: Default::default(),
+            }
         } else {
             // Never convert a prebuilt stock `.olean` for a module with ad-hoc CLI overrides
             // (`rawLean`, `-D`, or stripped `weakLeanArgs`): stock's `.olean` was built under Lake's defaults and would bypass them.
             let eligible: Vec<_> = modules.iter().copied().filter(|m| !m.is_ad_hoc_override()).collect();
             self.stock_oleans(plan, &eligible, cached, cfg)
         };
-        if !oleans.is_empty() {
+        if !builds.oleans.is_empty() {
             // Each conversion is checked by leap's kernel and kept in the user's cache: the first build over existing
             // `.olean` files takes a while once.
-            let n = oleans.len();
+            let n = builds.oleans.len();
             let noun = if n == 1 { "module" } else { "modules" };
             log_progress(cfg, &format!("Converting {n} {noun} from stock .olean files (each checked by leap's kernel; one-time in this workspace)..."));
         }
-        oleans
+        builds
     }
 
     /// Write a per-invocation run plan file from this caller's in-memory `plan`, `cfg` flags (`leapOnly`, `oleanOnly`),
@@ -7344,6 +7347,7 @@ impl Workspace {
         plan: &Plan,
         native_files: Vec<crate::build::plan::NativeFile>,
         oleans: &rustc_hash::FxHashMap<String, PathBuf>,
+        recorded: &std::collections::HashMap<String, crate::artifact::Hash>,
         trim: Option<(
             &rustc_hash::FxHashSet<&str>,
             &rustc_hash::FxHashSet<String>,
@@ -7406,7 +7410,7 @@ impl Workspace {
         };
         let path = self.state.join(format!("plan-run-{}.bin", leap_sys::fs::unique_name()));
         let guard = TempPath::new(path.clone());
-        let bytes = run_plan.to_run_bin(kept_native_keys.as_ref(), &precompiled_deps, &self.archives_of(plan).of_package);
+        let bytes = run_plan.to_run_bin(kept_native_keys.as_ref(), &precompiled_deps, &self.archives_of(plan).of_package, recorded);
         std::fs::write(&path, bytes).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
         guard
     }
@@ -7419,16 +7423,20 @@ impl Workspace {
     /// The records of stock's builds of `modules` that leap's package cache has beside the builds that leap takes of them
     /// ([`crate::build::stock_records`]), by module: those without an `.olean` of their own in their package's build, which Lake's check
     /// then reads itself.
-    fn stock_records(&self, plan: &Plan, modules: &[&crate::build::plan::Module]) -> std::collections::BTreeMap<String, std::sync::Arc<crate::build::stock_records::StockRecord>> {
+    fn stock_records(&self, plan: &Plan, modules: &[&crate::build::plan::Module]) -> crate::build::stock_records::Recorded {
         let archives = self.archives_of(plan);
-        let keys: std::collections::BTreeSet<&crate::artifact::Hash> = modules.iter().filter_map(|m| archives.of(m)).collect();
-        if keys.is_empty() { return Default::default(); }
-        let records = crate::build::dependency_cache::stock_records(&crate::elab::lean_meta::cache_dir(), keys.into_iter());
-        if records.is_empty() { return Default::default(); }
+        let cache = crate::elab::lean_meta::cache_dir();
+        // Two packages can have a module of one name: a module's record is its own package's.
+        let mut of_package: std::collections::BTreeMap<&crate::artifact::Hash, std::collections::HashMap<String, (crate::artifact::Hash, std::sync::Arc<crate::build::stock_records::StockRecord>)>> = Default::default();
         let owners = plan.workspace.owners(modules.iter().map(|m| (m.name.as_str(), Some(m.file.as_path()))));
-        let absent: rustc_hash::FxHashSet<&str> = modules.iter().zip(owners).filter(|(m, owner)| owner.is_some_and(|k|
-            !crate::build::plan::mod_to_file_path(Path::new(&plan.workspace.packages[k].lean_lib_dir), &m.name, "olean").exists())).map(|(m, _)| m.name.as_str()).collect();
-        records.into_values().filter(|record| absent.contains(record.module.as_str())).map(|record| (record.module.clone(), record)).collect()
+        crate::build::stock_records::Recorded(modules.iter().zip(owners).filter_map(|(m, owner)| {
+            let key = archives.of(m)?;
+            let records = of_package.entry(key).or_insert_with(|| crate::build::dependency_cache::stock_records(&cache, std::iter::once(key))
+                .into_iter().map(|(artifact, record)| (record.module.clone(), (artifact, record))).collect());
+            let record = records.get(&m.name)?;
+            let olean = crate::build::plan::mod_to_file_path(Path::new(&plan.workspace.packages[owner?].lean_lib_dir), &m.name, "olean");
+            (!olean.exists()).then(|| (m.name.clone(), record.clone()))
+        }).collect())
     }
 
     /// The `.olean` files of stock's build of `modules` that Lake's build takes as they are: its no-build check of their
@@ -7437,7 +7445,7 @@ impl Workspace {
     /// the modules' whole import closure, so a build with none such skips it: a workspace's own modules over a Mathlib
     /// from leap's cache, or an edit over modules the cache has. Of the imports whose builds by stock aren't here it takes the records
     /// ([`Workspace::stock_records`]).
-    fn stock_oleans(&self, plan: &Plan, modules: &[&crate::build::plan::Module], cached: &rustc_hash::FxHashSet<&str>, cfg: BuildCfg) -> rustc_hash::FxHashMap<String, PathBuf> {
+    fn stock_oleans(&self, plan: &Plan, modules: &[&crate::build::plan::Module], cached: &rustc_hash::FxHashSet<&str>, cfg: BuildCfg) -> StockBuilds {
         let uncached: Vec<&crate::build::plan::Module> = modules
             .iter()
             .copied()
@@ -7448,11 +7456,11 @@ impl Workspace {
         let every: Vec<&crate::build::plan::Module> = plan.modules.iter().collect();
         let records = std::cell::OnceCell::new();
         let records = || records.get_or_init(|| self.stock_records(plan, &every));
-        let fresh = lake_fresh_for(&every, &uncached, |ms| plan.workspace.lake_traced(ms), |m| records().contains_key(m));
+        let fresh = lake_fresh_for(&every, &uncached, |ms| plan.workspace.lake_traced(ms), |m| records().0.contains_key(m));
         // The plan's check can have gone before the leap cache's records came.
-        if let Some((_, mut map)) = inline_stock.filter(|(asked, _)| fresh.is_subset(asked)) {
-            map.retain(|k, _| fresh.contains(k));
-            return map;
+        if let Some((_, mut builds)) = inline_stock.filter(|(asked, _)| fresh.is_subset(asked)) {
+            builds.oleans.retain(|k, _| fresh.contains(k));
+            return builds;
         }
         let modules: Vec<&crate::build::plan::Module> = uncached
             .into_iter()
@@ -7468,7 +7476,7 @@ impl Workspace {
         let _out_guard = TempPath::new(out.clone());
         let names: String = modules.iter().map(|m| format!("{}\n", m.name)).collect();
         std::fs::write(&list, names).unwrap_or_else(|e| fail(&format!("{}: {e}", list.display())));
-        std::fs::write(&recorded, serde_json::to_vec(records()).expect("records")).unwrap_or_else(|e| fail(&format!("{}: {e}", recorded.display())));
+        std::fs::write(&recorded, records().json()).unwrap_or_else(|e| fail(&format!("{}: {e}", recorded.display())));
         let _ = std::fs::remove_file(&out);
         let leap = leap_sys::process::current_exe().expect("this executable");
         let res = resolver(&self.base);
@@ -7483,7 +7491,8 @@ impl Workspace {
             return Default::default();
         }
         let text = std::fs::read_to_string(&out).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display())));
-        serde_json::from_str(&text).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display())))
+        let oleans = serde_json::from_str(&text).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display())));
+        StockBuilds { oleans, recorded: records().artifacts() }
     }
 
     /// Read-only stock `.olean` freshness check for `modules`, cached under `.lake/leap/stock-check/` by
@@ -7493,7 +7502,7 @@ impl Workspace {
     fn check_stock_oleans_cached(
         &self,
         modules: &[&crate::build::plan::Module],
-        records: &std::collections::BTreeMap<String, std::sync::Arc<crate::build::stock_records::StockRecord>>,
+        records: &crate::build::stock_records::Recorded,
     ) -> Option<rustc_hash::FxHashMap<String, PathBuf>> {
         if modules.is_empty() {
             return Some(Default::default());
@@ -7510,7 +7519,7 @@ impl Workspace {
         given.push(("LAKE_NO_CACHE", "1".into()));
         let mut key_parts = Vec::with_capacity(names.len() + 2);
         key_parts.push(String::from(lean_rt::patches::active().githash));
-        let records = serde_json::to_vec(records).expect("records");
+        let records = records.json();
         key_parts.push(blake3::hash(&records).to_hex().to_string());
         key_parts.extend(names.iter().cloned());
         let entry = self
@@ -10144,7 +10153,11 @@ impl Workspace {
             let text = names.iter().map(|m| format!("import {m}\n")).collect::<String>();
             std::fs::write(&source, &text).and_then(|()| std::fs::write(&request, serde_json::to_vec(&asked).expect("a request"))).unwrap_or_else(|e| fail(&format!("{}: {e}", work.display())));
             let plan = program_plan("StockRecords", &source, &text, lean_rt::patches::active().version).unwrap_or_else(|e| fail(&e));
-            build_program(&dir, &work, "StockRecords", None, None, None, None, &[], &plan, &[(REQUEST, request.display().to_string())]).unwrap_or_else(|e| e.exit());
+            // Roots of the package that declare one name are never imported together by another package.
+            if let Err(e) = build_program(&dir, &work, "StockRecords", None, None, None, None, &[], &plan, &[(REQUEST, request.display().to_string())]) {
+                log_warn(cfg, &format!("warning: {} modules from {} on are not compared with stock's builds: {}", names.len(), names[0], e.message()));
+                return Default::default();
+            }
             let text = std::fs::read_to_string(&asked.out).unwrap_or_else(|e| fail(&format!("{}: {e}", asked.out.display())));
             serde_json::from_str::<std::collections::BTreeMap<String, Compared>>(&text).unwrap_or_else(|e| fail(&format!("{}: {e}", asked.out.display())))
         };
@@ -13007,6 +13020,15 @@ fn optimistic_native_fingerprints(
         }
     }
     plan.native_fingerprints(&optimistic_avail, &optimistic_verified)
+}
+
+/// What Lake's check of stock's builds takes ([`Workspace::stock_oleans`]).
+#[derive(Default)]
+struct StockBuilds {
+    /// The `.olean` of each module that it takes as up to date.
+    oleans: rustc_hash::FxHashMap<String, PathBuf>,
+    /// The imports whose builds it took from records, with leap's artifact that each record is of.
+    recorded: std::collections::HashMap<String, crate::artifact::Hash>,
 }
 
 /// The archives that a workspace takes the modules of a plan from ([`Workspace::archives_of`]).

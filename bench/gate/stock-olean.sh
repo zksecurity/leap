@@ -31,7 +31,8 @@
 #               from source without one, with one that has a link in it, and with `--no-cache`
 #   recorded    the mixing rule over dep/base from a leap cache of the test's own, whose archive records stock's build of it, with no file of
 #               that build in the workspace: the same conversions, none of a module that calls a function recorded as different, and
-#               none at all when nothing is recorded or the dependency's options are others than the recorded build's
+#               none at all when nothing is recorded, or when the dependency is built with other options, also with `weakLeanArgs`, which Lake's check
+#               does not see
 #   overwritten one .olean's bytes changed in place: refused for its hash, the module built from source
 #   truncated   one .olean cut short: the same
 #   foreign     one .olean's header naming another Lean build, the hashes its build recorded updated to its bytes:
@@ -371,12 +372,13 @@ HOME_NAME=records-make LEAP_COMMAND=cache build records-plain "$records/top" pac
 HOME_NAME=records-make LEAP_COMMAND=cache build records-pack "$records/top" pack "$records/cache" base; pack=$?
 cp -r "$records/cache" "$records/differs"
 manifest=$(find "$records/differs" -name '*.json.zst')
-zstd -dcq "$manifest" | jq -c '.stock |= map_values(.differs += [["lenB", "_redArg"]])' | zstd -q > "$manifest.new" && mv "$manifest.new" "$manifest"
+zstd -dcq "$manifest" | jq -c '.stock |= map_values(.differs.interfaces += [["lenB", "_redArg"]])' | zstd -q > "$manifest.new" && mv "$manifest.new" "$manifest"
 rm -rf "$records"/top/.lake/{leap,packages/base/.lake}; echo '-- an edit' >> "$records/top/Top/Run.lean"
 records_ok=1 records_detail="exit $make, $plain, $pack; "
-for kind in recorded differs plain options; do
+for kind in recorded differs plain options weak; do
   cp -r "$records/top" "$w/$kind"; served=$kind
-  case $kind in recorded) served=cache ;; options) served=cache; sed -i '/^name = "base"/a moreLeanArgs = ["-DmaxRecDepth=1000"]' "$w/$kind/.lake/packages/base/lakefile.toml" ;; esac
+  case $kind in recorded) served=cache ;; options) served=cache arguments=moreLeanArgs ;; weak) served=cache arguments=weakLeanArgs ;; esac
+  case $kind in options|weak) sed -i "/^name = \"base\"/a $arguments = [\"-DmaxRecDepth=1000\"]" "$w/$kind/.lake/packages/base/lakefile.toml" ;; esac
   serve "$records/$served"
   CACHE_URL="http://127.0.0.1:$port" build "$kind" "$w/$kind"; code=$?
   kill "$server"; wait "$server" 2> /dev/null
@@ -389,7 +391,9 @@ PY
   grep -q "info: Top/Run.lean:.*(8, 4)" "$out/$kind.log" && ran=1 || ran=0
   case $kind in recorded) wanted="Top.Ok+ Top.Red+" ;; differs) wanted="Top.Ok+ Top.Red-" ;; *) wanted="Top.Ok- Top.Red-" ;; esac
   [ "$code" = 0 ] && [ "$ran" = 1 ] && [[ $how == "Base- $wanted Top.Run-" ]] || records_ok=0
-  records_detail+="$kind: exit $code, ran $ran, $how; "
+  why=$(grep -h "Top.Ok: its stock .olean is not used" "$w/$kind"/.lake/leap/*.log 2> /dev/null | head -1)
+  [ $kind != weak ] || [[ $why == *"records stock's build of Base beside another build"* ]] || records_ok=0
+  records_detail+="$kind: exit $code, ran $ran, $how ${why#*not used: }; "
   remove "$w/$kind" "$w/home-$kind"
 done
 row recorded "$records_ok" "$records_detail"

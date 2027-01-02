@@ -68,7 +68,8 @@ text=$(zstd -dcq "$dir/$manifest") || fail "$manifest does not decompress"
   and (.stock // {} | type == "object" and (keys | all(hex)) and all(.[]; type == "object"
     and (keys == ["depHash", "differs", "irs", "module", "oleans"]) and (.module | type == "string" and length > 0) and (.depHash | lake)
     and (.oleans | type == "array" and length > 0 and all(lake)) and (.irs | type == "array" and all(lake))
-    and (.differs | type == "array" and all(type == "array" and all(type == "string" or number))))))' <<< "$text" > /dev/null ||
+    and (.differs | type == "object" and keys == ["auxiliaries", "helpers", "interfaces"] and all(.[]; type == "array"
+      and all(type == "array" and all(type == "string" or number)))))))' <<< "$text" > /dev/null ||
   fail "$manifest is no manifest of packs, index entries, what its build derived and single artifacts"
 packs=$(jq -r '.packs[]' <<< "$text")
 derived=$(jq -r '.derived // [] | .[] | .image, .snapshot | values' <<< "$text")
