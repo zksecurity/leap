@@ -912,6 +912,8 @@ impl LspBase {
             stock_ir_heads: FxHashMap::default(),
             stock_helpers: FxHashMap::default(),
             stock_oleans: FxHashMap::default(),
+            stock_records: Default::default(),
+            stock_recorded: FxHashMap::default(),
             search_path: Vec::new(),
             stock_auxiliaries: FxHashMap::default(),
             out: work_dir.0.clone(),

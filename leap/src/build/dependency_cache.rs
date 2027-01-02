@@ -145,6 +145,8 @@ pub(crate) struct Manifest {
     pub derived: Vec<DerivedRefs>,
     /// The artifacts of the packs one by one, for a project that needs some of them.
     pub singles: Option<super::singles::Singles>,
+    /// Stock's builds of the package's modules, by leap's artifact of each, in hex.
+    pub stock: std::collections::BTreeMap<String, super::stock_records::StockRecord>,
 }
 
 /// A manifest's index entries, each the JSON text of one, by its key in hex.
@@ -487,6 +489,17 @@ impl Needed {
 pub(crate) fn listed(cache: &Path, key: &Hash) -> Option<std::collections::HashSet<String>> {
     let manifest: Manifest = read_manifest(std::fs::File::open(kept_manifest(cache, key)).ok()?).ok()?;
     Some(manifest.singles?.modules.into_iter().collect())
+}
+
+/// What the server records of stock's builds of the modules of the packages of `keys`, by the manifests that the user's cache `cache` keeps
+/// ([`Manifest::stock`]), by leap's artifact of each.
+pub(crate) fn stock_records<'a>(cache: &Path, keys: impl Iterator<Item = &'a Hash>) -> super::stock_records::Records {
+    #[derive(serde::Deserialize)]
+    struct Recorded { stock: std::collections::BTreeMap<String, super::stock_records::StockRecord> }
+    let keys: std::collections::BTreeSet<&Hash> = keys.collect();
+    keys.into_iter().filter_map(|key| read_manifest::<Recorded>(std::fs::File::open(kept_manifest(cache, key)).ok()?).ok())
+        .flat_map(|manifest| manifest.stock)
+        .filter_map(|(artifact, record)| Some((crate::artifact::of_hex(&artifact).ok()?, std::sync::Arc::new(record)))).collect()
 }
 
 /// What curl said in the error `error` of a download when it got no connection to the server: no name for its host or its proxy's (5, 6), none that
@@ -2992,7 +3005,7 @@ assert!(get(nowhere, &[]).is_none(), "had");
         let publish = |n: u8, dir: &Path, files: &[PathBuf]| {
             let image = write_pack(dir, files, &out, 2, Form::Columns).unwrap().id;
             let refs = DerivedRefs { set: crate::artifact::hex(&set.key), roots: vec!["B".into()], image: Some(image), image_bytes: 0, modules: vec!["B".into()], snapshot: Some(snapshot.clone()) };
-            write_manifest(&[n; 32], &Manifest { packs: vec![], index: Default::default(), derived: vec![refs], singles: None }, &out).unwrap();
+            write_manifest(&[n; 32], &Manifest { packs: vec![], index: Default::default(), derived: vec![refs], singles: None, ..Default::default() }, &out).unwrap();
             [n; 32]
         };
         let key = publish(7, &dir, &files);
@@ -3202,7 +3215,7 @@ assert!(get(nowhere, &[]).is_none(), "had");
         let key = [7; 32];
         let index = [(crate::artifact::hex(&[1; 32]), entry(&hash))].into_iter().collect();
         let refs = DerivedRefs { set: crate::artifact::hex(&set.key), roots: vec!["B".into()], image: None, image_bytes: 0, modules: vec!["B".into()], snapshot: Some(snapshot_id) };
-        write_manifest(&key, &Manifest { packs: vec![id], index, derived: vec![refs.clone()], singles: None }, &out).unwrap();
+        write_manifest(&key, &Manifest { packs: vec![id], index, derived: vec![refs.clone()], singles: None, ..Default::default() }, &out).unwrap();
         let server = serve(out.clone());
         let offline = "http://127.0.0.1:1";
         let cache = root.join("cache");
@@ -3261,7 +3274,7 @@ assert!(get(nowhere, &[]).is_none(), "had");
         let index_key = [1; 32];
         let index = [(crate::artifact::hex(&index_key), entry(&hash))].into_iter().collect();
         let refs = DerivedRefs { set: crate::artifact::hex(&set.key), roots: vec!["B".into()], image: None, image_bytes: 0, modules: vec!["B".into()], snapshot: Some(snapshot_id.clone()) };
-        write_manifest(&key, &Manifest { packs: vec![id], index, derived: vec![refs], singles: None }, &out).unwrap();
+        write_manifest(&key, &Manifest { packs: vec![id], index, derived: vec![refs], singles: None, ..Default::default() }, &out).unwrap();
         let gate = PathBuf::from(format!("{}.gate", out.join(pack_path(&snapshot_id)).display()));
         let cache = root.join("cache");
         // Each from a server of its own, as one answers a request after the other, and a gate holds up the next.
@@ -3341,7 +3354,7 @@ assert!(get(nowhere, &[]).is_none(), "had");
         }
         std::fs::remove_file(&missing).unwrap();
         // A manifest here whose pack the server does not have: it goes when the download that found it so is asked for.
-        write_manifest(&key, &Manifest { packs: vec!["0".repeat(64)], index: Default::default(), derived: vec![], singles: None }, &out).unwrap();
+        write_manifest(&key, &Manifest { packs: vec!["0".repeat(64)], index: Default::default(), derived: vec![], singles: None, ..Default::default() }, &out).unwrap();
         let kept = kept_manifest(&cache, &key);
         for is_asked_for in [false, true] {
             std::fs::copy(out.join(manifest_path(&key)), &kept).unwrap();
@@ -3556,7 +3569,7 @@ assert!(get(nowhere, &[]).is_none(), "had");
         let entry_key = |i: usize| [i as u8 + 1; 32];
         let index = hashes.iter().enumerate().map(|(i, h)| (crate::artifact::hex(&entry_key(i)), entry(h))).collect();
         let key = [7; 32];
-        write_manifest(&key, &Manifest { packs: vec![packed.id.clone()], index, derived: vec![], singles: Some(singles.clone()) }, &out).unwrap();
+        write_manifest(&key, &Manifest { packs: vec![packed.id.clone()], index, derived: vec![], singles: Some(singles.clone()), ..Default::default() }, &out).unwrap();
         let server = serve(out.clone());
         let get = |cache: &Path, needed: Needed| -> Result<Got, String> {
             match download_from(&server, &key, cache, needed, None, &Watch::default(), || {})? {
@@ -3667,7 +3680,7 @@ assert!(get(nowhere, &[]).is_none(), "had");
         (singles.id, singles.dictionary) = (sha256(&file).unwrap(), dictionary);
         std::fs::rename(&file, out.join(singles_path(&singles.id))).unwrap();
         let index = hashes.iter().enumerate().map(|(i, h)| (crate::artifact::hex(&entry_key(i)), entry(h))).collect();
-        write_manifest(&key, &Manifest { packs: vec![packed.id.clone()], index, derived: vec![], singles: Some(singles) }, &out).unwrap();
+        write_manifest(&key, &Manifest { packs: vec![packed.id.clone()], index, derived: vec![], singles: Some(singles), ..Default::default() }, &out).unwrap();
         let cache = root.join("dictionary");
         let Fetched::Staged(staged) = download_from(&server, &key, &cache, some(&[0, 5, 30]), None, &Watch::default(), || {}).unwrap() else { panic!("not staged") };
         assert_eq!(staged.modules().collect::<std::collections::BTreeSet<_>>(), ["M0", "M5", "M30"].into());

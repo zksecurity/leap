@@ -462,26 +462,29 @@ fn lcnf_uses<C: Core>(h: &mut H<C>, decl: Ref<lean::LcnfDecl>, uses: &mut Vec<Na
 }
 
 /// Check the definitions a compiler importing a converted module can inline or
-/// specialize, including their types, attributes, transparency and visibility.
-pub(super) fn helper_lcnf<C: Core>(rt: &mut Rt<H<C>>, image: &Image, definer: Name, functions: &[Name])
+/// specialize, including their types, attributes, transparency and visibility. Without stock's `image`, what leap's use alone.
+pub(super) fn helper_lcnf<C: Core>(rt: &mut Rt<H<C>>, image: Option<&Image>, definer: Name, functions: &[Name])
     -> Result<Vec<Result<Vec<Name>, String>>, String>
 {
-    let last = image.hashes().len() - 1;
-    let private = image.module_data(last)?;
-    let exported = if last == 0 { private } else { image.module_data(0)? };
+    let parts = image.map(|image| -> Result<_, String> {
+        let last = image.hashes().len() - 1;
+        let private = image.module_data(last)?;
+        Ok((if last == 0 { private } else { image.module_data(0)? }, private, last == 0))
+    }).transpose()?;
     let mut results = vec![Ok(Vec::new()); functions.len()];
     let names: Vec<_> = functions.iter().map(|&n| super::syntax::lean_name_owned(&mut rt.host, n)).collect();
     for ext in ["Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt"] {
         let signature = ext == "Lean.Compiler.LCNF.impureSigExt";
         let local = super::env::provider_entries(rt, definer, ext)?;
         let key = lean_rt::obj::Obj::<lean::Name>::of_str(ext);
-        for (i, data) in [exported, private].into_iter().enumerate() {
-            if i == 1 && last == 0 && local[0].same(local[1]) { continue; }
-            let stock = data.entries().iter().find(|p| p.fst().eq(key.borrow())).map(|p| p.snd().erase())
-                .unwrap_or(lean_rt::obj::empty_array());
+        for i in 0..2 {
+            if i == 1 && parts.is_none_or(|(_, _, one)| one) && local[0].same(local[1]) { continue; }
+            let stock = parts.map(|(exported, private, _)| [exported, private][i].entries().iter().find(|p| p.fst().eq(key.borrow())).map(|p| p.snd().erase())
+                .unwrap_or(lean_rt::obj::empty_array()));
             let mismatch = || format!("different {} {ext} entries", ["exported", "private"][i]);
             if signature {
                 let ours = local[i].downcast::<Array<lean::LcnfSignature>>()?;
+                let Some(stock) = stock else { continue };
                 let stock = stock.check_shape::<Array<lean::LcnfSignature>>()?;
                 for (n, result) in names.iter().zip(&mut results) {
                     let a = phase_entry(ours, n.borrow(), |s| s.name());
@@ -494,10 +497,14 @@ pub(super) fn helper_lcnf<C: Core>(rt: &mut Rt<H<C>>, image: &Image, definer: Na
                 }
             } else {
                 let ours = local[i].downcast::<Array<lean::LcnfDecl>>()?;
-                let stock = stock.check_shape::<Array<lean::LcnfDecl>>()?;
+                let stock = stock.map(|stock| stock.check_shape::<Array<lean::LcnfDecl>>()).transpose()?;
                 for (n, result) in names.iter().zip(&mut results) {
                     let Ok(uses) = result else { continue };
                     let a = phase_entry(ours, n.borrow(), |d| d.to_signature().name());
+                    let Some(stock) = stock else {
+                        if let Some(a) = a { lcnf_uses(&mut rt.host, a, uses); }
+                        continue;
+                    };
                     let b = phase_entry(stock, n.borrow(), |d| d.to_signature().name());
                     match (a, b) {
                         (None, None) => {}
@@ -515,23 +522,43 @@ pub(super) fn helper_lcnf<C: Core>(rt: &mut Rt<H<C>>, image: &Image, definer: Na
     Ok(results)
 }
 
-/// Check parameter types, borrow flags and body, then collect calls from leap's copy.
-pub(super) fn helper_ir<C: Core>(rt: &mut Rt<H<C>>, image: &Image, module: Name, definer: Name, functions: &[Name])
+/// The names of the functions whose definitions the compiler data of module `definer`, as leap built it, has for its importers' compiler.
+pub(super) fn lcnf_names<C: Core>(rt: &mut Rt<H<C>>, definer: Name) -> Result<Vec<Name>, String> {
+    let mut names = Vec::new();
+    for ext in ["Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt"] {
+        for part in super::env::provider_entries(rt, definer, ext)? {
+            for d in part.downcast::<Array<lean::LcnfDecl>>()?.iter() { names.push(native_name_ref(&mut rt.host, d.to_signature().name())); }
+        }
+    }
+    for part in super::env::provider_entries(rt, definer, "Lean.Compiler.LCNF.impureSigExt")? {
+        for s in part.downcast::<Array<lean::LcnfSignature>>()?.iter() { names.push(native_name_ref(&mut rt.host, s.name())); }
+    }
+    names.sort_unstable();
+    names.dedup();
+    Ok(names)
+}
+
+/// Check parameter types, borrow flags and body, then collect calls from leap's copy. Without stock's `image`, those calls alone.
+pub(super) fn helper_ir<C: Core>(rt: &mut Rt<H<C>>, image: Option<&Image>, module: Name, definer: Name, functions: &[Name])
     -> Result<Vec<Result<Vec<Name>, String>>, String>
 {
-    let data = image.module_data(image.hashes().len() - 1)?;
-    let ext = lean_rt::obj::Obj::<lean::Name>::of_str("Lean.IR.declMapExt");
-    let entry = data.entries().iter().find(|p| p.fst().eq(ext.borrow())).ok_or("no stock IR declarations")?;
-    let stock = entry.snd().check_shape::<Array<lean::IrDecl>>()?;
+    let stock = image.map(|image| -> Result<_, String> {
+        let data = image.module_data(image.hashes().len() - 1)?;
+        let ext = lean_rt::obj::Obj::<lean::Name>::of_str("Lean.IR.declMapExt");
+        let entry = data.entries().iter().find(|p| p.fst().eq(ext.borrow())).ok_or("no stock IR declarations")?;
+        Ok(entry.snd().check_shape::<Array<lean::IrDecl>>()?)
+    }).transpose()?;
     let ours = super::env::module_functions(rt, definer).ok_or("no local compiled code")?;
     let env = super::env::environment(rt, module).map_err(|t| t.0)?;
     Ok(functions.iter().map(|&f| {
         let name = super::syntax::lean_name_owned(&mut rt.host, f);
         let lookup = |decls| super::env::lookup_ir_decl(decls, name.borrow().erase());
         let a = lookup(ours).ok_or("no local compiled code")?.downcast::<lean::IrDecl>()?;
-        let b = lookup(stock.erase()).ok_or("no stock compiled code")?;
-        if !matches!(a.view(), lean::IrDeclView::Fdecl(_)) || !super::ir_compare::same(a.erase(), b) {
-            return Err("different compiled bodies".into());
+        if let Some(stock) = stock {
+            let b = lookup(stock.erase()).ok_or("no stock compiled code")?;
+            if !matches!(a.view(), lean::IrDeclView::Fdecl(_)) || !super::ir_compare::same(a.erase(), b) {
+                return Err("different compiled bodies".into());
+            }
         }
         let calls = lean_rt::calls::ir_uses(rt, env.ref_handle(), a.to_owned()).map_err(|t| t.0)?;
         Ok(calls.borrow().iter().map(|n| native_name_ref(&mut rt.host, n)).collect())

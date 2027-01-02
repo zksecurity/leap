@@ -9006,7 +9006,7 @@ fn inst_restage_threshold() -> usize {
 }
 
 /// Pure read-only lookup mirroring `crate::meta::discr::parse_name` without interning.
-fn find_module_name(names: &crate::name::Names, s: &str) -> Option<Name> {
+pub(super) fn find_module_name(names: &crate::name::Names, s: &str) -> Option<Name> {
     let mut n = Name::ANON;
     let mut cur = String::new();
     let mut esc = false;

@@ -6600,6 +6600,40 @@ pub fn ir_head<C: Core>(e: &mut Elab<C>, definer: crate::name::Name, f: crate::n
     env::ir_head(&mut meta.rt, definer, f, via).map_err(|t| t.0)
 }
 
+/// [`ir_head`] of each of `functions`, with its `via`.
+pub(crate) fn ir_heads<C: Core>(e: &mut Elab<C>, definer: Name, functions: &[Name]) -> Result<Vec<Option<(String, Option<String>)>>, String> {
+    let mut meta = Meta::enter(e).ok_or("no meta layer")?;
+    functions.iter().map(|&f| env::ir_head(&mut meta.rt, definer, f, true).map_err(|t| t.0)).collect()
+}
+
+/// The functions of module `definer`'s own compiled code, as leap built it.
+pub(crate) fn compiled_functions<C: Core>(e: &mut Elab<C>, definer: Name) -> Result<Vec<Name>, String> {
+    let mut meta = Meta::enter(e).ok_or("no meta layer")?;
+    let rt = &mut meta.rt;
+    let Some(decls) = env::module_functions(rt, definer) else { return Ok(Vec::new()) };
+    Ok(decls.downcast::<lean_rt::view::Array<lean_rt::views::IrDecl>>()?.iter().map(|d| {
+        let name = match d.view() { lean_rt::views::IrDeclView::Fdecl(d) => d.f(), lean_rt::views::IrDeclView::Extern(d) => d.f() };
+        syntax::native_name_ref(&mut rt.host, name)
+    }).collect())
+}
+
+/// The functions that the compiler data of module `definer`, as leap built it, defines for its importers' compiler ([`stock::lcnf_names`]).
+pub(crate) fn inlinable_functions<C: Core>(e: &mut Elab<C>, definer: Name) -> Result<Vec<Name>, String> {
+    let mut meta = Meta::enter(e).ok_or("no meta layer")?;
+    stock::lcnf_names(&mut meta.rt, definer)
+}
+
+/// What each helper of `functions` of module `definer` uses in leap's build of it, in `phase` ([`StockCode::helpers`]).
+pub(crate) fn helper_uses<C: Core>(e: &mut Elab<C>, definer: Name, phase: HelperPhase, functions: &[Name]) -> Result<Vec<Result<Vec<Name>, String>>, String> {
+    let module = e.module;
+    let mut meta = Meta::enter(e).ok_or("no meta layer")?;
+    let rt = &mut meta.rt;
+    match phase {
+        HelperPhase::Lcnf => stock::helper_lcnf(rt, None, definer, functions),
+        HelperPhase::Ir => stock::helper_ir(rt, None, module, definer, functions),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum HelperPhase { Lcnf, Ir }
 
@@ -6632,8 +6666,8 @@ impl StockCode {
         let mut meta = Meta::enter(e).ok_or("no meta layer")?;
         let rt = &mut meta.rt;
         let result = match self.phase {
-            HelperPhase::Lcnf => stock::helper_lcnf(rt, &self.image, self.definer, functions),
-            HelperPhase::Ir => stock::helper_ir(rt, &self.image, module, self.definer, functions),
+            HelperPhase::Lcnf => stock::helper_lcnf(rt, Some(&self.image), self.definer, functions),
+            HelperPhase::Ir => stock::helper_ir(rt, Some(&self.image), module, self.definer, functions),
         };
         #[cfg(debug_assertions)]
         self.check_names(&rt.host);

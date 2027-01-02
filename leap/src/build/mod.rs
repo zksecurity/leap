@@ -50,6 +50,7 @@ pub(crate) mod recovery;
 pub(crate) mod release_build;
 pub(crate) mod singles;
 pub(crate) mod slim_image;
+pub(crate) mod stock_records;
 mod stretches;
 pub(crate) mod toml_parse;
 pub(crate) mod toml_workspace;
