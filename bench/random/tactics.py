@@ -55,8 +55,9 @@ elab "closes " k:num : tactic => withMainContext do
   logInfo "nothing open"
 elab "without" : tactic => withMainContext do
   let some d := (← getLCtx).getAt? 1 | throwError "no variable"
-  withLCtx ((← getLCtx).erase d.fvarId) (← getLocalInstances) do
-    logInfo m!"{(← getLCtx).getFVarIds.size} left, {← whnf (← (← getMainGoal).getType)}"
+  let t ← (← getMainGoal).getType
+  let (n, r) ← withLCtx ((← getLCtx).erase d.fvarId) (← getLocalInstances) do return ((← getLCtx).getFVarIds.size, ← whnf t)
+  logInfo m!"{n} left, {r}"
 elab "deeper" : tactic => withMainContext do
   let t ← (← getMainGoal).getType
   logInfo m!"{← withNewMCtxDepth do let m ← mkFreshExprMVar (mkSort .zero); let r ← isDefEq m t; return m!"{r} {← instantiateMVars m} {(← getMCtx).depth}"}"
