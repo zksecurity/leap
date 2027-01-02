@@ -5309,7 +5309,7 @@ fn lsp_template_isolated_cold_start_does_not_deadlock_and_exits_with_watchdog() 
     let evict_wd = dir.join("evict-wd");
     let fail_wd = dir.join("fail-wd");
     let tpl_wd = format!(
-        r#"{{"spec":{{"set_dir":{set_json},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"natives":{{}},"precompiled":[]}},"toolchain":{set_json},"src_search_path":null,"watchdog":{wd_pid},"lean_version":{lean_version}}}"#
+        r#"{{"spec":{{"set_dir":{set_json},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"lists":{{"lists":[],"of":{{}},"library_of":{{}},"libraries":[]}},"precompiled":[]}},"toolchain":{set_json},"src_search_path":null,"watchdog":{wd_pid},"lean_version":{lean_version}}}"#
     );
     let payload_wd = serde_json::to_vec(&(serde_json::from_str::<serde_json::Value>(&tpl_wd).unwrap(), &set_text_val)).unwrap();
     let mut child_wd = Command::new(env!("CARGO_BIN_EXE_leap-elab"))
@@ -5420,7 +5420,7 @@ fn lsp_template_isolated_cold_start_does_not_deadlock_and_exits_with_watchdog() 
     let mut live_wd = Command::new("sleep").arg("180").spawn().unwrap();
     let live_pid = live_wd.id();
     let tpl_ok = format!(
-        r#"{{"spec":{{"set_dir":{set_json},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"natives":{{}},"precompiled":[]}},"toolchain":{set_json},"src_search_path":null,"watchdog":{live_pid},"lean_version":{lean_version}}}"#
+        r#"{{"spec":{{"set_dir":{set_json},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"lists":{{"lists":[],"of":{{}},"library_of":{{}},"libraries":[]}},"precompiled":[]}},"toolchain":{set_json},"src_search_path":null,"watchdog":{live_pid},"lean_version":{lean_version}}}"#
     );
     let payload_ok = serde_json::to_vec(&(serde_json::from_str::<serde_json::Value>(&tpl_ok).unwrap(), &set_text_val)).unwrap();
     let evict_ok = dir.join("evict-ok");
