@@ -316,12 +316,14 @@ impl<C: Core> Elab<C> {
     }
 
     /// The main branch has realization `n`, which an asynchronous proof had made, from now on: the module exports it as the
-    /// main branch's realizations. The exported forms before and now, if that changed it.
+    /// main branch's realizations. The exported forms before and now, if that changed it. A private name that is exported is so
+    /// by its reservation, whoever asks.
     pub(in crate::elab) fn export_from_main_branch(&mut self, n: Name) -> Option<(Exported, Exported)> {
         if !self.in_file || !self.module_file { return None; }
         let c = self.m.env_get(n)?.clone();
         let owner = self.realization_owner(n, self.m.env().unseen_index_of(n))?;
         let before = self.main_branch_export(n)?;
+        if before != Exported::Absent && self.m.st_ref().names.is_private(n) { return None; }
         let now = self.realized_export(owner.name, &c, false);
         if now == before { return None; }
         self.m.set_const_export(n, now);

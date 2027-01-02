@@ -60,7 +60,11 @@ info: exported true, public code true
 ---
 info: exported true, public code true
 -/
-#guard_msgs in example : True := by ask nested; nest inner nestedToo; has nested; trivial
+#guard_msgs in example : True := by
+  ask nested
+  run_tac liftCommandElabM <| elabCommand (← `(command| example : True := trivial))
+  has nested
+  trivial
 /-- info: exported false, public code true -/
 #guard_msgs in #has nested
 

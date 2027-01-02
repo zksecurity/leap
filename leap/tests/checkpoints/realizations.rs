@@ -1385,13 +1385,12 @@ fn an_importer_finds_the_realizations_of_commands() {
         ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/realized_exports.lean")),
         ("CompPoly", include_str!("../fixtures/realized_exports_importer.lean")),
     ]);
-    let reference = rows(&project.0.join("out"));
+    let reference = artifacts(&project.0.join("out"));
     for mode in ["1", "2"] {
         let out = project.0.join(mode);
         let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", mode.into())]);
-        for (row, expected) in rows(&out).iter().zip(&reference) {
-            assert_eq!(row["artifact"], expected["artifact"], "{mode}: {log}");
-        }
+        assert_eq!(statuses(&out, &log), ["CompPoly.Bivariate.Bytes", "CompPoly"], "{mode}: {log}");
+        assert_eq!(artifacts(&out), reference, "{mode}: {log}");
     }
 }
 
