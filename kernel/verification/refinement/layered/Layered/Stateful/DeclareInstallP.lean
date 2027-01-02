@@ -2329,14 +2329,14 @@ theorem quotient_name_cell_src {a : verified_arena.Arena (alloc.sync.Arc Str)} {
     {owner : Option InputId} {q rest : Cursor pureSignature} {v : alloc.sync.Arc Str}
     (base : FlatBaseOK alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a.base)
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (run : (Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_9
+    (run : (Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_10
         a i).eval
-      (Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_9
+      (Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_10
         a i).entry q = .ok (v, rest)) :
     verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
       alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i = .ok v := by
   unfold verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_10.eq_body] at run
   exact Leap.Host.Accessors.arena_get_transfer .ArcStr base legal run
 
 private theorem quotientDeclBind {α : Type} {L : Cursor pureSignature → Prop} {x : Result α}

@@ -889,7 +889,7 @@ pub(super) fn with_owner_context<T>(
     let position = command_position(rt)?;
     let hb = rt.elab().m.enter_realization_heartbeats();
     let prev_proof_epoch = rt.host.proof_run_epoch.take();
-    let result = env::with_command_context(rt, frozen,
+    let result = env::with_command_context(rt, frozen, file.context().in_file,
         |e, outer| {
             e.m.independent_proof_locals(&mut outer.m);
             // The statement's auxiliaries can reach a synchronous kernel

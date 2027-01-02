@@ -10,6 +10,7 @@ mod census;
 pub(crate) mod check;
 mod checkpoint;
 pub(crate) use checkpoint::MIN_WS_KERNEL_IMAGE_MODULES;
+pub(crate) use driver::LIVE_WS_RESTAGE_MIN_SUFFIX;
 mod closure_names;
 mod columns;
 pub(crate) use checkpoint::{commit_root, of_root, Waits, DEFER_ROOTS};

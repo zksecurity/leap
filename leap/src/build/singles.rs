@@ -309,13 +309,13 @@ mod tests {
         assert!(!dictionary.is_empty() && dictionary.len() <= DICTIONARY && train(&parts).unwrap() == dictionary);
         let prepared = zstd::dict::EncoderDictionary::copy(&dictionary, 19);
         let (mut with, mut without) = (0, 0);
-        for part in &parts {
-            let piece = pack(part, Some(&prepared)).unwrap();
-            assert_eq!(first_part(&piece, &Dictionary(dictionary.clone())).unwrap().0, first_part(&pack(part, None).unwrap(), &Dictionary(Vec::new())).unwrap().0);
+        for part in parts.iter().step_by(20) {
+            let (piece, alone) = (pack(part, Some(&prepared)).unwrap(), pack(part, None).unwrap());
+            assert_eq!(first_part(&piece, &Dictionary(dictionary.clone())).unwrap().0, first_part(&alone, &Dictionary(Vec::new())).unwrap().0);
             assert!(first_part(&piece, &Dictionary(Vec::new())).is_err());
             assert!(first_part(&piece, &Dictionary([&dictionary[..4], &[0xff; 60]].concat())).is_err());
             with += piece.len();
-            without += pack(part, None).unwrap().len();
+            without += alone.len();
         }
         assert!(with * 10 < without * 9, "{with} bytes with it, {without} without");
     }

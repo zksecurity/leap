@@ -349,7 +349,7 @@ fn kinds_include_decl(e: &Elab<crate::meta::Meta>, c: Option<&Const>, decl: Name
     let st = &e.m.st;
     let (f, args) = st.app_args(*value);
     let kind_arg = match st.get(f) {
-        E::Const(n, _) if matches!(st.names.display(n).as_str(), "Lean.ParserDescr.node" | "Lean.TrailingParserDescr.trailingNode") => args.first(),
+        E::Const(n, _) if matches!(st.names.display(n).as_str(), "Lean.ParserDescr.node" | "Lean.ParserDescr.trailingNode") => args.first(),
         E::Const(n, _) if st.names.display(n) == "Lean.ParserDescr.nodeWithAntiquot" => args.get(1),
         _ => None,
     };

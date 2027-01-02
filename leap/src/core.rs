@@ -489,7 +489,7 @@ pub trait Core: 'static {
     fn diagnostic_reader(&mut self) -> crate::meta::projection::DiagnosticReader;
     fn project_diagnostic(&mut self, reader: &crate::meta::projection::DiagnosticReader, roots: &[Expr]) -> crate::meta::projection::DiagnosticContext;
     fn tactic_version(&mut self) -> crate::meta::projection::TacticVersion;
-    fn project_tactic_version(&mut self, version: &crate::meta::projection::TacticVersion, history: &mut crate::meta::projection::History, roots: Vec<Expr>, locals: &[Ctx]) -> crate::meta::projection::TacticVariables;
+    fn project_tactic_version(&mut self, version: &crate::meta::projection::TacticVersion, history: &mut crate::meta::projection::History, roots: &[Expr], locals: &[Ctx]) -> crate::meta::projection::TacticChanges;
     fn lctx(&self) -> Ctx;
     fn set_lctx(&mut self, c: Ctx);
     /// Re-enter an existing local declaration `fvar` in the current context (Lean's `withExistingLocalDecls`).
@@ -1940,7 +1940,7 @@ impl Core for Meta {
     fn tactic_version(&mut self) -> crate::meta::projection::TacticVersion {
         crate::meta::projection::TacticVersion::capture(self)
     }
-    fn project_tactic_version(&mut self, version: &crate::meta::projection::TacticVersion, history: &mut crate::meta::projection::History, roots: Vec<Expr>, locals: &[Ctx]) -> crate::meta::projection::TacticVariables {
+    fn project_tactic_version(&mut self, version: &crate::meta::projection::TacticVersion, history: &mut crate::meta::projection::History, roots: &[Expr], locals: &[Ctx]) -> crate::meta::projection::TacticChanges {
         version.project(self, history, roots, locals)
     }
     fn lctx(&self) -> Ctx {

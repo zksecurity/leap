@@ -1,3 +1,4 @@
+import Layered.Stateful.CallFrames
 import Layered.Stateful.Phys
 import Layered.Session.Transactions
 import Layered.Check.WriterDecodes
@@ -20,8 +21,22 @@ open Layered.Terms Layered.Check Layered.Sim Layered.Session Leap.Host.Accessors
 
 namespace Layered.Stateful
 
+/-- The declarations may be saved while term construction and name interning grow the input. -/
+structure StoreLease where
+  holds : parse.Input → Prop
+  terms : ∀ {s : parse.Input} {t : term.Terms}, holds s → TermsBackingKept s.t t → holds { s with t }
+  intern : ∀ {s : parse.Input} {ev : env.Environment} {key : env.NameKey} {buf buf' : String} {n : U32},
+    holds s → NameKeysOK s.env → key ≠ .Root →
+    env.Environment.intern_name_in s.env key buf true = .ok (n, ev, buf') →
+    EnvBackingKept s.env ev → holds { s with env := ev }
+
+def StoreLease.ordinary : StoreLease where
+  holds := Unleased
+  terms h kept := Unleased.of_backing h (by simp [EnvBackingKept]) kept
+  intern h _ _ _ backing := Unleased.of_backing h backing (by simp [TermsBackingKept])
+
 /-- The physical facts the checked block reads, in either storage representation. -/
-structure RepStoreCore (s : parse.Input) (rows : U32 → Option env.Decl) : Prop where
+structure RepStoreCoreAt (lease : StoreLease) (s : parse.Input) (rows : U32 → Option env.Decl) : Prop where
   envRows : EnvRows s.env rows
   keys : NameKeysOK s.env
   terms : TermsPhysOK s.t
@@ -29,7 +44,7 @@ structure RepStoreCore (s : parse.Input) (rows : U32 → Option env.Decl) : Prop
   envNames : EnvNamesIn rows (arenaLen s.env.names)
   envHandles : EnvHandlesIn s.t rows
   quotValid : QuotKindValid rows
-  unleased : Unleased s
+  unleased : lease.holds s
   compactNone : s.env.compact_name_intern = none
   depsTail : MemoTailClear s.dependencies
   hintBasesUnpacked :
@@ -43,6 +58,8 @@ structure RepStoreCore (s : parse.Input) (rows : U32 → Option env.Decl) : Prop
     FlatBaseOK PairNameKeyU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries
   levelMap : ∀ fm, s.t.u.map.base.flat = some fm →
     FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries
+
+abbrev RepStoreCore := RepStoreCoreAt .ordinary
 
 /-- A session input's unpacked storage gives the common core: every map is unpacked. -/
 theorem RepPhysFailed.storeCore {s : parse.Input} {rows : U32 → Option env.Decl}

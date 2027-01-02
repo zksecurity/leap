@@ -830,6 +830,37 @@ impl Environment {
         self.names_ledger.label = fresh_label(&mut self.last_label);
         Arc::make_mut(&mut self.name_map)
     }
+    /// Discard names minted by an unpublished package. Earlier names with
+    /// the same display retain ownership of their spelling.
+    #[cold]
+    pub(crate) fn rewind_package_names(&mut self, len: usize) {
+        if self.names.len() == len {
+            return;
+        }
+        for i in len..self.names.len() {
+            let display = self.names[i].clone();
+            if self.name_map.get(&display) == Some(&(i as Name)) {
+                self.name_map_mut().remove(&display);
+            }
+            if self.compact_name_intern.is_none() {
+                self.name_intern.remove(&self.name_keys[i]);
+            }
+        }
+        if let Some(table) = &mut self.compact_name_intern {
+            // The one-shot interner uses open addressing. Reinsert the
+            // surviving slots so no gap interrupts a lookup.
+            let mut prefix = CompactNameIntern::with_capacity(len);
+            for &(hash, index) in &table.slots {
+                if index > 1 && index as usize <= len {
+                    prefix.insert_raw(hash, index - 1);
+                }
+            }
+            *table = prefix;
+        }
+        assert!(self.names.truncate(len) && self.name_keys.truncate(len));
+        self.checking_cache = None;
+    }
+
     /// The declarations as they are, kept while a nested generation writes its own (`restore_decls`, `discard_decls`).
     pub(crate) fn save_decls(&mut self) -> SavedDecls {
         if let Some(decls) = Arc::get_mut(&mut self.decls) {
