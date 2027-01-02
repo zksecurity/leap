@@ -614,9 +614,16 @@ impl Dynlib {
         }
     }
 
-    /// Address of symbol `name` inside this loaded library handle, without consulting global process symbols.
+    /// Address of symbol `name` of this library or one that it needs, without consulting global process symbols.
     pub fn symbol_addr(&self, name: &str) -> Option<usize> {
-        self.get(name).map(|s| s.0 as usize)
+        self.get(name).map(|s| s.0 as usize).filter(|&address| address != 0)
+    }
+
+    /// As [`Dynlib::symbol_addr`], of this library alone, which was loaded from `file`.
+    pub fn own_symbol_addr(&self, name: &str, file: &std::path::Path) -> Option<usize> {
+        let address = self.symbol_addr(name)?;
+        let (_, object) = object_of(address)?;
+        (std::fs::canonicalize(object).ok()? == std::fs::canonicalize(file).ok()?).then_some(address)
     }
 }
 
@@ -630,26 +637,49 @@ impl Drop for Dynlib {
 /// A symbol's address in a loaded library (`Lean.Dynlib.Symbol`).
 pub struct DynlibSymbol(#[allow(dead_code)] *mut c_void);
 
-/// Load a shared library with global symbol visibility (`RTLD_GLOBAL`), lazily when `lazy` is true.
-fn load_library(lib: &std::path::Path, lazy: bool) -> Result<(), String> {
-    let path = std::ffi::CString::new(lib.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
-    let flags = (if lazy { libc::RTLD_LAZY } else { libc::RTLD_NOW }) | libc::RTLD_GLOBAL;
-    if unsafe { libc::dlopen(path.as_ptr(), flags) }.is_null() {
-        return Err(format!("loading {}: {}", lib.display(), dlerror_string()));
-    }
-    Ok(())
-}
-
 /// Load the C definitions of `@[export]` declarations at `lib` (`lean_native::build_exports`), returning the library
-/// handle for per-module symbol lookup.
+/// handle for per-module symbol lookup. They are a project's, as the symbols of [`load_project_library`].
 pub fn load_exports_handle(lib: &std::path::Path, global: bool) -> Result<Dynlib, String> {
+    OWN_OBJECTS.get_or_init(loaded_objects);
     let flags = libc::RTLD_NOW | if global { libc::RTLD_GLOBAL } else { libc::RTLD_LOCAL };
     Dynlib::open_path(lib, flags)
 }
 
-/// Load a shared library of link inputs with global lazy symbol binding (`RTLD_LAZY | RTLD_GLOBAL`).
-pub fn load_global_lazy(lib: &std::path::Path) -> Result<(), String> {
-    load_library(lib, true)
+/// The objects, by the address each begins at, that the process had before any of a project's code: its own. Those loaded later are the
+/// project's, and the libraries that come with them.
+static OWN_OBJECTS: std::sync::OnceLock<std::collections::BTreeSet<usize>> = std::sync::OnceLock::new();
+
+/// Load a shared library of a project's as Lean loads it, its symbols global. What it defines, and what the libraries define that come
+/// with it, is not the process's own ([`runtime_symbol_address`]).
+pub fn load_project_library(lib: &std::path::Path) -> Result<Dynlib, String> {
+    OWN_OBJECTS.get_or_init(loaded_objects);
+    Dynlib::open_path(lib, libc::RTLD_LAZY | libc::RTLD_GLOBAL)
+}
+
+/// Where each of the process's loaded objects begins: the one that the loader knows of, if any, where each mapping of its memory is.
+#[cfg(target_os = "linux")]
+fn loaded_objects() -> std::collections::BTreeSet<usize> {
+    let maps = std::fs::read("/proc/self/maps").expect("the process's memory map");
+    let starts = maps.split(|&b| b == b'\n').filter_map(|line| usize::from_str_radix(std::str::from_utf8(line.split(|&b| b == b'-').next()?).ok()?, 16).ok());
+    starts.filter_map(|start| Some(object_of(start)?.0)).collect()
+}
+
+/// Where each of the process's loaded objects begins.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn loaded_objects() -> std::collections::BTreeSet<usize> {
+    // SAFETY: both only read the loader's list of images, and answer null past its end.
+    unsafe { (0..libc::_dyld_image_count()).map(|i| libc::_dyld_get_image_header(i) as usize).collect() }
+}
+
+/// The loaded object that holds `address`: where it begins, and its file as it was loaded.
+fn object_of(address: usize) -> Option<(usize, std::path::PathBuf)> {
+    // SAFETY: `dladdr` fills our `Dl_info`, whose file name is NUL-terminated and lasts as long as its object is loaded.
+    unsafe {
+        let mut info: libc::Dl_info = std::mem::zeroed();
+        if libc::dladdr(address as *const c_void, &mut info) == 0 || info.dli_fname.is_null() { return None; }
+        Some((info.dli_fbase as usize, <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(CStr::from_ptr(info.dli_fname).to_bytes()).into()))
+    }
 }
 
 /// Initialize the linked CaDiCaL external class once before any `lean_cadical_*` call.
@@ -669,10 +699,14 @@ pub fn symbol_address(name: &str) -> Option<usize> {
     if name.starts_with("lean_cadical_") {
         ensure_cadical_init();
     }
-    let sym = std::ffi::CString::new(name).ok()?;
-    // SAFETY: `sym` is a valid NUL-terminated C string passed to `dlsym(RTLD_DEFAULT, ...)`.
-    let p = unsafe { libc::dlsym(libc::RTLD_DEFAULT, sym.as_ptr()) };
-    (!p.is_null()).then_some(p as usize)
+    std::mem::ManuallyDrop::new(Dynlib(libc::RTLD_DEFAULT)).symbol_addr(name)
+}
+
+/// Resolve a C symbol as [`symbol_address`], of the process's own objects alone: none of a project's code.
+pub fn runtime_symbol_address(name: &str) -> Option<usize> {
+    let address = symbol_address(name)?;
+    let (object, _) = object_of(address)?;
+    OWN_OBJECTS.get_or_init(loaded_objects).contains(&object).then_some(address)
 }
 
 /// Call the C function at `p` with integer-class arguments `a` (unboxed scalars and object pointers in 64-bit

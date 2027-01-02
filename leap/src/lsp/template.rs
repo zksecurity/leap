@@ -520,7 +520,7 @@ mod tests {
                 base_key: [key; 32],
                 roots: vec!["A".into()],
                 build_modules: vec![],
-                natives: Default::default(),
+                lists: Default::default(),
                 precompiled: vec![],
             },
             toolchain: None,

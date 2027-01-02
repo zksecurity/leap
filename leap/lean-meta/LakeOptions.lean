@@ -648,6 +648,30 @@ def pluginModule? (ws : Workspace) : LeanLib ⊕ Lake.Module → IO (Option Lake
     if mkModuleInitializationStem name lib.pkg.id? != stem then return none
     return if ← isLinked ws lib name then some {lib, name} else none
 
+/-- A shared library that a target built, with those it needs. -/
+partial def foreignJ (lib : Lake.Dynlib) : Json :=
+  Json.mkObj [("name", lib.name), ("path", lib.path.toString), ("plugin", lib.plugin),
+    ("deps", Json.arr (lib.deps.map foreignJ)), ("runtimeOnlyDeps", Json.arr (lib.runtimeOnlyDeps.map foreignJ))]
+
+/-- The shared library of a library's or a module's Lean code. -/
+def leanDynlibJ : LeanLib ⊕ Lake.Module → Json
+  | .inl lib => Json.mkObj [("library", toJson (lib.pkg.baseName, lib.name))]
+  | .inr mod => Json.mkObj [("module", toJson mod.name.toString)]
+
+/-- The shared libraries `libs` that a library of `pkg` names, in their order: `built` are those that targets build, which are left out where they aren't
+known, and the others are a library's or module's of Lean code, which leap builds none of. -/
+def linkedJ (ws : Workspace) (pkg : Package) (libs : TargetArray Lake.Dynlib) (built : Array Lake.Dynlib) : Json := Id.run do
+  let mut built := built.toList
+  let mut linked := #[]
+  for target in libs do
+    match leanDynlib? ws pkg target.key, built with
+    | some dynlib, _ => linked := linked.push (leanDynlibJ dynlib)
+    | none, lib :: rest =>
+      linked := linked.push <| Json.mkObj [("foreign", foreignJ lib)]
+      built := rest
+    | none, [] => pure ()
+  return Json.arr linked
+
 /-- The plugins `plugins` of package `pkg`, in the order in which Lean loads them: each with its name, whether it is Lean code of the
 workspace and, when Lean loads that, the module whose initializer runs, with its file. -/
 def pluginsOfJ (ws : Workspace) (pkg : Package) (plugins : TargetArray Lake.Dynlib) : IO Json :=
@@ -656,7 +680,7 @@ def pluginsOfJ (ws : Workspace) (pkg : Package) (plugins : TargetArray Lake.Dynl
     let module ← dynlib.bindM (pluginModule? ws)
     return Json.mkObj [
       ("name", toJson (toString target.key)),
-      ("lean", toJson dynlib.isSome),
+      ("linked", match dynlib with | some dynlib => leanDynlibJ dynlib | none => Json.null),
       ("module", toJson <| module.map fun mod =>
         Json.mkObj [("name", toJson mod.name.toString), ("file", toJson mod.leanFile.toString)])]
 
@@ -734,11 +758,19 @@ def fetchModuleInputs (lib : LeanLib) : FetchM (Job String) := do
   let hashes := #[← hash (← lib.extraDep.fetch), ← hash (← dynlibs.fetchIn lib.pkg "module dynlibs")]
   return (Job.collectArray hashes "module inputs").map (sync := true) (" ".intercalate ·.toList)
 
-/-- The library named `lib` of package `p`, and whether leap loads its native code for its modules: not that of an executable,
-whose root module is of a library of the executable's own name and settings (`LeanExe.toLeanLib`). -/
-def findNativeLib? (p : Package) (lib : String) : Option (LeanLib × Bool) :=
-  ((p.leanLibs.find? (·.name.toString == lib)).map (·, true)) <|>
-    ((p.leanExes.find? (·.name.toString == lib)).map (·.toLeanLib, false))
+/-- The library named `lib` of package `p`, an executable's own among them: that of its root module, with the executable's name and
+settings (`LeanExe.toLeanLib`). -/
+def findNativeLib? (p : Package) (lib : String) : Option LeanLib :=
+  p.leanLibs.find? (·.name.toString == lib) <|> (p.leanExes.find? (·.name.toString == lib)).map (·.toLeanLib)
+
+/-- The libraries that `lines` name, each a package, a library and whether Lean loads the library's native code (`links` or
+`inputs`). -/
+def nativeLibs (ws : Workspace) (lines : Array String) : IO (Array (LeanLib × Bool)) :=
+  lines.mapM fun line => do
+    let [pkg, lib, links] := line.splitOn " " | throw <| IO.userError s!"natives: a line is a package, a library and what is asked: `{line}`"
+    let some p := ws.packages.find? (·.baseName.toString == pkg) | throw <| IO.userError s!"no package {pkg} in {ws.dir}"
+    let some l := findNativeLib? p lib | throw <| IO.userError s!"no library {lib} in package {pkg}"
+    return (l, links == "links")
 
 /-- The modules of the root package's libraries and its executables' roots: every module a target of it can take. -/
 def rootModules (ws : Workspace) : IO (Array Lake.Module) := do
@@ -915,6 +947,8 @@ unsafe def pkgConfig (installPath out lakefile optsJson : String) : IO Unit := d
   IO.FS.rename tmp (System.FilePath.mk out)
 
 def seedModJ (ws : Workspace) (frontend : OptionDecls) (mod : Lake.Module) : IO Json := do
+  -- An executable's root is of a library of the executable's name.
+  let isExe := mod.pkg.leanExes.any (·.name == mod.lib.name)
   return Json.mkObj [
     ("name", toJson mod.name),
     ("file", toJson mod.leanFile.toString),
@@ -934,8 +968,9 @@ def seedModJ (ws : Workspace) (frontend : OptionDecls) (mod : Lake.Module) : IO 
     ("requiresModuleSystem", toJson mod.requiresModuleSystem),
     ("hasNatives", toJson (hasNatives mod.lib)),
     ("plugins", ← pluginsJ ws mod.lib),
-    -- An executable's root is of a library of the executable's name.
-    ("exeInputs", toJson (mod.pkg.leanExes.any (·.name == mod.lib.name) && hasModuleInputs mod.lib)),
+    ("exeInputs", toJson (isExe && hasModuleInputs mod.lib)),
+    ("exeDynlibs", if isExe then linkedJ ws mod.pkg mod.lib.dynlibs #[] else Json.arr #[]),
+    ("exeHasDynlibs", toJson (isExe && !mod.lib.dynlibs.isEmpty)),
     ("native", libNativeSpecJ mod.lib)
   ]
 
@@ -1065,15 +1100,33 @@ unsafe def customTargetsLines (ws : Workspace) (lines : Array String) : IO Unit 
       return (← (pkg.target name).fetch).toOpaque
     return Job.mixArray jobs
 
-/-- Build native inputs for the `PACKAGE LIBRARY` specs in `lines` (and any inline custom targets in
+/-- What library `lib` links or has Lean load besides Lean code, built: `objects` (`moreLinkObjs`), `externs` (the static libraries of its package's `extern_lib`s), `moreLinkLibs` and `dynlibs`; and its `trace` (`fetchModuleInputs`). Without `links`, `dynlibs` and the
+trace alone: Lean loads none of its native code. -/
+def fetchNatives (lib : LeanLib) (links : Bool) : FetchM (Job (List (String × Json))) := withCurrPackage lib.pkg do
+  let ws ← getWorkspace
+  let foreign (libs : TargetArray Lake.Dynlib) : TargetArray Lake.Dynlib :=
+    libs.filter fun target => (leanDynlib? ws lib.pkg target.key).isNone
+  let trace ← fetchModuleInputs lib
+  let objects ← Job.collectArray (traceCaption := "natives:objects") <$> if links then lib.moreLinkObjs.mapM (·.fetchIn lib.pkg) else pure #[]
+  let externLibs := if links then lib.pkg.externLibs else #[]
+  let externs ← Job.collectArray (traceCaption := "natives:externs") <$> externLibs.mapM (·.static.fetch)
+  let links := if links then lib.moreLinkLibs else #[]
+  let linked ← (foreign links).fetchIn lib.pkg "natives:libraries"
+  let loaded ← (foreign lib.dynlibs).fetchIn lib.pkg "natives:dynlibs"
+  trace.bindM (sync := true) fun trace => objects.bindM (sync := true) fun (objects : Array System.FilePath) =>
+    externs.bindM (sync := true) fun (externs : Array System.FilePath) => linked.bindM (sync := true) fun linked =>
+      loaded.mapM (sync := true) fun loaded => return [
+        ("objects", toJson (objects.map (·.toString))),
+        ("externs", toJson (externs.map (·.toString))),
+        ("moreLinkLibs", linkedJ ws lib.pkg links linked),
+        ("dynlibs", linkedJ ws lib.pkg lib.dynlibs loaded),
+        ("trace", toJson trace)]
+
+/-- Build native inputs for the libraries in `lines` (`nativeLibs`) (and any inline custom targets in
 `customTargetLines` inside the same native child-env window), writing the native result JSON to `out`. -/
 unsafe def buildNativesLines (ws : Workspace) (lines : Array String) (out : System.FilePath)
     (customTargetLines : Array String := #[]) : IO Unit := do
-  let libs ← lines.mapM fun line => do
-    let [pkg, lib] := line.splitOn " " | throw <| IO.userError s!"natives: a line is a package and a library: `{line}`"
-    let some p := ws.packages.find? (·.baseName.toString == pkg) | throw <| IO.userError s!"no package {pkg} in {ws.dir}"
-    let some l := findNativeLib? p lib | throw <| IO.userError s!"no library {lib} in package {pkg}"
-    return l
+  let libs ← nativeLibs ws lines
   -- Signal the runtime to activate native-build child env overrides (`PATH`, `LAKE_NO_CACHE`, `LEAP_TOOLCHAIN`)
   -- strictly for the duration of `ws.runBuild` (deactivated when `out` is atomically renamed below).
   let envStartTmp := System.FilePath.mk (out.toString ++ ".env-start.tmp")
@@ -1081,19 +1134,10 @@ unsafe def buildNativesLines (ws : Workspace) (lines : Array String) (out : Syst
   IO.FS.writeFile envStartTmp ""
   IO.FS.rename envStartTmp envStart
   let rows ← (withLeanSources ws).runBuild do
-    let jobs ← libs.mapM fun (lib, links) => withCurrPackage lib.pkg do
-      let dep ← fetchModuleInputs lib
-      let objs ← if links then lib.moreLinkObjs.mapM (·.fetchIn lib.pkg) else pure #[]
-      let externs ← if links then lib.pkg.externLibs.mapM (·.static.fetch) else pure #[]
-      let dynlibs ← if links then lib.moreLinkLibs.mapM (·.fetchIn lib.pkg) else pure #[]
-      let objs := Job.collectArray (objs ++ externs) "natives:objects"
-      let dynlibs := Job.collectArray dynlibs "natives:libraries"
-      let job ← dep.bindM (sync := true) fun trace => objs.bindM (sync := true) fun (os : Array System.FilePath) =>
-        dynlibs.mapM (sync := true) fun (ls : Array Lake.Dynlib) =>
-          pure <| Json.mkObj [("package", toJson lib.pkg.baseName), ("library", toJson lib.name),
-            ("objects", toJson (os.map (·.toString))), ("libraries", toJson (ls.map (·.path.toString))),
-            ("trace", toJson trace)]
-      return job
+    let jobs ← libs.mapM fun (lib, links) => do
+      let fields ← fetchNatives lib links
+      return fields.map (sync := true) fun fields =>
+        Json.mkObj (("package", toJson lib.pkg.baseName) :: ("library", toJson lib.name) :: fields)
     return Job.collectArray jobs "natives"
   if !customTargetLines.isEmpty then
     customTargetsLines ws customTargetLines
@@ -1136,17 +1180,13 @@ def mkNoBuildContext (ws : Workspace) (jobs : JobQueue) : BaseIO BuildContext :=
     return some (dir, trace)
 }
 
-/-- Check whether each `PACKAGE LIBRARY` spec in `lines` has all native inputs up to date under Lake's
-`noBuild := true` without running any compiler or build action, writing `[{"package", "library", "upToDate", "objects",
-"libraries", "trace"}]` atomically to `out`. Runs each library directly via `FetchT.run` in a fresh `BuildStore` and drains
+/-- Check whether each library in `lines` (`nativeLibs`) has all native inputs up to date under Lake's
+`noBuild := true` without running any compiler or build action, writing `[{"package", "library", "upToDate"}]`, with the fields of
+`fetchNatives` for one that is, atomically to `out`. Runs each library directly via `FetchT.run` in a fresh `BuildStore` and drains
 all registered child jobs before emitting the per-library observation separator, avoiding `Monitor.main`'s 100 ms
 poll sleep and preventing cross-library observation bleed. -/
 unsafe def nativesCheckLines (ws : Workspace) (nativesSysroot : System.FilePath) (lines : Array String) (out : System.FilePath) : IO Unit := do
-  let libs ← lines.mapM fun line => do
-    let [pkg, lib] := line.splitOn " " | throw <| IO.userError s!"natives-check: a line is a package and a library: `{line}`"
-    let some p := ws.packages.find? (·.baseName.toString == pkg) | throw <| IO.userError s!"no package {pkg} in {ws.dir}"
-    let some l := findNativeLib? p lib | throw <| IO.userError s!"no library {lib} in package {pkg}"
-    return l
+  let libs ← nativeLibs ws lines
   let sepTmp := System.FilePath.mk (out.toString ++ ".sep.tmp")
   let sep := System.FilePath.mk (out.toString ++ ".sep")
   let mut rows : Array Json := Array.mkEmpty libs.size
@@ -1156,17 +1196,7 @@ unsafe def nativesCheckLines (ws : Workspace) (nativesSysroot : System.FilePath)
     let wsNat := withLeanSources (← withNativesSysroot ws nativesSysroot)
     let jobs ← mkJobQueue
     let bctx ← mkNoBuildContext wsNat jobs
-    let fetch : FetchM (Job (Array String × Array String × String)) := withCurrPackage lib.pkg do
-      let dep ← fetchModuleInputs lib
-      let objs ← if links then lib.moreLinkObjs.mapM (·.fetchIn lib.pkg) else pure #[]
-      let externs ← if links then lib.pkg.externLibs.mapM (·.static.fetch) else pure #[]
-      let dynlibs ← if links then lib.moreLinkLibs.mapM (·.fetchIn lib.pkg) else pure #[]
-      let objs := Job.collectArray (objs ++ externs) "natives-check:objects"
-      let dynlibs := Job.collectArray dynlibs "natives-check:libraries"
-      dep.bindM (sync := true) fun trace => objs.bindM (sync := true) fun (os : Array System.FilePath) =>
-        dynlibs.mapM (sync := true) fun (ls : Array Lake.Dynlib) =>
-          pure (os.map (·.toString), ls.map (·.path.toString), trace)
-    let fetchRes ← (fetch.run.run'.run bctx).run Log.empty
+    let fetchRes ← ((fetchNatives lib links).run.run'.run bctx).run Log.empty
     let mainRes ← match fetchRes with
       | .ok job _ => pure (some job.task.get)
       | .error _ _ => pure none
@@ -1185,31 +1215,15 @@ unsafe def nativesCheckLines (ws : Workspace) (nativesSysroot : System.FilePath)
       let errRes := match r with | .error _ _ => true | .ok _ _ => false
       if st.wantsRebuild || (!j.optional && (errRes || logFailed)) then
         regOk := false
-    let row := match mainRes with
-      | some (.ok (os, ls, trace) st) =>
+    let named := [("package", toJson lib.pkg.baseName), ("library", toJson lib.name), ("links", toJson links)]
+    let fields? := match mainRes with
+      | some (.ok fields st) =>
         let logFailed := st.log.hasEntries && st.log.maxLv ≥ .error
-        if regOk && !st.wantsRebuild && !logFailed then
-          Json.mkObj [
-            ("package", toJson lib.pkg.baseName),
-            ("library", toJson lib.name),
-            ("upToDate", toJson true),
-            ("objects", toJson os),
-            ("libraries", toJson ls),
-            ("trace", toJson trace)]
-        else
-          Json.mkObj [
-            ("package", toJson lib.pkg.baseName),
-            ("library", toJson lib.name),
-            ("upToDate", toJson false),
-            ("objects", Json.arr #[]),
-            ("libraries", Json.arr #[])]
-      | _ =>
-        Json.mkObj [
-          ("package", toJson lib.pkg.baseName),
-          ("library", toJson lib.name),
-          ("upToDate", toJson false),
-          ("objects", Json.arr #[]),
-          ("libraries", Json.arr #[])]
+        if regOk && !st.wantsRebuild && !logFailed then some fields else none
+      | _ => none
+    let row := Json.mkObj <| named ++ match fields? with
+      | some fields => ("upToDate", toJson true) :: fields
+      | none => [("upToDate", toJson false)]
     rows := rows.push row
     IO.FS.writeFile sepTmp ""
     IO.FS.rename sepTmp sep
@@ -1392,7 +1406,7 @@ private def gitCheckouts (ws : Workspace) : IO (Array (String × String)) := do
   return repos
 
 /-- Emit slim workspace metadata (packages, libraries, globs, target roots) to `out` so the Rust driver scans all
-module headers in parallel; when `nativesOut` is non-empty, read reached `PACKAGE LIBRARY` lines from stdin, build
+module headers in parallel; when `nativesOut` is non-empty, read the lines of the reached libraries (`nativeLibs`) from stdin, build
 their native inputs inside the already-loaded workspace without a second resolver invocation, and immediately run a
 `noBuild` freshness check (`nativesOut ++ ".check"`) so subsequent cached-plan builds skip spawning `natives-check`. -/
 unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : System.FilePath) (specs : List String) : IO Unit := do
@@ -1467,7 +1481,11 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("hasNatives", toJson (hasNatives lib)),
         ("plugins", ← pluginsJ ws lib),
         ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet))),
-        ("native", libNativeSpecJ lib)
+        ("native", libNativeSpecJ lib),
+        ("sharedName", toJson lib.libName),
+        ("moreLinkLibs", linkedJ ws pkg lib.moreLinkLibs #[]),
+        ("dynlibs", linkedJ ws pkg lib.dynlibs #[]),
+        ("hasDynlibs", toJson !lib.dynlibs.isEmpty)
       ]
       if let some row := needsJ? ws lib then needs := needs.push row
     for exe in pkg.leanExes.reverse do
@@ -1597,8 +1615,7 @@ unsafe def natives (ws : Workspace) (nativesSysroot libraries out : System.FileP
   nativesCheckLines ws nativesSysroot checkLines (System.FilePath.mk (out.toString ++ ".check"))
 
 /-- Check whether each library in `libraries` (`PACKAGE LIBRARY` lines) has all native inputs up to date under Lake's
-`noBuild := true` without running any compiler or build action, writing `[{"package", "library", "upToDate", "objects",
-"libraries", "trace"}]` atomically to `out`. -/
+`noBuild := true` (`nativesCheckLines`), written to `out`. -/
 unsafe def nativesCheck (ws : Workspace) (nativesSysroot libraries out : System.FilePath) : IO Unit := do
   let lines := (← IO.FS.lines libraries).map (fun s => s.trimAscii.toString) |>.filter (!·.isEmpty)
   let readyTmp := System.FilePath.mk (out.toString ++ ".ready.tmp")

@@ -1,0 +1,3 @@
+- The C libraries that Lake has Lean load for a module are loaded for it, in Lake's order: a library's or package's `dynlibs` also when its code isn't precompiled, and those of all libraries whose native code comes with them ([#1852](https://github.com/zksecurity/leap/issues/1852)).
+- An `extern_lib` is linked whole, and a `moreLinkObjs` archive with the functions that the library's modules name ([#1852](https://github.com/zksecurity/leap/issues/1852)).
+- C code is built only for libraries whose native code Lean loads ([#1852](https://github.com/zksecurity/leap/issues/1852)).

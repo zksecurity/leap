@@ -3108,7 +3108,7 @@ fn build_module_data<C: Core>(rt: &mut Rt<H<C>>, m: Name, id: ModuleId, level: O
     }
     // A module Lake precompiles runs from its native code in its importers; skip loading Section::Ir otherwise.
     if let Some(content) = content
-        && super::precompiled::is_precompiled(&text)
+        && super::precompiled::brings_code(&text)
         && let Some(decls) = module_ir_entries(rt, &text, "Lean.IR.declMapExt")
     {
         let n = super::syntax::lean_name_owned(&mut rt.host, m);
@@ -15315,7 +15315,7 @@ fn prepopulate_build_header_entries<C: Core>(rt: &mut Rt<H<C>>, module: &str, id
             rt.host.exts.imported_modules.insert((native, flags), e.persist());
         }
     }
-    if !super::precompiled::is_precompiled(module) {
+    if !super::precompiled::brings_code(module) {
         for private in [false, true] {
             if rt.host.exts.build_data.get(&(native.0, Some(OLeanLevel::declaration(private)))).is_none() {
                 let d = State::of(module_data_external(rt, ModuleDataSource::Build(native), private, is_module));

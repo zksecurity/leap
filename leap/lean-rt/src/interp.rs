@@ -1402,10 +1402,8 @@ pub trait Host: Sized {
     fn bind_closure_target(_: &mut Rt<Self>, g: u32) -> R<u32> {
         Ok(g)
     }
-    /// Resolve an `@[export]` C symbol scoped to the current module's visible imports:
-    /// `None` means `sym` is not a loaded Lean `@[export]` symbol (fall back to process `dlsym`),
-    /// `Some(addr)` is authoritative (`Some(Some(p))` = visible export address, `Some(None)` = hidden).
-    fn resolve_export_symbol(&self, _sym: &str) -> Option<Option<usize>> { None }
+    /// The address of C function `symbol`, which `extern` declaration `f` names, when a library loaded for it defines one.
+    fn foreign_address(_: &mut Rt<Self>, _f: u32, symbol: &str) -> R<Option<usize>> { Ok(crate::capi::symbol_address(symbol)) }
     /// Lean's exception for the `extern` declaration `f`, whose C code is not loaded ([`Trap::is_missing_extern`]);
     /// none for a primitive of Lean's own, which only this runtime lacks.
     fn missing_extern(_: &mut Rt<Self>, _f: u32) -> R<Option<Trap>> {
@@ -2980,12 +2978,12 @@ impl<H: Host> Rt<H> {
     }
 
     /// The address of the C function an `extern` declaration `f` names, when a loaded native library defines it.
-    fn foreign_address(&self, f: u32) -> Option<usize> {
-        let ext = self.fns[f as usize].head.as_ref()?.ext.clone()?;
-        ext.iter().find_map(|sym| match self.host.resolve_export_symbol(sym) {
-            Some(addr) => addr,
-            None => crate::capi::symbol_address(sym),
-        })
+    fn foreign_address(&mut self, f: u32) -> R<Option<usize>> {
+        let symbols = self.fns[f as usize].head.as_ref().and_then(|head| head.ext.clone());
+        for symbol in symbols.iter().flat_map(|symbols| symbols.iter()) {
+            if let Some(address) = H::foreign_address(self, f, symbol)? { return Ok(Some(address)); }
+        }
+        Ok(None)
     }
 
     /// Call the C function at `p` that `extern` declaration `f` names, as stock's `emitSimpleExternalCall` does: with
@@ -3808,7 +3806,7 @@ impl<H: Host> Rt<H> {
                 if fun.head.is_none() && H::resolve(self, f)? {
                     return self.call_checked(f, args);
                 }
-                if let Some(p) = self.foreign_address(f) {
+                if let Some(p) = self.foreign_address(f)? {
                     self.fns[f as usize].kind = Kind::Foreign(p);
                     return self.call_checked(f, args);
                 }
@@ -8819,21 +8817,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn foreign_address_respects_host_export_visibility() {
+    fn foreign_address_is_the_hosts() {
         struct ExportHost {
-            override_addr: Option<Option<usize>>,
+            address: Option<usize>,
         }
         impl Host for ExportHost {
             fn can_hold_local_handles(&self) -> bool { false }
             fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
             fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
             fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
-            fn resolve_export_symbol(&self, sym: &str) -> Option<Option<usize>> {
-                (sym == "strlen").then_some(self.override_addr?)
-            }
+            fn foreign_address(rt: &mut Rt<Self>, _: u32, symbol: &str) -> R<Option<usize>> { Ok(rt.host.address.filter(|_| symbol == "strlen")) }
         }
-        let make_rt = |override_addr| {
-            let mut rt = Rt::new(ExportHost { override_addr });
+        let make_rt = |address| {
+            let mut rt = Rt::new(ExportHost { address });
             let anon = Obj::<crate::views::Name>::anonymous_impl();
             let ext_name = crate::name::mk_str(anon.clone(), "extSym");
             let entry = Obj::ctor(
@@ -8856,15 +8852,12 @@ pub(crate) mod tests {
             let f = rt.fun_id_of(ext_name.borrow());
             (rt, f)
         };
-        // `None` falls back to process `dlsym` (`strlen` is exported by libc).
-        let (rt_fallback, f1) = make_rt(None);
-        assert!(rt_fallback.foreign_address(f1).is_some());
-        // `Some(None)` blocks hidden `@[export]` symbols without falling back to `RTLD_DEFAULT`.
-        let (rt_hidden, f2) = make_rt(Some(None));
-        assert_eq!(rt_hidden.foreign_address(f2), None);
-        // `Some(Some(addr))` routes directly to the visible module's handle address.
-        let (rt_visible, f3) = make_rt(Some(Some(0x1234)));
-        assert_eq!(rt_visible.foreign_address(f3), Some(0x1234));
+        for address in [None, Some(0x1234)] {
+            let (mut rt, f) = make_rt(address);
+            assert_eq!(rt.foreign_address(f).unwrap(), address);
+        }
+        assert_eq!(crate::capi::runtime_symbol_address("strlen"), crate::capi::symbol_address("strlen"));
+        assert!(crate::capi::symbol_address("strlen").is_some());
     }
 
     #[test]

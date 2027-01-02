@@ -2252,6 +2252,224 @@ fn a_shared_library_linked_with_leans_flags_is_loaded() {
     }
 }
 
+/// Opens files of a project in the editor's server: `bench/lsp`, the project, the files as JSON, whether their imports are built (`once`, `never`),
+/// and the server's command. Prints each one's diagnostics by line, severity and text.
+const EDITOR_DIAGNOSTICS: &str = r#"
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1])))
+from diff import LspClient
+root = Path(sys.argv[2]).resolve()
+files = json.loads(sys.argv[3])
+client = LspClient(sys.argv[5:], root, {k: v for k, v in os.environ.items() if k != "LEAN_PATH"})
+client.start()
+try:
+    client.initialize(root.as_uri())
+    out = {}
+    for file in files:
+        uri = (root / file).as_uri()
+        client.did_open(uri, (root / file).read_text(), 1, sys.argv[4])
+        client.wait_for_diagnostics(uri, 1)
+        out[file] = sorted([d["range"]["start"]["line"], d["severity"], d["message"].strip()] for d in client.diagnostics.get(uri))
+    print(json.dumps(out, ensure_ascii=False))
+finally:
+    client.close()
+"#;
+
+/// The C libraries of a project are loaded for the modules that Lake names them to, in Lake's order: `dynlibs` of a library whose code is not
+/// precompiled, `moreLinkLibs` and `moreLinkObjs` of a library that is, those of a library that it imports in another of its modules, and
+/// `extern_lib`s, and an executable's `dynlibs`. The process's own functions come before them, but not before those that a library links itself. Each module's C functions, and
+/// those that they call, are of its own libraries, in a build of them all, and after the C code changes.
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
+    use std::fs;
+    let fixture = Project::temporary("module-c-libraries");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let lakefile = "import Lake\nopen Lake DSL System\npackage p\nrequire dep from \"dep\"\n\
+        def object (pkg : Package) (name : String) : FetchM (Job FilePath) := do\n  \
+          buildO (pkg.buildDir / s!\"{name}.o\") (← inputTextFile (pkg.dir / s!\"{name}.c\")) #[] #[\"-fPIC\"] \"cc\"\n\
+        def shared (pkg : Package) (name : String) : FetchM (Job Dynlib) := do\n  \
+          buildSharedLib name (pkg.sharedLibDir / nameToSharedLib name) #[← object pkg name] #[] (linker := \"cc\")\n\
+        target c1 pkg : Dynlib := shared pkg \"c1\"\ntarget c2 pkg : Dynlib := shared pkg \"c2\"\ntarget c3 pkg : Dynlib := shared pkg \"c3\"\n\
+        target c4 pkg : FilePath := object pkg \"c4\"\ntarget c8 pkg : FilePath := object pkg \"c8\"\ntarget c9 pkg : FilePath := object pkg \"c9\"\n\
+        target c5 pkg : FilePath := do buildStaticLib (pkg.buildDir / \"libc5.a\") #[← object pkg \"c5\"]\n\
+        lean_lib Hidden where moreLinkLibs := #[`@/c1]\n\
+        lean_lib A where\n  roots := #[`A.Focus, `A.Extra]\n  precompileModules := true\n  moreLinkLibs := #[`@/c2]\n\
+        lean_lib B where\n  roots := #[`B.Focus, `B.Extra]\n  precompileModules := true\n\
+        lean_lib Declares where\n  precompileModules := true\n  moreLinkLibs := #[`@/c2]\n\
+        lean_lib Plain where moreLinkLibs := #[`@/c2]\n\
+        lean_lib Whole where\n  precompileLibrary := true\n  moreLinkLibs := #[`@/c2]\n\
+        lean_lib Object where\n  precompileModules := true\n  moreLinkObjs := #[c4]\n  moreLinkLibs := #[`@/c2]\n\
+        lean_lib Archive where\n  precompileModules := true\n  moreLinkObjs := #[c5]\n\
+        lean_lib Aside where moreLinkObjs := #[c5]\n\
+        lean_lib C where\n  roots := #[`C.Focus, `C.Extra]\n  precompileModules := true\n\
+        lean_lib Exports where precompileModules := true\nlean_lib Bridge where precompileModules := true\n\
+        lean_lib Ordered where\n  precompileModules := true\n  moreLinkLibs := #[`@/c1, `@/c2]\n\
+        lean_lib UsesA\nlean_lib UsesAOwn where dynlibs := #[`@/c3]\nlean_lib UsesB\n\
+        lean_lib UsesPlain where precompileImports := true\nlean_lib UsesPlainOwn where dynlibs := #[`@/c3]\nlean_lib UsesWhole\n\
+        lean_lib UsesObject where dynlibs := #[`@/c3]\nlean_lib UsesArchive\nlean_lib UsesDep\n\
+        lean_lib UsesC\nlean_lib UsesExports\nlean_lib UsesBridge\nlean_lib UsesOrdered\n\
+        lean_lib Object4 where moreLinkObjs := #[c4]\nlean_lib D where precompileModules := true\n\
+        lean_lib UsesD where dynlibs := #[`@/Object4:shared, `@/c3]\n\
+        lean_lib Object8 where moreLinkObjs := #[c8]\nlean_lib UsesNamed where dynlibs := #[`@/Object4:shared, `@/Object8:shared]\n\
+        lean_lib Simple where moreLinkObjs := #[c4]\nlean_lib UsesSimple where dynlibs := #[`@/Simple:shared]\n\
+        lean_lib Object9 where\n  moreLinkObjs := #[c9]\n\
+        lean_lib E where\n  precompileModules := true\n  moreLinkLibs := #[`@/Object4:shared, `@/Object9:shared]\nlean_lib UsesE\n\
+        target calls pkg : Dynlib := shared pkg \"calls\"\ntarget called1 pkg : Dynlib := shared pkg \"called1\"\ntarget called2 pkg : Dynlib := shared pkg \"called2\"\n\
+        lean_lib F1 where\n  precompileModules := true\n  moreLinkLibs := #[`@/called1, `@/calls]\nlean_lib UsesF1\n\
+        lean_lib F2 where\n  precompileModules := true\n  moreLinkLibs := #[`@/called2, `@/calls]\nlean_lib UsesF2\n\
+        lean_lib Starts where\n  precompileModules := true\n  moreLinkLibs := #[`@/c2]\nlean_lib UsesStarts\nlean_lib UsesStartsOwn where dynlibs := #[`@/c3]\n\
+        lean_exe program where\n  root := `Program\n  dynlibs := #[`@/c3]\n\
+        lean_lib Links8 where moreLinkLibs := #[`@/c8s]\nlean_lib UsesThrough where dynlibs := #[`@/Links8:shared, `@/c3]\n\
+        target c8s pkg : Dynlib := shared pkg \"c8\"\n\
+        lean_lib Plug where moreLinkObjs := #[c4]\nlean_lib UsesPlug where plugins := #[`@/Plug:shared]\n\
+        lean_lib Gives where\n  precompileLibrary := true\nlean_lib Wants where precompileModules := true\nlean_lib UsesGives\n\
+        lean_lib Packed where moreLinkObjs := #[c5]\nlean_lib UsesPacked where dynlibs := #[`@/Packed:shared]\n";
+    let code = |value: u32| format!("#include <stdint.h>\nuint32_t sample(uint32_t n) {{ return {value}; }}\nuint32_t toupper(uint32_t n) {{ return 77; }}\n");
+    let externs = |name: &str| format!("@[extern \"sample\"] opaque {name}Sample (n : UInt32) : UInt32\n\
+        @[extern \"toupper\"] opaque {name}Upper (n : UInt32) : UInt32\ndef {name}Both (n : UInt32) : UInt32 × UInt32 := ({name}Sample n, {name}Upper n)\n");
+    let uses = |module: &str, name: &str| format!("import {module}\n#eval {name}Both 97\n");
+    let users = ["UsesA", "UsesAOwn", "UsesB", "UsesPlain", "UsesPlainOwn", "UsesWhole", "UsesObject", "UsesArchive", "UsesDep", "UsesC", "UsesExports", "UsesBridge", "UsesOrdered", "UsesD", "UsesNamed", "UsesSimple", "UsesE", "UsesF1", "UsesF2",
+        "UsesStarts", "UsesStartsOwn", "+Program", "UsesThrough", "UsesPlug", "UsesGives", "UsesPacked", "Declares"];
+    let make = |name: &str| {
+        let dir = root.join(name);
+        for (path, text) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()), ("lakefile.lean", lakefile.to_owned()),
+            ("c1.c", code(1)), ("c2.c", code(2)), ("c3.c", code(3)), ("c4.c", code(4)), ("c5.c", code(5)), ("c8.c", code(8)), ("c9.c", code(9)),
+            ("Hidden.lean", "def hidden := 1\n".to_owned()),
+            ("A/Focus.lean", externs("a")), ("A/Extra.lean", "import Hidden\ndef aExtra := hidden\n".to_owned()),
+            ("B/Focus.lean", externs("b")), ("B/Extra.lean", "import Hidden\ndef bExtra := hidden\n".to_owned()),
+            ("Declares.lean", externs("declares") + "#eval declaresBoth 97\n"), ("Plain.lean", externs("plain")), ("Whole.lean", externs("whole")), ("Object.lean", externs("object")), ("Archive.lean", externs("archive").replace("sample\"", "sam\\x70le\"")),
+            ("Aside.lean", externs("aside")), ("C/Focus.lean", externs("c")), ("C/Extra.lean", "import Aside\ndef cExtra := asideBoth\n".to_owned()),
+            ("Exports.lean", "@[export sample] def exportsSample (n : UInt32) : UInt32 := 9\ndef exportsBoth (n : UInt32) : UInt32 × UInt32 := (exportsSample n, n)\n".to_owned()),
+            ("Bridge.lean", "import Exports\n".to_owned() + &externs("bridge")), ("Ordered.lean", externs("ordered")),
+            ("UsesC.lean", uses("C.Focus", "c")), ("UsesExports.lean", uses("Exports", "exports")), ("UsesBridge.lean", uses("Bridge", "bridge")),
+            ("UsesOrdered.lean", uses("Ordered", "ordered")),
+            ("Object4.lean", "def object4 := 1\n".to_owned()), ("D.lean", externs("d")), ("UsesD.lean", uses("D", "d")),
+            ("Object8.lean", "def object8 := 1\n".to_owned()), ("UsesNamed.lean", uses("D", "d")), ("Simple.lean", externs("simple")), ("UsesSimple.lean", uses("Simple", "simple")),
+            ("Object9.lean", "def object9 := 1\n".to_owned()), ("E.lean", externs("e")), ("UsesE.lean", uses("E", "e")),
+            // A library's C code that calls that of another, which two libraries have.
+            ("calls.c", "#include <stdint.h>\nuint32_t called(void);\nuint32_t sample(uint32_t n) { return called(); }\n".to_owned()),
+            ("called1.c", "#include <stdint.h>\nuint32_t called(void) { return 21; }\n".to_owned()), ("called2.c", "#include <stdint.h>\nuint32_t called(void) { return 22; }\n".to_owned()),
+            ("F1.lean", externs("f")), ("F2.lean", externs("f")), ("UsesF1.lean", uses("F1", "f")), ("UsesF2.lean", uses("F2", "f")),
+            // One that an initializer calls, before the importer's commands.
+            ("Starts.lean", externs("starts") + "initialize started : UInt32 × UInt32 ← return startsBoth 97\n"),
+            ("UsesStarts.lean", "import Starts\n#eval started\n".to_owned()), ("UsesStartsOwn.lean", "import Starts\n#eval started\n".to_owned()),
+            // A library that is named doesn't bring what it links and doesn't use. A plugin's initializer calls the C code linked into it.
+            ("Links8.lean", "def links8 := 1\n".to_owned()), ("UsesThrough.lean", uses("D", "d")),
+            ("Plug.lean", externs("plug") + "initialize if (plugBoth 97).1 != 4 then throw (IO.userError s!\"plugin: {plugBoth 97}\")\n"),
+            ("UsesPlug.lean", "\n#eval \"with the plugin\"\n".to_owned()),
+            // An archive of a library that is named and not precompiled, for what its modules name.
+            ("Packed.lean", externs("packed")), ("UsesPacked.lean", uses("Packed", "packed")),
+            // A function that another library's Lean code exports.
+            ("Gives.lean", "@[export gives] def given (n : UInt32) : UInt32 := 88\n".to_owned()),
+            ("Wants.lean", "@[extern \"gives\"] opaque wanted (n : UInt32) : UInt32\ndef givenBoth (n : UInt32) : UInt32 × UInt32 := (wanted n, n)\n".to_owned()),
+            ("UsesGives.lean", "import Gives import Wants\n#eval givenBoth 97\n".to_owned()),
+            // The root of an executable, which has `dynlibs` of its own.
+            ("Program.lean", uses("A.Focus", "a") + "def main : IO Unit := pure ()\n"),
+            ("UsesA.lean", uses("A.Focus", "a")), ("UsesAOwn.lean", uses("A.Focus", "a")), ("UsesB.lean", uses("B.Focus", "b")),
+            ("UsesPlain.lean", uses("Plain", "plain")), ("UsesPlainOwn.lean", uses("Plain", "plain")), ("UsesWhole.lean", uses("Whole", "whole")),
+            ("UsesObject.lean", uses("Object", "object")), ("UsesArchive.lean", uses("Archive", "archive")), ("UsesDep.lean", uses("Dep", "dep")),
+            ("dep/lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()),
+            ("dep/lakefile.lean", "import Lake\nopen Lake DSL System\npackage dep\nlean_lib Dep where precompileModules := true\n\
+                extern_lib c6 pkg := do\n  let o ← buildO (pkg.buildDir / \"c6.o\") (← inputTextFile (pkg.dir / \"c6.c\")) #[] #[\"-fPIC\"] \"cc\"\n  \
+                buildStaticLib (pkg.staticLibDir / nameToStaticLib \"c6\") #[o]\n".to_owned()),
+            ("dep/c6.c", code(6)), ("dep/Dep.lean", externs("dep")),
+        ] {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        dir
+    };
+    // The first line of each evaluation, by module: some of them are errors, after which the build goes on.
+    let build = |dir: &std::path::Path, bin: &std::path::Path, targets: &[&str]| {
+        let mut command = Command::new(bin);
+        command.arg("build").args(targets).current_dir(dir).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
+            .env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE");
+        let out = run_fixture_command(&mut command);
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let mut lines: Vec<String> = text.lines().filter(|l| [":2:0: ", ":4:0: "].iter().any(|at| l.contains(at))).map(str::to_owned).collect();
+        lines.sort();
+        (lines, text)
+    };
+    let (ours, stocks) = (make("leap"), make("stock"));
+    let backwards: Vec<&str> = users.iter().rev().copied().collect();
+    let (ours_back, _) = build(&make("leap-backwards"), &leap, &backwards);
+    let ((first, text), (stock_first, stock_text)) = (build(&ours, &leap, &users), build(&stocks, &stock, &users));
+    assert_eq!(stock_first.len(), users.len(), "{stock_text}");
+    for (module, value) in [("UsesA", "(1, 65)"), ("UsesAOwn", "(3, 65)"), ("UsesB", "(1, 65)"), ("UsesPlain", "(2, 65)"), ("UsesWhole", "(2, 65)"),
+        ("UsesObject", "(4, 77)"), ("UsesArchive", "(5, 77)"), ("UsesDep", "(6, 65)"), ("UsesC", "(5, 65)"),
+        ("UsesExports", "(9, 97)"), ("UsesBridge", "(9, 65)"), ("UsesOrdered", "(1, 65)"), ("UsesD", "(4, 65)"), ("UsesNamed", "(4, 65)"), ("UsesSimple", "(4, 77)"), ("UsesE", "(4, 65)"),
+        ("UsesF1", "(21, 65)"), ("UsesF2", "(22, 65)"), ("UsesStarts", "(2, 65)"), ("UsesStartsOwn", "(3, 65)"), ("Program", "(3, 65)"), ("UsesThrough", "(3, 65)"), ("UsesPlug", "\"with the plugin\""), ("UsesGives", "(88, 97)"), ("UsesPacked", "(5, 77)")] {
+        assert!(stock_first.contains(&format!("info: {module}.lean:2:0: {value}")), "{module}: {stock_text}");
+    }
+    assert_eq!(first, stock_first, "{text}");
+    assert_eq!(ours_back, stock_first);
+    // A file of no library, as `lake lean` checks it.
+    let lean = |dir: &std::path::Path, bin: &std::path::Path, module: &str, name: &str| {
+        fs::write(dir.join("scratch.lean"), uses(module, name)).unwrap();
+        let mut command = Command::new(bin);
+        command.args(["lean", "scratch.lean"]).current_dir(dir).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
+            .env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE");
+        let out = run_fixture_command(&mut command);
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        // `lean` prints an evaluation's value alone, and an error with its position.
+        (text.lines().find_map(|l| if l.starts_with('(') { Some(l.to_owned()) } else { l.find(":2:0: ").map(|at| l[at..].to_owned()) }), text)
+    };
+    for (module, name, value) in [("A.Focus", "a", Some("(1, 65)")), ("Whole", "whole", Some("(2, 65)")), ("Plain", "plain", None)] {
+        let ((line, text), (stock_line, stock_text)) = (lean(&ours, &leap, module, name), lean(&stocks, &stock, module, name));
+        let stock_line = stock_line.unwrap_or_else(|| panic!("{module}: {stock_text}"));
+        assert!(value.map_or(stock_line.contains("native implementation"), |value| stock_line.contains(value)), "{module}: {stock_text}");
+        assert_eq!(line.as_deref(), Some(stock_line.as_str()), "{module}: {text}");
+    }
+    // A file that is opened in the editor before anything is built: what is loaded for it alone is built too.
+    let edited = ["UsesAOwn.lean", "UsesWhole.lean", "Program.lean", "UsesPacked.lean"];
+    let shown = |name: &str, bin: &std::path::Path| {
+        let out = run_fixture_command(Command::new("python3").args(["-c", EDITOR_DIAGNOSTICS, concat!(env!("CARGO_MANIFEST_DIR"), "/../bench/lsp")]).arg(make(name))
+            .arg(serde_json::to_string(&edited).unwrap()).arg("once").arg(bin).arg("serve").env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
+            .env("LAKE_ARTIFACT_CACHE", "false").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE"));
+        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let (in_ours, in_stocks) = (shown("leap-editor", &leap), shown("stock-editor", &stock));
+    assert_eq!(in_stocks, serde_json::json!({ "UsesAOwn.lean": [[1, 3, "(3, 65)"]], "UsesWhole.lean": [[1, 3, "(2, 65)"]], "Program.lean": [[1, 3, "(3, 65)"]], "UsesPacked.lean": [[1, 3, "(5, 77)"]] }));
+    assert_eq!(in_ours, in_stocks);
+    // `setup-file` names them for a file without imports, and doesn't build them when it mustn't.
+    let bare = make("leap-setup");
+    fs::write(bare.join("Program.lean"), "def main : IO Unit := pure ()\n").unwrap();
+    let setup = |more: &[&str]| run_fixture_command(Command::new(&leap).args(["setup-file", "Program.lean"]).args(more).current_dir(&bare).env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE"));
+    assert_eq!(setup(&["--no-build"]).status.code(), Some(3));
+    // Nor where another library is built, and it finds them once they are.
+    build(&bare, &leap, &["D"]);
+    assert_eq!(setup(&["--no-build"]).status.code(), Some(3));
+    for more in [&[][..], &["--no-build"]] {
+        let out = setup(more);
+        let named: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{more:?}: {e}: {}", String::from_utf8_lossy(&out.stderr)));
+        assert!(named["dynlibs"].as_array().is_some_and(|d| d.len() == 1 && d[0].as_str().is_some_and(|f| f.ends_with("/libc3.so"))), "{more:?}: {named}");
+    }
+    // Lake takes a result for up to date as long as the library that links the C code is the same file: stock builds all anew.
+    let again = |change: &dyn Fn(&std::path::Path), lines: &[&str]| {
+        for dir in [&ours, &stocks] { change(dir); }
+        for built in [".lake/build", "dep/.lake/build"] { let _ = fs::remove_dir_all(stocks.join(built)); }
+        let ((ours, text), (stocks, stock_text)) = (build(&ours, &leap, &users), build(&stocks, &stock, &users));
+        for line in lines { assert!(stocks.contains(&format!("info: {line}")), "{line} {stock_text}"); }
+        assert_eq!(ours, stocks, "{text}");
+    };
+    // The order alone, of libraries of C code and of Lean code: every file stays as it is.
+    let swapped = lakefile.replace("#[`@/c1, `@/c2]", "#[`@/c2, `@/c1]").replace("#[`@/Object4:shared, `@/Object8:shared]", "#[`@/Object8:shared, `@/Object4:shared]")
+        // By a name that isn't its root's, a library is no plugin, and comes before those that are.
+        .replace("moreLinkObjs := #[c9]\n", "moreLinkObjs := #[c9]\n  libName := \"other9\"\n");
+    again(&|dir| fs::write(dir.join("lakefile.lean"), &swapped).unwrap(), &["UsesOrdered.lean:2:0: (2, 65)", "UsesNamed.lean:2:0: (8, 65)", "UsesE.lean:2:0: (9, 65)"]);
+    again(&|dir| for (file, value) in [("c1.c", 11), ("c3.c", 13), ("c4.c", 14), ("c5.c", 15), ("dep/c6.c", 16)] {
+        fs::write(dir.join(file), code(value)).unwrap();
+    }, &["UsesB.lean:2:0: (11, 65)", "UsesSimple.lean:2:0: (14, 77)"]);
+}
+
 /// `lake env lean [--run] FILE` runs no job of a built project, whoever built it, though a library there needs a target and links C
 /// code: leap runs that code as it was linked last, and where it never linked it, calling it is an error, as with stock's `lean`.
 #[test]
@@ -5077,7 +5295,7 @@ fn lsp_template_reports_startup_failures() {
     let set = serde_json::to_string(&toolchain_set()).unwrap();
     let watchdog = std::process::id();
     let lean_version = serde_json::to_string(lean_rt::patches::base().version).unwrap();
-    let template = format!(r#"{{"spec":{{"set_dir":{set},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"natives":{{}},"precompiled":[]}},"toolchain":{set},"src_search_path":null,"watchdog":{watchdog},"lean_version":{lean_version}}}"#);
+    let template = format!(r#"{{"spec":{{"set_dir":{set},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"lists":{{"lists":[],"of":{{}},"library_of":{{}},"libraries":[]}},"precompiled":[]}},"toolchain":{set},"src_search_path":null,"watchdog":{watchdog},"lean_version":{lean_version}}}"#);
     let mut key = blake3::Hasher::new();
     key.update(template.as_bytes()).update(dir.as_os_str().as_encoded_bytes());
     let socket = format!("leap-lsp-template-{watchdog}-{}", &key.finalize().to_hex()[..32]);
@@ -5144,7 +5362,7 @@ fn lsp_template_isolated_cold_start_does_not_deadlock_and_exits_with_watchdog() 
     let evict_wd = dir.join("evict-wd");
     let fail_wd = dir.join("fail-wd");
     let tpl_wd = format!(
-        r#"{{"spec":{{"set_dir":{set_json},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"natives":{{}},"precompiled":[]}},"toolchain":{set_json},"src_search_path":null,"watchdog":{wd_pid},"lean_version":{lean_version}}}"#
+        r#"{{"spec":{{"set_dir":{set_json},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"lists":{{"lists":[],"of":{{}},"library_of":{{}},"libraries":[]}},"precompiled":[]}},"toolchain":{set_json},"src_search_path":null,"watchdog":{wd_pid},"lean_version":{lean_version}}}"#
     );
     let payload_wd = serde_json::to_vec(&(serde_json::from_str::<serde_json::Value>(&tpl_wd).unwrap(), &set_text_val)).unwrap();
     let mut child_wd = Command::new(env!("CARGO_BIN_EXE_leap-elab"))
@@ -5255,7 +5473,7 @@ fn lsp_template_isolated_cold_start_does_not_deadlock_and_exits_with_watchdog() 
     let mut live_wd = Command::new("sleep").arg("180").spawn().unwrap();
     let live_pid = live_wd.id();
     let tpl_ok = format!(
-        r#"{{"spec":{{"set_dir":{set_json},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"natives":{{}},"precompiled":[]}},"toolchain":{set_json},"src_search_path":null,"watchdog":{live_pid},"lean_version":{lean_version}}}"#
+        r#"{{"spec":{{"set_dir":{set_json},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"lists":{{"lists":[],"of":{{}},"library_of":{{}},"libraries":[]}},"precompiled":[]}},"toolchain":{set_json},"src_search_path":null,"watchdog":{live_pid},"lean_version":{lean_version}}}"#
     );
     let payload_ok = serde_json::to_vec(&(serde_json::from_str::<serde_json::Value>(&tpl_ok).unwrap(), &set_text_val)).unwrap();
     let evict_ok = dir.join("evict-ok");
@@ -12604,35 +12822,15 @@ public section
     // (including `builtin_initialize`, cross-library root extras, and transitive multi-root deps),
     // while non-precompiled `LibPlain/UseBuiltin.lean` still rejects `builtin_initialize` attributes
     // and broken plugin roots report an error diagnostic just as in stock.
-    let lsp_script = r#"
-import json, os, sys
-from pathlib import Path
-sys.path.insert(0, str(Path(sys.argv[1])))
-from diff import LspClient
-root = Path(sys.argv[2]).resolve()
-files = json.loads(sys.argv[3])
-client = LspClient(sys.argv[4:], root, {k: v for k, v in os.environ.items() if k != "LEAN_PATH"})
-client.start()
-try:
-    client.initialize(root.as_uri())
-    out = {}
-    for file in files:
-        uri = (root / file).as_uri()
-        client.did_open(uri, (root / file).read_text(), 1)
-        client.wait_for_diagnostics(uri, 1)
-        out[file] = sorted([d["range"]["start"]["line"], d["severity"], d["message"].strip()] for d in client.diagnostics.get(uri))
-    print(json.dumps(out, ensure_ascii=False))
-finally:
-    client.close()
-"#;
     let lsp_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../bench/lsp");
     let lsp_diags = |app: &std::path::Path, bin: &std::path::Path, files: &[&str]| {
         let files_json = serde_json::to_string(files).unwrap();
         let out = run_fixture_command(
             Command::new("python3")
-                .args(["-c", lsp_script, lsp_dir])
+                .args(["-c", EDITOR_DIAGNOSTICS, lsp_dir])
                 .arg(app)
                 .arg(&files_json)
+                .arg("never")
                 .arg(bin)
                 .arg("serve")
                 .env("HOME", &leap_home)

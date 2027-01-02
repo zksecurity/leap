@@ -53,8 +53,10 @@ pub(crate) struct SessionConfig {
     pub module_name: String,
     /// Resolved Lake module settings JSON (as `Plan::settings()` produces), if in a Lake workspace.
     pub settings: Option<String>,
-    /// Native shared libraries for precompiled modules (`Plan::native_files`), if any.
-    pub natives: std::collections::HashMap<String, PathBuf>,
+    /// What Lean loads for the workspace's modules, this file with its imports among them.
+    pub lists: super::load_order::Lists,
+    /// The same for the modules as they are saved, which the files that share a base have in common.
+    pub saved_lists: super::load_order::Lists,
     /// Precompiled module names from the Lake plan.
     pub precompiled: Vec<String>,
     /// The modules of the plugins of the file's library, whose initializers run, in the order in which Lean loads them.
@@ -732,14 +734,14 @@ pub(crate) struct BaseSpec {
     pub(crate) base_key: Hash,
     pub(crate) roots: Vec<String>,
     pub(crate) build_modules: Vec<String>,
-    pub(crate) natives: std::collections::BTreeMap<String, PathBuf>,
+    pub(crate) lists: super::load_order::Lists,
     pub(crate) precompiled: Vec<String>,
 }
 
 impl LspBase {
     /// Load the base `spec` specifies of the set `set`.
     pub(crate) fn load(spec: BaseSpec, set: SetText, on_progress: &mut dyn FnMut(&str)) -> Result<Self, (usize, String)> {
-        let BaseSpec { set_dir, base: of, base_key, mut roots, build_modules, natives, precompiled } = spec;
+        let BaseSpec { set_dir, base: of, base_key, mut roots, build_modules, lists, precompiled } = spec;
         let (base, own) = base_set(DependencySet::load_as(&set_dir, set), &of);
         assert_eq!(base.key(), base_key, "{}: another base than the one specified", set_dir.display());
         let work_dir = leap_sys::fs::create_private_dir(&std::env::temp_dir(), &format!("leap-lsp-base-{}", std::process::id()))
@@ -748,9 +750,7 @@ impl LspBase {
         let deps_dir = work_dir.0.join("deps");
         std::fs::create_dir(&deps_dir).map_err(|e| (0, format!("create worker dir: {e}")))?;
 
-        if !natives.is_empty() {
-            lean_meta::precompiled::set_natives(natives);
-        }
+        lean_meta::precompiled::set_lists(lists);
         if !precompiled.is_empty() {
             lean_meta::precompiled::set_precompiled(precompiled);
         }
@@ -1176,7 +1176,7 @@ impl LspSession {
                 base_key: base.key(),
                 roots,
                 build_modules,
-                natives: config.natives.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                lists: config.saved_lists.clone(),
                 precompiled: config.precompiled.clone(),
             },
             set: set_text,
@@ -1193,6 +1193,8 @@ impl LspSession {
         let header_key = ParsedHeaderKey::from_imports(is_module, &direct_imports);
         lsp_phase("open: begin");
         let set_reader_lease = super::deps::acquire_reader_lease(&config.set_dir);
+        lean_meta::precompiled::set_lists(config.lists.clone());
+        lean_meta::precompiled::begin_module(&config.module_name);
         let extra = super::deps::modules_of(&config.set_dir, modules);
         let learned_dir = base.learned_dir();
         let LspBase { mut cx, set: base_deps, base_key, work_dir, deps_lease, kernel_lease, mut unused_in_image } = base;
@@ -3681,22 +3683,16 @@ mod tests {
                 ],
                 libraries: vec![crate::build::plan::WorkspaceLib {
                     pkg_key_name: "other".into(),
-                    name: "Other".into(),
                     src_dir: tmp.join("other"),
                     roots: vec!["Other".into()],
                     globs: vec![crate::build::plan::GlobMeta { kind: "one".into(), name: "Other".into() }],
-                    precompile_modules: false,
-                    should_precompile: false,
                     should_precompile_imports: false,
-                    is_plugin: true,
                     plugins: Vec::new(),
                 }],
                 exe_roots: vec![crate::build::plan::WorkspaceExe {
                     pkg_key_name: "app".into(),
-                    name: "Tool".into(),
                     root: "Tool".into(),
                     src_file: tmp.join("ws/Tool.lean"),
-                    precompile_modules: false,
                     should_precompile_imports: false,
                     plugins: Vec::new(),
                 }],
@@ -3900,7 +3896,7 @@ mod tests {
             file_path,
             module_name: "Test".into(),
             settings: None,
-            natives: Default::default(),
+            lists: Default::default(), saved_lists: Default::default(),
             precompiled: Vec::new(),
             plugins: Vec::new(),
             olean_search_path: Vec::new(),

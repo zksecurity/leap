@@ -1396,7 +1396,7 @@ impl<C: Core> Host for MetaHost<C> {
         proof_worker::Owners::resume(rt)
     }
     fn can_hold_local_handles(&self) -> bool { self.has_elab() }
-    fn resolve_export_symbol(&self, sym: &str) -> Option<Option<usize>> { precompiled::resolve_export_symbol(self, sym) }
+    fn foreign_address(rt: &mut Rt<Self>, f: u32, symbol: &str) -> lean_rt::interp::R<Option<usize>> { precompiled::foreign_address(rt, f, symbol) }
     #[inline(always)]
     fn bind_closure_target(rt: &mut Rt<Self>, g: u32) -> lean_rt::interp::R<u32> {
         if rt.host.exts.enclosing_scopes.is_empty() {
@@ -4138,7 +4138,8 @@ impl<C: Core> Meta<C> {
             for (i, p) in prepared.iter().enumerate() {
                 let module = p.name.as_str();
                 if !precompiled::in_startup_scope(module) || dup_mods.contains(&i) { continue; }
-                if !precompiled::is_precompiled(module) && !stock_so_cache.contains(&im.modules()[i].path, module) { continue; }
+                let code = precompiled::is_precompiled(module) || stock_so_cache.contains(&im.modules()[i].path, module);
+                if !code && !precompiled::brings_code(module) { continue; }
                 let mod_name = im.module_name(i);
                 let ir_root = im.ir(i).root();
                 if let Some(decls) = lean_rt::images::Images::entries(ir_root, "Lean.IR.declMapExt") {
@@ -4150,7 +4151,7 @@ impl<C: Core> Meta<C> {
                     let private = im.olean(i).unwrap_or_else(|e| panic!("{module}'s .olean: {e}"))[2].root();
                     let exports = precompiled::exports(lean_rt::images::Images::entries(private, "Lean.exportAttr"));
                     let decls = decls.as_array().expect("IR declarations array");
-                    precompiled::install(&mut rt, module, mod_name, decls, &exports, content, true);
+                    precompiled::install(&mut rt, module, mod_name, decls, &exports, content, true, code);
                 }
             }
         }
@@ -5968,6 +5969,8 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
         return Ok(());
     }
     let rt = &mut meta.rt;
+    let name = rt.elab().m.st_ref().names.module_text(module);
+    precompiled::begin_module(&name);
     prepare_module_header(rt, module, file, text, settings)
         .and_then(|()| traces::begin_profile(rt))
         .and_then(|()| {
@@ -6000,6 +6003,8 @@ pub fn begin_stand_in_module<C: Core>(
         return Ok(());
     };
     let rt = &mut meta.rt;
+    let name = rt.elab().m.st_ref().names.module_text(module);
+    precompiled::begin_module(&name);
     rt.elab().proof_run_epochs = 0;
     rt.host.runs = 0;
     rt.host.diagnostic_runs = 0;
