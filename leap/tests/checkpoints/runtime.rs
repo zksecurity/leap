@@ -3605,6 +3605,52 @@ theorem ok : 1 + 1 = 2 := rfl
     let ref_msgs = fs::read_to_string(root.join(".lake/leap/build/Test.messages")).unwrap_or_default();
     assert_eq!(warm_msgs, ref_msgs, "warm kept messages differed from cold reference");
 
+    // 3b. Isolated run (`LEAP_RUN_CACHE_DIR` set) with an empty home cache must ignore a kept-init image
+    //     planted in `.lake/leap/run-cache/startup/` and write nothing there.
+    let iso_home = root.join("iso-home");
+    fs::create_dir_all(iso_home.join(".cache/leap")).unwrap();
+    let iso_run = fs::canonicalize(root).unwrap().join(".lake/leap/run-cache");
+    let set_rel = kept_path.strip_prefix(&startup_dir).unwrap();
+    let planted = iso_run.join("startup").join(set_rel);
+    fs::create_dir_all(planted.parent().unwrap()).unwrap();
+    fs::copy(kept_path, &planted).unwrap();
+    let planted_before = fs::read(&planted).unwrap();
+    clear_logs(root);
+    fs::write(
+        root.join("Test.lean"),
+        "import Lean\nimport Helper\n#eval Lean.manualRoot\n#eval Helper.val\n#eval Helper.extVal\ntheorem t : 1 + 1 = 2 := rfl -- iso\n",
+    )
+    .unwrap();
+    let mut iso_cmd = Command::new(&leap);
+    iso_cmd
+        .args(["build", "--no-olean", "--offline"])
+        .current_dir(root)
+        .env("HOME", &iso_home)
+        .env("XDG_CACHE_HOME", iso_home.join(".cache"))
+        .env("LEAP_RUN_CACHE_DIR", &iso_run)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_TOOLCHAIN", toolchain_set())
+        .env("LEAP_LOG_STARTUP", "1")
+        .env("LEAN_MANUAL_ROOT", "https://iso.example")
+        .env("LEAP_BUILD_LANES", "1")
+        .env_remove("LEAP_NO_KEPT_INITS")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .env_remove("LEAP_BUILD_CACHE");
+    let iso_out = run_fixture_command(&mut iso_cmd);
+    let iso_stdout = String::from_utf8_lossy(&iso_out.stdout);
+    let iso_logs = format!("{}\n{}", String::from_utf8_lossy(&iso_out.stderr), collect_logs(root));
+    assert!(iso_out.status.success(), "isolated run failed:\n{iso_stdout}\n{iso_logs}");
+    assert!(iso_stdout.contains("https://iso.example/"), "expected iso manualRoot:\n{iso_stdout}");
+    assert!(
+        !iso_logs.contains("meta.kept_inits: warm hit")
+            && !iso_logs.contains("meta.kept_inits: warm fallback")
+            && !iso_logs.contains("meta.kept_inits: saved"),
+        "isolated run must ignore planted kept-init image in run cache and write nothing:\n{iso_logs}",
+    );
+    assert_eq!(fs::read(&planted).unwrap(), planted_before, "planted run-cache file must be untouched");
+    let _ = fs::remove_dir_all(&iso_run);
+
     // 4. Subprocess WarmFallback recovery: patch the deferred list inside the kept image's meta ByteArray
     //    so a deferred initializer writes an older IO.Ref, forcing `WarmFallback` -> in-process cold rebuild.
     let patch_deferred_writer = |path: &std::path::Path| {

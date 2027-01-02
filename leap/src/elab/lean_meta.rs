@@ -833,7 +833,7 @@ impl<C: Core> Host for MetaHost<C> {
             hs,
             sync: _,
             fns: _,
-            exts: _,
+            exts,
             reducibility: _,
             reducible_target_cache,
             unfold_reducible_caches,
@@ -931,6 +931,7 @@ impl<C: Core> Host for MetaHost<C> {
         } = self;
         !self.has_elab()
             && hs.is_clean_for_kept()
+            && exts.is_clean_for_kept()
             && names.len() == 0
             && native_names.len() == 0
             && source_text.is_none()

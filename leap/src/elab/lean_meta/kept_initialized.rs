@@ -77,19 +77,12 @@ impl Kept {
         }
         let file = format!("initialized-{}.bin", &h.finalize().to_hex()[..32]);
 
-        let (mut read_dirs, write_dir) = if let Some(base) = super::cache_base_dir() {
-            // Isolated run cache (`LEAP_RUN_CACHE_DIR`): read only from the immutable home cache and
-            // bundled startup dirs, and never write a kept image into the untrusted run cache.
-            (vec![base.join("startup").join(set)], None)
-        } else {
-            (vec![own.to_owned()], Some(own.to_owned()))
-        };
-        for root in &im.startup_search_dirs {
-            let dir = root.join(set);
-            if !read_dirs.contains(&dir) {
-                read_dirs.push(dir);
-            }
-        }
+        let (read_dirs, write_dir) = kept_read_write_dirs(
+            super::cache_base_dir().as_deref(),
+            own,
+            set,
+            &crate::build::cache::bundled_startup_roots(),
+        );
         Some(Self { read_dirs, write_dir, file })
     }
 
@@ -197,6 +190,29 @@ impl Kept {
     }
 }
 
+/// Compute trusted `(read_dirs, write_dir)` for a kept-initializer image: in an isolated run
+/// (`cache_base.is_some()`), read only from the immutable home cache and bundled startup roots and
+/// never read or write the project-writable run cache.
+fn kept_read_write_dirs(
+    cache_base: Option<&Path>,
+    own: &Path,
+    set: &std::ffi::OsStr,
+    bundled_roots: &[PathBuf],
+) -> (Vec<PathBuf>, Option<PathBuf>) {
+    let (mut read_dirs, write_dir) = if let Some(base) = cache_base {
+        (vec![base.join("startup").join(set)], None)
+    } else {
+        (vec![own.to_owned()], Some(own.to_owned()))
+    };
+    for root in bundled_roots {
+        let dir = root.join(set);
+        if !read_dirs.contains(&dir) {
+            read_dirs.push(dir);
+        }
+    }
+    (read_dirs, write_dir)
+}
+
 /// Retain `keep` plus up to `MAX_KEPT_IMAGES - 1` most-recently-used `initialized-*.bin` variants in `dir`.
 fn prune_old_images(dir: &Path, keep: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -227,6 +243,23 @@ fn prune_old_images(dir: &Path, keep: &str) {
 mod tests {
     use super::*;
     use crate::elab::lean_meta::{load_images_with_names, load_rt, runtime_search_path};
+
+    #[test]
+    fn kept_read_write_dirs_excludes_run_cache_in_isolated_runs() {
+        let home = PathBuf::from("/tmp/home/.cache/leap");
+        let run_own = PathBuf::from("/tmp/ws/.lake/leap/run-cache/startup/abc123");
+        let bundled = vec![PathBuf::from("/tmp/dist/programs/startup")];
+        let set = std::ffi::OsStr::new("abc123");
+
+        let (ro_read, ro_write) = kept_read_write_dirs(Some(&home), &run_own, set, &bundled);
+        assert_eq!(ro_read, vec![home.join("startup/abc123"), PathBuf::from("/tmp/dist/programs/startup/abc123")]);
+        assert!(!ro_read.contains(&run_own));
+        assert!(ro_write.is_none());
+
+        let (rw_read, rw_write) = kept_read_write_dirs(None, &home.join("startup/abc123"), set, &bundled);
+        assert_eq!(rw_read, vec![home.join("startup/abc123"), PathBuf::from("/tmp/dist/programs/startup/abc123")]);
+        assert_eq!(rw_write, Some(home.join("startup/abc123")));
+    }
 
     #[test]
     fn prune_old_images_retains_lru_variants_and_keep() {
