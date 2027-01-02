@@ -81,5 +81,33 @@ run_meta do
   y.mvarId!.assign held
   x.mvarId!.assign (mkNatLit 17)
   if ← isDefEq y (mkNatLit 99) then throwError "the first variable was assigned"
-  unless (← whnf y) == mkNatLit 17 do throwError "the value is lost"
+  unless (← instantiateMVars y) == mkNatLit 17 do throwError "the value is lost"
   setMCtx first
+
+-- Also a universe metavariable's name.
+run_meta do
+  let first ← getMCtx
+  discard mkFreshLevelMVar
+  let second ← getMCtx
+  discard mkFreshLevelMVar
+  let third ← getMCtx
+  let names ← getNGen
+  setMCtx first
+  let a ← mkFreshLevelMVar
+  let held := (← inferType (mkSort a)).sortLevel!
+  assignLevelMVar a.mvarId! Level.zero
+  setMCtx second
+  setNGen names
+  let b ← mkFreshLevelMVar
+  discard <| inferType (mkSort b)
+  setMCtx third
+  setNGen names
+  let x ← mkFreshLevelMVar
+  let y ← mkFreshLevelMVar
+  unless a == b && b == x do throwError "the names differ"
+  assignLevelMVar y.mvarId! held
+  assignLevelMVar x.mvarId! Level.one
+  if ← isLevelDefEq y Level.one then throwError "the first variable's value is used"
+  unless ← isLevelDefEq y (mkLevelSucc Level.one) do throwError "the value is lost"
+  setMCtx first
+  unless (← instantiateLevelMVars a) == a do throwError "the first context has a later value"

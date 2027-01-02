@@ -226,7 +226,7 @@ fn undo_place(undo: &Undo) -> Option<(Variable, Field)> {
         Undo::UserName(i, _) => (Variable::Expr(i), Field::UserName),
         Undo::Redeclare(i, _) => (Variable::Expr(i), Field::Declaration),
         Undo::LAssign(i, _) | Undo::LReassign(i, _) => (Variable::Level(i), Field::Assignment),
-        Undo::LRedeclare(i, _) => (Variable::Level(i), Field::Declaration),
+        Undo::LRedeclare(i, ..) => (Variable::Level(i), Field::Declaration),
         Undo::Zeta(..) => return None,
     })
 }
@@ -387,7 +387,7 @@ impl Change {
             Undo::Kind(i, _) => Self::Kind(i, m.mdecl(i).kind),
             Undo::UserName(i, _) => Self::UserName(i, m.mdecl(i).user_name),
             Undo::Redeclare(i, _) => Self::Decl(i, Box::new(m.mdecl(i).clone())),
-            Undo::LRedeclare(i, _) => Self::LevelDepth(i, m.lmvars[i as usize].depth),
+            Undo::LRedeclare(i, ..) => Self::LevelDepth(i, m.lmvars[i as usize].depth),
             Undo::Zeta(..) => return None,
         })
     }
@@ -403,7 +403,7 @@ impl Change {
             &Undo::Kind(i, value) => Self::Kind(i, value),
             &Undo::UserName(i, value) => Self::UserName(i, value),
             Undo::Redeclare(i, value) => Self::Decl(*i, value.clone()),
-            &Undo::LRedeclare(i, value) => Self::LevelDepth(i, value),
+            &Undo::LRedeclare(i, value, _) => Self::LevelDepth(i, value),
             Undo::Zeta(..) => return None,
         })
     }

@@ -227,7 +227,7 @@ fn check_goal_tags() {
         decl.set_user_name(super::super::syntax::lean_name_owned(&mut rt.host, y));
         decl.set_type(super::super::handles::term(&mut rt.host, other_ty));
         let changed = with_decl(rt, fresh.borrow(), name, decl.into_obj());
-        // The declaration keeps the index the engine metavariable was made for: the same metavariable, redeclared in place.
+        // To Lean a metavariable is its name: the same engine metavariable, declared anew.
         sync_to(rt, changed.borrow()).unwrap();
         let second = rt.host.hs.mvar_bindings()[&NameRef(name)];
         assert_eq!(second, first);
@@ -244,15 +244,18 @@ fn check_goal_tags() {
         assert_eq!(rt.elab().m.mdecl(first).user_name, x);
         assert_eq!(rt.elab().m.mdecl(first).ty, ty);
 
-        // Another index at the same name is another metavariable (a restarted name generator's): a new engine one.
+        // Also by a declaration with another index (a restarted name generator's), which goes back with the context.
         let mut decl = declaration(changed.borrow()).to_owned().into_mut();
         let index = decl.get().index_().small().expect("a small declaration index");
         decl.set_index(Obj::<Nat>::small(index + 1000));
         let other = with_decl(rt, changed.borrow(), name, decl.into_obj());
         sync_to(rt, other.borrow()).unwrap();
-        let third = rt.host.hs.mvar_bindings()[&NameRef(name)];
-        assert_ne!(third, first);
-        assert_eq!(rt.elab().m.mdecl(third).user_name, y);
+        assert_eq!(rt.host.hs.mvar_bindings()[&NameRef(name)], first);
+        assert_eq!(rt.elab().m.mdecl(first).user_name, y);
+        let indices = |rt: &mut Rt<MetaHost<Native>>| (expr_index(rt, first), declaration(initial(rt, &[goal]).unwrap().borrow()).index_().small());
+        assert_eq!(indices(rt), (Some(index + 1000), Some(index + 1000)));
+        restore_version(rt, first_version);
+        assert_eq!(indices(rt), (Some(index), Some(index)));
         drop((other, round_trip, changed, fresh, base));
         rt.host.sync.end_declaration();
         rt.host.hs.end_declaration();
@@ -334,9 +337,8 @@ fn check_binding_context() {
         }
         let left_ctx = to_ctx(rt, contexts[0].borrow()).unwrap();
         let right_ctx = to_ctx(rt, contexts[1].borrow()).unwrap();
-        let moved = FxHashMap::default();
-        assert_eq!(to_expr_moved(rt, left_ctx, right.borrow().erase(), &moved).unwrap(), super::super::handles::to_expr_closed(&mut rt.host, left.borrow().erase()).unwrap());
-        assert_eq!(to_expr_moved(rt, right_ctx, left.borrow().erase(), &moved).unwrap(), super::super::handles::to_expr_closed(&mut rt.host, right.borrow().erase()).unwrap());
+        assert_eq!(to_expr_in(rt, left_ctx, right.borrow().erase()).unwrap(), super::super::handles::to_expr_closed(&mut rt.host, left.borrow().erase()).unwrap());
+        assert_eq!(to_expr_in(rt, right_ctx, left.borrow().erase()).unwrap(), super::super::handles::to_expr_closed(&mut rt.host, right.borrow().erase()).unwrap());
         // Each context names its own declaration.
         to_ctx(rt, contexts[0].borrow()).unwrap();
         assert_eq!(rt.host.hs.fvar_of[&NameRef(id)], x);
@@ -500,8 +502,10 @@ fn declaration_indices_survive_partial_and_nested_projections() {
             };
             let outer_hole = hole(&mut rt.elab().m);
             // The outer hole arrives with its index. The next native hole is undone before projection.
-            rt.host.sync.expr_indices.set(0, 0);
-            rt.host.sync.level_indices.set(0, 0);
+            rt.elab().m.set_lean_decl(0, 0, 0);
+            rt.elab().m.redeclare_lmvar(0, 0, 0);
+            rt.host.sync.expr_indices.lean_declared(0, 0);
+            rt.host.sync.level_indices.lean_declared(0, 0);
             let saved = rt.elab().m.save();
             hole(&mut rt.elab().m);
             rt.elab().m.restore(saved);
@@ -1424,8 +1428,8 @@ fn isolated_indices_leave_the_callers_numbering() {
     assert_eq!(isolated.reserve(5, isolated.next, |id| id == 3), 4);
     // The undone one has the number that the live one after it gets again.
     assert_eq!((isolated.get(3), isolated.get(4)), (Some(3), Some(3)));
-    isolated.set(1, 7);
-    assert_eq!(isolated.get(1), Some(7));
+    isolated.lean_declared(1, 7);
+    assert_eq!((isolated.index(1, 7), isolated.next), (Some(7), 8));
     // The caller has none of the isolated context's indices.
     assert_eq!((caller.get(1), caller.get(3), caller.get(4)), (Some(1), None, None));
     assert_eq!(caller.reserve(5, 10, |_| false), 12);
@@ -1493,7 +1497,7 @@ fn a_redeclared_universe_name_keeps_its_engine_metavariable() {
             sync_to(rt, declared.borrow()).unwrap();
             let j = rt.host.hs.lmvar_bindings()[&NameRef(name)];
             sync_to(rt, base.borrow()).unwrap();
-            assert_eq!(rt.host.hs.retired_lmvar(name), Some(j), "going back to the base retires the name's binding");
+            assert_eq!(rt.host.hs.mvar_of_name(name, true), Some(j), "going back to the base retires the name's binding");
             // The engine goes on making universe metavariables, so a fresh one for the name would not take its index.
             rt.elab().m.new_lmvar();
             let zero = super::super::handles::level(&mut rt.host, crate::level::Level(0));
@@ -1509,11 +1513,12 @@ fn a_redeclared_universe_name_keeps_its_engine_metavariable() {
 }
 
 /// Two runs that start from saved states take the same names for their metavariables. When the second state continues
-/// the first, its run's context continues the first run's too, and declares such a name again: a term that the second
-/// run made before the synchronization means the metavariable that the name has now, and is instantiated with its value.
+/// the first, its run's context continues the first run's too, and declares such a name again: the name keeps its engine
+/// metavariable, so that a term made before the synchronization means the new declaration, and going back brings the
+/// first run's declaration and assignment back. With or without an assignment of the first run, hidden or Lean's.
 #[test]
 #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
-fn a_term_made_before_its_name_is_declared_again_means_the_new_metavariable() {
+fn a_name_declared_again_is_the_same_engine_metavariable() {
     std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
         type Native = crate::meta::Meta;
         super::super::set_imports(&["Lean".into()]);
@@ -1522,42 +1527,42 @@ fn a_term_made_before_its_name_is_declared_again_means_the_new_metavariable() {
         let prop = elab.m.st.prop();
         let one = elab.m.st.lv.succ(crate::level::Level(0));
         let ty = elab.m.st.sort(one);
+        let other = elab.m.st.pi(crate::name::Name::ANON, crate::expr::BI::Default, prop, prop);
         layer.rt.with_test_elab(&mut elab, |rt| {
             let entry = initial(rt, &[]).unwrap();
             let (lctx, insts) = (lean_lctx(rt, Ctx(0)).unwrap(), lean_insts(rt, Ctx(0)).unwrap());
-            let [lean_ty, lean_prop] = [ty, prop].map(|e| super::super::boundary::lean_expr(&mut rt.host, e));
+            let [lean_ty, lean_prop, lean_other] = [ty, prop, other].map(|e| super::super::boundary::lean_expr(&mut rt.host, e));
             let anonymous = super::super::syntax::lean_name_owned(&mut rt.host, crate::name::Name::ANON);
             let declare = |m, name: &Obj<lean::Name>, index| {
                 let decl = expr_decl(anonymous.clone(), lctx.clone(), insts.clone(), lean_ty.clone(), 0, 0, 1, index);
                 with_counters(add_expr_decl(m, name.borrow(), decl), index + 1, 0)
             };
-            let [goal, other, name] = ["_uniq.9001", "_uniq.9002", "_uniq.9003"].map(Obj::<lean::Name>::of_str);
-            let first = declare(entry.clone(), &goal, 100);
-            let second = declare(first.clone(), &other, 101);
-            let run = declare(first.clone(), &name, 101);
-            sync(rt, run.borrow()).unwrap();
-            let bound = |rt: &Rt<MetaHost<Native>>| rt.host.hs.mvar_bindings()[&NameRef(name.borrow())];
-            let old = bound(rt);
-            // The engine's term, as Lean holds it, is still the first run's metavariable.
-            let mvar = rt.elab().m.st.mvar(old);
-            let term = super::super::boundary::lean_expr(&mut rt.host, mvar);
-            let again = declare(second.clone(), &name, 102);
-            sync(rt, again.borrow()).unwrap();
-            let new = bound(rt);
-            assert_ne!(new, old, "another index is another metavariable");
-            let means = |rt: &mut Rt<MetaHost<Native>>| {
-                let e = super::super::handles::to_expr(&mut rt.host, Ctx(0), term.borrow().erase()).unwrap();
-                rt.elab().m.st.get(e)
-            };
-            assert!(matches!(means(rt), E::MVar(j) if j == new));
-            let assigned = assign_expr(again.clone(), name.borrow(), lean_prop.clone());
-            sync(rt, assigned.borrow()).unwrap();
-            let value = super::super::terms::instantiate_live_mvars(rt, assigned.borrow(), term.borrow()).unwrap();
-            assert!(super::super::terms::expr_eq(rt, value.borrow(), lean_prop.borrow(), true).unwrap(), "it has the name's value");
-            // Back in the first run's context it is that run's metavariable.
-            sync(rt, run.borrow()).unwrap();
-            assert!(matches!(means(rt), E::MVar(j) if j == old));
-            drop((entry, first, second, run, again, assigned, term, value));
+            let [goal, extra] = ["_uniq.9001", "_uniq.9002"].map(Obj::<lean::Name>::of_str);
+            for (case, name) in ["_uniq.9003", "_uniq.9004", "_uniq.9005"].into_iter().enumerate() {
+                let name = Obj::<lean::Name>::of_str(name);
+                let first = declare(entry.clone(), &goal, 100);
+                let second = declare(first.clone(), &extra, 101);
+                let run = declare(first.clone(), &name, 101);
+                let run = if case == 1 { assign_expr(run, name.borrow(), lean_other.clone()) } else { run };
+                sync(rt, run.borrow()).unwrap();
+                let j = rt.host.hs.mvar_bindings()[&NameRef(name.borrow())];
+                let run = if case == 2 { rt.elab().m.assign(j, other); hand_over(rt, run, &[]).unwrap() } else { run };
+                let firsts = (case > 0).then_some(other);
+                assert_eq!(rt.elab().m.assignment(j), firsts);
+                let mvar = rt.elab().m.st.mvar(j);
+                let term = super::super::boundary::lean_expr(&mut rt.host, mvar);
+                let again = declare(second.clone(), &name, 102);
+                sync(rt, again.borrow()).unwrap();
+                assert_eq!(rt.host.hs.mvar_bindings()[&NameRef(name.borrow())], j);
+                assert_eq!((rt.elab().m.assignment(j), expr_index(rt, j)), (None, Some(102)), "the new declaration has no value");
+                let assigned = assign_expr(again.clone(), name.borrow(), lean_prop.clone());
+                sync(rt, assigned.borrow()).unwrap();
+                let value = super::super::terms::instantiate_live_mvars(rt, assigned.borrow(), term.borrow()).unwrap();
+                assert!(super::super::terms::expr_eq(rt, value.borrow(), lean_prop.borrow(), true).unwrap(), "the term has the name's value");
+                sync(rt, run.borrow()).unwrap();
+                assert_eq!((rt.elab().m.assignment(j), expr_index(rt, j)), (firsts, Some(101)), "going back brings the first declaration back");
+            }
+            drop((entry, goal, extra));
             rt.host.sync.end_declaration();
             rt.host.hs.end_declaration();
         });
@@ -2267,7 +2272,7 @@ fn restored_level_inputs_are_revisited_in_cached_contexts() {
 
 #[test]
 #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
-fn level_rebinding_reinterprets_postponed_inputs() {
+fn postponed_inputs_mean_the_level_their_name_has() {
     std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
         use super::super::postponed;
         type Native = crate::meta::Meta;
@@ -2300,11 +2305,12 @@ fn level_rebinding_reinterprets_postponed_inputs() {
             assert_eq!(before[0].lhs, u);
             let branch = add_level_decl(base.clone(), name.borrow(), 1, 0);
             sync(rt, branch.borrow()).unwrap();
-            let j = rt.host.hs.lmvar_bindings()[&NameRef(name.borrow())];
-            assert_ne!(i, j);
+            assert_eq!(rt.host.hs.lmvar_bindings()[&NameRef(name.borrow())], i);
+            assert_eq!((rt.elab().m.lmvar_depth(i), rt.elab().m.lassignment(i)), (1, None), "another depth is another declaration");
             let (_, current) = postponed::read_state(rt, state.borrow()).unwrap();
-            assert_eq!(current[0].lhs, rt.elab().m.st().lv.mvar(j));
+            assert_eq!(current[0].lhs, u);
             sync(rt, base.borrow()).unwrap();
+            assert_eq!((rt.elab().m.lmvar_depth(i), rt.elab().m.lassignment(i)), (0, Some(crate::level::Level(0))));
             let (_, restored) = postponed::read_state(rt, state.borrow()).unwrap();
             assert_eq!(restored[0].lhs, u);
             // An action can read the same persistent postponed array while using
@@ -2597,16 +2603,13 @@ fn level_inputs_of_isolated_realizations_are_private() {
 fn level_inputs_resume_an_empty_command_with_fresh_conversions() {
     level_input_fixture(|rt| {
         use super::super::postponed;
-        let (_, name, state) = postponed_level_input(rt);
+        let (u, _, state) = postponed_level_input(rt);
         rt.host.sync.clear();
         let ctx = lean_lctx(rt, Ctx(0)).unwrap();
         rt.host.sync.cache_context(ctx.borrow(), Ctx(0));
         assert!(!rt.host.sync.locals.ctx_of.is_empty());
         let caller = rt.host.sync.suspend_command();
-        let v = rt.elab().m.new_lmvar();
-        let crate::level::LNode::MVar(j) = rt.elab().m.st.lv.get(v) else { unreachable!() };
-        bind_level(&mut rt.host, NameKey::of(name.borrow()), j);
-        assert_eq!(postponed::read_state(rt, state.borrow()).unwrap().1[0].lhs, v);
+        assert_eq!(postponed::read_state(rt, state.borrow()).unwrap().1[0].lhs, u);
         assert!(rt.host.sync.postponed_cache.is_some());
         resume_command(rt, caller);
         assert!(rt.host.sync.versions.is_empty());
@@ -2716,7 +2719,7 @@ fn a_diagnostic_context_keeps_its_counters_and_depths() {
             (i, 0, None)
         }).collect();
         let first = projection_counters(rt);
-        let past = levels.iter().map(|l| rt.host.sync.level_indices.get(l.0).unwrap() + 1).max().unwrap();
+        let past = levels.iter().map(|l| level_index(rt, l.0).unwrap() + 1).max().unwrap();
         let mut made = Vec::new();
         for (counters, depth, level_assign_depth) in [(first, 0, 0), (first, 2, 1), ((first.0 + 40, first.1 + 50), 2, 1), ((0, 0), 1, 1), (first, 0, 0)] {
             let counter = |live| Counter { live, undone: 0 };
