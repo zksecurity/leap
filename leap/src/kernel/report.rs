@@ -102,6 +102,11 @@ impl Report {
         matches!(self.exception, Exception::DeterministicTimeout | Exception::ExcessiveMemory)
     }
 
+    /// Whether the kernel came to no answer, for want of time or room or because it was told to stop.
+    pub(crate) fn gave_up(&self) -> bool {
+        self.exhausted() || matches!(self.exception, Exception::DeepRecursion | Exception::Interrupted)
+    }
+
     pub fn without_terms(exception: Exception) -> Self {
         Self { names: Vec::new(), levels: Vec::new(), terms: Vec::new(), locals: Vec::new(), bound: 0, provisional: Vec::new(), exception }
     }

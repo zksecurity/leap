@@ -1,0 +1,1 @@
+- In a run with a read-only home cache, files that the project's code left in the run's own cache no longer make leap take an outdated module ([#1913](https://github.com/zksecurity/leap/issues/1913)). For projects you don't trust, use `leap check`.

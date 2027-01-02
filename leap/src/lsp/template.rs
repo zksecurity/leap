@@ -470,7 +470,7 @@ fn fail_connections(
     if retry {
         let mut waiting = Vec::new();
         while let Ok((stream, _)) = listener.accept() { waiting.push(stream); }
-        drop(listener);
+        close(listener);
         cleanup_socket_in(state_dir, name);
         for stream in waiting { fail_waiting(stream, error); }
         return;
@@ -485,8 +485,13 @@ fn fail_connections(
             Err(_) => std::thread::sleep(Duration::from_millis(20)),
         }
     }
-    drop(listener);
+    close(listener);
     cleanup_socket_in(state_dir, name);
+}
+
+/// Take no more connections. A process that was started meanwhile can have a copy of the listener for a moment, which would take them too.
+fn close(listener: UnixListener) {
+    let _ = UnixStream::from(std::os::fd::OwnedFd::from(listener)).shutdown(std::net::Shutdown::Both);
 }
 
 /// Tell the watchdog its session cannot open: `error`, as the first message of its stream.
@@ -611,6 +616,9 @@ mod tests {
         let dir = crate::cli::TempDir::new("leap-lsp-fail-wd");
         let name = format!("leap-lsp-template-{}-fedcba9876543210fedcba9876543210", std::process::id());
         let listener = bind_socket_in(dir.path(), &name).unwrap().expect("bind listener");
+        // As a process has it that another test starts now. macOS doesn't shut a listener down.
+        #[cfg(target_os = "linux")]
+        let _copy = listener.try_clone().unwrap();
         let mut child = std::process::Command::new("sleep").arg("10").spawn().unwrap();
         let pidfd = leap_sys::process::pidfd_open(child.id() as libc::pid_t).unwrap();
         let _ = child.kill();
