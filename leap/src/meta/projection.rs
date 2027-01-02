@@ -38,6 +38,7 @@ pub(crate) struct StateMark {
     undone: [(u64, u64); 2],
     /// How many variables and universe variables there were, those undone included.
     made: [u32; 2],
+    local_edits: u64,
     user_names: super::MVarNames,
 }
 
@@ -60,14 +61,15 @@ impl StateMark {
         let trail = m.trail.len();
         Self { root_state_id: m.root_state_id(), version: m.diagnostic_versions.capture(trail),
             undone: [&m.undone.0, &m.undone.1].map(|undone| (undone.history(), undone.epoch())),
-            made: [m.mvars.len() as u32, m.lmvars.len() as u32], user_names: m.user_names.clone() }
+            made: [m.mvars.len() as u32, m.lmvars.len() as u32], local_edits: m.local_edits, user_names: m.user_names.clone() }
     }
 
-    /// None when the engine's state doesn't come from this one.
+    /// None when the engine's state doesn't come from this one, or when a local was changed in place since, which any
+    /// goal's context can have.
     pub(crate) fn changed(&self, m: &mut Meta) -> Option<Changed> {
         m.materialize_lazy_mvar_tys();
         let undone = [&m.undone.0, &m.undone.1];
-        if self.root_state_id != m.root_state_id() || undone.iter().zip(&self.undone).any(|(now, then)| now.history() != then.0) { return None; }
+        if self.root_state_id != m.root_state_id() || self.local_edits != m.local_edits || undone.iter().zip(&self.undone).any(|(now, then)| now.history() != then.0) { return None; }
         let undone_from = [0, 1].map(|k| undone[k].low_since(self.undone[k].1));
         let trail = m.trail.len();
         let now = m.diagnostic_versions.capture(trail);

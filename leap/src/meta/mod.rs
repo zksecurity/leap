@@ -1855,6 +1855,8 @@ pub struct Meta {
     pub(super) lassign_epoch: Vec<u64>,
     trail: Vec<Undo>,
     diagnostic_versions: diagnostic_state::Versions,
+    /// How many times a local's type and value were replaced (`set_local_type_value`), which no trail records.
+    local_edits: u64,
     /// Changes of declaration ownership in the append-only expression metavariable store.
     /// Each entry gives the first index and the declaration that owns the following range.
     tactic_owners: Vec<(u32, usize)>,
@@ -2269,6 +2271,7 @@ impl Meta {
             lassign_epoch: Vec::new(),
             trail: Vec::new(),
             diagnostic_versions: Default::default(),
+            local_edits: 0,
             tactic_owners: Vec::new(),
             postponed: PostponedList::default(),
             reference: crate::syntax::Syntax::missing(),
@@ -3201,6 +3204,7 @@ impl Meta {
     /// returns the previous ones.
     pub fn set_local_type_value(&mut self, x: u32, ty: Expr, val: Option<Expr>) -> (Expr, Option<Expr>) {
         self.st.fvar_alias_ver = self.st.fvar_alias_ver.wrapping_add(1);
+        self.local_edits += 1;
         let d = &mut self.fvars[x as usize];
         (std::mem::replace(&mut d.ty, ty), std::mem::replace(&mut d.val, val))
     }

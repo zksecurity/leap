@@ -48,11 +48,14 @@ fn find<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], lctx: Ctx, exact: boo
     if !exact { return Ok(()); }
 
     for i in declared.iter() {
+        // A context made from nothing has one that was undone only when a root still mentions it.
+        if rt.elab().m.undone_mvar(i) && !exprs.contains(&i) { return Err(format!("{} was undone", named(rt, i))); }
         entry(rt, context, i).map_err(|wrong| format!("{}: {wrong}", named(rt, i)))?;
         let el = &rt.elab().m;
         if open.contains(&i) != (el.assignment(i).is_none() && el.delayed(i).is_none()) { return Err(format!("whether {} is open", named(rt, i))); }
     }
     for i in lmvars.iter() {
+        if rt.elab().m.undone_lmvar(i) && !levels.contains(&i) { return Err(format!("universe {i} was undone")); }
         level_entry(rt, context, i).map_err(|wrong| format!("universe {i}: {wrong}"))?;
         if lopen.contains(&i) != rt.elab().m.lassignment(i).is_none() { return Err(format!("whether universe {i} is open")); }
     }
@@ -80,7 +83,6 @@ fn named<C: Core>(rt: &mut Rt<MetaHost<C>>, i: u32) -> String {
 /// What is wrong with the entries of metavariable `i`.
 fn entry<C: Core>(rt: &mut Rt<MetaHost<C>>, context: Ref<'_, lean::MetavarContext>, i: u32) -> Result<(), String> {
     use super::super::phm::{id_value, name_value};
-    if rt.elab().m.undone_mvar(i) { return Err("undone".into()); }
     let decl: MVarDecl = rt.elab().m.mdecl(i).clone();
     if !decl.declared() { return Err("without a declaration in the engine".into()); }
     let Some(id) = rt.host.hs.mvar_name.get(&i).map(|key| key.clone().into_inner()) else { return Err("without a Lean name".into()) };
@@ -119,7 +121,6 @@ fn entry<C: Core>(rt: &mut Rt<MetaHost<C>>, context: Ref<'_, lean::MetavarContex
 
 fn level_entry<C: Core>(rt: &mut Rt<MetaHost<C>>, context: Ref<'_, lean::MetavarContext>, i: u32) -> Result<(), String> {
     use super::super::phm::id_value;
-    if rt.elab().m.undone_lmvar(i) { return Err("undone".into()); }
     let Some(id) = rt.host.hs.lmvar_name.get(&i).map(|key| key.clone().into_inner()) else { return Err("without a Lean name".into()) };
     let id = id.borrow();
     let Some(d) = id_value(context.l_decls(), id) else { return Err("declared, but not in the map".into()) };

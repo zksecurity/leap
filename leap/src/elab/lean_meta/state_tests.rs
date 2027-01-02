@@ -1279,6 +1279,16 @@ fn a_frame_has_the_variables_of_a_locals_new_type() {
         rt.elab().m.set_local_type_value(x, b, None);
         let got = frame_of(rt, &[], c);
         assert!(declares(rt, &got, j), "the new type's variable");
+        // Also of a local that only a goal's context has.
+        rt.elab().m.set_local_type_value(x, a, None);
+        let goal = rt.elab().m.new_mvar(prop, MKind::SyntheticOpaque);
+        rt.elab().m.set_lctx(Ctx(0));
+        drop(frame_of(rt, &[goal], Ctx(0)));
+        let other = rt.elab().m.new_mvar(prop, MKind::Natural);
+        let E::MVar(k) = rt.elab().m.st.get(other) else { unreachable!() };
+        rt.elab().m.set_local_type_value(x, other, None);
+        let got = frame_of(rt, &[goal], Ctx(0));
+        assert!(declares(rt, &got, k), "a goal's local's new type's variable");
     });
 }
 
@@ -1446,7 +1456,7 @@ fn frames_continue_the_last_ones_context() {
                 phm::phm_all(got.decls(), &mut decls);
                 for (id, d) in decls {
                     let i = rt.host.hs.known_mvar(id, false).expect("an engine variable");
-                    assert!(!rt.elab().m.undone_mvar(i), "step {step}: {i} is undone");
+                    assert!(!rt.elab().m.undone_mvar(i) || phm::id_value(own.decls(), id).is_some(), "step {step}: {i} is undone");
                     let name = native_name_ref(&mut rt.host, d.user_name());
                     if name.is_anon() { continue; }
                     let holder = phm::name_value(got.user_names(), d.user_name()).expect("a named variable");
