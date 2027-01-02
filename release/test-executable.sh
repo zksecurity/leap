@@ -1110,8 +1110,10 @@ if [[ $os == Linux ]]; then
   # supported `moreLinkArgs` (including paths with spaces, archives, `-rdynamic`, `-Wl,...`),
   # and fall back cleanly to `kit/bin/clang` on clang-only driver flags or `LIBRARY_PATH`.
   mkdir -p "$work/direct_lld"
+  cp lean-toolchain "$work/direct_lld/"
   (
     cd "$work/direct_lld"
+    kit=$(dirname "$(echo "$HOME"/.cache/leap/executable-kits/*/abi.tsv)")
     cat >extra.c <<'C'
 #include <stdint.h>
 uint64_t lld_extra_val(void) { return 40; }
