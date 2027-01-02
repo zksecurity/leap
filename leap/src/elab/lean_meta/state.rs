@@ -4982,7 +4982,7 @@ mod pa_tests {
 
     #[test]
     fn sync_version_index_tracks_record_collect_release_and_suspend() {
-        use super::{IdSet, Sync, Version};
+        use super::{Covered, IdSet, Sync, Version};
         use lean_rt::obj::Obj;
 
         use super::super::metam::testing::empty_map;
@@ -5067,7 +5067,7 @@ mod pa_tests {
 
     #[test]
     fn transient_empty_versions_stay_bounded_and_flag_empty() {
-        use super::{IdSet, Sync, Version};
+        use super::{Covered, IdSet, Sync, Version};
         use lean_rt::obj::Obj;
         use super::super::metam::testing::empty_map;
 
