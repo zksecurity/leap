@@ -299,7 +299,7 @@ impl<P> Default for Chain<P> {
 impl<P> Chain<P> {
     /// A rewrite attempt restores the context from before its `withNewMCtxDepth`, so what callbacks leave in one must
     /// leave the preceding outer context available.
-    fn push_by_depth(&mut self, entry: ChainEntry<P>) {
+    fn push(&mut self, entry: ChainEntry<P>) {
         while self.entries.last().is_some_and(|e| e.version.depth >= entry.version.depth) {
             self.entries.pop();
         }
@@ -2425,7 +2425,7 @@ pub(super) fn stash_callback<C: Core>(rt: &mut Rt<MetaHost<C>>, caller: FrameVer
     let top = if versions.len() > 1 { versions.pop().map(Version::unclamped) } else { None };
     drop(versions);
     if let Some(entry) = top.and_then(|top| chain_entry(rt, top)) {
-        rt.host.sync.callbacks.push_by_depth(entry);
+        rt.host.sync.callbacks.push(entry);
     }
     resume(rt, caller);
 }
@@ -2508,7 +2508,7 @@ pub(super) fn continue_caller_in_callbacks<C: Core>(rt: &mut Rt<MetaHost<C>>) ->
     let top = rt.host.sync.versions.last().expect("the caller's frame").retained();
     let seq = top.seq;
     if let Some(entry) = chain_entry(rt, top) {
-        rt.host.sync.callbacks.push_by_depth(entry);
+        rt.host.sync.callbacks.push(entry);
     }
     seq
 }
