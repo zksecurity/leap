@@ -316,8 +316,8 @@ struct CallbackLocals {
     scope: Option<u64>,
     depth: u32,
     level_floor: u32,
-    /// Keeps the projected version live in Sync. None if no local type or value mentions a metavariable.
-    projection: Option<Obj<lean::MetavarContext>>,
+    /// Keeps the projected version live in Sync.
+    projection: Obj<lean::MetavarContext>,
 }
 
 /// Floor owned by an active native-to-Lean call: no restore, release or collection may go below
@@ -1154,7 +1154,7 @@ impl<C: Core> Sync<C> {
     }
 
     fn release_projection(&mut self, i: usize) {
-        if let Some(p) = self.runs[i].locals.take().and_then(|l| l.projection) {
+        if let Some(p) = self.runs[i].locals.take().map(|l| l.projection) {
             let addr = p.borrow().addr();
             drop(p);
             self.release_held(addr);
@@ -2523,7 +2523,7 @@ fn callback_locals<C: Core>(rt: &mut Rt<MetaHost<C>>, i: usize, m: Obj<lean::Met
     let ctx = el.m.lctx();
     let depth = el.m.mctx_depth();
     let level_floor = el.m.level_floor();
-    if ctx.0 == 0 {
+    if ctx.0 == 0 || sync.versions.last().expect("the callback's source").covered.contains(&ctx.0) {
         sync.release_projection(i);
         return Ok(with_depth(m, depth, level_floor));
     }
@@ -2532,7 +2532,7 @@ fn callback_locals<C: Core>(rt: &mut Rt<MetaHost<C>>, i: usize, m: Obj<lean::Met
     let source = top.seq;
     let scope = el.m.native_mctx_scope();
     if let Some(last) = &sync.runs[i].locals && last.ctx == ctx && last.revision == revision {
-        let Some(p) = &last.projection else { return Ok(with_depth(m, depth, level_floor)) };
+        let p = &last.projection;
         if !rebound && last.source == source && last.scope == scope && last.depth == depth && last.level_floor == level_floor {
             // run_continued left the projection either on top or in the held versions.
             // Move it back without copying the sets of declared and assigned variables.
@@ -2550,15 +2550,14 @@ fn callback_locals<C: Core>(rt: &mut Rt<MetaHost<C>>, i: usize, m: Obj<lean::Met
         }
     }
     sync.release_projection(i);
-    let mut terms = Vec::new();
-    local_roots(&el.m, ctx, |term| terms.push(term));
+    let (terms, contexts) = uncovered_locals(&el.m, ctx, &top.covered);
     // Raise the object before writing, but keep the source's save point until
     // write_back has found assignments made since the run's entry.
     let m = with_depth(m, depth, level_floor);
     let r = if terms.is_empty() { m } else { write_back(rt, m, &terms)? };
-    if terms.is_empty() || !rebound {
-        let projection = (!terms.is_empty()).then(|| r.clone());
-        rt.host.sync.runs[i].locals = Some(CallbackLocals { ctx, revision, source, scope, depth, level_floor, projection });
+    cover(rt, contexts);
+    if !terms.is_empty() && !rebound {
+        rt.host.sync.runs[i].locals = Some(CallbackLocals { ctx, revision, source, scope, depth, level_floor, projection: r.clone() });
     }
     Ok(r)
 }
