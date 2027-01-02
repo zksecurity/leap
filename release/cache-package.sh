@@ -4,7 +4,7 @@
 # user of TAG gets it: TAG installed from GitHub by this checkout's install.sh into a HOME of its own, then a workspace
 # that requires the package at its tag vLEAN and imports its MODULE, built cold with every module of `@NAME`, then
 # its module changed and built again over the dependency set (as a user's next build does, which derives the set's
-# snapshot and startup caches), then built by stock Lean too (release/stock-build.sh), and NAME's modules packed (`leap cache pack
+# snapshot and startup caches), then built by stock Lean too (release/cache-stock-build.sh), and NAME's modules packed (`leap cache pack
 # OUT/LEAN NAME`): FORMAT/manifests/KEY.json.zst and the packs it names under FORMAT/packs/, KEY the key `leap cache
 # key` names for NAME. NAME's manifest is the workspace's top one, which names what the build derived from the
 # dependency set: the set, and a pack of its kernel image and one of its snapshot. OUT/dependencies.tsv lists the other
@@ -94,7 +94,7 @@ for _ in 1 2; do
 done
 # Stock's builds beside leap's, which the pack records (leap 0.20 and older record none).
 if [ "$(printf '%s\n' "${tag##*-}" 0.20 | sort -V | tail -n 1)" != 0.20 ]; then
-  "$here/stock-build.sh" "$dir" "$name" >> "$log" 2>&1 || echo "release/cache-package.sh: stock Lean did not build $name: its archive records less of stock's builds ($log)" >&2
+  "$here/cache-stock-build.sh" "$dir" "$name" >> "$log" 2>&1 || echo "release/cache-package.sh: stock Lean did not build $name: its archive records less of stock's builds ($log)" >&2
 fi
 mkdir -p "$out/$lean"
 (cd "$dir" && "$leap" cache pack "$out/$lean" "$name") >> "$log" 2>&1 || { echo "release/cache-package.sh: packing $name failed ($log)" >&2; exit 4; }
@@ -106,4 +106,5 @@ omitted=$(sed -n 's/.*, \([0-9][0-9]*\) path-dependent omitted.*/\1/p' "$log" | 
 [ "${omitted:-0}" = 0 ] || { echo "release/cache-package.sh: $name's cache leaves out $omitted modules ($log):" >&2
   grep -E '^left out as path-dependent|^release/cache-portable.py: .* stays at its path: ' "$log" >&2 || true; exit 4; }
 [ -e "$out/$lean/$published" ] || { echo "release/cache-package.sh: the pack wrote no $archive ($log)" >&2; exit 4; }
-echo "release/cache-package.sh: $name at v$lean for $tag built and packed in $((SECONDS - start)) s: $lean/$archive"
+recorded=$(sed -n "s/^$name: stock's builds of \(.*\) modules recorded$/, stock's builds of \1 modules recorded/p" "$log" | tail -1)
+echo "release/cache-package.sh: $name at v$lean for $tag built and packed in $((SECONDS - start)) s: $lean/$archive$recorded"
