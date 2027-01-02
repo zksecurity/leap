@@ -60,7 +60,25 @@ fn wide_inductive_parameter_counts_cannot_wrap() {
 
 #[test]
 fn persistent_registry_retains_its_source_and_tracks_replacements() {
-    let descriptor = |index, value| Obj::ctor(0, [Obj::ctor(0, [Obj::scalar(index)], 0), Obj::string(value)], 0);
+    let descriptor = |index, value: &str| {
+        let env_ext = Obj::<lean::EnvExtension<lean::PersistentEnvExtensionState<Any, Any>>>::new(
+            Obj::<lean_rt::view::Nat>::small(index),
+            Obj::scalar(0),
+            Obj::scalar(0),
+            Obj::none(),
+            Obj::<lean::Name>::of_str(value),
+            Obj::none(),
+            false,
+        );
+        Obj::<lean::PersistentEnvExtension<Any, Any, Any>>::new(
+            env_ext,
+            Obj::<lean::Name>::of_str(value),
+            Obj::scalar(0),
+            Obj::scalar(0),
+            Obj::scalar(0),
+            Obj::scalar(0),
+        ).erase()
+    };
     let first = descriptor(4, "first");
     let duplicate = descriptor(4, "duplicate");
     let input: Obj<lean_rt::view::Array<Any>> = Obj::array([first.clone(), duplicate.clone()].into_iter()).downcast().unwrap();
@@ -126,7 +144,15 @@ fn owned_extension_updates_reuse_unique_versions_and_preserve_shared_branches() 
             assert!(p[1].borrow);
             assert!(!p[2].borrow && !p[3].borrow);
         }
-        let ext = Obj::ctor(0, [Obj::scalar(7), Obj::scalar(0), Obj::scalar(0)], 0);
+        let ext = Obj::<lean::EnvExtension<Any>>::new(
+            Obj::<lean_rt::view::Nat>::small(7),
+            Obj::scalar(0),
+            Obj::scalar(0),
+            Obj::none(),
+            Obj::<lean::Name>::anonymous_impl(),
+            Obj::none(),
+            false,
+        ).erase();
         let first = Obj::string("first");
         let mut states = ExtensionStates::default();
         states.insert(7, State::from(first.clone()));

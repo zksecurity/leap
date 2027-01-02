@@ -2345,7 +2345,15 @@ mod tests {
                 }).unwrap();
                 rt.host.exts.constants.declared = current;
                 drop(next);
-                let ext = Obj::ctor(0, [Obj::scalar(cached_index)], 0);
+                let ext = Obj::<lean::EnvExtension<Any>>::new(
+                    Obj::<lean_rt::view::Nat>::small(cached_index),
+                    Obj::scalar(0),
+                    Obj::scalar(0),
+                    Obj::none(),
+                    Obj::<lean::Name>::anonymous_impl(),
+                    Obj::none(),
+                    false,
+                ).erase();
                 let invocation = rt.host.exts.realizations.next_invocation;
                 let version = exts_version(super::Env::of(frozen.borrow()).map(|e| e.exts()).unwrap()).unwrap();
                 assert_eq!(super::super::state(rt, ext.borrow(), version).unwrap().ref_handle().addr(), cached_at);
@@ -2410,7 +2418,15 @@ mod tests {
                 drop((state, descriptor));
                 let borrowed = Obj::string("isolated built-state lookup");
                 let index = usize::MAX >> 1;
-                let ext = Obj::ctor(0, [Obj::scalar(index)], 0);
+                let ext = Obj::<lean::EnvExtension<Any>>::new(
+                    Obj::<lean_rt::view::Nat>::small(index),
+                    Obj::scalar(0),
+                    Obj::scalar(0),
+                    Obj::none(),
+                    Obj::<lean::Name>::anonymous_impl(),
+                    Obj::none(),
+                    false,
+                ).erase();
                 let retained = with_scope(rt, id, |rt| {
                     assert!(rt.host.exts.states.base.insert(index, State::of(borrowed.borrow())).is_none());
                     Ok(built_state(rt, ext.borrow(), super::Env::of(frozen.borrow())?)?.unwrap())

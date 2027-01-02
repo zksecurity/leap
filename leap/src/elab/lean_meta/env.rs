@@ -290,20 +290,32 @@ fn ir_name_key_ref(n: Ref<'_>) -> IrNameKey { ir_name_key(&code_name_text(n)) }
 
 /// The name `n` (borrowed) of a piece of compiled code as artifacts spell it (`ModuleData.ir_decls`): its components joined by dots, one that
 /// could be read otherwise in `«…»` ([`push_code_name_part`]), so that no two names have the same text.
-pub(crate) fn code_name_text(mut n: Ref<'_>) -> smallvec::SmallVec<[u8; 256]> {
-    let mut parts: smallvec::SmallVec<[Ref<'_>; 16]> = smallvec::SmallVec::new();
-    while !n.is_scalar() {
-        parts.push(n);
-        n = n.field(0);
+pub(crate) fn code_name_text(n: Ref<'_>) -> smallvec::SmallVec<[u8; 256]> {
+    let mut cur = n.downcast::<lean::Name>().expect("a Lean.Name");
+    let mut parts: smallvec::SmallVec<[Ref<'_, lean::Name>; 16]> = smallvec::SmallVec::new();
+    loop {
+        match cur.view() {
+            lean::NameView::Anonymous => break,
+            lean::NameView::Str(s) => {
+                parts.push(cur);
+                cur = s.pre();
+            }
+            lean::NameView::Num(num) => {
+                parts.push(cur);
+                cur = num.pre();
+            }
+        }
     }
     let mut text = smallvec::SmallVec::new();
     for (k, part) in parts.into_iter().rev().enumerate() {
         if k > 0 { text.push(b'.'); }
-        if part.obj_tag() == 1 { push_code_name_part(&mut text, part.field(1).bytes()); continue; }
-        let number = part.field(1).downcast::<lean_rt::view::Nat>().expect("a name's number");
-        match number.to_machine::<u64>() {
-            Some(number) => text.extend_from_slice(itoa(number, &mut [0; 20])),
-            None => text.extend_from_slice(number.big().to_string().as_bytes()),
+        match part.view() {
+            lean::NameView::Str(s) => push_code_name_part(&mut text, s.str().as_str().as_bytes()),
+            lean::NameView::Num(num) => match num.i().to_machine::<u64>() {
+                Some(number) => text.extend_from_slice(itoa(number, &mut [0; 20])),
+                None => text.extend_from_slice(num.i().big().to_string().as_bytes()),
+            },
+            lean::NameView::Anonymous => unreachable!("pushed only non-anonymous name parts"),
         }
     }
     text
@@ -595,10 +607,10 @@ fn compact_entries(ext_names: &mut ExtNames, raw: Ref<'static>) -> ModuleEntryPa
     }
     let mut entries: Vec<(u16, Persistent)> = Vec::with_capacity(n);
     for j in 0..n {
-        let pair = raw.array_get(j);
-        let name = name_text(pair.field(0));
+        let pair = raw.array_get(j).downcast::<lean_rt::view::Prod<lean::Name, Any>>().expect("module entry pair");
+        let name = name_text(pair.fst().erase());
         let ext_id = ext_names.intern(&name);
-        entries.push((ext_id, Persistent::of(pair.field(1)).expect("mapped module entry")));
+        entries.push((ext_id, Persistent::of(pair.snd()).expect("mapped module entry")));
     }
     // Stable sort + dedup keeps the first entry per extension name, matching `Images::index_entries`.
     entries.sort_by_key(|&(ext_id, _)| ext_id);
@@ -1357,7 +1369,16 @@ impl CachedIrDecl {
 
     #[inline]
     fn matches(self, hash: u64, name: Ref<'_>) -> bool {
-        self.hash == hash && lean_rt::name::eq_any(self.decl.field(0), name)
+        self.hash == hash && lean_rt::name::eq_any(ir_decl_name(self.decl).erase(), name)
+    }
+}
+
+/// The declaration name of an `IR.Decl` (borrowed).
+#[inline(always)]
+fn ir_decl_name<'a>(d: Ref<'a>) -> Ref<'a, lean::Name> {
+    match d.downcast::<lean::IrDecl>().expect("an IR.Decl").view() {
+        lean::IrDeclView::Fdecl(f) => f.f(),
+        lean::IrDeclView::Extern(e) => e.f(),
     }
 }
 
@@ -1377,7 +1398,7 @@ pub(super) struct EnclosingScope {
 
 impl Exts {
     fn cache_ir_decl(&mut self, module: ModuleId, decl: Ref<'static>) {
-        let name = decl.field(0);
+        let name = ir_decl_name(decl).erase();
         let hash = CachedIrDecl::hash(name);
         self.build_ir_cache.entry(hash, |e| e.matches(hash, name), |e| e.hash)
             .or_insert(CachedIrDecl { hash, module, decl });
@@ -2120,7 +2141,8 @@ impl Exts {
         if self.persistent_registry.as_ref().is_none_or(|r| !r.input.ref_handle().same(input)) {
             let mut extensions = FxHashMap::default();
             for k in 0..input.array_size() {
-                extensions.entry(ext_idx(input.array_get(k).field(0))).or_insert(k);
+                let p = input.array_get(k).downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().expect("a PersistentEnvExtension");
+                extensions.entry(ext_idx(p.to_env_extension().erase())).or_insert(k);
             }
             // Retaining the source makes any registry mutation copy its array before changing entries.
             self.persistent_registry = Some(PersistentRegistry { input: State::of(input), extensions });
@@ -2812,11 +2834,7 @@ fn diagnostic_auxiliary_environment<C: Core>(
 
 /// Lean's `Import`.
 pub(super) fn import_obj(module: Obj, all: bool, exported: bool, meta: bool) -> Obj {
-    let mut o = Obj::ctor(0, [module], 3);
-    o.set_scalar_field::<u8>(1, 0, all as u8);
-    o.set_scalar_field::<u8>(1, 1, exported as u8);
-    o.set_scalar_field::<u8>(1, 2, meta as u8);
-    o
+    Obj::<lean::Import>::new(module.downcast::<lean::Name>().expect("a Lean.Name"), all, exported, meta).erase()
 }
 
 /// The image index of each dependency module, by name (excluding modules being built from source
@@ -2910,14 +2928,11 @@ fn imported_module_cached<C: Core>(
         return e;
     }
     let name = match src {
-        Src::Image(i) => rt.host.im.module_name(i as usize).to_owned().erase(),
-        Src::Build(n, _) => super::syntax::lean_name_owned(&mut rt.host, n).erase(),
+        Src::Image(i) => rt.host.im.module_name(i as usize).to_owned(),
+        Src::Build(n, _) => super::syntax::lean_name_owned(&mut rt.host, n),
     };
-    let import = import_obj(name, import_all, exported, meta);
-    let mut e = Obj::ctor(0, [import], 2);
-    e.set_scalar_field::<u8>(1, 0, phases as u8);
-    e.set_scalar_field::<u8>(1, 1, has_data as u8);
-    let e = e.persist();
+    let import = Obj::<lean::Import>::new(name, import_all, exported, meta);
+    let e = Obj::<lean::EffectiveImport>::new(import, phases as u8, has_data).erase().persist();
     rt.host.exts.imported_modules.insert((native, flags), e);
     e
 }
@@ -2997,7 +3012,7 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
                 if e.import_all {
                     all.push(imp.to_owned());
                 }
-                module_names.push(imp.field(0).field(0).to_owned());
+                module_names.push(imp.downcast::<lean::EffectiveImport>().expect("an EffectiveImport").to_import().module().erase().to_owned());
                 modules.push(imp.to_owned());
                 srcs.push((src, e.has_data.then(|| OLeanLevel::declaration(e.import_all))));
                 if !e.has_data {
@@ -3050,7 +3065,7 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
                 by_native_module.insert(native, i);
                 let imp = imported_module_cached(rt, src, native, true, true, false, IrPhases::All, true);
                 all.push(imp.to_owned());
-                module_names.push(imp.field(0).field(0).to_owned());
+                module_names.push(imp.downcast::<lean::EffectiveImport>().expect("an EffectiveImport").to_import().module().erase().to_owned());
                 modules.push(imp.to_owned());
                 srcs.push((src, Some(OLeanLevel::declaration(true))));
                 image_pos.insert(i, i);
@@ -3201,37 +3216,35 @@ impl ImportState {
             // Certify the `ScopedEnvExtension.State` spine (`stateStack`, top `StateLayer`, finalized `state`,
             // and `scopedEntries`) so subsequent `ScopeOp::Push`/`Activate` `copy_delta` walks stop in O(1)
             // instead of re-traversing the entire finalized trie/table when `oldList` becomes a cons tail.
-            let p = published.borrow();
-            if !p.is_scalar() {
-                let stack = p.field(0);
+            if let Ok(ss) = published.borrow().downcast::<lean::ScopedStateStack<Any, Any, Any>>() {
+                let stack = ss.state_stack();
                 if stable {
                     let objects = rt.host.exts.realizations.objects_mut();
-                    objects.certify_published(stack);
-                    if !stack.is_scalar() && stack.obj_tag() == 1 {
-                        let layer = stack.field(0);
-                        objects.certify_published(layer);
-                        if !layer.is_scalar() {
-                            objects.certify_published(layer.field(0));
+                    objects.certify_published(stack.erase());
+                    if let Some((layer, _)) = stack.uncons() {
+                        objects.certify_published(layer.erase());
+                        if let Ok(layer) = layer.erase().downcast::<lean::ScopedState<Any>>() {
+                            objects.certify_published(layer.state());
                         }
                     }
-                    objects.certify_published(p.field(1));
+                    objects.certify_published(ss.scoped_entries().erase());
                 } else {
-                    certify_esc(rt, stack);
-                    if !stack.is_scalar() && stack.obj_tag() == 1 {
-                        let layer = stack.field(0);
-                        certify_esc(rt, layer);
-                        if !layer.is_scalar() {
-                            certify_esc(rt, layer.field(0));
+                    certify_esc(rt, stack.erase());
+                    if let Some((layer, _)) = stack.uncons() {
+                        certify_esc(rt, layer.erase());
+                        if let Ok(layer) = layer.erase().downcast::<lean::ScopedState<Any>>() {
+                            certify_esc(rt, layer.state());
                         }
                     }
-                    certify_esc(rt, p.field(1));
+                    certify_esc(rt, ss.scoped_entries().erase());
                 }
             }
         }
         Ok(match entries {
             Some(entries) => {
                 rt.host.exts.realizations.objects_mut().certify_published(entries.ref_handle());
-                let state = Obj::ctor(0, [entries.into_obj(), published], 0);
+                let entries = entries.into_obj().downcast::<lean_rt::view::Array<lean_rt::view::Array<Any>>>().map_err(Trap)?;
+                let state = Obj::<lean::PersistentEnvExtensionState<Any, Any>>::new(entries, published).erase();
                 if stable {
                     rt.host.exts.realizations.objects_mut().certify_published(state.borrow());
                 } else if escaped_kind.is_escaped() {
@@ -3368,29 +3381,29 @@ lean_rt::prim! {
     }
 }
 
-fn nat(k: u32) -> Obj {
-    Obj::scalar(k as usize)
+fn nat(k: u32) -> Obj<lean_rt::view::Nat> {
+    Obj::<lean_rt::view::Nat>::small(k as usize)
 }
-fn names<C: Core>(h: &mut H<C>, ns: &[Name]) -> Obj {
-    let ns: Vec<Obj> = ns.iter().map(|&n| super::syntax::lean_name_owned(h, n).erase()).collect();
-    Obj::list(ns.into_iter())
+fn names<C: Core>(h: &mut H<C>, ns: &[Name]) -> Obj<lean_rt::view::List<lean::Name>> {
+    let ns: Vec<Obj<lean::Name>> = ns.iter().map(|&n| super::syntax::lean_name_owned(h, n)).collect();
+    Obj::<lean_rt::view::List<lean::Name>>::list_of(ns.into_iter())
 }
 
 /// A Lean `DefinitionVal` of the `ConstantVal` `cv`, with the mutual block `all` and the `DefinitionSafety` `safety`
 /// (unsafe 0, safe 1, partial 2).
-fn definition_val(cv: Obj, value: Obj, hints: Hints, all: Obj, safety: u8) -> Obj {
+fn definition_val(
+    cv: Obj<lean::ConstantVal>,
+    value: Obj<lean::Expr>,
+    hints: Hints,
+    all: Obj<lean_rt::view::List<lean::Name>>,
+    safety: u8,
+) -> Obj<lean::DefinitionVal> {
     let hints = match hints {
-        Hints::Opaque => Obj::scalar(0),
-        Hints::Abbrev => Obj::scalar(1),
-        Hints::Regular(k) => {
-            let mut o = Obj::ctor(2, [], 4);
-            o.set_scalar_field::<u32>(0, 0, k);
-            o
-        }
+        Hints::Opaque => Obj::<lean::ReducibilityHints>::opaque(),
+        Hints::Abbrev => Obj::<lean::ReducibilityHints>::abbrev(),
+        Hints::Regular(k) => Obj::<lean::ReducibilityHints>::regular(k),
     };
-    let mut v = Obj::ctor(0, [cv, value, hints, all], 1);
-    v.set_scalar_field::<u8>(4, 0, safety);
-    v
+    Obj::<lean::DefinitionVal>::new(cv, value, hints, safety, all)
 }
 
 /// The `DefinitionSafety` of the definition `c` as [`definition_val`] takes it.
@@ -3531,66 +3544,62 @@ pub(super) fn retain_preliminary<C: Core>(rt: &mut Rt<H<C>>, n: Name, info: Stat
 /// An interrupted theorem supplies a signature but no ConstantInfo
 /// until its owner resumes it. Only a mapped theorem has a lazy root.
 fn encode_constant_terms<C: Core>(h: &mut H<C>, c: &Const, ty: Obj, value: Option<Obj>) -> Option<Obj> {
-    let name = super::syntax::lean_name_owned(h, c.name).erase();
+    let name = super::syntax::lean_name_owned(h, c.name);
     let lps = names(h, &c.lparams);
-    let cv = Obj::ctor(0, [name, lps, ty], 0);
+    let ty = ty.downcast::<lean::Expr>().expect("a Lean.Expr");
+    let cv = Obj::<lean::ConstantVal>::new(name, lps, ty);
     let all1 = |h: &mut H<C>| names(h, c.all());
-    let (tag, val) = match &c.kind {
-        Kind::Axiom => {
-            let mut v = Obj::ctor(0, [cv], 1);
-            v.set_scalar_field::<u8>(1, 0, c.unsafe_ as u8);
-            (0, v)
-        }
+    let info = match &c.kind {
+        Kind::Axiom => Obj::<lean::ConstantInfo>::axiom_info(Obj::<lean::AxiomVal>::new(cv, c.unsafe_)),
         Kind::Def { hints, .. } => {
             let all = all1(h);
-            (1, definition_val(cv, value.expect("a definition's value"), *hints, all, definition_safety(c)))
+            let value = value.expect("a definition's value").downcast::<lean::Expr>().expect("a Lean.Expr");
+            Obj::<lean::ConstantInfo>::defn_info(definition_val(cv, value, *hints, all, definition_safety(c)))
         }
-        Kind::Thm { value: thm_val, .. } => match value {
-            Some(v) => (2, Obj::ctor(0, [cv, v, all1(h)], 0)),
-            // A lazy proof: a lazy value root in the real `TheoremVal`.
-            None => {
-                let source = thm_val.source()?;
-                let root = super::lazy_value::make(h, source, super::lazy_value::THEOREM);
-                (2, Obj::ctor(0, [cv, root, all1(h)], 0))
-            }
-        },
+        Kind::Thm { value: thm_val, .. } => {
+            let v = match value {
+                Some(v) => v.downcast::<lean::Expr>().expect("a Lean.Expr"),
+                // A lazy proof: a lazy value root in the real `TheoremVal`.
+                None => {
+                    let source = thm_val.source()?;
+                    super::lazy_value::make(h, source, super::lazy_value::THEOREM)
+                        .downcast::<lean::Expr>()
+                        .expect("a lazy Lean.Expr")
+                }
+            };
+            Obj::<lean::ConstantInfo>::thm_info(Obj::<lean::TheoremVal>::new(cv, v, all1(h)))
+        }
         Kind::Opaque { .. } => {
-            let mut v = Obj::ctor(0, [cv, value.expect("an opaque constant's value"), all1(h)], 1);
-            v.set_scalar_field::<u8>(3, 0, c.unsafe_ as u8);
-            (3, v)
+            let v = value.expect("an opaque constant's value").downcast::<lean::Expr>().expect("a Lean.Expr");
+            Obj::<lean::ConstantInfo>::opaque_info(Obj::<lean::OpaqueVal>::new(cv, v, c.unsafe_, all1(h)))
         }
-        Kind::Quot(k) => {
-            let mut v = Obj::ctor(0, [cv], 1);
-            v.set_scalar_field::<u8>(1, 0, *k);
-            (4, v)
-        }
+        Kind::Quot(k) => Obj::<lean::ConstantInfo>::quot_info(Obj::<lean::QuotVal>::new(cv, *k)),
         Kind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested } => {
             let (all, ctors) = (names(h, all), names(h, ctors));
-            let mut v = Obj::ctor(0, [cv, nat(*nparams), nat(*nindices), all, ctors, nat(*nnested)], 3);
-            v.set_scalar_field::<u8>(6, 0, *is_rec as u8);
-            v.set_scalar_field::<u8>(6, 1, c.unsafe_ as u8);
-            v.set_scalar_field::<u8>(6, 2, *reflexive as u8);
-            (5, v)
+            Obj::<lean::ConstantInfo>::induct_info(Obj::<lean::InductiveVal>::new(
+                cv, nat(*nparams), nat(*nindices), all, ctors, nat(*nnested), *is_rec, c.unsafe_, *reflexive,
+            ))
         }
         Kind::Ctor { induct, cidx, nparams, nfields } => {
-            let induct = super::syntax::lean_name_owned(h, *induct).erase();
-            let mut v = Obj::ctor(0, [cv, induct, nat(*cidx), nat(*nparams), nat(*nfields)], 1);
-            v.set_scalar_field::<u8>(5, 0, c.unsafe_ as u8);
-            (6, v)
+            let induct = super::syntax::lean_name_owned(h, *induct);
+            Obj::<lean::ConstantInfo>::ctor_info(Obj::<lean::ConstructorVal>::new(
+                cv, induct, nat(*cidx), nat(*nparams), nat(*nfields), c.unsafe_,
+            ))
         }
         Kind::Rec { all, nparams, nindices, nmotives, nminors, rules, k } => {
-            let rules: Vec<Obj> = rules.iter().map(|r| {
-                let ctor = super::syntax::lean_name_owned(h, r.ctor).erase();
-                Obj::ctor(0, [ctor, nat(r.nfields), expr(h, r.rhs).erase()], 0)
+            let rules: Vec<Obj<lean::RecursorRule>> = rules.iter().map(|r| {
+                let ctor = super::syntax::lean_name_owned(h, r.ctor);
+                let rhs = expr(h, r.rhs).downcast::<lean::Expr>().expect("a Lean.Expr");
+                Obj::<lean::RecursorRule>::new(ctor, nat(r.nfields), rhs)
             }).collect();
             let all = names(h, all);
-            let mut v = Obj::ctor(0, [cv, all, nat(*nparams), nat(*nindices), nat(*nmotives), nat(*nminors), Obj::list(rules.into_iter())], 2);
-            v.set_scalar_field::<u8>(7, 0, *k as u8);
-            v.set_scalar_field::<u8>(7, 1, c.unsafe_ as u8);
-            (7, v)
+            let rules = Obj::<lean_rt::view::List<lean::RecursorRule>>::list_of(rules.into_iter());
+            Obj::<lean::ConstantInfo>::rec_info(Obj::<lean::RecursorVal>::new(
+                cv, all, nat(*nparams), nat(*nindices), nat(*nmotives), nat(*nminors), rules, *k, c.unsafe_,
+            ))
         }
     };
-    Some(Obj::ctor(tag, [val], 0))
+    Some(info.erase())
 }
 
 /// An environment (borrowed), checked once ([`Env::of`]) to be an `Environment` (13 fields, a base of two kernel
@@ -4250,10 +4259,11 @@ pub(super) fn publish_congr_kinds<C: Core>(rt: &mut Rt<H<C>>, state: CoreRef<'_>
                     p
                 }
             };
-            let env_ext = p.field(0);
+            let env_ext = p.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_env_extension().erase();
             let version = exts_version(checked.exts())?;
             let st = env_state(rt, env_ext, version, checked)?;
-            let mut tree = st.ref_handle().field(1).downcast::<lean::TreeImpl<lean::Name, Any>>().map_err(Trap)?;
+            let ps = st.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+            let mut tree = ps.state().downcast::<lean::TreeImpl<lean::Name, Any>>().map_err(Trap)?;
             let mut found = false;
             while let lean::TreeImplView::Inner(node) = tree.view() {
                 match n.borrow().quick_cmp(node.k()) {
@@ -4946,13 +4956,15 @@ impl Exts {
         for rec in removed {
             let Some(es) = cached_record_entries(self, rec) else { continue; };
             for k in 0..es.ref_handle().array_size() {
-                names.insert(name_key(es.ref_handle().array_get(k).field(0)));
+                let pair = es.ref_handle().array_get(k).downcast::<lean_rt::view::Prod<lean::Name, Any>>().expect("record entry pair");
+                names.insert(NameKey::of(pair.fst()));
             }
             // The names stay theirs while the set holds them.
             entries.push(es);
         }
         self.states.layered_bases.keys().copied().filter(|i| self.states.applied.get(i).is_some_and(|(p, taken)| {
-            earliest_resumed.is_some_and(|id| id <= *taken) || names.contains(&name_key(p.ref_handle().field(1)))
+            let ext_name = p.ref_handle().downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().expect("a PersistentEnvExtension").name();
+            earliest_resumed.is_some_and(|id| id <= *taken) || names.contains(&NameKey::of(ext_name))
         }) || first_scope_op.is_some_and(|first| self.states.scope_seen.get(i).is_some_and(|&seen| seen > first))).collect()
     }
 
@@ -5133,11 +5145,12 @@ fn retired_view<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State, seen: usize) -> 
     visible.sort_by_key(|r| r.id);
     let module = rt.elab().module;
     let env_root = environment(rt, module)?;
-    let st = add_record_entries(rt, &p, s.ref_handle().field(1).to_owned(), env_root.ref_handle(), &visible, None)?;
-    let view = if st.borrow().same(s.ref_handle().field(1)) {
+    let ps = s.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+    let st = add_record_entries(rt, &p, ps.state().to_owned(), env_root.ref_handle(), &visible, None)?;
+    let view = if st.borrow().same(ps.state()) {
         s.clone()
     } else {
-        State::from(Obj::ctor(0, [s.ref_handle().field(0).to_owned(), st], 0))
+        State::from(Obj::<lean::PersistentEnvExtensionState<Any, Any>>::new(ps.imported_entries().to_owned(), st).erase())
     };
     rt.host.exts.retired_views.insert((i, seen), (s.clone(), revision, view.clone()));
     Ok(view)
@@ -5158,7 +5171,7 @@ pub(super) fn some(o: O) -> O {
 
 /// `some o`.
 pub(super) fn some_obj(o: Obj) -> Obj {
-    Obj::ctor(1, [o], 0)
+    Obj::<lean_rt::view::Opt<Any>>::some(o).erase()
 }
 
 /// A constant retained across an isolated environment's temporary cache lifetime.
@@ -5511,10 +5524,10 @@ fn find_form_miss<C: Core>(
             Ok(m.env().pending_theorem(i).cloned())
         })?;
         if let Some(c) = signature {
-            let name = super::syntax::lean_name_owned(&mut rt.host, c.name).erase();
+            let name = super::syntax::lean_name_owned(&mut rt.host, c.name);
             let lps = names(&mut rt.host, &c.lparams);
-            let ty = expr(&mut rt.host, c.ty).erase();
-            let sig = Obj::ctor(0, [name, lps, ty], 0);
+            let ty = expr(&mut rt.host, c.ty).downcast::<lean::Expr>().expect("a Lean.Expr");
+            let sig = Obj::<lean::ConstantVal>::new(name, lps, ty).erase();
             let result = if matches!(form, Form::Async) {
                 helper_obj(rt, rt.host.fns.pending_theorem_info, [env.get().to_owned(), sig])?
             } else { sig };
@@ -5933,13 +5946,17 @@ pub(super) fn csimp_smap_in<C: Core>(
         }
     };
     let st = persistent_state_default_in(rt, pext, checked_env)?;
-    // SimpleScopedEnvExtension State = ScopedEnvExtension.State: field 0 = stateStack (List (Entry))
-    let stack = st.borrow().field(0);
-    if stack.is_scalar() {
+    let Ok(ss) = st.borrow().downcast::<lean::ScopedStateStack<Any, Any, Any>>() else {
         return Ok(None);
-    }
-    // stack.head = ScopedEntry { state : CSimp.State, ... }; CSimp.State = { map : SMap Name Entry, thmNames : NameSet }
-    let csimp_state = stack.field(0).field(0);
+    };
+    let Some((head, _)) = ss.state_stack().uncons() else {
+        return Ok(None);
+    };
+    let Ok(head) = head.erase().downcast::<lean::ScopedState<Any>>() else {
+        return Ok(None);
+    };
+    // CSimp.State = { map : SMap Name Entry, thmNames : NameSet }
+    let csimp_state = head.state();
     let smap = csimp_state.field(0);
     match smap.downcast::<lean::SMap<lean::Name, Any>>() {
         Ok(m) => Ok(Some(m.to_owned())),
@@ -5976,13 +5993,21 @@ pub(super) fn is_ctor_in_env<C: Core>(
             if let Some(i) = rt.host.exts.find_memo.get(name_any, bindings, public, generation) {
                 let entry = &rt.host.exts.find_memo.entries[i];
                 let v = entry.value.ref_handle();
-                return Ok(Some(!v.is_scalar() && v.obj_tag() == 6));
+                if v.is_scalar() {
+                    return Ok(Some(false));
+                }
+                if let Ok(ci) = v.downcast::<lean::ConstantInfo>() {
+                    return Ok(Some(matches!(ci.view(), lean::ConstantInfoView::CtorInfo(_))));
+                }
+                return Ok(None);
             }
         }
     }
     let res = find_constant(rt, checked_env, name_any)?;
-    let b = res.borrow();
-    Ok(Some(!b.is_scalar() && b.field(0).obj_tag() == 6))
+    let Ok(opt) = res.borrow().downcast::<lean_rt::view::Opt<lean::ConstantInfo>>() else {
+        return Ok(None);
+    };
+    Ok(Some(opt.get().is_some_and(|ci| matches!(ci.view(), lean::ConstantInfoView::CtorInfo(_)))))
 }
 
 /// `ConstructorVal.numParams` if `name` is a constructor in `env`: `Some(Some(n))` for a constructor,
@@ -6013,25 +6038,27 @@ pub(super) fn ctor_num_params_in_env<C: Core>(
             if let Some(i) = rt.host.exts.find_memo.get(name_any, bindings, public, generation) {
                 let entry = &rt.host.exts.find_memo.entries[i];
                 let v = entry.value.ref_handle();
-                if v.is_scalar() || v.obj_tag() != 6 {
+                if v.is_scalar() {
                     return Ok(Some(None));
                 }
-                let Ok(cv) = v.field(0).downcast::<lean::ConstructorVal>() else {
+                let Ok(ci) = v.downcast::<lean::ConstantInfo>() else {
                     return Ok(None);
                 };
-                return Ok(Some(cv.num_params().to_machine::<usize>()));
+                return Ok(Some(match ci.view() {
+                    lean::ConstantInfoView::CtorInfo(c) => c.val().num_params().to_machine::<usize>(),
+                    _ => None,
+                }));
             }
         }
     }
     let res = find_constant(rt, checked_env, name_any)?;
-    let b = res.borrow();
-    if b.is_scalar() || b.field(0).obj_tag() != 6 {
-        return Ok(Some(None));
-    }
-    let Ok(cv) = b.field(0).field(0).downcast::<lean::ConstructorVal>() else {
+    let Ok(opt) = res.borrow().downcast::<lean_rt::view::Opt<lean::ConstantInfo>>() else {
         return Ok(None);
     };
-    Ok(Some(cv.num_params().to_machine::<usize>()))
+    Ok(Some(opt.get().and_then(|ci| match ci.view() {
+        lean::ConstantInfoView::CtorInfo(c) => c.val().num_params().to_machine::<usize>(),
+        _ => None,
+    })))
 }
 
 /// Whether `name` exists in `env` (`None` for non-engine environments).
@@ -6251,22 +6278,19 @@ pub(super) fn is_instance_in_env<C: Core>(
     }
     let checked = async_mode.unbox() == 0;
     let v = if checked { checked_exts_version(rt, checked_env.get())? } else { exts_version(checked_env.exts())? };
-    let ext_base = pext.field(0);
+    let ext_base = pext_typed.to_env_extension().erase();
     let check_state = |rt: &mut Rt<H<C>>, st: Ref<'_>| -> R<bool> {
-        let stack = st.field(0);
-        if stack.is_scalar() {
+        let ss = st.downcast::<lean::ScopedStateStack<Any, Any, Any>>().map_err(Trap)?;
+        let Some((head, _)) = ss.state_stack().uncons() else {
             return Ok(false);
-        }
-        let instance_names = stack
-            .field(0)
-            .field(0)
-            .field(1)
-            .downcast::<lean::DeclKeyedMap<lean::Name, lean::MetaInstanceEntry>>()
-            .map_err(Trap)?;
-        super::simp::trie::map::decl_keyed_name_contains(rt, instance_names, name)
+        };
+        let head = head.erase().downcast::<lean::ScopedState<Any>>().map_err(Trap)?;
+        let instances = head.state().downcast::<lean::MetaInstances>().map_err(Trap)?;
+        super::simp::trie::map::decl_keyed_name_contains(rt, instances.instance_names(), name)
     };
     let s = env_state(rt, ext_base, v, checked_env)?;
-    Ok(Some(check_state(rt, s.ref_handle().field(1))?))
+    let ps = s.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+    Ok(Some(check_state(rt, ps.state())?))
 }
 
 /// If `name` is a constructor in `env`, returns `Some(Some(ctor_val))`;
@@ -7068,8 +7092,9 @@ fn current_module_idx<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>, exporting:
 
 /// `looksLikeCodegenName`: whether Lean looks for `n` (borrowed) among the names of compiled code before it does among the constants.
 fn looks_like_codegen_name(n: Ref<'_>) -> bool {
-    if n.is_scalar() || n.obj_tag() != 1 { return false; }
-    let part = n.field(1).bytes();
+    let Ok(n) = n.downcast::<lean::Name>() else { return false; };
+    let lean::NameView::Str(s) = n.view() else { return false; };
+    let part = s.str().as_str().as_bytes();
     matches!(part, b"_boxed" | b"_redArg") || ["_closed_", "_lam_", "_elambda", "_cstage"].iter().any(|kind| part.starts_with(kind.as_bytes()))
 }
 
@@ -7323,8 +7348,10 @@ impl ImportedLookup {
     fn index(self) -> R<Option<usize>> {
         match self {
             Self::Native(entry) => Ok(entry.map(|e| e.position)),
-            Self::Lean(val) if val.borrow().is_scalar() => Ok(None),
-            Self::Lean(val) => Ok(val.borrow().field(0).field(1).downcast::<lean_rt::view::Nat>().map_err(Trap)?.to_machine::<usize>()),
+            Self::Lean(val) => {
+                let opt = val.borrow().downcast::<lean_rt::view::Opt<lean_rt::view::Prod<Any, lean_rt::view::Nat>>>().map_err(Trap)?;
+                Ok(opt.get().and_then(|pair| pair.snd().to_machine::<usize>()))
+            }
         }
     }
 }
@@ -7939,7 +7966,7 @@ fn module_data_entries<S: AsRef<str>>(mut fields: Vec<(S, Ref<'static>)>) -> Ref
     fields.retain(|(ext, _)| ext.as_ref() != EXTRA_CONST_NAMES_EXT);
     fields.sort_unstable_by(|a, b| a.0.as_ref().cmp(b.0.as_ref()));
     Obj::array(fields.into_iter().map(|(ext, es)| {
-        Obj::ctor(0, [Obj::<lean::Name>::of_str(ext.as_ref()).erase(), es.to_owned()], 0)
+        Obj::pair(Obj::<lean::Name>::of_str(ext.as_ref()).erase(), es.to_owned()).erase()
     })).persist()
 }
 
@@ -8417,7 +8444,7 @@ fn kernel_refusal<C: Core>(rt: &mut Rt<H<C>>, lctx: Ref<'_, lean::LocalContext>,
             super::kernel_exception::invalid_projection(rt, lctx, projection)?
         }
     };
-    Ok(Obj::ctor(0, [ex], 0))
+    Ok(Obj::<lean::Except<Any, Any>>::error(ex).erase())
 }
 
 /// Expose a projection under head beta/zeta and annotations without evaluating its operand.
@@ -8504,8 +8531,11 @@ fn kernel_query<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean::Lo
     });
     rt.elab().m.set_lctx(saved);
     Ok(match result? {
-        Ok(crate::kernel::Answer::Whnf(e)) => Obj::ctor(1, [expr(&mut rt.host, e).erase()], 0),
-        Ok(crate::kernel::Answer::IsDefEq(b)) => Obj::ctor(1, [Obj::scalar(usize::from(b))], 0),
+        Ok(crate::kernel::Answer::Whnf(e)) => {
+            let e = expr(&mut rt.host, e).downcast::<lean::Expr>().expect("a Lean.Expr");
+            Obj::<lean::Except<Any, lean::Expr>>::ok(e).erase()
+        }
+        Ok(crate::kernel::Answer::IsDefEq(b)) => Obj::<lean::Except<Any, Any>>::ok(Obj::scalar(usize::from(b))).erase(),
         Ok(crate::kernel::Answer::Checked) => return trap("kernel query: `Kernel.check` is `kernel_check`"),
         Err(e) => return kernel_refusal(rt, lctx, e),
     })
@@ -8554,7 +8584,10 @@ fn kernel_check_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean:
         eprintln!("[kernel] check {}", if result.is_ok() { "passed" } else { "rejected" });
     }
     Ok(match result? {
-        Ok(ty) => Obj::ctor(1, [expr(&mut rt.host, ty).erase()], 0),
+        Ok(ty) => {
+            let ty = expr(&mut rt.host, ty).downcast::<lean::Expr>().expect("a Lean.Expr");
+            Obj::<lean::Except<Any, lean::Expr>>::ok(ty).erase()
+        }
         Err(e) => return kernel_refusal(rt, lctx, e),
     })
 }
@@ -8680,11 +8713,9 @@ fn apply_realization_ext_replays<C: Core>(
     if replays.is_empty() {
         return Ok(env);
     }
-    let mut consts_list = Obj::scalar(0);
-    for &c in made.iter().rev() {
-        let cn = super::syntax::lean_name_owned(&mut rt.host, c).erase();
-        consts_list = Obj::ctor(1, [cn, consts_list], 0);
-    }
+    let consts_list = Obj::<lean_rt::view::List<lean::Name>>::list_of(
+        made.iter().map(|&c| super::syntax::lean_name_owned(&mut rt.host, c)),
+    ).erase();
     for r in replays {
         let checked = Env::of(env.borrow())?;
         if lean_states(checked.exts()) {
@@ -8708,7 +8739,7 @@ fn apply_realization_ext_replays<C: Core>(
 /// The index of an `EnvExtension` (borrowed).
 #[inline(always)]
 fn ext_idx(ext: Ref<'_>) -> usize {
-    ext.field(0).unbox()
+    ext.downcast::<lean::EnvExtension<Any>>().expect("an EnvExtension").idx().small().expect("extension index")
 }
 
 #[inline(always)]
@@ -8833,15 +8864,13 @@ pub(super) fn elaborator_exts_key<C: Core>(rt: &mut Rt<H<C>>, env_obj: Ref<'_>) 
         Some(ix) => ix,
         None => {
             let r = lean_rt::calls::pexts_ref(rt)?;
-            let pexts = r.borrow().get_owned().erase();
-            let pexts = pexts.borrow();
+            let pexts = r.borrow().get_owned();
             let mut found = [None; 4];
-            for k in 0..pexts.array_size() {
-                let p = pexts.array_get(k);
-                let name = name_text(p.field(1));
+            for p in pexts.borrow().iter() {
+                let name = name_text(p.name().erase());
                 for (slot, target) in found.iter_mut().zip(NAMES.iter()) {
                     if slot.is_none() && name == *target {
-                        *slot = Some(ext_idx(p.field(0)));
+                        *slot = Some(ext_idx(p.to_env_extension().erase()));
                     }
                 }
             }
@@ -8949,9 +8978,9 @@ pub(super) fn sync_pext_names<C: Core>(
     rt: &mut Rt<H<C>>, len: &mut usize, map: &mut FxHashMap<usize, (String, State)>,
 ) -> R<bool> {
     let r = lean_rt::calls::pexts_ref(rt)?;
-    let pexts = r.borrow().get_owned().erase();
+    let pexts = r.borrow().get_owned();
     let pexts = pexts.borrow();
-    let n = pexts.array_size();
+    let n = pexts.len();
     if n == *len {
         return Ok(false);
     }
@@ -8960,9 +8989,9 @@ pub(super) fn sync_pext_names<C: Core>(
         *len = 0;
     }
     for k in *len..n {
-        let p = pexts.array_get(k);
-        let i = ext_idx(p.field(0));
-        let name = p.field(1);
+        let p = pexts.get(k).expect("in-bounds pext");
+        let i = ext_idx(p.to_env_extension().erase());
+        let name = p.name().erase();
         map.insert(i, (name_text(name), State::of(name)));
     }
     *len = n;
@@ -9071,13 +9100,12 @@ fn changed_extensions_with<C: Core>(
     let idxs: Vec<usize> = rt.host.exts.versions[v - 1].keys().copied().filter(|&i| at(rt, v, i) != at(rt, v0, i)).collect();
     if idxs.is_empty() { return Ok(Vec::new()); }
     let r = lean_rt::calls::pexts_ref(rt)?;
-    let pexts = r.borrow().get_owned().erase();
+    let pexts = r.borrow().get_owned();
     let mut out = Vec::new();
-    for k in 0..pexts.borrow().array_size() {
-        let p = pexts.borrow().array_get(k);
-        let i = ext_idx(p.field(0));
+    for p in pexts.borrow().iter() {
+        let i = ext_idx(p.to_env_extension().erase());
         if idxs.contains(&i) {
-            let n = p.field(1);
+            let n = p.name().erase();
             out.push((name_text(n), State::of(n), i));
         }
     }
@@ -9214,21 +9242,25 @@ fn default_instance_pext<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> 
 
 fn default_instance_state_in<C: Core>(rt: &mut Rt<H<C>>, pext: Ref<'_>, env: Ref<'_>) -> R<Obj> {
     let checked = Env::resolve(rt, env)?;
-    let async_mode = pext.field(0).field(2);
+    let persistent = pext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+    let env_ext = persistent.to_env_extension();
+    let async_mode = env_ext.async_mode();
     if !lean_states(checked.exts()) {
         if let Some(state) = proof_extension_state(
-            rt, checked, pext.field(0), async_mode, Obj::<lean::Name>::anonymous_impl().borrow().erase(),
+            rt, checked, env_ext.erase(), async_mode, Obj::<lean::Name>::anonymous_impl().borrow().erase(),
         )? {
-            return Ok(state.ref_handle().field(1).field(1).to_owned());
+            let ps = state.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+            let pair = ps.state().downcast::<lean_rt::view::Prod<Any, Any>>().map_err(Trap)?;
+            return Ok(pair.snd().to_owned());
         }
         return simple_state_of(rt, pext, checked, async_mode);
     }
-    let persistent = pext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
     let s = lean_rt::calls::pext_get_state(
         rt, Obj::scalar(0), persistent, env.to_owned(),
-        persistent.to_env_extension().async_mode(), Obj::<lean::Name>::anonymous_impl(), false,
+        async_mode, Obj::<lean::Name>::anonymous_impl(), false,
     )?;
-    Ok(s.borrow().field(1).to_owned())
+    let pair = s.borrow().downcast::<lean_rt::view::Prod<Any, Any>>().map_err(Trap)?;
+    Ok(pair.snd().to_owned())
 }
 
 fn decode_default_instances<C: Core>(rt: &mut Rt<H<C>>, s: Ref<'_>) -> R<crate::info::DefaultInstanceView> {
@@ -9323,7 +9355,9 @@ fn namespaces_pext<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
 
 /// The persistent `EnvExtension` (`toEnvExtension`) for `Lean.namespacesExt`, if loaded.
 fn namespaces_ext_obj<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
-    Ok(namespaces_pext(rt)?.map(|p| p.field(0)))
+    Ok(namespaces_pext(rt)?.map(|p| {
+        p.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().expect("a PersistentEnvExtension").to_env_extension().erase()
+    }))
 }
 
 /// The namespaces that `env1` adds to `Lean.namespacesExt` beyond `env0_root`.
@@ -9835,7 +9869,7 @@ pub(super) fn same_built_state_opt<C: Core>(rt: &Rt<H<C>>, env: Ref<'_>, stamp: 
 
 /// The extension index of a `PersistentEnvExtension` (its embedded `EnvExtension` at field 0).
 pub(super) fn persistent_ext_idx(ext: Ref<'_>) -> usize {
-    ext_idx(ext.field(0))
+    ext_idx(ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().expect("a PersistentEnvExtension").to_env_extension().erase())
 }
 
 /// Whether `env` belongs to the currently active realization scope (so `exts.states.base` / `exts.versions` belong to it).
@@ -9950,7 +9984,7 @@ pub(super) fn built_state_view<C: Core>(rt: &mut Rt<H<C>>, ext: Ref, env: Ref) -
 
 /// The built state of a `PersistentEnvExtension` in the caller's environment.
 pub(super) fn built_persistent_state_view<C: Core>(rt: &mut Rt<H<C>>, ext: Ref, env: Ref) -> R<Option<Obj>> {
-    let embedded = ext.field(0);
+    let embedded = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_env_extension().erase();
     built_state_view(rt, embedded, env)
 }
 
@@ -9976,7 +10010,7 @@ fn ext_record_bucket_for<C: Core>(rt: &mut Rt<H<C>>, i: usize, p: Ref<'_>) -> u8
     if let Some(&b) = rt.host.exts.ext_record_buckets.get(&i) {
         return b;
     }
-    let name = name_text(p.field(1));
+    let name = name_text(p.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().expect("a PersistentEnvExtension").name().erase());
     let b = super::records::ext_record_bucket(&name);
     rt.host.exts.ext_record_buckets.insert(i, b);
     b
@@ -10047,11 +10081,12 @@ fn catch_up<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State) -> R<State> {
         let seen = rt.host.exts.states.scope_seen.get(&i).copied().unwrap_or(0);
         rt.host.exts.states.layered_bases.insert(i, LayeredBase::new(s.clone(), taken, seen));
     }
-    let st = add_record_entries(rt, &p, s.ref_handle().field(1).to_owned(), env_root.ref_handle(), &recs, Some(bucket_bit))?;
-    let out = if st.borrow().same(s.ref_handle().field(1)) {
+    let ps = s.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+    let st = add_record_entries(rt, &p, ps.state().to_owned(), env_root.ref_handle(), &recs, Some(bucket_bit))?;
+    let out = if st.borrow().same(ps.state()) {
         s
     } else {
-        let state = State::from(Obj::ctor(0, [s.ref_handle().field(0).to_owned(), st], 0));
+        let state = State::from(Obj::<lean::PersistentEnvExtensionState<Any, Any>>::new(ps.imported_entries().to_owned(), st).erase());
         install_state(rt, i, state, "catch_up")?
     };
     rt.host.exts.states.applied.insert(i, (p, last));
@@ -10061,8 +10096,9 @@ fn catch_up<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State) -> R<State> {
 /// The state `st` (owned) of the persistent extension `p` with the entries of the records `recs` for it added, each as
 /// Lean's `PersistentEnvExtension.addEntry` adds it, the records' entries encoded in `env` when not cached.
 fn add_record_entries<'r, C: Core>(rt: &mut Rt<H<C>>, p: &State, mut st: Obj, env: Ref<'_>, recs: impl IntoIterator<Item = &'r std::sync::Arc<super::Logged>>, bucket_bit: Option<u64>) -> R<Obj> {
-    let add = p.ref_handle().field(3).to_owned();
-    let ext_name_ref = p.ref_handle().field(1);
+    let p_view = p.ref_handle().downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+    let add = p_view.add_entry_fn().to_owned();
+    let ext_name_ref = p_view.name().erase();
     let mut ext_name_lazy: Option<String> = None;
     for rec in recs {
         if let Some(bit) = bucket_bit
@@ -10171,15 +10207,18 @@ fn sync_version<C: Core>(rt: &mut Rt<H<C>>, v: usize) -> R<()> {
         let es = record_entries(rt, env_root.ref_handle(), rec)?;
         for (i, p, through) in &held {
             if rec.id as usize <= *through { continue; }
-            let entries = entries_of(es.ref_handle(), p.ref_handle().field(1));
+            let p_view = p.ref_handle().downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+            let entries = entries_of(es.ref_handle(), p_view.name().erase());
             if entries.is_empty() { continue; }
             let s = rt.host.exts.versions[v - 1][i].clone();
-            let add = p.ref_handle().field(3).to_owned();
-            let mut st = s.ref_handle().field(1).to_owned();
+            let ps = s.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+            let add = p_view.add_entry_fn().to_owned();
+            let mut st = ps.state().to_owned();
             for e in entries {
                 st = rt.apply_obj(add.clone(), [st, e.to_owned()])?;
             }
-            let s = realize::version_state_value(rt, v, Obj::ctor(0, [s.ref_handle().field(0).to_owned(), st], 0))?;
+            let next_ps = Obj::<lean::PersistentEnvExtensionState<Any, Any>>::new(ps.imported_entries().to_owned(), st).erase();
+            let s = realize::version_state_value(rt, v, next_ps)?;
             undo.replaced(&rt.host.exts.versions[v - 1], *i);
             rt.host.exts.versions[v - 1].insert(*i, s);
         }
@@ -10225,7 +10264,7 @@ fn record_taker<C: Core>(rt: &mut Rt<H<C>>, i: usize) -> R<Option<(State, std::r
     if let Some(known) = rt.host.exts.record_takers.get(&i) { return Ok(known.clone()); }
     let taker = match persistent_ext(rt, i)? {
         Some(p) => {
-            let name = name_text(p.ref_handle().field(1));
+            let name = name_text(p.ref_handle().downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.name().erase());
             (super::file_build() && decoded(rt, &name)?).then(|| (p, std::rc::Rc::<str>::from(name)))
         }
         None => None,
@@ -10243,9 +10282,10 @@ fn name_text(n: Ref<'_>) -> String {
 /// extension's name and its entry), as the extension's state adds them.
 fn entries_of<'a>(es: Ref<'a>, name: Ref<'_>) -> Vec<Ref<'a>> {
     let Ok(name) = name.downcast::<lean::Name>() else { return Vec::new(); };
-    (0..es.array_size()).map(|k| es.array_get(k))
-        .filter(|r| r.field(0).downcast::<lean::Name>().is_ok_and(|n| lean_rt::name::eq(n, name)))
-        .map(|r| r.field(1))
+    (0..es.array_size())
+        .filter_map(|k| es.array_get(k).downcast::<lean_rt::view::Prod<lean::Name, Any>>().ok())
+        .filter(|pair| lean_rt::name::eq(pair.fst(), name))
+        .map(Ref::snd)
         .collect()
 }
 
@@ -10608,24 +10648,22 @@ fn ensure_scoped_descrs<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
         let (mut macro_decode, mut tactic_decode) = (None, None);
         let (mut macro_add, mut tactic_add) = (None, None);
         for k in 0..registered.borrow().array_size() {
-            let scoped = registered.borrow().array_get(k);
-            let descr = scoped.field(0);
-            let ext = scoped.field(1);
-            if let Ok(ext_name) = ext.field(1).downcast::<lean_rt::views::Name>() {
-                let ext_name = lean_rt::name::to_string(ext_name);
-                if ext_name == "Lean.Meta.instanceExtension" {
-                    inst_decode = Some(descr.field(2).addr());
-                } else if ext_name == "Lean.Meta.simpExtension" {
-                    simp_decode = Some(descr.field(2).addr());
-                } else if ext_name == "Lean.Elab.macroAttribute" {
-                    macro_decode = descr.field(2).closure_info().map(|(f, _, _)| f);
-                    macro_add = descr.field(5).closure_info().and_then(|(f, ar, fx)| (ar == 2 && fx == 0).then_some(f));
-                } else if ext_name == "Lean.Elab.Tactic.tacticElabAttribute" {
-                    tactic_decode = descr.field(2).closure_info().map(|(f, _, _)| f);
-                    tactic_add = descr.field(5).closure_info().and_then(|(f, ar, fx)| (ar == 2 && fx == 0).then_some(f));
-                }
+            let scoped = registered.borrow().array_get(k).downcast::<lean::ScopedEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+            let descr = scoped.descr();
+            let ext = scoped.ext();
+            let ext_name = lean_rt::name::to_string(ext.name());
+            if ext_name == "Lean.Meta.instanceExtension" {
+                inst_decode = Some(descr.field(2).addr());
+            } else if ext_name == "Lean.Meta.simpExtension" {
+                simp_decode = Some(descr.field(2).addr());
+            } else if ext_name == "Lean.Elab.macroAttribute" {
+                macro_decode = descr.field(2).closure_info().map(|(f, _, _)| f);
+                macro_add = descr.field(5).closure_info().and_then(|(f, ar, fx)| (ar == 2 && fx == 0).then_some(f));
+            } else if ext_name == "Lean.Elab.Tactic.tacticElabAttribute" {
+                tactic_decode = descr.field(2).closure_info().map(|(f, _, _)| f);
+                tactic_add = descr.field(5).closure_info().and_then(|(f, ar, fx)| (ar == 2 && fx == 0).then_some(f));
             }
-            descrs.insert(ext_idx(ext.field(0)), (State::of(descr), State::of(scoped)));
+            descrs.insert(ext_idx(ext.to_env_extension().erase()), (State::of(descr), State::of(scoped.erase())));
         }
         if inst_decode.is_some() && inst_decode == simp_decode {
             rt.host.exts.simple_scoped_decode = inst_decode;
@@ -10776,10 +10814,11 @@ fn ensure_scoped_imports<C: Core>(rt: &mut Rt<H<C>>, i: usize, p: Ref<'_>, descr
     if rt.host.exts.scoped_imports.contains_key(&i) {
         return Ok(());
     }
+    let p_view = p.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
     let [initial, decode, add] = scoped_globals(rt, descr).expect("a scoped global fold");
     const PARSER: &str = "Lean.Parser.parserExtension";
-    if rt.host.exts.parser_ext_idx.is_none() && name_text(p.field(1)) == PARSER
-        && lean_rt::name::eq_any(p.field(1), Obj::<lean::Name>::of_str(PARSER).borrow().erase())
+    if rt.host.exts.parser_ext_idx.is_none() && name_text(p_view.name().erase()) == PARSER
+        && lean_rt::name::eq(p_view.name(), Obj::<lean::Name>::of_str(PARSER).borrow())
     {
         rt.host.exts.parser_ext_idx = Some(i);
     }
@@ -10797,9 +10836,11 @@ fn ensure_scoped_imports<C: Core>(rt: &mut Rt<H<C>>, i: usize, p: Ref<'_>, descr
     init_descr.set(1, initial.to_owned());
     let out = lean_rt::calls::scoped_env_extension_mk_initial(rt, Erased, Erased, Erased, init_descr, Erased)?;
     let template = State::from(super::io_value(rt, out, "scoped extension initial state")?);
-    let t = template.ref_handle();
-    let (state, scoped) = (State::of(t.field(0).field(0).field(0)), State::of(t.field(1)));
-    let active = State::of(t.field(0).field(0).field(1));
+    let t = template.ref_handle().downcast::<lean::ScopedStateStack<Any, Any, Any>>().map_err(Trap)?;
+    let head = t.state_stack().uncons().ok_or_else(|| Trap("empty scoped template stack".into()))?.0
+        .erase().downcast::<lean::ScopedState<Any>>().map_err(Trap)?;
+    let (state, scoped) = (State::of(head.state()), State::of(t.scoped_entries().erase()));
+    let active = State::of(head.active_scopes().erase());
     let pure_closures = realize::is_immutable_graph(rt, state.ref_handle())
         && realize::is_immutable_graph(rt, scoped.ref_handle())
         && realize::is_immutable_graph(rt, active.ref_handle())
@@ -10846,7 +10887,8 @@ fn ensure_scoped_imports<C: Core>(rt: &mut Rt<H<C>>, i: usize, p: Ref<'_>, descr
 /// Lean's `ScopedEnvExtension.addImportedFn`: fold globals, decode the scoped entries against that
 /// completed accumulator, then finalize. A prefix can share the raw scoped entries across import views.
 fn scoped_state<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, descr: Ref<'_>, ctx: Ref<'_>, target: usize, mut image: impl FnMut(&mut Rt<H<C>>, usize, bool) -> R<Ref<'static>>) -> R<(State, ImportPurity)> {
-    let i = ext_idx(p.field(0));
+    let p_view = p.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+    let i = ext_idx(p_view.to_env_extension().erase());
     if let Some(state) = rt.host.exts.dependency_state_get((target, i)) {
         let purity = if realize::is_certified(rt, state.ref_handle()) { ImportPurity::Pure } else { ImportPurity::Unknown };
         return Ok((state, purity));
@@ -10880,7 +10922,7 @@ fn scoped_state<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, descr: Ref<'_>, ctx: Ref
                 }
                 ImportSource::Entries(m, private) => {
                     let (name, is_cold, ext_id, sparse) = ext_name_cache.get_or_insert_with(|| {
-                        let name = name_text(p.field(1));
+                        let name = name_text(p_view.name().erase());
                         let is_cold = is_cold_entry_ext(&name);
                         let ext_id = rt.host.exts.artifacts.ext_names.get(&name);
                         let sparse = if !is_cold && name != "Lean.IR.declMapExt" {
@@ -10976,39 +11018,41 @@ fn scoped_state<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, descr: Ref<'_>, ctx: Ref
             pure = false;
         }
         for k in 0..entries.array_size() {
-            let entry = entries.array_get(k);
-            if entry.obj_tag() != 0 {
-                let identity = *identity_scoped_decode.get_or_insert_with(|| {
-                    let is_id = is_identity_import_m_decode(rt, of_olean);
-                    if let Some(imp) = rt.host.exts.scoped_imports.get_mut(&i) {
-                        imp.identity_scoped_decode = Some(is_id);
-                    }
-                    is_id
-                });
-                let alpha = entry.field(1);
-                // Keep insertion order even when only some keyed entries have been decoded.
-                // A cache miss can fail, so run it only after the global fold succeeds.
-                let ready = if !deferred.borrow().is_scalar() {
-                    None
-                } else if identity {
-                    Some(alpha.to_owned())
-                } else if keyed {
-                    rt.host.exts.cached_keyed_decodes.get(&(i, alpha.addr())).cloned().map(State::into_obj)
-                } else {
-                    None
-                };
-                if let Some(beta) = ready {
-                    if pure && !identity && !realize::is_certified(rt, beta.borrow()) { pure = false; }
-                    scoped = match maps::scoped_entries_insert(scoped, entry.field(0).to_owned(), beta) {
-                        Ok(next) => next,
-                        Err((s, ns, b)) => helper_obj(rt, insert, [s, ns, b])?,
+            let entry = entries.array_get(k).downcast::<lean::ScopedEntry<Any>>().map_err(Trap)?;
+            let alpha = match entry.view() {
+                lean::ScopedEntryView::Scoped(sc) => {
+                    let identity = *identity_scoped_decode.get_or_insert_with(|| {
+                        let is_id = is_identity_import_m_decode(rt, of_olean);
+                        if let Some(imp) = rt.host.exts.scoped_imports.get_mut(&i) {
+                            imp.identity_scoped_decode = Some(is_id);
+                        }
+                        is_id
+                    });
+                    let alpha = sc.field1();
+                    // Keep insertion order even when only some keyed entries have been decoded.
+                    // A cache miss can fail, so run it only after the global fold succeeds.
+                    let ready = if !deferred.borrow().is_scalar() {
+                        None
+                    } else if identity {
+                        Some(alpha.to_owned())
+                    } else if keyed {
+                        rt.host.exts.cached_keyed_decodes.get(&(i, alpha.addr())).cloned().map(State::into_obj)
+                    } else {
+                        None
                     };
-                } else {
-                    deferred = Obj::<lean_rt::view::List<Any>>::cons(entry.to_owned(), deferred);
+                    if let Some(beta) = ready {
+                        if pure && !identity && !realize::is_certified(rt, beta.borrow()) { pure = false; }
+                        scoped = match maps::scoped_entries_insert(scoped, sc.field0().erase().to_owned(), beta) {
+                            Ok(next) => next,
+                            Err((s, ns, b)) => helper_obj(rt, insert, [s, ns, b])?,
+                        };
+                    } else {
+                        deferred = Obj::<lean_rt::view::List<Any>>::cons(entry.erase().to_owned(), deferred);
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let alpha = entry.field(0);
+                lean::ScopedEntryView::Global(g) => g.field0(),
+            };
             if let Some((view, seen)) = parser.as_mut() {
                 if alpha.obj_tag() < 3 {
                     state = super::parser_ext::add_parser_entry_direct(rt, &add, state, alpha, seen)?;
@@ -11119,7 +11163,11 @@ fn scoped_state<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, descr: Ref<'_>, ctx: Ref
     super::simp::trie::lazy::seal(rt)?;
     let entries: Vec<_> = deferred.borrow().iter().collect();
     for entry in entries.into_iter().rev() {
-        let alpha = entry.field(1);
+        let entry = entry.downcast::<lean::ScopedEntry<Any>>().map_err(Trap)?;
+        let lean::ScopedEntryView::Scoped(sc) = entry.view() else {
+            return Err(Trap("expected scoped entry in deferred list".into()));
+        };
+        let alpha = sc.field1();
         let beta = if keyed && let Some(cached) = rt.host.exts.cached_keyed_decodes.get(&(i, alpha.addr())).cloned() {
             if pure && !realize::is_certified(rt, cached.ref_handle()) { pure = false; }
             cached.into_obj()
@@ -11137,25 +11185,32 @@ fn scoped_state<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, descr: Ref<'_>, ctx: Ref
             }
             decoded
         };
-        scoped = match maps::scoped_entries_insert(scoped, entry.field(0).to_owned(), beta) {
+        scoped = match maps::scoped_entries_insert(scoped, sc.field0().erase().to_owned(), beta) {
             Ok(next) => next,
             Err((s, ns, b)) => helper_obj(rt, insert, [s, ns, b])?,
         };
     }
     let finalize = descr.field(6).to_owned();
-    let active = template.ref_handle().field(0).field(0).field(1).downcast::<lean::TreeImpl<lean::Name, Any>>().map_err(Trap)?.to_owned();
+    let t_ss = template.ref_handle().downcast::<lean::ScopedStateStack<Any, Any, Any>>().map_err(Trap)?;
+    let active = t_ss.state_stack().uncons().ok_or_else(|| Trap("empty scoped template stack".into()))?.0
+        .erase().downcast::<lean::ScopedState<Any>>().map_err(Trap)?.active_scopes().to_owned();
     let finalized: Obj = rt.apply_obj(finalize, [state])?;
     if pure && (lean_rt::obj::impure_epoch() != epoch || lean_rt::obj::global_has_impure()) {
         pure = false;
     }
-    let stack = Obj::<lean::ScopedState<Any>>::new(finalized.clone(), active, true, false, Obj::array_of(std::iter::empty())).erase();
-    let state_stack = Obj::ctor(1, [stack.clone(), Obj::scalar(0)], 0);
-    let state = State::from(Obj::ctor(0, [state_stack.clone(), scoped.clone(), Obj::scalar(0)], 0));
+    let stack = Obj::<lean::ScopedState<Any>>::new(finalized.clone(), active, true, false, Obj::array_of(std::iter::empty()));
+    let state_stack = Obj::<lean_rt::view::List<lean::ScopedState<Any>>>::cons(stack.clone(), Obj::list_of(std::iter::empty()));
+    let scoped_typed = scoped.downcast::<lean::SMap<lean::Name, lean::PersistentArray<Any>>>().map_err(Trap)?;
+    let state = State::from(Obj::<lean::ScopedStateStack<Any, Any, Any>>::new(
+        state_stack.clone(),
+        scoped_typed.clone(),
+        Obj::list_of(std::iter::empty()),
+    ).erase());
     if pure {
         realize::certify_pure_root(rt, finalized.borrow());
-        realize::certify_pure_root(rt, stack.borrow());
-        realize::certify_pure_root(rt, state_stack.borrow());
-        realize::certify_pure_root(rt, scoped.borrow());
+        realize::certify_pure_root(rt, stack.borrow().erase());
+        realize::certify_pure_root(rt, state_stack.borrow().erase());
+        realize::certify_pure_root(rt, scoped_typed.borrow().erase());
     }
     if !is_parser_ext {
         if in_lane {
@@ -11331,26 +11386,29 @@ fn scoped_parser_state<C: Core>(
                 }
                 let cell_ctx = if escaped_safe { lean_rt::obj::ESCAPED_CONTEXT } else { cur_ctx };
                 for k in 0..entries.array_size() {
-                    let entry = entries.array_get(k);
-                    if entry.obj_tag() != 0 {
-                        deferred = Obj::<lean_rt::view::List<Any>>::cons(entry.to_owned(), deferred);
-                        continue;
-                    }
-                    let alpha = entry.field(0);
-                    let tag = alpha.obj_tag();
-                    if tag < 3 {
-                        let res = super::parser_ext::add_entry_core(
-                            state,
-                            alpha.downcast::<lean::ParserExtensionEntry>().map_err(Trap)?,
-                            Some(&mut seen),
-                        )?;
-                        state = match res {
-                            Ok(next_st) => next_st,
-                            Err(_) => return Ok(None),
-                        };
-                        if tag == 2 {
-                            let c = alpha.downcast::<lean::ParserOLeanEntry>().map_err(Trap)?;
-                            if let lean::ParserOLeanEntryView::Category(cat) = c.view() {
+                    let entry = entries.array_get(k).downcast::<lean::ScopedEntry<Any>>().map_err(Trap)?;
+                    let alpha = match entry.view() {
+                        lean::ScopedEntryView::Scoped(_) => {
+                            deferred = Obj::<lean_rt::view::List<Any>>::cons(entry.erase().to_owned(), deferred);
+                            continue;
+                        }
+                        lean::ScopedEntryView::Global(g) => g.field0(),
+                    };
+                    let p_entry = alpha.downcast::<lean::ParserOLeanEntry>().map_err(Trap)?;
+                    match p_entry.view() {
+                        lean::ParserOLeanEntryView::Token(_)
+                        | lean::ParserOLeanEntryView::Kind(_)
+                        | lean::ParserOLeanEntryView::Category(_) => {
+                            let res = super::parser_ext::add_entry_core(
+                                state,
+                                alpha.downcast::<lean::ParserExtensionEntry>().map_err(Trap)?,
+                                Some(&mut seen),
+                            )?;
+                            state = match res {
+                                Ok(next_st) => next_st,
+                                Err(_) => return Ok(None),
+                            };
+                            if let lean::ParserOLeanEntryView::Category(cat) = p_entry.view() {
                                 let (next_cv, _) = super::parser_ext::insert_empty_category(
                                     cat_view,
                                     cat.cat_name(),
@@ -11359,38 +11417,38 @@ fn scoped_parser_state<C: Core>(
                                 );
                                 cat_view = next_cv;
                             }
+                            continue;
                         }
-                        continue;
+                        lean::ParserOLeanEntryView::Parser(pe) => {
+                            let (parser, thunk_addr) = super::parser_ext::mk_lazy_imported_parser(
+                                lazy_fns,
+                                env_pub,
+                                opts_pub,
+                                aliases.borrow().erase(),
+                                cat_view.borrow().erase(),
+                                pe.decl_name().erase(),
+                                pe.first_tokens().erase(),
+                                cell_ctx,
+                            );
+                            if escaped_safe {
+                                escaped_thunk_addrs.push(thunk_addr);
+                            }
+                            let res = super::parser_ext::add_parser_direct(
+                                state,
+                                pe.cat_name(),
+                                pe.decl_name(),
+                                pe.leading(),
+                                parser,
+                                pe.first_tokens(),
+                                pe.prio(),
+                            )?;
+                            state = match res {
+                                Ok(next_st) => next_st,
+                                Err(_) => return Ok(None),
+                            };
+                            has_thunks = true;
+                        }
                     }
-                    let p_entry = alpha.downcast::<lean::ParserOLeanEntry>().map_err(Trap)?;
-                    let lean::ParserOLeanEntryView::Parser(pe) = p_entry.view() else { unreachable!() };
-                    let (parser, thunk_addr) = super::parser_ext::mk_lazy_imported_parser(
-                        lazy_fns,
-                        env_pub,
-                        opts_pub,
-                        aliases.borrow().erase(),
-                        cat_view.borrow().erase(),
-                        pe.decl_name().erase(),
-                        pe.first_tokens().erase(),
-                        cell_ctx,
-                    );
-                    if escaped_safe {
-                        escaped_thunk_addrs.push(thunk_addr);
-                    }
-                    let res = super::parser_ext::add_parser_direct(
-                        state,
-                        pe.cat_name(),
-                        pe.decl_name(),
-                        pe.leading(),
-                        parser,
-                        pe.first_tokens(),
-                        pe.prio(),
-                    )?;
-                    state = match res {
-                        Ok(next_st) => next_st,
-                        Err(_) => return Ok(None),
-                    };
-                    has_thunks = true;
                 }
             }
         }
@@ -11419,26 +11477,29 @@ fn scoped_parser_state<C: Core>(
             }
             let cell_ctx = if escaped_safe { lean_rt::obj::ESCAPED_CONTEXT } else { cur_ctx };
             for k in 0..entries.array_size() {
-                let entry = entries.array_get(k);
-                if entry.obj_tag() != 0 {
-                    deferred = Obj::<lean_rt::view::List<Any>>::cons(entry.to_owned(), deferred);
-                    continue;
-                }
-                let alpha = entry.field(0);
-                let tag = alpha.obj_tag();
-                if tag < 3 {
-                    let res = super::parser_ext::add_entry_core(
-                        state,
-                        alpha.downcast::<lean::ParserExtensionEntry>().map_err(Trap)?,
-                        Some(&mut seen),
-                    )?;
-                    state = match res {
-                        Ok(next_st) => next_st,
-                        Err(_) => return Ok(None),
-                    };
-                    if tag == 2 {
-                        let c = alpha.downcast::<lean::ParserOLeanEntry>().map_err(Trap)?;
-                        if let lean::ParserOLeanEntryView::Category(cat) = c.view() {
+                let entry = entries.array_get(k).downcast::<lean::ScopedEntry<Any>>().map_err(Trap)?;
+                let alpha = match entry.view() {
+                    lean::ScopedEntryView::Scoped(_) => {
+                        deferred = Obj::<lean_rt::view::List<Any>>::cons(entry.erase().to_owned(), deferred);
+                        continue;
+                    }
+                    lean::ScopedEntryView::Global(g) => g.field0(),
+                };
+                let p_entry = alpha.downcast::<lean::ParserOLeanEntry>().map_err(Trap)?;
+                match p_entry.view() {
+                    lean::ParserOLeanEntryView::Token(_)
+                    | lean::ParserOLeanEntryView::Kind(_)
+                    | lean::ParserOLeanEntryView::Category(_) => {
+                        let res = super::parser_ext::add_entry_core(
+                            state,
+                            alpha.downcast::<lean::ParserExtensionEntry>().map_err(Trap)?,
+                            Some(&mut seen),
+                        )?;
+                        state = match res {
+                            Ok(next_st) => next_st,
+                            Err(_) => return Ok(None),
+                        };
+                        if let lean::ParserOLeanEntryView::Category(cat) = p_entry.view() {
                             let (next_cv, _) = super::parser_ext::insert_empty_category(
                                 cat_view,
                                 cat.cat_name(),
@@ -11447,11 +11508,58 @@ fn scoped_parser_state<C: Core>(
                             );
                             cat_view = next_cv;
                         }
+                        continue;
                     }
-                    continue;
+                    lean::ParserOLeanEntryView::Parser(pe) => {
+                        let (parser, thunk_addr) = super::parser_ext::mk_lazy_imported_parser(
+                            lazy_fns,
+                            env_pub,
+                            opts_pub,
+                            aliases.borrow().erase(),
+                            cat_view.borrow().erase(),
+                            pe.decl_name().erase(),
+                            pe.first_tokens().erase(),
+                            cell_ctx,
+                        );
+                        if escaped_safe {
+                            escaped_thunk_addrs.push(thunk_addr);
+                        }
+                        let res = super::parser_ext::add_parser_direct(
+                            state,
+                            pe.cat_name(),
+                            pe.decl_name(),
+                            pe.leading(),
+                            parser,
+                            pe.first_tokens(),
+                            pe.prio(),
+                        )?;
+                        state = match res {
+                            Ok(next_st) => next_st,
+                            Err(_) => return Ok(None),
+                        };
+                        has_thunks = true;
+                    }
                 }
-                let p_entry = alpha.downcast::<lean::ParserOLeanEntry>().map_err(Trap)?;
-                let lean::ParserOLeanEntryView::Parser(pe) = p_entry.view() else { unreachable!() };
+            }
+        }
+        (state, cat_view, deferred)
+    };
+    let _ = add;
+    let mut scoped = initial_scoped;
+    let deferred_entries: Vec<_> = deferred.borrow().iter().collect();
+    for entry in deferred_entries.into_iter().rev() {
+        let entry = entry.downcast::<lean::ScopedEntry<Any>>().map_err(Trap)?;
+        let lean::ScopedEntryView::Scoped(sc) = entry.view() else {
+            return Err(Trap("expected scoped entry in parser deferred list".into()));
+        };
+        let alpha = sc.field1();
+        let p_entry = alpha.downcast::<lean::ParserOLeanEntry>().map_err(Trap)?;
+        let beta = match p_entry.view() {
+            lean::ParserOLeanEntryView::Token(_)
+            | lean::ParserOLeanEntryView::Kind(_)
+            | lean::ParserOLeanEntryView::Category(_) => alpha.to_owned(),
+            lean::ParserOLeanEntryView::Parser(pe) => {
+                let cell_ctx = if escaped_safe { lean_rt::obj::ESCAPED_CONTEXT } else { cur_ctx };
                 let (parser, thunk_addr) = super::parser_ext::mk_lazy_imported_parser(
                     lazy_fns,
                     env_pub,
@@ -11462,63 +11570,22 @@ fn scoped_parser_state<C: Core>(
                     pe.first_tokens().erase(),
                     cell_ctx,
                 );
+                has_thunks = true;
                 if escaped_safe {
                     escaped_thunk_addrs.push(thunk_addr);
+                    escaped_deferred_parsers.push(parser.clone());
                 }
-                let res = super::parser_ext::add_parser_direct(
-                    state,
-                    pe.cat_name(),
-                    pe.decl_name(),
+                Obj::<lean::ParserExtensionEntry>::parser(
+                    pe.cat_name().to_owned(),
+                    pe.decl_name().to_owned(),
                     pe.leading(),
                     parser,
-                    pe.first_tokens(),
-                    pe.prio(),
-                )?;
-                state = match res {
-                    Ok(next_st) => next_st,
-                    Err(_) => return Ok(None),
-                };
-                has_thunks = true;
+                    pe.prio().to_owned(),
+                ).erase()
             }
-        }
-        (state, cat_view, deferred)
-    };
-    let _ = add;
-    let mut scoped = initial_scoped;
-    let deferred_entries: Vec<_> = deferred.borrow().iter().collect();
-    for entry in deferred_entries.into_iter().rev() {
-        let alpha = entry.field(1);
-        let beta = if alpha.obj_tag() < 3 {
-            alpha.to_owned()
-        } else {
-            let p_entry = alpha.downcast::<lean::ParserOLeanEntry>().map_err(Trap)?;
-            let lean::ParserOLeanEntryView::Parser(pe) = p_entry.view() else { unreachable!() };
-            let cell_ctx = if escaped_safe { lean_rt::obj::ESCAPED_CONTEXT } else { cur_ctx };
-            let (parser, thunk_addr) = super::parser_ext::mk_lazy_imported_parser(
-                lazy_fns,
-                env_pub,
-                opts_pub,
-                aliases.borrow().erase(),
-                cat_view.borrow().erase(),
-                pe.decl_name().erase(),
-                pe.first_tokens().erase(),
-                cell_ctx,
-            );
-            has_thunks = true;
-            if escaped_safe {
-                escaped_thunk_addrs.push(thunk_addr);
-                escaped_deferred_parsers.push(parser.clone());
-            }
-            Obj::<lean::ParserExtensionEntry>::parser(
-                pe.cat_name().to_owned(),
-                pe.decl_name().to_owned(),
-                pe.leading(),
-                parser,
-                pe.prio().to_owned(),
-            ).erase()
         };
         let ep = lean_rt::obj::impure_epoch();
-        scoped = match maps::scoped_entries_insert(scoped, entry.field(0).to_owned(), beta) {
+        scoped = match maps::scoped_entries_insert(scoped, sc.field0().erase().to_owned(), beta) {
             Ok(next) => next,
             Err((s, ns, b)) => helper_obj(rt, insert, [s, ns, b])?,
         };
@@ -11528,21 +11595,28 @@ fn scoped_parser_state<C: Core>(
         }
     }
     let finalize = descr.field(6).to_owned();
-    let active = template.ref_handle().field(0).field(0).field(1).downcast::<lean::TreeImpl<lean::Name, Any>>().map_err(Trap)?.to_owned();
+    let t_ss = template.ref_handle().downcast::<lean::ScopedStateStack<Any, Any, Any>>().map_err(Trap)?;
+    let active = t_ss.state_stack().uncons().ok_or_else(|| Trap("empty scoped template stack".into()))?.0
+        .erase().downcast::<lean::ScopedState<Any>>().map_err(Trap)?.active_scopes().to_owned();
     let ep = lean_rt::obj::impure_epoch();
     let finalized: Obj = rt.apply_obj(finalize, [state.erase()])?;
     if lean_rt::obj::impure_epoch() != ep || lean_rt::obj::global_has_impure() {
         all_pure = false;
         escaped_safe = false;
     }
-    let stack = Obj::<lean::ScopedState<Any>>::new(finalized.clone(), active, true, false, Obj::array_of(std::iter::empty())).erase();
-    let state_stack = Obj::ctor(1, [stack.clone(), Obj::scalar(0)], 0);
-    let out_state = State::from(Obj::ctor(0, [state_stack.clone(), scoped.clone(), Obj::scalar(0)], 0));
+    let stack = Obj::<lean::ScopedState<Any>>::new(finalized.clone(), active, true, false, Obj::array_of(std::iter::empty()));
+    let state_stack = Obj::<lean_rt::view::List<lean::ScopedState<Any>>>::cons(stack.clone(), Obj::list_of(std::iter::empty()));
+    let scoped_typed = scoped.downcast::<lean::SMap<lean::Name, lean::PersistentArray<Any>>>().map_err(Trap)?;
+    let out_state = State::from(Obj::<lean::ScopedStateStack<Any, Any, Any>>::new(
+        state_stack.clone(),
+        scoped_typed.clone(),
+        Obj::list_of(std::iter::empty()),
+    ).erase());
     let purity = if !has_thunks && all_pure {
         realize::certify_pure_root(rt, finalized.borrow());
-        realize::certify_pure_root(rt, stack.borrow());
-        realize::certify_pure_root(rt, state_stack.borrow());
-        realize::certify_pure_root(rt, scoped.borrow());
+        realize::certify_pure_root(rt, stack.borrow().erase());
+        realize::certify_pure_root(rt, state_stack.borrow().erase());
+        realize::certify_pure_root(rt, scoped_typed.borrow().erase());
         ImportPurity::Pure
     } else if escaped_safe {
         // Track every created thunk cell address before certifying roots into `Objects::escaped` /
@@ -11690,7 +11764,7 @@ fn source_map_dep_state<C: Core>(
         s.clone()
     } else {
         // prefix == 0 (only reached when `kind` is `None`): empty stage-2 state via `addImportedFn #[], ctx`.
-        let add_imp = p.field(2).to_owned();
+        let add_imp = p.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.add_imported_fn().to_owned();
         let empty = Persistent::empty_array().get().to_owned();
         let out = rt.apply_obj(add_imp, [empty, ctx.to_owned(), Obj::scalar(0)])?;
         let base = State::from(est_value_obj(rt, out, name)?);
@@ -11726,7 +11800,9 @@ fn source_map_dep_state<C: Core>(
                 Err(_) => return Err(Trap(format!("unexpected state or entry shape for {name}"))),
             }
         } else {
-            let f = add_entry.get_or_insert_with(|| p.field(3).to_owned());
+            let f = add_entry.get_or_insert_with(|| {
+                p.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().expect("a PersistentEnvExtension").add_entry_fn().to_owned()
+            });
             if pure && !checked_add_entry_imm {
                 checked_add_entry_imm = true;
                 if !realize::is_immutable_graph(rt, f.borrow()) {
@@ -12195,7 +12271,7 @@ fn build_indirect_mod_use_state(ordered: Ref<'_>) -> Option<Obj> {
         Obj::small(size),
         Obj::array_of(buckets.into_iter()),
     );
-    Some(Obj::ctor(0, [Obj::scalar(0), raw.erase()], 0))
+    Some(Obj::pair(Obj::<lean_rt::view::List<Any>>::list_of(std::iter::empty()).erase(), raw.erase()).erase())
 }
 
 fn indirect_mod_use_ext_state<C: Core>(
@@ -12431,7 +12507,7 @@ fn cached_empty_import_state<C: Core>(
     if let Some(cached) = rt.host.exts.empty_import_states.get(&i) {
         return Ok(cached.clone());
     }
-    let add = p.field(2).to_owned();
+    let add = p.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.add_imported_fn().to_owned();
     let empty = Persistent::empty_array().get().to_owned();
     let out = rt.apply_obj(add, [empty, ctx, Obj::scalar(0)])?;
     let st = State::from(est_value_obj(rt, out, &format!("the state of {name}"))?);
@@ -12536,7 +12612,7 @@ fn spec_cache_ext_state<C: Core>(
     }
     non_empty.sort_unstable_by_key(|&(k, _)| k);
     let ordered = Obj::array(non_empty.into_iter().map(|(_, a)| a));
-    let add = p.field(2).to_owned();
+    let add = p.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.add_imported_fn().to_owned();
     let out = rt.apply_obj(add, [ordered, ctx, Obj::scalar(0)])?;
     let st = State::from(est_value_obj(rt, out, &format!("the state of {SPEC_CACHE_EXT}"))?);
     rt.host.exts.imported_states.insert(key, st.clone());
@@ -12544,12 +12620,14 @@ fn spec_cache_ext_state<C: Core>(
 }
 
 fn build_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<ImportState> {
+    let ext_view = ext.downcast::<lean::EnvExtension<Any>>().map_err(Trap)?;
     let i = ext_idx(ext);
     let p = persistent_ext(rt, i)?;
     // An environment imported without its extensions (`importModules` without `loadExts`): each persistent one's
     // initial state with its imported entries, as `setImportedEntries` leaves it before `finalizePersistentExtensions`.
     if let Some(p) = &p && !realize::extensions_loaded(rt) {
-        let name = name_text(p.ref_handle().field(1));
+        let p_view = p.ref_handle().downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+        let name = name_text(p_view.name().erase());
         let module = rt.elab().module;
         let entries = header_entries(rt, module, &name, |main| main)?;
         let payload = imported_extension_state(rt, ext, entries)?;
@@ -12557,11 +12635,12 @@ fn build_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<ImportState> {
     }
     let Some(p) = p else {
         rt.host.exts.states.initial.insert(i);
-        let out = rt.apply_obj(ext.field(1).to_owned(), [Obj::scalar(0)])?;
+        let out = rt.apply_obj(ext_view.mk_initial().to_owned(), [Obj::scalar(0)])?;
         let payload = State::from(est_value_obj(rt, out, "the initial state of an environment extension")?);
         return Ok(ImportState { entries: None, payload, scoped_layer: None, is_scoped: false, previous: None, purity: ImportPurity::Unknown });
     };
-    let name = name_text(p.ref_handle().field(1));
+    let p_view = p.ref_handle().downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+    let name = name_text(p_view.name().erase());
     if rt.trace_frames {
         eprintln!("[ext] building {name} (extension {i})");
     }
@@ -12654,7 +12733,7 @@ fn build_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<ImportState> {
             // uses the same module sequence as its importedEntries and the environment header.
             let key = (module.0, i);
             if !rt.host.exts.imported_states.contains_key(&key) {
-                let add = p.ref_handle().field(2).to_owned();
+                let add = p_view.add_imported_fn().to_owned();
                 let ordered = lean_entries(rt, module, i, EntrySource::Declarations, &name, image_table.present(), |rt, m| Ok(visible_image_entries(rt, m, &image_table)), &build)?;
                 let out = rt.apply_obj(add, [ordered, ctx.clone(), Obj::scalar(0)])?;
                 let st = est_value_obj(rt, out, &format!("the state of {name}"))?;
@@ -12673,7 +12752,7 @@ fn build_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<ImportState> {
                     LastingField::Persistent(visible_image_entries(rt, m, &image_table).unwrap_or_else(Persistent::empty_array))
                 }).collect();
                 let entries = OrderedEntries::new(fields, true);
-                let add = p.ref_handle().field(2).to_owned();
+                let add = p_view.add_imported_fn().to_owned();
                 let out = rt.apply_obj(add, [entries.array.to_obj(), ctx.clone(), Obj::scalar(0)])?;
                 State::from(est_value_obj(rt, out, &format!("the state of {name}"))?)
             };
@@ -12720,7 +12799,7 @@ fn build_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<ImportState> {
                     Err(_) => return Err(Trap(format!("unexpected state or entry shape for {name}"))),
                 }
             } else {
-                let f = add_entry.get_or_insert_with(|| p.ref_handle().field(3).to_owned());
+                let f = add_entry.get_or_insert_with(|| p_view.add_entry_fn().to_owned());
                 if pure && !checked_add_entry_imm {
                     checked_add_entry_imm = true;
                     if !realize::is_immutable_graph(rt, f.borrow()) {
@@ -12759,7 +12838,7 @@ fn build_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<ImportState> {
             rt.host.exts.states.replay_local.insert(i);
             // An image's entries are persistent.
             let entries = visible_image_entries(rt, m, &image_table).unwrap_or_else(Persistent::empty_array).get();
-            let add = p.ref_handle().field(3).to_owned();
+            let add = p_view.add_entry_fn().to_owned();
             for k in 0..entries.array_size() {
                 let entry = entries.array_get(k);
                 let tag = matches!(name.as_str(), "Lean.auxRecExt" | "_private.Lean.AuxRecursor.0.Lean.sparseCasesOnExt"
@@ -12776,7 +12855,7 @@ fn build_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<ImportState> {
         purity = ImportPurity::Unknown;
         // Import folds stay shared; grind's derived view must not retain the replay's hidden theorem.
         // Discard this view at the declaration boundary, even when this target has no grind rules.
-        let ext_name = p.ref_handle().field(1).downcast::<lean::Name>().map_err(Trap)?;
+        let ext_name = p_view.name();
         let out = lean_rt::calls::grind_visible_state(rt, env_root.clone().into_obj(), ext_name, st, Erased)?;
         let pair = super::io_value(rt, out, "visible grind extension state")?;
         if pair.borrow().fst().unbox() != 0 { rt.host.exts.states.replay_local.insert(i); }
@@ -12786,7 +12865,8 @@ fn build_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<ImportState> {
     let payload = State::from(st);
     let lean = State::from(lean_entries(rt, module, i, EntrySource::Declarations, &name, image_table.present(), |rt, m| Ok(visible_image_entries(rt, m, &image_table)), &build)?);
     if !rt.host.exts.ordered_entries[&(module.0, i, EntrySource::Declarations)].immutable {
-        let whole = State::from(Obj::ctor(0, [lean.into_obj(), payload.into_obj()], 0));
+        let lean_arr = lean.into_obj().downcast::<lean_rt::view::Array<lean_rt::view::Array<Any>>>().map_err(Trap)?;
+        let whole = State::from(Obj::<lean::PersistentEnvExtensionState<Any, Any>>::new(lean_arr, payload.into_obj()).erase());
         return Ok(ImportState { entries: None, payload: whole, scoped_layer: None, is_scoped: false, previous: None, purity: ImportPurity::Unknown });
     }
     Ok(ImportState { entries: Some(lean), payload, scoped_layer, is_scoped: scoped.is_some(), previous: previous_state, purity })
@@ -13460,9 +13540,9 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
         let entries = record_entries(rt, env, &rec)?;
         let entries = entries.ref_handle();
         for j in 0..entries.array_size() {
-            let pair = entries.array_get(j);
-            let name = name_text(pair.field(0));
-            by_extension.entry(name).or_default().push(State::of(pair.field(1)));
+            let pair = entries.array_get(j).downcast::<lean_rt::view::Prod<lean::Name, Any>>().map_err(Trap)?;
+            let name = name_text(pair.fst().erase());
+            by_extension.entry(name).or_default().push(State::of(pair.snd()));
         }
     }
     let exts_ver = {
@@ -13502,7 +13582,8 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
             [out.field(0).to_owned(), out.field(1).to_owned(), out.field(2).to_owned()]
         } else if let Some(main_p) = summarized_extension(exporter, p.export_entries_fn()) {
             // The companion's own state is Unit. Its export depends on the main extension.
-            let main_ext = main_p.field(0);
+            let main_p = main_p.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+            let main_ext = main_p.to_env_extension().erase();
             let main_i = ext_idx(main_ext);
             let main_name = persistent_ext_name(rt, main_i)?.expect("main extension registered before its summary");
             let main_name = main_name.as_ref();
@@ -13512,13 +13593,14 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
                     continue;
                 };
                 let ctx = Obj::ctor(0, [env.to_owned(), Obj::scalar(0)], 0);
-                let init = rt.apply_obj(main_p.field(2).to_owned(), [empty_entries.clone().erase(), ctx, Obj::scalar(0)])?;
+                let init = rt.apply_obj(main_p.add_imported_fn().to_owned(), [empty_entries.clone().erase(), ctx, Obj::scalar(0)])?;
                 let mut main_state = est_value_obj(rt, init, "summary companion initial state")?;
-                let add_entry = main_p.field(3).to_owned();
+                let add_entry = main_p.add_entry_fn().to_owned();
                 for e in entries {
                     main_state = rt.apply_obj(add_entry.clone(), [main_state, e.ref_handle().to_owned()])?;
                 }
-                let ps = Obj::ctor(0, [empty_entries.clone().erase(), main_state], 0);
+                let empty_imp = Obj::<lean_rt::view::Array<lean_rt::view::Array<Any>>>::array_of(std::iter::empty());
+                let ps = Obj::<lean::PersistentEnvExtensionState<Any, Any>>::new(empty_imp, main_state).erase();
                 let checked = Env::of(env)?;
                 if lean_states(checked.exts()) {
                     lean_rt::calls::export_entries_unsafe(rt, env.to_owned(), summary_ext)?
@@ -13590,14 +13672,14 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
         if !is_module && name_str == "Lean.IR.declMapExt" {
             let [_, _, ir] = parts;
             if ir.borrow().array_size() > 0 {
-                legacy_ir.push((name_str.to_owned(), Obj::ctor(0, [ext_name.to_owned(), ir], 0)));
+                legacy_ir.push((name_str.to_owned(), Obj::pair(ext_name.to_owned(), ir).erase()));
             }
             continue;
         }
         let dst = if is_cold_entry_ext(name_str) { &mut cold_levels } else { &mut levels };
         for (level, es) in dst.iter_mut().zip(parts) {
             if es.borrow().array_size() > 0 {
-                level.push((name_str.to_owned(), Obj::ctor(0, [ext_name.to_owned(), es], 0)));
+                level.push((name_str.to_owned(), Obj::pair(ext_name.to_owned(), es).erase()));
             }
         }
     }
@@ -13667,8 +13749,9 @@ fn fast_compiler_export<C: Core>(
         _ => return Ok(None),
     };
     let checked_env = Env::of(env)?;
-    let env_ext = ext.field(0);
-    let async_mode = env_ext.field(2);
+    let pext = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+    let env_ext = pext.to_env_extension();
+    let async_mode = env_ext.async_mode();
     // `exportEntriesUnsafe` maps `.async _` -> `.sync`; `.mainOnly` (scalar 0) reads checked states.
     let v = if async_mode.is_scalar() && async_mode.unbox() == 0 {
         let ce = checked_exts(rt, env)?;
@@ -13679,65 +13762,56 @@ fn fast_compiler_export<C: Core>(
     } else {
         exts_ver
     };
-    let st = env_state(rt, env_ext, v, checked_env)?;
-    let payload = st.ref_handle().field(1);
+    let st = env_state(rt, env_ext.erase(), v, checked_env)?;
+    let payload = st.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?.state();
     let mut items: Vec<Obj> = Vec::new();
     match mode {
         Mode::IrList => {
-            let mut list = payload.field(0);
-            while !list.is_scalar() {
-                items.push(list.field(0).to_owned());
-                list = list.field(1);
+            let pair = payload.downcast::<lean_rt::view::Prod<lean_rt::view::List<lean::IrDecl>, Any>>().map_err(Trap)?;
+            for decl in pair.fst().iter() {
+                items.push(decl.erase().to_owned());
             }
-            items.sort_by(|a, b| lean_rt::name::name_quick_cmp(a.borrow().field(0), b.borrow().field(0)));
+            items.sort_by(|a, b| lean_rt::name::quick_cmp(ir_decl_name(a.borrow()), ir_decl_name(b.borrow())));
         }
         Mode::LcnfDeclMap => {
-            collect_phashmap_values(payload, &mut items);
-            items.sort_unstable_by(|a, b| {
-                lean_rt::name::name_quick_cmp(a.borrow().field(0).field(0), b.borrow().field(0).field(0))
-            });
+            let root = payload.downcast::<lean::PhmNode<Any, Any>>().map_err(Trap)?;
+            collect_phashmap_values(root, &mut items);
+            fn decl_name(d: Ref<'_>) -> Ref<'_, lean::Name> {
+                d.downcast::<lean::LcnfDecl>().expect("an LCNF.Decl").to_signature().name()
+            }
+            items.sort_unstable_by(|a, b| lean_rt::name::quick_cmp(decl_name(a.borrow()), decl_name(b.borrow())));
         }
         Mode::LcnfSigMap => {
-            collect_phashmap_values(payload, &mut items);
-            items.sort_unstable_by(|a, b| lean_rt::name::name_quick_cmp(a.borrow().field(0), b.borrow().field(0)));
+            let root = payload.downcast::<lean::PhmNode<Any, Any>>().map_err(Trap)?;
+            collect_phashmap_values(root, &mut items);
+            fn sig_name(d: Ref<'_>) -> Ref<'_, lean::Name> {
+                d.downcast::<lean::LcnfSignature>().expect("an LCNF.Signature").name()
+            }
+            items.sort_unstable_by(|a, b| lean_rt::name::quick_cmp(sig_name(a.borrow()), sig_name(b.borrow())));
         }
     }
     Ok(Some(Obj::array(items.into_iter())))
 }
 
 /// Collect all values stored in a Lean `PersistentHashMap` (`PHashMap`) into `out`.
-fn collect_phashmap_values(root: Ref<'_>, out: &mut Vec<Obj>) {
+fn collect_phashmap_values(root: Ref<'_, lean::PhmNode<Any, Any>>, out: &mut Vec<Obj>) {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
-        if node.is_scalar() {
-            continue;
-        }
-        match node.tag() {
-            0 => {
-                // `Node.entries (es : Array (Entry α β (Node α β)))`
-                let es = node.field(0);
-                let n = es.array_size();
-                for j in 0..n {
-                    let e = es.array_get(j);
-                    if e.is_scalar() {
-                        continue; // `Entry.null`
-                    }
-                    match e.tag() {
-                        0 => out.push(e.field(1).to_owned()), // `Entry.entry k v`
-                        1 => stack.push(e.field(0)),          // `Entry.ref child`
-                        _ => {}
+        match node.view() {
+            lean::PhmNodeView::Entries(n) => {
+                for e in n.es().iter() {
+                    match e.view() {
+                        lean::PhmEntryView::Null => {}
+                        lean::PhmEntryView::Entry(ent) => out.push(ent.val().to_owned()),
+                        lean::PhmEntryView::Ref(r) => stack.push(r.node()),
                     }
                 }
             }
-            1 => {
-                // `Node.collision (ks : Array α) (vs : Array β)`
-                let vs = node.field(1);
-                let n = vs.array_size();
-                for j in 0..n {
-                    out.push(vs.array_get(j).to_owned());
+            lean::PhmNodeView::Collision(c) => {
+                for v in c.vs().iter() {
+                    out.push(v.to_owned());
                 }
             }
-            _ => {}
         }
     }
 }
@@ -13892,8 +13966,8 @@ fn exported_axioms<C: Core>(rt: &mut Rt<H<C>>, module: Name, consts: &[Name], is
         let n = super::syntax::lean_name_owned(&mut rt.host, c);
         pairs.push((n, axs_arr));
     }
-    pairs.sort_unstable_by(|a, b| lean_rt::name::name_quick_cmp(a.0.borrow().erase(), b.0.borrow().erase()));
-    Ok(Obj::array(pairs.into_iter().map(|(n, axs)| Obj::ctor(0, [n.erase(), axs], 0))))
+    pairs.sort_unstable_by(|a, b| lean_rt::name::quick_cmp(a.0.borrow(), b.0.borrow()));
+    Ok(Obj::array(pairs.into_iter().map(|(n, axs)| Obj::pair(n.erase(), axs).erase())))
 }
 
 /// Walk `root` in left-to-right DFS order (matching `Expr.getUsedConstants` + `CollectAxioms.collect`),
@@ -14107,18 +14181,17 @@ fn axioms_of<C: Core>(rt: &mut Rt<H<C>>, ctx: &mut AxiomCtx<'_>, c: Name) -> R<(
     }
     if let Some(arr_ref) = imported_module_axioms_array(rt, ctx, c)? {
         let target = super::syntax::lean_name_owned(&mut rt.host, c);
-        let target_ref = target.borrow().erase();
         let mut lo = 0usize;
         let mut hi = arr_ref.array_size();
         let mut found_axs: Option<Ref<'static>> = None;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let pair = arr_ref.array_get(mid);
-            match lean_rt::name::name_quick_cmp(pair.field(0), target_ref) {
+            let pair = arr_ref.array_get(mid).downcast::<lean_rt::view::Prod<lean::Name, Any>>().map_err(Trap)?;
+            match lean_rt::name::quick_cmp(pair.fst(), target.borrow()) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
                 std::cmp::Ordering::Equal => {
-                    found_axs = Some(pair.field(1));
+                    found_axs = Some(pair.snd());
                     break;
                 }
             }
@@ -14183,14 +14256,14 @@ pub(super) fn lookup_ir_decl<'a>(decls: Ref<'a>, n: Ref<'_>) -> Option<Ref<'a>> 
     let (mut lo, mut hi) = (0, decls.array_size());
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        if lean_rt::name::name_quick_cmp(decls.array_get(mid).field(0), n) == std::cmp::Ordering::Less {
+        if lean_rt::name::name_quick_cmp(ir_decl_name(decls.array_get(mid)).erase(), n) == std::cmp::Ordering::Less {
             lo = mid + 1;
         } else {
             hi = mid;
         }
     }
     let d = (lo < decls.array_size()).then(|| decls.array_get(lo))?;
-    if NameRef::from_any(d.field(0)) != NameRef::from_any(n) {
+    if NameRef::from_any(ir_decl_name(d).erase()) != NameRef::from_any(n) {
         return None;
     }
     Some(d)
@@ -14354,15 +14427,13 @@ pub(super) fn register_dep_dup_fids<C: Core>(rt: &mut Rt<H<C>>) {
         let (mut ia, mut ib) = (0usize, 0usize);
         let (na, nb) = (da.len(), db.len());
         while ia < na && ib < nb {
-            let ka = da.get(ia).unwrap().erase().field(0);
-            let kb = db.get(ib).unwrap().erase().field(0);
-            match lean_rt::name::name_quick_cmp(ka, kb) {
+            let ka = ir_decl_name(da.get(ia).unwrap().erase());
+            let kb = ir_decl_name(db.get(ib).unwrap().erase());
+            match lean_rt::name::quick_cmp(ka, kb) {
                 std::cmp::Ordering::Less => ia += 1,
                 std::cmp::Ordering::Greater => ib += 1,
                 std::cmp::Ordering::Equal => {
-                    if let Ok(name) = ka.downcast::<lean::Name>()
-                        && let Some(f) = rt.find_name(name)
-                    {
+                    if let Some(f) = rt.find_name(ka) {
                         entries.push((f, a as usize, b as usize));
                     }
                     ia += 1;
@@ -14626,15 +14697,9 @@ pub fn visible_build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<R
 /// returning the persisted local `IR.Decl` if present.
 fn local_ir_decl_in_base(base: &ExtensionStates, ei: usize, name_typed: Ref<'_, lean::Name>, hash: u64) -> Option<Ref<'static>> {
     let st = base.get(&ei)?;
-    let st_ref = st.ref_handle();
-    if st_ref.is_scalar() || st_ref.num_objs() < 2 {
-        return None;
-    }
-    let decl_pair = st_ref.field(1);
-    if decl_pair.is_scalar() || decl_pair.num_objs() < 2 {
-        return None;
-    }
-    let local = decl_pair.field(1).downcast::<lean::PersistentHashMap<lean::Name, Any>>().ok()?;
+    let ps = st.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().ok()?;
+    let decl_pair = ps.state().downcast::<lean_rt::view::Prod<Any, Any>>().ok()?;
+    let local = decl_pair.snd().downcast::<lean::PersistentHashMap<lean::Name, Any>>().ok()?;
     let entry = super::phm::phm_find(local, hash, |other| {
         Ok::<_, std::convert::Infallible>(lean_rt::name::eq(name_typed, other))
     })
@@ -14650,7 +14715,7 @@ pub fn enclosing_local_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option
         return None;
     }
     let ext = compiler::ir_decl_map_ext(rt).ok()??;
-    let ei = ext_idx(ext.field(0));
+    let ei = ext_idx(ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().ok()?.to_env_extension().erase());
     let name_typed = n.downcast::<lean::Name>().ok()?;
     let hash = lean_rt::name::hash(name_typed);
     for scope in rt.host.exts.enclosing_scopes.iter().rev() {
@@ -14691,7 +14756,8 @@ pub(super) fn bind_isolated_closure_target<C: Core>(rt: &mut Rt<H<C>>, g: u32) -
     if cur == Name::ANON {
         return Ok(g);
     }
-    let decl_map_ei = compiler::cached_ir_decl_map_ext(rt).map(|ext| ext_idx(ext.field(0)));
+    let decl_map_ei = compiler::cached_ir_decl_map_ext(rt)
+        .map(persistent_ext_idx);
     let cur_decl_map_addr = decl_map_ei
         .and_then(|ei| rt.host.exts.states.base.get(&ei))
         .map_or(0, |st| st.ref_handle().addr());
@@ -14765,7 +14831,7 @@ fn bind_isolated_closure_target_inner<C: Core>(rt: &mut Rt<H<C>>, g: u32, cur: N
     };
     let g_name = g_name.lasting();
     let decl_map_ei = compiler::ir_decl_map_ext(rt)?
-        .map(|ext| ext_idx(ext.field(0)));
+        .map(persistent_ext_idx);
     let cur_decl_map_addr = decl_map_ei
         .and_then(|ei| rt.host.exts.states.base.get(&ei))
         .map_or(0, |st| st.ref_handle().addr());
@@ -14906,7 +14972,7 @@ fn index_ir_decls_owners<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId, part: &[(u16,
     let Some(ext_id) = rt.host.exts.artifacts.ext_names.get("Lean.IR.declMapExt") else { return };
     let Some(decls) = lookup_entry_part(part, ext_id) else { return };
     for k in 0..decls.array_size() {
-        let name = code_name_text(decls.array_get(k).field(0));
+        let name = code_name_text(ir_decl_name(decls.array_get(k)).erase());
         rt.host.exts.artifacts.ir_owners.insert(&name, id);
     }
     rt.host.exts.artifacts.owners_revision += 1;
@@ -15005,9 +15071,14 @@ fn ensure_ir_for_name<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>, key: IrNameKey, on
         return;
     }
     // Try walking prefixes of `n` (e.g., `Foo.bar._boxed` -> `Foo.bar`) to find its owning built module in O(1).
-    let mut cur = n;
-    while !cur.is_scalar() {
-        if let Some(native) = super::syntax::known_native_name(&mut rt.host, cur) {
+    let mut cur = n.downcast::<lean::Name>().ok();
+    while let Some(c) = cur {
+        let pre = match c.view() {
+            lean::NameView::Anonymous => break,
+            lean::NameView::Str(s) => s.pre(),
+            lean::NameView::Num(num) => num.pre(),
+        };
+        if let Some(native) = super::syntax::known_native_name(&mut rt.host, c.erase()) {
             if let Some(owner_mod) = rt.elab().m.module_of(native) {
                 let mod_id = rt.host.exts.module_id_by_name.get(&owner_mod).copied().or_else(|| {
                     let owner_name = rt.elab().m.st_ref().names.module_text(owner_mod);
@@ -15024,7 +15095,7 @@ fn ensure_ir_for_name<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>, key: IrNameKey, on
                 }
             }
         }
-        cur = cur.field(0);
+        cur = Some(pre);
     }
     // Fallback: map remaining unknown pending IR modules (scoped to `only_module`'s and any enclosing scopes' imports).
     let mut to_load: Vec<ModuleId> = match only_module.and_then(|m| rt.host.exts.headers.get(&m.0)) {
@@ -15308,10 +15379,8 @@ fn prepopulate_build_header_entries<C: Core>(rt: &mut Rt<H<C>>, module: &str, id
         // Common effective import flags: `exported = true`, `meta = false`, `phases = IrPhases::All`, `has_data = true`.
         let flags = (import_all as u8) | (1u8 << 1) | ((IrPhases::All as u8) << 3) | (1u8 << 5);
         if rt.host.exts.imported_modules.get(&(native, flags)).is_none() {
-            let import = import_obj(lean_name.clone().erase(), import_all, true, false);
-            let mut e = Obj::ctor(0, [import], 2);
-            e.set_scalar_field::<u8>(1, 0, IrPhases::All as u8);
-            e.set_scalar_field::<u8>(1, 1, 1);
+            let import = Obj::<lean::Import>::new(lean_name.clone(), import_all, true, false);
+            let e = Obj::<lean::EffectiveImport>::new(import, IrPhases::All as u8, true).erase();
             rt.host.exts.imported_modules.insert((native, flags), e.persist());
         }
     }
@@ -15377,12 +15446,12 @@ pub(crate) fn split_entries(entries: Ref<'_>, extract_decl_map: bool) -> (Obj, O
     let mut cold_exts = Vec::new();
     let mut decl_map: Vec<(String, Obj)> = Vec::new();
     for k in 0..entries.array_size() {
-        let pair = entries.array_get(k);
-        if pair.field(1).array_size() == 0 {
+        let pair = entries.array_get(k).downcast::<lean_rt::view::Prod<lean::Name, lean_rt::view::Array<Any>>>().expect("extension entry pair");
+        if pair.snd().is_empty() {
             continue;
         }
-        let name = name_text(pair.field(0));
-        let pair = pair.to_owned();
+        let name = name_text(pair.fst().erase());
+        let pair = pair.erase().to_owned();
         if extract_decl_map && name == "Lean.IR.declMapExt" {
             decl_map.push((name, pair));
         } else if is_cold_entry_ext(&name) {
@@ -15412,7 +15481,7 @@ pub fn stand_in_export<C: Core>(rt: &mut Rt<H<C>>, module: &str) -> Result<(O, O
 
 /// The entry [`EXTRA_CONST_NAMES_EXT`] of the names `names`.
 fn extra_names_entry(names: Obj) -> Obj {
-    Obj::ctor(0, [Obj::<lean::Name>::of_str(EXTRA_CONST_NAMES_EXT).erase(), names], 0)
+    Obj::pair(Obj::<lean::Name>::of_str(EXTRA_CONST_NAMES_EXT).erase(), names).erase()
 }
 
 /// The entries `entries` (borrowed) and after them `entry`.
@@ -15472,11 +15541,10 @@ pub(super) fn est_value<C: Core>(rt: &mut Rt<H<C>>, out: O, what: &str) -> R<O> 
 
 /// The value of the `EStateM.Result` `out`, or the trap of the `IO.Error` it threw building `what`.
 pub(in crate::elab::lean_meta) fn est_value_obj<C: Core>(rt: &mut Rt<H<C>>, out: Obj, what: &str) -> R<Obj> {
-    let v = out.borrow().field(0).to_owned();
-    if out.borrow().obj_tag() != 0 {
-        return io_error_trap_obj(rt, v, what);
+    match out.borrow().downcast::<lean::EstOut<Any, Any, Any>>().map_err(Trap)?.view() {
+        lean::EstOutView::Ok(ok) => Ok(ok.field0().to_owned()),
+        lean::EstOutView::Error(err) => io_error_trap_obj(rt, err.field0().to_owned(), what),
     }
-    Ok(v)
 }
 
 /// The trap of `IO.Error` `e` (owned), which building `what` threw.
@@ -15503,7 +15571,8 @@ fn persistent_ext_name<C: Core>(rt: &mut Rt<H<C>>, i: usize) -> R<Option<std::rc
         return Ok(Some(name.clone()));
     }
     let Some(p) = persistent_ext(rt, i)? else { return Ok(None) };
-    let name: std::rc::Rc<str> = std::rc::Rc::from(name_text(p.ref_handle().field(1)));
+    let p_view = p.ref_handle().downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+    let name: std::rc::Rc<str> = std::rc::Rc::from(name_text(p_view.name().erase()));
     rt.host.exts.persistent_ext_names.insert(i, name.clone());
     Ok(Some(name))
 }
@@ -15630,9 +15699,12 @@ fn ir_sources<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<std::rc::Rc<IrSourc
 /// Lean's `setImportedEntries` leaves the extension's initial state intact and installs the
 /// entries from each imported module. The ordinary declaration view separately runs `addImportedFn`.
 fn imported_extension_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, entries: State) -> R<State> {
-    let out = rt.apply_obj(ext.field(1).to_owned(), [Obj::scalar(0)])?;
+    let ext_view = ext.downcast::<lean::EnvExtension<Any>>().map_err(Trap)?;
+    let out = rt.apply_obj(ext_view.mk_initial().to_owned(), [Obj::scalar(0)])?;
     let initial = est_value_obj(rt, out, "the initial state of an environment extension")?;
-    Ok(State::from(Obj::ctor(0, [entries.into_obj(), initial.borrow().field(1).to_owned()], 0)))
+    let init_ps = initial.borrow().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+    let entries = entries.into_obj().downcast::<lean_rt::view::Array<lean_rt::view::Array<Any>>>().map_err(Trap)?;
+    Ok(State::from(Obj::<lean::PersistentEnvExtensionState<Any, Any>>::new(entries, init_ps.state().to_owned()).erase()))
 }
 
 /// The level chosen by `ImportedModule.serverData?` depends on the importing file and each
@@ -16179,7 +16251,8 @@ pub(crate) fn own_extension_version<C: Core>(rt: &mut Rt<H<C>>, objects: &mut su
 
 /// A new version of the states `exts` with extension `ext`'s state `s` (owned).
 fn set_version<C: Core>(rt: &mut Rt<H<C>>, exts: Ref<'_>, ext: Ref<'_>, s: Obj) -> R<Obj> {
-    let mode = ext.field(2);
+    let ext_view = ext.downcast::<lean::EnvExtension<Any>>().map_err(Trap)?;
+    let mode = ext_view.async_mode();
     if !mode.is_scalar() || mode.unbox() == 0 { rt.host.exts.checked_extensions.insert(ext_idx(ext)); }
     let v = exts_version(exts)?;
     sync_version(rt, v)?;
@@ -16193,7 +16266,8 @@ fn set_version<C: Core>(rt: &mut Rt<H<C>>, exts: Ref<'_>, ext: Ref<'_>, s: Obj) 
 fn set_owned_version<C: Core>(rt: &mut Rt<H<C>>, exts: Obj, ext: Ref<'_>, s: Obj) -> R<Obj> {
     let v = exts_version(exts.borrow())?;
     if v != 0 && v & (1 << 63) == 0 && exts.is_exclusive() {
-        let mode = ext.field(2);
+        let ext_view = ext.downcast::<lean::EnvExtension<Any>>().map_err(Trap)?;
+        let mode = ext_view.async_mode();
         if !mode.is_scalar() || mode.unbox() == 0 { rt.host.exts.checked_extensions.insert(ext_idx(ext)); }
         rt.host.exts.versions[v - 1].insert(ext_idx(ext), State::from(s));
         return Ok(exts);
@@ -16204,8 +16278,8 @@ fn set_owned_version<C: Core>(rt: &mut Rt<H<C>>, exts: Obj, ext: Ref<'_>, s: Obj
 /// Whether reading `env_ext : EnvExtension` while `env.isRecordingDeps` is set triggers Lean's `panicUnrecordedRead`.
 #[inline(always)]
 fn env_ext_unrecorded_disallowed(env_ext: Ref<'_>, gen_recorded: bool) -> bool {
-    // `EnvExtension`: field 5 is `genIdx? : Option Nat`, scalar `(6, 0)` is `logWrites : Bool`.
-    if !env_ext.field(5).is_scalar() { !gen_recorded } else { env_ext.scalar_field::<u8>(6, 0) == 0 }
+    let ext = env_ext.downcast::<lean::EnvExtension<Any>>().expect("an EnvExtension");
+    if ext.gen_idx().get().is_some() { !gen_recorded } else { !ext.log_writes() }
 }
 
 /// The asynchronous constant's own or inherited task in `EnvExtension.getStateUnsafe`.
@@ -16293,14 +16367,17 @@ fn proof_extension_state<C: Core>(
         let rec = crate::record::Record::from_value(&mut rt.elab().m.st().names, raw).map_err(Trap)?;
         if !super::records::record_could_target(&rec, &name) { continue; }
         let (entries, _) = super::records::native(rt, env.get(), &rec)?;
-        for entry in entries_of(entries.borrow().erase(), p.ref_handle().field(1)) {
+        let p_view = p.ref_handle().downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+        for entry in entries_of(entries.borrow().erase(), p_view.name().erase()) {
             let previous = match state.take() {
                 Some(st) => st,
                 None => env_state(rt, ext, exts_version(env.exts())?, env)?,
             };
-            let st = rt.apply_obj(p.ref_handle().field(3).to_owned(),
-                [previous.ref_handle().field(1).to_owned(), entry.to_owned()])?;
-            state = Some(State::from(Obj::ctor(0, [previous.ref_handle().field(0).to_owned(), st], 0)));
+            let prev_ps = previous.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+            let st = rt.apply_obj(p_view.add_entry_fn().to_owned(), [prev_ps.state().to_owned(), entry.to_owned()])?;
+            state = Some(State::from(
+                Obj::<lean::PersistentEnvExtensionState<Any, Any>>::new(prev_ps.imported_entries().to_owned(), st).erase(),
+            ));
         }
     }
     Ok(state)
@@ -16325,8 +16402,9 @@ fn branch_module_uses<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, ext: Ref<'_>, mo
     }
     let module = env_state(rt, ext, 0, env)?;
     let mut uses = |state: &State| -> R<Vec<(crate::elab::command_state::ModUse, Obj)>> {
-        let entries = state.ref_handle().field(1).field(0).downcast::<lean_rt::view::List<lean::ExtraModUse>>().map_err(Trap)?;
-        Ok(entries.iter().map(|e| {
+        let ps = state.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+        let pair = ps.state().downcast::<lean_rt::view::Prod<lean_rt::view::List<lean::ExtraModUse>, Any>>().map_err(Trap)?;
+        Ok(pair.fst().iter().map(|e| {
             ((native_name_ref(&mut rt.host, e.module()), e.is_exported(), e.is_meta()), e.erase().to_owned())
         }).collect())
     };
@@ -16346,11 +16424,16 @@ fn branch_module_uses<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, ext: Ref<'_>, mo
         // Neither instance is read.
         let instance = Obj::scalar(0);
         let none = lean_rt::calls::phm_empty(rt, Erased, Erased, instance.borrow(), instance.borrow())?;
-        let mut state = Obj::ctor(0, [Obj::scalar(0), none.erase()], 0);
+        let mut state = Obj::pair(Obj::<lean_rt::view::List<Any>>::list_of(std::iter::empty()).erase(), none.erase()).erase();
+        let descr_view = descr.ref_handle().downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+        let add_entry = descr_view.add_entry_fn().to_owned();
         for (_, entry) in entries.into_iter().rev() {
-            state = rt.apply_obj(descr.ref_handle().field(3).to_owned(), [state, entry])?;
+            state = rt.apply_obj(add_entry.clone(), [state, entry])?;
         }
-        Some(State::from(Obj::ctor(0, [whole.ref_handle().field(0).to_owned(), state], 0)))
+        let whole_ps = whole.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+        Some(State::from(
+            Obj::<lean::PersistentEnvExtensionState<Any, Any>>::new(whole_ps.imported_entries().to_owned(), state).erase(),
+        ))
     } else {
         None
     };
@@ -16665,8 +16748,9 @@ fn with_persistent_state_fast<C: Core, T>(
     if super::layers::selects_for_read(rt, env) { return None; }
     let retired_epoch = env.engine().then(|| env.epoch());
     with_env_state_fast(rt, ext_base, v, retired_epoch, |s| {
-        let r = s.field(1);
-        f(if simple { r.field(1) } else { r })
+        let ps = s.downcast::<lean::PersistentEnvExtensionState<Any, Any>>().expect("a PersistentEnvExtensionState");
+        let r = ps.state();
+        f(if simple { r.downcast::<lean_rt::view::Prod<Any, Any>>().expect("a SimplePersistentEnvExtension pair").snd() } else { r })
     })
 }
 
@@ -16684,13 +16768,14 @@ fn persistent_state_raw<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, 
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     let checked = async_mode.is_scalar() && async_mode.unbox() == 0;
     let v = if checked { checked_exts_version(rt, env.get())? } else { exts_version(env.exts())? };
-    env_state(rt, ext.field(0), v, env)
+    let ext_base = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_env_extension().erase();
+    env_state(rt, ext_base, v, env)
 }
 
 /// Read `PersistentEnvExtension.getState` using the extension's own default `asyncMode`
 /// (`ext.toEnvExtension.asyncMode`), matching `PersistentEnvExtension.getState` and `ScopedEnvExtension.getState`.
 pub(super) fn persistent_state_default_in<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>) -> R<Obj> {
-    let async_mode = ext.field(0).field(2);
+    let async_mode = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_env_extension().async_mode();
     persistent_state_in(rt, ext, env, async_mode)
 }
 
@@ -16757,27 +16842,32 @@ pub(super) fn persistent_state_in<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env:
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     let checked = async_mode.is_scalar() && async_mode.unbox() == 0;
     let v = if checked { checked_exts_version(rt, env.get())? } else { exts_version(env.exts())? };
-    let ext_base = ext.field(0);
+    let ext_base = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_env_extension().erase();
     if let Some(val) = persistent_state_fast(rt, ext_base, v, env, false) {
         return Ok(val);
     }
     let s = env_state(rt, ext_base, v, env)?;
-    Ok(s.ref_handle().field(1).to_owned())
+    let ps = s.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+    Ok(ps.state().to_owned())
 }
 
 lean_rt::prim! {
     fn persistent_state[C: Core](rt: H<C>, inst: Obj, ext: Ref, env: Obj, async_mode: Ref, async_decl: Obj, gen_recorded: u8) -> Obj {
         let checked_env = Env::resolve(rt, env.borrow())?;
+        let pext = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+        let ext_base = pext.to_env_extension().erase();
         let reported = !async_mode.is_scalar() && !async_consts::reports_no_states(checked_env);
-        let unrecorded = checked_env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), gen_recorded != 0);
+        let unrecorded = checked_env.is_recording_deps() && env_ext_unrecorded_disallowed(ext_base, gen_recorded != 0);
         if reported || unrecorded || lean_states(checked_env.exts()) {
             return rt.fallback_fn((inst, ext, env, async_mode, async_decl, gen_recorded));
         }
-        if let Some(state) = proof_extension_state(rt, checked_env, ext.field(0), async_mode, async_decl.borrow())? {
-            return Ok(state.ref_handle().field(1).to_owned());
+        if let Some(state) = proof_extension_state(rt, checked_env, ext_base, async_mode, async_decl.borrow())? {
+            let ps = state.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+            return Ok(ps.state().to_owned());
         }
-        if let Some(state) = branch_module_uses(rt, checked_env, ext.field(0), async_mode)? {
-            return Ok(state.ref_handle().field(1).to_owned());
+        if let Some(state) = branch_module_uses(rt, checked_env, ext_base, async_mode)? {
+            let ps = state.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+            return Ok(ps.state().to_owned());
         }
         persistent_state_in(rt, ext, checked_env, async_mode)
     }
@@ -16796,13 +16886,15 @@ pub(super) fn with_simple_state<C: Core, T>(
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     let checked = async_mode.is_scalar() && async_mode.unbox() == 0;
     let v = if checked { checked_exts_version(rt, env.get())? } else { exts_version(env.exts())? };
-    let ext_base = ext.field(0);
+    let ext_base = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_env_extension().erase();
     let mut f = Some(f);
     if let Some(res) = with_persistent_state_fast(rt, ext_base, v, env, true, |val| f.take().unwrap()(val)) {
         return res;
     }
     let s = env_state(rt, ext_base, v, env)?;
-    f.take().unwrap()(s.ref_handle().field(1).field(1))
+    let ps = s.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+    let pair = ps.state().downcast::<lean_rt::view::Prod<Any, Any>>().map_err(Trap)?;
+    f.take().unwrap()(pair.snd())
 }
 
 /// `SimplePersistentEnvExtension.getState`'s state of `ext` in `env` read in `async_mode`,
@@ -16811,28 +16903,36 @@ pub(super) fn simple_state_of<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     let checked = async_mode.is_scalar() && async_mode.unbox() == 0;
     let v = if checked { checked_exts_version(rt, env.get())? } else { exts_version(env.exts())? };
-    let ext_base = ext.field(0);
+    let ext_base = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_env_extension().erase();
     if let Some(val) = persistent_state_fast(rt, ext_base, v, env, true) {
         return Ok(val);
     }
     let s = env_state(rt, ext_base, v, env)?;
-    Ok(s.ref_handle().field(1).field(1).to_owned())
+    let ps = s.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+    let pair = ps.state().downcast::<lean_rt::view::Prod<Any, Any>>().map_err(Trap)?;
+    Ok(pair.snd().to_owned())
 }
 
 lean_rt::prim! {
     /// `SimplePersistentEnvExtension.getState._redArg`: the state.
     fn simple_state[C: Core](rt: H<C>, inst: Obj, ext: Ref, env: Obj, async_mode: Ref, async_decl: Obj) -> Obj {
         let checked_env = Env::resolve(rt, env.borrow())?;
+        let pext = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+        let ext_base = pext.to_env_extension().erase();
         let reported = !async_mode.is_scalar() && !async_consts::reports_no_states(checked_env);
-        let unrecorded = checked_env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), false);
+        let unrecorded = checked_env.is_recording_deps() && env_ext_unrecorded_disallowed(ext_base, false);
         if reported || unrecorded || lean_states(checked_env.exts()) {
             return rt.fallback_fn((inst, ext, env, async_mode, async_decl));
         }
-        if let Some(state) = proof_extension_state(rt, checked_env, ext.field(0), async_mode, async_decl.borrow())? {
-            return Ok(state.ref_handle().field(1).field(1).to_owned());
+        if let Some(state) = proof_extension_state(rt, checked_env, ext_base, async_mode, async_decl.borrow())? {
+            let ps = state.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+            let pair = ps.state().downcast::<lean_rt::view::Prod<Any, Any>>().map_err(Trap)?;
+            return Ok(pair.snd().to_owned());
         }
-        if let Some(state) = branch_module_uses(rt, checked_env, ext.field(0), async_mode)? {
-            return Ok(state.ref_handle().field(1).field(1).to_owned());
+        if let Some(state) = branch_module_uses(rt, checked_env, ext_base, async_mode)? {
+            let ps = state.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+            let pair = ps.state().downcast::<lean_rt::view::Prod<Any, Any>>().map_err(Trap)?;
+            return Ok(pair.snd().to_owned());
         }
         simple_state_of(rt, ext, checked_env, async_mode)
     }
@@ -16848,18 +16948,19 @@ lean_rt::prim! {
             return rt.fallback_fn((inst, ext, env, m, level));
         }
         let _meter = super::meters::enter(super::meters::Kind::Environment);
+        let ext_base = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_env_extension().erase();
         if checked.engine()
             && m.is_scalar()
             && let Some(self_idx) = rt.host.exts.lean_ir_self.as_ref().filter(|v| !v.suspended).map(|v| v.self_idx)
             && m.unbox() == self_idx
         {
-            let ei = ext_idx(ext.field(0));
+            let ei = ext_idx(ext_base);
             return lean_ir_self_entries(rt, ei, ext);
         }
         if checked.engine() && m.is_scalar() && super::file_build() {
             let module_idx = m.unbox();
             let server_view = (level != 0).then(|| exts.external_word()).flatten().and_then(|(k, v)| (k == K_SERVER_EXTS).then_some(v));
-            let ei = ext_idx(ext.field(0));
+            let ei = ext_idx(ext_base);
             let res = realize::with_environment(rt, checked, |rt| {
                 if let Some(view) = server_view {
                     single_module_server_entries(rt, view, ei, module_idx)
@@ -16877,12 +16978,13 @@ lean_rt::prim! {
         // Lean 4.37 marks `EnvExtension.getStateImpl` `@[inline]`, so `getModuleEntries._redArg`
         // indexes `exts` as a Lean `Array` directly and cannot run via `fallback_fn` on our
         // external extension state representation.
-        let s = state_from_array(rt, ext.field(0), exts)?;
-        let imported_entries = s.ref_handle().field(0);
+        let s = state_from_array(rt, ext_base, exts)?;
+        let ps = s.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+        let imported_entries = ps.imported_entries();
         if let Some(idx) = m.is_scalar().then(|| m.unbox())
-            && idx < imported_entries.array_size()
+            && let Some(arr) = imported_entries.get(idx)
         {
-            return Ok(imported_entries.array_get(idx).to_owned());
+            return Ok(arr.erase().to_owned());
         }
         Ok(empty_array().to_owned())
     }
@@ -16893,7 +16995,7 @@ lean_rt::prim! {
     /// building `irBaseExts` across every imported module.
     fn get_module_ir_entries[C: Core](rt: H<C>, inst: Obj, ext: Ref, env: Ref, m: Ref) -> Obj {
         let checked = Env::resolve(rt, env)?;
-        let ir_exts = checked.kernel().field(4);
+        let ir_exts = checked.kernel().downcast::<lean::KernelEnvironment>().map_err(Trap)?.ir_base_exts().erase();
         if lean_states(ir_exts) {
             return rt.fallback_fn((inst, ext, env, m));
         }
@@ -16905,6 +17007,7 @@ lean_rt::prim! {
         {
             return Ok(empty_array().to_owned());
         }
+        let ext_base = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_env_extension().erase();
         let active_scope = checked.scope() == 0 || rt.host.exts.realizations.active() == checked.scope();
         if checked.engine()
             && active_scope
@@ -16913,7 +17016,6 @@ lean_rt::prim! {
             && ir_exts.external_word() == Some((K_IR_EXTS, checked.scope()))
         {
             let module_idx = m.unbox();
-            let ext_base = ext.field(0);
             let res = realize::with_environment(rt, checked, |rt| -> R<Option<Ref<'static>>> {
                 let current = rt.elab().module;
                 match single_module_imported_entries(rt, current, ext_base, module_idx)? {
@@ -16926,12 +17028,13 @@ lean_rt::prim! {
             }
         }
         // Lean 4.37 marks `EnvExtension.getStateImpl` `@[inline]` into `getModuleIREntries._redArg`.
-        let s = state_from_array(rt, ext.field(0), ir_exts)?;
-        let imported_entries = s.ref_handle().field(0);
+        let s = state_from_array(rt, ext_base, ir_exts)?;
+        let ps = s.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+        let imported_entries = ps.imported_entries();
         if let Some(idx) = m.is_scalar().then(|| m.unbox())
-            && idx < imported_entries.array_size()
+            && let Some(arr) = imported_entries.get(idx)
         {
-            return Ok(imported_entries.array_get(idx).to_owned());
+            return Ok(arr.erase().to_owned());
         }
         Ok(empty_array().to_owned())
     }
@@ -17002,7 +17105,8 @@ fn search_declaration_entries_opt(entries: Ref<'_>, name: Ref<'_>, keys: Declara
     if matches!(keys, DeclarationKeys::OrderedPairs) {
         for j in 0..n {
             let entry = entries.array_get(j);
-            if lean_rt::name::eq_any(entry.field(0), name) {
+            let key = entry.downcast::<lean_rt::view::Prod<lean::Name, Any>>().expect("declaration pair").fst().erase();
+            if lean_rt::name::eq_any(key, name) {
                 return Some(Constant::of(entry));
             }
         }
@@ -17015,14 +17119,16 @@ fn search_declaration_entries_opt(entries: Ref<'_>, name: Ref<'_>, keys: Declara
     loop {
         let mid = lo + (hi - lo) / 2;
         let entry = entries.array_get(mid);
-        let key = if matches!(keys, DeclarationKeys::Names) { entry } else { entry.field(0) };
-        let ord = if key.same(name) {
+        let key = if matches!(keys, DeclarationKeys::Names) {
+            entry.downcast::<lean::Name>().expect("a Lean.Name")
+        } else {
+            entry.downcast::<lean_rt::view::Prod<lean::Name, Any>>().expect("declaration pair").fst()
+        };
+        let ord = if key.erase().same(name) {
             std::cmp::Ordering::Equal
         } else {
-            match name_raw_hash(key).cmp(&nh) {
-                std::cmp::Ordering::Equal => {
-                    lean_rt::name::quick_cmp_same_hash(key.downcast::<lean::Name>().expect("a Lean.Name"), name_typed)
-                }
+            match lean_rt::name::hash(key).cmp(&nh) {
+                std::cmp::Ordering::Equal => lean_rt::name::quick_cmp_same_hash(key, name_typed),
                 ord => ord,
             }
         };
@@ -17046,10 +17152,11 @@ fn search_declaration_entries(entries: Ref<'_>, name: Ref<'_>, keys: Declaration
 
 fn declaration_entry<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, name: Ref<'_>, level: u64, keys: DeclarationKeys) -> R<Lookup> {
     if !env.engine() { return Ok(Lookup::Lean); }
+    let ext_base = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_env_extension().erase();
     let exts = if level == 0 { env.exts() } else { env.get().field(1) };
     if level == 0 && !lean_states(exts) {
         let module = rt.elab().module;
-        let ei = ext_idx(ext.field(0));
+        let ei = ext_idx(ext_base);
         if rt.host.exts.decl_entries_mod != Some(module) {
             rt.host.exts.clear_decl_entries_cache();
             rt.host.exts.decl_entries_mod = Some(module);
@@ -17090,7 +17197,7 @@ fn declaration_entry<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, nam
     let Some(i) = lean_module_idx(rt, name)? else { return Ok(Lookup::Local); };
     // Of the one module: the state at this level holds every import's entries, whose cold data it would open.
     if level != 0 && let Some((K_SERVER_EXTS, view)) = exts.external_word() {
-        match single_module_server_entries(rt, view, ext_idx(ext.field(0)), i)? {
+        match single_module_server_entries(rt, view, ext_idx(ext_base), i)? {
             SingleModule::Entries(entries) => {
                 return Ok(Lookup::Imported(entries.and_then(|es| search_declaration_entries_opt(es.ref_handle(), name, keys))));
             }
@@ -17098,10 +17205,10 @@ fn declaration_entry<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, nam
             SingleModule::Fallback => {}
         }
     }
-    let s = state_from_array(rt, ext.field(0), exts)?;
-    let modules = s.ref_handle().field(0);
-    if i >= modules.array_size() { return Ok(Lookup::Lean); }
-    Ok(search_declaration_entries(modules.array_get(i), name, keys))
+    let s = state_from_array(rt, ext_base, exts)?;
+    let ps = s.ref_handle().downcast::<lean::PersistentEnvExtensionState<Any, Any>>().map_err(Trap)?;
+    let Some(entries) = ps.imported_entries().get(i) else { return Ok(Lookup::Lean); };
+    Ok(search_declaration_entries(entries.erase(), name, keys))
 }
 
 /// The state of the persistent extension `ext` (borrowed) in `env` (borrowed) read in `async_mode` (borrowed), as
@@ -17113,113 +17220,36 @@ fn local_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, async_mod
 
 /// The value of `key` (borrowed) in a `NameMap` or `NameSet` (borrowed): the size-balanced tree `(size, key, value,
 /// left, right)` in `Name.quickCmp` order.
-#[inline(always)]
-fn name_raw_hash(n: Ref<'_>) -> u64 {
-    if n.is_scalar() { 1723 } else { n.scalar_field::<u64>(2, 0) }
-}
-
-fn name_raw_eq(mut a: Ref<'_>, mut b: Ref<'_>) -> bool {
-    loop {
-        if a.same(b) { return true; }
-        if a.is_scalar() || b.is_scalar() { return false; }
-        if a.scalar_field::<u64>(2, 0) != b.scalar_field::<u64>(2, 0) { return false; }
-        let ta = a.obj_tag();
-        if ta != b.obj_tag() { return false; }
-        match ta {
-            1 => {
-                if a.field(1).bytes() != b.field(1).bytes() { return false; }
-            }
-            2 => {
-                let (Ok(an), Ok(bn)) = (a.field(1).downcast::<lean_rt::view::Nat>(), b.field(1).downcast::<lean_rt::view::Nat>()) else {
-                    return false;
-                };
-                if !an.eq(bn) { return false; }
-            }
-            _ => return false,
-        }
-        a = a.field(0);
-        b = b.field(0);
-    }
-}
-
-fn phm_name_contains(mut node: Ref<'_>, key: Ref<'_>, mut hash: u64) -> bool {
-    loop {
-        match node.obj_tag() {
-            0 => {
-                let es = node.field(0);
-                let idx = (hash & 31) as usize;
-                if idx >= es.array_size() { return false; }
-                let entry = es.array_get(idx);
-                if entry.is_scalar() { return false; }
-                match entry.obj_tag() {
-                    0 => return name_raw_eq(key, entry.field(0)),
-                    1 => {
-                        node = entry.field(0);
-                        hash >>= 5;
-                    }
-                    _ => return false,
-                }
-            }
-            1 => {
-                let ks = node.field(0);
-                for i in 0..ks.array_size() {
-                    if name_raw_eq(key, ks.array_get(i)) { return true; }
-                }
-                return false;
-            }
-            _ => return false,
-        }
-    }
-}
-
-fn parser_trie_contains(mut node: Ref<'_>, bytes: &[u8]) -> bool {
-    for &b in bytes {
-        match node.obj_tag() {
-            0 => return false,
-            1 => {
-                if node.scalar_field::<u8>(2, 0) != b { return false; }
-                node = node.field(1);
-            }
-            2 => {
-                let ks = node.field(1).scalar_array().1;
-                let Some(idx) = ks.iter().position(|&x| x == b) else { return false };
-                let children = node.field(2);
-                if idx >= children.array_size() { return false; }
-                node = children.array_get(idx);
-            }
-            _ => return false,
-        }
-    }
-    !node.field(0).is_scalar()
-}
-
-fn name_tree_find<'a>(mut tree: Ref<'a>, key: Ref<'_>) -> Option<Ref<'a>> {
+fn name_tree_find<'a>(tree: Ref<'a>, key: Ref<'_>) -> Option<Ref<'a>> {
     let key_typed = key.downcast::<lean::Name>().expect("a Lean.Name");
     let kh = lean_rt::name::hash(key_typed);
-    while !tree.is_scalar() {
-        let node_key = tree.field(1);
-        let ord = if key.same(node_key) {
-            std::cmp::Ordering::Equal
-        } else {
-            match kh.cmp(&name_raw_hash(node_key)) {
-                std::cmp::Ordering::Equal => {
-                    lean_rt::name::quick_cmp_same_hash(key_typed, node_key.downcast::<lean::Name>().expect("a Lean.Name"))
+    let mut cur = tree.downcast::<lean::TreeImpl<lean::Name, Any>>().expect("a DTreeMap.Internal.Impl");
+    loop {
+        match cur.view() {
+            lean::TreeImplView::Leaf => return None,
+            lean::TreeImplView::Inner(node) => {
+                let node_key = node.k();
+                let ord = if key.same(node_key.erase()) {
+                    std::cmp::Ordering::Equal
+                } else {
+                    match kh.cmp(&lean_rt::name::hash(node_key)) {
+                        std::cmp::Ordering::Equal => lean_rt::name::quick_cmp_same_hash(key_typed, node_key),
+                        ord => ord,
+                    }
+                };
+                match ord {
+                    std::cmp::Ordering::Less => cur = node.l(),
+                    std::cmp::Ordering::Greater => cur = node.r(),
+                    std::cmp::Ordering::Equal => return Some(node.v()),
                 }
-                ord => ord,
             }
-        };
-        match ord {
-            std::cmp::Ordering::Less => tree = tree.field(3),
-            std::cmp::Ordering::Greater => tree = tree.field(4),
-            std::cmp::Ordering::Equal => return Some(tree.field(2)),
         }
     }
-    None
 }
 
 /// The async mode an extension (`PersistentEnvExtension`, borrowed) reads its state in by default.
 fn default_async_mode(ext: Ref<'_>) -> Ref<'_> {
-    ext.field(0).field(2)
+    ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().expect("a PersistentEnvExtension").to_env_extension().async_mode()
 }
 
 /// Whether a declaration extension (whose `addImportedFn` produces an empty local map/set in file builds)
@@ -17240,7 +17270,7 @@ fn local_decl_state_empty<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>
     } else {
         exts_version(raw_exts)?
     };
-    let env_ext = ext.field(0);
+    let env_ext = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_env_extension().erase();
     if may_have_local_ext_state(rt, env_ext, v)? {
         return Ok(false);
     }
@@ -17262,7 +17292,8 @@ fn local_decl_state_empty<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>
 
 /// `find?` of `name` in a local `NameMap` read by `map` from the extension's state, as an `Option`.
 fn local_find<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, name: Ref<'_>, async_mode: Ref<'_>, map: impl for<'s> FnOnce(Ref<'s>) -> Ref<'s>) -> R<Option<Obj>> {
-    if env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), false) {
+    let env_ext = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_env_extension().erase();
+    if env.is_recording_deps() && env_ext_unrecorded_disallowed(env_ext, false) {
         return Ok(None);
     }
     if local_decl_state_empty(rt, ext, env, async_mode)? {
@@ -17277,7 +17308,8 @@ fn local_find<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, name: Ref<
 
 /// `contains` of `name` in a local `NameMap` or `NameSet` read by `set` from the extension's state.
 fn local_contains<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, name: Ref<'_>, async_mode: Ref<'_>, set: impl for<'s> FnOnce(Ref<'s>) -> Ref<'s>) -> R<Option<u64>> {
-    if env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), false) {
+    let env_ext = ext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_env_extension().erase();
+    if env.is_recording_deps() && env_ext_unrecorded_disallowed(env_ext, false) {
         return Ok(None);
     }
     if local_decl_state_empty(rt, ext, env, async_mode)? {
@@ -17350,7 +17382,8 @@ fn imported_contains<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, nam
 
 /// The value of an entry `(name, value)` as `some value`, owned.
 fn entry_value(entry: &Constant) -> Obj {
-    some_obj(entry.ref_handle().field(1).to_owned())
+    let pair = entry.ref_handle().downcast::<lean_rt::view::Prod<Any, Any>>().expect("a declaration entry pair");
+    some_obj(pair.snd().to_owned())
 }
 
 /// The value the imported entries of `ext` (borrowed) in `env` (borrowed) give `name` (borrowed) (`Option`, owned),
@@ -17448,7 +17481,10 @@ pub(super) fn imported_partial_fixpoint_entry<C: Core>(rt: &mut Rt<H<C>>, c: Nam
     let env = environment(rt, module).ok()?;
     let lname = super::syntax::lean_name_owned(&mut rt.host, c);
     match declaration_entry(rt, ext.borrow().erase(), Env::lean(env.ref_handle()), lname.borrow().erase(), 0, DeclarationKeys::SortedPairs).ok()? {
-        Lookup::Imported(Some(entry)) => Some(State::of(entry.ref_handle().field(1))),
+        Lookup::Imported(Some(entry)) => {
+            let pair = entry.ref_handle().downcast::<lean_rt::view::Prod<Any, Any>>().ok()?;
+            Some(State::of(pair.snd()))
+        }
         _ => None,
     }
 }
@@ -17465,7 +17501,9 @@ lean_rt::prim! {
             // A `SimplePersistentEnvExtension`'s state is `(entries, state)`.
             match declaration_entry(rt, ext, checked_env, name, 0, DeclarationKeys::Names)? {
                 Lookup::Imported(found) => Ok(found.is_some() as u64),
-                Lookup::Local => match local_contains(rt, ext, checked, name, async_mode, |s| s.field(1))? { Some(r) => Ok(r), None => rt.fallback(&a) },
+                Lookup::Local => match local_contains(rt, ext, checked, name, async_mode, |s| {
+                    s.downcast::<lean_rt::view::Prod<Any, Any>>().expect("a SimplePersistentEnvExtension pair").snd()
+                })? { Some(r) => Ok(r), None => rt.fallback(&a) },
                 Lookup::Lean => rt.fallback(&a),
             }
         })? as u8)
@@ -17514,7 +17552,9 @@ fn parametric_attribute_get<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
             Lookup::Imported(Some(entry)) => Ok(entry_value(&entry)),
             Lookup::Imported(None) => Ok(Obj::scalar(0)),
             // The state is `(declarations, values)`.
-            Lookup::Local => match local_find(rt, ext, checked_env, name, default_async_mode(ext), |s| s.field(1))? {
+            Lookup::Local => match local_find(rt, ext, checked_env, name, default_async_mode(ext), |s| {
+                s.downcast::<lean_rt::view::Prod<Any, Any>>().expect("a ParametricAttribute state pair").snd()
+            })? {
                 Some(r) => Ok(r), None => fallback_obj(rt),
             },
             Lookup::Lean => fallback_obj(rt),
@@ -17581,20 +17621,16 @@ pub(super) type ScopeChanges = Option<std::rc::Rc<Vec<crate::elab::environment_s
 fn scope_witness<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<usize>> {
     if rt.host.exts.scope_witness.is_none() && rt.find_str(super::instances::EXTENSION).is_some() {
         let ext = lean_rt::calls::instance_extension(rt)?;
-        rt.host.exts.scope_witness = Some(ext_idx(ext.borrow().ext().erase().field(0)));
+        rt.host.exts.scope_witness = Some(ext_idx(ext.borrow().ext().to_env_extension().erase()));
     }
     Ok(rt.host.exts.scope_witness)
 }
 
 /// How many scopes the state `s` of a scoped extension has (`StateStack.stateStack`).
 fn scope_depth(s: Ref<'_>) -> usize {
-    let mut depth = 0;
-    let mut stack = s.field(1).field(0);
-    while !stack.is_scalar() {
-        depth += 1;
-        stack = stack.field(1);
-    }
-    depth
+    let ps = s.downcast::<lean::PersistentEnvExtensionState<Any, Any>>().expect("a PersistentEnvExtensionState");
+    let ss = ps.state().downcast::<lean::ScopedStateStack<Any, Any, Any>>().expect("a ScopedStateStack");
+    ss.state_stack().iter().count()
 }
 
 /// Lean code opened or closed scopes in the environment with the extension states `exts`: it had `before` and has `after`.
@@ -17680,7 +17716,9 @@ lean_rt::prim! {
 /// Its process exit code; an initializer's error is an uncaught exception, as the executable reports it.
 pub(super) fn run_module_main<C: Core>(rt: &mut Rt<H<C>>, args: &[String], app_path: &str) -> R<u32> {
     let module = rt.elab().module;
-    let list = args.iter().rev().fold(Obj::scalar(0), |tail, a| Obj::ctor(1, [Obj::string(a), tail], 0));
+    let list = Obj::<lean_rt::view::List<lean_rt::view::Str>>::list_of(
+        args.iter().map(|a| Obj::<lean_rt::view::Str>::string_of(a)),
+    ).erase();
     let main = Obj::<lean_rt::views::Name>::of_str("main");
     // The process's standard streams, not those the build's commands set up (`#eval`'s isolated streams), written to
     // the process rather than to the command's messages.
@@ -17785,12 +17823,12 @@ fn run_inits_and_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, le
 
 fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>, args: Ref<'_>) -> R<u32> {
     let value = eval_const_in(rt, env, main)?;
-    if value.borrow().tag() == 0 {
-        return trap(value.borrow().field(0).str().to_owned());
-    }
+    let action = match value.borrow().downcast::<lean::Except<lean_rt::view::Str, Any>>().map_err(Trap)?.view() {
+        lean::ExceptView::Error(e) => return trap(e.field0().as_str().to_owned()),
+        lean::ExceptView::Ok(ok) => ok.field0().to_owned(),
+    };
     let f = rt.fun_id_of(main);
     let arity = rt.arity(f).expect("main's loaded IR");
-    let action = value.borrow().field(0).to_owned();
     let result: Obj = match arity {
         1 => rt.apply_obj(action, [Obj::scalar(0)])?,
         2 => rt.apply_obj(action, [args.to_owned(), Obj::scalar(0)])?,
@@ -17798,14 +17836,15 @@ fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Nam
     };
     // As a compiled program's `main` does after the user's: the tasks it left running finish first.
     lean_rt::tasks::finish(rt)?;
-    if result.borrow().tag() != 0 {
-        let error = result.borrow().field(0).to_owned();
-        let message = lean_rt::calls::io_error_to_string(rt, error)?;
-        eprintln!("uncaught exception: {}", message.borrow().as_str());
-        return Ok(1);
-    }
+    let status = match result.borrow().downcast::<lean::EstOut<Any, Any, Any>>().map_err(Trap)?.view() {
+        lean::EstOutView::Error(err) => {
+            let message = lean_rt::calls::io_error_to_string(rt, err.field0().to_owned())?;
+            eprintln!("uncaught exception: {}", message.borrow().as_str());
+            return Ok(1);
+        }
+        lean::EstOutView::Ok(ok) => ok.field0(),
+    };
     if lean_rt::calls::main_returns_uint32(rt, env.to_owned())? {
-        let status = result.borrow().field(0);
         status.is_scalar().then(|| status.unbox()).and_then(|s| u32::try_from(s).ok())
             .ok_or_else(|| Trap("main returned an invalid UInt32".into()))
     } else {
@@ -17973,10 +18012,12 @@ fn scope_reachable<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'static, lean::Name>, own:
     let out = lean_rt::calls::scope_ir_decls(rt, Obj::<lean_rt::view::Nat>::small(k), decls, n.to_owned())?.persist();
     let (decls, scoped) = (out.fst(), out.snd());
     for d in decls.iter() {
-        if let Ok(decl_name) = d.erase().field(0).downcast::<lean::Name>() {
-            let fid = rt.fun_id_of(decl_name);
-            rt.host.exts.scoped_fids.insert(fid);
-        }
+        let decl_name = match d.view() {
+            lean::IrDeclView::Fdecl(f) => f.f(),
+            lean::IrDeclView::Extern(e) => e.f(),
+        };
+        let fid = rt.fun_id_of(decl_name);
+        rt.host.exts.scoped_fids.insert(fid);
         rt.add_ir_decl(d);
     }
     rt.refuse_signature_errors();
@@ -18031,17 +18072,15 @@ pub fn handler_code<C: Core>(rt: &mut Rt<H<C>>, f: u32) -> R<u32> {
 
 /// A `Except String _` error of `msg`.
 fn except_error(msg: &str) -> Obj {
-    Obj::ctor(0, [Obj::string(msg)], 0)
+    Obj::<lean::Except<Any, Any>>::error(Obj::string(msg)).erase()
 }
 
 fn pext_idx_by_name<C: Core>(rt: &mut Rt<H<C>>, target: &str) -> R<Option<usize>> {
     let r = lean_rt::calls::pexts_ref(rt)?;
-    let pexts = r.borrow().get_owned().erase();
-    let pexts = pexts.borrow();
-    for k in 0..pexts.array_size() {
-        let p = pexts.array_get(k);
-        if name_text(p.field(1)) == target {
-            return Ok(Some(ext_idx(p.field(0))));
+    let pexts = r.borrow().get_owned();
+    for p in pexts.borrow().iter() {
+        if name_text(p.name().erase()) == target {
+            return Ok(Some(ext_idx(p.to_env_extension().erase())));
         }
     }
     Ok(None)
@@ -18328,12 +18367,18 @@ fn refresh_parser_aliases<C: Core>(rt: &mut Rt<H<C>>, pi: usize, new_aliases: Op
         old_st.categories().to_owned(),
         new_aliases,
     ).erase();
-    let t = old_template.ref_handle();
-    let mut new_head = t.field(0).field(0).copy_ctor();
-    new_head.set(0, new_global.clone());
-    let new_stack = Obj::ctor(1, [new_head, t.field(0).field(1).to_owned()], 0);
-    let mut new_template = t.copy_ctor();
-    new_template.set(0, new_stack);
+    let t = old_template.ref_handle().downcast::<lean::ScopedStateStack<Any, Any, Any>>().map_err(Trap)?;
+    let Some((old_head, old_tail)) = t.state_stack().uncons() else {
+        return Ok(false);
+    };
+    let old_head = old_head.erase().downcast::<lean::ScopedState<Any>>().map_err(Trap)?;
+    let mut new_head = old_head.to_owned().into_mut();
+    new_head.set_state(new_global.clone());
+    let new_head = new_head.into_obj();
+    let new_stack = Obj::<lean_rt::view::List<lean::ScopedState<Any>>>::cons(new_head, old_tail.to_owned());
+    let mut new_template = t.to_owned().into_mut();
+    new_template.set_state_stack(new_stack);
+    let new_template = new_template.into_obj();
 
     let new_global_pure = realize::is_immutable_graph(rt, new_global.borrow());
     let new_pure = if !new_global_pure {
@@ -18341,7 +18386,10 @@ fn refresh_parser_aliases<C: Core>(rt: &mut Rt<H<C>>, pi: usize, new_aliases: Op
     } else if old_pure {
         true
     } else if let Some(descr) = scoped_descr(rt, pi)? {
-        let active = new_template.borrow().field(0).field(0).field(1);
+        let active = new_template.borrow().state_stack().uncons()
+            .and_then(|(h, _)| h.erase().downcast::<lean::ScopedState<Any>>().ok())
+            .map(|h| h.active_scopes().erase())
+            .ok_or_else(|| Trap("empty parser template stack".into()))?;
         realize::is_immutable_graph(rt, old_scoped.ref_handle())
             && realize::is_immutable_graph(rt, active)
             && realize::is_immutable_graph(rt, old_add.ref_handle())
@@ -18351,7 +18399,7 @@ fn refresh_parser_aliases<C: Core>(rt: &mut Rt<H<C>>, pi: usize, new_aliases: Op
     };
 
     if let Some(imports) = rt.host.exts.scoped_imports.get_mut(&pi) {
-        imports.template = State::from(new_template);
+        imports.template = State::from(new_template.erase());
         imports.pure_closures = new_pure;
         imports.states.clear();
         imports.states.insert(0, ScopedPrefix {
@@ -18456,7 +18504,7 @@ fn invalidate_after_initializers<C: Core>(
             // `updateEnvAttributes`: the attributes they registered join `attributeExtension`'s state, which its
             // `addImportedFn` takes from `attributeMapRef`.
             let p = lean_rt::calls::attribute_extension(rt)?;
-            let i = ext_idx(p.borrow().erase().field(0));
+            let i = ext_idx(p.borrow().to_env_extension().erase());
             // Lean 4.37: `ParserExtension.mkInitial` captures the 4 builtin/alias refs above. `ParserPrefix`
             // depends only on the first 3 refs (`tokens`, `kinds`, `categories`); `aliases` is supplied at
             // materialization time. Refresh `aliases` in place (preserving warmed `parser_prefixes`) when only
@@ -18648,11 +18696,9 @@ pub(super) fn first_unregistered_stock_ext<C: Core>(
 /// The names of the registered persistent extensions by extension index.
 pub(super) fn extension_names<C: Core>(rt: &mut Rt<H<C>>) -> R<FxHashMap<usize, String>> {
     let r = lean_rt::calls::pexts_ref(rt)?;
-    let exts = r.borrow().get_owned().erase();
-    let exts = exts.borrow();
-    Ok((0..exts.array_size()).map(|k| {
-        let p = exts.array_get(k);
-        (ext_idx(p.field(0)), name_text(p.field(1)))
+    let exts = r.borrow().get_owned();
+    Ok(exts.borrow().iter().map(|p| {
+        (ext_idx(p.to_env_extension().erase()), name_text(p.name().erase()))
     }).collect())
 }
 
@@ -18718,13 +18764,8 @@ enum InductParams {
 }
 
 /// The elements of the `List` `l`.
-fn list_elems(mut l: Ref<'_>) -> Vec<Ref<'_>> {
-    let mut v = Vec::new();
-    while !l.is_scalar() {
-        v.push(l.field(0));
-        l = l.field(1);
-    }
-    v
+fn list_elems(l: Ref<'_>) -> Vec<Ref<'_>> {
+    l.downcast::<lean_rt::view::List<Any>>().expect("a List").iter().collect()
 }
 
 fn decode_inductive<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>) -> R<InductDecl> {
@@ -18751,8 +18792,11 @@ fn decode_inductive<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>) -> R<InductDecl> {
 
 /// `IO.CancelToken` is an optional token whose `setRef` Lean's `checkInterrupted` reads.
 fn cancel_token_set(cancel: Ref<'_>) -> bool {
-    // The token's `IO.Ref Bool`.
-    !cancel.is_scalar() && cancel.field(0).field(1).as_any_ref().is_some_and(|c| c.get_owned().borrow().unbox() != 0)
+    cancel
+        .downcast::<lean_rt::view::Opt<lean::IOCancelToken>>()
+        .ok()
+        .and_then(|o| o.get())
+        .is_some_and(|tk| tk.set_ref().get_owned().borrow().unbox() != 0)
 }
 
 lean_rt::prim! {
@@ -18815,13 +18859,13 @@ fn add_decl_here<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, d: Ref<'_>, check: bo
                 if mutual && let Some(report) = mutual_header_error(rt.elab(), &aux) {
                     let report = crate::core::KernelReport::without_source(report);
                     let ex = super::kernel_exception::exception_object(rt, Some(&report), "")?;
-                    return Ok(Obj::ctor(0, [ex], 0));
+                    return Ok(Obj::<lean::Except<Any, Any>>::error(ex).erase());
                 }
                 // The kernel's check of the declarations' terms.
                 if let Some((name, kind, e)) = aux.iter().find_map(|x| rt.elab().lean_const_term_fault(x).map(|(k, e)| (x.name, k, e))) {
                     let term = super::handles::term(&mut rt.host, e);
                     let ex = super::kernel_exception::decl_term_exception(rt, kind, name, term)?;
-                    return Ok(Obj::ctor(0, [ex], 0));
+                    return Ok(Obj::<lean::Except<Any, Any>>::error(ex).erase());
                 }
                 // A kernel environment (`Kernel.Environment`, six fields) has no exported view.
                 let exporting = env.exporting();
@@ -18851,7 +18895,7 @@ fn add_decl_here<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, d: Ref<'_>, check: bo
                         let text = super::messages::ex_text(rt, &e);
                         let report = rt.elab().m.take_kernel_report();
                         let ex = super::kernel_exception::exception_object(rt, report.as_ref(), &text)?;
-                        return Ok(Obj::ctor(0, [ex], 0));
+                        return Ok(Obj::<lean::Except<Any, Any>>::error(ex).erase());
                     }
                 };
                 let names: Vec<Name> = cs.iter().map(|c| c.name).collect();
@@ -18880,14 +18924,14 @@ fn add_decl_here<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, d: Ref<'_>, check: bo
                         }
                         super::InductRefusal::Other(text) => super::kernel_exception::exception_object(rt, None, &text)?,
                     };
-                    return Ok(Obj::ctor(0, [ex], 0));
+                    return Ok(Obj::<lean::Except<Any, Any>>::error(ex).erase());
                 }
                 match nparams {
                     InductParams::Index(nparams) => rt.elab().add_lean_inductive(lparams, nparams, types, unsafe_),
                     InductParams::Wide { small } => {
                         let text = rt.elab().wide_inductive_refusal(small, &types);
                         let ex = super::kernel_exception::exception_object(rt, None, &text)?;
-                        return Ok(Obj::ctor(0, [ex], 0));
+                        return Ok(Obj::<lean::Except<Any, Any>>::error(ex).erase());
                     }
                 }
             }
@@ -18905,13 +18949,13 @@ fn add_decl_here<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, d: Ref<'_>, check: bo
                 if env.full() {
                     out.set(3, env.get().field(3).to_owned());
                 }
-                Ok(Obj::ctor(1, [out], 0))
+                Ok(Obj::<lean::Except<Any, Any>>::ok(out).erase())
             }
             Err(e) => {
                 let text = super::messages::ex_text(rt, &e);
                 let report = rt.elab().m.take_kernel_report();
                 let ex = super::kernel_exception::exception_object(rt, report.as_ref(), &text)?;
-                Ok(Obj::ctor(0, [ex], 0))
+                Ok(Obj::<lean::Except<Any, Any>>::error(ex).erase())
             }
         }
     })();
@@ -18982,17 +19026,18 @@ fn mk_cases_on<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>) -> R<Obj> {
         Ok(c) => {
             let Kind::Def { value, hints, .. } = c.kind else { unreachable!("casesOn is a definition") };
             let h = &mut rt.host;
-            let name = super::syntax::lean_name_owned(h, c.name).erase();
+            let name = super::syntax::lean_name_owned(h, c.name);
             let lps = names(h, &c.lparams);
-            let ty = expr(h, c.ty).erase();
-            let cv = Obj::ctor(0, [name, lps, ty], 0);
+            let ty = expr(h, c.ty).downcast::<lean::Expr>().expect("a Lean.Expr");
+            let cv = Obj::<lean::ConstantVal>::new(name, lps, ty);
             let all = names(h, c.all());
-            let v = definition_val(cv, expr(h, value).erase(), hints, all, definition_safety(&c));
-            Obj::ctor(1, [Obj::ctor(1, [v], 0)], 0)
+            let val = expr(h, value).downcast::<lean::Expr>().expect("a Lean.Expr");
+            let v = definition_val(cv, val, hints, all, definition_safety(&c)).erase();
+            Obj::<lean::Except<Any, Any>>::ok(Obj::ctor(1, [v], 0)).erase()
         }
         Err(e) => {
             let msg = super::messages::ex_text(rt, &e);
-            Obj::ctor(0, [Obj::ctor(12, [Obj::string(&msg)], 0)], 0)
+            Obj::<lean::Except<Any, Any>>::error(Obj::ctor(12, [Obj::string(&msg)], 0)).erase()
         }
     })
 }
@@ -19000,7 +19045,7 @@ fn mk_cases_on<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>) -> R<Obj> {
 lean_rt::prim! {
     /// `evalCheckMeta (env) (constName)`: `Except.ok ()`; the meta layer runs whatever IR the environment has.
     pub(super) fn eval_check_meta[C: Core](rt: H<C>, _env: Obj, _const_name: Obj) -> Obj {
-        Ok(Obj::ctor(1, [Obj::scalar(0)], 0))
+        Ok(Obj::<lean::Except<Any, Any>>::ok(Obj::scalar(0)).erase())
     }
 }
 
@@ -19075,71 +19120,62 @@ fn compile_decls<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
 /// declarations exported as the module exports one of its own.
 fn decode_decls<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>) -> R<Vec<crate::elab::decl::AuxDecl>> {
     let mutual = d.obj_tag() == 5;
-    let decls: Vec<Ref<'_>> = if mutual {
-        let mut v = Vec::new();
-        let mut l = d.field(0);
-        while !l.is_scalar() {
-            v.push(l);
-            l = l.field(1);
-        }
-        v
+    let decls: Vec<(usize, Ref<'_>)> = if mutual {
+        d.field(0)
+            .downcast::<lean_rt::view::List<lean::DefinitionVal>>()
+            .map_err(Trap)?
+            .iter()
+            .map(|v| (1usize, v.erase()))
+            .collect()
     } else {
-        vec![d]
+        vec![(d.obj_tag(), d.field(0))]
     };
     let mut aux = Vec::new();
     let mut expr_memo = FxHashMap::default();
-    for x in decls {
-        // A `mutualDefnDecl` lists `DefinitionVal`s, the others hold their value in field 0.
-        let (t, v) = if mutual { (1, x.field(0)) } else { (d.obj_tag(), d.field(0)) };
-        let cv = v.field(0);
-        let name = super::syntax::native_name_ref(&mut rt.host, cv.field(0));
-        // SAFETY: a `ConstantVal`'s universe parameters, a `List Name`.
-        let lparams = super::scopes::names_of(&mut rt.host, cv.field(1).downcast().map_err(Trap)?);
-        let ty = super::handles::to_expr_closed(&mut rt.host, cv.field(2))?;
-        // `AxiomVal`: object toConstantVal, scalar isUnsafe; an axiom has no value.
-        // Theorem proofs are never converted back to Lean objects, so decode them ephemerally.
-        let value = match t {
-            0 => ty,
-            2 => super::handles::to_expr_ephemeral(&mut rt.host, v.field(1), &mut expr_memo)?,
-            _ => super::handles::to_expr_closed(&mut rt.host, v.field(1))?,
-        };
-        let mut unsafe_ = false;
-        let mut partial = false;
-        // `all`: field 3 of a `DefinitionVal`, field 2 of a `TheoremVal` or `OpaqueVal`.
-        let all_field = match t {
-            0 => None,
-            1 => Some(v.field(3)),
-            _ => Some(v.field(2)),
-        };
-        // SAFETY: a declaration value's `all`, a `List Name`.
-        let all = match all_field {
-            None => crate::env::Block::Alone,
-            Some(f) => crate::env::Block::of(name, super::scopes::names_of(&mut rt.host, f.downcast().map_err(Trap)?)),
-        };
-        let kind = match t {
+    for (t, v) in decls {
+        let (cv, value, all_list, kind, unsafe_, partial) = match t {
             0 => {
-                unsafe_ = v.scalar_field::<u8>(1, 0) != 0;
-                crate::elab::decl::AuxKind::Axiom
+                let v = v.downcast::<lean::AxiomVal>().map_err(Trap)?;
+                let cv = v.to_constant_val();
+                let ty = super::handles::to_expr_closed(&mut rt.host, cv.type_().erase())?;
+                (cv, ty, None, crate::elab::decl::AuxKind::Axiom, v.is_unsafe(), false)
             }
-            // `DefinitionVal`: objects toConstantVal, value, hints, all; scalar safety (unsafe, safe, partial).
             1 => {
-                let safety = v.scalar_field::<u8>(4, 0);
-                unsafe_ = safety == 0;
-                partial = safety == 2;
-                let h = v.field(2);
-                let hints = if h.is_scalar() {
-                    if h.unbox() == 0 { Hints::Opaque } else { Hints::Abbrev }
-                } else {
-                    Hints::Regular(h.scalar_field::<u32>(0, 0))
+                let v = v.downcast::<lean::DefinitionVal>().map_err(Trap)?;
+                let cv = v.to_constant_val();
+                let val = super::handles::to_expr_closed(&mut rt.host, v.value().erase())?;
+                let safety = v.safety();
+                let hints = match v.hints().view() {
+                    lean::ReducibilityHintsView::Opaque => Hints::Opaque,
+                    lean::ReducibilityHintsView::Abbrev => Hints::Abbrev,
+                    lean::ReducibilityHintsView::Regular(r) => Hints::Regular(r.field0()),
                 };
-                crate::elab::decl::AuxKind::Def(hints)
+                (cv, val, Some(v.all()), crate::elab::decl::AuxKind::Def(hints), safety == 0, safety == 2)
             }
-            2 => crate::elab::decl::AuxKind::Thm,
-            // `OpaqueVal`: objects toConstantVal, value, all; scalar isUnsafe.
+            2 => {
+                let v = v.downcast::<lean::TheoremVal>().map_err(Trap)?;
+                let cv = v.to_constant_val();
+                // Theorem proofs are never converted back to Lean objects, so decode them ephemerally.
+                let val = super::handles::to_expr_ephemeral(&mut rt.host, v.value().erase(), &mut expr_memo)?;
+                (cv, val, Some(v.all()), crate::elab::decl::AuxKind::Thm, false, false)
+            }
             _ => {
-                unsafe_ = v.scalar_field::<u8>(3, 0) != 0;
-                crate::elab::decl::AuxKind::Opaque
+                let v = v.downcast::<lean::OpaqueVal>().map_err(Trap)?;
+                let cv = v.to_constant_val();
+                let val = super::handles::to_expr_closed(&mut rt.host, v.value().erase())?;
+                (cv, val, Some(v.all()), crate::elab::decl::AuxKind::Opaque, v.is_unsafe(), false)
             }
+        };
+        let name = super::syntax::native_name_ref(&mut rt.host, cv.name().erase());
+        let lparams = super::scopes::names_of(&mut rt.host, cv.level_params());
+        let ty = if t == 0 {
+            value
+        } else {
+            super::handles::to_expr_closed(&mut rt.host, cv.type_().erase())?
+        };
+        let all = match all_list {
+            None => crate::env::Block::Alone,
+            Some(f) => crate::env::Block::of(name, super::scopes::names_of(&mut rt.host, f)),
         };
         let exported = rt.elab().aux_export(name, kind);
         aux.push(crate::elab::decl::AuxDecl { name, lparams, ty, value, kind, exported, unsafe_, partial, check_limit: None, kernel_replacement: None, all });
@@ -19284,9 +19320,21 @@ fn check_staged_add_decl<C: Core>(
 fn register_decl_name_prefixes<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>, state: CoreRef<'_>) -> R<()> {
     let mut raw_names: smallvec::SmallVec<[Name; 8]> = smallvec::SmallVec::new();
     match if d.is_scalar() { 4 } else { d.obj_tag() } {
-        // `axiomDecl`, `defnDecl`, `thmDecl`, `opaqueDecl`: field 0 is `*Val`, whose field 0 is `ConstantVal` (`name` at 0).
-        0..=3 => {
-            raw_names.push(super::syntax::native_name_ref(&mut rt.host, d.field(0).field(0).field(0)));
+        0 => {
+            let v = d.field(0).downcast::<lean::AxiomVal>().map_err(Trap)?;
+            raw_names.push(super::syntax::native_name_ref(&mut rt.host, v.to_constant_val().name().erase()));
+        }
+        1 => {
+            let v = d.field(0).downcast::<lean::DefinitionVal>().map_err(Trap)?;
+            raw_names.push(super::syntax::native_name_ref(&mut rt.host, v.to_constant_val().name().erase()));
+        }
+        2 => {
+            let v = d.field(0).downcast::<lean::TheoremVal>().map_err(Trap)?;
+            raw_names.push(super::syntax::native_name_ref(&mut rt.host, v.to_constant_val().name().erase()));
+        }
+        3 => {
+            let v = d.field(0).downcast::<lean::OpaqueVal>().map_err(Trap)?;
+            raw_names.push(super::syntax::native_name_ref(&mut rt.host, v.to_constant_val().name().erase()));
         }
         // `quotDecl`: `[Quot, Quot.mk, Quot.lift, Quot.ind]` — unique proper prefix `Quot`.
         4 => {
@@ -19295,28 +19343,21 @@ fn register_decl_name_prefixes<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>, state: Co
         }
         // `mutualDefnDecl`: `List DefinitionVal`.
         5 => {
-            let mut l = d.field(0);
-            while !l.is_scalar() {
-                raw_names.push(super::syntax::native_name_ref(&mut rt.host, l.field(0).field(0).field(0)));
-                l = l.field(1);
+            let defs = d.field(0).downcast::<lean_rt::view::List<lean::DefinitionVal>>().map_err(Trap)?;
+            for v in defs.iter() {
+                raw_names.push(super::syntax::native_name_ref(&mut rt.host, v.to_constant_val().name().erase()));
             }
         }
         // `inductDecl`: `types.flatMap fun t => t.name :: (t.name.appendCore `rec) :: t.ctors.map (·.name)`.
         6 => {
-            let mut ts = d.field(2);
-            while !ts.is_scalar() {
-                let t = ts.field(0);
+            for t in d.field(2).downcast::<lean_rt::view::List<Any>>().map_err(Trap)?.iter() {
                 let tn = super::syntax::native_name_ref(&mut rt.host, t.field(0));
                 let rec = rt.elab().m.st().names.str(tn, "rec");
                 raw_names.push(tn);
                 raw_names.push(rec);
-                let mut cs = t.field(2);
-                while !cs.is_scalar() {
-                    let c = cs.field(0);
+                for c in t.field(2).downcast::<lean_rt::view::List<Any>>().map_err(Trap)?.iter() {
                     raw_names.push(super::syntax::native_name_ref(&mut rt.host, c.field(0)));
-                    cs = cs.field(1);
                 }
-                ts = ts.field(1);
             }
         }
         _ => return Ok(()),
@@ -19380,13 +19421,17 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
         4 => {
             let env = call.state.get_owned().borrow().env().to_owned();
             let r = add_decl_to(rt, Env::of(env.borrow())?, d, true, &crate::kernel::worker::Limits::NONE)?;
-            let value = r.borrow().field(0).to_owned();
-            if r.borrow().obj_tag() == 0 {
-                let e = lean_rt::calls::kernel_error(rt, value, opts.to_owned())?;
-                return Ok(Obj::<lean_rt::view::IoResult<Any>>::error(e));
+            match r.borrow().downcast::<lean::Except<Any, Any>>().map_err(Trap)?.view() {
+                lean::ExceptView::Error(err) => {
+                    let e = lean_rt::calls::kernel_error(rt, err.field0().to_owned(), opts.to_owned())?;
+                    return Ok(Obj::<lean_rt::view::IoResult<Any>>::error(e));
+                }
+                lean::ExceptView::Ok(ok) => {
+                    let value = ok.field0().to_owned();
+                    update_state_environment(rt, call.state, |_, _| value)?;
+                    return Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)));
+                }
             }
-            update_state_environment(rt, call.state, |_, _| value)?;
-            return Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)));
         }
         _ => return super::boundary::meta_error(rt, "addDecl from Lean code: an unknown kind of declaration"),
     }
@@ -19466,7 +19511,7 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
             return super::kernel_exception::kernel_error(rt, Some(&report), "", opts);
         }
         // addAsAxiom checks both fallback types under the original addDecl options.
-        let cancel = call.ctx.erase().field(0).field(10);
+        let cancel = call.ctx.to_cold().cancel_tk().erase();
         let cancelled = || cancel_token_set(cancel);
         let limits = crate::kernel::worker::Limits { heartbeats, max_rec_depth, cancelled: &cancelled };
         let header_error = mutual.then(|| mutual_header_error(rt.elab(), &aux)).flatten();
@@ -19819,12 +19864,9 @@ fn reconcile_ext_version<C: Core>(
         let env1 = Env::of(env1_obj)?;
         let new_state = env_state(rt, ext_raw.borrow(), v1, env1)?.into_obj();
         let cl = consts_list.get_or_insert_with(|| {
-            let mut list = Obj::scalar(0);
-            for &c in made.iter().rev() {
-                let cn = super::syntax::lean_name_owned(&mut rt.host, c).erase();
-                list = Obj::ctor(1, [cn, list], 0);
-            }
-            list
+            Obj::<lean_rt::view::List<lean::Name>>::list_of(
+                made.iter().map(|&c| super::syntax::lean_name_owned(&mut rt.host, c)),
+            ).erase()
         });
         let replayed: Obj = rt.apply_obj(
             replay,
@@ -20463,14 +20505,17 @@ fn import_modules_in<C: Core>(rt: &mut Rt<H<C>>, imports: Ref<'_>, opts: Ref<'_>
     };
     let mut list = Vec::new();
     for i in 0..imports.array_size() {
-        let import = imports.array_get(i);
-        let module = import.field(0);
-        if module.is_scalar() {
+        let import = imports.array_get(i).downcast::<lean::Import>().map_err(Trap)?;
+        let module = import.module();
+        if matches!(module.view(), lean::NameView::Anonymous) {
             return fail("import failed, trying to import module with anonymous name".into());
         }
-        let flag = |k: usize| import.scalar_field::<u8>(1, k) != 0;
-        let (all, exported, meta) = (flag(0), flag(1), flag(2));
-        list.push((super::syntax::native_name_ref(&mut rt.host, module), exported, all, meta));
+        list.push((
+            super::syntax::native_name_ref(&mut rt.host, module.erase()),
+            import.is_exported(),
+            import.import_all(),
+            import.is_meta(),
+        ));
     }
     if !list.is_empty() {
         let imported: Vec<Name> = list.iter().map(|&(m, ..)| m).collect();
@@ -20514,12 +20559,9 @@ fn missing_of_lean<C: Core>(rt: &mut Rt<H<C>>, imports: &[(Name, bool, bool, boo
     let Some(reference) = rt.find_str("Lean.searchPathRef") else { return Ok(None) };
     let reference = rt.call_objs(reference, Vec::new())?;
     // `List FilePath`, whose elements are strings at run time.
-    let list = reference.borrow().as_any_ref().ok_or_else(|| Trap("the search path's reference".into()))?.get_owned().erase();
-    let (mut search_path, mut rest) = (Vec::new(), list.borrow());
-    while !rest.is_scalar() {
-        search_path.push(rest.field(0).downcast::<lean_rt::view::Str>().map_err(Trap)?.as_str().to_owned());
-        rest = rest.field(1);
-    }
+    let list = reference.borrow().as_any_ref().ok_or_else(|| Trap("the search path's reference".into()))?.get_owned();
+    let list = list.borrow().downcast::<lean_rt::view::List<lean_rt::view::Str>>().map_err(Trap)?;
+    let search_path: Vec<String> = list.iter().map(|s| s.as_str().to_owned()).collect();
     if search_path.is_empty() || imports.is_empty() { return Ok(None); }
     rt.host.dynamic_imports.get_or_insert_default().searched = true;
     let Ok(set) = crate::cli::try_toolchain_set() else { return Ok(None) };
@@ -21661,19 +21703,27 @@ mod import_tests {
         let probe = name();
         let collision = Obj::<lean::Name>::str_impl(lean_rt::name::hash(probe.borrow()),
             Obj::<lean::Name>::anonymous_impl(), Obj::<lean_rt::view::Str>::string_of("other"));
-        let first = Obj::ctor(0, [name().erase()], 0).persist();
-        let other = Obj::ctor(0, [collision.erase()], 0).persist();
+        let mk_decl = |n: Obj<lean::Name>| {
+            Obj::<lean::IrDecl>::extern_(
+                n,
+                Obj::array_of(std::iter::empty()),
+                Obj::<lean::IrType>::uint8(),
+                Obj::list_of(std::iter::empty()),
+            ).erase().persist()
+        };
+        let first = mk_decl(name());
+        let other = mk_decl(collision);
         exts.cache_ir_decl(ModuleId(0), first);
-        assert!(exts.cached_ir_decl(other.field(0), None, None).is_none());
+        assert!(exts.cached_ir_decl(ir_decl_name(other).erase(), None, None).is_none());
         exts.cache_ir_decl(ModuleId(0), other);
         for i in 0..128 {
             let n = lean_rt::name::mk_num(Obj::<lean::Name>::anonymous_impl(), i);
-            exts.cache_ir_decl(ModuleId(0), Obj::ctor(0, [n.erase()], 0).persist());
+            exts.cache_ir_decl(ModuleId(0), mk_decl(n));
         }
-        exts.cache_ir_decl(ModuleId(0), Obj::ctor(0, [name().erase()], 0).persist());
+        exts.cache_ir_decl(ModuleId(0), mk_decl(name()));
         assert_eq!(exts.build_ir_cache.len(), 130);
         assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).unwrap().same(first));
-        assert!(exts.cached_ir_decl(other.field(0), None, None).unwrap().same(other));
+        assert!(exts.cached_ir_decl(ir_decl_name(other).erase(), None, None).unwrap().same(other));
         // Scope hits to the current module's visible project imports (plus `self_mod` during restore) and bypass multi-owner names.
         exts.states.project = Shared::from(vec![(ModuleId(1), false)]);
         assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).is_none());
