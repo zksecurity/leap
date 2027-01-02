@@ -2791,10 +2791,10 @@ fn linked_libraries(meta: &WorkspaceMeta, linked: &[super::load_order::Linked], 
     }).collect()
 }
 
-/// The module that makes the library's shared library a plugin.
 /// Whether one of `globs` names the module `name` itself: Lake builds it then, whether or not it is there.
 fn names_module(globs: &[GlobMeta], name: &str) -> bool { globs.iter().any(|g| matches!(g.kind.as_str(), "one" | "andSubmodules") && g.name == name) }
 
+/// The module that makes the library's shared library a plugin.
 fn plugin_root(lib: &LibMeta) -> Option<&String> { lib.roots.first().filter(|_| lib.is_plugin) }
 
 /// Have `natives` say which libraries' native code Lean loads for the modules `planned`, with those none of whose modules is
