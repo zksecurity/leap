@@ -1,0 +1,1 @@
+- Tactics, `conv` tactics, terms and simprocs written in Lean no longer cost more the longer the proof before them is ([#1849](https://github.com/zksecurity/leap/issues/1849)).
