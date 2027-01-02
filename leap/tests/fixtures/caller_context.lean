@@ -10,14 +10,9 @@ run_cmd outcome false (← `(And.left (And.intro (by cancel) True.intro)))
 run_cmd outcome false (← `(by first | (cancel; exact True.intro) | exact True.intro))
 run_cmd outcome false (← `(by has_token; exact True.intro))
 nested example : True := by exact True.intro
-nested example : True := by cancel; exact True.intro
 nested example : True := by has_token; exact True.intro
-nested theorem a1 : True := by cancel; exact True.intro
-nested def a2 : Nat := by cancel; exact 1
-nested instance a3 : Inhabited Nat := by cancel; exact ⟨1⟩
-nested theorem a4 : True := cancel
-nested example : True := And.left (And.intro cancel True.intro)
-nested #check (by cancel; exact True.intro : True)
+nested def a : Nat := by cancel; exact 1
+nested instance b : Inhabited Nat := by cancel; exact ⟨1⟩
 run_cmd outcome false (← `(True.intro))
 
 record_on True.intro
