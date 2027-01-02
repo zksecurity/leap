@@ -1208,6 +1208,19 @@ impl TempDir {
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }
+
+    /// Release ownership in a forked child without removing the parent-owned directory.
+    pub(crate) fn disarm_after_fork(self) {
+        std::mem::forget(self);
+    }
+}
+
+/// Drop inherited temp-directory cleanup registrations in a forked child so the child never removes parent-owned
+/// temporary directories or paths on exit or failure.
+fn clear_temp_dirs_after_fork() {
+    TEMP_DIRS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    TEMP_PATHS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    leap_sys::process::clear_registered_dir_cleanups();
 }
 
 impl Drop for TempDir {
@@ -1532,10 +1545,12 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
         eprintln!("error: unknown command '{cmd}'");
         return 1;
     }
+    // Pre-fork contract: nothing called before `enter_cache_eviction_supervisor` in `dispatch` may spawn
+    // background threads, because `fork_child_pidfd` asserts single-threaded execution.
     if matches!(cmd, "build" | "exe" | "exec" | "test" | "lint" | "lean" | "setup-file") && !opts.wants_help
-        && std::env::var_os(crate::build::partial::EVICT_VAR).is_none()
+        && let Some(code) = enter_cache_eviction_supervisor(false)
     {
-        return rerun_past_cache_misses();
+        return code;
     }
 
     match cmd {
@@ -14979,13 +14994,19 @@ fn take_stdin_source() -> StdinSource {
     StdinSource { path, _temp: Some(dir) }
 }
 
-fn rerun_past_cache_misses() -> i32 {
-    rerun_past_cache_misses_with_stdin(false)
-}
-
-fn rerun_past_cache_misses_with_stdin(spool_stdin: bool) -> i32 {
-    use std::os::unix::process::{CommandExt, ExitStatusExt};
-    // Spool `--stdin` once into a private `0700` `TempDir` before spawning children so any cache-eviction
+/// Fork this command into a child process carrying `build::partial::EVICT_VAR`, retrying after evicting any partial
+/// artifacts the child could not complete or switching off baselines once. Returns `None` in the child (which runs
+/// the command in place with `SIGINT`/`SIGTERM` restored to `SIG_DFL`) and `Some(code)` in the parent once the
+/// command finishes.
+///
+/// Pre-fork contract: callers (`dispatch` and `run_lean_shim_check`) must invoke this while the process is still
+/// single-threaded, as `fork_child_pidfd` asserts no extra threads exist.
+fn enter_cache_eviction_supervisor(spool_stdin: bool) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    if std::env::var_os(crate::build::partial::EVICT_VAR).is_some() {
+        return None;
+    }
+    // Spool `--stdin` once into a private `0700` `TempDir` before forking children so any cache-eviction
     // retry sees the same input bytes, and `--stdin --run`'s `main` observes EOF on stdin as in stock Lean.
     let spooled_stdin = if spool_stdin && std::env::var_os(STDIN_FILE_VAR).is_none() {
         let mut bytes = Vec::new();
@@ -15005,26 +15026,33 @@ fn rerun_past_cache_misses_with_stdin(spool_stdin: bool) -> i32 {
     let evict = std::path::absolute(evict_dir.path().join("evict"))
         .unwrap_or_else(|e| fail(&format!("the directory for temporary files: {e}")));
     crate::build::partial::forget_failures(&evict);
-    let mut argv = std::env::args_os();
-    let arg0 = argv.next().expect("the command's name");
-    let rest: Vec<std::ffi::OsString> = argv.collect();
-    let exe = leap_sys::process::current_exe().unwrap_or_else(|e| fail(&format!("this program's path: {e}")));
     leap_sys::process::install_managed_child_signals();
     let mut retried = std::collections::BTreeSet::new();
     let mut without_baselines = false;
     let code = loop {
-        let mut run = Command::new(&exe);
-        run.arg0(&arg0).args(&rest).env(crate::build::partial::EVICT_VAR, &evict);
-        if let Some((_, ref stdin_path)) = spooled_stdin {
-            run.env(STDIN_FILE_VAR, stdin_path);
-        }
-        leap_sys::process::die_with_parent_cmd(&mut run);
-        let mut child = run.spawn().unwrap_or_else(|e| fail(&format!("{}: {e}", exe.display())));
+        check_received_signal();
+        let (pid, pidfd) = match leap_sys::process::fork_child_pidfd("cache-eviction run") {
+            Err(e) => fail(&format!("fork cache-eviction run: {e}")),
+            Ok(None) => {
+                leap_sys::process::reset_managed_child_signals_after_fork();
+                clear_temp_dirs_after_fork();
+                evict_dir.disarm_after_fork();
+                if let Some((dir, path)) = spooled_stdin {
+                    dir.disarm_after_fork();
+                    leap_sys::process::set_env_var(STDIN_FILE_VAR, path);
+                }
+                leap_sys::process::set_env_var(crate::build::partial::EVICT_VAR, &evict);
+                crate::instr::after_fork();
+                crate::elab::allocator_after_fork();
+                return None;
+            }
+            Ok(Some((pid, pidfd))) => (pid, pidfd),
+        };
         // The run's pid leads no process group, so that the signal handler's kill of its group reaches nothing and the
         // handler leaves this process to wait for the run.
-        leap_sys::process::register_child_pgid(child.id() as i32);
-        let status = wait_through_signals(&mut child);
-        leap_sys::process::clear_active_child_pgid(child.id() as i32);
+        leap_sys::process::register_child_pgid(pid);
+        let status = wait_through_signals_pidfd(pid, &pidfd);
+        leap_sys::process::clear_active_child_pgid(pid);
         let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
         if code != crate::build::partial::EXIT || leap_sys::process::received_signal() != 0 { break code; }
         if !without_baselines && let Some(module) = crate::build::partial::baseline_failed(&evict) {
@@ -15041,33 +15069,35 @@ fn rerun_past_cache_misses_with_stdin(spool_stdin: bool) -> i32 {
         }
     };
     crate::build::partial::forget_failures(&evict);
-    code
+    Some(code)
 }
 
-/// The exit status of `child`, a run of this command ([`rerun_past_cache_misses`]), once it ends: on its own, or, a
-/// signal to this process having gone unanswered for a grace period, killed. A `SIGTERM`, which a terminal does not
-/// send to the run as it does `SIGINT`, the run gets too.
-fn wait_through_signals(child: &mut std::process::Child) -> std::process::ExitStatus {
+/// The exit status of child `pid` (watched by `pidfd`) once it ends: on its own, or, a signal to this process having
+/// gone unanswered for a grace period, killed. A `SIGTERM`, which a terminal does not send to the run as it does
+/// `SIGINT`, the run gets too.
+fn wait_through_signals_pidfd(pid: libc::pid_t, pidfd: &leap_sys::process::PidFd) -> std::process::ExitStatus {
     const GRACE: std::time::Duration = std::time::Duration::from_secs(5);
-    // The run's pidfd, which polls readable once the run ends: the wait between looks for signals sees its end at once,
-    // and a signal interrupts it. The run stays unreaped until its status is taken, so a signal by its pid reaches it alone.
-    let pidfd = leap_sys::process::pidfd_open(child.id() as libc::pid_t)
-        .unwrap_or_else(|e| fail(&format!("wait for the build: {e}")));
     let mut signalled: Option<std::time::Instant> = None;
     loop {
-        if let Some(status) = child.try_wait().unwrap_or_else(|e| fail(&format!("wait for the build: {e}"))) { return status; }
+        match leap_sys::process::try_wait(pid) {
+            Ok(Some(raw)) => return leap_sys::process::wait_status(raw),
+            Ok(None) => {}
+            Err(e) => fail(&format!("wait for the build: {}", std::io::Error::from_raw_os_error(e))),
+        }
         let sig = leap_sys::process::received_signal();
         if sig != 0 {
             let at = *signalled.get_or_insert_with(|| {
-                if sig == libc::SIGTERM { let _ = leap_sys::process::terminate(child.id() as i32); }
+                if sig == libc::SIGTERM { let _ = leap_sys::process::terminate(pid); }
                 std::time::Instant::now()
             });
             if at.elapsed() > GRACE {
-                let _ = child.kill();
-                return child.wait().unwrap_or_else(|e| fail(&format!("wait for the build: {e}")));
+                let _ = leap_sys::process::kill(pid, false);
+                let raw = leap_sys::process::wait(pid)
+                    .unwrap_or_else(|e| fail(&format!("wait for the build: {}", std::io::Error::from_raw_os_error(e))));
+                return leap_sys::process::wait_status(raw);
             }
         }
-        match leap_sys::process::poll_read(std::os::fd::AsRawFd::as_raw_fd(&pidfd), 10) {
+        match leap_sys::process::poll_read(std::os::fd::AsRawFd::as_raw_fd(pidfd), 10) {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => fail(&format!("wait for the build: {e}")),
@@ -16131,8 +16161,9 @@ fn run_lean_shim_check(
         }
     }
     // A file or script, which may read a dependency's deferred part, runs past the cache's failures.
-    if std::env::var_os(crate::build::partial::EVICT_VAR).is_none() {
-        return rerun_past_cache_misses_with_stdin(inv.stdin);
+    // Pre-fork contract: no background threads have been spawned before this point.
+    if let Some(code) = enter_cache_eviction_supervisor(inv.stdin) {
+        return code;
     }
     let stdin_src = inv.stdin.then(take_stdin_source);
     let lake_env = ws_ctx.map_or_else(Vec::new, |(ws, _, opts)| resolve_lake_env(ws, opts));
