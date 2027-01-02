@@ -30,7 +30,7 @@
 #   release-build  a dependency with `preferReleaseBuild` (dep/base, from a server of the test's own): its archive is taken, and it is built
 #               from source without one, with one that has a link in it, and with `--no-cache`
 #   recorded    the mixing rule over dep/base from a leap cache of the test's own, whose archive records stock's build of it, with no file of
-#               that build in the workspace: the same conversions, none of a module that calls a function recorded as different, and
+#               that build in the workspace: the same conversions, none of a module that calls a function or a helper recorded as different, and
 #               none at all when nothing is recorded, or when the dependency is built with other options, also with `weakLeanArgs`, which Lake's check
 #               does not see
 #   overwritten one .olean's bytes changed in place: refused for its hash, the module built from source
@@ -372,7 +372,7 @@ HOME_NAME=records-make LEAP_COMMAND=cache build records-plain "$records/top" pac
 HOME_NAME=records-make LEAP_COMMAND=cache build records-pack "$records/top" pack "$records/cache" base; pack=$?
 cp -r "$records/cache" "$records/differs"
 manifest=$(find "$records/differs" -name '*.json.zst')
-zstd -dcq "$manifest" | jq -c '.stock |= map_values(.differs.interfaces += [["lenB", "_redArg"]])' | zstd -q > "$manifest.new" && mv "$manifest.new" "$manifest"
+zstd -dcq "$manifest" | jq -c '.stock |= map_values(.differs.interfaces += [["lenB", "_redArg"]] | .differs.helpers += [["List", "mapM", "loop", "_at_", "wrapAllB", "spec_0"]])' | zstd -q > "$manifest.new" && mv "$manifest.new" "$manifest"
 rm -rf "$records"/top/.lake/{leap,packages/base/.lake}; echo '-- an edit' >> "$records/top/Top/Run.lean"
 records_ok=1 records_detail="exit $make, $plain, $pack; "
 for kind in recorded differs plain options weak; do
@@ -385,11 +385,11 @@ for kind in recorded differs plain options weak; do
   how=$(python3 - "$w/$kind"/.lake/leap/*/status.jsonl <<'PY'
 import json, sys
 rows = {r["module"]: bool(r.get("olean")) for f in sys.argv[1:] for r in map(json.loads, open(f))}
-print(*(m + ("+" if rows[m] else "-") for m in ("Base", "Top.Ok", "Top.Red", "Top.Run") if m in rows))
+print(*(m + ("+" if rows[m] else "-") for m in ("Base", "Top.Ok", "Top.Red", "Top.Spec", "Top.Run") if m in rows))
 PY
 )
   grep -q "info: Top/Run.lean:.*(8, 4)" "$out/$kind.log" && ran=1 || ran=0
-  case $kind in recorded) wanted="Top.Ok+ Top.Red+" ;; differs) wanted="Top.Ok+ Top.Red-" ;; *) wanted="Top.Ok- Top.Red-" ;; esac
+  case $kind in recorded) wanted="Top.Ok+ Top.Red+ Top.Spec+" ;; differs) wanted="Top.Ok+ Top.Red- Top.Spec-" ;; *) wanted="Top.Ok- Top.Red- Top.Spec-" ;; esac
   [ "$code" = 0 ] && [ "$ran" = 1 ] && [[ $how == "Base- $wanted Top.Run-" ]] || records_ok=0
   why=$(grep -h "Top.Ok: its stock .olean is not used" "$w/$kind"/.lake/leap/*.log 2> /dev/null | head -1)
   [ $kind != weak ] || [[ $why == *"records stock's build of Base beside another build"* ]] || records_ok=0

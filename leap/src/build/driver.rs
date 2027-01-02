@@ -1898,7 +1898,7 @@ fn build_with(
                                 todo.extend(layout.imports[j].iter().map(|&(i, _)| i));
                                 let n = &layout.names[j];
                                 let own = if j < layout.deps { !stock_deps.contains(n) } else { !held.stand_in[j] };
-                                if crate::elab::lean_meta::toolchain_module(n) { continue; }
+                                if j < set_toolchain { continue; }
                                 // Lake's check read stock's build of the import, or took the record of it, which is of one build of leap's.
                                 let record = recorded_builds.get(n).and_then(|recorded| {
                                     let artifact = if j < layout.deps { set_hashes[j] } else { cx.artifacts.hash(j) };

@@ -16,3 +16,6 @@ elab "define_depth" : command => do
   elabCommand (← `(macro "baseDepth" : term => `($depth)))
 
 define_depth
+
+/-- Specialises `List.mapM.loop` at `some` (`List.mapM.loop._at_.wrapAllB.spec_0`), which an importer that specialises it the same way calls. -/
+def wrapAllB (xs : List Nat) : Option (List Nat) := xs.mapM some

@@ -428,7 +428,9 @@ mod tests {
         modules.adopt(stand_in, 0, &dummy, Exported::Axiom);
         assert!(modules.adopted.contains_key(&0));
 
+        modules.mark_converted(stand_in);
         modules.rollback_stand_in(stand_in, src, start);
+        assert_eq!(modules.term_origin(stand_in), TermOrigin::Leap);
         assert_eq!(modules.index(src_name), Some(src));
         assert!(!modules.is_stand_in(src));
         assert!(modules.visible(imp).contains(src));
@@ -450,8 +452,11 @@ mod tests {
         let start = modules.of_const.len();
         modules.push_const(target, start, &dummy, Exported::AsIs);
         modules.adopt(target, 0, &dummy, Exported::Axiom);
+        modules.mark_converted(target);
+        assert_eq!(modules.term_origin(target), TermOrigin::Stock);
 
         modules.rollback_module_consts(target, start);
+        assert_eq!(modules.term_origin(target), TermOrigin::Leap, "the module built from source after the refused conversion");
         assert!(!modules.by_module.contains_key(&target));
         assert!(!modules.adopted.contains_key(&0));
         assert_eq!(modules.of_const[start], crate::info::ALWAYS);
@@ -2554,6 +2559,7 @@ impl Modules {
         }
         self.server.remove(&stand_in);
         self.lossy_stand_ins.remove(&stand_in);
+        self.converted.remove(&stand_in);
         if !self.adopted_exact_ty.is_empty() {
             self.adopted_exact_ty.retain(|&(_, adopter), _| adopter != stand_in);
         }
@@ -2583,6 +2589,7 @@ impl Modules {
     pub fn rollback_module_consts(&mut self, m: u32, start: usize) {
         self.by_module.remove(&m);
         self.lossy_stand_ins.remove(&m);
+        self.converted.remove(&m);
         if !self.adopted_exact_ty.is_empty() {
             self.adopted_exact_ty.retain(|&(_, adopter), _| adopter != m);
         }
