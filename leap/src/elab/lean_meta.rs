@@ -4139,7 +4139,7 @@ impl<C: Core> Meta<C> {
                 let module = p.name.as_str();
                 if !precompiled::in_startup_scope(module) || dup_mods.contains(&i) { continue; }
                 let code = precompiled::is_precompiled(module) || stock_so_cache.contains(&im.modules()[i].path, module);
-                if !code && !precompiled::exports_are_loaded(module) { continue; }
+                if !code && !precompiled::brings_code(module) { continue; }
                 let mod_name = im.module_name(i);
                 let ir_root = im.ir(i).root();
                 if let Some(decls) = lean_rt::images::Images::entries(ir_root, "Lean.IR.declMapExt") {

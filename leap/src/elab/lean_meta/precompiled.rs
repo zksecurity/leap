@@ -139,8 +139,11 @@ pub fn set_lists(lists: Lists) {
     LISTS.with(|l| *l.borrow_mut() = lists);
 }
 
+/// Whether `module`'s data brings code into a process that imports it: its native code, or what it exports.
+pub(crate) fn brings_code(module: &str) -> bool { is_precompiled(module) || exports_are_loaded(module) }
+
 /// Whether the shared library with `module`'s code is loaded for a module of the build: C code and `extern` declarations find what it exports.
-pub(crate) fn exports_are_loaded(module: &str) -> bool {
+fn exports_are_loaded(module: &str) -> bool {
     LISTS.with(|l| l.borrow().library(module)).is_some_and(|library| LOADED_LIBRARIES.with(|l| l.borrow().contains(&library)))
 }
 
@@ -357,6 +360,8 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
                 }
             });
             EXPORT_HANDLES.with(|h| h.borrow_mut().push(handle));
+            // C code calls them by their names, also when none of the module's native code is here.
+            for (name, _) in exports { rt.fun_id_of(*name); }
         }
     }
     if !code { return; }
