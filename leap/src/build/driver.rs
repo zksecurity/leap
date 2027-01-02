@@ -1580,6 +1580,8 @@ fn build_with(
         1
     };
     let mut lane_batch_done = 0usize;
+    // Why the stock `.olean` file of the lane's module can't be converted: another process builds it from source.
+    let mut not_converted: Option<String> = None;
     let mut dynlibs_loaded = false;
     while let Some(k) = match (&stripe, &mut lane) { (Some(stripe), Some(lane)) => lane.next(stripe), _ => sequential.next() } {
         let batch_has_more = lane_batch_len > 1 && lane_batch_done + 1 < lane_batch_len;
@@ -1794,7 +1796,10 @@ fn build_with(
                         // A conversion that faulted on an earlier attempt (discarded via clean-process recovery)
                         // leaves this fresh process cleanly ready to build the module from source (or fail in
                         // `--olean-only` mode).
-                        let reason = format!("{}: {}", cause.stage(), cause.reason());
+                        let reason = match cause {
+                            recovery::Cause::NotConverted(reason) => reason.clone(),
+                            cause => format!("{}: {}", cause.stage(), cause.reason()),
+                        };
                         eprintln!("{m}: its stock .olean is not used: {reason}");
                         olean_error = Some(OleanError::retryable(reason));
                         None
@@ -1831,10 +1836,14 @@ fn build_with(
                             }
                             Err(OleanError::Retryable { kind, reason }) => {
                                 recovery.leave();
-                                // Confirmed pre-commit failure with clean rollback: safe to build from source
-                                // in-process (or report cleanly in `--olean-only` mode).
-                                eprintln!("{m}: its stock .olean is not used: {reason}");
-                                olean_error = Some(OleanError::Retryable { kind, reason });
+                                // Confirmed pre-commit failure with clean rollback: safe to build from source (in a lane, by
+                                // a process that the lanes' parent starts for it) or report in `--olean-only` mode.
+                                if recovery::in_lane() && !olean_only && !is_only_cached(m) && layout.files[k].extension().is_none_or(|e| e != "olean") {
+                                    not_converted = Some(reason);
+                                } else {
+                                    eprintln!("{m}: its stock .olean is not used: {reason}");
+                                    olean_error = Some(OleanError::Retryable { kind, reason });
+                                }
                                 None
                             }
                             Err(OleanError::Irreversible { kind, reason }) => {
@@ -1862,6 +1871,8 @@ fn build_with(
                         );
                     }
                     Status::Built { compared: None }
+                } else if not_converted.is_some() {
+                    break;
                 } else if let Some(OleanError::Irreversible { kind, reason }) = olean_error {
                     Status::Failed {
                         stage: "olean",
@@ -2239,8 +2250,6 @@ fn build_with(
         drop(unsettled_dep_write);
     }
     drop(memory);
-    if recovery::in_lane() {
-    }
     eprintln!("build state released: {:.3} G instructions", delta(crate::instr::count_with_workers(), teardown) as f64 / 1e9);
     let build_total = difference(crate::instr::count_with_workers(), startup);
     let build_instructions = difference(build_total, kernel_setup);
@@ -2254,7 +2263,12 @@ fn build_with(
         eprintln!("runtime small objects: {reserved} bytes reserved, {live} bytes live");
     }
     // A lane's process builds the one module its zygote claimed for it: the lane's next runs in a process forked afresh.
-    if recovery::in_lane() { recovery::end_lane(recovery::NEXT_MODULE); }
+    if recovery::in_lane() {
+        match not_converted {
+            Some(reason) => recovery::end_for_source(&reason),
+            None => recovery::end_lane(recovery::NEXT_MODULE),
+        }
+    }
     if in_process_single { Some(0) } else { None }
 }
 

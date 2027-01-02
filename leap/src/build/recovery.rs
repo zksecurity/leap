@@ -1,5 +1,6 @@
 //! Restart a file build after a module crashes. Replaying in a fresh process reconstructs the
 //! kernel, parser and elaborator state before installing the failed module's checked stand-in.
+use super::checkpoint::Wanted;
 use super::output::{self, Required};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -41,6 +42,8 @@ pub(super) enum Cause {
     Panic(String),
     Signal(i32),
     OutOfMemory,
+    /// The stock `.olean` file of the module can't be converted, which its lane's process found: why ([`end_for_source`]).
+    NotConverted(String),
     /// A check of the module's panicked, which ended the kernel process: which, and the panic ([`running::Ended::ByCheck`]).
     KernelCheck(String),
     /// The kernel process checking the module ended, again and again: how often, whether the last one was the module's
@@ -50,7 +53,7 @@ pub(super) enum Cause {
 
 impl Cause {
     pub fn stage(&self) -> &'static str {
-        match self { Self::Panic(_) => "panic", Self::Signal(_) | Self::KernelCheck(_) | Self::KernelLost { .. } => "crash", Self::OutOfMemory => "oom" }
+        match self { Self::Panic(_) => "panic", Self::Signal(_) | Self::KernelCheck(_) | Self::KernelLost { .. } => "crash", Self::OutOfMemory => "oom", Self::NotConverted(_) => "olean" }
     }
 
     pub fn reason(&self) -> String {
@@ -59,6 +62,7 @@ impl Cause {
             Self::Panic(message) => message.clone(),
             Self::Signal(sig) => format!("build worker terminated by {}", leap_sys::process::wait_status(*sig)),
             Self::OutOfMemory => "build worker ran out of memory".into(),
+            Self::NotConverted(reason) => reason.clone(),
             Self::KernelCheck(check) => format!("the kernel process panicked while it checked {check}"),
             Self::KernelLost { times, own, status, panic, check } => {
                 let mut reason = if *own {
@@ -142,9 +146,9 @@ fn run_build(args: &[String]) -> i32 {
     } else {
         inputs.layout_with_plan()
     };
-    let (lanes, modules) = lanes::plan(&layout, &targets);
+    let (plan, modules) = lanes::plan(&layout, &targets);
     if modules > 1 || std::env::var_os("LEAP_BUILD_CHECKPOINTS").is_some() {
-        lanes::run(inputs, targets, set, layout, loaded_plan, out, lanes)
+        lanes::run(inputs, targets, set, layout, loaded_plan, out, plan)
     } else {
         drop((set, layout, loaded_plan));
         crate::elab::return_freed_memory();
@@ -556,8 +560,10 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
 /// names by build index.
 pub(super) struct Lanes {
     pub count: usize,
-    /// Maximum concurrent source-elaborating lanes (capped below `count` when extra slots exist only for lightweight stock `.olean` conversions).
+    /// The most lanes that elaborate from source at once.
     pub source_cap: usize,
+    /// The most lanes that convert stock `.olean` files at once.
+    pub olean_cap: usize,
     /// Source-lane count that live [`leap_sys::memory::available_memory`] allowed at plan time: lanes up to this count
     /// follow `main`'s admission rule, and only extra lanes added by macOS's idle-compressible credit require extra live headroom.
     pub live_source_cap: usize,
@@ -601,6 +607,30 @@ pub(super) fn end_for_kernel() -> ! {
 /// Whether a lane with the recovery directory `work` ended with `result` for the kernel ([`end_for_kernel`]).
 fn ended_for_kernel(result: ExitStatus, work: &Path) -> bool {
     fs::remove_file(work.join(FOR_KERNEL_FILE)).is_ok() && result.code() == Some(FOR_KERNEL)
+}
+
+/// The exit status of a lane process whose module has a stock `.olean` file that can't be converted: the module is built from
+/// source, which takes more memory, in a process that the lanes' parent starts for that. Lean code can end the process with it
+/// too: it says so only beside [`FOR_SOURCE_FILE`].
+const FOR_SOURCE: i32 = 78;
+
+/// The file that a lane leaves in its recovery directory when it ends with [`FOR_SOURCE`]: why it can't convert the file.
+const FOR_SOURCE_FILE: &str = "for-source";
+
+/// End this lane's process, whose module is to be built from source for `reason`.
+pub(super) fn end_for_source(reason: &str) -> ! {
+    let file = PathBuf::from(std::env::var_os(RECOVERY).expect("a lane's recovery directory")).join(FOR_SOURCE_FILE);
+    fs::write(&file, reason).required("write", || file);
+    end_lane(FOR_SOURCE)
+}
+
+/// Why a lane with the recovery directory `work` that ended with `result` can't convert its module's stock `.olean` file, if it
+/// ended for that ([`end_for_source`]).
+fn ended_for_source(result: ExitStatus, work: &Path) -> Option<String> {
+    let file = work.join(FOR_SOURCE_FILE);
+    let reason = fs::read_to_string(&file).ok()?;
+    fs::remove_file(&file).required("remove", || file);
+    (result.code() == Some(FOR_SOURCE)).then_some(reason)
 }
 
 /// End a lane's process with `code`, its output flushed: without the thread-local destructors and exit handlers that
@@ -725,6 +755,7 @@ enum AdmitDecision {
 struct AdmissionController {
     max_lanes: usize,
     max_source_lanes: usize,
+    max_olean_lanes: usize,
     live_source_cap: usize,
     ramp_window: Duration,
     lane_reserve: u64,
@@ -745,6 +776,7 @@ impl AdmissionController {
         Self {
             max_lanes,
             max_source_lanes,
+            max_olean_lanes: max_lanes,
             live_source_cap: max_source_lanes,
             ramp_window: RAMP_WINDOW,
             lane_reserve: LANE_RESERVE,
@@ -753,6 +785,11 @@ impl AdmissionController {
             running_source_headroom: if cfg!(target_os = "macos") { MACOS_RUNNING_SOURCE_HEADROOM } else { 0 },
             cached_high_avail: None,
         }
+    }
+
+    fn with_olean_cap(mut self, max_olean_lanes: usize) -> Self {
+        self.max_olean_lanes = max_olean_lanes.min(self.max_lanes);
+        self
     }
 
     fn with_live_source_cap(mut self, live_source_cap: usize) -> Self {
@@ -810,6 +847,7 @@ impl AdmissionController {
         let reduced = ((active_at_kill * 2) / 3).min(active_at_kill.saturating_sub(1)).max(1);
         self.max_lanes = self.max_lanes.min(reduced).max(1);
         self.max_source_lanes = self.max_source_lanes.min(self.max_lanes).max(1);
+        self.max_olean_lanes = self.max_olean_lanes.min(self.max_lanes);
         self.cached_high_avail = None;
         self.max_lanes
     }
@@ -1158,6 +1196,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
     let pool_cap = lanes::plan_count(cores, total_mem, usize::MAX).max(lanes.source_cap);
     let mut lane_pool = MachineLanePool::open(crate::elab::lean_meta::cache_dir().join("lane-slots"), pool_cap, cores, total_mem);
     let mut admission = AdmissionController::with_source_cap(lanes.count, lanes.source_cap)
+        .with_olean_cap(lanes.olean_cap)
         .with_live_source_cap(lanes.live_source_cap);
     let works: Vec<PathBuf> = (0..lanes.count).map(|i| {
         let work = lanes.root.join(format!(".recovery-{i}"));
@@ -1450,14 +1489,14 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                     acquired_slot.is_none()
                 };
                 let source_full = running_source >= fair_source_cap || heavy_full || source_slot_blocked;
-                let claimed = if heavy_full {
-                    zygote.claim_olean_within(i, SMALL_OLEAN_BYTES, |k| solo_retry_set.contains(&k))
-                } else if source_full {
-                    zygote.claim_olean(i, |k| solo_retry_set.contains(&k))
-                } else {
-                    zygote.claim(i, |k| solo_retry_set.contains(&k))
+                let olean_places = admission.max_olean_lanes.saturating_sub(running.len() + leaving.len() - running_source);
+                let wanted = match (source_full, olean_places > 0) {
+                    (true, true) => Some(Wanted::Olean { max_bytes: if heavy_full { SMALL_OLEAN_BYTES } else { u64::MAX } }),
+                    (true, false) => None,
+                    (false, true) => Some(Wanted::Any),
+                    (false, false) => Some(Wanted::Source),
                 };
-                if !claimed {
+                if !wanted.is_some_and(|wanted| zygote.claim(i, wanted, |k| solo_retry_set.contains(&k))) {
                     drop(acquired_slot);
                     if source_slot_blocked && !zygote.done() {
                         held_by_slot = true;
@@ -1473,7 +1512,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 let mod_bytes = zygote.olean_size(mod_k);
                 let ready_after = zygote.ready_count(|k| solo_retry_set.contains(&k));
                 if is_olean && mod_bytes <= BATCH_ITEM_CAP && failures.get(&lanes.names[mod_k]).is_none() && ready_after > 0 {
-                    let other_idle = admission.max_lanes.saturating_sub(running.len() + leaving.len() + 1);
+                    let other_idle = admission.max_lanes.saturating_sub(running.len() + leaving.len() + 1).min(olean_places - 1);
                     let max_batch = (1 + ready_after / (other_idle + 1)).min(8);
                     if max_batch > 1 {
                         zygote.extend_olean_batch(
@@ -1707,6 +1746,9 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
             let outside = outside_kernel_losses.entry(k).or_insert(0);
             let replay = if ended_for_kernel(result, &works[i]) && zygote.needs_kernel_after_all(k) {
                 None
+            } else if let Some(reason) = ended_for_source(result, &works[i]) {
+                failures.entry(lanes.names[k].clone()).or_default().olean = Some(Cause::NotConverted(reason));
+                None
             } else {
                 replay_after(
                     result,
@@ -1753,6 +1795,14 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                     if !zygote.is_published(k) {
                         rollback_lane_attempt(&lanes.root.join(i.to_string()), out, &lanes.names[k], status_len, trace_len)
                             .expect("rollback partial lane attempt");
+                    }
+                    // A module whose conversion failed waits for a place and the memory that a module from source takes.
+                    if zygote.has_olean(k) && failures.get(&lanes.names[k]).is_some_and(|failure| failure.olean.is_some()) {
+                        zygote.build_from_source(k);
+                        let _ = zygote.unclaim_all(i);
+                        if process.solo && solo_retry_set.insert(k) { solo_retry.push_back(k); }
+                        idle.insert(i);
+                        continue;
                     }
                     let cur_len = crate::elab::lean_meta::externs_reached_len();
                     let externs_stale = lane_externs_len[i] != cur_len;
@@ -1907,6 +1957,9 @@ mod lanes {
     use std::{fs, path::Path};
 
     const MAX_LANES: usize = 16;
+    /// The most lanes that convert stock `.olean` files. They share the kernel process: all of Mathlib's closure of a project
+    /// is converted no sooner with 16 than with 10, for a fifth more CPU time.
+    const MAX_OLEAN_LANES: usize = 10;
     /// Memory reserved for the zygote, kernel worker, and headroom before dividing the remainder among lanes.
     const BASE_MEMORY: u64 = 1 << 30;
     /// The memory a lane needs: the largest of the three projects' full builds at 8 lanes, CompStark's, peaks at 9.5 GiB
@@ -1920,41 +1973,43 @@ mod lanes {
         MAX_LANES.min(cores).min(by_memory).min(modules).max(1)
     }
 
-    /// Returns `(total_lanes, source_lane_cap)`. A build that converts stock `.olean` files elaborates as many modules at
-    /// once as one that doesn't. Where memory limits these, conversions, which need less, can have more lanes.
-    pub(super) fn plan_counts(cores: usize, available: u64, modules: usize, olean_modules: usize) -> (usize, usize) {
-        let source_cap = plan_count(cores, available, modules);
-        if olean_modules == 0 {
-            return (source_cap, source_cap);
-        }
-        let by_olean_memory = (available.saturating_sub(BASE_MEMORY) / OLEAN_LANE_MEMORY) as usize;
-        let olean_cap = MAX_LANES.min(cores).min(by_olean_memory).min(modules).max(1);
-        (source_cap.max(olean_cap), source_cap)
+    /// How many lanes a build has: in all, from source, and converting stock `.olean` files. It elaborates as many modules at once
+    /// as one without conversions. Where memory limits these, there can be more lanes for conversions, which need less.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) struct Plan {
+        pub lanes: usize,
+        pub source: usize,
+        /// The lanes from source that live [`leap_sys::memory::available_memory`] alone allows: live admission gates only the
+        /// extra ones that macOS's idle-compressible credit adds, with extra headroom.
+        pub live_source: usize,
+        pub olean: usize,
     }
 
-    /// Lane counts and module count. Use `LEAP_BUILD_LANES` when set, otherwise as many lanes as the cores, the
-    /// cgroup-aware initial memory budget ([`leap_sys::memory::plan_available_memory`]) and the modules to build
-    /// allow, up to [`MAX_LANES`].
-    /// Also returns the source-lane count allowed by live [`leap_sys::memory::available_memory`] alone so live
-    /// admission gates only the extra lanes added by macOS's idle-compressible credit with extra headroom.
-    pub(super) fn plan(layout: &super::super::layout::Layout, targets: &super::super::Targets<'_>) -> ((usize, usize, usize), usize) {
+    pub(super) fn plan_counts(cores: usize, available: u64, modules: usize, olean_modules: usize) -> Plan {
+        let source = plan_count(cores, available, modules);
+        let by_olean_memory = (available.saturating_sub(BASE_MEMORY) / OLEAN_LANE_MEMORY) as usize;
+        let olean = MAX_OLEAN_LANES.min(cores).min(by_olean_memory).max(1).min(olean_modules);
+        Plan { lanes: source.max(olean), source, live_source: source, olean }
+    }
+
+    /// The build's lanes and its number of modules. `LEAP_BUILD_LANES` is the number of each kind when set; otherwise the cores, the
+    /// cgroup-aware initial memory budget ([`leap_sys::memory::plan_available_memory`]) and the modules to build decide.
+    pub(super) fn plan(layout: &super::super::layout::Layout, targets: &super::super::Targets<'_>) -> (Plan, usize) {
         let closure = layout.closure(&targets.only);
         let modules = closure.iter().filter(|&&taken| taken).count();
         if let Ok(lanes) = std::env::var("LEAP_BUILD_LANES") {
             let lanes = lanes.parse().expect("LEAP_BUILD_LANES: a number of lanes");
-            return ((lanes, lanes, lanes), modules);
+            return (Plan { lanes, source: lanes, live_source: lanes, olean: lanes }, modules);
         }
         let olean_modules = closure.iter().enumerate()
             .filter(|&(k, &taken)| taken && layout.oleans.get(k).is_some_and(Option::is_some))
             .count();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let (lanes, source_cap) = plan_counts(cores, leap_sys::memory::plan_available_memory(), modules, olean_modules);
-        let live_source_cap = if cfg!(target_os = "macos") {
-            plan_counts(cores, leap_sys::memory::available_memory(), modules, olean_modules).1.min(source_cap)
-        } else {
-            source_cap
-        };
-        ((lanes, source_cap, live_source_cap), modules)
+        let mut plan = plan_counts(cores, leap_sys::memory::plan_available_memory(), modules, olean_modules);
+        if cfg!(target_os = "macos") {
+            plan.live_source = plan_count(cores, leap_sys::memory::available_memory(), modules).min(plan.source);
+        }
+        (plan, modules)
     }
 
     /// Returns the build's exit code.
@@ -1966,7 +2021,7 @@ mod lanes {
         layout: super::super::layout::Layout,
         loaded_plan: Option<(super::super::plan::Plan, super::super::plan::RunPlanMeta)>,
         out: &Path,
-        (lanes, source_cap, live_source_cap): (usize, usize, usize),
+        plan: Plan,
     ) -> i32 {
         let root = out.join("lanes");
         if root.exists() { fs::remove_dir_all(&root).expect("discard earlier lanes"); }
@@ -2006,7 +2061,7 @@ mod lanes {
         // The lanes elaborate in this process's file-build allocator, set up before any Lean object.
         lean_rt::obj::prepare_file_build_allocator();
         let mut selected = layout.closure(&targets.only);
-        let mut lane_set = super::Lanes { count: lanes, source_cap, live_source_cap, root: root.clone(), checkpoints, names: layout.names.clone() };
+        let mut lane_set = super::Lanes { count: plan.lanes, source_cap: plan.source, olean_cap: plan.olean, live_source_cap: plan.live_source, root: root.clone(), checkpoints, names: layout.names.clone() };
         let code = super::super::driver::build_lanes(&inputs, out, &targets, &mut lane_set, &mut selected, (set, layout, loaded_plan));
         // A startup-only build forks no lane: there are no rows, outputs or traces to collect.
         if targets.startup_only { return code; }
@@ -2015,7 +2070,7 @@ mod lanes {
         super::super::checkpoint::publish_unbuilt(&checkpoints, &names, &selected,
             |module| super::unbuilt_row(module, "every lane ended before building it".into()));
         let mut stderr = std::io::stderr().lock();
-        for i in 0..lanes {
+        for i in 0..plan.lanes {
             let Ok(mut log) = fs::File::open(root.join(format!("{i}.log"))) else { continue };
             std::io::copy(&mut log, &mut stderr).required("copy", || root.join(format!("{i}.log")));
         }
@@ -2028,7 +2083,7 @@ mod lanes {
         }
         output::write(out.join("status.jsonl"), status_text);
         // Each module's outputs, from the lane that built it.
-        for i in 0..lanes {
+        for i in 0..plan.lanes {
             let Ok(dir) = fs::read_dir(root.join(i.to_string())) else { continue };
             for e in dir.flatten() {
                 let name = e.file_name();
@@ -2037,7 +2092,7 @@ mod lanes {
                 if !target.exists() { let _ = fs::hard_link(e.path(), &target); }
             }
         }
-        if crate::instr::enabled() { merge_traces(&root, out, lanes); }
+        if crate::instr::enabled() { merge_traces(&root, out, plan.lanes); }
         code
     }
 
@@ -2141,7 +2196,7 @@ mod tests {
     fn a_lost_kernel_session_ends_the_build_with_its_lanes() {
         let root = std::env::temp_dir().join(format!("leap-kernel-loss-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let lanes = Lanes { count: 2, source_cap: 2, live_source_cap: 2, root: root.clone(), checkpoints: root.join("checkpoints"), names: vec!["A".into(), "B".into()] };
+        let lanes = Lanes { count: 2, source_cap: 2, olean_cap: 2, live_source_cap: 2, root: root.clone(), checkpoints: root.join("checkpoints"), names: vec!["A".into(), "B".into()] };
         fs::create_dir_all(&lanes.checkpoints).unwrap();
         let works: Vec<PathBuf> = (0..2).map(|i| {
             let work = root.join(format!(".recovery-{i}"));
@@ -2247,20 +2302,22 @@ mod tests {
         assert_eq!(ctrl.on_oom(2), 1);
         assert_eq!(ctrl.on_oom(1), 1);
 
-        // Conversions leave the source lanes as they are, and can use more where memory limits those.
-        for olean_modules in [0, 1, 100] {
-            assert_eq!(lanes::plan_counts(16, 32 * gib, 100, olean_modules), (16, 16));
-            assert_eq!(lanes::plan_counts(8, 32 * gib, 100, olean_modules), (8, 8));
+        // Conversions leave the lanes from source as they are, have a limit of their own, and can use more where memory limits those.
+        let plan = |cores, memory, oleans| lanes::plan_counts(cores, memory, 100, oleans);
+        for (cores, memory, oleans, lanes, source, olean) in [
+            (16, 32 * gib, 0, 16, 16, 0), (16, 32 * gib, 1, 16, 16, 1), (16, 32 * gib, 100, 16, 16, 10),
+            (8, 32 * gib, 0, 8, 8, 0), (8, 32 * gib, 100, 8, 8, 8),
+            (16, 4 * gib, 0, 2, 2, 0), (16, 4 * gib, 100, 10, 2, 10), (16, 2 * gib, 100, 4, 1, 4), (16, gib, 100, 1, 1, 1),
+        ] {
+            assert_eq!(plan(cores, memory, oleans), lanes::Plan { lanes, source, live_source: source, olean }, "{cores} cores, {memory} bytes, {oleans} conversions");
         }
-        assert_eq!(lanes::plan_counts(16, 4 * gib, 100, 0), (2, 2));
-        assert_eq!(lanes::plan_counts(16, 4 * gib, 100, 100), (12, 2));
-        let mut mix = AdmissionController::with_source_cap(16, 8).with_running_source_headroom(0);
+        let mut mix = AdmissionController::with_source_cap(16, 8).with_olean_cap(10).with_running_source_headroom(0);
         let olean_forks: Vec<_> = (0..12).map(|_| (t0, true)).collect();
         assert_eq!(mix.admit(t0, &olean_forks, 0, 8 * gib), AdmitDecision::Allow);
         assert_eq!(mix.on_oom(12), 8);
-        assert_eq!(mix.max_source_lanes, 8);
+        assert_eq!((mix.max_source_lanes, mix.max_olean_lanes), (8, 8));
         assert_eq!(mix.on_oom(6), 4);
-        assert_eq!(mix.max_source_lanes, 4);
+        assert_eq!((mix.max_source_lanes, mix.max_olean_lanes), (4, 4));
 
         // macOS per-running-source-lane headroom applies only beyond `live_source_cap` (the count live
         // available memory allowed at plan time), so every Mac gets at least main's lane count while extra
@@ -2457,6 +2514,22 @@ mod tests {
             if expected || result == other { fs::write(work.join(FOR_KERNEL_FILE), "").unwrap(); }
             assert_eq!(ended_for_kernel(result, &work), expected);
             assert!(!work.join(FOR_KERNEL_FILE).exists());
+        }
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    /// A lane whose module can't be converted says why, and only one that ended with the status for it is taken at its word.
+    #[test]
+    fn only_a_lane_that_says_so_ended_to_build_from_source() {
+        let exit = |code: i32| Command::new("sh").arg("-c").arg(format!("exit {code}")).status().unwrap();
+        let work = std::env::temp_dir().join(format!("leap-for-source-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(&work).unwrap();
+        let (ended, other) = (exit(FOR_SOURCE), exit(1));
+        for (result, says, expected) in [(ended, false, None), (ended, true, Some("its imports differ")), (ended, false, None), (other, true, None)] {
+            if says { fs::write(work.join(FOR_SOURCE_FILE), "its imports differ").unwrap(); }
+            assert_eq!(ended_for_source(result, &work).as_deref(), expected);
+            assert!(!work.join(FOR_SOURCE_FILE).exists());
         }
         let _ = fs::remove_dir_all(&work);
     }
@@ -2791,7 +2864,7 @@ mod tests {
         fs::write(w1_out.join("B.messages"), "warning: unpublished\n").unwrap();
         fs::write(w1_cp.join("claim-1"), b"0").unwrap();
         fs::write(w1_cp.join("claim-2"), b"0").unwrap();
-        let lanes1 = Lanes { count: 2, source_cap: 2, live_source_cap: 2, root: w1_root, checkpoints: w1_cp.clone(), names: vec!["A".into(), "B".into(), "C".into()] };
+        let lanes1 = Lanes { count: 2, source_cap: 2, olean_cap: 2, live_source_cap: 2, root: w1_root, checkpoints: w1_cp.clone(), names: vec!["A".into(), "B".into(), "C".into()] };
         finalize_terminal_lane_exit(&lanes1, &w1_out, 0, 1, &dir.join("w1/missing-active.json"), s1, t1, 101, Some("panicked at foo.rs:1: boom")).unwrap();
 
         assert_eq!(fs::read_to_string(w1_lane.join("status.jsonl")).unwrap(), row_a);
@@ -2830,7 +2903,7 @@ mod tests {
         fs::write(w2_cp.join("claim-2"), b"0").unwrap();
         let active_still_present = dir.join("w2/active.json");
         fs::write(&active_still_present, serde_json::to_vec(&Position { module: "B".into(), phase: Phase::Build }).unwrap()).unwrap();
-        let lanes2 = Lanes { count: 2, source_cap: 2, live_source_cap: 2, root: w2_root, checkpoints: w2_cp.clone(), names: vec!["A".into(), "B".into(), "C".into()] };
+        let lanes2 = Lanes { count: 2, source_cap: 2, olean_cap: 2, live_source_cap: 2, root: w2_root, checkpoints: w2_cp.clone(), names: vec!["A".into(), "B".into(), "C".into()] };
         finalize_terminal_lane_exit(&lanes2, &w2_out, 0, 1, &active_still_present, s1, t1, 101, Some("panicked at foo.rs:1: boom")).unwrap();
 
         assert_eq!(fs::read_to_string(w2_cp.join("1/status.json")).unwrap(), published_row);
