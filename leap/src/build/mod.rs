@@ -32,6 +32,7 @@ pub(crate) mod interface;
 mod lakefile_text;
 pub mod layout;
 pub mod leanchecker;
+pub mod load_order;
 pub(crate) mod leanchecker_stream;
 mod olean_safe;
 pub(crate) mod lsp_env;

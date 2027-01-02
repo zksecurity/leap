@@ -548,7 +548,7 @@ fn build_with(
                 .take()
                 .unwrap_or_else(|| super::plan::Plan::load_for_run(plan));
             let resolved = rows.resolve_natives_for_run_with(plan, run_meta.native_keys);
-            crate::elab::lean_meta::precompiled::set_natives(resolved.files);
+            crate::elab::lean_meta::precompiled::set_lists(resolved.lists);
             let plan_precompiled = rows.precompiled_modules(&run_meta.precompiled_deps);
             search_path = rows.search_path();
             archives = rows.modules.iter().filter_map(|m| Some((m.name.clone(), *run_meta.archives.get(rows.package_of.get(&m.name).unwrap_or(&m.package).as_deref()?)?))).collect();
@@ -1658,8 +1658,10 @@ fn build_with(
     let mut not_converted: Option<String> = None;
     let mut dynlibs_loaded = false;
     while let Some(k) = match (&stripe, &mut lane) { (Some(stripe), Some(lane)) => lane.next(stripe), _ => sequential.next() } {
-        let batch_has_more = lane_batch_len > 1 && lane_batch_done + 1 < lane_batch_len;
         let m = &layout.names[k];
+        // Another process takes the modules of the batch that need other native libraries than it has loaded.
+        if lane_batch_done > 0 && !crate::elab::lean_meta::precompiled::fits(m) { break; }
+        let batch_has_more = lane_batch_len > 1 && lane_batch_done + 1 < lane_batch_len;
         let project_imports = || layout.dependencies(k).filter(|&j| j >= layout.deps);
         let blocker = project_imports().find(|&j| !held.present[j]);
         let upstream = layout.dependencies(k).any(|j| held.on_stand_ins[j]);
@@ -1989,7 +1991,7 @@ fn build_with(
                     // Load `--load-dynlib` libraries only when the checked file itself starts (after all its
                     // imports have built and cached cleanly without the library).
                     for lib in dynlibs {
-                        if let Err(e) = lean_rt::capi::load_global_lazy(lib) {
+                        if let Err(e) = crate::elab::lean_meta::precompiled::load_given(lib) {
                             super::output::fatal_message(&format!("error loading library, {}: {e}", lib.display()));
                         }
                     }

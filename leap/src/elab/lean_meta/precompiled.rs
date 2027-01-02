@@ -5,8 +5,11 @@
 //! A dependency's module that Lake precompiled (stock's shared library for it beside its olean) gets its native code
 //! the same way in the processes that import it. No other module gets native code beyond the toolchain's library.
 #![forbid(unsafe_code)]
+use super::lend::Lend;
 use super::{MetaHost, NativeMode, cache_dir, native_mode};
+use crate::build::load_order::{File, Lists, Load};
 use crate::core::Core;
+use lean_rt::capi::Dynlib;
 use lean_rt::interp::Rt;
 use lean_rt::native::ModuleSource;
 use lean_rt::obj::{Any, Ref};
@@ -14,15 +17,23 @@ use lean_rt::view::Array;
 use lean_rt::views::{IrDecl, IrDeclView, Name};
 use rustc_hash::FxHashSet;
 use std::cell::RefCell;
+use std::path::PathBuf;
 
 thread_local! {
     /// The build's modules that Lake precompiles, by name.
     static PRECOMPILED: RefCell<FxHashSet<String>> = RefCell::new(FxHashSet::default());
     /// The precompiled modules whose library this process has loaded.
     static LOADED: RefCell<FxHashSet<String>> = RefCell::new(FxHashSet::default());
-    /// The shared library of each precompiled module's library's link inputs (`set_natives`), and those loaded.
-    static NATIVES: RefCell<rustc_hash::FxHashMap<String, std::path::PathBuf>> = RefCell::new(Default::default());
-    static NATIVES_LOADED: RefCell<FxHashSet<std::path::PathBuf>> = RefCell::new(FxHashSet::default());
+    /// What Lean loads for each of the build's modules ([`set_lists`]), and for the one that the process builds now.
+    static LISTS: RefCell<Lists> = RefCell::default();
+    static CURRENT: RefCell<Option<Vec<Load>>> = const { RefCell::new(None) };
+    /// The libraries in any of [`LISTS`].
+    static LOADED_LIBRARIES: RefCell<FxHashSet<u32>> = RefCell::default();
+    /// The project's libraries of other code that are loaded, by their files, and those that the command line names (`--load-dynlib`).
+    static LIBRARIES: RefCell<rustc_hash::FxHashMap<PathBuf, Dynlib>> = RefCell::default();
+    static GIVEN: RefCell<Vec<Dynlib>> = const { RefCell::new(Vec::new()) };
+    /// The list whose libraries of other code the process has ([`fits`]).
+    static ENVIRONMENT: RefCell<Option<Vec<Load>>> = const { RefCell::new(None) };
     /// When set, limits eager startup `precompiled::install` to modules in the target's actual import closure
     /// so unrelated dependencies loaded only for shared `startup/` caches never run native constructors.
     static STARTUP_SCOPE: RefCell<Option<FxHashSet<String>>> = RefCell::new(None);
@@ -30,7 +41,7 @@ thread_local! {
     /// the same C symbol stay isolated per importer and never leak into unrelated modules via `RTLD_GLOBAL`.
     static LOADED_EXPORTS: RefCell<rustc_hash::FxHashMap<String, Vec<(String, String, usize)>>> = RefCell::new(Default::default());
     /// Live `dlopen` handles keeping `LOADED_EXPORTS` function addresses valid for the process lifetime.
-    static EXPORT_HANDLES: RefCell<Vec<lean_rt::capi::Dynlib>> = RefCell::new(Vec::new());
+    static EXPORT_HANDLES: RefCell<Vec<Dynlib>> = RefCell::new(Vec::new());
 }
 
 /// Resolve an `@[export]` C symbol scoped to the modules visible in `host`, preferring the
@@ -38,7 +49,7 @@ thread_local! {
 /// `dlsym(RTLD_DEFAULT, sym)`), falling inward only when no outer scope sees an owner.
 /// Returns `None` when `sym` is not a loaded Lean `@[export]` symbol (caller falls back to `dlsym`),
 /// `Some(Some(addr))` when a visible module exports `sym`, and `Some(None)` when only unimported modules do.
-pub(super) fn resolve_export_symbol<C: Core>(host: &MetaHost<C>, sym: &str) -> Option<Option<usize>> {
+fn resolve_export_symbol<C: Core>(host: &MetaHost<C>, sym: &str) -> Option<Option<usize>> {
     LOADED_EXPORTS.with(|map| {
         let map = map.borrow();
         let owners = map.get(sym)?;
@@ -53,27 +64,137 @@ pub(super) fn resolve_export_symbol<C: Core>(host: &MetaHost<C>, sym: &str) -> O
     })
 }
 
-/// The shared library of the link inputs of each module's library (`moreLinkObjs`, `moreLinkLibs`, `extern_lib`s), which
-/// its native code links as Lake links them into the library's shared library: loaded, its symbols global, before the
-/// module's code.
-pub fn set_natives(files: impl IntoIterator<Item = (String, std::path::PathBuf)>) {
-    NATIVES.with(|n| *n.borrow_mut() = files.into_iter().collect());
+/// The address of C function `symbol`, which `extern` declaration `f` names, as `lean` finds it for the current module's Lean code. Of the project's
+/// code it is looked for in the module's list alone ([`Lists`]), with the native code of the declaration's own module, which has to be in that
+/// list. The loader's search of the process would find what was loaded for another module.
+pub(super) fn foreign_address<C: Core>(rt: &mut Rt<MetaHost<C>>, f: u32, symbol: &str) -> lean_rt::interp::R<Option<usize>> {
+    let own = || lean_rt::capi::runtime_symbol_address(symbol).or_else(|| GIVEN.with(|given| given.borrow().iter().find_map(|library| library.symbol_addr(symbol))));
+    // The runtime's own initializers.
+    if !rt.host.has_elab() { return Ok(own()); }
+    let name = rt.fns[f as usize].name().to_owned();
+    let (module, native) = (rt.elab().module, super::syntax::native_name_ref(&mut rt.host, name.borrow().erase()));
+    let definer = super::env::ir_definer(rt, module, native)?.map(|m| rt.elab().m.st_ref().names.module_text(m));
+    let Some(library) = definer.as_deref().map(|m| LISTS.with(|l| l.borrow().library(m))) else {
+        // Of the current module itself, which has no native code yet, or of another environment than the module's.
+        if rt.host.eval_envs.is_empty() { return Ok(own()); }
+        super::env::note_extern_resolved(rt, f);
+        if lacks_code(None) { return Ok(None); }
+        return Ok(with_list(None, |list| loaded_address(list, symbol)).or_else(own));
+    };
+    // Of no module of the project's.
+    let Some(library) = library else { return Ok(resolve_export_symbol(&rt.host, symbol).unwrap_or_else(own)) };
+    super::env::note_extern_resolved(rt, f);
+    if lacks_code(Some(library)) { return Ok(None); }
+    Ok(with_list(Some(library), |list| {
+        let of_definer = list.iter().find(|load| match load {
+            Load::Library { library: l, .. } => *l == library,
+            Load::Module { module, .. } => Some(module) == definer.as_ref(),
+            Load::Foreign { .. } | Load::Missing(_) => false,
+        })?;
+        // What is linked into the library's own shared library is its own first.
+        let linked = match of_definer {
+            Load::Library { objects: Some(file), .. } => LIBRARIES.with(|l| l.borrow()[&file.path].own_symbol_addr(symbol, &file.path)),
+            _ => None,
+        };
+        linked.or_else(|| loaded_address(list, symbol))
+    }).or_else(own))
 }
 
-/// Load the shared library of `module`'s library's link inputs, once per process, its symbols global so that the
-/// module's code resolves its library's. Its own calls bind at their first call: the C code of a library calls back the
-/// `@[export]` functions of the library's modules (lean-cvc5's `except_ok_u16`), which each module's exports library
-/// defines, and the library loads with its first precompiled module, possibly before the module that declares one.
-fn load_natives(module: &str) {
-    let Some(file) = NATIVES.with(|n| n.borrow().get(module).cloned()) else { return };
-    if !NATIVES_LOADED.with(|l| l.borrow_mut().insert(file.clone())) { return; }
-    if let Err(error) = lean_rt::capi::load_global_lazy(&file) {
-        crate::build::output::fatal_message(&format!("the libraries that {module}'s library links or loads: {error}"));
-    }
-    if std::env::var_os("LEAP_NATIVE_REPORT").is_some() {
-        eprintln!("[native] {module}'s library's link inputs: {} loaded", file.display());
-    }
+/// Whether C code of the list that [`with_list`] looks in is missing: another library's function could take the place of one of it.
+fn lacks_code(library: Option<u32>) -> bool {
+    with_list(library, |list| list.iter().any(|load| matches!(load, Load::Missing(_))).then_some(())).is_some()
 }
+
+/// `look` in the current module's list, its libraries loaded. Before a module begins, and for a file that Lake tells nothing of, in the
+/// list of an importer of `library`.
+fn with_list<T>(library: Option<u32>, look: impl FnOnce(&[Load]) -> Option<T>) -> Option<T> {
+    CURRENT.with(|current| match (&*current.borrow(), library) {
+        (Some(list), _) => look(list),
+        (None, Some(library)) => {
+            let list = LISTS.with(|l| l.borrow().of_importer(library).to_vec());
+            load_list(&list, "the initializers");
+            look(&list)
+        }
+        (None, None) => None,
+    })
+}
+
+/// What the loader of a `lean` with `list` alone has for `symbol`: the process's own, else that of the first library that has one.
+fn loaded_address(list: &[Load], symbol: &str) -> Option<usize> {
+    let library = |file: &File| LIBRARIES.with(|l| l.borrow()[&file.path].symbol_addr(symbol));
+    let exported = |of: &dyn Fn(&str) -> bool| LOADED_EXPORTS.with(|exports| {
+        exports.borrow().get(symbol)?.iter().find(|(module, _, _)| of(module)).map(|&(_, _, address)| address)
+    });
+    lean_rt::capi::runtime_symbol_address(symbol).or_else(|| list.iter().find_map(|load| match load {
+        Load::Foreign { file, .. } => library(file),
+        Load::Module { module, .. } => exported(&|m| m == module),
+        Load::Missing(_) => None,
+        Load::Library { library: l, objects, .. } => objects.as_ref().and_then(library).or_else(|| exported(&|m| LISTS.with(|lists| lists.borrow().library(m)) == Some(*l))),
+    }))
+}
+
+/// Set what Lean loads for the build's modules.
+pub fn set_lists(lists: Lists) {
+    LOADED_LIBRARIES.with(|l| *l.borrow_mut() = lists.loaded());
+    LISTS.with(|l| *l.borrow_mut() = lists);
+}
+
+/// Whether `module`'s data brings code into a process that imports it: its native code, or what it exports.
+pub(crate) fn brings_code(module: &str) -> bool { is_precompiled(module) || exports_are_loaded(module) }
+
+/// Whether the shared library with `module`'s code is loaded for a module of the build: C code and `extern` declarations find what it exports.
+fn exports_are_loaded(module: &str) -> bool {
+    LISTS.with(|l| l.borrow().library(module)).is_some_and(|library| LOADED_LIBRARIES.with(|l| l.borrow().contains(&library)))
+}
+
+/// Module `module` of the build begins: load what Lean has loaded for it, in Lean's order.
+pub fn begin_module(module: &str) {
+    let list = LISTS.with(|l| {
+        let lists = l.borrow();
+        lists.library(module).map(|_| lists.of(module).to_vec())
+    });
+    if let Some(list) = &list { load_list(list, module); }
+    CURRENT.with(|c| *c.borrow_mut() = list);
+}
+
+/// Whether this process can build `module`. C code finds other C code as the process does, among all that is loaded: a process that has loaded
+/// some has it for one list, and builds modules of this list, and ones without any.
+pub fn fits(module: &str) -> bool {
+    LISTS.with(|l| {
+        let lists = l.borrow();
+        let list = lists.of(module);
+        list.iter().all(|load| load.file().is_none()) || ENVIRONMENT.with(|e| e.borrow().as_ref().is_none_or(|environment| environment == list))
+    })
+}
+
+/// Load the libraries of other code in `list`, its symbols global so that other libraries' code finds them. Their own calls bind at
+/// their first call: the C code of a library calls back the `@[export]` functions of the library's modules (lean-cvc5's
+/// `except_ok_u16`), which each module's exports library defines.
+fn load_list(list: &[Load], for_what: &str) {
+    if list.iter().all(|load| load.file().is_none()) { return; }
+    let is_other = ENVIRONMENT.with(|e| e.borrow_mut().get_or_insert_with(|| list.to_vec()) != list);
+    assert!(!is_other, "{for_what}: this process has other native libraries loaded");
+    LIBRARIES.with(|libraries| {
+        let mut libraries = libraries.borrow_mut();
+        for file in list.iter().filter_map(Load::file) {
+            if libraries.contains_key(&file.path) { continue; }
+            let library = lean_rt::capi::load_project_library(&file.path)
+                .unwrap_or_else(|error| crate::build::output::fatal_message(&format!("the libraries that Lean loads for {for_what}: {error}")));
+            libraries.insert(file.path.clone(), library);
+            if std::env::var_os("LEAP_NATIVE_REPORT").is_some() { eprintln!("[native] for {for_what}: {} loaded", file.path.display()); }
+        }
+    });
+}
+
+/// Load a shared library that the command line names, whose functions any module finds after its own.
+pub fn load_given(library: &std::path::Path) -> Result<(), String> {
+    let library = lean_rt::capi::load_project_library(library)?;
+    GIVEN.with(|given| given.borrow_mut().push(library));
+    Ok(())
+}
+
+/// Whether `module`'s library has C code of its own.
+fn has_foreign(module: &str) -> bool { LISTS.with(|l| l.borrow().has_foreign(module)) }
 
 /// The build's modules that Lake precompiles.
 pub fn set_precompiled(modules: impl IntoIterator<Item = String>) {
@@ -96,14 +217,15 @@ pub(super) fn in_startup_scope(module: &str) -> bool {
 }
 
 /// Give the runtime the native code of build module `module`, of IR declarations `decls` (an array, borrowed), when
-/// Lake precompiles it.
+/// Lake precompiles it, and what it exports when its shared library is loaded.
 pub(super) fn load<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
-    if is_precompiled(module) { install(rt, module, name, decls, exports, lean_rt::region::section_fingerprint(&content), true); }
+    let code = is_precompiled(module);
+    if code || exports_are_loaded(module) { install(rt, module, name, decls, exports, lean_rt::region::section_fingerprint(&content), true, code); }
 }
 
 /// Compile and cache the native library of build module `module` without binding into the finishing producer lane.
 pub(super) fn warm<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
-    if is_precompiled(module) { install(rt, module, name, decls, exports, lean_rt::region::section_fingerprint(&content), false); }
+    if is_precompiled(module) { install(rt, module, name, decls, exports, lean_rt::region::section_fingerprint(&content), false, true); }
 }
 
 /// The `@[export]` declarations of a module's IR entries `entries` (`Lean.exportAttr`'s, borrowed), with their symbols.
@@ -185,8 +307,8 @@ fn build_once(lib: &std::path::Path, build: impl FnOnce()) {
 
 /// Give the runtime the native code of module `module`, of IR declarations `decls` (an array, borrowed) in entries of
 /// content hash `content`: once per process, building its library first when no process has. When `load_into_rt` is
-/// false, compiles and caches the library without binding into the current runtime.
-pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32], load_into_rt: bool) {
+/// false, compiles and caches the library without binding into the current runtime. Without `code`, what it exports alone.
+pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32], load_into_rt: bool, code: bool) {
     let Some(toolchain) = rt.host.native_lib.clone() else { return };
     if native_mode() == NativeMode::Off || (load_into_rt && LOADED.with(|l| l.borrow().contains(module))) { return; }
     // Only local function bodies can have direct callers in this library. A build lane can
@@ -216,10 +338,7 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
                 })
             });
             if let Some((sym, prev_mod)) = &conflicting_sym
-                && NATIVES.with(|n| {
-                    let n = n.borrow();
-                    n.contains_key(module) || n.contains_key(prev_mod)
-                })
+                && (has_foreign(module) || has_foreign(prev_mod))
             {
                 let msg = format!(
                     "cannot load {module}'s @[export] symbol '{sym}': collides with already-loaded module '{prev_mod}' under linked native C libraries (unsupported)"
@@ -241,10 +360,12 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
                 }
             });
             EXPORT_HANDLES.with(|h| h.borrow_mut().push(handle));
+            // C code calls them by their names, also when none of the module's native code is here.
+            for (name, _) in exports { rt.fun_id_of(*name); }
         }
     }
+    if !code { return; }
     if load_into_rt {
-        load_natives(module);
         if !lean_rt::native::decls_eligible(rt, &decls) {
             return;
         }

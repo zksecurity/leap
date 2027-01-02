@@ -3143,7 +3143,9 @@ fn resolve_from_root(
             weak_lean_args.extend(lib.lean.weak_lean_args.iter().cloned());
 
             // Lake says what they are.
-            if !guesses && (pkg.lean.has_loaded_libs || lib.lean.has_loaded_libs) { return NativeTomlResult::Fallback; }
+            if !guesses && (pkg.has_extern_libs || [&pkg.lean, &lib.lean].iter().any(|lean| lean.has_loaded_libs || lean.has_link_objs_or_libs)) {
+                return NativeTomlResult::Fallback;
+            }
             let has_natives = lib.has_extra_deps
                 || pkg.has_extra_dep_targets
                 || pkg.has_extern_libs
@@ -3174,6 +3176,11 @@ fn resolve_from_root(
                 plugins: Vec::new(),
                 elab_only_default: lib.elab_only_default,
                 native: make_native_spec(pkg, eff_bt, &lib.lean, &lib.custom_native_facet),
+                // No other library has Lake's default name, which is of the same two.
+                shared_name: format!("{pkg_base_name}/{}", lib.name.to_string_escaped()),
+                more_link_libs: Vec::new(),
+                dynlibs: Vec::new(),
+                has_dynlibs: false,
             });
             if let Some(row) = needs_meta_for(&pkgs, pkg, &lib.name, &lib.extra_dep_targets, &lib.needs) {
                 needs_meta.push(row);
@@ -3209,7 +3216,8 @@ fn resolve_from_root(
             weak_lean_args.extend(exe.lean.weak_lean_args.iter().cloned());
 
             // Lake says what they are.
-            if !guesses && (pkg.lean.has_loaded_libs || exe.lean.has_loaded_libs) { return NativeTomlResult::Fallback; }
+            let loads_externs = pkg.has_extern_libs && (pkg.precompile_modules || pkg.precompile_imports);
+            if !guesses && (pkg.lean.has_loaded_libs || exe.lean.has_loaded_libs || loads_externs) { return NativeTomlResult::Fallback; }
             let has_module_inputs = exe.has_extra_deps || pkg.has_extra_dep_targets;
             let has_natives = has_module_inputs
                 || pkg.has_extern_libs
@@ -3259,6 +3267,8 @@ fn resolve_from_root(
                 has_natives,
                 plugins: Vec::new(),
                 exe_inputs: has_module_inputs,
+                exe_dynlibs: Vec::new(),
+                exe_has_dynlibs: false,
                 native: root_native,
             };
 
