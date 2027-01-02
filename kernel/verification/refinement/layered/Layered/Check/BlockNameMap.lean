@@ -1,3 +1,4 @@
+import Layered.Check.NameRemoval
 import Layered.Check.CheckBlockBasics
 import Layered.Check.GenerateNested
 import Layered.Check.ValidateAll
@@ -69,6 +70,47 @@ private theorem name_map_reads_total_insert_if_absent {m m' : storage.Map (alloc
     · exact ⟨some v, by rw [read, ite_eq_left same]⟩
     · obtain ⟨o, ho⟩ := total text
       exact ⟨o, by rw [read, ite_eq_right same]; exact ho⟩
+
+private theorem removed_name_total {e : env.Environment} {m m' : storage.Map (alloc.sync.Arc Str) U32}
+    {back : storage.Map (alloc.sync.Arc Str) U32 → env.Environment}
+    {k : alloc.sync.Arc Str} {b : Bool}
+    (hm : env.Environment.name_map_mut e = Result.ok (m, back))
+    (hr : storage.Map.remove
+      (alloc.sync.Arc.Insts.CoreHashHash alloc.alloc.Global Str.Insts.CoreHashHash)
+      (alloc.sync.Arc.Insts.CoreCmpEq alloc.alloc.Global Str.Insts.CoreCmpEq)
+      alloc.sync.ArcStr.Insts.Leap_kernelStorageStableHash (core.clone.CloneArc Str)
+      PairArcStrU32.Insts.Leap_kernelStoragePageRecord m k = Result.ok (b, m'))
+    (total : NameMapTotal e) : NameMapTotal (back m') := by
+  obtain ⟨hm', hb⟩ := name_map_mut_eq hm
+  change MapReadsTotal (back m').name_map
+  rw [(hb _).1]
+  intro q
+  obtain ⟨o, ho⟩ := total q
+  by_cases same : q = k
+  · exact ⟨none, (Stateful.EnterViewProof.map_get_remove_arcStr_ok hr q none).2 (by rw [ite_eq_left same])⟩
+  · exact ⟨o, (Stateful.EnterViewProof.map_get_remove_arcStr_ok hr q o).2 (by rw [ite_eq_right same, hm']; exact ho)⟩
+
+private theorem rewind_loop_total :
+    ∀ iter e out, env.Environment.rewind_package_names_loop0 iter e = Result.ok out →
+      NameMapTotal e → NameMapTotal out := by
+  partial_induct env.Environment.rewind_package_names_loop0
+  intro loop ih iter e out h total
+  unwind h
+  all_goals first
+    | (cases Result.ok_injective h; exact total)
+    | exact ih _ _ _ h total
+    | exact ih _ _ _ h (removed_name_total (by assumption) (by assumption) total)
+
+private theorem rewind_names_total {e out : env.Environment} {len : Usize}
+    (h : env.Environment.rewind_package_names e len = Result.ok out)
+    (total : NameMapTotal e) : NameMapTotal out := by
+  unfold env.Environment.rewind_package_names at h
+  unwind h
+  all_goals
+    cases Result.ok_injective h
+    first
+    | exact total
+    | (have kept := rewind_loop_total _ e _ (by assumption) total; exact kept)
 
 private theorem record_new_name_total {ev ev' : env.Environment} {n n' : U32}
     {key : env.NameKey} {display : alloc.sync.Arc Str} {track : Bool}
@@ -533,40 +575,113 @@ private theorem declare_checked_inductives_name_map {inp out : parse.Input} {ind
     out.env.name_map = inp.env.name_map :=
   declare_checked_inductives_input_field (fun s => s.env.name_map) (fun h => insert_decl_name_map h) h
 
-private theorem generate_inner_total {cfg : limits.Config} {inp out : parse.Input} {checks checksOut : nbe.Store}
-    {inds ctors names decls recursive reflexive result indexLevels}
-    (h : inductive.generate_inner inp cfg checks inds ctors names =
-      Result.ok (.Ok (decls, recursive, reflexive, result, indexLevels), out, checksOut))
+start_proof generate_inner_total_parts {cfg : limits.Config} {inp out : parse.Input} {checks checksOut : nbe.Store}
+    {inds ctors names r}
+    (h : inductive.generate_inner inp cfg checks inds ctors names = Result.ok (r, out, checksOut))
     (total : NameMapTotal inp.env) : NameMapTotal out.env := by
-  obtain ⟨t, i, ps, levels, formerParams, local1, binders1, local2, binders2, formCtorNames,
-    shapes, onlyProp, k, recPs, elim, p1, ck1, end1, t2, checks1, before2, p2, ck2, end2, t4, checks2,
-    before3, p3, ck3, end3, t6, checks3, t7, e7, p4, ck4, end4, t9, checks4, depCtx, known,
-    without, declared, checked, rulesChecks, _, _, _, _, _, _, _, _, _, _, _, _,
-    formers, _, _, _, _, _, _, _, constructors, branch, _, _, _, _, _, _, _, declare, computation, install⟩ :=
-    generate_inner_calls h
-  have stage2 : NameMapTotal before2.env :=
-    total_of_map_eq (declare_checked_inductives_name_map formers) total
-  have stage3 : NameMapTotal before3.env := total_of_map_eq (declare_constructors_name_map constructors) stage2
-  have stage4 : NameMapTotal e7 := by
-    cases onlyProp
-    · simp only [Bool.false_eq_true, ↓reduceIte] at branch
-      obtain ⟨⟨_, _⟩, fresh, branch⟩ := bind_eq_ok branch
+  unfold inductive.generate_inner at h
+  iterate 6 obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
+  iterate 3 obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
+  iterate 3 obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨result, _, _⟩, -, h⟩ := bind_eq_ok h
+  iterate 3 obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
+  cases result
+  case Err => cases Result.ok_injective h; exact total
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨r1, inp1⟩, call1, h⟩ := bind_eq_ok h
+  have total1 := total_of_map_eq (declare_checked_inductives_name_map call1) total
+  cases r1
+  case Err => cases Result.ok_injective h; exact total1
+  iterate 2 obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
+  iterate 3 obtain ⟨_, -, h⟩ := bind_eq_ok h
+
+resume_proof generate_inner_total_parts := by
+  obtain ⟨⟨checked, _⟩, -, h⟩ := bind_eq_ok h
+  iterate 3 obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
+  cases checked
+  case Err => cases Result.ok_injective h; exact total1
+  iterate 2 obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
+  iterate 3 obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨onlyProp, _⟩, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
+  cases onlyProp
+  case Err => cases Result.ok_injective h; exact total1
+  obtain ⟨⟨r2, inp2⟩, call2, h⟩ := bind_eq_ok h
+  have total2 := total_of_map_eq (declare_constructors_name_map call2) total1
+
+  revert h total2
+
+resume_proof generate_inner_total_parts := by
+  cases r2
+  case Err => cases Result.ok_injective h; exact total2
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨inp3, _, _⟩, branch, h⟩ := bind_eq_ok h
+  have total3 : NameMapTotal inp3.env := by
+    split at branch
+    · cases Result.ok_injective branch; exact total2
+    · obtain ⟨⟨_, _⟩, fresh, branch⟩ := bind_eq_ok branch
       obtain ⟨_, -, branch⟩ := bind_eq_ok branch
       obtain ⟨⟨_, _⟩, -, branch⟩ := bind_eq_ok branch
       cases Result.ok_injective branch
-      exact fresh_universe_total fresh stage3
-    · simp only [↓reduceIte] at branch
-      cases Result.ok_injective branch
-      exact stage3
-  exact total_of_map_eq (install_rules_name_map install)
-    (total_of_map_eq (check_computation_rules_name_map computation) (total_of_map_eq (declare_name_map declare) stage4))
+      exact fresh_universe_total fresh total2
+  iterate 2 obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
+  iterate 3 obtain ⟨_, -, h⟩ := bind_eq_ok h
+
+  revert h total3
+
+resume_proof generate_inner_total_parts := by
+  obtain ⟨⟨generated, _⟩, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
+  cases generated
+  case Err => cases Result.ok_injective h; exact total3
+  iterate 3 obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨dependencies, -, h⟩ := bind_eq_ok h
+  cases dependencies
+  case Err => cases Result.ok_injective h; exact total3
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨r4, inp4⟩, call4, h⟩ := bind_eq_ok h
+  have total4 := total_of_map_eq (declare_name_map call4) total3
+
+  revert h total4
+
+finish_proof generate_inner_total_parts := by
+  cases r4
+  case Err => cases Result.ok_injective h; exact total4
+  obtain ⟨⟨r5, inp5, _⟩, call5, h⟩ := bind_eq_ok h
+  have total5 := total_of_map_eq (check_computation_rules_name_map call5) total4
+  cases r5
+  case Err => cases Result.ok_injective h; exact total5
+  obtain ⟨⟨_, _⟩, install, h⟩ := bind_eq_ok h
+  cases Result.ok_injective h
+  exact total_of_map_eq (install_rules_name_map install) total5
+
+private theorem generate_inner_total {cfg : limits.Config} {inp out : parse.Input} {checks checksOut : nbe.Store}
+    {inds ctors names r}
+    (h : inductive.generate_inner inp cfg checks inds ctors names = Result.ok (r, out, checksOut))
+    (total : NameMapTotal inp.env) : NameMapTotal out.env :=
+  generate_inner_total_parts h total
 
 private theorem generate_total {cfg : limits.Config} {inp out : parse.Input} {checks checksOut : nbe.Store}
-    {inds ctors names decls recursive reflexive result indexLevels}
-    (h : inductive.generate inp cfg checks inds ctors names =
-      Result.ok (.Ok (decls, recursive, reflexive, result, indexLevels), out, checksOut))
-    (total : NameMapTotal inp.env) : NameMapTotal out.env :=
-  generate_inner_total (generate_ok h) total
+    {inds ctors names r}
+    (h : inductive.generate inp cfg checks inds ctors names = Result.ok (r, out, checksOut))
+    (total : NameMapTotal inp.env) : NameMapTotal out.env := by
+  unfold inductive.generate at h
+  obtain ⟨⟨_, _, _⟩, inner, h⟩ := bind_eq_ok h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  cases Result.ok_injective h
+  exact generate_inner_total inner total
 
 private theorem nested_instantiate_params_name_map {ns : inductive.Nested} {inp out : parse.Input}
     {e : U32} {params : Slice U32} {r}
@@ -1039,11 +1154,11 @@ private abbrev familyOut (p : Sum (Family × parse.Input × TargetMap)
   | .inl p => p.2.1
   | .inr p => p.2.1
 
-private theorem zero_rank_collect_name_map (kAll gAux us args : Slice U32) (np : Usize)
+private theorem zero_rank_collect_name_map (kAll gAux us args : Slice U32) (div : Bool) (np : Usize)
     (inds : alloc.vec.Vec inductive.Ind) (ctors : alloc.vec.Vec inductive.Ctor) (checks : nbe.Store)
     (ns' : inductive.Nested) :
     ∀ iter ns inp target found out,
-      inductive.Nested.zero_rank_nested_family_loop0_loop0 kAll gAux us args iter ns inp np target
+      inductive.Nested.zero_rank_nested_family_loop0_loop0 kAll gAux us args iter ns inp div np target
         inds ctors checks ns' found = Result.ok out → (familyOut out).env.name_map = inp.env.name_map := by
   partial_induct inductive.Nested.zero_rank_nested_family_loop0_loop0
   intro loop ih iter ns inp target found out run
@@ -1052,13 +1167,13 @@ private theorem zero_rank_collect_name_map (kAll gAux us args : Slice U32) (np :
     | (cases Result.ok_injective run; clear_steps; first | rfl | solve_by_elim [Eq.trans])
     | (have next := ih _ _ _ _ _ _ run; clear_steps; solve_by_elim [Eq.trans])
 
-private theorem zero_rank_collect_name_map_keeps {kAll gAux us args : Slice U32} {np : Usize}
+private theorem zero_rank_collect_name_map_keeps {kAll gAux us args : Slice U32} {div : Bool} {np : Usize}
     {inds : alloc.vec.Vec inductive.Ind} {ctors : alloc.vec.Vec inductive.Ctor} {checks : nbe.Store}
     {ns' : inductive.Nested} {iter ns inp target found out}
-    (h : inductive.Nested.zero_rank_nested_family_loop0_loop0 kAll gAux us args iter ns inp np target
+    (h : inductive.Nested.zero_rank_nested_family_loop0_loop0 kAll gAux us args iter ns inp div np target
       inds ctors checks ns' found = Result.ok out) :
     NameMapKeeps inp.env (familyOut out).env :=
-  .of_eq (zero_rank_collect_name_map _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h)
+  .of_eq (zero_rank_collect_name_map _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h)
 
 private abbrev familyIndexOut (p : Sum (parse.Input × alloc.vec.Vec inductive.Ind × alloc.vec.Vec inductive.Ctor)
     (FamilyResult × parse.Input)) : parse.Input :=
@@ -1067,13 +1182,13 @@ private abbrev familyIndexOut (p : Sum (parse.Input × alloc.vec.Vec inductive.I
   | .inr p => p.2
 
 private theorem zero_rank_index_name_map (kAll : Slice U32)
-    (ns : inductive.Nested) (np : Usize) (target : TargetMap) (j : U32) (remaining : core.slice.iter.Iter U32)
+    (ns : inductive.Nested) (div : Bool) (np : Usize) (target : TargetMap) (j : U32) (remaining : core.slice.iter.Iter U32)
     (j1 i1 : U32) (v : alloc.vec.Vec U32) (i2 : U32) (params indices : Usize)
     (ctors : alloc.vec.Vec U32) (b b1 : Bool) (i3 : Usize) (v1 : alloc.vec.Vec U32) (i4 i5 : U32)
     (b2 b3 : Bool) (ident : Option (alloc.sync.Arc env.Identity)) (params1 indices1 : Usize)
     (cs : alloc.vec.Vec U32) :
     ∀ (other : core.ops.range.Range Usize) (inp : parse.Input) (families : alloc.vec.Vec inductive.Ind) (ctors' : alloc.vec.Vec inductive.Ctor) out,
-      inductive.Nested.zero_rank_nested_family_loop0_loop1 kAll other ns inp np target families ctors' j
+      inductive.Nested.zero_rank_nested_family_loop0_loop1 kAll other ns inp div np target families ctors' j
         remaining j1 i1 v i2 params indices ctors b b1 i3 v1 i4 i5 b2 b3 ident params1 indices1 cs = Result.ok out →
       (familyIndexOut out).env.name_map = inp.env.name_map := by
   partial_induct inductive.Nested.zero_rank_nested_family_loop0_loop1
@@ -1083,20 +1198,20 @@ private theorem zero_rank_index_name_map (kAll : Slice U32)
     | (cases Result.ok_injective h; rfl)
     | (have next := ih _ _ _ _ _ h; exact next)
 
-private theorem zero_rank_index_name_map_keeps {kAll other ns inp np target families ctors' j remaining j1 i1
+private theorem zero_rank_index_name_map_keeps {kAll other ns inp div np target families ctors' j remaining j1 i1
     v i2 params indices ctors b b1 i3 v1 i4 i5 b2 b3 ident params1 indices1 cs out}
-    (h : inductive.Nested.zero_rank_nested_family_loop0_loop1 kAll other ns inp np target families ctors' j
+    (h : inductive.Nested.zero_rank_nested_family_loop0_loop1 kAll other ns inp div np target families ctors' j
         remaining j1 i1 v i2 params indices ctors b b1 i3 v1 i4 i5 b2 b3 ident params1 indices1 cs = Result.ok out) :
     NameMapKeeps inp.env (familyIndexOut out).env := by
   apply NameMapKeeps.of_eq
-  exact zero_rank_index_name_map _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h
+  exact zero_rank_index_name_map _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h
 
-private theorem zero_rank_family_total {ns : inductive.Nested} {inp out : parse.Input} {np : Usize}
+private theorem zero_rank_family_total {ns : inductive.Nested} {inp out : parse.Input} {div divOut : Bool} {np : Usize}
     {kAll gAux us args : Slice U32} {target target' : TargetMap} {r}
-    (h : inductive.Nested.zero_rank_nested_family ns inp np kAll gAux us args target = Result.ok (r, out, target')) :
+    (h : inductive.Nested.zero_rank_nested_family ns inp div np kAll gAux us args target = Result.ok (r, out, divOut, target')) :
     NameMapKeeps inp.env out.env := by
   have preserve (target : TargetMap) : ∀ iter inp (inds : alloc.vec.Vec inductive.Ind) (ctors : alloc.vec.Vec inductive.Ctor) out,
-      inductive.Nested.zero_rank_nested_family_loop0 kAll gAux us args iter ns inp np target inds ctors = Result.ok out →
+      inductive.Nested.zero_rank_nested_family_loop0 kAll gAux us args iter ns inp div np target inds ctors = Result.ok out →
       NameMapTotal inp.env → NameMapTotal out.2.1.env := by
     partial_induct inductive.Nested.zero_rank_nested_family_loop0
     intro loop ih iter inp inds ctors out run total
@@ -1118,35 +1233,35 @@ private theorem zero_rank_family_total {ns : inductive.Nested} {inp out : parse.
   unwind h
   exact ⟨preserve _ _ _ _ _ _ h⟩
 
-private theorem zero_rank_inner_name_map_keeps {ns : inductive.Nested} {inp out : parse.Input} {r}
-    (h : inductive.Nested.check_zero_rank_inner ns inp = Result.ok (r, out)) :
+private theorem zero_rank_inner_name_map_keeps {ns : inductive.Nested} {inp out : parse.Input} {div divOut : Bool} {r}
+    (h : inductive.Nested.check_zero_rank_inner ns inp div = Result.ok (r, out, divOut)) :
     NameMapKeeps inp.env out.env := by
   have preserve (ngroups : Usize) (groupOf : std.collections.hash.map.HashMap U32 Usize rustc_hash.FxBuildHasher alloc.alloc.Global) :
-    ∀ iter inp edges out,
-      inductive.Nested.check_zero_rank_inner_loop1 iter ns inp ngroups groupOf edges = Result.ok out →
-      NameMapTotal inp.env → NameMapTotal out.2.env := by
+    ∀ iter inp flag edges out,
+      inductive.Nested.check_zero_rank_inner_loop1 iter ns inp flag ngroups groupOf edges = Result.ok out →
+      NameMapTotal inp.env → NameMapTotal out.2.1.env := by
     partial_induct inductive.Nested.check_zero_rank_inner_loop1
-    intro loop ih iter inp edges out h total
+    intro loop ih iter inp flag edges out h total
     unwind h using [zero_rank_family_total]
     all_goals first
       | (cases Result.ok_injective h; clear_steps; name_map_frames; solve_by_elim (intro := false))
-      | (have next := ih _ _ _ _ h; clear_steps; apply next; name_map_frames; solve_by_elim (intro := false))
+      | (have next := ih _ _ _ _ _ h; clear_steps; apply next; name_map_frames; solve_by_elim (intro := false))
   unfold inductive.Nested.check_zero_rank_inner at h
   unwind h
-  exact ⟨preserve _ _ _ _ _ _ h⟩
+  exact ⟨preserve _ _ _ _ _ _ _ h⟩
 
-private theorem zero_rank_total {ns : inductive.Nested} {inp out : parse.Input} {result : U32} {r}
-    (h : inductive.Nested.check_zero_rank ns inp result = Result.ok (r, out))
+private theorem zero_rank_total {ns : inductive.Nested} {inp out : parse.Input} {div divOut : Bool} {result : U32} {r}
+    (h : inductive.Nested.check_zero_rank ns inp result div = Result.ok (r, out, divOut))
     (total : NameMapTotal inp.env) : NameMapTotal out.env := by
   have findContainer : ∀ (ns : inductive.Nested) inp (g : Usize) out,
-      inductive.Nested.check_zero_rank_loop ns inp result g = Result.ok out → out.2.1.env = inp.env := by
+      inductive.Nested.check_zero_rank_loop ns inp result div g = Result.ok out → out.2.1.env = inp.env := by
     partial_induct inductive.Nested.check_zero_rank_loop
     intro loop ih ns inp g out h
     unwind h
     all_goals first | (cases Result.ok_injective h; rfl) | exact ih _ _ _ _ h
   unfold inductive.Nested.check_zero_rank at h
   have findContainer' {ns : inductive.Nested} {inp : parse.Input} {g : Usize} {out}
-      (h : inductive.Nested.check_zero_rank_loop ns inp result g = Result.ok out) :
+      (h : inductive.Nested.check_zero_rank_loop ns inp result div g = Result.ok out) :
       NameMapKeeps inp.env out.2.1.env := .of_eq (congrArg env.Environment.name_map (findContainer _ _ _ _ h))
   unwind h using [findContainer', zero_rank_inner_name_map_keeps]
   all_goals
@@ -1492,16 +1607,30 @@ private theorem restore_recursors_name_map {ns : inductive.Nested} {inp out : pa
 
 private theorem generate_auxiliary_total {cfg : limits.Config} {inp out : parse.Input} {checks checksOut : nbe.Store}
     {nst : inductive.Nested} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
-    {auxrecnames : Slice U32} {recmap : Slice (U32 × U32)} {recursive reflexive : Bool} {res : U32}
-    {ils : alloc.vec.Vec U32} {restored : alloc.vec.Vec env.Decl}
+    {auxrecnames : Slice U32} {recmap : Slice (U32 × U32)} {r}
     (h : inductive.generate_auxiliary inp cfg checks nst inds ctors auxrecnames recmap =
-      Result.ok (.Ok (recursive, reflexive, res, ils, restored), out, checksOut))
+      Result.ok (r, out, checksOut))
     (total : NameMapTotal inp.env) : NameMapTotal out.env := by
-  obtain ⟨mid, levelsChecked, _, _, hgenerate, hlevels, _, _, hrestore⟩ := generate_auxiliary_split h
-  have generated := generate_total hgenerate total
-  have levelsEq := (check_container_levels_ok hlevels).1
-  have checked : NameMapTotal levelsChecked.env := by rw [levelsEq]; exact generated
-  exact total_of_map_eq (restore_recursors_name_map hrestore) checked
+  unfold inductive.generate_auxiliary at h
+  obtain ⟨⟨_, mid, _⟩, gen, h⟩ := bind_eq_ok h
+  have t1 := generate_total gen total
+  obtain ⟨mapped, -, h⟩ := bind_eq_ok h
+  cases mapped
+  case Err => cases Result.ok_injective h; exact t1
+  obtain ⟨⟨levels, checked⟩, check, h⟩ := bind_eq_ok h
+  have t2 : NameMapTotal checked.env := by rw [(check_container_levels_ok check).1]; exact t1
+  cases levels
+  case Err => cases Result.ok_injective h; exact t2
+  iterate 2 obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, restore, h⟩ := bind_eq_ok h
+  obtain ⟨result, -, h⟩ := bind_eq_ok h
+  cases result <;> cases Result.ok_injective h <;> exact total_of_map_eq (restore_recursors_name_map restore) t2
+
+private theorem discard_decls_name_map {ev out : env.Environment} {saved : env.SavedDecls}
+    (h : env.Environment.discard_decls ev saved = Result.ok out) : out.name_map = ev.name_map := by
+  unfold env.Environment.discard_decls at h
+  unwind h
+  all_goals (cases Result.ok_injective h; rfl)
 
 private theorem save_decls_name_map {ev out : env.Environment} {saved : env.SavedDecls}
     (h : env.Environment.save_decls ev = Result.ok (saved, out)) : out.name_map = ev.name_map := by
@@ -1516,40 +1645,32 @@ private theorem restore_decls_name_map {ev out : env.Environment} {saved : env.S
   all_goals (cases Result.ok_injective h; rfl)
 
 private theorem saved_auxiliary_total {inp out : parse.Input} {f f' : inductive.generate_nested.closure_1}
-    {x : Bool × Bool × U32 × alloc.vec.Vec U32 × alloc.vec.Vec env.Decl}
-    (h : parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1 inp f =
-      Result.ok (.Ok x, out, f'))
+    {x}
+    (h : parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclT0generate_nestedclosure_1
+      (core.result.Result.is_ok.Insts.CoreOpsFunctionFnOnceTupleShared0ResultBool
+        (Bool × Bool × U32 × alloc.vec.Vec U32 × alloc.vec.Vec env.Decl)
+        (error_ast.Error error.Diagnostic)) inp () f = Result.ok (x, out, f'))
     (total : NameMapTotal inp.env) : NameMapTotal out.env := by
   obtain ⟨config, checks, ns, inds, ctors, names, recmap⟩ := f
-  erw [parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1.eq_def] at h
+  erw [parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclT0generate_nestedclosure_1.eq_def] at h
   obtain ⟨⟨saved, begun⟩, hsave, h⟩ := bind_eq_ok h
-  obtain ⟨⟨r, checked, fDone⟩, hguard, h⟩ := bind_eq_ok h
-  have hr : r = .Ok x := by
-    cases r with
-    | Err _ =>
-      obtain ⟨_, -, h⟩ := bind_eq_ok h
-      cases (Prod.mk.inj (Result.ok_injective h)).1
-    | Ok value =>
-      obtain ⟨_, -, h⟩ := bind_eq_ok h
-      obtain ⟨_, -, h⟩ := bind_eq_ok h
-      exact (Prod.mk.inj (Result.ok_injective h)).1
-  subst r
-  erw [parse.Input.guarded0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1.eq_def] at hguard
-  simp only [core.mem.replace] at hguard
-  obtain ⟨⟨r, auxState, inner⟩, hclosure, hguard⟩ := bind_eq_ok hguard
+  obtain ⟨⟨r, inner, auxState⟩, hclosure, h⟩ := bind_eq_ok h
   erw [inductive.generate_nested.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut7InputResultTupleBoolBoolU32VecU32VecDeclErrorDiagnostic.call_once.eq_def] at hclosure
   dsimp only at hclosure
   obtain ⟨⟨rAux, generated, checksDone⟩, hgen, hclosure⟩ := bind_eq_ok hclosure
   cases Result.ok_injective hclosure
-  cases Result.ok_injective hguard
-  obtain ⟨restored, hrestore, h⟩ := bind_eq_ok h
-  obtain ⟨updated, hrefresh, h⟩ := bind_eq_ok h
-  cases Result.ok_injective h
-  have refreshed := (refresh_context_progress hrefresh).1
-  rw [refreshed]
   have savedTotal : NameMapTotal begun := total_of_map_eq (save_decls_name_map hsave) total
   have generationTotal := generate_auxiliary_total hgen savedTotal
-  exact total_of_map_eq (restore_decls_name_map hrestore) generationTotal
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  split at h
+  · obtain ⟨_, hrestore, h⟩ := bind_eq_ok h
+    obtain ⟨_, hrefresh, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    rw [(refresh_context_progress hrefresh).1]
+    exact total_of_map_eq (restore_decls_name_map hrestore) generationTotal
+  · obtain ⟨_, discard, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    exact total_of_map_eq (discard_decls_name_map discard) generationTotal
 
 private theorem original_ctors_name_map {ns : inductive.Nested} {inp out : parse.Input}
     {checks checks' : nbe.Store} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
@@ -1602,31 +1723,113 @@ private theorem check_occurrences_name_map {ns : inductive.Nested} {inp out : pa
   cases Result.ok_injective h
   exact loopKeeps _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (by assumption)
 
+start_proof generate_nested_total_parts {cfg : limits.Config} {inp out : parse.Input} {checks checksOut : nbe.Store}
+    {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor} {recnames : Slice U32}
+    {r}
+    (h : inductive.generate_nested inp cfg checks inds ctors recnames .Generated =
+      Result.ok (r, out, checksOut))
+    (total : NameMapTotal inp.env) : NameMapTotal out.env := by
+  unfold inductive.generate_nested at h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  split at h
+  case isFalse =>
+    obtain ⟨⟨result, _, _⟩, gen, h⟩ := bind_eq_ok h
+    cases result <;> cases Result.ok_injective h <;> exact generate_total gen total
+  obtain ⟨⟨r1, _, _⟩, new, h⟩ := bind_eq_ok h
+  have t1 := total_of_map_eq (nested_new_name_map new) total
+  cases r1
+  case Err => cases Result.ok_injective h; exact t1
+  obtain ⟨⟨r2, _, _⟩, replace, h⟩ := bind_eq_ok h
+  have t2 := nested_replace_ctors_total replace t1
+
+  revert h t2
+
+resume_proof generate_nested_total_parts := by
+  cases r2
+  case Err => cases Result.ok_injective h; exact t2
+  obtain ⟨order, -, h⟩ := bind_eq_ok h
+  cases order
+  case Err => cases Result.ok_injective h; exact t2
+  simp only [bind_ok] at h
+  split at h
+  · obtain ⟨_, -, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    exact t2
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨r3, _⟩, call3, h⟩ := bind_eq_ok h
+  have t3 := nested_recursor_names_total call3 t2
+  cases r3
+  case Err => cases Result.ok_injective h; exact t3
+  obtain ⟨⟨r4, _, _⟩, call4, h⟩ := bind_eq_ok h
+  have t4 := saved_auxiliary_total call4 t3
+  cases r4
+  case Err => cases Result.ok_injective h; exact t4
+  obtain ⟨⟨r5, _, _⟩, call5, h⟩ := bind_eq_ok h
+  have t5 := zero_rank_total call5 t4
+
+  revert h t5
+
+resume_proof generate_nested_total_parts := by
+  cases r5
+  case Err => cases Result.ok_injective h; exact t5
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, call6, h⟩ := bind_eq_ok h
+  have t6 := total_of_map_eq (declare_inductives_name_map call6) t5
+  obtain ⟨r6, -, h⟩ := bind_eq_ok h
+  cases r6
+  case Err => cases Result.ok_injective h; exact t6
+  obtain ⟨⟨_, _, _⟩, call7, h⟩ := bind_eq_ok h
+  have t7 := total_of_map_eq (original_ctors_name_map call7) t6
+  obtain ⟨r7, -, h⟩ := bind_eq_ok h
+  cases r7
+  case Err => cases Result.ok_injective h; exact t7
+  obtain ⟨⟨_, _, _⟩, call8, h⟩ := bind_eq_ok h
+  have t8 := total_of_map_eq (check_occurrences_name_map call8) t7
+  obtain ⟨r8, -, h⟩ := bind_eq_ok h
+  cases r8
+  case Err => cases Result.ok_injective h; exact t8
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, call9, h⟩ := bind_eq_ok h
+  have t9 := total_of_map_eq (declare_constructors_name_map call9) t8
+  obtain ⟨r9, -, h⟩ := bind_eq_ok h
+
+  revert h t9
+
+finish_proof generate_nested_total_parts := by
+  cases r9
+  case Err => cases Result.ok_injective h; exact t9
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  iterate 3 obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨deps, -, h⟩ := bind_eq_ok h
+  cases deps
+  case Err => cases Result.ok_injective h; exact t9
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, call10, h⟩ := bind_eq_ok h
+  have t10 := total_of_map_eq (declare_name_map call10) t9
+  obtain ⟨r10, -, h⟩ := bind_eq_ok h
+  cases r10
+  case Err => cases Result.ok_injective h; exact t10
+  obtain ⟨⟨_, _, _⟩, call11, h⟩ := bind_eq_ok h
+  have t11 := total_of_map_eq (check_all_restored_name_map call11) t10
+  obtain ⟨r11, -, h⟩ := bind_eq_ok h
+  cases r11
+  case Err => cases Result.ok_injective h; exact t11
+  obtain ⟨⟨_, _, _⟩, call12, h⟩ := bind_eq_ok h
+  have t12 := total_of_map_eq (check_computation_rules_name_map call12) t11
+  obtain ⟨r12, -, h⟩ := bind_eq_ok h
+  cases r12
+  case Err => cases Result.ok_injective h; exact t12
+  obtain ⟨⟨_, _⟩, install, h⟩ := bind_eq_ok h
+  cases Result.ok_injective h
+  exact total_of_map_eq (install_rules_name_map install) t12
+
 private theorem generate_nested_total {cfg : limits.Config} {inp out : parse.Input} {checks checksOut : nbe.Store}
     {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor} {recnames : Slice U32}
-    {decls : alloc.vec.Vec env.Decl} {recursive reflexive : Bool} {nested : Usize} {res : U32} {ils : alloc.vec.Vec U32}
+    {r}
     (h : inductive.generate_nested inp cfg checks inds ctors recnames .Generated =
-      Result.ok (.Ok (decls, recursive, reflexive, nested, res, ils), out, checksOut))
-    (total : NameMapTotal inp.env) : NameMapTotal out.env := by
-  by_cases flat : nested = 0#usize
-  · exact generate_total (generate_nested_flat h flat).2 total
-  · obtain ⟨ns, ns', ns'', in1, in2, in3, in4, in5, in6, in7, in8, in9, in10, in11, in12,
-      checks1, checks4, checks5, checks6, checks7, checks8, saved, auxnames, recmap, without, i0, depCtx, known,
-      _, hnew, hreplace, _, _, _, hnames, haux, hrank, _, hind, horig, hocc, _, hctors, _, _, _, _, hdecl, hrest,
-      hcomp, hinstall⟩ := generate_nested_split h flat
-    have t1 := total_of_map_eq (nested_new_name_map hnew) total
-    have t2 := nested_replace_ctors_total hreplace t1
-    have t3 := nested_recursor_names_total hnames t2
-    have t4 := saved_auxiliary_total haux t3
-    have t5 := zero_rank_total hrank t4
-    have t6 := total_of_map_eq (declare_inductives_name_map hind) t5
-    have t7 := total_of_map_eq (original_ctors_name_map horig) t6
-    have t8 := total_of_map_eq (check_occurrences_name_map hocc) t7
-    have t9 := total_of_map_eq (declare_constructors_name_map hctors) t8
-    have t10 := total_of_map_eq (declare_name_map hdecl) t9
-    have t11 := total_of_map_eq (check_all_restored_name_map hrest) t10
-    have t12 := total_of_map_eq (check_computation_rules_name_map hcomp) t11
-    exact total_of_map_eq (install_rules_name_map hinstall) t12
+      Result.ok (r, out, checksOut))
+    (total : NameMapTotal inp.env) : NameMapTotal out.env :=
+  generate_nested_total_parts h total
 
 private theorem check_literals_name_map_keeps {inp out : parse.Input} {inds : Slice inductive.Ind}
     {ctors : Slice inductive.Ctor} {records : inductive.BlockRecords} {r}
@@ -1648,22 +1851,88 @@ private theorem validate_name_map_keeps {inp out : parse.Input}
     (h : inductive.validate_all inp used = Result.ok (r, out)) : NameMapKeeps inp.env out.env :=
   .of_eq (congrArg env.Environment.name_map (validate_env h))
 
+private theorem generated_name_map_keeps {cfg : limits.Config} {inp out : parse.Input}
+    {checks checksOut : nbe.Store} {inds ctors names r}
+    (h : inductive.generate_nested inp cfg checks inds ctors names .Generated =
+      Result.ok (r, out, checksOut)) : NameMapKeeps inp.env out.env :=
+  ⟨generate_nested_total h⟩
+
+private theorem block_closure_keeps {cfg : limits.Config} {inp out : parse.Input}
+    {checks : nbe.Store} {inds ctors names r c1 c2}
+    (h : inductive.check_block_with_store.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6InputResultOptionTupleVecDeclBoolBoolUsizeU32VecU32ErrorDiagnostic.call_once
+      (cfg, checks, inds, ctors, names, .Generated) inp = Result.ok (r, c1, c2, out)) :
+    NameMapKeeps inp.env out.env := by
+  unfold inductive.check_block_with_store.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6InputResultOptionTupleVecDeclBoolBoolUsizeU32VecU32ErrorDiagnostic.call_once at h
+  obtain ⟨⟨_, _, _⟩, gen, h⟩ := bind_eq_ok h
+  unwind h
+  all_goals (cases Result.ok_injective h; exact generated_name_map_keeps gen)
+
+private theorem saved_block_keeps {cfg : limits.Config} {inp out : parse.Input}
+    {checks : nbe.Store} {inds ctors names r c1 c2}
+    (h : parse.Input.with_saved_decls0OptionTupleVecDeclBoolBoolUsizeU32VecU32T0check_block_with_storeclosure_1
+      inductive.check_block_with_store.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ResultOptionTupleVecDeclBoolBoolUsizeU32VecU32ErrorDiagnosticBool
+      inp () (cfg, checks, inds, ctors, names, .Generated) = Result.ok (r, out, c1, c2)) :
+    NameMapKeeps inp.env out.env := by
+  refine ⟨fun total => ?_⟩
+  erw [parse.Input.with_saved_decls0OptionTupleVecDeclBoolBoolUsizeU32VecU32T0check_block_with_storeclosure_1.eq_def] at h
+  obtain ⟨⟨_, begun⟩, save, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _, _, _⟩, closure, h⟩ := bind_eq_ok h
+  have t1 : NameMapTotal begun := total_of_map_eq (save_decls_name_map save) total
+  have t2 := (block_closure_keeps closure).total t1
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  split at h
+  · obtain ⟨_, restore, h⟩ := bind_eq_ok h
+    obtain ⟨_, refresh, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    rw [(refresh_context_progress refresh).1]
+    exact total_of_map_eq (restore_decls_name_map restore) t2
+  · obtain ⟨_, discard, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    exact total_of_map_eq (discard_decls_name_map discard) t2
+
+private theorem rewind_keeps {e out : env.Environment} {len : Usize}
+    (h : env.Environment.rewind_package_names e len = Result.ok out) : NameMapKeeps e out :=
+  ⟨rewind_names_total h⟩
+
+private theorem refresh_keeps {inp out : parse.Input} {force : Bool}
+    (h : parse.views.Input.refresh_context inp force = Result.ok out) : NameMapKeeps inp.env out.env :=
+  by rw [(refresh_context_progress h).1]; exact .of_eq rfl
+
+private theorem take_store_keeps {inp out : parse.Input} {store : nbe.Store}
+    (h : parse.Input.take_package_store inp = Result.ok (store, out)) : NameMapKeeps inp.env out.env := by
+  unfold parse.Input.take_package_store at h
+  unwind h
+  cases Result.ok_injective h
+  exact .of_eq rfl
+
+open Lean Elab Tactic Meta in
+local elab "split_block_closure" : tactic => liftMetaTactic1 fun goal => goal.withContext do
+  for decl in ← getLCtx do
+    if decl.type.isConstOf ``inductive.check_block_with_store.closure_1 then
+      let #[branch] ← goal.cases decl.fvarId | throwError "expected a single closure constructor"
+      return some branch.mvarId
+  throwError "no block closure"
+
 theorem check_block_store_generated_total {cfg : limits.Config} {inp out : parse.Input} {checks checksOut : nbe.Store}
     {inds : alloc.vec.Vec inductive.Ind} {ctors : alloc.vec.Vec inductive.Ctor} {header : inductive.BlockHeader}
     (h : inductive.check_block_with_store inp cfg checks inds ctors header .Generated =
       Result.ok (.Ok (), out, checksOut))
     (total : NameMapTotal inp.env) : NameMapTotal out.env := by
   unfold inductive.check_block_with_store at h
-  unwind h using [check_literals_name_map_keeps, reserved_name_map_keeps, metadata_name_map_keeps, validate_name_map_keeps]
+  unwind h using [check_literals_name_map_keeps, reserved_name_map_keeps, metadata_name_map_keeps,
+    validate_name_map_keeps, saved_block_keeps, rewind_keeps, refresh_keeps, take_store_keeps, generated_name_map_keeps]
+  all_goals
+    try
+      split_block_closure
+      split_block_closure
+      simp only [Aeneas.Std.uncurry_apply_pair] at h
+      unwind h using [metadata_name_map_keeps, validate_name_map_keeps, rewind_keeps,
+        refresh_keeps, take_store_keeps, generated_name_map_keeps]
   all_goals
     first
     | (have neq := (Prod.mk.inj (Result.ok_injective h)).1; contradiction)
     | (cases Result.ok_injective h
-       apply NameMapKeeps.total (by assumption)
-       apply NameMapKeeps.total (by assumption)
-       apply generate_nested_total (by assumption)
        clear_steps
-       name_map_frames
-       solve_by_elim (intro := false))
+       repeat' first | exact total | refine NameMapKeeps.total (by assumption) ?_)
 
 end Layered.Check

@@ -96,7 +96,7 @@ derive_transfer_source Leap.Host.Transfer.FixedInputReplay.unpack_src
   with "0.0.0" "0.1.0" "0.2.0" "0.4.0" "0.5.0"
 
 derive_transfer_source Leap.Host.Transfer.FixedInputReplay.arena_get_uncached_arc_str_src
-  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1531538340.LeapRefinement.Host.Twin.Bodies.L000_9
+  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1531538340.LeapRefinement.Host.Twin.Bodies.L000_10
   with "0.0"
 
 theorem Leap.Host.Transfer.error.Diagnostic.attach_loop1_src
@@ -187,7 +187,7 @@ theorem Leap.Host.Transfer.error.Diagnostic.attach_loop1_src
                         (Leap.Host.Occurrence.MBody.lift (Kernel.env.Environment.impl.names env1)).bind fun a1 =>
                           (Leap.Host.Occurrence.MBody.lift (Aeneas.Std.lift (Aeneas.Std.UScalar.cast .Usize n))).bind fun i4 =>
                             (Leap.Host.Occurrence.MBody.ofBody
-                              (Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1531538340.LeapRefinement.Host.Twin.Bodies.L000_9 a1 i4)).bind
+                              (Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1531538340.LeapRefinement.Host.Twin.Bodies.L000_10 a1 i4)).bind
                               fun er => Leap.Host.Occurrence.MBody.lift do
                                 let a2 ← Kernel.storage.producer.EntryRef.as_ref er
                                 let a3 ← Aeneas.Std.lift (Aeneas.Std.alloc.sync.Arc.clone a2)

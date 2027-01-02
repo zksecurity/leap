@@ -12,6 +12,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.inductive.offset
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.inductive.replace
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.native.spelling
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.Engine.constant
@@ -23,5 +24,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_s
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.matches_schema.closure_2.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.matches_schema.closure_5.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.matches_schema.closure_6.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleShared2SliceU32Bool.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.supported.closure.Insts.CoreOpsFunctionFnMutTupleOptionU32OptionShared0ArcDecl.call_mut
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L001_2

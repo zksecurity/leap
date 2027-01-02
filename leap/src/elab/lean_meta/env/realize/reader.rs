@@ -1086,7 +1086,7 @@ mod tests {
                 assert!(values[1].borrow().same(local.borrow().erase()));
                 assert_eq!(handles::to_expr_closed(&mut rt.host, values[1].borrow()).unwrap(), ty);
                 assert_eq!(handles::case_tag(rt, values[1].borrow()).unwrap(), handles::tags::SORT);
-                with_command_context(rt, values[0].borrow(), |_, _| {}, |rt| {
+                with_command_context(rt, values[0].borrow(), false, |_, _| {}, |rt| {
                     let e = rt.elab();
                     assert_eq!(e.module, module);
                     assert!(e.m.find(name).is_some());

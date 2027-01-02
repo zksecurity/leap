@@ -5,6 +5,7 @@ public import LeapRefinement.Host.Twin.Bodies.L001_4
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_1
+public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L000_5
 public import LeapRefinement.Host.Twin.Same.L000_6
 public import LeapRefinement.Host.Twin.Same.L000_7
@@ -14,6 +15,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.artifact.arena.read_tables_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.artifact.io.bootstrap.read_module_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.level_mask_of
@@ -25,5 +27,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.Input.
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.ModuleViews.add_module
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.ModuleViews.opaque_mask_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.ModuleViews.pop_ready_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.ModuleViews.push_ready_loop
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_4

@@ -5,7 +5,6 @@ public import LeapRefinement.Host.Twin.Bodies.L001_3
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_0
-public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L000_4
 public import LeapRefinement.Host.Twin.Same.L000_5
 public import LeapRefinement.Host.Twin.Same.L000_6
@@ -15,6 +14,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.nbe.string_schema.supported.closure.Insts.CoreOpsFunctionFnMutTupleOptionU32OptionShared0ArcDecl.call_mut
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.nested_key.same_levels_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeMutexPairUsizeUsize.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.Input.flush.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
@@ -26,5 +26,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.artifact.Ins
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.artifact.ResolvedImports.new_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.artifact.arena.Encoder.name_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.artifact.arena.Encoder.name_loop1
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.artifact.arena.read_tables_loop0_loop0
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_3

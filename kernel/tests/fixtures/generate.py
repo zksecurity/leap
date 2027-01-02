@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 import tempfile
 
-from exporter import LEGACY_PIN, LEGACY_TOOLCHAIN, PIN, export
+from exporter import LEGACY_PIN, LEGACY_TOOLCHAIN, PIN, export, invoke
 
 KERNEL = Path(__file__).resolve().parents[2]
 CACHE = KERNEL / "target" / "fixtures"
@@ -23,6 +23,28 @@ def generate(root: Path):
     )
     slices = tests / "slices"
     slices.mkdir()
+    discard = KERNEL / "tests/slices/Discard.lean"
+    (slices / "discard.ndjson").write_bytes(export(discard, [
+        "convert", "testField", "testRegular", "testAbbrev", "testMatch", "testBranch", "testLiteral",
+        "stress", "reverseStress", "regularBoth", "regularBack", "converse", "typeArgument", "proofArgument",
+    ]))
+    (tests / "changed-field.ndjson").write_bytes(export(discard, ["changed", "convert"]))
+    (tests / "probe-box.ndjson").write_bytes(export(discard, ["ProbeBox"]))
+    (tests / "probe-query.ndjson").write_bytes(export(discard, ["Payable", "first", "second"]))
+    source = KERNEL / "tests/fixtures/sources/DiscardRange.lean"
+    # Export each sequence separately so the first declaration controls the worker's cache.
+    with tempfile.TemporaryDirectory() as work:
+        (Path(work) / source.name).write_bytes(source.read_bytes())
+        invoke("lean", ["-o", source.stem + ".olean", source.name], work)
+        for roots in [
+            ["Box"], ["ShortBox"], ["checkDiscard"], ["shortDiscard"], ["shortShift"],
+            ["queued"], ["queuedEq"], ["checkBeats"], ["FreshBox"], ["fresh"], ["NestedFresh"],
+            ["leftTerm", "rightTerm"],
+            ["seedWarm", "warmOnly"], ["seedAnd", "combo2"], ["firstWarm", "queuedEq"],
+            ["discardOuter", "risk", "slowA", "shortA", "fastB"],
+        ]:
+            contents = invoke("leanexport", [source.stem, "--", *roots], work)
+            (tests / ("-".join(roots) + ".ndjson")).write_bytes(contents)
     for module, name in (("Trace", "trace_chain"), ("Borrow", "borrow_eq_one_iff"),
                          ("Enumeration", "resolve_max_zero"), ("Probe", "probeAfterMiss"),
                          ("Probe", "probeRepeatedHead"), ("Tail", "tailEq")):

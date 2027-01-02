@@ -129,7 +129,7 @@ theorem check_levels_args_ok {ck : check.Checker} {t : term.Terms} {s : nbe.Stor
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o1 : Option U32} {b4 : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o1 : Option U32} {b4 : Option nbe.ProbeAbort}
     {fl : Option nbe.Failure} {o2 : Option inductive.Gadgets} {root : U32} {t3 : term.Terms}
     {seen : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {todo : alloc.vec.Vec U32} {expr expr1 i5 : U32} {empty empty1 : Bool}
@@ -182,7 +182,7 @@ private theorem check_levels_loop_ok {ck : check.Checker} {t : term.Terms} {s : 
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o1 : Option U32} {b4 : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o1 : Option U32} {b4 : Option nbe.ProbeAbort}
     {fl : Option nbe.Failure} {o2 : Option inductive.Gadgets} {root : U32} :
     ∀ (todo : alloc.vec.Vec U32) (t3 : term.Terms)
       (seen : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global)
