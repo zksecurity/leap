@@ -51,3 +51,17 @@ elab "#keep_async " cs:command* " end_keep" : command => do
 elab "#replay" skip:(&" skip")? : command => do
   let some kept ← keptEnvironment.get | throwError "no environment"
   replayInto kept skip.isSome
+
+/-- The state of an extension that says what its replay was given. -/
+inductive Item where
+  | empty
+  | pair (s : String) (n : Nat)
+  | replayed (old new into : Item)
+deriving Repr, Inhabited
+
+initialize itemExtension : EnvExtension Item ←
+  registerEnvExtension (pure .empty) (asyncMode := .sync) (replay? := some fun old new _ into => .replayed old new into)
+
+elab "#item " s:str n:num : command => modifyEnv (itemExtension.setState · (.pair s.getString n.getNat))
+elab "#no_item" : command => modifyEnv (itemExtension.setState · .empty)
+elab "#show_item" : command => do logInfo (repr (itemExtension.getState (← getEnv)))

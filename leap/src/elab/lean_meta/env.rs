@@ -1624,6 +1624,9 @@ pub struct Exts {
     /// The header-sized table shared by extensions with no entries in any import.
     empty_import_entries: Option<LastingArray>,
     versions: Vec<ExtensionStates>,
+    /// The module's state that each version's own state of an extension with a `replay?` was made from: what the
+    /// environment had of the extension before, which the module's state is no more once later commands changed it.
+    version_origins: Vec<ExtensionStates>,
     /// Slots whose last environment reference has been released.
     free_versions: Vec<usize>,
     /// Retired version slots share one empty trie.
@@ -1738,12 +1741,14 @@ pub struct Exts {
     namespaces_ext: Option<Ref<'static>>,
     default_instance_ext: Option<Ref<'static>>,
     env_exts_ref_fn: Option<u32>,
-    /// Number of entries in `Lean.EnvExtension.envExtensionsRef` already classified into `local_exts`.
+    /// Number of entries in `Lean.EnvExtension.envExtensionsRef` already classified into `local_exts` and `replaying_exts`.
     local_exts_scanned: usize,
     /// Indices of `EnvExtension`s whose declared `asyncMode` is `.local` (`Lean/Environment.lean:1454-1552`).
     /// Per-call `asyncMode := .local` writes on non-`.local` extensions (such as `ScopedEnvExtension`'s
     /// `modifyState (asyncMode := .local)` on `.mainOnly` extensions) are tracked by `scope_log`, not here.
     local_exts: FxHashSet<usize>,
+    /// Extension indices of the others that have a `replay?`.
+    replaying_exts: FxHashSet<usize>,
     persistent_ext_names: FxHashMap<usize, std::rc::Rc<str>>,
     image_entry_tables: FxHashMap<String, std::rc::Rc<ImageEntryTable>>,
     /// Per-extension entry lookup cache keyed by persistent extension index `i`.
@@ -2155,12 +2160,14 @@ impl Exts {
         if collect { self.collect_versions(); }
         let index = if let Some(index) = self.free_versions.pop() {
             self.versions[index - 1] = states;
+            self.version_origins[index - 1] = self.empty_version.clone();
             self.version_scopes[index - 1] = scope;
             self.version_changes[index - 1] = Default::default();
             self.version_records[index - 1] = records;
             index
         } else {
             self.versions.push(states);
+            self.version_origins.push(self.empty_version.clone());
             self.version_scopes.push(scope);
             self.version_changes.push(Default::default());
             self.version_records.push(records);
@@ -2174,7 +2181,32 @@ impl Exts {
         let changes = self.scope_changes(from);
         let version = self.push_version(states, scope);
         self.set_scope_changes(&version, changes);
+        if from != 0 && from & realize::FROZEN == 0 {
+            let index = exts_version(version.borrow()).expect("a new version");
+            self.version_origins[index - 1] = self.version_origins[from - 1].clone();
+        }
         version
+    }
+
+    /// A command elaborated natively for Lean code left version `version`. Its states that have no origin were made from
+    /// the module's `base` before the command.
+    fn note_forwarded_origins(&mut self, version: usize, base: &ExtensionStates) {
+        if version == 0 || version & realize::FROZEN != 0 { return; }
+        for i in self.versions[version - 1].keys().filter(|i| self.replaying_exts.contains(i)) {
+            if !self.version_origins[version - 1].contains_key(i) && let Some(state) = base.get(i) {
+                self.version_origins[version - 1].insert(*i, state.clone());
+            }
+        }
+    }
+
+    /// Version `version` has a state of its own of extension `ext` (borrowed) from now on, made from the module's.
+    fn note_version_origin(&mut self, version: usize, ext: Ref<'_>) {
+        // `EnvExtension`: field 3 is `replay?`.
+        if ext.field(3).is_scalar() || self.version_scopes[version - 1] != self.realizations.active() { return; }
+        let i = ext_idx(ext);
+        if let Some(state) = self.states.base.get(&i) {
+            self.version_origins[version - 1].insert(i, state.clone());
+        }
     }
 
     fn scope_changes(&self, version: usize) -> ScopeChanges {
@@ -2196,6 +2228,7 @@ impl Exts {
             if dead.is_empty() { break; }
             for version in dead {
                 self.versions[version - 1] = self.empty_version.clone();
+                self.version_origins[version - 1] = self.empty_version.clone();
                 self.checked_views.remove(&version);
                 self.frozen_lsp_versions.remove(&version);
                 self.version_undo.retain(|u| u.version != version);
@@ -4594,6 +4627,8 @@ pub fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, nam
     let parent = if rt.host.exts.sees_epoch(current, parent) { current } else { parent };
     let names = installed(rt, names.iter().copied());
     let epoch = rt.host.exts.enter_constants_epoch(module, parent, &names);
+    classify_exts(rt)?;
+    rt.host.exts.note_forwarded_origins(exts_version(states.ref_handle())?, &before.base);
     update_state_environment(rt, state, |rt, env| {
         let checked = Env::lean(env);
         let consts = constants_object_with_extra(&rt.host.exts, realize::with_epoch_data(checked, epoch), &rt.host.exts.constants.added_at, imported_projection(checked), None, None);
@@ -8578,10 +8613,22 @@ struct LeftConstant {
 }
 
 impl LeftConstant {
+    /// `ConstantInfo.isUnsafe`, of the kinds that `add_to` can add.
+    fn is_unsafe(&self) -> bool {
+        let info = self.info.ref_handle();
+        let value = info.field(0);
+        match info.obj_tag() {
+            0 => value.scalar_field::<u8>(1, 0) != 0,
+            1 => value.scalar_field::<u8>(4, 0) == 0,
+            3 => value.scalar_field::<u8>(3, 0) != 0,
+            _ => false,
+        }
+    }
+
     /// `dest` (borrowed) with the constant added anew, checked by the kernel, as `replayKernel` adds each constant.
     /// `None` when the kernel refuses it.
     fn add_to<C: Core>(&self, rt: &mut Rt<H<C>>, dest: Ref<'_>) -> R<Option<Obj>> {
-        // An `axiomInfo`, `defnInfo` or `thmInfo` is the same object as the `Declaration` of its value.
+        // An `axiomInfo`, `defnInfo`, `thmInfo` or `opaqueInfo` is the same object as the `Declaration` of its value.
         let info = self.info.ref_handle();
         let export = match &self.exported {
             _ if !rt.elab().module_file => Exported::AsIs,
@@ -8589,16 +8636,10 @@ impl LeftConstant {
             Some(e) if e.ref_handle().obj_tag() != info.obj_tag() => Exported::Axiom,
             Some(_) => Exported::AsIs,
         };
-        // `ConstantInfo.isUnsafe`: `replayKernel` adds such a constant unchecked.
-        let value = info.field(0);
-        let unsafe_ = match info.obj_tag() {
-            0 => value.scalar_field::<u8>(1, 0) != 0,
-            1 => value.scalar_field::<u8>(4, 0) == 0,
-            _ => false,
-        };
         let env = Env::of(dest)?;
         let added = realize::add_to_saved(rt, env, |rt| {
-            add_decl_here(rt, env, info, Some(export), !unsafe_, &crate::kernel::worker::Limits::NONE)
+            // `replayKernel` adds an unsafe constant unchecked.
+            add_decl_here(rt, env, info, Some(export), !self.is_unsafe(), &crate::kernel::worker::Limits::NONE)
         })?;
         Ok((added.borrow().obj_tag() == 1).then(|| added.borrow().field(0).to_owned()))
     }
@@ -8648,7 +8689,7 @@ lean_rt::prim! {
         if !left.is_empty() {
             let mut env = with_epoch(rt, checked_env, epoch);
             for c in left {
-                if c.info.ref_handle().obj_tag() > 2 {
+                if c.info.ref_handle().obj_tag() > if c.is_unsafe() { 3 } else { 2 } {
                     let name = rt.elab().m.st_ref().names.display(c.name);
                     lean_rt::prims::sys::report_panic(rt, &format!("PANIC at Lean.Environment.replayConsts.replayKernel: {name} must be definition/theorem"))?;
                     break;
@@ -8718,42 +8759,6 @@ fn capture_realization_ext_replays<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, en
     capture_ext_replays(rt, env0, env1, ReplayedExts::Versions)
 }
 
-/// Extension state `old` (borrowed) with its lists cut to where they join those of `new`. A `replay?` takes the entries
-/// before that cell for the new ones (`takeNewEntries`), and the state of an environment from an earlier command has
-/// those the module got since. Looks into the fields `depth` levels down; `None` when nothing is cut.
-fn cut_to_join(old: Ref<'_>, new: Ref<'_>, depth: usize) -> Option<Obj> {
-    fn ctor(o: Ref<'_>) -> bool { matches!(o.object_kind(), lean_rt::obj::ObjKind::Ctor(_)) }
-    fn cons(o: Ref<'_>) -> bool { o.object_kind() == lean_rt::obj::ObjKind::Ctor(1) && o.num_objs() == 2 }
-    fn list(o: Ref<'_>) -> bool { if o.is_scalar() { o.unbox() == 0 } else { cons(o) && (o.field(1).is_scalar() || cons(o.field(1))) } }
-    fn length(mut l: Ref<'_>) -> usize {
-        let mut n = 0;
-        while cons(l) { n += 1; l = l.field(1); }
-        n
-    }
-    if !ctor(old) || !ctor(new) || old.obj_tag() != new.obj_tag() || old.num_objs() != new.num_objs() {
-        return None;
-    }
-    let mut cut: Option<Obj> = None;
-    for i in 0..old.num_objs() {
-        let (mut a, mut b) = (old.field(i), new.field(i));
-        if a.same(b) || a.is_scalar() { continue }
-        let field = if list(a) && list(b) {
-            let (n, m) = (length(a), length(b));
-            for _ in m..n { a = a.field(1); }
-            for _ in n..m { b = b.field(1); }
-            while !a.same(b) { (a, b) = (a.field(1), b.field(1)); }
-            if a.same(old.field(i)) { continue }
-            a.to_owned()
-        } else if depth > 0 && let Some(field) = cut_to_join(a, b, depth - 1) {
-            field
-        } else {
-            continue
-        };
-        cut = Some(replace_field(cut.as_ref().map_or(old, Obj::borrow), i, field));
-    }
-    cut
-}
-
 /// What the extensions with a `replay?` have in environment `env1` and not in `env0`.
 fn capture_ext_replays<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env1: Ref<'_>, changed: ReplayedExts) -> R<Vec<RealizationExtReplay>> {
     let checked0 = Env::of(env0)?;
@@ -8790,18 +8795,31 @@ fn capture_ext_replays<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env1: Ref<'_>,
     if targets.is_empty() {
         return Ok(Vec::new());
     }
-    sync_version(rt, v0)?;
-    sync_version(rt, v1)?;
+    if changed == ReplayedExts::Versions {
+        sync_version(rt, v0)?;
+        sync_version(rt, v1)?;
+    }
     let mut out = Vec::with_capacity(targets.len());
     for (ext, replay) in targets {
-        let old_state = env_state(rt, ext.borrow(), v0, checked0)?.into_obj();
-        let new_state = env_state(rt, ext.borrow(), v1, checked1)?.into_obj();
-        if new_state.borrow().same(old_state.borrow()) { continue }
-        let old_state = match changed {
-            ReplayedExts::Versions => old_state,
-            // A `PersistentEnvExtension`'s state is in a field of the environment's.
-            ReplayedExts::States => cut_to_join(old_state.borrow(), new_state.borrow(), 1).unwrap_or(old_state),
+        let (old_state, new_state) = match changed {
+            ReplayedExts::Versions => (env_state(rt, ext.borrow(), v0, checked0)?, env_state(rt, ext.borrow(), v1, checked1)?),
+            // As the two environments were: without what the module's extensions got since.
+            ReplayedExts::States => {
+                let i = ext_idx(ext.borrow());
+                let new = realize::version_state(rt, v1, i);
+                let origin = new.as_ref().and_then(|_| rt.host.exts.version_origins[v1 - 1].get(&i).cloned());
+                let old = match realize::version_state(rt, v0, i).or(origin) {
+                    Some(s) => s,
+                    None => env_state(rt, ext.borrow(), v0, checked0)?,
+                };
+                (old, match new {
+                    Some(s) => s,
+                    None => env_state(rt, ext.borrow(), v1, checked1)?,
+                })
+            }
         };
+        if changed == ReplayedExts::States && new_state == old_state { continue }
+        let (old_state, new_state) = (old_state.into_obj(), new_state.into_obj());
         out.push(RealizationExtReplay { ext, replay, old_state, new_state });
     }
     Ok(out)
@@ -9530,8 +9548,8 @@ fn ext_is_local(ext: Ref<'_, lean::EnvExtension<Any>>) -> bool {
 }
 
 /// Incrementally classify newly registered `EnvExtension`s in `envExtensionsRef` whose declared
-/// `asyncMode` is `.local`. `envExtensionsRef` is append-only for the lifetime of the runtime.
-fn refresh_local_exts<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
+/// `asyncMode` is `.local`, and the others that have a `replay?`. `envExtensionsRef` is append-only for the lifetime of the runtime.
+fn classify_exts<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
     let all_exts = env_extensions_array(rt)?;
     let all_ref = all_exts.borrow();
     let len = all_ref.array_size();
@@ -9540,6 +9558,8 @@ fn refresh_local_exts<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
         let ext = env_ext_view(all_ref.array_get(i))?;
         if ext_is_local(ext) {
             rt.host.exts.local_exts.insert(ext_view_idx(ext)?);
+        } else if ext.replay().get().is_some() {
+            rt.host.exts.replaying_exts.insert(ext_view_idx(ext)?);
         }
     }
     rt.host.exts.local_exts_scanned = len;
@@ -9561,7 +9581,7 @@ struct LocalExtsMark {
 }
 
 fn local_exts_mark<C: Core>(rt: &mut Rt<H<C>>) -> R<LocalExtsMark> {
-    refresh_local_exts(rt)?;
+    classify_exts(rt)?;
     let local_exts = &rt.host.exts.local_exts;
     let mut entries: FxHashMap<usize, LocalExtSnapshot> = FxHashMap::default();
     for (&idx, state) in &rt.host.exts.states.base {
@@ -9608,7 +9628,7 @@ fn local_exts_mark<C: Core>(rt: &mut Rt<H<C>>) -> R<LocalExtsMark> {
 }
 
 fn restore_local_exts_mark<C: Core>(rt: &mut Rt<H<C>>, mark: LocalExtsMark, label: &'static str) -> R<()> {
-    refresh_local_exts(rt)?;
+    classify_exts(rt)?;
     let mut changed: smallvec::SmallVec<[usize; 8]> = smallvec::SmallVec::new();
     {
         let exts = &rt.host.exts;
@@ -13289,11 +13309,18 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
         let from = exts_version(exts.ref_handle())?;
         sync_version(rt, from)?;
         let mut states = realize::version_states(rt, from);
+        let mut origins = Vec::new();
         for i in idxs {
-            states.insert(*i, rt.host.exts.versions[v - 1][i].clone());
+            if states.insert(*i, rt.host.exts.versions[v - 1][i].clone()).is_none()
+                && let Some(s) = rt.host.exts.version_origins[v - 1].get(i)
+            {
+                origins.push((*i, s.clone()));
+            }
         }
         let scope = realize::extension_scope(rt, from);
-        rt.host.exts.states.forwarded_exts = Some(State::from(rt.host.exts.push_version_of(from, states, scope)));
+        let version = rt.host.exts.push_version_of(from, states, scope);
+        rt.host.exts.version_origins[exts_version(version.borrow())? - 1].extend(origins);
+        rt.host.exts.states.forwarded_exts = Some(State::from(version));
         rt.host.exts.clear_envs();
         return Ok(());
     }
@@ -16318,8 +16345,10 @@ fn set_version<C: Core>(rt: &mut Rt<H<C>>, exts: Ref<'_>, ext: Ref<'_>, s: Obj) 
     sync_version(rt, v)?;
     let scope = realize::extension_scope(rt, v);
     let mut m = if v == 0 || v & (1 << 63) != 0 { ExtensionStates::default() } else { rt.host.exts.versions[v - 1].clone() };
-    m.insert(ext_idx(ext), State::from(s));
-    Ok(rt.host.exts.push_version_of(v, m, scope))
+    let first = m.insert(ext_idx(ext), State::from(s)).is_none();
+    let version = rt.host.exts.push_version_of(v, m, scope);
+    if first { rt.host.exts.note_version_origin(exts_version(version.borrow())?, ext); }
+    Ok(version)
 }
 
 /// Set an owned extension array, reusing a unique version as Lean's `Array.set` does.
@@ -16328,7 +16357,9 @@ fn set_owned_version<C: Core>(rt: &mut Rt<H<C>>, exts: Obj, ext: Ref<'_>, s: Obj
     if v != 0 && v & (1 << 63) == 0 && exts.is_exclusive() {
         let mode = ext.field(2);
         if !mode.is_scalar() || mode.unbox() == 0 { rt.host.exts.checked_extensions.insert(ext_idx(ext)); }
-        rt.host.exts.versions[v - 1].insert(ext_idx(ext), State::from(s));
+        if rt.host.exts.versions[v - 1].insert(ext_idx(ext), State::from(s)).is_none() {
+            rt.host.exts.note_version_origin(v, ext);
+        }
         return Ok(exts);
     }
     set_version(rt, exts.borrow(), ext, s)

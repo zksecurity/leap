@@ -71,3 +71,38 @@ end_keep
 /-- info: 'ofPresent' does not depend on any axioms -/
 #guard_msgs in
 #print axioms ofPresent
+
+/-! An extension's `replay?` gets the states that the two environments had. -/
+#item "a" 0
+#keep
+def withItem : Nat := 1
+#no_item
+end_keep
+#item "b" 2
+#replay
+/-- info: Item.replayed (Item.pair "a" 0) (Item.empty) (Item.pair "b" 2) -/
+#guard_msgs in
+#show_item
+#keep
+def withPair : Nat := 1
+#item "c" 3
+end_keep
+#item "d" 4
+#replay
+/-- info: Item.replayed (Item.replayed (Item.pair "a" 0) (Item.empty) (Item.pair "b" 2)) (Item.pair "c" 3) (Item.pair "d" 4) -/
+#guard_msgs in
+#show_item
+
+/-! Unsafe constants are replayed whatever their kind. -/
+#keep
+unsafe opaque token : Nat := 7
+unsafe def fromToken : Nat := token
+def afterToken : Nat := 8
+end_keep
+def between3 := 1
+/-- info: 3 constants -/
+#guard_msgs in
+#replay
+/-- info: 8 -/
+#guard_msgs in
+#eval afterToken
