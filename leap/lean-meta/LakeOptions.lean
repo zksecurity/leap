@@ -159,15 +159,27 @@ def withLeapExecutables (ws : Workspace) : Workspace :=
   ws.addFacetConfig build.toFacetConfig
 
 /-- The installation of Lean in `sysroot` that Lake's builds use. With a C compiler of the system's, a link with Lean's
-own flags names libraries the system need not have (`-lcadical`, `-luv`): the linker script before them has the directory of
-leap's placeholders searched after all others (`link_placeholders`). -/
+own flags names libraries the system need not have (`-lcadical`, `-luv`): on Linux a linker script before them, and on
+macOS `-Xlinker -L` flags after them, have the directory of leap's placeholders searched after all others (`link_placeholders`). -/
 def nativesInstall (sysroot : System.FilePath) : BaseIO LeanInstall := do
   let install ← LeanInstall.get sysroot (collocated := true)
-  let search := sysroot / "lib" / "placeholders" / "search.ld"
-  if !install.customCc || !(← search.pathExists) then return install
-  return { install with
-    linkSharedFlags := #[search.toString] ++ install.linkSharedFlags
-    ccLinkSharedFlags := #[search.toString] ++ install.ccLinkSharedFlags }
+  if !install.customCc then return install
+  let placeholders := sysroot / "lib" / "placeholders"
+  if System.Platform.isOSX then
+    if !(← placeholders.pathExists) then return install
+    let mut flags := #["-Xlinker", "-L", "-Xlinker", "/usr/lib"]
+    if ← ("/usr/local/lib" : System.FilePath).isDir then
+      flags := flags ++ #["-Xlinker", "-L", "-Xlinker", "/usr/local/lib"]
+    flags := flags ++ #["-Xlinker", "-L", "-Xlinker", placeholders.toString]
+    return { install with
+      linkSharedFlags := install.linkSharedFlags ++ flags
+      ccLinkSharedFlags := install.ccLinkSharedFlags ++ flags }
+  else
+    let search := placeholders / "search.ld"
+    if !(← search.pathExists) then return install
+    return { install with
+      linkSharedFlags := #[search.toString] ++ install.linkSharedFlags
+      ccLinkSharedFlags := #[search.toString] ++ install.ccLinkSharedFlags }
 
 /-- The configuration under which the packages' post-update hooks run: they build with `nativesSysroot`, and without Lake's cache. -/
 unsafe def loadConfigForHooks (installPath nativesSysroot : String) : IO LoadConfig := do

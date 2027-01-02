@@ -2212,7 +2212,6 @@ fn a_function_seen_without_its_body_has_it_in_later_modules() {
 /// A shared library of C code that calls Lean, linked with Lean's own flags (`buildLeanSharedLib`): the modules of a precompiled
 /// library that links it (`moreLinkLibs`) run its functions, as with stock.
 #[test]
-#[cfg(not(target_os = "macos"))]
 fn a_shared_library_linked_with_leans_flags_is_loaded() {
     use std::fs;
     let fixture = Project::temporary("lean-shared-lib");

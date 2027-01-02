@@ -53,10 +53,17 @@ static FINISHED: std::sync::Condvar = std::sync::Condvar::new();
 fn build_slots() -> usize {
     static SLOTS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *SLOTS.get_or_init(|| {
-        let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap();
-        let available_kib: usize = meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:"))
-            .and_then(|v| v.split_whitespace().next()?.parse().ok()).expect("MemAvailable");
-        (available_kib >> 22).max(1)
+        #[cfg(target_os = "macos")]
+        {
+            1
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap();
+            let available_kib: usize = meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:"))
+                .and_then(|v| v.split_whitespace().next()?.parse().ok()).expect("MemAvailable");
+            (available_kib >> 22).max(1)
+        }
     })
 }
 

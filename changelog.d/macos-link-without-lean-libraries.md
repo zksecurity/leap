@@ -1,0 +1,1 @@
+- A package that links a shared library with Lean's own flags, such as with Lake's `buildLeanSharedLib`, builds on macOS with the system's C compiler ([#1727](https://github.com/zksecurity/leap/issues/1727)).

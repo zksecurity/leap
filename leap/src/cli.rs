@@ -15200,12 +15200,11 @@ fn lake_sysroot<'a>(sysroot: &'a Path, leap: &Path) -> Result<(&'a Path, String)
             write_atomic(&dest, text.as_bytes()).map_err(|e| format!("{}: {e}", dest.display()))?;
         }
     }
-    #[cfg(not(target_os = "macos"))]
     for (file, contents) in link_placeholders(&std::path::absolute(sysroot).map_err(|e| format!("{}: {e}", sysroot.display()))?) {
         let dest = sysroot.join("lib").join(file);
-        if std::fs::read_to_string(&dest).ok().as_ref() != Some(&contents) {
+        if std::fs::read(&dest).ok().as_deref() != Some(contents.as_slice()) {
             std::fs::create_dir_all(dest.parent().expect("a directory below lib"))
-                .and_then(|()| write_atomic(&dest, contents.as_bytes()))
+                .and_then(|()| write_atomic(&dest, &contents))
                 .map_err(|e| format!("{}: {e}", dest.display()))?;
         }
     }
@@ -15219,18 +15218,36 @@ fn lake_sysroot<'a>(sysroot: &'a Path, leap: &Path) -> Result<(&'a Path, String)
 /// finds them when it loads it.
 ///
 /// `lib/lean` is the toolchain's library directory (`-L`). `lib/placeholders` has the libraries of others that a toolchain
-/// brings along, for a system that lacks them, and a linker script that LakeOptions' `nativesInstall` puts before Lean's
-/// flags: GNU ld and lld search its directory after all others, so that they find the system's own libraries first. A `-L`
-/// would come before the directories that GNU ld searches by itself.
+/// brings along, for a system that lacks them:
+/// - On Linux, a linker script that LakeOptions' `nativesInstall` puts before Lean's flags (`SEARCH_DIR`) makes GNU ld and
+///   lld search `lib/placeholders` after all others, including directories the linker searches by itself.
+/// - On macOS, LakeOptions' `nativesInstall` appends `-Xlinker -L -Xlinker /usr/lib -Xlinker -L -Xlinker /usr/local/lib
+///   -Xlinker -L -Xlinker <placeholders>`: Apple clang hoists user `-L` flags and `LIBRARY_PATH` ahead of `-Xlinker`
+///   arguments, and `/usr/lib` + `/usr/local/lib` come ahead of `lib/placeholders`, so real libraries always win.
+///   `libc++` is always in the macOS SDK and gets no placeholder.
 #[cfg(not(target_os = "macos"))]
-fn link_placeholders(sysroot: &Path) -> impl Iterator<Item = (String, String)> {
-    let search = format!("SEARCH_DIR(\"{}\")\n", sysroot.join("lib/placeholders").display());
+fn link_placeholders(sysroot: &Path) -> impl Iterator<Item = (String, Vec<u8>)> {
+    let search = format!("SEARCH_DIR(\"{}\")\n", sysroot.join("lib/placeholders").display()).into_bytes();
     // A linker reads a library that is text as a script, by its path as well as by `-l`.
     let lean = ["leanshared", "leanshared_1", "leanshared_2", "leanshared_3", "Init_shared", "Lake_shared"];
     let others = ["cadical", "c++", "c++abi", "gmp", "uv", "ssl", "crypto"];
     std::iter::once(("placeholders/search.ld".to_owned(), search))
-        .chain(lean.into_iter().map(|lib| (format!("lean/lib{lib}.so"), "/* A Lean process has these functions. */\n".to_owned())))
-        .chain(others.into_iter().map(|lib| (format!("placeholders/lib{lib}.a"), "!<arch>\n".to_owned())))
+        .chain(lean.into_iter().map(|lib| (format!("lean/lib{lib}.so"), b"/* A Lean process has these functions. */\n".to_vec())))
+        .chain(others.into_iter().map(|lib| (format!("placeholders/lib{lib}.a"), b"!<arch>\n".to_vec())))
+}
+
+#[cfg(target_os = "macos")]
+fn link_placeholders(_sysroot: &Path) -> impl Iterator<Item = (String, Vec<u8>)> {
+    // 76-byte empty BSD archive (`!<arch>\n` + 0-symbol `__.SYMDEF` member): accepted by both Apple `ld_prime` and
+    // `-Wl,-ld_classic` (which rejects the 8-byte bare magic as "file too small"), by path as well as by `-l`, and
+    // emits no load command.
+    const EMPTY_BSD_ARCHIVE: &[u8; 76] =
+        b"!<arch>\n__.SYMDEF       0           0     0     644     8         `\n\0\0\0\0\0\0\0\0";
+    let lean = ["leanshared", "leanshared_1", "leanshared_2", "leanshared_3", "Init_shared", "Lake_shared"];
+    let others = ["cadical", "gmp", "uv", "ssl", "crypto"];
+    lean.into_iter()
+        .map(|lib| (format!("lean/lib{lib}.dylib"), EMPTY_BSD_ARCHIVE.to_vec()))
+        .chain(others.into_iter().map(|lib| (format!("placeholders/lib{lib}.a"), EMPTY_BSD_ARCHIVE.to_vec())))
 }
 
 /// The workspace, by its canonical path, that an update runs in, for the commands that its hooks run ([`LakeUpdate::lock`]).
@@ -23459,5 +23476,128 @@ package dep
             "-lcadical", "--as-needed", "-lgmp", "-luv", "-lssl", "-lcrypto"]);
         let linked = std::fs::read(dir.join("loop.so")).unwrap();
         assert!(linked.windows(22).any(|w| w == b"libuv-of-the-system.so"));
+    }
+
+    /// A library of C code that calls Lean links on macOS with the system's compiler and the flags that Lake passes, and
+    /// loads. A real library in user `-L` (before or after), `LIBRARY_PATH`, or the linker's default directories wins over
+    /// a placeholder; a call to a missing library fails when loaded rather than binding a placeholder symbol.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn placeholders_stand_for_missing_libraries_alone() {
+        let dir = super::TempDir::new("leap-link, placeholders-test");
+        let dir = dir.path();
+        let run_env = |program: &str, args: &[&str], env: &[(&str, &str)]| -> String {
+            let mut cmd = std::process::Command::new(program);
+            cmd.current_dir(dir).args(args);
+            for (k, v) in env {
+                cmd.env(k, v);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{program} {args:?}: {}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let run = |program: &str, args: &[&str]| run_env(program, args, &[]);
+        let leap = dir.join("leap");
+        std::fs::write(&leap, b"").unwrap();
+        let sysroot = dir.join("sysroot");
+        super::lake_sysroot(&sysroot, &leap).unwrap();
+        assert!(!sysroot.join("lib/placeholders/libc++.a").exists());
+        assert!(!sysroot.join("lib/placeholders/libc++abi.a").exists());
+        let path = |file: &str| sysroot.join(file).display().to_string();
+        let (lean, placeholders, include) =
+            (format!("-L{}", path("lib/lean")), path("lib/placeholders"), path("include"));
+        let mut tail: Vec<&str> = vec!["-Xlinker", "-L", "-Xlinker", "/usr/lib"];
+        if Path::new("/usr/local/lib").is_dir() {
+            tail.extend(["-Xlinker", "-L", "-Xlinker", "/usr/local/lib"]);
+        }
+        tail.extend(["-Xlinker", "-L", "-Xlinker", placeholders.as_str()]);
+        let tail = tail.as_slice();
+        let compile = |name: &str, code: &str| {
+            std::fs::write(dir.join(format!("{name}.c")), code).unwrap();
+            run("cc", &["-c", "-fPIC", "-I", &include, &format!("{name}.c"), "-o", &format!("{name}.o")]);
+        };
+
+        compile(
+            "lean",
+            "#include <lean/lean.h>\nLEAN_EXPORT lean_obj_res leap_probe(uint32_t n) { return lean_mk_string(\"a\"); }\n",
+        );
+        let mut args = vec!["-shared", "-o", "lean.dylib", "lean.o", &lean, "-lleanshared"];
+        args.extend(lean_rt::prims::sys::LINKER_FLAGS_SHARED.split_whitespace());
+        args.extend(tail.iter().copied());
+        run("cc", &args);
+        let deps = run("otool", &["-L", "lean.dylib"]);
+        assert!(!deps.contains("placeholders"), "placeholder leaked into load commands:\n{deps}");
+        assert!(!deps.contains("leanshared"), "libleanshared leaked into load commands:\n{deps}");
+        assert!(!deps.contains("Lake_shared"), "libLake_shared leaked into load commands:\n{deps}");
+        assert_eq!(lean_rt::capi::load_global_lazy(&dir.join("lean.dylib")), Ok(()));
+        run("cc", &["-shared", "-Wl,-undefined,dynamic_lookup", "-o", "path.dylib", "lean.o", &path("lib/lean/libleanshared.dylib")]);
+
+        // Also works under `-Wl,-ld_classic` (old ld64 requires the 76-byte `__.SYMDEF` archive).
+        let mut classic = vec!["-shared", "-Wl,-ld_classic", "-o", "lean-classic.dylib", "lean.o", &lean, "-lleanshared"];
+        classic.extend(lean_rt::prims::sys::LINKER_FLAGS_SHARED.split_whitespace());
+        classic.extend(tail.iter().copied());
+        run("cc", &classic);
+        assert!(!run("otool", &["-L", "lean-classic.dylib"]).contains("placeholders"));
+        run("cc", &["-shared", "-Wl,-ld_classic", "-Wl,-undefined,dynamic_lookup", "-o", "path-classic.dylib", "lean.o", &path("lib/lean/libleanshared.dylib")]);
+
+        // A call to a missing library links without binding a stub and fails with the loader's error under RTLD_NOW.
+        compile("missing", "void leap_missing_cadical_fn(void);\nvoid leap_call_missing(void) { leap_missing_cadical_fn(); }\n");
+        let mut miss = vec!["-shared", "-o", "missing.dylib", "missing.o", &lean];
+        miss.extend(lean_rt::prims::sys::LINKER_FLAGS_SHARED.split_whitespace());
+        miss.extend(tail.iter().copied());
+        run("cc", &miss);
+        let miss_deps = run("otool", &["-L", "missing.dylib"]);
+        assert!(!miss_deps.contains("cadical"), "cadical placeholder leaked into load commands:\n{miss_deps}");
+        assert!(lean_rt::capi::load_exports_handle(&dir.join("missing.dylib"), false).is_err());
+
+        // Real libuv in user `-L` (before or after) and `LIBRARY_PATH` always beats `placeholders/libuv.a`.
+        let real_dir = dir.join("real-uv");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        compile("uv", "void uv_default_loop(void) {}\n");
+        let real_uv = real_dir.join("libuv.dylib").display().to_string();
+        run("cc", &["-shared", "-install_name", "@rpath/libuv-of-the-system.dylib", "-o", &real_uv, "uv.o"]);
+        compile("loop", "void uv_default_loop(void);\nvoid leap_loop(void) { uv_default_loop(); }\n");
+        let real_l = format!("-L{}", real_dir.display());
+
+        let mut before = vec!["-shared", "-o", "loop-before.dylib", "loop.o", &real_l, &lean];
+        before.extend(lean_rt::prims::sys::LINKER_FLAGS_SHARED.split_whitespace());
+        before.extend(tail.iter().copied());
+        run("cc", &before);
+        assert!(run("otool", &["-L", "loop-before.dylib"]).contains("libuv-of-the-system.dylib"));
+
+        let mut after = vec!["-shared", "-o", "loop-after.dylib", "loop.o", &lean];
+        after.extend(lean_rt::prims::sys::LINKER_FLAGS_SHARED.split_whitespace());
+        after.extend(tail.iter().copied());
+        after.push(&real_l);
+        run("cc", &after);
+        assert!(run("otool", &["-L", "loop-after.dylib"]).contains("libuv-of-the-system.dylib"));
+
+        let mut env_args = vec!["-shared", "-o", "loop-env.dylib", "loop.o", &lean];
+        env_args.extend(lean_rt::prims::sys::LINKER_FLAGS_SHARED.split_whitespace());
+        env_args.extend(tail.iter().copied());
+        run_env("cc", &env_args, &[("LIBRARY_PATH", &real_dir.display().to_string())]);
+        assert!(run("otool", &["-L", "loop-env.dylib"]).contains("libuv-of-the-system.dylib"));
+
+        // A real library inside `-isysroot`'s `/usr/lib` also beats `placeholders/libuv.a`.
+        let sdk = run("xcrun", &["--show-sdk-path"]);
+        let sdk_usr_lib = std::path::PathBuf::from(sdk.trim()).join("usr/lib");
+        let sysroot_dir = dir.join("sysroot-usr-lib");
+        std::fs::create_dir_all(sysroot_dir.join("usr/lib")).unwrap();
+        for e in std::fs::read_dir(&sdk_usr_lib).unwrap().flatten() {
+            let _ = std::os::unix::fs::symlink(e.path(), sysroot_dir.join("usr/lib").join(e.file_name()));
+        }
+        let sys_uv = sysroot_dir.join("usr/lib/libuv.dylib").display().to_string();
+        run("cc", &["-shared", "-install_name", "@rpath/libuv-from-usr-lib.dylib", "-o", &sys_uv, "uv.o"]);
+        let sys_str = sysroot_dir.display().to_string();
+        let mut sys_args = vec!["-shared", "-isysroot", &sys_str, "-o", "loop-sys.dylib", "loop.o", &lean];
+        sys_args.extend(lean_rt::prims::sys::LINKER_FLAGS_SHARED.split_whitespace());
+        sys_args.extend(tail.iter().copied());
+        run("cc", &sys_args);
+        assert!(run("otool", &["-L", "loop-sys.dylib"]).contains("libuv-from-usr-lib.dylib"));
     }
 }
