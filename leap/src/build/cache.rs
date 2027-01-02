@@ -2072,4 +2072,65 @@ pub(crate) mod tests {
         assert!(root.join("s2/kernel.image").is_file());
         assert!(root.join("s4/kernel.image").is_file());
     }
+
+    /// Exhaustive 64-case table over three other sets (expired/unexpired x leased/idle) with `PROJECT`
+    /// retention: every lazy shortcut in `prune` must produce the exact same surviving set as the plain
+    /// reference rule (count held sets first, then keep idle unexpired newest-first up to `keep`, drop idle expired).
+    #[test]
+    fn prune_matches_reference_retention_across_all_three_set_combinations() {
+        let now = SystemTime::now();
+        let no_prune = Retention { keep: 16, idle: None };
+        for mask in 0u8..64 {
+            let project = Project::new();
+            let mut states = [(false, false); 3];
+            let mut held_leases = Vec::new();
+            // i = 0 is newest, i = 2 is oldest within each expired/unexpired group.
+            for (i, slot) in states.iter_mut().enumerate() {
+                let bits = (mask >> (2 * i)) & 0b11;
+                let expired = (bits & 1) != 0;
+                let leased = (bits & 2) != 0;
+                *slot = (expired, leased);
+                let name = format!("s{i}");
+                let age = if expired { 7200 + (i as u64) * 60 } else { 10 + (i as u64) * 10 };
+                if leased {
+                    let mut lease = Lease::in_project(&project.0, &name, no_prune);
+                    std::fs::create_dir_all(&lease.path).unwrap();
+                    lease.published();
+                    lease
+                        .file
+                        .as_ref()
+                        .unwrap()
+                        .set_modified(now - Duration::from_secs(age))
+                        .unwrap();
+                    held_leases.push(lease);
+                } else {
+                    project.set(&name, age);
+                }
+            }
+
+            let current = project.acquire("current");
+
+            // Plain reference rule: count current + all held sets first, then newest idle unexpired up to PROJECT.keep.
+            let mut retained: usize = 1 + states.iter().filter(|&&(_, leased)| leased).count();
+            let mut expected = [false; 3];
+            for (i, &(expired, leased)) in states.iter().enumerate() {
+                if leased {
+                    expected[i] = true;
+                } else if !expired && retained < PROJECT.keep {
+                    expected[i] = true;
+                    retained += 1;
+                }
+            }
+            for (i, &want) in expected.iter().enumerate() {
+                let name = format!("s{i}");
+                assert_eq!(
+                    project.0.join(&name).is_dir(),
+                    want,
+                    "mask={mask:#08b} states={states:?} set={name} expected={want}"
+                );
+            }
+            drop(current);
+            drop(held_leases);
+        }
+    }
 }
