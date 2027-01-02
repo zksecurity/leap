@@ -633,6 +633,13 @@ fn ended_for_source(result: ExitStatus, work: &Path) -> Option<String> {
     (result.code() == Some(FOR_SOURCE)).then_some(reason)
 }
 
+/// Clear what a lane's process left in its recovery directory `work`, which the lane's next one starts with.
+fn clear_lane(work: &Path) {
+    for file in ["active.json", "panic.txt", "committed.pos", super::partial::FAILURE_FILE, FOR_KERNEL_FILE, FOR_SOURCE_FILE] {
+        remove_if_present(&work.join(file)).expect("clear a lane's recovery directory");
+    }
+}
+
 /// End a lane's process with `code`, its output flushed: without the thread-local destructors and exit handlers that
 /// `std::process::exit` runs, which would free the state the process shares with its zygote and so copy its pages.
 pub(super) fn end_lane(code: i32) -> ! {
@@ -1235,7 +1242,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
         let mod_name = &lanes.names[module];
         let mod_failure = failures.get(mod_name);
         if *dirty || mod_failure.is_some() || *had_skips || modules.len() > 1 {
-            for f in ["active.json", "panic.txt", "committed.pos", super::partial::FAILURE_FILE] { remove_if_present(&work.join(f)).expect("clear a lane's position"); }
+            clear_lane(work);
             let skips = work.join("skips.json");
             if let Some(f) = mod_failure {
                 let mut one = BTreeMap::new();
@@ -1727,9 +1734,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                             "module {name}: build worker received SIGKILL with cgroup OOM counter evidence during concurrent build (attempt {attempt}/{MAX_OOM_RETRIES}); retrying {} (max lanes {new_cap})",
                             if solo_next { "solo" } else { "at reduced concurrency" },
                         );
-                        for f in ["active.json", "panic.txt", "committed.pos"] {
-                            remove_if_present(&works[i].join(f)).expect("clear a lane's position");
-                        }
+                        clear_lane(&works[i]);
                         rollback_lane_attempt(&lanes.root.join(i.to_string()), out, name, status_len, trace_len)
                             .expect("rollback partial lane attempt");
                         let _ = zygote.unclaim_all(i);
@@ -2531,6 +2536,23 @@ mod tests {
             assert_eq!(ended_for_source(result, &work).as_deref(), expected);
             assert!(!work.join(FOR_SOURCE_FILE).exists());
         }
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    /// A process killed after it said that it ends for the kernel or to build from source says nothing for the lane's next one.
+    #[test]
+    fn a_lanes_next_process_starts_without_what_the_last_one_said() {
+        let exit = |code: i32| Command::new("sh").arg("-c").arg(format!("exit {code}")).status().unwrap();
+        let work = std::env::temp_dir().join(format!("leap-clear-lane-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(&work).unwrap();
+        for file in [FOR_KERNEL_FILE, FOR_SOURCE_FILE] { fs::write(work.join(file), "its imports differ").unwrap(); }
+        clear_lane(&work);
+        assert!(!ended_for_kernel(exit(FOR_KERNEL), &work));
+        let ended = exit(FOR_SOURCE);
+        assert_eq!(ended_for_source(ended, &work), None);
+        let build = replay_after(ended, false, &work.join("panic.txt"), &work.join("active.json"), &mut Failures::new(), &mut 0, &work, None).unwrap();
+        assert_eq!(build.map(|build| build.code), Some(FOR_SOURCE), "the build ends, and nothing runs again");
         let _ = fs::remove_dir_all(&work);
     }
 
