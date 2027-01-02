@@ -438,12 +438,12 @@ fn json_to_lean_expr<C: Core>(rt: &mut Rt<H<C>>, v: &Value) -> R<Obj<lean::Expr>
     handles::native_expr(rt, handle.borrow())
 }
 
-fn json_to_head_index(v: &Value) -> R<Obj> {
+fn json_to_head_index(v: &Value) -> R<Obj<lean::HeadIndex>> {
     if let Some(s) = v.as_str() {
         return match s {
-            "sort" => Ok(Obj::scalar(5)),
-            "lam" => Ok(Obj::scalar(6)),
-            "forallE" => Ok(Obj::scalar(7)),
+            "sort" => Ok(Obj::<lean::HeadIndex>::sort()),
+            "lam" => Ok(Obj::<lean::HeadIndex>::lam()),
+            "forallE" => Ok(Obj::<lean::HeadIndex>::forall_e()),
             _ => trap(format!("unsupported grind HeadIndex string {s}")),
         };
     }
@@ -451,12 +451,12 @@ fn json_to_head_index(v: &Value) -> R<Obj> {
         return trap(format!("invalid grind HeadIndex JSON {v}"));
     };
     if let Some(c) = o.get("const") {
-        return Ok(Obj::ctor(2, [json_name(c)?.erase()], 0));
+        return Ok(Obj::<lean::HeadIndex>::const_(json_name(c)?));
     }
     if let Some(arr) = o.get("proj").and_then(Value::as_array) && arr.len() == 2 {
-        let s = json_name(&arr[0])?.erase();
+        let s = json_name(&arr[0])?;
         let i = arr[1].as_u64().ok_or_else(|| Trap(format!("invalid HeadIndex proj idx {}", arr[1])))?;
-        return Ok(Obj::ctor(3, [s, Obj::<Nat>::of_u64(i).erase()], 0));
+        return Ok(Obj::<lean::HeadIndex>::proj(s, Obj::<Nat>::of_u64(i)));
     }
     if let Some(s) = o.get("lit").and_then(Value::as_str) {
         let lit = if let Ok(n) = s.parse::<num_bigint::BigUint>() {
@@ -465,11 +465,11 @@ fn json_to_head_index(v: &Value) -> R<Obj> {
             } else {
                 Obj::<Nat>::of_big(num_bigint::BigInt::from(n))
             };
-            Obj::ctor(0, [nat.erase()], 0)
+            Obj::<lean::Literal>::nat_val(nat)
         } else {
-            Obj::ctor(1, [Obj::<Str>::string_of(s).erase()], 0)
+            Obj::<lean::Literal>::str_val(Obj::<Str>::string_of(s))
         };
-        return Ok(Obj::ctor(4, [lit], 0));
+        return Ok(Obj::<lean::HeadIndex>::lit(lit));
     }
     trap(format!("unsupported grind HeadIndex JSON {v}"))
 }
@@ -537,11 +537,9 @@ pub(in crate::elab::lean_meta) fn ematch_record_entries<C: Core>(
         for pair in exts.borrow().iter() {
             let attr = pair.fst();
             if attr.to_string() == set_str {
-                // `Grind.Extension` is `SimpleScopedEnvExtension` -> `ScopedEnvExtension` -> `PersistentEnvExtension` -> `name` at field 0.
-                let scoped = pair.snd();
-                let persistent = scoped.field(0);
-                let name = persistent.field(0).downcast::<LName>().map_err(Trap)?;
-                found = Some(name.to_owned());
+                // `Grind.Extension` is `SimpleScopedEnvExtension` -> `ScopedEnvExtension`.
+                let scoped = pair.snd().downcast::<ScopedEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+                found = Some(scoped.ext().name().to_owned());
                 break;
             }
         }
@@ -557,10 +555,17 @@ pub(in crate::elab::lean_meta) fn ematch_record_entries<C: Core>(
     let proof_lparams: Vec<Name> = if let Some(ci) = rt.elab().m.find(proof) {
         ci.lparams.clone()
     } else if let Some(ci) = env::lookup_constant_info(rt, env_ref, proof_lean.borrow())? {
-        // Every `ConstantInfo` ctor wraps a `*Val` whose field 0 is `ConstantVal` (`name`, `levelParams`, `type`).
-        let cval = ci.borrow().erase().field(0).field(0);
-        let lps_list = cval.field(1).downcast::<List<LName>>().map_err(Trap)?;
-        lps_list
+        let cval = match ci.borrow().view() {
+            lean::ConstantInfoView::AxiomInfo(x) => x.val().to_constant_val(),
+            lean::ConstantInfoView::DefnInfo(x) => x.val().to_constant_val(),
+            lean::ConstantInfoView::ThmInfo(x) => x.val().to_constant_val(),
+            lean::ConstantInfoView::OpaqueInfo(x) => x.val().to_constant_val(),
+            lean::ConstantInfoView::QuotInfo(x) => x.val().to_constant_val(),
+            lean::ConstantInfoView::InductInfo(x) => x.val().to_constant_val(),
+            lean::ConstantInfoView::CtorInfo(x) => x.val().to_constant_val(),
+            lean::ConstantInfoView::RecInfo(x) => x.val().to_constant_val(),
+        };
+        cval.level_params()
             .iter()
             .map(|n| syntax::native_name_ref(&mut rt.host, n))
             .collect()
@@ -576,46 +581,40 @@ pub(in crate::elab::lean_meta) fn ematch_record_entries<C: Core>(
         handles::native_expr(rt, handle.borrow())?
     };
 
-    let lps = Obj::array_of(level_params.iter().map(|&n| syntax::lean_name_owned(&mut rt.host, n).erase()));
+    let lps = Obj::<Array<LName>>::array_of(level_params.iter().map(|&n| syntax::lean_name_owned(&mut rt.host, n)));
     let mut pats = Vec::with_capacity(patterns.len());
     for p in patterns {
-        pats.push(json_to_lean_expr(rt, p)?.erase());
+        pats.push(json_to_lean_expr(rt, p)?);
     }
-    let pats_list = Obj::<List<Any>>::list_of(pats.into_iter()).erase();
+    let pats_list = Obj::<List<lean::Expr>>::list_of(pats.into_iter());
     let mut syms = Vec::with_capacity(symbols.len());
     for s in symbols {
         syms.push(json_to_head_index(s)?);
     }
-    let syms_list = Obj::<List<Any>>::list_of(syms.into_iter()).erase();
-    let origin = Obj::ctor(0, [syntax::lean_name_owned(&mut rt.host, thm).erase()], 0);
+    let syms_list = Obj::<List<lean::HeadIndex>>::list_of(syms.into_iter());
+    let origin = Obj::<lean::GrindOrigin>::decl(syntax::lean_name_owned(&mut rt.host, thm));
     let kind_obj = ematch_kind_obj(kind)?;
-    let cnstrs_list = Obj::<List<Any>>::list_of(std::iter::empty()).erase();
+    let cnstrs_list = Obj::<List<Any>>::list_of(std::iter::empty());
 
-    // `EMatchTheorem`: 8 object fields + 1 scalar byte (`minIndexable : Bool`).
-    let mut ematch_thm = Obj::ctor(
-        0,
-        [
-            lps.erase(),
-            proof_expr.erase(),
-            Obj::<Nat>::small(num_params as usize).erase(),
-            pats_list,
-            syms_list,
-            origin,
-            kind_obj,
-            cnstrs_list,
-        ],
-        1,
+    let ematch_thm = Obj::<lean::GrindEMatchTheorem>::new(
+        lps,
+        proof_expr,
+        Obj::<Nat>::small(num_params as usize),
+        pats_list,
+        syms_list,
+        origin,
+        kind_obj,
+        min_indexable,
+        cnstrs_list,
     );
-    ematch_thm.set_scalar_field::<u8>(8, 0, min_indexable as u8);
 
     // `Grind.Entry.ematch`: tag 3, 1 object field.
-    let entry = Obj::ctor(3, [ematch_thm], 0);
-    // `ScopedEnvExtension.Entry`: tag 0 (`global a`) or tag 1 (`scoped ns a`).
+    let entry = Obj::ctor(3, [ematch_thm.erase()], 0);
     let scoped_entry = match scope {
-        None => Obj::ctor(0, [entry], 0),
-        Some(ns) => Obj::ctor(1, [syntax::lean_name_owned(&mut rt.host, ns).erase(), entry], 0),
+        None => Obj::<lean::ScopedEntry<Any>>::global(entry),
+        Some(ns) => Obj::<lean::ScopedEntry<Any>>::scoped(syntax::lean_name_owned(&mut rt.host, ns), entry),
     };
     // `RecordEntry`: tag 0 (`ext`, `entry`).
-    let rec_entry = Obj::ctor(0, [ext_name.erase(), scoped_entry], 0);
+    let rec_entry = Obj::ctor(0, [ext_name.erase(), scoped_entry.erase()], 0);
     Ok((Obj::array_of([rec_entry].into_iter()), true))
 }
