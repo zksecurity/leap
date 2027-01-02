@@ -472,15 +472,6 @@ impl DeprecationCheck {
         }
     }
 
-    /// Lean's constructor index.
-    pub fn lean_index(self) -> u8 {
-        match self {
-            DeprecationCheck::All => 0,
-            DeprecationCheck::UserWritten => 1,
-            DeprecationCheck::None => 2,
-        }
-    }
-
     /// The value of Lean's constructor index `i`.
     pub fn of_lean_index(i: u8) -> Self {
         match i {
