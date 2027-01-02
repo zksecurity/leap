@@ -1363,6 +1363,22 @@ impl<'a> CacheInputs<'a> {
     }
 }
 
+/// Which ready modules a lane can take ([`Zygote::claim`]): any, those elaborated from source, or those converted from a stock
+/// `.olean` file of at most `max_bytes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Wanted { Any, Source, Olean { max_bytes: u64 } }
+
+impl Wanted {
+    /// Whether a module is one of these, converted from a stock `.olean` file of `olean` bytes or else built from source.
+    fn takes(self, olean: Option<u64>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Source => olean.is_none(),
+            Self::Olean { max_bytes } => olean.is_some_and(|bytes| bytes <= max_bytes),
+        }
+    }
+}
+
 pub(super) struct Zygote<'a> {
     cx: &'a mut Cx,
     layout: &'a Layout,
@@ -1399,7 +1415,8 @@ pub(super) struct Zygote<'a> {
     /// The module each lane's process builds, the modules whose processes ended since [`Zygote::absorb`] took what
     /// they learned, and whether it took the whole learned directory yet.
     lane_modules: Vec<Vec<usize>>,
-    olean_sizes: Vec<u64>,
+    /// The size of the stock `.olean` file of each module that a lane is to convert: none of one to build from source.
+    olean_sizes: Vec<Option<u64>>,
     ended: Vec<usize>,
     absorbed_directory: bool,
     /// The modules the user's cache lacks, counted, and the lane's changes and that count at the last install.
@@ -1892,7 +1909,7 @@ impl<'a> Zygote<'a> {
             simp_restages: 0, last_simp_file: None, inst_restages: 0, last_inst_file: None, installed_count: 0,
             learned: Default::default(), constant_demand: Default::default(), persisted_learned: Default::default(), learned_since_ir_release: 0, cache,
             uncached: vec![false; n], unrecorded, module_keys, canon_ws, source_paths, published: vec![None; n], parser_reports: Default::default(), lane_modules: vec![Vec::new(); lanes.count],
-            olean_sizes: layout.oleans.iter().map(|o| o.as_ref().and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len())).collect(),
+            olean_sizes: layout.oleans.iter().map(|o| o.as_ref().map(|p| fs::metadata(p).map_or(0, |m| m.len()))).collect(),
             ended: Vec::new(), absorbed_directory: false, uncached_count: 0, install_stamp: (u64::MAX, 0), installed_ahead: false, progress, reported: vec![false; n], needs_verify,
             cached_from_user: vec![false; n], published_rows: vec![None; n], info_dirty: true,
             pending_kernel_restage: None, pending_dep_write: None, pending_simp_restage: None, pending_inst_restage: None,
@@ -5454,14 +5471,14 @@ impl<'a> Zygote<'a> {
         self.lane_modules[lane].push(k);
     }
 
-    /// Precomputed size in bytes of module `k`'s stock `.olean` file on disk, or 0 if unavailable.
+    /// The size in bytes of the stock `.olean` file that module `k` is converted from, 0 for one built from source.
     pub(super) fn olean_size(&self, k: usize) -> u64 {
-        self.olean_sizes.get(k).copied().unwrap_or(0)
+        self.olean_sizes[k].unwrap_or(0)
     }
 
-    /// Claim for lane `lane` a ready `.olean` module whose `.olean` file size is at most `max_bytes`.
-    pub(super) fn claim_olean_within(&mut self, lane: usize, max_bytes: u64, skip: impl Fn(usize) -> bool) -> bool {
-        let oleans = &self.layout.oleans;
+    /// Claim for lane `lane` the ready module of highest priority of those `wanted` whose imports are settled and not skipped:
+    /// false when there is none.
+    pub(super) fn claim(&mut self, lane: usize, wanted: Wanted, skip: impl Fn(usize) -> bool) -> bool {
         let sizes = &self.olean_sizes;
         let prefer_dep_end = if self.defer_workspace_kernel()
             && self.lane_modules.iter().flatten().any(|&k| k >= self.layout.dep_end)
@@ -5472,36 +5489,7 @@ impl<'a> Zygote<'a> {
         };
         loop {
             let settled = &self.settled;
-            let Some(k) = self.lane.best_filtered(
-                &self.stripe,
-                |j| settled[j],
-                |k| skip(k) || oleans.get(k).is_none_or(Option::is_none) || sizes.get(k).copied().unwrap_or(0) > max_bytes,
-                prefer_dep_end,
-            ).0 else {
-                return false;
-            };
-            self.lane.claimed[k] = true;
-            if self.stripe.claim_for(k, lane) {
-                self.lane_modules[lane].clear();
-                self.lane_modules[lane].push(k);
-                return true;
-            }
-        }
-    }
-
-    /// Claim for lane `lane` the ready module of highest priority whose imports are settled and not skipped: false when
-    /// there is none.
-    pub(super) fn claim(&mut self, lane: usize, skip: impl Fn(usize) -> bool) -> bool {
-        let prefer_dep_end = if self.defer_workspace_kernel()
-            && self.lane_modules.iter().flatten().any(|&k| k >= self.layout.dep_end)
-        {
-            self.layout.dep_end
-        } else {
-            0
-        };
-        loop {
-            let settled = &self.settled;
-            let Some(k) = self.lane.best_filtered(&self.stripe, |j| settled[j], &skip, prefer_dep_end).0 else { return false };
+            let Some(k) = self.lane.best_filtered(&self.stripe, |j| settled[j], |k| skip(k) || !wanted.takes(sizes[k]), prefer_dep_end).0 else { return false };
             // Claimed either way: by `lane`, or by another lane first.
             self.lane.claimed[k] = true;
             if self.stripe.claim_for(k, lane) {
@@ -5548,30 +5536,14 @@ impl<'a> Zygote<'a> {
         self.poll_restages();
     }
 
-    /// Whether module `k` has an up-to-date stock `.olean` candidate to convert instead of elaborating from source.
+    /// Whether module `k` is converted from an up-to-date stock `.olean` file instead of elaborated from source.
     pub(super) fn has_olean(&self, k: usize) -> bool {
-        self.layout.oleans.get(k).is_some_and(Option::is_some)
+        self.olean_sizes[k].is_some()
     }
 
-    pub(super) fn claim_olean(&mut self, lane: usize, skip: impl Fn(usize) -> bool) -> bool {
-        let oleans = &self.layout.oleans;
-        let prefer_dep_end = if self.defer_workspace_kernel()
-            && self.lane_modules.iter().flatten().any(|&k| k >= self.layout.dep_end)
-        {
-            self.layout.dep_end
-        } else {
-            0
-        };
-        loop {
-            let settled = &self.settled;
-            let Some(k) = self.lane.best_filtered(&self.stripe, |j| settled[j], |k| skip(k) || oleans.get(k).is_none_or(Option::is_none), prefer_dep_end).0 else { return false };
-            self.lane.claimed[k] = true;
-            if self.stripe.claim_for(k, lane) {
-                self.lane_modules[lane].clear();
-                self.lane_modules[lane].push(k);
-                return true;
-            }
-        }
+    /// Build module `k` from source: the conversion of its stock `.olean` file failed.
+    pub(super) fn build_from_source(&mut self, k: usize) {
+        self.olean_sizes[k] = None;
     }
 
     /// Extend a lane's newly claimed `.olean` module with up to `max_count - 1` additional mutually independent ready
@@ -5597,7 +5569,6 @@ impl<'a> Zygote<'a> {
             return;
         }
         let mut total_bytes = first_bytes;
-        let oleans = &self.layout.oleans;
         let sizes = &self.olean_sizes;
         let prefer_dep_end = if self.defer_workspace_kernel()
             && self.lane_modules.iter().flatten().any(|&k| k >= self.layout.dep_end)
@@ -5613,14 +5584,14 @@ impl<'a> Zygote<'a> {
             let Some(k) = self.lane.best_filtered(
                 &self.stripe,
                 |j| settled[j],
-                |k| skip(k) || oleans.get(k).is_none_or(Option::is_none) || sizes.get(k).copied().unwrap_or(u64::MAX) > cap,
+                |k| skip(k) || !(Wanted::Olean { max_bytes: cap }).takes(sizes[k]),
                 prefer_dep_end,
             ).0 else {
                 break;
             };
             self.lane.claimed[k] = true;
             if self.stripe.claim_for(k, lane) {
-                total_bytes = total_bytes.saturating_add(sizes[k]);
+                total_bytes = total_bytes.saturating_add(sizes[k].unwrap_or(0));
                 self.lane_modules[lane].push(k);
             }
         }
@@ -7572,6 +7543,19 @@ fn publish_kernel_image_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_lane_takes_the_modules_wanted_by_kind_and_size() {
+        let (source, small, large) = (None, Some(4), Some(5));
+        for (wanted, taken) in [
+            (Wanted::Any, [true, true, true]),
+            (Wanted::Source, [true, false, false]),
+            (Wanted::Olean { max_bytes: u64::MAX }, [false, true, true]),
+            (Wanted::Olean { max_bytes: 4 }, [false, true, false]),
+        ] {
+            assert_eq!([source, small, large].map(|olean| wanted.takes(olean)), taken, "{wanted:?}");
+        }
+    }
+
     #[test]
     fn only_fresh_parallel_installs_prepare_import_views() {
         use RestoreWarmup as Warm;
