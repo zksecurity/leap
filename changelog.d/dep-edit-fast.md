@@ -1,0 +1,1 @@
+- Editing a module in a local dependency package no longer rewrites the dependency kernel image on every rebuild: repeated edits in Cedar's dependencies are about 1.4–2.5× faster, and small dependency packages rebuild about 5× faster after an edit.
