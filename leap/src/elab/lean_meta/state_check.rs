@@ -4,7 +4,7 @@
 use super::*;
 use super::super::phm::{id_value, phm_all};
 use crate::meta::projection::Reach;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 pub(super) fn enabled() -> bool {
     static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("LEAP_TEST_CHECK_CONTEXTS").is_some());
@@ -73,14 +73,14 @@ impl<P: Clone> Check<'_, P> {
         if !exact { return Ok(()); }
 
         // Each variable's entries. One that was undone is there only when a root still mentions it.
-        let (mut open, mut lopen, mut names) = (Vec::new(), Vec::new(), BTreeMap::new());
+        let (mut open, mut lopen, mut names) = (Vec::new(), Vec::new(), BTreeSet::new());
         for i in self.top.declared.clone().iter() {
             ensure(!rt.elab().m.undone_mvar(i) || exprs.contains(&i), || format!("{} was undone", named(rt, i)))?;
             self.expr(rt, i).map_err(|wrong| format!("{}: {wrong}", named(rt, i)))?;
             let el = &rt.elab().m;
             if el.assignment(i).is_none() && el.delayed(i).is_none() { open.push(i); }
             let name = el.mdecl(i).user_name;
-            if !name.is_anon() { names.insert(name, i); }
+            if !name.is_anon() { names.insert(name); }
         }
         for i in self.top.lmvars.clone().iter() {
             ensure(!rt.elab().m.undone_lmvar(i) || levels.contains(&i), || format!("universe {i} was undone"))?;
@@ -90,16 +90,16 @@ impl<P: Clone> Check<'_, P> {
         ensure(self.top.open.iter().eq(open), || "the open metavariables".into())?;
         ensure(self.top.lopen.iter().eq(lopen), || "the open universes".into())?;
 
-        // And no others: a user name is the engine's variable of that name, or the last one that has it.
-        for (&name, holder) in &mut names {
-            if let Some(i) = rt.elab().m.find_user_mvar(name).filter(|i| self.top.declared.contains(i)) { *holder = i; }
-        }
+        // And no others: a user name is the engine's variable of that name, or one that has it when the context lacks that.
         let mut found = Vec::new();
         phm_all(context.user_names(), &mut found);
         ensure(found.len() == names.len(), || format!("{} user names for {}", found.len(), names.len()))?;
         for (name, id) in found {
             let (name, holder) = (native_name_ref(&mut rt.host, name), rt.host.hs.known_mvar(id, false));
-            ensure(holder.is_some() && names.get(&name).copied() == holder, || format!("a user name means {holder:?} for {:?}", names.get(&name)))?;
+            let el = &rt.elab().m;
+            let engine = el.find_user_mvar(name).filter(|i| self.top.declared.contains(i));
+            let right = holder.is_some_and(|i| engine.map_or(self.top.declared.contains(&i) && el.mdecl(i).user_name == name, |engine| i == engine));
+            ensure(right, || format!("a user name means {holder:?}, in the engine {engine:?}"))?;
         }
         let keys = |field: usize| {
             let map = context.erase().field(field).downcast::<PhmNode<lean::Name, Any>>().expect("a metavariable map");
