@@ -56,3 +56,30 @@ example (a : Nat) (p : Nat → Prop) (h : p a) : p (a + 0) ∧ p (0 + a) ∧ p (
   rotate_left
   constructor
   all_goals simp_all
+
+-- A term made through a name means the name's variable of now, also after two more declarations of it.
+run_meta do
+  let fresh := mkFreshExprMVar (mkConst ``Nat)
+  let first ← getMCtx
+  discard fresh
+  let second ← getMCtx
+  discard fresh
+  let third ← getMCtx
+  let names ← getNGen
+  setMCtx first
+  let a ← fresh
+  let held := (← inferType (← mkEqRefl a)).appArg!
+  setMCtx second
+  setNGen names
+  let b ← fresh
+  discard <| inferType (← mkEqRefl b)
+  setMCtx third
+  setNGen names
+  let x ← fresh
+  let y ← fresh
+  unless a == b && b == x do throwError "the names differ"
+  y.mvarId!.assign held
+  x.mvarId!.assign (mkNatLit 17)
+  if ← isDefEq y (mkNatLit 99) then throwError "the first variable was assigned"
+  unless (← whnf y) == mkNatLit 17 do throwError "the value is lost"
+  setMCtx first

@@ -2935,7 +2935,7 @@ fn phm_added_ext<'m, V>(old: Ref<'_, PhmNode<lean::Name, V>>, new: Ref<'m, PhmNo
 
 /// Whether metavariable declaration `d` of engine metavariable `j` declares one of another type: a context
 /// that starts over from an earlier one can reuse both a name and its declaration index.
-fn retyped<C: Core>(rt: &mut Rt<MetaHost<C>>, j: u32, old: Ref<'_, lean::MetavarDecl>, d: Ref<'_, lean::MetavarDecl>, moved: &FxHashMap<Expr, Expr>) -> R<bool> {
+fn retyped<C: Core>(rt: &mut Rt<MetaHost<C>>, j: u32, old: Ref<'_, lean::MetavarDecl>, d: Ref<'_, lean::MetavarDecl>, moved: &FxHashSet<u32>) -> R<bool> {
     if old.type_().same(d.type_()) {
         return Ok(false);
     }
@@ -2952,17 +2952,14 @@ fn to_expr_in<C: Core>(rt: &mut Rt<MetaHost<C>>, ctx: Ctx, o: Ref<'_>) -> R<Expr
     to_expr(&mut rt.host, ctx, o)
 }
 
-/// The store term of `o` with the metavariables `moved` maps replaced: terms made through a name before this
-/// synchronization gave it a metavariable of its own.
-fn to_expr_moved<C: Core>(rt: &mut Rt<MetaHost<C>>, ctx: Ctx, o: Ref<'_>, moved: &FxHashMap<Expr, Expr>) -> R<Expr> {
+/// The store term of `o`, in which a metavariable whose name `moved` has the metavariable of now is replaced by that:
+/// terms made through a name before this synchronization, or before an earlier declaration of it.
+fn to_expr_moved<C: Core>(rt: &mut Rt<MetaHost<C>>, ctx: Ctx, o: Ref<'_>, moved: &FxHashSet<u32>) -> R<Expr> {
     let e = to_expr_in(rt, ctx, o)?;
     if moved.is_empty() {
         return Ok(e);
     }
-    Ok(rt.elab().m.st().replace(e, &mut |st, sub, _| match st.get(sub) {
-        E::MVar(_) => moved.get(&sub).copied(),
-        _ => None,
-    }))
+    Ok(super::handles::renamed_expr(&mut rt.host, e, moved))
 }
 
 /// Field `i` of `o`, a natural number.
@@ -3496,8 +3493,8 @@ fn base_of<'m, C: Core>(
     Ok(Base::Reconcile(floor, added, removed))
 }
 
-/// Lean declaration `d`'s context, type (with the metavariables `moved` maps replaced), user name and kind.
-fn declared_as<C: Core>(rt: &mut Rt<MetaHost<C>>, d: Ref<'_, lean::MetavarDecl>, moved: &FxHashMap<Expr, Expr>) -> R<(Ctx, Expr, crate::name::Name, MKind)> {
+/// Lean declaration `d`'s context, type (with the names of `moved` read anew), user name and kind.
+fn declared_as<C: Core>(rt: &mut Rt<MetaHost<C>>, d: Ref<'_, lean::MetavarDecl>, moved: &FxHashSet<u32>) -> R<(Ctx, Expr, crate::name::Name, MKind)> {
     let c = to_ctx_typed(rt, d.lctx())?;
     let ty = to_expr_moved(rt, c, d.type_().erase(), moved)?;
     let user_name = native_name_ref(&mut rt.host, d.user_name());
@@ -3703,8 +3700,8 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
         }
         lopen.remove(&j);
     }
-    // Engine metavariables of names declared anew, and theirs now.
-    let mut moved: FxHashMap<Expr, Expr> = FxHashMap::default();
+    // The engine metavariables made for names that already had one.
+    let mut moved: FxHashSet<u32> = FxHashSet::default();
     for (key, d, old, lean_index, mdepth) in expr_decls {
         let before = rt.host.hs.mvar_bindings().get(&NameRef(key)).copied();
         let undeclared = before.is_some_and(|j| !rt.elab().m.mdecl(j).declared());
@@ -3795,10 +3792,7 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
         rt.host.hs.mvar_name.insert(idx, k.clone());
         rt.host.sync.expr_indices.set(idx, lean_index);
         let prev = rt.host.hs.bind_lean_mvar(k, idx, false);
-        if let Some(prev) = prev {
-            let (a, b) = (rt.elab().m.st().mvar(prev), rt.elab().m.st().mvar(idx));
-            moved.insert(a, b);
-        }
+        if prev.is_some() { moved.insert(idx); }
         // Importing types or assignments can also allocate undeclared placeholders.
         // Only an entry in Lean's declaration map contributes to this set.
         declared.insert(idx);

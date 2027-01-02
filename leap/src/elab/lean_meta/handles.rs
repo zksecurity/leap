@@ -2649,6 +2649,17 @@ fn remap_external_expr<C: Core>(h: &mut MetaHost<C>, e: Expr) -> Expr {
     r
 }
 
+/// `e` with each metavariable whose name Lean binds to one of `now` replaced by that one.
+pub(super) fn renamed_expr<C: Core>(h: &mut MetaHost<C>, e: Expr, now: &FxHashSet<u32>) -> Expr {
+    let vars = term_mvars(h, e);
+    let renamed: FxHashMap<u32, u32> = vars.0.iter().filter_map(|&i| Some((i, h.hs.expr_alias(i).filter(|j| now.contains(j))?))).collect();
+    if renamed.is_empty() { return e; }
+    h.elab_held().m.st().replace(e, &mut |st, sub, _| match st.get(sub) {
+        E::MVar(i) => renamed.get(&i).map(|&j| st.mvar(j)),
+        _ => None,
+    })
+}
+
 fn remap_external_level<C: Core>(h: &mut MetaHost<C>, l: Level) -> Level {
     if !h.hs.rebound_names || !h.elab_held().m.st_ref().lv.has_mvar(l) { return l; }
     if let Some(&r) = scope(h).levels.get(&l) { return r; }
