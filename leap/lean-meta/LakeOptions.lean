@@ -1659,6 +1659,7 @@ private structure ScriptCtx where
   scriptLibDir : System.FilePath
   kit : Option System.FilePath := none
   sdkLibDir : Option System.FilePath := none
+  offline : Bool := false
   deriving FromJson
 
 private structure ScriptArtifact where
@@ -1741,9 +1742,10 @@ private unsafe def scriptWorkspace (ws : Workspace) (ctxPath : System.FilePath) 
           if noBuild then
             modifyThe JobState ({· with wantsRebuild := true})
             error s!"module '{mod.name}' needs rebuilding"
+          let buildArgs := if ctx.offline then #["--offline", "build", s!"+{mod.name}"] else #["build", s!"+{mod.name}"]
           let child ← IO.Process.spawn {
             cmd := lake.lake.toString
-            args := #["build", s!"+{mod.name}"]
+            args := buildArgs
             cwd := ws.root.dir
             env := #[
               ("LEAN_GITHASH", none),
@@ -1769,14 +1771,16 @@ private unsafe def scriptWorkspace (ws : Workspace) (ctxPath : System.FilePath) 
       let compiled ← get
       if let some f := compiled[req.name]? then
         return f
-      let queued ← pendingRef.modifyGet fun arr => (#[], arr)
+      let arts ← getArts false
+      let queued ← pendingRef.modifyGet fun arr =>
+        let (ready, waiting) := arr.partition fun item => arts.contains item.name
+        (waiting, ready)
       let mut batch : Array ScriptObjReq := #[]
       let mut seen : Std.HashSet String := {}
       for item in queued.push req do
         if !compiled.contains item.name && !seen.contains item.name then
           seen := seen.insert item.name
           batch := batch.push item
-      let arts ← getArts false
       let artsJson := Json.mkObj (arts.toList.map fun (k, v) => (k, toJson v))
       let payload := Json.mkObj [("modules", toJson batch), ("artifacts", artsJson)]
       let pid ← IO.Process.getPID
@@ -1808,13 +1812,14 @@ private unsafe def scriptWorkspace (ws : Workspace) (ctxPath : System.FilePath) 
   let moduleObj (facet : Name) [FamilyOut FacetOut facet System.FilePath] (label : String) :
       ModuleFacetConfig facet :=
     mkFacetJobConfig fun mod => do
+      let irJob ← mod.irArts.fetch
       let req : ScriptObjReq := {
         name := mod.name.toString
         weakLeancArgs := mod.weakLeancArgs
         leancArgs := mod.leancArgs
       }
       pendingRef.modify (·.push req)
-      withRegisterJob s!"{mod.name}:{label}" <| Job.async do
+      irJob.mapM fun _ => do
         let file ← liftM (m := IO) (compileObj req)
         newTrace s!"{mod.name}:{label}"
         addTrace (← computeTrace file)
