@@ -2392,10 +2392,13 @@ impl<C: Core> Elab<C> {
             // Attributes on the parent resume at the end of the signature.
             let n = me.m.st_ref().ex.len();
             let answers = me.m.engine().enter_proof_answers();
+            // The task has a cancel token of its own, which nothing in the command sets.
+            let cancellation = me.m.replace_cancellation(None);
             let value = me.with_scopes_restored(|me| {
                 let proof = me.elaborate_decl_body(inputs)?;
                 me.commit_async_decl_body(proof, commit)
             });
+            me.m.replace_cancellation(cancellation);
             me.m.engine().leave_proof_answers(answers);
             if let Some(nodes) = &mut me.proof_nodes {
                 *nodes = me.m.st_ref().ex.len().saturating_sub(n);
