@@ -1289,7 +1289,7 @@ impl RealizationMemos {
     }
 }
 
-type MVarNames = im::HashMap<Name, u32, rustc_hash::FxBuildHasher>;
+type MVarNames = im::OrdMap<Name, u32>;
 
 /// Copy-on-write list of postponed universe constraints: zero heap allocation when empty, O(1) clone when shared.
 #[derive(Clone, Debug, Default)]

@@ -2,6 +2,8 @@
 use crate::core::Core;
 use crate::expr::{E, Expr};
 use crate::level::{LNode, Level};
+use crate::name::Name;
+use im::ordmap::DiffItem;
 use super::{Ctx, Delayed, MVarDecl, Meta, diagnostic_state::{Bindings, History as VersionHistory, Indexed, Variable, Version}};
 pub(crate) use super::diagnostic_state::Variable as Reference;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -25,6 +27,7 @@ pub(crate) struct StateMark {
     version: Version,
     /// The history and epoch of the undone variables and universe variables.
     undone: [(u64, u64); 2],
+    user_names: super::MVarNames,
 }
 
 /// The variables whose bindings can have changed since a [`StateMark`]: those written, and of the variables and the
@@ -32,6 +35,8 @@ pub(crate) struct StateMark {
 pub(crate) struct Changed {
     pub written: Vec<Reference>,
     pub undone_from: [Option<u32>; 2],
+    /// The user names that mean another variable, or none or one where it was the other way.
+    pub names: Vec<Name>,
 }
 
 impl StateMark {
@@ -39,7 +44,7 @@ impl StateMark {
         m.materialize_lazy_mvar_tys();
         let trail = m.trail.len();
         Self { root_state_id: m.root_state_id(), version: m.diagnostic_versions.capture(trail),
-            undone: [&m.undone.0, &m.undone.1].map(|undone| (undone.history(), undone.epoch())) }
+            undone: [&m.undone.0, &m.undone.1].map(|undone| (undone.history(), undone.epoch())), user_names: m.user_names.clone() }
     }
 
     /// None when the engine's state doesn't come from this one.
@@ -50,7 +55,12 @@ impl StateMark {
         let undone_from = [0, 1].map(|k| undone[k].low_since(self.undone[k].1));
         let trail = m.trail.len();
         let now = m.diagnostic_versions.capture(trail);
-        Some(Changed { written: self.version.written_between(&now, m), undone_from })
+        let names = if self.user_names.ptr_eq(&m.user_names) { Vec::new() } else {
+            self.user_names.diff(&m.user_names).map(|change| match change {
+                DiffItem::Add(&name, _) | DiffItem::Remove(&name, _) | DiffItem::Update { new: (&name, _), .. } => name,
+            }).collect()
+        };
+        Some(Changed { written: self.version.written_between(&now, m), undone_from, names })
     }
 }
 

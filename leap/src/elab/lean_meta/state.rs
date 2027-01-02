@@ -2719,7 +2719,13 @@ fn continue_frame<C: Core>(rt: &mut Rt<MetaHost<C>>, last: FrameStart<C::Point>,
         lmvars.remove(&i);
         lopen.remove(&i);
     }
-    // A name of a variable that is gone can be another's.
+    // A name of a variable that is gone can be another's, as can one that went to a variable this context doesn't have.
+    for name in changed.names {
+        let user = super::syntax::lean_name_owned(&mut rt.host, name);
+        if super::phm::name_value(m.borrow().user_names(), user.borrow()).is_some() { names.push(name); }
+    }
+    names.sort_unstable();
+    names.dedup();
     for name in names { m = name_mvar(rt, m, name, &declared); }
     let base = base.borrow();
     let m = with_counters(m, nat_of(base.mvar_counter(), "metavariable index out of range")?, nat_of(base.lmvar_counter(), "metavariable index out of range")?);
