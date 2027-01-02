@@ -2363,8 +2363,8 @@ pub(super) fn lean_trees(a: Ref<'_, lean_rt::view::Array<lean_rt::views::InfoTre
     a.iter().map(|t| LeanTree(t.to_owned())).collect()
 }
 
-/// The values of the nodes in the trees `todo` that Lean code made with `Info.ofCustomInfo`, without those of Lean's own types (a
-/// definition's body, an inlay hint): large ones can be among them, and none acts when it is dropped.
+/// The values of the nodes in the trees `todo` that Lean code made with `Info.ofCustomInfo`, without definitions' bodies
+/// and inlay hints: many commands have them, they can be large, and they don't act when they are dropped.
 pub(super) fn custom_values(mut todo: Vec<Ref<'_, lean::InfoTree>>) -> Vec<Obj> {
     use lean::{InfoTreeView as T, InfoView as I};
     let mut values = Vec::new();
@@ -2373,7 +2373,8 @@ pub(super) fn custom_values(mut todo: Vec<Ref<'_, lean::InfoTree>>) -> Vec<Obj> 
             T::Context(c) => todo.push(c.t()),
             T::Node(n) => {
                 if let I::OfCustomInfo(i) = n.i().view() && let Ok(value) = i.i().value().downcast::<Prod<lean::Name, Any>>()
-                    && !syntax::is_below(value.fst(), b"Lean") {
+                    && !syntax::is_name_path(value.fst(), &[b"Lean", b"Elab", b"Term", b"BodyInfo"])
+                    && !syntax::is_name_path(value.fst(), &[b"Lean", b"Elab", b"InlayHint"]) {
                     values.push(i.i().value().to_owned().erase());
                 }
                 state::pa_elems(n.children(), &mut todo);
