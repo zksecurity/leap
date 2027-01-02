@@ -1,4 +1,5 @@
-import Lean
+import Lean.Elab.Command
+import Lean.Meta.Eval
 open Lean Meta Elab Command
 
 /-! Lean's environments are values. Declarations of one name that Lean code makes in several of them, the module's and the one right after import (`Environment.importEnv?`), are different constants: in each environment `Meta` and the compiler use the one it has, also when they come back to it. `evalExpr` evaluates a term of imported constants in the environment after import, under a name that a saved context gives every time. -/
