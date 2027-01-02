@@ -1,11 +1,11 @@
 3:0-3:4: info: Lean.Syntax.ident (Lean.SourceInfo.none) "a.b".toRawSubstring `a.b [] true
-3:0-3:4: info: Lean.Syntax.ident (Lean.SourceInfo.synthetic { byteIdx := 13 } { byteIdx := 17 } false) "c".toRawSubstring `c [] true
+3:0-3:4: info: Lean.Syntax.ident (Lean.SourceInfo.synthetic { byteIdx := 15 } { byteIdx := 19 } false) "c".toRawSubstring `c [] true
 3:0-3:4: info: Lean.Syntax.ident (Lean.SourceInfo.none) "d.3".toRawSubstring (Lean.Name.mkNum `d 3) [] true
 3:0-3:4: info: Lean.Syntax.ident (Lean.SourceInfo.none) "[anonymous]".toRawSubstring Lean.Name.anonymous [] true
 3:0-3:4: info: Lean.Syntax.ident
-  (Lean.SourceInfo.synthetic { byteIdx := 13 } { byteIdx := 17 } false)
+  (Lean.SourceInfo.synthetic { byteIdx := 15 } { byteIdx := 19 } false)
   "e".toRawSubstring
-  (Lean.Name.mkNum (Lean.Name.mkStr (Lean.Name.mkStr (Lean.Name.mkNum `e.«_@».Use 662123191) "_hygCtx") "_hyg") 2)
+  (Lean.Name.mkNum (Lean.Name.mkStr (Lean.Name.mkStr (Lean.Name.mkNum `e.«_@».AeneasMeta 662123191) "_hygCtx") "_hyg") 2)
   [] true
 3:0-3:4: info: true
 3:0-3:4: info: true
