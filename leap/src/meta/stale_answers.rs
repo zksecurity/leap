@@ -581,15 +581,16 @@ fn select_record_layers_replays_outer_journal_under_active_overlays() {
     assert_eq!(w.search(goal_class), "second");
     assert_eq!(w.search(goal_late), "late");
 
-    // Exiting depth 2 and depth 1 keeps layer 1 hidden at depth 0 (saved pre-overlay snapshot was updated).
+    // Exiting depth 2 and depth 1 keeps layer 1 hidden at depth 0 (saved pre-overlay snapshot was updated), and what was
+    // added inside them.
     Core::exit_entries(&mut w.m, saved2);
     assert_eq!(w.search(goal_class), "second");
     Core::exit_entries(&mut w.m, saved1);
-    assert_eq!(w.search(goal_class), "none");
+    assert_eq!(w.search(goal_class), "second");
 
     // Re-enter an overlay while layer 1 is hidden, then restore layer 1 inside it: visible inside and after exit.
     let saved3 = Core::enter_entries(&mut w.m, &empty_r, &empty_d, &empty_e, &ov1_records, None, None, None, &empty_red);
-    assert_eq!(w.search(goal_class), "none");
+    assert_eq!(w.search(goal_class), "second");
     assert!(w.m.select_record_layers(&|l| (l == 1).then_some(true)));
     assert_eq!(w.search(goal_class), "first");
     Core::exit_entries(&mut w.m, saved3);

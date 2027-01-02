@@ -174,11 +174,6 @@ impl Meta {
         self.take(layer, Take::Entry(r.clone()));
     }
 
-    /// A journal entry inherited by an enclosing overlay, active according to the selected environment.
-    pub(crate) fn take_overlay_entry(&mut self, layer: RecordLayer, r: &Record, visible: bool) {
-        self.take_in_view(layer, Take::Entry(r.clone()), visible);
-    }
-
     /// Keep the entries as they are now, before the first change of a Lean layer at the overlay depth, to go back to: whether a change
     /// of layer `layer` is journaled. A change that isn't a `Take` calls this too, before it is made: going back drops it.
     pub(crate) fn open_journal(&mut self, layer: RecordLayer) -> bool {
@@ -201,8 +196,13 @@ impl Meta {
         self.take_in_view(layer, t, true)
     }
 
-    fn take_in_view(&mut self, layer: RecordLayer, t: Take, visible: bool) -> bool {
+    /// `take`, in force if `visible`: a closed overlay's change may be of a layer the selected environment doesn't see.
+    /// The open overlay notes each change here, whoever makes it, as it goes back to its caller's entries at its end.
+    pub(crate) fn take_in_view(&mut self, layer: RecordLayer, t: Take, visible: bool) -> bool {
         self.promote_simp_only();
+        if let Some(changes) = self.overlay_entries.last_mut() {
+            changes.push((layer, t.clone()));
+        }
         let journaled = self.open_journal(layer);
         if layer != MODULE_LAYER && layer == self.record_layer {
             self.layer_used = true;

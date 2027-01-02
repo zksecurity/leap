@@ -811,9 +811,6 @@ impl Meta {
     }
     /// `add_entry` of a record `log_entry` logged: in force for the rest of the run.
     pub fn add_logged_entry(&mut self, layer: crate::record::RecordLayer, r: &crate::record::Record) {
-        if let Some(added) = self.overlay_entries.last_mut() {
-            added.push((layer, r.clone()));
-        }
         self.take_entry(layer, r);
     }
     /// `add_entry` of a record whose entry Lean's extension state already holds (Lean code made it): in force
