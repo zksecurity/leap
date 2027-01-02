@@ -1105,6 +1105,79 @@ LEAN
   }
 )
 
+if [[ $os == Linux ]]; then
+  # Direct `kit/bin/ld.lld` linking on Linux must match `kit/bin/clang` byte-for-byte on
+  # supported `moreLinkArgs` (including paths with spaces, archives, `-rdynamic`, `-Wl,...`),
+  # and fall back cleanly to `kit/bin/clang` on clang-only driver flags or `LIBRARY_PATH`.
+  mkdir -p "$work/direct_lld"
+  cp lean-toolchain "$work/direct_lld/"
+  (
+    cd "$work/direct_lld"
+    kit=$(dirname "$(echo "$HOME"/.cache/leap/executable-kits/*/abi.tsv)")
+    cat >extra.c <<'C'
+#include <stdint.h>
+uint64_t lld_extra_val(void) { return 40; }
+C
+    cat >adj.c <<'C'
+#include <stdint.h>
+uint64_t lld_adj_val(void) { return 2; }
+C
+    PATH=/nonexistent "$kit/bin/clang" -c extra.c -o "extra helper.o"
+    PATH=/nonexistent "$kit/bin/clang" -c adj.c -o adj.o
+    PATH=/nonexistent "$kit/bin/llvm-ar" rcs libadj.a adj.o
+    cat >lakefile.toml <<'TOML'
+name = "direct_lld"
+[[lean_exe]]
+name = "lld_exe"
+root = "Main"
+moreLinkArgs = ["extra helper.o", "libadj.a", "-rdynamic", "-Wl,--gc-sections"]
+TOML
+    cat >Main.lean <<'LEAN'
+@[extern "lld_extra_val"] opaque extraVal : Unit → UInt64
+@[extern "lld_adj_val"] opaque adjVal : Unit → UInt64
+def main : IO Unit := do
+  IO.println s!"sum={extraVal () + adjVal ()}"
+LEAN
+    file=.lake/build/bin/lld_exe
+    build lld_exe
+    if launcher; then echo 'expected native lld_exe (direct lld)' >&2; exit 1; fi
+    got=$("$file")
+    test "$got" = 'sum=42' || { echo "unexpected direct lld output: $got" >&2; exit 1; }
+    rsp=$(find .lake/leap/executables/"$LEAP_TEST_PATCH" -name 'program.rsp' | head -n 1)
+    test -f "$rsp" || { echo 'missing program.rsp' >&2; exit 1; }
+    grep -Fq -- '--sysroot=' "$rsp" || { echo 'expected direct ld.lld response file' >&2; cat "$rsp" >&2; exit 1; }
+    cp "$file" "$work/direct-lld-exe"
+
+    # `LIBRARY_PATH` forces the clang driver fallback; the linked executable must be byte-for-byte identical.
+    LIBRARY_PATH=/nonexistent build lld_exe
+    if launcher; then echo 'expected native lld_exe (clang fallback via LIBRARY_PATH)' >&2; exit 1; fi
+    got=$("$file")
+    test "$got" = 'sum=42' || { echo "unexpected clang fallback output: $got" >&2; exit 1; }
+    if grep -Fq -- '--sysroot=' "$rsp"; then
+      echo 'expected clang fallback response file under LIBRARY_PATH' >&2
+      cat "$rsp" >&2
+      exit 1
+    fi
+    cmp -s "$work/direct-lld-exe" "$file" || {
+      echo 'direct ld.lld executable differs from kit clang executable' >&2
+      exit 1
+    }
+
+    # Clang-only driver flag (`-no-pie`) falls back to clang and still builds and runs cleanly.
+    cat >lakefile.toml <<'TOML'
+name = "direct_lld"
+[[lean_exe]]
+name = "lld_exe"
+root = "Main"
+moreLinkArgs = ["extra helper.o", "libadj.a", "-no-pie"]
+TOML
+    build lld_exe
+    if launcher; then echo 'expected native lld_exe (-no-pie fallback)' >&2; exit 1; fi
+    test "$("$file")" = 'sum=42'
+    grep -Fq -- '-no-pie' "$rsp" || { echo 'expected -no-pie in clang fallback response file' >&2; cat "$rsp" >&2; exit 1; }
+  )
+fi
+
 if [[ $os == Darwin ]]; then
   # 1. No-op `leap build` and `leap exe` must not resolve the macOS SDK when nothing links.
   echo 'def greeting := "hi"' > Greetings.lean

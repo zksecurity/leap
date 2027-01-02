@@ -773,6 +773,313 @@ fn toolchain_cc(kit: &Path) -> (PathBuf, bool) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn has_clang_driver_link_env() -> bool {
+    ["LIBRARY_PATH", "COMPILER_PATH", "CCC_OVERRIDE_OPTIONS"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+}
+
+#[cfg(target_os = "linux")]
+fn is_elf_or_archive(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut hdr = [0u8; 8];
+    let Ok(n) = f.read(&mut hdr) else {
+        return false;
+    };
+    (n >= 4 && &hdr[..4] == b"\x7fELF")
+        || (n >= 8 && (&hdr[..8] == b"!<arch>\n" || &hdr[..8] == b"!<thin>\n"))
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TranslatedUserLinkArgs {
+    export_dynamic: bool,
+    undefs: Vec<String>,
+    search_dirs: Vec<String>,
+    inputs: Vec<String>,
+}
+
+/// Conservatively translate `clang`-style executable link flags into `ld.lld` flags, preserving
+/// exact search-directory and input order. Returns `None` on any unrecognized driver flag, source
+/// file, response file, or linker script so the caller falls back to `clang` for the whole link.
+#[cfg(target_os = "linux")]
+fn translate_user_link_args_for_lld(
+    ws_dir: &Path,
+    args: &[String],
+) -> Option<TranslatedUserLinkArgs> {
+    let mut out = TranslatedUserLinkArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "-rdynamic" {
+            out.export_dynamic = true;
+        } else if arg == "-s" {
+            out.inputs.push("-s".to_owned());
+        } else if arg == "-pthread" {
+            // `LINKER_FLAGS_STATIC` already includes `-pthread`, emitted as `-lpthread` in the epilogue.
+        } else if arg == "-L" {
+            let dir = args.get(i + 1)?;
+            out.search_dirs.push(format!("-L{dir}"));
+            i += 1;
+        } else if arg.starts_with("-L") && arg.len() > 2 {
+            out.search_dirs.push(arg.clone());
+        } else if arg == "-l" {
+            let lib = args.get(i + 1)?;
+            out.inputs.push("-l".to_owned());
+            out.inputs.push(lib.clone());
+            i += 1;
+        } else if arg.starts_with("-l") && arg.len() > 2 {
+            out.inputs.push(arg.clone());
+        } else if arg == "-u" {
+            let sym = args.get(i + 1)?;
+            out.undefs.push("-u".to_owned());
+            out.undefs.push(sym.clone());
+            i += 1;
+        } else if arg.starts_with("-u") && arg.len() > 2 {
+            out.undefs.push("-u".to_owned());
+            out.undefs.push(arg[2..].to_owned());
+        } else if arg == "-z" {
+            let opt = args.get(i + 1)?;
+            out.inputs.push("-z".to_owned());
+            out.inputs.push(opt.clone());
+            i += 1;
+        } else if arg.starts_with("-z") && arg.len() > 2 {
+            out.inputs.push("-z".to_owned());
+            out.inputs.push(arg[2..].to_owned());
+        } else if arg == "-e" {
+            let entry = args.get(i + 1)?;
+            out.inputs.push("-e".to_owned());
+            out.inputs.push(entry.clone());
+            i += 1;
+        } else if arg.starts_with("-e") && arg.len() > 2 {
+            out.inputs.push("-e".to_owned());
+            out.inputs.push(arg[2..].to_owned());
+        } else if arg == "-Xlinker" {
+            let tok = args.get(i + 1)?;
+            if tok.is_empty() || tok.starts_with('@') {
+                return None;
+            }
+            out.inputs.push(tok.clone());
+            i += 1;
+        } else if let Some(rest) = arg.strip_prefix("-Wl,") {
+            if rest.is_empty() {
+                return None;
+            }
+            for part in rest.split(',') {
+                if part.is_empty() || part.starts_with('@') {
+                    return None;
+                }
+                out.inputs.push(part.to_owned());
+            }
+        } else if !arg.starts_with('-') && !arg.starts_with('@') {
+            let path = if Path::new(arg).is_absolute() {
+                PathBuf::from(arg)
+            } else {
+                ws_dir.join(arg)
+            };
+            if !is_elf_or_archive(&path) {
+                return None;
+            }
+            out.inputs.push(arg.clone());
+        } else {
+            return None;
+        }
+        i += 1;
+    }
+    Some(out)
+}
+
+#[cfg(target_os = "linux")]
+fn find_kit_clang_rt_dir(kit: &Path) -> Option<PathBuf> {
+    #[cfg(target_arch = "x86_64")]
+    const TRIPLE: &str = "x86_64-unknown-linux-gnu";
+    #[cfg(target_arch = "aarch64")]
+    const TRIPLE: &str = "aarch64-unknown-linux-gnu";
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    return None;
+
+    let clang_dir = kit.join("lib/clang");
+    let mut candidates = Vec::new();
+    for entry in std::fs::read_dir(&clang_dir).ok()?.flatten() {
+        let dir = entry.path().join("lib").join(TRIPLE);
+        if dir.join("clang_rt.crtbegin.o").is_file()
+            && dir.join("clang_rt.crtend.o").is_file()
+            && dir.join("libclang_rt.builtins.a").is_file()
+        {
+            candidates.push(dir);
+        }
+    }
+    if candidates.len() == 1 {
+        candidates.pop()
+    } else {
+        None
+    }
+}
+
+/// Build an exact `kit/bin/ld.lld` invocation matching `kit/bin/clang -###` on Linux x86-64 and
+/// aarch64 so linking skips loading `clang` (`libclang-cpp.so` + `libLLVM.so`). Returns `None`
+/// whenever `LEAN_CC` or clang link env vars are set, the kit layout differs, or any user flag
+/// cannot be translated cleanly.
+#[cfg(target_os = "linux")]
+fn build_linux_lld_link(
+    ws_dir: &Path,
+    kit: &Path,
+    custom_cc: bool,
+    core_mask: u8,
+    prune_core: bool,
+    object_paths: &[&Path],
+    user_link_args: &[String],
+) -> Option<(PathBuf, Vec<String>)> {
+    #[cfg(target_arch = "x86_64")]
+    const EMULATION: &str = "elf_x86_64";
+    #[cfg(target_arch = "x86_64")]
+    const DYN_LINKER: &str = "/lib64/ld-linux-x86-64.so.2";
+    #[cfg(target_arch = "aarch64")]
+    const EMULATION: &str = "aarch64linux";
+    #[cfg(target_arch = "aarch64")]
+    const DYN_LINKER: &str = "/lib/ld-linux-aarch64.so.1";
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    return None;
+
+    if custom_cc || has_clang_driver_link_env() {
+        return None;
+    }
+    let lld = kit.join("bin/ld.lld");
+    let scrt1 = kit.join("lib/Scrt1.o");
+    let crti = kit.join("lib/crti.o");
+    let crtn = kit.join("lib/crtn.o");
+    if !lld.is_file() || !scrt1.is_file() || !crti.is_file() || !crtn.is_file() {
+        return None;
+    }
+    let rt_dir = find_kit_clang_rt_dir(kit)?;
+    let crtbegin = rt_dir.join("clang_rt.crtbegin.o");
+    let crtend = rt_dir.join("clang_rt.crtend.o");
+    let builtins = rt_dir.join("libclang_rt.builtins.a");
+
+    let user = translate_user_link_args_for_lld(ws_dir, user_link_args)?;
+
+    let kit_str = kit.to_string_lossy();
+    let internal_tokens: Vec<String> = split_flags(lean_rt::prims::sys::INTERNAL_LINKER_FLAGS)
+        .map(|tok| tok.replace("ROOT", &kit_str))
+        .collect();
+    let mut internal_search_dirs = Vec::new();
+    let mut internal_flags = Vec::new();
+    let mut i = 0;
+    while i < internal_tokens.len() {
+        let tok = &internal_tokens[i];
+        if tok == "--sysroot" {
+            let _ = internal_tokens.get(i + 1)?;
+            i += 1;
+        } else if tok == "-fuse-ld=lld" {
+            // Direct `ld.lld` invocation.
+        } else if tok == "-L" {
+            let dir = internal_tokens.get(i + 1)?;
+            internal_search_dirs.push(format!("-L{dir}"));
+            i += 1;
+        } else if tok.starts_with("-L") && tok.len() > 2 {
+            internal_search_dirs.push(tok.clone());
+        } else if tok.starts_with("-l") && tok.len() > 2 {
+            internal_flags.push(tok.clone());
+        } else if let Some(rest) = tok.strip_prefix("-Wl,") {
+            if rest.is_empty() {
+                return None;
+            }
+            for part in rest.split(',') {
+                if part.is_empty() {
+                    return None;
+                }
+                internal_flags.push(part.to_owned());
+            }
+        } else {
+            return None;
+        }
+        i += 1;
+    }
+
+    let core_tokens = core_static_linker_flags(core_mask, prune_core);
+    let mut core_flags = Vec::with_capacity(core_tokens.len());
+    let mut tail_pthread = false;
+    for tok in &core_tokens {
+        if tok == "-pthread" {
+            tail_pthread = true;
+        } else if tok.starts_with("-l") && tok.len() > 2 {
+            core_flags.push(tok.clone());
+        } else if let Some(rest) = tok.strip_prefix("-Wl,") {
+            if rest.is_empty() {
+                return None;
+            }
+            for part in rest.split(',') {
+                if part.is_empty() {
+                    return None;
+                }
+                core_flags.push(part.to_owned());
+            }
+        } else {
+            return None;
+        }
+    }
+
+    let mut args = Vec::with_capacity(object_paths.len() + user_link_args.len() + 96);
+    args.push(format!("--sysroot={kit_str}"));
+    #[cfg(target_arch = "aarch64")]
+    args.push("-EL".to_owned());
+    args.push("-z".to_owned());
+    args.push("relro".to_owned());
+    args.push("--hash-style=gnu".to_owned());
+    args.push("--eh-frame-hdr".to_owned());
+    args.push("-m".to_owned());
+    args.push(EMULATION.to_owned());
+    if user.export_dynamic {
+        args.push("-export-dynamic".to_owned());
+    }
+    args.push("-pie".to_owned());
+    args.push("-dynamic-linker".to_owned());
+    args.push(DYN_LINKER.to_owned());
+    args.extend(user.undefs);
+    args.push(scrt1.to_string_lossy().into_owned());
+    args.push(crti.to_string_lossy().into_owned());
+    args.push(crtbegin.to_string_lossy().into_owned());
+    args.extend(user.search_dirs);
+    args.push(format!("-L{}", kit.join("lib/lean").display()));
+    args.extend(internal_search_dirs);
+    args.push(format!("-L{}", rt_dir.display()));
+    args.push(format!("-L{}", kit.join("lib").display()));
+    for o_path in object_paths {
+        args.push(o_path.to_string_lossy().into_owned());
+    }
+    args.extend(user.inputs);
+    args.extend(internal_flags);
+    args.extend(core_flags);
+    let builtins_str = builtins.to_string_lossy().into_owned();
+    args.push(builtins_str.clone());
+    if tail_pthread {
+        args.push("-lpthread".to_owned());
+    }
+    args.push("-lc".to_owned());
+    args.push(builtins_str);
+    args.push(crtend.to_string_lossy().into_owned());
+    args.push(crtn.to_string_lossy().into_owned());
+
+    Some((lld, args))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn build_linux_lld_link(
+    _ws_dir: &Path,
+    _kit: &Path,
+    _custom_cc: bool,
+    _core_mask: u8,
+    _prune_core: bool,
+    _object_paths: &[&Path],
+    _user_link_args: &[String],
+) -> Option<(PathBuf, Vec<String>)> {
+    None
+}
+
 #[cfg(target_os = "macos")]
 const MACOS_CLT_MISSING: &str =
     "native executable builds on macOS require Xcode Command Line Tools; run `xcode-select --install`";
@@ -1161,24 +1468,38 @@ impl Programs {
         user_link_args: &[String],
         prune_core: bool,
     ) -> Result<Option<String>, String> {
-        let kit_str = kit.to_string_lossy();
-        let mut rsp_args = Vec::with_capacity(object_paths.len() + user_link_args.len() + 64);
-        for o_path in object_paths {
-            rsp_args.push(o_path.to_string_lossy().into_owned());
-        }
-        rsp_args.extend(user_link_args.iter().cloned());
-        rsp_args.push("-L".to_owned());
-        rsp_args.push(kit.join("lib/lean").to_string_lossy().into_owned());
-        if !custom_cc {
-            rsp_args.extend(
-                split_flags(lean_rt::prims::sys::INTERNAL_LINKER_FLAGS).map(|tok| tok.replace("ROOT", &kit_str)),
-            );
-            if let Some(sdk_lib) = sdk_lib {
-                rsp_args.push("-L".to_owned());
-                rsp_args.push(sdk_lib.to_string_lossy().into_owned());
+        let (linker, rsp_args) = if let Some((lld, lld_args)) = build_linux_lld_link(
+            ws_dir,
+            kit,
+            custom_cc,
+            core_mask,
+            prune_core,
+            object_paths,
+            user_link_args,
+        ) {
+            (lld, lld_args)
+        } else {
+            let kit_str = kit.to_string_lossy();
+            let mut rsp_args = Vec::with_capacity(object_paths.len() + user_link_args.len() + 64);
+            for o_path in object_paths {
+                rsp_args.push(o_path.to_string_lossy().into_owned());
             }
-        }
-        rsp_args.extend(core_static_linker_flags(core_mask, prune_core));
+            rsp_args.extend(user_link_args.iter().cloned());
+            rsp_args.push("-L".to_owned());
+            rsp_args.push(kit.join("lib/lean").to_string_lossy().into_owned());
+            if !custom_cc {
+                rsp_args.extend(
+                    split_flags(lean_rt::prims::sys::INTERNAL_LINKER_FLAGS)
+                        .map(|tok| tok.replace("ROOT", &kit_str)),
+                );
+                if let Some(sdk_lib) = sdk_lib {
+                    rsp_args.push("-L".to_owned());
+                    rsp_args.push(sdk_lib.to_string_lossy().into_owned());
+                }
+            }
+            rsp_args.extend(core_static_linker_flags(core_mask, prune_core));
+            (cc.to_path_buf(), rsp_args)
+        };
 
         let rsp_path = dir.join("program.rsp");
         if let Err(e) = write_rsp(&rsp_path, &rsp_args) {
@@ -1196,13 +1517,13 @@ impl Programs {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| std::ffi::OsStr::new("program"));
         let prog_tmp = stage_dir.path().join(exe_name);
-        let link_out = Command::new(cc)
+        let link_out = Command::new(&linker)
             .current_dir(ws_dir)
             .arg("-o")
             .arg(&prog_tmp)
             .arg(format!("@{}", rsp_path.display()))
             .output()
-            .map_err(|e| format!("running {}: {e}", cc.display()))?;
+            .map_err(|e| format!("running {}: {e}", linker.display()))?;
         let link_diag = format!(
             "{}{}",
             String::from_utf8_lossy(&link_out.stdout),
@@ -1526,9 +1847,20 @@ impl Programs {
         let stamp_path = dir.join("stamp.json");
         let compiler_id = lean_native::exe_build::exe_compiler_id();
         let core_mask = self.core_masks.get(&exe.root).copied().unwrap_or(0);
+        let direct_lld = !needs_lake
+            && build_linux_lld_link(
+                ws_dir,
+                kit,
+                custom_cc,
+                core_mask,
+                raw_objects.is_empty(),
+                &[],
+                &user_link_args,
+            )
+            .is_some();
 
         let mut h = blake3::Hasher::new();
-        h.update(b"direct-llvm-v2\0");
+        h.update(b"direct-llvm-v3\0");
         h.update(env!("LEAP_BUILD_ID").as_bytes()).update(b"\0");
         h.update(&compiler_id);
         h.update(&self.base_key);
@@ -1536,7 +1868,14 @@ impl Programs {
         h.update(self.abi_sha256.as_bytes()).update(b"\0");
         h.update(lean_rt::patches::active().version.as_bytes()).update(b"\0");
         h.update(cc.as_os_str().as_encoded_bytes()).update(b"\0");
-        h.update(&[u8::from(custom_cc), core_mask]);
+        h.update(&[u8::from(custom_cc), u8::from(direct_lld), core_mask]);
+        if !direct_lld {
+            for var in ["LIBRARY_PATH", "COMPILER_PATH", "CCC_OVERRIDE_OPTIONS"] {
+                let val = std::env::var_os(var).unwrap_or_default();
+                let bytes = val.as_encoded_bytes();
+                h.update(&(bytes.len() as u64).to_le_bytes()).update(bytes);
+            }
+        }
         h.update(&(user_link_args.len() as u64).to_le_bytes());
         for a in &user_link_args {
             h.update(&(a.len() as u64).to_le_bytes()).update(a.as_bytes());
@@ -2599,7 +2938,7 @@ impl Programs {
         let mut owned_object_paths: Vec<PathBuf> = Vec::with_capacity(tasks.len());
         let link_hash: Option<Hash> = {
             let mut lh = blake3::Hasher::new();
-            lh.update(b"direct-llvm-link-v2\0");
+            lh.update(b"direct-llvm-link-v3\0");
             lh.update(&link_base_hash);
             let mut all_stamped = true;
             for t in &tasks {
@@ -3109,5 +3448,122 @@ mod tests {
         let err = compute_import_world_hash(&base_key, "Main", &[imp("OutOfOrder")], &mod_hashes, &base_modules)
             .expect_err("unknown or out-of-order import must fail");
         assert!(err.contains("OutOfOrder"), "unexpected error: {err}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn translate_user_link_args_handles_clang_flags_and_falls_back() {
+        let dir = crate::cli::TempDir::new("leap-lld-args");
+        let obj = dir.path().join("with space.o");
+        let arch = dir.path().join("libfoo.a");
+        let c_file = dir.path().join("helper.c");
+        std::fs::write(&obj, b"\x7fELF\x02\x01\x01\x00").unwrap();
+        std::fs::write(&arch, b"!<arch>\n").unwrap();
+        std::fs::write(&c_file, b"int x(void) { return 1; }\n").unwrap();
+
+        let args: Vec<String> = [
+            "with space.o",
+            "libfoo.a",
+            "-rdynamic",
+            "-L",
+            "/tmp/dir with space",
+            "-L/tmp/other",
+            "-u",
+            "my_sym",
+            "-uother_sym",
+            "-Wl,--as-needed,--gc-sections",
+            "-Xlinker",
+            "--cref",
+            "-z",
+            "now",
+            "-pthread",
+            "-s",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let tr = translate_user_link_args_for_lld(dir.path(), &args).expect("supported clang flags");
+        assert!(tr.export_dynamic);
+        assert_eq!(tr.undefs, vec!["-u", "my_sym", "-u", "other_sym"]);
+        assert_eq!(tr.search_dirs, vec!["-L/tmp/dir with space", "-L/tmp/other"]);
+        assert_eq!(
+            tr.inputs,
+            vec!["with space.o", "libfoo.a", "--as-needed", "--gc-sections", "--cref", "-z", "now", "-s"]
+        );
+
+        for unsupported in [
+            vec!["helper.c"],
+            vec!["missing.o"],
+            vec!["-static"],
+            vec!["-static-pie"],
+            vec!["-no-pie"],
+            vec!["-shared"],
+            vec!["-nostdlib"],
+            vec!["-fsanitize=address"],
+            vec!["-fuse-ld=bfd"],
+            vec!["@extra.rsp"],
+            vec!["-Wl,"],
+            vec!["-Wl,@nested.rsp"],
+            vec!["-Wl,--gc-sections,"],
+            vec!["-Xlinker"],
+            vec!["-L"],
+        ] {
+            let owned: Vec<String> = unsupported.into_iter().map(str::to_owned).collect();
+            assert_eq!(
+                translate_user_link_args_for_lld(dir.path(), &owned),
+                None,
+                "expected fallback to clang for {owned:?}"
+            );
+        }
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[test]
+    fn build_linux_lld_link_orders_user_and_kit_flags() {
+        let dir = crate::cli::TempDir::new("leap-lld-kit");
+        let kit = dir.path().join("my kit");
+        let ws = dir.path().join("ws");
+        #[cfg(target_arch = "x86_64")]
+        let triple = "x86_64-unknown-linux-gnu";
+        #[cfg(target_arch = "aarch64")]
+        let triple = "aarch64-unknown-linux-gnu";
+        let rt_dir = kit.join("lib/clang/23/lib").join(triple);
+        std::fs::create_dir_all(kit.join("bin")).unwrap();
+        std::fs::create_dir_all(kit.join("lib/lean")).unwrap();
+        std::fs::create_dir_all(&rt_dir).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        for rel in [
+            "bin/ld.lld",
+            "lib/Scrt1.o",
+            "lib/crti.o",
+            "lib/crtn.o",
+        ] {
+            std::fs::write(kit.join(rel), b"").unwrap();
+        }
+        for name in ["clang_rt.crtbegin.o", "clang_rt.crtend.o", "libclang_rt.builtins.a"] {
+            std::fs::write(rt_dir.join(name), b"").unwrap();
+        }
+        let extra = ws.join("extra.o");
+        std::fs::write(&extra, b"\x7fELF\x02\x01\x01\x00").unwrap();
+        let obj = ws.join("Main.llvm.o");
+        let user_args = vec![
+            "extra.o".to_owned(),
+            "-rdynamic".to_owned(),
+            "-L/custom/lib".to_owned(),
+            "-Wl,--gc-sections".to_owned(),
+        ];
+        // Direct link refuses when `custom_cc` is set.
+        assert!(build_linux_lld_link(&ws, &kit, true, 0, true, &[obj.as_path()], &user_args).is_none());
+        let (lld, args) = build_linux_lld_link(&ws, &kit, false, 0, true, &[obj.as_path()], &user_args)
+            .expect("synthetic Linux kit should build direct lld args");
+        assert_eq!(lld, kit.join("bin/ld.lld"));
+        let pos = |needle: &str| args.iter().position(|a| a == needle).expect(needle);
+        assert!(pos("-export-dynamic") < pos("-pie"));
+        assert!(pos("-L/custom/lib") < pos(&format!("-L{}", kit.join("lib/lean").display())));
+        assert!(pos(&obj.to_string_lossy()) < pos("extra.o"));
+        assert!(pos("extra.o") < pos("-lc"));
+        assert!(pos("-lc") < pos("-lInit"));
+        assert!(pos("-lInit") < pos("-lpthread"));
+        assert!(args.iter().all(|a| a != "-lLean"));
     }
 }

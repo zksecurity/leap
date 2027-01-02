@@ -133,10 +133,11 @@ patch = sys.argv[5]
 meta = json.loads((release / "metadata.json").read_bytes())
 digest = meta["executableKits"][patch]["sha256"]
 
-# Hardlink the kit and wrap its clang to record exact compile and link argv vectors.
+# Hardlink the kit and wrap its clang and ld.lld to record exact compile and link argv vectors.
 spy_kit = stage / "kit-spy"
 shutil.copytree(kit, spy_kit, copy_function=os.link)
 clang_log = stage / "leap-clang.log"
+lld_log = stage / "leap-lld.log"
 spy_clang = spy_kit / "bin/clang"
 spy_clang.unlink()
 spy_clang.write_text(
@@ -145,6 +146,15 @@ spy_clang.write_text(
     f"exec {shlex.quote(str(kit / 'bin/clang'))} \"$@\"\n"
 )
 spy_clang.chmod(0o755)
+spy_lld = spy_kit / "bin/ld.lld"
+if sys.platform != "darwin" and spy_lld.exists():
+    spy_lld.unlink()
+    spy_lld.write_text(
+        "#!/usr/bin/env bash\n"
+        f"python3 -c 'import json,sys; open({json.dumps(str(lld_log))},\"a\").write(json.dumps(sys.argv[1:])+\"\\n\")' \"$@\"\n"
+        f"exec {shlex.quote(str(kit / 'bin/ld.lld'))} \"$@\"\n"
+    )
+    spy_lld.chmod(0o755)
 
 spy_home = stage / "spy-home"
 cache = spy_home / ".cache/leap/executable-kits" / digest
@@ -308,17 +318,66 @@ for flag in ("-emit-llvm", "-DWEAK_PKG=1", "-DMORE_PKG=1", "-DWEAK_LIB=1", "-DMO
     )
 pin_out = subprocess.run([str(leap_ws / ".lake/build/bin/pin")], check=True, capture_output=True, text=True).stdout.strip()
 assert pin_out == "ok 46", f"unexpected pin output: {pin_out!r}"
-assert stock_link is not None and leap_link is not None, (stock_link, leap_link)
+assert stock_link is not None, stock_link
 if sys.platform == "darwin":
+    assert leap_link is not None, (stock_link, leap_link)
     sdk = subprocess.run(["/usr/bin/xcrun", "--show-sdk-path"], capture_output=True, text=True, check=True).stdout.strip()
     sdk_lib = f"{sdk}/usr/lib"
     found = [i for i in range(len(leap_link) - 1) if leap_link[i] == "-L" and leap_link[i + 1] == sdk_lib]
     assert len(found) == 1, f"expected -L {sdk_lib} once in macOS link flags: {leap_link}"
     idx = found[0]
     leap_link_cmp = leap_link[:idx] + leap_link[idx + 2:]
+    assert leap_link_cmp == strip_pruned(stock_link), (
+        f"link flags mismatch:\n  leap : {leap_link_cmp}\n  stock(pruned): {strip_pruned(stock_link)}"
+    )
 else:
-    leap_link_cmp = leap_link
-assert leap_link_cmp == strip_pruned(stock_link), (
-    f"link flags mismatch:\n  leap : {leap_link_cmp}\n  stock(pruned): {strip_pruned(stock_link)}"
-)
+    # Default Linux link invokes `kit/bin/ld.lld` directly with the exact argv that `kit/bin/clang -###` produces.
+    assert leap_link is None, f"expected direct ld.lld link without clang driver, got clang link: {leap_link}"
+    assert lld_log.is_file(), "ld.lld spy was not invoked on default Linux link"
+    lld_lines = [expand_rsp(json.loads(line), leap_ws) for line in lld_log.read_text().splitlines() if line.strip()]
+    assert len(lld_lines) == 1, f"expected 1 direct ld.lld link invocation, got {len(lld_lines)}: {lld_lines}"
+    leap_lld = norm_link(lld_lines[0], cache)
+
+    for obj_name in ("Main.llvm.o", "Lib.llvm.o"):
+        (stage / obj_name).touch()
+    expected_clang_argv = [
+        str(stage / "pin-out") if a == "OUT"
+        else str(stage / (a[4:] + ".llvm.o")) if a.startswith("OBJ:")
+        else a.replace("ROOT", str(cache))
+        for a in strip_pruned(stock_link)
+    ]
+    probe = subprocess.run(
+        [str(kit / "bin/clang"), "-###", *expected_clang_argv],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    probe_lld = None
+    for line in probe.stderr.splitlines():
+        toks = shlex.split(line) if "ld.lld" in line else []
+        if toks and Path(toks[0]).name == "ld.lld":
+            probe_lld = norm_link([a.replace(str(kit), str(cache)) for a in toks[1:]], cache)
+    assert probe_lld is not None, f"clang -### did not emit ld.lld invocation:\n{probe.stderr}"
+    def strip_out(argv: list[str]) -> list[str]:
+        idx = argv.index("-o")
+        assert idx + 1 < len(argv) and argv[idx + 1] == "OUT", argv
+        return argv[:idx] + argv[idx + 2:]
+    assert strip_out(leap_lld) == strip_out(probe_lld), (
+        f"direct ld.lld flags mismatch against clang -###:\n  leap : {strip_out(leap_lld)}\n  clang: {strip_out(probe_lld)}"
+    )
+
+    # Forced clang fallback (`LIBRARY_PATH`) must still match stock's pruned clang link flags verbatim.
+    clang_log.unlink()
+    fallback_env = {**leap_env, "LIBRARY_PATH": "/nonexistent"}
+    subprocess.run(
+        [str(release / "bin/leap"), "build", "--offline", "-j", "1", "pin"],
+        cwd=leap_ws, env=fallback_env, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    assert clang_log.is_file(), "clang fallback spy was not invoked under LIBRARY_PATH"
+    fb_link = None
+    for line in clang_log.read_text().splitlines():
+        argv = expand_rsp(json.loads(line), leap_ws)
+        if "-c" not in argv:
+            fb_link = norm_link(argv, cache)
+    assert fb_link == strip_pruned(stock_link), (
+        f"clang fallback link flags mismatch:\n  leap : {fb_link}\n  stock(pruned): {strip_pruned(stock_link)}"
+    )
 PYTHON
