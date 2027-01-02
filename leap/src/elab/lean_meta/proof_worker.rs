@@ -1183,7 +1183,8 @@ impl Pending {
     pub(crate) fn finish(self, e: &mut Elab<Native>, lint: &mut PendingCommandLint) -> Result<Finished> {
         let Report { finished, tasks, trees, goals_accomplished } = match self.installed {
             None => {
-                let later = e.m.kernel_pending.split_off(self.kernel_position);
+                // The kernel may have got the header's declarations meanwhile.
+                let later = e.m.kernel_pending.split_off(self.kernel_position.min(e.m.kernel_pending.len()));
                 let result = self.publish(e, Some(lint));
                 e.m.kernel_pending.extend(later);
                 result?

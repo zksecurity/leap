@@ -1887,6 +1887,8 @@ impl LspSession {
                 t2 = t0.elapsed();
                 (tokens, refs) = self.tokens_and_refs(w.snapshot);
             }
+            // As after any command.
+            self.cx.e.reset();
             let ms = |t: std::time::Duration| t.as_secs_f64() * 1e3;
             if log {
                 eprintln!("lsp copy {}: snapshot {} proof {:.1} ms, linters {:.1} ms, tokens and references {:.1} ms, at {:.1} ms", std::process::id(), w.snapshot,
@@ -1958,6 +1960,7 @@ impl LspSession {
             changed = Some(());
             names.extend(self.cx.e.m.kernel_pending.iter().copied());
         }
+        self.cx.e.reset();
         submit_declarations(&mut self.cx.e.m, &self.cx.unloaded, stages)?;
         if let Some(kernel) = self.cx.e.m.kernel.as_mut() {
             kernel.finish()?;
