@@ -1936,16 +1936,22 @@ fn tasks_go_on_in_the_scope_they_work_for() {
     }
 }
 
-/// Each `run_tac` of a file compares the type of its code, `TacticM PUnit`, with `TacticM Unit` in the environment after import.
+/// The environment after import has a realization context, and its own environment after import has none. Each `run_tac` of a file compares
+/// the type of its code, `TacticM PUnit`, with `TacticM Unit` in the first.
 #[test]
-fn every_tactic_of_a_file_is_evaluated_in_the_environment_after_import() {
+fn the_environment_after_import_realizes() {
     let project = fixture(&[
         ("Aeneas", include_str!("../fixtures/import_env_realizations_defs.lean")),
         ("AeneasMeta", include_str!("../fixtures/import_env_realizations.lean")),
     ]);
-    let out = project.0.join("out");
-    let stderr = run_build(&project, &out, "AeneasMeta", &[]);
-    assert_eq!(statuses(&out, &stderr), ["Aeneas", "AeneasMeta"], "{stderr}");
+    for width in ["0", "2"] {
+        let out = project.0.join(width);
+        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        assert_eq!(statuses(&out, &log), ["Aeneas", "AeneasMeta"], "{width}: {log}");
+        if width == "2" { assert!(log.contains("proof reader: completed=2 resumed=0 "), "{log}"); }
+        let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
+        assert_eq!(messages, include_str!("../fixtures/import_env_realizations.messages"), "{width}");
+    }
 }
 
 /// The equations of a `match` are proved where a sparse `casesOn` is applied to an offset such as `n + 1`, a constructor application.
