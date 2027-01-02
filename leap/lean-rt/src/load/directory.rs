@@ -2154,7 +2154,7 @@ mod tests {
         let c_bad = Cache::new(&rt_bad, &im_warm, &[false; 3]).unwrap();
         let payload = bincode::serialize(&bad).unwrap();
         let mut framed = Vec::with_capacity(64 + payload.len());
-        framed.extend_from_slice(&c_bad.key);
+        framed.extend_from_slice(c_bad.key.as_bytes());
         framed.extend_from_slice(blake3::hash(&payload).as_bytes());
         framed.extend_from_slice(&payload);
         std::fs::write(&dir_path, framed).unwrap();

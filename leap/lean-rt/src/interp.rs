@@ -3675,9 +3675,9 @@ impl<H: Host> Rt<H> {
         let mut wrong = Vec::new();
         let use_cached = self.by_name.is_empty() && self.inherited_by_name.is_empty();
         let calls = if use_cached && let Some(cached) = self.cached_calls.as_deref() && cached.len() == crate::calls::CALLS.len() {
-            cached.iter().zip(crate::calls::CALLS).map(|(&f, &(name, sig))| {
+            cached.iter().zip(crate::calls::CALLS).map(|(&f, (name, sig))| {
                 if f == UNRESOLVED { return UNRESOLVED; }
-                match self.fns.check_sig(f as usize, &sig) {
+                match self.fns.check_sig(f as usize, sig) {
                     Some(Ok(())) => {}
                     Some(Err(e)) => wrong.push(format!("{name}: {e}")),
                     None => wrong.push(format!("{name} has no declaration")),
@@ -3687,7 +3687,7 @@ impl<H: Host> Rt<H> {
         } else {
             crate::calls::CALLS.iter().map(|(name, sig)| {
                 let Some(f) = self.find_str(name) else { return UNRESOLVED };
-                match self.fns.check_sig(f as usize, &sig) {
+                match self.fns.check_sig(f as usize, sig) {
                     Some(Ok(())) => {}
                     Some(Err(e)) => wrong.push(format!("{name}: {e}")),
                     None => wrong.push(format!("{name} has no declaration")),
