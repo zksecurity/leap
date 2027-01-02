@@ -1043,6 +1043,7 @@ fn imported_declarations_start_without_native_assignments() {
         elab.m.assign_delayed(delayed, vec![], pending);
         layer.rt.with_test_elab(&mut elab, |rt| {
             let base = record_base(rt).unwrap();
+            let entry = base.clone();
             let solved_name = mvar_name(&mut rt.host, solved);
             let delayed_name = mvar_name(&mut rt.host, delayed);
             let imported = add_decl(rt, base, solved, 0).unwrap();
@@ -1051,14 +1052,16 @@ fn imported_declarations_start_without_native_assignments() {
             let top = rt.host.sync.versions.last().unwrap();
             for (original, name) in [(solved, solved_name), (delayed, delayed_name)] {
                 let id = rt.host.hs.mvar_bindings()[&NameRef(name.borrow())];
-                assert_ne!(id, original);
+                assert_eq!(id, original);
                 assert!(top.open.contains(&id));
                 assert!(rt.host.elab_ref().m.assignment(id).is_none());
                 assert!(rt.host.elab_ref().m.delayed(id).is_none());
             }
+            // They are there in the engine's own state.
+            sync(rt, entry.borrow()).unwrap();
             assert_eq!(rt.elab().m.assignment(solved), Some(prop));
             assert!(rt.elab().m.delayed(delayed).is_some());
-            drop(imported);
+            drop((imported, entry));
             rt.host.sync.end_declaration();
             rt.host.hs.end_declaration();
         });
@@ -1145,8 +1148,11 @@ fn callback_frames_continue_while_the_engine_grew() {
             assert!(has(rt, c2.borrow(), mctx::EASSIGNMENT, a), "the assignment the engine made between the callbacks");
             assert!(has(rt, c2.borrow(), mctx::DECLS, b), "the last callback's declaration");
             assert_eq!(rt.host.sync.versions.len(), 2);
-            // Lean code that kept the last callback's context gives it as one made from nothing: the engine keeps its state.
+            // Lean code that kept the last callback's context and goes back to it has its state, and its own one when it
+            // goes back to that, as the callback's end does.
             sync(rt, c1.borrow()).unwrap();
+            assert_eq!(rt.elab().m.assignment(a), None);
+            sync(rt, c2.borrow()).unwrap();
             assert_eq!(rt.elab().m.assignment(a), Some(prop));
             stash_callback(rt, outer);
             let saved = rt.elab().m.save();
@@ -1430,6 +1436,8 @@ fn isolated_indices_leave_the_callers_numbering() {
     assert_eq!((isolated.get(3), isolated.get(4)), (Some(3), Some(3)));
     isolated.lean_declared(1, 7);
     assert_eq!((isolated.index(1, 7), isolated.next), (Some(7), 8));
+    // The engine's own has its number again when Lean's declaration is undone.
+    assert_eq!(isolated.index(1, crate::meta::NO_INDEX), Some(1));
     // The caller has none of the isolated context's indices.
     assert_eq!((caller.get(1), caller.get(3), caller.get(4)), (Some(1), None, None));
     assert_eq!(caller.reserve(5, 10, |_| false), 12);
@@ -2518,7 +2526,7 @@ fn level_inputs_of_a_detached_declaration_come_from_its_own_context() {
 
 #[test]
 #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
-fn level_inputs_rebind_lean_declared_handles_in_a_nested_frame() {
+fn level_inputs_mean_the_declaration_of_a_nested_frame() {
     level_input_fixture(|rt| {
         use super::super::{boundary, handles};
         let base = initial(rt, &[]).unwrap();
@@ -2531,27 +2539,30 @@ fn level_inputs_rebind_lean_declared_handles_in_a_nested_frame() {
         let handle = handles::level(&mut rt.host, u);
         let expr = boundary::lean_expr(&mut rt.host, sort);
         rt.elab().m.lassign_set(i, crate::level::Level(0));
-        let _out = hand_over(rt, first, &[]).unwrap();
+        let outer = hand_over(rt, first, &[]).unwrap();
         let caller = rt.host.sync.suspend();
         let base = initial(rt, &[]).unwrap();
-        // This request predates the new binding. A returned root and an
-        // earlier input must both name the level declared by the nested frame.
+        // This request predates the nested frame's declaration of the name, which a returned root and the
+        // request both mean.
         handles::expose_mvar(&mut rt.host, i);
         let second = add_level_decl(base, name.borrow(), 1, 0);
         sync(rt, second.borrow()).unwrap();
-        let j = rt.host.hs.lmvar_bindings()[&NameRef(name.borrow())];
-        assert_ne!(i, j);
-        assert_eq!(rt.elab().m.lmvar_depth(i), 0);
-        let v = rt.elab().m.st.lv.mvar(j);
-        assert_eq!(handles::to_level(&mut rt.host, handle.borrow().erase()).unwrap(), v);
-        assert_eq!(handles::to_expr_closed(&mut rt.host, expr.borrow().erase()).unwrap(), rt.elab().m.st.sort(v));
+        assert_eq!(rt.host.hs.lmvar_bindings()[&NameRef(name.borrow())], i);
+        assert_eq!((rt.elab().m.lmvar_depth(i), rt.elab().m.lassignment(i)), (1, None));
+        assert_eq!(handles::to_level(&mut rt.host, handle.borrow().erase()).unwrap(), u);
+        assert_eq!(handles::to_expr_closed(&mut rt.host, expr.borrow().erase()).unwrap(), sort);
         handles::proj(rt, handle.borrow().erase(), 0).unwrap();
         let out = hand_over(rt, second, &[sort]).unwrap();
         let top = rt.host.sync.versions.last().unwrap();
-        assert!(top.lmvars.contains(&j) && !top.lmvars.contains(&i));
+        assert!(top.lmvars.contains(&i));
         assert!(super::super::phm::id_value(out.borrow().l_assignment(), name.borrow()).is_none());
         assert!(rt.host.sync.inputs.ids.is_empty());
         resume(rt, caller);
+        // The caller's Lean code goes back to its own context.
+        drop(outer);
+        let top = rt.host.sync.versions.len() - 1;
+        restore_version(rt, top);
+        assert_eq!((rt.elab().m.lmvar_depth(i), rt.elab().m.lassignment(i)), (0, Some(crate::level::Level(0))));
     });
 }
 

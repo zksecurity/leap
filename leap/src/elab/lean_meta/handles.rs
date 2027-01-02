@@ -3610,7 +3610,9 @@ mod tests {
                 let st = h.elab_held().m.st_ref();
                 let (E::App(f, old), E::App(g, new)) = (st.get(before), st.get(after)) else { panic!("applications") };
                 assert_eq!(f, g);
-                assert!(matches!(st.get(new), E::MVar(_)) && old != new);
+                // The name keeps its metavariable, which the restored context does not declare.
+                let E::MVar(i) = st.get(new) else { panic!("a metavariable") };
+                assert!(old == new && !h.elab_held().m.mdecl(i).declared());
                 drop((root, via_hit, held));
                 h.hs.end_declaration();
             });

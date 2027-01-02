@@ -487,7 +487,7 @@ struct DeclarationIndices {
 }
 
 const NO_INDEX: usize = usize::MAX;
-/// In place of the index of a metavariable that Lean declared: its declaration has it, which comes and goes with the
+/// In place of the index of a metavariable that Lean made: its declaration has it, which comes and goes with the
 /// engine's state (`MVarDecl::index`, `LMVarDecl::index`).
 const LEAN_INDEX: usize = usize::MAX - 1;
 
@@ -685,17 +685,20 @@ impl DeclarationIndices {
         previous
     }
 
-    /// Native ID `id` is a metavariable that Lean declared, with `index`.
+    /// Lean declared native ID `id` with `index`. One that the engine made keeps its number, which it has again when the
+    /// declaration is undone.
     fn lean_declared(&mut self, id: u32, index: u32) {
-        match &self.own {
-            None => {
-                let id = id as usize;
-                let mut by_id = self.by_id.borrow_mut();
-                by_id.writes += 1;
-                if by_id.ids.len() <= id { by_id.ids.resize(id + 1, NO_INDEX); }
-                by_id.ids[id] = LEAN_INDEX;
+        if self.get(id).is_none() {
+            match &self.own {
+                None => {
+                    let id = id as usize;
+                    let mut by_id = self.by_id.borrow_mut();
+                    by_id.writes += 1;
+                    if by_id.ids.len() <= id { by_id.ids.resize(id + 1, NO_INDEX); }
+                    by_id.ids[id] = LEAN_INDEX;
+                }
+                Some(own) => { own.borrow_mut().insert(id, LEAN_INDEX); }
             }
-            Some(own) => { own.borrow_mut().insert(id, LEAN_INDEX); }
         }
         self.next = self.next.max(index as usize + 1);
     }
