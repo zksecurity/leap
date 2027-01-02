@@ -1184,7 +1184,8 @@ impl Pending {
         let Report { finished, tasks, trees, goals_accomplished } = match self.installed {
             None => {
                 // The kernel may have got the header's declarations meanwhile.
-                let later = e.m.kernel_pending.split_off(self.kernel_position.min(e.m.kernel_pending.len()));
+                let at = self.kernel_position.min(e.m.kernel_pending.len());
+                let later = e.m.kernel_pending.split_off(at);
                 let result = self.publish(e, Some(lint));
                 e.m.kernel_pending.extend(later);
                 result?
