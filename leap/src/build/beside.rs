@@ -14,6 +14,9 @@ use std::time::Duration;
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Answer {
     pub(super) snapshot: usize,
+    /// The proof for the kernel (`Pending::accept`), or why this process has to elaborate it itself.
+    pub(super) proof: Result<Vec<u8>, String>,
+    #[serde(with = "crate::branch_terms::packet_json")]
     pub(super) diagnostics: Vec<LeanDiagnostic>,
     pub(super) tokens: Option<Vec<[u32; 5]>>,
     pub(super) refs: Option<String>,
@@ -123,7 +126,7 @@ impl Beside {
             while let Some(len) = copy.read.get(at..at + 4) {
                 let len = u32::from_le_bytes(len.try_into().unwrap()) as usize;
                 let Some(bytes) = copy.read.get(at + 4..at + 4 + len) else { break };
-                let answer: Answer = serde_json::from_slice(bytes).expect("a copy's answer");
+                let answer: Answer = bincode::deserialize(bytes).expect("a copy's answer");
                 if let Some(i) = copy.owes.iter().position(|o| o.0 == answer.snapshot) {
                     times.insert(copy.owes.remove(i).1, answer.ms);
                 }
@@ -148,7 +151,7 @@ impl Beside {
 }
 
 pub(super) fn send(stream: &mut UnixStream, answer: &Answer) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec(answer).expect("an answer");
+    let bytes = bincode::serialize(answer).expect("an answer");
     stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
     stream.write_all(&bytes)
 }

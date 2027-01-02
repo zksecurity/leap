@@ -430,7 +430,7 @@ impl AuxDecl {
 }
 
 /// What an auxiliary declaration is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AuxKind {
     Thm,
     /// A theorem whose proof importers see (`addDecl (forceExpose := true)`).

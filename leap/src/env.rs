@@ -16,7 +16,7 @@ pub enum NestedRecursors {
     Kernel,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Hints {
     Opaque,
     Abbrev,
@@ -102,6 +102,14 @@ impl Proof {
         match self.attempt() {
             Attempt::Complete(value) => value.as_ref(),
             Attempt::Owner(cell) => cell.get().and_then(Option::as_ref),
+        }
+    }
+
+    /// What the proof came to, if it has: nothing for one that failed.
+    pub(crate) fn finished(&self) -> Option<Option<&ProofValue>> {
+        match self.0.get()? {
+            Attempt::Complete(value) => Some(value.as_ref()),
+            Attempt::Owner(cell) => cell.get().map(Option::as_ref),
         }
     }
 
@@ -383,7 +391,13 @@ pub struct Store {
     pub fvar_alias_ver: u64,
     /// Context caches can skip new roots absent from the context. A zero root invalidates all contexts.
     pub aliased_root_events: Vec<(u64, u32)>,
+    /// In a copy of the process: what the store held when it was forked.
+    pub(crate) fork: Option<ForkMark>,
 }
+
+/// The lengths of a store's lasting tables when the process was forked. The other process keeps every entry below them.
+#[derive(Clone, Copy)]
+pub(crate) struct ForkMark { names: usize, levels: (usize, usize), exprs: (u32, u32) }
 
 /// Lasting names, universe levels and terms of one command. A reader starts
 /// with these exact IDs, empty traversal caches and no declaration-local aliases.
@@ -428,8 +442,28 @@ impl Store {
     fn from_parts(names: Names, lv: LevelStore, ex: Exprs) -> Self {
         Self {
             names, lv, ex, pool: MapPool::default(), fvar_alias: Default::default(), aliased_roots: Default::default(),
-            fvar_alias_ver: 0, aliased_root_events: Vec::new(),
+            fvar_alias_ver: 0, aliased_root_events: Vec::new(), fork: None,
         }
+    }
+
+    /// In a copy of the process, from now on: only what the store holds already has the same index in the other one.
+    pub(crate) fn mark_fork(&mut self) {
+        self.fork = Some(ForkMark { names: self.names.len(), levels: self.lv.lasting_lens(), exprs: self.ex.lasting_ends() });
+    }
+
+    /// Whether the version that a packet returns to has `n` under the same index.
+    pub(crate) fn shares_name(&self, n: Name) -> bool {
+        self.fork.map_or_else(|| self.names.is_stable(n), |fork| (n.0 as usize) < fork.names)
+    }
+    pub(crate) fn shares_level(&self, l: Level) -> bool {
+        self.fork.map_or_else(|| self.lv.is_stable(l), |fork| {
+            (l.0 as usize) < fork.levels.0 || (l.0.wrapping_sub(crate::expr::PERSIST_BASE) as usize) < fork.levels.1
+        })
+    }
+    pub(crate) fn shares_expr(&self, e: Expr) -> bool {
+        self.fork.map_or_else(|| self.ex.is_stable(e), |fork| {
+            e.0 < fork.exprs.0 || (self.ex.persist_start()..fork.exprs.1).contains(&e.0)
+        })
     }
 
     /// Mark the terms and levels made so far as lasting (the declarations' are made after, and `rewind` forgets
@@ -1383,6 +1417,8 @@ struct LocalConstants {
     // These terms have been interned in this store. An older version on
     // another runtime decodes the same relative packet in its own store.
     views: rustc_hash::FxHashMap<usize, ProofView>,
+    /// The distinct last components of the pending theorems' names.
+    pending_ends: OnceLock<Vec<crate::name::Part>>,
     inherited: ConstantPrefix,
     own: ConstantPrefix,
     meta: Journal<LocalMeta>,
@@ -1397,7 +1433,7 @@ impl LocalConstants {
     fn branch(view: PublishedLocal) -> Self {
         Self {
             views: view.pending.keys().map(|&i| (i, ProofView::default())).collect(),
-            pending: view.pending, inherited: view.constants, own: ConstantPrefix::default(),
+            pending: view.pending, pending_ends: OnceLock::new(), inherited: view.constants, own: ConstantPrefix::default(),
             meta: Journal::branch(view.meta), wide_lparams: view.wide_lparams,
         }
     }
@@ -1434,6 +1470,7 @@ impl LocalConstants {
         if let Some(proof) = proof {
             self.views.insert(index, ProofView::default());
             self.pending.insert(index, Arc::new(PendingTheorem { signature: constant, proof }));
+            self.pending_ends.take();
         } else {
             self.own_slot(index).set(Box::new(constant)).expect("a new constant position");
         }
@@ -2140,6 +2177,7 @@ impl Env {
         let local = i - self.imported_len();
         let c = self.completed_theorem(st, i).expect("only completed proofs enter the kernel queue");
         let pending = self.consts.pending.remove(&local).expect("pending theorem");
+        self.consts.pending_ends.take();
         self.consts.views.remove(&local);
         self.consts.own_slot(local).set(Box::new(c)).expect("one completion per signature");
         let committed = !pending.proof.abandoned();
@@ -2247,6 +2285,19 @@ impl Env {
     ) -> Option<(Name, usize)> {
         if self.consts.pending.is_empty() || name == Name::ANON { return None; }
         let names = &st.names;
+        // Most names lie below no pending theorem. One that does has the
+        // theorem's last component before its own, private or not.
+        let ends = self.consts.pending_ends.get_or_init(|| {
+            let mut ends = Vec::new();
+            for p in self.consts.pending.values() {
+                let end = names.part(p.signature.name);
+                if !ends.contains(&end) { ends.push(end); }
+            }
+            ends
+        });
+        let mut above = names.prefix(name);
+        while !above.is_anon() && !ends.contains(&names.part(above)) { above = names.prefix(above); }
+        if above.is_anon() { return None; }
         // privateToUserName drops only the private module prefix.
         // Macro scopes remain part of the name in the normalized trie.
         let user = |n| {

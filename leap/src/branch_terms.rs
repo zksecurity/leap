@@ -9,14 +9,14 @@ use num_bigint::{BigInt, BigUint};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum NameNode {
     Inherited(Name),
     Anon,
     Str(u32, Box<str>),
     Num(u32, u64),
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum LevelNode {
     Inherited(Level),
     Zero,
@@ -26,7 +26,7 @@ enum LevelNode {
     Param(u32),
     MVar(u32),
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Value {
     Str(Box<str>),
     Bool(bool),
@@ -35,12 +35,12 @@ enum Value {
     Int(BigInt),
     Syntax(Vec<u8>),
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Projection {
     Small(u32),
     Big(BigUint),
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum ExprNode {
     Inherited(Expr),
     BVar(u32),
@@ -61,7 +61,7 @@ enum ExprNode {
 
 /// Terms reachable from `roots`, including their names, levels, literals and metadata. The packet
 /// keeps free-variable and metavariable numbers so a branch can recreate its contexts separately.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BranchTerms {
     names: Vec<NameNode>,
     levels: Vec<LevelNode>,
@@ -79,7 +79,7 @@ pub(crate) struct TermRoots {
     pub(crate) exprs: Vec<Expr>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct RootIndices {
     names: Vec<u32>,
     levels: Vec<u32>,
@@ -88,19 +88,22 @@ struct RootIndices {
 
 /// A proof's nested declarations share the same roots for on-demand
 /// lookup and for source-ordered publication into the module.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct BranchDeclarations {
     pub(crate) terms: BranchTerms,
     pub(crate) entries: Vec<BranchDeclaration>,
+    #[serde(with = "packet_json")]
     pub(crate) records: Vec<serde_json::Value>,
     pub(crate) realizations: Arc<BranchRealizations>,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BranchRealizations {
     pub(crate) constants: Vec<u8>,
     pub(crate) exports: Vec<crate::modules::Exported>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct BranchDeclaration {
     pub(crate) name: usize,
     pub(crate) levels: std::ops::Range<usize>,
@@ -129,6 +132,17 @@ impl BranchDeclaration {
             name: terms.names[self.name], lparams: terms.names[self.levels.clone()].to_vec(),
             ty: terms.exprs[self.ty], unsafe_: self.unsafe_, kind,
         }
+    }
+}
+
+/// JSON values within a packet: `bincode` needs a type that says how to read itself.
+pub(crate) mod packet_json {
+    use serde::{Deserialize, Serialize, de::DeserializeOwned};
+    pub(crate) fn serialize<T: Serialize, S: serde::Serializer>(v: &T, s: S) -> Result<S::Ok, S::Error> {
+        serde_json::to_vec(v).map_err(serde::ser::Error::custom)?.serialize(s)
+    }
+    pub(crate) fn deserialize<'de, T: DeserializeOwned, D: serde::Deserializer<'de>>(d: D) -> Result<T, D::Error> {
+        serde_json::from_slice(&Vec::<u8>::deserialize(d)?).map_err(serde::de::Error::custom)
     }
 }
 
@@ -188,7 +202,7 @@ impl<'a> Capture<'a> {
         if let Some(&id) = self.names.get(&n) {
             return id;
         }
-        let node = if self.shared_prefix && self.st.names.is_stable(n) {
+        let node = if self.shared_prefix && self.st.shares_name(n) {
             NameNode::Inherited(n)
         } else {
             let parent = self.name(self.st.names.prefix(n));
@@ -209,7 +223,7 @@ impl<'a> Capture<'a> {
             if self.levels.contains_key(&l) {
                 continue;
             }
-            if self.shared_prefix && self.st.lv.is_stable(l) {
+            if self.shared_prefix && self.st.shares_level(l) {
                 self.levels.insert(l, self.packet.levels.len() as u32);
                 self.packet.levels.push(LevelNode::Inherited(l));
                 continue;
@@ -272,7 +286,7 @@ impl<'a> Capture<'a> {
             if self.exprs.contains_key(&e) {
                 continue;
             }
-            if self.shared_prefix && self.st.ex.is_stable(e) {
+            if self.shared_prefix && self.st.shares_expr(e) {
                 self.exprs.insert(e, self.packet.exprs.len() as u32);
                 self.packet.exprs.push(ExprNode::Inherited(e));
                 continue;

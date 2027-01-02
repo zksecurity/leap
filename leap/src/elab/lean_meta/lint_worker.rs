@@ -54,6 +54,9 @@ impl LogRoots {
         }
     }
 
+    /// Of a proof whose messages another process has.
+    pub(super) fn none() -> Self { Self { messages: None, tasks: None, reported_errors: false } }
+
     pub(super) fn proof_output(log: &MessageLog, roots: &mut env::reader::Roots) -> Result<Self> {
         Ok(Self {
             messages: None,

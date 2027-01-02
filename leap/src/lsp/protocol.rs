@@ -296,6 +296,11 @@ pub struct LeanDiagnostic {
     pub lean_tags: Option<Vec<u8>>,
 }
 
+impl LeanDiagnostic {
+    /// Whether it marks a finished proof.
+    pub fn is_goals_accomplished(&self) -> bool { self.lean_tags.as_ref().is_some_and(|tags| tags.contains(&(LeanDiagnosticTag::GoalsAccomplished as u8))) }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublishDiagnosticsParams {

@@ -52,7 +52,7 @@ pub(crate) struct Pending {
     pub(crate) kernel_position: usize,
     pub(crate) header_records: usize,
     pub(crate) header_revision: usize,
-    pub(in crate::elab) name: Name,
+    pub(crate) name: Name,
     pub(in crate::elab) goals_accomplished: Option<crate::syntax::Syntax>,
     owner: Rc<Owner>,
     tasks_before: usize,
@@ -113,6 +113,17 @@ struct Check {
     seq: u64,
     msg_pos: usize,
     inherited: Option<usize>,
+}
+
+/// A proof on its way from a copy of the process to the one that has it checked: its value, what it declared besides, and
+/// for each of those its limit, and whether it is suppressed and a realization.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Packet<V, D> {
+    value: Option<V>,
+    declarations: D,
+    aux: Vec<(Option<crate::kernel::worker::CheckLimit>, bool, bool)>,
+    main: usize,
+    goals_accomplished: bool,
 }
 
 struct Output {
@@ -827,20 +838,51 @@ impl Owner {
         status
     }
 
+    fn packet(&self) -> Result<Vec<u8>> {
+        let completed = self.completed.borrow();
+        let (output, _) = completed.as_ref().ok_or("a proof that did not run")?.as_ref().map_err(Clone::clone)?;
+        let effects = &output.effects;
+        if effects.aux.iter().any(|a| a.refusal.is_some()) { return Err("the kernel refused a declaration of the proof".into()); }
+        let value = self.proof.finished().ok_or("a proof without its end")?;
+        bincode::serialize(&Packet {
+            value: value.map(|v| &v.value), declarations: &*effects.declarations, main: effects.main,
+            aux: effects.aux.iter().map(|a| (a.limit, a.suppressed, a.realized)).collect(), goals_accomplished: output.goals_accomplished,
+        }).map_err(|e| e.to_string())
+    }
+
+    /// Take the proof that a copy of the process elaborated, which sends what [`Self::packet`] gives there.
+    fn accept(&self, bytes: &[u8]) -> Result<()> {
+        // Something here asked for it meanwhile.
+        if self.completed.borrow().is_some() { return Ok(()); }
+        let Packet { value, declarations, aux, main, goals_accomplished } = bincode::deserialize::<Packet<BranchTerms, BranchDeclarations>>(bytes).map_err(|e| e.to_string())?;
+        let declarations = Arc::new(declarations);
+        let mut output = Output {
+            value, goals_accomplished, trees: Vec::new(), messages: LogRoots::none(),
+            effects: Effects {
+                realized: Realized { packet: Arc::clone(&declarations.realizations), memos: Vec::new(), owners: Vec::new(), names: Vec::new() },
+                compilation: Compilation { groups: Vec::new(), inlines: Vec::new(), implementations: Vec::new() },
+                declarations, checks: Vec::new(), main,
+                aux: aux.into_iter().map(|(limit, suppressed, realized)| Auxiliary { limit, reference: None, suppressed, realized, refusal: None }).collect(),
+            },
+        };
+        self.proof.finish_on_owner(output.take_proof());
+        *self.completed.borrow_mut() = Some(Ok((output, Vec::new())));
+        Ok(())
+    }
+
     /// Only the kernel may advance ahead of the driver. Read the same
     /// immutable packet that publication will consume, without installing
     /// resources or touching the caller's command, messages or extension log.
-    fn submit(&self, e: &mut Elab<Native>) -> Result<()> {
+    /// Returns the declarations that it checks.
+    fn submit(&self, e: &mut Elab<Native>) -> Result<Vec<Const>> {
         use crate::elab::command::Refusal;
         e.m.select_kernel_branch();
-        let Some(kernel) = &e.m.kernel else { return Ok(()) };
-        if kernel.proof_staged(&e.m.env, self.name, self.index) { return Ok(()); }
         let local = self.completed.borrow();
         let mut reply = self.reply.borrow_mut();
         let output = if let Some(result) = local.as_ref() {
             &result.as_ref().map_err(Clone::clone)?.0
         } else {
-            let Some(reply) = reply.as_mut() else { return Ok(()) };
+            let Some(reply) = reply.as_mut() else { return Ok(Vec::new()) };
             &reply.peek()?.0
         };
         let effects = &output.effects;
@@ -871,13 +913,16 @@ impl Owner {
             };
             staged.push((c, a.limit.unwrap_or(self.limit)));
         }
+        let checked = realized.iter().cloned().chain(staged.iter().map(|(c, _)| c.clone())).collect();
         let m = &mut e.m;
+        if !m.kernel.as_ref().is_some_and(|kernel| !kernel.proof_staged(&m.env, self.name, self.index)) { return Ok(checked); }
         let mut header = Vec::with_capacity(self.header.len());
         for &name in &self.header {
             let i = m.branch_installation(name).ok_or("missing statement auxiliary")?;
             header.push(m.env.at(&m.st, i as usize));
         }
-        m.kernel.as_mut().expect("proof kernel").submit_proof(&mut m.st, &m.env, &header, &realized, &staged)
+        m.kernel.as_mut().expect("proof kernel").submit_proof(&mut m.st, &m.env, &header, &realized, &staged)?;
+        Ok(checked)
     }
 
     fn run(&self, rt: &mut Runtime) -> Result<(Output, Vec<Obj>)> {
@@ -1032,9 +1077,11 @@ impl Owners {
                 if m.branch_installation(job.name) != Some(job.index as u32)
                     || m.env.pending_theorem(job.index).is_none() { continue; }
             }
+            if submit { rt.elab().m.submit_waiting(job.index)?; }
             if job.proof.needs_owner() { job.resolve(rt)?; }
             if submit { job.submit(rt.elab())?; }
         }
+        if submit { rt.elab().m.submit_waiting(before)?; }
         Ok(())
     }
 }
@@ -1068,6 +1115,29 @@ impl Output {
 impl Pending {
     pub(crate) fn ready(&mut self) -> bool {
         self.owner.reply.borrow_mut().as_mut().is_none_or(|r| r.ready())
+    }
+
+    /// In a copy of the process: elaborate the proof, for the other process to take with [`Self::accept`].
+    pub(crate) fn elaborate(&self, e: &mut Elab<Native>) -> Result<Vec<u8>> {
+        self.owner.resolve(&mut Meta::<Native>::enter(e).ok_or("no proof runtime")?.rt)?;
+        self.owner.packet()
+    }
+
+    pub(crate) fn accept(&self, bytes: &[u8]) -> Result<()> { self.owner.accept(bytes) }
+
+    /// The same proof once more, for a process that runs it itself after another one gave it back.
+    pub(crate) fn again(&self) -> Self {
+        Self {
+            index: self.index, name: self.name, kernel_position: self.kernel_position, header_records: self.header_records, header_revision: self.header_revision,
+            owner: Rc::clone(&self.owner), goals_accomplished: self.goals_accomplished.clone(), tasks_before: self.tasks_before, installed: None,
+        }
+    }
+
+    /// Have the kernel check the finished proof, after all that comes before its theorem in the file. Returns the declarations it checks.
+    pub(crate) fn check(&self, e: &mut Elab<Native>) -> Result<Vec<Const>> {
+        e.m.submit_waiting(self.index)?;
+        // The theorem keeps its statement, and whoever asks for more gets it from the finished proof.
+        self.owner.submit(e)
     }
 
     pub(in crate::elab) fn before_attributes<C: Core>(self, e: &mut Elab<C>) -> Result<Self> {

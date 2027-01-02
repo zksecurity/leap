@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use crate::shared::WriterIndex;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Expr(pub u32);
 
 /// Exact membership for a traversal of one expression DAG. Nearby node IDs share
@@ -1259,6 +1259,10 @@ impl Exprs {
     /// The number of terms in the persistent segment.
     pub fn persisted_len(&self) -> usize {
         (self.private_persist_start - self.persist_start()) as usize + self.nodes.plen()
+    }
+    /// The first index past the terms before the checkpoint, and past the persistent ones.
+    pub(crate) fn lasting_ends(&self) -> (u32, u32) {
+        (self.local_start + self.checkpoint.0 as u32, self.private_persist_start + self.nodes.plen() as u32)
     }
     /// Whether `e` outlives the declaration: it is in the environment, made before the checkpoint, or persisted.
     pub fn is_lasting(&self, e: Expr) -> bool {

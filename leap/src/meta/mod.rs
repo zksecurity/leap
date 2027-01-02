@@ -2050,6 +2050,9 @@ pub struct Meta {
     /// The constants the current module added that the kernel has not declared yet (it checks them at the module's
     /// end, or before the module's next inductive block).
     pub kernel_pending: crate::shared::Shared<Vec<Name>>,
+    /// Declarations that the kernel gets only after the proof of a theorem before them, which another process elaborates: each
+    /// with its index in the environment.
+    pub(crate) kernel_waiting: Vec<(usize, Name)>,
     /// Unsubmitted declarations from an enclosing elaborator whose exact installation is visible in this
     /// isolated scope, staged onto `kernel_pending` lazily before any kernel submission or query. Kept outside
     /// `Checkpoint::pending` so `Meta::restore` never resurrects submitted names or loses unsubmitted ones.
@@ -2373,6 +2376,7 @@ impl Meta {
             refusal_source: None,
             root_kernels: Default::default(),
             kernel_pending: Default::default(),
+            kernel_waiting: Vec::new(),
             isolated_outer_pending: Vec::new(),
             isolated_submitted_outer: Vec::new(),
             kernel_replayed: Vec::new(),
@@ -2958,6 +2962,24 @@ impl Meta {
         self.kernel_pending.clear();
         if !self.isolated_outer_pending.is_empty() {
             self.isolated_submitted_outer.append(&mut self.isolated_outer_pending);
+        }
+    }
+
+    /// Give the kernel the declarations of [`Self::kernel_waiting`] that come before the constant `before`.
+    pub(crate) fn submit_waiting(&mut self, before: usize) -> Result<(), String> {
+        let count = self.kernel_waiting.iter().take_while(|w| w.0 < before).count();
+        if count == 0 || self.kernel.is_none() { return Ok(()); }
+        let names: Vec<Name> = self.kernel_waiting.drain(..count).map(|w| w.1).collect();
+        self.select_kernel_branch();
+        let pending: Vec<_> = names.iter().filter_map(|&n| self.env.get(&self.st, n)).collect();
+        self.kernel.as_mut().unwrap().submit(&self.st, &self.env, &pending)
+    }
+
+    /// The declarations that the kernel would get now wait for a proof before them.
+    pub(crate) fn kernel_waits(&mut self) {
+        for n in std::mem::take(&mut self.kernel_pending).iter().copied() {
+            let i = self.env.unseen_index_of(n).unwrap_or(self.env.len());
+            self.kernel_waiting.push((i, n));
         }
     }
 

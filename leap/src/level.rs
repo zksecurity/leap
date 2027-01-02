@@ -32,7 +32,7 @@ impl Default for LevelFront {
 /// The order of universe metavariables `Level.normLt` sorts by: Lean compares their names.
 pub type MVarLt<'a> = &'a dyn Fn(u32, u32) -> bool;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Level(pub u32);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -322,6 +322,10 @@ impl LevelStore {
         let i = (l.0 as usize).wrapping_sub(PERSIST_BASE as usize + self.pfirst.0);
         self.pflags.as_slice().get(i).copied()
             .unwrap_or_else(|| self.prefix.as_ref().unwrap().level(l).unwrap().1)
+    }
+    /// The levels before the checkpoint and in the persistent segment.
+    pub(crate) fn lasting_lens(&self) -> (usize, usize) {
+        (self.first.0 + self.base.0, self.pfirst.0 + self.pnodes.len())
     }
     /// Whether `l` outlives the declaration: made before the checkpoint, or persisted.
     pub fn is_lasting(&self, l: Level) -> bool {

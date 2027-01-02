@@ -1200,6 +1200,19 @@ impl<C: Core> Elab<C> {
             || kind == k.module_doc
     }
 
+    /// Whether the command declares inductive types, whose recursors come from the kernel.
+    pub(crate) fn declares_inductive(&self, stx: &crate::parse::stx::Stx) -> bool {
+        let k = &self.k;
+        let args = stx.args();
+        match stx.node_kind() {
+            Some(kind) if kind == k.in_cmd => args.get(2).is_some_and(|c| self.declares_inductive(c)),
+            Some(kind) if kind == k.mutual_cmd => args.get(1).is_some_and(|cs| cs.args().iter().any(|c| self.declares_inductive(c))),
+            Some(kind) if kind == k.declaration => args.get(1).and_then(|d| d.node_kind())
+                .is_some_and(|d| [k.inductive, k.class_inductive, k.coinductive, k.structure].contains(&d)),
+            _ => false,
+        }
+    }
+
     /// Restore registrations shadowed by local simp attributes in the scopes being left.
     pub(crate) fn leave_local_simp_scope(&mut self, depth: usize) {
         self.m.leave_local_simp_scope(depth);
