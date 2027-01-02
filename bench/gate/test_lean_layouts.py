@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import tempfile
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("lean_layouts", HERE / "lean-layouts.py")
@@ -63,13 +65,21 @@ LEAN_439 = {
 
 
 class LeanLayoutsTest(unittest.TestCase):
-    def _table_for(self, rust_files: dict[str, str], types_map: dict[str, list[str]], lean_info: dict[str, tuple[str, str]]) -> str:
-        rows = []
+    def _table_for(
+        self,
+        rust_files: dict[str, str],
+        types_map: dict[str, list[str]],
+        lean_info: dict[str, tuple[str, str]],
+    ) -> str:
+        type_rows = {}
+        file_rows = []
         for f, text in sorted(rust_files.items()):
             sites = LL.extract_sites(text)
-            types = types_map[f]
-            rows.append((f, types, LL.layout_digest(types, lean_info), LL.sites_digest(sites)))
-        return LL.render_table(rows)
+            types = sorted(set(types_map[f]))
+            for t in types:
+                type_rows[t] = LL.format_layout_value(*lean_info[t])
+            file_rows.append((f, types, LL.layout_digest(types, lean_info), LL.sites_digest(sites)))
+        return LL.render_table(type_rows, file_rows)
 
     def test_clean_check_passes(self) -> None:
         files = {
@@ -79,26 +89,57 @@ class LeanLayoutsTest(unittest.TestCase):
         errs = LL.check_all("leanprover/lean4:v4.37.0", VIEWS_LIST_SAMPLE, VIEWS_RS_SAMPLE, table, files, LEAN_437)
         self.assertEqual(errs, [])
 
-    def test_cross_version_merge_module_data_offset_caught(self) -> None:
-        # 4.37 images.rs + 4.37 table row merged cleanly into a 4.36 branch (ModuleData has 5 objs, not 7).
+    def test_toolchain_bump_names_changed_type_and_files(self) -> None:
+        files = {
+            "leap/src/elab/lean_meta/env.rs": "fn mk() -> Obj { Obj::ctor(0, [a, b, c, d, e, f, g, h], 5) }",
+            "leap/src/elab/lean_meta/env/realize.rs": "fn f(h: Ref) -> bool { h.scalar_field::<u8>(8, 4) != 0 }",
+        }
+        table = self._table_for(
+            files,
+            {
+                "leap/src/elab/lean_meta/env.rs": ["Lean.EnvironmentHeader"],
+                "leap/src/elab/lean_meta/env/realize.rs": ["Lean.EnvironmentHeader"],
+            },
+            LEAN_437,
+        )
+        errs = LL.check_all(
+            "leanprover/lean4-nightly:nightly-2027-01-01",
+            VIEWS_LIST_SAMPLE,
+            VIEWS_RS_SAMPLE,
+            table,
+            files,
+            LEAN_439,
+        )
+        self.assertEqual(len(errs), 1)
+        self.assertIn("layout changed for Lean.EnvironmentHeader", errs[0])
+        self.assertIn("0:8:0:5", errs[0])
+        self.assertIn("0:8:0:6", errs[0])
+        self.assertIn("leap/src/elab/lean_meta/env.rs", errs[0])
+        self.assertIn("leap/src/elab/lean_meta/env/realize.rs", errs[0])
+        self.assertIn("audit", errs[0])
+        self.assertIn("seed", errs[0])
+
+    def test_clean_cross_version_merge_caught_even_when_type_row_matches_target(self) -> None:
+        # Target branch (4.36) already has `type Lean.ModuleData 0:5:0:1` and 4.36 views.rs,
+        # while a `file` row for images.rs merged cleanly from 4.37 carrying 4.37's LAYOUT_HASH.
         files = {
             "leap/lean-rt/src/images.rs": "fn f(r: Ref) -> bool { r.scalar_field::<u8>(7, 0) != 0 }",
         }
-        table = self._table_for(files, {"leap/lean-rt/src/images.rs": ["Lean.ModuleData"]}, LEAN_437)
-        errs = LL.check_all("leanprover/lean4:v4.36.0", VIEWS_LIST_SAMPLE, VIEWS_RS_SAMPLE, table, files, LEAN_436)
-        self.assertTrue(any("views.rs: Lean.ModuleData" in e for e in errs), errs)
-        self.assertTrue(any("layout mismatch in leap/lean-rt/src/images.rs" in e and "0:5:0:1" in e for e in errs), errs)
-
-    def test_toolchain_bump_environment_header_caught(self) -> None:
-        # 4.37 env.rs allocates 5 scalar bytes for EnvironmentHeader; 4.39 grows it to 6.
-        files = {
-            "leap/src/elab/lean_meta/env.rs": "fn mk() -> Obj { Obj::ctor(0, [a, b, c, d, e, f, g, h], 5) }",
-        }
-        table = self._table_for(files, {"leap/src/elab/lean_meta/env.rs": ["Lean.EnvironmentHeader"]}, LEAN_437)
-        errs = LL.check_all("leanprover/lean4-nightly:nightly-2027-01-01", VIEWS_LIST_SAMPLE, VIEWS_RS_SAMPLE, table, files, LEAN_439)
+        type_rows = {"Lean.ModuleData": LL.format_layout_value(*LEAN_436["Lean.ModuleData"])}
+        file_rows = [(
+            "leap/lean-rt/src/images.rs",
+            ["Lean.ModuleData"],
+            LL.layout_digest(["Lean.ModuleData"], LEAN_437),
+            LL.sites_digest(LL.extract_sites(files["leap/lean-rt/src/images.rs"])),
+        )]
+        table = LL.render_table(type_rows, file_rows)
+        views_rs_436 = VIEWS_RS_SAMPLE.replace("objs: 7, size } if size >= 65", "objs: 5, size } if size >= 49")
+        errs = LL.check_all("leanprover/lean4:v4.36.0", VIEWS_LIST_SAMPLE, views_rs_436, table, files, LEAN_436)
         self.assertEqual(len(errs), 1)
-        self.assertIn("layout mismatch in leap/src/elab/lean_meta/env.rs", errs[0])
-        self.assertIn("0:8:0:6", errs[0])
+        self.assertIn("file layout digest mismatch in leap/lean-rt/src/images.rs", errs[0])
+        self.assertIn("0:5:0:1", errs[0])
+        self.assertIn("audit", errs[0])
+        self.assertIn("seed", errs[0])
 
     def test_unregistered_raw_access_rejected(self) -> None:
         files = {
@@ -119,6 +160,7 @@ class LeanLayoutsTest(unittest.TestCase):
         errs = LL.check_all("leanprover/lean4:v4.37.0", VIEWS_LIST_SAMPLE, VIEWS_RS_SAMPLE, table, changed, LEAN_437)
         self.assertEqual(len(errs), 1)
         self.assertIn("raw layout sites changed in leap/lean-rt/src/images.rs", errs[0])
+        self.assertIn("audit", errs[0])
 
     def test_variable_rename_and_comments_do_not_change_sites_hash(self) -> None:
         src1 = """
@@ -167,13 +209,29 @@ class LeanLayoutsTest(unittest.TestCase):
             "leap/lean-rt/src/images.rs": "fn f(r: Ref<ModuleData>) -> bool { r.is_module() }",
         }
         errs = LL.check_all("leanprover/lean4:v4.37.0", VIEWS_LIST_SAMPLE, VIEWS_RS_SAMPLE, table, migrated, LEAN_437)
-        self.assertEqual(len(errs), 1)
-        self.assertIn("stale row in bench/gate/lean-layouts.tsv", errs[0])
+        self.assertTrue(any("stale `file` row in bench/gate/lean-layouts.tsv" in e for e in errs), errs)
 
     def test_reordered_same_size_fields_changes_layout_hash(self) -> None:
         a = {"Lean.Import": ("OK", "Lean.Import.mk[0:1:0:3;module=o0,importAll=s1@0,isExported=s1@1,isMeta=s1@2]")}
         b = {"Lean.Import": ("OK", "Lean.Import.mk[0:1:0:3;module=o0,isExported=s1@0,importAll=s1@1,isMeta=s1@2]")}
         self.assertNotEqual(LL.layout_digest(["Lean.Import"], a), LL.layout_digest(["Lean.Import"], b))
+
+    def test_query_cache_avoids_second_lean_run(self) -> None:
+        calls = []
+
+        def fake_run(cmd, **_kw):
+            calls.append(cmd)
+            if "--version" in cmd:
+                return mock.Mock(returncode=0, stdout="Lean (version 4.37.0, commit abc123)\n", stderr="")
+            return mock.Mock(returncode=0, stdout="OK\tLean.ModuleData\tLean.ModuleData.mk[0:7:0:1;isModule=s1@0]\n", stderr="")
+
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(LL.subprocess, "run", side_effect=fake_run):
+            cdir = Path(td)
+            first = LL.query_lean_layouts("leanprover/lean4:v4.37.0", ["Lean.ModuleData"], cache_root=cdir)
+            second = LL.query_lean_layouts("leanprover/lean4:v4.37.0", ["Lean.ModuleData"], cache_root=cdir)
+            self.assertEqual(first, second)
+            lean_runs = [c for c in calls if "--run" in c]
+            self.assertEqual(len(lean_runs), 1)
 
 
 if __name__ == "__main__":

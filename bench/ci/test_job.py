@@ -43,7 +43,7 @@ class Job(unittest.TestCase):
         self.out.mkdir()
         for name, text in {
             "bin/stand-in": STAND_IN, "bin/cargo": CARGO,
-            "bin/lake": "#!/bin/bash\n[ \"$1\" = exe ] && exit 0\nexec stand-in lake\n",
+            "bin/lake": "#!/bin/bash\nif [ \"$1\" = exe ]; then printf '%s' \"${VIEWS_OUT:-}\"; exit \"${VIEWS_STATUS:-0}\"; fi\nexec stand-in lake\n",
             "bin/rustup": "#!/bin/bash\necho toolchain\n", "bin/git": "#!/bin/bash\necho 0123\n",
             "tree/leap/lean-meta/lean-toolchain": "leanprover/lean4:v4.0.0\n", "tree/kernel/x": "",
             "tree/leap/lean-rt/src/views.rs": "", "tree/leap/lean-rt/src/calls.rs": "", "tree/leap/lean-rt/src/overrides.rs": "",
@@ -118,6 +118,11 @@ class Job(unittest.TestCase):
         self.assertEqual(self.job("checks", scripts_SECONDS=0.5)[0], "success")
         self.setUp()
         self.assertEqual(self.job("checks", scripts_STATUS=1)[1].split(" (")[0], "The scripts' own tests failed")
+
+    def test_stale_generated_views_fails_checks(self) -> None:
+        state, why, _ = self.job("checks", VIEWS_OUT="different\n")
+        self.assertEqual(state, "failure")
+        self.assertIn("leap/lean-rt/src/views.rs is not current", why)
 
 
 if __name__ == "__main__":
