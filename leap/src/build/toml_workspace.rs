@@ -1727,7 +1727,8 @@ fn place_of(ws_idx: u64, assigned_name: Option<&LeanName>) -> String {
 
 /// Content key for a `lakefile.lean` package configuration: covers format version, toolchain key,
 /// host OS/arch, BLAKE3 of `lakefile.lean` bytes, and sorted `lakeOpts` passed by the parent `require`.
-/// `place` is where the package was evaluated ([`place_of`]); none for a configuration that is the same everywhere.
+/// `place` is where the package was evaluated ([`place_of`]), by the active Lean patch, whose version it can read too (`Lean.versionString`,
+/// `ELAN_TOOLCHAIN`) and which the toolchain key doesn't tell; none for a configuration that is the same everywhere.
 pub fn package_config_key(toolchain_key: &str, source_bytes: &[u8], lake_opts: &[(String, String)], place: Option<&str>) -> String {
     let mut sorted_opts = lake_opts.to_vec();
     sorted_opts.sort();
@@ -1742,7 +1743,7 @@ pub fn package_config_key(toolchain_key: &str, source_bytes: &[u8], lake_opts: &
         h.update(k.as_bytes()).update(b" ");
         h.update(v.as_bytes()).update(b" ");
     }
-    if let Some(place) = place { h.update(place.as_bytes()); }
+    if let Some(place) = place { h.update(place.as_bytes()).update(b" ").update(lean_rt::patches::active().version.as_bytes()); }
     h.finalize().to_hex()[..32].to_owned()
 }
 
