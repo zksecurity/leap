@@ -32,8 +32,8 @@ const RANGES: &str = "Lean.declRangeExt";
 /// The extension of the namespaces, by name. Lean code that gets its state gets all of them.
 pub(crate) const NAMESPACES: &str = "_private.Lean.Namespace.0.Lean.namespacesExt";
 /// Extensions of the compiler that hold the code of declarations and what follows from it, under the name of the code.
-const CODE: [&str; 6] = ["Lean.IR.declMapExt", "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
-    "Lean.Compiler.LCNF.specExtension", "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt"];
+const CODE: [&str; 7] = ["Lean.IR.declMapExt", "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
+    "Lean.Compiler.LCNF.resultLayoutExt", "Lean.Compiler.LCNF.specExtension", "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt"];
 /// The extension of the matchers, by name. Lean code that gets its state gets all of them.
 pub(crate) const MATCHERS: &str = "Lean.Meta.Match.Extension.extension";
 /// The extensions of the functions defined by recursion, by name.
@@ -45,15 +45,15 @@ const EFFECTS: [&str; 3] = ["Lean.regularInitAttr", "Lean.builtinInitAttr", "Lea
 
 /// The other extensions that have entries of declarations, each found by its declaration's name. The lists of a module as a whole are not
 /// among them: its documentation, what linters say of it, the modules it uses, its package and what it has postponed.
-const BY_NAME: [&str; 49] = [
+const BY_NAME: [&str; 51] = [
     "Lean.declRangeExt", "Lean.docStringExt", "Lean.versoDocStringExt", "Lean.Linter.deprecatedAttr", "Lean.IR.declMapExt",
-    "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
+    "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt", "Lean.Compiler.LCNF.resultLayoutExt",
     "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt",
     "_private.Lean.Compiler.LCNF.MonoTypes.0.Lean.Compiler.LCNF.trivialStructureInfoExt", "Lean.Compiler.LCNF.monoTypeExt",
     "_private.Lean.Compiler.LCNF.ToImpureType.0.Lean.Compiler.LCNF.impureTypeExt",
     "_private.Lean.Compiler.LCNF.ToImpureType.0.Lean.Compiler.LCNF.impureTrivialStructureInfoExt", "Lean.Compiler.LCNF.specExtension",
     "Lean.Compiler.LCNF.ctorLayoutExt", "_private.Lean.Compiler.LCNF.ToImpureType.0.Lean.Compiler.LCNF.ctorLayoutExt", "Lean.Compiler.inlineAttrs",
-    "Lean.Compiler.specializeAttr", "Lean.externAttr", "Lean.Compiler.implementedByAttr", "Lean.exportAttr", "Lean.regularInitAttr",
+    "Lean.Compiler.specializeAttr", "Lean.externAttr", "Lean.Compiler.implementedByAttr", "Lean.exportAttr", "Lean.computedGotoAttr", "Lean.regularInitAttr",
     "Lean.builtinInitAttr", "Lean.Server.userRpcProcedures", "Lean.Meta.completionBlackListExt", "Lean.Meta.congrKindsExt", "Lean.Meta.funIndInfoExt",
     "Lean.Meta.eqnOptionsExt", "Lean.Meta.structuralRecArgPosExt", "_private.Lean.Meta.MethodSpecs.0.Lean.methodSpecsAttr", "recExt",
     "Lean.Meta.recursorAttribute", "reducibilityCore", "Lean.projectionFnInfoExt", "Lean.auxParentProjInfoExt",

@@ -520,6 +520,7 @@ pub(crate) fn ignores_imported_entries(name: &str) -> bool {
             | "Lean.Compiler.LCNF.baseExt"
             | "Lean.Compiler.LCNF.monoExt"
             | "Lean.Compiler.LCNF.impureSigExt"
+            | "Lean.Compiler.LCNF.resultLayoutExt"
             | "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt"
             | "_private.Lean.Compiler.LCNF.MonoTypes.0.Lean.Compiler.LCNF.trivialStructureInfoExt"
             | "Lean.Compiler.LCNF.monoTypeExt"
@@ -535,6 +536,7 @@ pub(crate) fn ignores_imported_entries(name: &str) -> bool {
             | "Lean.externAttr"
             | "Lean.Compiler.implementedByAttr"
             | "Lean.exportAttr"
+            | "Lean.computedGotoAttr"
             | "Lean.regularInitAttr"
             | "Lean.builtinInitAttr"
             | INIT_ORDER

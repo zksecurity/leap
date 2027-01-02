@@ -67,6 +67,7 @@ leap/src/elab/lean_meta/meters.rs	PUBLICATIONS	per-thread	-	cumulative profiling
 leap/src/elab/lean_meta/options.rs	CHECK_CACHE_HITS	per-thread	-	immutable interned Lean Name constant `debug.synthInstance.checkCacheHits`
 leap/src/elab/lean_meta/options.rs	IGNORE_BORROW_ANNOTATION	per-thread	-	immutable interned Lean Name constant `compiler.ignoreBorrowAnnotation`
 leap/src/elab/lean_meta/options.rs	INHERITED	per-thread	-	inherited Lean options snapshot for native callbacks, currently shared across fibers on one thread; fiber isolation evaluated in #1800
+leap/src/elab/lean_meta/options.rs	META_RESTRICT	per-thread	-	immutable interned Lean Name constant `meta.restrict`
 leap/src/elab/lean_meta/options.rs	SMART_UNFOLDING	per-thread	-	immutable interned Lean Name constant `smartUnfolding`
 leap/src/elab/lean_meta/precompiled.rs	EXPORT_HANDLES	per-thread	-	process-lifetime dlopen handles keeping loaded @[export] symbol addresses valid
 leap/src/elab/lean_meta/precompiled.rs	LOADED	per-thread	-	set of precompiled modules already loaded into this process
