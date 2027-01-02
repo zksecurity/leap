@@ -1166,7 +1166,11 @@ impl<C: Core> Elab<C> {
                     let rhs = self.dec_eq_same_ctor_rhs(&todo);
                     alts.push((pats, rhs));
                 } else if self.compatible_ctors(c1, c2)? {
-                    pats.extend([self.ds_ellipsis_app(self.ds_cident(c1)), self.ds_ellipsis_app(self.ds_cident(c2))]);
+                    let c1 = self.ds_cident(c1);
+                    let p1 = self.ds_ellipsis_app(c1);
+                    let c2 = self.ds_cident(c2);
+                    let p2 = self.ds_ellipsis_app(c2);
+                    pats.extend([p1, p2]);
                     let hh = self.ds_q("h", &[]);
                     let intro = self.ds_tac_intro(hh.clone());
                     let inj = self.ds_tac_injection(hh);
@@ -1569,7 +1573,8 @@ impl<C: Core> Elab<C> {
                     }
                 }
                 self.m.set_lctx(lctx);
-                pats.push(self.ds_explicit_app(self.ds_cident(ctor), args));
+                let c = self.ds_cident(ctor);
+                pats.push(self.ds_explicit_app(c, args));
                 // `Repr.addAppParen (Format.group (Format.nest (if prec >= max_prec then 1 else 2) (rhs))) prec`.
                 let max = self.ds_tactic_kind("termMax_prec", "max_prec");
                 let cond = self.ds_binop("term_≥_", ">=", prec.clone(), max);

@@ -2706,7 +2706,7 @@ impl<'a> ExplicitBoxingCtx<'a> {
                 let Some(sig) = sig_opt.borrow().get() else {
                     return Err(ImpErr::Bail);
                 };
-                let need_boxed = requires_boxed_version(rt, &self.env_obj, sig)?;
+                let need_boxed = requires_boxed_version(rt, &self.env_obj, sig, self.core_ctx, self.core_st)?;
                 let target_fn = if need_boxed {
                     mk_boxed_name(p.fn_())
                 } else {

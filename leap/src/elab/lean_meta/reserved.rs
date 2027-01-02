@@ -564,7 +564,7 @@ fn reserved_in<C: Core>(rt: &mut Rt<MetaHost<C>>, env: Ref<'_, Any>, lname: Ref<
     }
     let name = native_name_ref(&mut rt.host, lname);
     let parent = rt.elab().m.st_ref().names.prefix(name);
-    let checked = super::env::Env::of(env.borrow())?;
+    let checked = super::env::Env::of(env)?;
     if rt.elab().is_reserved_in(name, checked.exporting()) && !super::env::hidden(rt, checked, parent) {
         return Ok(true);
     }

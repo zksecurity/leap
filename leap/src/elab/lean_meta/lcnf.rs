@@ -8398,31 +8398,19 @@ impl ResetReuseCtx {
                 }
             }
             LcnfCodeView::LetValues(lv) => {
-                let Some(sig_opt) = self.lookup_sig(rt, lv.fn_())? else {
+                let k = lv.k().to_owned();
+                let Some(new_k) = self.insert_reset_reuse_code(rt, k.clone())? else {
                     return Ok(None);
                 };
-                if let Some(borrows) = sig_opt {
-                    let args = lv.args();
-                    let n = args.len().min(borrows.len());
-                    let mut result = UseClass::None;
-                    for i in 0..n {
-                        if let LcnfArgView::Fvar(y) = args.get(i).unwrap().view() {
-                            if fvar_eq(y.fvar_id(), x, xh) {
-                                let borrow = borrows[i];
-                                result = match (result, borrow) {
-                                    (UseClass::OwnedArg, true) => UseClass::Other,
-                                    (UseClass::OwnedArg, false) => UseClass::OwnedArg,
-                                    (UseClass::Other, _) => UseClass::Other,
-                                    (UseClass::None, true) => UseClass::Other,
-                                    (UseClass::None, false) => UseClass::OwnedArg,
-                                };
-                            }
-                        }
-                    }
-                    Ok(Some(result))
+                if new_k.borrow().same(k.borrow()) {
+                    Ok(Some(c))
                 } else {
-                    let dep = args_has_target(rt, lv.args(), x, xh)?;
-                    Ok(Some(if dep { UseClass::OwnedArg } else { UseClass::None }))
+                    Ok(Some(Obj::<LcnfCode>::let_values(
+                        lv.results().to_owned(),
+                        lv.fn_().to_owned(),
+                        lv.args().to_owned(),
+                        new_k,
+                    )))
                 }
             }
             LcnfCodeView::Sset(sc) => {
@@ -8625,6 +8613,12 @@ pub(super) fn code_size_le(root: Ref<'_, LcnfCode>, max: u64) -> bool {
                 cur = c.k();
                 continue;
             }
+            LcnfCodeView::LetValues(c) => {
+                n += 1;
+                if n > max { return false; }
+                cur = c.k();
+                continue;
+            }
             LcnfCodeView::Oset(c) => {
                 n += 1;
                 if n > max { return false; }
@@ -8698,7 +8692,7 @@ pub(super) fn code_size_le(root: Ref<'_, LcnfCode>, max: u64) -> bool {
                 n += 1;
                 if n > max { return false; }
             }
-            LcnfCodeView::Return(_) | LcnfCodeView::Unreach(_) => {}
+            LcnfCodeView::Return(_) | LcnfCodeView::ReturnValues(_) | LcnfCodeView::Unreach(_) => {}
         }
         match stack.pop() {
             Some(next) => cur = next,
@@ -10374,34 +10368,7 @@ impl ExplicitRcCtx {
                     Ok(Some(Obj::<LcnfCode>::uset(uc.fvar_id().to_owned(), uc.i().to_owned(), uc.y().to_owned(), new_k)))
                 }
             }
-            LcnfCodeView::LetValues(lv) => {
-                let Some(sig_opt) = self.lookup_sig(rt, lv.fn_())? else {
-                    return Ok(None);
-                };
-                if let Some(borrows) = sig_opt {
-                    let args = lv.args();
-                    let n = args.len().min(borrows.len());
-                    let mut result = UseClass::None;
-                    for i in 0..n {
-                        if let LcnfArgView::Fvar(y) = args.get(i).unwrap().view() {
-                            if fvar_eq(y.fvar_id(), x, xh) {
-                                let borrow = borrows[i];
-                                result = match (result, borrow) {
-                                    (UseClass::OwnedArg, true) => UseClass::Other,
-                                    (UseClass::OwnedArg, false) => UseClass::OwnedArg,
-                                    (UseClass::Other, _) => UseClass::Other,
-                                    (UseClass::None, true) => UseClass::Other,
-                                    (UseClass::None, false) => UseClass::OwnedArg,
-                                };
-                            }
-                        }
-                    }
-                    Ok(Some(result))
-                } else {
-                    let dep = args_has_target(rt, lv.args(), x, xh)?;
-                    Ok(Some(if dep { UseClass::OwnedArg } else { UseClass::None }))
-                }
-            }
+            LcnfCodeView::LetValues(_) => Ok(None),
             LcnfCodeView::Sset(sc) => {
                 let k = sc.k().to_owned();
                 let Some(new_k) = self.code_explicit_rc(rt, k.clone())? else { return Ok(None); };

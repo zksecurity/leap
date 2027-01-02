@@ -3145,6 +3145,7 @@ mod tests {
                         true,
                         Obj::<Nat>::of_u64(64),
                         true,
+                        false,
                     );
                     let comp_ctx_obj = Obj::<LcnfCompilerContext>::new(0, comp_cfg);
                     let empty_lctx = {

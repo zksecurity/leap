@@ -12489,6 +12489,8 @@ inductive W₂ where
             );
         }
     }
+}
+
 /// Commands elaborated through `Elab.IO.processCommands` over an `importModules` environment run natively and match
 /// stock Lean on private names, custom `setMainModule`, anonymous instances, `panic!`, syntax/macros, `sorry`
 /// diagnostics/info trees, `realizeConst`/`getEqnsFor?`, environment branching, `loadExts := false`, and Lake DSL.

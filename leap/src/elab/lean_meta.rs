@@ -8391,7 +8391,6 @@ impl<C: Core> MetaHost<C> {
         self.simp_bases_cache = None;
         crate::shared::clear_map(&mut self.simp_closest_cache);
         self.simproc_bases_cache = None;
-        crate::shared::clear_map(&mut self.grind_parents);
     }
 }
 

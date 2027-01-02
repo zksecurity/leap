@@ -176,7 +176,7 @@ fn of_type<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, types: &mut SmallVec<[Expr;
 /// Whether the definition `name` applied to `args` is a structure's projection of a free variable, where its unfolding
 /// stops.
 fn stuck_projection<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: &Obj<lean::Name>, args: &[Expr]) -> R<bool> {
-    let projection = lean_rt::calls::get_projection_fn_info(rt, env.to_owned(), name.clone())?;
+    let projection = lean_rt::calls::get_projection_fn_info(rt, env, name.clone())?;
     let Some(projection) = projection.borrow().get() else { return Ok(false) };
     // `ProjectionFunctionInfo.numParams`: the structure comes after them.
     let params = projection.field(1);

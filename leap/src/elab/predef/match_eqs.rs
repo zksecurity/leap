@@ -365,6 +365,15 @@ impl<C: Core> Elab<C> {
         Ok(mi.alt_infos.clone())
     }
 
+    fn match_eqns_types_and_infos(&mut self, m: Name, mi: &MatcherInfo) -> R<(Vec<Expr>, Vec<crate::info::AltInfo>)> {
+        let mut types = Vec::new();
+        let alt_infos = self.for_match_eqns(m, mi, &mut |_, _, t, _| {
+            types.push(t);
+            Ok(())
+        })?;
+        Ok((types, alt_infos))
+    }
+
     /// Call `each` with the statement of the equation of every alternative of `m` and the alternative's part of the splitter's info, which are
     /// returned. As in Lean, an equation is proved before the next one is stated: both take macro scopes, which name its binders.
     fn for_match_eqns(&mut self, m: Name, mi: &MatcherInfo, each: &mut dyn FnMut(&mut Self, usize, Expr, &crate::info::AltInfo) -> R<()>) -> R<Vec<crate::info::AltInfo>> {

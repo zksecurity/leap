@@ -4439,7 +4439,7 @@ impl<C: Core> Elab<C> {
         let mv = self.m.new_mvar(e, crate::meta::MKind::SyntheticOpaque);
         let saved = self.m.save();
         let lctx = self.m.lctx();
-        let mut g = self.mvar_cleanup_with(self.mvar_id(mv), false)?;
+        let mut g = self.mvar_cleanup(self.mvar_id(mv), false)?;
         let closed = loop {
             let Ok((xs, g2)) = self.intro_n(g, 1, &[], false, false) else { break false };
             let ty = self.m.fdecl(xs[0]).ty;
