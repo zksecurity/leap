@@ -894,6 +894,8 @@ pub struct Elab<C: Core> {
     pub(in crate::elab) linter_realized: rustc_hash::FxHashSet<Name>,
     /// The realizations on the current declaration's branch.
     pub(in crate::elab) branch_realized: rustc_hash::FxHashSet<Name>,
+    /// The realizations that the exported view has on the current proof's branch only, each with its exported form in the module.
+    pub(in crate::elab) proof_exports: rustc_hash::FxHashMap<Name, crate::modules::Exported>,
     /// Where Lean code's environments got a constant of `branch_realized` that an earlier declaration's proof had
     /// realized: the constants epochs of its replays, one for each branch that asked. An environment that sees none of
     /// them does not have it yet.
@@ -1275,6 +1277,7 @@ impl<C: Core> Elab<C> {
             unlinted_realizations: Default::default(),
             linter_realized: Default::default(),
             branch_realized: Default::default(),
+            proof_exports: Default::default(),
             reused_at: Default::default(),
             in_imported_realization: false,
             realization_local_consts: Default::default(),
@@ -1713,6 +1716,7 @@ impl<C: Core> Elab<C> {
         lean_meta::forget_terms::<C>();
         self.branch_decls.clear();
         self.proof_branch_starts.clear();
+        self.end_proof_exports();
         self.branch_realized.clear();
         self.reused_at.clear();
         self.realized_undo.clear();
@@ -3721,7 +3725,8 @@ pub(in crate::elab) struct RealizationUndo {
     branch: bool,
     asynchronous: bool,
     added_projection: bool,
-    export: Option<crate::modules::Exported>,
+    /// The constant's exported form before, and the one it got.
+    export: Option<(crate::modules::Exported, crate::modules::Exported)>,
 }
 
 /// A memoized realization: the constants it made (its nested realizations' among them) and the records it took, one
@@ -3893,7 +3898,7 @@ impl<C: Core> Elab<C> {
         self.command.realization_owners_generation += 1;
     }
 
-    fn realization_owner(&self, n: Name, installation: Option<usize>) -> Option<RealizationOwner> {
+    pub(in crate::elab) fn realization_owner(&self, n: Name, installation: Option<usize>) -> Option<RealizationOwner> {
         let owners = self.command.realized_for.get(&n)?;
         owners.iter().find(|&&(at, _)| at == installation)
             .or_else(|| owners.iter().find(|&&(at, _)| at.is_none())).map(|&(_, owner)| owner)
@@ -3998,10 +4003,10 @@ impl<C: Core> Elab<C> {
                 self.implemented_by.extend(held.implementations);
             }
             if restore_const {
-                // A discarded command cannot put the realization on the main branch. Made or restored in a proof, it is
-                // on that proof's branch: a reserved name reaches the public view through `allRealizations`, another none.
-                if self.async_proof.is_some()
-                    && !was_async
+                // A discarded command cannot put the realization on the main branch: it gets the exported form of the
+                // branch that asks for it now. From a proof's, a reserved name reaches the public view through
+                // `allRealizations`, another none.
+                if !was_async
                     && let Some(c) = held.consts.first()
                     && let Some(owner) = self.realization_owner(n, self.m.env().unseen_index_of(n))
                 {

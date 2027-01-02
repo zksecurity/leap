@@ -1561,6 +1561,7 @@ impl<C: Core> Elab<C> {
         // matchers, precede the enclosing command's declaration attributes.
         if async_theorem { self.publish_pending_entries(); }
         // Attributes run on the main branch, without the realizations known only on the proof branch.
+        self.end_proof_exports();
         self.branch_realized.retain(|n| !self.command.async_realized.contains(n));
         // The declaration is the module's now: the commands after it see it.
         self.m.set_hidden(&[]);

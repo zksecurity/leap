@@ -180,6 +180,11 @@ impl<C: Core> Elab<C> {
             self.apply_aux_limit(name, check_limit);
         }
         self.note_realization_owner(name, for_const);
+        if let Some(export) = self.export_from_proof_branch(name) {
+            self.realized_undo.push(super::RealizationUndo {
+                name, branch: true, asynchronous: true, added_projection: false, export: Some(export),
+            });
+        }
         Ok(())
     }
 
@@ -310,6 +315,46 @@ impl<C: Core> Elab<C> {
         modules.exported_form(modules.current?, at)
     }
 
+    /// The main branch has realization `n`, which an asynchronous proof had made, from now on: the module exports it as the
+    /// main branch's realizations. The exported forms before and now, if that changed it.
+    pub(in crate::elab) fn export_from_main_branch(&mut self, n: Name) -> Option<(Exported, Exported)> {
+        if !self.in_file || !self.module_file { return None; }
+        let c = self.m.env_get(n)?.clone();
+        let owner = self.realization_owner(n, self.m.env().unseen_index_of(n))?;
+        let before = self.main_branch_export(n)?;
+        let now = self.realized_export(owner.name, &c, false);
+        if now == before { return None; }
+        self.m.set_const_export(n, now);
+        Some((before, now))
+    }
+
+    /// The current proof or example has realization `n`, which the module doesn't export: the exported view of its branch has it
+    /// as the main branch would, until the branch ends ([`Self::end_proof_exports`]). The exported forms before and now.
+    fn export_from_proof_branch(&mut self, n: Name) -> Option<(Exported, Exported)> {
+        if !self.in_file || !self.module_file || (self.async_proof.is_none() && !self.in_example) || !self.command.async_realized.contains(&n)
+            || self.proof_exports.contains_key(&n) { return None; }
+        let c = self.m.env_get(n)?.clone();
+        let owner = self.realization_owner(n, self.m.env().unseen_index_of(n))?;
+        let at = self.m.loaded_copy(n)?;
+        let modules = self.m.engine().modules.as_ref()?;
+        let before = modules.exported_form(modules.current?, at)?;
+        if before != Exported::Absent { return None; }
+        let proof = self.async_proof.take();
+        let now = self.realized_export(owner.name, &c, false);
+        self.async_proof = proof;
+        if now == before { return None; }
+        self.m.set_const_export(n, now);
+        self.proof_exports.insert(n, before);
+        Some((before, now))
+    }
+
+    /// The branch of a proof or an example ends: the module exports what the proof realized in the form it has there.
+    pub(in crate::elab) fn end_proof_exports(&mut self) {
+        for (n, export) in std::mem::take(&mut self.proof_exports) {
+            if self.command.async_realized.contains(&n) { self.m.set_const_export(n, export); }
+        }
+    }
+
     /// `n` realized on the current branch.
     pub(in crate::elab) fn note_realized(&mut self, n: Name) {
         if self.in_imported_realization {
@@ -324,6 +369,7 @@ impl<C: Core> Elab<C> {
         if self.async_proof.is_some() {
             if !on_main {
                 self.command.async_realized.insert(n);
+                export = self.export_from_proof_branch(n);
             }
             self.unlinted_realizations.insert(n);
         } else if !self.in_example && self.projected_realization(n) {
@@ -335,20 +381,11 @@ impl<C: Core> Elab<C> {
             // Realized again on the main branch: its public view is this realization's (`asyncConstsMap.public`),
             // found before the asynchronous one's original info (`allRealizations`). Not in an `example`, whose
             // environment is discarded.
-            if self.in_file
-                && self.module_file
-                && !self.m.st_ref().names.is_private(n)
-                && let Some(c) = self.m.env_get(n)
-                && matches!(c.kind, Kind::Thm { .. })
-            {
-                export = self.m.loaded_copy(n).and_then(|i| {
-                    let modules = self.m.engine().modules.as_ref()?;
-                    modules.exported_form(modules.current?, i)
-                });
-                self.m.set_const_export(n, Exported::Axiom);
-            }
+            export = self.export_from_main_branch(n);
+        } else if self.in_example {
+            export = self.export_from_proof_branch(n);
         }
-        if added_projection || old != (self.branch_realized.contains(&n), self.command.async_realized.contains(&n)) {
+        if added_projection || export.is_some() || old != (self.branch_realized.contains(&n), self.command.async_realized.contains(&n)) {
             self.realized_undo.push(super::RealizationUndo {
                 name: n, branch: old.0, asynchronous: old.1, added_projection, export,
             });
@@ -369,8 +406,8 @@ impl<C: Core> Elab<C> {
             }
             if !undo.asynchronous || self.command.async_realized.insert(n).is_some() { continue; }
             if !undo.branch { self.branch_realized.remove(&n); }
-            if let Some(export) = undo.export {
-                self.m.set_const_export(n, export);
+            if let Some((before, _)) = undo.export {
+                self.m.set_const_export(n, before);
             }
         }
     }
@@ -425,7 +462,7 @@ impl<C: Core> Elab<C> {
         } else if in_public {
             // `addDeclCore` exports a private declaration as is under `backward.privateInPublic`.
             Exported::AsIs
-        } else if fun_principle && !self.has_exposed_body(self.m.st_ref().names.prefix(c.name)) {
+        } else if original_view && fun_principle && !self.has_exposed_body(self.m.st_ref().names.prefix(c.name)) {
             // The public environment consults allRealizations only for names reserved
             // in that view. isFunInductName and isFunCasesName require a definition.
             Exported::Absent

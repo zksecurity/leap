@@ -1,0 +1,1 @@
+- An importer finds `f.induct`, `f.fun_cases` and other constants that Lean makes on demand if a command of the module had them made, also when the module doesn't expose the body of `f` or a proof asked for them first ([#1891](https://github.com/zksecurity/leap/issues/1891)).

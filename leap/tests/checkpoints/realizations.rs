@@ -1377,6 +1377,24 @@ fn realizations_stay_on_the_branches_that_keep_them() {
     }
 }
 
+/// A module exports what a command of it had made on demand, whatever asked before, and the exported view of a proof has what the
+/// proof asked for. An importer finds the one and not the other.
+#[test]
+fn an_importer_finds_the_realizations_of_commands() {
+    let project = check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/realized_exports.lean")),
+        ("CompPoly", include_str!("../fixtures/realized_exports_importer.lean")),
+    ]);
+    let reference = rows(&project.0.join("out"));
+    for mode in ["1", "2"] {
+        let out = project.0.join(mode);
+        let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", mode.into())]);
+        for (row, expected) in rows(&out).iter().zip(&reference) {
+            assert_eq!(row["artifact"], expected["artifact"], "{mode}: {log}");
+        }
+    }
+}
+
 /// A guarded check realizes an equation on a discarded environment. A later command can use its equations.
 #[test]
 fn guarded_equations_keep_their_kernel_dependencies() {

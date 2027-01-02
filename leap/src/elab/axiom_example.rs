@@ -231,6 +231,7 @@ impl<C: Core> Elab<C> {
         self.command.extern_decls = extern_decls;
         self.effects = effects;
         self.restore_syntax(syntax);
+        self.end_proof_exports();
         self.command.async_realized = realized;
         self.command.mod_uses = mod_uses;
         self.branch_realized = branch_realized;
