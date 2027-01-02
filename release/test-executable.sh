@@ -1201,7 +1201,11 @@ script buildGenerated args do
   return 0
 LEAN
   cat >DepLib.lean <<'LEAN'
+import Lean
+
 def depAnswer (n : Nat) : Nat := n * 6 + 6
+
+def metaOnlyLoader (m : Lean.Name) : IO System.FilePath := Lean.findOLean m
 LEAN
   cat >MainMod.lean <<'LEAN'
 import Lean

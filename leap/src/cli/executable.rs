@@ -66,6 +66,38 @@ struct Differences {
     initializers: FxHashMap<String, String>,
 }
 
+const RUNTIME_LOADER_SUFFIX: &str = "may load modules at run time";
+
+fn is_runtime_loader_refusal(reason: &str) -> bool {
+    reason.ends_with(RUNTIME_LOADER_SUFFIX)
+}
+
+/// Pick the highest-priority refusal from `ir_refs` against `symbols`: real ABI mismatches
+/// (`abi.tsv`) always take precedence over runtime-loader advisories (`loaders.tsv`), so callers
+/// that allow runtime-loader symbols (Lake script builds compiling `.o` files with no launcher
+/// fallback) still refuse any genuine ABI mismatch in the same module.
+fn select_ir_refusal(
+    module_name: &str,
+    ir_refs: &[String],
+    symbols: &BTreeMap<String, String>,
+) -> Option<String> {
+    ir_refs
+        .iter()
+        .find_map(|sym| {
+            symbols
+                .get(sym)
+                .filter(|r| !is_runtime_loader_refusal(r))
+                .map(|r| format!("{module_name} references {r}"))
+        })
+        .or_else(|| {
+            ir_refs.iter().find_map(|sym| {
+                symbols
+                    .get(sym)
+                    .map(|r| format!("{module_name} references {r}"))
+            })
+        })
+}
+
 fn parse_table(bytes: &[u8], label: &Path, bad: &mut Differences) -> Result<(), String> {
     let records = std::str::from_utf8(bytes).map_err(|e| format!("{}: {e}", label.display()))?;
     for row in records.lines() {
@@ -82,7 +114,7 @@ fn parse_table(bytes: &[u8], label: &Path, bad: &mut Differences) -> Result<(), 
             );
         }
         let message = if reason == "runtime-loader" {
-            format!("{owner}: {symbol} may load modules at run time")
+            format!("{owner}: {symbol} {RUNTIME_LOADER_SUFFIX}")
         } else {
             format!("{owner}: {symbol} differs from stock Lean ({reason})")
         };
@@ -1630,6 +1662,7 @@ impl Programs {
             &file.display().to_string(),
             needs_lake,
             check && needs_lake,
+            false,
             jobs,
             handed_world,
             Some(&exe.root),
@@ -1958,6 +1991,7 @@ fn compile_direct_objects(
     label: &str,
     single_obj: bool,
     check_only: bool,
+    allow_runtime_loaders: bool,
     jobs: usize,
     handed_world: Option<PipelineHandoff>,
     handed_root: Option<&str>,
@@ -2393,9 +2427,13 @@ fn compile_direct_objects(
         }
     }
 
+    let should_refuse = |is_checked: bool, reason: &str| {
+        is_checked && (!allow_runtime_loaders || !is_runtime_loader_refusal(reason))
+    };
+
     for t in &tasks {
         if let Some(Some(reason)) = &t.cached_refused
-            && t.is_checked
+            && should_refuse(t.is_checked, reason)
         {
             return Err(DirectLinkErr::Refused(reason.clone()));
         }
@@ -2715,7 +2753,7 @@ fn compile_direct_objects(
                         let _ = super::write_atomic(&t.meta_path, &meta_bytes);
                     }
                 }
-                st.outcome = Some(match st.refused.clone().filter(|_| t.is_checked) {
+                st.outcome = Some(match st.refused.clone().filter(|r| should_refuse(t.is_checked, r)) {
                     Some(reason) => LlvmOutcome::Refused(reason),
                     None => LlvmOutcome::Ok(new_count),
                 });
@@ -2784,11 +2822,7 @@ fn compile_direct_objects(
                                         ir_refs,
                                         ll_hash,
                                     }) => {
-                                        let ir_refused = ir_refs.iter().find_map(|sym| {
-                                            symbols
-                                                .get(sym)
-                                                .map(|r| format!("{} references {r}", t.name))
-                                        });
+                                        let ir_refused = select_ir_refusal(&t.name, &ir_refs, symbols);
                                         let n = cgus.len();
                                         {
                                             let mut st = mod_states[pos].lock().unwrap();
@@ -2825,7 +2859,7 @@ fn compile_direct_objects(
                                             let _ = super::write_atomic(&t.meta_path, &meta_bytes);
                                         }
                                         mod_states[pos].lock().unwrap().outcome = Some(
-                                            match prev.refused.clone().filter(|_| t.is_checked) {
+                                            match prev.refused.clone().filter(|r| should_refuse(t.is_checked, r)) {
                                                 Some(reason) => LlvmOutcome::Refused(reason),
                                                 None => LlvmOutcome::Ok(prev.cgu_stamps.len()),
                                             },
@@ -3165,6 +3199,7 @@ pub(crate) fn compile_script_objects(ctx_path: &Path, req_path: &Path, out_path:
         "lake script",
         true,
         false,
+        true,
         jobs,
         None,
         None,
@@ -3266,6 +3301,16 @@ mod tests {
             diff.symbols.get("l_Lean_importModules").map(String::as_str),
             Some("Lean.Environment: l_Lean_importModules may load modules at run time")
         );
+        let loader_only = select_ir_refusal("Mod", &["l_Lean_importModules".into()], &diff.symbols).unwrap();
+        assert!(is_runtime_loader_refusal(&loader_only));
+        let both = select_ir_refusal(
+            "Mod",
+            &["l_Lean_importModules".into(), "l_Lean_Foo_bar".into()],
+            &diff.symbols,
+        )
+        .unwrap();
+        assert!(!is_runtime_loader_refusal(&both));
+        assert!(both.contains("differs from stock Lean"));
     }
 
     fn synthetic_macho64_obj(syms: &[(&str, u8, u64)]) -> Vec<u8> {
