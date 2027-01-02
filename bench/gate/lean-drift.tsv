@@ -323,7 +323,7 @@ nightly-2026-12-29	nightly-2027-01-01	port	Init/Prelude.lean	df901382fe69	0eb3c9
 nightly-2026-12-29	nightly-2027-01-01	port	Lean/Compiler/LCNF/EmitC.lean	63bd65639b3e	35e49e0df1ea	54f84a3c4058	letValues/returnValues, lean_ctor_0_uint8, and computed_goto are C-codegen only; emitInitFn ordering unchanged
 nightly-2026-12-29	nightly-2027-01-01	port	Lean/Compiler/LCNF/InferBorrow.lean	b370811c4a44	248f3c6029ec	268c7cfb26ef	ported isScalarFVar and letValues/returnValues delegation in lcnf_worklists.rs and CompilerWorklists.lean
 nightly-2026-12-29	nightly-2027-01-01	port	Lean/Compiler/LCNF/LiveVars.lean	3c168ae182d1	8a9558f513ac	f82b1dec1759	ported letValues and returnValues arms in lcnf.rs
-nightly-2026-12-29	nightly-2027-01-01	port	Lean/Elab/PreDefinition/Eqns.lean	e711f441d55a	20f497bc69b4	2bf9d6d2fab0	ported nightly-2027-01-01 withCurrHeartbeats per equation theorem in generate_eqns_core using begin_heartbeats and replace_core_budget
+nightly-2026-12-29	nightly-2027-01-01	port	Lean/Elab/PreDefinition/Eqns.lean	e711f441d55a	20f497bc69b4	92eca2361219	ported nightly-2027-01-01 withCurrHeartbeats per equation theorem in generate_eqns_core using begin_heartbeats and replace_core_budget
 nightly-2026-12-29	nightly-2027-01-01	port	Lean/Message.lean	89512ecb20a6	6ecd5fbb69a6	c19569b0b4b8	MessageData.ofFormat restored at tag 0; handled in views.rs and messages.rs
 nightly-2026-12-29	nightly-2027-01-01	port	Lean/Meta/FunInfo.lean	eeb813722efa	87b2dd3477b2	7619bf600130	GenericFunInfo caching optimization only; observable FunInfo unchanged
 nightly-2026-12-29	nightly-2027-01-01	port	Lean/Meta/InferType.lean	87b99b3066a4	ff29388ad87c	1ce87ba63863	instantiateTypeBodyLevelParams optimization only; inferred types unchanged
