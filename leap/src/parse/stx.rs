@@ -38,8 +38,26 @@ pub enum IdentRaw {
     Text(std::sync::Arc<str>),
 }
 
+/// Where an identifier's `rawVal` is.
+pub enum IdentText<'a> {
+    Source(u32, u32),
+    Text(&'a std::sync::Arc<str>),
+    /// It is the name's text (`crate::syntax::default_ident_raw`), as Lean's `mkIdent` and quotations give it.
+    Name,
+}
+
 impl IdentRaw {
-    pub const EMPTY: Self = Self::Span(0, 0);
+    /// Of an identifier that no source text has and none was given for.
+    pub const NAME: Self = Self::Span(0, 0);
+
+    /// The text of an identifier with the source information `info`. One that the parser inserts has an empty range of the source.
+    pub fn text(&self, info: Info) -> IdentText<'_> {
+        match self {
+            Self::Text(t) => IdentText::Text(t),
+            &Self::Span(a, b) if a < b || matches!(info, Info::Orig { .. }) => IdentText::Source(a, b),
+            Self::Span(..) => IdentText::Name,
+        }
+    }
 
     pub fn slice<'a>(&'a self, src: &'a str) -> &'a str {
         match self {

@@ -890,12 +890,16 @@ impl<'a, 'b> Eval<'a, 'b> {
                     };
                     l = ctor(self, "List.cons", vec![V::Erased, p, l]);
                 }
-                let sub = match raw {
-                    crate::parse::stx::IdentRaw::Span(a, b) => substr(self, *a, *b),
-                    crate::parse::stx::IdentRaw::Text(t) => {
-                        let a = pos(self, 0);
-                        let b = pos(self, t.len() as u32);
-                        ctor(self, "Substring.Raw.mk", vec![V::Str(t.clone()), a, b])
+                let owned = |e: &mut Self, t: std::sync::Arc<str>| {
+                    let (a, b) = (pos(e, 0), pos(e, t.len() as u32));
+                    ctor(e, "Substring.Raw.mk", vec![V::Str(t), a, b])
+                };
+                let sub = match raw.text(*i) {
+                    crate::parse::stx::IdentText::Source(a, b) => substr(self, a, b),
+                    crate::parse::stx::IdentText::Text(t) => owned(self, t.clone()),
+                    crate::parse::stx::IdentText::Name => {
+                        let text = crate::syntax::default_ident_raw(self.src.names(), *v);
+                        owned(self, text.into())
                     }
                 };
                 ("Lean.Syntax.ident", vec![info(self, *i), sub, V::Name(*v), l])

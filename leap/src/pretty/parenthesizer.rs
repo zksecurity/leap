@@ -677,7 +677,7 @@ impl<'a, 'b, 'c> Parenthesizer<'a, 'b, 'c> {
             names.num(h, 1)
         };
         let pre = ["Lean.PrettyPrinter.Parenthesizer.term", "Lean.Syntax.MonadTraverser", "Std.Format", "Lean.Parser", "Lean.Core"].iter().map(|s| Pre::Namespace(self.n(s))).collect();
-        let stx = Stx::node(self.k.hygiene_info, vec![Stx::Ident(Info::None, crate::parse::stx::IdentRaw::EMPTY, n, pre)]);
+        let stx = Stx::node(self.k.hygiene_info, vec![Stx::Ident(Info::None, crate::parse::stx::IdentRaw::NAME, n, pre)]);
         self.hygiene_cache = Some(stx.clone());
         stx
     }

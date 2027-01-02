@@ -545,11 +545,12 @@ pub(super) fn encode_stx<C: Core>(h: &mut H<C>, inp: Ref<'_, Str>, s: &Stx) -> O
         Stx::Atom(i, v) => Obj::<lean::Syntax>::atom(encode_info(inp, *i), Obj::string_of(v)),
         Stx::Ident(i, raw, n, pre) => {
             let val = super::syntax::lean_name_owned(h, *n);
-            let sub = match raw {
-                crate::parse::stx::IdentRaw::Span(a, b) => substring(inp, *a, *b),
-                crate::parse::stx::IdentRaw::Text(t) => {
+            let sub = match raw.text(*i) {
+                crate::parse::stx::IdentText::Source(a, b) => substring(inp, a, b),
+                crate::parse::stx::IdentText::Text(t) => {
                     Obj::<lean::SubstringRaw>::new(Obj::string_of(t), Obj::small(0), Obj::small(t.len()))
                 }
+                crate::parse::stx::IdentText::Name => super::syntax::ident_raw(h, *n),
             };
             Obj::<lean::Syntax>::ident(encode_info(inp, *i), sub, val, encode_preresolved(h, pre))
         }
@@ -591,7 +592,7 @@ pub(super) fn stx_of<C: Core>(h: &mut H<C>, s: Ref<'_, lean::Syntax>, inp_addr: 
             } else if raw.str().addr() == inp_addr {
                 IdentRaw::Span(small(raw.start_pos())?, small(raw.stop_pos())?)
             } else {
-                IdentRaw::EMPTY
+                IdentRaw::NAME
             };
             Stx::Ident(info, ident_raw, val, pre)
         }

@@ -64,6 +64,12 @@ pub(crate) struct CommandElabSnapshot {
     quotation: super::hygiene::SavedQuotation,
 }
 
+impl CommandElabSnapshot {
+    /// An edit takes back the command that left this, after the one that left `kept`: let go of what the commands hold. Whether this one
+    /// held anything.
+    pub(crate) fn release_held(&mut self, kept: &Self) -> bool { self.command.release_held(&kept.command) }
+}
+
 /// The elaboration state saved for overloaded alternatives.
 pub struct ElabSaved<C: Core> {
     meta: C::Saved,

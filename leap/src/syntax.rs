@@ -106,7 +106,7 @@ impl Syntax {
                 } else {
                     match self.1 {
                         Info::Orig { pos, end, .. } => IdentRaw::Span(pos, end),
-                        Info::Synth { .. } | Info::None => IdentRaw::EMPTY,
+                        Info::Synth { .. } | Info::None => IdentRaw::NAME,
                     }
                 };
                 Stx::Ident(self.1, raw, *n, meta.pre().to_vec())

@@ -1,0 +1,1 @@
+- Work that a command leaves running for later ones, such as the verification that Veil's `#gen_spec` prepares for `#check_invariants`, is no longer canceled when the command ends.
