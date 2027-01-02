@@ -443,7 +443,9 @@ fn build_with(project: &Project, out: &std::path::Path, extra_args: &[&str], var
         .env("LEAP_BUILD_CACHE", run_cache())
         // One lane, unless the test asks for lanes.
         .env("LEAP_BUILD_LANES", "1")
-        .env("LEAP_TEST_COLLECT_VERSIONS", "1");
+        .env("LEAP_TEST_COLLECT_VERSIONS", "1")
+        // Each context that Lean code starts from is compared with what it must have.
+        .env("LEAP_TEST_CHECK_CONTEXTS", "1");
     for (key, value) in vars { command.env(key, value); }
     run_fixture_command(&mut command)
 }

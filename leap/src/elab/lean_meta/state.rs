@@ -28,6 +28,9 @@ use lean_rt::views::{LocalDeclView, PersistentArray, PersistentArrayNode, Persis
 use lean_rt::views as lean;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+#[path = "state_check.rs"]
+mod check;
+
 /// `MetavarContext`'s fields.
 pub(super) mod mctx {
     pub const LDECLS: usize = 4;
@@ -2503,6 +2506,7 @@ pub fn callback_context<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], lctx:
     let r = hand_over(rt, obj, &terms)?;
     rt.host.sync.remove_version(1);
     cover(rt, contexts);
+    if check::enabled() { check::reach(rt, "a callback's context", roots, lctx); }
     // The frame's synchronized depth ends with it (`stash_callback`).
     Ok(at_engine_depth(rt, r)?.0)
 }
@@ -2647,6 +2651,10 @@ pub(super) fn run_callback_context<C: Core>(rt: &mut Rt<MetaHost<C>>, env: usize
             return Err(e);
         }
     };
+    if check::enabled() {
+        let c = rt.elab().m.lctx();
+        check::reach(rt, "a simp run's callback context", roots, c);
+    }
     let sync = &mut rt.host.sync;
     let floor_index = sync.versions.len() - 1;
     let top = &sync.versions[floor_index];
@@ -2714,6 +2722,7 @@ pub(super) fn frame_context<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], l
     let mut version = rt.host.sync.versions.last().expect("the frame's context").retained();
     version.point = None;
     rt.host.sync.frames.push(FrameStart { version, mark, scope });
+    if check::enabled() { check::frame(rt, "a frame's context", roots, lctx); }
     Ok(m)
 }
 

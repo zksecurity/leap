@@ -1130,6 +1130,7 @@ fn with_frames(f: impl FnOnce(&mut Rt<MetaHost<crate::meta::Meta>>) + Send + 'st
 fn frame_of(rt: &mut Rt<MetaHost<crate::meta::Meta>>, roots: &[Expr], c: Ctx) -> Obj<lean::MetavarContext> {
     let caller = rt.host.sync.suspend();
     let m = frame_context(rt, roots, c).unwrap();
+    assert_eq!(check::difference(rt, roots, c, true), Ok(()));
     resume(rt, caller);
     m
 }
@@ -1214,6 +1215,50 @@ fn a_frame_has_a_variable_that_got_its_declaration_since() {
         assert!(!has(&frame_of(rt, &[], c)));
         rt.elab().m.redeclare_lmvar(u, 0);
         assert!(has(&frame_of(rt, &[], c)), "a universe");
+    });
+}
+
+/// The check of contexts finds what a context lacks, has too much or has of another state.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn the_check_finds_a_wrong_context() {
+    with_frames(|rt| {
+        use crate::{core::Core as _, meta::MKind};
+        let m = &mut rt.elab().m;
+        let (prop, name) = (m.st.prop(), m.n("goal"));
+        let [a, b, other] = [0, 1, 2].map(|_| m.new_mvar_named(prop, MKind::Natural, name));
+        let [i, j, k] = [a, b, other].map(|e| match m.st.get(e) { E::MVar(i) => i, _ => unreachable!() });
+        let level = m.new_lmvar();
+        let LNode::MVar(l) = m.st.lv.get(level) else { unreachable!() };
+        let sort = m.st.sort(level);
+        m.push_local_raw(name, a, None, crate::expr::BI::Default);
+        let c = m.lctx();
+        m.assign(j, prop);
+        rt.host.sync.suspend();
+        frame_context(rt, &[b, sort], c).unwrap();
+        assert_eq!(check::difference(rt, &[b, sort], c, true), Ok(()));
+        let whole = rt.host.sync.versions.last().unwrap().retained();
+        let mut wrong = |rt: &mut Rt<MetaHost<crate::meta::Meta>>, what: &str, roots: &[Expr], change: &mut dyn FnMut(&mut Rt<MetaHost<crate::meta::Meta>>, &mut Version<<crate::meta::Meta as crate::core::Core>::Point>)| {
+            let mut version = whole.retained();
+            change(rt, &mut version);
+            *rt.host.sync.versions.last_mut().unwrap() = version;
+            assert!(check::difference(rt, roots, c, true).is_err(), "{what}");
+        };
+        let erase = |rt: &mut Rt<MetaHost<crate::meta::Meta>>, v: &mut Version<_>, field: usize, level: Option<u32>, i: u32| {
+            let id = level.map_or_else(|| mvar_name(&mut rt.host, i), |l| super::super::handles::level_name(&mut rt.host, l));
+            v.obj = Some(erase_field(v.context().copy_ctor(), field, id.borrow()));
+        };
+        wrong(rt, "a root without a declaration", &[other], &mut |_, _| {});
+        wrong(rt, "a local's variable", &[], &mut |rt, v| { v.declared.remove(&i); erase(rt, v, mctx::DECLS, None, i); });
+        wrong(rt, "a declaration that is gone", &[], &mut |rt, v| erase(rt, v, mctx::DECLS, None, i));
+        wrong(rt, "an assignment that is gone", &[], &mut |rt, v| erase(rt, v, mctx::EASSIGNMENT, None, j));
+        wrong(rt, "a universe that is gone", &[], &mut |rt, v| erase(rt, v, mctx::LDECLS, Some(l), 0));
+        wrong(rt, "a goal's user name", &[], &mut |rt, v| {
+            let user = super::super::syntax::lean_name_owned(&mut rt.host, name);
+            v.obj = Some(erase_user_name(v.context().copy_ctor(), user.borrow()));
+        });
+        wrong(rt, "an assignment since", &[], &mut |rt, _| rt.elab().m.assign(i, prop));
+        assert_ne!(k, i);
     });
 }
 
@@ -1369,6 +1414,7 @@ fn frames_continue_the_last_ones_context() {
                 let roots = [terms[random(terms.len())]];
                 let caller = rt.host.sync.suspend();
                 let got = frame_context(rt, &roots, c).unwrap();
+                assert_eq!(check::difference(rt, &roots, c, true), Ok(()), "step {step}");
                 resume(rt, caller);
                 // The same made from nothing.
                 let f = rt.host.sync.f;
