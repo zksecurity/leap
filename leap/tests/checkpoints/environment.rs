@@ -2252,6 +2252,30 @@ fn a_shared_library_linked_with_leans_flags_is_loaded() {
     }
 }
 
+/// Opens files of a project in the editor's server: `bench/lsp`, the project, the files as JSON, and the server's command. Prints each one's
+/// diagnostics by line, severity and text.
+const EDITOR_DIAGNOSTICS: &str = r#"
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1])))
+from diff import LspClient
+root = Path(sys.argv[2]).resolve()
+files = json.loads(sys.argv[3])
+client = LspClient(sys.argv[4:], root, {k: v for k, v in os.environ.items() if k != "LEAN_PATH"})
+client.start()
+try:
+    client.initialize(root.as_uri())
+    out = {}
+    for file in files:
+        uri = (root / file).as_uri()
+        client.did_open(uri, (root / file).read_text(), 1)
+        client.wait_for_diagnostics(uri, 1)
+        out[file] = sorted([d["range"]["start"]["line"], d["severity"], d["message"].strip()] for d in client.diagnostics.get(uri))
+    print(json.dumps(out, ensure_ascii=False))
+finally:
+    client.close()
+"#;
+
 /// The C libraries of a project are loaded for the modules that Lake names them to, in Lake's order: `dynlibs` of a library whose code is not
 /// precompiled, `moreLinkLibs` and `moreLinkObjs` of a library that is, those of a library that it imports in another of its modules, and
 /// `extern_lib`s, and an executable's `dynlibs`. The process's own functions come before them, but not before those that a library links itself. Each module's C functions, and
@@ -2399,6 +2423,27 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
         assert!(value.map_or(stock_line.contains("native implementation"), |value| stock_line.contains(value)), "{module}: {stock_text}");
         assert_eq!(line.as_deref(), Some(stock_line.as_str()), "{module}: {text}");
     }
+    // A file that is opened in the editor before anything is built: what is loaded for it alone is built too.
+    let edited = ["UsesAOwn.lean", "UsesWhole.lean", "Program.lean"];
+    let shown = |name: &str, bin: &std::path::Path| {
+        let out = run_fixture_command(Command::new("python3").args(["-c", EDITOR_DIAGNOSTICS, concat!(env!("CARGO_MANIFEST_DIR"), "/../bench/lsp")]).arg(make(name))
+            .arg(serde_json::to_string(&edited).unwrap()).arg(bin).arg("serve").env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
+            .env("LAKE_ARTIFACT_CACHE", "false").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE"));
+        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let (in_ours, in_stocks) = (shown("leap-editor", &leap), shown("stock-editor", &stock));
+    assert_eq!(in_stocks, serde_json::json!({ "UsesAOwn.lean": [[1, 3, "(3, 65)"]], "UsesWhole.lean": [[1, 3, "(2, 65)"]], "Program.lean": [[1, 3, "(3, 65)"]] }));
+    assert_eq!(in_ours, in_stocks);
+    // `setup-file` names them for a file without imports, and doesn't build them when it mustn't.
+    let bare = make("leap-setup");
+    fs::write(bare.join("Program.lean"), "def main : IO Unit := pure ()\n").unwrap();
+    let setup = |more: &[&str]| run_fixture_command(Command::new(&leap).args(["setup-file", "Program.lean"]).args(more).current_dir(&bare).env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE"));
+    assert_eq!(setup(&["--no-build"]).status.code(), Some(3));
+    let out = setup(&[]);
+    let named: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    assert!(named["dynlibs"].as_array().is_some_and(|d| d.len() == 1 && d[0].as_str().is_some_and(|f| f.ends_with("/libc3.so"))), "{named}");
     // Lake takes a result for up to date as long as the library that links the C code is the same file: stock builds all anew.
     let again = |change: &dyn Fn(&std::path::Path), lines: &[&str]| {
         for dir in [&ours, &stocks] { change(dir); }
@@ -12469,33 +12514,12 @@ public section
     // (including `builtin_initialize`, cross-library root extras, and transitive multi-root deps),
     // while non-precompiled `LibPlain/UseBuiltin.lean` still rejects `builtin_initialize` attributes
     // and broken plugin roots report an error diagnostic just as in stock.
-    let lsp_script = r#"
-import json, os, sys
-from pathlib import Path
-sys.path.insert(0, str(Path(sys.argv[1])))
-from diff import LspClient
-root = Path(sys.argv[2]).resolve()
-files = json.loads(sys.argv[3])
-client = LspClient(sys.argv[4:], root, {k: v for k, v in os.environ.items() if k != "LEAN_PATH"})
-client.start()
-try:
-    client.initialize(root.as_uri())
-    out = {}
-    for file in files:
-        uri = (root / file).as_uri()
-        client.did_open(uri, (root / file).read_text(), 1)
-        client.wait_for_diagnostics(uri, 1)
-        out[file] = sorted([d["range"]["start"]["line"], d["severity"], d["message"].strip()] for d in client.diagnostics.get(uri))
-    print(json.dumps(out, ensure_ascii=False))
-finally:
-    client.close()
-"#;
     let lsp_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../bench/lsp");
     let lsp_diags = |app: &std::path::Path, bin: &std::path::Path, files: &[&str]| {
         let files_json = serde_json::to_string(files).unwrap();
         let out = run_fixture_command(
             Command::new("python3")
-                .args(["-c", lsp_script, lsp_dir])
+                .args(["-c", EDITOR_DIAGNOSTICS, lsp_dir])
                 .arg(app)
                 .arg(&files_json)
                 .arg(bin)
