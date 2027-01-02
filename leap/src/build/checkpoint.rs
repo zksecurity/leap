@@ -2836,7 +2836,7 @@ impl<'a> Zygote<'a> {
     /// Publish the root `k` as it waits since an earlier build, if its imports are to it what they were then, whatever else changed in
     /// them, and their names let it wait: as an ordinary module's artifact is taken from the cache by its imports' interfaces.
     fn keep_waiting(&mut self, k: usize) -> bool {
-        if !self.cx.artifacts.waiting[k] { return false; }
+        if !self.cx.artifacts.waiting[k] || !crate::elab::lean_meta::trusts_run_cache() { return false; }
         let (layout, name) = (self.layout, &self.layout.names[k]);
         let dir = PathBuf::from(std::env::var_os(DEFER_ROOTS).expect("the records of the roots"));
         let Some((_, kept)) = fs::read(of_root(&dir, name, "over")).ok().and_then(|record| serde_json::from_slice::<(String, Waits)>(&record).ok()) else { return false };

@@ -524,13 +524,17 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
         .collect::<Result<_, lean_rt::region::Error>>()?;
     let key = full_key(images, &olean_fps);
     let dir_name = lean_rt::native::hex(&key.as_bytes()[..16]);
-    let mut search_dirs = vec![super::cache_dir().join("startup")];
+    let mut search_dirs = vec![super::trusted_cache_dir().join("startup")];
     for bundled in crate::build::cache::bundled_startup_roots() {
         if !search_dirs.contains(&bundled) {
             search_dirs.push(bundled);
         }
     }
-    let dir = super::startup_cache(&key);
+    let dir = if super::trusts_run_cache() {
+        super::startup_cache(&key)
+    } else {
+        super::trusted_cache_dir().join("startup").join(&dir_name)
+    };
     let path = dir.join("olean-entries.bin");
     let path = path.as_path();
     images.registration_cache = Some((dir.join("ir-functions.bin"), key));
@@ -688,7 +692,7 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
     };
     let raw = encode_index_framed(&cached, key);
     // Without it the next process builds the index again, as when a pruning process removed the directory meanwhile.
-    if !crate::build::output::skip_cache_writes() {
+    if super::trusts_run_cache() && !crate::build::output::skip_cache_writes() {
         match crate::env::replace_parts(path, &[&raw]) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => crate::build::output::cache_failure(path, e),
             _ => {}

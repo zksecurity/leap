@@ -239,10 +239,14 @@ pub(crate) fn kept_facts(hash: &Hash) -> Option<std::sync::Arc<super::user_cache
     FACTS.lock().expect("the entries' facts").as_ref()?.get(hash).cloned()
 }
 
-fn cache_index_path(manifest_hash: &Hash) -> PathBuf {
-    crate::elab::lean_meta::cache_dir()
+fn cache_index_path_in(cache_root: &Path, manifest_hash: &Hash) -> PathBuf {
+    cache_root
         .join("set-indices")
         .join(format!("{}.bin", crate::artifact::hex(manifest_hash)))
+}
+
+fn cache_index_path(manifest_hash: &Hash) -> PathBuf {
+    cache_index_path_in(&crate::elab::lean_meta::trusted_cache_dir(), manifest_hash)
 }
 
 fn set_index_header_matches(path: &Path, toolchain: &Hash, manifest_hash: &Hash, expected_len: usize) -> bool {
@@ -626,11 +630,15 @@ impl SetText {
         *blake3::hash(self.manifest.as_bytes()).as_bytes()
     }
 
-    /// The modules the index at `dir` or the user cache's has of this manifest, if one has it and its artifacts are there.
+    /// The modules the index at `dir` or the trusted cache's has of this manifest, if one has it and its artifacts are there.
+    /// In an isolated run, `dir/set-index.bin` is only trusted when `dir` itself is a trusted read-only directory, and the
+    /// fallback `set-indices/` directory is read from the read-only home cache (`trusted_cache_dir`), never the run cache.
     fn indexed_modules(&self, dir: &Path) -> Option<Vec<Module>> {
         let (toolchain, hash, n) = (crate::artifact::toolchain(), self.hash(), self.manifest.lines().count());
-        let index = try_read_set_index(&dir.join(SET_INDEX), &toolchain, &hash, n)
-            .or_else(|| try_read_set_index(&cache_index_path(&hash), &toolchain, &hash, n))?;
+        let local = crate::elab::lean_meta::is_trusted_dir(dir)
+            .then(|| try_read_set_index(&dir.join(SET_INDEX), &toolchain, &hash, n))
+            .flatten();
+        let index = local.or_else(|| try_read_set_index(&cache_index_path(&hash), &toolchain, &hash, n))?;
         let store = dir.join("artifacts");
         let present = |m: Option<&SetIndexEntry>| m.is_none_or(|m| crate::artifact::path(&store, &m.hash).is_file());
         (present(index.first()) && present(index.last())).then(|| {
@@ -863,7 +871,7 @@ impl DependencySet {
         };
         let modules = indexed.unwrap_or_else(|| {
             let modules = text.modules(dir);
-            if modules.len() >= 16 {
+            if modules.len() >= 16 && crate::elab::lean_meta::trusts_run_cache() {
                 let hash = text.hash();
                 let index = encode_set_index(&crate::artifact::toolchain(), &hash, &IndexBase::default(), &modules.iter().map(Module::row).collect::<Vec<_>>());
                 if crate::cli::write_atomic(&dir.join(SET_INDEX), &index).is_err() {
@@ -966,7 +974,8 @@ impl DependencySet {
     }
 
     /// Like [`DependencySet::stand_in_hashes`], reusing `format` and `manifest` already read under a shared
-    /// reader lease and update lock on `dir`.
+    /// reader lease and update lock on `dir`. In an isolated run where `dir` is project-writable, ignores
+    /// `stand-in-modules.txt` and reads non-toolchain origins directly from the `.oleap` headers.
     pub(crate) fn stand_in_hashes_locked(
         dir: &Path,
         format: &str,
@@ -976,9 +985,30 @@ impl DependencySet {
         if format.trim() != crate::artifact::hex(&toolchain) || manifest.trim().is_empty() {
             return Default::default();
         }
-        let manifest_hash = *blake3::hash(manifest.as_bytes()).as_bytes();
-        try_read_stand_in_sidecar(&dir.join(STAND_IN_MODULES), &manifest_hash, manifest)
-            .unwrap_or_default()
+        if crate::elab::lean_meta::is_trusted_dir(dir) {
+            let manifest_hash = *blake3::hash(manifest.as_bytes()).as_bytes();
+            return try_read_stand_in_sidecar(&dir.join(STAND_IN_MODULES), &manifest_hash, manifest)
+                .unwrap_or_default();
+        }
+        let tc_len = Layers::read(dir).map_or(0, |l| l.toolchain);
+        let listed: Vec<(&str, Hash)> = manifest
+            .lines()
+            .skip(tc_len)
+            .filter_map(|line| {
+                let (module, hex) = line.rsplit_once(' ')?;
+                let hash = crate::artifact::of_hex(hex).ok()?;
+                Some((module, hash))
+            })
+            .collect();
+        let store = dir.join("artifacts");
+        super::par::map(&listed, |(module, hash)| {
+            let path = crate::artifact::path(&store, hash);
+            let is_stand_in = Artifact::read_origin(&path).is_ok_and(|o| o == crate::artifact::Origin::StandIn);
+            is_stand_in.then(|| ((*module).to_owned(), *hash))
+        })
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// Its modules that `imports` name and all that these import, in its order, without those of the set `toolchain`, which it lies
@@ -1303,10 +1333,12 @@ impl DependencySet {
         let head_bytes = std::fs::read(head).unwrap_or_else(|e| panic!("{}: {e}", head.display()));
         let bp_bytes = std::fs::read(base.dir.join(BUILTIN_PARSER)).expect("the base's builtin parser state");
         let lossy_text = format_lossy_modules(base, &[]);
+        let dir_trusted = crate::elab::lean_meta::is_trusted_dir(dir);
         // Fast path when manifest, metadata, index header, and artifacts are already up to date:
         // `write`/`update` links artifacts before updating `modules.txt`, so we avoid scanning
         // `artifacts/` and deserializing/re-serializing `set-index.bin` on unchanged builds.
-        if std::fs::read(dir.join("modules.txt")).ok().as_deref() == Some(manifest.as_bytes())
+        if dir_trusted
+            && std::fs::read(dir.join("modules.txt")).ok().as_deref() == Some(manifest.as_bytes())
             && std::fs::read(dir.join("format")).ok().as_deref() == Some(format.as_bytes())
             && std::fs::read(dir.join(LAYERS)).ok().as_deref() == Some(layers_text.as_bytes())
             && std::fs::read(dir.join("head.jsonl")).ok().as_deref() == Some(head_bytes.as_slice())
@@ -1346,7 +1378,7 @@ impl DependencySet {
             // Reuse cached `(header, directory)` metadata from the previous valid `set-index.bin` when enough
             // workspace modules may be reused to amortize deserializing the index; otherwise reading `< 16`
             // `.oleap` headers directly avoids decoding the full base index on small workspace edits.
-            let existing: rustc_hash::FxHashMap<Hash, SetIndexEntry> = if modules.len() >= 16 {
+            let existing: rustc_hash::FxHashMap<Hash, SetIndexEntry> = if dir_trusted && modules.len() >= 16 {
                 std::fs::read(dir.join("modules.txt"))
                     .ok()
                     .and_then(|prev_manifest| {
@@ -1476,7 +1508,11 @@ impl DependencySet {
         waiting: &[String],
         head: &Path,
     ) -> bool {
-        if dir == base_dir || !Self::is_complete(dir) || !Self::is_complete(base_dir) {
+        if !crate::elab::lean_meta::is_trusted_dir(dir)
+            || dir == base_dir
+            || !Self::is_complete(dir)
+            || !Self::is_complete(base_dir)
+        {
             return false;
         }
         // Read `base_dir`'s metadata under its shared update lock (matching `DependencySet::load`) before
@@ -1971,7 +2007,12 @@ const WS_SET_META_FILE: &str = "ws-meta.bin";
 const WS_SET_META_MAGIC: &[u8; 8] = b"LWSM0002";
 
 impl WsSetMeta {
+    /// Read raw `ws-meta.bin` bytes only when `dir` is trusted (`lean_meta::is_trusted_dir`), so isolated runs
+    /// never accept project-writable interface digests or workspace-prefix metadata.
     pub(crate) fn read_raw(dir: &Path) -> Option<Vec<u8>> {
+        if !crate::elab::lean_meta::is_trusted_dir(dir) {
+            return None;
+        }
         std::fs::read(dir.join(WS_SET_META_FILE)).ok()
     }
 

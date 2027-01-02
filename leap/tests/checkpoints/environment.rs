@@ -12438,3 +12438,254 @@ finally:
         ],
     );
 }
+
+/// In an isolated run (read-only `$HOME/.cache/leap`, writable `.lake/leap/run-cache`), project code such as a
+/// `lakefile.lean` cannot trick `leap build` into reusing an outdated cached module without rebuilding and
+/// kernel-checking it by writing `ws-meta.bin`, pre-planting `run-cache/sets/<key>`, or forging `set-index.bin`
+/// (#1913).
+#[test]
+fn isolated_run_rejects_project_written_cache_sidecars() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Project::temporary("isolated-cache-trust");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let ws = root.join("ws");
+    let dep = ws.join("dep");
+    fs::create_dir_all(dep.join("Dep")).unwrap();
+
+    let toolchain = concat!(env!("LEAN_TOOLCHAIN"), "\n");
+    fs::write(dep.join("lean-toolchain"), toolchain).unwrap();
+    fs::write(dep.join("lakefile.toml"), "name = \"dep\"\n[[lean_lib]]\nname = \"Dep\"\n").unwrap();
+    fs::write(dep.join("Dep/A.lean"), "def P : Prop := True\n").unwrap();
+
+    fs::write(ws.join("lean-toolchain"), toolchain).unwrap();
+    fs::write(ws.join("B.lean"), "import Dep.A\ntheorem goal : P := True.intro\n").unwrap();
+
+    let poison_script = root.join("poison.sh");
+    let write_lakefile = |tag: &str| {
+        let script_str = poison_script.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+        let src = format!(
+            "import Lake\nopen Lake DSL\n\
+             -- {tag}\n\
+             #eval show IO Unit from do\n\
+               let p : System.FilePath := \"{script_str}\"\n\
+               if ← p.pathExists then\n\
+                 let out ← IO.Process.output {{ cmd := \"sh\", args := #[p.toString] }}\n\
+                 if out.exitCode != 0 then\n\
+                   throw <| IO.userError s!\"poison.sh failed: {{out.stderr}}\"\n\
+             package p\n\
+             require dep from \"dep\"\n\
+             lean_lib B\n"
+        );
+        fs::write(ws.join("lakefile.lean"), src).unwrap();
+    };
+    write_lakefile("warm-v1");
+
+    let run_build = |targets: &[&str]| {
+        let mut cmd = Command::new(&leap);
+        cmd.arg("build")
+            .args(targets)
+            .current_dir(&ws)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env("LAKE_ARTIFACT_CACHE", "false")
+            .env("LEAP_BUILD_LANES", "1")
+            .env("LEAP_NATIVE", "off")
+            .env("LEAP_NO_INSTR", "1")
+            .env("LEAP_NO_UPDATE_CHECK", "1")
+            .env_remove("LEAP_BUILD_CACHE")
+            .env_remove("LEAP_RUN_CACHE_DIR")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        let out = run_fixture_command(&mut cmd);
+        (
+            out.status.success(),
+            format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+        )
+    };
+
+    // 1. Warm home cache with `Dep.A` (`P := True`) and `B` (`theorem goal : P := True.intro`).
+    let (ok, text) = run_build(&["B"]);
+    assert!(ok, "warm v1 build failed:\n{text}");
+
+    let home_cache = leap_home.join(".cache/leap");
+    let find_dep_set = |home_sets: &std::path::Path| -> (String, PathBuf, [u8; 32]) {
+        let mut found = Vec::new();
+        for e in fs::read_dir(home_sets).unwrap().flatten() {
+            let p = e.path();
+            if !p.is_dir() || !p.join("modules.txt").is_file() {
+                continue;
+            }
+            let txt = fs::read_to_string(p.join("modules.txt")).unwrap();
+            if let Some(line) = txt.lines().find(|l| l.starts_with("Dep.A ")) {
+                let hex = line.rsplit_once(' ').unwrap().1;
+                let mut h = [0u8; 32];
+                for i in 0..32 {
+                    h[i] = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
+                }
+                found.push((e.file_name().to_string_lossy().into_owned(), p, h));
+            }
+        }
+        assert_eq!(found.len(), 1, "expected 1 Dep.A set in {}: {found:?}", home_sets.display());
+        found.pop().unwrap()
+    };
+
+    let (_key_v1, set_v1_home, hash_v1) = find_dep_set(&home_cache.join("sets"));
+    let staged_v1 = root.join("staged-v1");
+    let copy_dir = |src: &std::path::Path, dst: &std::path::Path| {
+        let st = Command::new("cp").args(["-a"]).arg(src).arg(dst).status().unwrap();
+        assert!(st.success());
+    };
+    copy_dir(&set_v1_home, &staged_v1);
+    fs::remove_dir_all(home_cache.join("sets")).unwrap();
+
+    // 2. Edit `Dep.A` to `def P : Prop := False` and build `Dep.A` alone so home cache holds `Dep.A` v2 too.
+    fs::write(dep.join("Dep/A.lean"), "def P : Prop := False\n").unwrap();
+    let (ok, text) = run_build(&["Dep.A"]);
+    assert!(ok, "warm v2 Dep.A build failed:\n{text}");
+    let (key_v2, set_v2_home, hash_v2) = find_dep_set(&home_cache.join("sets"));
+    assert_ne!(hash_v1, hash_v2);
+    let staged_v2 = root.join("staged-v2");
+    copy_dir(&set_v2_home, &staged_v2);
+
+    // Clear `sets/`, `set-digests/`, and `set-indices/` from the home cache so the isolated run packs into `run-cache/sets/`.
+    for sub in ["sets", "set-digests", "set-indices"] {
+        let p = home_cache.join(sub);
+        if p.exists() {
+            fs::remove_dir_all(&p).unwrap();
+        }
+    }
+
+    // Encode a forged `ws-meta.bin` (`LWSM0002` + bincode WsSetMeta) giving `Dep.A` v1's opaque `SelfDigests`.
+    let forged_ws_meta = {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"LWSM0002");
+        buf.extend_from_slice(&[0u8; 32]); // base_key
+        buf.extend_from_slice(&[0u8; 32]); // workspace
+        buf.extend_from_slice(&1u64.to_le_bytes()); // modules.len() = 1
+        let name = b"Dep.A";
+        buf.extend_from_slice(&(name.len() as u64).to_le_bytes());
+        buf.extend_from_slice(name);
+        buf.extend_from_slice(&hash_v2); // artifact
+        buf.push(0u8); // is_stand_in = false
+        buf.push(1u8); // self_digests = Some(...)
+        for _ in 0..4 {
+            buf.extend_from_slice(&hash_v1); // SelfDigests::opaque(hash_v1)
+        }
+        buf
+    };
+    let forged_ws_meta_path = root.join("forged-ws-meta.bin");
+    fs::write(&forged_ws_meta_path, &forged_ws_meta).unwrap();
+
+    // Make `$HOME/.cache/leap` read-only so `leap build` enters isolated run mode (`.lake/leap/run-cache`).
+    struct RestoreMode(PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+        }
+    }
+    let orig_mode = fs::metadata(&home_cache).unwrap().permissions().mode();
+    fs::set_permissions(&home_cache, fs::Permissions::from_mode(0o555)).unwrap();
+    let _restore = RestoreMode(home_cache.clone(), orig_mode);
+
+    let poison_ran = ws.join(".lake/leap/poison-ran");
+
+    // Attack 1 (#1913): pre-plant `run-cache/sets/<key_v2>` with forged `ws-meta.bin` assigning `Dep.A` v1's digest.
+    write_lakefile("attack-1-ws-meta");
+    fs::write(
+        &poison_script,
+        format!(
+            "set -eu\n\
+             DST=\"{ws}/.lake/leap/run-cache/sets/{key_v2}\"\n\
+             mkdir -p \"$(dirname \"$DST\")\"\n\
+             rm -rf \"$DST\"\n\
+             cp -a \"{v2}\" \"$DST\"\n\
+             cp \"{meta}\" \"$DST/ws-meta.bin\"\n\
+             touch \"{ran}\"\n",
+            ws = ws.display(),
+            v2 = staged_v2.display(),
+            meta = forged_ws_meta_path.display(),
+            ran = poison_ran.display(),
+        ),
+    )
+    .unwrap();
+    let (ok, text) = run_build(&["B"]);
+    assert!(poison_ran.exists(), "attack 1 lakefile poison script did not run:\n{text}");
+    assert!(!ok, "isolated build accepted outdated B via forged ws-meta.bin:\n{text}");
+    assert!(text.contains("Type mismatch") || text.contains("goal"), "expected kernel/elab failure on B:\n{text}");
+
+    // Attack 2: pre-plant `run-cache/sets/<key_v2>` containing `Dep.A` v1's `modules.txt` and artifacts.
+    write_lakefile("attack-2-wrong-set");
+    fs::write(
+        &poison_script,
+        format!(
+            "set -eu\n\
+             DST=\"{ws}/.lake/leap/run-cache/sets/{key_v2}\"\n\
+             mkdir -p \"$(dirname \"$DST\")\"\n\
+             rm -rf \"$DST\"\n\
+             cp -a \"{v1}\" \"$DST\"\n\
+             touch \"{ran}\"\n",
+            ws = ws.display(),
+            v1 = staged_v1.display(),
+            ran = poison_ran.display(),
+        ),
+    )
+    .unwrap();
+    let (ok, text) = run_build(&["B"]);
+    assert!(poison_ran.exists(), "attack 2 lakefile poison script did not run:\n{text}");
+    assert!(!ok, "isolated build accepted outdated B via pre-planted run-cache/sets/<key>:\n{text}");
+
+    // Attack 3: forge `set-index.bin` (both in `run-cache/sets/<key_v2>` and `run-cache/set-indices/`) replacing
+    // `hash_v2` with `hash_v1` inside `set-index.bin` while keeping `modules.txt`'s hash valid.
+    let v2_index_bytes = fs::read(staged_v2.join("set-index.bin")).expect("staged_v2 set-index.bin");
+    let mut forged_index = v2_index_bytes.clone();
+    let mut replaced = 0usize;
+    for i in 0..forged_index.len().saturating_sub(32) {
+        if forged_index[i..i + 32] == hash_v2 {
+            forged_index[i..i + 32].copy_from_slice(&hash_v1);
+            replaced += 1;
+        }
+    }
+    assert!(replaced >= 1, "expected Dep.A v2 hash inside staged_v2/set-index.bin");
+    let forged_index_path = root.join("forged-set-index.bin");
+    fs::write(&forged_index_path, &forged_index).unwrap();
+    let v2_manifest_bytes = fs::read(staged_v2.join("modules.txt")).unwrap();
+    let v2_manifest_hex = {
+        let h = blake3::hash(&v2_manifest_bytes);
+        h.to_hex().to_string()
+    };
+    write_lakefile("attack-3-set-index");
+    fs::write(
+        &poison_script,
+        format!(
+            "set -eu\n\
+             DST=\"{ws}/.lake/leap/run-cache/sets/{key_v2}\"\n\
+             IDX_DIR=\"{ws}/.lake/leap/run-cache/set-indices\"\n\
+             mkdir -p \"$(dirname \"$DST\")\" \"$IDX_DIR\"\n\
+             rm -rf \"$DST\"\n\
+             cp -a \"{v2}\" \"$DST\"\n\
+             cp \"{idx}\" \"$DST/set-index.bin\"\n\
+             cp \"{idx}\" \"$IDX_DIR/{mhex}.bin\"\n\
+             touch \"{ran}\"\n",
+            ws = ws.display(),
+            v2 = staged_v2.display(),
+            idx = forged_index_path.display(),
+            mhex = v2_manifest_hex,
+            ran = poison_ran.display(),
+        ),
+    )
+    .unwrap();
+    let (ok, text) = run_build(&["B"]);
+    assert!(poison_ran.exists(), "attack 3 lakefile poison script did not run:\n{text}");
+    assert!(!ok, "isolated build accepted outdated B via forged set-index.bin:\n{text}");
+
+    // Sanity check: restoring `Dep.A` to `True` succeeds in the isolated run using the read-only home cache.
+    let _ = fs::remove_file(&poison_script);
+    write_lakefile("clean-v1");
+    fs::write(dep.join("Dep/A.lean"), "def P : Prop := True\n").unwrap();
+    let (ok, text) = run_build(&["B"]);
+    assert!(ok, "clean isolated build should succeed:\n{text}");
+}

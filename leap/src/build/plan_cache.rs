@@ -1994,6 +1994,9 @@ pub fn lookup(entry: &Path, given: &[(&str, String)]) -> Option<Plan> {
 /// Like [`lookup`], also returning the BLAKE3 hash of the cached `plan.json` bytes so later targeted refreshes
 /// ([`refresh_file`]) can verify the entry still holds the same plan.
 pub(crate) fn lookup_with_hash(entry: &Path, given: &[(&str, String)]) -> Option<(Plan, [u8; 32])> {
+    if !crate::elab::lean_meta::trusts_run_cache() {
+        return None;
+    }
     let plans = entry.parent()?;
     if !plans.is_dir() {
         return None;
@@ -2072,6 +2075,9 @@ pub fn lookup_for_file(
     given: &[(&str, String)],
     skip_keys: &[&str],
 ) -> Option<Plan> {
+    if !crate::elab::lean_meta::trusts_run_cache() {
+        return None;
+    }
     if !plans.is_dir() {
         return None;
     }
@@ -2404,6 +2410,9 @@ pub(crate) fn lookup_rows_with_snapshot(
     entry: &Path,
     given: &[(&str, String)],
 ) -> Option<(serde_json::Map<String, serde_json::Value>, Observed, Snapshot)> {
+    if !crate::elab::lean_meta::trusts_run_cache() {
+        return None;
+    }
     let dir = entry.parent()?;
     if !dir.is_dir() {
         return None;
@@ -2492,6 +2501,9 @@ pub fn lookup_value_with_observed(entry: &Path, given: &[(&str, String)]) -> Opt
 /// observations (e.g. adding scanned headers on top of a workspace catalog) can reuse the pre-resolution snapshot
 /// without re-reading configuration files or absorbing edits made during scanning.
 pub(crate) fn lookup_value_with_snapshot(entry: &Path, given: &[(&str, String)]) -> Option<(Vec<u8>, Observed, Snapshot)> {
+    if !crate::elab::lean_meta::trusts_run_cache() {
+        return None;
+    }
     let dir = entry.parent()?;
     if !dir.is_dir() {
         return None;

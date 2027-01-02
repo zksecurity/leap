@@ -26,11 +26,23 @@ fn mapped(file: &File) -> std::io::Result<Mmap> {
 /// Read the exact index of this snapshot prefix. Its source-file identities and binary build identity
 /// invalidate the disk cache without reading the source tables on a warm load.
 pub(super) fn load(dir: &Path, nodes: usize) -> (&'static [Info], &'static [u32], &'static [u16]) {
-    let cache = crate::elab::lean_meta::cache_dir().join("term-index");
-    load_cached(dir, nodes, &cache)
+    let read_cache = crate::elab::lean_meta::trusted_cache_dir().join("term-index");
+    let write_cache = crate::elab::lean_meta::trusts_run_cache()
+        .then(|| crate::elab::lean_meta::cache_dir().join("term-index"));
+    load_cached_in(dir, nodes, &read_cache, write_cache.as_deref())
 }
 
+#[cfg(test)]
 fn load_cached(dir: &Path, nodes: usize, cache: &Path) -> (&'static [Info], &'static [u32], &'static [u16]) {
+    load_cached_in(dir, nodes, cache, Some(cache))
+}
+
+fn load_cached_in(
+    dir: &Path,
+    nodes: usize,
+    read_cache: &Path,
+    write_cache: Option<&Path>,
+) -> (&'static [Info], &'static [u32], &'static [u16]) {
     if nodes == 0 {
         return (&[], &[], &[]);
     }
@@ -50,13 +62,14 @@ fn load_cached(dir: &Path, nodes: usize, cache: &Path) -> (&'static [Info], &'st
     header[128..SOURCE].copy_from_slice(env!("LEAP_BUILD_ID").as_bytes());
     header[SOURCE..SOURCE + 2].copy_from_slice(&(source.len() as u16).to_le_bytes());
     header[SOURCE + 2..][..source.len()].copy_from_slice(source);
-    let path = cache.join(format!("{}.bin", blake3::hash(&header)));
+    let file_name = format!("{}.bin", blake3::hash(&header));
+    let read_path = read_cache.join(&file_name);
     let split = |index: Mmap| {
         let (table, properties) = Box::leak(Box::new(index))[HEADER..].split_at(table_meta.len() as usize);
         (bytemuck::cast_slice(table), bytemuck::cast_slice(properties))
     };
     // One that can't be read is made again.
-    let (table, properties) = cached(&path, &header, table_meta.len() + nodes as u64 * 2).ok().flatten().map(split).unwrap_or_else(|| {
+    let (table, properties) = cached(&read_path, &header, table_meta.len() + nodes as u64 * 2).ok().flatten().map(split).unwrap_or_else(|| {
         let raw = mapped(&table_file).expect("map dependency term table");
         let raw: &[u32] = bytemuck::cast_slice(&raw);
         let infos = mapped(&info_file).expect("map dependency term info");
@@ -76,17 +89,21 @@ fn load_cached(dir: &Path, nodes: usize, cache: &Path) -> (&'static [Info], &'st
         // Ordinary traversals need only the flags and binder range, not the hash. A sentinel
         // refers to the full word in info.bin for expressions with a large binder range.
         let properties = |infos: &[Info]| infos.iter().map(|i| u16::try_from(i.data).unwrap_or(u16::MAX)).collect::<Vec<u16>>();
-        let write = || replace_with(&path, |out| {
-            out.write_all(&header)?;
-            out.write_all(bytemuck::cast_slice(&encoded))?;
-            for chunk in info.chunks(8192) { out.write_all(bytemuck::cast_slice(&properties(chunk)))?; }
-            // Map the file we wrote before publication. Concurrent builders can publish this key independently.
-            mapped(out)
-        });
-        // Each snapshot a build or test run makes and removes would otherwise leave its index (hundreds of MB) behind.
-        let _ = sweep(cache);
-        let written = if skip_cache_writes() { None } else {
-            std::fs::create_dir_all(cache).and_then(|()| write()).map_err(|e| cache_failure(&path, e)).ok()
+        let written = match write_cache {
+            Some(cache) if !skip_cache_writes() => {
+                let path = cache.join(&file_name);
+                let write = || replace_with(&path, |out| {
+                    out.write_all(&header)?;
+                    out.write_all(bytemuck::cast_slice(&encoded))?;
+                    for chunk in info.chunks(8192) { out.write_all(bytemuck::cast_slice(&properties(chunk)))?; }
+                    // Map the file we wrote before publication. Concurrent builders can publish this key independently.
+                    mapped(out)
+                });
+                // Each snapshot a build or test run makes and removes would otherwise leave its index (hundreds of MB) behind.
+                let _ = sweep(cache);
+                std::fs::create_dir_all(cache).and_then(|()| write()).map_err(|e| cache_failure(&path, e)).ok()
+            }
+            _ => None,
         };
         match written {
             Some(index) => split(index),

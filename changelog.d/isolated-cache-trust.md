@@ -1,0 +1,1 @@
+- In runs with a read-only home cache, Leap ignores project-writable cache sidecars and directories (`ws-meta.bin`, `set-index.bin`, `stand-in-modules.txt`, `sets/`, `ws-sets/`, `waiting/`, `plans/`, `startup/`, `term-index/`, `lake-config/`, and dependency memos), reading cached metadata only from read-only roots ([#1913](https://github.com/zksecurity/leap/issues/1913)).
