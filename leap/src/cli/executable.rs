@@ -2752,7 +2752,7 @@ impl Programs {
                         }
                     } else {
                         std::fs::create_dir_all(file.parent().expect("executable parent"))
-                            .unwrap_or_else(|e| fail(&e.to_string()));
+                            .unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
                         publish_direct_program(&program, file)
                             .unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
                     }
@@ -2777,7 +2777,7 @@ impl Programs {
                         return false;
                     }
                     std::fs::create_dir_all(file.parent().expect("executable parent"))
-                        .unwrap_or_else(|e| fail(&e.to_string()));
+                        .unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
                     super::publish_file(file, |tmp| {
                         let mut input = std::fs::File::open(&program)?;
                         let mut output = std::fs::File::create_new(tmp)?;

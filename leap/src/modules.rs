@@ -2238,10 +2238,12 @@ impl Modules {
                     &modules.adopted,
                     &modules.adopted_bits,
                 );
-                // A pruning process may have removed the directory meanwhile: the next process then reads the modules again.
-                match crate::env::replace(path, &flat_bytes) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    r => r.unwrap_or_else(|e| panic!("{}: {e}", path.display())),
+                // Without it the next process reads the modules again, as when a pruning process removed the directory meanwhile.
+                if !crate::build::output::skip_cache_writes() {
+                    match crate::env::replace(path, &flat_bytes) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => crate::build::output::cache_failure(path, e),
+                        _ => {}
+                    }
                 }
                 modules
             }

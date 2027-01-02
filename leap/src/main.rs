@@ -1,4 +1,6 @@
 use leap_elab::artifact;
+#[macro_use]
+mod prints;
 mod build;
 mod cli;
 mod commands;

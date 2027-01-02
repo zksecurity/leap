@@ -1,0 +1,1 @@
+- Comparing a record with a changed copy of it no longer takes time exponential in the number of changes one after another, when each makes its fields from several fields of the record before ([#1854](https://github.com/zksecurity/leap/issues/1854)). Stock Lean takes that time too.

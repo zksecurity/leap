@@ -594,6 +594,11 @@ pub(super) struct Resumed {
     tasks: Obj<Tasks>,
 }
 
+impl Resumed {
+    pub(super) fn log(&self) -> Obj<lean::MessageLog> { self.messages.clone() }
+    pub(super) fn tasks(&self) -> Obj<Tasks> { self.tasks.clone() }
+}
+
 /// The message log and snapshot tasks Lean code running now starts from.
 pub(super) fn current_logs<C: Core>(rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<Resumed> {
     Ok(Resumed { messages: current(rt)?, tasks: current_snapshot_tasks(rt)? })

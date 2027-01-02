@@ -1024,7 +1024,7 @@ impl Cache {
         let prefix_fns = base.map_or(0, |b| b.fns);
         debug_assert_eq!(rt.fns.len(), prefix_fns);
         let Some((sig_hash, sig_len)) =
-            write_sidecar_parts(&self.path, "ir-signatures", &[base.map_or(&[][..], |b| b.signatures), &scanned.signatures])?
+            write_sidecar_parts(&self.path, "ir-signatures", &[base.map_or(&[][..], |b| b.signatures), &scanned.signatures])
         else {
             return Ok(None);
         };
@@ -1155,34 +1155,34 @@ impl Cache {
                 encode_flat_row(&mut new_rows_bytes, name, declaration, binding, sig);
             }
         }
-        let Some(signatures) = write_sidecar_parts(&self.path, "ir-signatures", &[prefix_sig, &new_packed])? else {
+        let Some(signatures) = write_sidecar_parts(&self.path, "ir-signatures", &[prefix_sig, &new_packed]) else {
             return Ok(None);
         };
         drop(new_packed);
         let mut registered_ids = base.map_or_else(Vec::new, |b| b.registered_ids.to_vec());
         let rows_file = if rt.fns.changed_is_empty() {
-            let Some(file) = write_sidecar_parts(&self.path, "ir-rows", &[prefix_rows, &new_rows_bytes])? else {
+            let Some(file) = write_sidecar_parts(&self.path, "ir-rows", &[prefix_rows, &new_rows_bytes]) else {
                 return Ok(None);
             };
             file
         } else {
             let patched_prefix;
             (patched_prefix, registered_ids) = patch_rows(rt, prefix_rows, registered_ids)?;
-            let Some(file) = write_sidecar_parts(&self.path, "ir-rows", &[&patched_prefix, &new_rows_bytes])? else {
+            let Some(file) = write_sidecar_parts(&self.path, "ir-rows", &[&patched_prefix, &new_rows_bytes]) else {
                 return Ok(None);
             };
             file
         };
         drop(new_rows_bytes);
         registered_ids.extend(added_registered_ids);
-        let Some(hashes_file) = write_sidecar_parts(&self.path, "ir-hashes", &[prefix_hashes, &new_hashes_bytes])? else {
+        let Some(hashes_file) = write_sidecar_parts(&self.path, "ir-hashes", &[prefix_hashes, &new_hashes_bytes]) else {
             return Ok(None);
         };
         let slots_file = {
             let (slots_bytes, slots_id_mask) = FunctionIndex::extended_bytes(
                 base.map(|b| (b.slots, b.slots_id_mask)), prefix_fns, prefix_hashes, &new_hashes, &new_hashes_bytes,
             );
-            let Some((hash, len)) = write_sidecar_parts(&self.path, "ir-slots", &[&slots_bytes])? else {
+            let Some((hash, len)) = write_sidecar_parts(&self.path, "ir-slots", &[&slots_bytes]) else {
                 return Ok(None);
             };
             (hash, len, slots_id_mask)
@@ -1218,15 +1218,9 @@ impl Cache {
             file.write_all(&payload)?;
             std::fs::rename(&tmp, &self.path)
         };
-        match write() {
-            // A pruning process may have removed the directory meanwhile: the next process then links the images again.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => {
-                let _ = std::fs::remove_file(tmp);
-                return Err(e.into());
-            }
-            Ok(()) => {}
-        }
+        // A pruning process may have removed the directory meanwhile, or the disk is full: the next process then links the
+        // images again.
+        if write().is_err() { let _ = std::fs::remove_file(tmp); }
         Ok(Some(dir))
     }
 }
@@ -1268,7 +1262,9 @@ fn sidecar_path_beside(dir_path: &std::path::Path, prefix: &str, hash: &[u8; 32]
     dir_path.with_file_name(format!("{prefix}-{name}.bin"))
 }
 
-fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]) -> Result<Option<([u8; 32], u64)>, Error> {
+/// Write a sidecar of `parts` beside `dir_path`, unless it is there: its hash and length. `None` when it can't be written, as in a
+/// directory that a pruning process removed, or on a full disk.
+fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]) -> Option<([u8; 32], u64)> {
     let mut hasher = blake3::Hasher::new();
     let mut len = 0u64;
     for part in parts {
@@ -1277,7 +1273,7 @@ fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]
     }
     let hash = *hasher.finalize().as_bytes();
     let path = sidecar_path_beside(dir_path, prefix, &hash);
-    if !path.exists() {
+    if !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == len) {
         let tmp = path.with_extension(format!("{}.tmp", leap_sys::fs::unique_name()));
         let write = || -> io::Result<()> {
             let mut file = std::fs::File::create(&tmp)?;
@@ -1286,18 +1282,16 @@ fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]
                     file.write_all(part)?;
                 }
             }
+            // A full disk can show only here.
+            file.sync_data()?;
             std::fs::rename(&tmp, &path)
         };
-        match write() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => {
-                let _ = std::fs::remove_file(tmp);
-                return Err(e.into());
-            }
-            Ok(()) => {}
+        if write().is_err() {
+            let _ = std::fs::remove_file(tmp);
+            return None;
         }
     }
-    Ok(Some((hash, len)))
+    Some((hash, len))
 }
 
 /// Map a content-addressed read-only sidecar file of exact length `len` for the process.

@@ -4753,6 +4753,7 @@ const TRUST_TAG_COMMITTED: u8 = 3;
 /// kernel worker restart and are shared with isolated `from_sources` kernel workers in the same build.
 struct TrustLog {
     file: std::fs::File,
+    path: std::path::PathBuf,
     read_offset: u64,
 }
 
@@ -4787,7 +4788,7 @@ impl TrustLog {
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)
             .map_err(|e| format!("open kernel trust log {}: {e}", path.display()))?;
-        Ok(Self { file, read_offset: 0 })
+        Ok(Self { file, path: path.to_owned(), read_offset: 0 })
     }
 
     fn try_with_exclusive_lock<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
@@ -4823,7 +4824,10 @@ impl TrustLog {
             .map_err(|e| format!("stat kernel trust log: {e}"))?
             .len();
         if let Err(e) = self.file.write_all(record) {
-            if let Err(se) = self.file.set_len(prev_len) {
+            let rollback = self.file.set_len(prev_len);
+            // Another kernel would meet the same disk.
+            crate::build::output::fail_if_supervised(&format!("write kernel trust log {}: {e}", self.path.display()));
+            if let Err(se) = rollback {
                 return Err(format!("write kernel trust log: {e} (rollback set_len failed: {se})"));
             }
             return Err(format!("write kernel trust log: {e}"));
@@ -4934,7 +4938,11 @@ impl TrustState {
     fn from_env() -> Self {
         let mut state = match std::env::var_os("LEAP_KERNEL_TRUST_LOG") {
             Some(path) => Self::with_log(std::path::Path::new(&path))
-                .unwrap_or_else(|e| panic!("{e}")),
+                .unwrap_or_else(|e| {
+                    // Another kernel would meet the same disk.
+                    crate::build::output::fail_if_supervised(&e);
+                    panic!("{e}")
+                }),
             None => Self::new(),
         };
         if let Some(store) = std::env::var_os("LEAP_KERNEL_TRUSTED_STORE") {
@@ -12594,7 +12602,7 @@ mod tests {
         // 1. Injected write failure (read-only fd): LoadAndReplayBootstrap fails in commit_bootstrap_sections,
         //    does NOT grant local trust in `committed`, resets kernel, and leaves the journal clean.
         let mut ts = TrustState::new();
-        ts.log = Some(TrustLog { file: std::fs::File::open(&log_path).unwrap(), read_offset: 0 });
+        ts.log = Some(TrustLog { file: std::fs::File::open(&log_path).unwrap(), path: log_path.clone(), read_offset: 0 });
         assert!(ts.mark_started().is_err(), "failed STARTED write must return Err");
         assert!(!ts.build_started, "failed STARTED write must not set build_started locally");
         let trust = std::sync::Mutex::new(ts);
@@ -12637,7 +12645,7 @@ mod tests {
 
         // 2. Real ENOSPC via /dev/full on try_append_atomic fails closed.
         if let Ok(full_file) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/full") {
-            let mut full_log = TrustLog { file: full_file, read_offset: 0 };
+            let mut full_log = TrustLog { file: full_file, path: "/dev/full".into(), read_offset: 0 };
             assert!(full_log.try_append_atomic(&[TRUST_TAG_STARTED]).is_err());
         }
 
@@ -12662,7 +12670,7 @@ mod tests {
         let ro_log_cached = dir.join("ro-cached.log");
         std::fs::write(&ro_log_cached, b"").unwrap();
         let mut ts_cached = TrustState::new();
-        ts_cached.log = Some(TrustLog { file: std::fs::File::open(&ro_log_cached).unwrap(), read_offset: 0 });
+        ts_cached.log = Some(TrustLog { file: std::fs::File::open(&ro_log_cached).unwrap(), path: ro_log_cached.clone(), read_offset: 0 });
         let trust_cached = std::sync::Mutex::new(ts_cached);
         let mut cached_reqs = Vec::new();
         send(&mut cached_reqs, &Request::RegisterModule { index: 0, name: "M0".into() }).unwrap();
@@ -12682,7 +12690,7 @@ mod tests {
         let mut ts_commit = TrustState::new();
         ts_commit.build_started = true;
         ts_commit.begun.insert(0);
-        ts_commit.log = Some(TrustLog { file: std::fs::File::open(&ro_log_commit).unwrap(), read_offset: 0 });
+        ts_commit.log = Some(TrustLog { file: std::fs::File::open(&ro_log_commit).unwrap(), path: ro_log_commit.clone(), read_offset: 0 });
         let trust_commit = std::sync::Mutex::new(ts_commit);
         let mut commit_reqs = Vec::new();
         send(&mut commit_reqs, &Request::RegisterModule { index: 0, name: "M0".into() }).unwrap();

@@ -98,6 +98,46 @@ fn path_stamp_key(path: &Path) -> Hash {
     *blake3::hash(path.as_os_str().as_encoded_bytes()).as_bytes()
 }
 
+/// The digest of a module's source `bytes` as a module's key has it, with `\n` for each `\r\n`, as Lean reads the file and Lake hashes it: a
+/// checkout with the line endings of Windows is of the same sources.
+pub(crate) fn source_digest(bytes: &[u8]) -> Hash {
+    if memchr::memmem::find(bytes, b"\r\n").is_none() { return *blake3::hash(bytes).as_bytes(); }
+    let mut hasher = blake3::Hasher::new();
+    let mut from = 0;
+    for at in memchr::memmem::find_iter(bytes, b"\r\n") {
+        hasher.update(&bytes[from..at]);
+        from = at + 1;
+    }
+    *hasher.update(&bytes[from..]).finalize().as_bytes()
+}
+
+/// Which digest of a file is asked for.
+#[derive(Clone, Copy, PartialEq)]
+enum DigestOf {
+    /// Its bytes.
+    File,
+    /// [`source_digest`].
+    Source,
+}
+
+impl DigestOf {
+    fn read(self, path: &Path) -> Option<Hash> {
+        match self {
+            DigestOf::File => file_digest(path),
+            DigestOf::Source => std::fs::read(path).ok().map(|bytes| source_digest(&bytes)),
+        }
+    }
+
+    /// The key of its stamp: the two digests of a file have one each.
+    fn stamp_key(self, path: &Path) -> Hash {
+        let key = path_stamp_key(path);
+        match self {
+            DigestOf::File => key,
+            DigestOf::Source => *blake3::hash(&key).as_bytes(),
+        }
+    }
+}
+
 /// Settled `(lstat, stat) -> blake3` verification cache persisted per workspace under
 /// `~/.cache/leap/file-stamps/<ws_hash>.bin`. Keys are BLAKE3 hashes of paths stored in a single
 /// sorted flat `Vec<StampEntry>` (zero per-entry heap allocations) so loading, binary search, and
@@ -133,9 +173,9 @@ impl FileStampStore {
             .map(|idx| self.loaded[idx].file)
     }
 
-    fn digest_for_file(&self, path: &Path) -> Option<Hash> {
+    fn digest_for_file(&self, path: &Path, of: DigestOf) -> Option<Hash> {
         let (cur_lstat, cur_stat) = crate::build::plan_cache::file_stamps(path)?;
-        let key = path_stamp_key(path);
+        let key = of.stamp_key(path);
         if let Some(rec) = self.lookup_loaded(&key)
             && rec.lstat == cur_lstat
             && rec.stat == cur_stat
@@ -150,7 +190,7 @@ impl FileStampStore {
             return Some(rec.hash);
         }
         let before = crate::build::plan_cache::now();
-        let actual = file_digest(path)?;
+        let actual = of.read(path)?;
         if cur_stat.settled(before)
             && cur_lstat.settled(before)
             && crate::build::plan_cache::file_stamps(path) == Some((cur_lstat, cur_stat))
@@ -165,7 +205,7 @@ impl FileStampStore {
     #[cfg(test)]
     fn verify_blake3(&self, path: &Path, expected_hex: &str) -> bool {
         let Ok(expected) = crate::artifact::of_hex(expected_hex) else { return false };
-        self.digest_for_file(path).is_some_and(|actual| actual == expected)
+        self.digest_for_file(path, DigestOf::File).is_some_and(|actual| actual == expected)
     }
 
     fn flush(&self) {
@@ -230,6 +270,8 @@ pub(crate) struct UserCache {
     index: PathBuf,
     modules: PathBuf,
     stamps_dir: Option<PathBuf>,
+    /// Whether the stamps of the files that it verifies go there.
+    keeps_stamps: bool,
     file_stamps: RwLock<Option<FileStampStore>>,
     /// The index of an archive being admitted, read where the cache's own has no entry ([`UserCache::with_staged`]).
     staged: Option<PathBuf>,
@@ -710,9 +752,16 @@ pub(crate) struct CandidateEntry {
     stand_in: Option<bool>,
     sealed: Option<std::sync::Arc<Sealed>>,
     pub(crate) self_digests: Option<crate::build::interface::SelfDigests>,
+    /// Whether it is taken as its publisher built it ([`published_key`]).
+    as_published: bool,
 }
 
 impl CandidateEntry {
+    /// Whether it is of files that may be others here.
+    fn has_conditions(&self) -> bool {
+        !self.stock_files.is_empty() || self.reads.iter().any(|read| !self.as_published || !matches!(read, RawReadItem::Obj(read) if read.kind.as_deref() == Some("cwd")))
+    }
+
     /// Whether validating this candidate can consult the workspace's `FileStampStore` (`verify_blake3`).
     pub(crate) fn needs_file_stamps(&self) -> bool {
         !self.stock_files.is_empty()
@@ -852,13 +901,23 @@ impl UserCache {
         UserCache::open_in(crate::elab::lean_meta::cache_dir(), crate::elab::lean_meta::cache_base_dir())
     }
 
+    /// The user's cache for lookups that leave nothing in it, not even a directory, and say nothing.
+    pub(crate) fn to_look() -> UserCache {
+        UserCache::at(crate::elab::lean_meta::cache_dir(), crate::elab::lean_meta::cache_base_dir(), false)
+    }
+
     /// The cache in `root`, its entries looked up in `base` instead when a run caches apart from its read-only home cache.
     pub(crate) fn open_in(root: PathBuf, base: Option<PathBuf>) -> UserCache {
-        let (store, index, modules, stamps_dir) = (root.join("artifacts"), root.join("index"), root.join("modules"), root.join("file-stamps"));
-        for dir in [&store, &index, &modules] {
+        let cache = UserCache::at(root, base, true);
+        for dir in [&cache.store, &cache.index, &cache.modules] {
             if output::skip_cache_writes() { break; }
             if let Err(e) = std::fs::create_dir_all(dir) { output::cache_failure(dir, e); }
         }
+        cache
+    }
+
+    fn at(root: PathBuf, base: Option<PathBuf>, keeps_stamps: bool) -> UserCache {
+        let (store, index, modules, stamps_dir) = (root.join("artifacts"), root.join("index"), root.join("modules"), root.join("file-stamps"));
         // A run that caches in its workspace finds entries in the read-only home cache alone, and keeps no file stamps:
         // what it records lands in its own cache, which the project could have written, and is never looked up.
         let stamps_dir = base.is_none().then_some(stamps_dir);
@@ -871,6 +930,7 @@ impl UserCache {
             index,
             modules,
             stamps_dir,
+            keeps_stamps,
             file_stamps: RwLock::new(None),
             staged: None,
             headers: None,
@@ -953,7 +1013,7 @@ impl UserCache {
     /// Persist any newly verified settled stamps and drop the in-memory stamp table (e.g. before `fork()`).
     pub(crate) fn flush_and_release_stamps(&self) {
         let store = self.file_stamps.write().ok().and_then(|mut w| w.take());
-        if let Some(store) = store {
+        if let Some(store) = store.filter(|_| self.keeps_stamps) {
             store.flush();
         }
     }
@@ -968,12 +1028,12 @@ impl UserCache {
         std::fs::read_dir(&self.read_index).ok().and_then(|mut it| it.next()).is_some()
     }
 
-    fn digest_for_file(&self, path: &Path, canon_ws: Option<&Path>) -> Option<Hash> {
+    fn digest_for_file(&self, path: &Path, of: DigestOf, canon_ws: Option<&Path>) -> Option<Hash> {
         if let (Some(dir), Some(ws)) = (&self.stamps_dir, canon_ws) {
             if let Ok(guard) = self.file_stamps.read()
                 && let Some(store) = guard.as_ref()
             {
-                return store.digest_for_file(path);
+                return store.digest_for_file(path, of);
             }
             if let Ok(mut w) = self.file_stamps.write()
                 && w.is_none()
@@ -983,15 +1043,15 @@ impl UserCache {
             if let Ok(guard) = self.file_stamps.read()
                 && let Some(store) = guard.as_ref()
             {
-                return store.digest_for_file(path);
+                return store.digest_for_file(path, of);
             }
         }
         std::fs::metadata(path).ok().filter(|m| m.is_file())?;
-        file_digest(path)
+        of.read(path)
     }
 
     fn verify_blake3_hash(&self, path: &Path, expected: &Hash, canon_ws: Option<&Path>) -> bool {
-        self.digest_for_file(path, canon_ws).is_some_and(|actual| actual == *expected)
+        self.digest_for_file(path, DigestOf::File, canon_ws).is_some_and(|actual| actual == *expected)
     }
 
     fn verify_blake3(&self, path: &Path, expected_hex: &str, canon_ws: Option<&Path>) -> bool {
@@ -1011,21 +1071,15 @@ impl UserCache {
         native_key: Option<&str>,
         canon_ws: &Path,
     ) -> Option<Hash> {
-        self.module_and_source_key(path, base, module, settings, native_key, canon_ws).map(|(_, key)| key)
+        let source_digest = self.digest_for_file(path, DigestOf::Source, Some(canon_ws))?;
+        Some(Self::module_key_with_natives_from_digest(base, module, &source_digest, settings, native_key))
     }
 
-    /// The digest of the source `path`, and [`Self::module_key_for_file`] of it.
-    pub(crate) fn module_and_source_key(
-        &self,
-        path: &Path,
-        base: &Hash,
-        module: &str,
-        settings: &str,
-        native_key: Option<&str>,
-        canon_ws: &Path,
-    ) -> Option<(Hash, Hash)> {
-        let source_digest = self.digest_for_file(path, Some(canon_ws))?;
-        Some((source_digest, Self::module_key_with_natives_from_digest(base, module, &source_digest, settings, native_key)))
+    /// The digest of the file `path` of the source, and [`Self::module_key_for_file`] of it.
+    pub(crate) fn source_and_module_key(path: &Path, base: &Hash, module: &str, settings: &str, native_key: Option<&str>) -> Option<(Hash, Hash)> {
+        // Both of the same bytes: the file may change at any time.
+        let bytes = std::fs::read(path).ok()?;
+        Some((*blake3::hash(&bytes).as_bytes(), Self::module_key_with_natives(base, module, &bytes, settings, native_key)))
     }
 
     /// The module key of module `module`, built over the toolchain's set `base` (its identity), with source `source` and
@@ -1044,7 +1098,7 @@ impl UserCache {
         settings: &str,
         native_key: Option<&str>,
     ) -> Hash {
-        let source_digest = *blake3::hash(source).as_bytes();
+        let source_digest = source_digest(source);
         Self::module_key_with_natives_from_digest(base, module, &source_digest, settings, native_key)
     }
 
@@ -1068,7 +1122,7 @@ impl UserCache {
 
     /// [`UserCache::module_key`] as the binary of build identity `build` computes it.
     fn module_key_of(build: &str, base: &Hash, module: &str, source: &[u8], settings: &str) -> Hash {
-        let source_digest = *blake3::hash(source).as_bytes();
+        let source_digest = source_digest(source);
         Self::module_key_of_digest(build, base, module, &source_digest, settings)
     }
 
@@ -1126,14 +1180,15 @@ impl UserCache {
     /// lexical symlinks, or rebuilt `.olean`s, while preserving same-checkout warm hits and `--no-olean` independence.
     #[cfg(test)]
     pub(crate) fn lookup_in(&self, key: &Hash, source: &Path, workspace: &Path, leap_only: bool) -> Option<Entry> {
-        self.lookup_in_prefer(key, source, workspace, leap_only, None, None)
+        self.lookup_in_prefer(key, source, workspace, leap_only, None, None, None)
     }
 
     /// Like [`UserCache::lookup_in`], additionally preserving `preferred_stand_in` when `!leap_only` and this
     /// workspace's stand-in slot still holds that exact validated artifact (preventing a later source build in
     /// another workspace from invalidating a warm mixed workspace's downstream dependents). `inputs` are the current extra
     /// inputs of the module's library ([`super::plan::NativeKey::inputs`]), which the entry must be of, leap's own build
-    /// or a conversion of stock's; without them, as in a command that runs no job of Lake's, any will do.
+    /// or a conversion of stock's; without them, as in a command that runs no job of Lake's, any will do. `archive` is the one that
+    /// the workspace takes the module's package from ([`published_key`]): none for a module of the project's, or of a package without one.
     pub(crate) fn lookup_in_prefer(
         &self,
         key: &Hash,
@@ -1142,6 +1197,7 @@ impl UserCache {
         leap_only: bool,
         preferred_stand_in: Option<&Hash>,
         inputs: Option<&str>,
+        archive: Option<&Hash>,
     ) -> Option<Entry> {
         let canon_ws = canonical_path(workspace);
         let norm_src = normalize_source(source);
@@ -1149,7 +1205,7 @@ impl UserCache {
             return None;
         }
         let real_src = canonical_path(&norm_src);
-        self.lookup_in_precomputed(key, &norm_src, &real_src, &canon_ws, leap_only, preferred_stand_in, inputs)
+        self.lookup_in_precomputed(key, &norm_src, &real_src, &canon_ws, leap_only, preferred_stand_in, inputs, archive)
     }
 
     /// Like [`UserCache::lookup_in_prefer`], reusing already-normalized/canonicalized workspace and source paths.
@@ -1163,6 +1219,7 @@ impl UserCache {
         leap_only: bool,
         preferred_stand_in: Option<&Hash>,
         inputs: Option<&str>,
+        archive: Option<&Hash>,
     ) -> Option<Entry> {
         if self.bypass_lean_file && self.is_lean_file(norm_src) {
             return None;
@@ -1177,10 +1234,13 @@ impl UserCache {
                 StandInLookup::OtherArtifact => {}
             }
         }
-        if let Some(entry) = self.lookup_with_workspace_precomputed(key, norm_src, Some(real_src), Some(canon_ws), inputs, self.is_lean_file(norm_src))
-            && (!leap_only || leap_built(self, &entry))
-        {
-            return Some(entry);
+        for (key, as_published) in self.entry_keys(key, norm_src, archive) {
+            if let Some(cand) = self.read_built_candidate(&key, norm_src, Some(real_src), inputs, self.is_lean_file(norm_src), as_published)
+                && let Some(entry) = self.validate_candidate_ref(&cand, canon_ws)
+                && (!leap_only || leap_built(self, &entry))
+            {
+                return Some(entry);
+            }
         }
         if leap_only || stand_in_checked {
             return None;
@@ -1229,6 +1289,7 @@ impl UserCache {
         leap_only: bool,
         preferred_stand_in: Option<&Hash>,
         inputs: Option<&str>,
+        archive: Option<&Hash>,
     ) -> Option<CandidateEntry> {
         if self.bypass_lean_file && self.is_lean_file(norm_src) {
             return None;
@@ -1246,30 +1307,16 @@ impl UserCache {
                 other_stand_in = Some(cand);
             }
         }
-        if let Some((path, entry)) = self.read_index_typed(key) {
-            let (cand_path, cand_entry, scoped) = if entry.path_dependent == Some(true) {
-                let path_key = key_for_path(key, norm_src, real_src);
-                self.read_index_typed(&path_key).map(|(p, e)| (p, e, true))
-            } else {
-                Some((path, entry, false))
-            }
-            .map_or((None, None, false), |(p, e, s)| (Some(p), Some(e), s));
-            if let (Some(cand_path), Some(cand_entry)) = (cand_path, cand_entry)
-                && let Some(cand) = self.parse_candidate(
-                    cand_entry,
-                    &cand_path,
-                    norm_src,
-                    scoped.then_some((norm_src, real_src)),
-                    Vec::new(),
-                    scoped,
-                    false,
-                    inputs,
-                    self.is_lean_file(norm_src),
-                )
-                && (!leap_only || cand.sealed.as_ref().and_then(|sealed| sealed.facts()).map_or_else(|| leap_built_artifact(self, &cand.artifact), |facts| facts.leap_built))
-            {
-                return Some(cand);
-            }
+        let strict = self.is_lean_file(norm_src);
+        let read = |key: &Hash, as_published: bool| -> Option<CandidateEntry> {
+            let cand = self.read_built_candidate(key, norm_src, Some(real_src), inputs, strict, as_published)?;
+            let is_leap_built = || cand.sealed.as_ref().and_then(|sealed| sealed.facts()).map_or_else(|| leap_built_artifact(self, &cand.artifact), |facts| facts.leap_built);
+            (!leap_only || is_leap_built()).then_some(cand)
+        };
+        for (key, as_published) in self.entry_keys(key, norm_src, archive) {
+            // The module's own entry counts where a file of its package is another than the published one's, which most need no look at a file for.
+            if let Some(cand) = read(&key, as_published)
+                && (!as_published || !cand.has_conditions() || self.validate_candidate_ref(&cand, canon_ws).is_some()) { return Some(cand); }
         }
         if leap_only {
             return None;
@@ -1351,7 +1398,7 @@ impl UserCache {
         }
         let mut reads = entry.reads?;
         reads.extend(entry.linter_reads.unwrap_or_default());
-        self.validate_reads_typed(&reads, &norm_src, Some(&canon_ws))?;
+        self.validate_reads_typed(&reads, &norm_src, Some(&canon_ws), false)?;
         match entry.messages {
             RawOptString::Str(s) => Some(s),
             RawOptString::Missing | RawOptString::Other => None,
@@ -1425,7 +1472,7 @@ impl UserCache {
             stock_files.push(PathBuf::from(file));
         }
         let (reads, missing_reads, has_external_abs) =
-            self.validate_reads_typed(&cand.reads, &cand.norm_src, canon_ws)?;
+            self.validate_reads_typed(&cand.reads, &cand.norm_src, canon_ws, cand.as_published)?;
         Some(Entry {
             artifact: cand.artifact,
             messages: cand.messages.clone(),
@@ -1514,6 +1561,7 @@ impl UserCache {
             stand_in,
             sealed,
             self_digests,
+            as_published: false,
         })
     }
 
@@ -1540,6 +1588,19 @@ impl UserCache {
         inputs: Option<&str>,
         strict: bool,
     ) -> Option<Entry> {
+        self.validate_candidate_ref_in(&self.read_built_candidate(key, norm_src, real_src, inputs, strict, false)?, canon_ws)
+    }
+
+    /// The keys of the entries that may be of the module of source `norm_src`, whose key is `key`, in the order in which they are taken, and whether
+    /// each is taken as it was published: the one of `archive`, which the workspace takes the module's package from ([`published_key`]).
+    fn entry_keys<'a>(&self, key: &'a Hash, norm_src: &Path, archive: Option<&'a Hash>) -> impl Iterator<Item = (Hash, bool)> + use<'a> {
+        // The file that `lean` checks is elaborated as it would be now.
+        let archive = archive.filter(|_| !self.is_lean_file(norm_src));
+        archive.map(|archive| (published_key(key, archive), true)).into_iter().chain([(*key, false)])
+    }
+
+    /// The entry of `key` itself, its files not looked at: of a build of leap's, or of a conversion of stock's that is no workspace's own.
+    fn read_built_candidate(&self, key: &Hash, norm_src: &Path, real_src: Option<&Path>, inputs: Option<&str>, strict: bool, as_published: bool) -> Option<CandidateEntry> {
         let (path, entry) = self.read_index_typed(key)?;
         let cand = if entry.path_dependent == Some(true) {
             let owned_real;
@@ -1556,7 +1617,7 @@ impl UserCache {
         } else {
             self.parse_candidate(entry, &path, norm_src, None, Vec::new(), false, false, inputs, strict)?
         };
-        self.validate_candidate_ref_in(&cand, canon_ws)
+        Some(CandidateEntry { as_published, ..cand })
     }
 
     fn read_index_text(&self, key: &Hash) -> Option<(PathBuf, String)> {
@@ -1586,13 +1647,16 @@ impl UserCache {
         Some((path, entry))
     }
 
+    /// The files of the rows `reads_raw` that the module of source `source` read, which are there, and those that were not there, as they still are: none
+    /// when one is another now. With `as_published`, for an entry that is taken as its publisher built it ([`published_key`]), a file by a path
+    /// from the directory of whoever builds is no matter.
     fn validate_reads_typed(
         &self,
         reads_raw: &[RawReadItem],
         source: &Path,
         canon_ws: Option<&Path>,
+        as_published: bool,
     ) -> Option<(Vec<PathBuf>, Vec<PathBuf>, bool)> {
-        let dir = source.parent().expect("a source's directory");
         let mut reads = Vec::new();
         let mut missing_reads = Vec::new();
         let mut has_external_abs = false;
@@ -1608,51 +1672,15 @@ impl UserCache {
                 RawReadHash::Null => None,
                 RawReadHash::Missing | RawReadHash::Invalid => return None,
             };
-            let rel = Path::new(raw_path);
-            let file = match kind {
-                "cwd" => {
-                    if rel.is_absolute() {
-                        return None;
-                    }
-                    canon_ws?.join(rel)
-                }
-                "source_rel" => {
-                    if rel.is_absolute() {
-                        return None;
-                    }
-                    dir.join(rel)
-                }
-                "parent_rel" => {
-                    if rel.is_absolute() {
-                        return None;
-                    }
-                    let up = leading_parents(rel);
-                    if !no_symlink_ancestors(dir, up) {
-                        return None;
-                    }
-                    dir.join(rel)
-                }
-                "external_abs" => {
-                    if !rel.is_absolute() {
-                        return None;
-                    }
-                    has_external_abs = true;
-                    rel.to_path_buf()
-                }
-                _ => return None,
+            let file = read_path(kind, raw_path, source, canon_ws)?;
+            if as_published && kind == "cwd" { continue; }
+            has_external_abs |= kind == "external_abs";
+            let is_as_read = match hash {
+                Some(hash) => self.verify_blake3(&file, hash, canon_ws),
+                None => std::fs::metadata(&file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
             };
-            match hash {
-                Some(hash) => {
-                    if !self.verify_blake3(&file, hash, canon_ws) {
-                        return None;
-                    }
-                    reads.push(file);
-                }
-                None => match std::fs::metadata(&file) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing_reads.push(file),
-                    _ => return None,
-                },
-            }
+            if !is_as_read { return None; }
+            if hash.is_some() { reads.push(file) } else { missing_reads.push(file) }
         }
         Some((reads, missing_reads, has_external_abs))
     }
@@ -2027,6 +2055,33 @@ fn recorded_read(read: &ObservedRead, norm_src: &Path, canon_ws: &Path, roots: &
     Some(serde_json::json!({"kind": kind, "path": stored_path.to_string_lossy(), "hash": hash}))
 }
 
+/// Which file a row of the kind `kind` with the path `path` ([`recorded_read`]) is for the module of source `source` in the workspace `canon_ws`:
+/// none when a lookup could not tell, or the row is none that leap writes.
+fn read_path(kind: &str, path: &str, source: &Path, canon_ws: Option<&Path>) -> Option<PathBuf> {
+    let rel = Path::new(path);
+    if path.is_empty() || rel.is_absolute() != (kind == "external_abs") { return None; }
+    let dir = source.parent().expect("a source's directory");
+    match kind {
+        "cwd" => Some(canon_ws?.join(rel)),
+        "source_rel" => Some(dir.join(rel)),
+        "parent_rel" => no_symlink_ancestors(dir, leading_parents(rel)).then(|| dir.join(rel)),
+        "external_abs" => Some(rel.to_path_buf()),
+        _ => None,
+    }
+}
+
+/// The first file of its package that the module of source `source` read when it was published with the index entry `entry`, and that is another here.
+/// The entry is a server's: only what is a regular file is read.
+pub(crate) fn other_read(entry: &serde_json::Value, source: &Path) -> Option<PathBuf> {
+    entry["reads"].as_array()?.iter().find_map(|read| {
+        let (kind, path) = (read["kind"].as_str()?, read["path"].as_str()?);
+        if matches!(kind, "external_abs" | "cwd") { return None; }
+        let file = read_path(kind, path, source, None)?;
+        let digest = std::fs::metadata(&file).ok().filter(|meta| meta.is_file()).and_then(|_| file_digest(&file)).map(|hash| crate::artifact::hex(&hash));
+        (digest.as_deref() != read["hash"].as_str()).then_some(file)
+    })
+}
+
 fn leading_parents(path: &Path) -> usize {
     path.components().take_while(|c| matches!(c, std::path::Component::ParentDir)).count()
 }
@@ -2043,6 +2098,22 @@ fn no_symlink_ancestors(dir: &Path, up: usize) -> bool {
         cur = parent;
     }
     true
+}
+
+/// The key under which the index has the entry of the module of key `key` as the archive `archive` of its package published it
+/// ([`super::dependency_cache::key`]), where that says something else than the entry of `key` itself ([`looks_outside`]).
+///
+/// As stock's Lake, leap takes the published build of a dependency as it was made, whatever files lie in the project that takes it. That is the
+/// build of the archive that the workspace's revision of the package has. Any other build, one made here or another archive's, may be of other files:
+/// a definition can hold what a file of the project said. It is the module's only when each file that it read is as it was, and so it is with the
+/// published package's own modules where it is the project.
+pub(crate) fn published_key(key: &Hash, archive: &Hash) -> Hash {
+    *blake3::Hasher::new_derive_key("leap index entry v1: published").update(archive).update(key).finalize().as_bytes()
+}
+
+/// Whether the index entry `entry` is of a module that read a file by a path from the directory of whoever builds.
+pub(crate) fn looks_outside(entry: &serde_json::Value) -> bool {
+    entry["reads"].as_array().is_some_and(|reads| reads.iter().any(|read| read["kind"] == "cwd"))
 }
 
 /// Normalize `source` to a clean lexical absolute path (removing `.` components) without resolving symlinks.
@@ -2461,7 +2532,7 @@ mod tests {
             assert!(cache.record_module(&[1; 32], key, None, None, art, "", &observed, &src("a"), &root.join("a"), Some("Pkg.M"), &build));
         };
         let look = |key: &Hash, c: &str, inputs: Option<&str>| {
-            cache.lookup_in_prefer(key, &src(c), &root.join(c), false, None, inputs).map(|e| e.artifact)
+            cache.lookup_in_prefer(key, &src(c), &root.join(c), false, None, inputs, None).map(|e| e.artifact)
         };
         let lean = |c: &str| UserCache::open_in(root.clone(), None).for_lean_file(Some(&src(c)));
         let lean_takes = |key: &Hash, c: &str| lean(c).lookup_in(key, &src(c), &root.join(c), false).is_some();
@@ -2513,8 +2584,8 @@ mod tests {
         for key in [&key, &iface_key] {
             for preferred in [None, Some(&art)] {
                 let found = |inputs: Option<&str>| {
-                    let entry = cache.lookup_in_prefer(key, &src("a"), &root.join("a"), false, preferred, inputs).is_some();
-                    assert_eq!(cache.read_candidate(key, &src("a"), &real_src, &canon_ws, false, preferred, inputs).is_some(), entry);
+                    let entry = cache.lookup_in_prefer(key, &src("a"), &root.join("a"), false, preferred, inputs, None).is_some();
+                    assert_eq!(cache.read_candidate(key, &src("a"), &real_src, &canon_ws, false, preferred, inputs, None).is_some(), entry);
                     entry
                 };
                 assert_eq!([Some("one"), None, Some("two")].map(found), [true, true, false], "{preferred:?}");
@@ -2680,6 +2751,95 @@ mod tests {
         assert_eq!(cache.lookup_in(&key, &sym_b, &ws_b, false).unwrap().artifact, built_portable);
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The published build of the archive that a workspace takes is taken as it was made, whatever file is in the project that the module looked for;
+    /// not so for the file that `lean` checks, for the same module where its package is the project or comes from another archive or none, nor when a
+    /// file of its own package is another. What was built here is as it was only with each file as it was, and neither stands in the other's way.
+    #[test]
+    fn a_published_build_is_taken_as_it_was_made() {
+        use std::path::Path;
+        use super::published_key;
+        use crate::artifact::{Header, Origin, Section};
+        let root = std::env::temp_dir().join(format!("leap-user-cache-published-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let mut cache = UserCache::open_in(root.join("cache"), None);
+        let (build, ws) = (root.join("build"), root.join("ws"));
+        for dir in [&cache.store, &cache.index, &cache.modules, &build, &ws.join("docs")] { std::fs::create_dir_all(dir).unwrap(); }
+        // Its place says nothing of whose module it is.
+        let source = ws.join("Dep.lean");
+        std::fs::write(&source, "def x := 1\n").unwrap();
+        let artifact = |text: &[u8]| {
+            let header = Header { module: "Dep".into(), origin: Origin::Built, base: [1; 32], direct: Vec::new() };
+            crate::kernel::recorded::store_for_test(&build, &header, &[], &[(Section::Constants, text)]).unwrap()
+        };
+        let [here, published, other] = [&b"here"[..], b"published", b"other"].map(artifact);
+        let (archive, another) = ([7; 32], [8; 32]);
+        let write = |file: &Path, text: Option<&str>| match text {
+            Some(text) => std::fs::write(file, text).unwrap(),
+            None => { let _ = std::fs::remove_file(file); }
+        };
+        let looked_for = ObservedRead { raw: "docs/a.bib".into(), abs: ws.join("docs/a.bib"), source_relative: false, redirected_from: None };
+        let record = |cache: &UserCache, key: &Hash, artifact: &Hash, read: &ObservedRead| {
+            assert!(cache.record(&[100; 32], key, artifact, "", std::slice::from_ref(read), &source, &ws, &build, false));
+        };
+        let taken = |cache: &UserCache, key: u8, archive: Option<&Hash>| cache.lookup_in_prefer(&[key; 32], &source, &ws, true, None, None, archive).map(|entry| entry.artifact);
+        let bib = &looked_for.abs;
+        // Published without the file by one archive, with it by another, of another revision with the same module.
+        record(&cache, &published_key(&[1; 32], &archive), &published, &looked_for);
+        write(bib, Some("one"));
+        record(&cache, &published_key(&[1; 32], &another), &other, &looked_for);
+        for text in [None, Some("one"), Some("two")] {
+            write(bib, text);
+            assert_eq!((taken(&cache, 1, Some(&archive)), taken(&cache, 1, Some(&another))), (Some(published), Some(other)));
+            assert_eq!((taken(&cache, 1, None), taken(&cache, 1, Some(&[9; 32]))), (None, None), "the project's own, and a package of an archive without it");
+        }
+        // Built here with the file, which no published build hides, nor is hidden by.
+        write(bib, Some("one"));
+        record(&cache, &[1; 32], &here, &looked_for);
+        assert_eq!((taken(&cache, 1, None), taken(&cache, 1, Some(&[9; 32])), taken(&cache, 1, Some(&archive))), (Some(here), Some(here), Some(published)));
+        write(bib, Some("two"));
+        assert_eq!((taken(&cache, 1, None), taken(&cache, 1, Some(&[9; 32])), taken(&cache, 1, Some(&archive))), (None, None, Some(published)));
+        // A file of its package is another than the published build's, and one is built here with it.
+        let of_package = src_read(source.with_file_name("data.txt"));
+        record(&cache, &published_key(&[3; 32], &archive), &published, &of_package);
+        write(&of_package.abs, Some("one"));
+        assert_eq!(taken(&cache, 3, Some(&archive)), None);
+        record(&cache, &[3; 32], &here, &of_package);
+        assert_eq!(taken(&cache, 3, Some(&archive)), Some(here));
+        write(&of_package.abs, None);
+        assert_eq!(taken(&cache, 3, Some(&archive)), Some(published));
+        cache = cache.for_lean_file(Some(&source));
+        assert_eq!(taken(&cache, 1, Some(&archive)), None, "the file that lean checks");
+        // What a get says of a read that differs, by a server's entry: nothing of a file elsewhere, or that is none.
+        let other_read = |kind: &str, path: &str, hash: Option<&str>| super::other_read(&serde_json::json!({"reads": [{"kind": kind, "path": path, "hash": hash}]}), &source);
+        write(&of_package.abs, Some("one"));
+        assert_eq!(other_read("source_rel", "data.txt", None), Some(of_package.abs.clone()));
+        assert_eq!(other_read("source_rel", "none.txt", Some("00")), Some(source.with_file_name("none.txt")));
+        for (kind, path) in [("cwd", "/dev/zero"), ("cwd", "docs/a.bib"), ("source_rel", "/dev/zero"), ("parent_rel", "/dev/zero"), ("external_abs", "/dev/zero"), ("other", "data.txt"), ("source_rel", "")] {
+            assert_eq!(other_read(kind, path, Some("00")), None, "{kind} {path}");
+        }
+        std::os::unix::fs::symlink("/dev/zero", source.with_file_name("zero")).unwrap();
+        assert_eq!(other_read("source_rel", "zero", None), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The line endings of Windows make no other source, as for Lean and Lake, by its bytes or its file.
+    #[test]
+    fn line_endings_make_no_other_source() {
+        use super::{DigestOf, source_digest};
+        let file = std::env::temp_dir().join(format!("leap-line-endings-{}.lean", std::process::id()));
+        let key = |source: &[u8]| UserCache::module_key(&[1; 32], "M", source, "[]");
+        let lf = b"def x := 1\n\ndef y := 2\n";
+        for (source, is_same) in [(&b"def x := 1\r\n\r\ndef y := 2\r\n"[..], true), (b"def x := 1\r\n\ndef y := 2\n", true), (b"def x := 1\r\n\ndef y := 2\r", false), (b"def x := 1\r\r\n\ndef y := 2\n", false)] {
+            assert_eq!(key(source) == key(lf), is_same, "{source:?}");
+            std::fs::write(&file, source).unwrap();
+            assert_eq!(DigestOf::Source.read(&file), Some(source_digest(source)));
+            assert_ne!(DigestOf::File.read(&file), Some(source_digest(lf)));
+        }
+        std::fs::remove_file(&file).unwrap();
     }
 
     /// Individual symlinked `.lean` sources and symlinked read files isolate distinct lexical paths sharing one target,
@@ -3030,6 +3190,7 @@ mod tests {
                 read_index: root.join("index"),
                 read_modules: root.join("modules"),
                 stamps_dir: Some(stamps_dir.clone()),
+                keeps_stamps: true,
                 file_stamps: std::sync::RwLock::new(None),
                 staged: None,
                 headers: None,
@@ -3099,6 +3260,7 @@ mod tests {
             read_index: root.join("index"),
             read_modules: root.join("modules"),
             stamps_dir: None,
+            keeps_stamps: true,
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
             headers: None,
@@ -3177,6 +3339,7 @@ mod tests {
             read_index: root.join("index"),
             read_modules: root.join("modules"),
             stamps_dir: None,
+            keeps_stamps: true,
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
             headers: None,
@@ -3445,17 +3608,17 @@ mod tests {
 
         let k_none = [91; 32];
         assert!(cache.record(&[90; 32], &k_none, &art, "", &[], &src, &root, &build, false));
-        let c_none = cache.read_candidate(&k_none, &norm, &real, &ws, false, None, None).expect("candidate without reads");
+        let c_none = cache.read_candidate(&k_none, &norm, &real, &ws, false, None, None, None).expect("candidate without reads");
         assert!(!c_none.needs_file_stamps());
 
         let k_miss = [92; 32];
         assert!(cache.record(&[90; 32], &k_miss, &art, "", &[src_read(missing_file)], &src, &root, &build, false));
-        let c_miss = cache.read_candidate(&k_miss, &norm, &real, &ws, false, None, None).expect("candidate with missing read only");
+        let c_miss = cache.read_candidate(&k_miss, &norm, &real, &ws, false, None, None, None).expect("candidate with missing read only");
         assert!(!c_miss.needs_file_stamps());
 
         let k_read = [93; 32];
         assert!(cache.record(&[90; 32], &k_read, &art, "", &[src_read(read_file)], &src, &root, &build, false));
-        let c_read = cache.read_candidate(&k_read, &norm, &real, &ws, false, None, None).expect("candidate with hashed read");
+        let c_read = cache.read_candidate(&k_read, &norm, &real, &ws, false, None, None, None).expect("candidate with hashed read");
         assert!(c_read.needs_file_stamps());
 
         let _ = std::fs::remove_dir_all(&root);
@@ -3672,34 +3835,34 @@ mod tests {
         let real_a = super::canonical_path(&norm_a);
 
         // Without prior preference (e.g. fresh workspace or after `--no-olean`), source-first returns B's portable build.
-        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, None, None).unwrap().artifact, built_b);
-        assert_eq!(cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, None, None).unwrap().artifact, built_b);
+        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, None, None, None).unwrap().artifact, built_b);
+        assert_eq!(cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, None, None, None).unwrap().artifact, built_b);
 
         // With A's prior stand-in preference in mixed mode, A retains its still-valid stand-in.
-        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, Some(&standin_a), None).unwrap().artifact, standin_a);
-        let cand = cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, Some(&standin_a), None).unwrap();
+        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, Some(&standin_a), None, None).unwrap().artifact, standin_a);
+        let cand = cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, Some(&standin_a), None, None).unwrap();
         assert_eq!(cand.artifact, standin_a);
         assert!(cand.from_stand_in);
         assert_eq!(cache.validate_candidate_ref(&cand, &canon_a).unwrap().artifact, standin_a);
 
         // Explicit `--no-olean` (`leap_only = true`) ignores the preference and returns B's portable build.
-        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, true, Some(&standin_a), None).unwrap().artifact, built_b);
-        assert_eq!(cache.read_candidate(&key, &norm_a, &real_a, &canon_a, true, Some(&standin_a), None).unwrap().artifact, built_b);
+        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, true, Some(&standin_a), None, None).unwrap().artifact, built_b);
+        assert_eq!(cache.read_candidate(&key, &norm_a, &real_a, &canon_a, true, Some(&standin_a), None, None).unwrap().artifact, built_b);
 
         // A stale/mismatched preferred hash prefers B's portable build when present, and still falls back to the
         // valid stand-in when no portable build exists.
-        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, Some(&other_hash), None).unwrap().artifact, built_b);
-        assert_eq!(cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, Some(&other_hash), None).unwrap().artifact, built_b);
-        assert_eq!(cache.lookup_in_prefer(&key_only_standin, &src_a, &ws_a, false, Some(&other_hash), None).unwrap().artifact, standin_a);
-        assert_eq!(cache.read_candidate(&key_only_standin, &norm_a, &real_a, &canon_a, false, Some(&other_hash), None).unwrap().artifact, standin_a);
+        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, Some(&other_hash), None, None).unwrap().artifact, built_b);
+        assert_eq!(cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, Some(&other_hash), None, None).unwrap().artifact, built_b);
+        assert_eq!(cache.lookup_in_prefer(&key_only_standin, &src_a, &ws_a, false, Some(&other_hash), None, None).unwrap().artifact, standin_a);
+        assert_eq!(cache.read_candidate(&key_only_standin, &norm_a, &real_a, &canon_a, false, Some(&other_hash), None, None).unwrap().artifact, standin_a);
 
         // If A's stock `.olean` changes on disk, Phase 2 validation rejects the stand-in candidate and Phase 4
         // exact lookup falls through cleanly to B's portable source build.
         std::fs::write(&olean_a, b"stock-olean-a-modified").unwrap();
-        let stale_cand = cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, Some(&standin_a), None).unwrap();
+        let stale_cand = cache.read_candidate(&key, &norm_a, &real_a, &canon_a, false, Some(&standin_a), None, None).unwrap();
         assert_eq!(stale_cand.artifact, standin_a);
         assert!(cache.validate_candidate_ref(&stale_cand, &canon_a).is_none());
-        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, Some(&standin_a), None).unwrap().artifact, built_b);
+        assert_eq!(cache.lookup_in_prefer(&key, &src_a, &ws_a, false, Some(&standin_a), None, None).unwrap().artifact, built_b);
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3762,7 +3925,7 @@ mod tests {
 
         let reloaded = UserCache::open_in(root.join("cache"), None);
         reloaded.preload_stamps(&ws);
-        let key_hash = super::path_stamp_key(&src);
+        let key_hash = super::DigestOf::Source.stamp_key(&src);
         let expected_digest = *blake3::hash(b"def x : Nat := 1\n").as_bytes();
         {
             let guard = reloaded.file_stamps.read().unwrap();
@@ -3775,8 +3938,8 @@ mod tests {
         assert_eq!(reloaded.module_key_for_file(&src, &base, "Mod", "opts=2", Some("n:abc"), &ws), Some(expected_opts));
         assert_eq!(reloaded.module_key_for_file(&src, &base, "Mod", "opts=1", None, &ws), Some(expected_nat));
         assert_eq!(reloaded.module_key_for_file(&src, &base2, "Mod", "opts=1", Some("n:abc"), &ws), Some(expected_base));
-        assert!(reloaded.verify_blake3_hash(&src, &expected_digest, Some(&ws)));
         assert!(reloaded.file_stamps.read().unwrap().as_ref().unwrap().dirty.lock().unwrap().is_empty());
+        assert!(reloaded.verify_blake3_hash(&src, &expected_digest, Some(&ws)));
 
         // Editing the file or retargeting an ancestor symlink invalidates the cached module key.
         std::fs::write(&src, b"def x : Nat := 2\n").unwrap();
@@ -3821,7 +3984,7 @@ mod tests {
                 {"kind": "source_rel", "path": "absent.txt", "hash": serde_json::Value::Null},
             ],
         }));
-        let cand = cache.read_candidate(&key_ok, &norm_src, &real_src, &canon_ws, false, None, None).unwrap();
+        let cand = cache.read_candidate(&key_ok, &norm_src, &real_src, &canon_ws, false, None, None, None).unwrap();
         assert!(cand.needs_file_stamps());
         let entry_typed = cache.validate_candidate_ref(&cand, &canon_ws).unwrap();
         let entry_untyped = cache.lookup_in(&key_ok, &src, &ws, false).unwrap();
@@ -3858,7 +4021,7 @@ mod tests {
             cache.write_index(&k, &bad_entry);
             assert!(cache.lookup_in(&k, &src, &ws, false).is_none(), "untyped case {idx}");
             let typed_ok = cache
-                .read_candidate(&k, &norm_src, &real_src, &canon_ws, false, None, None)
+                .read_candidate(&k, &norm_src, &real_src, &canon_ws, false, None, None, None)
                 .and_then(|c| cache.validate_candidate_ref(&c, &canon_ws))
                 .is_some();
             assert!(!typed_ok, "typed case {idx}");

@@ -347,7 +347,7 @@ fn lookup_check_only_hit(
         }
         return Some(messages);
     }
-    let entry = cache.lookup_in_prefer(key, source, workspace, leap_only, pref, inputs)?;
+    let entry = cache.lookup_in_prefer(key, source, workspace, leap_only, pref, inputs, None)?;
     if json_messages && !entry.messages.is_empty() {
         return None;
     }
@@ -519,6 +519,7 @@ fn build_with(
     let mut search_path = Vec::new();
     let mut untraced_oleans: rustc_hash::FxHashSet<String> = Default::default();
     let mut given_headers: FxHashMap<String, super::layout::Given> = Default::default();
+    let mut archives: FxHashMap<String, crate::artifact::Hash> = Default::default();
     let (settings, plan_precompiled, leap_only, olean_only, skip_precompile, mut native_keys) = match inputs {
         super::Inputs::Stock { project, .. } => {
             let targets: Vec<_> = (full_deps..layout.names.len()).filter(|&k| selected[k]).map(|k| layout.names[k].as_str()).collect();
@@ -544,6 +545,7 @@ fn build_with(
             crate::elab::lean_meta::precompiled::set_natives(resolved.files);
             let plan_precompiled = rows.precompiled_modules(&run_meta.precompiled_deps);
             search_path = rows.search_path();
+            archives = rows.modules.iter().filter_map(|m| Some((m.name.clone(), *run_meta.archives.get(rows.package_of.get(&m.name).unwrap_or(&m.package).as_deref()?)?))).collect();
             untraced_oleans = rows.modules.iter().filter(|m| m.untraced_olean).map(|m| m.name.clone()).collect();
             given_headers = rows.modules.iter().filter(|m| m.given_imports || m.given_module)
                 .map(|m| (m.name.clone(), super::layout::Given { imports: m.given_imports, module: m.given_module })).collect();
@@ -668,6 +670,7 @@ fn build_with(
             native_keys: &native_keys,
             leap_only,
             preferred_stand_ins: &preferred_stand_ins,
+            archives: &archives,
         };
         let mut precomputed = super::checkpoint::precompute_user_cache(&layout, &selected, &ci);
         if super::checkpoint::has_ws_kernel_candidates(cache_source)
@@ -1328,7 +1331,7 @@ fn build_with(
                 cache_source: cache_source.to_path_buf(),
                 dep_end: layout.dep_end,
             });
-        let cached = cache.as_ref().map(|cache| super::checkpoint::CacheInputs { cache, base, set_hashes: &set_hashes, set_stand_ins: &set_stand_ins, set_toolchain, set_digests: &set_digests, settings: &settings, native_keys: &native_keys, leap_only, preferred_stand_ins: &preferred_stand_ins });
+        let cached = cache.as_ref().map(|cache| super::checkpoint::CacheInputs { cache, base, set_hashes: &set_hashes, set_stand_ins: &set_stand_ins, set_toolchain, set_digests: &set_digests, settings: &settings, native_keys: &native_keys, leap_only, preferred_stand_ins: &preferred_stand_ins, archives: &archives });
         let ws_kernel_source = (defer_kernel_init
             && matches!(inputs, super::Inputs::Plan { .. })
             && !toolchain
@@ -1677,9 +1680,11 @@ fn build_with(
             let target_emit_ilean = emit_ilean_path.filter(|_| is_only_target);
             let mod_cache = if display_name.is_some() || target_emit_c.is_some() || target_emit_ilean.is_some() { None } else { cache.as_ref() };
             // The module's module key and key in the user's cache, and the cache's artifact of it.
-            let source = mod_cache.map(|_| *blake3::hash(&std::fs::read(&layout.files[k]).unwrap_or_default()).as_bytes());
-            let module_key = source.map(|source| super::user_cache::UserCache::module_key_with_natives_from_digest(&base, m, &source,
-                settings.as_deref().map_or("", |raw| raw.get()), native_keys.get(m).map(|n| n.key.as_str())));
+            let (source, module_key) = mod_cache.map(|_| {
+                let bytes = std::fs::read(&layout.files[k]).unwrap_or_default();
+                (*blake3::hash(&bytes).as_bytes(), super::user_cache::UserCache::module_key_with_natives(&base, m, &bytes,
+                    settings.as_deref().map_or("", |raw| raw.get()), native_keys.get(m).map(|n| n.key.as_str())))
+            }).unzip();
             // When any direct import is restored on a kernel-equivalent baseline substitute (`V_0` for `V_1`), `key`
             // names the baseline closure rather than the present imports, so entries marked `no_interface` (dynamic
             // `Lean.importModules`) must not reuse an exact-key hit over that baseline.
@@ -1723,7 +1728,7 @@ fn build_with(
                         .flatten();
                     let inputs = native_keys.get(m).and_then(|n| n.inputs.as_deref());
                     let try_key = |lookup_key: &crate::artifact::Hash| -> Option<super::user_cache::Entry> {
-                        let entry = cache.lookup_in_prefer(lookup_key, &layout.files[k], &workspace, leap_only, pref, inputs)?;
+                        let entry = cache.lookup_in_prefer(lookup_key, &layout.files[k], &workspace, leap_only, pref, inputs, archives.get(m))?;
                         // Under `--json`, a cached entry with no messages has empty JSON output and hits the cache;
                         // one with messages needs elaboration so `SerialMessage` metadata (`kind`, `caption`,
                         // `keepFullRange`) is exact.
@@ -5383,7 +5388,7 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
                 let refs: Vec<_> = consts.iter().collect();
                 let cur_mod = e.m.modules.as_ref().and_then(|m| m.current);
                 let bin = super::write::Writer::module_in(&e.m.st, &e.m.env, &refs, cur_mod);
-                std::fs::write(cx.out.join("command.bin"), bin).expect("diagnostic command terms");
+                super::output::write(cx.out.join("command.bin"), bin);
                 return Status::Probed;
             }
             if terminal { break; }
@@ -7797,7 +7802,10 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
     let exit_file = cx.out.join(format!("{m}.run-exit"));
-    let output = std::fs::File::create(cx.out.join(format!("{m}.run"))).expect("the run's output");
+    let output = {
+        let path = cx.out.join(format!("{m}.run"));
+        std::fs::File::create(&path).required("create", || path)
+    };
     let app_path = match app {
         App::File(file) => file.display().to_string(),
         App::Rerun(rerun) => {
@@ -7809,8 +7817,8 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
                  cat \"$out\"/{m}.run 2> /dev/null\ncode=$(cat \"$out\"/{m}.run-exit 2> /dev/null)\nrm -rf \"$out\"\n\
                  case $code in ''|trap*) exit 1 ;; signal*) exit $((128 + ${{code#signal }})) ;; esac\nexit \"$code\"\n",
                 words(&rerun.0), words(&rerun.1));
-            std::fs::write(&exe, script).expect("the program's executable");
-            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("make the program's executable executable");
+            super::output::write(&exe, script);
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).required("make executable", || exe.clone());
             std::path::absolute(&exe).expect("an absolute path").display().to_string()
         }
     };
@@ -7838,7 +7846,7 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
             let code = match crate::elab::lean_meta::run_main(&mut cx.e, args, &app_path, &cx.out.join(format!("{m}.observed"))) {
                 Ok(code) => code as i32,
                 Err(trap) => {
-                    std::fs::write(&exit_file, format!("trap: {trap}\n")).expect("the run's trap");
+                    super::output::write(&exit_file, format!("trap: {trap}\n"));
                     1
                 }
             };
@@ -7855,7 +7863,7 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
                 } else {
                     format!("{}\n", libc::WEXITSTATUS(status))
                 };
-                std::fs::write(&exit_file, ended).expect("the run's exit status");
+                super::output::write(&exit_file, ended);
             }
         }
     }

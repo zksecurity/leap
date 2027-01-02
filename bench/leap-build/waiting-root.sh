@@ -51,12 +51,13 @@ root = "Proj"
 (proj / "Listed.lean").write_text("".join(f"import Proj.M{i}\n" for i in range(7)))
 (proj / "Other.lean").write_text("import Proj.M1\ntheorem other : 1 = 1 := rfl\n")
 (proj / "Above.lean").write_text("import Other\ntheorem above : 1 = 1 := other\n")
-(proj / "Proj.lean").write_text("-- Only imports.\n" + "".join(f"import Proj.{m}\n" for m in modules))
+# The root and two of its modules have the line endings of Windows, which make no difference to any of this.
+(proj / "Proj.lean").write_text("-- Only imports.\n" + "".join(f"import Proj.{m}\n" for m in modules), newline="\r\n")
 source = {m: f"theorem {m}.t : {i} + 0 = {i} := rfl\n" for i, m in enumerate(modules)}
 source["M0"] += 'def main : IO Unit := IO.println "ran"\n'
 # The same lemma twice, as generated ones are: either stands for the other.
 for m in ("M3", "M4"): source[m] += "theorem same (n : Nat) : n + 0 = n := rfl\n"
-def write(m, text): source[m] = text; (proj / f"Proj/{m}.lean").write_text(text)
+def write(m, text): source[m] = text; (proj / f"Proj/{m}.lean").write_text(text, newline="\r\n" if m in ("M5", "M6") else "\n")
 for m in modules: write(m, source[m])
 
 def run(where, *args, options=("--no-cache", "--offline", "-j", "2")):
@@ -139,23 +140,23 @@ def main : IO Unit := do
 """)
 def script(name): return run(work / "waits", "env", "lean", "--run", name, options=())
 before = in_set(work / "waits")
-kept = (proj / "Proj/M5.lean").read_text()
+kept = (proj / "Proj/M5.lean").read_bytes()
 (proj / "Proj/M5.lean").write_text("import (\n")
 for name, says in (("Imports.lean", "ran\n"), ("Loads.lean", "true true\n")):
     code, out = script(name)
     assert code == 0 and out == says, (name, code, out)
-(proj / "Proj/M5.lean").write_text(kept)
+(proj / "Proj/M5.lean").write_bytes(kept)
 assert in_set(work / "waits") == before and "Proj" not in before, "a script changed the workspace's set"
-text = (proj / "Proj.lean").read_text()
+text = (proj / "Proj.lean").read_bytes()
 edit("M5", "scripted")
 rows, _ = build()
 assert rows["Proj"].get("waiting"), rows["Proj"]
-(proj / "Proj.lean").write_text(text + "-- Changed.\n")
+(proj / "Proj.lean").write_bytes(text + b"-- Changed.\n")
 code, out = script("Imports.lean")
 assert code == 1 and "Imports.lean:1:0: error: Proj has changed since leap's last build" in out and "leap build" in out, out
 code, out = script("Loads.lean")
 assert code == 1 and "Proj" in out and "true" not in out, out
-(proj / "Proj.lean").write_text(text)
+(proj / "Proj.lean").write_bytes(text)
 code, out = script("Imports.lean")
 assert code == 0 and out == "ran\n", out
 print("a script has the root as the last build left it")
@@ -169,16 +170,16 @@ def export():
 # The export is of the last build, also when the sources changed since, and the same with the root committed.
 while_waiting = export()
 assert while_waiting[0] == 0 and '"again"' in while_waiting[1], (while_waiting[1][:2000], while_waiting[2])
-sources = {name: (proj / name).read_text() for name in ("Proj.lean", "Proj/M5.lean")}
+sources = {name: (proj / name).read_bytes() for name in ("Proj.lean", "Proj/M5.lean")}
 for name in sources: (proj / name).write_text("import (\n")
 assert export() == while_waiting, "the export of a root that waits reads the sources"
-for name, text in sources.items(): (proj / name).write_text(text)
+for name, text in sources.items(): (proj / name).write_bytes(text)
 code, out = run(work / "waits", "lean", "Use.lean")
 assert code == 0, out
 whole_again()
 for name in sources: (proj / name).write_text("import (\n")
 assert export() == while_waiting, "the export of the committed root differs"
-for name, text in sources.items(): (proj / name).write_text(text)
+for name, text in sources.items(): (proj / name).write_bytes(text)
 # A build with nothing to do leaves what the export needs, whatever became of it.
 edit("M5", "kept")
 rows, _ = build()
@@ -188,7 +189,7 @@ for record in (proj / ".lake/leap/waiting").glob("*.waits"): record.unlink()
 rows, out = build()
 assert all(row.get("cached") for row in rows.values()) and export() == now, (rows, out)
 # Over other builds of its imports it is not built.
-(proj / "Proj.lean").write_text(sources["Proj.lean"] + "\n")
+(proj / "Proj.lean").write_bytes(sources["Proj.lean"] + b"\n")
 edit("M5", "over")
 rows, _ = build()
 assert rows["Proj"].get("waiting"), rows["Proj"]

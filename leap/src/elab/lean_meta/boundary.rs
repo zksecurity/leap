@@ -514,7 +514,8 @@ fn enter_caller_view<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>, exported: 
         let (p, cfg) = (custom.to_owned(), mctx.keyed_config().config().to_owned());
         let (core_ctx, csref) = (m.cctx.to_owned(), m.csref.to_owned());
         let el = rt.elab();
-        let (module, module_file, in_file, kinds) = (el.module, el.module_file, el.in_file, el.k.clone());
+        let ctx = crate::elab::ElabContext::of(el);
+        let kinds = el.k.clone();
         // The elaborators the predicate's calls hold the lending engine's data in, pooled on `MetaHost` across calls.
         let held = std::rc::Rc::clone(&rt.host.can_unfold_elabs);
         let f = std::rc::Rc::new(move |engine: &mut crate::meta::Meta, n: crate::name::Name| {
@@ -522,18 +523,10 @@ fn enter_caller_view<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>, exported: 
             // engine's data for the call.
             let mut el = match held.borrow_mut().pop() {
                 Some(mut el) => {
-                    el.module = module;
-                    el.module_file = module_file;
-                    el.in_file = in_file;
+                    ctx.apply(&mut el);
                     el
                 }
-                None => {
-                    let mut el = Box::new(crate::elab::Elab::with_kinds(C::vacant(engine), kinds.clone()));
-                    el.module = module;
-                    el.module_file = module_file;
-                    el.in_file = in_file;
-                    el
-                }
+                None => Box::new(crate::elab::Elab::with_kinds(C::vacant(engine), kinds.clone(), ctx)),
             };
             // Lean passes the predicate the configuration in force, whose transparency the engine changes as Lean's
             // `withTransparency` does (an instance projection reduced at `.instances` under `.reducible`).

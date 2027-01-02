@@ -94,6 +94,7 @@ Lean.Meta.Simp.Stats as MetaSimpStats
 Lean.Meta.InstanceEntry
 Lean.Meta.Instances
 Leap.FrameSpec as FrameSpec
+Leap.SimpCallbackFrame as SimpCallbackFrame
 Leap.Out as FrameOut
 EST.Out as EstOut
 Except

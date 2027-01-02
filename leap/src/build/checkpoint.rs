@@ -1342,6 +1342,8 @@ pub(super) struct CacheInputs<'a> {
     pub(super) native_keys: &'a std::collections::HashMap<String, super::plan::NativeKey>,
     pub(super) leap_only: bool,
     pub(super) preferred_stand_ins: &'a rustc_hash::FxHashMap<String, crate::artifact::Hash>,
+    /// The archive that the workspace takes each module's package from ([`super::plan::RunPlanMeta::archives`]).
+    pub(super) archives: &'a rustc_hash::FxHashMap<String, crate::artifact::Hash>,
 }
 
 impl<'a> CacheInputs<'a> {
@@ -2975,7 +2977,7 @@ impl<'a> Zygote<'a> {
                         .then(|| c.preferred_stand_ins.get(&layout.names[k]))
                         .flatten();
                     let try_read = |key: &crate::artifact::Hash| -> Option<super::user_cache::CandidateEntry> {
-                        let cand = c.cache.read_candidate(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))?;
+                        let cand = c.cache.read_candidate(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]), c.archives.get(&layout.names[k]))?;
                         if reject_stand_in && (cand.from_stand_in || super::user_cache::stand_in_artifact(c.cache, &cand.artifact)) {
                             return None;
                         }
@@ -3113,7 +3115,7 @@ impl<'a> Zygote<'a> {
                     .then(|| c.preferred_stand_ins.get(&layout.names[k]))
                     .flatten();
                 let try_lookup = |key: &crate::artifact::Hash| -> Option<super::user_cache::Entry> {
-                    c.cache.lookup_in_precomputed(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))
+                    c.cache.lookup_in_precomputed(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]), c.archives.get(&layout.names[k]))
                         .filter(|entry| !(reject_stand_in && super::user_cache::stand_in(c.cache, entry)))
                 };
                 let trans_info = layout.imports[k].iter().map(|(j, flags)| {
@@ -6602,7 +6604,7 @@ pub(super) fn precompute_user_cache(
             .then(|| c.preferred_stand_ins.get(&layout.names[k]))
             .flatten();
         let try_read = |key: &crate::artifact::Hash| -> Option<super::user_cache::CandidateEntry> {
-            let cand = c.cache.read_candidate(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))?;
+            let cand = c.cache.read_candidate(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]), c.archives.get(&layout.names[k]))?;
             if reject_stand_in && (cand.from_stand_in || super::user_cache::stand_in_artifact(c.cache, &cand.artifact)) {
                 return None;
             }
@@ -6741,7 +6743,7 @@ pub(super) fn precompute_user_cache(
                     .then(|| c.preferred_stand_ins.get(&layout.names[k]))
                     .flatten();
                 let try_lookup = |key: &crate::artifact::Hash| -> Option<super::user_cache::Entry> {
-                    c.cache.lookup_in_precomputed(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))
+                    c.cache.lookup_in_precomputed(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]), c.archives.get(&layout.names[k]))
                         .filter(|entry| !(reject_stand_in && super::user_cache::stand_in(c.cache, entry)))
                 };
                 let trans_info = layout.imports[k].iter().map(|(j, flags)| {
@@ -8437,7 +8439,7 @@ mod tests {
         }));
         let (settings, native_keys, preferred_stand_ins) = Default::default();
         let ci = CacheInputs { cache: &cache, base: [0; 32], set_hashes: &[], set_stand_ins: &[], set_toolchain: 0, set_digests: &[], settings: &settings, native_keys: &native_keys,
-            leap_only: false, preferred_stand_ins: &preferred_stand_ins };
+            leap_only: false, preferred_stand_ins: &preferred_stand_ins, archives: &Default::default() };
         let (f0, f1) = (digests(1, 1), digests(1, 2));
         let (f_0, f_1) = (write("F", &[], &[], f0), write("F", &[], &[], f1));
         let b = write("B", &[("F", false)], &[("F", f_0)], digests(3, 3));
@@ -8665,7 +8667,7 @@ mod tests {
             settings: &settings,
             native_keys: &native_keys,
             leap_only: false,
-            preferred_stand_ins: &preferred_stand_ins,
+            preferred_stand_ins: &preferred_stand_ins, archives: &Default::default(),
         };
         let (overrides, consistent) = resolve_kernel_baseline_with(&layout, &selected, &ci, &hits, exact_all, exact_required);
         // A gets A0 override; C is exact_required so it gets NO override.
@@ -9693,7 +9695,7 @@ mod stand_in_validation_tests {
             settings: &settings,
             native_keys: &native_keys,
             leap_only: false,
-            preferred_stand_ins: &preferred_stand_ins,
+            preferred_stand_ins: &preferred_stand_ins, archives: &Default::default(),
         };
         let pre = precompute_user_cache(&layout, &[true, true, true], &ci);
         let hit_a = pre.hits[0].as_ref().and_then(|o| o.as_ref()).expect("A should fall back to interface hit");
@@ -9777,7 +9779,7 @@ mod stand_in_validation_tests {
             settings: &settings,
             native_keys: &native_keys,
             leap_only: false,
-            preferred_stand_ins: &preferred,
+            preferred_stand_ins: &preferred, archives: &Default::default(),
         };
         let pre = precompute_user_cache(&layout, &[true, true], &ci);
         assert_eq!(pre.hits[0].as_ref().unwrap().as_ref().unwrap().entry.artifact, art_a_si);
@@ -9802,7 +9804,7 @@ mod stand_in_validation_tests {
             settings: &settings,
             native_keys: &unverified_native_keys,
             leap_only: false,
-            preferred_stand_ins: &preferred,
+            preferred_stand_ins: &preferred, archives: &Default::default(),
         };
         let pre_reject = precompute_user_cache(&layout, &[true, true], &ci_reject);
         assert_eq!(pre_reject.hits[0].as_ref().unwrap().as_ref().unwrap().entry.artifact, art_a_src);
