@@ -2217,9 +2217,14 @@ impl Exts {
         self.lookups.checked_env = None;
         self.find_memo.clear();
         crate::shared::clear_map(&mut self.lookups.consts);
-        // A view only the table holds is out of Lean code's reach.
-        self.async_views.retain(|v| v.ref_handle().is_shared() && !v.ref_handle().is_persistent());
-        self.collect_realizations();
+        // A view only the table holds is out of Lean code's reach. Its constants can be a context's last owner, and that
+        // context's environment the last owner of another view, as the imported environment is of the one before it.
+        loop {
+            self.collect_realizations();
+            let views = self.async_views.len();
+            self.async_views.retain(|v| v.ref_handle().is_shared() && !v.ref_handle().is_persistent());
+            if self.async_views.len() == views { break; }
+        }
     }
 
     fn finish_module(&mut self) {
