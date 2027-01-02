@@ -507,7 +507,7 @@ pub(crate) fn store_for_test(dir: &Path, header: &Header, closure: &[artifact::I
 /// must be recorded the same, and either be the same as the listed one, type and value compared, but for a theorem's proof;
 /// or the kernel said when it took a declaration of that name, in the session that made this section, that it had it already
 /// (`redeclared`, which can also name one with a row). Either way it must have the terms of the import's, but for what the
-/// kernel doesn't have of a term, and a theorem the proof the kernel section of an import has. `lossy`: stock's stand-ins come from a lossy export.
+/// kernel doesn't have of a term, and a theorem the proof the kernel section of an import has. `lossy`: the module is of stock's build, whose metadata is not compared with leap's.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel: &'a [u8], redeclared: &[WireName], imports: &mut dyn Imports, meta: &mut Meta, m: u32, lossy: bool) -> Result<Checked<'a>, String> {
     if fault(module, route) {

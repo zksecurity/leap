@@ -69,7 +69,8 @@ pub fn run(set_dir: &std::path::Path, waiting: &std::path::Path, modules: &[Stri
     let names: Vec<String> = order.iter().map(|&k| set.modules[k].header.module.clone()).collect();
     let sections = maps.iter().map(|(map, range)| section(&map[range.clone()])).collect::<Vec<_>>();
     let sources = sections.iter().map(|bytes| ConstSection::parse(bytes).map(Source::new)).collect::<Result<Vec<_>, _>>()?;
-    Ok(export(Env::new(sources, &names)?, targets, opts, out)?)
+    let of_stock: Vec<bool> = order.iter().map(|&k| set.modules[k].header.origin == crate::artifact::Origin::StandIn).collect();
+    Ok(export(Env::new(sources, &names, &of_stock)?, targets, opts, out)?)
 }
 
 /// The error for the module `module`, which has no build.
@@ -107,7 +108,7 @@ pub fn run_stock(dir: &std::path::Path, targets: Option<&[String]>, opts: Option
         .collect::<Result<Vec<_>, _>>()?;
     let sections = files.iter().map(|b| section(b)).collect::<Vec<_>>();
     let sources = sections.iter().map(|bytes| ConstSection::parse(bytes).map(Source::new)).collect::<Result<Vec<_>, _>>()?;
-    export(Env::new(sources, &names)?, targets, opts, out)
+    export(Env::new(sources, &names, &vec![false; names.len()])?, targets, opts, out)
 }
 
 /// A module's constants as a section: `bytes`, or what they say in the older binary export form (also `leapexport
@@ -202,8 +203,9 @@ struct Env<'a> {
 
 impl<'a> Env<'a> {
     /// The environment of `sources`, the modules `modules` in import order, as Lean's import makes it: a name two modules
-    /// define is the later module's when its constant subsumes the earlier one (`subsumesInfo`), and otherwise refused.
-    fn new(mut sources: Vec<Source<'a>>, modules: &[String]) -> Result<Self, String> {
+    /// define is the later module's when its constant subsumes the earlier one (`subsumesInfo`), and otherwise refused. A module
+    /// of stock's build (`of_stock`) and one of leap's compare without metadata.
+    fn new(mut sources: Vec<Source<'a>>, modules: &[String], of_stock: &[bool]) -> Result<Self, String> {
         let mut st = Store::empty();
         let no_renames = FxHashMap::default();
         let mut at: FxHashMap<Name, (u32, u32)> = FxHashMap::default();
@@ -226,9 +228,10 @@ impl<'a> Env<'a> {
         for (n, first, then) in twice {
             let kept_at = env.at[&n];
             let (kept, later) = (env.statement(kept_at), env.statement(then));
-            if env.subsumes(&later, &kept) {
+            let mixed = of_stock[kept_at.0 as usize] != of_stock[then.0 as usize];
+            if env.subsumes(&later, &kept, mixed) {
                 env.at.insert(n, then);
-            } else if !env.subsumes(&kept, &later) {
+            } else if !env.subsumes(&kept, &later, mixed) {
                 return Err(format!("import {} failed, environment already contains '{}' from {}",
                     modules[then.0 as usize], env.st.names.display(n), modules[first as usize]));
             }
@@ -251,12 +254,12 @@ impl<'a> Env<'a> {
 
     fn name(&mut self, m: u32, id: Name) -> Name { self.read(m, |sec, sink, memo| sec.decode_name(id.0, sink, memo)) }
 
-    /// Lean's `subsumesInfo` ([`crate::env::subsumes`]).
-    fn subsumes(&mut self, a: &Const, b: &Const) -> bool {
+    /// Lean's `subsumesInfo` ([`crate::env::subsumes`]), for `mixed` up to metadata.
+    fn subsumes(&mut self, a: &Const, b: &Const, mixed: bool) -> bool {
         // Decoding the head's declaration changes the store, which the comparison reads.
         let head = matches!((&a.kind, &b.kind), (Kind::Axiom, Kind::Axiom)).then(|| crate::env::prop_head(&self.st, a.ty)).flatten();
         let head = head.and_then(|(n, args)| self.at.get(&n).copied().map(|at| (self.statement(at).ty, args)));
-        crate::env::subsumes(a, b, || self.st.expr_eqv(a.ty, b.ty), || head.is_some_and(|(ty, args)| crate::env::is_predicate(&self.st, ty, args)))
+        crate::env::subsumes(a, b, || if mixed { crate::meta::alpha_eq(&self.st, a.ty, b.ty, &mut Default::default()) } else { self.st.expr_eqv(a.ty, b.ty) }, || head.is_some_and(|(ty, args)| crate::env::is_predicate(&self.st, ty, args)))
     }
 
     fn find(&mut self, n: Name) -> Option<Decl> {
@@ -769,7 +772,7 @@ mod tests {
     /// Export `consts` (one module) for `targets`, without the header line.
     fn export(st: &Store, consts: &[&Const], targets: &[&str]) -> Vec<String> {
         let bytes = super::super::const_section::write(st, consts, &KernelEnv::new(Vec::new()));
-        let env = Env::new(vec![Source::new(ConstSection::parse(&bytes).unwrap())], &["M".to_owned()]).unwrap();
+        let env = Env::new(vec![Source::new(ConstSection::parse(&bytes).unwrap())], &["M".to_owned()], &[false]).unwrap();
         let mut out = Vec::new();
         let mut x = Exporter::new(env, Options::default(), &mut out);
         for t in targets {
@@ -822,7 +825,7 @@ mod tests {
         };
         let (a, b) = (section("X", "a", false), section("Y", "b", true));
         let sources = [&a, &b].map(|bytes| Source::new(ConstSection::parse(bytes).unwrap())).into();
-        let env = Env::new(sources, &["A".to_owned(), "B".to_owned()]).unwrap();
+        let env = Env::new(sources, &["A".to_owned(), "B".to_owned()], &[false; 2]).unwrap();
         let mut out = Vec::new();
         super::export(env, Some(&["X".to_owned(), "Y".to_owned()]), Options::default(), &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
@@ -904,15 +907,25 @@ mod tests {
         let env = Env::new(vec![
             Source::new(ConstSection::parse(&a).unwrap()),
             Source::new(ConstSection::parse(&b).unwrap()),
-        ], &modules).unwrap();
+        ], &modules, &[false; 2]).unwrap();
         assert_eq!(env.at[&t].0, 1);
         // Another statement: refused.
         let b = section(&[&thm(qe, h2e)]);
         let refused = Env::new(vec![
             Source::new(ConstSection::parse(&a).unwrap()),
             Source::new(ConstSection::parse(&b).unwrap()),
-        ], &modules).err().expect("a conflict");
+        ], &modules, &[false; 2]).err().expect("a conflict");
         assert_eq!(refused, "import B failed, environment already contains 'T' from A");
+        // The same statement but for metadata: refused as Lean refuses it, and taken when one is of stock's build and the other of leap's.
+        let (tag, yes) = (st.names.of("tag"), crate::expr::KVal::Bool(true));
+        let kv = st.kv(&[(tag, yes)]);
+        let noted = st.mdata(kv, pe);
+        let section = |consts: &[&Const]| super::super::const_section::write(&st, consts, &KernelEnv::new(Vec::new()));
+        let b = section(&[&thm(noted, h2e)]);
+        for (of_stock, taken) in [([false, false], false), ([true, true], false), ([true, false], true), ([false, true], true)] {
+            let env = Env::new(vec![Source::new(ConstSection::parse(&a).unwrap()), Source::new(ConstSection::parse(&b).unwrap())], &modules, &of_stock);
+            assert_eq!(env.is_ok(), taken, "{of_stock:?}");
+        }
         // A later axiom of the statement the earlier theorem proves: the theorem subsumes it and stays. A third module's
         // copy is then compared with the theorem kept, and its refusal names the module that declared the name first.
         let modules = ["A".to_owned(), "B".to_owned(), "C".to_owned()];
@@ -921,14 +934,14 @@ mod tests {
             Source::new(ConstSection::parse(&a).unwrap()),
             Source::new(ConstSection::parse(&b).unwrap()),
             Source::new(ConstSection::parse(c).unwrap()),
-        ], &modules).map(|env| env.at[&t].0);
+        ], &modules, &[false; 3]).map(|env| env.at[&t].0);
         assert_eq!(three(&section(&[&thm(pe, h2e)])), Ok(2));
         let refused = three(&section(&[&thm(qe, h2e)])).err().expect("a conflict");
         assert_eq!(refused, "import C failed, environment already contains 'T' from A");
         let kept = Env::new(vec![
             Source::new(ConstSection::parse(&a).unwrap()),
             Source::new(ConstSection::parse(&b).unwrap()),
-        ], &modules[..2]).unwrap();
+        ], &modules[..2], &[false; 2]).unwrap();
         assert_eq!(kept.at[&t].0, 0, "the theorem, not the axiom it subsumes");
     }
 

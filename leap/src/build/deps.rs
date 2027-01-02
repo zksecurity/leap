@@ -930,6 +930,16 @@ impl DependencySet {
         &self.lossy_modules
     }
 
+    /// The sorted names of the modules from stock's build, whose metadata is not compared with that of leap's build of another
+    /// ([`crate::modules::Modules::is_lossy`]): those, and the ones converted from stock's `.olean` files.
+    pub(crate) fn stock_modules(&self) -> Vec<String> {
+        let converted = self.modules.iter().filter(|m| m.header.origin == crate::artifact::Origin::StandIn).map(|m| m.header.module.clone());
+        let mut all: Vec<String> = self.lossy_modules.iter().cloned().chain(converted).collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+
     /// The set's identity: its modules' artifact hashes in build order.
     pub fn key(&self) -> Hash {
         Self::key_of(self.modules.iter().map(|m| &m.hash))

@@ -1910,7 +1910,8 @@ pub struct Modules {
     /// Modules `< base_lossy_until` came from a lossy binary reference snapshot (`LeapExport/Basic.lean`'s
     /// `removeMData` clears `let`'s `nonDep` and strips metadata).
     base_lossy_until: u32,
-    /// Stand-in modules loaded from lossy binary references (`driver::stand_in`).
+    /// The modules from stock's build: loaded from a lossy binary reference (`driver::stand_in`) or converted from its `.olean`
+    /// (`driver::from_olean`).
     lossy_stand_ins: crate::shared::Shared<rustc_hash::FxHashSet<u32>>,
     /// Exact lossless type of an adopted constant when a lossless module adopts a slot owned by a lossy
     /// binary-reference module (`of_const[i]` is lossy, adopter `m` is lossless). Empty in lossless builds.
@@ -2353,15 +2354,15 @@ impl Modules {
         }
         out
     }
-    /// Mark module `m` as loaded from a lossy binary reference export (`removeMData`).
+    /// Mark module `m` as one of stock's build.
     pub fn mark_lossy(&mut self, m: u32) {
         self.lossy_stand_ins.insert(m);
         if !self.adopted_exact_ty.is_empty() {
             self.adopted_exact_ty.retain(|&(_, adopter), _| adopter != m);
         }
     }
-    /// Whether module `m`'s expressions came from a lossy binary reference export (`removeMData` clears
-    /// `let`'s `nonDep` and strips metadata).
+    /// Whether module `m`'s expressions are of stock's build, which compare with leap's up to metadata and `let`'s `nonDep`: leap
+    /// does not keep all of stock's metadata, and a reference export has none of either (`removeMData`).
     pub fn is_lossy(&self, m: u32) -> bool {
         m < self.base_lossy_until || self.lossy_stand_ins.contains(&m)
     }

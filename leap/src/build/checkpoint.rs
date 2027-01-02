@@ -561,8 +561,7 @@ fn install_prefetched_artifact_timed(
         return None;
     }
     let is_stand_in = artifact.header.origin == crate::artifact::Origin::StandIn;
-    let lossy_stand_in = is_stand_in && cx.reference.is_some();
-    if is_stand_in && (from_user_cache || verified_manifest) && !validate_stand_in_artifact_visibility(&cx.e.m, module, &artifact, &output.visibility, lossy_stand_in) {
+    if is_stand_in && (from_user_cache || verified_manifest) && !validate_stand_in_artifact_visibility(&cx.e.m, module, &artifact, &output.visibility) {
         return None;
     }
     let t0 = crate::instr::count_with_workers();
@@ -589,7 +588,7 @@ fn install_prefetched_artifact_timed(
     }
     let t_step1 = timings.is_some().then(std::time::Instant::now);
     let meta = &mut cx.e.m;
-    if lossy_stand_in
+    if is_stand_in
         && let Some(modules) = meta.modules.as_mut()
         && let Some(cur) = modules.current
     {
@@ -762,7 +761,7 @@ fn install_prefetched_artifact_timed(
         // committed the module by then, but its section's bytes are only in this process, so nothing can import them, and a
         // build started again comes to this comparison again. A lane comes here with a module that a session
         // (`dispatch_repacks`) refused.
-        let checked = crate::kernel::recorded::check(module, crate::kernel::recorded::Route::Rechecked, constants, &new_kernel_bytes, &new_kernel_bytes.redeclared, &mut cx.artifacts.import_rows(k), meta, index, cx.reference.is_some())
+        let checked = crate::kernel::recorded::check(module, crate::kernel::recorded::Route::Rechecked, constants, &new_kernel_bytes, &new_kernel_bytes.redeclared, &mut cx.artifacts.import_rows(k), meta, index, cx.reference.is_some() || is_stand_in)
             .unwrap_or_else(|e| panic!("{module}: {e}"));
         let mut sections: Vec<(Section, &[u8], Option<crate::artifact::Hash>)> = vec![
             (Section::Records, &records, None),
@@ -981,14 +980,13 @@ fn install_repack_only_artifact(
         return None;
     }
     let is_stand_in = artifact.header.origin == crate::artifact::Origin::StandIn;
-    let lossy_stand_in = is_stand_in && cx.reference.is_some();
-    if is_stand_in && (from_user_cache || verified_manifest) && !validate_stand_in_artifact_visibility(&cx.e.m, module, &artifact, &output.visibility, lossy_stand_in) {
+    if is_stand_in && (from_user_cache || verified_manifest) && !validate_stand_in_artifact_visibility(&cx.e.m, module, &artifact, &output.visibility) {
         return None;
     }
     let t0 = crate::instr::count_with_workers();
     super::driver::enter_module_restore(cx, module, false);
     let meta = &mut cx.e.m;
-    if lossy_stand_in
+    if is_stand_in
         && let Some(modules) = meta.modules.as_mut()
         && let Some(cur) = modules.current
     {
@@ -3253,7 +3251,7 @@ impl<'a> Zygote<'a> {
                     return None;
                 }
                 let is_stand_in = artifact.header.origin == crate::artifact::Origin::StandIn;
-                if is_stand_in && !validate_stand_in_artifact_visibility(&self.cx.e.m, m, artifact, prefetched.visibility(), self.cx.reference.is_some()) {
+                if is_stand_in && !validate_stand_in_artifact_visibility(&self.cx.e.m, m, artifact, prefetched.visibility()) {
                     return None;
                 }
                 return Some(true);
@@ -3266,7 +3264,8 @@ impl<'a> Zygote<'a> {
     /// kernel took those named in `redeclared` as identical to an import's when it made the section now.
     fn check_recorded<'s>(&mut self, k: usize, route: crate::kernel::recorded::Route, old: &'s Artifact, kernel: &'s [u8], redeclared: &[crate::kernel::worker::WireName]) -> Result<crate::kernel::recorded::Checked<'s>, String> {
         let m = self.cx.artifacts.native(k, self.cx.e.m.modules.as_ref().expect("the build's modules")).index;
-        let checked = crate::kernel::recorded::check(&self.layout.names[k], route, old.section(Section::Constants)?, kernel, redeclared, &mut self.cx.artifacts.import_rows(k), &mut self.cx.e.m, m, self.cx.reference.is_some())?;
+        let checked = crate::kernel::recorded::check(&self.layout.names[k], route, old.section(Section::Constants)?, kernel, redeclared, &mut self.cx.artifacts.import_rows(k), &mut self.cx.e.m, m,
+            self.cx.reference.is_some() || old.header.origin == crate::artifact::Origin::StandIn)?;
         self.cx.artifacts.set_compared(k, checked.compared);
         Ok(checked)
     }
@@ -9059,9 +9058,8 @@ pub(crate) fn validate_stand_in_artifact(
     module: &str,
     artifact: &Artifact,
     output: &ModuleData,
-    lossy_incoming: bool,
 ) -> bool {
-    validate_stand_in_artifact_visibility(meta, module, artifact, &output.visibility, lossy_incoming)
+    validate_stand_in_artifact_visibility(meta, module, artifact, &output.visibility)
 }
 
 fn validate_stand_in_artifact_visibility(
@@ -9069,7 +9067,6 @@ fn validate_stand_in_artifact_visibility(
     module: &str,
     artifact: &Artifact,
     visibility: &Value,
-    lossy_incoming: bool,
 ) -> bool {
     let Some(modules) = meta.modules.as_ref() else { return false };
     let Some(mod_name) = find_module_name(&meta.st.names, module) else { return false };
@@ -9118,7 +9115,7 @@ fn validate_stand_in_artifact_visibility(
             });
             let form = forms_map.get(&name).copied().unwrap_or(Exported::AsIs);
             let c = sec.decode_const(ci, None, &mut sink, &mut memo);
-            match meta.check_stand_in_adoption(m, &loaded, &visible, &c, form, true, lossy_incoming) {
+            match meta.check_stand_in_adoption(m, &loaded, &visible, &c, form, true, true) {
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => return false,
             }
@@ -9279,7 +9276,7 @@ mod stand_in_validation_tests {
             &[&c_fresh, &c_def_zero, &c_thm_pf1],
             serde_json::json!({"module": true, "absent": [], "axioms": [["Origin", "dup_thm"]]}),
         );
-        assert!(validate_stand_in_artifact(&meta, "Target", &art_ok, &data_ok, false));
+        assert!(validate_stand_in_artifact(&meta, "Target", &art_ok, &data_ok));
 
         // 2. Stale/mismatched stand-in artifacts MUST ALL return `false` before any mutation:
         // (a) Unchecked different theorem proof `pf2` serialized instead of installed `pf1`.
@@ -9287,14 +9284,14 @@ mod stand_in_validation_tests {
             &[&c_thm_pf2],
             serde_json::json!({"module": true, "absent": [], "axioms": [["Origin", "dup_thm"]]}),
         );
-        assert!(!validate_stand_in_artifact(&meta, "Target", &art_bad_pf, &data_bad_pf, false));
+        assert!(!validate_stand_in_artifact(&meta, "Target", &art_bad_pf, &data_bad_pf));
 
         // (b) Mismatched definition body `one != zero`.
         let (art_bad_def, data_bad_def) = build_artifact(
             &[&c_def_one],
             serde_json::json!({"module": true, "absent": [], "axioms": []}),
         );
-        assert!(!validate_stand_in_artifact(&meta, "Target", &art_bad_def, &data_bad_def, false));
+        assert!(!validate_stand_in_artifact(&meta, "Target", &art_bad_def, &data_bad_def));
 
         // (c) Reverse directional `(Thm, Axiom)` over `prop_ax`.
         let c_thm_over_ax = Const {
@@ -9308,14 +9305,14 @@ mod stand_in_validation_tests {
             &[&c_thm_over_ax],
             serde_json::json!({"module": true, "absent": [], "axioms": [["Origin", "prop_ax"]]}),
         );
-        assert!(!validate_stand_in_artifact(&meta, "Target", &art_rev_dir, &data_rev_dir, false));
+        assert!(!validate_stand_in_artifact(&meta, "Target", &art_rev_dir, &data_rev_dir));
 
         // (d) General non-Prop `(Axiom, Axiom)` over `nat_ax`.
         let (art_non_prop, data_non_prop) = build_artifact(
             &[&c_nat_ax],
             serde_json::json!({"module": true, "absent": [], "axioms": []}),
         );
-        assert!(!validate_stand_in_artifact(&meta, "Target", &art_non_prop, &data_non_prop, false));
+        assert!(!validate_stand_in_artifact(&meta, "Target", &art_non_prop, &data_non_prop));
 
         // (e) Stale weaker-export `(Axiom, Thm)` missing `axioms` visibility (would expose `dup_thm` body as `AsIs`).
         let c_ax_for_thm = Const { name: dup_thm_n, lparams: vec![], ty: my_prop, kind: Kind::Axiom, unsafe_: false };
@@ -9323,14 +9320,14 @@ mod stand_in_validation_tests {
             &[&c_ax_for_thm],
             serde_json::json!({"module": true, "absent": [], "axioms": []}),
         );
-        assert!(!validate_stand_in_artifact(&meta, "Target", &art_expose, &data_expose, false));
+        assert!(!validate_stand_in_artifact(&meta, "Target", &art_expose, &data_expose));
 
         // (f) Duplicate constant name within `Section::Constants`.
         let (art_dup, data_dup) = build_artifact(
             &[&c_fresh, &c_fresh],
             serde_json::json!({"module": true, "absent": [], "axioms": []}),
         );
-        assert!(!validate_stand_in_artifact(&meta, "Target", &art_dup, &data_dup, false));
+        assert!(!validate_stand_in_artifact(&meta, "Target", &art_dup, &data_dup));
 
         // Confirm zero mutation to `meta` across all checks.
         assert_eq!(meta.env.len(), env_len_before);

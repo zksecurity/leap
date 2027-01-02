@@ -3093,8 +3093,9 @@ fn deps_snapshot_with_hook(
         }
         drop(base_lease_guard);
         write_snapshot_file(temp.join(SET_DATA), set_data.as_bytes())?;
-        if !lossy_modules.is_empty() {
-            write_snapshot_file(temp.join(super::deps::LOSSY_MODULES), lossy_modules.join("\n") + "\n")?;
+        let of_stock = set.stock_modules();
+        if !of_stock.is_empty() {
+            write_snapshot_file(temp.join(super::deps::LOSSY_MODULES), of_stock.join("\n") + "\n")?;
         }
         startup_phase("cache snapshot write", &mut phase);
         Ok(())
@@ -6464,6 +6465,7 @@ fn enter_stand_in(cx: &mut Cx, m: &str, start: usize) -> u32 {
     let modules = meta.modules.as_mut().expect("the build's modules");
     let ours = modules.index(name).expect("a project module");
     let stand_in_mod = modules.stand_in(ours);
+    modules.mark_lossy(stand_in_mod);
     modules.current = Some(stand_in_mod);
     meta.enter_stand_in_view();
     meta.entries_changed();
@@ -6475,7 +6477,6 @@ fn enter_stand_in(cx: &mut Cx, m: &str, start: usize) -> u32 {
 /// (`parse`) and the persistent extension entries of stock's `.olean` of it ([`install_stand_in`]).
 fn stand_in(cx: &mut Cx, m: &str, k: usize, stock: usize, visibility: &str, start: usize, parse: crate::parse::state::Module, stages: &mut Stages) -> Result<(), String> {
     let stand_in_mod = enter_stand_in(cx, m, start);
-    cx.e.m.modules.as_mut().expect("the build's modules").mark_lossy(stand_in_mod);
     let meta = &mut cx.e.m;
     let name = crate::meta::discr::parse_name(&mut meta.st.names, m);
     let modules = meta.modules.as_ref().expect("the build's modules");

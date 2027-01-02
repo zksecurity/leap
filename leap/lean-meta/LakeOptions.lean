@@ -1218,12 +1218,88 @@ unsafe def nativesCheckLines (ws : Workspace) (nativesSysroot : System.FilePath)
   IO.FS.writeFile tmp (Json.arr rows).compress
   IO.FS.rename tmp out
 
+/-- Stock's build of a module, as leap's package cache records it of a module that leap built (Rust's `StockRecord`): the hash of
+Lake's inputs of it, and those of the files it wrote that its importers take: its `.olean` parts, and of a module of the
+module system its `.ir.sig` and `.ir`. -/
+structure StockRecord where
+  depHash : Hash
+  oleans : Array Hash
+  irs : Array Hash
+  deriving FromJson, ToJson
+
+/-- Whether the module of `presetup` has its compiled code from a run of its own (`leanir`), which has other inputs. -/
+def isPostponed (presetup : ModulePreSetup) : Bool :=
+  Lean.Compiler.compiler.postponeCompile.get presetup.leanOptions.toOptions
+
+/-- What importers need of `mod`, whose files of stock's build are not here but recorded in `record`: as Lake's
+`Module.computeMetaExportInfo` has it from the files. It fails when Lake's inputs of the module are not those of the recorded
+build, which Lake would then build again. -/
+def recordedExportInfo (record : StockRecord) (mod : Lake.Module) : FetchM (Job ModuleMetaExportInfo) := do
+  let presetup ← mod.presetup.fetch
+  let importInfo ← mod.importInfo.fetch
+  let input ← mod.input.fetch
+  presetup.bindM (sync := true) fun presetup => do
+  importInfo.bindM (sync := true) fun importInfo => do
+  input.mapM (sync := true) fun input => do
+    unless presetup.trace.hash == record.depHash do
+      error s!"{mod.name}: the recorded build has other inputs"
+    if isPostponed presetup then
+      error s!"{mod.name}: its compiled code is built by itself"
+    let file (path : System.FilePath) (hash : Hash) : BuildTrace := { caption := path.toString, hash, mtime := 0 }
+    let common (arts allArts : ImportArtifacts) (olean metas irSigs all : BuildTrace) : ModuleMetaExportInfo := {
+      srcTrace := input.trace
+      arts, allArts
+      artsTrace := (BuildTrace.nil s!"{mod.name}:importArts").mix olean
+      metaArtsTrace := metas
+      irSigArtsTrace := irSigs
+      allArtsTrace := all
+      transTrace := importInfo.transTrace
+      metaTransTrace := importInfo.metaTransTrace
+      allTransTrace := importInfo.allTransTrace
+      legacyTransTrace := importInfo.legacyTransTrace
+      irSigTransTrace := importInfo.irSigTransTrace
+    }
+    let metaArts := BuildTrace.nil s!"{mod.name}:importArts (meta)"
+    let irSigArts := BuildTrace.nil s!"{mod.name}:importArts (leanir)"
+    let allArts := BuildTrace.nil s!"{mod.name}:importAllArts"
+    match presetup.isModule, record.oleans, record.irs with
+    | false, #[olean], #[] =>
+      let olean := file mod.oleanFile olean
+      let arts : ImportArtifacts := ⟨#[#[mod.oleanFile]]⟩
+      return common arts arts olean (metaArts.mix olean) (irSigArts.mix olean) (allArts.mix olean)
+    | true, #[olean, server, priv], #[irSig, ir] =>
+      let olean := file mod.oleanFile olean
+      let server := file mod.oleanServerFile server
+      let priv := file mod.oleanPrivateFile priv
+      let irSig := file mod.irSigFile irSig
+      let ir := file mod.irFile ir
+      let irs := #[mod.irSigFile, mod.irFile]
+      return common (.ofArrays #[#[mod.oleanFile, mod.oleanServerFile], irs])
+        (.ofArrays #[#[mod.oleanFile, mod.oleanServerFile, mod.oleanPrivateFile], irs]) olean
+        (metaArts.mix olean |>.mix irSig |>.mix ir) (irSigArts.mix olean |>.mix irSig)
+        (allArts.mix olean |>.mix server |>.mix priv |>.mix irSig |>.mix ir)
+    | _, _, _ => error s!"{mod.name}: the recorded build has other files"
+
+/-- `ws` for a check of stock's builds (`noBuild`): under stock Lean's githash `githash`, which the traces of its builds hold (the
+workspace is loaded under this program's, so that its configuration caches are its own), and with the builds of `records`, by
+module, where Lake asks for what their importers take. -/
+def stockWorkspace (ws : Workspace) (githash : String) (records : NameMap StockRecord) : Workspace :=
+  let ws := { ws with lakeEnv := { ws.lakeEnv with githashOverride := githash } }
+  let recorded : ModuleFacetConfig Module.metaExportInfoFacet := mkFacetJobConfig (buildable := false) fun mod =>
+    match records.find? mod.name with
+    | some record => recordedExportInfo record mod
+    | none => Module.metaExportInfoFacetConfig.run mod
+  ws.addFacetConfig recorded.toFacetConfig
+
 /-- The modules the file `modules` lists whose `.olean` files Lake's build would take as they are: its no-build check of
 each module's artifacts against its source, its imports' artifacts, its options and the toolchain, whose githash is
-`githash` (stock Lean's, which the traces of stock's builds hold; the workspace is loaded under this program's, so that
-its configuration caches are its own). Written to the file `out`: a JSON object, by module, of its `.olean`'s path. -/
-unsafe def stock (ws : Workspace) (modules out : System.FilePath) (githash : String) : IO Unit := do
-  let ws := { ws with lakeEnv := { ws.lakeEnv with githashOverride := githash } }
+`githash` (stock Lean's). Of the imports that leap built, the file `records` has stock's builds (`StockRecord`, by module). Written to
+the file `out`: a JSON object, by module, of its `.olean`'s path. -/
+unsafe def stock (ws : Workspace) (modules records out : System.FilePath) (githash : String) : IO Unit := do
+  let recorded ← IO.ofExcept <| Json.parse (← IO.FS.readFile records) >>= (·.getObj?)
+  let recorded ← recorded.toList.foldlM (init := ({} : NameMap StockRecord)) fun all (m, record) =>
+    return all.insert m.toName (← IO.ofExcept (fromJson? record))
+  let ws := stockWorkspace ws githash recorded
   let mods := (← IO.FS.lines modules).filterMap (ws.findModule? ·.toName)
   let rows ← ws.runBuild (cfg := { noBuild := true, verbosity := .quiet }) do
     let jobs ← mods.mapM fun mod => unmonitored do return (← mod.elabArts.fetch).mapResult (sync := true) fun
@@ -1232,6 +1308,26 @@ unsafe def stock (ws : Workspace) (modules out : System.FilePath) (githash : Str
       | .error _ s => .ok none { s with log := {}, wantsRebuild := false }
     return Job.collectArray jobs "stock"
   IO.FS.writeFile out (Json.mkObj (rows.toList.filterMap id |>.map fun (m, f) => (m, toJson f))).compress
+
+/-- Stock's builds of the modules the file `modules` lists, as `stock` takes them, each file's hash computed from the file: written to
+the file `out`, a JSON object, by module, of its `StockRecord` with its `.olean`'s path as `olean`. -/
+unsafe def stockRecords (ws : Workspace) (modules out : System.FilePath) (githash : String) : IO Unit := do
+  let ws := stockWorkspace ws githash {}
+  let mods := (← IO.FS.lines modules).filterMap (ws.findModule? ·.toName)
+  let rows ← ws.runBuild (cfg := { noBuild := true, trustHash := false, verbosity := .quiet }) do
+    let jobs ← mods.mapM fun mod => unmonitored do
+      let presetup ← mod.presetup.fetch
+      return (← mod.elabArts.fetch).zipWith (sync := true) (·, ·) presetup |>.mapResult (sync := true) fun
+        | .ok (arts, presetup) s =>
+          let record : StockRecord := {
+            depHash := presetup.trace.hash
+            oleans := #[some arts.olean, arts.oleanServer?, arts.oleanPrivate?].filterMap (·.map (·.hash))
+            irs := #[arts.irSig?, arts.ir?].filterMap (·.map (·.hash)) }
+          let row := (toJson record).setObjVal! "olean" (toJson mod.oleanFile.toString)
+          .ok (if isPostponed presetup then none else some (mod.name.toString, row)) { s with log := {} }
+        | .error _ s => .ok none { s with log := {}, wantsRebuild := false }
+    return Job.collectArray jobs "stock-records"
+  IO.FS.writeFile out (Json.mkObj (rows.toList.filterMap id)).compress
 
 /-- The jobs registered in `jobs` (those registered while they run included) that would build something or, being
 required, failed, each with its log. -/
@@ -1521,12 +1617,12 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
     let mut nativeLines : Array String := #[]
     let mut checkOnlyLines : Array String := #[]
     let mut customTargetLines : Array String := #[]
-    let mut stockReq : Option (String × String × String) := none
+    let mut stockReq : Option (String × String × String × String) := none
     for line in rawLines do
       if line.startsWith "@STOCK\t" then
         let parts := line.splitOn "\t"
-        if parts.length == 4 then
-          stockReq := some (parts[1]!, parts[2]!, parts[3]!)
+        if parts.length == 5 then
+          stockReq := some (parts[1]!, parts[2]!, parts[3]!, parts[4]!)
       else if line.startsWith "@NATIVES_CHECK\t" then
         let parts := line.splitOn "\t"
         if parts.length == 2 && !parts[1]!.isEmpty then
@@ -1566,9 +1662,9 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
       let checkLines := checkOnlyLines.qsort (· < ·) |>.foldl (init := #[]) fun acc s =>
         if acc.back? == some s then acc else acc.push s
       nativesCheckLines ws nativesSysroot checkLines (System.FilePath.mk (nativesOut.toString ++ ".check"))
-    if let some (stockModules, stockOut, stockGithash) := stockReq then
+    if let some (stockModules, stockRecords, stockOut, stockGithash) := stockReq then
       let wsStock := { ws with lakeEnv := { ws.lakeEnv with noCache := true } }
-      stock wsStock stockModules stockOut stockGithash
+      stock wsStock stockModules stockRecords stockOut stockGithash
 
 /-- Build custom Lake `target` declarations listed in `targetsFile` (one `PACKAGE TARGET` line each). -/
 unsafe def customTargets (ws : Workspace) (nativesSysroot targetsFile : System.FilePath) : IO Unit := do
@@ -1669,8 +1765,10 @@ packages' modules the file KEEP lists (`plan`);
 lists, built, in the file OUT (`natives`);
 `leap-lake-options natives-check LIBRARIES OUT PREFIX NATIVES-SYSROOT`: read-only freshness check of LIBRARIES (`nativesCheck`);
 `leap-lake-options custom-targets TARGETS PREFIX NATIVES-SYSROOT`: run custom Lake targets listed in TARGETS (`customTargets`);
-`leap-lake-options stock MODULES OUT PREFIX GITHASH`: the modules the file MODULES lists whose `.olean` files are up to
-date for stock Lean of GITHASH, with their paths, in the file OUT (`stock`);
+`leap-lake-options stock MODULES RECORDS OUT PREFIX GITHASH`: the modules the file MODULES lists whose `.olean` files are up to
+date for stock Lean of GITHASH, over the builds that the file RECORDS has of their imports, with their paths, in the file OUT (`stock`);
+`leap-lake-options stock-records MODULES OUT PREFIX GITHASH`: stock Lean's builds of the modules the file MODULES lists, for its
+GITHASH, as such records, in the file OUT (`stockRecords`);
 `leap-lake-options stock-native MODULES OUT PREFIX GITHASH`: how Lake's build of the modules the file MODULES lists runs
 their `lean` and their native work, for stock Lean of GITHASH, in the file OUT (`stockNative`);
 `leap-lake-options release-builds OUT PREFIX PACKAGE…`: where the release builds of the packages with the keys PACKAGE are, in the file OUT
@@ -1703,7 +1801,8 @@ unsafe def runMain : List String → IO Unit
       nativesCheck (← loadStandaloneWorkspace installPath pkgDir relCfg optsJson) nativesSysroot libraries out
   | ["custom-targets", targetsFile, installPath, nativesSysroot] => do
       customTargets (← loadWorkspaceHere installPath) nativesSysroot targetsFile
-  | ["stock", modules, out, installPath, githash] => do stock (← loadWorkspaceHere installPath) modules out githash
+  | ["stock", modules, records, out, installPath, githash] => do stock (← loadWorkspaceHere installPath) modules records out githash
+  | ["stock-records", modules, out, installPath, githash] => do stockRecords (← loadWorkspaceHere installPath) modules out githash
   | ["stock-native", modules, out, installPath, githash] => do
       stockNative (← loadWorkspaceHere installPath) modules out githash
   | "release-builds" :: out :: installPath :: packages => do releaseBuilds (← loadWorkspaceHere installPath) packages out
@@ -1716,7 +1815,7 @@ unsafe def runMain : List String → IO Unit
   | ["finish-update", installPath, nativesSysroot] => do finishUpdate installPath nativesSysroot
   | _ => throw <| IO.userError <|
       "expected `options TARGETS PREFIX`, `plan OUT PREFIX KEEP TARGET…`, `natives LIBRARIES OUT PREFIX NATIVES-SYSROOT`, " ++
-      "`custom-targets TARGETS PREFIX NATIVES-SYSROOT`, `stock MODULES OUT PREFIX GITHASH`, " ++
+      "`custom-targets TARGETS PREFIX NATIVES-SYSROOT`, `stock MODULES RECORDS OUT PREFIX GITHASH`, `stock-records MODULES OUT PREFIX GITHASH`, " ++
       "`stock-native MODULES OUT PREFIX GITHASH`, `release-builds OUT PREFIX PACKAGE…`, `driver KIND OUT PREFIX`, " ++
       "`script PACKAGE NAME PREFIX NATIVES-SYSROOT ARG…`, `fetch-source PREFIX NAME`, `update PREFIX NATIVES-SYSROOT PACKAGE…` or `finish-update PREFIX NATIVES-SYSROOT`"
 
