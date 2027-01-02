@@ -1,0 +1,27 @@
+4:0-4:7: info: True.intro✝: elaborated True.intro
+5:0-5:7: info: True.intro✝: interrupted true
+6:0-6:7: info: by exact True.intro✝: interrupted true
+7:0-7:7: info: by cancel; exact True.intro✝: interrupted true
+8:0-8:7: info: And.left✝ (And.intro✝ cancel True.intro✝): interrupted true
+9:0-9:7: info: And.left✝ (And.intro✝ (by cancel) True.intro✝): interrupted true
+10:0-10:7: info: by
+  first
+  | (cancel; exact True.intro✝)
+  | exact True.intro✝: interrupted true
+11:0-11:7: info: by has_token; exact True.intro✝: elaborated True.intro
+12:0-12:44: info: ended
+13:0-13:52: info: interrupted true
+14:0-14:55: info: ended
+15:0-15:7: info: True.intro✝: elaborated True.intro
+17:0-17:20: info: true, true
+18:14-18:23: info: true
+18:0-18:42: info: true, true
+19:15-19:24: info: false
+19:0-19:43: info: false, false
+20:11-20:20: info: false
+20:0-20:20: info: false, false
+21:30-21:39: info: false
+21:47-21:56: info: false
+21:0-21:57: info: false, false
+22:10-22:19: info: true
+22:0-22:19: info: true, true

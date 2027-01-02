@@ -159,6 +159,12 @@ def commandOptions (s : Command.State) : Options := s.scopes.head!.opts
 /-- The heartbeat count the running command's budget starts from (`Core.Context.initHeartbeats`), the engine's. -/
 @[extern "leap_init_heartbeats"] opaque initHeartbeats : BaseIO Nat
 
+/-- The cancel token the native elaborator runs under (`Core.Context.cancelTk?`): that of the Lean code it runs for. -/
+@[extern "leap_cancel_token"] opaque cancelToken : BaseIO (Option IO.CancelToken)
+
+/-- Whether the native elaborator records info trees (`InfoState.enabled`). -/
+@[extern "leap_info_enabled"] opaque infoEnabled : BaseIO Bool
+
 /-- Whether the running command's elaboration errors are discarded (`suppressElabErrors`: it has a parse error and
 `showPartialSyntaxErrors` is unset), the engine's. -/
 @[extern "leap_suppress_elab_errors"] opaque suppressElabErrors : BaseIO Bool
@@ -1166,7 +1172,7 @@ def coreContextOf (fo : FrameOptions) (mainModule currNamespace : Name) (openDec
   let ctx : Core.Context := {
     fileName, fileMap, options := fo.options, currNamespace, openDecls,
     maxRecDepth := maxRecDepth?.getD fo.maxRecDepth, currRecDepth := recDepth, ref, maxHeartbeats := fo.maxHeartbeats,
-    initHeartbeats, quotContext := mainModule, currMacroScope,
+    initHeartbeats, quotContext := mainModule, currMacroScope, cancelTk? := ← cancelToken,
     suppressElabErrors := ← suppressElabErrors }
   return ctx
 
@@ -1177,7 +1183,8 @@ def FrameSpec.coreState (s : FrameSpec) : BaseIO Core.State := do
   let auxDeclNGen ← auxDeclNGen
   let st : Core.State := {
     env := s.env, messages := ← currentMessages, snapshotTasks := ← currentSnapshotTasks,
-    nextMacroScope := s.nextMacroScope, ngen := { namePrefix := s.namePrefix, idx := s.ngenIdx }, auxDeclNGen }
+    nextMacroScope := s.nextMacroScope, ngen := { namePrefix := s.namePrefix, idx := s.ngenIdx }, auxDeclNGen
+    infoState := { enabled := ← infoEnabled } }
   return st
 
 /-- `Meta.ConfigWithKey` of a configuration's key. -/
@@ -2373,7 +2380,7 @@ def FrameSpec.command (s : FrameSpec) : IO (Command.Context × Command.State) :=
   let (fileName, fileMap) ← fileRef.get
   let ctx : Command.Context := {
     fileName, fileMap, cmdPos := ← commandPosRef.get, quotContext? := s.commandQuotContext?, currMacroScope := s.currMacroScope,
-    ref := s.ref, macroStack := s.macroStack, snap? := none, cancelTk? := none, suppressElabErrors := ← suppressElabErrors }
+    ref := s.ref, macroStack := s.macroStack, snap? := none, cancelTk? := ← cancelToken, suppressElabErrors := ← suppressElabErrors }
   let st : Command.State := {
     env := s.env
     maxRecDepth := maxRecDepth.get opts
@@ -2383,7 +2390,8 @@ def FrameSpec.command (s : FrameSpec) : IO (Command.Context × Command.State) :=
     scopes := mkScope s.scopeHeader opts s.currNamespace s.openDecls s.levelNames s.varDecls s.varUIds s.includedVars s.omittedVars
       s.isNoncomputableSection s.isPublic s.isMetaSection s.expose :: s.outerScopes
     nextMacroScope := s.nextMacroScope, usedQuotCtxts := s.usedQuotCtxts
-    ngen := { namePrefix := s.namePrefix, idx := s.ngenIdx }, auxDeclNGen := ← auxDeclNGen }
+    ngen := { namePrefix := s.namePrefix, idx := s.ngenIdx }, auxDeclNGen := ← auxDeclNGen
+    infoState := { enabled := ← infoEnabled } }
   return (ctx, st)
 
 private unsafe def sameObjectImpl {α : Type} (a b : α) : Bool := ptrEq a b
@@ -5212,6 +5220,7 @@ def throwUnknownFVarId (id : FVarId) : CoreM Unit := id.throwUnknown
 def throwUnknownConst (n : Name) : CoreM Unit := throwUnknownConstant n
 def throwIncorrectLevels (n : Name) (us : List Level) : MetaM Unit := throwIncorrectNumberOfLevels n us
 def throwInterrupt : CoreM Unit := throwInterruptException
+def interruptException (_ : Unit) : Exception := .internal interruptExceptionId
 def throwHeartbeats (moduleName : String) (max : Nat) : CoreM Unit :=
   Core.throwMaxHeartbeat (.mkSimple moduleName) `maxHeartbeats max
 def recordUnfoldAxiomOf (n : Name) : MetaM Unit := recordUnfoldAxiom n

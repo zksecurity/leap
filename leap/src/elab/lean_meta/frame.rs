@@ -78,6 +78,14 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, scope: QuotationScope) 
     }
     let mut roots = std::borrow::Cow::Borrowed(input.roots);
     state::local_roots(&rt.elab().m, input.lctx, |term| roots.to_mut().push(term));
+    // The closures that `elabToSyntax` gave out hold terms of the Lean code that the frame interrupts, whatever the roots mention.
+    if rt.elab().term_reader.fixed.holds_closures() {
+        let declared: Vec<u32> = rt.host.sync.caller_declared.iter().collect();
+        let m = &mut rt.elab().m;
+        for id in declared {
+            if m.mdecl(id).declared() { roots.to_mut().push(m.st().mvar(id)); }
+        }
+    }
     if !input.command {
         super::postponed::extend_roots(&mut rt.elab().m, &mut roots);
     }
@@ -223,7 +231,7 @@ fn name_list<C: Core>(rt: &mut Rt<H<C>>, ns: &[crate::name::Name]) -> Obj<List<l
 
 /// Export the lexical callback array to the term reader without copying an interpreted prefix
 /// when the native elaborator has not extended it.
-fn fixed_array<C: Core>(rt: &mut Rt<H<C>>, scope: &crate::elab::do_elab::FixedScope) -> R<Obj<Array<Any>>> {
+pub(super) fn fixed_array<C: Core>(rt: &mut Rt<H<C>>, scope: &crate::elab::do_elab::FixedScope) -> R<Obj<Array<Any>>> {
     let prefix = scope.interpreted.as_ref().map(|p| p.borrow().downcast::<Array<Any>>().expect("the interpreted fixed term elaborators"));
     if scope.native_ids().is_empty() && let Some(prefix) = prefix {
         return Ok(prefix.to_owned());

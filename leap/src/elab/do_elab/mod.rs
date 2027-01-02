@@ -40,6 +40,9 @@ impl FixedScope {
         }
     }
 
+    /// Whether some of them are Lean closures.
+    pub(super) fn holds_closures(&self) -> bool { self.interpreted.is_some() }
+
     fn interpreted_len(&self) -> usize {
         self.interpreted.as_ref().map_or(0, |a| a.borrow().array_size())
     }

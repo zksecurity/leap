@@ -2536,6 +2536,18 @@ impl std::fmt::Debug for InternalException {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.name) }
 }
 
+/// The cancel token of the Lean code the native elaborator runs for (`Core.Context.cancelTk?`), and the exception of `throwInterruptException`.
+pub struct Cancellation {
+    token: Obj<lean_rt::views::IOCancelToken>,
+    interrupt: InternalException,
+}
+
+impl Cancellation {
+    /// `IO.CancelToken.isSet`.
+    pub fn is_set(&self) -> bool { self.token.borrow().set_ref().get_owned().borrow().obj_tag() != 0 }
+    pub fn interrupt(&self) -> crate::meta::Ex { crate::meta::Runtime::interrupt(self.interrupt.clone()).raise() }
+}
+
 /// The entries of a `KeyedDeclsAttribute` (a `ScopedEnvExtension` of `OLeanEntry { key, declName }`:
 /// `Entry.global e` or `Entry.scoped ns e`), over all modules in import order: the declaration, and the
 /// namespace a scoped one needs active.
@@ -5031,7 +5043,7 @@ pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'
         let e = rt.elab();
         let crate::expr::E::MVar(id) = e.m.st_ref().get(mv) else { continue };
         taken.push(id);
-        if e.m.is_assigned(id) && !matches!(view, PendingOutView::TypeClass(_)) {
+        if (e.m.is_assigned(id) && !matches!(view, PendingOutView::TypeClass(_))) || (e.handed.contains(&id) && e.pending.contains(&id)) {
             continue;
         }
         let mut reference = None;
@@ -5671,14 +5683,17 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
     }
     rt.elab().hold_realizations(&held);
     // A name whose later installation left: the module's constant is the earlier one the environment has again, and
-    // the later one's entry leaves the module's constants.
+    // the entries of the others, later ones and those of other branches, leave the module's constants.
     env::note_code_left(rt, &dropped.superseded.iter().map(|&(n, _)| n).collect::<Vec<_>>());
     for (n, kept) in dropped.superseded {
-        if !rt.elab().m.repoint_const(n, kept)? { continue }
+        let later = rt.elab().m.repoint_const(n, kept)?;
         let consts = &mut rt.elab().effects.consts;
-        if let Some(last) = consts.iter().rposition(|c| c.name == n) {
-            consts.remove(last);
-        }
+        let mut left = consts.iter().filter(|c| c.name == n).count();
+        consts.retain(|c| {
+            if c.name != n { return true; }
+            left -= 1;
+            left == later
+        });
     }
     forget_dropped(rt, dropped.gone)?;
     Ok(rolled_back)

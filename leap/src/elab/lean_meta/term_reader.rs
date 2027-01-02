@@ -74,6 +74,19 @@ pub(super) fn saved<C: Core>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, lean::TermSa
     Ok(Rc::new(result))
 }
 
+/// The term context saved with a native synthetic metavariable, as Lean's `Term.SavedContext`.
+pub(super) fn lean_saved<C: Core>(rt: &mut Rt<MetaHost<C>>, ctx: &SavedTermContext) -> R<Obj<lean::TermSavedContext>> {
+    let name = if ctx.decl_name.is_anon() { Obj::none() } else { Obj::some(syntax::lean_name_owned(&mut rt.host, ctx.decl_name)) };
+    let options = ctx.inherited_options.with(|| options::caller_scope(rt, &ctx.scope_options))?;
+    let opens = super::scopes::open_decls_cached(&mut rt.host, &ctx.opens);
+    let outer = std::mem::replace(&mut rt.elab().term_reader, ctx.reader.clone());
+    let macros = macro_stack(rt);
+    rt.elab().term_reader = outer;
+    let levels = frame::encode_levels(rt, &ctx.level_names);
+    let fixed = frame::fixed_array(rt, &ctx.reader.fixed)?;
+    Ok(Obj::<lean::TermSavedContext>::new(name, options, opens, macros, ctx.err_to_sorry, levels, fixed))
+}
+
 /// Install an interpreted caller's term reader around native `elabTerm`.
 pub(super) fn with_caller<C: Core, T>(rt: &mut Rt<MetaHost<C>>, term: Ref<'_, lean::TermContext>, core: Ref<'_, lean::CoreContext>, f: impl FnOnce(&mut Rt<MetaHost<C>>) -> T) -> R<T> {
     let fields = lean_rt::calls::term_reader_fields(rt, term, core)?;

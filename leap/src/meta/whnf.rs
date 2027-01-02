@@ -2163,7 +2163,7 @@ impl Meta {
     /// Whether a heartbeat budget is spent, recording which.
     /// `checkMaxHeartbeats`: the core budget, which nested checks (`checkSystem` in whnf, isDefEq, …) read.
     fn over_heartbeats(&mut self) -> bool {
-        if crate::lsp::is_cancelled() {
+        if crate::lsp::is_cancelled() || self.cancellation.as_ref().is_some_and(|c| c.is_set()) {
             return true;
         }
         let now = self.heartbeats();
@@ -2189,6 +2189,9 @@ impl Meta {
         use super::{Runtime, RuntimeLimit};
         if let Some(pending) = super::take_pending() {
             return pending.raise();
+        }
+        if let Err(interrupt) = self.check_interrupted() {
+            return interrupt;
         }
         Runtime::limit(match self.hb.timeout {
             Some(super::Timeout::Synth) | Some(super::Timeout::Core) => RuntimeLimit::Heartbeats,

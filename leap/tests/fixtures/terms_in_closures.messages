@@ -1,0 +1,13 @@
+4:62-4:73: info: Nat, known: true
+5:40-5:51: info: ?m.3, known: true
+5:79-5:90: info: Nat, known: true
+6:66-6:77: info: Nat, known: true
+7:73-7:84: info: Nat, known: true
+7:104-7:115: info: Nat, known: true
+8:81-8:92: info: Nat, known: true
+9:60-9:71: info: Nat, known: true
+9:60-9:71: error: Type mismatch. The `do` element has monadic result type
+  Unit
+but the rest of the `do` block has monadic result type
+  Nat
+10:62-10:73: info: Nat, known: true

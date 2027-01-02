@@ -587,6 +587,17 @@ pub(super) fn core_heartbeat_budget(ctx: Ref<'_, lean::CoreContext>) -> (u64, u6
     (nat(cold.init_heartbeats()), nat(cold.max_heartbeats()))
 }
 
+/// The cancel token `token` of a Lean caller's context, as [`crate::core::Core::replace_cancellation`] takes it.
+pub(super) fn cancellation<C: Core>(rt: &mut Rt<H<C>>, token: Ref<'_, Opt<lean::IOCancelToken>>) -> R<Option<std::rc::Rc<super::Cancellation>>> {
+    let Some(token) = token.get() else { return Ok(None) };
+    if let Some(running) = rt.elab().m.cancellation() && running.token.borrow().same(token) {
+        return Ok(Some(running.clone()));
+    }
+    let exception = lean_rt::calls::interrupt_exception(rt, Obj::scalar(0))?;
+    let interrupt = super::InternalException { value: super::env::retain_value(rt, exception.borrow())?, name: "interrupt".into() };
+    Ok(Some(std::rc::Rc::new(super::Cancellation { token: token.to_owned(), interrupt })))
+}
+
 /// Continue in an existing Core reader at the native caller's current recursion depth.
 pub(super) fn core_at_depth(ctx: Ref<'_, lean::CoreContext>, depth: u64) -> Obj<lean::CoreContext> {
     if ctx.curr_rec_depth().small() == Some(depth as usize) {
@@ -2736,69 +2747,99 @@ fn snapshot_pending<C: Core>(rt: &Rt<H<C>>) -> rustc_hash::FxHashSet<u32> {
     rt.host.elab_ref().pending.iter().copied().collect()
 }
 
-/// Unassigned, declared native `SynthKind::TypeClass` metavariables in `elab.pending` (oldest first),
-/// excluding IDs in `excluded`.
-fn pending_typeclasses<C: Core>(
-    rt: &mut Rt<H<C>>,
-    excluded: &rustc_hash::FxHashSet<u32>,
-) -> Vec<(u32, crate::syntax::Syntax, Option<Obj>)> {
+/// The native elaborator's pending synthetic metavariables (oldest first) but those of `excluded`: each with the syntax it was registered
+/// at and its kind.
+fn pending_mvars<C: Core>(rt: &mut Rt<H<C>>, excluded: &rustc_hash::FxHashSet<u32>) -> Vec<(u32, crate::syntax::Syntax, crate::elab::SynthKind)> {
     let e = rt.elab();
-    let mut out = Vec::new();
-    for &id in &e.pending {
-        if excluded.contains(&id) {
-            continue;
-        }
-        if e.m.is_assigned(id) || !e.m.mdecl(id).declared() {
-            continue;
-        }
-        if let Some(crate::elab::SynthKind::TypeClass { note }) = e.synth.get(&id) {
+    e.pending.iter().copied()
+        .filter(|id| !excluded.contains(id) && !e.m.is_assigned(*id) && e.m.mdecl(*id).declared())
+        .filter_map(|id| {
             let stx = e.synth_refs.get(&id).cloned().unwrap_or_else(crate::syntax::Syntax::missing);
-            let extra = match note {
-                Some(crate::meta::InstanceNote::Lean(obj)) => Some(obj.clone()),
-                _ => None,
-            };
-            out.push((id, stx, extra));
-        }
-    }
-    out
+            Some((id, stx, e.synth.get(&id)?.clone()))
+        })
+        .collect()
 }
 
-/// Mirror native pending typeclass metavariables into Lean's `Term.State.syntheticMVars` and
-/// `pendingMVars` (LIFO, matching `Term.registerSyntheticMVar`). When `after_take` is `false`,
-/// entries already in `syntheticMVars` are skipped; when `after_take` is `true` (after
-/// `Leap.takePending` cleared `pendingMVars`), all remaining entries are pushed back onto
-/// `pendingMVars` and inserted into `syntheticMVars` only if absent.
-fn hand_pending_typeclasses<C: Core>(
+/// The terms that Lean code reaches from the pending metavariables `entries`.
+fn pending_roots<C: Core>(rt: &mut Rt<H<C>>, entries: &[(u32, crate::syntax::Syntax, crate::elab::SynthKind)], roots: &mut Vec<Expr>) {
+    for (id, _, kind) in entries {
+        roots.push(rt.elab().m.st().mvar(*id));
+        if let crate::elab::SynthKind::Coe { e, expected, f, .. } = kind {
+            roots.extend([*e, *expected]);
+            roots.extend(*f);
+        }
+    }
+}
+
+/// `SyntheticMVarKind` of a native pending metavariable's kind.
+fn lean_synth_kind<C: Core>(rt: &mut Rt<H<C>>, kind: &crate::elab::SynthKind) -> R<Obj<Any>> {
+    use crate::elab::SynthKind;
+    use crate::elab::tactic::TacticKind;
+    Ok(match kind {
+        SynthKind::TypeClass { note } => {
+            let extra = match note {
+                Some(crate::meta::InstanceNote::Lean(data)) => Obj::some(data.clone()),
+                _ => Obj::none(),
+            };
+            Obj::ctor::<1>(0, [extra.erase()], 0)
+        }
+        SynthKind::Coe { e, expected, header, f, .. } => {
+            let header = if header.is_empty() { Obj::none() } else { Obj::some(Obj::string_of(header)) };
+            let f = match f { Some(f) => Obj::some(lean_expr(&mut rt.host, *f)), None => Obj::none() };
+            let (expected, e) = (lean_expr(&mut rt.host, *expected), lean_expr(&mut rt.host, *e));
+            Obj::ctor::<5>(1, [header.erase(), expected.erase(), e.erase(), f.erase(), Obj::<Opt<Any>>::none().erase()], 0)
+        }
+        SynthKind::Tactic { stx, context, kind, delay_on_mvars } => {
+            let code = super::syntax::to_lean_owned(&mut rt.host, stx);
+            let context = super::term_reader::lean_saved(rt, context)?;
+            let name = |rt: &mut Rt<H<C>>, n: crate::name::Name| super::syntax::lean_name_owned(&mut rt.host, n);
+            let kind = match *kind {
+                TacticKind::Term => Obj::<lean::TacticMVarKind>::term(),
+                TacticKind::AutoParam(arg) => Obj::<lean::TacticMVarKind>::auto_param(name(rt, arg)),
+                TacticKind::FieldAutoParam(field, structure) => Obj::<lean::TacticMVarKind>::field_auto_param(name(rt, field), name(rt, structure)),
+            };
+            let mut o = Obj::ctor::<3>(2, [code.erase(), context.erase(), kind.erase()], 1);
+            o.set_scalar_field(3, 0, *delay_on_mvars);
+            o
+        }
+        SynthKind::Postponed { context, .. } => {
+            let context = super::term_reader::lean_saved(rt, context)?;
+            Obj::ctor::<1>(3, [context.erase()], 0)
+        }
+    })
+}
+
+/// Register the native elaborator's pending metavariables `entries` in Lean's `Term.State`, as `Term.registerSyntheticMVar` does. From then
+/// on they are Lean's too (`Elab::handed`): what Lean code takes off its list, the native elaborator doesn't synthesize. When `after_take` is
+/// `false`, entries already in `syntheticMVars` are skipped; when it is `true` (after `Leap.takePending` cleared `pendingMVars`), all
+/// remaining ones go back onto `pendingMVars`, and into `syntheticMVars` if absent.
+fn hand_pending<C: Core>(
     rt: &mut Rt<H<C>>,
-    entries: &[(u32, crate::syntax::Syntax, Option<Obj>)],
+    entries: &[(u32, crate::syntax::Syntax, crate::elab::SynthKind)],
     tsref: Ref<'_, StRef<lean::TermState>>,
     after_take: bool,
 ) -> R<()> {
     if entries.is_empty() {
         return Ok(());
     }
-    let mut prepared: Vec<(Obj<lean::MVarId>, Obj<lean::Syntax>, Obj<Opt<Any>>)> = Vec::with_capacity(entries.len());
-    for (id, stx, extra) in entries {
+    let mut prepared: Vec<(Obj<lean::MVarId>, Option<Obj<Any>>)> = Vec::with_capacity(entries.len());
+    for (id, stx, kind) in entries {
         let mvar_id = handles::mvar_name(&mut rt.host, *id);
-        let l_stx = super::syntax::to_lean_owned(&mut rt.host, stx);
-        let l_extra = match extra {
-            Some(obj) => Obj::some(obj.clone()),
-            None => Obj::none(),
+        let known = tsref.with_value(rt, |st| super::terms::name_tree_value(st.synthetic_m_vars(), mvar_id.borrow()).is_some());
+        rt.elab().handed.insert(*id);
+        if known && !after_take { continue; }
+        let decl = if known { None } else {
+            let stx = super::syntax::to_lean_owned(&mut rt.host, stx);
+            Some(Obj::ctor::<2>(0, [stx.erase(), lean_synth_kind(rt, kind)?.erase()], 0))
         };
-        prepared.push((mvar_id, l_stx, l_extra));
+        prepared.push((mvar_id, decl));
     }
     tsref.take_with(rt, |_rt, state| {
         let mut st = state.into_mut();
         let mut synth = st.replace_synthetic_m_vars(Obj::<lean::TreeImpl<lean::MVarId, Any>>::leaf());
         let mut pending = st.replace_pending_m_vars(Obj::<lean_rt::view::List<lean::MVarId>>::list_of(std::iter::empty()));
-        for (mvar_id, l_stx, l_extra) in prepared {
-            let exists = super::terms::name_tree_value(synth.borrow(), mvar_id.borrow()).is_some();
-            if !after_take && exists {
-                continue;
-            }
-            if !exists {
-                let kind = Obj::ctor::<1>(0, [l_extra.erase()], 0);
-                let decl = Obj::ctor::<2>(0, [l_stx.erase(), kind], 0);
+        for (mvar_id, decl) in prepared {
+            if let Some(decl) = decl {
                 synth = super::terms::name_tree_insert(synth, mvar_id.clone(), decl)?;
             }
             pending = Obj::<lean_rt::view::List<lean::MVarId>>::cons(mvar_id, pending);
@@ -3222,6 +3263,8 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
         m.replace_core_budget((now, outer_budget.1));
         outer_budget
     };
+    let cancellation = cancellation(rt, cctx.cancel_tk())?;
+    let outer_cancellation = rt.elab().m.replace_cancellation(cancellation);
     let outer_indices = state::replace_projection_counters(rt, Default::default());
     let command = std::mem::replace(&mut rt.host.command, false);
     let lean_frames = std::mem::replace(&mut rt.host.lean_frames, 0);
@@ -3235,11 +3278,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let outer_meta_settings = rt.elab().m.engine().save_command_settings();
     // A declaration can be elaborated inside a tactic via liftCommandElabM.
     // Its reset must not freeze the caller's unfinished frames or consume its holes.
-    let enabled = if super::env::in_active_import_root(rt) {
-        csref.with_value(rt, |st| st.info_state().enabled())
-    } else {
-        rt.elab().info.enabled
-    };
+    let enabled = csref.with_value(rt, |st| st.info_state().enabled());
     let outer_info = std::mem::take(&mut rt.elab().info);
     rt.elab().info.enabled = enabled;
     let caller_scopes = super::scopes::enter_state(rt, csref);
@@ -3256,6 +3295,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     rt.host.lean_frames = lean_frames;
     rt.elab().suppress_elab_errors = outer_suppress;
     state::replace_projection_counters(rt, outer_indices);
+    rt.elab().m.replace_cancellation(outer_cancellation);
     rt.elab().m.replace_core_budget(outer_budget);
     state::resume_command(rt, outer);
     // The scopes the elaborator leaves are the caller's.
@@ -3587,15 +3627,13 @@ fn elab_term_of<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean::Syntax>, expected
         roots.extend([l.ty, l.val, mvar]);
         state::local_roots(&rt.elab().m, l.lctx, |term| roots.push(term));
     }
-    let pending_tc = pending_typeclasses(rt, &pending0);
-    for &(id, _, _) in &pending_tc {
-        roots.push(rt.elab().m.st().mvar(id));
-    }
+    let pending = pending_mvars(rt, &pending0);
+    pending_roots(rt, &pending, &mut roots);
     let caller = leave(rt, old, &roots)?;
     hand_info_trees(rt, trees0, t.m)?;
     hand_realizations(rt, realized0, t.m.csref)?;
     hand_mvar_errors(rt, &errors0, t.tsref)?;
-    hand_pending_typeclasses(rt, &pending_tc, t.tsref, false)?;
+    hand_pending(rt, &pending, t.tsref, false)?;
     if !let_recs.is_empty() {
         let registered = hand_let_recs(rt, let_recs, t)?;
         if let lean::EstOutView::Error(e) = registered.borrow().view() {
@@ -3672,16 +3710,14 @@ fn term_callback_body<C: Core>(rt: &mut Rt<H<C>>, expected: Ref<'_, Opt<lean::Ex
     rt.elab().may_postpone = outer;
     rt.elab().auto_bound = outer_auto;
     let r = entered_try!(rt, old, r);
-    let pending_tc = pending_typeclasses(rt, &pending0);
+    let pending = pending_mvars(rt, &pending0);
     let mut roots: Vec<Expr> = r.as_ref().ok().copied().into_iter().collect();
-    for &(id, _, _) in &pending_tc {
-        roots.push(rt.elab().m.st().mvar(id));
-    }
+    pending_roots(rt, &pending, &mut roots);
     let caller = leave(rt, old, &roots)?;
     hand_info_trees(rt, trees0, t.m)?;
     hand_realizations(rt, realized0, t.m.csref)?;
     hand_mvar_errors(rt, &errors0, t.tsref)?;
-    hand_pending_typeclasses(rt, &pending_tc, t.tsref, false)?;
+    hand_pending(rt, &pending, t.tsref, false)?;
     match r {
         Ok(e) => Ok(Obj::<IoResult<lean::Expr>>::ok(lean_expr(&mut rt.host, e))),
         Err(e) => caller.ex_result(rt, e),
@@ -3708,22 +3744,26 @@ fn synthesize_of<C: Core>(
     let outer_ignore = enter_ignore_tc_failures(rt, t.tctx);
     let mut pending0 = snapshot_pending(rt);
     let r = super::register_pending(rt, pending).map(|taken| {
+        rt.elab().drop_withdrawn(&taken);
         for id in taken {
             pending0.remove(&id);
         }
     });
     drop(out);
     let trees0 = info_mark(rt);
+    let errors0 = rt.elab().mvar_errors.mark();
     let r = r.and_then(|()| super::term_reader::with_caller(rt, t.tctx, t.m.cctx, |rt| with_error_recovery(rt, t.tctx, |rt|
         super::options::with_core(rt, t.m.cctx, t.m.csref, run)))).and_then(|r| r);
     let r = r.and_then(|r| commit_command_aux(rt, t.m.cctx, t.m.csref).map(|k| r.and_then(|x| k.map(|()| x))));
     rt.elab().ignore_tc_failures = outer_ignore;
     let r = entered_try!(rt, old, r);
-    let pending_tc = pending_typeclasses(rt, &pending0);
-    let roots: Vec<Expr> = pending_tc.iter().map(|&(id, _, _)| rt.elab().m.st().mvar(id)).collect();
+    let pending = pending_mvars(rt, &pending0);
+    let mut roots = Vec::new();
+    pending_roots(rt, &pending, &mut roots);
     let caller = leave(rt, old, &roots)?;
     hand_info_trees(rt, trees0, t.m)?;
-    hand_pending_typeclasses(rt, &pending_tc, t.tsref, true)?;
+    hand_mvar_errors(rt, &errors0, t.tsref)?;
+    hand_pending(rt, &pending, t.tsref, true)?;
     match r {
         Ok(value) => Ok(Obj::<IoResult<Any>>::ok(Obj::scalar(value))),
         Err(e) => caller.ex_result(rt, e),
@@ -4477,6 +4517,20 @@ lean_rt::prim! {
     fn can_unfold_default[C: Core](rt: H<C>) for lean_rt::overrides::MetaCanUnfoldDefault => (cfg, info, cctx, csref, w) -> Obj<IoResult<Any>> {
         if !elaborates_in(rt, csref) { return rt.fallback_fn((cfg, info, cctx, csref, w)); }
         can_unfold_default_of(rt, cfg, info, csref)
+    }
+}
+
+lean_rt::prim! {
+    /// `Leap.cancelToken : BaseIO (Option IO.CancelToken)`.
+    fn cancel_token[C: Core](rt: H<C>) for lean_rt::overrides::LeapCancelToken => (_w) -> Obj<Opt<lean::IOCancelToken>> {
+        Ok(rt.elab().m.cancellation().map_or_else(Obj::none, |c| Obj::some(c.token.clone())))
+    }
+}
+
+lean_rt::prim! {
+    /// `Leap.infoEnabled : BaseIO Bool`.
+    fn info_enabled[C: Core](rt: H<C>) for lean_rt::overrides::LeapInfoEnabled => (_w) -> u8 {
+        Ok(rt.elab().info.enabled as u8)
     }
 }
 

@@ -1,0 +1,1 @@
+- Elaboration that Lean code starts stops when that code's cancel token is set ([#1944](https://github.com/zksecurity/leap/issues/1944)), and records no info trees when it turned them off ([#1945](https://github.com/zksecurity/leap/issues/1945)). Lean tactics and elaborators called from it see both.
