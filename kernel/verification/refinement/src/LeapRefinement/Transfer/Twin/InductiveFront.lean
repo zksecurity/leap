@@ -933,7 +933,7 @@ private theorem uniformNameReport_agree {ev : env.Environment} {n : U32}
         (UniformSeen ⊕ UniformResult) :=
       (MBody.lift (env.Environment.impl.names ev)).bind fun arena =>
         (MBody.lift (lift (UScalar.cast .Usize n))).bind fun index =>
-          (MBody.ofBody (Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_9
+          (MBody.ofBody (Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_10
             arena index)).bind fun label =>
             MBody.lift (report label)
     PureReplyAgreement own (body.evalWith calls body.entry) := by

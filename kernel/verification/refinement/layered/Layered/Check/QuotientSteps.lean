@@ -30,7 +30,7 @@ theorem bind_loop1_scope (self : check.Checker) (e : env.Environment) (c : synth
     (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
-    (o1 : Option U32) (b4 : Bool) (fl : Option nbe.Failure) (lambda : Bool) :
+    (o1 : Option U32) (b4 : Option nbe.ProbeAbort) (fl : Option nbe.Failure) (lambda : Bool) :
     ∀ (iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter U32)) (t : term.Terms) (body : U32)
       (out : term.Terms × U32),
       check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wideInference wideRemaining wanted i1 i2 i3 b2 a b3 i4
@@ -67,7 +67,7 @@ theorem bind_loop0_scope (self : check.Checker) (e : env.Environment) (c : synth
     (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
-    (o1 : Option U32) (b4 : Bool)
+    (o1 : Option U32) (b4 : Option nbe.ProbeAbort)
     (fl : Option nbe.Failure) (o2 : Option inductive.Gadgets) (lambda : Bool) (first last first1 last1 lo : U32) :
     ∀ (iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32)) (t : term.Terms) (body : U32)
       (out : term.Terms × U32),

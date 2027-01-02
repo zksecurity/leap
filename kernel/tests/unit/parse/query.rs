@@ -6,6 +6,55 @@ mod tests {
     use std::num::NonZeroUsize;
 
     #[test]
+    fn replay_rechecks_the_whole_query_in_both_orders() {
+        let export = crate::fixtures::text!("tests/leftTerm-rightTerm");
+        std::thread::Builder::new().stack_size(crate::parse::STACK_BYTES).spawn(move || {
+            let mut input = Input::new(NonZeroUsize::MIN);
+            input.read(export.as_bytes(), None).unwrap();
+            input.flush().unwrap();
+            let [a, b] = ["leftTerm", "rightTerm"]
+                .map(|name| input.t.constant(input.env.name_map()[name], &[]));
+            for (x, y) in [(a, b), (b, a)] {
+                assert!(input.is_def_eq_under(vec![], x, y, 0).unwrap());
+            }
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn direct_comparison_unfolds_the_selector() {
+        let export = crate::fixtures::text!("tests/probe-query");
+        std::thread::Builder::new().stack_size(crate::parse::STACK_BYTES).spawn(move || {
+            let mut input = Input::new(NonZeroUsize::MIN);
+            input.read(export.as_bytes(), None).unwrap();
+            input.flush().unwrap();
+            let [payable, first, second] = ["Payable", "first", "second"]
+                .map(|name| input.t.constant(input.env.name_map()[name], &[]));
+            let a = input.t.app(payable, first);
+            let b = input.t.app(payable, second);
+            assert!(input.is_def_eq_under(vec![], a, b, 0).unwrap());
+            assert!(input.is_def_eq_under(vec![], b, a, 0).unwrap());
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn discarded_native_count_in_both_query_orders() {
+        let export = crate::fixtures::text!("tests/discardOuter-risk-slowA-shortA-fastB");
+        let mut input = Input::new(NonZeroUsize::MIN);
+        input.read(export.as_bytes(), None).unwrap();
+        input.flush().unwrap();
+        let [outer, risk, slow, short, fast] = ["discardOuter", "risk", "slowA", "shortA", "fastB"]
+            .map(|name| input.t.constant(input.env.name_map()[name], &[]));
+        for arg in [slow, short] {
+            let [a, b] = [arg, fast].map(|n| {
+                let inner = input.t.app(risk, n);
+                input.t.app(outer, inner)
+            });
+            assert!(input.is_def_eq_under(vec![], a, b, 0).unwrap());
+            assert!(input.is_def_eq_under(vec![], b, a, 0).unwrap());
+        }
+    }
+
+    #[test]
     fn whnf_and_def_eq_in_a_local_context() {
         let mut input = Input::new(NonZeroUsize::MIN);
         let name = input.env.str_name(0, "PropAlias");

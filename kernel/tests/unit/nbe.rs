@@ -81,7 +81,7 @@ mod tests {
     }
 
     #[test]
-    fn limit_retry_only_for_deterministic_limits_even_without_a_current_hit() {
+    fn discarded_peak_includes_limit_recovery_and_fresh_replay() {
         use crate::limits::{Limits, with_limits};
         use std::sync::atomic::AtomicBool;
         static STOP: AtomicBool = AtomicBool::new(true);
@@ -193,7 +193,7 @@ mod tests {
         assert!(matches!(error.exception(), KernelException::ExcessiveMemory));
         assert!(matches!(en.budget.beat().unwrap_err().exception(), KernelException::ExcessiveMemory));
         assert!(matches!(en.budget.finish(Ok(())).unwrap_err().exception(), KernelException::ExcessiveMemory));
-        assert!(!en.aborted);
+        assert!(en.aborted.is_none());
     }
 
     #[test]
@@ -380,8 +380,8 @@ mod tests {
         }
         en.probe = Some(10);
         assert!(en.as_nat(chain).is_err());
-        assert!(en.aborted);
-        en.aborted = false;
+        assert!(en.aborted.is_some());
+        en.aborted = None;
         en.failure = None;
         let mut cursor = chain;
         for _ in 0..1200 {
@@ -432,6 +432,23 @@ mod tests {
         }
         for (bit, bytes) in [(64usize, 16), (127, 16), (128, 24)] {
             assert_eq!(numeral_bytes(&(BigUint::one() << bit)), bytes);
+        }
+    }
+
+    #[test]
+    fn native_count_range_is_local_only_inside_a_probe() {
+        let env = Environment::new();
+        let huge = BigUint::one() << 32usize;
+        for op in ["Nat.pow", "Nat.shiftLeft"] {
+            let mut en = engine(&env);
+            en.config = en.config.scoped();
+            en.probe = Some(0);
+            assert!(en.native_count(&huge, op).is_err());
+            assert!(matches!(en.aborted, Some(ProbeAbort::NativeRange)));
+            assert!(!en.spine_probe_exhausted());
+            let mut en = engine(&env);
+            assert!(en.native_count(&huge, op).is_err());
+            assert!(en.aborted.is_none());
         }
     }
 
@@ -938,7 +955,7 @@ mod tests {
         let fn_ty = t.node(Node::Pi(ty, ty));
         t.freeze();
         let mut en = Engine::new(
-            crate::limits::Config::DEFAULT,
+            crate::limits::Config::DEFAULT.scoped(),
             t,
             None,
             &env,
@@ -964,6 +981,7 @@ mod tests {
         assert_eq!(en.retry, Some((a, b, PROBE_BUDGET)));
         assert!(!en.spine_probe_exhausted());
         assert!(en.s.speculative);
+        assert!(!en.s.diverged);
         // A linear succession of the same pair does not earn more work.
         assert_eq!(en.probe_spines(x, y).ok(), Some(false));
         assert_eq!(en.retry, Some((a, b, PROBE_BUDGET)));
@@ -981,8 +999,8 @@ mod tests {
         let (x, y) = (y, x);
         en.probe = Some(1);
         assert!(en.probe_spines(x, y).is_err());
-        assert!(en.aborted);
-        en.aborted = false;
+        assert!(matches!(en.aborted, Some(ProbeAbort::NestedRefusal)));
+        en.aborted = None;
         en.probe = None;
         let _ = en.take_failure();
         assert_eq!(en.probe_spines(x, y).ok(), Some(true));
@@ -990,6 +1008,57 @@ mod tests {
         en.budget = crate::limits::Budget::fixed(0);
         assert!(en.probe_spines(x, y).is_err());
         assert!(en.budget.spent());
+    }
+
+    #[test]
+    fn divergence_follows_reused_stores_only() {
+        let mut store = Store::default();
+        assert!(!store.diverged);
+        store.diverged = true;
+        store.release_values();
+        assert!(store.diverged);
+        store.reset_keeping_verdicts();
+        assert!(store.diverged);
+        let (known, verdicts) = store.into_verdicts();
+        assert!(!Store::with_verdicts(known, verdicts).diverged);
+    }
+
+    #[test]
+    fn scoped_exhaustion_leaves_the_argument_undecided() {
+        let env = Environment::new();
+        let mut en = engine(&env);
+        let sort = en.t.node(Node::Sort(0));
+        let arrow = en.t.node(Node::Pi(sort, sort));
+        let ty = en.eval(ROOT, arrow).ok().unwrap();
+        let prop = en.sort(0);
+        let f = en.fresh(0, ty);
+        let g = en.fresh(1, ty);
+        let p = en.fresh(2, prop);
+        let q = en.fresh(3, prop);
+        en.d = 4;
+        let a = en.neutral_apply(g, p);
+        let b = en.neutral_apply(g, q);
+        let x = en.neutral_apply(f, a);
+        let y = en.neutral_apply(f, b);
+        let key = pack(a.0.min(b.0), a.0.max(b.0));
+        en.open_region();
+        assert_eq!(en.retry_argument(a, a).ok(), Some(true));
+        assert!(en.in_region() && en.probe.is_none() && en.s.diverged);
+        assert!(matches!(en.spine_search, SpineSearch::Bounded));
+        en.spine_search = SpineSearch::Scoped;
+        for (left, reserve) in [(1, 1), (2, 1), (3, 2)] {
+            en.probe = Some(left);
+            assert_eq!(en.probe_spines(x, y).ok(), Some(false));
+            assert_eq!(en.probe, Some(reserve));
+            assert!(en.aborted.is_none() && en.failure.is_none());
+            assert!(!en.is_unequal(0, key) && !en.is_equal(0, key));
+        }
+        assert!(en.exit_conv_region(Ok(true), &[], 0).unwrap());
+        // A mandatory comparison still propagates the refused charge.
+        en.probe = Some(1);
+        assert!(en.conv_spines(x, y).is_err());
+        assert!(matches!(en.aborted, Some(ProbeAbort::Refused)));
+        assert!(!en.is_unequal(0, key));
     }
 
     #[test]
@@ -1052,12 +1121,12 @@ mod tests {
         let (_, sp) = en.view().spine(sum);
         assert!(matches!(en.native_arithmetic(add, sp, true), Ok(None)));
         assert!(!en.spine_probe_exhausted());
-        assert!(!en.aborted);
+        assert!(en.aborted.is_none());
         assert!(en.probe.is_none());
         // The same scan inside an argument trial spends that trial's allowance.
         en.probe = Some(PROBE_BUDGET);
         assert!(en.native_arithmetic(add, sp, true).is_err());
-        assert!(en.aborted);
+        assert!(en.aborted.is_some());
         assert!(en.spine_probe_exhausted());
     }
 
@@ -1072,13 +1141,13 @@ mod tests {
 
         en.probe = Some(0);
         assert!(en.conv_types(prop, type_).is_err());
-        assert!(en.aborted);
+        assert!(en.aborted.is_some());
         assert!(en.spine_probe_exhausted());
         assert_eq!(en.probe, Some(0));
         assert!(en.s.unequal[0].get(key).is_none());
 
         en.probe = None;
-        en.aborted = false;
+        en.aborted = None;
         assert_eq!(en.conv_types(prop, type_).ok(), Some(false));
         assert!(en.s.unequal[0].get(key).is_some());
     }
@@ -2877,9 +2946,9 @@ mod tests {
         // The cyclic edge is already cached, so a zero balance suffices.
         en.probe = Some(0);
         assert!(en.whnf(loop1_v).is_err());
-        assert!(en.aborted);
+        assert!(matches!(en.aborted, Some(ProbeAbort::Cycle)));
         assert!(!en.spine_probe_exhausted());
-        en.aborted = false;
+        en.aborted = None;
         en.probe = None;
         let _ = en.take_failure();
         // End-to-end argument probe: `ignore_f loop1 =?= ignore_f Prop` aborts the probe and
@@ -4298,9 +4367,9 @@ mod tests {
                 en.budget = crate::limits::Budget::fixed(100);
                 en.probe = Some(0);
                 assert!(en.conv_delta(x, y, false).is_err());
-                assert!(en.aborted);
+                assert!(en.aborted.is_some());
                 en.probe = None;
-                en.aborted = false;
+                en.aborted = None;
                 en.failure = None;
                 // After unfolding, a second scan is unavailable.
                 en.budget = crate::limits::Budget::fixed(1);

@@ -2,8 +2,9 @@
 (`Range: bytes=A-B`, or several, each a part of its answer), as the leap cache's server does; the port it listens at in READY once it does, and a line per
 request in LOG. With CORRUPT, a byte
 in the middle of each answer of a `*.deferred` file is flipped: a server of whose deferred suffixes, one frame's
-for several modules, one at least is not the one its record names."""
-import http.server, os, sys
+for several modules, one at least is not the one its record names.
+While the file LOG.silent is there, whose text is a part of a path, the first request for such a path takes it away and gets no answer for two minutes."""
+import http.server, os, sys, time
 
 root, port, ready, log = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 corrupt = len(sys.argv) > 5
@@ -13,6 +14,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         with open(log, 'a') as f:
             f.write(self.path + '\n')
+        try:
+            with open(log + '.silent') as f:
+                silent = f.read().strip() in self.path
+            if silent:
+                os.remove(log + '.silent')
+                time.sleep(120)
+                return
+        except FileNotFoundError:
+            pass
         path = os.path.join(root, self.path.lstrip('/'))
         if not os.path.isfile(path):
             self.send_error(404)

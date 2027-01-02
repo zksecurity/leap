@@ -4,22 +4,25 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L045_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_0
 public import LeapRefinement.Host.Twin.Same.L000_6
-public import LeapRefinement.Host.Twin.Same.L007_0
-public import LeapRefinement.Host.Twin.Same.L009_0
-public import LeapRefinement.Host.Twin.Same.L014_0
+public import LeapRefinement.Host.Twin.Same.L001_0
+public import LeapRefinement.Host.Twin.Same.L002_3
+public import LeapRefinement.Host.Twin.Same.L003_0
+public import LeapRefinement.Host.Twin.Same.L005_6
+public import LeapRefinement.Host.Twin.Same.L007_4
 public import LeapRefinement.Host.Twin.Same.L014_1
 public import LeapRefinement.Host.Twin.Same.L015_1
-public import LeapRefinement.Host.Twin.Same.L022_1
-public import LeapRefinement.Host.Twin.Same.L023_0
-public import LeapRefinement.Host.Twin.Same.L026_1
 public import LeapRefinement.Host.Twin.Same.L044_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L045_0 Kernel.declaration.Input.declare_inner
+derive_same_for LeapRefinement.Host.Twin.Bodies.L045_0 Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupledeclareclosure_1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L045_0 Kernel.declaration.Input.declare
+derive_same_for LeapRefinement.Host.Twin.Bodies.L045_0 Kernel.declaration.Input.declare.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L045_0 Kernel.declaration.Input.declare.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L045_0 Kernel.parse.artifact.Input.commit_artifact_checkpoint
 derive_same_for LeapRefinement.Host.Twin.Bodies.L045_0 Kernel.parse.artifact.Input.open_module_artifact
 derive_same_for LeapRefinement.Host.Twin.Bodies.L045_0 Kernel.parse.query.Input.query'

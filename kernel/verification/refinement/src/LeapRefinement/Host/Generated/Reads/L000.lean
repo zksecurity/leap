@@ -25,6 +25,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.record_new_name
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.recursor_family
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.replace_view_declaration
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.rewind_package_names_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.rollback_transaction
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.save_decls
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.snapshot_for_checking
