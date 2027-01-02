@@ -74,7 +74,7 @@ pub struct Library {
     pub shared: String,
     /// Whether its shared library is loaded as a plugin (`LeanLib.isPlugin`).
     pub plugin: bool,
-    /// The root of such a library, whose initializers run then. None where there is no such module.
+    /// The root of such a library, whose initializers run then. None where it has no file.
     pub root: Option<String>,
     /// `precompileModules`, its own or its package's.
     pub precompile_modules: bool,

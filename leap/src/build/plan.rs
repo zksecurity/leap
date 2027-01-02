@@ -2451,7 +2451,7 @@ impl WorkspaceLayout {
             .unwrap_or_else(|| lib.roots.clone());
         let mut seen: rustc_hash::FxHashSet<String> = tables.modules.iter().map(|m| m.name.clone()).collect();
         let root = lib.roots.first().filter(|root| tables.libraries[library].plugin && self.find_buildable_lib_idx(root) == Some(library)
-            && (names_module(&lib.globs, root) || clean_lexical_path(dir, &lib.src_file(root)).is_file()));
+            && clean_lexical_path(dir, &lib.src_file(root)).is_file());
         tables.libraries[library].root = root.cloned();
         let mut open: Vec<String> = listed.iter().chain(root).filter(|name| seen.insert((*name).clone())).cloned().collect();
         let mut read = Vec::new();
@@ -2795,9 +2795,6 @@ fn linked_libraries(meta: &WorkspaceMeta, linked: &[super::load_order::Linked], 
     }).collect()
 }
 
-/// Whether one of `globs` names the module `name` itself: Lake builds it then, whether or not it is there.
-fn names_module(globs: &[GlobMeta], name: &str) -> bool { globs.iter().any(|g| matches!(g.kind.as_str(), "one" | "andSubmodules") && g.name == name) }
-
 /// The module that makes the library's shared library a plugin.
 fn plugin_root(lib: &LibMeta) -> Option<&String> { lib.roots.first().filter(|_| lib.is_plugin) }
 
@@ -2827,8 +2824,7 @@ fn load_tables(
     let mut libraries: Vec<Library> = meta.libs.iter().map(|lib| Library {
         package: lib.pkg_base_name.clone(), name: lib.name.clone(), shared: lib.shared_name.clone(),
         plugin: lib.is_plugin,
-        root: plugin_root(lib).filter(|root| (scanned.contains_key(*root) || names_module(&lib.globs, root))
-            && find_ws_lib(root).is_some_and(|l| std::ptr::eq(&meta.libs[l], lib))).cloned(),
+        root: plugin_root(lib).filter(|root| scanned.contains_key(*root) && find_ws_lib(root).is_some_and(|l| std::ptr::eq(&meta.libs[l], lib))).cloned(),
         precompile_modules: lib.precompile, precompile: lib.precompile || lib.precompile_library, precompile_imports: lib.precompile || lib.precompile_imports,
         natives: lib.has_natives, modules: None,
         foreign: ForeignLibraries { more_link_libs: lib.more_link_libs.clone(), dynlibs: lib.dynlibs.clone(), ..Default::default() },
@@ -4359,7 +4355,7 @@ mod tests {
         let library = |name: &str, precompile: bool, imports: bool| serde_json::json!({
             "pkgId": "p", "pkgBaseName": "p", "pkgKeyName": "p", "pkgPrettyName": "p", "pkgDir": root, "name": name, "srcDir": root,
             "roots": [name], "globs": [{"kind": "andSubmodules", "name": name}], "settings": [], "precompile": precompile, "precompileImports": precompile || imports,
-            "isPlugin": (["Hidden", "Other"].contains(&name)), "sharedName": format!("p_{name}"),
+            "isPlugin": (["Hidden", "Other", "Pre"].contains(&name)), "sharedName": format!("p_{name}"),
             "allowNonModules": false, "requiresModuleSystem": false, "hasNatives": false, "plugins": [], "elabOnlyDefault": false, "native": null
         });
         let seed = |name: &str, library: &str, precompile: bool, imports: bool| serde_json::json!({
@@ -4381,7 +4377,8 @@ mod tests {
         let whole = |plan: &super::Plan| -> Vec<bool> { plan.load_tables.as_ref().unwrap().libraries[..5].iter().map(|l| l.modules.is_some()).collect() };
         // Nothing imports the executable's root, so that what this imports isn't needed whole, nor is a library that has nothing in the plan.
         assert!(plan.lists(&[]).of("Run").is_empty());
-        // For `lean` by itself, too: a precompiled library in the plan is whole, with what it imports.
+        // For `lean` by itself, too: a precompiled library in the plan is whole, with what it imports. The root of this one, `Pre`, has no file, so
+        // that it has no initializers to run.
         assert_eq!(whole(&plan), [true, true, false, false, false]);
         let plugins = |name: &str, library: Option<usize>, imports: &[&str]| {
             let mut plan = plan.clone();
