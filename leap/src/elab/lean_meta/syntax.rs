@@ -278,6 +278,18 @@ pub(super) fn is_name_path(mut cur: Ref<'_, lean::Name>, parts: &[&[u8]]) -> boo
     cur.is_scalar()
 }
 
+/// Whether `cur` begins with the component `first`.
+pub(super) fn is_below(mut cur: Ref<'_, lean::Name>, first: &[u8]) -> bool {
+    loop {
+        cur = match cur.view() {
+            lean::NameView::Str(s) if s.pre().is_scalar() => return s.str().bytes() == first,
+            lean::NameView::Str(s) => s.pre(),
+            lean::NameView::Num(n) => n.pre(),
+            lean::NameView::Anonymous => return false,
+        };
+    }
+}
+
 /// The Lean name of a native name (persistent, cached).
 pub(super) fn lean_name_ref<C: Core>(h: &mut MetaHost<C>, n: Name) -> Ref<'static, lean::Name> {
     if n.is_anon() {

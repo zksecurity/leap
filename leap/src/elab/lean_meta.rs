@@ -4891,12 +4891,13 @@ impl<C: Core> Meta<C> {
         scopes::end_command(rt);
         // The info trees the command recorded, the native elaborator's where it ran the code.
         let trees = info::lean_trees(trees);
-        let custom = info::custom_values(&trees);
-        rt.elab().command.hold(custom);
+        let mut held = info::custom_values(trees.iter().map(|t| t.0.borrow()).collect());
         rt.elab().push_lean_info_trees(trees);
         // The proof trees behind the holes of those trees, which the command's state kept lazily.
         let lazy = lean_rt::calls::take_forwarded_lazy_info(rt, lean_rt::typed::Erased)
             .and_then(|out| io_value(rt, out, "the forwarded command's proof trees")).map_err(tr)?;
+        held.extend(info::custom_values(lazy.borrow().iter().map(|p| p.snd()).collect()));
+        rt.elab().command.hold(held);
         let bodies: Vec<_> = lazy.borrow().iter().map(|p| crate::elab::info_tree::LazyBody(p.fst().to_owned(), crate::elab::info_tree::LeanTree(p.snd().to_owned()))).collect();
         rt.elab().info.lazy.extend(bodies);
         drop(rt, env1)?;
@@ -10094,7 +10095,7 @@ impl<C: Core> Elab<C> {
             }
             idx
         });
-        self.hold_cancel_tokens();
+        self.hold_logged_cancel_tokens();
         let pending = PendingCommandLint {
             command: self.command.clone(),
             frozen_env,

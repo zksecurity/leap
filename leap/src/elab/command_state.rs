@@ -394,6 +394,9 @@ impl PublishedCommand {
 impl CommandState {
     pub(super) fn hold(&mut self, values: impl IntoIterator<Item = lean_rt::obj::Obj>) { self.held.extend(values); }
 
+    /// Let go of what the commands hold. Whether they hold more than `kept`, the state after an earlier one.
+    pub(super) fn release_held(&mut self, kept: &Self) -> bool { std::mem::take(&mut self.held).len() > kept.held.len() }
+
     /// Whether the module's environment lacks the realization `n`: only the branch of a proof has it.
     pub(super) fn on_proof_branch_alone(&self, n: Name) -> bool {
         self.async_realized.contains(&n) && self.unreserved_in_proof.contains(&n)
