@@ -1772,10 +1772,14 @@ pub(super) fn initialize<C: Core>(rt: &mut Rt<H<C>>, module: Name, env: Ref<'_>)
     let env = replace_field(env, 6, map.clone());
     // Imported contexts are shared by every branch of this module's environment.
     let context = if let Some(ctx) = rt.host.exts.realizations.imported.get(&module.0) { ctx.clone() } else {
-        let saved = freeze(rt, super::Env::of(env.borrow())?, true)?;
         let opts = super::super::options::imported(rt)?.erase();
         let ref_ = Obj::<lean_rt::view::StRef<Any>>::unattached(map).erase();
         rt.host.exts.realizations.memo_cells.entry(ref_.borrow().addr()).or_insert_with(|| (State::of(ref_.borrow()), Default::default()));
+        // `finalizeImport` makes a context of the environment without one, and `setMainModule` puts the environment that has this context
+        // into it. So realizations work in the environment after import (`importEnv?`) too, and not in that one's own.
+        let bare = freeze(rt, super::Env::of(env.borrow())?, true)?;
+        let with_bare = replace_field(env.borrow(), 5, some_obj(Obj::ctor(0, [bare, opts.clone(), ref_.clone()], 0)));
+        let saved = freeze(rt, super::Env::of(with_bare.borrow())?, true)?;
         let ctx = State::from(Obj::ctor(0, [saved, opts, ref_], 0));
         rt.host.exts.realizations.imported.insert(module.0, ctx.clone());
         ctx
