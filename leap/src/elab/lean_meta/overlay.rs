@@ -93,6 +93,21 @@ pub(super) struct Cache {
     by_states: FxHashMap<StateKey, Rc<Additions>>,
 }
 
+impl Cache {
+    /// Whether an overlay frame is currently entered on the call stack.
+    pub(super) fn has_active(&self) -> bool {
+        !self.active_stack.is_empty()
+    }
+
+    /// Release purely derived cached environment references without disturbing `active_stack`.
+    pub(super) fn clear_cached_envs(&mut self) {
+        self.module_env = None;
+        self.entries.clear();
+        self.simp_diffs.clear();
+        self.by_states.clear();
+    }
+}
+
 /// The native elaborator's state an `enter` replaced, and how many auxiliary registrations it had, for `leave`.
 pub(super) struct Entered(Option<(EntriesSaved, usize)>);
 

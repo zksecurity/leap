@@ -149,6 +149,9 @@ pub(super) struct TermStates {
 }
 
 impl TermStates {
+    pub fn is_empty(&self) -> bool {
+        self.roots.is_empty() && self.own.is_empty() && self.current == 0 && self.synthesis_scopes.is_empty()
+    }
     /// The roots' mark before a `runTerm` or `runTactic`, for `end_term_state_roots` after it.
     pub fn roots(&self) -> usize {
         self.roots.len()

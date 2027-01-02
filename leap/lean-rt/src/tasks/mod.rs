@@ -255,6 +255,14 @@ impl Tasks {
             || !self.sched.runnable.is_empty()
             || self.sched.fibers.iter().enumerate().any(|(i, f)| i != self.sched.current && i != 0 && f.is_some())
     }
+    /// Whether the scheduler has any queued, dependent, waiting, suspended, non-root, or
+    /// host-context-retaining tasks.
+    pub fn has_any_work(&self) -> bool {
+        self.has_pending()
+            || !self.contexts.is_empty()
+            || self.sched.current != 0
+            || self.sched.fibers.iter().enumerate().any(|(i, f)| i != 0 && f.is_some())
+    }
     /// Give up a task that never runs. Another thread can hold it longer, but its action is this one's.
     fn forget(task: Obj) { drop(task.borrow().task_replace_action(Obj::scalar(0))); }
     /// Discard queued tasks and suspended fibers whose elaboration context is ending.

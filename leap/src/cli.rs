@@ -1181,6 +1181,19 @@ pub(crate) fn init_lean_patch_for_dir(dir: &Path) -> Result<&'static lean_rt::pa
     lean_rt::patches::set_active_version(patch.version)
 }
 
+/// Like [`init_lean_patch_for_dir`], falling back to `fallback` (e.g. cwd) when `primary` has no ancestor `lean-toolchain`.
+fn init_lean_patch_with_fallback(primary: &Path, fallback: &Path) -> Result<&'static lean_rt::patches::LeanPatch, String> {
+    let elan = std::env::var("ELAN_TOOLCHAIN").ok();
+    let patch = if let Some(p) = patch_of_elan(elan.as_deref()) {
+        p
+    } else if toolchain_file(primary).is_some() {
+        resolve_lean_patch(None, primary)?
+    } else {
+        resolve_lean_patch(None, fallback)?
+    };
+    lean_rt::patches::set_active_version(patch.version)
+}
+
 fn validate_workspace_dir(dir: &Path) {
     if !dir.exists() {
         fail(&format!("{}: directory does not exist", dir.display()));
@@ -15399,7 +15412,7 @@ fn check_cache_failure(code: Option<i32>, log: &Path) -> Result<(), ProgramError
 
 /// The modules the build in `out` built, in build order, with their artifacts: those with an artifact, whose imports
 /// have one too. Then those whose artifact is over an earlier build of an import, to which the later one is the same.
-fn built_modules(out: &Path) -> (Vec<(String, crate::artifact::Hash)>, rustc_hash::FxHashMap<String, crate::artifact::Hash>) {
+pub(crate) fn built_modules(out: &Path) -> (Vec<(String, crate::artifact::Hash)>, rustc_hash::FxHashMap<String, crate::artifact::Hash>) {
     let (mut built, mut earlier) = (Vec::new(), rustc_hash::FxHashMap::default());
     for line in std::fs::read_to_string(out.join("status.jsonl")).expect("the build's status").lines() {
         let row: serde_json::Value = serde_json::from_str(line).expect("a status row");
@@ -15430,7 +15443,7 @@ fn lend_env(build: &mut Command, env: &[(String, Option<String>)]) {
 /// process a lane of a build (`recovery::LANE_VARIABLES`), which this process may have, as a lane or as a build over a
 /// dependency run's checkpoint store, and which would make the started build join that build, and without the leave to let
 /// roots wait ([`crate::build::DEFER_ROOTS`]) or the names of modules that it must not elaborate ([`crate::build::ONLY_CACHED`]).
-fn own_build(cmd: &mut Command) {
+pub(crate) fn own_build(cmd: &mut Command) {
     for v in crate::build::recovery::LANE_VARIABLES { cmd.env_remove(v); }
     cmd.env_remove(crate::build::DEFER_ROOTS).env_remove(crate::build::ONLY_CACHED);
 }
@@ -16238,13 +16251,46 @@ fn run_lean_script(
     let workspace = workspace.filter(|_| crate::elab::lean_meta::cache_base_dir().is_none());
     let base_names = load_manifest(&toolchain);
     let base_names: rustc_hash::FxHashSet<&str> = base_names.names().collect();
+    let lean_path_for_script = || -> Option<String> {
+        lake_env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "LEAN_PATH")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| std::env::var("LEAN_PATH").ok())
+            .filter(|s| !s.is_empty())
+    };
     // A script can load the workspace's modules as it runs, also when it imports none.
     let is_built = |dir: &Path| crate::build::deps::DependencySet::is_complete(&dir.join(".lake/leap/set"));
     let base = match (imports.iter().find(|i| !base_names.contains(i.module.as_str())), workspace) {
         (None, workspace) if !workspace.is_some_and(is_built) => toolchain,
         (Some(import), None) => {
-            let message = crate::build::lsp_env::format_unknown_import(&import.module, &plan_olean_search_path(None, None), None);
-            return error_at(crate::parse::module::raw_header_start_pos(&source), &message);
+            let resolved = if crate::elab::lean_meta::cache_base_dir().is_none()
+                && let Some(lp) = lean_path_for_script()
+            {
+                let tc_set = load_set(&toolchain);
+                let search_path: Vec<String> = lp.split(':').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+                let requested: Vec<String> = imports.iter().map(|i| i.module.clone()).collect();
+                match crate::build::dynamic_imports::resolve_imports_from_search_path(&tc_set, &search_path, &requested) {
+                    Ok(Some(ws_dir)) => {
+                        let ws_names = load_manifest(&ws_dir);
+                        let ws_set: rustc_hash::FxHashSet<&str> = ws_names.names().collect();
+                        imports.iter().all(|i| ws_set.contains(i.module.as_str())).then_some(ws_dir)
+                    }
+                    Ok(None) => None,
+                    Err(e) => {
+                        return error_at(crate::parse::module::raw_header_start_pos(&source), &e);
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(ws_dir) = resolved {
+                ws_dir
+            } else {
+                let message = crate::build::lsp_env::format_unknown_import(&import.module, &plan_olean_search_path(None, None), None);
+                return error_at(crate::parse::module::raw_header_start_pos(&source), &message);
+            }
         }
         (_, workspace) => {
             let ws = opened.get_or_insert_with(|| open(workspace.expect("the workspace")));
@@ -16302,7 +16348,7 @@ fn run_lean_deps(
     } else {
         lean_start(dir, file.filter(|_| stdin_src.is_none()))
     };
-    init_lean_patch_for_dir(&start).unwrap_or_else(|e| fail(&e));
+    init_lean_patch_with_fallback(&start, dir).unwrap_or_else(|e| fail(&e));
 
     let bytes = if let Some(src) = stdin_src {
         std::fs::read(&src.path).unwrap_or_else(|e| fail(&format!("reading stdin spool {}: {e}", src.path.display())))
@@ -16448,7 +16494,7 @@ fn run_lean_shim_check(
         } else {
             lean_start(dir, inv.file.as_deref().filter(|_| !inv.stdin))
         };
-        init_lean_patch_for_dir(&start).unwrap_or_else(|e| fail(&e));
+        init_lean_patch_with_fallback(&start, dir).unwrap_or_else(|e| fail(&e));
         return run_lean_script(
             ws_ctx.map(|(ws, _, _)| ws),
             &lake_env,

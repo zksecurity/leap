@@ -129,6 +129,9 @@ pub(super) struct MacroStacks {
 }
 
 impl MacroStacks {
+    pub(super) fn is_empty(&self) -> bool {
+        self.base.is_none() && self.nodes.is_empty()
+    }
     pub(super) fn clear(&mut self) {
         self.nodes.clear();
         self.base = None;

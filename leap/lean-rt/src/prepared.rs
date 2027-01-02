@@ -486,6 +486,43 @@ impl<H: Host> Rt<H> {
         }));
     }
 
+    /// Add dynamically loaded IR images to the open prepared-code store so newly linked modules also use
+    /// cached prepared bytecode. Appends to `images` without shifting existing indices, updates
+    /// `by_module`, and invalidates the lazily rebuilt address/name tables.
+    pub fn extend_prepared(&mut self, new_images: Vec<PreparedImage>) {
+        if new_images.is_empty() {
+            return;
+        }
+        let Some(st) = self.prepared.as_mut() else {
+            return;
+        };
+        let mut by_begin: rustc_hash::FxHashSet<usize> =
+            st.images.iter().filter(|m| m.begin != 0).map(|m| m.begin).collect();
+        let mut added = false;
+        for m in new_images {
+            if m.begin != 0 && !by_begin.insert(m.begin) {
+                continue;
+            }
+            let idx = st.images.len();
+            if let Some(mod_idx) = m.module_idx {
+                if st.by_module.len() <= mod_idx {
+                    st.by_module.resize(mod_idx + 1, u32::MAX);
+                }
+                st.by_module[mod_idx] = idx as u32;
+            }
+            st.images.push(m);
+            st.files.push(None);
+            added = true;
+        }
+        if !added {
+            return;
+        }
+        st.by_addr.clear();
+        st.by_addr_seeded = false;
+        st.ir_cursor = 0;
+        st.by_name = None;
+    }
+
     /// The image of `f`'s declaration.
     fn prepared_image(&mut self, f: u32) -> Option<u32> {
         if let Some((mod_idx, _)) = self.fns.quick_decl_location(f as usize) {

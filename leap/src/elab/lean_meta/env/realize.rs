@@ -569,6 +569,27 @@ impl Scopes {
     pub(super) fn end_declaration(&mut self) { self.objects.end_declaration(); }
     pub(super) fn active(&self) -> usize { self.active }
     pub(super) fn command_scope(&self) -> usize { self.command_scope }
+    pub(super) fn clear_query_caches(&mut self) {
+        self.lookups.clear();
+        self.queries.clear();
+    }
+    pub(super) fn next_invocation(&self) -> usize { self.next_invocation }
+    pub(super) fn set_next_invocation(&mut self, next: usize) { self.next_invocation = next; }
+    pub(super) fn has_import_roots(&self) -> bool { !self.import_roots.is_empty() }
+    /// Drop cached import roots (empty or non-empty) once no live Lean object references them,
+    /// and reclaim any retired contexts.
+    pub(super) fn evict_unused_import_roots(&mut self) {
+        // Clear cached `query_view`s on all contexts first: a query view's `checked_env`/`envs`
+        // can retain an environment pointing back at its own `Context`, keeping it alive in a cycle.
+        for weak in &self.contexts {
+            if let Some(ctx) = weak.upgrade() {
+                *ctx.query_view.borrow_mut() = None;
+            }
+        }
+        self.collect();
+        self.import_roots.retain(|_, (ctx, _)| Rc::strong_count(ctx) > 1);
+        self.collect();
+    }
     pub(super) fn is_import_root(&self, module: Name) -> bool {
         self.import_roots.values().any(|(c, _)| c.module == module)
     }

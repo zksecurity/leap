@@ -1180,6 +1180,23 @@ impl<C: Core> Elab<C> {
         Self::with_kinds(m, k, ElabContext { module: Name::ANON, main_module: None, module_file: false, in_file: false })
     }
 
+    /// Replace this elaborator's underlying `Meta` with a dynamically loaded dependency world.
+    /// Used only by running programs on their first dynamic `Lean.importModules` before any
+    /// term handles or import-root contexts exist in the process.
+    pub(crate) fn replace_meta_world(
+        &mut self,
+        world: crate::meta::Meta,
+        base_recursion: Option<std::sync::Arc<crate::elab::predef::fun_ind::BaseRecEqnIndex>>,
+    ) {
+        *self.m.engine() = world;
+        self.k = Kinds::new(&mut self.m.st().names);
+        self.set_base_recursion(base_recursion);
+        self.module = Name::ANON;
+        self.main_module = None;
+        self.module_file = false;
+        self.in_file = false;
+    }
+
     /// Monotonically unique generation for variable-arena / trail resets across `Elab` instances.
     pub(crate) fn next_reset_generation() -> u64 {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);

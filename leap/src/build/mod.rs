@@ -21,6 +21,7 @@ pub(crate) mod compare_artifacts;
 pub(crate) mod const_section;
 mod completion;
 pub mod driver;
+pub(crate) mod dynamic_imports;
 pub mod equiv;
 pub(crate) mod export;
 pub(crate) mod found;

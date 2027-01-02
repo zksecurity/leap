@@ -234,12 +234,22 @@ impl FunctionIndex {
 
     #[inline]
     pub(crate) fn find<H: Host>(&self, name: Ref<'_, crate::views::Name>, fns: &Functions<H>) -> Option<u32> {
-        let hash = FxBuildHasher.hash_one(crate::name::hash(name));
-        self.find_hashed(hash, fns, |candidate| crate::name::eq(name, candidate))
+        self.find_with_offset(name, 0, fns)
     }
 
     #[inline]
-    pub(crate) fn find_hashed<H: Host>(&self, hash: u64, fns: &Functions<H>, mut matches: impl FnMut(Ref<'_, crate::views::Name>) -> bool) -> Option<u32> {
+    pub(crate) fn find_with_offset<H: Host>(&self, name: Ref<'_, crate::views::Name>, base: u32, fns: &Functions<H>) -> Option<u32> {
+        let hash = FxBuildHasher.hash_one(crate::name::hash(name));
+        self.find_hashed_with_offset(hash, base, fns, |candidate| crate::name::eq(name, candidate))
+    }
+
+    #[inline]
+    pub(crate) fn find_hashed<H: Host>(&self, hash: u64, fns: &Functions<H>, matches: impl FnMut(Ref<'_, crate::views::Name>) -> bool) -> Option<u32> {
+        self.find_hashed_with_offset(hash, 0, fns, matches)
+    }
+
+    #[inline]
+    pub(crate) fn find_hashed_with_offset<H: Host>(&self, hash: u64, base: u32, fns: &Functions<H>, mut matches: impl FnMut(Ref<'_, crate::views::Name>) -> bool) -> Option<u32> {
         let len = self.slots.len();
         if len == 0 { return None; }
         let mask = len - 1;
@@ -249,8 +259,28 @@ impl FunctionIndex {
             let word = self.slots.get(i);
             if word == 0 { return None; }
             if word & !self.id_mask == fingerprint {
-                let id = (word & self.id_mask) - 1;
+                let id = base + (word & self.id_mask) - 1;
                 if matches(fns.imported_name(id as usize)) { return Some(id); }
+            }
+            i = (i + 1) & mask;
+        }
+    }
+
+    fn find_in_rows(&self, name: Ref<'_, crate::views::Name>, mapped: &MappedRows) -> Option<u32> {
+        let len = self.slots.len();
+        if len == 0 { return None; }
+        let hash = FxBuildHasher.hash_one(crate::name::hash(name));
+        let mask = len - 1;
+        let mut i = hash as usize & mask;
+        let fingerprint = (hash >> 32) as u32 & !self.id_mask;
+        loop {
+            let word = self.slots.get(i);
+            if word == 0 { return None; }
+            if word & !self.id_mask == fingerprint {
+                let local_id = (word & self.id_mask) - 1;
+                if crate::name::eq(name, mapped.name_at(local_id as usize)) {
+                    return Some(local_id);
+                }
             }
             i = (i + 1) & mask;
         }
@@ -342,15 +372,26 @@ pub(crate) struct MappedRows {
     len: usize,
     /// Optional per-image mask restricting resolved IR declarations to the target's actual import closure.
     allowed_modules: Option<Box<[bool]>>,
+    /// Global `FnId` offset (`0` for the primary imported table; `base_fn` for dynamically appended segments).
+    id_offset: u32,
+    /// Target ID overrides for `Kind::Alias` / `Kind::Expand` payloads that resolve to an earlier segment.
+    target_remap: FxHashMap<u32, u32>,
 }
 
 impl MappedRows {
+    #[inline(always)]
+    fn remap_target(&self, payload: u32) -> u32 {
+        if self.id_offset == 0 {
+            return payload;
+        }
+        self.target_remap.get(&payload).copied().unwrap_or(self.id_offset + payload)
+    }
+
     /// Underlying imported images backing deferred IR region resolution.
     #[inline]
     pub(crate) fn images(&self) -> &Images {
         &self.images
     }
-
     /// Restrict decoded IR declarations to images marked `true` in `mask`.
     pub(crate) fn set_allowed_modules(&mut self, mask: Box<[bool]>) {
         self.allowed_modules = Some(mask);
@@ -462,7 +503,8 @@ impl MappedRows {
             return false;
         }
         let binding_word = u32::from_le_bytes([chunk[28], chunk[29], chunk[30], chunk[31]]);
-        binding_word == (BINDING_EXPAND | target)
+        (binding_word & !BINDING_PAYLOAD_MASK) == BINDING_EXPAND
+            && self.remap_target(binding_word & BINDING_PAYLOAD_MASK) == target
     }
 
     /// `(arity, is_extern, is_registered_binding, is_missing)` for row `id` without decoding `Fun<H>`
@@ -569,11 +611,11 @@ impl MappedRows {
                 .expect("registered IR function id in directory"),
             BINDING_ALIAS => {
                 assert!((payload as usize) < self.len, "ir-rows alias target out of bounds");
-                (Kind::Alias(payload), false)
+                (Kind::Alias(self.remap_target(payload)), false)
             }
             BINDING_EXPAND => {
                 assert!((payload as usize) < self.len, "ir-rows expand target out of bounds");
-                (Kind::Expand(payload), false)
+                (Kind::Expand(self.remap_target(payload)), false)
             }
             other => panic!("ir-rows unknown binding tag {other:#x}"),
         };
@@ -732,6 +774,64 @@ impl Private {
     }
 }
 
+pub(super) struct PreparedMappedDynamic<H: Host> {
+    base_fn: u32,
+    mapped: MappedRows,
+    registered: FxHashMap<u32, (Kind<H>, bool)>,
+    names: FunctionIndex,
+    placeholder_fills: Vec<(u32, u32)>,
+    inits: Vec<(u32, u32)>,
+    reduced: Vec<(u32, u32)>,
+    exported: Vec<(u32, u32)>,
+    exports: Vec<(String, u32)>,
+    new_inits: Vec<(u32, usize, bool)>,
+    ir_dup_collisions: Vec<(u32, u32)>,
+}
+
+impl<H: Host> PreparedMappedDynamic<H> {
+    pub(super) fn apply(self, rt: &mut Rt<H>) -> (Vec<(u32, usize, bool)>, Vec<(u32, u32)>) {
+        debug_assert_eq!(rt.fns.len(), self.base_fn as usize, "rt.fns changed between prepare_dynamic and apply_dynamic");
+        let mut filled_ids = Vec::with_capacity(self.placeholder_fills.len());
+        for (existing_id, local_id) in self.placeholder_fills {
+            let fun = self.mapped.decode_fun(local_id as usize, &self.registered);
+            let decl_addr = fun.head.as_ref().map(|h| h.source_addr());
+            rt.fill_placeholder(existing_id, fun, decl_addr);
+            filled_ids.push(existing_id);
+        }
+        for (d, i) in self.inits {
+            rt.inits.insert(d, i);
+        }
+        for (a, b) in self.reduced {
+            rt.reduced_original.insert(a, b);
+        }
+        for (a, b) in self.exported {
+            rt.exported_original.insert(a, b);
+        }
+        if !self.exports.is_empty() {
+            let exports = std::sync::Arc::make_mut(&mut rt.export_symbols);
+            for (sym, imp) in self.exports {
+                exports.entry(sym).or_insert(imp);
+            }
+        }
+        for f in filled_ids {
+            if !rt.fns.quick_slot_meta(f as usize).1 {
+                continue;
+            }
+            let syms = match &rt.fns[f as usize].head {
+                Some(h) => h.extern_symbols().unwrap_or_default().to_vec(),
+                None => continue,
+            };
+            for s in syms {
+                if let Some(&imp) = rt.export_symbols.get(&s) {
+                    rt.export(f, imp);
+                }
+            }
+        }
+        rt.append_mapped_segment(self.mapped, self.registered, self.names);
+        (self.new_inits, self.ir_dup_collisions)
+    }
+}
+
 pub(super) struct Cache {
     dir_name: String,
     write_path: Option<PathBuf>,
@@ -745,6 +845,15 @@ impl Cache {
 
     pub(super) fn new<H: Host>(rt: &Rt<H>, images: &Images, first: &[bool]) -> Option<Self> {
         if !rt.fns.is_empty() { return None; }
+        Self::new_unchecked(rt, images, first)
+    }
+
+    /// Cache handle for dynamically appending `images` onto an already-running `rt` (`rt.fns` non-empty).
+    pub(super) fn new_dynamic<H: Host>(rt: &Rt<H>, images: &Images) -> Option<Self> {
+        Self::new_unchecked(rt, images, &[])
+    }
+
+    fn new_unchecked<H: Host>(rt: &Rt<H>, images: &Images, first: &[bool]) -> Option<Self> {
         let reg = images.registration_cache.as_ref()?;
         let marked: Vec<u8> = (0..images.modules().len()).map(|i| first.get(i).copied().unwrap_or(false) as u8).collect();
         let no_first_order = marked.iter().all(|&b| b == 0);
@@ -796,6 +905,171 @@ impl Cache {
             }
         }
         Ok(false)
+    }
+
+    /// Prepare `im`'s cached `ir-functions.bin` as a dynamic mapped segment against `&rt` without
+    /// mutating `rt`. Returns `Ok(Some(prepared))` on cache hit so the caller can commit it
+    /// infallibly via [`PreparedMappedDynamic::apply`].
+    pub(super) fn prepare_dynamic<H: Host>(
+        &self, rt: &Rt<H>, im: &Images,
+    ) -> Result<Option<PreparedMappedDynamic<H>>, Error> {
+        let mut candidates = Vec::new();
+        if let Some(path) = &self.write_path {
+            candidates.push(path.clone());
+        }
+        for root in &im.startup_search_dirs {
+            let cand = root.join(&self.dir_name).join("ir-functions.bin");
+            if !candidates.contains(&cand) {
+                candidates.push(cand);
+            }
+        }
+        for cand in candidates {
+            let Ok(data) = std::fs::read(&cand) else { continue };
+            let Some((header, payload)) = data.split_at_checked(64) else { continue };
+            if &header[..32] != self.key.as_bytes() || &header[32..] != blake3::hash(payload).as_bytes() {
+                continue;
+            }
+            let Ok(dir) = bincode::deserialize::<Directory>(payload) else { continue };
+            drop(data);
+            if let Some(prepared) = Self::prepare_dynamic_directory(rt, im, dir, &cand)? {
+                return Ok(Some(prepared));
+            }
+        }
+        Ok(None)
+    }
+
+    fn prepare_dynamic_directory<H: Host>(
+        rt: &Rt<H>, im: &Images, dir: Directory, dir_path: &std::path::Path,
+    ) -> Result<Option<PreparedMappedDynamic<H>>, Error> {
+        if dir.version != DIRECTORY_FORMAT_VERSION { return Ok(None); }
+        let n = dir.row_count as usize;
+        if dir.rows_file.1 != (n as u64) * (FLAT_ROW_BYTES as u64)
+            || dir.hashes_file.1 != (n as u64) * 8
+            || dir.slots_file.1 % 4 != 0
+        {
+            return Ok(None);
+        }
+        let slots_len = (dir.slots_file.1 / 4) as usize;
+        if !slots_len.is_power_of_two() || slots_len <= n {
+            return Ok(None);
+        }
+        let valid = |id: &u32| (*id as usize) < n;
+        if dir.init_order.iter().any(|id| !valid(id))
+            || dir.inits.iter().chain(&dir.reduced).chain(&dir.exported).any(|(a, b)| !valid(a) || !valid(b))
+            || dir.exports.iter().any(|(_, id)| !valid(id))
+            || dir.registered_ids.iter().any(|id| !valid(id))
+            || dir.ir_dup_collisions.iter().chain(&dir.extern_links).any(|&(a, b)| (a as usize) >= dir.modules.len() || (b as usize) >= dir.modules.len())
+            || dir.init_order.len() != dir.init_origins.len()
+            || dir.init_origins.iter().any(|&(img, _)| img >= dir.modules.len())
+        {
+            return Ok(None);
+        }
+        let Some(signatures) = map_packed_signatures_cached(dir_path, &dir.signatures.0, dir.signatures.1, true)? else { return Ok(None) };
+        let rows_path = sidecar_path_beside(dir_path, "ir-rows", &dir.rows_file.0);
+        let Some(rows_bytes) = map_readonly_file(&rows_path, dir.rows_file.1, true)? else { return Ok(None) };
+        let slots_path = sidecar_path_beside(dir_path, "ir-slots", &dir.slots_file.0);
+        let Some(slots_bytes) = map_readonly_file(&slots_path, dir.slots_file.1, true)? else { return Ok(None) };
+        let mut registered = FxHashMap::with_capacity_and_hasher(dir.registered_ids.len(), Default::default());
+        for &id in &dir.registered_ids {
+            let base = (id as usize) * FLAT_ROW_BYTES;
+            let chunk = &rows_bytes[base..base + FLAT_ROW_BYTES];
+            let name_region = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            let name_offset = u64::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14], chunk[15]]);
+            let Some(raw_name) = resolve_location_lazy(im, name_region, name_offset) else { return Ok(None) };
+            let Ok(name) = raw_name.downcast::<crate::views::Name>() else { return Ok(None) };
+            registered.insert(id, rt.registered_kind(name));
+        }
+        let Some(sig_table) = crate::ir::try_register_packed_signatures(signatures) else { return Ok(None) };
+        let base_fn = u32::try_from(rt.fns.len()).expect("dynamic function base fits u32");
+        let mut mapped = MappedRows {
+            rows: Bytes::Mapped(rows_bytes),
+            images: im.clone(),
+            sig_table,
+            signatures,
+            len: n,
+            allowed_modules: None,
+            id_offset: base_fn,
+            target_remap: FxHashMap::default(),
+        };
+        let names = FunctionIndex::from_bytes(Bytes::Mapped(slots_bytes), dir.slots_file.2);
+        // Any preallocated headless placeholder in `rt` whose declaration lives in `mapped` keeps
+        // its existing `FnId` and is populated in `apply`, including its metadata and initializers.
+        let mut placeholder_fills: Vec<(u32, u32)> = Vec::new();
+        let mut filled_placeholders: FxHashSet<u32> = FxHashSet::default();
+        let mut target_remap = FxHashMap::default();
+        for existing_id in rt.fns.headless_ids() {
+            let existing_name = rt.fns.imported_name(existing_id as usize);
+            if let Some(local_id) = names.find_in_rows(existing_name, &mapped) {
+                placeholder_fills.push((existing_id, local_id));
+                filled_placeholders.insert(existing_id);
+                target_remap.insert(local_id, existing_id);
+            }
+        }
+        let resolve_local = |rt: &Rt<H>, mapped: &MappedRows, local_id: u32| -> u32 {
+            let name = mapped.name_at(local_id as usize);
+            rt.find_name(name).unwrap_or(base_fn + local_id)
+        };
+        for local_id in dir.registered_ids.iter().copied()
+            .chain(dir.exports.iter().map(|&(_, id)| id))
+            .chain(dir.reduced.values().copied())
+            .chain(dir.exported.values().copied())
+        {
+            let resolved = resolve_local(rt, &mapped, local_id);
+            if resolved != base_fn + local_id {
+                target_remap.insert(local_id, resolved);
+            }
+        }
+        mapped.target_remap = target_remap;
+        let mut inits = Vec::new();
+        let mut new_inits = Vec::new();
+        for (&local_d, &(local_img, is_regular)) in dir.init_order.iter().zip(&dir.init_origins) {
+            let name = mapped.name_at(local_d as usize);
+            let d = match rt.find_name(name) {
+                Some(existing) if filled_placeholders.contains(&existing) => existing,
+                Some(_) => continue,
+                None => base_fn + local_d,
+            };
+            if let Some(&local_i) = dir.inits.get(&local_d) {
+                let i = resolve_local(rt, &mapped, local_i);
+                inits.push((d, i));
+            }
+            new_inits.push((d, local_img, is_regular));
+        }
+        let mut reduced = Vec::new();
+        for (&local_a, &local_b) in &dir.reduced {
+            let a = match rt.find_name(mapped.name_at(local_a as usize)) {
+                Some(existing) if filled_placeholders.contains(&existing) => existing,
+                Some(_) => continue,
+                None => base_fn + local_a,
+            };
+            reduced.push((a, resolve_local(rt, &mapped, local_b)));
+        }
+        let mut exported = Vec::new();
+        for (&local_a, &local_b) in &dir.exported {
+            let a = match rt.find_name(mapped.name_at(local_a as usize)) {
+                Some(existing) if filled_placeholders.contains(&existing) => existing,
+                Some(_) => continue,
+                None => base_fn + local_a,
+            };
+            exported.push((a, resolve_local(rt, &mapped, local_b)));
+        }
+        let exports: Vec<(String, u32)> = dir.exports.iter()
+            .filter(|(sym, _)| !rt.export_symbols.contains_key(sym))
+            .map(|(sym, imp)| (sym.clone(), resolve_local(rt, &mapped, *imp)))
+            .collect();
+        Ok(Some(PreparedMappedDynamic {
+            base_fn,
+            mapped,
+            registered,
+            names,
+            placeholder_fills,
+            inits,
+            reduced,
+            exported,
+            exports,
+            new_inits,
+            ir_dup_collisions: dir.ir_dup_collisions,
+        }))
     }
 
     fn find_best_prefix_candidate(&self, im: &Images) -> Option<(usize, PathBuf, Directory)> {
@@ -931,8 +1205,7 @@ impl Cache {
         {
             return Ok(None);
         }
-        let sig_path = sidecar_path_beside(dir_path, "ir-signatures", &dir.signatures.0);
-        let Some(signatures) = map_readonly_file(&sig_path, dir.signatures.1, !need_prefix)? else { return Ok(None) };
+        let Some(signatures) = map_packed_signatures_cached(dir_path, &dir.signatures.0, dir.signatures.1, !need_prefix)? else { return Ok(None) };
         let rows_path = sidecar_path_beside(dir_path, "ir-rows", &dir.rows_file.0);
         let Some(rows_bytes) = map_readonly_file(&rows_path, dir.rows_file.1, !need_prefix)? else { return Ok(None) };
         let slots_path = sidecar_path_beside(dir_path, "ir-slots", &dir.slots_file.0);
@@ -992,7 +1265,7 @@ impl Cache {
             registered.insert(id, rt.registered_kind(name));
         }
         // The process registers a signatures mapping once: another install of the same mapping reuses its table.
-        let sig_table = crate::ir::register_packed_signatures(parts.signatures);
+        let Some(sig_table) = crate::ir::try_register_packed_signatures(parts.signatures) else { return false };
         let mapped = MappedRows {
             rows: parts.rows,
             images: im.clone(),
@@ -1000,6 +1273,8 @@ impl Cache {
             signatures: parts.signatures,
             len: n,
             allowed_modules: None,
+            id_offset: 0,
+            target_remap: FxHashMap::default(),
         };
         rt.install_mapped_imports(mapped, registered);
         rt.imported_names = FunctionIndex::from_bytes(parts.slots, parts.slots_id_mask);
@@ -1069,7 +1344,7 @@ impl Cache {
             registered.insert(id, (kind, host));
         }
         let rows: std::sync::Arc<[u8]> = rows.into();
-        let sig_table = crate::ir::register_packed_signatures(signatures);
+        let Some(sig_table) = crate::ir::try_register_packed_signatures(signatures) else { return Ok(None) };
         let mapped = MappedRows {
             rows: Bytes::Own(rows.clone()),
             images: im.clone(),
@@ -1077,6 +1352,8 @@ impl Cache {
             signatures,
             len: n,
             allowed_modules: None,
+            id_offset: 0,
+            target_remap: FxHashMap::default(),
         };
         rt.extend_mapped_imports(mapped, registered);
         rt.imported_names = FunctionIndex::from_bytes(Bytes::Own(slots.clone()), slots_id_mask);
@@ -1306,6 +1583,28 @@ fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]
         }
     }
     Some((hash, len))
+}
+
+/// Cache mapped `ir-signatures-<hash>.bin` slices process-wide by `(hash, len)` so repeated
+/// loads of the same sidecar reuse one mapping and one packed-signature table slot.
+fn map_packed_signatures_cached(
+    dir_path: &std::path::Path,
+    hash: &[u8; 32],
+    len: u64,
+    random: bool,
+) -> Result<Option<&'static [u8]>, Error> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<FxHashMap<([u8; 32], u64), &'static [u8]>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(FxHashMap::default()));
+    if let Some(&mapped) = cache.lock().unwrap().get(&(*hash, len)) {
+        return Ok(Some(mapped));
+    }
+    let path = sidecar_path_beside(dir_path, "ir-signatures", hash);
+    let Some(mapped) = map_readonly_file(&path, len, random)? else {
+        return Ok(None);
+    };
+    let mut guard = cache.lock().unwrap();
+    Ok(Some(*guard.entry((*hash, len)).or_insert(mapped)))
 }
 
 /// Map a content-addressed read-only sidecar file of exact length `len` for the process.
@@ -2044,6 +2343,147 @@ mod tests {
         assert!(dir.join("load/ir-functions.bin").exists());
         let (hit, _) = super::super::load(NoHost, im.clone(), &[], fixture_setup).unwrap();
         assert_eq!(startup_state(&miss), startup_state(&hit));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Appending a dynamic segment freezes runtime-linked `Functions.added` into an eager segment,
+    /// resizes `changed_bits`, preserves every existing `FnId`, and keeps runtime-added functions callable.
+    #[test]
+    fn link_dynamic_freezes_added_functions_and_preserves_ids() {
+        use crate::views::{IrArg, IrDecl, IrDeclInfo, IrFnBody, IrParam, IrType, Name};
+        let dir = std::env::temp_dir().join(format!("leap-rt-dyn-added-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let regions = fixture_regions(&dir, 0x6000_0000, false);
+        let im_base = fixture_images(&regions, &dir.join("base"), &[]);
+        let (mut rt, _) = super::super::load(NoHost, im_base, &[], fixture_setup).unwrap();
+        let initial_imported = rt.fns.imported_len();
+
+        // Add a runtime function into `Functions.added` before dynamic linking.
+        let id = Obj::<crate::view::Nat>::small;
+        let params = Obj::array_of([Obj::<IrParam>::new(id(0), false, Obj::<IrType>::object())].into_iter());
+        let body = Obj::<IrFnBody>::ret(Obj::<IrArg>::var(id(0)));
+        let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(1));
+        let dyn_decl = Obj::<IrDecl>::fdecl(
+            Obj::<Name>::of_str("Test.RuntimeAddedId"),
+            params,
+            Obj::<IrType>::object(),
+            body,
+            info,
+        );
+        rt.add_ir_decl(dyn_decl.borrow());
+        let added_id = rt.find_str("Test.RuntimeAddedId").expect("runtime-added function");
+        assert!(added_id as usize >= initial_imported);
+        assert!(!rt.fns.added_slice().is_empty());
+        assert_eq!(rt.call(added_id, &[crate::obj::bx(41) as u64]).unwrap(), crate::obj::bx(41) as u64);
+
+        // Append a dynamic segment containing a brand-new module.
+        let extra_decl = {
+            let params = Obj::array_of([Obj::<IrParam>::new(id(0), false, Obj::<IrType>::object())].into_iter());
+            let body = Obj::<IrFnBody>::ret(Obj::<IrArg>::var(id(0)));
+            let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(1));
+            Obj::<IrDecl>::fdecl(
+                Obj::<Name>::of_str("Test.DynamicOnly"),
+                params,
+                Obj::<IrType>::object(),
+                body,
+                info,
+            )
+        };
+        let extra_ir = module_image(
+            &dir.join("dyn.ir"),
+            0x6400_0000,
+            Fixture { decls: vec![extra_decl], exports: &[], builtin_inits: &[], regular_inits: &[] },
+        );
+        let mut im_dyn = Images::from_test_ir_regions(&[("DynMod", extra_ir, *blake3::hash(b"dyn-mod").as_bytes())]);
+        std::fs::create_dir_all(dir.join("dyn")).unwrap();
+        im_dyn.registration_cache = Some(crate::images::RegistrationCache {
+            dir_name: "dyn".to_string(),
+            write_path: Some(dir.join("dyn/ir-functions.bin")),
+            identity: blake3::hash(b"dyn-seg"),
+        });
+        let _ = super::super::link_dynamic(&mut rt, &im_dyn, || NoHost, fixture_setup).unwrap();
+
+        assert!(rt.fns.added_slice().is_empty(), "added tail must be frozen into an eager segment");
+        assert!(rt.fns.imported_len() > added_id as usize + 1, "imported_len must include frozen added + dynamic segment");
+        assert_eq!(rt.find_str("Test.RuntimeAddedId"), Some(added_id));
+        assert_eq!(rt.call(added_id, &[crate::obj::bx(42) as u64]).unwrap(), crate::obj::bx(42) as u64);
+        let dyn_id = rt.find_str("Test.DynamicOnly").expect("dynamically appended function");
+        assert!(dyn_id > added_id);
+        assert_eq!(rt.call(dyn_id, &[crate::obj::bx(99) as u64]).unwrap(), crate::obj::bx(99) as u64);
+        // Mutating both the frozen `added_id` and the new `dyn_id` exercises the resized `changed_bits`.
+        rt.reset_fun_for_rebind(added_id);
+        rt.reset_fun_for_rebind(dyn_id);
+        assert!(rt.fns[added_id as usize].head.is_none());
+        assert!(rt.fns[dyn_id as usize].head.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn test_link_dynamic_fills_headless_placeholder(mapped: bool) {
+        let dir = std::env::temp_dir().join(format!("leap-dyn-placeholder-{}-{mapped}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let regions = fixture_regions(&dir, 0x6100_0000, false);
+        let mut im = fixture_images(&regions, &dir.join("dyn"), &[]);
+        if !mapped {
+            im.registration_cache = None;
+        }
+        let mut rt = Rt::new(NoHost);
+        crate::prims::register(&mut rt);
+        fixture_setup(&mut rt);
+        let f = rt.fun_id_of(Obj::<crate::views::Name>::of_str("Test.regA").borrow());
+        assert!(!rt.fns.has_head(f as usize));
+        let inits = super::super::link_dynamic(&mut rt, &im, || NoHost, fixture_setup).unwrap();
+        let found = rt.find_str("Test.regA").unwrap();
+        assert_eq!(found, f, "existing placeholder FnId must be preserved");
+        assert!(rt.fns.has_head(found as usize), "placeholder slot must receive its IR declaration");
+        assert!(inits.contains(&(found, 0, true)), "missing regular initializer for filled placeholder {found}: {inits:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn link_dynamic_fills_headless_placeholder_mapped() {
+        test_link_dynamic_fills_headless_placeholder(true);
+    }
+
+    #[test]
+    fn link_dynamic_fills_headless_placeholder_uncached() {
+        test_link_dynamic_fills_headless_placeholder(false);
+    }
+
+    #[test]
+    fn link_dynamic_repeat_alternating_reuses_signature_tables() {
+        let dir = std::env::temp_dir().join(format!("leap-dyn-repeat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let build = |name: &str, base: usize| {
+            let r = module_image(
+                &dir.join(name),
+                base,
+                Fixture { decls: vec![mk_test_fdecl(name)], exports: &[], builtin_inits: &[], regular_inits: &[] },
+            );
+            let key = blake3::hash(name.as_bytes());
+            let mut im = Images::from_test_ir_regions(&[(name, r, *key.as_bytes())]);
+            let cache = dir.join(format!("{name}-cache"));
+            std::fs::create_dir_all(&cache).unwrap();
+            im.registration_cache = Some(crate::images::RegistrationCache {
+                dir_name: format!("{name}-cache"),
+                write_path: Some(cache.join("ir-functions.bin")),
+                identity: key,
+            });
+            im
+        };
+        let a = build("ModA", 0x6200_0000);
+        let b = build("ModB", 0x6400_0000);
+        let mut rt = Rt::new(NoHost);
+        crate::prims::register(&mut rt);
+        fixture_setup(&mut rt);
+        for i in 0..70 {
+            super::super::link_dynamic(&mut rt, if i % 2 == 0 { &a } else { &b }, || NoHost, fixture_setup).unwrap();
+        }
+        assert!(rt.find_str("ModA").is_some());
+        assert!(rt.find_str("ModB").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

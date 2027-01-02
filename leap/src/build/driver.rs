@@ -8022,6 +8022,97 @@ fn seed_dep_stand_ins_from(
     }
 }
 
+/// Snapshot-backed dependency world loaded lazily for a running program's `Lean.importModules`.
+/// Holds the temporary snapshot mirror and cache leases alive for as long as the process uses it.
+pub(crate) struct LoadedDependencyWorld {
+    pub(crate) meta: crate::meta::Meta,
+    pub(crate) base_recursion: Option<std::sync::Arc<crate::elab::predef::fun_ind::BaseRecEqnIndex>>,
+    pub(crate) set: super::deps::DependencySet,
+    pub(crate) is_module: Vec<bool>,
+    pub(crate) leases: Vec<Box<dyn std::any::Any>>,
+}
+
+/// Load a verified [`DependencySet`] at `set_dir` through Leap's standard `deps_snapshot` and
+/// dependency `kernel.image` caches, returning a ready `Meta` whose `root_kernels.sources` points
+/// to the cached `kernel.image` (opened lazily on first `addDecl`).
+pub(crate) fn load_dependency_world(set_dir: &Path) -> Result<LoadedDependencyWorld, String> {
+    let reader_lease = super::deps::acquire_reader_lease(set_dir);
+    let set = super::deps::DependencySet::try_load(set_dir)?;
+    let cache_source = crate::elab::lean_meta::cache_dir();
+    let snap_tmp = crate::cli::TempDir::try_new("leap-dyn-world")
+        .map_err(|e| format!("create snapshot mirror: {e}"))?;
+    let snap = snap_tmp.path().join("snap");
+    let snapshot_lease = deps_snapshot(&set, &snap, &cache_source)
+        .map_err(|e| format!("prepare dependency snapshot: {e}"))?;
+
+    let partial_axioms: Vec<(u32, crate::kernel::worker::WireName)> = bincode::deserialize(
+        &std::fs::read(snapshot_lease.path.join(SET_PARTIAL_AXIOMS))
+            .map_err(|e| format!("read dependency partial axioms: {e}"))?,
+    )
+    .map_err(|e| format!("decode dependency partial axioms: {e}"))?;
+    let unexposed_defs: crate::kernel::worker::HiddenByModule = bincode::deserialize(
+        &std::fs::read(snapshot_lease.path.join(SET_UNEXPOSED_DEFS))
+            .map_err(|e| format!("read dependency unexposed defs: {e}"))?,
+    )
+    .map_err(|e| format!("decode dependency unexposed defs: {e}"))?;
+    let set_data = super::deps::SetDataBin::read(&snapshot_lease.path.join(SET_DATA))
+        .map_err(|e| format!("read dependency module data: {e}"))?;
+    let is_module = set_data.is_module_flags().to_vec();
+    let base_recursion = set_data.into_base_recursion();
+
+    let mut m = crate::load_with_artifacts(
+        snap.to_str().ok_or_else(|| "non-UTF-8 snapshot path".to_string())?,
+        &set.dir.join("artifacts"),
+    );
+    let modules = crate::modules::Modules::load_cached(&snap, &mut m.st.names, &m.env);
+
+    // Prepare or acquire the set's cached dependency kernel image (reused lazily on `addDecl`).
+    let placed = place_kernel_sections(&set);
+    let key = KernelImageKeys::dependencies().key(&set.key());
+    let dep_img = if let Some(lease) = super::cache::Lease::try_acquire_bundled(&key)
+        .or_else(|| super::cache::Lease::try_acquire_existing(&cache_source, &key))
+    {
+        let sections = placed.iter().enumerate().map(|(k, at)| (k as u32, at.hash)).collect();
+        DependencyImage { lease, sections }
+    } else {
+        let names: Vec<String> = set.modules.iter().map(|m| m.header.module.clone()).collect();
+        let direct: Vec<Vec<(usize, ())>> = set
+            .import_edges()
+            .into_iter()
+            .map(|es| es.into_iter().map(|(j, _, _, _)| (j as usize, ())).collect())
+            .collect();
+        let sections = super::artifacts::bootstrap_sections_from(
+            &names,
+            &direct,
+            &partial_axioms,
+            &unexposed_defs,
+            &placed,
+            &modules,
+            0,
+        );
+        let write_image = dependency_image_writer(&set, &cache_source, &placed, sections);
+        prepare_dependency_image(&cache_source, &key, &placed, |staging| {
+            write_image(staging).map_err(build_image_error)
+        })
+        .map_err(|e| format!("prepare dependency kernel image: {e}"))?
+    };
+
+    m.root_kernels.sources.image = Some((dep_img.lease.path.join("kernel.image"), dep_img.sections));
+    m.root_kernels.sources.partial_axioms = partial_axioms;
+    m.root_kernels.sources.unexposed_defs = unexposed_defs;
+    m.root_kernels.sources.workspace_start = None;
+    m.modules = Some(modules);
+    m.info.cache_views(&snap);
+
+    let leases: Vec<Box<dyn std::any::Any>> = vec![
+        Box::new(reader_lease),
+        Box::new(snap_tmp),
+        Box::new(snapshot_lease),
+        Box::new(dep_img.lease),
+    ];
+    Ok(LoadedDependencyWorld { meta: m, base_recursion, set, is_module, leases })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Head, compiled_form, first_difference, reads_no_argument, same_mask, same_sig, stock_differs};

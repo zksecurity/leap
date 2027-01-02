@@ -368,22 +368,30 @@ const MAX_PACKED_TABLES: usize = 64;
 static PACKED_TABLES: [std::sync::OnceLock<&'static [u8]>; MAX_PACKED_TABLES] = [const { std::sync::OnceLock::new() }; MAX_PACKED_TABLES];
 static PACKED_TABLE_LOCK: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
 
-/// Register a mapped packed-signatures table for the rest of the process and return its handle.
-pub(crate) fn register_packed_signatures(bytes: &'static [u8]) -> u16 {
+/// Try to register a mapped packed-signatures table for the rest of the process and return its
+/// handle, or `None` when all `MAX_PACKED_TABLES` slots are already occupied by distinct tables.
+pub(crate) fn try_register_packed_signatures(bytes: &'static [u8]) -> Option<u16> {
     let mut count = PACKED_TABLE_LOCK.lock().unwrap();
     for i in 0..*count {
         if let Some(existing) = PACKED_TABLES[i].get()
             && std::ptr::eq(existing.as_ptr(), bytes.as_ptr())
             && existing.len() == bytes.len()
         {
-            return i as u16;
+            return Some(i as u16);
         }
     }
     let id = *count;
-    assert!(id < MAX_PACKED_TABLES, "too many packed signature tables");
+    if id >= MAX_PACKED_TABLES {
+        return None;
+    }
     PACKED_TABLES[id].set(bytes).expect("unused packed signature slot");
     *count = id + 1;
-    id as u16
+    Some(id as u16)
+}
+
+/// Register a mapped packed-signatures table for the rest of the process and return its handle.
+pub(crate) fn register_packed_signatures(bytes: &'static [u8]) -> u16 {
+    try_register_packed_signatures(bytes).expect("too many packed signature tables")
 }
 
 #[inline(always)]
