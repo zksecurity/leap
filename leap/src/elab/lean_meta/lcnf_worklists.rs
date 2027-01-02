@@ -864,8 +864,12 @@ impl ProgBuilder {
             c = l.k();
         }
         let k_node = match c.view() {
-            LcnfCodeView::Fun(x) => {
-                let d = x.decl();
+            LcnfCodeView::Fun(_) | LcnfCodeView::Jp(_) => {
+                let (d, k) = match c.view() {
+                    LcnfCodeView::Fun(x) => (x.decl(), x.k()),
+                    LcnfCodeView::Jp(x) => (x.decl(), x.k()),
+                    _ => unreachable!(),
+                };
                 let dfv = d.fvar_id();
                 let i = self.var(rt, env, dfv)?;
                 let fn_slot = self.var_fun[i as usize];
@@ -880,28 +884,7 @@ impl ProgBuilder {
                 } else {
                     (None, self.code(rt, env, dval)?)
                 };
-                let next = self.code(rt, env, x.k())?;
-                let id = self.nodes.len() as u32;
-                self.nodes.push(Node::Fdecl { fn_idx: fdecl_idx, value: val_node, k: next });
-                id
-            }
-            LcnfCodeView::Jp(x) => {
-                let d = x.decl();
-                let dfv = d.fvar_id();
-                let i = self.var(rt, env, dfv)?;
-                let fn_slot = self.var_fun[i as usize];
-                let dval = d.value();
-                let (fdecl_idx, val_node) = if let Some(fd) = fvar_hashmap_find(env.fun_decls, dfv) {
-                    if fn_slot != 0 && fd.value().same(dval) {
-                        let idx = (fn_slot - 1) as usize;
-                        (Some(idx), self.funs[idx].body)
-                    } else {
-                        (None, self.code(rt, env, dval)?)
-                    }
-                } else {
-                    (None, self.code(rt, env, dval)?)
-                };
-                let next = self.code(rt, env, x.k())?;
+                let next = self.code(rt, env, k)?;
                 let id = self.nodes.len() as u32;
                 self.nodes.push(Node::Fdecl { fn_idx: fdecl_idx, value: val_node, k: next });
                 id
@@ -1030,7 +1013,16 @@ fn collect_used_block_decls(
                 }
                 return Ok(());
             }
-            _ => return Ok(()),
+            LcnfCodeView::Jmp(_)
+            | LcnfCodeView::Return(_)
+            | LcnfCodeView::Unreach(_)
+            | LcnfCodeView::Oset(_)
+            | LcnfCodeView::Uset(_)
+            | LcnfCodeView::Sset(_)
+            | LcnfCodeView::SetTag(_)
+            | LcnfCodeView::Inc(_)
+            | LcnfCodeView::Dec(_)
+            | LcnfCodeView::Del(_) => return Ok(()),
         }
     }
 }
@@ -1968,13 +1960,24 @@ impl<'a> BorrowCtx<'a> {
                 let is_ref = match l.value().view() {
                     LcnfLitValueView::Str(_) => true,
                     LcnfLitValueView::Nat(n) => nat_u64(n.val()).map_or(true, |v| v > (1u64 << 31) - 1),
-                    _ => false,
+                    LcnfLitValueView::Uint8(_)
+                    | LcnfLitValueView::Uint16(_)
+                    | LcnfLitValueView::Uint32(_)
+                    | LcnfLitValueView::Uint64(_)
+                    | LcnfLitValueView::Usize(_) => false,
                 };
                 if is_ref {
                     self.fvs.seed(result, true);
                 }
             }
-            _ => {}
+            LcnfLetValueView::Erased
+            | LcnfLetValueView::Proj(_)
+            | LcnfLetValueView::Const(_)
+            | LcnfLetValueView::Uproj(_)
+            | LcnfLetValueView::Sproj(_)
+            | LcnfLetValueView::Box(_)
+            | LcnfLetValueView::Unbox(_)
+            | LcnfLetValueView::IsShared(_) => {}
         }
         Ok(true)
     }
