@@ -4891,6 +4891,8 @@ impl<C: Core> Meta<C> {
         scopes::end_command(rt);
         // The info trees the command recorded, the native elaborator's where it ran the code.
         let trees = info::lean_trees(trees);
+        let custom = info::custom_values(&trees);
+        rt.elab().command.hold(custom);
         rt.elab().push_lean_info_trees(trees);
         // The proof trees behind the holes of those trees, which the command's state kept lazily.
         let lazy = lean_rt::calls::take_forwarded_lazy_info(rt, lean_rt::typed::Erased)
@@ -10092,10 +10094,7 @@ impl<C: Core> Elab<C> {
             }
             idx
         });
-        // The linters' elaborator reports the tasks, and its command state goes with it.
-        let logged: Vec<_> = std::iter::once(&self.messages).chain(self.task_logs.iter().map(|t| &t.log))
-            .filter_map(|log| log.snapshot_tasks.clone()).collect();
-        for tasks in &logged { self.keep_cancel_tokens(tasks); }
+        self.hold_cancel_tokens();
         let pending = PendingCommandLint {
             command: self.command.clone(),
             frozen_env,

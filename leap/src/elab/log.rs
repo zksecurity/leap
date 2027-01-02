@@ -612,6 +612,7 @@ impl<C: Core> Elab<C> {
     pub(in crate::elab) fn finish_command_log<T>(&mut self, completed: impl FnOnce(&mut C) -> T) -> (MessageLog, Vec<String>, T) {
         let refused = self.log_refused_exponents();
         let output = self.finish_output(None);
+        self.hold_cancel_tokens();
         // Language.Lean reports the command log, then its finished info tree,
         // then the snapshot tasks. The tree itself depends on those tasks.
         let report = self.messages.info_report.take();

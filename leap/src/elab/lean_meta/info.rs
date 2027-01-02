@@ -2363,6 +2363,24 @@ pub(super) fn lean_trees(a: Ref<'_, lean_rt::view::Array<lean_rt::views::InfoTre
     a.iter().map(|t| LeanTree(t.to_owned())).collect()
 }
 
+/// The values of the nodes in `trees` that Lean code made with `Info.ofCustomInfo`.
+pub(super) fn custom_values(trees: &[LeanTree]) -> Vec<Obj> {
+    use lean::{InfoTreeView as T, InfoView as I};
+    let mut values = Vec::new();
+    let mut todo: Vec<_> = trees.iter().map(|t| t.0.borrow()).collect();
+    while let Some(tree) = todo.pop() {
+        match tree.view() {
+            T::Context(c) => todo.push(c.t()),
+            T::Node(n) => {
+                if let I::OfCustomInfo(i) = n.i().view() { values.push(i.i().value().to_owned().erase()); }
+                state::pa_elems(n.children(), &mut todo);
+            }
+            T::Hole(_) => {}
+        }
+    }
+    values
+}
+
 fn freeze_expr_in<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>) -> R<Obj<lean::Expr>> {
     if rt.host.info_conv.is_none() {
         return Ok(e.to_owned());

@@ -702,19 +702,6 @@ impl<C: Core> Elab<C> {
         if tasks.is_empty() {
             return Ok(());
         }
-        let reported = self.run_snapshot_tasks(tasks.clone());
-        self.keep_cancel_tokens(&tasks);
-        reported
-    }
-
-    /// Keep the cancellation tokens of `tasks` with the command, whose tasks go once they are reported.
-    pub(in crate::elab) fn keep_cancel_tokens(&mut self, tasks: &LeanSnapshotTasks) {
-        let mut tokens = Vec::new();
-        tasks.0.borrow().iter().for_each(|task| cancel_tokens(task, &mut tokens));
-        self.command.keep_cancel_tokens(tokens);
-    }
-
-    fn run_snapshot_tasks(&mut self, tasks: LeanSnapshotTasks) -> Result<(), String> {
         let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
         let rt = &mut meta.rt;
         let reported = (|| {
@@ -737,6 +724,16 @@ impl<C: Core> Elab<C> {
         })();
         drop(meta);
         reported.map_err(|Trap(t)| t)
+    }
+
+    /// Hold the cancellation tokens of the snapshot tasks that the command, which has ended, leaves: the tasks go once they are reported.
+    pub(in crate::elab) fn hold_cancel_tokens(&mut self) {
+        let mut tokens = Vec::new();
+        for log in std::iter::once(&self.messages).chain(self.task_logs.iter().map(|t| &t.log)) {
+            let Some(tasks) = &log.snapshot_tasks else { continue };
+            tasks.0.borrow().iter().for_each(|task| cancel_tokens(task, &mut tokens));
+        }
+        self.command.hold(tokens);
     }
 
     /// Let the snapshot tasks that the command logged so far finish, and make what they gave last, before the state they work with
