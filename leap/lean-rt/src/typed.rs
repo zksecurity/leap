@@ -57,16 +57,14 @@ impl Sig {
     /// Check `self` directly against a [`DeclHead::pack`] signature slice without unpacking `DeclHead`
     /// or validating `IrFnBody`.
     pub(crate) fn check_packed(&self, sig: &[u8]) -> Result<(), String> {
-        let ret = crate::ir::ty_of_code(sig[1]);
-        let n = u16::from_le_bytes([sig[2], sig[3]]) as usize;
+        let sig = crate::ir::PackedSig::new(sig);
+        let ret = sig.ret_ty();
+        let n = sig.params_len();
         let result = match self.result {
             Pass::Scalar(t) => t == irrelevant_as_erased(ret),
             Pass::Borrowed | Pass::Owned => ret.is_obj(),
         };
-        let params_match = n == self.params.len() && (0..n).all(|i| {
-            let off = 4 + i * 6;
-            let ty = crate::ir::ty_of_code(sig[off + 4]);
-            let borrow = sig[off + 5] != 0;
+        let params_match = n == self.params.len() && sig.params().enumerate().all(|(i, (ty, borrow))| {
             let pass = match (ty.is_obj(), borrow) {
                 (true, true) => Pass::Borrowed,
                 (true, false) => Pass::Owned,
@@ -77,10 +75,7 @@ impl Sig {
         if params_match && result {
             return Ok(());
         }
-        let ir: Vec<Pass> = (0..n).map(|i| {
-            let off = 4 + i * 6;
-            let ty = crate::ir::ty_of_code(sig[off + 4]);
-            let borrow = sig[off + 5] != 0;
+        let ir: Vec<Pass> = sig.params().map(|(ty, borrow)| {
             match (ty.is_obj(), borrow) {
                 (true, true) => Pass::Borrowed,
                 (true, false) => Pass::Owned,
@@ -804,19 +799,17 @@ impl<H: Host> crate::interp::Rt<H> {
     fn values_call_iter(&mut self, f: u32, values: impl ExactSizeIterator<Item = Value>, ir: bool) -> crate::interp::R<Obj> {
         let values: smallvec::SmallVec<[Value; 8]> = values.collect();
         let (nullary, borrowed): (bool, smallvec::SmallVec<[bool; 8]>) = if let Some(sig) = self.fns.quick_sig_bytes(f as usize) {
-            let ret = crate::ir::ty_of_code(sig[1]);
-            let n = u16::from_le_bytes([sig[2], sig[3]]) as usize;
+            let sig = crate::ir::PackedSig::new(sig);
+            let ret = sig.ret_ty();
+            let n = sig.params_len();
             if n != values.len() {
                 return crate::interp::trap(format!("{} takes {n} parameters, not {}", self.name_of(f), values.len()));
             }
-            let kinds_match = (0..n).zip(&values).all(|(i, v)| {
-                let ty = crate::ir::ty_of_code(sig[4 + i * 6 + 4]);
-                Self::value_matches(ty, v)
-            });
+            let kinds_match = sig.params().zip(&values).all(|((ty, _), v)| Self::value_matches(ty, v));
             if !ret.is_obj() || !kinds_match {
                 return crate::interp::trap(format!("{} takes or gives a value of another kind than call_values passes", self.name_of(f)));
             }
-            let borrowed = (0..n).map(|i| sig[4 + i * 6 + 5] != 0).collect();
+            let borrowed = sig.params().map(|(_, borrow)| borrow).collect();
             (n == 0, borrowed)
         } else {
             if self.fns[f as usize].head.is_none() {

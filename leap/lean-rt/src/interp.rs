@@ -3812,13 +3812,12 @@ impl<H: Host> Rt<H> {
         if let Some((p, own, _)) = self.fns.quick_prim(f as usize)
             && let Some(sig) = self.fns.quick_sig_bytes(f as usize)
         {
-            let nparams = u16::from_le_bytes([sig[2], sig[3]]) as usize;
+            let sig = crate::ir::PackedSig::new(sig);
+            let nparams = sig.params_len();
             if nparams > 64 { return; }
             let mut owned = 0u64;
             if own == Own::Borrow {
-                for i in 0..nparams {
-                    let ty = crate::ir::ty_of_code(sig[4 + i * 6 + 4]);
-                    let borrow = sig[4 + i * 6 + 5] != 0;
+                for (i, (ty, borrow)) in sig.params().enumerate() {
                     if !borrow && ty.is_obj() {
                         owned |= 1 << i;
                     }

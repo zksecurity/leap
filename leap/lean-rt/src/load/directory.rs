@@ -1038,6 +1038,29 @@ impl Cache {
             len: n,
             allowed_modules: None,
         };
+        #[cfg(debug_assertions)]
+        for &(id, reg_idx) in parts.registered_bindings {
+            let base = (id as usize) * FLAT_ROW_BYTES;
+            let chunk = &mapped.rows[base..base + FLAT_ROW_BYTES];
+            let name_region = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            let name_already_mapped = name_region == u32::MAX
+                || im.modules().get((name_region / 2) as usize).is_some_and(|m| m.mapped_ir().is_some());
+            if name_already_mapped {
+                let name = mapped.name_at(id as usize);
+                let (exp_kind, exp_host) = rt.registered_kind(name);
+                let (got_kind, got_host) = &reg_entries[reg_idx as usize];
+                let prim_match = match (got_kind.as_prim(), exp_kind.as_prim()) {
+                    (Some((gp, gown)), Some((ep, eown))) => std::ptr::fn_addr_eq(gp, ep) && gown == eown,
+                    (None, None) => std::mem::discriminant(got_kind) == std::mem::discriminant(&exp_kind),
+                    _ => false,
+                };
+                debug_assert!(
+                    *got_host == exp_host && prim_match,
+                    "restored registration binding mismatch for {}",
+                    crate::name::to_string(name),
+                );
+            }
+        }
         rt.install_mapped_imports(mapped, registered);
         rt.imported_names = FunctionIndex::from_bytes(parts.slots, parts.slots_id_mask);
         true
@@ -2137,6 +2160,24 @@ mod tests {
         let out = warm.call_objs(expected_baz, vec![crate::obj::Obj::scalar(0)]).unwrap();
         assert_eq!(out.borrow().word(), crate::obj::bx(0) as u64);
         assert_eq!(im_warm.mapped_ir_count(), 0, "call_objs on registered primitive must map 0 deferred IR modules");
+
+        // Verify every restored registered binding matches what its name resolves to via `registered_kind`.
+        let dir_record = read_dir_record(&cache.join("ir-functions.bin"));
+        let (reg_table, _) = warm.registration_table(false);
+        assert!(!dir_record.registered_bindings.is_empty());
+        for &(id, reg_idx) in &dir_record.registered_bindings {
+            let name = cold.fns.imported_name(id as usize);
+            let (exp_kind, exp_host) = warm.registered_kind(name);
+            let (got_kind, got_host) = &reg_table.entries[reg_idx as usize];
+            assert_eq!(*got_host, exp_host, "host mismatch for {}", crate::name::to_string(name));
+            match (got_kind.as_prim(), exp_kind.as_prim()) {
+                (Some((gp, gown)), Some((ep, eown))) => {
+                    assert!(std::ptr::fn_addr_eq(gp, ep), "prim fn mismatch for {}", crate::name::to_string(name));
+                    assert_eq!(gown, eown, "prim own mismatch for {}", crate::name::to_string(name));
+                }
+                _ => panic!("expected primitive registration for {}", crate::name::to_string(name)),
+            }
+        }
 
         // Tampering with an out-of-bounds registration index causes restore to reject the file.
         let dir_path = cache.join("ir-functions.bin");

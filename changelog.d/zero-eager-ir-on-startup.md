@@ -1,1 +1,1 @@
-- Warm startups no longer map hundreds of deferred IR sections to re-resolve registered primitives and host call targets, speeding up single-file checks and builds.
+- Faster startup and lower memory usage on single-file checks and builds, including with an empty cache.
