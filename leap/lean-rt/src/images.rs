@@ -333,11 +333,22 @@ struct MappedImages {
     cold_modules: OnceLock<ColdModules>,
 }
 
+/// Registration cache location for `ir-functions.bin`.
+#[derive(Clone, Debug)]
+pub struct RegistrationCache {
+    /// Subdirectory name under each `startup_search_dirs` root (e.g. 32-hex key), used for read-only lookups.
+    pub dir_name: String,
+    /// Writable `ir-functions.bin` path (`None` in isolated runs, where nothing is written to the run cache).
+    pub write_path: Option<PathBuf>,
+    /// Content identity hash of the images.
+    pub identity: blake3::Hash,
+}
+
 #[derive(Clone)]
 pub struct Images {
     search: Arc<[PathBuf]>,
     mapped: Arc<MappedImages>,
-    pub registration_cache: Option<(PathBuf, blake3::Hash)>,
+    pub registration_cache: Option<RegistrationCache>,
     /// Startup cache roots (`~/.cache/leap/startup` and any prebuilt `<toolchain>/startup`) searched for
     /// exact or longest-prefix `ir-functions.bin` caches.
     pub startup_search_dirs: Vec<PathBuf>,
