@@ -24,6 +24,8 @@ pub(crate) struct ReleaseBuild {
     /// The package's name, for messages.
     pub name: String,
     pub build_dir: PathBuf,
+    /// The directories of its modules' files, from the build directory: of the `.olean` files, and of the compiled code.
+    pub module_dirs: Vec<PathBuf>,
     /// The archive, or why the package's revision has none.
     pub url: Result<String, String>,
 }
@@ -45,54 +47,22 @@ pub(crate) fn may_ask(dir: &Path) -> bool {
 
 impl ReleaseBuild {
     /// Make the package's build directory from its archive, unless there is one: another process's, or one that the package's build made.
-    /// Whether it did.
-    pub(crate) fn fetch(&self) -> Result<bool, String> {
+    pub(crate) fn fetch(&self) -> Result<(), String> {
         let url = self.url.as_ref().map_err(Clone::clone)?;
-        let (parent, staging) = self.staging()?;
+        let parent = self.build_dir.parent().ok_or("its build directory has no parent")?;
         fs::create_dir_all(parent).map_err(|e| at(parent, e))?;
-        let _lock = self.lock()?;
-        if self.build_dir.symlink_metadata().is_ok() { return Ok(false); }
+        let (lock, staging) = (parent.join("leap-release-build.lock"), parent.join("leap-release-build"));
+        let _lock = lock_exclusive_path(&lock, false).map_err(|e| at(&lock, e))?;
+        if self.build_dir.symlink_metadata().is_ok() { return Ok(()); }
         // Of a process that was killed.
         remove(&staging)?;
         let made = self.stage(url, &staging).and_then(|content| match leap_sys::fs::rename_if_new(&content, &self.build_dir) {
-            Ok(()) => Ok(true),
             // A build directory that stock Lake made meanwhile, which knows nothing of the lock, is its own.
-            Err(libc::EEXIST | libc::ENOTEMPTY) => Ok(false),
+            Ok(()) | Err(libc::EEXIST | libc::ENOTEMPTY) => Ok(()),
             Err(e) => Err(at(&self.build_dir, io::Error::from_raw_os_error(e))),
         });
         let _ = fs::remove_dir_all(&staging);
         made
-    }
-
-    /// The build directory's parent, and where a build is unpacked or set aside there.
-    fn staging(&self) -> Result<(&Path, PathBuf), String> {
-        let parent = self.build_dir.parent().ok_or("its build directory has no parent")?;
-        Ok((parent, parent.join("leap-release-build")))
-    }
-
-    fn lock(&self) -> Result<super::cache::ExclusiveLock, String> {
-        let lock = self.staging()?.0.join("leap-release-build.lock");
-        lock_exclusive_path(&lock, false).map_err(|e| at(&lock, e))
-    }
-
-    /// Take the build directory that [`ReleaseBuild::fetch`] made away, until [`ReleaseBuild::put_back`]. Whether it is there.
-    pub(crate) fn set_aside(&self) -> Result<bool, String> {
-        let (_, staging) = self.staging()?;
-        let _lock = self.lock()?;
-        remove(&staging)?;
-        match fs::rename(&self.build_dir, &staging) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(at(&self.build_dir, e)),
-        }
-    }
-
-    /// Give the build directory what it lacks of the one that was set aside.
-    pub(crate) fn put_back(&self) -> Result<(), String> {
-        let (_, staging) = self.staging()?;
-        let _lock = self.lock()?;
-        add_missing(&staging, &self.build_dir)?;
-        remove(&staging)
     }
 
     /// The archive's content, unpacked under `staging`.
@@ -110,7 +80,7 @@ impl ReleaseBuild {
         let compressed = File::open(&archive).and_then(|file| fs::remove_file(&archive).map(|()| file)).map_err(|e| format!("{}: {e}", archive.display()))?;
         let mut gzip = std::process::Command::new("gzip").args(["--decompress", "--stdout"]).stdin(compressed).stdout(Stdio::piped())
             .stderr(Stdio::null()).spawn().map_err(|e| format!("gzip: {e}"))?;
-        let unpacked = unpack(gzip.stdout.take().expect("gzip's output"), &content);
+        let unpacked = unpack(gzip.stdout.take().expect("gzip's output"), &content, &self.module_dirs);
         if unpacked.is_err() { let _ = gzip.kill(); }
         let status = gzip.wait().map_err(|e| format!("gzip: {e}"))?;
         unpacked.map_err(|e| format!("{url}: {e}"))?;
@@ -129,21 +99,6 @@ fn remove(path: &Path) -> Result<(), String> {
         Err(_) => Ok(()),
     };
     removed.map_err(|e| at(path, e))
-}
-
-/// Move the files below the directory `from` that `to` lacks there.
-fn add_missing(from: &Path, to: &Path) -> Result<(), String> {
-    fs::create_dir_all(to).map_err(|e| at(to, e))?;
-    for entry in fs::read_dir(from).map_err(|e| at(from, e))? {
-        let entry = entry.map_err(|e| at(from, e))?;
-        let (from, to) = (entry.path(), to.join(entry.file_name()));
-        match leap_sys::fs::rename_if_new(&from, &to) {
-            Ok(()) => {}
-            Err(libc::EEXIST | libc::ENOTEMPTY) => if from.is_dir() && to.is_dir() { add_missing(&from, &to)?; },
-            Err(e) => return Err(at(&to, io::Error::from_raw_os_error(e))),
-        }
-    }
-    Ok(())
 }
 
 /// Whether `url` is of an HTTP server of this machine's own: nothing but a port between its address and the path.
@@ -168,11 +123,15 @@ fn invalid(why: String) -> io::Error { io::Error::new(io::ErrorKind::InvalidData
 /// Unpack the tar archive `input` into the empty directory `dest`: its directories and regular files, each file once and below `dest`. An
 /// archive with anything else in it, as a link, is refused. A file keeps its time, as of `tar`, and of its mode whether it is a program.
 ///
+/// Lake's records of its jobs (`.trace`, `.hash`) are left out but for those of modules, which are in the directories `module_dirs`. A
+/// record of another job can say that it is done although it left something outside the build directory too, which the archive lacks, as the
+/// libraries that lean-cvc5 downloads. Without it Lake runs the job.
+///
 /// The entries are read as they are in the archive (`raw`): the `tar` crate would read an entry's long name, its attributes and the map of a
 /// sparse file into memory, however large.
-fn unpack(input: impl Read, dest: &Path) -> io::Result<()> {
+fn unpack(input: impl Read, dest: &Path, module_dirs: &[PathBuf]) -> io::Result<()> {
     let mut archive = tar::Archive::new(Within { input, left: MOST_BYTES });
-    let (mut entries, mut kept) = (0usize, 0usize);
+    let (mut entries, mut files) = (0usize, 0usize);
     // What the archive says of the next entry before it.
     let mut long_name: Option<Vec<u8>> = None;
     for entry in archive.entries()?.raw(true) {
@@ -221,6 +180,8 @@ fn unpack(input: impl Read, dest: &Path) -> io::Result<()> {
         if kind.is_dir() {
             fs::create_dir_all(&out)?;
         } else if kind.is_file() {
+            files += 1;
+            if path.extension().is_some_and(|e| e == "trace" || e == "hash") && !module_dirs.iter().any(|dir| path.starts_with(dir)) { continue; }
             let parent = path.parent().ok_or_else(|| refused("has no name"))?;
             fs::create_dir_all(dest.join(parent))?;
             let header = entry.header();
@@ -231,11 +192,10 @@ fn unpack(input: impl Read, dest: &Path) -> io::Result<()> {
         } else {
             return Err(refused("is neither a file nor a directory"));
         }
-        kept += 1;
     }
     // What follows the archive's end is read, so that its compression is checked to the end.
     io::copy(&mut archive.into_inner(), &mut io::sink())?;
-    if kept == 0 || long_name.is_some() { return Err(invalid("it is empty or cut short".into())); }
+    if files == 0 || long_name.is_some() { return Err(invalid("it is empty or cut short".into())); }
     Ok(())
 }
 
@@ -274,6 +234,8 @@ mod tests {
         tar.into_inner().unwrap()
     }
 
+    fn module_dirs() -> Vec<PathBuf> { vec!["lib/lean".into(), "ir".into()] }
+
     const FILE: tar::EntryType = tar::EntryType::Regular;
     const DIR: tar::EntryType = tar::EntryType::Directory;
 
@@ -283,7 +245,7 @@ mod tests {
         unpack(&archive(&[
             (".", DIR, "", 0o755, b""), ("./lib/", DIR, "", 0o700, b""), ("./lib/lean/A.olean", FILE, "", 0o444, b"olean"),
             ("bin/solver", FILE, "", 0o6755, b"program"),
-        ])[..], &dir.0).unwrap();
+        ])[..], &dir.0, &module_dirs()).unwrap();
         let (olean, solver) = (dir.0.join("lib/lean/A.olean"), dir.0.join("bin/solver"));
         assert_eq!((fs::read(&olean).unwrap(), fs::read(&solver).unwrap()), (b"olean".to_vec(), b"program".to_vec()));
         let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o7777;
@@ -312,13 +274,13 @@ mod tests {
             let dir = Dir::new(name);
             let content = dir.0.join("content");
             fs::create_dir(&content).unwrap();
-            assert!(unpack(&archive(&entries)[..], &content).is_err(), "{name}");
+            assert!(unpack(&archive(&entries)[..], &content, &module_dirs()).is_err(), "{name}");
             assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1, "{name}");
             assert_eq!(fs::read_dir(&outside.0).unwrap().count(), 0, "{name}");
         }
         let dir = Dir::new("cut");
         let whole = archive(&[("a", FILE, "", 0o644, &[7; 4000])]);
-        assert!(unpack(&whole[..2000], &dir.0).is_err());
+        assert!(unpack(&whole[..2000], &dir.0, &module_dirs()).is_err());
     }
 
     #[test]
@@ -337,7 +299,7 @@ mod tests {
         ] {
             let dir = Dir::new(name);
             let entries: Vec<_> = entries.iter().map(|(n, k, l, m, c)| (*n, *k, *l, *m, &c[..])).collect();
-            unpack(&archive(&entries)[..], &dir.0).unwrap();
+            unpack(&archive(&entries)[..], &dir.0, &module_dirs()).unwrap();
             assert_eq!(fs::read(dir.0.join(&long)).unwrap(), b"x", "{name}");
             assert!(!dir.0.join("short").exists());
         }
@@ -354,19 +316,29 @@ mod tests {
             let content = dir.0.join("content");
             fs::create_dir(&content).unwrap();
             let entries: Vec<_> = [&before, &file].into_iter().map(|(n, k, l, m, c)| (*n, *k, *l, *m, &c[..])).collect();
-            assert!(unpack(&archive(&entries)[..], &content).is_err(), "{name}");
+            assert!(unpack(&archive(&entries)[..], &content, &module_dirs()).is_err(), "{name}");
             assert_eq!(fs::read_dir(&content).unwrap().count(), 0, "{name}");
         }
     }
 
+    /// The records of modules stay, and with them what Lake takes of the modules. Those of other jobs go, and what the jobs made stays.
     #[test]
-    fn an_archive_without_a_file_or_directory_is_no_build() {
-        for (name, entry) in [("global", ("g", tar::EntryType::XGlobalHeader)), ("name", ("././@LongLink", tar::EntryType::GNULongName))] {
+    fn a_job_that_is_no_modules_runs_again() {
+        let dir = Dir::new("records");
+        let names = ["lib/lean/A.olean", "lib/lean/A.trace", "lib/lean/A.olean.hash", "lib/lean/p_A.so.trace", "ir/A.c.hash", "ffi/ffi.o", "ffi/ffi.o.trace", "ffi/ffi.o.hash", "enums.trace", "lib/libp.so", "lib/libp.so.trace", "lib/lean.trace"];
+        unpack(&archive(&names.map(|name| (name, FILE, "", 0o644, &b"x"[..])))[..], &dir.0, &module_dirs()).unwrap();
+        let there: Vec<&str> = names.into_iter().filter(|name| dir.0.join(name).exists()).collect();
+        assert_eq!(there, ["lib/lean/A.olean", "lib/lean/A.trace", "lib/lean/A.olean.hash", "lib/lean/p_A.so.trace", "ir/A.c.hash", "ffi/ffi.o", "lib/libp.so"]);
+    }
+
+    #[test]
+    fn an_archive_without_a_file_is_no_build() {
+        for (name, entry) in [("directory", ("lib", DIR)), ("global", ("g", tar::EntryType::XGlobalHeader)), ("name", ("././@LongLink", tar::EntryType::GNULongName))] {
             let dir = Dir::new(&format!("no-file-{name}"));
-            assert!(unpack(&archive(&[(entry.0, entry.1, "", 0o644, b"")])[..], &dir.0).is_err(), "{name}");
+            assert!(unpack(&archive(&[(entry.0, entry.1, "", 0o644, b"")])[..], &dir.0, &module_dirs()).is_err(), "{name}");
         }
         let dir = Dir::new("dangling");
-        assert!(unpack(&archive(&[("a", FILE, "", 0o644, b"x"), ("././@LongLink", tar::EntryType::GNULongName, "", 0o644, b"b\0")])[..], &dir.0).is_err());
+        assert!(unpack(&archive(&[("a", FILE, "", 0o644, b"x"), ("././@LongLink", tar::EntryType::GNULongName, "", 0o644, b"b\0")])[..], &dir.0, &module_dirs()).is_err());
     }
 
     #[test]
@@ -389,7 +361,7 @@ mod tests {
         }
         let dir = Dir::new("trailing");
         let (whole, count) = (archive(&[("a", FILE, "", 0o644, b"x")]), std::cell::Cell::new(0));
-        unpack(Counted((&whole[..]).chain(io::repeat(0).take(1 << 20)), &count), &dir.0).unwrap();
+        unpack(Counted((&whole[..]).chain(io::repeat(0).take(1 << 20)), &count), &dir.0, &module_dirs()).unwrap();
         assert_eq!(count.get(), whole.len() as u64 + (1 << 20));
     }
 
@@ -417,7 +389,7 @@ mod tests {
 
     #[test]
     fn a_release_build_is_the_build_directory_or_nothing_is() {
-        let package = |dir: &Dir, url: Result<String, String>| ReleaseBuild { name: "p".into(), build_dir: dir.0.join(".lake/build"), url };
+        let package = |dir: &Dir, url: Result<String, String>| ReleaseBuild { name: "p".into(), build_dir: dir.0.join(".lake/build"), module_dirs: module_dirs(), url };
         let left = |dir: &Dir| {
             let mut names: Vec<_> = fs::read_dir(dir.0.join(".lake")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
             names.sort();
@@ -429,28 +401,14 @@ mod tests {
         // What a killed process left goes, whatever it is.
         fs::create_dir(dir.0.join(".lake")).unwrap();
         fs::write(dir.0.join(".lake/leap-release-build"), "").unwrap();
-        assert_eq!(package(&dir, Ok(url.clone())).fetch(), Ok(true));
+        package(&dir, Ok(url.clone())).fetch().unwrap();
         server.join().unwrap();
         assert_eq!(fs::read(dir.0.join(".lake/build/lib/lean/A.olean")).unwrap(), b"olean");
         assert_eq!(left(&dir), ["build", "leap-release-build.lock"]);
         // One that is there stays, and nothing is asked for.
         fs::write(dir.0.join(".lake/build/mine"), "").unwrap();
-        assert_eq!(package(&dir, Ok(url.clone())).fetch(), Ok(false));
+        package(&dir, Ok(url)).fetch().unwrap();
         assert!(dir.0.join(".lake/build/mine").exists());
-        // Set aside, it gives back what the build that was made meanwhile lacks, and no more.
-        let build = package(&dir, Ok(url));
-        fs::create_dir(dir.0.join(".lake/build/ffi")).unwrap();
-        fs::write(dir.0.join(".lake/build/ffi/released.o"), "released").unwrap();
-        assert_eq!((build.set_aside(), build.build_dir.exists()), (Ok(true), false));
-        fs::create_dir_all(dir.0.join(".lake/build/ffi")).unwrap();
-        for (file, content) in [("ffi/made.o", "made"), ("mine", "made")] { fs::write(dir.0.join(".lake/build").join(file), content).unwrap(); }
-        build.put_back().unwrap();
-        for (file, content) in [("ffi/made.o", "made"), ("mine", "made"), ("ffi/released.o", "released"), ("lib/lean/A.olean", "olean")] {
-            assert_eq!(fs::read_to_string(dir.0.join(".lake/build").join(file)).unwrap(), content, "{file}");
-        }
-        assert_eq!(left(&dir), ["build", "leap-release-build.lock"]);
-        fs::remove_dir_all(dir.0.join(".lake/build")).unwrap();
-        assert_eq!(build.set_aside(), Ok(false));
 
         let link = gzip(&archive(&[("lib", tar::EntryType::Symlink, "/etc", 0o777, b"")]));
         for (name, answer) in [("missing", ("404 Not Found", Vec::new())), ("no-gzip", ("200 OK", b"<html>".to_vec())), ("cut-gzip", ("200 OK", whole[..whole.len() - 9].to_vec())), ("link", ("200 OK", link))] {

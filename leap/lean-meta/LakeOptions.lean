@@ -1634,7 +1634,7 @@ unsafe def driver (ws : Workspace) (kind : String) (out : System.FilePath) : IO 
 /-- Where the release builds of the packages with the keys `keys` are, of those that a build of Lake's would fetch first
 (`Package.maybeFetchBuildCache`): that ask for it (`preferReleaseBuild`) and have no build directory, and none when it is told not to
 (`LAKE_NO_CACHE`). Written to the file `out`: a JSON
-array with each package's `name`, its `buildDir`, and the archive's `url` (`Package.getReleaseUrl`), `Ok`, or why it has none, `Err`. -/
+array with each package's `name`, its `buildDir`, the directories of its modules' files there (`moduleDirs`), and the archive's `url` (`Package.getReleaseUrl`), `Ok`, or why it has none, `Err`. -/
 unsafe def releaseBuilds (ws : Workspace) (keys : List String) (out : System.FilePath) : IO Unit := do
   let mut rows := #[]
   for pkg in ws.packages do
@@ -1649,7 +1649,8 @@ unsafe def releaseBuilds (ws : Workspace) (keys : List String) (out : System.Fil
     let url := match url with
       | .ok url => Json.mkObj [("Ok", toJson url)]
       | .error why => Json.mkObj [("Err", toJson why)]
-    rows := rows.push <| Json.mkObj [("name", toJson pkg.prettyName), ("buildDir", toJson pkg.buildDir.toString), ("url", url)]
+    rows := rows.push <| Json.mkObj [("name", toJson pkg.prettyName), ("buildDir", toJson pkg.buildDir.toString),
+      ("moduleDirs", toJson #[pkg.config.leanLibDir.toString, pkg.config.irDir.toString]), ("url", url)]
   IO.FS.writeFile out (Json.arr rows).compress
 
 /-- Run the script `name` of package `pkg` with the arguments `args`, as `lake test` and `lake lint` run a script
