@@ -197,15 +197,26 @@ const DEP_DIGESTS_HEADER_BYTES: usize = 8 + 32 + 4;
 /// [`super::module_data::ModuleData::splice_self_digests`] and `serde_json` at the end of `Section::Module`.
 const SELF_DIGESTS_TAIL_LEN: usize = 286;
 
-fn dep_set_digests_cache_key_for(modules: &[crate::build::deps::Module], tc: usize) -> Hash {
+fn dep_set_digests_cache_key_for(
+    modules: &[crate::build::deps::Module],
+    tc: usize,
+    ws_meta_raw: Option<&[u8]>,
+) -> Hash {
     // Each module's artifact hash (`m.hash`) cryptographically commits to `m.header` (including
     // `module` and every `direct` import and flag) and `Section::Module` (including `self_digests`),
-    // so hashing `(len, tc, hashes)` uniquely identifies all inputs without sidecar files.
+    // so hashing `(len, tc, hashes, ws_meta_raw)` uniquely identifies all inputs without sidecar files.
     let mut h = blake3::Hasher::new_derive_key("leap dep set digests cache v3");
     h.update(&(modules.len() as u64).to_le_bytes());
     h.update(&(tc as u64).to_le_bytes());
     for m in modules {
         h.update(&m.hash);
+    }
+    if let Some(raw) = ws_meta_raw {
+        h.update(&[1u8]);
+        h.update(&(raw.len() as u64).to_le_bytes());
+        h.update(raw);
+    } else {
+        h.update(&[0u8]);
     }
     *h.finalize().as_bytes()
 }
@@ -368,8 +379,9 @@ fn dep_set_digests_with_mode(
 ) -> Vec<ModuleDigests> {
     let tc = set.toolchain_len();
     let n = set.modules.len();
+    let ws_meta_raw = crate::build::deps::WsSetMeta::read_raw(&set.dir);
     let full_key = (n >= 16 && !matches!(mode, DepDigestsCache::Off))
-        .then(|| dep_set_digests_cache_key_for(&set.modules, tc));
+        .then(|| dep_set_digests_cache_key_for(&set.modules, tc, ws_meta_raw.as_deref()));
 
     let try_read_shared = |key: &Hash, len: usize| -> Option<Vec<ModuleDigests>> {
         match mode {
@@ -391,13 +403,14 @@ fn dep_set_digests_with_mode(
     }
 
     // Layered sets (e.g. workspace-prefix sets over a dependency set) reuse their base's cached digests
-    // for `0..base_len` and only read `Section::Module` for the newly appended `base_len..n` modules.
+    // for `0..base_len` and only read `ws-meta.bin` / `Section::Module` for the appended `base_len..n` modules.
     let base_len = set
         .layers
         .map(|l| l.base)
         .filter(|&b| b >= tc && b < n && b >= 16);
     let prefix_key = base_len.and_then(|b| {
-        (!matches!(mode, DepDigestsCache::Off)).then(|| dep_set_digests_cache_key_for(&set.modules[..b], tc))
+        (!matches!(mode, DepDigestsCache::Off))
+            .then(|| dep_set_digests_cache_key_for(&set.modules[..b], tc, None))
     });
     let mut out = if let (Some(b), Some(pk)) = (base_len, prefix_key.as_ref())
         && let Some(mut prefix) = try_read_shared(pk, b)
@@ -415,9 +428,23 @@ fn dep_set_digests_with_mode(
         by_name.insert(&m.header.module, md);
     }
 
+    let ws_self: FxHashMap<String, SelfDigests> = ws_meta_raw
+        .as_deref()
+        .and_then(crate::build::deps::WsSetMeta::decode_raw)
+        .map(|meta| {
+            meta.modules
+                .into_iter()
+                .filter_map(|m| m.self_digests.map(|d| (m.name, d)))
+                .collect()
+        })
+        .unwrap_or_default();
+
     let tail_start = start.max(tc);
     let need_self: Vec<usize> = (tail_start..n)
-        .filter(|&i| set.modules[i].directory.has_section(crate::artifact::Section::Module))
+        .filter(|&i| {
+            !ws_self.contains_key(set.modules[i].header.module.as_str())
+                && set.modules[i].directory.has_section(crate::artifact::Section::Module)
+        })
         .collect();
     let mut self_map: FxHashMap<usize, SelfDigests> =
         FxHashMap::with_capacity_and_hasher(need_self.len(), Default::default());
@@ -437,9 +464,10 @@ fn dep_set_digests_with_mode(
         let self_d = if idx < tc {
             SelfDigests::opaque(m.hash)
         } else {
-            self_map
-                .get(&idx)
+            ws_self
+                .get(m.header.module.as_str())
                 .copied()
+                .or_else(|| self_map.get(&idx).copied())
                 .unwrap_or_else(|| SelfDigests::opaque(m.hash))
         };
         let (_, trans_d) = compute_import_and_trans(
@@ -2883,7 +2911,7 @@ mod tests {
 
         // Off mode and ReadOnly against an empty base cache both ignore a tampered writable `dep-digests.bin`
         // and recompute the true digests directly from `Section::Module`.
-        let key_third = dep_set_digests_cache_key_for(&set2.modules, set2.toolchain_len());
+        let key_third = dep_set_digests_cache_key_for(&set2.modules, set2.toolchain_len(), None);
         let mut tampered = third.clone();
         tampered[0].self_d.pub_hash = [0xEE; 32];
         assert!(write_dep_digests_file(&set_dir2.join(DEP_DIGESTS_FILE), &key_third, &tampered));
@@ -2984,7 +3012,7 @@ mod tests {
             let (_, t) = compute_import_and_trans(true, [(ImportEdge { module: "Dep.M15", public: true, all: false, meta: false }, ws1_digs[16])], []);
             t
         });
-        let base_prefix_key = dep_set_digests_cache_key_for(&dep_set.modules, dep_set.toolchain_len());
+        let base_prefix_key = dep_set_digests_cache_key_for(&dep_set.modules, dep_set.toolchain_len(), None);
         assert!(
             cache_dep_digests_path_in(&cache_root, &base_prefix_key).is_file(),
             "first layered set should populate base set's shared set-digests prefix cache"
