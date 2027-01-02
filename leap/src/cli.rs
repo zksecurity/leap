@@ -1128,53 +1128,48 @@ fn parse_toolchain_patch(tc: &str) -> Result<Option<&'static lean_rt::patches::L
     if tc == "leap" || tc.starts_with("leap-") || tc.starts_with("leap:") {
         return Ok(None);
     }
-    for patch in lean_rt::patches::PATCHES {
-        let v = patch.version;
-        let matches = tc == v
-            || tc.strip_prefix("leanprover/lean4:v") == Some(v)
-            || tc.strip_prefix("leanprover/lean4:") == Some(v)
-            || tc.strip_prefix("leanprover/lean4:v").and_then(|s| s.strip_suffix("-leap")) == Some(v)
-            || tc.strip_prefix('v') == Some(v)
-            || tc.strip_prefix('v').and_then(|s| s.strip_suffix("-leap")) == Some(v)
-            || tc.strip_suffix("-leap") == Some(v);
-        if matches {
-            return Ok(Some(patch));
-        }
-    }
-    Err(format!(
+    crate::lean_version::named(tc).and_then(lean_rt::patches::find).map(Some).ok_or_else(|| format!(
         "unsupported lean-toolchain '{tc}': leap builds Lean {}",
         lean_rt::patches::supported_list()
     ))
 }
 
-/// Resolve the Lean patch for `dir` from the nearest `lean-toolchain` at or above `dir`, defaulting to the
-/// newest listed patch when no `lean-toolchain` exists or names no numeric Lean version (pure, no global state mutation).
-fn resolve_lean_patch_for_dir(dir: &Path) -> Result<&'static lean_rt::patches::LeanPatch, String> {
-    let mut cur = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    if cur.is_file()
-        && let Some(parent) = cur.parent()
-    {
-        cur = parent.to_path_buf();
-    }
-    loop {
-        let candidate = cur.join("lean-toolchain");
-        if candidate.is_file() {
-            let text = std::fs::read_to_string(&candidate)
-                .map_err(|e| format!("{}: {e}", candidate.display()))?;
-            let first = text.lines().next().unwrap_or("");
-            return match parse_toolchain_patch(first) {
-                Ok(Some(patch)) => Ok(patch),
-                Ok(None) => Ok(lean_rt::patches::newest()),
-                Err(e) => Err(format!("{e} (in {})", cur.display())),
-            };
-        }
-        if !cur.pop() {
-            return Ok(lean_rt::patches::newest());
-        }
+/// The Lean patch that `toolchain`, the value of `ELAN_TOOLCHAIN`, names: elan takes it before any `lean-toolchain`, and the jobs of a build have
+/// it, so that a program of a dependency runs with the Lean of the build. None when it names none of leap's.
+fn patch_of_elan(toolchain: Option<&str>) -> Option<&'static lean_rt::patches::LeanPatch> { parse_toolchain_patch(toolchain?).ok()? }
+
+/// The nearest `lean-toolchain` at or above `dir`.
+fn toolchain_file(dir: &Path) -> Option<PathBuf> {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    dir.ancestors().map(|dir| dir.join("lean-toolchain")).find(|file| file.is_file())
+}
+
+/// Where `lean` begins to look for its `lean-toolchain` when it runs in `dir` on `file`: there, as elan does, or, when there is none at or above
+/// it, beside the file, where elan would take the user's default.
+fn lean_start(dir: &Path, file: Option<&str>) -> PathBuf {
+    let beside = file.and_then(|file| Path::new(file).parent()).filter(|parent| !parent.as_os_str().is_empty()).map(|parent| dir.join(parent));
+    beside.filter(|_| toolchain_file(dir).is_none()).unwrap_or_else(|| dir.to_path_buf())
+}
+
+/// Resolve the Lean patch for `dir` as elan does: the one that `elan_toolchain` names ([`patch_of_elan`]), then that of the nearest `lean-toolchain`
+/// at or above `dir`, defaulting to the newest listed patch when no `lean-toolchain` exists or names no numeric Lean version
+/// (no global state mutation).
+fn resolve_lean_patch(elan_toolchain: Option<&str>, dir: &Path) -> Result<&'static lean_rt::patches::LeanPatch, String> {
+    if let Some(patch) = patch_of_elan(elan_toolchain) { return Ok(patch); }
+    let Some(file) = toolchain_file(dir) else { return Ok(lean_rt::patches::newest()) };
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    match parse_toolchain_patch(text.lines().next().unwrap_or("")) {
+        Ok(patch) => Ok(patch.unwrap_or_else(lean_rt::patches::newest)),
+        Err(e) => Err(format!("{e} (in {})", file.parent().expect("a file's directory").display())),
     }
 }
 
-/// Resolve and install the active Lean patch for this process from the nearest `lean-toolchain` at or above `dir`.
+/// [`resolve_lean_patch`] with this process's `ELAN_TOOLCHAIN`.
+fn resolve_lean_patch_for_dir(dir: &Path) -> Result<&'static lean_rt::patches::LeanPatch, String> {
+    resolve_lean_patch(std::env::var("ELAN_TOOLCHAIN").ok().as_deref(), dir)
+}
+
+/// Resolve and install the active Lean patch for this process ([`resolve_lean_patch_for_dir`]).
 pub(crate) fn init_lean_patch_for_dir(dir: &Path) -> Result<&'static lean_rt::patches::LeanPatch, String> {
     let patch = resolve_lean_patch_for_dir(dir)?;
     lean_rt::patches::set_active_version(patch.version)
@@ -1944,6 +1939,13 @@ pub(crate) fn use_toolchain(set: &Path) {
     leap_sys::process::remove_env_var("LEAP_LEAN_PATH");
 }
 
+/// [`use_toolchain`] for a command that elan would run as `lean` or `lake`: what it starts has the version in `ELAN_TOOLCHAIN` too, and so runs
+/// this one's Lean in whatever directory. A built executable that is run by itself has its caller's environment.
+pub(crate) fn use_toolchain_as_elan(set: &Path) {
+    use_toolchain(set);
+    leap_sys::process::set_env_var("ELAN_TOOLCHAIN", lean_rt::patches::active().toolchain());
+}
+
 /// The packages of the dependency modules `modules`, each with its number of them, the most first.
 fn packages_by_size<'a>(modules: &[&'a crate::build::plan::Module]) -> Vec<(&'a str, usize)> {
     let mut counts: Vec<(&str, usize)> = Vec::new();
@@ -2521,7 +2523,8 @@ fn run_toolchain(args: &[String], leading: &CliOptions) -> i32 {
             let site = fetch_versions(&url).unwrap_or_else(|e| fail(&e));
             let Some(line) = site.iter().find(|l| l.lean == lean) else {
                 let supported: Vec<&str> = site.iter().map(|l| l.lean.as_str()).collect();
-                fail(&format!("leap has no release for Lean {lean}: it supports Lean {}", supported.join(", ")));
+                eprintln!("error: leap has no release for Lean {lean}: it supports Lean {}", supported.join(", "));
+                return crate::lean_version::NO_RELEASE;
             };
             let installed = installed_toolchains(&home);
             if installed.iter().any(|(l, tags)| *l == lean && tags.last() == Some(&line.tag)) {
@@ -3769,7 +3772,7 @@ fn run_leap_lean(
     crate::elab::lean_meta::prepare_script_cache().unwrap_or_else(|e| fail(&e));
     let Some((is_module, imports)) = standalone_header(&file_lex) else { return 1; };
     let base = toolchain_set();
-    use_toolchain(&base);
+    use_toolchain_as_elan(&base);
     if elsewhere(&base).is_some_and(|elsewhere| misses_own(&base, &elsewhere)) { return 1; }
     let base_set = load_manifest(&base);
     let base_names: rustc_hash::FxHashSet<&str> = base_set.names().collect();
@@ -4378,7 +4381,7 @@ impl Workspace {
         crate::elab::lean_meta::claim_workspace(&dir).unwrap_or_else(|e| fail(&e));
         let prefix = toolchain_prefix();
         let base = toolchain_set();
-        use_toolchain(&base);
+        use_toolchain_as_elan(&base);
         let state = dir.join(".lake/leap");
         std::fs::create_dir_all(&state).unwrap_or_else(|e| fail(&format!("{}: {e}", state.display())));
         Workspace {
@@ -13930,11 +13933,11 @@ fn resolver(base: &Path) -> PathBuf {
     program_set(base, "resolver", "LakeOptions", LAKE_OPTIONS, &[on]).unwrap_or_else(|e| e.exit())
 }
 
-/// The githash the resolver of the set `resolver` runs with (`LEAN_GITHASH`): `leap-KEY`, KEY the resolver's key. Lake's
-/// configuration caches (`.lake/leap/config/N/lakefile.olean`) carry it in their trace: the resolver imports only the caches
-/// it wrote, and elaborates a lakefile whose cache another toolchain wrote, stock's included.
+/// The githash the resolver of the set `resolver` runs with (`LEAN_GITHASH`): `leap-VERSION-KEY`, VERSION the active Lean patch's and KEY the
+/// resolver's key. Lake's configuration caches (`.lake/leap/config/N/lakefile.olean`) carry it in their trace: the resolver imports only the
+/// caches it wrote, and elaborates a lakefile whose cache another toolchain wrote, stock's and leap's under another patch included.
 fn resolver_githash(resolver: &Path) -> String {
-    format!("leap-{}", resolver.parent().and_then(Path::file_name).expect("the resolver's key").to_string_lossy())
+    format!("leap-{}-{}", lean_rt::patches::active().version, resolver.parent().and_then(Path::file_name).expect("the resolver's key").to_string_lossy())
 }
 
 /// The environment a run of `resolver` is given whatever its caller's, as the plan cache observes its runs
@@ -14154,7 +14157,7 @@ pub fn bundle_programs_command(args: &[String]) -> i32 {
             write_output(&fe_path, &output);
             assert_eq!(
                 resolver_githash(&set_dir),
-                format!("leap-{key}"),
+                format!("leap-{}-{key}", lean_rt::patches::active().version),
                 "bundle-programs must stage the resolver set under its program key"
             );
             bundle_prebuilt_pkg_configs(&set_dir, &base_set, &out, &on, &work_home);
@@ -15834,7 +15837,7 @@ fn run_lean_script(
     // An open workspace has its toolchain in use, and may be storing its plan by a thread of its own.
     let toolchain = opened.as_ref().map(|ws: &Workspace| ws.base.clone()).unwrap_or_else(|| {
         let set = toolchain_set();
-        use_toolchain(&set);
+        use_toolchain_as_elan(&set);
         set
     });
     let error_at = |pos: usize, message: &str| {
@@ -15917,11 +15920,7 @@ fn run_lean_deps(
     let start = if let Some((ws, _, _)) = workspace {
         ws.to_path_buf()
     } else {
-        file.filter(|_| stdin_src.is_none())
-            .and_then(|f| Path::new(f).parent())
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| dir.to_path_buf())
+        lean_start(dir, file.filter(|_| stdin_src.is_none()))
     };
     init_lean_patch_for_dir(&start).unwrap_or_else(|e| fail(&e));
 
@@ -16067,13 +16066,7 @@ fn run_lean_shim_check(
         let start = if let Some((ws, _, _)) = ws_ctx {
             ws.to_path_buf()
         } else {
-            inv.file
-                .as_deref()
-                .filter(|_| !inv.stdin)
-                .and_then(|f| Path::new(f).parent())
-                .filter(|p| !p.as_os_str().is_empty())
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| dir.to_path_buf())
+            lean_start(dir, inv.file.as_deref().filter(|_| !inv.stdin))
         };
         init_lean_patch_for_dir(&start).unwrap_or_else(|e| fail(&e));
         return run_lean_script(
@@ -19023,11 +19016,21 @@ mod tests {
 
         // Missing lean-toolchain file is allowed (matching Lake) and resolves to the newest listed patch.
         let tmp = super::TempDir::new("leap-tc-test");
-        assert_eq!(super::resolve_lean_patch_for_dir(tmp.path()).unwrap(), lean_rt::patches::newest());
+        assert_eq!(super::resolve_lean_patch(None, tmp.path()).unwrap(), lean_rt::patches::newest());
         let sub = tmp.path().join("a/b");
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(tmp.path().join("lean-toolchain"), format!("leanprover/lean4:v{}\n", lean_rt::patches::base().version)).unwrap();
-        assert_eq!(super::resolve_lean_patch_for_dir(&sub).unwrap(), lean_rt::patches::base());
+        assert_eq!(super::resolve_lean_patch(None, &sub).unwrap(), lean_rt::patches::base());
+        // What elan is told comes before it, when it names one of leap's.
+        for patch in lean_rt::patches::PATCHES { assert_eq!(super::resolve_lean_patch(Some(&patch.toolchain()), &sub).unwrap(), patch); }
+        for none in ["", "stable", "leanprover/lean4:v4.14.0"] { assert_eq!(super::resolve_lean_patch(Some(none), &sub).unwrap(), lean_rt::patches::base()); }
+        // `lean` looks from where it runs, beside its file only when nothing is there.
+        let other = super::TempDir::new("leap-tc-test-other");
+        let file = sub.join("X.lean");
+        assert_eq!(super::lean_start(&sub, Some("../X.lean")), sub);
+        assert_eq!(super::lean_start(other.path(), file.to_str()), sub);
+        assert_eq!(super::lean_start(other.path(), Some("X.lean")), other.path());
+        assert_eq!(super::lean_start(other.path(), None), other.path());
     }
 
     #[test]
@@ -21647,7 +21650,7 @@ package dep
         let entry = state.join("natives-check/00000000000000000000000000000022");
         let given = super::resolver_given(&res, &base);
         assert!(
-            given.iter().any(|(k, v)| *k == "LEAN_GITHASH" && v == "leap-abc123"),
+            given.iter().any(|(k, v)| *k == "LEAN_GITHASH" && *v == format!("leap-{}-abc123", lean_rt::patches::active().version)),
             "resolver_given must include LEAN_GITHASH"
         );
         assert!(

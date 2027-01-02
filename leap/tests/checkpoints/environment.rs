@@ -5673,7 +5673,7 @@ fn bundled_programs_lake_configs_hit_on_cold_build_and_first_rebuild() {
         String::from_utf8_lossy(&bundle_out.stderr),
     );
 
-    // Every bundled `programs/lake-config` trace must carry `leap-<resolver_key>`.
+    // Every bundled `programs/lake-config` trace must carry `leap-<version>-<resolver_key>`, of the Lean patch that bundled it.
     let resolver_keys: Vec<String> = fs::read_dir(programs.join("resolver"))
         .unwrap()
         .filter_map(|e| e.ok())
@@ -5683,7 +5683,7 @@ fn bundled_programs_lake_configs_hit_on_cold_build_and_first_rebuild() {
     assert_eq!(resolver_keys.len(), 1, "expected one bundled resolver key: {resolver_keys:?}");
     let resolver_key = &resolver_keys[0];
     assert_eq!(resolver_key.len(), 32, "resolver key must be 32-hex: {resolver_key}");
-    let expected_hash = format!("leap-{resolver_key}");
+    let expected_hash = format!("leap-{}-{resolver_key}", lean_rt::patches::base().version);
 
     let lake_cfg_key = |bytes: &[u8]| -> String {
         let h = blake3::Hasher::new()
