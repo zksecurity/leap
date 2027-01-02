@@ -84,6 +84,8 @@ pub struct Library {
     pub precompile_imports: bool,
     /// Whether it takes more than its modules (`Plan::natives`).
     pub natives: bool,
+    /// Whether it or its package names `dynlibs`, of whatever code.
+    pub has_dynlibs: bool,
     /// All its modules, in the order of Lake's `modules` facet, by their index. None where they weren't read: no list may need them.
     pub modules: Option<Vec<usize>>,
     pub foreign: ForeignLibraries,
@@ -468,6 +470,7 @@ pub struct Lists {
 impl Lists {
     /// The lists of `tables`' modules, whose C libraries are `natives`: none where it has no C code.
     pub fn new(mut tables: Tables, natives: &[super::plan::NativeFile]) -> Self {
+        if tables.modules.is_empty() { return Self::default(); }
         let mut contents: FxHashMap<&Path, &str> = FxHashMap::default();
         let objects: Vec<Option<&PathBuf>> = tables.libraries.iter_mut().map(|library| {
             let file = natives.iter().find(|f| f.package == library.package && f.library == library.name)?;
