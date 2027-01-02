@@ -500,10 +500,11 @@ impl Lists {
             }))
         };
         let of = (0..tables.modules.len()).filter_map(|m| Some((tables.modules[m].name.clone(), keep(graph.list(m))?))).collect();
+        // One without its modules isn't in the plan.
         let libraries = tables.libraries.iter().enumerate().map(|(i, library)| {
             let modules: Vec<&str> = library.modules.iter().flatten().map(|&m| tables.modules[m].name.as_str()).collect();
             let digest = digest_of(&(&library.package, &library.name, modules));
-            (library.precompile.then(|| keep(graph.ordered(Vec::new(), &[Node::Library(i)]))).flatten(), digest)
+            ((library.precompile && library.modules.is_some()).then(|| keep(graph.ordered(Vec::new(), &[Node::Library(i)]))).flatten(), digest)
         }).collect();
         graph.assert_whole();
         let library_of = tables.modules.iter().map(|m| (m.name.clone(), m.library as u32)).collect();

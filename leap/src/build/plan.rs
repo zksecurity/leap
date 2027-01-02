@@ -4368,11 +4368,11 @@ mod tests {
             "targets": [{"target": "t", "modules": ["Pre.A", "Plain.A", "Own.A", "Run"], "exe": null}],
             "packages": [{"baseName": "p", "keyName": "p", "dir": root, "leanLibDir": "lib", "irDir": "ir"}],
             "seedModules": [seed("Pre.A", "Pre", true, false), seed("Plain.A", "Plain", false, false), seed("Own.A", "Own", false, true), seed("Run", "run", false, false)],
-            "libs": [library("Hidden", false, false), library("Pre", true, false), library("Plain", false, false), library("Other", false, false), library("Own", false, true)],
+            "libs": [library("Hidden", false, false), library("Pre", true, false), library("Plain", false, false), library("Other", false, false), library("Own", false, true), library("Away", true, false)],
         })).unwrap();
         let (plan, _) = resolve_from_meta(meta, &root.join("missing.txt"), root).unwrap();
         let whole = |plan: &super::Plan| -> Vec<bool> { plan.load_tables.as_ref().unwrap().libraries[..5].iter().map(|l| l.modules.is_some()).collect() };
-        // Nothing imports the executable's root, so that what this imports isn't needed whole.
+        // Nothing imports the executable's root, so that what this imports isn't needed whole, nor is a library that has nothing in the plan.
         assert!(plan.lists(&[]).of("Run").is_empty());
         // For `lean` by itself, too: a precompiled library in the plan is whole, with what it imports.
         assert_eq!(whole(&plan), [true, true, false, false, false]);
