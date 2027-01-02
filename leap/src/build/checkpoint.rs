@@ -2110,6 +2110,17 @@ impl<'a> Zygote<'a> {
         self.fallback_dep_lease.take()
     }
 
+    /// Count dependency modules in `self.layout.deps..dep_end` already published (e.g. from `UserCache`).
+    pub(super) fn published_dep_count(&self, dep_end: usize) -> usize {
+        (self.layout.deps..dep_end).filter(|&k| self.lane.is_published(k)).count()
+    }
+
+    /// Disarm dependency kernel image capture after `publish_cached` determines that the incremental
+    /// dependency edit does not need a fresh materialized dependency image.
+    pub(super) fn disable_dep_kernel_cache(&mut self) {
+        self.dep_kernel_cache = None;
+    }
+
     /// Arm background workspace-prefix kernel image capture when a workspace-prefix dependency set (`ws-sets/`)
     /// already initialized the base kernel image early, so subsequent edits over the same `ws-set` can map the
     /// remaining cached workspace modules directly from `ws-kernels/`.

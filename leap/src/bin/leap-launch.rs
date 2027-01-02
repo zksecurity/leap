@@ -3,14 +3,16 @@
 //! 1. **Program executable launcher**: when a [`format::Payload`] trailer is appended by `leap build`,
 //!    execs `payload.runtime run-program <exe> <args...>`.
 //! 2. **Version-free front**: installed as `$LEAP_HOME/bin/leap` and symlinked from
-//!    `$LEAP_HOME/front/bin/{leap,lean,lake,leanchecker}`. Reads the nearest `lean-toolchain` (respecting `-d`/`--dir`),
-//!    selects the newest installed release under `$LEAP_HOME/toolchains/<version>/`, installs it on first use
+//!    `$LEAP_HOME/front/bin/{leap,lean,lake,leanchecker}`. Takes the Lean version that `ELAN_TOOLCHAIN` names, as elan
+//!    does, when leap has it, then that of the nearest `lean-toolchain` (respecting `-d`/`--dir`), selects the newest installed release under `$LEAP_HOME/toolchains/<version>/`, installs it on first use
 //!    via `$LEAP_HOME/current/bin/leap toolchain install <version>` under an exclusive lock, and execs its
 //!    `bin/<name>` directly.
 #[path = "../commands.rs"]
 mod commands;
 #[path = "../launch/format.rs"]
 mod format;
+#[path = "../lean_version.rs"]
+mod lean_version;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
@@ -141,44 +143,6 @@ fn parse_front_args(name: &str, args: &[OsString]) -> FrontAction {
     FrontAction::Resolve { dir, untrusted }
 }
 
-fn parse_toolchain_line(line: &str) -> Option<String> {
-    let cleaned: String = line.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    let after_colon = match cleaned.split_once(':') {
-        Some((_, rhs)) => rhs,
-        None => cleaned.as_str(),
-    };
-    let ver = after_colon.strip_prefix('v').unwrap_or(after_colon);
-    if ver.len() > 64 || ver.contains("..") {
-        return None;
-    }
-    let (core, pre) = match ver.split_once('-') {
-        Some((c, p)) => (c, Some(p)),
-        None => (ver, None),
-    };
-    let mut parts = core.split('.');
-    let major = parts.next()?;
-    let minor = parts.next()?;
-    if major.is_empty()
-        || minor.is_empty()
-        || !major.bytes().all(|b| b.is_ascii_digit())
-        || !minor.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    for part in parts {
-        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-    }
-    if let Some(p) = pre
-        && (p.is_empty()
-            || !p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
-    {
-        return None;
-    }
-    Some(ver.to_owned())
-}
-
 /// Read the Lean version from the nearest `lean-toolchain` at or above `dir`, bounding the read
 /// to 4 KiB and rejecting non-regular files (such as FIFOs or device nodes). When `nofollow` is set
 /// (`leap check` / `lake check`), symlinks are refused via `O_NOFOLLOW`.
@@ -203,7 +167,7 @@ fn read_toolchain_version(dir: &Path, nofollow: bool) -> Option<String> {
                 file.take(MAX_TOOLCHAIN_BYTES).read_to_end(&mut bytes).ok()?;
                 let text = String::from_utf8(bytes).ok()?;
                 let first_line = text.lines().next().unwrap_or("");
-                return parse_toolchain_line(first_line);
+                return lean_version::named(first_line).map(str::to_owned);
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return None,
@@ -283,6 +247,55 @@ fn exec_target(target: &Path, args: &[OsString]) -> ! {
     fail(&format!("{}: {error}", target.display()));
 }
 
+/// The newest release for Lean `version`, installed when there is none yet; `why` says what asks for it. The installer's status when it fails.
+fn release_for(home: &Path, version: &str, name: &str, why: &str) -> Result<PathBuf, i32> {
+    if let Some(target) = newest_installed(home, version, name) {
+        return Ok(target);
+    }
+
+    let current_leap = home.join("current/bin/leap");
+    if !is_executable_file(&current_leap) {
+        fail(&format!("no leap toolchain installed in {} (run the installer again)", home.display()));
+    }
+    if let Err(e) = fs::create_dir_all(home) {
+        fail(&format!("{}: {e}", home.display()));
+    }
+    let lock_path = home.join(".toolchain-install.lock");
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap_or_else(|e| fail(&format!("{}: {e}", lock_path.display())));
+    lock_file
+        .lock()
+        .unwrap_or_else(|e| fail(&format!("locking {}: {e}", lock_path.display())));
+
+    // Another concurrent process (e.g. editor + build) may have installed the toolchain while we waited.
+    if let Some(target) = newest_installed(home, version, name) {
+        return Ok(target);
+    }
+
+    eprintln!("leap: {why} Lean {version}; installing its leap toolchain");
+    let mut child = Command::new(&current_leap)
+        .args(["toolchain", "install", version])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap_or_else(|e| fail(&format!("{}: {e}", current_leap.display())));
+    if let Some(mut child_stdout) = child.stdout.take() {
+        let _ = io::copy(&mut child_stdout, &mut io::stderr());
+    }
+    let status = child
+        .wait()
+        .unwrap_or_else(|e| fail(&format!("waiting for {}: {e}", current_leap.display())));
+    if !status.success() {
+        return Err(status.code().unwrap_or(1));
+    }
+    Ok(newest_installed(home, version, name)
+        .unwrap_or_else(|| fail(&format!("no leap toolchain for Lean {version} after installing it"))))
+}
+
 fn run_front() -> ! {
     let args: Vec<OsString> = std::env::args_os().collect();
     let home = leap_home();
@@ -300,6 +313,14 @@ fn run_front() -> ! {
         FrontAction::Resolve { dir, untrusted } => (dir, untrusted),
     };
 
+    // elan's override, which the jobs of a build have: a dependency's own `lean-toolchain` does not count there.
+    let named = std::env::var("ELAN_TOOLCHAIN").ok().and_then(|toolchain| lean_version::named(&toolchain).map(str::to_owned));
+    match named.map(|version| release_for(&home, &version, name, "ELAN_TOOLCHAIN names")) {
+        Some(Ok(target)) => exec_target(&target, rest),
+        None | Some(Err(lean_version::NO_RELEASE)) => {}
+        Some(Err(status)) => std::process::exit(status),
+    }
+
     let Some(version) = read_toolchain_version(&dir, untrusted) else {
         let target = home.join("current/bin").join(name);
         if !is_executable_file(&target) {
@@ -307,56 +328,10 @@ fn run_front() -> ! {
         }
         exec_target(&target, rest);
     };
-
-    if let Some(target) = newest_installed(&home, &version, name) {
-        exec_target(&target, rest);
+    match release_for(&home, &version, name, "this project is on") {
+        Ok(target) => exec_target(&target, rest),
+        Err(status) => std::process::exit(status),
     }
-
-    let current_leap = home.join("current/bin/leap");
-    if !is_executable_file(&current_leap) {
-        fail(&format!("no leap toolchain installed in {} (run the installer again)", home.display()));
-    }
-    if let Err(e) = fs::create_dir_all(&home) {
-        fail(&format!("{}: {e}", home.display()));
-    }
-    let lock_path = home.join(".toolchain-install.lock");
-    let lock_file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&lock_path)
-        .unwrap_or_else(|e| fail(&format!("{}: {e}", lock_path.display())));
-    lock_file
-        .lock()
-        .unwrap_or_else(|e| fail(&format!("locking {}: {e}", lock_path.display())));
-
-    // Another concurrent process (e.g. editor + build) may have installed the toolchain while we waited.
-    if let Some(target) = newest_installed(&home, &version, name) {
-        drop(lock_file);
-        exec_target(&target, rest);
-    }
-
-    eprintln!("leap: this project is on Lean {version}; installing its leap toolchain");
-    let mut child = Command::new(&current_leap)
-        .args(["toolchain", "install", &version])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap_or_else(|e| fail(&format!("{}: {e}", current_leap.display())));
-    if let Some(mut child_stdout) = child.stdout.take() {
-        let _ = io::copy(&mut child_stdout, &mut io::stderr());
-    }
-    let status = child
-        .wait()
-        .unwrap_or_else(|e| fail(&format!("waiting for {}: {e}", current_leap.display())));
-    if !status.success() {
-        std::process::exit(status.code().unwrap_or(1));
-    }
-
-    let target = newest_installed(&home, &version, name)
-        .unwrap_or_else(|| fail(&format!("no leap toolchain for Lean {version} after installing it")));
-    drop(lock_file);
-    exec_target(&target, rest);
 }
 
 #[cfg(test)]
@@ -396,22 +371,6 @@ mod tests {
         assert_eq!(parse_front_args("lake", &os(&["--dir", "p35", "serve"])), FrontAction::Resolve { dir: PathBuf::from("p35"), untrusted: false });
         assert_eq!(parse_front_args("lean", &os(&["-d", "p35", "--version"])), FrontAction::Resolve { dir: PathBuf::from("."), untrusted: false });
         assert_eq!(parse_front_args("leanchecker", &os(&["-d", "p35", "--fresh", "Foo"])), FrontAction::Resolve { dir: PathBuf::from("."), untrusted: false });
-    }
-
-    #[test]
-    fn parse_toolchain_line_variants() {
-        assert_eq!(parse_toolchain_line("leanprover/lean4:v4.36.0\r\n"), Some("4.36.0".into()));
-        assert_eq!(parse_toolchain_line("v4.35.0"), Some("4.35.0".into()));
-        assert_eq!(parse_toolchain_line(" 4.36.0-rc1 "), Some("4.36.0-rc1".into()));
-        assert_eq!(parse_toolchain_line("leap"), None);
-        assert_eq!(parse_toolchain_line(""), None);
-        // Reject path traversal and unexpected characters so `lean-toolchain` cannot escape
-        // `$LEAP_HOME/toolchains/<version>` or inject flags into `toolchain install`.
-        assert_eq!(parse_toolchain_line("4.37.0/../../../../tmp/evil"), None);
-        assert_eq!(parse_toolchain_line("4.37.0\\..\\evil"), None);
-        assert_eq!(parse_toolchain_line("4.37.0-.."), None);
-        assert_eq!(parse_toolchain_line("4.37."), None);
-        assert_eq!(parse_toolchain_line("4.37.0-"), None);
     }
 
     #[test]
