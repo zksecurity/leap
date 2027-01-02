@@ -1887,21 +1887,36 @@ pub(super) fn value<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
     // Closed values and internal lambdas share the specialization prefix, but are not cache calls.
     let n = a.len();
     if n < 5 { return rt.fallback(a); }
-    let Some(_) = rt.object_arg(a, n - 5).filter(|env| env.object_kind() == ObjKind::Ctor(0) && env.num_objs() == 13) else {
+    let Some(env) = rt.object_arg(a, n - 5).filter(|env| env.object_kind() == ObjKind::Ctor(0) && env.num_objs() == 13) else {
         return rt.fallback(a);
     };
     let (key_index, action_index) = (n - 3, n - 2);
     let (Some(_), Some(key), Some(action)) = (rt.object_arg(a, n - 4), rt.object_arg(a, key_index), rt.object_arg(a, action_index)) else {
         return rt.fallback(a);
     };
+    let with_context = with_import_context(rt, env)?;
     let key = owned(rt, key)?;
     let f = rt.host.fns.realization_helpers[4];
     let closure = super::super::partial(rt, f, vec![action.to_owned()])?;
     let mut args = a.to_vec();
+    if let Some(env) = &with_context { args[n - 5] = env.borrow().word(); }
     args[key_index] = key.borrow().word();
     args[action_index] = closure.borrow().word();
     // Lean selects the declaration-time context, owns the promise map, and resets the heartbeat count.
     rt.fallback(&args)
+}
+
+/// `env` (borrowed) with the realization context of the module's imported constants, if it is the module's environment after import
+/// (`importEnv?`) or a branch of it, which has none. Lean code works there with what it asked for before in the module's environment,
+/// whose answers stock has in `Meta.Cache`: `evalExprCore` compares types whose elaboration took the same functions' infos. Lean code
+/// gets leap's answers only by asking again.
+fn with_import_context<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>) -> R<Option<Obj>> {
+    if !env.field(5).is_scalar() { return Ok(None); }
+    let id = super::Env::of(env)?.scope();
+    if id == 0 { return Ok(None); }
+    let realizations = &rt.host.exts.realizations;
+    let context = realizations.imported.get(&realizations.context(id).module.0).cloned();
+    Ok(context.map(|context| replace_field(env, 5, some_obj(context.into_obj()))))
 }
 
 lean_rt::prim! {
