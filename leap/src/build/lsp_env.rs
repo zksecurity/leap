@@ -1805,7 +1805,7 @@ impl LspSession {
             let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("a copy's socket");
             let parent = std::process::id() as i32;
             let t0 = std::time::Instant::now();
-            match leap_sys::process::fork_process().expect("fork a copy of the worker") {
+            match crate::lsp::worker::quiet(leap_sys::process::fork_process).expect("fork a copy of the worker") {
                 Some(pid) => {
                     drop(theirs);
                     if std::env::var_os("LEAP_LOG_STARTUP").is_some() {

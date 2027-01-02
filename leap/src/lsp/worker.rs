@@ -916,8 +916,45 @@ impl Drop for PendingRequests {
 
 /// Read the protocol `input`: answer what needs no session at once, track the newest document version and
 /// cancellation, and pass the rest to `tx`.
+/// The reader's side of [`quiet`]: held except while it waits for input.
+static READING: Mutex<()> = Mutex::new(());
+
+/// Run `f`, which forks the process, while the reader thread does nothing but wait for input: the copy doesn't have that
+/// thread, and nothing it holds then is half done.
+pub(crate) fn quiet<T>(f: impl FnOnce() -> T) -> T {
+    let _held = READING.lock().unwrap();
+    f()
+}
+
+/// The reader's input.
+struct Input {
+    from: Box<dyn io::BufRead + Send>,
+    held: Option<std::sync::MutexGuard<'static, ()>>,
+}
+
+impl Input {
+    fn wait<T>(&mut self, read: impl FnOnce(&mut dyn io::BufRead) -> T) -> T {
+        self.held = None;
+        let r = read(&mut *self.from);
+        self.held = Some(READING.lock().unwrap());
+        r
+    }
+}
+
+impl io::Read for Input {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> { self.wait(|from| from.read(out)) }
+}
+
+impl io::BufRead for Input {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.wait(|from| from.fill_buf().map(|_| ()))?;
+        self.from.fill_buf()
+    }
+    fn consume(&mut self, n: usize) { self.from.consume(n) }
+}
+
 fn read_events(
-    mut input: Box<dyn io::BufRead + Send>,
+    input: Box<dyn io::BufRead + Send>,
     tx: mpsc::Sender<WorkerEvent>,
     reader_latest: Arc<AtomicI64>,
     reader_exiting: Arc<AtomicBool>,
@@ -925,6 +962,7 @@ fn read_events(
     mut reader_file_map: FileMap,
     reader_out: Out,
 ) {
+    let mut input = Input { from: input, held: Some(READING.lock().unwrap()) };
     loop {
         let read = jsonrpc::read_message(&mut input);
         match read {
