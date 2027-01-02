@@ -375,6 +375,20 @@ fn equations_of_exposed_definitions_are_proved_in_the_public_view() {
     ]);
 }
 
+/// An identifier that `mkIdent` or a quotation made has its name's text in the command that Lean code elaborates.
+#[test]
+fn identifiers_of_a_made_command_have_a_text() {
+    let project = fixture(&[
+        ("Aeneas", include_str!("../fixtures/identifier_text_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/identifier_text.lean")),
+    ]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "AeneasMeta", &[]);
+    assert_eq!(statuses(&out, &stderr), ["Aeneas", "AeneasMeta"], "{stderr}");
+    let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
+    assert_eq!(messages, include_str!("../fixtures/identifier_text.messages"));
+}
+
 /// Cross-module `.eq_def` and `.fixpoint_induct` realizations for `partial_fixpoint` definitions
 /// with non-prefix fixed parameters and mutual cliques read `PartialFixpoint.eqnInfoExt`, in an importer the lanes
 /// build in a process of its own, from the defining module's artifact.

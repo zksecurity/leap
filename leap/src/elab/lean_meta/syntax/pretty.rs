@@ -379,7 +379,7 @@ fn stx_of_lean_for_pp<C: Core>(
                 Some(text) => IdentRaw::Text(text),
                 None => match info {
                     Info::Orig { pos, end, .. } => IdentRaw::Span(pos, end),
-                    _ => IdentRaw::EMPTY,
+                    _ => IdentRaw::NAME,
                 },
             };
             let pre = x

@@ -1,0 +1,1 @@
+- Identifiers in a command that Lean code made with a quotation keep their text, so that `==` on syntax finds them. Veil's distributed protocols build ([#1931](https://github.com/zksecurity/leap/issues/1931)).
