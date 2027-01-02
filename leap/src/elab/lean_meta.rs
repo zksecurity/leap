@@ -6984,6 +6984,10 @@ pub(in crate::elab::lean_meta) fn in_toolchain(name: &str) -> bool {
 
 /// This machine's cache of what leap prepares from content: native libraries (`native/`), the interpreter's
 /// prepared code (`prepared/`) and image hashes.
+///
+/// In an isolated run ([`cache_base_dir`] is `Some`), this is the project-writable run cache
+/// (`.lake/leap/run-cache`); use [`trusted_cache_dir`] or [`trusted_dir`] for any read that can skip a build or
+/// kernel check.
 pub(crate) fn cache_dir() -> std::path::PathBuf {
     if let Some(dir) = std::env::var_os(RUN_CACHE_DIR) {
         return std::path::PathBuf::from(dir);
@@ -6996,6 +7000,79 @@ pub(crate) fn cache_dir() -> std::path::PathBuf {
 /// What the run's own cache holds, the project could have written, so it is never a reason to skip a check.
 pub(crate) fn cache_base_dir() -> Option<std::path::PathBuf> {
     std::env::var_os(RUN_CACHE_DIR).map(|_| home_cache_dir())
+}
+
+/// Whether this run trusts files under its workspace or writable cache ([`cache_dir`]) to skip builds or kernel
+/// checks: `true` in a normal run, `false` in an isolated run where `.lake/leap` and `.lake/leap/run-cache` are
+/// project-writable.
+#[inline]
+pub(crate) fn trusts_run_cache() -> bool {
+    std::env::var_os(RUN_CACHE_DIR).is_none()
+}
+
+/// The cache root whose sidecars and cached sets this run trusts to skip builds or checks: the read-only home cache
+/// ([`cache_base_dir`]) in an isolated run, and [`cache_dir`] in a normal run.
+pub(crate) fn trusted_cache_dir() -> std::path::PathBuf {
+    cache_base_dir().unwrap_or_else(cache_dir)
+}
+
+/// The canonical path of `dir` when project code cannot write it in this run, so sidecar files opened under the
+/// returned path (`set-index.bin`, `dep-digests.bin`, `ws-meta.bin`, `stand-in-modules.txt`) may be trusted.
+///
+/// In a normal run (`LEAP_RUN_CACHE_DIR` unset), returns `Some(dir.to_path_buf())` immediately (one env check, no
+/// syscalls). In an isolated run, returns `Some(canonical_dir)` only when `dir` canonicalizes inside a read-only
+/// trusted root (the read-only home cache, the release distribution root, or a non-writable `LEAP_TOOLCHAIN` outside
+/// the workspace) and never inside the writable run cache or claimed workspace. Callers must read sidecars from the
+/// returned canonical path rather than the original `dir` so a symlink in project-writable space cannot be swapped
+/// between the check and the read.
+pub(crate) fn trusted_dir(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let Some(base) = cache_base_dir() else {
+        return Some(dir.to_path_buf());
+    };
+    let Some(run_dir) = std::env::var_os(RUN_CACHE_DIR) else {
+        return Some(dir.to_path_buf());
+    };
+    trusted_dir_in(
+        dir,
+        &base,
+        std::path::Path::new(&run_dir),
+        crate::cli::distribution_root().as_deref(),
+        std::env::var_os("LEAP_TOOLCHAIN").as_deref().map(std::path::Path::new),
+    )
+}
+
+fn trusted_dir_in(
+    dir: &std::path::Path,
+    base: &std::path::Path,
+    run_dir: &std::path::Path,
+    dist_root: Option<&std::path::Path>,
+    toolchain: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let canon = std::fs::canonicalize(dir).ok()?;
+    let run_canon = std::fs::canonicalize(run_dir).unwrap_or_else(|_| run_dir.to_path_buf());
+    if canon.starts_with(&run_canon) {
+        return None;
+    }
+    // In a workspace isolated run (`<ws>/.lake/leap/run-cache`), nothing under `<ws>` is trusted.
+    if run_canon.file_name() == Some(std::ffi::OsStr::new("run-cache"))
+        && let Some(leap_dir) = run_canon.parent()
+        && leap_dir.file_name() == Some(std::ffi::OsStr::new("leap"))
+        && let Some(lake_dir) = leap_dir.parent()
+        && lake_dir.file_name() == Some(std::ffi::OsStr::new(".lake"))
+        && let Some(ws_dir) = lake_dir.parent()
+        && canon.starts_with(ws_dir)
+    {
+        return None;
+    }
+    let under = |root: &std::path::Path| {
+        std::fs::canonicalize(root).is_ok_and(|r| canon.starts_with(&r))
+    };
+    let under_ro_toolchain = |tc: &std::path::Path| {
+        std::fs::canonicalize(tc)
+            .ok()
+            .is_some_and(|r| canon.starts_with(&r) && r.is_dir() && matches!(writable(&r), Ok(false)))
+    };
+    (under(base) || dist_root.is_some_and(under) || toolchain.is_some_and(under_ro_toolchain)).then_some(canon)
 }
 
 /// `$HOME/.cache/leap`, whatever cache a run uses: what `leap cache` maintains.
@@ -7671,6 +7748,60 @@ mod run_cache_tests {
         assert!(make_run_cache(&home, &ws3).is_err());
         assert!(elsewhere.join("leap/planted").is_dir());
         assert_eq!(writable(&root).ok(), Some(true));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn trusted_dir_confines_isolated_reads_to_read_only_roots() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("leap-trusted-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home_cache = root.join("home/.cache/leap");
+        let dist_root = root.join("dist");
+        let tc_dir = root.join("tc");
+        let writable_tc_dir = root.join("writable-tc");
+        let ws = root.join("ws");
+        let run_cache = ws.join(".lake/leap/run-cache");
+        for d in [
+            home_cache.join("sets/abc"),
+            home_cache.join("toolchains/v4"),
+            dist_root.join("toolchain"),
+            tc_dir.join("artifacts"),
+            writable_tc_dir.clone(),
+            run_cache.join("sets/abc"),
+            run_cache.join("ws-sets/def"),
+            ws.join(".lake/leap/set"),
+            ws.join("sub"),
+            root.join("other"),
+        ] {
+            std::fs::create_dir_all(&d).unwrap();
+        }
+        std::fs::set_permissions(&tc_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::os::unix::fs::symlink(home_cache.join("toolchains/v4"), run_cache.join("tc-link")).unwrap();
+        std::os::unix::fs::symlink(ws.join("sub"), run_cache.join("ws-link")).unwrap();
+
+        let check = |p: &std::path::Path, tc: &std::path::Path| {
+            super::trusted_dir_in(p, &home_cache, &run_cache, Some(&dist_root), Some(tc))
+        };
+        assert_eq!(check(&home_cache.join("sets/abc"), &tc_dir), Some(std::fs::canonicalize(home_cache.join("sets/abc")).unwrap()));
+        assert_eq!(check(&home_cache.join("toolchains/v4"), &tc_dir), Some(std::fs::canonicalize(home_cache.join("toolchains/v4")).unwrap()));
+        assert_eq!(check(&dist_root.join("toolchain"), &tc_dir), Some(std::fs::canonicalize(dist_root.join("toolchain")).unwrap()));
+        assert_eq!(check(&tc_dir, &tc_dir), Some(std::fs::canonicalize(&tc_dir).unwrap()));
+        // A symlink inside run-cache returns the canonical read-only target so callers never re-traverse run-cache.
+        assert_eq!(check(&run_cache.join("tc-link"), &tc_dir), Some(std::fs::canonicalize(home_cache.join("toolchains/v4")).unwrap()));
+        // A writable LEAP_TOOLCHAIN directory is never trusted.
+        assert_eq!(check(&writable_tc_dir, &writable_tc_dir), None);
+
+        assert_eq!(check(&run_cache, &tc_dir), None);
+        assert_eq!(check(&run_cache.join("sets/abc"), &tc_dir), None);
+        assert_eq!(check(&run_cache.join("ws-sets/def"), &tc_dir), None);
+        assert_eq!(check(&ws.join(".lake/leap/set"), &tc_dir), None);
+        assert_eq!(check(&ws.join("sub"), &tc_dir), None);
+        assert_eq!(check(&run_cache.join("ws-link"), &tc_dir), None);
+        assert_eq!(check(&root.join("other"), &tc_dir), None);
+        assert_eq!(check(&root.join("nonexistent"), &tc_dir), None);
+
+        std::fs::set_permissions(&tc_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
     }
 

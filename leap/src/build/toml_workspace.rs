@@ -1832,7 +1832,7 @@ fn pkg_config_search_dirs() -> Vec<PkgConfigDir> {
         let dir = root.join("package-configs");
         if dir.is_dir() && !shipped.contains(&dir) { shipped.push(dir); }
     }
-    let user = crate::elab::lean_meta::cache_dir().join("package-configs");
+    let user = crate::elab::lean_meta::trusted_cache_dir().join("package-configs");
     shipped.into_iter().map(PkgConfigDir::Shipped).chain(std::iter::once(PkgConfigDir::Evaluated(user))).collect()
 }
 
@@ -1876,6 +1876,9 @@ pub fn write_bundled_pkg_config(
 /// `LakeOptions meta` run so future builds (including fresh `.lake/` or sibling workspaces) reuse them
 /// without starting `LakeOptions`.
 pub fn store_lean_pkg_configs(toolchain_key: &str, configs: &[ExtractedPkgConfig], obs: &Observed) {
+    if !crate::elab::lean_meta::trusts_run_cache() {
+        return;
+    }
     if toolchain_key.is_empty()
         || configs.is_empty()
         || obs.captured.incomplete

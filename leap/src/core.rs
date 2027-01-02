@@ -1189,7 +1189,7 @@ impl Core for Meta {
         self.select_kernel_branch();
         if self.aux_const(n).is_some() && self.aux.check(n) != crate::meta::aux::Check::Ordinary {
             let term = self.st.cnst(n, &[]);
-            let (_, _, aux) = self.kernel_inputs(&[term])?;
+            let (_, _, aux) = self.kernel_inputs(&[term], &[])?;
             return Ok(Some(aux.into_iter().find(|c| c.name == n)));
         }
         let Some(kernel) = self.kernel.as_mut() else { return Ok(None) };
@@ -1841,12 +1841,9 @@ impl Core for Meta {
         }
         // Those in force and those a layer set aside were found with changes the restored entries don't have.
         if touched { self.xcache.clear_answers(); }
-        // The caller's entries go; what the native run added stays, also for an enclosing overlay.
-        for (layer, r) in &added {
-            self.take_overlay_entry(*layer, r, hidden.sees(*layer));
-        }
-        if let Some(outer) = self.overlay_entries.last_mut() {
-            outer.extend(added);
+        // The caller's entries go; what the native run changed stays, also for an enclosing overlay.
+        for (layer, t) in added {
+            self.take_in_view(layer, t, hidden.sees(layer));
         }
     }
     fn opts(&self) -> &Opts {

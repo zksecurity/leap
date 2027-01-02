@@ -491,6 +491,19 @@ fn unexposed_module_definitions_fun_induction() {
     check_project(&[("CompPoly", include_str!("../fixtures/funind_unexposed_module.lean"))]);
 }
 
+/// Lean's `Kernel.isDefEq` and `Kernel.whnf` of terms with metavariables: refused only where the kernel needs the type of one.
+#[test]
+fn kernel_queries_compute_past_metavariables() {
+    let project = fixture(&[
+        ("Aeneas", include_str!("../fixtures/kernel_query_metavariables.lean")),
+    ]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "Aeneas", &[]);
+    assert_eq!(statuses(&out, &stderr), ["Aeneas"], "{stderr}");
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
+    assert_eq!(messages, include_str!("../fixtures/kernel_query_metavariables.messages"));
+}
+
 /// A congruence theorem two proofs of a module realize is one of its constants, with one `exportedAxiomsExt` entry, as
 /// stock exports it.
 #[test]
@@ -3077,4 +3090,14 @@ fn induction_principle_records_by_asking_declaration() {
     assert_eq!(statuses(&out, &stderr), files.map(|(name, _)| name), "{stderr}");
     // The seven asynchronous theorems of the producer, and those of the consumer.
     assert_eq!(stderr.matches("proof reader: completed=7 resumed=0 ").count(), 2, "{stderr}");
+}
+
+/// What nested commands add to a simp set, for the module or for a section, and what they erase from it stays once the
+/// command that elaborated them ends, also after Lean code among them has made an instance.
+#[test]
+fn simp_entries_of_nested_commands_stay() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/nested_entries_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/nested_entries.lean")),
+    ]);
 }

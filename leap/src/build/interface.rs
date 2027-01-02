@@ -287,15 +287,17 @@ fn write_dep_digests_file(path: &std::path::Path, cache_key: &Hash, digests: &[M
 /// Compute [`ModuleDigests`] for every module of a [`crate::build::deps::DependencySet`] in topological order.
 /// Dependency-set modules without stored `self_digests` safely fall back to their full artifact hashes.
 /// For sets of at least 16 modules, results are cached on disk beside `set-index.bin` (with a fallback under
-/// `cache_dir()/set-digests/` for read-only sets) keyed by the exact module headers, hashes, and `ws-meta.bin`.
-/// In isolated runs (`cache_base_dir().is_some()`), disk caching is disabled so project-writable run caches cannot
-/// supply unverified interface digests.
+/// `cache_dir()/set-digests/` for read-only sets) keyed by the exact module headers, hashes, and trusted `ws-meta.bin`.
+/// In isolated runs (`cache_base_dir().is_some()`), disk caching and `ws-meta.bin` are disabled so project-writable
+/// run caches cannot supply unverified interface digests.
 pub(crate) fn dep_set_digests(set: &crate::build::deps::DependencySet) -> Vec<ModuleDigests> {
-    dep_set_digests_with_cache(set, crate::elab::lean_meta::cache_base_dir().is_none())
+    dep_set_digests_with_cache(set, crate::elab::lean_meta::trusts_run_cache())
 }
 
 fn dep_set_digests_with_cache(set: &crate::build::deps::DependencySet, use_disk_cache: bool) -> Vec<ModuleDigests> {
-    let ws_meta_raw = crate::build::deps::WsSetMeta::read_raw(&set.dir);
+    let ws_meta_raw = use_disk_cache
+        .then(|| crate::build::deps::WsSetMeta::read_raw(&set.dir))
+        .flatten();
     let cache_key = (use_disk_cache && set.modules.len() >= 16)
         .then(|| dep_set_digests_cache_key(set, ws_meta_raw.as_deref()));
     if let Some(key) = cache_key.as_ref() {
@@ -2743,13 +2745,14 @@ mod tests {
         assert_ne!(third[1].trans_d, first[1].trans_d);
         assert_eq!(dep_set_digests_with_cache(&set, true), third);
 
-        // Isolated-run mode (`use_disk_cache = false`, matching `cache_base_dir().is_some()`) ignores even a
-        // header-valid, key-matching tampered `dep-digests.bin` and recomputes the true digests.
+        // Isolated-run mode (`use_disk_cache = false`, matching `cache_base_dir().is_some()`) ignores both a
+        // header-valid, key-matching tampered `dep-digests.bin` and `ws-meta.bin`, falling back to the true
+        // artifact-hash digests (`first`).
         let key_third = dep_set_digests_cache_key(&set, WsSetMeta::read_raw(&set_dir).as_deref());
         let mut tampered = third.clone();
         tampered[0].self_d.pub_hash = [0xEE; 32];
         assert!(write_dep_digests_file(&cache_file, &key_third, &tampered));
-        assert_eq!(dep_set_digests_with_cache(&set, false), third);
+        assert_eq!(dep_set_digests_with_cache(&set, false), first);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
