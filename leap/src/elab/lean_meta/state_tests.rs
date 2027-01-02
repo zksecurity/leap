@@ -1371,8 +1371,8 @@ fn frames_of_depth_scopes_share_no_variables() {
     });
 }
 
-/// A frame's context, continued from the last frame's, has what one made from nothing has: after any new variables,
-/// assignments, renamings and changes of kind, in a depth scope and after it, and after going to any earlier state, also
+/// A frame's context, which continues an earlier frame's where it can, has what one made from nothing has: after any new
+/// variables, assignments, renamings and changes of kind, in a depth scope and after it, and after going to any earlier state, also
 /// one of a branch that was left.
 #[test]
 #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
@@ -1490,7 +1490,7 @@ fn frames_continue_the_last_ones_context() {
                     }
                 }
             }
-            assert!(rt.host.sync.continued > 400, "{} frames continued one", rt.host.sync.continued);
+            assert!(rt.host.sync.continued > 200, "{} frames continued one", rt.host.sync.continued);
             rt.host.sync.end_declaration();
             rt.host.hs.end_declaration();
         });

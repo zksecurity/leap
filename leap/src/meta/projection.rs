@@ -2,8 +2,6 @@
 use crate::core::Core;
 use crate::expr::{E, Expr};
 use crate::level::{LNode, Level};
-use crate::name::Name;
-use im::ordmap::DiffItem;
 use super::{Ctx, Delayed, MVarDecl, Meta, diagnostic_state::{Bindings, History as VersionHistory, Indexed, Variable, Version}};
 pub(crate) use super::diagnostic_state::Variable as Reference;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -27,60 +25,6 @@ pub(crate) fn reachable<C: Core>(
         Variable::Expr(i) => include(i),
         Variable::Level(_) => true,
     }, covered, None)
-}
-
-/// The engine's state at some time, to tell later what changed since.
-#[derive(Clone)]
-pub(crate) struct StateMark {
-    root_state_id: u64,
-    version: Version,
-    /// The history and epoch of the undone variables and universe variables.
-    undone: [(u64, u64); 2],
-    /// How many variables and universe variables there were, those undone included.
-    made: [u32; 2],
-    local_edits: u64,
-    user_names: super::MVarNames,
-}
-
-/// The variables whose bindings can have changed since a [`StateMark`]: those written, and of the variables and the
-/// universe variables each all from a lowest one on, which were undone or brought back.
-pub(crate) struct Changed {
-    pub written: Vec<Reference>,
-    /// Those of them whose declarations were written.
-    pub declarations: Vec<Reference>,
-    pub undone_from: [Option<u32>; 2],
-    /// How many variables and universe variables there were at the mark, those undone included.
-    pub made: [u32; 2],
-    /// The user names that mean another variable, or none or one where it was the other way.
-    pub names: Vec<Name>,
-}
-
-impl StateMark {
-    pub(crate) fn now(m: &mut Meta) -> Self {
-        m.materialize_lazy_mvar_tys();
-        let trail = m.trail.len();
-        Self { root_state_id: m.root_state_id(), version: m.diagnostic_versions.capture(trail),
-            undone: [&m.undone.0, &m.undone.1].map(|undone| (undone.history(), undone.epoch())),
-            made: [m.mvars.len() as u32, m.lmvars.len() as u32], local_edits: m.local_edits, user_names: m.user_names.clone() }
-    }
-
-    /// None when the engine's state doesn't come from this one, or when a local was changed in place since, which any
-    /// goal's context can have.
-    pub(crate) fn changed(&self, m: &mut Meta) -> Option<Changed> {
-        m.materialize_lazy_mvar_tys();
-        let undone = [&m.undone.0, &m.undone.1];
-        if self.root_state_id != m.root_state_id() || self.local_edits != m.local_edits || undone.iter().zip(&self.undone).any(|(now, then)| now.history() != then.0) { return None; }
-        let undone_from = [0, 1].map(|k| undone[k].low_since(self.undone[k].1));
-        let trail = m.trail.len();
-        let now = m.diagnostic_versions.capture(trail);
-        let names = if self.user_names.ptr_eq(&m.user_names) { Vec::new() } else {
-            self.user_names.diff(&m.user_names).map(|change| match change {
-                DiffItem::Add(&name, _) | DiffItem::Remove(&name, _) | DiffItem::Update { new: (&name, _), .. } => name,
-            }).collect()
-        };
-        let (written, declarations) = self.version.changes_between(&now, m);
-        Some(Changed { written, declarations, undone_from, made: self.made, names })
-    }
 }
 
 fn reachable_at<C: Core>(
