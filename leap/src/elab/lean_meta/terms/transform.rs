@@ -51,12 +51,6 @@ impl Visit {
             "Lean.Meta.Sym.unfoldReducible._lam_0._boxed",
             "Lean.Meta.transform._at_.Lean.Meta.Sym.unfoldReducible.spec_0._lam_0",
             "Lean.Meta.transform._at_.Lean.Meta.Sym.unfoldReducible.spec_0._lam_0._boxed",
-            "Lean.Meta.transform._lam_0",
-            "Lean.Meta.transform._lam_0._boxed",
-            "Lean.Meta.transform._lam_1",
-            "Lean.Meta.transform._lam_1._boxed",
-            "Lean.Meta.transformWithCache._lam_1",
-            "Lean.Meta.transformWithCache._lam_1._boxed",
         ] {
             if let Some(id) = rt.find_str(name) {
                 identity_post_ids.push(id);

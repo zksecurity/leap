@@ -771,8 +771,10 @@ theorem Kernel.nbe.Engine.eval_const_head.names_kept : Kernel.nbe.Engine.eval_co
   unfold nbe.Engine.eval_const_head at call
   simp only [scope_backend.PackedNode.unary, bind_ok] at call
   walk_names_external call
+derive_names_frame Kernel.nbe.Engine.native_range
 derive_names_frame Kernel.nbe.Engine.native_count
 derive_names_frame Kernel.nbe.Engine.oversized_nat
+derive_names_frame Kernel.nbe.Engine.oversized_result
 derive_names_frame Kernel.nbe.Engine.extend_inner_loop
 private theorem namesOfLoopArenas {c : NamesFrameContext} {s : nbe.Store} {out : Sum nbe.Store nbe.Store}
     (arenas : (out.elim id id).vals = s.vals ∧ (out.elim id id).u = s.u ∧

@@ -1331,27 +1331,36 @@ fn dep_memo_fast_key_verified_across_cached_restricted_and_lean_flows() {
     assert!(both3.contains("51"), "expected #eval 51 after warm edit:\n{both3}");
     assert!(stderr3.contains("[verify-dep-memo-key] fast_key hit verified"), "expected fast_key hit on warm edit:\n{stderr3}");
 
-    // 4. Restricted target `leap build App.A`: first run resolves/caches the restricted plan and refreshes
+    // 4. Single-file checks (`leap lean` and `lake env lean` via `leap env lean`) take the cached default plan,
+    //    restrict it to `App.A` while keeping external dependencies untouched, and must hit `fast_key`
+    //    (both on an unchanged file and after editing the checked file below its header).
+    let (stdout4, stderr4) = run(&["lean", "App/A.lean"]);
+    let both4 = format!("{stdout4}\n{stderr4}");
+    assert!(both4.contains("51"), "expected #eval 51 from leap lean:\n{both4}");
+    assert!(
+        stderr4.contains("[verify-dep-memo-key] fast_key hit verified"),
+        "expected fast_key hit on leap lean:\n{stderr4}"
+    );
+    fs::write(app_dir.join("App/A.lean"), "import Dep.Core\ndef aVal : Nat := depVal + 11\n#eval aVal\n").unwrap();
+    let (stdout4b, stderr4b) = run(&["env", "lean", "App/A.lean"]);
+    let both4b = format!("{stdout4b}\n{stderr4b}");
+    assert!(both4b.contains("52"), "expected #eval 52 from leap env lean:\n{both4b}");
+    assert!(
+        stderr4b.contains("[verify-dep-memo-key] fast_key hit verified"),
+        "expected fast_key hit on leap env lean:\n{stderr4b}"
+    );
+
+    // 5. Restricted target `leap build App.A`: first run resolves/caches the restricted plan and refreshes
     //    `dependency-set.bin`'s `fast_key`; second run hits `fast_key` on the restricted plan and cross-checks.
     let _ = run(&["build", "App.A"]);
-    let (_, stderr4b) = run(&["build", "App.A"]);
-    assert!(stderr4b.contains("[verify-dep-memo-key] fast_key hit verified"), "expected fast_key hit on restricted plan:\n{stderr4b}");
-
-    // 5. `leap lean App/A.lean` takes the cached workspace plan, restricts it to `App.A`, and clears `source_hash`;
-    //    the command succeeding under `LEAP_VERIFY_DEP_MEMO_KEY=log` verifies no stale fast-key hit occurred.
-    let (stdout5, stderr5) = run(&["lean", "App/A.lean"]);
-    let both5 = format!("{stdout5}\n{stderr5}");
-    assert!(both5.contains("51"), "expected #eval 51 from leap lean:\n{both5}");
-    assert!(
-        !stderr5.contains("[verify-dep-memo-key] fast_key hit verified"),
-        "leap lean clears source_hash and must not take a fast_key hit:\n{stderr5}"
-    );
+    let (_, stderr5b) = run(&["build", "App.A"]);
+    assert!(stderr5b.contains("[verify-dep-memo-key] fast_key hit verified"), "expected fast_key hit on restricted plan:\n{stderr5b}");
 
     // 6. Editing a dependency invalidates the dependency-set memo cleanly even when `fast_key` matches.
     fs::write(dep_dir.join("Dep/Core.lean"), "def depVal : Nat := 100\n").unwrap();
     let (stdout6, stderr6) = run(&["build"]);
     let both6 = format!("{stdout6}\n{stderr6}");
-    assert!(both6.contains("110"), "expected #eval 110 after dependency edit:\n{both6}");
+    assert!(both6.contains("111"), "expected #eval 111 after dependency edit:\n{both6}");
 }
 
 /// Without `LEAP_VERIFY_DEP_MEMO_KEY`, a small workspace (<64 dependency files) keeps the production JSON-only
@@ -3457,5 +3466,127 @@ fn capi_dynlib_matches_stock_lean() {
         "capi-regress.sh failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+/// On a warm single-file build over `Init`, deferred `Section::Entries` mapping keeps 0 toolchain
+/// `.olean` sections mapped during `load_images` and leaves >90% of toolchain modules unmapped
+/// through elaboration.
+#[test]
+fn single_file_defers_unused_olean_mappings() {
+    use std::fs;
+    let fixture = Project::temporary("lazy_olean_single_file");
+    let root = &fixture.0;
+    let (_leap, leap_home, elan) = leap_install(root);
+    let bin = env!("CARGO_BIN_EXE_leap-elab");
+    let file = root.join("Tiny.lean");
+    let plan = root.join("plan.json");
+    let out_dir = root.join("out");
+    let tc = toolchain_set();
+    let plan_json = serde_json::json!({
+        "root": "lazy_test",
+        "targets": [{"target": "Tiny", "modules": ["Tiny"], "exe": null}],
+        "modules": [{
+            "name": "Tiny",
+            "file": file,
+            "package": "lazy_test",
+            "module": false,
+            "imports": [],
+            "settings": [],
+            "precompile": false,
+            "plugins": []
+        }],
+        "env": [],
+        "natives": [],
+        "leanVersion": env!("LEAN_VERSION"),
+    });
+    fs::write(&plan, serde_json::to_vec(&plan_json).unwrap()).unwrap();
+
+    // Warm run populates startup caches (`olean-entries.bin`, `region-headers.bin`, etc.).
+    fs::create_dir_all(&out_dir).unwrap();
+    fs::write(&file, "theorem tiny_warm (n : Nat) : n + 0 = n := by simp\n").unwrap();
+    let warm = run_fixture_command(
+        Command::new(bin)
+            .args(["build", "--plan"])
+            .arg(&plan)
+            .arg(&tc)
+            .arg(&out_dir)
+            .arg("Tiny")
+            .current_dir(root)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", &tc)
+            .env("LEAP_NATIVE", "off")
+            .env("LEAP_NO_REGION_PACK", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE")
+            .env_remove("LEAP_RUN_CACHE_DIR"),
+    );
+    assert!(
+        warm.status.success(),
+        "warm build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&warm.stdout),
+        String::from_utf8_lossy(&warm.stderr),
+    );
+
+    // Second run with edited source and fresh output dir must elaborate with 0 `.olean` sections
+    // mapped at `load_images` and <10% mapped after elaboration.
+    let _ = fs::remove_dir_all(&out_dir);
+    fs::create_dir_all(&out_dir).unwrap();
+    fs::write(&file, "theorem tiny_check (n : Nat) : n + 0 = n := by simp\n").unwrap();
+    let check = run_fixture_command(
+        Command::new(bin)
+            .args(["build", "--plan"])
+            .arg(&plan)
+            .arg(&tc)
+            .arg(&out_dir)
+            .arg("Tiny")
+            .current_dir(root)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", &tc)
+            .env("LEAP_NATIVE", "off")
+            .env("LEAP_NO_REGION_PACK", "1")
+            .env("LEAP_LOG_STARTUP", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE")
+            .env_remove("LEAP_RUN_CACHE_DIR"),
+    );
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        check.status.success(),
+        "check build failed:\nstdout:\n{}\nstderr:\n{stderr}",
+        String::from_utf8_lossy(&check.stdout),
+    );
+    assert!(
+        stderr.contains("0 olean mapped, 0 ir mapped)"),
+        "expected 0 olean and 0 ir mapped during load_images, got stderr:\n{stderr}",
+    );
+    let parse_pair = |prefix: &str| {
+        stderr
+            .lines()
+            .find_map(|line| {
+                let rest = line.trim().strip_prefix(prefix)?;
+                let pair = rest.strip_suffix(" modules")?;
+                let (m, n) = pair.split_once('/')?;
+                Some((m.parse::<usize>().ok()?, n.parse::<usize>().ok()?))
+            })
+            .unwrap_or_else(|| panic!("missing {prefix} line in stderr:\n{stderr}"))
+    };
+    let olean_counts = parse_pair("meta.olean_mapped: ");
+    assert!(
+        olean_counts.1 >= 1000 && olean_counts.0 * 10 < olean_counts.1,
+        "expected >90% of toolchain Section::Entries to stay unmapped, got {}/{}:\n{stderr}",
+        olean_counts.0,
+        olean_counts.1,
+    );
+    let ir_counts = parse_pair("meta.ir_mapped: ");
+    assert!(
+        ir_counts.1 >= 1000 && ir_counts.0 * 2 < ir_counts.1,
+        "expected >50% of toolchain Section::Ir to stay unmapped, got {}/{}:\n{stderr}",
+        ir_counts.0,
+        ir_counts.1,
     );
 }

@@ -3,16 +3,11 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L046_0
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L000_0
 public import LeapRefinement.Host.Twin.Reads.L000_6
-public import LeapRefinement.Host.Twin.Reads.L001_0
 public import LeapRefinement.Host.Twin.Reads.L002_0
 public import LeapRefinement.Host.Twin.Reads.L002_3
-public import LeapRefinement.Host.Twin.Reads.L003_0
 public import LeapRefinement.Host.Twin.Reads.L003_3
 public import LeapRefinement.Host.Twin.Reads.L004_4
-public import LeapRefinement.Host.Twin.Reads.L005_6
-public import LeapRefinement.Host.Twin.Reads.L007_4
 public import LeapRefinement.Host.Twin.Reads.L012_1
 public import LeapRefinement.Host.Twin.Reads.L014_1
 public import LeapRefinement.Host.Twin.Reads.L015_1
@@ -23,10 +18,6 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupledeclareclosure_1
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.declaration.Input.declare
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.declaration.Input.declare.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.declaration.Input.declare.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.parse.artifact.Input.begin_module_artifact
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.parse.artifact.io.Input.commit_module_artifact
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L046_0 Kernel.parse.artifact.io.Input.import_module_artifact

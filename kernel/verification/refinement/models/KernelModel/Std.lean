@@ -689,6 +689,13 @@ def core.option.Option.Insts.CoreCmpOrd.cmp
   | some _, none => Std.Result.ok .gt
   | some x, some y => cmpOrdInst.cmp x y
 
+@[rust_fun
+  "core::result::{core::result::Result<@T, @E>}::{core::ops::function::FnOnce<@, (&'0 core::result::Result<@T, @E>), bool>}::call_once"]
+def
+  core.result.Result.is_ok.Insts.CoreOpsFunctionFnOnceTupleShared0ResultBool.call_once
+  {T : Type _} {E : Type _} : Unit → core.result.Result T E → Result Bool :=
+  fun _ r => Std.Result.ok (match r with | .Ok _ => true | .Err _ => false)
+
 /-- [core::result::{core::result::Result<T, E>}::is_ok_and]:
     Source: '/rustc/library/core/src/result.rs', lines 620:4-624:28
     Name pattern: [core::result::{core::result::Result<@T, @E>}::is_ok_and]

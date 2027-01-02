@@ -27,7 +27,7 @@
 #   programs/         pre-built helper program artifacts (`LakeOptions` resolver and `LeapServer` LSP adapter)
 #   bin/leantar       stock's, at the place under `lean --print-prefix` where Mathlib's `lake exe cache` runs it
 #   toolchain/        SET, which the installation links as leap's toolchain set (~/.cache/leap/toolchains/NAME)
-#   sysroot/          the LLVM tools leap compiles native code with (opt, llc, rust-lld and their libLLVM) of SRC's
+#   sysroot/          the LLVM tools leap compiles native code with (opt, llc, llvm-link, rust-lld and their libLLVM) of SRC's
 #                     pinned Rust toolchain, found directly relative to bin/leap-elab
 #   src/lean/         Lean's sources of the toolchain's version, as a stock toolchain has them
 #   LICENSE, NOTICE, LICENSES, third-party/
@@ -211,12 +211,11 @@ ls "$root/bin/native/"*.so > /dev/null
 host_sysroot=$(cd "$repo/leap" && rustc --print sysroot)
 tools=lib/rustlib/$triple/bin
 mkdir -p "$root/sysroot/$tools"
-cp "$host_sysroot/$tools/opt" "$host_sysroot/$tools/llc" "$host_sysroot/$tools/rust-lld" "$root/sysroot/$tools/"
+cp "$host_sysroot/$tools/opt" "$host_sysroot/$tools/llc" "$host_sysroot/$tools/llvm-link" "$host_sysroot/$tools/rust-lld" "$root/sysroot/$tools/"
 # Each tool finds libLLVM through its RUNPATH/LC_RPATH, relative to itself: copy what they resolve to at the same places.
 # Several RUNPATHs can name identical bytes. GNU tar preserves hard links within the archive.
 libraries=()
 if [ "$os" = Linux ]; then
-  cp "$host_sysroot/$tools/llvm-link" "$root/sysroot/$tools/"
   for tool in opt llc llvm-link rust-lld; do
     resolved=$(ldd "$host_sysroot/$tools/$tool" | awk '/libLLVM/ {print $3}')
     while read -r lib; do
@@ -240,7 +239,7 @@ if [ "$os" = Linux ]; then
     ! grep -q 'not found' <<< "$tool_libs" || { echo "release/build.sh: $tool misses a library" >&2; exit 1; }
   done
 else
-  for tool in opt llc rust-lld; do
+  for tool in opt llc llvm-link rust-lld; do
     resolved=$(otool -L "$host_sysroot/$tools/$tool" | awk '/libLLVM/ {print $1}')
     while read -r entry; do
       [ -n "$entry" ] || continue
@@ -269,6 +268,7 @@ else
   done
   "$root/sysroot/$tools/opt" --version > /dev/null
   "$root/sysroot/$tools/llc" --version > /dev/null
+  "$root/sysroot/$tools/llvm-link" --version > /dev/null
   "$root/sysroot/$tools/rust-lld" -flavor darwin --version > /dev/null
 fi
 

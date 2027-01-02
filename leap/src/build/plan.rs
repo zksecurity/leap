@@ -66,8 +66,12 @@ pub struct Plan {
     /// Workspace packages, libraries, and executable roots in Lake search order.
     #[serde(default, skip_serializing_if = "WorkspaceLayout::is_empty")]
     pub workspace: WorkspaceLayout,
-    /// BLAKE3 digest of the serialized `plan.json` bytes this plan was loaded from or written to.
-    /// Cleared whenever the plan is mutated in place so fast dependency-memo lookups never observe stale hashes.
+    /// BLAKE3 digest of the serialized `plan.json` bytes this plan was loaded from or written to,
+    /// valid as long as the external dependency modules (`m.package != self.root`) and their settings,
+    /// imports, and `.olean` metadata are unchanged. `dep_memo_fast_key` folds the external-dependency
+    /// count so added or dropped dependencies miss the fast key on their own; in-place edits to
+    /// external modules rely on clearing `source_hash` and on the `LEAP_VERIFY_DEP_MEMO_KEY`
+    /// cross-check in tests.
     #[serde(skip)]
     pub(crate) source_hash: Option<crate::artifact::Hash>,
 }
@@ -443,6 +447,9 @@ const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0013";
 pub struct RunPlanMeta {
     pub native_keys: Option<std::collections::HashMap<String, NativeKey>>,
     pub precompiled_deps: Vec<String>,
+    /// The archive of the leap cache that the workspace takes each of its dependency packages from, by the package
+    /// ([`super::dependency_cache::key`]).
+    pub archives: std::collections::HashMap<String, crate::artifact::Hash>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -999,12 +1006,13 @@ impl Plan {
         &self,
         native_keys: Option<&std::collections::HashMap<String, NativeKey>>,
         precompiled_deps: &[String],
+        archives: &std::collections::HashMap<String, crate::artifact::Hash>,
     ) -> Vec<u8> {
         let bin = PlanBin::from_plan(self);
         let keys: Option<Vec<(String, NativeKey)>> = native_keys.map(|m| {
             m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
         });
-        let body = bincode::serialize(&(bin, keys, precompiled_deps)).expect("serialize binary run plan");
+        let body = bincode::serialize(&(bin, keys, precompiled_deps, archives)).expect("serialize binary run plan");
         let mut out = Vec::with_capacity(RUN_PLAN_BIN_MAGIC.len() + body.len());
         out.extend_from_slice(RUN_PLAN_BIN_MAGIC);
         out.extend_from_slice(&body);
@@ -1021,11 +1029,11 @@ impl Plan {
     /// Decode a per-invocation run plan previously encoded by [`Plan::to_run_bin`].
     pub fn from_run_bin(bytes: &[u8]) -> Option<(Plan, RunPlanMeta)> {
         let body = bytes.strip_prefix(RUN_PLAN_BIN_MAGIC)?;
-        let (bin, keys, precompiled_deps): (PlanBin, Option<Vec<(String, NativeKey)>>, Vec<String>) =
+        let (bin, keys, precompiled_deps, archives): (PlanBin, Option<Vec<(String, NativeKey)>>, Vec<String>, std::collections::HashMap<String, crate::artifact::Hash>) =
             bincode::deserialize(body).ok()?;
         let plan = bin.into_plan().ok()?;
         let native_keys = keys.map(|v| v.into_iter().collect());
-        Some((plan, RunPlanMeta { native_keys, precompiled_deps }))
+        Some((plan, RunPlanMeta { native_keys, precompiled_deps, archives }))
     }
 
     /// The directories of the workspace's `.olean` files, where `lean` finds them under `lake env`.
@@ -1216,12 +1224,13 @@ impl Plan {
     pub fn rename_as_own(&mut self, module: &str, name: &str) {
         let root = self.root.clone();
         let m = self.modules.iter_mut().find(|m| m.name == module).expect("a module of the plan");
+        let was_dep = m.package != root;
         m.name = name.to_owned();
         m.package = root;
         for n in &mut self.natives { n.modules.retain(|m| m != module); }
         self.natives.retain(|n| !n.modules.is_empty());
         for m in self.targets.iter_mut().flat_map(|t| &mut t.modules).filter(|m| *m == module) { *m = name.to_owned(); }
-        self.source_hash = None;
+        if was_dep { self.source_hash = None; }
     }
 
     /// Match stock `lake lean` (`Lake/Build/Module.lean:1733`, `prepareLeanCommand`) for the target module: pass
@@ -1234,8 +1243,9 @@ impl Plan {
             return false;
         };
         let had_defines = !matches!(extract_lean_arg_defines(&m.weak_lean_args, true), Ok(ref v) if v.is_empty());
-        let is_apart = had_defines || m.package != self.root;
-        if is_apart || !m.weak_lean_args.is_empty() { self.source_hash = None; }
+        let is_dep = m.package != self.root;
+        let is_apart = had_defines || is_dep;
+        if is_dep { self.source_hash = None; }
         m.weak_lean_args.clear();
         m.skip_stock_olean |= is_apart;
         is_apart
@@ -6334,7 +6344,7 @@ mod tests {
         assert_ne!(settings(&plan("app", Default::default())), of_dep);
         assert_eq!(settings(&taken), of_dep);
         assert_eq!(settings(&super::Plan::from_bin(&taken.to_bin()).expect("a plan")), of_dep);
-        assert_eq!(settings(&super::Plan::from_run_bin(&taken.to_run_bin(None, &[])).expect("a run plan").0), of_dep);
+        assert_eq!(settings(&super::Plan::from_run_bin(&taken.to_run_bin(None, &[], &Default::default())).expect("a run plan").0), of_dep);
     }
 
     #[test]
@@ -6442,7 +6452,7 @@ mod tests {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let precompiled_deps = vec!["Dep.Native".to_owned()];
-        let bytes = trimmed.to_run_bin(Some(&kept_keys), &precompiled_deps);
+        let bytes = trimmed.to_run_bin(Some(&kept_keys), &precompiled_deps, &Default::default());
         let (decoded, meta) = Plan::from_run_bin(&bytes).expect("decode run plan binary");
         assert_eq!(decoded.modules.len(), 1);
         assert_eq!(decoded.precompiled_modules(&meta.precompiled_deps), vec!["Dep.Native".to_owned()]);

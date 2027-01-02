@@ -10,13 +10,13 @@ meta import LeapRefinement.Transfer.Derive
 
 public section
 
--- Reads `decls` (guarded flat map) in shard `L000_4` used by `L008_2`.
-derive_transfer_source Leap.Host.Transfer.storage.Map.get_base_decls_L000_4_replay_src
-  from Leap.Host.Twin.Body.Kernel.storage.Map.get_base.i668714140.LeapRefinement.Host.Twin.Bodies.L000_4
+-- Reads `decls` (guarded flat map) in shard `L000_7` used by `L008_2`.
+derive_transfer_source Leap.Host.Transfer.storage.Map.get_base_decls_L000_7_replay_src
+  from Leap.Host.Twin.Body.Kernel.storage.Map.get_base.i668714140.LeapRefinement.Host.Twin.Bodies.L000_7
   with "0"
 
-derive_transfer_source Leap.Host.Transfer.storage.Map.get_decls_L000_4_replay_src
-  from Leap.Host.Twin.Body.Kernel.storage.Map.get.i1676951880.LeapRefinement.Host.Twin.Bodies.L000_4
+derive_transfer_source Leap.Host.Transfer.storage.Map.get_decls_L000_7_replay_src
+  from Leap.Host.Twin.Body.Kernel.storage.Map.get.i1676951880.LeapRefinement.Host.Twin.Bodies.L000_7
   with "0"
 
 derive_transfer_source Leap.Host.Transfer.declaration.identical.same_replay_type_src

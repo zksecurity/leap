@@ -1357,7 +1357,7 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
       {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
       {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
       {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)}
-      {o1 : Option U32} {b4 : Bool}
+      {o1 : Option U32} {b4 : Option nbe.ProbeAbort}
       {oFail : Option nbe.Failure} {root : nbe.V} {res : Bool} {s' : nbe.Store},
       nbe.Engine.closed_loop_loop self todo t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wideInference wideRemaining wanted i1 i2 i3 b2
         a b3 i4 v4 threshold region fps keys closures spineSearch retry o1 b4 oFail root = ok (res, s') →
@@ -1965,13 +1965,7 @@ theorem native_count_spec {en en' : nbe.Engine} {n : num_bigint.biguint.BigUint}
   obtain ⟨o, ho, h⟩ := bind_eq_ok h
   cases o with
   | none =>
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
+    iterate 8 obtain ⟨_, _, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
   | some u0 =>
     obtain ⟨h1, rfl⟩ := Prod.mk.inj (Result.ok_injective h)

@@ -1,0 +1,1 @@
+- Long multi-command API sessions (`Elab.IO.processCommands`, `repl`) stay linear in time and bounded in memory.

@@ -1,0 +1,1 @@
+- Long proofs build faster, and are faster again after an edit: saving the proof state of a tactic, for the editor and the `.ilean`, costs what the tactic changed, and no more the longer the proof already is ([#1805](https://github.com/zksecurity/leap/issues/1805)).

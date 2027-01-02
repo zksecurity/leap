@@ -248,13 +248,13 @@ impl Entries {
         id
     }
 
-    fn find_by_id(&self, id: u32, name: Ref<'_>, signature: bool) -> Option<Obj> {
-        Self::find_sorted(self.arrays[id as usize].ref_handle(), name, signature)
+    fn find_by_id(&self, id: u32, name: Ref<'_>, entry_kind: EntryKind) -> Option<Obj> {
+        Self::find_sorted(self.arrays[id as usize].ref_handle(), name, entry_kind)
     }
 
     /// Binary search a `Name.quickLt`-sorted compiler entry array (matching Lean's `Array.binSearchAux`),
     /// avoiding full-array scans over deferred `Section::ColdEntries` / `Section::Ir` pages.
-    fn find_sorted(array: Ref<'_>, name: Ref<'_>, signature: bool) -> Option<Obj> {
+    fn find_sorted(array: Ref<'_>, name: Ref<'_>, entry_kind: EntryKind) -> Option<Obj> {
         let len = array.array_size();
         if len == 0 { return None; }
         let target = name.downcast::<lean::Name>().expect("a Lean.Name");
@@ -263,14 +263,12 @@ impl Entries {
         loop {
             let mid = lo + (hi - lo) / 2;
             let entry = array.array_get(mid);
-            let k = if signature { entry } else { entry.field(0) }.field(0);
-            let ord = if k.same(name) {
+            let k = entry_kind.key(entry);
+            let ord = if k.same(target) {
                 std::cmp::Ordering::Equal
             } else {
-                match super::name_raw_hash(k).cmp(&th) {
-                    std::cmp::Ordering::Equal => {
-                        lean_rt::name::quick_cmp_same_hash(k.downcast::<lean::Name>().expect("a Lean.Name"), target)
-                    }
+                match lean_rt::name::hash(k).cmp(&th) {
+                    std::cmp::Ordering::Equal => lean_rt::name::quick_cmp_same_hash(k, target),
                     ord => ord,
                 }
             };
@@ -289,10 +287,58 @@ impl Entries {
     }
 }
 
-fn module_entry<C: Core>(_rt: &mut Rt<H<C>>, state: Ref<'_>, module: usize, name: Ref<'_>, sig: bool) -> Option<Obj> {
-    let modules = state.field(0);
-    if module >= modules.array_size() { return None; }
-    Entries::find_sorted(modules.array_get(module), name, sig)
+#[derive(Clone, Copy)]
+enum EntryKind {
+    Decl,
+    Signature,
+    IrDecl,
+    SpecEntry,
+}
+
+impl EntryKind {
+    #[inline(always)]
+    fn key(self, entry: Ref<'_>) -> Ref<'_, lean::Name> {
+        match self {
+            Self::Decl => entry
+                .downcast::<lean::LcnfDecl>()
+                .expect("a Lean.Compiler.LCNF.Decl")
+                .to_signature()
+                .name(),
+            Self::Signature => entry
+                .downcast::<lean::LcnfSignature>()
+                .expect("a Lean.Compiler.LCNF.Signature")
+                .name(),
+            Self::IrDecl => match entry.downcast::<lean::IrDecl>().expect("a Lean.IR.Decl").view() {
+                lean::IrDeclView::Fdecl(d) => d.f(),
+                lean::IrDeclView::Extern(e) => e.f(),
+            },
+            Self::SpecEntry => entry
+                .downcast::<lean::LcnfSpecEntry>()
+                .expect("a Lean.Compiler.LCNF.SpecEntry")
+                .decl_name(),
+        }
+    }
+
+    #[inline(always)]
+    fn is_sig(self) -> bool {
+        !matches!(self, Self::Decl)
+    }
+}
+
+fn module_entry<C: Core>(
+    _rt: &mut Rt<H<C>>,
+    state: Ref<'_>,
+    module: usize,
+    name: Ref<'_>,
+    entry_kind: EntryKind,
+) -> R<Option<Obj>> {
+    let st = state
+        .downcast::<lean::PersistentEnvExtensionState<Any, Any>>()
+        .map_err(Trap)?;
+    let Some(arr) = st.imported_entries().get(module) else {
+        return Ok(None);
+    };
+    Ok(Entries::find_sorted(arr.erase(), name, entry_kind))
 }
 
 fn lookup_ext<C: Core>(
@@ -300,23 +346,27 @@ fn lookup_ext<C: Core>(
     env: Ref<'_>,
     ext: Ref<'_>,
     name: Ref<'_>,
-    sig: bool,
+    entry_kind: EntryKind,
     simple_local: bool,
 ) -> R<Option<Obj>> {
     let _meter = super::super::meters::enter(super::super::meters::Kind::Environment);
     let checked_env = super::Env::resolve(rt, env)?;
     if !checked_env.engine() { return Ok(None); }
-    let kind = 5 + sig as u8 + if simple_local { 2 } else { 0 };
-    let env_ext = ext.field(0);
+    let kind = 5 + entry_kind.is_sig() as u8 + if simple_local { 2 } else { 0 };
+    let env_ext = ext
+        .downcast::<lean::PersistentEnvExtension<Any, Any, Any>>()
+        .map_err(Trap)?
+        .to_env_extension();
+    let env_ext_raw = env_ext.erase();
     // Imported entries belong to the base of the environment and are ready even when its checked
     // branch has work pending.
-    let ei = ext_idx(env_ext);
+    let ei = ext_idx(env_ext_raw);
     let active_scope = checked_env.scope() == 0 || rt.host.exts.realizations.active() == checked_env.scope();
     // While the scoped `leanir` self-import view is active (only under `compiler.postponeCompile`),
     // bypass `imported_memo` and `kept_query` so self-imported entries stay isolated from the
     // normal module caches and can resolve through `lean_ir_self_entries`.
     let self_view_active = rt.host.exts.lean_ir_self.as_ref().is_some_and(|v| !v.suspended);
-    let memo_key = (ei << 1) | sig as usize;
+    let memo_key = (ei << 1) | entry_kind.is_sig() as usize;
     let imported: Obj = if active_scope && !name.is_scalar() && !self_view_active {
         let current = rt.elab().module;
         if rt.host.exts.compiler_entries.mod_key != Some(current) {
@@ -334,7 +384,7 @@ fn lookup_ext<C: Core>(
                 let cached = rt.host.exts.compiler_entries.by_mod.get(&(ei, module)).copied();
                 let pair = if let Some(pair) = cached {
                     Some(pair)
-                } else if let Some((ir_arr, exp_arr)) = single_module_imported_entries(rt, current, env_ext, module)? {
+                } else if let Some((ir_arr, exp_arr)) = single_module_imported_entries(rt, current, env_ext_raw, module)? {
                     let dedup_exp = match (ir_arr, exp_arr) {
                         (Some(a), Some(b)) if a.same(b) => None,
                         (_, b) => b,
@@ -350,17 +400,17 @@ fn lookup_ext<C: Core>(
                     None
                 };
                 if let Some((ir_id, exp_id)) = pair {
-                    let found = ir_id.and_then(|id| rt.host.exts.compiler_entries.find_by_id(id, name, sig))
-                        .or_else(|| exp_id.and_then(|id| rt.host.exts.compiler_entries.find_by_id(id, name, sig)));
+                    let found = ir_id.and_then(|id| rt.host.exts.compiler_entries.find_by_id(id, name, entry_kind))
+                        .or_else(|| exp_id.and_then(|id| rt.host.exts.compiler_entries.find_by_id(id, name, entry_kind)));
                     found.map(some_obj)
                 } else {
-                    let ir = ir_state(rt, current, env_ext)?;
-                    match module_entry(rt, ir.ref_handle(), module, name, sig) {
+                    let ir = ir_state(rt, current, env_ext_raw)?;
+                    match module_entry(rt, ir.ref_handle(), module, name, entry_kind)? {
                         Some(entry) => Some(some_obj(entry)),
                         None => {
                             let exported = exts_version(checked_env.exts())?;
-                            let imported = state(rt, env_ext, exported)?;
-                            module_entry(rt, imported.ref_handle(), module, name, sig).map(some_obj)
+                            let imported = state(rt, env_ext_raw, exported)?;
+                            module_entry(rt, imported.ref_handle(), module, name, entry_kind)?.map(some_obj)
                         }
                     }
                 }
@@ -391,7 +441,7 @@ fn lookup_ext<C: Core>(
                 let cached = rt.host.exts.compiler_entries.by_mod.get(&(ei, module)).copied();
                 let pair = if let Some(pair) = cached {
                     Some(pair)
-                } else if let Some((ir_arr, exp_arr)) = single_module_imported_entries(rt, current, env_ext, module)? {
+                } else if let Some((ir_arr, exp_arr)) = single_module_imported_entries(rt, current, env_ext_raw, module)? {
                     let dedup_exp = match (ir_arr, exp_arr) {
                         (Some(a), Some(b)) if a.same(b) => None,
                         (_, b) => b,
@@ -406,16 +456,16 @@ fn lookup_ext<C: Core>(
                     None
                 };
                 let found = if let Some((ir_id, exp_id)) = pair {
-                    ir_id.and_then(|id| rt.host.exts.compiler_entries.find_by_id(id, name, sig))
-                        .or_else(|| exp_id.and_then(|id| rt.host.exts.compiler_entries.find_by_id(id, name, sig)))
+                    ir_id.and_then(|id| rt.host.exts.compiler_entries.find_by_id(id, name, entry_kind))
+                        .or_else(|| exp_id.and_then(|id| rt.host.exts.compiler_entries.find_by_id(id, name, entry_kind)))
                 } else {
-                    let ir = ir_state(rt, current, env_ext)?;
-                    match module_entry(rt, ir.ref_handle(), module, name, sig) {
+                    let ir = ir_state(rt, current, env_ext_raw)?;
+                    match module_entry(rt, ir.ref_handle(), module, name, entry_kind)? {
                         Some(entry) => Some(entry),
                         None => {
                             let exported = exts_version(checked_env.exts())?;
-                            let imported = state(rt, env_ext, exported)?;
-                            module_entry(rt, imported.ref_handle(), module, name, sig)
+                            let imported = state(rt, env_ext_raw, exported)?;
+                            module_entry(rt, imported.ref_handle(), module, name, entry_kind)?
                         }
                     }
                 };
@@ -424,7 +474,7 @@ fn lookup_ext<C: Core>(
                 }
             } else if super::lean_ir_self_matches(rt, name, exporting) {
                 let self_arr = super::lean_ir_self_entries(rt, ei, ext)?;
-                if let Some(entry) = Entries::find_sorted(self_arr.borrow(), name, sig) {
+                if let Some(entry) = Entries::find_sorted(self_arr.borrow(), name, entry_kind) {
                     return Ok(some_obj(entry));
                 }
             }
@@ -438,17 +488,29 @@ fn lookup_ext<C: Core>(
     };
     if !imported.borrow().is_scalar() { return Ok(Some(imported)); }
 
-    let mode = env_ext.field(2);
+    let mode = env_ext.async_mode();
     if !mode.is_scalar() { return Ok(None); }
     let sync = mode.unbox() == 0;
     let checked = if sync { checked_exts_version(rt, env)? } else { 0 };
     let local: Obj = kept_query(rt, checked_env, kind, ext, name, 1, checked, |_| Ok(None), |rt| {
         let version = if sync { checked } else { exts_version(checked_env.exts())? };
-        if !may_have_local_ext_state(rt, env_ext, version)? {
+        if !may_have_local_ext_state(rt, env_ext_raw, version)? {
             return Ok(Obj::scalar(0));
         }
-        let state = state(rt, env_ext, version)?;
-        let local_raw = if simple_local { state.ref_handle().field(1).field(1) } else { state.ref_handle().field(1) };
+        let state = state(rt, env_ext_raw, version)?;
+        let pstate = state
+            .ref_handle()
+            .downcast::<lean::PersistentEnvExtensionState<Any, Any>>()
+            .map_err(Trap)?;
+        let local_raw = if simple_local {
+            pstate
+                .state()
+                .downcast::<lean_rt::view::Prod<Any, Any>>()
+                .map_err(Trap)?
+                .snd()
+        } else {
+            pstate.state()
+        };
         let local = local_raw.downcast::<lean::PersistentHashMap<lean::Name, Any>>().map_err(Trap)?;
         let name_typed = name.downcast::<lean::Name>().map_err(Trap)?;
         let entry = super::super::phm::phm_find(local, lean_rt::name::hash(name_typed), |other| {
@@ -462,12 +524,12 @@ fn lookup_ext<C: Core>(
     Ok(Some(local))
 }
 
-fn lookup<C: Core>(rt: &mut Rt<H<C>>, a: &[u64], sig: bool) -> R<u64> {
+fn lookup<C: Core>(rt: &mut Rt<H<C>>, a: &[u64], entry_kind: EntryKind) -> R<u64> {
     let n = a.len();
     let Some([env, ext, name]) = rt.object_args(a, [n - 3, n - 2, n - 1]) else {
         return rt.fallback(a);
     };
-    if let Some(res) = lookup_ext(rt, env, ext, name, sig, false)? {
+    if let Some(res) = lookup_ext(rt, env, ext, name, entry_kind, false)? {
         return Ok(res.into_raw() as u64);
     }
     let checked_env = super::Env::resolve(rt, env)?;
@@ -497,7 +559,7 @@ pub(in crate::elab::lean_meta) fn lookup_base_decl_in_env<C: Core>(
     name: Ref<'_, lean::Name>,
 ) -> R<Option<Obj<lean_rt::view::Opt<lean::LcnfDecl>>>> {
     let ext = cached_ext(rt, |e| &mut e.base_ext, "Lean.Compiler.LCNF.baseExt")?;
-    match lookup_ext(rt, env, ext, name.erase(), false, false)? {
+    match lookup_ext(rt, env, ext, name.erase(), EntryKind::Decl, false)? {
         Some(o) => Ok(Some(o.downcast().map_err(Trap)?)),
         None => Ok(None),
     }
@@ -509,7 +571,7 @@ pub(in crate::elab::lean_meta) fn lookup_mono_decl_in_env<C: Core>(
     name: Ref<'_, lean::Name>,
 ) -> R<Option<Obj<lean_rt::view::Opt<lean::LcnfDecl>>>> {
     let ext = cached_ext(rt, |e| &mut e.mono_ext, "Lean.Compiler.LCNF.monoExt")?;
-    match lookup_ext(rt, env, ext, name.erase(), false, false)? {
+    match lookup_ext(rt, env, ext, name.erase(), EntryKind::Decl, false)? {
         Some(o) => Ok(Some(o.downcast().map_err(Trap)?)),
         None => Ok(None),
     }
@@ -521,14 +583,13 @@ pub(in crate::elab::lean_meta) fn lookup_impure_sig_in_env<C: Core>(
     name: Ref<'_, lean::Name>,
 ) -> R<Option<Obj<lean_rt::view::Opt<lean::LcnfSignature>>>> {
     let ext = cached_ext(rt, |e| &mut e.impure_sig_ext, "Lean.Compiler.LCNF.impureSigExt")?;
-    match lookup_ext(rt, env, ext, name.erase(), true, false)? {
+    match lookup_ext(rt, env, ext, name.erase(), EntryKind::Signature, false)? {
         Some(o) => Ok(Some(o.downcast().map_err(Trap)?)),
         None => Ok(None),
     }
 }
 
-/// Read `(params.len(), has_code, is_inline_if_reduce)` from `baseExt` (phase 0) or `monoExt` (phase 1)
-/// without running a recursive `Shape` walk over `LcnfDecl` and its `Expr` types.
+/// Read `(params.len(), has_code, is_inline_if_reduce)` from `baseExt` (phase 0) or `monoExt` (phase 1).
 /// Returns `Ok(None)` if native extension lookup cannot answer, `Ok(Some(None))` if missing.
 pub(in crate::elab::lean_meta) fn lookup_decl_meta_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
@@ -541,25 +602,23 @@ pub(in crate::elab::lean_meta) fn lookup_decl_meta_in_env<C: Core>(
     } else {
         cached_ext(rt, |e| &mut e.mono_ext, "Lean.Compiler.LCNF.monoExt")?
     };
-    let Some(opt) = lookup_ext(rt, env, ext, name.erase(), false, false)? else {
+    let Some(opt) = lookup_ext(rt, env, ext, name.erase(), EntryKind::Decl, false)? else {
         return Ok(None);
     };
-    let opt_ref = opt.borrow();
-    if opt_ref.is_scalar() {
+    let opt = opt.borrow().downcast::<lean_rt::view::Opt<lean::LcnfDecl>>().map_err(Trap)?;
+    let Some(decl) = opt.get() else {
         return Ok(Some(None));
-    }
-    let decl = opt_ref.field(0);
-    let arity = decl.field(0).field(3).array_size();
-    let val = decl.field(1);
-    let has_code = !val.is_scalar() && val.tag() == 0;
-    let inline_attr = decl.field(2);
-    // InlineAttributeKind.inlineIfReduce has constructor tag 3 (scalar 3).
-    let is_if_reduce = !inline_attr.is_scalar() && inline_attr.field(0).is_scalar() && inline_attr.field(0).unbox() == 3;
+    };
+    let arity = decl.to_signature().params().len();
+    let has_code = matches!(decl.value().view(), lean::LcnfDeclValueView::Code(_));
+    let is_if_reduce = matches!(
+        decl.inline_attr().get().map(|a| a.view()),
+        Some(lean::LcnfInlineAttributeKindView::InlineIfReduce)
+    );
     Ok(Some(Some((arity, has_code, is_if_reduce))))
 }
 
-/// Read only `decl.to_signature().params().len()` from `baseExt` (phase 0) or `monoExt` (phase 1),
-/// avoiding a full recursive `Shape` walk over the callee `LcnfDecl` and its `Expr` types.
+/// Read `decl.to_signature().params().len()` from `baseExt` (phase 0) or `monoExt` (phase 1).
 pub(in crate::elab::lean_meta) fn lookup_decl_arity_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,
@@ -571,100 +630,78 @@ pub(in crate::elab::lean_meta) fn lookup_decl_arity_in_env<C: Core>(
     } else {
         cached_ext(rt, |e| &mut e.mono_ext, "Lean.Compiler.LCNF.monoExt")?
     };
-    let Some(opt) = lookup_ext(rt, env, ext, name.erase(), false, false)? else {
+    let Some(opt) = lookup_ext(rt, env, ext, name.erase(), EntryKind::Decl, false)? else {
         return Ok(None);
     };
-    let opt_ref = opt.borrow();
-    if opt_ref.is_scalar() {
+    let Some(decl) = opt.borrow().downcast::<lean_rt::view::Opt<lean::LcnfDecl>>().map_err(Trap)?.get() else {
         return Ok(None);
-    }
-    Ok(Some(opt_ref.field(0).field(0).field(3).array_size()))
+    };
+    Ok(Some(decl.to_signature().params().len()))
 }
 
-/// Raw `Option (Signature .impure)` lookup in `impureSigExt` without walking `Signature.type_` `Expr`s.
+/// `Option (Signature .impure)` lookup in `impureSigExt`.
 pub(in crate::elab::lean_meta) fn lookup_impure_sig_raw_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,
     name: Ref<'_, lean::Name>,
 ) -> R<Option<Obj>> {
     let ext = cached_ext(rt, |e| &mut e.impure_sig_ext, "Lean.Compiler.LCNF.impureSigExt")?;
-    lookup_ext(rt, env, ext, name.erase(), true, false)
+    lookup_ext(rt, env, ext, name.erase(), EntryKind::Signature, false)
 }
 
-/// Read `params.len()` from `impureSigExt` without running a `Shape` walk over `LcnfSignature`.
+/// Read `params.len()` from `impureSigExt`.
 pub(in crate::elab::lean_meta) fn lookup_impure_sig_arity_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,
     name: Ref<'_, lean::Name>,
 ) -> R<Option<Option<usize>>> {
-    let Some(opt) = lookup_impure_sig_raw_in_env(rt, env, name)? else {
+    let Some(opt) = lookup_impure_sig_in_env(rt, env, name)? else {
         return Ok(None);
     };
-    let opt_ref = opt.borrow();
-    if opt_ref.is_scalar() {
-        return Ok(Some(None));
-    }
-    Ok(Some(Some(opt_ref.field(0).field(3).array_size())))
+    Ok(Some(opt.borrow().get().map(|sig| sig.params().len())))
 }
 
-/// Read only `params[i].borrow` flags from `impureSigExt` without running a `Shape` walk over `Expr`s.
+/// Read `params[i].borrow` flags from `impureSigExt`.
 pub(in crate::elab::lean_meta) fn lookup_impure_sig_borrows_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,
     name: Ref<'_, lean::Name>,
 ) -> R<Option<Option<smallvec::SmallVec<[bool; 8]>>>> {
-    let Some(opt) = lookup_impure_sig_raw_in_env(rt, env, name)? else {
+    let Some(opt) = lookup_impure_sig_in_env(rt, env, name)? else {
         return Ok(None);
     };
-    let opt_ref = opt.borrow();
-    if opt_ref.is_scalar() {
+    let Some(sig) = opt.borrow().get() else {
         return Ok(Some(None));
-    }
-    let params = opt_ref.field(0).field(3);
-    let n = params.array_size();
-    let mut borrows = smallvec::SmallVec::with_capacity(n);
-    for i in 0..n {
-        borrows.push(params.array_get(i).scalar_field::<bool>(3, 0));
-    }
+    };
+    let borrows = sig.params().iter().map(|p| p.borrow()).collect();
     Ok(Some(Some(borrows)))
 }
 
-/// Read only `sig.type_` from `impureSigExt` without walking `params` `Expr`s.
+/// Read `sig.type_` from `impureSigExt`.
 pub(in crate::elab::lean_meta) fn lookup_impure_sig_type_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,
     name: Ref<'_, lean::Name>,
 ) -> R<Option<Option<Obj<lean::Expr>>>> {
-    let Some(opt) = lookup_impure_sig_raw_in_env(rt, env, name)? else {
+    let Some(opt) = lookup_impure_sig_in_env(rt, env, name)? else {
         return Ok(None);
     };
-    let opt_ref = opt.borrow();
-    if opt_ref.is_scalar() {
-        return Ok(Some(None));
-    }
-    let ty = opt_ref.field(0).field(2).to_owned().downcast().map_err(Trap)?;
-    Ok(Some(Some(ty)))
+    Ok(Some(opt.borrow().get().map(|sig| sig.type_().to_owned())))
 }
 
-/// Read only `decl.to_signature().type_()` from `monoExt` without walking the `LcnfCode` body.
+/// Read `decl.to_signature().type_()` from `monoExt`.
 pub(in crate::elab::lean_meta) fn lookup_mono_decl_type_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,
     name: Ref<'_, lean::Name>,
 ) -> R<Option<Option<Obj<lean::Expr>>>> {
-    let ext = cached_ext(rt, |e| &mut e.mono_ext, "Lean.Compiler.LCNF.monoExt")?;
-    let Some(opt) = lookup_ext(rt, env, ext, name.erase(), false, false)? else {
+    let Some(opt) = lookup_mono_decl_in_env(rt, env, name)? else {
         return Ok(None);
     };
-    let opt_ref = opt.borrow();
-    if opt_ref.is_scalar() {
-        return Ok(Some(None));
-    }
-    let ty = opt_ref.field(0).field(0).field(2).to_owned().downcast().map_err(Trap)?;
-    Ok(Some(Some(ty)))
+    Ok(Some(opt.borrow().get().map(|decl| decl.to_signature().type_().to_owned())))
 }
 
-/// Check whether `name` is present in `baseExt` (phase 0) or `monoExt` (phase 1) without `Shape` walk.
+/// Check whether `name` is present in `baseExt` (phase 0) or `monoExt` (phase 1).
 pub(in crate::elab::lean_meta) fn lookup_decl_exists_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,
@@ -676,111 +713,121 @@ pub(in crate::elab::lean_meta) fn lookup_decl_exists_in_env<C: Core>(
     } else {
         cached_ext(rt, |e| &mut e.mono_ext, "Lean.Compiler.LCNF.monoExt")?
     };
-    let Some(opt) = lookup_ext(rt, env, ext, name.erase(), false, false)? else {
+    let Some(opt) = lookup_ext(rt, env, ext, name.erase(), EntryKind::Decl, false)? else {
         return Ok(None);
     };
     Ok(Some(!opt.borrow().is_scalar()))
 }
 
-/// Check whether `name` has an entry in `specExtension` without running a `Shape` walk over `SpecEntry`.
+/// Check whether `name` has an entry in `specExtension`.
 pub(in crate::elab::lean_meta) fn has_spec_entry_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,
     name: Ref<'_, lean::Name>,
 ) -> R<Option<bool>> {
     let ext = cached_ext(rt, |e| &mut e.spec_ext, "Lean.Compiler.LCNF.specExtension")?;
-    let Some(opt) = lookup_ext(rt, env, ext, name.erase(), true, true)? else {
+    let Some(opt) = lookup_ext(rt, env, ext, name.erase(), EntryKind::SpecEntry, true)? else {
         return Ok(None);
     };
     Ok(Some(!opt.borrow().is_scalar()))
 }
 
-/// Raw `Code.sizeLe` on an untyped `LcnfCode` object (matching `lcnf::code_size_le`), avoiding `Shape` walk.
-fn code_size_le_raw(root: Ref<'_>, max: u64) -> bool {
+/// `Code.sizeLe` on a typed `LcnfCode` (matching `lcnf::code_size_le`).
+fn code_size_le(root: Ref<'_, lean::LcnfCode>, max: u64) -> bool {
     let mut n: u64 = 0;
-    let mut stack: smallvec::SmallVec<[Ref<'_>; 16]> = smallvec::SmallVec::new();
+    let mut stack: smallvec::SmallVec<[Ref<'_, lean::LcnfCode>; 16]> = smallvec::SmallVec::new();
     let mut cur = root;
     loop {
-        match cur.tag() {
-            // Let(decl, k), Oset(.., k), Uset(.., k), Sset(.., k), SetTag(.., k), Inc(.., k), Dec(.., k), Del(.., k)
-            0 => {
+        match cur.view() {
+            lean::LcnfCodeView::Let(c) => {
                 n += 1;
                 if n > max { return false; }
-                cur = cur.field(1);
+                cur = c.k();
                 continue;
             }
-            // Fun(decl, k) | Jp(decl, k): `decl.value` is field 4 of LcnfFunDecl
-            1 | 2 => {
+            lean::LcnfCodeView::Fun(c) => {
                 n += 1;
                 if n > max { return false; }
-                stack.push(cur.field(1));
-                cur = cur.field(0).field(4);
+                stack.push(c.k());
+                cur = c.decl().value();
                 continue;
             }
-            // Jmp(fv, args)
-            3 => {
+            lean::LcnfCodeView::Jp(c) => {
+                n += 1;
+                if n > max { return false; }
+                stack.push(c.k());
+                cur = c.decl().value();
+                continue;
+            }
+            lean::LcnfCodeView::Jmp(_) => {
                 n += 1;
                 if n > max { return false; }
             }
-            // Cases(cases): `cases.alts` is field 3 of LcnfCases
-            4 => {
+            lean::LcnfCodeView::Cases(c) => {
                 n += 1;
                 if n > max { return false; }
-                let alts = cur.field(0).field(3);
-                for i in 0..alts.array_size() {
-                    let alt = alts.array_get(i);
-                    let k = match alt.tag() {
-                        0 => alt.field(2), // Alt.alt(ctor, params, code)
-                        1 => alt.field(1), // Alt.ctorAlt(info, code)
-                        _ => alt.field(0), // Alt.default(code)
+                for alt in c.cases().alts().iter() {
+                    let k = match alt.view() {
+                        lean::LcnfAltView::Alt(a) => a.code(),
+                        lean::LcnfAltView::CtorAlt(a) => a.code(),
+                        lean::LcnfAltView::Default(a) => a.code(),
                     };
                     stack.push(k);
                 }
             }
-            // Return | Unreach
-            5 | 6 => {}
-            // Impure Oset(3)/Uset(3)/Sset(5)/SetTag(2)/Inc(2)/Dec(3)/Del(1)
-            7 | 8 => {
+            lean::LcnfCodeView::Return(_) | lean::LcnfCodeView::Unreach(_) => {}
+            lean::LcnfCodeView::Oset(c) => {
                 n += 1;
                 if n > max { return false; }
-                cur = cur.field(3);
+                cur = c.k();
                 continue;
             }
-            9 => {
+            lean::LcnfCodeView::Uset(c) => {
                 n += 1;
                 if n > max { return false; }
-                cur = cur.field(5);
+                cur = c.k();
                 continue;
             }
-            10 | 11 => {
+            lean::LcnfCodeView::Sset(c) => {
                 n += 1;
                 if n > max { return false; }
-                cur = cur.field(2);
+                cur = c.k();
                 continue;
             }
-            12 => {
+            lean::LcnfCodeView::SetTag(c) => {
                 n += 1;
                 if n > max { return false; }
-                cur = cur.field(3);
+                cur = c.k();
                 continue;
             }
-            13 => {
+            lean::LcnfCodeView::Inc(c) => {
                 n += 1;
                 if n > max { return false; }
-                cur = cur.field(1);
+                cur = c.k();
                 continue;
             }
-            _ => return false,
+            lean::LcnfCodeView::Dec(c) => {
+                n += 1;
+                if n > max { return false; }
+                cur = c.k();
+                continue;
+            }
+            lean::LcnfCodeView::Del(c) => {
+                n += 1;
+                if n > max { return false; }
+                cur = c.k();
+                continue;
+            }
         }
         let Some(next) = stack.pop() else { return true; };
         cur = next;
     }
 }
 
-/// Raw pre-filter for `inline_candidate`: returns `Ok(None)` if extension lookup cannot answer,
+/// Pre-filter for `inline_candidate`: returns `Ok(None)` if extension lookup cannot answer,
 /// `Ok(Some(InlineDeclLookup::Never))` if the decl is missing, extern, or non-`inlineIfReduce` recursive,
-/// `Ok(Some(InlineDeclLookup::NotInlineNormal))` if rejected as non-inlinable when `!must_inline`
-/// (avoiding a full `LcnfDecl` `Shape` walk on large non-inlinable callees), or `Ok(Some(InlineDeclLookup::Code(decl)))`.
+/// `Ok(Some(InlineDeclLookup::NotInlineNormal))` if rejected as non-inlinable when `!must_inline`,
+/// or `Ok(Some(InlineDeclLookup::Code(decl)))`.
 pub(in crate::elab::lean_meta) fn lookup_decl_for_inline_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,
@@ -794,48 +841,40 @@ pub(in crate::elab::lean_meta) fn lookup_decl_for_inline_in_env<C: Core>(
     } else {
         cached_ext(rt, |e| &mut e.mono_ext, "Lean.Compiler.LCNF.monoExt")?
     };
-    let Some(opt) = lookup_ext(rt, env, ext, name.erase(), false, false)? else {
+    let Some(opt) = lookup_ext(rt, env, ext, name.erase(), EntryKind::Decl, false)? else {
         return Ok(None);
     };
-    let opt_ref = opt.borrow();
-    if opt_ref.is_scalar() {
+    let opt = opt.borrow().downcast::<lean_rt::view::Opt<lean::LcnfDecl>>().map_err(Trap)?;
+    let Some(decl) = opt.get() else {
         return Ok(Some(InlineDeclLookup::Never));
-    }
-    let decl = opt_ref.field(0);
-    let val = decl.field(1);
-    if val.is_scalar() || val.tag() != 0 {
-        return Ok(Some(InlineDeclLookup::Never));
-    }
-    let inline_attr = decl.field(2);
-    let attr_tag = if inline_attr.is_scalar() {
-        None
-    } else if inline_attr.field(0).is_scalar() {
-        Some(inline_attr.field(0).unbox())
-    } else {
-        None
     };
-    let is_if_reduce = attr_tag == Some(3);
-    let recursive = decl.scalar_field::<bool>(3, 0);
-    if !is_if_reduce && recursive {
+    let lean::LcnfDeclValueView::Code(code) = decl.value().view() else {
+        return Ok(Some(InlineDeclLookup::Never));
+    };
+    let attr = decl.inline_attr().get().map(|a| a.view());
+    let is_if_reduce = matches!(attr, Some(lean::LcnfInlineAttributeKindView::InlineIfReduce));
+    if !is_if_reduce && decl.recursive() {
         return Ok(Some(InlineDeclLookup::Never));
     }
     if !must_inline {
-        let attr_or_small = match attr_tag {
-            Some(0 | 3 | 4) => true,
-            Some(1) => false,
-            _ => code_size_le_raw(val.field(0), small_threshold),
+        let attr_or_small = match attr {
+            Some(
+                lean::LcnfInlineAttributeKindView::Inline
+                | lean::LcnfInlineAttributeKindView::InlineIfReduce
+                | lean::LcnfInlineAttributeKindView::AlwaysInline,
+            ) => true,
+            Some(lean::LcnfInlineAttributeKindView::Noinline) => false,
+            _ => code_size_le(code.code(), small_threshold),
         };
         if !attr_or_small {
             return Ok(Some(InlineDeclLookup::NotInlineNormal));
         }
     }
-    let typed = decl.to_owned().downcast::<lean::LcnfDecl>().map_err(Trap)?;
-    Ok(Some(InlineDeclLookup::Code(typed)))
+    Ok(Some(InlineDeclLookup::Code(decl.to_owned())))
 }
 
 /// Resolve `(folders, builtin_only)` for `Lean.Compiler.LCNF.Decl.simp`, caching `folderExt`,
-/// `builtinFolders`, and the per-env result without walking `SMap`'s `Shape` when the state
-/// shares `builtinFolders`'s underlying maps.
+/// `builtinFolders`, and the per-env result when the state shares `builtinFolders`'s underlying maps.
 pub(in crate::elab::lean_meta) fn lookup_simp_folders_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
     checked_env: Env<'_>,
@@ -849,10 +888,12 @@ pub(in crate::elab::lean_meta) fn lookup_simp_folders_in_env<C: Core>(
         "Lean.Compiler.LCNF.Simp.ConstantFold.folderExt",
     )?;
     let folder_state = persistent_state_default_in(rt, folder_ext, checked_env)?;
-    let fs = folder_state.borrow();
-    if fs.is_scalar() || fs.tag() != 0 || fs.num_objs() < 2 {
+    let Ok(pair) = folder_state
+        .borrow()
+        .downcast::<lean_rt::view::Prod<lean_rt::view::List<Any>, lean::SMap<lean::Name, Any>>>()
+    else {
         return Ok(None);
-    }
+    };
     let builtin_opt = if let Some(bf) = rt.host.exts.compiler_entries.builtin_folders {
         Some(bf)
     } else if let Some(f) = rt.find_str("Lean.Compiler.LCNF.Simp.ConstantFold.builtinFolders") {
@@ -867,16 +908,14 @@ pub(in crate::elab::lean_meta) fn lookup_simp_folders_in_env<C: Core>(
     } else {
         None
     };
-    let raw_folders = fs.field(1);
+    let Ok(smap) = pair.snd().erase().downcast::<lean::SMap<lean::Name, Any>>() else {
+        return Ok(None);
+    };
     let (folders, builtin_only) = if let Some(bf) = builtin_opt
-        && !raw_folders.is_scalar()
-        && raw_folders.tag() == 0
-        && raw_folders.num_objs() == 2
-        && let Some(&stage1_byte) = raw_folders.scalars().first()
-        && raw_folders.field(0).same(bf.field1().erase())
-        && raw_folders.field(1).same(bf.field2().erase())
+        && smap.field1().erase().same(bf.field1().erase())
+        && smap.field2().erase().same(bf.field2().erase())
     {
-        let stage1 = stage1_byte != 0;
+        let stage1 = smap.field0();
         let folders = if stage1 == bf.field0() {
             bf.to_owned()
         } else {
@@ -888,13 +927,7 @@ pub(in crate::elab::lean_meta) fn lookup_simp_folders_in_env<C: Core>(
         };
         (folders, true)
     } else {
-        let Ok(pair) = folder_state
-            .borrow()
-            .downcast::<lean_rt::view::Prod<lean_rt::view::List<Any>, lean::SMap<lean::Name, Any>>>()
-        else {
-            return Ok(None);
-        };
-        (pair.snd().to_owned(), false)
+        (smap.to_owned(), false)
     };
     rt.host
         .exts
@@ -925,28 +958,27 @@ pub(in crate::elab::lean_meta) fn lookup_ir_decl_in_env<C: Core>(
     name: Ref<'_, lean::Name>,
 ) -> R<Option<Obj<lean_rt::view::Opt<lean::IrDecl>>>> {
     let ext = cached_ext(rt, |e| &mut e.ir_decl_map_ext, "Lean.IR.declMapExt")?;
-    match lookup_ext(rt, env, ext, name.erase(), true, true)? {
+    match lookup_ext(rt, env, ext, name.erase(), EntryKind::IrDecl, true)? {
         Some(o) => Ok(Some(o.downcast().map_err(Trap)?)),
         None => Ok(None),
     }
 }
 
-/// Read only `decl.params.size` from `Lean.IR.declMapExt` without running a `Shape` walk over `IrDecl`.
+/// Read `decl.params.size` from `Lean.IR.declMapExt`.
 /// Returns `Ok(None)` if native extension lookup cannot answer, `Ok(Some(None))` if missing, `Ok(Some(Some(arity)))` if present.
 pub(in crate::elab::lean_meta) fn lookup_ir_decl_arity_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,
     name: Ref<'_, lean::Name>,
 ) -> R<Option<Option<usize>>> {
-    let ext = cached_ext(rt, |e| &mut e.ir_decl_map_ext, "Lean.IR.declMapExt")?;
-    let Some(opt) = lookup_ext(rt, env, ext, name.erase(), true, true)? else {
+    let Some(opt) = lookup_ir_decl_in_env(rt, env, name)? else {
         return Ok(None);
     };
-    let opt_ref = opt.borrow();
-    if opt_ref.is_scalar() {
-        return Ok(Some(None));
-    }
-    Ok(Some(Some(opt_ref.field(0).field(1).array_size())))
+    let arity = opt.borrow().get().map(|decl| match decl.view() {
+        lean::IrDeclView::Fdecl(d) => d.xs().len(),
+        lean::IrDeclView::Extern(e) => e.xs().len(),
+    });
+    Ok(Some(arity))
 }
 
 pub(in crate::elab::lean_meta) fn lookup_spec_entry_in_env<C: Core>(
@@ -955,7 +987,7 @@ pub(in crate::elab::lean_meta) fn lookup_spec_entry_in_env<C: Core>(
     name: Ref<'_, lean::Name>,
 ) -> R<Option<Obj<lean_rt::view::Opt<lean::LcnfSpecEntry>>>> {
     let ext = cached_ext(rt, |e| &mut e.spec_ext, "Lean.Compiler.LCNF.specExtension")?;
-    match lookup_ext(rt, env, ext, name.erase(), true, true)? {
+    match lookup_ext(rt, env, ext, name.erase(), EntryKind::SpecEntry, true)? {
         Some(o) => Ok(Some(o.downcast().map_err(Trap)?)),
         None => Ok(None),
     }
@@ -986,94 +1018,57 @@ pub(in crate::elab::lean_meta) fn lookup_spec_cache_in_env<C: Core>(
         }
     };
     let checked_env = Env::resolve(rt, env)?;
-    let async_mode = ext.field(0).field(2);
+    let env_ext = ext
+        .downcast::<lean::PersistentEnvExtension<Any, Any, Any>>()
+        .map_err(Trap)?
+        .to_env_extension();
+    let async_mode = env_ext.async_mode();
     let reported = !async_mode.is_scalar() && !async_consts::reports_no_states(checked_env);
-    let unrecorded = checked_env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), false);
+    let unrecorded = checked_env.is_recording_deps() && env_ext_unrecorded_disallowed(env_ext.erase(), false);
     if reported || unrecorded || lean_states(checked_env.exts()) {
         return Ok(None);
     }
     let smap_obj = simple_state_of(rt, ext, checked_env, async_mode)?;
     let key_hash = crate::elab::lean_meta::handles::expr_data(rt, key.erase())? & 0xffff_ffff;
-    let sr = smap_obj.borrow();
-    let stage1 = sr.scalar_field::<u8>(2, 0) != 0;
+    let smap = smap_obj
+        .borrow()
+        .downcast::<lean::SMap<lean::Expr, lean::Name>>()
+        .map_err(Trap)?;
 
-    let mut eq_key = |rt: &mut Rt<H<C>>, cand: Ref<'_>| -> R<bool> {
-        if cand.same(key.erase()) {
+    let mut eq_key = |rt: &mut Rt<H<C>>, cand: Ref<'_, lean::Expr>| -> R<bool> {
+        if cand.same(key) {
             return Ok(true);
         }
-        let ch = crate::elab::lean_meta::handles::expr_data(rt, cand)? & 0xffff_ffff;
+        let ch = crate::elab::lean_meta::handles::expr_data(rt, cand.erase())? & 0xffff_ffff;
         if ch != key_hash {
             return Ok(false);
         }
-        let cand_e: Ref<'_, lean::Expr> = cand.downcast().map_err(Trap)?;
-        crate::elab::lean_meta::terms::expr_eq(rt, cand_e, key, false)
+        crate::elab::lean_meta::terms::expr_eq(rt, cand, key, false)
     };
 
     // In stage 2 (`!stage1`), `SMap.find?` checks `map₂` (`PHashMap`) before `map₁` (`Std.HashMap`).
-    if !stage1 {
-        let mut node = sr.field(1);
-        let mut h = key_hash;
-        loop {
-            match node.obj_tag() {
-                0 => {
-                    let entries = node.field(0);
-                    let entry = entries.array_get((h & 31) as usize);
-                    if entry.is_scalar() {
-                        break;
-                    }
-                    match entry.obj_tag() {
-                        0 => {
-                            if eq_key(rt, entry.field(0))? {
-                                let name: Obj<lean::Name> =
-                                    entry.field(1).to_owned().downcast().map_err(Trap)?;
-                                return Ok(Some(Some(name)));
-                            }
-                            break;
-                        }
-                        1 => {
-                            node = entry.field(0);
-                            h >>= 5;
-                        }
-                        _ => break,
-                    }
-                }
-                1 => {
-                    let ks = node.field(0);
-                    let vs = node.field(1);
-                    let n = ks.array_size();
-                    for i in 0..n {
-                        if eq_key(rt, ks.array_get(i))? {
-                            let name: Obj<lean::Name> =
-                                vs.array_get(i).to_owned().downcast().map_err(Trap)?;
-                            return Ok(Some(Some(name)));
-                        }
-                    }
-                    break;
-                }
-                _ => break,
-            }
+    if !smap.field0() {
+        if let Some((_, val)) = super::super::phm::phm_find(smap.field2(), key_hash, |cand| eq_key(rt, cand))? {
+            return Ok(Some(Some(val.to_owned())));
         }
     }
 
     // Check `map₁` (`Std.HashMap.Raw`).
-    let map1 = sr.field(0);
-    let size = map1.field(0);
-    if !(size.is_scalar() && size.unbox() == 0) {
-        let buckets = map1.field(1);
-        let cap = buckets.array_size();
+    let map1 = smap.field1();
+    if map1.size().small() != Some(0) {
+        let buckets = map1.buckets();
+        let cap = buckets.len();
         if cap == 0 || !cap.is_power_of_two() {
             return Ok(None);
         }
         let fold = key_hash ^ (key_hash >> 32);
         let idx = ((fold ^ (fold >> 16)) as usize) & (cap - 1);
-        let mut list = buckets.array_get(idx);
-        while !list.is_scalar() {
-            if eq_key(rt, list.field(0))? {
-                let name: Obj<lean::Name> =
-                    list.field(1).to_owned().downcast().map_err(Trap)?;
-                return Ok(Some(Some(name)));
+        let mut list = buckets.get(idx).expect("bucket");
+        while let lean::AssocListView::Cons(c) = list.view() {
+            if eq_key(rt, c.key())? {
+                return Ok(Some(Some(c.value().to_owned())));
             }
-            list = list.field(2);
+            list = c.tail();
         }
     }
 
@@ -1095,11 +1090,11 @@ fn lookup_core_ext<C: Core, T: lean_rt::verified::Shape>(
     core_st: Ref<'_, lean_rt::view::StRef<lean::CoreState>>,
     slot: fn(&mut Entries) -> &mut Option<Ref<'static>>,
     ext_name: &str,
-    sig: bool,
+    entry_kind: EntryKind,
 ) -> R<Option<Obj<lean_rt::view::Opt<T>>>> {
     let ext = cached_ext(rt, slot, ext_name)?;
     let env = core_st.with_value(rt, |st| st.env().to_owned());
-    match lookup_ext(rt, env.borrow(), ext, name.erase(), sig, false)? {
+    match lookup_ext(rt, env.borrow(), ext, name.erase(), entry_kind, false)? {
         Some(o) => Ok(Some(o.downcast().map_err(Trap)?)),
         None => Ok(None),
     }
@@ -1107,7 +1102,7 @@ fn lookup_core_ext<C: Core, T: lean_rt::verified::Shape>(
 
 lean_rt::prim! {
     fn get_base_decl[C: Core](rt: H<C>) for lean_rt::overrides::LcnfGetBaseDecl => (name, core_ctx, core_st, w) -> Obj<lean::EstOut<Any, Any, lean_rt::view::Opt<lean::LcnfDecl>>> {
-        if let Some(opt) = lookup_core_ext::<C, lean::LcnfDecl>(rt, name.borrow(), core_st, |e| &mut e.base_ext, "Lean.Compiler.LCNF.baseExt", false)? {
+        if let Some(opt) = lookup_core_ext::<C, lean::LcnfDecl>(rt, name.borrow(), core_st, |e| &mut e.base_ext, "Lean.Compiler.LCNF.baseExt", EntryKind::Decl)? {
             return Ok(Obj::<lean::EstOut<Any, Any, lean_rt::view::Opt<lean::LcnfDecl>>>::ok(opt));
         }
         rt.fallback_fn((name, core_ctx, core_st, w))
@@ -1115,7 +1110,7 @@ lean_rt::prim! {
 }
 lean_rt::prim! {
     fn get_base_decl_red_arg[C: Core](rt: H<C>) for lean_rt::overrides::LcnfGetBaseDeclRedArg => (name, core_st, w) -> Obj<lean::EstOut<Any, Any, lean_rt::view::Opt<lean::LcnfDecl>>> {
-        if let Some(opt) = lookup_core_ext::<C, lean::LcnfDecl>(rt, name.borrow(), core_st, |e| &mut e.base_ext, "Lean.Compiler.LCNF.baseExt", false)? {
+        if let Some(opt) = lookup_core_ext::<C, lean::LcnfDecl>(rt, name.borrow(), core_st, |e| &mut e.base_ext, "Lean.Compiler.LCNF.baseExt", EntryKind::Decl)? {
             return Ok(Obj::<lean::EstOut<Any, Any, lean_rt::view::Opt<lean::LcnfDecl>>>::ok(opt));
         }
         rt.fallback_fn((name, core_st, w))
@@ -1123,7 +1118,7 @@ lean_rt::prim! {
 }
 lean_rt::prim! {
     fn get_mono_decl[C: Core](rt: H<C>) for lean_rt::overrides::LcnfGetMonoDecl => (name, core_ctx, core_st, w) -> Obj<lean::EstOut<Any, Any, lean_rt::view::Opt<lean::LcnfDecl>>> {
-        if let Some(opt) = lookup_core_ext::<C, lean::LcnfDecl>(rt, name.borrow(), core_st, |e| &mut e.mono_ext, "Lean.Compiler.LCNF.monoExt", false)? {
+        if let Some(opt) = lookup_core_ext::<C, lean::LcnfDecl>(rt, name.borrow(), core_st, |e| &mut e.mono_ext, "Lean.Compiler.LCNF.monoExt", EntryKind::Decl)? {
             return Ok(Obj::<lean::EstOut<Any, Any, lean_rt::view::Opt<lean::LcnfDecl>>>::ok(opt));
         }
         rt.fallback_fn((name, core_ctx, core_st, w))
@@ -1131,7 +1126,7 @@ lean_rt::prim! {
 }
 lean_rt::prim! {
     fn get_mono_decl_red_arg[C: Core](rt: H<C>) for lean_rt::overrides::LcnfGetMonoDeclRedArg => (name, core_st, w) -> Obj<lean::EstOut<Any, Any, lean_rt::view::Opt<lean::LcnfDecl>>> {
-        if let Some(opt) = lookup_core_ext::<C, lean::LcnfDecl>(rt, name.borrow(), core_st, |e| &mut e.mono_ext, "Lean.Compiler.LCNF.monoExt", false)? {
+        if let Some(opt) = lookup_core_ext::<C, lean::LcnfDecl>(rt, name.borrow(), core_st, |e| &mut e.mono_ext, "Lean.Compiler.LCNF.monoExt", EntryKind::Decl)? {
             return Ok(Obj::<lean::EstOut<Any, Any, lean_rt::view::Opt<lean::LcnfDecl>>>::ok(opt));
         }
         rt.fallback_fn((name, core_st, w))
@@ -1139,7 +1134,7 @@ lean_rt::prim! {
 }
 lean_rt::prim! {
     fn get_impure_sig[C: Core](rt: H<C>) for lean_rt::overrides::LcnfGetImpureSig => (name, core_ctx, core_st, w) -> Obj<lean::EstOut<Any, Any, lean_rt::view::Opt<lean::LcnfSignature>>> {
-        if let Some(opt) = lookup_core_ext::<C, lean::LcnfSignature>(rt, name.borrow(), core_st, |e| &mut e.impure_sig_ext, "Lean.Compiler.LCNF.impureSigExt", true)? {
+        if let Some(opt) = lookup_core_ext::<C, lean::LcnfSignature>(rt, name.borrow(), core_st, |e| &mut e.impure_sig_ext, "Lean.Compiler.LCNF.impureSigExt", EntryKind::Signature)? {
             return Ok(Obj::<lean::EstOut<Any, Any, lean_rt::view::Opt<lean::LcnfSignature>>>::ok(opt));
         }
         rt.fallback_fn((name, core_ctx, core_st, w))
@@ -1147,7 +1142,7 @@ lean_rt::prim! {
 }
 lean_rt::prim! {
     fn get_impure_sig_red_arg[C: Core](rt: H<C>) for lean_rt::overrides::LcnfGetImpureSigRedArg => (name, core_st, w) -> Obj<lean::EstOut<Any, Any, lean_rt::view::Opt<lean::LcnfSignature>>> {
-        if let Some(opt) = lookup_core_ext::<C, lean::LcnfSignature>(rt, name.borrow(), core_st, |e| &mut e.impure_sig_ext, "Lean.Compiler.LCNF.impureSigExt", true)? {
+        if let Some(opt) = lookup_core_ext::<C, lean::LcnfSignature>(rt, name.borrow(), core_st, |e| &mut e.impure_sig_ext, "Lean.Compiler.LCNF.impureSigExt", EntryKind::Signature)? {
             return Ok(Obj::<lean::EstOut<Any, Any, lean_rt::view::Opt<lean::LcnfSignature>>>::ok(opt));
         }
         rt.fallback_fn((name, core_st, w))
@@ -1156,7 +1151,7 @@ lean_rt::prim! {
 lean_rt::prim! {
     fn ir_find_env_decl[C: Core](rt: H<C>) for lean_rt::overrides::IrFindEnvDecl => (env, name) -> Obj<lean_rt::view::Opt<lean::IrDecl>> {
         let ext = cached_ext(rt, |e| &mut e.ir_decl_map_ext, "Lean.IR.declMapExt")?;
-        if let Some(o) = lookup_ext(rt, env.borrow(), ext, name.borrow().erase(), true, true)? {
+        if let Some(o) = lookup_ext(rt, env.borrow(), ext, name.borrow().erase(), EntryKind::IrDecl, true)? {
             return Ok(o.downcast().map_err(Trap)?);
         }
         rt.fallback_fn((env, name))
@@ -1214,25 +1209,128 @@ mod tests {
         names.push((42, c2));
         names.sort_by(|a, b| lean_rt::name::name_quick_cmp(a.1.borrow(), b.1.borrow()));
 
-        // Both signature entries `(name, payload)` and decl entries `((name, payload), body)`.
-        for signature in [true, false] {
+        // All four `EntryKind` variants: `Signature`, `Decl`, `IrDecl` (both `fdecl` and `extern_`), and `SpecEntry`.
+        let dummy_expr = Obj::<lean::Expr>::bvar_impl(0, Obj::<lean_rt::view::Nat>::small(0));
+        let dummy_val = Obj::<lean::LcnfDeclValue>::code(Obj::<lean::LcnfCode>::unreach(dummy_expr.clone()));
+        let dummy_ir_body = Obj::<lean::IrFnBody>::unreachable();
+        let dummy_ir_info = Obj::<lean::IrDeclInfo>::new(
+            Obj::<lean_rt::view::Opt<lean::Name>>::none(),
+            Obj::<lean_rt::view::Nat>::small(0),
+            Obj::<lean_rt::view::Nat>::small(0),
+        );
+        for entry_kind in [
+            EntryKind::Signature,
+            EntryKind::Decl,
+            EntryKind::IrDecl,
+            EntryKind::SpecEntry,
+        ] {
             for count in [0usize, 1, 5, 8, 9, names.len()] {
                 let slice = &names[..count];
                 let arr = Obj::array(slice.iter().map(|&(id, ref n)| {
-                    let sig = Obj::ctor(0, [n.clone(), Obj::scalar(id)], 0);
-                    if signature { sig } else { Obj::ctor(0, [sig, Obj::scalar(id + 100)], 0) }
+                    let typed_name = n.borrow().downcast::<lean::Name>().unwrap().to_owned();
+                    match entry_kind {
+                        EntryKind::Signature | EntryKind::Decl => {
+                            let level_params = Obj::<lean_rt::view::List<lean::Name>>::list_of(
+                                std::iter::once(lean_rt::name::mk_num(Obj::<lean::Name>::anonymous_impl(), id as u64)),
+                            );
+                            let sig = Obj::<lean::LcnfSignature>::new(
+                                typed_name,
+                                level_params,
+                                dummy_expr.clone(),
+                                Obj::empty(),
+                                true,
+                            );
+                            if matches!(entry_kind, EntryKind::Signature) {
+                                sig.erase()
+                            } else {
+                                Obj::<lean::LcnfDecl>::new(
+                                    sig,
+                                    dummy_val.clone(),
+                                    false,
+                                    Obj::<lean_rt::view::Opt<lean::LcnfInlineAttributeKind>>::none(),
+                                )
+                                .erase()
+                            }
+                        }
+                        EntryKind::IrDecl => {
+                            let params = Obj::array_of(std::iter::once(Obj::<lean::IrParam>::new(
+                                Obj::<lean_rt::view::Nat>::small(id),
+                                false,
+                                Obj::<lean::IrType>::uint8(),
+                            )));
+                            if id % 2 == 0 {
+                                Obj::<lean::IrDecl>::fdecl(
+                                    typed_name,
+                                    params,
+                                    Obj::<lean::IrType>::uint8(),
+                                    dummy_ir_body.clone(),
+                                    dummy_ir_info.clone(),
+                                )
+                                .erase()
+                            } else {
+                                Obj::<lean::IrDecl>::extern_(
+                                    typed_name,
+                                    params,
+                                    Obj::<lean::IrType>::uint8(),
+                                    Obj::<lean_rt::view::List<Any>>::list_of(std::iter::empty()),
+                                )
+                                .erase()
+                            }
+                        }
+                        EntryKind::SpecEntry => Obj::<lean::LcnfSpecEntry>::new(
+                            typed_name,
+                            Obj::empty(),
+                            id % 2 == 1,
+                        )
+                        .erase(),
+                    }
                 }));
                 for &(id, ref n) in slice {
-                    let found = Entries::find_sorted(arr.borrow(), n.borrow(), signature)
-                        .unwrap_or_else(|| panic!("missing id={id} count={count} sig={signature}"));
-                    let got_sig = if signature { found.borrow() } else { found.borrow().field(0) };
-                    assert_eq!(got_sig.field(1).unbox(), id);
+                    let found = Entries::find_sorted(arr.borrow(), n.borrow(), entry_kind)
+                        .unwrap_or_else(|| panic!("missing id={id} count={count}"));
+                    match entry_kind {
+                        EntryKind::Signature | EntryKind::Decl => {
+                            let got_sig = match entry_kind {
+                                EntryKind::Signature => found.borrow().downcast::<lean::LcnfSignature>().unwrap(),
+                                EntryKind::Decl => found.borrow().downcast::<lean::LcnfDecl>().unwrap().to_signature(),
+                                _ => unreachable!(),
+                            };
+                            let head = got_sig.level_params().uncons().unwrap().0;
+                            let got_id = match head.view() {
+                                lean::NameView::Num(u) => u.i().small().unwrap(),
+                                _ => panic!("expected numeric tag"),
+                            };
+                            assert_eq!(got_id, id);
+                        }
+                        EntryKind::IrDecl => {
+                            let decl = found.borrow().downcast::<lean::IrDecl>().unwrap();
+                            let params = match decl.view() {
+                                lean::IrDeclView::Fdecl(d) => {
+                                    assert_eq!(id % 2, 0);
+                                    d.xs()
+                                }
+                                lean::IrDeclView::Extern(e) => {
+                                    assert_eq!(id % 2, 1);
+                                    e.xs()
+                                }
+                            };
+                            assert_eq!(params.get(0).unwrap().x().small(), Some(id));
+                        }
+                        EntryKind::SpecEntry => {
+                            let se = found.borrow().downcast::<lean::LcnfSpecEntry>().unwrap();
+                            assert_eq!(se.already_specialized(), id % 2 == 1);
+                            assert!(lean_rt::name::eq(
+                                se.decl_name(),
+                                n.borrow().downcast::<lean::Name>().unwrap()
+                            ));
+                        }
+                    }
                 }
                 for absent in ["absent_a", "decl_99", "zzz"] {
                     let miss = mk_name(&["Test", "Mod", absent]);
                     assert!(
-                        Entries::find_sorted(arr.borrow(), miss.borrow(), signature).is_none(),
-                        "unexpected hit for {absent} count={count} sig={signature}"
+                        Entries::find_sorted(arr.borrow(), miss.borrow(), entry_kind).is_none(),
+                        "unexpected hit for {absent} count={count}"
                     );
                 }
             }
@@ -1499,8 +1597,8 @@ mod tests {
     }
 }
 
-fn declaration<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> { lookup(rt, a, false) }
-fn signature<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> { lookup(rt, a, true) }
+fn declaration<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> { lookup(rt, a, EntryKind::Decl) }
+fn signature<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> { lookup(rt, a, EntryKind::Signature) }
 
 lean_rt::prim! {
     /// `hasNeverExtractAttribute (env) (n)`, and its `visit`.
@@ -1511,20 +1609,36 @@ lean_rt::prim! {
 
 /// `hasNeverExtractAttribute` of `env` and `name` (both borrowed) checks the name, then its prefixes while the name
 /// is internal. The first internal component bounds that walk, including its parent as the last candidate.
-pub(in crate::elab::lean_meta) fn has_never_extract<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, mut name: Ref<'_>) -> R<bool> {
+pub(in crate::elab::lean_meta) fn has_never_extract<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>) -> R<bool> {
+    let mut name = name.downcast::<lean::Name>().map_err(Trap)?;
     let mut stop = name;
     let mut prefix = name;
-    while !prefix.is_scalar() {
-        let parent = prefix.field(0);
-        if prefix.tag() == 1 && prefix.field(1).bytes().first() == Some(&b'_') { stop = parent; }
-        prefix = parent;
+    loop {
+        match prefix.view() {
+            lean::NameView::Anonymous => break,
+            lean::NameView::Str(s) => {
+                let parent = s.pre();
+                if s.str().bytes().first() == Some(&b'_') {
+                    stop = parent;
+                }
+                prefix = parent;
+            }
+            lean::NameView::Num(u) => prefix = u.pre(),
+        }
     }
     let attribute = lean_rt::calls::never_extract_attr(rt)?;
     loop {
-        let n = name.downcast::<lean::Name>().map_err(Trap)?.to_owned();
-        if lean_rt::calls::has_tag(rt, attribute.borrow(), env.to_owned(), n)? { return Ok(true); }
-        if name.same(stop) { return Ok(false); }
-        name = name.field(0);
+        if lean_rt::calls::has_tag(rt, attribute.borrow(), env.to_owned(), name.to_owned())? {
+            return Ok(true);
+        }
+        if name.same(stop) {
+            return Ok(false);
+        }
+        name = match name.view() {
+            lean::NameView::Str(s) => s.pre(),
+            lean::NameView::Num(u) => u.pre(),
+            lean::NameView::Anonymous => return Ok(false),
+        };
     }
 }
 
@@ -1536,11 +1650,16 @@ fn run_worklist<C: Core>(rt: &mut Rt<H<C>>, args: &[u64], entry: &str) -> R<u64>
         None => lean_rt::typed::Value::Scalar(w),
     }).collect();
     let out = rt.call_values(f, values)?;
-    if out.borrow().tag() != 0 { return Ok(out.into_raw() as u64); }
-    let result = out.borrow().field(0);
-    if result.is_scalar() { return rt.fallback(args); }
-    let value = result.field(0).to_owned();
-    Ok(Obj::ctor(0, [value], 0).into_raw() as u64)
+    let typed = out.borrow().downcast::<lean::EstOut<Any, Any, lean_rt::view::Opt<Any>>>().map_err(Trap)?;
+    match typed.view() {
+        lean::EstOutView::Error(_) => Ok(out.into_raw() as u64),
+        lean::EstOutView::Ok(ok) => match ok.field0().get() {
+            None => rt.fallback(args),
+            Some(value) => Ok(lean_rt::typed::Give::give(Obj::<lean::EstOut<Any, Any, Any>>::ok(
+                value.to_owned(),
+            ))),
+        },
+    }
 }
 
 fn branch_worklist<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
