@@ -1,0 +1,56 @@
+4:22-4:37: info: [tactic for h, open 0, in (some t1)]
+4:22-4:37: info: true
+5:22-5:48: info: [tactic, open 0, in (some t2)]
+5:22-5:48: info: true
+6:17-6:36: info: [tactic for h of Auto, open 0, in (some t3)]
+6:17-6:36: info: true
+8:29-8:58: info: [tactic, open 1, in (some t4), tactic, open 1, in (some t4)]
+8:29-8:58: info: true
+9:27-9:53: info: [tactic, open 0, in (some t5)]
+9:27-9:53: info: true
+10:22-10:41: info: []
+10:22-10:41: info: true
+12:22-12:53: info: took 1
+13:22-13:74: info: took 1
+14:22-14:65: info: took 1
+16:22-16:35: info: assigned: false
+17:22-17:37: info: assigned: false
+18:42-18:84: info: assigned: false
+18:42-18:84: info: assigned: false
+19:22-19:37: info: assigned: false
+19:33-19:36: error: Tactic `rfl` failed: The left-hand side
+  1
+is not definitionally equal to the right-hand side
+  2
+
+⊢ 1 = 2
+21:39-21:40: error: don't know how to synthesize placeholder
+context:
+⊢ Type
+21:21-21:42: info: stuck
+22:75-22:76: error: don't know how to synthesize placeholder
+context:
+x✝ : Option Nat
+⊢ Type
+22:21-22:89: info: stuck
+23:59-23:60: error: don't know how to synthesize placeholder
+context:
+y : Nat
+⊢ Type
+23:21-23:73: info: stuck
+24:64-24:65: error: don't know how to synthesize placeholder
+context:
+x : Nat
+⊢ Type
+24:28-24:68: info: stuck
+26:22-26:37: info: took 1, assigned: [false]
+26:8-26:10: warning: declaration uses `sorry`
+27:30-27:53: info: took 2, assigned: [false, false]
+27:8-27:10: warning: declaration uses `sorry`
+28:22-28:36: info: assigned: [true]
+29:16-29:48: info: 2
+30:22-30:57: info: (2, 5)
+31:22-31:37: info: assigned: [false], pending: 1
+31:22-31:37: info: true, assigned: [false], pending: 1
+31:22-31:37: info: assigned: [true]
+35:23-35:55: info: 2

@@ -109,6 +109,8 @@ struct FrameSettings {
     opens: Obj<lean_rt::view::List<lean::OpenDecl>>,
     max_rec_depth: Option<u64>,
     init_heartbeats: u64,
+    cancellation: Option<Rc<super::Cancellation>>,
+    records_info: bool,
     suppress_elab_errors: bool,
     /// Whether deprecated declarations are reported, and only the ones the user wrote.
     check_deprecated: (bool, bool),
@@ -120,9 +122,14 @@ impl PartialEq for FrameSettings {
             (Some(a), Some(b)) => a.borrow().same(b.borrow()),
             (a, b) => a.is_none() && b.is_none(),
         };
+        let same_cancellation = match (&self.cancellation, &o.cancellation) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
         same_user && self.cfg == o.cfg && self.config_key == o.config_key && self.options.borrow().same(o.options.borrow())
             && self.main_module == o.main_module && self.namespace == o.namespace && self.opens.borrow().same(o.opens.borrow())
             && self.max_rec_depth == o.max_rec_depth && self.init_heartbeats == o.init_heartbeats
+            && same_cancellation && self.records_info == o.records_info
             && self.suppress_elab_errors == o.suppress_elab_errors && self.check_deprecated == o.check_deprecated
     }
 }
@@ -1878,7 +1885,8 @@ fn frame_settings<C: Core>(rt: &mut Rt<H<C>>, ctx: &SimpCtx) -> R<FrameSettings>
     Ok(FrameSettings {
         cfg: ctx.cfg, user_config: ctx.user_config.as_ref().map(|o| o.0.clone()), config_key: e.m.meta_config_key(), options,
         main_module: crate::elab::hygiene::quot_context(e.main_module()), namespace: e.command.scope.ns, opens,
-        max_rec_depth: e.m.recursion_depth().limit, init_heartbeats: e.m.hb_core_init(), suppress_elab_errors: e.suppress_elab_errors,
+        max_rec_depth: e.m.recursion_depth().limit, init_heartbeats: e.m.hb_core_init(), cancellation: e.m.cancellation().cloned(),
+        records_info: e.info.enabled, suppress_elab_errors: e.suppress_elab_errors,
         check_deprecated: (e.check_deprecated != crate::elab::DeprecationCheck::None, e.check_deprecated == crate::elab::DeprecationCheck::UserWritten),
     })
 }

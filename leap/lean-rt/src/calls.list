@@ -170,6 +170,7 @@ Leap.registerNativeLetRecs as register_native_let_recs
 Leap.throwUnknownFVarId as throw_unknown_fvar_id
 Leap.throwUnknownConst as throw_unknown_const
 Leap.throwInterrupt as throw_interrupt
+Leap.interruptException as interrupt_exception
 Leap.throwIncorrectLevels as throw_incorrect_levels
 Leap.throwHeartbeats as throw_heartbeats
 Leap.recordUnfoldAxiomOf as record_unfold_axiom_of

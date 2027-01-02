@@ -381,8 +381,23 @@ pub type Pending = im::Vector<u32>;
 pub type PersistentMap<K, V> = im::HashMap<K, V, rustc_hash::FxBuildHasher>;
 pub type PersistentSet<K> = im::HashSet<K, rustc_hash::FxBuildHasher>;
 pub type Synth = im::HashMap<u32, SynthKind, std::hash::BuildHasherDefault<rustc_hash::FxHasher>>;
-/// The reference each synthetic metavariable was registered at (`SyntheticMVarDecl.stx`).
-pub type SynthRefs = im::HashMap<u32, Syntax, std::hash::BuildHasherDefault<rustc_hash::FxHasher>>;
+/// Each synthetic metavariable's registration.
+pub type SynthRefs = im::HashMap<u32, Registration, std::hash::BuildHasherDefault<rustc_hash::FxHasher>>;
+
+/// How a synthetic metavariable was registered: its reference (`SyntheticMVarDecl.stx`), and the entry that Lean code has of it.
+#[derive(Clone)]
+pub struct Registration {
+    pub stx: Syntax,
+    pub(super) handed: Option<Handed>,
+}
+
+/// The `SyntheticMVarDecl` of a native metavariable in the term state of Lean code (a `Term.State` reference). While that state has the same
+/// entry and lists the metavariable as pending, Lean code left it to the native elaborator.
+#[derive(Clone)]
+pub(super) struct Handed {
+    pub state: lean_rt::obj::Obj,
+    pub decl: lean_rt::obj::Obj,
+}
 /// Lean 4.37's `Term.State.stuckTCMVars`: pending TC mvar -> (blocking expr mvars, blocking level mvars).
 pub type StuckTCMVars = im::HashMap<u32, std::rc::Rc<(Vec<u32>, Vec<u32>)>, std::hash::BuildHasherDefault<rustc_hash::FxHasher>>;
 
@@ -1840,7 +1855,19 @@ impl<C: Core> Elab<C> {
         self.pending.push_back(m);
         self.synth.insert(m, k);
         let r = self.get_ref().clone();
-        self.synth_refs.insert(m, r);
+        self.synth_refs.insert(m, Registration { stx: r, handed: None });
+    }
+
+    /// The reference synthetic metavariable `id` was registered at.
+    pub(super) fn synth_ref(&self, id: u32) -> Syntax {
+        self.synth_refs.get(&id).map_or_else(Syntax::missing, |r| r.stx.clone())
+    }
+
+    /// Forget the pending metavariable `id`, which Lean code took off its list.
+    pub(super) fn withdraw(&mut self, id: u32) {
+        self.pending.retain(|&p| p != id);
+        self.synth.remove(&id);
+        self.synth_refs.remove(&id);
     }
 
     pub(super) fn register_instance_mvar(&mut self, id: u32, note: Option<crate::meta::InstanceNote>) {
@@ -2008,7 +2035,7 @@ impl<C: Core> Elab<C> {
                     return Ok(false);
                 }
                 // `synthesizePendingInstMVar`: a failure is logged, and the problem is done.
-                let reference = self.synth_refs.get(&id).cloned().unwrap_or_else(Syntax::missing);
+                let reference = self.synth_ref(id);
                 let result = self.with_ref(&reference, |me| {
                     let saved = me.m.lctx();
                     me.m.set_lctx(me.m.mdecl(id).lctx);
@@ -2037,7 +2064,7 @@ impl<C: Core> Elab<C> {
                     if self.m.with_transparency(T::Default, |m| m.is_def_eq(et, expected))? {
                         return Ok(self.assign_checked(id, e));
                     }
-                    let reference = self.synth_refs.get(&id).cloned().unwrap_or_else(Syntax::missing);
+                    let reference = self.synth_ref(id);
                     match self.with_ref(&reference, |me| me.coerce_with_info(e, expected))? {
                         Some(c) => Ok(self.assign_checked(id, c)),
                         None => Ok(false),
@@ -2109,7 +2136,7 @@ impl<C: Core> Elab<C> {
         // Lean's `pendingMVars` lists the latest first.
         let mut problems: Vec<u32> = std::mem::take(&mut self.pending).into_iter().rev().filter(|id| self.synth.contains_key(id)).collect();
         let range = |me: &Self, id: u32| {
-            let r = me.synth_refs.get(&id)?;
+            let r = &me.synth_refs.get(&id)?.stx;
             Some((r.tail_end()? - r.head_pos()?, r.head_pos()?))
         };
         let is_tc = |me: &Self, id: u32| matches!(me.synth.get(&id), Some(SynthKind::TypeClass { .. }));
@@ -2129,7 +2156,7 @@ impl<C: Core> Elab<C> {
             }
         });
         for id in problems {
-            let r = self.synth_refs.get(&id).cloned().unwrap_or_else(Syntax::missing);
+            let r = self.synth_ref(id);
             self.with_ref(&r, |me| me.report_stuck_synthetic_mvar(id, ignore_stuck_tc))?;
         }
         Ok(())

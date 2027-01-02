@@ -226,6 +226,8 @@ pub struct MetaHost<C: Core> {
     info_conv: Option<Box<info::Conv>>,
     /// Reusable scratch elaborators for `custom_can_unfold` callbacks (one per nesting depth).
     can_unfold_elabs: std::rc::Rc<std::cell::RefCell<Vec<Box<Elab<C>>>>>,
+    /// The exception of `throwInterruptException`, once one was needed.
+    interrupt: Option<InternalException>,
     /// Metavariable contexts made by info tree conversion, while Lean code can still read them.
     frozen_mctxs: info::FrozenContexts,
     /// Cross-call instantiation cache for the active non-frozen `MetavarContext`.
@@ -809,6 +811,7 @@ impl<C: Core> TaskContext<C> {
             info_elaborators: _,
             boxed_fn_cache: _,
             can_unfold_elabs: _,
+            interrupt: _,
             frozen_mctxs: _,
             info_projection: _,
             info_history: _,
@@ -1129,6 +1132,7 @@ impl<C: Core> SavedScopeHost<C> {
             // --- Caches checked by immutable object key, stamp, or configuration ---
             info_elaborators_key: _,
             info_elaborators: _,
+            interrupt: _,
             can_unfold_elabs: _, // pooled scratch elaborators whose `ElabContext` is overwritten on every pop
             frozen_mctxs: _, // arena of frozen MetavarContexts indexed by handle
             live_inst_cache: _, // keyed by mvar context pointer + revision
@@ -2535,6 +2539,18 @@ impl std::fmt::Debug for InternalException {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.name) }
 }
 
+/// The cancel token of the Lean code the native elaborator runs for (`Core.Context.cancelTk?`), and the exception of `throwInterruptException`.
+pub struct Cancellation {
+    token: Obj<lean_rt::views::IOCancelToken>,
+    interrupt: InternalException,
+}
+
+impl Cancellation {
+    /// `IO.CancelToken.isSet`.
+    pub fn is_set(&self) -> bool { self.token.borrow().set_ref().get_owned().borrow().obj_tag() != 0 }
+    pub fn interrupt(&self) -> crate::meta::Ex { crate::meta::Runtime::interrupt(self.interrupt.clone()).raise() }
+}
+
 /// The entries of a `KeyedDeclsAttribute` (a `ScopedEnvExtension` of `OLeanEntry { key, declName }`:
 /// `Entry.global e` or `Entry.scoped ns e`), over all modules in import order: the declaration, and the
 /// namespace a scoped one needs active.
@@ -3748,6 +3764,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         boxed_fn_cache: FxHashMap::default(),
         info_conv: None,
         can_unfold_elabs: Default::default(),
+        interrupt: None,
         frozen_mctxs: Default::default(),
         live_inst_cache: None,
         direct_inst_cache: Default::default(),
@@ -4915,7 +4932,10 @@ impl<C: Core> Meta<C> {
             }
         }
         let epoch0 = rt.host.exts.newest_epoch();
-        let spec = frame::current_scope_spec(rt, frame::FrameIn { lctx: c, roots: &roots, ref_stx: stx.clone(), command: false }).map_err(tr)?;
+        // `withRef stx`, which keeps the outer reference for syntax without a position (a continuation's node).
+        let reference = rt.elab().get_ref().clone();
+        let reference = syntax::to_lean_owned(&mut rt.host, &reference);
+        let spec = frame::current_scope_spec(rt, frame::FrameIn { lctx: c, roots: &roots, ref_stx: reference, command: false }).map_err(tr)?;
         let expected = match expected {
             None => Obj::none(),
             Some(t) => Obj::some(boundary::lean_expr(&mut rt.host, t)),
@@ -4923,13 +4943,13 @@ impl<C: Core> Meta<C> {
         let env0 = env::State::of(spec.borrow().env());
         let roots = rt.host.term_states.roots();
         let r = layers::in_lean_frame(rt, |rt| lean_rt::calls::run_term(rt, spec, elab_fn, stx, expected, lean_rt::typed::Erased));
-        boundary::end_term_state_roots(rt, roots);
+        let kept = boundary::end_term_state_roots(rt, roots);
         let r = r.map_err(|t| crate::meta::Ex::error(trap_message(rt, t)))?;
         let mut ran = frame::finish(rt, &env0, r, epoch0).map_err(tr)?;
         ran.check()?;
         let term = ran.value().erase();
         // The synthetic metavariables it left pending become the caller's, as in Lean's one term state.
-        register_pending(rt, ran.out.borrow().pending()).map_err(tr)?;
+        register_pending(rt, ran.out.borrow().pending(), &kept).map_err(tr)?;
         let e = handles::to_expr_here(&mut rt.host, term).map_err(tr)?;
         Ok(e)
     }
@@ -5000,8 +5020,9 @@ impl<C: Core> Meta<C> {
 }
 
 /// Register the synthetic metavariables `pending` as the engine's, those still unassigned,
-/// returning the native metavariable IDs that were taken from `pending`.
-pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'_, lean_rt::view::Array<lean_rt::views::PendingOut>>) -> lean_rt::interp::R<Vec<u32>> {
+/// returning the native metavariable IDs that were taken from `pending`. Those of `kept` are the engine's own, as Lean code left them
+/// (`boundary::settle_handed`).
+pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'_, lean_rt::view::Array<lean_rt::views::PendingOut>>, kept: &rustc_hash::FxHashSet<u32>) -> lean_rt::interp::R<Vec<u32>> {
     use lean_rt::views::{PendingOutView, TacticMVarKindView};
     let mut taken = Vec::with_capacity(pending.len());
     for p in pending.iter() {
@@ -5016,7 +5037,7 @@ pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'
         let e = rt.elab();
         let crate::expr::E::MVar(id) = e.m.st_ref().get(mv) else { continue };
         taken.push(id);
-        if e.m.is_assigned(id) && !matches!(view, PendingOutView::TypeClass(_)) {
+        if kept.contains(&id) || e.m.is_assigned(id) && !matches!(view, PendingOutView::TypeClass(_)) {
             continue;
         }
         let mut reference = None;
@@ -5060,16 +5081,14 @@ pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'
         };
         let elab = rt.elab();
         if elab.pending.contains(&id) {
-            if !matches!(&kind, crate::elab::SynthKind::TypeClass { note: None }) {
-                elab.synth.insert(id, kind);
-                if let Some(reference) = reference {
-                    elab.synth_refs.insert(id, reference);
-                }
+            elab.synth.insert(id, kind);
+            if let Some(reference) = reference {
+                elab.synth_refs.insert(id, crate::elab::Registration { stx: reference, handed: None });
             }
         } else {
             elab.register(id, kind);
             if let Some(reference) = reference {
-                elab.synth_refs.insert(id, reference);
+                elab.synth_refs.insert(id, crate::elab::Registration { stx: reference, handed: None });
             }
         }
     }
@@ -5663,14 +5682,17 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
     }
     rt.elab().hold_realizations(&held);
     // A name whose later installation left: the module's constant is the earlier one the environment has again, and
-    // the later one's entry leaves the module's constants.
+    // the entries of the others, later ones and those of other branches, leave the module's constants.
     env::note_code_left(rt, &dropped.superseded.iter().map(|&(n, _)| n).collect::<Vec<_>>());
     for (n, kept) in dropped.superseded {
-        if !rt.elab().m.repoint_const(n, kept)? { continue }
+        let later = rt.elab().m.repoint_const(n, kept)?;
         let consts = &mut rt.elab().effects.consts;
-        if let Some(last) = consts.iter().rposition(|c| c.name == n) {
-            consts.remove(last);
-        }
+        let mut left = consts.iter().filter(|c| c.name == n).count();
+        consts.retain(|c| {
+            if c.name != n { return true; }
+            left -= 1;
+            left == later
+        });
     }
     forget_dropped(rt, dropped.gone)?;
     Ok(rolled_back)
@@ -5923,6 +5945,7 @@ fn prepare_module_header<C: Core>(rt: &mut Rt<MetaHost<C>>, module: crate::name:
     rt.host.info_elaborators.clear();
     rt.host.boxed_fn_cache.clear();
     rt.host.can_unfold_elabs.borrow_mut().clear();
+    rt.host.interrupt = None;
     rt.host.section_vars = None;
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
@@ -6025,6 +6048,7 @@ pub fn begin_stand_in_module<C: Core>(
     rt.host.info_elaborators.clear();
     rt.host.boxed_fn_cache.clear();
     rt.host.can_unfold_elabs.borrow_mut().clear();
+    rt.host.interrupt = None;
     rt.host.section_vars = None;
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();

@@ -810,11 +810,17 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
     let layer = engine.then(|| super::layers::enter(rt));
     let depth = super::boundary::core_recursion_depth(ctx);
     let budget = super::boundary::core_heartbeat_budget(ctx);
+    let cancellation = super::boundary::cancellation(rt, ctx.to_cold().cancel_tk())?;
+    let records_info = csref.with_value(rt, |st| st.info_state().enabled());
     let run = |rt: &mut Rt<MetaHost<C>>| with_native(rt, opts, |rt| {
         let elab = rt.elab();
         let outer_depth = elab.m.replace_recursion_depth(depth);
         let outer_budget = elab.m.replace_core_budget(budget);
+        let outer_cancellation = elab.m.replace_cancellation(cancellation);
+        let outer_info = std::mem::replace(&mut elab.info.enabled, records_info);
         let result = f(rt);
+        rt.elab().info.enabled = outer_info;
+        rt.elab().m.replace_cancellation(outer_cancellation);
         rt.elab().m.replace_core_budget(outer_budget);
         rt.elab().m.replace_recursion_depth(outer_depth);
         result

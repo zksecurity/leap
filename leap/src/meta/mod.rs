@@ -1644,6 +1644,7 @@ pub struct TaskRegisters {
     hb: Heartbeats,
     defeq_depth: usize,
     recursion_depth: crate::core::RecursionDepth,
+    cancellation: Option<std::rc::Rc<crate::elab::lean_meta::Cancellation>>,
     track: bool,
     exporting: bool,
     synth_pending_depth: u32,
@@ -2026,6 +2027,8 @@ pub struct Meta {
     pub defeq_depth: usize,
     /// Lean's `currRecDepth` of the engine's `isDefEq` and `inferType` (`withIncRecDepth`).
     pub(crate) recursion_depth: crate::core::RecursionDepth,
+    /// The cancel token of the Lean code the engine runs for, which its limit checks read.
+    pub(crate) cancellation: Option<std::rc::Rc<crate::elab::lean_meta::Cancellation>>,
     /// Whether to record the metavariables whose assignment, delayed assignment or kind changes, and
     /// the level metavariables whose assignment changes, in `dirty_m` and `dirty_l`.
     pub track: bool,
@@ -2175,9 +2178,19 @@ impl FoundSet {
 }
 
 impl Meta {
-    /// Lean's `withIncRecDepth`: `f` one level deeper, or the `maxRecDepth` error at the limit.
+    /// Lean's `checkInterrupted`.
+    #[inline]
+    pub(crate) fn check_interrupted(&self) -> R<()> {
+        match &self.cancellation {
+            Some(c) if c.is_set() => Err(c.interrupt()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Lean's `withIncRecDepth`, which checks for an interrupt: `f` one level deeper, or the `maxRecDepth` error at the limit.
     #[inline]
     pub fn with_inc_rec_depth<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        self.check_interrupted()?;
         self.recursion_depth.enter(self.opts.max_rec_depth)?;
         let r = f(self);
         self.recursion_depth.current -= 1;
@@ -2357,6 +2370,7 @@ impl Meta {
             trace_tc_stats: TRACE_FLAGS.2,
             defeq_depth: 0,
             recursion_depth: Default::default(),
+            cancellation: None,
             track: false,
             dirty_m: Vec::new(),
             dirty_l: Vec::new(),
@@ -5043,6 +5057,7 @@ impl Meta {
             hb: Heartbeats { core_init: self.hb.core_init, synth_init: self.hb.synth_init, timeout: None, units: crate::units::cost(), remainder: 0 },
             defeq_depth: 0,
             recursion_depth: self.recursion_depth,
+            cancellation: None,
             track: self.track,
             exporting: self.exporting,
             synth_pending_depth: self.synth.pending_depth,
@@ -5055,7 +5070,7 @@ impl Meta {
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(swap(&mut self.$f, &mut r.$f);)* } }
         fields!(lctx, depth, native_mctx_scopes, level_assign_depth, transparency, eta_struct, zeta_delta, zeta_delta_set,
             config_stash, zeta_tracked, whnf_let_mvar, defeq_elsewhere, infer_dep_mvar, infer_dep_alias, cache_infer_type, reduction_diagnostics, at_matcher, can_unfold_custom, can_unfold_id, lean_fresh,
-            mvars_to_abstract, cfg, opts, hb, defeq_depth, recursion_depth, track, exporting);
+            mvars_to_abstract, cfg, opts, hb, defeq_depth, recursion_depth, cancellation, track, exporting);
         swap(&mut self.synth.pending_depth, &mut r.synth_pending_depth);
     }
 
