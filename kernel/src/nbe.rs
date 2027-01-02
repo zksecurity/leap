@@ -567,6 +567,9 @@ pub(crate) struct Store {
     /// Keep the mark with the store, including across clears that retain
     /// signatures or native decisions.
     pub(crate) speculative: bool,
+    /// This store has seen a scoped retry or an optional numeral refusal.
+    /// Later jobs can observe its choices even after a successful check.
+    pub(crate) diverged: bool,
     pub(crate) proof_eta: ProofEta,
     /// Peak capacity of discarded passes, charged at job completion.
     discarded_peak: usize,
@@ -675,6 +678,7 @@ impl Default for Store {
             complete_envs: Default::default(),
             sparse_bytes: 0,
             speculative: false,
+            diverged: false,
             proof_eta: ProofEta::Ordinary,
             discarded_peak: 0,
             wide: None,
@@ -760,6 +764,7 @@ impl Store {
             complete_envs,
             sparse_bytes,
             speculative: _,
+            diverged: _,
             proof_eta: _,
             discarded_peak,
             wide,
@@ -882,6 +887,7 @@ impl Store {
         *self = Self {
             seed: self.seed.take(),
             speculative: self.speculative,
+            diverged: self.diverged,
             proof_eta: self.proof_eta,
             native: std::mem::take(&mut self.native),
             signatures: std::mem::take(&mut self.signatures),
@@ -897,6 +903,7 @@ impl Store {
         *self = Self {
             seed: self.seed.take(),
             speculative: self.speculative,
+            diverged: self.diverged,
             proof_eta: self.proof_eta,
             native: std::mem::take(&mut self.native),
             verdict_known: self.verdict_known,
@@ -1037,6 +1044,7 @@ impl Store {
             complete_envs,
             sparse_bytes,
             speculative: _,
+            diverged: _,
             proof_eta: _,
             discarded_peak: _,
             wide: _,
@@ -1183,6 +1191,7 @@ impl Store {
             complete_envs,
             sparse_bytes,
             speculative: _,
+            diverged: _,
             proof_eta: _,
             discarded_peak: _,
             wide: _,
@@ -1437,6 +1446,17 @@ enum SpineSearch {
     Bounded,
     Exhausted,
     Full,
+    /// A single argument retry. All nested comparisons share its allowance.
+    Scoped,
+}
+
+#[derive(Clone, Copy)]
+enum ProbeAbort {
+    Cycle,
+    Refused,
+    /// The refusal crossed an optional comparison which a retry can abandon locally.
+    NestedRefusal,
+    NativeRange,
 }
 
 pub(crate) struct Engine<'a> {
@@ -1506,8 +1526,8 @@ pub(crate) struct Engine<'a> {
     /// Remaining conversion and reduction steps of the current argument
     /// probe.
     probe: Option<u32>,
-    /// Whether the current probe abandoned reduction due to a cycle or its step limit.
-    aborted: bool,
+    /// Why reduction is unwinding to the enclosing probe.
+    aborted: Option<ProbeAbort>,
     /// The failure payload recorded by the most recent `Err(Fail)` return.
     failure: Option<Failure>,
 }
@@ -2111,7 +2131,7 @@ impl<'a> Engine<'a> {
             spine_search: SpineSearch::Bounded,
             retry: None,
             probe: None,
-            aborted: false,
+            aborted: None,
             failure: None,
         }
     }
@@ -2326,12 +2346,31 @@ impl<'a> Engine<'a> {
         ))
     }
 
+    /// Only a computed numeral can abandon an optional comparison. Literal
+    /// validation and a mandatory reduction retain their normal errors.
+    #[cold]
+    fn native_range(&mut self) {
+        if self.config.scoped && self.probe.is_some() {
+            self.s.diverged = true;
+            self.aborted = Some(ProbeAbort::NativeRange);
+        }
+    }
+
+    #[cold]
+    fn oversized_result(&mut self) -> Fail {
+        self.native_range();
+        self.oversized_nat()
+    }
+
     fn native_count(&mut self, n: &BigUint, op: &str) -> Result<u32> {
         match n.to_u32() {
             Some(v) => Ok(v),
-            None => Err(self.fail(Error::Unsupported(
-                format!("the kernel refused to evaluate `{op}` because its second argument does not fit in a 32-bit unsigned integer").as_str().into(),
-            ))),
+            None => {
+                self.native_range();
+                Err(self.fail(Error::Unsupported(
+                    format!("the kernel refused to evaluate `{op}` because its second argument does not fit in a 32-bit unsigned integer").as_str().into(),
+                )))
+            }
         }
     }
 
@@ -4448,7 +4487,7 @@ impl<'a> Engine<'a> {
             if let Some(n) = self.view().nat_value(v) {
                 let result = n + succs;
                 if succs != 0 && numeral_bytes(&result) > self.config.nat_max_size {
-                    return Err(self.oversized_nat());
+                    return Err(self.oversized_result());
                 }
                 break Some(result);
             }
@@ -4457,7 +4496,7 @@ impl<'a> Engine<'a> {
             };
             if Some(c) == self.known.nat_zero && sp == 0 {
                 if succs != 0 && self.config.nat_max_size < 8 {
-                    return Err(self.oversized_nat());
+                    return Err(self.oversized_result());
                 }
                 break Some(BigUint::from(succs));
             }
@@ -4609,7 +4648,7 @@ impl<'a> Engine<'a> {
                 Some(r) if matches!(self.view().val(r), Val::Neutral(..)) => {
                     if r == tortoise {
                         if self.probe.is_some() {
-                            self.aborted = true;
+                            self.aborted = Some(ProbeAbort::Cycle);
                             return Err(self.fail(Error::Unsupported(
                                 "non-terminating weak-head reduction".into(),
                             )));
@@ -4722,7 +4761,7 @@ impl<'a> Engine<'a> {
                 if matches!(self.spine_search, SpineSearch::Bounded) {
                     self.spine_search = SpineSearch::Exhausted;
                 }
-                self.aborted = true;
+                self.aborted = Some(ProbeAbort::Refused);
                 return Err(self.fail(Error::Unsupported("argument probe exhausted".into())));
             }
             self.probe = Some(left - 1);
@@ -4892,7 +4931,7 @@ impl<'a> Engine<'a> {
             // argument comparison.
             self.spine_search = search;
             self.probe = None;
-            if std::mem::take(&mut self.aborted) {
+            if self.aborted.take().is_some() {
                 self.failure = None;
                 return Ok(None);
             }
@@ -4941,6 +4980,7 @@ impl<'a> Engine<'a> {
                 let e = self.native_count(&b, "Nat.pow")?;
                 // `a^e` has at most `bytes(a) * e` bytes; `a <= 1` gives 0 or 1.
                 if a > BigUint::one() && e != 0 && numeral_bytes(&a) > self.config.nat_max_size / u64::from(e) {
+                    self.native_range();
                     return Err(self.fail(Error::Unsupported(
                         "the kernel refused to evaluate `Nat.pow` because the result would exceed the maximum numeral size; increase the LEAN_NAT_MAX_SIZE environment variable to allow it".into(),
                     )));
@@ -4953,7 +4993,7 @@ impl<'a> Engine<'a> {
                 } else {
                     let e = self.native_count(&b, "Nat.shiftLeft")?;
                     if numeral_bytes(&a) + u64::from(e) / 8 + 1 > self.config.nat_max_size {
-                        return Err(self.oversized_nat());
+                        return Err(self.oversized_result());
                     }
                     a << e
                 }
@@ -4961,7 +5001,7 @@ impl<'a> Engine<'a> {
             Op::ShiftRight => crate::native::shift_right(a, &b),
         };
         if matches!(op, Op::Add | Op::Sub | Op::Mul) && numeral_bytes(&result) > self.config.nat_max_size {
-            return Err(self.oversized_nat());
+            return Err(self.oversized_result());
         }
         Ok(Some(self.nat(result)))
     }
@@ -5009,7 +5049,7 @@ impl<'a> Engine<'a> {
                 if let Some(ref b) = by
                     && numeral_bytes(&(n + b.clone() * BigUint::from(pending.len() as u64))) > self.config.nat_max_size
                 {
-                    return Err(self.oversized_nat());
+                    return Err(self.oversized_result());
                 }
                 by
             } else {
@@ -7191,15 +7231,63 @@ impl<'a> Engine<'a> {
         Ok(true)
     }
 
+    /// Give an optional nested comparison at most half the remaining steps.
+    /// On local exhaustion, conv has already unwound without caching a verdict.
+    /// The caller can still unfold this head with the reserved steps.
+    fn scoped_spines(&mut self, x: V, y: V) -> Result<bool> {
+        let left = self.probe.unwrap();
+        let child = left / 2;
+        if child == 0 {
+            return Ok(false);
+        }
+        self.probe = Some(child);
+        let result = self.conv_spines(x, y);
+        let unused = self.probe.unwrap();
+        assert!(unused <= child);
+        self.probe = Some(left - child + unused);
+        if result.is_err() && matches!(self.aborted, Some(ProbeAbort::Refused))
+            && self.wanted.is_none() && !self.budget.spent()
+        {
+            self.aborted = None;
+            self.failure = None;
+            return Ok(false);
+        }
+        result
+    }
+
+    /// Retry the argument once. Nested probes cannot draw pool credit or
+    /// start another retry. Restore the pass even on cancellation or native demand.
+    fn retry_argument(&mut self, a: V, b: V) -> Result<bool> {
+        let search = self.spine_search;
+        self.s.diverged = true;
+        self.spine_search = SpineSearch::Scoped;
+        self.probe = Some(PROBE_BUDGET);
+        let result = self.conv(a, b);
+        self.probe = None;
+        self.spine_search = search;
+        if self.aborted.take().is_some() {
+            self.failure = None;
+            return Ok(false);
+        }
+        result
+    }
+
     /// Compare the spines of two equally headed terms before deciding to
     /// unfold them. Each pair gets a local step budget except for regular
     /// definitions in the recovery pass. A surrounding probe's remaining
     /// budget always applies. Only equality of every relevant pair suffices.
     fn probe_spines(&mut self, x: V, y: V) -> Result<bool> {
+        if matches!(self.spine_search, SpineSearch::Scoped) {
+            return self.scoped_spines(x, y);
+        }
         if self.probe.is_some()
             || (matches!(self.spine_search, SpineSearch::Full) && self.view().delta_rank(self.context, x).0 == 1)
         {
-            return self.conv_spines(x, y);
+            let result = self.conv_spines(x, y);
+            if result.is_err() && self.probe.is_some() && matches!(self.aborted, Some(ProbeAbort::Refused)) {
+                self.aborted = Some(ProbeAbort::NestedRefusal);
+            }
+            return result;
         }
         let ((_, sx), (_, sy)) = (self.view().spine(x), self.view().spine(y));
         if sx == sy {
@@ -7247,25 +7335,37 @@ impl<'a> Engine<'a> {
             self.probe = Some(allowance);
             let r = self.conv(a, b);
             let exhausted = self.probe.take() == Some(0);
-            if std::mem::take(&mut self.aborted) {
+            if let Some(reason) = self.aborted.take() {
                 self.failure = None;
-                if !matches!(self.spine_search, SpineSearch::Pooled) {
-                    decided = false;
+                let pooled = matches!(self.spine_search, SpineSearch::Pooled);
+                if pooled {
+                    // Stopping early changes the caches even before a larger
+                    // allowance is drawn. Every draw follows such an abort.
+                    self.s.speculative = true;
+                    if exhausted && !matches!(reason, ProbeAbort::NativeRange)
+                        && !self.in_region() && self.first_trial_env == NONE
+                    {
+                        // A linear run of one exhausted pair earns only one allowance.
+                        let credit = match self.retry {
+                            Some((x, y, n)) if a == x && b == y => n,
+                            Some((_, _, n)) => n.saturating_add(PROBE_BUDGET),
+                            None => PROBE_BUDGET,
+                        };
+                        self.retry = Some((a, b, credit));
+                    }
+                }
+                // Retry only when the refusal crossed an optional comparison that can be abandoned locally.
+                if self.config.scoped && matches!(reason, ProbeAbort::NestedRefusal)
+                    && self.wanted.is_none() && !self.budget.spent()
+                    && self.retry_argument(a, b)?
+                {
                     continue;
                 }
-                // Stopping early changes the caches even before a larger
-                // allowance is drawn. Every draw follows such an abort.
-                self.s.speculative = true;
-                if exhausted && !self.in_region() && self.first_trial_env == NONE {
-                    // A linear run of one exhausted pair earns only one allowance.
-                    let credit = match self.retry {
-                        Some((x, y, n)) if a == x && b == y => n,
-                        Some((_, _, n)) => n.saturating_add(PROBE_BUDGET),
-                        None => PROBE_BUDGET,
-                    };
-                    self.retry = Some((a, b, credit));
+                if pooled {
+                    return Ok(false);
                 }
-                return Ok(false);
+                decided = false;
+                continue;
             }
             if !r? {
                 return Ok(false);
@@ -7514,7 +7614,7 @@ impl<'a> Engine<'a> {
         }
         let sig = match self.declared_signature(n) {
             Ok(sig) => sig,
-            Err(Fail) if self.aborted || self.budget.spent() => return Err(Fail),
+            Err(Fail) if self.aborted.is_some() || self.budget.spent() => return Err(Fail),
             Err(Fail) => {
                 self.failure = None;
                 Signature::default()

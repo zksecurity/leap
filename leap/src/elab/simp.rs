@@ -59,7 +59,7 @@ pub(crate) enum Step {
     Continue(Option<SRes>),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SimpCfg {
     pub max_steps: u32,
     pub single_pass: bool,
@@ -394,6 +394,9 @@ pub struct SimpCtx {
     /// The run's theorems as Lean code it calls back reads them, made at the first callback and kept while the
     /// overlay they were made at is current.
     pub lean_thms: Option<super::lean_meta::LeanThms>,
+    /// What the Lean code a native simp tactic's run calls back runs in, as far as all calls share it; made at the
+    /// first callback.
+    pub lean_frame: Option<std::rc::Rc<super::lean_meta::LeanFrame>>,
     /// Changes with every change of the overlay of local theorems, erasures and declarations to unfold (`local`,
     /// `erased`, `unfold`, `unfold_fvars`), which `lean_thms` was made at.
     pub overlay_version: u32,
@@ -468,6 +471,7 @@ impl SimpCtx {
         self.theorem_traces = None;
         self.ground_trace = None;
         self.lean_thms = None;
+        self.lean_frame = None;
         self.lctx_init = 0;
         self.local.clear();
         self.local_pre = Default::default();
@@ -584,6 +588,7 @@ impl SimpCtx {
             lean_well_behaved_discharge: true,
             lean_env: None,
             lean_thms: None,
+            lean_frame: None,
             overlay_version: 0,
             lean_simproc_tables: Vec::new(),
             wf_param: false,
@@ -672,7 +677,7 @@ impl<C: Core> Elab<C> {
     /// Lean's `mkOfEqTrue`: `h` of `eq_true h`, else `of_eq_true h` at the left-hand side of `h`'s type.
     fn mk_of_eq_true(&mut self, ctx: Option<&SimpCtx>, h: Expr) -> R<Expr> {
         let (f, args) = self.m.st_ref().app_args(h);
-        if args.len() == 2 && matches!(self.m.st_ref().get(f), E::Const(n, _) if self.m.st_ref().names.display(n) == "eq_true") {
+        if args.len() == 2 && matches!(self.m.st_ref().get(f), E::Const(n, _) if self.m.st_ref().names.displays(n, "eq_true")) {
             return Ok(args[1]);
         }
         let ht = self.m.infer(h)?;
@@ -1713,7 +1718,7 @@ impl<C: Core> Elab<C> {
             return None;
         }
         let ty_clean = self.cleanup_annotations_ref(args[0]);
-        if st.head_const(ty_clean).map(|c| st.names.display(c).to_string()).as_deref() != Some(ty) {
+        if !st.head_const(ty_clean).is_some_and(|c| st.names.displays(c, ty)) {
             return None;
         }
         let mut raw = args[1];
@@ -2096,7 +2101,7 @@ impl<C: Core> Elab<C> {
                     });
                     self.m.set_lctx(lctx);
                     let hf = self.m.st_ref().app_fn(h?);
-                    self.m.st_ref().const_name(hf).is_some_and(|c| self.m.st_ref().names.display(c) == "Decidable")
+                    self.m.st_ref().const_name(hf).is_some_and(|c| self.m.st_ref().names.displays(c, "Decidable"))
                 };
                 let back: Vec<usize> = (0..xs.len()).filter(|&j| {
                     let xj = self.m.fvar_id(xs[j]);
@@ -3936,7 +3941,7 @@ impl<C: Core> Elab<C> {
             let ty = self.m.fdecl(xs[0]).ty;
             let (f, args) = self.m.st_ref().app_args(ty);
             let is_eq = match self.m.st_ref().const_name(f) {
-                Some(c) => (c == self.m.k().eq && args.len() == 3) || (self.m.st_ref().names.display(c) == "HEq" && args.len() == 4),
+                Some(c) => (c == self.m.k().eq && args.len() == 3) || (self.m.st_ref().names.displays(c, "HEq") && args.len() == 4),
                 None => false,
             };
             if !is_eq {
@@ -4379,17 +4384,17 @@ impl<C: Core> Elab<C> {
     /// its `post` flag), else at its builtin phase.
     fn native_on(&self, ctx: &SimpCtx, n: &str, post: bool) -> bool {
         let names = &self.m.st_ref().names;
-        let mut entries = ctx.native_phases.iter().filter(|&&(x, _)| names.display(x) == n).peekable();
+        let mut entries = ctx.native_phases.iter().filter(|&&(x, _)| names.displays(x, n)).peekable();
         let phase = if entries.peek().is_some() { entries.any(|&(_, p)| p == post) } else { post == (n == "reduceCtorEq") };
         phase && self.simproc_on(ctx, n)
     }
 
     pub(super) fn simproc_on(&self, ctx: &SimpCtx, n: &str) -> bool {
         let names = &self.m.st_ref().names;
-        let on = self.m.opts().simprocs && (ctx.simprocs || ctx.listed_simprocs.iter().any(|&x| names.display(x) == n))
+        let on = self.m.opts().simprocs && (ctx.simprocs || ctx.listed_simprocs.iter().any(|&x| names.displays(x, n)))
             && ctx.simproc_only.is_none_or(|o| o == n)
-            && ctx.simproc_only_name.is_none_or(|only| names.display(only) == n)
-            && !ctx.erased_simprocs.iter().any(|&x| names.display(x) == n);
+            && ctx.simproc_only_name.is_none_or(|only| names.displays(only, n))
+            && !ctx.erased_simprocs.iter().any(|&x| names.displays(x, n));
         if on {
             *self.simproc_fired.borrow_mut() = Some(n.to_string());
         }
@@ -4855,10 +4860,10 @@ impl<C: Core> Elab<C> {
     /// Whether the simproc `n`, not a default one, is given as an argument and not erased.
     fn simproc_listed(&self, ctx: &SimpCtx, n: &str) -> bool {
         let names = &self.m.st_ref().names;
-        let on = self.m.opts().simprocs && ctx.listed_simprocs.iter().any(|&x| names.display(x) == n)
+        let on = self.m.opts().simprocs && ctx.listed_simprocs.iter().any(|&x| names.displays(x, n))
             && ctx.simproc_only.is_none_or(|o| o == n)
-            && ctx.simproc_only_name.is_none_or(|only| names.display(only) == n)
-            && !ctx.erased_simprocs.iter().any(|&x| names.display(x) == n);
+            && ctx.simproc_only_name.is_none_or(|only| names.displays(only, n))
+            && !ctx.erased_simprocs.iter().any(|&x| names.displays(x, n));
         if on {
             *self.simproc_fired.borrow_mut() = Some(n.to_string());
         }

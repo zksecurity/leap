@@ -850,10 +850,9 @@ fn diagnostic_state_tracks_cleared_assignments_and_undeclares() {
     assert_eq!(b_assigned.level_depths.get(&uid).copied(), Some(0));
 
     let mut history = diagnostic_state::History::default();
-    let fvars_assigned = v_assigned.fvar_assignments(&m, &mut history, 0, u32::MAX);
-    assert_eq!(fvars_assigned.get(&id).copied(), Some(x));
-    let fvars_cleared = v_cleared.fvar_assignments(&m, &mut history, 0, u32::MAX);
-    assert_eq!(fvars_cleared.get(&id).copied(), None);
+    assert!(v_assigned.written_between(&v_cleared, &m).contains(&diagnostic_state::Variable::Expr(id)));
+    assert_eq!(v_assigned.indexed(&m, &mut history).assignment(&m, id), Some(x));
+    assert_eq!(v_cleared.indexed(&m, &mut history).assignment(&m, id), None);
 
     // Roll back to assigned state and verify cleared snapshot still reflects the cleared state.
     m.goto_point(&pt_assigned);

@@ -1,0 +1,1 @@
+- `leap check` and `lake check` no longer follow symlinks or read unbounded or special files from project-writable paths in the unsandboxed parent process, covering the Phase 1 target list, `lake-manifest.json` and its in-tree path dependencies, captured child output, and `lean-toolchain` lookup in the launcher.

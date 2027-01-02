@@ -1,0 +1,1 @@
+- An error in a theorem's statement, or in a step of its proof, is shown while the rest of the proof still runs, and `leap build` keeps it in `.lake/leap/build.log` when the build is interrupted. It used to come only with the theorem's end ([#1802](https://github.com/zksecurity/leap/issues/1802)).

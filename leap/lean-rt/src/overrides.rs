@@ -6568,6 +6568,24 @@ impl Signature for GrindSave {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), args.get(6), args.get(7), args.get(8), args.get(9), ) }
 }
 
+/// `Lean.Meta.Grind.NormalizePattern.getPatternArgKinds : Lean.Expr → Nat → Lean.Meta.MetaM (Array Lean.Meta.Grind.NormalizePattern.PatternArgKind)`
+pub enum GrindGetPatternArgKinds {}
+
+impl ParamAt<0> for GrindGetPatternArgKinds { type T = Expr; }
+impl ParamAt<1> for GrindGetPatternArgKinds { type T = Nat; }
+impl ParamAt<2> for GrindGetPatternArgKinds { type T = MetaContext; }
+impl ParamAt<3> for GrindGetPatternArgKinds { type T = StRef<MetaState>; }
+impl ParamAt<4> for GrindGetPatternArgKinds { type T = CoreContext; }
+impl ParamAt<5> for GrindGetPatternArgKinds { type T = StRef<CoreState>; }
+impl Signature for GrindGetPatternArgKinds {
+    const NAME: &'static str = "Lean.Meta.Grind.NormalizePattern.getPatternArgKinds";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Expr> as Param>::PASS, <Obj<Nat> as Param>::PASS, <Ref<'static, MetaContext> as Param>::PASS, <Ref<'static, StRef<MetaState>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Array<Any>>> as Give>::PASS };
+    type Params<'a> = (Obj<Expr>, Obj<Nat>, Ref<'a, MetaContext>, Ref<'a, StRef<MetaState>>, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Array<Any>>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), args.get(6), ) }
+}
+
 /// `Std.Tactic.BVDecide.LRAT.parseLRATProof : ByteArray → Except String (Array Std.Tactic.BVDecide.LRAT.IntAction)`
 pub enum ParseLratProof {}
 

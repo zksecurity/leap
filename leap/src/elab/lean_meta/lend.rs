@@ -67,7 +67,22 @@ impl<C: Core> Clone for ElabSlot<C> {
 
 impl<C: Core> Copy for ElabSlot<C> {}
 
+/// The innermost open scope of a forked elaborator ([`Lend::with_replaced_elab`]), 0 outside of any.
+pub(super) fn open_scope() -> u64 {
+    SLOT.with(MutualSlot::innermost_fork)
+}
+
+/// Whether scope `scope` has not ended.
+pub(super) fn is_open(scope: u64) -> bool {
+    SLOT.with(|s| s.is_open(scope))
+}
+
 impl<C: Core> ElabSlot<C> {
+    /// The scope it was published in, 0 outside of any.
+    pub(super) fn scope(&self) -> u64 {
+        self.0.fork()
+    }
+
     pub(super) fn empty() -> Self {
         ElabSlot(lent::PeerSlot::empty())
     }
@@ -80,6 +95,11 @@ impl<C: Core> Hold<C> {
     /// What the running fiber holds, for a fiber it starts.
     pub(super) fn running(host: &MetaHost<C>) -> Self {
         Hold(SLOT.with(|s| s.hold(&host.elab.0)))
+    }
+
+    /// The realization or command scope its fiber works in, 0 outside of any.
+    pub(super) fn scope(&self) -> u64 {
+        self.0.fork()
     }
 
     /// Give the running fiber what this holds, the next fiber's, and keep what the running fiber held.

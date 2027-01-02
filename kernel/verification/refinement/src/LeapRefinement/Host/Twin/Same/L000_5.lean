@@ -9,6 +9,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.nested_key.same_level
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.Input.clique_complete
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeMutexPairUsizeUsize.call_mut
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.Input.get_level
@@ -20,5 +21,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.artifact.dec
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.artifact.decls.valid_universes_loop3
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.artifact.installed_import
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1_loop1
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_5 Kernel.parse.checkers.pool
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L000_5

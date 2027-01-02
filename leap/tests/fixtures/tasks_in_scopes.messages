@@ -1,0 +1,29 @@
+3:0-3:45: info: linter 60: x.succ : Nat
+4:39-4:48: info: logged 40: x.succ : Nat
+4:0-4:57: info: linter 60: x.succ : Nat
+5:27-5:36: info: logged 10: x.succ : Nat
+6:34-6:42: info: logged 5: x.succ : Nat
+6:0-6:51: info: linter 60: x.succ : Nat
+7:0-7:41: info: linter 60: x.succ : Nat
+8:30-8:39: info: logged 70: x.succ : Nat
+8:0-8:57: info: linter 60: x.succ : Nat
+9:0-9:70: info: linter 60: x.succ : Nat
+11:46-11:54: info: x.succ
+12:32-12:40: info: z.succ
+12:42-12:49: info: z.succ
+13:30-13:37: info: x.succ
+14:37-14:45: info: x.succ
+15:51-15:59: info: x.succ
+17:35-17:43: info: x.succ
+18:35-18:43: info: y.succ
+21:31-21:39: info: x.succ
+26:40-26:48: info: _x.succ
+28:35-28:43: info: n.succ
+29:30-29:38: info: n.succ
+31:0-31:7: info: tactic 100: x.succ : Nat
+tactic 10: x.succ : Nat
+tactic 20: x.succ : Nat
+tactic 30: x.succ : Nat
+tactic 50: x.succ : Nat
+tactic 55: x.succ : Nat
+tactic 90: x.succ : Nat

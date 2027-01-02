@@ -116,9 +116,9 @@ fn fork_child_lazy_table_init_and_parent_slot_absorption() {
     rt.add_ir_decl(decl_post.borrow());
     rt.finish_imports();
     let mut src_inherited = |n: Ref<'_, Name>| match lean_rt::name::to_string(n).as_str() {
-        "ForkA" => Some(ModuleSource::Image(Image { hash: img_a.2, begin: img_a.0, size: img_a.1 })),
-        "ForkB" => Some(ModuleSource::Image(Image { hash: img_b.2, begin: img_b.0, size: img_b.1 })),
-        "ForkUnused" => Some(ModuleSource::Image(Image { hash: img_unused.2, begin: img_unused.0, size: img_unused.1 })),
+        "ForkA" => Some(ModuleSource::Image(Image { hash: img_a.2, begin: img_a.0, size: img_a.1, module_idx: None })),
+        "ForkB" => Some(ModuleSource::Image(Image { hash: img_b.2, begin: img_b.0, size: img_b.1, module_idx: None })),
+        "ForkUnused" => Some(ModuleSource::Image(Image { hash: img_unused.2, begin: img_unused.0, size: img_unused.1, module_idx: None })),
         _ => None,
     };
     rt.load_native(&lib_inherited, &mut src_inherited).unwrap();
@@ -200,7 +200,7 @@ fn fork_child_lazy_table_init_and_parent_slot_absorption() {
             let mut im = lean_rt::images::Images::imported(vec![libdir.clone()], &[root], &mut |_| None).unwrap();
             let mut h = blake3::Hasher::new();
             for m in im.modules() {
-                h.update(&m.ir.fingerprint);
+                h.update(&m.ir_fingerprint());
             }
             im.registration_cache = Some((startup_cache.clone(), h.finalize()));
             let (mut rt_real, im) = lean_rt::load::load(TestHost, im, &[], |_| {}).unwrap();
@@ -241,12 +241,154 @@ fn fork_child_lazy_table_init_and_parent_slot_absorption() {
         let five_res = rt_warm.call_values(f_pred2, vec![lean_rt::typed::Value::Obj(six)]).unwrap();
         assert_eq!(five_res.borrow().downcast::<Nat>().unwrap().to_u64_wrapping(), 5);
         assert_eq!(rt_warm.initialized_native_tables(), 1, "WarmUnused stays uninitialized");
+
+        // Second fork check: a deferred `ProvidedIr::Deferred` module with `l.kind == 2` literal and
+        // `SlotName::Image` call starts unmapped in the parent, is mapped by the forked child after
+        // `fork()`, and its learned slots/tables are absorbed by the parent.
+        let compact_ir = |decl: Obj<IrDecl>, base: usize, path: &std::path::Path| -> ([u8; 32], usize) {
+            let empty = Obj::array(std::iter::empty());
+            let decls = Obj::array([decl.erase()].into_iter());
+            let ext_pair = Obj::ctor(0, [Obj::<Name>::of_str("Lean.IR.declMapExt").erase(), decls], 0);
+            let entries = Obj::array([ext_pair].into_iter());
+            let mdata = Obj::ctor(
+                0,
+                [
+                    empty.borrow().to_owned(),
+                    empty.borrow().to_owned(),
+                    empty.borrow().to_owned(),
+                    empty,
+                    entries,
+                    Obj::scalar(0),
+                    Obj::scalar(0),
+                ],
+                1,
+            );
+            let compacted = lean_rt::region::compact(mdata.borrow(), base, &mut |_| Err("unexpected external".into())).unwrap();
+            let hash = *blake3::hash(&compacted.bytes).as_bytes();
+            let len = compacted.bytes.len();
+            std::fs::write(path, &compacted.bytes).unwrap();
+            (hash, len)
+        };
+        let dp_a = dir.join("fork_def_a.ir");
+        let dp_b = dir.join("fork_def_b.ir");
+        let (dh_a, dlen_a) = compact_ir(mk_decl_call("ForkDefA.entry", "ForkDefB.leaf"), 0x2100_0000_0000, &dp_a);
+        let (dh_b, dlen_b) = compact_ir(mk_decl_str_lit("ForkDefB.leaf", "fork-deferred-lit"), 0x2100_1000_0000, &dp_b);
+        let extract_decl = |reg: lean_rt::region::Region| -> Ref<'static, IrDecl> {
+            reg.root().field(lean_rt::region::module_data::ENTRIES).array_get(0).field(1).array_get(0).downcast::<IrDecl>().unwrap()
+        };
+        let c_reg_a = lean_rt::region::map_section(&dp_a, &std::fs::File::open(&dp_a).unwrap(), 0, dlen_a, &dh_a).unwrap();
+        let c_reg_b = lean_rt::region::map_section(&dp_b, &std::fs::File::open(&dp_b).unwrap(), 0, dlen_b, &dh_b).unwrap();
+        let lib_def = build_so("deferred.so", &[
+            ("ForkDefA", "leap_desc_fork_def_a", (c_reg_a.begin, c_reg_a.size, c_reg_a.fingerprint), extract_decl(c_reg_a)),
+            ("ForkDefB", "leap_desc_fork_def_b", (c_reg_b.begin, c_reg_b.size, c_reg_b.fingerprint), extract_decl(c_reg_b)),
+        ]);
+        let def_cache = dir.join("startup_def").join("ir-functions.bin");
+        std::fs::create_dir_all(def_cache.parent().unwrap()).unwrap();
+        let empty_imports = lean_rt::obj::Persistent::empty_array();
+        let make_def_images = || {
+            let specs = [("ForkDefA", dp_a.clone(), dlen_a, dh_a), ("ForkDefB", dp_b.clone(), dlen_b, dh_b)];
+            let roots = [Obj::<Name>::of_str("ForkDefA").persist(), Obj::<Name>::of_str("ForkDefB").persist()];
+            let mut im = lean_rt::images::Images::imported_by_name(Vec::new(), &roots, &mut |n| {
+                let text = lean_rt::name::to_string(n);
+                let (_, path, len, hash) = specs.iter().find(|s| s.0 == text)?;
+                let (path, len, hash) = (path.clone(), *len, *hash);
+                let fp = lean_rt::region::section_fingerprint(&hash);
+                let olean_path = path.clone();
+                Some(lean_rt::images::Provided {
+                    ir: Some(lean_rt::images::ProvidedIr::Deferred(lean_rt::images::DeferredIr {
+                        fingerprint: fp,
+                        imports: empty_imports,
+                        map: Box::new(move || {
+                            lean_rt::region::map_section(&path, &std::fs::File::open(&path).unwrap(), 0, len, &hash).unwrap()
+                        }),
+                    })),
+                    olean: lean_rt::images::ProvidedOlean::Deferred(lean_rt::images::DeferredOlean {
+                        fingerprint: fp,
+                        map: Box::new(move || {
+                            let r = lean_rt::region::map_section(&olean_path, &std::fs::File::open(&olean_path).unwrap(), 0, len, &hash).unwrap();
+                            [r, r, r]
+                        }),
+                    }),
+                    cold_olean: None,
+                    is_module: false,
+                    path: dp_a.clone(),
+                })
+            }).unwrap();
+            let mut h = blake3::Hasher::new();
+            for m in im.modules() { h.update(&m.ir_fingerprint()); }
+            im.registration_cache = Some((def_cache.clone(), h.finalize()));
+            im
+        };
+        {
+            let (_rt_c, _im_c) = lean_rt::load::load(TestHost, make_def_images(), &[], |_| {}).unwrap();
+            assert!(def_cache.exists());
+        }
+        let (mut rt_def, im_def) = lean_rt::load::load(TestHost, make_def_images(), &[], |_| {}).unwrap();
+        let def_by_name: std::collections::HashMap<String, (usize, [u8; 32])> = im_def
+            .modules()
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (lean_rt::name::to_string(m.name), (i, m.ir_fingerprint())))
+            .collect();
+        rt_def.load_native(&lib_def, &mut |n| {
+            let &(idx, fp) = def_by_name.get(&lean_rt::name::to_string(n))?;
+            Some(ModuleSource::Image(Image { hash: fp, begin: 0, size: 0, module_idx: Some(idx) }))
+        }).unwrap();
+        let decl_go = mk_decl_call("ForkDefHarness.go", "ForkDefA.entry");
+        let go_hash = [9u8; 32];
+        let lib_go = build_decl_so("fork_def_harness.so", &[
+            ("ForkDefHarness", "leap_desc_fork_def_harness", go_hash, decl_go.borrow()),
+        ]);
+        rt_def.add_ir_decl(decl_go.borrow());
+        let go_decls = [decl_go.borrow()];
+        rt_def.load_native(&lib_go, &mut |n| {
+            (lean_rt::name::to_string(n) == "ForkDefHarness").then_some(ModuleSource::Declarations {
+                content: go_hash,
+                decls: &go_decls,
+            })
+        }).unwrap();
+        assert!(im_def.modules().iter().all(|m| m.mapped_ir().is_none()), "deferred IR must stay unmapped before fork");
+        let (mut rd2, mut wr2) = std::io::pipe().unwrap();
+        if let Some((pid2, _pidfd2)) = process::fork_child_pidfd("testing deferred native module after fork").unwrap() {
+            drop(wr2);
+            let mut buf2 = Vec::new();
+            rd2.read_to_end(&mut buf2).unwrap();
+            let status2 = process::wait(pid2).unwrap();
+            assert_eq!(status2, 0, "deferred fork child exited with status {status2:#x}");
+            let (learned2, tables2): (Vec<(usize, u32, u32)>, Vec<usize>) = bincode::deserialize(&buf2).unwrap();
+            assert_eq!(learned2.len(), 2, "child resolves ForkDefHarness->ForkDefA and ForkDefA->ForkDefB, got {learned2:?}");
+            assert_eq!(tables2.len(), 3, "child initializes ForkDefHarness, ForkDefA, and ForkDefB tables, got {tables2:?}");
+            assert!(im_def.modules().iter().all(|m| m.mapped_ir().is_none()), "parent stays unmapped until absorption");
+            assert_eq!(rt_def.absorb_slots(&learned2), 2);
+            assert_eq!(rt_def.absorb_tables(&tables2), 1);
+            let f_go = rt_def.fun_id_of(Obj::<Name>::of_str("ForkDefHarness.go").borrow());
+            let r_def = rt_def.call_values(f_go, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+            assert_eq!(r_def.borrow().str(), "fork-deferred-lit");
+            assert!(rt_def.ran_from_ir().is_empty());
+        } else {
+            drop(rd2);
+            rt_def.begin_learning();
+            let f_go = rt_def.fun_id_of(Obj::<Name>::of_str("ForkDefHarness.go").borrow());
+            let r_def = rt_def.call_values(f_go, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]);
+            if r_def.ok().map(|v| v.borrow().str().to_owned()).as_deref() != Some("fork-deferred-lit")
+                || !rt_def.ran_from_ir().is_empty()
+                || im_def.modules().iter().any(|m| m.mapped_ir().is_none())
+            {
+                process::exit_now(21);
+            }
+            let payload2 = bincode::serialize(&(rt_def.learned_slots(), rt_def.learned_tables())).unwrap();
+            if wr2.write_all(&payload2).is_err() {
+                process::exit_now(22);
+            }
+            drop(wr2);
+            process::exit_now(0);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     } else {
         drop(rd);
         rt.begin_learning();
         let mut src_post = |n: Ref<'_, Name>| match lean_rt::name::to_string(n).as_str() {
-            "ForkPost" => Some(ModuleSource::Image(Image { hash: img_post.2, begin: img_post.0, size: img_post.1 })),
+            "ForkPost" => Some(ModuleSource::Image(Image { hash: img_post.2, begin: img_post.0, size: img_post.1, module_idx: None })),
             _ => None,
         };
         if rt.load_native(&lib_post, &mut src_post).is_err() {

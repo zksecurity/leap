@@ -2140,6 +2140,7 @@ impl<C: Core> Elab<C> {
             }
             let checked = HeaderCheck::new(kind, &modifiers, me.level_names.to_vec(), me.in_example);
             me.check_def_header(&header_ref, &checked, None)?;
+            me.errors_are_final();
             if me.info.enabled {
                 me.push_info_leaf(super::info_tree::Info::DeclValue {
                     stx: val.clone(), decl_name, header_ref, is_proof: is_prop,

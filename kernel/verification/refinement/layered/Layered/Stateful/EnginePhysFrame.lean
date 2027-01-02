@@ -1,3 +1,4 @@
+import Model.ProofParts
 import Layered.Nbe.Physical.WideKey
 import Layered.Stateful.RegionBounds
 import LeapRefinement.Fixpoint
@@ -1554,8 +1555,10 @@ derive_phys_frame Kernel.nbe.Engine.congruent_chain_loop0
 derive_phys_frame Kernel.nbe.Engine.congruent_chain
 derive_phys_frame Kernel.nbe.Engine.pi_uses_binder
 derive_phys_frame Kernel.nbe.Engine.eval_const_head
+derive_phys_frame Kernel.nbe.Engine.native_range
 derive_phys_frame Kernel.nbe.Engine.native_count
 derive_phys_frame Kernel.nbe.Engine.oversized_nat
+derive_phys_frame Kernel.nbe.Engine.oversized_result
 derive_phys_frame Kernel.error.ErrorDiagnostic.with_presentation
 derive_phys_frame Kernel.error.ErrorDiagnostic.structured
 derive_phys_frame Kernel.nbe.Engine.extend_inner_loop
@@ -1571,7 +1574,7 @@ theorem Layered.Stateful.exactVarsLoopArenas {self : nbe.Engine} {t : term.Terms
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)}
-    {o2 : Option U32} {b4 : Bool}
+    {o2 : Option U32} {b4 : Option nbe.ProbeAbort}
     {o3 : Option nbe.Failure} {e : U32} {speculative : Bool} :
     ∀ todo store remaining out, nbe.Engine.exact_vars_loop0 self todo t ev c store v v1 v2 t1 t2 v3 i b k cf o b1
       n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 e speculative remaining = .ok out →
@@ -1645,7 +1648,38 @@ theorem Kernel.nbe.Engine.exact_vars_loop0.phys_kept :
   name_phys_call call
   exact physOfLoopArenas (exactVarsLoopArenas _ _ _ _ call) (by assumption)
 
-derive_phys_frame Kernel.nbe.Engine.closed_loop_loop
+helper_phys_type Kernel.nbe.Engine.closed_loop_loop
+open scoped Model.ProofParts in
+start_proof closedLoopPhys :
+    Kernel.nbe.Engine.closed_loop_loop.PhysFrame := by
+  unfold Kernel.nbe.Engine.closed_loop_loop.PhysFrame
+  intro t
+  intro_fixed_phys Kernel.nbe.Engine.closed_loop_loop
+  partial_induct Kernel.nbe.Engine.closed_loop_loop
+  intro loop _ih
+  intros
+  name_phys_call call
+  obtain ⟨⟨entry, todo⟩, _, call⟩ := bind_eq_ok call
+  rcases entry with _ | ⟨value, done⟩
+  · cases Result.ok_injective call
+    exact ⟨trivial, by assumption⟩
+  obtain ⟨_, _, call⟩ := bind_eq_ok call
+  obtain ⟨_, _, call⟩ := bind_eq_ok call
+  refine phys_bind call ?_ ?_
+
+open scoped Model.ProofParts in
+resume_proof closedLoopPhys := by
+  rename_i route step
+  walk_phys_loop step loop _ih
+
+open scoped Model.ProofParts in
+finish_proof closedLoopPhys := by
+  rename_i step
+  walk_phys_loop step loop _ih
+
+theorem Kernel.nbe.Engine.closed_loop_loop.phys_kept :
+    Kernel.nbe.Engine.closed_loop_loop.PhysFrame := closedLoopPhys
+
 derive_phys_frame Kernel.nbe.LookupErr.into_failure
 helper_phys_type Kernel.nbe.diagnostic.Engine.diagnostic'
 theorem Kernel.nbe.diagnostic.Engine.diagnostic'.phys_kept :

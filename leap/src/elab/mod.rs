@@ -616,7 +616,8 @@ pub struct Elab<C: Core> {
     /// The message logs of the command's snapshot tasks (`Core.logSnapshotTask`), used only when the
     /// Lean meta runtime is unloaded (otherwise native tasks append directly to `messages.snapshot_tasks`).
     task_logs: Vec<TaskLog>,
-    /// The task messages of the command that were rendered when its elaboration ended ([`lean_meta::PendingCommandLint`]).
+    /// The messages of the command that were rendered while it ran ([`Elab::errors_are_final`]), and its task messages that were when its
+    /// elaboration ended ([`lean_meta::PendingCommandLint`]).
     rendered_early: Vec<std::rc::Rc<log::Message>>,
     /// The language server's: the document's `Lean.FileMap` and whether the client shows widgets. Its messages are written
     /// for the info view, once, and their texts made of that, as in stock's server.
@@ -654,6 +655,8 @@ pub struct Elab<C: Core> {
     /// runs its body on traces of its own).
     trace_floor: usize,
     module_messages: log::ModuleMessages,
+    /// Who is told of a command's errors while it runs on.
+    errors_so_far: Option<log::ErrorsSoFar>,
     /// Where `addDecl` added each declaration in the current command, for its kernel check (Lean's `addDecl` task
     /// under `Elab.async`).
     decl_kernel: rustc_hash::FxHashMap<Name, DeclKernelPos>,
@@ -675,6 +678,9 @@ pub struct Elab<C: Core> {
     /// Whether this elaborator belongs to a temporary scope (`isolated_scope` or `run_in_command_scope`)
     /// that exits without an enclosing command's kernel-refusal sweep.
     pub(in crate::elab) isolated_realization: bool,
+    /// Whether this elaborator owns independent variable arenas (`independent_command_locals`) that
+    /// `elab_command_of` may safely reset between top-level commands without clobbering an outer caller.
+    pub(in crate::elab) owns_command_locals: bool,
     /// Prefix of `effects.consts` already kernel-checked and refusal-flushed in this isolated scope.
     pub(in crate::elab) isolated_flushed_consts: usize,
     /// The short name of the declaration being elaborated (Lean's `shortDeclName`), for recursive calls.
@@ -977,6 +983,37 @@ pub struct Elab<C: Core> {
 }
 
 
+/// Module identity and file mode of an [`Elab`]. Intentionally omits `Default` so every
+/// temporary elaborator inherits from its parent ([`ElabContext::of`]) or specifies `in_file`
+/// explicitly rather than silently falling back to unchecked non-file mode.
+#[derive(Clone, Copy)]
+pub struct ElabContext {
+    pub module: Name,
+    pub main_module: Option<Name>,
+    pub module_file: bool,
+    pub in_file: bool,
+}
+
+impl ElabContext {
+    /// Capture the module identity and file mode of `parent`.
+    pub fn of<C: Core>(parent: &Elab<C>) -> Self {
+        Self {
+            module: parent.module,
+            main_module: parent.main_module,
+            module_file: parent.module_file,
+            in_file: parent.in_file,
+        }
+    }
+
+    /// Install this context onto an existing elaborator (e.g. a pooled scratch elaborator).
+    pub fn apply<C: Core>(self, elab: &mut Elab<C>) {
+        elab.module = self.module;
+        elab.main_module = self.main_module;
+        elab.module_file = self.module_file;
+        elab.in_file = self.in_file;
+    }
+}
+
 impl<C: Core> Elab<C> {
     /// Allocate a globally unique monotonic kernel-check sequence/marker ID (unique across commands
     /// and escaped/replayed `IO.Ref` snapshot tasks).
@@ -1140,14 +1177,25 @@ impl<C: Core> Elab<C> {
 
     pub fn new(mut m: C) -> Self {
         let k = Kinds::new(&mut m.st().names);
-        Self::with_kinds(m, k)
+        Self::with_kinds(m, k, ElabContext { module: Name::ANON, main_module: None, module_file: false, in_file: false })
     }
 
-    /// An elaborator on `m` with the syntax kinds `k`, interned in `m`'s name table.
-    pub fn with_kinds(m: C, k: Kinds) -> Self {
+    /// Monotonically unique generation for variable-arena / trail resets across `Elab` instances.
+    pub(crate) fn next_reset_generation() -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn bump_reset_generation(&mut self) {
+        self.reset_generation = Self::next_reset_generation();
+    }
+
+    /// An elaborator on `m` with syntax kinds `k` (interned in `m`'s name table) and explicit
+    /// module/file context `ctx` (no default for `in_file`).
+    pub fn with_kinds(m: C, k: Kinds, ctx: ElabContext) -> Self {
         let module_marks = ModuleMarks::default();
         Elab {
-            reset_generation: 0,
+            reset_generation: Self::next_reset_generation(),
             m,
             reference: Syntax::missing(),
             messages: Default::default(),
@@ -1169,6 +1217,7 @@ impl<C: Core> Elab<C> {
             traces: Default::default(),
             trace_floor: 0,
             module_messages: Default::default(),
+            errors_so_far: None,
             command: CommandState::default(),
             decl_kernel: Default::default(),
             decl_kernel_seq: 0,
@@ -1180,8 +1229,9 @@ impl<C: Core> Elab<C> {
             environment_scopes: Default::default(),
             closed_opening: None,
             new_entries: Default::default(),
-            in_file: false,
+            in_file: ctx.in_file,
             isolated_realization: false,
+            owns_command_locals: false,
             isolated_flushed_consts: 0,
             decl_short: Name::ANON,
             aux_rec_decls: Default::default(),
@@ -1217,14 +1267,14 @@ impl<C: Core> Elab<C> {
             tactic_lctx: None,
             heed_elab_as_elim: true,
             run_tactics: false,
-            trace_simp: std::env::var_os("LEAP_TRACE_SIMP").is_some(),
+            trace_simp: { static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *V.get_or_init(|| std::env::var_os("LEAP_TRACE_SIMP").is_some()) },
             simproc_fired: Default::default(),
             omega_heads: Default::default(),
-            trace_omega: std::env::var_os("LEAP_TRACE_OMEGA").is_some(),
-            module: Name::ANON,
-            main_module: None,
+            trace_omega: { static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *V.get_or_init(|| std::env::var_os("LEAP_TRACE_OMEGA").is_some()) },
+            module: ctx.module,
+            main_module: ctx.main_module,
             errors: Vec::new(),
-            trace: std::env::var_os("LEAP_TRACE").is_some(),
+            trace: { static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *V.get_or_init(|| std::env::var_os("LEAP_TRACE").is_some()) },
             discarding_errors: 0,
             depth: 0,
             expr_stx: Vec::new(),
@@ -1294,7 +1344,7 @@ impl<C: Core> Elab<C> {
             in_example: false,
             command_records: 0,
             command_exporting: false,
-            module_file: false,
+            module_file: ctx.module_file,
             pending_matcher: None,
             in_pattern: false,
             holes_as_synthetic_opaque: false,
@@ -1681,6 +1731,8 @@ impl<C: Core> Elab<C> {
 
     pub fn reset(&mut self) {
         let large_scratch = self.in_file && (self.m.st_ref().ex.local_len() >= 1 << 18 || self.m.has_large_scratch());
+        let forwarded = lean_meta::in_forwarded_command::<C>();
+        if !forwarded { self.finish_logged_tasks(); }
         // The info trees recorded so far outlive the declaration's terms as Lean's.
         self.freeze_info_trees();
         let kept = lean_meta::keeps_terms::<C>();
@@ -1695,7 +1747,7 @@ impl<C: Core> Elab<C> {
             lean_meta::reset_forwarded_indices(self);
         } else {
             self.m.reset();
-            self.reset_generation += 1;
+            self.bump_reset_generation();
             self.task_made.clear();
         }
         // A file's declaration elaborates with its scope's options.

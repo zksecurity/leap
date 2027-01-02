@@ -1,0 +1,1 @@
+- Leap uses much less memory to check declarations such as `proximity-prize`’s `accumulatedCorner`, which previously used more than 27 GiB on its own ([#1770](https://github.com/zksecurity/leap/issues/1770)).

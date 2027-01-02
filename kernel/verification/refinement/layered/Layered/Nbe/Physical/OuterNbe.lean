@@ -380,7 +380,7 @@ theorem store_release_values_inv {W : World} {G : Ghost} {s s' : nbe.Store}
   obtain ⟨hpost, _, _, _⟩ := store_default_spec hs1
   have hpost' :
       StorePostInit { s1 with
-        seed := s.seed, speculative := s.speculative, proof_eta := s.proof_eta,
+        seed := s.seed, speculative := s.speculative, diverged := s.diverged, proof_eta := s.proof_eta,
         native := s.native, signatures := s.signatures,
         generation := s.generation, verdict_known := s.verdict_known } := by
     cases hpost with
