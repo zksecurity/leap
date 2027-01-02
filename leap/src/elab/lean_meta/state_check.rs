@@ -13,8 +13,10 @@ pub(super) fn enabled() -> bool {
 
 /// Panic unless `context`, which a frame starts with in `lctx`, has every metavariable that `roots` and the locals reach,
 /// and each of its entries is the engine's now.
-pub(super) fn frame<C: Core>(rt: &mut Rt<MetaHost<C>>, context: Ref<'_, lean::MetavarContext>, roots: &[Expr], lctx: Ctx) {
-    if let Err(difference) = difference(rt, context, roots, lctx, true) { panic!("LEAP_TEST_CHECK_CONTEXTS: a frame's context: {difference}"); }
+pub(super) fn frame<C: Core>(rt: &mut Rt<MetaHost<C>>, context: Ref<'_, lean::MetavarContext>, roots: &[Expr], lctx: Ctx, continued: bool) {
+    if let Err(difference) = difference(rt, context, roots, lctx, true) {
+        panic!("LEAP_TEST_CHECK_CONTEXTS: a frame's context, {}: {difference}", if continued { "continued" } else { "made from nothing" });
+    }
 }
 
 /// Panic unless `context`, which a callback starts with in `lctx`, has every metavariable that `roots` and the locals
@@ -144,10 +146,14 @@ impl<P: Clone> Check<'_, P> {
             (None, None) => {}
             (Some(v), Some(d)) => {
                 ensure(rt.host.hs.known_mvar(v.mvar_id_pending(), false) == Some(d.pending), || "its delayed assignment's goal".into())?;
-                let (at, mut fvars) = (rt.elab().m.mdecl(d.pending).lctx, Vec::new());
-                for x in v.fvars().iter() { fvars.push(trapped(to_expr(&mut rt.host, at, x.erase()))?); }
-                let expected: Vec<Expr> = d.fvars.iter().map(|&x| rt.elab().m.st().fvar(x)).collect();
-                ensure(fvars == expected, || "its delayed assignment's variables".into())?;
+                // A local's other declaration in the goal's context has the same Lean name.
+                let fvars = v.fvars();
+                ensure(fvars.len() == d.fvars.len(), || "its delayed assignment's variables".into())?;
+                for (x, &expected) in fvars.iter().zip(d.fvars.iter()) {
+                    let expected = fvar_name(&mut rt.host, expected);
+                    let lean::ExprView::Fvar(x) = trapped(x.view(rt))? else { return Err("its delayed assignment's variables".into()) };
+                    ensure(trapped(x.fvar_id(rt))?.eq(expected.borrow()), || "its delayed assignment's variables".into())?;
+                }
             }
             (v, d) => return Err(format!("delayed: {}, in the engine: {}", v.is_some(), d.is_some())),
         }

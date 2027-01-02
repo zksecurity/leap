@@ -2713,6 +2713,7 @@ pub(super) fn frame_context<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], l
     let (mut terms, contexts) = uncovered_locals(&el.m, lctx, last.as_ref().map_or(&Covered::default(), |last| &last.covered));
     terms.extend_from_slice(roots);
     let outcome = if nested { "nested" } else if last.is_some() { "continued" } else if why.is_empty() { "first" } else { "nothing" };
+    let continued = last.is_some();
     let m = match last {
         Some(last) => continue_frame(rt, last, &terms)?,
         None => initial(rt, &terms)?,
@@ -2727,7 +2728,7 @@ pub(super) fn frame_context<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], l
         let _ = writeln!(file.lock().unwrap(), "{outcome} {} {} {} {} {}", why.len(), why.last().map_or("-", String::as_str), top.declared.len(), top.declared.added(&before.0).len(), undone as u8);
     }
     if !undone && let Some(entry) = chain_entry(rt, top) { rt.host.sync.frames.entries.push(entry); }
-    if check::enabled() { check::frame(rt, m.borrow(), roots, lctx); }
+    if check::enabled() { check::frame(rt, m.borrow(), roots, lctx, continued); }
     Ok(m)
 }
 
