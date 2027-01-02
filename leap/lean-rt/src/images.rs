@@ -70,7 +70,7 @@ impl DeferredIr {
         self.imports_obj
             .get_or_init(|| {
                 Persistent::array(self.imports.iter().map(|imp| {
-                    let name = Persistent::of(imp.module.lasting()).expect("persistent import module name");
+                    let name = Persistent::of(imp.module.lasting().erase()).expect("persistent import module name");
                     Persistent::ctor_with_scalars(0, [name], &[imp.all as u8, imp.public as u8, imp.meta as u8])
                 }))
             })
@@ -1490,7 +1490,7 @@ mod tests {
             (Arc::from("badExt"), (bad_pos, 1)),
         ]);
         let ir_toc = FxHashMap::from_iter([(Arc::from("irExt"), (ir_pos, 1))]);
-        images.set_lazy_entry_directory(Arc::from(raw), dir_toc, ir_toc);
+        images.set_lazy_entry_directory(Arc::new(raw), dir_toc, ir_toc);
 
         // Querying metadata and valid extensions must succeed without decoding `badExt`.
         assert!(images.has_ir_extension("irExt").unwrap());
