@@ -16,14 +16,13 @@ def shows (g : MVarId) : MetaM MessageData := g.withContext do
     unless d.isImplementationDetail do
       let t ← instantiateMVars d.type
       out := out ++ m!" ({d.userName.eraseMacroScopes} : {t}{if d.isLet then " :=" else ""}{if t.hasExprMVar then " …" else ""})"
-  return out ++ m!" ⊢ {← instantiateMVars (← g.getType)}, {(← getLocalInstances).size} instances"
+  addMessageContextFull <| out ++ m!" ⊢ {← instantiateMVars (← g.getType)}, {(← getLocalInstances).size} instances"
 elab "sees" : tactic => do
   for g in ← getGoals do logInfo (← shows g)
   logInfo m!"{(← getGoals).length} goals, depth {(← getMCtx).depth}"
 elab "tries " t:tacticSeq : tactic => do
   let s ← saveState
-  let r ← try evalTactic t; pure m!"{← (← getGoals).mapM fun g => shows g}" catch e => pure e.toMessageData
-  let r ← addMessageContextFull r
+  let r ← try evalTactic t; addMessageContextFull m!"{← (← getGoals).mapM fun g => shows g}" catch e => pure e.toMessageData
   s.restore
   logInfo m!"tried: {r}"
 elab "wraps" : tactic => withMainContext do
