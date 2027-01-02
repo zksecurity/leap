@@ -1864,6 +1864,9 @@ fn basics() {
         guard(name, format!("returns ({name} {lr}) (· == {})", opt32(r.ok())));
         let name = "core.result.Result.err";
         guard(name, format!("returns ({name} {lr}) (· == {})", opt32(r.err())));
+        let name = "core.result.Result.is_ok.Insts.CoreOpsFunctionFnOnceTupleShared0ResultBool.call_once";
+        let got = FnOnce::call_once(Result::is_ok, (&r,));
+        guard(name, format!("returns ({name} () {lr}) (· == {})", got));
         let name = "core.result.Result.is_err";
         guard(name, format!("returns ({name} {lr}) (· == {})", r.is_err()));
         let name = "core.result.Result.as_ref";

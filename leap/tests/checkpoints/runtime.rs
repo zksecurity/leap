@@ -3468,3 +3468,125 @@ fn capi_dynlib_matches_stock_lean() {
         String::from_utf8_lossy(&out.stderr),
     );
 }
+
+/// On a warm single-file build over `Init`, deferred `Section::Entries` mapping keeps 0 toolchain
+/// `.olean` sections mapped during `load_images` and leaves >90% of toolchain modules unmapped
+/// through elaboration.
+#[test]
+fn single_file_defers_unused_olean_mappings() {
+    use std::fs;
+    let fixture = Project::temporary("lazy_olean_single_file");
+    let root = &fixture.0;
+    let (_leap, leap_home, elan) = leap_install(root);
+    let bin = env!("CARGO_BIN_EXE_leap-elab");
+    let file = root.join("Tiny.lean");
+    let plan = root.join("plan.json");
+    let out_dir = root.join("out");
+    let tc = toolchain_set();
+    let plan_json = serde_json::json!({
+        "root": "lazy_test",
+        "targets": [{"target": "Tiny", "modules": ["Tiny"], "exe": null}],
+        "modules": [{
+            "name": "Tiny",
+            "file": file,
+            "package": "lazy_test",
+            "module": false,
+            "imports": [],
+            "settings": [],
+            "precompile": false,
+            "plugins": []
+        }],
+        "env": [],
+        "natives": [],
+        "leanVersion": env!("LEAN_VERSION"),
+    });
+    fs::write(&plan, serde_json::to_vec(&plan_json).unwrap()).unwrap();
+
+    // Warm run populates startup caches (`olean-entries.bin`, `region-headers.bin`, etc.).
+    fs::create_dir_all(&out_dir).unwrap();
+    fs::write(&file, "theorem tiny_warm (n : Nat) : n + 0 = n := by simp\n").unwrap();
+    let warm = run_fixture_command(
+        Command::new(bin)
+            .args(["build", "--plan"])
+            .arg(&plan)
+            .arg(&tc)
+            .arg(&out_dir)
+            .arg("Tiny")
+            .current_dir(root)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", &tc)
+            .env("LEAP_NATIVE", "off")
+            .env("LEAP_NO_REGION_PACK", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE")
+            .env_remove("LEAP_RUN_CACHE_DIR"),
+    );
+    assert!(
+        warm.status.success(),
+        "warm build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&warm.stdout),
+        String::from_utf8_lossy(&warm.stderr),
+    );
+
+    // Second run with edited source and fresh output dir must elaborate with 0 `.olean` sections
+    // mapped at `load_images` and <10% mapped after elaboration.
+    let _ = fs::remove_dir_all(&out_dir);
+    fs::create_dir_all(&out_dir).unwrap();
+    fs::write(&file, "theorem tiny_check (n : Nat) : n + 0 = n := by simp\n").unwrap();
+    let check = run_fixture_command(
+        Command::new(bin)
+            .args(["build", "--plan"])
+            .arg(&plan)
+            .arg(&tc)
+            .arg(&out_dir)
+            .arg("Tiny")
+            .current_dir(root)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", &tc)
+            .env("LEAP_NATIVE", "off")
+            .env("LEAP_NO_REGION_PACK", "1")
+            .env("LEAP_LOG_STARTUP", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE")
+            .env_remove("LEAP_RUN_CACHE_DIR"),
+    );
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        check.status.success(),
+        "check build failed:\nstdout:\n{}\nstderr:\n{stderr}",
+        String::from_utf8_lossy(&check.stdout),
+    );
+    assert!(
+        stderr.contains("0 olean mapped, 0 ir mapped)"),
+        "expected 0 olean and 0 ir mapped during load_images, got stderr:\n{stderr}",
+    );
+    let parse_pair = |prefix: &str| {
+        stderr
+            .lines()
+            .find_map(|line| {
+                let rest = line.trim().strip_prefix(prefix)?;
+                let pair = rest.strip_suffix(" modules")?;
+                let (m, n) = pair.split_once('/')?;
+                Some((m.parse::<usize>().ok()?, n.parse::<usize>().ok()?))
+            })
+            .unwrap_or_else(|| panic!("missing {prefix} line in stderr:\n{stderr}"))
+    };
+    let olean_counts = parse_pair("meta.olean_mapped: ");
+    assert!(
+        olean_counts.1 >= 1000 && olean_counts.0 * 10 < olean_counts.1,
+        "expected >90% of toolchain Section::Entries to stay unmapped, got {}/{}:\n{stderr}",
+        olean_counts.0,
+        olean_counts.1,
+    );
+    let ir_counts = parse_pair("meta.ir_mapped: ");
+    assert!(
+        ir_counts.1 >= 1000 && ir_counts.0 * 2 < ir_counts.1,
+        "expected >50% of toolchain Section::Ir to stay unmapped, got {}/{}:\n{stderr}",
+        ir_counts.0,
+        ir_counts.1,
+    );
+}

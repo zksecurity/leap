@@ -84,8 +84,8 @@ fn main() {
     let mut decls = 0;
     let mut externs = 0;
     let mut by_name = std::collections::HashMap::new();
-    for m in im.modules() {
-        if let Some(ds) = Images::ir_decls(m) {
+    for i in 0..im.modules().len() {
+        if let Some(ds) = im.ir_decls(i) {
             for d in ds.iter() {
                 decls += 1;
                 let name = match d.view() {
@@ -107,7 +107,7 @@ fn main() {
                 println!("{what} {} {}", name_to_string(name), p.field(1).array_size());
             }
         };
-        show(im.modules()[i].ir.root(), "ir");
+        show(im.ir(i).root(), "ir");
         let parts = im.olean(i).unwrap();
         for (k, p) in parts.iter().enumerate() {
             show(p.root(), ["olean", "server", "private"][k]);

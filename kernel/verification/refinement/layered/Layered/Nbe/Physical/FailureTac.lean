@@ -123,6 +123,30 @@ theorem oversized_nat_post {W : World} {G : Ghost} {Δ : Ctx} {en en' : nbe.Engi
   obtain ⟨_, -, h⟩ := bind_eq_ok h
   exact EnginePost.of_fail hinv h
 
+/-- A range refusal in an active scope marks divergence without changing any slot. -/
+theorem native_range_post {W G Δ} {en en' : nbe.Engine} (hinv : Inv W G Δ en)
+    (h : nbe.Engine.native_range en = Result.ok en') : EnginePost W G Δ en en' G := by
+  unfold nbe.Engine.native_range at h
+  split at h
+  · change (if core.option.Option.is_some en.probe = true then _ else _) = _ at h
+    split at h
+    · cases Result.ok_injective h
+      have mark := hinv.setDiverged
+      exact mark.trans (mark.inv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl mark.inv.trialEvals)
+    · cases Result.ok_injective h
+      exact EnginePost.refl hinv
+  · cases Result.ok_injective h
+    exact EnginePost.refl hinv
+
+theorem oversized_result_post {W G Δ} {en en' : nbe.Engine} {u : nbe.Fail}
+    (hinv : Inv W G Δ en) (h : nbe.Engine.oversized_result en = Result.ok (u, en')) :
+    EnginePost W G Δ en en' G ∧ FailureIn W G Δ en' u := by
+  unfold nbe.Engine.oversized_result at h
+  obtain ⟨_, range, h⟩ := bind_eq_ok h
+  have mark := native_range_post hinv range
+  obtain ⟨post, receipt⟩ := oversized_nat_post mark.inv h
+  exact ⟨mark.trans post, receipt⟩
+
 /-- `Engine::decl` refuses only with a plain error. -/
 theorem engine_decl_err {en en' : nbe.Engine} {n : U32} {u : nbe.Fail}
     (h : nbe.Engine.decl en n = Result.ok (.Err u, en')) : EngineFailurePlain en' := by
@@ -274,12 +298,7 @@ theorem native_count_err {en en' : nbe.Engine} {n : num_bigint.biguint.BigUint} 
   cases o with
   | some _ => cases Result.ok_injective h
   | none =>
-    obtain ⟨_, -, h⟩ := bind_eq_ok h
-    obtain ⟨_, -, h⟩ := bind_eq_ok h
-    obtain ⟨_, -, h⟩ := bind_eq_ok h
-    obtain ⟨_, -, h⟩ := bind_eq_ok h
-    obtain ⟨_, -, h⟩ := bind_eq_ok h
-    obtain ⟨_, -, h⟩ := bind_eq_ok h
+    iterate 7 obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨⟨u1, en1⟩, hf, h⟩ := bind_eq_ok h
     obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     exact fail_from_diag_plain hf
@@ -330,7 +349,7 @@ theorem complete_env_walk_err (self : nbe.Engine) :
       (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
       (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
       (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V
-        rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32)) (o2 : Option U32) (b4 : Bool)
+        rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32)) (o2 : Option U32) (b4 : Option nbe.ProbeAbort)
       (o3 : Option nbe.Failure) (env1 : nbe.EnvId) (todo : alloc.vec.Vec nbe.EnvId) out,
       nbe.Engine.complete_env_loop0 self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 atVal region fps keys closures spineSearch retry o2 b4 o3
         env1 todo = Result.ok out →

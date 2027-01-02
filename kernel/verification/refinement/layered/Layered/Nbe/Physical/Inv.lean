@@ -1503,13 +1503,13 @@ theorem Inv.of_heartbeat {W G Δ} {en en' : nbe.Engine}
 /-- The accounting fields carry no slot readings. Publication of support entries
 requires their own readings and is confined to the base outside trials. -/
 private theorem Inv.setSupportMode {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en)
-    (state : Option nbe.wide.WideReads) (usage : nbe.wide.Usage) (mark : Bool) (eta : nbe.ProofEta)
+    (state : Option nbe.wide.WideReads) (usage : nbe.wide.Usage) (mark : Bool) (eta : nbe.ProofEta) (diverged : Bool)
     (budget : limits.Budget) (valid : WideCacheOK W G (EngineRd en) state)
     (whereOK : state = en.s.wide ∨ en.region = none ∧ en.first_trial_env = nbe.NONE) :
     EnginePost W G Δ en { en with budget := budget, s := { en.s with
-      wide := state, support := usage, speculative := mark, proof_eta := eta } } G := by
+      wide := state, support := usage, speculative := mark, proof_eta := eta, diverged := diverged } } G := by
   let out := { en with budget := budget, s := { en.s with
-    wide := state, support := usage, speculative := mark, proof_eta := eta } }
+    wide := state, support := usage, speculative := mark, proof_eta := eta, diverged := diverged } }
   have hx : StoreExtends (EngineRd en) (EngineRd out) :=
     StoreExtends.of_same_arenas rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   have cache : CacheOK W G (EngineRd out) :=
@@ -1556,11 +1556,16 @@ theorem Inv.setSupport {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en)
     (whereOK : state = en.s.wide ∨ en.region = none ∧ en.first_trial_env = nbe.NONE) :
     EnginePost W G Δ en { en with budget := budget, s := { en.s with
       wide := state, support := usage, speculative := mark } } G :=
-  hinv.setSupportMode state usage mark en.s.proof_eta budget valid whereOK
+  hinv.setSupportMode state usage mark en.s.proof_eta en.s.diverged budget valid whereOK
 
 theorem Inv.skipProofEta {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en) :
     EnginePost W G Δ en { en with s := { en.s with proof_eta := .Skipped } } G :=
-  hinv.setSupportMode en.s.wide en.s.support en.s.speculative .Skipped en.budget hinv.cache.wide (.inl rfl)
+  hinv.setSupportMode en.s.wide en.s.support en.s.speculative .Skipped en.s.diverged en.budget hinv.cache.wide (.inl rfl)
+
+theorem Inv.setDiverged {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en) :
+    EnginePost W G Δ en { en with s := { en.s with diverged := true } } G :=
+  hinv.setSupportMode en.s.wide en.s.support en.s.speculative en.s.proof_eta true en.budget
+    hinv.cache.wide (.inl rfl)
 
 theorem Inv.setSpeculative {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en) :
     EnginePost W G Δ en { en with s := { en.s with speculative := true } } G :=

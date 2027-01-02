@@ -114,7 +114,7 @@ theorem Inv.withProbe {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en) (p : Opt
       spinesPos := hinv.spinesPos
       extra := hinv.extra.mono hx (.refl _ _) }
 
-theorem Inv.withAborted {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en) (ab : Bool) :
+theorem Inv.withAborted {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en) (ab : Option nbe.ProbeAbort) :
     EnginePost W G Δ en { en with aborted := ab } G := by
   have hx : StoreExtends (EngineRd en) (EngineRd { en with aborted := ab }) :=
     StoreExtends.of_same_arenas rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
@@ -143,7 +143,7 @@ theorem Inv.withAborted {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en) (ab : 
       extra := hinv.extra.mono hx (.refl _ _) }
 
 theorem Inv.withProbeAborted {W G Δ} {en : nbe.Engine} (hinv : Inv W G Δ en)
-    (p : Option U32) (ab : Bool) :
+    (p : Option U32) (ab : Option nbe.ProbeAbort) :
     EnginePost W G Δ en { en with probe := p, aborted := ab } G := by
   have hx : StoreExtends (EngineRd en) (EngineRd { en with probe := p, aborted := ab }) :=
     StoreExtends.of_same_arenas rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
@@ -1914,7 +1914,7 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
       (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
       (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
       (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global)
-      (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32)) (o1 : Option U32) (b4 : Bool)
+      (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32)) (o1 : Option U32) (b4 : Option nbe.ProbeAbort)
       (fo : Option nbe.Failure) (n0 i5 : U32) (v5 : alloc.vec.Vec U32) (ty0 val0 : U32) (h0 : env.Hints)
       (b5 b6 : Bool) (o2 : Option (alloc.sync.Arc env.Identity)) (val1 bd : U32)
       (ar : I32) (us : U64) (ty1 : U32) (absent : U64) (iter : core.ops.range.Range I32)

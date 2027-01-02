@@ -24,6 +24,8 @@ split_l014_rec Engine.conv_delta 16
 split_l014_rec Engine.conv_delta 32
 derive_l014_rec Engine.conv_delta
 derive_l014_rec Engine.conv_spines
+derive_l014_rec Engine.scoped_spines
+derive_l014_rec Engine.retry_argument
 derive_l014_rec Engine.conv_spines_loop
 derive_l014_rec Engine.probe_spines
 derive_l014_rec Engine.probe_spines_loop

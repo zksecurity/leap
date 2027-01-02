@@ -529,6 +529,7 @@ fn additions<C: Core>(rt: &mut Rt<H<C>>, env0: State, env: Ref<'_>, checked: sup
     };
     let is_file_build = super::file_build();
     let mut changed_non_simp = Vec::new();
+    let mut wanted_mask = 0u64;
     let mut changed_states: Vec<(usize, Option<State>)> = Vec::new();
     let mut has_instances = false;
     let mut has_default_instances = false;
@@ -555,6 +556,7 @@ fn additions<C: Core>(rt: &mut Rt<H<C>>, env0: State, env: Ref<'_>, checked: sup
                 if name == super::env::NAMESPACES_EXT {
                     has_namespaces = true;
                 } else if name != super::env::DEFAULT_INSTANCE_EXT {
+                    wanted_mask |= 1u64 << super::records::ext_record_bucket(name);
                     changed_non_simp.push(name_obj.clone());
                 }
                 changed_states.push((idx, state));
@@ -622,7 +624,7 @@ fn additions<C: Core>(rt: &mut Rt<H<C>>, env0: State, env: Ref<'_>, checked: sup
         let (recent, held) = if changed_non_simp.is_empty() {
             (Obj::array_of(std::iter::empty::<Obj>()), Obj::array_of(std::iter::empty::<Obj>()))
         } else {
-            let (r, h) = super::env::recent_entries(rt, since, &env0, super::env::Env::of(env.ref_handle())?)?;
+            let (r, h) = super::env::recent_entries(rt, since, &env0, super::env::Env::of(env.ref_handle())?, wanted_mask)?;
             (record_entries(r)?, record_entries(h)?)
         };
         let compare = Obj::array_of(uncached_compare.iter().map(|&(i, _)| Obj::<Nat>::small(i)));

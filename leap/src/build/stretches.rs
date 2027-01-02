@@ -164,21 +164,22 @@ pub(crate) fn take_answer(body: impl Read, content_type: &str, content_range: Op
 
 /// The pieces `wanted`, which ascend, of the file at `url` whose pieces lie at `pieces`, each given to `take` with its number, in order: in as few
 /// requests as name them, an answer that breaks off asked for again from the first piece it didn't bring. The bytes that were asked for.
-/// curl's errors go to `errors`. A piece that `take` refuses ends the download.
-pub(crate) fn fetch(url: &str, pieces: &Pieces, wanted: impl IntoIterator<Item = usize>, errors: &Path, mut take: impl FnMut(usize, Vec<u8>) -> Result<(), String>) -> Result<u64, String> {
+/// curl's errors go to `errors`. A piece that `take` refuses ends the download, and so does `watch`.
+pub(crate) fn fetch(url: &str, pieces: &Pieces, wanted: impl IntoIterator<Item = usize>, errors: &Path, watch: &super::dependency_cache::Watch, mut take: impl FnMut(usize, Vec<u8>) -> Result<(), String>) -> Result<u64, String> {
     let mut left: std::collections::VecDeque<usize> = wanted.into_iter().filter(|&i| { let (start, end) = pieces.place(i); start < end }).collect();
     let (mut bytes, mut tries) = (0, Tries::default());
     while !left.is_empty() {
         let stretches = pieces.stretches(left.iter().copied());
         let asked = requests(&stretches).next().expect("a stretch");
         let (mut came, mut refused) = (0, false);
-        let answer = ask(url, pieces, asked, errors, |i, piece| {
+        let answer = ask(url, pieces, asked, errors, watch, |i, piece| {
             debug_assert_eq!(left.get(came), Some(&i));
             take(i, piece).inspect_err(|_| refused = true)?;
             came += 1;
             Ok(())
         });
         left.drain(..came);
+        watch.goes_on()?;
         match answer {
             Ok(()) => {
                 bytes += asked.iter().map(|s| s.end - s.start).sum::<u64>();
@@ -186,7 +187,7 @@ pub(crate) fn fetch(url: &str, pieces: &Pieces, wanted: impl IntoIterator<Item =
             }
             Err(e) => {
                 if refused || tries.end(came, &e) { return Err(format!("{url}: {e}")); }
-                std::thread::sleep(WAIT * 2u32.pow(tries.in_a_row - 1));
+                watch.wait(WAIT * 2u32.pow(tries.in_a_row - 1))?;
             }
         }
     }
@@ -222,22 +223,21 @@ impl Tries {
 }
 
 /// One request for `stretches` of the file at `url`, and its answer ([`take_answer`]).
-fn ask(url: &str, pieces: &Pieces, stretches: &[Stretch], errors: &Path, take: impl FnMut(usize, Vec<u8>) -> Result<(), String>) -> Result<(), String> {
+fn ask(url: &str, pieces: &Pieces, stretches: &[Stretch], errors: &Path, watch: &super::dependency_cache::Watch, take: impl FnMut(usize, Vec<u8>) -> Result<(), String>) -> Result<(), String> {
     let mut curl = super::partial::curl();
     // The heads come before the body in the output, those of redirections first.
     curl.args(["--silent", "--include", "--suppress-connect-headers", "--fail", "--max-redirs", &REDIRECTIONS.to_string(), "--retry", "0",
         "--header", &format!("Range: {}", range_header(stretches)), "--output", "-", "--", url])
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
         .stderr(std::fs::File::create(errors).map_err(|e| format!("{}: {e}", errors.display()))?);
-    leap_sys::process::die_with_parent_cmd(&mut curl);
-    let mut child = curl.spawn().map_err(|e| format!("curl: {e}"))?;
+    let child = watch.start(&mut curl)?;
     let most = most_answered(stretches) + ((REDIRECTIONS + 1) * ANSWER_HEAD) as u64;
-    let mut out = std::io::BufReader::with_capacity(1 << 20, child.stdout.take().expect("curl's output").take(most));
+    let mut out = std::io::BufReader::with_capacity(1 << 20, child.lock().expect("a transfer").stdout.take().expect("curl's output").take(most));
     let taken = answer_head(&mut out).and_then(|(kind, range)| take_answer(&mut out, &kind, range.as_deref(), pieces, stretches, take));
     // An answer that was taken whole has ended; curl is ended with any other.
-    if taken.is_err() { let _ = child.kill(); }
+    if taken.is_err() { let _ = child.lock().expect("a transfer").kill(); }
     drop(out);
-    let status = child.wait().map_err(|e| format!("curl: {e}"))?;
+    let status = child.lock().expect("a transfer").wait().map_err(|e| format!("curl: {e}"))?;
     match taken {
         Ok(()) if status.success() => Ok(()),
         taken => {
@@ -470,7 +470,7 @@ mod tests {
     fn fetched(url: &str, pieces: &Pieces, wanted: &[usize]) -> Result<Vec<(usize, Vec<u8>)>, String> {
         let errors = std::env::temp_dir().join(format!("leap-stretches-{}", leap_sys::fs::unique_name()));
         let mut taken = Vec::new();
-        let result = fetch(url, pieces, wanted.iter().copied(), &errors, |i, bytes| { taken.push((i, bytes)); Ok(()) });
+        let result = fetch(url, pieces, wanted.iter().copied(), &errors, &Default::default(), |i, bytes| { taken.push((i, bytes)); Ok(()) });
         let _ = std::fs::remove_file(&errors);
         result.map(|_| taken)
     }
@@ -552,7 +552,7 @@ mod tests {
         let (pieces, bytes) = file(&[10, 100_000, 10]);
         let url = serve(move |n, range| if n == 0 { whole(&answer(&bytes, &named(range))) } else { panic!("another request") });
         let errors = std::env::temp_dir().join(format!("leap-stretches-{}", leap_sys::fs::unique_name()));
-        let result = fetch(&url, &pieces, [0, 2], &errors, |i, _| if i == 2 { Err("no".into()) } else { Ok(()) });
+        let result = fetch(&url, &pieces, [0, 2], &errors, &Default::default(), |i, _| if i == 2 { Err("no".into()) } else { Ok(()) });
         assert!(result.unwrap_err().ends_with(": no"));
         let _ = std::fs::remove_file(&errors);
     }

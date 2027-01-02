@@ -2,6 +2,7 @@ import LeapRefinement.Transfer.Twin.BuiltinsM4
 import LeapRefinement.Transfer.Twin.ParseArtifact
 import Layered.Stateful.Module
 import Layered.Stateful.ModuleCheckpoint
+import Layered.Stateful.PackageRewindP
 
 /-!
 # Module artifact begin simulation (`begin_module_artifact_sim`)
@@ -724,40 +725,6 @@ local macro "replay_arena_freeze_packed" kind:term " with " appendSource:ident "
     rw [eq, bind_tc_ok]
     exact (body_lift_ok run).1))
 
-set_option hygiene false in
-local macro "replay_arena_truncate_packed" kind:term " using " equation:ident : tactic => `(tactic| (
-  dsimp only at run
-  rw [$equation:ident] at run
-  unfold verified_arena.Arena.truncate
-  obtain ⟨_, base, run⟩ := body_bind_lift_ok run
-  obtain ⟨length, len, run⟩ := body_bind_lift_ok run
-  simp only [base, len, bind_ok]
-  by_cases tailOnly : n ≥ length
-  · rw [ite_eq_left tailOnly]
-    simpa only [base, len, bind_ok] using (body_lift_ok ((body_dite_pos tailOnly).symm.trans run)).1
-  rw [ite_eq_right tailOnly]
-  replace run := (body_dite_neg tailOnly).symm.trans run
-  by_cases isPrivate : s.private = true
-  · rw [ite_eq_left isPrivate]
-    exact (body_lift_ok ((body_dite_pos isPrivate).symm.trans run)).1
-  rw [ite_eq_right isPrivate]
-  replace run := (body_dite_neg isPrivate).symm.trans run
-  obtain ⟨empty, test, run⟩ := body_bind_lift_ok run
-  rw [test, bind_ok]
-  by_cases isEmpty : empty = true
-  · rw [ite_eq_left isEmpty]
-    replace run := (body_dite_pos isEmpty).symm.trans run
-    by_cases leased : s.leases > 0#usize
-    · rw [ite_eq_left leased]
-      exact (body_lift_ok ((body_dite_pos leased).symm.trans run)).1
-    rw [ite_eq_right leased]
-    replace run := (body_dite_neg leased).symm.trans run
-    obtain ⟨_, _, borrow, run⟩ := body_bind_ok run
-    rw [Leap.Host.Accessors.arc_exclusive_mut_transfer $kind legal borrow, bind_ok]
-    exact (body_lift_ok run).1
-  · rw [ite_eq_right isEmpty]
-    exact (body_lift_ok ((body_dite_neg isEmpty).symm.trans run)).1))
-
 private theorem base_append_level_src {base : storage.Base level_ast.Univ}
     {tail : alloc.vec.Vec level_ast.Univ} {q rest : Cursor pureSignature}
     {out : storage.Base level_ast.Univ × alloc.vec.Vec level_ast.Univ}
@@ -827,22 +794,6 @@ private theorem arena_freeze_name_key_src {o : Option InputId} {a : verified_are
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
   replay_arena_freeze_packed .nameKeyBase with base_append_name_key_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i1578364354.LeapRefinement.Host.Twin.Bodies.L000_1.eq_body
-
-private theorem truncate_rollback_names_src {s : verified_arena.Arena (alloc.sync.Arc Str)}
-    {out : Bool × verified_arena.Arena (alloc.sync.Arc Str)} {n : Usize} {o : Option InputId}
-    {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.truncate.i3862369679.LeapRefinement.Host.Twin.Bodies.L000_1 s n
-      b.eval b.entry q = .ok (out, rest)) :
-    s.truncate n = .ok out := by
-  replay_arena_truncate_packed .nameBase using Twin.Body.Kernel.verified_arena.Arena.truncate.i3862369679.LeapRefinement.Host.Twin.Bodies.L000_1.eq_body
-
-private theorem truncate_rollback_keys_src {s : verified_arena.Arena env.NameKey}
-    {out : Bool × verified_arena.Arena env.NameKey} {n : Usize} {o : Option InputId}
-    {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.truncate.i433173454.LeapRefinement.Host.Twin.Bodies.L000_1 s n
-      b.eval b.entry q = .ok (out, rest)) :
-    s.truncate n = .ok out := by
-  replay_arena_truncate_packed .nameKeyBase using Twin.Body.Kernel.verified_arena.Arena.truncate.i433173454.LeapRefinement.Host.Twin.Bodies.L000_1.eq_body
 
 private theorem terms_freeze_packed_src {o : Option InputId} {q rest : Cursor pureSignature}
     {s : parse.Input} {rows : U32 → Option env.Decl} {out : term.Terms}

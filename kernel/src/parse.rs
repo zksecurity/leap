@@ -2894,20 +2894,27 @@ impl Input {
         }
         Ok(())
     }
-    /// `f` on this input with its declarations saved: restored when `f` returns `Ok`, kept as `f` left them when it
-    /// returns `Err`. The save is local to this call, out of `f`'s reach, and the input stands failed while `f` runs,
-    /// so that only an unwind out of `f` leaves it failed.
-    pub(crate) fn with_saved_decls<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+    /// Keep a private save while generation runs. Restore it for a completed
+    /// auxiliary block or a package that will be checked again. On a final
+    /// error leave the declarations available to the diagnostic.
+    pub(crate) fn with_saved_decls<T>(
+        &mut self,
+        restore: impl FnOnce(&Result<T>) -> bool,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         let saved = self.env.save_decls();
-        let r = self.guarded(f);
-        match r {
-            Ok(_) => {
-                self.env.restore_decls(saved);
-                self.refresh_context(false);
-            }
-            Err(_) => self.env.discard_decls(saved),
+        // Keep the failure guard through restoration. A second closure
+        // around generation would capture its mutable borrows.
+        let failed = std::mem::replace(&mut self.transaction_failed, true);
+        let result = f(self);
+        if restore(&result) {
+            self.env.restore_decls(saved);
+            self.refresh_context(false);
+        } else {
+            self.env.discard_decls(saved);
         }
-        r
+        self.transaction_failed = failed;
+        result
     }
     /// `f` with the input standing failed until it returns, `Ok` or `Err` alike, when the earlier state is back: an
     /// unwind out of `f` leaves the input failed, a return leaves the decision to the caller.

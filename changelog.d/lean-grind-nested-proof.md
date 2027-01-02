@@ -1,0 +1,1 @@
+- Recursive definitions containing `Lean.Grind.nestedProof` no longer abstract the wrapper into a separate auxiliary `_proof_N` theorem, matching Lean's auxiliary proof numbering.
