@@ -1,0 +1,26 @@
+4:22-4:37: info: [tactic for h, open 0, in (some t1)]
+4:22-4:37: info: true
+5:22-5:48: info: [tactic, open 0, in (some t2)]
+5:22-5:48: info: true
+6:17-6:36: info: [tactic for h of Auto, open 0, in (some t3)]
+6:17-6:36: info: true
+8:29-8:58: info: [tactic, open 1, in (some t4), tactic, open 1, in (some t4)]
+8:29-8:58: info: true
+9:27-9:53: info: [tactic, open 0, in (some t5)]
+9:27-9:53: info: true
+10:22-10:41: info: []
+10:22-10:41: info: true
+12:22-12:53: info: took 1
+13:22-13:74: info: took 1
+14:22-14:65: info: took 1
+16:22-16:35: info: assigned: false
+17:22-17:37: info: assigned: false
+18:42-18:84: info: assigned: false
+18:42-18:84: info: assigned: false
+19:22-19:37: info: assigned: false
+19:33-19:36: error: Tactic `rfl` failed: The left-hand side
+  1
+is not definitionally equal to the right-hand side
+  2
+
+⊢ 1 = 2

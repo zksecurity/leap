@@ -5039,7 +5039,7 @@ pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'
         let e = rt.elab();
         let crate::expr::E::MVar(id) = e.m.st_ref().get(mv) else { continue };
         taken.push(id);
-        if e.m.is_assigned(id) && !matches!(view, PendingOutView::TypeClass(_)) {
+        if (e.m.is_assigned(id) && !matches!(view, PendingOutView::TypeClass(_))) || (e.handed.contains(&id) && e.pending.contains(&id)) {
             continue;
         }
         let mut reference = None;

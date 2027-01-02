@@ -472,6 +472,15 @@ impl DeprecationCheck {
         }
     }
 
+    /// Lean's constructor index.
+    pub fn lean_index(self) -> u8 {
+        match self {
+            DeprecationCheck::All => 0,
+            DeprecationCheck::UserWritten => 1,
+            DeprecationCheck::None => 2,
+        }
+    }
+
     /// The value of Lean's constructor index `i`.
     pub fn of_lean_index(i: u8) -> Self {
         match i {
@@ -728,6 +737,8 @@ pub struct Elab<C: Core> {
     /// The height of the declaration being elaborated once its definition is made, before the command adds it.
     pub target_height: Option<(Name, u32)>,
     pub pending: Pending,
+    /// The pending metavariables that Lean code has on its own list too (`Term.State.pendingMVars`).
+    pub(super) handed: rustc_hash::FxHashSet<u32>,
     level_errors: level_errors::LevelErrors,
     pub synth: Synth,
     pub synth_refs: SynthRefs,
@@ -1252,6 +1263,7 @@ impl<C: Core> Elab<C> {
             let_recs_to_lift: Vec::new(),
             target_height: None,
             pending: Pending::new(),
+            handed: Default::default(),
             level_errors: Default::default(),
             synth: Synth::default(),
             synth_refs: SynthRefs::default(),
@@ -1764,6 +1776,7 @@ impl<C: Core> Elab<C> {
         self.realized_undo.clear();
         self.replayed.clear();
         self.pending.clear();
+        self.handed.clear();
         self.level_errors.clear();
         self.synth.clear();
         self.synth_refs.clear();
@@ -1837,10 +1850,22 @@ impl<C: Core> Elab<C> {
     // Synthetic metavariables.
 
     pub fn register(&mut self, m: u32, k: SynthKind) {
+        self.handed.remove(&m);
         self.pending.push_back(m);
         self.synth.insert(m, k);
         let r = self.get_ref().clone();
         self.synth_refs.insert(m, r);
+    }
+
+    /// Drop the pending metavariables that Lean code had on its list too (`handed`) and took off it: it gave it back with `kept`.
+    pub(super) fn drop_withdrawn(&mut self, kept: &[u32]) {
+        let withdrawn: Vec<u32> = self.pending.iter().copied().filter(|id| self.handed.contains(id) && !kept.contains(id)).collect();
+        for id in withdrawn {
+            self.pending.retain(|&p| p != id);
+            self.synth.remove(&id);
+            self.synth_refs.remove(&id);
+            self.handed.remove(&id);
+        }
     }
 
     pub(super) fn register_instance_mvar(&mut self, id: u32, note: Option<crate::meta::InstanceNote>) {
