@@ -113,6 +113,64 @@ pub struct ModuleCode {
     prims: Vec<(String, String)>,
 }
 
+const MODULE_CODE_MAGIC: &[u8; 8] = b"LPMC0001";
+
+impl ModuleCode {
+    /// Serialize this `ModuleCode` for handoff to a background `precompile-worker` process.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(64 + self.ll.len() + self.key.len() + self.symbol.len());
+        out.extend_from_slice(MODULE_CODE_MAGIC);
+        let push_str = |buf: &mut Vec<u8>, s: &str| {
+            buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
+            buf.extend_from_slice(s.as_bytes());
+        };
+        push_str(&mut out, &self.key);
+        push_str(&mut out, &self.symbol);
+        push_str(&mut out, &self.ll);
+        out.extend_from_slice(&(self.prims.len() as u64).to_le_bytes());
+        for (a, b) in &self.prims {
+            push_str(&mut out, a);
+            push_str(&mut out, b);
+        }
+        out
+    }
+
+    /// Deserialize a `ModuleCode` written by [`ModuleCode::to_bytes`].
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() < 8 || &bytes[..8] != MODULE_CODE_MAGIC {
+            return Err("invalid ModuleCode magic".into());
+        }
+        let mut pos = 8usize;
+        let read_u64 = |pos: &mut usize| -> Result<u64, String> {
+            let end = pos.checked_add(8).ok_or_else(|| "truncated u64".to_owned())?;
+            let slice = bytes.get(*pos..end).ok_or_else(|| "truncated u64".to_owned())?;
+            *pos = end;
+            Ok(u64::from_le_bytes(slice.try_into().unwrap()))
+        };
+        let read_str = |pos: &mut usize| -> Result<String, String> {
+            let len = usize::try_from(read_u64(pos)?).map_err(|_| "string length overflow".to_owned())?;
+            let end = pos.checked_add(len).ok_or_else(|| "truncated string".to_owned())?;
+            let slice = bytes.get(*pos..end).ok_or_else(|| "truncated string".to_owned())?;
+            *pos = end;
+            std::str::from_utf8(slice).map(str::to_owned).map_err(|e| format!("invalid utf8: {e}"))
+        };
+        let key = read_str(&mut pos)?;
+        let symbol = read_str(&mut pos)?;
+        let ll = read_str(&mut pos)?;
+        let count = usize::try_from(read_u64(&mut pos)?).map_err(|_| "prims count overflow".to_owned())?;
+        let mut prims = Vec::with_capacity(count.min(4096));
+        for _ in 0..count {
+            let a = read_str(&mut pos)?;
+            let b = read_str(&mut pos)?;
+            prims.push((a, b));
+        }
+        if pos != bytes.len() {
+            return Err("trailing bytes in ModuleCode".into());
+        }
+        Ok(Self { ll, key, symbol, prims })
+    }
+}
+
 /// Module `name`'s code from its IR declarations `decls` of content hash `content`, the functions the
 /// runtime does not run from their IR (`indirect`) called through its table.
 pub fn module_code(name: Ref<'_, lean_rt::views::Name>, decls: &[Ref<'_, IrDecl>], content: [u8; 32], indirect: rustc_hash::FxHashSet<String>) -> ModuleCode {

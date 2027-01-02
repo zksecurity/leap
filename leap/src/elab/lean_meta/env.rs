@@ -15364,7 +15364,7 @@ fn module_ir_entries_by_id<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId, name: &str)
 }
 
 /// The entries build module `module`'s `.ir` holds for extension `name` (borrowed), when it has any.
-fn module_ir_entries<C: Core>(rt: &mut Rt<H<C>>, module: &str, name: &str) -> Option<Ref<'static>> {
+pub(super) fn module_ir_entries<C: Core>(rt: &mut Rt<H<C>>, module: &str, name: &str) -> Option<Ref<'static>> {
     let id = *rt.host.exts.artifacts.module_names.ids.get(module)?;
     module_ir_entries_by_id(rt, id, name)
 }

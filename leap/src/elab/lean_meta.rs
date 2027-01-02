@@ -4138,7 +4138,16 @@ impl<C: Core> Meta<C> {
                     let private = im.olean(i).unwrap_or_else(|e| panic!("{module}'s .olean: {e}"))[2].root();
                     let exports = precompiled::exports(lean_rt::images::Images::entries(private, "Lean.exportAttr"));
                     let decls = decls.as_array().expect("IR declarations array");
-                    precompiled::install(&mut rt, module, mod_name, decls, &exports, content, true);
+                    precompiled::install(
+                        &mut rt,
+                        module,
+                        mod_name,
+                        decls,
+                        &exports,
+                        content,
+                        true,
+                        Some(precompiled::PendingSource::Startup { mod_idx: i, content }),
+                    );
                 }
             }
         }
@@ -5149,6 +5158,13 @@ pub fn warm_precompiled_module<C: Core>(e: &mut Elab<C>, module: &str) {
     }
 }
 
+/// Load any background-compiled precompiled `.so` libraries that have finished on disk since startup or restore.
+pub fn sync_pending_precompiled<C: Core>(e: &mut Elab<C>) {
+    if let Some(mut m) = Meta::enter(e) {
+        precompiled::sync_pending(&mut m.rt);
+    }
+}
+
 /// Read an imported `partial_fixpoint` / `inductive_fixpoint` / `coinductive_fixpoint` clique's
 /// `EqnInfo` directly from `Lean.Elab.PartialFixpoint.eqnInfoExt`.
 pub fn partial_fixpoint_eqn_info<C: Core>(
@@ -5713,6 +5729,7 @@ pub(crate) fn settle_record_layers<C: Core>() -> bool {
 /// (`cache_dir`), and with `LEAP_NATIVE_REPORT` say how much of the native library is resident. A build's lane hands
 /// both to its zygote instead ([`save_learned`]), which writes them at the end of the build.
 pub fn finish_run<C: Core>() {
+    precompiled::finish_background();
     let Some(mut meta) = Meta::<C>::enter_alone() else { return };
     // Kept for later runs, which skip preparing the code: uncharged, as compiling native code is.
     if !meta.rt.is_learning() {

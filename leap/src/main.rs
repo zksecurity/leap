@@ -50,6 +50,11 @@ fn main() {
         leap_sys::allocator::configure_build_allocator();
         fast_exit(build::leanchecker_stream::decode_child_main());
     }
+    if std::env::args().nth(1).as_deref() == Some("precompile-worker") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        elab::lean_meta::precompiled::run_worker(&args);
+        std::process::exit(0);
+    }
     // The kernel's worker reports to the process that started it.
     if std::env::args_os().nth(1).is_none_or(|command| command != "kernel-worker") { leap_sys::mmap::end_at_limit(build::partial::at_limit); }
     stack::run(command)

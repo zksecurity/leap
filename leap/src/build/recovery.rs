@@ -1218,6 +1218,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
         crate::elab::lean_meta::report_zygote_profile::<crate::meta::Meta>();
         match fork_child("a lane") {
             Forked::Child => {
+                crate::elab::lean_meta::precompiled::after_fork();
                 output::after_fork_in_lane();
                 LANE_WIDTH.store(if solo { 1 } else { width }, std::sync::atomic::Ordering::Relaxed);
                 if externs_stale {
@@ -1310,6 +1311,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
         zygote.emit_progress();
         zygote.poll_restages();
         zygote.absorb();
+        zygote.sync_pending_precompiled();
         reap_leaving(&mut leaving, &mut idle, &mut oom_tracker, &mut outside_kernel_losses);
         let mut install_paused = false;
         for round in 0..2 {

@@ -1542,6 +1542,8 @@ fn build_with(
             }
             recovery::Fork::Lane(index) => index,
         };
+        // Drop any inherited background precompiler pipe without signalling completion to the parent's worker.
+        crate::elab::lean_meta::precompiled::after_fork();
         // The parent owns any background workspace-prefix image restage; never await or unlink its staging dir in a lane.
         std::mem::forget(deferred_dep_write.take());
         // Before anything maps an image of the lane's own.
@@ -1999,6 +2001,9 @@ fn build_with(
                     && cx.reference.is_none();
                 let defer_program_inits = run_main.is_some() && only.first().is_some_and(|t| t == m);
                 if is_only_target && !lean_env.is_empty() { lean_rt::prims::io::change_environment(lean_env.clone()); }
+                if !recovery::in_lane() {
+                    crate::elab::lean_meta::sync_pending_precompiled(&mut cx.e);
+                }
                 let s = module(&mut cx, &layout, &layout.files[k], display_name, m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, module_check_only, target_emit_c, target_emit_ilean, &mut stages, emit_ilean && !module_check_only);
                 if is_only_target && !lean_env.is_empty() { lean_rt::prims::io::change_environment(Vec::new()); }
                 if cx.artifacts.waiting[k] {

@@ -14,6 +14,351 @@ use lean_rt::view::Array;
 use lean_rt::views::{IrDecl, IrDeclView, Name};
 use rustc_hash::FxHashSet;
 use std::cell::RefCell;
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
+
+/// Where `sync_pending` reloads a module's IR declarations once its background-compiled `.so` lands on disk.
+#[derive(Clone, Copy)]
+pub(super) enum PendingSource {
+    /// Module at index `mod_idx` in `rt.host.im`, with IR content hash `content`.
+    Startup { mod_idx: usize, content: [u8; 32] },
+    /// Build module stored in `rt.host.exts.artifacts`, with IR content hash `content`.
+    Build { content: [u8; 32] },
+}
+
+struct PendingNative {
+    module: String,
+    lib: PathBuf,
+    source: PendingSource,
+}
+
+struct PrecompileChild {
+    stdin: std::process::ChildStdin,
+    _child: std::process::Child,
+}
+
+#[derive(Default)]
+struct BackgroundPrecompile {
+    enqueued: FxHashSet<PathBuf>,
+    pending_load: Vec<PendingNative>,
+    child: Option<PrecompileChild>,
+}
+
+/// Process-wide background precompiler state (no `thread_local!` needed; main/zygote process is single-threaded
+/// across `fork()` and forked children call [`after_fork`] immediately to drop any inherited pipe fd).
+static BACKGROUND: Mutex<BackgroundPrecompile> = Mutex::new(BackgroundPrecompile {
+    enqueued: FxHashSet::with_hasher(rustc_hash::FxBuildHasher),
+    pending_load: Vec::new(),
+    child: None,
+});
+
+const PRECOMPILE_JOB_MAGIC: &[u8; 8] = b"LPJB0001";
+
+fn encode_job(lib: &Path, module: &str, code: &lean_native::ModuleCode) -> Vec<u8> {
+    let lib_bytes = lib.as_os_str().as_encoded_bytes();
+    let code_bytes = code.to_bytes();
+    let mut out = Vec::with_capacity(32 + lib_bytes.len() + module.len() + code_bytes.len());
+    out.extend_from_slice(PRECOMPILE_JOB_MAGIC);
+    out.extend_from_slice(&(lib_bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(lib_bytes);
+    out.extend_from_slice(&(module.len() as u64).to_le_bytes());
+    out.extend_from_slice(module.as_bytes());
+    out.extend_from_slice(&(code_bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(&code_bytes);
+    out
+}
+
+fn decode_job(bytes: &[u8]) -> Result<(PathBuf, String, lean_native::ModuleCode), String> {
+    if bytes.len() < 8 || &bytes[..8] != PRECOMPILE_JOB_MAGIC {
+        return Err("invalid precompile job magic".into());
+    }
+    let mut pos = 8usize;
+    let read_slice = |pos: &mut usize| -> Result<&[u8], String> {
+        let end = pos.checked_add(8).ok_or_else(|| "truncated length".to_owned())?;
+        let len_bytes = bytes.get(*pos..end).ok_or_else(|| "truncated length".to_owned())?;
+        *pos = end;
+        let len = usize::try_from(u64::from_le_bytes(len_bytes.try_into().unwrap()))
+            .map_err(|_| "length overflow".to_owned())?;
+        let end = pos.checked_add(len).ok_or_else(|| "truncated payload".to_owned())?;
+        let slice = bytes.get(*pos..end).ok_or_else(|| "truncated payload".to_owned())?;
+        *pos = end;
+        Ok(slice)
+    };
+    let lib_str = std::str::from_utf8(read_slice(&mut pos)?).map_err(|e| format!("invalid lib path utf8: {e}"))?;
+    let module = std::str::from_utf8(read_slice(&mut pos)?).map_err(|e| format!("invalid module utf8: {e}"))?.to_owned();
+    let code = lean_native::ModuleCode::from_bytes(read_slice(&mut pos)?)?;
+    if pos != bytes.len() {
+        return Err("trailing bytes in precompile job".into());
+    }
+    Ok((PathBuf::from(lib_str), module, code))
+}
+
+fn enqueue_background(dir: &Path, lib: &Path, module: &str, code: lean_native::ModuleCode) {
+    let mut bg = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
+    if !bg.enqueued.insert(lib.to_path_buf()) {
+        return;
+    }
+    let work_dir = dir.join("work");
+    if std::fs::create_dir_all(&work_dir).is_err() {
+        return;
+    }
+    let job_path = work_dir.join(format!("precompile-{}.job", leap_sys::fs::unique_name()));
+    if std::fs::write(&job_path, encode_job(lib, module, &code)).is_err() {
+        return;
+    }
+    if bg.child.is_none() {
+        let Ok(exe) = leap_sys::process::current_exe() else {
+            let _ = std::fs::remove_file(&job_path);
+            return;
+        };
+        let jobs = (std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            / 4)
+            .clamp(1, 4);
+        let mut cmd = std::process::Command::new(exe);
+        std::os::unix::process::CommandExt::arg0(&mut cmd, "leap-elab");
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        cmd.arg("precompile-worker")
+            .arg(dir)
+            .arg(jobs.to_string())
+            .env_remove(crate::build::partial::EVICT_VAR)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        match cmd.spawn() {
+            Ok(mut child) => {
+                if let Some(stdin) = child.stdin.take() {
+                    bg.child = Some(PrecompileChild { stdin, _child: child });
+                } else {
+                    let _ = std::fs::remove_file(&job_path);
+                    return;
+                }
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(&job_path);
+                return;
+            }
+        }
+    }
+    if let Some(child) = bg.child.as_mut() {
+        let line = format!("{}\n", job_path.display());
+        if child.stdin.write_all(line.as_bytes()).is_err() || child.stdin.flush().is_err() {
+            let _ = std::fs::remove_file(&job_path);
+            bg.child = None;
+        }
+    }
+}
+
+/// Drop any inherited background precompiler pipe in a forked child lane without signalling completion to the
+/// parent's worker.
+pub(crate) fn after_fork() {
+    let mut bg = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
+    bg.child = None;
+    bg.enqueued.clear();
+}
+
+/// Tell the detached background `precompile-worker` (if any) that this build has finished queuing work, and
+/// return immediately without waiting for it to finish compiling.
+pub(crate) fn finish_background() {
+    let child = {
+        let mut bg = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
+        bg.child.take()
+    };
+    if let Some(mut child) = child {
+        let _ = child.stdin.write_all(b"DONE\n");
+        let _ = child.stdin.flush();
+    }
+}
+
+/// Load any pending precompiled `.so` libraries that the background worker has finished compiling into `rt`.
+/// Fast-path O(1) when nothing is pending.
+pub(super) fn sync_pending<C: Core>(rt: &mut Rt<MetaHost<C>>) {
+    let ready: Vec<PendingNative> = {
+        let mut bg = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
+        if bg.pending_load.is_empty() {
+            return;
+        }
+        let mut still = Vec::new();
+        let mut ready = Vec::new();
+        for item in bg.pending_load.drain(..) {
+            if LOADED.with(|l| l.borrow().contains(&item.module)) {
+                continue;
+            }
+            if lean_native::used(&item.lib) {
+                ready.push(item);
+            } else {
+                still.push(item);
+            }
+        }
+        bg.pending_load = still;
+        ready
+    };
+    for item in ready {
+        match item.source {
+            PendingSource::Startup { mod_idx, content } => {
+                let Some(decls_obj) = lean_rt::images::Images::entries(rt.host.im.ir(mod_idx).root(), "Lean.IR.declMapExt")
+                    .and_then(|d| d.as_array().ok())
+                else {
+                    continue;
+                };
+                let decls: Vec<_> = decls_obj
+                    .iter()
+                    .map(|d| d.downcast::<IrDecl>().expect("an IR declaration"))
+                    .collect();
+                if let Ok(loaded) = rt.load_native(&item.lib, &mut |n| {
+                    (n.to_string() == item.module).then_some(ModuleSource::Declarations { content, decls: &decls })
+                }) && loaded.modules > 0
+                {
+                    LOADED.with(|l| l.borrow_mut().insert(item.module.clone()));
+                }
+            }
+            PendingSource::Build { content } => {
+                let Some(decls_obj) = super::env::module_ir_entries(rt, &item.module, "Lean.IR.declMapExt")
+                    .and_then(|d| d.downcast::<lean_rt::view::Array<Any>>().ok())
+                else {
+                    continue;
+                };
+                let decls: Vec<_> = decls_obj
+                    .iter()
+                    .map(|d| d.downcast::<IrDecl>().expect("an IR declaration"))
+                    .collect();
+                if let Ok(loaded) = rt.load_native(&item.lib, &mut |n| {
+                    (n.to_string() == item.module).then_some(ModuleSource::Declarations { content, decls: &decls })
+                }) && loaded.modules > 0
+                {
+                    LOADED.with(|l| l.borrow_mut().insert(item.module.clone()));
+                }
+            }
+        }
+    }
+}
+
+fn build_once_fallible(native_dir: &Path, lib: &Path, build: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    if !native_dir.is_dir() || lean_native::used(lib) {
+        return Ok(());
+    }
+    let Some(dir) = lib.parent() else { return Ok(()) };
+    if std::fs::create_dir_all(dir).is_err() {
+        return Ok(());
+    }
+    let lock_path = lib.with_extension("lock");
+    let Ok(lock) = std::fs::File::options().create(true).append(true).open(&lock_path) else {
+        return Ok(());
+    };
+    if lock.lock().is_err() {
+        return Ok(());
+    }
+    let res = if native_dir.is_dir() && !lean_native::used(lib) {
+        let r = build();
+        let _ = std::fs::remove_file(&lock_path);
+        r
+    } else {
+        Ok(())
+    };
+    res
+}
+
+/// Detached `nice 19` background precompiler (`leap-elab precompile-worker <native_dir> <jobs>`): reads `.job`
+/// file paths from stdin until `DONE` (graceful drain) or EOF (parent exited early: drop unread jobs and exit),
+/// compiling missing precompiled `.so` libraries in parallel without blocking builds.
+pub(crate) fn run_worker(args: &[String]) {
+    let Some(dir) = args.first().map(PathBuf::from) else { return };
+    let workers = args
+        .get(1)
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()))
+        .clamp(1, 16);
+    let _ = leap_sys::uv::setpriority(0, 19);
+    let stdin = std::io::stdin();
+    let compiled_any = run_worker_loop(&dir, workers, stdin.lock(), |dir, lib, code| {
+        build_once_fallible(dir, lib, || lean_native::build_module(code, dir, lib))
+    });
+    if compiled_any && dir.is_dir() {
+        lean_native::prune(&dir);
+    }
+}
+
+fn run_worker_loop(
+    dir: &Path,
+    workers: usize,
+    input: impl BufRead,
+    build: impl Fn(&Path, &Path, &lean_native::ModuleCode) -> Result<(), String> + Sync,
+) -> bool {
+    #[derive(Default)]
+    struct Queue {
+        jobs: std::collections::VecDeque<PathBuf>,
+        done: bool,
+        aborted: bool,
+    }
+    let queue = Mutex::new(Queue::default());
+    let cv = Condvar::new();
+    let compiled_any = std::sync::atomic::AtomicBool::new(false);
+
+    leap_sys::process::scope(|s| {
+        for _ in 0..workers.max(1) {
+            s.spawn(|| loop {
+                let job_path = {
+                    let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                    loop {
+                        if q.aborted {
+                            return;
+                        }
+                        if let Some(p) = q.jobs.pop_front() {
+                            break p;
+                        }
+                        if q.done {
+                            return;
+                        }
+                        q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                    }
+                };
+                let bytes = match std::fs::read(&job_path) {
+                    Ok(b) => {
+                        let _ = std::fs::remove_file(&job_path);
+                        b
+                    }
+                    Err(_) => continue,
+                };
+                let Ok((lib, _module, code)) = decode_job(&bytes) else { continue };
+                if !dir.is_dir() {
+                    return;
+                }
+                if build(dir, &lib, &code).is_ok() {
+                    compiled_any.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+
+        let mut saw_done = false;
+        for line in input.lines() {
+            let Ok(line) = line else { break };
+            if line == "DONE" {
+                saw_done = true;
+                break;
+            }
+            if line.is_empty() {
+                continue;
+            }
+            let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.jobs.push_back(PathBuf::from(line));
+            cv.notify_one();
+        }
+
+        let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+        if saw_done {
+            q.done = true;
+        } else {
+            q.aborted = true;
+            while let Some(p) = q.jobs.pop_front() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        cv.notify_all();
+    });
+
+    compiled_any.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 thread_local! {
     /// The build's modules that Lake precompiles, by name.
@@ -98,12 +443,18 @@ pub(super) fn in_startup_scope(module: &str) -> bool {
 /// Give the runtime the native code of build module `module`, of IR declarations `decls` (an array, borrowed), when
 /// Lake precompiles it.
 pub(super) fn load<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
-    if is_precompiled(module) { install(rt, module, name, decls, exports, lean_rt::region::section_fingerprint(&content), true); }
+    if is_precompiled(module) {
+        let fp = lean_rt::region::section_fingerprint(&content);
+        install(rt, module, name, decls, exports, fp, true, Some(PendingSource::Build { content: fp }));
+    }
 }
 
-/// Compile and cache the native library of build module `module` without binding into the finishing producer lane.
+/// Compile and cache the `@[export]` C wrappers of build module `module` synchronously in its producer lane,
+/// without blocking on `opt`/`llc`/linking the module's own native library.
 pub(super) fn warm<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
-    if is_precompiled(module) { install(rt, module, name, decls, exports, lean_rt::region::section_fingerprint(&content), false); }
+    if is_precompiled(module) {
+        install(rt, module, name, decls, exports, lean_rt::region::section_fingerprint(&content), false, None);
+    }
 }
 
 /// The `@[export]` declarations of a module's IR entries `entries` (`Lean.exportAttr`'s, borrowed), with their symbols.
@@ -184,9 +535,20 @@ fn build_once(lib: &std::path::Path, build: impl FnOnce()) {
 }
 
 /// Give the runtime the native code of module `module`, of IR declarations `decls` (an array, borrowed) in entries of
-/// content hash `content`: once per process, building its library first when no process has. When `load_into_rt` is
-/// false, compiles and caches the library without binding into the current runtime.
-pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32], load_into_rt: bool) {
+/// content hash `content`: once per process, loading any cached library immediately and scheduling uncached libraries
+/// for parallel background compilation without blocking the build. `@[export]` C wrappers and linked C libraries
+/// (`load_natives`) remain synchronous because native C code calls them directly.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn install<C: Core>(
+    rt: &mut Rt<MetaHost<C>>,
+    module: &str,
+    name: Ref<'_, Name>,
+    decls: Ref<'_, Array<Any>>,
+    exports: &[(Ref<'_, Name>, String)],
+    content: [u8; 32],
+    load_into_rt: bool,
+    pending_source: Option<PendingSource>,
+) {
     let Some(toolchain) = rt.host.native_lib.clone() else { return };
     if native_mode() == NativeMode::Off || (load_into_rt && LOADED.with(|l| l.borrow().contains(module))) { return; }
     // Only local function bodies can have direct callers in this library. A build lane can
@@ -278,19 +640,25 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
     // A run that caches in its workspace loads the home cache's libraries alone and builds none: one in its own cache
     // the project could have put there. A module without one runs from its IR.
     let lib = dir.join("precompiled").join(format!("{}.so", lean_rt::native::hex(&key.finalize().as_bytes()[..16])));
-    if base.is_some() && !lean_native::used(&lib) { return; }
-    if base.is_none() { build_once(&lib, || {
-        // The compile's own instructions are this thread's; its tools' (opt, llc, the linker) are charged with them.
-        let own = crate::instr::raw();
-        let ((), tools) = crate::instr::charged_tools(|| {
+    if !lean_native::used(&lib) {
+        if base.is_none() && !crate::build::recovery::in_lane() {
             let code = lean_native::module_code(name, &decls, content, indirect);
-            lean_native::build_module(&code, &dir, &lib).unwrap_or_else(|e| panic!("native code for {module}: {e}"));
-        });
-        if std::env::var_os("LEAP_NATIVE_REPORT").is_some() {
-            eprintln!("[native] {module} (precompiled): compiled in {:.3} G instructions here and {:.3} G in its tools",
-                (crate::instr::raw() - own) as f64 / 1e9, tools as f64 / 1e9);
+            enqueue_background(&dir, &lib, module, code);
+            if load_into_rt
+                && let Some(source) = pending_source
+            {
+                let mut bg = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
+                if !bg.pending_load.iter().any(|p| p.module == module) {
+                    bg.pending_load.push(PendingNative {
+                        module: module.to_owned(),
+                        lib,
+                        source,
+                    });
+                }
+            }
         }
-    }); }
+        return;
+    }
     if !load_into_rt {
         return;
     }
@@ -353,5 +721,103 @@ mod tests {
         assert!(in_startup_scope("DepB"));
 
         set_startup_scope(None);
+    }
+
+    #[test]
+    fn precompile_job_roundtrip_and_corruption() {
+        let code = lean_native::ModuleCode::from_bytes(&lean_native::ModuleCode {
+            ir: "define void @f() { ret void }\n".to_owned(),
+            module: "Auto.Test".to_owned(),
+            functions: 1,
+            slots: 2,
+            lits: 3,
+            direct_calls: 4,
+            indirect_calls: 5,
+            tail_calls: 6,
+            fallback_funs: 7,
+        }.to_bytes()).unwrap();
+        let lib = PathBuf::from("/tmp/cache/native/precompiled/0123456789abcdef.so");
+        let encoded = encode_job(&lib, "Auto.Test", &code);
+        let (dec_lib, dec_mod, dec_code) = decode_job(&encoded).unwrap();
+        assert_eq!(dec_lib, lib);
+        assert_eq!(dec_mod, "Auto.Test");
+        assert_eq!(dec_code.ir, code.ir);
+        assert_eq!(dec_code.module, code.module);
+        assert_eq!(dec_code.functions, 1);
+        assert_eq!(dec_code.slots, 2);
+        assert_eq!(dec_code.lits, 3);
+        assert_eq!(dec_code.direct_calls, 4);
+        assert_eq!(dec_code.indirect_calls, 5);
+        assert_eq!(dec_code.tail_calls, 6);
+        assert_eq!(dec_code.fallback_funs, 7);
+
+        let mut bad_magic = encoded.clone();
+        bad_magic[0] ^= 0xff;
+        assert!(decode_job(&bad_magic).is_err());
+
+        let mut trailing = encoded.clone();
+        trailing.push(0);
+        assert!(decode_job(&trailing).is_err());
+
+        assert!(decode_job(&encoded[..encoded.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn worker_loop_drains_on_done_and_cleans_up_on_eof() {
+        let root = std::env::temp_dir().join(format!("leap-precompile-worker-test-{}", leap_sys::fs::unique_name()));
+        std::fs::create_dir_all(&root).unwrap();
+        let make_code = |m: &str| lean_native::ModuleCode {
+            ir: String::new(),
+            module: m.to_owned(),
+            functions: 0,
+            slots: 0,
+            lits: 0,
+            direct_calls: 0,
+            indirect_calls: 0,
+            tail_calls: 0,
+            fallback_funs: 0,
+        };
+        // Graceful drain on DONE: every queued job runs and its .job file is removed.
+        let j1 = root.join("j1.job");
+        let j2 = root.join("j2.job");
+        let lib1 = root.join("precompiled").join("a.so");
+        let lib2 = root.join("precompiled").join("b.so");
+        std::fs::write(&j1, encode_job(&lib1, "Mod.A", &make_code("Mod.A"))).unwrap();
+        std::fs::write(&j2, encode_job(&lib2, "Mod.B", &make_code("Mod.B"))).unwrap();
+        let built = Mutex::new(Vec::<String>::new());
+        let input = format!("{}\n{}\nDONE\n", j1.display(), j2.display());
+        let any = run_worker_loop(&root, 2, std::io::Cursor::new(input.into_bytes()), |_dir, _lib, code| {
+            built.lock().unwrap().push(code.module.clone());
+            Ok(())
+        });
+        assert!(any);
+        assert!(!j1.exists() && !j2.exists());
+        let mut seen = built.into_inner().unwrap();
+        seen.sort();
+        assert_eq!(seen, vec!["Mod.A".to_owned(), "Mod.B".to_owned()]);
+
+        // Premature EOF (no DONE): unread jobs are removed cleanly instead of staying behind in work/.
+        let j3 = root.join("j3.job");
+        let j4 = root.join("j4.job");
+        std::fs::write(&j3, encode_job(&lib1, "Mod.C", &make_code("Mod.C"))).unwrap();
+        std::fs::write(&j4, encode_job(&lib2, "Mod.D", &make_code("Mod.D"))).unwrap();
+        let eof_input = format!("{}\n{}\n", j3.display(), j4.display());
+        let _ = run_worker_loop(&root, 1, std::io::Cursor::new(eof_input.into_bytes()), |_dir, _lib, _code| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            Ok(())
+        });
+        assert!(!j3.exists() && !j4.exists());
+
+        // Missing native_dir: build_once_fallible must not recreate a deleted cache directory.
+        let missing = root.join("deleted-native");
+        let mut ran = false;
+        build_once_fallible(&missing, &missing.join("precompiled/x.so"), || {
+            ran = true;
+            Ok(())
+        }).unwrap();
+        assert!(!ran);
+        assert!(!missing.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

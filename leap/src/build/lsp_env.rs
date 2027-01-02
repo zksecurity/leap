@@ -941,6 +941,7 @@ impl LspBase {
             }
         };
         lsp_phase("open: kernel dependencies");
+        lean_meta::precompiled::finish_background();
         Ok(LspBase { cx, set: base, base_key, work_dir, deps_lease, kernel_lease, unused_in_image })
     }
 }
@@ -951,6 +952,7 @@ impl LspBase {
     /// then the clean pages of the images released, the memory the loading freed returned, and the file mappings noted.
     pub(crate) fn prepare_forks(&mut self) {
         let cx = &mut self.cx;
+        lean_meta::sync_pending_precompiled(&mut cx.e);
         lean_meta::freeze_import_layers();
         lean_meta::build_image_caches(&mut cx.e);
         cx.e.m.info.prepare_for_fork(&cx.e.m.st.names);
@@ -1007,6 +1009,7 @@ impl LspBase {
     /// Take what the workers forked so far learned (prepared code, resolved slots) and the base has not taken yet, as
     /// the build's zygote takes its lanes': the workers forked next inherit it instead of each preparing its own.
     pub(crate) fn absorb_learned(&mut self) {
+        lean_meta::sync_pending_precompiled(&mut self.cx.e);
         let Ok(files) = std::fs::read_dir(self.learned_dir()) else { return };
         let (mut learned, mut slots, mut tables) = (Vec::new(), Vec::new(), Vec::new());
         for file in files.flatten() {
@@ -1045,6 +1048,7 @@ impl LspBase {
     /// build's lane takes them, what it learns recorded ([`LspSession::save_learned`]), and the pre-connected kernel
     /// session the template opened for it ([`LspBase::fork_kernel`]).
     pub(crate) fn after_fork(&mut self, kernel: Option<std::os::unix::net::UnixStream>) -> Result<(), String> {
+        lean_meta::precompiled::after_fork();
         crate::instr::after_fork();
         lean_rt::obj::after_fork();
         crate::elab::allocator_after_fork();

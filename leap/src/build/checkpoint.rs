@@ -5390,6 +5390,12 @@ impl<'a> Zygote<'a> {
         }
     }
 
+    /// Load any background-compiled precompiled `.so` libraries that have finished on disk into the zygote so
+    /// subsequently forked lanes inherit them via CoW.
+    pub(super) fn sync_pending_precompiled(&mut self) {
+        crate::elab::lean_meta::sync_pending_precompiled(&mut self.cx.e);
+    }
+
     /// Lane `lane`'s process ended: what it learned about its last built module, [`Zygote::absorb`] takes.
     pub(super) fn lane_ended(&mut self, lane: usize) {
         if let Some(&k) = self.lane_modules[lane].iter().rev().find(|&&k| self.lane.is_published(k))

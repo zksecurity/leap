@@ -1,0 +1,1 @@
+- First builds over precompiled packages no longer block on compiling native `.so` libraries; uncached precompiled modules run from IR immediately while a low-priority background worker compiles their native libraries for subsequent lanes and builds.
