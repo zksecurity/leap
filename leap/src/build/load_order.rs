@@ -218,6 +218,8 @@ pub struct Graph<'a> {
     imported: Vec<OnceCell<Vec<usize>>>,
     /// The libraries that a list needed and whose modules the tables don't have.
     unread: RefCell<BTreeSet<usize>>,
+    /// The modules whose shared library is named and that the tables don't have.
+    unknown: RefCell<BTreeSet<String>>,
 }
 
 impl<'a> Graph<'a> {
@@ -225,7 +227,7 @@ impl<'a> Graph<'a> {
         let none = || vec![OnceCell::new(); tables.modules.len()];
         Self {
             tables, index: tables.modules.iter().enumerate().map(|(i, m)| (m.name.as_str(), i)).collect(), all: none(), precompiled: none(),
-            within: RefCell::default(), imported: vec![OnceCell::new(); tables.libraries.len()], unread: RefCell::default(),
+            within: RefCell::default(), imported: vec![OnceCell::new(); tables.libraries.len()], unread: RefCell::default(), unknown: RefCell::default(),
         }
     }
 
@@ -313,7 +315,11 @@ impl<'a> Graph<'a> {
         match linked {
             Linked::Foreign(foreign) => Some(Node::Foreign(foreign)),
             Linked::Library(package, name) => self.tables.libraries.iter().position(|l| l.package == *package && l.name == *name).map(Node::Library),
-            Linked::Module(name) => self.index.get(name.as_str()).copied().map(Node::Module),
+            Linked::Module(name) => {
+                let module = self.index.get(name.as_str()).copied();
+                if module.is_none() { self.unknown.borrow_mut().insert(name.clone()); }
+                module.map(Node::Module)
+            }
         }
     }
 
@@ -359,7 +365,8 @@ impl<'a> Graph<'a> {
     fn list(&self, module: usize) -> List<'a> {
         let own = self.library_of(module);
         let externs = own.foreign.extern_libs.iter().filter(|_| own.precompile_imports).map(Node::Foreign);
-        let named = externs.chain(own.foreign.dynlibs.iter().filter_map(|linked| self.node(linked))).collect();
+        let named: Vec<_> = externs.chain(own.foreign.dynlibs.iter().filter_map(|linked| self.node(linked))).collect();
+        for &node in &named { self.need(node); }
         self.ordered(named, &own.plugins, &self.import_nodes(module))
     }
 
@@ -371,6 +378,7 @@ impl<'a> Graph<'a> {
         let mut list = List { entries: named.into_iter().chain(others).map(|node| (node, false)).collect(), runs: Vec::new() };
         for (linked, module) in plugins {
             let Some(node) = self.node(linked) else { continue };
+            self.need(node);
             list.entries.push((node, true));
             list.runs.push(module);
         }
@@ -392,16 +400,23 @@ impl<'a> Graph<'a> {
         order.push(node);
     }
 
-    /// The libraries whose modules have to be read for the modules' lists.
-    pub fn unread(&self) -> Vec<usize> {
+    /// What a library that is named has linked into it depends on its modules, whether or not what they import is loaded.
+    fn need(&self, node: Node<'a>) {
+        if let Node::Library(i) = node && self.tables.libraries[i].modules.is_none() { self.unread.borrow_mut().insert(i); }
+    }
+
+    /// The libraries whose modules have to be read for the modules' lists, and modules that are needed by themselves.
+    pub fn unread(&self) -> (Vec<usize>, Vec<String>) {
         for module in 0..self.tables.modules.len() { self.list(module); }
-        self.unread.borrow().iter().copied().collect()
+        (self.unread.borrow().iter().copied().collect(), self.unknown.borrow().iter().cloned().collect())
     }
 
     /// No list was made without all modules of the libraries in it.
     fn assert_whole(&self) {
         let unread: Vec<String> = self.unread.borrow().iter().map(|&l| format!("{}/{}", self.tables.libraries[l].package, self.tables.libraries[l].name)).collect();
         assert!(unread.is_empty(), "the modules of libraries whose shared library is loaded were not read: {}", unread.join(", "));
+        let unknown: Vec<String> = self.unknown.borrow().iter().cloned().collect();
+        assert!(unknown.is_empty(), "modules whose shared library a lakefile names can't be read: {}", unknown.join(", "));
     }
 
     /// The modules whose initializers Lean runs for `module` before it elaborates it: those of its library's plugins, and those that the

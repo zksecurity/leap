@@ -444,21 +444,21 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
 
         // The jobs of the native parts say whether these are up to date, also where nothing is built.
         ws.allow(ProjectWork::Jobs);
-        if opts.no_build {
+        let natives = if opts.no_build {
             let (native_rows, verified_natives) = ws.available_natives(&dep_plan);
             let native_keys = dep_plan.native_fingerprints(&native_rows, &verified_natives);
             let imports_are_built = direct_ws_imports.is_empty()
                 || ws_imports_up_to_date(&ws, &dep_plan, &trans_ws_set, &verified_natives, &native_keys, true, false);
             if !imports_are_built || dep_plan.lists(&native_rows).is_incomplete(&module_name) { return NO_BUILD_CODE; }
+            native_rows
         } else {
             if !direct_ws_imports.is_empty() && ws.build_into_set(&mut dep_plan, &direct_ws_imports, cfg) {
                 eprint!("Failed to build module dependencies.\n");
                 return 1;
             }
-        }
-
-        let (mut natives, _) = ws.available_natives(&dep_plan);
-        if dep_plan.lists(&natives).is_incomplete(&module_name) { natives = ws.natives(&dep_plan, cfg); }
+            let (natives, _) = ws.available_natives(&dep_plan);
+            if dep_plan.lists(&natives).is_incomplete(&module_name) { ws.natives(&dep_plan, cfg) } else { natives }
+        };
         for file in dep_plan.lists(&natives).of(&module_name).iter().filter_map(Load::file) {
             if !dynlibs.contains(&file.path) { dynlibs.push(file.path.clone()); }
         }

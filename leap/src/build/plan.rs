@@ -1276,10 +1276,14 @@ impl Plan {
         self.workspace.fill_tables(tables, &self.modules);
         tables.set_imports(name, library, imports);
         // The plan has whole libraries for its own modules. The file can need others, and their modules more.
+        let mut tried = rustc_hash::FxHashSet::default();
         loop {
-            let unread = super::load_order::Graph::new(tables).unread();
-            if unread.is_empty() { break; }
-            for library in unread { self.workspace.read_library(tables, library, dir); }
+            let (unread, named) = super::load_order::Graph::new(tables).unread();
+            let named: Vec<(usize, String)> = named.into_iter().filter(|name| tried.insert(name.clone()))
+                .filter_map(|name| Some((self.workspace.find_buildable_lib_idx(&name)?, name))).collect();
+            if unread.is_empty() && named.is_empty() { break; }
+            for library in unread { self.workspace.read_library(tables, library, None, dir); }
+            for (library, module) in named { self.workspace.read_library(tables, library, Some(&module), dir); }
         }
         super::load_order::Graph::new(tables).plugins(name).into_iter().map(str::to_owned).collect()
     }
@@ -2466,9 +2470,9 @@ impl WorkspaceLayout {
         tables.add_modules(planned.iter().filter(|m| !known.contains(&m.name)).filter_map(|m| Some((m.name.clone(), library(&m.name)?, imports(m)))).collect());
     }
 
-    /// Read the headers of all modules of `library`, and of what they import, into `tables`, which has the workspace's libraries in this order. One
-    /// that can't be read is left out, as in a plan.
-    fn read_library(&self, tables: &mut super::load_order::Tables, library: usize, dir: &Path) {
+    /// Read the headers of all modules of `library`, and of its module `named`, which its globs need not match, and of what they import, into
+    /// `tables`, which has the workspace's libraries in this order. One that can't be read is left out, as in a plan.
+    fn read_library(&self, tables: &mut super::load_order::Tables, library: usize, named: Option<&String>, dir: &Path) {
         let lib = &self.libraries[library];
         let listed = collect_glob_modules(&lib.src_dir, &lib.globs, dir, true, &mut Vec::new(), &mut Default::default(), &mut Vec::new())
             .unwrap_or_else(|| lib.roots.clone());
@@ -2476,7 +2480,7 @@ impl WorkspaceLayout {
         let root = lib.roots.first().filter(|root| tables.libraries[library].plugin && self.find_buildable_lib_idx(root) == Some(library)
             && clean_lexical_path(dir, &lib.src_file(root)).is_file());
         tables.libraries[library].root = root.cloned();
-        let mut open: Vec<String> = listed.iter().chain(root).filter(|name| seen.insert((*name).clone())).cloned().collect();
+        let mut open: Vec<String> = listed.iter().chain(root).chain(named).filter(|name| seen.insert((*name).clone())).cloned().collect();
         let mut read = Vec::new();
         while !open.is_empty() {
             let headers = super::par::map(&open, |name| {
@@ -3069,7 +3073,8 @@ fn resolve_from_meta_with_kept(
                 };
                 let named_plugins: Vec<_> = plugins.iter().filter_map(|p| p.linked.clone()).collect();
                 let plugins: Vec<&String> = plugins.iter().filter_map(|p| plugin_module(p, &meta, cwd, &seed_idx, &mut find_ws_lib).ok()).collect();
-                for module in imports.iter().map(|i| &i.module).chain(plugins) {
+                let named_modules = dynlibs.iter().filter_map(|linked| if let super::load_order::Linked::Module(name) = linked { Some(name) } else { None });
+                for module in imports.iter().map(|i| &i.module).chain(plugins).chain(named_modules) {
                     if !discovered.contains(module)
                         && let Some(lib_i) = find_ws_lib(module)
                     {
@@ -3115,6 +3120,12 @@ fn resolve_from_meta_with_kept(
             let lib = &meta.libs[li];
             for li in linked_libraries(&meta, &lib.more_link_libs, &mut find_ws_lib) {
                 if expanded_shared_libs.insert(li) { pending_shared_libs.push(li); }
+            }
+            for linked in &lib.more_link_libs {
+                if let super::load_order::Linked::Module(name) = linked && !discovered.contains(name) && let Some(of) = find_ws_lib(name) {
+                    let file = file_of(name, ModRef::Lib(of));
+                    enqueue(name.clone(), file, &mut discovered, &mut frontier);
+                }
             }
             let mut mods = collect_lib_modules(
                 lib,

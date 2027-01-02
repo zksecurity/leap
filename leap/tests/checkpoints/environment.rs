@@ -2326,13 +2326,14 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
         lean_lib Links8 where moreLinkLibs := #[`@/c8s]\nlean_lib UsesThrough where dynlibs := #[`@/Links8:shared, `@/c3]\n\
         target c8s pkg : Dynlib := shared pkg \"c8\"\n\
         lean_lib Plug where moreLinkObjs := #[c4]\nlean_lib UsesPlug where plugins := #[`@/Plug:shared]\n\
-        lean_lib Gives where\n  precompileLibrary := true\nlean_lib Wants where precompileModules := true\nlean_lib UsesGives\n";
+        lean_lib Gives where\n  precompileLibrary := true\nlean_lib Wants where precompileModules := true\nlean_lib UsesGives\n\
+        lean_lib Packed where moreLinkObjs := #[c5]\nlean_lib UsesPacked where dynlibs := #[`@/Packed:shared]\n";
     let code = |value: u32| format!("#include <stdint.h>\nuint32_t sample(uint32_t n) {{ return {value}; }}\nuint32_t toupper(uint32_t n) {{ return 77; }}\n");
     let externs = |name: &str| format!("@[extern \"sample\"] opaque {name}Sample (n : UInt32) : UInt32\n\
         @[extern \"toupper\"] opaque {name}Upper (n : UInt32) : UInt32\ndef {name}Both (n : UInt32) : UInt32 × UInt32 := ({name}Sample n, {name}Upper n)\n");
     let uses = |module: &str, name: &str| format!("import {module}\n#eval {name}Both 97\n");
     let users = ["UsesA", "UsesAOwn", "UsesB", "UsesPlain", "UsesPlainOwn", "UsesWhole", "UsesObject", "UsesArchive", "UsesDep", "UsesC", "UsesExports", "UsesBridge", "UsesOrdered", "UsesD", "UsesNamed", "UsesSimple", "UsesE", "UsesF1", "UsesF2",
-        "UsesStarts", "UsesStartsOwn", "+Program", "UsesThrough", "UsesPlug", "UsesGives", "Declares"];
+        "UsesStarts", "UsesStartsOwn", "+Program", "UsesThrough", "UsesPlug", "UsesGives", "UsesPacked", "Declares"];
     let make = |name: &str| {
         let dir = root.join(name);
         for (path, text) in [
@@ -2361,6 +2362,8 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
             ("Links8.lean", "def links8 := 1\n".to_owned()), ("UsesThrough.lean", uses("D", "d")),
             ("Plug.lean", externs("plug") + "initialize if (plugBoth 97).1 != 4 then throw (IO.userError s!\"plugin: {plugBoth 97}\")\n"),
             ("UsesPlug.lean", "\n#eval \"with the plugin\"\n".to_owned()),
+            // An archive of a library that is named and not precompiled, for what its modules name.
+            ("Packed.lean", externs("packed")), ("UsesPacked.lean", uses("Packed", "packed")),
             // A function that another library's Lean code exports.
             ("Gives.lean", "@[export gives] def given (n : UInt32) : UInt32 := 88\n".to_owned()),
             ("Wants.lean", "@[extern \"gives\"] opaque wanted (n : UInt32) : UInt32\ndef givenBoth (n : UInt32) : UInt32 × UInt32 := (wanted n, n)\n".to_owned()),
@@ -2401,7 +2404,7 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
     for (module, value) in [("UsesA", "(1, 65)"), ("UsesAOwn", "(3, 65)"), ("UsesB", "(1, 65)"), ("UsesPlain", "(2, 65)"), ("UsesWhole", "(2, 65)"),
         ("UsesObject", "(4, 77)"), ("UsesArchive", "(5, 77)"), ("UsesDep", "(6, 65)"), ("UsesC", "(5, 65)"),
         ("UsesExports", "(9, 97)"), ("UsesBridge", "(9, 65)"), ("UsesOrdered", "(1, 65)"), ("UsesD", "(4, 65)"), ("UsesNamed", "(4, 65)"), ("UsesSimple", "(4, 77)"), ("UsesE", "(4, 65)"),
-        ("UsesF1", "(21, 65)"), ("UsesF2", "(22, 65)"), ("UsesStarts", "(2, 65)"), ("UsesStartsOwn", "(3, 65)"), ("Program", "(3, 65)"), ("UsesThrough", "(3, 65)"), ("UsesPlug", "\"with the plugin\""), ("UsesGives", "(88, 97)")] {
+        ("UsesF1", "(21, 65)"), ("UsesF2", "(22, 65)"), ("UsesStarts", "(2, 65)"), ("UsesStartsOwn", "(3, 65)"), ("Program", "(3, 65)"), ("UsesThrough", "(3, 65)"), ("UsesPlug", "\"with the plugin\""), ("UsesGives", "(88, 97)"), ("UsesPacked", "(5, 77)")] {
         assert!(stock_first.contains(&format!("info: {module}.lean:2:0: {value}")), "{module}: {stock_text}");
     }
     assert_eq!(first, stock_first, "{text}");
@@ -2424,7 +2427,7 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
         assert_eq!(line.as_deref(), Some(stock_line.as_str()), "{module}: {text}");
     }
     // A file that is opened in the editor before anything is built: what is loaded for it alone is built too.
-    let edited = ["UsesAOwn.lean", "UsesWhole.lean", "Program.lean"];
+    let edited = ["UsesAOwn.lean", "UsesWhole.lean", "Program.lean", "UsesPacked.lean"];
     let shown = |name: &str, bin: &std::path::Path| {
         let out = run_fixture_command(Command::new("python3").args(["-c", EDITOR_DIAGNOSTICS, concat!(env!("CARGO_MANIFEST_DIR"), "/../bench/lsp")]).arg(make(name))
             .arg(serde_json::to_string(&edited).unwrap()).arg("once").arg(bin).arg("serve").env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
@@ -2433,7 +2436,7 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
     };
     let (in_ours, in_stocks) = (shown("leap-editor", &leap), shown("stock-editor", &stock));
-    assert_eq!(in_stocks, serde_json::json!({ "UsesAOwn.lean": [[1, 3, "(3, 65)"]], "UsesWhole.lean": [[1, 3, "(2, 65)"]], "Program.lean": [[1, 3, "(3, 65)"]] }));
+    assert_eq!(in_stocks, serde_json::json!({ "UsesAOwn.lean": [[1, 3, "(3, 65)"]], "UsesWhole.lean": [[1, 3, "(2, 65)"]], "Program.lean": [[1, 3, "(3, 65)"]], "UsesPacked.lean": [[1, 3, "(5, 77)"]] }));
     assert_eq!(in_ours, in_stocks);
     // `setup-file` names them for a file without imports, and doesn't build them when it mustn't.
     let bare = make("leap-setup");
