@@ -644,6 +644,8 @@ pub struct Elab<C: Core> {
     /// Whether a theorem of the command that elaborates now gets its statement only, with a proof that another process
     /// elaborates. What asks for it here elaborates it in place, from the state at its statement.
     pub(crate) defer_proof: bool,
+    /// The theorem whose proof this command elaborates on its own branch, and how many declarations the command had made before it.
+    pub(crate) proof_header: Option<(Name, usize)>,
     /// Monotonic counter numbering top-level asynchronous theorem proof bodies in source order so each proof gets a
     /// schedule-independent Lean run-ID slice.
     pub(in crate::elab) proof_run_epochs: u32,
@@ -1218,6 +1220,7 @@ impl<C: Core> Elab<C> {
             proof_readers: None,
             scheduled_proof: None,
             defer_proof: false,
+            proof_header: None,
             proof_run_epochs: 0,
             proof_nodes: None,
             pending_diagnostics: Default::default(),

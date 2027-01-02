@@ -2271,6 +2271,7 @@ impl<C: Core> Elab<C> {
             if top_level {
                 self.commit_aux_since(0)?;
                 self.publish_pending_entries();
+                self.proof_header.get_or_insert((decl_name, self.effects.consts.len()));
             }
             let reader = if top_level && self.scheduled_proof.is_none() && (self.proof_readers.is_some() || self.defer_proof) {
                 match super::lean_meta::proof_worker::Input::capture(self) {

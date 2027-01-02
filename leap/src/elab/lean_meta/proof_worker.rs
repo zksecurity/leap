@@ -126,6 +126,34 @@ struct Packet<V, D> {
     goals_accomplished: bool,
 }
 
+/// In a twin of the process that has the proofs checked: the packet of the theorem `name`, which a command elaborated whole. Of
+/// the command's declarations `made`, the other process has the first `header`.
+pub(crate) fn packet_of(e: &mut Elab<Native>, name: Name, header: usize, made: &[Const]) -> Result<Vec<u8>> {
+    let theorem = made.iter().find(|c| c.name == name).ok_or("a theorem that was not added")?;
+    let index = e.m.env.unseen_index_of(name).ok_or("a theorem that is not installed")?;
+    let value = if e.m.env.is_commit_abandoned(index) { None } else {
+        let value = theorem.eager_value().ok_or("a theorem without its proof")?;
+        let value = crate::env::strip_unexported_mdata(&mut e.m.st, value);
+        Some(BranchTerms::relative(&e.m.st, &TermRoots { exprs: vec![value], ..Default::default() }))
+    };
+    let helpers: Vec<&Const> = made.iter().skip(header).filter(|c| c.name != name).collect();
+    let mut exports = Vec::with_capacity(helpers.len());
+    let constants = if helpers.is_empty() { Vec::new() } else {
+        let modules = e.m.modules.as_ref().ok_or("a proof outside a module")?;
+        let module = modules.current.ok_or("a proof without its module")?;
+        for c in &helpers {
+            let i = e.m.env.unseen_index_of(c.name).ok_or("a proof's declaration that is not installed")?;
+            exports.push(modules.exported_form(module, i).ok_or("a proof's declaration without its export")?);
+        }
+        crate::build::const_section::write_in(&e.m.st, &helpers, &e.m.env, Some(module))
+    };
+    let declarations = BranchDeclarations {
+        terms: BranchTerms::relative(&e.m.st, &TermRoots::default()), entries: Vec::new(), records: Vec::new(),
+        realizations: Arc::new(BranchRealizations { constants, exports }),
+    };
+    bincode::serialize(&Packet { value, declarations, aux: Vec::new(), main: 0, goals_accomplished: false }).map_err(|e| e.to_string())
+}
+
 struct Output {
     value: Option<BranchTerms>,
     goals_accomplished: bool,
