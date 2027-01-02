@@ -3836,9 +3836,7 @@ impl Exts {
             let head = exts.constants.added_at.get(&n)?;
             if exts.epochs.sees(seen, head.epoch) { return None; }
             match head.seen_by(&exts.epochs, seen) {
-                Some(earlier) if earlier.installation == head.installation
-                    // Two without an index position are the same only if they are one installation.
-                    && (head.installation.is_some() || std::sync::Arc::ptr_eq(&earlier.identity, &head.identity)) => None,
+                Some(earlier) if earlier.installation == head.installation => None,
                 Some(earlier) => Some(earlier.installation),
                 None => Some(None),
             }
