@@ -368,9 +368,9 @@ impl<'a> Graph<'a> {
         order.push(node);
     }
 
-    /// The libraries whose modules have to be read for the list of `module`.
-    pub fn unread(&self, module: &str) -> Vec<usize> {
-        if let Some(&module) = self.index.get(module) { self.list(module); }
+    /// The libraries whose modules have to be read for the modules' lists.
+    pub fn unread(&self) -> Vec<usize> {
+        for module in 0..self.tables.modules.len() { self.list(module); }
         self.unread.borrow().iter().copied().collect()
     }
 

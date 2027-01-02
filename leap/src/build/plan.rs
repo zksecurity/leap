@@ -1262,9 +1262,9 @@ impl Plan {
     pub fn set_file_imports(&mut self, name: &str, library: Option<usize>, imports: &[String], dir: &Path) -> Vec<String> {
         let Some(tables) = &mut self.load_tables else { return Vec::new() };
         tables.set_imports(name, library, imports);
-        // The plan has whole libraries for its own modules. The file can need others.
+        // The plan has whole libraries for its own modules. The file can need others, and their modules more.
         loop {
-            let unread = super::load_order::Graph::new(tables).unread(name);
+            let unread = super::load_order::Graph::new(tables).unread();
             if unread.is_empty() { break; }
             for library in unread { self.workspace.read_library(tables, library, dir); }
         }
@@ -4346,7 +4346,7 @@ mod tests {
         let root = root.path();
         for (file, text) in [
             ("Hidden.lean", ""), ("Pre/A.lean", ""), ("Pre/B.lean", "import Hidden\n"), ("Plain/A.lean", ""), ("Plain/B.lean", "import Other\n"), ("Other.lean", ""),
-            ("Own/A.lean", ""), ("Own/B.lean", ""), ("Run.lean", "import Plain.A\n"),
+            ("Own/A.lean", ""), ("Own/B.lean", ""), ("Run.lean", "import Plain.A\n"), ("Away/A.lean", ""),
         ] {
             let file = root.join(file);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -4363,12 +4363,15 @@ mod tests {
             "pkgPrettyName": "p", "libName": library, "settings": [], "precompile": precompile, "precompileImports": precompile || imports, "allowNonModules": false,
             "requiresModuleSystem": false, "hasNatives": false, "plugins": [], "exeInputs": false, "elabOnlyDefault": false, "native": null
         });
+        let mut named = library("Other", false, false);
+        named["dynlibs"] = serde_json::json!([{"library": ["p", "Away"]}]);
+        named["hasDynlibs"] = true.into();
         let meta: WorkspaceMeta = serde_json::from_value(serde_json::json!({
             "root": "p", "rootBaseName": "p", "rootModules": [], "env": [], "customTargets": [],
             "targets": [{"target": "t", "modules": ["Pre.A", "Plain.A", "Own.A", "Run"], "exe": null}],
             "packages": [{"baseName": "p", "keyName": "p", "dir": root, "leanLibDir": "lib", "irDir": "ir"}],
             "seedModules": [seed("Pre.A", "Pre", true, false), seed("Plain.A", "Plain", false, false), seed("Own.A", "Own", false, true), seed("Run", "run", false, false)],
-            "libs": [library("Hidden", false, false), library("Pre", true, false), library("Plain", false, false), library("Other", false, false), library("Own", false, true), library("Away", true, false)],
+            "libs": [library("Hidden", false, false), library("Pre", true, false), library("Plain", false, false), named, library("Own", false, true), library("Away", true, false)],
         })).unwrap();
         let (plan, _) = resolve_from_meta(meta, &root.join("missing.txt"), root).unwrap();
         let whole = |plan: &super::Plan| -> Vec<bool> { plan.load_tables.as_ref().unwrap().libraries[..5].iter().map(|l| l.modules.is_some()).collect() };
@@ -4380,6 +4383,8 @@ mod tests {
             let mut plan = plan.clone();
             let imports: Vec<String> = imports.iter().map(|i| (*i).to_owned()).collect();
             let plugins = plan.set_file_imports(name, library, &imports, root);
+            // Every module has its list, one that was read for the file too.
+            plan.lists(&[]);
             (plugins, whole(&plan))
         };
         assert_eq!(plugins("File", None, &["Pre.A"]), (vec!["Hidden".to_owned()], vec![true, true, false, false, false]));
