@@ -207,7 +207,26 @@ impl<P: Clone> Check<'_, P> {
 fn same_term<C: Core>(rt: &mut Rt<MetaHost<C>>, o: Ref<'_, lean::Expr>, e: Expr, c: Ctx, what: &str) -> Result<(), String> {
     let found = trapped(to_expr(&mut rt.host, c, o.erase()))?;
     if found == e { return Ok(()); }
-    Err(format!("{what} is {} for {}", rt.elab().show(found), rt.elab().show(e)))
+    // The same local can have several declarations in the engine.
+    let m = &mut rt.elab().m;
+    let (found, e) = (m.fvars_in_context(c, found), m.fvars_in_context(c, e));
+    let Some((a, b)) = first_difference(m.st_ref(), found, e) else { return Ok(()) };
+    let nodes = format!("{:?} for {:?}", m.st_ref().get(a), m.st_ref().get(b));
+    Err(format!("{what} has {nodes}: {} for {}", rt.elab().show(a), rt.elab().show(b)))
+}
+
+/// The innermost subterms at one place where the two terms differ.
+fn first_difference(st: &crate::env::Store, a: Expr, b: Expr) -> Option<(Expr, Expr)> {
+    if a == b { return None; }
+    let pairs = match (st.get(a), st.get(b)) {
+        (E::App(f, x), E::App(g, y)) => vec![(f, g), (x, y)],
+        (E::Lam(n, i, t, v), E::Lam(k, j, u, w)) | (E::Pi(n, i, t, v), E::Pi(k, j, u, w)) if (n, i) == (k, j) => vec![(t, u), (v, w)],
+        (E::Let(n, t, v, x, i), E::Let(k, u, w, y, j)) if (n, i) == (k, j) => vec![(t, u), (v, w), (x, y)],
+        (E::Proj(n, i, x), E::Proj(k, j, y)) if (n, i) == (k, j) => vec![(x, y)],
+        (E::MData(k, x), E::MData(l, y)) if k == l => vec![(x, y)],
+        _ => vec![],
+    };
+    pairs.into_iter().find_map(|(a, b)| first_difference(st, a, b)).or(Some((a, b)))
 }
 
 fn named<C: Core>(rt: &mut Rt<MetaHost<C>>, i: u32) -> String {

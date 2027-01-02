@@ -2735,9 +2735,12 @@ pub(super) fn frame_context<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], l
 /// The context of `last`, which the engine's state extends, with what the engine added since that `roots` and the new
 /// assignments reach, above the frame's base.
 fn continue_frame<C: Core>(rt: &mut Rt<MetaHost<C>>, last: Version<C::Point>, roots: &[Expr]) -> R<Obj<lean::MetavarContext>> {
-    let base = record_base(rt)?;
+    // A variable that was undone when the counters passed it, and is back, can have an index past them.
+    let (base, old) = (record_base(rt)?, last.context());
     let base = base.borrow();
-    let m = with_counters(last.context().copy_ctor(), nat_of(base.mvar_counter(), "metavariable index out of range")?, nat_of(base.lmvar_counter(), "metavariable index out of range")?);
+    let [exprs, levels] = [[base.mvar_counter(), old.mvar_counter()], [base.lmvar_counter(), old.lmvar_counter()]]
+        .map(|[now, then]| -> R<usize> { Ok(nat_of::<usize>(now, "metavariable index out of range")?.max(nat_of(then, "metavariable index out of range")?)) });
+    let m = with_counters(old.copy_ctor(), exprs?, levels?);
     let (depth, floor) = (rt.elab().m.mctx_depth(), rt.elab().m.level_floor());
     let m = with_depth(m, depth, floor);
     let renamed = rt.host.hs.renames();

@@ -4191,13 +4191,12 @@ impl Meta {
     /// Lean's `setMVarUserName` binds the tag even if another goal shadowed this goal under the same name.
     pub fn set_mvar_user_name(&mut self, m: u32, name: Name) {
         let old = self.mvars[m as usize].user_name;
-        if old != name {
-            self.mvars[m as usize].user_name = name;
-            self.push_trail(Undo::UserName(m, old), false);
-            self.mark_m(m);
-            if !old.is_anon() {
-                self.user_names.remove(&old);
-            }
+        if old == name && (name.is_anon() || self.find_user_mvar(name) == Some(m)) { return; }
+        self.mvars[m as usize].user_name = name;
+        self.push_trail(Undo::UserName(m, old), false);
+        self.mark_m(m);
+        if old != name && !old.is_anon() {
+            self.user_names.remove(&old);
         }
         if !name.is_anon() {
             self.user_names.insert(name, m);

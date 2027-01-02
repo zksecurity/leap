@@ -1234,6 +1234,7 @@ fn the_check_finds_a_wrong_context() {
         m.push_local_raw(name, a, None, crate::expr::BI::Default);
         let c = m.lctx();
         m.assign(j, prop);
+        m.set_mvar_user_name(j, name);
         rt.host.sync.suspend();
         let start = frame_context(rt, &[b, sort], c).unwrap();
         assert_eq!(check::difference(rt, start.borrow(), &[b, sort], c, true), Ok(()));
