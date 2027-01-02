@@ -1083,9 +1083,10 @@ impl Pending {
     /// entries. Otherwise update the command's frozen view as well.
     fn publish(&self, e: &mut Elab<Native>, lint: Option<&mut PendingCommandLint>) -> Result<Report> {
         let owner = &*self.owner;
-        let reply = owner.reply.take().expect("one publication per proof");
-        let release = reply.release();
-        let response = reply.finish(e);
+        let reply = owner.reply.take();
+        let release = reply.as_ref().map(command_runtime::Reply::release);
+        // A deferred proof has no reader.
+        let response = reply.map_or_else(|| Err(command_runtime::Decline::Retired("deferred".into())), |reply| reply.finish(e));
         let refused_result = matches!(response, Err(command_runtime::Decline::Capture(_)));
         let (output, returned) = match response {
             Ok((output, values)) => (output, Values::Reader(values)),
@@ -1105,7 +1106,7 @@ impl Pending {
         let (published, values, shared) = output.effects.install(e, lint, self.index, owner, owner.limit, returned)?;
         let tasks = output.messages.read(&values)?.snapshot_tasks;
         let trees = output.trees.into_iter().map(|i| values[i].clone().downcast()).collect::<Result<Vec<_>>>()?;
-        let recycle = shared.map(|roots| Recycle { release, roots: Some(roots) });
+        let recycle = shared.zip(release).map(|(roots, release)| Recycle { release, roots: Some(roots) });
         Ok(Report { finished: Finished { published, recycle, refused_result }, tasks, trees, goals_accomplished: output.goals_accomplished })
     }
 
