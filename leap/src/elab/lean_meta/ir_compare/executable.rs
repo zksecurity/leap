@@ -553,7 +553,7 @@ pub fn compare(stock: &std::path::Path, loaders_out: &std::path::Path) {
             continue;
         }
         let private = images.olean(i).unwrap()[2];
-        let ours = entries(private, images.cold_olean(i).map(|p| p[2]), module.ir);
+        let ours = entries(private, images.cold_olean(i).map(|p| p[2]), images.ir(i));
         let private = kit
             .find_olean(&owner)
             .unwrap()

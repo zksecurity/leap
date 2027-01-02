@@ -1670,7 +1670,12 @@ impl LayeredStates {
 
     fn bind(&mut self, layer: RecordLayer) {
         close_record_layer(&mut self.exts, layer);
-        self.exts.states.record_layers.bind(BoundRecordLayer { layer, epoch: layer as usize, caller: None, visible: true });
+        while self.exts.epochs.last() < layer as usize {
+            let parent = self.exts.epochs.last();
+            self.exts.epochs.enter(parent);
+        }
+        let exts = &mut self.exts;
+        exts.states.record_layers.bind(BoundRecordLayer { layer, epoch: layer as usize, caller: None, visible: true }, &exts.epochs);
     }
 
     /// The module's state is `text`, which has taken `seen` scope changes.
@@ -1793,4 +1798,51 @@ fn an_open_layer_does_not_hide_the_states_from_before_it() {
     states.bind(2);
     states.select(&[(2, false)], Some(1));
     assert_eq!(states.state(), ("lean".into(), 1));
+}
+
+#[test]
+fn record_layers_all_visible_fast_path_tracks_branches_and_reselection() {
+    let mut epochs = epochs::EpochTree::default();
+    let e1 = epochs.enter(0);
+    let e2 = epochs.enter(e1);
+    let e3 = epochs.enter(e2);
+    let side = epochs.enter(e1);
+
+    let mut layers = RecordLayers::default();
+    assert_eq!(layers.all_visible_through, None);
+
+    layers.bind(BoundRecordLayer { layer: 1, epoch: e1, caller: None, visible: true }, &epochs);
+    assert_eq!(layers.all_visible_through, Some(e1));
+    layers.bind(BoundRecordLayer { layer: 2, epoch: e2, caller: None, visible: true }, &epochs);
+    assert_eq!(layers.all_visible_through, Some(e2));
+
+    // A descendant of `e2` hits the fast path with no changes.
+    assert!(layers.select(&epochs, e3, super::super::layers::Selection::After(0)).is_empty());
+    assert_eq!(layers.all_visible_through, Some(e2));
+
+    // A non-descendant whose `Selection::After` excludes the newer layer changes nothing and preserves `Some(e2)`.
+    assert!(layers.select(&epochs, e1, super::super::layers::Selection::After(e2)).is_empty());
+    assert_eq!(layers.all_visible_through, Some(e2));
+
+    // Rolling back to `e1` hides layer 2 and clears the monotonic watermark.
+    assert_eq!(layers.select(&epochs, e1, super::super::layers::Selection::After(0)), vec![(2, e2, false)]);
+    assert_eq!(layers.all_visible_through, None);
+
+    // Moving back to `e3` makes all layers visible again and re-arms the watermark.
+    assert_eq!(layers.select(&epochs, e3, super::super::layers::Selection::After(0)), vec![(2, e2, true)]);
+    assert_eq!(layers.all_visible_through, Some(e3));
+
+    // `reselect` hides layer 1 and disarms; restoring via `reselect` leaves it None until `select` verifies ancestry.
+    assert_eq!(layers.reselect(&[(1, false)]), vec![(1, e1, false)]);
+    assert_eq!(layers.all_visible_through, None);
+    assert_eq!(layers.reselect(&[(1, true)]), vec![(1, e1, true)]);
+    assert_eq!(layers.all_visible_through, None);
+    assert!(layers.select(&epochs, e3, super::super::layers::Selection::After(0)).is_empty());
+    assert_eq!(layers.all_visible_through, Some(e3));
+
+    // Binding a sibling branch breaks the linear chain, so the watermark clears.
+    layers.bind(BoundRecordLayer { layer: 3, epoch: side, caller: None, visible: true }, &epochs);
+    assert_eq!(layers.all_visible_through, None);
+    assert_eq!(layers.select(&epochs, e3, super::super::layers::Selection::After(0)), vec![(3, side, false)]);
+    assert_eq!(layers.all_visible_through, None);
 }

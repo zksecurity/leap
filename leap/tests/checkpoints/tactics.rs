@@ -84,6 +84,13 @@ fn simproc_callbacks_continue_the_run_metavariable_context() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/simproc_callback_frames.lean"))]);
 }
 
+/// A call of a simproc finds what the earlier calls of its `simp` run left, also where one caught an error or the run
+/// went on inside one, and nothing of a run that threw or ran out of heartbeats.
+#[test]
+fn simproc_calls_find_what_their_run_left() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/simproc_call_state.lean"))]);
+}
+
 /// `simp +arith` normalizes natural coefficients larger than a machine word.
 #[test]
 fn simp_arith_unbounded_nat_coefficients() {
