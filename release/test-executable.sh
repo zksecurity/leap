@@ -1231,15 +1231,15 @@ LEAN
   # 1. `lake script list` / `scripts` / `doc` / `run` (including default script and `--flag` passthrough).
   lake="$work/release/bin/lake"
   "$lake" --offline scripts >scripts.out
-  grep -Fx 'echoArgs' scripts.out
-  grep -Fx 'buildGenerated' scripts.out
+  grep -Fx 'script_build/echoArgs' scripts.out
+  grep -Fx 'script_build/buildGenerated' scripts.out
   "$lake" --offline script list >scripts2.out
   diff -u scripts.out scripts2.out
   "$lake" --offline script doc echoArgs | grep -F 'Print arguments passed to the echo script.'
   if "$lake" --offline script doc nodoc >nodoc.err 2>&1; then
     echo 'expected script doc nodoc to fail' >&2; exit 1
   fi
-  grep -F 'no documentation provided for `nodoc`' nodoc.err
+  grep -F 'no documentation provided for `script_build/nodoc`' nodoc.err
   test "$("$lake" --offline script run echoArgs hello --flag 123)" = 'echo:hello --flag 123'
   test "$("$lake" --offline run echoArgs one two)" = 'echo:one two'
   test "$("$lake" --offline run)" = 'echo:'
