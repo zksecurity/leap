@@ -1,0 +1,1 @@
+- **12 MB less to download for a project's first file.** A downloaded kernel image comes without the part that leap has already, of Lean's own modules.
