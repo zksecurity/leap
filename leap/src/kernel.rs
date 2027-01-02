@@ -1454,6 +1454,9 @@ impl Kernel {
         self.to.take_report()
     }
 
+    #[cfg(test)]
+    pub fn refused(&self) -> bool { matches!(&self.to.diagnostic, Some(Diagnostic::Refused(report)) if !report.gave_up()) }
+
     /// Lean's `Kernel.whnf`, `Kernel.isDefEq` or `Kernel.check` (`op`) on `queries`, closed terms whose first `nlocals`
     /// λ/let binders stand for the local context, with universe parameters `params` and the auxiliary constants
     /// `aux` declared under fresh names and checked, in a transaction rolled back either way. A reduct comes back
@@ -2220,8 +2223,11 @@ impl crate::meta::Meta {
         }
         let _ = kernel.take_report();
         let result = kernel.query(&mut self.st, &self.env, &params, &aux, &closed, xs.len(), op);
+        // The kernel doesn't check the terms of these queries. What it can't go on with is the type of a metavariable: it meets
+        // `OPEN_METAVARIABLE`, or a λ where it needs a sort or a function's type.
+        let needs_type = result.is_err() && !first.is_empty() && kernel.refused();
         self.kernel = Some(kernel);
-        if let Err(e) = &result && !first.is_empty() && e.contains(OPEN_METAVARIABLE) {
+        if needs_type {
             self.clear_kernel_report();
             return err("kernel type checker does not support meta variables");
         }
