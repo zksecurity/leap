@@ -2738,7 +2738,7 @@ fn diagnostics_share_only_the_same_universe_assignment() {
             depth: 0,
             level_assign_depth: 0,
             exprs: vec![],
-            levels: vec![(i, 0, assignment)],
+            levels: vec![(i, OWN_LEVEL, assignment)],
         };
         let first = diagnostic_context(rt, variables(None)).unwrap();
         let second = diagnostic_context(rt, variables(None)).unwrap();
@@ -2760,7 +2760,7 @@ fn a_diagnostic_context_keeps_its_counters_and_depths() {
         let levels: Vec<_> = (0..3).map(|_| {
             let u = rt.elab().m.new_lmvar();
             let crate::level::LNode::MVar(i) = rt.elab().m.st.lv.get(u) else { unreachable!() };
-            (i, 0, None)
+            (i, OWN_LEVEL, None)
         }).collect();
         let first = projection_counters(rt);
         let past = levels.iter().map(|l| level_index(rt, l.0).unwrap() + 1).max().unwrap();
@@ -2780,6 +2780,154 @@ fn a_diagnostic_context_keeps_its_counters_and_depths() {
     });
 }
 
+/// A declaration can mention its own name, as `MetavarContext.setMVarType` can make it, and one declared after it.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn a_declaration_can_mention_itself_and_a_later_one() {
+    level_input_fixture(|rt| {
+        use super::super::handles;
+        let base = initial(rt, &[]).unwrap();
+        let (lctx, insts) = (lean_lctx(rt, Ctx(0)).unwrap(), lean_insts(rt, Ctx(0)).unwrap());
+        let [a, b] = ["a", "b"].map(Obj::<lean::Name>::of_str);
+        let mvar = rt.host.hs.expr_ctor[2];
+        let [of_a, of_b] = [&a, &b].map(|n| rt.call_objs(mvar, vec![n.clone().erase()]).unwrap().downcast::<lean::Expr>().unwrap());
+        let declare = |m, name: &Obj<lean::Name>, ty: &Obj<lean::Expr>, index| {
+            add_expr_decl(m, name.borrow(), expr_decl(Obj::<lean::Name>::anonymous_impl(), lctx.clone(), insts.clone(), ty.clone(), 0, 0, 0, index))
+        };
+        // Each alone in its own context, and both, the first one's type the second.
+        for (first, second) in [(&of_a, None), (&of_b, Some(&of_b))] {
+            let m = declare(base.clone(), &a, first, 0);
+            let m = if let Some(ty) = second { declare(m, &b, ty, 1) } else { m };
+            sync(rt, m.borrow()).unwrap();
+            let i = rt.host.hs.mvar_bindings()[&NameRef(a.borrow())];
+            let ty = handles::to_expr_closed(&mut rt.host, first.borrow().erase()).unwrap();
+            assert!(rt.elab().m.mdecl(i).declared());
+            assert_eq!(rt.elab().m.mdecl(i).ty, ty);
+            if second.is_some() {
+                let j = rt.host.hs.mvar_bindings()[&NameRef(b.borrow())];
+                assert!(i != j && rt.elab().m.mdecl(j).declared() && rt.elab().m.mdecl(j).ty == ty);
+            }
+            sync(rt, base.borrow()).unwrap();
+        }
+    });
+}
+
+/// A name that the context no longer has is undeclared, whether a handle of the engine's term or a term of Lean's
+/// mentions it, and reading either changes nothing. The same for a universe metavariable's.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn a_name_without_a_declaration_is_undeclared_by_handle_and_by_name() {
+    level_input_fixture(|rt| {
+        use super::super::{boundary, handles};
+        let base = initial(rt, &[]).unwrap();
+        let (lctx, insts) = (lean_lctx(rt, Ctx(0)).unwrap(), lean_insts(rt, Ctx(0)).unwrap());
+        let prop = rt.elab().m.st.prop();
+        let ty = boundary::lean_expr(&mut rt.host, prop);
+        let (goal, u) = (Obj::<lean::Name>::of_str("goal"), Obj::<lean::Name>::of_str("u"));
+        let decl = expr_decl(Obj::<lean::Name>::anonymous_impl(), lctx, insts, ty.clone(), 0, 0, 0, 0);
+        let m = add_expr_decl(add_level_decl(base.clone(), u.borrow(), 0, 0), goal.borrow(), decl);
+        let m = assign_expr(m, goal.borrow(), ty);
+        sync(rt, m.borrow()).unwrap();
+        let (i, j) = (rt.host.hs.mvar_bindings()[&NameRef(goal.borrow())], rt.host.hs.lmvar_bindings()[&NameRef(u.borrow())]);
+        let engine = &mut rt.elab().m;
+        let (mvar, lmvar) = (engine.st.mvar(i), engine.st.lv.mvar(j));
+        let handle = boundary::lean_expr(&mut rt.host, mvar);
+        let ctor = rt.host.hs.expr_ctor[2];
+        let plain = rt.call_objs(ctor, vec![goal.clone().erase()]).unwrap();
+        let level = lean_rt::calls::level_mvar(rt, u.clone()).unwrap();
+        sync(rt, base.borrow()).unwrap();
+        let trail = rt.elab().m.trail_len();
+        for term in [handle.borrow().erase(), plain.borrow()] {
+            assert_eq!(to_expr_in(rt, Ctx(0), term).unwrap(), mvar);
+            assert!(!rt.elab().m.mdecl(i).declared() && !rt.elab().m.is_assignable(i) && rt.elab().m.assignment(i).is_none());
+        }
+        assert_eq!(handles::to_level(&mut rt.host, level.borrow().erase()).unwrap(), lmvar);
+        assert_eq!(rt.elab().m.lmvar_depth(j), u32::MAX);
+        assert_eq!(rt.elab().m.trail_len(), trail);
+        sync(rt, m.borrow()).unwrap();
+        assert!(rt.elab().m.mdecl(i).declared() && rt.elab().m.assignment(i) == Some(prop));
+        assert_eq!(rt.elab().m.lmvar_depth(j), 0);
+    });
+}
+
+/// Lean's table says which metavariable a user name means: the one declared last, also when that one is declared again,
+/// after going back too, and no other goal when a declaration changes its user name alone.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn a_user_name_means_the_goal_that_leans_table_has() {
+    level_input_fixture(|rt| {
+        let base = initial(rt, &[]).unwrap();
+        let (lctx, insts) = (lean_lctx(rt, Ctx(0)).unwrap(), lean_insts(rt, Ctx(0)).unwrap());
+        let prop = rt.elab().m.st.prop();
+        let ty = super::super::boundary::lean_expr(&mut rt.host, prop);
+        let [a, b, tag] = ["a", "b", "tag"].map(Obj::<lean::Name>::of_str);
+        let native = rt.elab().m.st.names.of("tag");
+        let decl = |user: &Obj<lean::Name>, index| expr_decl(user.clone(), lctx.clone(), insts.clone(), ty.clone(), 0, 0, 0, index);
+        let both = add_expr_decl(add_expr_decl(base.clone(), a.borrow(), decl(&tag, 0)), b.borrow(), decl(&tag, 1));
+        sync(rt, both.borrow()).unwrap();
+        let id = |rt: &Rt<MetaHost<crate::meta::Meta>>, name: &Obj<lean::Name>| rt.host.hs.mvar_bindings().get(&NameRef(name.borrow())).copied();
+        assert_eq!(rt.elab().m.find_user_mvar(native), id(rt, &b));
+        let again = add_expr_decl(both.clone(), a.borrow(), decl(&tag, 2));
+        sync(rt, again.borrow()).unwrap();
+        assert_eq!(rt.elab().m.find_user_mvar(native), id(rt, &a));
+        // `setMVarUserNameTemporarily`: a declaration without the table.
+        let other = Obj::<lean::Name>::of_str("other");
+        let renamed = add_decl_of(both.clone(), a.borrow(), decl(&other, 0));
+        sync(rt, renamed.borrow()).unwrap();
+        assert_eq!(rt.elab().m.find_user_mvar(native), id(rt, &b));
+        let other = rt.elab().m.st.names.of("other");
+        assert_eq!(rt.elab().m.find_user_mvar(other), None);
+        sync(rt, base.borrow()).unwrap();
+        assert_eq!(rt.elab().m.find_user_mvar(native), None);
+        let alone = add_expr_decl(base.clone(), a.borrow(), decl(&tag, 0));
+        sync(rt, alone.borrow()).unwrap();
+        assert_eq!(rt.elab().m.find_user_mvar(native), id(rt, &a));
+    });
+}
+
+/// The declaration of a universe metavariable that the engine made.
+const OWN_LEVEL: crate::meta::LevelDecl = crate::meta::LevelDecl { depth: 0, index: crate::meta::NO_INDEX };
+
+/// A diagnostic shows Lean's metavariables with the indices they had, also after another declaration of the name and
+/// after the context dropped it.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn a_diagnostic_context_has_the_indices_of_its_state() {
+    level_input_fixture(|rt| {
+        use super::super::phm;
+        let base = initial(rt, &[]).unwrap();
+        let (u, x) = (Obj::<lean::Name>::of_str("u"), Obj::<lean::Name>::of_str("x"));
+        let (lctx, insts) = (lean_lctx(rt, Ctx(0)).unwrap(), lean_insts(rt, Ctx(0)).unwrap());
+        let prop = rt.elab().m.st.prop();
+        let ty = super::super::boundary::lean_expr(&mut rt.host, prop);
+        let declare = |index: usize| {
+            let decl = expr_decl(Obj::<lean::Name>::anonymous_impl(), lctx.clone(), insts.clone(), ty.clone(), 0, 0, 0, index);
+            add_expr_decl(add_level_decl(base.clone(), u.borrow(), 0, index), x.borrow(), decl)
+        };
+        let first = declare(4);
+        sync(rt, first.borrow()).unwrap();
+        let (i, j) = (rt.host.hs.mvar_bindings()[&NameRef(x.borrow())], rt.host.hs.lmvar_bindings()[&NameRef(u.borrow())]);
+        let m = &mut rt.elab().m;
+        let l = m.st.lv.mvar(j);
+        let roots = [m.st.mvar(i), m.st.sort(l)];
+        let reader = m.diagnostic_reader();
+        let shown = |rt: &mut Rt<MetaHost<crate::meta::Meta>>| {
+            let variables = rt.elab().m.project_diagnostic(&reader, &roots).variables;
+            let context = diagnostic_context(rt, variables).unwrap();
+            let c = context.borrow();
+            (phm::id_value(c.decls(), x.borrow()).unwrap().index_().small(), nat_field(phm::id_value(c.l_decls(), u.borrow()).unwrap(), 1).unwrap().small())
+        };
+        assert_eq!(shown(rt), (Some(4), Some(4)));
+        let again = declare(7);
+        sync(rt, again.borrow()).unwrap();
+        assert_eq!((expr_index(rt, i), level_index(rt, j)), (Some(7), Some(7)));
+        assert_eq!(shown(rt), (Some(4), Some(4)));
+        rt.elab().m.undeclare_mvar(i, crate::name::Name::ANON);
+        rt.elab().m.redeclare_lmvar(j, u32::MAX, crate::meta::NO_INDEX);
+        assert_eq!(shown(rt), (Some(4), Some(4)));
+    });
+}
+
 #[test]
 #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
 fn a_diagnostic_context_has_only_its_own_variables() {
@@ -2795,7 +2943,7 @@ fn a_diagnostic_context_has_only_its_own_variables() {
         for (own, assigned) in [(vec![0, 1], None), (vec![0, 1, 2], None), (vec![0, 1, 3], None), (vec![0, 3], None),
             (vec![0], None), (vec![2, 3], None), (vec![0, 1], None), (vec![0, 1], Some(0)), (vec![0, 1, 2], Some(0)), (vec![0, 1, 2], None)] {
             let variables = crate::meta::projection::Metavariables {
-                levels: own.iter().map(|&k| (made[k], 0, (Some(k) == assigned).then_some(crate::level::Level(0)))).collect(),
+                levels: own.iter().map(|&k| (made[k], OWN_LEVEL, (Some(k) == assigned).then_some(crate::level::Level(0)))).collect(),
                 ..Default::default()
             };
             let context = diagnostic_context(rt, variables).unwrap();

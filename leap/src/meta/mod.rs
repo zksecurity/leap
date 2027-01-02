@@ -1197,6 +1197,17 @@ pub struct LMVarDecl {
     pub order: LMVarOrder,
 }
 
+/// A universe metavariable's declaration as Lean has it, `{ depth, index }` (`LMVarDecl`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LevelDecl {
+    pub depth: u32,
+    pub index: u32,
+}
+
+impl LMVarDecl {
+    pub fn decl(&self) -> LevelDecl { LevelDecl { depth: self.depth, index: self.index } }
+}
+
 /// Where a universe metavariable stands in the order of Lean's metavariable names, which `Level.normLt` sorts them by:
 /// Lean names each `_uniq.N` as it creates it. The engine's `i`-th one is `(i, anonymous)`; one Lean code created is
 /// `(b, n)`, with `b` the engine's count when the Lean run that made it started and `n` its Lean name.
@@ -4232,11 +4243,32 @@ impl Meta {
         let d = &mut self.mvars[m as usize];
         (d.num_scope_args, d.index) = (num_scope_args, index);
     }
+    /// `m` was just made for a name of Lean's, `name`: going back to before undeclares it, as its name goes on meaning it.
+    /// No term mentioned it yet, so the state's answers stay.
+    pub fn lean_mvar_made(&mut self, m: u32, name: Name) {
+        let before = self.undeclared(m, name);
+        self.push_trail(Undo::Redeclare(m, Box::new(before)), false);
+    }
+    /// `lean_mvar_made` of universe metavariable `m`.
+    pub fn lean_lmvar_made(&mut self, m: u32) {
+        self.push_trail(Undo::LRedeclare(m, u32::MAX, NO_INDEX), false);
+    }
+    /// The user-name table's entry of `name`: metavariable `m`, or none.
+    pub fn set_user_name_holder(&mut self, name: Name, m: Option<u32>) {
+        if self.find_user_mvar(name) == m { return; }
+        match m {
+            Some(m) => { self.user_names.insert(name, m); }
+            None => { self.user_names.remove(&name); }
+        }
+    }
+    fn undeclared(&mut self, m: u32, name: Name) -> MVarDecl {
+        let ty = self.st.mvar(m);
+        MVarDecl { ty, lctx: UNDECLARED, kind: MKind::Natural, depth: u32::MAX, user_name: name, num_scope_args: 0, index: NO_INDEX, instance_typed: false }
+    }
     /// Mark `m` undeclared (matching `undeclared_mvar`: own type, `UNDECLARED` local context, depth `u32::MAX`),
     /// preserving the previous declaration and `user_names` entry on rollback.
     pub fn undeclare_mvar(&mut self, m: u32, name: Name) {
-        let ty = self.st.mvar(m);
-        let d = MVarDecl { ty, lctx: UNDECLARED, kind: MKind::Natural, depth: u32::MAX, user_name: name, num_scope_args: 0, index: NO_INDEX, instance_typed: false };
+        let d = self.undeclared(m, name);
         self.redeclare_mvar_decl(m, d);
     }
     fn redeclare_mvar_decl(&mut self, m: u32, d: MVarDecl) {

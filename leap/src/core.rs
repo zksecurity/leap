@@ -596,14 +596,20 @@ pub trait Core: 'static {
     fn undeclare_mvar(&mut self, m: u32, name: Name);
     /// `Meta::set_lean_decl`.
     fn set_lean_decl(&mut self, m: u32, num_scope_args: u32, index: u32);
+    /// `Meta::lean_mvar_made`.
+    fn lean_mvar_made(&mut self, m: u32, name: Name);
+    /// `Meta::lean_lmvar_made`.
+    fn lean_lmvar_made(&mut self, m: u32);
+    /// `Meta::set_user_name_holder`.
+    fn set_user_name_holder(&mut self, name: Name, m: Option<u32>);
     /// `Meta::redeclare_lean_mvar`.
     fn redeclare_lean_mvar(&mut self, m: u32, d: crate::meta::MVarDecl);
     /// Declare universe metavariable `m` anew at `depth` (`Meta::redeclare_lmvar`).
     fn redeclare_lmvar(&mut self, m: u32, depth: u32, index: u32);
     /// The depth universe metavariable `m` is declared at.
     fn lmvar_depth(&self, m: u32) -> u32;
-    /// The index Lean declared universe metavariable `m` with (`LMVarDecl::index`).
-    fn lmvar_index(&self, m: u32) -> u32;
+    /// Universe metavariable `m`'s declaration as Lean has it (`LMVarDecl::decl`).
+    fn lmvar_decl(&self, m: u32) -> crate::meta::LevelDecl;
     /// The number of metavariables created so far in this declaration (Lean's `mvarCounter`).
     fn num_mvars(&self) -> usize;
     fn num_lmvars(&self) -> usize;
@@ -2111,14 +2117,23 @@ impl Core for Meta {
     fn set_lean_decl(&mut self, m: u32, num_scope_args: u32, index: u32) {
         Meta::set_lean_decl(self, m, num_scope_args, index)
     }
+    fn lean_mvar_made(&mut self, m: u32, name: Name) {
+        Meta::lean_mvar_made(self, m, name)
+    }
+    fn lean_lmvar_made(&mut self, m: u32) {
+        Meta::lean_lmvar_made(self, m)
+    }
+    fn set_user_name_holder(&mut self, name: Name, m: Option<u32>) {
+        Meta::set_user_name_holder(self, name, m)
+    }
     fn redeclare_lean_mvar(&mut self, m: u32, d: crate::meta::MVarDecl) {
         Meta::redeclare_lean_mvar(self, m, d)
     }
     fn redeclare_lmvar(&mut self, m: u32, depth: u32, index: u32) {
         Meta::redeclare_lmvar(self, m, depth, index)
     }
-    fn lmvar_index(&self, m: u32) -> u32 {
-        self.lmvars[m as usize].index
+    fn lmvar_decl(&self, m: u32) -> crate::meta::LevelDecl {
+        self.lmvars[m as usize].decl()
     }
     fn lmvar_depth(&self, m: u32) -> u32 {
         self.lmvars[m as usize].depth

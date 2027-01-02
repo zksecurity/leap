@@ -111,3 +111,11 @@ run_meta do
   unless ← isLevelDefEq y (mkLevelSucc Level.one) do throwError "the value is lost"
   setMCtx first
   unless (← instantiateLevelMVars a) == a do throwError "the first context has a later value"
+
+-- A metavariable's type can mention it.
+run_meta do
+  let m ← mkFreshExprMVar (mkConst ``Nat)
+  let type := mkApp (mkLambda `n .default (mkConst ``Nat) (mkConst ``Nat)) m
+  m.mvarId!.setType type
+  discard <| isDefEq (mkNatLit 0) (mkNatLit 1)
+  unless (← inferType m) == type do throwError "another type"

@@ -1384,13 +1384,14 @@ impl Handles {
     }
 
     /// Name a metavariable created by Lean's `MkBinding` from its caller's name generator. One that gives a name again,
-    /// which a saved state's does, leaves it the engine's own name.
-    pub(super) fn binding_mvar_name(&mut self, i: u32, name: Obj<lean_rt::views::Name>) {
+    /// which a saved state's does, leaves it the engine's own name. Whether it has the name.
+    pub(super) fn binding_mvar_name(&mut self, i: u32, name: Obj<lean_rt::views::Name>) -> bool {
         assert!(!self.mvar_name.contains_key(&i));
-        if self.named_mvar(name.borrow(), false).is_some() { return; }
+        if self.named_mvar(name.borrow(), false).is_some() { return false; }
         let key = NameKey::from_owned(name);
         self.mvar_name.insert(i, key.clone());
         self.bind_lean_mvar(key, i, false);
+        true
     }
 
     /// The name that the engine makes for its metavariable `i` (universe metavariable with `level`).

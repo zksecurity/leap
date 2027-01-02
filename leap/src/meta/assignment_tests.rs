@@ -847,7 +847,7 @@ fn diagnostic_state_tracks_cleared_assignments_and_undeclares() {
     let b_assigned = v_assigned.bindings(&m);
     assert_eq!(b_assigned.assignments.get(&id).copied().flatten(), Some(x));
     assert!(b_assigned.delayed.get(&did).and_then(|o| o.as_ref()).is_some());
-    assert_eq!(b_assigned.level_depths.get(&uid).copied(), Some(0));
+    assert_eq!(b_assigned.level_decls.get(&uid).map(|d| d.depth), Some(0));
 
     let mut history = diagnostic_state::History::default();
     assert!(v_assigned.written_between(&v_cleared, &m).contains(&diagnostic_state::Variable::Expr(id)));
@@ -860,7 +860,7 @@ fn diagnostic_state_tracks_cleared_assignments_and_undeclares() {
     assert_eq!(b_cleared.assignments.get(&id).copied(), Some(None));
     assert_eq!(b_cleared.delayed.get(&did).and_then(|o| o.as_ref()).map(|d| d.pending), None);
     assert_eq!(b_cleared.decls.get(&pid).map(|d| d.depth), Some(u32::MAX));
-    assert_eq!(b_cleared.level_depths.get(&uid).copied(), Some(u32::MAX));
+    assert_eq!(b_cleared.level_decls.get(&uid).map(|d| d.depth), Some(u32::MAX));
 }
 
 #[test]

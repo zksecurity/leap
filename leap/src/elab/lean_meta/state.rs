@@ -725,13 +725,15 @@ impl DeclarationIndices {
 }
 
 /// The index of the engine's metavariable `i`.
+#[cfg(test)]
 fn expr_index<C: Core>(rt: &Rt<MetaHost<C>>, i: u32) -> Option<usize> {
     rt.host.sync.expr_indices.index(i, rt.host.elab_ref().m.mdecl(i).index)
 }
 
 /// The index of the engine's universe metavariable `i`.
+#[cfg(test)]
 fn level_index<C: Core>(rt: &Rt<MetaHost<C>>, i: u32) -> Option<usize> {
-    rt.host.sync.level_indices.index(i, rt.host.elab_ref().m.lmvar_index(i))
+    rt.host.sync.level_indices.index(i, rt.host.elab_ref().m.lmvar_decl(i).index)
 }
 
 /// A converted persistent context prefix.
@@ -2169,12 +2171,12 @@ impl DiagnosticContexts {
     /// Whether the kept variables and local contexts are still what Lean knows them as.
     fn current<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> R<bool> {
         for (k, (name, index)) in self.names.0.iter().enumerate() {
-            let i = self.variables.exprs[k].0;
-            if !mvar_name(&mut rt.host, i).borrow().eq(name.borrow()) || expr_index(rt, i) != *index { return Ok(false); }
+            let (i, decl, ..) = &self.variables.exprs[k];
+            if !mvar_name(&mut rt.host, *i).borrow().eq(name.borrow()) || rt.host.sync.expr_indices.index(*i, decl.index) != *index { return Ok(false); }
         }
         for (k, (name, index)) in self.names.1.iter().enumerate() {
-            let i = self.variables.levels[k].0;
-            if !super::handles::level_name(&mut rt.host, i).borrow().eq(name.borrow()) || level_index(rt, i) != *index { return Ok(false); }
+            let (i, decl, _) = self.variables.levels[k];
+            if !super::handles::level_name(&mut rt.host, i).borrow().eq(name.borrow()) || rt.host.sync.level_indices.index(i, decl.index) != *index { return Ok(false); }
         }
         for (c, (lctx, insts)) in &self.locals {
             if !lean_lctx(rt, *c)?.borrow().same(lctx.borrow()) || !lean_insts(rt, *c)?.borrow().same(insts.borrow()) { return Ok(false); }
@@ -2190,15 +2192,15 @@ impl DiagnosticContexts {
         let context = extend_context(rt, context, exprs, levels, &mut self.counters)?;
         self.context = Some(super::env::retain_value(rt, context.borrow())?);
         for (i, decl, ..) in exprs {
-            let index = expr_index(rt, *i);
+            let index = rt.host.sync.expr_indices.index(*i, decl.index);
             self.names.0.push((mvar_name(&mut rt.host, *i), index));
             if decl.declared() && !self.locals.contains_key(&decl.lctx) {
                 let local = (lean_lctx(rt, decl.lctx)?, lean_insts(rt, decl.lctx)?);
                 self.locals.insert(decl.lctx, local);
             }
         }
-        for (i, ..) in levels {
-            let index = level_index(rt, *i);
+        for (i, decl, _) in levels {
+            let index = rt.host.sync.level_indices.index(*i, decl.index);
             self.names.1.push((super::handles::level_name(&mut rt.host, *i), index));
         }
         self.kept = to;
@@ -2222,10 +2224,9 @@ fn extend_context<C: Core>(
     rt: &mut Rt<MetaHost<C>>, mut m: Obj<lean::MetavarContext>, exprs: &[crate::meta::projection::ExprVariable],
     levels: &[crate::meta::projection::LevelVariable], counters: &mut (usize, usize),
 ) -> R<Obj<lean::MetavarContext>> {
-    for &(i, depth, value) in levels {
+    for &(i, decl, value) in levels {
         let id = super::handles::level_name(&mut rt.host, i);
-        let lean = rt.elab().m.lmvar_index(i);
-        m = project_level_decl(m, id.borrow(), depth, || rt.host.sync.level_indices.declare(i, lean, &mut counters.1));
+        m = project_level_decl(m, id.borrow(), decl.depth, || rt.host.sync.level_indices.declare(i, decl.index, &mut counters.1));
         if let Some(v) = value {
             let value = super::handles::level(&mut rt.host, v);
             m = assign_level(m, id.borrow(), value);
@@ -2857,7 +2858,7 @@ fn add_levels<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>, v
                 continue;
             }
             if lmvars.insert(i) {
-                let lean = rt.elab().m.lmvar_index(i);
+                let lean = rt.elab().m.lmvar_decl(i).index;
                 let index = rt.host.sync.level_indices.declare(i, lean, counter);
                 let name = super::handles::level_name(&mut rt.host, i);
                 m = add_level_decl(m, name.borrow(), depth, index);
@@ -3606,9 +3607,12 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
             lopen.remove(&j);
         }
     }
+    // The user names of the declarations that come, change or go.
+    let mut user_names: Vec<crate::name::Name> = Vec::new();
     for key in &removed.decls {
         if let Some(&j) = rt.host.hs.mvar_bindings().get(&NameRef(key.borrow())) {
             let diag = native_name_ref(&mut rt.host, key.borrow());
+            user_names.push(rt.elab().m.mdecl(j).user_name);
             rt.elab().m.undeclare_mvar(j, diag);
             open.remove(&j);
             declared.remove(&j);
@@ -3622,7 +3626,7 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
             // A changed declaration keeps the assignment of a name that the base context declares, also one that only the
             // engine has, unless it is at another depth: then it is another variable's.
             let keeps = was_declared && (engine.lmvar_depth(j) == lean_depth || engine.lassignment(j).is_none());
-            if engine.lmvar_depth(j) != lean_depth || engine.lmvar_index(j) != index {
+            if engine.lmvar_depth(j) != lean_depth || engine.lmvar_decl(j).index != index {
                 rt.elab().m.redeclare_lmvar(j, lean_depth, index);
             }
             if !keeps { existing.push((j, key)); }
@@ -3641,6 +3645,7 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
             crate::level::LNode::MVar(j) => j,
             _ => unreachable!(),
         };
+        rt.elab().m.lean_lmvar_made(j);
         let k = NameKey::of(key);
         rt.host.hs.lmvar_name.insert(j, k.clone());
         rt.host.sync.level_indices.lean_declared(j, index);
@@ -3682,8 +3687,10 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
                 (c, to_expr_in(rt, c, d.type_().erase())?)
             }
         };
+        if let Some(j) = known && rt.elab().m.mdecl(j).declared() { user_names.push(rt.elab().m.mdecl(j).user_name); }
         let (user_name, kind, num_scope_args) = (native_name_ref(&mut rt.host, d.user_name()), kind_of(d.kind()), num_scope_args(d)?);
-        let j = match known {
+        // The type and the local context can mention the name themselves, which has a metavariable since.
+        let j = match known.or_else(|| rt.host.hs.known_mvar(key, false)) {
             Some(j) => {
                 // An assignment that Lean's context lacks is this variable's when the declaration is the same one, which
                 // the base context has too, and else another one's.
@@ -3708,6 +3715,8 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
                 rt.elab().m.set_lctx(saved);
                 let E::MVar(j) = rt.elab().m.st_ref().get(mv) else { unreachable!("a metavariable") };
                 rt.elab().m.set_lean_decl(j, num_scope_args, index);
+                let shown = native_name_ref(&mut rt.host, key);
+                rt.elab().m.lean_mvar_made(j, shown);
                 let k = NameKey::of(key);
                 rt.host.hs.mvar_name.insert(j, k.clone());
                 rt.host.hs.bind_lean_mvar(k, j, false);
@@ -3721,6 +3730,19 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
         // Lean declares it, so native assignments must be written back.
         if rt.elab().m.assignment(j).is_none() && rt.elab().m.delayed(j).is_none() {
             open.insert(j);
+        }
+        user_names.push(user_name);
+    }
+    // Lean's table says which goal a user name means, also one that several declarations have.
+    user_names.sort_unstable();
+    user_names.dedup();
+    for name in user_names {
+        if name.is_anon() { continue; }
+        let lean = super::syntax::lean_name_owned(&mut rt.host, name);
+        let holder = super::phm::name_value(mc.user_names(), lean.borrow()).and_then(|id| rt.host.hs.known_mvar(id, false));
+        // One that only the engine has keeps its name.
+        if holder.is_some() || rt.elab().m.find_user_mvar(name).is_some_and(|j| declared.contains(&j)) {
+            rt.elab().m.set_user_name_holder(name, holder);
         }
     }
     if removed.assigns.is_empty() && removed.delayed.is_empty() {

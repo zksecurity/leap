@@ -1,6 +1,6 @@
 //! A diagnostic bookmarks the native metavariable trail. When rollback discards the part
 //! a live bookmark refers to, the bookmarks share the writes that undo removed.
-use super::{Delayed, MKind, MVarDecl, Meta, Undo};
+use super::{Delayed, LevelDecl, MKind, MVarDecl, Meta, Undo};
 use crate::{expr::Expr, level::Level, name::Name};
 use rustc_hash::FxHashMap;
 use std::{cell::OnceCell, fmt, hash::{Hash, Hasher}, rc::{Rc, Weak}};
@@ -339,17 +339,17 @@ impl Indexed<'_> {
         }).last().unwrap_or_else(|| m.assignment(id))
     }
 
-    pub(super) fn level(&self, m: &Meta, id: u32) -> (u32, Option<Level>) {
-        let mut depth = m.lmvars[id as usize].depth;
+    pub(super) fn level(&self, m: &Meta, id: u32) -> (LevelDecl, Option<Level>) {
+        let mut decl = m.lmvars[id as usize].decl();
         let mut assignment = m.lassignment(id);
         for change in self.changes(m, Variable::Level(id)) {
             match change {
                 Change::LevelAssignment(_, value) => assignment = value,
-                Change::LevelDepth(_, value) => depth = value,
+                Change::LevelDecl(_, value) => decl = value,
                 _ => unreachable!("universe metavariable change"),
             }
         }
-        (depth, assignment)
+        (decl, assignment)
     }
 }
 
@@ -361,7 +361,7 @@ pub(super) enum Change {
     Kind(u32, MKind),
     UserName(u32, Name),
     Decl(u32, Box<MVarDecl>),
-    LevelDepth(u32, u32),
+    LevelDecl(u32, LevelDecl),
 }
 
 impl Change {
@@ -373,7 +373,7 @@ impl Change {
             Self::UserName(i, _) => (Variable::Expr(i), Field::UserName),
             Self::Decl(i, _) => (Variable::Expr(i), Field::Declaration),
             Self::LevelAssignment(i, _) => (Variable::Level(i), Field::Assignment),
-            Self::LevelDepth(i, _) => (Variable::Level(i), Field::Declaration),
+            Self::LevelDecl(i, _) => (Variable::Level(i), Field::Declaration),
         }
     }
 
@@ -387,7 +387,7 @@ impl Change {
             Undo::Kind(i, _) => Self::Kind(i, m.mdecl(i).kind),
             Undo::UserName(i, _) => Self::UserName(i, m.mdecl(i).user_name),
             Undo::Redeclare(i, _) => Self::Decl(i, Box::new(m.mdecl(i).clone())),
-            Undo::LRedeclare(i, ..) => Self::LevelDepth(i, m.lmvars[i as usize].depth),
+            Undo::LRedeclare(i, ..) => Self::LevelDecl(i, m.lmvars[i as usize].decl()),
             Undo::Zeta(..) => return None,
         })
     }
@@ -403,7 +403,7 @@ impl Change {
             &Undo::Kind(i, value) => Self::Kind(i, value),
             &Undo::UserName(i, value) => Self::UserName(i, value),
             Undo::Redeclare(i, value) => Self::Decl(*i, value.clone()),
-            &Undo::LRedeclare(i, value, _) => Self::LevelDepth(i, value),
+            &Undo::LRedeclare(i, depth, index) => Self::LevelDecl(i, LevelDecl { depth, index }),
             Undo::Zeta(..) => return None,
         })
     }
@@ -415,7 +415,7 @@ pub(super) struct Bindings {
     pub(super) assignments: FxHashMap<u32, Option<Expr>>,
     pub(super) delayed: FxHashMap<u32, Option<Delayed>>,
     pub(super) level_assignments: FxHashMap<u32, Option<Level>>,
-    pub(super) level_depths: FxHashMap<u32, u32>,
+    pub(super) level_decls: FxHashMap<u32, LevelDecl>,
 }
 
 impl Bindings {
@@ -427,7 +427,7 @@ impl Bindings {
             Change::Kind(i, kind) => self.decls.entry(i).or_insert_with(|| m.mdecl(i).clone()).kind = kind,
             Change::UserName(i, name) => self.decls.entry(i).or_insert_with(|| m.mdecl(i).clone()).user_name = name,
             Change::Decl(i, ref decl) => { self.decls.insert(i, (**decl).clone()); }
-            Change::LevelDepth(i, depth) => { self.level_depths.insert(i, depth); }
+            Change::LevelDecl(i, decl) => { self.level_decls.insert(i, decl); }
         }
     }
 }
