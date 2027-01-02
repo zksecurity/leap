@@ -42,7 +42,6 @@ leap/src/elab/lean_meta.rs	LOG_EPOCH	per-thread	-	current constants epoch for th
 leap/src/elab/lean_meta.rs	PROGRAM_ROOTS	per-thread	-	--run-main static import roots configured before runtime start; read-only during execution
 leap/src/elab/lean_meta.rs	RECORDS	per-thread	-	module-level persistent extension record log; shared across tasks in the module (temporarily viewed read-only during synchronous message formatting)
 leap/src/elab/lean_meta.rs	RECORD_REVISION	per-thread	-	monotonic revision counter for the module's extension record log
-leap/src/elab/lean_meta.rs	REGION_HEADERS	per-thread	-	persistent cache of mapped region section headers for this process
 leap/src/elab/lean_meta.rs	RUNNING_PROGRAM	per-thread	-	process-level --run-main flag configured before runtime start
 leap/src/elab/lean_meta.rs	STARTUP_PACK	per-thread	-	mapped read-only startup region pack for this process; immutable once opened
 leap/src/elab/lean_meta.rs	STARTUP_ROOTS	per-thread	-	startup initializer roots configured before runtime start; read-only during elaboration

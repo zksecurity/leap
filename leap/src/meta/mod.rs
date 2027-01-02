@@ -2418,11 +2418,20 @@ impl Meta {
 
     /// Forget everything about the previous declaration.
     pub fn reset(&mut self) {
-        self.checkpoint_tables.take();
         self.lasting_persist();
-        self.reduction_diagnostics = Default::default();
         self.aux.clear();
         self.set_opts(self.project_opts);
+        self.reset_command_variables();
+        self.st.ex.rewind();
+        self.st.lv.rewind();
+    }
+
+    /// Reset metavariables, local contexts, trails, and reduction caches without rewinding `st.ex`/`st.lv`
+    /// or clearing `aux`/`opts`. Used between top-level commands in an active import-root `processCommands`
+    /// session when no Lean `MetavarContext` or open local handle survives.
+    pub fn reset_command_variables(&mut self) {
+        self.checkpoint_tables.take();
+        self.reduction_diagnostics = Default::default();
         self.fvars.truncate(1);
         if self.fvars.capacity().saturating_mul(std::mem::size_of::<FVarDecl>()) > 256 << 10 { self.fvars.shrink_to_fit(); }
         self.st.clear_fvar_aliases();
@@ -2496,8 +2505,6 @@ impl Meta {
         self.fvbound.clear();
         self.lazy_lets.clear();
         self.lazy_let_xs.clear();
-        self.st.ex.rewind();
-        self.st.lv.rewind();
     }
 
     /// `reset` of a declaration's settings only, its terms, contexts and metavariables kept (a declaration of a
@@ -3659,14 +3666,12 @@ impl Meta {
     }
     /// The local instances of a context, newest first.
     pub fn ctx_insts(&self, c: Ctx) -> Vec<u32> {
-        let mut v = Vec::new();
-        let mut n = self.ctx_nodes[c.0 as usize].last_inst;
-        while n.0 != 0 {
-            let node = self.ctx_nodes[n.0 as usize];
-            v.push(node.fvar);
-            n = self.ctx_nodes[node.prev.0 as usize].last_inst;
-        }
-        v
+        std::iter::successors(self.ctx_last_inst(c), |&(_, _, before)| self.ctx_last_inst(before)).map(|(_, x, _)| x).collect()
+    }
+    pub fn ctx_last_inst(&self, c: Ctx) -> Option<(Ctx, u32, Ctx)> {
+        let n = self.ctx_nodes[c.0 as usize].last_inst;
+        let node = self.ctx_nodes[n.0 as usize];
+        (n.0 != 0).then_some((n, node.fvar, node.prev))
     }
     /// A context with the same local declarations (names, binder infos, order, and scoping) as `c`,
     /// but with its local-instance chain (`last_inst`) restricted to fvars whose root is in `allowed_roots`.

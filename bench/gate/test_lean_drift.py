@@ -385,6 +385,282 @@ end Lean
         r = self.run_drift("check", c436, final_437, "--src-root", str(self.toolchains))
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def _setup_reviewed_436_and_437_branches(self):
+        """Create a reviewed v4.36.0 `main` and a diverged v4.37.0 branch `v437`."""
+        self.write("leap/src/meta/msg_data.rs", "pub fn tactic_ex(msg: &str) -> String {\n    format!(\"tactic: {msg}\")\n}\n")
+        self.write("leap/src/elab/match_rewrite.rs", "pub fn rw_matcher() -> bool {\n    let skip_impl = false;\n    skip_impl\n}\n")
+        base = self.commit("add untracked rust files")
+
+        self.git("checkout", "-q", "-b", "v437")
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.37.0\n")
+        self.commit("branch 4.37")
+
+        self.git("checkout", "-q", "main")
+        tsv = self.run_drift(
+            "list", "v4.37.0", "v4.36.0", "--tsv",
+            "--src-a", str(self.toolchains / "leanprover--lean4---v4.37.0/src/lean"),
+            "--src-b", str(self.toolchains / "leanprover--lean4---v4.37.0/src/lean").replace("v4.37.0", "v4.36.0"),
+        ).stdout
+        self.write("bench/gate/lean-drift.tsv", tsv.replace("\tTODO", "\tkept-4.36"))
+        base_reviewed = self.commit("record 4.36 drift table")
+        return base, base_reviewed
+
+    def test_dropped_foreign_change_in_conflict_requires_review_and_clears_on_backport(self):
+        _, base_reviewed = self._setup_reviewed_436_and_437_branches()
+
+        # Both branches edit leap/src/meta/msg_data.rs differently, causing a conflict on merge.
+        self.write("leap/src/meta/msg_data.rs", "pub fn tactic_ex(msg: &str) -> String {\n    format!(\"tactic failed: {msg}\")\n}\n")
+        base_436 = self.commit("4.36 edit msg_data")
+
+        self.git("checkout", "-q", "v437")
+        self.write(
+            "leap/src/meta/msg_data.rs",
+            "pub fn tactic_ex(msg: &str) -> String {\n"
+            "    if msg.is_empty() { return \"tactic failed\".to_string(); }\n"
+            "    format!(\"tactic failed: {msg}\")\n"
+            "}\n",
+        )
+        c437 = self.commit("4.37 fix empty tactic_ex message")
+
+        # Merge v437 into main (4.36), resolving conflict by dropping 4.37's fix (--ours).
+        self.git("checkout", "-q", "main")
+        subprocess.run(["git", "merge", "-q", "--no-commit", "--no-ff", c437], cwd=self.repo, capture_output=True)
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.36.0\n")
+        self.write("leap/src/meta/msg_data.rs", "pub fn tactic_ex(msg: &str) -> String {\n    format!(\"tactic failed: {msg}\")\n}\n")
+        merged_dropped = self.commit("merge 4.37 dropping msg_data fix")
+
+        r = self.run_drift("check", base_436, merged_dropped, "--src-root", str(self.toolchains))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("UNREVIEWED dropped    leap/src/meta/msg_data.rs", r.stderr)
+        self.assertIn("if msg.is_empty()", r.stderr)
+
+        # Backporting the dropped line in a follow-up commit clears the check without needing a TSV row.
+        self.write(
+            "leap/src/meta/msg_data.rs",
+            "pub fn tactic_ex(msg: &str) -> String {\n"
+            "    if msg.is_empty() { return \"tactic failed\".to_string(); }\n"
+            "    format!(\"tactic failed: {msg}\")\n"
+            "}\n",
+        )
+        fixed = self.commit("backport empty tactic_ex fix")
+        r = self.run_drift("check", base_436, fixed, "--src-root", str(self.toolchains))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        # Recording a reviewed `dropped` row on the dropped state also passes, and a new drop later flags STALE.
+        self.git("checkout", "-q", "-b", "reviewed-drop", merged_dropped)
+        r_unrev = self.run_drift("check", base_436, merged_dropped, "--src-root", str(self.toolchains))
+        row_line = next(l.strip() for l in r_unrev.stderr.splitlines() if "\tdropped\tleap/src/meta/msg_data.rs\t" in l)
+        cur_tsv = (self.repo / "bench/gate/lean-drift.tsv").read_text()
+        self.write("bench/gate/lean-drift.tsv", cur_tsv + row_line.replace("<resolution>", "4.37-only-checked") + "\n")
+        reviewed_head = self.commit("record dropped msg_data review")
+        r = self.run_drift("check", base_436, reviewed_head, "--src-root", str(self.toolchains))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        # Second merge dropping a new line in msg_data.rs must flag STALE.
+        self.git("checkout", "-q", "v437")
+        self.write(
+            "leap/src/meta/msg_data.rs",
+            "pub fn tactic_ex(msg: &str) -> String {\n"
+            "    let trimmed = msg.trim();\n"
+            "    if trimmed.is_empty() { return \"tactic failed\".to_string(); }\n"
+            "    format!(\"tactic failed: {trimmed}\")\n"
+            "}\n",
+        )
+        c437_2 = self.commit("4.37 trim msg_data")
+        self.git("checkout", "-q", "reviewed-drop")
+        subprocess.run(["git", "merge", "-q", "--no-commit", "--no-ff", c437_2], cwd=self.repo, capture_output=True)
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.36.0\n")
+        self.write("leap/src/meta/msg_data.rs", "pub fn tactic_ex(msg: &str) -> String {\n    format!(\"tactic failed: {msg}\")\n}\n")
+        merged_2 = self.commit("second merge dropping new msg_data change")
+        r = self.run_drift("check", reviewed_head, merged_2, "--src-root", str(self.toolchains))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("STALE      dropped    leap/src/meta/msg_data.rs", r.stderr)
+        self.assertIn("let trimmed = msg.trim();", r.stderr)
+
+    def test_dropped_pure_deletion_and_post_merge_revert_are_caught(self):
+        self._setup_reviewed_436_and_437_branches()
+
+        # Pure deletion on v437 (removing a buggy line) kept on 4.36, plus a clean merge reverted post-merge.
+        self.write(
+            "leap/src/elab/match_rewrite.rs",
+            "pub fn rw_matcher() -> bool {\n"
+            "    let bad_guard = true;\n"
+            "    bad_guard\n"
+            "}\n",
+        )
+        base_436 = self.commit("4.36 match_rewrite")
+
+        self.git("checkout", "-q", "v437")
+        self.write(
+            "leap/src/elab/match_rewrite.rs",
+            "pub fn rw_matcher() -> bool {\n"
+            "    true\n"
+            "}\n",
+        )
+        self.write(
+            "leap/src/meta/msg_data.rs",
+            "pub fn tactic_ex(msg: &str) -> String {\n"
+            "    let clean_fix = msg.len();\n"
+            "    format!(\"tactic({clean_fix}): {msg}\")\n"
+            "}\n",
+        )
+        c437 = self.commit("4.37 delete bad_guard and fix msg_data")
+
+        self.git("checkout", "-q", "main")
+        subprocess.run(["git", "merge", "-q", "--no-commit", "--no-ff", c437], cwd=self.repo, capture_output=True)
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.36.0\n")
+        # Keep bad_guard (dropping v437's deletion), take msg_data cleanly in the merge commit.
+        self.write(
+            "leap/src/elab/match_rewrite.rs",
+            "pub fn rw_matcher() -> bool {\n"
+            "    let bad_guard = true;\n"
+            "    let skip_impl = false;\n"
+            "    bad_guard && skip_impl\n"
+            "}\n",
+        )
+        self.commit("merge keeping bad_guard")
+        # Revert msg_data fix in a follow-up commit before HEAD.
+        self.write("leap/src/meta/msg_data.rs", "pub fn tactic_ex(msg: &str) -> String {\n    format!(\"tactic: {msg}\")\n}\n")
+        reverted = self.commit("post-merge revert of msg_data fix")
+
+        r = self.run_drift("check", base_436, reverted, "--src-root", str(self.toolchains))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("UNREVIEWED dropped    leap/src/elab/match_rewrite.rs", r.stderr)
+        self.assertIn("UNREVIEWED dropped    leap/src/meta/msg_data.rs", r.stderr)
+        self.assertIn("let clean_fix = msg.len();", r.stderr)
+
+    def test_dropped_ignores_clean_merges_cherry_picks_comments_tests_and_kernel(self):
+        self._setup_reviewed_436_and_437_branches()
+
+        # Cherry-pick fix onto 4.36 before merge; add a kernel file and a test file.
+        self.write(
+            "leap/src/meta/msg_data.rs",
+            "pub fn tactic_ex(msg: &str) -> String {\n"
+            "    let shared_fix = true;\n"
+            "    format!(\"tactic({shared_fix}): {msg}\")\n"
+            "}\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    #[test] fn t() { let _ = 1; }\n"
+            "}\n",
+        )
+        self.write("kernel/src/check.rs", "pub fn k() -> u32 { 36 }\n")
+        self.write("leap/src/meta/msg_tests.rs", "fn t() { let _ = 36; }\n")
+        base_436 = self.commit("4.36 cherry-pick + kernel + tests")
+
+        self.git("checkout", "-q", "v437")
+        self.write(
+            "leap/src/meta/msg_data.rs",
+            "// 4.37-only comment\n"
+            "pub fn tactic_ex(msg: &str) -> String {\n"
+            "    let shared_fix = true;\n"
+            "    format!(\"tactic({shared_fix}): {msg}\")\n"
+            "}\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    #[test] fn t() { let _ = 437; }\n"
+            "}\n",
+        )
+        self.write("kernel/src/check.rs", "pub fn k() -> u32 { 37 }\n")
+        self.write("leap/src/meta/msg_tests.rs", "fn t() { let _ = 37; }\n")
+        c437 = self.commit("4.37 same fix + comment + cfg(test) + kernel + _tests.rs")
+
+        self.git("checkout", "-q", "main")
+        subprocess.run(["git", "merge", "-q", "--no-commit", "--no-ff", c437], cwd=self.repo, capture_output=True)
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.36.0\n")
+        # Keep 4.36's comment-free msg_data, 4.36's cfg(test), 4.36's kernel, and 4.36's _tests.rs.
+        self.write(
+            "leap/src/meta/msg_data.rs",
+            "pub fn tactic_ex(msg: &str) -> String {\n"
+            "    let shared_fix = true;\n"
+            "    format!(\"tactic({shared_fix}): {msg}\")\n"
+            "}\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    #[test] fn t() { let _ = 1; }\n"
+            "}\n",
+        )
+        self.write("kernel/src/check.rs", "pub fn k() -> u32 { 36 }\n")
+        self.write("leap/src/meta/msg_tests.rs", "fn t() { let _ = 36; }\n")
+        merged = self.commit("merge keeping 4.36 kernel/tests/comments")
+
+        r = self.run_drift("check", base_436, merged, "--src-root", str(self.toolchains))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_dropped_two_merges_when_later_foreign_parent_removes_line(self):
+        _, base_436 = self._setup_reviewed_436_and_437_branches()
+
+        # Merge 1 brings in a temporary helper line cleanly; Merge 2 removes it cleanly on v437.
+        self.git("checkout", "-q", "v437")
+        self.write(
+            "leap/src/meta/msg_data.rs",
+            "pub fn tactic_ex(msg: &str) -> String {\n"
+            "    let temp_var = 1;\n"
+            "    format!(\"tactic({temp_var}): {msg}\")\n"
+            "}\n",
+        )
+        c1 = self.commit("4.37 add temp_var")
+
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-commit", "--no-ff", c1)
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.36.0\n")
+        self.commit("merge 1 taking temp_var")
+
+        self.git("checkout", "-q", "v437")
+        self.write(
+            "leap/src/meta/msg_data.rs",
+            "pub fn tactic_ex(msg: &str) -> String {\n"
+            "    format!(\"tactic: {msg}\")\n"
+            "}\n",
+        )
+        c2 = self.commit("4.37 remove temp_var")
+
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-commit", "--no-ff", c2)
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.36.0\n")
+        merged2 = self.commit("merge 2 removing temp_var")
+
+        r = self.run_drift("check", base_436, merged2, "--src-root", str(self.toolchains))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_dropped_absent_file_and_ours_merge_are_caught(self):
+        _, base_436 = self._setup_reviewed_436_and_437_branches()
+
+        self.git("checkout", "-q", "v437")
+        self.write("leap/src/elab/new_fix.rs", "pub fn fix_check() -> bool {\n    true\n}\n")
+        c437 = self.commit("4.37 add new_fix.rs")
+
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "-s", "ours", "-m", "ours merge dropping new_fix.rs", c437)
+        merged = self.git("rev-parse", "HEAD")
+
+        r = self.run_drift("check", base_436, merged, "--src-root", str(self.toolchains))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("UNREVIEWED dropped    leap/src/elab/new_fix.rs", r.stderr)
+        self.assertIn("file absent in target", r.stderr)
+        self.assertIn("pub fn fix_check() -> bool {", r.stderr)
+
+    def test_octopus_cross_version_merge_fails_cleanly(self):
+        _, base_436 = self._setup_reviewed_436_and_437_branches()
+
+        self.git("checkout", "-q", "-b", "side436", base_436)
+        self.write("leap/src/side.rs", "pub fn side() {}\n")
+        c_side = self.commit("4.36 side branch")
+
+        self.git("checkout", "-q", "v437")
+        self.write("leap/src/other.rs", "pub fn other() {}\n")
+        c437 = self.commit("4.37 change")
+
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-commit", "--no-ff", c_side, c437)
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.36.0\n")
+        octopus = self.commit("octopus merge")
+
+        r = self.run_drift("check", base_436, octopus, "--src-root", str(self.toolchains))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unsupported octopus cross-version merge", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

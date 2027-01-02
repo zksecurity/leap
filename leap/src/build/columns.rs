@@ -1310,19 +1310,29 @@ fn encode_some_terms(rows: &[u8], first: u32, terms: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The rows that `terms` has the columns of ([`encode_terms`]), the first the image's `first`th, given to `out` in order.
-pub(crate) fn decode_terms(terms: &[u8], first: u32, mut out: impl FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
-    let mut rest = Read(terms);
-    let mut parts = Vec::new();
-    while !rest.0.is_empty() {
-        let size = usize::try_from(u64::from_le_bytes(rest.take(8)?.try_into().expect("8 bytes"))).map_err(|_| "a length out of range")?;
-        let first = (parts.len() * TERMS_AT_ONCE).checked_add(first as usize).and_then(|n| u32::try_from(n).ok()).ok_or("a term out of range")?;
-        parts.push((first, rest.take(size)?));
+/// The rows that `terms` reads the columns of ([`encode_terms`]), the first the image's `first`th, given to `out` in order, some at once.
+pub(crate) fn decode_terms(mut terms: impl std::io::Read, first: u32, mut out: impl FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
+    use std::io::Read as _;
+    let mut read = |n: u64| -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        terms.by_ref().take(n).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        Ok(bytes)
+    };
+    let mut first = u64::from(first);
+    loop {
+        let mut parts = Vec::with_capacity(TERM_DECODERS);
+        while parts.len() < TERM_DECODERS {
+            let size = read(8)?;
+            if size.is_empty() { break; }
+            let size = u64::from_le_bytes(size.try_into().map_err(|_| short())?);
+            let columns = read(size)?;
+            if columns.len() as u64 != size { return Err(short()); }
+            parts.push((u32::try_from(first).map_err(|_| "a term out of range")?, columns));
+            first += TERMS_AT_ONCE as u64;
+        }
+        if parts.is_empty() { return Ok(()); }
+        for rows in super::par::map(&parts, |(first, columns)| decode_some_terms(columns, *first)) { out(&rows?)?; }
     }
-    for some in parts.chunks(TERM_DECODERS) {
-        for rows in super::par::map(some, |&(first, columns)| decode_some_terms(columns, first)) { out(&rows?)?; }
-    }
-    Ok(())
 }
 
 /// How many threads decode an image's terms.
@@ -1715,14 +1725,14 @@ pub(super) mod tests {
         let mut terms = image_terms(&mut dice, first + n);
         let columns = encode_terms(&terms, first).unwrap();
         let mut back = Vec::new();
-        decode_terms(&columns, first, |rows| { back.extend_from_slice(rows); Ok(()) }).unwrap();
+        decode_terms(&columns[..], first, |rows| { back.extend_from_slice(rows); Ok(()) }).unwrap();
         assert!(back == terms[first as usize * TERM..]);
         let some = encode_terms(&terms[..(first as usize + 500) * TERM], first).unwrap();
         for _ in 0..3000 {
             let mut damaged = some.clone();
             let at = dice.below(damaged.len());
             damaged[at] = dice.below(256) as u8;
-            let _ = decode_terms(&damaged, first, |_| Ok(()));
+            let _ = decode_terms(&damaged[..], first, |_| Ok(()));
         }
         terms[first as usize * TERM + TERM_KIND] = TERM_APP;
         terms[first as usize * TERM..][..4].copy_from_slice(&(first + 1).to_le_bytes());

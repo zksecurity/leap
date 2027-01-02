@@ -400,14 +400,13 @@ pub fn decode_str(src: &str) -> Option<String> {
         let body = &rest[hashes..];
         return Some(body.get(1..body.len() - 1 - hashes)?.to_string());
     }
-    decode_quoted(src.get(1..src.len() - 1)?, false)
+    decode_quoted(src.get(1..src.len() - 1)?)
 }
-
 
 /// Lean's `decodeCharLit`: the character of a character literal's source (`'a'`, `'\\n'`).
 pub fn decode_char_lit(src: &str) -> Option<char> {
     let body = src.get(1..src.len().checked_sub(1)?)?;
-    decode_quoted(body, false)?.chars().next()
+    decode_quoted(body)?.chars().next()
 }
 
 /// Lean 4.38's `decodeByteStrLit` (`Init/Meta/Defs.lean:1235-1262`): decodes `b"..."` into raw bytes.
@@ -446,8 +445,8 @@ pub fn decode_byte_str_lit(src: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The characters of a string literal's body (`decodeQuotedChar`, `decodeInterpStrQuotedChar` when `interp`).
-fn decode_quoted(body: &str, interp: bool) -> Option<String> {
+/// The characters of a string literal's body (`decodeQuotedChar`).
+fn decode_quoted(body: &str) -> Option<String> {
     let mut out = String::new();
     let mut it = body.chars().peekable();
     while let Some(c) = it.next() {
@@ -475,7 +474,6 @@ fn decode_quoted(body: &str, interp: bool) -> Option<String> {
                     it.next();
                 }
             }
-            '{' if interp => out.push('{'),
             _ => return None,
         }
     }

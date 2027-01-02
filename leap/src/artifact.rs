@@ -534,16 +534,17 @@ pub fn recorded_cut_by(hash: &Hash, met: fn(io::Error) -> io::Error) -> Result<O
     usize::try_from(cut).map(Some).map_err(|_| format!("{}: cut {cut}", path.display()))
 }
 
-/// How much of an artifact's file there is to read: all of it, or a partial artifact's prefix up to its cut.
+/// How much of an artifact's file there is to read: all of it, a partial artifact's prefix up to its cut, or its header with its directory alone.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Extent {
     Whole(usize),
     Cut(usize),
+    Header(usize),
 }
 
 impl Extent {
     fn len(self) -> usize {
-        match self { Extent::Whole(len) | Extent::Cut(len) => len }
+        match self { Extent::Whole(len) | Extent::Cut(len) | Extent::Header(len) => len }
     }
 }
 
@@ -586,6 +587,23 @@ impl<'de> serde::Deserialize<'de> for Directory {
 }
 
 impl Directory {
+    /// What the module was built over, from the artifact's header with this directory, `header`.
+    pub fn imports(&self, header: &[u8]) -> Result<Imports, String> {
+        let mut r = R { b: header.get(..self.header_len).ok_or("artifact header truncated")?, at: self.imports_at };
+        let flag = |r: &mut R<'_>| match r.u32()? { x @ 0..=1 => Ok(x != 0), x => Err(format!("import flags {x}")) };
+        let closure = r.hash()?;
+        let stand_ins = flag(&mut r)?;
+        let direct = (0..r.u32()?).map(|_| {
+            let hash = r.hash()?;
+            let stand_in = flag(&mut r)?;
+            Ok(Import { module: r.str()?, hash, stand_in })
+        }).collect::<Result<Vec<Import>, String>>()?;
+        let directory_at = self.header_len - 8 - 56 * self.entries.len();
+        if !stand_ins && direct.iter().any(|i| i.stand_in) { return Err("it is over no stand-in, and a direct import is one".into()); }
+        if r.at != directory_at { return Err(format!("its imports end at {}, not at the directory, {directory_at}", r.at)); }
+        Ok(Imports { direct, closure, stand_ins })
+    }
+
     fn new(imports_at: usize, header_len: usize, entries: Vec<Entry>) -> Self {
         let mut section_idx = [0u8; SECTION_CODES];
         for (i, e) in entries.iter().enumerate() {
@@ -835,10 +853,20 @@ impl Artifact {
         Ok(())
     }
 
+    /// The header and the directory that `bytes` are, of the artifact `hash`, whose file is not here.
+    pub fn header_alone(bytes: &[u8], hash: &Hash) -> Result<(Header, Directory), String> {
+        if blake3::hash(bytes).as_bytes() != hash { return Err("the header and directory are not the artifact's".into()); }
+        let (header, imports_at, entries, header_len) = Self::read_header(bytes, bytes, 0, Extent::Header(bytes.len()))?;
+        Ok((header, Directory::new(imports_at, header_len, entries)))
+    }
+
     /// The header that `bytes`, a file's first bytes up to its imports at least, begin with.
     pub fn head(bytes: &[u8]) -> Result<Header, String> {
         Self::read_head(bytes).map(|(header, _, _)| header)
     }
+
+    /// The bytes that the artifact's hash is of: its header and directory.
+    pub fn header_bytes(&self) -> &[u8] { &self.map[..self.directory.header_len] }
 
     /// The artifact's directory, for [`Artifact::remap`].
     pub fn directory(&self) -> &Directory {
@@ -949,19 +977,7 @@ impl Artifact {
 
     /// What the module was built over.
     pub fn imports(&self) -> Result<Imports, String> {
-        let mut r = R { b: &self.map[..self.directory.header_len], at: self.directory.imports_at };
-        let flag = |r: &mut R<'_>| match r.u32()? { x @ 0..=1 => Ok(x != 0), x => Err(format!("import flags {x}")) };
-        let closure = r.hash()?;
-        let stand_ins = flag(&mut r)?;
-        let direct = (0..r.u32()?).map(|_| {
-            let hash = r.hash()?;
-            let stand_in = flag(&mut r)?;
-            Ok(Import { module: r.str()?, hash, stand_in })
-        }).collect::<Result<Vec<Import>, String>>()?;
-        let directory_at = self.directory.header_len - 8 - 56 * self.directory.entries.len();
-        if !stand_ins && direct.iter().any(|i| i.stand_in) { return Err(format!("{}: it is over no stand-in, and a direct import is one", self.path.display())); }
-        if r.at != directory_at { return Err(format!("{}: its imports end at {}, not at the directory, {directory_at}", self.path.display(), r.at)); }
-        Ok(Imports { direct, closure, stand_ins })
+        self.directory.imports(self.header_bytes()).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
     /// [`Artifact::read_header`] of the file of `len` bytes of the artifact `hash`: complete, or else the partial
@@ -1043,6 +1059,7 @@ impl Artifact {
         let directory = Directory::new(imports_at, header_len, entries);
         match extent {
             Extent::Whole(len) if directory.end() != len => Err("trailing module artifact bytes".into()),
+            Extent::Header(len) if header_len != len => Err("bytes after the directory".into()),
             Extent::Cut(cut) if !(cut < directory.end() && directory.cut_at(cut)) => Err(format!("no partial artifact's cut at {cut}")),
             _ => Ok(directory.entries),
         }
@@ -1363,6 +1380,12 @@ mod tests {
         let (_, _, entries, _) = Artifact::read_header(&bytes, &bytes, 0, Extent::Whole(bytes.len())).unwrap();
         let at = |s| entries.iter().find(|e: &&Entry| e.section == s).unwrap().offset;
         let cut = |n: usize| Artifact::read_header(&bytes[..n], &bytes[..n], 0, Extent::Cut(n));
+        // The header alone: neither shorter nor longer, and of its artifact alone.
+        let (_, _, _, header_len) = Artifact::read_header(&bytes, &bytes, 0, Extent::Whole(bytes.len())).unwrap();
+        let alone = |n: usize| Artifact::header_alone(&bytes[..n], blake3::hash(&bytes[..n]).as_bytes());
+        assert_eq!(alone(header_len).unwrap().1.entries.iter().map(|e| (e.offset, e.len, e.hash)).collect::<Vec<_>>(), entries.iter().map(|e| (e.offset, e.len, e.hash)).collect::<Vec<_>>());
+        assert_eq!(alone(header_len).unwrap().1.imports(&bytes[..header_len]), Directory::new(Artifact::read_header(&bytes, &bytes, 0, Extent::Whole(bytes.len())).unwrap().1, header_len, entries.clone()).imports(&bytes));
+        assert!(alone(header_len - 1).is_err() && alone(header_len + 1).is_err() && Artifact::header_alone(&bytes[..header_len], &[0; 32]).is_err());
         assert!(cut(at(Section::Constants) + 100).is_ok());
         assert!(cut(at(Section::Constants) + 300).is_ok());
         for n in [at(Section::Constants), at(Section::Records) + 3, at(Section::Kernel) + 2, at(Section::ColdEntries) + 10, at(Section::Ilean) + 4] {

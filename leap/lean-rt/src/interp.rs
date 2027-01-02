@@ -787,6 +787,30 @@ impl<H: Host> ImportedFunctions<H> {
     }
 
     #[inline(always)]
+    fn quick_has_decl(&self, id: usize) -> bool {
+        match &self.storage {
+            ImportedStorage::Eager(fns) => fns[id].head.is_some(),
+            ImportedStorage::Mapped { src, .. } => src.has_decl_at(id),
+        }
+    }
+
+    #[inline(always)]
+    fn quick_decl_location(&self, id: usize) -> Option<(usize, u32)> {
+        match &self.storage {
+            ImportedStorage::Eager(_) => None,
+            ImportedStorage::Mapped { src, .. } => src.decl_location_at(id),
+        }
+    }
+
+    #[inline(always)]
+    fn imported_images(&self) -> Option<&crate::images::Images> {
+        match &self.storage {
+            ImportedStorage::Eager(_) => None,
+            ImportedStorage::Mapped { src, .. } => Some(src.images()),
+        }
+    }
+
+    #[inline(always)]
     fn quick_decl_addr(&self, id: usize) -> Option<usize> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::source_addr),
@@ -1044,12 +1068,28 @@ impl<H: Host> Functions<H> {
         }
     }
 
+    /// Underlying imported images when functions are backed by a mapped directory.
+    #[inline(always)]
+    pub(crate) fn imported_images(&self) -> Option<&crate::images::Images> {
+        self.imported.imported_images()
+    }
+
+    /// `(module_idx, decl_offset)` of an unchanged mapped imported function without mapping deferred `Section::Ir`.
+    #[inline(always)]
+    pub fn quick_decl_location(&self, id: usize) -> Option<(usize, u32)> {
+        if id < self.imported.len() && !self.is_changed(id) {
+            self.imported.quick_decl_location(id)
+        } else {
+            None
+        }
+    }
+
     #[inline(always)]
     pub fn has_head(&self, id: usize) -> bool {
         let n = self.imported.len();
         if id < n {
             if !self.is_changed(id) {
-                self.imported.quick_decl_addr(id).is_some()
+                self.imported.quick_has_decl(id)
             } else {
                 self.changed[&(id as u32)].head.is_some()
             }
@@ -1940,18 +1980,16 @@ impl<H: Host> Rt<H> {
             let filtered: FxHashMap<String, u32> = self
                 .export_symbols
                 .iter()
-                .filter(|&(_, &id)| self.fns.quick_decl_addr(id as usize).is_some())
+                .filter(|&(_, &id)| self.fns.has_head(id as usize))
                 .map(|(sym, &id)| (sym.clone(), id))
                 .collect();
             self.export_symbols = std::sync::Arc::new(filtered);
         }
         self.reduced_original.retain(|&k, &mut v| {
-            self.fns.quick_decl_addr(k as usize).is_some()
-                && self.fns.quick_decl_addr(v as usize).is_some()
+            self.fns.has_head(k as usize) && self.fns.has_head(v as usize)
         });
         self.exported_original.retain(|&k, &mut v| {
-            self.fns.quick_decl_addr(k as usize).is_some()
-                && self.fns.quick_decl_addr(v as usize).is_some()
+            self.fns.has_head(k as usize) && self.fns.has_head(v as usize)
         });
     }
 
@@ -2786,8 +2824,8 @@ impl<H: Host> Rt<H> {
     /// Reset any cached `Entry::Ir` whose declaration address lies in one of `ranges` (sorted by `begin`)
     /// and now has native code in a loaded image, so functions interpreted before a library loads upgrade
     /// on their next call while functions without native code keep `Entry::Ir`.
-    pub(crate) fn reset_ir_entries_in_ranges(&mut self, ranges: &[(usize, usize)]) {
-        if ranges.is_empty() {
+    pub(crate) fn reset_ir_entries_in_ranges(&mut self, ranges: &[(usize, usize)], modules: &[usize]) {
+        if ranges.is_empty() && modules.is_empty() {
             return;
         }
         let len = self.entry.len;
@@ -2803,7 +2841,14 @@ impl<H: Host> Rt<H> {
                 if id >= len {
                     break;
                 }
-                if let Some(addr) = self.fns.quick_decl_addr(id) {
+                if !modules.is_empty()
+                    && let Some((mod_idx, _)) = self.fns.quick_decl_location(id)
+                    && modules.binary_search(&mod_idx).is_ok()
+                {
+                    to_reset.push(id);
+                    continue;
+                }
+                if !ranges.is_empty() && let Some(addr) = self.fns.quick_decl_addr(id) {
                     let i = ranges.partition_point(|&(_, end)| end <= addr);
                     if i < ranges.len() && addr >= ranges[i].0 {
                         to_reset.push(id);
@@ -3392,6 +3437,13 @@ impl<H: Host> Rt<H> {
     }
 
     fn inline_body_of(&mut self, g: u32) -> Option<Code> {
+        // A callee with native code runs faster called than interpreted inline; check before decoding
+        // a lazy mapped chunk so deferred IR sections stay unmapped for native callees.
+        if self.fns.quick_is_pure_ir(g as usize) == Some(true)
+            && (self.fns.quick_native(g as usize).is_some() || self.has_image_native(g))
+        {
+            return None;
+        }
         let fun = &self.fns[g as usize];
         // A callee with native code runs faster called than interpreted inline.
         if !matches!(fun.kind, Kind::Ir) || core_builtin(fun.name()).is_some() || fun.native.is_some() || self.has_image_native(g) {
@@ -3623,6 +3675,13 @@ impl<H: Host> Rt<H> {
 
     fn call_checked(&mut self, f: u32, args: &[u64]) -> R<u64> {
         if let Some(p) = &mut self.profile { p.call(&self.frames); }
+        if !self.trace
+            && !args.is_empty()
+            && self.fns.quick_is_pure_ir(f as usize) == Some(true)
+            && let Some(n) = self.resolve_slot_native(f)
+        {
+            return self.call_native(n, args);
+        }
         let fun = &self.fns[f as usize];
         if let Some((p, own)) = fun.kind.as_prim() {
             if self.trace {
@@ -8604,7 +8663,7 @@ pub(crate) mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             let dummy = Obj::ctor(0, [], 0).persist();
             let begin = dummy.addr();
-            let mk_img = || vec![crate::prepared::PreparedImage { name: "Mod".into(), begin, size: 64, hash: [7u8; 32] }];
+            let mk_img = || vec![crate::prepared::PreparedImage { name: "Mod".into(), begin, size: 64, hash: [7u8; 32], module_idx: None }];
 
             let build_prog = |rt: &mut Rt<TestHost>, id_name: &str, f_name_str: &str, hi_var: u32| -> (u32, Prog) {
                 let id_n = Obj::<crate::views::Name>::of_str(id_name).persist();
@@ -9040,6 +9099,28 @@ pub(crate) mod tests {
         assert_eq!(rt.call(f_red, &[arg3.borrow().addr() as u64]).unwrap(), bx(0) as u64);
         assert_eq!(arg3.borrow().ref_count(), 1, "expand must retain borrowed arg for owned full");
         drop(arg3);
+    }
+
+    #[test]
+    fn overridden_native_function_runs_override_instead_of_native_body() {
+        extern "C" fn native_stub(_ctx: *mut crate::native::NativeCtx, _direct: *const (), _args: *const u64) -> u64 {
+            bx(11) as u64
+        }
+        fn override_prim(_: &mut Rt<TestHost>, _: &[u64]) -> R<u64> {
+            Ok(bx(22) as u64)
+        }
+        let mut rt = Rt::new(TestHost);
+        rt.native = Some(crate::native::State::new::<TestHost>());
+        let f = ir(&mut rt, "native_then_overridden", 1, vec![Op::ValRet { v: bx(1) as u64 }], vec![]);
+        let native = crate::native::NativeFn::for_test(native_stub);
+        rt.set_native(f, native, true);
+        assert_eq!(rt.call(f, &[bx(0) as u64]).unwrap(), bx(11) as u64);
+
+        // Overriding the slot's kind and resetting its fast entry leaves `fun.native` set; `call_checked`
+        // must dispatch through the new kind instead of the stale compiled body.
+        rt.fns[f as usize].kind = Kind::prim(override_prim, Own::Borrow);
+        rt.reset_entry(f);
+        assert_eq!(rt.call(f, &[bx(0) as u64]).unwrap(), bx(22) as u64);
     }
 
 }

@@ -16,6 +16,13 @@ A leap version is released for all maintained Lean versions together: `main`'s a
 
 Lean's patch releases (`4.37.0`, `4.37.1`) share one leap release as long as Lean's own code is the same in them. leap follows the patch version the project pins.
 
+A planned release is the commit of `main` that the nightly run of a set date tests, once that run is clean. The nightly of the day before is the cutoff:
+
+- **Before the cutoff,** every change that is ready lands and is part of the release, whatever its size or risk. A change is ready when it is approved, tested and measured and has nothing else to wait for, such as another change or an open decision. It also goes in if it is still in the merge queue at the cutoff.
+- **Between the cutoff and the release's nightly,** the risk of a change decides whether it still goes in. Fixes and low-risk changes do. A change that is kept out lands right after the release's nightly has started.
+
+If the release's nightly isn't clean, what it found is fixed and the next clean nightly makes the release.
+
 ## Branches
 
 `main` builds the newest released Lean version. When `main` moves to a new Lean version, the previous one continues on a `lean-X.Y` branch. The next Lean version is being prepared on the `next` branch before its release; it tracks upstream Lean developments and adapts to them quickly.

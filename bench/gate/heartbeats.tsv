@@ -17,6 +17,7 @@
 # reason: a fold of constants over a mapped expression visits one node per traversal-cache probe, including hits, as for a traversal of an interned expression (lab/ideas/heartbeats.md, rules 3 and 4).
 # reason: rule 5 of lab/ideas/heartbeats.md assigns LazyDiscrTree construction from imported constants to the import, as in Lean's createImportedDiscrTree tasks. Local entries, query selection, key extraction and matching stay with the command.
 # reason: the frontend formats trace.Elab.info after the command sample, when Lean.Language.Lean reports the finished info tree. In-command traces and diagnostics still count toward elaboration (lab/ideas/heartbeats.md, G2).
+# reason: the kinds of a function's arguments in grind patterns are read off its type: one unit per node of the type visited, with what is read before Lean's function is asked instead (lab/ideas/heartbeats.md, rules 3 and 4).
 # reason: the borrowed find?, hasMissing and global attribute searches share one SyntaxVisit per syntax node examined, including the match (lab/ideas/heartbeats.md, rules 2–4).
 # reason: A fiber switch transfers the whole counter and preserves the task's fractional native work in its registers. Only a public set clears the fraction (lab/ideas/heartbeats.md, rules 1, 5 and 6).
 # reason: Measure checker instructions once per endpoint reply in read_done, including across restage and replace_lost, without changing any heartbeat costs in lab/ideas/heartbeats.md
@@ -58,6 +59,7 @@ leap/src/elab/lean_meta/handles.rs	uncounted	set	beats	1
 leap/src/elab/lean_meta/precompiled.rs	install	instructions		2
 leap/src/elab/lean_meta/syntax/find.rs	find_first	unit	crate::units::Path::SyntaxVisit	1
 leap/src/elab/lean_meta/terms.rs	eq	unit	crate::units::Path::Eqv	1
+leap/src/elab/lean_meta/terms/arg_kinds.rs	node	unit	crate::units::Path::Traverse	1
 leap/src/elab/lean_meta/traces.rs	with_trace_node	read		1
 leap/src/elab/omega.rs	fourier_motzkin	unit	crate::units::Path::Order	1
 leap/src/elab/omega.rs	solve_equalities	unit	crate::units::Path::Order	1
