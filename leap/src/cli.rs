@@ -5337,8 +5337,10 @@ impl Workspace {
                             let _ = write_atomic(&shown, json);
                         }
                         if let Some(mut pipe) = stdin.take() {
-                            // What Lake builds or checks for a library can use what the library needs, which leap builds after the plan.
-                            let builds_natives = !cfg.olean_only && !plan.natives.is_empty() && plan.needs.is_empty();
+                            // What Lake builds or checks for a library can use what the library needs, which leap builds after the plan, and
+                            // the release builds of its packages, which a build fetches before it asks Lake for anything.
+                            let is_ready = plan.needs.is_empty() && self.without_builds(plan, cfg).is_empty();
+                            let builds_natives = !cfg.olean_only && !plan.natives.is_empty() && is_ready;
                             let (avail_natives, verified_natives) = if builds_natives {
                                 if cfg.reconfigure {
                                     (Vec::new(), rustc_hash::FxHashSet::default())
@@ -5386,7 +5388,7 @@ impl Workspace {
                                 && !is_no_targets
                                 && natives_out_opt.is_some()
                                 && !plan.custom_targets.is_empty()
-                                && plan.needs.is_empty()
+                                && is_ready
                             {
                                 let custom_lines: String = plan
                                     .custom_targets
@@ -5399,7 +5401,7 @@ impl Workspace {
                             }
                             if !again
                                 && let (Some(stock_list), Some(stock_out)) = (&stock_list_opt, &stock_out_opt)
-                                && plan.needs.is_empty()
+                                && is_ready
                                 && self.has_lake_build(plan)
                             {
                                 let all_mods: Vec<&crate::build::plan::Module> = plan.modules.iter().collect();
@@ -5922,7 +5924,10 @@ impl Workspace {
     ) -> bool {
         // Stock's builds are taken as they are: no job runs, and stock has built what they need.
         let is_built_here = over.is_none() && self.runs_jobs() && !cfg.olean_only;
-        if is_built_here && self.build_needs(plan, modules, cfg) { return true; }
+        if is_built_here {
+            self.fetch_release_builds(plan, cfg);
+            if self.build_needs(plan, modules, cfg) { return true; }
+        }
         let link_exes = matches!(leaves, Leaves::Programs | Leaves::Needed);
         let toolchain = over.map_or(self.base.as_path(), |over| over.base);
         assert!(self.work.get() != ProjectWork::None, "a build before the command may build the project's modules");
@@ -7796,6 +7801,55 @@ impl Workspace {
             }
         }
         (matched, verified)
+    }
+
+    /// The dependency packages of `plan` that a build of Lake's may fetch a release build of first ([`crate::build::release_build`]): that
+    /// can ask for it, have no build, and have modules in the plan that the user's cache lacks. None in a command that downloads nothing.
+    fn without_builds<'p>(&self, plan: &'p Plan, cfg: BuildCfg) -> Vec<&'p crate::build::plan::WorkspacePkg> {
+        if cfg.no_cache || cfg.no_olean || cfg.olean_only || !self.runs_jobs() { return Vec::new(); }
+        let mut packages: Vec<&crate::build::plan::WorkspacePkg> = plan.workspace.packages.iter()
+            .filter(|p| p.dir != self.dir && !Path::new(&p.lean_lib_dir).exists() && crate::build::release_build::may_ask(&p.dir)).collect();
+        if packages.is_empty() { return packages; }
+        let (natives, verified) = self.available_natives(plan);
+        // The native parts that are not linked yet are most often none.
+        let native_keys = optimistic_native_fingerprints(plan, &natives, &verified, true);
+        let hits = self.dependency_hits(&crate::build::user_cache::UserCache::open(), plan, &native_keys, cfg.no_olean);
+        let cached: rustc_hash::FxHashSet<&str> = hits.iter().map(|(m, ..)| m.as_str()).collect();
+        let lacking = plan.dependencies_unordered().into_iter().filter(|m| !cached.contains(m.name.as_str())).map(|m| (m.name.as_str(), Some(m.file.as_path())));
+        let owners: rustc_hash::FxHashSet<usize> = plan.workspace.owners(lacking).into_iter().flatten().collect();
+        let lacking: Vec<&Path> = owners.into_iter().map(|k| plan.workspace.packages[k].dir.as_path()).collect();
+        packages.retain(|p| lacking.contains(&p.dir.as_path()));
+        packages
+    }
+
+    /// Fetch the release builds of the packages in `plan` that ask for it, as stock Lake does before it builds anything of them. A package
+    /// whose release has none, or none that can be used, is built from source.
+    fn fetch_release_builds(&self, plan: &Plan, cfg: BuildCfg) {
+        let packages = self.without_builds(plan, cfg);
+        if packages.is_empty() { return; }
+        let out = self.state.join(format!("release-builds-{}.json", leap_sys::fs::unique_name()));
+        let _out_guard = TempPath::new(out.clone());
+        let leap = leap_sys::process::current_exe().expect("this executable");
+        let res = resolver(&self.base);
+        let mut args = vec![String::from("release-builds"), out.display().to_string(), self.prefix.display().to_string()];
+        args.extend(packages.iter().map(|p| p.key_name.clone()));
+        let (code, _, output) = self.run_jobs(&res, &args, &leap, &resolver_given(&res, &self.base));
+        if code != 0 {
+            log_warn(cfg, &format!("warning: the release builds of the packages were not looked for: {}", String::from_utf8_lossy(&output).trim()));
+            return;
+        }
+        let text = std::fs::read_to_string(&out).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display())));
+        let builds: Vec<crate::build::release_build::ReleaseBuild> = serde_json::from_str(&text).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display())));
+        if builds.is_empty() { return; }
+        let names: Vec<&str> = builds.iter().map(|b| b.name.as_str()).collect();
+        log_progress(cfg, &format!("Downloading the release builds of {}...", names.join(", ")));
+        let fetched: Vec<Result<(), String>> = std::thread::scope(|scope| {
+            let threads: Vec<_> = builds.iter().map(|b| scope.spawn(|| b.fetch())).collect();
+            threads.into_iter().map(|t| t.join().expect("a download")).collect()
+        });
+        for (build, fetched) in builds.iter().zip(fetched) {
+            if let Err(why) = fetched { log_warn(cfg, &format!("warning: {} is built from source, without its release build: {why}", build.name)); }
+        }
     }
 
     /// The native inputs of the plan's libraries that take more than their modules ([`Plan::natives`]), reusing
@@ -9915,14 +9969,19 @@ impl Workspace {
     }
 
     fn cached_dependencies_in(&self, cache: &crate::build::user_cache::UserCache, plan: &Plan, native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>, leap_only: bool) -> (Vec<crate::artifact::Hash>, usize) {
+        let hits = self.dependency_hits(cache, plan, native_keys, leap_only);
+        (hits.into_iter().map(|(_, _, entry, _)| entry.artifact).collect(), plan.dependencies_unordered().len())
+    }
+
+    /// The entries of the cache for the workspace's dependency modules, as [`cached_prefix`] finds them.
+    fn dependency_hits(&self, cache: &crate::build::user_cache::UserCache, plan: &Plan, native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>, leap_only: bool) -> Vec<(String, crate::artifact::Hash, crate::build::user_cache::Entry, bool)> {
         let dependencies = plan.dependencies();
         let preferred_stand_ins = if leap_only {
             Default::default()
         } else {
             self.prior_dep_stand_ins()
         };
-        let hits = cached_prefix(cache, crate::build::deps::SetView::Manifest(&load_manifest(&self.base)), &dependencies, &plan.settings(), native_keys, &self.dir, None, leap_only, true, false, &preferred_stand_ins, &self.archives_of(plan), &Default::default());
-        (hits.into_iter().map(|(_, _, entry, _)| entry.artifact).collect(), dependencies.len())
+        cached_prefix(cache, crate::build::deps::SetView::Manifest(&load_manifest(&self.base)), &dependencies, &plan.settings(), native_keys, &self.dir, None, leap_only, true, false, &preferred_stand_ins, &self.archives_of(plan), &Default::default())
     }
 
     /// `leap cache get`'s download, of what the user's cache lacks of the workspace's dependencies: the workspace's plan, with the keys of its

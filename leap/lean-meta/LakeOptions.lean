@@ -1631,6 +1631,27 @@ unsafe def driver (ws : Workspace) (kind : String) (out : System.FilePath) : IO 
     catch e => pure (failed (if configured.isEmpty then "none" else "error") (toString e))
   IO.FS.writeFile out row.compress
 
+/-- Where the release builds of the packages with the keys `keys` are, of those that a build of Lake's would fetch first
+(`Package.maybeFetchBuildCache`): that ask for it (`preferReleaseBuild`) and have no build directory, and none when it is told not to
+(`LAKE_NO_CACHE`). Written to the file `out`: a JSON
+array with each package's `name`, its `buildDir`, and the archive's `url` (`Package.getReleaseUrl`), `Ok`, or why it has none, `Err`. -/
+unsafe def releaseBuilds (ws : Workspace) (keys : List String) (out : System.FilePath) : IO Unit := do
+  let mut rows := #[]
+  for pkg in ws.packages do
+    unless !ws.lakeEnv.noCache && keys.contains pkg.keyName.toString && !pkg.isRoot && pkg.preferReleaseBuild do continue
+    if ← pkg.buildDir.pathExists then continue
+    let repo := GitRepo.mk pkg.dir
+    let url : Except String String ← do
+      let some repoUrl := pkg.releaseRepo? <|> pkg.remoteUrl? <|> (← repo.getFilteredRemoteUrl?)
+        | pure (.error "its release repository is not known")
+      let some tag ← repo.findTag? | pure (.error s!"no release tag for its revision {(← repo.getHeadRevision?).getD ""}")
+      pure (.ok s!"{repoUrl}/releases/download/{tag}/{pkg.buildArchive}")
+    let url := match url with
+      | .ok url => Json.mkObj [("Ok", toJson url)]
+      | .error why => Json.mkObj [("Err", toJson why)]
+    rows := rows.push <| Json.mkObj [("name", toJson pkg.prettyName), ("buildDir", toJson pkg.buildDir.toString), ("url", url)]
+  IO.FS.writeFile out (Json.arr rows).compress
+
 /-- Run the script `name` of package `pkg` with the arguments `args`, as `lake test` and `lake lint` run a script
 driver (`Script.run`): the process exits with its exit code. -/
 unsafe def script (ws : Workspace) (pkg name : String) (args : List String) : IO Unit := do
@@ -1651,6 +1672,8 @@ lists, built, in the file OUT (`natives`);
 date for stock Lean of GITHASH, with their paths, in the file OUT (`stock`);
 `leap-lake-options stock-native MODULES OUT PREFIX GITHASH`: how Lake's build of the modules the file MODULES lists runs
 their `lean` and their native work, for stock Lean of GITHASH, in the file OUT (`stockNative`);
+`leap-lake-options release-builds OUT PREFIX PACKAGE…`: where the release builds of the packages with the keys PACKAGE are, in the file OUT
+(`releaseBuilds`);
 `leap-lake-options driver KIND OUT PREFIX`: the root package's test or lint driver, in the file OUT (`driver`);
 `leap-lake-options script PACKAGE NAME PREFIX NATIVES-SYSROOT ARG…`: package PACKAGE's script NAME run with the ARGs (`script`);
 `leap-lake-options update PREFIX NATIVES-SYSROOT PACKAGE…`: `lake update` of the PACKAGEs, or of all (`update`).
@@ -1682,6 +1705,7 @@ unsafe def runMain : List String → IO Unit
   | ["stock", modules, out, installPath, githash] => do stock (← loadWorkspaceHere installPath) modules out githash
   | ["stock-native", modules, out, installPath, githash] => do
       stockNative (← loadWorkspaceHere installPath) modules out githash
+  | "release-builds" :: out :: installPath :: packages => do releaseBuilds (← loadWorkspaceHere installPath) packages out
   | ["driver", kind, out, installPath] => do driver (← loadWorkspaceHere installPath) kind out
   | "script" :: pkg :: name :: installPath :: nativesSysroot :: args => do
       let ws ← withNativesSysroot (← loadWorkspaceForCLI installPath) nativesSysroot
@@ -1692,7 +1716,7 @@ unsafe def runMain : List String → IO Unit
   | _ => throw <| IO.userError <|
       "expected `options TARGETS PREFIX`, `plan OUT PREFIX KEEP TARGET…`, `natives LIBRARIES OUT PREFIX NATIVES-SYSROOT`, " ++
       "`custom-targets TARGETS PREFIX NATIVES-SYSROOT`, `stock MODULES OUT PREFIX GITHASH`, " ++
-      "`stock-native MODULES OUT PREFIX GITHASH`, `driver KIND OUT PREFIX`, " ++
+      "`stock-native MODULES OUT PREFIX GITHASH`, `release-builds OUT PREFIX PACKAGE…`, `driver KIND OUT PREFIX`, " ++
       "`script PACKAGE NAME PREFIX NATIVES-SYSROOT ARG…`, `fetch-source PREFIX NAME`, `update PREFIX NATIVES-SYSROOT PACKAGE…` or `finish-update PREFIX NATIVES-SYSROOT`"
 
 end Leap.LakeOptions
