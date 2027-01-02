@@ -3371,7 +3371,8 @@ run_meta do
 
   let d := mkConst `D
   addDecl <| .inductDecl [] 0 [{
-    name := `D, type := mkSort 1, ctors := [{ name := `D.mk, type := d }] }] false
+    name := `D, type := mkSort 1, ctors := [{ name := `D.mk, type := d }],
+    isImpredicative := false, isK := false, hasProjections := false, hasEta := false, hasLargeElim := true }] false
   let motive := mkLambda `_ .default d nat
   let e := mkApp3 (mkConst `D.rec [1]) motive seven (mkConst `D.mk)
   unless (← whnfCore e) == seven do
@@ -3386,7 +3387,8 @@ run_meta do
 
   let k := mkConst `K
   let decl := Declaration.inductDecl [] 0 [{
-    name := `K, type := mkSort 1, ctors := [{ name := `K.mk, type := k }] }] false
+    name := `K, type := mkSort 1, ctors := [{ name := `K.mk, type := k }],
+    isImpredicative := false, isK := false, hasProjections := false, hasEta := false, hasLargeElim := true }] false
   let _ ← ofExceptKernelException ((← getEnv).toKernelEnv.addDeclCore 0 0 decl none)
 
 run_meta do
@@ -3395,7 +3397,8 @@ run_meta do
   addDecl <| .defnDecl (← mkDefinitionValInferringUnsafe `Live.rec [] (← mkArrow nat nat) id .abbrev)
   let live := mkConst `Live
   let decl := Declaration.inductDecl [] 0 [{
-    name := `Live, type := mkSort 1, ctors := [{ name := `Live.mk, type := live }] }] false
+    name := `Live, type := mkSort 1, ctors := [{ name := `Live.mk, type := live }],
+    isImpredicative := false, isK := false, hasProjections := false, hasEta := false, hasLargeElim := true }] false
   match (← getEnv).toKernelEnv.addDeclCore 0 0 decl none with
   | .error (.alreadyDeclared _ `Live.rec) => pure ()
   | .error ex => throwError "unexpected kernel error: {ex.toMessageData {}}"
@@ -3411,7 +3414,8 @@ run_meta do
   let n := mkConst `N
   let listN := mkApp (mkConst ``List [0]) n
   addDecl <| .inductDecl [] 0 [{
-    name := `N, type := mkSort 1, ctors := [{ name := `N.mk, type := ← mkArrow listN n }] }] false
+    name := `N, type := mkSort 1, ctors := [{ name := `N.mk, type := ← mkArrow listN n }],
+    isImpredicative := false, isK := false, hasProjections := false, hasEta := false, hasLargeElim := true }] false
 
 run_meta do
   let nat := mkConst ``Nat
@@ -3425,7 +3429,8 @@ run_meta do
 
   let v := mkConst `V
   let decl := Declaration.inductDecl [] 0 [{
-    name := `V, type := mkSort 1, ctors := [{ name := `V.mk, type := v }] }] false
+    name := `V, type := mkSort 1, ctors := [{ name := `V.mk, type := v }],
+    isImpredicative := false, isK := false, hasProjections := false, hasEta := false, hasLargeElim := true }] false
   match (← getEnv).toKernelEnv.addDeclCore 0 0 decl none with
   | .error (.alreadyDeclared _ `V.rec) => pure ()
   | .error ex => throwError "unexpected kernel error for V.rec: {ex.toMessageData {}}"

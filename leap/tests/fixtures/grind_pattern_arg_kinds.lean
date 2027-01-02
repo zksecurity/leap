@@ -141,7 +141,7 @@ run_meta do
 -- A sixteenth of the constants of `Init`, `Std` and `Lean` that have a name of their own, each with all its arguments.
 
 /--
-info: 36633 11716174010094159361
+info: 38717 12230528757287152258
 -/
 #guard_msgs in
 run_meta do

@@ -86,7 +86,7 @@ run_cmd liftTermElabM do
   for line in (← runCmds env nestedSrc "Nested.lean") do IO.println line
 
   -- 3. Escaped open FVar/MVar/LMVar handles held across sequential processCommands calls
-  let prevPreds ← reservedNamePredicatesRef.get
+  let prevPreds ← Lean.Linter.builtinUnusedVariablesIgnoreFnsRef.get
   let escSrc := "open Lean Meta Elab Command
 run_cmd liftTermElabM do
   let x := FVarId.mk (.num `escapedF 7)
@@ -98,13 +98,13 @@ run_cmd liftTermElabM do
   let m ← mkFreshExprMVar (some (mkSort (.succ lm)))
   let expectedM := m.mvarId!
   let expectedL := lm.mvarId!
-  reservedNamePredicatesRef.modify fun ps =>
-    ps.push fun _ n => n == `__check_escape && eF.fvarId! == x && m.mvarId! == expectedM && lm.mvarId! == expectedL
+  Lean.Linter.builtinUnusedVariablesIgnoreFnsRef.modify fun ps =>
+    ps.push fun _ _ _ => eF.fvarId! == x && m.mvarId! == expectedM && lm.mvarId! == expectedL
 "
   for line in (← runCmds env escSrc "Esc1.lean") do IO.println line
   for line in (← runCmds env (mkVarProbeSrc "afterEsc" 8) "Esc2.lean") do IO.println line
-  let escOk := ((← reservedNamePredicatesRef.get).back!) env `__check_escape
-  reservedNamePredicatesRef.set prevPreds
+  let escOk := ((← Lean.Linter.builtinUnusedVariablesIgnoreFnsRef.get).back!) .missing [] { toOptions := {}, linterSets := {} }
+  Lean.Linter.builtinUnusedVariablesIgnoreFnsRef.set prevPreds
   IO.println s!"escaped_open_ok={escOk}"
 
   -- 4. Suspended fiber 0 with live native frames (FiberContext) + IO.sleep while child runs processCommands
