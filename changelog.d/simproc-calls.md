@@ -1,0 +1,1 @@
+- `simp` with simprocs written in Lean is faster: leap prepares what they run in once for each `simp`, not once for each of their calls.

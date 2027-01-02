@@ -115,7 +115,7 @@ mod tests {
         let (mut externs, mut kinds, mut exported) = (FxHashMap::default(), FxHashMap::default(), FxHashSet::default());
         let mut heads = FxHashMap::default();
         for i in 0..im.modules().len() {
-            if let Some(ds) = Images::ir_decls(&im.modules()[i]) {
+            if let Some(ds) = im.ir_decls(i) {
                 for d in ds.iter() {
                     let h = lean_rt::ir::decode_head(d);
                     let name = lean_rt::name::to_string(h.name());

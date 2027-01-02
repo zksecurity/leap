@@ -240,6 +240,12 @@ impl Tasks {
         }
         if !active { notify_shared_completion(); }
     }
+    /// Whether every other suspended fiber and every unstarted scheduled task's host context satisfies `f`.
+    pub fn all_other_task_states(&self, mut f: impl FnMut(&Option<Box<dyn std::any::Any>>) -> bool) -> bool {
+        self.sched.fibers.iter().enumerate().all(|(i, fb)| {
+            i == self.sched.current || fb.as_ref().is_none_or(|fb| f(&fb.ctx.host.0))
+        }) && self.contexts.values().all(|hs| f(&hs.0))
+    }
     /// Whether the scheduler still has queued, dependent, waiting, or suspended cooperative tasks.
     pub fn has_pending(&self) -> bool {
         self.ready.iter().any(|q| !q.is_empty())
@@ -818,7 +824,10 @@ fn process_shared_completions<H: Host>(rt: &mut Rt<H>, force: bool) -> R<bool> {
     if !force && rt.tasks.seen_completion == generation { return Ok(false); }
     rt.tasks.seen_completion = generation;
     let mut changed = false;
-    let sources: Vec<Obj> = rt.tasks.dependents.values().map(|(t, _)| t.clone()).collect();
+    let sources: Vec<Obj> = rt.tasks.dependents.values()
+        .filter(|(t, _)| t.borrow().task_result().is_some())
+        .map(|(t, _)| t.clone())
+        .collect();
     for task in sources {
         match value(rt, task.borrow()) {
             Ok(Some(_)) => {
@@ -835,7 +844,10 @@ fn process_shared_completions<H: Host>(rt: &mut Rt<H>, force: bool) -> R<bool> {
             Ok(None) => {}
         }
     }
-    let waiters: Vec<Obj> = rt.tasks.waiters.values().map(|(t, _)| t.clone()).collect();
+    let waiters: Vec<Obj> = rt.tasks.waiters.values()
+        .filter(|(t, _)| t.borrow().task_result().is_some())
+        .map(|(t, _)| t.clone())
+        .collect();
     for task in waiters {
         if !matches!(value(rt, task.borrow()), Ok(None)) {
             wake_waiters(rt, task.borrow());
@@ -995,7 +1007,12 @@ fn wait_on<H: Host>(rt: &mut Rt<H>, source: Ref<'_>, task: Ref<'_>) {
         source.task_observe();
     }
     rt.tasks.dependents.entry(source.addr()).or_insert_with(|| (source.to_owned(), Vec::new())).1.push(task.to_owned());
-    rt.tasks.seen_completion = u64::MAX;
+    // An incomplete source needs no forced scan: `task_publish` stores the result before
+    // `notify_shared_completion` bumps the completion counter, and the dependent is already
+    // registered above, so any concurrent completion is either visible here or bumps the counter.
+    if source.task_result().is_some() {
+        rt.tasks.seen_completion = u64::MAX;
+    }
 }
 
 fn with_trail(error: Trap, trail: &str) -> Trap {
