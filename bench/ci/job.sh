@@ -167,6 +167,18 @@ checks() {
   fi
   bash bench/gate/landing-guards.sh "$BASE" HEAD ||
     result failure "Landing guards failed (reversions, generated calls, heartbeat accounting, shell syntax or unsafe budget)"
+  # Generated views, call stubs, and override signatures must match the branch's meta layer (same check as views_are_current).
+  local pair view_file view_args
+  for pair in "views.rs:../lean-rt/src/views.list" \
+              "calls.rs:calls ../lean-rt/src/views.list ../lean-rt/src/calls.list" \
+              "overrides.rs:overrides ../lean-rt/src/views.list ../lean-rt/src/overrides.list"; do
+    view_file=${pair%%:*}
+    read -r -a view_args <<< "${pair#*:}"
+    (cd leap/lean-meta && lake exe leap-views "${view_args[@]}") > "$out/$view_file.gen" ||
+      result failure "lake exe leap-views failed for $view_file"
+    cmp -s "$out/$view_file.gen" "leap/lean-rt/src/$view_file" ||
+      result failure "leap/lean-rt/src/$view_file is not current: regenerate it with \`lake exe leap-views ${pair#*:} > ../lean-rt/src/$view_file\` in leap/lean-meta"
+  done
   # A merge whose code lowers a file's unsafe count carries the lowered budget in its own table (the lines in the log).
   python3 -B bench/gate/unsafe-budget.py lowered "$BASE" HEAD ||
     result failure "Lower bench/gate/unsafe-budget.tsv as this job's log lists (unsafe-budget.py lowered origin/main HEAD), commit and push"

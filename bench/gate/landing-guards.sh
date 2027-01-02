@@ -50,3 +50,8 @@ if [ -n "$(git diff --name-only "$checked" "$head" -- leap/lean-sysroot/include/
 fi
 python3 -B "$remote/../gate/lean-h-abi.py" "${abi_flags[@]}" "$head" >&2 ||
   { echo "land: Lean C ABI parity check failed (above): update capi.rs, externs.rs, or exe_lean_h.rs for every lean.h export/inline" >&2; exit 1; }
+# Lean constructor layouts and field offsets assumed by views.rs and hand-written Rust accesses must match the target toolchain.
+if [ -n "$(git diff --name-only "$checked" "$head" -- leap/lean-meta/lean-toolchain leap/src leap/lean-rt/src leap/lean-native/src bench/gate/lean-layouts.py bench/gate/lean-layouts.tsv)" ]; then
+  python3 -B "$remote/../gate/lean-layouts.py" check "$head" >&2 ||
+    { echo "land: Lean layout check failed (above): prefer generated views in views.rs, or update bench/gate/lean-layouts.tsv for this Lean version" >&2; exit 1; }
+fi
