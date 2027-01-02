@@ -118,9 +118,19 @@ fi
 cat >"$WORK/src/CoreOps.lean" <<'EOF'
 import Std
 
-def testNat : String :=
+@[noinline] def natAddDyn (x y : Nat) : Nat := x + y
+@[noinline] def natAddLeft1 (x : Nat) : Nat := 1 + x
+@[noinline] def natAddRight1 (x : Nat) : Nat := x + 1
+@[noinline] def natSubDyn (x y : Nat) : Nat := x - y
+@[noinline] def natPredDyn (x : Nat) : Nat := Nat.pred x
+
+def testNat (zero : Nat) : String :=
   let big1 : Nat := (1 <<< 80) + 123456789
   let big2 : Nat := (1 <<< 79) + 987654321
+  let maxSmall : Nat := ((1 <<< 63) - 1) + zero
+  let maxM1 : Nat := ((1 <<< 63) - 2) + zero
+  let half : Nat := (1 <<< 62) + zero
+  let halfM1 : Nat := ((1 <<< 62) - 1) + zero
   let s := [
     toString (Nat.add 40 2),
     toString (Nat.sub 5 10),
@@ -141,7 +151,28 @@ def testNat : String :=
     toString (Nat.pred big1),
     toString (hash big1 == hash (big1 + 0)),
     toString (decide (big1 < big2)),
-    toString (decide (big2 <= big1))
+    toString (decide (big2 <= big1)),
+    -- Runtime-unfolded small-Nat boundary cases for tagged lean_nat_add/sub/pred:
+    toString (natAddDyn maxSmall zero),
+    toString (natAddDyn maxSmall (1 + zero)),
+    toString (natAddDyn half half),
+    toString (natAddDyn half halfM1),
+    toString (natAddDyn maxSmall maxSmall),
+    toString (natAddLeft1 maxSmall),
+    toString (natAddRight1 maxSmall),
+    toString (natAddLeft1 maxM1),
+    toString (natAddRight1 maxM1),
+    toString (natSubDyn zero (1 + zero)),
+    toString (natSubDyn zero maxSmall),
+    toString (natSubDyn maxM1 maxSmall),
+    toString (natSubDyn zero zero),
+    toString (natSubDyn maxSmall maxSmall),
+    toString (natSubDyn maxSmall zero),
+    toString (natSubDyn maxSmall (1 + zero)),
+    toString (natSubDyn maxSmall half),
+    toString (natPredDyn zero),
+    toString (natPredDyn (1 + zero)),
+    toString (natPredDyn maxSmall)
   ]
   String.intercalate "," s
 
@@ -259,8 +290,9 @@ def testResetDel : String :=
   s!"{cellTag shared},{cellTag r1},{cellTag r2},{cellTag r3},{cellTag r4}"
 
 def main (args : List String) : IO UInt32 := do
+  let zero : Nat := if args.length == 999999 then 1 else 0
   IO.println s!"args={args}"
-  IO.println s!"nat={testNat}"
+  IO.println s!"nat={testNat zero}"
   IO.println s!"int={testInt}"
   IO.println s!"fix={testFixedInts}"
   IO.println s!"flt={testFloats}"

@@ -717,12 +717,11 @@ impl<C: Core> Elab<C> {
                     continue;
                 }
                 let (ca, cb) = (self.m.mdecl(a).lctx, self.m.mdecl(b).lctx);
-                let (fa, fb) = (self.m.ctx_fvars(ca), self.m.ctx_fvars(cb));
-                if fb.starts_with(&fa) {
+                if self.m.is_sub_prefix_of(ca, cb) {
                     let ea = self.m.st().mvar(a);
                     self.m.assign(b, ea);
                     keep[j] = false;
-                } else if fa.starts_with(&fb) {
+                } else if self.m.is_sub_prefix_of(cb, ca) {
                     let eb = self.m.st().mvar(b);
                     self.m.assign(a, eb);
                     keep[i] = false;
@@ -1016,5 +1015,29 @@ impl<C: Core> Elab<C> {
         self.add_aux_decl(super::super::decl::AuxDecl { name, lparams: pre.lparams.clone(), ty, value: prf, kind: super::super::decl::AuxKind::Thm, exported: self.aux_export(name, super::super::decl::AuxKind::Thm), unsafe_: false, partial: false, check_limit: None, kernel_replacement: None, all: crate::env::Block::Alone }, None, None)?;
         self.fork_on_add(super::super::decl::AuxKind::Thm, false);
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{core::Core as _, meta::MKind};
+
+    /// A goal is used for a later one of the same type whose context has its variables in their order, others among them,
+    /// also when they have been declared again there.
+    #[test]
+    fn a_goal_subsumes_one_with_more_hypotheses() {
+        let (mut el, [_, z, _], _) = crate::elab::goal::with_aliases();
+        let here = el.m.lctx();
+        let original = el.m.mdecl(0).lctx;
+        let (prop, z) = (el.m.st.prop(), el.m.fvar_id(z));
+        let fewer = el.m.ctx_erase(original, &[z]);
+        let mut goal = |c| {
+            el.m.set_lctx(c);
+            let goal = el.m.new_mvar(prop, MKind::SyntheticOpaque);
+            el.mvar_id(goal)
+        };
+        let (more, fewer) = (goal(here), goal(fewer));
+        assert_eq!(el.assign_subsumed(vec![more, fewer]), [fewer]);
+        assert!(el.m.is_assigned(more));
     }
 }

@@ -449,7 +449,7 @@ private abbrev CheckLevelsInnerIn :=
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Bool ×
+      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Option nbe.ProbeAbort ×
   Option nbe.Failure × Option inductive.Gadgets × U32 × term.Terms ×
   std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global ×
   alloc.vec.Vec U32 × U32 × U32 × U32 × Bool ×
@@ -468,7 +468,7 @@ private theorem parse_query_check_levels_loop0_loop0_src
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Option nbe.ProbeAbort}
     {o3 : Option nbe.Failure} {o4 : Option inductive.Gadgets} {root : U32} {t3 : term.Terms}
     {seen : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {todo : alloc.vec.Vec U32} {expr expr1 i5 : U32} {empty : Bool}
@@ -549,7 +549,7 @@ private abbrev CheckLevelsOuterIn :=
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Bool ×
+      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Option nbe.ProbeAbort ×
   Option nbe.Failure × Option inductive.Gadgets × U32 × term.Terms ×
   std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global
 
@@ -566,7 +566,7 @@ private theorem parse_query_check_levels_loop0_src
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Option nbe.ProbeAbort}
     {o3 : Option nbe.Failure} {o4 : Option inductive.Gadgets} {root : U32} {t3 : term.Terms}
     {seen : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {out : core.result.Result Unit (error_ast.Error error.Diagnostic)}
@@ -1136,7 +1136,7 @@ private theorem checker_bind_loop0_packing_strs {self : check.Checker} {e : env.
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Option nbe.ProbeAbort}
     {o3 : Option nbe.Failure} {o4 : Option inductive.Gadgets} {lambda : Bool}
     {first last first1 last1 lo : U32} :
     ∀ {iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32)} {t : term.Terms} {body : U32}
@@ -1189,7 +1189,7 @@ private theorem checker_bind_loop1_packing_strs {self : check.Checker} {e : env.
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Option nbe.ProbeAbort}
     {o3 : Option nbe.Failure} {lambda : Bool} :
     ∀ {iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter U32)} {t : term.Terms} {body : U32}
       {out : term.Terms × U32},

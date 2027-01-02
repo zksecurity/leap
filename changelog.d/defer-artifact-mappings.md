@@ -1,0 +1,1 @@
+- leap maps a dependency's data only when a file first needs it, speeding up warm single-file checks and unpacked builds with no extra disk use.

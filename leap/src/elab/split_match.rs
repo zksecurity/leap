@@ -482,7 +482,8 @@ impl<C: Core> Elab<C> {
         let result = self.simp_main(&mut ctx, t);
         self.m.exit_eta_struct(eta);
         let r = result?;
-        if r.expr == t && r.proof.is_none() {
+        // Lean's `target != r.expr` leaves binder names out: the simplifier may give an alternative those of an equal one.
+        if r.proof.is_none() && self.m.st_ref().expr_eqv(r.expr, t) {
             return Ok(g);
         }
         let ng = self.new_goal_of(g, r.expr);

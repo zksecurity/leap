@@ -6,6 +6,7 @@
 //! them with new ones, and goals left unsolved are an error.
 use crate::meta::kabstract::Occurrences;
 use super::{Elab, Postpone, SynthKind};
+use super::stx_tmpl::Bind::{Many, One};
 use crate::core::Core;
 use crate::expr::{BI, E, Expr};
 use crate::meta::{Ex, MKind, R, Transparency as T, err};
@@ -546,9 +547,6 @@ impl<C: Core> Elab<C> {
         if k == kk.tactic_ext {
             return self.tac_ext(stx, goals);
         }
-        if k == kk.tactic_if || k == kk.tactic_dep_if {
-            return self.tac_if(stx, k == kk.tactic_dep_if, goals);
-        }
         if k == kk.tactic_calc {
             return self.eval_calc_stx(stx, None, goals);
         }
@@ -670,16 +668,6 @@ impl<C: Core> Elab<C> {
                 }
             }
             return Ok(());
-        }
-        if k == kk.tactic_exists {
-            // `exists xs,*` is `(refine ⟨xs,*, ?_⟩; try trivial)`.
-            self.take_macro_scopes(PAREN_SCOPES + 1);
-            let mut items = stx.arg(1).args().to_vec();
-            items.push(Syntax::atom(","));
-            items.push(Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), self.hole_stx()]));
-            let t = Syntax::node(self.k.anonymous_ctor, vec![Syntax::atom("⟨"), Syntax::node(self.k.null, items), Syntax::atom("⟩")]);
-            self.tac_refine(&t, goals)?;
-            return self.quoted_try(goals, |me, gs| me.tac_trivial(gs));
         }
         if k == kk.tactic_generalize {
             return self.tac_generalize(stx, goals);
@@ -835,9 +823,6 @@ impl<C: Core> Elab<C> {
         if k == kk.tactic_clear {
             return self.tac_clear(stx, goals);
         }
-        if k == kk.tactic_exfalso {
-            return self.tac_exfalso(goals);
-        }
         if k == kk.tactic_change {
             return self.tac_change(&stx.arg(1), &stx.arg(2), goals);
         }
@@ -852,12 +837,6 @@ impl<C: Core> Elab<C> {
         }
         if k == kk.tactic_split {
             return self.tac_split(stx, goals);
-        }
-        if k == kk.tactic_funext {
-            return self.tac_funext(&stx.arg(1), goals);
-        }
-        if k == kk.tactic_by_cases {
-            return self.tac_by_cases(stx, goals);
         }
         if k == kk.tactic_left || k == kk.tactic_right {
             return self.tac_left_right(k == kk.tactic_right, goals);
@@ -964,26 +943,14 @@ impl<C: Core> Elab<C> {
         if k == kk.tactic_paren {
             return self.eval_tactic(&stx.arg(1), goals);
         }
-        if k == kk.tactic_next || k == kk.tactic_focus {
-            let seq = if k == kk.tactic_next { stx.arg(3) } else { stx.arg(1) };
-            if k == kk.tactic_focus {
-                // Lean's `evalFocus`: the focus shown on `focus`.
-                self.focus_token_info(&stx.arg(0), k, goals)?;
-                let g = self.main_goal(goals)?;
-                let mut inner = vec![g];
-                self.eval_tactic(&seq, &mut inner)?;
-                goals.splice(0..1, inner);
-                return Ok(());
-            }
-            // `next xs => tac` is `case _ xs => tac`: the last inaccessible hypotheses named `xs`.
-            self.take_macro_scopes(1);
-            if stx.arg(1).nargs() > 0 {
-                self.tac_rename_i(stx, goals)?;
-            }
-            let goal = self.main_goal(goals)?;
-            self.m.set_mvar_user_name(goal, Name::ANON);
-            let r = Syntax::node(self.k.null, vec![stx.arg(2), seq.clone()]);
-            return self.with_ref(&r, |me| me.tac_focus(&seq, goals));
+        if k == kk.tactic_focus {
+            // Lean's `evalFocus`: the focus shown on `focus`.
+            self.focus_token_info(&stx.arg(0), k, goals)?;
+            let g = self.main_goal(goals)?;
+            let mut inner = vec![g];
+            self.eval_tactic(&stx.arg(1), &mut inner)?;
+            goals.splice(0..1, inner);
+            return Ok(());
         }
         if k == kk.tactic_done {
             return self.tactic_done(goals);
@@ -1166,9 +1133,6 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
-    fn hole_stx(&self) -> Syntax {
-        Syntax::node(self.k.hole, vec![Syntax::atom("_")])
-    }
     /// `_` quoted with the information `info`.
     fn hole_stx_at(&self, info: crate::parse::stx::Info) -> Syntax {
         Syntax::node(self.k.hole, vec![Syntax::atom("_").quoted_at(info)]).quoted_at(info)
@@ -1200,6 +1164,7 @@ impl<C: Core> Elab<C> {
                     self.suppress_elab_errors = missing_from[i + 1] && (!self.tac_incremental || t.has_missing());
                 }
                 self.eval_tactic(t, goals)?;
+                if self.tac_incremental { self.errors_are_final(); }
             }
             Ok(())
         })();
@@ -1955,20 +1920,16 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
-    /// `evalArg`'s pattern case: `intro h; match @h with | t => ?_; try clear h`, `h` a fresh hygienic name, the
-    /// tactic `match` as `refine no_implicit_lambda% (match …)` (`evalMatch`).
+    /// `evalArg`'s pattern case: `intro h; match @h with | t => ?_; try clear h`, `h` a fresh hygienic name.
     fn intro_pattern(&mut self, t: &Syntax, goals: &mut Goals) -> R<()> {
-        let name = self.macro_scoped("h");
-        let h = Syntax::with_info(crate::syntax::Node::Ident(name, crate::syntax::IdentMeta::EMPTY), t.synth_info());
-        let intro = self.ds_tac_intro(h.clone());
-        let discr = Syntax::node(self.k.explicit, vec![Syntax::atom("@"), h.clone()]);
-        let hole = Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), Syntax::node(self.k.hole, vec![Syntax::atom("_")])]);
-        let m = self.mk_match_one(discr, t.clone(), hole);
-        let m = Syntax::node(self.k.tactic_match, m.args().to_vec());
-        let clear = Syntax::node(self.k.tactic_clear, vec![Syntax::atom("clear"), Syntax::node(self.k.null, vec![h])]);
-        let clear = self.ds_tactic_seq(vec![clear]);
-        let clear = Syntax::node(self.k.tactic_try, vec![Syntax::atom("try"), clear]);
-        let tactic = self.quoted_tactics(vec![intro, m, clear]);
+        let info = t.synth_info();
+        let h = Syntax::ident(self.macro_scoped("h")).quoted_at(info);
+        let tactic = self.stx_with_info(info, r#"(Lean.Parser.Tactic.seq1 (null (Lean.Parser.Tactic.intro "intro" (null $h)) ";"
+            (Lean.Parser.Tactic.match "match" (null) (null) (null (Lean.Parser.Term.matchDiscr (null) (Lean.Parser.Term.explicit "@" $h))) "with"
+                (Lean.Parser.Term.matchAlts (null (Lean.Parser.Term.matchAlt "|" (null (null $t)) "=>"
+                    (Lean.Parser.Term.syntheticHole "?" (Lean.Parser.Term.hole "_")))))) ";"
+            (Lean.Parser.Tactic.tacticTry_ "try" (Lean.Parser.Tactic.tacticSeq (Lean.Parser.Tactic.tacticSeq1Indented
+                (null (Lean.Parser.Tactic.clear "clear" (null $h))))))))"#, &[("h", One(h)), ("t", One(t.clone()))]);
         self.eval_tactic(&tactic, goals)
     }
 
@@ -1984,22 +1945,22 @@ impl<C: Core> Elab<C> {
 
     /// `expandMatchAltsIntoMatchTactic` introduces each discriminant before matching all of them.
     fn tac_intro_match(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
+        let info = stx.synth_info();
         let alts = stx.arg(1);
         let patterns = alts.arg(0).arg(0).arg(1).arg(0);
-        let mut intros = Vec::new();
+        let mut xs = Vec::new();
         let mut discrs = Vec::new();
         for _ in patterns.args().iter().step_by(2) {
-            let x = Syntax::ident(self.macro_scoped("x"));
-            intros.push(self.ds_tac_intro(x.clone()));
-            let d = Syntax::node(self.k.explicit, vec![Syntax::atom("@"), x]);
-            if !discrs.is_empty() { discrs.push(Syntax::atom(",")); }
-            discrs.push(Syntax::node(self.k.match_discr, vec![Syntax::node(self.k.null, vec![]), d]));
+            let x = Syntax::ident(self.macro_scoped("x")).quoted_at(info);
+            if !discrs.is_empty() { discrs.push(Syntax::atom(",").quoted_at(info)); }
+            discrs.push(self.stx_with_info(info, r#"(Lean.Parser.Term.matchDiscr (null) (Lean.Parser.Term.explicit "@" $x))"#, &[("x", One(x.clone()))]));
+            xs.push(x);
         }
-        let empty = Syntax::node(self.k.null, vec![]);
-        let mut expanded = Syntax::node(self.k.tactic_match, vec![Syntax::atom("match"), empty.clone(), empty,
-            Syntax::node(self.k.null, discrs), Syntax::atom("with"), alts]);
-        for intro in intros.into_iter().rev() {
-            expanded = self.quoted_tactics(vec![intro, expanded]);
+        let mut expanded = self.stx_with_info(info, r#"(Lean.Parser.Tactic.match "match" (null) (null) (null $ds*) "with" $alts)"#,
+            &[("ds", Many(discrs)), ("alts", One(alts))]);
+        for x in xs.into_iter().rev() {
+            expanded = self.stx_with_info(info, r#"(Lean.Parser.Tactic.seq1 (null (Lean.Parser.Tactic.intro "intro" (null $x)) ";" $rest))"#,
+                &[("x", One(x)), ("rest", One(expanded))]);
         }
         self.with_macro_expansion_info(stx, &expanded, |me| me.eval_tactic(&expanded, goals))
     }
@@ -2983,17 +2944,12 @@ impl<C: Core> Elab<C> {
         let lctx = self.m.lctx();
         // `assertAfter'`: insert after the last local the type or its metavariables' contexts mention.
         let all = self.m.ctx_fvars(lctx);
-        let mut at = all.iter().position(|&y| y == x).expect("the hypothesis is in the goal's context");
-        let mvars = self.m.collect_mvars(t_new);
-        let mut deps = self.fvars_of(t_new);
-        for mv in mvars {
-            deps.extend(self.m.ctx_fvars(self.m.mdecl(mv).lctx));
-        }
-        for (i, &y) in all.iter().enumerate().skip(at + 1) {
-            if deps.contains(&y) {
-                at = i;
-            }
-        }
+        let mut at = self.m.st_ref().fvar_pos(&all, x).expect("the hypothesis is in the goal's context");
+        let deps = self.fvars_of(t_new);
+        let mut contexts: Vec<_> = self.m.collect_mvars(t_new).into_iter().map(|mv| self.m.mdecl(mv).lctx).collect();
+        contexts.dedup();
+        let is_dep = |&i: &usize| deps.contains(&all[i]) || contexts.iter().any(|&c| self.m.local_fvar(c, all[i]).is_some());
+        at = (at + 1..all.len()).rev().find(is_dep).unwrap_or(at);
         // `assertAfter` reverts the suffix, retaining ordinary lets even when unused, then introduces it again.
         let (reverted, ng) = self.revert_clearing_aux(g, &all[at + 1..], true)?;
         let ng = self.assert_hyp(ng, xname, t_new, hv)?;

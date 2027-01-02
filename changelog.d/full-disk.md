@@ -1,0 +1,1 @@
+- On a full disk, leap no longer aborts where it writes dependency views, its term and startup indexes, or its own log. It skips what it can do without, and otherwise ends with an error that names the file and the cause. The log that an error names stays in `.lake/leap/build.log` ([#1645](https://github.com/zksecurity/leap/issues/1645)).

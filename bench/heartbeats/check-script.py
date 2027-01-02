@@ -68,7 +68,7 @@ def profile(args):
                              env=dict(env(leap), LEAP_PROFILE_BUILD="1"))
     if old and os.path.samestat(old, build.stat()):
         raise SystemExit("no fresh build directory")
-    actual = subprocess.check_output([sys.executable, HERE / "leap-rows.py", build], text=True)
+    actual = subprocess.check_output([sys.executable, HERE / "leap-rows.py", ".lake/leap/build.log"], text=True)
     failed = compare(module, rows, actual)
     with (root / "checks").open("a") as out:
         print("failed" if failed or status else "ok", file=out)

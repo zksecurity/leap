@@ -5,16 +5,10 @@
 //! written empty, and a partial definition is written unsafe; metadata is dropped, as the export drops it.
 use crate::env::{Const, Env, Hints, Kind, Store};
 use crate::expr::{E, Expr, BI};
+use crate::expr_table::ExprTable;
 use crate::level::{LNode, Level, LevelStore};
 use crate::name::{Name, Part};
 use rustc_hash::FxHashMap;
-
-// A kernel batch can touch just a few terms in each populated block of the persistent store.
-// Two-level sparse directory: each L1 chunk covers 256 * 128 = 32,768 persisted expressions.
-const EXPR_BLOCK: usize = 128;
-const EXPR_L2: usize = 256;
-
-type ExprChunk = Box<[Option<Box<[u32; EXPR_BLOCK]>>; EXPR_L2]>;
 
 pub struct Writer<'a> {
     st: &'a Store,
@@ -22,9 +16,7 @@ pub struct Writer<'a> {
     out: Vec<u8>,
     names: FxHashMap<Name, u64>,
     levels: FxHashMap<Level, u64>,
-    exprs: FxHashMap<Expr, u32>,
-    persist_start: u32,
-    persisted_exprs: Vec<Option<ExprChunk>>,
+    exprs: ExprTable,
     stack: Vec<(Expr, bool)>,
     /// Each distinct Expr contributes at most one record. The store excludes u32::MAX,
     /// so zero-based record IDs fit in u32 with u32::MAX free for an empty slot.
@@ -38,40 +30,20 @@ mod tests {
     use crate::expr::{KV, KVal};
 
     #[test]
-    fn expression_ids_span_sparse_blocks_and_the_hash_table() {
-        let st = Store::empty();
-        let start = st.ex.persist_start();
-        let mut w = Writer::new(&st);
-        let offsets = [0, EXPR_BLOCK - 1, EXPR_BLOCK, EXPR_BLOCK * 3, 4_096_000 - 1, 4_096_000, 12_000_000];
-        for (i, offset) in offsets.into_iter().enumerate() {
-            let e = Expr(start + offset as u32);
-            assert_eq!(w.get_expr(e), None);
-            w.put_expr(e, i as u32);
-        }
-        w.put_expr(Expr(start - 1), u32::MAX - 1);
-        assert_eq!(w.get_expr(Expr(start - 1)), Some(u32::MAX - 1));
-        assert_eq!(w.get_expr(Expr(start + 1)), None);
-        assert_eq!(w.get_expr(Expr(start + 2 * EXPR_BLOCK as u32)), None);
-        for (i, offset) in offsets.into_iter().enumerate() {
-            assert_eq!(w.get_expr(Expr(start + offset as u32)), Some(i as u32));
-        }
-    }
-
-    #[test]
     fn ordered_transport_preserves_shared_terms_across_expression_blocks() {
         let mut st = Store::empty();
         let mut term = st.prop();
         st.set_checkpoint();
-        for _ in 0..(2 * EXPR_BLOCK + 256) {
+        for _ in 0..512 {
             term = st.mk(E::App(term, term));
         }
-        assert!(term.0 >= st.ex.persist_start() + 2 * EXPR_BLOCK as u32);
+        assert!(term.0 >= st.ex.persist_start() + 256);
         let a = Const { name: st.names.of("a"), lparams: vec![], ty: term, kind: Kind::Axiom, unsafe_: false };
         let b = Const { name: st.names.of("b"), lparams: vec![], ty: term, kind: Kind::Axiom, unsafe_: false };
         let (packet, order) = Writer::transport_ordered(&st, &[&b, &a, &b]);
         assert_eq!(order.iter().map(|c| c.name).collect::<Vec<_>>(), [b.name, a.name]);
         let mut hashed = Writer::new(&st);
-        hashed.persist_start = u32::MAX;
+        hashed.exprs = ExprTable::hashed();
         hashed.metadata = true;
         hashed.constants(&[&b, &a], |_| {});
         assert_eq!(packet, hashed.out);
@@ -138,9 +110,7 @@ impl<'a> Writer<'a> {
             out: Vec::new(),
             names: FxHashMap::default(),
             levels: FxHashMap::default(),
-            exprs: FxHashMap::default(),
-            persist_start: st.ex.persist_start(),
-            persisted_exprs: Vec::new(),
+            exprs: ExprTable::new(st),
             stack: Vec::new(),
             n_exprs: 0,
             metadata: false,
@@ -404,43 +374,13 @@ impl<'a> Writer<'a> {
         i
     }
 
-    #[inline(always)]
-    fn get_expr(&self, e: Expr) -> Option<u32> {
-        if e.0 >= self.persist_start {
-            let idx = (e.0 - self.persist_start) as usize;
-            let l1 = idx / (EXPR_BLOCK * EXPR_L2);
-            let l2 = (idx / EXPR_BLOCK) % EXPR_L2;
-            let page = self.persisted_exprs.get(l1)?.as_deref()?[l2].as_deref()?;
-            let v = page[idx % EXPR_BLOCK];
-            return (v != u32::MAX).then_some(v);
-        }
-        self.exprs.get(&e).copied()
-    }
-
-    #[inline(always)]
-    fn put_expr(&mut self, e: Expr, id: u32) {
-        if e.0 >= self.persist_start {
-            let idx = (e.0 - self.persist_start) as usize;
-            let l1 = idx / (EXPR_BLOCK * EXPR_L2);
-            let l2 = (idx / EXPR_BLOCK) % EXPR_L2;
-            if l1 >= self.persisted_exprs.len() {
-                self.persisted_exprs.resize_with(l1 + 1, || None);
-            }
-            let chunk = self.persisted_exprs[l1].get_or_insert_with(|| Box::new([const { None }; EXPR_L2]));
-            let page = chunk[l2].get_or_insert_with(|| Box::new([u32::MAX; EXPR_BLOCK]));
-            page[idx % EXPR_BLOCK] = id;
-            return;
-        }
-        self.exprs.insert(e, id);
-    }
-
     /// The index of `e`, its records written first, children before parents.
     fn expr(&mut self, e: Expr) -> u64 {
         u64::from(self.expr_rec(e, 0))
     }
 
     fn expr_rec(&mut self, e: Expr, depth: u32) -> u32 {
-        if let Some(i) = self.get_expr(e) {
+        if let Some(i) = self.exprs.get(e) {
             return i;
         }
         if depth >= 256 {
@@ -498,7 +438,7 @@ impl<'a> Writer<'a> {
             E::MData(kv, y) => {
                 let yi = self.expr_rec(y, depth + 1);
                 if !self.metadata && !st.is_exported_mdata(kv) {
-                    self.put_expr(e, yi);
+                    self.exprs.insert(e, yi);
                     return yi;
                 }
                 self.expr_record(node);
@@ -506,7 +446,7 @@ impl<'a> Writer<'a> {
             _ => self.expr_record(node),
         }
         let id = self.n_exprs;
-        self.put_expr(e, id);
+        self.exprs.insert(e, id);
         self.n_exprs = id + 1;
         id
     }
@@ -518,20 +458,20 @@ impl<'a> Writer<'a> {
         self.stack.clear();
         self.stack.push((e, false));
         while let Some((x, ready)) = self.stack.pop() {
-            if self.get_expr(x).is_some() {
+            if self.exprs.get(x).is_some() {
                 continue;
             }
             let node = st.ex.get(x);
             if !ready {
                 match node {
                     E::App(f, a) => {
-                        match (self.get_expr(f), self.get_expr(a)) {
+                        match (self.exprs.get(f), self.exprs.get(a)) {
                             (Some(fi), Some(ai)) => {
                                 self.out.push(16);
                                 self.nat(fi);
                                 self.nat(ai);
                                 let id = self.n_exprs;
-                                self.put_expr(x, id);
+                                self.exprs.insert(x, id);
                                 self.n_exprs = id + 1;
                                 continue;
                             }
@@ -544,7 +484,7 @@ impl<'a> Writer<'a> {
                         }
                     }
                     E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => {
-                        let (ti, bi) = (self.get_expr(t), self.get_expr(b));
+                        let (ti, bi) = (self.exprs.get(t), self.exprs.get(b));
                         if ti.is_none() || bi.is_none() {
                             self.stack.push((x, true));
                             if bi.is_none() { self.stack.push((b, false)); }
@@ -553,7 +493,7 @@ impl<'a> Writer<'a> {
                         }
                     }
                     E::Let(_, t, v, b, _) => {
-                        let (ti, vi, bi) = (self.get_expr(t), self.get_expr(v), self.get_expr(b));
+                        let (ti, vi, bi) = (self.exprs.get(t), self.exprs.get(v), self.exprs.get(b));
                         if ti.is_none() || vi.is_none() || bi.is_none() {
                             self.stack.push((x, true));
                             if bi.is_none() { self.stack.push((b, false)); }
@@ -563,7 +503,7 @@ impl<'a> Writer<'a> {
                         }
                     }
                     E::Proj(_, _, y) | E::MData(_, y) => {
-                        if self.get_expr(y).is_none() {
+                        if self.exprs.get(y).is_none() {
                             self.stack.push((x, true));
                             self.stack.push((y, false));
                             continue;
@@ -576,16 +516,16 @@ impl<'a> Writer<'a> {
                 && !self.metadata
                 && !st.is_exported_mdata(kv)
             {
-                let i = self.get_expr(y).expect("child written");
-                self.put_expr(x, i);
+                let i = self.exprs.get(y).expect("child written");
+                self.exprs.insert(x, i);
                 continue;
             }
             self.expr_record(node);
             let id = self.n_exprs;
-            self.put_expr(x, id);
+            self.exprs.insert(x, id);
             self.n_exprs = id + 1;
         }
-        self.get_expr(e).expect("root written")
+        self.exprs.get(e).expect("root written")
     }
     /// The record of a term whose subterms are written.
     fn expr_record(&mut self, node: E) {
@@ -620,7 +560,7 @@ impl<'a> Writer<'a> {
                 self.nats(&us);
             }
             E::App(f, a) => {
-                let (f, a) = (self.get_expr(f).expect("child written"), self.get_expr(a).expect("child written"));
+                let (f, a) = (self.exprs.get(f).expect("child written"), self.exprs.get(a).expect("child written"));
                 self.out.push(16);
                 self.nat(f);
                 self.nat(a);
@@ -628,7 +568,7 @@ impl<'a> Writer<'a> {
             E::Lam(x, bi, t, b) | E::Pi(x, bi, t, b) => {
                 let tag = if matches!(node, E::Lam(..)) { 17 } else { 18 };
                 let x = self.name(x);
-                let (t, b) = (self.get_expr(t).expect("child written"), self.get_expr(b).expect("child written"));
+                let (t, b) = (self.exprs.get(t).expect("child written"), self.exprs.get(b).expect("child written"));
                 self.out.push(tag);
                 self.nat(x);
                 self.nat(t);
@@ -642,7 +582,7 @@ impl<'a> Writer<'a> {
             }
             E::Let(x, t, v, b, nondep) => {
                 let x = self.name(x);
-                let (t, v, b) = (self.get_expr(t).expect("child written"), self.get_expr(v).expect("child written"), self.get_expr(b).expect("child written"));
+                let (t, v, b) = (self.exprs.get(t).expect("child written"), self.exprs.get(v).expect("child written"), self.exprs.get(b).expect("child written"));
                 self.out.push(19);
                 self.nat(x);
                 self.nat(t);
@@ -652,7 +592,7 @@ impl<'a> Writer<'a> {
             }
             E::Proj(s, i, y) => {
                 let s = self.name(s);
-                let y = self.get_expr(y).expect("child written");
+                let y = self.exprs.get(y).expect("child written");
                 self.out.push(20);
                 self.nat(s);
                 match i {
@@ -669,7 +609,7 @@ impl<'a> Writer<'a> {
                     (self.name(*key), if let KVal::Name(n) = value { self.name(*n) } else { 0 })
                 }).collect();
                 self.out.push(21);
-                self.nat(self.get_expr(y).expect("child written"));
+                self.nat(self.exprs.get(y).expect("child written"));
                 self.nat(entries.len() as u64);
                 for ((_, value), (key, name)) in entries.iter().zip(keys) {
                     self.nat(key);
@@ -693,7 +633,7 @@ impl<'a> Writer<'a> {
                 }
             }
             E::MData(_, y) => {
-                let y = self.get_expr(y).expect("child written");
+                let y = self.exprs.get(y).expect("child written");
                 self.out.push(10);
                 self.nat(y);
             }

@@ -3674,6 +3674,7 @@ impl<C: Core> Elab<C> {
         if std::mem::take(&mut self.read_selected) { self.restore_frame_selection(); }
         self.new_entries.discard_hidden();
         super::lean_meta::end_scopes(self);
+        super::lean_meta::forget_converted_syntax::<C>();
         self.command.mod_uses.settle();
         self.command.file_namespaces.settle();
         self.command.extern_decls.settle();

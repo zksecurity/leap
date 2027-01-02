@@ -1331,27 +1331,36 @@ fn dep_memo_fast_key_verified_across_cached_restricted_and_lean_flows() {
     assert!(both3.contains("51"), "expected #eval 51 after warm edit:\n{both3}");
     assert!(stderr3.contains("[verify-dep-memo-key] fast_key hit verified"), "expected fast_key hit on warm edit:\n{stderr3}");
 
-    // 4. Restricted target `leap build App.A`: first run resolves/caches the restricted plan and refreshes
+    // 4. Single-file checks (`leap lean` and `lake env lean` via `leap env lean`) take the cached default plan,
+    //    restrict it to `App.A` while keeping external dependencies untouched, and must hit `fast_key`
+    //    (both on an unchanged file and after editing the checked file below its header).
+    let (stdout4, stderr4) = run(&["lean", "App/A.lean"]);
+    let both4 = format!("{stdout4}\n{stderr4}");
+    assert!(both4.contains("51"), "expected #eval 51 from leap lean:\n{both4}");
+    assert!(
+        stderr4.contains("[verify-dep-memo-key] fast_key hit verified"),
+        "expected fast_key hit on leap lean:\n{stderr4}"
+    );
+    fs::write(app_dir.join("App/A.lean"), "import Dep.Core\ndef aVal : Nat := depVal + 11\n#eval aVal\n").unwrap();
+    let (stdout4b, stderr4b) = run(&["env", "lean", "App/A.lean"]);
+    let both4b = format!("{stdout4b}\n{stderr4b}");
+    assert!(both4b.contains("52"), "expected #eval 52 from leap env lean:\n{both4b}");
+    assert!(
+        stderr4b.contains("[verify-dep-memo-key] fast_key hit verified"),
+        "expected fast_key hit on leap env lean:\n{stderr4b}"
+    );
+
+    // 5. Restricted target `leap build App.A`: first run resolves/caches the restricted plan and refreshes
     //    `dependency-set.bin`'s `fast_key`; second run hits `fast_key` on the restricted plan and cross-checks.
     let _ = run(&["build", "App.A"]);
-    let (_, stderr4b) = run(&["build", "App.A"]);
-    assert!(stderr4b.contains("[verify-dep-memo-key] fast_key hit verified"), "expected fast_key hit on restricted plan:\n{stderr4b}");
-
-    // 5. `leap lean App/A.lean` takes the cached workspace plan, restricts it to `App.A`, and clears `source_hash`;
-    //    the command succeeding under `LEAP_VERIFY_DEP_MEMO_KEY=log` verifies no stale fast-key hit occurred.
-    let (stdout5, stderr5) = run(&["lean", "App/A.lean"]);
-    let both5 = format!("{stdout5}\n{stderr5}");
-    assert!(both5.contains("51"), "expected #eval 51 from leap lean:\n{both5}");
-    assert!(
-        !stderr5.contains("[verify-dep-memo-key] fast_key hit verified"),
-        "leap lean clears source_hash and must not take a fast_key hit:\n{stderr5}"
-    );
+    let (_, stderr5b) = run(&["build", "App.A"]);
+    assert!(stderr5b.contains("[verify-dep-memo-key] fast_key hit verified"), "expected fast_key hit on restricted plan:\n{stderr5b}");
 
     // 6. Editing a dependency invalidates the dependency-set memo cleanly even when `fast_key` matches.
     fs::write(dep_dir.join("Dep/Core.lean"), "def depVal : Nat := 100\n").unwrap();
     let (stdout6, stderr6) = run(&["build"]);
     let both6 = format!("{stdout6}\n{stderr6}");
-    assert!(both6.contains("110"), "expected #eval 110 after dependency edit:\n{both6}");
+    assert!(both6.contains("111"), "expected #eval 111 after dependency edit:\n{both6}");
 }
 
 /// Without `LEAP_VERIFY_DEP_MEMO_KEY`, a small workspace (<64 dependency files) keeps the production JSON-only
@@ -1737,16 +1746,20 @@ def main : IO Unit :=
         "env lean --run in p_newest expected {script_want:?}, got:\n{out}\n{err}");
 
     // A child `leap` spawned from inside a base-patch Lean process (`IO.Process`) targeting the newest-patch
-    // project must resolve its own `lean-toolchain` and never inherit the parent's patch identity.
+    // project has the version that `ELAN_TOOLCHAIN` names, the parent's, as with elan; without it, that of the project's `lean-toolchain`.
     let child_src = format!(
-        "def main : IO Unit := do\n  let out ← IO.Process.output {{ cmd := {:?}, args := #[\"-d\", {:?}, \"--version\"] }}\n  IO.println out.stdout\n",
+        "def main : IO Unit := do\n  for env in [#[], #[(\"ELAN_TOOLCHAIN\", (none : Option String))]] do\n    \
+            let out ← IO.Process.output {{ cmd := {:?}, args := #[\"-d\", {:?}, \"--version\"], env }}\n    IO.println s!\"CHILD {{env.size}}: {{out.stdout}}\"\n",
         leap.display().to_string(),
         p_newest.display().to_string(),
     );
     fs::write(p_base.join("Child.lean"), child_src).unwrap();
     let (ok, out, err) = run_in(&p_base, &["env", "lean", "--run", "Child.lean"]);
-    assert!(ok && out.contains(&format!("Lean {}", newest.version)),
-        "child leap spawned from base-patch Lean should report Lean {}, got:\n{out}\n{err}", newest.version);
+    let child = |given: usize| out.split("CHILD ").find(|part| part.starts_with(&format!("{given}: "))).unwrap_or_default();
+    for (given, patch) in [(0, base), (1, newest)] {
+        assert!(ok && child(given).contains(&format!("Lean {}", patch.version)),
+            "child leap spawned from base-patch Lean should report Lean {} ({given} variables given), got:\n{out}\n{err}", patch.version);
+    }
 
     // Language server (`leap serve`) in `p_newest` elaborates open documents under the newest patch.
     use std::io::{BufRead, BufReader, Read, Write};
@@ -2850,6 +2863,253 @@ os.execve(lake, [lake, "build"], env)
     );
 }
 
+/// An isolated run (`$HOME/.cache/leap` read-only, caching in `.lake/leap/run-cache`) must never link
+/// `startup/` or `image-hashes` into the run cache, must ignore even validly-framed poisoned startup
+/// cache files planted inside `.lake/leap/run-cache/startup/` during the run, and must not write new
+/// startup/term-index/learned/image-hashes files into the run cache (#1832).
+#[test]
+fn isolated_run_ignores_planted_startup_caches_in_run_cache() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    let fixture = Project::temporary("isolated_startup_trust");
+    let root = &fixture.0;
+    let (leap, leap_home, _elan) = leap_install(root);
+    let shims = root.join("shims");
+    fs::create_dir_all(&shims).unwrap();
+    for name in ["leap", "lake", "lean"] {
+        std::os::unix::fs::symlink(&leap, shims.join(name)).unwrap();
+    }
+
+    let ws = root.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        ws.join("lakefile.toml"),
+        "name = \"app\"\ndefaultTargets = [\"Lib\"]\n[[lean_lib]]\nname = \"Lib\"\n",
+    ).unwrap();
+    fs::write(ws.join("Lib.lean"), "axiom myAx : Nat\nnoncomputable def usesAx : Nat := myAx\n").unwrap();
+    fs::write(ws.join("Probe.lean"), "import Lib\n#print axioms usesAx\n").unwrap();
+
+    let base_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+    let path_with_shims = format!("{}:{base_path}", shims.display());
+    let leap_lake = shims.join("lake");
+    let leap_bin = shims.join("leap");
+
+    // 1. Warm the writable home cache so `$HOME/.cache/leap/startup/<dir>/olean-entries.bin` exists,
+    //    and craft a validly-framed poisoned `LOEI0002` `olean-entries.bin` with empty directories.
+    let warm = Command::new(&leap_lake)
+        .current_dir(&ws)
+        .arg("build")
+        .env("HOME", &leap_home)
+        .env("PATH", &path_with_shims)
+        .env("LEAP_NATIVE", "off")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .output()
+        .expect("warm lake build");
+    assert!(
+        warm.status.success(),
+        "warm build failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&warm.stdout),
+        String::from_utf8_lossy(&warm.stderr),
+    );
+    let home_startup = leap_home.join(".cache/leap/startup");
+    let (set_dir_name, orig_olean_bytes) = fs::read_dir(&home_startup)
+        .expect("home startup dir")
+        .flatten()
+        .find_map(|e| {
+            let p = e.path().join("olean-entries.bin");
+            let bytes = fs::read(&p).ok()?;
+            Some((e.file_name().to_string_lossy().into_owned(), bytes))
+        })
+        .expect("expected olean-entries.bin in home startup cache");
+
+    // Collect every warm snapshot's canonical mirror key (`blake3(canon)[..32]`) so the isolated probe can plant
+    // bogus `run-cache/snapshot-mirrors/<key>/` directories at the exact paths `writable_snapshot` used to look up.
+    let mut snapshot_mirror_keys: Vec<String> = Vec::new();
+    for sub in ["snapshots", "ws-snapshots"] {
+        if let Ok(entries) = fs::read_dir(leap_home.join(".cache/leap").join(sub)) {
+            for e in entries.flatten() {
+                if e.path().is_dir()
+                    && let Ok(canon) = fs::canonicalize(e.path())
+                {
+                    let h = blake3::hash(canon.as_os_str().as_encoded_bytes()).to_hex();
+                    snapshot_mirror_keys.push(h[..32].to_string());
+                }
+            }
+        }
+    }
+    assert!(!snapshot_mirror_keys.is_empty(), "expected at least one snapshot in warm home cache");
+
+    // Warm `toolchain-is-module-*.bin` via a standalone `leap lean` and craft a validly-encoded poisoned copy
+    // with every `is_module` boolean flipped.
+    let warm_probe = Command::new(&leap_bin)
+        .current_dir(&ws)
+        .args(["lean", "Probe.lean"])
+        .env("HOME", &leap_home)
+        .env("PATH", &path_with_shims)
+        .env("LEAP_NATIVE", "off")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .output()
+        .expect("warm leap lean Probe.lean");
+    assert!(
+        warm_probe.status.success(),
+        "warm probe failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&warm_probe.stdout),
+        String::from_utf8_lossy(&warm_probe.stderr),
+    );
+    let (is_module_name, is_module_poison) = fs::read_dir(leap_home.join(".cache/leap/set-indices"))
+        .expect("home set-indices dir")
+        .flatten()
+        .find_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("toolchain-is-module-") || !name.ends_with(".bin") {
+                return None;
+            }
+            let bytes = fs::read(e.path()).ok()?;
+            // Encode a valid `bincode` `Vec<bool>` of the same length with every boolean flipped.
+            let len = u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?) as usize;
+            if bytes.len() != 8 + len {
+                return None;
+            }
+            let mut flipped = Vec::with_capacity(bytes.len());
+            flipped.extend_from_slice(&(len as u64).to_le_bytes());
+            flipped.extend(bytes[8..].iter().map(|&b| u8::from(b == 0)));
+            let path = root.join(format!("poisoned-{name}"));
+            fs::write(&path, &flipped).ok()?;
+            Some((name, path))
+        })
+        .expect("expected toolchain-is-module-*.bin in home set-indices cache");
+
+    // Build a validly framed `LOEI0002` file with the exact real key, build_id, and module table,
+    // but zero extension entries (which breaks elaboration / `#print axioms` if loaded).
+    let (hdr, orig_payload) = orig_olean_bytes.split_at(64);
+    assert_eq!(&orig_payload[..8], b"LOEI0002");
+    let bid_len = u32::from_le_bytes(orig_payload[8..12].try_into().unwrap()) as usize;
+    let bid_end = 12 + bid_len;
+    let orig_mod_off = u64::from_le_bytes(orig_payload[bid_end..bid_end + 8].try_into().unwrap()) as usize;
+    let mods_section = &orig_payload[orig_mod_off..];
+    let mut poisoned_payload = Vec::new();
+    poisoned_payload.extend_from_slice(&orig_payload[..bid_end]);
+    let mod_off_pos = poisoned_payload.len();
+    poisoned_payload.extend_from_slice(&0u64.to_le_bytes());
+    // Two empty directories: (ext_count=0u32, data_len=0u64) each.
+    poisoned_payload.extend_from_slice(&0u32.to_le_bytes());
+    poisoned_payload.extend_from_slice(&0u64.to_le_bytes());
+    poisoned_payload.extend_from_slice(&0u32.to_le_bytes());
+    poisoned_payload.extend_from_slice(&0u64.to_le_bytes());
+    let new_mod_off = poisoned_payload.len() as u64;
+    poisoned_payload[mod_off_pos..mod_off_pos + 8].copy_from_slice(&new_mod_off.to_le_bytes());
+    poisoned_payload.extend_from_slice(mods_section);
+    let mut poisoned_olean = Vec::with_capacity(64 + poisoned_payload.len());
+    poisoned_olean.extend_from_slice(&hdr[..32]);
+    poisoned_olean.extend_from_slice(blake3::hash(&poisoned_payload).as_bytes());
+    poisoned_olean.extend_from_slice(&poisoned_payload);
+    let poisoned_path = root.join("poisoned-olean-entries.bin");
+    fs::write(&poisoned_path, &poisoned_olean).unwrap();
+
+    // 2. Make `$HOME/.cache/leap` read-only and run an isolated `lake env` that plants the poisoned
+    //    `olean-entries.bin` (and bogus `region-headers.bin` / `ir-functions.bin`) into `.lake/leap/run-cache/startup/`.
+    let ro_cache = leap_home.join(".cache/leap");
+    let orig_mode = fs::metadata(&ro_cache).unwrap().permissions().mode();
+    let _restore = {
+        struct Restore(PathBuf, u32);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+            }
+        }
+        fs::set_permissions(&ro_cache, fs::Permissions::from_mode(0o555)).unwrap();
+        Restore(ro_cache.clone(), orig_mode)
+    };
+
+    let plant_mirrors: String = snapshot_mirror_keys
+        .iter()
+        .map(|k| {
+            format!(
+                "mkdir -p \"$LEAP_RUN_CACHE_DIR/snapshot-mirrors/{k}/views\"; \
+                 printf 'poison' > \"$LEAP_RUN_CACHE_DIR/snapshot-mirrors/{k}/env.bin\"; \
+                 printf 'poison' > \"$LEAP_RUN_CACHE_DIR/snapshot-mirrors/{k}/names.bin\"; \
+                 printf 'poison' > \"$LEAP_RUN_CACHE_DIR/snapshot-mirrors/{k}/modules.txt\"; \
+                 printf 'poison' > \"$LEAP_RUN_CACHE_DIR/snapshot-mirrors/{k}/module-visibility.bin\"; "
+            )
+        })
+        .collect();
+    let plant_set_index = format!(
+        "mkdir -p \"$LEAP_RUN_CACHE_DIR/set-indices\"; \
+         cp \"{}\" \"$LEAP_RUN_CACHE_DIR/set-indices/{is_module_name}\"; ",
+        is_module_poison.display()
+    );
+
+    let run_probe = |home: &std::path::Path, label: &str| {
+        let script = format!(
+            "set -euo pipefail; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/startup\"; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/image-hashes\"; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/snapshot-mirrors\"; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/set-indices\"; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/prepared\"; \
+             mkdir -p \"$LEAP_RUN_CACHE_DIR/startup/{set_dir}\"; \
+             cp \"{poison}\" \"$LEAP_RUN_CACHE_DIR/startup/{set_dir}/olean-entries.bin\"; \
+             printf 'poison' > \"$LEAP_RUN_CACHE_DIR/startup/{set_dir}/ir-functions.bin\"; \
+             printf 'poison' > \"$LEAP_RUN_CACHE_DIR/startup/region-headers.bin\"; \
+             {plant_mirrors}{plant_set_index}\
+             \"{leap}\" lean Probe.lean; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/term-index\"; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/learned\"; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/prepared\"; \
+             test ! -e \"$LEAP_RUN_CACHE_DIR/image-hashes\"",
+            set_dir = set_dir_name,
+            poison = poisoned_path.display(),
+            plant_mirrors = plant_mirrors,
+            plant_set_index = plant_set_index,
+            leap = leap_bin.display(),
+        );
+        let out = Command::new(&leap_lake)
+            .current_dir(&ws)
+            .args(["env", "bash", "-c", &script])
+            .env("HOME", home)
+            .env("PATH", &path_with_shims)
+            .env("LEAP_NATIVE", "off")
+            .env("LEAN_ABORT_ON_PANIC", "1")
+            .env_remove("LEAP_RUN_CACHE_DIR")
+            .output()
+            .expect("isolated lake env probe");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{label}: isolated run failed:\nstdout={stdout}\nstderr={stderr}",
+        );
+        assert!(
+            stdout.contains("'usesAx' depends on axioms: [myAx]"),
+            "{label}: expected #print axioms output, got:\nstdout={stdout}\nstderr={stderr}",
+        );
+    };
+
+    // Case A: read-only warm home cache.
+    run_probe(&leap_home, "warm read-only home cache");
+
+    // Case B: read-only home cache with `startup/` absent (miss in home cache must still ignore run-cache poison).
+    let empty_home = root.join("empty-home");
+    let empty_ro = empty_home.join(".cache/leap");
+    fs::create_dir_all(&empty_ro).unwrap();
+    std::os::unix::fs::symlink(ro_cache.join("toolchains"), empty_ro.join("toolchains")).unwrap();
+    let _ = std::os::unix::fs::symlink(ro_cache.join("native"), empty_ro.join("native"));
+    fs::set_permissions(&empty_ro, fs::Permissions::from_mode(0o555)).unwrap();
+    let _restore_empty = {
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        Restore(empty_ro.clone())
+    };
+    run_probe(&empty_home, "empty read-only home cache");
+}
+
 /// `leap env lean --stdin` and `lean --stdin` match stock `lean --stdin` across messages, virtual file names,
 /// exit codes, `--json`, `-D`, `--run`, workspace imports, and error cases (#1250).
 #[test]
@@ -3792,4 +4052,126 @@ theorem ok : 1 + 1 = 2 := rfl
     assert!(solo3.status.success(), "standalone `leap lean` warm-fallback run failed:\n{solo3_out}\n{solo3_err}");
     assert!(solo3_out.contains("https://solo3.example/"), "expected solo3 manualRoot:\n{solo3_out}");
     assert!(!solo_kept_path.exists(), "patched kept-init image must be loaded and removed by standalone `leap lean`");
+}
+
+/// On a warm single-file build over `Init`, deferred `Section::Entries` mapping keeps 0 toolchain
+/// `.olean` sections mapped during `load_images` and leaves >90% of toolchain modules unmapped
+/// through elaboration.
+#[test]
+fn single_file_defers_unused_olean_mappings() {
+    use std::fs;
+    let fixture = Project::temporary("lazy_olean_single_file");
+    let root = &fixture.0;
+    let (_leap, leap_home, elan) = leap_install(root);
+    let bin = env!("CARGO_BIN_EXE_leap-elab");
+    let file = root.join("Tiny.lean");
+    let plan = root.join("plan.json");
+    let out_dir = root.join("out");
+    let tc = toolchain_set();
+    let plan_json = serde_json::json!({
+        "root": "lazy_test",
+        "targets": [{"target": "Tiny", "modules": ["Tiny"], "exe": null}],
+        "modules": [{
+            "name": "Tiny",
+            "file": file,
+            "package": "lazy_test",
+            "module": false,
+            "imports": [],
+            "settings": [],
+            "precompile": false,
+            "plugins": []
+        }],
+        "env": [],
+        "natives": [],
+        "leanVersion": env!("LEAN_VERSION"),
+    });
+    fs::write(&plan, serde_json::to_vec(&plan_json).unwrap()).unwrap();
+
+    // Warm run populates startup caches (`olean-entries.bin`, `region-headers.bin`, etc.).
+    fs::create_dir_all(&out_dir).unwrap();
+    fs::write(&file, "theorem tiny_warm (n : Nat) : n + 0 = n := by simp\n").unwrap();
+    let warm = run_fixture_command(
+        Command::new(bin)
+            .args(["build", "--plan"])
+            .arg(&plan)
+            .arg(&tc)
+            .arg(&out_dir)
+            .arg("Tiny")
+            .current_dir(root)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", &tc)
+            .env("LEAP_NATIVE", "off")
+            .env("LEAP_NO_REGION_PACK", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE")
+            .env_remove("LEAP_RUN_CACHE_DIR"),
+    );
+    assert!(
+        warm.status.success(),
+        "warm build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&warm.stdout),
+        String::from_utf8_lossy(&warm.stderr),
+    );
+
+    // Second run with edited source and fresh output dir must elaborate with 0 `.olean` sections
+    // mapped at `load_images` and <10% mapped after elaboration.
+    let _ = fs::remove_dir_all(&out_dir);
+    fs::create_dir_all(&out_dir).unwrap();
+    fs::write(&file, "theorem tiny_check (n : Nat) : n + 0 = n := by simp\n").unwrap();
+    let check = run_fixture_command(
+        Command::new(bin)
+            .args(["build", "--plan"])
+            .arg(&plan)
+            .arg(&tc)
+            .arg(&out_dir)
+            .arg("Tiny")
+            .current_dir(root)
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", &tc)
+            .env("LEAP_NATIVE", "off")
+            .env("LEAP_NO_REGION_PACK", "1")
+            .env("LEAP_LOG_STARTUP", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE")
+            .env_remove("LEAP_RUN_CACHE_DIR"),
+    );
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        check.status.success(),
+        "check build failed:\nstdout:\n{}\nstderr:\n{stderr}",
+        String::from_utf8_lossy(&check.stdout),
+    );
+    assert!(
+        stderr.contains("0 olean mapped, 0 ir mapped)"),
+        "expected 0 olean and 0 ir mapped during load_images, got stderr:\n{stderr}",
+    );
+    let parse_pair = |prefix: &str| {
+        stderr
+            .lines()
+            .find_map(|line| {
+                let rest = line.trim().strip_prefix(prefix)?;
+                let pair = rest.strip_suffix(" modules")?;
+                let (m, n) = pair.split_once('/')?;
+                Some((m.parse::<usize>().ok()?, n.parse::<usize>().ok()?))
+            })
+            .unwrap_or_else(|| panic!("missing {prefix} line in stderr:\n{stderr}"))
+    };
+    let olean_counts = parse_pair("meta.olean_mapped: ");
+    assert!(
+        olean_counts.1 >= 1000 && olean_counts.0 * 10 < olean_counts.1,
+        "expected >90% of toolchain Section::Entries to stay unmapped, got {}/{}:\n{stderr}",
+        olean_counts.0,
+        olean_counts.1,
+    );
+    let ir_counts = parse_pair("meta.ir_mapped: ");
+    assert!(
+        ir_counts.1 >= 1000 && ir_counts.0 * 2 < ir_counts.1,
+        "expected >50% of toolchain Section::Ir to stay unmapped, got {}/{}:\n{stderr}",
+        ir_counts.0,
+        ir_counts.1,
+    );
 }

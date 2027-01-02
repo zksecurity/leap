@@ -1,9 +1,13 @@
 //! Module IR equality, with a bijection after valid folds of stock's duplicate helpers.
 #![forbid(unsafe_code)]
 use lean_rt::obj::*;
-use lean_rt::views::{Name as LeanName, NameView};
+use lean_rt::view::{Bool, Prod};
+use lean_rt::views::{
+    IrArgView, IrDecl, IrDeclView, IrExpr, IrExprView, IrFnBodyView, ModuleData, Name as LeanName,
+    NameView,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
-use super::env::{environment, ensure_module_cold_entries_by_id, ensure_module_entries_by_id, ensure_module_ir_by_id, est_value_obj, helper_obj, lookup_entry_part};
+use super::env::{EXTRA_CONST_NAMES_EXT, environment, ensure_module_cold_entries_by_id, ensure_module_entries_by_id, ensure_module_ir_by_id, est_value_obj, helper_obj, lookup_entry_part};
 use super::lend::Lend;
 use super::syntax::{lean_name_owned, native_name_ref};
 use crate::core::Core;
@@ -72,7 +76,11 @@ impl Role {
     }
 
     fn field_of(self, o: Ref<'_>, tag: u8, index: usize, arity: usize) -> Self {
-        if matches!(self, Self::Expr) && tag == 7 && index == 0 && arity >= 2 && o.field(1).array_size() > 0 {
+        if matches!(self, Self::Expr)
+            && index == 0
+            && let Ok(IrExprView::Pap(pap)) = o.downcast::<IrExpr>().map(|e| e.view())
+            && !pap.ys().is_empty()
+        {
             return Self::DirectCall;
         }
         self.field(tag, index, arity)
@@ -218,11 +226,15 @@ pub(super) fn same_import<'a>(mut ours: Sym<'a>, mut stock: Sym<'a>, map: &FxHas
         {
             return without_red_arg(ours).is_some_and(|name| Sym(name.borrow()) == expected);
         }
-        let (o, s) = (ours.0.erase(), stock.0.erase());
-        if o.obj_tag() != s.obj_tag() || !same(o.field(1), s.field(1)) {
-            return false;
+        match (ours.view(), stock.view()) {
+            (NameView::Str(o), NameView::Str(s)) if o.str().as_str() == s.str().as_str() => {
+                (ours, stock) = (Sym(o.pre()), Sym(s.pre()));
+            }
+            (NameView::Num(o), NameView::Num(s)) if same(o.i().erase(), s.i().erase()) => {
+                (ours, stock) = (Sym(o.pre()), Sym(s.pre()));
+            }
+            _ => return false,
         }
-        (ours, stock) = (ours.pre().expect("a name with components"), stock.pre().expect("a name with components"));
     }
 }
 
@@ -231,7 +243,10 @@ pub(super) fn same_init<'a>(a: Ref<'a>, b: Ref<'a>, mut symbol: impl FnMut(Sym<'
 }
 
 pub(super) fn decl_name(d: Ref<'_>) -> Sym<'_> {
-    Sym::of(d.field(0))
+    match d.downcast::<IrDecl>().expect("an IR declaration").view() {
+        IrDeclView::Fdecl(f) => Sym(f.f()),
+        IrDeclView::Extern(e) => Sym(e.f()),
+    }
 }
 
 fn lifted_name(mut name: Sym<'_>) -> Option<Sym<'_>> {
@@ -258,36 +273,36 @@ fn boxed_base(name: Sym<'_>) -> Option<Sym<'_>> {
 /// Argument and result casts and reference-count operations adapt the wrapper's ABI.
 fn boxed_forward(d: Ref<'_>) -> Option<Sym<'_>> {
     let callee = boxed_base(decl_name(d))?;
-    if d.obj_tag() != 0 { return None; }
-    let mut body = d.field(3);
+    let IrDeclView::Fdecl(fdecl) = d.downcast::<IrDecl>().ok()?.view() else { return None; };
+    let mut body = fdecl.body();
     // The variable holding the call's result, by its index's word.
     let mut result = None;
-    while !body.is_scalar() {
-        match body.obj_tag() {
-            0 => {
-                let expression = body.field(2);
-                if expression.is_scalar() { return None; }
-                match expression.obj_tag() {
-                    10 if result.is_none() => {}
-                    6 if result.is_none() && Sym::of(expression.field(0)) == callee => {
-                        result = Some(body.field(0).addr());
+    loop {
+        match body.view() {
+            IrFnBodyView::Vdecl(v) => {
+                match v.e().view() {
+                    IrExprView::Unbox(_) if result.is_none() => {}
+                    IrExprView::Fap(fap) if result.is_none() && Sym(fap.c()) == callee => {
+                        result = Some(v.x().erase().addr());
                     }
-                    9 if result == Some(expression.field(1).addr()) => {
-                        result = Some(body.field(0).addr());
+                    IrExprView::Box(b) if result == Some(b.x().erase().addr()) => {
+                        result = Some(v.x().erase().addr());
                     }
                     _ => return None,
                 }
-                body = body.field(3);
+                body = v.b();
             }
-            6 | 7 => body = body.field(2),
-            10 => {
-                let arg = body.field(0);
-                return (!arg.is_scalar() && result == Some(arg.field(0).addr())).then_some(callee);
+            IrFnBodyView::Inc(v) => body = v.b(),
+            IrFnBodyView::Dec(v) => body = v.b(),
+            IrFnBodyView::Ret(v) => {
+                return match v.x().view() {
+                    IrArgView::Var(x) if result == Some(x.id_().erase().addr()) => Some(callee),
+                    _ => None,
+                };
             }
             _ => return None,
         }
     }
-    None
 }
 
 /// Compiler-generated closures whose calls are confined to this module. A public
@@ -296,7 +311,7 @@ fn boxed_forward(d: Ref<'_>) -> Option<Sym<'_>> {
 pub(super) fn closure_candidates<'a>(decls: &[Ref<'a>], protected: impl IntoIterator<Item = Sym<'a>>) -> Obj {
     let protected: FxHashSet<_> = protected.into_iter().filter_map(lifted_name).collect();
     let eligible: Vec<_> = decls.iter().copied()
-        .filter(|d| d.obj_tag() == 0)
+        .filter(|d| matches!(d.downcast::<IrDecl>().map(|d| d.view()), Ok(IrDeclView::Fdecl(_))))
         .map(decl_name)
         .filter(|&name| lifted_name(name).is_some_and(|base| !protected.contains(&base)))
         .map(|name| name.0.to_owned().erase()).collect();
@@ -326,7 +341,11 @@ impl<'a> Symbols<'a> {
         for &name in candidates {
             if let Some(i) = self.find(name) {
                 // A nullary reference can read a module's cached value, whose identity is observable.
-                eligible[i] = self.aux[i] && self.decls[i].field(1).array_size() != 0;
+                let has_params = match self.decls[i].downcast::<IrDecl>().expect("an IR declaration").view() {
+                    IrDeclView::Fdecl(f) => !f.xs().is_empty(),
+                    IrDeclView::Extern(e) => !e.xs().is_empty(),
+                };
+                eligible[i] = self.aux[i] && has_params;
             }
         }
         let mut names = Constants::new(self);
@@ -679,7 +698,14 @@ fn compatible_metadata<'a>(metadata: &[(&str, Vec<Ref<'a>>, Vec<Ref<'a>>)], name
         if matches!(*ext, INIT | BUILTIN_INIT) {
             a.iter().zip(b).all(|(&x, &y)| same_init(x, y, name))
         } else {
-            a.iter().all(|&x| b.iter().any(|&y| name(Sym::of(x.field(0)), Sym::of(y.field(0))) && same(x.field(1), y.field(1))))
+            let pair = |p: Ref<'a>| p.downcast::<Prod<LeanName, Any>>().expect("metadata pair");
+            a.iter().all(|&x| {
+                let x = pair(x);
+                b.iter().any(|&y| {
+                    let y = pair(y);
+                    name(Sym(x.fst()), Sym(y.fst())) && same(x.snd(), y.snd())
+                })
+            })
         }
     })
 }
@@ -691,8 +717,8 @@ fn renamed(pairs: Vec<(Sym<'_>, Sym<'_>)>) -> Vec<(String, String)> {
     renamed
 }
 
-/// Whether the symbol pairing `name` pairs each eligible closure of ours with one of stock's and the other way round.
-fn closures_paired<'a>(eligible: &[Vec<Sym<'a>>; 2], name: &dyn Fn(Sym<'a>, Sym<'a>) -> bool) -> bool {
+/// Whether the symbol pairing `name` pairs each name of ours with one of stock's and the other way round.
+fn all_paired<'a>(eligible: &[Vec<Sym<'a>>; 2], name: &dyn Fn(Sym<'a>, Sym<'a>) -> bool) -> bool {
     eligible[0].iter().all(|&x| eligible[1].iter().any(|&y| name(x, y)))
         && eligible[1].iter().all(|&y| eligible[0].iter().any(|&x| name(x, y)))
 }
@@ -731,7 +757,7 @@ pub fn ir_difference<C: Core>(
         .ok_or_else(|| format!("stock's .olean of {module} is not on the search path"))?;
     let stock_ir = rt.host.im.find_ir(module).map_err(|e| format!("{e}"))?;
     let stock_root = stock_ir.as_ref().map_or(olean[2].root(), |ir| ir.root());
-    let mut stock = Images::index_entries(stock_root.field(lean_rt::region::module_data::ENTRIES));
+    let mut stock = Images::index_entries(stock_root.downcast::<ModuleData>().expect("ModuleData").entries().erase());
     const INIT: &str = "Lean.regularInitAttr";
     const BUILTIN_INIT: &str = "Lean.builtinInitAttr";
     const EXPORT: &str = "Lean.exportAttr";
@@ -741,7 +767,7 @@ pub fn ir_difference<C: Core>(
         ensure_module_entries_by_id(rt, id);
     }
     if stock_ir.is_some() {
-        let private = Images::index_entries(olean[2].root().field(lean_rt::region::module_data::ENTRIES));
+        let private = Images::index_entries(olean[2].root().downcast::<ModuleData>().expect("ModuleData").entries().erase());
         for attr in [BUILTIN_INIT, EXPORT, EXTERN] {
             if let Some(&a) = private.get(attr) { stock.insert(attr.to_owned(), a); }
             if let Some(ext_id) = rt.host.exts.artifacts.ext_names.get(attr)
@@ -766,6 +792,19 @@ pub fn ir_difference<C: Core>(
             }
         }
     }
+    // The names of the module's code, which stock has in a field of each file (`ModuleData.extraConstNames`) and leap beside the entries: those of
+    // the `.ir`, or of a file without one, and those that the `.olean` of a module with an `.ir` shows.
+    let extra = lean_rt::region::module_data::EXTRA_CONST_NAMES;
+    let mut code_names = vec![(ours.remove(EXTRA_CONST_NAMES_EXT), stock_root.field(extra))];
+    if stock_ir.is_some() {
+        ensure_module_cold_entries_by_id(rt, id);
+        let shown = rt.host.exts.artifacts.ext_names.get(EXTRA_CONST_NAMES_EXT)
+            .and_then(|ext_id| lookup_entry_part(&rt.host.exts.artifacts.module_cold_entries.get(&id)?[0], ext_id));
+        code_names.push((shown, olean[0].root().field(extra)));
+    }
+    let code_names: Vec<[Vec<Sym<'static>>; 2]> = code_names.into_iter().map(|(ours, stock)| [ours, Some(stock)].map(|names| {
+        names.map_or(Vec::new(), |a| (0..a.array_size()).map(|i| Sym::of(a.array_get(i))).collect())
+    })).collect();
     let entries = |m: &FxHashMap<String, Ref<'static>>, k: &str| -> Vec<Ref<'static>> {
         m.get(k).map_or(Vec::new(), |&a| (0..a.array_size()).map(|i| a.array_get(i)).collect())
     };
@@ -829,14 +868,17 @@ pub fn ir_difference<C: Core>(
             let (left, right) = (ours[ext].to_owned(), stock[ext].to_owned());
             let value = helper_obj(rt, f, [env.into_obj(), n, left, right, Obj::scalar(0)]).map_err(|lean_rt::interp::Trap(t)| t)?;
             let same = est_value_obj(rt, value, "LCNF comparison").map_err(|lean_rt::interp::Trap(t)| t)?;
-            if same.borrow().unbox() != 0 { continue; }
+            if same.borrow().downcast::<Bool>().expect("Bool").get() { continue; }
         }
         out.extensions.push(ext.clone());
         fixed_difference = true;
     }
+    if code_names.iter().any(|[ours, stock]| ours != stock) { out.extensions.push(EXTRA_CONST_NAMES_EXT.to_owned()); }
     if out.is_empty() || fixed_difference {
         return Ok(out);
     }
+    // Renamed functions have their places in the lists by their names.
+    let same_code_names = |name: &dyn Fn(_, _) -> bool| code_names.iter().all(|lists| all_paired(lists, name));
 
     let make_symbols = |rt: &mut Rt<H<C>>, decls| Symbols::new(decls, |key: Sym<'_>| {
         let n = native_name_ref(&mut rt.host, key.0);
@@ -877,7 +919,7 @@ pub fn ir_difference<C: Core>(
             }
         }
         cache.get().map_or(source, Obj::borrow)
-    }, |a, b| same_import(a, b, &mappings), &roots, |name| compatible_metadata(&metadata, name)).map(renamed);
+    }, |a, b| same_import(a, b, &mappings), &roots, |name| compatible_metadata(&metadata, name) && same_code_names(name)).map(renamed);
     if let Some(error) = error { return Err(error); }
     let current = rt.elab().module;
     let module_names: Vec<_> = rt.elab().m.module_constants(current, true).into_iter().map(|n| lean_name_owned(&mut rt.host, n)).collect();
@@ -890,7 +932,7 @@ pub fn ir_difference<C: Core>(
             if let Some(ds) = Images::entries(level.root(), ir) {
                 protected[1].extend(array(ds).map(decl_name));
             }
-            protected[1].extend(array(level.root().field(lean_rt::region::module_data::CONST_NAMES)).map(Sym::of));
+            protected[1].extend(level.root().downcast::<ModuleData>().expect("ModuleData").const_names().iter().map(Sym));
         }
         if let Some(id) = rt.host.exts.artifacts.module_names.ids.get(module).copied() {
             ensure_module_entries_by_id(rt, id);
@@ -908,9 +950,10 @@ pub fn ir_difference<C: Core>(
         for (ext, ours, stock) in &metadata {
             for (out, entries) in protected.iter_mut().zip([ours, stock]) {
                 for &entry in entries {
-                    out.push(Sym::of(entry.field(0)));
+                    let entry = entry.downcast::<Prod<LeanName, Any>>().expect("metadata pair");
+                    out.push(Sym(entry.fst()));
                     if matches!(*ext, INIT | BUILTIN_INIT) {
-                        out.push(Sym::of(entry.field(1)));
+                        out.push(Sym::of(entry.snd()));
                     }
                 }
             }
@@ -932,7 +975,7 @@ pub fn ir_difference<C: Core>(
             });
             let code = |side, i| match side { Side::Ours => a.borrow().array_get(i), Side::Stock => b.borrow().array_get(i) };
             let global = |a, b| same_import(a, b, &mappings);
-            let finish = |name: &dyn Fn(_, _) -> bool| compatible_metadata(&metadata, name) && closures_paired(&eligible, name);
+            let finish = |name: &dyn Fn(_, _) -> bool| compatible_metadata(&metadata, name) && same_code_names(name) && all_paired(&eligible, name);
             if left.decls.len() == right.decls.len() {
                 bijection(&left, &right, code, global, &roots, finish).map(renamed)
             } else {
@@ -953,26 +996,32 @@ pub fn ir_difference<C: Core>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lean_rt::view::{Nat, Str};
+    use lean_rt::view::{Array, Nat, Opt, Str};
+    use lean_rt::views::{
+        IrArg, IrCtorInfo, IrDecl, IrDeclInfo, IrExpr, IrFnBody, IrLitVal, IrParam, IrType,
+    };
 
-    fn name(n: &str) -> Obj {
-        Obj::<LeanName>::of_str(n).erase()
+    fn name(n: &str) -> Obj<LeanName> {
+        Obj::<LeanName>::of_str(n)
     }
 
-    fn decl(name: Obj, value: Obj) -> Obj {
-        decl_with_params(name, value, Obj::array(std::iter::empty()))
+    fn decl_info() -> Obj<IrDeclInfo> {
+        Obj::<IrDeclInfo>::new(Obj::<Opt<LeanName>>::none(), Obj::<Nat>::small(0), Obj::<Nat>::small(0))
     }
 
-    fn decl_with_params(name: Obj, value: Obj, params: Obj) -> Obj {
-        let variable = Obj::scalar(0);
-        let ty = Obj::scalar(4);
-        let ret = Obj::ctor(10, [Obj::ctor(0, [variable.clone()], 0)], 0);
-        let body = Obj::ctor(0, [variable, ty.clone(), value, ret], 0);
-        Obj::ctor(0, [name, params, ty, body, Obj::ctor(0, [Obj::scalar(0)], 0)], 0)
+    fn decl(name: Obj<LeanName>, value: Obj<IrExpr>) -> Obj {
+        decl_with_params(name, value, Obj::<Array<IrParam>>::array_of(std::iter::empty()))
     }
 
-    fn constant(n: Obj, value: usize) -> Obj {
-        decl(n, Obj::ctor(11, [Obj::ctor(0, [Obj::scalar(value)], 0)], 0))
+    fn decl_with_params(name: Obj<LeanName>, value: Obj<IrExpr>, params: Obj<Array<IrParam>>) -> Obj {
+        let variable = Obj::<Nat>::small(0);
+        let ret = Obj::<IrFnBody>::ret(Obj::<IrArg>::var(variable.clone()));
+        let body = Obj::<IrFnBody>::vdecl(variable, Obj::<IrType>::uint64(), value, ret);
+        Obj::<IrDecl>::fdecl(name, params, Obj::<IrType>::uint64(), body, decl_info()).erase()
+    }
+
+    fn constant(n: Obj<LeanName>, value: usize) -> Obj {
+        decl(n, Obj::<IrExpr>::lit(Obj::<IrLitVal>::num_(Obj::<Nat>::small(value))))
     }
 
     #[test]
@@ -986,8 +1035,8 @@ mod tests {
         assert!(Sym::of(allowed.array_get(0)) == decl_name(decls[2]));
     }
 
-    fn call(n: &str, target: Obj) -> Obj {
-        decl(name(n), Obj::ctor(6, [target, Obj::array(std::iter::empty())], 0))
+    fn call(n: &str, target: Obj<LeanName>) -> Obj {
+        decl(name(n), Obj::<IrExpr>::fap(target, Obj::<Array<IrArg>>::array_of(std::iter::empty())))
     }
 
     fn compare_copies(a: &[Obj], b: &[Obj]) -> Option<Vec<(String, String)>> {
@@ -1005,22 +1054,22 @@ mod tests {
             .map(|pairs| pairs.into_iter().map(|(a, b)| (a.0.to_string(), b.0.to_string())).collect())
     }
 
-    fn unary_copy(n: &str, value: Obj) -> Obj {
-        let param = Obj::ctor(0, [Obj::scalar(1), Obj::scalar(4)], 1);
-        decl_with_params(name(n), value, Obj::array([param].into_iter()))
+    fn unary_copy(n: &str, value: Obj<IrExpr>) -> Obj {
+        let param = Obj::<IrParam>::new(Obj::<Nat>::small(1), false, Obj::<IrType>::uint64());
+        decl_with_params(name(n), value, Obj::<Array<IrParam>>::array_of([param].into_iter()))
     }
 
     fn call_copy(n: &str, target: &str) -> Obj {
-        let arg = Obj::ctor(0, [Obj::scalar(1)], 0);
-        unary_copy(n, Obj::ctor(6, [name(target), Obj::array([arg].into_iter())], 0))
+        let arg = Obj::<IrArg>::var(Obj::<Nat>::small(1));
+        unary_copy(n, Obj::<IrExpr>::fap(name(target), Obj::<Array<IrArg>>::array_of([arg].into_iter())))
     }
 
     fn copy_body(n: &str, literal: usize) -> Obj {
-        unary_copy(n, Obj::ctor(11, [Obj::ctor(0, [Obj::scalar(literal)], 0)], 0))
+        unary_copy(n, Obj::<IrExpr>::lit(Obj::<IrLitVal>::num_(Obj::<Nat>::small(literal))))
     }
 
     fn pap_copy(n: &str) -> Obj {
-        decl(name("value"), Obj::ctor(7, [name(n), Obj::array(std::iter::empty())], 0))
+        decl(name("value"), Obj::<IrExpr>::pap(name(n), Obj::<Array<IrArg>>::array_of(std::iter::empty())))
     }
 
     #[test]
@@ -1041,8 +1090,8 @@ mod tests {
     }
 
     fn capturing_pap_copy(caller: &str, callee: &str) -> Obj {
-        let arg = Obj::ctor(0, [Obj::scalar(1)], 0);
-        unary_copy(caller, Obj::ctor(7, [name(callee), Obj::array([arg].into_iter())], 0))
+        let arg = Obj::<IrArg>::var(Obj::<Nat>::small(1));
+        unary_copy(caller, Obj::<IrExpr>::pap(name(callee), Obj::<Array<IrArg>>::array_of([arg].into_iter())))
     }
 
     #[test]
@@ -1052,15 +1101,15 @@ mod tests {
         let eager = "g._elam_2._at_.h.spec_1";
         let a = [
             constant(name("f._lam_0"), 0),
-            decl(scoped.clone().erase(), Obj::ctor(6, [name("f._lam_0"), Obj::array(std::iter::empty())], 0)),
-            decl(boxed.clone().erase(), Obj::ctor(6, [scoped.erase(), Obj::array(std::iter::empty())], 0)),
+            decl(scoped.clone(), Obj::<IrExpr>::fap(name("f._lam_0"), Obj::<Array<IrArg>>::array_of(std::iter::empty()))),
+            decl(boxed.clone(), Obj::<IrExpr>::fap(scoped, Obj::<Array<IrArg>>::array_of(std::iter::empty()))),
         ];
         let b = [
-            call(eager, boxed.erase()), capturing_pap_copy("anotherHelper", eager),
+            call(eager, boxed), capturing_pap_copy("anotherHelper", eager),
             call("publicEntry", name("anotherHelper")), call("unrelated", name("publicEntry")),
         ];
         let empty = Obj::array(std::iter::empty());
-        let constants = Obj::array([name("publicEntry")].into_iter());
+        let constants = Obj::array([name("publicEntry").erase()].into_iter());
         let mut graph = executable::Forwarders::default();
         graph.module(0, empty.borrow(), a.iter().map(Obj::borrow), |_| [None; 2]);
         graph.module(1, constants.borrow(), b.iter().map(Obj::borrow), |_| [Some("ours"), Some("stock")]);
@@ -1141,25 +1190,37 @@ mod tests {
     }
 
     fn name_constant(n: &str, prefix: &str, suffix: usize, rc: Option<usize>) -> Obj {
-        let var = |i| Obj::ctor(0, [Obj::scalar(i)], 0);
-        let app = |f, args: [Obj; 2]| Obj::ctor(6, [name(f), Obj::array(args.into_iter())], 0);
-        let store = |i, ty, expr, body| Obj::ctor(0, [Obj::scalar(i), Obj::scalar(ty), expr, body], 0);
-        let lit = |kind, value| Obj::ctor(11, [Obj::ctor(kind, [value], 0)], 0);
-        let mut body = store(3, 8, app("Lean.Name.num._override", [var(1), var(2)]), Obj::ctor(10, [var(3)], 0));
+        let var = |i| Obj::<IrArg>::var(Obj::<Nat>::small(i));
+        let app = |f, args: [Obj<IrArg>; 2]| Obj::<IrExpr>::fap(name(f), Obj::<Array<IrArg>>::array_of(args.into_iter()));
+        let store = |i, ty, expr, body| Obj::<IrFnBody>::vdecl(Obj::<Nat>::small(i), ty, expr, body);
+        let mut body = store(3, Obj::<IrType>::tobject(), app("Lean.Name.num._override", [var(1), var(2)]), Obj::<IrFnBody>::ret(var(3)));
         if let Some(count) = rc {
-            body = Obj::ctor(6, [Obj::scalar(1), Obj::scalar(count), body], 2);
+            body = Obj::<IrFnBody>::inc(Obj::<Nat>::small(1), Obj::<Nat>::small(count), false, false, body);
         }
-        body = store(2, 12, lit(0, Obj::scalar(suffix)), body);
-        body = store(1, 8, app("Lean.Name.str._override", [var(4), var(0)]), body);
-        let anonymous = Obj::ctor(0, [name("Lean.Name.anonymous._impl"), Obj::scalar(0), Obj::scalar(0), Obj::scalar(0), Obj::scalar(0)], 0);
-        body = store(4, 12, Obj::ctor(0, [anonymous, Obj::array(std::iter::empty())], 0), body);
-        body = store(0, 7, lit(1, Obj::string(prefix)), body);
-        Obj::ctor(0, [name(n), Obj::array(std::iter::empty()), Obj::scalar(8), body, Obj::ctor(0, [Obj::scalar(0)], 0)], 0)
+        body = store(2, Obj::<IrType>::tagged(), Obj::<IrExpr>::lit(Obj::<IrLitVal>::num_(Obj::<Nat>::small(suffix))), body);
+        body = store(1, Obj::<IrType>::tobject(), app("Lean.Name.str._override", [var(4), var(0)]), body);
+        let anonymous = Obj::<IrCtorInfo>::new(
+            name("Lean.Name.anonymous._impl"),
+            Obj::<Nat>::small(0),
+            Obj::<Nat>::small(0),
+            Obj::<Nat>::small(0),
+            Obj::<Nat>::small(0),
+        );
+        body = store(4, Obj::<IrType>::tagged(), Obj::<IrExpr>::ctor_(anonymous, Obj::<Array<IrArg>>::array_of(std::iter::empty())), body);
+        body = store(0, Obj::<IrType>::object(), Obj::<IrExpr>::lit(Obj::<IrLitVal>::str_(Obj::<Str>::string_of(prefix))), body);
+        Obj::<IrDecl>::fdecl(
+            name(n),
+            Obj::<Array<IrParam>>::array_of(std::iter::empty()),
+            Obj::<IrType>::tobject(),
+            body,
+            decl_info(),
+        )
+        .erase()
     }
 
-    fn numeric_name(prefix: &str, suffix: usize) -> Obj {
+    fn numeric_name(prefix: &str, suffix: usize) -> Obj<LeanName> {
         let prefix = Obj::<LeanName>::str(Obj::<LeanName>::anonymous_impl(), Obj::<Str>::string_of(prefix));
-        Obj::<LeanName>::num(prefix, Obj::<Nat>::small(suffix)).erase()
+        Obj::<LeanName>::num(prefix, Obj::<Nat>::small(suffix))
     }
 
     fn compare(a: &[Obj], b: &[Obj]) -> Option<Vec<(String, String)>> {
@@ -1183,7 +1244,7 @@ mod tests {
         assert_eq!(compare(&ours, &stock), Some(vec![("f._closed_3".into(), "f._closed_1".into())]));
         assert_eq!(compare(&stock, &ours), Some(vec![("f._closed_1".into(), "f._closed_3".into())]));
         let imported = [name("g.match_1"), name("g.match_2"), name("g.match_1._redArg"), name("g.match_2._redArg")];
-        let [old, new, old_wrapper, new_wrapper] = imported.each_ref().map(|n| Sym::of(n.borrow()));
+        let [old, new, old_wrapper, new_wrapper] = imported.each_ref().map(|n| Sym(n.borrow()));
         let aliases = FxHashMap::from_iter([(old, new)]);
         assert!(same_import(new_wrapper, old_wrapper, &aliases));
         assert!(!same_import(old_wrapper, old_wrapper, &aliases));
@@ -1228,8 +1289,14 @@ mod tests {
     #[test]
     fn ir_renamed_inductive_constructor() {
         let make = |ctor: &str, index: usize| {
-            let info = Obj::ctor(0, [name(ctor), Obj::scalar(index), Obj::scalar(0), Obj::scalar(0), Obj::scalar(0)], 0);
-            decl(name("f"), Obj::ctor(0, [info, Obj::array(std::iter::empty())], 0))
+            let info = Obj::<IrCtorInfo>::new(
+                name(ctor),
+                Obj::<Nat>::small(index),
+                Obj::<Nat>::small(0),
+                Obj::<Nat>::small(0),
+                Obj::<Nat>::small(0),
+            );
+            decl(name("f"), Obj::<IrExpr>::ctor_(info, Obj::<Array<IrArg>>::array_of(std::iter::empty())))
         };
         let old_ctor = "Packet._hyg.1.mk";
         let new_ctor = "Packet._hyg.2.mk";
@@ -1239,7 +1306,7 @@ mod tests {
         let wrong_ctor = make("Packet._hyg.2.other", 0);
         let old_packet = name("Packet._hyg.1");
         let new_packet = name("Packet._hyg.2");
-        let aliases = FxHashMap::from_iter([(Sym::of(old_packet.borrow()), Sym::of(new_packet.borrow()))]);
+        let aliases = FxHashMap::from_iter([(Sym(old_packet.borrow()), Sym(new_packet.borrow()))]);
         let equal = |other: &Obj| {
             objects(other.borrow(), stock.borrow(), Role::Decl, false, &mut FxHashSet::default(), &mut |_, a, b| same_import(a, b, &aliases))
         };
@@ -1335,7 +1402,7 @@ mod tests {
         let new = [new[0].clone(), constant(name("_aux_ours.5"), 1)];
         assert!(compare(&new, &old).is_none());
 
-        let str_constant = |text| decl(name("readString"), Obj::ctor(11, [Obj::ctor(1, [Obj::string(text)], 0)], 0));
+        let str_constant = |text| decl(name("readString"), Obj::<IrExpr>::lit(Obj::<IrLitVal>::str_(Obj::<Str>::string_of(text))));
         assert!(compare(&[str_constant("_aux_ours.5")], &[str_constant("_aux_stock.9")]).is_none());
     }
 }

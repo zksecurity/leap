@@ -16,8 +16,9 @@ no equality of auxiliary numbering is asked. (Lake's log gives a message's start
 position message-deviations.tsv records for the module (module, line:column, reason; the orchestrator adds its rows)
 are left out on both sides; exact alternate message pairs in message-alternates.tsv (workspace, project, module, level,
 line:column, first, second, reason) match one-for-one only for that workspace and project pin from
-LEAP/inputs.txt (failing closed when unknown), at that exact severity, position and text. OUT gets one row per module: {module, messagesCompatible, firstMessageDifference}; a module
-STOCK has no row of is not compatible."""
+LEAP/inputs.txt (failing closed when unknown), at that exact severity, position and text. A module with a row for its workspace at
+another project pin alone is not compatible, whatever its messages: the row is to be renewed or removed when the pin moves. OUT gets
+one row per module: {module, messagesCompatible, firstMessageDifference}; a module STOCK has no row of is not compatible."""
 import json, re, sys
 from pathlib import Path
 
@@ -98,6 +99,13 @@ def alternates(path=Path(__file__).with_name('message-alternates.tsv')):
         )
     return out
 
+def outdated(alternate_rows, workspace, project, module):
+    """What is wrong with the rows `alternate_rows` has for `module` of `workspace`, none of them for the pin `project`; None if nothing is."""
+    pins = sorted(p for w, p, m in alternate_rows if (w, m) == (workspace, module))
+    if not project or not pins or project in pins:
+        return None
+    return f'message-alternates.tsv has {module} of {workspace} at {", ".join(pins)}, and the build is of {project}: renew or remove the row'
+
 def canonical(msgs):
     """`msgs` with each run of consecutive messages at one position sorted, which makes the run a multiset."""
     out, run = [], []
@@ -169,6 +177,7 @@ def compare(stock_file, leap, out):
             pairs = alt_map.get((workspace, project, module), ()) if workspace and project else ()
             diff = difference(theirs[module], ours, deviated.get(module, set()), pairs) if module in theirs \
                 else 'stock has no messages of the module'
+            diff = outdated(alt_map, workspace, project, module) or diff
             f.write(json.dumps({'module': module, 'messagesCompatible': diff is None, 'firstMessageDifference': diff}) + '\n')
 
 if __name__ == '__main__':

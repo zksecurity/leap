@@ -8,6 +8,7 @@
 //!   the nodes, those of the proof nodes after them, at the section's end.
 //! - Each constant, `WfEqnInfo`, and `StructuralEqnInfo` has an O(1) offset for on-demand decoding in a lane.
 use crate::env::{Block, Const, Env, Hints, Kind, LazyExpr, RecRule, Store, StructuralEqnInfo, WfEqnInfo};
+use crate::expr_table::ExprTable;
 use crate::expr::{E, Expr, KV, KVal, Node, ProjIndex, T_APP, T_LAM, T_LET, T_PI};
 use crate::level::{LNode, Level, LevelStore, Levels};
 use crate::name::{Name, Part};
@@ -202,8 +203,10 @@ struct Writer<'a> {
     kv_offsets: Vec<u32>,
     kv_bytes: Vec<u8>,
 
-    expr_map: FxHashMap<Expr, u32>,
-    nodes: Vec<Node>,
+    expr_map: ExprTable,
+    /// The terms' records, packed, and the pairs of words of what doesn't fit in them.
+    nodes: Vec<Words>,
+    pairs: Vec<Words>,
     name_chain: Vec<Name>,
     level_stack: Vec<(Level, bool)>,
     expr_stack: Vec<(Expr, bool)>,
@@ -233,8 +236,9 @@ impl<'a> Writer<'a> {
             kv_map: FxHashMap::default(),
             kv_offsets: Vec::new(),
             kv_bytes: Vec::new(),
-            expr_map: FxHashMap::with_capacity_and_hasher(expr_cap, Default::default()),
+            expr_map: ExprTable::new(st),
             nodes: Vec::with_capacity(expr_cap),
+            pairs: Vec::new(),
             name_chain: Vec::with_capacity(16),
             level_stack: Vec::with_capacity(16),
             expr_stack: Vec::with_capacity(256),
@@ -421,13 +425,13 @@ impl<'a> Writer<'a> {
     }
 
     fn expr(&mut self, e: Expr) -> u32 {
-        if let Some(&local) = self.expr_map.get(&e) {
+        if let Some(local) = self.expr_map.get(e) {
             return local;
         }
         self.expr_stack.clear();
         self.expr_stack.push((e, false));
         while let Some((x, ready)) = self.expr_stack.pop() {
-            if self.expr_map.contains_key(&x) {
+            if self.expr_map.get(x).is_some() {
                 continue;
             }
             let node = self.st.ex.get(x);
@@ -460,6 +464,7 @@ impl<'a> Writer<'a> {
                     _ => {}
                 }
             }
+            let child = |w: &Self, e: Expr| Expr(w.expr_map.get(e).expect("a term's parts come before it"));
             let local_e = match node {
                 E::BVar(i) => E::BVar(i),
                 E::Nat(k) => E::Nat(k),
@@ -467,26 +472,27 @@ impl<'a> Writer<'a> {
                 E::Str(i) => E::Str(self.str_lit(i)),
                 E::Sort(l) => E::Sort(Level(self.level(l))),
                 E::Const(n, us) => E::Const(Name(self.name(n)), Levels(self.level_list(us))),
-                E::App(f, a) => E::App(Expr(self.expr_map[&f]), Expr(self.expr_map[&a])),
-                E::Lam(n, bi, t, b) => E::Lam(Name(self.name(n)), bi, Expr(self.expr_map[&t]), Expr(self.expr_map[&b])),
-                E::Pi(n, bi, t, b) => E::Pi(Name(self.name(n)), bi, Expr(self.expr_map[&t]), Expr(self.expr_map[&b])),
-                E::Let(n, t, v, b, nd) => E::Let(Name(self.name(n)), Expr(self.expr_map[&t]), Expr(self.expr_map[&v]), Expr(self.expr_map[&b]), nd),
+                E::App(f, a) => E::App(child(self, f), child(self, a)),
+                E::Lam(n, bi, t, b) => E::Lam(Name(self.name(n)), bi, child(self, t), child(self, b)),
+                E::Pi(n, bi, t, b) => E::Pi(Name(self.name(n)), bi, child(self, t), child(self, b)),
+                E::Let(n, t, v, b, nd) => E::Let(Name(self.name(n)), child(self, t), child(self, v), child(self, b), nd),
                 E::Proj(s, idx, y) => {
                     let s = Name(self.name(s));
                     let idx = match idx {
                         ProjIndex::Small(i) => ProjIndex::Small(i),
                         ProjIndex::Big(i) => ProjIndex::Big(self.bignat(i)),
                     };
-                    E::Proj(s, idx, Expr(self.expr_map[&y]))
+                    E::Proj(s, idx, child(self, y))
                 }
-                E::MData(kv, y) => E::MData(KV(self.kv(kv)), Expr(self.expr_map[&y])),
+                E::MData(kv, y) => E::MData(KV(self.kv(kv)), child(self, y)),
                 E::FVar(_) | E::MVar(_) => panic!("a module's output mentions a free variable or a metavariable"),
             };
             let local = u32::try_from(self.nodes.len()).expect("local node count");
-            self.nodes.push(Node::of(local_e));
+            let words = pack_node(&Node::of(local_e), &mut self.pairs);
+            self.nodes.push(words);
             self.expr_map.insert(x, local);
         }
-        self.expr_map[&e]
+        self.expr_map.get(e).expect("the term was written")
     }
 }
 
@@ -648,6 +654,7 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
     }
 
     let num_non_proof_nodes = u32::try_from(w.nodes.len()).expect("node count");
+    let num_non_proof_pairs = w.pairs.len();
 
     // Pass 2: theorem proof values (exclusively proof-only nodes land at indices >= num_non_proof_nodes).
     let mut const_records = Vec::new();
@@ -721,7 +728,7 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
         }
     }
 
-    // No more expressions to intern. Release the index before allocating the output copy of the nodes.
+    // No more expressions to intern. Release the index before allocating the output.
     drop(w.expr_map);
     let mut out = vec![0u8; HEADER_LEN];
     let emit = |out: &mut Vec<u8>, align: usize, data: &[u8]| -> u32 {
@@ -772,13 +779,7 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
     let start = off_pools as usize;
     out[start..start + 24].copy_from_slice(bytemuck::cast_slice(&psub));
 
-    let (non_proof, proof) = w.nodes.split_at(num_non_proof_nodes as usize);
-    let mut pairs = Vec::new();
-    let mut nodes: Vec<Words> = Vec::with_capacity(w.nodes.len());
-    nodes.extend(non_proof.iter().map(|n| pack_node(n, &mut pairs)));
-    let num_non_proof_pairs = pairs.len();
-    nodes.extend(proof.iter().map(|n| pack_node(n, &mut pairs)));
-    drop(std::mem::take(&mut w.nodes));
+    let (nodes, pairs) = (w.nodes, w.pairs);
     let num_nodes = nodes.len() as u32;
     let off_pairs = emit(&mut out, 4, bytemuck::cast_slice(&pairs[..num_non_proof_pairs]));
     let off_packed_nodes = emit(&mut out, 4, bytemuck::cast_slice(&nodes));

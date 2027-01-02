@@ -134,6 +134,11 @@ impl NativeFn {
     pub(crate) fn direct(self) -> u64 {
         self.direct as u64
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(adapter: Adapter) -> Self {
+        Self { direct: std::ptr::null(), adapter }
+    }
 }
 
 pub type Adapter = unsafe extern "C" fn(*mut NativeCtx, *const (), *const u64) -> u64;
@@ -247,8 +252,7 @@ pub(crate) fn encode_name_into(mut n: Ref<'_, crate::views::Name>, out: &mut Vec
                 n = x.pre();
             }
             NameView::Num(x) => {
-                let k = x.i().small().map_or(u64::MAX, |v| v as u64);
-                cs.push(crate::name::Comp::Num(k));
+                cs.push(crate::name::Comp::Num(crate::name::num_component(x.i())));
                 n = x.pre();
             }
         }
@@ -707,9 +711,10 @@ impl PrimDesc {
 impl Module {
     /// The object at `offset` in the module's IR image, which stays mapped while its native code is loaded.
     pub(super) fn image_object(&self, offset: usize) -> Ref<'_> {
-        assert!(self.begin != 0, "a module compiled from an image");
+        let begin = self.begin.get();
+        assert!(begin != 0, "a module compiled from an image");
         // SAFETY: an offset the module's code or descriptor gives into the image its native code was compiled from.
-        unsafe { Ref::from_word((self.begin + offset) as u64) }
+        unsafe { Ref::from_word((begin + offset) as u64) }
     }
 }
 
@@ -846,9 +851,9 @@ pub(super) unsafe extern "C" fn n_first<H: Host>(ctx: *mut NativeCtx, slot: *mut
         let f = slot_fun(rt, slot, name);
         (rt, f)
     };
-    let fun = &rt.fns[f as usize];
-    if fun.kind.is_prim() {
-        if fun.head.as_ref().is_some_and(|h| h.is_extern()) {
+    let (_, is_extern, is_prim, is_missing) = rt.fns.quick_slot_meta(f as usize);
+    if is_prim {
+        if is_extern && !is_missing {
             rt.externs_reached.insert(f);
         }
         rt.mark_prim_slot(slot as usize);

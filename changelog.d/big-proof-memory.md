@@ -1,0 +1,1 @@
+- Modules with very large proofs take less memory to build: what the elaborator no longer needs goes back to the system before the kernel checks the proofs, and it needs about a fifth less while it writes the module's files ([#1851](https://github.com/zksecurity/leap/issues/1851)).

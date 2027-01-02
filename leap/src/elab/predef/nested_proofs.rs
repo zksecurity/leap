@@ -91,7 +91,7 @@ impl<C: Core> Elab<C> {
             return Ok(false);
         }
         let (f, args) = self.m.st_ref().app_args(e);
-        let nested = self.m.n("Grind.nestedProof");
+        let nested = self.m.n("Lean.Grind.nestedProof");
         if self.m.st_ref().const_name(f) == Some(nested) {
             return Ok(false);
         }

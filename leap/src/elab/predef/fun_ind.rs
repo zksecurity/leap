@@ -742,7 +742,8 @@ impl<C: Core> Elab<C> {
         }
         let parent = names.prefix(name);
         let c = self.m.find(parent)?;
-        if c.unsafe_ || !matches!(c.kind, Kind::Def { .. }) {
+        // `Environment.isSafeDefinition`: an axiom in the exported view if its body isn't exposed.
+        if c.unsafe_ || !matches!(c.kind, Kind::Def { .. }) || (self.exporting() && !self.has_exposed_body(parent)) {
             return None;
         }
         let unfolding = suffix.ends_with("_unfolding");
@@ -1040,12 +1041,12 @@ impl<C: Core> Elab<C> {
     fn try_clear_many(&mut self, g: u32, xs: &[u32]) -> u32 {
         self.goal_type(g);
         let order = self.m.ctx_fvars(self.m.lctx());
-        let mut xs: Vec<u32> = xs.iter().copied().filter(|x| order.contains(x)).collect();
-        xs.sort_by_key(|x| order.iter().position(|y| y == x));
-        xs.dedup();
+        let mut places: Vec<usize> = xs.iter().filter_map(|&x| self.m.st_ref().fvar_pos(&order, x)).collect();
+        places.sort_unstable();
+        places.dedup();
         let mut g = g;
-        for &x in xs.iter().rev() {
-            g = self.try_clear(g, x);
+        for &i in places.iter().rev() {
+            g = self.try_clear(g, order[i]);
         }
         g
     }
@@ -1509,7 +1510,7 @@ impl<C: Core> Elab<C> {
     /// The position of `x` in the local context of goal `g` (Lean's `LocalDecl.index`).
     fn ctx_index(&mut self, g: u32, x: u32) -> usize {
         let lctx = self.m.mdecl(g).lctx;
-        self.m.ctx_fvars(lctx).iter().position(|&y| y == x).expect("the motive in the goal's context")
+        self.m.st_ref().fvar_pos(&self.m.ctx_fvars(lctx), x).expect("the motive in the goal's context")
     }
 
     /// Lean's `cleanupAfter`: equations after the motive substituted, unused `let`s after it cleared; locals with

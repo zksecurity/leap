@@ -56,9 +56,8 @@ impl Kept {
             return None;
         }
         let im = &rt.host.im;
-        let (reg_path, reg_key) = im.registration_cache.as_ref()?;
-        let own = reg_path.parent()?;
-        let set = own.file_name()?;
+        let reg = im.registration_cache.as_ref()?;
+        let set = &reg.dir_name;
         let dir_key = rt.directory_key()?;
 
         let active = lean_rt::patches::active();
@@ -68,7 +67,7 @@ impl Kept {
         h.update(active.version.as_bytes()).update(b"\0");
         h.update(active.githash.as_bytes()).update(b"\0");
         h.update(dir_key.as_bytes());
-        h.update(reg_key.as_bytes());
+        h.update(reg.identity.as_bytes());
         h.update(&(leap_sys::mmap::page_size() as u64).to_le_bytes());
         h.update(&(BASE as u64).to_le_bytes());
         h.update(&(runs.len() as u64).to_le_bytes());
@@ -77,12 +76,9 @@ impl Kept {
         }
         let file = format!("initialized-{}.bin", &h.finalize().to_hex()[..32]);
 
-        let (read_dirs, write_dir) = kept_read_write_dirs(
-            super::cache_base_dir().as_deref(),
-            own,
-            set,
-            &crate::build::cache::bundled_startup_roots(),
-        );
+        let startup = super::TrustedCacheDirs::startup();
+        let read_dirs = startup.read_dirs.iter().map(|root| root.join(set)).collect();
+        let write_dir = reg.write_path.as_deref().and_then(|p| p.parent().map(Path::to_path_buf));
         Some(Self { read_dirs, write_dir, file })
     }
 
@@ -148,7 +144,7 @@ impl Kept {
     /// Run initializers cold, recording and atomically persisting a kept image into `self.write_dir`
     /// when writable.
     pub(super) fn run_and_save<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> Vec<String> {
-        let Some(write_dir) = self.write_dir.as_deref() else {
+        let Some(write_dir) = self.write_dir.as_deref().filter(|_| !crate::build::output::skip_cache_writes()) else {
             return rt.run_inits();
         };
         let log = std::env::var_os("LEAP_LOG_STARTUP").is_some();
@@ -190,29 +186,6 @@ impl Kept {
     }
 }
 
-/// Compute trusted `(read_dirs, write_dir)` for a kept-initializer image: in an isolated run
-/// (`cache_base.is_some()`), read only from the immutable home cache and bundled startup roots and
-/// never read or write the project-writable run cache.
-fn kept_read_write_dirs(
-    cache_base: Option<&Path>,
-    own: &Path,
-    set: &std::ffi::OsStr,
-    bundled_roots: &[PathBuf],
-) -> (Vec<PathBuf>, Option<PathBuf>) {
-    let (mut read_dirs, write_dir) = if let Some(base) = cache_base {
-        (vec![base.join("startup").join(set)], None)
-    } else {
-        (vec![own.to_owned()], Some(own.to_owned()))
-    };
-    for root in bundled_roots {
-        let dir = root.join(set);
-        if !read_dirs.contains(&dir) {
-            read_dirs.push(dir);
-        }
-    }
-    (read_dirs, write_dir)
-}
-
 /// Retain `keep` plus up to `MAX_KEPT_IMAGES - 1` most-recently-used `initialized-*.bin` variants in `dir`.
 fn prune_old_images(dir: &Path, keep: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -243,23 +216,6 @@ fn prune_old_images(dir: &Path, keep: &str) {
 mod tests {
     use super::*;
     use crate::elab::lean_meta::{load_images_with_names, load_rt, runtime_search_path};
-
-    #[test]
-    fn kept_read_write_dirs_excludes_run_cache_in_isolated_runs() {
-        let home = PathBuf::from("/tmp/home/.cache/leap");
-        let run_own = PathBuf::from("/tmp/ws/.lake/leap/run-cache/startup/abc123");
-        let bundled = vec![PathBuf::from("/tmp/dist/programs/startup")];
-        let set = std::ffi::OsStr::new("abc123");
-
-        let (ro_read, ro_write) = kept_read_write_dirs(Some(&home), &run_own, set, &bundled);
-        assert_eq!(ro_read, vec![home.join("startup/abc123"), PathBuf::from("/tmp/dist/programs/startup/abc123")]);
-        assert!(!ro_read.contains(&run_own));
-        assert!(ro_write.is_none());
-
-        let (rw_read, rw_write) = kept_read_write_dirs(None, &home.join("startup/abc123"), set, &bundled);
-        assert_eq!(rw_read, vec![home.join("startup/abc123"), PathBuf::from("/tmp/dist/programs/startup/abc123")]);
-        assert_eq!(rw_write, Some(home.join("startup/abc123")));
-    }
 
     #[test]
     fn prune_old_images_retains_lru_variants_and_keep() {

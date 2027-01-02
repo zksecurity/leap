@@ -618,7 +618,7 @@ pub struct ZetaTrackSaved {
     entry_trail: usize,
     entry_undo: u64,
     caches: Box<inst::Caches>,
-    transient: FxHashMap<defeq::DefEqKey, defeq::Verdict>,
+    transient: FxHashMap<defeq::DefEqKey, defeq::Answer>,
     memo: WhnfMemo,
     infer_memo: InferMemo,
     synth: synth::Answers,
@@ -645,7 +645,7 @@ pub struct ZetaSaved {
     /// The enclosing frame's caches when not stashed in `config_stash`.
     held: Option<(Box<inst::Caches>, WhnfMemo)>,
     /// The transient defeq cache, set aside while a nonempty `zetaDeltaSet` runs on fresh caches.
-    transient: Option<FxHashMap<defeq::DefEqKey, defeq::Verdict>>,
+    transient: Option<FxHashMap<defeq::DefEqKey, defeq::Answer>>,
 }
 
 /// The caches of the other `eta_struct` setting, which `exit_eta_struct` brings back.
@@ -1629,6 +1629,7 @@ pub struct TaskRegisters {
     config_stash: [Option<(Box<inst::Caches>, WhnfMemo)>; 8],
     zeta_tracked: Option<ZetaTracking>,
     whnf_let_mvar: bool,
+    defeq_elsewhere: bool,
     infer_dep_mvar: bool,
     infer_dep_alias: bool,
     cache_infer_type: bool,
@@ -1652,7 +1653,7 @@ pub struct TaskRegisters {
 /// The caches valid under a task's settings that depend on them.
 pub struct TaskCaches {
     caches: Box<inst::Caches>,
-    transient: FxHashMap<defeq::DefEqKey, defeq::Verdict>,
+    transient: FxHashMap<defeq::DefEqKey, defeq::Answer>,
     whnf_memo: WhnfMemo,
     infer_memo: InferMemo,
 }
@@ -1887,6 +1888,9 @@ pub struct Meta {
     /// then holds only while no assignment changes. Every cache keyed on metavariable-free terms must respect it, as
     /// a let variable reaches a later assignment through its value.
     whnf_let_mvar: bool,
+    /// Whether the running comparison used an answer found elsewhere ([`defeq::Found`]), as Lean's caches within one
+    /// `isDefEq` have them: its result then needn't be what this state gives.
+    defeq_elsewhere: bool,
     infer_dep_mvar: bool,
     infer_dep_alias: bool,
     /// `Meta.Context.cacheInferType`, including inference nested in reduction and unification.
@@ -2283,6 +2287,7 @@ impl Meta {
             zeta_tracked: None,
             next_zeta_tracking_id: 0,
             whnf_let_mvar: false,
+            defeq_elsewhere: false,
             infer_dep_mvar: false,
             infer_dep_alias: false,
             cache_infer_type: true,
@@ -2414,11 +2419,20 @@ impl Meta {
 
     /// Forget everything about the previous declaration.
     pub fn reset(&mut self) {
-        self.checkpoint_tables.take();
         self.lasting_persist();
-        self.reduction_diagnostics = Default::default();
         self.aux.clear();
         self.set_opts(self.project_opts);
+        self.reset_command_variables();
+        self.st.ex.rewind();
+        self.st.lv.rewind();
+    }
+
+    /// Reset metavariables, local contexts, trails, and reduction caches without rewinding `st.ex`/`st.lv`
+    /// or clearing `aux`/`opts`. Used between top-level commands in an active import-root `processCommands`
+    /// session when no Lean `MetavarContext` or open local handle survives.
+    pub fn reset_command_variables(&mut self) {
+        self.checkpoint_tables.take();
+        self.reduction_diagnostics = Default::default();
         self.fvars.truncate(1);
         if self.fvars.capacity().saturating_mul(std::mem::size_of::<FVarDecl>()) > 256 << 10 { self.fvars.shrink_to_fit(); }
         self.st.clear_fvar_aliases();
@@ -2492,8 +2506,6 @@ impl Meta {
         self.fvbound.clear();
         self.lazy_lets.clear();
         self.lazy_let_xs.clear();
-        self.st.ex.rewind();
-        self.st.lv.rewind();
     }
 
     /// `reset` of a declaration's settings only, its terms, contexts and metavariables kept (a declaration of a
@@ -3655,14 +3667,12 @@ impl Meta {
     }
     /// The local instances of a context, newest first.
     pub fn ctx_insts(&self, c: Ctx) -> Vec<u32> {
-        let mut v = Vec::new();
-        let mut n = self.ctx_nodes[c.0 as usize].last_inst;
-        while n.0 != 0 {
-            let node = self.ctx_nodes[n.0 as usize];
-            v.push(node.fvar);
-            n = self.ctx_nodes[node.prev.0 as usize].last_inst;
-        }
-        v
+        std::iter::successors(self.ctx_last_inst(c), |&(_, _, before)| self.ctx_last_inst(before)).map(|(_, x, _)| x).collect()
+    }
+    pub fn ctx_last_inst(&self, c: Ctx) -> Option<(Ctx, u32, Ctx)> {
+        let n = self.ctx_nodes[c.0 as usize].last_inst;
+        let node = self.ctx_nodes[n.0 as usize];
+        (n.0 != 0).then_some((n, node.fvar, node.prev))
     }
     /// A context with the same local declarations (names, binder infos, order, and scoping) as `c`,
     /// but with its local-instance chain (`last_inst`) restricted to fvars whose root is in `allowed_roots`.
@@ -3813,7 +3823,7 @@ impl Meta {
         while let Some(e) = todo.pop() {
             if (!self.st.has_fvar(e) && !self.st.has_mvar(e)) || !seen.insert(e) { continue; }
             match self.st.get(e) {
-                E::FVar(x) if !self.ctx_contains(lctx, x) => return false,
+                E::FVar(x) if self.local_fvar(lctx, x).is_none() => return false,
                 E::MVar(m) if !self.is_sub_prefix(self.mdecl(m).lctx, lctx, &[]) => {
                     let Some(value) = self.assignment(m) else { return false };
                     todo.push(value);
@@ -3834,7 +3844,8 @@ impl Meta {
             if self.is_sub_prefix(context, self.lctx, &[]) { return Ok(self.st.mvar(m)); }
             if let Some(value) = self.assignment(m) {
                 let value = self.instantiate_mvars(value);
-                if self.well_formed_in(value, self.lctx) { return Ok(value); }
+                // Its variables by their declarations here, as the value can name them by others.
+                if self.well_formed_in(value, self.lctx) { return Ok(self.fvars_in_context(self.lctx, value)); }
                 let value = crate::pp::pp(self, value, 8);
                 return err(format!("synthetic hole has already been defined and assigned to value incompatible with the current context\n  {value}"));
             }
@@ -5003,7 +5014,7 @@ impl Meta {
         self.snap_path.1.push((snap.clone(), self.trail.len()));
     }
     /// The registers of a task that starts now: the settings of the running one, whose caches it shares, outside the
-    /// native scopes running (zeta tracking, a custom unfolding predicate on the running caller's objects).
+    /// native scopes running (a comparison, zeta tracking, a custom unfolding predicate on the running caller's objects).
     pub fn new_task_registers(&self) -> TaskRegisters {
         TaskRegisters {
             lctx: self.lctx,
@@ -5017,6 +5028,7 @@ impl Meta {
             config_stash: [const { None }; 8],
             zeta_tracked: None,
             whnf_let_mvar: self.whnf_let_mvar,
+            defeq_elsewhere: false,
             infer_dep_mvar: self.infer_dep_mvar,
             infer_dep_alias: self.infer_dep_alias,
             cache_infer_type: self.cache_infer_type,
@@ -5029,7 +5041,7 @@ impl Meta {
             cfg: self.cfg,
             opts: self.opts,
             hb: Heartbeats { core_init: self.hb.core_init, synth_init: self.hb.synth_init, timeout: None, units: crate::units::cost(), remainder: 0 },
-            defeq_depth: self.defeq_depth,
+            defeq_depth: 0,
             recursion_depth: self.recursion_depth,
             track: self.track,
             exporting: self.exporting,
@@ -5042,7 +5054,7 @@ impl Meta {
         use std::mem::swap;
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(swap(&mut self.$f, &mut r.$f);)* } }
         fields!(lctx, depth, native_mctx_scopes, level_assign_depth, transparency, eta_struct, zeta_delta, zeta_delta_set,
-            config_stash, zeta_tracked, whnf_let_mvar, infer_dep_mvar, infer_dep_alias, cache_infer_type, reduction_diagnostics, at_matcher, can_unfold_custom, can_unfold_id, lean_fresh,
+            config_stash, zeta_tracked, whnf_let_mvar, defeq_elsewhere, infer_dep_mvar, infer_dep_alias, cache_infer_type, reduction_diagnostics, at_matcher, can_unfold_custom, can_unfold_id, lean_fresh,
             mvars_to_abstract, cfg, opts, hb, defeq_depth, recursion_depth, track, exporting);
         swap(&mut self.synth.pending_depth, &mut r.synth_pending_depth);
     }
@@ -6737,6 +6749,35 @@ mod fvars_in_context_incremental_tests {
         assert_eq!(m.fvars_in_context(ctx1_alt2, x1_alt), x1_alt2);
         assert_eq!(m.fvars_in_context(ctx3, x1_alt2), x1);
         m.lctx = m_saved;
+    }
+
+    /// The value of a named hole is well formed where all its variables are declared, also by another declaration, which it
+    /// then names.
+    #[test]
+    fn a_synthetic_hole_is_reused_in_a_context_that_declares_its_variables_again() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let prop = m.st.prop();
+        let [x, y, hole] = ["x", "y", "hole"].map(|n| m.n(n));
+        let x = m.push_local(x, prop, None, BI::Default, false);
+        let y = m.push_local(y, prop, None, BI::Default, false);
+        let original = m.lctx;
+        let value_of = |m: &mut Meta, value: Expr| {
+            let here = m.lctx;
+            m.lctx = original;
+            let first = m.synthetic_hole(hole, Some(prop)).unwrap();
+            let E::MVar(id) = m.st.get(first) else { unreachable!() };
+            m.assign(id, value);
+            m.lctx = here;
+            let reused = m.synthetic_hole(hole, Some(prop));
+            reused.map(|e| m.instantiate_mvars(e))
+        };
+        m.lctx = Ctx(0);
+        let id = m.fvar_id(x);
+        let again = m.push_local_alias(original, id, prop, None, false);
+        let saved = m.save();
+        assert_eq!(value_of(&mut m, x).unwrap(), again);
+        m.restore(saved);
+        assert!(value_of(&mut m, y).is_err(), "`y` isn't in the context");
     }
 
     /// Contexts on sibling branches of one prefix, each with its own declarations of the same variables, read in

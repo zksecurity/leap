@@ -20,12 +20,13 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::hash::BuildHasher as _;
 
-/// A module's IR image as the runtime loaded it.
+/// A module's IR image as the runtime loaded it (`begin`/`size` may be `0` when deferred).
 pub struct PreparedImage {
     pub name: String,
     pub begin: usize,
     pub size: usize,
     pub hash: [u8; 32],
+    pub module_idx: Option<usize>,
 }
 
 /// A function's prepared code, its images and callees by index in its file's tables.
@@ -138,9 +139,9 @@ impl File {
 /// A module's file as the process uses it, backed directly by the raw file bytes without per-entry copies.
 struct Loaded {
     raw: Vec<u8>,
-    /// Where each of the file's images is mapped (`None` for one this process has not loaded); `None` when one of them is
-    /// loaded with another hash than the file's.
-    begins: Option<Vec<Option<usize>>>,
+    /// Index into `Store::images` for each of the file's images (`None` for one this process has not loaded);
+    /// `None` when one of them is loaded with another hash than the file's.
+    image_indices: Option<Vec<Option<u32>>>,
     names: Vec<(u32, u32)>,
     /// The function ids of `names`, once resolved.
     fids: Vec<u32>,
@@ -176,31 +177,31 @@ fn find_image_by_name(by_name: &hashbrown::HashTable<u32>, images: &[PreparedIma
 
 impl Loaded {
     fn empty() -> Self {
-        Self { raw: Vec::new(), begins: Some(Vec::new()), names: Vec::new(), fids: Vec::new(), entries: Vec::new() }
+        Self { raw: Vec::new(), image_indices: Some(Vec::new()), names: Vec::new(), fids: Vec::new(), entries: Vec::new() }
     }
 
     fn parse(raw: Vec<u8>, by_name: &hashbrown::HashTable<u32>, images: &[PreparedImage]) -> Option<Self> {
         if raw.get(..4) != Some(FILE_MAGIC.as_slice()) { return None; }
         let mut pos = 4;
         let n_images = read_u32(&raw, &mut pos)? as usize;
-        let mut begins_ok = true;
-        let mut begins = Vec::with_capacity(n_images.min(4096));
+        let mut hashes_ok = true;
+        let mut image_indices = Vec::with_capacity(n_images.min(4096));
         for _ in 0..n_images {
             let (s, e) = read_range(&raw, &mut pos)?;
             let name = std::str::from_utf8(&raw[s as usize..e as usize]).ok()?;
             let h_end = pos.checked_add(32)?;
             let hash = raw.get(pos..h_end)?;
             pos = h_end;
-            if begins_ok {
+            if hashes_ok {
                 match find_image_by_name(by_name, images, name) {
-                    None => begins.push(None),
-                    Some(j) if images[j as usize].hash == hash => begins.push(Some(images[j as usize].begin)),
-                    Some(_) => begins_ok = false,
+                    None => image_indices.push(None),
+                    Some(j) if images[j as usize].hash == hash => image_indices.push(Some(j)),
+                    Some(_) => hashes_ok = false,
                 }
             }
         }
-        if !begins_ok {
-            return Some(Self { raw: Vec::new(), begins: None, names: Vec::new(), fids: Vec::new(), entries: Vec::new() });
+        if !hashes_ok {
+            return Some(Self { raw: Vec::new(), image_indices: None, names: Vec::new(), fids: Vec::new(), entries: Vec::new() });
         }
         let n_names = read_u32(&raw, &mut pos)? as usize;
         let mut names = Vec::with_capacity(n_names.min(65536));
@@ -216,7 +217,7 @@ impl Loaded {
         }
         if pos != raw.len() { return None; }
         let fids = vec![UNRESOLVED; names.len()];
-        Some(Self { raw, begins: Some(begins), names, fids, entries })
+        Some(Self { raw, image_indices: Some(image_indices), names, fids, entries })
     }
 }
 
@@ -233,10 +234,19 @@ struct Pending {
 const MAX_OPEN_PREP_FILES: usize = 16;
 
 pub(crate) struct Store {
-    dir: std::path::PathBuf,
+    read_dirs: Vec<std::path::PathBuf>,
+    write_dir: Option<std::path::PathBuf>,
     fingerprint: [u8; 32],
-    /// The loaded images, by address.
+    /// The loaded images.
     images: Vec<PreparedImage>,
+    /// Index into `images` by `Images` module index (`u32::MAX` = absent).
+    by_module: Vec<u32>,
+    /// Sorted `(begin, end, img_idx)` for currently mapped images, updated incrementally via `ir_cursor`.
+    by_addr: Vec<(usize, usize, u32)>,
+    /// Whether `by_addr` has been seeded with eagerly mapped images.
+    by_addr_seeded: bool,
+    /// Cursor into `Images::ir_mapped_since` for O(newly mapped IRs) updates.
+    ir_cursor: usize,
     /// Populated lazily on the first prepared-file load; indexes `images` by name without cloning module names.
     by_name: Option<hashbrown::HashTable<u32>>,
     /// Reusable buffer for encoding lookup function names without per-call heap allocations.
@@ -257,23 +267,90 @@ fn hex(b: &[u8]) -> String {
 }
 
 impl Store {
-    fn image_of(&self, a: usize) -> Option<u32> {
-        let i = self.images.partition_point(|m| m.begin <= a);
-        let m = self.images.get(i.checked_sub(1)?)?;
-        (a < m.begin + m.size).then_some(i as u32 - 1)
+    fn sync_mapped_ranges(&mut self, im: Option<&crate::images::Images>) {
+        if !self.by_addr_seeded {
+            self.by_addr.clear();
+            for (idx, m) in self.images.iter_mut().enumerate() {
+                if m.size == 0
+                    && let Some(im) = im
+                    && let Some(mod_idx) = m.module_idx
+                    && let Some(r) = im.modules().get(mod_idx).and_then(|im_m| im_m.mapped_ir())
+                {
+                    m.begin = r.begin;
+                    m.size = r.size;
+                }
+                if m.size > 0 {
+                    self.by_addr.push((m.begin, m.begin.saturating_add(m.size), idx as u32));
+                }
+            }
+            self.by_addr.sort_unstable_by_key(|&(b, _, _)| b);
+            self.ir_cursor = im.map_or(0, crate::images::Images::ir_logged);
+            self.by_addr_seeded = true;
+            return;
+        }
+        let Some(im) = im else { return };
+        if im.ir_logged() == self.ir_cursor {
+            return;
+        }
+        let mut newly = Vec::new();
+        self.ir_cursor = im.ir_mapped_since(self.ir_cursor, &mut newly);
+        let mut batch = Vec::new();
+        for (begin, end, mod_idx) in newly {
+            if let Some(&idx) = self.by_module.get(mod_idx)
+                && idx != u32::MAX
+            {
+                let m = &mut self.images[idx as usize];
+                if m.size == 0 {
+                    m.begin = begin;
+                    m.size = end.saturating_sub(begin);
+                    batch.push((begin, end, idx));
+                }
+            }
+        }
+        if batch.len() <= 8 {
+            for item in batch {
+                let pos = self.by_addr.partition_point(|&(b, _, _)| b < item.0);
+                self.by_addr.insert(pos, item);
+            }
+        } else {
+            self.by_addr.extend(batch);
+            self.by_addr.sort_unstable_by_key(|&(b, _, _)| b);
+        }
     }
 
-    fn path(&self, i: u32) -> std::path::PathBuf {
+    fn image_of(&self, a: usize) -> Option<u32> {
+        let i = self.by_addr.partition_point(|&(b, _, _)| b <= a);
+        let &(_, end, idx) = self.by_addr.get(i.checked_sub(1)?)?;
+        (a < end).then_some(idx)
+    }
+
+    fn image_begin(&mut self, j: u32, im: Option<&crate::images::Images>) -> Option<usize> {
+        let m = &mut self.images[j as usize];
+        if m.size > 0 {
+            return Some(m.begin);
+        }
+        let mod_idx = m.module_idx?;
+        let r = im?.ir(mod_idx);
+        m.begin = r.begin;
+        m.size = r.size;
+        Some(r.begin)
+    }
+
+    fn file_name(&self, i: u32) -> String {
         let m = &self.images[i as usize];
         let mut h = blake3::Hasher::new();
         h.update(&self.fingerprint);
         h.update(m.name.as_bytes());
         h.update(&m.hash);
-        self.dir.join(format!("{}.prep", hex(&h.finalize().as_bytes()[..16])))
+        format!("{}.prep", hex(&h.finalize().as_bytes()[..16]))
     }
 
-    fn read(&self, i: u32) -> File {
-        std::fs::read(self.path(i)).ok().and_then(|b| File::decode(&b)).unwrap_or_default()
+    fn write_path(&self, i: u32) -> Option<std::path::PathBuf> {
+        self.write_dir.as_ref().map(|dir| dir.join(self.file_name(i)))
+    }
+
+    fn read_for_merge(&self, path: &std::path::Path) -> File {
+        std::fs::read(path).ok().and_then(|b| File::decode(&b)).unwrap_or_default()
     }
 
     fn loaded_with_key(&mut self, i: u32) -> (&mut Loaded, &[u8]) {
@@ -283,14 +360,17 @@ impl Store {
                     self.files[evict as usize] = None;
                 }
             }
-            let loaded = match std::fs::read(self.path(i)) {
-                Ok(raw) => {
+            let file_name = self.file_name(i);
+            let loaded = self
+                .read_dirs
+                .iter()
+                .find_map(|dir| std::fs::read(dir.join(&file_name)).ok())
+                .and_then(|raw| {
                     let images = &self.images;
                     let by_name = ensure_by_name(&mut self.by_name, images);
-                    Loaded::parse(raw, by_name, images).unwrap_or_else(Loaded::empty)
-                }
-                Err(_) => Loaded::empty(),
-            };
+                    Loaded::parse(raw, by_name, images)
+                })
+                .unwrap_or_else(Loaded::empty);
             self.files[i as usize] = Some(loaded);
             self.loaded_order.push_back(i);
         }
@@ -365,12 +445,20 @@ fn index_of<T: PartialEq>(table: &mut Vec<T>, x: T) -> u32 {
 }
 
 impl<H: Host> Rt<H> {
-    /// Keep prepared code in `dir` for the functions of `images`. Call after the host's registrations.
-    pub fn open_prepared(&mut self, dir: std::path::PathBuf, mut images: Vec<PreparedImage>) {
+    /// Keep prepared code in trusted `read_dirs` (and write newly prepared entries into `write_dir`, if any) for the
+    /// functions of `images`. Call after the host's registrations.
+    pub fn open_prepared(
+        &mut self,
+        read_dirs: Vec<std::path::PathBuf>,
+        write_dir: Option<std::path::PathBuf>,
+        images: Vec<PreparedImage>,
+    ) {
         if cfg!(feature = "rc-check") {
             return;
         }
-        let _ = std::fs::create_dir_all(&dir);
+        if let Some(dir) = &write_dir {
+            let _ = std::fs::create_dir_all(dir);
+        }
         let mut h = blake3::Hasher::new();
         h.update(env!("LEAP_PREPARED_SRC_HASH").as_bytes());
         for r in self.registrations() {
@@ -379,10 +467,19 @@ impl<H: Host> Rt<H> {
         }
         // Prepared code inlines only callees without native code (`Rt::inline_body`).
         h.update(&[self.native.is_some() as u8]);
-        images.sort_by_key(|m| m.begin);
         let n = images.len();
+        let mut by_module = Vec::new();
+        for (idx, m) in images.iter().enumerate() {
+            if let Some(mod_idx) = m.module_idx {
+                if by_module.len() <= mod_idx {
+                    by_module.resize(mod_idx + 1, u32::MAX);
+                }
+                by_module[mod_idx] = idx as u32;
+            }
+        }
         self.prepared = Some(Box::new(Store {
-            dir, fingerprint: *h.finalize().as_bytes(), images, by_name: None, name_buf: Vec::new(),
+            read_dirs, write_dir, fingerprint: *h.finalize().as_bytes(), images, by_module,
+            by_addr: Vec::new(), by_addr_seeded: false, ir_cursor: 0, by_name: None, name_buf: Vec::new(),
             files: (0..n).map(|_| None).collect(),
             loaded_order: std::collections::VecDeque::with_capacity(MAX_OPEN_PREP_FILES),
             pending: FxHashMap::default(), hits: 0, recorded: 0,
@@ -390,9 +487,17 @@ impl<H: Host> Rt<H> {
     }
 
     /// The image of `f`'s declaration.
-    fn prepared_image(&self, f: u32) -> Option<u32> {
-        let st = self.prepared.as_ref()?;
-        st.image_of(self.fns.quick_decl_addr(f as usize)?)
+    fn prepared_image(&mut self, f: u32) -> Option<u32> {
+        if let Some((mod_idx, _)) = self.fns.quick_decl_location(f as usize) {
+            let st = self.prepared.as_ref()?;
+            let idx = *st.by_module.get(mod_idx)?;
+            return (idx != u32::MAX).then_some(idx);
+        }
+        let addr = self.fns.quick_decl_addr(f as usize)?;
+        let im = self.fns.imported_images().cloned();
+        let st = self.prepared.as_mut()?;
+        st.sync_mapped_ranges(im.as_ref());
+        st.image_of(addr)
     }
 
     /// `f`'s code from the store, if it has it for the images loaded.
@@ -402,18 +507,30 @@ impl<H: Host> Rt<H> {
         }
         let i = self.prepared_image(f)?;
         let name = self.fns.imported_name(f as usize);
-        let st = self.prepared.as_mut()?;
-        encode_name_into(name, &mut st.name_buf);
-        let (file, key) = st.loaded_with_key(i);
-        let begins = file.begins.as_ref()?;
-        let idx = file.entries.binary_search_by(|&(kr, _)| {
-            file.raw[kr.0 as usize..kr.1 as usize].cmp(key)
-        }).ok()?;
-        let (vs, ve) = file.entries[idx].1;
-        if vs == ve { return None; }
-        file.entries[idx].1 = (0, 0);
-        let e: Entry = bincode::deserialize(&file.raw[vs as usize..ve as usize]).ok()?;
-        let lits: Vec<u64> = e.lits.iter().map(|&(d, off)| begins[d as usize].map(|b| (b + off as usize) as u64)).collect::<Option<_>>()?;
+        let im = self.fns.imported_images().cloned();
+        let (e, lit_targets): (Entry, Vec<(u32, u64)>) = {
+            let st = self.prepared.as_mut()?;
+            encode_name_into(name, &mut st.name_buf);
+            let (file, key) = st.loaded_with_key(i);
+            let image_indices = file.image_indices.as_ref()?;
+            let idx = file.entries.binary_search_by(|&(kr, _)| {
+                file.raw[kr.0 as usize..kr.1 as usize].cmp(key)
+            }).ok()?;
+            let (vs, ve) = file.entries[idx].1;
+            if vs == ve { return None; }
+            file.entries[idx].1 = (0, 0);
+            let e: Entry = bincode::deserialize(&file.raw[vs as usize..ve as usize]).ok()?;
+            let lit_targets: Vec<(u32, u64)> = e.lits.iter()
+                .map(|&(d, off)| image_indices[d as usize].map(|j| (j, off)))
+                .collect::<Option<_>>()?;
+            (e, lit_targets)
+        };
+        let lits: Vec<u64> = {
+            let st = self.prepared.as_mut()?;
+            lit_targets.into_iter()
+                .map(|(j, off)| st.image_begin(j, im.as_ref()).map(|b| (b + off as usize) as u64))
+                .collect::<Option<_>>()?
+        };
         let mut ops = e.ops;
         let mut args = e.args;
         let mut tables = e.tables;
@@ -465,6 +582,9 @@ impl<H: Host> Rt<H> {
         if self.trace || self.profile.is_some() || self.learning.is_some() {
             return;
         }
+        if self.prepared.as_ref().is_none_or(|st| st.write_dir.is_none()) {
+            return;
+        }
         let Some(i) = self.prepared_image(f) else { return };
         let mut ops = p.ops.clone();
         let mut args = p.args.clone();
@@ -480,15 +600,15 @@ impl<H: Host> Rt<H> {
             *g = callee(*g, &mut callees);
         });
         let decoded: Vec<u32> = decoded.iter().map(|&g| callee(g, &mut callees)).collect();
-        let st = self.prepared.as_ref().unwrap();
         let mut images: Vec<u32> = vec![i];
+        let im = self.fns.imported_images().cloned();
         for &g in callees.iter().chain(inlined) {
-            if let Some(addr) = self.fns.quick_decl_addr(g as usize)
-                && let Some(j) = st.image_of(addr)
-            {
+            if let Some(j) = self.prepared_image(g) {
                 index_of(&mut images, j);
             }
         }
+        let st = self.prepared.as_mut().unwrap();
+        st.sync_mapped_ranges(im.as_ref());
         let mut lit_rows = Vec::new();
         for &o in lits {
             let Some(j) = st.image_of(o) else { return };
@@ -514,16 +634,20 @@ impl<H: Host> Rt<H> {
     /// Write the code prepared in this run to the store: each module's file gets this run's entries, its tables
     /// extended with their images and callees.
     pub fn save_prepared(&mut self) {
+        if self.prepared.as_ref().is_none_or(|st| st.write_dir.is_none()) {
+            return;
+        }
         let Some(mut pending) = self.prepared.as_mut().map(|st| std::mem::take(&mut st.pending)) else { return };
         for (i, new) in pending.drain() {
             let st = self.prepared.as_mut().unwrap();
+            let Some(path) = st.write_path(i) else { continue };
             // Processes finishing together merge into one file: each reads, merges and writes it holding its lock, so
             // that none drops what another added meanwhile.
-            let lock = std::fs::File::create(st.path(i).with_extension("lock")).ok();
+            let lock = std::fs::File::create(path.with_extension("lock")).ok();
             if let Some(l) = &lock {
                 let _ = l.lock();
             }
-            let mut file = st.read(i);
+            let mut file = st.read_for_merge(&path);
             // A file written for other versions of the images it depends on starts over; one this process has not loaded
             // keeps the entries of the processes that have.
             if !file.images.is_empty() {
@@ -563,7 +687,6 @@ impl<H: Host> Rt<H> {
             }
             file.entries = entries.into_iter().collect();
             file.entries.sort();
-            let path = st.path(i);
             let tmp = path.with_extension(format!("tmp{}", leap_sys::fs::unique_name()));
             let b = file.encode();
             if std::fs::write(&tmp, b).is_ok()
@@ -609,6 +732,7 @@ mod tests {
             mk_num(anon.clone(), 0),
             mk_num(anon.clone(), 42),
             mk_num(anon.clone(), u64::MAX),
+            mk_num(anon.clone(), 1 << 63),
             mk_str(mk_num(mk_str(mk_str(anon.clone(), "_private"), "Lean"), 0), "namespacesExt"),
             mk_str(mk_str(mk_str(mk_str(mk_str(mk_str(mk_str(mk_str(mk_str(anon, "A"), "B"), "C"), "D"), "E"), "F"), "G"), "H"), "I"),
         ];
@@ -627,9 +751,9 @@ mod tests {
     #[test]
     fn by_name_hash_table_indexes_images_without_cloning() {
         let images = vec![
-            PreparedImage { name: "Init.Prelude".into(), begin: 0x1000, size: 0x100, hash: [1; 32] },
-            PreparedImage { name: "Lean.Namespace".into(), begin: 0x2000, size: 0x100, hash: [2; 32] },
-            PreparedImage { name: "Mathlib.Algebra.Ring".into(), begin: 0x3000, size: 0x100, hash: [3; 32] },
+            PreparedImage { name: "Init.Prelude".into(), begin: 0x1000, size: 0x100, hash: [1; 32], module_idx: None },
+            PreparedImage { name: "Lean.Namespace".into(), begin: 0x2000, size: 0x100, hash: [2; 32], module_idx: None },
+            PreparedImage { name: "Mathlib.Algebra.Ring".into(), begin: 0x3000, size: 0x100, hash: [3; 32], module_idx: None },
         ];
         let mut table = None;
         let idx = ensure_by_name(&mut table, &images);

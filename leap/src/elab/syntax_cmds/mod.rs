@@ -174,6 +174,9 @@ pub struct Out {
     check_limits: rustc_hash::FxHashMap<Name, crate::kernel::worker::CheckLimit>,
     groups: Vec<super::decl::PreDefGroup>,
     pub parser: Vec<(Entry, Kind)>,
+    /// The node kinds of the parsers among them, for what checks a kind before their attribute has run, which adds them to Lean's
+    /// parser extension.
+    pub kinds: Vec<Name>,
     pub docs: Vec<(Name, Stx)>,
     pub attrs: Vec<(Name, Stx)>,
     /// The errors of the commands the command is made of, which Lean logs: what the others made stays.
@@ -397,18 +400,17 @@ pub fn decode_str(src: &str) -> Option<String> {
         let body = &rest[hashes..];
         return Some(body.get(1..body.len() - 1 - hashes)?.to_string());
     }
-    decode_quoted(src.get(1..src.len() - 1)?, false)
+    decode_quoted(src.get(1..src.len() - 1)?)
 }
-
 
 /// Lean's `decodeCharLit`: the character of a character literal's source (`'a'`, `'\\n'`).
 pub fn decode_char_lit(src: &str) -> Option<char> {
     let body = src.get(1..src.len().checked_sub(1)?)?;
-    decode_quoted(body, false)?.chars().next()
+    decode_quoted(body)?.chars().next()
 }
 
-/// The characters of a string literal's body (`decodeQuotedChar`, `decodeInterpStrQuotedChar` when `interp`).
-fn decode_quoted(body: &str, interp: bool) -> Option<String> {
+/// The characters of a string literal's body (`decodeQuotedChar`).
+fn decode_quoted(body: &str) -> Option<String> {
     let mut out = String::new();
     let mut it = body.chars().peekable();
     while let Some(c) = it.next() {
@@ -436,7 +438,6 @@ fn decode_quoted(body: &str, interp: bool) -> Option<String> {
                     it.next();
                 }
             }
-            '{' if interp => out.push('{'),
             _ => return None,
         }
     }

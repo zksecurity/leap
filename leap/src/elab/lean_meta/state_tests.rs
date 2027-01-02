@@ -1422,7 +1422,8 @@ fn isolated_indices_leave_the_callers_numbering() {
     let mut isolated = caller.isolated(3, &crate::meta::Undone::default());
     assert_eq!(isolated.get(2), Some(2));
     assert_eq!(isolated.reserve(5, isolated.next, |id| id == 3), 4);
-    assert_eq!((isolated.get(3), isolated.get(4)), (Some(2), Some(3)));
+    // The undone one has the number that the live one after it gets again.
+    assert_eq!((isolated.get(3), isolated.get(4)), (Some(3), Some(3)));
     isolated.set(1, 7);
     assert_eq!(isolated.get(1), Some(7));
     // The caller has none of the isolated context's indices.
@@ -1501,6 +1502,62 @@ fn a_redeclared_universe_name_keeps_its_engine_metavariable() {
             assert_eq!(rt.host.hs.lmvar_bindings()[&NameRef(name)], j, "the name keeps its engine universe metavariable");
             assert_eq!(rt.elab().m.lassignment(j), Some(crate::level::Level(0)), "Lean's assignment reaches it");
             drop((base, declared, again));
+            rt.host.sync.end_declaration();
+            rt.host.hs.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+/// Two runs that start from saved states take the same names for their metavariables. When the second state continues
+/// the first, its run's context continues the first run's too, and declares such a name again: a term that the second
+/// run made before the synchronization means the metavariable that the name has now, and is instantiated with its value.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn a_term_made_before_its_name_is_declared_again_means_the_new_metavariable() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let one = elab.m.st.lv.succ(crate::level::Level(0));
+        let ty = elab.m.st.sort(one);
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let entry = initial(rt, &[]).unwrap();
+            let (lctx, insts) = (lean_lctx(rt, Ctx(0)).unwrap(), lean_insts(rt, Ctx(0)).unwrap());
+            let [lean_ty, lean_prop] = [ty, prop].map(|e| super::super::boundary::lean_expr(&mut rt.host, e));
+            let anonymous = super::super::syntax::lean_name_owned(&mut rt.host, crate::name::Name::ANON);
+            let declare = |m, name: &Obj<lean::Name>, index| {
+                let decl = expr_decl(anonymous.clone(), lctx.clone(), insts.clone(), lean_ty.clone(), 0, 0, 1, index);
+                with_counters(add_expr_decl(m, name.borrow(), decl), index + 1, 0)
+            };
+            let [goal, other, name] = ["_uniq.9001", "_uniq.9002", "_uniq.9003"].map(Obj::<lean::Name>::of_str);
+            let first = declare(entry.clone(), &goal, 100);
+            let second = declare(first.clone(), &other, 101);
+            let run = declare(first.clone(), &name, 101);
+            sync(rt, run.borrow()).unwrap();
+            let bound = |rt: &Rt<MetaHost<Native>>| rt.host.hs.mvar_bindings()[&NameRef(name.borrow())];
+            let old = bound(rt);
+            // The engine's term, as Lean holds it, is still the first run's metavariable.
+            let mvar = rt.elab().m.st.mvar(old);
+            let term = super::super::boundary::lean_expr(&mut rt.host, mvar);
+            let again = declare(second.clone(), &name, 102);
+            sync(rt, again.borrow()).unwrap();
+            let new = bound(rt);
+            assert_ne!(new, old, "another index is another metavariable");
+            let means = |rt: &mut Rt<MetaHost<Native>>| {
+                let e = super::super::handles::to_expr(&mut rt.host, Ctx(0), term.borrow().erase()).unwrap();
+                rt.elab().m.st.get(e)
+            };
+            assert!(matches!(means(rt), E::MVar(j) if j == new));
+            let assigned = assign_expr(again.clone(), name.borrow(), lean_prop.clone());
+            sync(rt, assigned.borrow()).unwrap();
+            let value = super::super::terms::instantiate_live_mvars(rt, assigned.borrow(), term.borrow()).unwrap();
+            assert!(super::super::terms::expr_eq(rt, value.borrow(), lean_prop.borrow(), true).unwrap(), "it has the name's value");
+            // Back in the first run's context it is that run's metavariable.
+            sync(rt, run.borrow()).unwrap();
+            assert!(matches!(means(rt), E::MVar(j) if j == old));
+            drop((entry, first, second, run, again, assigned, term, value));
             rt.host.sync.end_declaration();
             rt.host.hs.end_declaration();
         });
@@ -2635,7 +2692,6 @@ fn diagnostics_share_only_the_same_universe_assignment() {
             level_assign_depth: 0,
             exprs: vec![],
             levels: vec![(i, 0, assignment)],
-            fvar_assignments: Default::default(),
         };
         let first = diagnostic_context(rt, variables(None)).unwrap();
         let second = diagnostic_context(rt, variables(None)).unwrap();
@@ -2663,7 +2719,8 @@ fn a_diagnostic_context_keeps_its_counters_and_depths() {
         let past = levels.iter().map(|l| rt.host.sync.level_indices.get(l.0).unwrap() + 1).max().unwrap();
         let mut made = Vec::new();
         for (counters, depth, level_assign_depth) in [(first, 0, 0), (first, 2, 1), ((first.0 + 40, first.1 + 50), 2, 1), ((0, 0), 1, 1), (first, 0, 0)] {
-            replace_projection_counters(rt, counters);
+            let counter = |live| Counter { live, undone: 0 };
+            replace_projection_counters(rt, (counter(counters.0), counter(counters.1)));
             let variables = crate::meta::projection::Metavariables { depth, level_assign_depth, levels: levels.clone(), ..Default::default() };
             let context = diagnostic_context(rt, variables).unwrap();
             made.push((context, [counters.0, counters.1.max(past), depth as usize, level_assign_depth as usize]));

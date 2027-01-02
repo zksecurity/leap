@@ -333,7 +333,7 @@ noncomputable def etaFields := eta_guard_part fields
 noncomputable def etaGate := eta_guard_part gate
 noncomputable def etaGuard := eta_guard_part guard
 
-variable {cc : (i : Fin 154) → reduction.Engine.scoped_whnf.In i →
+variable {cc : (i : Fin 156) → reduction.Engine.scoped_whnf.In i →
     Core pureSignature (reduction.Engine.scoped_whnf.Out i)}
   {q rest : Cursor pureSignature}
 

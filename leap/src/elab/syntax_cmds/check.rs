@@ -72,11 +72,7 @@ impl Host for Checker<'_> {
         for (c, _) in &out.consts {
             self.made.insert(c.name, c.clone());
         }
-        for (entry, _) in &out.parser {
-            if let Entry::Kind(k) = entry {
-                self.kinds.insert(*k);
-            }
-        }
+        self.kinds.extend(&out.kinds);
         Ok(())
     }
     fn namespace(&self) -> Name {
@@ -353,7 +349,7 @@ fn kinds_include_decl(e: &Elab<crate::meta::Meta>, c: Option<&Const>, decl: Name
     let st = &e.m.st;
     let (f, args) = st.app_args(*value);
     let kind_arg = match st.get(f) {
-        E::Const(n, _) if matches!(st.names.display(n).as_str(), "Lean.ParserDescr.node" | "Lean.TrailingParserDescr.trailingNode") => args.first(),
+        E::Const(n, _) if matches!(st.names.display(n).as_str(), "Lean.ParserDescr.node" | "Lean.ParserDescr.trailingNode") => args.first(),
         E::Const(n, _) if st.names.display(n) == "Lean.ParserDescr.nodeWithAntiquot" => args.get(1),
         _ => None,
     };
@@ -519,11 +515,7 @@ fn check_file(e: &mut Elab<crate::meta::Meta>, ps: &mut Parsers, export: &Export
             made = std::mem::take(&mut ck.made);
             kinds = std::mem::take(&mut ck.kinds);
             if let Some(Ok(out)) = &r {
-                for (en, _) in &out.parser {
-                    if let Entry::Kind(k) = en {
-                        kinds.insert(*k);
-                    }
-                }
+                kinds.extend(&out.kinds);
             }
             let mut ok = true;
             let mut fail = |st: &mut Stats, what: String| {
@@ -549,7 +541,7 @@ fn check_file(e: &mut Elab<crate::meta::Meta>, ps: &mut Parsers, export: &Export
                         }
                         made.insert(c.name, c.clone());
                     }
-                    for x in out.parser.iter().filter(|x| !matches!(x.0, Entry::Kind(_))) {
+                    for x in &out.parser {
                         st.entries += 1;
                         if entry_in_delta(e, ps, fe.scope(), &made, x, v.get("state")) {
                             st.entries_ok += 1;

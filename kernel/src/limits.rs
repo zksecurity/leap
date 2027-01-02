@@ -18,11 +18,28 @@ pub struct Rules {}
 #[derive(Clone, Copy)]
 pub(crate) struct Config {
     pub(crate) nat_max_size: u64,
+    pub(crate) scoped: bool,
     pub(crate) rules: Rules,
 }
 
 impl Config {
-    pub(crate) const DEFAULT: Self = Config { nat_max_size: DEFAULT_NAT_MAX_SIZE, rules: Rules {} };
+    pub(crate) const DEFAULT: Self = Config { nat_max_size: DEFAULT_NAT_MAX_SIZE, rules: Rules {}, scoped: false };
+
+    /// Only entry points that can restart the entire check opt into scoped probes.
+    pub(crate) fn scoped(self) -> Self {
+        Self { scoped: true, ..self }
+    }
+
+    /// Consume the one replay before another engine or native restart can run.
+    /// Even a successful probe can change the work left for a later comparison.
+    /// Without a change of search in this store, the first pass already
+    /// followed the original order, including its limit recovery.
+    pub(crate) fn replay(&mut self, error: &Error, diverged: bool) -> bool {
+        std::mem::take(&mut self.scoped)
+            && diverged
+            && !matches!(error, Error::Internal(_))
+            && !matches!(error.exception(), KernelException::Interrupted)
+    }
 }
 
 /// Lean uses strtoull in base 10, checks the end pointer and ignores errno.
@@ -73,7 +90,7 @@ pub fn configure(rules: Rules) -> Result<(), &'static str> {
             Some(text) => parse_nat_max_size(text.as_encoded_bytes()),
             None => DEFAULT_NAT_MAX_SIZE,
         };
-        Config { nat_max_size, rules }
+        Config { nat_max_size, rules, scoped: false }
     });
     if stored.rules == rules {
         Ok(())

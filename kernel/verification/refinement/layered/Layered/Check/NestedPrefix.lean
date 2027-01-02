@@ -5616,7 +5616,7 @@ private theorem bindLoop0Base (self : check.Checker) (e : env.Environment)
     (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
-    (o2 : Option U32) (b4 : Bool)
+    (o2 : Option U32) (b4 : Option nbe.ProbeAbort)
     (o3 : Option nbe.Failure) (o4 : Option inductive.Gadgets) (lambda : Bool)
     (first last first1 last1 lo : U32) :
     ∀ (iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32)) (t : term.Terms) (body : U32)
@@ -5650,7 +5650,7 @@ private theorem bindLoop1Base (self : check.Checker) (e : env.Environment)
     (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
-    (o2 : Option U32) (b4 : Bool)
+    (o2 : Option U32) (b4 : Option nbe.ProbeAbort)
     (o3 : Option nbe.Failure) (lambda : Bool) :
     ∀ (iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter U32)) (t : term.Terms) (body : U32)
       (out : term.Terms × U32),
@@ -6434,11 +6434,11 @@ private abbrev CollectResult :=
   Sum (ZeroRankFamily × parse.Input × ZeroRankMap)
     (core.result.Result ZeroRankFamily (error_ast.Error error.Diagnostic) × parse.Input × ZeroRankMap)
 
-private theorem zeroRankCollectGrowth (all aux us args : Slice U32) (np : Usize)
+private theorem zeroRankCollectGrowth (all aux us args : Slice U32) (div : Bool) (np : Usize)
     (orig tmp : inductive.Nested) (inds : alloc.vec.Vec inductive.Ind) (ctors : alloc.vec.Vec inductive.Ctor)
     (checks : nbe.Store) (origParams tmpParams : List (U32 × RawTerm)) :
     ∀ iter inp map found (out : CollectResult),
-      inductive.Nested.zero_rank_nested_family_loop0_loop0 all aux us args iter orig inp np map
+      inductive.Nested.zero_rank_nested_family_loop0_loop0 all aux us args iter orig inp div np map
         inds ctors checks tmp found = .ok out →
       ∀ family dst target, out = .inl (family, dst, target) →
       StoreOK inp.t.u.levels inp.t.scope → LevelArenaWF inp.t.u.levels → InstOK inp.t →
@@ -6533,14 +6533,14 @@ private theorem pushClosed {t : term.Terms} {α : Type} {ty : α → U32} {items
   · exact current
 
 private theorem zeroRankIndexClosed (kAll : Slice U32)
-    (ns : inductive.Nested) (np : Usize) (target : ZeroRankMap) (j : U32) (remaining : core.slice.iter.Iter U32)
+    (ns : inductive.Nested) (div : Bool) (np : Usize) (target : ZeroRankMap) (j : U32) (remaining : core.slice.iter.Iter U32)
     (j1 i1 : U32) (v : alloc.vec.Vec U32) (i2 : U32) (params indices : Usize)
     (ctors : alloc.vec.Vec U32) (b b1 : Bool) (i3 : Usize) (v1 : alloc.vec.Vec U32) (i4 i5 : U32)
     (b2 b3 : Bool) (ident : Option (alloc.sync.Arc env.Identity)) (params1 indices1 : Usize)
     (cs : alloc.vec.Vec U32) :
     ∀ (other : core.ops.range.Range Usize) (inp : parse.Input) (families : alloc.vec.Vec inductive.Ind)
       (ctors' : alloc.vec.Vec inductive.Ctor) (out : IndexOut),
-      inductive.Nested.zero_rank_nested_family_loop0_loop1 kAll other ns inp np target families ctors' j
+      inductive.Nested.zero_rank_nested_family_loop0_loop1 kAll other ns inp div np target families ctors' j
         remaining j1 i1 v i2 params indices ctors b b1 i3 v1 i4 i5 b2 b3 ident params1 indices1 cs = .ok out →
       ∀ next inds cs', out = .inl (next, inds, cs') →
       ∀ rows, EnvOK inp.t inp.env inp.context rows → TermClosed inp.t i2 →
@@ -6579,11 +6579,11 @@ private theorem zeroRankIndexClosed (kAll : Slice U32)
       exact ih _ _ _ _ _ run _ _ _ rfl _ hEnv closed closedI
         (pushClosed (ty := fun c : inductive.Ctor => c.d.ty) push closedC typed)
 
-private theorem zeroRankCollectError (kAll gAux us args : Slice U32) (np : Usize)
+private theorem zeroRankCollectError (kAll gAux us args : Slice U32) (div : Bool) (np : Usize)
     (inds : alloc.vec.Vec inductive.Ind) (ctors : alloc.vec.Vec inductive.Ctor) (checks : nbe.Store)
     (tmp : inductive.Nested) :
     ∀ iter orig inp map found (out : CollectResult),
-      inductive.Nested.zero_rank_nested_family_loop0_loop0 kAll gAux us args iter orig inp np map
+      inductive.Nested.zero_rank_nested_family_loop0_loop0 kAll gAux us args iter orig inp div np map
         inds ctors checks tmp found = .ok out →
       ∀ r dst target, out = .inr (r, dst, target) → ∀ value, r ≠ .Ok value := by
   partial_induct inductive.Nested.zero_rank_nested_family_loop0_loop0
@@ -6596,14 +6596,14 @@ private theorem zeroRankCollectError (kAll gAux us args : Slice U32) (np : Usize
     | exact ih _ _ _ _ _ _ run _ _ _ rfl _ success
 
 private theorem zeroRankIndexError (kAll : Slice U32)
-    (ns : inductive.Nested) (np : Usize) (target : ZeroRankMap) (j : U32) (remaining : core.slice.iter.Iter U32)
+    (ns : inductive.Nested) (div : Bool) (np : Usize) (target : ZeroRankMap) (j : U32) (remaining : core.slice.iter.Iter U32)
     (j1 i1 : U32) (v : alloc.vec.Vec U32) (i2 : U32) (params indices : Usize)
     (ctors : alloc.vec.Vec U32) (b b1 : Bool) (i3 : Usize) (v1 : alloc.vec.Vec U32) (i4 i5 : U32)
     (b2 b3 : Bool) (ident : Option (alloc.sync.Arc env.Identity)) (params1 indices1 : Usize)
     (cs : alloc.vec.Vec U32) :
     ∀ (other : core.ops.range.Range Usize) (inp : parse.Input) (families : alloc.vec.Vec inductive.Ind)
       (ctors' : alloc.vec.Vec inductive.Ctor) (out : IndexOut),
-      inductive.Nested.zero_rank_nested_family_loop0_loop1 kAll other ns inp np target families ctors' j
+      inductive.Nested.zero_rank_nested_family_loop0_loop1 kAll other ns inp div np target families ctors' j
         remaining j1 i1 v i2 params indices ctors b b1 i3 v1 i4 i5 b2 b3 ident params1 indices1 cs = .ok out →
       ∀ r dst, out = .inr (r, dst) → ∀ value, r ≠ .Ok value := by
   partial_induct inductive.Nested.zero_rank_nested_family_loop0_loop1
@@ -6637,17 +6637,17 @@ private structure ZeroRankEntry (n : inductive.Nested) (inp : parse.Input)
   holder : HolderOK inp.t inp.env inp.base_verdicts.1 inp.base_verdicts.2
   restore : NestedRestoreAt inp.t.scope n pqs
 
-private theorem zeroRankFamilyGrowth {n : inductive.Nested} {rows pqs}
+private theorem zeroRankFamilyGrowth {n : inductive.Nested} {div divOut : Bool} {rows pqs}
     {inp out : parse.Input} {np : Usize} {all aux us args : Slice U32} {old new : ZeroRankMap}
     {r : ZeroRankFamily}
     (entry : ZeroRankEntry n inp rows pqs)
     (levels : ∀ l ∈ us.val, l.val < arenaLen inp.t.u.levels)
     (arguments : ∀ p ∈ args.val, RawScoped inp.t.scope p (paramsF pqs))
-    (h : inductive.Nested.zero_rank_nested_family n inp np all aux us args old = .ok (.Ok r, out, new)) :
+    (h : inductive.Nested.zero_rank_nested_family n inp div np all aux us args old = .ok (.Ok r, out, divOut, new)) :
     ZeroRankGrowth inp out := by
   have preserve :
       ∀ iter inp (inds : alloc.vec.Vec inductive.Ind) (ctors : alloc.vec.Vec inductive.Ctor) result,
-        inductive.Nested.zero_rank_nested_family_loop0 all aux us args iter n inp np old inds ctors = .ok result →
+        inductive.Nested.zero_rank_nested_family_loop0 all aux us args iter n inp div np old inds ctors = .ok result →
         ∀ value, result.1 = .Ok value →
         ZeroRankEntry n inp rows pqs →
         (∀ l ∈ us.val, l.val < arenaLen inp.t.u.levels) →
@@ -6707,7 +6707,7 @@ private theorem zeroRankFamilyGrowth {n : inductive.Nested} {rows pqs}
               change ∀ m ∈ nst2.mapping.val, m ∈ nst2.mapping.val
               exact fun _ mem => mem
             obtain ⟨grow3, shape3, base3⟩ :=
-              zeroRankCollectGrowth all aux us args np n nst2 inds ctors store1 pqs templateQs _ _ _ _ _
+              zeroRankCollectGrowth all aux us args _ np n nst2 inds ctors store1 pqs templateQs _ _ _ _ _
                 collect _ _ _ rfl hok2 hw2 hi2 (entry.restore.mono hx2) ready2.restore
                 (fun l mem => (levels l mem).trans_le (arenaLen_le_of_extends entry.level.mem hw2.mem hl2))
                 (fun p mem => (arguments p mem).mono hx2 (fun _ x => x)) inMapping
@@ -6718,7 +6718,7 @@ private theorem zeroRankFamilyGrowth {n : inductive.Nested} {rows pqs}
             obtain ⟨r, dst, map⟩ := step
             -- Every right return of the collection loop carries an error.
             cases Result.ok_injective run
-            exact (zeroRankCollectError _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ collect _ _ _ rfl result success).elim
+            exact (zeroRankCollectError _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ collect _ _ _ rfl result success).elim
     | some j =>
       obtain ⟨row, get, run⟩ := bind_eq_ok run
       cases row with
@@ -6739,7 +6739,7 @@ private theorem zeroRankFamilyGrowth {n : inductive.Nested} {rows pqs}
         cases step with
         | inl step =>
           obtain ⟨inp1, inds1, ctors1⟩ := step
-          obtain ⟨sameInput, newI, newC⟩ := zeroRankIndexClosed _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+          obtain ⟨sameInput, newI, newC⟩ := zeroRankIndexClosed _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
             _ _ _ _ _ index _ _ _ rfl _ entry.env typed closedI closedC
           have recRun := run
           rw [sameInput] at recRun newI newC
@@ -6747,7 +6747,7 @@ private theorem zeroRankFamilyGrowth {n : inductive.Nested} {rows pqs}
         | inr step =>
           obtain ⟨r, dst⟩ := step
           cases Result.ok_injective run
-          exact (zeroRankIndexError _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+          exact (zeroRankIndexError _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
             _ _ _ _ _ index _ _ rfl result success).elim
   unfold inductive.Nested.zero_rank_nested_family at h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -6756,8 +6756,8 @@ private theorem zeroRankFamilyGrowth {n : inductive.Nested} {rows pqs}
 
 
 
-private theorem zeroRankFindContainer (res : U32) :
-    ∀ nst inp g out, inductive.Nested.check_zero_rank_loop nst inp res g = .ok out →
+private theorem zeroRankFindContainer (res : U32) (div : Bool) :
+    ∀ nst inp g out, inductive.Nested.check_zero_rank_loop nst inp res div g = .ok out →
       out.1 = nst ∧ out.2.1 = inp := by
   partial_induct inductive.Nested.check_zero_rank_loop
   intro loop ih nst inp g out h
@@ -6766,32 +6766,33 @@ private theorem zeroRankFindContainer (res : U32) :
     | (cases Result.ok_injective h; exact ⟨rfl, rfl⟩)
     | exact ih _ _ _ _ h
 
-private theorem zeroRankCalls {nst : inductive.Nested} {inp out : parse.Input} {res : U32}
-    (h : inductive.Nested.check_zero_rank nst inp res = .ok (.Ok (), out)) :
+private theorem zeroRankCalls {nst : inductive.Nested} {div divOut : Bool} {inp out : parse.Input} {res : U32}
+    (h : inductive.Nested.check_zero_rank nst inp res div = .ok (.Ok (), out, divOut)) :
     out = inp ∨ ∃ cp scratch t,
       term.Terms.checkpoint inp.t = .ok cp ∧
-      inductive.Nested.check_zero_rank_inner nst inp = .ok (.Ok (), scratch) ∧
+      inductive.Nested.check_zero_rank_inner nst inp div = .ok (.Ok (), scratch, divOut) ∧
       term.Terms.rewind scratch.t cp = .ok t ∧ out = { scratch with t } := by
   unfold inductive.Nested.check_zero_rank at h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   split at h
-  · exact .inl (Prod.mk.inj (Result.ok_injective h)).2.symm
+  · exact .inl (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).1.symm
   · obtain ⟨⟨found, base, nested⟩, find, h⟩ := bind_eq_ok h
-    have shape : found = nst ∧ base = inp := zeroRankFindContainer res _ _ _ _ find
+    have shape : found = nst ∧ base = inp := zeroRankFindContainer res div _ _ _ _ find
     obtain ⟨hnst, hbase⟩ := shape
     subst found base
     cases nested with
     | false =>
-      change Result.ok (core.result.Result.Ok (), inp) = _ at h
-      exact .inl (Prod.mk.inj (Result.ok_injective h)).2.symm
+      change Result.ok (core.result.Result.Ok (), inp, div) = _ at h
+      exact .inl (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).1.symm
     | true =>
       obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨cp, mark, h⟩ := bind_eq_ok h
-      obtain ⟨⟨r, scratch⟩, inner, h⟩ := bind_eq_ok h
+      obtain ⟨⟨r, scratch, flag⟩, inner, h⟩ := bind_eq_ok h
       obtain ⟨t, rewind, h⟩ := bind_eq_ok h
       obtain ⟨rfl, fields⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact .inr ⟨cp, scratch, t, mark, inner, rewind, fields.symm⟩
+      obtain ⟨outEq, rfl⟩ := Prod.mk.inj fields
+      exact .inr ⟨cp, scratch, t, mark, inner, rewind, outEq.symm⟩
 
 private theorem rewindTermsGrow {a b out : term.Terms} {cp : term.TermsCheckpoint}
     (grow : TermsGrow a b) (base : b.scope.base_len.val ≤ termLen a.scope)
@@ -6882,17 +6883,17 @@ private theorem zeroRankLevels {inp : parse.Input} {head nm : U32} {empty : Bool
     cases Result.ok_injective read
     simp [alloc.vec.Vec.new]
 
-private theorem zeroRankInnerGrowth {n : inductive.Nested} {a b : parse.Input} {rows pqs}
+private theorem zeroRankInnerGrowth {n : inductive.Nested} {div divOut : Bool} {a b : parse.Input} {rows pqs}
     (entry : ZeroRankEntry n a rows pqs)
-    (hcall : inductive.Nested.check_zero_rank_inner n a = .ok (.Ok (), b)) :
+    (hcall : inductive.Nested.check_zero_rank_inner n a div = .ok (.Ok (), b, divOut)) :
     ZeroRankGrowth a b := by
   have preserve (ngroups : Usize)
       (groups : std.collections.hash.map.HashMap U32 Usize rustc_hash.FxBuildHasher alloc.alloc.Global) :
-      ∀ iter inp edges (out : core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input),
-        inductive.Nested.check_zero_rank_inner_loop1 iter n inp ngroups groups edges = .ok out →
-        out.1 = .Ok () → ZeroRankEntry n inp rows pqs → ZeroRankGrowth inp out.2 := by
+      ∀ iter inp flag edges (out : core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input × Bool),
+        inductive.Nested.check_zero_rank_inner_loop1 iter n inp flag ngroups groups edges = .ok out →
+        out.1 = .Ok () → ZeroRankEntry n inp rows pqs → ZeroRankGrowth inp out.2.1 := by
     partial_induct inductive.Nested.check_zero_rank_inner_loop1
-    intro loop ih iter inp edges out h success prior
+    intro loop ih iter inp flag edges out h success prior
     obtain ⟨⟨item, it⟩, _, h⟩ := bind_eq_ok h
     cases item with
     | none =>
@@ -6935,8 +6936,8 @@ private theorem zeroRankInnerGrowth {n : inductive.Nested} {a b : parse.Input} {
         · obtain ⟨_, _, h⟩ := bind_eq_ok h
           obtain ⟨⟨auxs, targets⟩, _, h⟩ := bind_eq_ok h
           obtain ⟨family, dispatch, h⟩ := bind_eq_ok h
-          have produced : ∃ current targetMap value,
-              family = .inl (current, targetMap, value) ∧ ZeroRankGrowth inp current := by
+          have produced : ∃ current nextFlag targetMap value,
+              family = .inl (current, nextFlag, targetMap, value) ∧ ZeroRankGrowth inp current := by
             split at dispatch
             · obtain ⟨result, _, dispatch⟩ := bind_eq_ok dispatch
               cases result with
@@ -6946,8 +6947,8 @@ private theorem zeroRankInnerGrowth {n : inductive.Nested} {a b : parse.Input} {
                 cases success
               | Ok value =>
                 cases Result.ok_injective dispatch
-                exact ⟨_, _, _, rfl, .refl _⟩
-            · obtain ⟨⟨result, current, targetMap⟩, call, dispatch⟩ := bind_eq_ok dispatch
+                exact ⟨_, _, _, _, rfl, .refl _⟩
+            · obtain ⟨⟨result, current, nextFlag, targetMap⟩, call, dispatch⟩ := bind_eq_ok dispatch
               cases result with
               | Err _ =>
                 cases Result.ok_injective dispatch
@@ -6955,29 +6956,29 @@ private theorem zeroRankInnerGrowth {n : inductive.Nested} {a b : parse.Input} {
                 cases success
               | Ok value =>
                 cases Result.ok_injective dispatch
-                exact ⟨_, _, _, rfl, zeroRankFamilyGrowth prior
+                exact ⟨_, _, _, _, rfl, zeroRankFamilyGrowth prior
                   (zeroRankLevels prior.store readHead readLevels)
                   (zeroRankArguments prior.store.terms.store prior.restore pick spine asSlice copyArgs) call⟩
-          obtain ⟨current, targetMap, value, rfl, step⟩ := produced
+          obtain ⟨current, nextFlag, targetMap, value, rfl, step⟩ := produced
           obtain ⟨⟨checked, nextEdges⟩, _, h⟩ := bind_eq_ok h
           cases checked with
           | Err _ =>
             cases Result.ok_injective h
             cases success
           | Ok _ =>
-            exact step.trans (ih _ _ _ _ h success (prior.advance step))
+            exact step.trans (ih _ _ _ _ _ h success (prior.advance step))
   unfold inductive.Nested.check_zero_rank_inner at hcall
   unwind hcall
-  exact preserve _ _ _ _ _ _ hcall rfl entry
+  exact preserve _ _ _ _ _ _ _ hcall rfl entry
 
 /-- A successful zero-rank check restores the term arenas at its checkpoint. -/
-theorem check_zero_rank_growth {n : inductive.Nested} {a b : parse.Input} {res : U32}
+theorem check_zero_rank_growth {n : inductive.Nested} {div divOut : Bool} {a b : parse.Input} {res : U32}
     {rows : U32 → Option env.Decl} (store : StoreOK a.t.u.levels a.t.scope)
     (level : LevelArenaWF a.t.u.levels) (inst : InstOK a.t)
     (env : EnvOK a.t a.env a.context rows) (names : NameMapTotal a.env)
     (route : SpellingRouteTotal a) (cached : CachedContextOK a) (tables : NameTablesOK a.env)
     (holder : HolderOK a.t a.env a.base_verdicts.1 a.base_verdicts.2) (restore : NestedRestoreOK a.t n)
-    (h : inductive.Nested.check_zero_rank n a res = .ok (.Ok (), b)) :
+    (h : inductive.Nested.check_zero_rank n a res div = .ok (.Ok (), b, divOut)) :
     b = { a with t := b.t } ∧ TermsGrow a.t b.t := by
   rcases zeroRankCalls h with rfl | ⟨cp, scratch, next, mark, body, rewind, rfl⟩
   · exact ⟨rfl, .refl _⟩
