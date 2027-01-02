@@ -202,6 +202,14 @@ if [ "$active" != "$active_series.0" ]; then
   expect "$(readlink "$HOME/.leap/toolchains/$active_series.0/$active_series-0.6")" "../$active/$active_series-0.6" "older patch symlink after reinstall"
 fi
 
+# A path in lean-toolchain names no Lean version. Both fronts must run current, never the release in the checkout.
+project p_path 4.35.0/../../../../p_path
+cp -R "$HOME/.leap/toolchains/4.35.0/4.35-0.6" "$tmp/p_path/4.35-0.99"
+for command in leap lake; do
+  out=$(cd "$tmp" && "$HOME/.leap/front/bin/$command" -d p_path check)
+  expect "$out" "$command $active_series-0.6 -d p_path check" "$command ignoring a path in lean-toolchain"
+done
+
 # A Lean version leap has no release for: refused with the ones it has.
 if out=$(cd "$tmp/p30" && "$leap" build 2>&1); then fail "Lean 4.30.0 was not refused: $out"; fi
 case $out in *"leap has no release for Lean 4.30.0: it supports Lean 4.35.0, "*"$active"*) ;; *) fail "refusal: $out" ;; esac

@@ -1,0 +1,58 @@
+import Lean
+
+open Lean Meta Elab Command Tactic
+
+/-- Runs each `simp` and `simp_all` of `cmd` again, as a linter does, on every goal it had and in that goal's saved
+state: the theorems that the runs used are `lemmas`. Every run takes its names from the generator of the saved states. -/
+elab "again " lemmas:str cmd:command : command => do
+  let start := (← get).infoState.trees.size
+  elabCommand cmd
+  let mut found := #[]
+  for tree in (← get).infoState.trees.toArray.extract start do
+    found := tree.foldInfo (init := found) fun ci info found => match info with
+      | .ofTacticInfo i => if i.stx.isOfKind ``Parser.Tactic.simp || i.stx.isOfKind ``Parser.Tactic.simpAll then found.push (ci, i) else found
+      | _ => found
+  let mut used := #[]
+  for (ci, i) in found do
+    for goal in i.goalsBefore do
+      let some decl := i.mctxBefore.decls.find? goal | throwError "no goal"
+      let run : TermElabM Simp.UsedSimps := do
+        let used ← IO.mkRef ({} : Simp.UsedSimps)
+        discard <| Tactic.run goal do
+          let all := i.stx.isOfKind ``Parser.Tactic.simpAll
+          let { ctx, simprocs, dischargeWrapper, .. } ← mkSimpContext i.stx (eraseLocal := all) (kind := if all then .simpAll else .simp) (ignoreStarArg := all)
+          let stats ← if all then pure (← Meta.simpAll (← getMainGoal) ctx simprocs).2
+            else dischargeWrapper.with fun discharge? => simpLocation ctx simprocs discharge? (expandOptLocation i.stx[5])
+          used.set stats.usedTheorems
+        used.get
+      let lemmas ← liftCoreM <| ci.runMetaM decl.lctx do withMCtx i.mctxBefore run.run'
+      used := used ++ lemmas.toArray.filterMap fun o => if let .decl n .. := o then some n else none
+  let names := " ".intercalate (used.toList.map toString)
+  unless names == lemmas.getString do throwError "the runs used {names}"
+
+again "Nat.add_zero Nat.zero_add"
+example (a : Nat) (p : Nat → Prop) (h : p a) : p (a + 0) ∧ p (0 + a) := by
+  constructor
+  all_goals simp
+  all_goals exact h
+
+again "Nat.zero_add Nat.add_zero"
+example (a : Nat) (p : Nat → Prop) (h : p a) : p (0 + a) ∧ p (a + 0) := by
+  constructor
+  all_goals simp
+  all_goals exact h
+
+-- The two lemmas' variables have other types.
+again "Nat.add_zero List.append_nil"
+example (a : Nat) (l : List Nat) (p : Nat → Prop) (q : List Nat → Prop) (h : p a) (h' : q l) : p (a + 0) ∧ q (l ++ []) := by
+  constructor
+  all_goals simp
+  · exact h
+  · exact h'
+
+again "Nat.zero_add Nat.mul_one Nat.add_zero"
+example (a : Nat) (p : Nat → Prop) (h : p a) : p (a + 0) ∧ p (0 + a) ∧ p (a * 1) := by
+  constructor
+  rotate_left
+  constructor
+  all_goals simp_all
