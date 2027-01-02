@@ -5615,8 +5615,9 @@ pub(super) fn enter_caller<C: Core, S: env::EnvState>(rt: &mut Rt<MetaHost<C>>, 
         let env = state.with_value(rt, |st| S::env_of(st).to_owned());
         take_task_made(rt, env::Env::lean(env.borrow()));
     }
-    let (engine, seen) = state.with_value(rt, |st| { let env = env::Env::lean(S::env_of(st)); (env.engine(), env.epoch()) });
-    let hidden = if engine { env::hidden_constants(rt, seen) } else { rt.host.exts.none_hidden() };
+    let env = state.with_value(rt, |st| S::env_of(st).to_owned());
+    let env = env::Env::lean(env.borrow());
+    let hidden = if env.engine() { env::hidden_constants(rt, env::module_epoch(rt, env)) } else { rt.host.exts.none_hidden() };
     rt.elab().m.replace_branch_view(hidden)
 }
 

@@ -1764,6 +1764,13 @@ pub struct ViewSaved {
 /// its index position.
 pub type BranchView = std::sync::Arc<rustc_hash::FxHashMap<Name, Option<u32>>>;
 
+/// Whether a name both environments can have is another constant in `a` than in `b`: one of them has an earlier
+/// installation of it. A term that names it reduces differently in the two.
+fn rebinds_differently(a: &BranchView, b: &BranchView) -> bool {
+    let earlier = |x: &BranchView, y: &BranchView| x.iter().any(|(n, seen)| seen.is_some() && y.get(n) != Some(seen));
+    earlier(a, b) || earlier(b, a)
+}
+
 /// The selected constants and the auxiliary prefix at entry. Auxiliaries that native work introduces
 /// inside this view are visible even when the view hides an installation of their name.
 #[derive(Clone)]
@@ -2891,6 +2898,9 @@ impl Meta {
 
     pub fn swap_branch_view(&mut self, saved: &mut BranchState) {
         let changed = !std::sync::Arc::ptr_eq(&saved.view, &self.branch_view) && saved.view != self.branch_view;
+        if changed && rebinds_differently(&saved.view, &self.branch_view) {
+            self.clear_aux_dependent_caches();
+        }
         if changed || (!saved.view.is_empty() && saved.aux_revision != self.branch_aux_revision) {
             self.environment_generation += 1;
             self.branch_view_changes += 1;

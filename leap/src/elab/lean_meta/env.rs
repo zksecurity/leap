@@ -3803,7 +3803,9 @@ impl Exts {
             let head = exts.constants.added_at.get(&n)?;
             if exts.epochs.sees(seen, head.epoch) { return None; }
             match head.seen_by(&exts.epochs, seen) {
-                Some(earlier) if earlier.installation == head.installation => None,
+                Some(earlier) if earlier.installation == head.installation
+                    // Two without an index position are the same only if they are one installation.
+                    && (head.installation.is_some() || std::sync::Arc::ptr_eq(&earlier.identity, &head.identity)) => None,
                 Some(earlier) => Some(earlier.installation),
                 None => Some(None),
             }
@@ -4349,6 +4351,14 @@ pub(super) fn select_epoch<C: Core>(rt: &mut Rt<H<C>>, seen: usize) -> usize {
         rt.host.exts.clear_envs();
     }
     seen
+}
+
+/// The epoch whose constants and records of the module environment `env` sees. One of another context
+/// (`Environment.importEnv?`'s) sees those that were there when it was saved: what Lean code added to it since is its
+/// own, at epochs of its own.
+pub(super) fn module_epoch<C: Core>(rt: &Rt<H<C>>, env: Env<'_>) -> usize {
+    let scope = env.scope();
+    if scope == 0 || rt.host.exts.realizations.active() == scope { env.epoch() } else { realize::saved_epoch(rt, scope) }
 }
 
 /// The constants of the module that environment `env` (borrowed) does not see, but realizations: bound in
@@ -8559,11 +8569,48 @@ fn kernel_check_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean:
     })
 }
 
+/// A constant `replayConsts` copies whose installation left the module: its `ConstantInfo` and its exported form, which
+/// the environments that have it keep.
+struct LeftConstant {
+    name: Name,
+    info: State,
+    exported: Option<State>,
+}
+
+impl LeftConstant {
+    /// `dest` (borrowed) with the constant added anew, checked by the kernel, as `replayKernel` adds each constant.
+    /// `None` when the kernel refuses it.
+    fn add_to<C: Core>(&self, rt: &mut Rt<H<C>>, dest: Ref<'_>) -> R<Option<Obj>> {
+        // An `axiomInfo`, `defnInfo` or `thmInfo` is the same object as the `Declaration` of its value.
+        let info = self.info.ref_handle();
+        let export = match &self.exported {
+            _ if !rt.elab().module_file => Exported::AsIs,
+            None => Exported::Absent,
+            Some(e) if e.ref_handle().obj_tag() != info.obj_tag() => Exported::Axiom,
+            Some(_) => Exported::AsIs,
+        };
+        // `ConstantInfo.isUnsafe`: `replayKernel` adds such a constant unchecked.
+        let value = info.field(0);
+        let unsafe_ = match info.obj_tag() {
+            0 => value.scalar_field::<u8>(1, 0) != 0,
+            1 => value.scalar_field::<u8>(4, 0) == 0,
+            _ => false,
+        };
+        let env = Env::of(dest)?;
+        let added = realize::add_to_saved(rt, env, |rt| {
+            add_decl_here(rt, env, info, Some(export), !unsafe_, &crate::kernel::worker::Limits::NONE)
+        })?;
+        Ok((added.borrow().obj_tag() == 1).then(|| added.borrow().field(0).to_owned()))
+    }
+}
+
 // `replayConsts (dest oldEnv newEnv) (skipExisting) (world) : BaseIO Environment` (a `BaseIO` result, so not an
 // `EST.Out`): `dest` at a new constants epoch that sees what `newEnv` sees and `oldEnv` does not, as Aesop's proof
 // extraction carries the constants a rule application added (a realization among them) to the final environment.
+// A constant the module still has is the same installation in the result. One that left it, as those of an environment
+// an earlier command went back from, is added again.
 lean_rt::prim! {
-    fn replay_consts[C: Core](rt: H<C>, dest: Obj, old_env: Obj, new_env: Obj, _skip_existing: u8, _w: Erased) -> Obj {
+    fn replay_consts[C: Core](rt: H<C>, dest: Obj, old_env: Obj, new_env: Obj, skip_existing: u8, _w: Erased) -> Obj {
         let checked_env = Env::of(dest.borrow())?;
         let (old, new) = (old_env.borrow(), new_env.borrow());
         let exts = &rt.host.exts;
@@ -8572,19 +8619,46 @@ lean_rt::prim! {
         if exts.sees_epoch(old_epoch, new_epoch) || exts.sees_epoch(dest_epoch, new_epoch) {
             return Ok(dest);
         }
-        let (old, new) = (Env::of(old)?.constants(), Env::of(new)?.constants());
-        let bindings = &constants_ref(new).bindings;
-        let mut names: Vec<(usize, Name)> = bindings.iter()
-            .filter(|&(&n, _)| exts.hidden_at(old, Name(n)))
-            .filter_map(|(&n, b)| b.seen_by(&exts.epochs, new_epoch).map(|b| (b.epoch, Name(n)))).collect();
-        if names.is_empty() {
+        let bindings = &constants_ref(Env::of(new)?.constants()).bindings;
+        let mut copied: Vec<(usize, Name, Binding)> = bindings.iter()
+            .filter(|(_, b)| b.seen_by(&exts.epochs, old_epoch).is_none())
+            .filter_map(|(&n, b)| b.seen_by(&exts.epochs, new_epoch).map(|b| (b.epoch, Name(n), b.clone()))).collect();
+        if copied.is_empty() {
             return Ok(dest);
         }
-        names.sort_unstable();
-        let names: Vec<Name> = names.into_iter().map(|(_, n)| n).collect();
+        // The order they were added in: a constant comes after those it uses.
+        copied.sort_unstable_by_key(|(epoch, n, b)| (*epoch, b.installation, *n));
+        let names: Vec<Name> = copied.iter().map(|&(_, n, _)| n).collect();
+        let (mut here, mut left) = (Vec::new(), Vec::new());
+        for (_, name, binding) in copied {
+            let forms = match rt.host.exts.retired_bindings.get(&binding.identity) {
+                Some(RetiredConstant { forms: [Some(info), exported], staged: None }) => (info.clone(), exported.clone()),
+                _ => { here.push(name); continue }
+            };
+            let exists = !hidden(rt, checked_env, name) && rt.elab().m.env().unseen_index_of(name).is_some();
+            if skip_existing == 0 || !exists {
+                left.push(LeftConstant { name, info: forms.0, exported: forms.1 });
+            }
+        }
         let module = rt.elab().module;
-        let installations = installed(rt, names.iter().copied());
-        let epoch = rt.host.exts.enter_constants_epoch(module, dest_epoch, &installations);
+        let installations = installed(rt, here);
+        let mut epoch = rt.host.exts.enter_constants_epoch(module, dest_epoch, &installations);
+        // The records of an environment that was left are not in its extension version.
+        let changed = if left.is_empty() { ReplayedExts::Versions } else { ReplayedExts::States };
+        if !left.is_empty() {
+            let mut env = with_epoch(rt, checked_env, epoch);
+            for c in left {
+                if c.info.ref_handle().obj_tag() > 2 {
+                    let name = rt.elab().m.st_ref().names.display(c.name);
+                    lean_rt::prims::sys::report_panic(rt, &format!("PANIC at Lean.Environment.replayConsts.replayKernel: {name} must be definition/theorem"))?;
+                    break;
+                }
+                // `replayKernel`'s result for a refused constant is the environment it started from.
+                let Some(next) = c.add_to(rt, env.borrow())? else { return Ok(dest) };
+                env = next;
+            }
+            epoch = Env::of(env.borrow())?.epoch();
+        }
         // `replayKernel` runs each extension's `replay?` on the copied constants: the records of the realizations
         // among them are the result's (a map declaration extension's entries for those names, `congrKindsExt`'s
         // among them), at its epoch, which sees none of the layers holding them (`dest` does not see `new_env`).
@@ -8600,7 +8674,7 @@ lean_rt::prim! {
             }
         }
         let out = with_epoch(rt, checked_env, epoch);
-        let replays = capture_realization_ext_replays(rt, old_env.borrow(), new_env.borrow())?;
+        let replays = capture_ext_replays(rt, old_env.borrow(), new_env.borrow(), changed)?;
         if !replays.is_empty() {
             return apply_realization_ext_replays(rt, out, &names, &replays);
         }
@@ -8631,19 +8705,72 @@ fn env_extensions_array<C: Core>(rt: &mut Rt<H<C>>) -> R<Obj> {
     Ok(r.borrow().get_owned())
 }
 
+/// Which extensions `capture_ext_replays` takes for changed between two environments.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplayedExts {
+    /// Those whose state the later environment's version holds and the earlier one's does not.
+    Versions,
+    /// Those whose states differ, with what the environments see of the records that left the module.
+    States,
+}
+
 fn capture_realization_ext_replays<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env1: Ref<'_>) -> R<Vec<RealizationExtReplay>> {
+    capture_ext_replays(rt, env0, env1, ReplayedExts::Versions)
+}
+
+/// Extension state `old` (borrowed) with its lists cut to where they join those of `new`. A `replay?` takes the entries
+/// before that cell for the new ones (`takeNewEntries`), and the state of an environment from an earlier command has
+/// those the module got since. Looks into the fields `depth` levels down; `None` when nothing is cut.
+fn cut_to_join(old: Ref<'_>, new: Ref<'_>, depth: usize) -> Option<Obj> {
+    fn ctor(o: Ref<'_>) -> bool { matches!(o.object_kind(), lean_rt::obj::ObjKind::Ctor(_)) }
+    fn cons(o: Ref<'_>) -> bool { o.object_kind() == lean_rt::obj::ObjKind::Ctor(1) && o.num_objs() == 2 }
+    fn list(o: Ref<'_>) -> bool { if o.is_scalar() { o.unbox() == 0 } else { cons(o) && (o.field(1).is_scalar() || cons(o.field(1))) } }
+    fn length(mut l: Ref<'_>) -> usize {
+        let mut n = 0;
+        while cons(l) { n += 1; l = l.field(1); }
+        n
+    }
+    if !ctor(old) || !ctor(new) || old.obj_tag() != new.obj_tag() || old.num_objs() != new.num_objs() {
+        return None;
+    }
+    let mut cut: Option<Obj> = None;
+    for i in 0..old.num_objs() {
+        let (mut a, mut b) = (old.field(i), new.field(i));
+        if a.same(b) || a.is_scalar() { continue }
+        let field = if list(a) && list(b) {
+            let (n, m) = (length(a), length(b));
+            for _ in m..n { a = a.field(1); }
+            for _ in n..m { b = b.field(1); }
+            while !a.same(b) { (a, b) = (a.field(1), b.field(1)); }
+            if a.same(old.field(i)) { continue }
+            a.to_owned()
+        } else if depth > 0 && let Some(field) = cut_to_join(a, b, depth - 1) {
+            field
+        } else {
+            continue
+        };
+        cut = Some(replace_field(cut.as_ref().map_or(old, Obj::borrow), i, field));
+    }
+    cut
+}
+
+/// What the extensions with a `replay?` have in environment `env1` and not in `env0`.
+fn capture_ext_replays<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env1: Ref<'_>, changed: ReplayedExts) -> R<Vec<RealizationExtReplay>> {
     let checked0 = Env::of(env0)?;
     let checked1 = Env::of(env1)?;
     if lean_states(checked0.exts()) || lean_states(checked1.exts()) {
         return Ok(Vec::new());
     }
     let (v0, v1) = (exts_version(checked0.exts())?, exts_version(checked1.exts())?);
-    if v1 == v0 || v1 == 0 || v1 & (1 << 63) != 0 {
+    if v1 & (1 << 63) != 0 || changed == ReplayedExts::Versions && (v1 == v0 || v1 == 0) {
         return Ok(Vec::new());
     }
-    let idxs: Vec<usize> = rt.host.exts.versions[v1 - 1].keys().copied()
-        .filter(|&i| realize::version_state(rt, v1, i) != realize::version_state(rt, v0, i))
-        .collect();
+    let idxs: Vec<usize> = match changed {
+        ReplayedExts::Versions => rt.host.exts.versions[v1 - 1].keys().copied()
+            .filter(|&i| realize::version_state(rt, v1, i) != realize::version_state(rt, v0, i))
+            .collect(),
+        ReplayedExts::States => (0..env_extensions_array(rt)?.borrow().array_size()).collect(),
+    };
     if idxs.is_empty() {
         return Ok(Vec::new());
     }
@@ -8669,6 +8796,12 @@ fn capture_realization_ext_replays<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, en
     for (ext, replay) in targets {
         let old_state = env_state(rt, ext.borrow(), v0, checked0)?.into_obj();
         let new_state = env_state(rt, ext.borrow(), v1, checked1)?.into_obj();
+        if new_state.borrow().same(old_state.borrow()) { continue }
+        let old_state = match changed {
+            ReplayedExts::Versions => old_state,
+            // A `PersistentEnvExtension`'s state is in a field of the environment's.
+            ReplayedExts::States => cut_to_join(old_state.borrow(), new_state.borrow(), 1).unwrap_or(old_state),
+        };
         out.push(RealizationExtReplay { ext, replay, old_state, new_state });
     }
     Ok(out)
@@ -18796,10 +18929,12 @@ lean_rt::prim! {
 /// `forget_unseen`); refused, the kernel's exception. A saved environment's value (`importEnv?`'s) takes the
 /// declaration in its own context (`realize::add_to_saved`).
 fn add_decl_to<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, d: Ref<'_>, check: bool, limits: &crate::kernel::worker::Limits) -> R<Obj> {
-    realize::add_to_saved(rt, env, |rt| add_decl_here(rt, env, d, check, limits))
+    realize::add_to_saved(rt, env, |rt| add_decl_here(rt, env, d, None, check, limits))
 }
 
-fn add_decl_here<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, d: Ref<'_>, check: bool, limits: &crate::kernel::worker::Limits) -> R<Obj> {
+/// `add_decl_to` in the context that is there. With `exported`, a single declaration's constant has that exported form
+/// and not the one `env` gives it.
+fn add_decl_here<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, d: Ref<'_>, exported: Option<Exported>, check: bool, limits: &crate::kernel::worker::Limits) -> R<Obj> {
     let outer = if env.engine() {
         let view = hidden_constants(rt, env.epoch());
         Some(rt.elab().m.replace_branch_view(view))
@@ -18830,7 +18965,11 @@ fn add_decl_here<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, d: Ref<'_>, check: bo
                 let elab = rt.elab();
                 (|| {
                     let export = super::LeanExport { exporting, force: false, private_in_public: false };
-                    let decls = aux.into_iter().map(|x| elab.prepare_lean_const(x, export)).collect::<crate::meta::R<Vec<_>>>()?;
+                    let mut decls = aux.into_iter().map(|x| elab.prepare_lean_const(x, export)).collect::<crate::meta::R<Vec<_>>>()?;
+                    if let Some(exported) = exported {
+                        let [(_, export)] = &mut decls[..] else { unreachable!("a single declaration") };
+                        *export = exported;
+                    }
                     if check {
                         elab.m.check_declaration_batch(&decls.iter().map(|(c, _)| c).collect::<Vec<_>>(), mutual, limits)?;
                     }
@@ -19068,7 +19207,13 @@ fn add_decl_in<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>) -> R<Obj<lean_rt::
 /// `Leap.compileDeclsInPlace` makes.
 fn compile_decls<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
     // `decls`, `logErrors`, the Core context and state and the world, after any erased arguments.
-    rt.call_borrowing(rt.host.fns.compile_decls_in_place, &a[a.len() - 5..])
+    let first = a.len() - 5;
+    let state = rt.object_arg(a, first + 3).ok_or_else(|| Trap("compileDecls: no Core state".into()))?;
+    // The compiler's native passes read the declarations the caller's environment has.
+    let view = super::enter_caller(rt, state.as_st_ref::<lean::CoreState>().map_err(Trap)?);
+    let result = rt.call_borrowing(rt.host.fns.compile_decls_in_place, &a[first..]);
+    super::leave_caller(rt, view);
+    result
 }
 
 /// The constants of a definition, theorem, axiom, opaque or mutual-definition `Declaration` (borrowed), as auxiliary

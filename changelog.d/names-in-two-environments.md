@@ -1,0 +1,1 @@
+- When Lean code declares a name in two environments, the compiler, `evalExpr`, `whnf` and `isDefEq` use the declaration of the environment they run in. An evaluation could fail with `Unknown constant` or give the value of an earlier one ([#1929](https://github.com/zksecurity/leap/issues/1929)).

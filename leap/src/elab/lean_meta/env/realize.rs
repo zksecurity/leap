@@ -656,6 +656,11 @@ pub(super) fn active_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> Op
     (context.module == module).then(|| State::from(frozen_environment(rt, id, context.template.ref_handle(), epoch)))
 }
 
+/// The constants epoch at which context `id` was saved.
+pub(super) fn saved_epoch<C: Core>(rt: &Rt<H<C>>, id: usize) -> usize {
+    rt.host.exts.realizations.context(id).body().epoch
+}
+
 /// The module of context `id`'s environments: the build's current one for none (0).
 pub(super) fn context_module<C: Core>(rt: &mut Rt<H<C>>, id: usize) -> Name {
     if id == 0 { rt.elab().module } else { rt.host.exts.realizations.context(id).module }
