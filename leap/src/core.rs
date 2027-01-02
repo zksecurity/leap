@@ -1841,12 +1841,9 @@ impl Core for Meta {
         }
         // Those in force and those a layer set aside were found with changes the restored entries don't have.
         if touched { self.xcache.clear_answers(); }
-        // The caller's entries go; what the native run added stays, also for an enclosing overlay.
-        for (layer, r) in &added {
-            self.take_overlay_entry(*layer, r, hidden.sees(*layer));
-        }
-        if let Some(outer) = self.overlay_entries.last_mut() {
-            outer.extend(added);
+        // The caller's entries go; what the native run changed stays, also for an enclosing overlay.
+        for (layer, t) in added {
+            self.take_in_view(layer, t, hidden.sees(layer));
         }
     }
     fn opts(&self) -> &Opts {

@@ -3078,3 +3078,13 @@ fn induction_principle_records_by_asking_declaration() {
     // The seven asynchronous theorems of the producer, and those of the consumer.
     assert_eq!(stderr.matches("proof reader: completed=7 resumed=0 ").count(), 2, "{stderr}");
 }
+
+/// What nested commands add to a simp set, for the module or for a section, and what they erase from it stays once the
+/// command that elaborated them ends, also after Lean code among them has made an instance.
+#[test]
+fn simp_entries_of_nested_commands_stay() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/nested_entries_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/nested_entries.lean")),
+    ]);
+}
