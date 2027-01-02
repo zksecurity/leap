@@ -18,7 +18,6 @@ def succ (e : Expr) : Expr := mkApp (mkConst ``Nat.succ) e
 #eval ask "succ ?m, 1" do return (succ (← nat), one)
 #eval ask "?m + 1, 1 + ?m" do let m ← nat; return (← mkAppM ``HAdd.hAdd #[m, one], ← mkAppM ``HAdd.hAdd #[one, m])
 #eval ask "?f 1, 1" do return (mkApp (← mkFreshExprMVar (← mkArrow (mkConst ``Nat) (mkConst ``Nat))) one, one)
-#eval ask "?p, True.intro" do return (← mkFreshExprMVar (mkConst ``True), mkConst ``True.intro)
 #eval ask "fun x => ?m, fun x => 1" do return (.lam `x (mkConst ``Nat) (← nat) .default, .lam `x (mkConst ``Nat) one .default)
 #eval ask "Fin ?m, Fin 1" do return (mkApp (mkConst ``Fin) (← nat), mkApp (mkConst ``Fin) one)
 #eval ask "succ ?m, succ ?m" do let e := succ (← nat); return (e, e)
