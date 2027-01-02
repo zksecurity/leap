@@ -385,8 +385,16 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
     let mut import_arts: BTreeMap<String, Vec<Vec<PathBuf>>> = BTreeMap::new();
     let mut dynlibs: Vec<PathBuf> = Vec::new();
 
-    if !direct_ws_imports.is_empty() {
-        let mut dep_plan = match ws.try_plan_inner(&direct_ws_imports, cfg, &mut announced_resolving, false) {
+    // What the file's library or executable loads for it, whatever it imports.
+    let library = identified.as_ref().map(|m| m.library);
+    let mut own_plan = Plan { modules: Vec::new(), natives: Vec::new(), ..root_plan.clone() };
+    own_plan.set_file_imports(&module_name, library, &[], &ws.dir);
+    own_plan.add_file_natives(&module_name, library);
+    let loads = !own_plan.lists(&[]).of(&module_name).is_empty();
+
+    if !direct_ws_imports.is_empty() || loads {
+        let planned = if direct_ws_imports.is_empty() { Ok(own_plan) } else { ws.try_plan_inner(&direct_ws_imports, cfg, &mut announced_resolving, false) };
+        let mut dep_plan = match planned {
             Ok(plan) => plan,
             Err(PlanError::UnknownTarget) => {
                 for imp in &direct_ws_imports {
@@ -408,7 +416,6 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
             }
         };
 
-        let library = identified.as_ref().map(|m| m.library);
         dep_plan.set_file_imports(&module_name, library, &direct_ws_imports, &ws.dir);
         dep_plan.add_file_natives(&module_name, library);
 
@@ -441,42 +448,45 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
             if !ws_imports_up_to_date(&ws, &dep_plan, &trans_ws_set, &verified_natives, &native_keys, true, false) {
                 return NO_BUILD_CODE;
             }
+            if dep_plan.lists(&native_rows).is_incomplete(&module_name) { return NO_BUILD_CODE; }
         } else {
             ws.allow(ProjectWork::Jobs);
-            if ws.build_into_set(&mut dep_plan, &direct_ws_imports, cfg) {
+            if !direct_ws_imports.is_empty() && ws.build_into_set(&mut dep_plan, &direct_ws_imports, cfg) {
                 eprint!("Failed to build module dependencies.\n");
                 return 1;
             }
         }
 
-        let ws_set_dir = ws.set();
-        if !DependencySet::is_complete(&ws_set_dir) {
-            eprintln!("error: {}: workspace dependency set is incomplete", ws_set_dir.display());
-            eprint!("Failed to build module dependencies.\n");
-            return 1;
-        }
-        let ws_manifest = SetManifest::load(&ws_set_dir);
-        let ws_hashes: FxHashMap<&str, Hash> = ws_manifest
-            .modules
-            .iter()
-            .map(|(name, hash)| (name.as_str(), *hash))
-            .collect();
-        let ws_artifacts = std::fs::canonicalize(ws_set_dir.join("artifacts"))
-            .unwrap_or_else(|_| ws_set_dir.join("artifacts"));
-
-        for mod_name in &trans_ws_order {
-            let Some(hash) = ws_hashes.get(mod_name.as_str()) else {
-                eprintln!("error: {file_arg}: missing built artifact for import '{mod_name}'");
-                eprint!("Failed to build module dependencies.\n");
-                return 1;
-            };
-            let art_path = crate::artifact::path(&ws_artifacts, hash);
-            import_arts.insert(mod_name.clone(), vec![vec![art_path]]);
-        }
-
-        let (natives, _) = ws.available_natives(&dep_plan);
+        let (mut natives, _) = ws.available_natives(&dep_plan);
+        if dep_plan.lists(&natives).is_incomplete(&module_name) { natives = ws.natives(&dep_plan, cfg); }
         for file in dep_plan.lists(&natives).of(&module_name).iter().filter_map(Load::file) {
             if !dynlibs.contains(&file.path) { dynlibs.push(file.path.clone()); }
+        }
+        if !direct_ws_imports.is_empty() {
+            let ws_set_dir = ws.set();
+            if !DependencySet::is_complete(&ws_set_dir) {
+                eprintln!("error: {}: workspace dependency set is incomplete", ws_set_dir.display());
+                eprint!("Failed to build module dependencies.\n");
+                return 1;
+            }
+            let ws_manifest = SetManifest::load(&ws_set_dir);
+            let ws_hashes: FxHashMap<&str, Hash> = ws_manifest
+                .modules
+                .iter()
+                .map(|(name, hash)| (name.as_str(), *hash))
+                .collect();
+            let ws_artifacts = std::fs::canonicalize(ws_set_dir.join("artifacts"))
+                .unwrap_or_else(|_| ws_set_dir.join("artifacts"));
+
+            for mod_name in &trans_ws_order {
+                let Some(hash) = ws_hashes.get(mod_name.as_str()) else {
+                    eprintln!("error: {file_arg}: missing built artifact for import '{mod_name}'");
+                    eprint!("Failed to build module dependencies.\n");
+                    return 1;
+                };
+                let art_path = crate::artifact::path(&ws_artifacts, hash);
+                import_arts.insert(mod_name.clone(), vec![vec![art_path]]);
+            }
         }
     }
 

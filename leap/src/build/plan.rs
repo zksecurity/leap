@@ -767,7 +767,7 @@ impl Plan {
 
     /// What Lean loads for the plan's modules, with the native libraries `rows`.
     pub fn lists(&self, rows: &[NativeFile]) -> super::load_order::Lists {
-        self.load_tables.as_ref().map(|tables| super::load_order::Lists::new(tables.clone(), rows)).unwrap_or_default()
+        self.load_tables.as_ref().map(|tables| super::load_order::Lists::new(tables.clone(), rows, &self.natives)).unwrap_or_default()
     }
 
     /// The native libraries `rows` for the processes of a build.
@@ -887,7 +887,7 @@ impl Plan {
         let mut out = std::collections::HashMap::new();
         for (idx, m) in self.modules.iter().enumerate() {
             let slice = &bits[idx * words..(idx + 1) * words];
-            let list = lists.digest(&m.name);
+            let (list, incomplete) = (lists.digest(&m.name), lists.is_incomplete(&m.name));
             if slice.iter().all(|&w| w == 0) && list.is_none() {
                 continue;
             }
@@ -895,7 +895,7 @@ impl Plan {
                 .entry((slice, list.clone()))
                 .or_insert_with(|| {
                     let mut h = blake3::Hasher::new_derive_key("leap module natives v3");
-                    let mut any_unverified = false;
+                    let mut any_unverified = incomplete;
                     for (w_idx, &word) in slice.iter().enumerate() {
                         let mut rem = word;
                         while rem != 0 {
@@ -941,22 +941,23 @@ impl Plan {
         };
         let (matched, verified) = self.match_native_rows(files);
         let unverified_modules = self.unverified_native_modules(&verified);
-        if !self.olean_only && !unverified_modules.is_empty() {
-            let missing: Vec<String> = self
-                .natives
-                .iter()
-                .filter(|n| !verified.contains(&(n.package.clone(), n.library.clone())))
-                .map(|n| format!("{} {}", n.package, n.library))
-                .collect();
+        let stale: Vec<(String, String)> = self.natives.iter().map(|n| (n.package.clone(), n.library.clone())).filter(|n| !verified.contains(n)).collect();
+        if !self.olean_only && !stale.is_empty() {
+            let missing: Vec<String> = stale.iter().map(|(package, library)| format!("{package} {library}")).collect();
             panic!(
                 "{}: missing or stale native library mapping(s) in normal build: {}",
                 path.display(),
                 missing.join(", ")
             );
         }
-        let fingerprints = precomputed_fingerprints
+        let mut fingerprints = precomputed_fingerprints
             .unwrap_or_else(|| self.native_fingerprints(&matched, &verified));
-        if !unverified_modules.is_empty() { lists.keep_files(&matched); }
+        if !stale.is_empty() {
+            lists.forget(&stale, &matched);
+            for (module, key) in &mut fingerprints {
+                if lists.is_incomplete(module) && !key.is_unverified() { key.key = key.key.replacen("v:", "u:", 1); }
+            }
+        }
         for m in &self.modules {
             let key = fingerprints.get(&m.name);
             if key.is_some_and(NativeKey::is_unverified) { continue; }
@@ -1267,7 +1268,10 @@ impl Plan {
     /// library. The modules whose initializers Lean runs for it, as the plugins that it loads for the imports have them. `dir` is the workspace's.
     pub fn set_file_imports(&mut self, name: &str, library: Option<usize>, imports: &[String], dir: &Path) -> Vec<String> {
         let Some(tables) = &mut self.load_tables else { return Vec::new() };
-        let loads = library.is_some_and(|l| tables.libraries[l].precompile_imports || tables.libraries[l].has_dynlibs);
+        let loads = library.map_or(!tables.root_plugins.is_empty(), |l| {
+            let own = &tables.libraries[l];
+            own.precompile_imports || own.has_dynlibs || !own.plugins.is_empty()
+        });
         if tables.modules.is_empty() && !loads { return Vec::new(); }
         self.workspace.fill_tables(tables, &self.modules);
         tables.set_imports(name, library, imports);
@@ -2152,8 +2156,8 @@ pub struct NeedsMeta {
 pub struct PluginMeta {
     /// The target, as Lake writes it.
     pub name: String,
-    /// Whether it is Lean code of the workspace: a library or a module.
-    pub lean: bool,
+    /// The library or module of the workspace whose Lean code it is. None for other code.
+    pub linked: Option<super::load_order::Linked>,
     /// The module of that code whose initializer Lean runs. None when Lean finds none.
     pub module: Option<PluginModule>,
 }
@@ -2453,13 +2457,13 @@ impl WorkspaceLayout {
         None
     }
 
-    /// Add the plan's modules `planned` to `tables` without any.
+    /// Add to `tables` those of the plan's modules `planned` that it doesn't have.
     fn fill_tables(&self, tables: &mut super::load_order::Tables, planned: &[Module]) {
-        if !tables.modules.is_empty() { return; }
+        let known: rustc_hash::FxHashSet<String> = tables.modules.iter().map(|m| m.name.clone()).collect();
         let imports = |m: &Module| m.imports.iter().map(|i| i.module.clone()).collect();
         let library = |name: &str| self.find_buildable_lib_idx(name)
             .or_else(|| self.exe_roots.iter().position(|exe| exe.root == name).map(|exe| self.libraries.len() + exe));
-        tables.add_modules(planned.iter().filter_map(|m| Some((m.name.clone(), library(&m.name)?, imports(m)))).collect());
+        tables.add_modules(planned.iter().filter(|m| !known.contains(&m.name)).filter_map(|m| Some((m.name.clone(), library(&m.name)?, imports(m)))).collect());
     }
 
     /// Read the headers of all modules of `library`, and of what they import, into `tables`, which has the workspace's libraries in this order. One
@@ -2746,7 +2750,7 @@ fn plugin_module<'a>(
     seed_idx: &rustc_hash::FxHashMap<&str, usize>,
     find_ws_lib: &mut dyn FnMut(&str) -> Option<usize>,
 ) -> Result<&'a String, String> {
-    if !plugin.lean { return Err("which is no Lean library or module of the workspace".into()); }
+    if plugin.linked.is_none() { return Err("which is no Lean library or module of the workspace".into()); }
     let Some(PluginModule { name, file }) = &plugin.module else {
         return Err("a Lean library without a module of the library's name, whose initializer Lean would run".into());
     };
@@ -2837,10 +2841,15 @@ fn link_natives(natives: &mut Vec<Natives>, tables: Option<&super::load_order::T
 /// match whose shared library can be loaded. Without the modules unless one of them `loads` any.
 fn load_tables(
     meta: &WorkspaceMeta, scanned: &rustc_hash::FxHashMap<String, Scanned>, whole: &rustc_hash::FxHashMap<usize, Vec<String>>, seed_idx: &rustc_hash::FxHashMap<&str, usize>,
-    find_ws_lib: &mut impl FnMut(&str) -> Option<usize>, loads: bool,
+    find_ws_lib: &mut impl FnMut(&str) -> Option<usize>, loads: bool, cwd: &Path,
 ) -> super::load_order::Tables {
-    use super::load_order::{ForeignLibraries, Library, Tables};
-    let libraries: Vec<Library> = meta.libs.iter().map(|lib| Library {
+    use super::load_order::{ForeignLibraries, Library, Linked, Tables};
+    let mut plugins = |plugins: &[PluginMeta]| -> Vec<(Linked, String)> {
+        plugins.iter().filter_map(|p| Some((p.linked.clone()?, plugin_module(p, meta, cwd, seed_idx, find_ws_lib).ok()?.clone()))).collect()
+    };
+    let root_plugins = plugins(&meta.root_plugins);
+    let named: Vec<_> = meta.libs.iter().map(|lib| &lib.plugins).chain(meta.exes.iter().map(|exe| &exe.root.plugins)).map(|p| plugins(p)).collect();
+    let mut libraries: Vec<Library> = meta.libs.iter().map(|lib| Library {
         package: lib.pkg_base_name.clone(), name: lib.name.clone(), shared: lib.shared_name.clone(),
         plugin: lib.is_plugin,
         root: plugin_root(lib).filter(|root| scanned.contains_key(*root) && find_ws_lib(root).is_some_and(|l| std::ptr::eq(&meta.libs[l], lib))).cloned(),
@@ -2850,10 +2859,11 @@ fn load_tables(
     }).chain(meta.exes.iter().map(|exe| Library {
         // An executable's root is of a library of the executable's name, which nothing imports.
         package: exe.pkg_base_name.clone(), name: exe.name.clone(), precompile_modules: exe.root.precompile,
-        precompile_imports: exe.root.precompile || exe.root.precompile_imports, natives: exe.root.exe_inputs, has_dynlibs: exe.root.exe_has_dynlibs,
+        precompile_imports: exe.root.precompile || exe.root.precompile_imports, natives: exe.root.has_natives, has_dynlibs: exe.root.exe_has_dynlibs,
         modules: Some(Vec::new()), foreign: ForeignLibraries { dynlibs: exe.root.exe_dynlibs.clone(), ..Default::default() }, ..Default::default()
     })).collect();
-    if !loads { return Tables { libraries, modules: Vec::new() }; }
+    for (library, plugins) in libraries.iter_mut().zip(named) { library.plugins = plugins; }
+    if !loads { return Tables { libraries, modules: Vec::new(), root_plugins }; }
     let mut names: Vec<&str> = scanned.iter().filter(|(_, scan)| matches!(scan, Scanned::Ok { .. })).map(|(name, _)| name.as_str()).collect();
     names.sort_unstable();
     let mut read = Vec::with_capacity(names.len());
@@ -2869,7 +2879,7 @@ fn load_tables(
         let Some(Scanned::Ok { imports, .. }) = scanned.get(name) else { unreachable!("a module that was read") };
         read.push((name.to_owned(), library, imports.iter().map(|i| i.module.clone()).collect()));
     }
-    let mut tables = Tables { libraries, modules: Vec::new() };
+    let mut tables = Tables { libraries, modules: Vec::new(), root_plugins };
     tables.add_modules(read);
     for (&library, listed) in whole { tables.set_modules(library, listed); }
     tables
@@ -2992,8 +3002,9 @@ fn resolve_from_meta_with_kept(
     };
     let should_precompile: Vec<bool> = meta.libs.iter().map(|l| l.precompile || l.precompile_library).collect();
     // Whether Lean can load a shared library for a module of the workspace. Without, nothing has to be known of whole libraries.
-    let any_loads = should_precompile.iter().any(|&p| p) || meta.libs.iter().any(|l| l.precompile_imports || l.has_dynlibs)
-        || meta.exes.iter().map(|exe| &exe.root).chain(&meta.seed_modules).any(|m| m.precompile || m.precompile_imports || m.exe_has_dynlibs);
+    let any_loads = should_precompile.iter().any(|&p| p) || meta.libs.iter().any(|l| l.precompile_imports || l.has_dynlibs || !l.plugins.is_empty())
+        || meta.exes.iter().map(|exe| &exe.root).chain(&meta.seed_modules).any(|m| m.precompile || m.precompile_imports || m.exe_has_dynlibs || !m.plugins.is_empty())
+        || !meta.root_plugins.is_empty();
     // Whether it can for a module that was read: one that is precompiled itself, as all that others load but for what they name are.
     let mut loads = false;
     let mut expanded_shared_libs: FxHashSet<usize> = FxHashSet::default();
@@ -3056,6 +3067,7 @@ fn resolve_from_meta_with_kept(
                         None => (None, false, &[][..], &[][..], false),
                     },
                 };
+                let named_plugins: Vec<_> = plugins.iter().filter_map(|p| p.linked.clone()).collect();
                 let plugins: Vec<&String> = plugins.iter().filter_map(|p| plugin_module(p, &meta, cwd, &seed_idx, &mut find_ws_lib).ok()).collect();
                 for module in imports.iter().map(|i| &i.module).chain(plugins) {
                     if !discovered.contains(module)
@@ -3066,13 +3078,14 @@ fn resolve_from_meta_with_kept(
                     }
                 }
                 if any_loads {
-                    loads |= m_precompile_imports || has_dynlibs || m_lib.is_some_and(|li| should_precompile[li]);
+                    loads |= m_precompile_imports || has_dynlibs || !named_plugins.is_empty() || m_lib.is_some_and(|li| should_precompile[li]);
                     if let Some(li) = m_lib && !expanded_shared_libs.contains(&li) {
                         mods_by_lib.entry(li).or_default().push(name.clone());
                     }
                     let in_expanded = m_lib.is_some_and(|li| expanded_shared_libs.contains(&li));
                     let imported: Vec<usize> = imports.iter().filter_map(|imp| find_ws_lib(&imp.module)).collect();
-                    let named = linked_libraries(&meta, dynlibs, &mut find_ws_lib);
+                    let mut named = linked_libraries(&meta, dynlibs, &mut find_ws_lib);
+                    named.extend(linked_libraries(&meta, &named_plugins, &mut find_ws_lib));
                     let loaded = imported.into_iter().filter(|&li| Some(li) != m_lib && (should_precompile[li] || m_precompile_imports || in_expanded));
                     // A precompiled library is loaded whole for what imports it, which can be a file that isn't in the plan.
                     for li in loaded.chain(named).chain(m_lib.filter(|&li| should_precompile[li])) {
@@ -3179,7 +3192,7 @@ fn resolve_from_meta_with_kept(
     let mut rows: Vec<Module> = Vec::new();
     let mut row_natives: Vec<Option<(String, String)>> = Vec::new();
 
-    let load_tables = any_loads.then(|| load_tables(&meta, &scanned, &expanded_lib_modules, &seed_idx, &mut find_ws_lib, loads));
+    let load_tables = any_loads.then(|| load_tables(&meta, &scanned, &expanded_lib_modules, &seed_idx, &mut find_ws_lib, loads, cwd));
     let graph = load_tables.as_ref().map(super::load_order::Graph::new);
 
     #[allow(clippy::too_many_arguments)]
@@ -4405,7 +4418,7 @@ mod tests {
             resolve_from_meta(meta, &root.join("missing.txt"), root).unwrap().0
         };
         let (pre, plain, own) = (seed("Pre.A", "Pre", true, false), seed("Plain.A", "Plain", false, false), seed("Own.A", "Own", false, true));
-        let plan = plan_of(&[pre.clone(), plain.clone(), own, run.clone()]);
+        let plan = plan_of(&[pre.clone(), plain.clone(), own.clone(), run.clone()]);
         let whole = |plan: &super::Plan| -> Vec<bool> { plan.load_tables.as_ref().unwrap().libraries[..5].iter().map(|l| l.modules.is_some()).collect() };
         // Nothing imports the executable's root, so that what this imports isn't needed whole, nor is a library that has nothing in the plan.
         assert!(plan.lists(&[]).of("Run").is_empty());
@@ -4445,6 +4458,11 @@ mod tests {
         merged.modules.extend(pre.modules);
         merged.merge_natives(pre.natives, pre.load_tables);
         assert_eq!(merged.set_file_imports("File", None, &["Plain.A".into(), "Pre.A".into()], root), ["Hidden"]);
+        // The other way around: a file's further imports, which load nothing by themselves, join a plan that has lists.
+        let mut joined = plan_of(&[own]);
+        joined.modules.extend(for_plain.modules);
+        joined.merge_natives(for_plain.natives, for_plain.load_tables);
+        assert_eq!(joined.set_file_imports("Own.A", Some(4), &["Plain.A".into()], root), ["Other"]);
     }
 
     /// Individual symlinked `.lean` files and symlinked subdirectories keep Lake's lexical `mod.leanFile` path

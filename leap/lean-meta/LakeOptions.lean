@@ -648,6 +648,30 @@ def pluginModule? (ws : Workspace) : LeanLib ⊕ Lake.Module → IO (Option Lake
     if mkModuleInitializationStem name lib.pkg.id? != stem then return none
     return if ← isLinked ws lib name then some {lib, name} else none
 
+/-- A shared library that a target built, with those it needs. -/
+partial def foreignJ (lib : Lake.Dynlib) : Json :=
+  Json.mkObj [("name", lib.name), ("path", lib.path.toString), ("plugin", lib.plugin),
+    ("deps", Json.arr (lib.deps.map foreignJ)), ("runtimeOnlyDeps", Json.arr (lib.runtimeOnlyDeps.map foreignJ))]
+
+/-- The shared library of a library's or a module's Lean code. -/
+def leanDynlibJ : LeanLib ⊕ Lake.Module → Json
+  | .inl lib => Json.mkObj [("library", toJson (lib.pkg.baseName, lib.name))]
+  | .inr mod => Json.mkObj [("module", toJson mod.name.toString)]
+
+/-- The shared libraries `libs` that a library of `pkg` names, in their order: `built` are those that targets build, which are left out where they aren't
+known, and the others are a library's or module's of Lean code, which leap builds none of. -/
+def linkedJ (ws : Workspace) (pkg : Package) (libs : TargetArray Lake.Dynlib) (built : Array Lake.Dynlib) : Json := Id.run do
+  let mut built := built.toList
+  let mut linked := #[]
+  for target in libs do
+    match leanDynlib? ws pkg target.key, built with
+    | some dynlib, _ => linked := linked.push (leanDynlibJ dynlib)
+    | none, lib :: rest =>
+      linked := linked.push <| Json.mkObj [("foreign", foreignJ lib)]
+      built := rest
+    | none, [] => pure ()
+  return Json.arr linked
+
 /-- The plugins `plugins` of package `pkg`, in the order in which Lean loads them: each with its name, whether it is Lean code of the
 workspace and, when Lean loads that, the module whose initializer runs, with its file. -/
 def pluginsOfJ (ws : Workspace) (pkg : Package) (plugins : TargetArray Lake.Dynlib) : IO Json :=
@@ -656,7 +680,7 @@ def pluginsOfJ (ws : Workspace) (pkg : Package) (plugins : TargetArray Lake.Dynl
     let module ← dynlib.bindM (pluginModule? ws)
     return Json.mkObj [
       ("name", toJson (toString target.key)),
-      ("lean", toJson dynlib.isSome),
+      ("linked", match dynlib with | some dynlib => leanDynlibJ dynlib | none => Json.null),
       ("module", toJson <| module.map fun mod =>
         Json.mkObj [("name", toJson mod.name.toString), ("file", toJson mod.leanFile.toString)])]
 
@@ -921,26 +945,6 @@ unsafe def pkgConfig (installPath out lakefile optsJson : String) : IO Unit := d
   let tmp := System.FilePath.mk s!"{out}.tmp.{pid}.{nanos}"
   IO.FS.writeFile tmp (pkgConfigJ pkg lakeOpts).compress
   IO.FS.rename tmp (System.FilePath.mk out)
-
-/-- A shared library that a target built, with those it needs. -/
-partial def foreignJ (lib : Lake.Dynlib) : Json :=
-  Json.mkObj [("name", lib.name), ("path", lib.path.toString), ("plugin", lib.plugin),
-    ("deps", Json.arr (lib.deps.map foreignJ)), ("runtimeOnlyDeps", Json.arr (lib.runtimeOnlyDeps.map foreignJ))]
-
-/-- The shared libraries `libs` that a library of `pkg` names, in their order: `built` are those that targets build, which are left out where they aren't
-known, and the others are a library's or module's of Lean code, which leap builds none of. -/
-def linkedJ (ws : Workspace) (pkg : Package) (libs : TargetArray Lake.Dynlib) (built : Array Lake.Dynlib) : Json := Id.run do
-  let mut built := built.toList
-  let mut linked := #[]
-  for target in libs do
-    match leanDynlib? ws pkg target.key, built with
-    | some (.inl lib), _ => linked := linked.push <| Json.mkObj [("library", toJson (lib.pkg.baseName, lib.name))]
-    | some (.inr mod), _ => linked := linked.push <| Json.mkObj [("module", toJson mod.name.toString)]
-    | none, lib :: rest =>
-      linked := linked.push <| Json.mkObj [("foreign", foreignJ lib)]
-      built := rest
-    | none, [] => pure ()
-  return Json.arr linked
 
 def seedModJ (ws : Workspace) (frontend : OptionDecls) (mod : Lake.Module) : IO Json := do
   -- An executable's root is of a library of the executable's name.

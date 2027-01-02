@@ -27,6 +27,8 @@ thread_local! {
     /// What Lean loads for each of the build's modules ([`set_lists`]), and for the one that the process builds now.
     static LISTS: RefCell<Lists> = RefCell::default();
     static CURRENT: RefCell<Option<Vec<Load>>> = const { RefCell::new(None) };
+    /// The libraries in any of [`LISTS`].
+    static LOADED_LIBRARIES: RefCell<FxHashSet<u32>> = RefCell::default();
     /// The project's libraries of other code that are loaded, by their files, and those that the command line names (`--load-dynlib`).
     static LIBRARIES: RefCell<rustc_hash::FxHashMap<PathBuf, Dynlib>> = RefCell::default();
     static GIVEN: RefCell<Vec<Dynlib>> = const { RefCell::new(Vec::new()) };
@@ -76,16 +78,18 @@ pub(super) fn foreign_address<C: Core>(rt: &mut Rt<MetaHost<C>>, f: u32, symbol:
         // Of the current module itself, which has no native code yet, or of another environment than the module's.
         if rt.host.eval_envs.is_empty() { return Ok(own()); }
         super::env::note_extern_resolved(rt, f);
+        if lacks_code(None) { return Ok(None); }
         return Ok(with_list(None, |list| loaded_address(list, symbol)).or_else(own));
     };
     // Of no module of the project's.
     let Some(library) = library else { return Ok(resolve_export_symbol(&rt.host, symbol).unwrap_or_else(own)) };
     super::env::note_extern_resolved(rt, f);
+    if lacks_code(Some(library)) { return Ok(None); }
     Ok(with_list(Some(library), |list| {
         let of_definer = list.iter().find(|load| match load {
             Load::Library { library: l, .. } => *l == library,
-            Load::Module(m) => Some(m) == definer.as_ref(),
-            Load::Foreign { .. } => false,
+            Load::Module { module, .. } => Some(module) == definer.as_ref(),
+            Load::Foreign { .. } | Load::Missing(_) => false,
         })?;
         // What is linked into the library's own shared library is its own first.
         let linked = match of_definer {
@@ -94,6 +98,11 @@ pub(super) fn foreign_address<C: Core>(rt: &mut Rt<MetaHost<C>>, f: u32, symbol:
         };
         linked.or_else(|| loaded_address(list, symbol))
     }).or_else(own))
+}
+
+/// Whether C code of the list that [`with_list`] looks in is missing: another library's function could take the place of one of it.
+fn lacks_code(library: Option<u32>) -> bool {
+    with_list(library, |list| list.iter().any(|load| matches!(load, Load::Missing(_))).then_some(())).is_some()
 }
 
 /// `look` in the current module's list, its libraries loaded. Before a module begins, and for a file that Lake tells nothing of, in the
@@ -118,13 +127,22 @@ fn loaded_address(list: &[Load], symbol: &str) -> Option<usize> {
     });
     lean_rt::capi::runtime_symbol_address(symbol).or_else(|| list.iter().find_map(|load| match load {
         Load::Foreign { file, .. } => library(file),
-        Load::Module(module) => exported(&|m| m == module),
+        Load::Module { module, .. } => exported(&|m| m == module),
+        Load::Missing(_) => None,
         Load::Library { library: l, objects, .. } => objects.as_ref().and_then(library).or_else(|| exported(&|m| LISTS.with(|lists| lists.borrow().library(m)) == Some(*l))),
     }))
 }
 
 /// Set what Lean loads for the build's modules.
-pub fn set_lists(lists: Lists) { LISTS.with(|l| *l.borrow_mut() = lists); }
+pub fn set_lists(lists: Lists) {
+    LOADED_LIBRARIES.with(|l| *l.borrow_mut() = lists.loaded());
+    LISTS.with(|l| *l.borrow_mut() = lists);
+}
+
+/// Whether the shared library with `module`'s code is loaded for a module of the build: C code and `extern` declarations find what it exports.
+pub(crate) fn exports_are_loaded(module: &str) -> bool {
+    LISTS.with(|l| l.borrow().library(module)).is_some_and(|library| LOADED_LIBRARIES.with(|l| l.borrow().contains(&library)))
+}
 
 /// Module `module` of the build begins: load what Lean has loaded for it, in Lean's order.
 pub fn begin_module(module: &str) {
@@ -196,14 +214,15 @@ pub(super) fn in_startup_scope(module: &str) -> bool {
 }
 
 /// Give the runtime the native code of build module `module`, of IR declarations `decls` (an array, borrowed), when
-/// Lake precompiles it.
+/// Lake precompiles it, and what it exports when its shared library is loaded.
 pub(super) fn load<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
-    if is_precompiled(module) { install(rt, module, name, decls, exports, lean_rt::region::section_fingerprint(&content), true); }
+    let code = is_precompiled(module);
+    if code || exports_are_loaded(module) { install(rt, module, name, decls, exports, lean_rt::region::section_fingerprint(&content), true, code); }
 }
 
 /// Compile and cache the native library of build module `module` without binding into the finishing producer lane.
 pub(super) fn warm<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
-    if is_precompiled(module) { install(rt, module, name, decls, exports, lean_rt::region::section_fingerprint(&content), false); }
+    if is_precompiled(module) { install(rt, module, name, decls, exports, lean_rt::region::section_fingerprint(&content), false, true); }
 }
 
 /// The `@[export]` declarations of a module's IR entries `entries` (`Lean.exportAttr`'s, borrowed), with their symbols.
@@ -285,8 +304,8 @@ fn build_once(lib: &std::path::Path, build: impl FnOnce()) {
 
 /// Give the runtime the native code of module `module`, of IR declarations `decls` (an array, borrowed) in entries of
 /// content hash `content`: once per process, building its library first when no process has. When `load_into_rt` is
-/// false, compiles and caches the library without binding into the current runtime.
-pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32], load_into_rt: bool) {
+/// false, compiles and caches the library without binding into the current runtime. Without `code`, what it exports alone.
+pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32], load_into_rt: bool, code: bool) {
     let Some(toolchain) = rt.host.native_lib.clone() else { return };
     if native_mode() == NativeMode::Off || (load_into_rt && LOADED.with(|l| l.borrow().contains(module))) { return; }
     // Only local function bodies can have direct callers in this library. A build lane can
@@ -340,6 +359,7 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
             EXPORT_HANDLES.with(|h| h.borrow_mut().push(handle));
         }
     }
+    if !code { return; }
     if load_into_rt {
         if !lean_rt::native::decls_eligible(rt, &decls) {
             return;

@@ -8144,6 +8144,13 @@ impl Workspace {
             let name = name.strip_prefix("lib").unwrap_or(&name).to_owned();
             foreign.extern_libs.push(Foreign { name, path, plugin: false, deps: Vec::new(), runtime_only_deps: Vec::new() });
         }
+        // Lake loads one library of a name, and which one is known only now.
+        if let Some((name, lean)) = plan.load_tables.iter().flat_map(|tables| &tables.libraries).filter(|lean| !lean.shared.is_empty())
+            .find_map(|lean| parts.foreign().names().into_iter().find(|name| *name == lean.shared).map(|name| (name, lean)))
+        {
+            return Err(format!("{}/{}: a library of C code has the name `{name}`, which is that of the shared library of {}/{}. Lake loads only one of them, and leap \
+                doesn't support that: give the C library's `Dynlib` another name", n.package, n.library, lean.package, lean.name));
+        }
         for library in parts.foreign().paths() {
             let (content, input) = shared_library_input(library)?;
             contents.insert(library.to_owned(), content.to_hex().to_string());
@@ -17793,6 +17800,24 @@ pub(crate) fn resolve_lsp_document_with_progress(
             base_toolchain
         }
     };
+    // What is loaded for the file itself, no build of its imports makes: `leap setup-file` does.
+    if configured && !never && dep_build_error.is_none() && !has_ws_setup_failure && plan.lists(&native_rows).is_incomplete(&module_name) {
+        on_progress("Building native libraries...");
+        let header = crate::build::plan::parse_imports(text).map(|(is_module, imports)| serde_json::json!({ "isModule": is_module, "imports": imports }));
+        let mut cmd = Command::new(leap_sys::process::current_exe().expect("current exe"));
+        own_build(&mut cmd);
+        cmd.arg("-d").arg(&ws.dir).arg("setup-file").arg(&file_path).args(header.ok().map(|header| header.to_string()))
+            .env("LEAP_TOOLCHAIN", &ws.base).env_remove("LEAP_LEAN_PATH").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.arg0("leap");
+        }
+        match run_lsp_dep_build(&mut cmd, on_progress, is_cancelled) {
+            Ok(()) => (native_rows, verified_natives) = ws.available_natives(&plan),
+            Err(err) => dep_build_error = Some(err),
+        }
+    }
     if has_ws_setup_failure {
         let analysis = setup_analysis.as_ref().expect("setup analysis");
         let file_path_str = file_path.display().to_string();
@@ -17837,7 +17862,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
 
     crate::build::lsp_env::lsp_phase("setup: dependency set");
     let lists = if configured { plan.lists(&native_rows) } else { Default::default() };
-    let saved_lists = saved_tables.filter(|_| configured).map(|tables| crate::build::load_order::Lists::new(tables, &native_rows)).unwrap_or_default();
+    let saved_lists = saved_tables.filter(|_| configured).map(|tables| crate::build::load_order::Lists::new(tables, &native_rows, &plan.natives)).unwrap_or_default();
     let skip_precompile = plan.unverified_native_modules(&verified_natives);
     let precompiled: Vec<String> = precompiled
         .into_iter()

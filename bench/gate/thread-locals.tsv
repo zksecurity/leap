@@ -76,6 +76,7 @@ leap/src/elab/lean_meta/precompiled.rs	LIBRARIES	per-thread	-	handles of the pro
 leap/src/elab/lean_meta/precompiled.rs	LISTS	per-thread	-	process-level lists of what Lean loads for each of the build's modules, configured before elaboration
 leap/src/elab/lean_meta/precompiled.rs	LOADED	per-thread	-	set of precompiled modules already loaded into this process
 leap/src/elab/lean_meta/precompiled.rs	LOADED_EXPORTS	per-thread	-	table of loaded @[export] C symbol addresses keyed by owner module; lookup resolves against the active host's visible modules
+leap/src/elab/lean_meta/precompiled.rs	LOADED_LIBRARIES	per-thread	-	the libraries in any of LISTS, set with them
 leap/src/elab/lean_meta/precompiled.rs	PRECOMPILED	per-thread	-	process-level set of modules Lake precompiles, configured before elaboration
 leap/src/elab/lean_meta/precompiled.rs	STARTUP_SCOPE	per-thread	-	process-level startup module filter set during startup precompiled install before elaboration
 leap/src/elab/lean_meta/syntax.rs	LARGE	per-thread	-	append-only intern table mapping large Lean syntax positions to u32 indices for this thread

@@ -4138,7 +4138,8 @@ impl<C: Core> Meta<C> {
             for (i, p) in prepared.iter().enumerate() {
                 let module = p.name.as_str();
                 if !precompiled::in_startup_scope(module) || dup_mods.contains(&i) { continue; }
-                if !precompiled::is_precompiled(module) && !stock_so_cache.contains(&im.modules()[i].path, module) { continue; }
+                let code = precompiled::is_precompiled(module) || stock_so_cache.contains(&im.modules()[i].path, module);
+                if !code && !precompiled::exports_are_loaded(module) { continue; }
                 let mod_name = im.module_name(i);
                 let ir_root = im.ir(i).root();
                 if let Some(decls) = lean_rt::images::Images::entries(ir_root, "Lean.IR.declMapExt") {
@@ -4150,7 +4151,7 @@ impl<C: Core> Meta<C> {
                     let private = im.olean(i).unwrap_or_else(|e| panic!("{module}'s .olean: {e}"))[2].root();
                     let exports = precompiled::exports(lean_rt::images::Images::entries(private, "Lean.exportAttr"));
                     let decls = decls.as_array().expect("IR declarations array");
-                    precompiled::install(&mut rt, module, mod_name, decls, &exports, content, true);
+                    precompiled::install(&mut rt, module, mod_name, decls, &exports, content, true, code);
                 }
             }
         }

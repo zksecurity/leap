@@ -3102,7 +3102,7 @@ fn build_module_data<C: Core>(rt: &mut Rt<H<C>>, m: Name, id: ModuleId, level: O
     }
     // A module Lake precompiles runs from its native code in its importers; skip loading Section::Ir otherwise.
     if let Some(content) = content
-        && super::precompiled::is_precompiled(&text)
+        && (super::precompiled::is_precompiled(&text) || super::precompiled::exports_are_loaded(&text))
         && let Some(decls) = module_ir_entries(rt, &text, "Lean.IR.declMapExt")
     {
         let n = super::syntax::lean_name_owned(&mut rt.host, m);
