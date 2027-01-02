@@ -639,16 +639,6 @@ pub(in crate::elab::lean_meta) fn lookup_decl_arity_in_env<C: Core>(
     Ok(Some(decl.to_signature().params().len()))
 }
 
-/// `Option (Signature .impure)` lookup in `impureSigExt`.
-pub(in crate::elab::lean_meta) fn lookup_impure_sig_raw_in_env<C: Core>(
-    rt: &mut Rt<H<C>>,
-    env: Ref<'_>,
-    name: Ref<'_, lean::Name>,
-) -> R<Option<Obj>> {
-    let ext = cached_ext(rt, |e| &mut e.impure_sig_ext, "Lean.Compiler.LCNF.impureSigExt")?;
-    lookup_ext(rt, env, ext, name.erase(), EntryKind::Signature, false)
-}
-
 /// Read `params.len()` from `impureSigExt`.
 pub(in crate::elab::lean_meta) fn lookup_impure_sig_arity_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
