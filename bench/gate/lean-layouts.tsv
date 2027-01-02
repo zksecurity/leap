@@ -1,0 +1,245 @@
+# Hand-written Rust accesses to Lean object layouts, checked by bench/gate/lean-layouts.py against leap/lean-meta/lean-toolchain.
+# Prefer generated typed views in leap/lean-rt/src/views.rs (views.list) over adding raw layout sites.
+# Format:
+#   type	NAME	LAYOUT
+#   file	PATH	TYPES	LAYOUT_HASH	SITES_HASH
+type	EST.Out	EST.Out.ok[0:1:0:0;f0=o0,f1=v]|EST.Out.error[1:1:0:0;f0=o0,f1=v]
+type	Except	Except.error[0:1:0:0;f0=o0]|Except.ok[1:1:0:0;f0=o0]
+type	Float	Float.ofModel[0:0:0:8;toModel=s8@0]
+type	Float32	Float32.ofModel[0:0:0:4;toModel=s4@0]
+type	IO.Error	IO.Error.alreadyExists[0:2:0:4;filename=o0,osCode=s4@0,details=o1]|IO.Error.otherError[1:1:0:4;osCode=s4@0,details=o0]|IO.Error.resourceBusy[2:1:0:4;osCode=s4@0,details=o0]|IO.Error.resourceVanished[3:1:0:4;osCode=s4@0,details=o0]|IO.Error.unsupportedOperation[4:1:0:4;osCode=s4@0,details=o0]|IO.Error.hardwareFault[5:1:0:4;osCode=s4@0,details=o0]|IO.Error.unsatisfiedConstraints[6:1:0:4;osCode=s4@0,details=o0]|IO.Error.illegalOperation[7:1:0:4;osCode=s4@0,details=o0]|IO.Error.protocolError[8:1:0:4;osCode=s4@0,details=o0]|IO.Error.timeExpired[9:1:0:4;osCode=s4@0,details=o0]|IO.Error.interrupted[10:2:0:4;filename=o0,osCode=s4@0,details=o1]|IO.Error.noFileOrDirectory[11:2:0:4;filename=o0,osCode=s4@0,details=o1]|IO.Error.invalidArgument[12:2:0:4;filename=o0,osCode=s4@0,details=o1]|IO.Error.permissionDenied[13:2:0:4;filename=o0,osCode=s4@0,details=o1]|IO.Error.resourceExhausted[14:2:0:4;filename=o0,osCode=s4@0,details=o1]|IO.Error.inappropriateType[15:2:0:4;filename=o0,osCode=s4@0,details=o1]|IO.Error.noSuchThing[16:2:0:4;filename=o0,osCode=s4@0,details=o1]|IO.Error.unexpectedEof[17:0:0:0;]|IO.Error.userError[18:1:0:0;msg=o0]
+type	IO.FS.DirEntry	IO.FS.DirEntry.mk[0:2:0:0;root=o0,fileName=o1]
+type	IO.FS.Metadata	IO.FS.Metadata.mk[0:2:0:17;accessed=o0,modified=o1,byteSize=s8@0,type=s1@16,numLinks=s8@8]
+type	IO.FS.Stream	IO.FS.Stream.mk[0:6:0:0;flush=o0,read=o1,write=o2,getLine=o3,putStr=o4,isTty=o5]
+type	IO.FS.SystemTime	IO.FS.SystemTime.mk[0:1:0:4;sec=o0,nsec=s4@0]
+type	IO.Process.SpawnArgs	IO.Process.SpawnArgs.mk[0:5:0:2;toStdioConfig=o0,cmd=o1,args=o2,cwd=o3,env=o4,inheritEnv=s1@0,setsid=s1@1]
+type	IO.Process.StdioConfig	IO.Process.StdioConfig.mk[0:0:0:3;stdin=s1@0,stdout=s1@1,stderr=s1@2]
+type	Lean.AsyncConstantInfo	Lean.AsyncConstantInfo.mk[0:3:0:1;name=o0,kind=s1@0,sig=o1,constInfo=o2]
+type	Lean.AxiomVal	Lean.AxiomVal.mk[0:1:0:1;toConstantVal=o0,isUnsafe=s1@0]
+type	Lean.ClassState	Lean.ClassState.mk[0:2:0:0;outParamMap=o0,outLevelParamMap=o1]
+type	Lean.CompactedRegion	_private.Lean.CompactedRegion.0.Lean.CompactedRegion.mk[0:2:3:1;filePath=o0,size=u2,isMemoryMapped=s1@0,baseAddr=u3,bufferOffset=u4,root=o1]
+type	Lean.Compiler.LCNF.Alt	Lean.Compiler.LCNF.Alt.alt[0:3:0:0;ctorName=o0,params=o1,code=o2,h=e]|Lean.Compiler.LCNF.Alt.ctorAlt[1:2:0:0;info=o0,code=o1,h=e]|Lean.Compiler.LCNF.Alt.default[2:1:0:0;code=o0]
+type	Lean.Compiler.LCNF.Cases	Lean.Compiler.LCNF.Cases.mk[0:4:0:0;typeName=o0,resultType=o1,discr=o2,alts=o3]
+type	Lean.Compiler.LCNF.Code	Lean.Compiler.LCNF.Code.let[0:2:0:0;decl=o0,k=o1]|Lean.Compiler.LCNF.Code.fun[1:2:0:0;decl=o0,k=o1,h=e]|Lean.Compiler.LCNF.Code.jp[2:2:0:0;decl=o0,k=o1]|Lean.Compiler.LCNF.Code.jmp[3:2:0:0;fvarId=o0,args=o1]|Lean.Compiler.LCNF.Code.cases[4:1:0:0;cases=o0]|Lean.Compiler.LCNF.Code.return[5:1:0:0;fvarId=o0]|Lean.Compiler.LCNF.Code.unreach[6:1:0:0;type=o0]|Lean.Compiler.LCNF.Code.oset[7:4:0:0;fvarId=o0,i=o1,y=o2,k=o3,h=e]|Lean.Compiler.LCNF.Code.uset[8:4:0:0;fvarId=o0,i=o1,y=o2,k=o3,h=e]|Lean.Compiler.LCNF.Code.sset[9:6:0:0;fvarId=o0,i=o1,offset=o2,y=o3,ty=o4,k=o5,h=e]|Lean.Compiler.LCNF.Code.setTag[10:3:0:0;fvarId=o0,cidx=o1,k=o2,h=e]|Lean.Compiler.LCNF.Code.inc[11:3:0:2;fvarId=o0,n=o1,check=s1@0,persistent=s1@1,k=o2,h=e]|Lean.Compiler.LCNF.Code.dec[12:4:0:2;fvarId=o0,n=o1,check=s1@0,persistent=s1@1,objs?=o2,k=o3,h=e]|Lean.Compiler.LCNF.Code.del[13:2:0:0;fvarId=o0,k=o1,h=e]
+type	Lean.Compiler.LCNF.CompilerM.Context	Lean.Compiler.LCNF.CompilerM.Context.mk[0:1:0:1;phase=s1@0,config=o0]
+type	Lean.Compiler.LCNF.Decl	Lean.Compiler.LCNF.Decl.mk[0:3:0:1;toSignature=o0,value=o1,recursive=s1@0,inlineAttr?=o2]
+type	Lean.Compiler.LCNF.FunDecl	Lean.Compiler.LCNF.FunDecl.mk[0:5:0:0;fvarId=o0,binderName=o1,params=o2,type=o3,value=o4]
+type	Lean.Compiler.LCNF.LitValue	Lean.Compiler.LCNF.LitValue.nat[0:1:0:0;val=o0]|Lean.Compiler.LCNF.LitValue.str[1:1:0:0;val=o0]|Lean.Compiler.LCNF.LitValue.uint8[2:0:0:1;val=s1@0]|Lean.Compiler.LCNF.LitValue.uint16[3:0:0:2;val=s2@0]|Lean.Compiler.LCNF.LitValue.uint32[4:0:0:4;val=s4@0]|Lean.Compiler.LCNF.LitValue.uint64[5:0:0:8;val=s8@0]|Lean.Compiler.LCNF.LitValue.usize[6:0:0:8;val=s8@0]
+type	Lean.Compiler.LCNF.Param	Lean.Compiler.LCNF.Param.mk[0:3:0:1;fvarId=o0,binderName=o1,type=o2,borrow=s1@0]
+type	Lean.Compiler.LCNF.Signature	Lean.Compiler.LCNF.Signature.mk[0:4:0:1;name=o0,levelParams=o1,type=o2,params=o3,safe=s1@0]
+type	Lean.Compiler.LCNF.UnreachableBranches.Value	Lean.Compiler.LCNF.UnreachableBranches.Value.bot[0:0:0:0;]|Lean.Compiler.LCNF.UnreachableBranches.Value.top[1:0:0:0;]|Lean.Compiler.LCNF.UnreachableBranches.Value.ctor[2:2:0:0;i=o0,vs=o1]|Lean.Compiler.LCNF.UnreachableBranches.Value.choice[3:1:0:0;vs=o0]
+type	Lean.ConstantInfo	Lean.ConstantInfo.axiomInfo[0:1:0:0;val=o0]|Lean.ConstantInfo.defnInfo[1:1:0:0;val=o0]|Lean.ConstantInfo.thmInfo[2:1:0:0;val=o0]|Lean.ConstantInfo.opaqueInfo[3:1:0:0;val=o0]|Lean.ConstantInfo.quotInfo[4:1:0:0;val=o0]|Lean.ConstantInfo.inductInfo[5:1:0:0;val=o0]|Lean.ConstantInfo.ctorInfo[6:1:0:0;val=o0]|Lean.ConstantInfo.recInfo[7:1:0:0;val=o0]
+type	Lean.ConstantVal	Lean.ConstantVal.mk[0:3:0:0;name=o0,levelParams=o1,type=o2]
+type	Lean.ConstructorVal	Lean.ConstructorVal.mk[0:5:0:1;toConstantVal=o0,induct=o1,cidx=o2,numParams=o3,numFields=o4,isUnsafe=s1@0]
+type	Lean.Core.Context	Lean.Core.Context.mk[0:3:0:5;toCold=o0,currRecDepth=o1,ref=o2,optionFlags=s2@0,optionFlags_eq=e,suppressElabErrors=s1@2,checkDeprecated=s1@3,isRecordingDeps=s1@4]
+type	Lean.Core.Context.Cold	Lean.Core.Context.Cold.mk[0:12:0:0;fileName=o0,fileMap=o1,options=o2,maxRecDepth=o3,currNamespace=o4,openDecls=o5,initHeartbeats=o6,maxHeartbeats=o7,quotContext=o8,currMacroScope=o9,cancelTk?=o10,inheritedTraceOptions=o11]
+type	Lean.Data.Trie	Lean.Data.Trie.leaf[0:1:0:0;f0=o0]|Lean.Data.Trie.node1[1:2:0:1;f0=o0,f1=s1@0,f2=o1]|Lean.Data.Trie.node[2:3:0:0;f0=o0,f1=o1,f2=o2]
+type	Lean.DataValue	Lean.DataValue.ofString[0:1:0:0;v=o0]|Lean.DataValue.ofBool[1:0:0:1;v=s1@0]|Lean.DataValue.ofName[2:1:0:0;v=o0]|Lean.DataValue.ofNat[3:1:0:0;v=o0]|Lean.DataValue.ofInt[4:1:0:0;v=o0]|Lean.DataValue.ofSyntax[5:1:0:0;v=o0]
+type	Lean.DeclarationRange	Lean.DeclarationRange.mk[0:4:0:0;pos=o0,charUtf16=o1,endPos=o2,endCharUtf16=o3]
+type	Lean.DeclarationRanges	Lean.DeclarationRanges.mk[0:2:0:0;range=o0,selectionRange=o1]
+type	Lean.DefinitionVal	Lean.DefinitionVal.mk[0:4:0:1;toConstantVal=o0,value=o1,hints=o2,safety=s1@0,all=o3]
+type	Lean.EffectiveImport	Lean.EffectiveImport.mk[0:1:0:2;toImport=o0,irPhases=s1@0,hasData=s1@1]
+type	Lean.Elab.Command.State	Lean.Elab.Command.State.mk[0:13:0:0;env=o0,messages=o1,scopes=o2,usedQuotCtxts=o3,nextMacroScope=o4,maxRecDepth=o5,ngen=o6,auxDeclNGen=o7,infoState=o8,traceState=o9,snapshotTasks=o10,prevLinterStates=o11,codeQualityEntryTasks=o12]
+type	Lean.Elab.Do.CodeLiveness	Lean.Elab.Do.CodeLiveness.deadSyntactically[0:0:0:0;]|Lean.Elab.Do.CodeLiveness.deadSemantically[1:0:0:0;]|Lean.Elab.Do.CodeLiveness.alive[2:0:0:0;]
+type	Lean.Elab.Do.ContInfo	Lean.Elab.Do.ContInfo.mk[0:3:0:0;returnCont=o0,breakCont=o1,continueCont=o2]
+type	Lean.Elab.Do.Context	Lean.Elab.Do.Context.mk[0:6:0:1;monadInfo=o0,mutVars=o1,mutVarDefs=o2,doBlockResultType=o3,contInfo=o4,deadCode=s1@0,ops=o5]
+type	Lean.Elab.Do.MonadInfo	Lean.Elab.Do.MonadInfo.mk[0:5:0:0;m=o0,u=o1,v=o2,cachedPUnit=o3,cachedPUnitUnit=o4]
+type	Lean.Elab.Do.MutVar	Lean.Elab.Do.MutVar.mk[0:2:0:1;ident=o0,baseId=o1,erased=s1@0]
+type	Lean.Elab.Do.ReturnCont	Lean.Elab.Do.ReturnCont.mk[0:2:0:0;resultType=o0,k=o1]
+type	Lean.Elab.DocElabInfo	Lean.Elab.DocElabInfo.mk[0:2:0:1;toElabInfo=o0,name=o1,kind=s1@0]
+type	Lean.Elab.ElabInfo	Lean.Elab.ElabInfo.mk[0:2:0:0;elaborator=o0,stx=o1]
+type	Lean.Elab.OptionInfo	Lean.Elab.OptionInfo.mk[0:3:0:0;stx=o0,optionName=o1,declName=o2]
+type	Lean.Elab.Term.SyntheticMVarDecl	Lean.Elab.Term.SyntheticMVarDecl.mk[0:2:0:0;stx=o0,kind=o1]
+type	Lean.Elab.Term.SyntheticMVarKind	Lean.Elab.Term.SyntheticMVarKind.typeClass[0:1:0:0;extraErrorMsg?=o0]|Lean.Elab.Term.SyntheticMVarKind.coe[1:5:0:0;header?=o0,expectedType=o1,e=o2,f?=o3,mkErrorMsg?=o4]|Lean.Elab.Term.SyntheticMVarKind.tactic[2:3:0:1;tacticCode=o0,ctx=o1,kind=o2,delayOnMVars=s1@0]|Lean.Elab.Term.SyntheticMVarKind.postponed[3:1:0:0;ctx=o0]
+type	Lean.EnvExtension	_private.Lean.Environment.0.Lean.EnvExtension.mk[0:6:0:1;idx=o0,mkInitial=o1,asyncMode=o2,replay?=o3,name=o4,genIdx?=o5,logWrites=s1@0]
+type	Lean.EnvExtension.AsyncMode	Lean.EnvExtension.AsyncMode.sync[0:0:0:0;]|Lean.EnvExtension.AsyncMode.local[1:0:0:0;]|Lean.EnvExtension.AsyncMode.mainOnly[2:0:0:0;]|Lean.EnvExtension.AsyncMode.async[3:0:0:1;branch=s1@0]
+type	Lean.Environment	_private.Lean.Environment.0.Lean.Environment.mk[0:13:0:2;base=o0,serverBaseExts=o1,checked=o2,asyncConstsMap=o3,asyncCtx?=o4,importRealizationCtx?=o5,localRealizationCtxMap=o6,allRealizations=o7,isExporting=s1@0,isRecordingDeps=s1@1,synthCacheRaw?=o8,declChangeLog=o9,recordingConstGen=o10,constAddedGens=o11,constGen=o12]
+type	Lean.EnvironmentHeader	_private.Lean.Environment.0.Lean.EnvironmentHeader.mk[0:8:0:5;trustLevel=s4@0,mainModule=o0,isModule=s1@4,imports=o1,regions=o2,modules=o3,moduleNames=o4,moduleName2Idx=o5,importAllModules=o6,moduleData=o7]
+type	Lean.Exception	Lean.Exception.error[0:2:0:0;ref=o0,msg=o1]|Lean.Exception.internal[1:2:0:0;id=o0,extra=o1]
+type	Lean.Expr	Lean.Expr.bvar[0:1:0:8;data=s8@0,deBruijnIndex=o0]|Lean.Expr.fvar[1:1:0:8;data=s8@0,fvarId=o0]|Lean.Expr.mvar[2:1:0:8;data=s8@0,mvarId=o0]|Lean.Expr.sort[3:1:0:8;data=s8@0,u=o0]|Lean.Expr.const[4:2:0:8;data=s8@0,declName=o0,us=o1]|Lean.Expr.app[5:2:0:8;data=s8@0,fn=o0,arg=o1]|Lean.Expr.lam[6:3:0:9;data=s8@0,binderName=o0,binderType=o1,body=o2,binderInfo=s1@8]|Lean.Expr.forallE[7:3:0:9;data=s8@0,binderName=o0,binderType=o1,body=o2,binderInfo=s1@8]|Lean.Expr.letE[8:4:0:9;data=s8@0,declName=o0,type=o1,value=o2,body=o3,nondep=s1@8]|Lean.Expr.lit[9:1:0:8;data=s8@0,f1=o0]|Lean.Expr.mdata[10:2:0:8;data=s8@0,data=o0,expr=o1]|Lean.Expr.proj[11:3:0:8;data=s8@0,typeName=o0,idx=o1,struct=o2]
+type	Lean.Expr.FoldConstsImpl.State	Lean.Expr.FoldConstsImpl.State.mk[0:2:0:0;visited=o0,visitedConsts=o1]
+type	Lean.ExternEntry	Lean.ExternEntry.adhoc[0:1:0:0;backend=o0]|Lean.ExternEntry.inline[1:2:0:0;backend=o0,pattern=o1]|Lean.ExternEntry.standard[2:2:0:0;backend=o0,fn=o1]|Lean.ExternEntry.opaque[3:0:0:0;]
+type	Lean.HeadIndex	Lean.HeadIndex.fvar[0:1:0:0;fvarId=o0]|Lean.HeadIndex.mvar[1:1:0:0;mvarId=o0]|Lean.HeadIndex.const[2:1:0:0;constName=o0]|Lean.HeadIndex.proj[3:2:0:0;structName=o0,idx=o1]|Lean.HeadIndex.lit[4:1:0:0;litVal=o0]|Lean.HeadIndex.sort[5:0:0:0;]|Lean.HeadIndex.lam[6:0:0:0;]|Lean.HeadIndex.forallE[7:0:0:0;]
+type	Lean.IR.Arg	Lean.IR.Arg.var[0:1:0:0;id=o0]|Lean.IR.Arg.erased[1:0:0:0;]
+type	Lean.IR.CtorInfo	Lean.IR.CtorInfo.mk[0:5:0:0;name=o0,cidx=o1,size=o2,usize=o3,ssize=o4]
+type	Lean.IR.Decl	Lean.IR.Decl.fdecl[0:5:0:0;f=o0,xs=o1,type=o2,body=o3,info=o4]|Lean.IR.Decl.extern[1:4:0:0;f=o0,xs=o1,type=o2,ext=o3]
+type	Lean.IR.DeclInfo	Lean.IR.DeclInfo.mk[0:3:0:0;sorryDep?=o0,maxJp=o1,maxVar=o2]
+type	Lean.IR.Expr	Lean.IR.Expr.ctor[0:2:0:0;i=o0,ys=o1]|Lean.IR.Expr.reset[1:2:0:0;n=o0,x=o1]|Lean.IR.Expr.reuse[2:3:0:1;x=o0,i=o1,updtHeader=s1@0,ys=o2]|Lean.IR.Expr.proj[3:2:0:0;i=o0,x=o1]|Lean.IR.Expr.uproj[4:2:0:0;i=o0,x=o1]|Lean.IR.Expr.sproj[5:3:0:0;n=o0,offset=o1,x=o2]|Lean.IR.Expr.fap[6:2:0:0;c=o0,ys=o1]|Lean.IR.Expr.pap[7:2:0:0;c=o0,ys=o1]|Lean.IR.Expr.ap[8:2:0:0;x=o0,ys=o1]|Lean.IR.Expr.box[9:2:0:0;ty=o0,x=o1]|Lean.IR.Expr.unbox[10:1:0:0;x=o0]|Lean.IR.Expr.lit[11:1:0:0;v=o0]|Lean.IR.Expr.isShared[12:1:0:0;x=o0]
+type	Lean.IR.FnBody	Lean.IR.FnBody.vdecl[0:4:0:0;x=o0,ty=o1,e=o2,b=o3]|Lean.IR.FnBody.jdecl[1:4:0:0;j=o0,xs=o1,v=o2,b=o3]|Lean.IR.FnBody.set[2:4:0:0;x=o0,i=o1,y=o2,b=o3]|Lean.IR.FnBody.setTag[3:3:0:0;x=o0,cidx=o1,b=o2]|Lean.IR.FnBody.uset[4:4:0:0;x=o0,i=o1,y=o2,b=o3]|Lean.IR.FnBody.sset[5:6:0:0;x=o0,i=o1,offset=o2,y=o3,ty=o4,b=o5]|Lean.IR.FnBody.inc[6:3:0:2;x=o0,n=o1,c=s1@0,persistent=s1@1,b=o2]|Lean.IR.FnBody.dec[7:3:0:2;x=o0,n=o1,c=s1@0,persistent=s1@1,b=o2]|Lean.IR.FnBody.del[8:2:0:0;x=o0,b=o1]|Lean.IR.FnBody.case[9:4:0:0;tid=o0,x=o1,xType=o2,cs=o3]|Lean.IR.FnBody.ret[10:1:0:0;x=o0]|Lean.IR.FnBody.jmp[11:2:0:0;j=o0,ys=o1]|Lean.IR.FnBody.unreachable[12:0:0:0;]
+type	Lean.IR.LitVal	Lean.IR.LitVal.num[0:1:0:0;v=o0]|Lean.IR.LitVal.str[1:1:0:0;v=o0]
+type	Lean.Import	Lean.Import.mk[0:1:0:3;module=o0,importAll=s1@0,isExported=s1@1,isMeta=s1@2]
+type	Lean.ImportM.Context	Lean.ImportM.Context.mk[0:2:0:0;env=o0,opts=o1]
+type	Lean.ImportedDeclKeyedMap	Lean.ImportedDeclKeyedMap.mk[0:4:0:0;consts=o0,ownedKeys=o1,ownedVals=o2,foreign=o3]
+type	Lean.InductiveVal	Lean.InductiveVal.mk[0:6:0:3;toConstantVal=o0,numParams=o1,numIndices=o2,all=o3,ctors=o4,numNested=o5,isRec=s1@0,isUnsafe=s1@1,isReflexive=s1@2]
+type	Lean.Kernel.Diagnostics	Lean.Kernel.Diagnostics.mk[0:1:0:1;unfoldCounter=o0,enabled=s1@0]
+type	Lean.Kernel.Environment	_private.Lean.Environment.0.Lean.Kernel.Environment.mk[0:8:0:1;constants=o0,quotInit=s1@0,diagnostics=o1,importedExtraConsts=o2,extensions=o3,irBaseExts=o4,extGens=o5,trackedGen=o6,header=o7]
+type	Lean.KeyedDeclsAttribute.AttributeEntry	Lean.KeyedDeclsAttribute.AttributeEntry.mk[0:2:0:1;toOLeanEntry=o0,isBuiltin=s1@0,value=o1]
+type	Lean.KeyedDeclsAttribute.ExtensionState	Lean.KeyedDeclsAttribute.ExtensionState.mk[0:4:0:0;newEntries=o0,table=o1,declNames=o2,erased=o3]
+type	Lean.KeyedDeclsAttribute.OLeanEntry	Lean.KeyedDeclsAttribute.OLeanEntry.mk[0:2:0:0;key=o0,declName=o1]
+type	Lean.Language.Snapshot	Lean.Language.Snapshot.mk[0:4:0:1;desc=o0,diagnostics=o1,infoTree?=o2,traces=o3,isFatal=s1@0]
+type	Lean.Language.SnapshotTask	Lean.Language.SnapshotTask.mk[0:4:0:0;stx?=o0,reportingRange=o1,cancelTk?=o2,task=o3]
+type	Lean.Language.SnapshotTree	Lean.Language.SnapshotTree.mk[0:2:0:0;element=o0,children=o1]
+type	Lean.Level	Lean.Level.zero[0:0:0:0;]|Lean.Level.succ[1:1:0:8;data=s8@0,f1=o0]|Lean.Level.max[2:2:0:8;data=s8@0,f1=o0,f2=o1]|Lean.Level.imax[3:2:0:8;data=s8@0,f1=o0,f2=o1]|Lean.Level.param[4:1:0:8;data=s8@0,f1=o0]|Lean.Level.mvar[5:1:0:8;data=s8@0,f1=o0]
+type	Lean.LevelMetavarDecl	Lean.LevelMetavarDecl.mk[0:2:0:0;depth=o0,index=o1]
+type	Lean.Literal	Lean.Literal.natVal[0:1:0:0;val=o0]|Lean.Literal.strVal[1:1:0:0;val=o0]
+type	Lean.Lsp.DiagnosticWith	Lean.Lsp.DiagnosticWith.mk[0:11:0:0;range=o0,fullRange?=o1,severity?=o2,isSilent?=o3,code?=o4,source?=o5,message=o6,tags?=o7,leanTags?=o8,relatedInformation?=o9,data?=o10]
+type	Lean.Lsp.ImportInfo	Lean.Lsp.ImportInfo.mk[0:1:0:3;module=o0,isPrivate=s1@0,isAll=s1@1,isMeta=s1@2]
+type	Lean.Macro.Methods	Lean.Macro.Methods.mk[0:5:0:0;expandMacro?=o0,getCurrNamespace=o1,hasDecl=o2,resolveNamespace=o3,resolveGlobalName=o4]
+type	Lean.MessageData	Lean.MessageData.ofFormatWithInfos[0:1:0:0;f0=o0]|Lean.MessageData.ofGoal[1:1:0:0;f0=o0]|Lean.MessageData.ofWidget[2:2:0:0;f0=o0,f1=o1]|Lean.MessageData.withContext[3:2:0:0;f0=o0,f1=o1]|Lean.MessageData.withNamingContext[4:2:0:0;f0=o0,f1=o1]|Lean.MessageData.nest[5:2:0:0;f0=o0,f1=o1]|Lean.MessageData.group[6:1:0:0;f0=o0]|Lean.MessageData.compose[7:2:0:0;f0=o0,f1=o1]|Lean.MessageData.tagged[8:2:0:0;f0=o0,f1=o1]|Lean.MessageData.trace[9:3:0:0;data=o0,msg=o1,children=o2]|Lean.MessageData.ofLazy[10:2:0:0;f=o0,hasSyntheticSorry=o1]|Lean.MessageData.ofOriginatingSyntax[11:2:0:0;f0=o0,f1=o1]
+type	Lean.Meta.DiscrTree.Trie	Lean.Meta.DiscrTree.Trie.chain[0:2:0:0;key=o0,child=o1]|Lean.Meta.DiscrTree.Trie.node[1:2:0:0;vs=o0,children=o1]|Lean.Meta.DiscrTree.Trie.lazy[2:1:0:0;t=o0]|Lean.Meta.DiscrTree.Trie.suffix[3:3:0:0;keys=o0,i=o1,v=o2]
+type	Lean.Meta.FunIndInfo	Lean.Meta.FunIndInfo.mk[0:4:0:0;funName=o0,funIndName=o1,levelMask=o2,params=o3]
+type	Lean.Meta.Grind.Context	Lean.Meta.Grind.Context.mk[0:12:0:5;simp=o0,simpMethods=o1,symSimpMethods=o2,symDSimpMethods=o3,config=o4,identity=o5,activeSolvers=o6,anchorRefs?=o7,anchors=s1@0,cheapCases=s1@1,reportMVarIssue=s1@2,splitSource=o8,ematchDiagSource=o9,symPrios=o10,extensions=o11,debug=s1@3,ematchDiag=s1@4]
+type	Lean.Meta.Grind.EMatchTheorem	Lean.Meta.Grind.EMatchTheorem.mk[0:8:0:1;levelParams=o0,proof=o1,numParams=o2,patterns=o3,symbols=o4,origin=o5,kind=o6,minIndexable=s1@0,cnstrs=o7]
+type	Lean.Meta.Grind.EMatchTheoremKind	Lean.Meta.Grind.EMatchTheoremKind.eqLhs[0:0:0:1;gen=s1@0]|Lean.Meta.Grind.EMatchTheoremKind.eqRhs[1:0:0:1;gen=s1@0]|Lean.Meta.Grind.EMatchTheoremKind.eqBoth[2:0:0:1;gen=s1@0]|Lean.Meta.Grind.EMatchTheoremKind.eqBwd[3:0:0:0;]|Lean.Meta.Grind.EMatchTheoremKind.fwd[4:0:0:0;]|Lean.Meta.Grind.EMatchTheoremKind.bwd[5:0:0:1;gen=s1@0]|Lean.Meta.Grind.EMatchTheoremKind.leftRight[6:0:0:0;]|Lean.Meta.Grind.EMatchTheoremKind.rightLeft[7:0:0:0;]|Lean.Meta.Grind.EMatchTheoremKind.default[8:0:0:1;gen=s1@0]|Lean.Meta.Grind.EMatchTheoremKind.user[9:0:0:0;]
+type	Lean.Meta.Grind.Entry	Lean.Meta.Grind.Entry.ext[0:1:0:0;declName=o0]|Lean.Meta.Grind.Entry.funCC[1:1:0:0;declName=o0]|Lean.Meta.Grind.Entry.cases[2:1:0:1;declName=o0,eager=s1@0]|Lean.Meta.Grind.Entry.ematch[3:1:0:0;thm=o0]|Lean.Meta.Grind.Entry.inj[4:1:0:0;thm=o0]
+type	Lean.Meta.Grind.Origin	Lean.Meta.Grind.Origin.decl[0:1:0:0;declName=o0]|Lean.Meta.Grind.Origin.fvar[1:1:0:0;fvarId=o0]|Lean.Meta.Grind.Origin.stx[2:2:0:0;id=o0,ref=o1]|Lean.Meta.Grind.Origin.local[3:1:0:0;id=o0]
+type	Lean.Meta.InstanceEntry	Lean.Meta.InstanceEntry.mk[0:5:0:1;keys=o0,val=o1,priority=o2,globalName?=o3,synthOrder=o4,attrKind=s1@0]
+type	Lean.Meta.InstanceModuleSummary	Lean.Meta.InstanceModuleSummary.mk[0:3:0:0;roots=o0,owned=o1,foreign=o2]
+type	Lean.Meta.Instances	Lean.Meta.Instances.mk[0:4:0:0;discrTree=o0,instanceNames=o1,erased=o2,classChanges=o3]
+type	Lean.Meta.Simp.BuiltinSimprocs	Lean.Meta.Simp.BuiltinSimprocs.mk[0:2:0:0;keys=o0,procs=o1]
+type	Lean.Meta.Simp.SimprocDecl	Lean.Meta.Simp.SimprocDecl.mk[0:2:0:0;declName=o0,keys=o1]
+type	Lean.Meta.Simp.UsedSimps	Lean.Meta.Simp.UsedSimps.mk[0:2:0:0;map=o0,size=o1]
+type	Lean.Meta.SimpLemmaNames	trivial:Lean.Meta.SimpLemmaNames.mk:0:0
+type	Lean.Meta.SimpModuleSummary	Lean.Meta.SimpModuleSummary.mk[0:6:0:0;pre=o0,post=o1,owned=o2,foreign=o3,backward=o4,rest=o5]
+type	Lean.Meta.SimpTheorems	Lean.Meta.SimpTheorems.mk[0:6:0:0;pre=o0,post=o1,lemmaNames=o2,toUnfold=o3,erased=o4,toUnfoldThms=o5]
+type	Lean.Meta.Tactic.TryThis.SuggestionText	Lean.Meta.Tactic.TryThis.SuggestionText.tsyntax[0:2:0:0;kind=o0,f1=o1]|Lean.Meta.Tactic.TryThis.SuggestionText.string[1:1:0:0;f0=o0]
+type	Lean.ModuleData	Lean.ModuleData.mk[0:7:0:1;isModule=s1@0,imports=o0,constNames=o1,constants=o2,extraConstNames=o3,entries=o4,constTrie?=o5,extraConstTrie?=o6]
+type	Lean.Name	Lean.Name.anonymous[0:0:0:0;]|Lean.Name.str[1:2:0:8;hash=s8@0,pre=o0,str=o1]|Lean.Name.num[2:2:0:8;hash=s8@0,pre=o0,i=o1]
+type	Lean.NamingContext	Lean.NamingContext.mk[0:2:0:0;currNamespace=o0,openDecls=o1]
+type	Lean.OpaqueVal	Lean.OpaqueVal.mk[0:3:0:1;toConstantVal=o0,value=o1,isUnsafe=s1@0,all=o2]
+type	Lean.Option.Decl	Lean.Option.Decl.mk[0:3:0:0;defValue=o0,descr=o1,deprecation?=o2]
+type	Lean.Parser.Parser	Lean.Parser.Parser.mk[0:2:0:0;info=o0,fn=o1]
+type	Lean.Parser.ParserAliasInfo	Lean.Parser.ParserAliasInfo.mk[0:2:0:1;declName=o0,stackSz?=o1,autoGroupArgs=s1@0]
+type	Lean.Parser.ParserInfo	Lean.Parser.ParserInfo.mk[0:3:0:0;collectTokens=o0,collectKinds=o1,firstTokens=o2]
+type	Lean.PersistentEnvExtension	Lean.PersistentEnvExtension.mk[0:6:0:0;toEnvExtension=o0,name=o1,addImportedFn=o2,addEntryFn=o3,exportEntriesFn=o4,statsFn=o5]
+type	Lean.PersistentEnvExtensionState	Lean.PersistentEnvExtensionState.mk[0:2:0:0;importedEntries=o0,state=o1]
+type	Lean.Position	Lean.Position.mk[0:2:0:0;line=o0,column=o1]
+type	Lean.ProjectionFunctionInfo	Lean.ProjectionFunctionInfo.mk[0:3:0:1;ctorName=o0,numParams=o1,i=o2,fromClass=s1@0]
+type	Lean.QuotVal	Lean.QuotVal.mk[0:1:0:1;toConstantVal=o0,kind=s1@0]
+type	Lean.RecordedDeps	Lean.RecordedDeps.mk[0:8:0:0;options=o0,base=o1,extGens=o2,baseTrackedGen=o3,baseChangeLogPos=o4,baseConstGen=o5,localInstClasses=o6,instClassChanges=o7]
+type	Lean.RecursorRule	Lean.RecursorRule.mk[0:3:0:0;ctor=o0,nfields=o1,rhs=o2]
+type	Lean.RecursorVal	Lean.RecursorVal.mk[0:7:0:2;toConstantVal=o0,all=o1,numParams=o2,numIndices=o3,numMotives=o4,numMinors=o5,rules=o6,k=s1@0,isUnsafe=s1@1]
+type	Lean.ReducibilityHints	Lean.ReducibilityHints.opaque[0:0:0:0;]|Lean.ReducibilityHints.abbrev[1:0:0:0;]|Lean.ReducibilityHints.regular[2:0:0:4;f0=s4@0]
+type	Lean.SMap	Lean.SMap.mk[0:2:0:1;stage₁=s1@0,map₁=o0,map₂=o1]
+type	Lean.ScopedEnvExtension	Lean.ScopedEnvExtension.mk[0:2:0:0;descr=o0,ext=o1]
+type	Lean.ScopedEnvExtension.Descr	Lean.ScopedEnvExtension.Descr.mk[0:10:0:2;name=o0,mkInitial=o1,ofOLeanEntry=o2,toOLeanEntry=o3,addEntry=o4,addImportedEntry=o5,finalizeImport=o6,exportEntry?=o7,trackGen=s1@0,logWrites=s1@1,entryDecl?=o8,importGlobals=o9]
+type	Lean.ScopedEnvExtension.Entry	Lean.ScopedEnvExtension.Entry.global[0:1:0:0;f0=o0]|Lean.ScopedEnvExtension.Entry.scoped[1:2:0:0;f0=o0,f1=o1]
+type	Lean.ScopedEnvExtension.State	Lean.ScopedEnvExtension.State.mk[0:3:0:2;state=o0,activeScopes=o1,delimitsLocal=s1@0,scopeChanged=s1@1,scopeChangedDecls=o2]
+type	Lean.ScopedEnvExtension.StateStack	Lean.ScopedEnvExtension.StateStack.mk[0:3:0:0;stateStack=o0,scopedEntries=o1,newEntries=o2]
+type	Lean.Server.Ilean	Lean.Server.Ilean.mk[0:5:0:0;version=o0,module=o1,directImports=o2,references=o3,decls=o4]
+type	Lean.SourceInfo	Lean.SourceInfo.original[0:4:0:0;leading=o0,pos=o1,trailing=o2,endPos=o3]|Lean.SourceInfo.synthetic[1:2:0:1;pos=o0,endPos=o1,canonical=s1@0]|Lean.SourceInfo.none[2:0:0:0;]
+type	Lean.Syntax	Lean.Syntax.missing[0:0:0:0;]|Lean.Syntax.node[1:3:0:0;info=o0,kind=o1,args=o2]|Lean.Syntax.atom[2:2:0:0;info=o0,val=o1]|Lean.Syntax.ident[3:4:0:0;info=o0,rawVal=o1,val=o2,preresolved=o3]
+type	Lean.Syntax.Preresolved	Lean.Syntax.Preresolved.namespace[0:1:0:0;ns=o0]|Lean.Syntax.Preresolved.decl[1:2:0:0;n=o0,fields=o1]
+type	Lean.TheoremVal	Lean.TheoremVal.mk[0:3:0:0;toConstantVal=o0,value=o1,all=o2]
+type	List	List.nil[0:0:0:0;]|List.cons[1:2:0:0;head=o0,tail=o1]
+type	Nat.ExtendedGcdResult	Nat.ExtendedGcdResult.mk[0:3:0:0;gcd=o0,coeffA=o1,coeffB=o2]
+type	Option	Option.none[0:0:0:0;]|Option.some[1:1:0:0;val=o0]
+type	Prod	Prod.mk[0:2:0:0;fst=o0,snd=o1]
+type	ShareCommon.StateFactoryImpl	ShareCommon.StateFactoryImpl.mk[0:5:0:0;Map=e,Set=e,mkState=o0,mapFind?=o1,mapInsert=o2,setFind?=o3,setInsert=o4]
+type	Std.DHashMap.Internal.AssocList	Std.DHashMap.Internal.AssocList.nil[0:0:0:0;]|Std.DHashMap.Internal.AssocList.cons[1:3:0:0;key=o0,value=o1,tail=o2]
+type	Std.DHashMap.Raw	Std.DHashMap.Raw.mk[0:2:0:0;size=o0,buckets=o1]
+type	Std.Internal.Parsec.Error	Std.Internal.Parsec.Error.eof[0:0:0:0;]|Std.Internal.Parsec.Error.other[1:1:0:0;s=o0]
+type	Std.Internal.Parsec.ParseResult	Std.Internal.Parsec.ParseResult.success[0:2:0:0;pos=o0,res=o1]|Std.Internal.Parsec.ParseResult.error[1:2:0:0;pos=o0,err=o1]
+type	Std.Internal.UV.Loop.Options	Std.Internal.UV.Loop.Options.mk[0:0:0:2;accumulateIdleTime=s1@0,blockSigProfSignal=s1@1]
+type	Std.Internal.UV.System.CPUInfo	Std.Internal.UV.System.CPUInfo.mk[0:2:0:8;model=o0,speed=s8@0,times=o1]
+type	Std.Internal.UV.System.CPUTimes	Std.Internal.UV.System.CPUTimes.mk[0:0:0:40;user=s8@0,nice=s8@8,sys=s8@16,idle=s8@24,irq=s8@32]
+type	Std.Internal.UV.System.GroupInfo	Std.Internal.UV.System.GroupInfo.mk[0:2:0:8;groupname=o0,gid=s8@0,members=o1]
+type	Std.Internal.UV.System.PasswdInfo	Std.Internal.UV.System.PasswdInfo.mk[0:5:0:0;username=o0,uid=o1,gid=o2,shell=o3,homedir=o4]
+type	Std.Internal.UV.System.RUsage	Std.Internal.UV.System.RUsage.mk[0:0:0:128;userTime=s8@0,systemTime=s8@8,maxRSS=s8@16,ixRSS=s8@24,idRSS=s8@32,isRSS=s8@40,minFlt=s8@48,majFlt=s8@56,nSwap=s8@64,inBlock=s8@72,outBlock=s8@80,msgSent=s8@88,msgRecv=s8@96,signals=s8@104,voluntaryCS=s8@112,involuntaryCS=s8@120]
+type	Std.Internal.UV.System.UnameInfo	Std.Internal.UV.System.UnameInfo.mk[0:4:0:0;sysname=o0,release=o1,version=o2,machine=o3]
+type	Std.Net.IPAddr	Std.Net.IPAddr.v4[0:1:0:0;addr=o0]|Std.Net.IPAddr.v6[1:1:0:0;addr=o0]
+type	Std.Net.InterfaceAddress	Std.Net.InterfaceAddress.mk[0:4:0:1;name=o0,physicalAddress=o1,isLoopback=s1@0,address=o2,netMask=o3]
+type	Std.Net.SocketAddress	Std.Net.SocketAddress.v4[0:1:0:0;addr=o0]|Std.Net.SocketAddress.v6[1:1:0:0;addr=o0]
+type	Std.Net.SocketAddressV4	Std.Net.SocketAddressV4.mk[0:1:0:2;addr=o0,port=s2@0]
+type	Std.Net.SocketAddressV6	Std.Net.SocketAddressV6.mk[0:1:0:2;addr=o0,port=s2@0]
+type	Std.Slice.Internal.ByteSliceData	_private.Std.Data.ByteSlice.0.Std.Slice.Internal.ByteSliceData.mk[0:3:0:0;byteArray=o0,start=o1,stop=o2,start_le_stop=e,stop_le_size_byteArray=e]
+type	String.Legacy.Iterator	String.Legacy.Iterator.mk[0:2:0:0;s=o0,i=o1]
+type	String.Slice	String.Slice.mk[0:3:0:0;str=o0,startInclusive=o1,endExclusive=o2,startInclusive_le_endExclusive=e]
+type	Substring.Raw	Substring.Raw.mk[0:3:0:0;str=o0,startPos=o1,stopPos=o2]
+type	UInt64	UInt64.ofBitVec[0:1:0:0;toBitVec=o0]
+type	_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.Context	_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.Context.mk[0:4:0:0;scope=o0,ground=o1,underApplied=o2,declName=o3]
+type	_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.State	_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.State.mk[0:4:0:1;processedDecls=o0,workingDecls=o1,localSpecParamInfo=o2,parentMasks=o3,changed=s1@0]
+type	_private.Lean.Data.Json.Printer.0.Lean.Json.CompressWorkItemQueue	_private.Lean.Data.Json.Printer.0.Lean.Json.CompressWorkItemQueue.mk[0:3:0:0;kinds=o0,values=o1,objectFieldKeys=o2]
+type	_private.Lean.Environment.0.Lean.AsyncConst	_private.Lean.Environment.0.Lean.AsyncConst.mk[0:3:0:1;constInfo=o0,exts?=o1,aconstsImpl=o2,isRealized=s1@0]
+type	_private.Lean.Environment.0.Lean.AsyncConsts	_private.Lean.Environment.0.Lean.AsyncConsts.mk[0:4:0:0;size=o0,revList=o1,map=o2,normalizedTrie=o3]
+type	_private.Lean.Environment.0.Lean.RealizationContext	_private.Lean.Environment.0.Lean.RealizationContext.mk[0:3:0:0;env=o0,opts=o1,realizeMapRef=o2]
+type	_private.Lean.Environment.0.Lean.VisibilityMap	_private.Lean.Environment.0.Lean.VisibilityMap.mk[0:2:0:0;private=o0,public=o1]
+file	leap/lean-native/src/exe_meta.rs	Lean.DeclarationRange,Lean.DeclarationRanges,Lean.ExternEntry,Lean.Import,Lean.ModuleData,Lean.Position,List,Option,Prod	9c0f52289cdb	9b187ce0bac5
+file	leap/lean-rt/src/bin/lean-rt.rs	Lean.ModuleData,Prod	608bf6f5d528	4cf400a5d0b3
+file	leap/lean-rt/src/capi_impl.rs	EST.Out,IO.Error,String.Slice	c92ef7c4e855	ebad6764466d
+file	leap/lean-rt/src/containers.rs	Float,Float32,Lean.Meta.DiscrTree.Trie,Option	0dc39244f799	943a321ff685
+file	leap/lean-rt/src/images.rs	Lean.Import,Lean.ModuleData,Prod	710992638918	0b4b3eef1ec4
+file	leap/lean-rt/src/ir.rs	Lean.ExternEntry,Lean.IR.Decl,Lean.IR.DeclInfo,Option	549e1239902a	ce7d59b4ebb1
+file	leap/lean-rt/src/load.rs	Prod	294391681286	c9016b4354ac
+file	leap/lean-rt/src/name.rs	Lean.Name	a15de19a2d4a	eb97efb291af
+file	leap/lean-rt/src/native.rs	Lean.IR.Decl	1f6a3eb8fec6	78e934fdcf21
+file	leap/lean-rt/src/prims/compacted.rs	Lean.CompactedRegion,Prod	a7e82fe80e47	8c5dfd97ce7a
+file	leap/lean-rt/src/prims/io.rs	EST.Out,IO.Error,IO.FS.DirEntry,IO.FS.Metadata,IO.FS.Stream,IO.FS.SystemTime,IO.Process.SpawnArgs,IO.Process.StdioConfig,Option,Prod	81863be6dba3	89ceb45a179c
+file	leap/lean-rt/src/prims/json.rs	Std.Internal.Parsec.Error,Std.Internal.Parsec.ParseResult,String.Legacy.Iterator	c58e21760b68	47991e14f9a4
+file	leap/lean-rt/src/prims/json/printer.rs	_private.Lean.Data.Json.Printer.0.Lean.Json.CompressWorkItemQueue	2f374b6819d7	e9b8ac7af65d
+file	leap/lean-rt/src/prims/num.rs	Nat.ExtendedGcdResult	93ea677c6e80	3326e86050a3
+file	leap/lean-rt/src/prims/sharecommon.rs	Option,Prod,ShareCommon.StateFactoryImpl	3750e4d23e35	72a3f589956c
+file	leap/lean-rt/src/prims/string.rs	Std.Slice.Internal.ByteSliceData,String.Slice	593bedff8af4	1be6a1731c61
+file	leap/lean-rt/src/prims/sys.rs	EST.Out,IO.Error	73758e006c46	42546cd3a8d9
+file	leap/lean-rt/src/prims/uv/addr.rs	Std.Net.IPAddr,Std.Net.InterfaceAddress,Std.Net.SocketAddress,Std.Net.SocketAddressV4,Std.Net.SocketAddressV6	272e3adfb341	08336cab952b
+file	leap/lean-rt/src/prims/uv/dns.rs	Prod	294391681286	ce45f3d809ea
+file	leap/lean-rt/src/prims/uv/mod.rs	Except,Std.Internal.UV.Loop.Options	2a3fc1efec96	1537f672becf
+file	leap/lean-rt/src/prims/uv/system.rs	Prod,Std.Internal.UV.System.CPUInfo,Std.Internal.UV.System.CPUTimes,Std.Internal.UV.System.GroupInfo,Std.Internal.UV.System.PasswdInfo,Std.Internal.UV.System.RUsage,Std.Internal.UV.System.UnameInfo,UInt64	ee74f0c58e28	85474320499b
+file	leap/lean-rt/src/prims/uv/tcp.rs	IO.Error	1dc65fd01480	d468e759dc0c
+file	leap/lean-rt/src/prims/uv/udp.rs	Prod	294391681286	ce45f3d809ea
+file	leap/lean-rt/src/region.rs	Lean.CompactedRegion,Lean.ModuleData	4b26776a2057	d5536ac1009a
+file	leap/lean-rt/src/tasks/mod.rs	List,Option	116d95fd67db	da7555cdd955
+file	leap/src/build/changes.rs	Prod	294391681286	d782dfb35986
+file	leap/src/build/ilean.rs	Lean.Elab.DocElabInfo,Lean.Elab.ElabInfo,Lean.Elab.OptionInfo,Lean.Expr	773b94bcfb2c	51f79185b162
+file	leap/src/build/leanchecker_stream.rs	Lean.AxiomVal,Lean.ConstantInfo,Lean.ConstantVal,Lean.ConstructorVal,Lean.DefinitionVal,Lean.Expr,Lean.InductiveVal,Lean.Level,Lean.Literal,Lean.ModuleData,Lean.Name,Lean.OpaqueVal,Lean.QuotVal,Lean.RecursorRule,Lean.RecursorVal,Lean.ReducibilityHints,Lean.TheoremVal,List,Option	3fe8222969d7	ed317b06e573
+file	leap/src/build/olean_safe.rs	Lean.Import,Lean.ModuleData,Lean.Name,List	47cfd3be0cbd	269070e21aa0
+file	leap/src/elab/lean_meta.rs	Lean.Exception,Lean.IR.Decl,Lean.Macro.Methods,Option,Prod	f625b5cc6256	1552ee8a0e77
+file	leap/src/elab/lean_meta/boundary.rs	Lean.Elab.Term.SyntheticMVarDecl,Lean.Elab.Term.SyntheticMVarKind,Lean.Level,Lean.Meta.Tactic.TryThis.SuggestionText,Option	8e7f3388f946	1930ced6a9f1
+file	leap/src/elab/lean_meta/do_handlers.rs	Lean.Elab.Do.CodeLiveness,Lean.Elab.Do.ContInfo,Lean.Elab.Do.Context,Lean.Elab.Do.MonadInfo,Lean.Elab.Do.MutVar,Lean.Elab.Do.ReturnCont,Option	d094ec9098e7	208b7c065216
+file	leap/src/elab/lean_meta/emit_c.rs	EST.Out	82381414b75e	78e934fdcf21
+file	leap/src/elab/lean_meta/emit_ilean.rs	Lean.Lsp.ImportInfo,Lean.Server.Ilean,Prod	7b9f508091ef	01c34ecc695c
+file	leap/src/elab/lean_meta/env.rs	Lean.AsyncConstantInfo,Lean.AxiomVal,Lean.ConstantInfo,Lean.ConstantVal,Lean.ConstructorVal,Lean.Data.Trie,Lean.DefinitionVal,Lean.EffectiveImport,Lean.EnvExtension,Lean.EnvExtension.AsyncMode,Lean.Environment,Lean.EnvironmentHeader,Lean.IR.Decl,Lean.Import,Lean.InductiveVal,Lean.Kernel.Diagnostics,Lean.Kernel.Environment,Lean.ModuleData,Lean.Name,Lean.OpaqueVal,Lean.PersistentEnvExtension,Lean.PersistentEnvExtensionState,Lean.QuotVal,Lean.RecursorVal,Lean.ReducibilityHints,Lean.ScopedEnvExtension,Lean.ScopedEnvExtension.Descr,Lean.ScopedEnvExtension.State,Lean.ScopedEnvExtension.StateStack,Lean.TheoremVal,List,Option,Prod,_private.Lean.Environment.0.Lean.AsyncConst,_private.Lean.Environment.0.Lean.AsyncConsts,_private.Lean.Environment.0.Lean.RealizationContext,_private.Lean.Environment.0.Lean.VisibilityMap	0767f1ed08ca	9a439952a691
+file	leap/src/elab/lean_meta/env/async_consts.rs	Lean.Environment,_private.Lean.Environment.0.Lean.AsyncConsts,_private.Lean.Environment.0.Lean.VisibilityMap	09cd8b9ea8f2	abec3bac4710
+file	leap/src/elab/lean_meta/env/compiler.rs	Lean.Compiler.LCNF.Alt,Lean.Compiler.LCNF.Cases,Lean.Compiler.LCNF.Code,Lean.Compiler.LCNF.Decl,Lean.Compiler.LCNF.FunDecl,Lean.Compiler.LCNF.Param,Lean.Compiler.LCNF.Signature,Lean.EnvExtension,Lean.PersistentEnvExtension,Lean.PersistentEnvExtensionState,Lean.SMap,Option,Prod	3f18632eab5b	897dc88e96fc
+file	leap/src/elab/lean_meta/env/lifetimes.rs	Lean.ImportM.Context,Lean.PersistentEnvExtension,Lean.ScopedEnvExtension,Lean.ScopedEnvExtension.Descr	6bced13b4950	ef87ad1bc9e2
+file	leap/src/elab/lean_meta/env/maps.rs	Lean.ClassState,Lean.EnvExtension,Lean.PersistentEnvExtension,List,Prod	74e7317537fa	0f8368a4cfc9
+file	leap/src/elab/lean_meta/env/realize.rs	Lean.Elab.Command.State,Lean.Environment,Lean.EnvironmentHeader,Lean.Kernel.Environment,Prod,_private.Lean.Environment.0.Lean.RealizationContext,_private.Lean.Environment.0.Lean.VisibilityMap	1dbf79793351	88ead183aaed
+file	leap/src/elab/lean_meta/env/realize/reader.rs	Lean.Environment,Lean.Language.Snapshot,Lean.Language.SnapshotTask,Lean.Language.SnapshotTree,Option	cd933525826f	0541ca98bd3d
+file	leap/src/elab/lean_meta/env/realize/returned.rs	Lean.Environment	48ecafea7960	62f9fe8da3af
+file	leap/src/elab/lean_meta/frame.rs	Lean.Exception	52a842e21c62	2b7974363230
+file	leap/src/elab/lean_meta/fun_ind.rs	Lean.EnvExtension,Lean.Meta.FunIndInfo,Lean.PersistentEnvExtension,Option	bdcfa901224a	5e56be92a54f
+file	leap/src/elab/lean_meta/grind.rs	Lean.Expr	89cdb8547105	e8858bf029a8
+file	leap/src/elab/lean_meta/grind/attr_support.rs	Lean.ConstantInfo,Lean.ConstantVal,Lean.HeadIndex,Lean.Literal,Lean.Meta.Grind.EMatchTheorem,Lean.Meta.Grind.EMatchTheoremKind,Lean.Meta.Grind.Entry,Lean.Meta.Grind.Origin,Lean.PersistentEnvExtension,Lean.ScopedEnvExtension,Lean.ScopedEnvExtension.Entry	350273045b23	f566b1d611a1
+file	leap/src/elab/lean_meta/grind/ematch.rs	Lean.Meta.Grind.Context	af72ce6fb8ee	88252b177d96
+file	leap/src/elab/lean_meta/handles.rs	Lean.DataValue,Lean.Expr,Lean.Level,List,Prod	60fbaa5d2e64	5ff38ebb4a69
+file	leap/src/elab/lean_meta/info.rs	Lean.Expr	89cdb8547105	9cd1a3b29791
+file	leap/src/elab/lean_meta/instances.rs	Lean.Meta.InstanceEntry,Lean.Meta.Instances,Lean.ScopedEnvExtension.State,Lean.ScopedEnvExtension.StateStack,List	91f418c50cda	d2bc2de445a4
+file	leap/src/elab/lean_meta/ir_compare.rs	Lean.IR.Arg,Lean.IR.Decl,Lean.IR.Expr,Lean.IR.FnBody,Lean.ModuleData,Prod	2af6ae4011ff	06da0868f707
+file	leap/src/elab/lean_meta/ir_compare/executable.rs	Lean.ExternEntry,Lean.IR.Decl,Lean.ModuleData,List,Prod	48a7fc05c5d7	e90c1201723f
+file	leap/src/elab/lean_meta/ir_compare/name_constants.rs	Lean.IR.Arg,Lean.IR.CtorInfo,Lean.IR.Decl,Lean.IR.Expr,Lean.IR.FnBody,Lean.IR.LitVal,Lean.Name	42930d2431ff	dba13428d81d
+file	leap/src/elab/lean_meta/kernel_exception.rs	Lean.Exception,Lean.NamingContext	e43c19abb1f6	73cd112e7013
+file	leap/src/elab/lean_meta/keyed_decls.rs	Lean.KeyedDeclsAttribute.AttributeEntry,Lean.KeyedDeclsAttribute.ExtensionState,Lean.KeyedDeclsAttribute.OLeanEntry,Lean.SMap,List	226bac9d35f1	ffff022d0615
+file	leap/src/elab/lean_meta/lazy_value.rs	Lean.Expr.FoldConstsImpl.State,List	ba7d608abcbd	c8a876d25e50
+file	leap/src/elab/lean_meta/lcnf_specialize.rs	EST.Out,Option,Prod,_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.Context,_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.State	1ca38116e73a	9cc4277c9143
+file	leap/src/elab/lean_meta/lcnf_types.rs	Option	2aa762599d01	7479af01627d
+file	leap/src/elab/lean_meta/lcnf_worklists.rs	Lean.Compiler.LCNF.Alt,Lean.Compiler.LCNF.Cases,Lean.Compiler.LCNF.Code,Lean.Compiler.LCNF.CompilerM.Context,Lean.Compiler.LCNF.Decl,Lean.Compiler.LCNF.FunDecl,Lean.Compiler.LCNF.LitValue,Lean.Compiler.LCNF.Param,Lean.Compiler.LCNF.Signature,Lean.Compiler.LCNF.UnreachableBranches.Value,Lean.Core.Context,Lean.Core.Context.Cold,List,Std.DHashMap.Internal.AssocList,Std.DHashMap.Raw	7dd28ba12154	c26353ea4d80
+file	leap/src/elab/lean_meta/lsp_server.rs	EST.Out,Lean.Lsp.DiagnosticWith,Prod	b596626fe999	1d001b75ecaf
+file	leap/src/elab/lean_meta/messages.rs	Lean.Language.Snapshot,Lean.Language.SnapshotTask,Lean.Language.SnapshotTree,Lean.MessageData	510e8cc34fee	75f2cafc6602
+file	leap/src/elab/lean_meta/metam.rs	Lean.RecordedDeps	d7d59186d6d3	f2b0e0c42422
+file	leap/src/elab/lean_meta/options.rs	Lean.Option.Decl	f6b972669bbd	4257341fc74a
+file	leap/src/elab/lean_meta/parser.rs	Lean.Parser.Parser,Lean.Parser.ParserAliasInfo,Option	f77f787a6115	97ca77cc2226
+file	leap/src/elab/lean_meta/parser_ext.rs	Lean.Parser.Parser,Lean.Parser.ParserInfo,Prod	a05f27292b8f	2c20ea9072b8
+file	leap/src/elab/lean_meta/precompiled.rs	Prod	294391681286	c9016b4354ac
+file	leap/src/elab/lean_meta/reserved.rs	Lean.EnvExtension	2735fc701b79	78e934fdcf21
+file	leap/src/elab/lean_meta/simp.rs	Lean.Expr,Lean.Meta.Simp.BuiltinSimprocs,Lean.Meta.Simp.SimprocDecl,Lean.Meta.Simp.UsedSimps	f49dc211062e	4ff281a540ab
+file	leap/src/elab/lean_meta/simp/trie/summary.rs	Lean.ImportedDeclKeyedMap,Lean.Meta.DiscrTree.Trie,Lean.Meta.InstanceModuleSummary,Lean.Meta.Instances,Lean.Meta.SimpLemmaNames,Lean.Meta.SimpModuleSummary,Lean.Meta.SimpTheorems,Lean.ScopedEnvExtension.Descr,Lean.ScopedEnvExtension.StateStack,List,Prod	9ec5a75637e1	75f4522249c2
+file	leap/src/elab/lean_meta/state.rs	Lean.LevelMetavarDecl	6c17b903cc5a	ce45f3d809ea
+file	leap/src/elab/lean_meta/syntax.rs	Lean.Name	a15de19a2d4a	23c27a64a5d4
+file	leap/src/elab/lean_meta/syntax/metadata.rs	Lean.SourceInfo,Lean.Syntax,Lean.Syntax.Preresolved,List,Substring.Raw	e314379cb44b	9e07266ac40d
+file	leap/src/elab/lean_meta/syntax/pretty.rs	Lean.KeyedDeclsAttribute.ExtensionState	5ca7edb19224	f9b9daa02715
+file	leap/src/elab/lean_meta/terms.rs	Lean.Expr	89cdb8547105	30e98257c4b1
+file	leap/src/elab/lean_meta/terms/arg_kinds.rs	Lean.ProjectionFunctionInfo	084d55ecf194	4257341fc74a
+file	leap/src/elab/lean_meta/terms/classify.rs	Prod	294391681286	b756c41fca9a
+file	leap/src/elab/lean_meta/terms/normalize.rs	Lean.Exception	52a842e21c62	ce45f3d809ea
+file	leap/src/elab/lean_meta/terms/queries.rs	Lean.Expr,List	72a40fcf9c7d	f4a2fa1bc0d4
+file	leap/src/elab/lean_meta/terms/sharing.rs	Lean.Expr	89cdb8547105	e1becb1eea24
