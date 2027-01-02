@@ -1133,24 +1133,26 @@ root = "Main"
 moreLinkArgs = ["extra helper.o", "libadj.a", "-rdynamic", "-Wl,--gc-sections"]
 TOML
     cat >Main.lean <<'LEAN'
-@[extern "lld_extra_val"] opaque extraVal : IO UInt64
-@[extern "lld_adj_val"] opaque adjVal : IO UInt64
+@[extern "lld_extra_val"] opaque extraVal : Unit → UInt64
+@[extern "lld_adj_val"] opaque adjVal : Unit → UInt64
 def main : IO Unit := do
-  IO.println s!"sum={(← extraVal) + (← adjVal)}"
+  IO.println s!"sum={extraVal () + adjVal ()}"
 LEAN
     file=.lake/build/bin/lld_exe
     build lld_exe
     if launcher; then echo 'expected native lld_exe (direct lld)' >&2; exit 1; fi
-    test "$("$file")" = 'sum=42'
+    got=$("$file")
+    test "$got" = 'sum=42' || { echo "unexpected direct lld output: $got" >&2; exit 1; }
     rsp=$(find .lake/leap/executables/"$LEAP_TEST_PATCH" -name 'program.rsp' | head -n 1)
-    test -f "$rsp"
+    test -f "$rsp" || { echo 'missing program.rsp' >&2; exit 1; }
     grep -Fq -- '--sysroot=' "$rsp" || { echo 'expected direct ld.lld response file' >&2; cat "$rsp" >&2; exit 1; }
     cp "$file" "$work/direct-lld-exe"
 
     # `LIBRARY_PATH` forces the clang driver fallback; the linked executable must be byte-for-byte identical.
     LIBRARY_PATH=/nonexistent build lld_exe
     if launcher; then echo 'expected native lld_exe (clang fallback via LIBRARY_PATH)' >&2; exit 1; fi
-    test "$("$file")" = 'sum=42'
+    got=$("$file")
+    test "$got" = 'sum=42' || { echo "unexpected clang fallback output: $got" >&2; exit 1; }
     if grep -Fq -- '--sysroot=' "$rsp"; then
       echo 'expected clang fallback response file under LIBRARY_PATH' >&2
       cat "$rsp" >&2
