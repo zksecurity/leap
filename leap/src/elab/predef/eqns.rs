@@ -753,19 +753,28 @@ impl<C: Core> Elab<C> {
             })?;
             for (i, ty) in types.into_iter().enumerate() {
                 let n = me.eq_like_name(c, &format!("eq_{}", i + 1));
-                let (value, direct_rfl) = me.eqn_realization_value(|me| {
-                    me.with_aux_name_base(n, |me| {
-                        me.in_equation_view(c, |me| {
-                            let view = me.m.enter_view(exporting);
-                            let value = me.as_realization_of(c, |me| me.with_new_mctx_depth(|me| me.mk_eqn_proof(c, ty)));
-                            me.m.leave_view(view);
-                            value
+                // Heartbeats are measured per equation (`withCurrHeartbeats` in `realizeEqns`).
+                let saved_init = me.m.hb_core_init();
+                me.m.begin_heartbeats();
+                let r = (|| {
+                    let (value, direct_rfl) = me.eqn_realization_value(|me| {
+                        me.with_aux_name_base(n, |me| {
+                            me.in_equation_view(c, |me| {
+                                let view = me.m.enter_view(exporting);
+                                let value = me.as_realization_of(c, |me| me.with_new_mctx_depth(|me| me.mk_eqn_proof(c, ty)));
+                                me.m.leave_view(view);
+                                value
+                            })
                         })
-                    })
-                })?;
-                let (ty, value) = me.finish_eqn_proof(ty, value)?;
-                let validated_rfl = direct_rfl && (exporting || me.m.st_ref().names.is_private(n));
-                me.publish_equation_ext(c, n, lparams.clone(), ty, value, validated_rfl)?;
+                    })?;
+                    let (ty, value) = me.finish_eqn_proof(ty, value)?;
+                    let validated_rfl = direct_rfl && (exporting || me.m.st_ref().names.is_private(n));
+                    me.publish_equation_ext(c, n, lparams.clone(), ty, value, validated_rfl)?;
+                    Ok(())
+                })();
+                let max = me.m.opts().max_heartbeats.saturating_mul(1000);
+                me.m.replace_core_budget((saved_init, max));
+                r?;
                 names.push(n);
             }
             Ok(())
