@@ -125,11 +125,13 @@ fn invalid(why: String) -> io::Error { io::Error::new(io::ErrorKind::InvalidData
 ///
 /// Lake's records of its jobs (`.trace`, `.hash`) are left out but for those of modules, which are in the directories `module_dirs`. A
 /// record of another job can say that it is done although it left something outside the build directory too, which the archive lacks, as the
-/// libraries that lean-cvc5 downloads. Without it Lake runs the job.
+/// libraries that lean-cvc5 downloads. Without it Lake runs the job. A job that keeps its record among the modules' files isn't told apart.
 ///
 /// The entries are read as they are in the archive (`raw`): the `tar` crate would read an entry's long name, its attributes and the map of a
 /// sparse file into memory, however large.
 fn unpack(input: impl Read, dest: &Path, module_dirs: &[PathBuf]) -> io::Result<()> {
+    let plain = |dir: &PathBuf| dir.components().filter(|part| *part != Component::CurDir).collect::<PathBuf>();
+    let module_dirs: Vec<PathBuf> = module_dirs.iter().map(plain).collect();
     let mut archive = tar::Archive::new(Within { input, left: MOST_BYTES });
     let (mut entries, mut files) = (0usize, 0usize);
     // What the archive says of the next entry before it.
@@ -180,8 +182,8 @@ fn unpack(input: impl Read, dest: &Path, module_dirs: &[PathBuf]) -> io::Result<
         if kind.is_dir() {
             fs::create_dir_all(&out)?;
         } else if kind.is_file() {
-            files += 1;
             if path.extension().is_some_and(|e| e == "trace" || e == "hash") && !module_dirs.iter().any(|dir| path.starts_with(dir)) { continue; }
+            files += 1;
             let parent = path.parent().ok_or_else(|| refused("has no name"))?;
             fs::create_dir_all(dest.join(parent))?;
             let header = entry.header();
@@ -234,7 +236,7 @@ mod tests {
         tar.into_inner().unwrap()
     }
 
-    fn module_dirs() -> Vec<PathBuf> { vec!["lib/lean".into(), "ir".into()] }
+    fn module_dirs() -> Vec<PathBuf> { vec!["lib/lean".into(), "./ir".into()] }
 
     const FILE: tar::EntryType = tar::EntryType::Regular;
     const DIR: tar::EntryType = tar::EntryType::Directory;
@@ -333,7 +335,7 @@ mod tests {
 
     #[test]
     fn an_archive_without_a_file_is_no_build() {
-        for (name, entry) in [("directory", ("lib", DIR)), ("global", ("g", tar::EntryType::XGlobalHeader)), ("name", ("././@LongLink", tar::EntryType::GNULongName))] {
+        for (name, entry) in [("directory", ("lib", DIR)), ("record", ("enums.trace", FILE)), ("global", ("g", tar::EntryType::XGlobalHeader)), ("name", ("././@LongLink", tar::EntryType::GNULongName))] {
             let dir = Dir::new(&format!("no-file-{name}"));
             assert!(unpack(&archive(&[(entry.0, entry.1, "", 0o644, b"")])[..], &dir.0, &module_dirs()).is_err(), "{name}");
         }
