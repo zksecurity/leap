@@ -1899,6 +1899,15 @@ impl BuildKernel {
         }
     }
 
+    /// Whether the kernel refused the last request, rather than come to no answer ([`super::report::Report::gave_up`]).
+    pub fn refused(&mut self) -> bool {
+        match self {
+            Self::Background(slot) => slot.worker.get_mut().is_some_and(|w| w.report.as_ref().is_some_and(|r| !r.gave_up())),
+            #[cfg(test)]
+            Self::Local(k) => k.refused(),
+        }
+    }
+
     /// The structured exception of the last declaration the kernel refused, once.
     pub fn take_report(&mut self) -> Option<super::report::Report> {
         match self {
