@@ -811,9 +811,6 @@ impl Meta {
     }
     /// `add_entry` of a record `log_entry` logged: in force for the rest of the run.
     pub fn add_logged_entry(&mut self, layer: crate::record::RecordLayer, r: &crate::record::Record) {
-        if let Some(added) = self.overlay_entries.last_mut() {
-            added.push((layer, r.clone()));
-        }
         self.take_entry(layer, r);
     }
     /// `add_entry` of a record whose entry Lean's extension state already holds (Lean code made it): in force
@@ -1438,6 +1435,19 @@ impl Meta {
             // As in Lean's `checkImportConflicts`, the copies that one direct import has met are compared already, when it was built.
             let views = views.get_or_init(|| modules.views_of_imports(m));
             if views.as_ref().is_some_and(|views| views.one_sees(visible, holders())) { return; }
+            // Dependency theorems verified mutually subsuming when the snapshot was built: re-check all post-snapshot
+            // invariants (imported slot, lossless owner, unadopted, and non-axiom export form) before skipping.
+            if self.env.is_alike_repeated(name)
+                && is.iter().all(|&i| {
+                    let idx = i as usize;
+                    idx < self.env.imported_len()
+                        && !modules.has_adopted(idx)
+                        && !modules.is_lossy(modules.of_const(idx))
+                        && matches!(modules.form(idx), Exported::AsIs | Exported::Absent)
+                })
+            {
+                return;
+            }
             let mut copies: Vec<(u32, u32, &Const, bool, Expr, u32)> = Vec::new();
             for &i in is {
                 if modules.ranked_visible_holders(visible, rank, m, i as usize).next().is_none() {

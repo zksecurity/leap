@@ -518,11 +518,18 @@ pub(super) fn prepare_import<C: Core>(rt: &mut Rt<MetaHost<C>>, settings: &str) 
     Ok(())
 }
 
-/// The options in Lake's settings that the plugins declare, whose module is the current one while they start, are the
-/// frontend's: `runFrontend` loads the plugins before it reads the options, so that no import has to declare them.
+/// The options in Lake's settings (including `cliDefines` from `moreLeanArgs` or CLI `-D`) that the plugins
+/// declare, whose module is the current one while they start, are the frontend's: `runFrontend` loads the
+/// plugins before it reads the options, so that no import has to declare them.
 pub(super) fn declare_plugin_options<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<()> {
-    let settings = rt.host.file_setup.as_ref().expect("prepared file options").0.clone();
-    let mut parsed: serde_json::Value = serde_json::from_str(&settings).map_err(|e| lean_rt::interp::Trap(format!("invalid module settings JSON: {e}")))?;
+    let (settings, max_errors) = {
+        let setup = rt.host.file_setup.as_ref().expect("prepared file options");
+        (setup.0.clone(), setup.2)
+    };
+    let (effective, _) = resolve_cli_defines(rt, &settings)?;
+    let source = effective.as_deref().unwrap_or(&settings);
+    let mut parsed: serde_json::Value = serde_json::from_str(source)
+        .map_err(|e| lean_rt::interp::Trap(format!("invalid module settings JSON: {e}")))?;
     let registry = match lean_rt::calls::get_option_decls(rt, Erased)?.into_result() {
         Ok(registry) => registry,
         Err(_) => return Err(lean_rt::interp::Trap("the option declarations are not readable".to_owned())),
@@ -533,12 +540,18 @@ pub(super) fn declare_plugin_options<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<()>
         let name = lean_rt::calls::string_to_name(rt, Obj::<Str>::string_of(name))?;
         let name = strip_weak_prefix(name.borrow());
         let Some(declaration) = find(registry.borrow(), name.borrow()).map(|decl| decl.field(1).to_owned()) else { continue };
-        if env::lean_module_idx(rt, declaration.borrow())?.is_some() {
+        if env::plugin_owns_decl(rt, declaration.borrow())? {
             setting["frontend"] = true.into();
             declared = true;
         }
     }
-    if declared { prepare_import(rt, &parsed.to_string())?; }
+    if declared {
+        let updated = parsed.to_string();
+        env::forget_import_option_states(rt);
+        let out = lean_rt::calls::import_options(rt, Obj::<Str>::string_of(&updated), Erased)?;
+        let setup = super::io_value(rt, out, "Lake setup options")?;
+        rt.host.file_setup = Some((updated, setup, max_errors));
+    }
     Ok(())
 }
 

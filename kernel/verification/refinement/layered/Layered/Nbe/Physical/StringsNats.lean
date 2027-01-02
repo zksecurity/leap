@@ -1067,7 +1067,7 @@ private theorem nat_zero_arm {en : nbe.Engine} {v : nbe.V} {succs : U64} {pendin
               nbe.Engine) ←
             if succs != 0#u64 then
               if en.config.nat_max_size < 8#u64 then do
-                let (f, self1) ← nbe.Engine.oversized_nat en
+                let (f, self1) ← nbe.Engine.oversized_result en
                 Result.ok (Sum.inr (core.result.Result.Err f, self1))
               else Result.ok (Sum.inl en.config)
             else Result.ok (Sum.inl en.config)
@@ -1079,7 +1079,7 @@ private theorem nat_zero_arm {en : nbe.Engine} {v : nbe.V} {succs : U64} {pendin
         else Result.ok (Sum.inl ())
       else Result.ok (Sum.inl ())) = Result.ok (Sum.inr t)) :
     b = true ∧ sp = 0#u32 ∧
-      ((∃ f self1, en.oversized_nat = Result.ok (f, self1) ∧ t = .inr (.Err f, self1)) ∨
+      ((∃ f self1, en.oversized_result = Result.ok (f, self1) ∧ t = .inr (.Err f, self1)) ∨
         t = .inl (en, v, succs, pending, some ⟨succs.val⟩)) := by
   cases b with
   | false => simp at h
@@ -1141,7 +1141,7 @@ theorem nat_from_whnf_loop_step {W : World} {fs : Proof.Core.Functions}
       · obtain ⟨⟨f, self1⟩, hov, hs⟩ := bind_eq_ok hs
         cases Result.ok_injective hs
         cases Result.ok_injective hcall
-        obtain ⟨hpov, hfov⟩ := oversized_nat_post hinv hov
+        obtain ⟨hpov, hfov⟩ := oversized_result_post hinv hov
         exact ⟨fun _ _ h => (by cases h; exact ⟨G, f, rfl, hpov, hfov⟩), fun _ _ _ _ _ h => (by cases h)⟩
       · exact hbreak (Result.ok_injective hs).symm
     · exact hbreak (Result.ok_injective hs).symm
@@ -1176,7 +1176,7 @@ theorem nat_from_whnf_loop_step {W : World} {fs : Proof.Core.Functions}
             obtain ⟨rfl, hsp0, hcase⟩ := nat_zero_arm hs2
             have hcZero : W.known.nat_zero = some c := hinv.world.known ▸ known_slot_of_eq hb
             rcases hcase with ⟨f, self1, hov, rfl⟩ | rfl
-            · obtain ⟨hpov, hfov⟩ := oversized_nat_post hinv hov
+            · obtain ⟨hpov, hfov⟩ := oversized_result_post hinv hov
               cases Result.ok_injective hs3
               cases Result.ok_injective hs1
               cases Result.ok_injective hs
@@ -1587,7 +1587,7 @@ theorem nat_from_whnf_loop_stepP {W : World} {cl : PureClosures} {own : Option I
       split at hs
       · obtain ⟨⟨f, self1⟩, hov, hs⟩ := bind_eq_ok hs
         rw [finErr _ (Result.ok_injective hs).symm]
-        obtain ⟨hpov, hfov⟩ := oversized_nat_post hinv hov
+        obtain ⟨hpov, hfov⟩ := oversized_result_post hinv hov
         exact ⟨fun _ _ h => (by cases h; exact ⟨G, f, rfl, hpov, hfov⟩), fun _ _ _ _ _ h => (by cases h)⟩
       · exact hbreak (Result.ok_injective hs).symm
     · exact hbreak (Result.ok_injective hs).symm
@@ -1618,7 +1618,7 @@ theorem nat_from_whnf_loop_stepP {W : World} {cl : PureClosures} {own : Option I
             obtain ⟨rfl, hsp0, hcase⟩ := nat_zero_arm hs2
             have hcZero : W.known.nat_zero = some c := hinv.world.known ▸ known_slot_of_eq hb
             rcases hcase with ⟨f, self1, hov, rfl⟩ | rfl
-            · obtain ⟨hpov, hfov⟩ := oversized_nat_post hinv hov
+            · obtain ⟨hpov, hfov⟩ := oversized_result_post hinv hov
               cases Result.ok_injective hs3
               cases Result.ok_injective hs3map
               rw [finErr _ (Result.ok_injective hs1map).symm]

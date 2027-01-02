@@ -1508,6 +1508,62 @@ fn a_redeclared_universe_name_keeps_its_engine_metavariable() {
     }).unwrap().join().unwrap();
 }
 
+/// Two runs that start from saved states take the same names for their metavariables. When the second state continues
+/// the first, its run's context continues the first run's too, and declares such a name again: a term that the second
+/// run made before the synchronization means the metavariable that the name has now, and is instantiated with its value.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn a_term_made_before_its_name_is_declared_again_means_the_new_metavariable() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let one = elab.m.st.lv.succ(crate::level::Level(0));
+        let ty = elab.m.st.sort(one);
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let entry = initial(rt, &[]).unwrap();
+            let (lctx, insts) = (lean_lctx(rt, Ctx(0)).unwrap(), lean_insts(rt, Ctx(0)).unwrap());
+            let [lean_ty, lean_prop] = [ty, prop].map(|e| super::super::boundary::lean_expr(&mut rt.host, e));
+            let anonymous = super::super::syntax::lean_name_owned(&mut rt.host, crate::name::Name::ANON);
+            let declare = |m, name: &Obj<lean::Name>, index| {
+                let decl = expr_decl(anonymous.clone(), lctx.clone(), insts.clone(), lean_ty.clone(), 0, 0, 1, index);
+                with_counters(add_expr_decl(m, name.borrow(), decl), index + 1, 0)
+            };
+            let [goal, other, name] = ["_uniq.9001", "_uniq.9002", "_uniq.9003"].map(Obj::<lean::Name>::of_str);
+            let first = declare(entry.clone(), &goal, 100);
+            let second = declare(first.clone(), &other, 101);
+            let run = declare(first.clone(), &name, 101);
+            sync(rt, run.borrow()).unwrap();
+            let bound = |rt: &Rt<MetaHost<Native>>| rt.host.hs.mvar_bindings()[&NameRef(name.borrow())];
+            let old = bound(rt);
+            // The engine's term, as Lean holds it, is still the first run's metavariable.
+            let mvar = rt.elab().m.st.mvar(old);
+            let term = super::super::boundary::lean_expr(&mut rt.host, mvar);
+            let again = declare(second.clone(), &name, 102);
+            sync(rt, again.borrow()).unwrap();
+            let new = bound(rt);
+            assert_ne!(new, old, "another index is another metavariable");
+            let means = |rt: &mut Rt<MetaHost<Native>>| {
+                let e = super::super::handles::to_expr(&mut rt.host, Ctx(0), term.borrow().erase()).unwrap();
+                rt.elab().m.st.get(e)
+            };
+            assert!(matches!(means(rt), E::MVar(j) if j == new));
+            let assigned = assign_expr(again.clone(), name.borrow(), lean_prop.clone());
+            sync(rt, assigned.borrow()).unwrap();
+            let value = super::super::terms::instantiate_live_mvars(rt, assigned.borrow(), term.borrow()).unwrap();
+            assert!(super::super::terms::expr_eq(rt, value.borrow(), lean_prop.borrow(), true).unwrap(), "it has the name's value");
+            // Back in the first run's context it is that run's metavariable.
+            sync(rt, run.borrow()).unwrap();
+            assert!(matches!(means(rt), E::MVar(j) if j == old));
+            drop((entry, first, second, run, again, assigned, term, value));
+            rt.host.sync.end_declaration();
+            rt.host.hs.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
 /// Lean's `MVarId.assign` inserts into `eAssignment` without erasing `dAssignment` (for example in `grind` or error
 /// recovery admitting a delayed goal). Synchronizing such a `MetavarContext` (such as from an `InfoTree` during
 /// linting) keeps the direct assignment and ignores the shadowed delayed entry instead of trapping.
@@ -2636,7 +2692,6 @@ fn diagnostics_share_only_the_same_universe_assignment() {
             level_assign_depth: 0,
             exprs: vec![],
             levels: vec![(i, 0, assignment)],
-            fvar_assignments: Default::default(),
         };
         let first = diagnostic_context(rt, variables(None)).unwrap();
         let second = diagnostic_context(rt, variables(None)).unwrap();

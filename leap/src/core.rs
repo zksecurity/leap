@@ -102,6 +102,11 @@ pub trait Core: 'static {
     /// Declaration-time native environment and a fresh, discarded realization context.
     fn realization_environment(&mut self, imported: bool) -> crate::meta::realize::Environment;
     fn fork_realization(&mut self, env: &crate::meta::realize::Environment) -> Self;
+    fn independent_command_locals(&mut self, outer: &mut Self);
+    fn keep_command_locals(&mut self);
+    fn has_no_live_variables(&self) -> bool;
+    fn rewind_scratch_terms(&mut self);
+    fn reset_command_variables(&mut self);
     fn restore_realization(&mut self, inner: Self);
     /// A module `root` of no constants whose imports are `imports` (each a module, public, all and meta), for a running
     /// program's `importModules`: the native environment of its view, the view (as `Meta::module_view` gives it) and
@@ -484,7 +489,7 @@ pub trait Core: 'static {
     fn diagnostic_reader(&mut self) -> crate::meta::projection::DiagnosticReader;
     fn project_diagnostic(&mut self, reader: &crate::meta::projection::DiagnosticReader, roots: &[Expr]) -> crate::meta::projection::DiagnosticContext;
     fn tactic_version(&mut self) -> crate::meta::projection::TacticVersion;
-    fn project_tactic_version(&mut self, version: &crate::meta::projection::TacticVersion, history: &mut crate::meta::projection::History, roots: Vec<Expr>, locals: &[Ctx]) -> crate::meta::projection::Metavariables;
+    fn project_tactic_version(&mut self, version: &crate::meta::projection::TacticVersion, history: &mut crate::meta::projection::History, roots: &[Expr], locals: &[Ctx]) -> crate::meta::projection::TacticChanges;
     fn lctx(&self) -> Ctx;
     fn set_lctx(&mut self, c: Ctx);
     /// Re-enter an existing local declaration `fvar` in the current context (Lean's `withExistingLocalDecls`).
@@ -510,6 +515,8 @@ pub trait Core: 'static {
     fn push_impl_detail(&mut self, name: Name, ty: Expr, val: Option<Expr>, nondep: bool) -> Expr;
     fn push_local_raw(&mut self, name: Name, ty: Expr, val: Option<Expr>, bi: BI) -> Expr;
     fn ctx_fvars(&self, c: Ctx) -> Vec<u32>;
+    /// Lean's `LocalContext.isSubPrefixOf`: the variables of `a` are in `b`, in their order.
+    fn is_sub_prefix_of(&self, a: Ctx, b: Ctx) -> bool;
     /// Whether variable `x` is in context `c`, and how many variables `c` has.
     fn ctx_contains(&self, c: Ctx, x: u32) -> bool;
     fn local_fvar(&self, c: Ctx, x: u32) -> Option<u32>;
@@ -521,6 +528,8 @@ pub trait Core: 'static {
     /// The last declaration of `c` and its persistent prefix.
     fn ctx_tail(&self, c: Ctx) -> Option<(Ctx, u32)>;
     fn ctx_insts(&self, c: Ctx) -> Vec<u32>;
+    /// The context that ends with the last local instance of `c`, that instance, and the context before it.
+    fn ctx_last_inst(&self, c: Ctx) -> Option<(Ctx, u32, Ctx)>;
     fn ctx_filter_insts(&mut self, c: Ctx, allowed_roots: &[u32]) -> Ctx;
     fn is_custom_inst_ctx(&self, c: Ctx) -> bool;
     fn ctx_erase(&mut self, c: Ctx, xs: &[u32]) -> Ctx;
@@ -988,6 +997,11 @@ impl Core for Meta {
 
     fn realization_environment(&mut self, imported: bool) -> crate::meta::realize::Environment { Meta::realization_environment(self, imported) }
     fn fork_realization(&mut self, env: &crate::meta::realize::Environment) -> Self { Meta::fork_realization(self, env) }
+    fn independent_command_locals(&mut self, outer: &mut Self) { Meta::independent_command_locals(self, outer) }
+    fn keep_command_locals(&mut self) { Meta::keep_command_locals(self) }
+    fn has_no_live_variables(&self) -> bool { Meta::has_no_live_variables(self) }
+    fn rewind_scratch_terms(&mut self) { Meta::rewind_scratch_terms(self) }
+    fn reset_command_variables(&mut self) { Meta::reset_command_variables(self) }
     fn restore_realization(&mut self, inner: Self) { Meta::restore_realization(self, inner) }
     fn import_root(&mut self, root: Name, imports: &[(Name, bool, bool, bool)], is_module: bool, server: bool) -> Result<ImportRoot, ImportRootError> {
         let modules = self.modules.as_mut().expect("an import root without the build's modules");
@@ -1175,7 +1189,7 @@ impl Core for Meta {
         self.select_kernel_branch();
         if self.aux_const(n).is_some() && self.aux.check(n) != crate::meta::aux::Check::Ordinary {
             let term = self.st.cnst(n, &[]);
-            let (_, _, aux) = self.kernel_inputs(&[term])?;
+            let (_, _, aux) = self.kernel_inputs(&[term], &[])?;
             return Ok(Some(aux.into_iter().find(|c| c.name == n)));
         }
         let Some(kernel) = self.kernel.as_mut() else { return Ok(None) };
@@ -1827,12 +1841,9 @@ impl Core for Meta {
         }
         // Those in force and those a layer set aside were found with changes the restored entries don't have.
         if touched { self.xcache.clear_answers(); }
-        // The caller's entries go; what the native run added stays, also for an enclosing overlay.
-        for (layer, r) in &added {
-            self.take_overlay_entry(*layer, r, hidden.sees(*layer));
-        }
-        if let Some(outer) = self.overlay_entries.last_mut() {
-            outer.extend(added);
+        // The caller's entries go; what the native run changed stays, also for an enclosing overlay.
+        for (layer, t) in added {
+            self.take_in_view(layer, t, hidden.sees(layer));
         }
     }
     fn opts(&self) -> &Opts {
@@ -1926,7 +1937,7 @@ impl Core for Meta {
     fn tactic_version(&mut self) -> crate::meta::projection::TacticVersion {
         crate::meta::projection::TacticVersion::capture(self)
     }
-    fn project_tactic_version(&mut self, version: &crate::meta::projection::TacticVersion, history: &mut crate::meta::projection::History, roots: Vec<Expr>, locals: &[Ctx]) -> crate::meta::projection::Metavariables {
+    fn project_tactic_version(&mut self, version: &crate::meta::projection::TacticVersion, history: &mut crate::meta::projection::History, roots: &[Expr], locals: &[Ctx]) -> crate::meta::projection::TacticChanges {
         version.project(self, history, roots, locals)
     }
     fn lctx(&self) -> Ctx {
@@ -1979,6 +1990,9 @@ impl Core for Meta {
     fn ctx_fvars(&self, c: Ctx) -> Vec<u32> {
         Meta::ctx_fvars(self, c)
     }
+    fn is_sub_prefix_of(&self, a: Ctx, b: Ctx) -> bool {
+        self.is_sub_prefix(a, b, &[])
+    }
     fn local_fvar(&self, c: Ctx, x: u32) -> Option<u32> {
         Meta::local_fvar(self, c, x)
     }
@@ -2002,6 +2016,9 @@ impl Core for Meta {
     }
     fn ctx_insts(&self, c: Ctx) -> Vec<u32> {
         Meta::ctx_insts(self, c)
+    }
+    fn ctx_last_inst(&self, c: Ctx) -> Option<(Ctx, u32, Ctx)> {
+        Meta::ctx_last_inst(self, c)
     }
     fn ctx_filter_insts(&mut self, c: Ctx, allowed_roots: &[u32]) -> Ctx {
         Meta::ctx_filter_insts(self, c, allowed_roots)

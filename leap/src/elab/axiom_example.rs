@@ -203,6 +203,7 @@ impl<C: Core> Elab<C> {
         // Outside the header and body, on the command's name generator, whose forks outlast the environment.
         let outer = self.in_example;
         let r = f(self);
+        self.finish_logged_tasks();
         let made: Vec<Name> = self.effects.consts.iter().map(|c| c.name).chain(self.aux_decls.iter().map(|d| d.name)).collect();
         self.note_code_left(&made);
         // A replay can give the example effects for a constant already installed in its parent.

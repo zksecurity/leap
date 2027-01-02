@@ -1,0 +1,1 @@
+- Simp entries that nested commands add, and local ones they add or erase, stay in force after the command that elaborated them, also when Lean code has made an instance in it. Veil's protocols with FIFO and lossy networks build ([#1935](https://github.com/zksecurity/leap/issues/1935)).

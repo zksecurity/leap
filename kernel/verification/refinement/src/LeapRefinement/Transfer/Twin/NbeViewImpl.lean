@@ -425,7 +425,7 @@ private abbrev AbsentArgumentsLoopState :=
   std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
   std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
   std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global × nbe.SpineSearch × Option (nbe.V × nbe.V × U32) ×
-  Option U32 × Bool × Option nbe.Failure × U32 × I32
+  Option U32 × Option nbe.ProbeAbort × Option nbe.Failure × U32 × I32
 
 private noncomputable def absentArgumentsLoop : AbsentArgumentsLoopState → Result (U32 × I32)
   | (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, wide, countdown, o1, i1, i2, i3, b2, a, b3, i4, v4, threshold, region, fps, keys, closures, pool, retry, o2,
@@ -448,7 +448,7 @@ theorem nbe.Engine.absent_arguments_loop0_src {self : nbe.Engine} {t : term.Term
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {pool : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Bool}
+    {pool : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Option nbe.ProbeAbort}
     {o3 : Option nbe.Failure} {body : U32} {arity : I32}
     (wf : ArenaWF t.scope.packed)
     {own : Option InputId} {q rest : Cursor pureSignature} {r : U32 × I32}

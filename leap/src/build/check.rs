@@ -35,16 +35,24 @@
 
 use super::leanchecker::{self, ExportAxiomCheckResult};
 use super::leanchecker_stream::{self, DecodeRequest};
-use leap_sys::sandbox::{SandboxOutput, SandboxPolicy};
+use leap_sys::sandbox::{MAX_CAPTURE_BYTES, SandboxOutput, SandboxPolicy, read_bounded};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::fs::{self, OpenOptions};
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const STANDARD_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
 const BUILTIN_KERNEL_NAME: &str = "Lean default";
+
+const MAX_TARGETS_BYTES: u64 = 1024 * 1024;
+const MAX_TARGET_COUNT: usize = 4096;
+const MAX_TARGET_NAME_LEN: usize = 1024;
+const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_PATH_DEPS: usize = 512;
 
 pub(crate) const CHECK_HELP: &str = "\
 Check an untrusted project against Leap's kernel
@@ -229,15 +237,19 @@ impl Drop for TempDirGuard {
 /// Verify that `dir` (inside canonicalized `project_dir`) is not a symlink and canonicalizes inside
 /// `project_dir`, creating it if missing. Prevents an untrusted repo from planting `.lake -> /outside`.
 fn ensure_confined_dir(project_dir: &Path, dir: &Path) -> Result<PathBuf, String> {
-    if let Ok(meta) = fs::symlink_metadata(dir) {
-        if meta.file_type().is_symlink() {
-            return Err(format!("'{}' must not be a symlink", dir.display()));
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(format!("'{}' must not be a symlink", dir.display()));
+            }
+            if !meta.is_dir() {
+                return Err(format!("'{}' exists and is not a directory", dir.display()));
+            }
         }
-        if !meta.is_dir() {
-            return Err(format!("'{}' exists and is not a directory", dir.display()));
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
-    } else {
-        fs::create_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
     }
     let canon = fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     if !canon.starts_with(project_dir) {
@@ -246,33 +258,173 @@ fn ensure_confined_dir(project_dir: &Path, dir: &Path) -> Result<PathBuf, String
     Ok(canon)
 }
 
-/// Read-only inspection of `lake-manifest.json` to locate in-tree `"type": "path"` dependencies whose
-/// canonical paths stay strictly inside `project_dir`, so their `.lake` directories can be created and
-/// mounted writable without ever letting an untrusted manifest expose paths outside `project_dir`.
-fn manifest_in_tree_path_deps(project_dir: &Path) -> Vec<PathBuf> {
+/// Open and read an untrusted regular file in the unsandboxed parent without ever following symlinks,
+/// blocking on FIFOs/devices, or allocating unbounded memory.
+///
+/// When `expected_id` is `Some((dev, ino))`, additionally verifies that the open descriptor refers to
+/// the exact regular-file inode pre-created by the parent with `nlink == 1` (preventing unlink/replace
+/// or hardlink substitution even when the sandbox is disabled).
+fn read_untrusted_regular_file(
+    path: &Path,
+    max_bytes: u64,
+    expected_id: Option<(u64, u64)>,
+) -> Result<String, String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|e| {
+            if e.raw_os_error() == Some(libc::ELOOP) {
+                format!("'{}' must not be a symlink", path.display())
+            } else {
+                format!("{}: {e}", path.display())
+            }
+        })?;
+    let meta = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("'{}' must be a regular file", path.display()));
+    }
+    if let Some((dev, ino)) = expected_id {
+        if (meta.dev(), meta.ino()) != (dev, ino) {
+            return Err(format!("'{}' was replaced by a different file", path.display()));
+        }
+        if meta.nlink() != 1 {
+            return Err(format!("'{}' must not be hard-linked", path.display()));
+        }
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "'{}' exceeds maximum allowed size ({} > {max_bytes} bytes)",
+            path.display(),
+            meta.len()
+        ));
+    }
+    let mut bytes = Vec::with_capacity(meta.len().min(65536) as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!(
+            "'{}' exceeds maximum allowed size ({max_bytes} bytes)",
+            path.display()
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| format!("'{}' is not valid UTF-8", path.display()))
+}
+
+/// Validate a resolved target module name from Phase 1 before printing or passing to Phase 3.
+fn validate_target_name(name: &str) -> Result<(), String> {
+    if name.len() > MAX_TARGET_NAME_LEN {
+        return Err(format!("resolved target name exceeds {MAX_TARGET_NAME_LEN} bytes"));
+    }
+    if name.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'/' || b == b'\\') {
+        return Err("resolved target name contains disallowed control or path separator characters".into());
+    }
+    Ok(())
+}
+
+/// Parse and validate the newline-delimited default target list produced by Phase 1.
+fn parse_targets_list(raw: &str) -> Result<Vec<String>, String> {
+    let mut targets = Vec::new();
+    for line in raw.lines() {
+        let name = line.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if targets.len() >= MAX_TARGET_COUNT {
+            return Err(format!("resolved target list exceeds {MAX_TARGET_COUNT} targets"));
+        }
+        validate_target_name(name)?;
+        targets.push(name.to_string());
+    }
+    Ok(targets)
+}
+
+/// Resolve a relative directory path under canonical `project_dir` component by component without
+/// following any symlink or allowing `..` / root components.
+fn resolve_confined_subpath(project_dir: &Path, rel: &Path) -> Option<PathBuf> {
+    let mut cur = project_dir.to_path_buf();
+    for comp in rel.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(part) => {
+                cur.push(part);
+                let meta = fs::symlink_metadata(&cur).ok()?;
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return None;
+                }
+            }
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (cur != project_dir && cur.starts_with(project_dir)).then_some(cur)
+}
+
+/// Verify that `lake-manifest.json` exists as a bounded regular non-symlink file and locate in-tree
+/// `"type": "path"` dependencies whose every path component stays strictly inside `project_dir`
+/// without traversing symlinks, so their `.lake` directories can be mounted writable safely.
+fn read_manifest_in_tree_path_deps(project_dir: &Path, cmd_name: &str) -> Result<Vec<PathBuf>, String> {
     let manifest = project_dir.join("lake-manifest.json");
-    let Ok(text) = fs::read_to_string(&manifest) else { return Vec::new() };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else { return Vec::new() };
-    let Some(pkgs) = val.get("packages").and_then(|v| v.as_array()) else { return Vec::new() };
+    match fs::symlink_metadata(&manifest) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(format!("'{}' must not be a symlink", manifest.display()));
+            }
+            if !meta.is_file() {
+                return Err(format!("'{}' must be a regular file", manifest.display()));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!(
+                "'{}' has no `lake-manifest.json`, and `{cmd_name}` resolves dependencies inside a sandbox that cannot write to the project directory. A project checked with `{cmd_name}` must already include `lake-manifest.json`.",
+                project_dir.display()
+            ));
+        }
+        Err(e) => return Err(format!("{}: {e}", manifest.display())),
+    }
+    let text = read_untrusted_regular_file(&manifest, MAX_MANIFEST_BYTES, None)?;
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(Vec::new()) };
+    let Some(pkgs) = val.get("packages").and_then(|v| v.as_array()) else { return Ok(Vec::new()) };
+    let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for pkg in pkgs {
         if pkg.get("type").and_then(|v| v.as_str()) != Some("path") {
             continue;
         }
         let Some(dir_str) = pkg.get("dir").and_then(|v| v.as_str()) else { continue };
-        if Path::new(dir_str).is_absolute() {
-            continue;
-        }
-        let candidate = project_dir.join(dir_str);
-        if let Ok(canon) = fs::canonicalize(&candidate)
-            && canon.is_dir()
-            && canon != project_dir
-            && canon.starts_with(project_dir)
+        if let Some(sub) = resolve_confined_subpath(project_dir, Path::new(dir_str))
+            && seen.insert(sub.clone())
         {
-            out.push(canon);
+            if out.len() >= MAX_PATH_DEPS {
+                return Err(format!(
+                    "'{}' declares more than {MAX_PATH_DEPS} in-tree path dependencies",
+                    manifest.display()
+                ));
+            }
+            out.push(sub);
         }
     }
-    out
+    Ok(out)
+}
+
+/// Create a fresh private `0700` sandbox home/temp directory with read-only cache/toolchain symlinks.
+fn make_sandbox_home(
+    prefix: &str,
+    host_leap_cache: Option<&Path>,
+    host_elan_toolchains: Option<&Path>,
+) -> Result<TempDirGuard, String> {
+    let dir = TempDirGuard::new(prefix)?;
+    if let Some(host_cache) = host_leap_cache {
+        let sb_cache_parent = dir.path().join(".cache");
+        let _ = fs::create_dir_all(&sb_cache_parent);
+        let _ = std::os::unix::fs::symlink(host_cache, sb_cache_parent.join("leap"));
+    }
+    if let Some(tc_dir) = host_elan_toolchains {
+        let sb_elan = dir.path().join(".elan");
+        let _ = fs::create_dir_all(&sb_elan);
+        let _ = std::os::unix::fs::symlink(tc_dir, sb_elan.join("toolchains"));
+    }
+    Ok(dir)
 }
 
 fn run_maybe_sandboxed(
@@ -286,16 +438,23 @@ fn run_maybe_sandboxed(
     if sandboxed {
         leap_sys::sandbox::run_sandboxed(program, args, envs, cwd, policy)
     } else {
-        let mut cmd = Command::new(program);
-        cmd.args(args)
+        let mut child = Command::new(program)
+            .args(args)
             .current_dir(cwd)
             .env_clear()
             .envs(envs.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let out = cmd.output().map_err(|e| format!("{}: {e}", program.display()))?;
-        Ok(SandboxOutput { exit_code: out.status.code().unwrap_or(1), stdout: out.stdout, stderr: out.stderr })
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{}: {e}", program.display()))?;
+        let out_pipe = child.stdout.take().expect("piped stdout");
+        let err_pipe = child.stderr.take().expect("piped stderr");
+        let err_thread = std::thread::spawn(move || read_bounded(err_pipe, MAX_CAPTURE_BYTES));
+        let stdout = read_bounded(out_pipe, MAX_CAPTURE_BYTES);
+        let stderr = err_thread.join().unwrap_or_default();
+        let status = child.wait().map_err(|e| format!("{}: {e}", program.display()))?;
+        Ok(SandboxOutput { exit_code: status.code().unwrap_or(1), stdout, stderr })
     }
 }
 
@@ -343,17 +502,21 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
 
     let raw_project_dir = opts.dir.clone().unwrap_or_else(|| PathBuf::from("."));
     let project_dir = match fs::canonicalize(&raw_project_dir) {
-        Ok(p) => p,
+        Ok(p) if p.is_dir() => p,
+        Ok(p) => return cannot_run(&format!("'{}' is not a directory", p.display())),
         Err(e) => return cannot_run(&format!("{}: {e}", raw_project_dir.display())),
     };
 
-    // 3. Require `lake-manifest.json` when building a project (matching stock `Check.lean:878-884`).
-    if from_export.is_none() && !project_dir.join("lake-manifest.json").exists() {
-        return cannot_run(&format!(
-            "'{}' has no `lake-manifest.json`, and `{cmd_name}` resolves dependencies inside a sandbox that cannot write to the project directory. A project checked with `{cmd_name}` must already include `lake-manifest.json`.",
-            project_dir.display()
-        ));
-    }
+    // 3. Require `lake-manifest.json` as a bounded regular non-symlink file when building a project
+    //    (matching stock `Check.lean:878-884`), and collect confined in-tree path dependencies.
+    let path_deps = if from_export.is_none() {
+        match read_manifest_in_tree_path_deps(&project_dir, cmd_name) {
+            Ok(deps) => deps,
+            Err(e) => return cannot_run(&e),
+        }
+    } else {
+        Vec::new()
+    };
 
     let toolchain_set = if from_export.is_none() {
         match crate::cli::try_toolchain_set() {
@@ -420,14 +583,10 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         Err(e) => return cannot_run(&format!("cannot locate leap binary: {e}")),
     };
 
-    let sandbox_tmp = match TempDirGuard::new("leap-check") {
-        Ok(t) => t,
-        Err(e) => return cannot_run(&e),
-    };
-
-    // Mount read-only host `~/.cache/leap` (if present) via a symlink inside `sandbox_tmp/.cache/leap` when
-    // sandboxed so builds can reuse cached dependencies read-only without exposing any other path in `$HOME`.
-    // When `$HOME/.cache/leap` is read-only, `leap` automatically caches in `<project>/.lake/leap/run-cache`.
+    // Mount read-only host `~/.cache/leap` (if present) via a symlink inside each phase's private home
+    // directory when sandboxed so builds can reuse cached dependencies read-only without exposing any
+    // other path in `$HOME`. When `$HOME/.cache/leap` is read-only, `leap` automatically caches in
+    // `<project>/.lake/leap/run-cache`.
     let host_leap_cache = if sandboxed {
         std::env::var_os("HOME")
             .map(|h| PathBuf::from(h).join(".cache/leap"))
@@ -436,25 +595,15 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     } else {
         None
     };
-    if let Some(ref host_cache) = host_leap_cache {
-        let sb_cache_parent = sandbox_tmp.path().join(".cache");
-        let _ = fs::create_dir_all(&sb_cache_parent);
-        let _ = std::os::unix::fs::symlink(host_cache, sb_cache_parent.join("leap"));
-    }
 
-    // Expose only the host's elan `toolchains/` directory read-only inside `sandbox_tmp/.elan/toolchains`
-    // so `leap` finds the Lean toolchain sysroot without exposing any other path in `$HOME`.
+    // Expose only the host's elan `toolchains/` directory read-only inside each phase's private home
+    // directory so `leap` finds the Lean toolchain sysroot without exposing any other path in `$HOME`.
     let host_elan_toolchains = std::env::var_os("ELAN_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".elan")))
         .map(|e| e.join("toolchains"))
         .and_then(|p| fs::canonicalize(&p).ok())
         .filter(|p| p.is_dir());
-    if let Some(ref tc_dir) = host_elan_toolchains {
-        let sb_elan = sandbox_tmp.path().join(".elan");
-        let _ = fs::create_dir_all(&sb_elan);
-        let _ = std::os::unix::fs::symlink(tc_dir, sb_elan.join("toolchains"));
-    }
 
     // Build shared RO / RW path sets and clean sandbox environment.
     // Never grant grandparent directories (`exe_root()` or `toolchain_set.parent()`): only grant the
@@ -484,18 +633,17 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     if let Some(ref tc_dir) = host_elan_toolchains {
         base_ro.push(tc_dir.clone());
     }
-    let path_deps = manifest_in_tree_path_deps(&project_dir);
-    let mut base_rw: Vec<PathBuf> = vec![sandbox_tmp.path().to_path_buf()];
+    let mut base_rw: Vec<PathBuf> = Vec::new();
 
-    let make_sandbox_env = || -> Vec<(OsString, OsString)> {
+    let make_sandbox_env = |home_dir: &Path| -> Vec<(OsString, OsString)> {
         let mut envs: Vec<(OsString, OsString)> = Vec::new();
         if let Some(path) = std::env::var_os("PATH") {
             envs.push((OsString::from("PATH"), path));
         } else {
             envs.push((OsString::from("PATH"), OsString::from("/usr/bin:/bin")));
         }
-        envs.push((OsString::from("HOME"), sandbox_tmp.path().as_os_str().to_os_string()));
-        envs.push((OsString::from("TMPDIR"), sandbox_tmp.path().as_os_str().to_os_string()));
+        envs.push((OsString::from("HOME"), home_dir.as_os_str().to_os_string()));
+        envs.push((OsString::from("TMPDIR"), home_dir.as_os_str().to_os_string()));
         envs.push((OsString::from("LEAN_ABORT_ON_PANIC"), OsString::from("1")));
         if let Some(ref tc) = toolchain_set {
             envs.push((OsString::from("LEAP_TOOLCHAIN"), tc.as_os_str().to_os_string()));
@@ -547,16 +695,37 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     }
 
     // Step 1: resolve_dependencies (sandboxed, network = true; base seccomp + AF_UNIX blocked + Landlock writes confined).
-    // `targets_tmp` is a separate private dir writable only in Phase 1 and never mounted in Phase 2, so
-    // build-phase `#eval`/macros/early-exit cannot overwrite the target list passed to Phase 3.
+    // Pre-create `targets_file` (`0600`) inside a private `0700` dir and grant Landlock write access only to
+    // that single regular file (never the directory), so Phase 1 cannot unlink, rename, or replace it with a
+    // symlink, FIFO, or hardlink. The parent also verifies `(dev, ino)`, `nlink == 1`, regular-file type,
+    // bounded size, and target syntax before dropping `targets_tmp` and starting Phase 2.
+    let resolve_home = match make_sandbox_home(
+        "leap-check-resolve",
+        host_leap_cache.as_deref(),
+        host_elan_toolchains.as_deref(),
+    ) {
+        Ok(t) => t,
+        Err(e) => return cannot_run(&e),
+    };
     let targets_tmp = match TempDirGuard::new("leap-check-targets") {
         Ok(t) => t,
         Err(e) => return cannot_run(&e),
     };
     let targets_file = targets_tmp.path().join("targets.txt");
+    let targets_file_id = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&targets_file)
+        .and_then(|f| f.metadata())
+    {
+        Ok(meta) => (meta.dev(), meta.ino()),
+        Err(e) => return cannot_run(&format!("{}: {e}", targets_file.display())),
+    };
     progress("Resolving dependencies");
     let mut resolve_rw = base_rw.clone();
-    resolve_rw.push(targets_tmp.path().to_path_buf());
+    resolve_rw.push(resolve_home.path().to_path_buf());
+    resolve_rw.push(targets_file.clone());
     let resolve_policy = SandboxPolicy {
         ro_paths: base_ro.clone(),
         rw_paths: resolve_rw,
@@ -570,7 +739,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
             project_dir.as_os_str().to_os_string(),
             targets_file.as_os_str().to_os_string(),
         ],
-        &make_sandbox_env(),
+        &make_sandbox_env(resolve_home.path()),
         &project_dir,
         &resolve_policy,
         sandboxed,
@@ -581,6 +750,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
             return emit_final(false, Some(&e), None, resolve_rep, build_rep, axioms_rep, StepReport::skipped());
         }
     };
+    drop(resolve_home);
     let res_stdout = String::from_utf8_lossy(&resolve_out.stdout).into_owned();
     let res_stderr = String::from_utf8_lossy(&resolve_out.stderr).into_owned();
     let res_ok = resolve_out.success();
@@ -599,10 +769,12 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
         return emit_final(false, Some(&msg), None, resolve_rep, build_rep, axioms_rep, StepReport::skipped());
     }
 
-    // Read the resolved target list into the outer process and remove `targets_tmp` from disk
-    // before Phase 2 starts, so the target list checked in Phase 3 is fixed in outer memory.
-    let targets: Vec<String> = match fs::read_to_string(&targets_file) {
-        Ok(s) => s.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
+    // Read and validate the resolved target list without following symlinks or accepting special/oversized files,
+    // then remove `targets_tmp` from disk before Phase 2 starts.
+    let targets: Vec<String> = match read_untrusted_regular_file(&targets_file, MAX_TARGETS_BYTES, Some(targets_file_id))
+        .and_then(|s| parse_targets_list(&s))
+    {
+        Ok(ts) => ts,
         Err(e) => {
             drop(targets_tmp);
             let msg = format!("failed to read default targets from resolution: {e}");
@@ -618,11 +790,21 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     }
 
     // Step 2: build_report (sandboxed, network = false, all AF_UNIX socket/connect/bind/listen/accept denied;
-    // `targets_tmp` is already removed and was never in `build_policy`).
+    // fresh private home/temp dir; `targets_tmp` is already removed and was never in `build_policy`).
+    let build_home = match make_sandbox_home(
+        "leap-check-build",
+        host_leap_cache.as_deref(),
+        host_elan_toolchains.as_deref(),
+    ) {
+        Ok(t) => t,
+        Err(e) => return cannot_run(&e),
+    };
     progress("Building and exporting");
+    let mut build_rw = base_rw.clone();
+    build_rw.push(build_home.path().to_path_buf());
     let build_policy = SandboxPolicy {
         ro_paths: base_ro.clone(),
-        rw_paths: base_rw.clone(),
+        rw_paths: build_rw,
         allow_network: false,
         allow_whole_proc: true,
     };
@@ -632,7 +814,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
             OsString::from("--leap-check-build"),
             project_dir.as_os_str().to_os_string(),
         ],
-        &make_sandbox_env(),
+        &make_sandbox_env(build_home.path()),
         &project_dir,
         &build_policy,
         sandboxed,
@@ -643,6 +825,7 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
             return emit_final(false, Some(&e), Some(targets), resolve_rep, build_rep, axioms_rep, StepReport::skipped());
         }
     };
+    drop(build_home);
     let b_stdout = String::from_utf8_lossy(&build_out.stdout).into_owned();
     let b_stderr = String::from_utf8_lossy(&build_out.stderr).into_owned();
     let b_ok = build_out.success();
@@ -790,5 +973,96 @@ mod tests {
         };
         let pv = serde_json::to_value(&proj_rep).unwrap();
         assert_eq!(pv["targets"], serde_json::json!(["Clean"]));
+    }
+
+    #[test]
+    fn untrusted_regular_file_rejects_symlink_fifo_oversize_and_inode_swap() {
+        let root = TempDirGuard::new("leap-check-untrusted-file").unwrap();
+        let outside = root.path().join("outside.txt");
+        fs::write(&outside, "SECRET\n").unwrap();
+
+        // Regular file with matching inode passes.
+        let regular = root.path().join("targets.txt");
+        fs::write(&regular, "Main\n").unwrap();
+        let meta = fs::metadata(&regular).unwrap();
+        let id = (meta.dev(), meta.ino());
+        assert_eq!(read_untrusted_regular_file(&regular, 1024, Some(id)).unwrap(), "Main\n");
+
+        // Oversized file is rejected.
+        assert!(read_untrusted_regular_file(&regular, 3, Some(id)).is_err());
+
+        // Hardlink (`nlink == 2`) is rejected when `expected_id` is enforced.
+        let hard = root.path().join("hard.txt");
+        fs::hard_link(&regular, &hard).unwrap();
+        assert!(read_untrusted_regular_file(&regular, 1024, Some(id)).is_err());
+        fs::remove_file(&hard).unwrap();
+
+        // Replacing the file with a different inode is rejected when `expected_id` is enforced.
+        let other = root.path().join("other.txt");
+        fs::write(&other, "Main\n").unwrap();
+        fs::rename(&other, &regular).unwrap();
+        assert!(read_untrusted_regular_file(&regular, 1024, Some(id)).is_err());
+
+        // Symlink is rejected atomically via `O_NOFOLLOW`.
+        let sym = root.path().join("sym.txt");
+        std::os::unix::fs::symlink(&outside, &sym).unwrap();
+        let err = read_untrusted_regular_file(&sym, 1024, None).unwrap_err();
+        assert!(err.contains("symlink"), "unexpected error: {err}");
+
+        // Invalid UTF-8 is rejected.
+        let bad_utf8 = root.path().join("bad.bin");
+        fs::write(&bad_utf8, [0xffu8, 0xfe]).unwrap();
+        assert!(read_untrusted_regular_file(&bad_utf8, 1024, None).is_err());
+
+        // FIFO is rejected without blocking via `O_NONBLOCK` + `is_file()`.
+        let fifo = root.path().join("pipe.fifo");
+        let status = Command::new("mkfifo").arg(&fifo).status().expect("mkfifo");
+        assert!(status.success());
+        let err = read_untrusted_regular_file(&fifo, 1024, None).unwrap_err();
+        assert!(err.contains("regular file"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn parse_targets_list_validates_names_and_limits() {
+        assert_eq!(parse_targets_list("Main\nFoo.Bar\n«baz-1»\n").unwrap(), vec!["Main", "Foo.Bar", "«baz-1»"]);
+        assert!(parse_targets_list("Bad\x1b[31mName\n").is_err());
+        assert!(parse_targets_list("Bad/Path\n").is_err());
+        assert!(parse_targets_list("Bad\\Path\n").is_err());
+        assert!(parse_targets_list(&format!("{}\n", "a".repeat(MAX_TARGET_NAME_LEN + 1))).is_err());
+        let too_many = (0..=MAX_TARGET_COUNT).map(|i| format!("M{i}\n")).collect::<String>();
+        assert!(parse_targets_list(&too_many).is_err());
+    }
+
+    #[test]
+    fn manifest_path_deps_rejects_symlinks_and_confines_to_project() {
+        let root = TempDirGuard::new("leap-check-manifest").unwrap();
+        let proj = root.path().join("proj");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(proj.join("sub/dep")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, proj.join("sym_dep")).unwrap();
+        let proj_canon = fs::canonicalize(&proj).unwrap();
+
+        // Valid manifest: accepts in-tree `sub/dep`, ignores `..` and symlinked `sym_dep`, deduplicates.
+        fs::write(
+            proj.join("lake-manifest.json"),
+            r#"{"packages":[
+                {"type":"path","dir":"sub/dep"},
+                {"type":"path","dir":"./sub/dep"},
+                {"type":"path","dir":"sym_dep"},
+                {"type":"path","dir":"../outside"},
+                {"type":"path","dir":"/etc"}
+            ]}"#,
+        )
+        .unwrap();
+        let deps = read_manifest_in_tree_path_deps(&proj_canon, "leap check").unwrap();
+        assert_eq!(deps, vec![proj_canon.join("sub/dep")]);
+
+        // Symlinked `lake-manifest.json` fails closed.
+        fs::write(outside.join("m.json"), "{}").unwrap();
+        fs::remove_file(proj.join("lake-manifest.json")).unwrap();
+        std::os::unix::fs::symlink(outside.join("m.json"), proj.join("lake-manifest.json")).unwrap();
+        let err = read_manifest_in_tree_path_deps(&proj_canon, "leap check").unwrap_err();
+        assert!(err.contains("symlink"), "unexpected error: {err}");
     }
 }

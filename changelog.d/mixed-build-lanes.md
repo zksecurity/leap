@@ -1,0 +1,2 @@
+- A build that converts stock `.olean` files, such as Mathlib's from `lake exe cache get`, compiles up to 16 modules from source at once, if the machine has the cores and memory. It was 8 ([#1908](https://github.com/zksecurity/leap/issues/1908)).
+- A module whose stock `.olean` file can't be converted counts as one compiled from source, and waits for the memory that takes. Before, many of them at once could take more memory than the machine has ([#1925](https://github.com/zksecurity/leap/issues/1925)).

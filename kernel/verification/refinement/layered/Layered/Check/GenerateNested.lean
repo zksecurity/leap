@@ -924,7 +924,7 @@ theorem generate_nested_split {cfg : limits.Config} {input out : parse.Input} {c
     (hnz : nested ≠ 0#usize) :
     ∃ (nst nst1 nst2 : inductive.Nested) (inp1 inp2 input3 input4 input5 input6 input7 input8 input9 input10
       input11 input12 : parse.Input) (checks1 checks4 checks5 checks6 checks7 checks8 : nbe.Store)
-      (c : inductive.generate_nested.closure_1) (auxrecnames : alloc.vec.Vec U32)
+      (c : inductive.generate_nested.closure_1) (diverged : Bool) (auxrecnames : alloc.vec.Vec U32)
       (recmap : alloc.vec.Vec (U32 × U32)) (v : alloc.vec.Vec env.Decl) (i0 : inductive.Ind)
       (depCtx : synthetic.Context) (known : nbe.Known),
       inductive.may_have_nested input inds ctors .Generated = Result.ok true ∧
@@ -934,10 +934,13 @@ theorem generate_nested_split {cfg : limits.Config} {input out : parse.Input} {c
       (∃ order, inductive.Nested.group_order nst1 inp2 = Result.ok (.Ok order)) ∧
       inductive.Nested.set_nested_count nst1 nested = Result.ok nst2 ∧
       inductive.Nested.recursor_names nst2 inp2 inds recnames = Result.ok (.Ok (auxrecnames, recmap), input3) ∧
-      parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1 input3
+      parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclT0generate_nestedclosure_1
+        (core.result.Result.is_ok.Insts.CoreOpsFunctionFnOnceTupleShared0ResultBool
+          (Bool × Bool × U32 × alloc.vec.Vec U32 × alloc.vec.Vec env.Decl)
+          (error_ast.Error error.Diagnostic)) input3 ()
         (cfg, checks1, nst2, inds, ctors, auxrecnames, recmap) = Result.ok (.Ok (recursive, reflexive, res, ils, decls), input4, c) ∧
-      inductive.Nested.check_zero_rank nst2 input4 res = Result.ok (.Ok (), input5) ∧
-      nbe.Store.reset_keeping_verdicts c.2.1 = Result.ok checks4 ∧
+      inductive.Nested.check_zero_rank nst2 input4 res c.2.1.diverged = Result.ok (.Ok (), input5, diverged) ∧
+      nbe.Store.reset_keeping_verdicts { c.2.1 with diverged } = Result.ok checks4 ∧
       inductive.declare_inductives input5 inds recursive res (alloc.vec.Vec.deref ils) = Result.ok (.Ok (), input6) ∧
       inductive.Nested.check_original_ctors nst2 input6 checks4 inds ctors res = Result.ok (.Ok (), input7, checks5) ∧
       inductive.Nested.check_occurrences nst2 input7 checks5 = Result.ok (.Ok (), input8, checks6) ∧
@@ -992,7 +995,7 @@ theorem generate_nested_split {cfg : limits.Config} {input out : parse.Input} {c
       swap
       · cases (Prod.mk.inj (Result.ok_injective h)).1
       obtain ⟨rec, refl, level, idxLevels, restored⟩ := aux
-      obtain ⟨⟨rank, inp5⟩, hrank, h⟩ := bind_eq_ok h
+      obtain ⟨⟨rank, inp5, diverged⟩, hrank, h⟩ := bind_eq_ok h
       rcases rank with ⟨⟩ | err
       swap
       · cases (Prod.mk.inj (Result.ok_injective h)).1
@@ -1056,7 +1059,7 @@ theorem generate_nested_split {cfg : limits.Config} {input out : parse.Input} {c
       obtain ⟨⟨rfl, rfl, rfl, hcount, rfl, rfl⟩, rfl, rfl⟩ := fields
       cases hcount
       exact ⟨nst, nst1, nst2, inp1, inp2, inp3, inp4, inp5, inp6, inp7, inp8, inp9, inp10, inp11, inp12,
-        checks1, checks4, checks5, checks6, checks7, checks8, saved, auxrecnames, recmap, without, i0, depCtx, known,
+        checks1, checks4, checks5, checks6, checks7, checks8, saved, diverged, auxrecnames, recmap, without, i0, depCtx, known,
         hmay, hnew, hreplace, rfl, ⟨order, hgroup⟩, hset, hnames, haux, hrank, hreset,
         by simpa only [hdeclareOk] using hdeclare, by simpa only [horigOk] using horig,
         by simpa only [hoccOk] using hocc, slice_index_usize_eq hi0, by simpa only [hctorsOk] using hctors,

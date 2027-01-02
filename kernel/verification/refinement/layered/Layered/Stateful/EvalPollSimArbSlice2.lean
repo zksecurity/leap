@@ -28,6 +28,8 @@ split_l014_teuc Engine.conv_delta 12
 split_l014_teuc Engine.conv_delta 12
 derive_l014_teuc Engine.conv_delta
 derive_l014_teuc Engine.conv_spines
+derive_l014_teuc Engine.scoped_spines
+derive_l014_teuc Engine.retry_argument
 derive_l014_teuc Engine.conv_spines_loop
 derive_l014_teuc Engine.probe_spines
 derive_l014_teuc Engine.probe_spines_loop

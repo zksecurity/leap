@@ -2351,15 +2351,7 @@ pub(super) fn write_parsers_with(
         sections,
     };
     out[..hdr_sz].copy_from_slice(bytemuck::bytes_of(&hdr));
-    let file = crate::env::replace_with(path, |f| {
-        use std::io::Write;
-        f.write_all(&out)?;
-        f.try_clone()
-    })
-    .expect("save flat parsers");
-    after_rename();
-
-    let mmap = Arc::new(crate::artifact::map_immutable(&file).unwrap_or_else(|e| panic!("{}: {e}", path.display())));
+    let mmap = Arc::new(crate::env::publish_mapped(path, &out, after_rename));
     let inner = FlatParsers::validate(mmap).expect("valid written flat parsers");
     (FlatParsers { inner: Arc::new(inner) }, live_lean_handles)
 }

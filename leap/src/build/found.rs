@@ -751,9 +751,10 @@ mod tests {
             WorkspaceLayout {
                 packages: packages.iter().map(|(p, _)| WorkspacePkg { key_name: p.to_string(), dir: self.dir.join(p),
                     lean_lib_dir: self.lib(p).display().to_string(), ir_dir: String::new() }).collect(),
-                libraries: packages.iter().flat_map(|(p, roots)| roots.iter().map(move |root| WorkspaceLib { pkg_key_name: p.to_string(), src_dir: self.dir.join(p),
-                    roots: vec![root.to_string()], globs: vec![GlobMeta { kind: "one".into(), name: root.to_string() }], should_precompile_imports: false })).collect(),
+                libraries: packages.iter().flat_map(|(p, roots)| roots.iter().map(move |root| WorkspaceLib { pkg_key_name: p.to_string(), name: root.to_string(), src_dir: self.dir.join(p),
+                    roots: vec![root.to_string()], globs: vec![GlobMeta { kind: "one".into(), name: root.to_string() }], precompile_modules: false, should_precompile: false, should_precompile_imports: false, is_plugin: true, plugins: Vec::new() })).collect(),
                 exe_roots: Vec::new(),
+                root_plugins: Vec::new(),
             }
         }
 

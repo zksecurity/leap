@@ -1454,6 +1454,9 @@ impl Kernel {
         self.to.take_report()
     }
 
+    #[cfg(test)]
+    pub fn refused(&self) -> bool { matches!(&self.to.diagnostic, Some(Diagnostic::Refused(report)) if !report.gave_up()) }
+
     /// Lean's `Kernel.whnf`, `Kernel.isDefEq` or `Kernel.check` (`op`) on `queries`, closed terms whose first `nlocals`
     /// λ/let binders stand for the local context, with universe parameters `params` and the auxiliary constants
     /// `aux` declared under fresh names and checked, in a transaction rolled back either way. A reduct comes back
@@ -1937,10 +1940,16 @@ fn instantiate_params(st: &mut Store, mut ty: Expr, params: &[Expr]) -> Expr {
     ty
 }
 
+/// In a kernel query, a local stands for a metavariable that has no value. Stock's kernel computes past a metavariable, and refuses it
+/// where it needs its type. So the local's type is `λ _, c` of a constant `c` that doesn't exist: the kernel looks at the body only to
+/// learn the type's sort. This is the prefix of `c` and of the universe parameters that stand for open level metavariables.
+const OPEN_METAVARIABLE: &str = "_leap_metavariable";
+
 impl crate::meta::Meta {
     /// What a kernel query of the terms `roots` needs: the local variables of the current context they reach (in
     /// context order), the universe parameters, and the current declaration's auxiliary declarations they reach.
-    pub(crate) fn kernel_inputs(&mut self, roots: &[Expr]) -> crate::meta::R<(Vec<u32>, Vec<Name>, Vec<Const>)> {
+    /// The locals `open` stand for open metavariables, whose type is unknown: it isn't looked at.
+    pub(crate) fn kernel_inputs(&mut self, roots: &[Expr], open: &[u32]) -> crate::meta::R<(Vec<u32>, Vec<Name>, Vec<Const>)> {
         use crate::meta::err;
         let mut xs = self.ctx_fvars(self.lctx);
         let mut locals = rustc_hash::FxHashSet::default();
@@ -1976,9 +1985,11 @@ impl crate::meta::Meta {
                         return err("kernel check: free variable outside the local context");
                     };
                     locals.insert(i);
-                    let d = &self.fvars[i as usize];
-                    roots.push(d.ty);
-                    roots.extend(d.val);
+                    if !open.contains(&i) {
+                        let d = &self.fvars[i as usize];
+                        roots.push(d.ty);
+                        roots.extend(d.val);
+                    }
                 }
                 _ => {}
             }
@@ -2090,11 +2101,101 @@ impl crate::meta::Meta {
     }
 
     fn kernel_query_with_aux(&mut self, terms: &[Expr], op: Op) -> crate::meta::R<(Answer, Vec<Const>)> {
-        use crate::meta::{Ex, err};
         let terms: Vec<Expr> = terms.iter().map(|&t| self.instantiate_mvars(t)).collect();
-        let (xs, params, aux) = self.kernel_inputs(&terms)?;
+        // `Kernel.check` infers every subterm's type: it never gets past a metavariable.
+        let (mvars, lmvars, used) = if matches!(op, Op::Check) { Default::default() } else { self.open_metavariables(&terms) };
+        if mvars.is_empty() && lmvars.is_empty() { return self.closed_kernel_query(&terms, &[], op); }
+        let (point, lctx) = (self.point(), self.lctx);
+        let prefix = self.st.names.of(OPEN_METAVARIABLE);
+        let mut serial = 0;
+        let mut free_name = |me: &mut Self, taken: &dyn Fn(&Self, Name) -> bool| loop {
+            let name = me.st.names.num(prefix, serial);
+            serial += 1;
+            if !taken(me, name) { break name }
+        };
+        let unknown = free_name(self, &|me, n| me.find(n).is_some());
+        let (prop, unknown) = (self.st.prop(), self.st.cnst(unknown, &[]));
+        let ty = self.st.lam(Name::ANON, crate::expr::BI::Default, prop, unknown);
+        let locals: Vec<Expr> = mvars.iter().map(|&m| {
+            let local = self.push_local_raw(Name::ANON, ty, None, crate::expr::BI::Default);
+            self.assign(m, local);
+            local
+        }).collect();
+        let params: Vec<Name> = lmvars.iter().map(|&m| {
+            let param = free_name(self, &|_, n| used.contains(&n));
+            let level = self.st.lv.param(param);
+            self.lassign_set(m, level);
+            param
+        }).collect();
+        let result = {
+            let terms: Vec<Expr> = terms.iter().map(|&t| self.instantiate_mvars(t)).collect();
+            let first: Vec<u32> = locals.iter().map(|&x| self.fvar_id(x)).collect();
+            self.closed_kernel_query(&terms, &first, op)
+        };
+        self.restore_point(point);
+        self.lctx = lctx;
+        match result {
+            Ok((Answer::Whnf(e), aux)) => {
+                let levels: Vec<Level> = lmvars.iter().map(|&m| self.st.lv.mvar(m)).collect();
+                let e = self.st.instantiate_lparams(e, &params, &levels);
+                let values: Vec<Expr> = mvars.iter().map(|&m| self.st.mvar(m)).collect();
+                let ids: Vec<u32> = locals.iter().map(|&x| self.fvar_id(x)).collect();
+                let e = self.st.abstract_fvars(e, &ids);
+                Ok((Answer::Whnf(self.st.instantiate_rev(e, &values)), aux))
+            }
+            // Where two terms differ, stock's kernel has taken the left one's type on the way.
+            Ok((Answer::IsDefEq(false), _)) if self.st.ex.has_mvar(terms[0]) => {
+                crate::meta::err("kernel type checker does not support meta variables")
+            }
+            result => result,
+        }
+    }
+
+    /// The metavariables that have no value, of terms and of levels, in `terms` and in the locals they reach, and the universe parameters there.
+    fn open_metavariables(&mut self, terms: &[Expr]) -> (Vec<u32>, Vec<u32>, Vec<Name>) {
+        let (mut mvars, mut lmvars, mut params) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut roots, mut levels) = (terms.to_vec(), Vec::new());
+        let (mut seen, mut level_seen) = (rustc_hash::FxHashSet::default(), rustc_hash::FxHashSet::default());
+        while let Some(x) = roots.pop() {
+            let x = if self.st.ex.has_any_mvar(x) { self.instantiate_mvars(x) } else { x };
+            if !seen.insert(x) || !(self.st.ex.has_any_mvar(x) || self.st.ex.has_fvar(x) || self.st.ex.has_lparam(x)) { continue }
+            match self.st.get(x) {
+                E::MVar(m) => mvars.push(m),
+                E::Const(_, us) => levels.extend_from_slice(self.st.lv.list_get(us)),
+                E::Sort(l) => levels.push(l),
+                E::App(f, a) => roots.extend([f, a]),
+                E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => roots.extend([t, b]),
+                E::Let(_, t, v, b, _) => roots.extend([t, v, b]),
+                E::Proj(_, _, a) | E::MData(_, a) => roots.push(a),
+                E::FVar(i) => if let Some(i) = self.local_fvar(self.lctx, i) {
+                    let d = &self.fvars[i as usize];
+                    roots.push(d.ty);
+                    roots.extend(d.val);
+                },
+                _ => {}
+            }
+        }
+        while let Some(l) = levels.pop() {
+            if !level_seen.insert(l) { continue }
+            match self.st.lv.get(l) {
+                LNode::MVar(m) => lmvars.push(m),
+                LNode::Succ(a) => levels.push(a),
+                LNode::Max(a, b) | LNode::IMax(a, b) => levels.extend([a, b]),
+                LNode::Param(n) => params.push(n),
+                LNode::Zero => {}
+            }
+        }
+        (mvars, lmvars, params)
+    }
+
+    /// [`Self::kernel_query`] of terms without metavariables, except that those of `first` stand for open ones: they come before the
+    /// other locals.
+    fn closed_kernel_query(&mut self, terms: &[Expr], first: &[u32], op: Op) -> crate::meta::R<(Answer, Vec<Const>)> {
+        use crate::meta::{Ex, err};
+        let (mut xs, params, aux) = self.kernel_inputs(terms, first)?;
+        xs.sort_by_key(|x| !first.contains(x));
         let mut closed = Vec::with_capacity(terms.len());
-        for &t in &terms {
+        for &t in terms {
             let c = self.mk_binding_ext(true, &xs, t, false, true, false)?;
             let c = self.instantiate_mvars(c);
             let c = self.st.strip_mdata(c);
@@ -2131,8 +2232,16 @@ impl crate::meta::Meta {
             self.clear_kernel_pending();
         }
         let _ = kernel.take_report();
-        let result = kernel.query(&mut self.st, &self.env, &params, &aux, &closed, xs.len(), op).map_err(Ex::error);
+        let result = kernel.query(&mut self.st, &self.env, &params, &aux, &closed, xs.len(), op);
+        // The kernel doesn't check the terms of these queries. What it can't go on with is the type of a metavariable: it meets
+        // the unknown constant, or a λ where it needs a sort or a function's type.
+        let needs_type = result.is_err() && !first.is_empty() && kernel.refused();
         self.kernel = Some(kernel);
+        if needs_type {
+            self.clear_kernel_report();
+            return err("kernel type checker does not support meta variables");
+        }
+        let result = result.map_err(Ex::error);
         if result.is_err() {
             let mut query_locals = Vec::with_capacity(xs.len());
             for &id in &xs {
@@ -2144,7 +2253,7 @@ impl crate::meta::Meta {
             self.refusal_source = Some(crate::core::RefusalSource {
                 decls: aux,
                 query_locals,
-                query_terms: terms,
+                query_terms: terms.to_vec(),
             });
             return Err(result.unwrap_err());
         }
@@ -2627,6 +2736,129 @@ mod kernel_query_tests {
         m.lctx = Ctx(0);
         assert!(m.check_with_kernel(local).is_err());
         assert!(m.check_with_kernel(prop).is_ok());
+    }
+
+    /// As stock's kernel: a metavariable is refused only where its type is needed.
+    #[test]
+    fn kernel_query_computes_past_open_metavariables() {
+        let mut m = meta();
+        let (prop, ty) = (m.st.prop(), m.st.sort(Level(0)));
+        let equal = |m: &mut crate::meta::Meta, a, b| match m.kernel_query(&[a, b], Op::IsDefEq) {
+            Ok(Answer::IsDefEq(equal)) => Some(equal),
+            Ok(_) => unreachable!(),
+            Err(_) => None,
+        };
+        let a = m.new_mvar(ty, MKind::Natural);
+        let b = m.new_mvar(ty, MKind::Natural);
+        assert_eq!(equal(&mut m, a, a), Some(true));
+        assert_eq!(equal(&mut m, a, b), None);
+        assert_eq!(equal(&mut m, a, prop), None);
+        assert_eq!(equal(&mut m, prop, a), Some(false));
+        // `(fun x y => x) Prop ?a` and `(fun x y => x) ?b Prop`, in which another variable of the context has type `?a`.
+        let x = m.st.bvar(1);
+        let inner = m.st.lam(Name::ANON, BI::Default, prop, x);
+        let first = m.st.lam(Name::ANON, BI::Default, prop, inner);
+        let h = m.push_local_raw(Name::ANON, a, None, BI::Default);
+        let forget = m.st.app(first, h);
+        let forget = m.st.app(forget, a);
+        assert_eq!(equal(&mut m, forget, h), Some(true));
+        let keep = m.st.app(first, b);
+        let keep = m.st.app(keep, prop);
+        let Ok(Answer::Whnf(w)) = m.kernel_query(&[keep], Op::Whnf) else { panic!("the reduct") };
+        assert_eq!(w, b);
+        let Ok(Answer::Whnf(w)) = m.kernel_query(&[a], Op::Whnf) else { panic!("the reduct") };
+        assert_eq!(w, a);
+        for x in [a, b] {
+            let E::MVar(x) = m.st.get(x) else { unreachable!() };
+            assert!(!m.is_assigned(x));
+        }
+        let (u, v) = (m.new_lmvar(), m.new_lmvar());
+        let (su, sv) = (m.st.sort(u), m.st.sort(v));
+        assert_eq!(equal(&mut m, su, su), Some(true));
+        assert_eq!(equal(&mut m, su, sv), Some(false));
+        let Ok(Answer::Whnf(w)) = m.kernel_query(&[su], Op::Whnf) else { panic!("the reduct") };
+        assert_eq!(w, su);
+        // The terms' own universe parameters stay apart from the one that stands for `?u`, also by name.
+        let prefix = m.st.names.of(OPEN_METAVARIABLE);
+        for i in 0..3 {
+            let own = m.st.names.num(prefix, i);
+            let own = m.st.lv.param(own);
+            let sum = m.st.lv.max(own, u);
+            let sort = m.st.sort(sum);
+            let Ok(Answer::Whnf(w)) = m.kernel_query(&[sort], Op::Whnf) else { panic!("the reduct") };
+            assert_eq!(w, sort);
+            let own = m.st.sort(own);
+            assert_eq!(equal(&mut m, own, su), Some(false));
+        }
+    }
+
+    /// Nothing of a query with open metavariables is left for a declaration after it, whether the query has an answer or is refused: not
+    /// the constant and the parameters it stands metavariables by, nor what it found equal.
+    #[test]
+    fn a_query_with_open_metavariables_leaves_nothing_to_declarations() {
+        fn local(m: &mut Meta) -> &mut Kernel {
+            let Some(worker::BuildKernel::Local(k)) = m.kernel.as_mut() else { unreachable!() };
+            k
+        }
+        fn size(m: &mut Meta) -> ((usize, usize), usize, usize) {
+            let k = local(m);
+            (k.input.term_counts(), k.input.name_count(), k.input.count())
+        }
+        let mut m = meta();
+        let (prop, ty) = (m.st.prop(), m.st.sort(Level(0)));
+        let one = m.st.lv.succ(Level(0));
+        let two = m.st.lv.succ(one);
+        let (type_, type1) = (m.st.sort(one), m.st.sort(two));
+        let a = m.new_mvar(ty, MKind::Natural);
+        let u = m.new_lmvar();
+        let prefix = m.st.names.of(OPEN_METAVARIABLE);
+        let (c, p) = (m.st.names.num(prefix, 0), m.st.names.num(prefix, 1));
+        let def = |m: &mut Meta, name: &str, lparams: Vec<Name>, ty: Expr, value: Expr| Const {
+            name: m.st.names.of(name), lparams, ty, unsafe_: false,
+            kind: Kind::Def { value, hints: Hints::Abbrev, all: Block::Alone, partial: false },
+        };
+        // The query `(fun _ => Prop) ?a =?= Prop` is true. `(fun _ => Type) Prop` has the places of its terms afterwards, and isn't `Prop`.
+        let constant = m.st.lam(Name::ANON, BI::Default, type_, prop);
+        let equal = m.st.app(constant, a);
+        let su = m.st.sort(u);
+        let constant = m.st.lam(Name::ANON, BI::Default, type1, type_);
+        let other = m.st.app(constant, type_);
+        for round in 0..2 {
+            for (x, y, answer) in [(equal, prop, Some(true)), (su, prop, Some(false)), (a, prop, None)] {
+                let before = size(&mut m);
+                match m.kernel_query(&[x, y], Op::IsDefEq) {
+                    Ok(Answer::IsDefEq(equal)) => assert_eq!(Some(equal), answer),
+                    Ok(_) => unreachable!(),
+                    Err(_) => assert_eq!(answer, None),
+                }
+                assert_eq!(size(&mut m), before);
+                let unknown = m.st.cnst(c, &[]);
+                let unknown = def(&mut m, &format!("unknown{round}"), vec![], prop, unknown);
+                let level = m.st.lv.param(p);
+                let sort = m.st.sort(level);
+                let next = m.st.lv.succ(level);
+                let next = m.st.sort(next);
+                let free = def(&mut m, &format!("free{round}"), vec![], next, sort);
+                // `Type` has the type `(fun _ => Type) Type` only if a leftover says that this is `Type 1`.
+                let wrong = def(&mut m, &format!("wrong{round}"), vec![], other, type_);
+                for bad in [unknown, free, wrong] {
+                    let Meta { st, kernel: Some(worker::BuildKernel::Local(k)), .. } = &mut m else { unreachable!() };
+                    assert!(k.check_finished(st, &[&bad]).is_err());
+                }
+            }
+            let bound = {
+                let level = m.st.lv.param(p);
+                let sort = m.st.sort(level);
+                let next = m.st.lv.succ(level);
+                let next = m.st.sort(next);
+                def(&mut m, &format!("bound{round}"), vec![p], next, sort)
+            };
+            let good = def(&mut m, &format!("good{round}"), vec![], other, prop);
+            for good in [bound, good] {
+                let Meta { st, kernel: Some(worker::BuildKernel::Local(k)), .. } = &mut m else { unreachable!() };
+                k.check_finished(st, &[&good]).unwrap();
+            }
+        }
     }
 
     #[test]

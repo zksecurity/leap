@@ -491,6 +491,19 @@ fn unexposed_module_definitions_fun_induction() {
     check_project(&[("CompPoly", include_str!("../fixtures/funind_unexposed_module.lean"))]);
 }
 
+/// Lean's `Kernel.isDefEq` and `Kernel.whnf` of terms with metavariables: refused only where the kernel needs the type of one.
+#[test]
+fn kernel_queries_compute_past_metavariables() {
+    let project = fixture(&[
+        ("Aeneas", include_str!("../fixtures/kernel_query_metavariables.lean")),
+    ]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "Aeneas", &[]);
+    assert_eq!(statuses(&out, &stderr), ["Aeneas"], "{stderr}");
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
+    assert_eq!(messages, include_str!("../fixtures/kernel_query_metavariables.messages"));
+}
+
 /// A congruence theorem two proofs of a module realize is one of its constants, with one `exportedAxiomsExt` entry, as
 /// stock exports it.
 #[test]
@@ -1360,6 +1373,23 @@ theorem pairBound {α β} (xs : List α) (ys : List β) :
     }
 }
 
+/// What a proof asks for is on its branch, also when a discarded command had it made first. What a discarded command asks for stays
+/// out of the module, also when a proof had it made first. A name that only Lean's own predicates reserve is exported either way.
+/// The artifact is the same whether proofs run inline or on proof readers.
+#[test]
+fn realizations_stay_on_the_branches_that_keep_them() {
+    for source in [include_str!("../fixtures/realizations_by_branch.lean"), include_str!("../fixtures/realizations_reserved_by_lean.lean")] {
+        let project = check_project(&[("Aeneas", source)]);
+        let reference = rows(&project.0.join("out")).remove(0);
+        for mode in ["1", "2"] {
+            let out = project.0.join(mode);
+            let log = run_build(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", mode.into())]);
+            assert_eq!(statuses(&out, &log), ["Aeneas"], "{log}");
+            assert_eq!(rows(&out).remove(0)["artifact"], reference["artifact"], "{mode}: {log}");
+        }
+    }
+}
+
 /// A guarded check realizes an equation on a discarded environment. A later command can use its equations.
 #[test]
 fn guarded_equations_keep_their_kernel_dependencies() {
@@ -1900,6 +1930,23 @@ run_meta do
 #[test]
 fn restored_states_forget_reused_realizations() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/reused_realizations_after_restore.lean"))]);
+}
+
+/// A Lean task that pauses goes on with the elaborator it works for, not with the one of a scope open by then, such as a
+/// command's linters, and one that is logged goes on before its declaration's terms go.
+#[test]
+fn tasks_go_on_in_the_scope_they_work_for() {
+    let project = fixture(&[
+        ("Aeneas", include_str!("../fixtures/tasks_in_scopes_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/tasks_in_scopes.lean")),
+    ]);
+    for width in ["0", "2"] {
+        let out = project.0.join(width);
+        let stderr = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        assert_eq!(statuses(&out, &stderr), ["Aeneas", "AeneasMeta"], "{width}: {stderr}");
+        let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
+        assert_eq!(messages, include_str!("../fixtures/tasks_in_scopes.messages"), "{width}");
+    }
 }
 
 /// The equations of a `match` are proved where a sparse `casesOn` is applied to an offset such as `n + 1`, a constructor application.
@@ -3043,4 +3090,14 @@ fn induction_principle_records_by_asking_declaration() {
     assert_eq!(statuses(&out, &stderr), files.map(|(name, _)| name), "{stderr}");
     // The seven asynchronous theorems of the producer, and those of the consumer.
     assert_eq!(stderr.matches("proof reader: completed=7 resumed=0 ").count(), 2, "{stderr}");
+}
+
+/// What nested commands add to a simp set, for the module or for a section, and what they erase from it stays once the
+/// command that elaborated them ends, also after Lean code among them has made an instance.
+#[test]
+fn simp_entries_of_nested_commands_stay() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/nested_entries_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/nested_entries.lean")),
+    ]);
 }

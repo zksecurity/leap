@@ -47,7 +47,7 @@ private theorem inductive_unannotated_loop_tok (tok₀ : limits.CancelToken) :
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
     (o2 : Option U32)
-      (b4 : Bool) (o3 : Option nbe.Failure) (g : inductive.Gadgets) (ty : U32)
+      (b4 : Option nbe.ProbeAbort) (o3 : Option nbe.Failure) (g : inductive.Gadgets) (ty : U32)
       (gadgets : inductive.Gadgets) (e1 out : U32),
       inductive.unannotated_loop t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3
         i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 g ty gadgets e1 = Result.ok out →
@@ -191,7 +191,7 @@ private theorem checker_bind_loop0_tok (tok₀ : limits.CancelToken)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
     (o2 : Option U32)
-    (b4 : Bool) (o3 : Option nbe.Failure) (o4 : Option inductive.Gadgets)
+    (b4 : Option nbe.ProbeAbort) (o3 : Option nbe.Failure) (o4 : Option inductive.Gadgets)
     (lambda : Bool) (first last first1 last1 lo : U32) :
     ∀ (iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32))
       (t : term.Terms) (body : U32) (out : term.Terms × U32),
@@ -246,7 +246,7 @@ private theorem checker_bind_loop1_tok (tok₀ : limits.CancelToken)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
     (o2 : Option U32)
-    (b4 : Bool) (o3 : Option nbe.Failure) (lambda : Bool) :
+    (b4 : Option nbe.ProbeAbort) (o3 : Option nbe.Failure) (lambda : Bool) :
     ∀ (iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter U32))
       (t : term.Terms) (body : U32) (out : term.Terms × U32),
       check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3

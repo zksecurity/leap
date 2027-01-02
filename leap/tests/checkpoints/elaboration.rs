@@ -633,6 +633,13 @@ fn core_macros_expand_with_their_positions() {
     check_project(&[("CompPoly", include_str!("../fixtures/core_macro_positions.lean"))]);
 }
 
+/// The tactics that Lean defines as macros, and `match`, `intro` and others that elaborate a quotation, leave Lean's
+/// goals and report their errors where Lean does.
+#[test]
+fn tactic_macros_expand_with_their_positions() {
+    check_project(&[("CompPoly", include_str!("../fixtures/tactic_macro_positions.lean"))]);
+}
+
 /// Long chains and deep nests of notations and tactics that Lean's macros expand cost what they are long.
 #[test]
 fn macros_cost_what_they_are_long() {
@@ -832,6 +839,11 @@ fn outer_tactic_info_resumes_after_nested_commands() {
     let project = check_project(&[("Aeneas", include_str!("../fixtures/resumed_tactic_info.lean"))]);
     let messages = std::fs::read_to_string(project.0.join("out/Aeneas.messages")).unwrap_or_default();
     assert!(!messages.contains("is not explicitly referenced"), "{messages}");
+}
+
+#[test]
+fn tactics_run_again_in_the_saved_states_of_several_goals() {
+    check_project(&[("Aeneas", include_str!("../fixtures/saved_states_rerun.lean"))]);
 }
 
 #[test]
@@ -3067,4 +3079,10 @@ fn a_macro_that_declines_is_asked_once() {
 #[test]
 fn declarations_of_each_kind_are_stocks() {
     check_project(&[("CompPoly", include_str!("../fixtures/elaboration_cases.lean"))]);
+}
+
+/// `AbstractNestedProofs` does not abstract `Lean.Grind.nestedProof` wrappers, matching stock's `_proof_N` numbering.
+#[test]
+fn grind_nested_proof_not_abstracted() {
+    check_project(&[("Aeneas", include_str!("../fixtures/nested_proof_grind.lean"))]);
 }

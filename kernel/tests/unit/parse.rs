@@ -377,7 +377,7 @@ mod tests {
         let eager = input.env.name(crate::nbe::EAGER_REDUCE_NAME);
         let before = input.context();
         let saved = input
-            .with_saved_decls(|input| {
+            .with_saved_decls(Result::is_ok, |input| {
                 let d = Signature { name: eager, params: vec![], ty: prop }.into_decl(input, Kind::Axiom, false, false)?;
                 input.insert_decl(d)?;
                 Ok(input.context())
@@ -1368,13 +1368,13 @@ mod tests {
         let extra = input.env.name("sv_extra");
         let generated = Decl { name: extra, ..template };
         let with = generated.clone();
-        input.with_saved_decls(|input| {
+        input.with_saved_decls(Result::is_ok, |input| {
             input.env.decls_mut().insert(extra, std::sync::Arc::new(with));
             Ok(())
         }).unwrap();
         assert_eq!(input.env.decls_label(), label);
         assert!(input.env.decls().get(&extra).is_none());
-        let refused: Result<()> = input.with_saved_decls(|input| {
+        let refused: Result<()> = input.with_saved_decls(Result::is_ok, |input| {
             input.env.decls_mut().insert(extra, std::sync::Arc::new(generated));
             Err("refused".into())
         });

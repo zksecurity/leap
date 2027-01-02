@@ -1342,6 +1342,8 @@ pub(super) struct CacheInputs<'a> {
     pub(super) native_keys: &'a std::collections::HashMap<String, super::plan::NativeKey>,
     pub(super) leap_only: bool,
     pub(super) preferred_stand_ins: &'a rustc_hash::FxHashMap<String, crate::artifact::Hash>,
+    /// The archive that the workspace takes each module's package from ([`super::plan::RunPlanMeta::archives`]).
+    pub(super) archives: &'a rustc_hash::FxHashMap<String, crate::artifact::Hash>,
 }
 
 impl<'a> CacheInputs<'a> {
@@ -1358,6 +1360,22 @@ impl<'a> CacheInputs<'a> {
         let key = self.cache.module_key_for_file(&layout.files[k], &self.base, &layout.names[k], settings, native_key, canon_ws)
             .unwrap_or_else(|| super::driver::module_cache_key(layout, &self.base, k, settings, native_key));
         (key, self.cache.has_module(&key))
+    }
+}
+
+/// Which ready modules a lane can take ([`Zygote::claim`]): any, those elaborated from source, or those converted from a stock
+/// `.olean` file of at most `max_bytes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Wanted { Any, Source, Olean { max_bytes: u64 } }
+
+impl Wanted {
+    /// Whether a module is one of these, converted from a stock `.olean` file of `olean` bytes or else built from source.
+    fn takes(self, olean: Option<u64>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Source => olean.is_none(),
+            Self::Olean { max_bytes } => olean.is_some_and(|bytes| bytes <= max_bytes),
+        }
     }
 }
 
@@ -1397,7 +1415,8 @@ pub(super) struct Zygote<'a> {
     /// The module each lane's process builds, the modules whose processes ended since [`Zygote::absorb`] took what
     /// they learned, and whether it took the whole learned directory yet.
     lane_modules: Vec<Vec<usize>>,
-    olean_sizes: Vec<u64>,
+    /// The size of the stock `.olean` file of each module that a lane is to convert: none of one to build from source.
+    olean_sizes: Vec<Option<u64>>,
     ended: Vec<usize>,
     absorbed_directory: bool,
     /// The modules the user's cache lacks, counted, and the lane's changes and that count at the last install.
@@ -1890,7 +1909,7 @@ impl<'a> Zygote<'a> {
             simp_restages: 0, last_simp_file: None, inst_restages: 0, last_inst_file: None, installed_count: 0,
             learned: Default::default(), constant_demand: Default::default(), persisted_learned: Default::default(), learned_since_ir_release: 0, cache,
             uncached: vec![false; n], unrecorded, module_keys, canon_ws, source_paths, published: vec![None; n], parser_reports: Default::default(), lane_modules: vec![Vec::new(); lanes.count],
-            olean_sizes: layout.oleans.iter().map(|o| o.as_ref().and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len())).collect(),
+            olean_sizes: layout.oleans.iter().map(|o| o.as_ref().map(|p| fs::metadata(p).map_or(0, |m| m.len()))).collect(),
             ended: Vec::new(), absorbed_directory: false, uncached_count: 0, install_stamp: (u64::MAX, 0), installed_ahead: false, progress, reported: vec![false; n], needs_verify,
             cached_from_user: vec![false; n], published_rows: vec![None; n], info_dirty: true,
             pending_kernel_restage: None, pending_dep_write: None, pending_simp_restage: None, pending_inst_restage: None,
@@ -2106,6 +2125,17 @@ impl<'a> Zygote<'a> {
     /// through single-module in-process execution or shutdown.
     pub(super) fn take_fallback_dep_lease(&mut self) -> Option<super::driver::DependencyImage> {
         self.fallback_dep_lease.take()
+    }
+
+    /// Count dependency modules in `self.layout.deps..dep_end` already published (e.g. from `UserCache`).
+    pub(super) fn published_dep_count(&self, dep_end: usize) -> usize {
+        (self.layout.deps..dep_end).filter(|&k| self.lane.is_published(k)).count()
+    }
+
+    /// Disarm dependency kernel image capture after `publish_cached` determines that the incremental
+    /// dependency edit does not need a fresh materialized dependency image.
+    pub(super) fn disable_dep_kernel_cache(&mut self) {
+        self.dep_kernel_cache = None;
     }
 
     /// Arm background workspace-prefix kernel image capture when a workspace-prefix dependency set (`ws-sets/`)
@@ -2834,7 +2864,7 @@ impl<'a> Zygote<'a> {
     /// Publish the root `k` as it waits since an earlier build, if its imports are to it what they were then, whatever else changed in
     /// them, and their names let it wait: as an ordinary module's artifact is taken from the cache by its imports' interfaces.
     fn keep_waiting(&mut self, k: usize) -> bool {
-        if !self.cx.artifacts.waiting[k] { return false; }
+        if !self.cx.artifacts.waiting[k] || !crate::elab::lean_meta::trusts_run_cache() { return false; }
         let (layout, name) = (self.layout, &self.layout.names[k]);
         let dir = PathBuf::from(std::env::var_os(DEFER_ROOTS).expect("the records of the roots"));
         let Some((_, kept)) = fs::read(of_root(&dir, name, "over")).ok().and_then(|record| serde_json::from_slice::<(String, Waits)>(&record).ok()) else { return false };
@@ -2975,8 +3005,7 @@ impl<'a> Zygote<'a> {
                         .then(|| c.preferred_stand_ins.get(&layout.names[k]))
                         .flatten();
                     let try_read = |key: &crate::artifact::Hash| -> Option<super::user_cache::CandidateEntry> {
-                        let cand = c.cache.read_candidate(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))?;
-                        if !super::executable::accepts(&layout.names[k], &cand.artifact) { return None; }
+                        let cand = c.cache.read_candidate(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]), c.archives.get(&layout.names[k]))?;
                         if reject_stand_in && (cand.from_stand_in || super::user_cache::stand_in_artifact(c.cache, &cand.artifact)) {
                             return None;
                         }
@@ -3114,8 +3143,7 @@ impl<'a> Zygote<'a> {
                     .then(|| c.preferred_stand_ins.get(&layout.names[k]))
                     .flatten();
                 let try_lookup = |key: &crate::artifact::Hash| -> Option<super::user_cache::Entry> {
-                    c.cache.lookup_in_precomputed(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))
-                        .filter(|entry| super::executable::accepts(&layout.names[k], &entry.artifact))
+                    c.cache.lookup_in_precomputed(key, norm_src, real_src, canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]), c.archives.get(&layout.names[k]))
                         .filter(|entry| !(reject_stand_in && super::user_cache::stand_in(c.cache, entry)))
                 };
                 let trans_info = layout.imports[k].iter().map(|(j, flags)| {
@@ -5443,14 +5471,14 @@ impl<'a> Zygote<'a> {
         self.lane_modules[lane].push(k);
     }
 
-    /// Precomputed size in bytes of module `k`'s stock `.olean` file on disk, or 0 if unavailable.
+    /// The size in bytes of the stock `.olean` file that module `k` is converted from, 0 for one built from source.
     pub(super) fn olean_size(&self, k: usize) -> u64 {
-        self.olean_sizes.get(k).copied().unwrap_or(0)
+        self.olean_sizes[k].unwrap_or(0)
     }
 
-    /// Claim for lane `lane` a ready `.olean` module whose `.olean` file size is at most `max_bytes`.
-    pub(super) fn claim_olean_within(&mut self, lane: usize, max_bytes: u64, skip: impl Fn(usize) -> bool) -> bool {
-        let oleans = &self.layout.oleans;
+    /// Claim for lane `lane` the ready module of highest priority of those `wanted` whose imports are settled and not skipped:
+    /// false when there is none.
+    pub(super) fn claim(&mut self, lane: usize, wanted: Wanted, skip: impl Fn(usize) -> bool) -> bool {
         let sizes = &self.olean_sizes;
         let prefer_dep_end = if self.defer_workspace_kernel()
             && self.lane_modules.iter().flatten().any(|&k| k >= self.layout.dep_end)
@@ -5461,36 +5489,7 @@ impl<'a> Zygote<'a> {
         };
         loop {
             let settled = &self.settled;
-            let Some(k) = self.lane.best_filtered(
-                &self.stripe,
-                |j| settled[j],
-                |k| skip(k) || oleans.get(k).is_none_or(Option::is_none) || sizes.get(k).copied().unwrap_or(0) > max_bytes,
-                prefer_dep_end,
-            ).0 else {
-                return false;
-            };
-            self.lane.claimed[k] = true;
-            if self.stripe.claim_for(k, lane) {
-                self.lane_modules[lane].clear();
-                self.lane_modules[lane].push(k);
-                return true;
-            }
-        }
-    }
-
-    /// Claim for lane `lane` the ready module of highest priority whose imports are settled and not skipped: false when
-    /// there is none.
-    pub(super) fn claim(&mut self, lane: usize, skip: impl Fn(usize) -> bool) -> bool {
-        let prefer_dep_end = if self.defer_workspace_kernel()
-            && self.lane_modules.iter().flatten().any(|&k| k >= self.layout.dep_end)
-        {
-            self.layout.dep_end
-        } else {
-            0
-        };
-        loop {
-            let settled = &self.settled;
-            let Some(k) = self.lane.best_filtered(&self.stripe, |j| settled[j], &skip, prefer_dep_end).0 else { return false };
+            let Some(k) = self.lane.best_filtered(&self.stripe, |j| settled[j], |k| skip(k) || !wanted.takes(sizes[k]), prefer_dep_end).0 else { return false };
             // Claimed either way: by `lane`, or by another lane first.
             self.lane.claimed[k] = true;
             if self.stripe.claim_for(k, lane) {
@@ -5537,30 +5536,14 @@ impl<'a> Zygote<'a> {
         self.poll_restages();
     }
 
-    /// Whether module `k` has an up-to-date stock `.olean` candidate to convert instead of elaborating from source.
+    /// Whether module `k` is converted from an up-to-date stock `.olean` file instead of elaborated from source.
     pub(super) fn has_olean(&self, k: usize) -> bool {
-        self.layout.oleans.get(k).is_some_and(Option::is_some)
+        self.olean_sizes[k].is_some()
     }
 
-    pub(super) fn claim_olean(&mut self, lane: usize, skip: impl Fn(usize) -> bool) -> bool {
-        let oleans = &self.layout.oleans;
-        let prefer_dep_end = if self.defer_workspace_kernel()
-            && self.lane_modules.iter().flatten().any(|&k| k >= self.layout.dep_end)
-        {
-            self.layout.dep_end
-        } else {
-            0
-        };
-        loop {
-            let settled = &self.settled;
-            let Some(k) = self.lane.best_filtered(&self.stripe, |j| settled[j], |k| skip(k) || oleans.get(k).is_none_or(Option::is_none), prefer_dep_end).0 else { return false };
-            self.lane.claimed[k] = true;
-            if self.stripe.claim_for(k, lane) {
-                self.lane_modules[lane].clear();
-                self.lane_modules[lane].push(k);
-                return true;
-            }
-        }
+    /// Build module `k` from source: the conversion of its stock `.olean` file failed.
+    pub(super) fn build_from_source(&mut self, k: usize) {
+        self.olean_sizes[k] = None;
     }
 
     /// Extend a lane's newly claimed `.olean` module with up to `max_count - 1` additional mutually independent ready
@@ -5586,7 +5569,6 @@ impl<'a> Zygote<'a> {
             return;
         }
         let mut total_bytes = first_bytes;
-        let oleans = &self.layout.oleans;
         let sizes = &self.olean_sizes;
         let prefer_dep_end = if self.defer_workspace_kernel()
             && self.lane_modules.iter().flatten().any(|&k| k >= self.layout.dep_end)
@@ -5602,14 +5584,14 @@ impl<'a> Zygote<'a> {
             let Some(k) = self.lane.best_filtered(
                 &self.stripe,
                 |j| settled[j],
-                |k| skip(k) || oleans.get(k).is_none_or(Option::is_none) || sizes.get(k).copied().unwrap_or(u64::MAX) > cap,
+                |k| skip(k) || !(Wanted::Olean { max_bytes: cap }).takes(sizes[k]),
                 prefer_dep_end,
             ).0 else {
                 break;
             };
             self.lane.claimed[k] = true;
             if self.stripe.claim_for(k, lane) {
-                total_bytes = total_bytes.saturating_add(sizes[k]);
+                total_bytes = total_bytes.saturating_add(sizes[k].unwrap_or(0));
                 self.lane_modules[lane].push(k);
             }
         }
@@ -6604,8 +6586,7 @@ pub(super) fn precompute_user_cache(
             .then(|| c.preferred_stand_ins.get(&layout.names[k]))
             .flatten();
         let try_read = |key: &crate::artifact::Hash| -> Option<super::user_cache::CandidateEntry> {
-            let cand = c.cache.read_candidate(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))?;
-            if !super::executable::accepts(&layout.names[k], &cand.artifact) { return None; }
+            let cand = c.cache.read_candidate(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]), c.archives.get(&layout.names[k]))?;
             if reject_stand_in && (cand.from_stand_in || super::user_cache::stand_in_artifact(c.cache, &cand.artifact)) {
                 return None;
             }
@@ -6744,8 +6725,7 @@ pub(super) fn precompute_user_cache(
                     .then(|| c.preferred_stand_ins.get(&layout.names[k]))
                     .flatten();
                 let try_lookup = |key: &crate::artifact::Hash| -> Option<super::user_cache::Entry> {
-                    c.cache.lookup_in_precomputed(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]))
-                        .filter(|entry| super::executable::accepts(&layout.names[k], &entry.artifact))
+                    c.cache.lookup_in_precomputed(key, norm_src, real_src, &canon_ws, c.leap_only, pref, c.inputs(&layout.names[k]), c.archives.get(&layout.names[k]))
                         .filter(|entry| !(reject_stand_in && super::user_cache::stand_in(c.cache, entry)))
                 };
                 let trans_info = layout.imports[k].iter().map(|(j, flags)| {
@@ -7563,6 +7543,19 @@ fn publish_kernel_image_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_lane_takes_the_modules_wanted_by_kind_and_size() {
+        let (source, small, large) = (None, Some(4), Some(5));
+        for (wanted, taken) in [
+            (Wanted::Any, [true, true, true]),
+            (Wanted::Source, [true, false, false]),
+            (Wanted::Olean { max_bytes: u64::MAX }, [false, true, true]),
+            (Wanted::Olean { max_bytes: 4 }, [false, true, false]),
+        ] {
+            assert_eq!([source, small, large].map(|olean| wanted.takes(olean)), taken, "{wanted:?}");
+        }
+    }
+
     #[test]
     fn only_fresh_parallel_installs_prepare_import_views() {
         use RestoreWarmup as Warm;
@@ -8441,7 +8434,7 @@ mod tests {
         }));
         let (settings, native_keys, preferred_stand_ins) = Default::default();
         let ci = CacheInputs { cache: &cache, base: [0; 32], set_hashes: &[], set_stand_ins: &[], set_toolchain: 0, set_digests: &[], settings: &settings, native_keys: &native_keys,
-            leap_only: false, preferred_stand_ins: &preferred_stand_ins };
+            leap_only: false, preferred_stand_ins: &preferred_stand_ins, archives: &Default::default() };
         let (f0, f1) = (digests(1, 1), digests(1, 2));
         let (f_0, f_1) = (write("F", &[], &[], f0), write("F", &[], &[], f1));
         let b = write("B", &[("F", false)], &[("F", f_0)], digests(3, 3));
@@ -8669,7 +8662,7 @@ mod tests {
             settings: &settings,
             native_keys: &native_keys,
             leap_only: false,
-            preferred_stand_ins: &preferred_stand_ins,
+            preferred_stand_ins: &preferred_stand_ins, archives: &Default::default(),
         };
         let (overrides, consistent) = resolve_kernel_baseline_with(&layout, &selected, &ci, &hits, exact_all, exact_required);
         // A gets A0 override; C is exact_required so it gets NO override.
@@ -9697,7 +9690,7 @@ mod stand_in_validation_tests {
             settings: &settings,
             native_keys: &native_keys,
             leap_only: false,
-            preferred_stand_ins: &preferred_stand_ins,
+            preferred_stand_ins: &preferred_stand_ins, archives: &Default::default(),
         };
         let pre = precompute_user_cache(&layout, &[true, true, true], &ci);
         let hit_a = pre.hits[0].as_ref().and_then(|o| o.as_ref()).expect("A should fall back to interface hit");
@@ -9781,7 +9774,7 @@ mod stand_in_validation_tests {
             settings: &settings,
             native_keys: &native_keys,
             leap_only: false,
-            preferred_stand_ins: &preferred,
+            preferred_stand_ins: &preferred, archives: &Default::default(),
         };
         let pre = precompute_user_cache(&layout, &[true, true], &ci);
         assert_eq!(pre.hits[0].as_ref().unwrap().as_ref().unwrap().entry.artifact, art_a_si);
@@ -9806,7 +9799,7 @@ mod stand_in_validation_tests {
             settings: &settings,
             native_keys: &unverified_native_keys,
             leap_only: false,
-            preferred_stand_ins: &preferred,
+            preferred_stand_ins: &preferred, archives: &Default::default(),
         };
         let pre_reject = precompute_user_cache(&layout, &[true, true], &ci_reject);
         assert_eq!(pre_reject.hits[0].as_ref().unwrap().as_ref().unwrap().entry.artifact, art_a_src);

@@ -7,6 +7,7 @@
 //! another type or value or be gone, and code may be another: what looks one of them up or runs it asks for its name. An
 //! added declaration that does something when it is imported is refused.
 use crate::artifact::{Artifact, Section};
+use crate::elab::lean_meta::EXTRA_CONST_NAMES_EXT;
 use crate::env::{Const, Kind, LazyExpr, Store};
 use crate::expr::{E, Expr};
 use crate::name::{Name, Names};
@@ -33,9 +34,10 @@ pub(crate) const MODULE_DOCS: &str = "_private.Lean.DocString.Extension.0.Lean.m
 const RANGES: &str = "Lean.declRangeExt";
 /// The extension of the namespaces, by name. Lean code that gets its state gets all of them.
 pub(crate) const NAMESPACES: &str = "_private.Lean.Namespace.0.Lean.namespacesExt";
-/// Extensions of the compiler that hold the code of declarations and what follows from it, under the name of the code.
-const CODE: [&str; 6] = ["Lean.IR.declMapExt", "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
-    "Lean.Compiler.LCNF.specExtension", "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt"];
+/// Extensions of the compiler that hold the code of declarations and what follows from it, under the name of the code. The last is the list of
+/// those names, of which Lean code that reads it gets all.
+const CODE: [&str; 7] = ["Lean.IR.declMapExt", "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
+    "Lean.Compiler.LCNF.specExtension", "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt", EXTRA_CONST_NAMES_EXT];
 /// The extension of the matchers, by name. Lean code that gets its state gets all of them.
 pub(crate) const MATCHERS: &str = "Lean.Meta.Match.Extension.extension";
 /// The extensions of the functions defined by recursion, by name.
@@ -69,7 +71,7 @@ const BY_NAME: [&str; 49] = [
 /// Whether the entries of extension `ext` are those of declarations or namespaces and are only asked for by their names, unless Lean
 /// code gets them whole.
 pub(crate) fn is_by_name(ext: &str) -> bool {
-    matches!(ext, NAMESPACES | MATCHERS) || THEOREM_EXTS.contains(&ext) || BY_NAME.contains(&ext)
+    matches!(ext, NAMESPACES | MATCHERS | EXTRA_CONST_NAMES_EXT) || THEOREM_EXTS.contains(&ext) || BY_NAME.contains(&ext)
 }
 
 /// What an importer has of a module: what the module exports, with all of its code, or everything (`import all`, and a file outside the
@@ -376,7 +378,8 @@ pub(crate) fn changes(old: &Build, new: &Build, level: Level) -> Result<Changes,
     };
     // The printed names of the module's code, in the order of the table that has it, which is compared below.
     for (module, entries) in [(&old_module, &old_entries), (&new_module, &new_entries)] {
-        let printed: Vec<Value> = table(&entries[0], CODE[0]).into_iter().flat_map(elements).filter_map(key).map(|name| Value::String(lean_rt::name::to_string(name))).collect();
+        let printed: Vec<Value> = table(&entries[0], CODE[0]).into_iter().flat_map(elements).filter_map(key)
+            .map(|name| Value::String(String::from_utf8_lossy(&crate::elab::lean_meta::code_name_text(name.erase())).into_owned())).collect();
         if module.get("ir_decls").and_then(Value::as_array).map_or(&[][..], Vec::as_slice) != printed { return Err("the list of the module's code".into()); }
     }
     for field in old_module.keys().chain(new_module.keys()).collect::<BTreeSet<_>>() {
@@ -453,29 +456,9 @@ pub(crate) fn shown(old: &Build, new: &Build, level: Level) -> Value {
     }
 }
 
-/// Whether two terms are equal but for the numbers of hidden binder names, which the digests leave out too.
-fn equal_but_numbers(st: &Store, a: Expr, b: Expr, known: &mut FxHashSet<(Expr, Expr)>) -> bool {
-    if a == b || known.contains(&(a, b)) { return true; }
-    let hidden = |n: Name| st.names.has_macro_scopes(n).then(|| st.names.erase_macro_scopes(n));
-    let name = |n: Name, m: Name| n == m || hidden(n).is_some_and(|n| hidden(m) == Some(n));
-    let mut eq = |x, y| equal_but_numbers(st, x, y, known);
-    let equal = match (st.get(a), st.get(b)) {
-        (E::App(f, x), E::App(g, y)) => eq(f, g) && eq(x, y),
-        (E::Lam(n, i, t, x), E::Lam(m, j, u, y)) | (E::Pi(n, i, t, x), E::Pi(m, j, u, y)) => name(n, m) && i == j && eq(t, u) && eq(x, y),
-        (E::Let(n, t, v, x, d), E::Let(m, u, w, y, e)) => name(n, m) && d == e && eq(t, u) && eq(v, w) && eq(x, y),
-        (E::Proj(n, i, x), E::Proj(m, j, y)) => n == m && i == j && eq(x, y),
-        (E::MData(k, x), E::MData(l, y)) => k == l && eq(x, y),
-        _ => false,
-    };
-    if equal { known.insert((a, b)); }
-    equal
-}
-
-/// Where two terms first differ in more than the numbers of hidden binders: the functions and binders on the way there, and both subterms' heads.
-fn first_difference(st: &Store, a: Expr, b: Expr, known: &mut FxHashSet<(Expr, Expr)>, path: &mut String) -> Option<String> {
-    if equal_but_numbers(st, a, b, known) { return None; }
-    let hidden = |n: Name| st.names.has_macro_scopes(n).then(|| st.names.erase_macro_scopes(n));
-    let name = |n: Name, m: Name| n == m || hidden(n).is_some_and(|n| hidden(m) == Some(n));
+/// Where two terms first differ: the functions and binders on the way there, and both subterms' heads.
+fn first_difference(st: &Store, a: Expr, b: Expr, path: &mut String) -> Option<String> {
+    if a == b { return None; }
     let show = |e: Expr| {
         let (head, args) = st.app_args(e);
         let head = match st.get(head) {
@@ -491,21 +474,21 @@ fn first_difference(st: &Store, a: Expr, b: Expr, known: &mut FxHashSet<(Expr, E
     let depth = path.len();
     let ((f, xs), (g, ys)) = (st.app_args(a), st.app_args(b));
     let mut below: Vec<(String, Expr, Expr)> = Vec::new();
-    if !xs.is_empty() && xs.len() == ys.len() && equal_but_numbers(st, f, g, known) {
+    if !xs.is_empty() && xs.len() == ys.len() && f == g {
         let head = show(f);
         let head = head.split(['.', ' ']).filter(|part| !part.starts_with(['{', '/'])).next_back().unwrap_or_default().to_owned();
         below.extend(xs.iter().zip(&ys).enumerate().map(|(i, (x, y))| (format!("{head}#{i} "), *x, *y)));
     }
     match (st.get(a), st.get(b)) {
-        (E::Lam(n, i, t, x), E::Lam(m, j, u, y)) | (E::Pi(n, i, t, x), E::Pi(m, j, u, y)) if name(n, m) && i == j => below.extend([("type ".into(), t, u), ("body ".into(), x, y)]),
-        (E::Let(n, t, v, x, d), E::Let(m, u, w, y, e)) if name(n, m) && d == e => below.extend([("type ".into(), t, u), ("value ".into(), v, w), ("body ".into(), x, y)]),
+        (E::Lam(n, i, t, x), E::Lam(m, j, u, y)) | (E::Pi(n, i, t, x), E::Pi(m, j, u, y)) if n == m && i == j => below.extend([("type ".into(), t, u), ("body ".into(), x, y)]),
+        (E::Let(n, t, v, x, d), E::Let(m, u, w, y, e)) if n == m && d == e => below.extend([("type ".into(), t, u), ("value ".into(), v, w), ("body ".into(), x, y)]),
         (E::MData(k, x), E::MData(l, y)) if k == l => below.push(("mdata ".into(), x, y)),
         (E::Proj(n, i, x), E::Proj(m, j, y)) if n == m && i == j => below.push(("proj ".into(), x, y)),
         _ => {}
     }
     for (step, x, y) in below {
         path.push_str(&step);
-        let found = first_difference(st, x, y, known, path);
+        let found = first_difference(st, x, y, path);
         path.truncate(depth);
         if found.is_some() { return found; }
     }
@@ -549,22 +532,20 @@ fn seen_otherwise(old: &Build, new: &Build) -> Result<Value, String> {
     let (old, new) = (Seen::of(&mut st, old, Level::Exported)?, Seen::of(&mut st, new, Level::Exported)?);
     let has: FxHashMap<Name, (&Const, u8)> = new.consts.iter().zip(&new.declared).map(|(c, (kind, _))| (c.name, (c, *kind))).collect();
     let had: FxHashSet<Name> = old.consts.iter().map(|c| c.name).collect();
-    let mut known = FxHashSet::default();
     let group = |k: &Kind| match k { Kind::Thm { all, .. } | Kind::Def { all, .. } | Kind::Opaque { all, .. } => format!("{all:?}"), _ => String::new() };
     let mut constants: std::collections::BTreeMap<String, String> = new.consts.iter().filter(|c| !had.contains(&c.name)).map(|c| (st.names.display(c.name).to_string(), "added".into())).collect();
     for (c, (declared, _)) in old.consts.iter().zip(&old.declared) {
-        let mut equal = |a, b| equal_but_numbers(&st, a, b, &mut known);
         let part = match has.get(&c.name) {
             None => "gone",
             Some((_, kind)) if declared != kind => "kind",
             Some((d, _)) if group(&c.kind) != group(&d.kind) => "group",
-            Some((d, _)) if c.lparams != d.lparams || c.unsafe_ != d.unsafe_ || !equal(c.ty, d.ty) => "statement",
+            Some((d, _)) if c.lparams != d.lparams || c.unsafe_ != d.unsafe_ || c.ty != d.ty => "statement",
             Some((d, _)) => match (&c.kind, &d.kind) {
-                (Kind::Thm { value: LazyExpr::Ready(v), .. }, Kind::Thm { value: LazyExpr::Ready(w), .. }) => if equal(*v, *w) { continue } else { "proof" },
-                (Kind::Def { value: v, hints, partial, .. }, Kind::Def { value: w, hints: i, partial: q, .. }) if same(hints, i) && partial == q && equal(*v, *w) => continue,
-                (Kind::Opaque { value: v, .. }, Kind::Opaque { value: w, .. }) if equal(*v, *w) => continue,
+                (Kind::Thm { value: LazyExpr::Ready(v), .. }, Kind::Thm { value: LazyExpr::Ready(w), .. }) => if v == w { continue } else { "proof" },
+                (Kind::Def { value: v, hints, partial, .. }, Kind::Def { value: w, hints: i, partial: q, .. }) if same(hints, i) && partial == q && v == w => continue,
+                (Kind::Opaque { value: v, .. }, Kind::Opaque { value: w, .. }) if v == w => continue,
                 (Kind::Rec { rules: r, .. }, Kind::Rec { rules: s, .. })
-                    if r.len() == s.len() && r.iter().zip(s).all(|(x, y)| x.ctor == y.ctor && x.nfields == y.nfields && equal(x.rhs, y.rhs)) => continue,
+                    if r.len() == s.len() && r.iter().zip(s).all(|(x, y)| x.ctor == y.ctor && x.nfields == y.nfields && x.rhs == y.rhs) => continue,
                 (k, l) if same(k, l) => continue,
                 _ => "value",
             },
@@ -573,21 +554,19 @@ fn seen_otherwise(old: &Build, new: &Build) -> Result<Value, String> {
             Kind::Thm { value: LazyExpr::Ready(v), .. } | Kind::Def { value: v, .. } | Kind::Opaque { value: v, .. } => Some(*v),
             _ => None,
         }];
-        let place = has.get(&c.name).and_then(|(d, _)| terms(c).into_iter().zip(terms(d)).find_map(|(a, b)| first_difference(&st, a?, b?, &mut known, &mut String::new())));
+        let place = has.get(&c.name).and_then(|(d, _)| terms(c).into_iter().zip(terms(d)).find_map(|(a, b)| first_difference(&st, a?, b?, &mut String::new())));
         constants.insert(st.names.display(c.name).to_string(), format!("{part} {}", place.unwrap_or_default()));
     }
     // What the equations of a recursive function are made of.
     for name in old.wf.keys().chain(new.wf.keys()) {
-        let mut equal = |a, b| equal_but_numbers(&st, a, b, &mut known);
         let rest = |i: &crate::env::WfEqnInfo| format!("{:?}", (&i.lparams, &i.decl_names, i.non_rec, i.num_fixed, &i.perms, &i.rev_deps));
-        if !old.wf.get(name).zip(new.wf.get(name)).is_some_and(|(a, b)| equal(a.ty, b.ty) && equal(a.value, b.value) && rest(a) == rest(b)) {
+        if !old.wf.get(name).zip(new.wf.get(name)).is_some_and(|(a, b)| a.ty == b.ty && a.value == b.value && rest(a) == rest(b)) {
             constants.entry(st.names.display(*name).to_string()).or_insert_with(|| "equations".into());
         }
     }
     for name in old.structural.keys().chain(new.structural.keys()) {
-        let mut equal = |a, b| equal_but_numbers(&st, a, b, &mut known);
         let rest = |i: &crate::env::StructuralEqnInfo| format!("{:?}", (&i.lparams, &i.decl_names, i.rec_arg_pos, i.num_fixed, &i.perms, &i.rev_deps));
-        if !old.structural.get(name).zip(new.structural.get(name)).is_some_and(|(a, b)| equal(a.ty, b.ty) && equal(a.value, b.value) && rest(a) == rest(b)) {
+        if !old.structural.get(name).zip(new.structural.get(name)).is_some_and(|(a, b)| a.ty == b.ty && a.value == b.value && rest(a) == rest(b)) {
             constants.entry(st.names.display(*name).to_string()).or_insert_with(|| "equations".into());
         }
     }

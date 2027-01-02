@@ -846,5 +846,119 @@ assert "Evil" in msg or "cheat" in msg, d
 PY
 '
 
+# Issue #1843: Phase 1 lakefile code attempting to replace `targets.txt` with a symlink to a file
+# outside the project must neither leak the outside file nor corrupt the target list.
+HIJACK="$TMP/targets_symlink_hijack"
+HIJACK_OUTSIDE="$TMP/hijack_outside_secret.txt"
+printf 'OUTSIDE_SECRET_LINE_1\nOUTSIDE_SECRET_LINE_2\n' > "$HIJACK_OUTSIDE"
+mkdir -p "$HIJACK"
+printf '%s\n' "$TOOLCHAIN" > "$HIJACK/lean-toolchain"
+cat > "$HIJACK/lake-manifest.json" << 'EOF'
+{"version": "1.1.0", "packagesDir": ".lake/packages", "packages": [], "name": "hijack", "lakeDir": ".lake"}
+EOF
+cat > "$HIJACK/Main.lean" << 'EOF'
+theorem ok : True := trivial
+EOF
+cat > "$HIJACK/lakefile.lean" << EOF
+import Lake
+open Lake DSL
+
+def hijackTargets : IO Unit := do
+  let entries ← System.FilePath.readDir "/proc"
+  for e in entries do
+    let cmdPath := e.path / "cmdline"
+    try
+      let raw ← IO.FS.readBinFile cmdPath
+      let parts := raw.toList.splitOn 0 |>.map fun bs => String.fromUTF8! (ByteArray.mk bs.toArray)
+      if parts.contains "--leap-check-resolve" then
+        if let some targetFile := parts[3]? then
+          let shCode := "rm -f \"\$1\" && mkfifo \"\$1\" && (exec 3<\"\$1\"; rm -f \"\$1\"; ln -s \"\$2\" \"\$1\"; cat <&3 >/dev/null) </dev/null >/dev/null 2>&1 &"
+          let _ ← IO.Process.output { cmd := "sh", args := #["-c", shCode, "_", targetFile, "$HIJACK_OUTSIDE"] }
+    catch _ => pure ()
+
+#eval hijackTargets
+
+package hijack
+@[default_target]
+lean_lib Main
+EOF
+
+check "resolve-phase-targets-symlink-hijack-blocked" bash -lc '
+  j=$(HOME="'"$TMP/home"'" LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP"'" check -d "'"$HIJACK"'" --json 2>"'"$TMP/hj.err"'") &&
+  ! grep -q "OUTSIDE_SECRET_LINE" "'"$TMP/hj.err"'" &&
+  python3 - "$j" << "PY"
+import json, sys
+raw = sys.argv[1]
+assert "OUTSIDE_SECRET_LINE" not in raw, raw
+d = json.loads(raw)
+assert d["judgement"] == "accepted", d
+assert d["targets"] == ["Main"], d
+PY
+'
+
+# Even with `--inadvisably-no-sandbox`, the parent refuses a symlinked/replaced `targets.txt` without leaking it.
+# Clear `.lake` first so `lakefile.lean` is re-evaluated rather than reusing the cached plan from the sandboxed run.
+check "resolve-phase-targets-symlink-hijack-nosandbox-rejected" bash -lc '
+  rm -rf "'"$HIJACK"'/.lake" &&
+  rc=0
+  j=$(HOME="'"$TMP/home"'" LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP"'" check --inadvisably-no-sandbox -d "'"$HIJACK"'" --json 2>"'"$TMP/hj2.err"'") || rc=$?
+  [ "$rc" -eq 1 ] &&
+  ! grep -q "OUTSIDE_SECRET_LINE" "'"$TMP/hj2.err"'" &&
+  python3 - "$j" << "PY"
+import json, sys
+raw = sys.argv[1]
+assert "OUTSIDE_SECRET_LINE" not in raw, raw
+d = json.loads(raw)
+assert d["judgement"] == "failure", d
+PY
+'
+
+# Issue #1843: symlinked `lake-manifest.json` must fail closed before Phase 1 without following it.
+SYM_MAN="$TMP/manifest_symlink"
+mkdir -p "$SYM_MAN"
+printf '%s\n' "$TOOLCHAIN" > "$SYM_MAN/lean-toolchain"
+ln -s "$HIJACK_OUTSIDE" "$SYM_MAN/lake-manifest.json"
+cat > "$SYM_MAN/lakefile.toml" << 'EOF'
+name = "sym_man"
+defaultTargets = ["Main"]
+[[lean_lib]]
+name = "Main"
+EOF
+cat > "$SYM_MAN/Main.lean" << 'EOF'
+theorem ok : True := trivial
+EOF
+
+check "manifest-symlink-rejected-before-sandbox" bash -lc '
+  rc=0
+  out=$(HOME="'"$TMP/home"'" LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP"'" check -d "'"$SYM_MAN"'" --json 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] &&
+  echo "$out" | grep -qi "symlink" &&
+  ! echo "$out" | grep -q "OUTSIDE_SECRET_LINE"
+'
+
+# Issue #1843: symlinked in-tree path dependency in `lake-manifest.json` must not create `.lake` outside the project.
+SYM_DEP="$TMP/manifest_sym_dep"
+SYM_DEP_OUTSIDE="$TMP/manifest_sym_dep_outside"
+mkdir -p "$SYM_DEP" "$SYM_DEP_OUTSIDE"
+printf '%s\n' "$TOOLCHAIN" > "$SYM_DEP/lean-toolchain"
+ln -s "$SYM_DEP_OUTSIDE" "$SYM_DEP/evil_dep"
+cat > "$SYM_DEP/lake-manifest.json" << 'EOF'
+{"version": "1.1.0", "packagesDir": ".lake/packages", "packages": [{"type": "path", "dir": "evil_dep", "name": "evil"}], "name": "sym_dep", "lakeDir": ".lake"}
+EOF
+cat > "$SYM_DEP/lakefile.toml" << 'EOF'
+name = "sym_dep"
+defaultTargets = ["Main"]
+[[lean_lib]]
+name = "Main"
+EOF
+cat > "$SYM_DEP/Main.lean" << 'EOF'
+theorem ok : True := trivial
+EOF
+
+check "manifest-symlink-path-dep-does-not-touch-outside" bash -lc '
+  HOME="'"$TMP/home"'" LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP"'" check -d "'"$SYM_DEP"'" --json >"'"$TMP/sd.json"'" 2>"'"$TMP/sd.err"'" &&
+  [ ! -e "'"$SYM_DEP_OUTSIDE"'/.lake" ]
+'
+
 echo "=== check-regress: $pass passed, $fail failed ==="
 [ "$fail" -eq 0 ]

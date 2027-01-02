@@ -6,9 +6,10 @@
 use super::super::{META_EXT, Meta, core_module, env::SPEC_CACHE_EXT, runtime_search_path, set_imports, toolchain_images};
 use super::{Role, Sym, decl_name, objects, same};
 use lean_rt::images::Images;
-use lean_rt::obj::{Obj, Ref};
-use lean_rt::region::{Region, module_data};
-use lean_rt::views::{LcnfSignature, Name as LeanName, NameView};
+use lean_rt::obj::{Any, Obj, Ref};
+use lean_rt::region::Region;
+use lean_rt::view::Prod;
+use lean_rt::views::{Expr, IrDecl, IrDeclView, LcnfSignature, ModuleData, Name as LeanName, NameView};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -18,19 +19,39 @@ type Entries = FxHashMap<String, Vec<Ref<'static>>>;
 fn entries(private: Region, cold: Option<Region>, ir: Region) -> Entries {
     let mut result = Entries::default();
     for part in [Some(private), cold, Some(ir)].into_iter().flatten() {
-        for (ext, rows) in Images::index_entries(part.root().field(module_data::ENTRIES)) {
+        let md = part.root().downcast::<ModuleData>().expect("ModuleData");
+        for (ext, rows) in Images::index_entries(md.entries().erase()) {
             result.entry(ext).or_default().push(rows);
         }
     }
     result
 }
 
-fn by_name(entries: &Entries, ext: &str, field: usize) -> FxHashMap<Sym<'static>, Ref<'static>> {
+#[derive(Clone, Copy)]
+enum EntryKey {
+    IrDecl,
+    LcnfSig,
+    PairFst,
+    SpecSnd,
+}
+
+impl EntryKey {
+    fn of(self, item: Ref<'static>) -> Sym<'static> {
+        match self {
+            Self::IrDecl => decl_name(item),
+            Self::LcnfSig => Sym(item.downcast::<LcnfSignature>().expect("impure signature").name()),
+            Self::PairFst => Sym(item.downcast::<Prod<LeanName, Any>>().expect("named entry").fst()),
+            Self::SpecSnd => Sym(item.downcast::<Prod<Expr, LeanName>>().expect("specialization entry").snd()),
+        }
+    }
+}
+
+fn by_name(entries: &Entries, ext: &str, key: EntryKey) -> FxHashMap<Sym<'static>, Ref<'static>> {
     let mut result = FxHashMap::default();
     for &xs in entries.get(ext).into_iter().flatten() {
         for i in 0..xs.array_size() {
             let item = xs.array_get(i);
-            let name = Sym::of(item.field(field));
+            let name = key.of(item);
             // LCNF.findExtEntry? gives entries in the IR priority over
             // private entries of the same name. The two can differ.
             result.insert(name, item);
@@ -85,8 +106,8 @@ fn is_private_name(mut name: Sym<'_>) -> bool {
     }
 }
 
-fn by_owned_name(entries: &Entries, ext: &str, field: usize) -> FxHashMap<OwnedSym, Ref<'static>> {
-    by_name(entries, ext, field)
+fn by_owned_name(entries: &Entries, ext: &str, key: EntryKey) -> FxHashMap<OwnedSym, Ref<'static>> {
+    by_name(entries, ext, key)
         .into_iter()
         .map(|(k, v)| (OwnedSym::from_sym(k), v))
         .collect()
@@ -109,13 +130,10 @@ fn init_globals(entries: &Entries) -> FxHashSet<OwnedSym> {
     for ext in ["Lean.regularInitAttr", "Lean.builtinInitAttr"] {
         for &xs in entries.get(ext).into_iter().flatten() {
             for i in 0..xs.array_size() {
-                let item = xs.array_get(i);
-                if !item.is_scalar()
-                    && item.obj_tag() == 0
-                    && item.num_objs() == 2
-                    && !matches!(Sym::of(item.field(1)).view(), NameView::Anonymous)
+                if let Ok(pair) = xs.array_get(i).downcast::<Prod<LeanName, LeanName>>()
+                    && !matches!(pair.snd().view(), NameView::Anonymous)
                 {
-                    out.insert(OwnedSym::of(item.field(0)));
+                    out.insert(OwnedSym(pair.fst().to_owned()));
                 }
             }
         }
@@ -139,14 +157,14 @@ struct InitChecker<'a> {
 impl InitChecker<'static> {
     fn from_entries(ours: &Entries, stock: &Entries) -> Self {
         Self {
-            ours_decls: by_owned_name(ours, "Lean.IR.declMapExt", 0),
-            stock_decls: by_owned_name(stock, "Lean.IR.declMapExt", 0),
+            ours_decls: by_owned_name(ours, "Lean.IR.declMapExt", EntryKey::IrDecl),
+            stock_decls: by_owned_name(stock, "Lean.IR.declMapExt", EntryKey::IrDecl),
             ours_meta: tagged_names(ours, META_EXT),
             stock_meta: tagged_names(stock, META_EXT),
-            ours_exports: by_owned_name(ours, "Lean.exportAttr", 0),
-            stock_exports: by_owned_name(stock, "Lean.exportAttr", 0),
-            ours_externs: by_owned_name(ours, "Lean.externAttr", 0),
-            stock_externs: by_owned_name(stock, "Lean.externAttr", 0),
+            ours_exports: by_owned_name(ours, "Lean.exportAttr", EntryKey::PairFst),
+            stock_exports: by_owned_name(stock, "Lean.exportAttr", EntryKey::PairFst),
+            ours_externs: by_owned_name(ours, "Lean.externAttr", EntryKey::PairFst),
+            stock_externs: by_owned_name(stock, "Lean.externAttr", EntryKey::PairFst),
             ours_init_globals: init_globals(ours),
             stock_init_globals: init_globals(stock),
         }
@@ -197,8 +215,8 @@ impl<'a> InitChecker<'a> {
                 }
                 let du = self.ours_decls[&oa];
                 let dv = self.stock_decls[&ob];
-                if du.obj_tag() != 0
-                    || dv.obj_tag() != 0
+                if !matches!(du.downcast::<IrDecl>().map(|d| d.view()), Ok(IrDeclView::Fdecl(_)))
+                    || !matches!(dv.downcast::<IrDecl>().map(|d| d.view()), Ok(IrDeclView::Fdecl(_)))
                     || self.ours_init_globals.contains(&oa)
                     || self.ours_externs.contains_key(&oa)
                 {
@@ -225,22 +243,19 @@ impl<'a> InitChecker<'a> {
         b: Ref<'_>,
         canon: &mut impl FnMut(Ref<'_>) -> Obj,
     ) -> bool {
-        if a.is_scalar()
-            || b.is_scalar()
-            || a.obj_tag() != 0
-            || b.obj_tag() != 0
-            || a.num_objs() != 2
-            || b.num_objs() != 2
+        let (Ok(pa), Ok(pb)) = (
+            a.downcast::<Prod<LeanName, LeanName>>(),
+            b.downcast::<Prod<LeanName, LeanName>>(),
+        ) else {
+            return false;
+        };
+        if !matches!(pa.snd().view(), NameView::Anonymous)
+            || !matches!(pb.snd().view(), NameView::Anonymous)
         {
             return false;
         }
-        if !matches!(Sym::of(a.field(1)).view(), NameView::Anonymous)
-            || !matches!(Sym::of(b.field(1)).view(), NameView::Anonymous)
-        {
-            return false;
-        }
-        let decl_a = OwnedSym::of(a.field(0));
-        let decl_b = OwnedSym::of(b.field(0));
+        let decl_a = OwnedSym(pa.fst().to_owned());
+        let decl_b = OwnedSym(pb.fst().to_owned());
         if !self.ours_decls.contains_key(&decl_a)
             || !self.stock_decls.contains_key(&decl_b)
             || !self.can_rename_local(&decl_a, &decl_b)
@@ -257,7 +272,9 @@ impl<'a> InitChecker<'a> {
             let (Some(&du), Some(&dv)) = (self.ours_decls.get(&u), self.stock_decls.get(&v)) else {
                 return false;
             };
-            if du.obj_tag() != 0 || dv.obj_tag() != 0 {
+            if !matches!(du.downcast::<IrDecl>().map(|d| d.view()), Ok(IrDeclView::Fdecl(_)))
+                || !matches!(dv.downcast::<IrDecl>().map(|d| d.view()), Ok(IrDeclView::Fdecl(_)))
+            {
                 return false;
             }
             let commit = |pairs: &[(OwnedSym, OwnedSym)],
@@ -459,16 +476,15 @@ impl<'a> LoaderGraph<'a> {
                 self.roots.push(caller);
                 self.found_roots.insert(root_name);
             }
-            // Decl.extern (tag 1): field 3 is ExternAttrData (unboxed List ExternEntry).
-            if matches!(d.object_kind(), lean_rt::obj::ObjKind::Ctor(1)) {
-                let mut cur = d.field(3);
-                while !cur.is_scalar() && matches!(cur.object_kind(), lean_rt::obj::ObjKind::Ctor(1)) {
-                    let entry = cur.field(0);
+            // Decl.extern: ext is ExternAttrData (unboxed List ExternEntry).
+            if let Ok(IrDeclView::Extern(ext)) = d.downcast::<IrDecl>().map(|d| d.view()) {
+                let mut cur = ext.ext();
+                while let Some((entry, tail)) = cur.uncons() {
                     // ExternEntry.standard (tag 2): (backend : Name) (fn : String).
                     if !entry.is_scalar() && matches!(entry.object_kind(), lean_rt::obj::ObjKind::Ctor(2)) {
                         self.extern_targets.push((caller, entry.field(1).str()));
                     }
-                    cur = cur.field(1);
+                    cur = tail;
                 }
             }
             objects(
@@ -553,20 +569,20 @@ pub fn compare(stock: &std::path::Path, loaders_out: &std::path::Path) {
             continue;
         }
         let private = images.olean(i).unwrap()[2];
-        let ours = entries(private, images.cold_olean(i).map(|p| p[2]), module.ir);
+        let ours = entries(private, images.cold_olean(i).map(|p| p[2]), images.ir(i));
         let private = kit
             .find_olean(&owner)
             .unwrap()
             .unwrap_or_else(|| panic!("no stock module {owner}"))[2];
         let stock = entries(private, None, kit.find_ir(&owner).unwrap().unwrap_or(private));
-        let exports = [&ours, &stock].map(|es| by_name(es, "Lean.exportAttr", 0));
+        let exports = [&ours, &stock].map(|es| by_name(es, "Lean.exportAttr", EntryKey::PairFst));
         let mut init_checker = None;
         for ext in ["Lean.regularInitAttr", "Lean.builtinInitAttr"] {
             for &xs in stock.get(ext).into_iter().flatten() {
                 for j in 0..xs.array_size() {
-                    let item = xs.array_get(j);
-                    stock_inits.insert(Sym::of(item.field(0)));
-                    let init_fn = Sym::of(item.field(1));
+                    let pair = xs.array_get(j).downcast::<Prod<LeanName, LeanName>>().expect("init entry");
+                    stock_inits.insert(Sym(pair.fst()));
+                    let init_fn = Sym(pair.snd());
                     if !matches!(init_fn.view(), lean_rt::views::NameView::Anonymous) {
                         stock_inits.insert(init_fn);
                     }
@@ -593,24 +609,24 @@ pub fn compare(stock: &std::path::Path, loaders_out: &std::path::Path) {
                 }
             }
         }
-        for (ext, reason, field) in [
-            ("Lean.Compiler.LCNF.impureSigExt", "signature", 0),
-            ("Lean.IR.declMapExt", "body", 0),
-            (SPEC_CACHE_EXT, "specialization", 1),
-            ("Lean.regularInitAttr", "init", 0),
-            ("Lean.builtinInitAttr", "builtin-init", 0),
-            ("Lean.exportAttr", "export", 0),
-            ("Lean.externAttr", "extern", 0),
+        for (ext, reason, key) in [
+            ("Lean.Compiler.LCNF.impureSigExt", "signature", EntryKey::LcnfSig),
+            ("Lean.IR.declMapExt", "body", EntryKey::IrDecl),
+            (SPEC_CACHE_EXT, "specialization", EntryKey::SpecSnd),
+            ("Lean.regularInitAttr", "init", EntryKey::PairFst),
+            ("Lean.builtinInitAttr", "builtin-init", EntryKey::PairFst),
+            ("Lean.exportAttr", "export", EntryKey::PairFst),
+            ("Lean.externAttr", "extern", EntryKey::PairFst),
         ] {
-            let left = by_name(&ours, ext, field);
-            let right = by_name(&stock, ext, field);
+            let left = by_name(&ours, ext, key);
+            let right = by_name(&stock, ext, key);
             if reason == "signature" {
                 checked += left.len();
             }
             let aliases = |name: Sym<'static>| {
                 exports.each_ref().map(|side| {
                     side.get(&name)
-                        .map(|p| Sym::of(p.field(1)).last_str().expect("exported C identifier"))
+                        .map(|p| Sym(p.downcast::<Prod<LeanName, LeanName>>().expect("export entry").snd()).last_str().expect("exported C identifier"))
                 })
             };
             let mut record = |name: Sym<'static>, stem: &str, reason: &str| {
@@ -636,7 +652,7 @@ pub fn compare(stock: &std::path::Path, loaders_out: &std::path::Path) {
                     } else if ext == SPEC_CACHE_EXT {
                         // Specialize.Cache uses Lean's BEq Expr. Binder labels
                         // and binder info are not part of a specialization key.
-                        let key = |entry: Ref<'static>| entry.field(0).downcast().expect("specialization key");
+                        let key = |entry: Ref<'static>| entry.downcast::<Prod<Expr, LeanName>>().expect("specialization entry").fst();
                         if super::super::terms::expr_eq(rt, key(a), key(b), false).expect("compare keys") {
                             continue;
                         }
@@ -665,14 +681,14 @@ pub fn compare(stock: &std::path::Path, loaders_out: &std::path::Path) {
                 // Changed and one-sided bodies already seed the traversal.
                 graph.module(
                     i,
-                    private.root().field(module_data::CONST_NAMES),
+                    private.root().downcast::<ModuleData>().expect("ModuleData").const_names().erase(),
                     left.values().copied(),
                     aliases,
                 );
                 let stock_alias = |name: Sym<'static>| {
                     exports[1]
                         .get(&name)
-                        .map(|p| Sym::of(p.field(1)).last_str().expect("exported C identifier"))
+                        .map(|p| Sym(p.downcast::<Prod<LeanName, LeanName>>().expect("export entry").snd()).last_str().expect("exported C identifier"))
                 };
                 loader_graph.module(i, right.values().copied(), stock_alias);
             }
@@ -739,8 +755,11 @@ pub fn compare(stock: &std::path::Path, loaders_out: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lean_rt::view::{Array, List};
-    use lean_rt::views::{Expr, LcnfParam, Name};
+    use lean_rt::view::{Array, List, Nat, Opt, Str};
+    use lean_rt::views::{
+        Expr, IrArg, IrDecl, IrDeclInfo, IrExpr, IrFnBody, IrLitVal, IrParam, IrType, LcnfParam,
+        Name,
+    };
 
     #[test]
     fn init_order_and_exported_names() {
@@ -761,34 +780,44 @@ mod tests {
     fn io_unit_init_isomorphism_handles_private_renames_and_rejects_mismatches() {
         let mk_name = |s: &str| {
             if s.is_empty() {
-                Obj::<Name>::anonymous_impl().erase()
+                Obj::<Name>::anonymous_impl()
             } else {
-                Obj::<Name>::of_str(s).erase()
+                Obj::<Name>::of_str(s)
             }
         };
-        let mk_pair = |a: &str, b: &str| Obj::ctor(0, [mk_name(a), mk_name(b)], 0);
-        // Decl.fdecl (tag 0): name, params, type, body, declInfo
-        // FnBody.vdecl (tag 0): var, type, Expr.fap (tag 6: fn, args), FnBody.ret (tag 10: Arg.var (tag 0: var))
+        let mk_pair = |a: &str, b: &str| Obj::<Prod<Name, Name>>::pair(mk_name(a), mk_name(b)).erase();
+        let mk_decl_info = || Obj::<IrDeclInfo>::new(Obj::<Opt<Name>>::none(), Obj::<Nat>::small(0), Obj::<Nat>::small(0));
         let mk_call_decl = |name: &str, callee: &str, str_lit: &str| {
-            let empty_arr = Obj::array(std::iter::empty::<Obj>());
-            let lit = Obj::ctor(1, [Obj::string(str_lit)], 0); // LitVal.str
-            let expr_lit = Obj::ctor(11, [lit], 0); // Expr.lit
-            let expr_fap = Obj::ctor(6, [mk_name(callee), empty_arr.clone()], 0); // Expr.fap
-            let ret = Obj::ctor(10, [Obj::ctor(0, [Obj::scalar(1)], 0)], 0); // FnBody.ret
-            let vdecl2 = Obj::ctor(0, [Obj::scalar(1), Obj::scalar(0), expr_fap, ret], 0);
-            let vdecl1 = Obj::ctor(0, [Obj::scalar(0), Obj::scalar(0), expr_lit, vdecl2], 0);
-            let decl_info = Obj::ctor(0, [Obj::scalar(0)], 0);
-            Obj::ctor(0, [mk_name(name), empty_arr, Obj::scalar(0), vdecl1, decl_info], 0)
+            let empty_args = || Obj::<Array<IrArg>>::array_of(std::iter::empty());
+            let expr_lit = Obj::<IrExpr>::lit(Obj::<IrLitVal>::str_(Obj::<Str>::string_of(str_lit)));
+            let expr_fap = Obj::<IrExpr>::fap(mk_name(callee), empty_args());
+            let ret = Obj::<IrFnBody>::ret(Obj::<IrArg>::var(Obj::<Nat>::small(1)));
+            let vdecl2 = Obj::<IrFnBody>::vdecl(Obj::<Nat>::small(1), Obj::<IrType>::float(), expr_fap, ret);
+            let vdecl1 = Obj::<IrFnBody>::vdecl(Obj::<Nat>::small(0), Obj::<IrType>::float(), expr_lit, vdecl2);
+            Obj::<IrDecl>::fdecl(
+                mk_name(name),
+                Obj::<Array<IrParam>>::array_of(std::iter::empty()),
+                Obj::<IrType>::float(),
+                vdecl1,
+                mk_decl_info(),
+            )
+            .erase()
         };
         let mk_two_call_decl = |name: &str, callee1: &str, callee2: &str| {
-            let empty_arr = Obj::array(std::iter::empty::<Obj>());
-            let fap1 = Obj::ctor(6, [mk_name(callee1), empty_arr.clone()], 0);
-            let fap2 = Obj::ctor(6, [mk_name(callee2), empty_arr.clone()], 0);
-            let ret = Obj::ctor(10, [Obj::ctor(0, [Obj::scalar(1)], 0)], 0);
-            let vdecl2 = Obj::ctor(0, [Obj::scalar(1), Obj::scalar(0), fap2, ret], 0);
-            let vdecl1 = Obj::ctor(0, [Obj::scalar(0), Obj::scalar(0), fap1, vdecl2], 0);
-            let decl_info = Obj::ctor(0, [Obj::scalar(0)], 0);
-            Obj::ctor(0, [mk_name(name), empty_arr, Obj::scalar(0), vdecl1, decl_info], 0)
+            let empty_args = || Obj::<Array<IrArg>>::array_of(std::iter::empty());
+            let fap1 = Obj::<IrExpr>::fap(mk_name(callee1), empty_args());
+            let fap2 = Obj::<IrExpr>::fap(mk_name(callee2), empty_args());
+            let ret = Obj::<IrFnBody>::ret(Obj::<IrArg>::var(Obj::<Nat>::small(1)));
+            let vdecl2 = Obj::<IrFnBody>::vdecl(Obj::<Nat>::small(1), Obj::<IrType>::float(), fap2, ret);
+            let vdecl1 = Obj::<IrFnBody>::vdecl(Obj::<Nat>::small(0), Obj::<IrType>::float(), fap1, vdecl2);
+            Obj::<IrDecl>::fdecl(
+                mk_name(name),
+                Obj::<Array<IrParam>>::array_of(std::iter::empty()),
+                Obj::<IrType>::float(),
+                vdecl1,
+                mk_decl_info(),
+            )
+            .erase()
         };
         let priv_a = "_private.M.0._regBuiltin.hyg_30";
         let priv_b = "_private.M.0._regBuiltin.hyg_33";
@@ -821,33 +850,33 @@ mod tests {
 
         let make_checker = |use_diff: bool, stock_meta_extra: Option<&str>| {
             let mut ours_decls = FxHashMap::default();
-            ours_decls.insert(OwnedSym::of(mk_name(priv_a).borrow()), da.borrow());
-            ours_decls.insert(OwnedSym::of(mk_name(helper_a).borrow()), ha.borrow());
-            ours_decls.insert(OwnedSym::of(mk_name(helper_a2).borrow()), ha2.borrow());
-            ours_decls.insert(OwnedSym::of(mk_name(nonbij_a).borrow()), d_nonbij_a.borrow());
-            ours_decls.insert(OwnedSym::of(mk_name(calls_shared_a).borrow()), d_shared_call_a.borrow());
-            ours_decls.insert(OwnedSym::of(mk_name(shared_local).borrow()), d_shared_ours.borrow());
-            ours_decls.insert(OwnedSym::of(mk_name(pub_a).borrow()), pa.borrow());
+            ours_decls.insert(OwnedSym(mk_name(priv_a)), da.borrow());
+            ours_decls.insert(OwnedSym(mk_name(helper_a)), ha.borrow());
+            ours_decls.insert(OwnedSym(mk_name(helper_a2)), ha2.borrow());
+            ours_decls.insert(OwnedSym(mk_name(nonbij_a)), d_nonbij_a.borrow());
+            ours_decls.insert(OwnedSym(mk_name(calls_shared_a)), d_shared_call_a.borrow());
+            ours_decls.insert(OwnedSym(mk_name(shared_local)), d_shared_ours.borrow());
+            ours_decls.insert(OwnedSym(mk_name(pub_a)), pa.borrow());
             let mut stock_decls = FxHashMap::default();
-            stock_decls.insert(OwnedSym::of(mk_name(priv_b).borrow()), db.borrow());
+            stock_decls.insert(OwnedSym(mk_name(priv_b)), db.borrow());
             stock_decls.insert(
-                OwnedSym::of(mk_name(helper_b).borrow()),
+                OwnedSym(mk_name(helper_b)),
                 if use_diff { hb_diff.borrow() } else { hb.borrow() },
             );
-            stock_decls.insert(OwnedSym::of(mk_name(nonbij_b).borrow()), d_nonbij_b.borrow());
-            stock_decls.insert(OwnedSym::of(mk_name(calls_shared_b).borrow()), d_shared_call_b.borrow());
+            stock_decls.insert(OwnedSym(mk_name(nonbij_b)), d_nonbij_b.borrow());
+            stock_decls.insert(OwnedSym(mk_name(calls_shared_b)), d_shared_call_b.borrow());
             stock_decls.insert(
-                OwnedSym::of(mk_name(shared_local).borrow()),
+                OwnedSym(mk_name(shared_local)),
                 if use_diff {
                     d_shared_stock_diff.borrow()
                 } else {
                     d_shared_stock_same.borrow()
                 },
             );
-            stock_decls.insert(OwnedSym::of(mk_name(pub_b).borrow()), pb.borrow());
+            stock_decls.insert(OwnedSym(mk_name(pub_b)), pb.borrow());
             let mut stock_meta = FxHashSet::default();
             if let Some(m) = stock_meta_extra {
-                stock_meta.insert(OwnedSym::of(mk_name(m).borrow()));
+                stock_meta.insert(OwnedSym(mk_name(m)));
             }
             InitChecker {
                 ours_decls,

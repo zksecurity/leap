@@ -176,6 +176,8 @@ theorem core_body_step (W : World)
   proof_irrelevant := proof_irrelevant_step hc
   conv_spines_loop := conv_spines_loop_step hc
   conv_spines := conv_spines_step hc
+  scoped_spines := scoped_spines_step hc
+  retry_argument := retry_argument_step hc
   probe_spines_loop := probe_spines_loop_step hc
   probe_spines := probe_spines_step hc
   conv_pis_loop := conv_pis_loop_step hc

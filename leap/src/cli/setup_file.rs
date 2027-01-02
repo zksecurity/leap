@@ -23,7 +23,7 @@ use super::{
     OutputMode, PlanError, ProjectWork, STDIN_DISPLAY_NAME, StdinSource, TempDir, Workspace,
     clean_lexical_path, fail, fail_usage, file_module, file_plan, format_resolver_output,
     init_lean_patch_for_dir, load_manifest, print_leap_help, resolve_lean_file, stdin_module_name,
-    toolchain_set, use_toolchain, ws_imports_up_to_date,
+    toolchain_set, use_toolchain_as_elan, ws_imports_up_to_date,
 };
 use crate::artifact::{Artifact, Hash};
 use crate::build::deps::{DependencySet, SetManifest};
@@ -725,6 +725,10 @@ fn resolve_lean_path_fallback_oleans(
 
 /// `bin/lean --setup <setup.json> [--load-dynlib ...] [--plugin ...] [--stdin] [--json] [-D ...] [file]`.
 pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, lake_env: &[(String, Option<String>)], stdin_src: Option<&StdinSource>, cwd: &Path) -> i32 {
+    if let Err(e) = crate::elab::lean_meta::prepare_script_cache() {
+        eprintln!("error: {e}");
+        return 1;
+    }
     if !args.plugins.is_empty() {
         eprintln!(
             "error: `--plugin` ({}) is not supported by leap (leap compiles precompiled Lean modules against its own runtime)",
@@ -801,7 +805,7 @@ pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, lake_env: &[(String
             fail(&format!("{file}: No such file or directory"));
         }
         let lex = clean_lexical_path(&resolved);
-        let pdir = lex.parent().unwrap_or(cwd).to_path_buf();
+        let pdir = super::lean_start(cwd, lex.to_str());
         (lex, file.to_owned(), pdir)
     };
     if let Err(e) = init_lean_patch_for_dir(&patch_dir) {
@@ -822,7 +826,7 @@ pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, lake_env: &[(String
     };
 
     let base_dir = toolchain_set();
-    use_toolchain(&base_dir);
+    use_toolchain_as_elan(&base_dir);
     let base_set = DependencySet::load(&base_dir);
 
     let (ordered_extra, verified_source_set) = match verify_setup_import_arts(&base_set, &setup.import_arts) {

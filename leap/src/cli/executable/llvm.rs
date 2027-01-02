@@ -449,7 +449,7 @@ fn build_base_world(
         for (pos, &idx) in wave.iter().enumerate() {
             let delta = wave_deltas[pos].take().expect("wave delta")?;
             uses_lean_map.insert(delta.module_name.clone(), uses_lean[idx]);
-            world.apply_delta(&delta, true);
+            world.apply_delta_owned(delta, true);
         }
     }
     drop(waves);
@@ -482,26 +482,25 @@ pub(super) fn load_base_world(
     let eff_base_key = effective_base_key(base_key);
 
     if let Some(bundled) = crate::cli::exe_root().map(|r| r.join("programs/exe-world-base.bin"))
-        && let Ok(bytes) = std::fs::read(&bundled)
-        && let Ok(flat) = FlatBaseWorld::from_bytes(bytes, env!("LEAP_BUILD_ID"), &eff_base_key)
+        && let Ok(flat) = FlatBaseWorld::from_file(&bundled, env!("LEAP_BUILD_ID"), &eff_base_key)
     {
         return Ok(ExeWorld::with_base(flat));
     }
 
-    let cache_dir = crate::elab::lean_meta::cache_dir();
-    let cache_path = cache_dir.join(format!(
+    let file_name = format!(
         "exe-world-base-v4-{}-{}.bin",
         env!("LEAP_BUILD_ID"),
         hex(&eff_base_key)
-    ));
-    if let Ok(bytes) = std::fs::read(&cache_path)
-        && let Ok(flat) = FlatBaseWorld::from_bytes(bytes, env!("LEAP_BUILD_ID"), &eff_base_key)
-    {
+    );
+    let (read_path, write_path) = crate::elab::lean_meta::trusted_cache_file(&file_name);
+    if let Ok(flat) = FlatBaseWorld::from_file(&read_path, env!("LEAP_BUILD_ID"), &eff_base_key) {
         return Ok(ExeWorld::with_base(flat));
     }
 
     let flat = build_base_world(ws_base, &eff_base_key, jobs)?;
-    let _ = crate::cli::write_atomic(&cache_path, flat.as_bytes());
+    if let Some(cache_path) = write_path {
+        let _ = crate::cli::write_atomic(&cache_path, flat.as_bytes());
+    }
     Ok(ExeWorld::with_base(flat))
 }
 

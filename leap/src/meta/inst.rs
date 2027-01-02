@@ -82,6 +82,8 @@ pub struct SyntacticCaches {
     pub delta: FxHashMap<(Name, Expr), Expr>,
     pub sunfold: FxHashMap<Name, Option<Name>>,
     pub rec_dispatch: FxHashMap<Name, Option<RecDispatch>>,
+    /// The instance arguments that `evalNat` found to be `Nat`'s, each with its heterogeneous operation.
+    pub nat_instances: rustc_hash::FxHashSet<(Expr, Name)>,
 }
 
 impl SyntacticCaches {
@@ -93,6 +95,7 @@ impl SyntacticCaches {
         crate::shared::clear_map(&mut self.delta);
         crate::shared::clear_map(&mut self.sunfold);
         crate::shared::clear_map(&mut self.rec_dispatch);
+        self.nat_instances.clear();
     }
 }
 
@@ -112,15 +115,16 @@ pub struct Caches {
     /// or a restored environment, changes them.
     pub is_class: FxHashMap<Expr, (u64, Option<Name>)>,
     /// Lean's `defEqPerm`: results of problems without metavariables, reset by every top-level `is_def_eq`.
-    pub defeq: FxHashMap<super::defeq::DefEqKey, super::defeq::Verdict>,
+    pub defeq: FxHashMap<super::defeq::DefEqKey, super::defeq::Answer>,
     pub defeq_local: super::defeq::LocalDefEqCache,
     /// Results of problems without free variables or metavariables that ran no instance search, which no local context
     /// can change: kept across `is_def_eq` calls while the environment, its auxiliary declarations, exporting view and
     /// reducibility statuses are those of `closed_stamp`.
     pub defeq_closed: FxHashMap<super::defeq::DefEqKey, super::defeq::Verdict>,
     pub closed_stamp: (u64, u64, bool),
-    /// Binder comparisons in their local context and configuration, valid while assignments are unchanged.
-    pub binding: FxHashMap<(Expr, Expr, super::Ctx, u64, u32, u32), (u64, super::defeq::Verdict, bool)>,
+    /// Binder comparisons in their local context and configuration, valid while assignments are unchanged, with their
+    /// `whnf_let_mvar` and `defeq_elsewhere`.
+    pub binding: FxHashMap<(Expr, Expr, super::Ctx, u64, u32, u32), (u64, super::defeq::Verdict, bool, bool)>,
     /// Instantiated universe-level lists while assignments are unchanged.
     pub inst_levels: FxHashMap<Levels, (u64, Levels)>,
     pub inst_pos: FxHashMap<Expr, Vec<u32>>,

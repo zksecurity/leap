@@ -31,7 +31,7 @@ fn me<H: Host>(rt: &mut Rt<H>) -> usize {
     running(rt) + 1
 }
 /// Wait until something wakes the running task, as one of `m`'s waiters.
-fn wait_on<H: Host>(rt: &mut Rt<H>, m: Ref) -> R<()> {
+pub(super) fn wait_on<H: Host>(rt: &mut Rt<H>, m: Ref) -> R<()> {
     let f = running(rt);
     let address = m.addr();
     rt.tasks.sync.0.entry(address).or_default().push_back(f);
@@ -45,7 +45,7 @@ fn wait_on<H: Host>(rt: &mut Rt<H>, m: Ref) -> R<()> {
     result
 }
 /// Wake the first task waiting on `m`, or all of them.
-fn wake_waiting<H: Host>(rt: &mut Rt<H>, m: Ref, all: bool) {
+pub(super) fn wake_waiting<H: Host>(rt: &mut Rt<H>, m: Ref, all: bool) {
     let key = m.addr();
     let woken: Vec<usize> = match rt.tasks.sync.0.get_mut(&key) {
         Some(q) if all => q.drain(..).collect(),

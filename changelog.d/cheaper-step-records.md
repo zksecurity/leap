@@ -1,0 +1,1 @@
+- Large files are right sooner after an edit: recording the steps of a proof, for Lean's linters and the editor, costs less for each step ([#1805](https://github.com/zksecurity/leap/issues/1805)).

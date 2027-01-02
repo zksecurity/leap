@@ -347,10 +347,43 @@ pub fn serve() -> i32 {
             return 1;
         }
     };
-    let mut base = match LspBase::load(template.spec, set, &mut |_| {}) {
+    let watchdog = leap_sys::process::pidfd_open(template.watchdog as libc::pid_t);
+    if watchdog.as_ref().map_or(true, leap_sys::process::pidfd_ended) {
+        drop(listener);
+        cleanup_socket_in(&state_dir, &name);
+        return 0;
+    }
+    // Watch the editor's watchdog while `LspBase::load` runs (including any nested `LeapServer` build) so a
+    // closing editor never leaves an orphaned template, kernel worker, or build subprocess behind. Join the
+    // monitor thread before returning so `base.prepare_forks()` / `fork_child` stays single-threaded.
+    let load_result = {
+        use std::os::fd::AsRawFd;
+        let (stop_rd, stop_wr) = std::io::pipe().expect("template watchdog stop pipe");
+        let watchdog_ref = watchdog.as_ref().expect("open watchdog pidfd");
+        leap_sys::process::scope(|s| {
+            s.spawn(|| {
+                let mut pfds = [
+                    libc::pollfd { fd: watchdog_ref.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                    libc::pollfd { fd: stop_rd.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                ];
+                if leap_sys::process::poll_fds(&mut pfds, -1).is_ok()
+                    && pfds[0].revents != 0
+                    && leap_sys::process::pidfd_ended(watchdog_ref)
+                {
+                    cleanup_socket_in(&state_dir, &name);
+                    leap_sys::process::kill_active_children();
+                    leap_sys::process::exit_now(0);
+                }
+            });
+            let res = LspBase::load(template.spec, set, &mut |_| {});
+            drop(stop_wr);
+            res
+        })
+    };
+    let mut base = match load_result {
         Ok(base) => base,
         Err((_, error)) => {
-            fail_connections(listener, &state_dir, &name, &error, evict_path.is_file());
+            fail_connections(listener, &state_dir, &name, &error, evict_path.is_file(), watchdog.as_ref().ok());
             return 1;
         }
     };
@@ -358,7 +391,6 @@ pub fn serve() -> i32 {
     drop(lease);
     base.prepare_forks();
     listener.set_nonblocking(true).expect("a nonblocking listener");
-    let watchdog = leap_sys::process::pidfd_open(template.watchdog as libc::pid_t);
     let mut workers: Vec<leap_sys::process::PidFd> = Vec::new();
     let mut idle_since = Instant::now();
     let mut forks = 0usize;
@@ -424,26 +456,42 @@ pub fn serve() -> i32 {
 }
 
 /// Fail the waiting connections. When the watchdog can evict a failed artifact it will immediately
-/// start a fresh template, so release the name before notifying it. Otherwise keep serving the error.
-fn fail_connections(listener: UnixListener, state_dir: &std::path::Path, name: &str, error: &str, retry: bool) {
+/// start a fresh template, so release the name before notifying it. Otherwise keep serving the error
+/// until the watchdog exits or [`IDLE`] elapses.
+fn fail_connections(
+    listener: UnixListener,
+    state_dir: &std::path::Path,
+    name: &str,
+    error: &str,
+    retry: bool,
+    watchdog: Option<&leap_sys::process::PidFd>,
+) {
     listener.set_nonblocking(true).expect("a nonblocking listener");
     if retry {
         let mut waiting = Vec::new();
         while let Ok((stream, _)) = listener.accept() { waiting.push(stream); }
-        drop(listener);
+        close(listener);
         cleanup_socket_in(state_dir, name);
         for stream in waiting { fail_waiting(stream, error); }
         return;
     }
     let start = Instant::now();
     while start.elapsed() < IDLE {
+        if watchdog.is_none_or(leap_sys::process::pidfd_ended) {
+            break;
+        }
         match listener.accept() {
             Ok((stream, _)) => fail_waiting(stream, error),
             Err(_) => std::thread::sleep(Duration::from_millis(20)),
         }
     }
-    drop(listener);
+    close(listener);
     cleanup_socket_in(state_dir, name);
+}
+
+/// Take no more connections. A process that was started meanwhile can have a copy of the listener for a moment, which would take them too.
+fn close(listener: UnixListener) {
+    let _ = UnixStream::from(std::os::fd::OwnedFd::from(listener)).shutdown(std::net::Shutdown::Both);
 }
 
 /// Tell the watchdog its session cannot open: `error`, as the first message of its stream.
@@ -561,5 +609,24 @@ mod tests {
         let too_long = parent.join("x".repeat(80));
         assert!(address_in(&too_long, &name).is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn fail_connections_exits_promptly_when_watchdog_ends() {
+        let dir = crate::cli::TempDir::new("leap-lsp-fail-wd");
+        let name = format!("leap-lsp-template-{}-fedcba9876543210fedcba9876543210", std::process::id());
+        let listener = bind_socket_in(dir.path(), &name).unwrap().expect("bind listener");
+        // As a process has it that another test starts now. macOS doesn't shut a listener down.
+        #[cfg(target_os = "linux")]
+        let _copy = listener.try_clone().unwrap();
+        let mut child = std::process::Command::new("sleep").arg("10").spawn().unwrap();
+        let pidfd = leap_sys::process::pidfd_open(child.id() as libc::pid_t).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        let start = Instant::now();
+        fail_connections(listener, dir.path(), &name, "boom", false, Some(&pidfd));
+        assert!(start.elapsed() < Duration::from_secs(2), "fail_connections must exit promptly after watchdog exits");
+        let addr = address_in(dir.path(), &name).unwrap();
+        assert!(!probe_addr(&addr), "socket must be cleaned up on watchdog exit");
     }
 }
