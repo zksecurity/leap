@@ -338,6 +338,8 @@ else:
     assert len(lld_lines) == 1, f"expected 1 direct ld.lld link invocation, got {len(lld_lines)}: {lld_lines}"
     leap_lld = norm_link(lld_lines[0], cache)
 
+    for obj_name in ("Main.llvm.o", "Lib.llvm.o"):
+        (stage / obj_name).touch()
     expected_clang_argv = [
         str(stage / "pin-out") if a == "OUT"
         else str(stage / (a[4:] + ".llvm.o")) if a.startswith("OBJ:")
