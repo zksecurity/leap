@@ -91,7 +91,7 @@ pub mod precompiled;
 mod records;
 mod scopes;
 mod simp;
-pub use simp::{LeanDisch, LeanEnv, LeanFn, LeanMethod, LeanSimpOptions, LeanSimproc, LeanThms};
+pub use simp::{LeanDisch, LeanEnv, LeanFn, LeanFrame, LeanMethod, LeanSimpOptions, LeanSimproc, LeanThms};
 pub(crate) use simp::CongrView;
 pub(in crate::elab) use simp::{SymmLookup, SymmTrie};
 pub use env::ScopeOp;
