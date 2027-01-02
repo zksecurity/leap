@@ -2414,11 +2414,20 @@ impl Meta {
 
     /// Forget everything about the previous declaration.
     pub fn reset(&mut self) {
-        self.checkpoint_tables.take();
         self.lasting_persist();
-        self.reduction_diagnostics = Default::default();
         self.aux.clear();
         self.set_opts(self.project_opts);
+        self.reset_command_variables();
+        self.st.ex.rewind();
+        self.st.lv.rewind();
+    }
+
+    /// Reset metavariables, local contexts, trails, and reduction caches without rewinding `st.ex`/`st.lv`
+    /// or clearing `aux`/`opts`. Used between top-level commands in an active import-root `processCommands`
+    /// session when no Lean `MetavarContext` or open local handle survives.
+    pub fn reset_command_variables(&mut self) {
+        self.checkpoint_tables.take();
+        self.reduction_diagnostics = Default::default();
         self.fvars.truncate(1);
         if self.fvars.capacity().saturating_mul(std::mem::size_of::<FVarDecl>()) > 256 << 10 { self.fvars.shrink_to_fit(); }
         self.st.clear_fvar_aliases();
@@ -2492,8 +2501,6 @@ impl Meta {
         self.fvbound.clear();
         self.lazy_lets.clear();
         self.lazy_let_xs.clear();
-        self.st.ex.rewind();
-        self.st.lv.rewind();
     }
 
     /// `reset` of a declaration's settings only, its terms, contexts and metavariables kept (a declaration of a

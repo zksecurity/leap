@@ -149,6 +149,9 @@ pub struct Targets<'a> {
     /// `--exact-image`: the build makes the dependency set's own kernel image, also when one of other modules would serve it: a pack of the set
     /// takes it along, and images of a workspace's own modules are of builds over it.
     pub exact_image: bool,
+    /// `--image-coming`: one that may serve the set is on its way, so a startup-only build comes to the set's kernel image last, and once its
+    /// standard input ends.
+    pub image_coming: bool,
     /// `--run-main ARG…`, the rest of the arguments: once the single module named builds, its `main` runs with the
     /// shell arguments ARG… as `lean --run` runs it, its output (standard output and error) in OUT/MODULE.run and its
     /// exit code in OUT/MODULE.run-exit.
@@ -179,7 +182,7 @@ pub struct Targets<'a> {
 }
 
 pub fn targets(rest: &[String]) -> Targets<'_> {
-    let mut t = Targets { only: Vec::new(), parser_bootstrap: None, lake_workspace: None, toolchain: false, header_references: false, startup_only: false, exact_image: false, run_main: None, app_path: None, lean_file: None, file_name: None, json_messages: None, emit_c_path: None, emit_ilean_path: None, lean_env: Vec::new(), no_user_cache: false, dynlibs: Vec::new(), check_only: false };
+    let mut t = Targets { only: Vec::new(), parser_bootstrap: None, lake_workspace: None, toolchain: false, header_references: false, startup_only: false, exact_image: false, image_coming: false, run_main: None, app_path: None, lean_file: None, file_name: None, json_messages: None, emit_c_path: None, emit_ilean_path: None, lean_env: Vec::new(), no_user_cache: false, dynlibs: Vec::new(), check_only: false };
     let mut i = 0;
     while i < rest.len() {
         match rest[i].as_str() {
@@ -189,6 +192,7 @@ pub fn targets(rest: &[String]) -> Targets<'_> {
             "--header-references" => { t.header_references = true; i += 1; }
             "--startup-only" => { t.startup_only = true; i += 1; }
             "--exact-image" => { t.exact_image = true; i += 1; }
+            "--image-coming" => { t.image_coming = true; i += 1; }
             "--app-path" => { t.app_path = Some(std::path::Path::new(&rest[i + 1])); i += 2; }
             "--lean-file" => { t.lean_file = Some(std::path::Path::new(&rest[i + 1])); i += 2; }
             "--file-name" => { t.file_name = Some(rest[i + 1].as_str()); i += 2; }
