@@ -842,6 +842,11 @@ fn outer_tactic_info_resumes_after_nested_commands() {
 }
 
 #[test]
+fn tactics_run_again_in_the_saved_states_of_several_goals() {
+    check_project(&[("Aeneas", include_str!("../fixtures/saved_states_rerun.lean"))]);
+}
+
+#[test]
 fn focused_tactic_goals_keep_shared_assignments() {
     check_project(&[("Aeneas", include_str!("../fixtures/focused_tactic_assignments.lean"))]);
 }

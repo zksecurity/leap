@@ -305,17 +305,22 @@ crate::prim! {
     /// `setExitOnPanic`, `msg` on the process's standard error and the process ends.
     pub(crate) fn panic_fn(rt, _t: Erased, default: Ref, msg: Obj) -> Obj {
         rt.observe_str(msg.borrow().addr());
-        if rt.io.exit_on_panic || exit_on_panic_enabled() {
-            if panic_messages_enabled() {
-                eprintln!("{}", msg.borrow().str());
-            }
-            std::process::exit(1);
-        }
-        if panic_messages_enabled() {
-            super::io::eprintln(rt, msg.borrow().str())?;
-        }
+        report_panic(rt, msg.borrow().str())?;
         Ok(default.to_owned())
     }
+}
+/// What a panic of Lean code does before its default value is used.
+pub fn report_panic<H: Host>(rt: &mut Rt<H>, msg: &str) -> R<()> {
+    if rt.io.exit_on_panic || exit_on_panic_enabled() {
+        if panic_messages_enabled() {
+            eprintln!("{msg}");
+        }
+        std::process::exit(1);
+    }
+    if panic_messages_enabled() {
+        super::io::eprintln(rt, msg)?;
+    }
+    Ok(())
 }
 crate::prim! {
     /// `dbgTrace (msg) (f)`: `msg` on the standard error stream, then `f ()`.

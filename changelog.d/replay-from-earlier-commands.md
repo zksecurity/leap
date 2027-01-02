@@ -1,0 +1,1 @@
+- `Environment.replayConsts` adds the constants of an environment that an earlier command made and went back from, instead of leaving them out. Veil's synthesized certificates are imported ([#1928](https://github.com/zksecurity/leap/issues/1928)).

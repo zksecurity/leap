@@ -381,7 +381,7 @@ pub(super) fn finish_environment<C: Core>(rt: &mut Rt<H<C>>, env0: &super::env::
         let caller = caller.as_ref().map_or(env, Obj::borrow);
         let checked = super::env::Env::of(caller)?;
         if checked.engine() {
-            let view = super::env::hidden_constants(rt, checked.epoch());
+            let view = super::env::hidden_constants(rt, super::env::module_epoch(rt, checked));
             rt.elab().m.engine().refresh_branch_view(view);
         }
     } else {

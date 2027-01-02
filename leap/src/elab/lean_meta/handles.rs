@@ -2559,11 +2559,12 @@ fn scope<C: Core>(h: &mut MetaHost<C>) -> &mut ScopedAliases {
 
 /// The metavariable the engine's `old` stands for in the current Lean context: the one Lean binds its name to now,
 /// unless `old` keeps its own identity there, as a native metavariable declared in that context or made after its
-/// synchronization.
+/// synchronization. A context that continues another one and declares a name of it again counts both metavariables as
+/// declared: the name is the later one's.
 fn scoped_expr_alias<C: Core>(h: &mut MetaHost<C>, old: u32) -> Option<u32> {
     let current = h.hs.expr_alias(old)?;
     let declared = h.elab_held().m.mdecl(old).declared();
-    let kept = declared && h.sync.versions.last().is_none_or(|v| (old as usize) >= v.mvars || v.declared.contains(&old));
+    let kept = declared && h.sync.versions.last().is_none_or(|v| (old as usize) >= v.mvars || (v.declared.contains(&old) && !v.declared.contains(&current)));
     (!kept).then_some(current)
 }
 
