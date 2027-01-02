@@ -24,9 +24,9 @@ namespace Layered.Stateful.EvalPollSim.Rec
 
 /-- Parameterized recorded-mode invariant:
 - `strict = false`: `en.native = .Recorded ∧ en.wanted = none` (holds even inside an argument probe).
-- `strict = true`: additionally `en.aborted = false ∧ en.probe = none` (equivalent to `RecordedModeOK en`). -/
+- `strict = true`: additionally `en.aborted = none ∧ en.probe = none` (equivalent to `RecordedModeOK en`). -/
 def HasRecMode (strict : Bool) (en : nbe.Engine) : Prop :=
-  en.native = .Recorded ∧ en.wanted = none ∧ (strict = true → en.aborted = false ∧ en.probe = none)
+  en.native = .Recorded ∧ en.wanted = none ∧ (strict = true → en.aborted = none ∧ en.probe = none)
 
 theorem HasRecMode.toRecordedModeOK {en : nbe.Engine} (h : HasRecMode true en) :
     RecordedModeOK en :=
@@ -51,17 +51,17 @@ theorem HasRecMode.of_eq {strict : Bool} {en en' : nbe.Engine}
 
 theorem HasRecMode.restore_probe {strict : Bool} {en : nbe.Engine}
     (h : HasRecMode false en) {f : Option nbe.Failure} :
-    HasRecMode strict { en with probe := none, aborted := false, failure := f } :=
+    HasRecMode strict { en with probe := none, aborted := none, failure := f } :=
   ⟨h.1, h.2.1, fun _ => ⟨rfl, rfl⟩⟩
 
 theorem HasRecMode.restore_probe' {strict : Bool} {en : nbe.Engine}
     (h : HasRecMode false en) :
-    HasRecMode strict { en with probe := none, aborted := false } :=
+    HasRecMode strict { en with probe := none, aborted := none } :=
   ⟨h.1, h.2.1, fun _ => ⟨rfl, rfl⟩⟩
 
 /-- Exact preservation of `(native, wanted, aborted, probe)` across pure/external helpers. -/
 class RecModeFrame (α : Type) where
-  holds : nbe.Native → Option U32 → Bool → Option U32 → α → Prop
+  holds : nbe.Native → Option U32 → Option nbe.ProbeAbort → Option U32 → α → Prop
 
 instance (priority := low) recModeFrameDefault {α : Type} : RecModeFrame α where
   holds := fun _ _ _ _ _ => True
@@ -89,7 +89,7 @@ instance (priority := high) {α : Type} :
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global × nbe.SpineSearch × Option (nbe.V × nbe.V × U32) ×
-      Option U32 × Bool × Option nbe.Failure × α) where
+      Option U32 × Option nbe.ProbeAbort × Option nbe.Failure × α) where
   holds := fun nv₀ wn₀ ab₀ pr₀ p =>
     p.1 = nv₀ ∧ p.2.2.2.1 = wn₀ ∧ p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 = pr₀ ∧ p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 = ab₀
 
@@ -105,7 +105,7 @@ instance {α β : Type} [RecModeFrame α] [RecModeFrame β] : RecModeFrame (_roo
 /-! ### 2. Structural combinators -/
 
 theorem rec_bind {α β : Type} [RecModeFrame α] [RecModeFrame β]
-    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Bool} {pr₀ : Option U32}
+    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Option nbe.ProbeAbort} {pr₀ : Option U32}
     {m : Result α} {k : α → Result β} {r : β}
     (h : Aeneas.Std.bind m k = Result.ok r)
     (hm : ∀ a, m = Result.ok a → RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ a)
@@ -116,7 +116,7 @@ theorem rec_bind {α β : Type} [RecModeFrame α] [RecModeFrame β]
   exact hk a ha (hm a ha) hka
 
 theorem rec_bind_skip {α β : Type} [RecModeFrame β]
-    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Bool} {pr₀ : Option U32}
+    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Option nbe.ProbeAbort} {pr₀ : Option U32}
     {m : Result α} {k : α → Result β} {r : β}
     (h : Aeneas.Std.bind m k = Result.ok r)
     (hk : ∀ a, m = Result.ok a → k a = Result.ok r → RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ r) :
@@ -125,7 +125,7 @@ theorem rec_bind_skip {α β : Type} [RecModeFrame β]
   exact hk a ha hka
 
 theorem rec_ite {α : Type} [RecModeFrame α]
-    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Bool} {pr₀ : Option U32}
+    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Option nbe.ProbeAbort} {pr₀ : Option U32}
     {c : Prop} [Decidable c] {t e : Result α} {r : α}
     (h : (if c then t else e) = Result.ok r)
     (ht : c → t = Result.ok r → RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ r)
@@ -136,7 +136,7 @@ theorem rec_ite {α : Type} [RecModeFrame α]
   · simp only [hc, ↓reduceIte] at h; exact he hc h
 
 theorem rec_dite {α : Type} [RecModeFrame α]
-    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Bool} {pr₀ : Option U32}
+    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Option nbe.ProbeAbort} {pr₀ : Option U32}
     {c : Prop} [Decidable c] {t : c → Result α} {e : ¬ c → Result α} {r : α}
     (h : (if hc : c then t hc else e hc) = Result.ok r)
     (ht : ∀ hc : c, t hc = Result.ok r → RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ r)
@@ -147,26 +147,26 @@ theorem rec_dite {α : Type} [RecModeFrame α]
   · simp only [hc, ↓reduceDIte] at h; exact he hc h
 
 theorem rec_ok {α : Type} [RecModeFrame α]
-    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Bool} {pr₀ : Option U32}
+    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Option nbe.ProbeAbort} {pr₀ : Option U32}
     {v r : α} (h : Result.ok v = Result.ok r)
     (hv : RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ v) :
     RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ r := by
   cases Result.ok_injective h; exact hv
 
 theorem rec_fail {α : Type} [RecModeFrame α]
-    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Bool} {pr₀ : Option U32}
+    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Option nbe.ProbeAbort} {pr₀ : Option U32}
     {err : Aeneas.Std.Error} {r : α} (h : Result.fail err = Result.ok r) :
     RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ r :=
   absurd h (by simp)
 
 theorem rec_div {α : Type} [RecModeFrame α]
-    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Bool} {pr₀ : Option U32}
+    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Option nbe.ProbeAbort} {pr₀ : Option U32}
     {r : α} (h : Result.div = Result.ok r) :
     RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ r :=
   absurd h (by simp)
 
 theorem rec_uncurry {α β γ : Type} [RecModeFrame γ]
-    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Bool} {pr₀ : Option U32}
+    {nv₀ : nbe.Native} {wn₀ : Option U32} {ab₀ : Option nbe.ProbeAbort} {pr₀ : Option U32}
     {f : α → β → Result γ} {p : α × β} {r : γ}
     (h : Aeneas.Std.uncurry f p = Result.ok r)
     (hk : f p.1 p.2 = Result.ok r → RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ r) :
@@ -410,7 +410,7 @@ elab "derive_rec_mode " fnIdent:ident : command => liftTermElabM do
   let (fullTy, argCount, wfCount, fnParamNames) ←
     withLocalDeclD `nv₀ (mkConst ``nbe.Native) fun nv₀ =>
     withLocalDeclD `wn₀ (mkApp (mkConst ``Option (List.cons Level.zero List.nil)) (mkConst ``U32)) fun wn₀ =>
-    withLocalDeclD `ab₀ (mkConst ``Bool) fun ab₀ =>
+    withLocalDeclD `ab₀ (mkApp (mkConst ``Option (List.cons Level.zero List.nil)) (mkConst ``nbe.ProbeAbort)) fun ab₀ =>
     withLocalDeclD `pr₀ (mkApp (mkConst ``Option (List.cons Level.zero List.nil)) (mkConst ``U32)) fun pr₀ =>
       forallTelescope fnTy fun xs retTy => do
         let retTy ← whnfR retTy
@@ -425,7 +425,7 @@ elab "derive_rec_mode " fnIdent:ident : command => liftTermElabM do
             wfDecls := wfDecls.push (`hrm, ← mkAppM ``RecModeFrame.holds #[nv₀, wn₀, ab₀, pr₀, x])
           if fnName == ``nbe.Engine.complete_env_loop0 || fnName == ``nbe.Engine.wide_suffix_loop0 then
             if xNm == `o1 then wfDecls := wfDecls.push (`hw, ← mkEq x wn₀)
-            else if xNm == `b5 then wfDecls := wfDecls.push (`hab, ← mkEq x ab₀)
+            else if xNm == `o5 then wfDecls := wfDecls.push (`hab, ← mkEq x ab₀)
             else if xNm == `o4 then wfDecls := wfDecls.push (`hpr, ← mkEq x pr₀)
         let fullBody ←
           withLocalDeclD `r rTy fun r =>
@@ -572,7 +572,7 @@ derive_rec_mode Kernel.nbe.Engine.complete_env_loop1
 derive_rec_mode Kernel.nbe.Engine.complete_env
 
 theorem nbe.Engine.exact_vars.rec_mode
-    (nv₀ : nbe.Native) (wn₀ : Option U32) (ab₀ : Bool) (pr₀ : Option U32)
+    (nv₀ : nbe.Native) (wn₀ : Option U32) (ab₀ : Option nbe.ProbeAbort) (pr₀ : Option U32)
     (self : nbe.Engine) (e : U32) (speculative : Bool) (out : nbe.Engine)
     (hself : RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ self)
     (h : nbe.Engine.exact_vars self e speculative = Result.ok out) :
@@ -675,7 +675,7 @@ private noncomputable def sameOpaqueRecBody (en0 : nbe.Engine) (x y : nbe.V)
   | _ => Result.ok (false, en0)
 
 private theorem same_opaque_rec_body_holds
-    (nv₀ : nbe.Native) (wn₀ : Option U32) (ab₀ : Bool) (pr₀ : Option U32)
+    (nv₀ : nbe.Native) (wn₀ : Option U32) (ab₀ : Option nbe.ProbeAbort) (pr₀ : Option U32)
     (en0 : nbe.Engine) (x y : nbe.V)
     (recCall : nbe.V → nbe.V → Result (Bool × nbe.Engine)) (v6 v8 : nbe.Val) (r : Bool × nbe.Engine)
     (hen0 : RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ en0)
@@ -724,7 +724,7 @@ private theorem same_opaque_rec_body_holds
   | _ => cases Result.ok_injective h; exact ⟨trivial, hen0⟩
 
 private theorem same_opaque_atom_loop_rec_mode
-    (nv₀ : nbe.Native) (wn₀ : Option U32) (ab₀ : Bool) (pr₀ : Option U32)
+    (nv₀ : nbe.Native) (wn₀ : Option U32) (ab₀ : Option nbe.ProbeAbort) (pr₀ : Option U32)
     (self : nbe.Engine) (t : term.Terms) (e : env.Environment) (c : synthetic.Context)
     (s : nbe.Store) (v : alloc.vec.Vec U32) (v1 : alloc.vec.Vec (U32 × Option U32))
     (v2 : alloc.vec.Vec (U32 × U32)) (t1 t2 : table.Table nbe.V)
@@ -738,7 +738,7 @@ private theorem same_opaque_atom_loop_rec_mode
     (hm1 : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (hm2 : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global)
     (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
-    (o3 : Option U32) (b4 : Bool) (o4 : Option nbe.Failure) :
+    (o3 : Option U32) (b4 : Option nbe.ProbeAbort) (o4 : Option nbe.Failure) :
     ∀ (x y : nbe.V) (r : Bool × nbe.Engine),
       n = nv₀ → o1 = wn₀ → b4 = ab₀ → o3 = pr₀ →
       nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3
@@ -772,7 +772,7 @@ private theorem same_opaque_atom_loop_rec_mode
       (fun sx sy hr => ih sx sy r hn hw hab hpr hr) h4
 
 theorem nbe.Engine.same_opaque_atom.rec_mode
-    (nv₀ : nbe.Native) (wn₀ : Option U32) (ab₀ : Bool) (pr₀ : Option U32)
+    (nv₀ : nbe.Native) (wn₀ : Option U32) (ab₀ : Option nbe.ProbeAbort) (pr₀ : Option U32)
     (self : nbe.Engine) (x y : nbe.V) (r : Bool × nbe.Engine)
     (hself : RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ self)
     (h : nbe.Engine.same_opaque_atom self x y = Result.ok r) :
@@ -812,7 +812,6 @@ derive_rec_mode Kernel.nbe.Engine.infer_compound_loop1_loop1_loop1
 derive_rec_mode Kernel.nbe.Engine.infer_compound_loop1_loop2_loop0
 derive_rec_mode Kernel.nbe.Engine.infer_compound_loop1_loop2_loop1
 derive_rec_mode Kernel.nbe.Engine.nat_predecessor
-derive_rec_mode Kernel.nbe.Engine.native_count
 derive_rec_mode Kernel.nbe.Engine.oversized_nat
 derive_rec_mode Kernel.nbe.Engine.neutral_proj
 derive_rec_mode Kernel.nbe.Engine.projection_error

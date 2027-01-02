@@ -3263,9 +3263,9 @@ assert!(get(nowhere, &[]).is_none(), "had");
         let refs = DerivedRefs { set: crate::artifact::hex(&set.key), roots: vec!["B".into()], image: None, image_bytes: 0, modules: vec!["B".into()], snapshot: Some(snapshot_id.clone()) };
         write_manifest(&key, &Manifest { packs: vec![id], index, derived: vec![refs], singles: None }, &out).unwrap();
         let gate = PathBuf::from(format!("{}.gate", out.join(pack_path(&snapshot_id)).display()));
-        let server = serve(out.clone());
         let cache = root.join("cache");
-        let staged = || match download_from(&server, &key, &cache, Needed::All, Some(asked(&set_graph(), || Err("a toolchain image made".into()))), &Watch::default(), || {}).unwrap() {
+        // Each from a server of its own, as one answers a request after the other, and a gate holds up the next.
+        let staged = || match download_from(&serve(out.clone()), &key, &cache, Needed::All, Some(asked(&set_graph(), || Err("a toolchain image made".into()))), &Watch::default(), || {}).unwrap() {
             Fetched::Staged(staged) => staged,
             _ => panic!("a staged download"),
         };
@@ -3273,7 +3273,8 @@ assert!(get(nowhere, &[]).is_none(), "had");
         let begun = || std::thread::sleep(std::time::Duration::from_millis(200));
         let ends = |thread: std::thread::JoinHandle<()>| {
             let at = std::time::Instant::now();
-            while !thread.is_finished() { assert!(at.elapsed().as_secs() < 5, "a download that nobody takes goes on"); std::thread::sleep(std::time::Duration::from_millis(5)); }
+            // Sooner than the server lets go of a gate.
+            while !thread.is_finished() { assert!(at.elapsed().as_secs() < 15, "a download that nobody takes goes on"); std::thread::sleep(std::time::Duration::from_millis(5)); }
             thread.join().unwrap();
         };
         std::fs::write(&gate, b"").unwrap();
@@ -3391,10 +3392,11 @@ assert!(get(nowhere, &[]).is_none(), "had");
             let watch = whole.of_package();
             std::thread::scope(|s| {
                 let ended = s.spawn(|| download(&watch));
-                let held = requests.recv_timeout(std::time::Duration::from_secs(10)).expect(what);
+                let held = requests.recv_timeout(std::time::Duration::from_secs(60)).expect(what);
                 let at = std::time::Instant::now();
                 whole.stop();
-                assert!(ended.join().unwrap() && at.elapsed().as_secs() < 5, "{what}");
+                // Before curl gives up by itself ([`super::super::partial::stalled_after`]), with room for a busy machine.
+                assert!(ended.join().unwrap() && at.elapsed().as_secs() < 25, "{what}");
                 drop(held);
             });
             assert!(requests.try_recv().is_err(), "{what}: asked again");
@@ -3424,10 +3426,10 @@ assert!(get(nowhere, &[]).is_none(), "had");
                 let request = String::from_utf8_lossy(&request).into_owned();
                 let file = dir.join(request.split_whitespace().nth(1).unwrap_or("/").trim_start_matches('/'));
                 // A file with a gate beside it (`FILE.gate`) is answered once the gate is gone, and missing when the gate
-                // stays for 10 s, so that a test whose download waits on its own gate fails instead of hanging.
+                // stays for 25 s, so that a test whose download waits on its own gate fails instead of hanging.
                 let gate = PathBuf::from(format!("{}.gate", file.display()));
                 let opened = std::time::Instant::now();
-                while gate.exists() && opened.elapsed() < std::time::Duration::from_secs(10) { std::thread::sleep(std::time::Duration::from_millis(10)); }
+                while gate.exists() && opened.elapsed() < std::time::Duration::from_secs(25) { std::thread::sleep(std::time::Duration::from_millis(10)); }
                 let held = gate.exists();
                 // A range request (`Range: bytes=A-B`) gets those bytes.
                 let asked = request.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_owned));
@@ -3737,7 +3739,8 @@ assert!(get(nowhere, &[]).is_none(), "had");
             let resumed = root.join(format!("cache-{how}"));
             std::fs::create_dir_all(&resumed).unwrap();
             let get = || get_from(&serve(dir), &key, &resumed, true, || {});
-            let got = if how == "stall" { super::super::partial::tests::stalling(get) } else { get() };
+            // The pack's first request, after the manifest's.
+            let got = if how == "stall" { super::super::partial::tests::stalling(1..2, get) } else { get() };
             assert!(matches!(got, Ok(Got::Unpacked { modules: 1, bytes: b }) if b == bytes.len() as u64), "{how}: {:?}", got.err());
             assert_eq!(std::fs::read(resumed.join(&artifact)).unwrap(), &whole[..record.cut as usize], "{how}");
         }

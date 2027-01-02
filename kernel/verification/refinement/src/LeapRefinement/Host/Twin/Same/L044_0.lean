@@ -13,7 +13,12 @@ public import LeapRefinement.Host.Twin.Same.L004_5
 public import LeapRefinement.Host.Twin.Same.L005_5
 public import LeapRefinement.Host.Twin.Same.L006_4
 public import LeapRefinement.Host.Twin.Same.L007_0
+public import LeapRefinement.Host.Twin.Same.L009_0
+public import LeapRefinement.Host.Twin.Same.L014_0
 public import LeapRefinement.Host.Twin.Same.L016_2
+public import LeapRefinement.Host.Twin.Same.L022_1
+public import LeapRefinement.Host.Twin.Same.L023_0
+public import LeapRefinement.Host.Twin.Same.L026_1
 public import LeapRefinement.Host.Twin.Same.L032_0
 public import LeapRefinement.Host.Twin.Same.L043_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -21,7 +26,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L044_0 Kernel.inductive.add_typed
+derive_same_for LeapRefinement.Host.Twin.Bodies.L044_0 Kernel.declaration.Input.declare_inner
 derive_same_for LeapRefinement.Host.Twin.Bodies.L044_0 Kernel.parse.query.Input.query_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L044_0 Kernel.parse.transaction.Input.checkpoint
 derive_same_for LeapRefinement.Host.Twin.Bodies.L044_0 Kernel.parse.transaction.Input.commit_checkpoint

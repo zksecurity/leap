@@ -3075,3 +3075,9 @@ fn a_macro_that_declines_is_asked_once() {
 fn declarations_of_each_kind_are_stocks() {
     check_project(&[("CompPoly", include_str!("../fixtures/elaboration_cases.lean"))]);
 }
+
+/// `AbstractNestedProofs` does not abstract `Lean.Grind.nestedProof` wrappers, matching stock's `_proof_N` numbering.
+#[test]
+fn grind_nested_proof_not_abstracted() {
+    check_project(&[("Aeneas", include_str!("../fixtures/nested_proof_grind.lean"))]);
+}

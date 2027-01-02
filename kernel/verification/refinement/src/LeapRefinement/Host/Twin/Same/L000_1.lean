@@ -14,11 +14,11 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L000_1 Kernel.env.Environment.pu
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_1 Kernel.env.Environment.record_new_name
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_1 Kernel.env.Environment.recursor_family
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_1 Kernel.env.Environment.replace_view_declaration
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_1 Kernel.env.Environment.rewind_package_names_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_1 Kernel.env.Environment.rollback_transaction
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_1 Kernel.env.Environment.save_decls
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_1 Kernel.env.Environment.snapshot_for_checking
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_1 Kernel.env.Environment.trim_pass
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_1 Kernel.env.Environment.unknown_constant
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_1 Kernel.env.format_num_display
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_1 Kernel.env.format_str_display
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L000_1

@@ -606,10 +606,10 @@ mod tests {
         elab.branch_realized.clear();
         let mark = elab.realized_undo.len();
         elab.note_realized(n);
-        elab.restore_async_views(mark);
+        elab.restore_async_views(mark, &[n].into_iter().collect());
         assert!(elab.command.main_projections.contains(&n));
         assert!(!elab.branch_realized.contains(&n));
-        elab.restore_async_views(0);
+        elab.restore_async_views(0, &[n].into_iter().collect());
         assert!(!elab.command.main_projections.contains(&n));
     }
 

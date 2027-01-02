@@ -1,6 +1,7 @@
 //! A mapped dependency index with hash fingerprints in the unused bits of each term ID.
 #![forbid(unsafe_code)]
 use super::{Info, replace_with};
+use crate::build::output::{cache_failure, skip_cache_writes};
 use crate::expr;
 use memmap2::Mmap;
 use std::fs::File;
@@ -50,10 +51,12 @@ fn load_cached(dir: &Path, nodes: usize, cache: &Path) -> (&'static [Info], &'st
     header[SOURCE..SOURCE + 2].copy_from_slice(&(source.len() as u16).to_le_bytes());
     header[SOURCE + 2..][..source.len()].copy_from_slice(source);
     let path = cache.join(format!("{}.bin", blake3::hash(&header)));
-    let index = cached(&path, &header, table_meta.len() + nodes as u64 * 2).expect("read dependency term index").unwrap_or_else(|| {
-        std::fs::create_dir_all(cache).expect("create dependency term index cache");
-        // Each snapshot a build or test run makes and removes would otherwise leave its index (hundreds of MB) behind.
-        sweep(cache).expect("remove dependency term indexes of removed snapshots");
+    let split = |index: Mmap| {
+        let (table, properties) = Box::leak(Box::new(index))[HEADER..].split_at(table_meta.len() as usize);
+        (bytemuck::cast_slice(table), bytemuck::cast_slice(properties))
+    };
+    // One that can't be read is made again.
+    let (table, properties) = cached(&path, &header, table_meta.len() + nodes as u64 * 2).ok().flatten().map(split).unwrap_or_else(|| {
         let raw = mapped(&table_file).expect("map dependency term table");
         let raw: &[u32] = bytemuck::cast_slice(&raw);
         let infos = mapped(&info_file).expect("map dependency term info");
@@ -70,25 +73,28 @@ fn load_cached(dir: &Path, nodes: usize, cache: &Path) -> (&'static [Info], &'st
         let encoded = expr::encode_index(raw, info);
         assert_eq!(info_id, lean_rt::region::file_identity(&info_file.metadata().expect("info.bin identity")), "dependency term info changed while indexing");
         assert_eq!(table_id, lean_rt::region::file_identity(&table_file.metadata().expect("table.bin identity")), "dependency term table changed while indexing");
-        replace_with(&path, |out| {
+        // Ordinary traversals need only the flags and binder range, not the hash. A sentinel
+        // refers to the full word in info.bin for expressions with a large binder range.
+        let properties = |infos: &[Info]| infos.iter().map(|i| u16::try_from(i.data).unwrap_or(u16::MAX)).collect::<Vec<u16>>();
+        let write = || replace_with(&path, |out| {
             out.write_all(&header)?;
             out.write_all(bytemuck::cast_slice(&encoded))?;
-            // Ordinary traversals need only the flags and binder range, not the hash. A sentinel
-            // refers to the full word in info.bin for expressions with a large binder range.
-            let mut properties = Vec::with_capacity(8192);
-            for chunk in info.chunks(8192) {
-                properties.clear();
-                properties.extend(chunk.iter().map(|i| u16::try_from(i.data).unwrap_or(u16::MAX)));
-                out.write_all(bytemuck::cast_slice(&properties))?;
-            }
+            for chunk in info.chunks(8192) { out.write_all(bytemuck::cast_slice(&properties(chunk)))?; }
             // Map the file we wrote before publication. Concurrent builders can publish this key independently.
             mapped(out)
-        }).expect("publish dependency term index")
+        });
+        // Each snapshot a build or test run makes and removes would otherwise leave its index (hundreds of MB) behind.
+        let _ = sweep(cache);
+        let written = if skip_cache_writes() { None } else {
+            std::fs::create_dir_all(cache).and_then(|()| write()).map_err(|e| cache_failure(&path, e)).ok()
+        };
+        match written {
+            Some(index) => split(index),
+            None => (Vec::leak(encoded), Vec::leak(properties(info))),
+        }
     });
     let infos = Box::leak(Box::new(mapped(&info_file).expect("map full term info")));
-    let index = Box::leak(Box::new(index));
-    let (table, properties) = index[HEADER..].split_at(table_meta.len() as usize);
-    (&bytemuck::cast_slice(infos)[..nodes], bytemuck::cast_slice(table), bytemuck::cast_slice(properties))
+    (&bytemuck::cast_slice(infos)[..nodes], table, properties)
 }
 
 fn cached(path: &Path, expected: &[u8; HEADER], payload_bytes: u64) -> std::io::Result<Option<Mmap>> {

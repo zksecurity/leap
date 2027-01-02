@@ -189,14 +189,7 @@ impl<C: Core> Elab<C> {
         let name = c.name;
         // A realization already committed on the current module's main branch keeps its main-branch
         // export view (`asyncConstsMap.public` shadows `allRealizations` in Lean).
-        let existing_main_export = if self.async_proof.is_some() && !self.command.dropped_realized.contains(&name) && !self.command.async_realized.contains(&name) {
-            self.m.loaded_copy(name).and_then(|i| {
-                let modules = self.m.engine().modules.as_ref()?;
-                modules.exported_form(modules.current?, i)
-            })
-        } else {
-            None
-        };
+        let existing_main_export = if self.async_proof.is_some() { self.main_branch_export(name) } else { None };
         let exported = existing_main_export.unwrap_or(exported);
         // Our own modules' realizations are identical; a stock stand-in's is taken when ours equals it up to
         // binder names (a measurement on stand-ins).
@@ -304,23 +297,31 @@ impl<C: Core> Elab<C> {
             && self.m.proof_realization(n, false).is_some()
     }
 
+    /// The form in which the module's main branch exports the realization `n`: none if that branch lacks it, as it does
+    /// what only a proof realized, what a restore took back and what a discarded command left memoized.
+    fn main_branch_export(&mut self, n: Name) -> Option<Exported> {
+        if self.command.dropped_realized.contains(&n) || self.command.async_realized.contains(&n)
+            || (self.command.held_realizations.contains_key(&n) && !self.branch_realized.contains(&n))
+        {
+            return None;
+        }
+        let at = self.m.loaded_copy(n)?;
+        let modules = self.m.engine().modules.as_ref()?;
+        modules.exported_form(modules.current?, at)
+    }
+
     /// `n` realized on the current branch.
     pub(in crate::elab) fn note_realized(&mut self, n: Name) {
         if self.in_imported_realization {
             self.realization_local_consts.insert(n);
         }
+        let on_main = self.main_branch_export(n).is_some();
         self.command.dropped_realized.remove(&n);
         let old = (self.branch_realized.contains(&n), self.command.async_realized.contains(&n));
         let mut export = None;
         let mut added_projection = false;
         self.branch_realized.insert(n);
         if self.async_proof.is_some() {
-            let on_main = !self.command.dropped_realized.contains(&n)
-                && !self.command.async_realized.contains(&n)
-                && self.m.loaded_copy(n).and_then(|i| {
-                    let modules = self.m.engine().modules.as_ref()?;
-                    modules.exported_form(modules.current?, i)
-                }).is_some();
             if !on_main {
                 self.command.async_realized.insert(n);
             }
@@ -354,10 +355,10 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// Returning the command's original environment drops its main-branch view of theorems
-    /// already realized in asynchronous proofs. Their original installations stay visible.
-    pub(super) fn restore_async_views(&mut self, mark: usize) {
-        for undo in self.realized_undo.iter().skip(mark).rev() {
+    /// The command left the environments in which it asked for `left`: the main branch's view of those that
+    /// asynchronous proofs had realized goes with them. Their original installations stay visible.
+    pub(super) fn restore_async_views(&mut self, mark: usize, left: &rustc_hash::FxHashSet<Name>) {
+        for undo in self.realized_undo.iter().skip(mark).rev().filter(|undo| left.contains(&undo.name)) {
             let n = undo.name;
             // The main branch may have read the pending proof in an
             // earlier command. Only the request that created its public

@@ -6,7 +6,7 @@ use super::{Ctx, Delayed, MVarDecl, Meta, diagnostic_state::{Bindings, History a
 pub(crate) use super::diagnostic_state::Variable as Reference;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
-use std::{collections::BTreeSet, rc::Rc};
+use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};
 
 pub(crate) fn reachable<C: Core>(
     m: &mut C, roots: Vec<Expr>, fresh: &[u32], include: impl Fn(u32) -> bool,
@@ -119,46 +119,66 @@ impl TacticVersion {
             exprs: m.mvars.len() as u32, levels: m.lmvars.len() as u32 }
     }
 
-    /// The bindings of this version that `roots` and `locals` reach, with those that the versions `history` projected
-    /// before it reached: what a version adds to the one before is all there is to do for it.
-    pub(crate) fn project(&self, m: &mut Meta, history: &mut History, roots: Vec<Expr>, locals: &[Ctx]) -> TacticVariables {
+    /// Bring `history` to this version: the bindings that `roots` and `locals` reach in it, with those that the versions
+    /// before it reached. What changed in them is all there is to do for a version, and all it returns.
+    pub(crate) fn project(&self, m: &mut Meta, history: &mut History, roots: &[Expr], locals: &[Ctx]) -> TacticChanges {
         let History { versions, dependencies, reached } = history;
-        if reached.as_ref().is_none_or(|r| r.owner != self.owner || r.root_state_id != m.root_state_id() || r.foreign_use) {
-            *reached = Some(Reached::new(m, self.owner));
+        let (mut current, mut changes) = match reached.take() {
+            Some(known) if known.owner == self.owner && known.root_state_id == m.root_state_id() && !known.foreign_use => (known, Changes::default()),
+            known => Reached::after(m, self, known, Changes::default()),
+        };
+        current.move_to(self, m, versions, dependencies, &mut changes);
+        if current.foreign_use {
+            (current, changes) = Reached::after(m, self, Some(current), changes);
+            current.move_to(self, m, versions, dependencies, &mut changes);
         }
-        let reached = reached.as_mut().expect("the reached variables");
-        reached.move_to(self, m, versions, dependencies);
-        if reached.foreign_use {
-            *reached = Reached::new(m, self.owner);
-            reached.move_to(self, m, versions, dependencies);
-        }
-        for e in roots {
-            reached.walk.term(dependencies, m, e);
+        for &e in roots {
+            current.walk.term(dependencies, m, e);
         }
         for &c in locals {
-            reached.walk.local(dependencies, m, c);
+            current.walk.local(dependencies, m, c);
         }
-        if !reached.walk.pending.is_empty() {
+        if !current.walk.pending.is_empty() {
             let indexed = self.version.indexed(m, versions);
-            reached.read_pending(self, m, &indexed, dependencies);
+            current.read_pending(self, m, &indexed, dependencies, &mut changes);
         }
-        TacticVariables {
+        let changes = TacticChanges {
             depth: self.depth, level_assign_depth: self.level_assign_depth,
-            exprs: reached.exprs.clone(), levels: reached.levels.clone(), fvar_assignments: reached.fvar_assignments.clone(),
-        }
+            exprs: differences(changes.exprs, |i| current.exprs.get(i).cloned()),
+            levels: differences(changes.levels, |i| current.levels.get(i).copied()),
+            fvar_assignments: differences(changes.fvar_assignments, |i| current.fvar_assignments.get(i).copied()),
+        };
+        *reached = Some(current);
+        changes
     }
 }
 
-/// The bindings of a tactic state, in persistent maps: those of states projected one after the other share all that is
-/// equal in them, so that comparing two costs what differs.
-#[derive(Default, Clone)]
-pub(crate) struct TacticVariables {
+/// A variable with its bindings in the last state and in this one.
+pub(crate) type Difference<T> = (u32, Option<T>, Option<T>);
+
+/// What is different in a tactic state from the one projected before it, in the order of the variables.
+#[derive(Default)]
+pub(crate) struct TacticChanges {
     pub depth: u32,
     pub level_assign_depth: u32,
-    pub exprs: im::OrdMap<u32, Rc<ExprBinding>>,
-    pub levels: im::OrdMap<u32, LevelBinding>,
-    /// The declaration's assignments that mention local variables, whether or not anything reaches them.
-    pub fvar_assignments: im::OrdMap<u32, Expr>,
+    pub exprs: Vec<Difference<Rc<ExprBinding>>>,
+    pub levels: Vec<Difference<LevelBinding>>,
+    /// The declaration's assignments that mention local variables, of the metavariables that nothing reaches.
+    pub fvar_assignments: Vec<Difference<Expr>>,
+}
+
+/// The bindings that were replaced on the way to a state, a variable's first one before the later ones.
+#[derive(Default)]
+struct Changes {
+    exprs: Vec<(u32, Option<Rc<ExprBinding>>)>,
+    levels: Vec<(u32, Option<LevelBinding>)>,
+    fvar_assignments: Vec<(u32, Option<Expr>)>,
+}
+
+fn differences<T: PartialEq>(mut replaced: Vec<(u32, Option<T>)>, now: impl Fn(&u32) -> Option<T>) -> Vec<Difference<T>> {
+    replaced.sort_by_key(|change| change.0);
+    replaced.dedup_by_key(|change| change.0);
+    replaced.into_iter().map(|(i, old)| { let new = now(&i); (i, old, new) }).filter(|(_, old, new)| old != new).collect()
 }
 
 /// A metavariable's declaration, assignment and delayed assignment.
@@ -184,7 +204,7 @@ pub(crate) struct History {
 }
 
 impl History {
-    /// Forget what earlier versions reached: the next one has only what its own roots reach.
+    /// Forget what earlier versions reached: the next one has only what its own roots reach, and returns all of it.
     pub(crate) fn restart(&mut self) {
         self.reached = None;
     }
@@ -204,12 +224,13 @@ struct Reached {
     owner: usize,
     root_state_id: u64,
     version: Version,
-    exprs: im::OrdMap<u32, Rc<ExprBinding>>,
-    levels: im::OrdMap<u32, LevelBinding>,
+    exprs: BTreeMap<u32, Rc<ExprBinding>>,
+    levels: BTreeMap<u32, LevelBinding>,
     /// The unused-variables linter reads `ti.mctxAfter.eAssignment` across all tactic states, including assignments from
-    /// implicit arguments in the declaration header that no tactic goal reaches. A forwarded declaration starts a fresh
-    /// Meta state in Lean: these are its own alone, while roots can still refer to the caller's variables.
-    fvar_assignments: im::OrdMap<u32, Expr>,
+    /// implicit arguments in the declaration header that no tactic goal reaches: these, as `exprs` has the others. A
+    /// forwarded declaration starts a fresh Meta state in Lean: these are its own alone, while roots can still refer to
+    /// the caller's variables.
+    fvar_assignments: FxHashMap<u32, Expr>,
     /// Reached variables that the last version does not have yet.
     later: (BTreeSet<u32>, BTreeSet<u32>),
     walk: ReferenceWalk,
@@ -223,31 +244,40 @@ struct Reached {
 }
 
 impl Reached {
-    /// Nothing reached yet, at the engine's current state.
-    fn new(m: &mut Meta, owner: usize) -> Self {
+    /// Nothing reached yet, at the engine's current state, for a first move to `version`; what `known` had is gone.
+    fn after(m: &mut Meta, to: &TacticVersion, known: Option<Self>, mut changes: Changes) -> (Self, Changes) {
+        if let Some(known) = known {
+            changes.exprs.extend(known.exprs.into_iter().map(|(i, b)| (i, Some(b))));
+            changes.levels.extend(known.levels.into_iter().map(|(i, b)| (i, Some(b))));
+            changes.fvar_assignments.extend(known.fvar_assignments.into_iter().map(|(i, e)| (i, Some(e))));
+        }
+        let owner = to.owner;
         let trail = m.trail.len();
         let version = m.diagnostic_versions.capture(trail);
         let start = m.tactic_start(owner);
-        let fvar_assignments = m.massign.iter().enumerate().skip(start as usize).filter_map(|(i, &value)| {
+        let fvar_assignments: FxHashMap<u32, Expr> = m.massign.iter().enumerate().take(to.exprs as usize).skip(start as usize).filter_map(|(i, &value)| {
             let i = i as u32;
             value.filter(|&e| m.st.ex.has_fvar(e) && m.tactic_owns(owner, i)).map(|e| (i, e))
         }).collect();
-        Self {
+        changes.fvar_assignments.extend(fvar_assignments.keys().map(|&i| (i, None)));
+        (Self {
             owner, root_state_id: m.root_state_id(), version, fvar_assignments,
             exprs: Default::default(), levels: Default::default(), later: Default::default(), walk: Default::default(), foreign_use: false,
             #[cfg(test)]
             reads: 0,
-        }
+        }, changes)
     }
 
     /// Continue at version `to`.
-    fn move_to(&mut self, to: &TacticVersion, m: &Meta, versions: &mut VersionHistory, dependencies: &mut Dependencies) {
-        while let Some(&(i, _)) = self.exprs.get_max() && i >= to.exprs {
-            self.exprs.remove(&i);
+    fn move_to(&mut self, to: &TacticVersion, m: &Meta, versions: &mut VersionHistory, dependencies: &mut Dependencies, changes: &mut Changes) {
+        while let Some(last) = self.exprs.last_entry() && *last.key() >= to.exprs {
+            let (i, old) = last.remove_entry();
+            changes.exprs.push((i, Some(old)));
             self.later.0.insert(i);
         }
-        while let Some(&(i, _)) = self.levels.get_max() && i >= to.levels {
-            self.levels.remove(&i);
+        while let Some(last) = self.levels.last_entry() && *last.key() >= to.levels {
+            let (i, old) = last.remove_entry();
+            changes.levels.push((i, Some(old)));
             self.later.1.insert(i);
         }
         while let Some(&i) = self.later.0.first() && i < to.exprs {
@@ -258,49 +288,54 @@ impl Reached {
             self.later.1.pop_first();
             self.walk.pending.push(Variable::Level(i));
         }
+        if self.version == to.version { return; }
         let written = self.version.written_between(&to.version, m);
         self.version = to.version.clone();
         if written.is_empty() && self.walk.pending.is_empty() { return; }
         let indexed = to.version.indexed(m, versions);
         for variable in written {
             match variable {
-                Variable::Expr(i) => {
-                    let owned = m.tactic_owns(self.owner, i);
-                    let value = if self.exprs.contains_key(&i) {
-                        self.read_expr(i, m, &indexed, dependencies)
-                    } else if owned {
-                        indexed.assignment(m, i)
-                    } else { None };
-                    if !owned { continue; }
-                    match value.filter(|&e| m.st.ex.has_fvar(e)) {
-                        Some(e) => if self.fvar_assignments.get(&i) != Some(&e) { self.fvar_assignments.insert(i, e); },
-                        None => if self.fvar_assignments.contains_key(&i) { self.fvar_assignments.remove(&i); },
-                    }
+                Variable::Expr(i) if self.exprs.contains_key(&i) => self.read_expr(i, m, &indexed, dependencies, changes),
+                // Not assigned yet at `to`.
+                Variable::Expr(i) if i >= to.exprs => self.use_locals(i, None, changes),
+                Variable::Expr(i) if m.tactic_owns(self.owner, i) => {
+                    let value = indexed.assignment(m, i).filter(|&e| m.st.ex.has_fvar(e));
+                    self.use_locals(i, value, changes);
                 }
-                Variable::Level(i) => if self.levels.contains_key(&i) { self.read_level(i, m, &indexed, dependencies); },
+                Variable::Expr(_) => {}
+                Variable::Level(i) => if self.levels.contains_key(&i) { self.read_level(i, m, &indexed, dependencies, changes); },
             }
         }
-        self.read_pending(to, m, &indexed, dependencies);
+        self.read_pending(to, m, &indexed, dependencies, changes);
     }
 
-    fn read_pending(&mut self, at: &TacticVersion, m: &Meta, indexed: &Indexed<'_>, dependencies: &mut Dependencies) {
+    /// Set the assignment with local variables of metavariable `i`, which nothing reaches.
+    fn use_locals(&mut self, i: u32, value: Option<Expr>, changes: &mut Changes) {
+        let old = match value {
+            Some(e) => self.fvar_assignments.insert(i, e),
+            None => self.fvar_assignments.remove(&i),
+        };
+        if old != value { changes.fvar_assignments.push((i, old)); }
+    }
+
+    fn read_pending(&mut self, at: &TacticVersion, m: &Meta, indexed: &Indexed<'_>, dependencies: &mut Dependencies, changes: &mut Changes) {
         while let Some(variable) = self.walk.pending.pop() {
             match variable {
-                Variable::Expr(i) if i < at.exprs => { self.read_expr(i, m, indexed, dependencies); }
-                Variable::Level(i) if i < at.levels => self.read_level(i, m, indexed, dependencies),
+                Variable::Expr(i) if i < at.exprs => self.read_expr(i, m, indexed, dependencies, changes),
+                Variable::Level(i) if i < at.levels => self.read_level(i, m, indexed, dependencies, changes),
                 Variable::Expr(i) => { self.later.0.insert(i); }
                 Variable::Level(i) => { self.later.1.insert(i); }
             }
         }
     }
 
-    /// Take in the binding of metavariable `i`, and what it mentions; its assignment.
-    fn read_expr(&mut self, i: u32, m: &Meta, indexed: &Indexed<'_>, dependencies: &mut Dependencies) -> Option<Expr> {
+    /// Take in the binding of metavariable `i`, and what it mentions.
+    fn read_expr(&mut self, i: u32, m: &Meta, indexed: &Indexed<'_>, dependencies: &mut Dependencies, changes: &mut Changes) {
         #[cfg(test)]
         { self.reads += 1; }
         let (decl, value, delayed) = indexed.expr(m, i);
         let binding = ExprBinding { decl, value, delayed };
-        if self.exprs.get(&i).is_some_and(|known| **known == binding) { return value; }
+        if self.exprs.get(&i).is_some_and(|known| **known == binding) { return; }
         self.foreign_use |= value.is_some_and(|e| m.st.ex.has_fvar(e)) && !m.tactic_owns(self.owner, i);
         if binding.decl.declared() {
             self.walk.term(dependencies, m, binding.decl.ty);
@@ -308,17 +343,18 @@ impl Reached {
         }
         if let Some(e) = value { self.walk.term(dependencies, m, e); }
         if let Some(d) = &binding.delayed { self.walk.push(Variable::Expr(d.pending)); }
-        self.exprs.insert(i, Rc::new(binding));
-        value
+        let old = self.exprs.insert(i, Rc::new(binding));
+        if old.is_none() { self.use_locals(i, None, changes); }
+        changes.exprs.push((i, old));
     }
 
     /// Take in the binding of universe metavariable `i`, and what it mentions.
-    fn read_level(&mut self, i: u32, m: &Meta, indexed: &Indexed<'_>, dependencies: &mut Dependencies) {
+    fn read_level(&mut self, i: u32, m: &Meta, indexed: &Indexed<'_>, dependencies: &mut Dependencies, changes: &mut Changes) {
         let (depth, value) = indexed.level(m, i);
         let binding = LevelBinding { depth, value };
         if self.levels.get(&i) == Some(&binding) { return; }
         if let Some(l) = value { self.walk.extend(dependencies.level(m, l)); }
-        self.levels.insert(i, binding);
+        changes.levels.push((i, self.levels.insert(i, binding)));
     }
 }
 
@@ -580,6 +616,39 @@ impl super::Meta {
 
 #[cfg(test)]
 mod tests {
+    /// The bindings that a history has after a projection.
+    #[derive(Default, Clone, PartialEq, Debug)]
+    struct State {
+        exprs: BTreeMap<u32, Rc<ExprBinding>>,
+        levels: BTreeMap<u32, LevelBinding>,
+        fvar_assignments: BTreeMap<u32, Expr>,
+    }
+
+    impl State {
+        fn of(history: &History) -> Self {
+            let known = history.reached.as_ref().unwrap();
+            let fvar_assignments = known.fvar_assignments.iter().map(|(&i, &e)| (i, e)).collect();
+            Self { exprs: known.exprs.clone(), levels: known.levels.clone(), fvar_assignments }
+        }
+
+        fn change(&mut self, changes: TacticChanges) {
+            fn apply<T: PartialEq + std::fmt::Debug>(state: &mut BTreeMap<u32, T>, changes: Vec<Difference<T>>) {
+                for (i, old, new) in changes {
+                    assert_ne!(old, new);
+                    assert_eq!(match new { Some(new) => state.insert(i, new), None => state.remove(&i) }, old, "variable {i}");
+                }
+            }
+            apply(&mut self.exprs, changes.exprs);
+            apply(&mut self.levels, changes.levels);
+            apply(&mut self.fvar_assignments, changes.fvar_assignments);
+        }
+    }
+
+    fn state(version: &TacticVersion, m: &mut Meta, history: &mut History, roots: &[Expr]) -> State {
+        version.project(m, history, roots, &[]);
+        State::of(history)
+    }
+
     #[test]
     fn resumed_tactics_exclude_nested_assignments_even_after_rollback() {
         let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
@@ -602,7 +671,7 @@ mod tests {
         let resumed = TacticVersion::capture(&mut m);
         let mut history = History::default();
         let ids = |m: &mut Meta, history: &mut History, v: &TacticVersion| {
-            v.project(m, history, vec![], &[]).fvar_assignments.keys().copied().collect::<Vec<_>>()
+            state(v, m, history, &[]).fvar_assignments.keys().copied().collect::<Vec<_>>()
         };
         assert_eq!(ids(&mut m, &mut history, &resumed), vec![first, last]);
         m.restore(branch);
@@ -638,7 +707,7 @@ mod tests {
         let sibling = TacticVersion::capture(&mut m);
 
         let mut history = History::default();
-        let mut project = |version: &TacticVersion| version.project(&mut m, &mut history, vec![value, delayed], &[]);
+        let mut project = |version: &TacticVersion| state(version, &mut m, &mut history, &[value, delayed]);
         let sibling = project(&sibling);
         assert_eq!(sibling.levels[&level].value, Some(Level(0)));
         assert_eq!(sibling.exprs[&id].decl.kind, MKind::Synthetic);
@@ -675,13 +744,13 @@ mod tests {
         m.restore(branch);
         let later = TacticVersion::capture(&mut m);
         let mut history = History::default();
-        let p = inner.project(&mut m, &mut history, vec![old], &[]);
+        let p = state(&inner, &mut m, &mut history, &[old]);
         assert_eq!(p.exprs[&id].value, Some(local));
         assert_eq!(p.fvar_assignments.get(&h), Some(&child));
         assert_eq!(p.fvar_assignments.get(&id), None);
-        assert!(later.project(&mut m, &mut history, vec![], &[]).fvar_assignments.is_empty());
-        assert_eq!(earlier.project(&mut m, &mut history, vec![], &[]).fvar_assignments.get(&id), Some(&local));
-        assert_eq!(inner.project(&mut m, &mut history, vec![], &[]).fvar_assignments.get(&h), Some(&child));
+        assert!(state(&later, &mut m, &mut history, &[]).fvar_assignments.is_empty());
+        assert_eq!(state(&earlier, &mut m, &mut history, &[]).fvar_assignments.get(&id), Some(&local));
+        assert_eq!(state(&inner, &mut m, &mut history, &[]).fvar_assignments.get(&h), Some(&child));
     }
 
     #[test]
@@ -704,13 +773,13 @@ mod tests {
         let without_local = TacticVersion::capture(&mut m);
         m.restore(branch);
         let before = TacticVersion::capture(&mut m);
-        m.reassign_pub(live_id, local2);
+        m.set_assignment_opt(live_id, Some(local2));
         let live_with_local2 = TacticVersion::capture(&mut m);
         m.assign(live_id, prop);
         let live_without_local = TacticVersion::capture(&mut m);
 
         let mut history = History::default();
-        let mut project = |version: &TacticVersion| version.project(&mut m, &mut history, vec![], &[]);
+        let mut project = |version: &TacticVersion| state(version, &mut m, &mut history, &[]);
         // Unreachable local assignments stay out of `exprs` and appear in `fvar_assignments`.
         assert!(project(&initial).exprs.is_empty());
         assert!(project(&initial).fvar_assignments.is_empty());
@@ -746,8 +815,8 @@ mod tests {
         let check_all = |m: &mut Meta, inc: &mut History, versions: &[TacticVersion]| {
             let mut fresh = History::default();
             for v in versions {
-                let got = v.project(m, inc, vec![], &[]).fvar_assignments;
-                let expected = v.project(m, &mut fresh, vec![], &[]).fvar_assignments;
+                let got = state(v, m, inc, &[]).fvar_assignments;
+                let expected = state(v, m, &mut fresh, &[]).fvar_assignments;
                 assert_eq!(got, expected);
             }
         };
@@ -756,18 +825,17 @@ mod tests {
         m.assign(ids[0], local1);
         let v1 = TacticVersion::capture(&mut m);
         versions.push(v1.clone());
-        let map_v1 = v1.project(&mut m, &mut inc, vec![], &[]).fvar_assignments;
+        let map_v1 = state(&v1, &mut m, &mut inc, &[]).fvar_assignments;
         assert_eq!(map_v1.get(&ids[0]), Some(&local1));
 
-        // Non-fvar assignments must preserve `im::OrdMap` pointer identity across syncs.
+        // Assignments without local variables change nothing.
         m.assign(ids[1], prop);
         let one = m.st.lv.succ(Level(0));
         let sort1 = m.st.sort(one);
         m.assign(ids[1], sort1);
         let v2 = TacticVersion::capture(&mut m);
         versions.push(v2.clone());
-        let map_v2 = v2.project(&mut m, &mut inc, vec![], &[]).fvar_assignments;
-        assert!(map_v1.ptr_eq(&map_v2));
+        assert!(v2.project(&mut m, &mut inc, &[], &[]).fvar_assignments.is_empty());
 
         // Multiple mutations to the same mvar in one sync window (fvar -> fvar2 -> non-fvar, and non-fvar -> fvar).
         let cp1 = m.save();
@@ -826,7 +894,7 @@ mod tests {
         let prop = m.st.prop();
         let mut goal = m.new_mvar(prop, MKind::SyntheticOpaque);
         let mut history = History::default();
-        let (mut reads, mut last) = (Vec::new(), TacticVariables::default());
+        let mut reads = Vec::new();
         for _ in 0..400 {
             let ty = m.new_mvar(prop, MKind::Natural);
             let (E::MVar(t), E::MVar(g)) = (m.st.get(ty), m.st.get(goal)) else { unreachable!() };
@@ -835,12 +903,12 @@ mod tests {
             let next = m.new_mvar(prop, MKind::SyntheticOpaque);
             m.assign(g, next);
             let version = TacticVersion::capture(&mut m);
-            let state = version.project(&mut m, &mut history, vec![goal, next], &[]);
+            let changes = version.project(&mut m, &mut history, &[goal, next], &[]);
             reads.push(history.reached.as_ref().unwrap().reads);
-            assert!(last.exprs.diff(&state.exprs).count() <= 3);
-            (goal, last) = (next, state);
+            assert!(changes.exprs.len() <= 3);
+            goal = next;
         }
-        assert_eq!(last.exprs.len(), 801);
+        assert_eq!(State::of(&history).exprs.len(), 801);
         assert!(reads.windows(2).skip(1).all(|w| w[1] - w[0] == reads[2] - reads[1]), "{reads:?}");
         assert!(reads[2] - reads[1] <= 4);
     }
@@ -861,7 +929,7 @@ mod tests {
         m.assign(n, local);
         let after = TacticVersion::capture(&mut m);
         let mut history = History::default();
-        let mut project = |v: &TacticVersion, root| v.project(&mut m, &mut history, vec![root], &[]);
+        let mut project = |v: &TacticVersion, root| state(v, &mut m, &mut history, &[root]);
         assert_eq!(project(&before, nested).exprs[&n].value, None);
         let unrelated = project(&after, goal);
         assert!(!unrelated.exprs.contains_key(&n) && unrelated.fvar_assignments.is_empty());
@@ -886,7 +954,7 @@ mod tests {
         m.assign(o, local);
         let after = TacticVersion::capture(&mut m);
         let mut history = History::default();
-        let mut project = |v: &TacticVersion, root| v.project(&mut m, &mut history, vec![root], &[]);
+        let mut project = |v: &TacticVersion, root| state(v, &mut m, &mut history, &[root]);
         assert_eq!(project(&before, outer).exprs[&o].value, None);
         assert!(!project(&after, goal).exprs.contains_key(&o));
         assert_eq!(project(&after, outer).exprs[&o].value, Some(local));
@@ -915,7 +983,7 @@ mod tests {
             if rolled_back { m.restore(branch.clone()); }
             for (k, v) in versions.iter().enumerate() {
                 assert!(v.version.indexed(&m, &mut VersionHistory::default()).changes(&m, Variable::Expr(i)).count() <= 2);
-                let binding = v.project(&mut m, &mut history, vec![e], &[]).exprs[&i].clone();
+                let binding = state(v, &mut m, &mut history, &[e]).exprs[&i].clone();
                 assert_eq!((binding.value, binding.decl.kind), (Some(values[k % 2]), kinds[k % 2]));
             }
         }
@@ -937,7 +1005,7 @@ mod tests {
         };
         let (mut ids, mut us) = (Vec::new(), Vec::new());
         let (mut versions, mut saved) = (Vec::new(), Vec::new());
-        let mut history = History::default();
+        let (mut history, mut followed) = (History::default(), State::default());
         for step in 0..3000 {
             let fresh = |m: &mut Meta, ids: &mut Vec<u32>, ty| {
                 let e = m.new_mvar(ty, MKind::Natural);
@@ -976,9 +1044,18 @@ mod tests {
             let (version, root) = versions[random(versions.len())].clone();
             let roots = vec![root];
             let bindings = version.version.bindings(&m);
-            let got = version.project(&mut m, &mut history, roots.clone(), &[]);
-            let own = version.project(&mut m, &mut History::default(), roots, &[]);
-            assert_eq!(got.fvar_assignments, own.fvar_assignments, "step {step}");
+            followed.change(version.project(&mut m, &mut history, &roots, &[]));
+            let got = State::of(&history);
+            assert_eq!(followed, got, "step {step}");
+            let own = state(&version, &mut m, &mut History::default(), &roots);
+            // What the linter finds: the assignments with local variables, of reached variables or others.
+            let uses = |p: &State| {
+                let reached = p.exprs.iter().filter_map(|(&i, b)| b.value.map(|e| (i, e)));
+                let all = reached.chain(p.fvar_assignments.iter().map(|(&i, &e)| (i, e)));
+                all.filter(|&(_, e)| m.st.ex.has_fvar(e)).collect::<std::collections::BTreeMap<_, _>>()
+            };
+            assert_eq!(uses(&got), uses(&own), "step {step}");
+            assert!(got.fvar_assignments.keys().all(|i| !got.exprs.contains_key(i)), "step {step}");
             assert!(own.exprs.iter().all(|(i, b)| got.exprs.get(i) == Some(b)), "step {step}");
             assert!(own.levels.iter().all(|(i, b)| got.levels.get(i) == Some(b)), "step {step}");
             for (i, b) in &got.exprs {
@@ -1019,7 +1096,7 @@ mod tests {
         let ctx = reader.project(&mut m, &[mv]);
         assert!(ctx.variables.exprs.iter().any(|(mid, decl, _, _)| *mid == id && decl.ty == arg));
         let mut history = History::default();
-        let proj = tactic_v.project(&mut m, &mut history, vec![mv], &[]);
+        let proj = state(&tactic_v, &mut m, &mut history, &[mv]);
         assert_eq!(proj.exprs[&id].decl.ty, arg);
     }
 

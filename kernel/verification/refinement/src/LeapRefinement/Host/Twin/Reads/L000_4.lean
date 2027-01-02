@@ -8,6 +8,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.native.spelling_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.Store.finish_job_size
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.class
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.delta_rank
@@ -19,5 +20,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.string_s
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.string_schema.matches_schema.closure_3.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleShared2SliceU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.string_schema.matches_schema.closure_5.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.string_schema.supported.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleU32OptionShared0ArcDecl.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nested_key.same_level
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L000_4
