@@ -5388,7 +5388,7 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
                 let refs: Vec<_> = consts.iter().collect();
                 let cur_mod = e.m.modules.as_ref().and_then(|m| m.current);
                 let bin = super::write::Writer::module_in(&e.m.st, &e.m.env, &refs, cur_mod);
-                std::fs::write(cx.out.join("command.bin"), bin).expect("diagnostic command terms");
+                super::output::write(cx.out.join("command.bin"), bin);
                 return Status::Probed;
             }
             if terminal { break; }
@@ -7801,7 +7801,10 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
     let exit_file = cx.out.join(format!("{m}.run-exit"));
-    let output = std::fs::File::create(cx.out.join(format!("{m}.run"))).expect("the run's output");
+    let output = {
+        let path = cx.out.join(format!("{m}.run"));
+        std::fs::File::create(&path).required("create", || path)
+    };
     let app_path = match app {
         App::File(file) => file.display().to_string(),
         App::Rerun(rerun) => {
@@ -7813,8 +7816,8 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
                  cat \"$out\"/{m}.run 2> /dev/null\ncode=$(cat \"$out\"/{m}.run-exit 2> /dev/null)\nrm -rf \"$out\"\n\
                  case $code in ''|trap*) exit 1 ;; signal*) exit $((128 + ${{code#signal }})) ;; esac\nexit \"$code\"\n",
                 words(&rerun.0), words(&rerun.1));
-            std::fs::write(&exe, script).expect("the program's executable");
-            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("make the program's executable executable");
+            super::output::write(&exe, script);
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).required("make executable", || exe.clone());
             std::path::absolute(&exe).expect("an absolute path").display().to_string()
         }
     };
@@ -7842,7 +7845,7 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
             let code = match crate::elab::lean_meta::run_main(&mut cx.e, args, &app_path, &cx.out.join(format!("{m}.observed"))) {
                 Ok(code) => code as i32,
                 Err(trap) => {
-                    std::fs::write(&exit_file, format!("trap: {trap}\n")).expect("the run's trap");
+                    super::output::write(&exit_file, format!("trap: {trap}\n"));
                     1
                 }
             };
@@ -7859,7 +7862,7 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
                 } else {
                     format!("{}\n", libc::WEXITSTATUS(status))
                 };
-                std::fs::write(&exit_file, ended).expect("the run's exit status");
+                super::output::write(&exit_file, ended);
             }
         }
     }

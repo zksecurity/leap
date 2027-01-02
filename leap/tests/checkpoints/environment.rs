@@ -5472,6 +5472,159 @@ run_cmd do logInfo m!"completed {← observedDecls.get}"
     assert_eq!(run("worker"), expected);
 }
 
+/// A project of nine modules for builds of `leap` in `dir`, with a home and temporary folder of its own.
+fn full_disk_project(dir: &std::path::Path) {
+    let _ = std::fs::remove_dir_all(dir);
+    for folder in ["home", "tmp", "project/P"] { std::fs::create_dir_all(dir.join(folder)).unwrap(); }
+    let project = dir.join("project");
+    std::fs::write(project.join("lean-toolchain"), include_str!("../../lean-meta/lean-toolchain")).unwrap();
+    std::fs::write(project.join("lakefile.toml"), "name = \"P\"\ndefaultTargets = [\"P\"]\n[[lean_lib]]\nname = \"P\"\n").unwrap();
+    std::fs::write(project.join("P.lean"), (1..=9).map(|i| format!("import P.M{i}\n")).collect::<String>()).unwrap();
+    for i in 1..=9 {
+        let import = if i == 1 { "Lean".into() } else { format!("P.M{}", i / 2) };
+        std::fs::write(project.join(format!("P/M{i}.lean")), format!("import {import}\ntheorem t{i} (n : Nat) : n + 0 = n := by simp\n")).unwrap();
+    }
+}
+
+/// `leap build` of [`full_disk_project`] in `dir`, with `env`: its exit status and output.
+fn full_disk_build(dir: &std::path::Path, env: &[(&str, &std::ffi::OsStr)]) -> (Option<i32>, String) {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_leap-elab"));
+    cmd.arg0("leap").args(["-j", "3", "build", "--offline", "--no-olean"]).current_dir(dir.join("project"))
+        .env("HOME", dir.join("home")).env("TMPDIR", dir.join("tmp")).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off")
+        .env("LEAP_BUILD_LANES", "2").env("LEAP_NO_INSTR", "1").env("LEAP_BUILD_CACHE", dir.join("home/snapshots"))
+        .env_remove("LEAP_RUN_CACHE_DIR").envs(env.iter().copied());
+    let output = run_fixture_command(&mut cmd);
+    (output.status.code(), format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
+}
+
+/// What a build writes for later ones is skipped on a full disk. What it needs ends it with one error, and that names the file. A
+/// log that an error names is there (#1645).
+#[test]
+fn disk_full_skips_what_a_build_can_do_without() {
+    let fixture = Project::temporary("full-disk-writes");
+    let shim = fixture.0.join("enospc.so");
+    compile_enospc_shim(&shim);
+    let dir = fixture.0.join("build");
+    let errors = |text: &str| text.lines().filter(|l| l.starts_with("error:") || l.starts_with("warning:")).map(str::to_owned).collect::<Vec<_>>();
+    for (target, code, diagnostic) in [
+        ("/views/", 0, Some("warning: write cache")), ("/startup/", 0, Some("warning: write cache")),
+        ("/region-packs", 0, None), ("trust.log", 1, Some("error: write kernel trust log")),
+    ] {
+        full_disk_project(&dir);
+        let (ended, text) = full_disk_build(&dir, &[("LD_PRELOAD", shim.as_os_str()), ("FULL_PATH", target.as_ref())]);
+        assert_eq!(ended, Some(code), "{target}: {text}");
+        let told = errors(&text);
+        match diagnostic {
+            Some(diagnostic) => assert!(told.len() == 1 && told[0].starts_with(diagnostic) && told[0].contains(target)
+                && told[0].contains("No space left on device"), "{target}: {text}"),
+            None => assert!(told.is_empty(), "{target}: {text}"),
+        }
+        assert!(!text.contains("panicked"), "{target}: {text}");
+        let (ended, text) = full_disk_build(&dir, &[]);
+        assert_eq!(ended, Some(0), "after {target}: {text}");
+    }
+    full_disk_project(&dir);
+    let (ended, text) = full_disk_build(&dir, &[("LD_PRELOAD", shim.as_os_str()), ("FULL_PATH", "abort-build".as_ref())]);
+    assert_eq!(ended, Some(1), "{text}");
+    let log = text.split_once("(log: ").or_else(|| text.split_once("(see ")).and_then(|(_, rest)| rest.split_once(')')).map(|(log, _)| log);
+    assert!(log.is_some_and(|log| std::path::Path::new(log).is_file()), "{text}");
+    // Where it can't have its place, the log goes with the command, and isn't named.
+    full_disk_project(&dir);
+    std::fs::create_dir_all(dir.join("project/.lake/leap/build.log")).unwrap();
+    let (ended, text) = full_disk_build(&dir, &[("LD_PRELOAD", shim.as_os_str()), ("FULL_PATH", "abort-build".as_ref())]);
+    assert_eq!(ended, Some(1), "{text}");
+    assert!(text.contains("error: the build ended with") && !text.contains("(log: ") && !text.contains("(see "), "{text}");
+}
+
+/// Wherever a disk fills up, a build ends with one error that names a file and the cause, or without one, and the next build finds
+/// nothing broken.
+#[test]
+fn a_build_survives_a_disk_that_fills_up() {
+    let fixture = Project::temporary("full-disk");
+    let root = &fixture.0;
+    let shim = root.join("full_disk.so");
+    let cc = Command::new("cc").args(["-shared", "-fPIC", "tests/fixtures/full_disk.c", "-o"]).arg(&shim).output().unwrap();
+    assert!(cc.status.success(), "{}", String::from_utf8_lossy(&cc.stderr));
+    let (dir, count) = (root.join("build"), root.join("count"));
+    let limited = |after: u64| {
+        std::fs::write(&count, 0u64.to_ne_bytes()).unwrap();
+        let after = after.to_string();
+        let ended = full_disk_build(&dir, &[("LD_PRELOAD", shim.as_os_str()), ("FULL_ROOT", dir.as_os_str()), ("FULL_COUNT", count.as_os_str()), ("FULL_AFTER", after.as_ref())]);
+        (ended, u64::from_ne_bytes(std::fs::read(&count).unwrap()[..].try_into().unwrap()))
+    };
+    let edit = |n: u64| {
+        let module = dir.join("project/P/M1.lean");
+        std::fs::write(&module, std::fs::read_to_string(&module).unwrap() + &format!("def edit{n} := {n}\n")).unwrap();
+    };
+    for (is_edited, points) in [(false, 6), (true, 8)] {
+        full_disk_project(&dir);
+        if is_edited {
+            assert_eq!(full_disk_build(&dir, &[]).0, Some(0));
+            edit(0);
+        }
+        let ((ended, text), written) = limited(1 << 60);
+        assert_eq!(ended, Some(0), "{text}");
+        for point in 0..points {
+            if is_edited { edit(point + 1); } else { full_disk_project(&dir); }
+            let after = written * (2 * point + 1) / (2 * points);
+            let ((ended, text), _) = limited(after);
+            let errors = text.lines().filter(|l| l.starts_with("error:")).collect::<Vec<_>>();
+            assert!(!text.contains("panicked") && !text.contains("signal"), "after {after} of {written} bytes: {ended:?} {text}");
+            match ended {
+                Some(0) => assert!(errors.is_empty(), "after {after} of {written} bytes: {text}"),
+                Some(1) => assert!(errors.len() == 1 && errors[0].contains(dir.to_str().unwrap()) && errors[0].contains("No space left on device"),
+                    "after {after} of {written} bytes: {text}"),
+                _ => panic!("after {after} of {written} bytes: {ended:?} {text}"),
+            }
+            let (ended, text) = full_disk_build(&dir, &[]);
+            assert_eq!(ended, Some(0), "the build after one with {after} of {written} bytes: {text}");
+        }
+    }
+}
+
+/// Messages are lost when standard error is full, and nothing else is. Output that can't be written ends a command with an error. An
+/// error names a log only if that stays.
+#[test]
+fn a_full_stream_ends_only_what_writes_output() {
+    let fixture = Project::temporary("full-streams");
+    let dir = fixture.0.join("build");
+    full_disk_project(&dir);
+    let run = |args: &[&str], out: &str, err: &str, env: &[(&str, &std::ffi::OsStr)]| {
+        use std::os::unix::process::CommandExt;
+        let open = |name: &str| std::fs::OpenOptions::new().write(true).create(true).open(if name == "full" { "/dev/full".into() } else { fixture.0.join(name) }).unwrap();
+        for name in ["out", "err"] { let _ = std::fs::remove_file(fixture.0.join(name)); }
+        let status = Command::new(env!("CARGO_BIN_EXE_leap-elab")).arg0("leap").args(args).current_dir(dir.join("project"))
+            .env("HOME", dir.join("home")).env("TMPDIR", dir.join("tmp")).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off")
+            .env("LEAP_NO_UPDATE_CHECK", "1").env_remove("LEAP_BUILD_CACHE").env_remove("LEAP_RUN_CACHE_DIR").envs(env.iter().copied())
+            .stdin(std::process::Stdio::null()).stdout(open(out)).stderr(open(err)).status().unwrap();
+        let text = |name: &str| std::fs::read_to_string(fixture.0.join(name)).unwrap_or_default();
+        (status.code(), text("out"), text("err"))
+    };
+    let build = ["-v", "-j", "2", "build", "--offline", "--no-olean"];
+    assert_eq!(run(&build, "out", "full", &[]).0, Some(0));
+    let (ended, _, err) = run(&build, "full", "err", &[]);
+    assert!(ended == Some(1) && err.contains("error: write the output: No space left on device"), "{ended:?} {err}");
+    for args in [&["cache", "status"][..], &["--version"]] {
+        let (ended, _, err) = run(args, "full", "err", &[]);
+        assert!(ended == Some(1) && err.contains("error: write the output: No space left on device"), "{args:?}: {ended:?} {err}");
+        assert_eq!(run(args, "out", "full", &[]).0, Some(0), "{args:?}");
+    }
+    let alone = fixture.0.join("Alone.lean");
+    std::fs::write(&alone, "theorem alone : 1 + 1 = 2 := rfl\n").unwrap();
+    let lean = ["lean", alone.to_str().unwrap()];
+    assert_eq!(run(&lean, "out", "full", &[]).0, Some(0));
+    let shim = fixture.0.join("enospc.so");
+    compile_enospc_shim(&shim);
+    std::fs::write(&alone, "theorem alone : 2 + 1 = 3 := rfl\n").unwrap();
+    let (ended, out, err) = run(&lean, "out", "err", &[("LD_PRELOAD", shim.as_os_str()), ("FULL_PATH", "abort-build".as_ref())]);
+    let text = out + &err;
+    assert_eq!(ended, Some(1), "{text}");
+    for log in ["(log: ", "(see "].iter().filter_map(|before| text.split_once(before)).filter_map(|(_, rest)| rest.split_once(')')).map(|(log, _)| log) {
+        assert!(std::path::Path::new(log).is_file(), "{log} is gone: {text}");
+    }
+}
+
 /// A packaged distribution's `programs/lake-config` entries must carry the resolver's real `leap-<key>`
 /// githash so cold builds reuse the shipped `mathlib`/`proofwidgets` configurations, seed `.lake/leap/natives-check`
 /// on the cold build, and skip native rebuilds on the first edit.

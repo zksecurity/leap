@@ -257,9 +257,9 @@ pub enum Comp<'a> {
     Num(u64),
 }
 
-/// A numeric component as `name_components` and `to_string` give it: its value, or `u64::MAX` when it is big.
-fn num_component(i: Ref<'_, Nat>) -> u64 {
-    i.small().map_or(u64::MAX, |k| k as u64)
+/// A numeric component as `name_components`, `to_string` and `native::encode_name` give it: its value, or `u64::MAX` when no `u64` holds it.
+pub(crate) fn num_component(i: Ref<'_, Nat>) -> u64 {
+    i.to_machine().unwrap_or(u64::MAX)
 }
 
 /// The components of a name, outermost last.
@@ -726,6 +726,7 @@ mod tests {
             mk_num(anon.clone(), 0),
             mk_num(anon.clone(), 42),
             mk_num(anon.clone(), u64::MAX),
+            mk_num(anon.clone(), 1 << 63),
             big,
             mk_str(mk_num(mk_str(mk_str(anon.clone(), "_private"), "Lean"), 0), "namespacesExt"),
             mk_str(mk_str(anon, ""), "x"),

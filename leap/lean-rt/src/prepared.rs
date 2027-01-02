@@ -710,6 +710,7 @@ mod tests {
             mk_num(anon.clone(), 0),
             mk_num(anon.clone(), 42),
             mk_num(anon.clone(), u64::MAX),
+            mk_num(anon.clone(), 1 << 63),
             mk_str(mk_num(mk_str(mk_str(anon.clone(), "_private"), "Lean"), 0), "namespacesExt"),
             mk_str(mk_str(mk_str(mk_str(mk_str(mk_str(mk_str(mk_str(mk_str(anon, "A"), "B"), "C"), "D"), "E"), "F"), "G"), "H"), "I"),
         ];

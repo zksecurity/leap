@@ -66,6 +66,7 @@ fn entries() {
         mk_ext("Lean.versoDocStringExt", 9),
         mk_ext("Lean.Meta.completionBlackListExt", 10),
         mk_ext("Lean.IR.declMapExt", 11),
+        mk_ext(crate::elab::lean_meta::EXTRA_CONST_NAMES_EXT, 12),
     ].into_iter());
     let (hot, cold, _, decl_map) = crate::elab::lean_meta::split_entries(ext_entries.borrow(), true);
     let split = Obj::ctor(0, [hot, cold.unwrap_or_else(|| Obj::scalar(0)), decl_map.unwrap_or_else(|| Obj::scalar(0))], 0);
