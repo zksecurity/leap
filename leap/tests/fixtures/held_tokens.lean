@@ -13,7 +13,7 @@ theorem c : 1 + 1 = 2 := rfl
 owner_canceled
 
 #guard_msgs in
-own_by_task
+own_by_info
 owner_canceled
 
 own_by_nothing
