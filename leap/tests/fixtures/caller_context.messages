@@ -25,3 +25,8 @@
 21:0-21:57: info: false, false
 22:10-22:19: info: true
 22:0-22:19: info: true, true
+24:0-24:8: info: isDefEq: true
+24:0-24:8: info: inferType: true
+24:0-24:8: info: whnf: true
+24:0-24:8: info: synthInstance: true
+24:0-24:8: info: afterwards: true

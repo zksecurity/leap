@@ -62,11 +62,11 @@ impl<C: Core> Elab<C> {
             let spec = frame::spec(rt, frame::FrameIn { lctx: ctx, roots, ref_stx: stx, command: false }).map_err(trap)?;
             let mark = rt.host.term_states.roots();
             let out = super::layers::in_lean_frame(rt, |rt| run(rt, spec.clone()));
-            boundary::end_term_state_roots(rt, mark);
+            let kept = boundary::end_term_state_roots(rt, mark);
             let env0 = env::State::of(spec.borrow().env().erase());
             let out = out.map_err(trap)?;
             let mut ran = frame::finish(rt, &env0, out, epoch0).map_err(trap)?;
-            register_pending(rt, ran.out.borrow().pending()).map_err(trap)?;
+            register_pending(rt, ran.out.borrow().pending(), &kept).map_err(trap)?;
             match ran.check() {
                 Ok(()) => decode(rt, ran.value()).map_err(trap),
                 Err(ex) => Err(ex),

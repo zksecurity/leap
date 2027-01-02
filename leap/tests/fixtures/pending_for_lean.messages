@@ -43,3 +43,14 @@ context:
 x : Nat
 ⊢ Type
 24:28-24:68: info: stuck
+26:22-26:37: info: took 1, assigned: [false]
+26:8-26:10: warning: declaration uses `sorry`
+27:30-27:53: info: took 2, assigned: [false, false]
+27:8-27:10: warning: declaration uses `sorry`
+28:22-28:36: info: assigned: [true]
+29:16-29:48: info: 2
+30:22-30:57: info: (2, 5)
+31:22-31:37: info: assigned: [false], pending: 1
+31:22-31:37: info: true, assigned: [false], pending: 1
+31:22-31:37: info: assigned: [true]
+35:23-35:55: info: 2

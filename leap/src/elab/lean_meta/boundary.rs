@@ -209,15 +209,45 @@ fn term_state_root_of<C: Core>(rt: &mut Rt<H<C>>, r: Ref<'_, StRef<lean::TermSta
     Ok(Obj::scalar(0))
 }
 
-/// Release the root term states pushed since `mark`, syncing any direct `Term.State` restore they left behind.
-pub(super) fn end_term_state_roots<C: Core>(rt: &mut Rt<H<C>>, mark: usize) {
+/// Release the root term states pushed since `mark`, syncing any direct `Term.State` restore they left behind. Returns the pending
+/// metavariables that their Lean code left to the native elaborator (`settle_handed`).
+pub(super) fn end_term_state_roots<C: Core>(rt: &mut Rt<H<C>>, mark: usize) -> rustc_hash::FxHashSet<u32> {
+    let mut kept = rustc_hash::FxHashSet::default();
     let popped: Vec<_> = rt.host.term_states.roots.drain(mark..).collect();
     for (r, owner, last) in popped.into_iter().rev() {
         let key = r.borrow().with_value(rt, |st| st.addr());
         if key != last {
             sync_restored_term_state_from(rt, r.borrow(), owner, key);
         }
+        if owner == rt.host.term_states.current { kept.extend(settle_handed(rt, r.borrow())); }
     }
+    kept
+}
+
+/// What Lean code did with the pending metavariables that its term state `tsref` got from the native elaborator (`hand_pending`): one it
+/// took off `pendingMVars` or `syntheticMVars` is no longer pending. Returns those it left as they were. One whose entry it changed is its own
+/// registration from then on (`register_pending`).
+fn settle_handed<C: Core>(rt: &mut Rt<H<C>>, tsref: Ref<'_, StRef<lean::TermState>>) -> rustc_hash::FxHashSet<u32> {
+    let e = rt.elab();
+    let handed: Vec<(u32, crate::elab::Handed)> = e.pending.iter()
+        .filter_map(|&id| Some((id, e.synth_refs.get(&id)?.handed.clone()?)))
+        .collect();
+    let mut kept = rustc_hash::FxHashSet::default();
+    if handed.is_empty() { return kept; }
+    let state = tsref.get_owned();
+    let listed: rustc_hash::FxHashSet<u32> = state.borrow().pending_m_vars().iter()
+        .filter_map(|n| rt.host.hs.mvar_bindings().get(&super::NameRef(n)).copied())
+        .collect();
+    for (id, handed) in handed {
+        let name = handles::mvar_name(&mut rt.host, id);
+        let entry = super::terms::name_tree_value(state.borrow().synthetic_m_vars(), name.borrow()).filter(|_| listed.contains(&id));
+        match entry {
+            Some(decl) if decl.erase().same(handed.decl.borrow()) => { kept.insert(id); }
+            None if handed.state.borrow().addr() == tsref.addr() => rt.elab().withdraw(id),
+            _ => {}
+        }
+    }
+    kept
 }
 
 /// Install an owner's pending work and keep the outgoing state available to term-state restores.
@@ -447,22 +477,27 @@ pub(super) fn enter_elaborator<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>) 
 }
 
 /// Settings needed even during synchronization, which can reduce local types.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct CallerSettings {
     budget: (u64, u64),
+    cancellation: Option<std::rc::Rc<super::Cancellation>>,
     cache_infer_type: bool,
 }
 
 impl CallerSettings {
-    fn enter<C: Core>(core: &mut C, m: MetaRefs<'_>) -> Self {
-        Self {
+    fn enter<C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'_>) -> R<Self> {
+        let cancellation = cancellation(rt, m.cctx.to_cold().cancel_tk())?;
+        let core = &mut rt.elab().m;
+        Ok(Self {
             budget: core.replace_core_budget(core_heartbeat_budget(m.cctx)),
+            cancellation: core.replace_cancellation(cancellation),
             cache_infer_type: std::mem::replace(&mut core.engine().cache_infer_type, m.ctx.cache_infer_type()),
-        }
+        })
     }
 
     fn restore<C: Core>(self, core: &mut C) {
         core.replace_core_budget(self.budget);
+        core.replace_cancellation(self.cancellation);
         core.engine().cache_infer_type = self.cache_infer_type;
     }
 }
@@ -471,8 +506,8 @@ fn enter_in_view<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>, exported: bool
     let engine = super::layers::prepare_caller(rt, m.csref)?;
     let outer = super::enter_caller(rt, m.csref);
     // Synchronizing locals can itself reduce their types to recognize class instances.
-    let settings = CallerSettings::enter(&mut rt.elab().m, m);
-    match enter_caller_view(rt, m, exported, outer.clone(), settings, reduction) {
+    let settings = CallerSettings::enter(rt, m)?;
+    match enter_caller_view(rt, m, exported, outer.clone(), settings.clone(), reduction) {
         Ok(mut entered) => {
             entered.records = engine.then(|| super::layers::enter(rt));
             Ok(entered)
@@ -593,8 +628,14 @@ pub(super) fn cancellation<C: Core>(rt: &mut Rt<H<C>>, token: Ref<'_, Opt<lean::
     if let Some(running) = rt.elab().m.cancellation() && running.token.borrow().same(token) {
         return Ok(Some(running.clone()));
     }
-    let exception = lean_rt::calls::interrupt_exception(rt, Obj::scalar(0))?;
-    let interrupt = super::InternalException { value: super::env::retain_value(rt, exception.borrow())?, name: "interrupt".into() };
+    let interrupt = match &rt.host.interrupt {
+        Some(interrupt) => interrupt.clone(),
+        None => {
+            let exception = lean_rt::calls::interrupt_exception(rt, Obj::scalar(0))?;
+            let interrupt = super::InternalException { value: super::env::retain_value(rt, exception.borrow())?, name: "interrupt".into() };
+            rt.host.interrupt.insert(interrupt).clone()
+        }
+    };
     Ok(Some(std::rc::Rc::new(super::Cancellation { token: token.to_owned(), interrupt })))
 }
 
@@ -670,7 +711,7 @@ pub(super) struct EnteredMeta<'a> {
 
 /// Enter a `MetaM` operation that only needs the caller's context and settings.
 fn enter_independent<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>) -> R<EnteredMeta<'a>> {
-    let settings = CallerSettings::enter(&mut rt.elab().m, m);
+    let settings = CallerSettings::enter(rt, m)?;
     let (entry, (entry_postponed, pending)) = match sync_context(rt, m, None).and_then(|entry| {
         super::postponed::read_state(rt, m.sref).map(|state| (entry, state))
     }) {
@@ -1114,14 +1155,18 @@ fn whnf_of<C: Core>(rt: &mut Rt<H<C>>, mut e: Obj<lean::Expr>, m: MetaRefs<'_>, 
     whnf_enter(rt, e.borrow(), MetaRefs { ctx: ctx.borrow(), ..m }).map(Ok)
 }
 
+/// Whether the cancel token of the caller's `CoreM` is set.
+fn interrupted<C: Core>(rt: &Rt<H<C>>, cctx: Ref<'_, lean::CoreContext>) -> bool {
+    cctx.to_cold().cancel_tk().get().is_some_and(|token| token.set_ref().with_value(rt, |set| set.obj_tag() != 0))
+}
+
 /// `Core.checkInterrupted` in the caller's `CoreM` (`cctx`, `csref`); Lean constructs the interrupt exception.
 pub(super) fn check_interrupted_of<C: Core>(
     rt: &mut Rt<H<C>>,
     cctx: Ref<'_, lean::CoreContext>,
     csref: Ref<'_, StRef<lean::CoreState>>,
 ) -> R<Option<Obj<IoResult<Any>>>> {
-    let cold = cctx.to_cold();
-    if let Some(token) = cold.cancel_tk().get() && token.set_ref().with_value(rt, |set| set.obj_tag() != 0) {
+    if interrupted(rt, cctx) {
         return lean_rt::calls::throw_interrupt(rt, cctx, csref, Erased).map(Some);
     }
     Ok(None)
@@ -2196,9 +2241,10 @@ impl<'a> MetaRefs<'a> {
         cctx: &'a Obj<lean::CoreContext>, csref: &'a Obj<lean_rt::view::StRef<lean::CoreState>>) -> Self {
         MetaRefs { ctx: ctx.borrow(), sref: sref.borrow(), cctx: cctx.borrow(), csref: csref.borrow() }
     }
-    /// Whether the caller's environment is one the engine elaborates in; Lean's code runs for the others.
+    /// Whether the caller's environment is one the engine elaborates in; Lean's code runs for the others, and once the caller's cancel
+    /// token is set, which that code throws for at its next step.
     pub(super) fn native<C: Core>(self, rt: &Rt<H<C>>) -> bool {
-        elaborates_in(rt, self.csref)
+        elaborates_in(rt, self.csref) && !interrupted(rt, self.cctx)
     }
     fn scalar_depth(self) -> Option<(usize, usize)> {
         Some((self.cctx.curr_rec_depth().small()?, self.cctx.to_cold().max_rec_depth().small()?))
@@ -2754,8 +2800,7 @@ fn pending_mvars<C: Core>(rt: &mut Rt<H<C>>, excluded: &rustc_hash::FxHashSet<u3
     e.pending.iter().copied()
         .filter(|id| !excluded.contains(id) && !e.m.is_assigned(*id) && e.m.mdecl(*id).declared())
         .filter_map(|id| {
-            let stx = e.synth_refs.get(&id).cloned().unwrap_or_else(crate::syntax::Syntax::missing);
-            Some((id, stx, e.synth.get(&id)?.clone()))
+            Some((id, e.synth_ref(id), e.synth.get(&id)?.clone()))
         })
         .collect()
 }
@@ -2810,7 +2855,7 @@ fn lean_synth_kind<C: Core>(rt: &mut Rt<H<C>>, kind: &crate::elab::SynthKind) ->
 }
 
 /// Register the native elaborator's pending metavariables `entries` in Lean's `Term.State`, as `Term.registerSyntheticMVar` does. From then
-/// on they are Lean's too (`Elab::handed`): what Lean code takes off its list, the native elaborator doesn't synthesize. When `after_take` is
+/// on they are Lean's too (`Handed`): what Lean code takes off its list, the native elaborator doesn't synthesize. When `after_take` is
 /// `false`, entries already in `syntheticMVars` are skipped; when it is `true` (after `Leap.takePending` cleared `pendingMVars`), all
 /// remaining ones go back onto `pendingMVars`, and into `syntheticMVars` if absent.
 fn hand_pending<C: Core>(
@@ -2825,14 +2870,16 @@ fn hand_pending<C: Core>(
     let mut prepared: Vec<(Obj<lean::MVarId>, Option<Obj<Any>>)> = Vec::with_capacity(entries.len());
     for (id, stx, kind) in entries {
         let mvar_id = handles::mvar_name(&mut rt.host, *id);
-        let known = tsref.with_value(rt, |st| super::terms::name_tree_value(st.synthetic_m_vars(), mvar_id.borrow()).is_some());
-        rt.elab().handed.insert(*id);
-        if known && !after_take { continue; }
-        let decl = if known { None } else {
+        let known = tsref.with_value(rt, |st| super::terms::name_tree_value(st.synthetic_m_vars(), mvar_id.borrow()).map(|decl| decl.to_owned()));
+        if known.is_some() && !after_take { continue; }
+        let new = if known.is_some() { None } else {
             let stx = super::syntax::to_lean_owned(&mut rt.host, stx);
             Some(Obj::ctor::<2>(0, [stx.erase(), lean_synth_kind(rt, kind)?.erase()], 0))
         };
-        prepared.push((mvar_id, decl));
+        let decl = new.clone().or(known).expect("the entry Lean code has or gets");
+        let handed = crate::elab::Handed { state: tsref.erase().to_owned(), decl: decl.erase() };
+        rt.elab().synth_refs.insert(*id, crate::elab::Registration { stx: stx.clone(), handed: Some(handed) });
+        prepared.push((mvar_id, new));
     }
     tsref.take_with(rt, |_rt, state| {
         let mut st = state.into_mut();
@@ -3735,6 +3782,7 @@ fn postpone(b: u8) -> crate::elab::Postpone {
 fn synthesize_of<C: Core>(
     rt: &mut Rt<H<C>>, t: TermRefs<'_>, run: impl FnOnce(&mut Elab<C>) -> crate::meta::R<usize>,
 ) -> R<Obj<IoResult<Any>>> {
+    let kept = settle_handed(rt, t.tsref);
     let out = lean_rt::calls::take_pending(rt, t.tctx, t.tsref, t.m.ctx, t.m.sref, t.m.cctx, t.m.csref, Erased)?;
     let pending = match out.borrow().view() {
         lean::EstOutView::Error(e) => return Ok(Obj::<IoResult<Any>>::error(e.field0().to_owned())),
@@ -3743,8 +3791,7 @@ fn synthesize_of<C: Core>(
     let old = t.enter(rt)?;
     let outer_ignore = enter_ignore_tc_failures(rt, t.tctx);
     let mut pending0 = snapshot_pending(rt);
-    let r = super::register_pending(rt, pending).map(|taken| {
-        rt.elab().drop_withdrawn(&taken);
+    let r = super::register_pending(rt, pending, &kept).map(|taken| {
         for id in taken {
             pending0.remove(&id);
         }
