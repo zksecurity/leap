@@ -743,8 +743,8 @@ mod tests {
             (&|t| t.libraries[0].foreign = linked(&["lib1"]), (true, false)),
             (&|t| t.libraries[4].foreign.dynlibs.reverse(), (true, true)),
             (&|t| t.libraries[3].foreign.more_link_libs.reverse(), (false, true)),
-            // No plugin any more, so that it comes before the others.
-            (&|t| (t.libraries[2].shared, t.libraries[2].plugin) = ("other5".into(), false), (true, true)),
+            // No plugin any more, so that it comes before the others. What `dynlibs` name isn't loaded as one.
+            (&|t| (t.libraries[2].shared, t.libraries[2].plugin) = ("other5".into(), false), (false, true)),
             (&|t| t.libraries[2].shared = "p_H4".into(), (false, true)),
             (&|t| t.libraries[3].precompile = false, (false, true)),
         ].into_iter().enumerate() {
