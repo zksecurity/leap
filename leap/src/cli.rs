@@ -76,6 +76,7 @@ Commands:
   test [-- ARG...]              Run the root package's test driver
   lint [-- ARG...]              Run the root package's lint driver
   check-test, check-lint        Exit 0 when a test or lint driver is configured, 1 otherwise
+  script <list|run|doc|help>    List, run, or document Lake scripts (aliases: scripts, run)
   lean [OPTIONS] FILE           Build a workspace or standalone Lean file
   update [OPTIONS] [TAG]        Update leap to the newest releases (alias: self-update)
   toolchain <subcommand>        Manage leap's toolchains, one per Lean version
@@ -208,6 +209,58 @@ Run the root package's {kind} driver as `lake {kind}` runs it: a script, an exec
 driver's configured arguments followed by ARG...",
         lib = if kind == "test" { " (built, then run) or a library (built)" } else { " (built, then run)" },
     );
+}
+
+fn print_script_help(sub: &str) {
+    match sub {
+        "list" => println!(
+            "\
+List available scripts
+
+USAGE:
+  lake script list
+
+ALIAS: lake scripts
+
+This command prints the list of all available scripts in the workspace."
+        ),
+        "run" => println!(
+            "\
+Run a script
+
+USAGE:
+  lake script run [[<package>/]<script>] [<args>...]
+
+ALIAS: lake run
+
+This command runs the `script` of the workspace (or the specific `package`),
+passing `args` to it.
+
+If no script is specified, it runs the default scripts of the workspace's
+root package."
+        ),
+        "doc" => println!(
+            "\
+Print a script's docstring
+
+USAGE:
+  lake script doc [<package>/]<script>
+
+Print the docstring of `script` in the workspace or the specific `package`."
+        ),
+        _ => println!(
+            "\
+Manage Lake scripts
+
+USAGE:
+  lake script <COMMAND>
+
+COMMANDS:
+  list                  list available scripts
+  run <script>          run a script
+  doc <script>          print the docstring of a given script"
+        ),
+    }
 }
 
 fn print_lake_update_help() {
@@ -1527,12 +1580,18 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
         running_release()
     };
 
-    if as_lake && !matches!(cmd, "build" | "check" | "update" | "exe" | "exec" | "test" | "check-test" | "lint" | "check-lint" | "lean" | "serve" | "setup-file" | "clean" | "env" | "help") {
+    if as_lake && !matches!(cmd, "build" | "check" | "update" | "exe" | "exec" | "test" | "check-test" | "lint" | "check-lint" | "script" | "scripts" | "run" | "lean" | "serve" | "setup-file" | "clean" | "env" | "help") {
         // Matches vscode-lean4's `lake.ts` SubCommandNotFound check.
         eprintln!("error: unknown command '{cmd}'");
         return 1;
     }
-    if matches!(cmd, "build" | "exe" | "exec" | "test" | "lint" | "lean" | "setup-file") && !opts.wants_help
+    let wants_sub_help = opts.wants_help
+        || (cmd == "script" && args.get(i).map(String::as_str) == Some("help"))
+        || args[i..].iter().take_while(|a| a.starts_with('-') && a.as_str() != "--").any(|a| a == "--help" || a == "-h")
+        || (cmd == "script"
+            && matches!(args.get(i).map(String::as_str), Some("list" | "run" | "doc"))
+            && args[i + 1..].iter().take_while(|a| a.starts_with('-') && a.as_str() != "--").any(|a| a == "--help" || a == "-h"));
+    if matches!(cmd, "build" | "exe" | "exec" | "test" | "lint" | "script" | "scripts" | "run" | "lean" | "setup-file") && !wants_sub_help
         && std::env::var_os(crate::build::partial::EVICT_VAR).is_none()
     {
         return rerun_past_cache_misses();
@@ -1545,6 +1604,9 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
                 Some("check") => println!("{}", crate::build::check::CHECK_HELP),
                 Some("exe" | "exec") => print_exe_help(),
                 Some(kind @ ("test" | "lint")) => print_driver_help(kind),
+                Some("script") => print_script_help(args.get(i + 1).map(String::as_str).unwrap_or("")),
+                Some("scripts") => print_script_help("list"),
+                Some("run") => print_script_help("run"),
                 Some("lean") => print_lean_help(),
                 Some("update" | "self-update") => print_update_help(),
                 Some("toolchain") => print_toolchain_help(),
@@ -1699,7 +1761,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
             }
             let args = [driver.args, rest].concat();
             match driver.kind.as_str() {
-                "script" => ws.run_script(&driver.package, &driver.name, &args),
+                "script" => ws.run_script_spec(Some(&format!("{}/{}", driver.package, driver.name)), &args, cfg),
                 "exe" => run_exe(&ws, &driver.target, &args, cfg, false),
                 "lib" => {
                     if !args.is_empty() {
@@ -1711,6 +1773,78 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
                     if ws.build_with_exes(&mut plan, &modules, cfg) { 1 } else { 0 }
                 }
                 _ => fail(&driver.message),
+            }
+        }
+        "scripts" => {
+            let (positionals, rest) = match opts.parse_all(args, &mut i) {
+                Ok(parsed) => parsed,
+                Err(e) => fail_usage(&e),
+            };
+            if opts.wants_help {
+                print_script_help("list");
+                return 0;
+            }
+            if !positionals.is_empty() || !rest.is_empty() {
+                fail(&format!("unexpected arguments: {}", [positionals, rest].concat().join(" ")));
+            }
+            let ws = workspace_at(&opts.workspace_dir().0);
+            ws.script_list(BuildCfg::new(LogStream::Other, &opts))
+        }
+        "run" => run_script_command(args, &mut i, &mut opts),
+        "script" => {
+            if let Err(e) = opts.parse_leading(args, &mut i) {
+                fail_usage(&e);
+            }
+            let Some(sub) = args.get(i).map(String::as_str) else {
+                print_script_help("");
+                return if opts.wants_help { 0 } else { 1 };
+            };
+            i += 1;
+            if opts.wants_help {
+                print_script_help(sub);
+                return 0;
+            }
+            match sub {
+                "list" => {
+                    let (positionals, rest) = match opts.parse_all(args, &mut i) {
+                        Ok(parsed) => parsed,
+                        Err(e) => fail_usage(&e),
+                    };
+                    if opts.wants_help {
+                        print_script_help("list");
+                        return 0;
+                    }
+                    if !positionals.is_empty() || !rest.is_empty() {
+                        fail(&format!("unexpected arguments: {}", [positionals, rest].concat().join(" ")));
+                    }
+                    let ws = workspace_at(&opts.workspace_dir().0);
+                    ws.script_list(BuildCfg::new(LogStream::Other, &opts))
+                }
+                "run" => run_script_command(args, &mut i, &mut opts),
+                "doc" => {
+                    let (positionals, rest) = match opts.parse_all(args, &mut i) {
+                        Ok(parsed) => parsed,
+                        Err(e) => fail_usage(&e),
+                    };
+                    if opts.wants_help {
+                        print_script_help("doc");
+                        return 0;
+                    }
+                    if !rest.is_empty() || positionals.len() != 1 {
+                        if positionals.is_empty() && rest.is_empty() {
+                            fail_usage("missing script name");
+                        }
+                        let extra: Vec<String> = positionals.into_iter().skip(1).chain(rest).collect();
+                        fail(&format!("unexpected arguments: {}", extra.join(" ")));
+                    }
+                    let ws = workspace_at(&opts.workspace_dir().0);
+                    ws.script_doc(&positionals[0], BuildCfg::new(LogStream::Other, &opts))
+                }
+                "help" => {
+                    print_script_help(args.get(i).map(String::as_str).unwrap_or(""));
+                    0
+                }
+                other => fail_usage(&format!("unknown command `{other}` (run `lake script --help` for usage)")),
             }
         }
         "cache" => {
@@ -6982,7 +7116,8 @@ impl Workspace {
                 (!is_deps && oleans.is_empty()).then_some((&present, &ws_covered_names, &*native_keys)),
                 cfg,
             );
-            let mut build = Command::new(leap_sys::process::current_exe().expect("this executable"));
+            let leap_exe = leap_sys::process::current_exe().expect("this executable");
+            let mut build = Command::new(&leap_exe);
             own_build(&mut build);
             build.arg("build").arg("--plan").arg(run_plan_guard.path()).arg(&build_base).arg(out);
             if let Some(file) = checked { build.arg("--lean-file").arg(file); }
@@ -6998,7 +7133,17 @@ impl Workspace {
             if let Some(path) = scope.lean_file.and_then(|lf| lf.emit_ilean) {
                 build.arg("--emit-ilean").arg(path);
             }
-            if let Some(lf) = scope.lean_file { lend_env(&mut build, lf.env); }
+            if let Some(lf) = scope.lean_file {
+                lend_env(&mut build, lf.env);
+                if lf.env.is_empty() {
+                    apply_leap_tool_env(&mut build, Some(&self.state), &leap_exe);
+                }
+            } else {
+                apply_leap_tool_env(&mut build, Some(&self.state), &leap_exe);
+            }
+            let active_base = std::path::absolute(&build_base).unwrap_or_else(|_| build_base.clone());
+            let active_out = std::path::absolute(out).unwrap_or_else(|_| out.to_path_buf());
+            build.env(ACTIVE_BUILD_BASE_ENV, active_base).env(ACTIVE_BUILD_OUT_ENV, active_out);
             for lib in dynlibs { build.arg("--load-dynlib").arg(lib); }
             if targets.len() > 16 {
                 let targets_file = out.with_extension("targets");
@@ -7885,21 +8030,76 @@ impl Workspace {
             .unwrap_or_else(|e| fail(&format!("{}: {e}", out.display())))
     }
 
-    /// Run package `package`'s script `name` with the arguments `args`, as `lake test` and `lake lint` run a script
-    /// driver: its exit status, its output printed as it runs.
-    fn run_script(&self, package: &str, name: &str, args: &[String]) -> i32 {
+    /// List all available scripts in the workspace (`lake script list` / `lake scripts`).
+    fn script_list(&self, cfg: BuildCfg) -> i32 {
+        if let Err(error) = self.update_without_manifest(cfg) { self.planned(Err(error), &[]); }
+        let leap = leap_sys::process::current_exe().expect("this executable");
+        let args = [String::from("script-list"), self.prefix.display().to_string()];
+        let res = resolver(&self.base);
+        let mut env = resolver_given(&res, &self.base).to_vec();
+        env.push(("LAKE_NO_CACHE", "1".into()));
+        self.run_jobs_live(&res, &args, &leap, &env)
+    }
+
+    /// Print the docstring of `spec` (`lake script doc`).
+    fn script_doc(&self, spec: &str, cfg: BuildCfg) -> i32 {
+        if let Err(error) = self.update_without_manifest(cfg) { self.planned(Err(error), &[]); }
+        let leap = leap_sys::process::current_exe().expect("this executable");
+        let args = [String::from("script-doc"), spec.to_owned(), self.prefix.display().to_string()];
+        let res = resolver(&self.base);
+        let mut env = resolver_given(&res, &self.base).to_vec();
+        env.push(("LAKE_NO_CACHE", "1".into()));
+        self.run_jobs_live(&res, &args, &leap, &env)
+    }
+
+    /// Run script `spec` (or root default scripts when `spec` is `None`) with `args`, as `lake script run`,
+    /// `lake run`, `lake test`, and `lake lint` run a script: its exit status, its output printed as it runs.
+    fn run_script_spec(&self, spec: Option<&str>, args: &[String], cfg: BuildCfg) -> i32 {
+        if let Err(error) = self.update_without_manifest(cfg) { self.planned(Err(error), &[]); }
         let leap = leap_sys::process::current_exe().expect("this executable");
         let (sysroot, search) = self.prepare_lake_sysroot(&leap);
-        let args: Vec<String> = ["script", package, name, &self.prefix.display().to_string(), &sysroot.display().to_string()]
-            .into_iter()
-            .map(String::from)
-            .chain(args.iter().cloned())
-            .collect();
+        let sysroot_abs = std::path::absolute(sysroot).unwrap_or_else(|_| sysroot.to_path_buf());
+        let kit_info = executable::prepare_script_kit(&self.base, &sysroot_abs, cfg.no_cache)
+            .unwrap_or_else(|e| fail(&e));
+        let ws_dir_abs = std::path::absolute(&self.dir).unwrap_or_else(|_| self.dir.clone());
+        let ws_state_abs = std::path::absolute(&self.state).unwrap_or_else(|_| self.state.clone());
+        let ws_base_abs = std::path::absolute(&self.base).unwrap_or_else(|_| self.base.clone());
+        let active_base = std::env::var_os(ACTIVE_BUILD_BASE_ENV).map(PathBuf::from).filter(|p| p.is_dir());
+        let active_out = std::env::var_os(ACTIVE_BUILD_OUT_ENV).map(PathBuf::from).filter(|p| p.is_dir());
+        let ctx_path = self.state.join(format!("script-ctx-{}.json", leap_sys::fs::unique_name()));
+        let _ctx_guard = TempPath::new(ctx_path.clone());
+        let ctx_json = serde_json::json!({
+            "leap": leap,
+            "wsDir": ws_dir_abs,
+            "wsState": ws_state_abs,
+            "wsBase": ws_base_abs,
+            "nativesSysroot": sysroot_abs,
+            "scriptLibDir": kit_info.script_lib_dir,
+            "kit": kit_info.kit,
+            "kitError": kit_info.kit_error,
+            "sdkLibDir": kit_info.sdk_lib_dir,
+            "abiSha256": kit_info.abi_sha256,
+            "activeBase": active_base,
+            "activeOut": active_out,
+        });
+        std::fs::write(&ctx_path, ctx_json.to_string())
+            .unwrap_or_else(|e| fail(&format!("{}: {e}", ctx_path.display())));
+        let mut cmd_args: Vec<String> = vec![
+            String::from("script-run"),
+            ctx_path.display().to_string(),
+            self.prefix.display().to_string(),
+        ];
+        if let Some(spec) = spec {
+            cmd_args.push(spec.to_owned());
+            cmd_args.extend(args.iter().cloned());
+        } else {
+            cmd_args.push(String::from("--default"));
+        }
         let res = resolver(&self.base);
         let mut env = resolver_given(&res, &self.base).to_vec();
         env.push(("LAKE_NO_CACHE", "1".into()));
         env.push(("PATH", search));
-        self.run_jobs_live(&res, &args, &leap, &env)
+        self.run_jobs_live(&res, &cmd_args, &leap, &env)
     }
 
     /// Run any custom Lake `target` declarations requested directly (e.g. `leap build auditModules`).
@@ -15128,9 +15328,235 @@ fn lend_env(build: &mut Command, env: &[(String, Option<String>)]) {
 /// process a lane of a build (`recovery::LANE_VARIABLES`), which this process may have, as a lane or as a build over a
 /// dependency run's checkpoint store, and which would make the started build join that build, and without the leave to let
 /// roots wait ([`crate::build::DEFER_ROOTS`]) or the names of modules that it must not elaborate ([`crate::build::ONLY_CACHED`]).
+/// Internal env vars exported to a `leap build` elaborator child so Lake scripts invoked mid-build
+/// can inspect already-finished upstream artifacts before the build commits `.lake/leap/set`.
+const ACTIVE_BUILD_BASE_ENV: &str = "LEAP_ACTIVE_BUILD_BASE";
+const ACTIVE_BUILD_OUT_ENV: &str = "LEAP_ACTIVE_BUILD_OUT";
+
 fn own_build(cmd: &mut Command) {
     for v in crate::build::recovery::LANE_VARIABLES { cmd.env_remove(v); }
-    cmd.env_remove(crate::build::DEFER_ROOTS).env_remove(crate::build::ONLY_CACHED);
+    cmd.env_remove(crate::build::DEFER_ROOTS)
+        .env_remove(crate::build::ONLY_CACHED)
+        .env_remove(ACTIVE_BUILD_BASE_ENV)
+        .env_remove(ACTIVE_BUILD_OUT_ENV);
+}
+
+/// Ensure `cmd` sees Leap's `lean`/`lake` on `PATH` and in `LEAN_SYSROOT`, `LAKE_HOME`, `LEAN`, and `LAKE`,
+/// matching stock `lake build`'s workspace tool environment so elaborators calling `Lean.findSysroot` or
+/// `IO.getEnv "LAKE"` find Leap even when only `leap` is on the caller's `PATH` or elan is installed.
+pub(crate) fn apply_leap_tool_env(cmd: &mut Command, ws_state: Option<&Path>, leap: &Path) {
+    let sysroot_and_bin = if let Some(root) = exe_root()
+        && root.join("bin/lean").is_file()
+        && root.join("bin/lake").is_file()
+    {
+        Some((root.clone(), root.join("bin")))
+    } else if let Some(state) = ws_state
+        && let Ok((sysroot, _)) = lake_sysroot(state, leap)
+    {
+        let abs = std::path::absolute(sysroot).unwrap_or_else(|_| sysroot.to_path_buf());
+        Some((abs.clone(), abs.join("bin")))
+    } else {
+        None
+    };
+    let Some((sysroot, bin)) = sysroot_and_bin else { return; };
+    let existing = std::env::var("PATH").unwrap_or_default();
+    let bin_s = bin.to_string_lossy();
+    let path_env = if existing.split(':').next() == Some(bin_s.as_ref()) {
+        existing
+    } else if existing.is_empty() {
+        bin_s.into_owned()
+    } else {
+        format!("{bin_s}:{existing}")
+    };
+    cmd.env("PATH", path_env)
+        .env("LEAN_SYSROOT", &sysroot)
+        .env("LAKE_HOME", &sysroot)
+        .env("LEAN", bin.join("lean"))
+        .env("LAKE", bin.join("lake"));
+}
+
+fn run_script_command(args: &[String], i: &mut usize, opts: &mut CliOptions) -> i32 {
+    if let Err(e) = opts.parse_leading(args, i) {
+        fail_usage(&e);
+    }
+    if opts.wants_help {
+        print_script_help("run");
+        return 0;
+    }
+    if args.get(*i).map(String::as_str) == Some("--") {
+        *i += 1;
+    }
+    let spec = args.get(*i).map(String::as_str);
+    let rest = if spec.is_some() { &args[*i + 1..] } else { &[] };
+    let ws = workspace_at(&opts.workspace_dir().0);
+    ws.run_script_spec(spec, rest, BuildCfg::new(LogStream::Other, opts))
+}
+
+#[derive(serde::Deserialize)]
+struct ScriptArtifactsCtx {
+    #[serde(rename = "wsDir")]
+    ws_dir: PathBuf,
+    #[serde(rename = "wsState")]
+    ws_state: PathBuf,
+    #[serde(rename = "wsBase")]
+    ws_base: PathBuf,
+    #[serde(rename = "activeBase")]
+    active_base: Option<PathBuf>,
+    #[serde(rename = "activeOut")]
+    active_out: Option<PathBuf>,
+}
+
+/// Resolve currently built, up-to-date `.oleap` module artifacts for `LakeOptions.script`, either from
+/// an active enclosing `leap build` (`activeBase` + `activeOut`) or from a standalone workspace build
+/// validated against current sources via `UserCache`.
+pub(crate) fn script_artifacts(ctx_path: &Path, out_path: &Path) {
+    let ctx: ScriptArtifactsCtx = serde_json::from_slice(
+        &std::fs::read(ctx_path).unwrap_or_else(|e| fail(&format!("{}: {e}", ctx_path.display()))),
+    )
+    .unwrap_or_else(|e| fail(&format!("{}: {e}", ctx_path.display())));
+    let toolchain_manifest = load_manifest(&ctx.ws_base);
+    let toolchain_names: rustc_hash::FxHashSet<&str> = toolchain_manifest.names().collect();
+    let user_cache_arts = crate::elab::lean_meta::cache_dir().join("artifacts");
+    let mut found: rustc_hash::FxHashMap<String, (crate::artifact::Hash, PathBuf)> = Default::default();
+
+    if let (Some(active_base), Some(active_out)) = (ctx.active_base.as_deref(), ctx.active_out.as_deref()) {
+        let base_manifest = crate::build::deps::SetManifest::load(active_base);
+        let base_arts = active_base.join("artifacts");
+        for (name, hash) in base_manifest.modules {
+            if toolchain_names.contains(name.as_str()) {
+                continue;
+            }
+            let path = crate::artifact::path(&base_arts, &hash);
+            if path.is_file() {
+                found.insert(name, (hash, path));
+            }
+        }
+        let checkpoints = active_out.join("lanes/checkpoints");
+        let stores = [
+            active_out.join("artifacts"),
+            checkpoints.join("artifacts"),
+            user_cache_arts,
+            base_arts,
+            ctx.ws_state.join("set/artifacts"),
+        ];
+        let locate = |hash: &crate::artifact::Hash| -> Option<PathBuf> {
+            stores.iter().find_map(|dir| {
+                let p = crate::artifact::path(dir, hash);
+                p.is_file().then_some(p)
+            })
+        };
+        let mut ingest_row = |line: &str| {
+            let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else { return; };
+            let Some(name) = row["module"].as_str() else { return; };
+            if toolchain_names.contains(name) { return; }
+            let status = row["status"].as_str().unwrap_or("");
+            if !matches!(status, "built" | "cached") { return; }
+            let Some(hex) = row["artifact"].as_str() else { return; };
+            let Ok(hash) = crate::artifact::of_hex(hex) else { return; };
+            if let Some(path) = locate(&hash) {
+                found.insert(name.to_owned(), (hash, path));
+            }
+        };
+        let status_file = active_out.join("status.jsonl");
+        if let Ok(text) = std::fs::read_to_string(&status_file) {
+            for line in text.lines() {
+                ingest_row(line);
+            }
+        }
+        if checkpoints.is_dir() {
+            for (_, row) in crate::build::published_rows(&checkpoints) {
+                ingest_row(&row);
+            }
+        }
+    } else {
+        let ws = workspace_at(&ctx.ws_dir);
+        let set_dir = ws.set();
+        let _reading = ws.read_set();
+        if !ws.set_manifest().is_empty() {
+            let set_manifest = crate::build::deps::SetManifest::load(&set_dir);
+            let set_arts = set_dir.join("artifacts");
+            let mut set_mods: rustc_hash::FxHashMap<String, (crate::artifact::Hash, PathBuf)> = Default::default();
+            for (name, hash) in set_manifest.modules {
+                if toolchain_names.contains(name.as_str()) { continue; }
+                let path = crate::artifact::path(&set_arts, &hash);
+                if path.is_file() {
+                    set_mods.insert(name, (hash, path));
+                }
+            }
+            if !set_mods.is_empty() {
+                // Find maximal modules (no importer in `set_mods`) so `ws.plan` covers all built targets
+                // and their transitive dependencies in one cached-plan lookup.
+                let mut imported: rustc_hash::FxHashSet<String> = Default::default();
+                for (_, (hash, path)) in &set_mods {
+                    if let Ok((header, _)) = crate::artifact::Artifact::header(path, hash) {
+                        for imp in header.direct {
+                            imported.insert(imp.module);
+                        }
+                    }
+                }
+                let mut maximal: Vec<String> = set_mods
+                    .keys()
+                    .filter(|m| !imported.contains(m.as_str()))
+                    .map(|m| format!("+{m}"))
+                    .collect();
+                maximal.sort();
+                let mut opts = CliOptions::default();
+                opts.no_cache = true;
+                opts.offline = true;
+                opts.verbosity = Verbosity::Quiet;
+                let cfg = BuildCfg::new(LogStream::Other, &opts);
+                let plan = ws.plan(&maximal, cfg);
+                let base_manifest = crate::build::deps::SetManifest::load(&ctx.ws_base);
+                let cache = crate::build::user_cache::UserCache::open();
+                let plan_mods: Vec<&crate::build::plan::Module> = plan.modules.iter().collect();
+                let mod_names: rustc_hash::FxHashSet<&str> = plan_mods.iter().map(|m| m.name.as_str()).collect();
+                let settings = plan.settings_for(&mod_names);
+                let (native_rows, verified_natives) = ws.available_natives(&plan);
+                let native_keys = plan.native_fingerprints(&native_rows, &verified_natives);
+                let looked_up = std::sync::atomic::AtomicUsize::new(0);
+                let hits = cached_prefix(
+                    &cache,
+                    crate::build::deps::SetView::Manifest(&base_manifest),
+                    &plan_mods,
+                    &settings,
+                    &native_keys,
+                    &ws.dir,
+                    Some(&set_dir),
+                    false,
+                    true,
+                    true,
+                    &Default::default(),
+                    &ws.archives_of(&plan),
+                    &looked_up,
+                );
+                for (name, _, entry, _) in hits {
+                    let set_path = crate::artifact::path(&set_arts, &entry.artifact);
+                    let uc_path = crate::artifact::path(&user_cache_arts, &entry.artifact);
+                    let path = if set_path.is_file() {
+                        set_path
+                    } else if uc_path.is_file() {
+                        uc_path
+                    } else {
+                        continue;
+                    };
+                    found.insert(name, (entry.artifact, path));
+                }
+            }
+        }
+    }
+
+    let mut out_map: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
+    for (name, (hash, path)) in found {
+        out_map.insert(
+            name,
+            serde_json::json!({
+                "hash": crate::artifact::hex(&hash),
+                "path": path,
+            }),
+        );
+    }
+    let bytes = serde_json::to_vec(&serde_json::Value::Object(out_map)).expect("serialize script artifacts");
+    write_atomic(out_path, &bytes).unwrap_or_else(|e| fail(&format!("{}: {e}", out_path.display())));
 }
 
 /// The kernel images that archives bring ([`Workspace::admit_archives_with`]): one is on its way, the archives' artifacts being admitted, all of them;
@@ -16223,12 +16649,12 @@ fn lean_main_in(args: &[String], dir: &Path) -> i32 {
                 return 0;
             }
             LeanShimQuery::PrintPrefix => {
-                let prefix = exe_root().unwrap_or_else(|| std::env::current_dir().expect("cwd"));
+                let prefix = shim_prefix();
                 println!("{}", prefix.display());
                 return 0;
             }
             LeanShimQuery::PrintLibdir => {
-                let prefix = exe_root().unwrap_or_else(|| std::env::current_dir().expect("cwd"));
+                let prefix = shim_prefix();
                 println!("{}", prefix.join("lib/lean").display());
                 return 0;
             }
@@ -16240,6 +16666,23 @@ fn lean_main_in(args: &[String], dir: &Path) -> i32 {
         Err(e) => return fail_lean_shim_arg(&e, dir),
     }
     fail("expected `--server`, `--version`, `--githash`, `--help`, `--print-prefix`, `--print-libdir`, or supported `lean` options (`--stdin`, `--json`, `--setup`, `--load-dynlib`, `--run`, `-c`, `-i`, `-R`, `--deps`, `--src-deps`, `-q`, `-j`, `-M`, `-T`, `-s`, `-t`, `-D`)")
+}
+
+fn shim_prefix() -> PathBuf {
+    if let Some(arg0) = std::env::args_os().next() {
+        let p = PathBuf::from(arg0);
+        if p.components().count() > 1 {
+            let abs = std::path::absolute(&p).unwrap_or(p);
+            if let Some(bin) = abs.parent()
+                && bin.file_name().and_then(|n| n.to_str()) == Some("bin")
+                && bin.join("lake").exists()
+                && let Some(root) = bin.parent()
+            {
+                return root.to_path_buf();
+            }
+        }
+    }
+    exe_root().unwrap_or_else(|| std::env::current_dir().expect("cwd"))
 }
 
 fn caller_lean_githash(patch: &lean_rt::patches::LeanPatch) -> String {
@@ -23599,5 +24042,34 @@ package dep
             "-lcadical", "--as-needed", "-lgmp", "-luv", "-lssl", "-lcrypto"]);
         let linked = std::fs::read(dir.join("loop.so")).unwrap();
         assert!(linked.windows(22).any(|w| w == b"libuv-of-the-system.so"));
+    }
+
+    #[test]
+    fn script_cli_help_and_build_tool_env() {
+        let s = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        assert_eq!(super::lake_main(&s(&["script", "--help"])), 0);
+        assert_eq!(super::lake_main(&s(&["script", "help"])), 0);
+        assert_eq!(super::lake_main(&s(&["script", "help", "run"])), 0);
+        assert_eq!(super::lake_main(&s(&["script", "list", "--help"])), 0);
+        assert_eq!(super::lake_main(&s(&["script", "run", "--help"])), 0);
+        assert_eq!(super::lake_main(&s(&["script", "doc", "--help"])), 0);
+        assert_eq!(super::lake_main(&s(&["scripts", "--help"])), 0);
+        assert_eq!(super::lake_main(&s(&["run", "--help"])), 0);
+
+        let dir = super::TempDir::new("leap-tool-env");
+        let fake_leap = dir.path().join("fake-leap-elab");
+        std::fs::write(&fake_leap, b"").unwrap();
+        let state = dir.path().join("state");
+        let mut cmd = std::process::Command::new("true");
+        super::apply_leap_tool_env(&mut cmd, Some(&state), &fake_leap);
+        let envs: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+            .collect();
+        for key in ["PATH", "LEAN_SYSROOT", "LAKE_HOME", "LEAN", "LAKE"] {
+            assert!(envs.contains_key(key), "missing {key} in build tool env: {envs:?}");
+        }
+        assert!(std::path::Path::new(&envs["LEAN"]).exists(), "LEAN path does not exist: {}", envs["LEAN"]);
+        assert!(std::path::Path::new(&envs["LAKE"]).exists(), "LAKE path does not exist: {}", envs["LAKE"]);
     }
 }

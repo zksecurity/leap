@@ -1105,6 +1105,164 @@ LEAN
   }
 )
 
+# `lake script` CLI (`list`/`scripts`, `doc`, `run`), `Lean.findSysroot` during `leap build` with no
+# `lean` on caller's `PATH`, and Lake script builds over Leap artifacts (`noBuild := true` `irArts`,
+# `Internal.buildLeanO`, `mod.nativeFacets`, `buildLeanExe`, plus staleness detection).
+(
+  mkdir -p "$work/script_build"
+  cd "$work/script_build"
+  cp "$work/project/lean-toolchain" .
+  cat >lakefile.lean <<'LEAN'
+import Lake
+open Lake DSL
+
+package script_build
+
+lean_lib ScriptDep where
+  roots := #[`DepLib]
+
+lean_lib ScriptMain where
+  roots := #[`MainMod]
+
+/-- Print arguments passed to the echo script. -/
+@[default_script]
+script echoArgs args do
+  IO.println s!"echo:{" ".intercalate args}"
+  return 0
+
+script nodoc _args do
+  return 0
+
+script checkNoBuild args do
+  let [modName] := args | throw <| IO.userError "usage: checkNoBuild <mod>"
+  let ws ← getWorkspace
+  let some mod := ws.findModule? modName.toName
+    | throw <| IO.userError s!"unknown module {modName}"
+  let _ ← ws.runBuild do
+    let checked ← withTheReader BuildContext (fun ctx => { ctx with noBuild := true })
+      mod.irArts.fetch
+    unless (← checked.wait?).isSome do
+      error s!"Imported Lean artifacts for '{mod.name}' need rebuilding."
+    return Job.nil
+  return 0
+
+script buildGenerated args do
+  let [sourceFile, buildDir] := args
+    | throw <| IO.userError "usage: buildGenerated <source.lean> <build-dir>"
+  let buildDir : System.FilePath := buildDir
+  let ws ← getWorkspace
+  let lean ← getLeanInstall
+  let imports ← IO.ofExcept <| (← IO.FS.readFile (buildDir / "imports.json"))
+    |> Lean.Json.parse |>.bind (Lean.fromJson? (α := Array Lean.Name))
+  let sourceMod? := ws.findModuleBySrc? (System.FilePath.mk sourceFile |>.normalize)
+  let pkg := sourceMod?.map (·.pkg) |>.getD ws.root
+  let leanConfig : LeanConfig := sourceMod?.map (·.lib.config.toLeanConfig) |>.getD default
+  let exeConfig : LeanExeConfig `GenMain := {
+    toLeanConfig := { leanConfig with buildType := .relWithDebInfo }
+  }
+  let exe : LeanExe := ⟨pkg, `GenMain, exeConfig⟩
+  let mut mods := #[]
+  for name in imports do
+    if let some mod := ws.findModule? name then
+      mods := mods.push mod
+    else unless ← (Lean.modToFilePath lean.leanLibDir name "olean").pathExists do
+      throw <| IO.userError s!"cannot find a Lake module or toolchain library for '{name}'"
+  let _ ← ws.runBuild do
+    let readTraces (mod : Module) : FetchM (Option String × Option String) := do
+      return ((← (IO.FS.readFile mod.traceFile).toBaseIO).toOption,
+        (← (IO.FS.readFile mod.irTraceFile).toBaseIO).toOption)
+    let importTraces ← mods.mapM readTraces
+    for (mod, previousTrace) in mods.zip importTraces do
+      let checked ← withTheReader BuildContext (fun ctx => { ctx with noBuild := true })
+        mod.irArts.fetch
+      unless (← checked.wait?).isSome do
+        error s!"Imported Lean artifacts for '{mod.name}' need rebuilding."
+      unless (← readTraces mod) == previousTrace do
+        error s!"Imported Lean artifacts for '{mod.name}' changed during validation."
+    let c ← inputTextFile (buildDir / "GenMain.c")
+    let obj ← Internal.buildLeanO (buildDir / "GenMain.o") c
+      exe.root.weakLeancArgs exe.root.leancArgs
+    let mut objs := #[obj]
+    for mod in mods do
+      for facet in mod.nativeFacets exe.supportInterpreter do
+        objs := objs.push (← facet.fetch mod)
+    buildLeanExe (buildDir / exe.fileName) objs #[]
+      exe.weakLinkArgs exe.linkArgs exe.sharedLean
+  return 0
+LEAN
+  cat >DepLib.lean <<'LEAN'
+def depAnswer (n : Nat) : Nat := n * 6 + 6
+LEAN
+  cat >MainMod.lean <<'LEAN'
+import Lean
+import DepLib
+
+open Lean Elab Command
+
+def main : IO Unit :=
+  IO.println s!"gen={depAnswer 6}"
+
+elab "#run_compiled_via_script" : command => do
+  let env ← getEnv
+  let cCode ← liftCoreM <| Lean.Compiler.LCNF.emitCForDecls env.mainModule #[``main]
+  let buildDir : System.FilePath := ".lake/gen_builds/test"
+  IO.FS.createDirAll buildDir
+  IO.FS.writeFile (buildDir / "GenMain.c") cCode
+  let imports : Array Name := env.header.imports.map (·.module)
+  IO.FS.writeFile (buildDir / "imports.json") (toJson imports).compress
+  -- Verify `Lean.findSysroot` works without `LEAN_SYSROOT` or `lean` on caller's `PATH`.
+  let sysroot ← Lean.findSysroot
+  let lake := sysroot / "bin" / "lake"
+  let src := (← IO.currentDir) / "MainMod.lean"
+  let res ← IO.Process.output {
+    cmd := lake.toString
+    args := #["--offline", "script", "run", "buildGenerated", src.toString, buildDir.toString]
+  }
+  unless res.exitCode == 0 do
+    throwError "script build failed (exit {res.exitCode}): {res.stderr}\n{res.stdout}"
+  let bin := buildDir / "GenMain"
+  let runRes ← IO.Process.output { cmd := bin.toString }
+  unless runRes.exitCode == 0 && runRes.stdout.trimAscii.toString == "gen=42" do
+    throwError "unexpected compiled output: exit={runRes.exitCode} out={runRes.stdout} err={runRes.stderr}"
+
+#run_compiled_via_script
+LEAN
+
+  # 1. `lake script list` / `scripts` / `doc` / `run` (including default script and `--flag` passthrough).
+  lake="$work/release/bin/lake"
+  "$lake" --offline scripts >scripts.out
+  grep -Fx 'echoArgs' scripts.out
+  grep -Fx 'buildGenerated' scripts.out
+  "$lake" --offline script list >scripts2.out
+  diff -u scripts.out scripts2.out
+  "$lake" --offline script doc echoArgs | grep -F 'Print arguments passed to the echo script.'
+  if "$lake" --offline script doc nodoc >nodoc.err 2>&1; then
+    echo 'expected script doc nodoc to fail' >&2; exit 1
+  fi
+  grep -F 'no documentation provided for `nodoc`' nodoc.err
+  test "$("$lake" --offline script run echoArgs hello --flag 123)" = 'echo:hello --flag 123'
+  test "$("$lake" --offline run echoArgs one two)" = 'echo:one two'
+  test "$("$lake" --offline run)" = 'echo:'
+
+  # 2. Cold `leap build MainMod` with ONLY system PATH (no `lean`, no `elan`, no `LEAN_SYSROOT`):
+  #    mid-build `#run_compiled_via_script` finds Leap via `Lean.findSysroot`, compiles `GenMain.c`
+  #    against `DepLib`'s direct-LLVM `.o` and the executable kit, and runs the binary (`gen=42`).
+  #    Also verify ordinary builds leave no files in `.lake/build`.
+  env -u LEAN_SYSROOT -u LAKE -u LEAN -u LAKE_HOME PATH=/usr/bin:/bin \
+    "$leap" --offline --wfail build MainMod
+  test ! -e .lake/build
+
+  # 3. Standalone `noBuild := true` succeeds while up to date, refuses after an edit, and passes after rebuild.
+  "$lake" --offline script run checkNoBuild DepLib
+  echo 'def depAnswer (n : Nat) : Nat := n * 6 + 7' >DepLib.lean
+  if "$lake" --offline script run checkNoBuild DepLib >stale.log 2>&1; then
+    echo 'expected noBuild script to refuse stale DepLib after edit' >&2; exit 1
+  fi
+  grep -F "need rebuilding" stale.log
+  "$leap" --offline build DepLib
+  "$lake" --offline script run checkNoBuild DepLib
+)
+
 if [[ $os == Darwin ]]; then
   # 1. No-op `leap build` and `leap exe` must not resolve the macOS SDK when nothing links.
   echo 'def greeting := "hi"' > Greetings.lean

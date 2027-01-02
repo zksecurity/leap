@@ -1,0 +1,1 @@
+- `lake script` (`list`/`scripts`, `doc`, `run`, and `lake run`) now runs Lake scripts over Leap's artifacts and direct-LLVM object cache, and `leap build` / LSP put Leap's `lean` and `lake` on the tool environment so elaborators calling `Lean.findSysroot` or `LAKE` find Leap without needing `lean` on the caller's `PATH` ([#1920](https://github.com/zksecurity/leap/issues/1920)).
