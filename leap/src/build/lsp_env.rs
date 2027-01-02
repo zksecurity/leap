@@ -1661,6 +1661,14 @@ impl LspSession {
         debug_assert!(self.snapshots[..=keep].iter().all(|s| s.kernel_checked));
         let dropped_cmds = self.snapshots.len() - 1 > keep;
         self.collect_taken_back |= dropped_cmds;
+        let (kept, taken_back) = self.snapshots.split_at_mut(keep + 1);
+        for snap in taken_back {
+            // Lean code sees at once that the command is gone. Its info trees can hold the same values.
+            if snap.elab.release_held(&kept[keep].elab) {
+                snap.snap_input = None;
+                snap.prepared_snap = None;
+            }
+        }
         self.discarded.extend(self.snapshots.drain(keep + 1..));
         self.cached_doc = None;
         let snap = &self.snapshots[keep];
@@ -4583,6 +4591,51 @@ theorem lazy : True := by
         }
         assert!(cancelled > 4, "only {cancelled} passes were cancelled");
         println!("{MARKER}{cancelled}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A cancellation token that a command left in its snapshot task or info tree is there as long as the command, also while later ones
+    /// are edited, and gone before the first command after the edit that takes it back. An edit also takes back the command right before it,
+    /// where the parser can go on: here a definition.
+    #[test]
+    fn an_edit_releases_the_tokens_of_the_commands_it_takes_back() {
+        const CHILD: &str = "LEAP_TEST_HELD_TOKENS_CHILD";
+        const MARKER: &str = "HELD_TOKENS_DONE=";
+        if std::env::var_os(CHILD).is_none() {
+            let Some(run_child) = session_child("an_edit_releases_the_tokens_of_the_commands_it_takes_back", CHILD, MARKER) else { return };
+            run_child("run");
+            return;
+        }
+        // A reference of Lean's own records which tokens are gone: the module's own ones would go with its commands.
+        let head = "import Lean\nopen Lean Elab Command\n\
+            structure Held where\n  token : IO.CancelToken\n  deriving TypeName\n\
+            elab \"hold \" n:ident where_:(\"task\" <|> \"info\") : command => do\n  \
+              let token ← IO.CancelToken.new\n  \
+              token.onSet (inheritedTraceOptions.modify (·.insert (`held ++ n.getId)))\n  \
+              if where_.raw.isToken \"task\" then logSnapshotTask { stx? := none, cancelTk? := some token, task := .pure default }\n  \
+              else modifyInfoState fun s =>\n    \
+                { s with trees := s.trees.push (.node (.ofCustomInfo { stx := .missing, value := .mk { token : Held } }) {}) }\n\
+            elab \"gone\" : command => do\n  \
+              logInfo m!\"gone: {(← inheritedTraceOptions.get).toArray.filter (`held).isPrefixOf |>.qsort Name.lt}\"\n";
+        let text = |rest: &str| format!("{head}hold a task\nhold b info\ndef w := 1\n{rest}gone\n");
+        let dir = std::env::temp_dir().join(format!("leap-held-tokens-{}", std::process::id()));
+        let mut sess = open_session(&dir, &text(""));
+        let mut version = 0;
+        let mut pass = |rest: &str| {
+            version += 1;
+            let mut diags = Diags::new();
+            let outcome = sess.elaborate(
+                &super::FileMap::new(&text(rest)), version, &|| false, |ev| collect_diags(ev, &mut diags),
+                |_, _, _| {}, |_| None, |_, _| {},
+            );
+            assert!(matches!(outcome, super::ElaborateOutcome::Done { .. }));
+            diags.into_iter().map(|d| d.3).collect::<Vec<_>>()
+        };
+        assert_eq!(pass("hold c task\ndef y := 1\nhold d info\ndef x := 1\n"), ["gone: []"]);
+        assert_eq!(pass("hold c task\ndef y := 1\nhold d info\ndef x := 2\n"), ["gone: []"]);
+        assert_eq!(pass("hold c task\ndef y := 1\n"), ["gone: [held.d]"]);
+        assert_eq!(pass(""), ["gone: [held.c, held.d]"]);
+        println!("{MARKER}ok");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

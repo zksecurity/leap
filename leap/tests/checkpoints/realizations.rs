@@ -1963,6 +1963,20 @@ fn tasks_go_on_in_the_scope_they_work_for() {
     }
 }
 
+/// A cancellation token that only a command's snapshot task or info tree holds is there to the end of the file, as dropping it cancels.
+#[test]
+fn a_token_that_a_command_left_is_not_dropped() {
+    let project = fixture(&[
+        ("Aeneas", include_str!("../fixtures/held_tokens_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/held_tokens.lean")),
+    ]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "AeneasMeta", &[]);
+    assert_eq!(statuses(&out, &stderr), ["Aeneas", "AeneasMeta"], "{stderr}");
+    let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
+    assert_eq!(messages, include_str!("../fixtures/held_tokens.messages"));
+}
+
 /// The equations of a `match` are proved where a sparse `casesOn` is applied to an offset such as `n + 1`, a constructor application.
 #[test]
 fn a_match_with_a_literal_and_an_offset_has_its_equations() {
