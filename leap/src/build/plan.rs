@@ -2854,7 +2854,7 @@ fn load_tables(
         plugin: lib.is_plugin,
         root: plugin_root(lib).filter(|root| scanned.contains_key(*root) && find_ws_lib(root).is_some_and(|l| std::ptr::eq(&meta.libs[l], lib))).cloned(),
         precompile_modules: lib.precompile, precompile: lib.precompile || lib.precompile_library, precompile_imports: lib.precompile || lib.precompile_imports,
-        natives: lib.has_natives, has_dynlibs: lib.has_dynlibs, modules: None,
+        natives: lib.has_natives, has_dynlibs: lib.has_dynlibs, modules: None, plugins: Vec::new(),
         foreign: ForeignLibraries { more_link_libs: lib.more_link_libs.clone(), dynlibs: lib.dynlibs.clone(), ..Default::default() },
     }).chain(meta.exes.iter().map(|exe| Library {
         // An executable's root is of a library of the executable's name, which nothing imports.
@@ -4584,6 +4584,7 @@ mod tests {
         let mut plan = Plan {
             package_of: Default::default(),
             load_tables: Some(Tables {
+                root_plugins: Vec::new(),
                 libraries: [("NatLib", true, vec![0, 1]), ("NatUse", false, vec![2]), ("NatPure", false, vec![3])].map(|(name, precompile, modules)| Library {
                     package: "r".into(), name: name.into(), shared: name.into(), precompile, precompile_modules: precompile, precompile_imports: precompile,
                     natives: precompile, modules: Some(modules), ..Default::default()
@@ -4767,6 +4768,7 @@ mod tests {
         let plan = Plan {
             package_of: Default::default(),
             load_tables: Some(crate::build::load_order::Tables {
+                root_plugins: Vec::new(),
                 libraries: vec![library("Base", vec![0], true), library("Left", vec![1], true), library("Right", vec![2], true), library("Rest", vec![3, 4, 5], false)],
                 modules: vec![module("Base", 0, vec![]), module("Left", 1, vec![0]), module("Right", 2, vec![0]), module("Top", 3, vec![1, 2, 4]),
                     module("PureTop", 3, vec![5]), module("PureLeaf", 3, vec![])],
