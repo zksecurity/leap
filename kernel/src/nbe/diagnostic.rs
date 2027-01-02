@@ -43,7 +43,7 @@ struct DiagnosticState {
     depth: u32,
     eager: bool,
     probe: Option<u32>,
-    aborted: bool,
+    aborted: Option<ProbeAbort>,
 }
 
 /// Value handles and their immutable binder context, independent of unwind depth.

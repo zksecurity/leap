@@ -349,7 +349,7 @@ theorem nbe.Engine.same_opaque_atom_loop_src
     {hm : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {hm1 : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {hm2 : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {pool : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o3 : Option U32} {b4 : Bool} {o4 : Option nbe.Failure} {x y : nbe.V}
+    {pool : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o3 : Option U32} {b4 : Option nbe.ProbeAbort} {o4 : Option nbe.Failure} {x y : nbe.V}
     (wf : ArenaWF s.u.levels)
     {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool × nbe.Engine}
     (hq : AllReplies (LegalReply pureClosures own) q)

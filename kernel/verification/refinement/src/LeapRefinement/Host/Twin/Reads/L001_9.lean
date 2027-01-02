@@ -3,6 +3,7 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L001_9
 public import LeapRefinement.Host.ReadsWithin
+public import LeapRefinement.Host.Twin.Reads.L000_10
 public import LeapRefinement.Host.Twin.Reads.L000_3
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
@@ -11,4 +12,5 @@ meta import LeapRefinement.Host.ReadsCores
 
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.nbe.wide.WideReads.step
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.nbe.wide.Words.insert_loop0_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_9 Kernel.verified_universe.compare
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L001_9

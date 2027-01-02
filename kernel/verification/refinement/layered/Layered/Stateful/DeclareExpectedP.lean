@@ -229,7 +229,7 @@ theorem TermReplayOK.consecutive_src {ck : check.Checker} {vars : Slice U32}
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Bool × Option nbe.Failure × Option inductive.Gadgets × Usize →
+      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Option nbe.ProbeAbort × Option nbe.Failure × Option inductive.Gadgets × Usize →
       Cursor pureSignature → Bool → Cursor pureSignature → Prop :=
     fun p cursor out _ =>
       let (self, vs, t, st, ps, locals, binders, infer, eval, values, scope, unsafeFlag, known, config, string,
@@ -344,7 +344,7 @@ theorem TermReplayOK.bind_loop0_src {self : check.Checker} {iter : core.iter.ada
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {probe : Option U32} {aborted : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {probe : Option U32} {aborted : Option nbe.ProbeAbort}
     {failure : Option nbe.Failure} {gadgets : Option inductive.Gadgets} {body : U32} {lam : Bool} {first : U32}
     {last : U32} {firstRaw : U32} {lastRaw : U32} {lo : U32}
     {out : term.Terms × U32} {owner : Option InputId} {q rest : Cursor pureSignature}
@@ -399,7 +399,7 @@ theorem TermReplayOK.bind_loop1_of_abstract_src {self : check.Checker} {iter : c
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {probe : Option U32} {aborted : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {probe : Option U32} {aborted : Option nbe.ProbeAbort}
     {failure : Option nbe.Failure} {body : U32} {lam : Bool}
     {out : term.Terms × U32} {owner : Option InputId} {q rest : Cursor pureSignature}
     (abstractSrc : ∀ {a : term.Terms} {body var depth : U32} {out : U32 × term.Terms}
@@ -428,7 +428,7 @@ theorem TermReplayOK.bind_loop1_of_abstract_src {self : check.Checker} {iter : c
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Bool × Option nbe.Failure × U32 × Bool) →
+      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Option nbe.ProbeAbort × Option nbe.Failure × U32 × Bool) →
       Cursor pureSignature → term.Terms × U32 → Cursor pureSignature → Prop :=
     fun p cursor out tail =>
       let (self, iter, t, ev, ctx, st, params, locals, binders, infer, evCache, values, scope, unsafeFlag, known,

@@ -774,6 +774,40 @@ theorem step.Engine_conv_spines_loop {W : World} {o : Option InputId} (x : In En
   rw [member_eq% Engine.conv_spines_loop.index] at run
   exact post_of.Engine_conv_spines_loop (F := fun arg => (Engine.conv_spines_loop.member arg).evalWith cc (Engine.conv_spines_loop.member arg).entry) hS run
 
+theorem step.Engine_scoped_spines {W : World} {o : Option InputId} (x : In Engine.scoped_spines.index) :
+    MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.scoped_spines.index x) (members Engine.scoped_spines.index x) := by
+  intro cc hcc q w mid run
+  have hpre : ∀ i x q w mid, cc i x q = ok (w, mid) → ∃ u, q = u ++ mid :=
+    fun i x q w mid h => (hcc i x q w mid h).1
+  refine ⟨member_prefix hpre _ _ run, fun hleg => ?_⟩
+  have hS : ConvSpinesSpec W (fun a1 a2 a3 => atCursor
+      (fun arg => (Engine.scoped_spines.member arg).evalWith cc (Engine.scoped_spines.member arg).entry) q
+      (show In Engine.scoped_spines.index from (a1, a2, a3))) :=
+    Layered.Nbe.Physical.PureTrial.scoped_spines_stepP
+      (fun q hq => of_post.Engine_conv_spines (fun x w mid h => (hcc Engine.conv_spines.index x q w mid h).2 hq))
+      q
+      hleg
+  change Post.Engine_scoped_spines W x w
+  rw [member_eq% Engine.scoped_spines.index] at run
+  exact post_of.Engine_scoped_spines (F := fun arg => (Engine.scoped_spines.member arg).evalWith cc (Engine.scoped_spines.member arg).entry) hS run
+
+theorem step.Engine_retry_argument {W : World} {o : Option InputId} (x : In Engine.retry_argument.index) :
+    MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.retry_argument.index x) (members Engine.retry_argument.index x) := by
+  intro cc hcc q w mid run
+  have hpre : ∀ i x q w mid, cc i x q = ok (w, mid) → ∃ u, q = u ++ mid :=
+    fun i x q w mid h => (hcc i x q w mid h).1
+  refine ⟨member_prefix hpre _ _ run, fun hleg => ?_⟩
+  have hS : ConvTypesSpec W (fun a1 a2 a3 => atCursor
+      (fun arg => (Engine.retry_argument.member arg).evalWith cc (Engine.retry_argument.member arg).entry) q
+      (show In Engine.retry_argument.index from (a1, a2, a3))) :=
+    Layered.Nbe.Physical.PureTrial.retry_argument_stepP
+      (fun q hq => of_post.Engine_conv (fun x w mid h => (hcc Engine.conv.index x q w mid h).2 hq))
+      q
+      hleg
+  change Post.Engine_retry_argument W x w
+  rw [member_eq% Engine.retry_argument.index] at run
+  exact post_of.Engine_retry_argument (F := fun arg => (Engine.retry_argument.member arg).evalWith cc (Engine.retry_argument.member arg).entry) hS run
+
 theorem step.Engine_probe_spines {W : World} {o : Option InputId} (x : In Engine.probe_spines.index) :
     MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.probe_spines.index x) (members Engine.probe_spines.index x) := by
   intro cc hcc q w mid run
@@ -786,6 +820,7 @@ theorem step.Engine_probe_spines {W : World} {o : Option InputId} (x : In Engine
     Layered.Nbe.Physical.PureTrial.probe_spines_stepP
       hpre
       (fun q hq => of_post.Engine_conv_spines (fun x w mid h => (hcc Engine.conv_spines.index x q w mid h).2 hq))
+      (fun q hq => of_post.Engine_scoped_spines (fun x w mid h => (hcc Engine.scoped_spines.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_signature (fun x w mid h => (hcc Engine.signature.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_probe_spines_loop (fun x w mid h => (hcc Engine.probe_spines_loop.index x q w mid h).2 hq))
       q
@@ -806,6 +841,7 @@ theorem step.Engine_probe_spines_loop {W : World} {o : Option InputId} (x : In E
     Layered.Nbe.Physical.PureTrial.probe_spines_loop_stepP
       hpre
       (fun q hq => of_post.Engine_conv (fun x w mid h => (hcc Engine.conv.index x q w mid h).2 hq))
+      (fun q hq => of_post.Engine_retry_argument (fun x w mid h => (hcc Engine.retry_argument.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_probe_spines_loop (fun x w mid h => (hcc Engine.probe_spines_loop.index x q w mid h).2 hq))
       q
       hleg
