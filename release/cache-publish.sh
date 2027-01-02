@@ -43,16 +43,19 @@ text=$(zstd -dcq "$dir/$manifest") || fail "$manifest does not decompress"
 # The manifest as the client reads it (leap/src/build/dependency_cache.rs's Manifest), one JSON document: its packs, at
 # least one, its index entries, what its build derived (DerivedRefs: each a set's key, its roots, at least one, its modules, and the packs of
 # its kernel image, with that one's size, and its snapshot, each or null), and the single artifacts or null (leap/src/build/singles.rs's Singles:
-# their file, the deferred pack of what follows their first parts or null, the packs' size, the dictionary's, and a row for each artifact), nothing else; the sets'
-# keys and the artifacts (BLAKE3) and the file's and pack IDs (SHA-256) are 64 hex digits each, exactly.
+# their file, the deferred pack of what follows their first parts or null, the packs' size, the dictionary's, and a row for each artifact), and
+# the records of stock's builds by artifact (leap/src/build/stock_records.rs's StockRecord; leap 0.20 and older have none), nothing else; the sets'
+# keys and the artifacts (BLAKE3) and the file's and pack IDs (SHA-256) are 64 hex digits each, Lake's hashes 16, exactly.
 # A baseline manifest is of packs alone, in a form that every binary of the format reads: no index entry, and `derived` null.
 [ "$role" != baseline ] || jq -se 'def hex: type == "string" and length == 64 and (explode | all((. >= 48 and . <= 57) or (. >= 97 and . <= 102)));
   length == 1 and (.[0] | type == "object" and keys == ["derived", "index", "packs"] and .index == {} and .derived == null
   and (.packs | type == "array" and length > 0 and all(hex)))' <<< "$text" > /dev/null || fail "$manifest is no baseline manifest of packs alone"
-[ "$role" = baseline ] || jq -se 'def hex: type == "string" and length == 64 and (explode | all((. >= 48 and . <= 57) or (. >= 97 and . <= 102)));
+[ "$role" = baseline ] || jq -se 'def hexes: explode | all((. >= 48 and . <= 57) or (. >= 97 and . <= 102));
+  def hex: type == "string" and length == 64 and hexes;
+  def lake: type == "string" and length == 16 and hexes;
   def number: type == "number" and . >= 0 and . == floor;
   def names: type == "array" and all(type == "string" and length > 0);
-  length == 1 and (.[0] | type == "object" and (keys == ["derived", "index", "packs", "singles"]) and (.index | type == "object")
+  length == 1 and (.[0] | type == "object" and (keys - ["stock"] == ["derived", "index", "packs", "singles"]) and (.index | type == "object")
   and (.packs | type == "array" and length > 0 and all(hex))
   and (.derived | type == "array" and all(type == "object" and (keys == ["image", "image_bytes", "modules", "roots", "set", "snapshot"])
     and (.set | hex) and (.roots | names and length > 0) and (.modules | names) and (.image_bytes | number)
@@ -61,7 +64,11 @@ text=$(zstd -dcq "$dir/$manifest") || fail "$manifest does not decompress"
     and (keys == ["artifacts", "deferred", "dictionary", "first_parts", "headers", "id", "kernels", "modules", "packs"])
     and (.id | hex) and (.deferred == null or (.deferred | hex)) and (.packs | number) and (.dictionary | number) and (.artifacts | type == "array" and all(hex)) and (.modules | names)
     and ((.artifacts | length) as $n | [.modules, .first_parts, .kernels, .headers] | all(type == "array" and length == $n))
-    and ([.first_parts, .kernels, .headers] | all(all(number))))))' <<< "$text" > /dev/null ||
+    and ([.first_parts, .kernels, .headers] | all(all(number)))))
+  and (.stock // {} | type == "object" and (keys | all(hex)) and all(.[]; type == "object"
+    and (keys == ["depHash", "differs", "irs", "module", "oleans"]) and (.module | type == "string" and length > 0) and (.depHash | lake)
+    and (.oleans | type == "array" and length > 0 and all(lake)) and (.irs | type == "array" and all(lake))
+    and (.differs | type == "array" and all(type == "array" and all(type == "string" or number))))))' <<< "$text" > /dev/null ||
   fail "$manifest is no manifest of packs, index entries, what its build derived and single artifacts"
 packs=$(jq -r '.packs[]' <<< "$text")
 derived=$(jq -r '.derived // [] | .[] | .image, .snapshot | values' <<< "$text")
