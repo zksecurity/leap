@@ -8329,6 +8329,24 @@ pub fn set_build_imports(names: &[String], startup: Vec<String>, build_modules: 
     });
 }
 
+/// Validate that a complete artifact toolchain directory matches this binary's `LEAP_META_KEY`, contains
+/// only built (non-stand-in) modules, and has its required toolchain programs installed.
+fn validate_complete_toolchain<'a>(
+    tc_dir: &std::path::Path,
+    modules: impl IntoIterator<Item = (&'a str, crate::artifact::Origin)>,
+) {
+    let path = tc_dir.join("leapmeta-key");
+    let key = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert_eq!(key.trim(), env!("LEAP_META_KEY"), "{}: LeapMeta source key differs from this binary's", path.display());
+    for (module, origin) in modules {
+        assert_eq!(origin, crate::artifact::Origin::Built, "{module}: stand-in in the artifact toolchain");
+    }
+    if let Err(e) = crate::build::deps::toolchain_programs(tc_dir) {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}
+
 /// When the build's already-loaded dependency set IS `LEAP_TOOLCHAIN` (standalone files and projects with no
 /// external dependencies), seed `TOOLCHAIN` directly from `DEPENDENCY_IMAGES` after running the same validation
 /// checks as [`toolchain_set`], avoiding a second `DependencySet::load` and duplicate metadata map.
@@ -8350,19 +8368,12 @@ pub fn seed_toolchain_set_from_build_imports(set_dir: &std::path::Path, extra_mo
                 if !deps.contains_key("LeapMeta") {
                     return None;
                 }
-                let path = tc_dir.join("leapmeta-key");
-                let key = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-                assert_eq!(key.trim(), env!("LEAP_META_KEY"), "{}: LeapMeta source key differs from this binary's", path.display());
-                for (name, module) in deps.iter() {
-                    if extra_modules.contains(&name.as_str()) {
-                        continue;
-                    }
-                    assert_eq!(module.header.origin, crate::artifact::Origin::Built, "{}: stand-in in the artifact toolchain", module.header.module);
-                }
-                if let Err(e) = crate::build::deps::toolchain_programs(tc_dir) {
-                    eprintln!("error: {e}");
-                    std::process::exit(1);
-                }
+                validate_complete_toolchain(
+                    tc_dir,
+                    deps.iter()
+                        .filter(|(name, _)| !extra_modules.contains(&name.as_str()))
+                        .map(|(_, module)| (module.header.module.as_str(), module.header.origin)),
+                );
                 let map: FxHashMap<String, std::sync::Arc<DependencyImage>> = if extra_modules.is_empty() {
                     deps.iter().map(|(k, v)| (k.clone(), std::sync::Arc::clone(v))).collect()
                 } else {
@@ -8469,8 +8480,7 @@ fn import_obj_cached(
     if let Some(&cached) = imports.get(&key) {
         return cached;
     }
-    // `Lean.Import`: module (object 0); importAll, isExported, isMeta (3 scalar bytes).
-    let persisted = Persistent::ctor_with_scalars(0, [name], &[all as u8, public as u8, meta as u8]);
+    let persisted = lean_rt::images::persistent_import(name, all, public, meta);
     imports.insert(key, persisted);
     persisted
 }
@@ -8547,7 +8557,7 @@ fn artifact_image_with(
             fn imports_array(&self) -> Persistent {
                 *self.imports.get_or_init(|| {
                     Persistent::array(self.image.header.direct.iter().zip(&self.import_names).map(|(imp, &name)| {
-                        Persistent::ctor_with_scalars(0, [name], &[imp.all as u8, imp.public as u8, imp.meta as u8])
+                        lean_rt::images::persistent_import(name, imp.all, imp.public, imp.meta)
                     }))
                 })
             }
@@ -8692,16 +8702,10 @@ fn toolchain_set() -> Option<std::rc::Rc<FxHashMap<String, std::sync::Arc<Depend
         let set = crate::build::deps::DependencySet::load(dir);
         let complete = set.names().any(|m| m == "LeapMeta");
         if complete {
-            let path = dir.join("leapmeta-key");
-            let key = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            assert_eq!(key.trim(), env!("LEAP_META_KEY"), "{}: LeapMeta source key differs from this binary's", path.display());
-            for module in &set.modules {
-                assert_eq!(module.header.origin, crate::artifact::Origin::Built, "{}: stand-in in the artifact toolchain", module.header.module);
-            }
-            if let Err(e) = crate::build::deps::toolchain_programs(dir) {
-                eprintln!("error: {e}");
-                std::process::exit(1);
-            }
+            validate_complete_toolchain(
+                dir,
+                set.modules.iter().map(|module| (module.header.module.as_str(), module.header.origin)),
+            );
         }
         let is_modules: Vec<bool> = if complete {
             let key = set.key();

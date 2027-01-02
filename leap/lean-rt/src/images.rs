@@ -32,6 +32,11 @@ pub struct Module {
     pub is_module: Option<bool>,
 }
 
+/// Construct a persistent Lean `Lean.Import` (`module`, `importAll`, `isExported`, `isMeta`).
+pub fn persistent_import(module: Persistent, all: bool, public: bool, meta: bool) -> Persistent {
+    Persistent::ctor_with_scalars(0, [module], &[all as u8, public as u8, meta as u8])
+}
+
 /// One direct import edge of a deferred artifact module, kept in plain Rust until a `ModuleData` is materialized.
 #[derive(Clone, Copy)]
 pub struct DeferredImport {
@@ -39,6 +44,13 @@ pub struct DeferredImport {
     pub all: bool,
     pub public: bool,
     pub meta: bool,
+}
+
+impl DeferredImport {
+    pub fn to_persistent(self) -> Persistent {
+        let name = Persistent::of(self.module.lasting().erase()).expect("persistent import module name");
+        persistent_import(name, self.all, self.public, self.meta)
+    }
 }
 
 /// A module's IR (`Section::Ir`), mapped on first access rather than at import.
@@ -68,12 +80,7 @@ impl DeferredIr {
 
     fn imports_array(&self) -> Ref<'static> {
         self.imports_obj
-            .get_or_init(|| {
-                Persistent::array(self.imports.iter().map(|imp| {
-                    let name = Persistent::of(imp.module.lasting().erase()).expect("persistent import module name");
-                    Persistent::ctor_with_scalars(0, [name], &[imp.all as u8, imp.public as u8, imp.meta as u8])
-                }))
-            })
+            .get_or_init(|| Persistent::array(self.imports.iter().copied().map(DeferredImport::to_persistent)))
             .get()
     }
 }
