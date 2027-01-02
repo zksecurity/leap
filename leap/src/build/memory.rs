@@ -311,7 +311,8 @@ pub(super) struct Recorder {
     module: Option<String>,
     module_peak: Option<u64>,
     path: PathBuf,
-    trace: File,
+    /// The samples; none once one can't be written.
+    trace: Option<File>,
     start: Instant,
     sequence: u64,
     file_pss: FilePss,
@@ -324,7 +325,7 @@ impl Recorder {
             serde_json::from_slice(&fs::read(&path).expect("previous memory peak")).expect("memory summary")
         } else { Peaks::default() };
         let trace = File::options().create(true).write(true).append(replay).truncate(!replay)
-            .open(out.join("memory-samples.jsonl")).expect("create memory sample log");
+            .open(out.join("memory-samples.jsonl")).ok();
         let recorder = Self { peaks, module: None, module_peak: None, path, trace, start: Instant::now(), sequence: 0, file_pss: FilePss::default() };
         recorder.save(None);
         recorder
@@ -345,7 +346,7 @@ impl Recorder {
             "rootPid":pid,"rss":rss,"private":memory.total(),"processes":processes});
         let mut line = row.to_string();
         line.push('\n');
-        self.trace.write_all(line.as_bytes()).expect("write memory sample");
+        if self.trace.as_mut().is_some_and(|trace| trace.write_all(line.as_bytes()).is_err()) { self.trace = None; }
         if let Some(private) = memory.total() {
             self.module_peak = Some(self.module_peak.unwrap_or(0).max(private));
         }
@@ -367,8 +368,10 @@ impl Recorder {
             data["exitCode"] = serde_json::json!(code(status));
         }
         let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, format!("{data}\n")).expect("write build memory");
-        fs::rename(tmp, &self.path).expect("replace build memory");
+        // A measurement, which the build does without on a full disk.
+        if fs::write(&tmp, format!("{data}\n")).and_then(|()| fs::rename(&tmp, &self.path)).is_err() {
+            let _ = fs::remove_file(tmp);
+        }
     }
 }
 

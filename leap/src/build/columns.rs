@@ -1076,9 +1076,29 @@ fn read_runs(runs: &mut Read<'_>, n: usize, mut row: impl FnMut(u32)) -> Result<
 /// for all of them at once.
 const TABLE: usize = 256 << 20;
 
-/// The kernel image's registry `registry` (`kernel/src/artifact/io/bootstrap.rs`) by its columns, little-endian: each
+/// Where the modules' parts of the registry `registry` lie: where the first begins, then where each ends. None when it has another form.
+pub(super) fn registry_parts(registry: &[u8]) -> Option<Vec<usize>> {
+    let count = |at: usize| u32_at(registry, at).map(|n| n as usize);
+    let modules = count(REGISTRY_HEAD)?;
+    let owners = (REGISTRY_HEAD + 4 + modules.checked_mul(IDENTITY)?).next_multiple_of(4);
+    let mut at = (owners + 4).checked_add(count(owners)?.checked_mul(8)?)?;
+    let mut parts = vec![at];
+    for _ in 0..modules {
+        // Its name, its imports, its names, levels and terms, and its declarations.
+        for width in [1, 4, 4, 5, 4, DECLARATION] { at = at.checked_add(4)?.checked_add(count(at)?.checked_mul(width)?)?; }
+        parts.push(at);
+    }
+    (at == registry.len()).then_some(parts)
+}
+
+/// The kernel image's registry `registry` (`kernel/src/artifact/io/bootstrap.rs`) by its columns, little-endian: how many of its first modules
+/// have the same part as those of the toolchain image's registry `base`, and are left out (`u64`), each
 /// column's length (`u64`), then the columns. None when it has another form, or a part past [`TABLE`].
-pub(crate) fn encode_registry(registry: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn encode_registry(registry: &[u8], base: &[u8]) -> Option<Vec<u8>> {
+    let parts = registry_parts(registry)?;
+    let shared = registry_parts(base).map_or(0, |theirs| {
+        parts.windows(2).zip(theirs.windows(2)).take_while(|(own, their)| registry[own[0]..own[1]] == base[their[0]..their[1]]).count()
+    });
     let mut columns: [Vec<u8>; ROWS] = std::array::from_fn(|_| Vec::new());
     let count = |at: usize| u32_at(registry, at).map(|n| n as usize);
     let modules = count(REGISTRY_HEAD)?;
@@ -1089,8 +1109,8 @@ pub(crate) fn encode_registry(registry: &[u8]) -> Option<Vec<u8>> {
     columns[Rows::Plain as usize].extend_from_slice(&registry[..at]);
     put_runs(&mut columns[Rows::OwnerModule as usize], owners.chunks_exact(8).map(row));
     put_runs(&mut columns[Rows::OwnerRow as usize], owners.chunks_exact(8).map(|b| row(&b[4..])));
-    at += owners.len();
-    for _ in 0..modules {
+    at = parts[shared];
+    for _ in shared..modules {
         let from = at;
         at = at.checked_add(4)?.checked_add(count(at)?)?;
         at = at.checked_add(4)?.checked_add(count(at)?.checked_mul(4)?)?;
@@ -1116,19 +1136,21 @@ pub(crate) fn encode_registry(registry: &[u8]) -> Option<Vec<u8>> {
         }
     }
     if at != registry.len() { return None; }
-    let mut out = Vec::with_capacity(8 * ROWS + columns.iter().map(Vec::len).sum::<usize>());
+    let mut out = Vec::with_capacity(8 + 8 * ROWS + columns.iter().map(Vec::len).sum::<usize>());
+    out.extend_from_slice(&(shared as u64).to_le_bytes());
     for column in &columns { out.extend_from_slice(&(column.len() as u64).to_le_bytes()); }
     for column in &columns { out.extend_from_slice(column); }
     Some(out)
 }
 
-/// The registry of `size` bytes whose columns are `columns` ([`encode_registry`]), given to `out` piece after piece.
-pub(crate) fn decode_registry(columns: &[u8], size: usize, mut out: impl FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
+/// The registry of `size` bytes whose columns are `columns` ([`encode_registry`]), made with the toolchain image's registry `base`, given to `out`
+/// piece after piece.
+pub(crate) fn decode_registry(columns: &[u8], base: &[u8], size: usize, mut out: impl FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
     let mut rest = Read(columns);
+    let mut word = || usize::try_from(u64::from_le_bytes(rest.take(8)?.try_into().expect("8 bytes"))).map_err(|_| "a length out of range".to_string());
+    let shared = word()?;
     let mut sizes = [0usize; ROWS];
-    for size in &mut sizes {
-        *size = usize::try_from(u64::from_le_bytes(rest.take(8)?.try_into().expect("8 bytes"))).map_err(|_| "a length out of range")?;
-    }
+    for size in &mut sizes { *size = word()?; }
     let mut columns: Vec<Read<'_>> = sizes.into_iter().map(|n| rest.take(n).map(Read)).collect::<Result<_, String>>()?;
     if !rest.0.is_empty() { return Err("bytes after the columns".into()); }
     let count = |b: &[u8]| u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize;
@@ -1136,6 +1158,8 @@ pub(crate) fn decode_registry(columns: &[u8], size: usize, mut out: impl FnMut(&
     let modules = count(plain.get(REGISTRY_HEAD..REGISTRY_HEAD + 4).ok_or_else(short)?);
     let owners_at = modules.checked_mul(IDENTITY).map(|n| (REGISTRY_HEAD + 4 + n).next_multiple_of(4)).ok_or_else(short)?;
     let head = columns[Rows::Plain as usize].take(owners_at.checked_add(4).ok_or_else(short)?)?;
+    let past = || "rows past their registry".to_string();
+    let mut left = size.checked_sub(head.len()).ok_or_else(past)?;
     out(head)?;
     let owners = count(&head[owners_at..]);
     let mut buf: Vec<u8> = Vec::new();
@@ -1147,14 +1171,18 @@ pub(crate) fn decode_registry(columns: &[u8], size: usize, mut out: impl FnMut(&
             to += width;
         })
     };
-    let past = || "rows past their registry".to_string();
-    let mut left = size.checked_sub(head.len()).ok_or_else(past)?;
     buf.resize(owners.checked_mul(8).filter(|&n| n <= left.min(TABLE)).ok_or_else(past)?, 0);
     fill(&mut columns, Rows::OwnerModule, &mut buf, owners, 0, 8)?;
     fill(&mut columns, Rows::OwnerRow, &mut buf, owners, 4, 8)?;
     out(&buf)?;
     left -= buf.len();
-    for _ in 0..modules {
+    if shared > 0 {
+        let parts = registry_parts(base).filter(|parts| shared <= modules && shared < parts.len()).ok_or("more modules of the toolchain's than there are")?;
+        let same = &base[parts[0]..parts[shared]];
+        left = left.checked_sub(same.len()).ok_or_else(past)?;
+        out(same)?;
+    }
+    for _ in shared..modules {
         buf.clear();
         let plain = &mut columns[Rows::Plain as usize];
         for width in [1, 4] {
@@ -1771,21 +1799,50 @@ pub(super) mod tests {
     fn a_registry_decodes_to_its_bytes() {
         let mut dice = Dice(4);
         let registry = image_registry(&mut dice);
-        let columns = encode_registry(&registry).unwrap();
-        let mut back = Vec::new();
-        decode_registry(&columns, registry.len(), |bytes| { back.extend_from_slice(bytes); Ok(()) }).unwrap();
-        assert!(back == registry);
-        assert!(encode_registry(&registry[..registry.len() - 1]).is_none());
-        for _ in 0..3000 {
-            let mut damaged = columns.clone();
-            let at = dice.below(damaged.len());
-            damaged[at] = dice.below(256) as u8;
-            let _ = decode_registry(&damaged, registry.len(), |_| Ok(()));
+        let parts = registry_parts(&registry).unwrap();
+        assert_eq!((parts.len(), parts.last()), (6, Some(&registry.len())));
+        // A toolchain's of another head, with the first modules the same, all of them, or none.
+        let toolchain = |same: usize, modules: u32| {
+            let mut base = vec![9u8; REGISTRY_HEAD];
+            base.extend(words(&[modules]));
+            base.extend((0..modules as usize * IDENTITY).map(|i| !i as u8));
+            base.resize(base.len().next_multiple_of(4), 0);
+            base.extend(words(&[0]));
+            for m in 0..modules as usize {
+                let mut part = registry[parts[m]..parts[m + 1]].to_vec();
+                if m >= same { part[4] ^= 1; }
+                base.extend(part);
+            }
+            base
+        };
+        for (shared, base) in [(0, Vec::new()), (0, toolchain(0, 3)), (2, toolchain(2, 2)), (2, toolchain(2, 4)), (5, toolchain(5, 5)), (5, registry.clone())] {
+            let columns = encode_registry(&registry, &base).unwrap();
+            assert_eq!(u64::from_le_bytes(columns[..8].try_into().unwrap()), shared);
+            let mut back = Vec::new();
+            decode_registry(&columns, &base, registry.len(), |bytes| { back.extend_from_slice(bytes); Ok(()) }).unwrap();
+            assert!(back == registry);
+            for _ in 0..1000 {
+                let mut damaged = columns.clone();
+                let at = dice.below(damaged.len());
+                damaged[at] = dice.below(256) as u8;
+                let _ = decode_registry(&damaged, &base, registry.len(), |_| Ok(()));
+            }
+            // More modules than either has, and another size than the registry's.
+            for more in [6, u64::MAX] {
+                let more = [&more.to_le_bytes()[..], &columns[8..]].concat();
+                assert!(decode_registry(&more, &base, registry.len(), |_| Ok(())).is_err());
+            }
+            for size in (0..registry.len()).step_by(7).chain([parts[0], registry.len() - 1, registry.len() + 1]) {
+                let mut given = 0;
+                assert!(decode_registry(&columns, &base, size, |bytes| { given += bytes.len(); Ok(()) }).is_err() && given <= size, "{given} of {size}");
+            }
         }
+        let columns = encode_registry(&registry, &[]).unwrap();
+        assert!(encode_registry(&registry[..registry.len() - 1], &[]).is_none());
         // A table of more rows than a reader makes room for, whatever size the registry says it has.
         let owners = (REGISTRY_HEAD + 4 + 5 * IDENTITY).next_multiple_of(4);
         let mut huge = columns.clone();
-        huge[8 * ROWS + owners..][..4].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(decode_registry(&huge, usize::MAX, |_| Ok(())).unwrap_err().contains("rows past their registry"));
+        huge[8 + 8 * ROWS + owners..][..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_registry(&huge, &[], usize::MAX, |_| Ok(())).unwrap_err().contains("rows past their registry"));
     }
 }

@@ -1,8 +1,15 @@
 //! Decode the IR that Lean emits for a closed Name literal.
 #![forbid(unsafe_code)]
 use super::{Sym, Symbols};
-use lean_rt::{ir::Ty, obj::*, view::Nat, views::{IrType, Name as LeanName}};
-use lean_rt::view::Str;
+use lean_rt::{
+    ir::Ty,
+    obj::*,
+    view::{Nat, Str},
+    views::{
+        IrArgView, IrDecl, IrDeclView, IrExpr, IrExprView, IrFnBodyView, IrLitValView, IrType,
+        Name as LeanName, NameView,
+    },
+};
 use rustc_hash::FxHashMap;
 
 #[derive(Clone, Copy)]
@@ -13,17 +20,20 @@ enum NameConstructor {
 }
 
 /// The prefix and last component of a name whose last component is a string.
-fn string_component(n: Ref<'_>) -> Option<(Ref<'_>, &str)> {
-    (!n.is_scalar() && n.obj_tag() == 1).then(|| (n.field(0), n.field(1).str()))
+fn string_component(n: Ref<'_, LeanName>) -> Option<(Ref<'_, LeanName>, &str)> {
+    match n.view() {
+        NameView::Str(x) => Some((x.pre(), x.str().as_str())),
+        _ => None,
+    }
 }
 
-fn name_namespace(n: Ref<'_>) -> bool {
+fn name_namespace(n: Ref<'_, LeanName>) -> bool {
     let Some((lean, name)) = string_component(n) else { return false; };
     let Some((root, namespace)) = string_component(lean) else { return false; };
-    root.same(Ref::scalar(0)) && namespace == "Lean" && name == "Name"
+    matches!(root.view(), NameView::Anonymous) && namespace == "Lean" && name == "Name"
 }
 
-fn name_constructor(n: Ref<'_>) -> Option<NameConstructor> {
+fn name_constructor(n: Ref<'_, LeanName>) -> Option<NameConstructor> {
     use NameConstructor::*;
     let (prefix, last) = string_component(n)?;
     let (prefix, last, overridden) = if last == "_override" {
@@ -48,7 +58,7 @@ fn name_constructor(n: Ref<'_>) -> Option<NameConstructor> {
     }
 }
 
-fn anonymous_constructor(n: Ref<'_>) -> bool {
+fn anonymous_constructor(n: Ref<'_, LeanName>) -> bool {
     let Some((prefix, last)) = string_component(n) else { return false; };
     // The lowered implementation of Name carries its computed hash in non-scalar constructors.
     let ctor = if last == "_impl" { prefix } else { n };
@@ -56,24 +66,30 @@ fn anonymous_constructor(n: Ref<'_>) -> bool {
 }
 
 /// The straight-line fragment that constructs closed values: its result variable. Variables are IR's VarIds.
-fn closed_body<'a>(decl: Ref<'a>, mut binding: impl FnMut(Ref<'a>, Ref<'a>, Ref<'a>) -> Option<()>) -> Option<Ref<'a>> {
-    if decl.obj_tag() != 0 || decl.field(1).array_size() != 0 { return None; }
-    let mut body = decl.field(3);
-    while !body.is_scalar() {
-        body = match body.obj_tag() {
-            0 => {
-                binding(body.field(0), body.field(1), body.field(2))?;
-                body.field(3)
+fn closed_body<'a>(
+    decl: Ref<'a>,
+    mut binding: impl FnMut(Ref<'a, Nat>, Ref<'a, IrType>, Ref<'a, IrExpr>) -> Option<()>,
+) -> Option<Ref<'a, Nat>> {
+    let IrDeclView::Fdecl(fdecl) = decl.downcast::<IrDecl>().ok()?.view() else { return None; };
+    if !fdecl.xs().is_empty() { return None; }
+    let mut body = fdecl.body();
+    loop {
+        body = match body.view() {
+            IrFnBodyView::Vdecl(v) => {
+                binding(v.x(), v.ty(), v.e())?;
+                v.b()
             }
-            6 | 7 => body.field(2),
-            10 => {
-                let arg = body.field(0);
-                return (!arg.is_scalar()).then(|| arg.field(0));
+            IrFnBodyView::Inc(v) => v.b(),
+            IrFnBodyView::Dec(v) => v.b(),
+            IrFnBodyView::Ret(v) => {
+                return match v.x().view() {
+                    IrArgView::Var(x) => Some(x.id_()),
+                    IrArgView::Erased => None,
+                };
             }
             _ => return None,
         };
     }
-    None
 }
 
 #[derive(Clone)]
@@ -118,24 +134,28 @@ impl<'a> Constants<'a> {
         // Each variable's value, by its VarId's word, and whether a later binding used it.
         let mut values = FxHashMap::<usize, (Constant, bool)>::default();
         let result = closed_body(decl, |var, ty, expr| {
-            let value = match expr.obj_tag() {
-                0 => {
-                    let info = expr.field(0);
-                    if !anonymous_constructor(info.field(0)) || expr.field(1).array_size() != 0
-                        || (1..5).any(|i| !info.field(i).same(Ref::scalar(0)))
+            let value = match expr.view() {
+                IrExprView::Ctor(ctor) => {
+                    let info = ctor.i();
+                    let is_zero = |n: Ref<'_, lean_rt::view::Nat>| n.erase().same(Ref::scalar(0));
+                    if !anonymous_constructor(info.name())
+                        || !ctor.ys().is_empty()
+                        || !is_zero(info.cidx())
+                        || !is_zero(info.size())
+                        || !is_zero(info.usize())
+                        || !is_zero(info.ssize())
                     {
                         return None;
                     }
                     Name(Obj::<LeanName>::anonymous_impl())
                 }
-                6 => {
-                    let symbol = expr.field(0);
-                    let args = expr.field(1);
-                    let len = args.array_size();
+                IrExprView::Fap(fap) => {
+                    let symbol = fap.c();
+                    let args = fap.ys();
+                    let len = args.len();
                     let mut arg = |i| {
-                        let a = args.array_get(i);
-                        if a.is_scalar() { return None; }
-                        let (value, used) = values.get_mut(&a.field(0).addr())?;
+                        let IrArgView::Var(v) = args.get(i)?.view() else { return None; };
+                        let (value, used) = values.get_mut(&v.id_().erase().addr())?;
                         *used = true;
                         Some(value.clone())
                     };
@@ -156,26 +176,24 @@ impl<'a> Constants<'a> {
                             }
                             Name(p)
                         }
-                        None if len == 0 => self.lookup(self.symbols.find(Sym::of(symbol))?)?,
+                        None if len == 0 => self.lookup(self.symbols.find(Sym(symbol))?)?,
                         _ => return None,
                     }
                 }
-                11 => {
-                    let lit = expr.field(0);
-                    let payload = lit.field(0);
-                    if !ty.is_scalar() { return None; }
-                    match (lit.obj_tag(), lean_rt::ir::decode_ty(ty.downcast::<IrType>().ok()?)) {
-                        (0, Ty::Object | Ty::TObject | Ty::Tagged) => Nat(payload.downcast::<lean_rt::view::Nat>().ok()?.to_owned()),
-                        (1, Ty::Object | Ty::TObject) => Str(payload.downcast::<lean_rt::view::Str>().ok()?.to_owned()),
+                IrExprView::Lit(lit) => {
+                    if !ty.erase().is_scalar() { return None; }
+                    match (lit.v().view(), lean_rt::ir::decode_ty(ty)) {
+                        (IrLitValView::Num(n), Ty::Object | Ty::TObject | Ty::Tagged) => Nat(n.v().to_owned()),
+                        (IrLitValView::Str(s), Ty::Object | Ty::TObject) => Str(s.v().to_owned()),
                         _ => return None,
                     }
                 }
                 _ => return None,
             };
-            values.insert(var.addr(), (value, false));
+            values.insert(var.erase().addr(), (value, false));
             Some(())
         })?;
-        let (result, _) = values.remove(&result.addr())?;
+        let (result, _) = values.remove(&result.erase().addr())?;
         values.values().all(|(_, used)| *used).then_some(result)
     }
 
@@ -198,7 +216,7 @@ impl<'a> Constants<'a> {
 fn may_construct_name(d: Ref<'_>) -> bool {
     let mut constructs_name = false;
     let closed = closed_body(d, |_, _, e| {
-        constructs_name |= e.obj_tag() == 6 && name_constructor(e.field(0)).is_some();
+        constructs_name |= matches!(e.view(), IrExprView::Fap(fap) if name_constructor(fap.c()).is_some());
         Some(())
     }).is_some();
     closed && constructs_name
