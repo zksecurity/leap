@@ -1119,6 +1119,7 @@ fn declared_metavariables_stand_for_the_skipped_ones() {
 fn frames_continue_the_last_ones_context() {
     use crate::core::Core as _;
     use crate::meta::{MKind, Meta};
+    use super::super::phm;
     std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
         super::super::set_imports(&["Lean".into()]);
         let mut layer = super::super::Meta::<Meta>::load().expect("meta image");
