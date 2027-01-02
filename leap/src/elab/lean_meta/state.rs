@@ -2719,10 +2719,8 @@ fn continue_frame<C: Core>(rt: &mut Rt<MetaHost<C>>, last: FrameStart<C::Point>,
         lmvars.remove(&i);
         lopen.remove(&i);
     }
-    // A name of a variable that is gone is an earlier one's again.
-    for name in names {
-        if let Some(j) = rt.elab().m.find_user_mvar(name) && declared.contains(&j) { m = name_mvar(rt, m, name, j); }
-    }
+    // A name of a variable that is gone can be another's.
+    for name in names { m = name_mvar(rt, m, name, &declared); }
     let base = base.borrow();
     let m = with_counters(m, nat_of(base.mvar_counter(), "metavariable index out of range")?, nat_of(base.lmvar_counter(), "metavariable index out of range")?);
     let (depth, floor) = (rt.elab().m.mctx_depth(), rt.elab().m.level_floor());
@@ -2774,11 +2772,20 @@ fn cover<C: Core>(rt: &mut Rt<MetaHost<C>>, contexts: Vec<Ctx>) {
     for c in contexts { top.covered.insert(c.0); }
 }
 
-/// `m` (owned) with the user name `name` for the engine's metavariable `i`.
-fn name_mvar<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>, name: crate::name::Name, i: u32) -> Obj<lean::MetavarContext> {
+/// `m` (owned), which declares `declared`, with the user name `name` for the variable it means: the engine's, or the
+/// last one of that name when `m` doesn't have that. So it doesn't depend on the order in which they were declared.
+fn name_mvar<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>, name: crate::name::Name, declared: &IdSet) -> Obj<lean::MetavarContext> {
+    let el = &rt.elab().m;
+    let holder = el.find_user_mvar(name).filter(|i| declared.contains(i))
+        .or_else(|| declared.iter().filter(|&i| el.mdecl(i).user_name == name).last());
     let user = super::syntax::lean_name_owned(&mut rt.host, name);
-    let id = mvar_name(&mut rt.host, i);
-    add_user_name(m, user, id.borrow())
+    match holder {
+        Some(i) => {
+            let id = mvar_name(&mut rt.host, i);
+            add_user_name(m, user, id.borrow())
+        }
+        None => erase_user_name(m, user.borrow()),
+    }
 }
 
 /// The engine's metavariable state as a Lean `MetavarContext`, made the first version.
@@ -4299,18 +4306,18 @@ fn write_back_go<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>
         nat_of(m.borrow().mvar_counter(), "metavariable index out of range")?,
         nat_of(m.borrow().lmvar_counter(), "metavariable index out of range")?,
     );
+    let mut shared_names = Vec::new();
     for &i in &decls {
         let index = rt.host.sync.expr_indices.declare(i, &mut counter);
-        m = add_decl(rt, m, i, index)?;
-    }
-    for &i in &decls {
-        open.insert(i);
-        // A name is the last one declared with it, which a context can have before an earlier one.
         let name = rt.elab().m.mdecl(i).user_name;
-        if !name.is_anon() && let Some(j) = rt.elab().m.find_user_mvar(name) && j != i && declared.contains(&j) {
-            m = name_mvar(rt, m, name, j);
+        if !name.is_anon() && !shared_names.contains(&name) {
+            let user = super::syntax::lean_name_owned(&mut rt.host, name);
+            if super::phm::name_value(m.borrow().user_names(), user.borrow()).is_some() { shared_names.push(name); }
         }
+        m = add_decl(rt, m, i, index)?;
+        open.insert(i);
     }
+    for name in shared_names { m = name_mvar(rt, m, name, &declared); }
     let mut covered = rt.host.sync.versions[top].covered.clone();
     for c in contexts { covered.insert(c); }
     let writes: Vec<u32> = fresh.iter().copied().chain(decls.iter().copied().filter(|&i| assigned_now(rt, i))).collect();

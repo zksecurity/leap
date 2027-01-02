@@ -1202,7 +1202,7 @@ fn frames_continue_the_last_ones_context() {
                     let (a, b) = (phm::id_value(got.l_assignment(), id), phm::id_value(own.l_assignment(), id));
                     assert_eq!(a.is_some(), b.is_some(), "step {step}");
                 }
-                // Nothing that was undone, and each name is the last variable's that has it.
+                // Nothing that was undone, and each name is its variable's in the engine, or the last one's that has it.
                 let mut decls = Vec::new();
                 phm::phm_all(got.decls(), &mut decls);
                 for (id, d) in decls {
@@ -1212,7 +1212,12 @@ fn frames_continue_the_last_ones_context() {
                     if name.is_anon() { continue; }
                     let holder = phm::name_value(got.user_names(), d.user_name()).expect("a named variable");
                     let holder = rt.host.hs.known_mvar(holder, false).unwrap();
-                    assert!(holder >= i || rt.elab().m.find_user_mvar(name) == Some(holder), "step {step}: {i} and {holder}");
+                    assert_eq!(rt.elab().m.mdecl(holder).user_name, name, "step {step}");
+                    let engine = rt.elab().m.find_user_mvar(name).map(|j| mvar_name(&mut rt.host, j));
+                    match engine.filter(|id| phm::id_value(got.decls(), id.borrow()).is_some()) {
+                        Some(id) => assert!(phm::name_value(got.user_names(), d.user_name()).unwrap().eq(id.borrow()), "step {step}: {i}"),
+                        None => assert!(holder >= i, "step {step}: {i} and {holder}"),
+                    }
                 }
             }
             assert!(continued > 500);
@@ -1268,7 +1273,7 @@ fn callback_frames_continue_while_the_engine_grew() {
             rt.elab().m.restore(saved);
             let outer = rt.host.sync.suspend();
             let c4 = callback_context(rt, &[first], Ctx(0)).unwrap();
-            assert!(!has(rt, c4.borrow(), mctx::DECLS, b), "a frame of its own declares what its roots reach");
+            assert!(!has(rt, c4.borrow(), mctx::DECLS, c) && !has(rt, c4.borrow(), mctx::EASSIGNMENT, c), "a variable that was undone");
             assert!(has(rt, c4.borrow(), mctx::EASSIGNMENT, a));
             stash_callback(rt, outer);
             let scope = rt.elab().m.enter_depth_scope();
