@@ -1177,7 +1177,7 @@ script buildGenerated args do
       mods := mods.push mod
     else unless ← (Lean.modToFilePath lean.leanLibDir name "olean").pathExists do
       throw <| IO.userError s!"cannot find a Lake module or toolchain library for '{name}'"
-  let _ ← ws.runBuild do
+  let _ ← ws.runBuild <| withRegisterJob "buildGenerated" do
     let readTraces (mod : Module) : FetchM (Option String × Option String) := do
       return ((← (IO.FS.readFile mod.traceFile).toBaseIO).toOption,
         (← (IO.FS.readFile mod.irTraceFile).toBaseIO).toOption)
@@ -1209,12 +1209,15 @@ import DepLib
 
 open Lean Elab Command
 
+set_option compiler.postponeCompile false in
 def main : IO Unit :=
   IO.println s!"gen={depAnswer 6}"
 
 elab "#run_compiled_via_script" : command => do
   let env ← getEnv
-  let cCode ← liftCoreM <| Lean.Compiler.LCNF.emitCForDecls env.mainModule #[``main]
+  let cCode ← liftCoreM do
+    let (used, _) ← Lean.Compiler.LCNF.collectUsedDecls #[``main]
+    Lean.Compiler.LCNF.emitCForDecls env.mainModule (used.map (·.name))
   let buildDir : System.FilePath := ".lake/gen_builds/test"
   IO.FS.createDirAll buildDir
   IO.FS.writeFile (buildDir / "GenMain.c") cCode
