@@ -3212,7 +3212,8 @@ fn resolve_from_root(
             weak_lean_args.extend(exe.lean.weak_lean_args.iter().cloned());
 
             // Lake says what they are.
-            if !guesses && (pkg.lean.has_loaded_libs || exe.lean.has_loaded_libs) { return NativeTomlResult::Fallback; }
+            let loads_externs = pkg.has_extern_libs && (pkg.precompile_modules || pkg.precompile_imports);
+            if !guesses && (pkg.lean.has_loaded_libs || exe.lean.has_loaded_libs || loads_externs) { return NativeTomlResult::Fallback; }
             let has_module_inputs = exe.has_extra_deps || pkg.has_extra_dep_targets;
             let has_natives = has_module_inputs
                 || pkg.has_extern_libs
@@ -3262,6 +3263,8 @@ fn resolve_from_root(
                 has_natives,
                 plugins: Vec::new(),
                 exe_inputs: has_module_inputs,
+                exe_dynlibs: Vec::new(),
+                exe_has_dynlibs: false,
                 native: root_native,
             };
 

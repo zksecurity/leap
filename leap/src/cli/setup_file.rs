@@ -408,7 +408,7 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
             }
         };
 
-        let library = identified.as_ref().and_then(|m| m.library);
+        let library = identified.as_ref().map(|m| m.library);
         dep_plan.set_file_imports(&module_name, library, &direct_ws_imports, &ws.dir);
         dep_plan.add_file_natives(&module_name, library);
 

@@ -2254,7 +2254,7 @@ fn a_shared_library_linked_with_leans_flags_is_loaded() {
 
 /// The C libraries of a project are loaded for the modules that Lake names them to, in Lake's order: `dynlibs` of a library whose code is not
 /// precompiled, `moreLinkLibs` and `moreLinkObjs` of a library that is, those of a library that it imports in another of its modules, and
-/// `extern_lib`s. The process's own functions come before them, but not before those that a library links itself. Each module's C functions, and
+/// `extern_lib`s, and an executable's `dynlibs`. The process's own functions come before them, but not before those that a library links itself. Each module's C functions, and
 /// those that they call, are of its own libraries, in a build of them all, and after the C code changes.
 #[test]
 #[cfg(not(target_os = "macos"))]
@@ -2297,13 +2297,14 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
         target calls pkg : Dynlib := shared pkg \"calls\"\ntarget called1 pkg : Dynlib := shared pkg \"called1\"\ntarget called2 pkg : Dynlib := shared pkg \"called2\"\n\
         lean_lib F1 where\n  precompileModules := true\n  moreLinkLibs := #[`@/called1, `@/calls]\nlean_lib UsesF1\n\
         lean_lib F2 where\n  precompileModules := true\n  moreLinkLibs := #[`@/called2, `@/calls]\nlean_lib UsesF2\n\
-        lean_lib Starts where\n  precompileModules := true\n  moreLinkLibs := #[`@/c2]\nlean_lib UsesStarts\nlean_lib UsesStartsOwn where dynlibs := #[`@/c3]\n";
+        lean_lib Starts where\n  precompileModules := true\n  moreLinkLibs := #[`@/c2]\nlean_lib UsesStarts\nlean_lib UsesStartsOwn where dynlibs := #[`@/c3]\n\
+        lean_exe program where\n  root := `Program\n  dynlibs := #[`@/c3]\n";
     let code = |value: u32| format!("#include <stdint.h>\nuint32_t sample(uint32_t n) {{ return {value}; }}\nuint32_t toupper(uint32_t n) {{ return 77; }}\n");
     let externs = |name: &str| format!("@[extern \"sample\"] opaque {name}Sample (n : UInt32) : UInt32\n\
         @[extern \"toupper\"] opaque {name}Upper (n : UInt32) : UInt32\ndef {name}Both (n : UInt32) : UInt32 × UInt32 := ({name}Sample n, {name}Upper n)\n");
     let uses = |module: &str, name: &str| format!("import {module}\n#eval {name}Both 97\n");
     let users = ["UsesA", "UsesAOwn", "UsesB", "UsesPlain", "UsesPlainOwn", "UsesWhole", "UsesObject", "UsesArchive", "UsesDep", "UsesC", "UsesExports", "UsesBridge", "UsesOrdered", "UsesD", "UsesNamed", "UsesSimple", "UsesE", "UsesF1", "UsesF2",
-        "UsesStarts", "UsesStartsOwn", "Declares"];
+        "UsesStarts", "UsesStartsOwn", "+Program", "Declares"];
     let make = |name: &str| {
         let dir = root.join(name);
         for (path, text) in [
@@ -2328,6 +2329,8 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
             // One that an initializer calls, before the importer's commands.
             ("Starts.lean", externs("starts") + "initialize started : UInt32 × UInt32 ← return startsBoth 97\n"),
             ("UsesStarts.lean", "import Starts\n#eval started\n".to_owned()), ("UsesStartsOwn.lean", "import Starts\n#eval started\n".to_owned()),
+            // The root of an executable, which has `dynlibs` of its own.
+            ("Program.lean", uses("A.Focus", "a") + "def main : IO Unit := pure ()\n"),
             ("UsesA.lean", uses("A.Focus", "a")), ("UsesAOwn.lean", uses("A.Focus", "a")), ("UsesB.lean", uses("B.Focus", "b")),
             ("UsesPlain.lean", uses("Plain", "plain")), ("UsesPlainOwn.lean", uses("Plain", "plain")), ("UsesWhole.lean", uses("Whole", "whole")),
             ("UsesObject.lean", uses("Object", "object")), ("UsesArchive.lean", uses("Archive", "archive")), ("UsesDep.lean", uses("Dep", "dep")),
@@ -2362,7 +2365,7 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
     for (module, value) in [("UsesA", "(1, 65)"), ("UsesAOwn", "(3, 65)"), ("UsesB", "(1, 65)"), ("UsesPlain", "(2, 65)"), ("UsesWhole", "(2, 65)"),
         ("UsesObject", "(4, 77)"), ("UsesArchive", "(5, 77)"), ("UsesDep", "(6, 65)"), ("UsesC", "(5, 65)"),
         ("UsesExports", "(9, 97)"), ("UsesBridge", "(9, 65)"), ("UsesOrdered", "(1, 65)"), ("UsesD", "(4, 65)"), ("UsesNamed", "(4, 65)"), ("UsesSimple", "(4, 77)"), ("UsesE", "(4, 65)"),
-        ("UsesF1", "(21, 65)"), ("UsesF2", "(22, 65)"), ("UsesStarts", "(2, 65)"), ("UsesStartsOwn", "(3, 65)")] {
+        ("UsesF1", "(21, 65)"), ("UsesF2", "(22, 65)"), ("UsesStarts", "(2, 65)"), ("UsesStartsOwn", "(3, 65)"), ("Program", "(3, 65)")] {
         assert!(stock_first.contains(&format!("info: {module}.lean:2:0: {value}")), "{module}: {stock_text}");
     }
     assert_eq!(first, stock_first, "{text}");

@@ -922,7 +922,29 @@ unsafe def pkgConfig (installPath out lakefile optsJson : String) : IO Unit := d
   IO.FS.writeFile tmp (pkgConfigJ pkg lakeOpts).compress
   IO.FS.rename tmp (System.FilePath.mk out)
 
+/-- A shared library that a target built, with those it needs. -/
+partial def foreignJ (lib : Lake.Dynlib) : Json :=
+  Json.mkObj [("name", lib.name), ("path", lib.path.toString), ("plugin", lib.plugin),
+    ("deps", Json.arr (lib.deps.map foreignJ)), ("runtimeOnlyDeps", Json.arr (lib.runtimeOnlyDeps.map foreignJ))]
+
+/-- The shared libraries `libs` that a library of `pkg` names, in their order: `built` are those that targets build, which are left out where they aren't
+known, and the others are a library's or module's of Lean code, which leap builds none of. -/
+def linkedJ (ws : Workspace) (pkg : Package) (libs : TargetArray Lake.Dynlib) (built : Array Lake.Dynlib) : Json := Id.run do
+  let mut built := built.toList
+  let mut linked := #[]
+  for target in libs do
+    match leanDynlib? ws pkg target.key, built with
+    | some (.inl lib), _ => linked := linked.push <| Json.mkObj [("library", toJson (lib.pkg.baseName, lib.name))]
+    | some (.inr mod), _ => linked := linked.push <| Json.mkObj [("module", toJson mod.name.toString)]
+    | none, lib :: rest =>
+      linked := linked.push <| Json.mkObj [("foreign", foreignJ lib)]
+      built := rest
+    | none, [] => pure ()
+  return Json.arr linked
+
 def seedModJ (ws : Workspace) (frontend : OptionDecls) (mod : Lake.Module) : IO Json := do
+  -- An executable's root is of a library of the executable's name.
+  let isExe := mod.pkg.leanExes.any (·.name == mod.lib.name)
   return Json.mkObj [
     ("name", toJson mod.name),
     ("file", toJson mod.leanFile.toString),
@@ -942,8 +964,9 @@ def seedModJ (ws : Workspace) (frontend : OptionDecls) (mod : Lake.Module) : IO 
     ("requiresModuleSystem", toJson mod.requiresModuleSystem),
     ("hasNatives", toJson (hasNatives mod.lib)),
     ("plugins", ← pluginsJ ws mod.lib),
-    -- An executable's root is of a library of the executable's name.
-    ("exeInputs", toJson (mod.pkg.leanExes.any (·.name == mod.lib.name) && hasModuleInputs mod.lib)),
+    ("exeInputs", toJson (isExe && hasModuleInputs mod.lib)),
+    ("exeDynlibs", if isExe then linkedJ ws mod.pkg mod.lib.dynlibs #[] else Json.arr #[]),
+    ("exeHasDynlibs", toJson (isExe && !mod.lib.dynlibs.isEmpty)),
     ("native", libNativeSpecJ mod.lib)
   ]
 
@@ -1072,26 +1095,6 @@ unsafe def customTargetsLines (ws : Workspace) (lines : Array String) : IO Unit 
     let jobs ← specs.mapM fun (pkg, name) => withCurrPackage pkg do
       return (← (pkg.target name).fetch).toOpaque
     return Job.mixArray jobs
-
-/-- A shared library that a target built, with those it needs. -/
-partial def foreignJ (lib : Lake.Dynlib) : Json :=
-  Json.mkObj [("name", lib.name), ("path", lib.path.toString), ("plugin", lib.plugin),
-    ("deps", Json.arr (lib.deps.map foreignJ)), ("runtimeOnlyDeps", Json.arr (lib.runtimeOnlyDeps.map foreignJ))]
-
-/-- The shared libraries `libs` that a library of `pkg` names, in their order: `built` are those that targets build, which are left out where they aren't
-known, and the others are a library's or module's of Lean code, which leap builds none of. -/
-def linkedJ (ws : Workspace) (pkg : Package) (libs : TargetArray Lake.Dynlib) (built : Array Lake.Dynlib) : Json := Id.run do
-  let mut built := built.toList
-  let mut linked := #[]
-  for target in libs do
-    match leanDynlib? ws pkg target.key, built with
-    | some (.inl lib), _ => linked := linked.push <| Json.mkObj [("library", toJson (lib.pkg.baseName, lib.name))]
-    | some (.inr mod), _ => linked := linked.push <| Json.mkObj [("module", toJson mod.name.toString)]
-    | none, lib :: rest =>
-      linked := linked.push <| Json.mkObj [("foreign", foreignJ lib)]
-      built := rest
-    | none, [] => pure ()
-  return Json.arr linked
 
 /-- What library `lib` links or has Lean load besides Lean code, built: `objects` (`moreLinkObjs`), `externs` (the static libraries of its package's `extern_lib`s), `moreLinkLibs` and `dynlibs`; and its `trace` (`fetchModuleInputs`). Without `links`, `dynlibs` and the
 trace alone: Lean loads none of its native code. -/

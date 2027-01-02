@@ -17645,7 +17645,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
     let saved_tables = plan.load_tables.clone();
     let plugins: Vec<String> = if !configured {
         Vec::new()
-    } else if plan.workspace.libraries.is_empty() && plan.workspace.root_plugins.is_empty() {
+    } else if plan.workspace.libraries.is_empty() && plan.workspace.exe_roots.is_empty() && plan.workspace.root_plugins.is_empty() {
         plan.modules.iter().find(|m| m.name == module_name).map(|m| m.plugins.clone()).unwrap_or_default()
     } else {
         let mut resolved: Vec<String> = match &identified_mod {
@@ -17654,7 +17654,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         };
         let direct: Vec<String> = parsed_imports.iter()
             .filter(|imp| !has_ws_setup_failure || base_modules.contains(*imp) || needed_ws_imports.contains(*imp)).cloned().collect();
-        for p in plan.set_file_imports(&module_name, identified_mod.as_ref().and_then(|m| m.library), &direct, &ws.dir) {
+        for p in plan.set_file_imports(&module_name, identified_mod.as_ref().map(|m| m.library), &direct, &ws.dir) {
             if !resolved.contains(&p) { resolved.push(p); }
         }
         if !resolved.is_empty() {
@@ -17713,7 +17713,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
     let ws_set = ws.set();
     let mut dep_build_error: Option<String> = None;
     let mut dep_out_of_date_never = false;
-    if configured { plan.add_file_natives(&module_name, identified_mod.as_ref().and_then(|m| m.library)); }
+    if configured { plan.add_file_natives(&module_name, identified_mod.as_ref().map(|m| m.library)); }
     let (mut native_rows, mut verified_natives) = ws.available_natives(&plan);
     let mut native_keys = plan.native_fingerprints(&native_rows, &verified_natives);
     crate::build::lsp_env::lsp_phase("setup: available_natives");
@@ -22871,7 +22871,7 @@ package dep
                 module: "App.Check".to_owned(),
                 rel_file: "App/Check.lean".to_owned(),
                 should_precompile_imports: false,
-                library: Some(0),
+                library: 0,
                 explicit_plugins: Vec::new(),
             })
         );
