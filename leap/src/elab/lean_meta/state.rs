@@ -292,10 +292,35 @@ impl<P> Chain<P> {
     }
 }
 
-/// The metavariable context that the declaration's last frame of Lean code started with, and the engine's state then.
+/// The metavariable contexts that the declaration's last frames of Lean code started with: the last one, and those
+/// before it at lower depths. A `withNewMCtxDepth` drops its variables at its end, so what comes after it continues a
+/// context from before it, as with the contexts that callbacks leave (`Chain`).
+struct FrameStarts<P>(Vec<FrameStart<P>>);
+
 struct FrameStart<P> {
     version: Version<P>,
+    /// The engine's state then, and the innermost native depth scope.
     mark: crate::meta::projection::StateMark,
+    scope: Option<u64>,
+}
+
+impl<P> Default for FrameStarts<P> {
+    fn default() -> Self { FrameStarts(Vec::new()) }
+}
+
+impl<P> FrameStarts<P> {
+    fn push(&mut self, start: FrameStart<P>) {
+        while self.0.last().is_some_and(|last| last.version.depth >= start.version.depth) { self.0.pop(); }
+        self.0.push(start);
+    }
+
+    fn last<C: Core<Point = P>>(&mut self, m: &C) -> Option<&FrameStart<P>> {
+        let depth = m.mctx_depth() as usize;
+        while self.0.last().is_some_and(|last| last.version.depth > depth || last.scope.is_some_and(|id| !m.has_native_mctx_scope(id))) {
+            self.0.pop();
+        }
+        self.0.last()
+    }
 }
 
 /// The contexts of a simp run or nested step. Its entry context stays live while callbacks add versions above it.
@@ -491,7 +516,12 @@ pub struct Sync<C: Core> {
     pub f: Fns,
     /// The contexts a native simp tactic's callback frames left, which the next continues (`callback_context`).
     callbacks: Chain<C::Point>,
-    last_frame: Option<FrameStart<C::Point>>,
+    frames: FrameStarts<C::Point>,
+    /// How many frames continued another's context.
+    #[cfg(test)]
+    continued: usize,
+    /// Whether the last write-back met a metavariable without a declaration.
+    undeclared: bool,
     /// By version (`Version::seq`), the universe metavariables the last write-back from it added ([`LevelExtension`]).
     level_extensions: FxHashMap<u64, LevelExtension>,
     /// The frame's entry floor (`0` or the projected entry version from `initial`) and its held-version seq watermark.
@@ -869,7 +899,10 @@ impl<C: Core> Sync<C> {
             active_rc_alts: None,
             f,
             callbacks: Chain::default(),
-            last_frame: None,
+            frames: FrameStarts::default(),
+            #[cfg(test)]
+            continued: 0,
+            undeclared: false,
             inputs: LevelInputs::default(),
             importing: None,
             application: None,
@@ -1288,7 +1321,7 @@ impl<C: Core> Sync<C> {
         debug_assert!(self.floors.is_empty(), "an active callback floor outlives its declaration");
         self.expr_indices = Default::default();
         self.level_indices = Default::default();
-        self.last_frame = None;
+        self.frames = FrameStarts::default();
         self.scanned_revision = None;
         self.until_collection = 0;
         self.clear();
@@ -2648,11 +2681,7 @@ pub(super) fn run_dropped<C: Core>(rt: &mut Rt<MetaHost<C>>, env: usize) {
 /// The metavariable context of a frame of Lean code that runs in `lctx`, made the first version: the engine's state as
 /// far as `roots` and the locals reach it, and what the last frame of the declaration started with.
 pub(super) fn frame_context<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], lctx: Ctx) -> R<Obj<lean::MetavarContext>> {
-    let last = if rt.host.sync.versions.is_empty() { rt.host.sync.last_frame.take() } else { None };
-    let continued = match last {
-        Some(last) => continue_frame(rt, last, roots, lctx)?,
-        None => None,
-    };
+    let continued = if rt.host.sync.versions.is_empty() { continue_frame(rt, roots, lctx)? } else { None };
     let m = match continued {
         Some(m) => m,
         None => {
@@ -2664,19 +2693,24 @@ pub(super) fn frame_context<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], l
         }
     };
     let mark = rt.elab().m.state_mark();
-    let version = rt.host.sync.versions.last().expect("the frame's context").retained();
-    rt.host.sync.last_frame = Some(FrameStart { version, mark });
+    let scope = rt.elab().m.native_mctx_scope();
+    let mut version = rt.host.sync.versions.last().expect("the frame's context").retained();
+    version.point = None;
+    rt.host.sync.frames.push(FrameStart { version, mark, scope });
     Ok(m)
 }
 
-/// The context that `last` started with, brought to the engine's state now: without the variables whose bindings can
+/// The context that the last frame started with, brought to the engine's state now: without the variables whose bindings can
 /// have changed since, which are then written as those that `roots` and the locals of `lctx` reach are. So what a
 /// frame costs is what changed. None when the context can't be continued: when the engine's state doesn't come from
 /// that one, or when two of its variables would have one Lean name, which Lean code can give again.
-fn continue_frame<C: Core>(rt: &mut Rt<MetaHost<C>>, last: FrameStart<C::Point>, roots: &[Expr], lctx: Ctx) -> R<Option<Obj<lean::MetavarContext>>> {
+fn continue_frame<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], lctx: Ctx) -> R<Option<Obj<lean::MetavarContext>>> {
     use crate::meta::projection::Reference;
-    let Some(changed) = rt.elab().m.changed_since(&last.mark) else { return Ok(None) };
-    let v = last.version;
+    let (el, sync) = rt.host.elab_and_sync();
+    let Some(last) = sync.frames.last(&el.m) else { return Ok(None) };
+    let v = last.version.retained();
+    let mark = last.mark.clone();
+    let Some(changed) = rt.elab().m.changed_since(&mark) else { return Ok(None) };
     let (mut exprs, mut levels) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
     for variable in changed.written {
         match variable {
@@ -2687,6 +2721,13 @@ fn continue_frame<C: Core>(rt: &mut Rt<MetaHost<C>>, last: FrameStart<C::Point>,
     let [low, level_low] = changed.undone_from;
     if let Some(low) = low { exprs.extend(v.declared.iter().skip_while(|&i| i < low)); }
     if let Some(low) = level_low { levels.extend(v.lmvars.iter().skip_while(|&i| i < low)); }
+    // A variable that was undone for the last frame and is back can be one that a covered local mentions.
+    let returned = {
+        let (m, [made, levels_made]) = (&rt.elab().m, changed.made);
+        low.is_some_and(|low| (low..made).any(|i| !v.declared.contains(&i) && !m.undone_mvar(i)))
+            || level_low.is_some_and(|low| (low..levels_made).any(|i| !v.lmvars.contains(&i) && !m.undone_lmvar(i)))
+    };
+    let covered = if returned { IdSet::default() } else { v.covered.clone() };
 
     let base = record_base(rt)?;
     let (mut declared, mut open, mut lmvars, mut lopen) = (v.declared.clone(), v.open.clone(), v.lmvars.clone(), v.lopen.clone());
@@ -2731,12 +2772,12 @@ fn continue_frame<C: Core>(rt: &mut Rt<MetaHost<C>>, last: FrameStart<C::Point>,
     let m = with_counters(m, nat_of(base.mvar_counter(), "metavariable index out of range")?, nat_of(base.lmvar_counter(), "metavariable index out of range")?);
     let (depth, floor) = (rt.elab().m.mctx_depth(), rt.elab().m.level_floor());
     let m = with_depth(m, depth, floor);
-    let (locals, contexts) = uncovered_locals(&rt.elab().m, lctx, &v.covered);
+    let (locals, contexts) = uncovered_locals(&rt.elab().m, lctx, &covered);
     terms.extend(locals);
     let (mvars, point) = (rt.elab().m.num_mvars(), rt.elab().m.point());
     let renamed = rt.host.hs.renames();
     let before = (m.clone(), declared.clone(), lmvars.clone());
-    rt.host.sync.record(Version { obj: Some(m.clone()), point: Some(point), seq: 0, mvars, open, lmvars, lopen, depth: depth as usize, declared, covered: v.covered.clone(), renamed, clamped: false, scan_open: false, maps_empty: false, is_empty: false, barrier: true });
+    rt.host.sync.record(Version { obj: Some(m.clone()), point: Some(point), seq: 0, mvars, open, lmvars, lopen, depth: depth as usize, declared, covered, renamed, clamped: false, scan_open: false, maps_empty: false, is_empty: false, barrier: true });
     rt.host.sync.scanned_revision = None;
     for i in levels {
         if !rt.elab().m.undone_lmvar(i) { super::handles::expose_mvar(&mut rt.host, i); }
@@ -2744,9 +2785,15 @@ fn continue_frame<C: Core>(rt: &mut Rt<MetaHost<C>>, last: FrameStart<C::Point>,
     let m = write_back(rt, m, &terms)?;
     let top = rt.host.sync.versions.last().expect("the frame's context");
     let (exprs, levels) = (top.declared.added(&before.1), top.lmvars.added(&before.2));
-    let known = before.0.borrow();
-    let clash = exprs.into_iter().any(|i| { let id = mvar_name(&mut rt.host, i); super::phm::id_value(known.decls(), id.borrow()).is_some() })
-        || levels.into_iter().any(|i| { let id = super::handles::level_name(&mut rt.host, i); super::phm::id_value(known.l_decls(), id.borrow()).is_some() });
+    // Each has a Lean name of its own, also among themselves.
+    let (known, mut names) = (before.0.borrow(), [NameSet::default(), NameSet::default()]);
+    let clash = exprs.into_iter().any(|i| {
+        let id = mvar_name(&mut rt.host, i);
+        super::phm::id_value(known.decls(), id.borrow()).is_some() || !names[0].insert(NameKey::of(id.borrow()))
+    }) || levels.into_iter().any(|i| {
+        let id = super::handles::level_name(&mut rt.host, i);
+        super::phm::id_value(known.l_decls(), id.borrow()).is_some() || !names[1].insert(NameKey::of(id.borrow()))
+    });
     if clash {
         rt.host.sync.clear();
         return Ok(None);
@@ -2755,6 +2802,8 @@ fn continue_frame<C: Core>(rt: &mut Rt<MetaHost<C>>, last: FrameStart<C::Point>,
     if sync.versions.len() == 3 { sync.remove_version(1); }
     sync.base_floor = sync.versions.len() - 1;
     sync.base_watermark = sync.seq;
+    #[cfg(test)]
+    { sync.continued += 1; }
     cover(rt, contexts);
     Ok(Some(m))
 }
@@ -2772,8 +2821,10 @@ fn uncovered_locals(m: &impl Core, mut c: Ctx, covered: &IdSet) -> (Vec<Expr>, V
     (terms, contexts)
 }
 
-/// The top version's context declares what the locals of `contexts` reach.
+/// The top version's context declares what the locals of `contexts` reach, unless they mention a metavariable without a
+/// declaration, which can get one later.
 fn cover<C: Core>(rt: &mut Rt<MetaHost<C>>, contexts: Vec<Ctx>) {
+    if rt.host.sync.undeclared { return; }
     let top = rt.host.sync.versions.last_mut().expect("synchronized context");
     for c in contexts { top.covered.insert(c.0); }
 }
@@ -2853,7 +2904,7 @@ pub(super) fn record_base<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Meta
 
 /// The engine's metavariables Lean code reaches from `roots` and from the values of `fresh` (new assignments):
 /// through occurrences, assignments, types, local contexts and delayed assignments.
-fn reachable<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], fresh: &[u32]) -> (FxHashSet<u32>, FxHashSet<u32>, FxHashSet<u32>) {
+fn reachable<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], fresh: &[u32]) -> crate::meta::projection::Reach {
     let version = rt.host.sync.versions.last().expect("synchronized context");
     let (known, declared, covered) = (version.mvars, version.declared.clone(), version.covered.clone());
     crate::meta::projection::reachable(&mut rt.elab().m, roots.to_vec(), fresh, |j| {
@@ -4179,6 +4230,7 @@ pub(super) fn publish_context<C: Core>(rt: &mut Rt<MetaHost<C>>, state: Ref<'_, 
 /// After an engine call, add what the caller reaches while retaining each declaration's index.
 pub fn write_back<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>, roots: &[Expr]) -> R<Obj<lean::MetavarContext>> {
     let t = rt.profile.is_some().then(crate::instr::count);
+    rt.host.sync.undeclared = false;
     // Fast path: when the engine made no metavariable/level/assignment/depth changes since the synchronized
     // version `m`, and `roots` cannot introduce an undeclared metavariable, `write_back_go` is a no-op.
     {
@@ -4283,7 +4335,8 @@ fn write_back_go<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>
     if fresh.is_empty() && !levels_new && roots.iter().all(|&e| !rt.elab().m.st_ref().ex.has_any_mvar(e)) {
         return Ok(m);
     }
-    let (reach, universe, contexts) = reachable(rt, roots, &fresh);
+    let crate::meta::projection::Reach { exprs: reach, levels: universe, contexts, undeclared } = reachable(rt, roots, &fresh);
+    rt.host.sync.undeclared = undeclared;
     // Native handles project their fields lazily. Declare universes before Lean can project a level
     // out of the returned term, a metavariable type, or its local context.
     let mut universe: Vec<_> = universe.into_iter().collect();
@@ -4325,7 +4378,7 @@ fn write_back_go<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>
     }
     for name in shared_names { m = name_mvar(rt, m, name, &declared); }
     let mut covered = rt.host.sync.versions[top].covered.clone();
-    for c in contexts { covered.insert(c); }
+    if !undeclared { for c in contexts { covered.insert(c); } }
     let writes: Vec<u32> = fresh.iter().copied().chain(decls.iter().copied().filter(|&i| assigned_now(rt, i))).collect();
     if rt.trace_frames {
         eprintln!("[write] declares {decls:?}, assigns {writes:?}");

@@ -1112,8 +1112,125 @@ fn declared_metavariables_stand_for_the_skipped_ones() {
 /// A native simp callback continues the last one's frame while the engine only grew since: its context has what the
 /// engine assigned between the two and the declarations of the last one, the last context is no version of it, and
 /// after a restore below the last version the callback has a frame of its own.
+/// Run `f` in an empty engine with the meta layer.
+fn with_frames(f: impl FnOnce(&mut Rt<MetaHost<crate::meta::Meta>>) + Send + 'static) {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            f(rt);
+            rt.host.sync.end_declaration();
+            rt.host.hs.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+fn frame_of(rt: &mut Rt<MetaHost<crate::meta::Meta>>, roots: &[Expr], c: Ctx) -> Obj<lean::MetavarContext> {
+    let caller = rt.host.sync.suspend();
+    let m = frame_context(rt, roots, c).unwrap();
+    resume(rt, caller);
+    m
+}
+
+fn declares(rt: &mut Rt<MetaHost<crate::meta::Meta>>, m: &Obj<lean::MetavarContext>, i: u32) -> bool {
+    let id = mvar_name(&mut rt.host, i);
+    super::super::phm::id_value(m.borrow().decls(), id.borrow()).is_some()
+}
+
+/// A local's variable that is undone for one frame is there again in the next one, when the engine went back to it.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn a_frame_has_a_locals_variable_that_was_undone_and_is_back() {
+    with_frames(|rt| {
+        use crate::{core::Core as _, meta::MKind};
+        let m = &mut rt.elab().m;
+        let prop = m.st.prop();
+        let before = m.point();
+        let (e, level) = (m.new_mvar(prop, MKind::Natural), m.new_lmvar());
+        let E::MVar(i) = m.st.get(e) else { unreachable!() };
+        m.push_local_raw(crate::name::Name::ANON, e, None, crate::expr::BI::Default);
+        let first = m.lctx();
+        let sort = m.st.sort(level);
+        m.push_local_raw(crate::name::Name::ANON, sort, None, crate::expr::BI::Default);
+        let (c, after) = (m.lctx(), m.point());
+        let LNode::MVar(l) = m.st.lv.get(level) else { unreachable!() };
+        let got = frame_of(rt, &[], c);
+        assert!(declares(rt, &got, i));
+        rt.elab().m.goto_point(&before);
+        let got = frame_of(rt, &[], Ctx(0));
+        assert!(!declares(rt, &got, i), "undone");
+        rt.elab().m.goto_point(&after);
+        let got = frame_of(rt, &[], c);
+        assert!(declares(rt, &got, i), "back with its local");
+        let id = super::super::handles::level_name(&mut rt.host, l);
+        assert!(super::super::phm::id_value(got.borrow().l_decls(), id.borrow()).is_some(), "the universe is back too");
+        assert_ne!(first, c);
+    });
+}
+
+/// A frame that reaches a variable whose Lean name an earlier, since assigned one has too has its declaration, and not the other's assignment.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn a_frame_has_one_variable_of_a_lean_name() {
+    with_frames(|rt| {
+        use crate::{core::Core as _, meta::MKind};
+        let m = &mut rt.elab().m;
+        let prop = m.st.prop();
+        let old = m.new_mvar(prop, MKind::Natural);
+        let E::MVar(i) = m.st.get(old) else { unreachable!() };
+        let x = NameKey::of(Obj::<lean::Name>::of_str("x").borrow());
+        rt.host.hs.mvar_name.insert(i, x.clone());
+        rt.host.hs.bind_lean_mvar(x.clone(), i, false);
+        let got = frame_of(rt, &[old], Ctx(0));
+        assert!(declares(rt, &got, i));
+        let m = &mut rt.elab().m;
+        m.assign(i, prop);
+        let new = m.new_mvar(prop, MKind::Natural);
+        let E::MVar(j) = m.st.get(new) else { unreachable!() };
+        rt.host.hs.mvar_name.insert(j, x.clone());
+        rt.host.hs.bind_lean_mvar(x, j, false);
+        let got = frame_of(rt, &[new], Ctx(0));
+        let id = mvar_name(&mut rt.host, j);
+        assert!(declares(rt, &got, j));
+        assert!(super::super::phm::id_value(got.borrow().e_assignment(), id.borrow()).is_none(), "the other variable's assignment");
+    });
+}
+
+/// A frame after a `withNewMCtxDepth` has none of its variables, also when the first frame was in there, and those of a
+/// frame before it are continued.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn frames_of_depth_scopes_share_no_variables() {
+    with_frames(|rt| {
+        use crate::{core::Core as _, meta::MKind};
+        for outer_first in [false, true] {
+            let prop = rt.elab().m.st.prop();
+            let outer = rt.elab().m.new_mvar(prop, MKind::Natural);
+            if outer_first { drop(frame_of(rt, &[outer], Ctx(0))); }
+            let continued = rt.host.sync.continued;
+            let scope = rt.elab().m.enter_depth_scope();
+            let temporary = rt.elab().m.new_mvar(prop, MKind::Natural);
+            let E::MVar(t) = rt.elab().m.st.get(temporary) else { unreachable!() };
+            let got = frame_of(rt, &[temporary], Ctx(0));
+            assert!(declares(rt, &got, t));
+            rt.elab().m.exit_depth_scope(scope);
+            let sibling = rt.elab().m.enter_depth_scope();
+            let got = frame_of(rt, &[outer], Ctx(0));
+            assert!(!declares(rt, &got, t), "a sibling scope's variable");
+            rt.elab().m.exit_depth_scope(sibling);
+            let got = frame_of(rt, &[outer], Ctx(0));
+            assert!(!declares(rt, &got, t), "a variable of a scope that ended");
+            assert_eq!(rt.host.sync.continued - continued, if outer_first { 3 } else { 0 });
+            rt.host.sync.end_declaration();
+        }
+    });
+}
+
 /// A frame's context, continued from the last frame's, has what one made from nothing has: after any new variables,
-/// assignments, renamings and changes of kind, and after going back to an earlier state.
+/// assignments, renamings and changes of kind, in a depth scope and after it, and after going to any earlier state, also
+/// one of a branch that was left.
 #[test]
 #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
 fn frames_continue_the_last_ones_context() {
@@ -1133,7 +1250,7 @@ fn frames_continue_the_last_ones_context() {
             let prop = rt.elab().m.st.prop();
             let names: Vec<_> = (0..4).map(|i| rt.elab().m.n(&format!("goal{i}"))).collect();
             let (mut terms, mut levels, mut contexts, mut saved) = (vec![prop], Vec::new(), vec![Ctx(0)], Vec::new());
-            let mut continued = 0;
+            let mut scope = None;
             for step in 0..600 {
                 for _ in 0..random(6) {
                     let m = &mut rt.elab().m;
@@ -1162,21 +1279,28 @@ fn frames_continue_the_last_ones_context() {
                             m.push_local_raw(names[0], e, None, crate::expr::BI::Default);
                             contexts.push(m.lctx());
                         }
-                        _ => saved.push((m.save(), terms.len(), levels.len(), contexts.len())),
+                        _ => if scope.is_none() { saved.push((m.point(), terms.clone(), levels.clone(), contexts.clone())); },
                     }
                 }
-                if random(5) == 0 && !saved.is_empty() {
-                    // The states saved after it are gone with it.
-                    saved.truncate(random(saved.len()) + 1);
-                    let (state, t, l, c) = saved.pop().unwrap();
-                    rt.elab().m.restore(state);
-                    (terms.truncate(t), levels.truncate(l), contexts.truncate(c));
+                if scope.is_none() && random(5) == 0 && !saved.is_empty() {
+                    let (point, t, l, c) = saved[random(saved.len())].clone();
+                    rt.elab().m.goto_point(&point);
+                    (terms, levels, contexts) = (t, l, c);
+                    if saved.len() > 20 { saved.remove(random(20)); }
                 }
-                let (roots, c) = ([terms[random(terms.len())]], contexts[contexts.len() - 1 - random(contexts.len().min(4))]);
+                // A `withNewMCtxDepth`, whose variables are gone after it.
+                match scope.take() {
+                    Some((entered, t, l, c)) if random(2) == 0 => {
+                        rt.elab().m.exit_depth_scope(entered);
+                        (terms, levels, contexts) = (t, l, c);
+                    }
+                    None if random(8) == 0 => scope = Some((rt.elab().m.enter_depth_scope(), terms.clone(), levels.clone(), contexts.clone())),
+                    other => scope = other,
+                }
+                let c = if random(4) == 0 { Ctx(0) } else { contexts[contexts.len() - 1 - random(contexts.len().min(4))] };
+                let roots = [terms[random(terms.len())]];
                 let caller = rt.host.sync.suspend();
-                let had = rt.host.sync.last_frame.is_some();
                 let got = frame_context(rt, &roots, c).unwrap();
-                continued += usize::from(had);
                 resume(rt, caller);
                 // The same made from nothing.
                 let f = rt.host.sync.f;
@@ -1221,7 +1345,7 @@ fn frames_continue_the_last_ones_context() {
                     }
                 }
             }
-            assert!(continued > 500);
+            assert!(rt.host.sync.continued > 400, "{} frames continued one", rt.host.sync.continued);
             rt.host.sync.end_declaration();
             rt.host.hs.end_declaration();
         });

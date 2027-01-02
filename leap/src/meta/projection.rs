@@ -10,11 +10,21 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};
 
-/// The metavariables and universe metavariables that `roots` and the values of `fresh` reach, without those that
-/// `include` leaves out and what only they reach; and the local contexts that were searched, without those `covered`.
+/// What terms reach.
+pub(crate) struct Reach {
+    pub exprs: FxHashSet<u32>,
+    pub levels: FxHashSet<u32>,
+    /// The local contexts that were searched.
+    pub contexts: FxHashSet<u32>,
+    /// Whether a term mentions a metavariable without a declaration, which can get one later.
+    pub undeclared: bool,
+}
+
+/// What `roots` and the values of `fresh` reach, without the metavariables that `include` leaves out, the local contexts
+/// that are `covered`, and what only they reach.
 pub(crate) fn reachable<C: Core>(
     m: &mut C, roots: Vec<Expr>, fresh: &[u32], include: impl Fn(u32) -> bool, covered: impl Fn(Ctx) -> bool,
-) -> (FxHashSet<u32>, FxHashSet<u32>, FxHashSet<u32>) {
+) -> Reach {
     reachable_at(m, roots, fresh, |var| match var {
         Variable::Expr(i) => include(i),
         Variable::Level(_) => true,
@@ -22,11 +32,14 @@ pub(crate) fn reachable<C: Core>(
 }
 
 /// The engine's state at some time, to tell later what changed since.
+#[derive(Clone)]
 pub(crate) struct StateMark {
     root_state_id: u64,
     version: Version,
     /// The history and epoch of the undone variables and universe variables.
     undone: [(u64, u64); 2],
+    /// How many variables and universe variables there were, those undone included.
+    made: [u32; 2],
     user_names: super::MVarNames,
 }
 
@@ -35,6 +48,8 @@ pub(crate) struct StateMark {
 pub(crate) struct Changed {
     pub written: Vec<Reference>,
     pub undone_from: [Option<u32>; 2],
+    /// How many variables and universe variables there were at the mark, those undone included.
+    pub made: [u32; 2],
     /// The user names that mean another variable, or none or one where it was the other way.
     pub names: Vec<Name>,
 }
@@ -44,7 +59,8 @@ impl StateMark {
         m.materialize_lazy_mvar_tys();
         let trail = m.trail.len();
         Self { root_state_id: m.root_state_id(), version: m.diagnostic_versions.capture(trail),
-            undone: [&m.undone.0, &m.undone.1].map(|undone| (undone.history(), undone.epoch())), user_names: m.user_names.clone() }
+            undone: [&m.undone.0, &m.undone.1].map(|undone| (undone.history(), undone.epoch())),
+            made: [m.mvars.len() as u32, m.lmvars.len() as u32], user_names: m.user_names.clone() }
     }
 
     /// None when the engine's state doesn't come from this one.
@@ -60,14 +76,14 @@ impl StateMark {
                 DiffItem::Add(&name, _) | DiffItem::Remove(&name, _) | DiffItem::Update { new: (&name, _), .. } => name,
             }).collect()
         };
-        Some(Changed { written: self.version.written_between(&now, m), undone_from, names })
+        Some(Changed { written: self.version.written_between(&now, m), undone_from, made: self.made, names })
     }
 }
 
 fn reachable_at<C: Core>(
     m: &mut C, roots: Vec<Expr>, fresh: &[u32], include: impl Fn(Variable) -> bool,
     covered: impl Fn(Ctx) -> bool, bindings: Option<&Bindings>,
-) -> (FxHashSet<u32>, FxHashSet<u32>, FxHashSet<u32>) {
+) -> Reach {
     let mut stack = roots;
     let mut out = FxHashSet::default();
     let mut levels = Vec::new();
@@ -79,6 +95,7 @@ fn reachable_at<C: Core>(
     }
     let mut seen = FxHashSet::default();
     let mut ctxs = FxHashSet::default();
+    let mut undeclared = false;
     while let Some(e) = stack.pop() {
         if !m.st_ref().ex.has_any_mvar(e) || !seen.insert(e) {
             continue;
@@ -90,6 +107,7 @@ fn reachable_at<C: Core>(
                 let decl = bindings.and_then(|b| b.decls.get(&j)).unwrap_or_else(|| m.mdecl(j));
                 // Write-back exports declarations. A frozen reader also needs
                 // assignments of names with no declaration in its snapshot.
+                undeclared |= !decl.declared();
                 if (decl.declared() || bindings.is_some()) && out.insert(j) {
                     if decl.declared() {
                         stack.push(decl.ty);
@@ -129,7 +147,7 @@ fn reachable_at<C: Core>(
             _ => {}
         }
     }
-    (out, universe, ctxs)
+    Reach { exprs: out, levels: universe, contexts: ctxs, undeclared }
 }
 
 fn context_roots(m: &impl Core, mut c: Ctx, covered: &impl Fn(Ctx) -> bool, seen: &mut FxHashSet<u32>, out: &mut Vec<Expr>) {
@@ -617,7 +635,7 @@ impl DiagnosticReader {
             roots.push(decl.ty);
             roots.extend(decl.val);
         }
-        let (exprs, levels, _) = reachable_at(m, roots, &[], |_| true, |_| false, Some(&bindings));
+        let Reach { exprs, levels, .. } = reachable_at(m, roots, &[], |_| true, |_| false, Some(&bindings));
         let variables = Metavariables::from_bindings(m, self.depth, self.level_assign_depth, bindings, exprs, levels);
         let mut seen = FxHashSet::default();
         let auxiliary = self.auxiliary.iter().rev().filter(|entry| seen.insert(entry.constant.name)).filter_map(|entry| {
