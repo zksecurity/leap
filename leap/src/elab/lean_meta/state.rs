@@ -2626,7 +2626,7 @@ fn callback_locals<C: Core>(rt: &mut Rt<MetaHost<C>>, i: usize, m: Obj<lean::Met
     let source = top.seq;
     let scope = el.m.native_mctx_scope();
     if let Some(last) = &sync.runs[i].locals && last.ctx == ctx && last.revision == revision {
-        let Some(p) = &last.projection else { return Ok(with_depth(m, depth, level_floor)) };
+        let p = &last.projection;
         if last.source == source && last.scope == scope && last.depth == depth && last.level_floor == level_floor {
             // run_continued left the projection either on top or in the held versions.
             // Move it back without copying the sets of declared and assigned variables.
@@ -2650,8 +2650,9 @@ fn callback_locals<C: Core>(rt: &mut Rt<MetaHost<C>>, i: usize, m: Obj<lean::Met
     let m = with_depth(m, depth, level_floor);
     let r = if terms.is_empty() { m } else { write_back(rt, m, &terms)? };
     cover(rt, contexts);
-    let projection = (!terms.is_empty()).then(|| r.clone());
-    rt.host.sync.runs[i].locals = Some(CallbackLocals { ctx, revision, source, scope, depth, level_floor, projection });
+    if !terms.is_empty() {
+        rt.host.sync.runs[i].locals = Some(CallbackLocals { ctx, revision, source, scope, depth, level_floor, projection: r.clone() });
+    }
     Ok(r)
 }
 
