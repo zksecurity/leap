@@ -3623,7 +3623,7 @@ fn single_file_defers_unused_olean_mappings() {
 
     // With the bundled native library present (as in CI and releases), a warm check of a tiny file
     // must map zero IR sections end-to-end and stay under a tight artifact file-open ceiling.
-    let has_native_so = bin.parent().is_some_and(|p| {
+    let has_native_so = std::path::Path::new(bin).parent().is_some_and(|p| {
         fs::read_dir(p.join("native"))
             .is_ok_and(|mut it| it.any(|e| e.ok().is_some_and(|e| e.path().extension().and_then(|s| s.to_str()) == Some("so"))))
     });
