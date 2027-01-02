@@ -68,6 +68,19 @@ info: exported true, public code true
 /-- info: exported false, public code true -/
 #guard_msgs in #has nested
 
+def inNested (n : Nat) := n
+/--
+info: exported true, public code true
+---
+info: exported true, public code true
+-/
+#guard_msgs in theorem inNested_proof : True := by
+  run_tac liftCommandElabM <| elabCommand (← `(command| public def $(mkIdent `inNested_proof.inner) : Nat := by ask inNested; exact 42))
+  has inNested
+  trivial
+/-- info: exported false, public code true -/
+#guard_msgs in #has inNested
+
 def failed (n : Nat) := n
 #ask_discarded failed
 theorem failed_proof : True := by first | (ask failed; fail) | trivial
