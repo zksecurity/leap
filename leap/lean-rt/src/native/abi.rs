@@ -252,8 +252,7 @@ pub(crate) fn encode_name_into(mut n: Ref<'_, crate::views::Name>, out: &mut Vec
                 n = x.pre();
             }
             NameView::Num(x) => {
-                let k = x.i().small().map_or(u64::MAX, |v| v as u64);
-                cs.push(crate::name::Comp::Num(k));
+                cs.push(crate::name::Comp::Num(crate::name::num_component(x.i())));
                 n = x.pre();
             }
         }

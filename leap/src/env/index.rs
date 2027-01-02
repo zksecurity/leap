@@ -1,6 +1,7 @@
 //! A mapped dependency index with hash fingerprints in the unused bits of each term ID.
 #![forbid(unsafe_code)]
 use super::{Info, replace_with};
+use crate::build::output::{cache_failure, skip_cache_writes};
 use crate::expr;
 use memmap2::Mmap;
 use std::fs::File;
@@ -25,11 +26,16 @@ fn mapped(file: &File) -> std::io::Result<Mmap> {
 /// Read the exact index of this snapshot prefix. Its source-file identities and binary build identity
 /// invalidate the disk cache without reading the source tables on a warm load.
 pub(super) fn load(dir: &Path, nodes: usize) -> (&'static [Info], &'static [u32], &'static [u16]) {
-    let cache = crate::elab::lean_meta::cache_dir().join("term-index");
-    load_cached(dir, nodes, &cache)
+    let dirs = crate::elab::lean_meta::TrustedCacheDirs::for_subdir("term-index", Vec::new());
+    load_cached(dir, nodes, &dirs.read_dirs, dirs.write_dir.as_deref())
 }
 
-fn load_cached(dir: &Path, nodes: usize, cache: &Path) -> (&'static [Info], &'static [u32], &'static [u16]) {
+fn load_cached(
+    dir: &Path,
+    nodes: usize,
+    read_dirs: &[std::path::PathBuf],
+    write_dir: Option<&Path>,
+) -> (&'static [Info], &'static [u32], &'static [u16]) {
     if nodes == 0 {
         return (&[], &[], &[]);
     }
@@ -49,11 +55,22 @@ fn load_cached(dir: &Path, nodes: usize, cache: &Path) -> (&'static [Info], &'st
     header[128..SOURCE].copy_from_slice(env!("LEAP_BUILD_ID").as_bytes());
     header[SOURCE..SOURCE + 2].copy_from_slice(&(source.len() as u16).to_le_bytes());
     header[SOURCE + 2..][..source.len()].copy_from_slice(source);
-    let path = cache.join(format!("{}.bin", blake3::hash(&header)));
-    let index = cached(&path, &header, table_meta.len() + nodes as u64 * 2).expect("read dependency term index").unwrap_or_else(|| {
-        std::fs::create_dir_all(cache).expect("create dependency term index cache");
-        // Each snapshot a build or test run makes and removes would otherwise leave its index (hundreds of MB) behind.
-        sweep(cache).expect("remove dependency term indexes of removed snapshots");
+    let filename = format!("{}.bin", blake3::hash(&header));
+    let payload_bytes = table_meta.len() + nodes as u64 * 2;
+    let split = |index: Mmap| {
+        let (table, properties) = Box::leak(Box::new(index))[HEADER..].split_at(table_meta.len() as usize);
+        (bytemuck::cast_slice(table), bytemuck::cast_slice(properties))
+    };
+    let mut hit = None;
+    for root in read_dirs {
+        let writable = write_dir == Some(root.as_path());
+        if let Some(map) = cached(&root.join(&filename), &header, payload_bytes, writable).ok().flatten() {
+            hit = Some(map);
+            break;
+        }
+    }
+    // One that can't be read is made again.
+    let (table, properties) = hit.map(split).unwrap_or_else(|| {
         let raw = mapped(&table_file).expect("map dependency term table");
         let raw: &[u32] = bytemuck::cast_slice(&raw);
         let infos = mapped(&info_file).expect("map dependency term info");
@@ -70,28 +87,35 @@ fn load_cached(dir: &Path, nodes: usize, cache: &Path) -> (&'static [Info], &'st
         let encoded = expr::encode_index(raw, info);
         assert_eq!(info_id, lean_rt::region::file_identity(&info_file.metadata().expect("info.bin identity")), "dependency term info changed while indexing");
         assert_eq!(table_id, lean_rt::region::file_identity(&table_file.metadata().expect("table.bin identity")), "dependency term table changed while indexing");
-        replace_with(&path, |out| {
-            out.write_all(&header)?;
-            out.write_all(bytemuck::cast_slice(&encoded))?;
-            // Ordinary traversals need only the flags and binder range, not the hash. A sentinel
-            // refers to the full word in info.bin for expressions with a large binder range.
-            let mut properties = Vec::with_capacity(8192);
-            for chunk in info.chunks(8192) {
-                properties.clear();
-                properties.extend(chunk.iter().map(|i| u16::try_from(i.data).unwrap_or(u16::MAX)));
-                out.write_all(bytemuck::cast_slice(&properties))?;
-            }
-            // Map the file we wrote before publication. Concurrent builders can publish this key independently.
-            mapped(out)
-        }).expect("publish dependency term index")
+        // Ordinary traversals need only the flags and binder range, not the hash. A sentinel
+        // refers to the full word in info.bin for expressions with a large binder range.
+        let properties = |infos: &[Info]| infos.iter().map(|i| u16::try_from(i.data).unwrap_or(u16::MAX)).collect::<Vec<u16>>();
+        let written = if let Some(cache) = write_dir && !skip_cache_writes() {
+            let path = cache.join(&filename);
+            let write = || replace_with(&path, |out| {
+                out.write_all(&header)?;
+                out.write_all(bytemuck::cast_slice(&encoded))?;
+                for chunk in info.chunks(8192) { out.write_all(bytemuck::cast_slice(&properties(chunk)))?; }
+                // Map the file we wrote before publication. Concurrent builders can publish this key independently.
+                mapped(out)
+            });
+            // Each snapshot a build or test run makes and removes would otherwise leave its index (hundreds of MB) behind.
+            let _ = sweep(cache);
+            std::fs::create_dir_all(cache).and_then(|()| write()).map_err(|e| cache_failure(&path, e)).ok()
+        } else {
+            // Isolated run or full disk: keep the computed index in memory rather than writing into the run cache.
+            None
+        };
+        match written {
+            Some(index) => split(index),
+            None => (Vec::leak(encoded), Vec::leak(properties(info))),
+        }
     });
     let infos = Box::leak(Box::new(mapped(&info_file).expect("map full term info")));
-    let index = Box::leak(Box::new(index));
-    let (table, properties) = index[HEADER..].split_at(table_meta.len() as usize);
-    (&bytemuck::cast_slice(infos)[..nodes], bytemuck::cast_slice(table), bytemuck::cast_slice(properties))
+    (&bytemuck::cast_slice(infos)[..nodes], table, properties)
 }
 
-fn cached(path: &Path, expected: &[u8; HEADER], payload_bytes: u64) -> std::io::Result<Option<Mmap>> {
+fn cached(path: &Path, expected: &[u8; HEADER], payload_bytes: u64, touch_mtime: bool) -> std::io::Result<Option<Mmap>> {
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -102,8 +126,10 @@ fn cached(path: &Path, expected: &[u8; HEADER], payload_bytes: u64) -> std::io::
     file.read_exact(&mut header)?;
     if &header != expected { return Ok(None); }
     let index = mapped(&file)?;
-    // The machine's disk guard prunes cached files by last use.
-    let _ = file.set_modified(std::time::SystemTime::now());
+    if touch_mtime {
+        // The machine's disk guard prunes cached files by last use.
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
     Ok(Some(index))
 }
 
@@ -178,7 +204,8 @@ mod tests {
         let infos = infos();
         let table = snapshot(&dir, &infos);
         let cache = dir.join("cache");
-        let (info, full, properties) = load_cached(&dir, infos.len(), &cache);
+        let load_rw = |d: &Path, n: usize, c: &Path| load_cached(d, n, &[c.to_path_buf()], Some(c));
+        let (info, full, properties) = load_rw(&dir, infos.len(), &cache);
         assert_eq!(properties[1], 257);
         assert_eq!(properties[300], u16::MAX);
         let nodes = Vec::leak((0..infos.len()).map(|n| Node::of(E::Nat(n as u64))).collect());
@@ -192,22 +219,31 @@ mod tests {
         assert_eq!(files.len(), 1);
         let index = &files[0];
         let inode = std::fs::metadata(index).unwrap().ino();
-        assert_eq!(load_cached(&dir, infos.len(), &cache).1, full);
+        assert_eq!(load_rw(&dir, infos.len(), &cache).1, full);
         assert_eq!(std::fs::metadata(index).unwrap().ino(), inode);
-        let (_, prefix, short_prefix) = load_cached(&dir, 123, &cache);
+        let (_, prefix, short_prefix) = load_rw(&dir, 123, &cache);
         assert_eq!(short_prefix, &properties[..123]);
         let mut raw = table.clone();
         for id in (123..infos.len()).rev() { expr::table_remove_last(&mut raw, id as u32, infos[id].hash); }
         assert_eq!(prefix, expr::encode_index(&raw, &infos[..123]));
         assert_eq!(entries(&cache).len(), 2);
-        assert_eq!(load_cached(&dir, infos.len(), &cache).1, full);
+        assert_eq!(load_rw(&dir, infos.len(), &cache).1, full);
         assert_eq!(std::fs::metadata(index).unwrap().ino(), inode);
         // A replaced info.bin makes a new index, and the indexes of the replaced file go.
         super::super::replace(&dir.join("info.bin"), bytemuck::cast_slice(&infos)).unwrap();
-        assert_eq!(load_cached(&dir, infos.len(), &cache).1, full);
+        assert_eq!(load_rw(&dir, infos.len(), &cache).1, full);
         let files = entries(&cache);
         assert_eq!(files.len(), 1);
         assert_ne!(&files[0], index);
+        // Isolated-run (read-only) mode hits the trusted dir without writing, and computes in memory on miss.
+        let empty_trusted = dir.join("empty-trusted");
+        let (_, ro_hit, ro_hit_props) = load_cached(&dir, infos.len(), &[cache.clone()], None);
+        assert_eq!(ro_hit, full);
+        assert_eq!(ro_hit_props, properties);
+        let (_, ro_miss, ro_miss_props) = load_cached(&dir, infos.len(), &[empty_trusted.clone()], None);
+        assert_eq!(ro_miss, full);
+        assert_eq!(ro_miss_props, properties);
+        assert!(!empty_trusted.exists(), "read-only mode must not create or write a cache directory");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -221,8 +257,8 @@ mod tests {
         let (run, kept, next) = (root.join("run"), root.join("kept"), root.join("next"));
         snapshot(&run, &infos);
         snapshot(&kept, &infos[..500]);
-        load_cached(&run, infos.len(), &cache);
-        load_cached(&kept, 500, &cache);
+        load_cached(&run, infos.len(), &[cache.clone()], Some(&cache));
+        load_cached(&kept, 500, &[cache.clone()], Some(&cache));
         let before = entries(&cache);
         assert_eq!(before.len(), 2);
         // Their names say nothing of whether they are being written: a process of another PID namespace can have any PID.
@@ -237,7 +273,7 @@ mod tests {
         std::fs::write(&foreign, b"LEXIDX02").unwrap();
         std::fs::remove_dir_all(&run).unwrap();
         snapshot(&next, &infos);
-        load_cached(&next, infos.len(), &cache);
+        load_cached(&next, infos.len(), &[cache.clone()], Some(&cache));
         let after = entries(&cache);
         assert!(!after.contains(&abandoned));
         assert!([&writing, &older, &unrelated, &foreign].iter().all(|f| after.contains(f)));
@@ -245,7 +281,7 @@ mod tests {
         assert_eq!(indexes.len(), 2);
         let survivors: Vec<_> = before.iter().filter(|p| after.contains(p)).collect();
         assert_eq!(survivors.len(), 1, "the removed snapshot's index went, the live one's stayed");
-        assert_eq!(load_cached(&kept, 500, &cache).2.len(), 500);
+        assert_eq!(load_cached(&kept, 500, &[cache.clone()], Some(&cache)).2.len(), 500);
         assert!(entries(&cache).contains(survivors[0]));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -259,7 +295,7 @@ mod tests {
         let table = snapshot(&root, &infos);
         let barrier = std::sync::Barrier::new(8);
         let loads: Vec<_> = std::thread::scope(|s| {
-            let threads: Vec<_> = (0..8).map(|_| s.spawn(|| { barrier.wait(); load_cached(&root, infos.len(), &cache).1 })).collect();
+            let threads: Vec<_> = (0..8).map(|_| s.spawn(|| { barrier.wait(); load_cached(&root, infos.len(), &[cache.clone()], Some(&cache)).1 })).collect();
             threads.into_iter().map(|t| t.join().unwrap()).collect()
         });
         let expected = expr::encode_index(&table, &infos);

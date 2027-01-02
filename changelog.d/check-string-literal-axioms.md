@@ -1,0 +1,1 @@
+- `leap check` and `lake check` now reject nonstandard axioms referenced through string literals. Previously, an export could pass with “Uses no axioms” even when an empty string depended on an axiom named `List.nil`.

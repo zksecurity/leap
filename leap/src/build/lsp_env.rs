@@ -846,15 +846,16 @@ impl LspBase {
         let startup = lean_meta::STOCK_STARTUP_ROOTS.iter().map(|r| r.to_string()).chain(["LeapServer".to_string()]).collect();
         lean_meta::set_build_imports(&roots, startup, &build_modules, images);
 
-        let mut m = crate::load_with_artifacts(snap.to_str().expect("UTF-8 snap path"), &base.dir.join("artifacts"));
+        let mut m = crate::load_with_artifacts(deps_lease.path.to_str().expect("UTF-8 snap path"), &base.dir.join("artifacts"));
         lsp_phase("open: load snapshot");
         let set_renames: FxHashMap<u32, Vec<(Name, Name)>> = set_data.renames(&mut m.st.names);
         let base_recursion = set_data.into_base_recursion();
         let set_renamed = visible_renames(&set_renames, |_| true);
         let set_renamed_stock = super::driver::renamed_stock(&set_renames);
-        let modules = crate::modules::Modules::load_cached(&snap, &mut m.st.names, &m.env);
+        let sidecar_root = if lean_meta::cache_base_dir().is_some() { &deps_lease.path } else { &snap };
+        let modules = crate::modules::Modules::load_cached(sidecar_root, &mut m.st.names, &m.env);
         m.modules = Some(modules);
-        m.info.cache_views(&snap);
+        m.info.cache_views(sidecar_root);
 
         // Key cached parser export and parser tables by `base_key` alone so every open file in the
         // workspace shares them without per-file cache proliferation.
@@ -865,24 +866,31 @@ impl LspBase {
         let parse_path = base.dir.join(super::deps::BUILTIN_PARSER);
         let export_plan = bincode::serialize(&("plan-v1", base_key)).expect("lsp parser plan");
         let export_key = super::cache::parser_plan(&parse_path, &export_plan);
-        let plan_cache = snap.join(format!("parser-plan-{export_key}.bin"));
-        let mut pexport =
-            crate::parse::cache::load_export(&plan_cache, &mut m.st.names).unwrap_or_else(|| {
-                let mut export = ParserExport::load(
-                    parse_path.to_str().expect("builtin parser path"),
-                    &mut m.st.names,
-                );
-                let pairs: Vec<_> = set_renamed.iter().map(|(&a, &b)| (a, b)).collect();
-                let builtin = export.take_builtin();
-                export.set_builtin(super::equiv::RecordRenaming::new(&m.st.names, &pairs).apply(builtin));
-                for (name, module) in base.parser_modules(&mut m.st.names) {
-                    export.add(name, module);
-                }
-                crate::parse::cache::save_export(&plan_cache, &m.st.names, first_export_name, export)
-            });
+        let plan_file = format!("parser-plan-{export_key}.bin");
+        let plan_sidecars = lean_meta::TrustedCacheDirs::snapshot_sidecars(sidecar_root);
+        let loaded_export = plan_sidecars
+            .read_dirs
+            .iter()
+            .find_map(|dir| crate::parse::cache::load_export(&dir.join(&plan_file), &mut m.st.names));
+        let mut pexport = loaded_export.unwrap_or_else(|| {
+            let mut export = ParserExport::load(
+                parse_path.to_str().expect("builtin parser path"),
+                &mut m.st.names,
+            );
+            let pairs: Vec<_> = set_renamed.iter().map(|(&a, &b)| (a, b)).collect();
+            let builtin = export.take_builtin();
+            export.set_builtin(super::equiv::RecordRenaming::new(&m.st.names, &pairs).apply(builtin));
+            for (name, module) in base.parser_modules(&mut m.st.names) {
+                export.add(name, module);
+            }
+            match &plan_sidecars.write_dir {
+                Some(dir) => crate::parse::cache::save_export(&dir.join(&plan_file), &m.st.names, first_export_name, export),
+                None => export,
+            }
+        });
         pexport.omit_empty_dependencies(&base.names().map(String::from).collect::<Vec<_>>());
 
-        let (m, ps, restored) = driver::base_parsers(m, &snap, &export_key, &pexport, true)
+        let (m, ps, restored) = driver::base_parsers(m, sidecar_root, &export_key, &pexport, true)
             .map_err(|e| (0, format!("startup parser aliases: {e}")))?;
         lsp_phase("open: parser caches");
         let mut e = crate::elab::Elab::new(m);

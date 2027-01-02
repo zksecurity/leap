@@ -733,16 +733,19 @@ impl Private {
 }
 
 pub(super) struct Cache {
-    path: PathBuf,
+    dir_name: String,
+    write_path: Option<PathBuf>,
     pub(super) key: blake3::Hash,
     registrations_hash: [u8; 32],
     no_first_order: bool,
 }
 
 impl Cache {
+    pub(super) fn is_writable(&self) -> bool { self.write_path.is_some() }
+
     pub(super) fn new<H: Host>(rt: &Rt<H>, images: &Images, first: &[bool]) -> Option<Self> {
         if !rt.fns.is_empty() { return None; }
-        let (path, identity) = images.registration_cache.as_ref()?;
+        let reg = images.registration_cache.as_ref()?;
         let marked: Vec<u8> = (0..images.modules().len()).map(|i| first.get(i).copied().unwrap_or(false) as u8).collect();
         let no_first_order = marked.iter().all(|&b| b == 0);
         let mut rh = blake3::Hasher::new();
@@ -753,21 +756,28 @@ impl Cache {
         }
         let registrations_hash = *rh.finalize().as_bytes();
         let mut h = blake3::Hasher::new();
-        h.update(identity.as_bytes());
+        h.update(reg.identity.as_bytes());
         // The images whose IR registers first decide which declaration a shared name's function is.
         h.update(&marked);
         h.update(&registrations_hash);
-        Some(Self { path: path.clone(), key: h.finalize(), registrations_hash, no_first_order })
+        Some(Self {
+            dir_name: reg.dir_name.clone(),
+            write_path: reg.write_path.clone(),
+            key: h.finalize(),
+            registrations_hash,
+            no_first_order,
+        })
     }
 
     pub(super) fn restore<H: Host>(&self, rt: &mut Rt<H>, im: &Images) -> Result<bool, Error> {
-        let mut candidates = vec![self.path.clone()];
-        if let Some(dir_name) = self.path.parent().and_then(std::path::Path::file_name) {
-            for root in &im.startup_search_dirs {
-                let cand = root.join(dir_name).join("ir-functions.bin");
-                if !candidates.contains(&cand) {
-                    candidates.push(cand);
-                }
+        let mut candidates = Vec::new();
+        if let Some(path) = &self.write_path {
+            candidates.push(path.clone());
+        }
+        for root in &im.startup_search_dirs {
+            let cand = root.join(&self.dir_name).join("ir-functions.bin");
+            if !candidates.contains(&cand) {
+                candidates.push(cand);
             }
         }
         for cand in candidates {
@@ -1002,12 +1012,13 @@ impl Cache {
     pub(super) fn save_and_map<H: Host>(
         &self, rt: &mut Rt<H>, im: &Images, prefix: Option<&PrefixRestore>, exports: Vec<(String, u32)>,
     ) -> Result<bool, Error> {
+        let Some(path) = self.write_path.as_deref() else { return Ok(false); };
         let dir = self.save(rt, im, prefix.map(PrefixRestore::base), exports)?;
         if let Some(p) = prefix {
             p.release_hashes();
         }
         let Some(dir) = dir else { return Ok(false) };
-        let mapped = Self::apply_directory(rt, im, dir, &self.path, false)?.is_some();
+        let mapped = Self::apply_directory(rt, im, dir, path, false)?.is_some();
         if mapped && let Some(p) = prefix {
             p.release_all_pages();
         }
@@ -1015,20 +1026,21 @@ impl Cache {
     }
 
     /// Install over `rt` the directory of its functions (a restored prefix's, or none) and those `scanned` adds,
-    /// with `scanned`'s `@[export]` links. `None`, with `rt` untouched, when the signatures sidecar cannot be published
-    /// beside the directory (a pruning process removed it).
+    /// with `scanned`'s `@[export]` links. `None`, with `rt` untouched, when the cache is read-only or the signatures
+    /// sidecar cannot be published beside the directory (a pruning process removed it).
     pub(super) fn install_private<H: Host>(
         &self, rt: &mut Rt<H>, im: &Images, prefix: Option<&PrefixRestore>, scanned: super::scan::Scanned<H>,
     ) -> Result<Option<Private>, Error> {
+        let Some(path) = self.write_path.as_deref() else { return Ok(None); };
         let base = prefix.map(PrefixRestore::base);
         let prefix_fns = base.map_or(0, |b| b.fns);
         debug_assert_eq!(rt.fns.len(), prefix_fns);
         let Some((sig_hash, sig_len)) =
-            write_sidecar_parts(&self.path, "ir-signatures", &[base.map_or(&[][..], |b| b.signatures), &scanned.signatures])?
+            write_sidecar_parts(path, "ir-signatures", &[base.map_or(&[][..], |b| b.signatures), &scanned.signatures])
         else {
             return Ok(None);
         };
-        let sig_path = sidecar_path_beside(&self.path, "ir-signatures", &sig_hash);
+        let sig_path = sidecar_path_beside(path, "ir-signatures", &sig_hash);
         let Some(signatures) = map_readonly_file(&sig_path, sig_len, true)? else { return Ok(None) };
         drop(scanned.signatures);
         let n = prefix_fns + scanned.hashes.len();
@@ -1086,9 +1098,10 @@ impl Cache {
             p.release_all_pages();
         }
         if let Some(dir) = dir {
+            let path = self.write_path.as_deref().expect("published directory requires writable cache");
             debug_assert_eq!(dir.signatures.1, private.signatures.len() as u64);
-            let rows = map_readonly_file(&sidecar_path_beside(&self.path, "ir-rows", &dir.rows_file.0), dir.rows_file.1, true)?;
-            let slots = map_readonly_file(&sidecar_path_beside(&self.path, "ir-slots", &dir.slots_file.0), dir.slots_file.1, true)?;
+            let rows = map_readonly_file(&sidecar_path_beside(path, "ir-rows", &dir.rows_file.0), dir.rows_file.1, true)?;
+            let slots = map_readonly_file(&sidecar_path_beside(path, "ir-slots", &dir.slots_file.0), dir.slots_file.1, true)?;
             if let (Some(rows), Some(slots)) = (rows, slots) {
                 let parts = Parts {
                     rows: Bytes::Mapped(rows),
@@ -1119,6 +1132,7 @@ impl Cache {
     fn save<H: Host>(
         &self, rt: &Rt<H>, im: &Images, base: Option<Base<'_>>, exports: Vec<(String, u32)>,
     ) -> Result<Option<Directory>, Error> {
+        let Some(path) = self.write_path.as_deref() else { return Ok(None); };
         let prefix_fns = base.map_or(0, |b| b.fns);
         debug_assert_eq!(rt.fns.imported_len(), prefix_fns);
         let added = rt.fns.added_slice();
@@ -1155,34 +1169,34 @@ impl Cache {
                 encode_flat_row(&mut new_rows_bytes, name, declaration, binding, sig);
             }
         }
-        let Some(signatures) = write_sidecar_parts(&self.path, "ir-signatures", &[prefix_sig, &new_packed])? else {
+        let Some(signatures) = write_sidecar_parts(path, "ir-signatures", &[prefix_sig, &new_packed]) else {
             return Ok(None);
         };
         drop(new_packed);
         let mut registered_ids = base.map_or_else(Vec::new, |b| b.registered_ids.to_vec());
         let rows_file = if rt.fns.changed_is_empty() {
-            let Some(file) = write_sidecar_parts(&self.path, "ir-rows", &[prefix_rows, &new_rows_bytes])? else {
+            let Some(file) = write_sidecar_parts(path, "ir-rows", &[prefix_rows, &new_rows_bytes]) else {
                 return Ok(None);
             };
             file
         } else {
             let patched_prefix;
             (patched_prefix, registered_ids) = patch_rows(rt, prefix_rows, registered_ids)?;
-            let Some(file) = write_sidecar_parts(&self.path, "ir-rows", &[&patched_prefix, &new_rows_bytes])? else {
+            let Some(file) = write_sidecar_parts(path, "ir-rows", &[&patched_prefix, &new_rows_bytes]) else {
                 return Ok(None);
             };
             file
         };
         drop(new_rows_bytes);
         registered_ids.extend(added_registered_ids);
-        let Some(hashes_file) = write_sidecar_parts(&self.path, "ir-hashes", &[prefix_hashes, &new_hashes_bytes])? else {
+        let Some(hashes_file) = write_sidecar_parts(path, "ir-hashes", &[prefix_hashes, &new_hashes_bytes]) else {
             return Ok(None);
         };
         let slots_file = {
             let (slots_bytes, slots_id_mask) = FunctionIndex::extended_bytes(
                 base.map(|b| (b.slots, b.slots_id_mask)), prefix_fns, prefix_hashes, &new_hashes, &new_hashes_bytes,
             );
-            let Some((hash, len)) = write_sidecar_parts(&self.path, "ir-slots", &[&slots_bytes])? else {
+            let Some((hash, len)) = write_sidecar_parts(path, "ir-slots", &[&slots_bytes]) else {
                 return Ok(None);
             };
             (hash, len, slots_id_mask)
@@ -1210,23 +1224,17 @@ impl Cache {
             extern_links: rt.extern_links.clone(),
         };
         let payload = bincode::serialize(&dir).expect("serialize imported IR directory");
-        let tmp = self.path.with_extension(format!("{}.tmp", leap_sys::fs::unique_name()));
+        let tmp = path.with_extension(format!("{}.tmp", leap_sys::fs::unique_name()));
         let write = || -> io::Result<()> {
             let mut file = std::fs::File::create(&tmp)?;
             file.write_all(self.key.as_bytes())?;
             file.write_all(blake3::hash(&payload).as_bytes())?;
             file.write_all(&payload)?;
-            std::fs::rename(&tmp, &self.path)
+            std::fs::rename(&tmp, path)
         };
-        match write() {
-            // A pruning process may have removed the directory meanwhile: the next process then links the images again.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => {
-                let _ = std::fs::remove_file(tmp);
-                return Err(e.into());
-            }
-            Ok(()) => {}
-        }
+        // A pruning process may have removed the directory meanwhile, or the disk is full: the next process then links the
+        // images again.
+        if write().is_err() { let _ = std::fs::remove_file(tmp); }
         Ok(Some(dir))
     }
 }
@@ -1268,7 +1276,9 @@ fn sidecar_path_beside(dir_path: &std::path::Path, prefix: &str, hash: &[u8; 32]
     dir_path.with_file_name(format!("{prefix}-{name}.bin"))
 }
 
-fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]) -> Result<Option<([u8; 32], u64)>, Error> {
+/// Write a sidecar of `parts` beside `dir_path`, unless it is there: its hash and length. `None` when it can't be written, as in a
+/// directory that a pruning process removed, or on a full disk.
+fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]) -> Option<([u8; 32], u64)> {
     let mut hasher = blake3::Hasher::new();
     let mut len = 0u64;
     for part in parts {
@@ -1277,7 +1287,7 @@ fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]
     }
     let hash = *hasher.finalize().as_bytes();
     let path = sidecar_path_beside(dir_path, prefix, &hash);
-    if !path.exists() {
+    if !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == len) {
         let tmp = path.with_extension(format!("{}.tmp", leap_sys::fs::unique_name()));
         let write = || -> io::Result<()> {
             let mut file = std::fs::File::create(&tmp)?;
@@ -1286,18 +1296,16 @@ fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]
                     file.write_all(part)?;
                 }
             }
+            // A full disk can show only here.
+            file.sync_data()?;
             std::fs::rename(&tmp, &path)
         };
-        match write() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => {
-                let _ = std::fs::remove_file(tmp);
-                return Err(e.into());
-            }
-            Ok(()) => {}
+        if write().is_err() {
+            let _ = std::fs::remove_file(tmp);
+            return None;
         }
     }
-    Ok(Some((hash, len)))
+    Some((hash, len))
 }
 
 /// Map a content-addressed read-only sidecar file of exact length `len` for the process.
@@ -1395,7 +1403,11 @@ mod tests {
         let exact_path = root.join(&exact_dir_name).join("ir-functions.bin");
 
         // Defer startup_prefix_keys (exact `olean-entries.bin` hit), leaving only `startup_prefix_key_salt`.
-        im.registration_cache = Some((exact_path.clone(), exact_identity));
+        im.registration_cache = Some(crate::images::RegistrationCache {
+            dir_name: exact_dir_name.clone(),
+            write_path: Some(exact_path.clone()),
+            identity: exact_identity,
+        });
         im.startup_search_dirs = vec![root.clone()];
         im.startup_prefix_keys.clear();
         im.startup_prefix_key_salt = Some(salt);
@@ -1578,7 +1590,11 @@ mod tests {
         let prefix_dir = root.join("prefix");
         std::fs::create_dir_all(&prefix_dir).unwrap();
         let mut im_a = Images::from_test_ir_regions(&[("ModA", reg_a, olean_a)]);
-        im_a.registration_cache = Some((prefix_dir.join("ir-functions.bin"), blake3::hash(b"id-a")));
+        im_a.registration_cache = Some(crate::images::RegistrationCache {
+            dir_name: "prefix".to_string(),
+            write_path: Some(prefix_dir.join("ir-functions.bin")),
+            identity: blake3::hash(b"id-a"),
+        });
         im_a.startup_search_dirs = vec![root.clone()];
         let mut rt_a = Rt::new(NoHost);
         rt_a.over("Test.Baz", dummy_over, crate::interp::Own::Borrow);
@@ -1592,7 +1608,11 @@ mod tests {
         let ext_dir = dir.join("ext");
         std::fs::create_dir_all(&ext_dir).unwrap();
         let mut im_ext = Images::from_test_ir_regions(&[("ModA", reg_a, olean_a), ("ModB", reg_b, olean_b)]);
-        im_ext.registration_cache = Some((ext_dir.join("ir-functions.bin"), blake3::hash(b"id-ab")));
+        im_ext.registration_cache = Some(crate::images::RegistrationCache {
+            dir_name: "ext".to_string(),
+            write_path: Some(ext_dir.join("ir-functions.bin")),
+            identity: blake3::hash(b"id-ab"),
+        });
         im_ext.startup_search_dirs = vec![root.clone()];
         let mut rt_ext = Rt::new(NoHost);
         rt_ext.over("Test.Baz", dummy_over, crate::interp::Own::Borrow);
@@ -1613,7 +1633,11 @@ mod tests {
         let fresh_dir = dir.join("fresh");
         std::fs::create_dir_all(&fresh_dir).unwrap();
         let mut im_fresh = Images::from_test_ir_regions(&[("ModA", reg_a, olean_a), ("ModB", reg_b, olean_b)]);
-        im_fresh.registration_cache = Some((fresh_dir.join("ir-functions.bin"), blake3::hash(b"id-ab")));
+        im_fresh.registration_cache = Some(crate::images::RegistrationCache {
+            dir_name: "fresh".to_string(),
+            write_path: Some(fresh_dir.join("ir-functions.bin")),
+            identity: blake3::hash(b"id-ab"),
+        });
         let mut rt_fresh = Rt::new(NoHost);
         rt_fresh.over("Test.Baz", dummy_over, crate::interp::Own::Borrow);
         let cache_fresh = Cache::new(&rt_fresh, &im_fresh, &[false, false]).unwrap();
@@ -1655,7 +1679,11 @@ mod tests {
         let borrowed_dir = dir.join("borrowed");
         std::fs::create_dir_all(&borrowed_dir).unwrap();
         let mut im_borrowed = Images::from_test_ir_regions(&[("ModA", reg_a, olean_a), ("ModEmpty", reg_empty, olean_empty)]);
-        im_borrowed.registration_cache = Some((borrowed_dir.join("ir-functions.bin"), blake3::hash(b"id-a-empty")));
+        im_borrowed.registration_cache = Some(crate::images::RegistrationCache {
+            dir_name: "borrowed".to_string(),
+            write_path: Some(borrowed_dir.join("ir-functions.bin")),
+            identity: blake3::hash(b"id-a-empty"),
+        });
         im_borrowed.startup_search_dirs = vec![root.clone()];
         let mut rt_borrowed = Rt::new(NoHost);
         rt_borrowed.over("Test.Baz", dummy_over, crate::interp::Own::Borrow);
@@ -1678,7 +1706,11 @@ mod tests {
         // 7. Verify `!mapped` fallback when target directory is missing during `save_and_map`.
         let vanished_dir = dir.join("vanished");
         let mut im_fallback = Images::from_test_ir_regions(&[("ModA", reg_a, olean_a), ("ModB", reg_b, olean_b)]);
-        im_fallback.registration_cache = Some((vanished_dir.join("ir-functions.bin"), blake3::hash(b"id-ab")));
+        im_fallback.registration_cache = Some(crate::images::RegistrationCache {
+            dir_name: "vanished".to_string(),
+            write_path: Some(vanished_dir.join("ir-functions.bin")),
+            identity: blake3::hash(b"id-ab"),
+        });
         im_fallback.startup_search_dirs = vec![root.clone()];
         let mut rt_fb = Rt::new(NoHost);
         rt_fb.over("Test.Baz", dummy_over, crate::interp::Own::Borrow);
@@ -1805,7 +1837,12 @@ mod tests {
         let specs: Vec<(&str, Region, [u8; 32])> = specs.iter().map(|(n, r, f)| (n.as_str(), *r, *f)).collect();
         let mut im = Images::from_test_ir_regions(&specs);
         std::fs::create_dir_all(cache).unwrap();
-        im.registration_cache = Some((cache.join("ir-functions.bin"), blake3::hash(format!("id-{}", regions.len()).as_bytes())));
+        let dir_name = cache.file_name().unwrap().to_string_lossy().into_owned();
+        im.registration_cache = Some(crate::images::RegistrationCache {
+            dir_name,
+            write_path: Some(cache.join("ir-functions.bin")),
+            identity: blake3::hash(format!("id-{}", regions.len()).as_bytes()),
+        });
         im.startup_search_dirs = search.to_vec();
         im
     }
@@ -2007,6 +2044,52 @@ mod tests {
         assert!(dir.join("load/ir-functions.bin").exists());
         let (hit, _) = super::super::load(NoHost, im.clone(), &[], fixture_setup).unwrap();
         assert_eq!(startup_state(&miss), startup_state(&hit));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A read-only `RegistrationCache` (`write_path: None`, isolated runs) restores from trusted `startup_search_dirs`,
+    /// ignores any file planted outside them, and writes nothing on miss.
+    #[test]
+    fn readonly_registration_cache_reads_trusted_dirs_and_never_writes() {
+        let dir = std::env::temp_dir().join(format!("leap-rt-readonly-reg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let regions = fixture_regions(&dir, 0x5c00_0000, false);
+        let trusted_root = dir.join("trusted");
+        let untrusted_root = dir.join("untrusted");
+        let dir_name = "set-key".to_string();
+        let id = blake3::hash(b"id-readonly");
+
+        // 1. Populate the trusted startup root.
+        let mut im_write = fixture_images(&regions, &trusted_root.join(&dir_name), &[trusted_root.clone()]);
+        im_write.registration_cache.as_mut().unwrap().identity = id;
+        let (expected, _) = super::super::load(NoHost, im_write, &[], fixture_setup).unwrap();
+        assert!(trusted_root.join(&dir_name).join("ir-functions.bin").exists());
+
+        // 2. Plant a corrupt ir-functions.bin in the untrusted root; read-only load still hits trusted_root.
+        std::fs::create_dir_all(untrusted_root.join(&dir_name)).unwrap();
+        std::fs::write(untrusted_root.join(&dir_name).join("ir-functions.bin"), b"poison").unwrap();
+        let mut im_ro = fixture_images(&regions, &untrusted_root.join(&dir_name), &[trusted_root.clone()]);
+        im_ro.registration_cache = Some(crate::images::RegistrationCache {
+            dir_name: dir_name.clone(),
+            write_path: None,
+            identity: id,
+        });
+        let (hit, _) = super::super::load(NoHost, im_ro, &[], fixture_setup).unwrap();
+        assert_eq!(startup_state(&hit), startup_state(&expected));
+
+        // 3. On miss (empty trusted root), read-only load links in memory and writes nothing.
+        let empty_root = dir.join("empty");
+        let mut im_miss = fixture_images(&regions, &untrusted_root.join("miss-dir"), &[empty_root.clone()]);
+        im_miss.registration_cache = Some(crate::images::RegistrationCache {
+            dir_name,
+            write_path: None,
+            identity: id,
+        });
+        let (miss, _) = super::super::load(NoHost, im_miss, &[], fixture_setup).unwrap();
+        assert_eq!(startup_state(&miss), startup_state(&expected));
+        assert!(!empty_root.exists(), "read-only cache must not create or write into empty_root");
+        assert!(!untrusted_root.join("miss-dir/ir-functions.bin").exists(), "read-only cache must not write into untrusted dir");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

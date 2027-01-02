@@ -28,6 +28,7 @@ pub(crate) mod executable;
 mod setup_file;
 use crate::build::plan::Plan;
 use crate::build::plan_cache;
+use crate::prints::{Printed, notices, output as print_output};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -1127,53 +1128,48 @@ fn parse_toolchain_patch(tc: &str) -> Result<Option<&'static lean_rt::patches::L
     if tc == "leap" || tc.starts_with("leap-") || tc.starts_with("leap:") {
         return Ok(None);
     }
-    for patch in lean_rt::patches::PATCHES {
-        let v = patch.version;
-        let matches = tc == v
-            || tc.strip_prefix("leanprover/lean4:v") == Some(v)
-            || tc.strip_prefix("leanprover/lean4:") == Some(v)
-            || tc.strip_prefix("leanprover/lean4:v").and_then(|s| s.strip_suffix("-leap")) == Some(v)
-            || tc.strip_prefix('v') == Some(v)
-            || tc.strip_prefix('v').and_then(|s| s.strip_suffix("-leap")) == Some(v)
-            || tc.strip_suffix("-leap") == Some(v);
-        if matches {
-            return Ok(Some(patch));
-        }
-    }
-    Err(format!(
+    crate::lean_version::named(tc).and_then(lean_rt::patches::find).map(Some).ok_or_else(|| format!(
         "unsupported lean-toolchain '{tc}': leap builds Lean {}",
         lean_rt::patches::supported_list()
     ))
 }
 
-/// Resolve the Lean patch for `dir` from the nearest `lean-toolchain` at or above `dir`, defaulting to the
-/// newest listed patch when no `lean-toolchain` exists or names no numeric Lean version (pure, no global state mutation).
-fn resolve_lean_patch_for_dir(dir: &Path) -> Result<&'static lean_rt::patches::LeanPatch, String> {
-    let mut cur = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    if cur.is_file()
-        && let Some(parent) = cur.parent()
-    {
-        cur = parent.to_path_buf();
-    }
-    loop {
-        let candidate = cur.join("lean-toolchain");
-        if candidate.is_file() {
-            let text = std::fs::read_to_string(&candidate)
-                .map_err(|e| format!("{}: {e}", candidate.display()))?;
-            let first = text.lines().next().unwrap_or("");
-            return match parse_toolchain_patch(first) {
-                Ok(Some(patch)) => Ok(patch),
-                Ok(None) => Ok(lean_rt::patches::newest()),
-                Err(e) => Err(format!("{e} (in {})", cur.display())),
-            };
-        }
-        if !cur.pop() {
-            return Ok(lean_rt::patches::newest());
-        }
+/// The Lean patch that `toolchain`, the value of `ELAN_TOOLCHAIN`, names: elan takes it before any `lean-toolchain`, and the jobs of a build have
+/// it, so that a program of a dependency runs with the Lean of the build. None when it names none of leap's.
+fn patch_of_elan(toolchain: Option<&str>) -> Option<&'static lean_rt::patches::LeanPatch> { parse_toolchain_patch(toolchain?).ok()? }
+
+/// The nearest `lean-toolchain` at or above `dir`.
+fn toolchain_file(dir: &Path) -> Option<PathBuf> {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    dir.ancestors().map(|dir| dir.join("lean-toolchain")).find(|file| file.is_file())
+}
+
+/// Where `lean` begins to look for its `lean-toolchain` when it runs in `dir` on `file`: there, as elan does, or, when there is none at or above
+/// it, beside the file, where elan would take the user's default.
+fn lean_start(dir: &Path, file: Option<&str>) -> PathBuf {
+    let beside = file.and_then(|file| Path::new(file).parent()).filter(|parent| !parent.as_os_str().is_empty()).map(|parent| dir.join(parent));
+    beside.filter(|_| toolchain_file(dir).is_none()).unwrap_or_else(|| dir.to_path_buf())
+}
+
+/// Resolve the Lean patch for `dir` as elan does: the one that `elan_toolchain` names ([`patch_of_elan`]), then that of the nearest `lean-toolchain`
+/// at or above `dir`, defaulting to the newest listed patch when no `lean-toolchain` exists or names no numeric Lean version
+/// (no global state mutation).
+fn resolve_lean_patch(elan_toolchain: Option<&str>, dir: &Path) -> Result<&'static lean_rt::patches::LeanPatch, String> {
+    if let Some(patch) = patch_of_elan(elan_toolchain) { return Ok(patch); }
+    let Some(file) = toolchain_file(dir) else { return Ok(lean_rt::patches::newest()) };
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    match parse_toolchain_patch(text.lines().next().unwrap_or("")) {
+        Ok(patch) => Ok(patch.unwrap_or_else(lean_rt::patches::newest)),
+        Err(e) => Err(format!("{e} (in {})", file.parent().expect("a file's directory").display())),
     }
 }
 
-/// Resolve and install the active Lean patch for this process from the nearest `lean-toolchain` at or above `dir`.
+/// [`resolve_lean_patch`] with this process's `ELAN_TOOLCHAIN`.
+fn resolve_lean_patch_for_dir(dir: &Path) -> Result<&'static lean_rt::patches::LeanPatch, String> {
+    resolve_lean_patch(std::env::var("ELAN_TOOLCHAIN").ok().as_deref(), dir)
+}
+
+/// Resolve and install the active Lean patch for this process ([`resolve_lean_patch_for_dir`]).
 pub(crate) fn init_lean_patch_for_dir(dir: &Path) -> Result<&'static lean_rt::patches::LeanPatch, String> {
     let patch = resolve_lean_patch_for_dir(dir)?;
     lean_rt::patches::set_active_version(patch.version)
@@ -1334,20 +1330,30 @@ fn extract_log_tail(text: &str, max_lines: usize) -> String {
     lines[start..].join("\n")
 }
 
+/// End with the error `summary` of a build that wrote `log`, which stays where a finished build has its own.
 fn fail_with_log(summary: &str, log: &Path) -> ! {
-    fail(&error_with_log(summary, log))
+    let kept = log.with_file_name("build.log");
+    match std::fs::rename(log, &kept) {
+        Ok(()) => fail(&error_with_log(summary, &kept)),
+        // It goes with this process.
+        Err(_) => fail(&with_tail(summary, &log_tail(log))),
+    }
 }
 
+fn with_tail(summary: &str, tail: &str) -> String {
+    if tail.is_empty() { summary.to_owned() } else { format!("{summary}:\n{tail}") }
+}
+
+fn log_tail(log: &Path) -> String {
+    std::fs::read(log).map(|text| extract_log_tail(&String::from_utf8_lossy(&text), 20)).unwrap_or_default()
+}
+
+/// The error `summary` with the end of the build's `log`, which it names unless the log goes with this process.
 fn error_with_log(summary: &str, log: &Path) -> String {
-    let tail = std::fs::read_to_string(log)
-        .ok()
-        .map(|s| extract_log_tail(&s, 20))
-        .unwrap_or_default();
-    if tail.is_empty() {
-        format!("{summary} (see {})", log.display())
-    } else {
-        format!("{summary} (log: {}):\n{tail}", log.display())
-    }
+    let tail = log_tail(log);
+    let is_temporary = TEMP_DIRS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|dir| log.starts_with(dir));
+    if is_temporary || !log.is_file() { return with_tail(summary, &tail); }
+    if tail.is_empty() { format!("{summary} (see {})", log.display()) } else { format!("{summary} (log: {}):\n{tail}", log.display()) }
 }
 
 pub fn main(args: &[String]) -> i32 {
@@ -1933,6 +1939,13 @@ pub(crate) fn use_toolchain(set: &Path) {
     leap_sys::process::remove_env_var("LEAP_LEAN_PATH");
 }
 
+/// [`use_toolchain`] for a command that elan would run as `lean` or `lake`: what it starts has the version in `ELAN_TOOLCHAIN` too, and so runs
+/// this one's Lean in whatever directory. A built executable that is run by itself has its caller's environment.
+pub(crate) fn use_toolchain_as_elan(set: &Path) {
+    use_toolchain(set);
+    leap_sys::process::set_env_var("ELAN_TOOLCHAIN", lean_rt::patches::active().toolchain());
+}
+
 /// The packages of the dependency modules `modules`, each with its number of them, the most first.
 fn packages_by_size<'a>(modules: &[&'a crate::build::plan::Module]) -> Vec<(&'a str, usize)> {
     let mut counts: Vec<(&str, usize)> = Vec::new();
@@ -2510,7 +2523,8 @@ fn run_toolchain(args: &[String], leading: &CliOptions) -> i32 {
             let site = fetch_versions(&url).unwrap_or_else(|e| fail(&e));
             let Some(line) = site.iter().find(|l| l.lean == lean) else {
                 let supported: Vec<&str> = site.iter().map(|l| l.lean.as_str()).collect();
-                fail(&format!("leap has no release for Lean {lean}: it supports Lean {}", supported.join(", ")));
+                eprintln!("error: leap has no release for Lean {lean}: it supports Lean {}", supported.join(", "));
+                return crate::lean_version::NO_RELEASE;
             };
             let installed = installed_toolchains(&home);
             if installed.iter().any(|(l, tags)| *l == lean && tags.last() == Some(&line.tag)) {
@@ -2747,10 +2761,8 @@ fn freed_by(paths: &[PathBuf]) -> u64 {
 /// entry the bytes removing it alone frees; files linked from several entries, or from outside the cache, are summed
 /// on a line of their own.
 fn cache_status(root: &Path) -> i32 {
-    use std::io::Write;
-    let mut out = std::io::stdout().lock();
     if !root.is_dir() {
-        let _ = writeln!(out, "{} (empty)", root.display());
+        println!("{} (empty)", root.display());
         return 0;
     }
     let mut entries: Vec<(String, u64)> = Vec::new();
@@ -2772,19 +2784,15 @@ fn cache_status(root: &Path) -> i32 {
     let total: u64 = on_disk(&all).values().map(|(bytes, _)| bytes).sum();
     let shared = total - entries.iter().map(|(_, bytes)| bytes).sum::<u64>();
     entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    if writeln!(out, "{} ({} on disk)", root.display(), format_bytes(total)).is_err() {
-        return 0;
-    }
+    println!("{} ({} on disk)", root.display(), format_bytes(total));
     for (name, bytes) in entries {
-        if writeln!(out, "  {:>9}  {name}", format_bytes(bytes)).is_err() {
-            return 0;
-        }
+        println!("  {:>9}  {name}", format_bytes(bytes));
     }
     if shared > 0 {
-        let _ = writeln!(out, "  {:>9}  hard-linked from several entries or from projects", format_bytes(shared));
+        println!("  {:>9}  hard-linked from several entries or from projects", format_bytes(shared));
     }
     if toolchains {
-        let _ = writeln!(out, "  (toolchains preserved by `leap cache clean`)");
+        println!("  (toolchains preserved by `leap cache clean`)");
     }
     0
 }
@@ -2939,6 +2947,13 @@ pub(crate) fn fail(message: &str) -> ! {
     clear_any_transient();
     eprintln!("error: {message}");
     exit_clean(1)
+}
+
+/// End a command whose output could not be written, without a word when its reader stopped reading, as `head` does.
+pub(crate) fn fail_output(error: std::io::Error) -> ! {
+    if error.kind() != std::io::ErrorKind::BrokenPipe { eprintln!("error: write the output: {error}"); }
+    cleanup_temp_dirs();
+    std::process::exit(1)
 }
 
 fn fail_usage(message: &str) -> ! {
@@ -3163,9 +3178,9 @@ fn parse_raw_lean_file_header(
         let set = crate::build::deps::DependencySet::load(&base);
         let temp = TempDir::new("leap-raw-header");
         let snap = temp.path().join("snap");
-        let _lease = crate::build::driver::deps_snapshot(&set, &snap, &base)
+        let lease = crate::build::driver::deps_snapshot(&set, &snap, &base)
             .unwrap_or_else(|e| fail(&format!("prepare dependency snapshot: {e}")));
-        let mut m = crate::load_with_artifacts(snap.to_str()?, &set.dir.join("artifacts"));
+        let mut m = crate::load_with_artifacts(lease.path.to_str()?, &set.dir.join("artifacts"));
         let pexport = crate::parse::state::Export::load(
             set.dir.join(crate::build::deps::BUILTIN_PARSER).to_str()?,
             &mut m.st.names,
@@ -3757,7 +3772,7 @@ fn run_leap_lean(
     crate::elab::lean_meta::prepare_script_cache().unwrap_or_else(|e| fail(&e));
     let Some((is_module, imports)) = standalone_header(&file_lex) else { return 1; };
     let base = toolchain_set();
-    use_toolchain(&base);
+    use_toolchain_as_elan(&base);
     if elsewhere(&base).is_some_and(|elsewhere| misses_own(&base, &elsewhere)) { return 1; }
     let base_set = load_manifest(&base);
     let base_names: rustc_hash::FxHashSet<&str> = base_set.names().collect();
@@ -3893,8 +3908,8 @@ fn print_resolver_output(cfg: BuildCfg, output: &[u8]) {
     if !output.is_empty() && (cfg.show_info() || cfg.is_raw_lean()) {
         clear_any_transient();
         match cfg.stream {
-            LogStream::Build => std::io::Write::write_all(&mut std::io::stdout(), output).expect("print the resolver's output"),
-            LogStream::Other => std::io::Write::write_all(&mut std::io::stderr(), output).expect("print the resolver's output"),
+            LogStream::Build => print_output(output),
+            LogStream::Other => std::io::Write::write_all(&mut notices(), output).printed(),
         }
     }
 }
@@ -4298,8 +4313,9 @@ struct Workspace {
     unreachable: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
     /// The packages that the leap cache has and that did not come from it: a download that failed, or an archive that was refused.
     not_brought: std::cell::RefCell<std::collections::BTreeSet<String>>,
-    /// The dependency set that this command's build found made, by an earlier one, and how many modules of the root package's the build had.
-    built_over: std::cell::RefCell<Option<(PathBuf, usize)>>,
+    /// The dependency set that this command's build found made, by an earlier one, how many modules of the root package's the build had,
+    /// and whether the build live-replayed a large dependency suffix without a cached kernel image.
+    built_over: std::cell::RefCell<Option<(PathBuf, usize, bool)>>,
     /// What this build is needed for, and what is built already ([`Workspace::build_needs`]).
     needed: Needed,
     /// Whether the plans made here are not the command's own, which alone `.lake/leap/plan.json` shows ([`Workspace::shown_plan`]).
@@ -4366,7 +4382,7 @@ impl Workspace {
         crate::elab::lean_meta::claim_workspace(&dir).unwrap_or_else(|e| fail(&e));
         let prefix = toolchain_prefix();
         let base = toolchain_set();
-        use_toolchain(&base);
+        use_toolchain_as_elan(&base);
         let state = dir.join(".lake/leap");
         std::fs::create_dir_all(&state).unwrap_or_else(|e| fail(&format!("{}: {e}", state.display())));
         Workspace {
@@ -5648,7 +5664,8 @@ impl Workspace {
             strip_list.push(kept_path);
             let strip_refs: Vec<&Path> = strip_list.iter().map(PathBuf::as_path).collect();
             let inner_given = resolver_given(&resolver, &self.base);
-            std::fs::create_dir_all(entry.parent().expect("the plans' directory")).expect("create the plans' directory");
+            // Without it the plan is made again next time.
+            let _ = std::fs::create_dir_all(entry.parent().expect("the plans' directory"));
             let source_set: std::collections::HashSet<&Path> = plan
                 .modules
                 .iter()
@@ -6020,11 +6037,13 @@ impl Workspace {
         } else {
             ExactSet::None
         };
+        let mut pack_deps = false;
         let base_dir = if !matches!(dep_match, DependencySetMatch::Complete(_)) && dep_count > 0 {
             // Cold or partial-cache dependency build: build remaining dependencies and workspace targets together
-            // in one process over either the cached dependency prefix set (when a substantial downward-closed
-            // subset of dependencies is already cached, e.g. Mathlib behind fresh downstream deps) or `self.base`.
-            // The complete dependency set is packed from `UserCache` afterwards for subsequent builds and LSP.
+            // in one process over either the cached dependency prefix set (when a downward-closed subset of
+            // dependencies is already cached) or `self.base`.
+            // The complete dependency set is packed from `UserCache` afterwards (overlapped with native
+            // executable linking when possible) for subsequent builds and LSP.
             let (base_path, packed_msgs, cached_covered) = match dep_match {
                 DependencySetMatch::Partial { packed, covered } => (packed.dir, packed.messages, Some(covered)),
                 DependencySetMatch::None => (toolchain.to_path_buf(), Vec::new(), None),
@@ -6074,18 +6093,8 @@ impl Workspace {
                 exe_programs,
                 &mut exe_handoff,
             );
-            let full = self.dependency_set(plan, &native_keys, cfg.no_olean, true);
-            if full.is_some() && !has_ad_hoc {
-                let dep_mods = plan.dependencies_unordered();
-                self.keep(&dep_mods);
-            }
-            if failed.is_empty() && !cfg.olean_only && let Some(ref packed) = full
-                && plan.dependencies_unordered().len() >= 32 && crate::build::deps::DependencySet::is_complete(&packed.dir)
-                && !has_snapshot(&packed.dir)
-            {
-                self.ready_in_background(&packed.dir);
-            }
-            full.map(|p| p.dir).unwrap_or(base_path)
+            pack_deps = true;
+            base_path
         } else {
             let base = match dep_match {
                 DependencySetMatch::Complete(p) => Some(p),
@@ -6100,12 +6109,10 @@ impl Workspace {
                 let dep_mods = plan.dependencies_unordered();
                 self.keep(&dep_mods);
             }
-            let (base_dir, packed_msgs): (PathBuf, Vec<(String, String)>) = match base {
-                Some(p) => {
-                    *self.built_over.borrow_mut() = Some((p.dir.clone(), plan.modules.iter().filter(|m| m.package == plan.root).count()));
-                    (p.dir, p.messages)
-                }
-                None => (toolchain.to_path_buf(), Vec::new()),
+            let own_count = plan.modules.iter().filter(|m| m.package == plan.root).count();
+            let (base_dir, packed_msgs, had_complete_base): (PathBuf, Vec<(String, String)>, bool) = match base {
+                Some(p) => (p.dir, p.messages, true),
+                None => (toolchain.to_path_buf(), Vec::new(), false),
             };
             let own_failed = self.run(
                 plan,
@@ -6124,6 +6131,10 @@ impl Workspace {
                 exe_programs,
                 &mut exe_handoff,
             );
+            if had_complete_base {
+                let live_replayed_dep = run_out.join("live-replayed-dep").is_file();
+                *self.built_over.borrow_mut() = Some((base_dir.clone(), own_count, live_replayed_dep));
+            }
             for m in own_failed {
                 if !failed.contains(&m) {
                     failed.push(m);
@@ -6170,17 +6181,37 @@ impl Workspace {
                 Vec::new()
             };
 
+        let mut pending_ready: Option<PathBuf> = None;
         let run_post_elab = |built_raw: Vec<(String, crate::artifact::Hash)>,
                              left_out: rustc_hash::FxHashMap<String, crate::artifact::Hash>,
                              from_oleans: &mut usize,
-                             refused: &mut Vec<(String, Vec<String>)>| {
+                             refused: &mut Vec<(String, Vec<String>)>,
+                             pending_ready: &mut Option<PathBuf>| -> Option<PathBuf> {
+            let packed_full = if pack_deps {
+                let full = self.dependency_set(plan, &native_keys, cfg.no_olean, true);
+                if full.is_some() && !has_ad_hoc {
+                    let dep_mods = plan.dependencies_unordered();
+                    self.keep(&dep_mods);
+                }
+                if failed.is_empty() && !cfg.olean_only && let Some(ref packed) = full
+                    && plan.dependencies_unordered().len() >= 32
+                    && crate::build::deps::DependencySet::is_complete(&packed.dir)
+                    && !has_snapshot(&packed.dir)
+                {
+                    *pending_ready = Some(packed.dir.clone());
+                }
+                full.map(|p| p.dir)
+            } else {
+                None
+            };
+            let set_base = packed_full.as_deref().unwrap_or(&base);
             if do_set_update {
                 let _set_lock = lock_file(&self.state.join(".set.lock"), true)
                     .unwrap_or_else(|e| fail(&format!("{}: {e}", self.state.join(".set.lock").display())));
                 let set_dir = self.built_set();
                 let run_store = run_out.join("artifacts");
                 let user_store = crate::build::user_cache::UserCache::open().store().to_path_buf();
-                let head = base.join("head.jsonl");
+                let head = set_base.join("head.jsonl");
                 let is_own = set_dir != self.set();
                 let mut sources = self.sources.take();
                 sources.add(plan.modules.iter().map(|m| (m.name.as_str(), m.file.as_path())));
@@ -6192,13 +6223,13 @@ impl Workspace {
                 long_phase(cfg, count, |since| format!("Writing the workspace's set of {count} builds ({} s)...", since.as_secs()), || {
                     if is_own || !crate::build::deps::DependencySet::try_update_incremental(
                         &set_dir,
-                        &base,
+                        set_base,
                         &[run_store.as_path(), user_store.as_path()],
                         &built_raw,
                         &waiting,
                         &head,
                     ) {
-                        let base_set = load_set(&base);
+                        let base_set = load_set(set_base);
                         let in_base: rustc_hash::FxHashSet<&str> = base_set.names().collect();
                         let built: Vec<_> = built_raw.into_iter().filter(|(m, _)| !in_base.contains(m.as_str())).collect();
                         let made = self.with_earlier(&base_set, built, &waiting);
@@ -6225,6 +6256,7 @@ impl Workspace {
             *from_oleans = std::fs::read_to_string(run_out.join("status.jsonl"))
                 .map_or(0, |text| text.lines().filter(|l| l.contains("\"olean\":true")).count());
             *refused = olean_refusals(&[run_out.with_extension("log")]);
+            packed_full
         };
 
         if !overlap_targets.is_empty()
@@ -6234,8 +6266,9 @@ impl Workspace {
             // wins over `built_raw`, and `built_raw` supplies all non-base modules built in this
             // run. Keeping `base_manifest` alive across the scope holds `base`'s reader lease;
             // neither `base/artifacts`, `run_store`, nor `user_store` is pruned by the concurrent
-            // `ws.set()` update. Targets needing any module outside `base ∪ built_raw` fall back
-            // to the post-update `SetManifest::load(self.set())` path.
+            // `dependency_set` / `ws.set()` update. Targets needing any module outside `base ∪ built_raw`
+            // (or where the concurrently packed full dependency set selected a different artifact) fall
+            // back to the post-update `SetManifest::load(self.set())` path.
             let run_store = run_out.join("artifacts");
             let user_store = crate::build::user_cache::UserCache::open().store().to_path_buf();
             let base_store = base.join("artifacts");
@@ -6273,7 +6306,7 @@ impl Workspace {
                 .collect();
             if covered_targets.is_empty() {
                 drop(base_manifest);
-                run_post_elab(built_raw, left_out, &mut from_oleans, &mut refused);
+                run_post_elab(built_raw, left_out, &mut from_oleans, &mut refused, &mut pending_ready);
             } else {
                 let link_paths = executable::DirectLinkPaths {
                     dir: self.dir.clone(),
@@ -6282,7 +6315,7 @@ impl Workspace {
                 };
                 let linked_res = std::sync::Mutex::new(Vec::with_capacity(covered_targets.len()));
                 let mut overlap_handoff = exe_handoff.take();
-                leap_sys::process::scope(|s| {
+                let packed_full = leap_sys::process::scope(|s| {
                     s.spawn(|| {
                         let mut out = Vec::with_capacity(covered_targets.len());
                         for &(idx, exe, ref file) in &covered_targets {
@@ -6308,15 +6341,23 @@ impl Workspace {
                         }
                         *linked_res.lock().expect("overlapped direct-LLVM link lock") = out;
                     });
-                    run_post_elab(built_raw, left_out, &mut from_oleans, &mut refused);
+                    run_post_elab(built_raw, left_out, &mut from_oleans, &mut refused, &mut pending_ready)
                 });
                 drop(base_manifest);
-                for (idx, file, res, warns) in linked_res.into_inner().expect("overlapped direct-LLVM link") {
-                    prelinked.insert(idx, (file, res, warns));
+                let artifacts_match = packed_full.as_ref().is_none_or(|dir| {
+                    let full_manifest = crate::build::deps::SetManifest::load(dir);
+                    full_manifest.modules.iter().all(|(m, h)| {
+                        pre_artifacts.get(m).is_some_and(|(ph, _)| ph == h)
+                    })
+                });
+                if artifacts_match {
+                    for (idx, file, res, warns) in linked_res.into_inner().expect("overlapped direct-LLVM link") {
+                        prelinked.insert(idx, (file, res, warns));
+                    }
                 }
             }
         } else {
-            run_post_elab(built_raw, left_out, &mut from_oleans, &mut refused);
+            run_post_elab(built_raw, left_out, &mut from_oleans, &mut refused, &mut pending_ready);
         }
 
         // Publish this invocation's build directory and log to `.lake/leap/build` and `.lake/leap/build.log` under a
@@ -6377,6 +6418,9 @@ impl Workspace {
                     }
                 }
             }
+        }
+        if let Some(dir) = pending_ready {
+            self.ready_in_background(&dir);
         }
         // `lake lean` ends as `lean` does: the messages say what failed.
         if lean_file.is_some() && failed == modules { return true; }
@@ -6599,7 +6643,7 @@ impl Workspace {
                     to_replay.iter().map(|(m, _)| *m),
                 );
                 let mut stdout = std::io::stdout().lock();
-                let mut stderr = std::io::stderr().lock();
+                let mut stderr = notices();
                 for (i, (m, raw)) in to_replay.into_iter().enumerate() {
                     let row = StatusRowRef {
                         module: &m.name,
@@ -6750,8 +6794,9 @@ impl Workspace {
             let from_stock: Vec<_> = unbuilt.iter().copied().filter(|m| Some(m.file.as_path()) != checked).collect();
             let oleans = self.compute_plan_oleans(&plan.workspace, &from_stock, &cached, cfg);
             if cfg.olean_only && oleans.is_empty() && !has_any_cached_artifact(&cache, base_view, &unbuilt, &settings, native_keys, &self.dir, &self.archives_of(plan)) {
-                std::fs::create_dir_all(out).expect("create the build directory");
-                std::fs::write(out.join("status.jsonl"), "").expect("write empty status");
+                let status = out.join("status.jsonl");
+                std::fs::create_dir_all(out).and_then(|()| std::fs::write(&status, ""))
+                    .unwrap_or_else(|e| fail(&format!("write {}: {e}", status.display())));
                 for m in &unbuilt {
                     if scope.needed.contains(m.name.as_str()) && !dep_failed.contains(&m.name) {
                         dep_failed.push(m.name.clone());
@@ -7833,7 +7878,7 @@ impl Workspace {
         env.push(("LAKE_NO_CACHE", "1".into()));
         let (code, _, output) = self.run_jobs(&res, &args, &leap, &env);
         if code != 0 {
-            std::io::Write::write_all(&mut std::io::stderr(), format_resolver_output(&output).as_bytes()).expect("print the resolver's output");
+            std::io::Write::write_all(&mut notices(), format_resolver_output(&output).as_bytes()).printed();
             exit_clean(1);
         }
         serde_json::from_str(&std::fs::read_to_string(&out).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display()))))
@@ -7891,8 +7936,8 @@ impl Workspace {
         if !output.is_empty() && (code != 0 || cfg.show_info()) {
             let formatted = format_resolver_output(&output);
             match cfg.stream {
-                LogStream::Build if code == 0 => std::io::Write::write_all(&mut std::io::stdout(), formatted.as_bytes()).expect("print target output"),
-                _ => std::io::Write::write_all(&mut std::io::stderr(), formatted.as_bytes()).expect("print target output"),
+                LogStream::Build if code == 0 => print_output(formatted.as_bytes()),
+                _ => std::io::Write::write_all(&mut notices(), formatted.as_bytes()).printed(),
             }
         }
         if code != 0 { exit_clean(1); }
@@ -8025,8 +8070,8 @@ impl Workspace {
         if !output.is_empty() && (code != 0 || cfg.show_info()) {
             let formatted = format_resolver_output(&output);
             match cfg.stream {
-                LogStream::Build if code == 0 => std::io::Write::write_all(&mut std::io::stdout(), formatted.as_bytes()).expect("print the resolver's output"),
-                _ => std::io::Write::write_all(&mut std::io::stderr(), formatted.as_bytes()).expect("print the resolver's output"),
+                LogStream::Build if code == 0 => print_output(formatted.as_bytes()),
+                _ => std::io::Write::write_all(&mut notices(), formatted.as_bytes()).printed(),
             }
         }
         if code != 0 { exit_clean(1); }
@@ -8475,7 +8520,7 @@ impl Workspace {
         };
         let hits = cached_prefix(&cache, crate::build::deps::SetView::Full(&base), &dependencies, &settings, native_keys, &self.dir, None, leap_only, check_stock_oleans, false, &preferred_stand_ins, &archives, &Default::default());
         if hits.len() < dependencies.len() {
-            if !allow_partial || hits.len() < PARTIAL_DEP_MIN_MODULES {
+            if !allow_partial || hits.is_empty() {
                 return DependencySetMatch::None;
             }
             let dep_by_name: rustc_hash::FxHashMap<&str, &crate::build::plan::Module> =
@@ -8484,16 +8529,36 @@ impl Workspace {
                 hits.iter().map(|(m, _, _, _)| dep_by_name[m.as_str()]).collect();
             let partial_entries: Vec<(String, crate::artifact::Hash, crate::build::user_cache::Entry)> =
                 hits.into_iter().map(|(m, k, e, _)| (m, k, e)).collect();
+            let order = crate::build::plan::dependency_order(&partial_deps);
+            let partial_modules: Vec<(String, crate::artifact::Hash)> =
+                order.iter().map(|&k| (partial_entries[k].0.clone(), partial_entries[k].2.artifact)).collect();
+            let set_key = dependency_set_key(&base, &partial_modules);
+            let cache_dir = crate::elab::lean_meta::cache_dir();
+            // Reuse any partial dependency set that contains deferred (partial) downloaded artifacts
+            // (which rely on their downloaded snapshot/image rather than zygote restore), or that
+            // already has a cached snapshot or kernel image regardless of size. Only pay to build a
+            // brand-new partial snapshot/parser set for whole local artifacts when the cached prefix
+            // is large enough to outweigh restoring only dirty imports over `base`.
+            let has_partial_artifact = partial_entries
+                .iter()
+                .any(|(_, _, e)| crate::artifact::partial_record(&cache_dir, &e.artifact).exists());
+            let partial_warm = has_partial_artifact
+                || has_snapshot_for_key(&set_key)
+                || crate::build::cache::has_kernel_image(&cache_dir, &set_key);
+            if !partial_warm && partial_modules.len() < crate::build::LIVE_WS_RESTAGE_MIN_SUFFIX {
+                return DependencySetMatch::None;
+            }
+            let sets_root = cache_dir.join("sets");
             let covered: rustc_hash::FxHashSet<String> =
                 partial_entries.iter().map(|(m, _, _)| m.clone()).collect();
-            let sets_root = crate::elab::lean_meta::cache_dir().join("sets");
-            let packed = pack_canonical_dependency_set_in(
+            let packed = pack_ordered_dependency_set_in(
                 &sets_root,
                 &base,
                 &self.base.join("head.jsonl"),
                 cache.store(),
-                &partial_deps,
+                &partial_modules,
                 &partial_entries,
+                &order,
             );
             return DependencySetMatch::Partial { packed, covered };
         }
@@ -9723,12 +9788,14 @@ impl Workspace {
     /// build gives needs it, and a command that starts meanwhile waits for the parts it reads.
     fn ready_in_background(&self, set: &Path) { self.start_apart("ready", &["ready".as_ref(), set.as_os_str()]); }
 
-    /// The dependency set's own kernel image, made apart from this build when it is over the set as an earlier build left it and the project has as
-    /// many modules as an image of these needs, which is only of builds over the set's own: another set's serves the builds until then. Not
-    /// while its modules' deferred parts are downloaded ([`Workspace::complete_in_background`]).
+    /// The dependency set's own kernel image, made apart from this build when it is over the set as an earlier build left it and either
+    /// the project has as many modules as an image of these needs or this build live-replayed a large dependency suffix without a cached
+    /// image. Not while its modules' deferred parts are downloaded ([`Workspace::complete_in_background`]).
     fn image_in_background(&self) {
-        let Some((set, own)) = self.built_over.borrow_mut().take() else { return };
-        if own < crate::build::MIN_WS_KERNEL_IMAGE_MODULES || self.to_complete().is_pending() || crate::elab::lean_meta::cache_base_dir().is_some()
+        let Some((set, own, live_replayed_dep)) = self.built_over.borrow_mut().take() else { return };
+        if (own < crate::build::MIN_WS_KERNEL_IMAGE_MODULES && !live_replayed_dep)
+            || self.to_complete().is_pending()
+            || crate::elab::lean_meta::cache_base_dir().is_some()
             || has_image(&set)
         {
             return;
@@ -10952,13 +11019,13 @@ fn write_log_line(cfg: BuildCfg, line: &str, transient: bool) {
     use std::io::Write;
     let write_to = |w: &mut dyn Write| {
         if cfg.use_ansi && transient {
-            let _ = write!(w, "{ANSI_CLEAR_LINE}{line}");
+            write!(w, "{ANSI_CLEAR_LINE}{line}").printed();
             TRANSIENT_STREAM.store(stream_code(cfg.stream), std::sync::atomic::Ordering::Release);
         } else {
             clear_transient_on(cfg.stream, w);
-            let _ = writeln!(w, "{line}");
+            writeln!(w, "{line}").printed();
         }
-        let _ = w.flush();
+        w.flush().printed();
     };
     match cfg.stream {
         LogStream::Build => {
@@ -10966,7 +11033,7 @@ fn write_log_line(cfg: BuildCfg, line: &str, transient: bool) {
             write_to(&mut out);
         }
         LogStream::Other => {
-            let mut err = std::io::stderr().lock();
+            let mut err = notices();
             write_to(&mut err);
         }
     }
@@ -11149,6 +11216,18 @@ fn pack_canonical_dependency_set_in(
     let order = crate::build::plan::dependency_order(deps);
     let modules: Vec<(String, crate::artifact::Hash)> =
         order.iter().map(|&k| (entries[k].0.clone(), entries[k].2.artifact)).collect();
+    pack_ordered_dependency_set_in(sets_root, base, head, store, &modules, entries, &order)
+}
+
+fn pack_ordered_dependency_set_in(
+    sets_root: &Path,
+    base: &crate::build::deps::DependencySet,
+    head: &Path,
+    store: &Path,
+    modules: &[(String, crate::artifact::Hash)],
+    entries: &[(String, crate::artifact::Hash, crate::build::user_cache::Entry)],
+    order: &[usize],
+) -> PackedDeps {
     let messages: Vec<(String, String)> = order
         .iter()
         .filter_map(|&k| {
@@ -11156,7 +11235,18 @@ fn pack_canonical_dependency_set_in(
             (!entry.messages.is_empty()).then(|| (name.clone(), entry.messages.clone()))
         })
         .collect();
-    PackedDeps { dir: write_dependency_set(sets_root, base, head, store, &modules), messages }
+    PackedDeps { dir: write_dependency_set(sets_root, base, head, store, modules), messages }
+}
+
+/// The manifest identity (`DependencySet::key` / `SetManifest::key`) of the set formed by
+/// appending `modules` onto `base`, shared between warm-cache lookups and `write_dependency_set`.
+fn dependency_set_key(
+    base: &crate::build::deps::DependencySet,
+    modules: &[(String, crate::artifact::Hash)],
+) -> crate::artifact::Hash {
+    crate::build::deps::DependencySet::key_of(
+        base.modules.iter().map(|m| &m.hash).chain(modules.iter().map(|(_, h)| h)),
+    )
 }
 
 /// The dependency set under `sets_root` of the modules of `base` and then `modules`, each with its artifact in `store`, in canonical order:
@@ -11555,7 +11645,7 @@ fn emit_status_row(
         .then(|| std::fs::read_to_string(out.join(format!("{m}.messages.json"))).ok())
         .flatten();
     let mut stdout = std::io::stdout().lock();
-    let mut stderr = std::io::stderr().lock();
+    let mut stderr = notices();
     emit_status_row_to_writers(
         display_root,
         files,
@@ -11589,7 +11679,7 @@ fn emit_status_row_with_messages(
     scope: &ReportScope<'_, '_>,
 ) -> Vec<String> {
     let mut stdout = std::io::stdout().lock();
-    let mut stderr = std::io::stderr().lock();
+    let mut stderr = notices();
     emit_status_row_to_writers(
         display_root,
         files,
@@ -11702,22 +11792,22 @@ fn emit_status_row_ref_to_writers(
     if is_target && status != Some("blocked") && let Some(file) = scope.lean_file {
         clear_transient_on(cfg.stream, stderr_w);
         for warning in plan_warnings.get(m).copied().unwrap_or_default() {
-            writeln!(stderr_w, "{warning}").expect("write the build's log");
+            writeln!(stderr_w, "{warning}").printed();
         }
         let lines = format_lean_messages(messages, file);
         let has_error = lines.iter().any(|(severity, _)| *severity == "error");
         if file.json && let Some(jtext) = json_messages {
-            stdout_w.write_all(jtext.as_bytes()).expect("write lean json output");
+            stdout_w.write_all(jtext.as_bytes()).printed();
         } else {
             for (_, text) in &lines {
-                stdout_w.write_all(text.as_bytes()).expect("write lean output");
+                stdout_w.write_all(text.as_bytes()).printed();
             }
         }
-        let _ = stdout_w.flush();
+        stdout_w.flush().printed();
         if status == Some("failed") && !has_error {
-            writeln!(stderr_w, "error: {m}: {}", row.reason.unwrap_or("failed")).expect("write lean error");
+            writeln!(stderr_w, "error: {m}: {}", row.reason.unwrap_or("failed")).printed();
         }
-        let _ = stderr_w.flush();
+        stderr_w.flush().printed();
         return (status != Some("built") || has_error).then(|| m.to_owned()).into_iter().collect();
     }
     if cfg.is_raw_lean() {
@@ -11728,13 +11818,12 @@ fn emit_status_row_ref_to_writers(
             return Vec::new();
         }
         for (_, text) in &lines {
-            stderr_w.write_all(text.as_bytes()).expect("write dependency error");
+            stderr_w.write_all(text.as_bytes()).printed();
         }
         if status == Some("failed") && !has_error {
-            writeln!(stderr_w, "error: {m}: {}", row.reason.unwrap_or("failed"))
-                .expect("write dependency error");
+            writeln!(stderr_w, "error: {m}: {}", row.reason.unwrap_or("failed")).printed();
         }
-        let _ = stderr_w.flush();
+        stderr_w.flush().printed();
         return vec![m.to_owned()];
     }
 
@@ -11757,17 +11846,17 @@ fn emit_status_row_ref_to_writers(
             let icon = if has_output { '⚠' } else { '✔' };
             let verb = if failed { "Running" } else { "Ran" };
             let header = format!("{icon} {progress} {verb} {m}");
-            writeln!(w, "{}", format_status_header(&header, cfg.use_ansi, false, has_output, lv)).expect("write the build's log");
+            writeln!(w, "{}", format_status_header(&header, cfg.use_ansi, false, has_output, lv)).printed();
             if has_output {
                 for warning in warnings {
-                    writeln!(w, "{warning}").expect("write the build's log");
+                    writeln!(w, "{warning}").printed();
                 }
             }
         }
         if verbose_progress && !scope.no_ir_arts.contains(m) {
-            writeln!(w, "✔ {progress} Ran {m}:irArts").expect("write the build's log");
+            writeln!(w, "✔ {progress} Ran {m}:irArts").printed();
         }
-        let _ = w.flush();
+        w.flush().printed();
         return failed.then(|| m.to_owned()).into_iter().collect();
     }
     let mut lines: Vec<(&'static str, String)> = plan_warnings
@@ -11838,33 +11927,32 @@ fn emit_status_row_ref_to_writers(
     let header = format!("{icon} {progress} {verb} {label}{elapsed}");
     let styled_header = format_status_header(&header, cfg.use_ansi, row_failed, has_output, max_lv);
     if cfg.use_ansi && !has_output {
-        write!(w, "{ANSI_CLEAR_LINE}{styled_header}").expect("write the build's log");
+        write!(w, "{ANSI_CLEAR_LINE}{styled_header}").printed();
         TRANSIENT_STREAM.store(stream_code(cfg.stream), std::sync::atomic::Ordering::Release);
-        let _ = w.flush();
+        w.flush().printed();
         return failed;
     }
     clear_transient_on(cfg.stream, w);
-    writeln!(w, "{styled_header}").expect("write the build's log");
+    writeln!(w, "{styled_header}").printed();
     if has_output {
         let min_msg_lv = if row_failed { LogLevel::Trace } else { cfg.out_level };
         let trace_line = told_command.filter(|_| min_msg_lv == LogLevel::Trace).or_else(|| row_failed.then(command).flatten());
         for (severity, line) in &lines[..plan_warning_count] {
             if LogLevel::of_severity(severity) >= min_msg_lv {
-                writeln!(w, "{line}").expect("write the build's log");
+                writeln!(w, "{line}").printed();
             }
         }
         if let Some(trace) = trace_line {
-            writeln!(w, "{trace}").expect("write the build's log");
+            writeln!(w, "{trace}").printed();
         }
         for (severity, line) in &lines[plan_warning_count..] {
             if LogLevel::of_severity(severity) >= min_msg_lv {
-                writeln!(w, "{line}").expect("write the build's log");
+                writeln!(w, "{line}").printed();
             }
         }
     }
     if status == Some("failed") && !has_error {
-        writeln!(w, "error: {m}: {}", row.reason.unwrap_or("failed"))
-            .expect("write the build's log");
+        writeln!(w, "error: {m}: {}", row.reason.unwrap_or("failed")).printed();
     }
     // Lake's `irArts` job of the module consumes its import info too, so its log repeats the import info's warnings
     // whenever the module's own job runs or replays. When the module's job fails, the `irArts` job fails with it and
@@ -11882,11 +11970,10 @@ fn emit_status_row_ref_to_writers(
             let icon = if ir_output { '⚠' } else { '✔' };
             let verb = if ir_failed { "Running" } else { "Ran" };
             let header = format!("{icon} {progress} {verb} {m}:irArts");
-            writeln!(w, "{}", format_status_header(&header, cfg.use_ansi, false, ir_output, ir_lv))
-                .expect("write the build's log");
+            writeln!(w, "{}", format_status_header(&header, cfg.use_ansi, false, ir_output, ir_lv)).printed();
             if ir_output {
                 for warning in warnings {
-                    writeln!(w, "{warning}").expect("write the build's log");
+                    writeln!(w, "{warning}").printed();
                 }
             }
         }
@@ -11894,7 +11981,7 @@ fn emit_status_row_ref_to_writers(
             failed.push(format!("{m}:irArts"));
         }
     }
-    let _ = w.flush();
+    w.flush().printed();
     failed
 }
 
@@ -11939,7 +12026,7 @@ fn report_cached_build_rows(
     scope: &ReportScope<'_, '_>,
 ) -> Vec<String> {
     let mut stdout = std::io::stdout().lock();
-    let mut stderr = std::io::stderr().lock();
+    let mut stderr = notices();
     report_cached_build_rows_to_writers(
         display_root,
         plan,
@@ -12328,22 +12415,22 @@ fn finish_report(failed: &[String], cfg: BuildCfg) -> bool {
     }
     let mut w: Box<dyn Write> = match cfg.stream {
         LogStream::Build => Box::new(std::io::stdout().lock()),
-        LogStream::Other => Box::new(std::io::stderr().lock()),
+        LogStream::Other => Box::new(notices()),
     };
     clear_transient_on(cfg.stream, &mut *w);
     if failed.is_empty() {
         if cfg.stream == LogStream::Build && cfg.show_progress() {
-            writeln!(w, "Build completed successfully.").expect("write the build's log");
+            writeln!(w, "Build completed successfully.").printed();
         }
-        let _ = w.flush();
+        w.flush().printed();
         return false;
     }
-    writeln!(w, "Some required targets logged failures:").expect("write the build's log");
+    writeln!(w, "Some required targets logged failures:").printed();
     for m in failed {
-        writeln!(w, "- {m}").expect("write the build's log");
+        writeln!(w, "- {m}").printed();
     }
-    writeln!(w, "error: build failed").expect("write the build's log");
-    let _ = w.flush();
+    writeln!(w, "error: build failed").printed();
+    w.flush().printed();
     true
 }
 
@@ -13373,9 +13460,6 @@ fn hash_archives(archives: &Archives, h: &mut blake3::Hasher) {
 /// Minimum number of exact-hit cached workspace modules before packing a reusable workspace-prefix dependency set.
 const WS_PREFIX_MIN_MODULES: usize = 16;
 
-/// Minimum number of cached dependency modules before packing a partial external dependency set.
-const PARTIAL_DEP_MIN_MODULES: usize = 64;
-
 /// Maximum number of cached workspace-prefix dependency sets retained per workspace (LRU by `ws-meta.bin` mtime).
 const WS_SETS_PER_WORKSPACE: usize = 3;
 
@@ -13835,8 +13919,16 @@ fn load_manifest(dir: &Path) -> std::rc::Rc<crate::build::deps::SetManifest> {
 
 /// Whether the user's cache has the snapshot of the set `dir`.
 fn has_snapshot(dir: &Path) -> bool {
-    let key = crate::build::cache::dependency_set(&load_manifest(dir).key());
-    crate::build::cache::snapshot_complete(&crate::build::cache::cache_root(&crate::elab::lean_meta::cache_dir()).join(&key), &key)
+    has_snapshot_for_key(&load_manifest(dir).key())
+}
+
+/// Whether the user's cache has the snapshot of a dependency set with key `set_key`.
+fn has_snapshot_for_key(set_key: &crate::artifact::Hash) -> bool {
+    let key = crate::build::cache::dependency_set(set_key);
+    crate::build::cache::snapshot_complete(
+        &crate::build::cache::cache_root(&crate::elab::lean_meta::cache_dir()).join(&key),
+        &key,
+    )
 }
 
 /// Whether the kernel image of the dependency set `dir`'s own is in the user's cache.
@@ -13919,11 +14011,11 @@ fn resolver(base: &Path) -> PathBuf {
     program_set(base, "resolver", "LakeOptions", LAKE_OPTIONS, &[on]).unwrap_or_else(|e| e.exit())
 }
 
-/// The githash the resolver of the set `resolver` runs with (`LEAN_GITHASH`): `leap-KEY`, KEY the resolver's key. Lake's
-/// configuration caches (`.lake/leap/config/N/lakefile.olean`) carry it in their trace: the resolver imports only the caches
-/// it wrote, and elaborates a lakefile whose cache another toolchain wrote, stock's included.
+/// The githash the resolver of the set `resolver` runs with (`LEAN_GITHASH`): `leap-VERSION-KEY`, VERSION the active Lean patch's and KEY the
+/// resolver's key. Lake's configuration caches (`.lake/leap/config/N/lakefile.olean`) carry it in their trace: the resolver imports only the
+/// caches it wrote, and elaborates a lakefile whose cache another toolchain wrote, stock's and leap's under another patch included.
 fn resolver_githash(resolver: &Path) -> String {
-    format!("leap-{}", resolver.parent().and_then(Path::file_name).expect("the resolver's key").to_string_lossy())
+    format!("leap-{}-{}", lean_rt::patches::active().version, resolver.parent().and_then(Path::file_name).expect("the resolver's key").to_string_lossy())
 }
 
 /// The environment a run of `resolver` is given whatever its caller's, as the plan cache observes its runs
@@ -13983,8 +14075,8 @@ pub(crate) fn lake_options(dir: &Path, modules: &[&str]) -> serde_json::Map<Stri
                 .unwrap_or_else(|e| fail(&e.message(dir)));
             let resolver = resolver(&toolchain);
             let list = entry.with_extension(format!("modules-{}", leap_sys::fs::unique_name()));
-            std::fs::create_dir_all(entry.parent().expect("the options' directory")).expect("create the options' directory");
-            std::fs::write(&list, missing.join("\n")).expect("write the modules to resolve");
+            std::fs::create_dir_all(entry.parent().expect("the options' directory")).and_then(|()| std::fs::write(&list, missing.join("\n")))
+                .unwrap_or_else(|e| fail(&format!("write {}: {e}", list.display())));
             let args = [String::from("options"), list.display().to_string(), prefix.display().to_string()];
             let frontend_cache_out = frontend_options_cache_path(&resolver);
             let mut env = resolver_given(&resolver, &toolchain).to_vec();
@@ -14143,7 +14235,7 @@ pub fn bundle_programs_command(args: &[String]) -> i32 {
             write_output(&fe_path, &output);
             assert_eq!(
                 resolver_githash(&set_dir),
-                format!("leap-{key}"),
+                format!("leap-{}-{key}", lean_rt::patches::active().version),
                 "bundle-programs must stage the resolver set under its program key"
             );
             bundle_prebuilt_pkg_configs(&set_dir, &base_set, &out, &on, &work_home);
@@ -14437,7 +14529,7 @@ pub fn meta_export(args: &[String]) -> i32 {
     run.extend(rest.iter().cloned());
     let leap = leap_sys::process::current_exe().expect("this executable");
     let (code, _, output) = run_main(&program, "Leap.TermElab", &run, &leap, &std::env::current_dir().expect("the current directory"), &[]);
-    std::io::Write::write_all(&mut std::io::stdout(), &output).expect("print the exporter's output");
+    print_output(&output);
     code
 }
 
@@ -14778,9 +14870,9 @@ impl Follow {
         self.offset += new.len() as u64;
         let mut out: Box<dyn Write> = match self.to {
             LogStream::Build => Box::new(std::io::stdout().lock()),
-            LogStream::Other => Box::new(std::io::stderr().lock()),
+            LogStream::Other => Box::new(notices()),
         };
-        out.write_all(&new).and_then(|()| out.flush()).expect("print the program's output");
+        out.write_all(&new).and_then(|()| out.flush()).printed();
     }
 }
 
@@ -15840,7 +15932,7 @@ fn run_lean_script(
     // An open workspace has its toolchain in use, and may be storing its plan by a thread of its own.
     let toolchain = opened.as_ref().map(|ws: &Workspace| ws.base.clone()).unwrap_or_else(|| {
         let set = toolchain_set();
-        use_toolchain(&set);
+        use_toolchain_as_elan(&set);
         set
     });
     let error_at = |pos: usize, message: &str| {
@@ -15923,11 +16015,7 @@ fn run_lean_deps(
     let start = if let Some((ws, _, _)) = workspace {
         ws.to_path_buf()
     } else {
-        file.filter(|_| stdin_src.is_none())
-            .and_then(|f| Path::new(f).parent())
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| dir.to_path_buf())
+        lean_start(dir, file.filter(|_| stdin_src.is_none()))
     };
     init_lean_patch_for_dir(&start).unwrap_or_else(|e| fail(&e));
 
@@ -16073,13 +16161,7 @@ fn run_lean_shim_check(
         let start = if let Some((ws, _, _)) = ws_ctx {
             ws.to_path_buf()
         } else {
-            inv.file
-                .as_deref()
-                .filter(|_| !inv.stdin)
-                .and_then(|f| Path::new(f).parent())
-                .filter(|p| !p.as_os_str().is_empty())
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| dir.to_path_buf())
+            lean_start(dir, inv.file.as_deref().filter(|_| !inv.stdin))
         };
         init_lean_patch_for_dir(&start).unwrap_or_else(|e| fail(&e));
         return run_lean_script(
@@ -19029,11 +19111,21 @@ mod tests {
 
         // Missing lean-toolchain file is allowed (matching Lake) and resolves to the newest listed patch.
         let tmp = super::TempDir::new("leap-tc-test");
-        assert_eq!(super::resolve_lean_patch_for_dir(tmp.path()).unwrap(), lean_rt::patches::newest());
+        assert_eq!(super::resolve_lean_patch(None, tmp.path()).unwrap(), lean_rt::patches::newest());
         let sub = tmp.path().join("a/b");
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(tmp.path().join("lean-toolchain"), format!("leanprover/lean4:v{}\n", lean_rt::patches::base().version)).unwrap();
-        assert_eq!(super::resolve_lean_patch_for_dir(&sub).unwrap(), lean_rt::patches::base());
+        assert_eq!(super::resolve_lean_patch(None, &sub).unwrap(), lean_rt::patches::base());
+        // What elan is told comes before it, when it names one of leap's.
+        for patch in lean_rt::patches::PATCHES { assert_eq!(super::resolve_lean_patch(Some(&patch.toolchain()), &sub).unwrap(), patch); }
+        for none in ["", "stable", "leanprover/lean4:v4.14.0"] { assert_eq!(super::resolve_lean_patch(Some(none), &sub).unwrap(), lean_rt::patches::base()); }
+        // `lean` looks from where it runs, beside its file only when nothing is there.
+        let other = super::TempDir::new("leap-tc-test-other");
+        let file = sub.join("X.lean");
+        assert_eq!(super::lean_start(&sub, Some("../X.lean")), sub);
+        assert_eq!(super::lean_start(other.path(), file.to_str()), sub);
+        assert_eq!(super::lean_start(other.path(), Some("X.lean")), other.path());
+        assert_eq!(super::lean_start(other.path(), None), other.path());
     }
 
     #[test]
@@ -21653,7 +21745,7 @@ package dep
         let entry = state.join("natives-check/00000000000000000000000000000022");
         let given = super::resolver_given(&res, &base);
         assert!(
-            given.iter().any(|(k, v)| *k == "LEAN_GITHASH" && v == "leap-abc123"),
+            given.iter().any(|(k, v)| *k == "LEAN_GITHASH" && *v == format!("leap-{}-abc123", lean_rt::patches::active().version)),
             "resolver_given must include LEAN_GITHASH"
         );
         assert!(
@@ -22772,6 +22864,61 @@ package dep
             ws.dependency_set_match(&plan, &native_keys, false, true, false, None)
         }));
         assert!(caught.is_err(), "stale source_hash on fast_key hit must panic in test/debug cross-check");
+    }
+
+    #[test]
+    fn write_dependency_set_manifest_key_matches_dependency_set_key() {
+        let tmp = super::TempDir::new("leap-dep-set-key-parity");
+        let base_dir = tmp.path().join("base");
+        let sets_root = tmp.path().join("sets");
+        let store = tmp.path().join("store");
+        let head = tmp.path().join("head.jsonl");
+        std::fs::create_dir_all(base_dir.join("artifacts")).unwrap();
+        std::fs::create_dir_all(&sets_root).unwrap();
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(&head, "").unwrap();
+        std::fs::write(base_dir.join("format"), crate::artifact::hex(&crate::artifact::toolchain())).unwrap();
+        std::fs::write(base_dir.join("head.jsonl"), "").unwrap();
+        std::fs::write(base_dir.join(crate::build::deps::BUILTIN_PARSER), "").unwrap();
+
+        let make_art = |dir: &std::path::Path, module: &str, payload: &[u8]| -> crate::artifact::Hash {
+            let header = crate::artifact::Header {
+                module: module.into(),
+                origin: crate::artifact::Origin::Built,
+                base: [0; 32],
+                direct: Vec::new(),
+            };
+            crate::kernel::recorded::store_for_test(
+                dir,
+                &header,
+                &[],
+                &[(crate::artifact::Section::Module, payload)],
+            )
+            .unwrap()
+        };
+        let h_base = make_art(&base_dir.join("artifacts"), "Base.A", b"base");
+        std::fs::write(
+            base_dir.join("modules.txt"),
+            format!("Base.A {}\n", crate::artifact::hex(&h_base)),
+        )
+        .unwrap();
+        let base = crate::build::deps::DependencySet::load(&base_dir);
+        let h1 = make_art(&store, "Dep.One", b"one");
+        let h2 = make_art(&store, "Dep.Two", b"two");
+        let modules = vec![("Dep.One".to_owned(), h1), ("Dep.Two".to_owned(), h2)];
+
+        let expected = super::dependency_set_key(&base, &modules);
+        let packed = super::write_dependency_set(&sets_root, &base, &head, &store, &modules);
+        assert_eq!(
+            crate::build::deps::SetManifest::load(&packed).key(),
+            expected,
+            "write_dependency_set manifest key must match dependency_set_key"
+        );
+        assert_eq!(
+            crate::build::deps::DependencySet::load(&packed).key(),
+            expected,
+            "loaded DependencySet key must match dependency_set_key"
+        );
     }
 
     #[test]

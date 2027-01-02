@@ -304,9 +304,12 @@ pub(super) fn base_parsers(
 ) -> Result<(crate::meta::Meta, crate::parse::parsers::Parsers, bool), String> {
     use crate::parse::parsers::{Parsers, PlainStore, Src, TopScope};
     let key = super::cache::base_parsers(export_key, export);
-    let path = snap.join(format!("parsers-base-{key}.bin"));
-    if let Some(ps) = crate::parse::cache::load(&path, &mut m.st) {
-        return Ok((m, ps, true));
+    let file = format!("parsers-base-{key}.bin");
+    let sidecars = crate::elab::lean_meta::TrustedCacheDirs::snapshot_sidecars(snap);
+    for dir in &sidecars.read_dirs {
+        if let Some(ps) = crate::parse::cache::load(&dir.join(&file), &mut m.st) {
+            return Ok((m, ps, true));
+        }
     }
     let first_name = m.st.names.len();
     let mut tables = PlainStore { st: &mut m.st, env: &m.env, ns: &TopScope };
@@ -318,7 +321,10 @@ pub(super) fn base_parsers(
     ps.import_aliases(crate::elab::lean_meta::parser::registered_aliases(&mut e)?);
     ps.compile_modules(&mut Src::new(&mut e, None), export);
     crate::elab::lean_meta::assert_initializers_pending(&mut e);
-    let ps = crate::parse::cache::save(&path, &e.m.st, first_name, ps);
+    let ps = match &sidecars.write_dir {
+        Some(dir) => crate::parse::cache::save(&dir.join(&file), &e.m.st, first_name, ps),
+        None => ps,
+    };
     Ok((e.m, ps, false))
 }
 
@@ -798,6 +804,7 @@ fn build_with(
     let mut bound_program_extra: Vec<(usize, crate::artifact::Hash)> = Vec::new();
     let mut early_sources = crate::kernel::worker::KernelSources::default();
     let mut pending_live_ws_placed: Option<Vec<crate::kernel::worker::SectionAt>> = None;
+    let mut pending_live_ws_base: Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>, Option<std::fs::File>)> = None;
     if is_ws_set
         && preselected_ws_kernel.is_some()
         && let Some(expected_sections) = preselected_dep_sections.take()
@@ -818,6 +825,19 @@ fn build_with(
             });
         }
     }
+    // Loading an image resolves its exports against the kernel's paged name and declaration
+    // tables. Avoid that speculative read when all selected modules may be published already.
+    // The zygote makes the final decision after publishing hits and checking for exact repacks.
+    let capture = started_list.is_capture();
+    let expect_kernel_work = lanes.as_ref().is_none_or(|lanes| {
+        if capture || is_ws_set || !program_extra.is_empty() { return true; }
+        if *startup_only { return false; }
+        let stripe = Stripe::lane(lanes.checkpoints.clone(), 0, lanes.count);
+        order.iter().any(|&k| {
+            !precomputed_user_cache.as_ref().is_some_and(|pre| matches!(pre.hits[k], Some(Some(_))))
+                && !stripe.published(k)
+        })
+    });
     let early_live_ws = is_ws_set
         && program_extra.is_empty()
         && stripe.is_none()
@@ -825,6 +845,7 @@ fn build_with(
         && !*startup_only
         && preselected_ws_kernel.is_none()
         && kernel_worker.is_ok();
+    let mut skip_startup_only_kernel_image = false;
     if early_live_ws {
         if set.layers.is_some()
             && let Some(plan) = packed_kernel_image_plan(&set, &layout, &[], cache_source, true)
@@ -842,6 +863,42 @@ fn build_with(
                 pending_live_ws_placed = Some(placed);
             }
         }
+    } else if !is_ws_set
+        && set.layers.is_some()
+        && matches!(inputs, super::Inputs::Plan { .. })
+        && !toolchain
+        && parser_bootstrap.is_none()
+        && !*exact_image
+        && program_extra.is_empty()
+        && stripe.is_none()
+        && run_main.is_none()
+        && preselected_ws_kernel.is_none()
+        && kernel_worker.is_ok()
+        && (expect_kernel_work || *startup_only)
+        && try_read_dep_kernel_sections(&set.key(), set.modules.len(), cache_source).is_none()
+    {
+        let placed = place_kernel_sections(&set);
+        if try_cached_ws_bootstrap(&set, &placed, cache_source).is_none() {
+            if let Some(plan) = packed_kernel_image_plan(&set, &layout, &[], cache_source, false) {
+                bootstrap_lease_early = Some(plan.image);
+                early_kernel_hashes = Some(plan.sections);
+                early_sources.image_slots = Some(plan.slots);
+                projected_replay = plan.replay;
+            } else if let Some(base) = find_base_kernel_image(&set, cache_source, &placed)
+                && placed.len().saturating_sub(base.1.len()) < LIVE_WS_RESTAGE_MIN_SUFFIX
+                && placed[base.1.len()..].iter().all(|at| {
+                    std::fs::metadata(&at.path)
+                        .is_ok_and(|meta| at.offset.saturating_add(at.len) <= meta.len())
+                })
+            {
+                if *startup_only {
+                    skip_startup_only_kernel_image = true;
+                } else {
+                    pending_live_ws_placed = Some(placed);
+                    pending_live_ws_base = Some(base);
+                }
+            }
+        }
     }
     // Held to the end of the build, so that no other process prunes the snapshot meanwhile.
     // On a cold single-module workspace-prefix set, kick off live kernel replay inside `deps_snapshot`
@@ -852,7 +909,7 @@ fn build_with(
             && let Ok(kernel) = kernel_worker.as_mut()
         {
             let graph = crate::modules::Modules::from_import_graph(&set.import_edges(), is_module);
-            if let Some(replay) = try_start_live_ws_replay(kernel, &set, &layout, placed, partial_axioms, unexposed_defs, &graph, cache_source) {
+            if let Some(replay) = try_start_live_ws_replay(kernel, &set, &layout, placed, partial_axioms, unexposed_defs, &graph, cache_source, pending_live_ws_base.take()) {
                 early_kernel_hashes = Some(placed.iter().enumerate().map(|(k, at)| (k as u32, at.hash)).collect());
                 deferred_dep_replay = Some(replay);
                 pending_live_ws_placed = None;
@@ -884,19 +941,6 @@ fn build_with(
     {
         *dep_partial_axioms_len = artifacts.partial_axioms().len();
     }
-    // Loading an image resolves its exports against the kernel's paged name and declaration
-    // tables. Avoid that speculative read when all selected modules may be published already.
-    // The zygote makes the final decision after publishing hits and checking for exact repacks.
-    let capture = started_list.is_capture();
-    let expect_kernel_work = lanes.as_ref().is_none_or(|lanes| {
-        if capture || is_ws_set || !program_extra.is_empty() { return true; }
-        if *startup_only { return false; }
-        let stripe = Stripe::lane(lanes.checkpoints.clone(), 0, lanes.count);
-        order.iter().any(|&k| {
-            !precomputed_user_cache.as_ref().is_some_and(|pre| matches!(pre.hits[k], Some(Some(_))))
-                && !stripe.published(k)
-        })
-    });
     if expect_kernel_work && let Ok(kernel) = kernel_worker.as_mut() {
         if let Some(pre) = &preselected_ws_kernel {
             let path = pre.dir.join("kernel.image");
@@ -919,7 +963,7 @@ fn build_with(
         && let Ok(kernel) = kernel_worker.as_mut()
     {
         let graph = crate::modules::Modules::from_import_graph(&set.import_edges(), set_data.is_module_flags());
-        if let Some(replay) = try_start_live_ws_replay(kernel, &set, &layout, &placed, artifacts.partial_axioms(), artifacts.unexposed_defs(), &graph, cache_source) {
+        if let Some(replay) = try_start_live_ws_replay(kernel, &set, &layout, &placed, artifacts.partial_axioms(), artifacts.unexposed_defs(), &graph, cache_source, pending_live_ws_base.take()) {
             for (k, at) in placed.iter().enumerate() {
                 artifacts.set_kernel(k, at.hash);
             }
@@ -943,7 +987,7 @@ fn build_with(
     eprintln!("dependency snapshot prepared: {:.3} G instructions", delta(crate::instr::count_with_workers(), dependency_start) as f64 / 1e9);
     let i0 = crate::instr::raw();
     phase = i0;
-    let mut m = crate::load_with_artifacts(snap.to_str().expect("a path in UTF-8"), &set.dir.join("artifacts"));
+    let mut m = crate::load_with_artifacts(cache_lease.path.to_str().expect("a path in UTF-8"), &set.dir.join("artifacts"));
     if let Some(slots) = early_sources.image_slots {
         m.root_kernels.sources.image_slots = Some(slots);
     }
@@ -954,11 +998,13 @@ fn build_with(
     let base_recursion = set_data.into_base_recursion();
     let set_renamed = visible_renames(&set_renames, |_| true);
     let set_renamed_stock = renamed_stock(&set_renames);
-    let mut modules = crate::modules::Modules::load_cached(&snap, &mut m.st.names, &m.env);
+    let sidecar_root = if crate::elab::lean_meta::cache_base_dir().is_some() { &cache_lease.path } else { &snap };
+    let mut modules = crate::modules::Modules::load_cached(sidecar_root, &mut m.st.names, &m.env);
     let kernel_prep = if bootstrap_lease_early.is_some()
         || deferred_dep_replay.is_some()
         || preselected_dep_lease.is_some()
         || preselected_ws_fallback_dep.is_some()
+        || skip_startup_only_kernel_image
         || *image_coming
     {
         None
@@ -1018,12 +1064,17 @@ fn build_with(
     };
     let parse = parse.as_path();
     let export_key = super::cache::parser_plan(parse, &plan);
-    let plan_cache = snap.join(format!("parser-plan-{export_key}.bin"));
-    let mut pexport = crate::parse::cache::load_export(&plan_cache, &mut m.st.names).unwrap_or_else(|| {
+    let plan_file = format!("parser-plan-{export_key}.bin");
+    let plan_sidecars = crate::elab::lean_meta::TrustedCacheDirs::snapshot_sidecars(sidecar_root);
+    let loaded_export = plan_sidecars
+        .read_dirs
+        .iter()
+        .find_map(|dir| crate::parse::cache::load_export(&dir.join(&plan_file), &mut m.st.names));
+    let mut pexport = loaded_export.unwrap_or_else(|| {
         let extended = if matches!(inputs, super::Inputs::Plan { .. })
             && bootstrap.is_none()
         {
-            try_extend_parser_export(&snap, cache_source, parse, &set, &set_renames, &mut m.st.names)
+            try_extend_parser_export(&cache_lease.path, cache_source, parse, &set, &set_renames, &mut m.st.names)
         } else {
             None
         };
@@ -1045,7 +1096,10 @@ fn build_with(
             export
         });
         assert_eq!(super::cache::parser_plan(parse, &plan), export_key, "parser export changed while preparing its import plan");
-        crate::parse::cache::save_export(&plan_cache, &m.st.names, first_export_name, export)
+        match &plan_sidecars.write_dir {
+            Some(dir) => crate::parse::cache::save_export(&dir.join(&plan_file), &m.st.names, first_export_name, export),
+            None => export,
+        }
     });
     drop(plan);
     // The parser export is the last reader of artifact headers and section directories.
@@ -1085,7 +1139,7 @@ fn build_with(
     // before any workspace names are interned.
     let shared_base_ps = if matches!(inputs, super::Inputs::Plan { .. }) && bootstrap.is_none() && !toolchain {
         m.modules = Some(modules);
-        let (meta, ps, restored) = base_parsers(m, &snap, &export_key, &pexport, run_main.is_none())
+        let (meta, ps, restored) = base_parsers(m, sidecar_root, &export_key, &pexport, run_main.is_none())
             .expect("read startup parser aliases");
         m = meta;
         modules = m.modules.take().expect("the dependency modules");
@@ -1100,7 +1154,7 @@ fn build_with(
     }
     let plugin_modules = add_plugin_modules(&layout, &mut m.st.names, &mut modules);
     m.modules = Some(modules);
-    m.info.cache_views(&snap);
+    m.info.cache_views(sidecar_root);
     let planned_modules: Vec<u32> = if program_extra.is_empty() {
         if let Some(pre) = precomputed_user_cache.as_ref() {
             order.iter().copied()
@@ -1250,9 +1304,10 @@ fn build_with(
         && deferred_dep_replay.is_none()
         && (projected_replay.is_empty() || *startup_only)
         && !(is_ws_set && has_early_bootstrap);
-    if !defer_kernel_init && !*image_coming {
+    if !defer_kernel_init && !skip_startup_only_kernel_image && !*image_coming {
         if let Some(replay) = deferred_dep_replay.take() {
             if cx.e.m.kernel.is_some() {
+                let live_dep_suffix = !is_ws_set && replay.suffix_imported.len() >= super::checkpoint::MIN_WS_KERNEL_IMAGE_MODULES;
                 deferred_dep_write = finish_live_ws_bootstrap(
                     &mut cx,
                     replay,
@@ -1260,6 +1315,9 @@ fn build_with(
                     &mut _live_ws_base_lease,
                     !*startup_only,
                 );
+                if live_dep_suffix && !*startup_only {
+                    let _ = std::fs::write(out.join("live-replayed-dep"), b"");
+                }
             }
         } else if cx.e.m.kernel.is_some() {
             bootstrap_lease = install_dependencies(&mut cx, bootstrap_lease.take().expect("the dependencies' kernel image"));
@@ -1311,10 +1369,14 @@ fn build_with(
     let out: &Path = if let Some(lanes) = lanes.as_deref() {
         assert!(memory.is_none(), "the lanes' parent forks before starting a sampler");
         let dep_toolchain_len = set.layers.map_or(layout.deps, |l| l.toolchain);
-        // The next build replays a few new dependencies over the image of the others ([`packed_kernel_image_plan`]). Not that of a project of
-        // many modules: this build also makes an image of these, which is only of builds over the dependencies' own.
-        let next_projects = layout.names.len() - layout.dep_end < super::checkpoint::MIN_WS_KERNEL_IMAGE_MODULES
-            && layout.deps - dep_toolchain_len >= super::checkpoint::workspace_projection_min_matches(layout.dep_end - dep_toolchain_len);
+        // The next build replays a few new dependencies over the image of the others ([`packed_kernel_image_plan`]),
+        // or live-replays a small dependency suffix in memory. Not that of a project of many modules:
+        // this build also makes an image of these, which is only of builds over the dependencies' own.
+        let next_projects = should_skip_dep_kernel_save(
+            layout.names.len() - layout.dep_end,
+            layout.deps - dep_toolchain_len,
+            layout.dep_end - layout.deps,
+        );
         let can_save_dep_kernel = matches!(inputs, super::Inputs::Plan { .. })
             && !next_projects
             && !toolchain
@@ -1350,10 +1412,22 @@ fn build_with(
         let mut zygote = super::checkpoint::Zygote::new(&mut cx, &layout, &selected, lanes, &mut held, cached, dep_kernel_cache, defer_kernel_init, precomputed_user_cache);
         zygote.set_pending_dep_write(deferred_dep_write.take());
         zygote.publish_cached();
+        // Re-evaluate dependency image capture with the cached dependency hits `publish_cached`
+        // just resolved (e.g. an incremental edit over `toolchain` where most deps hit `UserCache`).
+        let cached_dep_hits = zygote.published_dep_count(layout.dep_end);
+        let can_save_dep_kernel = can_save_dep_kernel
+            && !should_skip_dep_kernel_save(
+                layout.names.len() - layout.dep_end,
+                (layout.deps - dep_toolchain_len) + cached_dep_hits,
+                (layout.dep_end - layout.deps).saturating_sub(cached_dep_hits),
+            );
+        if !can_save_dep_kernel {
+            zygote.disable_dep_kernel_cache();
+        }
         // A startup-only run prepares the dependency image on disk and warms the parser and
         // runtime. Only a working lane, a pending repack or a working-set capture needs to
         // install that image in the live checker. Keep dependency image publication intact.
-        let need_image = capture || (!*startup_only && (layout.dep_end > layout.deps || !zygote.done()));
+        let need_image = capture || (!*startup_only && ((can_save_dep_kernel && layout.dep_end > layout.deps) || !zygote.done()));
         if defer_kernel_init && need_image {
             let fallback_dep = preselected_ws_fallback_dep.take().unwrap_or_else(|| {
                 super::checkpoint::WsFallbackDep::Ready(bootstrap_lease.take().expect("the dependencies' kernel image"))
@@ -3925,9 +3999,10 @@ fn try_start_live_ws_replay(
     unexposed_defs: &crate::kernel::worker::HiddenByModule,
     modules: &crate::modules::Modules,
     source: &Path,
+    preselected_base: Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>, Option<std::fs::File>)>,
 ) -> Option<DeferredDepKernelReplay> {
     let key = KernelImageKeys::dependencies().key(&set.key());
-    let (base_path, base_secs, base_lease) = find_base_kernel_image(set, source, placed)?;
+    let (base_path, base_secs, base_lease) = preselected_base.or_else(|| find_base_kernel_image(set, source, placed))?;
     let start = base_secs.len();
     if start == 0 || start >= placed.len() {
         return None;
@@ -4074,7 +4149,7 @@ pub(crate) fn seed_live_replayed_suffix(
 /// Persist a ~0.5–1 GiB workspace-prefix kernel image only when the replayed workspace suffix is
 /// large enough (or actually stalled startup long enough) that amortizing the multi-second image
 /// serialization + fsync pays off on subsequent edits.
-const LIVE_WS_RESTAGE_MIN_SUFFIX: usize = 256;
+pub(crate) const LIVE_WS_RESTAGE_MIN_SUFFIX: usize = 256;
 const LIVE_WS_RESTAGE_MIN_AWAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn should_start_live_ws_restage(
@@ -4084,6 +4159,19 @@ fn should_start_live_ws_restage(
 ) -> bool {
     allow_restage
         && (suffix_len >= LIVE_WS_RESTAGE_MIN_SUFFIX || await_elapsed >= LIVE_WS_RESTAGE_MIN_AWAIT)
+}
+
+/// Skip materializing a full dependency `kernel.image` after an incremental dependency build when
+/// the next build can either project the cached prefix image or live-replay the small suffix in memory.
+/// Projects with many own modules (`>= MIN_WS_KERNEL_IMAGE_MODULES`) still capture an exact dependency
+/// image so workspace-prefix images can build over it.
+fn should_skip_dep_kernel_save(own_modules: usize, dep_cached: usize, dep_new: usize) -> bool {
+    let dep_total = dep_cached.saturating_add(dep_new);
+    own_modules < super::checkpoint::MIN_WS_KERNEL_IMAGE_MODULES
+        && (dep_cached >= super::checkpoint::workspace_projection_min_matches(dep_total)
+            || (dep_cached > 0
+                && dep_new < super::checkpoint::MIN_WS_KERNEL_IMAGE_MODULES
+                && dep_total < LIVE_WS_RESTAGE_MIN_SUFFIX))
 }
 
 fn finish_live_ws_bootstrap(
@@ -4130,6 +4218,13 @@ fn finish_live_ws_bootstrap(
     *base_lease_slot = replay.base_lease;
     let kernel = cx.e.m.kernel.as_mut().expect("the build's kernel");
     let suffix_len = replay.suffix_imported.len();
+    if std::env::var_os("LEAP_LOG_STARTUP").is_some() {
+        eprintln!(
+            "  kernel.image: live-replayed {suffix_len} modules over {} (await {:.1} ms)",
+            replay.base_image.1.len(),
+            await_elapsed.as_secs_f64() * 1000.0,
+        );
+    }
     cx.e.m.root_kernels.sources.image = Some(replay.base_image);
     cx.e.m.root_kernels.sources.registered.extend(replay.suffix_registered);
     seed_live_replayed_suffix(&mut cx.e.m.kernel_replayed, &replay.suffix_imported);
@@ -5388,7 +5483,7 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
                 let refs: Vec<_> = consts.iter().collect();
                 let cur_mod = e.m.modules.as_ref().and_then(|m| m.current);
                 let bin = super::write::Writer::module_in(&e.m.st, &e.m.env, &refs, cur_mod);
-                std::fs::write(cx.out.join("command.bin"), bin).expect("diagnostic command terms");
+                super::output::write(cx.out.join("command.bin"), bin);
                 return Status::Probed;
             }
             if terminal { break; }
@@ -7801,7 +7896,10 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
     let exit_file = cx.out.join(format!("{m}.run-exit"));
-    let output = std::fs::File::create(cx.out.join(format!("{m}.run"))).expect("the run's output");
+    let output = {
+        let path = cx.out.join(format!("{m}.run"));
+        std::fs::File::create(&path).required("create", || path)
+    };
     let app_path = match app {
         App::File(file) => file.display().to_string(),
         App::Rerun(rerun) => {
@@ -7813,8 +7911,8 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
                  cat \"$out\"/{m}.run 2> /dev/null\ncode=$(cat \"$out\"/{m}.run-exit 2> /dev/null)\nrm -rf \"$out\"\n\
                  case $code in ''|trap*) exit 1 ;; signal*) exit $((128 + ${{code#signal }})) ;; esac\nexit \"$code\"\n",
                 words(&rerun.0), words(&rerun.1));
-            std::fs::write(&exe, script).expect("the program's executable");
-            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("make the program's executable executable");
+            super::output::write(&exe, script);
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).required("make executable", || exe.clone());
             std::path::absolute(&exe).expect("an absolute path").display().to_string()
         }
     };
@@ -7842,7 +7940,7 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
             let code = match crate::elab::lean_meta::run_main(&mut cx.e, args, &app_path, &cx.out.join(format!("{m}.observed"))) {
                 Ok(code) => code as i32,
                 Err(trap) => {
-                    std::fs::write(&exit_file, format!("trap: {trap}\n")).expect("the run's trap");
+                    super::output::write(&exit_file, format!("trap: {trap}\n"));
                     1
                 }
             };
@@ -7859,7 +7957,7 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
                 } else {
                     format!("{}\n", libc::WEXITSTATUS(status))
                 };
-                std::fs::write(&exit_file, ended).expect("the run's exit status");
+                super::output::write(&exit_file, ended);
             }
         }
     }
@@ -8700,6 +8798,27 @@ mod tests {
             super::merge_base_dep_order(&placed, None),
             vec![(0, [1; 32]), (1, [2; 32]), (2, [3; 32]), (3, [4; 32])]
         );
+    }
+
+    #[test]
+    fn dep_kernel_save_skip_policy_covers_small_and_large_dep_sets() {
+        // Cold builds (no cached dependencies yet) always save the initial dependency image.
+        assert!(!super::should_skip_dep_kernel_save(1, 0, 10));
+        assert!(!super::should_skip_dep_kernel_save(1, 0, 61));
+        assert!(!super::should_skip_dep_kernel_save(1, 0, 64));
+        // Incremental dependency edits with < 16 dirty modules skip rewriting the ~500 MiB image,
+        // both above and below the 16/64-module range.
+        assert!(super::should_skip_dep_kernel_save(1, 9, 1));
+        assert!(super::should_skip_dep_kernel_save(1, 12, 3));
+        assert!(super::should_skip_dep_kernel_save(1, 58, 3));
+        assert!(super::should_skip_dep_kernel_save(1, 71, 1));
+        assert!(super::should_skip_dep_kernel_save(1, 5047, 3));
+        // Adding >= 16 new dependency modules still materializes an image once.
+        assert!(!super::should_skip_dep_kernel_save(1, 64, 16));
+        assert!(!super::should_skip_dep_kernel_save(1, 71, 21));
+        // Workspaces with >= 16 own modules still materialize an exact dependency image.
+        assert!(!super::should_skip_dep_kernel_save(16, 58, 3));
+        assert!(!super::should_skip_dep_kernel_save(16, 71, 1));
     }
 
     #[test]

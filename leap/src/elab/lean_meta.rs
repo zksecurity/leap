@@ -14,7 +14,7 @@ pub(in crate::elab) use do_handlers::DoOp;
 mod env;
 pub(crate) mod emit_c;
 pub(crate) mod emit_ilean;
-pub(crate) use env::{SPEC_CACHE_EXT, ignores_imported_entries};
+pub(crate) use env::{EXTRA_CONST_NAMES_EXT, code_name_text, SPEC_CACHE_EXT, ignores_imported_entries};
 #[cfg(test)]
 pub(crate) use env::split_entries;
 pub(crate) mod stock;
@@ -2803,28 +2803,26 @@ impl RegionHeaderCache {
         out
     }
 
-    fn cache_path() -> std::path::PathBuf {
-        cache_dir().join("startup").join("region-headers.bin")
-    }
-
-    fn load() -> Self {
+    fn load_from(dirs: &[std::path::PathBuf]) -> Self {
         let mut entries = FxHashMap::default();
-        if let Ok(raw) = std::fs::read(Self::cache_path()) {
-            Self::decode_into(&raw, &mut entries);
-        }
-        for root in crate::build::cache::bundled_startup_roots() {
-            let bundled = root.join("region-headers.bin");
-            if let Ok(raw) = std::fs::read(bundled) {
+        for root in dirs {
+            let path = root.join("region-headers.bin");
+            if let Ok(raw) = std::fs::read(path) {
                 Self::decode_into(&raw, &mut entries);
             }
         }
         Self { entries, dirty: false }
     }
 
+    fn load() -> Self {
+        Self::load_from(&TrustedCacheDirs::startup().read_dirs)
+    }
+
     fn save(&mut self) {
         if !self.dirty { return; }
         self.dirty = false;
-        let path = Self::cache_path();
+        let Some(root) = TrustedCacheDirs::startup().write_dir else { return; };
+        let path = root.join("region-headers.bin");
         if let Some(parent) = path.parent()
             && std::fs::create_dir_all(parent).is_err()
         {
@@ -4085,20 +4083,10 @@ impl<C: Core> Meta<C> {
         // closure's modules (`lean-native`), and the interpreter's prepared code for the rest.
         let cache = cache_dir();
         crate::build::output::create_cache_dir(&cache);
-        // Resolved native slots map directly to function ids and are trusted: an isolated run whose run cache is
-        // project-writable reads only from the immutable home cache and bundled distribution, and writes nothing.
-        let slots_cache = if let Some(base) = cache_base_dir() {
-            let mut read_dirs = vec![base.join("native-slots")];
-            read_dirs.extend(crate::build::cache::bundled_native_slots_roots());
-            lean_rt::native::SlotsCache { read_dirs, write_dir: None }
-        } else {
-            let dir = cache.join("native-slots");
-            let mut read_dirs = vec![dir.clone()];
-            read_dirs.extend(crate::build::cache::bundled_native_slots_roots());
-            lean_rt::native::SlotsCache { read_dirs, write_dir: Some(dir) }
-        };
-        rt.set_slots_cache(slots_cache);
-        let mut hashes = lean_rt::native::HashCache::open(cache.join("image-hashes"));
+        let slots = TrustedCacheDirs::native_slots();
+        rt.set_slots_cache(lean_rt::native::SlotsCache { read_dirs: slots.read_dirs, write_dir: slots.write_dir });
+        let (hashes_read, hashes_write) = trusted_cache_file("image-hashes");
+        let mut hashes = lean_rt::native::HashCache::open(&hashes_read, hashes_write);
         // Hashing an image is once per file on a machine (`image-hashes`), uncharged as compiling native code is.
         // An artifact image's IR is its artifact's, which its hash names.
         let hashed: Vec<[u8; 32]> = crate::instr::uncharged(|| im.modules().iter().zip(&mod_names).map(|(m, name)| {
@@ -4160,7 +4148,8 @@ impl<C: Core> Meta<C> {
             .filter(|(_, p)| core_module(&p.name))
             .map(|(i, _)| i)
             .collect();
-        rt.open_prepared(cache.join("prepared"), prepared);
+        let prepared_dirs = TrustedCacheDirs::for_subdir("prepared", Vec::new());
+        rt.open_prepared(prepared_dirs.read_dirs, prepared_dirs.write_dir, prepared);
         TERM_ELAB_KINDS_READY.set(false);
         TERM_ELAB_KIND_CACHE.with(|c| c.borrow_mut().clear());
         rt.host.im = im;
@@ -4817,10 +4806,15 @@ impl<C: Core> Meta<C> {
         // traps is discarded (the one it started from is kept), and the one a command leaves, with or without errors,
         // drops what it restored away (`withoutModifyingEnv`).
         let drop = |rt: &mut Rt<MetaHost<C>>, env: Ref<'_>| -> Result<(), String> {
-            if env.same(env0_root.ref_handle()) && rt.elab().reset_generation == generation {
-                rt.elab().restore_async_views(mark0);
+            let left = env::Env::of(env).map_err(|lean_rt::interp::Trap(t)| t)?;
+            if rt.elab().reset_generation == generation {
+                // The environment the command started in, or one beside those its requests added to.
+                let all = env.same(env0_root.ref_handle());
+                let back: Vec<_> = rt.elab().realized_undo.iter().skip(mark0).map(|undo| undo.name).collect();
+                let back = back.into_iter().filter(|&n| all || env::lacks_reuse(rt, left, n)).collect();
+                rt.elab().restore_async_views(mark0, &back);
             }
-            env::end_forwarded(rt, forwarded0, env::Env::of(env).map_err(|lean_rt::interp::Trap(t)| t)?);
+            env::end_forwarded(rt, forwarded0, left);
             if forget_unseen(rt, epoch0, env)? {
                 rt.elab().m.engine().xcache_keep_stored_by(xcache_stored0);
             }
@@ -5477,7 +5471,14 @@ fn persisted_learned_file(cache: &std::path::Path, key: &str) -> std::path::Path
 /// ([`persisted_learned_file`]), so a new `lsp-template` can resolve signatures, prepared code,
 /// and pure constants before its first fork.
 pub fn load_persisted_learned(key: &str) -> Vec<lean_rt::learned::Learned> {
-    load_learned_file(&persisted_learned_file(&cache_dir(), key))
+    let dirs = TrustedCacheDirs::for_subdir("learned", Vec::new());
+    for dir in dirs.read_dirs {
+        let rows = load_learned_file(&dir.join(format!("{key}-2.bin")));
+        if !rows.is_empty() {
+            return rows;
+        }
+    }
+    Vec::new()
 }
 
 fn load_learned_file(path: &std::path::Path) -> Vec<lean_rt::learned::Learned> {
@@ -5489,7 +5490,8 @@ fn load_learned_file(path: &std::path::Path) -> Vec<lean_rt::learned::Learned> {
 /// Merge process-independent `(encoded_name, computed)` entries into `key`'s [`persisted_learned_file`]
 /// (atomically replaced) when any new name or computed flag is learned.
 pub fn merge_persisted_learned(key: &str, rows: &[(Vec<u8>, bool)]) {
-    merge_learned_file(&persisted_learned_file(&cache_dir(), key), rows);
+    let Some(dir) = TrustedCacheDirs::for_subdir("learned", Vec::new()).write_dir else { return; };
+    merge_learned_file(&dir.join(format!("{key}-2.bin")), rows);
 }
 
 fn merge_learned_file(path: &std::path::Path, rows: &[(Vec<u8>, bool)]) {
@@ -5650,7 +5652,16 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
         dropped.gone.extend(left);
     }
     // The realizations the environment left are not the module's unless a request replays them into it.
-    rt.elab().hold_realizations(&dropped.held);
+    // A proof that asks for one later has it in the exported view if its name is reserved.
+    let mut held = Vec::with_capacity(dropped.held.len());
+    for &n in &dropped.held {
+        let lean_reserved = rt.elab().reserved_name(n).is_none() && {
+            let name = syntax::lean_name_owned(&mut rt.host, n);
+            lean_rt::calls::is_reserved_name(rt, env.to_owned(), name).map_err(|Trap(t)| t)?
+        };
+        held.push((n, lean_reserved));
+    }
+    rt.elab().hold_realizations(&held);
     // A name whose later installation left: the module's constant is the earlier one the environment has again, and
     // the later one's entry leaves the module's constants.
     env::note_code_left(rt, &dropped.superseded.iter().map(|&(n, _)| n).collect::<Vec<_>>());
@@ -6180,7 +6191,7 @@ fn ir_summary(ir_root: Ref<'_>) -> (Vec<String>, Vec<String>) {
         .get("Lean.IR.declMapExt")
         .map_or_else(Vec::new, |&decls| {
             (0..decls.array_size())
-                .map(|k| lean_rt::name::to_string(decls.array_get(k).field(0).downcast().expect("IR declaration name")))
+                .map(|k| String::from_utf8(env::code_name_text(decls.array_get(k).field(0)).to_vec()).expect("a name's text"))
                 .collect()
         });
     (exts, decls)
@@ -6882,12 +6893,101 @@ pub(crate) fn home_cache_dir() -> std::path::PathBuf {
 /// sets it, and one that finds it set uses that cache.
 const RUN_CACHE_DIR: &str = "LEAP_RUN_CACHE_DIR";
 
-/// The home cache's entries a run's cache links in: what resolving the workspace and starting a process read, the image
-/// hashes, and the libraries linked from a workspace's own native code (keyed by their inputs' content), but nothing that
-/// lets a module skip its build or its check. Those (artifacts, index entries, snapshots, precompiled module libraries)
-/// the run reads from the home cache itself ([`cache_base_dir`]); region packs and file stamps it does without.
+/// Trusted locations for a startup cache directory (such as `startup`, `native-slots`, `term-index`, or `learned`).
+///
+/// In a normal run (`cache_base_dir().is_none()`), reads check `cache_dir()/<subdir>` followed by any immutable
+/// bundled roots, and writes go to `Some(cache_dir()/<subdir>)`.
+///
+/// In an isolated run (`LEAP_RUN_CACHE_DIR` set, `cache_base_dir().is_some()`), the run cache lives in the
+/// project-writable workspace (`.lake/leap/run-cache`) and can be modified by project code during the run. Trusted
+/// startup caches therefore read only from `[home_cache_dir()/<subdir>, ...bundled]` and write nothing.
+pub(crate) struct TrustedCacheDirs {
+    pub read_dirs: Vec<std::path::PathBuf>,
+    pub write_dir: Option<std::path::PathBuf>,
+}
+
+impl TrustedCacheDirs {
+    fn from_roots(
+        base: Option<std::path::PathBuf>,
+        cache: std::path::PathBuf,
+        subdir: &str,
+        bundled: Vec<std::path::PathBuf>,
+    ) -> Self {
+        let (mut read_dirs, write_dir) = if let Some(base) = base {
+            (vec![base.join(subdir)], None)
+        } else {
+            let own = cache.join(subdir);
+            (vec![own.clone()], Some(own))
+        };
+        for root in bundled {
+            if !read_dirs.contains(&root) {
+                read_dirs.push(root);
+            }
+        }
+        Self { read_dirs, write_dir }
+    }
+
+    pub(crate) fn for_subdir(subdir: &str, bundled: Vec<std::path::PathBuf>) -> Self {
+        Self::from_roots(cache_base_dir(), cache_dir(), subdir, bundled)
+    }
+
+    /// Trusted `startup/` cache roots (`olean-entries.bin`, `ir-functions.bin`, `region-headers.bin`,
+    /// `module-visibility.bin`, and any other startup-set cache).
+    pub(crate) fn startup() -> Self {
+        Self::for_subdir("startup", crate::build::cache::bundled_startup_roots())
+    }
+
+    /// Trusted `native-slots/` cache roots.
+    pub(crate) fn native_slots() -> Self {
+        Self::for_subdir("native-slots", crate::build::cache::bundled_native_slots_roots())
+    }
+
+    /// Trusted read/write directories for sidecars stored beside a dependency snapshot (`module-visibility.bin`,
+    /// `parser-plan-*.bin`, `parsers-base-*.bin`, `views/*.bin`).
+    ///
+    /// In normal runs (`cache_base_dir().is_none()`), reads and writes use `snapshot` directly (already a home-cache
+    /// mirror for bundled snapshots). In isolated runs (`cache_base_dir().is_some()`), sidecars are never written and
+    /// never read from the project-writable run cache (`cache_dir()`); reads check `snapshot` itself when it lies
+    /// outside the run cache, plus any existing home-cache mirror under `$HOME/.cache/leap/snapshot-mirrors/`.
+    pub(crate) fn snapshot_sidecars(snapshot: &std::path::Path) -> Self {
+        let canon = std::fs::canonicalize(snapshot).unwrap_or_else(|_| snapshot.to_path_buf());
+        if let Some(base) = cache_base_dir() {
+            let run_cache = cache_dir();
+            let run_canon = std::fs::canonicalize(&run_cache).unwrap_or_else(|_| run_cache.clone());
+            let in_run_cache = snapshot.starts_with(&run_cache) || canon.starts_with(&run_canon);
+            let mut read_dirs = Vec::new();
+            if !in_run_cache {
+                read_dirs.push(canon.clone());
+            }
+            let mirror = snapshot_mirror_path_in(&base, &canon);
+            if mirror.is_dir() && !read_dirs.contains(&mirror) {
+                read_dirs.push(mirror);
+            }
+            Self { read_dirs, write_dir: None }
+        } else {
+            Self { read_dirs: vec![canon.clone()], write_dir: Some(canon) }
+        }
+    }
+}
+
+/// Trusted file path for a single-file cache directly under the cache root (such as `image-hashes`):
+/// `(read_path, write_path)`, where isolated runs read only from the immutable home cache and write nothing.
+pub(crate) fn trusted_cache_file(name: &str) -> (std::path::PathBuf, Option<std::path::PathBuf>) {
+    if let Some(base) = cache_base_dir() {
+        (base.join(name), None)
+    } else {
+        let path = cache_dir().join(name);
+        (path.clone(), Some(path))
+    }
+}
+
+/// The home cache's entries a run's cache links in: what resolving the workspace and prefetching pages read, and the
+/// libraries linked from a workspace's own native code (keyed by their inputs' content), but nothing trusted by the
+/// runtime, elaborator, or kernel. Those (artifacts, index entries, snapshots, precompiled module libraries, startup
+/// caches, native slots, term indexes, learned sets, image hashes) the run reads from the home cache itself
+/// ([`cache_base_dir`] / [`TrustedCacheDirs`]); region packs and file stamps it does without.
 const RUN_CACHE_LINKED: &[&str] = &[
-    "resolver", "startup", "startup-files", "package-configs", "lake-config", "options", "image-hashes", "toolchains",
+    "resolver", "startup-files", "package-configs", "lake-config", "options", "toolchains",
     "native/libraries",
 ];
 
@@ -7300,32 +7400,39 @@ fn make_run_cache(base: &std::path::Path, workspace: &std::path::Path) -> std::i
     Ok(dir)
 }
 
-/// Cache mirror directory for `snapshot` inside `cache_dir()/snapshot-mirrors/`. Snapshot directories are
+/// Cache mirror directory for `snapshot` inside `<root>/snapshot-mirrors/`. Snapshot directories are
 /// content-addressed by hash, so keying by canonical path preserves existing mirrors across permission changes.
-fn snapshot_mirror_path(snapshot: &std::path::Path) -> std::path::PathBuf {
+fn snapshot_mirror_path_in(root: &std::path::Path, snapshot: &std::path::Path) -> std::path::PathBuf {
     let key = blake3::hash(snapshot.as_os_str().as_encoded_bytes()).to_hex();
-    cache_dir().join("snapshot-mirrors").join(&key[..32])
+    root.join("snapshot-mirrors").join(&key[..32])
 }
 
-/// The existing writable mirror of `snapshot`, if one has already been created in `cache_dir()/snapshot-mirrors/`.
+/// The existing trusted mirror of `snapshot`, if one has already been created in the trusted `snapshot-mirrors/` root.
+/// In isolated runs this checks only `$HOME/.cache/leap/snapshot-mirrors/`, never `LEAP_RUN_CACHE_DIR`.
 pub(crate) fn existing_writable_snapshot(snapshot: &std::path::Path) -> Option<std::path::PathBuf> {
-    let mirror = snapshot_mirror_path(snapshot);
-    mirror.is_dir().then_some(mirror)
+    let key = blake3::hash(snapshot.as_os_str().as_encoded_bytes()).to_hex();
+    let mirrors = TrustedCacheDirs::for_subdir("snapshot-mirrors", Vec::new());
+    mirrors
+        .read_dirs
+        .into_iter()
+        .map(|root| root.join(&key[..32]))
+        .find(|mirror| mirror.is_dir())
 }
 
 /// A writable view of `snapshot`: returned directly when `snapshot` is already in this process's own writable cache
-/// and not an immutable bundled snapshot, or else mirrored via symlinks in `cache_dir()/snapshot-mirrors/` so sidecar
-/// files (`views/`, `parser-plan-*.bin`, `parsers-base-*.bin`, `module-visibility.bin`) never touch the distribution
-/// or a read-only base cache.
+/// and not an immutable bundled snapshot, or else mirrored via symlinks in `$HOME/.cache/leap/snapshot-mirrors/` so
+/// sidecar files (`views/`, `parser-plan-*.bin`, `parsers-base-*.bin`, `module-visibility.bin`) never touch the
+/// distribution. In isolated runs (`cache_base_dir().is_some()`), snapshots are never mirrored into the
+/// project-writable run cache; `snapshot` is returned directly and sidecars are read-only via
+/// [`TrustedCacheDirs::snapshot_sidecars`].
 pub(crate) fn writable_snapshot(snapshot: &std::path::Path, always_mirror: bool) -> std::io::Result<std::path::PathBuf> {
-    if !always_mirror && cache_base_dir().is_none() {
+    if cache_base_dir().is_some() {
         return Ok(snapshot.to_path_buf());
     }
-    let own = cache_dir();
-    if !always_mirror && snapshot.starts_with(std::fs::canonicalize(&own).unwrap_or(own)) {
+    if !always_mirror {
         return Ok(snapshot.to_path_buf());
     }
-    let mirror = snapshot_mirror_path(snapshot);
+    let mirror = snapshot_mirror_path_in(&cache_dir(), snapshot);
     if mirror.is_dir() {
         return Ok(mirror);
     }
@@ -7393,8 +7500,8 @@ mod run_cache_tests {
             std::fs::create_dir_all(home.join(dir)).unwrap();
         }
         std::fs::write(home.join("resolver/abc/plan.json"), "{}").unwrap();
+        std::fs::write(home.join("resolver/k.lease"), "").unwrap();
         std::fs::write(home.join("startup/k/image"), "image").unwrap();
-        std::fs::write(home.join("startup/k.lease"), "").unwrap();
         std::fs::write(home.join("image-hashes"), "").unwrap();
         std::fs::write(home.join("native/libraries/ab.so"), "").unwrap();
         std::fs::write(home.join("index/aa"), "{}").unwrap();
@@ -7414,13 +7521,23 @@ mod run_cache_tests {
         assert_eq!(left, ["run-cache", "run.lock"], "the workspace's state before the run");
         assert!(!dir.join("index").exists(), "a planted cache");
         assert_eq!(std::fs::read_link(dir.join("resolver/abc/plan.json")).unwrap(), home.join("resolver/abc/plan.json"));
-        assert_eq!(std::fs::read_link(dir.join("image-hashes")).unwrap(), home.join("image-hashes"));
         assert_eq!(std::fs::read_link(dir.join("native/libraries/ab.so")).unwrap(), home.join("native/libraries/ab.so"));
-        let lease = std::fs::symlink_metadata(dir.join("startup/k.lease")).unwrap();
+        let lease = std::fs::symlink_metadata(dir.join("resolver/k.lease")).unwrap();
         assert!(lease.is_file() && !lease.permissions().readonly(), "a lease is the run's own file");
-        for trusted in ["artifacts", "index", "snapshots", "native/precompiled", "native/toolchain", "native-slots"] {
+        for trusted in [
+            "artifacts", "index", "snapshots", "startup", "image-hashes",
+            "native/precompiled", "native/toolchain", "native-slots",
+        ] {
             assert!(!dir.join(trusted).exists(), "{trusted} linked into a run's cache");
         }
+        // TrustedCacheDirs never includes the run cache or returns a write dir in isolated runs.
+        let bundled = vec![root.join("bundled/startup")];
+        let isolated = super::TrustedCacheDirs::from_roots(Some(home.clone()), dir.clone(), "startup", bundled.clone());
+        assert_eq!(isolated.read_dirs, vec![home.join("startup"), root.join("bundled/startup")]);
+        assert!(isolated.write_dir.is_none());
+        let normal = super::TrustedCacheDirs::from_roots(None, home.clone(), "startup", bundled);
+        assert_eq!(normal.read_dirs, vec![home.join("startup"), root.join("bundled/startup")]);
+        assert_eq!(normal.write_dir, Some(home.join("startup")));
         // The run holds the workspace until it ends.
         let lock = std::fs::File::open(state.join("run.lock")).unwrap();
         assert!(lock.try_lock().is_err(), "another run in the workspace");
@@ -7619,31 +7736,35 @@ pub(crate) fn region_packs_off() -> bool {
     std::env::var_os("LEAP_NO_REGION_PACK").is_some() || cache_base_dir().is_some()
 }
 
-/// The startup cache directory of `key` (`startup/` in [`cache_dir`], named by the key's first 16 bytes), created and
-/// marked used now. A process reads and writes its startup caches while it starts, so [`prune_startup`] removes the
-/// directories that are not among the most recently used and that no process has used for a day. Processes prune
-/// concurrently: a directory or file another process removes in between is gone, a cache miss for whoever reads it,
-/// and the cache files are each written beside their place and renamed into it.
-pub(crate) fn startup_cache(key: &blake3::Hash) -> std::path::PathBuf {
-    let root = cache_dir().join("startup");
+/// Prepare and prune a writable startup-set directory `<root>/<hex(key)>` under a trusted writable `startup/` root
+/// ([`TrustedCacheDirs::startup`]). Multiple processes share the cache concurrently: a directory or file another
+/// process removes in between is gone, a cache miss for whoever reads it, and the cache files are each written beside
+/// their place and renamed into it.
+pub(crate) fn prepare_startup_cache_dir(root: &std::path::Path, key: &blake3::Hash) -> std::path::PathBuf {
     let dir = root.join(lean_rt::native::hex(&key.as_bytes()[..16]));
     let now = std::time::SystemTime::now();
-    take_startup_dir(&dir, now, writable);
-    prune_startup(&root, now).unwrap_or_else(|e| crate::build::output::cache_folder_error(&root, e));
+    match take_startup_dir(&dir, now, writable) {
+        // Its files are made again by the next process.
+        Err(e) if crate::build::output::is_full(&e) => crate::build::output::cache_failure(&dir, e),
+        Err(e) => crate::build::output::cache_folder_error(&dir, e),
+        Ok(()) => prune_startup(root, now).unwrap_or_else(|e| crate::build::output::cache_folder_error(root, e)),
+    }
     dir
 }
 
 /// Make the startup caches' directory `dir`, check with `writable` that files can be written in it, and mark it used
 /// `now`. A pruning process may remove an idle directory at any point before its use mark: then it is made again.
-fn take_startup_dir(dir: &std::path::Path, now: std::time::SystemTime, mut writable: impl FnMut(&std::path::Path) -> std::io::Result<bool>) {
+fn take_startup_dir(
+    dir: &std::path::Path, now: std::time::SystemTime, mut writable: impl FnMut(&std::path::Path) -> std::io::Result<bool>,
+) -> std::io::Result<()> {
     loop {
-        crate::build::output::create_cache_dir(dir);
+        std::fs::create_dir_all(dir)?;
         let taken = writable(dir)
             .and_then(|yes| if yes { Ok(()) } else { Err(std::io::ErrorKind::PermissionDenied.into()) })
             .and_then(|()| std::fs::File::open(dir)?.set_modified(now));
         match taken {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            r => return r.unwrap_or_else(|e| crate::build::output::cache_folder_error(dir, e)),
+            r => return r,
         }
     }
 }
@@ -7706,7 +7827,7 @@ mod startup_cache_tests {
                 return Err(std::io::ErrorKind::NotFound.into());
             }
             super::writable(dir)
-        });
+        }).unwrap();
         assert_eq!(probes, 2);
         assert_eq!(std::fs::metadata(&dir).unwrap().modified().unwrap(), now);
         std::fs::remove_dir(&dir).unwrap();
@@ -7946,7 +8067,8 @@ pub fn native_env(args: &[String]) {
     let path = runtime_search_path().expect("LEAP_TOOLCHAIN or LEAP_LEAN_PATH");
     let cache = cache_dir();
     crate::build::output::create_cache_dir(&cache);
-    let mut hashes = lean_rt::native::HashCache::open(cache.join("image-hashes"));
+    let (hashes_read, hashes_write) = trusted_cache_file("image-hashes");
+    let mut hashes = lean_rt::native::HashCache::open(&hashes_read, hashes_write);
     let key = toolchain_library_key(&path, &mut hashes, profile);
     let lib = if in_cache { cached_toolchain_library_path(&cache, &key) } else { bundled_toolchain_library_path(&key) };
     hashes.save();
@@ -8039,7 +8161,7 @@ pub(crate) fn run_main<C: Core>(e: &mut Elab<C>, args: &[String], app_path: &str
     let after_segments = meta.rt.io.take_observed_after_segments();
     meta.rt.io.clear_path_redirect();
     let code = result?;
-    std::fs::write(observed, serde_json::to_vec(&record).expect("observations as JSON")).expect("write the program's observations");
+    crate::build::output::write(observed, serde_json::to_vec(&record).expect("observations as JSON"));
     if let Some(path) = after_out
         && !after_segments.is_empty()
     {
@@ -8594,13 +8716,14 @@ fn toolchain_set() -> Option<std::rc::Rc<FxHashMap<String, DependencyImage>>> {
         }
         let is_modules: Vec<bool> = if complete {
             let key = set.key();
-            let cache_path = cache_dir()
-                .join("set-indices")
-                .join(format!("toolchain-is-module-{}.bin", crate::artifact::hex(&key)));
-            let cached = std::fs::read(&cache_path)
-                .ok()
-                .and_then(|bytes| bincode::deserialize::<Vec<bool>>(&bytes).ok())
-                .filter(|v| v.len() == set.modules.len());
+            let file_name = format!("toolchain-is-module-{}.bin", crate::artifact::hex(&key));
+            let set_indices = TrustedCacheDirs::for_subdir("set-indices", Vec::new());
+            let cached = set_indices.read_dirs.iter().find_map(|dir| {
+                std::fs::read(dir.join(&file_name))
+                    .ok()
+                    .and_then(|bytes| bincode::deserialize::<Vec<bool>>(&bytes).ok())
+                    .filter(|v| v.len() == set.modules.len())
+            });
             if let Some(flags) = cached {
                 flags
             } else {
@@ -8615,13 +8738,15 @@ fn toolchain_set() -> Option<std::rc::Rc<FxHashMap<String, DependencyImage>>> {
                         None
                     }
                 }).unwrap_or_else(|| set.module_data().into_iter().map(|d| d.is_module()).collect());
-                if let Some(parent) = cache_path.parent()
-                    && std::fs::create_dir_all(parent).is_ok()
-                    && let Ok(bytes) = bincode::serialize(&flags)
-                {
-                    let tmp = cache_path.with_extension(format!("bin.tmp.{}", leap_sys::fs::unique_name()));
-                    if std::fs::write(&tmp, &bytes).is_ok() {
-                        let _ = std::fs::rename(&tmp, &cache_path);
+                if let Some(write_dir) = &set_indices.write_dir {
+                    let cache_path = write_dir.join(&file_name);
+                    if std::fs::create_dir_all(write_dir).is_ok()
+                        && let Ok(bytes) = bincode::serialize(&flags)
+                    {
+                        let tmp = cache_path.with_extension(format!("bin.tmp.{}", leap_sys::fs::unique_name()));
+                        if std::fs::write(&tmp, &bytes).is_ok() {
+                            let _ = std::fs::rename(&tmp, &cache_path);
+                        }
                     }
                 }
                 flags

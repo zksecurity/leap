@@ -234,7 +234,8 @@ struct Pending {
 const MAX_OPEN_PREP_FILES: usize = 16;
 
 pub(crate) struct Store {
-    dir: std::path::PathBuf,
+    read_dirs: Vec<std::path::PathBuf>,
+    write_dir: Option<std::path::PathBuf>,
     fingerprint: [u8; 32],
     /// The loaded images.
     images: Vec<PreparedImage>,
@@ -335,17 +336,21 @@ impl Store {
         Some(r.begin)
     }
 
-    fn path(&self, i: u32) -> std::path::PathBuf {
+    fn file_name(&self, i: u32) -> String {
         let m = &self.images[i as usize];
         let mut h = blake3::Hasher::new();
         h.update(&self.fingerprint);
         h.update(m.name.as_bytes());
         h.update(&m.hash);
-        self.dir.join(format!("{}.prep", hex(&h.finalize().as_bytes()[..16])))
+        format!("{}.prep", hex(&h.finalize().as_bytes()[..16]))
     }
 
-    fn read(&self, i: u32) -> File {
-        std::fs::read(self.path(i)).ok().and_then(|b| File::decode(&b)).unwrap_or_default()
+    fn write_path(&self, i: u32) -> Option<std::path::PathBuf> {
+        self.write_dir.as_ref().map(|dir| dir.join(self.file_name(i)))
+    }
+
+    fn read_for_merge(&self, path: &std::path::Path) -> File {
+        std::fs::read(path).ok().and_then(|b| File::decode(&b)).unwrap_or_default()
     }
 
     fn loaded_with_key(&mut self, i: u32) -> (&mut Loaded, &[u8]) {
@@ -355,14 +360,17 @@ impl Store {
                     self.files[evict as usize] = None;
                 }
             }
-            let loaded = match std::fs::read(self.path(i)) {
-                Ok(raw) => {
+            let file_name = self.file_name(i);
+            let loaded = self
+                .read_dirs
+                .iter()
+                .find_map(|dir| std::fs::read(dir.join(&file_name)).ok())
+                .and_then(|raw| {
                     let images = &self.images;
                     let by_name = ensure_by_name(&mut self.by_name, images);
-                    Loaded::parse(raw, by_name, images).unwrap_or_else(Loaded::empty)
-                }
-                Err(_) => Loaded::empty(),
-            };
+                    Loaded::parse(raw, by_name, images)
+                })
+                .unwrap_or_else(Loaded::empty);
             self.files[i as usize] = Some(loaded);
             self.loaded_order.push_back(i);
         }
@@ -437,12 +445,20 @@ fn index_of<T: PartialEq>(table: &mut Vec<T>, x: T) -> u32 {
 }
 
 impl<H: Host> Rt<H> {
-    /// Keep prepared code in `dir` for the functions of `images`. Call after the host's registrations.
-    pub fn open_prepared(&mut self, dir: std::path::PathBuf, images: Vec<PreparedImage>) {
+    /// Keep prepared code in trusted `read_dirs` (and write newly prepared entries into `write_dir`, if any) for the
+    /// functions of `images`. Call after the host's registrations.
+    pub fn open_prepared(
+        &mut self,
+        read_dirs: Vec<std::path::PathBuf>,
+        write_dir: Option<std::path::PathBuf>,
+        images: Vec<PreparedImage>,
+    ) {
         if cfg!(feature = "rc-check") {
             return;
         }
-        let _ = std::fs::create_dir_all(&dir);
+        if let Some(dir) = &write_dir {
+            let _ = std::fs::create_dir_all(dir);
+        }
         let mut h = blake3::Hasher::new();
         h.update(env!("LEAP_PREPARED_SRC_HASH").as_bytes());
         for r in self.registrations() {
@@ -462,7 +478,7 @@ impl<H: Host> Rt<H> {
             }
         }
         self.prepared = Some(Box::new(Store {
-            dir, fingerprint: *h.finalize().as_bytes(), images, by_module,
+            read_dirs, write_dir, fingerprint: *h.finalize().as_bytes(), images, by_module,
             by_addr: Vec::new(), by_addr_seeded: false, ir_cursor: 0, by_name: None, name_buf: Vec::new(),
             files: (0..n).map(|_| None).collect(),
             loaded_order: std::collections::VecDeque::with_capacity(MAX_OPEN_PREP_FILES),
@@ -566,6 +582,9 @@ impl<H: Host> Rt<H> {
         if self.trace || self.profile.is_some() || self.learning.is_some() {
             return;
         }
+        if self.prepared.as_ref().is_none_or(|st| st.write_dir.is_none()) {
+            return;
+        }
         let Some(i) = self.prepared_image(f) else { return };
         let mut ops = p.ops.clone();
         let mut args = p.args.clone();
@@ -615,16 +634,20 @@ impl<H: Host> Rt<H> {
     /// Write the code prepared in this run to the store: each module's file gets this run's entries, its tables
     /// extended with their images and callees.
     pub fn save_prepared(&mut self) {
+        if self.prepared.as_ref().is_none_or(|st| st.write_dir.is_none()) {
+            return;
+        }
         let Some(mut pending) = self.prepared.as_mut().map(|st| std::mem::take(&mut st.pending)) else { return };
         for (i, new) in pending.drain() {
             let st = self.prepared.as_mut().unwrap();
+            let Some(path) = st.write_path(i) else { continue };
             // Processes finishing together merge into one file: each reads, merges and writes it holding its lock, so
             // that none drops what another added meanwhile.
-            let lock = std::fs::File::create(st.path(i).with_extension("lock")).ok();
+            let lock = std::fs::File::create(path.with_extension("lock")).ok();
             if let Some(l) = &lock {
                 let _ = l.lock();
             }
-            let mut file = st.read(i);
+            let mut file = st.read_for_merge(&path);
             // A file written for other versions of the images it depends on starts over; one this process has not loaded
             // keeps the entries of the processes that have.
             if !file.images.is_empty() {
@@ -664,7 +687,6 @@ impl<H: Host> Rt<H> {
             }
             file.entries = entries.into_iter().collect();
             file.entries.sort();
-            let path = st.path(i);
             let tmp = path.with_extension(format!("tmp{}", leap_sys::fs::unique_name()));
             let b = file.encode();
             if std::fs::write(&tmp, b).is_ok()
@@ -710,6 +732,7 @@ mod tests {
             mk_num(anon.clone(), 0),
             mk_num(anon.clone(), 42),
             mk_num(anon.clone(), u64::MAX),
+            mk_num(anon.clone(), 1 << 63),
             mk_str(mk_num(mk_str(mk_str(anon.clone(), "_private"), "Lean"), 0), "namespacesExt"),
             mk_str(mk_str(mk_str(mk_str(mk_str(mk_str(mk_str(mk_str(mk_str(anon, "A"), "B"), "C"), "D"), "E"), "F"), "G"), "H"), "I"),
         ];
