@@ -4,7 +4,7 @@
 # user of TAG gets it: TAG installed from GitHub by this checkout's install.sh into a HOME of its own, then a workspace
 # that requires the package at its tag vLEAN and imports its MODULE, built cold with every module of `@NAME`, then
 # its module changed and built again over the dependency set (as a user's next build does, which derives the set's
-# snapshot and startup caches), and NAME's modules packed (`leap cache pack
+# snapshot and startup caches), then built by stock Lean too (release/stock-build.sh), and NAME's modules packed (`leap cache pack
 # OUT/LEAN NAME`): FORMAT/manifests/KEY.json.zst and the packs it names under FORMAT/packs/, KEY the key `leap cache
 # key` names for NAME. NAME's manifest is the workspace's top one, which names what the build derived from the
 # dependency set: the set, and a pack of its kernel image and one of its snapshot. OUT/dependencies.tsv lists the other
@@ -92,6 +92,10 @@ for _ in 1 2; do
   (cd "$dir" && "$leap" build) >> "$log" 2>&1 ||
     { echo "release/cache-package.sh: the workspace's module did not build again over its set ($log)" >&2; exit 4; }
 done
+# Stock's builds beside leap's, which the pack records (leap 0.20 and older record none).
+if [ "$(printf '%s\n' "${tag##*-}" 0.20 | sort -V | tail -n 1)" != 0.20 ]; then
+  "$here/stock-build.sh" "$dir" "$name" >> "$log" 2>&1 || echo "release/cache-package.sh: stock Lean did not build $name: its archive records less of stock's builds ($log)" >&2
+fi
 mkdir -p "$out/$lean"
 (cd "$dir" && "$leap" cache pack "$out/$lean" "$name") >> "$log" 2>&1 || { echo "release/cache-package.sh: packing $name failed ($log)" >&2; exit 4; }
 grep -q "with the set's snapshot and kernel image" "$log" ||
