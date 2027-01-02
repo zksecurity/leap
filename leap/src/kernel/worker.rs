@@ -973,6 +973,9 @@ impl BuildKernel {
     /// Detach a worker right before process exit (`_exit`) after every verification verdict has been received:
     /// removes the owned trust journal if any and closes the input/control pipes so `kernel-worker` observes EOF
     /// and exits asynchronously without waiting for a synchronous `Quit` RPC or `waitpid`.
+    /// Close the worker connection without sending `Quit` or waiting for exit, removing the owned trust log first.
+    /// Call only after the worker has completed at least one synchronous request (for example `verify_module`) so
+    /// it has already opened the trust log and is blocked on reading the next request, where EOF triggers clean exit.
     pub fn detach_for_fast_exit(self) {
         self.detach(true);
     }
@@ -13962,7 +13965,10 @@ mod tests {
             .map(|d| d.join("leap-elab"))
             .find(|p| p.is_file())
             .unwrap_or_else(|| panic!("no leap-elab binary above {}", exe.display()));
-        let kernel = BuildKernel::start_bin(&bin).expect("start kernel worker");
+        let mut kernel = BuildKernel::start_bin(&bin).expect("start kernel worker");
+        // Complete one synchronous request so the worker has finished startup (opening its trust log)
+        // and is idle reading the next request, matching post-`verify_module` teardown in `driver.rs`.
+        kernel.register_module(0, "DetachTest").expect("register module before detach");
         let pid = kernel.worker_pid().expect("worker pid") as i32;
         let trust_log = kernel.trust_log_path().map(std::path::Path::to_path_buf);
         kernel.detach_for_fast_exit();
