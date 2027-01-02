@@ -323,7 +323,7 @@ fn resolve_location_lazy(images: &Images, region: u32, offset: u64) -> Option<Re
 }
 
 pub(super) const FLAT_ROW_BYTES: usize = 32;
-const DIRECTORY_FORMAT_VERSION: u32 = 5;
+const DIRECTORY_FORMAT_VERSION: u32 = 6;
 
 const BINDING_SHIFT: u32 = 29;
 const BINDING_PAYLOAD_MASK: u32 = (1u32 << BINDING_SHIFT) - 1;
@@ -632,9 +632,15 @@ struct Directory {
     exported: FxHashMap<u32, u32>,
     /// `@[export sym]` mappings `(symbol, fn_id)` from `0..modules.len()`, reused when extending a prefix.
     exports: Vec<(String, u32)>,
-    /// Function IDs whose binding is `BINDING_REGISTERED` (host overrides and runtime primitives), resolved eagerly
-    /// while all other rows decode lazily from the `mmap`ped `ir-rows` sidecar.
-    registered_ids: Vec<u32>,
+    /// `(fn_id, reg_idx)` for functions whose binding is `BINDING_REGISTERED`, where `reg_idx` indexes the
+    /// runtime's canonical sorted registration table (paired with `registrations_hash`), so warm starts install
+    /// all registered primitives and overrides without mapping deferred IR sections.
+    registered_bindings: Vec<(u32, u32)>,
+    /// Pre-resolved function IDs for `crate::calls::CALLS` (`UNRESOLVED` when absent), checked against packed
+    /// signatures by `Rt::resolve_calls` without mapping deferred IR sections.
+    calls: Vec<u32>,
+    /// Pre-resolved function IDs for the runtime's sorted `startup_fn_names` (`UNRESOLVED` when absent).
+    startup_fns: Vec<u32>,
     /// Unconditional cross-module duplicate IR declaration or `@[export]` symbol pairs `(a, b)` in `0..modules.len()`.
     ir_dup_collisions: Vec<(u32, u32)>,
     /// Unconditional cross-module `(provider_mod, consumer_mod)` pairs from `@[extern]`->`@[export]` and `[init]` links.
@@ -649,7 +655,9 @@ pub(super) struct PrefixRestore {
     slots_bytes: &'static [u8],
     slots_id_mask: u32,
     signatures: &'static [u8],
-    registered_ids: Vec<u32>,
+    registered_bindings: Vec<(u32, u32)>,
+    calls: Vec<u32>,
+    startup_fns: Vec<u32>,
     pub(super) exports: Vec<(String, u32)>,
     pub(super) ir_dup_collisions: Vec<(u32, u32)>,
     pub(super) extern_links: Vec<(u32, u32)>,
@@ -664,7 +672,7 @@ struct Base<'a> {
     slots: &'a [u8],
     slots_id_mask: u32,
     signatures: &'a [u8],
-    registered_ids: &'a [u32],
+    registered_bindings: &'a [(u32, u32)],
 }
 
 impl PrefixRestore {
@@ -676,7 +684,7 @@ impl PrefixRestore {
             slots: self.slots_bytes,
             slots_id_mask: self.slots_id_mask,
             signatures: self.signatures,
-            registered_ids: &self.registered_ids,
+            registered_bindings: &self.registered_bindings,
         }
     }
 
@@ -702,7 +710,7 @@ struct Parts<'a> {
     slots: Bytes,
     slots_id_mask: u32,
     signatures: &'static [u8],
-    registered_ids: &'a [u32],
+    registered_bindings: &'a [(u32, u32)],
 }
 
 /// A directory this process links and has not published: the restored prefix's functions and those the imports add,
@@ -715,7 +723,7 @@ pub(super) struct Private {
     slots: std::sync::Arc<[u8]>,
     slots_id_mask: u32,
     signatures: &'static [u8],
-    registered_ids: Vec<u32>,
+    registered_bindings: Vec<(u32, u32)>,
 }
 
 impl Private {
@@ -727,7 +735,7 @@ impl Private {
             slots: &self.slots,
             slots_id_mask: self.slots_id_mask,
             signatures: self.signatures,
-            registered_ids: &self.registered_ids,
+            registered_bindings: &self.registered_bindings,
         }
     }
 }
@@ -740,18 +748,17 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    pub(super) fn no_first_order(&self) -> bool {
+        self.no_first_order
+    }
+
     pub(super) fn new<H: Host>(rt: &Rt<H>, images: &Images, first: &[bool]) -> Option<Self> {
         if !rt.fns.is_empty() { return None; }
         let (path, identity) = images.registration_cache.as_ref()?;
         let marked: Vec<u8> = (0..images.modules().len()).map(|i| first.get(i).copied().unwrap_or(false) as u8).collect();
         let no_first_order = marked.iter().all(|&b| b == 0);
-        let mut rh = blake3::Hasher::new();
-        rh.update(&[u8::from(no_first_order)]);
-        for r in rt.registrations() {
-            rh.update(&(r.len() as u64).to_le_bytes());
-            rh.update(r.as_bytes());
-        }
-        let registrations_hash = *rh.finalize().as_bytes();
+        let (reg_table, _) = rt.registration_table(no_first_order);
+        let registrations_hash = reg_table.hash;
         let mut h = blake3::Hasher::new();
         h.update(identity.as_bytes());
         // The images whose IR registers first decide which declaration a shared name's function is.
@@ -781,7 +788,7 @@ impl Cache {
             }
             let Ok(dir) = bincode::deserialize::<Directory>(payload) else { continue };
             drop(data);
-            if Self::apply_directory(rt, im, dir, &cand, false)?.is_some() {
+            if self.apply_directory(rt, im, dir, &cand, false)?.is_some() {
                 return Ok(true);
             }
         }
@@ -894,13 +901,15 @@ impl Cache {
     /// set (e.g. toolchain -> toolchain + deps) touches zero IR pages of modules `0..p`.
     pub(super) fn restore_prefix<H: Host>(&self, rt: &mut Rt<H>, im: &Images) -> Result<Option<PrefixRestore>, Error> {
         let Some((_, cand_path, dir)) = self.find_best_prefix_candidate(im) else { return Ok(None) };
-        Self::apply_directory(rt, im, dir, &cand_path, true)
+        self.apply_directory(rt, im, dir, &cand_path, true)
     }
 
     fn apply_directory<H: Host>(
-        rt: &mut Rt<H>, im: &Images, dir: Directory, dir_path: &std::path::Path, need_prefix: bool,
+        &self, rt: &mut Rt<H>, im: &Images, dir: Directory, dir_path: &std::path::Path, need_prefix: bool,
     ) -> Result<Option<PrefixRestore>, Error> {
-        if dir.version != DIRECTORY_FORMAT_VERSION { return Ok(None); }
+        if dir.version != DIRECTORY_FORMAT_VERSION || dir.registrations_hash != self.registrations_hash {
+            return Ok(None);
+        }
         let n = dir.row_count as usize;
         if dir.rows_file.1 != (n as u64) * (FLAT_ROW_BYTES as u64)
             || dir.hashes_file.1 != (n as u64) * 8
@@ -912,11 +921,23 @@ impl Cache {
         if !slots_len.is_power_of_two() || slots_len <= n {
             return Ok(None);
         }
+        let (reg_entries, startup_names_owned): (Vec<(Kind<H>, bool)>, Vec<Box<str>>) = {
+            let (reg_table, startup_names) = rt.registration_table(self.no_first_order);
+            if reg_table.hash != self.registrations_hash {
+                return Ok(None);
+            }
+            (reg_table.entries, startup_names.into_iter().map(Box::<str>::from).collect())
+        };
         let valid = |id: &u32| (*id as usize) < n;
-        if dir.init_order.iter().any(|id| !valid(id))
+        let valid_opt = |id: &u32| *id == crate::interp::UNRESOLVED || (*id as usize) < n;
+        if dir.calls.len() != crate::calls::CALLS.len()
+            || dir.startup_fns.len() != startup_names_owned.len()
+            || dir.init_order.iter().any(|id| !valid(id))
             || dir.inits.iter().chain(&dir.reduced).chain(&dir.exported).any(|(a, b)| !valid(a) || !valid(b))
             || dir.exports.iter().any(|(_, id)| !valid(id))
-            || dir.registered_ids.iter().any(|id| !valid(id))
+            || dir.registered_bindings.iter().any(|&(id, reg)| (id as usize) >= n || (reg as usize) >= reg_entries.len())
+            || dir.calls.iter().any(|id| !valid_opt(id))
+            || dir.startup_fns.iter().any(|id| !valid_opt(id))
             || dir.ir_dup_collisions.iter().chain(&dir.extern_links).any(|&(a, b)| (a as usize) >= dir.modules.len() || (b as usize) >= dir.modules.len())
         {
             return Ok(None);
@@ -939,9 +960,9 @@ impl Cache {
             slots: Bytes::Mapped(slots_bytes),
             slots_id_mask: dir.slots_file.2,
             signatures,
-            registered_ids: &dir.registered_ids,
+            registered_bindings: &dir.registered_bindings,
         };
-        if !Self::install(rt, im, parts) {
+        if !Self::install(rt, im, parts, &reg_entries) {
             return Ok(None);
         }
         rt.inits = dir.inits;
@@ -949,9 +970,38 @@ impl Cache {
         rt.init_origins = dir.init_origins;
         rt.reduced_original = dir.reduced;
         rt.exported_original = dir.exported;
-        rt.export_symbols = std::sync::Arc::new(dir.exports.iter().cloned().collect());
-        rt.ir_dup_collisions = dir.ir_dup_collisions.clone();
-        rt.extern_links = dir.extern_links.clone();
+        let (exports_map, prefix_exports) = if need_prefix {
+            (dir.exports.iter().cloned().collect(), dir.exports)
+        } else {
+            (dir.exports.into_iter().collect(), Vec::new())
+        };
+        rt.export_symbols = std::sync::Arc::new(exports_map);
+        let (prefix_calls, cached_calls) = if need_prefix {
+            (dir.calls, None)
+        } else {
+            (Vec::new(), Some(std::sync::Arc::<[u32]>::from(dir.calls)))
+        };
+        rt.cached_calls = cached_calls;
+        let prefix_startup_fns = if need_prefix {
+            rt.cached_startup_fns = std::sync::Arc::new(FxHashMap::default());
+            dir.startup_fns
+        } else {
+            let mut map = FxHashMap::with_capacity_and_hasher(startup_names_owned.len(), Default::default());
+            for (name, id) in startup_names_owned.into_iter().zip(dir.startup_fns) {
+                map.insert(name, (id != crate::interp::UNRESOLVED).then_some(id));
+            }
+            rt.cached_startup_fns = std::sync::Arc::new(map);
+            Vec::new()
+        };
+        let (prefix_dups, prefix_links) = if need_prefix {
+            rt.ir_dup_collisions = dir.ir_dup_collisions.clone();
+            rt.extern_links = dir.extern_links.clone();
+            (dir.ir_dup_collisions, dir.extern_links)
+        } else {
+            rt.ir_dup_collisions = dir.ir_dup_collisions;
+            rt.extern_links = dir.extern_links;
+            (Vec::new(), Vec::new())
+        };
         Ok(Some(PrefixRestore {
             modules: dir.modules.len(),
             fns: n,
@@ -960,26 +1010,23 @@ impl Cache {
             slots_bytes,
             slots_id_mask: dir.slots_file.2,
             signatures,
-            registered_ids: if need_prefix { dir.registered_ids } else { Vec::new() },
-            exports: if need_prefix { dir.exports } else { Vec::new() },
-            ir_dup_collisions: if need_prefix { dir.ir_dup_collisions } else { Vec::new() },
-            extern_links: if need_prefix { dir.extern_links } else { Vec::new() },
+            registered_bindings: if need_prefix { dir.registered_bindings } else { Vec::new() },
+            calls: prefix_calls,
+            startup_fns: prefix_startup_fns,
+            exports: prefix_exports,
+            ir_dup_collisions: prefix_dups,
+            extern_links: prefix_links,
         }))
     }
 
-    /// Install the directory of `parts` over `rt`, validating its registered functions' names first: false, with `rt`
-    /// untouched, when one is not a name.
-    fn install<H: Host>(rt: &mut Rt<H>, im: &Images, parts: Parts<'_>) -> bool {
+    /// Install the directory of `parts` over `rt`, resolving registered primitives and overrides from the runtime's
+    /// canonical `reg_entries` without mapping any deferred IR section.
+    fn install<H: Host>(rt: &mut Rt<H>, im: &Images, parts: Parts<'_>, reg_entries: &[(Kind<H>, bool)]) -> bool {
         let n = parts.rows.len() / FLAT_ROW_BYTES;
-        let mut registered = FxHashMap::with_capacity_and_hasher(parts.registered_ids.len(), Default::default());
-        for &id in parts.registered_ids {
-            let base = (id as usize) * FLAT_ROW_BYTES;
-            let chunk = &parts.rows[base..base + FLAT_ROW_BYTES];
-            let name_region = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-            let name_offset = u64::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14], chunk[15]]);
-            let Some(raw_name) = resolve_location_lazy(im, name_region, name_offset) else { return false };
-            let Ok(name) = raw_name.downcast::<crate::views::Name>() else { return false };
-            registered.insert(id, rt.registered_kind(name));
+        let mut registered = FxHashMap::with_capacity_and_hasher(parts.registered_bindings.len(), Default::default());
+        for &(id, reg_idx) in parts.registered_bindings {
+            let Some(entry) = reg_entries.get(reg_idx as usize) else { return false };
+            registered.insert(id, entry.clone());
         }
         // The process registers a signatures mapping once: another install of the same mapping reuses its table.
         let sig_table = crate::ir::register_packed_signatures(parts.signatures);
@@ -1002,12 +1049,12 @@ impl Cache {
     pub(super) fn save_and_map<H: Host>(
         &self, rt: &mut Rt<H>, im: &Images, prefix: Option<&PrefixRestore>, exports: Vec<(String, u32)>,
     ) -> Result<bool, Error> {
-        let dir = self.save(rt, im, prefix.map(PrefixRestore::base), exports)?;
+        let dir = self.save(rt, im, prefix.map(PrefixRestore::base), prefix, exports)?;
         if let Some(p) = prefix {
             p.release_hashes();
         }
         let Some(dir) = dir else { return Ok(false) };
-        let mapped = Self::apply_directory(rt, im, dir, &self.path, false)?.is_some();
+        let mapped = self.apply_directory(rt, im, dir, &self.path, false)?.is_some();
         if mapped && let Some(p) = prefix {
             p.release_all_pages();
         }
@@ -1046,14 +1093,14 @@ impl Cache {
         hashes.extend_from_slice(prefix_hashes);
         hashes.extend_from_slice(&new_hash_bytes);
         drop(new_hash_bytes);
-        let mut registered_ids = base.map_or_else(Vec::new, |b| b.registered_ids.to_vec());
-        let mut registered = FxHashMap::with_capacity_and_hasher(registered_ids.len() + scanned.registered.len(), Default::default());
-        for &id in &registered_ids {
-            let name = rt.fns.imported_name(id as usize);
-            registered.insert(id, rt.registered_kind(name));
+        let mut registered_bindings = base.map_or_else(Vec::new, |b| b.registered_bindings.to_vec());
+        let reg_entries = rt.registration_table(self.no_first_order).0.entries;
+        let mut registered = FxHashMap::with_capacity_and_hasher(registered_bindings.len() + scanned.registered.len(), Default::default());
+        for &(id, reg_idx) in &registered_bindings {
+            registered.insert(id, reg_entries[reg_idx as usize].clone());
         }
-        for (id, kind, host) in scanned.registered {
-            registered_ids.push(id);
+        for (id, kind, host, reg_idx) in scanned.registered {
+            registered_bindings.push((id, reg_idx));
             registered.insert(id, (kind, host));
         }
         let rows: std::sync::Arc<[u8]> = rows.into();
@@ -1071,7 +1118,7 @@ impl Cache {
         for (id, imp) in scanned.exports {
             rt.export(id, imp);
         }
-        Ok(Some(Private { fns: n, rows, hashes, slots, slots_id_mask, signatures, registered_ids }))
+        Ok(Some(Private { fns: n, rows, hashes, slots, slots_id_mask, signatures, registered_bindings }))
     }
 
     /// Publish the directory `private` linked, with the changes `rt` made to its functions, and install it over `rt`:
@@ -1080,11 +1127,15 @@ impl Cache {
         &self, rt: &mut Rt<H>, im: &Images, prefix: Option<&PrefixRestore>, private: Private, exports: Vec<(String, u32)>,
     ) -> Result<(), Error> {
         debug_assert!(rt.fns.added_slice().is_empty());
-        let dir = self.save(rt, im, Some(private.base()), exports)?;
+        let dir = self.save(rt, im, Some(private.base()), prefix, exports)?;
         // The private directory holds the prefix's parts: its mappings are unused.
         if let Some(p) = prefix {
             p.release_all_pages();
         }
+        let (reg_entries, startup_names_owned): (Vec<(Kind<H>, bool)>, Vec<Box<str>>) = {
+            let (reg_table, startup_names) = rt.registration_table(self.no_first_order);
+            (reg_table.entries, startup_names.into_iter().map(Box::<str>::from).collect())
+        };
         if let Some(dir) = dir {
             debug_assert_eq!(dir.signatures.1, private.signatures.len() as u64);
             let rows = map_readonly_file(&sidecar_path_beside(&self.path, "ir-rows", &dir.rows_file.0), dir.rows_file.1, true)?;
@@ -1095,29 +1146,35 @@ impl Cache {
                     slots: Bytes::Mapped(slots),
                     slots_id_mask: dir.slots_file.2,
                     signatures: private.signatures,
-                    registered_ids: &dir.registered_ids,
+                    registered_bindings: &dir.registered_bindings,
                 };
-                if Self::install(rt, im, parts) {
+                if Self::install(rt, im, parts, &reg_entries) {
+                    rt.cached_calls = Some(std::sync::Arc::from(dir.calls));
+                    let mut map = FxHashMap::with_capacity_and_hasher(startup_names_owned.len(), Default::default());
+                    for (name, id) in startup_names_owned.into_iter().zip(dir.startup_fns) {
+                        map.insert(name, (id != crate::interp::UNRESOLVED).then_some(id));
+                    }
+                    rt.cached_startup_fns = std::sync::Arc::new(map);
                     return Ok(());
                 }
             }
         }
-        let (rows, registered_ids) = patch_rows(rt, &private.rows, private.registered_ids)?;
+        let (rows, registered_bindings) = patch_rows(rt, &private.rows, private.registered_bindings, self.no_first_order)?;
         let parts = Parts {
             rows: Bytes::Own(rows.into()),
             slots: Bytes::Own(private.slots),
             slots_id_mask: private.slots_id_mask,
             signatures: private.signatures,
-            registered_ids: &registered_ids,
+            registered_bindings: &registered_bindings,
         };
-        if !Self::install(rt, im, parts) {
-            return Err(Error::Format("linked IR function name is not a name".into()));
+        if !Self::install(rt, im, parts, &reg_entries) {
+            return Err(Error::Format("linked IR registration index out of bounds".into()));
         }
         Ok(())
     }
 
     fn save<H: Host>(
-        &self, rt: &Rt<H>, im: &Images, base: Option<Base<'_>>, exports: Vec<(String, u32)>,
+        &self, rt: &Rt<H>, im: &Images, base: Option<Base<'_>>, prefix: Option<&PrefixRestore>, exports: Vec<(String, u32)>,
     ) -> Result<Option<Directory>, Error> {
         let prefix_fns = base.map_or(0, |b| b.fns);
         debug_assert_eq!(rt.fns.imported_len(), prefix_fns);
@@ -1131,15 +1188,19 @@ impl Cache {
         let mut new_rows_bytes = Vec::with_capacity(added.len() * FLAT_ROW_BYTES);
         let mut new_hashes = Vec::with_capacity(added.len());
         let mut new_hashes_bytes = Vec::with_capacity(added.len() * 8);
-        let mut added_registered_ids = Vec::new();
+        let mut added_registered_bindings = Vec::new();
+        let (reg_table, startup_names) = rt.registration_table(self.no_first_order);
         if !added.is_empty() {
+            let registry = rt.registry();
             let sig_base = prefix_sig.len();
             let regions = Regions::new(im);
             for (offset, f) in added.iter().enumerate() {
                 let id = prefix_fns + offset;
                 let (binding, is_registered) = encode_binding(&f.kind);
                 if is_registered {
-                    added_registered_ids.push(id as u32);
+                    let (_, _, reg_key) = registry.kind_with_key(f.name());
+                    let (tag, key) = reg_key.expect("registered imported function has a matching registration");
+                    added_registered_bindings.push((id as u32, reg_table.index_of(tag, key)));
                 }
                 let Some(head) = f.head.as_ref() else {
                     return Err(Error::Format("imported IR function missing head".into()));
@@ -1159,7 +1220,7 @@ impl Cache {
             return Ok(None);
         };
         drop(new_packed);
-        let mut registered_ids = base.map_or_else(Vec::new, |b| b.registered_ids.to_vec());
+        let mut registered_bindings = base.map_or_else(Vec::new, |b| b.registered_bindings.to_vec());
         let rows_file = if rt.fns.changed_is_empty() {
             let Some(file) = write_sidecar_parts(&self.path, "ir-rows", &[prefix_rows, &new_rows_bytes])? else {
                 return Ok(None);
@@ -1167,14 +1228,14 @@ impl Cache {
             file
         } else {
             let patched_prefix;
-            (patched_prefix, registered_ids) = patch_rows(rt, prefix_rows, registered_ids)?;
+            (patched_prefix, registered_bindings) = patch_rows(rt, prefix_rows, registered_bindings, self.no_first_order)?;
             let Some(file) = write_sidecar_parts(&self.path, "ir-rows", &[&patched_prefix, &new_rows_bytes])? else {
                 return Ok(None);
             };
             file
         };
         drop(new_rows_bytes);
-        registered_ids.extend(added_registered_ids);
+        registered_bindings.extend(added_registered_bindings);
         let Some(hashes_file) = write_sidecar_parts(&self.path, "ir-hashes", &[prefix_hashes, &new_hashes_bytes])? else {
             return Ok(None);
         };
@@ -1189,6 +1250,18 @@ impl Cache {
         };
         drop(new_hashes_bytes);
         drop(new_hashes);
+        let calls: Vec<u32> = crate::calls::CALLS.iter().enumerate().map(|(i, &(name, _))| {
+            if let Some(p) = prefix && let Some(&f) = p.calls.get(i) && f != crate::interp::UNRESOLVED {
+                return f;
+            }
+            rt.find_str(name).unwrap_or(crate::interp::UNRESOLVED)
+        }).collect();
+        let startup_fns: Vec<u32> = startup_names.iter().enumerate().map(|(i, &name)| {
+            if let Some(p) = prefix && let Some(&f) = p.startup_fns.get(i) && f != crate::interp::UNRESOLVED {
+                return f;
+            }
+            rt.find_str(name).unwrap_or(crate::interp::UNRESOLVED)
+        }).collect();
         let modules: Vec<[u8; 32]> = im.modules().iter().map(|m| m.ir_fingerprint()).collect();
         let dir = Directory {
             version: DIRECTORY_FORMAT_VERSION,
@@ -1205,7 +1278,9 @@ impl Cache {
             reduced: rt.reduced_original.clone(),
             exported: rt.exported_original.clone(),
             exports,
-            registered_ids,
+            registered_bindings,
+            calls,
+            startup_fns,
             ir_dup_collisions: rt.ir_dup_collisions.clone(),
             extern_links: rt.extern_links.clone(),
         };
@@ -1231,11 +1306,14 @@ impl Cache {
     }
 }
 
-/// `rows` with the bindings of the functions `rt` changed patched in, and `registered_ids`, sorted, with those whose
-/// binding turned registered or not.
-fn patch_rows<H: Host>(rt: &Rt<H>, rows: &[u8], mut registered_ids: Vec<u32>) -> Result<(Vec<u8>, Vec<u32>), Error> {
+/// `rows` with the bindings of the functions `rt` changed patched in, and `registered_bindings`, sorted by function
+/// ID, with those whose binding turned registered or not.
+fn patch_rows<H: Host>(
+    rt: &Rt<H>, rows: &[u8], mut registered_bindings: Vec<(u32, u32)>, no_first_order: bool,
+) -> Result<(Vec<u8>, Vec<(u32, u32)>), Error> {
     let mut patched = rows.to_vec();
     let mut registered_dirty = false;
+    let mut reg_table_cache: Option<crate::interp::RegistrationTable<'_, H>> = None;
     for (id, f) in rt.fns.changed_iter() {
         if f.head.is_none() {
             return Err(Error::Format("imported IR function missing head".into()));
@@ -1246,20 +1324,23 @@ fn patch_rows<H: Host>(rt: &Rt<H>, rows: &[u8], mut registered_ids: Vec<u32>) ->
         let was_registered = (old_binding & !BINDING_PAYLOAD_MASK) == BINDING_REGISTERED;
         patched[off..off + 4].copy_from_slice(&binding.to_le_bytes());
         if was_registered && !is_registered {
-            if let Some(pos) = registered_ids.iter().position(|&r| r == id) {
-                registered_ids.swap_remove(pos);
+            if let Some(pos) = registered_bindings.iter().position(|&(r, _)| r == id) {
+                registered_bindings.swap_remove(pos);
                 registered_dirty = true;
             }
         } else if !was_registered && is_registered {
-            registered_ids.push(id);
+            let table = reg_table_cache.get_or_insert_with(|| rt.registration_table(no_first_order).0);
+            let (_, _, reg_key) = rt.registry().kind_with_key(f.name());
+            let (tag, key) = reg_key.expect("registered changed function has a matching registration");
+            registered_bindings.push((id, table.index_of(tag, key)));
             registered_dirty = true;
         }
     }
     if registered_dirty {
-        registered_ids.sort_unstable();
-        registered_ids.dedup();
+        registered_bindings.sort_unstable_by_key(|&(id, _)| id);
+        registered_bindings.dedup_by_key(|&mut (id, _)| id);
     }
-    Ok((patched, registered_ids))
+    Ok((patched, registered_bindings))
 }
 
 /// A content-addressed sidecar file `<prefix>-<hash>.bin` beside `dir_path`.
@@ -1367,7 +1448,9 @@ mod tests {
             reduced: FxHashMap::default(),
             exported: FxHashMap::default(),
             exports: Vec::new(),
-            registered_ids: Vec::new(),
+            registered_bindings: Vec::new(),
+            calls: vec![crate::interp::UNRESOLVED; crate::calls::CALLS.len()],
+            startup_fns: Vec::new(),
             ir_dup_collisions: Vec::new(),
             extern_links: Vec::new(),
         }
@@ -1632,7 +1715,9 @@ mod tests {
         assert_eq!(d_ext.hashes_file, d_fresh.hashes_file);
         assert_eq!(d_ext.slots_file, d_fresh.slots_file);
         assert_eq!(d_ext.signatures, d_fresh.signatures);
-        assert_eq!(d_ext.registered_ids, d_fresh.registered_ids);
+        assert_eq!(d_ext.registered_bindings, d_fresh.registered_bindings);
+        assert_eq!(d_ext.calls, d_fresh.calls);
+        assert_eq!(d_ext.startup_fns, d_fresh.startup_fns);
         assert_eq!(d_ext.reduced, d_fresh.reduced);
         assert_eq!(d_ext.exported, d_fresh.exported);
 
@@ -1673,7 +1758,9 @@ mod tests {
         assert_eq!(d_borrowed.hashes_file, d_prefix.hashes_file);
         assert_eq!(d_borrowed.slots_file, d_prefix.slots_file);
         assert_eq!(d_borrowed.signatures, d_prefix.signatures);
-        assert_eq!(d_borrowed.registered_ids, d_prefix.registered_ids);
+        assert_eq!(d_borrowed.registered_bindings, d_prefix.registered_bindings);
+        assert_eq!(d_borrowed.calls, d_prefix.calls);
+        assert_eq!(d_borrowed.startup_fns, d_prefix.startup_fns);
 
         // 7. Verify `!mapped` fallback when target directory is missing during `save_and_map`.
         let vanished_dir = dir.join("vanished");
@@ -1924,7 +2011,9 @@ mod tests {
         let (d_cold, d_ext) = (read_dir_record(&dir.join("cold/ir-functions.bin")), read_dir_record(&dir.join("ext/ir-functions.bin")));
         assert_eq!((d_cold.rows_file, d_cold.hashes_file, d_cold.slots_file, d_cold.signatures),
             (d_ext.rows_file, d_ext.hashes_file, d_ext.slots_file, d_ext.signatures));
-        assert_eq!(d_cold.registered_ids, d_ext.registered_ids);
+        assert_eq!(d_cold.registered_bindings, d_ext.registered_bindings);
+        assert_eq!(d_cold.calls, d_ext.calls);
+        assert_eq!(d_cold.startup_fns, d_ext.startup_fns);
 
         // What the fixture links: duplicates go to their first declaration, `_redArg` variants of replaced functions
         // expand to them, externs alias their `@[export]` implementations (an earlier module's too), and the
@@ -2007,6 +2096,63 @@ mod tests {
         assert!(dir.join("load/ir-functions.bin").exists());
         let (hit, _) = super::super::load(NoHost, im.clone(), &[], fixture_setup).unwrap();
         assert_eq!(startup_state(&miss), startup_state(&hit));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A warm directory restore + `resolve_calls` + preloaded `find_str` + `call_objs` on a registered primitive
+    /// maps zero deferred IR sections, and corrupt registration/call tables in the cache file are rejected.
+    #[test]
+    fn warm_restore_and_startup_lookups_map_zero_deferred_ir() {
+        let dir = std::env::temp_dir().join(format!("leap-rt-zero-ir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let regions = fixture_regions(&dir, 0x6000_0000, false);
+        let cache = dir.join("warm");
+        let setup_with_preload = |rt: &mut Rt<NoHost>| {
+            fixture_setup(rt);
+            rt.preload_fn_name("Test.Foo");
+            rt.preload_fn_name("Test.Baz");
+            rt.preload_fn_name("Test.HostExt");
+            rt.preload_fn_name("Test.NotPresent");
+        };
+        let im_cold = fixture_images(&regions, &cache, &[]);
+        let (cold, _) = super::super::load(NoHost, im_cold, &[], setup_with_preload).unwrap();
+        let expected_baz = cold.find_str("Test.Baz").expect("Test.Baz");
+        let expected_foo = cold.find_str("Test.Foo").expect("Test.Foo");
+        let expected_host = cold.find_str("Test.HostExt").expect("Test.HostExt");
+
+        // Warm load over deferred IR regions must map 0 IR sections during restore, resolve_calls,
+        // preloaded find_str lookups, and call_objs on a registered primitive.
+        let owned_specs: Vec<(String, Region, [u8; 32])> = regions.iter().enumerate()
+            .map(|(i, &r)| (format!("Mod{i}"), r, *blake3::hash(format!("olean-{i}").as_bytes()).as_bytes())).collect();
+        let specs: Vec<(&str, Region, [u8; 32])> = owned_specs.iter().map(|(n, r, f)| (n.as_str(), *r, *f)).collect();
+        let mut im_warm = Images::from_test_deferred_ir_regions(&specs);
+        let identity = blake3::hash(format!("id-{}", regions.len()).as_bytes());
+        im_warm.registration_cache = Some((cache.join("ir-functions.bin"), identity));
+        assert_eq!(im_warm.mapped_ir_count(), 0);
+        let (mut warm, im_warm) = super::super::load(NoHost, im_warm, &[], setup_with_preload).unwrap();
+        assert_eq!(im_warm.mapped_ir_count(), 0, "warm restore must map 0 deferred IR modules");
+        warm.resolve_calls().unwrap();
+        assert_eq!(im_warm.mapped_ir_count(), 0, "resolve_calls must map 0 deferred IR modules");
+        assert_eq!(warm.find_str("Test.Foo"), Some(expected_foo));
+        assert_eq!(warm.find_str("Test.Baz"), Some(expected_baz));
+        assert_eq!(warm.find_str("Test.HostExt"), Some(expected_host));
+        assert_eq!(warm.find_str("Test.NotPresent"), None);
+        assert_eq!(im_warm.mapped_ir_count(), 0, "preloaded find_str must map 0 deferred IR modules");
+        let out = warm.call_objs(expected_baz, vec![crate::obj::Obj::scalar(0)]).unwrap();
+        assert_eq!(out.borrow().word(), crate::obj::bx(0) as u64);
+        assert_eq!(im_warm.mapped_ir_count(), 0, "call_objs on registered primitive must map 0 deferred IR modules");
+
+        // Tampering with an out-of-bounds registration index causes restore to reject the file.
+        let dir_path = cache.join("ir-functions.bin");
+        let mut bad = read_dir_record(&dir_path);
+        bad.registered_bindings.push((0, 99999));
+        let mut rt_bad = Rt::new(NoHost);
+        crate::prims::register(&mut rt_bad);
+        setup_with_preload(&mut rt_bad);
+        let c_bad = Cache::new(&rt_bad, &im_warm, &[false; 3]).unwrap();
+        write_dir_record(&dir_path, c_bad.key, &bad);
+        assert!(!c_bad.restore(&mut rt_bad, &im_warm).unwrap(), "out-of-bounds reg_idx must be rejected");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

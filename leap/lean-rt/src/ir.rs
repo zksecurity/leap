@@ -356,7 +356,7 @@ pub(crate) fn packed_extern_symbols(mut record: &[u8]) -> impl Iterator<Item = &
 const TYS: [Ty; 14] = [Ty::Float, Ty::U8, Ty::U16, Ty::U32, Ty::U64, Ty::USize, Ty::Erased, Ty::Object, Ty::TObject,
     Ty::Float32, Ty::Struct, Ty::Union, Ty::Tagged, Ty::Void];
 
-fn ty_code(t: Ty) -> u8 {
+pub(crate) fn ty_code(t: Ty) -> u8 {
     TYS.iter().position(|&u| u == t).expect("an IR type") as u8
 }
 

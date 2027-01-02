@@ -22,6 +22,10 @@ pub(super) struct Functions {
 }
 
 impl Functions {
+    pub(super) fn preload_names<C: Core>(rt: &mut Rt<H<C>>) {
+        rt.preload_fn_name(&format!("Lean.getConstInfo._at_.{GRIND}.classifyResultType.spec_0"));
+    }
+
     pub(super) fn resolve<C: Core>(rt: &mut Rt<H<C>>) -> Self {
         let id = super::super::fun(rt, &format!("Lean.getConstInfo._at_.{GRIND}.classifyResultType.spec_0"));
         Self { const_info: rt.typed_fn(id) }

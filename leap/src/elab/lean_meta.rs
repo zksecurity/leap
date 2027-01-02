@@ -3299,6 +3299,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         parser::register(rt);
         parser_ext::register(rt);
         trie::register(rt);
+        preload_startup_fn_names(rt);
     };
     match shared {
         Some(shared) => lean_rt::load::load_shared(host, images, shared, setup),
@@ -3314,6 +3315,72 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         }
             .unwrap_or_else(|e| panic!("loading the meta layer: {e}")),
     }
+}
+
+/// Register every Lean function name that `Meta::from_images_with_initialization` resolves by string at startup
+/// so `ir-functions.bin` stores their IDs and warm starts map zero deferred IR sections before `run_inits`.
+fn preload_startup_fn_names<C: Core>(rt: &mut Rt<MetaHost<C>>) {
+    for c in ["bvar", "fvar", "mvar", "sort", "const", "app", "lam", "forallE", "letE", "lit", "mdata", "proj"] {
+        rt.preload_fn_name(&format!("Lean.Expr.{c}._override"));
+    }
+    for c in ["zero", "succ", "max", "imax", "param", "mvar"] {
+        rt.preload_fn_name(&format!("Lean.Level.{c}._override"));
+    }
+    for name in [
+        "Leap.sourceText",
+        "Lean.Level.data._override",
+        "Lean.MetavarContext.addExprMVarDecl",
+        "Lean.assignExp",
+        "Lean.LocalContext.mkLocalDecl",
+        "Lean.LocalContext.mkLetDecl",
+        "Lean.LocalContext.mkAuxDecl",
+        "Lean.LocalContext.empty",
+        "Lean.instInhabitedMetavarContext",
+        "Lean.PersistentHashMap.insert",
+        "Lean.MetavarContext.addLevelMVarDecl",
+        "Lean.assignLevelMVarExp",
+        "Lean.instBEqMVarId",
+        "Lean.instHashableMVarId",
+        "Leap.derivingCommand._boxed",
+        "Leap.defDerivingCommand._boxed",
+        "Leap.compileCommand._boxed",
+        "Lean.Meta.auxLemmasExt",
+        "Leap.cachedAuxLemma",
+        "_private.Lean.Compiler.IR.CompilerM.0.Lean.IR.findInterpDecl",
+        "Leap.irUses",
+        "_private.Lean.Compiler.IR.CompilerM.0.Lean.IR.exportIREntries",
+        "Leap.decodedExtensions",
+        "Lean.Options.empty",
+        "Leap.changedNativeOptions",
+        "Leap.coreOptions",
+        "Lean.PersistentHashMap.empty",
+        "Lean.persistentEnvExtensionsRef",
+        "Leap.runModuleInits",
+        "Leap.scopeOps",
+        "Lean.scopedEnvExtensionsRef",
+        "Leap.parserEntriesCommand._boxed",
+        "Lean.getOriginalConstKind?",
+        "IO.Error.toString",
+        "Leap.compileDeclsInPlace",
+        "Leap.realizationState",
+        "Leap.endRealizationState",
+        "Leap.realizationSnapshot?",
+        "Leap.replayRealizationSnapshot",
+        "Leap.pendingTheoremInfo",
+        "Leap.realizationContext?",
+        "Leap.emptyRealizationContexts",
+        "Lean.Environment.enableRealizationsForConst",
+        "Leap.insertRealizationContext",
+        "Leap.realizeValueIsolated",
+        "Leap.realizationNativeOptions",
+        "Lean.neverExtractAttr",
+        "Lean.TagAttribute.hasTag",
+        <lean_rt::overrides::SimpPreDefaultBoxed as lean_rt::typed::Signature>::NAME,
+    ] {
+        rt.preload_fn_name(name);
+    }
+    terms::Fns::preload_names(rt);
+    parser_ext::Collectors::preload_names(rt);
 }
 
 #[derive(Clone)]
@@ -3336,6 +3403,8 @@ enum RuntimeInitialization<C: Core> {
 /// The seed of `IO.rand`'s generator where Lean code is elaborated, so that a file's commands that draw random examples do so again in
 /// its next build. A program starts with a new one ([`env::seed_program`]).
 const BUILD_RAND_SEED: u64 = 0x329B_046D_D63F_A811;
+
+static ARTIFACT_FILE_OPENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl<C: Core> Meta<C> {
     fn load() -> Option<Box<Meta<C>>> {
@@ -3369,8 +3438,10 @@ impl<C: Core> Meta<C> {
             let mods = meta.rt.host.im.modules();
             let mapped_olean = mods.iter().filter(|m| m.mapped_olean().is_some()).count();
             let mapped_ir = meta.rt.host.im.mapped_ir_count();
+            let opens = ARTIFACT_FILE_OPENS.load(std::sync::atomic::Ordering::Relaxed);
             eprintln!("  meta.olean_mapped: {mapped_olean}/{} modules", mods.len());
             eprintln!("  meta.ir_mapped: {mapped_ir}/{} modules", mods.len());
+            eprintln!("  meta.artifact_opens: {opens}");
         }
     }
 
@@ -3402,7 +3473,15 @@ impl<C: Core> Meta<C> {
                 (rt, im, Some(replay), scope, false)
             }
         };
-        log_meta("load_rt");
+        if log_startup {
+            eprintln!(
+                "  meta.load_rt: {} ms ({} ir mapped, {} artifact opens)",
+                t_phase.elapsed().as_millis(),
+                im.mapped_ir_count(),
+                ARTIFACT_FILE_OPENS.load(std::sync::atomic::Ordering::Relaxed),
+            );
+            t_phase = std::time::Instant::now();
+        }
         let mod_names = mod_names.unwrap_or_else(|| im.modules().iter().map(|m| crate::name::lean_module_text(m.name)).collect());
         assert_eq!(mod_names.len(), im.modules().len(), "module name table length matches loaded images");
         let startup_runs = initialized_at_start_with_names(
@@ -3609,6 +3688,14 @@ impl<C: Core> Meta<C> {
         rt.resolve_calls().unwrap_or_else(|e| panic!("meta layer: {e}"));
         let unresolved = rt.unresolved_calls();
         assert!(unresolved.is_empty(), "meta layer: no functions {}", unresolved.join(", "));
+        if log_startup {
+            eprintln!(
+                "  meta.host_fns_and_resolve_calls: {} ms ({} ir mapped)",
+                t_phase.elapsed().as_millis(),
+                rt.host.im.mapped_ir_count(),
+            );
+            t_phase = std::time::Instant::now();
+        }
         // `IO.appPath` locates toolchain programs such as `cadical` beside the executable: on a complete toolchain set
         // (no search path, `LEAP_TOOLCHAIN`), the set's `bin/lean`, beside its `bin/cadical`, as stock's installation
         // has them; on a search path, the installation it names.
@@ -7816,6 +7903,7 @@ fn artifact_image_with(
         let has_ir_section = d.directory.has_section(crate::artifact::Section::Ir);
         let mut file_slot: Option<std::fs::File> = None;
         fn open_artifact_file(module: &str, hash: &crate::artifact::Hash, path: &std::path::Path) -> std::fs::File {
+            ARTIFACT_FILE_OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             std::fs::File::open(path).unwrap_or_else(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound
                     && let Some(root) = std::env::var_os("LEAP_TOOLCHAIN")
@@ -8591,6 +8679,8 @@ pub(super) struct AddedTermElabs {
     /// The declaration of Lean's own first elaborator of the kind.
     pub builtin: Option<crate::name::Name>,
 }
+
+static ARTIFACT_FILE_OPENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl<C: Core> Meta<C> {
     fn lean_meta_term_go(&mut self, kind: &str, stx: &Stx, expected: Option<crate::expr::Expr>, fs: &[u32]) -> R<crate::expr::Expr> {

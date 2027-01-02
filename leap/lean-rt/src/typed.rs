@@ -703,14 +703,19 @@ impl<H: Host> crate::interp::Rt<H> {
     /// Function `f` on `values` as its last parameters, the leading ones (erased type parameters) a boxed zero:
     /// [`Rt::call_values`] of them.
     pub fn call_objs(&mut self, f: u32, values: Vec<Obj>) -> crate::interp::R<Obj> {
-        if self.fns[f as usize].head.is_none() {
-            H::resolve(self, f)?;
-        }
-        let Some(head) = self.fns[f as usize].head.as_ref() else {
-            return crate::interp::trap(format!("{} has no declaration", self.name_of(f)));
+        let nparams = if let Some(sig) = self.fns.quick_sig_bytes(f as usize) {
+            u16::from_le_bytes([sig[2], sig[3]]) as usize
+        } else {
+            if self.fns[f as usize].head.is_none() {
+                H::resolve(self, f)?;
+            }
+            let Some(head) = self.fns[f as usize].head.as_ref() else {
+                return crate::interp::trap(format!("{} has no declaration", self.name_of(f)));
+            };
+            head.params.len()
         };
-        let Some(pad) = head.params.len().checked_sub(values.len()) else {
-            return crate::interp::trap(format!("{} takes {} parameters, not {}", self.name_of(f), head.params.len(), values.len()));
+        let Some(pad) = nparams.checked_sub(values.len()) else {
+            return crate::interp::trap(format!("{} takes {nparams} parameters, not {}", self.name_of(f), values.len()));
         };
         let values = std::iter::repeat_with(|| Value::Obj(Obj::scalar(0))).take(pad).chain(values.into_iter().map(Value::Obj)).collect();
         self.call_values(f, values)
@@ -798,21 +803,37 @@ impl<H: Host> crate::interp::Rt<H> {
 
     fn values_call_iter(&mut self, f: u32, values: impl ExactSizeIterator<Item = Value>, ir: bool) -> crate::interp::R<Obj> {
         let values: smallvec::SmallVec<[Value; 8]> = values.collect();
-        if self.fns[f as usize].head.is_none() {
-            H::resolve(self, f)?;
-        }
-        let Some(head) = self.fns[f as usize].head.as_ref() else {
-            return crate::interp::trap(format!("{} has no declaration", self.name_of(f)));
+        let (nullary, borrowed): (bool, smallvec::SmallVec<[bool; 8]>) = if let Some(sig) = self.fns.quick_sig_bytes(f as usize) {
+            let ret = crate::ir::ty_of_code(sig[1]);
+            let n = u16::from_le_bytes([sig[2], sig[3]]) as usize;
+            if n != values.len() {
+                return crate::interp::trap(format!("{} takes {n} parameters, not {}", self.name_of(f), values.len()));
+            }
+            let kinds_match = (0..n).zip(&values).all(|(i, v)| {
+                let ty = crate::ir::ty_of_code(sig[4 + i * 6 + 4]);
+                Self::value_matches(ty, v)
+            });
+            if !ret.is_obj() || !kinds_match {
+                return crate::interp::trap(format!("{} takes or gives a value of another kind than call_values passes", self.name_of(f)));
+            }
+            let borrowed = (0..n).map(|i| sig[4 + i * 6 + 5] != 0).collect();
+            (n == 0, borrowed)
+        } else {
+            if self.fns[f as usize].head.is_none() {
+                H::resolve(self, f)?;
+            }
+            let Some(head) = self.fns[f as usize].head.as_ref() else {
+                return crate::interp::trap(format!("{} has no declaration", self.name_of(f)));
+            };
+            if head.params.len() != values.len() {
+                return crate::interp::trap(format!("{} takes {} parameters, not {}", self.name_of(f), head.params.len(), values.len()));
+            }
+            let kinds_match = head.params.iter().zip(&values).all(|(p, v)| Self::value_matches(p.ty, v));
+            if !head.ret.is_obj() || !kinds_match {
+                return crate::interp::trap(format!("{} takes or gives a value of another kind than call_values passes", self.name_of(f)));
+            }
+            (head.params.is_empty(), head.params.iter().map(|p| p.borrow).collect())
         };
-        if head.params.len() != values.len() {
-            return crate::interp::trap(format!("{} takes {} parameters, not {}", self.name_of(f), head.params.len(), values.len()));
-        }
-        let kinds_match = head.params.iter().zip(&values).all(|(p, v)| Self::value_matches(p.ty, v));
-        if !head.ret.is_obj() || !kinds_match {
-            return crate::interp::trap(format!("{} takes or gives a value of another kind than call_values passes", self.name_of(f)));
-        }
-        let nullary = head.params.is_empty();
-        let borrowed: smallvec::SmallVec<[bool; 8]> = head.params.iter().map(|p| p.borrow).collect();
         let mut words: smallvec::SmallVec<[u64; 8]> = smallvec::SmallVec::with_capacity(values.len());
         let mut lent: smallvec::SmallVec<[Obj; 8]> = smallvec::SmallVec::new();
         for (v, borrow) in values.into_iter().zip(borrowed) {

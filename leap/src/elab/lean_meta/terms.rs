@@ -97,48 +97,66 @@ pub(super) struct Fns {
     find_preds: FxHashMap<u32, FindPred>,
 }
 
-impl Fns {
-    pub(super) fn resolve<C: Core>(rt: &mut Rt<H<C>>) -> Fns {
-        let mut find_preds = FxHashMap::default();
-        let mut reg = |names: &[&str], pred: FindPred, check_unary: bool| {
-            for &name in names {
-                if let Some(id) = rt.find_str(name) {
-                    let _ = check_unary;
-                if true {
-                        find_preds.insert(id, pred);
-                    }
-                }
-            }
-        };
-        reg(&[
-            "Lean.Expr.isMData", "Lean.Expr.isMData._boxed",
-        ], FindPred::IsMData, false);
-        reg(&[
+const FIND_PRED_NAMES: &[(&[&str], FindPred)] = &[
+    (&["Lean.Expr.isMData", "Lean.Expr.isMData._boxed"], FindPred::IsMData),
+    (
+        &[
             "Lean.Meta.Grind.eraseIrrelevantMData._lam_0", "Lean.Meta.Grind.eraseIrrelevantMData._lam_0._boxed",
             "Lean.Meta.Grind.eraseIrrelevantMData._lam_1", "Lean.Meta.Grind.eraseIrrelevantMData._lam_1._boxed",
-        ], FindPred::IsMData, true);
-        reg(&[
-            "Lean.Expr.isProj", "Lean.Expr.isProj._boxed",
-        ], FindPred::IsProj, false);
-        reg(&[
+        ],
+        FindPred::IsMData,
+    ),
+    (&["Lean.Expr.isProj", "Lean.Expr.isProj._boxed"], FindPred::IsProj),
+    (
+        &[
             "Lean.Meta.Sym.foldProjs._lam_0", "Lean.Meta.Sym.foldProjs._lam_0._boxed",
             "Lean.Meta.Sym.foldProjs._lam_1", "Lean.Meta.Sym.foldProjs._lam_1._boxed",
-        ], FindPred::IsProj, true);
-        reg(&["Lean.Expr.isLet", "Lean.Expr.isLet._boxed"], FindPred::IsLet, false);
-        reg(&[
+        ],
+        FindPred::IsProj,
+    ),
+    (&["Lean.Expr.isLet", "Lean.Expr.isLet._boxed"], FindPred::IsLet),
+    (
+        &[
             "_private.Lean.Meta.LetToHave.0.Lean.Meta.LetToHave.hasDepLet._lam_0",
             "_private.Lean.Meta.LetToHave.0.Lean.Meta.LetToHave.hasDepLet._lam_0._boxed",
-        ], FindPred::IsDepLet, true);
-        reg(&["Lean.Meta.Grind.isPreMatchCond", "Lean.Meta.Grind.isPreMatchCond._boxed"], FindPred::IsPreMatchCond, false);
-        reg(&["Lean.Meta.Grind.isSimpMatchDiscrsOnly", "Lean.Meta.Grind.isSimpMatchDiscrsOnly._boxed"], FindPred::IsSimpMatchDiscrsOnly, false);
-        reg(&[
-            "Lean.Expr.hasBinderNameHint._lam_0", "Lean.Expr.hasBinderNameHint._lam_0._boxed",
-        ], FindPred::IsBinderNameHint, true);
-        reg(&["Lean.Meta.Sym.isEtaReducible", "Lean.Meta.Sym.isEtaReducible._boxed"], FindPred::IsEtaReducible, false);
-        reg(&[
+        ],
+        FindPred::IsDepLet,
+    ),
+    (&["Lean.Meta.Grind.isPreMatchCond", "Lean.Meta.Grind.isPreMatchCond._boxed"], FindPred::IsPreMatchCond),
+    (&["Lean.Meta.Grind.isSimpMatchDiscrsOnly", "Lean.Meta.Grind.isSimpMatchDiscrsOnly._boxed"], FindPred::IsSimpMatchDiscrsOnly),
+    (&["Lean.Expr.hasBinderNameHint._lam_0", "Lean.Expr.hasBinderNameHint._lam_0._boxed"], FindPred::IsBinderNameHint),
+    (&["Lean.Meta.Sym.isEtaReducible", "Lean.Meta.Sym.isEtaReducible._boxed"], FindPred::IsEtaReducible),
+    (
+        &[
             "_private.Lean.Meta.Sym.Util.0.Lean.Meta.Sym.levelsAlreadyNormalized._lam_0",
             "_private.Lean.Meta.Sym.Util.0.Lean.Meta.Sym.levelsAlreadyNormalized._lam_0._boxed",
-        ], FindPred::IsUnnormalizedLevel, true);
+        ],
+        FindPred::IsUnnormalizedLevel,
+    ),
+];
+
+impl Fns {
+    pub(super) fn preload_names<C: Core>(rt: &mut Rt<H<C>>) {
+        for &(names, _) in FIND_PRED_NAMES {
+            for &name in names {
+                rt.preload_fn_name(name);
+            }
+        }
+        transform::Visit::preload_names(rt);
+        sharing::Functions::preload_names(rt);
+        mark::Constants::preload_names(rt);
+        classify::Functions::preload_names(rt);
+    }
+
+    pub(super) fn resolve<C: Core>(rt: &mut Rt<H<C>>) -> Fns {
+        let mut find_preds = FxHashMap::default();
+        for &(names, pred) in FIND_PRED_NAMES {
+            for &name in names {
+                if let Some(id) = rt.find_str(name) {
+                    find_preds.insert(id, pred);
+                }
+            }
+        }
         Fns {
             transform_visit: transform::Visit::resolve(rt),
             sharing: sharing::Functions::resolve(rt),

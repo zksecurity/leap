@@ -879,6 +879,14 @@ impl<H: Host> ImportedFunctions<H> {
     }
 
     #[inline]
+    fn quick_sig_bytes(&self, id: usize) -> Option<&[u8]> {
+        match &self.storage {
+            ImportedStorage::Eager(_) => None,
+            ImportedStorage::Mapped { src, .. } => src.quick_sig_bytes(id),
+        }
+    }
+
+    #[inline]
     fn check_sig(&self, id: usize, sig: &crate::typed::Sig) -> Option<Result<(), String>> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(|h| h.check_sig(sig)),
@@ -973,6 +981,8 @@ pub struct SharedImports<H: Host> {
     inits: FxHashMap<u32, u32>,
     uninitialized: FxHashMap<u32, u32>,
     key: Option<blake3::Hash>,
+    cached_calls: Option<std::sync::Arc<[u32]>>,
+    cached_startup_fns: std::sync::Arc<FxHashMap<Box<str>, Option<u32>>>,
 }
 
 // SAFETY: the function directory's Lean objects are marked shared by `shared_imports`.
@@ -1202,6 +1212,16 @@ impl<H: Host> Functions<H> {
             }
         } else {
             self.added[id - n].head.as_ref().and_then(Head::sorry_dep)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn quick_sig_bytes(&self, id: usize) -> Option<&[u8]> {
+        let n = self.imported.len();
+        if id < n && !self.is_changed(id) {
+            self.imported.quick_sig_bytes(id)
+        } else {
+            None
         }
     }
 
@@ -1479,8 +1499,8 @@ impl<H: Host> ByText<H> {
         self.0.values().flatten().map(|e| &*e.0)
     }
 
-    /// The primitive named `n`, whose `text_hash` is `h`.
-    fn get(&self, h: u64, n: Ref<'_, crate::views::Name>) -> Option<(Prim<H>, Own)> {
+    /// The primitive named `n`, whose `text_hash` is `h`, together with its registered key string.
+    fn get_with_key(&self, h: u64, n: Ref<'_, crate::views::Name>) -> Option<(&str, Prim<H>, Own)> {
         let v = self.0.get(&h)?;
         v.iter()
             .find(|e| {
@@ -1489,7 +1509,79 @@ impl<H: Host> ByText<H> {
                 rev_text(n, |b| eq &= s.next() == Some(b));
                 eq && s.next().is_none()
             })
-            .map(|e| (e.1, e.2))
+            .map(|e| (&*e.0, e.1, e.2))
+    }
+
+    /// The primitive named `n`, whose `text_hash` is `h`.
+    fn get(&self, h: u64, n: Ref<'_, crate::views::Name>) -> Option<(Prim<H>, Own)> {
+        self.get_with_key(h, n).map(|(_, f, own)| (f, own))
+    }
+}
+
+/// Canonical sorted table of a runtime's registered primitives and overrides, pairing each deterministic
+/// index with its `(Kind, host)` and hashing the full registration + call + startup-name set.
+pub(crate) struct RegistrationTable<'a, H: Host> {
+    keys: Vec<(u8, &'a str)>,
+    pub(crate) entries: Vec<(Kind<H>, bool)>,
+    pub(crate) hash: [u8; 32],
+}
+
+impl<H: Host> RegistrationTable<'_, H> {
+    /// Canonical index of registration `(tag, name)` (`0 = prim`, `1 = override`, `2 = specialized`).
+    #[inline]
+    pub(crate) fn index_of(&self, tag: u8, name: &str) -> u32 {
+        self.keys
+            .binary_search(&(tag, name))
+            .expect("registered entry present in canonical registration table") as u32
+    }
+}
+
+/// Hash a dot-separated function name the same way [`crate::name::hash`] hashes its `Name` object.
+fn str_name_hash(name: &str) -> u64 {
+    use std::hash::BuildHasher as _;
+    let mut lean_hash = 1723u64;
+    for comp in name.split('.') {
+        let k = match comp.parse::<u64>() {
+            Ok(num) => num,
+            Err(_) => crate::name::string_hash(comp.as_bytes()),
+        };
+        lean_hash = crate::name::mix_hash(lean_hash, k);
+    }
+    rustc_hash::FxBuildHasher.hash_one(lean_hash)
+}
+
+/// Whether `cand` has the exact dot-separated components of `name` (numeric components as `Name.num`).
+fn str_matches_name(name: &str, mut cand: Ref<'_, crate::views::Name>) -> bool {
+    for comp in name.rsplit('.') {
+        cand = match (comp.parse::<u64>(), cand.view()) {
+            (Ok(num), crate::views::NameView::Num(x)) if x.i().to_machine::<u64>() == Some(num) => x.pre(),
+            (Err(_), crate::views::NameView::Str(x)) if x.str().bytes() == comp.as_bytes() => x.pre(),
+            _ => return false,
+        };
+    }
+    cand.is_scalar()
+}
+
+fn hash_pass(h: &mut blake3::Hasher, pass: crate::typed::Pass) {
+    match pass {
+        crate::typed::Pass::Borrowed => { h.update(&[0]); }
+        crate::typed::Pass::Owned => { h.update(&[1]); }
+        crate::typed::Pass::Scalar(ty) => { h.update(&[2, crate::ir::ty_code(ty)]); }
+    }
+}
+
+fn hash_own(h: &mut blake3::Hasher, own: Own) {
+    match own {
+        Own::Borrow => { h.update(&[0]); }
+        Own::Decl => { h.update(&[1]); }
+        Own::Typed(sig) => {
+            h.update(&[2]);
+            h.update(&(sig.params.len() as u32).to_le_bytes());
+            for &p in sig.params {
+                hash_pass(h, p);
+            }
+            hash_pass(h, sig.result);
+        }
     }
 }
 
@@ -1501,20 +1593,29 @@ pub(crate) struct Registry<'a, H: Host> {
     specialized: &'a ByText<H>,
 }
 
-impl<H: Host> Registry<'_, H> {
-    /// The implementation registered for function `name`, and whether it replaces the function (host override).
-    pub(crate) fn kind(&self, name: Ref<'_, crate::views::Name>) -> (Kind<H>, bool) {
+impl<'a, H: Host> Registry<'a, H> {
+    /// The implementation registered for function `name`, whether it replaces the function (host override),
+    /// and the `(tag, registered_name)` key of the matched registration entry (`0 = prim`, `1 = override`,
+    /// `2 = specialized`).
+    pub(crate) fn kind_with_key(&self, name: Ref<'_, crate::views::Name>) -> (Kind<H>, bool, Option<(u8, &'a str)>) {
         if !self.may_be_registered(name) {
-            return (Kind::Missing, false);
+            return (Kind::Missing, false, None);
         }
         let mut prefixes = smallvec::SmallVec::new();
         let h = text_hashes(name, &mut prefixes);
-        let over = self.override_of(name, h, &prefixes);
-        let kind = match over.or_else(|| self.prims.get(h, name)) {
-            Some((p, o)) => Kind::prim(p, o),
-            None => Kind::Missing,
-        };
-        (kind, over.is_some())
+        if let Some((tag, key, p, o)) = self.override_with_key(name, h, &prefixes) {
+            return (Kind::prim(p, o), true, Some((tag, key)));
+        }
+        if let Some((key, p, o)) = self.prims.get_with_key(h, name) {
+            return (Kind::prim(p, o), false, Some((0, key)));
+        }
+        (Kind::Missing, false, None)
+    }
+
+    /// The implementation registered for function `name`, and whether it replaces the function (host override).
+    pub(crate) fn kind(&self, name: Ref<'_, crate::views::Name>) -> (Kind<H>, bool) {
+        let (kind, host, _) = self.kind_with_key(name);
+        (kind, host)
     }
 
     /// Whether `name` can be a registered primitive, override or specialization of one (`registered_suffixes`), so
@@ -1536,10 +1637,13 @@ impl<H: Host> Registry<'_, H> {
         false
     }
 
-    /// The override of function `name`: its own, or that of the function it specializes.
-    fn override_of(&self, name: Ref<'_, crate::views::Name>, h: u64, prefixes: &[(Ref<'_, crate::views::Name>, u64)]) -> Option<(Prim<H>, Own)> {
-        if let Some(o) = self.overrides.get(h, name).or_else(|| self.specialized.get(h, name)) {
-            return Some(o);
+    /// The override of function `name`: its own, or that of the function it specializes, with its registration key.
+    fn override_with_key(&self, name: Ref<'_, crate::views::Name>, h: u64, prefixes: &[(Ref<'_, crate::views::Name>, u64)]) -> Option<(u8, &'a str, Prim<H>, Own)> {
+        if let Some((k, p, o)) = self.overrides.get_with_key(h, name) {
+            return Some((1, k, p, o));
+        }
+        if let Some((k, p, o)) = self.specialized.get_with_key(h, name) {
+            return Some((2, k, p, o));
         }
         // A specialization can name several enclosing specializations. Prefer the narrowest
         // registered seam, including the owner just before its `spec_i` suffix.
@@ -1547,10 +1651,15 @@ impl<H: Host> Registry<'_, H> {
             if let Some((component, _)) = str_part(n) && (component == b"_at_" || component.starts_with(b"spec_")) {
                 let (parent, hash) = prefixes.get(i + 1).copied()
                     .unwrap_or((crate::name::anonymous(), 0xcbf29ce484222325));
-                if let Some(o) = self.specialized.get(hash, parent) { return Some(o); }
+                if let Some((k, p, o)) = self.specialized.get_with_key(hash, parent) { return Some((2, k, p, o)); }
             }
         }
         None
+    }
+
+    #[cfg(test)]
+    fn override_of(&self, name: Ref<'_, crate::views::Name>, h: u64, prefixes: &[(Ref<'_, crate::views::Name>, u64)]) -> Option<(Prim<H>, Own)> {
+        self.override_with_key(name, h, prefixes).map(|(_, _, p, o)| (p, o))
     }
 }
 
@@ -1912,6 +2021,12 @@ pub struct Rt<H: Host> {
     /// Whether Lean code inspected the content, length, hash, or equality of the current module's `fileName`.
     pub(crate) file_name_observed: bool,
     shared_refs: Option<(std::sync::Arc<SharedRefState>, SharedRefRole)>,
+    /// Function names the host asks the function directory cache to resolve at load time (`preload_fn_name`).
+    startup_fn_names: Vec<Box<str>>,
+    /// Pre-resolved `crate::calls::CALLS` IDs from the imported directory cache (signature-checked by `resolve_calls`).
+    pub(crate) cached_calls: Option<std::sync::Arc<[u32]>>,
+    /// Pre-resolved IDs for `startup_fn_names` from the imported directory cache, avoiding IR page reads in `find_str`.
+    pub(crate) cached_startup_fns: std::sync::Arc<FxHashMap<Box<str>, Option<u32>>>,
 }
 
 thread_local! {
@@ -1939,7 +2054,14 @@ pub(crate) fn observe_str_capi(addr: usize) {
 
 impl<H: Host> Rt<H> {
     pub fn new(host: H) -> Self {
-        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, shared_refs: None }
+        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, shared_refs: None, startup_fn_names: Vec::new(), cached_calls: None, cached_startup_fns: std::sync::Arc::new(FxHashMap::default()) }
+    }
+
+    /// Declare a Lean function name the host will resolve at startup via [`Rt::find_str`], so the imported
+    /// function directory cache stores its resolved ID and warm starts do not map deferred IR sections to check it.
+    pub fn preload_fn_name(&mut self, name: &str) {
+        assert!(self.fns.is_empty(), "startup function name {name} registered after the IR");
+        self.startup_fn_names.push(name.into());
     }
 
     /// Configure where resolved native call-slot sidecars are read from and persisted.
@@ -2249,6 +2371,8 @@ impl<H: Host> Rt<H> {
             inits: self.inits.iter().filter(|entry| only_imported(*entry)).map(|(&a, &b)| (a, b)).collect(),
             uninitialized: self.uninitialized.iter().filter(|entry| only_imported(*entry)).map(|(&a, &b)| (a, b)).collect(),
             key: self.directory_key,
+            cached_calls: self.cached_calls.clone(),
+            cached_startup_fns: std::sync::Arc::clone(&self.cached_startup_fns),
         }
     }
 
@@ -2265,6 +2389,8 @@ impl<H: Host> Rt<H> {
         self.inits = shared.inits;
         self.uninitialized = shared.uninitialized;
         self.directory_key = shared.key;
+        self.cached_calls = shared.cached_calls;
+        self.cached_startup_fns = shared.cached_startup_fns;
     }
 
     /// Keep local function changes while replacing the import base with the shared directory.
@@ -3131,45 +3257,70 @@ impl<H: Host> Rt<H> {
 
     /// Find a function by dot-separated string components without allocating temporary `Name` objects.
     pub fn find_str(&self, name: &str) -> Option<u32> {
-        use std::hash::BuildHasher as _;
-        // A numeric component is a number (a private name's).
-        let mut lean_hash = 1723u64;
-        for comp in name.split('.') {
-            let k = match comp.parse::<u64>() {
-                Ok(num) => num,
-                Err(_) => crate::name::string_hash(comp.as_bytes()),
-            };
-            lean_hash = crate::name::mix_hash(lean_hash, k);
-        }
-        let hash = rustc_hash::FxBuildHasher.hash_one(lean_hash);
-        self.find_hashed(hash, |mut cand| {
-            for comp in name.rsplit('.') {
-                cand = match (comp.parse::<u64>(), cand.view()) {
-                    (Ok(num), crate::views::NameView::Num(x)) if x.i().to_machine::<u64>() == Some(num) => x.pre(),
-                    (Err(_), crate::views::NameView::Str(x)) if x.str().bytes() == comp.as_bytes() => x.pre(),
-                    _ => return false,
-                };
+        if !self.by_name.is_empty() || !self.inherited_by_name.is_empty() {
+            let hash = str_name_hash(name);
+            if !self.by_name.is_empty()
+                && let Some((_, &id)) = self.by_name.raw_entry().from_hash(hash, |key| str_matches_name(name, key.name()))
+            {
+                return Some(id);
             }
-            cand.is_scalar()
-        })
+            if !self.inherited_by_name.is_empty()
+                && let Some((_, &id)) = self.inherited_by_name.raw_entry().from_hash(hash, |key| str_matches_name(name, key.name()))
+            {
+                return Some(id);
+            }
+        }
+        if let Some(&cached) = self.cached_startup_fns.get(name) {
+            return cached;
+        }
+        let hash = str_name_hash(name);
+        self.imported_names.find_hashed(hash, &self.fns, |cand| str_matches_name(name, cand))
     }
 
     pub fn name_of(&self, f: u32) -> String {
         self.fns[f as usize].name().to_string()
     }
 
-    /// The registrations that decide how code is prepared: primitives, replacements and their ownership.
-    pub(crate) fn registrations(&self) -> Vec<String> {
-        let mut v = Vec::new();
-        for (kind, t) in [("prim", &self.prims), ("over", &self.overrides), ("specialized", &self.specialized)] {
+    /// Canonical sorted table of registrations, deduplicated sorted startup function names, and the hash covering
+    /// `no_first_order`, all registrations (including typed signatures), `crate::calls::CALLS`, and startup names.
+    pub(crate) fn registration_table(&self, no_first_order: bool) -> (RegistrationTable<'_, H>, Vec<&str>) {
+        let mut raw: Vec<(u8, &str, Prim<H>, Own)> = Vec::new();
+        for (tag, t) in [(0u8, &self.prims), (1u8, &self.overrides), (2u8, &self.specialized)] {
             for es in t.0.values() {
-                for (n, _, own) in es {
-                    v.push(format!("{kind} {n} {own:?}"));
+                for (n, f, own) in es {
+                    raw.push((tag, &**n, *f, *own));
                 }
             }
         }
-        v.sort();
-        v
+        raw.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        let mut startup_names: Vec<&str> = self.startup_fn_names.iter().map(|s| &**s).collect();
+        startup_names.sort_unstable();
+        startup_names.dedup();
+        let mut rh = blake3::Hasher::new();
+        rh.update(&[u8::from(no_first_order)]);
+        rh.update(&(raw.len() as u64).to_le_bytes());
+        let mut keys = Vec::with_capacity(raw.len());
+        let mut entries = Vec::with_capacity(raw.len());
+        for (tag, name, prim, own) in raw {
+            rh.update(&[tag]);
+            rh.update(&(name.len() as u64).to_le_bytes());
+            rh.update(name.as_bytes());
+            hash_own(&mut rh, own);
+            keys.push((tag, name));
+            entries.push((Kind::prim(prim, own), tag != 0));
+        }
+        rh.update(&(crate::calls::CALLS.len() as u64).to_le_bytes());
+        for &(name, _) in crate::calls::CALLS {
+            rh.update(&(name.len() as u64).to_le_bytes());
+            rh.update(name.as_bytes());
+        }
+        rh.update(&(startup_names.len() as u64).to_le_bytes());
+        for &name in &startup_names {
+            rh.update(&(name.len() as u64).to_le_bytes());
+            rh.update(name.as_bytes());
+        }
+        let hash = *rh.finalize().as_bytes();
+        (RegistrationTable { keys, entries, hash }, startup_names)
     }
 
     /// Whether [`Rt::absorb`] is currently preparing learned code or computing pure constants in the zygote.
@@ -3522,15 +3673,28 @@ impl<H: Host> Rt<H> {
     /// what its stub passes, or this gives the disagreements. One that is not loaded traps when called.
     pub fn resolve_calls(&mut self) -> Result<(), String> {
         let mut wrong = Vec::new();
-        let calls = crate::calls::CALLS.iter().map(|(name, sig)| {
-            let Some(f) = self.find_str(name) else { return UNRESOLVED };
-            match self.fns.check_sig(f as usize, sig) {
-                Some(Ok(())) => {}
-                Some(Err(e)) => wrong.push(format!("{name}: {e}")),
-                None => wrong.push(format!("{name} has no declaration")),
-            }
-            f
-        }).collect();
+        let use_cached = self.by_name.is_empty() && self.inherited_by_name.is_empty();
+        let calls = if use_cached && let Some(cached) = self.cached_calls.as_deref() && cached.len() == crate::calls::CALLS.len() {
+            cached.iter().zip(crate::calls::CALLS).map(|(&f, &(name, sig))| {
+                if f == UNRESOLVED { return UNRESOLVED; }
+                match self.fns.check_sig(f as usize, sig) {
+                    Some(Ok(())) => {}
+                    Some(Err(e)) => wrong.push(format!("{name}: {e}")),
+                    None => wrong.push(format!("{name} has no declaration")),
+                }
+                f
+            }).collect()
+        } else {
+            crate::calls::CALLS.iter().map(|(name, sig)| {
+                let Some(f) = self.find_str(name) else { return UNRESOLVED };
+                match self.fns.check_sig(f as usize, sig) {
+                    Some(Ok(())) => {}
+                    Some(Err(e)) => wrong.push(format!("{name}: {e}")),
+                    None => wrong.push(format!("{name} has no declaration")),
+                }
+                f
+            }).collect()
+        };
         self.calls = calls;
         if wrong.is_empty() { Ok(()) } else { Err(format!("the host's calls disagree with their declarations:\n{}", wrong.join("\n"))) }
     }

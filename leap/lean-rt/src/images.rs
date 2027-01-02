@@ -411,6 +411,65 @@ impl Images {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_test_deferred_ir_regions(specs: &[(&str, Region, [u8; 32])]) -> Self {
+        let dummy = |fp: [u8; 32]| Region {
+            base: 0,
+            begin: 0,
+            root: std::ptr::null_mut(),
+            size: 0,
+            map_begin: 0,
+            map_len: 0,
+            fingerprint: fp,
+        };
+        let modules = specs
+            .iter()
+            .map(|&(name, ir, olean2_fp)| {
+                let olean = OnceLock::new();
+                let _ = olean.set([dummy([0; 32]), dummy([0; 32]), dummy(olean2_fp)]);
+                Module {
+                    name: Obj::<crate::views::Name>::of_str(name).persist(),
+                    ir: OnceLock::new(),
+                    deferred_ir: Some(DeferredIr {
+                        fingerprint: ir.fingerprint,
+                        imports: Persistent::empty_array(),
+                        map: Box::new(move || ir),
+                    }),
+                    ir_sig: None,
+                    olean,
+                    deferred_olean: None,
+                    cold: None,
+                    path: PathBuf::new(),
+                    ir_olean: OnceLock::new(),
+                    ir_provided: true,
+                    has_ir_part: ir.fingerprint != [0; 32],
+                    is_module: None,
+                }
+            })
+            .collect();
+        Images {
+            search: Arc::from([]),
+            mapped: Arc::new(MappedImages {
+                number: next_number(),
+                modules,
+                logged: AtomicUsize::new(0),
+                ir_logged: AtomicUsize::new(0),
+                mapping: Mutex::default(),
+                entries: OnceLock::new(),
+                lazy_entries: OnceLock::new(),
+                indexing: Mutex::new(()),
+                ir_entries: OnceLock::new(),
+                lazy_ir_entries: OnceLock::new(),
+                ir_indexing: Mutex::new(()),
+                cold_modules: OnceLock::new(),
+            }),
+            registration_cache: None,
+            startup_search_dirs: Vec::new(),
+            startup_prefix_keys: Vec::new(),
+            startup_prefix_key_salt: None,
+        }
+    }
+
     pub fn modules(&self) -> &[Module] { &self.mapped.modules }
     /// The name of module `i`, an object of its image.
     pub fn module_name(&self, i: usize) -> Ref<'static, crate::views::Name> {

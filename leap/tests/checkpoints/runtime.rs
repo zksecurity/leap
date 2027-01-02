@@ -3564,6 +3564,33 @@ fn single_file_defers_unused_olean_mappings() {
         stderr.contains("0 olean mapped, 0 ir mapped)"),
         "expected 0 olean and 0 ir mapped during load_images, got stderr:\n{stderr}",
     );
+    assert!(
+        stderr.lines().any(|l| l.trim().starts_with("meta.load_rt:") && l.contains("(0 ir mapped, 0 artifact opens)")),
+        "expected 0 ir mapped and 0 artifact opens during meta.load_rt, got stderr:\n{stderr}",
+    );
+    let host_fns_ir = stderr
+        .lines()
+        .find_map(|line| {
+            let rest = line.trim().strip_prefix("meta.host_fns_and_resolve_calls:")?;
+            let (_, paren) = rest.split_once('(')?;
+            let count = paren.strip_suffix(" ir mapped)")?;
+            count.parse::<usize>().ok()
+        })
+        .unwrap_or_else(|| panic!("missing meta.host_fns_and_resolve_calls ir count in stderr:\n{stderr}"));
+    // With LEAP_NATIVE=off, evaluating Leap.sourceText and Lean.instInhabitedMetavarContext maps only the
+    // few modules they call (vs 337+ before caching registered bindings and startup names).
+    assert!(
+        host_fns_ir <= 8,
+        "expected <=8 ir mapped before run_inits with LEAP_NATIVE=off, got {host_fns_ir}:\n{stderr}",
+    );
+    let artifact_opens = stderr
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("meta.artifact_opens: ")?.parse::<usize>().ok())
+        .unwrap_or_else(|| panic!("missing meta.artifact_opens in stderr:\n{stderr}"));
+    assert!(
+        artifact_opens <= 1400,
+        "expected bounded artifact file opens on warm tiny check, got {artifact_opens}:\n{stderr}",
+    );
     let parse_pair = |prefix: &str| {
         stderr
             .lines()
