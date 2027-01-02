@@ -1171,6 +1171,52 @@ fn a_frame_has_a_locals_variable_that_was_undone_and_is_back() {
     });
 }
 
+/// A variable that a local or a goal mentions without its declaration is there once it has one.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn a_frame_has_a_variable_that_got_its_declaration_since() {
+    with_frames(|rt| {
+        use crate::{core::Core as _, meta::MKind};
+        let anonymous = crate::name::Name::ANON;
+        let m = &mut rt.elab().m;
+        let (prop, name) = (m.st.prop(), m.n("A"));
+        // A local's, which loses its declaration and gets one again.
+        let a = m.new_mvar(prop, MKind::Natural);
+        let E::MVar(i) = m.st.get(a) else { unreachable!() };
+        m.push_local_raw(name, a, None, crate::expr::BI::Default);
+        let c = m.lctx();
+        let got = frame_of(rt, &[], c);
+        assert!(declares(rt, &got, i));
+        rt.elab().m.undeclare_mvar(i, name);
+        let got = frame_of(rt, &[], Ctx(0));
+        assert!(!declares(rt, &got, i), "undeclared");
+        rt.elab().m.redeclare_mvar(i, prop, Ctx(0), MKind::Natural, 0, anonymous);
+        let got = frame_of(rt, &[], c);
+        assert!(declares(rt, &got, i), "declared again");
+        // One in the type of a goal that the context has.
+        let m = &mut rt.elab().m;
+        let b = m.undeclared_mvar(name);
+        let E::MVar(j) = m.st.get(b) else { unreachable!() };
+        let goal = m.new_mvar(b, MKind::SyntheticOpaque);
+        let got = frame_of(rt, &[goal], Ctx(0));
+        assert!(!declares(rt, &got, j));
+        rt.elab().m.redeclare_mvar(j, prop, Ctx(0), MKind::Natural, 0, anonymous);
+        let got = frame_of(rt, &[goal], Ctx(0));
+        assert!(declares(rt, &got, j), "in an unchanged goal's type");
+        // A universe.
+        let id = Obj::<lean::Name>::of_str("_uniq.9011");
+        let (u, l) = super::super::handles::undeclared_lmvar(&mut rt.host, id.borrow());
+        let m = &mut rt.elab().m;
+        let sort = m.st.sort(l);
+        m.push_local_raw(anonymous, sort, None, crate::expr::BI::Default);
+        let c = m.lctx();
+        let has = |m: &Obj<lean::MetavarContext>| super::super::phm::id_value(m.borrow().l_decls(), id.borrow()).is_some();
+        assert!(!has(&frame_of(rt, &[], c)));
+        rt.elab().m.redeclare_lmvar(u, 0);
+        assert!(has(&frame_of(rt, &[], c)), "a universe");
+    });
+}
+
 /// A local whose type is replaced in place has the variables of its type now.
 #[test]
 #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]

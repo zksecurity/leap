@@ -167,6 +167,25 @@ impl Version {
     /// The variables written between this version and `other`, in order and once each: the only ones whose bindings can
     /// differ in the two.
     pub(super) fn written_between(&self, other: &Version, m: &Meta) -> Vec<Variable> {
+        let mut out: Vec<Variable> = self.places_between(other, m).into_iter().map(|place| place.0).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// `written_between`, and those of them whose declarations were written.
+    pub(super) fn changes_between(&self, other: &Version, m: &Meta) -> (Vec<Variable>, Vec<Variable>) {
+        let places = self.places_between(other, m);
+        let mut declarations: Vec<Variable> = places.iter().filter(|place| place.1 == Field::Declaration).map(|place| place.0).collect();
+        let mut written: Vec<Variable> = places.into_iter().map(|place| place.0).collect();
+        for variables in [&mut declarations, &mut written] {
+            variables.sort_unstable();
+            variables.dedup();
+        }
+        (written, declarations)
+    }
+
+    fn places_between(&self, other: &Version, m: &Meta) -> Vec<(Variable, Field)> {
         let (mut ours, our_end) = self.path();
         let (mut theirs, their_end) = other.path();
         let mut out = Vec::new();
@@ -175,18 +194,16 @@ impl Version {
         while let (Some(a), Some(b)) = (ours.last(), theirs.last()) && Rc::ptr_eq(&a.writes, &b.writes) {
             joined = true;
             let (from, to) = (a.start.min(b.start), a.start.max(b.start));
-            out.extend(a.writes[from..to].iter().map(|write| write.place().0));
+            out.extend(a.writes[from..to].iter().map(|write| write.place()));
             (ours.pop(), theirs.pop());
             if from != to { break; }
         }
         if !joined {
-            out.extend(m.trail[our_end.min(their_end)..our_end.max(their_end)].iter().filter_map(undo_place).map(|place| place.0));
+            out.extend(m.trail[our_end.min(their_end)..our_end.max(their_end)].iter().filter_map(undo_place));
         }
         for branch in ours.iter().chain(&theirs) {
-            out.extend(branch.writes[branch.start..].iter().map(|write| write.place().0));
+            out.extend(branch.writes[branch.start..].iter().map(|write| write.place()));
         }
-        out.sort_unstable();
-        out.dedup();
         out
     }
 

@@ -16,8 +16,6 @@ pub(crate) struct Reach {
     pub levels: FxHashSet<u32>,
     /// The local contexts that were searched.
     pub contexts: FxHashSet<u32>,
-    /// Whether a term mentions a metavariable without a declaration, which can get one later.
-    pub undeclared: bool,
 }
 
 /// What `roots` and the values of `fresh` reach, without the metavariables that `include` leaves out, the local contexts
@@ -47,6 +45,8 @@ pub(crate) struct StateMark {
 /// universe variables each all from a lowest one on, which were undone or brought back.
 pub(crate) struct Changed {
     pub written: Vec<Reference>,
+    /// Those of them whose declarations were written.
+    pub declarations: Vec<Reference>,
     pub undone_from: [Option<u32>; 2],
     /// How many variables and universe variables there were at the mark, those undone included.
     pub made: [u32; 2],
@@ -76,7 +76,8 @@ impl StateMark {
                 DiffItem::Add(&name, _) | DiffItem::Remove(&name, _) | DiffItem::Update { new: (&name, _), .. } => name,
             }).collect()
         };
-        Some(Changed { written: self.version.written_between(&now, m), undone_from, made: self.made, names })
+        let (written, declarations) = self.version.changes_between(&now, m);
+        Some(Changed { written, declarations, undone_from, made: self.made, names })
     }
 }
 
@@ -95,7 +96,6 @@ fn reachable_at<C: Core>(
     }
     let mut seen = FxHashSet::default();
     let mut ctxs = FxHashSet::default();
-    let mut undeclared = false;
     while let Some(e) = stack.pop() {
         if !m.st_ref().ex.has_any_mvar(e) || !seen.insert(e) {
             continue;
@@ -107,7 +107,6 @@ fn reachable_at<C: Core>(
                 let decl = bindings.and_then(|b| b.decls.get(&j)).unwrap_or_else(|| m.mdecl(j));
                 // Write-back exports declarations. A frozen reader also needs
                 // assignments of names with no declaration in its snapshot.
-                undeclared |= !decl.declared();
                 if (decl.declared() || bindings.is_some()) && out.insert(j) {
                     if decl.declared() {
                         stack.push(decl.ty);
@@ -147,7 +146,7 @@ fn reachable_at<C: Core>(
             _ => {}
         }
     }
-    Reach { exprs: out, levels: universe, contexts: ctxs, undeclared }
+    Reach { exprs: out, levels: universe, contexts: ctxs }
 }
 
 fn context_roots(m: &impl Core, mut c: Ctx, covered: &impl Fn(Ctx) -> bool, seen: &mut FxHashSet<u32>, out: &mut Vec<Expr>) {

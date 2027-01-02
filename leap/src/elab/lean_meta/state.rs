@@ -540,8 +540,6 @@ pub struct Sync<C: Core> {
     /// How many frames continued another's context.
     #[cfg(test)]
     continued: usize,
-    /// Whether the last write-back met a metavariable without a declaration.
-    undeclared: bool,
     /// By version (`Version::seq`), the universe metavariables the last write-back from it added ([`LevelExtension`]).
     level_extensions: FxHashMap<u64, LevelExtension>,
     /// The frame's entry floor (`0` or the projected entry version from `initial`) and its held-version seq watermark.
@@ -922,7 +920,6 @@ impl<C: Core> Sync<C> {
             frames: FrameStarts::default(),
             #[cfg(test)]
             continued: 0,
-            undeclared: false,
             inputs: LevelInputs::default(),
             importing: None,
             application: None,
@@ -2723,7 +2720,8 @@ pub(super) fn frame_context<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], l
 /// The context that the last frame started with, brought to the engine's state now: without the variables whose bindings can
 /// have changed since, which are then written as those that `roots` and the locals of `lctx` reach are. So what a
 /// frame costs is what changed. None when the context can't be continued: when the engine's state doesn't come from
-/// that one, or when two of its variables would have one Lean name, which Lean code can give again.
+/// that one; when a variable that the context has lost its declaration, or one that it can mention without having it got
+/// one; or when two of its variables would have one Lean name, which Lean code can give again.
 fn continue_frame<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], lctx: Ctx) -> R<Option<Obj<lean::MetavarContext>>> {
     use crate::meta::projection::Reference;
     let (el, sync) = rt.host.elab_and_sync();
@@ -2731,6 +2729,11 @@ fn continue_frame<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], lctx: Ctx) 
     let v = last.version.retained();
     let mark = last.mark.clone();
     let Some(changed) = rt.elab().m.changed_since(&mark) else { return Ok(None) };
+    let m = &rt.elab().m;
+    if changed.declarations.iter().any(|variable| match *variable {
+        Reference::Expr(i) => i < changed.made[0] && !m.undone_mvar(i) && m.mdecl(i).declared() != v.declared.contains(&i),
+        Reference::Level(i) => i < changed.made[1] && !m.undone_lmvar(i) && (m.lmvar_depth(i) != u32::MAX) != v.lmvars.contains(&i),
+    }) { return Ok(None) }
     let (mut exprs, mut levels) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
     for variable in changed.written {
         match variable {
@@ -2841,10 +2844,8 @@ fn uncovered_locals(m: &impl Core, mut c: Ctx, covered: &Covered) -> (Vec<Expr>,
     (terms, contexts)
 }
 
-/// The top version's context declares what the locals of `contexts` reach, unless they mention a metavariable without a
-/// declaration, which can get one later.
+/// The top version's context declares what the locals of `contexts` reach.
 fn cover<C: Core>(rt: &mut Rt<MetaHost<C>>, contexts: Vec<Ctx>) {
-    if rt.host.sync.undeclared { return; }
     let (el, sync) = rt.host.elab_and_sync();
     let top = sync.versions.last_mut().expect("synchronized context");
     for c in contexts { top.covered.insert(&el.m, c); }
@@ -4252,7 +4253,6 @@ pub(super) fn publish_context<C: Core>(rt: &mut Rt<MetaHost<C>>, state: Ref<'_, 
 /// After an engine call, add what the caller reaches while retaining each declaration's index.
 pub fn write_back<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>, roots: &[Expr]) -> R<Obj<lean::MetavarContext>> {
     let t = rt.profile.is_some().then(crate::instr::count);
-    rt.host.sync.undeclared = false;
     // Fast path: when the engine made no metavariable/level/assignment/depth changes since the synchronized
     // version `m`, and `roots` cannot introduce an undeclared metavariable, `write_back_go` is a no-op.
     {
@@ -4357,8 +4357,7 @@ fn write_back_go<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>
     if fresh.is_empty() && !levels_new && roots.iter().all(|&e| !rt.elab().m.st_ref().ex.has_any_mvar(e)) {
         return Ok(m);
     }
-    let crate::meta::projection::Reach { exprs: reach, levels: universe, contexts, undeclared } = reachable(rt, roots, &fresh);
-    rt.host.sync.undeclared = undeclared;
+    let crate::meta::projection::Reach { exprs: reach, levels: universe, contexts } = reachable(rt, roots, &fresh);
     // Native handles project their fields lazily. Declare universes before Lean can project a level
     // out of the returned term, a metavariable type, or its local context.
     let mut universe: Vec<_> = universe.into_iter().collect();
@@ -4400,7 +4399,7 @@ fn write_back_go<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>
     }
     for name in shared_names { m = name_mvar(rt, m, name, &declared); }
     let mut covered = rt.host.sync.versions[top].covered.clone();
-    if !undeclared { for c in contexts { covered.insert(&rt.elab().m, Ctx(c)); } }
+    for c in contexts { covered.insert(&rt.elab().m, Ctx(c)); }
     let writes: Vec<u32> = fresh.iter().copied().chain(decls.iter().copied().filter(|&i| assigned_now(rt, i))).collect();
     if rt.trace_frames {
         eprintln!("[write] declares {decls:?}, assigns {writes:?}");
