@@ -1,7 +1,7 @@
 //! A kernel image as a pack carries it (`kernel.slim`): each section without the prefix it shares with the same section
 //! of a base image, the toolchain set's kernel image, which a consumer of the same binary has, and the rest of each
-//! section byte-transposed by its records where that compresses better, the registry by its columns
-//! ([`super::columns::encode_registry`]) and the terms by theirs ([`super::columns::encode_terms`]); the hash tables of the names not at all, as
+//! section byte-transposed by its records where that compresses better, the registry without the modules that the base's has, by its columns
+//! ([`super::columns::encode_registry`]), and the terms by theirs ([`super::columns::encode_terms`]); the hash tables of the names not at all, as
 //! they are made again of the names ([`name_tables`]), and of the index of the terms the ranges of terms that it lacks, as it is made again of
 //! the others ([`Indexed::index`]); the bytes outside the sections (the header and
 //! the sections' padding) as they are. [`rebuild`] makes the image again over the same base, which its BLAKE3 names, and
@@ -15,7 +15,7 @@
 use std::io::{Read, Write};
 use std::path::Path;
 
-const MAGIC: &[u8; 16] = b"leap-slim-image3";
+const MAGIC: &[u8; 16] = b"leap-slim-image4";
 /// A flat kernel image's envelope (`kernel/src/flat.rs`): its magic, then its version, hash name, fingerprint, length,
 /// stamp, declaration count, section count and file length, then a directory of `(id, width, count, offset)` words.
 const IMAGE_MAGIC: &[u8; 8] = b"leapbase";
@@ -402,7 +402,7 @@ pub(crate) fn write(image: &[u8], base: &[u8], out: &mut impl Write) -> Result<(
             rests.push(rest);
             continue;
         }
-        if let Some(columns) = (k == REGISTRY_SECTION).then(|| super::columns::encode_registry(mine)).flatten() {
+        if let Some(columns) = (k == REGISTRY_SECTION).then(|| super::columns::encode_registry(mine, from)).flatten() {
             entries.push([s.offset, s.len, s.width, b.offset, 0, REGISTRY, columns.len()]);
             rests.push(columns);
             continue;
@@ -566,7 +566,10 @@ pub(crate) fn rebuild(mut slim: impl Read, base: &[u8], out: &mut impl Write) ->
             }
             INDEX => for pairs in std::mem::take(&mut index.as_mut().expect("the terms' index").pairs) { put(&pairs)?; },
             INDEX_TABLE => for begins in index.take().expect("the terms' index").begins { put(&begins)?; },
-            REGISTRY => super::columns::decode_registry(&take(&mut slim, len)?, size, &mut put)?,
+            REGISTRY => {
+                let theirs = sections(base)?.get(k).copied().ok_or("a toolchain image without a registry")?;
+                super::columns::decode_registry(&take(&mut slim, len)?, &base[theirs.offset..theirs.offset + theirs.len], size, &mut put)?;
+            }
             TERMS => {
                 let mut terms = slim.by_ref().take(len as u64);
                 super::columns::decode_terms(&mut terms, u32::try_from(shared / TERM).map_err(|_| "a term out of range")?, &mut put)?;
@@ -918,7 +921,10 @@ mod tests {
         sections.push((1, image_registry(&mut dice)));
         let base = image(&sections);
         sections[0].1 = terms;
-        sections[super::REGISTRY_SECTION].1 = image_registry(&mut dice);
+        // The first three modules are the base's.
+        let (theirs, own) = (std::mem::take(&mut sections[super::REGISTRY_SECTION].1), image_registry(&mut dice));
+        let [of_base, of_own] = [&theirs, &own].map(|registry| super::super::columns::registry_parts(registry).unwrap());
+        sections[super::REGISTRY_SECTION].1 = [&own[..of_own[0]], &theirs[of_base[0]..of_base[3]], &own[of_own[3]..]].concat();
         sections[3].1.extend(records(4, 200, 8));
         let full = image(&sections);
         let mut slim = Vec::new();
