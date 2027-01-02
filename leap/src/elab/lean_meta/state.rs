@@ -3607,7 +3607,7 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
     // Resolve assignment values after the complete level declaration map.
     let mut existing = Vec::new();
     for (key, index, lean_depth, was_declared) in level_decls {
-        if let Some(j) = rt.host.hs.mvar_of_name(key, true) {
+        if let Some(j) = super::handles::mvar_of_name(&mut rt.host, key, true) {
             let engine = &rt.host.elab_ref().m;
             // A changed declaration keeps the assignment of a name that the base context declares, also one that only the
             // engine has, unless it is at another depth: then it is another variable's.
@@ -3660,7 +3660,7 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
     for (key, d, old, index, mdepth) in expr_decls {
         // To Lean a metavariable is its name: terms that mention it mean the declaration that the context has. So a name
         // has one engine metavariable, which every declaration of it declares anew, as the trail can undo.
-        let known = rt.host.hs.mvar_of_name(key, false);
+        let known = super::handles::mvar_of_name(&mut rt.host, key, false);
         let (c, ty) = match (known.map(|j| rt.elab().m.mdecl(j).clone()), old) {
             (Some(now), Some(old)) if now.declared() => {
                 let c = if old.lctx().same(d.lctx()) { now.lctx } else { to_ctx_typed(rt, d.lctx())? };

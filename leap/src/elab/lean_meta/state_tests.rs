@@ -1505,7 +1505,7 @@ fn a_redeclared_universe_name_keeps_its_engine_metavariable() {
             sync_to(rt, declared.borrow()).unwrap();
             let j = rt.host.hs.lmvar_bindings()[&NameRef(name)];
             sync_to(rt, base.borrow()).unwrap();
-            assert_eq!(rt.host.hs.mvar_of_name(name, true), Some(j), "going back to the base retires the name's binding");
+            assert_eq!(super::super::handles::mvar_of_name(&mut rt.host, name, true), Some(j), "going back to the base retires the name's binding");
             // The engine goes on making universe metavariables, so a fresh one for the name would not take its index.
             rt.elab().m.new_lmvar();
             let zero = super::super::handles::level(&mut rt.host, crate::level::Level(0));
@@ -1571,6 +1571,39 @@ fn a_name_declared_again_is_the_same_engine_metavariable() {
                 assert_eq!((rt.elab().m.assignment(j), expr_index(rt, j)), (firsts, Some(101)), "going back brings the first declaration back");
             }
             drop((entry, goal, extra));
+            rt.host.sync.end_declaration();
+            rt.host.hs.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+/// The engine's own name for a metavariable means it also in an isolated run, where nothing has asked for the name yet:
+/// a context that declares it there and a handle of its term agree. The run's changes end with it.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn an_isolated_run_knows_the_engines_metavariables_by_their_names() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let goal = elab.m.new_mvar(prop, MKind::Natural);
+        let E::MVar(i) = elab.m.st.get(goal) else { unreachable!() };
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let m = initial(rt, &[goal]).unwrap();
+            let name = mvar_name(&mut rt.host, i);
+            let value = super::super::boundary::lean_expr(&mut rt.host, prop);
+            let m = assign_expr(m, name.borrow(), value);
+            isolated(rt, |rt| {
+                sync(rt, m.borrow())?;
+                assert_eq!(rt.host.hs.mvar_bindings().get(&NameRef(name.borrow())), Some(&i));
+                assert!(mvar_name(&mut rt.host, i).borrow().eq(name.borrow()));
+                assert_eq!(rt.elab().m.assignment(i), Some(prop));
+                Ok(())
+            }).unwrap();
+            assert_eq!(rt.elab().m.assignment(i), None);
+            drop(m);
             rt.host.sync.end_declaration();
             rt.host.hs.end_declaration();
         });

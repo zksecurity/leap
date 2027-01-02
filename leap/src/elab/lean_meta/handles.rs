@@ -467,8 +467,8 @@ impl Handles {
     pub(super) fn renames(&self) -> Renames { self.metavariable_names.history.clone() }
 
     /// The engine's metavariable (universe metavariable with `level`) of Lean's `name`, whether or not the active context
-    /// has it.
-    pub(super) fn mvar_of_name(&self, name: Ref<'_, lean_rt::views::Name>, level: bool) -> Option<u32> {
+    /// has it, among those that have a name here (`mvar_of_name`).
+    fn named_mvar(&self, name: Ref<'_, lean_rt::views::Name>, level: bool) -> Option<u32> {
         let names = &self.metavariable_names;
         let (bindings, retired) = if level { (&names.levels, &names.retired_levels) } else { (&names.exprs, &names.retired_exprs) };
         bindings.get(&NameRef(name)).or_else(|| retired.get(&NameRef(name))).copied()
@@ -1387,27 +1387,50 @@ impl Handles {
     /// which a saved state's does, leaves it the engine's own name.
     pub(super) fn binding_mvar_name(&mut self, i: u32, name: Obj<lean_rt::views::Name>) {
         assert!(!self.mvar_name.contains_key(&i));
-        if self.mvar_of_name(name.borrow(), false).is_some() { return; }
+        if self.named_mvar(name.borrow(), false).is_some() { return; }
         let key = NameKey::from_owned(name);
         self.mvar_name.insert(i, key.clone());
         self.bind_lean_mvar(key, i, false);
     }
 
-    /// The name of the engine's metavariable `i` (universe metavariable with `level`), which it gets on the first use.
-    fn generated_mvar(&mut self, i: u32, level: bool) -> NameKey {
+    /// The name that the engine makes for its metavariable `i` (universe metavariable with `level`).
+    fn own_name(&mut self, i: u32, level: bool) -> Ref<'static, lean_rt::views::Name> {
         let kind = 1 + usize::from(level);
-        if let Some(key) = (if level { &self.lmvar_name } else { &self.mvar_name }).get(&i) { return key.clone(); }
-        // A term of another declaration can have brought the name along, as that of a metavariable unknown here.
         let prefix = if level { "_leap_lmvar" } else { "_leap_mvar" };
         let prefix = *self.generated_prefixes[kind].get_or_insert_with(|| lean_rt::name::cached_name_str(lean_rt::name::anonymous(), prefix));
-        let mut name = *self.generated_names[kind].entry(i).or_insert_with(|| lean_rt::name::cached_name_num(prefix, i as usize));
-        while self.mvar_of_name(name, level).is_some() { name = lean_rt::name::cached_name_num(name, i as usize); }
+        *self.generated_names[kind].entry(i).or_insert_with(|| lean_rt::name::cached_name_num(prefix, i as usize))
+    }
+
+    /// The name of the engine's metavariable `i` (universe metavariable with `level`), which it gets on the first use.
+    fn generated_mvar(&mut self, i: u32, level: bool) -> NameKey {
+        if let Some(key) = (if level { &self.lmvar_name } else { &self.mvar_name }).get(&i) { return key.clone(); }
+        // A term of another declaration can have brought the name along before the engine had the metavariable.
+        let mut name = self.own_name(i, level);
+        while self.named_mvar(name, level).is_some() { name = lean_rt::name::cached_name_num(name, i as usize); }
         let key = NameKey::of(name);
         if level { &mut self.lmvar_name } else { &mut self.mvar_name }.insert(i, key.clone());
         self.metavariable_names.maps(level).0.insert(key.clone(), i);
         self.generated_mvar_gen = self.generated_mvar_gen.wrapping_add(1);
         key
     }
+}
+
+/// The engine's metavariable (universe metavariable with `level`) of Lean's `name`, whether or not the active context has
+/// it. The engine's own name for one means it also where nothing has asked for that yet, as in an isolated run.
+pub(super) fn mvar_of_name<C: Core>(h: &mut MetaHost<C>, name: Ref<'_, lean_rt::views::Name>, level: bool) -> Option<u32> {
+    h.hs.named_mvar(name, level).or_else(|| own_mvar(h, name, level))
+}
+
+/// The engine's metavariable whose own name is `name`, when that has no meaning here yet.
+fn own_mvar<C: Core>(h: &mut MetaHost<C>, name: Ref<'_, lean_rt::views::Name>, level: bool) -> Option<u32> {
+    let lean_rt::views::NameView::Num(n) = name.view() else { return None };
+    let i = n.i().to_machine::<u32>()?;
+    let m = &h.elab_held().m;
+    if i as usize >= if level { m.num_lmvars() } else { m.num_mvars() } { return None; }
+    let named = if level { &h.hs.lmvar_name } else { &h.hs.mvar_name }.contains_key(&i);
+    let prefix = if level { "_leap_lmvar" } else { "_leap_mvar" };
+    let own = !named && matches!(n.pre().view(), lean_rt::views::NameView::Str(p) if p.pre().is_scalar() && p.str().as_str() == prefix);
+    own.then(|| { h.hs.generated_mvar(i, level); i })
 }
 
 /// The Lean name of the engine's free variable `i`, a reference of its own to the name the map borrows.
@@ -2529,9 +2552,10 @@ pub(super) fn undeclared_fvar<C: Core>(h: &mut MetaHost<C>, id: Ref<lean_rt::vie
 /// The engine's metavariable for Lean's `id`, which the metavariable context the engine has seen does not declare
 /// (Lean code made it since): undeclared until a sync does (`state::sync`).
 pub(super) fn undeclared_mvar<C: Core>(h: &mut MetaHost<C>, id: Ref<lean_rt::views::Name>) -> (u32, Expr) {
+    if let Some(m) = own_mvar(h, id, false) { return (m, h.elab_held().m.st().mvar(m)); }
     let name = native_name_ref(h, id);
     let key = NameKey::of(id);
-    let m = match h.hs.mvar_of_name(id, false) {
+    let m = match h.hs.named_mvar(id, false) {
         Some(m) => {
             let engine = &mut h.elab_held().m;
             engine.set_assignment_opt(m, None);
@@ -2552,8 +2576,9 @@ pub(super) fn undeclared_mvar<C: Core>(h: &mut MetaHost<C>, id: Ref<lean_rt::vie
 
 /// A universe can occur in an expression or assignment before its declaration reaches the engine.
 pub(super) fn undeclared_lmvar<C: Core>(h: &mut MetaHost<C>, id: Ref<lean_rt::views::Name>) -> (u32, Level) {
+    if let Some(m) = own_mvar(h, id, true) { return (m, h.elab_held().m.st().lv.mvar(m)); }
     let key = NameKey::of(id);
-    let m = match h.hs.mvar_of_name(id, true) {
+    let m = match h.hs.named_mvar(id, true) {
         Some(m) => {
             let engine = &mut h.elab_held().m;
             engine.set_level_assignment(m, None);
@@ -3020,7 +3045,7 @@ mod tests {
         h.exchange_task_bindings(&mut saved);
         for level in [false, true] {
             assert_eq!(h.known_mvar(shared.borrow(), level), None);
-            assert_eq!(h.mvar_of_name(shared.borrow(), level), Some(1));
+            assert_eq!(h.named_mvar(shared.borrow(), level), Some(1));
             bind(&mut h, &shared, 1, level);
         }
         h.exchange_task_bindings(&mut saved);
@@ -3455,7 +3480,7 @@ mod tests {
         h.rename_to(&current);
         assert_eq!(h.conv.len(), 3);
         h.rename_to(&saved);
-        assert_eq!((h.known_mvar(first_name.borrow(), false), h.mvar_of_name(first_name.borrow(), false)), (None, Some(1)));
+        assert_eq!((h.known_mvar(first_name.borrow(), false), h.named_mvar(first_name.borrow(), false)), (None, Some(1)));
         assert_eq!(h.conv.keys().copied().collect::<Vec<_>>(), vec![at(&stable)]);
         assert!(h.conversions[CONV_MVAR as usize].is_empty());
         assert_eq!(volatile.borrow().ref_count(), 1);
@@ -3597,7 +3622,7 @@ mod tests {
                 assert_eq!(h.hs.conv.len(), 7);
 
                 h.hs.rename_to(&saved);
-                assert!(h.hs.known_mvar(mvar_name.borrow(), false).is_none() && h.hs.mvar_of_name(mvar_name.borrow(), false).is_some());
+                assert!(h.hs.known_mvar(mvar_name.borrow(), false).is_none() && h.hs.named_mvar(mvar_name.borrow(), false).is_some());
                 let mut kept: Vec<_> = h.hs.conv.keys().copied().collect();
                 kept.sort();
                 let mut expected = vec![at(&leaf), at(&stable)];
