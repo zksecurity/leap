@@ -272,9 +272,9 @@ pub trait Core: 'static {
     /// The kernel retracts the layers containing these declarations and checks their retained members again.
     fn forget_consts(&mut self, names: &[Name]) -> Result<(), String>;
     /// The current module's constant of name `n` is its earlier installation at index position `kept` again (none when
-    /// that one is not indexed): the later one leaves the index and the kernel, which checks the earlier one again.
-    /// Returns whether the later installation contributed a module entry.
-    fn repoint_const(&mut self, n: Name, kept: Option<u32>) -> Result<bool, String>;
+    /// that one is not indexed): every other one of the module leaves the index and the kernel, which checks the earlier one again.
+    /// Returns how many installations after it contributed a module entry.
+    fn repoint_const(&mut self, n: Name, kept: Option<u32>) -> Result<usize, String>;
     /// Take up `c`, realized by the current module, as an identical constant another module added (`Meta::adopt_const`).
     fn adopt_const(&mut self, c: &Const, export: crate::modules::Exported) -> bool;
     /// Update the current module's export view for an already-loaded constant `n` without re-checking its type.
@@ -1359,15 +1359,18 @@ impl Core for Meta {
     fn add_const_held(&mut self, c: Const, export: crate::modules::Exported, replacement: Const) {
         Meta::add_const_with_held(self, c, export, replacement)
     }
-    fn repoint_const(&mut self, n: Name, kept: Option<u32>) -> Result<bool, String> {
-        let preliminary = self.env.unseen_index_of(n).is_some_and(|i| self.kernel.as_ref().is_some_and(|k| k.preliminary_only(i)));
+    fn repoint_const(&mut self, n: Name, kept: Option<u32>) -> Result<usize, String> {
+        let base = self.module_base_len();
+        let installed = self.env.copies(n).map_or_else(|| self.env.unseen_index_of(n).map(|i| i as u32).into_iter().collect(), <[u32]>::to_vec);
+        let later = installed.into_iter()
+            .filter(|&i| i as usize >= base && kept.is_none_or(|kept| i > kept))
+            .filter(|&i| !self.kernel.as_ref().is_some_and(|k| k.preliminary_only(i as usize)))
+            .count();
         // An answer found since either constant of the name was added can depend on it.
         let added = self.earliest_const_index(n).min(kept.map_or(usize::MAX, |i| i as usize));
         self.forget_answers_since(added);
         let retracted = self.kernel.as_mut().map(|k| k.retract(&self.env, &[n])).unwrap_or_default();
-        if let Some(later) = self.env.unseen_index_of(n) {
-            self.env.unlist(n, |i| i != later);
-        }
+        self.env.unlist(n, |i| i < base || kept == Some(i as u32));
         match kept {
             Some(i) => self.env.point(i as usize),
             None => self.env.forget(n),
@@ -1381,7 +1384,7 @@ impl Core for Meta {
         if let Some(kernel) = self.kernel.as_mut() {
             kernel.park(retracted);
         }
-        Ok(!preliminary)
+        Ok(later)
     }
     fn forget_consts(&mut self, names: &[Name]) -> Result<(), String> {
         // Constants of a realization branch or of another module's environment: not this one's.

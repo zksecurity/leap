@@ -1,0 +1,1 @@
+- A command may declare a name in three or more environments it goes back from, and end in any of them: the module gets that one's constant.

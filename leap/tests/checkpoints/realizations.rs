@@ -3093,3 +3093,9 @@ fn lean_codes_cancel_token_and_info_switch_hold_in_native_elaboration() {
     let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
     assert_eq!(messages, include_str!("../fixtures/caller_context.messages"));
 }
+
+/// A command that declares a name in several environments, each made from the same one, leaves the constant of the one it ends in.
+#[test]
+fn a_command_keeps_the_constant_of_the_environment_it_ends_in() {
+    check_project(&[("CompPoly", include_str!("../fixtures/declared_on_branches.lean"))]);
+}

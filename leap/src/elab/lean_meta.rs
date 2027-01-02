@@ -5678,14 +5678,17 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
     }
     rt.elab().hold_realizations(&held);
     // A name whose later installation left: the module's constant is the earlier one the environment has again, and
-    // the later one's entry leaves the module's constants.
+    // the entries of the others, later ones and those of other branches, leave the module's constants.
     env::note_code_left(rt, &dropped.superseded.iter().map(|&(n, _)| n).collect::<Vec<_>>());
     for (n, kept) in dropped.superseded {
-        if !rt.elab().m.repoint_const(n, kept)? { continue }
+        let later = rt.elab().m.repoint_const(n, kept)?;
         let consts = &mut rt.elab().effects.consts;
-        if let Some(last) = consts.iter().rposition(|c| c.name == n) {
-            consts.remove(last);
-        }
+        let mut left = consts.iter().filter(|c| c.name == n).count();
+        consts.retain(|c| {
+            if c.name != n { return true; }
+            left -= 1;
+            left == later
+        });
     }
     forget_dropped(rt, dropped.gone)?;
     Ok(rolled_back)
