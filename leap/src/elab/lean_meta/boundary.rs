@@ -3764,6 +3764,7 @@ fn synthesize_of<C: Core>(
     });
     drop(out);
     let trees0 = info_mark(rt);
+    let errors0 = rt.elab().mvar_errors.mark();
     let r = r.and_then(|()| super::term_reader::with_caller(rt, t.tctx, t.m.cctx, |rt| with_error_recovery(rt, t.tctx, |rt|
         super::options::with_core(rt, t.m.cctx, t.m.csref, run)))).and_then(|r| r);
     let r = r.and_then(|r| commit_command_aux(rt, t.m.cctx, t.m.csref).map(|k| r.and_then(|x| k.map(|()| x))));
@@ -3774,6 +3775,7 @@ fn synthesize_of<C: Core>(
     pending_roots(rt, &pending, &mut roots);
     let caller = leave(rt, old, &roots)?;
     hand_info_trees(rt, trees0, t.m)?;
+    hand_mvar_errors(rt, &errors0, t.tsref)?;
     hand_pending(rt, &pending, t.tsref, true)?;
     match r {
         Ok(value) => Ok(Obj::<IoResult<Any>>::ok(Obj::scalar(value))),

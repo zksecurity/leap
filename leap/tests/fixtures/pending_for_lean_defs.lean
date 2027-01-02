@@ -53,3 +53,25 @@ elab "again% " t:term : term <= expected => do
     registerSyntheticMVar decl.stx hole decl.kind
   synthesizeSyntheticMVarsNoPostponing
   return e
+
+/-- Elaborates `t` and, if that throws, logs the holes written in it that are still open. -/
+elab "holes% " t:term : term => do
+  let outer := (← get).mvarErrorInfos.length
+  try
+    let e ← elabTerm t none
+    synthesizeSyntheticMVarsNoPostponing
+    return e
+  catch _ =>
+    let infos := (← get).mvarErrorInfos
+    for info in (infos.take (infos.length - outer)).reverse do
+      if (info.kind matches .hole) && (info.ref.getHeadInfo matches .original ..) then
+        unless (← getMVars (mkMVar info.mvarId)).isEmpty do info.mvarId.withContext <| info.logError none
+    logInfo "stuck"
+    mkSorry (← mkFreshTypeMVar) true
+
+class Choice (α : Type) (β : outParam Type) where
+  x : α
+instance : Choice (List Nat) Nat := ⟨[]⟩
+structure Size where
+  n : Type
+def use (s : Size) {β : Type} [Choice (List s.n) β] : IO Unit := pure ()

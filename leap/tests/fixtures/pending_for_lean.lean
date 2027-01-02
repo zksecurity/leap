@@ -17,3 +17,8 @@ theorem a1 : 1 = 1 := again% auto 1
 theorem a2 : 1 = 1 := again% (by rfl)
 theorem a3 (h : False) : 1 = 2 ∧ 2 = 3 := again% ⟨by contradiction, by exact h.elim⟩
 theorem a4 : 1 = 2 := again% (by rfl)
+
+example : IO Unit := holes% use { n := _ }
+example : IO Unit := holes% (do let some y := some 1 | pure (); use { n := _ } : IO Unit)
+example : IO Unit := holes% (do let y ← pure 1; use { n := _ } : IO Unit)
+example : List (IO Unit) := holes% ([1].map fun x => use { n := _ })

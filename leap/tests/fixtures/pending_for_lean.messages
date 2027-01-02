@@ -24,3 +24,22 @@ is not definitionally equal to the right-hand side
   2
 
 ⊢ 1 = 2
+21:39-21:40: error: don't know how to synthesize placeholder
+context:
+⊢ Type
+21:21-21:42: info: stuck
+22:75-22:76: error: don't know how to synthesize placeholder
+context:
+x✝ : Option Nat
+⊢ Type
+22:21-22:89: info: stuck
+23:59-23:60: error: don't know how to synthesize placeholder
+context:
+y : Nat
+⊢ Type
+23:21-23:73: info: stuck
+24:64-24:65: error: don't know how to synthesize placeholder
+context:
+x : Nat
+⊢ Type
+24:28-24:68: info: stuck
