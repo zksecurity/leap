@@ -2742,7 +2742,8 @@ pub(super) fn frame_context<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], l
 /// have changed since, which are then written as those that `roots` and the locals of `lctx` reach are. So what a
 /// frame costs is what changed. None when the context can't be continued: when the engine's state doesn't come from
 /// that one; when a variable that the context has lost its declaration, or one that it can mention without having it got
-/// one; or when two of its variables would have one Lean name, which Lean code can give again.
+/// one; when it would get a variable that was undone; or when two of its variables would have one Lean name, which Lean
+/// code can give again.
 fn continue_frame<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], lctx: Ctx) -> R<Option<Obj<lean::MetavarContext>>> {
     use crate::meta::projection::Reference;
     let (el, sync) = rt.host.elab_and_sync();
@@ -2829,6 +2830,12 @@ fn continue_frame<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Expr], lctx: Ctx) 
     let m = write_back(rt, m, &terms)?;
     let top = rt.host.sync.versions.last().expect("the frame's context");
     let (exprs, levels) = (top.declared.added(&before.1), top.lmvars.added(&before.2));
+    // One that is written again can mention one that was undone. Whether that is needed, a context from nothing tells.
+    let el = &rt.elab().m;
+    if exprs.iter().any(|&i| el.undone_mvar(i)) || levels.iter().any(|&i| el.undone_lmvar(i)) {
+        rt.host.sync.clear();
+        return Ok(None);
+    }
     // Each has a Lean name of its own, also among themselves.
     let (known, mut names) = (before.0.borrow(), [NameSet::default(), NameSet::default()]);
     let clash = exprs.into_iter().any(|i| {

@@ -1246,7 +1246,10 @@ fn the_check_finds_a_wrong_context() {
             assert!(check::difference(rt, context.borrow(), roots, c, true).is_err(), "{what}");
         };
         let erase = |rt: &mut Rt<MetaHost<crate::meta::Meta>>, v: &mut Version<_>, field: usize, level: Option<u32>, i: u32| {
-            let id = level.map_or_else(|| mvar_name(&mut rt.host, i), |l| super::super::handles::level_name(&mut rt.host, l));
+            let id = match level {
+                Some(l) => super::super::handles::level_name(&mut rt.host, l),
+                None => mvar_name(&mut rt.host, i),
+            };
             v.obj = Some(erase_field(v.context().copy_ctor(), field, id.borrow()));
         };
         wrong(rt, "a root without a declaration", &[other], &mut |_, _| {});
