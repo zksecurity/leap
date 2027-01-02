@@ -52,18 +52,25 @@ pub(super) fn obtain(base: &Hash, offline: bool) -> Result<Obtained, String> {
     {
         return Err(missing.into());
     }
-    let dir = crate::elab::lean_meta::cache_dir().join("executable-kits");
-    let kit = dir.join(sum);
-    let _lock = lock_file(&dir.join("lock"), true).unwrap_or_else(|e| fail(&format!("{}: {e}", dir.display())));
-    if !kit.is_dir() {
-        if offline {
-            return Err("the native kit is not installed. Run leap build online to fetch it".into());
+    let kits = crate::elab::lean_meta::TrustedCacheDirs::for_subdir("executable-kits", Vec::new());
+    let kit = if let Some(dir) = kits.write_dir {
+        let kit = dir.join(sum);
+        let _lock = lock_file(&dir.join("lock"), true).unwrap_or_else(|e| fail(&format!("{}: {e}", dir.display())));
+        if !kit.is_dir() {
+            if offline {
+                return Err("the native kit is not installed. Run leap build online to fetch it".into());
+            }
+            let tag = release_tag(&root).ok_or(missing)?;
+            let name = format!("leap-kit-{tag}-{patch}-{platform}.tar.zst");
+            let url = format!("https://github.com/zksecurity/leap/releases/download/{tag}/{name}");
+            install(&dir, &kit, &url, sum).unwrap_or_else(|e| fail(&format!("installing {name}: {e}")));
         }
-        let tag = release_tag(&root).ok_or(missing)?;
-        let name = format!("leap-kit-{tag}-{patch}-{platform}.tar.zst");
-        let url = format!("https://github.com/zksecurity/leap/releases/download/{tag}/{name}");
-        install(&dir, &kit, &url, sum).unwrap_or_else(|e| fail(&format!("installing {name}: {e}")));
-    }
+        kit
+    } else if let Some(found) = kits.read_dirs.iter().map(|d| d.join(sum)).find(|k| k.is_dir()) {
+        found
+    } else {
+        return Err("the native kit is not installed in the home cache. Run leap build with a writable home cache to fetch it".into());
+    };
     let record = read(&kit.join("identity.json"))?;
     for key in ["buildId", "baseKey", "toolchain", "platform", "revision"] {
         if record[key] != meta[key] {
