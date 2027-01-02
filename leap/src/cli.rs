@@ -7849,8 +7849,8 @@ impl Workspace {
         if builds.is_empty() { return; }
         let names: Vec<&str> = builds.iter().map(|b| b.name.as_str()).collect();
         log_progress(cfg, &format!("Downloading the release builds of {}...", names.join(", ")));
-        let fetched: Vec<Result<(), String>> = std::thread::scope(|scope| {
-            let threads: Vec<_> = builds.iter().map(|b| scope.spawn(|| b.fetch())).collect();
+        let fetched: Vec<Result<(), String>> = leap_sys::process::scope(|scope| {
+            let threads: Vec<_> = builds.iter().map(|b| scope.spawn_join(|| b.fetch())).collect();
             threads.into_iter().map(|t| t.join().expect("a download")).collect()
         });
         for (build, fetched) in builds.iter().zip(fetched) {
