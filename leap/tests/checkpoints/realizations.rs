@@ -1382,14 +1382,14 @@ fn realizations_stay_on_the_branches_that_keep_them() {
 #[test]
 fn an_importer_finds_the_realizations_of_commands() {
     let project = check_project(&[
-        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/realized_exports.lean")),
-        ("CompPoly", include_str!("../fixtures/realized_exports_importer.lean")),
+        ("Aeneas.Command", include_str!("../fixtures/realized_exports.lean")),
+        ("Aeneas", include_str!("../fixtures/realized_exports_importer.lean")),
     ]);
     let reference = artifacts(&project.0.join("out"));
     for mode in ["1", "2"] {
         let out = project.0.join(mode);
-        let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", mode.into())]);
-        assert_eq!(statuses(&out, &log), ["CompPoly.Bivariate.Bytes", "CompPoly"], "{mode}: {log}");
+        let log = run_build(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", mode.into())]);
+        assert_eq!(statuses(&out, &log), ["Aeneas.Command", "Aeneas"], "{mode}: {log}");
         assert_eq!(artifacts(&out), reference, "{mode}: {log}");
     }
 }

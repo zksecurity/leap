@@ -1,6 +1,6 @@
 module
 
-import CompPoly.Bivariate.Bytes
+import Aeneas.Command
 
 /-- error: Unknown constant `proved.code` -/
 #guard_msgs in #check proved.code
