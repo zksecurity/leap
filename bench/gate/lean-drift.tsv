@@ -282,3 +282,54 @@ v4.37.0	v4.38.0-rc2	port	Lean/PrettyPrinter/Formatter.lean	4b3d1c15cc5a	2a760c42
 v4.37.0	v4.38.0-rc2	port	Lean/Replay.lean	82cf21ae265c	3fe11413a142	caeb76dd8dad	ported 4.38 String/ByteArray/UInt8.ofNat pre-replay order, InductFlags, no-GMP olean v5, and ByteArray literals in leanchecker.rs, leanchecker_stream.rs, and olean_safe.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Setup.lean	c05a3bbd93a7	a8fc499598ce	4876e9247d14	4.38 only removes Idbg.idbgClientLoop; Import, ModuleHeader, Plugin, and ModuleSetup JSON schemas unchanged
 v4.37.0	v4.38.0-rc2	port	Std/Internal/Sat/CNF/Dimacs.lean	-	0a41c46de517	b8d00a34f64c	renamed from Std/Sat/CNF/Dimacs.lean in Lean 4.38; dimacs serialization unchanged in lrat.rs
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Array.mk	-	-	8a532c79e916	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	override	Lean.Compiler.LCNF.Code.collectUsed	dd721c2ee993	dd2cb0bad562	7473f59876d2	ported letValues and returnValues arms in lcnf.rs
+nightly-2026-12-29	nightly-2027-01-01	override	Lean.Compiler.LCNF.Code.isFVarLiveIn	3c168ae182d1	8a9558f513ac	d56dbc5f613a	ported letValues and returnValues arms in lcnf.rs
+nightly-2026-12-29	nightly-2027-01-01	override	Lean.Compiler.LCNF.CodeDecl.collectUsed	9ae0f497a618	49e983ad74c1	6c820b4a9d3e	ported letValues arm in lcnf.rs
+nightly-2026-12-29	nightly-2027-01-01	override	Lean.Compiler.LCNF.CodeDecl.dependsOn	e9c1177612b4	5da8be77971d	cff158f11f17	ported letValues arm in lcnf.rs
+nightly-2026-12-29	nightly-2027-01-01	override	Lean.Compiler.LCNF.Decl.check	c5ad14eb9bb5	2b604296c665	cb2f32b529a8	lcnf_decl_check and lcnf_checkpoint delegate impure checkResults to Lean fallback when compiler.check is enabled
+nightly-2026-12-29	nightly-2027-01-01	override	Lean.Compiler.LCNF.FunDecl.collectUsed	40a73500e3bb	e0a4002bbf98	9b55c92d7257	switched from partial to well-founded termination in Basic.lean; semantics unchanged in lcnf.rs
+nightly-2026-12-29	nightly-2027-01-01	override	Lean.Compiler.LCNF.Internalize.internalizeCode	f8e7d25af99d	7d37754e17a3	cb93fa620ee4	ported letValues and returnValues arms in lcnf.rs
+nightly-2026-12-29	nightly-2027-01-01	override	Lean.Compiler.LCNF.Internalize.internalizeCodeDecl	8616e317e1ff	0a2b12f5e0e6	28abd0b479e2	ported letValues arm in lcnf.rs
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Expr.app._override	-	-	83ead285f5fc	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Expr.const._override	-	-	06f07e01ab18	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Expr.data	-	-	628840f70ca3	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Expr.forallE._override	-	-	259446ba3d34	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Expr.fvar._override	-	-	28725c312724	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Expr.lam._override	-	-	84e84a96efd4	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Expr.letE._override	-	-	60c09803cfb6	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Expr.mvar._override	-	-	f78ee30bc90d	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Expr.sort._override	-	-	b98f9fb69d6c	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Level.imax._override	-	-	1bc8c915565d	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Level.max._override	-	-	9860467372fa	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Level.mvar._override	-	-	858e25031308	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Level.param._override	-	-	9b517d3d4774	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Level.succ._override	-	-	a64f4c854563	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	override	Lean.MessageData.formatAux	d5a3d635338a	ebe1ac7fc130	c57d345842d8	MessageData.ofFormat restored at tag 0; format_message freezes terms and delegates formatting to Lean fallback
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Name.num._override	-	-	7a0ceafdeb74	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	unresolved	override:Lean.Name.str._override	-	-	5d28a7f60d9e	C extern or generated ._override constructor; layout and ABI verified against nightly-2027-01-01
+nightly-2026-12-29	nightly-2027-01-01	override	_private.Lean.Compiler.LCNF.Basic.0.Lean.Compiler.LCNF.collectType	d13e817e5d42	d00bddb9d8b7	0d91b14faf3c	removed partial keyword only in Basic.lean; semantics unchanged in lcnf.rs
+nightly-2026-12-29	nightly-2027-01-01	override	_private.Lean.Compiler.LCNF.DependsOn.0.Lean.Compiler.LCNF.depOn	0225f3bd6de4	fa09eda721d2	d0b910ef4cf0	ported letValues and returnValues arms in lcnf.rs
+nightly-2026-12-29	nightly-2027-01-01	override	_private.Lean.Compiler.LCNF.InferBorrow.0.Lean.Compiler.LCNF.infer	a6e31a890e08	13cc46c754f5	a570365b6011	ported isScalarFVar check and letValues/returnValues delegation in lcnf_worklists.rs and CompilerWorklists.lean
+nightly-2026-12-29	nightly-2027-01-01	override	_private.Lean.Compiler.LCNF.PushProj.0.Lean.Compiler.LCNF.Code.pushProj	2c98b1330454	d843e547d76e	49102c4067f9	ported sinkPaps parameter, pap sinking, and letValues/returnValues arms in lcnf.rs
+nightly-2026-12-29	nightly-2027-01-01	override	_private.Lean.Compiler.LCNF.ToImpure.0.Lean.Compiler.LCNF.Decl.toImpure	038ff578fa09	5f948234883c	32b7c17fbd12	ported specializeProjType and unboxResults delegation to Lean for resultLayoutExt in lcnf_impure.rs
+nightly-2026-12-29	nightly-2027-01-01	view	EST.Out	64472d6a39c8	fa0c91c60d84	8e866fd2d691	gained @[unbox] attribute only; view regenerated from nightly-2027-01-01 via leap-views
+nightly-2026-12-29	nightly-2027-01-01	view	Except	df901382fe69	0eb3c986d090	ff9c8d7c4207	gained @[unbox] attribute only; view regenerated from nightly-2027-01-01 via leap-views
+nightly-2026-12-29	nightly-2027-01-01	view	Lean.Compiler.LCNF.Code	197c9ae80b0d	6b30666654a7	c3d76163d0b6	added letValues and returnValues constructors; view regenerated from nightly-2027-01-01 via leap-views
+nightly-2026-12-29	nightly-2027-01-01	view	Lean.Compiler.LCNF.CodeDecl	854d5b24b482	8bff2a729f66	f615c9d9ec00	added letValues constructor; view regenerated from nightly-2027-01-01 via leap-views
+nightly-2026-12-29	nightly-2027-01-01	view	Lean.Compiler.LCNF.ConfigOptions	a5bd91c7f8d7	26b1633a3e57	0dfbe041e0ff	added unboxResults field; view regenerated from nightly-2027-01-01 via leap-views
+nightly-2026-12-29	nightly-2027-01-01	view	Lean.MessageData	14cc16bf818a	e2cd4beeb44b	7225bf0bd49e	restored ofFormat at tag 0; view regenerated from nightly-2027-01-01 via leap-views
+nightly-2026-12-29	nightly-2027-01-01	port	Init/Prelude.lean	df901382fe69	0eb3c986d090	726319a3e8c9	Except gained @[unbox] attribute; runtime layout unchanged
+nightly-2026-12-29	nightly-2027-01-01	port	Lean/Compiler/LCNF/EmitC.lean	63bd65639b3e	35e49e0df1ea	54f84a3c4058	letValues/returnValues, lean_ctor_0_uint8, and computed_goto are C-codegen only; emitInitFn ordering unchanged
+nightly-2026-12-29	nightly-2027-01-01	port	Lean/Compiler/LCNF/InferBorrow.lean	b370811c4a44	248f3c6029ec	268c7cfb26ef	ported isScalarFVar and letValues/returnValues delegation in lcnf_worklists.rs and CompilerWorklists.lean
+nightly-2026-12-29	nightly-2027-01-01	port	Lean/Compiler/LCNF/LiveVars.lean	3c168ae182d1	8a9558f513ac	f82b1dec1759	ported letValues and returnValues arms in lcnf.rs
+nightly-2026-12-29	nightly-2027-01-01	port	Lean/Elab/PreDefinition/Eqns.lean	e711f441d55a	20f497bc69b4	2bf9d6d2fab0	withCurrHeartbeats per equation theorem added in nightly-2027-01-01; heartbeat sites ratcheted in heartbeats.tsv (deferred pending approval)
+nightly-2026-12-29	nightly-2027-01-01	port	Lean/Message.lean	89512ecb20a6	6ecd5fbb69a6	c19569b0b4b8	MessageData.ofFormat restored at tag 0; handled in views.rs and messages.rs
+nightly-2026-12-29	nightly-2027-01-01	port	Lean/Meta/FunInfo.lean	eeb813722efa	87b2dd3477b2	7619bf600130	GenericFunInfo caching optimization only; observable FunInfo unchanged
+nightly-2026-12-29	nightly-2027-01-01	port	Lean/Meta/InferType.lean	87b99b3066a4	ff29388ad87c	1ce87ba63863	instantiateTypeBodyLevelParams optimization only; inferred types unchanged
+nightly-2026-12-29	nightly-2027-01-01	port	Lean/Meta/WHNF.lean	ecdd7d926b62	ccd78a3b8e55	2fba7ef1cb75	unfoldCore lambda-skipping optimization only; reduced terms unchanged
+nightly-2026-12-29	nightly-2027-01-01	cited	Lean.Compiler.LCNF.Code.sizeLe	47489df2b74a	96b4bdb376d3	cbf3c3d4a8a1	switched to well-founded termination and added letValues/returnValues arms; weight semantics unchanged
+nightly-2026-12-29	nightly-2027-01-01	cited	Lean.MessageData.ofFormat	fadd76c38b79	-	6e3fa266e49b	moved from def back to MessageData constructor tag 0; handled in views.rs and messages.rs
+nightly-2026-12-29	nightly-2027-01-01	cited	Lean.MessageData.ofLevel	c5e518be0284	a0932e142578	47573b53cd41	builds ofFormatWithInfos directly instead of via ofFormat; formatting unchanged
+nightly-2026-12-29	nightly-2027-01-01	cited	Lean.Meta.LetToHave.Result.type	4ece3b2596ee	-	caff0962b8eb	internal Result struct refactor in LetToHave.lean; let_to_have.rs behavior unchanged
+nightly-2026-12-29	nightly-2027-01-01	cited	Lean.exportAttr	f2abf69cf291	2101b1138a61	51073d2cbfd6	applicationTime changed to .beforeElaboration with retroactive-application check; stored entries format unchanged in env.rs, changes.rs, and lean_meta.rs
