@@ -896,6 +896,7 @@ impl<C: Core> TaskContext<C> {
             native_stale: _,
             parser_collectors: _,
             pending_inits: _,
+            startup_initialized_modules: _,
             builtin_inits: _,
             program_inits: _,
             initialized_images: _,
@@ -916,6 +917,7 @@ impl<C: Core> TaskContext<C> {
             scope_frame: _,
             macro_methods: _,
             expanded_macro_decls: _,
+            meta_restricted: _,
         } = &mut rt.host;
         let TaskCalls {
             tasks: c_tasks,
@@ -1123,6 +1125,7 @@ impl<C: Core> SavedScopeHost<C> {
             native_stale: _,
             parser_collectors: _,
             pending_inits: _,
+            startup_initialized_modules: _,
             builtin_inits: _,
             program_inits: _,
             initialized_images: _,
@@ -1214,6 +1217,7 @@ impl<C: Core> SavedScopeHost<C> {
             dynamic_imports: _,
             waiting_root: _,
             proofs: _,
+            meta_restricted: _,
         } = host;
 
         let mut names = handles::Handles::default();
@@ -5674,7 +5678,7 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
     for &n in &dropped.held {
         let lean_reserved = rt.elab().reserved_name(n).is_none() && {
             let name = syntax::lean_name_owned(&mut rt.host, n);
-            lean_rt::calls::is_reserved_name(rt, env.to_owned(), name).map_err(|Trap(t)| t)?
+            lean_rt::calls::is_reserved_name(rt, env, name.borrow()).map_err(|Trap(t)| t)?
         };
         held.push((n, lean_reserved));
     }

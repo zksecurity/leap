@@ -239,9 +239,8 @@ fn inline_form(name: &str, nargs: usize) -> Option<Form> {
         "String.decEq" if nargs == 2 => return Some(Form::StrEq),
         "String.append" if nargs == 2 => return Some(Form::StrAppend),
         "String.push" if nargs == 2 => return Some(Form::StrPush),
-        "Lean.Name.hash" if nargs == 1 => return Some(Form::NameHash { mix_zero: false }),
-        "Lean.instHashableFVarId.hash" | "Lean.instHashableMVarId.hash"
-        | "Lean.instHashableLevelMVarId.hash" if nargs == 1 => return Some(Form::NameHash { mix_zero: true }),
+        "Lean.Name.hash" | "Lean.instHashableFVarId.hash" | "Lean.instHashableMVarId.hash"
+        | "Lean.instHashableLevelMVarId.hash" if nargs == 1 => return Some(Form::NameHash),
         "Lean.instBEqFVarId.beq" | "Lean.instBEqMVarId.beq"
         | "Lean.instBEqLevelMVarId.beq" if nargs == 2 => return Some(Form::NameEq),
         "Lean.Expr.hash" | "Lean.ExprStructEq.hash" if nargs == 1 => return Some(Form::ExprHash),
@@ -4352,11 +4351,11 @@ mod tests {
 
     #[test]
     fn inline_form_matches_level_mvar_id_instances() {
-        assert_eq!(inline_form("Lean.instHashableLevelMVarId.hash", 1), Some(Form::NameHash { mix_zero: true }));
+        assert_eq!(inline_form("Lean.instHashableLevelMVarId.hash", 1), Some(Form::NameHash));
         assert_eq!(inline_form("Lean.instBEqLevelMVarId.beq", 2), Some(Form::NameEq));
         assert_eq!(inline_form("Lean.instHashableLevelMVarId.hash", 2), None);
         assert_eq!(inline_form("Lean.instBEqLevelMVarId.beq", 1), None);
         assert_eq!(inline_form("Lean.Name.beq", 2), Some(Form::NameEq));
-        assert_eq!(inline_form("Lean.Name.hash", 1), Some(Form::NameHash { mix_zero: false }));
+        assert_eq!(inline_form("Lean.Name.hash", 1), Some(Form::NameHash));
     }
 }
