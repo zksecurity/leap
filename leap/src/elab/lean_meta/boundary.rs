@@ -2747,15 +2747,34 @@ fn eval_tactic_of<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean::Syntax>, tctx: 
     eval_tactic_with(rt, stx, tctx, goals_ref, t, |e, stx, goals| e.eval_tactic(stx, goals))
 }
 
-/// The native elaborator's metavariable error registrations made since `mark`, into the Lean caller's term state (the
-/// reference `term_ref`), where Lean's `logUnassignedUsingErrorInfos` reads them.
-fn hand_mvar_errors<C: Core>(rt: &mut Rt<H<C>>, mark: &crate::elab::mvar_errors::MVarErrorsMark, tsref: Ref<'_, StRef<lean::TermState>>) -> R<()> {
-    use crate::elab::mvar_errors::ExportedKind;
-    let (infos, names) = rt.elab().mvar_errors.since(mark);
+/// The metavariable error registrations for a Lean caller's term state, and the argument names with them.
+type MVarErrors = (Vec<(u32, crate::syntax::Syntax, crate::elab::mvar_errors::ExportedKind)>, Vec<(u32, crate::name::Name)>);
+
+/// The native elaborator's metavariable error registrations made since `mark` that can still be reported: for one whose metavariable has a
+/// value without others, `logUnassignedUsingErrorInfos` has nothing to do. Their metavariables are added to `roots`, as Lean code that reads
+/// the registrations looks them up.
+fn open_mvar_errors<C: Core>(rt: &mut Rt<H<C>>, mark: &crate::elab::mvar_errors::MVarErrorsMark, roots: &mut Vec<Expr>) -> MVarErrors {
+    let (mut infos, mut names) = rt.elab().mvar_errors.since(mark);
+    let m = &mut rt.elab().m;
     // Only metavariables the caller's context still declares: a backtracking point can drop one after its registration.
-    let declared = |rt: &mut Rt<H<C>>, id: u32| rt.elab().m.mdecl(id).declared();
-    let infos: Vec<_> = infos.into_iter().filter(|(id, _, _)| declared(rt, *id)).collect();
-    let names: Vec<_> = names.into_iter().filter(|(id, _)| declared(rt, *id)).collect();
+    let mut open = |id: u32| {
+        if !m.mdecl(id).declared() { return false; }
+        let mvar = m.st().mvar(id);
+        let value = m.instantiate_mvars(mvar);
+        m.st_ref().ex.has_any_mvar(value)
+    };
+    infos.retain(|(id, _, _)| open(*id));
+    names.retain(|(id, _)| open(*id));
+    for id in infos.iter().map(|(id, _, _)| *id).chain(names.iter().map(|(id, _)| *id)) {
+        roots.push(rt.elab().m.st().mvar(id));
+    }
+    (infos, names)
+}
+
+/// The registrations `open_mvar_errors` found, into the Lean caller's term state (the reference `tsref`), where Lean's
+/// `logUnassignedUsingErrorInfos` reads them.
+fn hand_mvar_errors<C: Core>(rt: &mut Rt<H<C>>, (infos, names): MVarErrors, tsref: Ref<'_, StRef<lean::TermState>>) -> R<()> {
+    use crate::elab::mvar_errors::ExportedKind;
     if infos.is_empty() && names.is_empty() {
         return Ok(());
     }
@@ -3676,10 +3695,11 @@ fn elab_term_of<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean::Syntax>, expected
     }
     let pending = pending_mvars(rt, &pending0);
     pending_roots(rt, &pending, &mut roots);
+    let errors = open_mvar_errors(rt, &errors0, &mut roots);
     let caller = leave(rt, old, &roots)?;
     hand_info_trees(rt, trees0, t.m)?;
     hand_realizations(rt, realized0, t.m.csref)?;
-    hand_mvar_errors(rt, &errors0, t.tsref)?;
+    hand_mvar_errors(rt, errors, t.tsref)?;
     hand_pending(rt, &pending, t.tsref, false)?;
     if !let_recs.is_empty() {
         let registered = hand_let_recs(rt, let_recs, t)?;
@@ -3760,10 +3780,11 @@ fn term_callback_body<C: Core>(rt: &mut Rt<H<C>>, expected: Ref<'_, Opt<lean::Ex
     let pending = pending_mvars(rt, &pending0);
     let mut roots: Vec<Expr> = r.as_ref().ok().copied().into_iter().collect();
     pending_roots(rt, &pending, &mut roots);
+    let errors = open_mvar_errors(rt, &errors0, &mut roots);
     let caller = leave(rt, old, &roots)?;
     hand_info_trees(rt, trees0, t.m)?;
     hand_realizations(rt, realized0, t.m.csref)?;
-    hand_mvar_errors(rt, &errors0, t.tsref)?;
+    hand_mvar_errors(rt, errors, t.tsref)?;
     hand_pending(rt, &pending, t.tsref, false)?;
     match r {
         Ok(e) => Ok(Obj::<IoResult<lean::Expr>>::ok(lean_expr(&mut rt.host, e))),
@@ -3807,9 +3828,10 @@ fn synthesize_of<C: Core>(
     let pending = pending_mvars(rt, &pending0);
     let mut roots = Vec::new();
     pending_roots(rt, &pending, &mut roots);
+    let errors = open_mvar_errors(rt, &errors0, &mut roots);
     let caller = leave(rt, old, &roots)?;
     hand_info_trees(rt, trees0, t.m)?;
-    hand_mvar_errors(rt, &errors0, t.tsref)?;
+    hand_mvar_errors(rt, errors, t.tsref)?;
     hand_pending(rt, &pending, t.tsref, true)?;
     match r {
         Ok(value) => Ok(Obj::<IoResult<Any>>::ok(Obj::scalar(value))),
