@@ -226,6 +226,8 @@ pub struct MetaHost<C: Core> {
     info_conv: Option<Box<info::Conv>>,
     /// Reusable scratch elaborators for `custom_can_unfold` callbacks (one per nesting depth).
     can_unfold_elabs: std::rc::Rc<std::cell::RefCell<Vec<Box<Elab<C>>>>>,
+    /// The exception of `throwInterruptException`, once one was needed.
+    interrupt: Option<InternalException>,
     /// Metavariable contexts made by info tree conversion, while Lean code can still read them.
     frozen_mctxs: info::FrozenContexts,
     /// Cross-call instantiation cache for the active non-frozen `MetavarContext`.
@@ -809,6 +811,7 @@ impl<C: Core> TaskContext<C> {
             info_elaborators: _,
             boxed_fn_cache: _,
             can_unfold_elabs: _,
+            interrupt: _,
             frozen_mctxs: _,
             info_projection: _,
             info_history: _,
@@ -1129,6 +1132,7 @@ impl<C: Core> SavedScopeHost<C> {
             // --- Caches checked by immutable object key, stamp, or configuration ---
             info_elaborators_key: _,
             info_elaborators: _,
+            interrupt: _,
             can_unfold_elabs: _, // pooled scratch elaborators whose `ElabContext` is overwritten on every pop
             frozen_mctxs: _, // arena of frozen MetavarContexts indexed by handle
             live_inst_cache: _, // keyed by mvar context pointer + revision
@@ -3762,6 +3766,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         boxed_fn_cache: FxHashMap::default(),
         info_conv: None,
         can_unfold_elabs: Default::default(),
+        interrupt: None,
         frozen_mctxs: Default::default(),
         live_inst_cache: None,
         direct_inst_cache: Default::default(),
@@ -4946,13 +4951,13 @@ impl<C: Core> Meta<C> {
         let env0 = env::State::of(spec.borrow().env());
         let roots = rt.host.term_states.roots();
         let r = layers::in_lean_frame(rt, |rt| lean_rt::calls::run_term(rt, spec, elab_fn, stx, expected, lean_rt::typed::Erased));
-        boundary::end_term_state_roots(rt, roots);
+        let kept = boundary::end_term_state_roots(rt, roots);
         let r = r.map_err(|t| crate::meta::Ex::error(trap_message(rt, t)))?;
         let mut ran = frame::finish(rt, &env0, r, epoch0).map_err(tr)?;
         ran.check()?;
         let term = ran.value().erase();
         // The synthetic metavariables it left pending become the caller's, as in Lean's one term state.
-        register_pending(rt, ran.out.borrow().pending()).map_err(tr)?;
+        register_pending(rt, ran.out.borrow().pending(), &kept).map_err(tr)?;
         let e = handles::to_expr_here(&mut rt.host, term).map_err(tr)?;
         Ok(e)
     }
@@ -5023,8 +5028,9 @@ impl<C: Core> Meta<C> {
 }
 
 /// Register the synthetic metavariables `pending` as the engine's, those still unassigned,
-/// returning the native metavariable IDs that were taken from `pending`.
-pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'_, lean_rt::view::Array<lean_rt::views::PendingOut>>) -> lean_rt::interp::R<Vec<u32>> {
+/// returning the native metavariable IDs that were taken from `pending`. Those of `kept` are the engine's own, as Lean code left them
+/// (`boundary::settle_handed`).
+pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'_, lean_rt::view::Array<lean_rt::views::PendingOut>>, kept: &FxHashSet<u32>) -> lean_rt::interp::R<Vec<u32>> {
     use lean_rt::views::{PendingOutView, TacticMVarKindView};
     let mut taken = Vec::with_capacity(pending.len());
     for p in pending.iter() {
@@ -5039,7 +5045,7 @@ pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'
         let e = rt.elab();
         let crate::expr::E::MVar(id) = e.m.st_ref().get(mv) else { continue };
         taken.push(id);
-        if (e.m.is_assigned(id) && !matches!(view, PendingOutView::TypeClass(_))) || (e.handed.contains(&id) && e.pending.contains(&id)) {
+        if kept.contains(&id) || e.m.is_assigned(id) && !matches!(view, PendingOutView::TypeClass(_)) {
             continue;
         }
         let mut reference = None;
@@ -5083,16 +5089,14 @@ pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'
         };
         let elab = rt.elab();
         if elab.pending.contains(&id) {
-            if !matches!(&kind, crate::elab::SynthKind::TypeClass { note: None }) {
-                elab.synth.insert(id, kind);
-                if let Some(reference) = reference {
-                    elab.synth_refs.insert(id, reference);
-                }
+            elab.synth.insert(id, kind);
+            if let Some(reference) = reference {
+                elab.synth_refs.insert(id, crate::elab::Registration { stx: reference, handed: None });
             }
         } else {
             elab.register(id, kind);
             if let Some(reference) = reference {
-                elab.synth_refs.insert(id, reference);
+                elab.synth_refs.insert(id, crate::elab::Registration { stx: reference, handed: None });
             }
         }
     }
@@ -5941,6 +5945,7 @@ fn prepare_module_header<C: Core>(rt: &mut Rt<MetaHost<C>>, module: crate::name:
     rt.host.info_elaborators.clear();
     rt.host.boxed_fn_cache.clear();
     rt.host.can_unfold_elabs.borrow_mut().clear();
+    rt.host.interrupt = None;
     rt.host.section_vars = None;
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
@@ -6043,6 +6048,7 @@ pub fn begin_stand_in_module<C: Core>(
     rt.host.info_elaborators.clear();
     rt.host.boxed_fn_cache.clear();
     rt.host.can_unfold_elabs.borrow_mut().clear();
+    rt.host.interrupt = None;
     rt.host.section_vars = None;
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();

@@ -36,3 +36,9 @@ def record (on : Bool) (t : Term) : CommandElabM Unit := liftTermElabM <| withEn
   logInfo m!"{(← getInfoState).enabled}, {(← getInfoState).trees.size != 0}"
 elab "record_on " t:term : command => record true t
 elab "record_off " t:term : command => record false t
+
+/-- Whether `act` is interrupted under a cancel token of its own, which is set. -/
+def interrupts (act : MetaM Unit) : MetaM Bool := do
+  let tk ← IO.CancelToken.new
+  tk.set
+  fun mctx s cctx cs => EIO.catchExceptions (do act mctx s { cctx with cancelTk? := some tk } cs; pure false) fun ex => pure ex.isInterrupt
