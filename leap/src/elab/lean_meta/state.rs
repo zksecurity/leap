@@ -2565,8 +2565,8 @@ fn callback_locals<C: Core>(rt: &mut Rt<MetaHost<C>>, i: usize, m: Obj<lean::Met
             }
         }
     }
-    sync.release_projection(i);
     let (terms, contexts) = uncovered_locals(&el.m, ctx, &top.covered);
+    sync.release_projection(i);
     // Raise the object before writing, but keep the source's save point until
     // write_back has found assignments made since the run's entry.
     let m = with_depth(m, depth, level_floor);
