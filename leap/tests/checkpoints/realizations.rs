@@ -3097,7 +3097,7 @@ fn lean_codes_cancel_token_and_info_switch_hold_in_native_elaboration() {
 /// A command that declares a name in several environments, each made from the same one, leaves the constant of the one it ends in.
 #[test]
 fn a_command_keeps_the_constant_of_the_environment_it_ends_in() {
-    check_project(&[("CompPoly", include_str!("../fixtures/declared_on_branches.lean"))]);
+    check_project(&[("Aeneas", include_str!("../fixtures/declared_on_branches.lean"))]);
 }
 
 /// The files `NAME_defs` and `NAME` of the fixtures, as modules of a project: leap's messages for the second are stock's.
