@@ -16,12 +16,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use lean_rt::native::hex;
 
-/// The key of the toolchain's library for one binary (`binary`, the hash of its content, which includes this compiler
-/// and the functions the runtime does not run from their IR), the modules `modules` (names and image
-/// hashes) and whether the library profiles.
-pub fn toolchain_key<S: AsRef<str>>(binary: &[u8], modules: impl IntoIterator<Item = (S, [u8; 32])>, profile: bool) -> String {
+/// The key of the toolchain's library for one build (`build_id`, a build identity such as `LEAP_NATIVE_ID` covering
+/// the runtime, host registrations, native compiler crate, and compiler/target/profile flags), the modules `modules`
+/// (names and image hashes) and whether the library profiles.
+pub fn toolchain_key<S: AsRef<str>>(build_id: &[u8], modules: impl IntoIterator<Item = (S, [u8; 32])>, profile: bool) -> String {
     let mut h = blake3::Hasher::new();
-    h.update(binary);
+    h.update(build_id);
     h.update(&[profile as u8]);
     for (name, image) in modules {
         h.update(name.as_ref().as_bytes());
@@ -706,7 +706,6 @@ mod tests {
 
         let ir_cache = dir.join("startup").join("ir-functions.bin");
         std::fs::create_dir_all(ir_cache.parent().unwrap()).unwrap();
-        let empty_imports = lean_rt::obj::Persistent::empty_array();
         let make_images = |count_a: Arc<AtomicUsize>, count_b: Arc<AtomicUsize>, count_u: Arc<AtomicUsize>| {
             let specs = [
                 ("DefA", p_a.clone(), len_a, h_a, count_a),
@@ -728,15 +727,15 @@ mod tests {
                 let fp = lean_rt::region::section_fingerprint(&hash);
                 let olean_path = path.clone();
                 Some(lean_rt::images::Provided {
-                    ir: Some(lean_rt::images::ProvidedIr::Deferred(lean_rt::images::DeferredIr {
-                        fingerprint: fp,
-                        imports: empty_imports,
-                        map: Box::new(move || {
+                    ir: Some(lean_rt::images::ProvidedIr::Deferred(lean_rt::images::DeferredIr::new(
+                        fp,
+                        Vec::new(),
+                        Box::new(move || {
                             counter.fetch_add(1, Ordering::Relaxed);
                             let f = std::fs::File::open(&path).unwrap();
                             lean_rt::region::map_section(&path, &f, 0, len, &hash).unwrap()
                         }),
-                    })),
+                    ))),
                     olean: lean_rt::images::ProvidedOlean::Deferred(lean_rt::images::DeferredOlean {
                         fingerprint: fp,
                         map: Box::new(move || {

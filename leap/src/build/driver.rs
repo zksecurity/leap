@@ -1127,12 +1127,14 @@ fn build_with(
         ));
     }
     crate::elab::lean_meta::set_build_imports(&roots, startup_roots, &layout.names[full_deps..], images);
+    if program_extra.is_empty() {
+        crate::elab::lean_meta::seed_toolchain_set_from_build_imports(&set.dir, &[]);
+    }
     crate::elab::lean_meta::set_program_roots(program_roots);
     crate::elab::lean_meta::set_direct_imports(direct_fallback.zip(reachable_names));
     if lanes.is_none() {
         set_digests.clear();
         set_digests.shrink_to_fit();
-        crate::elab::return_freed_memory();
     }
     pexport.omit_empty_dependencies(&layout.names[..layout.deps]);
     // The dependency base is shared with the language server. Its name delta must end
@@ -1172,7 +1174,9 @@ fn build_with(
     };
     m.info.plan_views(m.modules.as_ref().expect("the build's modules"), planned_modules.iter().copied());
     m.modules.as_mut().expect("the build's modules").clear_closures();
-    crate::elab::return_freed_memory();
+    if lanes.is_some() {
+        crate::elab::return_freed_memory();
+    }
     startup_phase("module visibility", &mut phase);
     let parser_prefixes = {
         let dependency_names: rustc_hash::FxHashSet<&str> = layout.names[..layout.deps].iter().map(String::as_str).collect();
@@ -1216,7 +1220,6 @@ fn build_with(
     let mut e = crate::elab::Elab::new(m);
     // Attach the set's modules' recursion index (functional induction, equations) lazily.
     e.set_base_recursion(base_recursion);
-    crate::elab::return_freed_memory();
     let parser_boot = bootstrap.map(|set| std::rc::Rc::new(load_parser_bootstrap(set, &mut e.m.st.names)));
     let first_parser_name = e.m.st.names.len();
     let runtime = if shared_base_ps.is_some() {

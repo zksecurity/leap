@@ -844,7 +844,10 @@ impl LspBase {
 
         // The server's own module initializes at startup with stock `lean`'s, outside the file's import closure.
         let startup = lean_meta::STOCK_STARTUP_ROOTS.iter().map(|r| r.to_string()).chain(["LeapServer".to_string()]).collect();
+        let has_server = server_set.modules.iter().any(|m| m.header.module == "LeapServer");
         lean_meta::set_build_imports(&roots, startup, &build_modules, images);
+        let extra: &[&str] = if has_server { &["LeapServer"] } else { &[] };
+        lean_meta::seed_toolchain_set_from_build_imports(&base.dir, extra);
 
         let mut m = crate::load_with_artifacts(deps_lease.path.to_str().expect("UTF-8 snap path"), &base.dir.join("artifacts"));
         lsp_phase("open: load snapshot");

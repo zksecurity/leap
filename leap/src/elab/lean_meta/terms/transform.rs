@@ -29,15 +29,33 @@ pub(super) struct Visit {
     identity_post_ids: smallvec::SmallVec<[u32; 8]>,
 }
 
+const UNFOLD_STEP_NAMES: [&str; 2] = [
+    "Lean.Meta.Sym.unfoldReducibleStep",
+    "Lean.Meta.Sym.unfoldReducibleStep._boxed",
+];
+
+const IDENTITY_POST_NAMES: [&str; 4] = [
+    "Lean.Meta.Sym.unfoldReducible._lam_0",
+    "Lean.Meta.Sym.unfoldReducible._lam_0._boxed",
+    "Lean.Meta.transform._at_.Lean.Meta.Sym.unfoldReducible.spec_0._lam_0",
+    "Lean.Meta.transform._at_.Lean.Meta.Sym.unfoldReducible.spec_0._lam_0._boxed",
+];
+
 impl Visit {
+    pub(super) fn preload_names<C: Core>(rt: &mut Rt<H<C>>) {
+        for suffix in ["_closed_0", "_lam_1", "_lam_2"] {
+            rt.preload_fn_name(&format!("{VISIT}.{suffix}"));
+        }
+        for name in UNFOLD_STEP_NAMES.into_iter().chain(IDENTITY_POST_NAMES) {
+            rt.preload_fn_name(name);
+        }
+    }
+
     pub(super) fn resolve<C: Core>(rt: &mut Rt<H<C>>) -> Visit {
         let [component, body, save] = ["_closed_0", "_lam_1", "_lam_2"].map(|suffix| fun(rt, &format!("{VISIT}.{suffix}")));
         let mut unfold_step_ids = smallvec::SmallVec::new();
         let mut unfold_step = None;
-        for name in [
-            "Lean.Meta.Sym.unfoldReducibleStep",
-            "Lean.Meta.Sym.unfoldReducibleStep._boxed",
-        ] {
+        for name in UNFOLD_STEP_NAMES {
             if let Some(id) = rt.find_str(name) {
                 unfold_step_ids.push(id);
                 if unfold_step.is_none() {
@@ -46,12 +64,7 @@ impl Visit {
             }
         }
         let mut identity_post_ids = smallvec::SmallVec::new();
-        for name in [
-            "Lean.Meta.Sym.unfoldReducible._lam_0",
-            "Lean.Meta.Sym.unfoldReducible._lam_0._boxed",
-            "Lean.Meta.transform._at_.Lean.Meta.Sym.unfoldReducible.spec_0._lam_0",
-            "Lean.Meta.transform._at_.Lean.Meta.Sym.unfoldReducible.spec_0._lam_0._boxed",
-        ] {
+        for name in IDENTITY_POST_NAMES {
             if let Some(id) = rt.find_str(name) {
                 identity_post_ids.push(id);
             }

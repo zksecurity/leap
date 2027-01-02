@@ -39,6 +39,12 @@ pub(super) struct Constants {
 }
 
 impl Constants {
+    pub(super) fn preload_names<C: Core>(rt: &mut Rt<H<C>>) {
+        for name in ["visit._closed_4", "visit._closed_5"] {
+            rt.preload_fn_name(&format!("{VISIT}.{name}"));
+        }
+    }
+
     pub(super) fn resolve<C: Core>(rt: &mut Rt<H<C>>) -> Self {
         let [proof, decidable] = ["visit._closed_4", "visit._closed_5"].map(|name| super::super::fun(rt, &format!("{VISIT}.{name}")));
         Self { proof: rt.typed_fn(proof), decidable: rt.typed_fn(decidable) }

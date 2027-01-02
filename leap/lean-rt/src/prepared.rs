@@ -461,10 +461,7 @@ impl<H: Host> Rt<H> {
         }
         let mut h = blake3::Hasher::new();
         h.update(env!("LEAP_PREPARED_SRC_HASH").as_bytes());
-        for r in self.registrations() {
-            h.update(r.as_bytes());
-            h.update(b"\n");
-        }
+        h.update(&self.registration_table(false).0.hash);
         // Prepared code inlines only callees without native code (`Rt::inline_body`).
         h.update(&[self.native.is_some() as u8]);
         let n = images.len();

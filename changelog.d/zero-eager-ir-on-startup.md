@@ -1,0 +1,1 @@
+- Faster startup and lower memory usage on single-file checks and builds, including with an empty cache.
