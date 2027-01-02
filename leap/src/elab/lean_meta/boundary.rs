@@ -5068,6 +5068,8 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(is_match_eqn_theorem::<C>());
     rt.over_sig(reducibility_status::<C>());
     rt.over_sig(init_heartbeats::<C>());
+    rt.over_sig(cancel_token::<C>());
+    rt.over_sig(info_enabled::<C>());
     rt.over_sig(suppress_elab_errors::<C>());
     rt.over_sig(mk_app_n::<C>());
     rt.over_sig(mk_app_m::<C>());
