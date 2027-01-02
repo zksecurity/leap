@@ -23,10 +23,17 @@ pub(super) struct Functions {
     incremental: Fun<ShareArgs<'static, AlphaSet>, Obj<ShareResult<AlphaSet>>>,
 }
 
+const FN_NAMES: [&str; 4] = [HASH, "_private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.dummy", SHARE, INC];
+
 impl Functions {
+    pub(super) fn preload_names<C: Core>(rt: &mut Rt<H<C>>) {
+        for name in FN_NAMES {
+            rt.preload_fn_name(name);
+        }
+    }
+
     pub(super) fn resolve<C: Core>(rt: &mut Rt<H<C>>) -> Self {
-        let [hash, dummy, share, incremental] = [HASH, "_private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.dummy", SHARE, INC]
-            .map(|name| super::super::fun(rt, name));
+        let [hash, dummy, share, incremental] = FN_NAMES.map(|name| super::super::fun(rt, name));
         Self { hash: rt.typed_fn(hash), dummy: rt.typed_fn(dummy), share: rt.typed_fn(share), incremental: rt.typed_fn(incremental) }
     }
 }

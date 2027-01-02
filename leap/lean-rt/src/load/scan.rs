@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 use super::directory::{Location, Regions, encode_binding, encode_flat_row};
 use crate::images::Images;
-use crate::interp::{Host, Kind, Registry, Rt};
+use crate::interp::{Host, Kind, RegistrationTable, Registry, Rt};
 use crate::obj::Ref;
 use crate::region::Error;
 use crate::views::{IrDeclView, Name};
@@ -12,8 +12,8 @@ use rustc_hash::{FxBuildHasher, FxHashSet};
 use std::hash::BuildHasher;
 
 /// A declaration as read: its name's hash (as [`super::FunctionIndex`] hashes it), the locations of its name and of
-/// itself, where its packed signature starts in its module's, whether it is an `extern` one, and its function's kind
-/// and host flag should it be the name's first declaration.
+/// itself, where its packed signature starts in its module's, whether it is an `extern` one, and its function's kind,
+/// host flag, and canonical registration index (when registered) should it be the name's first declaration.
 struct Decl<H: Host> {
     hash: u64,
     name: Location,
@@ -22,6 +22,7 @@ struct Decl<H: Host> {
     ext: bool,
     kind: Kind<H>,
     host: bool,
+    reg_idx: Option<u32>,
 }
 
 /// A module's declarations as read, and their packed signatures one after the other.
@@ -30,7 +31,7 @@ struct Scan<H: Host> {
     sigs: Vec<u8>,
 }
 
-fn scan_module<H: Host>(im: &Images, regions: &Regions, registry: &Registry<'_, H>, module_idx: usize) -> Result<Scan<H>, Error> {
+fn scan_module<H: Host>(im: &Images, regions: &Regions, registry: &Registry<'_, H>, reg_table: &RegistrationTable<'_, H>, module_idx: usize) -> Result<Scan<H>, Error> {
     let mut out = Scan { decls: Vec::new(), sigs: Vec::new() };
     let Some(ds) = im.ir_decls(module_idx) else { return Ok(out) };
     out.decls.reserve(ds.len());
@@ -45,15 +46,20 @@ fn scan_module<H: Host>(im: &Images, regions: &Regions, registry: &Registry<'_, 
         let sig = u32::try_from(out.sigs.len()).expect("packed signatures below 4 GiB");
         crate::ir::pack_signature(d, &mut out.sigs);
         // As `add_ir_decl_checked`: runtime primitives apply to externs; host replacements to both kinds.
-        let (mut kind, host) = registry.kind(name);
-        if !host && !ext { kind = Kind::Ir; }
-        out.decls.push(Decl { hash: FxBuildHasher.hash_one(crate::name::hash(name)), name: name_loc, decl: decl_loc, sig, ext, kind, host });
+        let (mut kind, host, reg_key) = registry.kind_with_key(name);
+        let reg_idx = if !host && !ext {
+            kind = Kind::Ir;
+            None
+        } else {
+            reg_key.map(|(tag, key)| reg_table.index_of(tag, key))
+        };
+        out.decls.push(Decl { hash: FxBuildHasher.hash_one(crate::name::hash(name)), name: name_loc, decl: decl_loc, sig, ext, kind, host, reg_idx });
     }
     Ok(out)
 }
 
 /// Read the declarations of `start_mod..`, each module's apart, on as many threads as the machine has.
-fn scan<H: Host>(im: &Images, registry: &Registry<'_, H>, start_mod: usize) -> Result<Vec<Scan<H>>, Error> {
+fn scan<H: Host>(im: &Images, registry: &Registry<'_, H>, reg_table: &RegistrationTable<'_, H>, start_mod: usize) -> Result<Vec<Scan<H>>, Error> {
     let count = im.modules().len().saturating_sub(start_mod);
     let workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 16).min(count.max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -67,7 +73,7 @@ fn scan<H: Host>(im: &Images, registry: &Registry<'_, H>, start_mod: usize) -> R
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if i >= count { break; }
-                        done.push((i, scan_module(im, &regions, registry, start_mod + i)));
+                        done.push((i, scan_module(im, &regions, registry, reg_table, start_mod + i)));
                     }
                     done
                 })
@@ -84,13 +90,13 @@ fn scan<H: Host>(im: &Images, registry: &Registry<'_, H>, start_mod: usize) -> R
 
 /// The functions the imported declarations add after those of the restored prefix, in ID order: their rows (bindings
 /// as [`Rt::add_ir_decl_checked`] leaves them), name hashes and packed signatures, the registered ones with their
-/// kind and whether the host replaces them, and the `@[export]` implementation each new `extern` takes from the
-/// prefix's symbols, in declaration order.
+/// kind, host flag and canonical registration index, and the `@[export]` implementation each new `extern` takes from
+/// the prefix's symbols, in declaration order.
 pub(super) struct Scanned<H: Host> {
     pub(super) rows: Vec<u8>,
     pub(super) hashes: Vec<u64>,
     pub(super) signatures: Vec<u8>,
-    pub(super) registered: Vec<(u32, Kind<H>, bool)>,
+    pub(super) registered: Vec<(u32, Kind<H>, bool, u32)>,
     pub(super) exports: Vec<(u32, u32)>,
 }
 
@@ -100,9 +106,12 @@ pub(super) struct Scanned<H: Host> {
 /// primitives whose signatures disagree with their declarations in `rt`'s signature errors.
 pub(super) fn link<H: Host>(
     rt: &mut Rt<H>, im: &Images, first: &[bool], start_mod: usize, sig_base: usize, regions: &Regions,
-    dup_collisions: &mut FxHashSet<(u32, u32)>,
+    dup_collisions: &mut FxHashSet<(u32, u32)>, no_first_order: bool,
 ) -> Result<Scanned<H>, Error> {
-    let scans = scan(im, &rt.registry(), start_mod)?;
+    let scans = {
+        let (reg_table, _) = rt.registration_table(no_first_order);
+        scan(im, &rt.registry(), &reg_table, start_mod)?
+    };
     let total: usize = scans.iter().map(|s| s.decls.len()).sum();
     let start_fn = rt.fns.len();
     let mut out = Scanned {
@@ -154,7 +163,7 @@ pub(super) fn link<H: Host>(
                 encode_flat_row(&mut out.rows, d.name, d.decl, binding, offset);
                 out.signatures.extend_from_slice(sig);
                 if is_registered {
-                    out.registered.push((id, kind, host));
+                    out.registered.push((id, kind, host, d.reg_idx.expect("registered declaration has registration index")));
                 }
                 let hashes = &out.hashes;
                 by_name.insert_unique(d.hash, names.len() as u32, |&k| hashes[k as usize]);
