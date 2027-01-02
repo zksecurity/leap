@@ -20,7 +20,8 @@
 //!
 //! A build reads its list's ranges at its start, in pieces of up to 8 MiB on parallel threads (all joined before
 //! returning, never left running across `fork`), before it maps any of them. Before launching the parallel readers for
-//! a large list, it probes one 4 KiB page from each piece; if every probed page returns within [`WARM_PROBE_LIMIT`]
+//! a large list, it probes one 4 KiB page from each non-`.oleap` piece and up to [`WARM_PROBE_OLEAP_CAP`] evenly-spaced
+//! `.oleap` pieces; if every probed page returns within [`WARM_PROBE_LIMIT`]
 //! the working set is already resident in the OS page cache and the redundant `read_at` copies are skipped. A single
 //! slow probe on a multi-page piece re-checks that piece's tail page, and a slow tail check or second slow probe stops
 //! probing and starts the full parallel read. When a valid project list is used it is kept as it is. A list it cannot
@@ -47,6 +48,11 @@ const READ_BUF: usize = 256 << 10;
 
 /// Maximum worker threads used by [`read`], all joined inside `std::thread::scope` before returning.
 const READ_THREADS: usize = 16;
+
+/// Maximum number of `.oleap` artifact pieces sampled by [`looks_warm`]; non-`.oleap` files
+/// (executable, native libraries, snapshot files, kernel images) are always probed without cap so a
+/// cold project snapshot after warm toolchain files is never missed.
+const WARM_PROBE_OLEAP_CAP: usize = 32;
 
 /// Minimum total prefetch bytes before probing for an already-warm page cache.
 const WARM_PROBE_MIN_TOTAL: u64 = 1 << 20;
@@ -404,6 +410,39 @@ fn merge_lists(existing: &[Listed], added: &[Listed]) -> Vec<Listed> {
         .collect()
 }
 
+/// Append coalesced [`PIECE`]-sized ranges of one validated file `f` (at index `i`) into `out`.
+fn push_file_pieces(i: usize, f: &Listed, out: &mut Vec<(usize, u64, u64)>) {
+    let mut coalesced: Vec<(u64, u64)> = Vec::new();
+    for &(off, len) in &f.ranges {
+        let end = off.saturating_add(len).min(f.id[0]);
+        if off >= end { continue; }
+        match coalesced.last_mut() {
+            Some(last) if off >= last.0 && off <= last.0.saturating_add(last.1).saturating_add(GAP_COALESCE) => {
+                last.1 = last.1.max(end - last.0);
+            }
+            _ => coalesced.push((off, end - off)),
+        }
+    }
+    for (off, len) in coalesced {
+        let end = off + len;
+        let mut at = off;
+        while at < end {
+            let n = PIECE.min(end - at);
+            out.push((i, at, n));
+            at += n;
+        }
+    }
+}
+
+/// Build [`PIECE`]-sized ranges for files whose on-disk metadata has already been verified.
+fn pieces_of_valid(files: &[Listed]) -> Vec<(usize, u64, u64)> {
+    let mut out = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        push_file_pieces(i, f, &mut out);
+    }
+    out
+}
+
 /// The pieces, as `(file, offset, length)`, of the ranges of `files` that are unchanged, each range cut at its file's
 /// size and small adjacent gaps coalesced up to [`GAP_COALESCE`]; and whether some file has changed.
 fn pieces(files: &[Listed]) -> (Vec<(usize, u64, u64)>, bool) {
@@ -414,26 +453,7 @@ fn pieces(files: &[Listed]) -> (Vec<(usize, u64, u64)>, bool) {
             changed = true;
             continue;
         }
-        let mut coalesced: Vec<(u64, u64)> = Vec::new();
-        for &(off, len) in &f.ranges {
-            let end = off.saturating_add(len).min(f.id[0]);
-            if off >= end { continue; }
-            match coalesced.last_mut() {
-                Some(last) if off >= last.0 && off <= last.0.saturating_add(last.1).saturating_add(GAP_COALESCE) => {
-                    last.1 = last.1.max(end - last.0);
-                }
-                _ => coalesced.push((off, end - off)),
-            }
-        }
-        for (off, len) in coalesced {
-            let end = off + len;
-            let mut at = off;
-            while at < end {
-                let n = PIECE.min(end - at);
-                out.push((i, at, n));
-                at += n;
-            }
-        }
+        push_file_pieces(i, f, &mut out);
     }
     (out, changed)
 }
@@ -504,15 +524,54 @@ fn read_with_stop(
     }
 }
 
-/// Select one `(file_idx, offset, len)` entry for every non-empty piece (each piece is at most
-/// [`PIECE`] = 8 MiB), preserving piece order so consecutive pieces of the same file reuse one open fd.
-fn warm_probe_targets(pieces: &[(usize, u64, u64)]) -> Vec<(usize, u64, u64)> {
-    pieces.iter().copied().filter(|&(_, _, n)| n > 0).collect()
+fn is_oleap_file(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "oleap")
 }
 
-/// Probe one 4 KiB page in every piece of `pieces` to detect when the startup working set is already
-/// resident in the OS page cache. Fails fast on cold or partly cold runs so parallel `read_at` workers
-/// launch without measurable delay; a single slow probe on a multi-page piece re-checks the piece's
+/// Select probe targets from non-empty `pieces`, preserving piece order so consecutive pieces of the same
+/// file reuse one open fd. Every non-`.oleap` piece (snapshot files, native libraries, kernel images,
+/// executable) is probed without cap so a cold project snapshot after warm toolchain files is never missed;
+/// `.oleap` artifact pieces are capped at [`WARM_PROBE_OLEAP_CAP`] evenly-spaced samples (including first
+/// and last) so warm starts do not open thousands of artifact files just to check cache residency.
+fn warm_probe_targets(files: &[Listed], pieces: &[(usize, u64, u64)]) -> Vec<(usize, u64, u64)> {
+    let oleap_count = pieces
+        .iter()
+        .filter(|&&(i, _, n)| n > 0 && files.get(i).is_some_and(|f| is_oleap_file(&f.path)))
+        .count();
+    let sample_oleap = oleap_count > WARM_PROBE_OLEAP_CAP;
+    let mut oleap_seen = 0usize;
+    let mut next_sample = 0usize;
+    let mut out = Vec::new();
+    for &(i, off, len) in pieces {
+        if len == 0 {
+            continue;
+        }
+        if sample_oleap && files.get(i).is_some_and(|f| is_oleap_file(&f.path)) {
+            let idx = oleap_seen;
+            oleap_seen += 1;
+            let take = if next_sample < WARM_PROBE_OLEAP_CAP {
+                let target = next_sample * (oleap_count - 1) / (WARM_PROBE_OLEAP_CAP - 1);
+                if idx == target {
+                    next_sample += 1;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !take {
+                continue;
+            }
+        }
+        out.push((i, off, len));
+    }
+    out
+}
+
+/// Probe one 4 KiB page from each target in [`warm_probe_targets`] to detect when the startup working set
+/// is already resident in the OS page cache. Fails fast on cold or partly cold runs so parallel `read_at`
+/// workers launch without measurable delay; a single slow probe on a multi-page piece re-checks the piece's
 /// tail page so an isolated scheduler preemption on a warm cache does not trigger a false cold pass.
 fn looks_warm(
     files: &[Listed],
@@ -523,7 +582,7 @@ fn looks_warm(
     if total < WARM_PROBE_MIN_TOTAL {
         return false;
     }
-    let targets = warm_probe_targets(pieces);
+    let targets = warm_probe_targets(files, pieces);
     if targets.is_empty() {
         return false;
     }
@@ -693,8 +752,8 @@ fn prefetch_bundle(set: &super::deps::DependencySet, key: &crate::artifact::Hash
     if crate::elab::lean_meta::has_startup_pack(set) { return None; }
     let base = PathBuf::from(std::env::var_os("LEAP_TOOLCHAIN")?);
     let files = installed_files(&bytes, key, &root, &base)?;
-    let (pieces, changed) = pieces(&files);
-    if pieces.is_empty() || changed { return None; }
+    let pieces = pieces_of_valid(&files);
+    if pieces.is_empty() { return None; }
     Some(spawn_read(files, pieces))
 }
 
@@ -1072,7 +1131,9 @@ mod tests {
     }
 
     #[test]
-    fn warm_probe_targets_covers_every_piece_without_cap() {
+    fn warm_probe_targets_probes_all_non_oleap_and_samples_large_oleap_lists() {
+        let mk = |name: &str| Listed { path: PathBuf::from(name), id: [4 << 20, 1, 1], ranges: vec![] };
+        let files = vec![mk("env.bin"), mk("info.bin"), mk("kernel.image"), mk("empty.bin")];
         let pieces = vec![
             (0, 0, 1 << 20),
             (0, 1 << 20, 1 << 20),
@@ -1081,17 +1142,23 @@ mod tests {
             (3, 0, 0),
         ];
         assert_eq!(
-            warm_probe_targets(&pieces),
+            warm_probe_targets(&files, &pieces),
             vec![(0, 0, 1 << 20), (0, 1 << 20, 1 << 20), (1, 0, 2048), (2, 4096, 2 << 20)]
         );
 
-        // Many files and pieces are all covered without any cap, so a cold project snapshot after
-        // warm toolchain files is always probed.
-        let mut many: Vec<(usize, u64, u64)> = (0..40).map(|i| (i, 0, 2 << 20)).collect();
-        many.push((40, 8192, 512));
-        let many_targets = warm_probe_targets(&many);
-        assert_eq!(many_targets.len(), 41);
-        assert_eq!(many_targets[0], (0, 0, 2 << 20));
-        assert_eq!(many_targets[40], (40, 8192, 512));
+        // Non-`.oleap` snapshot files at the end of a large `.oleap` list are always probed without cap,
+        // while `.oleap` pieces are bounded to WARM_PROBE_OLEAP_CAP evenly-spaced samples (including ends).
+        let mut many_files: Vec<Listed> = (0..500).map(|i| mk(&format!("artifacts/m{i}.oleap"))).collect();
+        many_files.push(mk("snapshots/project/env.bin"));
+        many_files.push(mk("snapshots/project/kernel.image"));
+        let mut many_pieces: Vec<(usize, u64, u64)> = (0..500).map(|i| (i, 0, 64 << 10)).collect();
+        many_pieces.push((500, 0, 2 << 20));
+        many_pieces.push((501, 8192, 512));
+        let many_targets = warm_probe_targets(&many_files, &many_pieces);
+        assert_eq!(many_targets.len(), WARM_PROBE_OLEAP_CAP + 2);
+        assert_eq!(many_targets[0], (0, 0, 64 << 10));
+        assert_eq!(many_targets[WARM_PROBE_OLEAP_CAP - 1], (499, 0, 64 << 10));
+        assert_eq!(many_targets[WARM_PROBE_OLEAP_CAP], (500, 0, 2 << 20));
+        assert_eq!(many_targets[WARM_PROBE_OLEAP_CAP + 1], (501, 8192, 512));
     }
 }
