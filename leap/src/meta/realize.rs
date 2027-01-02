@@ -187,7 +187,7 @@ pub struct Checkpoint {
     branch: super::BranchState,
     aux: usize,
     limit: usize,
-    /// How many records each open overlay had added (`Meta::overlay_entries`).
+    /// How many changes each open overlay had noted (`Meta::overlay_entries`).
     overlay: Vec<usize>,
     open_overlays: crate::shared::Shared<Vec<super::layers::OpenOverlay>>,
     journals: crate::shared::Shared<Vec<super::layers::EntryJournal>>,
@@ -196,7 +196,7 @@ pub struct Checkpoint {
 /// Append-only declaration and overlay entries since a checkpoint, for resuming a tactic branch.
 pub struct BranchEntries {
     aux: Vec<super::aux::Entry>,
-    overlays: Vec<Vec<(crate::record::RecordLayer, crate::record::Record)>>,
+    overlays: Vec<Vec<(crate::record::RecordLayer, super::layers::Take)>>,
 }
 
 /// The metadata and instance tables of a checkpoint. Checkpoints taken while the environment is unchanged

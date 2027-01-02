@@ -2072,9 +2072,9 @@ pub struct Meta {
     /// Whether a record made while each open overlay is the innermost changed what instance answers outside it depend on,
     /// besides the instances, which each answer names (`XEntry::class_sigs`).
     pub(crate) overlay_touched: Vec<bool>,
-    /// The records `add_entry` added since each open overlay (`Core::enter_entries`) began, innermost last, each with
-    /// its layer: what the native run itself added, which stays when the overlay's entries go.
-    pub overlay_entries: Vec<Vec<(crate::record::RecordLayer, crate::record::Record)>>,
+    /// The changes made to the entries (`Meta::take`) since each open overlay (`Core::enter_entries`) began, innermost
+    /// last, each with its layer: what the native run itself changed, which stays when the overlay's entries go.
+    pub overlay_entries: Vec<Vec<(crate::record::RecordLayer, layers::Take)>>,
     /// Pre-overlay snapshots and applied payloads for each full or promoted overlay (`Core::enter_entries`),
     /// so `select_record_layers` can replay outer journals underneath active overlays. Unpromoted top-level
     /// simp-only overlays live in `simp_only_overlay` and are moved into `open_overlays[0]` on promotion.
