@@ -157,7 +157,7 @@ pub(crate) fn now() -> i64 {
 /// `[8B CACHE_BIN_MAGIC][u32 meta_len][CacheMetaBin][u32 read_len][Vec<Content>][u32 plan_len][PlanBin]`.
 /// Splitting out `Vec<Content>` and `PlanBin` lets settled cache hits avoid deserializing recorded headers/hashes
 /// when stamps match and overlap `PlanBin` deserialization with filesystem and Git validation.
-const CACHE_BIN_MAGIC: &[u8; 8] = b"LPCB0007";
+const CACHE_BIN_MAGIC: &[u8; 8] = b"LPCB0008";
 const CACHE_BIN_FILE: &str = "cache.bin";
 const CACHE_BIN_MIN_MODULES: usize = 32;
 
@@ -1872,7 +1872,7 @@ fn validate_and_touch_unsettled(
     entry: &Path,
     observed: Observed,
     recorded: Snapshot,
-    p: Plan,
+    mut p: Plan,
     plan_hash: [u8; 32],
     given: &[(&str, String)],
     loaded_stamps: (Stamp, Stamp, Stamp),
@@ -1898,6 +1898,7 @@ fn validate_and_touch_unsettled(
         }
         let _ = File::open(entry).and_then(|f| f.set_modified(std::time::SystemTime::now()));
     }
+    p.source_hash = Some(plan_hash);
     Some(p)
 }
 
@@ -1907,7 +1908,7 @@ fn validate_and_touch_json(
     entry: &Path,
     observed: Observed,
     recorded: Snapshot,
-    p: Plan,
+    mut p: Plan,
     plan_hash: [u8; 32],
     given: &[(&str, String)],
     loaded_stamps: (Stamp, Stamp, Stamp),
@@ -1933,6 +1934,7 @@ fn validate_and_touch_json(
         // The entry's modification time is its last use.
         let _ = File::open(entry).and_then(|f| f.set_modified(std::time::SystemTime::now()));
     }
+    p.source_hash = Some(plan_hash);
     Some(p)
 }
 
@@ -2029,13 +2031,14 @@ pub(crate) fn lookup_with_hash(entry: &Path, given: &[(&str, String)]) -> Option
                     || bincode::deserialize::<super::plan::PlanBin>(plan_bytes).ok().and_then(|pb| pb.into_plan().ok()),
                 );
                 match res {
-                    Some((deferred, Some(plan))) => {
+                    Some((deferred, Some(mut plan))) => {
                         if !deferred_hash_checks_ok(&raw.meta.observed, &deferred, Some(&plan)) {
                             return None;
                         }
                         if let Ok(_guard) = lock_dir(plans, false) {
                             let _ = File::open(entry).and_then(|f| f.set_modified(std::time::SystemTime::now()));
                         }
+                        plan.source_hash = Some(raw.meta.plan_hash);
                         Some((plan, raw.meta.plan_hash))
                     }
                     Some((_, None)) => lookup_json_entry(plans, entry, given),
@@ -2124,7 +2127,7 @@ pub fn lookup_for_file(
             }
         };
         let valid = match loaded {
-            LoadedForFile::Bin(raw, p) => {
+            LoadedForFile::Bin(raw, mut p) => {
                 if raw.meta.snapshot.settled {
                     let read_src = ReadContentsSource::LazyBin(
                         &raw.bytes[raw.read_range.clone()],
@@ -2142,6 +2145,7 @@ pub fn lookup_for_file(
                         if let Ok(_guard) = lock_dir(plans, false) {
                             let _ = File::open(&entry).and_then(|f| f.set_modified(std::time::SystemTime::now()));
                         }
+                        p.source_hash = Some(raw.meta.plan_hash);
                         Some(p)
                     } else if read_src.decode_failed() {
                         lookup_json_entry_for_file(plans, &entry, context, file, given)

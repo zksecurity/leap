@@ -9,6 +9,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_7 Kernel.parse.views.Input.repeated
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_7 Kernel.parse.views.Input.visible_constant
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_7 Kernel.parse.views.ModuleViews.add_module_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_7 Kernel.parse.views.ModuleViews.includes
@@ -20,5 +21,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L000_7 Kernel.parse.views.Module
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_7 Kernel.parse.views.bootstrap.Input.bootstrap_layout_writable.closure.Insts.CoreOpsFunctionFnMutTupleShared0PairU32ArrayU832Bool.call_mut
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_7 Kernel.parse.views.bootstrap.Input.bootstrap_layout_writable.closure_1.Insts.CoreOpsFunctionFnMutTuplePairUsizeShared0PairU32ArrayU832Bool.call_mut
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_7 Kernel.parse.views.bootstrap.Input.restore_bootstrap_copy
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_7 Kernel.scope_backend.FrozenStorage.renew_pages
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L000_7

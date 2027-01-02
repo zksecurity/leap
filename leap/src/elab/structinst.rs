@@ -1170,11 +1170,6 @@ impl<C: Core> Elab<C> {
 }
 
 impl<C: Core> Elab<C> {
-
-
-}
-
-impl<C: Core> Elab<C> {
     /// Lean's `etaStructReduce` (`finalize`'s constructor compaction): every `S.mk params x.1 … x.n` in `e`, `n > 0`
     /// and `S` among `structs`, replaced by `x`, inside out (`Meta.transform`'s `post`).
     pub(super) fn eta_struct_reduce(&mut self, e: Expr, structs: &[Name]) -> R<Expr> {

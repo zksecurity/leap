@@ -106,7 +106,13 @@ pub fn background_work<T: Send + 'static>() -> R<(WorkSender<T>, WorkReceiver<T>
 
 pub(crate) struct Completion<H: Host> {
     delivered: Rc<Cell<bool>>,
-    publish: Box<dyn FnOnce(&mut Rt<H>)>,
+    pub(super) task: Obj,
+    host: super::HostState,
+    publish: Box<dyn FnOnce(&mut Rt<H>, Obj, super::HostState)>,
+}
+
+impl<H: Host> Completion<H> {
+    pub(super) fn place(&self, rt: &Rt<H>) -> super::Place { H::task_place(rt, &self.host) }
 }
 
 /// A Lean task supplied by another thread. Publishing its result runs in the creator's host context.
@@ -116,12 +122,12 @@ pub fn background_task<H: Host, T: Send + 'static>(
     let (send, receive) = background_work::<T>()?;
     let task = pending_task(rt, Obj::scalar(0));
     let host = H::task_context(rt);
-    let holding = task.borrow().to_owned();
     rt.background_tasks.push(Completion {
         delivered: Rc::clone(&receive.delivered),
-        publish: Box::new(move |rt| {
-            let task = holding.clone();
-            spawn(rt, holding, host, move |rt| {
+        task: task.clone(),
+        host,
+        publish: Box::new(move |rt, task, host| {
+            spawn(rt, task.clone(), host, move |rt| {
                 let result = receive.wait(rt)?;
                 let value = value(rt, result)?;
                 complete(rt, task.borrow(), value)
@@ -133,9 +139,9 @@ pub fn background_task<H: Host, T: Send + 'static>(
 
 pub(super) fn run_completed<H: Host>(rt: &mut Rt<H>) -> bool {
     let mut ran = false;
-    while let Some(i) = rt.background_tasks.iter().position(|work| work.delivered.get()) {
+    while let Some(i) = rt.background_tasks.iter().position(|work| work.delivered.get() && work.place(rt) != super::Place::Elsewhere) {
         let work = rt.background_tasks.remove(i);
-        (work.publish)(rt);
+        (work.publish)(rt, work.task, work.host);
         ran = true;
     }
     ran

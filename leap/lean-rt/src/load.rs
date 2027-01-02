@@ -77,29 +77,28 @@ fn link<H: Host>(
 ) -> Result<Linked, region::Error> {
     let start_mod = prefix.map_or(0, |p| p.modules);
     let start_fn = prefix.map_or(0, |p| p.fns);
-    // A cold uncached IR scan waits for each region's pages in turn. Prefetch concurrently first.
-    if im.modules().len().saturating_sub(start_mod) >= 32 {
-        let ranges: Vec<region::RegionRange> = im.modules()[start_mod..]
-            .iter()
-            .flat_map(|m| m.ir.undisplaced_range().into_iter().chain(m.ir_sig.and_then(|s| s.undisplaced_range())))
-            .collect();
-        if ranges.len() >= 16 {
-            let workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 8);
-            if workers > 1 {
-                let next = std::sync::atomic::AtomicUsize::new(0);
-                leap_sys::process::scope(|scope| {
-                    for _ in 0..workers {
-                        scope.spawn(|| loop {
-                            let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(&r) = ranges.get(idx) else { break };
-                            r.prefetch();
-                        });
-                    }
-                });
-            } else {
-                for r in &ranges {
-                    r.prefetch();
+    // A cold uncached IR scan maps and prefaults the uncached suffix concurrently first.
+    let suffix_len = im.modules().len().saturating_sub(start_mod);
+    if suffix_len >= 32 {
+        let workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 8);
+        if workers > 1 {
+            let next = std::sync::atomic::AtomicUsize::new(start_mod);
+            leap_sys::process::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| loop {
+                        let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if idx >= im.modules().len() { break; }
+                        let ir = im.ir(idx);
+                        if let Some(r) = ir.undisplaced_range() { r.prefetch(); }
+                        if let Some(r) = im.modules()[idx].ir_sig.and_then(|s| s.undisplaced_range()) { r.prefetch(); }
+                    });
                 }
+            });
+        } else {
+            for idx in start_mod..im.modules().len() {
+                let ir = im.ir(idx);
+                if let Some(r) = ir.undisplaced_range() { r.prefetch(); }
+                if let Some(r) = im.modules()[idx].ir_sig.and_then(|s| s.undisplaced_range()) { r.prefetch(); }
             }
         }
     }
@@ -125,9 +124,9 @@ fn link<H: Host>(
     if private.is_none() {
         let marked = |i: usize| first.get(i).copied().unwrap_or(false);
         for pass in [true, false] {
-            for (i, m) in im.modules().iter().enumerate().skip(start_mod) {
+            for i in start_mod..im.modules().len() {
                 if marked(i) != pass { continue; }
-                if let Some(ds) = Images::ir_decls(m) {
+                if let Some(ds) = im.ir_decls(i) {
                     for d in ds.iter() {
                         if let Some(existing_id) = rt.add_ir_decl_checked(d)
                             && let Some(addr) = rt.fns.quick_decl_addr(existing_id as usize)

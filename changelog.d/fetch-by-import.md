@@ -1,0 +1,1 @@
+- **`leap cache get` downloads only what a project imports.** A new project that imports `Mathlib.Data.Real.Basic` downloads 54 MB, one that imports all of Mathlib 295 MB; `lake exe cache get` downloads 73 MB and 483 MB for them. A build or a file that imports more of Mathlib later downloads just those modules, so this first time needs the network.

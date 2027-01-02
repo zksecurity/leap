@@ -734,15 +734,7 @@ fn write_export_with(
 
     let hdr = Header { magic: MAGIC, version: VERSION, mod_table_mask, sections };
     out[..hdr_sz].copy_from_slice(bytemuck::bytes_of(&hdr));
-    let file = crate::env::replace_with(path, |f| {
-        use std::io::Write;
-        f.write_all(&out)?;
-        f.try_clone()
-    })
-    .expect("save flat parser export");
-    after_rename();
-
-    let mmap = Arc::new(crate::artifact::map_immutable(&file).unwrap_or_else(|e| panic!("{}: {e}", path.display())));
+    let mmap = Arc::new(crate::env::publish_mapped(path, &out, after_rename));
     let inner = FlatExport::validate(mmap).expect("valid written flat export");
     FlatExport { inner: Arc::new(inner) }
 }

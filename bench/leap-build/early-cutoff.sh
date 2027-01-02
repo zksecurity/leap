@@ -183,13 +183,13 @@ def messages_of(mod):
     p = os.path.join(proj, ".lake/leap/build", f"{mod}.messages")
     return open(p).read() if os.path.exists(p) else ""
 
-def build(label, expect_ok=True, env_overrides=None, env_unset=()):
+def build(label, expect_ok=True, env_overrides=None, env_unset=(), targets=()):
     env = os.environ.copy()
     for k in env_unset:
         env.pop(k, None)
     if env_overrides:
         env.update(env_overrides)
-    p = subprocess.run(["leap", "build"], executable=leap, cwd=proj, env=env, capture_output=True, text=True)
+    p = subprocess.run(["leap", "build", *targets], executable=leap, cwd=proj, env=env, capture_output=True, text=True)
     if expect_ok and p.returncode != 0:
         sys.stderr.write(f"early-cutoff: {label} failed ({p.returncode})\n{p.stdout}\n{p.stderr}\n")
         sys.exit(1)
@@ -401,7 +401,10 @@ assert not r_unset["Proj.EnvCheck"].get("cached"), "edited EnvCheck must elabora
 msg_unset = messages_of("Proj.EnvCheck")
 assert "COLOR=none" in msg_unset and "COLOR=blue" not in msg_unset and "COLOR=red" not in msg_unset, f"expected COLOR=none, got: {msg_unset!r}"
 
-# 12. Alternating LEAP_ELAB_SYNC and LEAP_BUILD_CACHE works cleanly
+# 12. LEAP_ELAB_SYNC elaborates the modules asked for again, over the normal build's imports, and alternating it and LEAP_BUILD_CACHE works cleanly
+r_sync = build("LEAP_ELAB_SYNC=1 of one module", env_overrides={"LEAP_ELAB_SYNC": "1"}, env_unset=("LEAP_TEST_COLOR",), targets=("+Proj.Mod1",))
+assert not r_sync["Proj.Mod1"].get("cached"), "the module asked for must be elaborated synchronously"
+assert r_sync["Proj.Hub"].get("cached"), "its import must be the normal build's"
 write("Proj/EnvCheck.lean", """import Lean
 open Lean Elab Command
 -- rev 4

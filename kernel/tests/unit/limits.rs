@@ -11,6 +11,26 @@ mod tests {
     use crate::env::Hints;
     use crate::term::Node;
 
+    #[test]
+    fn replay_is_once_and_only_for_eligible_failures() {
+        let hard = exceeded(Exceeded::FrameStore);
+        let mut unchanged = Config::DEFAULT.scoped();
+        assert!(!unchanged.replay(&hard, false));
+        assert!(!unchanged.replay(&hard, true));
+        let mut timed = Config::DEFAULT.scoped();
+        assert!(timed.replay(&exceeded(Exceeded::Heartbeats), true));
+        assert!(!timed.replay(&hard, true));
+        let mut config = Config::DEFAULT.scoped();
+        assert!(config.replay(&hard, true));
+        assert!(!config.replay(&hard, true));
+        let internal = Error::Internal(Diagnostic::resource(KernelException::ExcessiveMemory, "internal"));
+        for error in [exceeded(Exceeded::Cancelled), internal] {
+            let mut config = Config::DEFAULT.scoped();
+            assert!(!config.replay(&error, true));
+            assert!(!config.replay(&hard, true));
+        }
+    }
+
     /// A cancellation flag no test sets.
     static UNSET: AtomicBool = AtomicBool::new(false);
 
@@ -123,6 +143,79 @@ mod tests {
             let error = declare_deep_value(1, wide_spine).unwrap_err();
             assert!(matches!(error.exception(), KernelException::DeepRecursion), "{error:?}");
         }
+    }
+
+    #[test]
+    fn nested_package_replay_preserves_the_parent_transaction() {
+        let export = crate::fixtures::text!("tests/NestedFresh");
+        std::thread::Builder::new().stack_size(crate::parse::STACK_BYTES).spawn(move || {
+            let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+            let before = input.name_count();
+            let checkpoint = input.checkpoint().unwrap();
+            input.read(export.as_bytes(), None).unwrap();
+            input.flush().unwrap();
+            let name = input.env.name_map()["NestedFresh"];
+            assert!(input.declared(name));
+            input.rollback(checkpoint).unwrap();
+            assert_eq!(input.name_count(), before);
+            assert!(!input.env.name_map().contains_key("NestedFresh"));
+            input.read(export.as_bytes(), None).unwrap();
+            input.flush().unwrap();
+            assert_eq!(input.env.name_map()["NestedFresh"], name);
+            assert!(input.declared(name));
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn optional_native_range_failures_leave_the_head_free_to_unfold() {
+        std::thread::Builder::new().stack_size(crate::parse::STACK_BYTES).spawn(|| {
+            for export in [
+                crate::fixtures::text!("tests/probe-box"),
+                crate::fixtures::text!("tests/Box"),
+                crate::fixtures::text!("tests/ShortBox"),
+                crate::fixtures::text!("tests/checkDiscard"),
+                crate::fixtures::text!("tests/shortDiscard"),
+                crate::fixtures::text!("tests/shortShift"),
+                crate::fixtures::text!("tests/FreshBox"),
+                crate::fixtures::text!("tests/fresh"),
+                crate::fixtures::text!("tests/queued"),
+                crate::fixtures::text!("tests/queuedEq"),
+                crate::fixtures::text!("tests/seedWarm-warmOnly"),
+                crate::fixtures::text!("tests/seedAnd-combo2"),
+                crate::fixtures::text!("tests/firstWarm-queuedEq"),
+            ] {
+                let input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+                input.read_and_check(export.as_bytes(), None).0.unwrap();
+            }
+            // The nested probe in checkDiscard times out during its retry. The
+            // original order can finish with the same heartbeat limit.
+            let export = crate::fixtures::text!("tests/checkDiscard");
+            let input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+            with_limits(2100, 0, &UNSET, || input.read_and_check(export.as_bytes(), None).0).unwrap();
+            let export = crate::fixtures::text!("tests/checkBeats");
+            let input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+            with_limits(2100, 0, &UNSET, || input.read_and_check(export.as_bytes(), None).0).unwrap();
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn discarded_fields_do_not_force_the_surrounding_arithmetic() {
+        std::thread::Builder::new().stack_size(crate::parse::STACK_BYTES).spawn(|| {
+            let check = |export: &str| {
+                let input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+                with_limits(1_000_000, 6300, &UNSET, || input.read_and_check(export.as_bytes(), None).0)
+            };
+            check(crate::fixtures::text!("tests/slices/discard")).unwrap();
+
+            // Change the selected scale in the conclusion, preserving the proof.
+            let export = crate::fixtures::text!("tests/changed-field");
+            let constant = |name| format!(r#""const":{{"name":{},"us":[]}}"#, crate::fixtures::name_id(export, name));
+            let original = constant("second");
+            assert_eq!(export.matches(&original).count(), 1);
+            let changed = export.replace(&original, &constant("changed"));
+            let error = check(&changed).unwrap_err();
+            assert!(matches!(error.exception(), KernelException::DeclTypeMismatch { .. }), "{error:?}");
+        }).unwrap().join().unwrap();
     }
 
     #[test]

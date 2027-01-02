@@ -3,7 +3,7 @@
 use lean_rt::obj::*;
 use lean_rt::views::{Name as LeanName, NameView};
 use rustc_hash::{FxHashMap, FxHashSet};
-use super::env::{environment, ensure_module_cold_entries_by_id, ensure_module_entries_by_id, ensure_module_ir_by_id, est_value_obj, helper_obj, lookup_entry_part};
+use super::env::{EXTRA_CONST_NAMES_EXT, environment, ensure_module_cold_entries_by_id, ensure_module_entries_by_id, ensure_module_ir_by_id, est_value_obj, helper_obj, lookup_entry_part};
 use super::lend::Lend;
 use super::syntax::{lean_name_owned, native_name_ref};
 use crate::core::Core;
@@ -691,8 +691,8 @@ fn renamed(pairs: Vec<(Sym<'_>, Sym<'_>)>) -> Vec<(String, String)> {
     renamed
 }
 
-/// Whether the symbol pairing `name` pairs each eligible closure of ours with one of stock's and the other way round.
-fn closures_paired<'a>(eligible: &[Vec<Sym<'a>>; 2], name: &dyn Fn(Sym<'a>, Sym<'a>) -> bool) -> bool {
+/// Whether the symbol pairing `name` pairs each name of ours with one of stock's and the other way round.
+fn all_paired<'a>(eligible: &[Vec<Sym<'a>>; 2], name: &dyn Fn(Sym<'a>, Sym<'a>) -> bool) -> bool {
     eligible[0].iter().all(|&x| eligible[1].iter().any(|&y| name(x, y)))
         && eligible[1].iter().all(|&y| eligible[0].iter().any(|&x| name(x, y)))
 }
@@ -766,6 +766,19 @@ pub fn ir_difference<C: Core>(
             }
         }
     }
+    // The names of the module's code, which stock has in a field of each file (`ModuleData.extraConstNames`) and leap beside the entries: those of
+    // the `.ir`, or of a file without one, and those that the `.olean` of a module with an `.ir` shows.
+    let extra = lean_rt::region::module_data::EXTRA_CONST_NAMES;
+    let mut code_names = vec![(ours.remove(EXTRA_CONST_NAMES_EXT), stock_root.field(extra))];
+    if stock_ir.is_some() {
+        ensure_module_cold_entries_by_id(rt, id);
+        let shown = rt.host.exts.artifacts.ext_names.get(EXTRA_CONST_NAMES_EXT)
+            .and_then(|ext_id| lookup_entry_part(&rt.host.exts.artifacts.module_cold_entries.get(&id)?[0], ext_id));
+        code_names.push((shown, olean[0].root().field(extra)));
+    }
+    let code_names: Vec<[Vec<Sym<'static>>; 2]> = code_names.into_iter().map(|(ours, stock)| [ours, Some(stock)].map(|names| {
+        names.map_or(Vec::new(), |a| (0..a.array_size()).map(|i| Sym::of(a.array_get(i))).collect())
+    })).collect();
     let entries = |m: &FxHashMap<String, Ref<'static>>, k: &str| -> Vec<Ref<'static>> {
         m.get(k).map_or(Vec::new(), |&a| (0..a.array_size()).map(|i| a.array_get(i)).collect())
     };
@@ -834,9 +847,12 @@ pub fn ir_difference<C: Core>(
         out.extensions.push(ext.clone());
         fixed_difference = true;
     }
+    if code_names.iter().any(|[ours, stock]| ours != stock) { out.extensions.push(EXTRA_CONST_NAMES_EXT.to_owned()); }
     if out.is_empty() || fixed_difference {
         return Ok(out);
     }
+    // Renamed functions have their places in the lists by their names.
+    let same_code_names = |name: &dyn Fn(_, _) -> bool| code_names.iter().all(|lists| all_paired(lists, name));
 
     let make_symbols = |rt: &mut Rt<H<C>>, decls| Symbols::new(decls, |key: Sym<'_>| {
         let n = native_name_ref(&mut rt.host, key.0);
@@ -877,7 +893,7 @@ pub fn ir_difference<C: Core>(
             }
         }
         cache.get().map_or(source, Obj::borrow)
-    }, |a, b| same_import(a, b, &mappings), &roots, |name| compatible_metadata(&metadata, name)).map(renamed);
+    }, |a, b| same_import(a, b, &mappings), &roots, |name| compatible_metadata(&metadata, name) && same_code_names(name)).map(renamed);
     if let Some(error) = error { return Err(error); }
     let current = rt.elab().module;
     let module_names: Vec<_> = rt.elab().m.module_constants(current, true).into_iter().map(|n| lean_name_owned(&mut rt.host, n)).collect();
@@ -932,7 +948,7 @@ pub fn ir_difference<C: Core>(
             });
             let code = |side, i| match side { Side::Ours => a.borrow().array_get(i), Side::Stock => b.borrow().array_get(i) };
             let global = |a, b| same_import(a, b, &mappings);
-            let finish = |name: &dyn Fn(_, _) -> bool| compatible_metadata(&metadata, name) && closures_paired(&eligible, name);
+            let finish = |name: &dyn Fn(_, _) -> bool| compatible_metadata(&metadata, name) && same_code_names(name) && all_paired(&eligible, name);
             if left.decls.len() == right.decls.len() {
                 bijection(&left, &right, code, global, &roots, finish).map(renamed)
             } else {

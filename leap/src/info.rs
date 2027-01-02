@@ -2443,6 +2443,31 @@ struct Views {
 const MAX_PROJECT_VIEWS: usize = 256;
 
 impl Views {
+    fn view_file(&self, key: u64) -> Option<std::path::PathBuf> {
+        Some(self.disk.as_ref()?.join(format!("{key:016x}.bin")))
+    }
+
+    /// The dependency view saved under `key`. Without its file, or with one that can't be read, the view is made again.
+    fn saved_view(&self, key: u64) -> Option<View> {
+        let path = self.disk_files.get(&key)?;
+        let view = std::fs::read(path).ok().and_then(|bytes| bincode::deserialize(&bytes).ok());
+        if view.is_none() && self.disk.as_ref().is_some_and(|d| path.starts_with(d)) {
+            let _ = std::fs::remove_file(path);
+        }
+        view
+    }
+
+    /// Save layer `layer` as the dependency view of `key`, for later builds.
+    fn save_view(&mut self, key: u64, layer: usize) {
+        if crate::build::output::skip_cache_writes() { return; }
+        let Some(path) = self.view_file(key) else { return };
+        let view = self.layers[layer].as_ref().expect("live import view");
+        match crate::env::replace(&path, &bincode::serialize(view).expect("serialize dependency view")) {
+            Ok(()) => { self.disk_files.insert(key, path); }
+            Err(e) => crate::build::output::cache_failure(&path, e),
+        }
+    }
+
     fn from_flat(flat: FlatInfo, inst_indexed: usize) -> Self {
         Self {
             added: flat.added_len(),
@@ -2983,10 +3008,9 @@ impl Info {
         }
         // A disk checkpoint pays for the whole prefix. Extend a nearby in-memory prefix instead, retaining
         // its persistent-map sharing. Geometric checkpoints bound the duplicated serialized state.
-        if let Some((count, key)) = saved.filter(|(count, _)| *count > prefix * 2) {
-            let path = views.disk_files.get(&key).expect("dependency view cache");
-            let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let view: View = bincode::deserialize(&bytes).expect("dependency view");
+        if let Some((count, key)) = saved.filter(|(count, _)| *count > prefix * 2)
+            && let Some(view) = views.saved_view(key)
+        {
             layer = views.alloc_layer(Box::new(view));
             views.bases.insert(key, layer);
             prefix = count;
@@ -3005,13 +3029,7 @@ impl Info {
             views.bases.insert(key, layer);
             first = count;
             if count.is_power_of_two() && !views.disk_files.contains_key(&key) {
-                if let Some(disk) = &views.disk {
-                    let saved = views.layers[layer].as_ref().expect("live import view");
-                    let bytes = bincode::serialize(saved).expect("serialize dependency view");
-                    let path = disk.join(format!("{key:016x}.bin"));
-                    crate::env::replace(&path, &bytes).expect("save dependency view");
-                    views.disk_files.insert(key, path);
-                }
+                views.save_view(key, layer);
             }
         }
         views.last_base_key = dependencies.last().map(|&(_, key)| key);
@@ -3063,10 +3081,9 @@ impl Info {
             let base = views.layers[cp].as_ref().expect("live import view");
             self.restore_view(base, &views);
         } else {
-            if let Some((count, key)) = saved.filter(|(count, _)| *count > prefix * 2) {
-                let path = views.disk_files.get(&key).expect("dependency view cache");
-                let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-                let view: View = bincode::deserialize(&bytes).expect("dependency view");
+            if let Some((count, key)) = saved.filter(|(count, _)| *count > prefix * 2)
+                && let Some(view) = views.saved_view(key)
+            {
                 self.restore_view(&view, &views);
                 prefix = count;
             } else if let Some(Some(base)) = views.layers.get(layer) {
@@ -3243,7 +3260,9 @@ impl Info {
         }
         self.views.disk = sidecars.write_dir.map(|dir| {
             let disk = dir.join("views");
-            std::fs::create_dir_all(&disk).expect("create dependency view cache");
+            if !crate::build::output::skip_cache_writes() && let Err(e) = std::fs::create_dir_all(&disk) {
+                crate::build::output::cache_failure(&disk, e);
+            }
             disk
         });
         self.views.disk_enabled = true;

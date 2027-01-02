@@ -1,0 +1,1 @@
+- A tactic that repeats a step on a growing goal, such as `repeat rw [Nat.add_mod]`, reaches the heartbeat limit like in Lean, and no longer runs for minutes ([#1797](https://github.com/zksecurity/leap/issues/1797)).

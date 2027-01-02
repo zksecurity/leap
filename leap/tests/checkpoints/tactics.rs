@@ -34,6 +34,12 @@ fn retried_declaration_replaces_the_refused_one() {
     check_project(&[("CompPoly", include_str!("../fixtures/retried_add_decl.lean"))]);
 }
 
+/// A tactic that grows its goal for ever reaches the heartbeat limit about as soon as in Lean.
+#[test]
+fn a_growing_goal_reaches_the_heartbeat_limit() {
+    check_project(&[("CompPoly", include_str!("../fixtures/growing_goal_reaches_the_limit.lean"))]);
+}
+
 /// Parallel tactic suggestions can share pending task results through references across runtimes.
 #[test]
 fn parallel_tactic_suggestions_share_pending_tasks() {
@@ -76,6 +82,13 @@ fn aesop_branches_keep_only_their_records() {
 #[test]
 fn simproc_callbacks_continue_the_run_metavariable_context() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/simproc_callback_frames.lean"))]);
+}
+
+/// A call of a simproc finds what the earlier calls of its `simp` run left, also where one caught an error or the run
+/// went on inside one, and nothing of a run that threw or ran out of heartbeats.
+#[test]
+fn simproc_calls_find_what_their_run_left() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/simproc_call_state.lean"))]);
 }
 
 /// `simp +arith` normalizes natural coefficients larger than a machine word.
@@ -144,6 +157,13 @@ fn tactics_see_equations_behind_definitions() {
 #[test]
 fn subst_level_keeps_its_instantiation() {
     check_project(&[("CompPoly", include_str!("../fixtures/subst_level_unsimplified.lean"))]);
+}
+
+/// `rw … at` keeps a later hypothesis that a metavariable of the new type may depend on, by whichever of its declarations
+/// the metavariable's context names it; other tactics on hypotheses that were declared again work too.
+#[test]
+fn tactics_see_redeclared_hypotheses() {
+    check_project(&[("CompPoly", include_str!("../fixtures/redeclared_hypotheses.lean"))]);
 }
 
 /// A command that gives a simp set two simprocs runs Lean's handler twice; the second run's records leave out the
@@ -1018,4 +1038,10 @@ fn nested_stuck_matches_stay_within_the_heartbeats() {
 #[test]
 fn errors_after_open_in_name_constants_as_outside_of_it() {
     check_project(&[("Aeneas", include_str!("../fixtures/names_after_open_in.lean"))]);
+}
+
+/// The kinds of a function's arguments in `grind` patterns are those of the environment and the configuration that ask.
+#[test]
+fn grind_pattern_arg_kinds_follow_the_environment() {
+    check_project(&[("Aeneas", include_str!("../fixtures/grind_pattern_arg_kinds.lean"))]);
 }

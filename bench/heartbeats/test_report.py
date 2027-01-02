@@ -104,6 +104,16 @@ class TaskPolicyTest(unittest.TestCase):
                 self.assertIn(why, r.stderr, name)
                 self.assertEqual(r.stdout, '', name)
 
+    def test_no_level_has_a_module_and_its_import(self):
+        imports = {'Dep': [], 'A': ['Dep'], 'B': ['A', 'Dep'], 'C': ['Dep'], 'D': ['B', 'C'], 'E': []}
+        plan = {'root': 'p', 'modules': [{'name': n, 'package': 'q' if n == 'Dep' else 'p', 'imports': [{'module': i} for i in names]}
+                                         for n, names in reversed(imports.items())]}
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'plan.json').write_text(json.dumps(plan))
+            out = subprocess.run([sys.executable, '-B', str(HERE / 'levels.py'), str(Path(d) / 'plan.json')], capture_output=True, text=True,
+                                 check=True).stdout
+        self.assertEqual(out.splitlines(), ['+A +C +E', '+B', '+D'])
+
 
 if __name__ == '__main__':
     unittest.main()

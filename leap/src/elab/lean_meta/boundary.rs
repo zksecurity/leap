@@ -514,7 +514,8 @@ fn enter_caller_view<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>, exported: 
         let (p, cfg) = (custom.to_owned(), mctx.keyed_config().config().to_owned());
         let (core_ctx, csref) = (m.cctx.to_owned(), m.csref.to_owned());
         let el = rt.elab();
-        let (module, module_file, in_file, kinds) = (el.module, el.module_file, el.in_file, el.k.clone());
+        let ctx = crate::elab::ElabContext::of(el);
+        let kinds = el.k.clone();
         // The elaborators the predicate's calls hold the lending engine's data in, pooled on `MetaHost` across calls.
         let held = std::rc::Rc::clone(&rt.host.can_unfold_elabs);
         let f = std::rc::Rc::new(move |engine: &mut crate::meta::Meta, n: crate::name::Name| {
@@ -522,18 +523,10 @@ fn enter_caller_view<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>, exported: 
             // engine's data for the call.
             let mut el = match held.borrow_mut().pop() {
                 Some(mut el) => {
-                    el.module = module;
-                    el.module_file = module_file;
-                    el.in_file = in_file;
+                    ctx.apply(&mut el);
                     el
                 }
-                None => {
-                    let mut el = Box::new(crate::elab::Elab::with_kinds(C::vacant(engine), kinds.clone()));
-                    el.module = module;
-                    el.module_file = module_file;
-                    el.in_file = in_file;
-                    el
-                }
+                None => Box::new(crate::elab::Elab::with_kinds(C::vacant(engine), kinds.clone(), ctx)),
             };
             // Lean passes the predicate the configuration in force, whose transparency the engine changes as Lean's
             // `withTransparency` does (an instance projection reduced at `.instances` under `.reducible`).
@@ -3240,7 +3233,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
         m.replace_core_budget((now, outer_budget.1));
         outer_budget
     };
-    let outer_indices = state::replace_projection_counters(rt, (0, 0));
+    let outer_indices = state::replace_projection_counters(rt, Default::default());
     let command = std::mem::replace(&mut rt.host.command, false);
     let lean_frames = std::mem::replace(&mut rt.host.lean_frames, 0);
     // The caller's `suppressElabErrors` and `checkDeprecated` (`Command.Context`) are the command's.
@@ -3301,7 +3294,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     })?;
     scopes?;
     messages?;
-    match r? {
+    let out = match r? {
         Ok(Some(report)) => match entry {
             CommandEntry::Command => super::kernel_exception::log(rt, syntax, cctx, csref, &report),
             CommandEntry::Declaration => {
@@ -3311,7 +3304,26 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
         },
         Ok(None) => Ok(Obj::<IoResult<Any>>::ok(Obj::scalar(0))),
         Err(ex) => ex_result(rt, ex),
+    }?;
+    if rt.elab().owns_command_locals
+        && super::env::in_active_import_root(rt)
+        && super::host_idle_for_reset(rt)
+        && {
+            rt.host.hs.forget_variable_memos();
+            rt.host.hs.sweep_unused_local_entries();
+            rt.host.hs.has_no_open_local_handles(rt.host.elab_ref().m.st_ref())
+        }
+    {
+        super::env::realize::trace_session_reset("between_command_reset");
+        super::messages::freeze(rt);
+        rt.host.sync.end_declaration();
+        rt.host.hs.forget_variable_conversions();
+        rt.host.info_projection = None;
+        rt.host.info_history = Default::default();
+        rt.elab().m.reset_command_variables();
+        rt.elab().bump_reset_generation();
     }
+    Ok(out)
 }
 
 /// The command `stx` elaborated for the Lean caller of `elab_command` (its arguments `a`), in the namespace and

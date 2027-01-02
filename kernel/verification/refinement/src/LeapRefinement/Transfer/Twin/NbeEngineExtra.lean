@@ -810,7 +810,7 @@ private abbrev AbsentMaskState :=
   std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
   std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
   std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global × nbe.SpineSearch × Option (nbe.V × nbe.V × U32) ×
-  Option U32 × Bool × Option nbe.Failure × U32 × U32 × alloc.vec.Vec U32 × U32 × U32 ×
+  Option U32 × Option nbe.ProbeAbort × Option nbe.Failure × U32 × U32 × alloc.vec.Vec U32 × U32 × U32 ×
   env.Hints × Bool × Bool × Option (alloc.sync.Arc env.Identity) × U32 × U32 × I32 ×
   U64 × U32 × U64 × core.ops.range.Range I32 × U64 × Slice scope_backend.PackedNode ×
   Slice (Array U32 2#usize) × Slice env.DeclMeta × env.Environment
@@ -837,7 +837,7 @@ theorem nbe.Engine.absent_arguments_loop1_src
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {pool : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Bool}
+    {pool : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Option nbe.ProbeAbort}
     {o3 : Option nbe.Failure} {n1 i5 : U32} {v5 : alloc.vec.Vec U32} {ty value : U32}
     {hh : env.Hints} {b5 b6 : Bool} {o4 : Option (alloc.sync.Arc env.Identity)}
     {value1 body : U32} {arity : I32} {used : U64} {ty1 : U32} {absent : U64}
@@ -1042,7 +1042,7 @@ theorem nbe.Engine.exact_vars_loop0_src
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {pool : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Bool}
+    {pool : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Option nbe.ProbeAbort}
     {o3 : Option nbe.Failure} {e1 : U32} {speculative : Bool} {remaining : U32}
     {own : Option InputId} {q rest : Cursor pureSignature} {r : Sum nbe.Store nbe.Store}
     (hp : ArenaWF t.scope.packed)
@@ -1073,7 +1073,7 @@ theorem nbe.Engine.exact_vars_loop0_src
           Option nbe.region.RegionFrame ×
           std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
           std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
-          std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global × nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Bool ×
+          std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global × nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Option nbe.ProbeAbort ×
           Option nbe.Failure × U32 × Bool × U32)
         (q : Cursor pureSignature) (r : Sum nbe.Store nbe.Store) _ =>
         let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, wide, countdown,

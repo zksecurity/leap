@@ -436,7 +436,7 @@ impl<C: Core> Elab<C> {
                 let mut has_var = false;
                 for &d in &ma.discrs {
                     let resolved = self.resolve_let_var(d);
-                    if let E::FVar(id) = self.m.st_ref().get(resolved)
+                    if let Some(id) = self.local_of(resolved)
                         && outer.contains(&id)
                     {
                         has_var = true;

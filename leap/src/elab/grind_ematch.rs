@@ -2462,7 +2462,7 @@ impl<C: Core> Elab<C> {
                 continue;
             }
             match self.m.st_ref().get(e) {
-                E::FVar(id) if id == target => return true,
+                E::FVar(id) if self.m.st_ref().same_fvar(id, target) => return true,
                 E::App(f, a) => { stack.push(f); stack.push(a); }
                 E::Lam(_, _, d, b) | E::Pi(_, _, d, b) => { stack.push(d); stack.push(b); }
                 E::Let(_, t, v, b, _) => { stack.push(t); stack.push(v); stack.push(b); }

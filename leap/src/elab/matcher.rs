@@ -2878,6 +2878,17 @@ mod tests {
     use crate::env::{Env, Store};
     use crate::meta::Meta;
 
+    /// A variable that a term names by two of its declarations is one parameter of the matcher.
+    #[test]
+    fn a_variable_is_one_parameter_through_its_declarations() {
+        let (mut el, [a, ..], now) = super::super::goal::with_aliases();
+        let mut closure = ClosureState::default();
+        let local = el.m.st.fvar(now[0]);
+        let parameter = el.closure_expr(&mut closure, a).unwrap();
+        assert_eq!(el.closure_expr(&mut closure, local).unwrap(), parameter);
+        assert_eq!(closure.to_process.iter().map(|p| p.0).collect::<Vec<_>>(), [now[0]]);
+    }
+
     #[test]
     fn bitvec_value_rejects_unsafe_widths() {
         let mut el = Elab::new(Meta::new(Store::empty(), Env::new(Vec::new()), Default::default()));
