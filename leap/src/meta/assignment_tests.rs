@@ -768,7 +768,7 @@ fn undeclare_mvar_and_lmvar_assignability_and_lsolve_errors() {
     assert_eq!(m.find_user_mvar(uname), Some(id));
     let diag = m.st.names.str(Name::ANON, "_erased_goal");
     m.undeclare_mvar(id, diag);
-    m.redeclare_lmvar(uid, u32::MAX);
+    m.redeclare_lmvar(uid, u32::MAX, super::NO_INDEX);
 
     assert!(!m.mdecl(id).declared());
     assert!(!m.is_assignable(id));
@@ -839,7 +839,7 @@ fn diagnostic_state_tracks_cleared_assignments_and_undeclares() {
     m.set_assignment_opt(id, None);
     m.clear_delayed(did);
     m.undeclare_mvar(pid, Name::ANON);
-    m.redeclare_lmvar(uid, u32::MAX);
+    m.redeclare_lmvar(uid, u32::MAX, super::NO_INDEX);
     let t_cleared = m.trail_len();
     let v_cleared = m.diagnostic_versions.capture(t_cleared);
 
@@ -847,7 +847,7 @@ fn diagnostic_state_tracks_cleared_assignments_and_undeclares() {
     let b_assigned = v_assigned.bindings(&m);
     assert_eq!(b_assigned.assignments.get(&id).copied().flatten(), Some(x));
     assert!(b_assigned.delayed.get(&did).and_then(|o| o.as_ref()).is_some());
-    assert_eq!(b_assigned.level_depths.get(&uid).copied(), Some(0));
+    assert_eq!(b_assigned.level_decls.get(&uid).map(|d| d.depth), Some(0));
 
     let mut history = diagnostic_state::History::default();
     assert!(v_assigned.written_between(&v_cleared, &m).contains(&diagnostic_state::Variable::Expr(id)));
@@ -860,7 +860,7 @@ fn diagnostic_state_tracks_cleared_assignments_and_undeclares() {
     assert_eq!(b_cleared.assignments.get(&id).copied(), Some(None));
     assert_eq!(b_cleared.delayed.get(&did).and_then(|o| o.as_ref()).map(|d| d.pending), None);
     assert_eq!(b_cleared.decls.get(&pid).map(|d| d.depth), Some(u32::MAX));
-    assert_eq!(b_cleared.level_depths.get(&uid).copied(), Some(u32::MAX));
+    assert_eq!(b_cleared.level_decls.get(&uid).map(|d| d.depth), Some(u32::MAX));
 }
 
 #[test]
@@ -1156,4 +1156,30 @@ fn pass2_writes_back_pending_and_resolves_on_next_call() {
     assert_eq!(m.instantiate_mvars(keep_call), keep_call);
     assert_eq!(m.assignment(keep_pending), Some(m.st.app(f, hole)));
     assert_eq!(m.instantiate_mvars(keep_call), keep_call);
+}
+
+/// What was found out while a metavariable of Lean's was declared doesn't hold after going back to before it, also with
+/// path compressions in between, and what was known before it still holds after it.
+#[test]
+fn answers_about_a_retired_lean_metavariable_go_with_it() {
+    let (mut m, _, _, _) = setup();
+    let prop = m.st.prop();
+    let hole = m.new_mvar(prop, MKind::Natural);
+    let E::MVar(hole) = m.st.get(hole) else { unreachable!() };
+    m.assign(hole, prop);
+    m.reassign_pub(hole, prop);
+    let before = m.save();
+    let arrow = m.st.pi(Name::ANON, BI::Default, prop, prop);
+    let known = m.state_id();
+    let f = m.new_mvar(arrow, MKind::Natural);
+    let E::MVar(i) = m.st.get(f) else { unreachable!() };
+    let name = m.st.names.of("f");
+    m.lean_mvar_made(i, name);
+    assert_eq!(m.state_id(), known);
+    let falsity = m.new_mvar(prop, MKind::Natural);
+    let app = m.st.app(f, falsity);
+    assert_eq!(m.infer(app).unwrap(), prop);
+    m.restore(before);
+    assert!(m.state_id() != known && !m.mdecl(i).declared());
+    assert!(m.infer(app).is_err());
 }

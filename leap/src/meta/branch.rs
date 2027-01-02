@@ -297,6 +297,7 @@ impl BranchContext {
                 depth: d.depth,
                 user_name: names[d.user_name as usize],
                 num_scope_args: d.num_scope_args,
+                index: super::NO_INDEX,
                 instance_typed: d.instance_typed,
             })
             .collect();
@@ -316,6 +317,7 @@ impl BranchContext {
             .iter().copied()
             .map(|(depth, created_after, lean_name)| LMVarDecl {
                 depth,
+                index: super::NO_INDEX,
                 order: LMVarOrder {
                     created_after,
                     lean_name: names[lean_name as usize],

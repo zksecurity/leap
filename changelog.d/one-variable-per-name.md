@@ -1,0 +1,1 @@
+- Lean code that goes back to an earlier proof state and runs a tactic again no longer loses the value of a variable, or has an equation accepted that is false, when it takes the same names several times ([#1916](https://github.com/zksecurity/leap/issues/1916)).
