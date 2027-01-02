@@ -5037,7 +5037,7 @@ impl<C: Core> Meta<C> {
 /// Register the synthetic metavariables `pending` as the engine's, those still unassigned,
 /// returning the native metavariable IDs that were taken from `pending`. Those of `kept` are the engine's own, as Lean code left them
 /// (`boundary::settle_handed`).
-pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'_, lean_rt::view::Array<lean_rt::views::PendingOut>>, kept: &FxHashSet<u32>) -> lean_rt::interp::R<Vec<u32>> {
+pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'_, lean_rt::view::Array<lean_rt::views::PendingOut>>, kept: &rustc_hash::FxHashSet<u32>) -> lean_rt::interp::R<Vec<u32>> {
     use lean_rt::views::{PendingOutView, TacticMVarKindView};
     let mut taken = Vec::with_capacity(pending.len());
     for p in pending.iter() {
