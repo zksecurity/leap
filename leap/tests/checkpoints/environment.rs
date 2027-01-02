@@ -2252,8 +2252,8 @@ fn a_shared_library_linked_with_leans_flags_is_loaded() {
     }
 }
 
-/// Opens files of a project in the editor's server: `bench/lsp`, the project, the files as JSON, and the server's command. Prints each one's
-/// diagnostics by line, severity and text.
+/// Opens files of a project in the editor's server: `bench/lsp`, the project, the files as JSON, whether their imports are built (`once`, `never`),
+/// and the server's command. Prints each one's diagnostics by line, severity and text.
 const EDITOR_DIAGNOSTICS: &str = r#"
 import json, os, sys
 from pathlib import Path
@@ -2261,14 +2261,14 @@ sys.path.insert(0, str(Path(sys.argv[1])))
 from diff import LspClient
 root = Path(sys.argv[2]).resolve()
 files = json.loads(sys.argv[3])
-client = LspClient(sys.argv[4:], root, {k: v for k, v in os.environ.items() if k != "LEAN_PATH"})
+client = LspClient(sys.argv[5:], root, {k: v for k, v in os.environ.items() if k != "LEAN_PATH"})
 client.start()
 try:
     client.initialize(root.as_uri())
     out = {}
     for file in files:
         uri = (root / file).as_uri()
-        client.did_open(uri, (root / file).read_text(), 1)
+        client.did_open(uri, (root / file).read_text(), 1, sys.argv[4])
         client.wait_for_diagnostics(uri, 1)
         out[file] = sorted([d["range"]["start"]["line"], d["severity"], d["message"].strip()] for d in client.diagnostics.get(uri))
     print(json.dumps(out, ensure_ascii=False))
@@ -2427,7 +2427,7 @@ fn a_modules_c_functions_are_of_the_libraries_that_lake_loads_for_it() {
     let edited = ["UsesAOwn.lean", "UsesWhole.lean", "Program.lean"];
     let shown = |name: &str, bin: &std::path::Path| {
         let out = run_fixture_command(Command::new("python3").args(["-c", EDITOR_DIAGNOSTICS, concat!(env!("CARGO_MANIFEST_DIR"), "/../bench/lsp")]).arg(make(name))
-            .arg(serde_json::to_string(&edited).unwrap()).arg(bin).arg("serve").env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
+            .arg(serde_json::to_string(&edited).unwrap()).arg("once").arg(bin).arg("serve").env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
             .env("LAKE_ARTIFACT_CACHE", "false").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE"));
         assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
@@ -12522,6 +12522,7 @@ public section
                 .args(["-c", EDITOR_DIAGNOSTICS, lsp_dir])
                 .arg(app)
                 .arg(&files_json)
+                .arg("never")
                 .arg(bin)
                 .arg("serve")
                 .env("HOME", &leap_home)
