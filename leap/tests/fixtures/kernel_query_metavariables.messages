@@ -1,0 +1,14 @@
+16:0-16:5: info: ?m, 1: (kernel) kernel type checker does not support meta variables; reversed: false
+17:0-17:5: info: succ ?m, succ 1: (kernel) kernel type checker does not support meta variables; reversed: false
+18:0-18:5: info: succ ?m, 1: (kernel) kernel type checker does not support meta variables; reversed: false
+19:0-19:5: info: ?m + 1, 1 + ?m: (kernel) kernel type checker does not support meta variables; reversed: (kernel) kernel type checker does not support meta variables
+20:0-20:5: info: ?f 1, 1: (kernel) kernel type checker does not support meta variables; reversed: false
+21:0-21:5: info: ?p, True.intro: (kernel) kernel type checker does not support meta variables; reversed: (kernel) kernel type checker does not support meta variables
+22:0-22:5: info: fun x => ?m, fun x => 1: (kernel) kernel type checker does not support meta variables; reversed: false
+23:0-23:5: info: Fin ?m, Fin 1: (kernel) kernel type checker does not support meta variables; reversed: false
+24:0-24:5: info: succ ?m, succ ?m: true; reversed: true
+25:0-25:5: info: Sort ?u, Sort ?u: true; reversed: true
+26:0-26:5: info: Sort ?u, Sort ?v: false; reversed: false
+27:0-27:5: info: 1, 1 beside h : ?p: true; reversed: true
+28:0-28:5: info: (?m, 1).2, 1: true; reversed: true
+30:0-30:5: info: whnf: true

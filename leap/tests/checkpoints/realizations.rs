@@ -1936,6 +1936,19 @@ fn tasks_go_on_in_the_scope_they_work_for() {
     }
 }
 
+/// Lean's `Kernel.isDefEq` and `Kernel.whnf` of terms with metavariables: refused only where the kernel needs the type of one.
+#[test]
+fn kernel_queries_compute_past_metavariables() {
+    let project = fixture(&[
+        ("CompPoly", include_str!("../fixtures/kernel_query_metavariables.lean")),
+    ]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "CompPoly", &[]);
+    assert_eq!(statuses(&out, &stderr), ["CompPoly"], "{stderr}");
+    let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    assert_eq!(messages, include_str!("../fixtures/kernel_query_metavariables.messages"));
+}
+
 /// The equations of a `match` are proved where a sparse `casesOn` is applied to an offset such as `n + 1`, a constructor application.
 #[test]
 fn a_match_with_a_literal_and_an_offset_has_its_equations() {

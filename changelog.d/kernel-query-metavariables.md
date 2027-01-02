@@ -1,0 +1,1 @@
+- `Kernel.isDefEq` and `Kernel.whnf` answer for terms with metavariables that the kernel needn't look at, instead of refusing them ([#1923](https://github.com/zksecurity/leap/issues/1923)).

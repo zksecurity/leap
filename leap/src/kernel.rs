@@ -2131,6 +2131,10 @@ impl crate::meta::Meta {
                 let e = self.st.abstract_fvars(e, &ids);
                 Ok((Answer::Whnf(self.st.instantiate_rev(e, &values)), aux))
             }
+            // Where two terms differ, stock's kernel has taken the left one's type on the way.
+            Ok((Answer::IsDefEq(false), _)) if self.st.ex.has_mvar(terms[0]) => {
+                crate::meta::err("kernel type checker does not support meta variables")
+            }
             result => result,
         }
     }
@@ -2733,6 +2737,7 @@ mod kernel_query_tests {
         assert_eq!(equal(&mut m, a, a), Some(true));
         assert_eq!(equal(&mut m, a, b), None);
         assert_eq!(equal(&mut m, a, prop), None);
+        assert_eq!(equal(&mut m, prop, a), Some(false));
         // `(fun x y => x) Prop ?a` and `(fun x y => x) ?b Prop`, in which another variable of the context has type `?a`.
         let x = m.st.bvar(1);
         let inner = m.st.lam(Name::ANON, BI::Default, prop, x);
