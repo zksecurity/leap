@@ -392,19 +392,12 @@ fn instantiate_array<C: Core>(rt: &mut Rt<H<C>>, e: E, ps: Ref<Array<lean::Name>
 }
 
 /// The `ConstantVal` every constant's value starts with (`ConstantInfo.toConstantVal`).
-pub(super) fn constant_val(info: Ref<lean::ConstantInfo>) -> Ref<lean::ConstantVal> {
+pub(in crate::elab::lean_meta) fn constant_val(info: Ref<lean::ConstantInfo>) -> Ref<lean::ConstantVal> {
     use lean_rt::views::ConstantInfoView as V;
     match info.view() {
         V::AxiomInfo(v) => v.val().to_constant_val(),
         V::DefnInfo(v) => v.val().to_constant_val(),
-        V::ThmInfo(v) => {
-            let val = v.val();
-            if let Some(cv) = val.erase().external_field(0) {
-                cv.downcast().expect("TheoremVal.toConstantVal")
-            } else {
-                val.to_constant_val()
-            }
-        }
+        V::ThmInfo(v) => v.val().to_constant_val(),
         V::OpaqueInfo(v) => v.val().to_constant_val(),
         V::QuotInfo(v) => v.val().to_constant_val(),
         V::InductInfo(v) => v.val().to_constant_val(),

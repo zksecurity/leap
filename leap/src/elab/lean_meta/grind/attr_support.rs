@@ -555,17 +555,8 @@ pub(in crate::elab::lean_meta) fn ematch_record_entries<C: Core>(
     let proof_lparams: Vec<Name> = if let Some(ci) = rt.elab().m.find(proof) {
         ci.lparams.clone()
     } else if let Some(ci) = env::lookup_constant_info(rt, env_ref, proof_lean.borrow())? {
-        let cval = match ci.borrow().view() {
-            lean::ConstantInfoView::AxiomInfo(x) => x.val().to_constant_val(),
-            lean::ConstantInfoView::DefnInfo(x) => x.val().to_constant_val(),
-            lean::ConstantInfoView::ThmInfo(x) => x.val().to_constant_val(),
-            lean::ConstantInfoView::OpaqueInfo(x) => x.val().to_constant_val(),
-            lean::ConstantInfoView::QuotInfo(x) => x.val().to_constant_val(),
-            lean::ConstantInfoView::InductInfo(x) => x.val().to_constant_val(),
-            lean::ConstantInfoView::CtorInfo(x) => x.val().to_constant_val(),
-            lean::ConstantInfoView::RecInfo(x) => x.val().to_constant_val(),
-        };
-        cval.level_params()
+        super::super::terms::levels::constant_val(ci.borrow())
+            .level_params()
             .iter()
             .map(|n| syntax::native_name_ref(&mut rt.host, n))
             .collect()
