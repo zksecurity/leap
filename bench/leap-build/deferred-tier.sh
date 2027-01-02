@@ -528,13 +528,16 @@ untamper
 # waiting GLOBS [LEAN]: the workspace's lakefile, its library of the modules GLOBS; LEAN runs at the end of its evaluation.
 waiting() {
   printf 'import Lake\nopen Lake DSL\n\npackage ws\n\nrequire dep from git "%s" @ "main"\n\n@[default_target]\nlean_lib Root where\n  globs := %s\n\n' "$work/dep" "$1"
-  printf '#eval show IO Unit from do\n  while !(← System.FilePath.pathExists "evaluated") do IO.sleep 20\n  %s\n' "${2:-pure ()}"
+  printf '#eval show IO Unit from do\n  IO.FS.writeFile "evaluating" ""\n  while !(← System.FilePath.pathExists "evaluated") do IO.sleep 20\n  %s\n' "${2:-pure ()}"
 }
-# ahead LOG: a get whose lakefile ends once a pack was asked for, or after 20 s without one; the exit status is that of a get that asked early.
+# evaluating PID: Lake evaluates the workspace's lakefile in the get PID, which makes the resolver ready first.
+evaluating() { while [ ! -e evaluating ] && kill -0 "$1" 2> /dev/null; do sleep 0.1; done; }
+# ahead LOG: a get whose lakefile ends once a pack was asked for, or after 20 s of it without one; the exit status is that of a get that asked early.
 ahead() {
   local pid early=1
-  rm -f evaluated; : > "$work/requests"
+  rm -f evaluated evaluating; : > "$work/requests"
   leap cache get > "$1" 2>&1 & pid=$!
+  evaluating "$pid"; at=$SECONDS
   for _ in $(seq 100); do
     if grep -q /packs/ "$work/requests"; then early=0; break; fi
     sleep 0.2
@@ -571,7 +574,6 @@ ahead "$work/ahead-other.log" || { cat "$work/ahead-other.log" >&2; fail "ahead:
 consumer ahead-silent --none
 waiting '#[`Root]' 'IO.FS.writeFile "Root.lean" "import Dep\nimport Base.More\n\ntheorem Root.one : Base.one = 1 := rfl\n"' > lakefile.lean
 echo packs/ > "$work/requests.silent"
-at=$SECONDS
 ahead "$work/ahead-silent.log" || { cat "$work/ahead-silent.log" >&2; fail "ahead: a get did not begin to download from a server that answers all but one request"; }
 [ ! -e "$work/requests.silent" ] && [ $((SECONDS - at)) -lt 60 ] || { cat "$work/requests" "$work/ahead-silent.log" >&2; fail "ahead: a get waited for a request that it let go"; }
 prepared ahead-silent "$work/ahead-silent.log"
@@ -580,8 +582,9 @@ tail -qn 200 "$HOME"/.cache/leap/sets/*/modules.txt | grep "^Base.More " > /dev/
 consumer ahead-failed --none
 waiting '#[`Root]' 'throw <| IO.userError "no workspace"' > lakefile.lean
 echo packs/ > "$work/requests.silent"
-rm -f evaluated; : > "$work/requests"; at=$SECONDS
+rm -f evaluated evaluating; : > "$work/requests"
 leap cache get > "$work/ahead-failed.log" 2>&1 & pid=$!
+evaluating "$pid"; at=$SECONDS
 for _ in $(seq 100); do [ -e "$work/requests.silent" ] || break; sleep 0.2; done
 touch evaluated
 ! wait "$pid" || { cat "$work/ahead-failed.log" >&2; fail "ahead: a get of a workspace whose lakefile fails succeeded"; }
