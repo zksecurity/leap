@@ -1052,14 +1052,12 @@ fn prune(root: &Path, current: &str, now: SystemTime, retention: Retention) -> s
     let is_expired = |used: SystemTime| {
         retention.idle.is_some_and(|idle| now.duration_since(used).unwrap_or_default() >= idle)
     };
-    let live_unexpired = sets
-        .iter()
-        .filter(|(used, name, ..)| !name.ends_with(".tmp") && !is_expired(*used))
-        .count();
+    let live_all = sets.iter().filter(|(_, name, ..)| !name.ends_with(".tmp")).count();
     let mut to_remove = Vec::new();
-    if 1 + live_unexpired <= retention.keep {
-        // Every non-`.tmp`, non-expired set fits inside `retention.keep`; never take `LOCK_EX`
-        // (or scan `/proc`) on them, so concurrent non-blocking readers (`try_lease_existing`)
+    if 1 + live_all <= retention.keep {
+        // Even if every live set (including expired ones) were held by a running process,
+        // all non-`.tmp` sets fit inside `retention.keep`; never take `LOCK_EX` (or scan
+        // `/proc`) on unexpired sets, so concurrent non-blocking readers (`try_lease_existing`)
         // cannot transiently miss a fresh snapshot or kernel image during pruning.
         for (used, name, lease_path, lease) in sets {
             if name.ends_with(".tmp") || is_expired(used) {
@@ -1067,31 +1065,52 @@ fn prune(root: &Path, current: &str, now: SystemTime, retention: Retention) -> s
             }
         }
     } else {
-        let mut idle = Vec::new();
-        // Count protected sets first, so an older active set takes precedence over a newer idle set.
-        // Release each probe lock immediately instead of holding `LOCK_EX` across `/proc` scans.
+        // Count protected sets first (including expired sets still held by running processes),
+        // so an older active set takes precedence over a newer idle set. Release each probe
+        // lock immediately instead of holding `LOCK_EX` across `/proc` scans.
         let mut retained: usize = 1;
+        let mut unexpired = Vec::new();
         for (used, name, lease_path, lease) in sets {
-            if name.ends_with(".tmp") || is_expired(used) {
+            if name.ends_with(".tmp") {
                 to_remove.push((used, name, lease_path, lease));
                 continue;
             }
-            let path = root.join(&name);
-            if lock(&lease, libc::LOCK_EX | libc::LOCK_NB).is_err() {
-                retained += 1;
-                continue;
-            }
-            let _ = lock(&lease, libc::LOCK_UN);
-            match process_holds(&path) {
-                Ok(false) => idle.push((used, name, lease_path, lease)),
-                Ok(true) | Err(_) => retained += 1,
+            if is_expired(used) {
+                let path = root.join(&name);
+                if lock(&lease, libc::LOCK_EX | libc::LOCK_NB).is_err() {
+                    retained += 1;
+                    continue;
+                }
+                let _ = lock(&lease, libc::LOCK_UN);
+                match process_holds(&path) {
+                    Ok(false) => to_remove.push((used, name, lease_path, lease)),
+                    Ok(true) | Err(_) => retained += 1,
+                }
+            } else {
+                unexpired.push((used, name, lease_path, lease));
             }
         }
-        for (used, name, lease_path, lease) in idle {
-            if retained >= retention.keep {
-                to_remove.push((used, name, lease_path, lease));
-            } else {
-                retained += 1;
+        // Only probe unexpired sets when the remaining budget cannot hold them all.
+        if retained + unexpired.len() > retention.keep {
+            let mut idle = Vec::new();
+            for (used, name, lease_path, lease) in unexpired {
+                let path = root.join(&name);
+                if lock(&lease, libc::LOCK_EX | libc::LOCK_NB).is_err() {
+                    retained += 1;
+                    continue;
+                }
+                let _ = lock(&lease, libc::LOCK_UN);
+                match process_holds(&path) {
+                    Ok(false) => idle.push((used, name, lease_path, lease)),
+                    Ok(true) | Err(_) => retained += 1,
+                }
+            }
+            for (used, name, lease_path, lease) in idle {
+                if retained >= retention.keep {
+                    to_remove.push((used, name, lease_path, lease));
+                } else {
+                    retained += 1;
+                }
             }
         }
     }
