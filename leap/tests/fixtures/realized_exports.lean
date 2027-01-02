@@ -39,6 +39,31 @@ theorem kept_proof : True := by ask kept; trivial
 /-- info: exported true, public code true -/
 #guard_msgs in #has kept
 
+elab "ask_silently " f:ident : tactic => do ask (← realizeGlobalConstNoOverload f)
+/-- Elaborate a theorem in the middle of a proof, which goes on after it. -/
+elab "nest " n:ident f:ident : tactic => do
+  liftCommandElabM <| elabCommand (← `(command| public theorem $n : True := by ask_silently $f; trivial))
+elab "has " f:ident : tactic => do has (← realizeGlobalConstNoOverload f)
+
+def nested (n : Nat) := n
+def nestedToo (n : Nat) := n
+/--
+info: exported true, public code true
+---
+info: exported true, public code true
+-/
+#guard_msgs in theorem nested_proof : True := by ask nested; nest nested_proof.inner nestedToo; has nested; trivial
+/-- info: exported false, public code true -/
+#guard_msgs in #has nested
+/--
+info: exported true, public code true
+---
+info: exported true, public code true
+-/
+#guard_msgs in example : True := by ask nested; nest inner nestedToo; has nested; trivial
+/-- info: exported false, public code true -/
+#guard_msgs in #has nested
+
 def failed (n : Nat) := n
 #ask_discarded failed
 theorem failed_proof : True := by first | (ask failed; fail) | trivial
