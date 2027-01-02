@@ -1,0 +1,3 @@
+- **A project with its own `docs/references.bib` gets Mathlib from the leap cache again** ([#1856](https://github.com/zksecurity/leap/issues/1856)). leap refused the whole package then, since Mathlib's documentation looks for a file of that name, and would have built most of Mathlib from source.
+- When a project changes something below a downloaded package, such as its version of aesop, leap takes the package's modules that still fit. It says how many don't and why, and no longer downloads them again with every `leap cache get`.
+- A checkout of a dependency with Windows line endings takes the leap cache's build, as with Lake.

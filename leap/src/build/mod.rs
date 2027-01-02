@@ -28,6 +28,7 @@ mod format_fixtures;
 pub(crate) mod ilean;
 pub(crate) mod import_closure;
 pub(crate) mod interface;
+mod lakefile_text;
 pub mod layout;
 pub mod leanchecker;
 pub mod load_order;

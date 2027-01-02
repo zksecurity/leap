@@ -845,7 +845,7 @@ pub(super) fn alone(cache: &Path, ats: &mut [crate::kernel::worker::SectionAt]) 
         let Ok(pieces) = super::stretches::Pieces::at(places.iter().map(|&(at, len, _)| (at, len)), total) else { continue };
         let errors = temp(&dir, "errors", &ats[places[0].2].hash);
         // What came stays when the rest does not.
-        let _ = super::stretches::fetch(&url, &pieces, 0..places.len(), &errors, |n, piece| {
+        let _ = super::stretches::fetch(&url, &pieces, 0..places.len(), &errors, &Default::default(), |n, piece| {
             let at = &mut ats[places[n].2];
             let bytes = super::singles::kernel(&piece, &at.hash)?;
             if bytes.len() != at.len as usize { return Err("a kernel section of another length".into()); }
