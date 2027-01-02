@@ -4290,17 +4290,8 @@ impl<C: Core> Meta<C> {
     fn run_term_obj(&mut self, elab_fn: Obj, stx: Obj<lean_rt::views::Syntax>, expected: Option<crate::expr::Expr>) -> R<crate::expr::Expr> {
         let rt = &mut self.rt;
         let tr = |Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}"));
-        // The metavariables of the expected type and of the local context's types and values, with their
-        // assignments: Lean code reads the context's declarations through them (Qq's `QuotedDefEq` hypotheses).
         let c = rt.elab().m.lctx();
-        let mut roots: Vec<crate::expr::Expr> = expected.into_iter().collect();
-        {
-            let m = &rt.elab().m;
-            for x in m.ctx_fvars(c) {
-                let d = m.fdecl(x);
-                roots.extend(std::iter::once(d.ty).chain(d.val).filter(|&e| m.st_ref().ex.has_any_mvar(e)));
-            }
-        }
+        let roots: Vec<crate::expr::Expr> = expected.into_iter().collect();
         let epoch0 = rt.host.exts.newest_epoch();
         let spec = frame::current_scope_spec(rt, frame::FrameIn { lctx: c, roots: &roots, ref_stx: stx.clone(), command: false }).map_err(tr)?;
         let expected = match expected {

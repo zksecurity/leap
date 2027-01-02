@@ -484,6 +484,8 @@ pub trait Core: 'static {
     fn diagnostic_reader(&mut self) -> crate::meta::projection::DiagnosticReader;
     fn project_diagnostic(&mut self, reader: &crate::meta::projection::DiagnosticReader, roots: &[Expr]) -> crate::meta::projection::DiagnosticContext;
     fn tactic_version(&mut self) -> crate::meta::projection::TacticVersion;
+    fn state_mark(&mut self) -> crate::meta::projection::StateMark;
+    fn changed_since(&mut self, mark: &crate::meta::projection::StateMark) -> Option<crate::meta::projection::Changed>;
     fn project_tactic_version(&mut self, version: &crate::meta::projection::TacticVersion, history: &mut crate::meta::projection::History, roots: Vec<Expr>, locals: &[Ctx]) -> crate::meta::projection::TacticVariables;
     fn lctx(&self) -> Ctx;
     fn set_lctx(&mut self, c: Ctx);
@@ -1931,6 +1933,12 @@ impl Core for Meta {
     }
     fn tactic_version(&mut self) -> crate::meta::projection::TacticVersion {
         crate::meta::projection::TacticVersion::capture(self)
+    }
+    fn state_mark(&mut self) -> crate::meta::projection::StateMark {
+        crate::meta::projection::StateMark::now(self)
+    }
+    fn changed_since(&mut self, mark: &crate::meta::projection::StateMark) -> Option<crate::meta::projection::Changed> {
+        mark.changed(self)
     }
     fn project_tactic_version(&mut self, version: &crate::meta::projection::TacticVersion, history: &mut crate::meta::projection::History, roots: Vec<Expr>, locals: &[Ctx]) -> crate::meta::projection::TacticVariables {
         version.project(self, history, roots, locals)

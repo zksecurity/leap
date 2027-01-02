@@ -1112,6 +1112,115 @@ fn declared_metavariables_stand_for_the_skipped_ones() {
 /// A native simp callback continues the last one's frame while the engine only grew since: its context has what the
 /// engine assigned between the two and the declarations of the last one, the last context is no version of it, and
 /// after a restore below the last version the callback has a frame of its own.
+/// A frame's context, continued from the last frame's, has what one made from nothing has: after any new variables,
+/// assignments, renamings and changes of kind, and after going back to an earlier state.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn frames_continue_the_last_ones_context() {
+    use crate::core::Core as _;
+    use crate::meta::{MKind, Meta};
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Meta>::load().expect("meta image");
+        let mut elab = crate::elab::Elab::new(Meta::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let mut seed = 7usize;
+            let mut random = |n: usize| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                (seed >> 33) % n
+            };
+            let prop = rt.elab().m.st.prop();
+            let names: Vec<_> = (0..4).map(|i| rt.elab().m.n(&format!("goal{i}"))).collect();
+            let (mut terms, mut levels, mut contexts, mut saved) = (vec![prop], Vec::new(), vec![Ctx(0)], Vec::new());
+            let mut continued = 0;
+            for step in 0..600 {
+                for _ in 0..random(6) {
+                    let m = &mut rt.elab().m;
+                    let live = terms.len();
+                    let (e, f) = (terms[random(live)], terms[live - 1 - random(live.min(5))]);
+                    let id = |m: &mut Meta, e| match m.st.get(e) { E::MVar(i) => Some(i), _ => None };
+                    match random(11) {
+                        0..=3 => {
+                            let c = contexts[contexts.len() - 1 - random(contexts.len().min(3))];
+                            let name = if random(3) == 0 { names[random(4)] } else { crate::name::Name::ANON };
+                            let ty = if random(4) == 0 { let l = m.new_lmvar(); levels.push(l); m.st.sort(l) } else { e };
+                            terms.push(m.new_mvar_in(ty, c, [MKind::Natural, MKind::SyntheticOpaque][random(2)], name));
+                        }
+                        // Later variables are assigned to earlier ones, so that there is no cycle.
+                        4 | 5 => if let Some(i) = id(m, e) && m.assignment(i).is_none() {
+                            let value = if e.0 < f.0 { f } else { prop };
+                            m.assign(i, value);
+                        },
+                        6 => if let Some(i) = id(m, e) { m.set_kind(i, MKind::Synthetic); },
+                        7 => if let Some(i) = id(m, e) { m.set_mvar_user_name(i, names[random(4)]); },
+                        8 => if let Some(&l) = levels.last() && let LNode::MVar(i) = m.st.lv.get(l) && m.lassignment(i).is_none() {
+                            m.lassign_set(i, crate::level::Level(0));
+                        },
+                        9 => {
+                            m.set_lctx(contexts[contexts.len() - 1]);
+                            m.push_local_raw(names[0], e, None, crate::expr::BI::Default);
+                            contexts.push(m.lctx());
+                        }
+                        _ => saved.push((m.save(), terms.len(), levels.len(), contexts.len())),
+                    }
+                }
+                if random(5) == 0 && !saved.is_empty() {
+                    let (state, t, l, c) = saved.swap_remove(random(saved.len()));
+                    saved.retain(|s: &(_, usize, usize, usize)| s.1 <= t && s.2 <= l && s.3 <= c);
+                    rt.elab().m.restore(state);
+                    (terms.truncate(t), levels.truncate(l), contexts.truncate(c));
+                }
+                let (roots, c) = ([terms[random(terms.len())]], contexts[contexts.len() - 1 - random(contexts.len().min(4))]);
+                let caller = rt.host.sync.suspend();
+                let had = rt.host.sync.last_frame.is_some();
+                let got = frame_context(rt, &roots, c).unwrap();
+                continued += usize::from(had);
+                resume(rt, caller);
+                // The same made from nothing.
+                let f = rt.host.sync.f;
+                let outer = std::mem::replace(&mut rt.host.sync, Sync::new(f));
+                let own = frame_context(rt, &roots, c).unwrap();
+                rt.host.sync.end_declaration();
+                rt.host.sync = outer;
+                let (got, own) = (got.borrow(), own.borrow());
+                let mut decls = Vec::new();
+                phm::phm_all(own.decls(), &mut decls);
+                for (id, d) in decls {
+                    let g = phm::id_value(got.decls(), id).unwrap_or_else(|| panic!("step {step}: a declaration"));
+                    assert!(g.user_name().eq(d.user_name()) && g.kind() == d.kind() && g.depth().eq(d.depth()), "step {step}");
+                    let (ctx, theirs) = (to_ctx(rt, g.lctx().erase()).unwrap(), to_ctx(rt, d.lctx().erase()).unwrap());
+                    assert_eq!(rt.elab().m.ctx_named(ctx), rt.elab().m.ctx_named(theirs), "step {step}");
+                    assert_eq!(to_expr(&mut rt.host, ctx, g.type_().erase()).unwrap(), to_expr(&mut rt.host, ctx, d.type_().erase()).unwrap(), "step {step}");
+                    let value = |rt: &mut Rt<MetaHost<Meta>>, m: Ref<'_, lean::MetavarContext>| phm::id_value(m.e_assignment(), id).map(|v| to_expr(&mut rt.host, ctx, v.erase()).unwrap());
+                    assert_eq!(value(rt, got), value(rt, own), "step {step}");
+                }
+                let mut ldecls = Vec::new();
+                phm::phm_all(own.l_decls(), &mut ldecls);
+                for (id, _) in ldecls {
+                    assert!(phm::id_value(got.l_decls(), id).is_some(), "step {step}");
+                    let (a, b) = (phm::id_value(got.l_assignment(), id), phm::id_value(own.l_assignment(), id));
+                    assert_eq!(a.is_some(), b.is_some(), "step {step}");
+                }
+                // Nothing that was undone, and each name is the last variable's that has it.
+                let mut decls = Vec::new();
+                phm::phm_all(got.decls(), &mut decls);
+                for (id, d) in decls {
+                    let i = rt.host.hs.known_mvar(id, false).expect("an engine variable");
+                    assert!(!rt.elab().m.undone_mvar(i), "step {step}: {i} is undone");
+                    let name = native_name_ref(&mut rt.host, d.user_name());
+                    if name.is_anon() { continue; }
+                    let holder = phm::name_value(got.user_names(), d.user_name()).expect("a named variable");
+                    let holder = rt.host.hs.known_mvar(holder, false).unwrap();
+                    assert!(holder >= i || rt.elab().m.find_user_mvar(name) == Some(holder), "step {step}: {i} and {holder}");
+                }
+            }
+            assert!(continued > 500);
+            rt.host.sync.end_declaration();
+            rt.host.hs.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
 #[test]
 #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
 fn callback_frames_continue_while_the_engine_grew() {
@@ -1133,13 +1242,13 @@ fn callback_frames_continue_while_the_engine_grew() {
                 super::super::phm::id_value::<Any>(m.erase().field(field).downcast().unwrap(), name.borrow()).is_some()
             };
             let outer = rt.host.sync.suspend();
-            let c1 = callback_context(rt, &[first, other]).unwrap();
+            let c1 = callback_context(rt, &[first, other], Ctx(0)).unwrap();
             assert!(!has(rt, c1.borrow(), mctx::EASSIGNMENT, a));
             sync(rt, c1.borrow()).unwrap();
             stash_callback(rt, outer);
             rt.elab().m.assign(a, prop);
             let outer = rt.host.sync.suspend();
-            let c2 = callback_context(rt, &[first]).unwrap();
+            let c2 = callback_context(rt, &[first], Ctx(0)).unwrap();
             assert!(has(rt, c2.borrow(), mctx::EASSIGNMENT, a), "the assignment the engine made between the callbacks");
             assert!(has(rt, c2.borrow(), mctx::DECLS, b), "the last callback's declaration");
             assert_eq!(rt.host.sync.versions.len(), 2);
@@ -1152,12 +1261,12 @@ fn callback_frames_continue_while_the_engine_grew() {
             let c = id_of(rt.elab(), third);
             rt.elab().m.assign(c, prop);
             let outer = rt.host.sync.suspend();
-            let c3 = callback_context(rt, &[third]).unwrap();
+            let c3 = callback_context(rt, &[third], Ctx(0)).unwrap();
             assert!(has(rt, c3.borrow(), mctx::DECLS, b));
             stash_callback(rt, outer);
             rt.elab().m.restore(saved);
             let outer = rt.host.sync.suspend();
-            let c4 = callback_context(rt, &[first]).unwrap();
+            let c4 = callback_context(rt, &[first], Ctx(0)).unwrap();
             assert!(!has(rt, c4.borrow(), mctx::DECLS, b), "a frame of its own declares what its roots reach");
             assert!(has(rt, c4.borrow(), mctx::EASSIGNMENT, a));
             stash_callback(rt, outer);
@@ -1165,13 +1274,13 @@ fn callback_frames_continue_while_the_engine_grew() {
             let temporary = rt.elab().m.new_mvar(ty, MKind::Natural);
             let temporary_id = id_of(rt.elab(), temporary);
             let outer = rt.host.sync.suspend();
-            let inner = callback_context(rt, &[temporary]).unwrap();
+            let inner = callback_context(rt, &[temporary], Ctx(0)).unwrap();
             assert!(has(rt, inner.borrow(), mctx::DECLS, temporary_id));
             stash_callback(rt, outer);
             rt.elab().m.exit_depth_scope(scope);
             let sibling = rt.elab().m.enter_depth_scope();
             let outer = rt.host.sync.suspend();
-            let next = callback_context(rt, &[first]).unwrap();
+            let next = callback_context(rt, &[first], Ctx(0)).unwrap();
             assert!(!has(rt, next.borrow(), mctx::DECLS, temporary_id), "sibling depth scopes do not share declarations");
             assert!(has(rt, next.borrow(), mctx::EASSIGNMENT, a));
             stash_callback(rt, outer);
@@ -2739,6 +2848,7 @@ fn cheap_instantiate_sync_classifies_same_small_and_large_disjoint() {
         lopen: IdSet::default(),
         depth: 0,
         declared: IdSet::default(),
+        covered: IdSet::default(),
         renamed: super::super::handles::Renames::default(),
         clamped: false,
         scan_open: false,

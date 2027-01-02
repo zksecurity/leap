@@ -8,19 +8,56 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use std::{collections::BTreeSet, rc::Rc};
 
+/// The metavariables and universe metavariables that `roots` and the values of `fresh` reach, without those that
+/// `include` leaves out and what only they reach; and the local contexts that were searched, without those `covered`.
 pub(crate) fn reachable<C: Core>(
-    m: &mut C, roots: Vec<Expr>, fresh: &[u32], include: impl Fn(u32) -> bool,
-) -> (FxHashSet<u32>, FxHashSet<u32>) {
+    m: &mut C, roots: Vec<Expr>, fresh: &[u32], include: impl Fn(u32) -> bool, covered: impl Fn(Ctx) -> bool,
+) -> (FxHashSet<u32>, FxHashSet<u32>, FxHashSet<u32>) {
     reachable_at(m, roots, fresh, |var| match var {
         Variable::Expr(i) => include(i),
         Variable::Level(_) => true,
-    }, None)
+    }, covered, None)
+}
+
+/// The engine's state at some time, to tell later what changed since.
+pub(crate) struct StateMark {
+    root_state_id: u64,
+    version: Version,
+    /// The history and epoch of the undone variables and universe variables.
+    undone: [(u64, u64); 2],
+}
+
+/// The variables whose bindings can have changed since a [`StateMark`]: those written, and of the variables and the
+/// universe variables each all from a lowest one on, which were undone or brought back.
+pub(crate) struct Changed {
+    pub written: Vec<Reference>,
+    pub undone_from: [Option<u32>; 2],
+}
+
+impl StateMark {
+    pub(crate) fn now(m: &mut Meta) -> Self {
+        m.materialize_lazy_mvar_tys();
+        let trail = m.trail.len();
+        Self { root_state_id: m.root_state_id(), version: m.diagnostic_versions.capture(trail),
+            undone: [&m.undone.0, &m.undone.1].map(|undone| (undone.history(), undone.epoch())) }
+    }
+
+    /// None when the engine's state doesn't come from this one.
+    pub(crate) fn changed(&self, m: &mut Meta) -> Option<Changed> {
+        m.materialize_lazy_mvar_tys();
+        let undone = [&m.undone.0, &m.undone.1];
+        if self.root_state_id != m.root_state_id() || undone.iter().zip(&self.undone).any(|(now, then)| now.history() != then.0) { return None; }
+        let undone_from = [0, 1].map(|k| undone[k].low_since(self.undone[k].1));
+        let trail = m.trail.len();
+        let now = m.diagnostic_versions.capture(trail);
+        Some(Changed { written: self.version.written_between(&now, m), undone_from })
+    }
 }
 
 fn reachable_at<C: Core>(
     m: &mut C, roots: Vec<Expr>, fresh: &[u32], include: impl Fn(Variable) -> bool,
-    bindings: Option<&Bindings>,
-) -> (FxHashSet<u32>, FxHashSet<u32>) {
+    covered: impl Fn(Ctx) -> bool, bindings: Option<&Bindings>,
+) -> (FxHashSet<u32>, FxHashSet<u32>, FxHashSet<u32>) {
     let mut stack = roots;
     let mut out = FxHashSet::default();
     let mut levels = Vec::new();
@@ -46,7 +83,7 @@ fn reachable_at<C: Core>(
                 if (decl.declared() || bindings.is_some()) && out.insert(j) {
                     if decl.declared() {
                         stack.push(decl.ty);
-                        context_roots(m, decl.lctx, &mut ctxs, &mut stack);
+                        context_roots(m, decl.lctx, &covered, &mut ctxs, &mut stack);
                     }
                     if let Some(v) = bindings.and_then(|b| b.assignments.get(&j)).copied().unwrap_or_else(|| m.assignment(j)) {
                         stack.push(v);
@@ -82,11 +119,11 @@ fn reachable_at<C: Core>(
             _ => {}
         }
     }
-    (out, universe)
+    (out, universe, ctxs)
 }
 
-fn context_roots(m: &impl Core, mut c: Ctx, seen: &mut FxHashSet<u32>, out: &mut Vec<Expr>) {
-    while seen.insert(c.0) {
+fn context_roots(m: &impl Core, mut c: Ctx, covered: &impl Fn(Ctx) -> bool, seen: &mut FxHashSet<u32>, out: &mut Vec<Expr>) {
+    while !covered(c) && seen.insert(c.0) {
         let Some((prev, x)) = m.ctx_tail(c) else { break; };
         let d = m.fdecl(x);
         out.push(d.ty);
@@ -534,7 +571,7 @@ impl DiagnosticReader {
             roots.push(decl.ty);
             roots.extend(decl.val);
         }
-        let (exprs, levels) = reachable_at(m, roots, &[], |_| true, Some(&bindings));
+        let (exprs, levels, _) = reachable_at(m, roots, &[], |_| true, |_| false, Some(&bindings));
         let variables = Metavariables::from_bindings(m, self.depth, self.level_assign_depth, bindings, exprs, levels);
         let mut seen = FxHashSet::default();
         let auxiliary = self.auxiliary.iter().rev().filter(|entry| seen.insert(entry.constant.name)).filter_map(|entry| {
