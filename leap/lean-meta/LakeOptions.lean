@@ -1819,7 +1819,7 @@ private unsafe def scriptWorkspace (ws : Workspace) (ctxPath : System.FilePath) 
         leancArgs := mod.leancArgs
       }
       pendingRef.modify (·.push req)
-      irJob.mapM fun _ => do
+      withRegisterJob s!"{mod.name}:{label}" <| irJob.mapM fun _ => do
         let file ← liftM (m := IO) (compileObj req)
         newTrace s!"{mod.name}:{label}"
         addTrace (← computeTrace file)
