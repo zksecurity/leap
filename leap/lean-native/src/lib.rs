@@ -755,7 +755,11 @@ mod tests {
             for m in im.modules() {
                 h.update(&m.ir_fingerprint());
             }
-            im.registration_cache = Some((ir_cache.clone(), h.finalize()));
+            im.registration_cache = Some(lean_rt::images::RegistrationCache {
+                dir_name: "startup".to_string(),
+                write_path: Some(ir_cache.clone()),
+                identity: h.finalize(),
+            });
             im
         };
 

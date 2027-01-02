@@ -304,9 +304,12 @@ pub(super) fn base_parsers(
 ) -> Result<(crate::meta::Meta, crate::parse::parsers::Parsers, bool), String> {
     use crate::parse::parsers::{Parsers, PlainStore, Src, TopScope};
     let key = super::cache::base_parsers(export_key, export);
-    let path = snap.join(format!("parsers-base-{key}.bin"));
-    if let Some(ps) = crate::parse::cache::load(&path, &mut m.st) {
-        return Ok((m, ps, true));
+    let file = format!("parsers-base-{key}.bin");
+    let sidecars = crate::elab::lean_meta::TrustedCacheDirs::snapshot_sidecars(snap);
+    for dir in &sidecars.read_dirs {
+        if let Some(ps) = crate::parse::cache::load(&dir.join(&file), &mut m.st) {
+            return Ok((m, ps, true));
+        }
     }
     let first_name = m.st.names.len();
     let mut tables = PlainStore { st: &mut m.st, env: &m.env, ns: &TopScope };
@@ -318,7 +321,10 @@ pub(super) fn base_parsers(
     ps.import_aliases(crate::elab::lean_meta::parser::registered_aliases(&mut e)?);
     ps.compile_modules(&mut Src::new(&mut e, None), export);
     crate::elab::lean_meta::assert_initializers_pending(&mut e);
-    let ps = crate::parse::cache::save(&path, &e.m.st, first_name, ps);
+    let ps = match &sidecars.write_dir {
+        Some(dir) => crate::parse::cache::save(&dir.join(&file), &e.m.st, first_name, ps),
+        None => ps,
+    };
     Ok((e.m, ps, false))
 }
 
@@ -981,7 +987,7 @@ fn build_with(
     eprintln!("dependency snapshot prepared: {:.3} G instructions", delta(crate::instr::count_with_workers(), dependency_start) as f64 / 1e9);
     let i0 = crate::instr::raw();
     phase = i0;
-    let mut m = crate::load_with_artifacts(snap.to_str().expect("a path in UTF-8"), &set.dir.join("artifacts"));
+    let mut m = crate::load_with_artifacts(cache_lease.path.to_str().expect("a path in UTF-8"), &set.dir.join("artifacts"));
     if let Some(slots) = early_sources.image_slots {
         m.root_kernels.sources.image_slots = Some(slots);
     }
@@ -992,7 +998,8 @@ fn build_with(
     let base_recursion = set_data.into_base_recursion();
     let set_renamed = visible_renames(&set_renames, |_| true);
     let set_renamed_stock = renamed_stock(&set_renames);
-    let mut modules = crate::modules::Modules::load_cached(&snap, &mut m.st.names, &m.env);
+    let sidecar_root = if crate::elab::lean_meta::cache_base_dir().is_some() { &cache_lease.path } else { &snap };
+    let mut modules = crate::modules::Modules::load_cached(sidecar_root, &mut m.st.names, &m.env);
     let kernel_prep = if bootstrap_lease_early.is_some()
         || deferred_dep_replay.is_some()
         || preselected_dep_lease.is_some()
@@ -1057,12 +1064,17 @@ fn build_with(
     };
     let parse = parse.as_path();
     let export_key = super::cache::parser_plan(parse, &plan);
-    let plan_cache = snap.join(format!("parser-plan-{export_key}.bin"));
-    let mut pexport = crate::parse::cache::load_export(&plan_cache, &mut m.st.names).unwrap_or_else(|| {
+    let plan_file = format!("parser-plan-{export_key}.bin");
+    let plan_sidecars = crate::elab::lean_meta::TrustedCacheDirs::snapshot_sidecars(sidecar_root);
+    let loaded_export = plan_sidecars
+        .read_dirs
+        .iter()
+        .find_map(|dir| crate::parse::cache::load_export(&dir.join(&plan_file), &mut m.st.names));
+    let mut pexport = loaded_export.unwrap_or_else(|| {
         let extended = if matches!(inputs, super::Inputs::Plan { .. })
             && bootstrap.is_none()
         {
-            try_extend_parser_export(&snap, cache_source, parse, &set, &set_renames, &mut m.st.names)
+            try_extend_parser_export(&cache_lease.path, cache_source, parse, &set, &set_renames, &mut m.st.names)
         } else {
             None
         };
@@ -1084,7 +1096,10 @@ fn build_with(
             export
         });
         assert_eq!(super::cache::parser_plan(parse, &plan), export_key, "parser export changed while preparing its import plan");
-        crate::parse::cache::save_export(&plan_cache, &m.st.names, first_export_name, export)
+        match &plan_sidecars.write_dir {
+            Some(dir) => crate::parse::cache::save_export(&dir.join(&plan_file), &m.st.names, first_export_name, export),
+            None => export,
+        }
     });
     drop(plan);
     // The parser export is the last reader of artifact headers and section directories.
@@ -1123,7 +1138,7 @@ fn build_with(
     // before any workspace names are interned.
     let shared_base_ps = if matches!(inputs, super::Inputs::Plan { .. }) && bootstrap.is_none() && !toolchain {
         m.modules = Some(modules);
-        let (meta, ps, restored) = base_parsers(m, &snap, &export_key, &pexport, run_main.is_none())
+        let (meta, ps, restored) = base_parsers(m, sidecar_root, &export_key, &pexport, run_main.is_none())
             .expect("read startup parser aliases");
         m = meta;
         modules = m.modules.take().expect("the dependency modules");
@@ -1138,7 +1153,7 @@ fn build_with(
     }
     let plugin_modules = add_plugin_modules(&layout, &mut m.st.names, &mut modules);
     m.modules = Some(modules);
-    m.info.cache_views(&snap);
+    m.info.cache_views(sidecar_root);
     let planned_modules: Vec<u32> = if program_extra.is_empty() {
         if let Some(pre) = precomputed_user_cache.as_ref() {
             order.iter().copied()
